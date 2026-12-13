@@ -1763,6 +1763,15 @@ pub fn highlight_chroma_recover(
     Ok(())
 }
 
+#[inline(always)]
+fn fast_floorf(v: f32) -> f32 {
+    if (0.0..8_388_608.0).contains(&v) {
+        (v as i32) as f32
+    } else {
+        libm::floorf(v)
+    }
+}
+
 #[inline]
 fn sample_bilinear(
     plane: &[f32],
@@ -1772,8 +1781,8 @@ fn sample_bilinear(
     sx: f32,
     sy: f32,
 ) -> f32 {
-    let x0 = libm::floorf(sx);
-    let y0 = libm::floorf(sy);
+    let x0 = fast_floorf(sx);
+    let y0 = fast_floorf(sy);
     let fx = sx - x0;
     let fy = sy - y0;
     let ix = x0 as isize;
@@ -1806,8 +1815,8 @@ fn sample_bilinear(
 
 #[inline]
 fn sample_bilinear_rgb(plane: &[f32], width: usize, height: usize, sx: f32, sy: f32) -> [f32; 3] {
-    let x0 = libm::floorf(sx);
-    let y0 = libm::floorf(sy);
+    let x0 = fast_floorf(sx);
+    let y0 = fast_floorf(sy);
     let fx = sx - x0;
     let fy = sy - y0;
     let ix = x0 as isize;
@@ -1878,7 +1887,7 @@ pub fn warp_rgb(rgb: &[f32], width: usize, height: usize, model: &WarpModel) -> 
                     for x in 0..width {
                         let ox = cx + (x as f32 - cx) / scale;
                         let dx = (ox - cx) / half_diag * s;
-                        let r = libm::sqrtf(dx * dx + dy2);
+                        let r = (dx * dx + dy2).sqrt();
                         let poly = (d_const + c * r + b * r * r + a * r * r * r).max(0.05);
                         let sx = cx + (dx * poly) / s * half_diag;
                         let sy = cy + (dy * poly) / s * half_diag;
@@ -1902,7 +1911,7 @@ pub fn warp_rgb(rgb: &[f32], width: usize, height: usize, model: &WarpModel) -> 
                     for x in 0..width {
                         let ox = cx + (x as f32 - cx) / scale;
                         let dx = (ox - cx) / half_diag * s;
-                        let r = libm::sqrtf(dx * dx + dy2);
+                        let r = (dx * dx + dy2).sqrt();
                         let poly = (d_const + c * r + b * r * r + a * r * r * r).max(0.05);
                         let base_sx = dx * poly;
                         let base_sy = dy * poly;
@@ -2350,7 +2359,7 @@ fn downscale_rgb_to_edge(
         for sx in sx_from..sx_to {
             let wx = (x1.min((sx + 1) as f64) - x0.max(sx as f64)).max(0.0);
             if wx != 0.0 {
-                col_weights.push((sx, wx));
+                col_weights.push((sx * 3, wx));
             }
         }
         col_ranges.push((start, col_weights.len()));
@@ -2362,41 +2371,48 @@ fn downscale_rgb_to_edge(
     let col_weights_ref = &col_weights;
     let col_ranges_ref = &col_ranges;
     let rgb_ref = &rgb;
+    let src_row_len = width * 3;
     run_row_bands(chunks, |band_out, band_idx| {
         let oy_start = band_idx * rows_per_band;
         let band_rows = band_out.len() / (new_w * 3);
+        let mut acc_row = vec![[0.0f64; 4]; new_w];
         for local_oy in 0..band_rows {
             let oy = oy_start + local_oy;
             let y0 = oy as f64 * scale_y;
             let y1 = (oy + 1) as f64 * scale_y;
             let sy_from = y0.floor() as usize;
             let sy_to = (y1.ceil() as usize).min(height);
-            let dst_row = &mut band_out[local_oy * new_w * 3..(local_oy + 1) * new_w * 3];
-            for (ox, &(w_start, w_end)) in col_ranges_ref.iter().enumerate() {
-                let mut acc0 = 0.0f64;
-                let mut acc1 = 0.0f64;
-                let mut acc2 = 0.0f64;
-                let mut wsum = 0.0f64;
-                let x_slice = &col_weights_ref[w_start..w_end];
-                for sy in sy_from..sy_to {
-                    let wy = (y1.min((sy + 1) as f64) - y0.max(sy as f64)).max(0.0);
-                    if wy == 0.0 {
-                        continue;
-                    }
-                    let row_base = sy * width;
-                    for &(sx, wx) in x_slice {
-                        let wgt = wx * wy;
-                        let src = (row_base + sx) * 3;
-                        acc0 += f64::from(rgb_ref[src]) * wgt;
-                        acc1 += f64::from(rgb_ref[src + 1]) * wgt;
-                        acc2 += f64::from(rgb_ref[src + 2]) * wgt;
-                        wsum += wgt;
-                    }
+            acc_row.fill([0.0f64; 4]);
+            for sy in sy_from..sy_to {
+                let wy = (y1.min((sy + 1) as f64) - y0.max(sy as f64)).max(0.0);
+                if wy == 0.0 {
+                    continue;
                 }
-                let dst = ox * 3;
-                dst_row[dst] = (acc0 / wsum) as f32;
-                dst_row[dst + 1] = (acc1 / wsum) as f32;
-                dst_row[dst + 2] = (acc2 / wsum) as f32;
+                let src_row = &rgb_ref[sy * src_row_len..(sy + 1) * src_row_len];
+                for (acc, &(w_start, w_end)) in acc_row.iter_mut().zip(col_ranges_ref.iter()) {
+                    let mut a0 = acc[0];
+                    let mut a1 = acc[1];
+                    let mut a2 = acc[2];
+                    let mut ws = acc[3];
+                    for &(sx3, wx) in &col_weights_ref[w_start..w_end] {
+                        let wgt = wx * wy;
+                        a0 += f64::from(src_row[sx3]) * wgt;
+                        a1 += f64::from(src_row[sx3 + 1]) * wgt;
+                        a2 += f64::from(src_row[sx3 + 2]) * wgt;
+                        ws += wgt;
+                    }
+                    acc[0] = a0;
+                    acc[1] = a1;
+                    acc[2] = a2;
+                    acc[3] = ws;
+                }
+            }
+            let dst_row = &mut band_out[local_oy * new_w * 3..(local_oy + 1) * new_w * 3];
+            for (dst, acc) in dst_row.chunks_exact_mut(3).zip(acc_row.iter()) {
+                let wsum = acc[3];
+                dst[0] = (acc[0] / wsum) as f32;
+                dst[1] = (acc[1] / wsum) as f32;
+                dst[2] = (acc[2] / wsum) as f32;
             }
         }
     });

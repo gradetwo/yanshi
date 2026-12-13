@@ -450,7 +450,7 @@ pub fn plan_from_applied(profile: &AppliedLensProfile) -> Option<LensCorrectionP
 pub(crate) fn frame_geometry(width: usize, height: usize) -> (f32, f32, f32) {
     let cx = (width as f32 - 1.0) / 2.0;
     let cy = (height as f32 - 1.0) / 2.0;
-    (cx, cy, libm::sqrtf(cx * cx + cy * cy))
+    (cx, cy, (cx * cx + cy * cy).sqrt())
 }
 
 /// 逐像素暗角增益场（与步骤 ② 施加的乘子同一份；同一份场还要喂
@@ -475,7 +475,7 @@ pub fn vignette_gain_field(model: &VignetteModel, width: usize, height: usize) -
                     let row = &mut band[local_y * width..(local_y + 1) * width];
                     for (x, slot) in row.iter_mut().enumerate() {
                         let dx = x as f32 - cx;
-                        let r = libm::sqrtf(dx * dx + dy2) / half_diag;
+                        let r = (dx * dx + dy2).sqrt() / half_diag;
                         let r2 = r * r;
                         let v = 1.0 + k[0] * r2 + k[1] * r2 * r2 + k[2] * r2 * r2 * r2;
                         *slot = 1.0 / v.max(0.05);
@@ -493,7 +493,7 @@ pub fn vignette_gain_field(model: &VignetteModel, width: usize, height: usize) -
                 (0.0, height as f32 - 1.0),
                 (width as f32 - 1.0, height as f32 - 1.0),
             ] {
-                let d = libm::sqrtf((px - ox) * (px - ox) + (py - oy) * (py - oy));
+                let d = ((px - ox) * (px - ox) + (py - oy) * (py - oy)).sqrt();
                 m = m.max(d);
             }
             crate::develop::run_row_bands(chunks, |band, band_idx| {
@@ -507,7 +507,7 @@ pub fn vignette_gain_field(model: &VignetteModel, width: usize, height: usize) -
                     for (x, slot) in row.iter_mut().enumerate() {
                         let dx = x as f32 - ox;
                         let r = if m > 0.0 {
-                            libm::sqrtf(dx * dx + dy2) / m
+                            (dx * dx + dy2).sqrt() / m
                         } else {
                             0.0
                         };
@@ -548,7 +548,7 @@ pub fn warp_source_coord(
         } => {
             let dx = (ox - cx) / half_diag * s;
             let dy = (oy - cy) / half_diag * s;
-            let r = libm::sqrtf(dx * dx + dy * dy);
+            let r = (dx * dx + dy * dy).sqrt();
             let poly = (1.0 - a - b - c) + c * r + b * r * r + a * r * r * r;
             let poly = poly.max(0.05);
             let mut sx = dx * poly;
@@ -586,7 +586,7 @@ pub fn warp_source_coord(
                 (0.0, height as f32 - 1.0),
                 (width as f32 - 1.0, height as f32 - 1.0),
             ] {
-                let d = libm::sqrtf((px - ocx) * (px - ocx) + (py - ocy) * (py - ocy));
+                let d = ((px - ocx) * (px - ocx) + (py - ocy) * (py - ocy)).sqrt();
                 m = m.max(d);
             }
             if m <= 0.0 {

@@ -83,27 +83,24 @@ pub fn decode_psd(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), PsdError> {
         .checked_mul(height as usize)
         .ok_or_else(|| PsdError::new("尺寸过大"))?;
     let channels16 = channels.clamp(1, 4) as usize;
-    let raw: Vec<u8> = match compression {
+    let raw: std::borrow::Cow<'_, [u8]> = match compression {
         0 => {
             let need = pixels * channels16;
             let slice = bytes
                 .get(at..at + need)
                 .ok_or_else(|| PsdError::new("合成图数据不足（原始压缩）"))?;
-            slice.to_vec()
+            std::borrow::Cow::Borrowed(slice)
         }
         1 => {
             let rows = height as usize * channels16;
-            let mut lengths = Vec::with_capacity(rows);
-            let mut cursor = at;
-            for _ in 0..rows {
-                let value = u16_at(bytes, cursor)
-                    .ok_or_else(|| PsdError::new("RLE 行长度表截断"))?
-                    as usize;
-                lengths.push(value);
-                cursor += 2;
-            }
+            let lengths_end = at + rows * 2;
+            let lengths_bytes = bytes
+                .get(at..lengths_end)
+                .ok_or_else(|| PsdError::new("RLE 行长度表截断"))?;
+            let mut cursor = lengths_end;
             let mut out = Vec::with_capacity(pixels * channels16);
-            for length in lengths {
+            for pair in lengths_bytes.chunks_exact(2) {
+                let length = u16::from_be_bytes([pair[0], pair[1]]) as usize;
                 let end = cursor + length;
                 let row = bytes
                     .get(cursor..end)
@@ -111,7 +108,7 @@ pub fn decode_psd(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), PsdError> {
                 packbits_row(row, &mut out)?;
                 cursor = end;
             }
-            out
+            std::borrow::Cow::Owned(out)
         }
         other => {
             return Err(PsdError::new(format!(
