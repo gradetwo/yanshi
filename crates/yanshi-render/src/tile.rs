@@ -43,13 +43,36 @@ impl TileKey {
 }
 
 /// 一个 tile：f16 线性预乘 RGBA 像素数组。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct Tile {
     key: TileKey,
     size: u32,
     pixels: Vec<u16>,
     /// 是否可能存在非透明像素（保守标志：写入即置 true，不会误报透明）。
     maybe_opaque: bool,
+    /// 懒惰缓存的显示空间 sRGB RGBA8（按背景色键控；任意写入方法均清空）。
+    rgba8_cache: OnceLock<(Option<[u8; 4]>, Vec<u8>)>,
+}
+
+impl Clone for Tile {
+    fn clone(&self) -> Self {
+        Self {
+            key: self.key,
+            size: self.size,
+            pixels: self.pixels.clone(),
+            maybe_opaque: self.maybe_opaque,
+            rgba8_cache: OnceLock::new(),
+        }
+    }
+}
+
+impl PartialEq for Tile {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self.size == other.size
+            && self.maybe_opaque == other.maybe_opaque
+            && self.pixels == other.pixels
+    }
 }
 
 impl Tile {
@@ -60,6 +83,7 @@ impl Tile {
             size,
             pixels: vec![0u16; (size * size * 4) as usize],
             maybe_opaque: false,
+            rgba8_cache: OnceLock::new(),
         }
     }
 
@@ -75,6 +99,7 @@ impl Tile {
             size,
             pixels,
             maybe_opaque,
+            rgba8_cache: OnceLock::new(),
         })
     }
 
@@ -112,6 +137,7 @@ impl Tile {
         if x >= self.size || y >= self.size {
             return;
         }
+        self.rgba8_cache.take();
         if pixel[3] > 0.0 {
             self.maybe_opaque = true;
         }
@@ -129,6 +155,7 @@ impl Tile {
             "write_row_f32: 行越界"
         );
         debug_assert_eq!(src.len() % 4, 0, "write_row_f32: 长度必须是 4 的倍数");
+        self.rgba8_cache.take();
         let base = ((y * self.size + x0) * 4) as usize;
         crate::simd::f32_slice_to_f16_bits_into(src, &mut self.pixels[base..base + src.len()]);
         if !self.maybe_opaque && src.chunks_exact(4).any(|p| p[3] != 0.0) {
@@ -147,6 +174,7 @@ impl Tile {
 
     /// 填充整块 tile。
     pub fn fill(&mut self, pixel: LinearRgba) {
+        self.rgba8_cache.take();
         let bits = [
             f32_to_f16_bits(pixel[0]),
             f32_to_f16_bits(pixel[1]),
@@ -175,64 +203,41 @@ impl Tile {
         out
     }
 
+    /// 借用按背景色懒缓存的显示空间 u8 RGBA 切片（首次访问通过 F16C/SIMD 编码一次，
+    /// 后续命中同一背景色时 O(1) 零量化返回；若已缓存其他背景色则返回 `None` 由调用方回退）。
+    pub fn get_or_init_rgba8(&self, background: Option<[u8; 4]>) -> Option<&[u8]> {
+        let (cached_bg, bytes) = self.rgba8_cache.get_or_init(|| {
+            let mut out = Vec::new();
+            self.to_rgba8_into(background, &mut out);
+            (background, out)
+        });
+        if *cached_bg == background {
+            Some(bytes.as_slice())
+        } else {
+            None
+        }
+    }
+
     /// 导出为 u8 RGBA 并写入可复用的 `out` 缓冲（避免多瓦片合成时逐块分配临时缓冲）。
     pub fn to_rgba8_into(&self, background: Option<[u8; 4]>, out: &mut Vec<u8>) {
         let width = self.size as usize;
         out.resize(width * width * 4, 0);
-        let table = crate::color::srgb_encode_table();
-        match background.map(crate::color::background_linear_premul) {
-            Some(bg) => {
-                let bg_bytes = crate::color::composite_over_linear_with(table, [0.0; 4], bg);
-                if !self.maybe_opaque {
-                    if bg_bytes == [0, 0, 0, 0] {
-                        out.fill(0);
-                    } else {
-                        for dst_pixel in out.chunks_exact_mut(4) {
-                            dst_pixel.copy_from_slice(&bg_bytes);
-                        }
-                    }
-                    return;
-                }
-                for (src_pixel, dst_pixel) in
-                    self.pixels.chunks_exact(4).zip(out.chunks_exact_mut(4))
-                {
-                    if src_pixel == [0, 0, 0, 0] {
-                        dst_pixel.copy_from_slice(&bg_bytes);
-                        continue;
-                    }
-                    let pixel = [
-                        f16_bits_to_f32(src_pixel[0]),
-                        f16_bits_to_f32(src_pixel[1]),
-                        f16_bits_to_f32(src_pixel[2]),
-                        f16_bits_to_f32(src_pixel[3]),
-                    ];
-                    let bytes = crate::color::composite_over_linear_with(table, pixel, bg);
-                    dst_pixel.copy_from_slice(&bytes);
+        let table = crate::color::srgb_encode_u8_table();
+        let bg_linear = background.map(crate::color::background_linear_premul);
+        let bg_bytes = bg_linear
+            .map(|bg| crate::color::linear_premul_to_u8x4_u8lut(table, bg))
+            .unwrap_or([0, 0, 0, 0]);
+        if !self.maybe_opaque {
+            if bg_bytes == [0, 0, 0, 0] {
+                out.fill(0);
+            } else {
+                for dst_pixel in out.chunks_exact_mut(4) {
+                    dst_pixel.copy_from_slice(&bg_bytes);
                 }
             }
-            None => {
-                if !self.maybe_opaque {
-                    out.fill(0);
-                    return;
-                }
-                for (src_pixel, dst_pixel) in
-                    self.pixels.chunks_exact(4).zip(out.chunks_exact_mut(4))
-                {
-                    if src_pixel == [0, 0, 0, 0] {
-                        dst_pixel.copy_from_slice(&[0, 0, 0, 0]);
-                        continue;
-                    }
-                    let pixel = [
-                        f16_bits_to_f32(src_pixel[0]),
-                        f16_bits_to_f32(src_pixel[1]),
-                        f16_bits_to_f32(src_pixel[2]),
-                        f16_bits_to_f32(src_pixel[3]),
-                    ];
-                    let bytes = crate::color::linear_premul_to_u8x4_with(table, pixel);
-                    dst_pixel.copy_from_slice(&bytes);
-                }
-            }
+            return;
         }
+        crate::simd::encode_f16_to_rgba8_row(&self.pixels, out, table, bg_linear, bg_bytes);
     }
 
     /// 该 tile 的字节数（f16 RGBA）。
@@ -248,6 +253,7 @@ impl Tile {
         if max_src_pixels == 0 {
             return;
         }
+        self.rgba8_cache.take();
         let src_w = width as i64;
         let tile_s = self.size as i64;
         let tile_initially_empty = !self.maybe_opaque;
@@ -892,5 +898,45 @@ mod tests {
         assert_eq!(removed, 1, "只保留 (2,0)：(3,0) 在视口外");
         assert_eq!(cache.len(), 1);
         assert!(cache.stats().evictions >= 3);
+    }
+
+    #[test]
+    fn rgba8_cache_hit_mismatch_and_invalidation() {
+        let mut tile = Tile::new(TileKey::new(0, 0), 8);
+        tile.set(1, 2, [0.25, 0.5, 0.125, 0.5]);
+        let white = Some([255, 255, 255, 255]);
+        let expected_white = tile.to_rgba8(white);
+        assert_eq!(
+            tile.get_or_init_rgba8(white),
+            Some(expected_white.as_slice())
+        );
+        assert_eq!(tile.get_or_init_rgba8(None), None, "不同背景色应回退");
+
+        // 任意写入必须清空懒缓存，避免读到旧像素
+        tile.set(1, 2, [0.8, 0.1, 0.2, 1.0]);
+        let expected_after_set = tile.to_rgba8(None);
+        assert_eq!(
+            tile.get_or_init_rgba8(None),
+            Some(expected_after_set.as_slice())
+        );
+
+        tile.fill([0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(
+            tile.get_or_init_rgba8(white),
+            Some(tile.to_rgba8(white).as_slice())
+        );
+
+        let row = [0.5f32, 0.25, 0.75, 1.0, 0.1, 0.2, 0.3, 0.5];
+        tile.write_row_f32(0, 0, &row);
+        assert_eq!(
+            tile.get_or_init_rgba8(None),
+            Some(tile.to_rgba8(None).as_slice())
+        );
+
+        tile.blit_rgba8(0, 0, 2, 1, &[255, 0, 0, 255, 0, 255, 0, 128]);
+        assert_eq!(
+            tile.get_or_init_rgba8(white),
+            Some(tile.to_rgba8(white).as_slice())
+        );
     }
 }

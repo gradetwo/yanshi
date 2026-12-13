@@ -979,24 +979,32 @@ impl Kernel {
                 .map_err(render_error)?;
             tiles.push(key);
             let bounds = grid.bounds(key);
-            tile.to_rgba8_into(background, &mut tile_rgba);
             let tile_size = tile.size() as i64;
             let dx = bounds.x as i64 - origin_x;
             let dy = bounds.y as i64 - origin_y;
             let first_column = dx.max(0);
             let last_column = (dx + tile_size).min(width as i64);
-            if last_column <= first_column {
+            let first_row = (-dy).max(0);
+            let last_row = (height as i64 - dy).min(tile_size);
+            if last_column <= first_column || last_row <= first_row {
                 continue;
             }
+            let tile_bytes: &[u8] = if let Some(cached) = tile.get_or_init_rgba8(background) {
+                cached
+            } else {
+                tile.to_rgba8_into(background, &mut tile_rgba);
+                &tile_rgba
+            };
             let span = (last_column - first_column) as usize * 4;
-            for row in 0..tile_size {
-                let out_y = dy + row;
-                if out_y < 0 || out_y >= height as i64 {
-                    continue;
-                }
-                let src = ((row * tile_size + (first_column - dx)) * 4) as usize;
-                let dst = ((out_y * width as i64 + first_column) * 4) as usize;
-                rgba8[dst..dst + span].copy_from_slice(&tile_rgba[src..src + span]);
+            let src_col = (first_column - dx) as usize;
+            let tile_stride = tile_size as usize * 4;
+            let out_stride = width as usize * 4;
+            let dst_col_bytes = first_column as usize * 4;
+            let src_col_bytes = src_col * 4;
+            for row in first_row..last_row {
+                let src = row as usize * tile_stride + src_col_bytes;
+                let dst = (dy + row) as usize * out_stride + dst_col_bytes;
+                rgba8[dst..dst + span].copy_from_slice(&tile_bytes[src..src + span]);
             }
         }
         let scene_padding = scene.as_ref().map(|s| s.global_padding());

@@ -509,6 +509,178 @@ unsafe fn encode_quantized_row_f16c(
     }
 }
 
+/// Encode a slice of IEEE-754 `f16` bit-pattern RGBA pixels (premultiplied linear)
+/// directly to display-space sRGB `u8` RGBA using F16C/AVX2 + RLE on x86_64 and
+/// a portable RLE + 4 KiB u8-LUT scalar fallback on wasm32/other targets.
+/// Bit-exact with `Tile::to_rgba8` across native and wasm32.
+pub fn encode_f16_to_rgba8_row(
+    src: &[u16],
+    dst: &mut [u8],
+    table: &[u8; SRGB_ENCODE_LUT_SIZE],
+    bg_linear: Option<LinearRgba>,
+    bg_bytes: [u8; 4],
+) {
+    debug_assert_eq!(src.len(), dst.len());
+    debug_assert_eq!(src.len() % 4, 0);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_f16c() && src.len() >= 8 {
+            // SAFETY: runtime AVX + F16C check passed; slice lengths verified by debug_assert.
+            unsafe { encode_f16_to_rgba8_row_f16c(src, dst, table, bg_linear, bg_bytes) };
+            return;
+        }
+    }
+    encode_f16_to_rgba8_row_scalar(src, dst, table, bg_linear, bg_bytes);
+}
+
+#[inline]
+fn encode_f16_to_rgba8_row_scalar(
+    src: &[u16],
+    dst: &mut [u8],
+    table: &[u8; SRGB_ENCODE_LUT_SIZE],
+    bg_linear: Option<LinearRgba>,
+    bg_bytes: [u8; 4],
+) {
+    if let Some(bg) = bg_linear {
+        let mut prev_bits = [0u16; 4];
+        let mut prev_out = bg_bytes;
+        for (sp, dp) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+            let bits = [sp[0], sp[1], sp[2], sp[3]];
+            if bits == prev_bits {
+                dp.copy_from_slice(&prev_out);
+                continue;
+            }
+            let out = if bits == [0, 0, 0, 0] {
+                bg_bytes
+            } else {
+                let pixel = [
+                    crate::half::f16_bits_to_f32(bits[0]),
+                    crate::half::f16_bits_to_f32(bits[1]),
+                    crate::half::f16_bits_to_f32(bits[2]),
+                    crate::half::f16_bits_to_f32(bits[3]),
+                ];
+                composite_over_linear_u8lut(table, pixel, bg)
+            };
+            prev_bits = bits;
+            prev_out = out;
+            dp.copy_from_slice(&out);
+        }
+    } else {
+        let mut prev_bits = [0u16; 4];
+        let mut prev_out = [0u8; 4];
+        for (sp, dp) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+            let bits = [sp[0], sp[1], sp[2], sp[3]];
+            if bits == prev_bits {
+                dp.copy_from_slice(&prev_out);
+                continue;
+            }
+            let out = if bits == [0, 0, 0, 0] {
+                [0, 0, 0, 0]
+            } else {
+                let pixel = [
+                    crate::half::f16_bits_to_f32(bits[0]),
+                    crate::half::f16_bits_to_f32(bits[1]),
+                    crate::half::f16_bits_to_f32(bits[2]),
+                    crate::half::f16_bits_to_f32(bits[3]),
+                ];
+                linear_premul_to_u8x4_u8lut(table, pixel)
+            };
+            prev_bits = bits;
+            prev_out = out;
+            dp.copy_from_slice(&out);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx", enable = "f16c")]
+unsafe fn encode_f16_to_rgba8_row_f16c(
+    src: &[u16],
+    dst: &mut [u8],
+    table: &[u8; SRGB_ENCODE_LUT_SIZE],
+    bg_linear: Option<LinearRgba>,
+    bg_bytes: [u8; 4],
+) {
+    use std::arch::x86_64::*;
+
+    let len = src.len();
+    let tp = table.as_ptr();
+    let v_zero = _mm256_setzero_ps();
+    let v_one = _mm256_set1_ps(1.0);
+    let v_half = _mm256_set1_ps(0.5);
+    let lut_max = (SRGB_ENCODE_LUT_SIZE - 1) as f32;
+    let v_scale = _mm256_set_ps(
+        255.0, lut_max, lut_max, lut_max, 255.0, lut_max, lut_max, lut_max,
+    );
+    let mut i = 0usize;
+
+    if let Some(bg) = bg_linear {
+        let v_bg = _mm256_set_ps(bg[3], bg[2], bg[1], bg[0], bg[3], bg[2], bg[1], bg[0]);
+        let bg_u32 = u32::from_ne_bytes(bg_bytes);
+        let bg_u64 = (bg_u32 as u64) | ((bg_u32 as u64) << 32);
+        let mut prev_src_u64: u64 = 0;
+        let mut prev_dst_u64: u64 = bg_u64;
+        while i + 8 <= len {
+            let p0 = core::ptr::read_unaligned(src.as_ptr().add(i) as *const u64);
+            let p1 = core::ptr::read_unaligned(src.as_ptr().add(i + 4) as *const u64);
+            if p0 == prev_src_u64 && p1 == prev_src_u64 {
+                core::ptr::write_unaligned(dst.as_mut_ptr().add(i) as *mut u64, prev_dst_u64);
+                i += 8;
+                continue;
+            }
+            if p0 == 0 && p1 == 0 {
+                core::ptr::write_unaligned(dst.as_mut_ptr().add(i) as *mut u64, bg_u64);
+                prev_src_u64 = 0;
+                prev_dst_u64 = bg_u64;
+                i += 8;
+                continue;
+            }
+            let h = _mm_loadu_si128(src.as_ptr().add(i) as *const __m128i);
+            let q = _mm256_cvtph_ps(h);
+            let a_src = _mm256_permute_ps(q, 0xFF);
+            let oma = _mm256_sub_ps(v_one, a_src);
+            let comp = _mm256_add_ps(q, _mm256_mul_ps(v_bg, oma));
+            let packed = encode_two_pixels_avx(comp, tp, v_zero, v_one, v_half, v_scale);
+            core::ptr::write_unaligned(dst.as_mut_ptr().add(i) as *mut u64, packed);
+            let p1_u32 = (packed >> 32) as u32;
+            prev_src_u64 = p1;
+            prev_dst_u64 = (p1_u32 as u64) | ((p1_u32 as u64) << 32);
+            i += 8;
+        }
+    } else {
+        let mut prev_src_u64: u64 = 0;
+        let mut prev_dst_u64: u64 = 0;
+        while i + 8 <= len {
+            let p0 = core::ptr::read_unaligned(src.as_ptr().add(i) as *const u64);
+            let p1 = core::ptr::read_unaligned(src.as_ptr().add(i + 4) as *const u64);
+            if p0 == prev_src_u64 && p1 == prev_src_u64 {
+                core::ptr::write_unaligned(dst.as_mut_ptr().add(i) as *mut u64, prev_dst_u64);
+                i += 8;
+                continue;
+            }
+            if p0 == 0 && p1 == 0 {
+                core::ptr::write_unaligned(dst.as_mut_ptr().add(i) as *mut u64, 0u64);
+                prev_src_u64 = 0;
+                prev_dst_u64 = 0;
+                i += 8;
+                continue;
+            }
+            let h = _mm_loadu_si128(src.as_ptr().add(i) as *const __m128i);
+            let q = _mm256_cvtph_ps(h);
+            let packed = encode_two_pixels_avx(q, tp, v_zero, v_one, v_half, v_scale);
+            core::ptr::write_unaligned(dst.as_mut_ptr().add(i) as *mut u64, packed);
+            let p1_u32 = (packed >> 32) as u32;
+            prev_src_u64 = p1;
+            prev_dst_u64 = (p1_u32 as u64) | ((p1_u32 as u64) << 32);
+            i += 8;
+        }
+    }
+
+    if i < len {
+        encode_f16_to_rgba8_row_scalar(&src[i..], &mut dst[i..], table, bg_linear, bg_bytes);
+    }
+}
+
 /// Destination-out erase of a contiguous RGBA `f32` row using an RGBA8 alpha channel:
 /// `dst[p] *= 1.0 - src_rgba8[p * 4 + 3] as f32 * scale` when alpha > 0.
 #[inline]
