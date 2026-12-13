@@ -3144,6 +3144,7 @@ mod tests {
 
     #[test]
     fn bitmap_coverage_samples_registered_mask() {
+        let _guard = lock_bitmap_mask_registry_for_test();
         register_test_bitmap("sel_test_bm1", 40, 40, 255);
         let s = bitmap_shape([20, 20, 40, 40], "sel_test_bm1", "new");
         assert_eq!(s.coverage(30.0, 30.0), 1.0);
@@ -3156,6 +3157,7 @@ mod tests {
 
     #[test]
     fn bitmap_half_coverage_interpolates() {
+        let _guard = lock_bitmap_mask_registry_for_test();
         register_test_bitmap("sel_test_bm_half", 10, 10, 128);
         let s = bitmap_shape([0, 0, 10, 10], "sel_test_bm_half", "new");
         let c = s.coverage(5.0, 5.0);
@@ -3168,6 +3170,7 @@ mod tests {
     /// 判据 3：几何 + 位图、位图 + 位图的布尔组合。
     #[test]
     fn bitmap_boolean_ops_with_geometry() {
+        let _guard = lock_bitmap_mask_registry_for_test();
         register_test_bitmap("sel_test_b1", 40, 40, 255);
         register_test_bitmap("sel_test_b2", 40, 40, 255);
         let mut set = SelectionSet::new();
@@ -3210,6 +3213,7 @@ mod tests {
 
     #[test]
     fn ensure_bitmap_masks_registered_loads_from_store() {
+        let _guard = lock_bitmap_mask_registry_for_test();
         let data = vec![200u8; 16 * 16];
         let png = decode_png_l8(&crate::png::encode_png_l8(16, 16, &data).expect("编码不会失败"))
             .expect("自己编的必须能解");
@@ -3369,6 +3373,12 @@ mod tests {
 }
 
 #[cfg(test)]
+fn lock_bitmap_mask_registry_for_test() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
 mod bitmap_mask_registry_tests {
     //! **N3B-01 判据**（第三轮复审 P1）：位图掩膜注册表必须有上限。
 
@@ -3390,6 +3400,7 @@ mod bitmap_mask_registry_tests {
 
     #[test]
     fn count_never_exceeds_the_cap() {
+        let _guard = super::lock_bitmap_mask_registry_for_test();
         let total = MAX_REGISTERED_MASKS + 16;
         for i in 0..total {
             register_bitmap_mask(format!("cap_{i}"), dummy(1));
@@ -3406,6 +3417,7 @@ mod bitmap_mask_registry_tests {
 
     #[test]
     fn oldest_is_evicted_first() {
+        let _guard = super::lock_bitmap_mask_registry_for_test();
         let total = MAX_REGISTERED_MASKS + 8;
         for i in 0..total {
             register_bitmap_mask(format!("fifo_{i}"), dummy(1));
@@ -3427,6 +3439,7 @@ mod bitmap_mask_registry_tests {
     /// 复现：一次批量预热超过上限的位图选区 ⇒ 最早的一条被 FIFO 淘汰，
     #[test]
     fn bulk_ensure_over_capacity_silently_drops_earliest_masks() {
+        let _guard = super::lock_bitmap_mask_registry_for_test();
         let names: Vec<String> = (0..=MAX_REGISTERED_MASKS)
             .map(|i| format!("repro_drop_{i}"))
             .collect();
@@ -3483,6 +3496,7 @@ mod bitmap_mask_registry_tests {
 
     #[test]
     fn explicit_unregister_frees_immediately() {
+        let _guard = super::lock_bitmap_mask_registry_for_test();
         register_bitmap_mask("solo".to_owned(), dummy(2));
         assert!(get_bitmap_mask("solo").is_some(), "注册后应能查到");
         unregister_bitmap_mask("solo");
