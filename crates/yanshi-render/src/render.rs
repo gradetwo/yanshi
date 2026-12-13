@@ -248,9 +248,11 @@ const BELOW_TILE_BUDGET: usize = 256;
 /// **★ 默认带数上限 ✗ ★**（第 23 轮 ✓；**实测驱动 ✓）。
 pub const DEFAULT_BAND_CAP: usize = 2;
 
+#[cfg(test)]
 const CANVAS_BRUSH_MARKERS: [&str; 6] =
     ["smudge", "watercolor", "watercolour", "oil", "涂抹", "水彩"];
 
+#[cfg(test)]
 fn contains_marker(text: &str, needle: &str) -> bool {
     if needle.is_ascii() {
         let needle = needle.as_bytes();
@@ -262,18 +264,44 @@ fn contains_marker(text: &str, needle: &str) -> bool {
     }
 }
 
+#[inline]
+fn str_mentions_canvas_brush(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    if n < 3 {
+        return false;
+    }
+    let mut non_ascii = false;
+    for i in 0..n {
+        let b = bytes[i];
+        if b >= 0x80 {
+            non_ascii = true;
+            continue;
+        }
+        match b | 0x20 {
+            b'o' if i + 3 <= n && bytes[i..i + 3].eq_ignore_ascii_case(b"oil") => return true,
+            b's' if i + 6 <= n && bytes[i..i + 6].eq_ignore_ascii_case(b"smudge") => return true,
+            b'w' => {
+                if i + 10 <= n && bytes[i..i + 10].eq_ignore_ascii_case(b"watercolor") {
+                    return true;
+                }
+                if i + 11 <= n && bytes[i..i + 11].eq_ignore_ascii_case(b"watercolour") {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    non_ascii && (text.contains("涂抹") || text.contains("水彩"))
+}
+
 fn value_mentions_canvas_brush(value: &Value) -> bool {
     match value {
-        Value::String(text) => CANVAS_BRUSH_MARKERS
-            .iter()
-            .any(|marker| contains_marker(text, marker)),
+        Value::String(text) => str_mentions_canvas_brush(text),
         Value::Array(items) => items.iter().any(value_mentions_canvas_brush),
-        Value::Object(map) => map.iter().any(|(key, item)| {
-            CANVAS_BRUSH_MARKERS
-                .iter()
-                .any(|marker| contains_marker(key, marker))
-                || value_mentions_canvas_brush(item)
-        }),
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, item)| str_mentions_canvas_brush(key) || value_mentions_canvas_brush(item)),
         _ => false,
     }
 }
@@ -1342,8 +1370,8 @@ impl Renderer {
     }
 
     /// **早裁包围盒**（在 [`Self::prep_entry`] **之前**给出与今日裁剪**同一口径**的盒子）。
-    fn early_bbox(
-        &self,
+    fn early_bbox_with_cache(
+        cache: Option<&mut crate::prep_cache::PrepCache>,
         state: &yanshi_core::DocumentState,
         object: &yanshi_core::Object,
     ) -> Option<Bbox> {
@@ -1354,19 +1382,28 @@ impl Renderer {
         ) {
             return None;
         }
-        if self.prep_cache_enabled {
-            if let Ok(cache) = self.prep_cache.lock() {
-                if let Some(bbox) = cache.lookup_bbox(object) {
-                    return bbox;
-                }
+        if let Some(cache) = cache {
+            if let Some(bbox) = cache.lookup_bbox(object) {
+                return bbox;
             }
             let bbox = crate::object::object_bbox_in(state, object);
-            if let Ok(mut cache) = self.prep_cache.lock() {
-                cache.store_bbox(object, bbox);
-            }
+            cache.store_bbox(object, bbox);
             return bbox;
         }
         crate::object::object_bbox_in(state, object)
+    }
+
+    fn early_bbox(
+        &self,
+        state: &yanshi_core::DocumentState,
+        object: &yanshi_core::Object,
+    ) -> Option<Bbox> {
+        if self.prep_cache_enabled {
+            if let Ok(mut cache) = self.prep_cache.lock() {
+                return Self::early_bbox_with_cache(Some(&mut cache), state, object);
+            }
+        }
+        Self::early_bbox_with_cache(None, state, object)
     }
 
     /// **取单个对象的预处理结果**（解析后图元＋包围盒，#1 第一期）：
@@ -1959,6 +1996,11 @@ impl Renderer {
         let color_space = format!("{:?}", state.color_space);
         {
             let mut fp_cache_guard = self.fp_cache.lock().ok();
+            let mut prep_cache_guard = if self.prep_cache_enabled {
+                self.prep_cache.lock().ok()
+            } else {
+                None
+            };
             for &layer in &alive_layers {
                 if let Some(only) = self.only_layer.as_deref() {
                     if layer.id != only {
@@ -2002,9 +2044,11 @@ impl Renderer {
                     if obj.object_type == yanshi_core::ObjectType::RasterPatch {
                         continue;
                     }
-                    let outside = self.early_bbox(state, obj).is_some_and(|bbox| {
-                        !(bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&smudge_region))
-                    });
+                    let outside =
+                        Self::early_bbox_with_cache(prep_cache_guard.as_deref_mut(), state, obj)
+                            .is_some_and(|bbox| {
+                                !(bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&smudge_region))
+                            });
                     if outside {
                         continue;
                     }
@@ -2055,7 +2099,12 @@ impl Renderer {
                 .unwrap_or(visible_layer_ids.len().saturating_sub(1)),
             None => visible_layer_ids.len().saturating_sub(1),
         };
-        let sig: Vec<String> = visible_ids.iter().take(split).cloned().collect();
+        let mut tail_ids = if split < visible_ids.len() {
+            visible_ids.split_off(split)
+        } else {
+            Vec::new()
+        };
+        let sig: Vec<String> = visible_ids;
         let below_has_content = visible_has_objects.iter().take(split).any(|has| *has);
         if let Ok(probe) = std::env::var("YANSHI_BELOW_PROBE") {
             use std::io::Write;
@@ -2089,7 +2138,11 @@ impl Renderer {
         let cacheable = step == 1 && split > 0 && !except_seen;
         let above_wanted = cacheable && visible_opacity.get(split).is_some_and(|o| *o < 1.0);
         let mut above_acc: Option<crate::buffer::Buffer> = None;
-        let above_sig: Vec<String> = visible_ids.iter().skip(split + 1).cloned().collect();
+        let above_sig: Vec<String> = if tail_ids.len() > 1 {
+            tail_ids.split_off(1)
+        } else {
+            Vec::new()
+        };
         let mut above_ready = false;
         let mut want_tiles: Vec<(i64, i64)> = Vec::new();
         let mut reused = false;
@@ -2112,68 +2165,157 @@ impl Renderer {
                     }
                 }
             }
+            let partial_enabled = !env_no_partial_below();
             let mut available = 0usize;
-            let mut cached_tiles: Vec<((i64, i64), crate::buffer::Buffer)> = Vec::new();
             let mut missing_tiles: Vec<(i64, i64)> = Vec::new();
+            let mut copied_full_in_place = false;
             let ready = match below.lock() {
-                Ok(guard) => match guard.as_ref() {
-                    Some(c) => match tiles_for_sig(c, &sig) {
-                        Some((tiles, empty)) => {
-                            for k in &want_tiles {
-                                match tiles.iter().find(|(t, _)| t == k) {
-                                    Some((_, b)) => {
-                                        let cell_x0 = k.0 as f64;
-                                        let cell_y0 = k.1 as f64;
-                                        let cell_x1 = cell_x0 + BELOW_TILE as f64;
-                                        let cell_y1 = cell_y0 + BELOW_TILE as f64;
-                                        let need_x0 = cell_x0.max(want.x);
-                                        let need_y0 = cell_y0.max(want.y);
-                                        let need_x1 = cell_x1.min(want.x + want.w);
-                                        let need_y1 = cell_y1.min(want.y + want.h);
-                                        let bb = b.bbox();
-                                        if let Some(path) = probe_path.as_deref() {
-                                            use std::io::Write;
-                                            if let Ok(mut f) = std::fs::OpenOptions::new()
-                                                .create(true)
-                                                .append(true)
-                                                .open(path)
-                                            {
-                                                let line = format!(
-                                                    "READPICK key={k:?} bw={} bh={} need=({need_x0},{need_y0},{need_x1},{need_y1})\n",
-                                                    bb.w, bb.h
-                                                );
-                                                let _ = f.write_all(line.as_bytes());
+                Ok(mut guard) => match guard.as_mut() {
+                    Some(c) => {
+                        let (is_ready, did_full) = match tiles_for_sig(c, &sig) {
+                            Some((tiles, empty)) => {
+                                let mut covered_indices: Vec<usize> =
+                                    Vec::with_capacity(want_tiles.len());
+                                for k in &want_tiles {
+                                    match tiles.iter().position(|(t, _)| t == k) {
+                                        Some(idx) => {
+                                            let b = &tiles[idx].1;
+                                            let cell_x0 = k.0 as f64;
+                                            let cell_y0 = k.1 as f64;
+                                            let cell_x1 = cell_x0 + BELOW_TILE as f64;
+                                            let cell_y1 = cell_y0 + BELOW_TILE as f64;
+                                            let need_x0 = cell_x0.max(want.x);
+                                            let need_y0 = cell_y0.max(want.y);
+                                            let need_x1 = cell_x1.min(want.x + want.w);
+                                            let need_y1 = cell_y1.min(want.y + want.h);
+                                            let bb = b.bbox();
+                                            if let Some(path) = probe_path.as_deref() {
+                                                use std::io::Write;
+                                                if let Ok(mut f) = std::fs::OpenOptions::new()
+                                                    .create(true)
+                                                    .append(true)
+                                                    .open(path)
+                                                {
+                                                    let line = format!(
+                                                        "READPICK key={k:?} bw={} bh={} need=({need_x0},{need_y0},{need_x1},{need_y1})
+",
+                                                        bb.w, bb.h
+                                                    );
+                                                    let _ = f.write_all(line.as_bytes());
+                                                }
+                                            }
+                                            let covers = need_x1 > need_x0
+                                                && need_y1 > need_y0
+                                                && bb.x <= need_x0 + 1.0
+                                                && bb.y <= need_y0 + 1.0
+                                                && bb.x + bb.w >= need_x1 - 1.0
+                                                && bb.y + bb.h >= need_y1 - 1.0;
+                                            if covers {
+                                                available += 1;
+                                                covered_indices.push(idx);
+                                            } else {
+                                                missing_tiles.push(*k);
                                             }
                                         }
-                                        let covers = need_x1 > need_x0
-                                            && need_y1 > need_y0
-                                            && bb.x <= need_x0 + 1.0
-                                            && bb.y <= need_y0 + 1.0
-                                            && bb.x + bb.w >= need_x1 - 1.0
-                                            && bb.y + bb.h >= need_y1 - 1.0;
-                                        if covers {
-                                            available += 1;
-                                            cached_tiles.push((*k, b.clone()));
-                                        } else {
-                                            missing_tiles.push(*k);
-                                        }
-                                    }
-                                    None => {
-                                        if empty.contains(k) {
-                                            available += 1;
-                                        } else {
-                                            missing_tiles.push(*k);
+                                        None => {
+                                            if empty.contains(k) {
+                                                available += 1;
+                                            } else {
+                                                missing_tiles.push(*k);
+                                            }
                                         }
                                     }
                                 }
+                                let is_ready = available == want_tiles.len();
+                                if is_ready {
+                                    // 全命中：原地直接从借用 tile 拷贝进 accumulation，零 Buffer 克隆、零二次加锁。
+                                    let ob = accumulation.bbox();
+                                    let ow = ob.w as i64;
+                                    let oh = ob.h as i64;
+                                    let dst = accumulation.pixels_mut();
+                                    for &idx in &covered_indices {
+                                        let buf = &tiles[idx].1;
+                                        let bb = buf.bbox();
+                                        let ox = bb.x as i64 - ob.x as i64;
+                                        let oy = bb.y as i64 - ob.y as i64;
+                                        let bw = bb.w as i64;
+                                        let bh = bb.h as i64;
+                                        let src = buf.as_f32();
+                                        let y_start = (-oy).max(0).min(bh);
+                                        let y_end = (oh - oy).max(0).min(bh);
+                                        let x_start = (-ox).max(0).min(bw);
+                                        let x_end = (ow - ox).max(0).min(bw);
+                                        if y_start < y_end && x_start < x_end {
+                                            let len = ((x_end - x_start) * 4) as usize;
+                                            for row in y_start..y_end {
+                                                let si = ((row * bw + x_start) * 4) as usize;
+                                                let di =
+                                                    (((oy + row) * ow + ox + x_start) * 4) as usize;
+                                                dst[di..di + len]
+                                                    .copy_from_slice(&src[si..si + len]);
+                                            }
+                                        }
+                                    }
+                                    (true, true)
+                                } else {
+                                    if partial_enabled && available > 0 && !missing_tiles.is_empty()
+                                    {
+                                        // 部分命中：同样原地从借用 tile 拷贝进 accumulation，免除 tile Buffer 克隆。
+                                        let acc_box = accumulation.bbox();
+                                        let acc_box_w = acc_box.w as usize;
+                                        let acc_box_h = acc_box.h as usize;
+                                        let acc_pixels = accumulation.pixels_mut();
+                                        for &idx in &covered_indices {
+                                            let tile = &tiles[idx].1;
+                                            let tb = tile.bbox();
+                                            let tw = tb.w as usize;
+                                            let th = tb.h as usize;
+                                            let off_x = tb.x as i64 - acc_box.x as i64;
+                                            let off_y = tb.y as i64 - acc_box.y as i64;
+                                            let src_x0 = (-off_x).max(0) as usize;
+                                            let src_y0 = (-off_y).max(0) as usize;
+                                            let dst_x0 = off_x.max(0) as usize;
+                                            let dst_y0 = off_y.max(0) as usize;
+                                            if src_x0 >= tw || src_y0 >= th {
+                                                continue;
+                                            }
+                                            let cols =
+                                                (tw - src_x0).min(acc_box_w.saturating_sub(dst_x0));
+                                            let rows =
+                                                (th - src_y0).min(acc_box_h.saturating_sub(dst_y0));
+                                            if cols == 0 || rows == 0 {
+                                                continue;
+                                            }
+                                            let tile_pixels = tile.as_f32();
+                                            for y in 0..rows {
+                                                let d0 = ((dst_y0 + y) * acc_box_w + dst_x0) * 4;
+                                                let s0 = ((src_y0 + y) * tw + src_x0) * 4;
+                                                if d0 + cols * 4 <= acc_pixels.len()
+                                                    && s0 + cols * 4 <= tile_pixels.len()
+                                                {
+                                                    acc_pixels[d0..d0 + cols * 4].copy_from_slice(
+                                                        &tile_pixels[s0..s0 + cols * 4],
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                    (false, false)
+                                }
                             }
-                            available == want_tiles.len()
+                            None => {
+                                missing_tiles = want_tiles.clone();
+                                (false, false)
+                            }
+                        };
+                        if did_full {
+                            for key in &want_tiles {
+                                c.touch(*key);
+                            }
+                            copied_full_in_place = true;
                         }
-                        None => {
-                            missing_tiles = want_tiles.clone();
-                            false
-                        }
-                    },
+                        is_ready
+                    }
                     _ => {
                         missing_tiles = want_tiles.clone();
                         false
@@ -2208,7 +2350,6 @@ impl Renderer {
                 want.w.ceil() as i64,
                 want.h.ceil() as i64,
             );
-            let partial_enabled = !env_no_partial_below();
             partial_below = if partial_enabled && cacheable && !ready && available > 0 {
                 stats.below_recompute_bbox.map(|(x, y, w, h)| {
                     yanshi_core::Bbox::new(x as f64, y as f64, w as f64, h as f64)
@@ -2228,38 +2369,6 @@ impl Renderer {
                         )
                     })
                     .collect();
-                let acc_box = accumulation.bbox();
-                let acc_box_w = acc_box.w as usize;
-                let acc_box_h = acc_box.h as usize;
-                for (_key, tile) in &cached_tiles {
-                    let tb = tile.bbox();
-                    let tw = tb.w as usize;
-                    let th = tb.h as usize;
-                    let off_x = tb.x as i64 - acc_box.x as i64;
-                    let off_y = tb.y as i64 - acc_box.y as i64;
-                    let src_x0 = (-off_x).max(0) as usize;
-                    let src_y0 = (-off_y).max(0) as usize;
-                    let dst_x0 = off_x.max(0) as usize;
-                    let dst_y0 = off_y.max(0) as usize;
-                    if src_x0 >= tw || src_y0 >= th {
-                        continue;
-                    }
-                    let cols = (tw - src_x0).min(acc_box_w.saturating_sub(dst_x0));
-                    let rows = (th - src_y0).min(acc_box_h.saturating_sub(dst_y0));
-                    if cols == 0 || rows == 0 {
-                        continue;
-                    }
-                    let tile_pixels = tile.as_f32();
-                    let acc_pixels = accumulation.pixels_mut();
-                    for y in 0..rows {
-                        let d0 = ((dst_y0 + y) * acc_box_w + dst_x0) * 4;
-                        let s0 = ((src_y0 + y) * tw + src_x0) * 4;
-                        if d0 + cols * 4 <= acc_pixels.len() && s0 + cols * 4 <= tile_pixels.len() {
-                            acc_pixels[d0..d0 + cols * 4]
-                                .copy_from_slice(&tile_pixels[s0..s0 + cols * 4]);
-                        }
-                    }
-                }
                 stats.below_tiles_reused = available;
             }
             if let Some(path) = probe_path.as_deref() {
@@ -2380,56 +2489,10 @@ impl Renderer {
                     let _ = f.write_all(line.as_bytes()); // ★ 行原子 ⇒ 不再交错 ★
                 }
             }
-            let cached = if ready {
-                below.lock().ok().and_then(|g| {
-                    let c = g.as_ref()?;
-                    let (tiles, empty) = tiles_for_sig(c, &sig)?;
-                    let mut out = accumulation.clone();
-                    for k in &want_tiles {
-                        if empty.contains(k) {
-                            continue;
-                        }
-                        let (_, buf) = tiles.iter().find(|(t, _)| t == k)?;
-                        let ob = out.bbox();
-                        let bb = buf.bbox();
-                        let ox = bb.x as i64 - ob.x as i64;
-                        let oy = bb.y as i64 - ob.y as i64;
-                        let ow = ob.w as i64;
-                        let oh = ob.h as i64;
-                        let bw = bb.w as i64;
-                        let bh = bb.h as i64;
-                        let dst = out.pixels_mut();
-                        let src = buf.as_f32();
-                        let y_start = (-oy).max(0).min(bh);
-                        let y_end = (oh - oy).max(0).min(bh);
-                        let x_start = (-ox).max(0).min(bw);
-                        let x_end = (ow - ox).max(0).min(bw);
-                        if y_start < y_end && x_start < x_end {
-                            for row in y_start..y_end {
-                                let si = ((row * bw + x_start) * 4) as usize;
-                                let di = (((oy + row) * ow + ox + x_start) * 4) as usize;
-                                let len = ((x_end - x_start) * 4) as usize;
-                                dst[di..di + len].copy_from_slice(&src[si..si + len]);
-                            }
-                        }
-                    }
-                    Some(out)
-                })
-            } else {
-                None
-            };
-            if let Some(buf) = cached {
-                accumulation = buf;
+            if copied_full_in_place {
                 note_below_reuse();
                 reused = true;
                 stats.below_tiles_reused = stats.below_tiles_wanted;
-                if let Ok(mut guard) = below.lock() {
-                    if let Some(c) = guard.as_mut() {
-                        for key in want_tiles.iter() {
-                            c.touch(*key);
-                        }
-                    }
-                }
             }
             if let Some(path) = probe_path.as_deref() {
                 use std::io::Write;
@@ -2859,7 +2922,6 @@ impl Renderer {
         _acc_timer.after_cache =
             Some(crate::probe::ProbeClock::now().duration_since(_acc_timer.started));
         if above_wanted {
-            let above_sig: Vec<String> = visible_ids.iter().skip(split + 1).cloned().collect();
             if let Some(above_acc) = above_acc.as_ref() {
                 let ob = above_acc.bbox();
                 let btx = ((ob.x + ob.w).ceil() as i64 - 1).div_euclid(BELOW_TILE)
