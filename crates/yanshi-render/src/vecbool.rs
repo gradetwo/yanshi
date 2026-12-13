@@ -166,7 +166,151 @@ impl NodePool {
 struct Seg {
     a: Point,
     b: Point,
+    dx: f64,
+    dy: f64,
+    len2: f64,
+    scale: f64,
+    bx0: f64,
+    bx1: f64,
+    by0: f64,
+    by1: f64,
     operand: u8,
+}
+
+#[derive(Clone, Copy)]
+struct EdgeBox {
+    ex0: f64,
+    ex1: f64,
+    ey0: f64,
+    ey1: f64,
+    u: usize,
+    v: usize,
+    ax: f64,
+    ay: f64,
+    dx: f64,
+    dy: f64,
+    len2: f64,
+}
+
+#[derive(Clone, Copy)]
+struct FillEdge {
+    xi: f64,
+    yi: f64,
+    xj: f64,
+    yj: f64,
+    y_min: f64,
+    y_max: f64,
+    x_max: f64,
+}
+
+struct IndexedRings {
+    edges: Vec<FillEdge>,
+    prefix_max_y_max: Vec<f64>,
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+}
+
+impl IndexedRings {
+    fn build(rings: &[Vec<Point>]) -> Self {
+        let total: usize = rings.iter().map(Vec::len).sum();
+        let mut edges = Vec::with_capacity(total);
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for ring in rings {
+            let count = ring.len();
+            if count < 2 {
+                continue;
+            }
+            let mut j = count - 1;
+            for i in 0..count {
+                let (xi, yi) = ring[i];
+                let (xj, yj) = ring[j];
+                if xi < min_x {
+                    min_x = xi;
+                }
+                if xi > max_x {
+                    max_x = xi;
+                }
+                if yi < min_y {
+                    min_y = yi;
+                }
+                if yi > max_y {
+                    max_y = yi;
+                }
+                if yi != yj {
+                    edges.push(FillEdge {
+                        xi,
+                        yi,
+                        xj,
+                        yj,
+                        y_min: yi.min(yj),
+                        y_max: yi.max(yj),
+                        x_max: xi.max(xj),
+                    });
+                }
+                j = i;
+            }
+        }
+        edges.sort_unstable_by(|a, b| {
+            a.y_min
+                .partial_cmp(&b.y_min)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let mut prefix_max_y_max = Vec::with_capacity(edges.len());
+        let mut run = f64::NEG_INFINITY;
+        for e in &edges {
+            if e.y_max > run {
+                run = e.y_max;
+            }
+            prefix_max_y_max.push(run);
+        }
+        Self {
+            edges,
+            prefix_max_y_max,
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+        }
+    }
+
+    #[inline]
+    fn contains(&self, rule: FillRule, p: Point) -> bool {
+        if self.edges.is_empty()
+            || p.0 < self.min_x
+            || p.0 > self.max_x
+            || p.1 < self.min_y
+            || p.1 > self.max_y
+        {
+            return false;
+        }
+        let hi = self.edges.partition_point(|e| e.y_min <= p.1);
+        let mut crossings: i64 = 0;
+        let mut winding: i64 = 0;
+        let mut k = hi;
+        while k > 0 {
+            k -= 1;
+            if self.prefix_max_y_max[k] <= p.1 {
+                break;
+            }
+            let e = &self.edges[k];
+            if e.y_max > p.1 && e.x_max > p.0 && (e.yi > p.1) != (e.yj > p.1) {
+                let t = (p.1 - e.yi) / (e.yj - e.yi);
+                if p.0 < e.xi + t * (e.xj - e.xi) {
+                    crossings += 1;
+                    winding += if e.yj > e.yi { 1 } else { -1 };
+                }
+            }
+        }
+        match rule {
+            FillRule::EvenOdd => crossings % 2 == 1,
+            FillRule::NonZero => winding != 0,
+        }
+    }
 }
 
 fn point_on_segment(p: Point, a: Point, b: Point) -> bool {
@@ -181,15 +325,19 @@ fn point_on_segment(p: Point, a: Point, b: Point) -> bool {
         && p.1 <= a.1.max(b.1) + T_EPS
 }
 
-fn point_segment_distance(p: Point, a: Point, b: Point) -> f64 {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let len2 = dx * dx + dy * dy;
-    if len2 <= 0.0 {
-        return ((p.0 - a.0) * (p.0 - a.0) + (p.1 - a.1) * (p.1 - a.1)).sqrt();
+#[inline(always)]
+fn point_edge_distance_sq(p: Point, eb: &EdgeBox) -> f64 {
+    if eb.len2 <= 0.0 {
+        let ex = p.0 - eb.ax;
+        let ey = p.1 - eb.ay;
+        return ex * ex + ey * ey;
     }
-    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0);
-    let (qx, qy) = (a.0 + t * dx, a.1 + t * dy);
-    ((p.0 - qx) * (p.0 - qx) + (p.1 - qy) * (p.1 - qy)).sqrt()
+    let t = (((p.0 - eb.ax) * eb.dx + (p.1 - eb.ay) * eb.dy) / eb.len2).clamp(0.0, 1.0);
+    let qx = eb.ax + t * eb.dx;
+    let qy = eb.ay + t * eb.dy;
+    let ex = p.0 - qx;
+    let ey = p.1 - qy;
+    ex * ex + ey * ey
 }
 
 fn clockwise_before(reference: Point, x: Point, y: Point) -> bool {
@@ -237,9 +385,23 @@ pub fn boolean_rings(
                 if (p.0 - q.0).abs() <= SNAP && (p.1 - q.1).abs() <= SNAP {
                     continue;
                 }
+                let dx = q.0 - p.0;
+                let dy = q.1 - p.1;
+                let len2 = dx * dx + dy * dy;
+                let scale = len2.sqrt().max(1.0);
+                let pad_x = dx.abs() * (2.0 * T_EPS) + 2.0 * SNAP + 1e-6;
+                let pad_y = dy.abs() * (2.0 * T_EPS) + 2.0 * SNAP + 1e-6;
                 segs.push(Seg {
                     a: p,
                     b: q,
+                    dx,
+                    dy,
+                    len2,
+                    scale,
+                    bx0: p.0.min(q.0) - pad_x,
+                    bx1: p.0.max(q.0) + pad_x,
+                    by0: p.1.min(q.1) - pad_y,
+                    by1: p.1.max(q.1) + pad_y,
                     operand,
                 });
             }
@@ -254,17 +416,56 @@ pub fn boolean_rings(
         });
     }
 
+    // Build X-sorted sweep index so intersection discovery is O(N log N + K)
+    // while preserving exact original `j` order for deterministic NodePool IDs.
+    let mut seg_by_x: Vec<usize> = (0..segs.len()).collect();
+    seg_by_x.sort_unstable_by(|&a, &b| {
+        segs[a]
+            .bx0
+            .partial_cmp(&segs[b].bx0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut seg_prefix_max_bx1: Vec<f64> = Vec::with_capacity(segs.len());
+    let mut run_bx1 = f64::NEG_INFINITY;
+    for &idx in &seg_by_x {
+        if segs[idx].bx1 > run_bx1 {
+            run_bx1 = segs[idx].bx1;
+        }
+        seg_prefix_max_bx1.push(run_bx1);
+    }
+
     let mut pool = NodePool::new();
-    let mut atomic: HashMap<(usize, usize), (i32, i32)> = HashMap::new();
+    let mut atomic: HashMap<(usize, usize), (i32, i32)> = HashMap::with_capacity(segs.len() * 2);
+    let mut cand_j: Vec<usize> = Vec::with_capacity(32);
+    let mut cuts: Vec<(f64, usize)> = Vec::with_capacity(32);
+    let mut merged: Vec<(f64, usize)> = Vec::with_capacity(32);
     for i in 0..segs.len() {
         let s = segs[i];
-        let (dx, dy) = (s.b.0 - s.a.0, s.b.1 - s.a.1);
-        let mut cuts: Vec<(f64, usize)> = vec![(0.0, pool.intern(s.a)), (1.0, pool.intern(s.b))];
-        for (j, &o) in segs.iter().enumerate() {
-            if i == j {
+        let (dx, dy) = (s.dx, s.dy);
+        cuts.clear();
+        cuts.push((0.0, pool.intern(s.a)));
+        cuts.push((1.0, pool.intern(s.b)));
+        cand_j.clear();
+        let hi = seg_by_x.partition_point(|&j| segs[j].bx0 <= s.bx1);
+        let mut k = hi;
+        while k > 0 {
+            k -= 1;
+            if seg_prefix_max_bx1[k] < s.bx0 {
+                break;
+            }
+            let j = seg_by_x[k];
+            if j == i {
                 continue;
             }
-            let (ex, ey) = (o.b.0 - o.a.0, o.b.1 - o.a.1);
+            let o = &segs[j];
+            if o.bx1 >= s.bx0 && o.by1 >= s.by0 && o.by0 <= s.by1 {
+                cand_j.push(j);
+            }
+        }
+        cand_j.sort_unstable();
+        for &j in &cand_j {
+            let o = segs[j];
+            let (ex, ey) = (o.dx, o.dy);
             let denom = dx * ey - dy * ex;
             if denom.abs() > 1e-12 {
                 let (fx, fy) = (o.a.0 - s.a.0, o.a.1 - s.a.1);
@@ -278,12 +479,11 @@ pub fn boolean_rings(
                 }
             } else {
                 let cross = dx * (o.a.1 - s.a.1) - dy * (o.a.0 - s.a.0);
-                let scale = (dx * dx + dy * dy).sqrt().max(1.0);
-                if cross.abs() <= T_EPS * scale {
+                if cross.abs() <= T_EPS * s.scale {
                     for endpoint in [o.a, o.b] {
                         if point_on_segment(endpoint, s.a, s.b) {
-                            let len2 = dx * dx + dy * dy;
-                            let t = ((endpoint.0 - s.a.0) * dx + (endpoint.1 - s.a.1) * dy) / len2;
+                            let t =
+                                ((endpoint.0 - s.a.0) * dx + (endpoint.1 - s.a.1) * dy) / s.len2;
                             let id = pool.intern(endpoint);
                             cuts.push((t.clamp(0.0, 1.0), id));
                         }
@@ -292,8 +492,8 @@ pub fn boolean_rings(
             }
         }
         cuts.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
-        let mut merged: Vec<(f64, usize)> = Vec::with_capacity(cuts.len());
-        for cut in cuts {
+        merged.clear();
+        for &cut in &cuts {
             if let Some(last) = merged.last() {
                 if (last.0 - cut.0).abs() <= T_EPS {
                     continue;
@@ -344,39 +544,138 @@ pub fn boolean_rings(
             edges[he / 2].0
         }
     };
-    let a_refs: Vec<&[Point]> = a_rings.iter().map(Vec::as_slice).collect();
-    let b_refs: Vec<&[Point]> = b_rings.iter().map(Vec::as_slice).collect();
+
+    // Build spatial indices for O(log N) exact dmin and fill-containment queries.
+    let mut nodes_by_x: Vec<(f64, f64, usize)> = pool
+        .points
+        .iter()
+        .enumerate()
+        .map(|(id, &(x, y))| (x, y, id))
+        .collect();
+    nodes_by_x.sort_unstable_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut edges_by_x: Vec<EdgeBox> = edges
+        .iter()
+        .map(|&(u, v)| {
+            let a = pool.points[u];
+            let b = pool.points[v];
+            let dx = b.0 - a.0;
+            let dy = b.1 - a.1;
+            EdgeBox {
+                ex0: a.0.min(b.0),
+                ex1: a.0.max(b.0),
+                ey0: a.1.min(b.1),
+                ey1: a.1.max(b.1),
+                u,
+                v,
+                ax: a.0,
+                ay: a.1,
+                dx,
+                dy,
+                len2: dx * dx + dy * dy,
+            }
+        })
+        .collect();
+    edges_by_x.sort_unstable_by(|a, b| {
+        a.ex0
+            .partial_cmp(&b.ex0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut edge_prefix_max_ex1: Vec<f64> = Vec::with_capacity(edges_by_x.len());
+    let mut run_ex1 = f64::NEG_INFINITY;
+    for eb in &edges_by_x {
+        if eb.ex1 > run_ex1 {
+            run_ex1 = eb.ex1;
+        }
+        edge_prefix_max_ex1.push(run_ex1);
+    }
+
+    let idx_a = IndexedRings::build(&a_rings);
+    let idx_b = IndexedRings::build(&b_rings);
+
     let mut selected_left: Vec<bool> = vec![false; half_count];
-    for (he, slot) in selected_left.iter_mut().enumerate() {
-        let (from, to) = (pool.points[he_from(he)], pool.points[he_to(he)]);
+    for (e_idx, &(eu, ev)) in edges.iter().enumerate() {
+        let (from, to) = (pool.points[eu], pool.points[ev]);
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let len = (dx * dx + dy * dy).sqrt();
         let mid = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
         let mut dmin = len / 2.0;
-        for (id, &node) in pool.points.iter().enumerate() {
-            if id == he_from(he) || id == he_to(he) {
+        let mut dmin_sq = dmin * dmin;
+
+        // Exact nearest node search via X-sorted binary search.
+        let pos = nodes_by_x.partition_point(|n| n.0 < mid.0);
+        for &(nx, ny, id) in &nodes_by_x[pos..] {
+            let ddx = nx - mid.0;
+            if ddx >= dmin {
+                break;
+            }
+            if id == eu || id == ev {
                 continue;
             }
-            let d =
-                ((node.0 - mid.0) * (node.0 - mid.0) + (node.1 - mid.1) * (node.1 - mid.1)).sqrt();
-            if d < dmin {
-                dmin = d;
+            let ddy = ny - mid.1;
+            if ddy.abs() < dmin {
+                let d2 = ddx * ddx + ddy * ddy;
+                if d2 < dmin_sq {
+                    dmin_sq = d2;
+                    dmin = d2.sqrt();
+                }
             }
         }
-        for &(u, v) in &edges {
-            if u == he_from(he) && v == he_to(he) || u == he_to(he) && v == he_from(he) {
+        for &(nx, ny, id) in nodes_by_x[..pos].iter().rev() {
+            let ddx = mid.0 - nx;
+            if ddx >= dmin {
+                break;
+            }
+            if id == eu || id == ev {
                 continue;
             }
-            let d = point_segment_distance(mid, pool.points[u], pool.points[v]);
-            if d < dmin {
-                dmin = d;
+            let ddy = ny - mid.1;
+            if ddy.abs() < dmin {
+                let d2 = ddx * ddx + ddy * ddy;
+                if d2 < dmin_sq {
+                    dmin_sq = d2;
+                    dmin = d2.sqrt();
+                }
             }
         }
+
+        // Exact nearest edge search via X-sorted sweep.
+        let hi = edges_by_x.partition_point(|eb| eb.ex0 <= mid.0 + dmin);
+        let mut k = hi;
+        while k > 0 {
+            k -= 1;
+            if edge_prefix_max_ex1[k] < mid.0 - dmin {
+                break;
+            }
+            let eb = &edges_by_x[k];
+            if eb.u == eu && eb.v == ev {
+                continue;
+            }
+            if eb.ex1 < mid.0 - dmin || eb.ey1 < mid.1 - dmin || eb.ey0 > mid.1 + dmin {
+                continue;
+            }
+            let d2 = point_edge_distance_sq(mid, eb);
+            if d2 < dmin_sq {
+                dmin_sq = d2;
+                dmin = d2.sqrt();
+            }
+        }
+
         let eps = if dmin > 1e-9 { dmin / 4.0 } else { 1e-9 };
-        let sample = (mid.0 - dy / len * eps, mid.1 + dx / len * eps);
-        let in_a = rings_fill_contains(&a_refs, rule_a, sample);
-        let in_b = rings_fill_contains(&b_refs, rule_b, sample);
-        *slot = combine(mode, in_a, in_b);
+        let off_x = dy / len * eps;
+        let off_y = dx / len * eps;
+        let sample_fwd = (mid.0 - off_x, mid.1 + off_y);
+        selected_left[e_idx * 2] = combine(
+            mode,
+            idx_a.contains(rule_a, sample_fwd),
+            idx_b.contains(rule_b, sample_fwd),
+        );
+        let sample_rev = (mid.0 + off_x, mid.1 - off_y);
+        selected_left[e_idx * 2 + 1] = combine(
+            mode,
+            idx_a.contains(rule_a, sample_rev),
+            idx_b.contains(rule_b, sample_rev),
+        );
     }
 
     let is_boundary = |he: usize| -> bool { selected_left[he] && !selected_left[he ^ 1] };
@@ -406,9 +705,9 @@ pub fn boolean_rings(
                 pool.points[he_from(cur)].0 - pool.points[node].0,
                 pool.points[he_from(cur)].1 - pool.points[node].1,
             );
-            let candidates = outgoing.get(&node).cloned().unwrap_or_default();
+            let candidates = outgoing.get(&node).map(Vec::as_slice).unwrap_or(&[]);
             let mut next: Option<usize> = None;
-            for &cand in &candidates {
+            for &cand in candidates {
                 if cand == start && ring.len() >= 2 {
                     next = Some(cand);
                     break;

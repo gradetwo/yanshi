@@ -1032,7 +1032,46 @@ impl Buffer {
         let first_ly = div_ceil_i64(iy0 - self.origin_y, step);
         let last_lx = (ix1 - 1 - self.origin_x) / step;
         let last_ly = (iy1 - 1 - self.origin_y) / step;
+        if first_lx > last_lx || first_ly > last_ly {
+            return;
+        }
         let decode_table = crate::color::srgb_decode_table();
+        let dst_row_len = self.width as usize * 4;
+        let src_w = width as usize;
+        let step_bytes = (step as usize) * 4;
+        let first_col = (self.origin_x + first_lx * step - x) as usize;
+        let last_col = (self.origin_x + last_lx * step - x) as usize;
+        let last_row = (self.origin_y + last_ly * step - y) as usize;
+        let count = (last_lx - first_lx + 1) as usize;
+        let first_lx_u = first_lx as usize;
+        let in_bounds = (last_row * src_w + last_col) * 4 + 3 < rgba8.len();
+        if in_bounds {
+            for ly in first_ly..=last_ly {
+                let row = (self.origin_y + ly * step - y) as usize;
+                let dst_start = (ly as usize) * dst_row_len + first_lx_u * 4;
+                let dst_slice = &mut self.pixels[dst_start..dst_start + count * 4];
+                let mut src_idx = (row * src_w + first_col) * 4;
+                for dst_px in dst_slice.chunks_exact_mut(4) {
+                    let a_u8 = rgba8[src_idx + 3];
+                    if a_u8 != 0 {
+                        let bytes = [rgba8[src_idx], rgba8[src_idx + 1], rgba8[src_idx + 2], a_u8];
+                        let pixel =
+                            crate::color::u8x4_to_linear_premul_with_table(decode_table, bytes);
+                        let sr = pixel[0] * factor;
+                        let sg = pixel[1] * factor;
+                        let sb = pixel[2] * factor;
+                        let sa = pixel[3] * factor;
+                        let inv = 1.0 - sa;
+                        dst_px[0] = sr + dst_px[0] * inv;
+                        dst_px[1] = sg + dst_px[1] * inv;
+                        dst_px[2] = sb + dst_px[2] * inv;
+                        dst_px[3] = sa + dst_px[3] * inv;
+                    }
+                    src_idx += step_bytes;
+                }
+            }
+            return;
+        }
         for ly in first_ly..=last_ly {
             let doc_y = self.origin_y + ly * step;
             let row = doc_y - y;
@@ -1043,17 +1082,16 @@ impl Buffer {
                 if index + 3 >= rgba8.len() {
                     return;
                 }
-                let bytes = [
-                    rgba8[index],
-                    rgba8[index + 1],
-                    rgba8[index + 2],
-                    rgba8[index + 3],
-                ];
+                let a_u8 = rgba8[index + 3];
+                if a_u8 == 0 {
+                    continue;
+                }
+                let bytes = [rgba8[index], rgba8[index + 1], rgba8[index + 2], a_u8];
                 let mut pixel = crate::color::u8x4_to_linear_premul_with_table(decode_table, bytes);
                 for value in pixel.iter_mut() {
                     *value *= factor;
                 }
-                self.blend(lx as u32, ly as u32, pixel);
+                self.blend_at(lx as u32, ly as u32, pixel);
             }
         }
     }
@@ -1164,6 +1202,41 @@ impl Buffer {
         let first_ly = div_ceil_i64(iy0 - self.origin_y, step);
         let last_lx = (ix1 - 1 - self.origin_x) / step;
         let last_ly = (iy1 - 1 - self.origin_y) / step;
+        if first_lx > last_lx || first_ly > last_ly {
+            return;
+        }
+        let dst_row_len = self.width as usize * 4;
+        let src_w = width as usize;
+        let step_bytes = (step as usize) * 4;
+        let first_col = (self.origin_x + first_lx * step - x) as usize;
+        let last_col = (self.origin_x + last_lx * step - x) as usize;
+        let last_row = (self.origin_y + last_ly * step - y) as usize;
+        let count = (last_lx - first_lx + 1) as usize;
+        let first_lx_u = first_lx as usize;
+        let in_bounds = (last_row * src_w + last_col) * 4 + 3 < rgba8.len();
+        if in_bounds {
+            for ly in first_ly..=last_ly {
+                let row = (self.origin_y + ly * step - y) as usize;
+                let dst_start = (ly as usize) * dst_row_len + first_lx_u * 4;
+                let dst_slice = &mut self.pixels[dst_start..dst_start + count * 4];
+                let mut src_idx = (row * src_w + first_col) * 4 + 3;
+                for dst_px in dst_slice.chunks_exact_mut(4) {
+                    let a_u8 = rgba8[src_idx];
+                    if a_u8 != 0 {
+                        let strength = (a_u8 as f32 / 255.0) * factor;
+                        if strength > 0.0 {
+                            let keep = 1.0 - strength;
+                            dst_px[0] *= keep;
+                            dst_px[1] *= keep;
+                            dst_px[2] *= keep;
+                            dst_px[3] *= keep;
+                        }
+                    }
+                    src_idx += step_bytes;
+                }
+            }
+            return;
+        }
         for ly in first_ly..=last_ly {
             let doc_y = self.origin_y + ly * step;
             let row = doc_y - y;
@@ -1174,7 +1247,11 @@ impl Buffer {
                 if index + 3 >= rgba8.len() {
                     return;
                 }
-                let strength = (rgba8[index + 3] as f32 / 255.0) * factor;
+                let a_u8 = rgba8[index + 3];
+                if a_u8 == 0 {
+                    continue;
+                }
+                let strength = (a_u8 as f32 / 255.0) * factor;
                 if strength <= 0.0 {
                     continue;
                 }
@@ -1209,6 +1286,51 @@ impl Buffer {
         let first_ly = div_ceil_i64(iy0 - self.origin_y, step);
         let last_lx = (ix1 - 1 - self.origin_x) / step;
         let last_ly = (iy1 - 1 - self.origin_y) / step;
+        if first_lx > last_lx || first_ly > last_ly {
+            return;
+        }
+        let dst_row_len = self.width as usize * 4;
+        let src_w = width as usize;
+        let step_floats = (step as usize) * 3;
+        let first_col = (self.origin_x + first_lx * step - x) as usize;
+        let last_col = (self.origin_x + last_lx * step - x) as usize;
+        let last_row = (self.origin_y + last_ly * step - y) as usize;
+        let count = (last_lx - first_lx + 1) as usize;
+        let first_lx_u = first_lx as usize;
+        let inv = 1.0 - factor;
+        let in_bounds = (last_row * src_w + last_col) * 3 + 2 < rgb_linear.len();
+        if in_bounds {
+            if factor == 1.0 {
+                for ly in first_ly..=last_ly {
+                    let row = (self.origin_y + ly * step - y) as usize;
+                    let dst_start = (ly as usize) * dst_row_len + first_lx_u * 4;
+                    let dst_slice = &mut self.pixels[dst_start..dst_start + count * 4];
+                    let mut src_idx = (row * src_w + first_col) * 3;
+                    for dst_px in dst_slice.chunks_exact_mut(4) {
+                        dst_px[0] = rgb_linear[src_idx];
+                        dst_px[1] = rgb_linear[src_idx + 1];
+                        dst_px[2] = rgb_linear[src_idx + 2];
+                        dst_px[3] = 1.0;
+                        src_idx += step_floats;
+                    }
+                }
+            } else {
+                for ly in first_ly..=last_ly {
+                    let row = (self.origin_y + ly * step - y) as usize;
+                    let dst_start = (ly as usize) * dst_row_len + first_lx_u * 4;
+                    let dst_slice = &mut self.pixels[dst_start..dst_start + count * 4];
+                    let mut src_idx = (row * src_w + first_col) * 3;
+                    for dst_px in dst_slice.chunks_exact_mut(4) {
+                        dst_px[0] = rgb_linear[src_idx] * factor + dst_px[0] * inv;
+                        dst_px[1] = rgb_linear[src_idx + 1] * factor + dst_px[1] * inv;
+                        dst_px[2] = rgb_linear[src_idx + 2] * factor + dst_px[2] * inv;
+                        dst_px[3] = factor + dst_px[3] * inv;
+                        src_idx += step_floats;
+                    }
+                }
+            }
+            return;
+        }
         for ly in first_ly..=last_ly {
             let doc_y = self.origin_y + ly * step;
             let row = doc_y - y;
@@ -1225,7 +1347,7 @@ impl Buffer {
                     rgb_linear[index + 2] * factor,
                     factor,
                 ];
-                self.blend(lx as u32, ly as u32, pixel);
+                self.blend_at(lx as u32, ly as u32, pixel);
             }
         }
     }
