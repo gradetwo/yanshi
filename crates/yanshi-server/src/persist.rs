@@ -607,13 +607,81 @@ impl FileStore {
     }
 
     /// **★ 只读"某一 seq 之后"的原子（待办 ① 的"快照 ＋ 尾巴"要用 ✓，2026-10-15 ✓）★**
+    /// 从文件尾部反推一个小窗口读取 `seq > since` 的尾部原子，避免从 0 字节全量扫描历史日志；
+    /// 遇任何边界/非单调/损坏情形返回 `None` 交由全量顺序扫描兜底。
+    fn try_load_atoms_since_tail(file: &mut fs::File, since: Seq) -> Option<Vec<Atom>> {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        let len = file.metadata().ok()?.len();
+        if since == 0 || len <= 16 * 1024 {
+            return None;
+        }
+        let mut window = 32 * 1024u64;
+        while window < len {
+            let start = len - window;
+            file.seek(SeekFrom::Start(start)).ok()?;
+            let mut raw = Vec::with_capacity(window as usize);
+            file.read_to_end(&mut raw).ok()?;
+            let text = std::str::from_utf8(&raw).ok()?;
+            let mut lines = text.lines();
+            let _partial = lines.next()?;
+            let mut saw_anchor = false;
+            let mut last_seq = 0u64;
+            let mut broken = false;
+            let mut out = Vec::new();
+            for line in lines {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if broken {
+                    return None;
+                }
+                match serde_json::from_str::<SeqOnly>(trimmed) {
+                    Ok(probe) => {
+                        if saw_anchor && probe.seq < last_seq {
+                            return None;
+                        }
+                        last_seq = probe.seq;
+                        if probe.seq <= since {
+                            saw_anchor = true;
+                        } else {
+                            if !saw_anchor {
+                                break;
+                            }
+                            match serde_json::from_str::<Atom>(trimmed) {
+                                Ok(atom) => out.push(atom),
+                                Err(_) => broken = true,
+                            }
+                        }
+                    }
+                    Err(_) => broken = true,
+                }
+            }
+            if saw_anchor {
+                return Some(out);
+            }
+            if window >= 512 * 1024 {
+                return None;
+            }
+            window = window.saturating_mul(2);
+        }
+        None
+    }
+
+    /// 只读某一 `since` 之后的原子（优先从文件尾部小窗口反推，失败时回退顺序扫描）。
     pub fn load_atoms_since(&self, doc_id: &str, since: Seq) -> Result<Vec<Atom>> {
+        use std::io::{Seek as _, SeekFrom};
         let path = self.atoms_path(doc_id);
-        let file = match fs::File::open(&path) {
+        let mut file = match fs::File::open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(io_error(&path, error)),
         };
+        if let Some(tail) = Self::try_load_atoms_since_tail(&mut file, since) {
+            return Ok(tail);
+        }
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| io_error(&path, error))?;
         let mut atoms = Vec::new();
         let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
         let mut line = String::new();

@@ -1006,8 +1006,8 @@ impl Kernel {
             "eval_origin_seq": self.state.eval_origin_seq(),
             "width": self.state.width,
             "height": self.state.height,
-            "layers": self.state.alive_layers().len(),
-            "objects": self.state.alive_objects().len(),
+            "layers": self.state.alive_layer_count(),
+            "objects": self.state.alive_object_count(),
             "atoms": self.log.len(),
             "suppressed": self.suppressed().len(),
         })

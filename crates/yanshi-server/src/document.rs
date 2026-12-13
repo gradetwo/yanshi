@@ -682,7 +682,7 @@ impl Document {
     /// 文档占用的像素缓冲字节数（图层 + 对象的近似占用，用于观测）。
     pub fn pixel_bytes(&self) -> usize {
         let state = self.state();
-        let layers = state.alive_layers().len();
+        let layers = state.alive_layer_count();
         (state.width as usize) * (state.height as usize) * 4 * layers
     }
 
@@ -1209,8 +1209,8 @@ impl Document {
                 hash,
                 data,
                 version_atom: version,
-                layers: self.state.alive_layers().len() as u32,
-                objects: self.state.alive_objects().len() as u32,
+                layers: self.state.alive_layer_count() as u32,
+                objects: self.state.alive_object_count() as u32,
             });
     }
 

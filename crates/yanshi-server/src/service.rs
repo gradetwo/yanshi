@@ -1912,6 +1912,45 @@ impl Workspace {
 
             let compute_summary = |doc_id: &str| -> Result<DocumentSummary> {
                 let meta = persist.load_meta(doc_id)?;
+                if let Some(snap) = persist.load_latest_snapshot(doc_id) {
+                    let tail = persist.load_atoms_since(doc_id, snap.seq_at)?;
+                    let needs_full = tail.iter().any(|atom| {
+                        matches!(
+                            atom.kind,
+                            yanshi_core::AtomKind::Revert
+                                | yanshi_core::AtomKind::Reapply
+                                | yanshi_core::AtomKind::DeclareHead
+                        )
+                    });
+                    if !needs_full {
+                        let total_atoms = persist.count_atoms_fast(doc_id)? as usize;
+                        let head_seq = tail.last().map(|atom| atom.seq).unwrap_or(snap.seq_at);
+                        let state = if tail.is_empty() {
+                            snap.state
+                        } else {
+                            yanshi_core::fold::fold_atoms(snap.state, &tail).state
+                        };
+                        return Ok(DocumentSummary {
+                            doc_id: doc_id.to_owned(),
+                            width: if state.width > 0 {
+                                state.width
+                            } else {
+                                meta.as_ref().map_or(0, |meta| meta.width)
+                            },
+                            height: if state.height > 0 {
+                                state.height
+                            } else {
+                                meta.as_ref().map_or(0, |meta| meta.height)
+                            },
+                            atoms: total_atoms,
+                            head_seq,
+                            layers: state.alive_layer_count(),
+                            objects: state.alive_object_count(),
+                            created_at: meta.as_ref().map(|meta| meta.created_at).unwrap_or(0),
+                            persisted: true,
+                        });
+                    }
+                }
                 let atoms = persist.load_atoms(doc_id)?;
                 let folded = yanshi_core::fold::fold_atoms(
                     yanshi_core::state::DocumentState::default(),
@@ -1931,30 +1970,50 @@ impl Workspace {
                     },
                     atoms: atoms.len(),
                     head_seq: atoms.last().map(|atom| atom.seq).unwrap_or(0),
-                    layers: folded
-                        .state
-                        .layers
-                        .values()
-                        .filter(|layer| !layer.is_deleted())
-                        .count(),
-                    objects: folded
-                        .state
-                        .objects
-                        .values()
-                        .filter(|object| !object.is_deleted())
-                        .count(),
+                    layers: folded.state.alive_layer_count(),
+                    objects: folded.state.alive_object_count(),
                     created_at: meta.as_ref().map(|meta| meta.created_at).unwrap_or(0),
                     persisted: true,
                 })
             };
 
-            let computed: Vec<_> = uncached
-                .into_iter()
-                .map(|(doc_id, fp)| {
-                    let res = compute_summary(&doc_id);
-                    (doc_id, fp, res)
-                })
-                .collect();
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .min(uncached.len())
+                .min(8);
+            let computed: Vec<_> = if workers > 1 {
+                let chunk_size = uncached.len().div_ceil(workers);
+                let mut results = Vec::with_capacity(uncached.len());
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = uncached
+                        .chunks(chunk_size)
+                        .map(|chunk| {
+                            scope.spawn(move || {
+                                chunk
+                                    .iter()
+                                    .map(|(doc_id, fp)| {
+                                        let res = compute_summary(doc_id);
+                                        (doc_id.clone(), *fp, res)
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                        })
+                        .collect();
+                    for h in handles {
+                        results.extend(h.join().expect("summary worker panicked"));
+                    }
+                });
+                results
+            } else {
+                uncached
+                    .into_iter()
+                    .map(|(doc_id, fp)| {
+                        let res = compute_summary(&doc_id);
+                        (doc_id, fp, res)
+                    })
+                    .collect()
+            };
 
             let mut cache = self
                 .disk_summary_cache

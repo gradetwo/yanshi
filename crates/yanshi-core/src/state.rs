@@ -660,6 +660,16 @@ impl DocumentState {
         objects
     }
 
+    /// 存活图层数（零分配、免排序计数）。
+    pub fn alive_layer_count(&self) -> usize {
+        self.layers.values().filter(|l| !l.is_deleted()).count()
+    }
+
+    /// 存活对象数（零分配、免排序计数）。
+    pub fn alive_object_count(&self) -> usize {
+        self.objects.values().filter(|o| !o.is_deleted()).count()
+    }
+
     /// 某图层内的存活对象（派生索引；权威引用是 `Object.layer_id`）。
     pub fn objects_in_layer(&self, layer_id: &str) -> Vec<&Object> {
         let mut objects: Vec<&Object> = self

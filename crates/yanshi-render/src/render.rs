@@ -3193,7 +3193,10 @@ impl Renderer {
 
     /// 文档内滤镜对象所需的最大邻域半径（像素）。
     pub fn padding_for_region(&self, state: &DocumentState, region: &Bbox) -> u32 {
-        let global = self.global_padding(state);
+        let (global, has_local) = self.global_padding_with_local_flag(state);
+        if !has_local {
+            return global;
+        }
         let reach_area = Bbox::new(
             region.x - global as f64,
             region.y - global as f64,
@@ -3205,8 +3208,16 @@ impl Renderer {
 
     /// 整层类效果的外扩（逐像素调整不产生外扩；几何/邻域类调整、滤镜与蒙版羽化产生源像素需求）。
     fn global_padding(&self, state: &DocumentState) -> u32 {
+        self.global_padding_with_local_flag(state).0
+    }
+
+    /// 单遍零分配扫描整层外扩，并顺带标记是否存在需要区域判定的 Retouch/Liquify 对象。
+    fn global_padding_with_local_flag(&self, state: &DocumentState) -> (u32, bool) {
         let mut padding = 0u32;
-        for layer in state.alive_layers() {
+        for layer in state.layers.values() {
+            if layer.is_deleted() {
+                continue;
+            }
             let Some(mask_id) = &layer.mask_id else {
                 continue;
             };
@@ -3219,7 +3230,12 @@ impl Renderer {
             let radius = (mask.feather / 2.0).round().max(1.0) as u32;
             padding = padding.max(radius + 1);
         }
-        for object in state.alive_objects() {
+        let mut has_local = false;
+        let null_value = Value::Null;
+        for object in state.objects.values() {
+            if object.is_deleted() {
+                continue;
+            }
             if let Some(f) = object
                 .data
                 .get("geometry")
@@ -3232,50 +3248,45 @@ impl Renderer {
                     padding = padding.max(radius + 1);
                 }
             }
-            if object.object_type == yanshi_core::ObjectType::Adjustment {
-                let kind_name = object
-                    .data
-                    .get("adjustment_type")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let params = object.data.get("params").cloned().unwrap_or(Value::Null);
-                if let Some(kind) = AdjustmentKind::from_name(kind_name) {
-                    padding = padding
-                        .max(kind.padding(&params, (state.width as f64, state.height as f64)));
+            match object.object_type {
+                yanshi_core::ObjectType::Adjustment => {
+                    let kind_name = object
+                        .data
+                        .get("adjustment_type")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let params = object.data.get("params").unwrap_or(&null_value);
+                    if let Some(kind) = AdjustmentKind::from_name(kind_name) {
+                        padding = padding
+                            .max(kind.padding(params, (state.width as f64, state.height as f64)));
+                    }
                 }
-                continue;
-            }
-            if object.object_type != yanshi_core::ObjectType::Filter {
-                continue;
-            }
-            let name = object
-                .data
-                .get("filter_name")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let params = object.data.get("params").cloned().unwrap_or(Value::Null);
-            if let Some(kind) = FilterKind::from_name(name) {
-                padding = padding.max(kind.padding(&params));
+                yanshi_core::ObjectType::Filter => {
+                    let name = object
+                        .data
+                        .get("filter_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let params = object.data.get("params").unwrap_or(&null_value);
+                    if let Some(kind) = FilterKind::from_name(name) {
+                        padding = padding.max(kind.padding(params));
+                    }
+                }
+                yanshi_core::ObjectType::Retouch | yanshi_core::ObjectType::Liquify => {
+                    has_local = true;
+                }
+                _ => {}
             }
         }
-        padding
+        (padding, has_local)
     }
 
-    /// 空间局部对象（修图/液化）在给定区域内需要的外扩。
+    /// 空间局部对象（修图/液化）在给定区域内需要的外扩（羽化已在 `global_padding` 中计入）。
     fn local_padding(&self, state: &DocumentState, area: &Bbox) -> u32 {
         let mut padding = 0u32;
-        for object in state.alive_objects() {
-            if let Some(f) = object
-                .data
-                .get("geometry")
-                .and_then(|g| g.get("feather"))
-                .or_else(|| object.data.get("feather"))
-                .and_then(Value::as_f64)
-            {
-                if f > 0.0 {
-                    let radius = (f / 2.0).round().max(1.0) as u32;
-                    padding = padding.max(radius + 1);
-                }
+        for object in state.objects.values() {
+            if object.is_deleted() {
+                continue;
             }
             let reach: u32 = match object.object_type {
                 yanshi_core::ObjectType::Retouch => {

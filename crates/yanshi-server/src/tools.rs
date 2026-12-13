@@ -2980,12 +2980,8 @@ fn read_describe_canvas(ctx: &mut ToolContext<'_>) -> Result<Value> {
         (Some(mb), n) if n >= MIN_ATOMS_FOR_AVERAGE => (mb * 1_024 * 1_024) / n as u64,
         _ => 0,
     };
-    let estimated_memory_bytes = estimate_memory_bytes(
-        rss_mb,
-        rss_per_atom,
-        atom_total,
-        state.alive_objects().len(),
-    );
+    let estimated_memory_bytes =
+        estimate_memory_bytes(rss_mb, rss_per_atom, atom_total, state.alive_object_count());
     Ok(json!({
         "ok": true,
         "width": width,
@@ -3008,7 +3004,7 @@ fn read_describe_canvas(ctx: &mut ToolContext<'_>) -> Result<Value> {
         "server_rss_mb": rss_mb,
         "bytes_per_atom_avg": rss_per_atom,
         "counts": {
-            "layers": state.alive_layers().len(),
+            "layers": state.alive_layer_count(),
             "selections": selections.len(),
             "masks": masks.len(),
             "atoms": atom_total,
@@ -3058,7 +3054,7 @@ fn read_list_layers(ctx: &mut ToolContext<'_>) -> Result<Value> {
             "mask_id": layer.mask_id,
             "objects": state.objects_in_layer(&layer.id).len(),
         })).collect::<Vec<_>>(),
-        "count": state.alive_layers().len(),
+        "count": state.alive_layer_count(),
     }))
 }
 
