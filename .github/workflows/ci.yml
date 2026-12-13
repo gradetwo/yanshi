@@ -119,6 +119,10 @@ jobs:
     name: test (${{ matrix.rust }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # Avoid filling runner disk with DWARF debuginfo across workspace + RAW test binaries
+      # (which causes rust-lld SIGBUS on ubuntu-latest).
+      CARGO_PROFILE_DEV_DEBUG: "0"
     strategy:
       fail-fast: false
       matrix:
@@ -130,7 +134,7 @@ jobs:
           toolchain: ${{ matrix.rust }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.rust }}
+          key: ${{ matrix.rust }}-dbg0
       # ★ **环境诊断 ✗**（第五十七节 ✓）
       #   **∴ 为什么加 ✗**：有 **3 条**红只在 runner 上出现 ✓（本机全绿 ✓、且我没改过相关代码 ✓）：
       #     · `background_stroke_cost` 的 `other_ms`（CI 486ms vs 本机 7.3ms ✓）

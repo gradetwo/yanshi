@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use yanshi_core::Bbox;
 use yanshi_raw::dng_fixture::{write_synthetic_dng, SyntheticDng, SyntheticExif};
-use yanshi_server::{DocumentSettings, NewDocument, Profile, ToolRegistry, Workspace};
+use yanshi_server::{DocumentSettings, NewDocument, Workspace};
 
 fn temp_dir(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("yanshi_raw2_{}_{}", name, std::process::id()));

@@ -1037,36 +1037,24 @@ pub fn hsl_to_srgb(h_deg: f64, s: f64, l: f64) -> [u8; 3] {
     ]
 }
 
-/// Fast deterministic cube root for positive `f32` (`t > 0.008856`).
-/// IEEE-754 bit-hack initial guess + 1 Halley step + 1 Newton step reaches ~1 ULP accuracy
-/// using only basic IEEE arithmetic (100% cross-platform deterministic).
-#[inline(always)]
-fn cbrt_pos_fast(x: f32) -> f32 {
-    let y0 = f32::from_bits(x.to_bits() / 3 + 0x2a51_7d47);
-    let y0_3 = y0 * y0 * y0;
-    let y1 = y0 * (y0_3 + 2.0 * x) / (2.0 * y0_3 + x);
-    (2.0 * y1 + x / (y1 * y1)) * (1.0 / 3.0)
-}
-
 /// **线性 sRGB → CIE Lab（D65 白点）**（测试报告 §三.2 ✓）。
+///
+/// 须与 PWA 本地实现 `api-local.js::p2cLinearToLab` 保持逐位一致（`tool-pwa-pixel-stats.mjs` 强判据）。
 #[inline]
 pub fn linear_to_lab(linear: [f32; 3]) -> [f32; 3] {
-    const INV_XN: f32 = 1.0 / 0.95047;
-    const INV_ZN: f32 = 1.0 / 1.08883;
-    const LAB_OFFSET: f32 = 16.0 / 116.0;
     let [r, g, b] = linear;
-    let x_n = (0.4124 * INV_XN) * r + (0.3576 * INV_XN) * g + (0.1805 * INV_XN) * b;
-    let y_n = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    let z_n = (0.0193 * INV_ZN) * r + (0.1192 * INV_ZN) * g + (0.9505 * INV_ZN) * b;
-    #[inline(always)]
-    fn f(t: f32) -> f32 {
+    let x = 0.4124 * r + 0.3576 * g + 0.1805 * b;
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let z = 0.0193 * r + 0.1192 * g + 0.9505 * b;
+    let (xn, yn, zn) = (0.95047_f32, 1.0_f32, 1.08883_f32);
+    let f = |t: f32| {
         if t > 0.008_856 {
-            cbrt_pos_fast(t)
+            libm::cbrtf(t)
         } else {
-            7.787 * t + LAB_OFFSET
+            7.787 * t + 16.0 / 116.0
         }
-    }
-    let (fx, fy, fz) = (f(x_n), f(y_n), f(z_n));
+    };
+    let (fx, fy, fz) = (f(x / xn), f(y / yn), f(z / zn));
     [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
 }
 
@@ -1152,6 +1140,13 @@ mod lab_delta_e_tests {
     fn a_small_change_is_small_but_not_zero() {
         let d = delta_e_linear_rgb([0.5, 0.5, 0.5], [0.6, 0.5, 0.5]);
         assert!(d > 0.5 && d < 30.0, "小幅变亮的 ΔE 应在小量级，实得 {d}");
+    }
+
+    /// 与 PWA `api-local.js::p2cDeltaELinearRgb([1, 0, 0], [0, 0, 0])` 逐位一致。
+    #[test]
+    fn delta_e_red_vs_black_matches_pwa_exact() {
+        let d = delta_e_linear_rgb([1.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
+        assert_eq!(d.to_bits(), (117.344696_f32).to_bits(), "got {d}");
     }
 }
 
