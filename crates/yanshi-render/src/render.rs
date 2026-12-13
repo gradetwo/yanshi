@@ -1610,7 +1610,6 @@ impl Renderer {
         object_fingerprint(object)
     }
 
-
     /// 渲染指定区域（文档坐标），取样步长 `1 << lod`（期 4 `export_png` 的 `lod`）：
     pub fn render_region_with_lod(
         &mut self,
