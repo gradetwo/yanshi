@@ -306,31 +306,165 @@ pub fn snap_points_to_polylines(
     if !radius.is_finite() || radius <= 0.0 || polylines.is_empty() {
         return points.to_vec();
     }
+    #[derive(Clone, Copy)]
+    struct SnapSeg {
+        ax: f64,
+        ay: f64,
+        dx: f64,
+        dy: f64,
+        len2: f64,
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+    }
+    struct SnapLine {
+        min_x: f64,
+        min_y: f64,
+        max_x: f64,
+        max_y: f64,
+        single: Option<(f64, f64)>,
+        segs: Vec<SnapSeg>,
+    }
+    let lines: Vec<SnapLine> = polylines
+        .iter()
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            if l.len() == 1 {
+                let pt = l[0];
+                SnapLine {
+                    min_x: pt.0,
+                    min_y: pt.1,
+                    max_x: pt.0,
+                    max_y: pt.1,
+                    single: Some(pt),
+                    segs: Vec::new(),
+                }
+            } else {
+                let mut min_x = f64::INFINITY;
+                let mut min_y = f64::INFINITY;
+                let mut max_x = f64::NEG_INFINITY;
+                let mut max_y = f64::NEG_INFINITY;
+                let mut segs = Vec::with_capacity(l.len() - 1);
+                for w in l.windows(2) {
+                    let (ax, ay) = w[0];
+                    let (bx, by) = w[1];
+                    let x0 = ax.min(bx);
+                    let x1 = ax.max(bx);
+                    let y0 = ay.min(by);
+                    let y1 = ay.max(by);
+                    min_x = min_x.min(x0);
+                    min_y = min_y.min(y0);
+                    max_x = max_x.max(x1);
+                    max_y = max_y.max(y1);
+                    let dx = bx - ax;
+                    let dy = by - ay;
+                    segs.push(SnapSeg {
+                        ax,
+                        ay,
+                        dx,
+                        dy,
+                        len2: dx * dx + dy * dy,
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                    });
+                }
+                SnapLine {
+                    min_x,
+                    min_y,
+                    max_x,
+                    max_y,
+                    single: None,
+                    segs,
+                }
+            }
+        })
+        .collect();
+    if lines.is_empty() {
+        return points.to_vec();
+    }
+    let radius_sq = radius * radius;
     points
         .iter()
         .map(|&p| {
-            let mut best: Option<((f64, f64), f64)> = None;
-            for line in polylines {
-                if line.is_empty() {
+            let mut best_proj = p;
+            let mut best_d2 = radius_sq;
+            let mut found = false;
+            for line in &lines {
+                let bx = if p.0 < line.min_x {
+                    line.min_x - p.0
+                } else if p.0 > line.max_x {
+                    p.0 - line.max_x
+                } else {
+                    0.0
+                };
+                let by = if p.1 < line.min_y {
+                    line.min_y - p.1
+                } else if p.1 > line.max_y {
+                    p.1 - line.max_y
+                } else {
+                    0.0
+                };
+                if bx * bx + by * by >= best_d2 {
                     continue;
                 }
-                let (_, _, proj) = nearest_on_polyline(line, p);
-                let dx = p.0 - proj.0;
-                let dy = p.1 - proj.1;
-                let d2 = dx * dx + dy * dy;
-                if best.map(|(_, bd2)| d2 < bd2).unwrap_or(true) {
-                    best = Some((proj, d2));
+                if let Some(pt) = line.single {
+                    let dx = p.0 - pt.0;
+                    let dy = p.1 - pt.1;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 < best_d2 {
+                        best_d2 = d2;
+                        best_proj = pt;
+                        found = true;
+                    }
+                    continue;
+                }
+                for seg in &line.segs {
+                    let sx = if p.0 < seg.x0 {
+                        seg.x0 - p.0
+                    } else if p.0 > seg.x1 {
+                        p.0 - seg.x1
+                    } else {
+                        0.0
+                    };
+                    let sy = if p.1 < seg.y0 {
+                        seg.y0 - p.1
+                    } else if p.1 > seg.y1 {
+                        p.1 - seg.y1
+                    } else {
+                        0.0
+                    };
+                    if sx * sx + sy * sy >= best_d2 {
+                        continue;
+                    }
+                    let t = if seg.len2 > 0.0 {
+                        (((p.0 - seg.ax) * seg.dx + (p.1 - seg.ay) * seg.dy) / seg.len2)
+                            .clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let proj = (seg.ax + seg.dx * t, seg.ay + seg.dy * t);
+                    let ex = p.0 - proj.0;
+                    let ey = p.1 - proj.1;
+                    let d2 = ex * ex + ey * ey;
+                    if d2 < best_d2 {
+                        best_d2 = d2;
+                        best_proj = proj;
+                        found = true;
+                    }
                 }
             }
-            let Some((proj, d2)) = best else {
+            if !found {
                 return p;
-            };
-            let d = d2.sqrt();
+            }
+            let d = best_d2.sqrt();
             if d >= radius || d == 0.0 {
                 return p;
             }
             let w = (1.0 - d / radius) * (1.0 - d / radius);
-            (p.0 + w * (proj.0 - p.0), p.1 + w * (proj.1 - p.1))
+            (p.0 + w * (best_proj.0 - p.0), p.1 + w * (best_proj.1 - p.1))
         })
         .collect()
 }

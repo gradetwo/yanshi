@@ -566,27 +566,25 @@ pub fn layer_content_fingerprint(state: &DocumentState, layer_id: &str) -> u64 {
     } else {
         h = feed(h, b"<missing>");
     }
-    let mut items: Vec<(String, String, i64, bool, String)> = state
+    let mut items: Vec<&Object> = state
         .objects
         .values()
         .filter(|o| o.layer_id == layer_id && o.deleted_by.is_none())
-        .map(|o| {
-            (
-                o.id.clone(),
-                o.current_version.as_deref().unwrap_or("").to_owned(),
-                o.z_index,
-                o.visible,
-                o.deleted_by.as_deref().unwrap_or("").to_owned(),
-            )
-        })
         .collect();
-    items.sort();
-    for (id, version, z, visible, deleted) in items {
-        h = feed(h, id.as_bytes());
-        h = feed(h, version.as_bytes());
-        h = feed(h, &z.to_le_bytes());
-        h = feed(h, &[u8::from(visible)]);
-        h = feed(h, deleted.as_bytes());
+    let already_sorted = items.windows(2).all(|w| w[0].id <= w[1].id);
+    if !already_sorted {
+        items.sort_unstable_by(|a, b| {
+            a.id.cmp(&b.id)
+                .then_with(|| a.current_version.cmp(&b.current_version))
+                .then_with(|| a.z_index.cmp(&b.z_index))
+                .then_with(|| a.visible.cmp(&b.visible))
+        });
+    }
+    for o in items {
+        h = feed(h, o.id.as_bytes());
+        h = feed(h, o.current_version.as_deref().unwrap_or("").as_bytes());
+        h = feed(h, &o.z_index.to_le_bytes());
+        h = feed(h, &[u8::from(o.visible)]);
     }
     h
 }
@@ -628,14 +626,19 @@ impl DocumentState {
     /// 存活图层，按 z 序升序。
     pub fn alive_layers(&self) -> Vec<&Layer> {
         let mut layers: Vec<&Layer> = self.layers.values().filter(|l| !l.is_deleted()).collect();
-        layers.sort_by_key(|l| (l.z_index, l.id.clone()));
+        layers.sort_by(|a, b| a.z_index.cmp(&b.z_index).then_with(|| a.id.cmp(&b.id)));
         layers
     }
 
     /// 存活对象，按 (图层, z 序, id) 升序。
     pub fn alive_objects(&self) -> Vec<&Object> {
         let mut objects: Vec<&Object> = self.objects.values().filter(|o| !o.is_deleted()).collect();
-        objects.sort_by_key(|o| (o.layer_id.clone(), o.z_index, o.id.clone()));
+        objects.sort_by(|a, b| {
+            a.layer_id
+                .cmp(&b.layer_id)
+                .then_with(|| a.z_index.cmp(&b.z_index))
+                .then_with(|| a.id.cmp(&b.id))
+        });
         objects
     }
 
@@ -646,7 +649,12 @@ impl DocumentState {
             .values()
             .filter(|o| o.is_alive() && o.layer_id == layer_id)
             .collect();
-        objects.sort_by_key(|o| (o.z_index, o.seq, o.id.clone()));
+        objects.sort_by(|a, b| {
+            a.z_index
+                .cmp(&b.z_index)
+                .then_with(|| a.seq.cmp(&b.seq))
+                .then_with(|| a.id.cmp(&b.id))
+        });
         objects
     }
 
@@ -700,13 +708,40 @@ impl DocumentState {
 
     /// 比较文档内容，忽略折叠元数据（head 指针）。
     pub fn same_content(&self, other: &Self) -> bool {
-        let mut left = self.clone();
-        let mut right = other.clone();
-        left.head_seq = 0;
-        left.head_atom = None;
-        right.head_seq = 0;
-        right.head_atom = None;
-        left == right
+        let Self {
+            doc_id,
+            width,
+            height,
+            color_space,
+            background,
+            anchors,
+            medium,
+            style,
+            layers,
+            objects,
+            selections,
+            masks,
+            styles,
+            checkpoints,
+            head_seq: _,
+            head_atom: _,
+            declare_head,
+        } = self;
+        *doc_id == other.doc_id
+            && *width == other.width
+            && *height == other.height
+            && *color_space == other.color_space
+            && *background == other.background
+            && *anchors == other.anchors
+            && *medium == other.medium
+            && *style == other.style
+            && *layers == other.layers
+            && *objects == other.objects
+            && *selections == other.selections
+            && *masks == other.masks
+            && *styles == other.styles
+            && *checkpoints == other.checkpoints
+            && *declare_head == other.declare_head
     }
 
     /// 结构不变量检查：折叠结果中不得存在指向已失效实体的引用（设计文档 5.3）。
@@ -747,14 +782,14 @@ impl DocumentState {
             }
         }
         for layer in self.layers.values().filter(|l| !l.is_deleted()) {
-            let mut seen = BTreeSet::new();
-            let mut cursor = layer.parent_id.clone();
+            let mut seen: BTreeSet<&str> = BTreeSet::new();
+            let mut cursor: Option<&str> = layer.parent_id.as_deref();
             while let Some(parent) = cursor {
-                if !seen.insert(parent.clone()) {
+                if !seen.insert(parent) {
                     violations.push(Violation::LayerCycle(layer.id.clone()));
                     break;
                 }
-                cursor = self.layers.get(&parent).and_then(|l| l.parent_id.clone());
+                cursor = self.layers.get(parent).and_then(|l| l.parent_id.as_deref());
             }
         }
         for object in self.objects.values() {

@@ -76,24 +76,6 @@ fn segments_intersect(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
         || (d4.abs() <= 1e-12 && on_segment(a, d, b))
 }
 
-fn polyline_distance(points: &[StrokePoint], q: Pt) -> f64 {
-    if points.is_empty() {
-        return f64::INFINITY;
-    }
-    if points.len() == 1 {
-        let p = points[0];
-        let d = (q.0 - p.x, q.1 - p.y);
-        return (d.0 * d.0 + d.1 * d.1).sqrt();
-    }
-    let mut best = f64::INFINITY;
-    for window in points.windows(2) {
-        let (a, b) = (window[0], window[1]);
-        let (_, _, dist) = segment_closest((a.x, a.y), (b.x, b.y), q);
-        best = best.min(dist);
-    }
-    best
-}
-
 /// 一次命中测量的结果（取整条脊线上**余量最小**的采样点 ✓）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpineHit {
@@ -156,6 +138,174 @@ pub struct SpineErase {
     pub samples_total: usize,
 }
 
+#[derive(Clone, Copy)]
+struct EraserSeg {
+    ax: f64,
+    ay: f64,
+    bx: f64,
+    by: f64,
+    dx: f64,
+    dy: f64,
+    len2: f64,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+}
+
+struct EraserIndex {
+    single: Option<Pt>,
+    segs: Vec<EraserSeg>,
+    prefix_max_x1: Vec<f64>,
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+}
+
+impl EraserIndex {
+    fn new(eraser: &[StrokePoint]) -> Self {
+        if eraser.len() == 1 {
+            let p = (eraser[0].x, eraser[0].y);
+            return Self {
+                single: Some(p),
+                segs: Vec::new(),
+                prefix_max_x1: Vec::new(),
+                min_x: p.0,
+                min_y: p.1,
+                max_x: p.0,
+                max_y: p.1,
+            };
+        }
+        let mut segs = Vec::with_capacity(eraser.len().saturating_sub(1));
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for w in eraser.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let x0 = a.x.min(b.x);
+            let x1 = a.x.max(b.x);
+            let y0 = a.y.min(b.y);
+            let y1 = a.y.max(b.y);
+            min_x = min_x.min(x0);
+            min_y = min_y.min(y0);
+            max_x = max_x.max(x1);
+            max_y = max_y.max(y1);
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            segs.push(EraserSeg {
+                ax: a.x,
+                ay: a.y,
+                bx: b.x,
+                by: b.y,
+                dx,
+                dy,
+                len2: dx * dx + dy * dy,
+                x0,
+                y0,
+                x1,
+                y1,
+            });
+        }
+        segs.sort_unstable_by(|a, b| a.x0.total_cmp(&b.x0));
+        let mut prefix_max_x1 = Vec::with_capacity(segs.len());
+        let mut cur_max = f64::NEG_INFINITY;
+        for seg in &segs {
+            if seg.x1 > cur_max {
+                cur_max = seg.x1;
+            }
+            prefix_max_x1.push(cur_max);
+        }
+        Self {
+            single: None,
+            segs,
+            prefix_max_x1,
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        }
+    }
+
+    #[inline]
+    fn point_within(&self, q: Pt, thresh: f64) -> bool {
+        if thresh < 0.0 {
+            return false;
+        }
+        if q.0 < self.min_x - thresh
+            || q.0 > self.max_x + thresh
+            || q.1 < self.min_y - thresh
+            || q.1 > self.max_y + thresh
+        {
+            return false;
+        }
+        if let Some(p) = self.single {
+            let dx = q.0 - p.0;
+            let dy = q.1 - p.1;
+            return (dx * dx + dy * dy).sqrt() <= thresh;
+        }
+        let qx_hi = q.0 + thresh;
+        let qx_lo = q.0 - thresh;
+        let qy_hi = q.1 + thresh;
+        let qy_lo = q.1 - thresh;
+        let upper = self.segs.partition_point(|s| s.x0 <= qx_hi);
+        if upper == 0 {
+            return false;
+        }
+        let lower = self.prefix_max_x1[..upper].partition_point(|&mx| mx < qx_lo);
+        for seg in &self.segs[lower..upper] {
+            if seg.x1 < qx_lo || seg.y1 < qy_lo || seg.y0 > qy_hi {
+                continue;
+            }
+            let t = if seg.len2 <= 1e-24 {
+                0.0
+            } else {
+                (((q.0 - seg.ax) * seg.dx + (q.1 - seg.ay) * seg.dy) / seg.len2).clamp(0.0, 1.0)
+            };
+            let px = seg.ax + seg.dx * t;
+            let py = seg.ay + seg.dy * t;
+            let ex = q.0 - px;
+            let ey = q.1 - py;
+            if (ex * ex + ey * ey).sqrt() <= thresh {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline]
+    fn segment_within(&self, a: Pt, b: Pt, thresh: f64) -> bool {
+        if thresh < 0.0 {
+            return false;
+        }
+        let sx0 = a.0.min(b.0) - thresh;
+        let sx1 = a.0.max(b.0) + thresh;
+        let sy0 = a.1.min(b.1) - thresh;
+        let sy1 = a.1.max(b.1) + thresh;
+        if sx1 < self.min_x || sx0 > self.max_x || sy1 < self.min_y || sy0 > self.max_y {
+            return false;
+        }
+        if let Some(e) = self.single {
+            return segment_closest(a, b, e).2 <= thresh;
+        }
+        let upper = self.segs.partition_point(|s| s.x0 <= sx1);
+        if upper == 0 {
+            return false;
+        }
+        let lower = self.prefix_max_x1[..upper].partition_point(|&mx| mx < sx0);
+        for seg in &self.segs[lower..upper] {
+            if seg.x1 < sx0 || seg.y1 < sy0 || seg.y0 > sy1 {
+                continue;
+            }
+            if segment_segment_distance(a, b, (seg.ax, seg.ay), (seg.bx, seg.by)) <= thresh {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 /// **矢量橡皮：按脊线截断**——擦除轨迹（折线）半径 `eraser_radius` 扫过的带
 pub fn erase_spine(
     brush: &BrushSpec,
@@ -173,15 +323,17 @@ pub fn erase_spine(
         return untouched;
     }
     let spine = effective_spine(geometry);
-    let band = |p: StrokePoint| -> f64 {
-        polyline_distance(eraser, (p.x, p.y)) - (eraser_radius + spine_radius(brush, p.pressure))
+    let eraser_idx = EraserIndex::new(eraser);
+    let is_erased = |p: StrokePoint| -> bool {
+        let thresh = eraser_radius + spine_radius(brush, p.pressure);
+        eraser_idx.point_within((p.x, p.y), thresh)
     };
     let mut samples_erased = 0usize;
     let mut samples_total = 0usize;
 
     if spine.len() == 1 {
         samples_total = 1;
-        if band(spine[0]) <= 0.0 {
+        if is_erased(spine[0]) {
             samples_erased = 1;
             return SpineErase {
                 pieces: Vec::new(),
@@ -199,27 +351,8 @@ pub fn erase_spine(
 
     for window in spine.windows(2) {
         let (a, b) = (window[0], window[1]);
-        let seg_len = {
-            let d = (b.x - a.x, b.y - a.y);
-            (d.0 * d.0 + d.1 * d.1).sqrt()
-        };
         let r_max = spine_radius(brush, a.pressure).max(spine_radius(brush, b.pressure));
-        let mut seg_min_dist = f64::INFINITY;
-        if eraser.len() == 1 {
-            let e = eraser[0];
-            seg_min_dist = segment_closest((a.x, a.y), (b.x, b.y), (e.x, e.y)).2;
-        } else {
-            for ewin in eraser.windows(2) {
-                let (c, d) = (ewin[0], ewin[1]);
-                seg_min_dist = seg_min_dist.min(segment_segment_distance(
-                    (a.x, a.y),
-                    (b.x, b.y),
-                    (c.x, c.y),
-                    (d.x, d.y),
-                ));
-            }
-        }
-        if seg_min_dist > eraser_radius + r_max {
+        if !eraser_idx.segment_within((a.x, a.y), (b.x, b.y), eraser_radius + r_max) {
             if run.is_empty() {
                 run.push(a);
             }
@@ -227,6 +360,10 @@ pub fn erase_spine(
             samples_total += 1;
             continue;
         }
+        let seg_len = {
+            let d = (b.x - a.x, b.y - a.y);
+            (d.0 * d.0 + d.1 * d.1).sqrt()
+        };
         let steps = ((seg_len / step).ceil() as usize).max(1);
         let point_at = |t: f64| StrokePoint {
             x: a.x + (b.x - a.x) * t,
@@ -234,7 +371,7 @@ pub fn erase_spine(
             pressure: a.pressure + (b.pressure - a.pressure) * t,
         };
         let mut prev_t = 0.0f64;
-        let mut prev_erased = band(a) <= 0.0;
+        let mut prev_erased = is_erased(a);
         samples_total += 1;
         if prev_erased {
             samples_erased += 1;
@@ -244,7 +381,7 @@ pub fn erase_spine(
         for k in 1..=steps {
             let t = k as f64 / steps as f64;
             let p = point_at(t);
-            let erased = band(p) <= 0.0;
+            let erased = is_erased(p);
             samples_total += 1;
             if erased {
                 samples_erased += 1;
@@ -253,7 +390,7 @@ pub fn erase_spine(
                 let (mut lo, mut hi) = (prev_t, t);
                 for _ in 0..24 {
                     let mid = (lo + hi) / 2.0;
-                    if (band(point_at(mid)) <= 0.0) == prev_erased {
+                    if is_erased(point_at(mid)) == prev_erased {
                         lo = mid;
                     } else {
                         hi = mid;
