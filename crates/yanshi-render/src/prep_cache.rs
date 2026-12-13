@@ -304,7 +304,7 @@ fn fnv1a_bytes(mut h: u64, bytes: &[u8]) -> u64 {
 
 #[inline(always)]
 fn fnv1a_u64(h: u64, v: u64) -> u64 {
-    fnv1a_bytes(h, &v.to_le_bytes())
+    (h ^ v).wrapping_mul(0x1000_0000_01b3)
 }
 
 fn hash_data_value(value: &Value) -> u64 {

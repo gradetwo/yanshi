@@ -268,7 +268,7 @@ unsafe fn blend_stroke_rect_avx2(
         while i + 2 <= cols {
             let c0 = *mask_row.get_unchecked(i);
             let c1 = *mask_row.get_unchecked(i + 1);
-            if c0 > 0.0 && c1 > 0.0 {
+            if c0 > 0.0 || c1 > 0.0 {
                 let a0 = ca * c0;
                 let a1 = ca * c1;
                 let v_a = _mm256_set_ps(a1, a1, a1, a1, a0, a0, a0, a0);
@@ -278,25 +278,6 @@ unsafe fn blend_stroke_rect_avx2(
                 let d = _mm256_loadu_ps(ptr);
                 let out = _mm256_add_ps(src, _mm256_mul_ps(d, v_inv));
                 _mm256_storeu_ps(ptr, out);
-            } else {
-                if c0 > 0.0 {
-                    let a = ca * c0;
-                    let inv = 1.0 - a;
-                    let base = i * 4;
-                    *dst.get_unchecked_mut(base) = cr * a + *dst.get_unchecked(base) * inv;
-                    *dst.get_unchecked_mut(base + 1) = cg * a + *dst.get_unchecked(base + 1) * inv;
-                    *dst.get_unchecked_mut(base + 2) = cb * a + *dst.get_unchecked(base + 2) * inv;
-                    *dst.get_unchecked_mut(base + 3) = a + *dst.get_unchecked(base + 3) * inv;
-                }
-                if c1 > 0.0 {
-                    let a = ca * c1;
-                    let inv = 1.0 - a;
-                    let base = (i + 1) * 4;
-                    *dst.get_unchecked_mut(base) = cr * a + *dst.get_unchecked(base) * inv;
-                    *dst.get_unchecked_mut(base + 1) = cg * a + *dst.get_unchecked(base + 1) * inv;
-                    *dst.get_unchecked_mut(base + 2) = cb * a + *dst.get_unchecked(base + 2) * inv;
-                    *dst.get_unchecked_mut(base + 3) = a + *dst.get_unchecked(base + 3) * inv;
-                }
             }
             i += 2;
         }

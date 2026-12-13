@@ -968,6 +968,24 @@ impl Kernel {
         let mut tiles = Vec::with_capacity(keys.len());
         let mut tile_rgba: Vec<u8> = Vec::new();
         let mut scene: Option<yanshi_render::render::PreparedScene<'_>> = None;
+        let uncached: Vec<TileKey> = keys
+            .iter()
+            .copied()
+            .filter(|&key| !self.renderer.is_tile_cached(key))
+            .collect();
+        if uncached.len() >= 2 {
+            let built = self.renderer.prepare_scene(&self.state);
+            self.renderer
+                .render_tiles_batch_with_scene(
+                    &self.state,
+                    &self.store,
+                    &uncached,
+                    &built,
+                    background,
+                )
+                .map_err(render_error)?;
+            scene = Some(built);
+        }
 
         for key in keys {
             if scene.is_none() && !self.renderer.is_tile_cached(key) {

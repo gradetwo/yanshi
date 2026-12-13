@@ -3501,6 +3501,117 @@ impl Renderer {
         })
     }
 
+    /// 批量并行渲染多张未命中缓存的瓦片并写入本地缓存（跨瓦片工作窃取、免分带重复光栅化、
+    /// 免 1 MB 中间输出缓冲与二次拷贝，并在工作线程内并行预热显示空间 RGBA8 缓存）。
+    pub fn render_tiles_batch_with_scene<'a>(
+        &mut self,
+        state: &'a DocumentState,
+        store: &dyn BlobStore,
+        keys: &[TileKey],
+        scene: &PreparedScene<'a>,
+        background_for_rgba8: Option<[u8; 4]>,
+    ) -> Result<()> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        for &key in keys {
+            if !self.grid.contains(key) {
+                return Err(YanshiError::new(
+                    yanshi_core::ErrorCode::InvalidArgument,
+                    yanshi_core::ErrorContext::detail(format!("tile {key:?} 超出文档范围")),
+                ));
+            }
+        }
+        if !state.selections.is_empty() {
+            let shapes: Vec<&serde_json::Value> = state
+                .selections
+                .values()
+                .filter(|s| !s.is_deleted())
+                .filter(|s| {
+                    s.shape.get("kind").and_then(serde_json::Value::as_str) == Some("bitmap")
+                })
+                .map(|s| &s.shape)
+                .collect();
+            if !shapes.is_empty() {
+                let _ = crate::selection::ensure_bitmap_masks_registered(&shapes, &|h| {
+                    h.parse::<yanshi_core::BlobHash>()
+                        .ok()
+                        .and_then(|hash| store.get(&hash).ok())
+                });
+            }
+        }
+        let background = self
+            .options
+            .background
+            .or_else(|| parse_background(&state.background));
+        let rendered = parallel_impl::render_tiles_batch(
+            self,
+            state,
+            store,
+            keys,
+            scene,
+            background,
+            background_for_rgba8,
+        )?;
+        for tile in rendered {
+            self.cache.insert(tile);
+        }
+        Ok(())
+    }
+
+    fn render_single_tile_direct<'a>(
+        &self,
+        state: &'a DocumentState,
+        store: &dyn BlobStore,
+        key: TileKey,
+        scene: &PreparedScene<'a>,
+        background: Option<[u8; 4]>,
+        background_for_rgba8: Option<[u8; 4]>,
+    ) -> Result<Tile> {
+        let bounds = self.grid.bounds(key);
+        let region = clamp_region(state, &bounds)?;
+        let declared = if !scene.has_local_padding {
+            scene.global_padding
+        } else {
+            let g = scene.global_padding;
+            let reach_area = Bbox::new(
+                region.x - g as f64,
+                region.y - g as f64,
+                region.w + g as f64 * 2.0,
+                region.h + g as f64 * 2.0,
+            );
+            self.local_padding(state, &reach_area).max(g)
+        };
+        let padding = if self.options.expand_for_filters {
+            declared.min(self.options.max_filter_padding)
+        } else {
+            0
+        };
+        let mut stats = RenderStats {
+            filter_padding: padding,
+            ..RenderStats::default()
+        };
+        let mut track = ObjectTrack::default();
+        let mut probe = RenderProbe::default();
+        let accumulation = self.render_accumulation(
+            state,
+            store,
+            &region,
+            padding,
+            background,
+            &mut stats,
+            &mut track,
+            &mut probe,
+            &self.bitmaps,
+            &self.below,
+            1,
+            Some(scene),
+        )?;
+        let tile = tile_from_buffer_preserving(&accumulation, &self.grid, key, None);
+        let _ = tile.get_or_init_rgba8(background_for_rgba8);
+        Ok(tile)
+    }
+
     /// 把一笔笔迹**增量盖章**到已缓存的 tile 上（13.3 本地乐观渲染的关键路径）。
     pub fn stamp_into_tiles(
         &mut self,
@@ -6672,6 +6783,82 @@ pub(crate) mod parallel_impl {
         });
         true
     }
+
+    /// 跨多张未缓存瓦片的线程级工作窃取批量渲染（单次 `thread::scope`、主线程复用、并行预热 RGBA8）。
+    pub fn render_tiles_batch<'a>(
+        renderer: &Renderer,
+        state: &'a DocumentState,
+        store: &dyn BlobStore,
+        keys: &[TileKey],
+        scene: &PreparedScene<'a>,
+        background: Option<[u8; 4]>,
+        background_for_rgba8: Option<[u8; 4]>,
+    ) -> Result<Vec<Tile>> {
+        let count = keys.len();
+        let worker_count = workers(renderer.max_workers).min(count).max(1);
+        renderer.buffer_pool.begin_render_with(worker_count, 2);
+        if worker_count == 1 {
+            let mut out = Vec::with_capacity(count);
+            for &key in keys {
+                crate::brush::reset_dab_cache_stroke();
+                out.push(renderer.render_single_tile_direct(
+                    state,
+                    store,
+                    key,
+                    scene,
+                    background,
+                    background_for_rgba8,
+                )?);
+            }
+            return Ok(out);
+        }
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        let slots: Vec<std::sync::Mutex<Option<Result<Tile>>>> =
+            (0..count).map(|_| std::sync::Mutex::new(None)).collect();
+        std::thread::scope(|scope| {
+            let run_worker = || loop {
+                let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if idx >= count {
+                    break;
+                }
+                crate::brush::reset_dab_cache_stroke();
+                let res = renderer.render_single_tile_direct(
+                    state,
+                    store,
+                    keys[idx],
+                    scene,
+                    background,
+                    background_for_rgba8,
+                );
+                if let Ok(mut guard) = slots[idx].lock() {
+                    *guard = Some(res);
+                }
+            };
+            let mut handles = Vec::with_capacity(worker_count - 1);
+            for _ in 1..worker_count {
+                handles.push(scope.spawn(run_worker));
+            }
+            run_worker();
+            for handle in handles {
+                let _ = handle.join();
+            }
+        });
+        let mut out = Vec::with_capacity(count);
+        for slot in slots {
+            let res = slot
+                .into_inner()
+                .ok()
+                .and_then(|opt| opt)
+                .unwrap_or_else(|| {
+                    Err(YanshiError::new(
+                        yanshi_core::ErrorCode::Degraded,
+                        yanshi_core::ErrorContext::detail("并行瓦片渲染工作线程异常中止"),
+                    ))
+                })?;
+            out.push(res);
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -6752,6 +6939,31 @@ pub(crate) mod parallel_impl {
         _mode: BlendMode,
     ) -> bool {
         false
+    }
+
+    pub fn render_tiles_batch<'a>(
+        renderer: &Renderer,
+        state: &'a DocumentState,
+        store: &dyn BlobStore,
+        keys: &[TileKey],
+        scene: &PreparedScene<'a>,
+        background: Option<[u8; 4]>,
+        background_for_rgba8: Option<[u8; 4]>,
+    ) -> Result<Vec<Tile>> {
+        renderer.buffer_pool.begin_render(1);
+        let mut out = Vec::with_capacity(keys.len());
+        for &key in keys {
+            crate::brush::reset_dab_cache_stroke();
+            out.push(renderer.render_single_tile_direct(
+                state,
+                store,
+                key,
+                scene,
+                background,
+                background_for_rgba8,
+            )?);
+        }
+        Ok(out)
     }
 }
 

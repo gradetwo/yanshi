@@ -149,6 +149,7 @@ impl Buffer {
     }
 
     /// 与 [`Buffer::filled`] 相同，但取样步长为 `step`（期 4 `lod` 用）。
+    #[track_caller]
     pub fn filled_stepped(
         origin_x: i64,
         origin_y: i64,
@@ -157,9 +158,34 @@ impl Buffer {
         pixel: LinearRgba,
         step: u32,
     ) -> Self {
-        let mut buffer = Self::new_stepped(origin_x, origin_y, width, height, step);
-        buffer.fill(pixel);
-        buffer
+        let len = Self::pixel_count(width, height).saturating_mul(4);
+        let location = std::panic::Location::caller();
+        crate::alloc_probe::record_site(
+            crate::alloc_probe::AllocPoint::BufferFresh,
+            len * std::mem::size_of::<f32>(),
+            location.file(),
+            location.line(),
+        );
+        let pixels = if pixel[0].to_bits() == pixel[1].to_bits()
+            && pixel[1].to_bits() == pixel[2].to_bits()
+            && pixel[2].to_bits() == pixel[3].to_bits()
+        {
+            vec![pixel[0]; len]
+        } else {
+            let mut v = Vec::with_capacity(len);
+            for _ in 0..(len / 4) {
+                v.extend_from_slice(&pixel);
+            }
+            v
+        };
+        Self {
+            origin_x,
+            origin_y,
+            width,
+            height,
+            step: step.max(1),
+            pixels,
+        }
     }
 
     /// 宽。
