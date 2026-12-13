@@ -181,6 +181,131 @@ unsafe fn blend_stroke_row_avx2(
     }
 }
 
+/// Premultiplied source-over stroke dab rectangle blending:
+/// hoists `has_avx2()` and color constants once across all overlapping rows of a dab.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn blend_stroke_rect(
+    pixels: &mut [f32],
+    buf_stride_px: usize,
+    lx_start: usize,
+    ly_start: usize,
+    rows: usize,
+    cols: usize,
+    mask: &[f32],
+    mask_stride: usize,
+    mx_start: usize,
+    my_start: usize,
+    color: [f32; 4],
+) {
+    if rows == 0 || cols == 0 {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && cols >= 2 {
+            // SAFETY: runtime AVX2 check passed; slice bounds are guaranteed by caller and loop bounds.
+            unsafe {
+                blend_stroke_rect_avx2(
+                    pixels,
+                    buf_stride_px,
+                    lx_start,
+                    ly_start,
+                    rows,
+                    cols,
+                    mask,
+                    mask_stride,
+                    mx_start,
+                    my_start,
+                    color,
+                );
+            }
+            return;
+        }
+    }
+    let [cr, cg, cb, ca] = color;
+    for r in 0..rows {
+        let m_off = (my_start + r) * mask_stride + mx_start;
+        let d_off = ((ly_start + r) * buf_stride_px + lx_start) * 4;
+        blend_stroke_row_scalar(
+            &mut pixels[d_off..d_off + cols * 4],
+            &mask[m_off..m_off + cols],
+            cr,
+            cg,
+            cb,
+            ca,
+        );
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn blend_stroke_rect_avx2(
+    pixels: &mut [f32],
+    buf_stride_px: usize,
+    lx_start: usize,
+    ly_start: usize,
+    rows: usize,
+    cols: usize,
+    mask: &[f32],
+    mask_stride: usize,
+    mx_start: usize,
+    my_start: usize,
+    color: [f32; 4],
+) {
+    use std::arch::x86_64::*;
+
+    let [cr, cg, cb, ca] = color;
+    let v_color = _mm256_set_ps(1.0, cb, cg, cr, 1.0, cb, cg, cr);
+    let v_one = _mm256_set1_ps(1.0);
+    let dst_row_stride = buf_stride_px * 4;
+
+    for r in 0..rows {
+        let mask_row = &mask[(my_start + r) * mask_stride + mx_start..][..cols];
+        let dst = &mut pixels[(ly_start + r) * dst_row_stride + lx_start * 4..][..cols * 4];
+        let mut i = 0usize;
+        while i + 2 <= cols {
+            let c0 = *mask_row.get_unchecked(i);
+            let c1 = *mask_row.get_unchecked(i + 1);
+            if c0 > 0.0 && c1 > 0.0 {
+                let a0 = ca * c0;
+                let a1 = ca * c1;
+                let v_a = _mm256_set_ps(a1, a1, a1, a1, a0, a0, a0, a0);
+                let v_inv = _mm256_sub_ps(v_one, v_a);
+                let src = _mm256_mul_ps(v_color, v_a);
+                let ptr = dst.as_mut_ptr().add(i * 4);
+                let d = _mm256_loadu_ps(ptr);
+                let out = _mm256_add_ps(src, _mm256_mul_ps(d, v_inv));
+                _mm256_storeu_ps(ptr, out);
+            } else {
+                if c0 > 0.0 {
+                    let a = ca * c0;
+                    let inv = 1.0 - a;
+                    let base = i * 4;
+                    *dst.get_unchecked_mut(base) = cr * a + *dst.get_unchecked(base) * inv;
+                    *dst.get_unchecked_mut(base + 1) = cg * a + *dst.get_unchecked(base + 1) * inv;
+                    *dst.get_unchecked_mut(base + 2) = cb * a + *dst.get_unchecked(base + 2) * inv;
+                    *dst.get_unchecked_mut(base + 3) = a + *dst.get_unchecked(base + 3) * inv;
+                }
+                if c1 > 0.0 {
+                    let a = ca * c1;
+                    let inv = 1.0 - a;
+                    let base = (i + 1) * 4;
+                    *dst.get_unchecked_mut(base) = cr * a + *dst.get_unchecked(base) * inv;
+                    *dst.get_unchecked_mut(base + 1) = cg * a + *dst.get_unchecked(base + 1) * inv;
+                    *dst.get_unchecked_mut(base + 2) = cb * a + *dst.get_unchecked(base + 2) * inv;
+                    *dst.get_unchecked_mut(base + 3) = a + *dst.get_unchecked(base + 3) * inv;
+                }
+            }
+            i += 2;
+        }
+        if i < cols {
+            blend_stroke_row_scalar(&mut dst[i * 4..], &mask_row[i..], cr, cg, cb, ca);
+        }
+    }
+}
+
 /// Quantize a row of linear `f32` RGBA pixels to IEEE-754 f16 precision and encode to sRGB `u8`.
 pub fn encode_quantized_row_simd(
     src: &[f32],
@@ -3147,6 +3272,145 @@ unsafe fn fill_dab_mask_row_avx2(
             hard_edge_sq,
             inv_soft_span,
         );
+    }
+}
+
+/// Fill an entire `stride x stride` dab coverage mask in a single SIMD dispatch,
+/// hoisting `has_avx2()` and all AVX2 vector constants across all rows.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn fill_dab_mask_grid(
+    mask: &mut [f32],
+    stride: usize,
+    dx0: f32,
+    radius: f64,
+    sub_y: f64,
+    radius_sq: f32,
+    hard_edge: f32,
+    hard_edge_sq: f32,
+    inv_soft_span: f32,
+) {
+    debug_assert!(mask.len() >= stride * stride);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && stride >= 8 {
+            // SAFETY: runtime AVX2 check passed; slice length bounds checked via debug_assert and loop bounds.
+            unsafe {
+                fill_dab_mask_grid_avx2(
+                    mask,
+                    stride,
+                    dx0,
+                    radius,
+                    sub_y,
+                    radius_sq,
+                    hard_edge,
+                    hard_edge_sq,
+                    inv_soft_span,
+                );
+            }
+            return;
+        }
+    }
+    for my in 0..stride {
+        let dy = (my as f64 - radius - sub_y + 0.5) as f32;
+        let dy2 = dy * dy;
+        let row = &mut mask[my * stride..(my + 1) * stride];
+        if dy2 > radius_sq {
+            row.fill(0.0);
+        } else {
+            fill_dab_mask_row_scalar(
+                row,
+                dx0,
+                dy2,
+                radius_sq,
+                hard_edge,
+                hard_edge_sq,
+                inv_soft_span,
+            );
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn fill_dab_mask_grid_avx2(
+    mask: &mut [f32],
+    stride: usize,
+    dx0: f32,
+    radius: f64,
+    sub_y: f64,
+    radius_sq: f32,
+    hard_edge: f32,
+    hard_edge_sq: f32,
+    inv_soft_span: f32,
+) {
+    use std::arch::x86_64::*;
+
+    let v_zero = _mm256_setzero_ps();
+    let v_one = _mm256_set1_ps(1.0);
+    let v_two = _mm256_set1_ps(2.0);
+    let v_three = _mm256_set1_ps(3.0);
+    let v_step = _mm256_set1_ps(8.0);
+    let v_r2 = _mm256_set1_ps(radius_sq);
+    let v_hard = _mm256_set1_ps(hard_edge);
+    let v_h2 = _mm256_set1_ps(hard_edge_sq);
+    let v_inv_soft = _mm256_set1_ps(inv_soft_span);
+    let v_dx_init = _mm256_add_ps(
+        _mm256_set1_ps(dx0),
+        _mm256_set_ps(7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.0),
+    );
+
+    for my in 0..stride {
+        let dy = (my as f64 - radius - sub_y + 0.5) as f32;
+        let dy2 = dy * dy;
+        let row = &mut mask[my * stride..(my + 1) * stride];
+        if dy2 > radius_sq {
+            row.fill(0.0);
+            continue;
+        }
+        let ptr = row.as_mut_ptr();
+        let v_dy2 = _mm256_set1_ps(dy2);
+        let mut v_dx = v_dx_init;
+        let mut i = 0usize;
+        while i + 8 <= stride {
+            let v_d2 = _mm256_add_ps(_mm256_mul_ps(v_dx, v_dx), v_dy2);
+            let m_in = _mm256_cmp_ps(v_d2, v_r2, _CMP_LE_OQ);
+            let in_bits = _mm256_movemask_ps(m_in);
+            if in_bits == 0 {
+                _mm256_storeu_ps(ptr.add(i), v_zero);
+            } else {
+                let m_hard = _mm256_cmp_ps(v_d2, v_h2, _CMP_LE_OQ);
+                if _mm256_movemask_ps(m_hard) == 0xff {
+                    _mm256_storeu_ps(ptr.add(i), v_one);
+                } else {
+                    let dist = _mm256_sqrt_ps(v_d2);
+                    let t = _mm256_sub_ps(
+                        v_one,
+                        _mm256_mul_ps(_mm256_sub_ps(dist, v_hard), v_inv_soft),
+                    );
+                    let t2 = _mm256_mul_ps(t, t);
+                    let smooth = _mm256_mul_ps(t2, _mm256_sub_ps(v_three, _mm256_mul_ps(v_two, t)));
+                    let clamped = _mm256_min_ps(_mm256_max_ps(smooth, v_zero), v_one);
+                    let with_hard = _mm256_blendv_ps(clamped, v_one, m_hard);
+                    let masked = _mm256_and_ps(with_hard, m_in);
+                    _mm256_storeu_ps(ptr.add(i), masked);
+                }
+            }
+            v_dx = _mm256_add_ps(v_dx, v_step);
+            i += 8;
+        }
+        if i < stride {
+            fill_dab_mask_row_scalar(
+                &mut row[i..],
+                dx0 + i as f32,
+                dy2,
+                radius_sq,
+                hard_edge,
+                hard_edge_sq,
+                inv_soft_span,
+            );
+        }
     }
 }
 

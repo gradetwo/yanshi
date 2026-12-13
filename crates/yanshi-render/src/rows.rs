@@ -49,9 +49,14 @@ pub(crate) fn for_each_band_mut(
     }
     let blocks = jobs.len();
     std::thread::scope(|scope| {
-        for (line, row_start, rows) in jobs {
+        let mut iter = jobs.into_iter();
+        let first = iter.next();
+        for (line, row_start, rows) in iter {
             let encode = &encode;
             scope.spawn(move || encode(row_start, rows, line));
+        }
+        if let Some((line, row_start, rows)) = first {
+            encode(row_start, rows, line);
         }
     });
     blocks

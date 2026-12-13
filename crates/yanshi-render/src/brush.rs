@@ -910,11 +910,7 @@ pub fn stamp_samples_from(
     let color = [brush.color[0], brush.color[1], brush.color[2], alpha];
     let mut drawn = 0usize;
 
-    if has_pixels
-        && brush.blend_mode == BlendMode::Normal
-        && !brush.pressure_size
-        && dab_cache_enabled()
-    {
+    if has_pixels && brush.blend_mode == BlendMode::Normal && dab_cache_enabled() {
         let bw = buffer.width() as i64;
         let bh = buffer.height() as i64;
         let bw_usize = bw as usize;
@@ -933,18 +929,27 @@ pub fn stamp_samples_from(
                     cx += stamp_rng.signed() as f64 * brush.jitter;
                     cy += stamp_rng.signed() as f64 * brush.jitter;
                 }
+                let stamp_radius = if brush.pressure_size {
+                    let p = pressure.clamp(0.0, 1.0);
+                    radius * (brush.min_size_ratio + (1.0 - brush.min_size_ratio) * p)
+                } else {
+                    radius
+                };
+                if stamp_radius <= 0.0 {
+                    continue;
+                }
                 drawn += 1;
-                if cx + radius < doc_min_x
-                    || cx - radius > doc_max_x
-                    || cy + radius < doc_min_y
-                    || cy - radius > doc_max_y
+                if cx + stamp_radius < doc_min_x
+                    || cx - stamp_radius > doc_max_x
+                    || cy + stamp_radius < doc_min_y
+                    || cy - stamp_radius > doc_max_y
                 {
                     continue;
                 }
-                let x0 = (cx - radius).floor() as i64;
-                let y0 = (cy - radius).floor() as i64;
-                let x1 = (cx + radius).ceil() as i64;
-                let y1 = (cy + radius).ceil() as i64;
+                let x0 = (cx - stamp_radius).floor() as i64;
+                let y0 = (cy - stamp_radius).floor() as i64;
+                let x1 = (cx + stamp_radius).ceil() as i64;
+                let y1 = (cy + stamp_radius).ceil() as i64;
                 let (lx0, ly0, lx1, ly1) = if step == 1 {
                     (
                         (x0 - origin_x).max(0),
@@ -963,10 +968,15 @@ pub fn stamp_samples_from(
                 if lx1 < lx0 || ly1 < ly0 {
                     continue;
                 }
-                let sub_x = (cx - radius) - x0 as f64;
-                let sub_y = (cy - radius) - y0 as f64;
-                let (m, mw, mh) =
-                    cache.get_or_compute(radius, brush.hardness, sub_x, sub_y, *pressure as f32);
+                let sub_x = (cx - stamp_radius) - x0 as f64;
+                let sub_y = (cy - stamp_radius) - y0 as f64;
+                let (m, mw, mh) = cache.get_or_compute(
+                    stamp_radius,
+                    brush.hardness,
+                    sub_x,
+                    sub_y,
+                    *pressure as f32,
+                );
                 let (mask_slice, w, h) = (m.as_slice(), *mw as usize, *mh as usize);
                 if step == 1 {
                     let ly_start = ly0.max(y0 - origin_y);
@@ -977,14 +987,22 @@ pub fn stamp_samples_from(
                         continue;
                     }
                     let mx_start = (origin_x + lx_start - x0) as usize;
-                    let count = (lx_end - lx_start + 1) as usize;
-                    for ly in ly_start..=ly_end {
-                        let my = (origin_y + ly - y0) as usize;
-                        let mask_row = &mask_slice[my * w + mx_start..my * w + mx_start + count];
-                        let dst_start = ((ly as usize) * bw_usize + (lx_start as usize)) * 4;
-                        let dst_row = &mut pixels[dst_start..dst_start + count * 4];
-                        crate::simd::blend_stroke_row(dst_row, mask_row, cr, cg, cb, ca);
-                    }
+                    let my_start = (origin_y + ly_start - y0) as usize;
+                    let rows = (ly_end - ly_start + 1) as usize;
+                    let cols = (lx_end - lx_start + 1) as usize;
+                    crate::simd::blend_stroke_rect(
+                        pixels,
+                        bw_usize,
+                        lx_start as usize,
+                        ly_start as usize,
+                        rows,
+                        cols,
+                        mask_slice,
+                        w,
+                        mx_start,
+                        my_start,
+                        color,
+                    );
                 } else {
                     for ly in ly0..=ly1 {
                         let my = origin_y + ly * step - y0;
@@ -2506,6 +2524,12 @@ thread_local! {
         std::cell::RefCell::new(DabCache::new());
 }
 
+/// 重置当前线程 `DAB_CACHE` 的压感窗口状态，确保主线程复用与新建工作线程逐位一致。
+#[inline]
+pub(crate) fn reset_dab_cache_stroke() {
+    DAB_CACHE.with(|cell| cell.borrow_mut().end_stroke());
+}
+
 #[inline(always)]
 fn dab_cache_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2700,19 +2724,17 @@ fn compute_dab_mask_into(
     let stride = size as usize;
     mask.resize(stride * stride, 0.0);
 
-    for my in 0..stride {
-        let dy = (my as f64 - radius - sub_y + 0.5) as f32;
-        let row = &mut mask[my * stride..(my + 1) * stride];
-        crate::simd::fill_dab_mask_row(
-            row,
-            dx0_f32,
-            dy * dy,
-            radius_sq_f32,
-            hard_edge_f32,
-            hard_edge_sq_f32,
-            inv_soft_span_f32,
-        );
-    }
+    crate::simd::fill_dab_mask_grid(
+        mask,
+        stride,
+        dx0_f32,
+        radius,
+        sub_y,
+        radius_sq_f32,
+        hard_edge_f32,
+        hard_edge_sq_f32,
+        inv_soft_span_f32,
+    );
     (size, size)
 }
 

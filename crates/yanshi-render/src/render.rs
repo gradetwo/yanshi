@@ -1983,7 +1983,7 @@ impl Renderer {
         debug_assert!(lod <= 3, "render_region_with_lod: lod 必须 ≤ 3");
         let step = 1u32 << lod;
         let mut evicted_masks: Vec<String> = Vec::new();
-        {
+        if !state.selections.is_empty() {
             let shapes: Vec<&serde_json::Value> = state
                 .selections
                 .values()
@@ -2246,10 +2246,15 @@ impl Renderer {
                 }
             }
         }
+        let acc_probe_on = env_render_probe();
         let mut _acc_timer = AccTimer {
             started: crate::probe::ProbeClock::now(),
-            label: format!("{}x{}", region.w as u32, region.h as u32),
-            on: env_render_probe(),
+            label: if acc_probe_on {
+                format!("{}x{}", region.w as u32, region.h as u32)
+            } else {
+                String::new()
+            },
+            on: acc_probe_on,
             setup: None,
             after_loop: None,
             after_cache: None,
@@ -2425,7 +2430,7 @@ impl Renderer {
             .iter()
             .take(split)
             .any(|layer| !scene.layer_objects(layer.id.as_str()).is_empty());
-        let probe_path = std::env::var("YANSHI_BELOW_PROBE").ok();
+        let probe_path = env_below_probe();
         let cacheable = step == 1 && split > 0 && !except_seen;
         let above_wanted = cacheable
             && visible_layers
@@ -2471,7 +2476,7 @@ impl Renderer {
         } else {
             (Vec::new(), Vec::new())
         };
-        if let Some(probe) = probe_path.as_deref() {
+        if let Some(probe) = probe_path {
             use std::io::Write;
             if let Ok(mut f) = std::fs::OpenOptions::new()
                 .create(true)
@@ -2548,7 +2553,7 @@ impl Renderer {
                                             let need_x1 = cell_x1.min(want.x + want.w);
                                             let need_y1 = cell_y1.min(want.y + want.h);
                                             let bb = b.bbox();
-                                            if let Some(path) = probe_path.as_deref() {
+                                            if let Some(path) = probe_path {
                                                 use std::io::Write;
                                                 if let Ok(mut f) = std::fs::OpenOptions::new()
                                                     .create(true)
@@ -2730,7 +2735,7 @@ impl Renderer {
                     .collect();
                 stats.below_tiles_reused = available;
             }
-            if let Some(path) = probe_path.as_deref() {
+            if let Some(path) = probe_path {
                 use std::io::Write;
                 if let Ok(mut f) = std::fs::OpenOptions::new()
                     .create(true)
@@ -2802,7 +2807,7 @@ impl Renderer {
                     },
                     Err(_) => false,
                 };
-            if let Some(path) = probe_path.as_deref() {
+            if let Some(path) = probe_path {
                 use std::io::Write;
                 if let Ok(mut f) = std::fs::OpenOptions::new()
                     .create(true)
@@ -2853,7 +2858,7 @@ impl Renderer {
                 reused = true;
                 stats.below_tiles_reused = stats.below_tiles_wanted;
             }
-            if let Some(path) = probe_path.as_deref() {
+            if let Some(path) = probe_path {
                 use std::io::Write;
                 if let Ok(mut f) = std::fs::OpenOptions::new()
                     .create(true)
@@ -2876,7 +2881,7 @@ impl Renderer {
                     let _ = f.write_all(line.as_bytes()); // ★ 行原子：一次 write_all ⇒ 不再交错 ★
                 }
             }
-        } else if let Some(path) = probe_path.as_deref() {
+        } else if let Some(path) = probe_path {
             use std::io::Write;
             if let Ok(mut f) = std::fs::OpenOptions::new()
                 .create(true)
@@ -3148,12 +3153,12 @@ impl Renderer {
                     - (ob.y.floor() as i64).div_euclid(BELOW_TILE)
                     + 1;
                 let budget_ok = btx * bty <= BELOW_TILE_BUDGET as i64;
-                if let Ok(probe) = std::env::var("YANSHI_BELOW_PROBE") {
+                if let Some(probe) = env_below_probe() {
                     use std::io::Write;
                     if let Ok(mut f) = std::fs::OpenOptions::new()
                         .create(true)
                         .append(true)
-                        .open(&probe)
+                        .open(probe)
                     {
                         let line = format!(
                         "WRITE req={} below btx={} bty={} budget_ok={} ob=({},{},{},{}) sig_len={} inst={:x}\n",
@@ -3253,7 +3258,7 @@ impl Renderer {
                             .unwrap_or_default();
                         let (merged, new_recency) =
                             plan_below_write(keep_vec, fresh_vec, &old_recency, BELOW_TILE_BUDGET);
-                        if let Some(path) = probe_path.as_deref() {
+                        if let Some(path) = probe_path {
                             use std::io::Write;
                             if let Ok(mut f) = std::fs::OpenOptions::new()
                                 .create(true)
@@ -3442,12 +3447,12 @@ impl Renderer {
                 }
             }
         }
-        if let Ok(path) = std::env::var("YANSHI_BELOW_PROBE") {
+        if let Some(path) = env_below_probe() {
             use std::io::Write;
             if let Ok(mut f) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(&path)
+                .open(path)
             {
                 let line = format!(
                     "PARALLEL workers={} chunks={} inst={:x}\n",
@@ -3951,6 +3956,7 @@ impl Renderer {
             None => None,
         };
         let total_candidates = candidate_slice.map_or(order.len(), <[u32]>::len);
+        let mut active_objects: Vec<&'a Object> = Vec::with_capacity(total_candidates.min(256));
         for pos in 0..total_candidates {
             let idx = match candidate_slice {
                 Some(sl) => sl[pos] as usize,
@@ -3984,9 +3990,62 @@ impl Renderer {
                     continue;
                 }
             }
+            active_objects.push(object);
+        }
+        let mut resolved_entries: Vec<Option<std::sync::Arc<crate::prep_cache::PrepEntry>>> =
+            Vec::with_capacity(active_objects.len());
+        if !active_objects.is_empty() {
             let mut probe_prep = stage_probe::Stage::start();
-            let entry = self.prep_entry_arc(state, object);
+            if self.prep_cache_enabled {
+                if let Ok(mut cache) = self.prep_cache.lock() {
+                    for &object in &active_objects {
+                        if object.current_version.is_some()
+                            && object.object_type != yanshi_core::ObjectType::Instance
+                        {
+                            resolved_entries.push(cache.lookup_plain_arc(object));
+                        } else {
+                            resolved_entries.push(None);
+                        }
+                    }
+                } else {
+                    resolved_entries.resize(active_objects.len(), None);
+                }
+                let mut plain_misses: Vec<(usize, std::sync::Arc<crate::prep_cache::PrepEntry>)> =
+                    Vec::new();
+                for (i, &object) in active_objects.iter().enumerate() {
+                    if resolved_entries[i].is_some() {
+                        continue;
+                    }
+                    if object.current_version.is_some()
+                        && object.object_type != yanshi_core::ObjectType::Instance
+                    {
+                        let entry = std::sync::Arc::new(crate::prep_cache::compute_prep_entry(
+                            state, object,
+                        ));
+                        plain_misses.push((i, std::sync::Arc::clone(&entry)));
+                        resolved_entries[i] = Some(entry);
+                    } else {
+                        resolved_entries[i] = Some(self.prep_entry_arc(state, object));
+                    }
+                }
+                if !plain_misses.is_empty() {
+                    if let Ok(mut cache) = self.prep_cache.lock() {
+                        for (i, entry) in plain_misses {
+                            cache.insert_plain_arc(active_objects[i], entry);
+                        }
+                    }
+                }
+            } else {
+                for &object in &active_objects {
+                    resolved_entries.push(Some(std::sync::Arc::new(
+                        crate::prep_cache::compute_prep_entry(state, object),
+                    )));
+                }
+            }
             probe_objects.record("prep:parse+transform", probe_prep.stop());
+        }
+        for (object, entry_opt) in active_objects.into_iter().zip(resolved_entries) {
+            let entry = entry_opt.expect("batch prep_entry_arc populated every active candidate");
             let affects_whole_layer = matches!(
                 entry.primitive,
                 Primitive::Adjustment { .. }
@@ -5492,10 +5551,20 @@ impl Renderer {
     }
 
     fn store_tiles(&mut self, buffer: &Buffer) -> Vec<TileKey> {
-        let keys = self.grid.keys_for_bbox(&buffer.bbox());
+        let buf_bb = buffer.bbox();
+        let keys = self.grid.keys_for_bbox(&buf_bb);
         let mut stored = Vec::with_capacity(keys.len());
         for key in keys {
-            let previous = self.cache.peek(key).cloned();
+            let tile_bb = self.grid.bounds(key);
+            let fully_covered = buf_bb.x <= tile_bb.x
+                && buf_bb.y <= tile_bb.y
+                && buf_bb.x + buf_bb.w >= tile_bb.x + tile_bb.w
+                && buf_bb.y + buf_bb.h >= tile_bb.y + tile_bb.h;
+            let previous = if fully_covered {
+                None
+            } else {
+                self.cache.peek(key).cloned()
+            };
             let tile = tile_from_buffer_preserving(buffer, &self.grid, key, previous);
             self.cache.insert(tile);
             stored.push(key);
@@ -6104,6 +6173,16 @@ impl<'a> PreparedScene<'a> {
         }
         let mut alive_by_layer: std::collections::HashMap<&'a str, Vec<&'a Object>> =
             std::collections::HashMap::with_capacity(alive_layers.len());
+        let single_layer_id = if alive_layers.len() == 1 {
+            Some(alive_layers[0].id.as_str())
+        } else {
+            None
+        };
+        let mut single_layer_objs: Vec<&'a Object> = if single_layer_id.is_some() {
+            Vec::with_capacity(state.objects.len())
+        } else {
+            Vec::new()
+        };
         let mut has_local_padding = false;
         let null_value = Value::Null;
         for obj in state.objects.values() {
@@ -6160,10 +6239,19 @@ impl<'a> PreparedScene<'a> {
                 }
                 _ => {}
             }
-            alive_by_layer
-                .entry(obj.layer_id.as_str())
-                .or_default()
-                .push(obj);
+            if single_layer_id == Some(obj.layer_id.as_str()) {
+                single_layer_objs.push(obj);
+            } else {
+                alive_by_layer
+                    .entry(obj.layer_id.as_str())
+                    .or_default()
+                    .push(obj);
+            }
+        }
+        if let Some(id) = single_layer_id {
+            if !single_layer_objs.is_empty() {
+                alive_by_layer.insert(id, single_layer_objs);
+            }
         }
         for objs in alive_by_layer.values_mut() {
             if !objs.is_sorted_by(|a, b| {
@@ -6345,15 +6433,78 @@ pub(crate) mod parallel_impl {
         let t_scope = crate::probe::ProbeClock::now();
         let results: Vec<Result<(RenderStats, ObjectTrack<'a>, RenderProbe)>> = std::thread::scope(
             |scope| {
-                let mut handles = Vec::with_capacity(chunks);
                 let bitmaps_ref = bitmaps;
-                for (destination, (row_start, rows)) in slices {
+                let run_band = move |destination: &mut [f32],
+                                     row_start: u32,
+                                     rows: u32|
+                      -> Result<(RenderStats, ObjectTrack<'a>, RenderProbe)> {
                     let band = Bbox::new(
                         rx as f64,
                         (ry + row_start as i64 * step_i) as f64,
                         rw as f64,
                         rows as f64 * step as f64,
                     );
+                    if let Some(path) = env_below_probe() {
+                        use std::io::Write;
+                        if let Ok(mut f) = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(path)
+                        {
+                            let line = format!(
+                                "BAND_START thread={:?} y={} rows={} t_ns={} region=({},{},{},{})\n",
+                                std::thread::current().id(),
+                                ry + row_start as i64,
+                                rows,
+                                std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_nanos())
+                                    .unwrap_or(0),
+                                rx, ry, rw, rh,
+                            );
+                            let _ = f.write_all(line.as_bytes());
+                        }
+                    }
+                    let mut stats = RenderStats {
+                        filter_padding: padding,
+                        ..RenderStats::default()
+                    };
+                    stats.parallel_workers = chunks;
+                    stats.parallel_chunks = chunks;
+                    let mut track = ObjectTrack::default();
+                    let mut probe = RenderProbe::default();
+                    let buffer = renderer.render_accumulation(
+                        state,
+                        store,
+                        &band,
+                        band_padding,
+                        background,
+                        &mut stats,
+                        &mut track,
+                        &mut probe,
+                        bitmaps_ref,
+                        &renderer.below,
+                        step,
+                        Some(prepared_ref),
+                    )?;
+                    stats.absorb(&track);
+                    let (origin_x, origin_y) = buffer.origin();
+                    let source_x = ((rx - origin_x) / step_i) as usize;
+                    let source_y = ((band.y as i64 - origin_y) / step_i) as usize;
+                    let source_width = buffer.width() as usize;
+                    let source = buffer.as_f32();
+                    for row in 0..rows as usize {
+                        let from = ((source_y + row) * source_width + source_x) * 4;
+                        let to = row * stride;
+                        destination[to..to + stride]
+                            .copy_from_slice(&source[from..from + stride]);
+                    }
+                    Ok((stats, track, probe))
+                };
+                let mut iter = slices.into_iter();
+                let first_band = iter.next();
+                let mut handles = Vec::with_capacity(chunks.saturating_sub(1));
+                for (destination, (row_start, rows)) in iter {
                     if probe_on_par {
                         eprintln!(
                             "PROBE 线程段 区域={}x{} chunks={} 总={:?}",
@@ -6363,71 +6514,15 @@ pub(crate) mod parallel_impl {
                             t_scope.elapsed()
                         );
                     }
-                    handles.push(scope.spawn(
-                        move || -> Result<(RenderStats, ObjectTrack<'a>, RenderProbe)> {
-                            let __t0 = crate::probe::ProbeClock::now();
-                            if let Ok(path) = std::env::var("YANSHI_BELOW_PROBE") {
-                                use std::io::Write;
-                                if let Ok(mut f) = std::fs::OpenOptions::new()
-                                    .create(true)
-                                    .append(true)
-                                    .open(&path)
-                                {
-                                    let line = format!(
-                                        "BAND_START thread={:?} y={} rows={} t_ns={} region=({},{},{},{})\n",
-                                        std::thread::current().id(),
-                                        ry + row_start as i64,
-                                        rows,
-                                        std::time::SystemTime::now()
-                                            .duration_since(std::time::UNIX_EPOCH)
-                                            .map(|d| d.as_nanos())
-                                            .unwrap_or(0),
-                                        rx, ry, rw, rh,
-                                    );
-                                    let _ = f.write_all(line.as_bytes());
-                                }
-                            }
-                            let mut stats = RenderStats {
-                                filter_padding: padding,
-                                ..RenderStats::default()
-                            };
-                            stats.parallel_workers = chunks;
-                            stats.parallel_chunks = chunks;
-                            let mut track = ObjectTrack::default();
-                            let mut probe = RenderProbe::default();
-                            let buffer = renderer.render_accumulation(
-                                state,
-                                store,
-                                &band,
-                                band_padding,
-                                background,
-                                &mut stats,
-                                &mut track,
-                                &mut probe,
-                                bitmaps_ref,
-                                &renderer.below,
-                                step,
-                                Some(prepared_ref),
-                            )?;
-                            stats.absorb(&track);
-                            let (origin_x, origin_y) = buffer.origin();
-                            let source_x = ((rx - origin_x) / step_i) as usize;
-                            let source_y = ((band.y as i64 - origin_y) / step_i) as usize;
-                            let source_width = buffer.width() as usize;
-                            let source = buffer.as_f32();
-                            for row in 0..rows as usize {
-                                let from = ((source_y + row) * source_width + source_x) * 4;
-                                let to = row * stride;
-                                destination[to..to + stride]
-                                    .copy_from_slice(&source[from..from + stride]);
-                            }
-                            Ok((stats, track, probe))
-                        },
-                    ));
+                    handles.push(scope.spawn(move || run_band(destination, row_start, rows)));
                 }
-                handles
-                    .into_iter()
-                    .map(|handle| match handle.join() {
+                let mut out_results = Vec::with_capacity(chunks);
+                if let Some((destination, (row_start, rows))) = first_band {
+                    crate::brush::reset_dab_cache_stroke();
+                    out_results.push(run_band(destination, row_start, rows));
+                }
+                for handle in handles {
+                    out_results.push(match handle.join() {
                         Ok(result) => result,
                         Err(_) => Err(YanshiError::new(
                             yanshi_core::ErrorCode::Degraded,
@@ -6435,8 +6530,9 @@ pub(crate) mod parallel_impl {
                                 "并行渲染的 worker 线程 panic；本次渲染未完成",
                             ),
                         )),
-                    })
-                    .collect()
+                    });
+                }
+                out_results
             },
         );
 
@@ -11002,4 +11098,11 @@ fn env_no_partial_below() -> bool {
 fn env_shape_full_scope() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     cached_env_flag(&V, "YANSHI_SHAPE_FULL_SCOPE")
+}
+
+#[inline(always)]
+fn env_below_probe() -> Option<&'static str> {
+    static V: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    V.get_or_init(|| std::env::var("YANSHI_BELOW_PROBE").ok())
+        .as_deref()
 }
