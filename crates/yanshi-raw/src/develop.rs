@@ -341,9 +341,20 @@ fn demosaic_bayer(
     if width == 0 || height == 0 {
         return out;
     }
-    {
-        for y in 0..height {
-            let dst_row = &mut out[y * width * 3..(y + 1) * width * 3];
+    let row_stride = width * 3;
+    let bands = if width.saturating_mul(height) >= 65_536 {
+        grid_band_count(height)
+    } else {
+        1
+    };
+    let rows_per_band = height.div_ceil(bands.max(1));
+    let chunks: Vec<&mut [f32]> = out.chunks_mut(rows_per_band * row_stride).collect();
+    run_row_bands(chunks, |band_out, band_idx| {
+        let y_start = band_idx * rows_per_band;
+        let band_rows = band_out.len() / row_stride;
+        for local_y in 0..band_rows {
+            let y = y_start + local_y;
+            let dst_row = &mut band_out[local_y * row_stride..(local_y + 1) * row_stride];
             if y < 2 || y + 2 >= height || width < 5 {
                 for x in 0..width {
                     let rgb = demosaic_bayer_pixel_slow(
@@ -380,21 +391,22 @@ fn demosaic_bayer(
             let c_even = cfa.channel_at(0, y & 1);
             let c_odd = cfa.channel_at(1, y & 1);
             let x_end = width - 2;
+            let inner_dst = &mut dst_row[6..x_end * 3];
 
             match (c_even, c_odd) {
                 (Channel::R, Channel::G) => {
+                    let mut pairs = inner_dst.chunks_exact_mut(6);
                     let mut x = 2usize;
-                    while x + 1 < x_end {
+                    for pair in &mut pairs {
                         // Even x: R
                         let c = r0[x];
                         let lap = c - (r0[x - 2] + r0[x + 2] + rm2[x] + rp2[x]) * 0.25;
                         let g = (r0[x - 1] + r0[x + 1] + rm1[x] + rp1[x]) * 0.25 + alpha * lap;
                         let b = (rm1[x - 1] + rp1[x - 1] + rm1[x + 1] + rp1[x + 1]) * 0.25
                             + gamma * lap;
-                        let o = x * 3;
-                        dst_row[o] = c;
-                        dst_row[o + 1] = g;
-                        dst_row[o + 2] = b;
+                        pair[0] = c;
+                        pair[1] = g;
+                        pair[2] = b;
 
                         // Odd x+1: G (R horizontal, B vertical)
                         let x1 = x + 1;
@@ -403,35 +415,35 @@ fn demosaic_bayer(
                             c1 - (rm1[x1 - 1] + rp1[x1 - 1] + rm1[x1 + 1] + rp1[x1 + 1]) * 0.25;
                         let r1 = (r0[x1 - 1] + r0[x1 + 1]) * 0.5 + beta * lap_d;
                         let b1 = (rm1[x1] + rp1[x1]) * 0.5 + beta * lap_d;
-                        dst_row[o + 3] = r1;
-                        dst_row[o + 4] = c1;
-                        dst_row[o + 5] = b1;
+                        pair[3] = r1;
+                        pair[4] = c1;
+                        pair[5] = b1;
                         x += 2;
                     }
-                    if x < x_end {
+                    let rem = pairs.into_remainder();
+                    if rem.len() == 3 {
                         let c = r0[x];
                         let lap = c - (r0[x - 2] + r0[x + 2] + rm2[x] + rp2[x]) * 0.25;
                         let g = (r0[x - 1] + r0[x + 1] + rm1[x] + rp1[x]) * 0.25 + alpha * lap;
                         let b = (rm1[x - 1] + rp1[x - 1] + rm1[x + 1] + rp1[x + 1]) * 0.25
                             + gamma * lap;
-                        let o = x * 3;
-                        dst_row[o] = c;
-                        dst_row[o + 1] = g;
-                        dst_row[o + 2] = b;
+                        rem[0] = c;
+                        rem[1] = g;
+                        rem[2] = b;
                     }
                 }
                 (Channel::G, Channel::R) => {
+                    let mut pairs = inner_dst.chunks_exact_mut(6);
                     let mut x = 2usize;
-                    while x + 1 < x_end {
+                    for pair in &mut pairs {
                         // Even x: G (R horizontal, B vertical)
                         let c = r0[x];
                         let lap_d = c - (rm1[x - 1] + rp1[x - 1] + rm1[x + 1] + rp1[x + 1]) * 0.25;
                         let r = (r0[x - 1] + r0[x + 1]) * 0.5 + beta * lap_d;
                         let b = (rm1[x] + rp1[x]) * 0.5 + beta * lap_d;
-                        let o = x * 3;
-                        dst_row[o] = r;
-                        dst_row[o + 1] = c;
-                        dst_row[o + 2] = b;
+                        pair[0] = r;
+                        pair[1] = c;
+                        pair[2] = b;
 
                         // Odd x+1: R
                         let x1 = x + 1;
@@ -440,35 +452,35 @@ fn demosaic_bayer(
                         let g1 = (r0[x1 - 1] + r0[x1 + 1] + rm1[x1] + rp1[x1]) * 0.25 + alpha * lap;
                         let b1 = (rm1[x1 - 1] + rp1[x1 - 1] + rm1[x1 + 1] + rp1[x1 + 1]) * 0.25
                             + gamma * lap;
-                        dst_row[o + 3] = c1;
-                        dst_row[o + 4] = g1;
-                        dst_row[o + 5] = b1;
+                        pair[3] = c1;
+                        pair[4] = g1;
+                        pair[5] = b1;
                         x += 2;
                     }
-                    if x < x_end {
+                    let rem = pairs.into_remainder();
+                    if rem.len() == 3 {
                         let c = r0[x];
                         let lap_d = c - (rm1[x - 1] + rp1[x - 1] + rm1[x + 1] + rp1[x + 1]) * 0.25;
                         let r = (r0[x - 1] + r0[x + 1]) * 0.5 + beta * lap_d;
                         let b = (rm1[x] + rp1[x]) * 0.5 + beta * lap_d;
-                        let o = x * 3;
-                        dst_row[o] = r;
-                        dst_row[o + 1] = c;
-                        dst_row[o + 2] = b;
+                        rem[0] = r;
+                        rem[1] = c;
+                        rem[2] = b;
                     }
                 }
                 (Channel::B, Channel::G) => {
+                    let mut pairs = inner_dst.chunks_exact_mut(6);
                     let mut x = 2usize;
-                    while x + 1 < x_end {
+                    for pair in &mut pairs {
                         // Even x: B
                         let c = r0[x];
                         let lap = c - (r0[x - 2] + r0[x + 2] + rm2[x] + rp2[x]) * 0.25;
                         let r = (rm1[x - 1] + rp1[x - 1] + rm1[x + 1] + rp1[x + 1]) * 0.25
                             + gamma * lap;
                         let g = (r0[x - 1] + r0[x + 1] + rm1[x] + rp1[x]) * 0.25 + alpha * lap;
-                        let o = x * 3;
-                        dst_row[o] = r;
-                        dst_row[o + 1] = g;
-                        dst_row[o + 2] = c;
+                        pair[0] = r;
+                        pair[1] = g;
+                        pair[2] = c;
 
                         // Odd x+1: G (B horizontal, R vertical)
                         let x1 = x + 1;
@@ -477,36 +489,36 @@ fn demosaic_bayer(
                             c1 - (rm1[x1 - 1] + rp1[x1 - 1] + rm1[x1 + 1] + rp1[x1 + 1]) * 0.25;
                         let r1 = (rm1[x1] + rp1[x1]) * 0.5 + beta * lap_d;
                         let b1 = (r0[x1 - 1] + r0[x1 + 1]) * 0.5 + beta * lap_d;
-                        dst_row[o + 3] = r1;
-                        dst_row[o + 4] = c1;
-                        dst_row[o + 5] = b1;
+                        pair[3] = r1;
+                        pair[4] = c1;
+                        pair[5] = b1;
                         x += 2;
                     }
-                    if x < x_end {
+                    let rem = pairs.into_remainder();
+                    if rem.len() == 3 {
                         let c = r0[x];
                         let lap = c - (r0[x - 2] + r0[x + 2] + rm2[x] + rp2[x]) * 0.25;
                         let r = (rm1[x - 1] + rp1[x - 1] + rm1[x + 1] + rp1[x + 1]) * 0.25
                             + gamma * lap;
                         let g = (r0[x - 1] + r0[x + 1] + rm1[x] + rp1[x]) * 0.25 + alpha * lap;
-                        let o = x * 3;
-                        dst_row[o] = r;
-                        dst_row[o + 1] = g;
-                        dst_row[o + 2] = c;
+                        rem[0] = r;
+                        rem[1] = g;
+                        rem[2] = c;
                     }
                 }
                 _ => {
                     // (Channel::G, Channel::B)
+                    let mut pairs = inner_dst.chunks_exact_mut(6);
                     let mut x = 2usize;
-                    while x + 1 < x_end {
+                    for pair in &mut pairs {
                         // Even x: G (B horizontal, R vertical)
                         let c = r0[x];
                         let lap_d = c - (rm1[x - 1] + rp1[x - 1] + rm1[x + 1] + rp1[x + 1]) * 0.25;
                         let r = (rm1[x] + rp1[x]) * 0.5 + beta * lap_d;
                         let b = (r0[x - 1] + r0[x + 1]) * 0.5 + beta * lap_d;
-                        let o = x * 3;
-                        dst_row[o] = r;
-                        dst_row[o + 1] = c;
-                        dst_row[o + 2] = b;
+                        pair[0] = r;
+                        pair[1] = c;
+                        pair[2] = b;
 
                         // Odd x+1: B
                         let x1 = x + 1;
@@ -515,25 +527,25 @@ fn demosaic_bayer(
                         let r1 = (rm1[x1 - 1] + rp1[x1 - 1] + rm1[x1 + 1] + rp1[x1 + 1]) * 0.25
                             + gamma * lap;
                         let g1 = (r0[x1 - 1] + r0[x1 + 1] + rm1[x1] + rp1[x1]) * 0.25 + alpha * lap;
-                        dst_row[o + 3] = r1;
-                        dst_row[o + 4] = g1;
-                        dst_row[o + 5] = c1;
+                        pair[3] = r1;
+                        pair[4] = g1;
+                        pair[5] = c1;
                         x += 2;
                     }
-                    if x < x_end {
+                    let rem = pairs.into_remainder();
+                    if rem.len() == 3 {
                         let c = r0[x];
                         let lap_d = c - (rm1[x - 1] + rp1[x - 1] + rm1[x + 1] + rp1[x + 1]) * 0.25;
                         let r = (rm1[x] + rp1[x]) * 0.5 + beta * lap_d;
                         let b = (r0[x - 1] + r0[x + 1]) * 0.5 + beta * lap_d;
-                        let o = x * 3;
-                        dst_row[o] = r;
-                        dst_row[o + 1] = c;
-                        dst_row[o + 2] = b;
+                        rem[0] = r;
+                        rem[1] = c;
+                        rem[2] = b;
                     }
                 }
             }
         }
-    }
+    });
     out
 }
 

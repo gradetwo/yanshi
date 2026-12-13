@@ -1155,8 +1155,9 @@ pub fn apply(state: &mut DocumentState, atom: &Atom) -> Result<()> {
                 .map(|z| z as i64)
                 .unwrap_or_else(|| {
                     state
-                        .alive_layers()
-                        .iter()
+                        .layers
+                        .values()
+                        .filter(|l| l.deleted_by.is_none())
                         .map(|l| l.z_index + 1)
                         .max()
                         .unwrap_or(0)
@@ -1571,22 +1572,52 @@ pub fn apply(state: &mut DocumentState, atom: &Atom) -> Result<()> {
                 };
                 checked.push((layer_id, up_to_seq, blob_hash, flatten_mask, hash));
             }
-            for (layer_id, up_to_seq, blob_hash, flatten_mask, hash) in checked {
-                let object_ids: Vec<String> = state
+            let mut target_layers = std::collections::HashSet::with_capacity(checked.len());
+            let mut all_unique = true;
+            for (layer_id, _, _, _, _) in &checked {
+                if !target_layers.insert(layer_id.as_str()) {
+                    all_unique = false;
+                    break;
+                }
+            }
+            if all_unique {
+                state
                     .objects
-                    .values()
-                    .filter(|o| o.layer_id == layer_id && o.is_alive())
-                    .map(|o| o.id.clone())
-                    .collect();
-                for oid in object_ids {
-                    state.objects.remove(&oid);
-                }
-                if flatten_mask {
-                    if let Some(layer) = state.layers.get_mut(&layer_id) {
-                        layer.mask_id = None;
+                    .retain(|_, o| !(o.is_alive() && target_layers.contains(o.layer_id.as_str())));
+                for (layer_id, up_to_seq, blob_hash, flatten_mask, hash) in checked {
+                    if flatten_mask {
+                        if let Some(layer) = state.layers.get_mut(&layer_id) {
+                            layer.mask_id = None;
+                        }
                     }
+                    insert_baked_base_object(
+                        state,
+                        atom,
+                        &layer_id,
+                        &blob_hash,
+                        up_to_seq,
+                        &[hash],
+                    );
                 }
-                insert_baked_base_object(state, atom, &layer_id, &blob_hash, up_to_seq, &[hash]);
+            } else {
+                for (layer_id, up_to_seq, blob_hash, flatten_mask, hash) in checked {
+                    state
+                        .objects
+                        .retain(|_, o| !(o.layer_id == layer_id && o.is_alive()));
+                    if flatten_mask {
+                        if let Some(layer) = state.layers.get_mut(&layer_id) {
+                            layer.mask_id = None;
+                        }
+                    }
+                    insert_baked_base_object(
+                        state,
+                        atom,
+                        &layer_id,
+                        &blob_hash,
+                        up_to_seq,
+                        &[hash],
+                    );
+                }
             }
         }
         AtomKind::DeclareHead => {
@@ -2205,7 +2236,7 @@ fn apply_property_to_layer(layer: &mut Layer, key: &str, value: &Value) {
 
 fn tombstone_layer(state: &mut DocumentState, layer_id: &str, atom_id: &str) {
     let mut targets = vec![layer_id.to_owned()];
-    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     seen.insert(layer_id.to_owned());
     let mut cursor = 0;
     while cursor < targets.len() {
@@ -2224,16 +2255,10 @@ fn tombstone_layer(state: &mut DocumentState, layer_id: &str, atom_id: &str) {
                 layer.deleted_by = Some(atom_id.to_owned());
             }
         }
-        let object_ids: Vec<String> = state
-            .objects
-            .values()
-            .filter(|o| &o.layer_id == target && o.deleted_by.is_none())
-            .map(|o| o.id.clone())
-            .collect();
-        for object_id in object_ids {
-            if let Some(object) = state.objects.get_mut(&object_id) {
-                object.deleted_by = Some(atom_id.to_owned());
-            }
+    }
+    for object in state.objects.values_mut() {
+        if object.deleted_by.is_none() && seen.contains(&object.layer_id) {
+            object.deleted_by = Some(atom_id.to_owned());
         }
     }
 }
