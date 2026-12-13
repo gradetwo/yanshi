@@ -671,6 +671,30 @@ pub fn marching_squares(
 /// 按包含深度归一化轮廓方向：偶深度（外轮廓）正面积、奇深度（孔）负面积 ✓。
 pub fn normalize_loop_orientations(loops: &mut [Vec<Pt>]) {
     let areas: Vec<f64> = loops.iter().map(|l| signed_area(l)).collect();
+    let bboxes: Vec<(f64, f64, f64, f64)> = loops
+        .iter()
+        .map(|l| {
+            let mut min_x = f64::INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            for &(x, y) in l {
+                if x < min_x {
+                    min_x = x;
+                }
+                if x > max_x {
+                    max_x = x;
+                }
+                if y < min_y {
+                    min_y = y;
+                }
+                if y > max_y {
+                    max_y = y;
+                }
+            }
+            (min_x, min_y, max_x, max_y)
+        })
+        .collect();
     let mut order: Vec<usize> = (0..loops.len()).collect();
     order.sort_by(|a, b| {
         areas[*b]
@@ -681,15 +705,23 @@ pub fn normalize_loop_orientations(loops: &mut [Vec<Pt>]) {
     let mut depth = vec![0usize; loops.len()];
     for (pos, &idx) in order.iter().enumerate() {
         let probe = loops[idx][0];
+        let mut d = 0usize;
         for &other in order.iter().take(pos) {
-            if point_in_loop(probe, &loops[other]) {
-                depth[idx] += 1;
+            let (bx0, by0, bx1, by1) = bboxes[other];
+            if probe.0 >= bx0
+                && probe.0 <= bx1
+                && probe.1 >= by0
+                && probe.1 <= by1
+                && point_in_loop(probe, &loops[other])
+            {
+                d += 1;
             }
         }
+        depth[idx] = d;
     }
     for (idx, loop_pts) in loops.iter_mut().enumerate() {
         let want_positive = depth[idx] % 2 == 0;
-        let area = signed_area(loop_pts);
+        let area = areas[idx];
         if (area > 0.0) != want_positive && area.abs() > 0.0 {
             loop_pts.reverse();
         }
@@ -756,19 +788,30 @@ fn rdp_indices(points: &[Pt], eps: f64) -> Vec<usize> {
         let (pa, pb) = (points[a], points[b]);
         let ab = sub(pb, pa);
         let ab_len = (ab.0 * ab.0 + ab.1 * ab.1).sqrt();
-        let mut max_d = 0.0;
         let mut max_i = a;
-        for (i, point) in points.iter().enumerate().take(b).skip(a + 1) {
-            let d = if ab_len < 1e-12 {
-                dist(*point, pa)
-            } else {
-                cross(ab, sub(*point, pa)).abs() / ab_len
-            };
-            if d > max_d {
-                max_d = d;
-                max_i = i;
+        let max_d = if ab_len < 1e-12 {
+            let mut max_d2 = 0.0;
+            for (i, point) in points.iter().enumerate().take(b).skip(a + 1) {
+                let dx = point.0 - pa.0;
+                let dy = point.1 - pa.1;
+                let d2 = dx * dx + dy * dy;
+                if d2 > max_d2 {
+                    max_d2 = d2;
+                    max_i = i;
+                }
             }
-        }
+            max_d2.sqrt()
+        } else {
+            let mut max_c = 0.0;
+            for (i, point) in points.iter().enumerate().take(b).skip(a + 1) {
+                let c = (ab.0 * (point.1 - pa.1) - ab.1 * (point.0 - pa.0)).abs();
+                if c > max_c {
+                    max_c = c;
+                    max_i = i;
+                }
+            }
+            max_c / ab_len
+        };
         if max_d > eps {
             keep[max_i] = true;
             stack.push((a, max_i));
@@ -809,18 +852,19 @@ fn fit_closed_contour_eps(
         loop_pts.iter().map(|p| p.1).sum::<f64>() / loop_pts.len() as f64,
     );
     let mut start_idx = 0usize;
-    let mut best = -1.0;
+    let mut best_d2 = -1.0;
     for (i, p) in loop_pts.iter().enumerate() {
-        let d = dist(*p, centroid);
-        if d > best {
-            best = d;
+        let dx = p.0 - centroid.0;
+        let dy = p.1 - centroid.1;
+        let d2 = dx * dx + dy * dy;
+        if d2 > best_d2 {
+            best_d2 = d2;
             start_idx = i;
         }
     }
     let mut chain: Vec<Pt> = Vec::with_capacity(loop_pts.len() + 1);
-    for k in 0..loop_pts.len() {
-        chain.push(loop_pts[(start_idx + k) % loop_pts.len()]);
-    }
+    chain.extend_from_slice(&loop_pts[start_idx..]);
+    chain.extend_from_slice(&loop_pts[..start_idx]);
     chain.push(chain[0]);
     let keep_idx = rdp_indices(&chain, eps_rdp);
     let simplified: Vec<Pt> = keep_idx.iter().map(|&i| chain[i]).collect();
@@ -830,6 +874,7 @@ fn fit_closed_contour_eps(
     let mut split = vec![false; simplified.len()];
     split[0] = true;
     split[simplified.len() - 1] = true;
+    let corner_cos = libm::cos(55.0f64.to_radians());
     for i in 1..simplified.len() - 1 {
         let v1 = sub(simplified[i], simplified[i - 1]);
         let v2 = sub(simplified[i + 1], simplified[i]);
@@ -837,18 +882,20 @@ fn fit_closed_contour_eps(
         let l2 = (v2.0 * v2.0 + v2.1 * v2.1).sqrt();
         if l1 > 1e-12 && l2 > 1e-12 {
             let cos = ((v1.0 * v2.0 + v1.1 * v2.1) / (l1 * l2)).clamp(-1.0, 1.0);
-            if libm::acos(cos) > 55.0f64.to_radians() {
+            if cos < corner_cos {
                 split[i] = true;
             }
         }
     }
     for target in forced {
         let mut nearest = 0usize;
-        let mut best = f64::INFINITY;
+        let mut best_d2 = f64::INFINITY;
         for (i, p) in simplified.iter().enumerate() {
-            let d = dist(*p, *target);
-            if d < best {
-                best = d;
+            let dx = p.0 - target.0;
+            let dy = p.1 - target.1;
+            let d2 = dx * dx + dy * dy;
+            if d2 < best_d2 {
+                best_d2 = d2;
                 nearest = i;
             }
         }
@@ -857,11 +904,12 @@ fn fit_closed_contour_eps(
         }
     }
     let bounds: Vec<usize> = (0..simplified.len()).filter(|i| split[*i]).collect();
-    let mut cubics: Vec<Cubic> = Vec::new();
+    let mut cubics: Vec<Cubic> = Vec::with_capacity(bounds.len());
+    let mut params_buf: Vec<f64> = Vec::new();
     for pair in bounds.windows(2) {
         let (a, b) = (pair[0], pair[1]);
         let segment = &chain[keep_idx[a]..=keep_idx[b]];
-        cubics.extend(fit_chain(segment, eps_fit));
+        fit_chain_into(segment, eps_fit, &mut params_buf, &mut cubics);
     }
     if cubics.is_empty() {
         return None;
@@ -872,91 +920,15 @@ fn fit_closed_contour_eps(
     })
 }
 
-fn fit_chain(points: &[Pt], max_error: f64) -> Vec<Cubic> {
+fn fit_chain_into(points: &[Pt], max_error: f64, params: &mut Vec<f64>, out: &mut Vec<Cubic>) {
     if points.len() < 2 {
-        return Vec::new();
+        return;
     }
     if points.len() == 2 {
-        return vec![line_cubic(points[0], points[1])];
+        out.push(line_cubic(points[0], points[1]));
+        return;
     }
-    let mut params = chord_params(points);
-    let mut bezier = fit_once(points, &params);
-    for _ in 0..4 {
-        let (err, _) = max_error_of(points, &params, &bezier);
-        if err <= max_error {
-            break;
-        }
-        params = reparameterize(points, &params, &bezier);
-        bezier = fit_once(points, &params);
-    }
-    let (err, split_at) = max_error_of(points, &params, &bezier);
-    if err <= max_error || split_at == 0 || split_at >= points.len() - 1 {
-        return vec![bezier];
-    }
-    let mut out = fit_chain(&points[..=split_at], max_error);
-    out.extend(fit_chain(&points[split_at..], max_error));
-    out
-}
-
-fn line_cubic(p0: Pt, p3: Pt) -> Cubic {
-    Cubic {
-        p1: (p0.0 + (p3.0 - p0.0) / 3.0, p0.1 + (p3.1 - p0.1) / 3.0),
-        p2: (
-            p0.0 + 2.0 * (p3.0 - p0.0) / 3.0,
-            p0.1 + 2.0 * (p3.1 - p0.1) / 3.0,
-        ),
-        p3,
-    }
-}
-
-fn chord_params(points: &[Pt]) -> Vec<f64> {
-    let mut params = Vec::with_capacity(points.len());
-    params.push(0.0);
-    for i in 1..points.len() {
-        params.push(params[i - 1] + dist(points[i], points[i - 1]));
-    }
-    let total = *params.last().unwrap_or(&1.0);
-    if total > 0.0 {
-        for p in &mut params {
-            *p /= total;
-        }
-    }
-    params
-}
-
-fn cubic_at(p0: Pt, c: &Cubic, t: f64) -> Pt {
-    let mt = 1.0 - t;
-    let a = mt * mt * mt;
-    let b = 3.0 * mt * mt * t;
-    let cc = 3.0 * mt * t * t;
-    let d = t * t * t;
-    (
-        a * p0.0 + b * c.p1.0 + cc * c.p2.0 + d * c.p3.0,
-        a * p0.1 + b * c.p1.1 + cc * c.p2.1 + d * c.p3.1,
-    )
-}
-
-fn cubic_deriv1(p0: Pt, c: &Cubic, t: f64) -> Pt {
-    let mt = 1.0 - t;
-    (
-        3.0 * mt * mt * (c.p1.0 - p0.0)
-            + 6.0 * mt * t * (c.p2.0 - c.p1.0)
-            + 3.0 * t * t * (c.p3.0 - c.p2.0),
-        3.0 * mt * mt * (c.p1.1 - p0.1)
-            + 6.0 * mt * t * (c.p2.1 - c.p1.1)
-            + 3.0 * t * t * (c.p3.1 - c.p2.1),
-    )
-}
-
-fn cubic_deriv2(p0: Pt, c: &Cubic, t: f64) -> Pt {
-    let mt = 1.0 - t;
-    (
-        6.0 * mt * (c.p2.0 - 2.0 * c.p1.0 + p0.0) + 6.0 * t * (c.p3.0 - 2.0 * c.p2.0 + c.p1.0),
-        6.0 * mt * (c.p2.1 - 2.0 * c.p1.1 + p0.1) + 6.0 * t * (c.p3.1 - 2.0 * c.p2.1 + c.p1.1),
-    )
-}
-
-fn fit_once(points: &[Pt], params: &[f64]) -> Cubic {
+    chord_params_into(points, params);
     let p0 = points[0];
     let p3 = points[points.len() - 1];
     let t_hat1 = {
@@ -977,12 +949,98 @@ fn fit_once(points: &[Pt], params: &[f64]) -> Cubic {
             (d.0 / l, d.1 / l)
         }
     };
+    let chord = dist(p0, p3);
+    let mut bezier = fit_once_prepared(points, params, t_hat1, t_hat2, chord);
+    let (mut err, mut split_at) = max_error_of(points, params, &bezier);
+    for _ in 0..4 {
+        if err <= max_error {
+            break;
+        }
+        reparameterize_in_place(points, params, &bezier);
+        bezier = fit_once_prepared(points, params, t_hat1, t_hat2, chord);
+        let next = max_error_of(points, params, &bezier);
+        err = next.0;
+        split_at = next.1;
+    }
+    if err <= max_error || split_at == 0 || split_at >= points.len() - 1 {
+        out.push(bezier);
+        return;
+    }
+    fit_chain_into(&points[..=split_at], max_error, params, out);
+    fit_chain_into(&points[split_at..], max_error, params, out);
+}
+
+fn line_cubic(p0: Pt, p3: Pt) -> Cubic {
+    Cubic {
+        p1: (p0.0 + (p3.0 - p0.0) / 3.0, p0.1 + (p3.1 - p0.1) / 3.0),
+        p2: (
+            p0.0 + 2.0 * (p3.0 - p0.0) / 3.0,
+            p0.1 + 2.0 * (p3.1 - p0.1) / 3.0,
+        ),
+        p3,
+    }
+}
+
+fn chord_params_into(points: &[Pt], params: &mut Vec<f64>) {
+    params.clear();
+    params.reserve(points.len());
+    params.push(0.0);
+    let mut acc = 0.0;
+    for i in 1..points.len() {
+        acc += dist(points[i], points[i - 1]);
+        params.push(acc);
+    }
+    if acc > 0.0 {
+        for p in params.iter_mut() {
+            *p /= acc;
+        }
+    }
+}
+
+#[inline(always)]
+fn cubic_at(p0: Pt, c: &Cubic, t: f64) -> Pt {
+    let mt = 1.0 - t;
+    let a = mt * mt * mt;
+    let b = 3.0 * mt * mt * t;
+    let cc = 3.0 * mt * t * t;
+    let d = t * t * t;
+    (
+        a * p0.0 + b * c.p1.0 + cc * c.p2.0 + d * c.p3.0,
+        a * p0.1 + b * c.p1.1 + cc * c.p2.1 + d * c.p3.1,
+    )
+}
+
+#[inline(always)]
+fn cubic_deriv1(p0: Pt, c: &Cubic, t: f64) -> Pt {
+    let mt = 1.0 - t;
+    (
+        3.0 * mt * mt * (c.p1.0 - p0.0)
+            + 6.0 * mt * t * (c.p2.0 - c.p1.0)
+            + 3.0 * t * t * (c.p3.0 - c.p2.0),
+        3.0 * mt * mt * (c.p1.1 - p0.1)
+            + 6.0 * mt * t * (c.p2.1 - c.p1.1)
+            + 3.0 * t * t * (c.p3.1 - c.p2.1),
+    )
+}
+
+#[inline(always)]
+fn cubic_deriv2(p0: Pt, c: &Cubic, t: f64) -> Pt {
+    let mt = 1.0 - t;
+    (
+        6.0 * mt * (c.p2.0 - 2.0 * c.p1.0 + p0.0) + 6.0 * t * (c.p3.0 - 2.0 * c.p2.0 + c.p1.0),
+        6.0 * mt * (c.p2.1 - 2.0 * c.p1.1 + p0.1) + 6.0 * t * (c.p3.1 - 2.0 * c.p2.1 + c.p1.1),
+    )
+}
+
+fn fit_once_prepared(points: &[Pt], params: &[f64], t_hat1: Pt, t_hat2: Pt, chord: f64) -> Cubic {
+    let p0 = points[0];
+    let p3 = points[points.len() - 1];
     let mut c00 = 0.0;
     let mut c01 = 0.0;
     let mut c11 = 0.0;
     let mut x0 = 0.0;
     let mut x1 = 0.0;
-    for (i, &t) in params.iter().enumerate() {
+    for (&pt, &t) in points.iter().zip(params.iter()) {
         let mt = 1.0 - t;
         let b1 = 3.0 * mt * mt * t;
         let b2 = 3.0 * mt * t * t;
@@ -991,16 +1049,14 @@ fn fit_once(points: &[Pt], params: &[f64]) -> Cubic {
         c00 += a1.0 * a1.0 + a1.1 * a1.1;
         c01 += a1.0 * a2.0 + a1.1 * a2.1;
         c11 += a2.0 * a2.0 + a2.1 * a2.1;
-        let base = (
-            (mt * mt * mt + 3.0 * mt * mt * t) * p0.0 + (3.0 * mt * t * t + t * t * t) * p3.0,
-            (mt * mt * mt + 3.0 * mt * mt * t) * p0.1 + (3.0 * mt * t * t + t * t * t) * p3.1,
-        );
-        let tmp = sub(points[i], base);
-        x0 += a1.0 * tmp.0 + a1.1 * tmp.1;
-        x1 += a2.0 * tmp.0 + a2.1 * tmp.1;
+        let w0 = mt * mt * mt + b1;
+        let w3 = b2 + t * t * t;
+        let tmp_x = pt.0 - (w0 * p0.0 + w3 * p3.0);
+        let tmp_y = pt.1 - (w0 * p0.1 + w3 * p3.1);
+        x0 += a1.0 * tmp_x + a1.1 * tmp_y;
+        x1 += a2.0 * tmp_x + a2.1 * tmp_y;
     }
     let det = c00 * c11 - c01 * c01;
-    let chord = dist(p0, p3);
     let (alpha1, alpha2) = if det.abs() < 1e-12 {
         (chord / 3.0, chord / 3.0)
     } else {
@@ -1031,10 +1087,11 @@ fn max_error_of(points: &[Pt], params: &[f64], bezier: &Cubic) -> (f64, usize) {
     let p0 = points[0];
     let mut max_d2 = 0.0;
     let mut split_at = 0usize;
-    for (i, &t) in params.iter().enumerate() {
+    for (i, (&pt, &t)) in points.iter().zip(params.iter()).enumerate() {
         let q = cubic_at(p0, bezier, t);
-        let d = sub(points[i], q);
-        let d2 = d.0 * d.0 + d.1 * d.1;
+        let dx = pt.0 - q.0;
+        let dy = pt.1 - q.1;
+        let d2 = dx * dx + dy * dy;
         if d2 > max_d2 {
             max_d2 = d2;
             split_at = i;
@@ -1043,25 +1100,20 @@ fn max_error_of(points: &[Pt], params: &[f64], bezier: &Cubic) -> (f64, usize) {
     (max_d2.sqrt(), split_at)
 }
 
-fn reparameterize(points: &[Pt], params: &[f64], bezier: &Cubic) -> Vec<f64> {
+fn reparameterize_in_place(points: &[Pt], params: &mut [f64], bezier: &Cubic) {
     let p0 = points[0];
-    params
-        .iter()
-        .zip(points.iter())
-        .map(|(&t, &target)| {
-            let q = cubic_at(p0, bezier, t);
-            let d1 = cubic_deriv1(p0, bezier, t);
-            let d2 = cubic_deriv2(p0, bezier, t);
-            let diff = sub(q, target);
-            let numerator = diff.0 * d1.0 + diff.1 * d1.1;
-            let denominator = d1.0 * d1.0 + d1.1 * d1.1 + diff.0 * d2.0 + diff.1 * d2.1;
-            if denominator.abs() < 1e-12 {
-                t
-            } else {
-                (t - numerator / denominator).clamp(0.0, 1.0)
-            }
-        })
-        .collect()
+    for (t_slot, &target) in params.iter_mut().zip(points.iter()) {
+        let t = *t_slot;
+        let q = cubic_at(p0, bezier, t);
+        let d1 = cubic_deriv1(p0, bezier, t);
+        let d2 = cubic_deriv2(p0, bezier, t);
+        let diff = sub(q, target);
+        let numerator = diff.0 * d1.0 + diff.1 * d1.1;
+        let denominator = d1.0 * d1.0 + d1.1 * d1.1 + diff.0 * d2.0 + diff.1 * d2.1;
+        if denominator.abs() >= 1e-12 {
+            *t_slot = (t - numerator / denominator).clamp(0.0, 1.0);
+        }
+    }
 }
 
 /// 把拟合轮廓展平成点列（每段均匀 16 分 ⇒ 度量/光栅化用 ✓，确定性 ✓）。

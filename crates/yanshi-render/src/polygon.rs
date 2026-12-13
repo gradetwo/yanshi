@@ -113,7 +113,7 @@ pub fn point_in_polygon(point: Point, polygon: &[Point]) -> bool {
     inside
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct Node {
     point: Point,
     /// 是否与另一条多边形的交点在**同一处** ✓（互为邻居 ✓）。
@@ -128,6 +128,173 @@ struct Node {
 }
 
 const EPS: f64 = 1e-9;
+const BBOX_PAD: f64 = 1e-6;
+
+#[derive(Clone, Copy)]
+struct IndexedEdge {
+    idx: usize,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+}
+
+struct PolyXIndex {
+    edges: Vec<IndexedEdge>,
+    prefix_max_x1: Vec<f64>,
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+}
+
+impl PolyXIndex {
+    fn new(pts: &[Point]) -> Self {
+        let n = pts.len();
+        let mut edges = Vec::with_capacity(n);
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for i in 0..n {
+            let p1 = pts[i];
+            let p2 = pts[(i + 1) % n];
+            let ex0 = p1.0.min(p2.0);
+            let ex1 = p1.0.max(p2.0);
+            let ey0 = p1.1.min(p2.1);
+            let ey1 = p1.1.max(p2.1);
+            min_x = min_x.min(ex0);
+            min_y = min_y.min(ey0);
+            max_x = max_x.max(ex1);
+            max_y = max_y.max(ey1);
+            edges.push(IndexedEdge {
+                idx: i,
+                x0: ex0 - BBOX_PAD,
+                y0: ey0 - BBOX_PAD,
+                x1: ex1 + BBOX_PAD,
+                y1: ey1 + BBOX_PAD,
+            });
+        }
+        edges.sort_unstable_by(|a, b| a.x0.total_cmp(&b.x0));
+        let mut prefix_max_x1 = Vec::with_capacity(n);
+        let mut cur_max = f64::NEG_INFINITY;
+        for e in &edges {
+            if e.x1 > cur_max {
+                cur_max = e.x1;
+            }
+            prefix_max_x1.push(cur_max);
+        }
+        Self {
+            edges,
+            prefix_max_x1,
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PolyYEdge {
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+}
+
+struct IndexedPoly {
+    edges: Vec<PolyYEdge>,
+    prefix_max_y: Vec<f64>,
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+}
+
+impl IndexedPoly {
+    fn new(polygon: &[Point]) -> Self {
+        let count = polygon.len();
+        let mut edges = Vec::with_capacity(count);
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for i in 0..count {
+            let (x1, y1) = polygon[i];
+            let (x2, y2) = polygon[(i + 1) % count];
+            let ex0 = x1.min(x2);
+            let ex1 = x1.max(x2);
+            let ey0 = y1.min(y2);
+            let ey1 = y1.max(y2);
+            min_x = min_x.min(ex0);
+            min_y = min_y.min(ey0);
+            max_x = max_x.max(ex1);
+            max_y = max_y.max(ey1);
+            edges.push(PolyYEdge {
+                x1,
+                y1,
+                x2,
+                y2,
+                min_x: ex0 - 1e-9,
+                max_x: ex1 + 1e-9,
+                min_y: ey0 - 1e-9,
+                max_y: ey1 + 1e-9,
+            });
+        }
+        edges.sort_unstable_by(|a, b| a.min_y.total_cmp(&b.min_y));
+        let mut prefix_max_y = Vec::with_capacity(count);
+        let mut cur_max = f64::NEG_INFINITY;
+        for e in &edges {
+            if e.max_y > cur_max {
+                cur_max = e.max_y;
+            }
+            prefix_max_y.push(cur_max);
+        }
+        Self {
+            edges,
+            prefix_max_y,
+            min_x: min_x - 1e-9,
+            min_y: min_y - 1e-9,
+            max_x: max_x + 1e-9,
+            max_y: max_y + 1e-9,
+        }
+    }
+
+    #[inline]
+    fn contains(&self, point: Point) -> bool {
+        let (px, py) = point;
+        if px < self.min_x || px > self.max_x || py < self.min_y || py > self.max_y {
+            return false;
+        }
+        let upper = self.edges.partition_point(|e| e.min_y <= py);
+        if upper == 0 {
+            return false;
+        }
+        let lower = self.prefix_max_y[..upper].partition_point(|&my| my < py);
+        let mut inside = false;
+        for e in &self.edges[lower..upper] {
+            if e.max_y < py {
+                continue;
+            }
+            let cross = (e.x2 - e.x1) * (py - e.y1) - (e.y2 - e.y1) * (px - e.x1);
+            if cross.abs() <= 1e-9 && px >= e.min_x && px <= e.max_x {
+                return true;
+            }
+            if (e.y1 > py) != (e.y2 > py) {
+                let x_at = e.x1 + (py - e.y1) / (e.y2 - e.y1) * (e.x2 - e.x1);
+                if px < x_at {
+                    inside = !inside;
+                }
+            }
+        }
+        inside
+    }
+}
 
 fn segment_intersection(a1: Point, a2: Point, b1: Point, b2: Point) -> Option<(f64, f64, Point)> {
     let (ax, ay) = (a2.0 - a1.0, a2.1 - a1.1);
@@ -142,104 +309,57 @@ fn segment_intersection(a1: Point, a2: Point, b1: Point, b2: Point) -> Option<(f
     Some((alpha, beta, (a1.0 + alpha * ax, a1.1 + alpha * ay)))
 }
 
-fn no_intersection_case(
-    a: &[Point],
-    b: &[Point],
-    mode: BooleanMode,
-) -> Result<Option<Vec<Vec<Point>>>, BooleanError> {
-    let mut crossing = false;
-    for index in 0..a.len() {
-        let (a1, a2) = (a[index], a[(index + 1) % a.len()]);
-        for other in 0..b.len() {
-            let (b1, b2) = (b[other], b[(other + 1) % b.len()]);
-            if let Some((alpha, beta, _)) = segment_intersection(a1, a2, b1, b2) {
-                if alpha > EPS && alpha < 1.0 - EPS && beta > EPS && beta < 1.0 - EPS {
-                    crossing = true;
-                    break;
-                }
-            }
-            if point_on_segment(a1, b1, b2) || point_on_segment(b1, a1, a2) {
-                crossing = true;
+fn keyhole_ring(outer: &[Point], inner: &[Point]) -> Vec<Point> {
+    let mut outer_by_x: Vec<(f64, f64, usize)> = outer
+        .iter()
+        .enumerate()
+        .map(|(i, &(x, y))| (x, y, i))
+        .collect();
+    outer_by_x.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+
+    let mut best_dist_sq = f64::INFINITY;
+    let mut inner_index = 0usize;
+    let mut outer_index = 0usize;
+
+    for (i_idx, &(ix, iy)) in inner.iter().enumerate() {
+        let pos = outer_by_x.partition_point(|&(ox, _, _)| ox < ix);
+        let mut local_best = f64::INFINITY;
+        let mut local_outer = usize::MAX;
+        // Scan right from pos
+        for &(ox, oy, o_idx) in &outer_by_x[pos..] {
+            let dx = ox - ix;
+            let dx2 = dx * dx;
+            if dx2 > local_best && dx2 > best_dist_sq {
                 break;
             }
+            let dy = oy - iy;
+            let d2 = dx2 + dy * dy;
+            if d2 < local_best || (d2 == local_best && o_idx < local_outer) {
+                local_best = d2;
+                local_outer = o_idx;
+            }
         }
-        if crossing {
-            break;
+        // Scan left from pos
+        for &(ox, oy, o_idx) in outer_by_x[..pos].iter().rev() {
+            let dx = ox - ix;
+            let dx2 = dx * dx;
+            if dx2 > local_best && dx2 > best_dist_sq {
+                break;
+            }
+            let dy = oy - iy;
+            let d2 = dx2 + dy * dy;
+            if d2 < local_best || (d2 == local_best && o_idx < local_outer) {
+                local_best = d2;
+                local_outer = o_idx;
+            }
+        }
+        if local_best < best_dist_sq {
+            best_dist_sq = local_best;
+            inner_index = i_idx;
+            outer_index = local_outer;
         }
     }
-    if crossing {
-        return Ok(None);
-    }
-    let a_in_b = a.iter().all(|point| point_in_polygon(*point, b));
-    let b_in_a = b.iter().all(|point| point_in_polygon(*point, a));
-    let rings = match mode {
-        BooleanMode::Union => {
-            if a_in_b {
-                vec![b.to_vec()]
-            } else if b_in_a {
-                vec![a.to_vec()]
-            } else {
-                vec![a.to_vec(), b.to_vec()]
-            }
-        }
-        BooleanMode::Intersect => {
-            if a_in_b {
-                vec![a.to_vec()]
-            } else if b_in_a {
-                vec![b.to_vec()]
-            } else {
-                Vec::new()
-            }
-        }
-        BooleanMode::Subtract => {
-            if b_in_a {
-                vec![keyhole_ring(a, b)]
-            } else if a_in_b {
-                Vec::new()
-            } else {
-                vec![a.to_vec()]
-            }
-        }
-        BooleanMode::Xor => vec![a.to_vec(), b.to_vec()],
-    };
-    Ok(Some(rings))
-}
 
-fn keyhole_ring(outer: &[Point], inner: &[Point]) -> Vec<Point> {
-    let (inner_index, _) = inner
-        .iter()
-        .enumerate()
-        .map(|(index, inner_point)| {
-            let distance = outer
-                .iter()
-                .map(|outer_point| {
-                    ((outer_point.0 - inner_point.0) * (outer_point.0 - inner_point.0))
-                        + ((outer_point.1 - inner_point.1) * (outer_point.1 - inner_point.1))
-                })
-                .fold(f64::INFINITY, f64::min);
-            (index, distance)
-        })
-        .min_by(|left, right| {
-            left.1
-                .partial_cmp(&right.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .unwrap_or((0, 0.0));
-    let inner_point = inner[inner_index];
-    let outer_index = outer
-        .iter()
-        .enumerate()
-        .min_by(|left, right| {
-            let distance = |point: &Point| {
-                ((point.0 - inner_point.0) * (point.0 - inner_point.0))
-                    + ((point.1 - inner_point.1) * (point.1 - inner_point.1))
-            };
-            distance(left.1)
-                .partial_cmp(&distance(right.1))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .map(|(index, _)| index)
-        .unwrap_or(0);
     let mut ring: Vec<Point> = Vec::with_capacity(outer.len() + inner.len() + 2);
     for step in 0..=outer.len() {
         ring.push(outer[(outer_index + step) % outer.len()]);
@@ -270,32 +390,6 @@ fn point_on_segment(point: Point, a: Point, b: Point) -> bool {
         && point.1 <= a.1.max(b.1) + 1e-9
 }
 
-fn reject_collinear_overlap(a: &[Point], b: &[Point]) -> Result<(), BooleanError> {
-    for index in 0..a.len() {
-        let (a1, a2) = (a[index], a[(index + 1) % a.len()]);
-        for other in 0..b.len() {
-            let (b1, b2) = (b[other], b[(other + 1) % b.len()]);
-            if segment_intersection(a1, a2, b1, b2).is_some() {
-                continue;
-            }
-            let collinear =
-                ((a2.0 - a1.0) * (b1.1 - a1.1) - (a2.1 - a1.1) * (b1.0 - a1.0)).abs() <= 1e-9;
-            if !collinear {
-                continue;
-            }
-            if point_on_segment(b1, a1, a2) || point_on_segment(b2, a1, a2) {
-                return Err(BooleanError::CollinearOverlap {
-                    detail: format!(
-                        "边 {index} 与边 {other} 共线重叠 —— Greiner–Hormann 在这种输入上会算错，\
-                         本实现明确拒绝；需要支持时请改用扫描线算法（Martinez–Rueda 一类）"
-                    ),
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
 fn rebuild_chain(
     points: &[Point],
     crossings: &[(usize, f64, usize, f64, Point)],
@@ -316,41 +410,37 @@ fn rebuild_chain(
             neighbor: None,
         });
     }
-    for edge in 0..count {
-        let mut own: Vec<(usize, f64)> = crossings
-            .iter()
-            .enumerate()
-            .filter(|(_, crossing)| {
-                let (a_edge, alpha, b_edge, beta, _) = **crossing;
-                if is_a {
-                    a_edge == edge
-                } else {
-                    let _ = (alpha, beta);
-                    b_edge == edge
+    let mut per_edge: Vec<Vec<(usize, f64)>> = vec![Vec::new(); count];
+    for (id, &(a_edge, alpha, b_edge, beta, _)) in crossings.iter().enumerate() {
+        if is_a {
+            per_edge[a_edge].push((id, alpha));
+        } else {
+            per_edge[b_edge].push((id, beta));
+        }
+    }
+    for (edge, own) in per_edge.iter_mut().enumerate() {
+        if own.is_empty() {
+            continue;
+        }
+        if own.len() > 1 {
+            own.sort_by(|left, right| {
+                left.1
+                    .partial_cmp(&right.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            for window in own.windows(2) {
+                if (window[1].1 - window[0].1).abs() <= 1e-9 {
+                    return Err(BooleanError::CollinearOverlap {
+                        detail: format!(
+                            "边 {edge} 上有两个交点重合（参数 {:.6} 与 {:.6}）—— 多半是共线重叠，本实现明确拒绝",
+                            window[0].1, window[1].1
+                        ),
+                    });
                 }
-            })
-            .map(|(id, crossing)| {
-                let (_, alpha, _, beta, _) = *crossing;
-                (id, if is_a { alpha } else { beta })
-            })
-            .collect();
-        own.sort_by(|left, right| {
-            left.1
-                .partial_cmp(&right.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        for window in own.windows(2) {
-            if (window[1].1 - window[0].1).abs() <= 1e-9 {
-                return Err(BooleanError::CollinearOverlap {
-                    detail: format!(
-                        "边 {edge} 上有两个交点重合（参数 {:.6} 与 {:.6}）—— 多半是共线重叠，本实现明确拒绝",
-                        window[0].1, window[1].1
-                    ),
-                });
             }
         }
         let mut previous = vertex_start + edge;
-        for (id, _alpha) in own {
+        for &(id, _alpha) in own.iter() {
             let point = crossings[id].4;
             let index = nodes.len();
             nodes.push(Node {
@@ -414,26 +504,150 @@ fn one_pass(
     invert_b: bool,
     mode: BooleanMode,
 ) -> Result<Vec<Vec<Point>>, BooleanError> {
-    let plain = no_intersection_case(a, b, mode)?;
-    if let Some(rings) = plain {
-        return Ok(rings);
+    let b_idx = PolyXIndex::new(b);
+    let mut a_min_x = f64::INFINITY;
+    let mut a_min_y = f64::INFINITY;
+    let mut a_max_x = f64::NEG_INFINITY;
+    let mut a_max_y = f64::NEG_INFINITY;
+    for &(x, y) in a {
+        a_min_x = a_min_x.min(x);
+        a_min_y = a_min_y.min(y);
+        a_max_x = a_max_x.max(x);
+        a_max_y = a_max_y.max(y);
     }
-    reject_collinear_overlap(a, b)?;
+
+    let mut has_any_touch = false;
+    let mut first_collinear_err: Option<BooleanError> = None;
     let mut crossings: Vec<(usize, f64, usize, f64, Point)> = Vec::new();
-    for i in 0..a.len() {
-        for j in 0..b.len() {
+
+    let bboxes_overlap = a_max_x + BBOX_PAD >= b_idx.min_x
+        && a_min_x - BBOX_PAD <= b_idx.max_x
+        && a_max_y + BBOX_PAD >= b_idx.min_y
+        && a_min_y - BBOX_PAD <= b_idx.max_y;
+
+    if bboxes_overlap {
+        let mut candidates: Vec<usize> = Vec::new();
+        for i in 0..a.len() {
             let (a1, a2) = (a[i], a[(i + 1) % a.len()]);
-            let (b1, b2) = (b[j], b[(j + 1) % b.len()]);
-            if let Some((alpha, beta, point)) = segment_intersection(a1, a2, b1, b2) {
-                if alpha > 1e-7 && alpha < 1.0 - 1e-7 && beta > 1e-7 && beta < 1.0 - 1e-7 {
-                    crossings.push((i, alpha, j, beta, point));
+            let ax0 = a1.0.min(a2.0) - BBOX_PAD;
+            let ax1 = a1.0.max(a2.0) + BBOX_PAD;
+            let ay0 = a1.1.min(a2.1) - BBOX_PAD;
+            let ay1 = a1.1.max(a2.1) + BBOX_PAD;
+            let upper = b_idx.edges.partition_point(|e| e.x0 <= ax1);
+            if upper == 0 {
+                continue;
+            }
+            let lower = b_idx.prefix_max_x1[..upper].partition_point(|&mx| mx < ax0);
+            candidates.clear();
+            for e in &b_idx.edges[lower..upper] {
+                if e.x1 >= ax0 && e.y1 >= ay0 && e.y0 <= ay1 {
+                    candidates.push(e.idx);
+                }
+            }
+            if candidates.is_empty() {
+                continue;
+            }
+            candidates.sort_unstable();
+            for &j in &candidates {
+                let (b1, b2) = (b[j], b[(j + 1) % b.len()]);
+                if let Some((alpha, beta, point)) = segment_intersection(a1, a2, b1, b2) {
+                    if alpha > EPS && alpha < 1.0 - EPS && beta > EPS && beta < 1.0 - EPS {
+                        has_any_touch = true;
+                        if alpha > 1e-7 && alpha < 1.0 - 1e-7 && beta > 1e-7 && beta < 1.0 - 1e-7 {
+                            crossings.push((i, alpha, j, beta, point));
+                        }
+                    } else if !has_any_touch
+                        && (point_on_segment(a1, b1, b2) || point_on_segment(b1, a1, a2))
+                    {
+                        has_any_touch = true;
+                    }
+                } else {
+                    if !has_any_touch
+                        && (point_on_segment(a1, b1, b2) || point_on_segment(b1, a1, a2))
+                    {
+                        has_any_touch = true;
+                    }
+                    if first_collinear_err.is_none() {
+                        let collinear =
+                            ((a2.0 - a1.0) * (b1.1 - a1.1) - (a2.1 - a1.1) * (b1.0 - a1.0)).abs()
+                                <= 1e-9;
+                        if collinear
+                            && (point_on_segment(b1, a1, a2) || point_on_segment(b2, a1, a2))
+                        {
+                            first_collinear_err = Some(BooleanError::CollinearOverlap {
+                                detail: format!(
+                                    "边 {i} 与边 {j} 共线重叠 —— Greiner–Hormann 在这种输入上会算错，\
+                                     本实现明确拒绝；需要支持时请改用扫描线算法（Martinez–Rueda 一类）"
+                                ),
+                            });
+                        }
+                    }
                 }
             }
         }
     }
+
+    if !has_any_touch {
+        let a_in_b = if a_min_x >= b_idx.min_x - 1e-9
+            && a_max_x <= b_idx.max_x + 1e-9
+            && a_min_y >= b_idx.min_y - 1e-9
+            && a_max_y <= b_idx.max_y + 1e-9
+        {
+            let b_poly = IndexedPoly::new(b);
+            a.iter().all(|point| b_poly.contains(*point))
+        } else {
+            false
+        };
+        let b_in_a = if b_idx.min_x >= a_min_x - 1e-9
+            && b_idx.max_x <= a_max_x + 1e-9
+            && b_idx.min_y >= a_min_y - 1e-9
+            && b_idx.max_y <= a_max_y + 1e-9
+        {
+            let a_poly = IndexedPoly::new(a);
+            b.iter().all(|point| a_poly.contains(*point))
+        } else {
+            false
+        };
+        let rings = match mode {
+            BooleanMode::Union => {
+                if a_in_b {
+                    vec![b.to_vec()]
+                } else if b_in_a {
+                    vec![a.to_vec()]
+                } else {
+                    vec![a.to_vec(), b.to_vec()]
+                }
+            }
+            BooleanMode::Intersect => {
+                if a_in_b {
+                    vec![a.to_vec()]
+                } else if b_in_a {
+                    vec![b.to_vec()]
+                } else {
+                    Vec::new()
+                }
+            }
+            BooleanMode::Subtract => {
+                if b_in_a {
+                    vec![keyhole_ring(a, b)]
+                } else if a_in_b {
+                    Vec::new()
+                } else {
+                    vec![a.to_vec()]
+                }
+            }
+            BooleanMode::Xor => vec![a.to_vec(), b.to_vec()],
+        };
+        return Ok(rings);
+    }
+
+    if let Some(err) = first_collinear_err {
+        return Err(err);
+    }
+
     let (mut chain_a, a_index) = rebuild_chain(a, &crossings, true)?;
     let (mut chain_b, b_index) = rebuild_chain(b, &crossings, false)?;
-    for (id, (_, _, _, _, _)) in crossings.iter().enumerate() {
+    for (id, _) in crossings.iter().enumerate() {
         let index_a = a_index[id];
         let index_b = b_index[id];
         chain_a[index_a].neighbor = Some(index_b);
@@ -459,6 +673,7 @@ fn mark_entries(chain: &mut [Node], other: &[Point], invert: bool) {
     if count == 0 {
         return;
     }
+    let other_poly = IndexedPoly::new(other);
     for cursor in 0..count {
         if !chain[cursor].intersect {
             continue;
@@ -468,7 +683,7 @@ fn mark_entries(chain: &mut [Node], other: &[Point], invert: bool) {
             (chain[previous].point.0 + chain[cursor].point.0) / 2.0,
             (chain[previous].point.1 + chain[cursor].point.1) / 2.0,
         );
-        let inside = point_in_polygon(midpoint, other);
+        let inside = other_poly.contains(midpoint);
         chain[cursor].entry = if invert { inside } else { !inside };
     }
 }
@@ -480,9 +695,9 @@ fn traverse(chain_a: &mut [Node], chain_b: &mut [Node], start: usize) -> Vec<Poi
     let mut guard = 0usize;
     loop {
         let node = if on_a {
-            chain_a[current].clone()
+            chain_a[current]
         } else {
-            chain_b[current].clone()
+            chain_b[current]
         };
         ring.push(node.point);
         if on_a {

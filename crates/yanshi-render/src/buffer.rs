@@ -452,6 +452,9 @@ impl Buffer {
         mode: BlendMode,
         opacity: f32,
     ) {
+        if base[3] <= 0.0 || opacity <= 0.0 {
+            return;
+        }
         let step = self.step as i64;
         let doc_x0 = coverage.bbox.x as i64;
         let doc_y0 = coverage.bbox.y as i64;
@@ -466,25 +469,70 @@ impl Buffer {
         let first_ly = div_ceil_i64(iy0 - self.origin_y, step);
         let last_lx = (ix1 - 1 - self.origin_x) / step;
         let last_ly = (iy1 - 1 - self.origin_y) / step;
-        for ly in first_ly..=last_ly {
-            let doc_y = self.origin_y + ly * step;
-            let row = ((doc_y - doc_y0) as usize) * coverage.width as usize;
-            for lx in first_lx..=last_lx {
-                let doc_x = self.origin_x + lx * step;
-                let coverage_value = coverage.data[row + (doc_x - doc_x0) as usize];
-                if coverage_value <= 0.0 {
-                    continue;
+        if last_lx < first_lx || last_ly < first_ly {
+            return;
+        }
+        let lx0 = first_lx as usize;
+        let ly0 = first_ly as usize;
+        let lx1 = last_lx as usize;
+        let ly1 = last_ly as usize;
+        let count = lx1 - lx0 + 1;
+        let step_usize = self.step as usize;
+        let cov_w = coverage.width as usize;
+        let cov_x_start = (self.origin_x + first_lx * step - doc_x0) as usize;
+        let dst_w = self.width as usize;
+        let cov_data = coverage.data.as_slice();
+        let last_cov_idx = ((self.origin_y + last_ly * step - doc_y0) as usize) * cov_w
+            + cov_x_start
+            + (count - 1) * step_usize;
+        if last_cov_idx >= cov_data.len() || (ly1 * dst_w + lx0 + count) * 4 > self.pixels.len() {
+            return;
+        }
+        let is_normal = mode == BlendMode::Normal;
+        let (br, bg, bb, ba) = (base[0], base[1], base[2], base[3]);
+        for ly in ly0..=ly1 {
+            let doc_y = self.origin_y + (ly as i64) * step;
+            let cov_row_base = ((doc_y - doc_y0) as usize) * cov_w + cov_x_start;
+            let dst_start = (ly * dst_w + lx0) * 4;
+            let dst_row = &mut self.pixels[dst_start..dst_start + count * 4];
+            let mut cov_idx = cov_row_base;
+            if is_normal {
+                for dst in dst_row.chunks_exact_mut(4) {
+                    let coverage_value = cov_data[cov_idx];
+                    cov_idx += step_usize;
+                    if coverage_value <= 0.0 {
+                        continue;
+                    }
+                    let alpha = ba * coverage_value * opacity;
+                    if alpha <= 0.0 {
+                        continue;
+                    }
+                    let source = premultiply([br, bg, bb, alpha]);
+                    if alpha >= 1.0 {
+                        dst.copy_from_slice(&source);
+                    } else {
+                        let out = over(source, [dst[0], dst[1], dst[2], dst[3]]);
+                        dst.copy_from_slice(&out);
+                    }
                 }
-                let (local_x, local_y) = (lx as u32, ly as u32);
-                let alpha = base[3] * coverage_value * opacity;
-                let source = premultiply([base[0], base[1], base[2], alpha]);
-                if alpha <= 0.0 {
-                } else if alpha >= 1.0 {
-                    self.set_pixel(local_x, local_y, source);
-                } else if mode == BlendMode::Normal {
-                    self.blend_at(local_x, local_y, source);
-                } else {
-                    self.blend_mode(local_x, local_y, source, mode);
+            } else {
+                for dst in dst_row.chunks_exact_mut(4) {
+                    let coverage_value = cov_data[cov_idx];
+                    cov_idx += step_usize;
+                    if coverage_value <= 0.0 {
+                        continue;
+                    }
+                    let alpha = ba * coverage_value * opacity;
+                    if alpha <= 0.0 {
+                        continue;
+                    }
+                    let source = premultiply([br, bg, bb, alpha]);
+                    if alpha >= 1.0 {
+                        dst.copy_from_slice(&source);
+                    } else {
+                        let out = blend_pixel(mode, source, [dst[0], dst[1], dst[2], dst[3]]);
+                        dst.copy_from_slice(&out);
+                    }
                 }
             }
         }
@@ -651,6 +699,10 @@ impl Buffer {
         mode: BlendMode,
         opacity: f32,
     ) {
+        let opacity = opacity.clamp(0.0, 1.0);
+        if opacity <= 0.0 {
+            return;
+        }
         let step = self.step as i64;
         let doc_x0 = coverage.bbox.x as i64;
         let doc_y0 = coverage.bbox.y as i64;
@@ -661,36 +713,93 @@ impl Buffer {
         if ix1 <= ix0 || iy1 <= iy0 {
             return;
         }
-        let opacity = opacity.clamp(0.0, 1.0);
         let first_lx = div_ceil_i64(ix0 - self.origin_x, step);
         let first_ly = div_ceil_i64(iy0 - self.origin_y, step);
         let last_lx = (ix1 - 1 - self.origin_x) / step;
         let last_ly = (iy1 - 1 - self.origin_y) / step;
-        for ly in first_ly..=last_ly {
-            let doc_y = self.origin_y + ly * step;
-            let row = ((doc_y - doc_y0) as usize) * coverage.width as usize;
-            for lx in first_lx..=last_lx {
-                let doc_x = self.origin_x + lx * step;
-                let coverage_value = coverage.data[row + (doc_x - doc_x0) as usize];
-                if coverage_value <= 0.0 {
-                    continue;
+        if last_lx < first_lx || last_ly < first_ly {
+            return;
+        }
+        let lx0 = first_lx as usize;
+        let ly0 = first_ly as usize;
+        let lx1 = last_lx as usize;
+        let ly1 = last_ly as usize;
+        let count = lx1 - lx0 + 1;
+        let step_usize = self.step as usize;
+        let step_i32 = self.step as i32;
+        let cov_w = coverage.width as usize;
+        let cov_x_start = (self.origin_x + first_lx * step - doc_x0) as usize;
+        let doc_x_start = (self.origin_x + first_lx * step) as i32;
+        let dst_w = self.width as usize;
+        let cov_data = coverage.data.as_slice();
+        let last_cov_idx = ((self.origin_y + last_ly * step - doc_y0) as usize) * cov_w
+            + cov_x_start
+            + (count - 1) * step_usize;
+        if last_cov_idx >= cov_data.len() || (ly1 * dst_w + lx0 + count) * 4 > self.pixels.len() {
+            return;
+        }
+        let is_normal = mode == BlendMode::Normal;
+        for ly in ly0..=ly1 {
+            let doc_y = self.origin_y + (ly as i64) * step;
+            let doc_y_i32 = doc_y as i32;
+            let cov_row_base = ((doc_y - doc_y0) as usize) * cov_w + cov_x_start;
+            let dst_start = (ly * dst_w + lx0) * 4;
+            let dst_row = &mut self.pixels[dst_start..dst_start + count * 4];
+            let mut cov_idx = cov_row_base;
+            let mut doc_x = doc_x_start;
+            if is_normal {
+                for dst in dst_row.chunks_exact_mut(4) {
+                    let coverage_value = cov_data[cov_idx];
+                    cov_idx += step_usize;
+                    let cur_x = doc_x;
+                    doc_x += step_i32;
+                    if coverage_value <= 0.0 {
+                        continue;
+                    }
+                    let texel = sample(cur_x, doc_y_i32);
+                    let alpha = texel[3].clamp(0.0, 1.0) * coverage_value * opacity;
+                    if alpha <= 0.0 {
+                        continue;
+                    }
+                    let source = premultiply([
+                        texel[0].clamp(0.0, 1.0),
+                        texel[1].clamp(0.0, 1.0),
+                        texel[2].clamp(0.0, 1.0),
+                        alpha,
+                    ]);
+                    if alpha >= 1.0 {
+                        dst.copy_from_slice(&source);
+                    } else {
+                        let out = over(source, [dst[0], dst[1], dst[2], dst[3]]);
+                        dst.copy_from_slice(&out);
+                    }
                 }
-                let (local_x, local_y) = (lx as u32, ly as u32);
-                let texel = sample(doc_x as i32, doc_y as i32);
-                let rgb = [
-                    texel[0].clamp(0.0, 1.0),
-                    texel[1].clamp(0.0, 1.0),
-                    texel[2].clamp(0.0, 1.0),
-                ];
-                let alpha = texel[3].clamp(0.0, 1.0) * coverage_value * opacity;
-                let source = premultiply([rgb[0], rgb[1], rgb[2], alpha]);
-                if alpha <= 0.0 {
-                } else if alpha >= 1.0 {
-                    self.set_pixel(local_x, local_y, source);
-                } else if mode == BlendMode::Normal {
-                    self.blend_at(local_x, local_y, source);
-                } else {
-                    self.blend_mode(local_x, local_y, source, mode);
+            } else {
+                for dst in dst_row.chunks_exact_mut(4) {
+                    let coverage_value = cov_data[cov_idx];
+                    cov_idx += step_usize;
+                    let cur_x = doc_x;
+                    doc_x += step_i32;
+                    if coverage_value <= 0.0 {
+                        continue;
+                    }
+                    let texel = sample(cur_x, doc_y_i32);
+                    let alpha = texel[3].clamp(0.0, 1.0) * coverage_value * opacity;
+                    if alpha <= 0.0 {
+                        continue;
+                    }
+                    let source = premultiply([
+                        texel[0].clamp(0.0, 1.0),
+                        texel[1].clamp(0.0, 1.0),
+                        texel[2].clamp(0.0, 1.0),
+                        alpha,
+                    ]);
+                    if alpha >= 1.0 {
+                        dst.copy_from_slice(&source);
+                    } else {
+                        let out = blend_pixel(mode, source, [dst[0], dst[1], dst[2], dst[3]]);
+                        dst.copy_from_slice(&out);
+                    }
                 }
             }
         }
