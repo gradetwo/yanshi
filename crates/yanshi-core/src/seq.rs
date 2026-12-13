@@ -503,7 +503,7 @@ impl IncrementalFolder {
     }
 
     /// 追加折叠（提交热路径用）：调用方把当前文档状态以值传入作基座，折单个刚追加的新原子。
-    pub fn fold_append(&mut self, base: DocumentState, atom: &Atom) -> FoldAppend {
+    pub fn fold_append(&mut self, mut base: DocumentState, atom: &Atom) -> FoldAppend {
         if matches!(
             atom.kind,
             AtomKind::Revert | AtomKind::Reapply | AtomKind::DeclareHead
@@ -513,21 +513,88 @@ impl IncrementalFolder {
         if atom.seq != base.head_seq.saturating_add(1) {
             return FoldAppend::NotApplicable(base);
         }
-        let folded = fold_atoms(base, std::slice::from_ref(atom));
+        let mut warnings = Vec::new();
+        crate::fold::apply_single_atom(&mut base, atom, &mut warnings);
+        base.head_seq = base.head_seq.max(atom.seq);
+        base.head_atom = Some(atom.id.clone());
         self.append_head_seq = Some(atom.seq);
-        self.append_warnings.extend(folded.warnings);
+        if !warnings.is_empty() {
+            self.append_warnings.extend(warnings);
+            if self.append_warnings.len() > MAX_FOLD_WARNINGS {
+                let drop = self.append_warnings.len() - MAX_FOLD_WARNINGS;
+                self.append_warnings.drain(..drop);
+            }
+        }
         let base_warnings = self
             .last
             .as_ref()
-            .map(|last| last.warnings.clone())
-            .unwrap_or_default();
+            .map(|last| last.warnings.as_slice())
+            .unwrap_or(&[]);
         FoldAppend::Applied(StateAt {
             seq: atom.seq,
             origin_seq: self.origin,
-            state: folded.state,
+            state: base,
             suppressed: self.reported_suppressed(),
-            warnings: chain_warnings(&base_warnings, &self.append_warnings),
+            warnings: chain_warnings(base_warnings, &self.append_warnings),
         })
+    }
+
+    /// 零拷贝段提交（热路径）：调用方已在校验循环中把 `(base_seq, n]` 区间内不含
+    /// `Revert`/`Reapply`/`DeclareHead` 的原子逐条 `apply_single_atom` 进 `state`，
+    /// 此处直接接管终态并同步折叠器记账，避免整份 `DocumentState` 克隆与二次折叠。
+    pub fn commit_preapplied(
+        &mut self,
+        log: &AtomLog,
+        base_seq: Seq,
+        mut state: DocumentState,
+        warnings: Vec<FoldWarning>,
+        n: Seq,
+    ) -> Result<StateAt> {
+        let Some(head) = self.last.take() else {
+            return self.full_fold(log, n, false);
+        };
+        let effective_seq = self
+            .append_head_seq
+            .map_or(head.seq, |appended| appended.max(head.seq));
+        if effective_seq != base_seq
+            || head.origin_seq != state.eval_origin_seq()
+            || effective_seq > n
+        {
+            self.last = Some(head);
+            return self.full_fold(log, n, false);
+        }
+        let slice = log.range_exclusive_inclusive(base_seq, n);
+        if slice.iter().any(|atom| {
+            matches!(
+                atom.kind,
+                AtomKind::Revert | AtomKind::Reapply | AtomKind::DeclareHead
+            )
+        }) {
+            self.last = Some(head);
+            return self.full_fold(log, n, false);
+        }
+        let origin = head.origin_seq;
+        let base_warnings = if self.append_warnings.is_empty() {
+            head.warnings
+        } else {
+            chain_warnings(&head.warnings, &self.append_warnings)
+        };
+        self.append_head_seq = None;
+        self.append_warnings.clear();
+        state.head_seq = state.head_seq.max(n);
+        if let Some(last) = slice.last() {
+            state.head_atom = Some(last.id.clone());
+        }
+        let result = StateAt {
+            seq: n,
+            origin_seq: origin,
+            state,
+            suppressed: self.reported_suppressed(),
+            warnings: chain_warnings(&base_warnings, &warnings),
+        };
+        self.incremental_steps += 1;
+        self.replayed_atoms += slice.len();
+        Ok(self.retain_result(result, false))
     }
 
     /// 折叠到 seq `n`（老路径：折叠器自己保留状态本体）。
@@ -612,37 +679,53 @@ impl IncrementalFolder {
         let Some(head) = self.last.take() else {
             return self.full_fold(log, n, false);
         };
-        if head.seq != base_state.head_seq
+        let effective_seq = self
+            .append_head_seq
+            .map_or(head.seq, |appended| appended.max(head.seq));
+        if effective_seq != base_state.head_seq
             || head.origin_seq != base_state.eval_origin_seq()
-            || head.seq > n
+            || effective_seq > n
         {
             self.last = Some(head);
             return self.full_fold(log, n, false);
         }
-        if head.seq == n {
+        let base_warnings = if self.append_warnings.is_empty() {
+            head.warnings
+        } else {
+            chain_warnings(&head.warnings, &self.append_warnings)
+        };
+        if effective_seq == n {
+            self.append_head_seq = None;
+            self.append_warnings.clear();
             let result = StateAt {
                 seq: n,
                 origin_seq: head.origin_seq,
                 state: std::mem::take(base_state),
                 suppressed: self.reported_suppressed(),
-                warnings: head.warnings.clone(),
+                warnings: base_warnings.clone(),
             };
             self.last = Some(TrackedHead {
-                seq: head.seq,
+                seq: effective_seq,
                 origin_seq: head.origin_seq,
-                warnings: head.warnings,
+                warnings: base_warnings,
                 state: None,
             });
             return Ok(result);
         }
-        let slice = log.range_exclusive_inclusive(head.seq, n);
+        let slice = log.range_exclusive_inclusive(effective_seq, n);
         if slice.iter().any(|atom| atom.kind == AtomKind::DeclareHead) {
-            self.last = Some(head);
+            self.last = Some(TrackedHead {
+                seq: head.seq,
+                origin_seq: head.origin_seq,
+                warnings: base_warnings,
+                state: head.state,
+            });
             return self.full_fold(log, n, false);
         }
-        let base_seq = head.seq;
+        self.append_head_seq = None;
+        self.append_warnings.clear();
+        let base_seq = effective_seq;
         let origin = head.origin_seq;
-        let base_warnings = head.warnings;
         match self.plan_fold(log, base_seq, origin, n) {
             Some(FoldPlan::Push) => Ok(self.apply_plan(
                 ApplyCtx {

@@ -921,11 +921,12 @@ impl Document {
                 head_seq: self.log.head_seq(),
             });
         }
-        let previous = self.state.clone();
+        let base_seq = self.state.head_seq;
         let mut work_state = std::mem::replace(&mut self.state, DocumentState::empty());
         let mut outcomes: Vec<SegmentAtomOutcome> = Vec::with_capacity(atoms.len());
         let mut committed: Vec<Atom> = Vec::new();
         let mut committed_outcome_idx: Vec<usize> = Vec::new();
+        let mut segment_warnings: Vec<FoldWarning> = Vec::new();
         let log_started = std::time::Instant::now();
         for atom in atoms {
             let atom_session = atom.session.clone();
@@ -970,7 +971,9 @@ impl Document {
                 .by_seq(seq)
                 .cloned()
                 .ok_or_else(|| internal("刚追加的原子不在日志中"))?;
-            work_state = fold_atoms(work_state, std::slice::from_ref(&appended)).state;
+            let step = fold_atoms(work_state, std::slice::from_ref(&appended));
+            work_state = step.state;
+            segment_warnings.extend(step.warnings);
             committed.push(appended);
             committed_outcome_idx.push(outcomes.len());
             outcomes.push(SegmentAtomOutcome {
@@ -993,17 +996,13 @@ impl Document {
             });
         }
         let fold_started = std::time::Instant::now();
-        let mut base = previous.clone();
-        let folded = match self
-            .folder
-            .fold_from(&self.log, &mut base, self.log.head_seq())
-        {
-            Ok(folded) => folded,
-            Err(error) => {
-                self.state = previous;
-                return Err(error);
-            }
-        };
+        let folded = self.folder.commit_preapplied(
+            &self.log,
+            base_seq,
+            work_state,
+            segment_warnings,
+            self.log.head_seq(),
+        )?;
         self.state = folded.state;
         if self.state.width > 1 {
             if let Ok(grid) = self.grid_for_state() {
@@ -1024,7 +1023,7 @@ impl Document {
         let dirty_started = std::time::Instant::now();
         let mut tile_set: std::collections::BTreeSet<TileKey> = std::collections::BTreeSet::new();
         for (committed_index, appended) in committed.iter().enumerate() {
-            let dirty = plan_dirty_with_log(&self.state, Some(&previous), &self.log, appended);
+            let dirty = plan_dirty_with_log(&self.state, None, &self.log, appended);
             let tiles = self.renderer.apply_dirty(&self.state, &dirty);
             let preview_dirty = if tiles.is_empty() && atom_cannot_change_pixels(appended.kind) {
                 PreviewDirty::Clean

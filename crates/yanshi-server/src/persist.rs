@@ -492,6 +492,79 @@ impl FileStore {
         Ok(None)
     }
 
+    /// 快速判断文档日志中是否至少有一条合法原子（O(1) 读首行，避免整份 JSON 反序列化）。
+    pub fn has_atoms(&self, doc_id: &str) -> Result<bool> {
+        let path = self.atoms_path(doc_id);
+        let file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(io_error(&path, error)),
+        };
+        let mut reader = std::io::BufReader::with_capacity(8 * 1024, file);
+        let mut line = String::new();
+        let mut index: usize = 0;
+        let mut broken: Option<(usize, String)> = None;
+        loop {
+            line.clear();
+            let read = reader
+                .read_line(&mut line)
+                .map_err(|error| io_error(&path, error))?;
+            if read == 0 {
+                return Ok(false);
+            }
+            index += 1;
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some((broken_index, message)) = &broken {
+                crate::tools::bail_invalid!("原子日志第 {broken_index} 行损坏: {message}");
+            }
+            match serde_json::from_str::<SeqOnly>(trimmed) {
+                Ok(_) => return Ok(true),
+                Err(error) => {
+                    broken = Some((index, error.to_string()));
+                }
+            }
+        }
+    }
+
+    /// 快速统计文档日志中的非空原子行数（纯字节流扫描，跳过 JSON 反序列化）。
+    pub fn count_atoms_fast(&self, doc_id: &str) -> Result<u64> {
+        use std::io::Read as _;
+        let path = self.atoms_path(doc_id);
+        let mut file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(io_error(&path, error)),
+        };
+        let mut buf = [0u8; 64 * 1024];
+        let mut count = 0u64;
+        let mut line_has_content = false;
+        loop {
+            let n = file
+                .read(&mut buf)
+                .map_err(|error| io_error(&path, error))?;
+            if n == 0 {
+                break;
+            }
+            for &b in &buf[..n] {
+                if b == b'\n' {
+                    if line_has_content {
+                        count += 1;
+                        line_has_content = false;
+                    }
+                } else if !b.is_ascii_whitespace() {
+                    line_has_content = true;
+                }
+            }
+        }
+        if line_has_content {
+            count += 1;
+        }
+        Ok(count)
+    }
+
     /// **语义逐条保持** ✓（不许悄悄改行为 ✗）：
     pub fn load_atoms(&self, doc_id: &str) -> Result<Vec<Atom>> {
         self.load_atoms_calls

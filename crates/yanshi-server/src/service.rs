@@ -709,8 +709,8 @@ impl Workspace {
         for doc_id in &known {
             if !self.documents.contains_key(doc_id) {
                 if let Some(persist) = &self.persist {
-                    if let Ok(atoms) = persist.load_atoms(doc_id) {
-                        unloaded_atoms += atoms.len() as u64;
+                    if let Ok(count) = persist.count_atoms_fast(doc_id) {
+                        unloaded_atoms += count;
                     }
                 }
             }
@@ -1084,7 +1084,7 @@ impl Workspace {
             ));
         }
         if let Some(persist) = &self.persist {
-            if !persist.load_atoms(&doc_id)?.is_empty() {
+            if persist.has_atoms(&doc_id)? {
                 return Err(crate::tools::err_detail!(
                     PreconditionFailed,
                     format!("文档 {doc_id} 已存在于磁盘")
@@ -1351,10 +1351,7 @@ impl Workspace {
         }
         let budget_bytes = Self::memory_budget_bytes();
         let incoming_atoms = match &self.persist {
-            Some(persist) => persist
-                .load_atoms(incoming_doc_id)
-                .map(|atoms| atoms.len() as u64)
-                .unwrap_or(0),
+            Some(persist) => persist.count_atoms_fast(incoming_doc_id).unwrap_or(0),
             None => 0,
         };
         let incoming_estimate = incoming_atoms.saturating_mul(BYTES_PER_ATOM);
@@ -1558,7 +1555,7 @@ impl Workspace {
             return self.document_mut(&doc_id);
         }
         let exists = match &self.persist {
-            Some(persist) => !persist.load_atoms(&doc_id)?.is_empty(),
+            Some(persist) => persist.has_atoms(&doc_id)?,
             None => false,
         };
         if exists {
@@ -3460,7 +3457,7 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
         if !self.documents.contains_key(doc_id) {
             if transport.is_local() {
                 let exists = match &self.persist {
-                    Some(persist) => !persist.load_atoms(doc_id)?.is_empty(),
+                    Some(persist) => persist.has_atoms(doc_id)?,
                     None => false,
                 };
                 if exists {
@@ -3724,11 +3721,7 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
             .get(doc_id)
             .map_or(0, |document| document.log().head_seq());
         if last > head {
-            let extra: Vec<yanshi_core::Atom> = persist
-                .load_atoms(doc_id)?
-                .into_iter()
-                .filter(|atom| atom.seq > head)
-                .collect();
+            let extra: Vec<yanshi_core::Atom> = persist.load_atoms_since(doc_id, head)?;
             let adopted_head = {
                 let document = self.documents.get_mut(doc_id);
                 match document {

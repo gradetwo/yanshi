@@ -329,30 +329,36 @@ impl Kernel {
 
     /// 设置/更新**本地待提交覆盖层**（13.3 乐观渲染）。
     pub fn set_preview_object(&mut self, json: &str) -> Result<Option<Bbox>, KernelError> {
-        self.upsert_preview_object(json, true)
-    }
-
-    /// 更新覆盖层状态但**不失效 tile**：像素由 [`Kernel::extend_preview_stroke`] 的增量盖章维护，
-    fn upsert_preview_object(
-        &mut self,
-        json: &str,
-        invalidate: bool,
-    ) -> Result<Option<Bbox>, KernelError> {
         let value: Value = serde_json::from_str(json).map_err(|error| {
             KernelError::new("invalid_argument", format!("待提交对象解析失败：{error}"))
         })?;
+        self.upsert_preview_value(value, true)
+    }
+
+    /// 更新覆盖层状态：直接消费已解析的 `Value`，避免二次 JSON 往返与 `data` 深拷贝。
+    fn upsert_preview_value(
+        &mut self,
+        mut value: Value,
+        invalidate: bool,
+    ) -> Result<Option<Bbox>, KernelError> {
         let layer_id = value
             .get("layer_id")
             .and_then(Value::as_str)
             .ok_or_else(|| KernelError::new("invalid_argument", "待提交对象缺少 layer_id"))?
             .to_owned();
         let object_type: ObjectType = serde_json::from_value(
-            value.get("type").cloned().unwrap_or(Value::Null),
+            value
+                .get_mut("type")
+                .map(Value::take)
+                .unwrap_or(Value::Null),
         )
         .map_err(|error| {
             KernelError::new("invalid_argument", format!("待提交对象类型非法：{error}"))
         })?;
-        let data = value.get("data").cloned().unwrap_or(Value::Null);
+        let data = value
+            .get_mut("data")
+            .map(Value::take)
+            .unwrap_or(Value::Null);
         let z_index = value
             .get("z_index")
             .and_then(Value::as_i64)
@@ -417,14 +423,19 @@ impl Kernel {
         let value: Value = serde_json::from_str(json).map_err(|error| {
             KernelError::new("invalid_argument", format!("待提交笔迹解析失败：{error}"))
         })?;
-        let data = value.get("data").cloned().unwrap_or(Value::Null);
-        let geometry = yanshi_render::brush::StrokeGeometry::from_value(&data);
-        let brush = yanshi_render::brush::BrushSpec::from_value(&data);
-        let incoming: Option<Vec<yanshi_render::brush::StrokePoint>> =
-            geometry.as_ref().map(|geometry| geometry.points.clone());
+        let (incoming, brush) = match value.get("data") {
+            Some(data) => (
+                yanshi_render::brush::StrokeGeometry::from_value(data).map(|g| g.points),
+                yanshi_render::brush::BrushSpec::from_value(data),
+            ),
+            None => (
+                None,
+                yanshi_render::brush::BrushSpec::from_value(&Value::Null),
+            ),
+        };
 
         let previous = self.preview_points.take();
-        let mut bbox = self.upsert_preview_object(&value.to_string(), true)?;
+        let mut bbox = self.upsert_preview_value(value, true)?;
         let is_extension = match (&previous, &incoming) {
             (Some(previous), Some(incoming)) => {
                 incoming.len() > previous.len()
@@ -483,23 +494,42 @@ impl Kernel {
             ));
         }
         let applied_id = atom.id.clone();
+        let need_prev = yanshi_core::fold::atom_needs_previous_state(atom.kind);
         atom.seq = 0;
-        let previous = self.state.clone();
+        let previous = if need_prev {
+            Some(self.state.clone())
+        } else {
+            None
+        };
         let outcome = self
             .log
             .append(atom)
             .map_err(|error| KernelError::new("precondition_failed", error.to_string()))?;
         let seq = outcome.seq();
-        let folded = self
-            .folder
-            .fold(&self.log, self.log.head_seq())
-            .map_err(|error| KernelError::new("precondition_failed", error.to_string()))?;
+        let applied = self.log.get(&applied_id).cloned();
+        let base = std::mem::replace(&mut self.state, DocumentState::empty());
+        let folded = match applied.as_ref() {
+            Some(applied) => match self.folder.fold_append(base, applied) {
+                yanshi_core::FoldAppend::Applied(folded) => folded,
+                yanshi_core::FoldAppend::NotApplicable(mut base) => self
+                    .folder
+                    .fold_from(&self.log, &mut base, self.log.head_seq())
+                    .map_err(|error| KernelError::new("precondition_failed", error.to_string()))?,
+            },
+            None => {
+                let mut base = base;
+                self.folder
+                    .fold_from(&self.log, &mut base, self.log.head_seq())
+                    .map_err(|error| KernelError::new("precondition_failed", error.to_string()))?
+            }
+        };
         self.state = folded.state;
         self.atoms_applied += 1;
 
-        let applied = self.log.get(&applied_id).cloned();
         let dirty = match applied.as_ref() {
-            Some(applied) => plan_dirty_with_log(&self.state, Some(&previous), &self.log, applied),
+            Some(applied) => {
+                plan_dirty_with_log(&self.state, previous.as_ref(), &self.log, applied)
+            }
             None => DirtySet::none(),
         };
         let tiles = self.renderer.apply_dirty(&self.state, &dirty);
@@ -585,9 +615,10 @@ impl Kernel {
         })?;
         self.log = AtomLog::with_atoms(atoms)
             .map_err(|error| KernelError::new("invalid_argument", error.to_string()))?;
+        let mut empty = DocumentState::empty();
         let folded = self
             .folder
-            .fold(&self.log, self.log.head_seq())
+            .fold_from(&self.log, &mut empty, self.log.head_seq())
             .map_err(|error| KernelError::new("precondition_failed", error.to_string()))?;
         self.state = folded.state;
         self.renderer.cache_mut().clear();
@@ -637,7 +668,12 @@ impl Kernel {
             ));
         }
 
-        let previous = self.state.clone();
+        let need_prev = yanshi_core::fold::atom_needs_previous_state(atom.kind);
+        let previous = if need_prev {
+            Some(self.state.clone())
+        } else {
+            None
+        };
         let outcome = self
             .log
             .append(atom)
@@ -650,13 +686,22 @@ impl Kernel {
             .cloned()
             .ok_or_else(|| KernelError::new("internal", "原子未进入本地日志"))?;
 
-        let folded = self
-            .folder
-            .fold(&self.log, self.log.head_seq())
-            .map_err(|error| KernelError::new("precondition_failed", error.to_string()))?;
-        self.state = folded.state;
+        let warnings = if duplicate {
+            Vec::new()
+        } else {
+            let base = std::mem::replace(&mut self.state, DocumentState::empty());
+            let folded = match self.folder.fold_append(base, &applied) {
+                yanshi_core::FoldAppend::Applied(folded) => folded,
+                yanshi_core::FoldAppend::NotApplicable(mut base) => self
+                    .folder
+                    .fold_from(&self.log, &mut base, self.log.head_seq())
+                    .map_err(|error| KernelError::new("precondition_failed", error.to_string()))?,
+            };
+            self.state = folded.state;
+            folded.warnings
+        };
 
-        let dirty = plan_dirty_with_log(&self.state, Some(&previous), &self.log, &applied);
+        let dirty = plan_dirty_with_log(&self.state, previous.as_ref(), &self.log, &applied);
         let tiles = self.renderer.apply_dirty(&self.state, &dirty);
         self.last_tiles = tiles.clone();
         self.atoms_applied += 1;
@@ -673,7 +718,7 @@ impl Kernel {
             dirty_kind: dirty.kind.as_str().to_owned(),
             dirty_bbox: dirty.bbox.map(|bbox| [bbox.x, bbox.y, bbox.w, bbox.h]),
             dirty_tiles: tiles,
-            warnings: folded.warnings,
+            warnings,
             head: self.log.head_seq(),
         })
     }
@@ -711,40 +756,48 @@ impl Kernel {
             }
             expected += 1;
         }
-        let segment_start = std::mem::replace(&mut self.state, DocumentState::empty());
         let mut appended: Vec<Atom> = Vec::with_capacity(atoms.len());
         let mut duplicates = 0u64;
         for atom in atoms {
             match self.log.append(atom) {
                 Ok(yanshi_core::AppendOutcome::Appended { seq }) => {
-                    let stored = self.log.by_seq(seq).cloned().ok_or_else(|| {
-                        self.state = segment_start.clone();
-                        KernelError::new("internal", "原子未进入本地日志")
-                    })?;
+                    let stored = self
+                        .log
+                        .by_seq(seq)
+                        .cloned()
+                        .ok_or_else(|| KernelError::new("internal", "原子未进入本地日志"))?;
                     appended.push(stored);
                 }
                 Ok(yanshi_core::AppendOutcome::Duplicate { .. }) => {
                     duplicates += 1;
                 }
                 Err(error) => {
-                    self.state = segment_start;
                     return Err(KernelError::new("precondition_failed", error.to_string()));
                 }
             }
         }
-        let folded = match self.folder.fold(&self.log, self.log.head_seq()) {
-            Ok(folded) => folded,
-            Err(error) => {
-                self.state = segment_start;
-                return Err(KernelError::new("precondition_failed", error.to_string()));
-            }
+        let warnings = if appended.is_empty() {
+            Vec::new()
+        } else {
+            let mut base = std::mem::replace(&mut self.state, DocumentState::empty());
+            let folded = match self
+                .folder
+                .fold_from(&self.log, &mut base, self.log.head_seq())
+            {
+                Ok(folded) => folded,
+                Err(error) => {
+                    self.state = base;
+                    return Err(KernelError::new("precondition_failed", error.to_string()));
+                }
+            };
+            self.state = folded.state;
+            folded.warnings
         };
-        self.state = folded.state;
         let mut tile_set: BTreeSet<TileKey> = BTreeSet::new();
         let mut bbox: Option<Bbox> = None;
         let mut kind = DirtyKind::None;
         for atom in &appended {
-            let dirty = plan_dirty_with_log(&self.state, Some(&segment_start), &self.log, atom);
+            let dirty = plan_dirty_with_log(&self.state, None, &self.log, atom);
             for tile in self.renderer.apply_dirty(&self.state, &dirty) {
                 tile_set.insert(tile);
             }
@@ -774,7 +827,7 @@ impl Kernel {
             dirty_kind: kind.as_str().to_owned(),
             dirty_bbox: bbox.map(|bbox| [bbox.x, bbox.y, bbox.w, bbox.h]),
             dirty_tiles: tiles,
-            warnings: folded.warnings,
+            warnings,
             head: self.log.head_seq(),
         })
     }
