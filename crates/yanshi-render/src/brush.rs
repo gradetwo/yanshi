@@ -582,28 +582,26 @@ pub fn feed_base(
     use hokusai::TiledSurface;
     let x1 = x0 + width;
     let y1 = y0 + height;
+    let width_u = width as usize;
     for tile_y in y0.div_euclid(64)..=y1.div_euclid(64) {
+        let tile_y0 = tile_y * 64;
+        let row_start = (y0 - tile_y0).clamp(0, 64) as usize;
+        let row_end = (y1 - tile_y0).clamp(0, 64) as usize;
         for tile_x in x0.div_euclid(64)..=x1.div_euclid(64) {
+            let tile_x0 = tile_x * 64;
+            let col_start = (x0 - tile_x0).clamp(0, 64) as usize;
+            let col_end = (x1 - tile_x0).clamp(0, 64) as usize;
             let tile = surface.tile_request_start(tile_x, tile_y);
-            for row in 0..64i32 {
-                for column in 0..64i32 {
-                    let document_x = tile_x * 64 + column;
-                    let document_y = tile_y * 64 + row;
-                    if document_x < x0 || document_y < y0 || document_x >= x1 || document_y >= y1 {
-                        continue;
-                    }
-                    let at = ((document_y - y0) as usize * width as usize
-                        + (document_x - x0) as usize)
-                        * 4;
-                    if at + 3 >= rgba.len() {
-                        continue;
-                    }
-                    tile[row as usize][column as usize] = [
-                        u16::from(rgba[at]) << 7,
-                        u16::from(rgba[at + 1]) << 7,
-                        u16::from(rgba[at + 2]) << 7,
-                        u16::from(rgba[at + 3]) << 7,
-                    ];
+            if row_start < row_end && col_start < col_end {
+                let cols = col_end - col_start;
+                let src_x = (tile_x0 + col_start as i32 - x0) as usize;
+                for (offset, tile_row) in tile[row_start..row_end].iter_mut().enumerate() {
+                    let src_y = (tile_y0 + (row_start + offset) as i32 - y0) as usize;
+                    let at = (src_y * width_u + src_x) * 4;
+                    crate::simd::rgba8_to_u16_shl7_row(
+                        &mut tile_row[col_start..col_end],
+                        &rgba[at..at + cols * 4],
+                    );
                 }
             }
             surface.tile_request_end(tile_x, tile_y);

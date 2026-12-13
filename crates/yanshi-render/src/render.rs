@@ -4857,7 +4857,6 @@ fn quilt_patches(
 ) -> Vec<u8> {
     let (tw, th) = target;
     let mut out = vec![0u8; tw * th * 4];
-    let mut filled = vec![false; tw * th];
     let p = patch.min(sw).min(sh).max(1);
     let o = overlap.min(p / 2);
     let step = (p - o).max(1);
@@ -4872,13 +4871,49 @@ fn quilt_patches(
         z = z.wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     };
+    // Precompute source pixel luminance once when reference guidance is enabled (100% bit-exact).
+    let src_luma: Vec<f64> = if reference.is_some() {
+        let mut luma = Vec::with_capacity(sw * sh);
+        for px in source.chunks_exact(4).take(sw * sh) {
+            luma.push(
+                f64::from(px[0]) * 0.299 + f64::from(px[1]) * 0.587 + f64::from(px[2]) * 0.114,
+            );
+        }
+        luma
+    } else {
+        Vec::new()
+    };
+    // Reusable flat scratch buffers for seam DP (zero per-cell heap allocations).
+    let mut seam_cost: Vec<f64> = Vec::new();
+    let mut seam_acc: Vec<f64> = Vec::new();
+    let mut seam_path: Vec<usize> = Vec::new();
+    let cand_count = candidates.max(1);
+
     let mut cell = 0u64;
     let mut y0 = 0usize;
     while y0 < th {
+        let p_h = (th - y0).min(p);
+        let top_h = if y0 > 0 { o.min(p_h) } else { 0 };
         let mut x0 = 0usize;
         while x0 < tw {
+            let p_w = (tw - x0).min(p);
+            let left_w = if x0 > 0 { o.min(p_w) } else { 0 };
+
+            // Hoist reference patch mean out of the candidate loop (invariant across candidates).
+            let ref_mean_and_n: Option<(f64, f64)> = reference.map(|field| {
+                let mut ref_sum = 0.0f64;
+                for yy in 0..p_h {
+                    let row = &field[(y0 + yy) * tw + x0..(y0 + yy) * tw + x0 + p_w];
+                    for &v in row {
+                        ref_sum += f64::from(v);
+                    }
+                }
+                let ref_n = (p_h * p_w) as f64;
+                (if ref_n > 0.0 { ref_sum / ref_n } else { 0.0 }, ref_n)
+            });
+
             let mut best: Option<(u64, usize, usize)> = None;
-            for candidate in 0..candidates.max(1) {
+            for candidate in 0..cand_count {
                 let bits = hash(cell, candidate as u64, 0);
                 let sx = if sw > p {
                     (bits % (sw - p + 1) as u64) as usize
@@ -4891,51 +4926,37 @@ fn quilt_patches(
                     0
                 };
                 let mut cost = 0u64;
-                for yy in 0..p {
-                    let ty = y0 + yy;
-                    if ty >= th {
-                        break;
-                    }
-                    for xx in 0..p {
-                        let tx = x0 + xx;
-                        if tx >= tw || !filled[ty * tw + tx] {
-                            continue;
-                        }
-                        let si = ((sy + yy) * sw + (sx + xx)) * 4;
-                        let ti = (ty * tw + tx) * 4;
-                        for channel in 0..3 {
-                            let diff =
-                                i64::from(out[ti + channel]) - i64::from(source[si + channel]);
-                            cost += (diff * diff) as u64;
-                        }
+                // Top overlap band: rows 0..top_h, cols 0..p_w (all guaranteed filled).
+                for yy in 0..top_h {
+                    let s_off = ((sy + yy) * sw + sx) * 4;
+                    let t_off = ((y0 + yy) * tw + x0) * 4;
+                    cost += crate::simd::rgb_ssd_u8_row(
+                        &out[t_off..t_off + p_w * 4],
+                        &source[s_off..s_off + p_w * 4],
+                    );
+                }
+                // Left overlap band: rows top_h..p_h, cols 0..left_w (all guaranteed filled).
+                if left_w > 0 {
+                    for yy in top_h..p_h {
+                        let s_off = ((sy + yy) * sw + sx) * 4;
+                        let t_off = ((y0 + yy) * tw + x0) * 4;
+                        cost += crate::simd::rgb_ssd_u8_row(
+                            &out[t_off..t_off + left_w * 4],
+                            &source[s_off..s_off + left_w * 4],
+                        );
                     }
                 }
-                if let Some(field) = reference {
+                if let Some((ref_mean, ref_n)) = ref_mean_and_n {
                     let mut cand_sum = 0.0f64;
-                    let mut cand_n = 0.0f64;
-                    let mut ref_sum = 0.0f64;
-                    let mut ref_n = 0.0f64;
-                    for yy in 0..p {
-                        let ty = y0 + yy;
-                        if ty >= th {
-                            break;
-                        }
-                        for xx in 0..p {
-                            let tx = x0 + xx;
-                            if tx >= tw {
-                                break;
-                            }
-                            let si = ((sy + yy) * sw + (sx + xx)) * 4;
-                            cand_sum += f64::from(source[si]) * 0.299
-                                + f64::from(source[si + 1]) * 0.587
-                                + f64::from(source[si + 2]) * 0.114;
-                            cand_n += 1.0;
-                            ref_sum += f64::from(field[ty * tw + tx]);
-                            ref_n += 1.0;
+                    for yy in 0..p_h {
+                        let row = &src_luma[(sy + yy) * sw + sx..(sy + yy) * sw + sx + p_w];
+                        for &l in row {
+                            cand_sum += l;
                         }
                     }
+                    let cand_n = ref_n;
                     if cand_n > 0.0 && ref_n > 0.0 {
-                        let diff = cand_sum / cand_n - ref_sum / ref_n;
+                        let diff = cand_sum / cand_n - ref_mean;
                         cost += ((diff * diff) * 24.0 * cand_n.min(ref_n)) as u64;
                     }
                 }
@@ -4944,85 +4965,94 @@ fn quilt_patches(
                 }
             }
             let (_, sx, sy) = best.unwrap_or((0, 0, 0));
-            let seam_cut: Option<Vec<usize>> = if seam_min_error && o > 1 {
-                let rows = (th - y0).min(p);
+            let use_seam = seam_min_error && o > 1 && (top_h > 0 || left_w > 0);
+            if use_seam {
+                let rows = p_h;
                 let cols = o.min(tw.saturating_sub(x0)).max(1);
-                let mut cost = vec![vec![0.0f64; cols]; rows];
+                let total = rows * cols;
+                seam_cost.resize(total, 0.0);
+                seam_acc.resize(total, 0.0);
+                seam_path.resize(rows, 0);
                 for yy in 0..rows {
                     let ty = y0 + yy;
+                    let row_base = yy * cols;
                     for xx in 0..cols {
                         let sx2 = ((sy + yy) * sw + (sx + xx)) * 4;
                         let tx2 = (ty * tw + (x0 + xx)) * 4;
-                        let mut c = 0.0f64;
-                        for channel in 0..3 {
-                            let d =
-                                f64::from(out[tx2 + channel]) - f64::from(source[sx2 + channel]);
-                            c += d * d;
+                        let d0 = f64::from(out[tx2]) - f64::from(source[sx2]);
+                        let d1 = f64::from(out[tx2 + 1]) - f64::from(source[sx2 + 1]);
+                        let d2 = f64::from(out[tx2 + 2]) - f64::from(source[sx2 + 2]);
+                        let c = d0 * d0 + d1 * d1 + d2 * d2;
+                        seam_cost[row_base + xx] = c;
+                        if yy == 0 {
+                            seam_acc[xx] = c;
                         }
-                        cost[yy][xx] = c;
                     }
                 }
-                let mut acc = cost.clone();
                 for yy in 1..rows {
+                    let prev_base = (yy - 1) * cols;
+                    let cur_base = yy * cols;
                     for xx in 0..cols {
-                        let mut best_prev = acc[yy - 1][xx];
+                        let mut best_prev = seam_acc[prev_base + xx];
                         if xx > 0 {
-                            best_prev = best_prev.min(acc[yy - 1][xx - 1]);
+                            best_prev = best_prev.min(seam_acc[prev_base + xx - 1]);
                         }
                         if xx + 1 < cols {
-                            best_prev = best_prev.min(acc[yy - 1][xx + 1]);
+                            best_prev = best_prev.min(seam_acc[prev_base + xx + 1]);
                         }
-                        acc[yy][xx] = cost[yy][xx] + best_prev;
+                        seam_acc[cur_base + xx] = seam_cost[cur_base + xx] + best_prev;
                     }
                 }
-                let mut path = vec![0usize; rows];
                 if rows > 0 {
+                    let last_base = (rows - 1) * cols;
                     let mut best_x = 0usize;
-                    let mut best = f64::INFINITY;
+                    let mut best_v = f64::INFINITY;
                     for xx in 0..cols {
-                        if acc[rows - 1][xx] < best {
-                            best = acc[rows - 1][xx];
+                        let v = seam_acc[last_base + xx];
+                        if v < best_v {
+                            best_v = v;
                             best_x = xx;
                         }
                     }
-                    path[rows - 1] = best_x;
+                    seam_path[rows - 1] = best_x;
                     for yy in (0..rows - 1).rev() {
-                        let mut prev = path[yy + 1];
-                        let mut best = acc[yy][prev];
+                        let row_base = yy * cols;
+                        let mut prev = seam_path[yy + 1];
+                        let mut best_v = seam_acc[row_base + prev];
                         for xx in [prev.saturating_sub(1), prev + 1] {
-                            if xx < cols && acc[yy][xx] < best {
-                                best = acc[yy][xx];
+                            if xx < cols && seam_acc[row_base + xx] < best_v {
+                                best_v = seam_acc[row_base + xx];
                                 prev = xx;
                             }
                         }
-                        path[yy] = prev;
+                        seam_path[yy] = prev;
                     }
                 }
-                Some(path)
-            } else {
-                None
-            };
-            for yy in 0..p {
+            }
+            // Writeback: rows 0..top_h are filled for all 0..p_w;
+            // rows top_h..p_h are filled for 0..left_w and unfilled for left_w..p_w.
+            let inv_o = if o > 0 { 1.0f32 / o as f32 } else { 0.0 };
+            for yy in 0..p_h {
                 let ty = y0 + yy;
-                if ty >= th {
-                    break;
-                }
-                for xx in 0..p {
-                    let tx = x0 + xx;
-                    if tx >= tw {
-                        break;
-                    }
-                    let si = ((sy + yy) * sw + (sx + xx)) * 4;
-                    let ti = (ty * tw + tx) * 4;
-                    if !filled[ty * tw + tx] {
-                        out[ti..ti + 4].copy_from_slice(&source[si..si + 4]);
-                        filled[ty * tw + tx] = true;
-                    } else if o > 0 {
+                let s_row = ((sy + yy) * sw + sx) * 4;
+                let t_row = (ty * tw + x0) * 4;
+                let filled_w = if yy < top_h { p_w } else { left_w };
+                if filled_w > 0 && o > 0 {
+                    let wy = if yy < o {
+                        (yy + 1) as f32 / o as f32
+                    } else {
+                        1.0
+                    };
+                    let _ = inv_o;
+                    let cut = if use_seam {
+                        seam_path.get(yy).copied().unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    for xx in 0..filled_w {
+                        let si = s_row + xx * 4;
+                        let ti = t_row + xx * 4;
                         if seam_min_error && xx < o {
-                            let cut = seam_cut
-                                .as_ref()
-                                .and_then(|path| path.get(yy).copied())
-                                .unwrap_or(0);
                             if xx < cut {
                                 continue;
                             }
@@ -5034,11 +5064,6 @@ fn quilt_patches(
                         } else {
                             1.0
                         };
-                        let wy = if yy < o {
-                            (yy + 1) as f32 / o as f32
-                        } else {
-                            1.0
-                        };
                         let w = (wx * wy).clamp(0.0, 1.0);
                         for channel in 0..4 {
                             let old = f32::from(out[ti + channel]);
@@ -5047,6 +5072,12 @@ fn quilt_patches(
                                 (old + (new - old) * w).round().clamp(0.0, 255.0) as u8;
                         }
                     }
+                }
+                if filled_w < p_w {
+                    let byte_off = filled_w * 4;
+                    let byte_len = (p_w - filled_w) * 4;
+                    out[t_row + byte_off..t_row + byte_off + byte_len]
+                        .copy_from_slice(&source[s_row + byte_off..s_row + byte_off + byte_len]);
                 }
             }
             cell += 1;

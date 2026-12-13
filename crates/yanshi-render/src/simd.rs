@@ -13365,6 +13365,794 @@ pub fn orient_rgba8_band(
     }
 }
 
+/// Exact RGB sum of squared differences over two RGBA8 slices (ignoring alpha).
+/// 100% bit-exact with scalar `u64` accumulation.
+pub(crate) fn rgb_ssd_u8_row(a: &[u8], b: &[u8]) -> u64 {
+    let px_count = a.len().min(b.len()) / 4;
+    if px_count == 0 {
+        return 0;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if px_count >= 8 && std::is_x86_feature_detected!("avx2") {
+            return unsafe { rgb_ssd_u8_row_avx2(a, b, px_count) };
+        }
+        if px_count >= 4 {
+            return unsafe { rgb_ssd_u8_row_sse2(a, b, px_count) };
+        }
+    }
+    rgb_ssd_u8_row_scalar(a, b, px_count)
+}
+
+#[inline]
+fn rgb_ssd_u8_row_scalar(a: &[u8], b: &[u8], px_count: usize) -> u64 {
+    let mut sum = 0u64;
+    for i in 0..px_count {
+        let o = i * 4;
+        let dr = i64::from(a[o]) - i64::from(b[o]);
+        let dg = i64::from(a[o + 1]) - i64::from(b[o + 1]);
+        let db = i64::from(a[o + 2]) - i64::from(b[o + 2]);
+        sum += (dr * dr + dg * dg + db * db) as u64;
+    }
+    sum
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn rgb_ssd_u8_row_avx2(a: &[u8], b: &[u8], px_count: usize) -> u64 {
+    use std::arch::x86_64::*;
+    let zero = _mm256_setzero_si256();
+    let rgb_mask = _mm256_set1_epi32(0x00FF_FFFFu32 as i32);
+    let mut total = 0u64;
+    let mut i = 0usize;
+    let a_ptr = a.as_ptr();
+    let b_ptr = b.as_ptr();
+    // Chunk by 1024 iterations (8192 pixels) so 32-bit lane accumulators never overflow i32.
+    while i + 8 <= px_count {
+        let chunk_end = (i + 8192).min(px_count & !7);
+        let mut acc32 = _mm256_setzero_si256();
+        while i < chunk_end {
+            let va = _mm256_and_si256(
+                _mm256_loadu_si256(a_ptr.add(i * 4) as *const __m256i),
+                rgb_mask,
+            );
+            let vb = _mm256_and_si256(
+                _mm256_loadu_si256(b_ptr.add(i * 4) as *const __m256i),
+                rgb_mask,
+            );
+            let diff = _mm256_sub_epi8(_mm256_max_epu8(va, vb), _mm256_min_epu8(va, vb));
+            let lo = _mm256_unpacklo_epi8(diff, zero);
+            let hi = _mm256_unpackhi_epi8(diff, zero);
+            let sq_lo = _mm256_madd_epi16(lo, lo);
+            let sq_hi = _mm256_madd_epi16(hi, hi);
+            acc32 = _mm256_add_epi32(acc32, _mm256_add_epi32(sq_lo, sq_hi));
+            i += 8;
+        }
+        let mut lanes = [0u32; 8];
+        _mm256_storeu_si256(lanes.as_mut_ptr() as *mut __m256i, acc32);
+        for &v in &lanes {
+            total += u64::from(v);
+        }
+    }
+    if i < px_count {
+        total += rgb_ssd_u8_row_scalar(&a[i * 4..], &b[i * 4..], px_count - i);
+    }
+    total
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn rgb_ssd_u8_row_sse2(a: &[u8], b: &[u8], px_count: usize) -> u64 {
+    use std::arch::x86_64::*;
+    let zero = _mm_setzero_si128();
+    let rgb_mask = _mm_set1_epi32(0x00FF_FFFFu32 as i32);
+    let mut total = 0u64;
+    let mut i = 0usize;
+    let a_ptr = a.as_ptr();
+    let b_ptr = b.as_ptr();
+    while i + 4 <= px_count {
+        let chunk_end = (i + 4096).min(px_count & !3);
+        let mut acc32 = _mm_setzero_si128();
+        while i < chunk_end {
+            let va = _mm_and_si128(
+                _mm_loadu_si128(a_ptr.add(i * 4) as *const __m128i),
+                rgb_mask,
+            );
+            let vb = _mm_and_si128(
+                _mm_loadu_si128(b_ptr.add(i * 4) as *const __m128i),
+                rgb_mask,
+            );
+            let diff = _mm_sub_epi8(_mm_max_epu8(va, vb), _mm_min_epu8(va, vb));
+            let lo = _mm_unpacklo_epi8(diff, zero);
+            let hi = _mm_unpackhi_epi8(diff, zero);
+            let sq_lo = _mm_madd_epi16(lo, lo);
+            let sq_hi = _mm_madd_epi16(hi, hi);
+            acc32 = _mm_add_epi32(acc32, _mm_add_epi32(sq_lo, sq_hi));
+            i += 4;
+        }
+        let mut lanes = [0u32; 4];
+        _mm_storeu_si128(lanes.as_mut_ptr() as *mut __m128i, acc32);
+        for &v in &lanes {
+            total += u64::from(v);
+        }
+    }
+    if i < px_count {
+        total += rgb_ssd_u8_row_scalar(&a[i * 4..], &b[i * 4..], px_count - i);
+    }
+    total
+}
+
+/// Bilinear RGBA8 affine interior span sampler (100% bit-exact with 16.16 fixed-point u64 math).
+/// Caller guarantees every pixel in `dst_row` maps to `0 <= x0 < sw - 1` and `0 <= y0 < sh - 1`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sample_affine_rgba8_interior_span(
+    src: &[u8],
+    sw: usize,
+    dst_row: &mut [u8],
+    sx_fixed: i64,
+    sy_fixed: i64,
+    sx_step: i64,
+    sy_step: i64,
+) {
+    let count = dst_row.len() / 4;
+    if count == 0 {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::is_x86_feature_detected!("avx2") {
+            unsafe {
+                sample_affine_rgba8_interior_span_avx2(
+                    src, sw, dst_row, count, sx_fixed, sy_fixed, sx_step, sy_step,
+                );
+            }
+            return;
+        }
+        unsafe {
+            sample_affine_rgba8_interior_span_sse2(
+                src, sw, dst_row, count, sx_fixed, sy_fixed, sx_step, sy_step,
+            );
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
+    sample_affine_rgba8_interior_span_scalar(
+        src, sw, dst_row, count, sx_fixed, sy_fixed, sx_step, sy_step,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sample_affine_rgba8_interior_span_scalar(
+    src: &[u8],
+    sw: usize,
+    dst_row: &mut [u8],
+    count: usize,
+    mut sx_fixed: i64,
+    mut sy_fixed: i64,
+    sx_step: i64,
+    sy_step: i64,
+) {
+    let row_stride = sw * 4;
+    for i in 0..count {
+        let x0 = (sx_fixed >> 16) as usize;
+        let y0 = (sy_fixed >> 16) as usize;
+        let fx = (sx_fixed & 0xffff) as u32;
+        let fy = (sy_fixed & 0xffff) as u64;
+        let inv_fx = 65536 - fx;
+        let inv_fy = 65536 - fy;
+        let i00 = y0 * row_stride + x0 * 4;
+        let i01 = i00 + row_stride;
+        let dst = &mut dst_row[i * 4..i * 4 + 4];
+        for c in 0..4 {
+            let top = u32::from(src[i00 + c]) * inv_fx + u32::from(src[i00 + 4 + c]) * fx;
+            let bot = u32::from(src[i01 + c]) * inv_fx + u32::from(src[i01 + 4 + c]) * fx;
+            let acc = u64::from(top) * inv_fy + u64::from(bot) * fy;
+            dst[c] = ((acc + (1u64 << 31)) >> 32) as u8;
+        }
+        sx_fixed = sx_fixed.wrapping_add(sx_step);
+        sy_fixed = sy_fixed.wrapping_add(sy_step);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn sample_affine_rgba8_interior_span_avx2(
+    src: &[u8],
+    sw: usize,
+    dst_row: &mut [u8],
+    count: usize,
+    mut sx_fixed: i64,
+    mut sy_fixed: i64,
+    sx_step: i64,
+    sy_step: i64,
+) {
+    use std::arch::x86_64::*;
+    let row_stride = sw * 4;
+    let s_ptr = src.as_ptr();
+    let d_ptr = dst_row.as_mut_ptr();
+    let v_half = _mm256_set1_epi64x(1i64 << 31);
+    let pack_shuf = _mm_setr_epi8(0, 8, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+
+    for i in 0..count {
+        let x0 = (sx_fixed >> 16) as usize;
+        let y0 = (sy_fixed >> 16) as usize;
+        let fx = (sx_fixed & 0xffff) as i32;
+        let fy = sy_fixed & 0xffff;
+        let inv_fx = 65536 - fx;
+        let inv_fy = 65536 - fy;
+
+        let i00 = y0 * row_stride + x0 * 4;
+        let i01 = i00 + row_stride;
+
+        // Load 8 bytes (p00 | p10) and 8 bytes (p01 | p11)
+        let r0 = _mm_loadl_epi64(s_ptr.add(i00) as *const __m128i);
+        let r1 = _mm_loadl_epi64(s_ptr.add(i01) as *const __m128i);
+        // p00 in low 32 bits, p01 in next 32 bits -> 8 u32s: [p00_rgba, p01_rgba]
+        let p0x_bytes = _mm_unpacklo_epi32(r0, r1);
+        // p10 in low 32 bits, p11 in next 32 bits -> 8 u32s: [p10_rgba, p11_rgba]
+        let p1x_bytes = _mm_unpacklo_epi32(_mm_srli_si128::<4>(r0), _mm_srli_si128::<4>(r1));
+
+        let v_p0x = _mm256_cvtepu8_epi32(p0x_bytes);
+        let v_p1x = _mm256_cvtepu8_epi32(p1x_bytes);
+        let v_inv_fx = _mm256_set1_epi32(inv_fx);
+        let v_fx = _mm256_set1_epi32(fx);
+
+        let tb = _mm256_add_epi32(
+            _mm256_mullo_epi32(v_p0x, v_inv_fx),
+            _mm256_mullo_epi32(v_p1x, v_fx),
+        );
+        let top4 = _mm256_castsi256_si128(tb);
+        let bot4 = _mm256_extracti128_si256::<1>(tb);
+
+        let top64 = _mm256_cvtepu32_epi64(top4);
+        let bot64 = _mm256_cvtepu32_epi64(bot4);
+        let v_inv_fy = _mm256_set1_epi64x(inv_fy);
+        let v_fy = _mm256_set1_epi64x(fy);
+
+        let acc = _mm256_add_epi64(
+            _mm256_mul_epu32(top64, v_inv_fy),
+            _mm256_mul_epu32(bot64, v_fy),
+        );
+        let shifted = _mm256_srli_epi64::<32>(_mm256_add_epi64(acc, v_half));
+        let lo128 = _mm256_castsi256_si128(shifted);
+        let hi128 = _mm256_extracti128_si256::<1>(shifted);
+        let rg = _mm_shuffle_epi8(lo128, pack_shuf);
+        let ba = _mm_shuffle_epi8(hi128, pack_shuf);
+        let rgba = _mm_unpacklo_epi16(rg, ba);
+        let px = _mm_cvtsi128_si32(rgba) as u32;
+        std::ptr::write_unaligned(d_ptr.add(i * 4) as *mut u32, px);
+
+        sx_fixed = sx_fixed.wrapping_add(sx_step);
+        sy_fixed = sy_fixed.wrapping_add(sy_step);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn sample_affine_rgba8_interior_span_sse2(
+    src: &[u8],
+    sw: usize,
+    dst_row: &mut [u8],
+    count: usize,
+    mut sx_fixed: i64,
+    mut sy_fixed: i64,
+    sx_step: i64,
+    sy_step: i64,
+) {
+    use std::arch::x86_64::*;
+    let row_stride = sw * 4;
+    let s_ptr = src.as_ptr();
+    let d_ptr = dst_row.as_mut_ptr();
+    let v_half = _mm_set1_epi64x(1i64 << 31);
+    let zero = _mm_setzero_si128();
+
+    for i in 0..count {
+        let x0 = (sx_fixed >> 16) as usize;
+        let y0 = (sy_fixed >> 16) as usize;
+        let fx = (sx_fixed & 0xffff) as u32;
+        let fy = sy_fixed & 0xffff;
+        let inv_fx = 65536 - fx;
+        let inv_fy = 65536 - fy;
+
+        let i00 = y0 * row_stride + x0 * 4;
+        let i01 = i00 + row_stride;
+
+        let r0 = _mm_loadl_epi64(s_ptr.add(i00) as *const __m128i);
+        let r1 = _mm_loadl_epi64(s_ptr.add(i01) as *const __m128i);
+        let r0_16 = _mm_unpacklo_epi8(r0, zero);
+        let r1_16 = _mm_unpacklo_epi8(r1, zero);
+
+        let p00 = _mm_unpacklo_epi16(r0_16, zero);
+        let p10 = _mm_unpackhi_epi16(r0_16, zero);
+        let p01 = _mm_unpacklo_epi16(r1_16, zero);
+        let p11 = _mm_unpackhi_epi16(r1_16, zero);
+
+        let mut p00_a = [0u32; 4];
+        let mut p10_a = [0u32; 4];
+        let mut p01_a = [0u32; 4];
+        let mut p11_a = [0u32; 4];
+        _mm_storeu_si128(p00_a.as_mut_ptr() as *mut __m128i, p00);
+        _mm_storeu_si128(p10_a.as_mut_ptr() as *mut __m128i, p10);
+        _mm_storeu_si128(p01_a.as_mut_ptr() as *mut __m128i, p01);
+        _mm_storeu_si128(p11_a.as_mut_ptr() as *mut __m128i, p11);
+
+        let top01 = _mm_set_epi64x(
+            i64::from(p00_a[1] * inv_fx + p10_a[1] * fx),
+            i64::from(p00_a[0] * inv_fx + p10_a[0] * fx),
+        );
+        let bot01 = _mm_set_epi64x(
+            i64::from(p01_a[1] * inv_fx + p11_a[1] * fx),
+            i64::from(p01_a[0] * inv_fx + p11_a[0] * fx),
+        );
+        let top23 = _mm_set_epi64x(
+            i64::from(p00_a[3] * inv_fx + p10_a[3] * fx),
+            i64::from(p00_a[2] * inv_fx + p10_a[2] * fx),
+        );
+        let bot23 = _mm_set_epi64x(
+            i64::from(p01_a[3] * inv_fx + p11_a[3] * fx),
+            i64::from(p01_a[2] * inv_fx + p11_a[2] * fx),
+        );
+        let v_inv_fy = _mm_set1_epi64x(inv_fy);
+        let v_fy = _mm_set1_epi64x(fy);
+        let a01 = _mm_srli_epi64::<32>(_mm_add_epi64(
+            _mm_add_epi64(_mm_mul_epu32(top01, v_inv_fy), _mm_mul_epu32(bot01, v_fy)),
+            v_half,
+        ));
+        let a23 = _mm_srli_epi64::<32>(_mm_add_epi64(
+            _mm_add_epi64(_mm_mul_epu32(top23, v_inv_fy), _mm_mul_epu32(bot23, v_fy)),
+            v_half,
+        ));
+        let out = [
+            _mm_cvtsi128_si64(a01) as u8,
+            _mm_cvtsi128_si64(_mm_srli_si128::<8>(a01)) as u8,
+            _mm_cvtsi128_si64(a23) as u8,
+            _mm_cvtsi128_si64(_mm_srli_si128::<8>(a23)) as u8,
+        ];
+        std::ptr::copy_nonoverlapping(out.as_ptr(), d_ptr.add(i * 4), 4);
+
+        sx_fixed = sx_fixed.wrapping_add(sx_step);
+        sy_fixed = sy_fixed.wrapping_add(sy_step);
+    }
+}
+
+/// Exact `a as f32 / 255.0` LUT for `blit_rgba8_row`.
+fn u8_alpha_lut() -> &'static [f32; 256] {
+    static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut t = [0.0f32; 256];
+        for (i, slot) in t.iter_mut().enumerate() {
+            *slot = i as f32 / 255.0;
+        }
+        t
+    })
+}
+
+/// Composites an sRGB RGBA8 row onto a premultiplied linear f32 RGBA row with opacity `factor`.
+/// 100% bit-exact with scalar `Buffer::blit_rgba8`.
+pub(crate) fn blit_rgba8_row(
+    dst_row: &mut [f32],
+    src_row: &[u8],
+    decode_table: &[f32; 256],
+    factor: f32,
+) {
+    let count = (dst_row.len() / 4).min(src_row.len() / 4);
+    if count == 0 {
+        return;
+    }
+    let alpha_lut = u8_alpha_lut();
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::is_x86_feature_detected!("avx2") {
+            unsafe {
+                blit_rgba8_row_avx2(dst_row, src_row, decode_table, alpha_lut, factor, count);
+            }
+            return;
+        }
+        unsafe {
+            blit_rgba8_row_sse2(dst_row, src_row, decode_table, alpha_lut, factor, count);
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
+    blit_rgba8_row_scalar(dst_row, src_row, decode_table, alpha_lut, factor, count);
+}
+
+#[inline]
+fn blit_rgba8_row_scalar(
+    dst_row: &mut [f32],
+    src_row: &[u8],
+    decode_table: &[f32; 256],
+    alpha_lut: &[f32; 256],
+    factor: f32,
+    count: usize,
+) {
+    let full_opacity = factor >= 1.0;
+    for i in 0..count {
+        let si = i * 4;
+        let a_u8 = src_row[si + 3];
+        if a_u8 == 0 {
+            continue;
+        }
+        if a_u8 == 255 && full_opacity {
+            dst_row[si] = decode_table[src_row[si] as usize];
+            dst_row[si + 1] = decode_table[src_row[si + 1] as usize];
+            dst_row[si + 2] = decode_table[src_row[si + 2] as usize];
+            dst_row[si + 3] = 1.0;
+            continue;
+        }
+        let alpha = alpha_lut[a_u8 as usize];
+        let p0 = (decode_table[src_row[si] as usize] * alpha) * factor;
+        let p1 = (decode_table[src_row[si + 1] as usize] * alpha) * factor;
+        let p2 = (decode_table[src_row[si + 2] as usize] * alpha) * factor;
+        let p3 = alpha * factor;
+        let inv = 1.0 - p3;
+        dst_row[si] = p0 + dst_row[si] * inv;
+        dst_row[si + 1] = p1 + dst_row[si + 1] * inv;
+        dst_row[si + 2] = p2 + dst_row[si + 2] * inv;
+        dst_row[si + 3] = p3 + dst_row[si + 3] * inv;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn blit_rgba8_row_avx2(
+    dst_row: &mut [f32],
+    src_row: &[u8],
+    decode_table: &[f32; 256],
+    alpha_lut: &[f32; 256],
+    factor: f32,
+    count: usize,
+) {
+    use std::arch::x86_64::*;
+    let full_opacity = factor >= 1.0;
+    let d_ptr = dst_row.as_mut_ptr();
+    let s_ptr = src_row.as_ptr();
+    let lut = decode_table.as_ptr();
+    let alut = alpha_lut.as_ptr();
+    let v_factor = _mm256_set1_ps(factor);
+    let v_one = _mm256_set1_ps(1.0);
+    let mut i = 0usize;
+
+    if full_opacity {
+        while i + 4 <= count {
+            let si = i * 4;
+            let a0 = *s_ptr.add(si + 3);
+            let a1 = *s_ptr.add(si + 7);
+            let a2 = *s_ptr.add(si + 11);
+            let a3 = *s_ptr.add(si + 15);
+            if (a0 & a1 & a2 & a3) == 255 {
+                let v01 = _mm256_setr_ps(
+                    *lut.add(*s_ptr.add(si) as usize),
+                    *lut.add(*s_ptr.add(si + 1) as usize),
+                    *lut.add(*s_ptr.add(si + 2) as usize),
+                    1.0,
+                    *lut.add(*s_ptr.add(si + 4) as usize),
+                    *lut.add(*s_ptr.add(si + 5) as usize),
+                    *lut.add(*s_ptr.add(si + 6) as usize),
+                    1.0,
+                );
+                let v23 = _mm256_setr_ps(
+                    *lut.add(*s_ptr.add(si + 8) as usize),
+                    *lut.add(*s_ptr.add(si + 9) as usize),
+                    *lut.add(*s_ptr.add(si + 10) as usize),
+                    1.0,
+                    *lut.add(*s_ptr.add(si + 12) as usize),
+                    *lut.add(*s_ptr.add(si + 13) as usize),
+                    *lut.add(*s_ptr.add(si + 14) as usize),
+                    1.0,
+                );
+                _mm256_storeu_ps(d_ptr.add(si), v01);
+                _mm256_storeu_ps(d_ptr.add(si + 8), v23);
+                i += 4;
+                continue;
+            }
+            if (a0 | a1 | a2 | a3) == 0 {
+                i += 4;
+                continue;
+            }
+            blit_rgba8_row_sse2(
+                &mut dst_row[si..si + 16],
+                &src_row[si..si + 16],
+                decode_table,
+                alpha_lut,
+                factor,
+                4,
+            );
+            i += 4;
+        }
+    } else {
+        while i + 2 <= count {
+            let si = i * 4;
+            let a0 = *s_ptr.add(si + 3);
+            let a1 = *s_ptr.add(si + 7);
+            if (a0 | a1) == 0 {
+                i += 2;
+                continue;
+            }
+            let al0 = *alut.add(a0 as usize);
+            let al1 = *alut.add(a1 as usize);
+            let v_rgb = _mm256_setr_ps(
+                *lut.add(*s_ptr.add(si) as usize),
+                *lut.add(*s_ptr.add(si + 1) as usize),
+                *lut.add(*s_ptr.add(si + 2) as usize),
+                1.0,
+                *lut.add(*s_ptr.add(si + 4) as usize),
+                *lut.add(*s_ptr.add(si + 5) as usize),
+                *lut.add(*s_ptr.add(si + 6) as usize),
+                1.0,
+            );
+            let v_alpha = _mm256_setr_ps(al0, al0, al0, al0, al1, al1, al1, al1);
+            let v_premul = _mm256_mul_ps(v_rgb, v_alpha);
+            let v_p = _mm256_mul_ps(v_premul, v_factor);
+            let v_p3 = _mm256_shuffle_ps::<0xFF>(v_p, v_p);
+            let v_inv = _mm256_sub_ps(v_one, v_p3);
+            let v_dst = _mm256_loadu_ps(d_ptr.add(si));
+            let v_out = _mm256_add_ps(v_p, _mm256_mul_ps(v_dst, v_inv));
+            _mm256_storeu_ps(d_ptr.add(si), v_out);
+            i += 2;
+        }
+    }
+    if i < count {
+        blit_rgba8_row_scalar(
+            &mut dst_row[i * 4..],
+            &src_row[i * 4..],
+            decode_table,
+            alpha_lut,
+            factor,
+            count - i,
+        );
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn blit_rgba8_row_sse2(
+    dst_row: &mut [f32],
+    src_row: &[u8],
+    decode_table: &[f32; 256],
+    alpha_lut: &[f32; 256],
+    factor: f32,
+    count: usize,
+) {
+    use std::arch::x86_64::*;
+    let full_opacity = factor >= 1.0;
+    let d_ptr = dst_row.as_mut_ptr();
+    let s_ptr = src_row.as_ptr();
+    let lut = decode_table.as_ptr();
+    let alut = alpha_lut.as_ptr();
+    let v_factor = _mm_set1_ps(factor);
+    let v_one = _mm_set1_ps(1.0);
+
+    for i in 0..count {
+        let si = i * 4;
+        let a_u8 = *s_ptr.add(si + 3);
+        if a_u8 == 0 {
+            continue;
+        }
+        let v_rgb = _mm_setr_ps(
+            *lut.add(*s_ptr.add(si) as usize),
+            *lut.add(*s_ptr.add(si + 1) as usize),
+            *lut.add(*s_ptr.add(si + 2) as usize),
+            1.0,
+        );
+        if a_u8 == 255 && full_opacity {
+            _mm_storeu_ps(d_ptr.add(si), v_rgb);
+            continue;
+        }
+        let v_alpha = _mm_set1_ps(*alut.add(a_u8 as usize));
+        let v_p = _mm_mul_ps(_mm_mul_ps(v_rgb, v_alpha), v_factor);
+        let v_p3 = _mm_shuffle_ps::<0xFF>(v_p, v_p);
+        let v_inv = _mm_sub_ps(v_one, v_p3);
+        let v_dst = _mm_loadu_ps(d_ptr.add(si));
+        _mm_storeu_ps(d_ptr.add(si), _mm_add_ps(v_p, _mm_mul_ps(v_dst, v_inv)));
+    }
+}
+
+/// Composites an opaque linear RGB f32 row onto a premultiplied linear RGBA f32 row with `factor`.
+/// 100% bit-exact with scalar `Buffer::blit_linear`.
+pub(crate) fn blit_linear_row(dst_row: &mut [f32], src_row: &[f32], factor: f32) {
+    let count = (dst_row.len() / 4).min(src_row.len() / 3);
+    if count == 0 {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::is_x86_feature_detected!("avx2") {
+            unsafe {
+                blit_linear_row_avx2(dst_row, src_row, factor, count);
+            }
+            return;
+        }
+        unsafe {
+            blit_linear_row_sse2(dst_row, src_row, factor, count);
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
+    blit_linear_row_scalar(dst_row, src_row, factor, count);
+}
+
+#[inline]
+fn blit_linear_row_scalar(dst_row: &mut [f32], src_row: &[f32], factor: f32, count: usize) {
+    if factor >= 1.0 {
+        for i in 0..count {
+            let si = i * 3;
+            let di = i * 4;
+            dst_row[di] = src_row[si];
+            dst_row[di + 1] = src_row[si + 1];
+            dst_row[di + 2] = src_row[si + 2];
+            dst_row[di + 3] = 1.0;
+        }
+    } else {
+        let inv = 1.0 - factor;
+        for i in 0..count {
+            let si = i * 3;
+            let di = i * 4;
+            dst_row[di] = src_row[si] * factor + dst_row[di] * inv;
+            dst_row[di + 1] = src_row[si + 1] * factor + dst_row[di + 1] * inv;
+            dst_row[di + 2] = src_row[si + 2] * factor + dst_row[di + 2] * inv;
+            dst_row[di + 3] = factor + dst_row[di + 3] * inv;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn blit_linear_row_avx2(dst_row: &mut [f32], src_row: &[f32], factor: f32, count: usize) {
+    use std::arch::x86_64::*;
+    let d_ptr = dst_row.as_mut_ptr();
+    let s_ptr = src_row.as_ptr();
+    let mut i = 0usize;
+    if factor >= 1.0 {
+        while i + 2 <= count {
+            let si = i * 3;
+            let di = i * 4;
+            let v = _mm256_setr_ps(
+                *s_ptr.add(si),
+                *s_ptr.add(si + 1),
+                *s_ptr.add(si + 2),
+                1.0,
+                *s_ptr.add(si + 3),
+                *s_ptr.add(si + 4),
+                *s_ptr.add(si + 5),
+                1.0,
+            );
+            _mm256_storeu_ps(d_ptr.add(di), v);
+            i += 2;
+        }
+    } else {
+        let inv = 1.0 - factor;
+        let v_factor = _mm256_set1_ps(factor);
+        let v_inv = _mm256_set1_ps(inv);
+        while i + 2 <= count {
+            let si = i * 3;
+            let di = i * 4;
+            let v_src = _mm256_setr_ps(
+                *s_ptr.add(si),
+                *s_ptr.add(si + 1),
+                *s_ptr.add(si + 2),
+                1.0,
+                *s_ptr.add(si + 3),
+                *s_ptr.add(si + 4),
+                *s_ptr.add(si + 5),
+                1.0,
+            );
+            let v_dst = _mm256_loadu_ps(d_ptr.add(di));
+            let v_out = _mm256_add_ps(_mm256_mul_ps(v_src, v_factor), _mm256_mul_ps(v_dst, v_inv));
+            _mm256_storeu_ps(d_ptr.add(di), v_out);
+            i += 2;
+        }
+    }
+    if i < count {
+        blit_linear_row_scalar(&mut dst_row[i * 4..], &src_row[i * 3..], factor, count - i);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn blit_linear_row_sse2(dst_row: &mut [f32], src_row: &[f32], factor: f32, count: usize) {
+    use std::arch::x86_64::*;
+    let d_ptr = dst_row.as_mut_ptr();
+    let s_ptr = src_row.as_ptr();
+    if factor >= 1.0 {
+        for i in 0..count {
+            let si = i * 3;
+            let v = _mm_setr_ps(*s_ptr.add(si), *s_ptr.add(si + 1), *s_ptr.add(si + 2), 1.0);
+            _mm_storeu_ps(d_ptr.add(i * 4), v);
+        }
+    } else {
+        let inv = 1.0 - factor;
+        let v_factor = _mm_set1_ps(factor);
+        let v_inv = _mm_set1_ps(inv);
+        for i in 0..count {
+            let si = i * 3;
+            let di = i * 4;
+            let v_src = _mm_setr_ps(*s_ptr.add(si), *s_ptr.add(si + 1), *s_ptr.add(si + 2), 1.0);
+            let v_dst = _mm_loadu_ps(d_ptr.add(di));
+            _mm_storeu_ps(
+                d_ptr.add(di),
+                _mm_add_ps(_mm_mul_ps(v_src, v_factor), _mm_mul_ps(v_dst, v_inv)),
+            );
+        }
+    }
+}
+
+/// Converts RGBA8 bytes to `[u16; 4]` pixels with `u16::from(b) << 7` (Hokusai tile format).
+/// 100% bit-exact.
+pub(crate) fn rgba8_to_u16_shl7_row(dst: &mut [[u16; 4]], src: &[u8]) {
+    let count = dst.len().min(src.len() / 4);
+    if count == 0 {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if count >= 4 && std::is_x86_feature_detected!("avx2") {
+            unsafe {
+                rgba8_to_u16_shl7_row_avx2(dst, src, count);
+            }
+            return;
+        }
+        if count >= 2 {
+            unsafe {
+                rgba8_to_u16_shl7_row_sse2(dst, src, count);
+            }
+            return;
+        }
+    }
+    rgba8_to_u16_shl7_row_scalar(dst, src, count);
+}
+
+#[inline]
+fn rgba8_to_u16_shl7_row_scalar(dst: &mut [[u16; 4]], src: &[u8], count: usize) {
+    for (slot, px) in dst.iter_mut().take(count).zip(src.chunks_exact(4)) {
+        *slot = [
+            u16::from(px[0]) << 7,
+            u16::from(px[1]) << 7,
+            u16::from(px[2]) << 7,
+            u16::from(px[3]) << 7,
+        ];
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn rgba8_to_u16_shl7_row_avx2(dst: &mut [[u16; 4]], src: &[u8], count: usize) {
+    use std::arch::x86_64::*;
+    let s_ptr = src.as_ptr();
+    let d_ptr = dst.as_mut_ptr() as *mut u16;
+    let mut i = 0usize;
+    while i + 4 <= count {
+        let v8 = _mm_loadu_si128(s_ptr.add(i * 4) as *const __m128i);
+        let v16 = _mm256_slli_epi16::<7>(_mm256_cvtepu8_epi16(v8));
+        _mm256_storeu_si256(d_ptr.add(i * 4) as *mut __m256i, v16);
+        i += 4;
+    }
+    if i < count {
+        rgba8_to_u16_shl7_row_scalar(&mut dst[i..], &src[i * 4..], count - i);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn rgba8_to_u16_shl7_row_sse2(dst: &mut [[u16; 4]], src: &[u8], count: usize) {
+    use std::arch::x86_64::*;
+    let zero = _mm_setzero_si128();
+    let s_ptr = src.as_ptr();
+    let d_ptr = dst.as_mut_ptr() as *mut u16;
+    let mut i = 0usize;
+    while i + 2 <= count {
+        let v8 = _mm_loadl_epi64(s_ptr.add(i * 4) as *const __m128i);
+        let v16 = _mm_slli_epi16::<7>(_mm_unpacklo_epi8(v8, zero));
+        _mm_storeu_si128(d_ptr.add(i * 4) as *mut __m128i, v16);
+        i += 2;
+    }
+    if i < count {
+        rgba8_to_u16_shl7_row_scalar(&mut dst[i..], &src[i * 4..], count - i);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -15230,5 +16018,89 @@ mod tests {
             }
             assert_eq!(got, exp, "orient_rgba8_band mismatch for orientation {ori}");
         }
+    }
+
+    #[test]
+    fn rgb_ssd_u8_row_matches_scalar_bitwise() {
+        let a: Vec<u8> = (0..132).map(|i| ((i * 19 + 7) & 255) as u8).collect();
+        let b: Vec<u8> = (0..132).map(|i| ((i * 31 + 13) & 255) as u8).collect();
+        for n in [0usize, 1, 3, 4, 7, 8, 9, 17, 33] {
+            let len = n * 4;
+            assert_eq!(
+                rgb_ssd_u8_row(&a[..len], &b[..len]),
+                rgb_ssd_u8_row_scalar(&a[..len], &b[..len], n)
+            );
+        }
+    }
+
+    #[test]
+    fn sample_affine_rgba8_interior_span_matches_scalar_bitwise() {
+        let sw = 16usize;
+        let sh = 16usize;
+        let src: Vec<u8> = (0..sw * sh * 4)
+            .map(|i| ((i * 23 + 5) & 255) as u8)
+            .collect();
+        let mut dst_simd = vec![0u8; 19 * 4];
+        let mut dst_scalar = vec![0u8; 19 * 4];
+        let sx0 = (2i64 << 16) + 12345;
+        let sy0 = (3i64 << 16) + 54321;
+        let sx_step = 31234i64;
+        let sy_step = 19876i64;
+        sample_affine_rgba8_interior_span(&src, sw, &mut dst_simd, sx0, sy0, sx_step, sy_step);
+        sample_affine_rgba8_interior_span_scalar(
+            &src,
+            sw,
+            &mut dst_scalar,
+            19,
+            sx0,
+            sy0,
+            sx_step,
+            sy_step,
+        );
+        assert_eq!(dst_simd, dst_scalar);
+    }
+
+    #[test]
+    fn blit_rgba8_and_linear_rows_match_scalar_bitwise() {
+        let table = crate::color::srgb_decode_table();
+        let alut = u8_alpha_lut();
+        let mut src8: Vec<u8> = (0..23 * 4).map(|i| ((i * 37 + 11) & 255) as u8).collect();
+        // Force edge alpha values: 0, 255, semi
+        for px in src8[..16].chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        for px in src8[16..32].chunks_exact_mut(4) {
+            px[3] = 0;
+        }
+        let dst_init: Vec<f32> = (0..23 * 4)
+            .map(|i| ((i * 13) % 100) as f32 * 0.01)
+            .collect();
+        for factor in [1.0f32, 0.65f32] {
+            let mut d_simd = dst_init.clone();
+            let mut d_scalar = dst_init.clone();
+            blit_rgba8_row(&mut d_simd, &src8, table, factor);
+            blit_rgba8_row_scalar(&mut d_scalar, &src8, table, alut, factor, 23);
+            assert_eq!(d_simd, d_scalar);
+        }
+        let src_lin: Vec<f32> = (0..23 * 3)
+            .map(|i| ((i * 17) % 100) as f32 * 0.01)
+            .collect();
+        for factor in [1.0f32, 0.65f32] {
+            let mut d_simd = dst_init.clone();
+            let mut d_scalar = dst_init.clone();
+            blit_linear_row(&mut d_simd, &src_lin, factor);
+            blit_linear_row_scalar(&mut d_scalar, &src_lin, factor, 23);
+            assert_eq!(d_simd, d_scalar);
+        }
+    }
+
+    #[test]
+    fn rgba8_to_u16_shl7_row_matches_scalar_bitwise() {
+        let src: Vec<u8> = (0..19 * 4).map(|i| ((i * 29 + 3) & 255) as u8).collect();
+        let mut d_simd = vec![[0u16; 4]; 19];
+        let mut d_scalar = vec![[0u16; 4]; 19];
+        rgba8_to_u16_shl7_row(&mut d_simd, &src);
+        rgba8_to_u16_shl7_row_scalar(&mut d_scalar, &src, 19);
+        assert_eq!(d_simd, d_scalar);
     }
 }

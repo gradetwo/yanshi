@@ -848,8 +848,6 @@ impl Buffer {
             let dst_y0 = (y + row_start - self.origin_y) as usize;
             let src_x0 = col_start as usize;
             let src_y0 = row_start as usize;
-            let full_opacity = factor >= 1.0;
-
             let blit_band = |rel_y: usize, dst_band: &mut [f32]| {
                 let band_rows = dst_band.len() / dst_row_len;
                 for r in 0..band_rows {
@@ -858,32 +856,7 @@ impl Buffer {
                     let dst_start = r * dst_row_len + dst_x0 * 4;
                     let src_row = &rgba8[src_start..src_start + cols * 4];
                     let dst_row = &mut dst_band[dst_start..dst_start + cols * 4];
-                    for (d, s) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(4)) {
-                        let a_u8 = s[3];
-                        if a_u8 == 0 {
-                            continue;
-                        }
-                        if a_u8 == 255 && full_opacity {
-                            d[0] = decode_table[s[0] as usize];
-                            d[1] = decode_table[s[1] as usize];
-                            d[2] = decode_table[s[2] as usize];
-                            d[3] = 1.0;
-                            continue;
-                        }
-                        let pixel = crate::color::u8x4_to_linear_premul_with_table(
-                            decode_table,
-                            [s[0], s[1], s[2], a_u8],
-                        );
-                        let p0 = pixel[0] * factor;
-                        let p1 = pixel[1] * factor;
-                        let p2 = pixel[2] * factor;
-                        let p3 = pixel[3] * factor;
-                        let inv = 1.0 - p3;
-                        d[0] = p0 + d[0] * inv;
-                        d[1] = p1 + d[1] * inv;
-                        d[2] = p2 + d[2] * inv;
-                        d[3] = p3 + d[3] * inv;
-                    }
+                    crate::simd::blit_rgba8_row(dst_row, src_row, decode_table, factor);
                 }
             };
 
@@ -976,9 +949,6 @@ impl Buffer {
             let dst_y0 = (y + row_start - self.origin_y) as usize;
             let src_x0 = col_start as usize;
             let src_y0 = row_start as usize;
-            let full_opacity = factor >= 1.0;
-            let inv = 1.0 - factor;
-
             let blit_band = |rel_y: usize, dst_band: &mut [f32]| {
                 let band_rows = dst_band.len() / dst_row_len;
                 for r in 0..band_rows {
@@ -987,21 +957,7 @@ impl Buffer {
                     let dst_start = r * dst_row_len + dst_x0 * 4;
                     let src_row = &rgb_linear[src_start..src_start + cols * 3];
                     let dst_row = &mut dst_band[dst_start..dst_start + cols * 4];
-                    if full_opacity {
-                        for (d, s) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(3)) {
-                            d[0] = s[0];
-                            d[1] = s[1];
-                            d[2] = s[2];
-                            d[3] = 1.0;
-                        }
-                    } else {
-                        for (d, s) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(3)) {
-                            d[0] = s[0] * factor + d[0] * inv;
-                            d[1] = s[1] * factor + d[1] * inv;
-                            d[2] = s[2] * factor + d[2] * inv;
-                            d[3] = factor + d[3] * inv;
-                        }
-                    }
+                    crate::simd::blit_linear_row(dst_row, src_row, factor);
                 }
             };
 

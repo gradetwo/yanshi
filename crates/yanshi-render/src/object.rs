@@ -1618,65 +1618,177 @@ pub fn sample_affine_rgba8(
     let sx_step = fa.wrapping_mul(step);
     let sy_step = fb.wrapping_mul(step);
 
+    // Exact 1D linear range solver: finds [start, end) in 0..count where lo <= base + step*i <= hi.
+    let linear_range_1d =
+        |base: i64, step_v: i64, count: usize, lo: i64, hi: i64| -> (usize, usize) {
+            if count == 0 || lo > hi {
+                return (0, 0);
+            }
+            let b = base as i128;
+            let s = step_v as i128;
+            let lo128 = lo as i128;
+            let hi128 = hi as i128;
+            if s == 0 {
+                return if b >= lo128 && b <= hi128 {
+                    (0, count)
+                } else {
+                    (0, 0)
+                };
+            }
+            let (nb, ns, nlo, nhi) = if s > 0 {
+                (b, s, lo128, hi128)
+            } else {
+                (-b, -s, -hi128, -lo128)
+            };
+            // Want nb + ns * i >= nlo  =>  i >= ceil((nlo - nb) / ns)
+            let d_lo = nlo - nb;
+            let i_min = if d_lo <= 0 { 0 } else { (d_lo + ns - 1) / ns };
+            // Want nb + ns * i <= nhi  =>  i <= floor((nhi - nb) / ns)
+            let d_hi = nhi - nb;
+            if d_hi < 0 {
+                return (0, 0);
+            }
+            let i_max = d_hi / ns;
+            let start = (i_min.max(0) as u128).min(count as u128) as usize;
+            let end = ((i_max + 1).max(0) as u128).min(count as u128) as usize;
+            if start >= end {
+                (0, 0)
+            } else {
+                (start, end)
+            }
+        };
+
+    let act_x_lo = (-1i64) << 16;
+    let act_x_hi = ((sw - 1) << 16) + 0xffff;
+    let act_y_lo = (-1i64) << 16;
+    let act_y_hi = ((sh - 1) << 16) + 0xffff;
+    let int_x_hi = ((sw - 2) << 16) + 0xffff;
+    let int_y_hi = ((sh - 2) << 16) + 0xffff;
+    let has_interior = sw >= 2 && sh >= 2;
+    let has_src = sw > 0 && sh > 0;
+
     let render_band = |y_start: usize, band: &mut [u8]| {
+        if !has_src {
+            return;
+        }
         for (ry, dst_row) in band.chunks_exact_mut(row_bytes).enumerate() {
             let dy = (y_start + ry) as i64;
             let cy = ((dest_origin.1 + dy * step) as f64 + step as f64 / 2.0) * 65536.0;
-            let mut sx_fixed = sx_base_x + mul(fc, cy);
-            let mut sy_fixed = sy_base_x + mul(fd, cy);
-            for dst_px in dst_row.chunks_exact_mut(4) {
-                let x0 = sx_fixed >> 16;
-                let y0 = sy_fixed >> 16;
-                let fx = (sx_fixed & 0xffff) as u64;
-                let fy = (sy_fixed & 0xffff) as u64;
-                let inv_fx = 65536 - fx;
-                let inv_fy = 65536 - fy;
-                let w00 = inv_fx * inv_fy;
-                let w10 = fx * inv_fy;
-                let w01 = inv_fx * fy;
-                let w11 = fx * fy;
-                if x0 >= 0 && y0 >= 0 && x0 + 1 < sw && y0 + 1 < sh {
-                    let i00 = (y0 as usize * sw_u + x0 as usize) * 4;
-                    let i10 = i00 + 4;
-                    let i01 = i00 + sw_u * 4;
-                    let i11 = i01 + 4;
-                    let p00 = &src[i00..i00 + 4];
-                    let p10 = &src[i10..i10 + 4];
-                    let p01 = &src[i01..i01 + 4];
-                    let p11 = &src[i11..i11 + 4];
-                    for c in 0..4 {
-                        let acc = p00[c] as u64 * w00
-                            + p10[c] as u64 * w10
-                            + p01[c] as u64 * w01
-                            + p11[c] as u64 * w11;
-                        dst_px[c] = ((acc + (1 << 31)) >> 32) as u8;
-                    }
-                } else if x0 >= -1 && y0 >= -1 && x0 < sw && y0 < sh {
-                    let mut acc = [0u64; 4];
-                    for (nx, ny, w) in [
-                        (x0, y0, w00),
-                        (x0 + 1, y0, w10),
-                        (x0, y0 + 1, w01),
-                        (x0 + 1, y0 + 1, w11),
-                    ] {
-                        if w == 0 || nx < 0 || ny < 0 || nx >= sw || ny >= sh {
-                            continue;
-                        }
-                        let idx = (ny as usize * sw_u + nx as usize) * 4;
-                        for c in 0..4 {
-                            acc[c] += src[idx + c] as u64 * w;
-                        }
-                    }
-                    for c in 0..4 {
-                        dst_px[c] = ((acc[c] + (1 << 31)) >> 32) as u8;
+            let row_sx = sx_base_x + mul(fc, cy);
+            let row_sy = sy_base_x + mul(fd, cy);
+
+            // Fast path: exact integer translation along this scanline (100% bit-exact memcpy).
+            if sx_step == 65536 && sy_step == 0 && (row_sx & 0xffff) == 0 && (row_sy & 0xffff) == 0
+            {
+                let y0 = row_sy >> 16;
+                if y0 >= 0 && y0 < sh {
+                    let x0_start = row_sx >> 16;
+                    let dx_start = (-x0_start).max(0).min(dw_u as i64) as usize;
+                    let dx_end = (sw - x0_start).clamp(0, dw_u as i64) as usize;
+                    if dx_start < dx_end {
+                        let sx0 = (x0_start + dx_start as i64) as usize;
+                        let n_bytes = (dx_end - dx_start) * 4;
+                        let src_off = (y0 as usize * sw_u + sx0) * 4;
+                        dst_row[dx_start * 4..dx_start * 4 + n_bytes]
+                            .copy_from_slice(&src[src_off..src_off + n_bytes]);
                     }
                 }
-                sx_fixed = sx_fixed.wrapping_add(sx_step);
-                sy_fixed = sy_fixed.wrapping_add(sy_step);
+                continue;
             }
+
+            // Compute active column span [act_s, act_e) where x0 in -1..sw && y0 in -1..sh.
+            let (ax0, ax1) = linear_range_1d(row_sx, sx_step, dw_u, act_x_lo, act_x_hi);
+            let (ay0, ay1) = linear_range_1d(row_sy, sy_step, dw_u, act_y_lo, act_y_hi);
+            let act_s = ax0.max(ay0);
+            let act_e = ax1.min(ay1);
+            if act_s >= act_e {
+                continue;
+            }
+
+            let sample_border_span = |span_s: usize, span_e: usize, dst_row: &mut [u8]| {
+                let mut sx_fixed = row_sx.wrapping_add(sx_step.wrapping_mul(span_s as i64));
+                let mut sy_fixed = row_sy.wrapping_add(sy_step.wrapping_mul(span_s as i64));
+                for dst_px in dst_row[span_s * 4..span_e * 4].chunks_exact_mut(4) {
+                    let x0 = sx_fixed >> 16;
+                    let y0 = sy_fixed >> 16;
+                    let fx = (sx_fixed & 0xffff) as u64;
+                    let fy = (sy_fixed & 0xffff) as u64;
+                    let inv_fx = 65536 - fx;
+                    let inv_fy = 65536 - fy;
+                    let w00 = inv_fx * inv_fy;
+                    let w10 = fx * inv_fy;
+                    let w01 = inv_fx * fy;
+                    let w11 = fx * fy;
+                    if x0 >= 0 && y0 >= 0 && x0 + 1 < sw && y0 + 1 < sh {
+                        let i00 = (y0 as usize * sw_u + x0 as usize) * 4;
+                        let i10 = i00 + 4;
+                        let i01 = i00 + sw_u * 4;
+                        let i11 = i01 + 4;
+                        let p00 = &src[i00..i00 + 4];
+                        let p10 = &src[i10..i10 + 4];
+                        let p01 = &src[i01..i01 + 4];
+                        let p11 = &src[i11..i11 + 4];
+                        for c in 0..4 {
+                            let acc = p00[c] as u64 * w00
+                                + p10[c] as u64 * w10
+                                + p01[c] as u64 * w01
+                                + p11[c] as u64 * w11;
+                            dst_px[c] = ((acc + (1 << 31)) >> 32) as u8;
+                        }
+                    } else if x0 >= -1 && y0 >= -1 && x0 < sw && y0 < sh {
+                        let mut acc = [0u64; 4];
+                        for (nx, ny, w) in [
+                            (x0, y0, w00),
+                            (x0 + 1, y0, w10),
+                            (x0, y0 + 1, w01),
+                            (x0 + 1, y0 + 1, w11),
+                        ] {
+                            if w == 0 || nx < 0 || ny < 0 || nx >= sw || ny >= sh {
+                                continue;
+                            }
+                            let idx = (ny as usize * sw_u + nx as usize) * 4;
+                            for c in 0..4 {
+                                acc[c] += src[idx + c] as u64 * w;
+                            }
+                        }
+                        for c in 0..4 {
+                            dst_px[c] = ((acc[c] + (1 << 31)) >> 32) as u8;
+                        }
+                    }
+                    sx_fixed = sx_fixed.wrapping_add(sx_step);
+                    sy_fixed = sy_fixed.wrapping_add(sy_step);
+                }
+            };
+
+            if has_interior {
+                let (ix0, ix1) = linear_range_1d(row_sx, sx_step, dw_u, 0, int_x_hi);
+                let (iy0, iy1) = linear_range_1d(row_sy, sy_step, dw_u, 0, int_y_hi);
+                let int_s = ix0.max(iy0).max(act_s);
+                let int_e = ix1.min(iy1).min(act_e);
+                if int_s < int_e {
+                    if act_s < int_s {
+                        sample_border_span(act_s, int_s, dst_row);
+                    }
+                    let sx_i = row_sx.wrapping_add(sx_step.wrapping_mul(int_s as i64));
+                    let sy_i = row_sy.wrapping_add(sy_step.wrapping_mul(int_s as i64));
+                    crate::simd::sample_affine_rgba8_interior_span(
+                        src,
+                        sw_u,
+                        &mut dst_row[int_s * 4..int_e * 4],
+                        sx_i,
+                        sy_i,
+                        sx_step,
+                        sy_step,
+                    );
+                    if int_e < act_e {
+                        sample_border_span(int_e, act_e, dst_row);
+                    }
+                    continue;
+                }
+            }
+            sample_border_span(act_s, act_e, dst_row);
         }
     };
-
     #[cfg(not(target_arch = "wasm32"))]
     {
         let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
