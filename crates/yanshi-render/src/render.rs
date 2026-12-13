@@ -312,13 +312,13 @@ fn effective_layer_factors(
 ) -> (bool, f64) {
     let mut visible = layer.visible;
     let mut opacity = layer.opacity;
-    let mut cursor = layer.parent_id.clone();
+    let mut cursor = layer.parent_id.as_deref();
     let mut hops = 0usize;
     while let Some(up) = cursor {
         if hops > 64 {
             break; // **∴ 防御：**日志里若真出现环（历史数据 ✓）✗ 也不许死循环** ✓
         }
-        let Some(parent) = state.layers.get(&up) else {
+        let Some(parent) = state.layers.get(up) else {
             break;
         };
         if parent.is_deleted() {
@@ -326,7 +326,7 @@ fn effective_layer_factors(
         }
         visible = visible && parent.visible;
         opacity *= parent.opacity;
-        cursor = parent.parent_id.clone();
+        cursor = parent.parent_id.as_deref();
         hops += 1;
     }
     (visible, opacity.clamp(0.0, 1.0))
@@ -651,21 +651,21 @@ fn insert_locked(inner: &mut BitmapCacheInner, key: String, entry: DecodedBitmap
 }
 
 #[derive(Default)]
-struct ObjectTrack {
-    /// 参与渲染的对象 id（去重）。
-    rendered: std::collections::BTreeSet<String>,
-    /// 因包围盒不相交被裁掉的对象 id（去重）。
-    culled: std::collections::BTreeSet<String>,
+struct ObjectTrack<'a> {
+    /// 参与渲染的对象 id（去重，直接借用 `DocumentState` 避免每 tile 大量 String 克隆）。
+    rendered: std::collections::HashSet<&'a str>,
+    /// 因包围盒不相交被裁掉的对象 id（去重，零拷贝借用）。
+    culled: std::collections::HashSet<&'a str>,
     /// 未实现/缺失资源的告警（串行时无重复；并行时按块合并去重）。
     unsupported: Vec<String>,
     /// 本次渲染里缺失的本体 blob 哈希（与 `unsupported` 同源，去重口径相同）。
     missing_blobs: Vec<String>,
 }
 
-impl ObjectTrack {
+impl<'a> ObjectTrack<'a> {
     /// 把另一块的账本并入自身（并行合并用；id 去重、告警保序去重）。
     #[cfg(not(target_arch = "wasm32"))]
-    fn merge(&mut self, other: ObjectTrack) {
+    fn merge(&mut self, other: ObjectTrack<'a>) {
         self.rendered.extend(other.rendered);
         self.culled.extend(other.culled);
         for warning in other.unsupported {
@@ -683,13 +683,13 @@ impl ObjectTrack {
 
 impl RenderStats {
     /// **把对象账本折算进统计**（`objects`/`objects_culled`/`unsupported`）。
-    fn absorb(&mut self, track: &ObjectTrack) {
+    fn absorb(&mut self, track: &ObjectTrack<'_>) {
         self.objects = track.rendered.len();
         self.objects_culled = track
-            .rendered
-            .union(&track.culled)
-            .count()
-            .saturating_sub(track.rendered.len());
+            .culled
+            .iter()
+            .filter(|id| !track.rendered.contains(*id))
+            .count();
         self.unsupported.extend(track.unsupported.iter().cloned());
         self.missing_blobs
             .extend(track.missing_blobs.iter().cloned());
@@ -1315,6 +1315,11 @@ impl Renderer {
         }
         let mut union: Option<Bbox> = None;
         let mut any_object = false;
+        let mut prep_cache_guard = if self.prep_cache_enabled {
+            self.prep_cache.lock().ok()
+        } else {
+            None
+        };
         for &object in layer_objects {
             if !object.visible || !object.enabled {
                 continue;
@@ -1328,7 +1333,7 @@ impl Renderer {
             ) {
                 return None;
             }
-            let bbox = self.early_bbox(state, object)?;
+            let bbox = Self::early_bbox_with_cache(prep_cache_guard.as_deref_mut(), state, object)?;
             if bbox.w <= 0.0 || bbox.h <= 0.0 {
                 continue;
             }
@@ -1706,6 +1711,17 @@ impl Renderer {
         bbox: Bbox,
         lod: u32,
     ) -> Result<RegionRender> {
+        self.render_region_core(state, store, bbox, lod, true)
+    }
+
+    fn render_region_core(
+        &mut self,
+        state: &DocumentState,
+        store: &dyn BlobStore,
+        bbox: Bbox,
+        lod: u32,
+        quantize: bool,
+    ) -> Result<RegionRender> {
         struct TotalTimer {
             started: crate::probe::ProbeClock,
             label: String,
@@ -1880,11 +1896,15 @@ impl Renderer {
         stats.tiles_rendered = tiles.len();
         let probe_crop = probe_stage.stop();
         let mut probe_stage = stage_probe::Stage::start();
-        let rgba8 = parallel_impl::quantize_to_rgba8(
-            &cropped,
-            background,
-            parallel_impl::quantize_workers(self.max_workers),
-        );
+        let rgba8 = if quantize {
+            parallel_impl::quantize_to_rgba8(
+                &cropped,
+                background,
+                parallel_impl::quantize_workers(self.max_workers),
+            )
+        } else {
+            Vec::new()
+        };
         stage_probe::report(
             background.is_some(),
             probe.fill,
@@ -1932,20 +1952,20 @@ impl Renderer {
 
     /// **区域渲染的公共内核**：在「区域 + 外扩」的缓冲上跑完整的图层循环，返回该缓冲（不裁剪）。
     #[allow(clippy::too_many_arguments)]
-    fn render_accumulation(
+    fn render_accumulation<'a>(
         &self,
-        state: &DocumentState,
+        state: &'a DocumentState,
         store: &dyn BlobStore,
         region: &Bbox,
         padding: u32,
         background: Option<[u8; 4]>,
         stats: &mut RenderStats,
-        track: &mut ObjectTrack,
+        track: &mut ObjectTrack<'a>,
         probe: &mut RenderProbe,
         bitmaps: &BitmapCache,
         below: &std::sync::Mutex<Option<BelowTiles>>,
         step: u32,
-        prepared: Option<&PreparedScene<'_>>,
+        prepared: Option<&PreparedScene<'a>>,
     ) -> Result<Buffer> {
         struct AccTimer {
             started: crate::probe::ProbeClock,
@@ -2028,6 +2048,7 @@ impl Renderer {
         let alive_by_layer = &scene.alive_by_layer;
         let mut visible_layers: Vec<&yanshi_core::Layer> = Vec::with_capacity(alive_layers.len());
         let mut except_seen = false;
+        let need_except_check = step == 1 && self.only_layer.is_none() && alive_layers.len() > 1;
         let smudge_region = Bbox::new(
             origin_x as f64 - 1.0,
             origin_y as f64 - 1.0,
@@ -2089,8 +2110,10 @@ impl Renderer {
                         continue;
                     }
                     stats.objects_smudge_scanned += 1;
-                    if value_mentions_canvas_brush(&obj.data)
-                        || value_mentions_canvas_brush(&obj.metadata)
+                    if need_except_check
+                        && !except_seen
+                        && (value_mentions_canvas_brush(&obj.data)
+                            || value_mentions_canvas_brush(&obj.metadata))
                     {
                         except_seen = true;
                     }
@@ -2623,7 +2646,7 @@ impl Renderer {
                         }
                         for &object in layer_objs {
                             if object.visible && object.enabled {
-                                track.culled.insert(object.id.clone());
+                                track.culled.insert(object.id.as_str());
                             }
                         }
                         if cacheable
@@ -3124,7 +3147,7 @@ impl Renderer {
             return Ok(tile.clone());
         }
         let bounds = self.grid.bounds(key);
-        self.render_region(state, store, bounds)?;
+        self.render_region_core(state, store, bounds, 0, false)?;
         self.cache.get(key).cloned().ok_or_else(|| {
             YanshiError::new(
                 yanshi_core::ErrorCode::ResourceExhausted,
@@ -3390,7 +3413,12 @@ impl Renderer {
     }
 
     /// 反馈 3 期 A：取本层本帧的裁剪计划（与 `order` 等长、顺序一致）。
-    fn layer_cull_plans(&self, layer: &Layer, order: &[&Object]) -> Vec<CullPlan> {
+    fn layer_cull_plans(
+        &self,
+        state: &DocumentState,
+        layer: &Layer,
+        order: &[&Object],
+    ) -> Vec<CullPlan> {
         let disabled = env_no_layer_index();
         let mut guard = if disabled {
             None
@@ -3422,56 +3450,68 @@ impl Renderer {
             }
         }
         cached.truncate(keep);
-        for object in &order[keep..] {
-            let plan = if !object.visible
-                || !object.enabled
-                || object.object_type == yanshi_core::ObjectType::Instance
-            {
-                CullPlan {
-                    whole_layer: false,
-                    live: true,
-                    bbox: None,
-                }
+        if keep < order.len() {
+            let mut prep_cache_guard = if self.prep_cache_enabled {
+                self.prep_cache.lock().ok()
             } else {
-                let primitive = crate::object::transform_primitive(
-                    crate::object::parse_object(object),
-                    &object.transform,
-                );
-                let whole_layer = matches!(
-                    primitive,
-                    Primitive::Adjustment { .. }
-                        | Primitive::Filter { .. }
-                        | Primitive::Unsupported { .. }
-                );
-                let bbox = if whole_layer {
-                    None
-                } else {
-                    crate::object::bbox_of_primitive(&primitive)
-                };
-                CullPlan {
-                    whole_layer,
-                    live: false,
-                    bbox,
-                }
+                None
             };
-            cached.push(LayerIndexEntry {
-                id: object.id.clone(),
-                version: object.current_version.clone(),
-                transform_bits: transform_bits(&object.transform),
-                plan,
-            });
+            for &object in &order[keep..] {
+                let plan = if !object.visible
+                    || !object.enabled
+                    || object.object_type == yanshi_core::ObjectType::Instance
+                {
+                    CullPlan {
+                        whole_layer: false,
+                        live: true,
+                        bbox: None,
+                    }
+                } else if matches!(
+                    object.object_type,
+                    yanshi_core::ObjectType::Adjustment | yanshi_core::ObjectType::Filter
+                ) {
+                    CullPlan {
+                        whole_layer: true,
+                        live: false,
+                        bbox: None,
+                    }
+                } else {
+                    match Self::early_bbox_with_cache(
+                        prep_cache_guard.as_deref_mut(),
+                        state,
+                        object,
+                    ) {
+                        Some(bbox) => CullPlan {
+                            whole_layer: false,
+                            live: false,
+                            bbox: Some(bbox),
+                        },
+                        None => CullPlan {
+                            whole_layer: true,
+                            live: false,
+                            bbox: None,
+                        },
+                    }
+                };
+                cached.push(LayerIndexEntry {
+                    id: object.id.clone(),
+                    version: object.current_version.clone(),
+                    transform_bits: transform_bits(&object.transform),
+                    plan,
+                });
+            }
         }
         cached.iter().map(|entry| entry.plan).collect()
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
-    fn render_layer_objects(
+    fn render_layer_objects<'a>(
         &self,
-        state: &DocumentState,
+        state: &'a DocumentState,
         store: &dyn BlobStore,
         layer: &Layer,
         layer_buffer: &mut Buffer,
-        track: &mut ObjectTrack,
+        track: &mut ObjectTrack<'a>,
         bitmaps: &BitmapCache,
     ) -> Result<()> {
         let order = state.objects_in_layer(&layer.id);
@@ -3479,14 +3519,14 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_layer_objects_with(
+    fn render_layer_objects_with<'a>(
         &self,
-        state: &DocumentState,
+        state: &'a DocumentState,
         store: &dyn BlobStore,
         layer: &Layer,
-        order: &[&Object],
+        order: &[&'a Object],
         layer_buffer: &mut Buffer,
-        track: &mut ObjectTrack,
+        track: &mut ObjectTrack<'a>,
         bitmaps: &BitmapCache,
     ) -> Result<()> {
         let mut probe_objects = stage_probe::ObjectTimings::default();
@@ -3505,7 +3545,8 @@ impl Renderer {
                 );
             }
         }
-        let cull_plans = self.layer_cull_plans(layer, order);
+        let cull_plans = self.layer_cull_plans(state, layer, order);
+        let layer_bb = layer_buffer.bbox();
         for (&object, plan) in order.iter().zip(cull_plans) {
             if !object.visible || !object.enabled {
                 continue;
@@ -3513,21 +3554,20 @@ impl Renderer {
             if !plan.whole_layer && !plan.live {
                 let intersects = plan
                     .bbox
-                    .map(|bbox| {
-                        bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&layer_buffer.bbox())
-                    })
+                    .map(|bbox| bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&layer_bb))
                     .unwrap_or(false);
                 if !intersects {
-                    track.culled.insert(object.id.clone());
+                    track.culled.insert(object.id.as_str());
                     continue;
                 }
-            }
-            let outside = self.early_bbox(state, object).is_some_and(|bbox| {
-                !(bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&layer_buffer.bbox()))
-            });
-            if outside {
-                track.culled.insert(object.id.clone());
-                continue;
+            } else if plan.live {
+                let outside = self.early_bbox(state, object).is_some_and(|bbox| {
+                    !(bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&layer_bb))
+                });
+                if outside {
+                    track.culled.insert(object.id.as_str());
+                    continue;
+                }
             }
             let mut probe_prep = stage_probe::Stage::start();
             let entry = self.prep_entry_arc(state, object);
@@ -3548,21 +3588,24 @@ impl Renderer {
                     .unwrap_or(false);
                 probe_objects.record("prep:bbox", probe_bbox.stop());
                 if !intersects {
-                    track.culled.insert(object.id.clone());
+                    track.culled.insert(object.id.as_str());
                     continue;
                 }
             }
-            track.rendered.insert(object.id.clone());
+            track.rendered.insert(object.id.as_str());
             let opacity = object
                 .data
                 .get("opacity")
                 .and_then(Value::as_f64)
                 .unwrap_or(1.0) as f32;
-            let primitive = entry.primitive.clone();
-            let probe_label = object_probe_label(object, &primitive);
+            let primitive = &entry.primitive;
+            let probe_label = object_probe_label(object, primitive);
             let mut probe_object_stage = stage_probe::Stage::start();
-            match primitive {
-                Primitive::Stroke { geometry, brush } => {
+            match *primitive {
+                Primitive::Stroke {
+                    ref geometry,
+                    ref brush,
+                } => {
                     let appearance = crate::brush::StrokeAppearance::from_data(&object.data);
                     let clip = object_clip(state, &layer.id, object);
                     let coverage = clip.as_ref().map(|clip| {
@@ -3582,16 +3625,16 @@ impl Renderer {
                         self.stamp_stroke_via_cache(
                             &layer.id,
                             object,
-                            &brush,
-                            &geometry,
+                            brush,
+                            geometry,
                             &appearance,
                             layer_buffer,
                         )
                     } else {
                         crate::brush::stamp_stroke_configured_on(
                             layer_buffer,
-                            &brush,
-                            &geometry,
+                            brush,
+                            geometry,
                             Some(&appearance),
                             coverage_ref,
                             (self.grid.width(), self.grid.height()),
@@ -3602,15 +3645,15 @@ impl Renderer {
                 Primitive::Shape {
                     kind,
                     bbox,
-                    points,
-                    subpaths,
+                    ref points,
+                    ref subpaths,
                     fill_rule,
                     has_fill,
                     color,
                     stroke_width,
                     stroke_color,
                     feather,
-                    texture,
+                    ref texture,
                 } => {
                     let grow = if feather > 0.0 {
                         2.0 * feather.round().max(1.0)
@@ -3621,7 +3664,7 @@ impl Renderer {
                     let mut sy0 = bbox.y;
                     let mut sx1 = bbox.x + bbox.w;
                     let mut sy1 = bbox.y + bbox.h;
-                    for (px, py) in &points {
+                    for (px, py) in points {
                         sx0 = sx0.min(*px);
                         sy0 = sy0.min(*py);
                         sx1 = sx1.max(*px);
@@ -3664,12 +3707,12 @@ impl Renderer {
                     let mut t_shape_cov = stage_probe::Stage::start();
                     let mut coverage = if kind == ShapeKind::Path {
                         if has_fill {
-                            crate::geometry::path_coverage_clipped(&subpaths, 4, &clip, fill_rule)
+                            crate::geometry::path_coverage_clipped(subpaths, 4, &clip, fill_rule)
                         } else {
                             Coverage::empty()
                         }
                     } else {
-                        shape_coverage_in(kind, bbox, &points, &clip)
+                        shape_coverage_in(kind, bbox, points, &clip)
                     };
                     let d_shape_cov = t_shape_cov.stop();
                     if feather > 0.0 {
@@ -3683,7 +3726,7 @@ impl Renderer {
                     probe_objects.record("shape:clip", t_shape_clip.stop());
                     probe_objects.record("shape:coverage", d_shape_cov);
                     let mut t_shape_fill = stage_probe::Stage::start();
-                    match &texture {
+                    match texture {
                         None => {
                             layer_buffer.fill_coverage(&coverage, color, BlendMode::Normal, opacity)
                         }
@@ -3956,7 +3999,7 @@ impl Renderer {
                                 })
                                 .collect()
                         } else {
-                            vec![shape_outline(kind, bbox, &points)]
+                            vec![shape_outline(kind, bbox, points)]
                         };
                         for outline in &outlines {
                             if outline.len() >= 2 {
@@ -4015,11 +4058,14 @@ impl Renderer {
                         }
                     }
                 }
-                Primitive::Adjustment { kind, params } => {
+                Primitive::Adjustment {
+                    ref kind,
+                    ref params,
+                } => {
                     if !apply_adjustment(
                         layer_buffer,
-                        &kind,
-                        &params,
+                        kind,
+                        params,
                         opacity,
                         (state.width as f64, state.height as f64),
                     ) {
@@ -4028,11 +4074,14 @@ impl Renderer {
                             .push(format!("调整类型未实现: {kind}（对象 {}）", object.id));
                     }
                 }
-                Primitive::Filter { name, params } => {
+                Primitive::Filter {
+                    ref name,
+                    ref params,
+                } => {
                     if !apply_filter(
                         layer_buffer,
-                        &name,
-                        &params,
+                        name,
+                        params,
                         opacity,
                         (state.width as f64, state.height as f64),
                     ) {
@@ -4042,14 +4091,14 @@ impl Renderer {
                     }
                 }
                 Primitive::RasterPatch {
-                    blob,
+                    ref blob,
                     width,
                     height,
                     offset,
                     transform,
-                    mime_type,
-                    tiles, // **分块路下一步接 ✓**（本轮惰性 ✓）
-                    raw_develop,
+                    ref mime_type,
+                    ref tiles, // **分块路下一步接 ✓**（本轮惰性 ✓）
+                    ref raw_develop,
                     blend,
                 } => {
                     let mut tile_fallback_note: Option<String> = None;
@@ -4223,8 +4272,8 @@ impl Renderer {
                     let Some(entry) = bitmaps.get_or_decode(&cache_key, || {
                         fetch_raster_patch(
                             store,
-                            &blob,
-                            &mime_type,
+                            blob,
+                            mime_type,
                             width,
                             height,
                             &object.id,
@@ -4378,7 +4427,7 @@ impl Renderer {
                     }
                 }
                 Primitive::BakedBase {
-                    blob,
+                    ref blob,
                     width,
                     height,
                     bake_seq,
@@ -4387,7 +4436,7 @@ impl Renderer {
                 } => {
                     let cache_key = format!("{blob}|{width}x{height}|{PNG_MIME}");
                     let Some(entry) = bitmaps.get_or_decode(&cache_key, || {
-                        let bytes = match store.get(&blob) {
+                        let bytes = match store.get(blob) {
                             Ok(bytes) => bytes,
                             Err(_) => {
                                 return Err(yanshi_core::bake::missing_baked_blob_error(
@@ -4479,10 +4528,10 @@ impl Renderer {
                     }
                 }
                 Primitive::Text {
-                    text,
+                    ref text,
                     size,
                     color,
-                    align,
+                    ref align,
                     position,
                     ..
                 } => {
@@ -4510,8 +4559,8 @@ impl Renderer {
                     }
                 }
                 Primitive::Retouch {
-                    kind,
-                    points,
+                    ref kind,
+                    ref points,
                     offset,
                     size,
                     hardness,
@@ -4711,8 +4760,8 @@ impl Renderer {
                     continue;
                 }
                 Primitive::Liquify {
-                    mode,
-                    points,
+                    ref mode,
+                    ref points,
                     size,
                     strength,
                     direction,
@@ -4730,7 +4779,7 @@ impl Renderer {
                     let mut snapshot_min_y = f64::INFINITY;
                     let mut snapshot_max_x = f64::NEG_INFINITY;
                     let mut snapshot_max_y = f64::NEG_INFINITY;
-                    for (px, py) in &points {
+                    for (px, py) in points {
                         snapshot_min_x = snapshot_min_x.min(px - radius - margin);
                         snapshot_min_y = snapshot_min_y.min(py - radius - margin);
                         snapshot_max_x = snapshot_max_x.max(px + radius + margin);
@@ -4764,7 +4813,7 @@ impl Renderer {
                     let mut affected_min_y = f64::INFINITY;
                     let mut affected_max_x = f64::NEG_INFINITY;
                     let mut affected_max_y = f64::NEG_INFINITY;
-                    for (px, py) in &points {
+                    for (px, py) in points {
                         affected_min_x = affected_min_x.min(px - radius);
                         affected_min_y = affected_min_y.min(py - radius);
                         affected_max_x = affected_max_x.max(px + radius);
@@ -5002,7 +5051,7 @@ impl Renderer {
                     });
                     continue;
                 }
-                Primitive::Unsupported { reason } => {
+                Primitive::Unsupported { ref reason } => {
                     track
                         .unsupported
                         .push(format!("{reason}（对象 {}）", object.id));
@@ -5680,9 +5729,9 @@ pub(crate) mod parallel_impl {
 
     /// 并行渲染 `region`：返回**恰好覆盖 `region`** 的缓冲、合并后的统计、各阶段耗时、实际块数。
     #[allow(clippy::too_many_arguments)]
-    pub fn render_region(
+    pub fn render_region<'a>(
         renderer: &Renderer,
-        state: &DocumentState,
+        state: &'a DocumentState,
         store: &dyn BlobStore,
         region: &Bbox,
         padding: u32,
@@ -5753,7 +5802,7 @@ pub(crate) mod parallel_impl {
         let prepared = PreparedScene::build(state);
         let prepared_ref = &prepared;
         let t_scope = crate::probe::ProbeClock::now();
-        let results: Vec<Result<(RenderStats, ObjectTrack, RenderProbe)>> = std::thread::scope(
+        let results: Vec<Result<(RenderStats, ObjectTrack<'a>, RenderProbe)>> = std::thread::scope(
             |scope| {
                 let mut handles = Vec::with_capacity(chunks);
                 let bitmaps_ref = bitmaps;
@@ -5774,7 +5823,7 @@ pub(crate) mod parallel_impl {
                         );
                     }
                     handles.push(scope.spawn(
-                        move || -> Result<(RenderStats, ObjectTrack, RenderProbe)> {
+                        move || -> Result<(RenderStats, ObjectTrack<'a>, RenderProbe)> {
                             let __t0 = crate::probe::ProbeClock::now();
                             if let Ok(path) = std::env::var("YANSHI_BELOW_PROBE") {
                                 use std::io::Write;
