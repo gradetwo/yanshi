@@ -657,22 +657,37 @@ fn dirty_for_property(
 
 /// 依赖图传播闭包（设计文档 6.6）：从种子对象出发，收集所有可能受其影响的对象。
 pub fn structure_closure(state: &DocumentState, seeds: &BTreeSet<ObjectId>) -> BTreeSet<ObjectId> {
+    use std::collections::{HashMap, HashSet};
+
     let mut closure = seeds.clone();
     let mut queue: VecDeque<ObjectId> = seeds.iter().cloned().collect();
+    if queue.is_empty() {
+        return closure;
+    }
 
-    let mut instances_of: Vec<(ObjectId, ObjectId)> = Vec::new();
-    let mut groups_of: Vec<(ObjectId, ObjectId)> = Vec::new();
+    // 单次 O(N + L) 预构建借用邻接索引，避免 BFS 中 O(K*N) 全表重扫与重复字符串分配。
+    let mut by_layer: HashMap<&str, Vec<&yanshi_core::Object>> =
+        HashMap::with_capacity(state.layers.len());
+    let mut instances_by_master: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut groups_by_member: HashMap<&str, Vec<&str>> = HashMap::new();
     for object in state.objects.values() {
         if object.is_deleted() {
             continue;
         }
+        by_layer
+            .entry(object.layer_id.as_str())
+            .or_default()
+            .push(object);
         if let Some(master) = object
             .data
             .get("master_ref")
             .and_then(|value| value.get("object_id"))
             .and_then(Value::as_str)
         {
-            instances_of.push((object.id.clone(), master.to_owned()));
+            instances_by_master
+                .entry(master)
+                .or_default()
+                .push(object.id.as_str());
         }
         if let Some(members) = object.data.get("members").and_then(Value::as_array) {
             for member in members {
@@ -681,9 +696,51 @@ pub fn structure_closure(state: &DocumentState, seeds: &BTreeSet<ObjectId>) -> B
                     .and_then(Value::as_str)
                     .or_else(|| member.as_str())
                 {
-                    groups_of.push((object.id.clone(), member_id.to_owned()));
+                    groups_by_member
+                        .entry(member_id)
+                        .or_default()
+                        .push(object.id.as_str());
                 }
             }
+        }
+    }
+
+    let mut mask_hosts_by_obj: HashMap<&str, Vec<&str>> = HashMap::new();
+    for layer in state.layers.values() {
+        if layer.deleted_by.is_some() {
+            continue;
+        }
+        let Some(mask_id) = layer.mask_id.as_deref() else {
+            continue;
+        };
+        let Some(mask) = state.masks.get(mask_id) else {
+            continue;
+        };
+        if mask.is_deleted() {
+            continue;
+        }
+        if let Some(ref_obj) = mask_referenced_object(&mask.shape) {
+            mask_hosts_by_obj
+                .entry(ref_obj)
+                .or_default()
+                .push(layer.id.as_str());
+        }
+    }
+
+    let mut min_expanded_z: HashMap<&str, i64> = HashMap::new();
+    let mut expanded_host_layers: HashSet<&str> = HashSet::new();
+
+    #[inline]
+    fn enqueue(
+        state: &DocumentState,
+        closure: &mut BTreeSet<ObjectId>,
+        queue: &mut VecDeque<ObjectId>,
+        id: &str,
+    ) {
+        if !closure.contains(id) && state.objects.contains_key(id) {
+            let owned = id.to_owned();
+            closure.insert(owned.clone());
+            queue.push_back(owned);
         }
     }
 
@@ -691,21 +748,29 @@ pub fn structure_closure(state: &DocumentState, seeds: &BTreeSet<ObjectId>) -> B
         let Some(object) = state.objects.get(&current) else {
             continue;
         };
-        let mut affected: Vec<ObjectId> = Vec::new();
 
-        for sibling in state.objects_in_layer(&object.layer_id) {
-            if sibling.z_index >= object.z_index {
-                affected.push(sibling.id.clone());
+        let layer_key = object.layer_id.as_str();
+        let prev_min_z = min_expanded_z.get(layer_key).copied();
+        if prev_min_z.is_none_or(|prev| object.z_index < prev) {
+            min_expanded_z.insert(layer_key, object.z_index);
+            if let Some(siblings) = by_layer.get(layer_key) {
+                for sibling in siblings {
+                    if sibling.z_index >= object.z_index
+                        && prev_min_z.is_none_or(|prev| sibling.z_index < prev)
+                    {
+                        enqueue(state, &mut closure, &mut queue, sibling.id.as_str());
+                    }
+                }
             }
         }
-        for (instance, master) in &instances_of {
-            if master == &current {
-                affected.push(instance.clone());
+        if let Some(instances) = instances_by_master.get(current.as_str()) {
+            for &instance in instances {
+                enqueue(state, &mut closure, &mut queue, instance);
             }
         }
-        for (group, member) in &groups_of {
-            if member == &current {
-                affected.push(group.clone());
+        if let Some(groups) = groups_by_member.get(current.as_str()) {
+            for &group in groups {
+                enqueue(state, &mut closure, &mut queue, group);
             }
         }
         if let Some(master) = object
@@ -714,17 +779,17 @@ pub fn structure_closure(state: &DocumentState, seeds: &BTreeSet<ObjectId>) -> B
             .and_then(|value| value.get("object_id"))
             .and_then(Value::as_str)
         {
-            affected.push(master.to_owned());
+            enqueue(state, &mut closure, &mut queue, master);
         }
-        for host in mask_host_layers_of(state, &current) {
-            for hosted in state.objects_in_layer(&host) {
-                affected.push(hosted.id.clone());
-            }
-        }
-
-        for id in affected {
-            if state.objects.contains_key(&id) && closure.insert(id.clone()) {
-                queue.push_back(id);
+        if let Some(hosts) = mask_hosts_by_obj.get(current.as_str()) {
+            for &host in hosts {
+                if expanded_host_layers.insert(host) {
+                    if let Some(hosted_objs) = by_layer.get(host) {
+                        for hosted in hosted_objs {
+                            enqueue(state, &mut closure, &mut queue, hosted.id.as_str());
+                        }
+                    }
+                }
             }
         }
     }

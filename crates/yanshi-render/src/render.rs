@@ -964,7 +964,60 @@ fn below_tiles_bytes(cache: &Option<BelowTiles>) -> usize {
     total
 }
 
-type FingerprintCacheKey = (String, String, [u64; 6]);
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FingerprintCacheKey {
+    id: String,
+    version: String,
+    matrix: [u64; 6],
+}
+
+trait FingerprintKeyLookup {
+    fn as_parts(&self) -> (&str, &str, [u64; 6]);
+}
+
+impl FingerprintKeyLookup for FingerprintCacheKey {
+    #[inline]
+    fn as_parts(&self) -> (&str, &str, [u64; 6]) {
+        (self.id.as_str(), self.version.as_str(), self.matrix)
+    }
+}
+
+impl FingerprintKeyLookup for (&str, &str, [u64; 6]) {
+    #[inline]
+    fn as_parts(&self) -> (&str, &str, [u64; 6]) {
+        (self.0, self.1, self.2)
+    }
+}
+
+impl std::hash::Hash for FingerprintCacheKey {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_parts().hash(state);
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn FingerprintKeyLookup + 'a> for FingerprintCacheKey {
+    #[inline]
+    fn borrow(&self) -> &(dyn FingerprintKeyLookup + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn FingerprintKeyLookup + '_ {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_parts() == other.as_parts()
+    }
+}
+
+impl Eq for dyn FingerprintKeyLookup + '_ {}
+
+impl std::hash::Hash for dyn FingerprintKeyLookup + '_ {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_parts().hash(state);
+    }
+}
 
 /// **渲染器** ✓：把图层与对象渲染成像素 ✓，并持有各类**跨帧复用**的缓存 ✓
 pub struct Renderer {
@@ -1214,6 +1267,7 @@ impl Renderer {
         &self,
         state: &DocumentState,
         layer: &yanshi_core::Layer,
+        layer_objects: &[&Object],
         origin_x: i64,
         origin_y: i64,
         width: u32,
@@ -1227,18 +1281,14 @@ impl Renderer {
             || layer.mask_id.is_some()
             || layer.style.is_some()
             || BlendMode::from_name(&layer.blend_mode) != BlendMode::Normal
-            || Self::layer_is_adjustment_only(state, layer)
+            || Self::layer_is_adjustment_only_for(layer_objects)
         {
             return None;
         }
         let mut union: Option<Bbox> = None;
         let mut any_object = false;
-        for object in state.objects.values() {
-            if object.layer_id != layer.id
-                || object.deleted_by.is_some()
-                || !object.visible
-                || !object.enabled
-            {
+        for &object in layer_objects {
+            if !object.visible || !object.enabled {
                 continue;
             }
             any_object = true;
@@ -1533,29 +1583,33 @@ impl Renderer {
     }
 
     /// 对象内容指纹（带缓存）：命中时直接复用已算的指纹串，跳过整份 `data` 的 JSON 序列化。
-    fn cached_fingerprint(&self, object: &Object) -> String {
+    fn cached_fingerprint_in_map(
+        cache: &mut std::collections::HashMap<FingerprintCacheKey, String>,
+        object: &Object,
+    ) -> String {
         if let Some(version) = &object.current_version {
-            let key = (
-                object.id.clone(),
-                version.clone(),
-                object.transform.matrix.map(f64::to_bits),
-            );
-            if let Ok(cache) = self.fp_cache.lock() {
-                if let Some(hit) = cache.get(&key) {
-                    return hit.clone();
-                }
+            let matrix = object.transform.matrix.map(f64::to_bits);
+            let lookup: (&str, &str, [u64; 6]) = (object.id.as_str(), version.as_str(), matrix);
+            if let Some(hit) = cache.get(&lookup as &dyn FingerprintKeyLookup) {
+                return hit.clone();
             }
             let fingerprint = object_fingerprint(object);
-            if let Ok(mut cache) = self.fp_cache.lock() {
-                if cache.len() >= 65_536 {
-                    cache.clear();
-                }
-                cache.insert(key, fingerprint.clone());
+            if cache.len() >= 65_536 {
+                cache.clear();
             }
+            cache.insert(
+                FingerprintCacheKey {
+                    id: object.id.clone(),
+                    version: version.clone(),
+                    matrix,
+                },
+                fingerprint.clone(),
+            );
             return fingerprint;
         }
         object_fingerprint(object)
     }
+
 
     /// 渲染指定区域（文档坐标），取样步长 `1 << lod`（期 4 `export_png` 的 `lod`）：
     pub fn render_region_with_lod(
@@ -1772,9 +1826,9 @@ impl Renderer {
     }
 
     /// **纯调整层**：本层所有活动且可见/启用的对象都是 Adjustment 或 Filter，
-    fn layer_is_adjustment_only(state: &DocumentState, layer: &Layer) -> bool {
+    fn layer_is_adjustment_only_for(objects: &[&Object]) -> bool {
         let mut any = false;
-        for obj in state.objects_in_layer(&layer.id) {
+        for &obj in objects {
             if !obj.visible || !obj.enabled {
                 continue;
             }
@@ -1886,90 +1940,114 @@ impl Renderer {
             (width as f64) * (step as f64) + 2.0,
             (height as f64) * (step as f64) + 2.0,
         );
-        for layer in state.alive_layers() {
-            if let Some(only) = self.only_layer.as_deref() {
-                if layer.id != only {
+        // 单次 O(N) 按 layer_id 分组并按 (z_index, id) 排好序，消除每层多次 O(L*N) 全表重扫。
+        let alive_layers = state.alive_layers();
+        let mut alive_by_layer: std::collections::HashMap<&str, Vec<&Object>> =
+            std::collections::HashMap::with_capacity(alive_layers.len());
+        for obj in state.objects.values() {
+            if obj.deleted_by.is_none() {
+                alive_by_layer
+                    .entry(obj.layer_id.as_str())
+                    .or_default()
+                    .push(obj);
+            }
+        }
+        for objs in alive_by_layer.values_mut() {
+            if !objs.is_sorted_by(|a, b| (a.z_index, a.id.as_str()) <= (b.z_index, b.id.as_str())) {
+                objs.sort_by(|a, b| a.z_index.cmp(&b.z_index).then_with(|| a.id.cmp(&b.id)));
+            }
+        }
+        let color_space = format!("{:?}", state.color_space);
+        {
+            let mut fp_cache_guard = self.fp_cache.lock().ok();
+            for &layer in &alive_layers {
+                if let Some(only) = self.only_layer.as_deref() {
+                    if layer.id != only {
+                        continue;
+                    }
+                } else if !layer.visible && !self.options.include_hidden_layers {
                     continue;
                 }
-            } else if !layer.visible && !self.options.include_hidden_layers {
-                continue;
-            }
-            if layer.clipping_mask {
-                except_seen = true;
-            }
-            if Self::layer_is_adjustment_only(state, layer) {
-                except_seen = true;
-            }
-            let mask_is_path_ref = layer
-                .mask_id
-                .as_deref()
-                .and_then(|m| state.masks.get(m))
-                .map(|mask| mask_shape_is_path_reference(&mask.shape))
-                .unwrap_or(false);
-            if mask_is_path_ref {
-                except_seen = true;
-            }
-            let mode_name = layer.blend_mode.to_ascii_lowercase();
-            if mode_name == "behind" || mode_name == "erase" {
-                except_seen = true;
-            }
-            let is_group = format!("{:?}", layer.layer_type)
-                .to_ascii_lowercase()
-                .contains("group");
-            if layer.parent_id.is_some() || is_group {
-                except_seen = true;
-            }
-            if is_group && (layer.opacity - 1.0).abs() > f64::EPSILON {
-                except_seen = true;
-            }
-            for obj in state.objects.values() {
-                if obj.layer_id != layer.id || obj.deleted_by.is_some() {
-                    continue;
-                }
-                if obj.object_type == yanshi_core::ObjectType::RasterPatch {
-                    continue;
-                }
-                let outside = self.early_bbox(state, obj).is_some_and(|bbox| {
-                    !(bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&smudge_region))
-                });
-                if outside {
-                    continue;
-                }
-                stats.objects_smudge_scanned += 1;
-                if value_mentions_canvas_brush(&obj.data)
-                    || value_mentions_canvas_brush(&obj.metadata)
-                {
+                let layer_objs: &[&Object] = alive_by_layer
+                    .get(layer.id.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                if layer.clipping_mask {
                     except_seen = true;
                 }
-            }
-            let mut objs: Vec<String> = state
-                .objects
-                .values()
-                .filter(|o| o.layer_id == layer.id && o.deleted_by.is_none())
-                .map(|o| self.cached_fingerprint(o))
-                .collect();
-            objs.sort();
-            let color_space = format!("{:?}", state.color_space);
-            visible_layer_ids.push(layer.id.clone());
-            visible_opacity.push(layer.opacity);
-            visible_has_objects.push(!objs.is_empty());
-            visible_ids.push(format!(
-                "{}|{}|{}|{}|{}|{}|{}|{}|{}",
-                layer.id,
-                layer.opacity,
-                layer.blend_mode,
-                layer.visible,
-                layer.clipping_mask,
-                layer.mask_id.as_deref().unwrap_or("-"),
-                layer
+                if Self::layer_is_adjustment_only_for(layer_objs) {
+                    except_seen = true;
+                }
+                let mask_is_path_ref = layer
                     .mask_id
                     .as_deref()
                     .and_then(|m| state.masks.get(m))
-                    .map(|s| format!("{s:?}"))
-                    .unwrap_or_default(),
-                color_space.clone(),
-                objs.join(",")
-            ));
+                    .map(|mask| mask_shape_is_path_reference(&mask.shape))
+                    .unwrap_or(false);
+                if mask_is_path_ref {
+                    except_seen = true;
+                }
+                if layer.blend_mode.eq_ignore_ascii_case("behind")
+                    || layer.blend_mode.eq_ignore_ascii_case("erase")
+                {
+                    except_seen = true;
+                }
+                let is_group = matches!(layer.layer_type, yanshi_core::LayerType::LayerGroup);
+                if layer.parent_id.is_some() || is_group {
+                    except_seen = true;
+                }
+                if is_group && (layer.opacity - 1.0).abs() > f64::EPSILON {
+                    except_seen = true;
+                }
+                for &obj in layer_objs {
+                    if obj.object_type == yanshi_core::ObjectType::RasterPatch {
+                        continue;
+                    }
+                    let outside = self.early_bbox(state, obj).is_some_and(|bbox| {
+                        !(bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&smudge_region))
+                    });
+                    if outside {
+                        continue;
+                    }
+                    stats.objects_smudge_scanned += 1;
+                    if value_mentions_canvas_brush(&obj.data)
+                        || value_mentions_canvas_brush(&obj.metadata)
+                    {
+                        except_seen = true;
+                    }
+                }
+                let mut objs: Vec<String> = Vec::with_capacity(layer_objs.len());
+                if let Some(cache) = fp_cache_guard.as_deref_mut() {
+                    for &o in layer_objs {
+                        objs.push(Self::cached_fingerprint_in_map(cache, o));
+                    }
+                } else {
+                    for &o in layer_objs {
+                        objs.push(object_fingerprint(o));
+                    }
+                }
+                objs.sort();
+                visible_layer_ids.push(layer.id.clone());
+                visible_opacity.push(layer.opacity);
+                visible_has_objects.push(!objs.is_empty());
+                visible_ids.push(format!(
+                    "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                    layer.id,
+                    layer.opacity,
+                    layer.blend_mode,
+                    layer.visible,
+                    layer.clipping_mask,
+                    layer.mask_id.as_deref().unwrap_or("-"),
+                    layer
+                        .mask_id
+                        .as_deref()
+                        .and_then(|m| state.masks.get(m))
+                        .map(|s| format!("{s:?}"))
+                        .unwrap_or_default(),
+                    color_space,
+                    objs.join(",")
+                ));
+            }
         }
         let split = match self.options.active_layer.as_ref() {
             Some(active) => visible_layer_ids
@@ -2395,7 +2473,7 @@ impl Renderer {
         let mut visited: usize = 0;
         let mut below_snapshot: Option<Buffer> = None;
         _acc_timer.setup = Some(crate::probe::ProbeClock::now().duration_since(_acc_timer.started));
-        for layer in state.alive_layers() {
+        for &layer in &alive_layers {
             if let Some(only) = self.only_layer.as_deref() {
                 if layer.id != only {
                     continue;
@@ -2418,12 +2496,17 @@ impl Renderer {
             if reused && index_here < split {
                 continue; // **∴ 复用了下方 ⇒ 这些层不算已渲染 ✓**
             }
+            let layer_objs: &[&Object] = alive_by_layer
+                .get(layer.id.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             stats.layers += 1;
             let mut probe_stage = stage_probe::Stage::start();
             let t_layer = crate::probe::ProbeClock::now();
             let (lb_ox, lb_oy, lb_w, lb_h) = if partial_below.is_none() && !env_trace_composite() {
-                match self.tight_layer_bounds(state, layer, origin_x, origin_y, width, height, step)
-                {
+                match self.tight_layer_bounds(
+                    state, layer, layer_objs, origin_x, origin_y, width, height, step,
+                ) {
                     Some(None) => {
                         let lb = self
                             .buffer_pool
@@ -2433,12 +2516,8 @@ impl Renderer {
                         } else {
                             stats.layer_buffers_allocated += 1;
                         }
-                        for object in state.objects.values() {
-                            if object.layer_id == layer.id
-                                && object.deleted_by.is_none()
-                                && object.visible
-                                && object.enabled
-                            {
+                        for &object in layer_objs {
+                            if object.visible && object.enabled {
                                 track.culled.insert(object.id.clone());
                             }
                         }
@@ -2470,13 +2549,21 @@ impl Renderer {
             }
             if self.only_layer.is_none()
                 && !layer.clipping_mask
-                && Self::layer_is_adjustment_only(state, layer)
+                && Self::layer_is_adjustment_only_for(layer_objs)
             {
                 layer_buffer
                     .pixels_mut()
                     .copy_from_slice(accumulation.pixels());
             }
-            self.render_layer_objects(state, store, layer, &mut layer_buffer, track, bitmaps)?;
+            self.render_layer_objects_with(
+                state,
+                store,
+                layer,
+                layer_objs,
+                &mut layer_buffer,
+                track,
+                bitmaps,
+            )?;
 
             let d_objects = t_objects.elapsed();
             let t_mask = crate::probe::ProbeClock::now();
@@ -3262,6 +3349,7 @@ impl Renderer {
         cached.iter().map(|entry| entry.plan).collect()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn render_layer_objects(
         &self,
         state: &DocumentState,
@@ -3271,10 +3359,24 @@ impl Renderer {
         track: &mut ObjectTrack,
         bitmaps: &BitmapCache,
     ) -> Result<()> {
+        let order = state.objects_in_layer(&layer.id);
+        self.render_layer_objects_with(state, store, layer, &order, layer_buffer, track, bitmaps)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_layer_objects_with(
+        &self,
+        state: &DocumentState,
+        store: &dyn BlobStore,
+        layer: &Layer,
+        order: &[&Object],
+        layer_buffer: &mut Buffer,
+        track: &mut ObjectTrack,
+        bitmaps: &BitmapCache,
+    ) -> Result<()> {
         let mut probe_objects = stage_probe::ObjectTimings::default();
-        let __order = state.objects_in_layer(&layer.id);
         if env_trace_object_order() {
-            for (i, o) in __order.iter().enumerate() {
+            for (i, o) in order.iter().enumerate() {
                 eprintln!(
                     "OBJ_ORDER layer={} #{i} id={} z={} type={:?} created_by={:?} meta_keys={:?}",
                     layer.id,
@@ -3288,8 +3390,8 @@ impl Renderer {
                 );
             }
         }
-        let cull_plans = self.layer_cull_plans(layer, &__order);
-        for (object, plan) in __order.into_iter().zip(cull_plans) {
+        let cull_plans = self.layer_cull_plans(layer, order);
+        for (&object, plan) in order.iter().zip(cull_plans) {
             if !object.visible || !object.enabled {
                 continue;
             }
