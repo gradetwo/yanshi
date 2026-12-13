@@ -945,8 +945,12 @@ impl Kernel {
         Ok(rendered.rgba8)
     }
 
-    /// 实现按 **tile 组合**而不是 `Renderer::render_region` 的 scratch 直绘：
-    pub fn render_region(&mut self, region: Bbox) -> Result<RenderResult, KernelError> {
+    /// 按 tile 组合渲染区域并输出直通 RGBA8（跨瓦片共享 `PreparedScene`、零瓦片克隆、复用单块 RGBA 暂存缓冲）。
+    #[allow(clippy::type_complexity)]
+    fn render_region_tiles(
+        &mut self,
+        region: Bbox,
+    ) -> Result<(Bbox, u32, u32, Vec<u8>, Vec<TileKey>, Option<u32>), KernelError> {
         let grid = self.renderer.grid().clone();
         let clamped = clamp_to_canvas(region, grid.width(), grid.height());
         let background = self
@@ -960,16 +964,22 @@ impl Kernel {
         let width = ((clamped.x + clamped.w).ceil() as i64 - origin_x).max(1) as u32;
         let height = ((clamped.y + clamped.h).ceil() as i64 - origin_y).max(1) as u32;
         let mut rgba8 = vec![0u8; width as usize * height as usize * 4];
-        let mut tiles = Vec::new();
+        let keys = grid.keys_for_bbox(&clamped);
+        let mut tiles = Vec::with_capacity(keys.len());
+        let mut tile_rgba: Vec<u8> = Vec::new();
+        let mut scene: Option<yanshi_render::render::PreparedScene<'_>> = None;
 
-        for key in grid.keys_for_bbox(&clamped) {
+        for key in keys {
+            if scene.is_none() && !self.renderer.is_tile_cached(key) {
+                scene = Some(self.renderer.prepare_scene(&self.state));
+            }
             let tile = self
                 .renderer
-                .render_tile(&self.state, &self.store, key)
+                .render_tile_ref_with_scene(&self.state, &self.store, key, scene.as_ref())
                 .map_err(render_error)?;
             tiles.push(key);
             let bounds = grid.bounds(key);
-            let tile_rgba = tile.to_rgba8(background);
+            tile.to_rgba8_into(background, &mut tile_rgba);
             let tile_size = tile.size() as i64;
             let dx = bounds.x as i64 - origin_x;
             let dy = bounds.y as i64 - origin_y;
@@ -989,9 +999,27 @@ impl Kernel {
                 rgba8[dst..dst + span].copy_from_slice(&tile_rgba[src..src + span]);
             }
         }
+        let scene_padding = scene.as_ref().map(|s| s.global_padding());
+        drop(scene);
+        Ok((clamped, width, height, rgba8, tiles, scene_padding))
+    }
 
+    /// 渲染区域并返回直通 RGBA8（跳过不需要的 PNG 压缩与冗余 `filter_padding` 扫描）。
+    pub fn render_region_rgba(&mut self, region: Bbox) -> Result<Vec<u8>, KernelError> {
+        let (_clamped, _width, _height, rgba8, _tiles, _scene_padding) =
+            self.render_region_tiles(region)?;
+        self.enforce_watermark();
+        Ok(rgba8)
+    }
+
+    /// 实现按 **tile 组合**而不是 `Renderer::render_region` 的 scratch 直绘：
+    pub fn render_region(&mut self, region: Bbox) -> Result<RenderResult, KernelError> {
+        let (clamped, width, height, rgba8, tiles, scene_padding) =
+            self.render_region_tiles(region)?;
         let png = encode_png(width, height, &rgba8)
             .ok_or_else(|| KernelError::new("internal", "PNG 编码失败（尺寸与像素数不匹配）"))?;
+        let filter_padding =
+            scene_padding.unwrap_or_else(|| self.renderer.filter_padding(&self.state));
         let result = RenderResult {
             bbox: [clamped.x, clamped.y, width as f64, height as f64],
             width,
@@ -999,7 +1027,7 @@ impl Kernel {
             rgba8,
             png,
             tiles,
-            filter_padding: self.renderer.filter_padding(&self.state),
+            filter_padding,
             warnings: Vec::new(),
         };
         self.enforce_watermark();

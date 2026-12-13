@@ -170,18 +170,28 @@ impl Tile {
     /// 导出为 u8 RGBA（显示空间）；`background` 为不透明底色。
     pub fn to_rgba8(&self, background: Option<[u8; 4]>) -> Vec<u8> {
         let width = self.size as usize;
-        let mut out = vec![0u8; width * width * 4];
+        let mut out = Vec::with_capacity(width * width * 4);
+        self.to_rgba8_into(background, &mut out);
+        out
+    }
+
+    /// 导出为 u8 RGBA 并写入可复用的 `out` 缓冲（避免多瓦片合成时逐块分配临时缓冲）。
+    pub fn to_rgba8_into(&self, background: Option<[u8; 4]>, out: &mut Vec<u8>) {
+        let width = self.size as usize;
+        out.resize(width * width * 4, 0);
         let table = crate::color::srgb_encode_table();
         match background.map(crate::color::background_linear_premul) {
             Some(bg) => {
                 let bg_bytes = crate::color::composite_over_linear_with(table, [0.0; 4], bg);
                 if !self.maybe_opaque {
-                    if bg_bytes != [0, 0, 0, 0] {
+                    if bg_bytes == [0, 0, 0, 0] {
+                        out.fill(0);
+                    } else {
                         for dst_pixel in out.chunks_exact_mut(4) {
                             dst_pixel.copy_from_slice(&bg_bytes);
                         }
                     }
-                    return out;
+                    return;
                 }
                 for (src_pixel, dst_pixel) in
                     self.pixels.chunks_exact(4).zip(out.chunks_exact_mut(4))
@@ -202,12 +212,14 @@ impl Tile {
             }
             None => {
                 if !self.maybe_opaque {
-                    return out;
+                    out.fill(0);
+                    return;
                 }
                 for (src_pixel, dst_pixel) in
                     self.pixels.chunks_exact(4).zip(out.chunks_exact_mut(4))
                 {
                     if src_pixel == [0, 0, 0, 0] {
+                        dst_pixel.copy_from_slice(&[0, 0, 0, 0]);
                         continue;
                     }
                     let pixel = [
@@ -221,7 +233,6 @@ impl Tile {
                 }
             }
         }
-        out
     }
 
     /// 该 tile 的字节数（f16 RGBA）。
@@ -552,6 +563,12 @@ impl TileCache {
     }
 
     /// 只读查询（不计入 LRU 顺序，命中计数 +1）。
+    /// 只读判断某 tile 是否已在缓存中（不更新 LRU）。
+    pub fn contains_key(&self, key: TileKey) -> bool {
+        self.tiles.contains_key(&key)
+    }
+
+    /// 查看缓存中的 tile（不更新 LRU，但记入命中/未命中统计）。
     pub fn peek(&mut self, key: TileKey) -> Option<&Tile> {
         if self.tiles.contains_key(&key) {
             self.hits += 1;

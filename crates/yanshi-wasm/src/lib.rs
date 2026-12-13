@@ -144,8 +144,7 @@ impl WasmKernel {
     /// 渲染区域，返回直通 RGBA8（`Uint8Array`）。
     pub fn render_region_rgba(&mut self, x: f64, y: f64, w: f64, h: f64) -> Vec<u8> {
         self.inner
-            .render_region(parse_bbox(x, y, w, h))
-            .map(|result| result.rgba8)
+            .render_region_rgba(parse_bbox(x, y, w, h))
             .unwrap_or_default()
     }
 

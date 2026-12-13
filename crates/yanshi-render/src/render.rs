@@ -1911,16 +1911,27 @@ impl Renderer {
         bbox: Bbox,
         lod: u32,
     ) -> Result<RegionRender> {
-        self.render_region_core(state, store, bbox, lod, true)
+        self.render_region_core(state, store, bbox, lod, true, None)
     }
 
-    fn render_region_core(
+    /// 为同一份 `DocumentState` 预建场景快照，供连续渲染多张瓦片时复用（避免每瓦片重复扫全量对象）。
+    pub fn prepare_scene<'a>(&self, state: &'a DocumentState) -> PreparedScene<'a> {
+        PreparedScene::build(self, state)
+    }
+
+    /// 判断某 tile 是否已命中本地瓦片缓存（不触碰 LRU）。
+    pub fn is_tile_cached(&self, key: TileKey) -> bool {
+        self.cache.contains_key(key)
+    }
+
+    fn render_region_core<'a>(
         &mut self,
-        state: &DocumentState,
+        state: &'a DocumentState,
         store: &dyn BlobStore,
         bbox: Bbox,
         lod: u32,
         quantize: bool,
+        external_prepared: Option<&PreparedScene<'a>>,
     ) -> Result<RegionRender> {
         struct TotalTimer {
             started: crate::probe::ProbeClock,
@@ -1978,7 +1989,12 @@ impl Renderer {
             region.w.ceil() as u32,
             region.h.ceil() as u32,
         ));
-        let prepared = PreparedScene::build(self, state);
+        let owned_prepared = if external_prepared.is_none() {
+            Some(PreparedScene::build(self, state))
+        } else {
+            None
+        };
+        let prepared = external_prepared.unwrap_or_else(|| owned_prepared.as_ref().unwrap());
         let declared = if !prepared.has_local_padding {
             prepared.global_padding
         } else {
@@ -2053,7 +2069,7 @@ impl Renderer {
                 background,
                 workers,
                 step,
-                &prepared,
+                prepared,
             )?;
             stats.layers = chunk_stats.layers;
             stats.objects = chunk_stats.objects;
@@ -2088,7 +2104,7 @@ impl Renderer {
                 &self.bitmaps,
                 &self.below,
                 step,
-                Some(&prepared),
+                Some(prepared),
             )?;
             stats.absorb(&track);
             stats.parallel_workers = 1;
@@ -3431,18 +3447,29 @@ impl Renderer {
         store: &dyn BlobStore,
         key: TileKey,
     ) -> Result<Tile> {
+        self.render_tile_ref_with_scene(state, store, key, None)
+            .cloned()
+    }
+
+    /// 渲染单个 tile 并直接借用缓存中的 `&Tile`（零 512 KB 瓦片克隆，且可复用外层 [`PreparedScene`]）。
+    pub fn render_tile_ref_with_scene<'a>(
+        &mut self,
+        state: &'a DocumentState,
+        store: &dyn BlobStore,
+        key: TileKey,
+        scene: Option<&PreparedScene<'a>>,
+    ) -> Result<&Tile> {
         if !self.grid.contains(key) {
             return Err(YanshiError::new(
                 yanshi_core::ErrorCode::InvalidArgument,
                 yanshi_core::ErrorContext::detail(format!("tile {key:?} 超出文档范围")),
             ));
         }
-        if let Some(tile) = self.cache.get(key) {
-            return Ok(tile.clone());
+        if !self.cache.contains_key(key) {
+            let bounds = self.grid.bounds(key);
+            self.render_region_core(state, store, bounds, 0, false, scene)?;
         }
-        let bounds = self.grid.bounds(key);
-        self.render_region_core(state, store, bounds, 0, false)?;
-        self.cache.get(key).cloned().ok_or_else(|| {
+        self.cache.get(key).ok_or_else(|| {
             YanshiError::new(
                 yanshi_core::ErrorCode::ResourceExhausted,
                 yanshi_core::ErrorContext::detail("tile 渲染后未能写入缓存（预算过小）"),
@@ -6008,7 +6035,8 @@ fn clamp_region(state: &DocumentState, bbox: &Bbox) -> Result<Bbox> {
 
 /// 预分组的场景图层与对象索引：并行分带渲染时只构建一次并在所有工作线程间共享，
 /// 消除每个分带重复扫描全量 `state.objects` 与重复排序的开销。
-pub(crate) struct PreparedScene<'a> {
+/// 同一 `DocumentState` 的单遍预建场景快照，可跨多张瓦片渲染复用。
+pub struct PreparedScene<'a> {
     alive_layers: Vec<&'a yanshi_core::Layer>,
     alive_by_layer: std::collections::HashMap<&'a str, Vec<&'a Object>>,
     layer_spatials: std::collections::HashMap<&'a str, std::sync::Arc<LayerSpatialIndex>>,
@@ -6147,6 +6175,12 @@ impl<'a> PreparedScene<'a> {
         self.layer_spatials
             .get(layer_id)
             .map(std::sync::Arc::as_ref)
+    }
+
+    /// 整篇文档的全局滤镜外扩半径（与 `Renderer::filter_padding` 同口径）。
+    #[inline]
+    pub fn global_padding(&self) -> u32 {
+        self.global_padding
     }
 }
 
