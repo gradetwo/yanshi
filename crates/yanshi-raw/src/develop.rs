@@ -1160,28 +1160,27 @@ pub fn highlight_recover(
     if width == 0 || height == 0 {
         return Ok(());
     }
-    let ceilings = |x: usize, y: usize| -> [f32; 3] {
-        let g = vig.map_or(1.0, |field| field[y * width + x]);
-        [
-            HIGHLIGHT_TAU_CLIP * g * wb[0],
-            HIGHLIGHT_TAU_CLIP * g * wb[1],
-            HIGHLIGHT_TAU_CLIP * g * wb[2],
-        ]
-    };
-    let pixel_fields = |rgb: &[f32], x: usize, y: usize| -> [f32; 8] {
-        let o = (y * width + x) * 3;
-        let t = ceilings(x, y);
+    #[inline(always)]
+    fn pixel_fields_from(p: [f32; 3], t: [f32; 3]) -> [f32; 8] {
         let mut fields = [0.0f32; 8];
         for c in 0..3 {
-            let value = rgb[o + c];
-            let (_, u) = highlight_terms(value, t[c]);
-            fields[0] += u * value;
-            fields[1] += u;
-            fields[2 + 2 * c] = u;
-            fields[3 + 2 * c] = u * (value / t[c]);
+            let value = p[c];
+            let tc = t[c];
+            if value <= HIGHLIGHT_TAU_0 * tc {
+                fields[0] += value;
+                fields[1] += 1.0;
+                fields[2 + 2 * c] = 1.0;
+                fields[3 + 2 * c] = value / tc;
+            } else {
+                let (_, u) = highlight_terms(value, tc);
+                fields[0] += u * value;
+                fields[1] += u;
+                fields[2 + 2 * c] = u;
+                fields[3 + 2 * c] = u * (value / tc);
+            }
         }
         fields
-    };
+    }
     let hsum_row_into = |fields: &[[f32; 8]], out: &mut Vec<[f32; 8]>| {
         out.resize(width, [0.0f32; 8]);
         if width == 1 {
@@ -1209,109 +1208,191 @@ pub fn highlight_recover(
             out[last][k] = fields[last - 1][k] + fields[last][k] + fields[last - 1][k];
         }
     };
-    let mut slots: [Vec<[f32; 8]>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    let mut slot_row = [usize::MAX; 3];
-    let mut raw_fields: Vec<[f32; 8]> = Vec::new();
+    let row_len = width * 3;
+    let base_ceil = [
+        HIGHLIGHT_TAU_CLIP * wb[0],
+        HIGHLIGHT_TAU_CLIP * wb[1],
+        HIGHLIGHT_TAU_CLIP * wb[2],
+    ];
     let base_thresh = [
         HIGHLIGHT_TAU_0 * HIGHLIGHT_TAU_CLIP * wb[0],
         HIGHLIGHT_TAU_0 * HIGHLIGHT_TAU_CLIP * wb[1],
         HIGHLIGHT_TAU_0 * HIGHLIGHT_TAU_CLIP * wb[2],
     ];
-    for y in 0..height {
-        // Fast pre-check: alpha_base > 0 requires at least 2 channels above HIGHLIGHT_TAU_0 * ceiling.
-        let row_slice = &rgb[y * width * 3..(y + 1) * width * 3];
-        let row_has_active = match vig {
-            None => row_slice.chunks_exact(3).any(|p| {
-                let c0 = (p[0] > base_thresh[0] || p[0].is_nan()) as u8;
-                let c1 = (p[1] > base_thresh[1] || p[1].is_nan()) as u8;
-                let c2 = (p[2] > base_thresh[2] || p[2].is_nan()) as u8;
-                c0 + c1 + c2 >= 2
-            }),
-            Some(field) => {
-                let vrow = &field[y * width..(y + 1) * width];
-                row_slice.chunks_exact(3).zip(vrow.iter()).any(|(p, &g)| {
-                    let c0 = (p[0] > base_thresh[0] * g || p[0].is_nan()) as u8;
-                    let c1 = (p[1] > base_thresh[1] * g || p[1].is_nan()) as u8;
-                    let c2 = (p[2] > base_thresh[2] * g || p[2].is_nan()) as u8;
-                    c0 + c1 + c2 >= 2
-                })
-            }
-        };
-        if !row_has_active {
-            continue;
-        }
-        let rows = [
-            reflect_index(y as isize - 1, height),
-            y,
-            reflect_index(y as isize + 1, height),
-        ];
-        for &src_row in &rows {
-            let slot = src_row % 3;
-            if slot_row[slot] != src_row {
-                raw_fields.clear();
-                raw_fields.reserve(width);
-                for x in 0..width {
-                    raw_fields.push(pixel_fields(rgb, x, src_row));
-                }
-                hsum_row_into(&raw_fields, &mut slots[slot]);
-                slot_row[slot] = src_row;
-            }
-        }
-        for x in 0..width {
-            let o = (y * width + x) * 3;
-            let value = [rgb[o], rgb[o + 1], rgb[o + 2]];
-            let t = ceilings(x, y);
-            let mut s_sum = 0.0f32;
-            for c in 0..3 {
-                let (sc, _) = highlight_terms(value[c], t[c]);
-                s_sum += sc;
-            }
-            let alpha_base = (s_sum - 1.0).clamp(0.0, 1.0);
-            if alpha_base <= 0.0 {
-                continue; // 至多一个通道进软区：desat 不触发，逐位不变。
-            }
-            let mut win = [0.0f32; 8];
-            for &src_row in &rows {
-                let slot = &slots[src_row % 3];
-                for k in 0..8 {
-                    win[k] += slot[x][k];
-                }
-            }
-            let mu_ref = if win[1] > 0.0 {
-                (win[0] / win[1]).max(HIGHLIGHT_MU_REF_FLOOR)
+    let bands = if width * height >= 65_536 && height >= 4 {
+        grid_band_count(height)
+    } else {
+        1
+    };
+    let rows_per_band = height.div_ceil(bands);
+    // Snapshot only the 1-row top/bottom boundary halo of each band before mutating in place.
+    let mut halos: Vec<(Vec<f32>, Vec<f32>)> = Vec::new();
+    if bands > 1 {
+        halos.reserve(bands);
+        for b in 0..bands {
+            let y_start = b * rows_per_band;
+            let y_end = (y_start + rows_per_band).min(height);
+            let top_halo = if y_start > 0 {
+                let r = y_start - 1;
+                rgb[r * row_len..(r + 1) * row_len].to_vec()
             } else {
-                HIGHLIGHT_MU_REF_FLOOR
+                Vec::new()
             };
-            let mut m = [0.0f32; 3];
-            for c in 0..3 {
-                let weight = win[2 + 2 * c];
-                m[c] = if weight > 0.0 {
-                    win[3 + 2 * c] / weight
-                } else {
-                    value[c] / t[c]
-                };
-            }
-            let m_max = m[0].max(m[1]).max(m[2]);
-            let m_min = m[0].min(m[1]).min(m[2]);
-            let kappa = if m_max > 0.0 {
-                1.0 - m_min / m_max
+            let bot_halo = if y_end < height {
+                rgb[y_end * row_len..(y_end + 1) * row_len].to_vec()
             } else {
-                0.0 // 窗口全负（极端暗场）：无色度断言可依，不拦 desat。
+                Vec::new()
             };
-            let gate = ((HIGHLIGHT_GATE_CHROMA_HI - kappa)
-                / (HIGHLIGHT_GATE_CHROMA_HI - HIGHLIGHT_GATE_CHROMA_LO))
-                .clamp(0.0, 1.0);
-            let alpha = alpha_base * gate;
-            if alpha <= 0.0 {
-                continue; // 门控关：色度可恢复，不许脱色，逐位不变。
-            }
-            let l_hi = value[0].max(value[1]).max(value[2]).max(mu_ref);
-            for c in 0..3 {
-                let estimate = (1.0 - alpha) * value[c] + alpha * l_hi;
-                rgb[o + c] = value[c].max(estimate);
-            }
+            halos.push((top_halo, bot_halo));
         }
     }
+    let halos_ref = &halos;
+    let chunks: Vec<&mut [f32]> = rgb.chunks_mut(rows_per_band * row_len).collect();
+    run_row_bands(chunks, |band_rgb, band_idx| {
+        let y_start = band_idx * rows_per_band;
+        let band_rows = band_rgb.len() / row_len;
+        let y_end = y_start + band_rows;
+        let mut slots: [Vec<[f32; 8]>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let mut slot_row = [usize::MAX; 3];
+        let mut raw_fields: Vec<[f32; 8]> = Vec::new();
+        for local_y in 0..band_rows {
+            let y = y_start + local_y;
+            let row_slice = &band_rgb[local_y * row_len..(local_y + 1) * row_len];
+            let row_has_active = match vig {
+                None => row_slice.chunks_exact(3).any(|p| {
+                    let c0 = (p[0] > base_thresh[0] || p[0].is_nan()) as u8;
+                    let c1 = (p[1] > base_thresh[1] || p[1].is_nan()) as u8;
+                    let c2 = (p[2] > base_thresh[2] || p[2].is_nan()) as u8;
+                    c0 + c1 + c2 >= 2
+                }),
+                Some(field) => {
+                    let vrow = &field[y * width..(y + 1) * width];
+                    row_slice.chunks_exact(3).zip(vrow.iter()).any(|(p, &g)| {
+                        let c0 = (p[0] > base_thresh[0] * g || p[0].is_nan()) as u8;
+                        let c1 = (p[1] > base_thresh[1] * g || p[1].is_nan()) as u8;
+                        let c2 = (p[2] > base_thresh[2] * g || p[2].is_nan()) as u8;
+                        c0 + c1 + c2 >= 2
+                    })
+                }
+            };
+            if !row_has_active {
+                continue;
+            }
+            let rows = [
+                reflect_index(y as isize - 1, height),
+                y,
+                reflect_index(y as isize + 1, height),
+            ];
+            for &src_row in &rows {
+                let slot = src_row % 3;
+                if slot_row[slot] != src_row {
+                    let src_slice: &[f32] = if src_row < y_start {
+                        &halos_ref[band_idx].0
+                    } else if src_row >= y_end {
+                        &halos_ref[band_idx].1
+                    } else {
+                        let ly = src_row - y_start;
+                        &band_rgb[ly * row_len..(ly + 1) * row_len]
+                    };
+                    raw_fields.clear();
+                    raw_fields.reserve(width);
+                    match vig {
+                        None => {
+                            for p in src_slice.chunks_exact(3) {
+                                raw_fields.push(pixel_fields_from([p[0], p[1], p[2]], base_ceil));
+                            }
+                        }
+                        Some(field) => {
+                            let vrow = &field[src_row * width..(src_row + 1) * width];
+                            for (p, &g) in src_slice.chunks_exact(3).zip(vrow.iter()) {
+                                let t = [
+                                    HIGHLIGHT_TAU_CLIP * g * wb[0],
+                                    HIGHLIGHT_TAU_CLIP * g * wb[1],
+                                    HIGHLIGHT_TAU_CLIP * g * wb[2],
+                                ];
+                                raw_fields.push(pixel_fields_from([p[0], p[1], p[2]], t));
+                            }
+                        }
+                    }
+                    hsum_row_into(&raw_fields, &mut slots[slot]);
+                    slot_row[slot] = src_row;
+                }
+            }
+            let s0 = &slots[rows[0] % 3];
+            let s1 = &slots[rows[1] % 3];
+            let s2 = &slots[rows[2] % 3];
+            let dst_row = &mut band_rgb[local_y * row_len..(local_y + 1) * row_len];
+            for (x, pixel) in dst_row.chunks_exact_mut(3).enumerate() {
+                let value = [pixel[0], pixel[1], pixel[2]];
+                let t = match vig {
+                    None => base_ceil,
+                    Some(field) => {
+                        let g = field[y * width + x];
+                        [
+                            HIGHLIGHT_TAU_CLIP * g * wb[0],
+                            HIGHLIGHT_TAU_CLIP * g * wb[1],
+                            HIGHLIGHT_TAU_CLIP * g * wb[2],
+                        ]
+                    }
+                };
+                let active_c = (value[0] > HIGHLIGHT_TAU_0 * t[0] || value[0].is_nan()) as u8
+                    + (value[1] > HIGHLIGHT_TAU_0 * t[1] || value[1].is_nan()) as u8
+                    + (value[2] > HIGHLIGHT_TAU_0 * t[2] || value[2].is_nan()) as u8;
+                if active_c < 2 {
+                    continue;
+                }
+                let mut s_sum = 0.0f32;
+                for c in 0..3 {
+                    let (sc, _) = highlight_terms(value[c], t[c]);
+                    s_sum += sc;
+                }
+                let alpha_base = (s_sum - 1.0).clamp(0.0, 1.0);
+                if alpha_base <= 0.0 {
+                    continue; // 至多一个通道进软区：desat 不触发，逐位不变。
+                }
+                let a0 = &s0[x];
+                let a1 = &s1[x];
+                let a2 = &s2[x];
+                let mut win = [0.0f32; 8];
+                for k in 0..8 {
+                    win[k] = (a0[k] + a1[k]) + a2[k];
+                }
+                let mu_ref = if win[1] > 0.0 {
+                    (win[0] / win[1]).max(HIGHLIGHT_MU_REF_FLOOR)
+                } else {
+                    HIGHLIGHT_MU_REF_FLOOR
+                };
+                let mut m = [0.0f32; 3];
+                for c in 0..3 {
+                    let weight = win[2 + 2 * c];
+                    m[c] = if weight > 0.0 {
+                        win[3 + 2 * c] / weight
+                    } else {
+                        value[c] / t[c]
+                    };
+                }
+                let m_max = m[0].max(m[1]).max(m[2]);
+                let m_min = m[0].min(m[1]).min(m[2]);
+                let kappa = if m_max > 0.0 {
+                    1.0 - m_min / m_max
+                } else {
+                    0.0 // 窗口全负（极端暗场）：无色度断言可依，不拦 desat。
+                };
+                let gate = ((HIGHLIGHT_GATE_CHROMA_HI - kappa)
+                    / (HIGHLIGHT_GATE_CHROMA_HI - HIGHLIGHT_GATE_CHROMA_LO))
+                    .clamp(0.0, 1.0);
+                let alpha = alpha_base * gate;
+                if alpha <= 0.0 {
+                    continue; // 门控关：色度可恢复，不许脱色，逐位不变。
+                }
+                let l_hi = value[0].max(value[1]).max(value[2]).max(mu_ref);
+                for c in 0..3 {
+                    let estimate = (1.0 - alpha) * value[c] + alpha * l_hi;
+                    pixel[c] = value[c].max(estimate);
+                }
+            }
+        }
+    });
     Ok(())
 }
 
@@ -1994,10 +2075,29 @@ pub fn composite_color_matrix(
 
 /// ⑨ 出口截零 + 有限性守门。`f32::max` 在一侧为 NaN 时返回另一侧，
 pub fn clamp_exit(values: &mut [f32]) -> Result<()> {
-    for (i, v) in values.iter_mut().enumerate() {
-        *v = v.max(0.0);
-        if !v.is_finite() {
-            return Err(RawError::NonFiniteOutput(format!("像素分量 #{i} = {v}")));
+    // Only +Inf stays non-finite after `v.max(0.0)` (-Inf and NaN clamp to 0.0).
+    // Checking per 1024-float chunk lets LLVM auto-vectorize both the check and `vmaxps`.
+    const CHUNK: usize = 1024;
+    for (chunk_idx, chunk) in values.chunks_mut(CHUNK).enumerate() {
+        let mut has_pos_inf = false;
+        for &v in chunk.iter() {
+            has_pos_inf |= v == f32::INFINITY;
+        }
+        if !has_pos_inf {
+            for v in chunk.iter_mut() {
+                *v = v.max(0.0);
+            }
+        } else {
+            let base = chunk_idx * CHUNK;
+            for (j, v) in chunk.iter_mut().enumerate() {
+                *v = v.max(0.0);
+                if !v.is_finite() {
+                    return Err(RawError::NonFiniteOutput(format!(
+                        "像素分量 #{} = {v}",
+                        base + j
+                    )));
+                }
+            }
         }
     }
     Ok(())
@@ -2316,38 +2416,43 @@ pub const TONE_CURVE_POINTS: &[(f32, f32)] = &[
 ];
 
 /// 基调曲线求值：分段线性插值 + 强度混合 `lerp(in, curve(in), strength)`。
+const TONE_SEG_X0: [f32; 7] = [0.00, 0.02, 0.05, 0.18, 0.40, 0.70, 0.90];
+const TONE_SEG_Y0: [f32; 7] = [0.000, 0.015, 0.038, 0.175, 0.415, 0.725, 0.885];
+const TONE_SEG_DX: [f32; 7] = [
+    0.02 - 0.00,
+    0.05 - 0.02,
+    0.18 - 0.05,
+    0.40 - 0.18,
+    0.70 - 0.40,
+    0.90 - 0.70,
+    1.00 - 0.90,
+];
+const TONE_SEG_DY: [f32; 7] = [
+    0.015 - 0.000,
+    0.038 - 0.015,
+    0.175 - 0.038,
+    0.415 - 0.175,
+    0.725 - 0.415,
+    0.885 - 0.725,
+    1.000 - 0.885,
+];
+
 #[inline]
 pub fn tone_curve_value(x: f32, strength: f32) -> f32 {
     if strength == 0.0 || !x.is_finite() || x <= 0.0 {
         return x;
     }
-    let p = TONE_CURVE_POINTS;
     let curved = if x <= 1.0 {
-        let (x0, y0, x1, y1) = if x <= p[3].0 {
-            if x <= p[1].0 {
-                (p[0].0, p[0].1, p[1].0, p[1].1)
-            } else if x <= p[2].0 {
-                (p[1].0, p[1].1, p[2].0, p[2].1)
-            } else {
-                (p[2].0, p[2].1, p[3].0, p[3].1)
-            }
-        } else if x <= p[5].0 {
-            if x <= p[4].0 {
-                (p[3].0, p[3].1, p[4].0, p[4].1)
-            } else {
-                (p[4].0, p[4].1, p[5].0, p[5].1)
-            }
-        } else if x <= p[6].0 {
-            (p[5].0, p[5].1, p[6].0, p[6].1)
-        } else {
-            (p[6].0, p[6].1, p[7].0, p[7].1)
-        };
-        let t = (x - x0) / (x1 - x0);
-        y0 + t * (y1 - y0)
+        let idx = usize::from(x > 0.02)
+            + usize::from(x > 0.05)
+            + usize::from(x > 0.18)
+            + usize::from(x > 0.40)
+            + usize::from(x > 0.70)
+            + usize::from(x > 0.90);
+        let t = (x - TONE_SEG_X0[idx]) / TONE_SEG_DX[idx];
+        TONE_SEG_Y0[idx] + t * TONE_SEG_DY[idx]
     } else {
-        let (x0, y0) = p[6];
-        let (x1, y1) = p[7];
-        y1 + (x - x1) * (y1 - y0) / (x1 - x0)
+        1.000 + (x - 1.00) * TONE_SEG_DY[6] / TONE_SEG_DX[6]
     };
     x + (curved - x) * strength
 }

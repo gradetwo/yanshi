@@ -566,25 +566,43 @@ pub fn layer_content_fingerprint(state: &DocumentState, layer_id: &str) -> u64 {
     } else {
         h = feed(h, b"<missing>");
     }
-    let mut items: Vec<&Object> = state
+    let base_h = h;
+    let mut prev_id: Option<&str> = None;
+    let mut ordered = true;
+    for o in state
         .objects
         .values()
         .filter(|o| o.layer_id == layer_id && o.deleted_by.is_none())
-        .collect();
-    let already_sorted = items.windows(2).all(|w| w[0].id <= w[1].id);
-    if !already_sorted {
+    {
+        if prev_id.is_some_and(|prev| prev > o.id.as_str()) {
+            ordered = false;
+            break;
+        }
+        prev_id = Some(o.id.as_str());
+        h = feed(h, o.id.as_bytes());
+        h = feed(h, o.current_version.as_deref().unwrap_or("").as_bytes());
+        h = feed(h, &o.z_index.to_le_bytes());
+        h = feed(h, &[u8::from(o.visible)]);
+    }
+    if !ordered {
+        h = base_h;
+        let mut items: Vec<&Object> = state
+            .objects
+            .values()
+            .filter(|o| o.layer_id == layer_id && o.deleted_by.is_none())
+            .collect();
         items.sort_unstable_by(|a, b| {
             a.id.cmp(&b.id)
                 .then_with(|| a.current_version.cmp(&b.current_version))
                 .then_with(|| a.z_index.cmp(&b.z_index))
                 .then_with(|| a.visible.cmp(&b.visible))
         });
-    }
-    for o in items {
-        h = feed(h, o.id.as_bytes());
-        h = feed(h, o.current_version.as_deref().unwrap_or("").as_bytes());
-        h = feed(h, &o.z_index.to_le_bytes());
-        h = feed(h, &[u8::from(o.visible)]);
+        for o in items {
+            h = feed(h, o.id.as_bytes());
+            h = feed(h, o.current_version.as_deref().unwrap_or("").as_bytes());
+            h = feed(h, &o.z_index.to_le_bytes());
+            h = feed(h, &[u8::from(o.visible)]);
+        }
     }
     h
 }
