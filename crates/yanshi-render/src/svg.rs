@@ -469,35 +469,34 @@ pub fn marching_squares(
             field[(j - 1) * width + (i - 1)]
         }
     };
-    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-    struct CrossId(u8, usize, usize); // 0 = 横边 H，1 = 竖边 V
-    let mut segments: Vec<(CrossId, CrossId)> = Vec::new();
-    let mut points: std::collections::HashMap<CrossId, Pt> = std::collections::HashMap::new();
-    let register = |id: CrossId, pt: Pt, points: &mut std::collections::HashMap<CrossId, Pt>| {
-        points.insert(id, pt);
-    };
+    #[inline(always)]
+    fn cross_key(dir: u8, i: usize, j: usize) -> u64 {
+        ((i as u64) << 33) | ((j as u64) << 1) | u64::from(dir)
+    }
+    let mut segments: Vec<(u64, u64)> = Vec::new();
+    let mut points: std::collections::HashMap<u64, Pt> = std::collections::HashMap::new();
     let mut emit_cell = |i: usize, j: usize, tl: f32, tr: f32, br: f32, bl: f32, case: u8| {
-        let top = CrossId(0, i, j);
-        let right = CrossId(1, i + 1, j);
-        let bottom = CrossId(0, i, j + 1);
-        let left = CrossId(1, i, j);
+        let top = cross_key(0, i, j);
+        let right = cross_key(1, i + 1, j);
+        let bottom = cross_key(0, i, j + 1);
+        let left = cross_key(1, i, j);
         if (tl < threshold) != (tr < threshold) {
             let t = (f64::from(threshold - tl) / f64::from(tr - tl)).clamp(0.0, 1.0);
-            register(top, (i as f64 + t, j as f64), &mut points);
+            points.insert(top, (i as f64 + t, j as f64));
         }
         if (tr < threshold) != (br < threshold) {
             let t = (f64::from(threshold - tr) / f64::from(br - tr)).clamp(0.0, 1.0);
-            register(right, ((i + 1) as f64, j as f64 + t), &mut points);
+            points.insert(right, ((i + 1) as f64, j as f64 + t));
         }
         if (bl < threshold) != (br < threshold) {
             let t = (f64::from(threshold - bl) / f64::from(br - bl)).clamp(0.0, 1.0);
-            register(bottom, (i as f64 + t, (j + 1) as f64), &mut points);
+            points.insert(bottom, (i as f64 + t, (j + 1) as f64));
         }
         if (tl < threshold) != (bl < threshold) {
             let t = (f64::from(threshold - tl) / f64::from(bl - tl)).clamp(0.0, 1.0);
-            register(left, (i as f64, j as f64 + t), &mut points);
+            points.insert(left, (i as f64, j as f64 + t));
         }
-        let mut add = |a: CrossId, b: CrossId| segments.push((a, b));
+        let mut add = |a: u64, b: u64| segments.push((a, b));
         match case {
             1 | 14 => add(left, top),
             2 | 13 => add(top, right),
@@ -546,16 +545,31 @@ pub fn marching_squares(
     for i in 0..width + 1 {
         handle_border(i, 0, &mut emit_cell);
     }
-    // Interior rows j = 1..height
+    // Interior rows j = 1..height with SIMD uniform-run skipping
     for j in 1..height {
         handle_border(0, j, &mut emit_cell);
         let row0 = &field[(j - 1) * width..j * width];
         let row1 = &field[j * width..(j + 1) * width];
+        let mut i = 1usize;
         let mut tl = row0[0];
         let mut bl = row1[0];
         let mut tl_bit = u8::from(tl >= threshold);
         let mut bl_bit = u8::from(bl >= threshold) << 3;
-        for i in 1..width {
+        while i < width {
+            // Fast-skip uniform all-empty or all-solid runs via AVX2/SSE2.
+            if (tl_bit == 0 && bl_bit == 0) || (tl_bit == 1 && bl_bit == 8) {
+                let want_ge = tl_bit == 1;
+                let next_i =
+                    crate::simd::find_next_ms_active_col(row0, row1, threshold, i, want_ge);
+                if next_i >= width {
+                    break;
+                }
+                if next_i > i {
+                    i = next_i;
+                    tl = row0[i - 1];
+                    bl = row1[i - 1];
+                }
+            }
             let tr = row0[i];
             let br = row1[i];
             let tr_ge = u8::from(tr >= threshold);
@@ -568,6 +582,7 @@ pub fn marching_squares(
             bl = br;
             tl_bit = tr_ge;
             bl_bit = br_ge << 3;
+            i += 1;
         }
         handle_border(width, j, &mut emit_cell);
     }
@@ -575,35 +590,63 @@ pub fn marching_squares(
     for i in 0..width + 1 {
         handle_border(i, height, &mut emit_cell);
     }
-    let mut adjacency: std::collections::HashMap<CrossId, Vec<CrossId>> =
-        std::collections::HashMap::new();
-    for (a, b) in &segments {
-        adjacency.entry(*a).or_default().push(*b);
-        adjacency.entry(*b).or_default().push(*a);
+    // Inline degree-2 adjacency (zero per-vertex Vec heap allocations) + O(1) Vec<bool> visited.
+    #[derive(Clone, Copy, Default)]
+    struct Adj {
+        slots: [(u64, usize); 2],
+        len: u8,
     }
-    let mut visited: std::collections::HashSet<(CrossId, CrossId)> =
-        std::collections::HashSet::new();
+    let mut adjacency: std::collections::HashMap<u64, Adj> =
+        std::collections::HashMap::with_capacity(points.len());
+    let mut adj_overflow: std::collections::HashMap<u64, Vec<(u64, usize)>> =
+        std::collections::HashMap::new();
+    let mut push_adj = |u: u64, v: u64, seg_idx: usize| {
+        let entry = adjacency.entry(u).or_default();
+        if (entry.len as usize) < 2 {
+            entry.slots[entry.len as usize] = (v, seg_idx);
+            entry.len += 1;
+        } else {
+            adj_overflow.entry(u).or_default().push((v, seg_idx));
+        }
+    };
+    for (seg_idx, &(a, b)) in segments.iter().enumerate() {
+        push_adj(a, b, seg_idx);
+        push_adj(b, a, seg_idx);
+    }
+    let mut visited = vec![false; segments.len()];
     let mut loops: Vec<Vec<Pt>> = Vec::new();
-    for (a, b) in &segments {
-        if visited.contains(&(*a, *b)) {
+    for (start_idx, &(a, b)) in segments.iter().enumerate() {
+        if visited[start_idx] {
             continue;
         }
         let mut loop_pts: Vec<Pt> = Vec::new();
-        let (mut prev, mut cur) = (*a, *b);
+        let (mut prev, mut cur, mut cur_seg) = (a, b, start_idx);
         loop_pts.push(points[&prev]);
         loop {
-            visited.insert((prev, cur));
-            visited.insert((cur, prev));
+            visited[cur_seg] = true;
             loop_pts.push(points[&cur]);
-            let next = adjacency[&cur].iter().find(|next| **next != prev).copied();
-            match next {
-                Some(next) if next != *a => {
+            let mut next_opt: Option<(u64, usize)> = None;
+            if let Some(adj) = adjacency.get(&cur) {
+                for &(nb, sidx) in &adj.slots[..adj.len as usize] {
+                    if nb != prev {
+                        next_opt = Some((nb, sidx));
+                        break;
+                    }
+                }
+            }
+            if next_opt.is_none() {
+                if let Some(ov) = adj_overflow.get(&cur) {
+                    next_opt = ov.iter().find(|&&(nb, _)| nb != prev).copied();
+                }
+            }
+            match next_opt {
+                Some((next, next_seg)) if next != a => {
                     prev = cur;
                     cur = next;
+                    cur_seg = next_seg;
                 }
-                Some(next) => {
-                    visited.insert((cur, next));
-                    visited.insert((next, cur));
+                Some((_, next_seg)) => {
+                    visited[next_seg] = true;
                     break;
                 }
                 None => break,
@@ -1173,24 +1216,52 @@ pub fn rasterize_filled(
             continue;
         }
         boundary[y_start * width..y_end * width].fill(0);
+        let w_max = width as i32 - 1;
+        let h_max = height as i32 - 1;
         for loop_pts in &local {
             let n = loop_pts.len();
             for i in 0..n {
                 let a = loop_pts[i];
                 let b = loop_pts[(i + 1) % n];
-                let x0 = (a.0.min(b.0).floor() as i32).max(0);
-                let x1 = (a.0.max(b.0).ceil() as i32).min(width as i32 - 1);
                 let y0 = (a.1.min(b.1).floor() as i32).max(0);
-                let y1 = (a.1.max(b.1).ceil() as i32).min(height as i32 - 1);
-                if x0 <= x1 && y0 <= y1 {
-                    let (ux0, ux1) = (x0 as usize, x1 as usize);
-                    for y in y0 as usize..=y1 as usize {
-                        boundary[y * width + ux0..=y * width + ux1].fill(1);
+                let y1 = (a.1.max(b.1).ceil() as i32).min(h_max);
+                if y0 > y1 {
+                    continue;
+                }
+                let dy = b.1 - a.1;
+                if dy == 0.0 {
+                    let x0 = (a.0.min(b.0).floor() as i32).max(0);
+                    let x1 = (a.0.max(b.0).ceil() as i32).min(w_max);
+                    if x0 <= x1 {
+                        let (ux0, ux1) = (x0 as usize, x1 as usize);
+                        for y in y0 as usize..=y1 as usize {
+                            boundary[y * width + ux0..=y * width + ux1].fill(1);
+                        }
+                    }
+                    continue;
+                }
+                let dx = b.0 - a.0;
+                let inv_dy = 1.0 / dy;
+                for y in y0 as usize..=y1 as usize {
+                    let yf = y as f64;
+                    let t0 = (yf - a.1) * inv_dy;
+                    let t1 = (yf + 1.0 - a.1) * inv_dy;
+                    let t_lo = t0.min(t1).max(0.0);
+                    let t_hi = t0.max(t1).min(1.0);
+                    if t_lo > t_hi {
+                        continue;
+                    }
+                    let xa = a.0 + t_lo * dx;
+                    let xb = a.0 + t_hi * dx;
+                    let rx0 = ((xa.min(xb).floor() as i32) - 1).max(0);
+                    let rx1 = ((xa.max(xb).ceil() as i32) + 1).min(w_max);
+                    if rx0 <= rx1 {
+                        boundary[y * width + rx0 as usize..=y * width + rx1 as usize].fill(1);
                     }
                 }
             }
         }
-        // Precompute non-horizontal edges for O(1)-per-pixel scanline winding sweep.
+        // Precompute non-horizontal edges sorted by y_lo for AET scanline winding sweep.
         let mut edges: Vec<(f64, f64, f64, f64, i32)> = Vec::new();
         for loop_pts in &local {
             let n = loop_pts.len();
@@ -1204,6 +1275,7 @@ pub fn rasterize_filled(
                 }
             }
         }
+        edges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
 
         let local_ref = local.as_slice();
         let bboxes_ref = loop_bboxes.as_slice();
@@ -1214,20 +1286,34 @@ pub fn rasterize_filled(
 
         let raster_band = |rel_y: usize, band_rows: usize, dst_band: &mut [[f32; 4]]| {
             let mut crossings: Vec<(f64, i32)> = Vec::with_capacity(32);
+            let mut active: Vec<usize> = Vec::with_capacity(32);
             let mut poly_scratch: Vec<Pt> = Vec::with_capacity(64);
             let mut next_scratch: Vec<Pt> = Vec::with_capacity(64);
+            let first_py = (y_start + rel_y) as f64 + 0.5;
+            let mut next_edge = edges_ref.partition_point(|e| e.0 <= first_py);
+            for (idx, e) in edges_ref[..next_edge].iter().enumerate() {
+                if first_py < e.1 {
+                    active.push(idx);
+                }
+            }
             for ry in 0..band_rows {
                 let y = y_start + rel_y + ry;
                 let yf = y as f64;
                 let py = yf + 0.5;
+                while next_edge < edges_ref.len() && edges_ref[next_edge].0 <= py {
+                    if py < edges_ref[next_edge].1 {
+                        active.push(next_edge);
+                    }
+                    next_edge += 1;
+                }
+                active.retain(|&idx| py < edges_ref[idx].1);
                 crossings.clear();
                 let mut wn = 0i32;
-                for &(y_lo, y_hi, x_at_lo, inv_slope, dir) in edges_ref {
-                    if y_lo <= py && py < y_hi {
-                        let x_cross = x_at_lo + (py - y_lo) * inv_slope;
-                        crossings.push((x_cross, dir));
-                        wn += dir;
-                    }
+                for &idx in &active {
+                    let (y_lo, _, x_at_lo, inv_slope, dir) = edges_ref[idx];
+                    let x_cross = x_at_lo + (py - y_lo) * inv_slope;
+                    crossings.push((x_cross, dir));
+                    wn += dir;
                 }
                 crossings
                     .sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));

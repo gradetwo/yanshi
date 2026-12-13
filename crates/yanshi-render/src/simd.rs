@@ -14597,6 +14597,143 @@ unsafe fn min_poly_edge_dist_sq_row_sse2(
     }
 }
 
+/// Finds the smallest index `i >= start` in `row0[..n]` / `row1[..n]` where
+/// `(row0[i] >= threshold) != want_ge || (row1[i] >= threshold) != want_ge`.
+/// Returns `n` if the entire remainder is uniform. Used to skip empty/solid runs in
+/// `svg::marching_squares` with 100% bit-exact results.
+pub(crate) fn find_next_ms_active_col(
+    row0: &[f32],
+    row1: &[f32],
+    threshold: f32,
+    start: usize,
+    want_ge: bool,
+) -> usize {
+    let n = row0.len().min(row1.len());
+    if start >= n {
+        return n;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if n - start >= 8 && std::is_x86_feature_detected!("avx2") {
+            return unsafe {
+                find_next_ms_active_col_avx2(row0, row1, threshold, start, n, want_ge)
+            };
+        }
+        if n - start >= 4 {
+            return unsafe {
+                find_next_ms_active_col_sse2(row0, row1, threshold, start, n, want_ge)
+            };
+        }
+    }
+    find_next_ms_active_col_scalar(row0, row1, threshold, start, n, want_ge)
+}
+
+#[inline]
+fn find_next_ms_active_col_scalar(
+    row0: &[f32],
+    row1: &[f32],
+    threshold: f32,
+    mut i: usize,
+    n: usize,
+    want_ge: bool,
+) -> usize {
+    while i < n {
+        if (row0[i] >= threshold) != want_ge || (row1[i] >= threshold) != want_ge {
+            return i;
+        }
+        i += 1;
+    }
+    n
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn find_next_ms_active_col_avx2(
+    row0: &[f32],
+    row1: &[f32],
+    threshold: f32,
+    mut i: usize,
+    n: usize,
+    want_ge: bool,
+) -> usize {
+    use std::arch::x86_64::*;
+    let v_th = _mm256_set1_ps(threshold);
+    let p0 = row0.as_ptr();
+    let p1 = row1.as_ptr();
+    if !want_ge {
+        while i + 8 <= n {
+            let m0 = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_GE_OQ>(
+                _mm256_loadu_ps(p0.add(i)),
+                v_th,
+            ));
+            let m1 = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_GE_OQ>(
+                _mm256_loadu_ps(p1.add(i)),
+                v_th,
+            ));
+            let diff = (m0 | m1) as u32;
+            if diff != 0 {
+                return i + diff.trailing_zeros() as usize;
+            }
+            i += 8;
+        }
+    } else {
+        while i + 8 <= n {
+            let m0 = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_GE_OQ>(
+                _mm256_loadu_ps(p0.add(i)),
+                v_th,
+            ));
+            let m1 = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_GE_OQ>(
+                _mm256_loadu_ps(p1.add(i)),
+                v_th,
+            ));
+            let diff = (!(m0 & m1) & 0xFF) as u32;
+            if diff != 0 {
+                return i + diff.trailing_zeros() as usize;
+            }
+            i += 8;
+        }
+    }
+    find_next_ms_active_col_scalar(row0, row1, threshold, i, n, want_ge)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn find_next_ms_active_col_sse2(
+    row0: &[f32],
+    row1: &[f32],
+    threshold: f32,
+    mut i: usize,
+    n: usize,
+    want_ge: bool,
+) -> usize {
+    use std::arch::x86_64::*;
+    let v_th = _mm_set1_ps(threshold);
+    let p0 = row0.as_ptr();
+    let p1 = row1.as_ptr();
+    if !want_ge {
+        while i + 4 <= n {
+            let m0 = _mm_movemask_ps(_mm_cmpge_ps(_mm_loadu_ps(p0.add(i)), v_th));
+            let m1 = _mm_movemask_ps(_mm_cmpge_ps(_mm_loadu_ps(p1.add(i)), v_th));
+            let diff = (m0 | m1) as u32;
+            if diff != 0 {
+                return i + diff.trailing_zeros() as usize;
+            }
+            i += 4;
+        }
+    } else {
+        while i + 4 <= n {
+            let m0 = _mm_movemask_ps(_mm_cmpge_ps(_mm_loadu_ps(p0.add(i)), v_th));
+            let m1 = _mm_movemask_ps(_mm_cmpge_ps(_mm_loadu_ps(p1.add(i)), v_th));
+            let diff = (!(m0 & m1) & 0xF) as u32;
+            if diff != 0 {
+                return i + diff.trailing_zeros() as usize;
+            }
+            i += 4;
+        }
+    }
+    find_next_ms_active_col_scalar(row0, row1, threshold, i, n, want_ge)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -16618,5 +16755,31 @@ mod tests {
         min_poly_edge_dist_sq_row(&mut z_simd, -5, 12.0, 2.3, 4.7, 0.0, 0.0, 0.0);
         min_poly_edge_dist_sq_row_scalar(&mut z_scalar, -5, 12.0, 2.3, 4.7, 0.0, 0.0, 0.0);
         assert_eq!(z_simd, z_scalar);
+    }
+
+    #[test]
+    fn find_next_ms_active_col_matches_scalar_bitwise() {
+        let mut r0 = vec![0.1f32; 43];
+        let mut r1 = vec![0.2f32; 43];
+        for pos in [0usize, 1, 7, 8, 19, 31, 42] {
+            r0.fill(0.1);
+            r1.fill(0.2);
+            r0[pos] = 0.8;
+            for start in [0usize, 1, 5, pos, (pos + 1).min(43)] {
+                assert_eq!(
+                    find_next_ms_active_col(&r0, &r1, 0.5, start, false),
+                    find_next_ms_active_col_scalar(&r0, &r1, 0.5, start, 43, false)
+                );
+            }
+            r0.fill(0.9);
+            r1.fill(0.8);
+            r1[pos] = 0.2;
+            for start in [0usize, 1, 5, pos, (pos + 1).min(43)] {
+                assert_eq!(
+                    find_next_ms_active_col(&r0, &r1, 0.5, start, true),
+                    find_next_ms_active_col_scalar(&r0, &r1, 0.5, start, 43, true)
+                );
+            }
+        }
     }
 }

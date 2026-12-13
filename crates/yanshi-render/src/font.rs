@@ -221,51 +221,112 @@ pub fn draw_text_clipped(
     let (buffer_x, buffer_y) = buffer.origin();
     let (buffer_width, buffer_height) = (buffer.width(), buffer.height());
 
+    let step = buffer.step() as i64;
+    let buf_x_end = buffer_x + i64::from(buffer_width) * step;
+    let buf_y_end = buffer_y + i64::from(buffer_height) * step;
+    let glyph_h_px = i64::from(GLYPH_HEIGHT) * scale_i;
     let mut drawn = 0u32;
     for (line_index, line) in text.split('\n').enumerate() {
         let line_y = origin_y + line_index as i64 * line_height;
+        if line_y + glyph_h_px <= buffer_y || line_y >= buf_y_end {
+            continue;
+        }
         let mut pen_x = origin_x;
         for ch in line.chars() {
             let Some(rows) = font.glyph(ch).or_else(|| font.glyph(FALLBACK_CHAR)) else {
                 continue;
             };
-            for (row, mask) in rows.iter().enumerate() {
+            if pen_x + glyph_advance <= buffer_x || pen_x >= buf_x_end {
+                pen_x += glyph_advance;
+                continue;
+            }
+            for (row, &mask) in rows.iter().enumerate() {
+                if mask == 0 {
+                    continue;
+                }
+                let cell_y0 = line_y + i64::from(row as u32) * scale_i;
+                let dy_start = (buffer_y - cell_y0).clamp(0, scale_i);
+                let dy_end = (buf_y_end - cell_y0).clamp(0, scale_i);
+                if dy_start >= dy_end {
+                    continue;
+                }
                 for col in 0..GLYPH_WIDTH {
-                    if *mask & (1u8 << col) == 0 {
+                    if mask & (1u8 << col) == 0 {
                         continue;
                     }
-                    for dy in 0..scale {
-                        for dx in 0..scale {
-                            let document_x = pen_x + i64::from(col * scale + dx);
-                            let document_y = line_y + i64::from(row as u32 * scale + dy);
-                            let step = buffer.step() as i64;
-                            let local_x = document_x - buffer_x;
-                            let local_y = document_y - buffer_y;
-                            if local_x < 0
-                                || local_y < 0
-                                || local_x % step != 0
-                                || local_y % step != 0
-                            {
+                    let cell_x0 = pen_x + i64::from(col) * scale_i;
+                    let dx_start = (buffer_x - cell_x0).clamp(0, scale_i);
+                    let dx_end = (buf_x_end - cell_x0).clamp(0, scale_i);
+                    if dx_start >= dx_end {
+                        continue;
+                    }
+                    if step == 1 {
+                        for dy in dy_start..dy_end {
+                            let document_y = cell_y0 + dy;
+                            let local_y = (document_y - buffer_y) as u32;
+                            let py = document_y as f64 + 0.5;
+                            for dx in dx_start..dx_end {
+                                let document_x = cell_x0 + dx;
+                                let local_x = (document_x - buffer_x) as u32;
+                                let selection =
+                                    coverage(document_x as f64 + 0.5, py).clamp(0.0, 1.0);
+                                if selection <= 0.0 {
+                                    continue;
+                                }
+                                let src = if selection >= 1.0 {
+                                    source
+                                } else {
+                                    premultiply([
+                                        color[0],
+                                        color[1],
+                                        color[2],
+                                        color[3] * selection,
+                                    ])
+                                };
+                                buffer.blend_at(local_x, local_y, src);
+                                drawn += 1;
+                            }
+                        }
+                    } else {
+                        for dy in dy_start..dy_end {
+                            let document_y = cell_y0 + dy;
+                            let rel_y = document_y - buffer_y;
+                            if rel_y % step != 0 {
                                 continue;
                             }
-                            let (local_x, local_y) =
-                                ((local_x / step) as u32, (local_y / step) as u32);
-                            if local_x >= buffer_width || local_y >= buffer_height {
+                            let local_y = (rel_y / step) as u32;
+                            if local_y >= buffer_height {
                                 continue;
                             }
-                            let selection =
-                                coverage(document_x as f64 + 0.5, document_y as f64 + 0.5)
-                                    .clamp(0.0, 1.0);
-                            if selection <= 0.0 {
-                                continue;
+                            let py = document_y as f64 + 0.5;
+                            for dx in dx_start..dx_end {
+                                let document_x = cell_x0 + dx;
+                                let rel_x = document_x - buffer_x;
+                                if rel_x % step != 0 {
+                                    continue;
+                                }
+                                let local_x = (rel_x / step) as u32;
+                                if local_x >= buffer_width {
+                                    continue;
+                                }
+                                let selection =
+                                    coverage(document_x as f64 + 0.5, py).clamp(0.0, 1.0);
+                                if selection <= 0.0 {
+                                    continue;
+                                }
+                                let src = if selection >= 1.0 {
+                                    source
+                                } else {
+                                    premultiply([
+                                        color[0],
+                                        color[1],
+                                        color[2],
+                                        color[3] * selection,
+                                    ])
+                                };
+                                buffer.blend_at(local_x, local_y, src);
+                                drawn += 1;
                             }
-                            let source = if selection >= 1.0 {
-                                source
-                            } else {
-                                premultiply([color[0], color[1], color[2], color[3] * selection])
-                            };
-                            buffer.blend_at(local_x, local_y, source);
-                            drawn += 1;
                         }
                     }
                 }
@@ -1039,24 +1100,41 @@ fn draw_atlas_text(
     let (buffer_x, buffer_y) = buffer.origin();
     let (buffer_width, buffer_height) = (buffer.width(), buffer.height());
 
+    let full_source = premultiply(color);
+    let step = buffer.step() as i64;
+    let scale_i = i64::from(scale);
+    let buf_x_end = buffer_x + i64::from(buffer_width) * step;
+    let buf_y_end = buffer_y + i64::from(buffer_height) * step;
+    let fallback_rows = fallback.glyph(FALLBACK_CHAR);
     let mut drawn = 0u32;
     for (line_index, line) in text.split('\n').enumerate() {
         let line_y = origin_y + line_index as i64 * line_height;
+        if line_y + advance <= buffer_y || line_y >= buf_y_end {
+            continue;
+        }
         let mut pen_x = origin_x;
         for ch in line.chars() {
             if ch.is_whitespace() {
                 pen_x += advance;
                 continue;
             }
+            if pen_x + advance <= buffer_x || pen_x >= buf_x_end {
+                pen_x += advance;
+                continue;
+            }
             let bitmap = atlas.glyph(ch as u32);
-            let glyph_rows = bitmap.map(|_| ());
-            let _ = glyph_rows;
             for row in 0..cell {
+                let cell_y0 = line_y + i64::from(row) * scale_i;
+                let dy_start = (buffer_y - cell_y0).clamp(0, scale_i);
+                let dy_end = (buf_y_end - cell_y0).clamp(0, scale_i);
+                if dy_start >= dy_end {
+                    continue;
+                }
                 for col in 0..cell {
                     let lit = match bitmap {
                         Some(bitmap) => crate::font_atlas::Atlas::pixel(bitmap, col, row),
                         None => {
-                            let Some(rows) = fallback.glyph(FALLBACK_CHAR) else {
+                            let Some(rows) = fallback_rows else {
                                 continue;
                             };
                             let source_row = (row * GLYPH_HEIGHT / cell) as usize;
@@ -1069,38 +1147,79 @@ fn draw_atlas_text(
                     if !lit {
                         continue;
                     }
-                    for dy in 0..scale {
-                        for dx in 0..scale {
-                            let document_x = pen_x + i64::from(col * scale + dx);
-                            let document_y = line_y + i64::from(row * scale + dy);
-                            let step = buffer.step() as i64;
-                            let local_x = document_x - buffer_x;
-                            let local_y = document_y - buffer_y;
-                            if local_x < 0
-                                || local_y < 0
-                                || local_x % step != 0
-                                || local_y % step != 0
-                            {
+                    let cell_x0 = pen_x + i64::from(col) * scale_i;
+                    let dx_start = (buffer_x - cell_x0).clamp(0, scale_i);
+                    let dx_end = (buf_x_end - cell_x0).clamp(0, scale_i);
+                    if dx_start >= dx_end {
+                        continue;
+                    }
+                    if step == 1 {
+                        for dy in dy_start..dy_end {
+                            let document_y = cell_y0 + dy;
+                            let local_y = (document_y - buffer_y) as u32;
+                            let py = document_y as f64 + 0.5;
+                            for dx in dx_start..dx_end {
+                                let document_x = cell_x0 + dx;
+                                let local_x = (document_x - buffer_x) as u32;
+                                let selection =
+                                    coverage(document_x as f64 + 0.5, py).clamp(0.0, 1.0);
+                                if selection <= 0.0 {
+                                    continue;
+                                }
+                                let src = if selection >= 1.0 {
+                                    full_source
+                                } else {
+                                    premultiply([
+                                        color[0],
+                                        color[1],
+                                        color[2],
+                                        color[3] * selection,
+                                    ])
+                                };
+                                buffer.blend_at(local_x, local_y, src);
+                                drawn += 1;
+                            }
+                        }
+                    } else {
+                        for dy in dy_start..dy_end {
+                            let document_y = cell_y0 + dy;
+                            let rel_y = document_y - buffer_y;
+                            if rel_y % step != 0 {
                                 continue;
                             }
-                            let (local_x, local_y) =
-                                ((local_x / step) as u32, (local_y / step) as u32);
-                            if local_x >= buffer_width || local_y >= buffer_height {
+                            let local_y = (rel_y / step) as u32;
+                            if local_y >= buffer_height {
                                 continue;
                             }
-                            let selection =
-                                coverage(document_x as f64 + 0.5, document_y as f64 + 0.5)
-                                    .clamp(0.0, 1.0);
-                            if selection <= 0.0 {
-                                continue;
+                            let py = document_y as f64 + 0.5;
+                            for dx in dx_start..dx_end {
+                                let document_x = cell_x0 + dx;
+                                let rel_x = document_x - buffer_x;
+                                if rel_x % step != 0 {
+                                    continue;
+                                }
+                                let local_x = (rel_x / step) as u32;
+                                if local_x >= buffer_width {
+                                    continue;
+                                }
+                                let selection =
+                                    coverage(document_x as f64 + 0.5, py).clamp(0.0, 1.0);
+                                if selection <= 0.0 {
+                                    continue;
+                                }
+                                let src = if selection >= 1.0 {
+                                    full_source
+                                } else {
+                                    premultiply([
+                                        color[0],
+                                        color[1],
+                                        color[2],
+                                        color[3] * selection,
+                                    ])
+                                };
+                                buffer.blend_at(local_x, local_y, src);
+                                drawn += 1;
                             }
-                            let source = if selection >= 1.0 {
-                                premultiply(color)
-                            } else {
-                                premultiply([color[0], color[1], color[2], color[3] * selection])
-                            };
-                            buffer.blend_at(local_x, local_y, source);
-                            drawn += 1;
                         }
                     }
                 }
