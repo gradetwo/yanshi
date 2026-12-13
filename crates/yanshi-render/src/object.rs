@@ -1536,7 +1536,11 @@ pub fn object_bbox(object: &Object) -> Option<Bbox> {
 /// 图层的效果包围盒 = 其存活对象包围盒的并集（未知包围盒的对象使结果保守为整层）。
 pub fn layer_bbox(state: &yanshi_core::DocumentState, layer_id: &str) -> Option<Bbox> {
     let mut union: Option<Bbox> = None;
-    for object in state.objects_in_layer(layer_id) {
+    for object in state
+        .objects
+        .values()
+        .filter(|object| object.deleted_by.is_none() && object.layer_id == layer_id)
+    {
         match object_bbox(object) {
             Some(bbox) if bbox.w > 0.0 && bbox.h > 0.0 => {
                 union = Some(match union {

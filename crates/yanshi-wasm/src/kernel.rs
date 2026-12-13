@@ -756,6 +756,9 @@ impl Kernel {
             }
             expected += 1;
         }
+        let need_prev = atoms
+            .iter()
+            .any(|atom| yanshi_core::fold::atom_needs_previous_state(atom.kind));
         let mut appended: Vec<Atom> = Vec::with_capacity(atoms.len());
         let mut duplicates = 0u64;
         for atom in atoms {
@@ -776,6 +779,11 @@ impl Kernel {
                 }
             }
         }
+        let previous = if need_prev && !appended.is_empty() {
+            Some(self.state.clone())
+        } else {
+            None
+        };
         let warnings = if appended.is_empty() {
             Vec::new()
         } else {
@@ -797,7 +805,7 @@ impl Kernel {
         let mut bbox: Option<Bbox> = None;
         let mut kind = DirtyKind::None;
         for atom in &appended {
-            let dirty = plan_dirty_with_log(&self.state, None, &self.log, atom);
+            let dirty = plan_dirty_with_log(&self.state, previous.as_ref(), &self.log, atom);
             for tile in self.renderer.apply_dirty(&self.state, &dirty) {
                 tile_set.insert(tile);
             }

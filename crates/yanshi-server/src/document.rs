@@ -921,6 +921,14 @@ impl Document {
                 head_seq: self.log.head_seq(),
             });
         }
+        let need_prev = atoms
+            .iter()
+            .any(|atom| yanshi_core::fold::atom_needs_previous_state(atom.kind));
+        let previous = if need_prev {
+            Some(self.state.clone())
+        } else {
+            None
+        };
         let base_seq = self.state.head_seq;
         let mut work_state = std::mem::replace(&mut self.state, DocumentState::empty());
         let mut outcomes: Vec<SegmentAtomOutcome> = Vec::with_capacity(atoms.len());
@@ -1023,7 +1031,7 @@ impl Document {
         let dirty_started = std::time::Instant::now();
         let mut tile_set: std::collections::BTreeSet<TileKey> = std::collections::BTreeSet::new();
         for (committed_index, appended) in committed.iter().enumerate() {
-            let dirty = plan_dirty_with_log(&self.state, None, &self.log, appended);
+            let dirty = plan_dirty_with_log(&self.state, previous.as_ref(), &self.log, appended);
             let tiles = self.renderer.apply_dirty(&self.state, &dirty);
             let preview_dirty = if tiles.is_empty() && atom_cannot_change_pixels(appended.kind) {
                 PreviewDirty::Clean

@@ -518,6 +518,8 @@ impl IncrementalFolder {
         base.head_seq = base.head_seq.max(atom.seq);
         base.head_atom = Some(atom.id.clone());
         self.append_head_seq = Some(atom.seq);
+        self.incremental_steps += 1;
+        self.replayed_atoms += 1;
         if !warnings.is_empty() {
             self.append_warnings.extend(warnings);
             if self.append_warnings.len() > MAX_FOLD_WARNINGS {

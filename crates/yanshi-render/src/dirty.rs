@@ -177,7 +177,12 @@ pub fn plan_dirty(
         AtomKind::CreateDocument => DirtySet::none(),
         AtomKind::CreateLayer => {
             let layer_id = atom.layer_id();
-            let has_objects = layer_id.is_some_and(|id| !state.objects_in_layer(id).is_empty());
+            let has_objects = layer_id.is_some_and(|id| {
+                state
+                    .objects
+                    .values()
+                    .any(|object| object.deleted_by.is_none() && object.layer_id == id)
+            });
             if has_objects {
                 DirtySet::whole_document(state, "create_layer 覆盖了已有对象")
             } else {
@@ -486,9 +491,24 @@ pub fn mask_host_layers_of(state: &DocumentState, object_id: &str) -> Vec<String
 }
 
 fn mask_host_bbox(state: &DocumentState, object_id: &str) -> Option<Bbox> {
+    if state.masks.is_empty() {
+        return None;
+    }
     let mut acc: Option<Bbox> = None;
-    for host in mask_host_layers_of(state, object_id) {
-        if let Some(candidate) = layer_bbox(state, &host) {
+    for layer in state.layers.values() {
+        if layer.deleted_by.is_some() {
+            continue;
+        }
+        let Some(mask_id) = layer.mask_id.as_deref() else {
+            continue;
+        };
+        let Some(mask) = state.masks.get(mask_id) else {
+            continue;
+        };
+        if mask.is_deleted() || mask_referenced_object(&mask.shape) != Some(object_id) {
+            continue;
+        }
+        if let Some(candidate) = layer_bbox(state, &layer.id) {
             acc = Some(match acc {
                 Some(current) => current.union(&candidate),
                 None => candidate,
