@@ -14734,6 +14734,270 @@ unsafe fn find_next_ms_active_col_sse2(
     find_next_ms_active_col_scalar(row0, row1, threshold, i, n, want_ge)
 }
 
+/// Marks interior edge pixels `x in 1..w-1` where any 8-neighbor in `ref` or `cand`
+/// differs from the center alpha by `> 0.05` in `f64` (100% bit-exact with scalar `f64`).
+/// Uses AVX2/SSE2 3x3 min/max pre-filtering to skip flat/background blocks in ~12 ops.
+#[inline]
+pub fn mark_stroke_edge_row(
+    r_up: &[f32],
+    r_md: &[f32],
+    r_dn: &[f32],
+    c_up: &[f32],
+    c_md: &[f32],
+    c_dn: &[f32],
+    dst: &mut [u8],
+) {
+    let w = dst.len();
+    if w < 3 {
+        return;
+    }
+    debug_assert_eq!(r_up.len(), w);
+    debug_assert_eq!(r_md.len(), w);
+    debug_assert_eq!(r_dn.len(), w);
+    debug_assert_eq!(c_up.len(), w);
+    debug_assert_eq!(c_md.len(), w);
+    debug_assert_eq!(c_dn.len(), w);
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 is verified above and slice lengths match `w`.
+            unsafe {
+                mark_stroke_edge_row_avx2(r_up, r_md, r_dn, c_up, c_md, c_dn, dst);
+            }
+            return;
+        }
+        // SAFETY: SSE2 is baseline on x86_64 and slice lengths match `w`.
+        unsafe {
+            mark_stroke_edge_row_sse2(r_up, r_md, r_dn, c_up, c_md, c_dn, dst);
+        }
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    mark_stroke_edge_row_scalar(r_up, r_md, r_dn, c_up, c_md, c_dn, dst, 1, w - 1);
+}
+
+#[inline(always)]
+fn stroke_edge_px_exact(
+    r_up: &[f32],
+    r_md: &[f32],
+    r_dn: &[f32],
+    c_up: &[f32],
+    c_md: &[f32],
+    c_dn: &[f32],
+    x: usize,
+) -> u8 {
+    let rc = f64::from(r_md[x]);
+    if (f64::from(r_up[x - 1]) - rc).abs() > 0.05
+        || (f64::from(r_up[x]) - rc).abs() > 0.05
+        || (f64::from(r_up[x + 1]) - rc).abs() > 0.05
+        || (f64::from(r_md[x - 1]) - rc).abs() > 0.05
+        || (f64::from(r_md[x + 1]) - rc).abs() > 0.05
+        || (f64::from(r_dn[x - 1]) - rc).abs() > 0.05
+        || (f64::from(r_dn[x]) - rc).abs() > 0.05
+        || (f64::from(r_dn[x + 1]) - rc).abs() > 0.05
+    {
+        return 1;
+    }
+    let cc = f64::from(c_md[x]);
+    if (f64::from(c_up[x - 1]) - cc).abs() > 0.05
+        || (f64::from(c_up[x]) - cc).abs() > 0.05
+        || (f64::from(c_up[x + 1]) - cc).abs() > 0.05
+        || (f64::from(c_md[x - 1]) - cc).abs() > 0.05
+        || (f64::from(c_md[x + 1]) - cc).abs() > 0.05
+        || (f64::from(c_dn[x - 1]) - cc).abs() > 0.05
+        || (f64::from(c_dn[x]) - cc).abs() > 0.05
+        || (f64::from(c_dn[x + 1]) - cc).abs() > 0.05
+    {
+        return 1;
+    }
+    0
+}
+
+#[allow(dead_code, clippy::too_many_arguments)]
+#[inline]
+fn mark_stroke_edge_row_scalar(
+    r_up: &[f32],
+    r_md: &[f32],
+    r_dn: &[f32],
+    c_up: &[f32],
+    c_md: &[f32],
+    c_dn: &[f32],
+    dst: &mut [u8],
+    x_start: usize,
+    x_end: usize,
+) {
+    for (x, cell) in dst.iter_mut().enumerate().take(x_end).skip(x_start) {
+        *cell = stroke_edge_px_exact(r_up, r_md, r_dn, c_up, c_md, c_dn, x);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn mark_stroke_edge_row_avx2(
+    r_up: &[f32],
+    r_md: &[f32],
+    r_dn: &[f32],
+    c_up: &[f32],
+    c_md: &[f32],
+    c_dn: &[f32],
+    dst: &mut [u8],
+) {
+    use std::arch::x86_64::*;
+    let w = dst.len();
+    let thr = _mm256_set1_ps(0.0499f32);
+    let ru = r_up.as_ptr();
+    let rm = r_md.as_ptr();
+    let rd = r_dn.as_ptr();
+    let cu = c_up.as_ptr();
+    let cm = c_md.as_ptr();
+    let cd = c_dn.as_ptr();
+    let mut x = 1usize;
+    let end = w - 1;
+    while x + 8 <= end {
+        let a0 = _mm256_loadu_ps(ru.add(x - 1));
+        let a1 = _mm256_loadu_ps(ru.add(x));
+        let a2 = _mm256_loadu_ps(ru.add(x + 1));
+        let b0 = _mm256_loadu_ps(rm.add(x - 1));
+        let b1 = _mm256_loadu_ps(rm.add(x));
+        let b2 = _mm256_loadu_ps(rm.add(x + 1));
+        let d0 = _mm256_loadu_ps(rd.add(x - 1));
+        let d1 = _mm256_loadu_ps(rd.add(x));
+        let d2 = _mm256_loadu_ps(rd.add(x + 1));
+        let rmin = _mm256_min_ps(
+            _mm256_min_ps(_mm256_min_ps(a0, a1), _mm256_min_ps(a2, b0)),
+            _mm256_min_ps(
+                _mm256_min_ps(b1, b2),
+                _mm256_min_ps(_mm256_min_ps(d0, d1), d2),
+            ),
+        );
+        let rmax = _mm256_max_ps(
+            _mm256_max_ps(_mm256_max_ps(a0, a1), _mm256_max_ps(a2, b0)),
+            _mm256_max_ps(
+                _mm256_max_ps(b1, b2),
+                _mm256_max_ps(_mm256_max_ps(d0, d1), d2),
+            ),
+        );
+
+        let ca0 = _mm256_loadu_ps(cu.add(x - 1));
+        let ca1 = _mm256_loadu_ps(cu.add(x));
+        let ca2 = _mm256_loadu_ps(cu.add(x + 1));
+        let cb0 = _mm256_loadu_ps(cm.add(x - 1));
+        let cb1 = _mm256_loadu_ps(cm.add(x));
+        let cb2 = _mm256_loadu_ps(cm.add(x + 1));
+        let cd0 = _mm256_loadu_ps(cd.add(x - 1));
+        let cd1 = _mm256_loadu_ps(cd.add(x));
+        let cd2 = _mm256_loadu_ps(cd.add(x + 1));
+        let cmin = _mm256_min_ps(
+            _mm256_min_ps(_mm256_min_ps(ca0, ca1), _mm256_min_ps(ca2, cb0)),
+            _mm256_min_ps(
+                _mm256_min_ps(cb1, cb2),
+                _mm256_min_ps(_mm256_min_ps(cd0, cd1), cd2),
+            ),
+        );
+        let cmax = _mm256_max_ps(
+            _mm256_max_ps(_mm256_max_ps(ca0, ca1), _mm256_max_ps(ca2, cb0)),
+            _mm256_max_ps(
+                _mm256_max_ps(cb1, cb2),
+                _mm256_max_ps(_mm256_max_ps(cd0, cd1), cd2),
+            ),
+        );
+
+        let rdiff = _mm256_sub_ps(rmax, rmin);
+        let cdiff = _mm256_sub_ps(cmax, cmin);
+        let maybe = _mm256_or_ps(
+            _mm256_cmp_ps(rdiff, thr, _CMP_GT_OQ),
+            _mm256_cmp_ps(cdiff, thr, _CMP_GT_OQ),
+        );
+        let mut mask = _mm256_movemask_ps(maybe) as u32;
+        if mask != 0 {
+            while mask != 0 {
+                let k = mask.trailing_zeros() as usize;
+                dst[x + k] = stroke_edge_px_exact(r_up, r_md, r_dn, c_up, c_md, c_dn, x + k);
+                mask &= mask - 1;
+            }
+        }
+        x += 8;
+    }
+    mark_stroke_edge_row_scalar(r_up, r_md, r_dn, c_up, c_md, c_dn, dst, x, end);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn mark_stroke_edge_row_sse2(
+    r_up: &[f32],
+    r_md: &[f32],
+    r_dn: &[f32],
+    c_up: &[f32],
+    c_md: &[f32],
+    c_dn: &[f32],
+    dst: &mut [u8],
+) {
+    use std::arch::x86_64::*;
+    let w = dst.len();
+    let thr = _mm_set1_ps(0.0499f32);
+    let ru = r_up.as_ptr();
+    let rm = r_md.as_ptr();
+    let rd = r_dn.as_ptr();
+    let cu = c_up.as_ptr();
+    let cm = c_md.as_ptr();
+    let cd = c_dn.as_ptr();
+    let mut x = 1usize;
+    let end = w - 1;
+    while x + 4 <= end {
+        let a0 = _mm_loadu_ps(ru.add(x - 1));
+        let a1 = _mm_loadu_ps(ru.add(x));
+        let a2 = _mm_loadu_ps(ru.add(x + 1));
+        let b0 = _mm_loadu_ps(rm.add(x - 1));
+        let b1 = _mm_loadu_ps(rm.add(x));
+        let b2 = _mm_loadu_ps(rm.add(x + 1));
+        let d0 = _mm_loadu_ps(rd.add(x - 1));
+        let d1 = _mm_loadu_ps(rd.add(x));
+        let d2 = _mm_loadu_ps(rd.add(x + 1));
+        let rmin = _mm_min_ps(
+            _mm_min_ps(_mm_min_ps(a0, a1), _mm_min_ps(a2, b0)),
+            _mm_min_ps(_mm_min_ps(b1, b2), _mm_min_ps(_mm_min_ps(d0, d1), d2)),
+        );
+        let rmax = _mm_max_ps(
+            _mm_max_ps(_mm_max_ps(a0, a1), _mm_max_ps(a2, b0)),
+            _mm_max_ps(_mm_max_ps(b1, b2), _mm_max_ps(_mm_max_ps(d0, d1), d2)),
+        );
+
+        let ca0 = _mm_loadu_ps(cu.add(x - 1));
+        let ca1 = _mm_loadu_ps(cu.add(x));
+        let ca2 = _mm_loadu_ps(cu.add(x + 1));
+        let cb0 = _mm_loadu_ps(cm.add(x - 1));
+        let cb1 = _mm_loadu_ps(cm.add(x));
+        let cb2 = _mm_loadu_ps(cm.add(x + 1));
+        let cd0 = _mm_loadu_ps(cd.add(x - 1));
+        let cd1 = _mm_loadu_ps(cd.add(x));
+        let cd2 = _mm_loadu_ps(cd.add(x + 1));
+        let cmin = _mm_min_ps(
+            _mm_min_ps(_mm_min_ps(ca0, ca1), _mm_min_ps(ca2, cb0)),
+            _mm_min_ps(_mm_min_ps(cb1, cb2), _mm_min_ps(_mm_min_ps(cd0, cd1), cd2)),
+        );
+        let cmax = _mm_max_ps(
+            _mm_max_ps(_mm_max_ps(ca0, ca1), _mm_max_ps(ca2, cb0)),
+            _mm_max_ps(_mm_max_ps(cb1, cb2), _mm_max_ps(_mm_max_ps(cd0, cd1), cd2)),
+        );
+
+        let maybe = _mm_or_ps(
+            _mm_cmpgt_ps(_mm_sub_ps(rmax, rmin), thr),
+            _mm_cmpgt_ps(_mm_sub_ps(cmax, cmin), thr),
+        );
+        let mut mask = _mm_movemask_ps(maybe) as u32;
+        if mask != 0 {
+            while mask != 0 {
+                let k = mask.trailing_zeros() as usize;
+                dst[x + k] = stroke_edge_px_exact(r_up, r_md, r_dn, c_up, c_md, c_dn, x + k);
+                mask &= mask - 1;
+            }
+        }
+        x += 4;
+    }
+    mark_stroke_edge_row_scalar(r_up, r_md, r_dn, c_up, c_md, c_dn, dst, x, end);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -16781,5 +17045,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn mark_stroke_edge_row_matches_scalar_bitwise() {
+        let w = 47usize;
+        let mut r_up = vec![0.0f32; w];
+        let mut r_md = vec![0.0f32; w];
+        let mut r_dn = vec![0.0f32; w];
+        let c_up = vec![0.5f32; w];
+        let mut c_md = vec![0.5f32; w];
+        let mut c_dn = vec![0.5f32; w];
+        r_md[5] = 0.06;
+        r_up[17] = 0.051;
+        c_dn[29] = 0.56;
+        c_md[30] = 0.5499;
+        r_dn[45] = 0.2;
+        let mut d_simd = vec![0u8; w];
+        let mut d_scalar = vec![0u8; w];
+        mark_stroke_edge_row(&r_up, &r_md, &r_dn, &c_up, &c_md, &c_dn, &mut d_simd);
+        mark_stroke_edge_row_scalar(
+            &r_up,
+            &r_md,
+            &r_dn,
+            &c_up,
+            &c_md,
+            &c_dn,
+            &mut d_scalar,
+            1,
+            w - 1,
+        );
+        assert_eq!(d_simd, d_scalar);
     }
 }

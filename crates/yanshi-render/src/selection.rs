@@ -1341,32 +1341,94 @@ fn rasterize_base_shape(
             };
             let inside_u8: u8 = if invert { 0 } else { 255 };
             let outside_u8: u8 = if invert { 255 } else { 0 };
+            let ux0_i = ux0 as i64;
+            let ux0_f = ux0 as f64;
+            let ux1_f = (ux0_i + bw as i64) as f64;
+            let clamp_col = |xf: f64| -> usize {
+                let c = xf.clamp(ux0_f - 4.0, ux1_f + 4.0) as i64;
+                (c - ux0_i).clamp(0, bw as i64) as usize
+            };
             let eval_rect = |row_start: usize, rows: usize, band: &mut [u8]| {
+                if half == 0.0 {
+                    let in_l = clamp_col(bx.ceil());
+                    let in_r = clamp_col(bx1.floor() + 1.0).max(in_l);
+                    for rel_y in 0..rows {
+                        let y = (uy0 + (row_start + rel_y) as i32) as f64;
+                        let row = &mut band[rel_y * bw..(rel_y + 1) * bw];
+                        let dy = (by - y).max(y - by1);
+                        if dy > 0.0 {
+                            row.fill(outside_u8);
+                            continue;
+                        }
+                        if in_l > 0 {
+                            row[..in_l].fill(outside_u8);
+                        }
+                        if in_l < in_r {
+                            row[in_l..in_r].fill(inside_u8);
+                        }
+                        if in_r < bw {
+                            row[in_r..].fill(outside_u8);
+                        }
+                    }
+                    return;
+                }
+                let out_l = clamp_col((bx - half).floor() - 1.0);
+                let out_r = clamp_col((bx1 + half).ceil() + 1.0).max(out_l);
+                let deep_l = clamp_col((bx + half).ceil() + 1.0).clamp(out_l, out_r);
+                let deep_r = clamp_col((bx1 - half).floor() - 1.0).clamp(deep_l, out_r);
+                let eval_rect_strip =
+                    |row: &mut [u8], x_from: usize, x_to: usize, dy: f64, y_deep_in: bool| {
+                        for (xx, cell) in row.iter_mut().enumerate().take(x_to).skip(x_from) {
+                            let x = (ux0 + xx as i32) as f64;
+                            let dx = (bx - x).max(x - bx1);
+                            if y_deep_in && dx <= -half {
+                                *cell = inside_u8;
+                                continue;
+                            }
+                            let sdf = match (dx > 0.0, dy > 0.0) {
+                                (true, true) => (dx * dx + dy * dy).sqrt(),
+                                (true, false) => dx,
+                                (false, true) => dy,
+                                (false, false) => dx.max(dy),
+                            };
+                            let base = feather_coverage(sdf, feather);
+                            let c = clamp01(if invert { 1.0 - base } else { base });
+                            *cell = (c * 255.0).round().clamp(0.0, 255.0) as u8;
+                        }
+                    };
                 for rel_y in 0..rows {
                     let y = (uy0 + (row_start + rel_y) as i32) as f64;
                     let row = &mut band[rel_y * bw..(rel_y + 1) * bw];
                     let dy = (by - y).max(y - by1);
-                    if dy >= half && (half > 0.0 || dy > 0.0) {
+                    if dy >= half {
                         row.fill(outside_u8);
                         continue;
                     }
-                    let y_deep_in = dy <= -half && (half > 0.0 || dy <= 0.0);
-                    for (xx, cell) in row.iter_mut().enumerate() {
-                        let x = (ux0 + xx as i32) as f64;
-                        let dx = (bx - x).max(x - bx1);
-                        if y_deep_in && dx <= -half {
-                            *cell = inside_u8;
-                            continue;
+                    if out_l > 0 {
+                        row[..out_l].fill(outside_u8);
+                    }
+                    if out_r < bw {
+                        row[out_r..].fill(outside_u8);
+                    }
+                    let y_deep_in = dy <= -half;
+                    if y_deep_in {
+                        if deep_l < deep_r {
+                            row[deep_l..deep_r].fill(inside_u8);
                         }
-                        let sdf = match (dx > 0.0, dy > 0.0) {
-                            (true, true) => (dx * dx + dy * dy).sqrt(),
-                            (true, false) => dx,
-                            (false, true) => dy,
-                            (false, false) => dx.max(dy),
-                        };
-                        let base = feather_coverage(sdf, feather);
-                        let c = clamp01(if invert { 1.0 - base } else { base });
-                        *cell = (c * 255.0).round().clamp(0.0, 255.0) as u8;
+                        eval_rect_strip(row, out_l, deep_l, dy, true);
+                        eval_rect_strip(row, deep_r, out_r, dy, true);
+                    } else {
+                        let margin = (-dy).max(0.0);
+                        let mid_l = clamp_col((bx + margin).ceil() + 1.0).clamp(out_l, out_r);
+                        let mid_r = clamp_col((bx1 - margin).floor() - 1.0).clamp(mid_l, out_r);
+                        if mid_l < mid_r {
+                            let base = feather_coverage(dy, feather);
+                            let c = clamp01(if invert { 1.0 - base } else { base });
+                            let mid_u8 = (c * 255.0).round().clamp(0.0, 255.0) as u8;
+                            row[mid_l..mid_r].fill(mid_u8);
+                        }
+                        eval_rect_strip(row, out_l, mid_l, dy, false);
+                        eval_rect_strip(row, mid_r, out_r, dy, false);
                     }
                 }
             };
@@ -1392,6 +1454,7 @@ fn rasterize_base_shape(
                 let inv_b = 1.0 / b;
                 let two_inv_a = 2.0 * inv_a;
                 let two_inv_b = 2.0 * inv_b;
+                let c1 = two_inv_a * two_inv_a;
                 let min_ab = -a.min(b);
                 let feather = base_shape.feather;
                 let invert = base_shape.invert;
@@ -1400,27 +1463,71 @@ fn rasterize_base_shape(
                 } else {
                     0.0
                 };
+                let half_hi = half * 1.0001 + 1e-9;
+                let half_hi_sq = half_hi * half_hi;
                 let inside_u8: u8 = if invert { 0 } else { 255 };
                 let outside_u8: u8 = if invert { 255 } else { 0 };
+                let ux0_i = ux0 as i64;
+                let ux0_f = ux0 as f64;
+                let ux1_f = (ux0_i + bw as i64) as f64;
+                let clamp_col = |xf: f64| -> usize {
+                    let c = xf.clamp(ux0_f - 4.0, ux1_f + 4.0) as i64;
+                    (c - ux0_i).clamp(0, bw as i64) as usize
+                };
                 let eval_ellipse = |row_start: usize, rows: usize, band: &mut [u8]| {
-                    for rel_y in 0..rows {
-                        let y = (uy0 + (row_start + rel_y) as i32) as f64;
-                        let ny = (y - cy) * inv_b;
-                        let ny2 = ny * ny;
-                        let gy = two_inv_b * ny;
-                        let gy2 = gy * gy;
-                        let row = &mut band[rel_y * bw..(rel_y + 1) * bw];
-                        for (xx, cell) in row.iter_mut().enumerate() {
-                            let nx = ((ux0 + xx as i32) as f64 - cx) * inv_a;
-                            let f = nx * nx + ny2 - 1.0;
-                            let gx = two_inv_a * nx;
-                            let grad_sq = gx * gx + gy2;
-                            let sdf = if grad_sq > 0.0 && grad_sq.is_finite() {
-                                f / grad_sq.sqrt()
-                            } else {
-                                min_ab
+                    if half == 0.0 {
+                        for rel_y in 0..rows {
+                            let y = (uy0 + (row_start + rel_y) as i32) as f64;
+                            let ny = (y - cy) * inv_b;
+                            let ny2 = ny * ny;
+                            let row = &mut band[rel_y * bw..(rel_y + 1) * bw];
+                            if ny2 > 1.0 {
+                                row.fill(outside_u8);
+                                continue;
+                            }
+                            let span = a * (1.0 - ny2).sqrt();
+                            let mut lo = clamp_col((cx - span).ceil());
+                            let mut hi = clamp_col((cx + span).floor() + 1.0).max(lo);
+                            let is_in = |xx: usize| -> bool {
+                                let nx = ((ux0 + xx as i32) as f64 - cx) * inv_a;
+                                nx * nx + ny2 <= 1.0
                             };
-                            if half > 0.0 {
+                            while lo > 0 && is_in(lo - 1) {
+                                lo -= 1;
+                            }
+                            while lo < hi && !is_in(lo) {
+                                lo += 1;
+                            }
+                            while hi < bw && is_in(hi) {
+                                hi += 1;
+                            }
+                            while hi > lo && !is_in(hi - 1) {
+                                hi -= 1;
+                            }
+                            if lo > 0 {
+                                row[..lo].fill(outside_u8);
+                            }
+                            if lo < hi {
+                                row[lo..hi].fill(inside_u8);
+                            }
+                            if hi < bw {
+                                row[hi..].fill(outside_u8);
+                            }
+                        }
+                        return;
+                    }
+                    let eval_ell_strip =
+                        |row: &mut [u8], x_from: usize, x_to: usize, ny2: f64, gy2: f64| {
+                            for (xx, cell) in row.iter_mut().enumerate().take(x_to).skip(x_from) {
+                                let nx = ((ux0 + xx as i32) as f64 - cx) * inv_a;
+                                let f = nx * nx + ny2 - 1.0;
+                                let gx = two_inv_a * nx;
+                                let grad_sq = gx * gx + gy2;
+                                let sdf = if grad_sq > 0.0 && grad_sq.is_finite() {
+                                    f / grad_sq.sqrt()
+                                } else {
+                                    min_ab
+                                };
                                 if sdf <= -half {
                                     *cell = inside_u8;
                                 } else if sdf >= half {
@@ -1430,9 +1537,56 @@ fn rasterize_base_shape(
                                     let c = clamp01(if invert { 1.0 - base } else { base });
                                     *cell = (c * 255.0).round().clamp(0.0, 255.0) as u8;
                                 }
-                            } else {
-                                *cell = if sdf <= 0.0 { inside_u8 } else { outside_u8 };
                             }
+                        };
+                    for rel_y in 0..rows {
+                        let y = (uy0 + (row_start + rel_y) as i32) as f64;
+                        let ny = (y - cy) * inv_b;
+                        let ny2 = ny * ny;
+                        let gy = two_inv_b * ny;
+                        let gy2 = gy * gy;
+                        let row = &mut band[rel_y * bw..(rel_y + 1) * bw];
+                        let d0 = ny2 - 1.0;
+                        let b_coef = 2.0 * d0 - half_hi_sq * c1;
+                        let c_coef = d0 * d0 - half_hi_sq * gy2;
+                        let disc = b_coef * b_coef - 4.0 * c_coef;
+                        let center_needs_exact = ny == 0.0 && min_ab > -half;
+                        if disc <= 0.0 && !center_needs_exact {
+                            row.fill(if d0 > 0.0 { outside_u8 } else { inside_u8 });
+                            continue;
+                        }
+                        if disc > 0.0 {
+                            let s = disc.sqrt();
+                            let u_hi = (-b_coef + s) * 0.5;
+                            let u_lo = ((-b_coef - s) * 0.5).max(0.0);
+                            if u_hi <= 0.0 && !center_needs_exact {
+                                row.fill(if d0 > 0.0 { outside_u8 } else { inside_u8 });
+                                continue;
+                            }
+                            let dx_outer = a * u_hi.max(0.0).sqrt() + 2.0;
+                            let out_l = clamp_col((cx - dx_outer).floor());
+                            let out_r = clamp_col((cx + dx_outer).ceil() + 1.0).max(out_l);
+                            if out_l > 0 {
+                                row[..out_l].fill(outside_u8);
+                            }
+                            if out_r < bw {
+                                row[out_r..].fill(outside_u8);
+                            }
+                            if u_lo > 0.0 && !center_needs_exact {
+                                let dx_inner = (a * u_lo.sqrt() - 2.0).max(0.0);
+                                let in_l = clamp_col((cx - dx_inner).ceil()).clamp(out_l, out_r);
+                                let in_r =
+                                    clamp_col((cx + dx_inner).floor() + 1.0).clamp(in_l, out_r);
+                                if in_l < in_r {
+                                    row[in_l..in_r].fill(inside_u8);
+                                }
+                                eval_ell_strip(row, out_l, in_l, ny2, gy2);
+                                eval_ell_strip(row, in_r, out_r, ny2, gy2);
+                            } else {
+                                eval_ell_strip(row, out_l, out_r, ny2, gy2);
+                            }
+                        } else {
+                            eval_ell_strip(row, 0, bw, ny2, gy2);
                         }
                     }
                 };
@@ -3719,6 +3873,56 @@ fn apply_mask_to_buffer_matches_scalar_coverage() {
                     (a - b).abs() < 1e-6,
                     "apply_mask_to_buffer mismatch for {shape_val} invert={invert}: {a} vs {b}"
                 );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn compiled_mask_rect_and_ellipse_fast_path_matches_naive_coverage() {
+    let shapes = [
+        serde_json::json!({"kind": "rect", "x": 23.3, "y": 31.7, "w": 180.4, "h": 145.6}),
+        serde_json::json!({"kind": "rect", "x": 100.0, "y": 100.0, "w": 8.0, "h": 12.0}),
+        serde_json::json!({"kind": "ellipse", "x": 23.3, "y": 31.7, "w": 180.4, "h": 145.6}),
+        serde_json::json!({"kind": "ellipse", "x": 100.0, "y": 100.0, "w": 8.0, "h": 12.0}),
+        serde_json::json!({"kind": "ellipse", "x": 40.0, "y": 60.0, "w": 180.0, "h": 30.0}),
+    ];
+    for shape in &shapes {
+        for &(feather, invert) in &[(0.0, false), (0.0, true), (18.0, false), (18.0, true)] {
+            let sel = Selection {
+                id: "parity-rect-ellipse".to_string(),
+                shape: shape.clone(),
+                feather,
+                mode: "new".to_string(),
+                invert,
+                linked_layer: None,
+                refined_edges: false,
+                blobs: Vec::new(),
+                patches: Vec::new(),
+                created_by: "test".to_string(),
+                deleted_by: None,
+            };
+            let compiled = CompiledMask::build(&sel, 256, 256, &|_| None);
+            let mut base_shape = SelectionShape::from_value(&sel.shape);
+            base_shape.feather = feather;
+            base_shape.invert = invert;
+            let [ux0, uy0, bw, bh] = compiled.bbox;
+            for yy in 0..bh {
+                for xx in 0..bw {
+                    let expected = (base_shape.coverage((ux0 + xx) as f64, (uy0 + yy) as f64)
+                        * 255.0)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                    let actual = compiled.grid[(yy as usize) * (bw as usize) + (xx as usize)];
+                    assert_eq!(
+                        actual,
+                        expected,
+                        "mismatch at ({}, {}) for shape={shape} feather={feather} invert={invert}",
+                        ux0 + xx,
+                        uy0 + yy
+                    );
+                }
             }
         }
     }

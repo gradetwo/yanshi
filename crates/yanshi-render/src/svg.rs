@@ -1494,122 +1494,189 @@ pub fn stroke_metrics(reference: &PremultImage, candidate: &PremultImage) -> Str
     debug_assert_eq!(reference.height, candidate.height);
     let (w, h) = (reference.width, reference.height);
     let n = w * h;
+    if n == 0 {
+        return StrokeMetrics {
+            e_interior: 0.0,
+            e_geom: 0.0,
+            e_support: 0.0,
+            normal_p95: 0.0,
+            radius: 0.0,
+            interior_px: 0,
+        };
+    }
     let mut edge_h = vec![0u8; n];
     let ref_pxs = reference.rgba.as_slice();
     let cand_pxs = candidate.rgba.as_slice();
-    // Pass 1: mark edge pixels (|a(neighbor) - a(center)| > 0.05 in either image)
-    // and horizontally dilate into `edge_h` in one sweep.
-    let mut edge_raw = vec![0u8; n];
-    for y in 0..h {
-        let y0 = y.saturating_sub(1);
-        let y1 = (y + 1).min(h - 1);
-        let row_off = y * w;
-        if y > 0 && y + 1 < h && w >= 3 {
-            let r_up = &ref_pxs[(y - 1) * w..y * w];
-            let r_md = &ref_pxs[row_off..row_off + w];
-            let r_dn = &ref_pxs[(y + 1) * w..(y + 2) * w];
-            let c_up = &cand_pxs[(y - 1) * w..y * w];
-            let c_md = &cand_pxs[row_off..row_off + w];
-            let c_dn = &cand_pxs[(y + 1) * w..(y + 2) * w];
-            let dst = &mut edge_raw[row_off..row_off + w];
-            for x in 1..w - 1 {
-                let rc = f64::from(r_md[x][3]);
-                let cc = f64::from(c_md[x][3]);
-                let r_edgy = (f64::from(r_up[x - 1][3]) - rc).abs() > 0.05
-                    || (f64::from(r_up[x][3]) - rc).abs() > 0.05
-                    || (f64::from(r_up[x + 1][3]) - rc).abs() > 0.05
-                    || (f64::from(r_md[x - 1][3]) - rc).abs() > 0.05
-                    || (f64::from(r_md[x + 1][3]) - rc).abs() > 0.05
-                    || (f64::from(r_dn[x - 1][3]) - rc).abs() > 0.05
-                    || (f64::from(r_dn[x][3]) - rc).abs() > 0.05
-                    || (f64::from(r_dn[x + 1][3]) - rc).abs() > 0.05;
-                if r_edgy {
-                    dst[x] = 1;
-                    continue;
+    // Pass 1: 3-row alpha ring buffer + SIMD 3x3 edge detection + 1-row horizontal dilation.
+    let mut r_ring = [vec![0.0f32; w], vec![0.0f32; w], vec![0.0f32; w]];
+    let mut c_ring = [vec![0.0f32; w], vec![0.0f32; w], vec![0.0f32; w]];
+    let mut r_minmax = [(f32::INFINITY, f32::NEG_INFINITY); 3];
+    let mut c_minmax = [(f32::INFINITY, f32::NEG_INFINITY); 3];
+    let mut row_nonzero = vec![false; h];
+    let load_alpha_row =
+        |y: usize, r_dst: &mut [f32], c_dst: &mut [f32]| -> ((f32, f32), (f32, f32), bool) {
+            let base = y * w;
+            let r_row = &ref_pxs[base..base + w];
+            let c_row = &cand_pxs[base..base + w];
+            let mut rmin = f32::INFINITY;
+            let mut rmax = f32::NEG_INFINITY;
+            let mut cmin = f32::INFINITY;
+            let mut cmax = f32::NEG_INFINITY;
+            let mut nz = false;
+            for x in 0..w {
+                let ra = r_row[x][3];
+                let ca = c_row[x][3];
+                r_dst[x] = ra;
+                c_dst[x] = ca;
+                if ra < rmin {
+                    rmin = ra;
                 }
-                let c_edgy = (f64::from(c_up[x - 1][3]) - cc).abs() > 0.05
-                    || (f64::from(c_up[x][3]) - cc).abs() > 0.05
-                    || (f64::from(c_up[x + 1][3]) - cc).abs() > 0.05
-                    || (f64::from(c_md[x - 1][3]) - cc).abs() > 0.05
-                    || (f64::from(c_md[x + 1][3]) - cc).abs() > 0.05
-                    || (f64::from(c_dn[x - 1][3]) - cc).abs() > 0.05
-                    || (f64::from(c_dn[x][3]) - cc).abs() > 0.05
-                    || (f64::from(c_dn[x + 1][3]) - cc).abs() > 0.05;
-                if c_edgy {
-                    dst[x] = 1;
+                if ra > rmax {
+                    rmax = ra;
+                }
+                if ca < cmin {
+                    cmin = ca;
+                }
+                if ca > cmax {
+                    cmax = ca;
+                }
+                if ra != 0.0 || ca != 0.0 {
+                    nz = true;
                 }
             }
+            ((rmin, rmax), (cmin, cmax), nz)
+        };
+    let (rm0, cm0, nz0) = load_alpha_row(0, &mut r_ring[0], &mut c_ring[0]);
+    r_minmax[0] = rm0;
+    c_minmax[0] = cm0;
+    row_nonzero[0] = nz0;
+    if h > 1 {
+        let (rm1, cm1, nz1) = load_alpha_row(1, &mut r_ring[1], &mut c_ring[1]);
+        r_minmax[1] = rm1;
+        c_minmax[1] = cm1;
+        row_nonzero[1] = nz1;
+    }
+    let mut edge_raw_row = vec![0u8; w];
+    for y in 0..h {
+        if y + 1 < h && y >= 1 {
+            let slot = (y + 1) % 3;
+            let (rm, cm, nz) = load_alpha_row(y + 1, &mut r_ring[slot], &mut c_ring[slot]);
+            r_minmax[slot] = rm;
+            c_minmax[slot] = cm;
+            row_nonzero[y + 1] = nz;
+        }
+        let y0 = y.saturating_sub(1);
+        let y1 = (y + 1).min(h - 1);
+        let s_up = y0 % 3;
+        let s_md = y % 3;
+        let s_dn = y1 % 3;
+        let r_lo = r_minmax[s_up].0.min(r_minmax[s_md].0).min(r_minmax[s_dn].0);
+        let r_hi = r_minmax[s_up].1.max(r_minmax[s_md].1).max(r_minmax[s_dn].1);
+        let c_lo = c_minmax[s_up].0.min(c_minmax[s_md].0).min(c_minmax[s_dn].0);
+        let c_hi = c_minmax[s_up].1.max(c_minmax[s_md].1).max(c_minmax[s_dn].1);
+        if (r_hi - r_lo) <= 0.0499f32 && (c_hi - c_lo) <= 0.0499f32 {
+            continue;
+        }
+        edge_raw_row.fill(0);
+        let r_up = &r_ring[s_up];
+        let r_md = &r_ring[s_md];
+        let r_dn = &r_ring[s_dn];
+        let c_up = &c_ring[s_up];
+        let c_md = &c_ring[s_md];
+        let c_dn = &c_ring[s_dn];
+        if w >= 3 {
+            crate::simd::mark_stroke_edge_row(
+                r_up,
+                r_md,
+                r_dn,
+                c_up,
+                c_md,
+                c_dn,
+                &mut edge_raw_row,
+            );
             for x in [0, w - 1] {
                 let x0 = x.saturating_sub(1);
                 let x1 = (x + 1).min(w - 1);
-                let rc = f64::from(r_md[x][3]);
-                let cc = f64::from(c_md[x][3]);
+                let rc = f64::from(r_md[x]);
+                let cc = f64::from(c_md[x]);
                 let mut edgy = false;
-                'b: for ny in y0..=y1 {
-                    let ny_off = ny * w;
-                    for nx in x0..=x1 {
-                        if (f64::from(ref_pxs[ny_off + nx][3]) - rc).abs() > 0.05
-                            || (f64::from(cand_pxs[ny_off + nx][3]) - cc).abs() > 0.05
-                        {
-                            edgy = true;
-                            break 'b;
-                        }
+                for nx in x0..=x1 {
+                    if (f64::from(r_up[nx]) - rc).abs() > 0.05
+                        || (f64::from(r_md[nx]) - rc).abs() > 0.05
+                        || (f64::from(r_dn[nx]) - rc).abs() > 0.05
+                        || (f64::from(c_up[nx]) - cc).abs() > 0.05
+                        || (f64::from(c_md[nx]) - cc).abs() > 0.05
+                        || (f64::from(c_dn[nx]) - cc).abs() > 0.05
+                    {
+                        edgy = true;
+                        break;
                     }
                 }
                 if edgy {
-                    dst[x] = 1;
+                    edge_raw_row[x] = 1;
                 }
             }
         } else {
             for x in 0..w {
                 let x0 = x.saturating_sub(1);
                 let x1 = (x + 1).min(w - 1);
-                let rc = f64::from(ref_pxs[row_off + x][3]);
-                let cc = f64::from(cand_pxs[row_off + x][3]);
+                let rc = f64::from(r_md[x]);
+                let cc = f64::from(c_md[x]);
                 let mut edgy = false;
-                'b2: for ny in y0..=y1 {
-                    let ny_off = ny * w;
-                    for nx in x0..=x1 {
-                        if (f64::from(ref_pxs[ny_off + nx][3]) - rc).abs() > 0.05
-                            || (f64::from(cand_pxs[ny_off + nx][3]) - cc).abs() > 0.05
-                        {
-                            edgy = true;
-                            break 'b2;
-                        }
+                for nx in x0..=x1 {
+                    if (f64::from(r_up[nx]) - rc).abs() > 0.05
+                        || (f64::from(r_md[nx]) - rc).abs() > 0.05
+                        || (f64::from(r_dn[nx]) - rc).abs() > 0.05
+                        || (f64::from(c_up[nx]) - cc).abs() > 0.05
+                        || (f64::from(c_md[nx]) - cc).abs() > 0.05
+                        || (f64::from(c_dn[nx]) - cc).abs() > 0.05
+                    {
+                        edgy = true;
+                        break;
                     }
                 }
                 if edgy {
-                    edge_raw[row_off + x] = 1;
+                    edge_raw_row[x] = 1;
                 }
             }
         }
         // Horizontal 1D dilation for this row
-        let raw_row = &edge_raw[row_off..row_off + w];
+        let row_off = y * w;
         let h_row = &mut edge_h[row_off..row_off + w];
         if w == 1 {
-            h_row[0] = raw_row[0];
-        } else if w >= 2 {
-            h_row[0] = raw_row[0] | raw_row[1];
+            h_row[0] = edge_raw_row[0];
+        } else {
+            h_row[0] = edge_raw_row[0] | edge_raw_row[1];
             for x in 1..w - 1 {
-                h_row[x] = raw_row[x - 1] | raw_row[x] | raw_row[x + 1];
+                h_row[x] = edge_raw_row[x - 1] | edge_raw_row[x] | edge_raw_row[x + 1];
             }
-            h_row[w - 1] = raw_row[w - 2] | raw_row[w - 1];
+            h_row[w - 1] = edge_raw_row[w - 2] | edge_raw_row[w - 1];
         }
     }
     // Pass 2: vertical 1D dilation + metric accumulation in one pass.
-    let mut errors: Vec<f64> = Vec::new();
+    let mut errors: Vec<f64> = Vec::with_capacity((n / 8).min(65536));
     let mut geom_num = 0.0f64;
     let mut geom_den = 0.0f64;
     let mut support_diff = 0usize;
     let mut support_union = 0usize;
-    for y in 0..h {
+    for (y, &has_nz) in row_nonzero.iter().enumerate().take(h) {
+        if !has_nz {
+            continue;
+        }
         let up_off = y.saturating_sub(1) * w;
         let md_off = y * w;
         let dn_off = (y + 1).min(h - 1) * w;
+        let ref_row = &ref_pxs[md_off..md_off + w];
+        let cand_row = &cand_pxs[md_off..md_off + w];
+        let eh_up = &edge_h[up_off..up_off + w];
+        let eh_md = &edge_h[md_off..md_off + w];
+        let eh_dn = &edge_h[dn_off..dn_off + w];
         for x in 0..w {
-            let i = md_off + x;
-            let ref_px = ref_pxs[i];
-            let cand_px = cand_pxs[i];
+            let ref_px = ref_row[x];
+            let cand_px = cand_row[x];
+            if ref_px[3] == 0.0 && cand_px[3] == 0.0 {
+                continue;
+            }
             let ra = f64::from(ref_px[3]);
             let ca = f64::from(cand_px[3]);
             geom_num += (ra - ca).abs();
@@ -1621,7 +1688,7 @@ pub fn stroke_metrics(reference: &PremultImage, candidate: &PremultImage) -> Str
                 if in_ref != in_cand {
                     support_diff += 1;
                 }
-                let is_edge = (edge_h[up_off + x] | edge_h[i] | edge_h[dn_off + x]) != 0;
+                let is_edge = (eh_up[x] | eh_md[x] | eh_dn[x]) != 0;
                 if !is_edge {
                     let err = (ra - ca)
                         .abs()
@@ -1708,27 +1775,78 @@ fn contour_normal_p95(
     if dabs.is_empty() {
         return 0.0;
     }
+    struct DabSeg {
+        ax: f64,
+        ay: f64,
+        abx: f64,
+        aby: f64,
+        len2: f64,
+        ra: f64,
+        dr: f64,
+        min_x: f64,
+        max_x: f64,
+        min_y: f64,
+        max_y: f64,
+        r_max: f64,
+    }
+    let segs: Vec<DabSeg> = dabs
+        .windows(2)
+        .map(|seg| {
+            let (a, ra) = seg[0];
+            let (b, rb) = seg[1];
+            let abx = b.0 - a.0;
+            let aby = b.1 - a.1;
+            DabSeg {
+                ax: a.0,
+                ay: a.1,
+                abx,
+                aby,
+                len2: abx * abx + aby * aby,
+                ra,
+                dr: rb - ra,
+                min_x: a.0.min(b.0),
+                max_x: a.0.max(b.0),
+                min_y: a.1.min(b.1),
+                max_y: a.1.max(b.1),
+                r_max: ra.max(rb),
+            }
+        })
+        .collect();
+    #[inline(always)]
+    fn eval_seg(p: Pt, s: &DabSeg) -> f64 {
+        let t = if s.len2 <= 1e-12 {
+            0.0
+        } else {
+            (((p.0 - s.ax) * s.abx + (p.1 - s.ay) * s.aby) / s.len2).clamp(0.0, 1.0)
+        };
+        let q = (s.ax + s.abx * t, s.ay + s.aby * t);
+        let r_at = s.ra + s.dr * t;
+        (dist(p, q) - r_at).abs()
+    }
     let mut deviations: Vec<f64> = Vec::new();
+    let mut last_best_idx = 0usize;
     for (contours, _alpha) in layers {
         for contour in *contours {
             for p in flatten_contour(contour) {
-                let mut best = f64::INFINITY;
-                if dabs.len() == 1 {
-                    best = (dist(p, dabs[0].0) - dabs[0].1).abs();
-                }
-                for seg in dabs.windows(2) {
-                    let (a, ra) = seg[0];
-                    let (b, rb) = seg[1];
-                    let ab = (b.0 - a.0, b.1 - a.1);
-                    let len2 = ab.0 * ab.0 + ab.1 * ab.1;
-                    let t = if len2 <= 1e-12 {
-                        0.0
-                    } else {
-                        (((p.0 - a.0) * ab.0 + (p.1 - a.1) * ab.1) / len2).clamp(0.0, 1.0)
-                    };
-                    let q = (a.0 + ab.0 * t, a.1 + ab.1 * t);
-                    let r_at = ra + (rb - ra) * t;
-                    best = best.min((dist(p, q) - r_at).abs());
+                let mut best = if dabs.len() == 1 {
+                    (dist(p, dabs[0].0) - dabs[0].1).abs()
+                } else {
+                    eval_seg(p, &segs[last_best_idx])
+                };
+                for (i, s) in segs.iter().enumerate() {
+                    let limit = best + s.r_max;
+                    if p.0 + limit < s.min_x
+                        || p.0 - limit > s.max_x
+                        || p.1 + limit < s.min_y
+                        || p.1 - limit > s.max_y
+                    {
+                        continue;
+                    }
+                    let d = eval_seg(p, s);
+                    if d < best {
+                        best = d;
+                        last_best_idx = i;
+                    }
                 }
                 if best.is_finite() {
                     deviations.push(best);
@@ -1739,8 +1857,10 @@ fn contour_normal_p95(
     if deviations.is_empty() {
         return 0.0;
     }
-    deviations.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let idx = ((deviations.len() as f64 * 0.95).ceil() as usize).clamp(1, deviations.len()) - 1;
+    deviations.select_nth_unstable_by(idx, |a, b| {
+        a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+    });
     deviations[idx]
 }
 
