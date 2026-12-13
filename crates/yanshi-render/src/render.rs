@@ -1976,7 +1976,7 @@ impl Renderer {
             (width as f64) * (step as f64) + 2.0,
             (height as f64) * (step as f64) + 2.0,
         );
-        // 单次 O(N) 按 layer_id 分组并按 (z_index, id) 排好序，消除每层多次 O(L*N) 全表重扫。
+        // 单次 O(N) 按 layer_id 分组并按 (z_index, seq, id) 排好序，消除每层多次 O(L*N) 全表重扫。
         let alive_layers = state.alive_layers();
         let mut alive_by_layer: std::collections::HashMap<&str, Vec<&Object>> =
             std::collections::HashMap::with_capacity(alive_layers.len());
@@ -1989,8 +1989,15 @@ impl Renderer {
             }
         }
         for objs in alive_by_layer.values_mut() {
-            if !objs.is_sorted_by(|a, b| (a.z_index, a.id.as_str()) <= (b.z_index, b.id.as_str())) {
-                objs.sort_by(|a, b| a.z_index.cmp(&b.z_index).then_with(|| a.id.cmp(&b.id)));
+            if !objs.is_sorted_by(|a, b| {
+                (a.z_index, a.seq, a.id.as_str()) <= (b.z_index, b.seq, b.id.as_str())
+            }) {
+                objs.sort_by(|a, b| {
+                    a.z_index
+                        .cmp(&b.z_index)
+                        .then_with(|| a.seq.cmp(&b.seq))
+                        .then_with(|| a.id.cmp(&b.id))
+                });
             }
         }
         let color_space = format!("{:?}", state.color_space);
