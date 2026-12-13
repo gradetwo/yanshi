@@ -1123,6 +1123,116 @@ pub fn dashed_line_clipped(
     (stamps, total)
 }
 
+/// 直接从 `&[StrokePoint]` 裁剪采样并写入可复用 `stamps` 缓冲（零中间 `Vec` 分配）。
+#[allow(clippy::too_many_arguments)]
+pub fn dashed_line_clipped_points_into(
+    points: &[crate::brush::StrokePoint],
+    spacing: f64,
+    dash: Option<f64>,
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+    stamps: &mut Vec<(f64, f64, f64)>,
+) -> usize {
+    stamps.clear();
+    let mut total = 0usize;
+    if points.is_empty() {
+        return 0;
+    }
+    let spacing = spacing.max(0.05);
+    let first = points[0];
+    if dash.map(|d| (0.0f64 % (d * 2.0)) < d).unwrap_or(true) {
+        total += 1;
+        if first.x >= min_x && first.x <= max_x && first.y >= min_y && first.y <= max_y {
+            stamps.push((first.x, first.y, first.pressure));
+        }
+    }
+    let mut next_at = spacing;
+    let mut arc = 0.0f64;
+    for window in points.windows(2) {
+        let a = window[0];
+        let b = window[1];
+        let (x0, y0, p0) = (a.x, a.y, a.pressure);
+        let (x1, y1, p1) = (b.x, b.y, b.pressure);
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let segment = (dx * dx + dy * dy).sqrt();
+        if segment <= f64::EPSILON {
+            continue;
+        }
+        let seg_end = arc + segment + 1e-9;
+        if next_at > seg_end {
+            arc += segment;
+            continue;
+        }
+        let Some((t_enter, t_exit)) =
+            clip_segment_to_aabb((x0, y0), (x1, y1), (min_x, min_y), (max_x, max_y))
+        else {
+            if let Some(d) = dash {
+                while next_at <= seg_end {
+                    if (next_at % (d * 2.0)) < d {
+                        total += 1;
+                    }
+                    next_at += spacing;
+                }
+            } else {
+                let steps = ((seg_end - next_at) / spacing).floor() as usize + 1;
+                total += steps;
+                next_at += steps as f64 * spacing;
+            }
+            arc += segment;
+            continue;
+        };
+        let enter_arc = arc + t_enter * segment - 1e-9;
+        let exit_arc = (arc + t_exit * segment + 1e-9).min(seg_end);
+        if next_at < enter_arc {
+            if let Some(d) = dash {
+                while next_at < enter_arc {
+                    if (next_at % (d * 2.0)) < d {
+                        total += 1;
+                    }
+                    next_at += spacing;
+                }
+            } else {
+                let skip = ((enter_arc - next_at) / spacing).floor() as usize;
+                total += skip;
+                next_at += skip as f64 * spacing;
+            }
+        }
+        let inv_seg = 1.0 / segment;
+        while next_at <= exit_arc {
+            let keep = dash.map(|d| (next_at % (d * 2.0)) < d).unwrap_or(true);
+            if keep {
+                total += 1;
+                let t = ((next_at - arc) * inv_seg).clamp(0.0, 1.0);
+                let px = x0 + dx * t;
+                let py = y0 + dy * t;
+                if px >= min_x && px <= max_x && py >= min_y && py <= max_y {
+                    stamps.push((px, py, p0 + (p1 - p0) * t));
+                }
+            }
+            next_at += spacing;
+        }
+        if next_at <= seg_end {
+            if let Some(d) = dash {
+                while next_at <= seg_end {
+                    if (next_at % (d * 2.0)) < d {
+                        total += 1;
+                    }
+                    next_at += spacing;
+                }
+            } else {
+                let skip = ((seg_end - next_at) / spacing).floor() as usize + 1;
+                total += skip;
+                next_at += skip as f64 * spacing;
+            }
+        }
+        arc += segment;
+    }
+    total
+}
+
 /// 变间距采样整条折线：步长 = `spacing × scale(弧长进度)`。
 pub fn dashed_line_variable(
     points: &[(f64, f64, f64)],

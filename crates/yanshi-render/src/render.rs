@@ -1345,16 +1345,19 @@ impl Renderer {
         object: &Object,
         brush: &BrushSpec,
         geometry: &StrokeGeometry,
-        appearance: &crate::brush::StrokeAppearance,
+        appearance: Option<&crate::brush::StrokeAppearance>,
         layer_buffer: &mut Buffer,
     ) -> usize {
+        static NO_VECTOR_RASTER_CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let canvas = (self.grid.width(), self.grid.height());
-        if std::env::var_os("YANSHI_VECTOR_RASTER_CACHE").is_some_and(|v| v == "0") {
+        if *NO_VECTOR_RASTER_CACHE.get_or_init(|| {
+            std::env::var_os("YANSHI_VECTOR_RASTER_CACHE").is_some_and(|v| v == "0")
+        }) {
             return crate::brush::stamp_stroke_configured_on(
                 layer_buffer,
                 brush,
                 geometry,
-                Some(appearance),
+                appearance,
                 None,
                 canvas,
             );
@@ -1368,7 +1371,7 @@ impl Renderer {
                 layer_buffer,
                 brush,
                 geometry,
-                Some(appearance),
+                appearance,
                 None,
                 canvas,
             );
@@ -1379,7 +1382,7 @@ impl Renderer {
             fingerprint,
             brush,
             geometry,
-            Some(appearance),
+            appearance,
             canvas,
         ) {
             layer_buffer.composite(buffer, BlendMode::Normal, 1.0);
@@ -1630,7 +1633,23 @@ impl Renderer {
         state: &yanshi_core::DocumentState,
         object: &yanshi_core::Object,
     ) -> std::sync::Arc<crate::prep_cache::PrepEntry> {
-        if self.prep_cache_enabled {
+        if self.prep_cache_enabled && object.current_version.is_some() {
+            if object.object_type != yanshi_core::ObjectType::Instance {
+                let hit = if let Ok(mut cache) = self.prep_cache.lock() {
+                    cache.lookup_plain_arc(object)
+                } else {
+                    None
+                };
+                if let Some(entry) = hit {
+                    return entry;
+                }
+                let entry =
+                    std::sync::Arc::new(crate::prep_cache::compute_prep_entry(state, object));
+                if let Ok(mut cache) = self.prep_cache.lock() {
+                    cache.insert_plain_arc(object, std::sync::Arc::clone(&entry));
+                }
+                return entry;
+            }
             if let Some(key) = crate::prep_cache::prep_key_for(state, object) {
                 let hit = if let Ok(mut cache) = self.prep_cache.lock() {
                     cache.lookup_arc(&key)
@@ -3912,6 +3931,12 @@ impl Renderer {
             .map(|s| s.active_count)
             .unwrap_or_else(|| order.iter().filter(|o| o.visible && o.enabled).count());
         track.visited_layers.insert(layer.id.as_str(), active_count);
+        let probe_on = stage_probe::enabled();
+        let layer_sels = if state.selections.is_empty() {
+            Vec::new()
+        } else {
+            layer_selections(state, &layer.id)
+        };
         let layer_bb = layer_buffer.bbox();
         let owned_candidates;
         let candidate_slice: Option<&[u32]> = match spatial {
@@ -3980,21 +4005,33 @@ impl Renderer {
                 }
             }
             track.rendered.insert(object.id.as_str());
-            let opacity = object
-                .data
-                .get("opacity")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.0) as f32;
             let primitive = &entry.primitive;
-            let probe_label = object_probe_label(object, primitive);
+            let opacity = if matches!(primitive, Primitive::Stroke { .. }) {
+                1.0f32
+            } else {
+                object
+                    .data
+                    .get("opacity")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0) as f32
+            };
+            let probe_label = if probe_on {
+                object_probe_label(object, primitive)
+            } else {
+                String::new()
+            };
             let mut probe_object_stage = stage_probe::Stage::start();
             match *primitive {
                 Primitive::Stroke {
                     ref geometry,
                     ref brush,
                 } => {
-                    let appearance = crate::brush::StrokeAppearance::from_data(&object.data);
-                    let clip = object_clip(state, &layer.id, object);
+                    let appearance = entry.appearance.as_ref();
+                    let clip = if layer_sels.is_empty() {
+                        None
+                    } else {
+                        object_clip_from_selections(&layer_sels, object)
+                    };
                     let coverage = clip.as_ref().map(|clip| {
                         let clip = clip.clone();
                         move |x: f64, y: f64| clip.coverage(x, y)
@@ -4006,7 +4043,7 @@ impl Renderer {
                         && layer.layer_type == yanshi_core::LayerType::Vector
                         && object.object_type == yanshi_core::ObjectType::Stroke
                         && brush.blend_mode == BlendMode::Normal
-                        && !appearance.active
+                        && appearance.is_none()
                         && coverage_ref.is_none();
                     let drawn = if via_cache {
                         self.stamp_stroke_via_cache(
@@ -4014,7 +4051,7 @@ impl Renderer {
                             object,
                             brush,
                             geometry,
-                            &appearance,
+                            appearance,
                             layer_buffer,
                         )
                     } else {
@@ -4022,7 +4059,7 @@ impl Renderer {
                             layer_buffer,
                             brush,
                             geometry,
-                            Some(&appearance),
+                            appearance,
                             coverage_ref,
                             (self.grid.width(), self.grid.height()),
                         )
@@ -4106,7 +4143,11 @@ impl Renderer {
                         coverage = crate::geometry::feather_coverage(&coverage, feather);
                     }
                     let mut t_shape_clip = stage_probe::Stage::start();
-                    let shape_clip = object_clip(state, &layer.id, object);
+                    let shape_clip = if layer_sels.is_empty() {
+                        None
+                    } else {
+                        object_clip_from_selections(&layer_sels, object)
+                    };
                     if let Some(clip) = &shape_clip {
                         clip_coverage(&mut coverage, clip);
                     }
@@ -6069,16 +6110,25 @@ impl<'a> PreparedScene<'a> {
             if obj.deleted_by.is_some() {
                 continue;
             }
-            if let Some(f) = obj
-                .data
-                .get("geometry")
-                .and_then(|g| g.get("feather"))
-                .or_else(|| obj.data.get("feather"))
-                .and_then(Value::as_f64)
-            {
-                if f > 0.0 {
-                    let radius = (f / 2.0).round().max(1.0) as u32;
-                    global_padding = global_padding.max(radius + 1);
+            if !matches!(
+                obj.object_type,
+                yanshi_core::ObjectType::Stroke
+                    | yanshi_core::ObjectType::RasterPatch
+                    | yanshi_core::ObjectType::Text
+                    | yanshi_core::ObjectType::Adjustment
+                    | yanshi_core::ObjectType::Filter
+            ) {
+                if let Some(f) = obj
+                    .data
+                    .get("geometry")
+                    .and_then(|g| g.get("feather"))
+                    .or_else(|| obj.data.get("feather"))
+                    .and_then(Value::as_f64)
+                {
+                    if f > 0.0 {
+                        let radius = (f / 2.0).round().max(1.0) as u32;
+                        global_padding = global_padding.max(radius + 1);
+                    }
                 }
             }
             match obj.object_type {
@@ -6740,6 +6790,11 @@ mod stage_probe {
         }
     }
 
+    /// wasm32 上探针恒关。
+    pub const fn enabled() -> bool {
+        false
+    }
+
     /// wasm32 上不记录对象耗时。
     #[derive(Default)]
     pub struct ObjectTimings;
@@ -7293,21 +7348,32 @@ pub fn premultiplied(color: LinearRgba) -> LinearRgba {
     premultiply(color)
 }
 
+fn object_clip_from_selections(
+    selections: &[(String, crate::selection::SelectionShape)],
+    object: &yanshi_core::Object,
+) -> Option<crate::selection::SelectionSet> {
+    let mut clip = crate::selection::SelectionSet::new();
+    let mut any = false;
+    for (created_by, shape) in selections {
+        if created_by.as_str() < object.created_by.as_str() {
+            clip.push(shape.clone());
+            any = true;
+        }
+    }
+    any.then_some(clip)
+}
+
 /// 本图层相关的选区（含各自 `created_by`，用于判定"晚于选区创建"）✓。
 pub fn object_clip(
     state: &DocumentState,
     layer_id: &str,
     object: &yanshi_core::Object,
 ) -> Option<crate::selection::SelectionSet> {
-    let mut clip = crate::selection::SelectionSet::new();
-    let mut any = false;
-    for (created_by, shape) in layer_selections(state, layer_id) {
-        if created_by.as_str() < object.created_by.as_str() {
-            clip.push(shape);
-            any = true;
-        }
+    if state.selections.is_empty() {
+        return None;
     }
-    any.then_some(clip)
+    let sels = layer_selections(state, layer_id);
+    object_clip_from_selections(&sels, object)
 }
 
 /// 把选区覆盖度**逐像素**乘进形状覆盖率 ✓ —— 选区外一个像素都不会被写 ✓。

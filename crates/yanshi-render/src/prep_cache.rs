@@ -53,6 +53,8 @@ pub struct PrepEntry {
     pub primitive: Primitive,
     /// 包围盒（文档坐标；`None` ⇒ 整层作用图元，循环不做几何裁剪）。
     pub bbox: Option<Bbox>,
+    /// 仅对激活外观的 `Stroke` 缓存解析结果（默认无外观为 `None`，零分配）。
+    pub appearance: Option<crate::brush::StrokeAppearance>,
 }
 
 /// 前置缓存的可观测读数（判据据此断言"二次渲染命中"）。
@@ -82,10 +84,22 @@ fn early_bbox_matches(entry: &EarlyBbox, object: &Object) -> bool {
         && entry.object_type == object_type_tag(object.object_type)
 }
 
+#[derive(Debug, Clone)]
+struct PlainPrepSlot {
+    version: String,
+    matrix: [u64; 6],
+    pivot: [u64; 2],
+    data_hash: u64,
+    object_type: u8,
+    entry: Arc<PrepEntry>,
+}
+
 /// 前置缓存本体（渲染器以 `Mutex` 持有，与 `below`/`above` 同例）。
 #[derive(Debug, Default)]
 pub struct PrepCache {
     map: HashMap<PrepCacheKey, Arc<PrepEntry>>,
+    /// 非 Instance 普通对象按 id 直查（命中时零 `String` 克隆、零 `PrepCacheKey` 构造）。
+    plain_by_id: HashMap<String, PlainPrepSlot>,
     /// 早裁包围盒（见 [`EarlyBbox`]）：键＝对象 id。
     bboxes: HashMap<String, EarlyBbox>,
     hits: u64,
@@ -131,6 +145,45 @@ impl PrepCache {
     /// 空缓存。
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 非 Instance 对象零分配查表（按 `&str` 索引并校验版本/变换/类型/数据哈希）。
+    pub fn lookup_plain_arc(&mut self, object: &Object) -> Option<Arc<PrepEntry>> {
+        let version = object.current_version.as_deref()?;
+        if let Some(slot) = self.plain_by_id.get(object.id.as_str()) {
+            if slot.version == version
+                && slot.object_type == object_type_tag(object.object_type)
+                && slot.matrix == object.transform.matrix.map(f64::to_bits)
+                && slot.pivot == object.transform.pivot.map(f64::to_bits)
+                && slot.data_hash == hash_data_value(&object.data)
+            {
+                self.hits += 1;
+                return Some(Arc::clone(&slot.entry));
+            }
+        }
+        self.misses += 1;
+        None
+    }
+
+    /// 存入非 Instance 对象前置条目（超限清空）。
+    pub fn insert_plain_arc(&mut self, object: &Object, entry: Arc<PrepEntry>) {
+        let Some(version) = object.current_version.clone() else {
+            return;
+        };
+        if self.plain_by_id.len() >= PREP_CACHE_CAP {
+            self.plain_by_id.clear();
+        }
+        self.plain_by_id.insert(
+            object.id.clone(),
+            PlainPrepSlot {
+                version,
+                matrix: object.transform.matrix.map(f64::to_bits),
+                pivot: object.transform.pivot.map(f64::to_bits),
+                data_hash: hash_data_value(&object.data),
+                object_type: object_type_tag(object.object_type),
+                entry,
+            },
+        );
     }
 
     /// 查（零深拷贝 `Arc`）：命中 ⇒ 计数并返回共享引用；未命中 ⇒ 计数并返回 `None`。
@@ -224,7 +277,7 @@ impl PrepCache {
         PrepCacheStats {
             hits: self.hits,
             misses: self.misses,
-            entries: self.map.len(),
+            entries: self.map.len() + self.plain_by_id.len(),
         }
     }
 }
@@ -234,53 +287,66 @@ pub fn prep_cache_enabled_from_env() -> bool {
     std::env::var_os("YANSHI_PREP_CACHE").is_none_or(|v| v != "0")
 }
 
+#[inline(always)]
+fn fnv1a_byte(mut h: u64, b: u8) -> u64 {
+    h ^= b as u64;
+    h.wrapping_mul(0x1000_0000_01b3)
+}
+
+#[inline(always)]
+fn fnv1a_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x1000_0000_01b3);
+    }
+    h
+}
+
+#[inline(always)]
+fn fnv1a_u64(h: u64, v: u64) -> u64 {
+    fnv1a_bytes(h, &v.to_le_bytes())
+}
+
 fn hash_data_value(value: &Value) -> u64 {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    fn walk<H: Hasher>(value: &Value, state: &mut H) {
+    fn walk(value: &Value, mut h: u64) -> u64 {
         match value {
-            Value::Null => 0u8.hash(state),
-            Value::Bool(b) => {
-                1u8.hash(state);
-                b.hash(state);
-            }
+            Value::Null => fnv1a_byte(h, 0),
+            Value::Bool(b) => fnv1a_byte(fnv1a_byte(h, 1), u8::from(*b)),
             Value::Number(n) => {
-                2u8.hash(state);
+                h = fnv1a_byte(h, 2);
                 if let Some(u) = n.as_u64() {
-                    0u8.hash(state);
-                    u.hash(state);
+                    fnv1a_u64(fnv1a_byte(h, 0), u)
                 } else if let Some(i) = n.as_i64() {
-                    1u8.hash(state);
-                    i.hash(state);
+                    fnv1a_u64(fnv1a_byte(h, 1), i as u64)
                 } else if let Some(f) = n.as_f64() {
-                    2u8.hash(state);
-                    f.to_bits().hash(state);
+                    fnv1a_u64(fnv1a_byte(h, 2), f.to_bits())
+                } else {
+                    h
                 }
             }
             Value::String(s) => {
-                3u8.hash(state);
-                s.hash(state);
+                h = fnv1a_u64(fnv1a_byte(h, 3), s.len() as u64);
+                fnv1a_bytes(h, s.as_bytes())
             }
             Value::Array(items) => {
-                4u8.hash(state);
-                items.len().hash(state);
+                h = fnv1a_u64(fnv1a_byte(h, 4), items.len() as u64);
                 for item in items {
-                    walk(item, state);
+                    h = walk(item, h);
                 }
+                h
             }
             Value::Object(map) => {
-                5u8.hash(state);
-                map.len().hash(state);
+                h = fnv1a_u64(fnv1a_byte(h, 5), map.len() as u64);
                 for (key, item) in map {
-                    key.hash(state);
-                    walk(item, state);
+                    h = fnv1a_u64(h, key.len() as u64);
+                    h = fnv1a_bytes(h, key.as_bytes());
+                    h = walk(item, h);
                 }
+                h
             }
         }
     }
-    let mut h = DefaultHasher::new();
-    walk(value, &mut h);
-    h.finish()
+    walk(value, 0xcbf2_9ce4_8422_2325)
 }
 
 fn object_type_tag(object_type: ObjectType) -> u8 {
@@ -364,8 +430,19 @@ pub fn compute_prep_entry(state: &DocumentState, object: &Object) -> PrepEntry {
     );
     let bbox = if affects_whole_layer {
         None
-    } else {
+    } else if object.object_type == ObjectType::Instance {
         object_bbox_in(state, object)
+    } else {
+        crate::object::bbox_of_primitive(&primitive)
     };
-    PrepEntry { primitive, bbox }
+    let appearance = if matches!(primitive, Primitive::Stroke { .. }) {
+        crate::brush::StrokeAppearance::from_data_if_active(&object.data)
+    } else {
+        None
+    };
+    PrepEntry {
+        primitive,
+        bbox,
+        appearance,
+    }
 }

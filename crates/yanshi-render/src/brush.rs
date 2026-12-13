@@ -274,6 +274,15 @@ pub struct StrokeAppearance {
 }
 
 impl StrokeAppearance {
+    /// 仅当存在且激活了外观参数时才构建 `StrokeAppearance`，否则零分配返回 `None`。
+    pub fn from_data_if_active(data: &Value) -> Option<StrokeAppearance> {
+        let appearance = data
+            .get("appearance")
+            .or_else(|| data.get("advanced").and_then(|v| v.get("appearance")))?;
+        let parsed = Self::from_appearance_value(appearance);
+        parsed.active.then_some(parsed)
+    }
+
     /// 由 `data.appearance`（或 `data.advanced.appearance`）解析 ✓。
     pub fn from_data(data: &Value) -> StrokeAppearance {
         let appearance = data
@@ -282,6 +291,10 @@ impl StrokeAppearance {
         let Some(appearance) = appearance else {
             return StrokeAppearance::default();
         };
+        Self::from_appearance_value(appearance)
+    }
+
+    fn from_appearance_value(appearance: &Value) -> StrokeAppearance {
         let curves = crate::curve::StrokeCurves::from_appearance(appearance);
         let dynamics = crate::dynamics::Dynamics::from_appearance(appearance);
         let paint = crate::paint::PaintSettings::from_appearance(appearance);
@@ -338,10 +351,6 @@ pub fn stamp_stroke_configured_on(
     } else {
         &stroke.points
     };
-    let samples: Vec<(f64, f64, f64)> = source
-        .iter()
-        .map(|point| (point.x, point.y, point.pressure))
-        .collect();
     let no_appearance = appearance.is_none_or(|a| !a.active);
     if no_appearance && brush.symmetry == Symmetry::None && brush.jitter <= 0.0 {
         let max_radius = brush.size / 2.0;
@@ -361,27 +370,39 @@ pub fn stamp_stroke_configured_on(
         } else {
             spacing
         };
-        let (visible_stamps, total_stamps) = crate::geometry::dashed_line_clipped(
-            &samples,
-            effective_spacing,
-            brush.dash,
-            min_x,
-            min_y,
-            max_x,
-            max_y,
-        );
-        if !visible_stamps.is_empty() {
-            match coverage {
-                Some(coverage) => {
-                    stamp_samples_clipped(buffer, brush, &visible_stamps, coverage);
-                }
-                None => {
-                    stamp_samples(buffer, brush, &visible_stamps);
+        thread_local! {
+            static STAMPS_SCRATCH: std::cell::RefCell<Vec<(f64, f64, f64)>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        return STAMPS_SCRATCH.with(|cell| {
+            let mut visible_stamps = cell.borrow_mut();
+            let total_stamps = crate::geometry::dashed_line_clipped_points_into(
+                source,
+                effective_spacing,
+                brush.dash,
+                min_x,
+                min_y,
+                max_x,
+                max_y,
+                &mut visible_stamps,
+            );
+            if !visible_stamps.is_empty() {
+                match coverage {
+                    Some(coverage) => {
+                        stamp_samples_clipped(buffer, brush, &visible_stamps, coverage);
+                    }
+                    None => {
+                        stamp_samples(buffer, brush, &visible_stamps);
+                    }
                 }
             }
-        }
-        return total_stamps;
+            total_stamps
+        });
     }
+    let samples: Vec<(f64, f64, f64)> = source
+        .iter()
+        .map(|point| (point.x, point.y, point.pressure))
+        .collect();
     let stamps = match appearance {
         Some(appearance)
             if appearance.active
@@ -902,8 +923,6 @@ pub fn stamp_samples_from(
         let cb = color[2];
         let ca = color[3];
         let pixels = buffer.pixels_mut();
-        let use_phase_slots = radius >= SMALL_BRUSH_RADIUS;
-        let mut phase_slots: [Option<(Vec<f32>, usize, usize)>; 16] = Default::default();
         DAB_CACHE.with(|cell| {
             let mut cache = cell.borrow_mut();
             for (offset, (x, y, pressure)) in stamps.iter().enumerate() {
@@ -946,33 +965,9 @@ pub fn stamp_samples_from(
                 }
                 let sub_x = (cx - radius) - x0 as f64;
                 let sub_y = (cy - radius) - y0 as f64;
-                let (mask_slice, w, h): (&[f32], usize, usize) =
-                    if use_phase_slots && !cache.pressure_mode {
-                        let sxq = ((sub_x * 4.0) as usize).min(3);
-                        let syq = ((sub_y * 4.0) as usize).min(3);
-                        let slot_idx = (sxq << 2) | syq;
-                        if phase_slots[slot_idx].is_none() {
-                            let (m, mw, mh) = cache.get_or_compute(
-                                radius,
-                                brush.hardness,
-                                sub_x,
-                                sub_y,
-                                *pressure as f32,
-                            );
-                            phase_slots[slot_idx] = Some((m.clone(), *mw as usize, *mh as usize));
-                        }
-                        let (ref m, mw, mh) = phase_slots[slot_idx].as_ref().unwrap();
-                        (m.as_slice(), *mw, *mh)
-                    } else {
-                        let (m, mw, mh) = cache.get_or_compute(
-                            radius,
-                            brush.hardness,
-                            sub_x,
-                            sub_y,
-                            *pressure as f32,
-                        );
-                        (m.as_slice(), *mw as usize, *mh as usize)
-                    };
+                let (m, mw, mh) =
+                    cache.get_or_compute(radius, brush.hardness, sub_x, sub_y, *pressure as f32);
+                let (mask_slice, w, h) = (m.as_slice(), *mw as usize, *mh as usize);
                 if step == 1 {
                     let ly_start = ly0.max(y0 - origin_y);
                     let ly_end = ly1.min(y0 + h as i64 - 1 - origin_y);
@@ -2452,37 +2447,39 @@ impl DabCache {
         );
         self.tick += 1;
         let tick = self.tick;
-        if let Some(entry) = self.map.get_mut(&key) {
-            self.hits += 1;
-            entry.last_used = tick;
-        } else {
-            self.misses += 1;
-            let (rq, hq, sxq, syq) = key;
-            let mask = compute_dab_mask(
-                rq as f64 / 2.0,
-                hq as f64 / 100.0,
-                sxq as f64 / 4.0,
-                syq as f64 / 4.0,
-            );
-            if self.map.len() >= MAX_CACHE_ENTRIES {
-                if let Some(victim) = self
-                    .map
-                    .iter()
-                    .min_by_key(|(_, e)| e.last_used)
-                    .map(|(k, _)| *k)
-                {
-                    self.map.remove(&victim);
-                }
+        if self.map.len() >= MAX_CACHE_ENTRIES && !self.map.contains_key(&key) {
+            if let Some(victim) = self
+                .map
+                .iter()
+                .min_by_key(|(_, e)| e.last_used)
+                .map(|(k, _)| *k)
+            {
+                self.map.remove(&victim);
             }
-            self.map.insert(
-                key,
-                DabEntry {
+        }
+        match self.map.entry(key) {
+            std::collections::hash_map::Entry::Occupied(occ) => {
+                self.hits += 1;
+                let entry = occ.into_mut();
+                entry.last_used = tick;
+                &entry.mask
+            }
+            std::collections::hash_map::Entry::Vacant(vac) => {
+                self.misses += 1;
+                let (rq, hq, sxq, syq) = key;
+                let mask = compute_dab_mask(
+                    rq as f64 / 2.0,
+                    hq as f64 / 100.0,
+                    sxq as f64 / 4.0,
+                    syq as f64 / 4.0,
+                );
+                &vac.insert(DabEntry {
                     mask,
                     last_used: tick,
-                },
-            );
+                })
+                .mask
+            }
         }
-        &self.map[&key].mask
     }
 
     /// 清空缓存（笔刷参数大变时调用）。
