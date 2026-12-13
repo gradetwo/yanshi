@@ -38,6 +38,26 @@ fn splitmix64(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
+#[inline(always)]
+fn linear_interval(a: f32, b: f32, limit: f32) -> (f32, f32) {
+    // Solve |a * dx + b| <= limit for dx.
+    if a.abs() < 1e-12 {
+        if b.abs() <= limit {
+            (f32::NEG_INFINITY, f32::INFINITY)
+        } else {
+            (1.0, -1.0)
+        }
+    } else {
+        let t0 = (-limit - b) / a;
+        let t1 = (limit - b) / a;
+        if t0 <= t1 {
+            (t0, t1)
+        } else {
+            (t1, t0)
+        }
+    }
+}
+
 /// 无锁可重入渲染单枚马克笔 dab（PF-04 + FG-01 纤维纹理调制）。
 pub fn render_dab_into(
     seed: u32,
@@ -47,7 +67,8 @@ pub fn render_dab_into(
     dab: &mut [u8],
 ) -> u32 {
     let size = size.clamp(1, MAX_DAB);
-    let bytes = (size * size * 4) as usize;
+    let size_usize = size as usize;
+    let bytes = size_usize * size_usize * 4;
     if dab.len() < bytes {
         return 0;
     }
@@ -68,34 +89,79 @@ pub fn render_dab_into(
     let nib_angle =
         ((splitmix64(&mut state) as u32) as f32 / u32::MAX as f32) * core::f32::consts::PI;
     let (sin_a, cos_a) = (libm::sinf(nib_angle), libm::cosf(nib_angle));
-    let nib_ratio = 0.42;
+    let nib_ratio = 0.42_f32;
+    let half_nib = half * nib_ratio;
     let layers = dst_a.clamp(0.0, 1.0);
     let darken = 1.0 - 0.38 * layers;
-    let mix = |tip: f32, dst: f32| (tip * 0.72 + dst * 0.28) * darken;
-    for y in 0..size {
-        for x in 0..size {
+    let r_u8 = (((tip_r * 0.72 + dst_r * 0.28) * darken) * 255.0).clamp(0.0, 255.0) as u8;
+    let g_u8 = (((tip_g * 0.72 + dst_g * 0.28) * darken) * 255.0).clamp(0.0, 255.0) as u8;
+    let b_u8 = (((tip_b * 0.72 + dst_b * 0.28) * darken) * 255.0).clamp(0.0, 255.0) as u8;
+    let load_clamped = load.min(1.0);
+    let grain_scale = 0.05 + 0.18 * texture;
+    let layer_scale = 0.82 + 0.18 * layers;
+
+    let out = &mut dab[..bytes];
+    for (y, row) in out.chunks_exact_mut(size_usize * 4).enumerate() {
+        let dy = y as f32 + 0.5 - half;
+        let dy_sin = dy * sin_a;
+        let dy_cos = dy * cos_a;
+        let (a_lo, a_hi) = linear_interval(cos_a, dy_sin, half);
+        let (b_lo, b_hi) = linear_interval(-sin_a, dy_cos, half_nib);
+        let dx_lo = a_lo.max(b_lo);
+        let dx_hi = a_hi.min(b_hi);
+        if dx_lo > dx_hi {
+            row.fill(0);
+            continue;
+        }
+        let x_lo = ((dx_lo + half - 0.5).floor() as i32 - 1).clamp(0, size_usize as i32) as usize;
+        let x_hi =
+            ((dx_hi + half - 0.5).ceil() as i32 + 2).clamp(x_lo as i32, size_usize as i32) as usize;
+        if x_lo >= x_hi {
+            row.fill(0);
+            continue;
+        }
+        if x_lo > 0 {
+            row[..x_lo * 4].fill(0);
+        }
+        if x_hi < size_usize {
+            row[x_hi * 4..].fill(0);
+        }
+        for (offset, px) in row[x_lo * 4..x_hi * 4]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let x = x_lo + offset;
             let dx = x as f32 + 0.5 - half;
-            let dy = y as f32 + 0.5 - half;
-            let along = dx * cos_a + dy * sin_a;
-            let across = -dx * sin_a + dy * cos_a;
+            let along = dx * cos_a + dy_sin;
+            let across = -dx * sin_a + dy_cos;
             let u = (along / half).abs();
-            let v = (across / (half * nib_ratio)).abs();
-            let cover = (1.0 - (u.max(v)).powi(4)).clamp(0.0, 1.0);
-            let bleed = (1.0 - u.max(v)).clamp(0.0, 1.0).powi(6) * 0.18;
-            let alpha_shape = (cover * 0.94 + bleed).clamp(0.0, 1.0);
-            let index = ((y * size + x) * 4) as usize;
-            if alpha_shape <= 0.0 {
-                dab[index..index + 4].fill(0);
+            let v = (across / half_nib).abs();
+            let m = u.max(v);
+            if m >= 1.0 {
+                px.fill(0);
                 continue;
             }
-            let coverage = (alpha_shape * pressure * load.min(1.0)).clamp(0.0, 1.0);
-            let grain = 1.0
-                - (0.05 + 0.18 * texture) * ((splitmix64(&mut state) >> 40) as f32 / 16_777_215.0);
-            dab[index] = ((mix(tip_r, dst_r) * 255.0).clamp(0.0, 255.0)) as u8;
-            dab[index + 1] = ((mix(tip_g, dst_g) * 255.0).clamp(0.0, 255.0)) as u8;
-            dab[index + 2] = ((mix(tip_b, dst_b) * 255.0).clamp(0.0, 255.0)) as u8;
-            let alpha = (coverage * (0.82 + 0.18 * layers) * grain).clamp(0.0, 1.0);
-            dab[index + 3] = (alpha * 255.0).clamp(0.0, 255.0) as u8;
+            let m2 = m * m;
+            let m4 = m2 * m2;
+            let cover = (1.0 - m4).clamp(0.0, 1.0);
+            let t = 1.0 - m;
+            let t2 = t * t;
+            let t4 = t2 * t2;
+            let bleed = (t4 * t2) * 0.18;
+            let alpha_shape = (cover * 0.94 + bleed).clamp(0.0, 1.0);
+            if alpha_shape <= 0.0 {
+                px.fill(0);
+                continue;
+            }
+            let coverage = (alpha_shape * pressure * load_clamped).clamp(0.0, 1.0);
+            let grain = 1.0 - grain_scale * ((splitmix64(&mut state) >> 40) as f32 / 16_777_215.0);
+            px[0] = r_u8;
+            px[1] = g_u8;
+            px[2] = b_u8;
+            let alpha = (coverage * layer_scale * grain).clamp(0.0, 1.0);
+            px[3] = (alpha * 255.0).clamp(0.0, 255.0) as u8;
         }
     }
     bytes as u32

@@ -59,17 +59,31 @@ pub fn render_dab_into(
     let g = (tip_g.clamp(0.0, 1.0) * 255.0).round() as u8;
     let b = (tip_b.clamp(0.0, 1.0) * 255.0).round() as u8;
     let a = (tip_a.clamp(0.0, 1.0) * 255.0).round() as u8;
-    const BAYER2X2: [[f32; 2]; 2] = [[0.25, 0.75], [0.75, 0.25]];
-    for y in 0..size {
-        for x in 0..size {
-            let index = ((y * size + x) * 4) as usize;
-            if texture > 0.0 && texture > BAYER2X2[(y & 1) as usize][(x & 1) as usize] {
-                dab[index..index + 4].fill(0);
+    let px = [r, g, b, a];
+    let out = &mut dab[..bytes];
+    if texture <= 0.25 {
+        for dst in out.as_chunks_mut::<4>().0.iter_mut() {
+            *dst = px;
+        }
+    } else if texture > 0.75 {
+        out.fill(0);
+    } else {
+        // 0.25 < texture <= 0.75: Bayer 2x2 threshold drops (x^y)&1 == 0 and keeps == 1.
+        let even_pair = [0, 0, 0, 0, r, g, b, a];
+        let odd_pair = [r, g, b, a, 0, 0, 0, 0];
+        let size_usize = size as usize;
+        for (y, row) in out.chunks_exact_mut(size_usize * 4).enumerate() {
+            let (pair, tail_px) = if (y & 1) == 0 {
+                (even_pair, [0, 0, 0, 0])
             } else {
-                dab[index] = r;
-                dab[index + 1] = g;
-                dab[index + 2] = b;
-                dab[index + 3] = a;
+                (odd_pair, px)
+            };
+            let (pairs, rem) = row.as_chunks_mut::<8>();
+            for dst in pairs.iter_mut() {
+                *dst = pair;
+            }
+            if rem.len() == 4 {
+                rem.copy_from_slice(&tail_px);
             }
         }
     }

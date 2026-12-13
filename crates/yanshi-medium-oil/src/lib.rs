@@ -13,42 +13,72 @@ const BRISTLE_MEAN: f32 = 0.775;
 
 const GRAIN_MEAN: f32 = 0.925;
 
-#[inline]
-fn oil_pattern(dx: f32, dy: f32, radius: f32, cos_a: f32, sin_a: f32) -> (f32, f32) {
-    let edge = (1.0 - (dx * dx + dy * dy).sqrt() / radius).clamp(0.0, 1.0);
-    let across = dx * cos_a + dy * sin_a;
+#[inline(always)]
+fn oil_bristle(dx: f32, dy_sin: f32, radius: f32, cos_a: f32) -> f32 {
+    let across = dx * cos_a + dy_sin;
     let ridge = ((across / radius) * BRISTLES * 0.5 + 0.5).fract();
-    let bristle = 0.55 + 0.45 * (3.0 * ridge * ridge - 2.0 * ridge * ridge * ridge);
-    (edge, bristle)
+    0.55 + 0.45 * (3.0 * ridge * ridge - 2.0 * ridge * ridge * ridge)
 }
 
-fn oil_flat_coverage(
+struct OilRadialCache {
     size: u32,
-    radius: f32,
-    cos_a: f32,
-    sin_a: f32,
-    pressure: f32,
-    load: f32,
-) -> f32 {
-    let mut weight_sum = 0.0_f32;
-    let mut coverage_sum = 0.0_f32;
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 + 0.5 - radius;
-            let dy = y as f32 + 0.5 - radius;
-            let (edge, bristle) = oil_pattern(dx, dy, radius, cos_a, sin_a);
-            if edge <= 0.0 {
-                continue;
-            }
-            let weight = edge.sqrt() * (0.75 + 0.45 * (1.0 - edge)) * pressure * load;
-            weight_sum += weight;
-            coverage_sum += (weight * bristle).clamp(0.0, 1.0);
+    /// Top-left quadrant `(edge_sqrt, rim_factor)` (0.0 when `edge <= 0.0`),
+    /// 8-way exact IEEE-754 symmetric across reflections and diagonal transpose.
+    quad: Vec<(f32, f32)>,
+    /// First inside `x` for each quadrant row `qy` (`q` if entire row is outside).
+    row_first: Vec<u16>,
+    /// Reused bristle scratch for `texture > 0.0` two-pass mean leveling.
+    bristles: Vec<f32>,
+}
+
+impl OilRadialCache {
+    const fn new() -> Self {
+        Self {
+            size: 0,
+            quad: Vec::new(),
+            row_first: Vec::new(),
+            bristles: Vec::new(),
         }
     }
-    if weight_sum > 0.0 {
-        coverage_sum / weight_sum
-    } else {
-        BRISTLE_MEAN
+
+    fn ensure(&mut self, size: u32) {
+        if self.size == size {
+            return;
+        }
+        self.size = size;
+        let size_usize = size as usize;
+        let q = size_usize.div_ceil(2);
+        let radius = size as f32 / 2.0;
+        let r2 = radius * radius;
+        self.quad.clear();
+        self.quad.resize(q * q, (0.0, 0.0));
+        self.row_first.clear();
+        self.row_first.resize(q, q as u16);
+        for qy in 0..q {
+            let dy = qy as f32 + 0.5 - radius;
+            let dy2 = dy * dy;
+            for qx in qy..q {
+                let dx = qx as f32 + 0.5 - radius;
+                let dist_sq = dx * dx + dy2;
+                let entry = if dist_sq >= r2 {
+                    (0.0, 0.0)
+                } else {
+                    let edge = (1.0 - dist_sq.sqrt() / radius).clamp(0.0, 1.0);
+                    if edge <= 0.0 {
+                        (0.0, 0.0)
+                    } else {
+                        (edge.sqrt(), 0.75 + 0.45 * (1.0 - edge))
+                    }
+                };
+                self.quad[qy * q + qx] = entry;
+                self.quad[qx * q + qy] = entry;
+            }
+        }
+        for qy in 0..q {
+            let row = &self.quad[qy * q..(qy + 1) * q];
+            let first = row.iter().position(|&(es, _)| es > 0.0).unwrap_or(q);
+            self.row_first[qy] = first as u16;
+        }
     }
 }
 
@@ -75,11 +105,12 @@ fn oil_dab_ptr_body() -> usize {
     core::ptr::addr_of!(DAB) as usize
 }
 
-#[inline]
+#[inline(always)]
 fn toward_mean(value: f32, mean: f32, t: f32) -> f32 {
     value + (mean - value) * t
 }
 
+#[inline(always)]
 fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
@@ -101,7 +132,8 @@ pub fn render_dab_into(
     dab: &mut [u8],
 ) -> u32 {
     let size = size.clamp(1, MAX_DAB);
-    let bytes = (size * size * 4) as usize;
+    let size_usize = size as usize;
+    let bytes = size_usize * size_usize * 4;
     if dab.len() < bytes {
         return 0;
     }
@@ -117,37 +149,140 @@ pub fn render_dab_into(
     }
     let radius = size as f32 / 2.0;
     let mut state = (seed as u64) ^ 0x9E37_79B9_7F4A_7C15;
-    let bristle_angle = bristle_angle(&mut state);
-    let (sin_a, cos_a) = (libm::sinf(bristle_angle), libm::cosf(bristle_angle));
-    let flat_level = if texture > 0.0 {
-        oil_flat_coverage(size, radius, cos_a, sin_a, pressure, load)
-    } else {
-        BRISTLE_MEAN
-    };
+    let angle = bristle_angle(&mut state);
+    let (sin_a, cos_a) = (libm::sinf(angle), libm::cosf(angle));
     let pull = (wetness * 0.65).clamp(0.0, 0.95);
-    let mix = |tip: f32, dst: f32| tip * (1.0 - pull) + dst * pull;
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 + 0.5 - radius;
-            let dy = y as f32 + 0.5 - radius;
-            let (edge, bristle) = oil_pattern(dx, dy, radius, cos_a, sin_a);
-            let index = ((y * size + x) * 4) as usize;
-            if edge <= 0.0 {
-                dab[index..index + 4].fill(0);
+    let inv_pull = 1.0 - pull;
+    let r_u8 = ((tip_r * inv_pull + dst_r * pull) * 255.0).clamp(0.0, 255.0) as u8;
+    let g_u8 = ((tip_g * inv_pull + dst_g * pull) * 255.0).clamp(0.0, 255.0) as u8;
+    let b_u8 = ((tip_b * inv_pull + dst_b * pull) * 255.0).clamp(0.0, 255.0) as u8;
+    let q = size_usize.div_ceil(2);
+    let out = &mut dab[..bytes];
+
+    thread_local! {
+        static OIL_CACHE: std::cell::RefCell<OilRadialCache> =
+            const { std::cell::RefCell::new(OilRadialCache::new()) };
+    }
+    OIL_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        cache.ensure(size);
+        let OilRadialCache {
+            ref quad,
+            ref row_first,
+            ref mut bristles,
+            ..
+        } = *cache;
+
+        if texture == 0.0 {
+            for (y, row) in out.chunks_exact_mut(size_usize * 4).enumerate() {
+                let qy = y.min(size_usize - 1 - y);
+                let x_start = row_first[qy] as usize;
+                if x_start >= q {
+                    row.fill(0);
+                    continue;
+                }
+                let x_end = size_usize - x_start;
+                if x_start > 0 {
+                    row[..x_start * 4].fill(0);
+                    row[x_end * 4..].fill(0);
+                }
+                let dy = y as f32 + 0.5 - radius;
+                let dy_sin = dy * sin_a;
+                let quad_row = &quad[qy * q..(qy + 1) * q];
+                for (offset, px) in row[x_start * 4..x_end * 4]
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .enumerate()
+                {
+                    let x = x_start + offset;
+                    let qx = x.min(size_usize - 1 - x);
+                    let (edge_sqrt, rim_factor) = quad_row[qx];
+                    let dx = x as f32 + 0.5 - radius;
+                    let bristle = oil_bristle(dx, dy_sin, radius, cos_a);
+                    let body = bristle * rim_factor;
+                    let coverage = (edge_sqrt * body * pressure * load).clamp(0.0, 1.0);
+                    let grain = 1.0 - 0.15 * ((splitmix64(&mut state) >> 40) as f32 / 16_777_215.0);
+                    px[0] = r_u8;
+                    px[1] = g_u8;
+                    px[2] = b_u8;
+                    px[3] = ((coverage * grain) * 255.0).clamp(0.0, 255.0) as u8;
+                }
+            }
+            return;
+        }
+
+        // texture > 0.0: pass 1 computes bristles + flat_level using cached radial table (0 sqrt).
+        bristles.clear();
+        let mut weight_sum = 0.0_f32;
+        let mut coverage_sum = 0.0_f32;
+        for y in 0..size_usize {
+            let qy = y.min(size_usize - 1 - y);
+            let x_start = row_first[qy] as usize;
+            if x_start >= q {
                 continue;
             }
-            let bristle = toward_mean(bristle, flat_level, texture);
-            let rim = 1.0 - edge;
-            let body = bristle * (0.75 + 0.45 * rim);
-            let coverage = (edge.sqrt() * body * pressure * load).clamp(0.0, 1.0);
-            let grain = 1.0 - 0.15 * ((splitmix64(&mut state) >> 40) as f32 / 16_777_215.0);
-            let grain = toward_mean(grain, GRAIN_MEAN, texture);
-            dab[index] = ((mix(tip_r, dst_r) * 255.0).clamp(0.0, 255.0)) as u8;
-            dab[index + 1] = ((mix(tip_g, dst_g) * 255.0).clamp(0.0, 255.0)) as u8;
-            dab[index + 2] = ((mix(tip_b, dst_b) * 255.0).clamp(0.0, 255.0)) as u8;
-            dab[index + 3] = ((coverage * grain) * 255.0).clamp(0.0, 255.0) as u8;
+            let x_end = size_usize - x_start;
+            let dy = y as f32 + 0.5 - radius;
+            let dy_sin = dy * sin_a;
+            let quad_row = &quad[qy * q..(qy + 1) * q];
+            for x in x_start..x_end {
+                let qx = x.min(size_usize - 1 - x);
+                let (edge_sqrt, rim_factor) = quad_row[qx];
+                let dx = x as f32 + 0.5 - radius;
+                let bristle = oil_bristle(dx, dy_sin, radius, cos_a);
+                let weight = edge_sqrt * rim_factor * pressure * load;
+                weight_sum += weight;
+                coverage_sum += (weight * bristle).clamp(0.0, 1.0);
+                bristles.push(bristle);
+            }
         }
-    }
+
+        let flat_level = if weight_sum > 0.0 {
+            coverage_sum / weight_sum
+        } else {
+            BRISTLE_MEAN
+        };
+
+        let mut cursor = 0usize;
+        for (y, row) in out.chunks_exact_mut(size_usize * 4).enumerate() {
+            let qy = y.min(size_usize - 1 - y);
+            let x_start = row_first[qy] as usize;
+            if x_start >= q {
+                row.fill(0);
+                continue;
+            }
+            let x_end = size_usize - x_start;
+            if x_start > 0 {
+                row[..x_start * 4].fill(0);
+                row[x_end * 4..].fill(0);
+            }
+            let count = x_end - x_start;
+            let row_bristles = &bristles[cursor..cursor + count];
+            cursor += count;
+            let quad_row = &quad[qy * q..(qy + 1) * q];
+            for (offset, (px, &bristle_raw)) in row[x_start * 4..x_end * 4]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(row_bristles.iter())
+                .enumerate()
+            {
+                let x = x_start + offset;
+                let qx = x.min(size_usize - 1 - x);
+                let (edge_sqrt, rim_factor) = quad_row[qx];
+                let bristle = toward_mean(bristle_raw, flat_level, texture);
+                let body = bristle * rim_factor;
+                let coverage = (edge_sqrt * body * pressure * load).clamp(0.0, 1.0);
+                let grain = 1.0 - 0.15 * ((splitmix64(&mut state) >> 40) as f32 / 16_777_215.0);
+                let grain = toward_mean(grain, GRAIN_MEAN, texture);
+                px[0] = r_u8;
+                px[1] = g_u8;
+                px[2] = b_u8;
+                px[3] = ((coverage * grain) * 255.0).clamp(0.0, 255.0) as u8;
+            }
+        }
+    });
     bytes as u32
 }
 

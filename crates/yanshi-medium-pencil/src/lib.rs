@@ -47,7 +47,8 @@ pub fn render_dab_into(
     dab: &mut [u8],
 ) -> u32 {
     let size = size.clamp(1, MAX_DAB);
-    let bytes = (size * size * 4) as usize;
+    let size_usize = size as usize;
+    let bytes = size_usize * size_usize * 4;
     if dab.len() < bytes {
         return 0;
     }
@@ -65,38 +66,100 @@ pub fn render_dab_into(
         return 0;
     }
     let half = size as f32 / 2.0;
+    let r2 = half * half;
     let mut state = (seed as u64) ^ 0x9E37_79B9_7F4A_7C15;
     let base_coarseness = 0.55 + 0.45 * ((splitmix64(&mut state) as u32) as f32 / u32::MAX as f32);
     let coarseness = (base_coarseness + texture * 0.25).clamp(0.0, 1.0);
     let pressure_curve = libm::powf(pressure, 1.5);
+    let load_clamped = load.min(1.0);
+    let p_scale = 1.0 - pressure * 0.55;
     let pull = (0.12 + wetness * 0.28).clamp(0.0, 0.5);
-    let mix = |tip: f32, dst: f32| tip * (1.0 - pull) + dst * pull;
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 + 0.5 - half;
-            let dy = y as f32 + 0.5 - half;
-            let distance = (dx * dx + dy * dy).sqrt();
-            let edge = (1.0 - distance / half).clamp(0.0, 1.0);
-            let index = ((y * size + x) * 4) as usize;
-            if edge <= 0.0 {
-                dab[index..index + 4].fill(0);
-                continue;
-            }
-            let soft = libm::powf(edge, 1.35);
-            let noise = (splitmix64(&mut state) >> 40) as f32 / 16_777_215.0;
-            let grain = 1.0 - coarseness * (1.0 - noise) * (1.0 - pressure * 0.55);
-            let sparse = if grain < 0.28 { 0.0 } else { grain };
-            let body = soft * sparse * pressure_curve * load.min(1.0);
-            if body <= 0.0 {
-                dab[index..index + 4].fill(0);
-                continue;
-            }
-            dab[index] = ((mix(tip_r, dst_r) * 255.0).clamp(0.0, 255.0)) as u8;
-            dab[index + 1] = ((mix(tip_g, dst_g) * 255.0).clamp(0.0, 255.0)) as u8;
-            dab[index + 2] = ((mix(tip_b, dst_b) * 255.0).clamp(0.0, 255.0)) as u8;
-            dab[index + 3] = ((body * tip_a).clamp(0.0, 1.0) * 255.0) as u8;
-        }
+    let inv_pull = 1.0 - pull;
+    let r_u8 = ((tip_r * inv_pull + dst_r * pull) * 255.0).clamp(0.0, 255.0) as u8;
+    let g_u8 = ((tip_g * inv_pull + dst_g * pull) * 255.0).clamp(0.0, 255.0) as u8;
+    let b_u8 = ((tip_b * inv_pull + dst_b * pull) * 255.0).clamp(0.0, 255.0) as u8;
+
+    // 8-way exact IEEE-754 octant symmetry: dx(x)^2 + dy(y)^2 is bit-identical across
+    // horizontal/vertical reflections and diagonal transpose, cutting sqrt + libm::powf by ~8x.
+    let q = size_usize.div_ceil(2);
+    thread_local! {
+        static SOFT_QUAD: std::cell::RefCell<(u32, Vec<f32>, Vec<u16>)> =
+            const { std::cell::RefCell::new((0, Vec::new(), Vec::new())) };
     }
+    SOFT_QUAD.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if guard.0 != size {
+            guard.0 = size;
+            guard.1.clear();
+            guard.1.resize(q * q, 0.0);
+            guard.2.clear();
+            guard.2.resize(q, q as u16);
+            for qy in 0..q {
+                let dy = qy as f32 + 0.5 - half;
+                let dy2 = dy * dy;
+                for qx in qy..q {
+                    let dx = qx as f32 + 0.5 - half;
+                    let dist_sq = dx * dx + dy2;
+                    let val = if dist_sq >= r2 {
+                        0.0
+                    } else {
+                        let edge = (1.0 - dist_sq.sqrt() / half).clamp(0.0, 1.0);
+                        if edge <= 0.0 {
+                            0.0
+                        } else {
+                            libm::powf(edge, 1.35)
+                        }
+                    };
+                    guard.1[qy * q + qx] = val;
+                    guard.1[qx * q + qy] = val;
+                }
+            }
+            for qy in 0..q {
+                let row_soft = &guard.1[qy * q..(qy + 1) * q];
+                let first = row_soft.iter().position(|&v| v > 0.0).unwrap_or(q);
+                guard.2[qy] = first as u16;
+            }
+        }
+        let soft_quad = guard.1.as_slice();
+        let row_first = guard.2.as_slice();
+        let out = &mut dab[..bytes];
+        for (y, row) in out.chunks_exact_mut(size_usize * 4).enumerate() {
+            let qy = y.min(size_usize - 1 - y);
+            let x_start = row_first[qy] as usize;
+            if x_start >= q {
+                row.fill(0);
+                continue;
+            }
+            let x_end = size_usize - x_start;
+            if x_start > 0 {
+                row[..x_start * 4].fill(0);
+                row[x_end * 4..].fill(0);
+            }
+            let soft_row = &soft_quad[qy * q..(qy + 1) * q];
+            for (offset, px) in row[x_start * 4..x_end * 4]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                let x = x_start + offset;
+                let qx = x.min(size_usize - 1 - x);
+                let soft = soft_row[qx];
+                let noise = (splitmix64(&mut state) >> 40) as f32 / 16_777_215.0;
+                let grain = 1.0 - coarseness * (1.0 - noise) * p_scale;
+                let sparse = if grain < 0.28 { 0.0 } else { grain };
+                let body = soft * sparse * pressure_curve * load_clamped;
+                if body <= 0.0 {
+                    px.fill(0);
+                    continue;
+                }
+                px[0] = r_u8;
+                px[1] = g_u8;
+                px[2] = b_u8;
+                px[3] = ((body * tip_a).clamp(0.0, 1.0) * 255.0) as u8;
+            }
+        }
+    });
     bytes as u32
 }
 
