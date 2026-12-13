@@ -3,6 +3,20 @@
 use crate::color::{u8x4_to_linear_premul_with_table, LinearRgba};
 use crate::half::{f16_bits_to_f32, f32_to_f16_bits};
 use std::collections::{HashMap, VecDeque};
+use std::sync::OnceLock;
+
+/// sRGB u8 → linear f16 位模式的静态查表（与 `f32_to_f16_bits(srgb_decode_table()[v])` 逐位一致）。
+fn srgb_decode_f16_table() -> &'static [u16; 256] {
+    static TABLE: OnceLock<[u16; 256]> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let decode = crate::color::srgb_decode_table();
+        let mut out = [0u16; 256];
+        for i in 0..256 {
+            out[i] = f32_to_f16_bits(decode[i]);
+        }
+        out
+    })
+}
 use yanshi_core::Bbox;
 
 /// 默认 tile 边长（像素）。
@@ -155,22 +169,57 @@ impl Tile {
 
     /// 导出为 u8 RGBA（显示空间）；`background` 为不透明底色。
     pub fn to_rgba8(&self, background: Option<[u8; 4]>) -> Vec<u8> {
-        let bg_linear = background.map(crate::color::background_linear_premul);
-        let table = crate::color::srgb_encode_table();
         let width = self.size as usize;
         let mut out = vec![0u8; width * width * 4];
-        for (src_pixel, dst_pixel) in self.pixels.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
-            let pixel = [
-                f16_bits_to_f32(src_pixel[0]),
-                f16_bits_to_f32(src_pixel[1]),
-                f16_bits_to_f32(src_pixel[2]),
-                f16_bits_to_f32(src_pixel[3]),
-            ];
-            let bytes = match bg_linear {
-                Some(bg) => crate::color::composite_over_linear_with(table, pixel, bg),
-                None => crate::color::linear_premul_to_u8x4_with(table, pixel),
-            };
-            dst_pixel.copy_from_slice(&bytes);
+        let table = crate::color::srgb_encode_table();
+        match background.map(crate::color::background_linear_premul) {
+            Some(bg) => {
+                let bg_bytes = crate::color::composite_over_linear_with(table, [0.0; 4], bg);
+                if !self.maybe_opaque {
+                    if bg_bytes != [0, 0, 0, 0] {
+                        for dst_pixel in out.chunks_exact_mut(4) {
+                            dst_pixel.copy_from_slice(&bg_bytes);
+                        }
+                    }
+                    return out;
+                }
+                for (src_pixel, dst_pixel) in
+                    self.pixels.chunks_exact(4).zip(out.chunks_exact_mut(4))
+                {
+                    if src_pixel == [0, 0, 0, 0] {
+                        dst_pixel.copy_from_slice(&bg_bytes);
+                        continue;
+                    }
+                    let pixel = [
+                        f16_bits_to_f32(src_pixel[0]),
+                        f16_bits_to_f32(src_pixel[1]),
+                        f16_bits_to_f32(src_pixel[2]),
+                        f16_bits_to_f32(src_pixel[3]),
+                    ];
+                    let bytes = crate::color::composite_over_linear_with(table, pixel, bg);
+                    dst_pixel.copy_from_slice(&bytes);
+                }
+            }
+            None => {
+                if !self.maybe_opaque {
+                    return out;
+                }
+                for (src_pixel, dst_pixel) in
+                    self.pixels.chunks_exact(4).zip(out.chunks_exact_mut(4))
+                {
+                    if src_pixel == [0, 0, 0, 0] {
+                        continue;
+                    }
+                    let pixel = [
+                        f16_bits_to_f32(src_pixel[0]),
+                        f16_bits_to_f32(src_pixel[1]),
+                        f16_bits_to_f32(src_pixel[2]),
+                        f16_bits_to_f32(src_pixel[3]),
+                    ];
+                    let bytes = crate::color::linear_premul_to_u8x4_with(table, pixel);
+                    dst_pixel.copy_from_slice(&bytes);
+                }
+            }
         }
         out
     }
@@ -183,12 +232,15 @@ impl Tile {
     /// 用 u8 RGBA（显示空间，直通 alpha）覆盖写入，用于 RasterPatch / import_image。
     pub fn blit_rgba8(&mut self, x0: i64, y0: i64, width: u32, height: u32, rgba8: &[u8]) {
         let decode_table = crate::color::srgb_decode_table();
+        let decode_f16 = srgb_decode_f16_table();
         let max_src_pixels = rgba8.len() / 4;
         if max_src_pixels == 0 {
             return;
         }
         let src_w = width as i64;
         let tile_s = self.size as i64;
+        let tile_initially_empty = !self.maybe_opaque;
+        const ONE_F16: u16 = 0x3c00;
 
         for row in 0..height {
             let row_start_pixel = (row * width) as usize;
@@ -218,32 +270,74 @@ impl Tile {
             }
 
             let tile_y = y as u32;
+            let dst_x0 = (x0 + i64::from(col_start)) as u32;
+            let count = (draw_col_end - col_start) as usize;
+            let src_start = (row_start_pixel + col_start as usize) * 4;
+            let dst_start = ((tile_y * self.size + dst_x0) * 4) as usize;
+            let src_row = &rgba8[src_start..src_start + count * 4];
+            let dst_row = &mut self.pixels[dst_start..dst_start + count * 4];
+
             let mut wrote_opaque = false;
-            for col in col_start..draw_col_end {
-                let index = (row_start_pixel + col as usize) * 4;
-                let pixel = [
-                    rgba8[index],
-                    rgba8[index + 1],
-                    rgba8[index + 2],
-                    rgba8[index + 3],
-                ];
-                if pixel[3] != 0 {
+            if tile_initially_empty {
+                for (src_px, dst_px) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+                    let a = src_px[3];
+                    if a == 0 {
+                        continue;
+                    }
                     wrote_opaque = true;
+                    if a == 255 {
+                        dst_px[0] = decode_f16[src_px[0] as usize];
+                        dst_px[1] = decode_f16[src_px[1] as usize];
+                        dst_px[2] = decode_f16[src_px[2] as usize];
+                        dst_px[3] = ONE_F16;
+                    } else {
+                        let source = u8x4_to_linear_premul_with_table(
+                            decode_table,
+                            [src_px[0], src_px[1], src_px[2], a],
+                        );
+                        dst_px[0] = f32_to_f16_bits(source[0]);
+                        dst_px[1] = f32_to_f16_bits(source[1]);
+                        dst_px[2] = f32_to_f16_bits(source[2]);
+                        dst_px[3] = f32_to_f16_bits(source[3]);
+                    }
                 }
-                let x = (x0 + col as i64) as u32;
-                let base = ((tile_y * self.size + x) * 4) as usize;
-                let backdrop = [
-                    f16_bits_to_f32(self.pixels[base]),
-                    f16_bits_to_f32(self.pixels[base + 1]),
-                    f16_bits_to_f32(self.pixels[base + 2]),
-                    f16_bits_to_f32(self.pixels[base + 3]),
-                ];
-                let source = u8x4_to_linear_premul_with_table(decode_table, pixel);
-                let result = crate::blend::over(source, backdrop);
-                self.pixels[base] = f32_to_f16_bits(result[0]);
-                self.pixels[base + 1] = f32_to_f16_bits(result[1]);
-                self.pixels[base + 2] = f32_to_f16_bits(result[2]);
-                self.pixels[base + 3] = f32_to_f16_bits(result[3]);
+            } else {
+                for (src_px, dst_px) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+                    let a = src_px[3];
+                    if a == 0 {
+                        continue;
+                    }
+                    wrote_opaque = true;
+                    if a == 255 {
+                        dst_px[0] = decode_f16[src_px[0] as usize];
+                        dst_px[1] = decode_f16[src_px[1] as usize];
+                        dst_px[2] = decode_f16[src_px[2] as usize];
+                        dst_px[3] = ONE_F16;
+                        continue;
+                    }
+                    let source = u8x4_to_linear_premul_with_table(
+                        decode_table,
+                        [src_px[0], src_px[1], src_px[2], a],
+                    );
+                    if dst_px == [0, 0, 0, 0] {
+                        dst_px[0] = f32_to_f16_bits(source[0]);
+                        dst_px[1] = f32_to_f16_bits(source[1]);
+                        dst_px[2] = f32_to_f16_bits(source[2]);
+                        dst_px[3] = f32_to_f16_bits(source[3]);
+                    } else {
+                        let backdrop = [
+                            f16_bits_to_f32(dst_px[0]),
+                            f16_bits_to_f32(dst_px[1]),
+                            f16_bits_to_f32(dst_px[2]),
+                            f16_bits_to_f32(dst_px[3]),
+                        ];
+                        let result = crate::blend::over(source, backdrop);
+                        dst_px[0] = f32_to_f16_bits(result[0]);
+                        dst_px[1] = f32_to_f16_bits(result[1]);
+                        dst_px[2] = f32_to_f16_bits(result[2]);
+                        dst_px[3] = f32_to_f16_bits(result[3]);
+                    }
+                }
             }
             if wrote_opaque {
                 self.maybe_opaque = true;

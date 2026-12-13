@@ -274,8 +274,11 @@ pub fn content_hash(bytes: &[u8]) -> String {
     format!("fnv1a64:{hash:016x}")
 }
 
-/// **★ 区域指纹 ✓ ★**（第 465 轮 ✓，#1 第一期重构为每层子哈希结构）：
-pub fn layer_fingerprint(state: &yanshi_core::DocumentState, layer: &yanshi_core::Layer) -> u64 {
+fn layer_fingerprint_with_objects(
+    state: &yanshi_core::DocumentState,
+    layer: &yanshi_core::Layer,
+    objects: &[&yanshi_core::Object],
+) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     layer.id.hash(&mut h);
@@ -288,12 +291,6 @@ pub fn layer_fingerprint(state: &yanshi_core::DocumentState, layer: &yanshi_core
     if let Some(mask) = layer.mask_id.as_deref().and_then(|m| state.masks.get(m)) {
         mask.hash_fingerprint(&mut h);
     }
-    let mut objects: Vec<&yanshi_core::Object> = state
-        .objects
-        .values()
-        .filter(|o| o.layer_id == layer.id && o.deleted_by.is_none())
-        .collect();
-    objects.sort_by(|a, b| a.id.cmp(&b.id));
     for object in objects {
         object.id.hash(&mut h);
         object.z_index.hash(&mut h);
@@ -308,24 +305,70 @@ pub fn layer_fingerprint(state: &yanshi_core::DocumentState, layer: &yanshi_core
     h.finish()
 }
 
+/// **★ 区域指纹 ✓ ★**（第 465 轮 ✓，#1 第一期重构为每层子哈希结构）：
+pub fn layer_fingerprint(state: &yanshi_core::DocumentState, layer: &yanshi_core::Layer) -> u64 {
+    let mut objects: Vec<&yanshi_core::Object> = state
+        .objects
+        .values()
+        .filter(|o| o.layer_id == layer.id && o.deleted_by.is_none())
+        .collect();
+    if !objects.is_sorted_by(|a, b| a.id <= b.id) {
+        objects.sort_by(|a, b| a.id.cmp(&b.id));
+    }
+    layer_fingerprint_with_objects(state, layer, &objects)
+}
+
 /// **文档指纹**：色彩空间＋底色＋各层子哈希（按层 id 排序）＋选区集合。
 pub fn region_fingerprint(state: &yanshi_core::DocumentState) -> u64 {
+    use std::collections::HashMap;
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     format!("{:?}", state.color_space).hash(&mut h);
     format!("{:?}", state.background).hash(&mut h);
-    let mut layers: Vec<&yanshi_core::Layer> = state.alive_layers();
-    layers.sort_by(|a, b| a.id.cmp(&b.id));
-    for layer in layers {
-        layer_fingerprint(state, layer).hash(&mut h);
-    }
-    let mut selections: Vec<String> = state
-        .selections
+
+    // `state.layers` 与 `state.objects` 均为按 id 排序的 BTreeMap：
+    // 单次 O(N) 按 layer_id 分组，避免对 L 个层做 O(L*N) 全表重扫。
+    let mut layers: Vec<&yanshi_core::Layer> = state
+        .layers
         .values()
-        .map(|selection| format!("{selection:?}"))
+        .filter(|layer| layer.deleted_by.is_none())
         .collect();
-    selections.sort();
-    selections.hash(&mut h);
+    if !layers.is_sorted_by(|a, b| a.id <= b.id) {
+        layers.sort_by(|a, b| a.id.cmp(&b.id));
+    }
+    let mut by_layer: HashMap<&str, Vec<&yanshi_core::Object>> =
+        HashMap::with_capacity(layers.len());
+    for object in state.objects.values() {
+        if object.deleted_by.is_none() {
+            by_layer
+                .entry(object.layer_id.as_str())
+                .or_default()
+                .push(object);
+        }
+    }
+    for layer in layers {
+        if let Some(objects) = by_layer.get_mut(layer.id.as_str()) {
+            if !objects.is_sorted_by(|a, b| a.id <= b.id) {
+                objects.sort_by(|a, b| a.id.cmp(&b.id));
+            }
+            layer_fingerprint_with_objects(state, layer, objects).hash(&mut h);
+        } else {
+            layer_fingerprint_with_objects(state, layer, &[]).hash(&mut h);
+        }
+    }
+
+    if state.selections.is_empty() {
+        let empty: &[String] = &[];
+        empty.hash(&mut h);
+    } else {
+        let mut selections: Vec<String> = state
+            .selections
+            .values()
+            .map(|selection| format!("{selection:?}"))
+            .collect();
+        selections.sort();
+        selections.hash(&mut h);
+    }
     h.finish()
 }
 

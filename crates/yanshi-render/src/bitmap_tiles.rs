@@ -85,24 +85,16 @@ impl BitmapIndex {
     }
 }
 
-/// **按区域从块拼出 RGBA8** ✓（第 164 轮 ✓）—— **(b2) 的数据侧另一半 ✓**（**纯函数 ✓，可判据 ✓**）。
-pub fn assemble_region(
+fn assemble_region_with<T: AsRef<[u8]>>(
     width: u32,
     height: u32,
-    tiles: &[Vec<u8>],
+    tiles: &[T],
     x: i64,
     y: i64,
     w: u32,
     h: u32,
 ) -> Option<Vec<u8>> {
-    let index = BitmapIndex {
-        v: BITMAP_INDEX_VERSION,
-        tile: BITMAP_TILE,
-        width,
-        height,
-        tiles: vec![String::new(); tiles.len()],
-    };
-    if !index.is_consistent() {
+    if width == 0 || height == 0 || tiles.len() != BitmapIndex::count(width, height) {
         return None;
     }
     if w == 0 || h == 0 {
@@ -121,21 +113,25 @@ pub fn assemble_region(
     let (tx, _ty) = BitmapIndex::grid(width, height);
     let tile_shift = 8u32;
     let tile_mask = 255u32;
+    let tx_usize = tx as usize;
+    let out_w_usize = out_w as usize;
     for row in 0..out_h {
         let sy = (y0 as u32) + row;
         let tile_cy = sy >> tile_shift;
         let in_tile_y = sy & tile_mask;
+        let tile_row = (tile_cy as usize) * tx_usize;
+        let dst_row = (row as usize) * out_w_usize;
         let mut col = 0u32;
         while col < out_w {
             let sx = (x0 as u32) + col;
             let tile_cx = sx >> tile_shift;
             let in_tile_x = sx & tile_mask;
-            let ti = (tile_cy as usize) * (tx as usize) + (tile_cx as usize);
-            let tile = tiles.get(ti)?;
+            let ti = tile_row + (tile_cx as usize);
+            let tile = tiles.get(ti)?.as_ref();
             let tile_w = (width - (tile_cx << tile_shift)).min(BITMAP_TILE);
             let run = (BITMAP_TILE - in_tile_x).min(out_w - col);
             let src = ((in_tile_y * tile_w + in_tile_x) as usize) * 4;
-            let dst = ((row as usize) * (out_w as usize) + (col as usize)) * 4;
+            let dst = (dst_row + (col as usize)) * 4;
             let len = (run as usize) * 4;
             if src + len > tile.len() || dst + len > out.len() {
                 return None;
@@ -145,6 +141,19 @@ pub fn assemble_region(
         }
     }
     Some(out)
+}
+
+/// **按区域从块拼出 RGBA8** ✓（第 164 轮 ✓）—— **(b2) 的数据侧另一半 ✓**（**纯函数 ✓，可判据 ✓**）。
+pub fn assemble_region(
+    width: u32,
+    height: u32,
+    tiles: &[Vec<u8>],
+    x: i64,
+    y: i64,
+    w: u32,
+    h: u32,
+) -> Option<Vec<u8>> {
+    assemble_region_with(width, height, tiles, x, y, w, h)
 }
 
 /// **把整幅 RGBA8 切成块** ✓（第 165 轮 ✓）—— **(b1) 导入侧的数据核心 ✓**（**纯函数 ✓**）。
@@ -186,12 +195,12 @@ pub fn assemble_region_sparse(
     if tile_indices.len() != tiles.len() {
         return None;
     }
-    let mut dense: Vec<Vec<u8>> = vec![Vec::new(); BitmapIndex::count(width, height)];
+    let mut dense: Vec<&[u8]> = vec![&[]; BitmapIndex::count(width, height)];
     for (slot, source) in tile_indices.iter().zip(tiles.iter()) {
         let entry = dense.get_mut(*slot)?;
-        *entry = source.clone();
+        *entry = source.as_slice();
     }
-    assemble_region(width, height, &dense, x, y, w, h)
+    assemble_region_with(width, height, &dense, x, y, w, h)
 }
 
 #[cfg(test)]
