@@ -14153,6 +14153,450 @@ unsafe fn rgba8_to_u16_shl7_row_sse2(dst: &mut [[u16; 4]], src: &[u8], count: us
     }
 }
 
+/// Bilinear linear-RGB f32 affine interior span sampler (100% bit-exact with scalar f64 math).
+/// Caller guarantees every pixel in `dx_start..dx_start + dst_row.len() / 3` maps to
+/// `0 <= x0 < sw - 1` and `0 <= y0 < sh - 1`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sample_affine_linear_interior_span(
+    src: &[f32],
+    sw: usize,
+    dst_row: &mut [f32],
+    dx_start: usize,
+    ox_base: f64,
+    step: f64,
+    ia: f64,
+    ib: f64,
+    row_sx: f64,
+    row_sy: f64,
+) {
+    let count = dst_row.len() / 3;
+    if count == 0 {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if count >= 4 && std::is_x86_feature_detected!("avx2") {
+            unsafe {
+                sample_affine_linear_interior_span_avx2(
+                    src, sw, dst_row, count, dx_start, ox_base, step, ia, ib, row_sx, row_sy,
+                );
+            }
+            return;
+        }
+        unsafe {
+            sample_affine_linear_interior_span_sse2(
+                src, sw, dst_row, count, dx_start, ox_base, step, ia, ib, row_sx, row_sy,
+            );
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
+    sample_affine_linear_interior_span_scalar(
+        src, sw, dst_row, count, dx_start, ox_base, step, ia, ib, row_sx, row_sy,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sample_affine_linear_interior_span_scalar(
+    src: &[f32],
+    sw: usize,
+    dst_row: &mut [f32],
+    count: usize,
+    dx_start: usize,
+    ox_base: f64,
+    step: f64,
+    ia: f64,
+    ib: f64,
+    row_sx: f64,
+    row_sy: f64,
+) {
+    let row_stride = sw * 3;
+    for i in 0..count {
+        let dx = dx_start + i;
+        let cx = ox_base + dx as f64 * step;
+        let sx = ia * cx + row_sx;
+        let sy = ib * cx + row_sy;
+        let x0 = sx.floor() as usize;
+        let y0 = sy.floor() as usize;
+        let fx = sx - x0 as f64;
+        let fy = sy - y0 as f64;
+        let inv_fx = 1.0 - fx;
+        let inv_fy = 1.0 - fy;
+        let w00 = inv_fx * inv_fy;
+        let w10 = fx * inv_fy;
+        let w01 = inv_fx * fy;
+        let w11 = fx * fy;
+        let i00 = y0 * row_stride + x0 * 3;
+        let i10 = i00 + 3;
+        let i01 = i00 + row_stride;
+        let i11 = i01 + 3;
+        let d = i * 3;
+        dst_row[d] = (src[i00] as f64 * w00
+            + src[i10] as f64 * w10
+            + src[i01] as f64 * w01
+            + src[i11] as f64 * w11) as f32;
+        dst_row[d + 1] = (src[i00 + 1] as f64 * w00
+            + src[i10 + 1] as f64 * w10
+            + src[i01 + 1] as f64 * w01
+            + src[i11 + 1] as f64 * w11) as f32;
+        dst_row[d + 2] = (src[i00 + 2] as f64 * w00
+            + src[i10 + 2] as f64 * w10
+            + src[i01 + 2] as f64 * w01
+            + src[i11 + 2] as f64 * w11) as f32;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn sample_affine_linear_interior_span_avx2(
+    src: &[f32],
+    sw: usize,
+    dst_row: &mut [f32],
+    count: usize,
+    dx_start: usize,
+    ox_base: f64,
+    step: f64,
+    ia: f64,
+    ib: f64,
+    row_sx: f64,
+    row_sy: f64,
+) {
+    use std::arch::x86_64::*;
+    let row_stride = sw * 3;
+    let s_ptr = src.as_ptr();
+    let d_ptr = dst_row.as_mut_ptr();
+    let v_ox = _mm256_set1_pd(ox_base);
+    let v_step = _mm256_set1_pd(step);
+    let v_ia = _mm256_set1_pd(ia);
+    let v_ib = _mm256_set1_pd(ib);
+    let v_rsx = _mm256_set1_pd(row_sx);
+    let v_rsy = _mm256_set1_pd(row_sy);
+    let v_one = _mm256_set1_pd(1.0);
+    let v_offsets = _mm256_setr_pd(0.0, 1.0, 2.0, 3.0);
+
+    let mut i = 0usize;
+    while i + 4 <= count {
+        let v_dx = _mm256_add_pd(_mm256_set1_pd((dx_start + i) as f64), v_offsets);
+        let v_cx = _mm256_add_pd(v_ox, _mm256_mul_pd(v_dx, v_step));
+        let v_sx = _mm256_add_pd(_mm256_mul_pd(v_ia, v_cx), v_rsx);
+        let v_sy = _mm256_add_pd(_mm256_mul_pd(v_ib, v_cx), v_rsy);
+        let v_x0 = _mm256_floor_pd(v_sx);
+        let v_y0 = _mm256_floor_pd(v_sy);
+        let v_fx = _mm256_sub_pd(v_sx, v_x0);
+        let v_fy = _mm256_sub_pd(v_sy, v_y0);
+        let v_ifx = _mm256_sub_pd(v_one, v_fx);
+        let v_ify = _mm256_sub_pd(v_one, v_fy);
+        let v_w00 = _mm256_mul_pd(v_ifx, v_ify);
+        let v_w10 = _mm256_mul_pd(v_fx, v_ify);
+        let v_w01 = _mm256_mul_pd(v_ifx, v_fy);
+        let v_w11 = _mm256_mul_pd(v_fx, v_fy);
+
+        let mut x0_a = [0.0f64; 4];
+        let mut y0_a = [0.0f64; 4];
+        let mut w00_a = [0.0f64; 4];
+        let mut w10_a = [0.0f64; 4];
+        let mut w01_a = [0.0f64; 4];
+        let mut w11_a = [0.0f64; 4];
+        _mm256_storeu_pd(x0_a.as_mut_ptr(), v_x0);
+        _mm256_storeu_pd(y0_a.as_mut_ptr(), v_y0);
+        _mm256_storeu_pd(w00_a.as_mut_ptr(), v_w00);
+        _mm256_storeu_pd(w10_a.as_mut_ptr(), v_w10);
+        _mm256_storeu_pd(w01_a.as_mut_ptr(), v_w01);
+        _mm256_storeu_pd(w11_a.as_mut_ptr(), v_w11);
+
+        for k in 0..4 {
+            let x0 = x0_a[k] as usize;
+            let y0 = y0_a[k] as usize;
+            let i00 = y0 * row_stride + x0 * 3;
+            let i10 = i00 + 3;
+            let i01 = i00 + row_stride;
+            let i11 = i01 + 3;
+            let p00 = _mm256_setr_pd(
+                *s_ptr.add(i00) as f64,
+                *s_ptr.add(i00 + 1) as f64,
+                *s_ptr.add(i00 + 2) as f64,
+                0.0,
+            );
+            let p10 = _mm256_setr_pd(
+                *s_ptr.add(i10) as f64,
+                *s_ptr.add(i10 + 1) as f64,
+                *s_ptr.add(i10 + 2) as f64,
+                0.0,
+            );
+            let p01 = _mm256_setr_pd(
+                *s_ptr.add(i01) as f64,
+                *s_ptr.add(i01 + 1) as f64,
+                *s_ptr.add(i01 + 2) as f64,
+                0.0,
+            );
+            let p11 = _mm256_setr_pd(
+                *s_ptr.add(i11) as f64,
+                *s_ptr.add(i11 + 1) as f64,
+                *s_ptr.add(i11 + 2) as f64,
+                0.0,
+            );
+            let acc = _mm256_add_pd(
+                _mm256_add_pd(
+                    _mm256_add_pd(
+                        _mm256_mul_pd(p00, _mm256_set1_pd(w00_a[k])),
+                        _mm256_mul_pd(p10, _mm256_set1_pd(w10_a[k])),
+                    ),
+                    _mm256_mul_pd(p01, _mm256_set1_pd(w01_a[k])),
+                ),
+                _mm256_mul_pd(p11, _mm256_set1_pd(w11_a[k])),
+            );
+            let f4 = _mm256_cvtpd_ps(acc);
+            let mut out = [0.0f32; 4];
+            _mm_storeu_ps(out.as_mut_ptr(), f4);
+            let d = (i + k) * 3;
+            *d_ptr.add(d) = out[0];
+            *d_ptr.add(d + 1) = out[1];
+            *d_ptr.add(d + 2) = out[2];
+        }
+        i += 4;
+    }
+    if i < count {
+        sample_affine_linear_interior_span_scalar(
+            src,
+            sw,
+            &mut dst_row[i * 3..],
+            count - i,
+            dx_start + i,
+            ox_base,
+            step,
+            ia,
+            ib,
+            row_sx,
+            row_sy,
+        );
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn sample_affine_linear_interior_span_sse2(
+    src: &[f32],
+    sw: usize,
+    dst_row: &mut [f32],
+    count: usize,
+    dx_start: usize,
+    ox_base: f64,
+    step: f64,
+    ia: f64,
+    ib: f64,
+    row_sx: f64,
+    row_sy: f64,
+) {
+    sample_affine_linear_interior_span_scalar(
+        src, sw, dst_row, count, dx_start, ox_base, step, ia, ib, row_sx, row_sy,
+    );
+}
+
+/// Updates `dst[i] = dst[i].min(dist_sq((start_x + i, py), segment (ax,ay)-(ax+dx,ay+dy)))`
+/// for each pixel in a scanline span. 100% bit-exact with scalar IEEE `f64` math.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn min_poly_edge_dist_sq_row(
+    dst: &mut [f64],
+    start_x: i32,
+    py: f64,
+    ax: f64,
+    ay: f64,
+    dx: f64,
+    dy: f64,
+    len_sq: f64,
+) {
+    if dst.is_empty() {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if dst.len() >= 4 && std::is_x86_feature_detected!("avx2") {
+            unsafe {
+                min_poly_edge_dist_sq_row_avx2(dst, start_x, py, ax, ay, dx, dy, len_sq);
+            }
+            return;
+        }
+        if dst.len() >= 2 {
+            unsafe {
+                min_poly_edge_dist_sq_row_sse2(dst, start_x, py, ax, ay, dx, dy, len_sq);
+            }
+            return;
+        }
+    }
+    min_poly_edge_dist_sq_row_scalar(dst, start_x, py, ax, ay, dx, dy, len_sq);
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn min_poly_edge_dist_sq_row_scalar(
+    dst: &mut [f64],
+    start_x: i32,
+    py: f64,
+    ax: f64,
+    ay: f64,
+    dx: f64,
+    dy: f64,
+    len_sq: f64,
+) {
+    if len_sq <= 0.0 {
+        let ey = py - ay;
+        let ey2 = ey * ey;
+        for (offset, slot) in dst.iter_mut().enumerate() {
+            let ex = (start_x + offset as i32) as f64 - ax;
+            let d2 = ex * ex + ey2;
+            if d2 < *slot {
+                *slot = d2;
+            }
+        }
+        return;
+    }
+    let py_term = (py - ay) * dy;
+    for (offset, slot) in dst.iter_mut().enumerate() {
+        let px = (start_x + offset as i32) as f64;
+        let t = (((px - ax) * dx + py_term) / len_sq).clamp(0.0, 1.0);
+        let ex = px - (ax + t * dx);
+        let ey = py - (ay + t * dy);
+        let d2 = ex * ex + ey * ey;
+        if d2 < *slot {
+            *slot = d2;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn min_poly_edge_dist_sq_row_avx2(
+    dst: &mut [f64],
+    start_x: i32,
+    py: f64,
+    ax: f64,
+    ay: f64,
+    dx: f64,
+    dy: f64,
+    len_sq: f64,
+) {
+    use std::arch::x86_64::*;
+    let n = dst.len();
+    let d_ptr = dst.as_mut_ptr();
+    let v_ax = _mm256_set1_pd(ax);
+    let v_offsets = _mm256_setr_pd(0.0, 1.0, 2.0, 3.0);
+    let mut i = 0usize;
+
+    if len_sq <= 0.0 {
+        let ey = py - ay;
+        let v_ey2 = _mm256_set1_pd(ey * ey);
+        while i + 4 <= n {
+            let v_px = _mm256_add_pd(_mm256_set1_pd((start_x + i as i32) as f64), v_offsets);
+            let v_ex = _mm256_sub_pd(v_px, v_ax);
+            let v_d2 = _mm256_add_pd(_mm256_mul_pd(v_ex, v_ex), v_ey2);
+            let v_cur = _mm256_loadu_pd(d_ptr.add(i));
+            _mm256_storeu_pd(d_ptr.add(i), _mm256_min_pd(v_cur, v_d2));
+            i += 4;
+        }
+    } else {
+        let v_py = _mm256_set1_pd(py);
+        let v_ay = _mm256_set1_pd(ay);
+        let v_dx = _mm256_set1_pd(dx);
+        let v_dy = _mm256_set1_pd(dy);
+        let v_len_sq = _mm256_set1_pd(len_sq);
+        let v_py_term = _mm256_set1_pd((py - ay) * dy);
+        let v_zero = _mm256_setzero_pd();
+        let v_one = _mm256_set1_pd(1.0);
+        while i + 4 <= n {
+            let v_px = _mm256_add_pd(_mm256_set1_pd((start_x + i as i32) as f64), v_offsets);
+            let v_num = _mm256_add_pd(_mm256_mul_pd(_mm256_sub_pd(v_px, v_ax), v_dx), v_py_term);
+            let v_t = _mm256_min_pd(_mm256_max_pd(_mm256_div_pd(v_num, v_len_sq), v_zero), v_one);
+            let v_ex = _mm256_sub_pd(v_px, _mm256_add_pd(v_ax, _mm256_mul_pd(v_t, v_dx)));
+            let v_ey = _mm256_sub_pd(v_py, _mm256_add_pd(v_ay, _mm256_mul_pd(v_t, v_dy)));
+            let v_d2 = _mm256_add_pd(_mm256_mul_pd(v_ex, v_ex), _mm256_mul_pd(v_ey, v_ey));
+            let v_cur = _mm256_loadu_pd(d_ptr.add(i));
+            _mm256_storeu_pd(d_ptr.add(i), _mm256_min_pd(v_cur, v_d2));
+            i += 4;
+        }
+    }
+    if i < n {
+        min_poly_edge_dist_sq_row_scalar(
+            &mut dst[i..],
+            start_x + i as i32,
+            py,
+            ax,
+            ay,
+            dx,
+            dy,
+            len_sq,
+        );
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn min_poly_edge_dist_sq_row_sse2(
+    dst: &mut [f64],
+    start_x: i32,
+    py: f64,
+    ax: f64,
+    ay: f64,
+    dx: f64,
+    dy: f64,
+    len_sq: f64,
+) {
+    use std::arch::x86_64::*;
+    let n = dst.len();
+    let d_ptr = dst.as_mut_ptr();
+    let v_ax = _mm_set1_pd(ax);
+    let v_offsets = _mm_setr_pd(0.0, 1.0);
+    let mut i = 0usize;
+
+    if len_sq <= 0.0 {
+        let ey = py - ay;
+        let v_ey2 = _mm_set1_pd(ey * ey);
+        while i + 2 <= n {
+            let v_px = _mm_add_pd(_mm_set1_pd((start_x + i as i32) as f64), v_offsets);
+            let v_ex = _mm_sub_pd(v_px, v_ax);
+            let v_d2 = _mm_add_pd(_mm_mul_pd(v_ex, v_ex), v_ey2);
+            let v_cur = _mm_loadu_pd(d_ptr.add(i));
+            _mm_storeu_pd(d_ptr.add(i), _mm_min_pd(v_cur, v_d2));
+            i += 2;
+        }
+    } else {
+        let v_py = _mm_set1_pd(py);
+        let v_ay = _mm_set1_pd(ay);
+        let v_dx = _mm_set1_pd(dx);
+        let v_dy = _mm_set1_pd(dy);
+        let v_len_sq = _mm_set1_pd(len_sq);
+        let v_py_term = _mm_set1_pd((py - ay) * dy);
+        let v_zero = _mm_setzero_pd();
+        let v_one = _mm_set1_pd(1.0);
+        while i + 2 <= n {
+            let v_px = _mm_add_pd(_mm_set1_pd((start_x + i as i32) as f64), v_offsets);
+            let v_num = _mm_add_pd(_mm_mul_pd(_mm_sub_pd(v_px, v_ax), v_dx), v_py_term);
+            let v_t = _mm_min_pd(_mm_max_pd(_mm_div_pd(v_num, v_len_sq), v_zero), v_one);
+            let v_ex = _mm_sub_pd(v_px, _mm_add_pd(v_ax, _mm_mul_pd(v_t, v_dx)));
+            let v_ey = _mm_sub_pd(v_py, _mm_add_pd(v_ay, _mm_mul_pd(v_t, v_dy)));
+            let v_d2 = _mm_add_pd(_mm_mul_pd(v_ex, v_ex), _mm_mul_pd(v_ey, v_ey));
+            let v_cur = _mm_loadu_pd(d_ptr.add(i));
+            _mm_storeu_pd(d_ptr.add(i), _mm_min_pd(v_cur, v_d2));
+            i += 2;
+        }
+    }
+    if i < n {
+        min_poly_edge_dist_sq_row_scalar(
+            &mut dst[i..],
+            start_x + i as i32,
+            py,
+            ax,
+            ay,
+            dx,
+            dy,
+            len_sq,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -16102,5 +16546,77 @@ mod tests {
         rgba8_to_u16_shl7_row(&mut d_simd, &src);
         rgba8_to_u16_shl7_row_scalar(&mut d_scalar, &src, 19);
         assert_eq!(d_simd, d_scalar);
+    }
+
+    #[test]
+    fn sample_affine_linear_interior_span_matches_scalar_bitwise() {
+        let sw = 16usize;
+        let sh = 16usize;
+        let src: Vec<f32> = (0..sw * sh * 3)
+            .map(|i| ((i * 29 + 7) % 1000) as f32 * 0.001)
+            .collect();
+        let mut d_simd = vec![0.0f32; 19 * 3];
+        let mut d_scalar = vec![0.0f32; 19 * 3];
+        sample_affine_linear_interior_span(
+            &src,
+            sw,
+            &mut d_simd,
+            2,
+            0.5,
+            1.0,
+            0.43,
+            0.31,
+            1.25,
+            2.75,
+        );
+        sample_affine_linear_interior_span_scalar(
+            &src,
+            sw,
+            &mut d_scalar,
+            19,
+            2,
+            0.5,
+            1.0,
+            0.43,
+            0.31,
+            1.25,
+            2.75,
+        );
+        assert_eq!(d_simd, d_scalar);
+    }
+
+    #[test]
+    fn min_poly_edge_dist_sq_row_matches_scalar_bitwise() {
+        let init: Vec<f64> = (0..23).map(|i| 250.0 + (i % 5) as f64 * 17.0).collect();
+        // Normal edge
+        let mut d_simd = init.clone();
+        let mut d_scalar = init.clone();
+        min_poly_edge_dist_sq_row(
+            &mut d_simd,
+            -5,
+            12.0,
+            2.3,
+            4.7,
+            9.5,
+            11.2,
+            9.5 * 9.5 + 11.2 * 11.2,
+        );
+        min_poly_edge_dist_sq_row_scalar(
+            &mut d_scalar,
+            -5,
+            12.0,
+            2.3,
+            4.7,
+            9.5,
+            11.2,
+            9.5 * 9.5 + 11.2 * 11.2,
+        );
+        assert_eq!(d_simd, d_scalar);
+        // Degenerate zero-length edge
+        let mut z_simd = init.clone();
+        let mut z_scalar = init;
+        min_poly_edge_dist_sq_row(&mut z_simd, -5, 12.0, 2.3, 4.7, 0.0, 0.0, 0.0);
+        min_poly_edge_dist_sq_row_scalar(&mut z_scalar, -5, 12.0, 2.3, 4.7, 0.0, 0.0, 0.0);
+        assert_eq!(z_simd, z_scalar);
     }
 }

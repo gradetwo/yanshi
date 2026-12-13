@@ -208,7 +208,7 @@ fn bake_mask_snapshot(
     canvas_ty0: i32,
     target_u8: u8,
 ) -> Result<Option<MaskSnapshotBlob>> {
-    use yanshi_render::selection::{div255, CompiledMask};
+    use yanshi_render::selection::CompiledMask;
     let load_blob = |s: &str| {
         s.parse::<yanshi_core::BlobHash>()
             .ok()
@@ -228,21 +228,28 @@ fn bake_mask_snapshot(
         return Ok(None);
     }
     let mut grid = vec![default_v; sw * sh];
-    for y in 0..cbh.max(0) as usize {
-        for x in 0..cbw.max(0) as usize {
-            let dst = ((cby - sy0) as usize + y) * sw + ((cbx - sx0) as usize + x);
-            grid[dst] = compiled.grid[y * (cbw as usize) + x];
+    let cbw_u = cbw.max(0) as usize;
+    let cbh_u = cbh.max(0) as usize;
+    if cbw_u > 0 && cbh_u > 0 {
+        let dst_x0 = (cbx - sx0) as usize;
+        let dst_y0 = (cby - sy0) as usize;
+        for y in 0..cbh_u {
+            let dst = (dst_y0 + y) * sw + dst_x0;
+            let src = y * cbw_u;
+            grid[dst..dst + cbw_u].copy_from_slice(&compiled.grid[src..src + cbw_u]);
         }
     }
-    let target = u32::from(target_u8);
-    for y in 0..th {
-        for x in 0..tw {
-            let gx = canvas_tx0 + x as i32;
-            let gy = canvas_ty0 + y as i32;
-            let dst = ((gy - sy0) as usize) * sw + ((gx - sx0) as usize);
-            let m_old = u32::from(grid[dst]);
-            let d = u32::from(trimmed[y * tw + x]);
-            grid[dst] = div255(m_old * (255 - d) + target * d);
+    if tw > 0 && th > 0 {
+        let dst_x0 = (canvas_tx0 - sx0) as usize;
+        let dst_y0 = (canvas_ty0 - sy0) as usize;
+        for y in 0..th {
+            let dst = (dst_y0 + y) * sw + dst_x0;
+            let src = y * tw;
+            yanshi_render::simd::lerp_deposit_u8_row(
+                &mut grid[dst..dst + tw],
+                &trimmed[src..src + tw],
+                target_u8,
+            );
         }
     }
     let Some((bx0, by0, bx1, by1)) = tight_bbox_u8_ne(&grid, sw, sh, default_v) else {
@@ -252,9 +259,9 @@ fn bake_mask_snapshot(
     let bh = by1 - by0;
     let mut snap = vec![0u8; bw * bh];
     for y in 0..bh {
-        for x in 0..bw {
-            snap[y * bw + x] = grid[(by0 + y) * sw + (bx0 + x)];
-        }
+        let src = (by0 + y) * sw + bx0;
+        let dst = y * bw;
+        snap[dst..dst + bw].copy_from_slice(&grid[src..src + bw]);
     }
     let png = yanshi_render::png::encode_png_l8(bw as u32, bh as u32, &snap).ok_or_else(|| {
         crate::tools::err_detail!(InvalidArgument, "内存 PNG 编码失败（尺寸或缓冲长度不合法）")
@@ -270,39 +277,102 @@ fn tight_bbox_u8(grid: &[u8], w: usize, h: usize) -> Option<(usize, usize, usize
     tight_bbox_u8_ne(grid, w, h, 0)
 }
 
+#[inline]
+fn first_ne_in_slice(slice: &[u8], neq: u8) -> Option<usize> {
+    let splat = u64::from_ne_bytes([neq; 8]);
+    let mut i = 0usize;
+    let n = slice.len();
+    while i + 8 <= n {
+        let w = u64::from_ne_bytes(slice[i..i + 8].try_into().unwrap());
+        if w != splat {
+            return slice[i..i + 8]
+                .iter()
+                .position(|&b| b != neq)
+                .map(|off| i + off);
+        }
+        i += 8;
+    }
+    slice[i..].iter().position(|&b| b != neq).map(|off| i + off)
+}
+
+#[inline]
+fn last_ne_in_slice(slice: &[u8], neq: u8) -> Option<usize> {
+    let splat = u64::from_ne_bytes([neq; 8]);
+    let mut end = slice.len();
+    while end >= 8 {
+        let start = end - 8;
+        let w = u64::from_ne_bytes(slice[start..end].try_into().unwrap());
+        if w != splat {
+            return slice[start..end]
+                .iter()
+                .rposition(|&b| b != neq)
+                .map(|off| start + off);
+        }
+        end = start;
+    }
+    slice[..end].iter().rposition(|&b| b != neq)
+}
+
 fn tight_bbox_u8_ne(
     grid: &[u8],
     w: usize,
     h: usize,
     neq: u8,
 ) -> Option<(usize, usize, usize, usize)> {
-    let mut x0 = usize::MAX;
-    let mut y0 = usize::MAX;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    // Top-down scan to find y0.
+    let mut y0 = 0usize;
+    let mut x0 = w;
     let mut x1 = 0usize;
-    let mut y1 = 0usize;
-    for y in 0..h {
-        for x in 0..w {
-            if grid[y * w + x] != neq {
-                if x < x0 {
-                    x0 = x;
-                }
-                if y < y0 {
-                    y0 = y;
-                }
-                if x + 1 > x1 {
-                    x1 = x + 1;
-                }
-                if y + 1 > y1 {
-                    y1 = y + 1;
-                }
+    let mut found = false;
+    while y0 < h {
+        let row = &grid[y0 * w..(y0 + 1) * w];
+        if let Some(lx) = first_ne_in_slice(row, neq) {
+            x0 = lx;
+            x1 = last_ne_in_slice(row, neq).unwrap_or(lx) + 1;
+            found = true;
+            break;
+        }
+        y0 += 1;
+    }
+    if !found {
+        return None;
+    }
+    // Bottom-up scan to find y1.
+    let mut y1 = h;
+    while y1 > y0 + 1 {
+        let row = &grid[(y1 - 1) * w..y1 * w];
+        if let Some(lx) = first_ne_in_slice(row, neq) {
+            if lx < x0 {
+                x0 = lx;
+            }
+            if let Some(rx) = last_ne_in_slice(&row[x1..], neq) {
+                x1 += rx + 1;
+            }
+            break;
+        }
+        y1 -= 1;
+    }
+    // Scan interior rows (y0 + 1 .. y1 - 1), inspecting only [0..x0) and [x1..w).
+    for y in (y0 + 1)..y1.saturating_sub(1) {
+        if x0 == 0 && x1 == w {
+            break;
+        }
+        let row = &grid[y * w..(y + 1) * w];
+        if x0 > 0 {
+            if let Some(lx) = first_ne_in_slice(&row[..x0], neq) {
+                x0 = lx;
+            }
+        }
+        if x1 < w {
+            if let Some(rx) = last_ne_in_slice(&row[x1..], neq) {
+                x1 += rx + 1;
             }
         }
     }
-    if x0 == usize::MAX {
-        None
-    } else {
-        Some((x0, y0, x1, y1))
-    }
+    Some((x0, y0, x1, y1))
 }
 
 pub(super) fn write_delete_mask(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
@@ -1113,5 +1183,76 @@ mod range_mask_tests {
         assert!((yellow_h - 60.0).abs() < 1e-6);
         let mid = hue_window(yellow_h, yellow_s, 0.0, 140.0, 0.25);
         assert!(mid > 0.0 && mid < 1.0, "过渡带内应为中间值，实测 {mid}");
+    }
+}
+
+#[cfg(test)]
+mod mask_bbox_tests {
+    use super::tight_bbox_u8_ne;
+
+    fn naive_bbox_ne(
+        grid: &[u8],
+        w: usize,
+        h: usize,
+        neq: u8,
+    ) -> Option<(usize, usize, usize, usize)> {
+        let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+        for y in 0..h {
+            for x in 0..w {
+                if grid[y * w + x] != neq {
+                    x0 = x0.min(x);
+                    y0 = y0.min(y);
+                    x1 = x1.max(x + 1);
+                    y1 = y1.max(y + 1);
+                }
+            }
+        }
+        if x0 == usize::MAX {
+            None
+        } else {
+            Some((x0, y0, x1, y1))
+        }
+    }
+
+    #[test]
+    fn tight_bbox_u8_ne_matches_naive_across_shapes() {
+        for &(w, h, neq) in &[
+            (0, 0, 0),
+            (1, 1, 0),
+            (17, 13, 0),
+            (64, 48, 255),
+            (103, 77, 42),
+        ] {
+            let empty = vec![neq; w * h];
+            assert_eq!(tight_bbox_u8_ne(&empty, w, h, neq), None);
+            if w == 0 || h == 0 {
+                continue;
+            }
+            // Single pixel
+            let mut one = vec![neq; w * h];
+            one[(h / 2) * w + (w / 2)] = neq ^ 1;
+            assert_eq!(
+                tight_bbox_u8_ne(&one, w, h, neq),
+                naive_bbox_ne(&one, w, h, neq)
+            );
+            // Sparse interior rectangle + isolated corners
+            let mut g = vec![neq; w * h];
+            for y in (h / 4)..(h * 3 / 4).max(1) {
+                for x in (w / 3)..(w * 2 / 3).max(1) {
+                    g[y * w + x] = neq.wrapping_add(7);
+                }
+            }
+            assert_eq!(
+                tight_bbox_u8_ne(&g, w, h, neq),
+                naive_bbox_ne(&g, w, h, neq)
+            );
+            // Full edges
+            g[0] = neq ^ 3;
+            g[w * h - 1] = neq ^ 5;
+            assert_eq!(
+                tight_bbox_u8_ne(&g, w, h, neq),
+                naive_bbox_ne(&g, w, h, neq)
+            );
+        }
     }
 }

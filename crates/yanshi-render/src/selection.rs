@@ -947,6 +947,40 @@ fn poly_edge_dist_sq(px: f64, py: f64, edge: &PolyMaskEdge) -> f64 {
     ex * ex + ey * ey
 }
 
+/// Exact horizontal span `[x0, x1)` of pixels on scanline `y` that can possibly be within
+/// distance `half` of `edge`. Any point on the segment with `|qy - y| > half` cannot yield
+/// `dist_sq < half^2`, so clamping `t` to `{t in [0,1] : |ay + t*dy - y| <= half}` is exact.
+#[inline]
+fn tight_edge_x_range_for_y(
+    edge: &PolyMaskEdge,
+    y: f64,
+    half: f64,
+    ux0: i32,
+    bw: usize,
+) -> (usize, usize) {
+    let (seg_min_x, seg_max_x) = if edge.dy == 0.0 {
+        if (y - edge.ay).abs() > half {
+            return (0, 0);
+        }
+        (edge.min_x, edge.max_x)
+    } else {
+        let t0 = (y - half - edge.ay) / edge.dy;
+        let t1 = (y + half - edge.ay) / edge.dy;
+        let t_lo = t0.min(t1).max(0.0);
+        let t_hi = t0.max(t1).min(1.0);
+        if t_lo > t_hi {
+            return (0, 0);
+        }
+        let xa = edge.ax + t_lo * edge.dx;
+        let xb = edge.ax + t_hi * edge.dx;
+        (xa.min(xb), xa.max(xb))
+    };
+    let pad = half + 1e-6;
+    let x0 = ((seg_min_x - pad).floor() as i32 - ux0).clamp(0, bw as i32) as usize;
+    let x1 = ((seg_max_x + pad).ceil() as i32 + 1 - ux0).clamp(0, bw as i32) as usize;
+    (x0, x1)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn rasterize_polygon_band(
     edges: &[PolyMaskEdge],
@@ -1043,8 +1077,7 @@ fn rasterize_polygon_band(
         let mut touched_max = 0usize;
         for &idx in &active {
             let edge = &edges[idx];
-            let x0 = ((edge.min_x - half).floor() as i32 - ux0).clamp(0, bw as i32) as usize;
-            let x1 = ((edge.max_x + half).ceil() as i32 + 1 - ux0).clamp(0, bw as i32) as usize;
+            let (x0, x1) = tight_edge_x_range_for_y(edge, y, half, ux0, bw);
             if x0 >= x1 {
                 continue;
             }
@@ -1062,12 +1095,16 @@ fn rasterize_polygon_band(
                     touched_max = x1;
                 }
             }
-            for (offset, slot) in min_dist_sq[x0..x1].iter_mut().enumerate() {
-                let d2 = poly_edge_dist_sq((ux0 + (x0 + offset) as i32) as f64, y, edge);
-                if d2 < *slot {
-                    *slot = d2;
-                }
-            }
+            crate::simd::min_poly_edge_dist_sq_row(
+                &mut min_dist_sq[x0..x1],
+                ux0 + x0 as i32,
+                y,
+                edge.ax,
+                edge.ay,
+                edge.dx,
+                edge.dy,
+                edge.len_sq,
+            );
         }
         if touched_min < touched_max {
             for xx in touched_min..touched_max {
@@ -1229,8 +1266,7 @@ fn rasterize_path_band(
         let mut touched_max = 0usize;
         for &idx in &active {
             let edge = &edges[idx];
-            let x0 = ((edge.min_x - half).floor() as i32 - ux0).clamp(0, bw as i32) as usize;
-            let x1 = ((edge.max_x + half).ceil() as i32 + 1 - ux0).clamp(0, bw as i32) as usize;
+            let (x0, x1) = tight_edge_x_range_for_y(edge, y, half, ux0, bw);
             if x0 >= x1 {
                 continue;
             }
@@ -1248,12 +1284,16 @@ fn rasterize_path_band(
                     touched_max = x1;
                 }
             }
-            for (offset, slot) in min_dist_sq[x0..x1].iter_mut().enumerate() {
-                let d2 = poly_edge_dist_sq((ux0 + (x0 + offset) as i32) as f64, y, edge);
-                if d2 < *slot {
-                    *slot = d2;
-                }
-            }
+            crate::simd::min_poly_edge_dist_sq_row(
+                &mut min_dist_sq[x0..x1],
+                ux0 + x0 as i32,
+                y,
+                edge.ax,
+                edge.ay,
+                edge.dx,
+                edge.dy,
+                edge.len_sq,
+            );
         }
         if touched_min < touched_max {
             for xx in touched_min..touched_max {

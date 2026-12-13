@@ -1840,67 +1840,193 @@ pub fn sample_affine_linear(
     let ox_base = dest_origin.0 as f64 + half_step;
     let oy_base = dest_origin.1 as f64 + half_step;
 
+    // Conservative 1D linear range solver for f64: finds [start, end) in 0..count where
+    // lo <= base + slope * i <= hi (with optional inner shrink for interior safety).
+    let linear_range_f64 =
+        |base: f64, slope: f64, count: usize, lo: f64, hi: f64| -> (usize, usize) {
+            if count == 0 || lo > hi || !base.is_finite() || !slope.is_finite() {
+                return (0, 0);
+            }
+            if slope == 0.0 {
+                return if base >= lo && base <= hi {
+                    (0, count)
+                } else {
+                    (0, 0)
+                };
+            }
+            let t0 = (lo - base) / slope;
+            let t1 = (hi - base) / slope;
+            let (tmin, tmax) = if t0 <= t1 { (t0, t1) } else { (t1, t0) };
+            if tmax < 0.0 || tmin >= count as f64 {
+                return (0, 0);
+            }
+            let start = (tmin.ceil().max(0.0) as usize).min(count);
+            let end = ((tmax.floor() + 1.0).max(0.0) as usize).min(count);
+            if start >= end {
+                (0, 0)
+            } else {
+                (start, end)
+            }
+        };
+
+    let sx_slope = ia * step;
+    let sy_slope = ib * step;
+    let has_src = sw > 0 && sh > 0;
+    let has_interior = sw >= 2 && sh >= 2;
+    let act_x_lo = -1.0f64 - 1e-6;
+    let act_x_hi = sw as f64 + 1e-6;
+    let act_y_lo = -1.0f64 - 1e-6;
+    let act_y_hi = sh as f64 + 1e-6;
+    let int_x_lo = 1e-6;
+    let int_x_hi = (sw - 1) as f64 - 1e-6;
+    let int_y_lo = 1e-6;
+    let int_y_hi = (sh - 1) as f64 - 1e-6;
+
     let render_band = |y_start: usize, band: &mut [f32]| {
+        if !has_src {
+            return;
+        }
         for (ry, dst_row) in band.chunks_exact_mut(row_len).enumerate() {
             let cy = oy_base + (y_start + ry) as f64 * step;
             let row_sx = ic * cy + ie - 0.5;
             let row_sy = id * cy + inf - 0.5;
-            for (dx, dst_px) in dst_row.chunks_exact_mut(3).enumerate() {
-                let cx = ox_base + dx as f64 * step;
-                let sx = ia * cx + row_sx;
-                let sy = ib * cx + row_sy;
-                let x0 = sx.floor() as i64;
-                let y0 = sy.floor() as i64;
-                let fx = sx - x0 as f64;
-                let fy = sy - y0 as f64;
-                let inv_fx = 1.0 - fx;
-                let inv_fy = 1.0 - fy;
-                let w00 = inv_fx * inv_fy;
-                let w10 = fx * inv_fy;
-                let w01 = inv_fx * fy;
-                let w11 = fx * fy;
-                if x0 >= 0 && y0 >= 0 && x0 + 1 < sw && y0 + 1 < sh {
-                    let i00 = (y0 as usize * sw_u + x0 as usize) * 3;
-                    let i10 = i00 + 3;
-                    let i01 = i00 + sw_u * 3;
-                    let i11 = i01 + 3;
-                    let p00 = &src[i00..i00 + 3];
-                    let p10 = &src[i10..i10 + 3];
-                    let p01 = &src[i01..i01 + 3];
-                    let p11 = &src[i11..i11 + 3];
-                    dst_px[0] = (p00[0] as f64 * w00
-                        + p10[0] as f64 * w10
-                        + p01[0] as f64 * w01
-                        + p11[0] as f64 * w11) as f32;
-                    dst_px[1] = (p00[1] as f64 * w00
-                        + p10[1] as f64 * w10
-                        + p01[1] as f64 * w01
-                        + p11[1] as f64 * w11) as f32;
-                    dst_px[2] = (p00[2] as f64 * w00
-                        + p10[2] as f64 * w10
-                        + p01[2] as f64 * w01
-                        + p11[2] as f64 * w11) as f32;
-                } else if x0 >= -1 && y0 >= -1 && x0 < sw && y0 < sh {
-                    let mut acc = [0.0f64; 3];
-                    for (nx, ny, w) in [
-                        (x0, y0, w00),
-                        (x0 + 1, y0, w10),
-                        (x0, y0 + 1, w01),
-                        (x0 + 1, y0 + 1, w11),
-                    ] {
-                        if w == 0.0 || nx < 0 || ny < 0 || nx >= sw || ny >= sh {
-                            continue;
-                        }
-                        let idx = (ny as usize * sw_u + nx as usize) * 3;
-                        acc[0] += src[idx] as f64 * w;
-                        acc[1] += src[idx + 1] as f64 * w;
-                        acc[2] += src[idx + 2] as f64 * w;
+            let sx0 = ia * ox_base + row_sx;
+            let sy0 = ib * ox_base + row_sy;
+
+            // Exact integer translation fast path (fx == 0, fy == 0, step == 1 -> memcpy).
+            if ia == 1.0 && ib == 0.0 && step == 1.0 && sx0.fract() == 0.0 && sy0.fract() == 0.0 {
+                let y0 = sy0 as i64;
+                if y0 >= 0 && y0 < sh {
+                    let x0_start = sx0 as i64;
+                    let dx_start = (-x0_start).max(0).min(dw_u as i64) as usize;
+                    let dx_end = (sw - x0_start).clamp(0, dw_u as i64) as usize;
+                    if dx_start < dx_end {
+                        let s_x = (x0_start + dx_start as i64) as usize;
+                        let n_vals = (dx_end - dx_start) * 3;
+                        let src_off = (y0 as usize * sw_u + s_x) * 3;
+                        dst_row[dx_start * 3..dx_start * 3 + n_vals]
+                            .copy_from_slice(&src[src_off..src_off + n_vals]);
                     }
-                    dst_px[0] = acc[0] as f32;
-                    dst_px[1] = acc[1] as f32;
-                    dst_px[2] = acc[2] as f32;
+                }
+                continue;
+            }
+
+            let (ax0, ax1) = linear_range_f64(sx0, sx_slope, dw_u, act_x_lo, act_x_hi);
+            let (ay0, ay1) = linear_range_f64(sy0, sy_slope, dw_u, act_y_lo, act_y_hi);
+            let act_s = ax0.max(ay0);
+            let act_e = ax1.min(ay1);
+            if act_s >= act_e {
+                continue;
+            }
+
+            let sample_border_span = |span_s: usize, span_e: usize, dst_row: &mut [f32]| {
+                for dx in span_s..span_e {
+                    let dst_px = &mut dst_row[dx * 3..dx * 3 + 3];
+                    let cx = ox_base + dx as f64 * step;
+                    let sx = ia * cx + row_sx;
+                    let sy = ib * cx + row_sy;
+                    let x0 = sx.floor() as i64;
+                    let y0 = sy.floor() as i64;
+                    let fx = sx - x0 as f64;
+                    let fy = sy - y0 as f64;
+                    let inv_fx = 1.0 - fx;
+                    let inv_fy = 1.0 - fy;
+                    let w00 = inv_fx * inv_fy;
+                    let w10 = fx * inv_fy;
+                    let w01 = inv_fx * fy;
+                    let w11 = fx * fy;
+                    if x0 >= 0 && y0 >= 0 && x0 + 1 < sw && y0 + 1 < sh {
+                        let i00 = (y0 as usize * sw_u + x0 as usize) * 3;
+                        let i10 = i00 + 3;
+                        let i01 = i00 + sw_u * 3;
+                        let i11 = i01 + 3;
+                        let p00 = &src[i00..i00 + 3];
+                        let p10 = &src[i10..i10 + 3];
+                        let p01 = &src[i01..i01 + 3];
+                        let p11 = &src[i11..i11 + 3];
+                        dst_px[0] = (p00[0] as f64 * w00
+                            + p10[0] as f64 * w10
+                            + p01[0] as f64 * w01
+                            + p11[0] as f64 * w11) as f32;
+                        dst_px[1] = (p00[1] as f64 * w00
+                            + p10[1] as f64 * w10
+                            + p01[1] as f64 * w01
+                            + p11[1] as f64 * w11) as f32;
+                        dst_px[2] = (p00[2] as f64 * w00
+                            + p10[2] as f64 * w10
+                            + p01[2] as f64 * w01
+                            + p11[2] as f64 * w11) as f32;
+                    } else if x0 >= -1 && y0 >= -1 && x0 < sw && y0 < sh {
+                        let mut acc = [0.0f64; 3];
+                        for (nx, ny, w) in [
+                            (x0, y0, w00),
+                            (x0 + 1, y0, w10),
+                            (x0, y0 + 1, w01),
+                            (x0 + 1, y0 + 1, w11),
+                        ] {
+                            if w == 0.0 || nx < 0 || ny < 0 || nx >= sw || ny >= sh {
+                                continue;
+                            }
+                            let idx = (ny as usize * sw_u + nx as usize) * 3;
+                            acc[0] += src[idx] as f64 * w;
+                            acc[1] += src[idx + 1] as f64 * w;
+                            acc[2] += src[idx + 2] as f64 * w;
+                        }
+                        dst_px[0] = acc[0] as f32;
+                        dst_px[1] = acc[1] as f32;
+                        dst_px[2] = acc[2] as f32;
+                    }
+                }
+            };
+
+            if has_interior {
+                let (ix0, ix1) = linear_range_f64(sx0, sx_slope, dw_u, int_x_lo, int_x_hi);
+                let (iy0, iy1) = linear_range_f64(sy0, sy_slope, dw_u, int_y_lo, int_y_hi);
+                let mut int_s = ix0.max(iy0).max(act_s);
+                let mut int_e = ix1.min(iy1).min(act_e);
+                // Verify exact endpoints so floating-point rounding near integer edges never
+                // leaks out of [0, sw-2] x [0, sh-2].
+                while int_s < int_e {
+                    let cx = ox_base + int_s as f64 * step;
+                    let x0 = (ia * cx + row_sx).floor() as i64;
+                    let y0 = (ib * cx + row_sy).floor() as i64;
+                    if x0 >= 0 && y0 >= 0 && x0 + 1 < sw && y0 + 1 < sh {
+                        break;
+                    }
+                    int_s += 1;
+                }
+                while int_e > int_s {
+                    let cx = ox_base + (int_e - 1) as f64 * step;
+                    let x0 = (ia * cx + row_sx).floor() as i64;
+                    let y0 = (ib * cx + row_sy).floor() as i64;
+                    if x0 >= 0 && y0 >= 0 && x0 + 1 < sw && y0 + 1 < sh {
+                        break;
+                    }
+                    int_e -= 1;
+                }
+                if int_s < int_e {
+                    if act_s < int_s {
+                        sample_border_span(act_s, int_s, dst_row);
+                    }
+                    crate::simd::sample_affine_linear_interior_span(
+                        src,
+                        sw_u,
+                        &mut dst_row[int_s * 3..int_e * 3],
+                        int_s,
+                        ox_base,
+                        step,
+                        ia,
+                        ib,
+                        row_sx,
+                        row_sy,
+                    );
+                    if int_e < act_e {
+                        sample_border_span(int_e, act_e, dst_row);
+                    }
+                    continue;
                 }
             }
+            sample_border_span(act_s, act_e, dst_row);
         }
     };
 
