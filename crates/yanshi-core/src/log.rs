@@ -889,9 +889,10 @@ impl AtomLog {
             .max()
             .unwrap_or(0);
         let base = parents_head.max(self.head_seq().saturating_sub(CONFLICT_WINDOW_ATOMS));
-        self.atoms
+        let start = self.atoms.partition_point(|existing| existing.seq <= base);
+        self.atoms[start..]
             .iter()
-            .filter(move |existing| existing.seq > base && existing.id != atom.id)
+            .filter(move |existing| existing.id != atom.id)
     }
 
     /// 日志长度。

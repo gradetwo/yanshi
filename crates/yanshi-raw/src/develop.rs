@@ -717,11 +717,15 @@ pub(crate) fn run_row_bands<T: Send>(chunks: Vec<&mut [T]>, job: impl Fn(&mut [T
     #[cfg(not(target_arch = "wasm32"))]
     {
         let job_ref = &job;
-        std::thread::scope(|scope| {
-            for (index, chunk) in chunks.into_iter().enumerate() {
-                scope.spawn(move || job_ref(chunk, index));
-            }
-        });
+        let mut iter = chunks.into_iter().enumerate();
+        if let Some((first_idx, first_chunk)) = iter.next() {
+            std::thread::scope(|scope| {
+                for (index, chunk) in iter {
+                    scope.spawn(move || job_ref(chunk, index));
+                }
+                job_ref(first_chunk, first_idx);
+            });
+        }
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -1428,53 +1432,89 @@ pub fn highlight_chroma_recover(
         let b = (y1 + halo).min(height);
         let trows = b - a;
         let needed = trows * row_len;
-        field.clear();
-        field.resize(needed, 0.0f32);
-        for gy in a..b {
-            let ly = gy - a;
-            let dst_row = &mut field[ly * row_len..(ly + 1) * row_len];
-            let src_row = &rgb[gy * width * 3..(gy + 1) * width * 3];
-            match vig {
-                None => {
-                    for (x, p) in src_row.chunks_exact(3).enumerate() {
-                        let (r, g, b) = (p[0], p[1], p[2]);
-                        if r <= base_thresh[0] && g <= base_thresh[1] && b <= base_thresh[2] {
-                            let l = r.max(g).max(b);
-                            if l > 0.0 {
-                                let dst = x * 5;
-                                dst_row[dst] = r / l;
-                                dst_row[dst + 1] = g / l;
-                                dst_row[dst + 2] = b / l;
-                                dst_row[dst + 3] = l;
-                                dst_row[dst + 4] = 1.0;
-                            }
-                        }
-                    }
-                }
-                Some(field_v) => {
-                    let vrow = &field_v[gy * width..(gy + 1) * width];
-                    for (x, (p, &gv)) in src_row.chunks_exact(3).zip(vrow.iter()).enumerate() {
-                        let (r, g, b) = (p[0], p[1], p[2]);
-                        if r <= base_thresh[0] * gv
-                            && g <= base_thresh[1] * gv
-                            && b <= base_thresh[2] * gv
-                        {
-                            let l = r.max(g).max(b);
-                            if l > 0.0 {
-                                let dst = x * 5;
-                                dst_row[dst] = r / l;
-                                dst_row[dst + 1] = g / l;
-                                dst_row[dst + 2] = b / l;
-                                dst_row[dst + 3] = l;
-                                dst_row[dst + 4] = 1.0;
-                            }
-                        }
-                    }
-                }
-            }
+        if field.len() < needed {
+            field.resize(needed, 0.0f32);
         }
-        next.resize(needed, 0.0f32);
+        if next.len() < needed {
+            next.resize(needed, 0.0f32);
+        }
+        let init_bands = if trows * width >= 65_536 {
+            grid_band_count(trows)
+        } else {
+            1
+        };
+        let init_rpb = trows.div_ceil(init_bands);
+        let rgb_ro: &[f32] = &*rgb;
+        {
+            let chunks: Vec<&mut [f32]> = field[..needed].chunks_mut(init_rpb * row_len).collect();
+            run_row_bands(chunks, |band, band_idx| {
+                let ly_start = band_idx * init_rpb;
+                for (off_y, dst_row) in band.chunks_exact_mut(row_len).enumerate() {
+                    let gy = a + ly_start + off_y;
+                    let src_row = &rgb_ro[gy * width * 3..(gy + 1) * width * 3];
+                    match vig {
+                        None => {
+                            for (dst, p) in dst_row.chunks_exact_mut(5).zip(src_row.chunks_exact(3))
+                            {
+                                let (r, g, b) = (p[0], p[1], p[2]);
+                                if r <= base_thresh[0] && g <= base_thresh[1] && b <= base_thresh[2]
+                                {
+                                    let l = r.max(g).max(b);
+                                    if l > 0.0 {
+                                        dst[0] = r / l;
+                                        dst[1] = g / l;
+                                        dst[2] = b / l;
+                                        dst[3] = l;
+                                        dst[4] = 1.0;
+                                        continue;
+                                    }
+                                }
+                                dst[0] = 0.0;
+                                dst[1] = 0.0;
+                                dst[2] = 0.0;
+                                dst[3] = 0.0;
+                                dst[4] = 0.0;
+                            }
+                        }
+                        Some(field_v) => {
+                            let vrow = &field_v[gy * width..(gy + 1) * width];
+                            for ((dst, p), &gv) in dst_row
+                                .chunks_exact_mut(5)
+                                .zip(src_row.chunks_exact(3))
+                                .zip(vrow.iter())
+                            {
+                                let (r, g, b) = (p[0], p[1], p[2]);
+                                if r <= base_thresh[0] * gv
+                                    && g <= base_thresh[1] * gv
+                                    && b <= base_thresh[2] * gv
+                                {
+                                    let l = r.max(g).max(b);
+                                    if l > 0.0 {
+                                        dst[0] = r / l;
+                                        dst[1] = g / l;
+                                        dst[2] = b / l;
+                                        dst[3] = l;
+                                        dst[4] = 1.0;
+                                        continue;
+                                    }
+                                }
+                                dst[0] = 0.0;
+                                dst[1] = 0.0;
+                                dst[2] = 0.0;
+                                dst[3] = 0.0;
+                                dst[4] = 0.0;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        let mut rem_halo = halo;
         for &stride in CHROMA_DIFFUSION_STRIDES.iter() {
+            rem_halo -= stride;
+            let ly_lo = y0.saturating_sub(rem_halo) - a;
+            let ly_hi = (y1 + rem_halo).min(height) - a;
+            let active_rows = ly_hi - ly_lo;
             let s_usize = stride;
             let s = stride as isize;
             let left_end = s_usize.min(width);
@@ -1482,121 +1522,161 @@ pub fn highlight_chroma_recover(
             let off = s_usize * 5;
             let interior_start = left_end * 5;
             let interior_len = (right_start - left_end) * 5;
-            for ly in 0..trows {
-                let y = (a + ly) as isize;
-                let ym = reflect_index(y - s, height).clamp(a, b - 1) - a;
-                let yp = reflect_index(y + s, height).clamp(a, b - 1) - a;
-                let rm = &field[ym * row_len..(ym + 1) * row_len];
-                let rc = &field[ly * row_len..(ly + 1) * row_len];
-                let rp = &field[yp * row_len..(yp + 1) * row_len];
-                let dst_row = &mut next[ly * row_len..(ly + 1) * row_len];
-                // Left border
-                for x in 0..left_end {
-                    let xm = reflect_index(x as isize - s, width) * 5;
-                    let xc = x * 5;
-                    let xp = reflect_index(x as isize + s, width) * 5;
-                    for k in 0..5 {
-                        let acc = (((((((rm[xm + k] + rm[xc + k]) + rm[xp + k]) + rc[xm + k])
-                            + rc[xc + k])
-                            + rc[xp + k])
-                            + rp[xm + k])
-                            + rp[xc + k])
-                            + rp[xp + k];
-                        dst_row[xc + k] = acc / 9.0;
+            let diff_bands = if active_rows * width >= 32_768 {
+                grid_band_count(active_rows)
+            } else {
+                1
+            };
+            let diff_rpb = active_rows.div_ceil(diff_bands);
+            let src_field: &[f32] = &field[..needed];
+            {
+                let dst_slice = &mut next[ly_lo * row_len..ly_hi * row_len];
+                let chunks: Vec<&mut [f32]> = dst_slice.chunks_mut(diff_rpb * row_len).collect();
+                run_row_bands(chunks, |band, band_idx| {
+                    let band_ly_start = ly_lo + band_idx * diff_rpb;
+                    for (off_y, dst_row) in band.chunks_exact_mut(row_len).enumerate() {
+                        let ly = band_ly_start + off_y;
+                        let y = (a + ly) as isize;
+                        let ym = reflect_index(y - s, height).clamp(a, b - 1) - a;
+                        let yp = reflect_index(y + s, height).clamp(a, b - 1) - a;
+                        let rm = &src_field[ym * row_len..(ym + 1) * row_len];
+                        let rc = &src_field[ly * row_len..(ly + 1) * row_len];
+                        let rp = &src_field[yp * row_len..(yp + 1) * row_len];
+                        // Left border
+                        for x in 0..left_end {
+                            let xm = reflect_index(x as isize - s, width) * 5;
+                            let xc = x * 5;
+                            let xp = reflect_index(x as isize + s, width) * 5;
+                            for k in 0..5 {
+                                let acc = (((((((rm[xm + k] + rm[xc + k]) + rm[xp + k])
+                                    + rc[xm + k])
+                                    + rc[xc + k])
+                                    + rc[xp + k])
+                                    + rp[xm + k])
+                                    + rp[xc + k])
+                                    + rp[xp + k];
+                                dst_row[xc + k] = acc / 9.0;
+                            }
+                        }
+                        // Interior: flat contiguous slices for auto-vectorization with zero bounds checks
+                        if interior_len > 0 {
+                            let rm_m =
+                                &rm[interior_start - off..interior_start - off + interior_len];
+                            let rm_c = &rm[interior_start..interior_start + interior_len];
+                            let rm_p =
+                                &rm[interior_start + off..interior_start + off + interior_len];
+                            let rc_m =
+                                &rc[interior_start - off..interior_start - off + interior_len];
+                            let rc_c = &rc[interior_start..interior_start + interior_len];
+                            let rc_p =
+                                &rc[interior_start + off..interior_start + off + interior_len];
+                            let rp_m =
+                                &rp[interior_start - off..interior_start - off + interior_len];
+                            let rp_c = &rp[interior_start..interior_start + interior_len];
+                            let rp_p =
+                                &rp[interior_start + off..interior_start + off + interior_len];
+                            let dst = &mut dst_row[interior_start..interior_start + interior_len];
+                            for i in 0..interior_len {
+                                let acc = (((((((rm_m[i] + rm_c[i]) + rm_p[i]) + rc_m[i])
+                                    + rc_c[i])
+                                    + rc_p[i])
+                                    + rp_m[i])
+                                    + rp_c[i])
+                                    + rp_p[i];
+                                dst[i] = acc / 9.0;
+                            }
+                        }
+                        // Right border
+                        for x in right_start..width {
+                            let xm = reflect_index(x as isize - s, width) * 5;
+                            let xc = x * 5;
+                            let xp = reflect_index(x as isize + s, width) * 5;
+                            for k in 0..5 {
+                                let acc = (((((((rm[xm + k] + rm[xc + k]) + rm[xp + k])
+                                    + rc[xm + k])
+                                    + rc[xc + k])
+                                    + rc[xp + k])
+                                    + rp[xm + k])
+                                    + rp[xc + k])
+                                    + rp[xp + k];
+                                dst_row[xc + k] = acc / 9.0;
+                            }
+                        }
                     }
-                }
-                // Interior: flat contiguous slices for auto-vectorization with zero bounds checks
-                if interior_len > 0 {
-                    let rm_m = &rm[interior_start - off..interior_start - off + interior_len];
-                    let rm_c = &rm[interior_start..interior_start + interior_len];
-                    let rm_p = &rm[interior_start + off..interior_start + off + interior_len];
-                    let rc_m = &rc[interior_start - off..interior_start - off + interior_len];
-                    let rc_c = &rc[interior_start..interior_start + interior_len];
-                    let rc_p = &rc[interior_start + off..interior_start + off + interior_len];
-                    let rp_m = &rp[interior_start - off..interior_start - off + interior_len];
-                    let rp_c = &rp[interior_start..interior_start + interior_len];
-                    let rp_p = &rp[interior_start + off..interior_start + off + interior_len];
-                    let dst = &mut dst_row[interior_start..interior_start + interior_len];
-                    for i in 0..interior_len {
-                        let acc = (((((((rm_m[i] + rm_c[i]) + rm_p[i]) + rc_m[i]) + rc_c[i])
-                            + rc_p[i])
-                            + rp_m[i])
-                            + rp_c[i])
-                            + rp_p[i];
-                        dst[i] = acc / 9.0;
-                    }
-                }
-                // Right border
-                for x in right_start..width {
-                    let xm = reflect_index(x as isize - s, width) * 5;
-                    let xc = x * 5;
-                    let xp = reflect_index(x as isize + s, width) * 5;
-                    for k in 0..5 {
-                        let acc = (((((((rm[xm + k] + rm[xc + k]) + rm[xp + k]) + rc[xm + k])
-                            + rc[xc + k])
-                            + rc[xp + k])
-                            + rp[xm + k])
-                            + rp[xc + k])
-                            + rp[xp + k];
-                        dst_row[xc + k] = acc / 9.0;
-                    }
-                }
+                });
             }
             std::mem::swap(&mut field, &mut next);
         }
-        for gy in y0..y1 {
-            let ly = gy - a;
-            for x in 0..width {
-                let i = gy * width + x;
-                let (r, g, b) = (rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]);
-                let gv = vig.map_or(1.0, |v| v[i]);
-                if r <= base_thresh[0] * gv && g <= base_thresh[1] * gv && b <= base_thresh[2] * gv
-                {
-                    continue;
-                }
-                let t = ceiling_at(i);
-                let s = [
-                    highlight_softness(r, t[0]),
-                    highlight_softness(g, t[1]),
-                    highlight_softness(b, t[2]),
-                ];
-                if s[0] == 0.0 && s[1] == 0.0 && s[2] == 0.0 {
-                    continue;
-                }
-                let base = (ly * width + x) * 5;
-                let w = field[base + 4];
-                if w <= CHROMA_MIN_ANCHOR_WEIGHT {
-                    continue;
-                }
-                let q = [
-                    (field[base] / w).max(0.0),
-                    (field[base + 1] / w).max(0.0),
-                    (field[base + 2] / w).max(0.0),
-                ];
-                let value = [rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]];
-                let mut l_est: Option<f32> = None;
-                for c in 0..3 {
-                    if s[c] < 1.0 && q[c] > 1e-6 {
-                        let candidate = value[c] / q[c];
-                        l_est = Some(l_est.map_or(candidate, |l: f32| l.max(candidate)));
-                    }
-                }
-                let l = match l_est {
-                    Some(l) => l,
-                    None => field[base + 3] / w,
-                };
-                if !l.is_finite() || l <= 0.0 {
-                    continue;
-                }
-                for c in 0..3 {
-                    if s[c] <= 0.0 {
+        let tile_rows = y1 - y0;
+        let wb_bands = if tile_rows * width >= 65_536 {
+            grid_band_count(tile_rows)
+        } else {
+            1
+        };
+        let wb_rpb = tile_rows.div_ceil(wb_bands);
+        let field_ro: &[f32] = &field[..needed];
+        let tile_rgb = &mut rgb[y0 * width * 3..y1 * width * 3];
+        let chunks: Vec<&mut [f32]> = tile_rgb.chunks_mut(wb_rpb * width * 3).collect();
+        run_row_bands(chunks, |band, band_idx| {
+            let gy_start = y0 + band_idx * wb_rpb;
+            for (off_y, rgb_row) in band.chunks_exact_mut(width * 3).enumerate() {
+                let gy = gy_start + off_y;
+                let ly = gy - a;
+                let field_row = &field_ro[ly * row_len..(ly + 1) * row_len];
+                for (x, pixel) in rgb_row.chunks_exact_mut(3).enumerate() {
+                    let i = gy * width + x;
+                    let (r, g, b) = (pixel[0], pixel[1], pixel[2]);
+                    let gv = vig.map_or(1.0, |v| v[i]);
+                    if r <= base_thresh[0] * gv
+                        && g <= base_thresh[1] * gv
+                        && b <= base_thresh[2] * gv
+                    {
                         continue;
                     }
-                    let estimate = value[c].max(l * q[c]);
-                    rgb[i * 3 + c] = (1.0 - s[c]) * value[c] + s[c] * estimate;
+                    let t = ceiling_at(i);
+                    let s = [
+                        highlight_softness(r, t[0]),
+                        highlight_softness(g, t[1]),
+                        highlight_softness(b, t[2]),
+                    ];
+                    if s[0] == 0.0 && s[1] == 0.0 && s[2] == 0.0 {
+                        continue;
+                    }
+                    let base = x * 5;
+                    let w = field_row[base + 4];
+                    if w <= CHROMA_MIN_ANCHOR_WEIGHT {
+                        continue;
+                    }
+                    let q = [
+                        (field_row[base] / w).max(0.0),
+                        (field_row[base + 1] / w).max(0.0),
+                        (field_row[base + 2] / w).max(0.0),
+                    ];
+                    let value = [r, g, b];
+                    let mut l_est: Option<f32> = None;
+                    for c in 0..3 {
+                        if s[c] < 1.0 && q[c] > 1e-6 {
+                            let candidate = value[c] / q[c];
+                            l_est = Some(l_est.map_or(candidate, |l: f32| l.max(candidate)));
+                        }
+                    }
+                    let l = match l_est {
+                        Some(l) => l,
+                        None => field_row[base + 3] / w,
+                    };
+                    if !l.is_finite() || l <= 0.0 {
+                        continue;
+                    }
+                    for c in 0..3 {
+                        if s[c] <= 0.0 {
+                            continue;
+                        }
+                        let estimate = value[c].max(l * q[c]);
+                        pixel[c] = (1.0 - s[c]) * value[c] + s[c] * estimate;
+                    }
                 }
             }
-        }
+        });
         y0 = y1;
     }
     Ok(())
@@ -1940,121 +2020,133 @@ pub fn apply_orientation_rgb(
         return (out_w, out_h, out);
     }
     const TILE: usize = 32;
-    match orientation {
-        2 => {
-            // (sx, sy) = (w - 1 - x, y)
-            let row_len = width * 3;
-            for y in 0..height {
-                let srow = &rgb[y * row_len..(y + 1) * row_len];
-                let drow = &mut out[y * row_len..(y + 1) * row_len];
-                for (dst, src) in drow.chunks_exact_mut(3).zip(srow.chunks_exact(3).rev()) {
-                    dst.copy_from_slice(src);
+    let bands = if out_w * out_h >= 65_536 {
+        grid_band_count(out_h)
+    } else {
+        1
+    };
+    let rows_per_band = out_h.div_ceil(bands);
+    let out_row_len = out_w * 3;
+    let chunks: Vec<&mut [f32]> = out.chunks_mut(rows_per_band * out_row_len).collect();
+    run_row_bands(chunks, |band_out, band_idx| {
+        let y_start = band_idx * rows_per_band;
+        let band_rows = band_out.len() / out_row_len;
+        match orientation {
+            2 => {
+                // (sx, sy) = (w - 1 - x, y)
+                let row_len = width * 3;
+                for (local_y, drow) in band_out.chunks_exact_mut(row_len).enumerate() {
+                    let y = y_start + local_y;
+                    let srow = &rgb[y * row_len..(y + 1) * row_len];
+                    for (dst, src) in drow.chunks_exact_mut(3).zip(srow.chunks_exact(3).rev()) {
+                        dst.copy_from_slice(src);
+                    }
                 }
             }
-        }
-        3 => {
-            // (sx, sy) = (w - 1 - x, h - 1 - y)
-            let row_len = width * 3;
-            for y in 0..height {
-                let sy = height - 1 - y;
-                let srow = &rgb[sy * row_len..(sy + 1) * row_len];
-                let drow = &mut out[y * row_len..(y + 1) * row_len];
-                for (dst, src) in drow.chunks_exact_mut(3).zip(srow.chunks_exact(3).rev()) {
-                    dst.copy_from_slice(src);
+            3 => {
+                // (sx, sy) = (w - 1 - x, h - 1 - y)
+                let row_len = width * 3;
+                for (local_y, drow) in band_out.chunks_exact_mut(row_len).enumerate() {
+                    let sy = height - 1 - (y_start + local_y);
+                    let srow = &rgb[sy * row_len..(sy + 1) * row_len];
+                    for (dst, src) in drow.chunks_exact_mut(3).zip(srow.chunks_exact(3).rev()) {
+                        dst.copy_from_slice(src);
+                    }
                 }
             }
-        }
-        4 => {
-            // (sx, sy) = (x, h - 1 - y)
-            let row_len = width * 3;
-            for y in 0..height {
-                let sy = height - 1 - y;
-                out[y * row_len..(y + 1) * row_len]
-                    .copy_from_slice(&rgb[sy * row_len..(sy + 1) * row_len]);
+            4 => {
+                // (sx, sy) = (x, h - 1 - y)
+                let row_len = width * 3;
+                for (local_y, drow) in band_out.chunks_exact_mut(row_len).enumerate() {
+                    let sy = height - 1 - (y_start + local_y);
+                    drow.copy_from_slice(&rgb[sy * row_len..(sy + 1) * row_len]);
+                }
             }
-        }
-        5 => {
-            // (sx, sy) = (y, x)
-            for ty in (0..out_h).step_by(TILE) {
-                let y_end = (ty + TILE).min(out_h);
-                for tx in (0..out_w).step_by(TILE) {
-                    let x_end = (tx + TILE).min(out_w);
-                    for y in ty..y_end {
-                        let drow = y * out_w;
-                        for x in tx..x_end {
-                            let s = (x * width + y) * 3;
-                            let d = (drow + x) * 3;
-                            out[d] = rgb[s];
-                            out[d + 1] = rgb[s + 1];
-                            out[d + 2] = rgb[s + 2];
+            5 => {
+                // (sx, sy) = (y, x)
+                for ty in (0..band_rows).step_by(TILE) {
+                    let y_end = (ty + TILE).min(band_rows);
+                    for tx in (0..out_w).step_by(TILE) {
+                        let x_end = (tx + TILE).min(out_w);
+                        for local_y in ty..y_end {
+                            let y = y_start + local_y;
+                            let drow = local_y * out_w;
+                            for x in tx..x_end {
+                                let s = (x * width + y) * 3;
+                                let d = (drow + x) * 3;
+                                band_out[d] = rgb[s];
+                                band_out[d + 1] = rgb[s + 1];
+                                band_out[d + 2] = rgb[s + 2];
+                            }
                         }
                     }
                 }
             }
-        }
-        6 => {
-            // (sx, sy) = (y, h - 1 - x)
-            for ty in (0..out_h).step_by(TILE) {
-                let y_end = (ty + TILE).min(out_h);
-                for tx in (0..out_w).step_by(TILE) {
-                    let x_end = (tx + TILE).min(out_w);
-                    for y in ty..y_end {
-                        let drow = y * out_w;
-                        for x in tx..x_end {
-                            let sy = height - 1 - x;
-                            let s = (sy * width + y) * 3;
-                            let d = (drow + x) * 3;
-                            out[d] = rgb[s];
-                            out[d + 1] = rgb[s + 1];
-                            out[d + 2] = rgb[s + 2];
+            6 => {
+                // (sx, sy) = (y, h - 1 - x)
+                for ty in (0..band_rows).step_by(TILE) {
+                    let y_end = (ty + TILE).min(band_rows);
+                    for tx in (0..out_w).step_by(TILE) {
+                        let x_end = (tx + TILE).min(out_w);
+                        for local_y in ty..y_end {
+                            let y = y_start + local_y;
+                            let drow = local_y * out_w;
+                            for x in tx..x_end {
+                                let sy = height - 1 - x;
+                                let s = (sy * width + y) * 3;
+                                let d = (drow + x) * 3;
+                                band_out[d] = rgb[s];
+                                band_out[d + 1] = rgb[s + 1];
+                                band_out[d + 2] = rgb[s + 2];
+                            }
                         }
                     }
                 }
             }
-        }
-        7 => {
-            // (sx, sy) = (w - 1 - y, h - 1 - x)
-            for ty in (0..out_h).step_by(TILE) {
-                let y_end = (ty + TILE).min(out_h);
-                for tx in (0..out_w).step_by(TILE) {
-                    let x_end = (tx + TILE).min(out_w);
-                    for y in ty..y_end {
-                        let sx = width - 1 - y;
-                        let drow = y * out_w;
-                        for x in tx..x_end {
-                            let sy = height - 1 - x;
-                            let s = (sy * width + sx) * 3;
-                            let d = (drow + x) * 3;
-                            out[d] = rgb[s];
-                            out[d + 1] = rgb[s + 1];
-                            out[d + 2] = rgb[s + 2];
+            7 => {
+                // (sx, sy) = (w - 1 - y, h - 1 - x)
+                for ty in (0..band_rows).step_by(TILE) {
+                    let y_end = (ty + TILE).min(band_rows);
+                    for tx in (0..out_w).step_by(TILE) {
+                        let x_end = (tx + TILE).min(out_w);
+                        for local_y in ty..y_end {
+                            let sx = width - 1 - (y_start + local_y);
+                            let drow = local_y * out_w;
+                            for x in tx..x_end {
+                                let sy = height - 1 - x;
+                                let s = (sy * width + sx) * 3;
+                                let d = (drow + x) * 3;
+                                band_out[d] = rgb[s];
+                                band_out[d + 1] = rgb[s + 1];
+                                band_out[d + 2] = rgb[s + 2];
+                            }
                         }
                     }
                 }
             }
-        }
-        8 => {
-            // (sx, sy) = (w - 1 - y, x)
-            for ty in (0..out_h).step_by(TILE) {
-                let y_end = (ty + TILE).min(out_h);
-                for tx in (0..out_w).step_by(TILE) {
-                    let x_end = (tx + TILE).min(out_w);
-                    for y in ty..y_end {
-                        let sx = width - 1 - y;
-                        let drow = y * out_w;
-                        for x in tx..x_end {
-                            let s = (x * width + sx) * 3;
-                            let d = (drow + x) * 3;
-                            out[d] = rgb[s];
-                            out[d + 1] = rgb[s + 1];
-                            out[d + 2] = rgb[s + 2];
+            8 => {
+                // (sx, sy) = (w - 1 - y, x)
+                for ty in (0..band_rows).step_by(TILE) {
+                    let y_end = (ty + TILE).min(band_rows);
+                    for tx in (0..out_w).step_by(TILE) {
+                        let x_end = (tx + TILE).min(out_w);
+                        for local_y in ty..y_end {
+                            let sx = width - 1 - (y_start + local_y);
+                            let drow = local_y * out_w;
+                            for x in tx..x_end {
+                                let s = (x * width + sx) * 3;
+                                let d = (drow + x) * 3;
+                                band_out[d] = rgb[s];
+                                band_out[d + 1] = rgb[s + 1];
+                                band_out[d + 2] = rgb[s + 2];
+                            }
                         }
                     }
                 }
             }
+            _ => unreachable!(),
         }
-        _ => unreachable!(),
-    }
+    });
     (out_w, out_h, out)
 }
 
@@ -2393,11 +2485,29 @@ pub fn develop_with_lens(
     };
     let gain = libm::powf(2.0, baseline + options.pre_exposure_ev);
     let mut rgb = rgb_camera;
-    for pixel in rgb.chunks_exact_mut(3) {
-        let out = mat3_mul_vec(&m_total, [pixel[0], pixel[1], pixel[2]]);
-        pixel[0] = out[0] * gain;
-        pixel[1] = out[1] * gain;
-        pixel[2] = out[2] * gain;
+    let ccm_bands = if rgb.len() >= 192_000 {
+        grid_band_count(rgb.len() / 1024)
+    } else {
+        1
+    };
+    if ccm_bands <= 1 {
+        for pixel in rgb.chunks_exact_mut(3) {
+            let out = mat3_mul_vec(&m_total, [pixel[0], pixel[1], pixel[2]]);
+            pixel[0] = out[0] * gain;
+            pixel[1] = out[1] * gain;
+            pixel[2] = out[2] * gain;
+        }
+    } else {
+        let pixels_per_band = (rgb.len() / 3).div_ceil(ccm_bands);
+        let chunks: Vec<&mut [f32]> = rgb.chunks_mut(pixels_per_band * 3).collect();
+        run_row_bands(chunks, |band, _| {
+            for pixel in band.chunks_exact_mut(3) {
+                let out = mat3_mul_vec(&m_total, [pixel[0], pixel[1], pixel[2]]);
+                pixel[0] = out[0] * gain;
+                pixel[1] = out[1] * gain;
+                pixel[2] = out[2] * gain;
+            }
+        });
     }
     let orientation = effective_orientation(frame.orientation);
     let (out_w, out_h, mut rgb) = if orientation == 1 {

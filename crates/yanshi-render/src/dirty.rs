@@ -403,34 +403,51 @@ fn dirty_for_object(
 
 /// **反向依赖** ✓：哪些对象在（传递地）引用 `object_id` 作为 master ✓（设计 544 的传播闭包 ✓）。
 pub fn dependents_of(state: &DocumentState, object_id: &str) -> Vec<String> {
+    let mut by_master: std::collections::HashMap<&str, Vec<&str>> =
+        std::collections::HashMap::new();
+    for candidate in state.objects.values() {
+        if candidate.object_type != yanshi_core::ObjectType::Instance {
+            continue;
+        }
+        let Some(master) = candidate
+            .data
+            .get("master_ref")
+            .and_then(|master_ref| master_ref.get("object_id"))
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        by_master
+            .entry(master)
+            .or_default()
+            .push(candidate.id.as_str());
+    }
+    if !by_master.contains_key(object_id) {
+        return Vec::new();
+    }
     let mut out: Vec<String> = Vec::new();
-    let mut frontier: Vec<String> = vec![object_id.to_owned()];
-    let mut visited: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    visited.insert(object_id.to_owned());
+    let mut frontier: Vec<&str> = vec![object_id];
+    let mut visited: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    visited.insert(object_id);
     for _ in 0..64 {
         if frontier.is_empty() {
             break;
         }
-        let mut next: Vec<String> = Vec::new();
-        for candidate in state.objects.values() {
-            if candidate.object_type != yanshi_core::ObjectType::Instance {
-                continue;
+        let mut next: Vec<&str> = Vec::new();
+        for &master in &frontier {
+            if let Some(children) = by_master.get(master) {
+                for &child in children {
+                    if visited.insert(child) {
+                        next.push(child);
+                    }
+                }
             }
-            let Some(master) = candidate
-                .data
-                .get("master_ref")
-                .and_then(|master_ref| master_ref.get("object_id"))
-                .and_then(serde_json::Value::as_str)
-            else {
-                continue;
-            };
-            if !frontier.iter().any(|id| id == master) {
-                continue;
-            }
-            if visited.insert(candidate.id.clone()) {
-                out.push(candidate.id.clone());
-                next.push(candidate.id.clone());
-            }
+        }
+        if next.len() > 1 {
+            next.sort_unstable();
+        }
+        for &id in &next {
+            out.push(id.to_owned());
         }
         frontier = next;
     }
