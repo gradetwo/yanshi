@@ -654,12 +654,35 @@ fn insert_locked(inner: &mut BitmapCacheInner, key: String, entry: DecodedBitmap
 struct ObjectTrack<'a> {
     /// 参与渲染的对象 id（去重，直接借用 `DocumentState` 避免每 tile 大量 String 克隆）。
     rendered: std::collections::HashSet<&'a str>,
-    /// 因包围盒不相交被裁掉的对象 id（去重，零拷贝借用）。
-    culled: std::collections::HashSet<&'a str>,
+    /// 本次实际遍历过的可见图层及其活动对象（`visible && enabled`）数量。
+    /// 每个活动对象必恰好归属「已渲染」或「被裁剪」之一，故 `objects_culled = sum(active) - rendered.len()`，
+    /// 彻底省去每被裁对象写入 `HashSet` 的开销。
+    visited_layers: std::collections::HashMap<&'a str, usize>,
     /// 未实现/缺失资源的告警（串行时无重复；并行时按块合并去重）。
     unsupported: Vec<String>,
     /// 本次渲染里缺失的本体 blob 哈希（与 `unsupported` 同源，去重口径相同）。
     missing_blobs: Vec<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn extend_unique_preserve_order(dst: &mut Vec<String>, src: Vec<String>) {
+    if src.is_empty() {
+        return;
+    }
+    if dst.len() + src.len() <= 16 {
+        for item in src {
+            if !dst.contains(&item) {
+                dst.push(item);
+            }
+        }
+        return;
+    }
+    let mut seen: std::collections::HashSet<String> = dst.iter().cloned().collect();
+    for item in src {
+        if seen.insert(item.clone()) {
+            dst.push(item);
+        }
+    }
 }
 
 impl<'a> ObjectTrack<'a> {
@@ -667,17 +690,9 @@ impl<'a> ObjectTrack<'a> {
     #[cfg(not(target_arch = "wasm32"))]
     fn merge(&mut self, other: ObjectTrack<'a>) {
         self.rendered.extend(other.rendered);
-        self.culled.extend(other.culled);
-        for warning in other.unsupported {
-            if !self.unsupported.contains(&warning) {
-                self.unsupported.push(warning);
-            }
-        }
-        for blob in other.missing_blobs {
-            if !self.missing_blobs.contains(&blob) {
-                self.missing_blobs.push(blob);
-            }
-        }
+        self.visited_layers.extend(other.visited_layers);
+        extend_unique_preserve_order(&mut self.unsupported, other.unsupported);
+        extend_unique_preserve_order(&mut self.missing_blobs, other.missing_blobs);
     }
 }
 
@@ -685,11 +700,8 @@ impl RenderStats {
     /// **把对象账本折算进统计**（`objects`/`objects_culled`/`unsupported`）。
     fn absorb(&mut self, track: &ObjectTrack<'_>) {
         self.objects = track.rendered.len();
-        self.objects_culled = track
-            .culled
-            .iter()
-            .filter(|id| !track.rendered.contains(*id))
-            .count();
+        let total_active: usize = track.visited_layers.values().sum();
+        self.objects_culled = total_active.saturating_sub(self.objects);
         self.unsupported.extend(track.unsupported.iter().cloned());
         self.missing_blobs
             .extend(track.missing_blobs.iter().cloned());
@@ -1079,8 +1091,9 @@ pub struct Renderer {
     prep_cache: std::sync::Mutex<crate::prep_cache::PrepCache>,
     /// 前置缓存开关：构造时读 `YANSHI_PREP_CACHE`（`0` ⇒ 关），
     prep_cache_enabled: bool,
-    /// **图层对象裁剪索引**（反馈 3 期 A）：每层一份按渲染顺序排列的裁剪计划
-    layer_index: std::sync::Mutex<std::collections::HashMap<String, Vec<LayerIndexEntry>>>,
+    /// **图层对象空间裁剪索引**（反馈 3 期 A + Batch 57 空间网格）：每层一份共享的裁剪计划与 256px 网格
+    layer_index:
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<LayerSpatialIndex>>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1093,11 +1106,198 @@ struct CullPlan {
     bbox: Option<Bbox>,
 }
 
+#[derive(Clone)]
 struct LayerIndexEntry {
     id: String,
     version: Option<String>,
     transform_bits: ([u64; 6], [u64; 2]),
+    visible: bool,
+    enabled: bool,
     plan: CullPlan,
+}
+
+const SPATIAL_CELL_SHIFT: i32 = 8; // 256px cells matching default TileGrid
+const SPATIAL_GRID_MIN_OBJECTS: usize = 64;
+const SPATIAL_MAX_CELLS_PER_OBJ: i64 = 64;
+const SPATIAL_MAX_QUERY_CELLS: i64 = 256;
+const SPATIAL_COORD_LIMIT: f64 = 1e12;
+
+#[derive(Clone, Default)]
+struct SpatialGrid {
+    cells: std::collections::HashMap<(i32, i32), Vec<u32>>,
+}
+
+#[derive(Clone, Default)]
+struct LayerSpatialIndex {
+    entries: Vec<LayerIndexEntry>,
+    active_count: usize,
+    always: Vec<u32>,
+    grid: Option<SpatialGrid>,
+}
+
+enum SpatialCandidates<'a> {
+    All,
+    Slice(&'a [u32]),
+    Owned(Vec<u32>),
+}
+
+#[inline]
+fn bbox_cell_range(bbox: &Bbox) -> Option<(i32, i32, i32, i32)> {
+    if bbox.w <= 0.0
+        || bbox.h <= 0.0
+        || !bbox.x.is_finite()
+        || !bbox.y.is_finite()
+        || !bbox.w.is_finite()
+        || !bbox.h.is_finite()
+        || bbox.x.abs() >= SPATIAL_COORD_LIMIT
+        || bbox.y.abs() >= SPATIAL_COORD_LIMIT
+        || bbox.w >= SPATIAL_COORD_LIMIT
+        || bbox.h >= SPATIAL_COORD_LIMIT
+    {
+        return None;
+    }
+    let x0 = (bbox.x.floor() as i64) >> SPATIAL_CELL_SHIFT;
+    let y0 = (bbox.y.floor() as i64) >> SPATIAL_CELL_SHIFT;
+    let x1 = (((bbox.x + bbox.w).ceil() as i64).saturating_sub(1) >> SPATIAL_CELL_SHIFT).max(x0);
+    let y1 = (((bbox.y + bbox.h).ceil() as i64).saturating_sub(1) >> SPATIAL_CELL_SHIFT).max(y0);
+    Some((x0 as i32, y0 as i32, x1 as i32, y1 as i32))
+}
+
+impl LayerSpatialIndex {
+    fn insert_into_spatial(
+        grid: &mut SpatialGrid,
+        always: &mut Vec<u32>,
+        idx: u32,
+        plan: CullPlan,
+    ) {
+        if plan.whole_layer || plan.live {
+            always.push(idx);
+            return;
+        }
+        let Some(bbox) = plan.bbox else {
+            return;
+        };
+        if bbox.w <= 0.0 || bbox.h <= 0.0 {
+            return;
+        }
+        let Some((x0, y0, x1, y1)) = bbox_cell_range(&bbox) else {
+            always.push(idx);
+            return;
+        };
+        let span = (x1 as i64 - x0 as i64 + 1).saturating_mul(y1 as i64 - y0 as i64 + 1);
+        if span > SPATIAL_MAX_CELLS_PER_OBJ {
+            always.push(idx);
+            return;
+        }
+        for cy in y0..=y1 {
+            for cx in x0..=x1 {
+                grid.cells.entry((cx, cy)).or_default().push(idx);
+            }
+        }
+    }
+
+    fn rebuild_spatial(&mut self) {
+        self.active_count = self
+            .entries
+            .iter()
+            .filter(|e| e.visible && e.enabled)
+            .count();
+        self.always.clear();
+        if self.entries.len() < SPATIAL_GRID_MIN_OBJECTS {
+            self.grid = None;
+            return;
+        }
+        let mut grid = SpatialGrid::default();
+        for (i, entry) in self.entries.iter().enumerate() {
+            Self::insert_into_spatial(&mut grid, &mut self.always, i as u32, entry.plan);
+        }
+        self.grid = Some(grid);
+    }
+
+    fn query_candidates(&self, region: &Bbox) -> SpatialCandidates<'_> {
+        let Some(grid) = self.grid.as_ref() else {
+            return SpatialCandidates::All;
+        };
+        if region.w <= 0.0 || region.h <= 0.0 {
+            return if self.always.is_empty() {
+                SpatialCandidates::Slice(&[])
+            } else {
+                SpatialCandidates::Slice(&self.always)
+            };
+        }
+        let Some((qx0, qy0, qx1, qy1)) = bbox_cell_range(region) else {
+            return SpatialCandidates::All;
+        };
+        let cell_count = (qx1 as i64 - qx0 as i64 + 1).saturating_mul(qy1 as i64 - qy0 as i64 + 1);
+        if cell_count > SPATIAL_MAX_QUERY_CELLS {
+            return SpatialCandidates::All;
+        }
+        if cell_count == 1 && self.always.is_empty() {
+            return match grid.cells.get(&(qx0, qy0)) {
+                Some(bucket) => SpatialCandidates::Slice(bucket.as_slice()),
+                None => SpatialCandidates::Slice(&[]),
+            };
+        }
+        let mut first_slice: Option<&[u32]> = if self.always.is_empty() {
+            None
+        } else {
+            Some(self.always.as_slice())
+        };
+        let mut out: Option<Vec<u32>> = None;
+        for cy in qy0..=qy1 {
+            for cx in qx0..=qx1 {
+                let Some(bucket) = grid.cells.get(&(cx, cy)) else {
+                    continue;
+                };
+                if bucket.is_empty() {
+                    continue;
+                }
+                if let Some(vec) = out.as_mut() {
+                    vec.extend_from_slice(bucket);
+                } else if let Some(prev) = first_slice {
+                    let mut vec = Vec::with_capacity(prev.len() + bucket.len());
+                    vec.extend_from_slice(prev);
+                    vec.extend_from_slice(bucket);
+                    out = Some(vec);
+                } else {
+                    first_slice = Some(bucket.as_slice());
+                }
+            }
+        }
+        if let Some(mut vec) = out {
+            vec.sort_unstable();
+            vec.dedup();
+            SpatialCandidates::Owned(vec)
+        } else if let Some(slice) = first_slice {
+            SpatialCandidates::Slice(slice)
+        } else {
+            SpatialCandidates::Slice(&[])
+        }
+    }
+
+    fn has_active_candidate_in(&self, region: &Bbox) -> bool {
+        if self.active_count == 0 {
+            return false;
+        }
+        let check = |idx: usize| -> bool {
+            let entry = &self.entries[idx];
+            if !entry.visible || !entry.enabled {
+                return false;
+            }
+            if entry.plan.whole_layer || entry.plan.live {
+                return true;
+            }
+            entry
+                .plan
+                .bbox
+                .is_some_and(|bbox| bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(region))
+        };
+        match self.query_candidates(region) {
+            SpatialCandidates::All => (0..self.entries.len()).any(check),
+            SpatialCandidates::Slice(sl) => sl.iter().any(|&i| check(i as usize)),
+            SpatialCandidates::Owned(v) => v.into_iter().any(|i| check(i as usize)),
+        }
+    }
 }
 
 fn transform_bits(transform: &yanshi_core::Transform) -> ([u64; 6], [u64; 2]) {
@@ -1778,7 +1978,19 @@ impl Renderer {
             region.w.ceil() as u32,
             region.h.ceil() as u32,
         ));
-        let declared = self.padding_for_region(state, &region);
+        let prepared = PreparedScene::build(self, state);
+        let declared = if !prepared.has_local_padding {
+            prepared.global_padding
+        } else {
+            let g = prepared.global_padding;
+            let reach_area = Bbox::new(
+                region.x - g as f64,
+                region.y - g as f64,
+                region.w + g as f64 * 2.0,
+                region.h + g as f64 * 2.0,
+            );
+            self.local_padding(state, &reach_area).max(g)
+        };
         let padding = if self.options.expand_for_filters {
             declared.min(self.options.max_filter_padding)
         } else {
@@ -1841,6 +2053,7 @@ impl Renderer {
                 background,
                 workers,
                 step,
+                &prepared,
             )?;
             stats.layers = chunk_stats.layers;
             stats.objects = chunk_stats.objects;
@@ -1875,7 +2088,7 @@ impl Renderer {
                 &self.bitmaps,
                 &self.below,
                 step,
-                None,
+                Some(&prepared),
             )?;
             stats.absorb(&track);
             stats.parallel_workers = 1;
@@ -2039,7 +2252,7 @@ impl Renderer {
         probe.fill += probe_fill_stage.stop();
 
         let owned_scene = if prepared.is_none() {
-            Some(PreparedScene::build(state))
+            Some(PreparedScene::build(self, state))
         } else {
             None
         };
@@ -2056,11 +2269,7 @@ impl Renderer {
             (height as f64) * (step as f64) + 2.0,
         );
         {
-            let mut prep_cache_guard = if self.prep_cache_enabled {
-                self.prep_cache.lock().ok()
-            } else {
-                None
-            };
+            let mut prep_cache_guard = None;
             for &layer in alive_layers {
                 if let Some(only) = self.only_layer.as_deref() {
                     if layer.id != only {
@@ -2097,25 +2306,74 @@ impl Renderer {
                 if is_group && (layer.opacity - 1.0).abs() > f64::EPSILON {
                     except_seen = true;
                 }
-                for &obj in layer_objs {
-                    if obj.object_type == yanshi_core::ObjectType::RasterPatch {
-                        continue;
-                    }
-                    let outside =
-                        Self::early_bbox_with_cache(prep_cache_guard.as_deref_mut(), state, obj)
-                            .is_some_and(|bbox| {
+                if let Some(spatial) = scene.layer_spatial(layer.id.as_str()) {
+                    let mut check_idx = |idx: usize| {
+                        let obj = layer_objs[idx];
+                        if obj.object_type == yanshi_core::ObjectType::RasterPatch {
+                            return;
+                        }
+                        let plan = spatial.entries[idx].plan;
+                        let outside = !plan.whole_layer
+                            && !plan.live
+                            && plan.bbox.is_some_and(|bbox| {
                                 !(bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&smudge_region))
                             });
-                    if outside {
-                        continue;
+                        if outside {
+                            return;
+                        }
+                        stats.objects_smudge_scanned += 1;
+                        if need_except_check
+                            && !except_seen
+                            && (value_mentions_canvas_brush(&obj.data)
+                                || value_mentions_canvas_brush(&obj.metadata))
+                        {
+                            except_seen = true;
+                        }
+                    };
+                    match spatial.query_candidates(&smudge_region) {
+                        SpatialCandidates::All => {
+                            for idx in 0..layer_objs.len() {
+                                check_idx(idx);
+                            }
+                        }
+                        SpatialCandidates::Slice(indices) => {
+                            for &idx in indices {
+                                check_idx(idx as usize);
+                            }
+                        }
+                        SpatialCandidates::Owned(indices) => {
+                            for idx in indices {
+                                check_idx(idx as usize);
+                            }
+                        }
                     }
-                    stats.objects_smudge_scanned += 1;
-                    if need_except_check
-                        && !except_seen
-                        && (value_mentions_canvas_brush(&obj.data)
-                            || value_mentions_canvas_brush(&obj.metadata))
-                    {
-                        except_seen = true;
+                } else {
+                    if self.prep_cache_enabled && prep_cache_guard.is_none() {
+                        prep_cache_guard = self.prep_cache.lock().ok();
+                    }
+                    for &obj in layer_objs {
+                        if obj.object_type == yanshi_core::ObjectType::RasterPatch {
+                            continue;
+                        }
+                        let outside = Self::early_bbox_with_cache(
+                            prep_cache_guard.as_deref_mut(),
+                            state,
+                            obj,
+                        )
+                        .is_some_and(|bbox| {
+                            !(bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&smudge_region))
+                        });
+                        if outside {
+                            continue;
+                        }
+                        stats.objects_smudge_scanned += 1;
+                        if need_except_check
+                            && !except_seen
+                            && (value_mentions_canvas_brush(&obj.data)
+                                || value_mentions_canvas_brush(&obj.metadata))
+                        {
+                            except_seen = true;
+                        }
                     }
                 }
                 visible_layers.push(layer);
@@ -2631,6 +2889,39 @@ impl Renderer {
             stats.layers += 1;
             let mut probe_stage = stage_probe::Stage::start();
             let t_layer = crate::probe::ProbeClock::now();
+            let empty_in_region = partial_below.is_none()
+                && !env_trace_composite()
+                && layer.mask_id.is_none()
+                && layer.style.is_none()
+                && !layer.clipping_mask
+                && BlendMode::from_name(&layer.blend_mode) == BlendMode::Normal
+                && (layer_objs.is_empty()
+                    || scene
+                        .layer_spatial(layer.id.as_str())
+                        .is_some_and(|s| !s.has_active_candidate_in(&accumulation.bbox())));
+            if empty_in_region {
+                let lb = self
+                    .buffer_pool
+                    .acquire_stepped(origin_x, origin_y, 0, 0, step);
+                if lb.was_reused() {
+                    stats.layer_buffers_reused += 1;
+                } else {
+                    stats.layer_buffers_allocated += 1;
+                }
+                let active_count = scene
+                    .layer_spatial(layer.id.as_str())
+                    .map(|s| s.active_count)
+                    .unwrap_or(0);
+                track.visited_layers.insert(layer.id.as_str(), active_count);
+                if cacheable
+                    && below_snapshot.is_none()
+                    && below_has_content
+                    && index_here + 1 == split
+                {
+                    below_snapshot = Some(accumulation.clone());
+                }
+                continue;
+            }
             let (lb_ox, lb_oy, lb_w, lb_h) = if partial_below.is_none() && !env_trace_composite() {
                 match self.tight_layer_bounds(
                     state, layer, layer_objs, origin_x, origin_y, width, height, step,
@@ -2644,11 +2935,13 @@ impl Renderer {
                         } else {
                             stats.layer_buffers_allocated += 1;
                         }
-                        for &object in layer_objs {
-                            if object.visible && object.enabled {
-                                track.culled.insert(object.id.as_str());
-                            }
-                        }
+                        let active_count = scene
+                            .layer_spatial(layer.id.as_str())
+                            .map(|s| s.active_count)
+                            .unwrap_or_else(|| {
+                                layer_objs.iter().filter(|o| o.visible && o.enabled).count()
+                            });
+                        track.visited_layers.insert(layer.id.as_str(), active_count);
                         if cacheable
                             && below_snapshot.is_none()
                             && below_has_content
@@ -2688,6 +2981,7 @@ impl Renderer {
                 store,
                 layer,
                 layer_objs,
+                scene.layer_spatial(layer.id.as_str()),
                 &mut layer_buffer,
                 track,
                 bitmaps,
@@ -3412,55 +3706,53 @@ impl Renderer {
         self.global_padding(state)
     }
 
-    /// 反馈 3 期 A：取本层本帧的裁剪计划（与 `order` 等长、顺序一致）。
-    fn layer_cull_plans(
+    /// 反馈 3 期 A + Batch 57：在已持有的 `layer_index` 锁内更新并返回本层共享空间裁剪索引。
+    fn update_layer_spatial_locked(
         &self,
+        guard: &mut std::collections::HashMap<String, std::sync::Arc<LayerSpatialIndex>>,
         state: &DocumentState,
-        layer: &Layer,
+        layer_id: &str,
         order: &[&Object],
-    ) -> Vec<CullPlan> {
-        let disabled = env_no_layer_index();
-        let mut guard = if disabled {
-            None
-        } else {
-            self.layer_index.lock().ok()
+    ) -> std::sync::Arc<LayerSpatialIndex> {
+        let existing_arc = match guard.get_mut(layer_id) {
+            Some(arc) => arc,
+            None => guard
+                .entry(layer_id.to_owned())
+                .or_insert_with(|| std::sync::Arc::new(LayerSpatialIndex::default())),
         };
-        let Some(guard) = guard.as_mut() else {
-            return order
-                .iter()
-                .map(|_| CullPlan {
-                    whole_layer: false,
-                    live: true,
-                    bbox: None,
-                })
-                .collect();
-        };
-        let cached = guard.entry(layer.id.clone()).or_default();
         let mut keep = 0usize;
-        while keep < cached.len() && keep < order.len() {
-            let entry = &cached[keep];
-            let object = order[keep];
-            if entry.id == object.id
-                && entry.version.as_deref() == object.current_version.as_deref()
-                && entry.transform_bits == transform_bits(&object.transform)
-            {
-                keep += 1;
-            } else {
-                break;
+        {
+            let entries = &existing_arc.entries;
+            while keep < entries.len() && keep < order.len() {
+                let entry = &entries[keep];
+                let object = order[keep];
+                if entry.id == object.id
+                    && entry.version.as_deref() == object.current_version.as_deref()
+                    && entry.transform_bits == transform_bits(&object.transform)
+                    && entry.visible == object.visible
+                    && entry.enabled == object.enabled
+                {
+                    keep += 1;
+                } else {
+                    break;
+                }
             }
         }
-        cached.truncate(keep);
+        if keep == existing_arc.entries.len() && keep == order.len() {
+            return std::sync::Arc::clone(existing_arc);
+        }
+        let cached = std::sync::Arc::make_mut(existing_arc);
+        let pure_append = keep == cached.entries.len();
+        cached.entries.truncate(keep);
         if keep < order.len() {
             let mut prep_cache_guard = if self.prep_cache_enabled {
                 self.prep_cache.lock().ok()
             } else {
                 None
             };
+            cached.entries.reserve(order.len() - keep);
             for &object in &order[keep..] {
-                let plan = if !object.visible
-                    || !object.enabled
-                    || object.object_type == yanshi_core::ObjectType::Instance
-                {
+                let plan = if object.object_type == yanshi_core::ObjectType::Instance {
                     CullPlan {
                         whole_layer: false,
                         live: true,
@@ -3493,15 +3785,48 @@ impl Renderer {
                         },
                     }
                 };
-                cached.push(LayerIndexEntry {
+                cached.entries.push(LayerIndexEntry {
                     id: object.id.clone(),
                     version: object.current_version.clone(),
                     transform_bits: transform_bits(&object.transform),
+                    visible: object.visible,
+                    enabled: object.enabled,
                     plan,
                 });
             }
         }
-        cached.iter().map(|entry| entry.plan).collect()
+        if pure_append && cached.grid.is_some() {
+            let mut grid = cached.grid.take().unwrap();
+            for i in keep..cached.entries.len() {
+                let entry = &cached.entries[i];
+                if entry.visible && entry.enabled {
+                    cached.active_count += 1;
+                }
+                LayerSpatialIndex::insert_into_spatial(
+                    &mut grid,
+                    &mut cached.always,
+                    i as u32,
+                    entry.plan,
+                );
+            }
+            cached.grid = Some(grid);
+        } else {
+            cached.rebuild_spatial();
+        }
+        std::sync::Arc::clone(existing_arc)
+    }
+
+    fn layer_spatial_index(
+        &self,
+        state: &DocumentState,
+        layer_id: &str,
+        order: &[&Object],
+    ) -> Option<std::sync::Arc<LayerSpatialIndex>> {
+        if env_no_layer_index() {
+            return None;
+        }
+        let mut guard = self.layer_index.lock().ok()?;
+        Some(self.update_layer_spatial_locked(&mut guard, state, layer_id, order))
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -3509,13 +3834,23 @@ impl Renderer {
         &self,
         state: &'a DocumentState,
         store: &dyn BlobStore,
-        layer: &Layer,
+        layer: &'a Layer,
         layer_buffer: &mut Buffer,
         track: &mut ObjectTrack<'a>,
         bitmaps: &BitmapCache,
     ) -> Result<()> {
         let order = state.objects_in_layer(&layer.id);
-        self.render_layer_objects_with(state, store, layer, &order, layer_buffer, track, bitmaps)
+        let spatial = self.layer_spatial_index(state, &layer.id, &order);
+        self.render_layer_objects_with(
+            state,
+            store,
+            layer,
+            &order,
+            spatial.as_deref(),
+            layer_buffer,
+            track,
+            bitmaps,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3523,8 +3858,9 @@ impl Renderer {
         &self,
         state: &'a DocumentState,
         store: &dyn BlobStore,
-        layer: &Layer,
+        layer: &'a Layer,
         order: &[&'a Object],
+        spatial: Option<&LayerSpatialIndex>,
         layer_buffer: &mut Buffer,
         track: &mut ObjectTrack<'a>,
         bitmaps: &BitmapCache,
@@ -3545,19 +3881,47 @@ impl Renderer {
                 );
             }
         }
-        let cull_plans = self.layer_cull_plans(state, layer, order);
+        let active_count = spatial
+            .map(|s| s.active_count)
+            .unwrap_or_else(|| order.iter().filter(|o| o.visible && o.enabled).count());
+        track.visited_layers.insert(layer.id.as_str(), active_count);
         let layer_bb = layer_buffer.bbox();
-        for (&object, plan) in order.iter().zip(cull_plans) {
+        let owned_candidates;
+        let candidate_slice: Option<&[u32]> = match spatial {
+            Some(s) => match s.query_candidates(&layer_bb) {
+                SpatialCandidates::All => None,
+                SpatialCandidates::Slice(sl) => Some(sl),
+                SpatialCandidates::Owned(v) => {
+                    owned_candidates = v;
+                    Some(owned_candidates.as_slice())
+                }
+            },
+            None => None,
+        };
+        let total_candidates = candidate_slice.map_or(order.len(), <[u32]>::len);
+        for pos in 0..total_candidates {
+            let idx = match candidate_slice {
+                Some(sl) => sl[pos] as usize,
+                None => pos,
+            };
+            let object = order[idx];
             if !object.visible || !object.enabled {
                 continue;
             }
+            let plan = spatial.map_or(
+                CullPlan {
+                    whole_layer: false,
+                    live: true,
+                    bbox: None,
+                },
+                |s| s.entries[idx].plan,
+            );
             if !plan.whole_layer && !plan.live {
                 let intersects = plan
                     .bbox
                     .map(|bbox| bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&layer_bb))
                     .unwrap_or(false);
                 if !intersects {
-                    track.culled.insert(object.id.as_str());
                     continue;
                 }
             } else if plan.live {
@@ -3565,7 +3929,6 @@ impl Renderer {
                     !(bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&layer_bb))
                 });
                 if outside {
-                    track.culled.insert(object.id.as_str());
                     continue;
                 }
             }
@@ -3582,13 +3945,10 @@ impl Renderer {
             if !affects_whole_layer {
                 let intersects = entry
                     .bbox
-                    .map(|bbox| {
-                        bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&layer_buffer.bbox())
-                    })
+                    .map(|bbox| bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&layer_bb))
                     .unwrap_or(false);
                 probe_objects.record("prep:bbox", probe_bbox.stop());
                 if !intersects {
-                    track.culled.insert(object.id.as_str());
                     continue;
                 }
             }
@@ -5651,26 +6011,87 @@ fn clamp_region(state: &DocumentState, bbox: &Bbox) -> Result<Bbox> {
 pub(crate) struct PreparedScene<'a> {
     alive_layers: Vec<&'a yanshi_core::Layer>,
     alive_by_layer: std::collections::HashMap<&'a str, Vec<&'a Object>>,
+    layer_spatials: std::collections::HashMap<&'a str, std::sync::Arc<LayerSpatialIndex>>,
+    global_padding: u32,
+    has_local_padding: bool,
 }
 
 impl<'a> PreparedScene<'a> {
-    pub(crate) fn build(state: &'a DocumentState) -> Self {
+    pub(crate) fn build(renderer: &Renderer, state: &'a DocumentState) -> Self {
         let alive_layers = state.alive_layers();
+        let mut global_padding = 0u32;
+        for &layer in &alive_layers {
+            let Some(mask_id) = &layer.mask_id else {
+                continue;
+            };
+            let Some(mask) = state.masks.get(mask_id) else {
+                continue;
+            };
+            if mask.is_deleted() || mask.feather <= 0.0 {
+                continue;
+            }
+            let radius = (mask.feather / 2.0).round().max(1.0) as u32;
+            global_padding = global_padding.max(radius + 1);
+        }
         let mut alive_by_layer: std::collections::HashMap<&'a str, Vec<&'a Object>> =
             std::collections::HashMap::with_capacity(alive_layers.len());
+        let mut has_local_padding = false;
+        let null_value = Value::Null;
         for obj in state.objects.values() {
-            if obj.deleted_by.is_none() {
-                alive_by_layer
-                    .entry(obj.layer_id.as_str())
-                    .or_default()
-                    .push(obj);
+            if obj.deleted_by.is_some() {
+                continue;
             }
+            if let Some(f) = obj
+                .data
+                .get("geometry")
+                .and_then(|g| g.get("feather"))
+                .or_else(|| obj.data.get("feather"))
+                .and_then(Value::as_f64)
+            {
+                if f > 0.0 {
+                    let radius = (f / 2.0).round().max(1.0) as u32;
+                    global_padding = global_padding.max(radius + 1);
+                }
+            }
+            match obj.object_type {
+                yanshi_core::ObjectType::Adjustment => {
+                    let kind_name = obj
+                        .data
+                        .get("adjustment_type")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let params = obj.data.get("params").unwrap_or(&null_value);
+                    if let Some(kind) = AdjustmentKind::from_name(kind_name) {
+                        global_padding = global_padding
+                            .max(kind.padding(params, (state.width as f64, state.height as f64)));
+                    }
+                }
+                yanshi_core::ObjectType::Filter => {
+                    let name = obj
+                        .data
+                        .get("filter_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let params = obj.data.get("params").unwrap_or(&null_value);
+                    if let Some(kind) = FilterKind::from_name(name) {
+                        global_padding = global_padding.max(kind.padding(params));
+                    }
+                }
+                yanshi_core::ObjectType::Retouch | yanshi_core::ObjectType::Liquify => {
+                    has_local_padding = true;
+                }
+                _ => {}
+            }
+            alive_by_layer
+                .entry(obj.layer_id.as_str())
+                .or_default()
+                .push(obj);
         }
         for objs in alive_by_layer.values_mut() {
             if !objs.is_sorted_by(|a, b| {
                 (a.z_index, a.seq, a.id.as_str()) <= (b.z_index, b.seq, b.id.as_str())
             }) {
-                objs.sort_by(|a, b| {
+                objs.sort_unstable_by(|a, b| {
                     a.z_index
                         .cmp(&b.z_index)
                         .then_with(|| a.seq.cmp(&b.seq))
@@ -5678,9 +6099,38 @@ impl<'a> PreparedScene<'a> {
                 });
             }
         }
+        let mut layer_spatials = std::collections::HashMap::new();
+        if !env_no_layer_index() {
+            if let Ok(mut guard) = renderer.layer_index.lock() {
+                layer_spatials.reserve(alive_layers.len());
+                for &layer in &alive_layers {
+                    if let Some(only) = renderer.only_layer.as_deref() {
+                        if layer.id != only {
+                            continue;
+                        }
+                    } else if !layer.visible && !renderer.options.include_hidden_layers {
+                        continue;
+                    }
+                    let objs = alive_by_layer
+                        .get(layer.id.as_str())
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let spatial = renderer.update_layer_spatial_locked(
+                        &mut guard,
+                        state,
+                        layer.id.as_str(),
+                        objs,
+                    );
+                    layer_spatials.insert(layer.id.as_str(), spatial);
+                }
+            }
+        }
         Self {
             alive_layers,
             alive_by_layer,
+            layer_spatials,
+            global_padding,
+            has_local_padding,
         }
     }
 
@@ -5690,6 +6140,13 @@ impl<'a> PreparedScene<'a> {
             .get(layer_id)
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+
+    #[inline]
+    fn layer_spatial(&self, layer_id: &str) -> Option<&LayerSpatialIndex> {
+        self.layer_spatials
+            .get(layer_id)
+            .map(std::sync::Arc::as_ref)
     }
 }
 
@@ -5739,6 +6196,7 @@ pub(crate) mod parallel_impl {
         background: Option<[u8; 4]>,
         workers: usize,
         step: u32,
+        prepared: &PreparedScene<'a>,
     ) -> Result<(Buffer, RenderStats, RenderProbe, usize)> {
         let rx = region.x.floor() as i64;
         let ry = region.y.floor() as i64;
@@ -5799,8 +6257,7 @@ pub(crate) mod parallel_impl {
         }
 
         let bitmaps = &renderer.bitmaps;
-        let prepared = PreparedScene::build(state);
-        let prepared_ref = &prepared;
+        let prepared_ref = prepared;
         let t_scope = crate::probe::ProbeClock::now();
         let results: Vec<Result<(RenderStats, ObjectTrack<'a>, RenderProbe)>> = std::thread::scope(
             |scope| {
@@ -6053,9 +6510,9 @@ pub(crate) mod parallel_impl {
 
     /// 串行回退（本目标上 `workers()` 恒为 1，因此调用点不会走到这里；保留它是为了让
     #[allow(clippy::too_many_arguments)]
-    pub fn render_region(
+    pub fn render_region<'a>(
         renderer: &Renderer,
-        state: &DocumentState,
+        state: &'a DocumentState,
         store: &dyn BlobStore,
         region: &Bbox,
         padding: u32,
@@ -6063,6 +6520,7 @@ pub(crate) mod parallel_impl {
         background: Option<[u8; 4]>,
         _workers: usize,
         step: u32,
+        prepared: &PreparedScene<'a>,
     ) -> Result<(Buffer, RenderStats, RenderProbe, usize)> {
         let mut stats = RenderStats {
             filter_padding: padding,
@@ -6083,7 +6541,7 @@ pub(crate) mod parallel_impl {
             &renderer.bitmaps,
             &renderer.below,
             step,
-            None,
+            Some(prepared),
         )?;
         stats.absorb(&track);
         Ok((buffer.crop(region), stats, probe, 1))
@@ -6901,8 +7359,9 @@ pub fn render_region_unquantized(
     background: Option<[u8; 4]>,
     workers: usize,
 ) -> Result<(Buffer, RenderStats, RenderProbe, usize)> {
+    let prepared = PreparedScene::build(renderer, state);
     parallel_impl::render_region(
-        renderer, state, store, region, padding, padding, background, workers, 1,
+        renderer, state, store, region, padding, padding, background, workers, 1, &prepared,
     )
 }
 
