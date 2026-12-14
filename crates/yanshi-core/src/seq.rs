@@ -579,8 +579,17 @@ impl IncrementalFolder {
             AtomKind::Tombstone if target.object_id().is_some() => {
                 return self.fold_append_revert_reapply_object_tombstone(log, base, atom, target);
             }
+            AtomKind::Tombstone if target.layer_id().is_some() => {
+                return self.fold_append_revert_reapply_layer_tombstone(log, base, atom, target);
+            }
             AtomKind::SetProperty => {
                 return self.fold_append_revert_reapply_set_property(log, base, atom, target);
+            }
+            AtomKind::SetBackground => {
+                return self.fold_append_revert_reapply_set_background(log, base, atom, target);
+            }
+            AtomKind::ReorderLayers => {
+                return self.fold_append_revert_reapply_reorder_layers(log, base, atom, target);
             }
             _ => {}
         }
@@ -982,6 +991,348 @@ impl IncrementalFolder {
                 {
                     return FoldAppend::NotApplicable(base);
                 }
+            }
+        }
+
+        self.finish_fast_revert_reapply(log, base, atom, target, changed)
+    }
+
+    fn fold_append_revert_reapply_set_background(
+        &mut self,
+        log: &AtomLog,
+        mut base: DocumentState,
+        atom: &Atom,
+        target: &Atom,
+    ) -> FoldAppend {
+        let was_suppressed = self.actions.suppressed().contains(&target.id);
+        let will_suppress = atom.kind == AtomKind::Revert;
+        let changed = was_suppressed != will_suppress;
+
+        if changed {
+            let after = log.range_exclusive_inclusive(target.seq, base.head_seq);
+            let mut overridden_after = false;
+            for later in after {
+                if later.kind == AtomKind::DeclareHead || crate::bake::is_bake_kind(later.kind) {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if self.actions.suppressed().contains(&later.id) {
+                    continue;
+                }
+                if later.kind == AtomKind::SetBackground {
+                    overridden_after = true;
+                }
+            }
+            if !overridden_after {
+                if will_suppress {
+                    let mut restored = None;
+                    let before =
+                        log.range_exclusive_inclusive(self.origin, target.seq.saturating_sub(1));
+                    for prev in before.iter().rev() {
+                        if self.actions.suppressed().contains(&prev.id) {
+                            continue;
+                        }
+                        if prev.kind == AtomKind::SetBackground {
+                            if let Some(bg) = prev.payload.get("background") {
+                                restored = Some(bg.clone());
+                                break;
+                            }
+                            return FoldAppend::NotApplicable(base);
+                        }
+                        if prev.kind == AtomKind::CreateDocument {
+                            restored = Some(
+                                prev.payload
+                                    .get("background")
+                                    .cloned()
+                                    .unwrap_or(serde_json::Value::Null),
+                            );
+                            break;
+                        }
+                    }
+                    let Some(bg) = restored else {
+                        return FoldAppend::NotApplicable(base);
+                    };
+                    base.background = bg;
+                } else {
+                    let Some(bg) = target.payload.get("background") else {
+                        return FoldAppend::NotApplicable(base);
+                    };
+                    base.background = bg.clone();
+                }
+            }
+        }
+
+        self.finish_fast_revert_reapply(log, base, atom, target, changed)
+    }
+
+    fn fold_append_revert_reapply_reorder_layers(
+        &mut self,
+        log: &AtomLog,
+        mut base: DocumentState,
+        atom: &Atom,
+        target: &Atom,
+    ) -> FoldAppend {
+        let Ok(order) = crate::fold::payload_ids(&target.payload, "order") else {
+            return FoldAppend::NotApplicable(base);
+        };
+        let was_suppressed = self.actions.suppressed().contains(&target.id);
+        let will_suppress = atom.kind == AtomKind::Revert;
+        let changed = was_suppressed != will_suppress;
+
+        if changed {
+            let affected: std::collections::HashSet<&str> =
+                order.iter().map(String::as_str).collect();
+            let after = log.range_exclusive_inclusive(target.seq, base.head_seq);
+            for later in after {
+                if later.kind == AtomKind::DeclareHead || crate::bake::is_bake_kind(later.kind) {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if self.actions.suppressed().contains(&later.id) {
+                    continue;
+                }
+                match later.kind {
+                    AtomKind::ReorderLayers | AtomKind::CreateLayer => {
+                        return FoldAppend::NotApplicable(base);
+                    }
+                    AtomKind::SetProperty
+                        if later.object_id().is_none()
+                            && later.layer_id().is_some_and(|lid| affected.contains(lid)) =>
+                    {
+                        return FoldAppend::NotApplicable(base);
+                    }
+                    _ => {}
+                }
+            }
+            if will_suppress {
+                let mut need_z: std::collections::HashMap<String, Option<i64>> = order
+                    .iter()
+                    .filter(|lid| base.layers.contains_key(lid.as_str()))
+                    .map(|lid| (lid.clone(), None))
+                    .collect();
+                let mut need_upd: std::collections::HashMap<String, Option<Option<String>>> =
+                    need_z.keys().map(|lid| (lid.clone(), None)).collect();
+                let mut rem_z = need_z.len();
+                let mut rem_upd = need_upd.len();
+
+                let before =
+                    log.range_exclusive_inclusive(self.origin, target.seq.saturating_sub(1));
+                for prev in before.iter().rev() {
+                    if rem_z == 0 && rem_upd == 0 {
+                        break;
+                    }
+                    if self.actions.suppressed().contains(&prev.id) {
+                        continue;
+                    }
+                    match prev.kind {
+                        AtomKind::ReorderLayers => {
+                            let Ok(prev_order) = crate::fold::payload_ids(&prev.payload, "order")
+                            else {
+                                return FoldAppend::NotApplicable(base);
+                            };
+                            for (idx, lid) in prev_order.iter().enumerate() {
+                                if let Some(slot) = need_z.get_mut(lid) {
+                                    if slot.is_none() {
+                                        *slot = Some(idx as i64);
+                                        rem_z -= 1;
+                                    }
+                                }
+                                if let Some(slot) = need_upd.get_mut(lid) {
+                                    if slot.is_none() {
+                                        *slot = Some(Some(prev.id.clone()));
+                                        rem_upd -= 1;
+                                    }
+                                }
+                            }
+                        }
+                        AtomKind::SetProperty if prev.object_id().is_none() => {
+                            if let Some(lid) = prev.layer_id() {
+                                if let Some(slot) = need_upd.get_mut(lid) {
+                                    if slot.is_none() {
+                                        *slot = Some(Some(prev.id.clone()));
+                                        rem_upd -= 1;
+                                    }
+                                }
+                            }
+                        }
+                        AtomKind::CreateLayer => {
+                            if let Some(lid) = prev.layer_id() {
+                                if let Some(slot) = need_z.get_mut(lid) {
+                                    if slot.is_none() {
+                                        let Some(z) =
+                                            prev.payload.get("z_index").and_then(|v| v.as_u64())
+                                        else {
+                                            return FoldAppend::NotApplicable(base);
+                                        };
+                                        *slot = Some(z as i64);
+                                        rem_z -= 1;
+                                    }
+                                }
+                                if let Some(slot) = need_upd.get_mut(lid) {
+                                    if slot.is_none() {
+                                        *slot = Some(None);
+                                        rem_upd -= 1;
+                                    }
+                                }
+                            }
+                        }
+                        AtomKind::CreateDocument => {
+                            if let Some(slot) = need_z.get_mut("layer_default") {
+                                if slot.is_none() {
+                                    *slot = Some(0);
+                                    rem_z -= 1;
+                                }
+                            }
+                            if let Some(slot) = need_upd.get_mut("layer_default") {
+                                if slot.is_none() {
+                                    *slot = Some(None);
+                                    rem_upd -= 1;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if rem_z != 0 || rem_upd != 0 {
+                    return FoldAppend::NotApplicable(base);
+                }
+                for (lid, z_opt) in need_z {
+                    if let (Some(z), Some(upd), Some(layer)) = (
+                        z_opt,
+                        need_upd.remove(&lid).flatten(),
+                        base.layers.get_mut(&lid),
+                    ) {
+                        layer.z_index = z;
+                        layer.updated_by = upd;
+                    }
+                }
+            } else {
+                for (index, lid) in order.iter().enumerate() {
+                    if let Some(layer) = base.layers.get_mut(lid) {
+                        layer.z_index = index as i64;
+                        layer.updated_by = Some(target.id.clone());
+                    }
+                }
+            }
+        }
+
+        self.finish_fast_revert_reapply(log, base, atom, target, changed)
+    }
+
+    fn fold_append_revert_reapply_layer_tombstone(
+        &mut self,
+        log: &AtomLog,
+        mut base: DocumentState,
+        atom: &Atom,
+        target: &Atom,
+    ) -> FoldAppend {
+        if target.object_id().is_some() {
+            return FoldAppend::NotApplicable(base);
+        }
+        let Some(layer_id) = target.layer_id() else {
+            return FoldAppend::NotApplicable(base);
+        };
+        if !base.layers.contains_key(layer_id) {
+            return FoldAppend::NotApplicable(base);
+        }
+
+        let was_suppressed = self.actions.suppressed().contains(&target.id);
+        let will_suppress = atom.kind == AtomKind::Revert;
+        let changed = was_suppressed != will_suppress;
+
+        if changed {
+            // Collect layer_id + any descendant layers.
+            let mut affected_layers: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            let mut queue = vec![layer_id.to_owned()];
+            affected_layers.insert(layer_id.to_owned());
+            let mut cursor = 0;
+            while cursor < queue.len() {
+                let current = queue[cursor].clone();
+                cursor += 1;
+                for layer in base.layers.values() {
+                    if layer.parent_id.as_deref() == Some(current.as_str())
+                        && affected_layers.insert(layer.id.clone())
+                    {
+                        queue.push(layer.id.clone());
+                    }
+                }
+            }
+
+            let after = log.range_exclusive_inclusive(target.seq, base.head_seq);
+            for later in after {
+                if later.kind == AtomKind::DeclareHead
+                    || crate::bake::is_bake_kind(later.kind)
+                    || matches!(
+                        later.kind,
+                        AtomKind::ResizeCanvasBounds
+                            | AtomKind::ScaleCanvas
+                            | AtomKind::RotateCanvas
+                            | AtomKind::FlipCanvas
+                            | AtomKind::CropCanvas
+                            | AtomKind::ExtendCanvas
+                    )
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if self.actions.suppressed().contains(&later.id) {
+                    continue;
+                }
+                if later.kind == AtomKind::CreateLayer {
+                    // CreateLayer without explicit z_index computes max(alive z_index) + 1.
+                    if later.payload.get("z_index").is_none()
+                        || later
+                            .payload
+                            .get("parent_id")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|p| affected_layers.contains(p))
+                    {
+                        return FoldAppend::NotApplicable(base);
+                    }
+                }
+                if later
+                    .layer_id()
+                    .is_some_and(|lid| affected_layers.contains(lid))
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if let Some(oid) = later.object_id() {
+                    if base
+                        .objects
+                        .get(oid)
+                        .is_some_and(|o| affected_layers.contains(&o.layer_id))
+                    {
+                        return FoldAppend::NotApplicable(base);
+                    }
+                }
+            }
+
+            if will_suppress {
+                if base
+                    .layers
+                    .get(layer_id)
+                    .and_then(|l| l.deleted_by.as_deref())
+                    != Some(target.id.as_str())
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+                for layer in base.layers.values_mut() {
+                    if layer.deleted_by.as_deref() == Some(target.id.as_str()) {
+                        layer.deleted_by = None;
+                    }
+                }
+                for obj in base.objects.values_mut() {
+                    if obj.deleted_by.as_deref() == Some(target.id.as_str()) {
+                        obj.deleted_by = None;
+                    }
+                }
+            } else {
+                if base
+                    .layers
+                    .get(layer_id)
+                    .is_some_and(|l| l.deleted_by.is_some())
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+                crate::fold::tombstone_layer(&mut base, layer_id, &target.id);
             }
         }
 

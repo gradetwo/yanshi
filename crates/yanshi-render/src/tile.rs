@@ -312,6 +312,23 @@ impl Tile {
         self.patch_rect_from_strided_f32(rx, ry, rw, rh, src, rw, 0, 0);
     }
 
+    /// 把整块瓦片的线性预乘 `f32` 像素回写到 tile，并以新的 `bg` 就地刷新 `rgba8_cache`（避免背景色变更后重复编码）。
+    pub fn patch_full_f32_with_bg(&mut self, src: &[f32], bg: Option<[u8; 4]>) {
+        let total = (self.size as usize) * (self.size as usize) * 4;
+        debug_assert_eq!(src.len(), total, "patch_full_f32_with_bg: 长度不匹配");
+        crate::simd::f32_slice_to_f16_bits_into(src, &mut self.pixels);
+        self.maybe_opaque = src.chunks_exact(4).any(|p| p[3] != 0.0);
+        if let Some((cached_bg, bytes)) = self.rgba8_cache.get_mut() {
+            *cached_bg = bg;
+            let table = crate::color::srgb_encode_u8_table();
+            let bg_linear = bg.map(crate::color::background_linear_premul);
+            let bg_bytes = bg_linear
+                .map(|c| crate::color::linear_premul_to_u8x4_u8lut(table, c))
+                .unwrap_or([0, 0, 0, 0]);
+            crate::simd::encode_f16_to_rgba8_row(&self.pixels, bytes, table, bg_linear, bg_bytes);
+        }
+    }
+
     /// 以 source-over 叠加像素。
     pub fn blend_over(&mut self, x: u32, y: u32, source: LinearRgba) {
         if source[3] > 0.0 {

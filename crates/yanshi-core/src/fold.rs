@@ -2234,7 +2234,7 @@ pub(crate) fn apply_property_to_layer(layer: &mut Layer, key: &str, value: &Valu
     }
 }
 
-fn tombstone_layer(state: &mut DocumentState, layer_id: &str, atom_id: &str) {
+pub(crate) fn tombstone_layer(state: &mut DocumentState, layer_id: &str, atom_id: &str) {
     let mut targets = vec![layer_id.to_owned()];
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     seen.insert(layer_id.to_owned());
@@ -2263,7 +2263,7 @@ fn tombstone_layer(state: &mut DocumentState, layer_id: &str, atom_id: &str) {
     }
 }
 
-fn payload_ids(payload: &Value, key: &str) -> Result<Vec<String>> {
+pub(crate) fn payload_ids(payload: &Value, key: &str) -> Result<Vec<String>> {
     let Some(array) = payload.get(key).and_then(Value::as_array) else {
         return Err(err(
             ErrorCode::InvalidArgument,

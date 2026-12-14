@@ -1678,21 +1678,78 @@ impl Kernel {
                         if let (Some(lid), Some("opacity" | "blend_mode" | "visible")) =
                             (layer_id, key)
                         {
-                            if self
-                                .renderer
-                                .recomposite_cached_tiles_for_layer_property(
-                                    &self.state,
-                                    &self.store,
-                                    lid,
-                                    prev_version,
-                                    self.state_version,
-                                )
-                                .map_err(render_error)?
+                            let recomposited = if self.renderer.has_layer_stack_split_cache()
+                                && !self.renderer.layer_split_cache_matches(lid)
                             {
+                                self.renderer
+                                    .recomposite_cached_tiles_for_layer_stack(
+                                        &self.state,
+                                        &self.store,
+                                        prev_version,
+                                        self.state_version,
+                                        true,
+                                    )
+                                    .map_err(render_error)?
+                            } else {
+                                self.renderer
+                                    .recomposite_cached_tiles_for_layer_property(
+                                        &self.state,
+                                        &self.store,
+                                        lid,
+                                        prev_version,
+                                        self.state_version,
+                                    )
+                                    .map_err(render_error)?
+                            };
+                            if recomposited {
                                 self.clear_undo_redo_snapshots();
                                 stamped_incrementally = true;
                             }
                         }
+                    }
+                }
+            }
+            if !stamped_incrementally {
+                let is_layer_stack_target = |a: &Atom| -> bool {
+                    match a.kind {
+                        yanshi_core::AtomKind::SetBackground
+                        | yanshi_core::AtomKind::ReorderLayers => true,
+                        yanshi_core::AtomKind::Tombstone => {
+                            a.payload.get("object_id").is_none()
+                                && a.payload.get("layer_id").and_then(Value::as_str).is_some()
+                        }
+                        _ => false,
+                    }
+                };
+                let stack_source = if is_layer_stack_target(&applied) {
+                    Some(&applied)
+                } else if matches!(
+                    applied.kind,
+                    yanshi_core::AtomKind::Revert | yanshi_core::AtomKind::Reapply
+                ) {
+                    applied
+                        .target_atom()
+                        .and_then(|tid| self.log.get(tid))
+                        .filter(|t| is_layer_stack_target(t))
+                } else {
+                    None
+                };
+                if let Some(stack_atom) = stack_source {
+                    let allow_prev_elig = !(applied.kind == yanshi_core::AtomKind::Revert
+                        && stack_atom.kind == yanshi_core::AtomKind::Tombstone);
+                    if self
+                        .renderer
+                        .recomposite_cached_tiles_for_layer_stack(
+                            &self.state,
+                            &self.store,
+                            prev_version,
+                            self.state_version,
+                            allow_prev_elig,
+                        )
+                        .map_err(render_error)?
+                    {
+                        self.clear_undo_redo_snapshots();
+                        stamped_incrementally = true;
                     }
                 }
             }
@@ -4575,6 +4632,259 @@ mod direct_render_tests {
         assert_eq!(
             full1, full0,
             "all Batch 72 Revert/Reapply operations must fold incrementally without full replay"
+        );
+    }
+
+    #[test]
+    fn zero_eviction_layer_stack_background_reorder_tombstone_and_o1_undo_are_byte_exact() {
+        let mut atoms = vec![
+            Atom::new(
+                yanshi_core::AtomKind::CreateDocument,
+                "u1",
+                "s1",
+                json!({
+                    "doc_id": "doc_b73",
+                    "width": 512,
+                    "height": 256,
+                    "background": {"r": 250, "g": 248, "b": 244, "a": 255},
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::CreateLayer,
+                "u1",
+                "s1",
+                json!({"layer_id": "L1", "name": "L1", "z_index": 1, "blend_mode": "multiply", "opacity": 0.75}),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::CreateLayer,
+                "u1",
+                "s1",
+                json!({"layer_id": "L2", "name": "L2", "z_index": 2, "blend_mode": "normal", "opacity": 0.85}),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u1",
+                "s1",
+                json!({
+                    "object_id": "s0",
+                    "layer_id": "layer_default",
+                    "brush": {"type": "round", "size": 24.0, "color": "#2266aa", "opacity": 1.0, "hardness": 0.8},
+                    "points": [{"x": 40.0, "y": 40.0, "pressure": 1.0}, {"x": 240.0, "y": 200.0, "pressure": 1.0}]
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u1",
+                "s1",
+                json!({
+                    "object_id": "s1",
+                    "layer_id": "L1",
+                    "brush": {"type": "round", "size": 28.0, "color": "#dd5533", "opacity": 0.9, "hardness": 0.7},
+                    "points": [{"x": 80.0, "y": 180.0, "pressure": 1.0}, {"x": 380.0, "y": 60.0, "pressure": 1.0}]
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u1",
+                "s1",
+                json!({
+                    "object_id": "s2",
+                    "layer_id": "L2",
+                    "brush": {"type": "round", "size": 22.0, "color": "#22aa66", "opacity": 0.95, "hardness": 0.9},
+                    "points": [{"x": 120.0, "y": 50.0, "pressure": 1.0}, {"x": 440.0, "y": 210.0, "pressure": 1.0}]
+                }),
+            ),
+        ];
+
+        let mut kernel = Kernel::new("doc_b73", 256, 512, 256, 64 * 1024 * 1024).unwrap();
+        for a in &atoms {
+            kernel.apply_atom(a.clone()).unwrap();
+        }
+        let region = Bbox::new(0.0, 0.0, 512.0, 256.0);
+        let _ = kernel.render_region_rgba(region).unwrap();
+
+        let misses_before = kernel.stats().cache_misses;
+        let full_folds_before = kernel.fold_counters().1;
+
+        let push_and_check = |a: Atom, atoms: &mut Vec<Atom>, kernel: &mut Kernel| {
+            atoms.push(a.clone());
+            kernel.apply_atom(a).unwrap();
+            let hot_px = kernel.render_region_rgba(region).unwrap();
+            let mut cold = Kernel::new("doc_b73", 256, 512, 256, 64 * 1024 * 1024).unwrap();
+            for x in atoms.iter() {
+                cold.apply_atom(x.clone()).unwrap();
+            }
+            let cold_px = cold.render_region_rgba(region).unwrap();
+            assert_eq!(
+                hot_px,
+                cold_px,
+                "pixel mismatch after {:?}",
+                atoms.last().unwrap().kind
+            );
+            assert_eq!(kernel.state().background, cold.state().background);
+            assert_eq!(
+                kernel.state().alive_layers().len(),
+                cold.state().alive_layers().len()
+            );
+        };
+
+        // 1. SetBackground + Undo + Redo
+        let bg1 = Atom::new(
+            yanshi_core::AtomKind::SetBackground,
+            "u1",
+            "s1",
+            json!({"background": {"r": 30, "g": 40, "b": 60, "a": 255}}),
+        );
+        let bg1_id = bg1.id.clone();
+        push_and_check(bg1, &mut atoms, &mut kernel);
+        let bg2 = Atom::new(
+            yanshi_core::AtomKind::SetBackground,
+            "u1",
+            "s1",
+            json!({"background": {"r": 210, "g": 230, "b": 245, "a": 255}}),
+        );
+        let bg2_id = bg2.id.clone();
+        push_and_check(bg2, &mut atoms, &mut kernel);
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": bg2_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": bg1_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u1",
+                "s1",
+                json!({"target": bg1_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+
+        // 2. ReorderLayers + Undo + Redo
+        let ro1 = Atom::new(
+            yanshi_core::AtomKind::ReorderLayers,
+            "u1",
+            "s1",
+            json!({"order": ["L2", "layer_default", "L1"]}),
+        );
+        let ro1_id = ro1.id.clone();
+        push_and_check(ro1, &mut atoms, &mut kernel);
+        let ro2 = Atom::new(
+            yanshi_core::AtomKind::ReorderLayers,
+            "u1",
+            "s1",
+            json!({"order": ["L1", "L2", "layer_default"]}),
+        );
+        let ro2_id = ro2.id.clone();
+        push_and_check(ro2, &mut atoms, &mut kernel);
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": ro2_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": ro1_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u1",
+                "s1",
+                json!({"target": ro1_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+
+        // 3. Cross-layer SetProperty reusing hot layer_stack_split_cache
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::SetProperty,
+                "u1",
+                "s1",
+                json!({"layer_id": "L1", "key": "opacity", "value": 0.45}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::SetProperty,
+                "u1",
+                "s1",
+                json!({"layer_id": "L2", "key": "blend_mode", "value": "screen"}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+
+        // 4. Layer Tombstone + Undo + Redo
+        let del_l1 = Atom::new(
+            yanshi_core::AtomKind::Tombstone,
+            "u1",
+            "s1",
+            json!({"layer_id": "L1"}),
+        );
+        let del_l1_id = del_l1.id.clone();
+        push_and_check(del_l1, &mut atoms, &mut kernel);
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": del_l1_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u1",
+                "s1",
+                json!({"target": del_l1_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+
+        assert_eq!(
+            kernel.stats().cache_misses,
+            misses_before,
+            "expected 0 cache misses"
+        );
+        assert_eq!(
+            kernel.fold_counters().1,
+            full_folds_before,
+            "expected 0 full folds"
         );
     }
 }
