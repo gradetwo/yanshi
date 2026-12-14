@@ -392,6 +392,68 @@ impl Kernel {
     ) {
         let margin = brush.size / 2.0 + brush.jitter + 2.0;
         self.capture_preview_pre_tiles_margin(pts, margin);
+        if brush.symmetry != yanshi_render::brush::Symmetry::None && !self.preview_snapshot_overflow
+        {
+            let canvas = (self.state.width, self.state.height);
+            let mirrored: Vec<yanshi_render::brush::StrokePoint> = pts
+                .iter()
+                .map(|p| {
+                    let (mx, my) = brush.symmetry.mirror(p.x, p.y, canvas);
+                    yanshi_render::brush::StrokePoint {
+                        x: mx,
+                        y: my,
+                        pressure: p.pressure,
+                    }
+                })
+                .collect();
+            self.capture_preview_pre_tiles_margin(&mirrored, margin);
+        }
+    }
+
+    fn symmetry_halves_disjoint(
+        pts: &[yanshi_render::brush::StrokePoint],
+        brush: &yanshi_render::brush::BrushSpec,
+        canvas: (u32, u32),
+    ) -> bool {
+        if brush.symmetry == yanshi_render::brush::Symmetry::None {
+            return true;
+        }
+        if brush.jitter > 0.0 || pts.is_empty() {
+            return false;
+        }
+        let margin = brush.size / 2.0 + 2.0;
+        let mut pmin_x = f64::INFINITY;
+        let mut pmin_y = f64::INFINITY;
+        let mut pmax_x = f64::NEG_INFINITY;
+        let mut pmax_y = f64::NEG_INFINITY;
+        let mut mmin_x = f64::INFINITY;
+        let mut mmin_y = f64::INFINITY;
+        let mut mmax_x = f64::NEG_INFINITY;
+        let mut mmax_y = f64::NEG_INFINITY;
+        for p in pts {
+            pmin_x = pmin_x.min(p.x);
+            pmin_y = pmin_y.min(p.y);
+            pmax_x = pmax_x.max(p.x);
+            pmax_y = pmax_y.max(p.y);
+            let (mx, my) = brush.symmetry.mirror(p.x, p.y, canvas);
+            mmin_x = mmin_x.min(mx);
+            mmin_y = mmin_y.min(my);
+            mmax_x = mmax_x.max(mx);
+            mmax_y = mmax_y.max(my);
+        }
+        let p_bb = Bbox::new(
+            pmin_x - margin,
+            pmin_y - margin,
+            (pmax_x - pmin_x) + margin * 2.0,
+            (pmax_y - pmin_y) + margin * 2.0,
+        );
+        let m_bb = Bbox::new(
+            mmin_x - margin,
+            mmin_y - margin,
+            (mmax_x - mmin_x) + margin * 2.0,
+            (mmax_y - mmin_y) + margin * 2.0,
+        );
+        !p_bb.intersects(&m_bb)
     }
 
     fn capture_preview_pre_tiles_margin(
@@ -535,7 +597,7 @@ impl Kernel {
         };
 
         let previous = self.remove_preview_bbox();
-        let current = yanshi_render::object_bbox(&object);
+        let current = yanshi_render::object::object_bbox_in(&self.state, &object);
         self.state
             .objects
             .insert(PREVIEW_OBJECT_ID.to_owned(), object);
@@ -622,7 +684,7 @@ impl Kernel {
             && geom
                 .as_ref()
                 .is_some_and(|g| !g.smooth && !g.points.is_empty())
-            && brush.symmetry == yanshi_render::brush::Symmetry::None
+            && (brush.symmetry == yanshi_render::brush::Symmetry::None || brush.jitter <= 0.0)
             && yanshi_render::brush::StrokeAppearance::from_data_if_active(data).is_none();
         let erase_eligible = is_erase_type
             && visible
@@ -970,7 +1032,11 @@ impl Kernel {
                 if let (Some(prev_pts), Some(g), Some(cursor)) =
                     (prev_points.as_ref(), geom.as_ref(), prev_cursor.as_mut())
                 {
-                    if !g.smooth && Self::points_match_prefix(prev_pts, &g.points) {
+                    let canvas = (self.state.width, self.state.height);
+                    if !g.smooth
+                        && Self::points_match_prefix(prev_pts, &g.points)
+                        && Self::symmetry_halves_disjoint(&g.points, &brush, canvas)
+                    {
                         if g.points.len() > prev_pts.len() {
                             let tail = &g.points[prev_pts.len().saturating_sub(1)..];
                             self.capture_preview_pre_tiles(tail, &brush);
@@ -1095,22 +1161,39 @@ impl Kernel {
             .state
             .objects
             .remove(PREVIEW_OBJECT_ID)
-            .and_then(|object| yanshi_render::object_bbox(&object));
+            .and_then(|object| yanshi_render::object::object_bbox_in(&self.state, &object));
+        let can_restore_pre_tiles = was_incremental
+            && !promoted
+            && !self.preview_snapshot_overflow
+            && !self.preview_pre_tiles.is_empty();
         let preview_snaps =
             if promoted && !self.preview_snapshot_overflow && !self.preview_pre_tiles.is_empty() {
                 Some(self.preview_pre_tiles.drain().collect::<Vec<_>>())
+            } else if can_restore_pre_tiles {
+                let snaps = self.preview_pre_tiles.drain().collect::<Vec<_>>();
+                self.renderer.restore_tile_snapshot(snaps);
+                None
             } else {
                 self.preview_pre_tiles.clear();
                 None
             };
         self.preview_snapshot_overflow = false;
         self.renderer.clear_preview_f32_tiles();
-        if was_incremental && !promoted {
-            // Preview stamped into tiles, but committed atom differs: evict preview tiles & split cache.
+        if was_incremental && !promoted && !can_restore_pre_tiles {
+            // Preview stamped into tiles and snapshot overflowed: evict preview tiles & split cache.
             self.renderer.clear_layer_split_cache();
             self.invalidate_bbox(preview_bbox);
         }
 
+        let new_object_id = if can_restore_pre_tiles {
+            atom.payload
+                .get("object_id")
+                .and_then(Value::as_str)
+                .filter(|id| !self.state.objects.contains_key(*id))
+                .map(str::to_owned)
+        } else {
+            None
+        };
         let applied_id = atom.id.clone();
         let need_prev = yanshi_core::fold::atom_needs_previous_state(atom.kind);
         atom.seq = 0;
@@ -1165,6 +1248,27 @@ impl Kernel {
                 self.clear_undo_redo_snapshots();
             }
             yanshi_render::dirty::invalidated_tiles(self.renderer.grid(), &self.state, &dirty)
+        } else if can_restore_pre_tiles && dirty.kind == DirtyKind::Geometry {
+            if let Some(oid) = new_object_id.as_deref() {
+                if let Some(mut touched) =
+                    self.try_stamp_new_object_incrementally(oid, &applied_id, prev_version, &dirty)?
+                {
+                    if let Some(pbb) = preview_bbox {
+                        for key in self.renderer.grid().keys_for_bbox(&pbb) {
+                            if self.renderer.grid().contains(key) && !touched.contains(&key) {
+                                touched.push(key);
+                            }
+                        }
+                    }
+                    touched
+                } else {
+                    self.clear_undo_redo_snapshots();
+                    self.renderer.apply_dirty(&self.state, &dirty)
+                }
+            } else {
+                self.clear_undo_redo_snapshots();
+                self.renderer.apply_dirty(&self.state, &dirty)
+            }
         } else {
             self.clear_undo_redo_snapshots();
             self.renderer.apply_dirty(&self.state, &dirty)
@@ -1181,9 +1285,19 @@ impl Kernel {
         })
     }
 
-    /// 清除本地待提交覆盖层（落笔提交后调用），返回需要重绘的区域。
+    /// 清除本地待提交覆盖层（落笔提交或取消笔触后调用），返回需要重绘的区域。
+    /// 若此前走的是增量预览且预快照未溢出，则原地恢复预览前瓦片快照（零瓦片淘汰）。
     pub fn clear_preview(&mut self) -> Option<Bbox> {
         self.preview_points = None;
+        let can_restore = self.preview_mode != yanshi_render::render::IncrementalStampMode::None
+            && !self.preview_snapshot_overflow
+            && !self.preview_pre_tiles.is_empty();
+        if can_restore {
+            let snaps = self.preview_pre_tiles.drain().collect::<Vec<_>>();
+            self.reset_preview_incremental();
+            self.renderer.restore_tile_snapshot(snaps);
+            return self.remove_preview_bbox();
+        }
         self.reset_preview_incremental();
         let bbox = self.remove_preview_bbox();
         self.invalidate_bbox(bbox);
@@ -1200,7 +1314,235 @@ impl Kernel {
         self.state
             .objects
             .remove(PREVIEW_OBJECT_ID)
-            .and_then(|object| yanshi_render::object_bbox(&object))
+            .and_then(|object| yanshi_render::object::object_bbox_in(&self.state, &object))
+    }
+
+    /// 将刚提交到 `self.state` 的单个新建对象（笔触/对称笔触/平滑笔触/擦除/形状/路径/文本/栅格补丁/变换笔触）
+    /// 以紧致子矩形零淘汰盖章到已缓存瓦片上，并压入 O(1) 撤销瓦片快照；不适用时返回 `Ok(None)`。
+    fn try_stamp_new_object_incrementally(
+        &mut self,
+        oid: &str,
+        applied_id: &str,
+        prev_version: u64,
+        dirty: &DirtySet,
+    ) -> Result<Option<Vec<TileKey>>, KernelError> {
+        let Some(obj) = self.state.objects.get(oid) else {
+            return Ok(None);
+        };
+        if !obj.visible || !obj.enabled || obj.deleted_by.is_some() || obj.style.is_some() {
+            return Ok(None);
+        }
+        let layer_id = obj.layer_id.clone();
+        let z_index = obj.z_index;
+        if obj.object_type == ObjectType::Stroke
+            && obj.transform == yanshi_core::Transform::IDENTITY
+        {
+            if let Some(geom) = yanshi_render::brush::StrokeGeometry::from_value(&obj.data) {
+                let brush = yanshi_render::brush::BrushSpec::from_value(&obj.data);
+                let appearance =
+                    yanshi_render::brush::StrokeAppearance::from_data_if_active(&obj.data);
+                let can_top_direct_brush = brush.blend_mode
+                    == yanshi_render::blend::BlendMode::Normal
+                    && !appearance.as_ref().is_some_and(|a| a.paint.mixing > 0.0);
+                let mode = self.renderer.incremental_stamp_mode_for_brush(
+                    &self.state,
+                    &layer_id,
+                    z_index,
+                    prev_version,
+                    can_top_direct_brush,
+                );
+                if mode != yanshi_render::render::IncrementalStampMode::None {
+                    let snap_keys =
+                        self.renderer
+                            .stroke_tile_keys(&brush, &geom, appearance.as_ref());
+                    let pre_snap = if snap_keys.len() <= MAX_SNAPSHOT_TILES_PER_STROKE {
+                        Some(self.renderer.snapshot_cached_tiles(&snap_keys))
+                    } else {
+                        None
+                    };
+                    let touched = match mode {
+                        yanshi_render::render::IncrementalStampMode::TopDirect => {
+                            self.renderer.stamp_stroke_into_cached_tiles_subrect(
+                                &brush,
+                                &geom,
+                                appearance.as_ref(),
+                            )
+                        }
+                        yanshi_render::render::IncrementalStampMode::LayerSplit => self
+                            .renderer
+                            .stamp_stroke_into_cached_tiles_split_subrect(
+                                &self.state,
+                                &self.store,
+                                &layer_id,
+                                &brush,
+                                &geom,
+                                appearance.as_ref(),
+                                self.state_version,
+                            )
+                            .map_err(render_error)?,
+                        yanshi_render::render::IncrementalStampMode::None => unreachable!(),
+                    };
+                    self.renderer.advance_incremental_eligibility(
+                        prev_version,
+                        self.state_version,
+                        &layer_id,
+                        z_index,
+                    );
+                    if let Some(snaps) = pre_snap {
+                        self.push_undo_snapshot(applied_id.to_owned(), snaps);
+                    } else {
+                        self.clear_undo_redo_snapshots();
+                    }
+                    return Ok(Some(touched));
+                }
+            }
+        } else if obj.object_type == ObjectType::Retouch
+            && obj.data.get("retouch_type").and_then(Value::as_str) == Some("erase")
+            && obj.transform == yanshi_core::Transform::IDENTITY
+        {
+            let points: Vec<(f64, f64, f64)> = obj
+                .data
+                .get("points")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|pt| {
+                            let pair = pt.as_array()?;
+                            let x = pair.first()?.as_f64()?;
+                            let y = pair.get(1)?.as_f64()?;
+                            let p = pair.get(2).and_then(Value::as_f64).unwrap_or(1.0);
+                            Some((x, y, p))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !points.is_empty() {
+                let size = obj.data.get("size").and_then(Value::as_f64).unwrap_or(24.0);
+                let hardness = obj
+                    .data
+                    .get("hardness")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.6);
+                let opacity = obj
+                    .data
+                    .get("opacity")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0);
+                let mode = self.renderer.incremental_stamp_mode_for_brush(
+                    &self.state,
+                    &layer_id,
+                    z_index,
+                    prev_version,
+                    false,
+                );
+                if mode == yanshi_render::render::IncrementalStampMode::LayerSplit {
+                    let snap_keys = yanshi_render::dirty::invalidated_tiles(
+                        self.renderer.grid(),
+                        &self.state,
+                        dirty,
+                    );
+                    let pre_snap = if snap_keys.len() <= MAX_SNAPSHOT_TILES_PER_STROKE {
+                        Some(self.renderer.snapshot_cached_tiles(&snap_keys))
+                    } else {
+                        None
+                    };
+                    let touched = self
+                        .renderer
+                        .erase_stroke_into_cached_tiles_split_subrect(
+                            &self.state,
+                            &self.store,
+                            &layer_id,
+                            &points,
+                            size,
+                            hardness,
+                            opacity,
+                            self.state_version,
+                        )
+                        .map_err(render_error)?;
+                    self.renderer.advance_incremental_eligibility(
+                        prev_version,
+                        self.state_version,
+                        &layer_id,
+                        z_index,
+                    );
+                    if let Some(snaps) = pre_snap {
+                        self.push_undo_snapshot(applied_id.to_owned(), snaps);
+                    } else {
+                        self.clear_undo_redo_snapshots();
+                    }
+                    return Ok(Some(touched));
+                }
+            }
+        } else if (matches!(
+            obj.object_type,
+            ObjectType::Shape | ObjectType::Path | ObjectType::Text | ObjectType::RasterPatch
+        ) || (obj.object_type == ObjectType::Stroke
+            && obj.transform != yanshi_core::Transform::IDENTITY
+            && yanshi_render::brush::BrushSpec::from_value(&obj.data).symmetry
+                == yanshi_render::brush::Symmetry::None))
+            && obj
+                .data
+                .get("geometry")
+                .and_then(|g| g.get("feather"))
+                .or_else(|| obj.data.get("feather"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                <= 0.0
+        {
+            if let Some(dirty_bbox) = dirty.bbox {
+                let mode = self.renderer.incremental_stamp_mode_for_brush(
+                    &self.state,
+                    &layer_id,
+                    z_index,
+                    prev_version,
+                    false,
+                );
+                if mode == yanshi_render::render::IncrementalStampMode::LayerSplit {
+                    let padded = Bbox::new(
+                        dirty_bbox.x - 2.0,
+                        dirty_bbox.y - 2.0,
+                        dirty_bbox.w + 4.0,
+                        dirty_bbox.h + 4.0,
+                    );
+                    let snap_keys: Vec<TileKey> = self
+                        .renderer
+                        .grid()
+                        .keys_for_bbox(&padded)
+                        .into_iter()
+                        .filter(|k| self.renderer.grid().contains(*k))
+                        .collect();
+                    let pre_snap = if snap_keys.len() <= MAX_SNAPSHOT_TILES_PER_STROKE {
+                        Some(self.renderer.snapshot_cached_tiles(&snap_keys))
+                    } else {
+                        None
+                    };
+                    let touched = self
+                        .renderer
+                        .render_new_object_into_cached_tiles_split_subrect(
+                            &self.state,
+                            &self.store,
+                            &layer_id,
+                            oid,
+                            dirty_bbox,
+                            self.state_version,
+                        )
+                        .map_err(render_error)?;
+                    self.renderer.advance_incremental_eligibility(
+                        prev_version,
+                        self.state_version,
+                        &layer_id,
+                        z_index,
+                    );
+                    if let Some(snaps) = pre_snap {
+                        self.push_undo_snapshot(applied_id.to_owned(), snaps);
+                    } else {
+                        self.clear_undo_redo_snapshots();
+                    }
+                    return Ok(Some(touched));
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn invalidate_bbox(&mut self, bbox: Option<Bbox>) {
@@ -1570,257 +1912,11 @@ impl Kernel {
         let mut incremental_tiles: Option<Vec<TileKey>> = None;
         if !duplicate && dirty.kind == DirtyKind::Geometry {
             if let Some(ref oid) = new_incremental_object_id {
-                if let Some(obj) = self.state.objects.get(oid) {
-                    if obj.object_type == ObjectType::Stroke
-                        && obj.visible
-                        && obj.enabled
-                        && obj.deleted_by.is_none()
-                        && obj.style.is_none()
-                        && obj.transform == yanshi_core::Transform::IDENTITY
-                    {
-                        if let Some(geom) =
-                            yanshi_render::brush::StrokeGeometry::from_value(&obj.data)
-                        {
-                            let brush = yanshi_render::brush::BrushSpec::from_value(&obj.data);
-                            {
-                                let appearance =
-                                    yanshi_render::brush::StrokeAppearance::from_data_if_active(
-                                        &obj.data,
-                                    );
-                                let can_top_direct_brush = brush.blend_mode
-                                    == yanshi_render::blend::BlendMode::Normal
-                                    && !appearance.as_ref().is_some_and(|a| a.paint.mixing > 0.0);
-                                let mode = self.renderer.incremental_stamp_mode_for_brush(
-                                    &self.state,
-                                    &obj.layer_id,
-                                    obj.z_index,
-                                    prev_version,
-                                    can_top_direct_brush,
-                                );
-                                if mode != yanshi_render::render::IncrementalStampMode::None {
-                                    let snap_keys = self.renderer.stroke_tile_keys(
-                                        &brush,
-                                        &geom,
-                                        appearance.as_ref(),
-                                    );
-                                    let pre_snap =
-                                        if snap_keys.len() <= MAX_SNAPSHOT_TILES_PER_STROKE {
-                                            Some(self.renderer.snapshot_cached_tiles(&snap_keys))
-                                        } else {
-                                            None
-                                        };
-                                    match mode {
-                                        yanshi_render::render::IncrementalStampMode::TopDirect => {
-                                            let touched = self
-                                                .renderer
-                                                .stamp_stroke_into_cached_tiles_subrect(
-                                                    &brush,
-                                                    &geom,
-                                                    appearance.as_ref(),
-                                                );
-                                            self.renderer.advance_incremental_eligibility(
-                                                prev_version,
-                                                self.state_version,
-                                                &obj.layer_id,
-                                                obj.z_index,
-                                            );
-                                            incremental_tiles = Some(touched);
-                                            stamped_incrementally = true;
-                                        }
-                                        yanshi_render::render::IncrementalStampMode::LayerSplit => {
-                                            let touched = self
-                                                .renderer
-                                                .stamp_stroke_into_cached_tiles_split_subrect(
-                                                    &self.state,
-                                                    &self.store,
-                                                    &obj.layer_id,
-                                                    &brush,
-                                                    &geom,
-                                                    appearance.as_ref(),
-                                                    self.state_version,
-                                                )
-                                                .map_err(render_error)?;
-                                            self.renderer.advance_incremental_eligibility(
-                                                prev_version,
-                                                self.state_version,
-                                                &obj.layer_id,
-                                                obj.z_index,
-                                            );
-                                            incremental_tiles = Some(touched);
-                                            stamped_incrementally = true;
-                                        }
-                                        yanshi_render::render::IncrementalStampMode::None => {}
-                                    }
-                                    if stamped_incrementally {
-                                        if let Some(snaps) = pre_snap {
-                                            self.push_undo_snapshot(applied.id.clone(), snaps);
-                                        } else {
-                                            self.clear_undo_redo_snapshots();
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else if obj.object_type == ObjectType::Retouch
-                        && obj.data.get("retouch_type").and_then(Value::as_str) == Some("erase")
-                        && obj.visible
-                        && obj.enabled
-                        && obj.deleted_by.is_none()
-                        && obj.style.is_none()
-                        && obj.transform == yanshi_core::Transform::IDENTITY
-                    {
-                        let points: Vec<(f64, f64, f64)> = obj
-                            .data
-                            .get("points")
-                            .and_then(Value::as_array)
-                            .map(|list| {
-                                list.iter()
-                                    .filter_map(|pt| {
-                                        let pair = pt.as_array()?;
-                                        let x = pair.first()?.as_f64()?;
-                                        let y = pair.get(1)?.as_f64()?;
-                                        let p = pair.get(2).and_then(Value::as_f64).unwrap_or(1.0);
-                                        Some((x, y, p))
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        if !points.is_empty() {
-                            let mode = self.renderer.incremental_stamp_mode_for_brush(
-                                &self.state,
-                                &obj.layer_id,
-                                obj.z_index,
-                                prev_version,
-                                false,
-                            );
-                            if mode == yanshi_render::render::IncrementalStampMode::LayerSplit {
-                                let size =
-                                    obj.data.get("size").and_then(Value::as_f64).unwrap_or(24.0);
-                                let hardness = obj
-                                    .data
-                                    .get("hardness")
-                                    .and_then(Value::as_f64)
-                                    .unwrap_or(0.6);
-                                let opacity = obj
-                                    .data
-                                    .get("opacity")
-                                    .and_then(Value::as_f64)
-                                    .unwrap_or(1.0);
-                                let snap_keys = yanshi_render::dirty::invalidated_tiles(
-                                    self.renderer.grid(),
-                                    &self.state,
-                                    &dirty,
-                                );
-                                let pre_snap = if snap_keys.len() <= MAX_SNAPSHOT_TILES_PER_STROKE {
-                                    Some(self.renderer.snapshot_cached_tiles(&snap_keys))
-                                } else {
-                                    None
-                                };
-                                let touched = self
-                                    .renderer
-                                    .erase_stroke_into_cached_tiles_split_subrect(
-                                        &self.state,
-                                        &self.store,
-                                        &obj.layer_id,
-                                        &points,
-                                        size,
-                                        hardness,
-                                        opacity,
-                                        self.state_version,
-                                    )
-                                    .map_err(render_error)?;
-                                self.renderer.advance_incremental_eligibility(
-                                    prev_version,
-                                    self.state_version,
-                                    &obj.layer_id,
-                                    obj.z_index,
-                                );
-                                incremental_tiles = Some(touched);
-                                stamped_incrementally = true;
-                                if let Some(snaps) = pre_snap {
-                                    self.push_undo_snapshot(applied.id.clone(), snaps);
-                                } else {
-                                    self.clear_undo_redo_snapshots();
-                                }
-                            }
-                        }
-                    } else if (matches!(
-                        obj.object_type,
-                        ObjectType::Shape
-                            | ObjectType::Path
-                            | ObjectType::Text
-                            | ObjectType::RasterPatch
-                    ) || (obj.object_type == ObjectType::Stroke
-                        && obj.transform != yanshi_core::Transform::IDENTITY
-                        && yanshi_render::brush::BrushSpec::from_value(&obj.data).symmetry
-                            == yanshi_render::brush::Symmetry::None))
-                        && obj.visible
-                        && obj.enabled
-                        && obj.deleted_by.is_none()
-                        && obj.style.is_none()
-                        && obj
-                            .data
-                            .get("geometry")
-                            .and_then(|g| g.get("feather"))
-                            .or_else(|| obj.data.get("feather"))
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.0)
-                            <= 0.0
-                    {
-                        if let Some(dirty_bbox) = dirty.bbox {
-                            let mode = self.renderer.incremental_stamp_mode_for_brush(
-                                &self.state,
-                                &obj.layer_id,
-                                obj.z_index,
-                                prev_version,
-                                false,
-                            );
-                            if mode == yanshi_render::render::IncrementalStampMode::LayerSplit {
-                                let padded = Bbox::new(
-                                    dirty_bbox.x - 2.0,
-                                    dirty_bbox.y - 2.0,
-                                    dirty_bbox.w + 4.0,
-                                    dirty_bbox.h + 4.0,
-                                );
-                                let snap_keys: Vec<TileKey> = self
-                                    .renderer
-                                    .grid()
-                                    .keys_for_bbox(&padded)
-                                    .into_iter()
-                                    .filter(|k| self.renderer.grid().contains(*k))
-                                    .collect();
-                                let pre_snap = if snap_keys.len() <= MAX_SNAPSHOT_TILES_PER_STROKE {
-                                    Some(self.renderer.snapshot_cached_tiles(&snap_keys))
-                                } else {
-                                    None
-                                };
-                                let touched = self
-                                    .renderer
-                                    .render_new_object_into_cached_tiles_split_subrect(
-                                        &self.state,
-                                        &self.store,
-                                        &obj.layer_id,
-                                        oid,
-                                        dirty_bbox,
-                                        self.state_version,
-                                    )
-                                    .map_err(render_error)?;
-                                self.renderer.advance_incremental_eligibility(
-                                    prev_version,
-                                    self.state_version,
-                                    &obj.layer_id,
-                                    obj.z_index,
-                                );
-                                incremental_tiles = Some(touched);
-                                stamped_incrementally = true;
-                                if let Some(snaps) = pre_snap {
-                                    self.push_undo_snapshot(applied.id.clone(), snaps);
-                                } else {
-                                    self.clear_undo_redo_snapshots();
-                                }
-                            }
-                        }
-                    }
+                if let Some(touched) =
+                    self.try_stamp_new_object_incrementally(oid, &applied.id, prev_version, &dirty)?
+                {
+                    incremental_tiles = Some(touched);
+                    stamped_incrementally = true;
                 }
             }
         }
@@ -7149,6 +7245,389 @@ mod direct_render_tests {
             k.fold_counters().2,
             full_before,
             "symmetry and transformed strokes + undo/redo must incur zero full folds"
+        );
+    }
+
+    #[test]
+    fn zero_eviction_b80_symmetry_preview_smooth_commit_and_cancel_are_byte_exact() {
+        use yanshi_core::AtomKind;
+        let mut k = Kernel::new("doc-b80", 64, 256, 256, 32 * 1024 * 1024).unwrap();
+        let full_bbox = Bbox::new(0.0, 0.0, 256.0, 256.0);
+        let mut seq = 1u64;
+        let mut log: Vec<String> = Vec::new();
+        let make_atom = |seq: &mut u64, kind: AtomKind, payload: Value| -> (String, String) {
+            let id = format!("a{}", *seq);
+            let mut atom = Atom::new(kind, "human:1", "session:a", payload).with_id(id.clone());
+            atom.seq = *seq;
+            *seq += 1;
+            (id, serde_json::to_string(&atom).unwrap())
+        };
+        let push = |k: &mut Kernel,
+                    log: &mut Vec<String>,
+                    seq: &mut u64,
+                    kind: AtomKind,
+                    payload: Value|
+         -> String {
+            let (id, s) = make_atom(seq, kind, payload);
+            k.apply_atom_json(&s).unwrap();
+            log.push(s);
+            id
+        };
+        push(
+            &mut k,
+            &mut log,
+            &mut seq,
+            AtomKind::CreateDocument,
+            serde_json::json!({"width": 256, "height": 256}),
+        );
+        let assert_cold_eq = |k: &mut Kernel, log: &[String], max_tol: u8, label: &str| {
+            let hot = k.render_region_rgba(full_bbox).unwrap();
+            let mut cold = Kernel::new("doc-b80-cold", 64, 256, 256, 32 * 1024 * 1024).unwrap();
+            for a in log {
+                cold.apply_atom_json(a).unwrap();
+            }
+            let expected = cold.render_region_rgba(full_bbox).unwrap();
+            let mut max_diff = 0u8;
+            let mut diffs = 0usize;
+            for (&a, &b) in hot.iter().zip(expected.iter()) {
+                let d = a.abs_diff(b);
+                if d > max_diff {
+                    max_diff = d;
+                }
+                if d > max_tol {
+                    diffs += 1;
+                }
+            }
+            assert_eq!(
+                diffs, 0,
+                "RGBA mismatch at {label}: {diffs} channels exceed tol={max_tol} (max_diff={max_diff})"
+            );
+        };
+
+        // 3 layers: L1 (bottom), L2 (middle, opacity 0.8), L3 (top)
+        push(
+            &mut k,
+            &mut log,
+            &mut seq,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L1", "name": "Base"}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            &mut seq,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L2", "name": "Mid", "opacity": 0.8}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            &mut seq,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L3", "name": "Top"}),
+        );
+        // Seed strokes on all layers
+        push(
+            &mut k,
+            &mut log,
+            &mut seq,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "seed_l1",
+                "layer_id": "L1",
+                "points": [[16.0, 16.0, 1.0], [240.0, 240.0, 1.0]],
+                "size": 12.0,
+                "hardness": 0.8,
+                "opacity": 0.9,
+                "color": [0.9, 0.2, 0.2, 1.0]
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            &mut seq,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "seed_l3",
+                "layer_id": "L3",
+                "points": [[240.0, 20.0, 1.0], [20.0, 240.0, 1.0]],
+                "size": 8.0,
+                "hardness": 0.9,
+                "opacity": 0.5,
+                "color": [0.2, 0.3, 0.9, 1.0]
+            }),
+        );
+        let _ = k.render_region_rgba(full_bbox).unwrap();
+
+        let misses_before = k.stats().cache_misses;
+        let full_before = k.fold_counters().2;
+
+        // Case 1: Live Symmetry::Vertical preview (non-axis-crossing) on TopDirect (L3) -> direct promote + undo/redo
+        let pts_left = vec![
+            [24.0, 40.0, 0.7],
+            [42.0, 68.0, 0.85],
+            [64.0, 96.0, 0.95],
+            [82.0, 128.0, 0.8],
+        ];
+        for end in 2..=pts_left.len() {
+            let preview = serde_json::json!({
+                "layer_id": "L3",
+                "type": "stroke",
+                "data": {
+                    "points": &pts_left[..end],
+                    "size": 10.0,
+                    "hardness": 0.75,
+                    "opacity": 0.8,
+                    "spacing": 0.2,
+                    "color": [0.1, 0.75, 0.3, 1.0],
+                    "symmetry": "vertical"
+                }
+            })
+            .to_string();
+            k.extend_preview_stroke(&preview).unwrap();
+            let _ = k.render_region_rgba(full_bbox).unwrap();
+        }
+        let (c1_id, c1_atom) = make_atom(
+            &mut seq,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "sym_v_top",
+                "layer_id": "L3",
+                "points": pts_left,
+                "size": 10.0,
+                "hardness": 0.75,
+                "opacity": 0.8,
+                "spacing": 0.2,
+                "color": [0.1, 0.75, 0.3, 1.0],
+                "symmetry": "vertical"
+            }),
+        );
+        k.commit_preview(&c1_atom).unwrap();
+        log.push(c1_atom);
+        assert_cold_eq(&mut k, &log, 0, "case1 commit sym_v_top");
+        push(
+            &mut k,
+            &mut log,
+            &mut seq,
+            AtomKind::Revert,
+            serde_json::json!({"target": c1_id}),
+        );
+        assert_cold_eq(&mut k, &log, 0, "case1 revert sym_v_top");
+        push(
+            &mut k,
+            &mut log,
+            &mut seq,
+            AtomKind::Reapply,
+            serde_json::json!({"target": c1_id}),
+        );
+        assert_cold_eq(&mut k, &log, 0, "case1 reapply sym_v_top");
+
+        // Case 2: Live Symmetry::Vertical preview (non-axis-crossing) on LayerSplit (L2) -> direct promote + undo/redo
+        let pts_l2 = vec![
+            [30.0, 150.0, 0.85],
+            [55.0, 175.0, 0.85],
+            [78.0, 200.0, 0.85],
+        ];
+        for end in 2..=pts_l2.len() {
+            let preview = serde_json::json!({
+                "layer_id": "L2",
+                "type": "stroke",
+                "data": {
+                    "points": &pts_l2[..end],
+                    "size": 12.0,
+                    "hardness": 0.7,
+                    "opacity": 0.85,
+                    "spacing": 0.2,
+                    "color": [0.85, 0.5, 0.1, 1.0],
+                    "symmetry": "vertical"
+                }
+            })
+            .to_string();
+            k.extend_preview_stroke(&preview).unwrap();
+            let _ = k.render_region_rgba(full_bbox).unwrap();
+        }
+        let (c2_id, c2_atom) = make_atom(
+            &mut seq,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "sym_v_mid",
+                "layer_id": "L2",
+                "points": pts_l2,
+                "size": 12.0,
+                "hardness": 0.7,
+                "opacity": 0.85,
+                "spacing": 0.2,
+                "color": [0.85, 0.5, 0.1, 1.0],
+                "symmetry": "vertical"
+            }),
+        );
+        k.commit_preview(&c2_atom).unwrap();
+        log.push(c2_atom);
+        assert_cold_eq(&mut k, &log, 0, "case2 commit sym_v_mid");
+        push(
+            &mut k,
+            &mut log,
+            &mut seq,
+            AtomKind::Revert,
+            serde_json::json!({"target": c2_id}),
+        );
+        assert_cold_eq(&mut k, &log, 0, "case2 revert sym_v_mid");
+        push(
+            &mut k,
+            &mut log,
+            &mut seq,
+            AtomKind::Reapply,
+            serde_json::json!({"target": c2_id}),
+        );
+        assert_cold_eq(&mut k, &log, 0, "case2 reapply sym_v_mid");
+
+        // Case 4: Raw preview -> pointer-up smoothed commit (`smooth: true`) -> zero-eviction restore + smooth stamp
+        let pts_smooth = vec![
+            [150.0, 30.0, 0.7],
+            [175.0, 60.0, 0.9],
+            [205.0, 48.0, 0.85],
+            [225.0, 90.0, 0.75],
+        ];
+        for end in 2..=pts_smooth.len() {
+            let preview = serde_json::json!({
+                "layer_id": "L2",
+                "type": "stroke",
+                "data": {
+                    "points": &pts_smooth[..end],
+                    "size": 9.0,
+                    "hardness": 0.8,
+                    "opacity": 0.9,
+                    "spacing": 0.2,
+                    "color": [0.1, 0.6, 0.9, 1.0]
+                }
+            })
+            .to_string();
+            k.extend_preview_stroke(&preview).unwrap();
+            let _ = k.render_region_rgba(full_bbox).unwrap();
+        }
+        let (c4_id, c4_atom) = make_atom(
+            &mut seq,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "smooth_commit_l2",
+                "layer_id": "L2",
+                "points": pts_smooth,
+                "smooth": true,
+                "size": 9.0,
+                "hardness": 0.8,
+                "opacity": 0.9,
+                "spacing": 0.2,
+                "color": [0.1, 0.6, 0.9, 1.0]
+            }),
+        );
+        k.commit_preview(&c4_atom).unwrap();
+        log.push(c4_atom);
+        assert_cold_eq(&mut k, &log, 0, "case4 commit smooth_commit_l2");
+        push(
+            &mut k,
+            &mut log,
+            &mut seq,
+            AtomKind::Revert,
+            serde_json::json!({"target": c4_id}),
+        );
+        assert_cold_eq(&mut k, &log, 0, "case4 revert smooth_commit_l2");
+        push(
+            &mut k,
+            &mut log,
+            &mut seq,
+            AtomKind::Reapply,
+            serde_json::json!({"target": c4_id}),
+        );
+        assert_cold_eq(&mut k, &log, 0, "case4 reapply smooth_commit_l2");
+
+        // Case 3: Axis-crossing Symmetry::Horizontal preview -> non-promoted zero-eviction restore + exact re-stamp
+        let pts_cross = vec![[50.0, 100.0, 0.8], [90.0, 128.0, 0.9], [140.0, 156.0, 0.85]];
+        for end in 2..=pts_cross.len() {
+            let preview = serde_json::json!({
+                "layer_id": "L3",
+                "type": "stroke",
+                "data": {
+                    "points": &pts_cross[..end],
+                    "size": 14.0,
+                    "hardness": 0.65,
+                    "opacity": 0.6,
+                    "spacing": 0.2,
+                    "color": [0.6, 0.1, 0.85, 1.0],
+                    "symmetry": "horizontal"
+                }
+            })
+            .to_string();
+            k.extend_preview_stroke(&preview).unwrap();
+            let _ = k.render_region_rgba(full_bbox).unwrap();
+        }
+        let (c3_id, c3_atom) = make_atom(
+            &mut seq,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "sym_h_cross",
+                "layer_id": "L3",
+                "points": pts_cross,
+                "size": 14.0,
+                "hardness": 0.65,
+                "opacity": 0.6,
+                "spacing": 0.2,
+                "color": [0.6, 0.1, 0.85, 1.0],
+                "symmetry": "horizontal"
+            }),
+        );
+        k.commit_preview(&c3_atom).unwrap();
+        log.push(c3_atom);
+        assert_cold_eq(&mut k, &log, 1, "case3 commit axis-crossing sym_h");
+        push(
+            &mut k,
+            &mut log,
+            &mut seq,
+            AtomKind::Revert,
+            serde_json::json!({"target": c3_id}),
+        );
+        assert_cold_eq(&mut k, &log, 1, "case3 revert axis-crossing sym_h");
+        push(
+            &mut k,
+            &mut log,
+            &mut seq,
+            AtomKind::Reapply,
+            serde_json::json!({"target": c3_id}),
+        );
+        assert_cold_eq(&mut k, &log, 1, "case3 reapply axis-crossing sym_h");
+
+        // Case 5: Live symmetry preview cancelled via `clear_preview()` -> zero-eviction pre-tile restore
+        let pts_cancel = [[30.0, 30.0, 0.9], [60.0, 60.0, 0.9], [90.0, 90.0, 0.9]];
+        for end in 2..=pts_cancel.len() {
+            let preview = serde_json::json!({
+                "layer_id": "L3",
+                "type": "stroke",
+                "data": {
+                    "points": &pts_cancel[..end],
+                    "size": 16.0,
+                    "hardness": 0.8,
+                    "opacity": 0.95,
+                    "spacing": 0.2,
+                    "color": [0.95, 0.1, 0.1, 1.0],
+                    "symmetry": "vertical"
+                }
+            })
+            .to_string();
+            k.extend_preview_stroke(&preview).unwrap();
+            let _ = k.render_region_rgba(full_bbox).unwrap();
+        }
+        let cancelled_bb = k.clear_preview();
+        assert!(cancelled_bb.is_some());
+        assert_cold_eq(&mut k, &log, 1, "case5 after clear_preview symmetry cancel");
+
+        assert_eq!(
+            k.stats().cache_misses,
+            misses_before,
+            "Batch 80 symmetry preview, smooth commit, axis-crossing commit, and cancel must incur zero tile cache misses"
+        );
+        assert_eq!(
+            k.fold_counters().2,
+            full_before,
+            "Batch 80 must incur zero full folds"
         );
     }
 }

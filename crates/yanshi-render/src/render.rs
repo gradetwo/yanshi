@@ -5653,29 +5653,18 @@ impl Renderer {
             return Ok((None, Vec::new()));
         }
         let base_index = cursor.stamp_index.saturating_sub(stamps.len() as u64);
-        let margin = brush.size / 2.0 + brush.jitter + 2.0;
-        let mut min_x = f64::INFINITY;
-        let mut min_y = f64::INFINITY;
-        let mut max_x = f64::NEG_INFINITY;
-        let mut max_y = f64::NEG_INFINITY;
-        for &(x, y, _) in &stamps {
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
+        let canvas = (state.width, state.height);
+        let passes = Self::preview_symmetry_passes(brush, stamps, canvas);
+        let mut union_bb = passes[0].0;
+        let mut keys: Vec<TileKey> = Vec::new();
+        for (pass_bb, _) in &passes {
+            union_bb = union_bb.union(pass_bb);
+            for key in self.grid.keys_for_bbox(pass_bb) {
+                if self.grid.contains(key) && !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
         }
-        let stamps_bbox = Bbox::new(
-            min_x - margin,
-            min_y - margin,
-            (max_x - min_x) + margin * 2.0,
-            (max_y - min_y) + margin * 2.0,
-        );
-        let keys: Vec<TileKey> = self
-            .grid
-            .keys_for_bbox(&stamps_bbox)
-            .into_iter()
-            .filter(|key| self.grid.contains(*key))
-            .collect();
 
         if self
             .layer_split_cache
@@ -5710,6 +5699,7 @@ impl Renderer {
                 let _ = self.render_tile_ref_with_scene(state, store, key, Some(&scene))?;
             }
             self.ensure_layer_split_tiles_parallel(state, store, layer_id, &missing_split, &scene)?;
+            crate::brush::reset_dab_cache_stroke();
         }
 
         let tile_side = self.grid.tile_size();
@@ -5717,42 +5707,44 @@ impl Renderer {
             let bounds = self.grid.bounds(key);
             let tile_x = bounds.x as i64;
             let tile_y = bounds.y as i64;
-            let rx0 = ((stamps_bbox.x.floor() as i64) - tile_x).clamp(0, tile_side as i64) as u32;
-            let ry0 = ((stamps_bbox.y.floor() as i64) - tile_y).clamp(0, tile_side as i64) as u32;
-            let rx1 = (((stamps_bbox.x + stamps_bbox.w).ceil() as i64) - tile_x)
-                .clamp(0, tile_side as i64) as u32;
-            let ry1 = (((stamps_bbox.y + stamps_bbox.h).ceil() as i64) - tile_y)
-                .clamp(0, tile_side as i64) as u32;
-            if rx1 <= rx0 || ry1 <= ry0 {
-                continue;
-            }
-            let rw = rx1 - rx0;
-            let rh = ry1 - ry0;
+            for (pass_bb, pass_stamps) in &passes {
+                let rx0 = ((pass_bb.x.floor() as i64) - tile_x).clamp(0, tile_side as i64) as u32;
+                let ry0 = ((pass_bb.y.floor() as i64) - tile_y).clamp(0, tile_side as i64) as u32;
+                let rx1 = (((pass_bb.x + pass_bb.w).ceil() as i64) - tile_x)
+                    .clamp(0, tile_side as i64) as u32;
+                let ry1 = (((pass_bb.y + pass_bb.h).ceil() as i64) - tile_y)
+                    .clamp(0, tile_side as i64) as u32;
+                if rx1 <= rx0 || ry1 <= ry0 {
+                    continue;
+                }
+                let rw = rx1 - rx0;
+                let rh = ry1 - ry0;
 
-            let Some(split) = self
-                .layer_split_cache
-                .as_mut()
-                .and_then(|c| c.tiles.get_mut(&key))
-            else {
-                continue;
-            };
-            crate::brush::stamp_samples_from(&mut split.active, brush, &stamps, base_index);
-            split.active_bounds = Self::union_subrect(split.active_bounds, rx0, ry0, rw, rh);
-            Self::composite_split_subrect(
-                split,
-                rx0,
-                ry0,
-                rw,
-                rh,
-                tile_side,
-                &mut self.subrect_scratch,
-            );
-            if let Some(tile) = self.cache.get_mut(key) {
-                tile.patch_rect_f32(rx0, ry0, rw, rh, &self.subrect_scratch);
+                let Some(split) = self
+                    .layer_split_cache
+                    .as_mut()
+                    .and_then(|c| c.tiles.get_mut(&key))
+                else {
+                    continue;
+                };
+                crate::brush::stamp_samples_from(&mut split.active, brush, pass_stamps, base_index);
+                split.active_bounds = Self::union_subrect(split.active_bounds, rx0, ry0, rw, rh);
+                Self::composite_split_subrect(
+                    split,
+                    rx0,
+                    ry0,
+                    rw,
+                    rh,
+                    tile_side,
+                    &mut self.subrect_scratch,
+                );
+                if let Some(tile) = self.cache.get_mut(key) {
+                    tile.patch_rect_f32(rx0, ry0, rw, rh, &self.subrect_scratch);
+                }
             }
         }
 
-        Ok((Some(stamps_bbox), keys))
+        Ok((Some(union_bb), keys))
     }
 
     /// 多图层/半透明/混合模式层上的单笔 `DrawStroke` 子矩形增量盖章：
@@ -7349,6 +7341,47 @@ impl Renderer {
         }
     }
 
+    /// 计算交互预览尾段采样对应的 1 个（无对称）或 2 个（垂直/水平镜像对称）紧致包围盒及采样点序列。
+    #[allow(clippy::type_complexity)]
+    fn preview_symmetry_passes(
+        brush: &crate::brush::BrushSpec,
+        stamps: Vec<(f64, f64, f64)>,
+        canvas: (u32, u32),
+    ) -> Vec<(Bbox, Vec<(f64, f64, f64)>)> {
+        let margin = brush.size / 2.0 + brush.jitter + 2.0;
+        let bbox_of = |pts: &[(f64, f64, f64)]| -> Bbox {
+            let mut min_x = f64::INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            for &(x, y, _) in pts {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+            Bbox::new(
+                min_x - margin,
+                min_y - margin,
+                (max_x - min_x) + margin * 2.0,
+                (max_y - min_y) + margin * 2.0,
+            )
+        };
+        let primary_bb = bbox_of(&stamps);
+        if brush.symmetry == crate::brush::Symmetry::None {
+            return vec![(primary_bb, stamps)];
+        }
+        let mirrored: Vec<(f64, f64, f64)> = stamps
+            .iter()
+            .map(|&(x, y, p)| {
+                let (mx, my) = brush.symmetry.mirror(x, y, canvas);
+                (mx, my, p)
+            })
+            .collect();
+        let mirrored_bb = bbox_of(&mirrored);
+        vec![(primary_bb, stamps), (mirrored_bb, mirrored)]
+    }
+
     /// 交互预览尾段增量盖章（全精度 f32 瓦片工作集 + 紧致子矩形 f16/`rgba8_cache` 原地更新）：
     /// `tail_points` 须以「上一帧末点」开头（首帧传整段点列）；返回本次新增采样包围盒与触及的瓦片键。
     pub fn stamp_preview_tail_subrect(
@@ -7375,29 +7408,18 @@ impl Renderer {
             return Ok((None, Vec::new()));
         }
         let base_index = cursor.stamp_index.saturating_sub(stamps.len() as u64);
-        let margin = brush.size / 2.0 + brush.jitter + 2.0;
-        let mut min_x = f64::INFINITY;
-        let mut min_y = f64::INFINITY;
-        let mut max_x = f64::NEG_INFINITY;
-        let mut max_y = f64::NEG_INFINITY;
-        for &(x, y, _) in &stamps {
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
+        let canvas = (state.width, state.height);
+        let passes = Self::preview_symmetry_passes(brush, stamps, canvas);
+        let mut union_bb = passes[0].0;
+        let mut keys: Vec<TileKey> = Vec::new();
+        for (pass_bb, _) in &passes {
+            union_bb = union_bb.union(pass_bb);
+            for key in self.grid.keys_for_bbox(pass_bb) {
+                if self.grid.contains(key) && !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
         }
-        let stamps_bbox = Bbox::new(
-            min_x - margin,
-            min_y - margin,
-            (max_x - min_x) + margin * 2.0,
-            (max_y - min_y) + margin * 2.0,
-        );
-        let keys: Vec<TileKey> = self
-            .grid
-            .keys_for_bbox(&stamps_bbox)
-            .into_iter()
-            .filter(|key| self.grid.contains(*key))
-            .collect();
 
         // Ensure any newly entered uncached tile is rendered from `state` BEFORE mutating tiles.
         let uncached: Vec<TileKey> = keys
@@ -7410,6 +7432,7 @@ impl Renderer {
             for key in uncached {
                 let _ = self.render_tile_ref_with_scene(state, store, key, Some(&scene))?;
             }
+            crate::brush::reset_dab_cache_stroke();
         }
 
         let tile_side = self.grid.tile_size();
@@ -7417,45 +7440,47 @@ impl Renderer {
             let bounds = self.grid.bounds(key);
             let tile_x = bounds.x as i64;
             let tile_y = bounds.y as i64;
-            let rx0 = ((stamps_bbox.x.floor() as i64) - tile_x).clamp(0, tile_side as i64) as u32;
-            let ry0 = ((stamps_bbox.y.floor() as i64) - tile_y).clamp(0, tile_side as i64) as u32;
-            let rx1 = (((stamps_bbox.x + stamps_bbox.w).ceil() as i64) - tile_x)
-                .clamp(0, tile_side as i64) as u32;
-            let ry1 = (((stamps_bbox.y + stamps_bbox.h).ceil() as i64) - tile_y)
-                .clamp(0, tile_side as i64) as u32;
-            if rx1 <= rx0 || ry1 <= ry0 {
-                continue;
-            }
-            let rw = rx1 - rx0;
-            let rh = ry1 - ry0;
+            for (pass_bb, pass_stamps) in &passes {
+                let rx0 = ((pass_bb.x.floor() as i64) - tile_x).clamp(0, tile_side as i64) as u32;
+                let ry0 = ((pass_bb.y.floor() as i64) - tile_y).clamp(0, tile_side as i64) as u32;
+                let rx1 = (((pass_bb.x + pass_bb.w).ceil() as i64) - tile_x)
+                    .clamp(0, tile_side as i64) as u32;
+                let ry1 = (((pass_bb.y + pass_bb.h).ceil() as i64) - tile_y)
+                    .clamp(0, tile_side as i64) as u32;
+                if rx1 <= rx0 || ry1 <= ry0 {
+                    continue;
+                }
+                let rw = rx1 - rx0;
+                let rh = ry1 - ry0;
 
-            if !self.preview_f32_tiles.contains_key(&key) {
-                let Some(tile) = self.cache.get(key) else {
+                if !self.preview_f32_tiles.contains_key(&key) {
+                    let Some(tile) = self.cache.get(key) else {
+                        continue;
+                    };
+                    let mut buf = Buffer::new(tile_x, tile_y, tile_side, tile_side);
+                    tile.read_rect_f32(0, 0, tile_side, tile_side, &mut buf.pixels);
+                    self.preview_f32_tiles.insert(key, buf);
+                }
+                let Some(buf) = self.preview_f32_tiles.get_mut(&key) else {
                     continue;
                 };
-                let mut buf = Buffer::new(tile_x, tile_y, tile_side, tile_side);
-                tile.read_rect_f32(0, 0, tile_side, tile_side, &mut buf.pixels);
-                self.preview_f32_tiles.insert(key, buf);
-            }
-            let Some(buf) = self.preview_f32_tiles.get_mut(&key) else {
-                continue;
-            };
-            crate::brush::stamp_samples_from(buf, brush, &stamps, base_index);
-            if let Some(tile) = self.cache.get_mut(key) {
-                tile.patch_rect_from_strided_f32(
-                    rx0,
-                    ry0,
-                    rw,
-                    rh,
-                    &buf.pixels,
-                    tile_side,
-                    rx0,
-                    ry0,
-                );
+                crate::brush::stamp_samples_from(buf, brush, pass_stamps, base_index);
+                if let Some(tile) = self.cache.get_mut(key) {
+                    tile.patch_rect_from_strided_f32(
+                        rx0,
+                        ry0,
+                        rw,
+                        rh,
+                        &buf.pixels,
+                        tile_side,
+                        rx0,
+                        ry0,
+                    );
+                }
             }
         }
 
-        Ok((Some(stamps_bbox), keys))
+        Ok((Some(union_bb), keys))
     }
 
     /// 把单条完整普通笔触以**紧致子矩形**原地盖章到「已命中本地缓存」的瓦片上（跳过未缓存瓦片、
