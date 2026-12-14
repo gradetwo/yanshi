@@ -66,6 +66,23 @@ impl Clone for Tile {
     }
 }
 
+impl Tile {
+    /// 连同已预热的 `rgba8_cache` 一并克隆，供撤销/重做瓦片快照零重编码恢复。
+    pub fn clone_with_rgba8_cache(&self) -> Self {
+        let rgba8_cache = OnceLock::new();
+        if let Some(cached) = self.rgba8_cache.get() {
+            let _ = rgba8_cache.set(cached.clone());
+        }
+        Self {
+            key: self.key,
+            size: self.size,
+            pixels: self.pixels.clone(),
+            maybe_opaque: self.maybe_opaque,
+            rgba8_cache,
+        }
+    }
+}
+
 impl PartialEq for Tile {
     fn eq(&self, other: &Self) -> bool {
         self.key == other.key

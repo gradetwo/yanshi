@@ -3918,6 +3918,39 @@ impl Renderer {
         Ok(keys)
     }
 
+    /// 拍下单个瓦片键的缓存快照（命中则连同 `rgba8_cache` 一并克隆，未命中返回 `None`）。
+    pub fn snapshot_single_tile(&mut self, key: TileKey) -> Option<Tile> {
+        self.cache.peek(key).map(Tile::clone_with_rgba8_cache)
+    }
+
+    /// 批量拍下指定瓦片键的缓存快照，用于单笔撤销/重做零淘汰恢复。
+    pub fn snapshot_cached_tiles(&mut self, keys: &[TileKey]) -> Vec<(TileKey, Option<Tile>)> {
+        keys.iter()
+            .copied()
+            .map(|k| (k, self.cache.peek(k).map(Tile::clone_with_rgba8_cache)))
+            .collect()
+    }
+
+    /// 原地恢复撤销/重做瓦片快照（`Some` 直接写回缓存，`None` 移出缓存）并清理派生分片/预览缓冲。
+    pub fn restore_tile_snapshot(&mut self, tiles: Vec<(TileKey, Option<Tile>)>) {
+        if let Ok(mut guard) = self.below.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.above.lock() {
+            *guard = None;
+        }
+        self.preview_f32_tiles.clear();
+        self.layer_split_cache = None;
+        for (key, maybe_tile) in tiles {
+            match maybe_tile {
+                Some(tile) => self.cache.insert(tile),
+                None => {
+                    let _ = self.cache.remove(key);
+                }
+            }
+        }
+    }
+
     /// 清空交互预览期间持有的全精度 f32 瓦片工作集（落笔提交、取消预览或文档结构变更时调用）。
     pub fn clear_preview_f32_tiles(&mut self) {
         self.preview_f32_tiles.clear();
