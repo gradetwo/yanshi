@@ -1325,6 +1325,51 @@ impl Kernel {
         } else {
             None
         };
+        let prev_reorder_order: Option<(String, Vec<String>)> = if !self.has_preview() {
+            let reorder_src = if atom.kind == yanshi_core::AtomKind::ReorderObjects {
+                Some(&atom)
+            } else if matches!(
+                atom.kind,
+                yanshi_core::AtomKind::Revert | yanshi_core::AtomKind::Reapply
+            ) {
+                atom.target_atom()
+                    .and_then(|tid| self.log.get(tid))
+                    .filter(|t| t.kind == yanshi_core::AtomKind::ReorderObjects)
+            } else {
+                None
+            };
+            reorder_src.and_then(|ra| {
+                let arr = ra.payload.get("order")?.as_array()?;
+                let mut layer_id: Option<String> = None;
+                for v in arr {
+                    let oid = v.as_str()?;
+                    let obj = self.state.objects.get(oid)?;
+                    if obj.deleted_by.is_some() {
+                        continue;
+                    }
+                    match &layer_id {
+                        None => layer_id = Some(obj.layer_id.clone()),
+                        Some(lid) if lid != &obj.layer_id => return None,
+                        _ => {}
+                    }
+                }
+                let lid = layer_id?;
+                let mut objs: Vec<(&str, i64, u64)> = self
+                    .state
+                    .objects
+                    .values()
+                    .filter(|o| o.deleted_by.is_none() && o.layer_id == lid)
+                    .map(|o| (o.id.as_str(), o.z_index, o.seq))
+                    .collect();
+                objs.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)).then(a.0.cmp(b.0)));
+                Some((
+                    lid,
+                    objs.into_iter().map(|(id, _, _)| id.to_owned()).collect(),
+                ))
+            })
+        } else {
+            None
+        };
         let prev_version = self.state_version;
         let need_prev = yanshi_core::fold::atom_needs_previous_state(atom.kind);
         let previous = if need_prev {
@@ -1750,6 +1795,112 @@ impl Kernel {
                     {
                         self.clear_undo_redo_snapshots();
                         stamped_incrementally = true;
+                    }
+                }
+            }
+            if !stamped_incrementally {
+                if let Some((lid, old_order)) = prev_reorder_order {
+                    let mut new_objs: Vec<(&str, i64, u64)> = self
+                        .state
+                        .objects
+                        .values()
+                        .filter(|o| o.deleted_by.is_none() && o.layer_id == lid)
+                        .map(|o| (o.id.as_str(), o.z_index, o.seq))
+                        .collect();
+                    new_objs.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)).then(a.0.cmp(b.0)));
+                    let new_order: Vec<&str> = new_objs.into_iter().map(|(id, _, _)| id).collect();
+
+                    if old_order.len() == new_order.len()
+                        && old_order
+                            .iter()
+                            .map(String::as_str)
+                            .eq(new_order.iter().copied())
+                    {
+                        stamped_incrementally = true;
+                    } else {
+                        let moved_ids: Vec<&str> = if old_order.len() == new_order.len() {
+                            let l = old_order
+                                .iter()
+                                .zip(new_order.iter())
+                                .position(|(a, b)| a.as_str() != *b)
+                                .unwrap_or(0);
+                            let r = old_order
+                                .iter()
+                                .zip(new_order.iter())
+                                .rposition(|(a, b)| a.as_str() != *b)
+                                .unwrap_or(old_order.len().saturating_sub(1));
+                            let cand_a = old_order[l].as_str();
+                            let cand_b = new_order[l];
+                            let single_a = old_order
+                                .iter()
+                                .map(String::as_str)
+                                .filter(|&id| id != cand_a)
+                                .eq(new_order.iter().copied().filter(|&id| id != cand_a));
+                            let single_b = old_order
+                                .iter()
+                                .map(String::as_str)
+                                .filter(|&id| id != cand_b)
+                                .eq(new_order.iter().copied().filter(|&id| id != cand_b));
+                            if single_a {
+                                vec![cand_a]
+                            } else if single_b {
+                                vec![cand_b]
+                            } else {
+                                let mut set: BTreeSet<&str> = BTreeSet::new();
+                                for id in &old_order[l..=r] {
+                                    set.insert(id.as_str());
+                                }
+                                for &id in &new_order[l..=r] {
+                                    set.insert(id);
+                                }
+                                set.into_iter().collect()
+                            }
+                        } else {
+                            new_order.clone()
+                        };
+
+                        let mut tight_bbox: Option<Bbox> = None;
+                        let mut any_missing_bbox = false;
+                        for oid in moved_ids {
+                            if let Some(obj) = self.state.objects.get(oid) {
+                                if let Some(b) = yanshi_render::object_bbox(obj) {
+                                    tight_bbox = union_bbox(tight_bbox, Some(b));
+                                } else {
+                                    any_missing_bbox = true;
+                                    break;
+                                }
+                            }
+                        }
+                        let final_bbox = if any_missing_bbox {
+                            Bbox::new(0.0, 0.0, self.state.width as f64, self.state.height as f64)
+                        } else if let Some(b) = tight_bbox {
+                            Bbox::new(
+                                (b.x - 1.0).max(0.0),
+                                (b.y - 1.0).max(0.0),
+                                b.w + 2.0,
+                                b.h + 2.0,
+                            )
+                        } else {
+                            Bbox::new(0.0, 0.0, 0.0, 0.0)
+                        };
+
+                        if final_bbox.w <= 0.0 || final_bbox.h <= 0.0 {
+                            stamped_incrementally = true;
+                        } else if self
+                            .renderer
+                            .recomposite_cached_tiles_for_layer_reorder_objects(
+                                &self.state,
+                                &self.store,
+                                &lid,
+                                final_bbox,
+                                prev_version,
+                                self.state_version,
+                            )
+                            .map_err(render_error)?
+                        {
+                            self.clear_undo_redo_snapshots();
+                            stamped_incrementally = true;
+                        }
                     }
                 }
             }
@@ -4871,6 +5022,177 @@ mod direct_render_tests {
                 "u1",
                 "s1",
                 json!({"target": del_l1_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+
+        assert_eq!(
+            kernel.stats().cache_misses,
+            misses_before,
+            "expected 0 cache misses"
+        );
+        assert_eq!(
+            kernel.fold_counters().1,
+            full_folds_before,
+            "expected 0 full folds"
+        );
+    }
+
+    #[test]
+    fn zero_eviction_reorder_objects_and_o1_undo_are_byte_exact() {
+        let mut atoms = vec![
+            Atom::new(
+                yanshi_core::AtomKind::CreateDocument,
+                "u1",
+                "s1",
+                json!({
+                    "doc_id": "doc_b74",
+                    "width": 512,
+                    "height": 256,
+                    "background": {"r": 248, "g": 246, "b": 242, "a": 255},
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::CreateLayer,
+                "u1",
+                "s1",
+                json!({"layer_id": "L1", "name": "L1", "z_index": 1, "blend_mode": "multiply", "opacity": 0.75}),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::CreateLayer,
+                "u1",
+                "s1",
+                json!({"layer_id": "L2", "name": "L2", "z_index": 2, "blend_mode": "normal", "opacity": 0.85}),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u1",
+                "s1",
+                json!({
+                    "object_id": "bg_s",
+                    "layer_id": "layer_default",
+                    "brush": {"type": "round", "size": 30.0, "color": "#225588", "opacity": 1.0, "hardness": 0.8},
+                    "points": [{"x": 40.0, "y": 40.0, "pressure": 1.0}, {"x": 240.0, "y": 200.0, "pressure": 1.0}]
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u1",
+                "s1",
+                json!({
+                    "object_id": "a1",
+                    "layer_id": "L1",
+                    "brush": {"type": "round", "size": 36.0, "color": "#dd3322", "opacity": 0.9, "hardness": 0.9},
+                    "points": [{"x": 80.0, "y": 80.0, "pressure": 1.0}, {"x": 180.0, "y": 140.0, "pressure": 1.0}]
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u1",
+                "s1",
+                json!({
+                    "object_id": "a2",
+                    "layer_id": "L1",
+                    "brush": {"type": "round", "size": 36.0, "color": "#22aa44", "opacity": 0.9, "hardness": 0.9},
+                    "points": [{"x": 100.0, "y": 70.0, "pressure": 1.0}, {"x": 160.0, "y": 160.0, "pressure": 1.0}]
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u1",
+                "s1",
+                json!({
+                    "object_id": "a3",
+                    "layer_id": "L1",
+                    "brush": {"type": "round", "size": 36.0, "color": "#3366ee", "opacity": 0.9, "hardness": 0.9},
+                    "points": [{"x": 90.0, "y": 110.0, "pressure": 1.0}, {"x": 190.0, "y": 110.0, "pressure": 1.0}]
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u1",
+                "s1",
+                json!({
+                    "object_id": "top_s",
+                    "layer_id": "L2",
+                    "brush": {"type": "round", "size": 24.0, "color": "#eeaa22", "opacity": 0.7, "hardness": 0.8},
+                    "points": [{"x": 110.0, "y": 60.0, "pressure": 1.0}, {"x": 170.0, "y": 180.0, "pressure": 1.0}]
+                }),
+            ),
+        ];
+
+        let mut kernel = Kernel::new("doc_b74", 256, 512, 256, 64 * 1024 * 1024).unwrap();
+        for a in &atoms {
+            kernel.apply_atom(a.clone()).unwrap();
+        }
+        let region = Bbox::new(0.0, 0.0, 512.0, 256.0);
+        let _ = kernel.render_region_rgba(region).unwrap();
+
+        let misses_before = kernel.stats().cache_misses;
+        let full_folds_before = kernel.fold_counters().1;
+
+        let push_and_check = |a: Atom, atoms: &mut Vec<Atom>, kernel: &mut Kernel| {
+            atoms.push(a.clone());
+            kernel.apply_atom(a).unwrap();
+            let hot_px = kernel.render_region_rgba(region).unwrap();
+            let mut cold = Kernel::new("doc_b74", 256, 512, 256, 64 * 1024 * 1024).unwrap();
+            for x in atoms.iter() {
+                cold.apply_atom(x.clone()).unwrap();
+            }
+            let cold_px = cold.render_region_rgba(region).unwrap();
+            assert_eq!(
+                hot_px,
+                cold_px,
+                "pixel mismatch after {:?}",
+                atoms.last().unwrap().kind
+            );
+        };
+
+        let r1 = Atom::new(
+            yanshi_core::AtomKind::ReorderObjects,
+            "u1",
+            "s1",
+            json!({"order": ["a2", "a3", "a1"]}),
+        );
+        let r1_id = r1.id.clone();
+        push_and_check(r1, &mut atoms, &mut kernel);
+
+        let r2 = Atom::new(
+            yanshi_core::AtomKind::ReorderObjects,
+            "u1",
+            "s1",
+            json!({"order": ["a3", "a2", "a1"]}),
+        );
+        let r2_id = r2.id.clone();
+        push_and_check(r2, &mut atoms, &mut kernel);
+
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": r2_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": r1_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u1",
+                "s1",
+                json!({"target": r1_id}),
             ),
             &mut atoms,
             &mut kernel,

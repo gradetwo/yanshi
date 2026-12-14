@@ -761,6 +761,18 @@ impl TileCache {
         self.tiles.get(&key)
     }
 
+    /// 批量取出指定 key 集合对应的互不重叠可变瓦片引用（用于安全并行原地重合成）。
+    pub fn tiles_mut_for_keys(
+        &mut self,
+        keys: &std::collections::HashSet<TileKey>,
+    ) -> Vec<(TileKey, &mut Tile)> {
+        self.tiles
+            .iter_mut()
+            .filter(|(k, _)| keys.contains(k))
+            .map(|(&k, t)| (k, t))
+            .collect()
+    }
+
     /// 可写查询并刷新 LRU 位置。
     pub fn get_mut(&mut self, key: TileKey) -> Option<&mut Tile> {
         if self.tiles.contains_key(&key) {

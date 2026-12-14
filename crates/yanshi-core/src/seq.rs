@@ -591,6 +591,9 @@ impl IncrementalFolder {
             AtomKind::ReorderLayers => {
                 return self.fold_append_revert_reapply_reorder_layers(log, base, atom, target);
             }
+            AtomKind::ReorderObjects => {
+                return self.fold_append_revert_reapply_reorder_objects(log, base, atom, target);
+            }
             _ => {}
         }
         if !is_simple_object_create(target.kind) {
@@ -1209,6 +1212,149 @@ impl IncrementalFolder {
                     if let Some(layer) = base.layers.get_mut(lid) {
                         layer.z_index = index as i64;
                         layer.updated_by = Some(target.id.clone());
+                    }
+                }
+            }
+        }
+
+        self.finish_fast_revert_reapply(log, base, atom, target, changed)
+    }
+
+    fn fold_append_revert_reapply_reorder_objects(
+        &mut self,
+        log: &AtomLog,
+        mut base: DocumentState,
+        atom: &Atom,
+        target: &Atom,
+    ) -> FoldAppend {
+        let Ok(order) = crate::fold::payload_ids(&target.payload, "order") else {
+            return FoldAppend::NotApplicable(base);
+        };
+        let was_suppressed = self.actions.suppressed().contains(&target.id);
+        let will_suppress = atom.kind == AtomKind::Revert;
+        let changed = was_suppressed != will_suppress;
+
+        if changed {
+            let affected: std::collections::HashSet<&str> =
+                order.iter().map(String::as_str).collect();
+            let after = log.range_exclusive_inclusive(target.seq, base.head_seq);
+            for later in after {
+                if later.kind == AtomKind::DeclareHead || crate::bake::is_bake_kind(later.kind) {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if self.actions.suppressed().contains(&later.id) {
+                    continue;
+                }
+                match later.kind {
+                    AtomKind::ReorderObjects => {
+                        if let Ok(later_order) = crate::fold::payload_ids(&later.payload, "order") {
+                            if later_order
+                                .iter()
+                                .any(|oid| affected.contains(oid.as_str()))
+                            {
+                                return FoldAppend::NotApplicable(base);
+                            }
+                        } else {
+                            return FoldAppend::NotApplicable(base);
+                        }
+                    }
+                    AtomKind::SetProperty
+                        if later.payload.get("key").and_then(|v| v.as_str()) == Some("z_index")
+                            && later.object_id().is_some_and(|oid| affected.contains(oid)) =>
+                    {
+                        return FoldAppend::NotApplicable(base);
+                    }
+                    _ => {}
+                }
+            }
+
+            if will_suppress {
+                let mut need_z: std::collections::HashMap<String, Option<i64>> = order
+                    .iter()
+                    .filter(|oid| base.objects.contains_key(oid.as_str()))
+                    .map(|oid| (oid.clone(), None))
+                    .collect();
+                let mut rem = need_z.len();
+                let before =
+                    log.range_exclusive_inclusive(self.origin, target.seq.saturating_sub(1));
+                for prev in before.iter().rev() {
+                    if rem == 0 {
+                        break;
+                    }
+                    if self.actions.suppressed().contains(&prev.id) {
+                        continue;
+                    }
+                    match prev.kind {
+                        AtomKind::ReorderObjects => {
+                            let Ok(prev_order) = crate::fold::payload_ids(&prev.payload, "order")
+                            else {
+                                return FoldAppend::NotApplicable(base);
+                            };
+                            for (idx, oid) in prev_order.iter().enumerate() {
+                                if let Some(slot) = need_z.get_mut(oid) {
+                                    if slot.is_none() {
+                                        *slot = Some(idx as i64);
+                                        rem -= 1;
+                                    }
+                                }
+                            }
+                        }
+                        AtomKind::SetProperty
+                            if prev.payload.get("key").and_then(|v| v.as_str())
+                                == Some("z_index") =>
+                        {
+                            if let Some(oid) = prev.object_id() {
+                                if let Some(slot) = need_z.get_mut(oid) {
+                                    if slot.is_none() {
+                                        let Some(z) =
+                                            prev.payload.get("value").and_then(|v| v.as_i64())
+                                        else {
+                                            return FoldAppend::NotApplicable(base);
+                                        };
+                                        *slot = Some(z);
+                                        rem -= 1;
+                                    }
+                                }
+                            }
+                        }
+                        kind if is_simple_object_create(kind)
+                            || matches!(
+                                kind,
+                                AtomKind::CreateObject
+                                    | AtomKind::ImportImage
+                                    | AtomKind::Retouch
+                                    | AtomKind::Liquify
+                            ) =>
+                        {
+                            if let Some(oid) = prev.object_id() {
+                                if let Some(slot) = need_z.get_mut(oid) {
+                                    if slot.is_none() {
+                                        let z = prev
+                                            .payload
+                                            .get("z_index")
+                                            .and_then(|v| v.as_i64())
+                                            .unwrap_or(0);
+                                        *slot = Some(z);
+                                        rem -= 1;
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if rem != 0 {
+                    return FoldAppend::NotApplicable(base);
+                }
+                for (oid, z_opt) in need_z {
+                    if let (Some(z), Some(obj)) = (z_opt, base.objects.get_mut(&oid)) {
+                        obj.z_index = z;
+                    }
+                }
+            } else {
+                for (index, oid) in order.iter().enumerate() {
+                    if let Some(obj) = base.objects.get_mut(oid) {
+                        obj.z_index = index as i64;
                     }
                 }
             }

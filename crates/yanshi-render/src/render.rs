@@ -4643,9 +4643,16 @@ impl Renderer {
                 }
             }
             let scene = self.prepare_scene_cached(state, state_version);
-            for key in missing_split {
-                let split_tile =
-                    self.build_layer_split_tile(state, store, key, layer_id, &scene)?;
+            let mut built: Vec<(TileKey, Option<Result<LayerSplitTile>>)> =
+                missing_split.into_iter().map(|k| (k, None)).collect();
+            let this: &Self = self;
+            parallel_impl::parallel_for_chunks_mut(&mut built, self.max_workers, |chunk| {
+                for (key, out) in chunk.iter_mut() {
+                    *out = Some(this.build_layer_split_tile(state, store, *key, layer_id, &scene));
+                }
+            });
+            for (key, out) in built {
+                let split_tile = out.expect("parallel slot")?;
                 if let Some(cache) = self.layer_split_cache.as_mut() {
                     cache.tiles.insert(key, split_tile);
                 }
@@ -4665,33 +4672,32 @@ impl Renderer {
         };
 
         let tile_side = self.grid.tile_size();
-        for &key in &cached_keys {
-            let Some(split) = self
-                .layer_split_cache
-                .as_mut()
-                .and_then(|c| c.tiles.get_mut(&key))
-            else {
-                continue;
-            };
-            split.active_blend = new_blend;
-            split.active_opacity = new_opacity;
-            split.active_visible = new_visible;
-            let Some((rx0, ry0, rw, rh)) = split.active_bounds else {
-                continue;
-            };
-            Self::composite_split_subrect(
-                split,
-                rx0,
-                ry0,
-                rw,
-                rh,
-                tile_side,
-                &mut self.subrect_scratch,
-            );
-            if let Some(tile) = self.cache.get_mut(key) {
-                tile.patch_rect_f32(rx0, ry0, rw, rh, &self.subrect_scratch);
+        if let Some(cache) = self.layer_split_cache.as_mut() {
+            for &key in &cached_keys {
+                if let Some(split) = cache.tiles.get_mut(&key) {
+                    split.active_blend = new_blend;
+                    split.active_opacity = new_opacity;
+                    split.active_visible = new_visible;
+                }
             }
         }
+        let split_ref = self.layer_split_cache.as_ref();
+        let key_set: std::collections::HashSet<TileKey> = cached_keys.iter().copied().collect();
+        let mut tile_refs = self.cache.tiles_mut_for_keys(&key_set);
+        let max_workers = self.max_workers;
+        parallel_impl::parallel_for_chunks_mut(&mut tile_refs, max_workers, |chunk| {
+            let mut scratch = Vec::new();
+            for (key, tile) in chunk.iter_mut() {
+                let Some(split) = split_ref.and_then(|c| c.tiles.get(key)) else {
+                    continue;
+                };
+                let Some((rx0, ry0, rw, rh)) = split.active_bounds else {
+                    continue;
+                };
+                Self::composite_split_subrect(split, rx0, ry0, rw, rh, tile_side, &mut scratch);
+                tile.patch_rect_f32(rx0, ry0, rw, rh, &scratch);
+            }
+        });
         self.advance_incremental_eligibility_version(prev_version, state_version);
         Ok(true)
     }
@@ -4802,16 +4808,23 @@ impl Renderer {
         let tile_side = self.grid.tile_size();
         if !missing_pairs.is_empty() {
             let scene = self.prepare_scene_cached(state, state_version);
-            for (key, lidx) in missing_pairs {
-                let layer = visible_layers[lidx];
-                let rendered = if scene.layer_is_empty(layer.id.as_str()) {
-                    None
-                } else {
-                    let bounds = self.grid.bounds(key);
+            let mut jobs: Vec<_> = missing_pairs
+                .into_iter()
+                .map(|(k, lidx)| (k, lidx, None))
+                .collect();
+            let this: &Self = self;
+            parallel_impl::parallel_for_chunks_mut(&mut jobs, self.max_workers, |chunk| {
+                for (key, lidx, out) in chunk.iter_mut() {
+                    let layer = visible_layers[*lidx];
+                    if scene.layer_is_empty(layer.id.as_str()) {
+                        *out = Some(Ok(None));
+                        continue;
+                    }
+                    let bounds = this.grid.bounds(*key);
                     let mut buf =
                         Buffer::new(bounds.x as i64, bounds.y as i64, tile_side, tile_side);
                     let mut track = ObjectTrack::default();
-                    self.render_layer_objects_with(
+                    let res = this.render_layer_objects_with(
                         state,
                         store,
                         layer,
@@ -4819,20 +4832,26 @@ impl Renderer {
                         scene.layer_spatial(layer.id.as_str()),
                         &mut buf,
                         &mut track,
-                        &self.bitmaps,
-                    )?;
-                    if layer.mask_id.is_some() {
-                        apply_layer_mask_warn(
-                            state,
-                            layer,
-                            &mut buf,
-                            &mut track.unsupported,
-                            store,
-                            &self.masks,
-                        );
-                    }
-                    Self::buffer_nonzero_bounds(&buf, tile_side).map(|b| (buf, b))
-                };
+                        &this.bitmaps,
+                    );
+                    *out = Some(res.map(|()| {
+                        if layer.mask_id.is_some() {
+                            apply_layer_mask_warn(
+                                state,
+                                layer,
+                                &mut buf,
+                                &mut track.unsupported,
+                                store,
+                                &this.masks,
+                            );
+                        }
+                        Self::buffer_nonzero_bounds(&buf, tile_side).map(|b| (buf, b))
+                    }));
+                }
+            });
+            for (key, lidx, out) in jobs {
+                let rendered = out.expect("parallel slot")?;
+                let layer = visible_layers[lidx];
                 if let Some(tile_entry) = stack_cache.tiles.get_mut(&key) {
                     tile_entry.layers.insert(layer.id.clone(), rendered);
                 }
@@ -4862,55 +4881,255 @@ impl Renderer {
             })
             .collect();
 
-        for &key in &cached_keys {
-            let Some(tile_entry) = stack_cache.tiles.get(&key) else {
-                continue;
-            };
-            self.subrect_scratch.resize(total, 0.0);
-            if bg_linear == [0.0; 4] {
-                self.subrect_scratch.fill(0.0);
-            } else {
-                for px in self.subrect_scratch.chunks_exact_mut(4) {
-                    px.copy_from_slice(&bg_linear);
-                }
-            }
-            for &(lid, blend, opacity) in &layer_params {
-                let Some((buf, (rx0, ry0, rw, rh))) =
-                    tile_entry.layers.get(lid).and_then(Option::as_ref)
-                else {
+        let key_set: std::collections::HashSet<TileKey> = cached_keys.iter().copied().collect();
+        let mut tile_refs = self.cache.tiles_mut_for_keys(&key_set);
+        let stack_ref = &stack_cache;
+        let max_workers = self.max_workers;
+        parallel_impl::parallel_for_chunks_mut(&mut tile_refs, max_workers, |chunk| {
+            let mut scratch = vec![0.0f32; total];
+            for (key, tile) in chunk.iter_mut() {
+                let Some(tile_entry) = stack_ref.tiles.get(key) else {
                     continue;
                 };
-                let src_px = buf.pixels();
-                if *rx0 == 0 && *rw == tile_side {
-                    let start = (*ry0 as usize) * tile_stride;
-                    let end = start + (*rh as usize) * tile_stride;
-                    crate::simd::composite_blend_row(
-                        &mut self.subrect_scratch[start..end],
-                        &src_px[start..end],
-                        opacity,
-                        blend,
-                    );
+                if bg_linear == [0.0; 4] {
+                    scratch.fill(0.0);
                 } else {
-                    let x_off = (*rx0 as usize) * 4;
-                    let row_len = (*rw as usize) * 4;
-                    for dy in 0..(*rh as usize) {
-                        let start = ((*ry0 as usize) + dy) * tile_stride + x_off;
-                        let end = start + row_len;
+                    for px in scratch.chunks_exact_mut(4) {
+                        px.copy_from_slice(&bg_linear);
+                    }
+                }
+                for &(lid, blend, opacity) in &layer_params {
+                    let Some((buf, (rx0, ry0, rw, rh))) =
+                        tile_entry.layers.get(lid).and_then(Option::as_ref)
+                    else {
+                        continue;
+                    };
+                    let src_px = buf.pixels();
+                    if *rx0 == 0 && *rw == tile_side {
+                        let start = (*ry0 as usize) * tile_stride;
+                        let end = start + (*rh as usize) * tile_stride;
                         crate::simd::composite_blend_row(
-                            &mut self.subrect_scratch[start..end],
+                            &mut scratch[start..end],
                             &src_px[start..end],
                             opacity,
                             blend,
                         );
+                    } else {
+                        let x_off = (*rx0 as usize) * 4;
+                        let row_len = (*rw as usize) * 4;
+                        for dy in 0..(*rh as usize) {
+                            let start = ((*ry0 as usize) + dy) * tile_stride + x_off;
+                            let end = start + row_len;
+                            crate::simd::composite_blend_row(
+                                &mut scratch[start..end],
+                                &src_px[start..end],
+                                opacity,
+                                blend,
+                            );
+                        }
                     }
                 }
+                tile.patch_full_f32_with_bg(&scratch, background);
             }
-            if let Some(tile) = self.cache.get_mut(key) {
-                tile.patch_full_f32_with_bg(&self.subrect_scratch, background);
+        });
+
+        self.layer_stack_split_cache = Some(stack_cache);
+        self.advance_incremental_eligibility_version(prev_version, state_version);
+        Ok(true)
+    }
+
+    /// 同层对象重排（`ReorderObjects` 及其 `Revert`/`Reapply`）的零淘汰局部子矩形重合成：
+    /// 复用目标图层的 `LayerSplitCache`（保留所有其它图层的 `below`/`above` 缓冲不重光栅化），
+    /// 仅对受影响包围盒 `dirty_bbox` 内的紧致子矩形重绘目标层并原地合成回写瓦片。
+    #[allow(clippy::too_many_arguments)]
+    pub fn recomposite_cached_tiles_for_layer_reorder_objects(
+        &mut self,
+        state: &DocumentState,
+        store: &dyn BlobStore,
+        layer_id: &str,
+        dirty_bbox: Bbox,
+        prev_version: u64,
+        state_version: u64,
+    ) -> Result<bool> {
+        if let Some(only) = self.only_layer.as_deref() {
+            if only != layer_id {
+                return Ok(false);
+            }
+        }
+        let Some(target_layer) = state.layers.get(layer_id) else {
+            return Ok(false);
+        };
+        if target_layer.is_deleted()
+            || matches!(target_layer.layer_type, yanshi_core::LayerType::LayerGroup)
+            || target_layer.parent_id.is_some()
+            || target_layer.clipping_mask
+            || target_layer.style.is_some()
+            || target_layer.transform != yanshi_core::Transform::IDENTITY
+        {
+            return Ok(false);
+        }
+        let alive_layers = state.alive_layers();
+        for &l in &alive_layers {
+            if l.id == layer_id {
+                continue;
+            }
+            let vis = if let Some(only) = self.only_layer.as_deref() {
+                l.id == only
+            } else {
+                l.visible || self.options.include_hidden_layers
+            };
+            if !vis {
+                continue;
+            }
+            if matches!(l.layer_type, yanshi_core::LayerType::LayerGroup)
+                || l.parent_id.is_some()
+                || l.clipping_mask
+                || l.style.is_some()
+                || l.transform != yanshi_core::Transform::IDENTITY
+            {
+                return Ok(false);
+            }
+        }
+        let (global_padding, has_local_padding, _active_blocked, _active_max_z, any_other_blocked) =
+            self.query_incremental_eligibility(state, &alive_layers, layer_id, prev_version);
+        if global_padding != 0 || has_local_padding || any_other_blocked {
+            return Ok(false);
+        }
+
+        let target_keys: Vec<TileKey> = self
+            .grid
+            .keys_for_bbox(&dirty_bbox)
+            .into_iter()
+            .filter(|k| self.cache.contains_key(*k))
+            .collect();
+        if target_keys.is_empty() {
+            self.layer_stack_split_cache = None;
+            self.object_drag_split_cache = None;
+            self.advance_incremental_eligibility_version(prev_version, state_version);
+            return Ok(true);
+        }
+        if target_keys.len() > MAX_LAYER_SPLIT_TILES {
+            return Ok(false);
+        }
+
+        if let Ok(mut guard) = self.below.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.above.lock() {
+            *guard = None;
+        }
+        self.preview_f32_tiles.clear();
+        self.object_drag_split_cache = None;
+        self.layer_stack_split_cache = None;
+
+        if self
+            .layer_split_cache
+            .as_ref()
+            .is_none_or(|c| c.layer_id != layer_id)
+        {
+            self.layer_split_cache = Some(LayerSplitCache {
+                layer_id: layer_id.to_owned(),
+                tiles: std::collections::HashMap::new(),
+            });
+        }
+
+        let scene = self.prepare_scene_cached(state, state_version);
+        let tile_side = self.grid.tile_size();
+        let tile_stride = (tile_side as usize) * 4;
+
+        for &key in &target_keys {
+            let bounds = self.grid.bounds(key);
+            let tile_x = bounds.x as i64;
+            let tile_y = bounds.y as i64;
+            let already_built = self
+                .layer_split_cache
+                .as_ref()
+                .is_some_and(|c| c.tiles.contains_key(&key));
+
+            if !already_built {
+                let split_tile =
+                    self.build_layer_split_tile(state, store, key, layer_id, &scene)?;
+                if let Some(cache) = self.layer_split_cache.as_mut() {
+                    cache.tiles.insert(key, split_tile);
+                }
+            }
+
+            let ix0 = (dirty_bbox.x.floor() as i64 - tile_x).clamp(0, tile_side as i64) as u32;
+            let iy0 = (dirty_bbox.y.floor() as i64 - tile_y).clamp(0, tile_side as i64) as u32;
+            let ix1 = ((dirty_bbox.x + dirty_bbox.w).ceil() as i64 - tile_x)
+                .clamp(0, tile_side as i64) as u32;
+            let iy1 = ((dirty_bbox.y + dirty_bbox.h).ceil() as i64 - tile_y)
+                .clamp(0, tile_side as i64) as u32;
+            if ix1 <= ix0 || iy1 <= iy0 {
+                continue;
+            }
+            let rw = ix1 - ix0;
+            let rh = iy1 - iy0;
+
+            if already_built {
+                let mut sub = Buffer::new(tile_x + ix0 as i64, tile_y + iy0 as i64, rw, rh);
+                if !scene.layer_is_empty(layer_id) {
+                    let mut track = ObjectTrack::default();
+                    self.render_layer_objects_with(
+                        state,
+                        store,
+                        target_layer,
+                        scene.layer_objects_opt(layer_id),
+                        scene.layer_spatial(layer_id),
+                        &mut sub,
+                        &mut track,
+                        &self.bitmaps,
+                    )?;
+                    if target_layer.mask_id.is_some() {
+                        apply_layer_mask_warn(
+                            state,
+                            target_layer,
+                            &mut sub,
+                            &mut track.unsupported,
+                            store,
+                            &self.masks,
+                        );
+                    }
+                }
+                if let Some(split) = self
+                    .layer_split_cache
+                    .as_mut()
+                    .and_then(|c| c.tiles.get_mut(&key))
+                {
+                    let sub_px = sub.pixels();
+                    let active_px = split.active.pixels_mut();
+                    let row_len = (rw as usize) * 4;
+                    let x_off = (ix0 as usize) * 4;
+                    for dy in 0..(rh as usize) {
+                        let dst = ((iy0 as usize) + dy) * tile_stride + x_off;
+                        let src = dy * row_len;
+                        active_px[dst..dst + row_len].copy_from_slice(&sub_px[src..src + row_len]);
+                    }
+                    split.active_bounds =
+                        Self::union_subrect(split.active_bounds, ix0, iy0, rw, rh);
+                }
+            }
+
+            if let Some(split) = self
+                .layer_split_cache
+                .as_ref()
+                .and_then(|c| c.tiles.get(&key))
+            {
+                Self::composite_split_subrect(
+                    split,
+                    ix0,
+                    iy0,
+                    rw,
+                    rh,
+                    tile_side,
+                    &mut self.subrect_scratch,
+                );
+                if let Some(tile) = self.cache.get_mut(key) {
+                    tile.patch_rect_f32(ix0, iy0, rw, rh, &self.subrect_scratch);
+                }
             }
         }
 
-        self.layer_stack_split_cache = Some(stack_cache);
         self.advance_incremental_eligibility_version(prev_version, state_version);
         Ok(true)
     }
@@ -10001,6 +10220,37 @@ pub(crate) mod parallel_impl {
         }
         Ok(out)
     }
+
+    /// 按线程数切分可变切片并行执行（每个工作线程处理一块，便于复用线程局部暂存缓冲）。
+    pub fn parallel_for_chunks_mut<T: Send, F: Fn(&mut [T]) + Sync>(
+        items: &mut [T],
+        max_workers: Option<usize>,
+        f: F,
+    ) {
+        let worker_count = workers(max_workers).min(items.len());
+        if worker_count <= 1 {
+            if !items.is_empty() {
+                f(items);
+            }
+            return;
+        }
+        let chunk_size = items.len().div_ceil(worker_count);
+        std::thread::scope(|scope| {
+            let mut chunks = items.chunks_mut(chunk_size);
+            let first = chunks.next();
+            let mut handles = Vec::with_capacity(worker_count.saturating_sub(1));
+            for chunk in chunks {
+                let f_ref = &f;
+                handles.push(scope.spawn(move || f_ref(chunk)));
+            }
+            if let Some(chunk) = first {
+                f(chunk);
+            }
+            for h in handles {
+                let _ = h.join();
+            }
+        });
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -10054,6 +10304,17 @@ pub(crate) mod parallel_impl {
         )?;
         stats.absorb(&track);
         Ok((buffer.crop(region), stats, probe, 1))
+    }
+
+    /// wasm 串行回退：单块直接执行。
+    pub fn parallel_for_chunks_mut<T: Send, F: Fn(&mut [T]) + Sync>(
+        items: &mut [T],
+        _max_workers: Option<usize>,
+        f: F,
+    ) {
+        if !items.is_empty() {
+            f(items);
+        }
     }
 
     /// **串行**输出量化 + sRGB 编码（wasm 上没有线程 ⇒ 逐行顺序处理）。
