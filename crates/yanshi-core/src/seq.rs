@@ -1798,10 +1798,8 @@ impl IncrementalFolder {
         if let Some(object_id) = target.object_id() {
             let unsupported_obj_key = matches!(
                 key,
-                "layer_id"
-                    | "type"
+                "type"
                     | "metadata"
-                    | "transform"
                     | "group_transform"
                     | "sync_policy"
                     | "master_ref"
@@ -1944,6 +1942,92 @@ impl IncrementalFolder {
                             obj.current_version = obj.versions.last().cloned();
                             obj.z_index = z;
                         }
+                        "layer_id" => {
+                            let mut prev_lid: Option<String> = None;
+                            for prev_id in obj.versions[..obj.versions.len() - 1].iter().rev() {
+                                let Some(prev_atom) = log.get(prev_id) else {
+                                    return FoldAppend::NotApplicable(base);
+                                };
+                                if prev_atom.kind == AtomKind::SetProperty
+                                    && prev_atom
+                                        .payload
+                                        .get("key")
+                                        .and_then(serde_json::Value::as_str)
+                                        == Some("layer_id")
+                                {
+                                    if let Some(lid) = prev_atom
+                                        .payload
+                                        .get("value")
+                                        .and_then(serde_json::Value::as_str)
+                                    {
+                                        prev_lid = Some(lid.to_owned());
+                                        break;
+                                    }
+                                }
+                                if let Some(lid) = prev_atom.layer_id() {
+                                    prev_lid = Some(lid.to_owned());
+                                    break;
+                                }
+                            }
+                            let Some(prev_lid) = prev_lid else {
+                                return FoldAppend::NotApplicable(base);
+                            };
+                            if !base.layer_alive(&prev_lid)
+                                || self.has_active_object_conflict_after(
+                                    log,
+                                    target.seq,
+                                    base.head_seq,
+                                    object_id,
+                                    &prev_lid,
+                                )
+                            {
+                                return FoldAppend::NotApplicable(base);
+                            }
+                            let obj = base.objects.get_mut(object_id).expect("checked");
+                            obj.versions.pop();
+                            obj.current_version = obj.versions.last().cloned();
+                            obj.layer_id = prev_lid;
+                        }
+                        "transform" => {
+                            let mut prev_tf: Option<crate::state::Transform> = None;
+                            for prev_id in obj.versions[..obj.versions.len() - 1].iter().rev() {
+                                let Some(prev_atom) = log.get(prev_id) else {
+                                    return FoldAppend::NotApplicable(base);
+                                };
+                                if matches!(prev_atom.kind, AtomKind::Move | AtomKind::Transform) {
+                                    return FoldAppend::NotApplicable(base);
+                                }
+                                if prev_atom.kind == AtomKind::SetProperty
+                                    && prev_atom
+                                        .payload
+                                        .get("key")
+                                        .and_then(serde_json::Value::as_str)
+                                        == Some("transform")
+                                {
+                                    let val = prev_atom
+                                        .payload
+                                        .get("value")
+                                        .cloned()
+                                        .unwrap_or(serde_json::Value::Null);
+                                    let wrapper = serde_json::json!({ "transform": val });
+                                    prev_tf = Some(crate::fold::transform_from_payload(&wrapper));
+                                    break;
+                                }
+                                if prev_atom.id == obj.created_by {
+                                    prev_tf = Some(crate::fold::transform_from_payload(
+                                        &prev_atom.payload,
+                                    ));
+                                    break;
+                                }
+                            }
+                            let Some(tf) = prev_tf else {
+                                return FoldAppend::NotApplicable(base);
+                            };
+                            let obj = base.objects.get_mut(object_id).expect("checked");
+                            obj.versions.pop();
+                            obj.current_version = obj.versions.last().cloned();
+                            obj.transform = tf;
+                        }
                         other_data_key => {
                             if !obj.data.is_object() {
                                 return FoldAppend::NotApplicable(base);
@@ -2016,7 +2100,7 @@ impl IncrementalFolder {
         // Case B: Layer opacity / blend_mode / visible / name / locked / z_index property
         if !matches!(
             key,
-            "opacity" | "blend_mode" | "visible" | "name" | "locked" | "z_index"
+            "opacity" | "blend_mode" | "visible" | "name" | "locked" | "z_index" | "alpha_lock"
         ) {
             return FoldAppend::NotApplicable(base);
         }
@@ -2146,6 +2230,13 @@ impl IncrementalFolder {
                                     earlier
                                         .payload
                                         .get("locked")
+                                        .cloned()
+                                        .unwrap_or(serde_json::Value::Bool(false)),
+                                ),
+                                "alpha_lock" => Some(
+                                    earlier
+                                        .payload
+                                        .get("alpha_lock")
                                         .cloned()
                                         .unwrap_or(serde_json::Value::Bool(false)),
                                 ),
