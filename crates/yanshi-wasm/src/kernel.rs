@@ -207,6 +207,12 @@ pub struct Kernel {
     preview_points: Option<Vec<yanshi_render::brush::StrokePoint>>,
     /// 跨帧采样游标（保证逐段盖章与一次性整段逐点一致）。
     preview_cursor: Option<yanshi_render::geometry::StrokeCursor>,
+    /// 当前预览是否已进入子矩形增量盖章快路径（无瓦片淘汰）。
+    preview_incremental: bool,
+    /// 当前增量预览绑定的图层 id。
+    preview_layer_id: Option<String>,
+    /// 当前增量预览绑定的画笔参数。
+    preview_brush: Option<yanshi_render::brush::BrushSpec>,
     /// 单调递增的本地文档状态版本号（每次修改 `self.state` 时自增，供 `Renderer::prepare_scene_cached` 命中复用）。
     state_version: u64,
 }
@@ -274,6 +280,9 @@ impl Kernel {
             last_tiles: Vec::new(),
             preview_points: None,
             preview_cursor: None,
+            preview_incremental: false,
+            preview_layer_id: None,
+            preview_brush: None,
             state_version: 1,
         })
     }
@@ -335,11 +344,21 @@ impl Kernel {
         self.renderer.cache_mut().evict_outside_viewport(&viewport)
     }
 
+    fn reset_preview_incremental(&mut self) {
+        self.preview_incremental = false;
+        self.preview_layer_id = None;
+        self.preview_brush = None;
+        self.preview_cursor = None;
+        self.renderer.clear_preview_f32_tiles();
+    }
+
     /// 设置/更新**本地待提交覆盖层**（13.3 乐观渲染）。
     pub fn set_preview_object(&mut self, json: &str) -> Result<Option<Bbox>, KernelError> {
         let value: Value = serde_json::from_str(json).map_err(|error| {
             KernelError::new("invalid_argument", format!("待提交对象解析失败：{error}"))
         })?;
+        self.reset_preview_incremental();
+        self.preview_points = None;
         self.upsert_preview_value(value, true)
     }
 
@@ -427,32 +446,169 @@ impl Kernel {
         Ok(dirty)
     }
 
-    /// 更新待提交笔迹：失效覆盖层的 tile 并返回需要重绘的区域。
+    fn points_match_prefix(
+        prefix: &[yanshi_render::brush::StrokePoint],
+        full: &[yanshi_render::brush::StrokePoint],
+    ) -> bool {
+        full.len() >= prefix.len()
+            && prefix.iter().zip(full.iter()).all(|(a, b)| {
+                (a.x - b.x).abs() < 1e-9
+                    && (a.y - b.y).abs() < 1e-9
+                    && (a.pressure - b.pressure).abs() < 1e-9
+            })
+    }
+
+    fn resolve_preview_layer_id(&self, value: &Value) -> Option<String> {
+        let requested = value
+            .get("layer_id")
+            .and_then(Value::as_str)
+            .unwrap_or("L1");
+        if self
+            .state
+            .layers
+            .get(requested)
+            .map(|layer| !layer.is_deleted())
+            .unwrap_or(false)
+        {
+            Some(requested.to_owned())
+        } else {
+            self.state
+                .alive_layers()
+                .first()
+                .map(|layer| layer.id.clone())
+        }
+    }
+
+    /// 更新待提交笔迹：符合增量条件时走全精度 f32 子矩形增量盖章（零瓦片淘汰），否则回落整块失效。
     pub fn extend_preview_stroke(&mut self, json: &str) -> Result<Option<Bbox>, KernelError> {
         let value: Value = serde_json::from_str(json).map_err(|error| {
             KernelError::new("invalid_argument", format!("待提交笔迹解析失败：{error}"))
         })?;
-        let (incoming, brush) = match value.get("data") {
-            Some(data) => (
-                yanshi_render::brush::StrokeGeometry::from_value(data).map(|g| g.points),
-                yanshi_render::brush::BrushSpec::from_value(data),
-            ),
-            None => (
-                None,
-                yanshi_render::brush::BrushSpec::from_value(&Value::Null),
-            ),
-        };
+        let object_type_str = value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("stroke");
+        let is_stroke_type = object_type_str == "stroke";
+        let visible = value
+            .get("visible")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let enabled = value
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let z_index = value
+            .get("z_index")
+            .and_then(Value::as_i64)
+            .unwrap_or(i64::MAX);
+        let data = value.get("data").unwrap_or(&Value::Null);
+        let geom = yanshi_render::brush::StrokeGeometry::from_value(data);
+        let brush = yanshi_render::brush::BrushSpec::from_value(data);
+        let stroke_eligible = is_stroke_type
+            && visible
+            && enabled
+            && geom
+                .as_ref()
+                .is_some_and(|g| !g.smooth && !g.points.is_empty())
+            && brush.blend_mode == yanshi_render::blend::BlendMode::Normal
+            && brush.symmetry == yanshi_render::brush::Symmetry::None
+            && yanshi_render::brush::StrokeAppearance::from_data_if_active(data).is_none();
 
+        let incoming = geom.map(|g| g.points);
         let previous = self.preview_points.take();
+        let resolved_layer = self.resolve_preview_layer_id(&value);
+
+        // Fast path A: monotonic continuation of an active incremental preview stroke.
+        if stroke_eligible && self.preview_incremental {
+            if let (Some(prev), Some(inc), Some(layer_id)) = (&previous, &incoming, &resolved_layer)
+            {
+                if self.preview_layer_id.as_deref() == Some(layer_id.as_str())
+                    && self.preview_brush.as_ref() == Some(&brush)
+                    && Self::points_match_prefix(prev, inc)
+                    && self.preview_cursor.is_some()
+                {
+                    let bbox = if inc.len() > prev.len() {
+                        let tail = &inc[prev.len().saturating_sub(1)..];
+                        let mut cursor = self.preview_cursor.take().expect("checked");
+                        let (stamps_bbox, _tiles) = self
+                            .renderer
+                            .stamp_preview_tail_subrect(
+                                &self.state,
+                                &self.store,
+                                &brush,
+                                tail,
+                                &mut cursor,
+                                self.state_version,
+                            )
+                            .map_err(render_error)?;
+                        self.preview_cursor = Some(cursor);
+                        let prev_ver = self.state_version;
+                        let _ = self.upsert_preview_value(value, false)?;
+                        self.renderer.advance_incremental_eligibility(
+                            prev_ver,
+                            self.state_version,
+                            layer_id,
+                            0,
+                        );
+                        stamps_bbox
+                    } else {
+                        None
+                    };
+                    self.preview_points = incoming;
+                    return Ok(bbox);
+                }
+            }
+        }
+
+        // Fast path B: fresh incremental preview stroke (first frame).
+        if stroke_eligible
+            && previous.is_none()
+            && !self.state.objects.contains_key(PREVIEW_OBJECT_ID)
+        {
+            if let (Some(inc), Some(layer_id)) = (&incoming, &resolved_layer) {
+                if self.renderer.can_incremental_stamp(
+                    &self.state,
+                    layer_id,
+                    z_index.min(0),
+                    self.state_version,
+                ) {
+                    let mut cursor =
+                        yanshi_render::geometry::StrokeCursor::start(brush.spacing_pixels());
+                    let (stamps_bbox, _tiles) = self
+                        .renderer
+                        .stamp_preview_tail_subrect(
+                            &self.state,
+                            &self.store,
+                            &brush,
+                            inc,
+                            &mut cursor,
+                            self.state_version,
+                        )
+                        .map_err(render_error)?;
+                    let prev_ver = self.state_version;
+                    let fallback_bbox = self.upsert_preview_value(value, false)?;
+                    self.renderer.advance_incremental_eligibility(
+                        prev_ver,
+                        self.state_version,
+                        layer_id,
+                        0,
+                    );
+                    self.preview_incremental = true;
+                    self.preview_layer_id = Some(layer_id.clone());
+                    self.preview_brush = Some(brush);
+                    self.preview_cursor = Some(cursor);
+                    self.preview_points = incoming;
+                    return Ok(stamps_bbox.or(fallback_bbox));
+                }
+            }
+        }
+
+        // Fallback path: invalidate affected tiles cleanly.
+        self.reset_preview_incremental();
         let mut bbox = self.upsert_preview_value(value, true)?;
         let is_extension = match (&previous, &incoming) {
             (Some(previous), Some(incoming)) => {
-                incoming.len() > previous.len()
-                    && previous.iter().zip(incoming.iter()).all(|(a, b)| {
-                        (a.x - b.x).abs() < 1e-9
-                            && (a.y - b.y).abs() < 1e-9
-                            && (a.pressure - b.pressure).abs() < 1e-9
-                    })
+                incoming.len() > previous.len() && Self::points_match_prefix(previous, incoming)
             }
             _ => false,
         };
@@ -484,14 +640,12 @@ impl Kernel {
         Ok(bbox)
     }
 
-    /// 落笔提交：把覆盖层对应的原子并入本地日志，**并让受影响 tile 失效重算**。
+    /// 落笔提交：若增量预览已把笔触盖章到瓦片上，则直接转正（仅补盖末尾新增点，零瓦片淘汰）；
+    /// 否则并入本地日志并按脏区失效重算。
     pub fn commit_preview(&mut self, atom_json: &str) -> Result<CommitReport, KernelError> {
         let mut atom: Atom = serde_json::from_str(atom_json).map_err(|error| {
             KernelError::new("invalid_argument", format!("原子解析失败：{error}"))
         })?;
-        self.preview_points = None;
-        self.preview_cursor = None;
-        self.state.objects.remove(PREVIEW_OBJECT_ID);
         let expected = self.log.head_seq() + 1;
         if atom.is_submitted() && atom.seq != expected {
             return Err(KernelError::new(
@@ -502,6 +656,94 @@ impl Kernel {
                 ),
             ));
         }
+
+        let was_incremental = self.preview_incremental;
+        let prev_points = self.preview_points.take();
+        let mut prev_cursor = self.preview_cursor.take();
+        let prev_layer = self.preview_layer_id.take();
+        let prev_brush = self.preview_brush.take();
+        self.preview_incremental = false;
+
+        // Check whether the committed DrawStroke matches our already-stamped incremental preview.
+        let mut promoted = false;
+        let mut promoted_layer_id: Option<String> = None;
+        let mut promoted_z_index: i64 = 0;
+        if was_incremental && atom.kind == yanshi_core::AtomKind::DrawStroke {
+            let oid = atom.payload.get("object_id").and_then(Value::as_str);
+            let lid = atom.payload.get("layer_id").and_then(Value::as_str);
+            let is_new_obj = oid.is_some_and(|id| !self.state.objects.contains_key(id));
+            let visible = atom
+                .payload
+                .get("visible")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let enabled = atom
+                .payload
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let has_style = atom
+                .payload
+                .get("style_id")
+                .and_then(Value::as_str)
+                .is_some();
+            let has_transform = atom.payload.get("transform").is_some();
+            let z_idx = atom
+                .payload
+                .get("z_index")
+                .and_then(Value::as_u64)
+                .map(|z| z as i64)
+                .unwrap_or(0);
+            let data = atom.payload.get("data").unwrap_or(&atom.payload);
+            let geom = yanshi_render::brush::StrokeGeometry::from_value(data);
+            let brush = yanshi_render::brush::BrushSpec::from_value(data);
+            if is_new_obj
+                && visible
+                && enabled
+                && !has_style
+                && !has_transform
+                && z_idx >= 0
+                && lid == prev_layer.as_deref()
+                && prev_brush.as_ref() == Some(&brush)
+                && yanshi_render::brush::StrokeAppearance::from_data_if_active(data).is_none()
+            {
+                if let (Some(prev_pts), Some(g), Some(cursor)) =
+                    (prev_points.as_ref(), geom.as_ref(), prev_cursor.as_mut())
+                {
+                    if !g.smooth && Self::points_match_prefix(prev_pts, &g.points) {
+                        if g.points.len() > prev_pts.len() {
+                            let tail = &g.points[prev_pts.len().saturating_sub(1)..];
+                            let _ = self
+                                .renderer
+                                .stamp_preview_tail_subrect(
+                                    &self.state,
+                                    &self.store,
+                                    &brush,
+                                    tail,
+                                    cursor,
+                                    self.state_version,
+                                )
+                                .map_err(render_error)?;
+                        }
+                        promoted = true;
+                        promoted_layer_id = lid.map(str::to_owned);
+                        promoted_z_index = z_idx;
+                    }
+                }
+            }
+        }
+
+        let preview_bbox = self
+            .state
+            .objects
+            .remove(PREVIEW_OBJECT_ID)
+            .and_then(|object| yanshi_render::object_bbox(&object));
+        self.renderer.clear_preview_f32_tiles();
+        if was_incremental && !promoted {
+            // Preview stamped into tiles, but committed atom differs: evict preview tiles.
+            self.invalidate_bbox(preview_bbox);
+        }
+
         let applied_id = atom.id.clone();
         let need_prev = yanshi_core::fold::atom_needs_previous_state(atom.kind);
         atom.seq = 0;
@@ -516,6 +758,7 @@ impl Kernel {
             .map_err(|error| KernelError::new("precondition_failed", error.to_string()))?;
         let seq = outcome.seq();
         let applied = self.log.get(&applied_id).cloned();
+        let prev_version = self.state_version;
         let base = std::mem::replace(&mut self.state, DocumentState::empty());
         let folded = match applied.as_ref() {
             Some(applied) => match self.folder.fold_append_with_log(&self.log, base, applied) {
@@ -540,7 +783,19 @@ impl Kernel {
             Some(applied) => plan_dirty_with_snapshot(&self.state, &previous, &self.log, applied),
             None => DirtySet::none(),
         };
-        let tiles = self.renderer.apply_dirty(&self.state, &dirty);
+        let tiles = if promoted && dirty.kind == DirtyKind::Geometry {
+            if let Some(lid) = promoted_layer_id.as_deref() {
+                self.renderer.advance_incremental_eligibility(
+                    prev_version,
+                    self.state_version,
+                    lid,
+                    promoted_z_index,
+                );
+            }
+            yanshi_render::dirty::invalidated_tiles(self.renderer.grid(), &self.state, &dirty)
+        } else {
+            self.renderer.apply_dirty(&self.state, &dirty)
+        };
         self.last_tiles = tiles.clone();
         self.enforce_watermark();
         Ok(CommitReport {
@@ -556,7 +811,7 @@ impl Kernel {
     /// 清除本地待提交覆盖层（落笔提交后调用），返回需要重绘的区域。
     pub fn clear_preview(&mut self) -> Option<Bbox> {
         self.preview_points = None;
-        self.preview_cursor = None;
+        self.reset_preview_incremental();
         let bbox = self.remove_preview_bbox();
         self.invalidate_bbox(bbox);
         bbox
@@ -678,6 +933,17 @@ impl Kernel {
             ));
         }
 
+        let new_stroke_object_id =
+            if atom.kind == yanshi_core::AtomKind::DrawStroke && !self.has_preview() {
+                atom.payload
+                    .get("object_id")
+                    .and_then(Value::as_str)
+                    .filter(|oid| !self.state.objects.contains_key(*oid))
+                    .map(str::to_owned)
+            } else {
+                None
+            };
+        let prev_version = self.state_version;
         let need_prev = yanshi_core::fold::atom_needs_previous_state(atom.kind);
         let previous = if need_prev {
             PreviousDirtySnapshot::capture(&self.state, &self.log, &atom)
@@ -699,6 +965,9 @@ impl Kernel {
         let warnings = if duplicate {
             Vec::new()
         } else {
+            if self.preview_incremental {
+                self.reset_preview_incremental();
+            }
             let base = std::mem::replace(&mut self.state, DocumentState::empty());
             let folded = match self.folder.fold_append_with_log(&self.log, base, &applied) {
                 yanshi_core::FoldAppend::Applied(folded) => folded,
@@ -713,7 +982,54 @@ impl Kernel {
         };
 
         let dirty = plan_dirty_with_snapshot(&self.state, &previous, &self.log, &applied);
-        let tiles = self.renderer.apply_dirty(&self.state, &dirty);
+        let mut stamped_incrementally = false;
+        if !duplicate && dirty.kind == DirtyKind::Geometry {
+            if let Some(ref oid) = new_stroke_object_id {
+                if let Some(obj) = self.state.objects.get(oid) {
+                    if obj.object_type == ObjectType::Stroke
+                        && obj.visible
+                        && obj.enabled
+                        && obj.deleted_by.is_none()
+                        && obj.style.is_none()
+                        && obj.transform == yanshi_core::Transform::IDENTITY
+                        && yanshi_render::brush::StrokeAppearance::from_data_if_active(&obj.data)
+                            .is_none()
+                    {
+                        if let Some(geom) =
+                            yanshi_render::brush::StrokeGeometry::from_value(&obj.data)
+                        {
+                            let brush = yanshi_render::brush::BrushSpec::from_value(&obj.data);
+                            if !geom.smooth
+                                && brush.blend_mode == yanshi_render::blend::BlendMode::Normal
+                                && brush.symmetry == yanshi_render::brush::Symmetry::None
+                                && self.renderer.can_incremental_stamp(
+                                    &self.state,
+                                    &obj.layer_id,
+                                    obj.z_index,
+                                    prev_version,
+                                )
+                            {
+                                let _ = self
+                                    .renderer
+                                    .stamp_stroke_into_cached_tiles_subrect(&brush, &geom);
+                                self.renderer.advance_incremental_eligibility(
+                                    prev_version,
+                                    self.state_version,
+                                    &obj.layer_id,
+                                    obj.z_index,
+                                );
+                                stamped_incrementally = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let tiles = if stamped_incrementally {
+            yanshi_render::dirty::invalidated_tiles(self.renderer.grid(), &self.state, &dirty)
+        } else {
+            self.renderer.apply_dirty(&self.state, &dirty)
+        };
         self.last_tiles = tiles.clone();
         self.atoms_applied += 1;
         if duplicate {
@@ -1937,5 +2253,130 @@ mod direct_render_tests {
             "离线落笔的 import_image 必须渲染出像素（实际 {ink}）"
         );
         assert_eq!(kernel.stats().blobs, 1, "blob 必须先落进本地 CAS");
+    }
+
+    #[test]
+    fn incremental_preview_commit_and_direct_stroke_avoid_eviction_and_match_cold_render() {
+        let viewport = Bbox::new(0.0, 0.0, 512.0, 256.0);
+        let mut live = Kernel::new("doc_inc", 256, 512, 256, 16 * 1024 * 1024).unwrap();
+        let mut cold = Kernel::new("doc_inc", 256, 512, 256, 16 * 1024 * 1024).unwrap();
+
+        let doc_atom = Atom::new(
+            yanshi_core::AtomKind::CreateDocument,
+            "u",
+            "s",
+            json!({
+                "doc_id": "doc_inc",
+                "width": 512,
+                "height": 256,
+                "background": { "r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0 }
+            }),
+        );
+        live.apply_atom(doc_atom.clone()).unwrap();
+        cold.apply_atom(doc_atom).unwrap();
+
+        // Warm tile cache on `live`
+        let _ = live.render_region_rgba(viewport).unwrap();
+        let misses_after_warmup = live.stats().cache_misses;
+
+        // 1. Live preview (10 frames) + pen-up commit with 2 extra tail points
+        let mut pts = Vec::new();
+        for f in 0..10 {
+            pts.push(
+                json!({ "x": 40.0 + f as f64 * 10.0, "y": 80.0 + f as f64 * 4.0, "pressure": 0.9 }),
+            );
+            let preview = json!({
+                "layer_id": "layer_default",
+                "type": "stroke",
+                "data": {
+                    "points": pts,
+                    "size": 8.0,
+                    "hardness": 0.75,
+                    "opacity": 0.9,
+                    "spacing": 0.25,
+                    "color": [30, 80, 200, 255]
+                }
+            })
+            .to_string();
+            let dirty = live.extend_preview_stroke(&preview).unwrap();
+            if let Some(bb) = dirty {
+                let _ = live.render_region_rgba(bb).unwrap();
+            }
+        }
+        assert_eq!(
+            live.stats().cache_misses,
+            misses_after_warmup,
+            "incremental preview must not evict cached tiles"
+        );
+
+        // Add 2 final tail points at pen-up commit
+        pts.push(json!({ "x": 140.0, "y": 120.0, "pressure": 0.85 }));
+        pts.push(json!({ "x": 152.0, "y": 125.0, "pressure": 0.8 }));
+        let mut commit_atom = Atom::new(
+            yanshi_core::AtomKind::DrawStroke,
+            "u",
+            "s",
+            json!({
+                "object_id": "o_live_1",
+                "layer_id": "layer_default",
+                "points": pts,
+                "size": 8.0,
+                "hardness": 0.75,
+                "opacity": 0.9,
+                "spacing": 0.25,
+                "color": [30, 80, 200, 255]
+            }),
+        );
+        commit_atom.id = "a_live_1".to_owned();
+        let commit_json = serde_json::to_string(&commit_atom).unwrap();
+        live.commit_preview(&commit_json).unwrap();
+        cold.apply_atom(commit_atom).unwrap();
+
+        let live_after_commit = live.render_region_rgba(viewport).unwrap();
+        let cold_after_commit = cold.render_region_rgba(viewport).unwrap();
+        assert_eq!(
+            live.stats().cache_misses,
+            misses_after_warmup,
+            "promoted commit_preview must not evict cached tiles"
+        );
+        assert_eq!(
+            live_after_commit, cold_after_commit,
+            "promoted commit_preview must be byte-exact with cold render"
+        );
+
+        // 2. Direct apply_atom(DrawStroke) on cached tiles
+        let mut direct_atom = Atom::new(
+            yanshi_core::AtomKind::DrawStroke,
+            "u",
+            "s",
+            json!({
+                "object_id": "o_direct_1",
+                "layer_id": "layer_default",
+                "points": [
+                    { "x": 220.0, "y": 50.0, "pressure": 0.9 },
+                    { "x": 310.0, "y": 140.0, "pressure": 0.8 }
+                ],
+                "size": 10.0,
+                "hardness": 0.8,
+                "opacity": 0.85,
+                "spacing": 0.25,
+                "color": [200, 40, 60, 255]
+            }),
+        );
+        direct_atom.id = "a_direct_1".to_owned();
+        live.apply_atom(direct_atom.clone()).unwrap();
+        cold.apply_atom(direct_atom).unwrap();
+
+        let live_after_direct = live.render_region_rgba(viewport).unwrap();
+        let cold_after_direct = cold.render_region_rgba(viewport).unwrap();
+        assert_eq!(
+            live.stats().cache_misses,
+            misses_after_warmup,
+            "direct DrawStroke incremental stamping must not evict cached tiles"
+        );
+        assert_eq!(
+            live_after_direct, cold_after_direct,
+            "direct DrawStroke incremental stamping must be byte-exact with cold render"
+        );
     }
 }

@@ -930,6 +930,53 @@ pub fn dashed_line_from(
     stamps
 }
 
+/// 仅对新增尾段 `tail`（须以「上一帧最后一个点」开头）从游标处继续采样：
+/// 与把整条点列喂给 [`dashed_line_from`] 执行完全相同的浮点加法序列（逐 bit 一致），复杂度为 `O(tail.len())`。
+pub fn dashed_line_from_tail(
+    tail: &[(f64, f64, f64)],
+    dash: Option<f64>,
+    cursor: &mut StrokeCursor,
+) -> Vec<(f64, f64, f64)> {
+    let mut stamps = Vec::new();
+    if tail.is_empty() {
+        return stamps;
+    }
+    let spacing = cursor.spacing;
+    if cursor.stamp_index == 0 && cursor.consumed_arc <= 0.0 {
+        let first = tail[0];
+        if dash.map(|d| (0.0f64 % (d * 2.0)) < d).unwrap_or(true) {
+            stamps.push(first);
+            cursor.stamp_index += 1;
+        }
+    }
+    let mut arc = cursor.consumed_arc;
+    for window in tail.windows(2) {
+        let (x0, y0, p0) = window[0];
+        let (x1, y1, p1) = window[1];
+        let segment = (((x1 - x0) * (x1 - x0)) + ((y1 - y0) * (y1 - y0))).sqrt();
+        if segment <= f64::EPSILON {
+            continue;
+        }
+        let segment_end = arc + segment;
+        while cursor.next_at <= segment_end + 1e-9 {
+            if cursor.next_at > cursor.consumed_arc + 1e-9 {
+                let t = ((cursor.next_at - arc) / segment).clamp(0.0, 1.0);
+                let keep = dash
+                    .map(|d| (cursor.next_at % (d * 2.0)) < d)
+                    .unwrap_or(true);
+                if keep {
+                    stamps.push((x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, p0 + (p1 - p0) * t));
+                    cursor.stamp_index += 1;
+                }
+            }
+            cursor.next_at += spacing;
+        }
+        arc = segment_end;
+    }
+    cursor.consumed_arc = arc;
+    stamps
+}
+
 /// 一次性采样整条折线（间距 + 可选虚线）；跨帧场景请用 [`dashed_line_from`]。
 pub fn dashed_line(
     points: &[(f64, f64, f64)],

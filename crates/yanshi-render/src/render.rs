@@ -1097,6 +1097,24 @@ pub struct Renderer {
     /// **跨瓦片/跨平移帧持久化场景快照缓存**（Batch 65）：按调用方单调递增的 `state_version` 命中，
     /// 平移揭露新瓦片时以 `O(L)` 复用空间索引与图层元数据，跳过 `O(N)` 对象扫描、排序与空间索引校验。
     scene_cache: std::sync::Mutex<Option<std::sync::Arc<CachedScene>>>,
+    /// **交互预览全精度 f32 瓦片工作集**（Batch 66）：仅保留当前预览笔迹触及的 1–4 块瓦片，
+    /// 避免跨帧 f16 往返量化误差（与一次性渲染逐字节一致），在 commit/clear/apply_dirty 时清空。
+    preview_f32_tiles: std::collections::HashMap<TileKey, Buffer>,
+    /// **增量盖章准入判定缓存**（Batch 66）：按 `state_version` 以 `O(1)` 复用整图外扩与每层阻断状态，
+    /// 连续落笔时通过 `advance_incremental_eligibility` 递增版本，避免每笔 `O(N)` 扫描。
+    incremental_elig_cache: std::sync::Mutex<Option<IncrementalEligibilityCache>>,
+    /// **子矩形增量盖章复用暂存缓冲**（Batch 66）：供单笔 `DrawStroke` 子矩形读写复用，零额外堆分配。
+    subrect_scratch: Vec<f32>,
+}
+
+struct IncrementalEligibilityCache {
+    state_version: u64,
+    only_layer: Option<String>,
+    include_hidden_layers: bool,
+    global_padding: u32,
+    has_local_padding: bool,
+    layer_max_z: std::collections::HashMap<String, i64>,
+    layer_has_blocking: std::collections::HashMap<String, bool>,
 }
 
 struct CachedScene {
@@ -1453,6 +1471,9 @@ impl Renderer {
             prep_cache_enabled: crate::prep_cache::prep_cache_enabled_from_env(),
             layer_index: std::sync::Mutex::new(std::collections::HashMap::new()),
             scene_cache: std::sync::Mutex::new(None),
+            preview_f32_tiles: std::collections::HashMap::new(),
+            incremental_elig_cache: std::sync::Mutex::new(None),
+            subrect_scratch: Vec::new(),
         }
     }
 
@@ -1477,6 +1498,9 @@ impl Renderer {
             prep_cache_enabled: crate::prep_cache::prep_cache_enabled_from_env(),
             layer_index: std::sync::Mutex::new(std::collections::HashMap::new()),
             scene_cache: std::sync::Mutex::new(None),
+            preview_f32_tiles: std::collections::HashMap::new(),
+            incremental_elig_cache: std::sync::Mutex::new(None),
+            subrect_scratch: Vec::new(),
         };
 
         if let Ok(raw) = std::env::var("YANSHI_RENDER_WORKERS") {
@@ -1832,6 +1856,9 @@ impl Renderer {
         state: &DocumentState,
         dirty: &crate::dirty::DirtySet,
     ) -> Vec<TileKey> {
+        if !self.preview_f32_tiles.is_empty() && dirty.kind != crate::dirty::DirtyKind::None {
+            self.preview_f32_tiles.clear();
+        }
         let keys = crate::dirty::invalidated_tiles(&self.grid, state, dirty);
         self.cache.invalidate(&keys);
         keys
@@ -3840,6 +3867,400 @@ impl Renderer {
                 .insert(tile_from_buffer(&buffer, &self.grid, *key));
         }
         Ok(keys)
+    }
+
+    /// 清空交互预览期间持有的全精度 f32 瓦片工作集（落笔提交、取消预览或文档结构变更时调用）。
+    pub fn clear_preview_f32_tiles(&mut self) {
+        self.preview_f32_tiles.clear();
+    }
+
+    /// 判定在 `layer_id` 上以 `z_index` 叠加普通画笔笔触时，是否可安全走子矩形增量盖章快路径
+    /// （跳过瓦片淘汰与背景笔迹重栅格化，保证与全量重算视觉与合成顺序一致）。
+    pub fn can_incremental_stamp(
+        &self,
+        state: &DocumentState,
+        layer_id: &str,
+        z_index: i64,
+        state_version: u64,
+    ) -> bool {
+        if let Some(only) = self.only_layer.as_deref() {
+            if only != layer_id {
+                return false;
+            }
+        }
+        if state.selections.values().any(|s| !s.is_deleted()) {
+            return false;
+        }
+        let alive_layers = state.alive_layers();
+        let top_layer = alive_layers.iter().rev().copied().find(|layer| {
+            if let Some(only) = self.only_layer.as_deref() {
+                layer.id == only
+            } else {
+                layer.visible || self.options.include_hidden_layers
+            }
+        });
+        let Some(layer) = top_layer else {
+            return false;
+        };
+        if layer.id != layer_id
+            || layer.layer_type != yanshi_core::LayerType::Raster
+            || (!layer.visible && !self.options.include_hidden_layers)
+            || BlendMode::from_name(&layer.blend_mode) != BlendMode::Normal
+            || (layer.opacity - 1.0).abs() > f64::EPSILON
+            || layer.mask_id.is_some()
+            || layer.style.is_some()
+            || layer.clipping_mask
+            || layer.alpha_lock
+            || layer.parent_id.is_some()
+            || layer.transform != yanshi_core::Transform::IDENTITY
+        {
+            return false;
+        }
+
+        // O(1) hit in incremental_elig_cache when state_version matches.
+        if state_version != 0 {
+            if let Ok(guard) = self.incremental_elig_cache.lock() {
+                if let Some(cached) = guard.as_ref() {
+                    if cached.state_version == state_version
+                        && cached.only_layer == self.only_layer
+                        && cached.include_hidden_layers == self.options.include_hidden_layers
+                    {
+                        return cached.global_padding == 0
+                            && !cached.has_local_padding
+                            && !cached
+                                .layer_has_blocking
+                                .get(layer_id)
+                                .copied()
+                                .unwrap_or(false)
+                            && cached
+                                .layer_max_z
+                                .get(layer_id)
+                                .copied()
+                                .unwrap_or(i64::MIN)
+                                <= z_index;
+                    }
+                }
+            }
+        }
+
+        // Single-pass scan to populate eligibility metadata.
+        let mut global_padding = 0u32;
+        for &l in &alive_layers {
+            if let Some(mask_id) = &l.mask_id {
+                if let Some(mask) = state.masks.get(mask_id) {
+                    if !mask.is_deleted() && mask.feather > 0.0 {
+                        let radius = (mask.feather / 2.0).round().max(1.0) as u32;
+                        global_padding = global_padding.max(radius + 1);
+                    }
+                }
+            }
+        }
+        let mut has_local_padding = false;
+        let mut layer_max_z: std::collections::HashMap<String, i64> =
+            std::collections::HashMap::with_capacity(alive_layers.len());
+        let mut layer_has_blocking: std::collections::HashMap<String, bool> =
+            std::collections::HashMap::with_capacity(alive_layers.len());
+        let null_value = Value::Null;
+        for obj in state.objects.values() {
+            if obj.deleted_by.is_some() {
+                continue;
+            }
+            let entry_z = layer_max_z.entry(obj.layer_id.clone()).or_insert(i64::MIN);
+            if obj.z_index > *entry_z {
+                *entry_z = obj.z_index;
+            }
+            match obj.object_type {
+                yanshi_core::ObjectType::Adjustment => {
+                    *layer_has_blocking
+                        .entry(obj.layer_id.clone())
+                        .or_insert(false) = true;
+                    let kind_name = obj
+                        .data
+                        .get("adjustment_type")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let params = obj.data.get("params").unwrap_or(&null_value);
+                    if let Some(kind) = AdjustmentKind::from_name(kind_name) {
+                        global_padding = global_padding
+                            .max(kind.padding(params, (state.width as f64, state.height as f64)));
+                    }
+                }
+                yanshi_core::ObjectType::Filter => {
+                    *layer_has_blocking
+                        .entry(obj.layer_id.clone())
+                        .or_insert(false) = true;
+                    let name = obj
+                        .data
+                        .get("filter_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let params = obj.data.get("params").unwrap_or(&null_value);
+                    if let Some(kind) = FilterKind::from_name(name) {
+                        global_padding = global_padding.max(kind.padding(params));
+                    }
+                }
+                yanshi_core::ObjectType::Retouch | yanshi_core::ObjectType::Liquify => {
+                    *layer_has_blocking
+                        .entry(obj.layer_id.clone())
+                        .or_insert(false) = true;
+                    has_local_padding = true;
+                }
+                yanshi_core::ObjectType::Stroke
+                | yanshi_core::ObjectType::RasterPatch
+                | yanshi_core::ObjectType::Text => {}
+                _ => {
+                    if let Some(f) = obj
+                        .data
+                        .get("geometry")
+                        .and_then(|g| g.get("feather"))
+                        .or_else(|| obj.data.get("feather"))
+                        .and_then(Value::as_f64)
+                    {
+                        if f > 0.0 {
+                            let radius = (f / 2.0).round().max(1.0) as u32;
+                            global_padding = global_padding.max(radius + 1);
+                        }
+                    }
+                }
+            }
+        }
+
+        let ok = global_padding == 0
+            && !has_local_padding
+            && !layer_has_blocking.get(layer_id).copied().unwrap_or(false)
+            && layer_max_z.get(layer_id).copied().unwrap_or(i64::MIN) <= z_index;
+
+        if state_version != 0 {
+            if let Ok(mut guard) = self.incremental_elig_cache.lock() {
+                *guard = Some(IncrementalEligibilityCache {
+                    state_version,
+                    only_layer: self.only_layer.clone(),
+                    include_hidden_layers: self.options.include_hidden_layers,
+                    global_padding,
+                    has_local_padding,
+                    layer_max_z,
+                    layer_has_blocking,
+                });
+            }
+        }
+        ok
+    }
+
+    /// 当仅向 `layer_id` 追加了一条无阻断效应的普通 `Stroke`（版本号由 `prev_version` 递增至 `new_version`）时，
+    /// 以 `O(1)` 同步推进增量盖章准入缓存的版本号，避免连续多笔落笔反复全量扫描对象表。
+    pub fn advance_incremental_eligibility(
+        &self,
+        prev_version: u64,
+        new_version: u64,
+        layer_id: &str,
+        z_index: i64,
+    ) {
+        if prev_version == 0 || new_version == 0 {
+            return;
+        }
+        if let Ok(mut guard) = self.incremental_elig_cache.lock() {
+            if let Some(cached) = guard.as_mut() {
+                if cached.state_version == prev_version
+                    && cached.only_layer == self.only_layer
+                    && cached.include_hidden_layers == self.options.include_hidden_layers
+                {
+                    cached.state_version = new_version;
+                    let entry = cached
+                        .layer_max_z
+                        .entry(layer_id.to_owned())
+                        .or_insert(i64::MIN);
+                    if z_index > *entry {
+                        *entry = z_index;
+                    }
+                }
+            }
+        }
+    }
+
+    /// 交互预览尾段增量盖章（全精度 f32 瓦片工作集 + 紧致子矩形 f16/`rgba8_cache` 原地更新）：
+    /// `tail_points` 须以「上一帧末点」开头（首帧传整段点列）；返回本次新增采样包围盒与触及的瓦片键。
+    pub fn stamp_preview_tail_subrect(
+        &mut self,
+        state: &DocumentState,
+        store: &dyn BlobStore,
+        brush: &crate::brush::BrushSpec,
+        tail_points: &[crate::brush::StrokePoint],
+        cursor: &mut crate::geometry::StrokeCursor,
+        state_version: u64,
+    ) -> Result<(Option<Bbox>, Vec<TileKey>)> {
+        if let Ok(mut guard) = self.below.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.above.lock() {
+            *guard = None;
+        }
+        let samples: Vec<(f64, f64, f64)> =
+            tail_points.iter().map(|p| (p.x, p.y, p.pressure)).collect();
+        let stamps = crate::geometry::dashed_line_from_tail(&samples, brush.dash, cursor);
+        if stamps.is_empty() {
+            return Ok((None, Vec::new()));
+        }
+        let base_index = cursor.stamp_index.saturating_sub(stamps.len() as u64);
+        let margin = brush.size / 2.0 + brush.jitter + 2.0;
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for &(x, y, _) in &stamps {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+        let stamps_bbox = Bbox::new(
+            min_x - margin,
+            min_y - margin,
+            (max_x - min_x) + margin * 2.0,
+            (max_y - min_y) + margin * 2.0,
+        );
+        let keys: Vec<TileKey> = self
+            .grid
+            .keys_for_bbox(&stamps_bbox)
+            .into_iter()
+            .filter(|key| self.grid.contains(*key))
+            .collect();
+
+        // Ensure any newly entered uncached tile is rendered from `state` BEFORE mutating tiles.
+        let uncached: Vec<TileKey> = keys
+            .iter()
+            .copied()
+            .filter(|&k| !self.cache.contains_key(k))
+            .collect();
+        if !uncached.is_empty() {
+            let scene = self.prepare_scene_cached(state, state_version);
+            for key in uncached {
+                let _ = self.render_tile_ref_with_scene(state, store, key, Some(&scene))?;
+            }
+        }
+
+        let tile_side = self.grid.tile_size();
+        for &key in &keys {
+            let bounds = self.grid.bounds(key);
+            let tile_x = bounds.x as i64;
+            let tile_y = bounds.y as i64;
+            let rx0 = ((stamps_bbox.x.floor() as i64) - tile_x).clamp(0, tile_side as i64) as u32;
+            let ry0 = ((stamps_bbox.y.floor() as i64) - tile_y).clamp(0, tile_side as i64) as u32;
+            let rx1 = (((stamps_bbox.x + stamps_bbox.w).ceil() as i64) - tile_x)
+                .clamp(0, tile_side as i64) as u32;
+            let ry1 = (((stamps_bbox.y + stamps_bbox.h).ceil() as i64) - tile_y)
+                .clamp(0, tile_side as i64) as u32;
+            if rx1 <= rx0 || ry1 <= ry0 {
+                continue;
+            }
+            let rw = rx1 - rx0;
+            let rh = ry1 - ry0;
+
+            if !self.preview_f32_tiles.contains_key(&key) {
+                let Some(tile) = self.cache.get(key) else {
+                    continue;
+                };
+                let mut buf = Buffer::new(tile_x, tile_y, tile_side, tile_side);
+                tile.read_rect_f32(0, 0, tile_side, tile_side, &mut buf.pixels);
+                self.preview_f32_tiles.insert(key, buf);
+            }
+            let Some(buf) = self.preview_f32_tiles.get_mut(&key) else {
+                continue;
+            };
+            crate::brush::stamp_samples_from(buf, brush, &stamps, base_index);
+            if let Some(tile) = self.cache.get_mut(key) {
+                tile.patch_rect_from_strided_f32(
+                    rx0,
+                    ry0,
+                    rw,
+                    rh,
+                    &buf.pixels,
+                    tile_side,
+                    rx0,
+                    ry0,
+                );
+            }
+        }
+
+        Ok((Some(stamps_bbox), keys))
+    }
+
+    /// 把单条完整普通笔触以**紧致子矩形**原地盖章到「已命中本地缓存」的瓦片上（跳过未缓存瓦片、
+    /// 零瓦片淘汰、零整块重编码、复用 `subrect_scratch` 零额外堆分配），返回受影响的瓦片键。
+    pub fn stamp_stroke_into_cached_tiles_subrect(
+        &mut self,
+        brush: &crate::brush::BrushSpec,
+        geometry: &crate::brush::StrokeGeometry,
+    ) -> Vec<TileKey> {
+        if let Ok(mut guard) = self.below.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.above.lock() {
+            *guard = None;
+        }
+        self.preview_f32_tiles.clear();
+
+        let samples: Vec<(f64, f64, f64)> = geometry
+            .points
+            .iter()
+            .map(|p| (p.x, p.y, p.pressure))
+            .collect();
+        let stamps = crate::geometry::dashed_line(&samples, brush.spacing_pixels(), brush.dash);
+        if stamps.is_empty() {
+            return Vec::new();
+        }
+        let margin = brush.size / 2.0 + brush.jitter + 2.0;
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for &(x, y, _) in &stamps {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+        let stamps_bbox = Bbox::new(
+            min_x - margin,
+            min_y - margin,
+            (max_x - min_x) + margin * 2.0,
+            (max_y - min_y) + margin * 2.0,
+        );
+        let keys: Vec<TileKey> = self
+            .grid
+            .keys_for_bbox(&stamps_bbox)
+            .into_iter()
+            .filter(|key| self.grid.contains(*key))
+            .collect();
+        let tile_side = self.grid.tile_size();
+
+        for &key in &keys {
+            let bounds = self.grid.bounds(key);
+            let tile_x = bounds.x as i64;
+            let tile_y = bounds.y as i64;
+            let rx0 = ((stamps_bbox.x.floor() as i64) - tile_x).clamp(0, tile_side as i64) as u32;
+            let ry0 = ((stamps_bbox.y.floor() as i64) - tile_y).clamp(0, tile_side as i64) as u32;
+            let rx1 = (((stamps_bbox.x + stamps_bbox.w).ceil() as i64) - tile_x)
+                .clamp(0, tile_side as i64) as u32;
+            let ry1 = (((stamps_bbox.y + stamps_bbox.h).ceil() as i64) - tile_y)
+                .clamp(0, tile_side as i64) as u32;
+            if rx1 <= rx0 || ry1 <= ry0 {
+                continue;
+            }
+            let rw = rx1 - rx0;
+            let rh = ry1 - ry0;
+
+            let Some(tile) = self.cache.get_mut(key) else {
+                continue;
+            };
+            let scratch = std::mem::take(&mut self.subrect_scratch);
+            let mut buf =
+                Buffer::from_raw_pixels(tile_x + rx0 as i64, tile_y + ry0 as i64, rw, rh, scratch);
+            tile.read_rect_f32(rx0, ry0, rw, rh, &mut buf.pixels);
+            crate::brush::stamp_samples_from(&mut buf, brush, &stamps, 0);
+            tile.patch_rect_f32(rx0, ry0, rw, rh, &buf.pixels);
+            self.subrect_scratch = std::mem::take(&mut buf.pixels);
+        }
+        keys
     }
 
     /// 文档内滤镜对象所需的最大邻域半径（像素）。

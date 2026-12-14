@@ -202,6 +202,99 @@ impl Tile {
         }
     }
 
+    /// 读取 tile 内 `(rx, ry, rw, rh)` 子矩形的线性预乘 `f32` 像素到 `dst`（行主序，长度至少 `rw * rh * 4`）。
+    pub fn read_rect_f32(&self, rx: u32, ry: u32, rw: u32, rh: u32, dst: &mut [f32]) {
+        debug_assert!(rx + rw <= self.size, "read_rect_f32: x 越界");
+        debug_assert!(ry + rh <= self.size, "read_rect_f32: y 越界");
+        let needed = (rw as usize) * (rh as usize) * 4;
+        debug_assert!(dst.len() >= needed, "read_rect_f32: dst 缓冲不足");
+        if rw == 0 || rh == 0 {
+            return;
+        }
+        if !self.maybe_opaque {
+            dst[..needed].fill(0.0);
+            return;
+        }
+        let tile_stride = (self.size as usize) * 4;
+        let dst_stride = (rw as usize) * 4;
+        let rx_off = (rx as usize) * 4;
+        for row in 0..rh as usize {
+            let src_base = (ry as usize + row) * tile_stride + rx_off;
+            let dst_base = row * dst_stride;
+            let src_slice = &self.pixels[src_base..src_base + dst_stride];
+            let dst_slice = &mut dst[dst_base..dst_base + dst_stride];
+            for (d, &bits) in dst_slice.iter_mut().zip(src_slice.iter()) {
+                *d = f16_bits_to_f32(bits);
+            }
+        }
+    }
+
+    /// 把 `src` 中 `(src_x0, src_y0, rw, rh)`（行步长 `src_stride_pixels` 像素）的线性预乘 `f32` 像素
+    /// 回写到 tile 的 `(rx, ry, rw, rh)`，并**就地增量更新**已初始化的 `rgba8_cache`（零整块重编码、与 `to_rgba8` 逐字节一致）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn patch_rect_from_strided_f32(
+        &mut self,
+        rx: u32,
+        ry: u32,
+        rw: u32,
+        rh: u32,
+        src: &[f32],
+        src_stride_pixels: u32,
+        src_x0: u32,
+        src_y0: u32,
+    ) {
+        debug_assert!(rx + rw <= self.size, "patch_rect_from_strided_f32: x 越界");
+        debug_assert!(ry + rh <= self.size, "patch_rect_from_strided_f32: y 越界");
+        debug_assert!(
+            src_x0 + rw <= src_stride_pixels,
+            "patch_rect_from_strided_f32: src x 越界"
+        );
+        if rw == 0 || rh == 0 {
+            return;
+        }
+        let tile_stride = (self.size as usize) * 4;
+        let src_stride = (src_stride_pixels as usize) * 4;
+        let row_len = (rw as usize) * 4;
+        let rx_off = (rx as usize) * 4;
+        let sx_off = (src_x0 as usize) * 4;
+
+        for row in 0..rh as usize {
+            let tile_base = (ry as usize + row) * tile_stride + rx_off;
+            let src_base = (src_y0 as usize + row) * src_stride + sx_off;
+            let src_row = &src[src_base..src_base + row_len];
+            crate::simd::f32_slice_to_f16_bits_into(
+                src_row,
+                &mut self.pixels[tile_base..tile_base + row_len],
+            );
+            if !self.maybe_opaque && src_row.chunks_exact(4).any(|p| p[3] != 0.0) {
+                self.maybe_opaque = true;
+            }
+        }
+
+        if let Some((cached_bg, bytes)) = self.rgba8_cache.get_mut() {
+            let table = crate::color::srgb_encode_u8_table();
+            let bg_linear = cached_bg.map(crate::color::background_linear_premul);
+            let bg_bytes = bg_linear
+                .map(|bg| crate::color::linear_premul_to_u8x4_u8lut(table, bg))
+                .unwrap_or([0, 0, 0, 0]);
+            for row in 0..rh as usize {
+                let base = (ry as usize + row) * tile_stride + rx_off;
+                crate::simd::encode_f16_to_rgba8_row(
+                    &self.pixels[base..base + row_len],
+                    &mut bytes[base..base + row_len],
+                    table,
+                    bg_linear,
+                    bg_bytes,
+                );
+            }
+        }
+    }
+
+    /// 把紧密行主序的 `rw × rh` 线性预乘 `f32` 子矩形回写到 tile 的 `(rx, ry, rw, rh)` 并就地更新 `rgba8_cache`。
+    pub fn patch_rect_f32(&mut self, rx: u32, ry: u32, rw: u32, rh: u32, src: &[f32]) {
+        self.patch_rect_from_strided_f32(rx, ry, rw, rh, src, rw, 0, 0);
+    }
+
     /// 以 source-over 叠加像素。
     pub fn blend_over(&mut self, x: u32, y: u32, source: LinearRgba) {
         if source[3] > 0.0 {
@@ -977,5 +1070,43 @@ mod tests {
             tile.get_or_init_rgba8(white),
             Some(tile.to_rgba8(white).as_slice())
         );
+    }
+
+    #[test]
+    fn patch_rect_f32_keeps_rgba8_cache_bit_exact() {
+        let key = TileKey { x: 0, y: 0 };
+        let mut tile = Tile::new(key, 32);
+        let bg = Some([255, 255, 255, 255]);
+        // Warm rgba8_cache while tile is transparent
+        let _ = tile.get_or_init_rgba8(bg).expect("init cache");
+
+        // Patch a 6x5 sub-rect with mixed opaque/semi-transparent pixels
+        let mut sub = vec![0.0f32; 6 * 5 * 4];
+        for i in 0..(6 * 5) {
+            let a = (i as f32 + 1.0) / 30.0;
+            sub[i * 4] = 0.7 * a;
+            sub[i * 4 + 1] = 0.25 * a;
+            sub[i * 4 + 2] = 0.1 * a;
+            sub[i * 4 + 3] = a;
+        }
+        tile.patch_rect_f32(7, 9, 6, 5, &sub);
+
+        let cached = tile.get_or_init_rgba8(bg).expect("cache hit").to_vec();
+        let fresh = tile.to_rgba8(bg);
+        assert_eq!(
+            cached, fresh,
+            "in-place patched rgba8_cache must be bit-exact with fresh to_rgba8"
+        );
+
+        // Verify read_rect_f32 round-trip matches f16 pixels
+        let mut readback = vec![0.0f32; 6 * 5 * 4];
+        tile.read_rect_f32(7, 9, 6, 5, &mut readback);
+        for (i, (&orig, &rb)) in sub.iter().zip(readback.iter()).enumerate() {
+            assert_eq!(
+                f16_bits_to_f32(f32_to_f16_bits(orig)).to_bits(),
+                rb.to_bits(),
+                "mismatch at element {i}"
+            );
+        }
     }
 }

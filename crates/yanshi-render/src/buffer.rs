@@ -122,6 +122,26 @@ impl Buffer {
         }
     }
 
+    /// 以调用方复用的 `pixels` 缓冲构造步长为 1 的区域缓冲（零额外分配，须满足 `pixels.len() >= width * height * 4`）。
+    pub(crate) fn from_raw_pixels(
+        origin_x: i64,
+        origin_y: i64,
+        width: u32,
+        height: u32,
+        mut pixels: Vec<f32>,
+    ) -> Self {
+        let len = Self::pixel_count(width, height).saturating_mul(4);
+        pixels.resize(len, 0.0);
+        Self {
+            origin_x,
+            origin_y,
+            width,
+            height,
+            step: 1,
+            pixels,
+        }
+    }
+
     /// 取样步长（文档像素／缓冲像素）：1 = 逐像素，`2^k` = LOD 档位。
     pub const fn step(&self) -> u32 {
         self.step
