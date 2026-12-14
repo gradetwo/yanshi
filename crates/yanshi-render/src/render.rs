@@ -4134,8 +4134,10 @@ impl Renderer {
             return IncrementalStampMode::None;
         };
         let active = visible_layers[active_idx];
-        if active.layer_type != yanshi_core::LayerType::Raster
-            || active.style.is_some()
+        if !matches!(
+            active.layer_type,
+            yanshi_core::LayerType::Raster | yanshi_core::LayerType::Vector
+        ) || active.style.is_some()
             || active.transform != yanshi_core::Transform::IDENTITY
         {
             return IncrementalStampMode::None;
@@ -4147,6 +4149,7 @@ impl Renderer {
             effective_layer_factors(state, active).1
         };
         let is_top_direct = brush_is_normal
+            && active.layer_type == yanshi_core::LayerType::Raster
             && !has_layer_sel
             && active.mask_id.is_none()
             && !active.clipping_mask
@@ -4925,6 +4928,7 @@ impl Renderer {
 
         let tile_side = self.grid.tile_size();
         if !missing_pairs.is_empty() {
+            Self::ensure_selection_bitmaps_registered(state, store);
             let scene = self.prepare_scene_cached(state, state_version);
             let mut jobs: Vec<_> = missing_pairs
                 .into_iter()
@@ -6535,63 +6539,100 @@ impl Renderer {
             .objects
             .get(object_id)
             .and_then(|obj| object_clip(state, layer_id, obj));
+        let vector_cache_obj = if state
+            .layers
+            .get(layer_id)
+            .is_some_and(|l| l.layer_type == yanshi_core::LayerType::Vector)
+            && brush.blend_mode == BlendMode::Normal
+            && active_app.is_none()
+            && sel_clip.is_none()
+        {
+            state.objects.get(object_id)
+        } else {
+            None
+        };
         let tile_side = self.grid.tile_size();
         let canvas_size = (self.grid.width(), self.grid.height());
-        for &key in &cached_keys {
-            let Some((rx0, ry0, rw, rh)) = self.tile_subrect_for_bboxes(key, &stamps_bboxes) else {
-                continue;
-            };
+        let mut split_cache = std::mem::take(&mut self.layer_split_cache);
+        let mut subrect_scratch = std::mem::take(&mut self.subrect_scratch);
+        if let Some(cache) = split_cache.as_mut() {
+            for &key in &cached_keys {
+                let Some((rx0, ry0, rw, rh)) = self.tile_subrect_for_bboxes(key, &stamps_bboxes)
+                else {
+                    continue;
+                };
 
-            let Some(split) = self
-                .layer_split_cache
-                .as_mut()
-                .and_then(|c| c.tiles.get_mut(&key))
-            else {
-                continue;
-            };
-            // Only stamp onto pre-existing split tiles; freshly built tiles already include the folded stroke!
-            if !freshly_built.contains(&key) {
-                if let Some(ref stamps) = plain_stamps {
-                    if let Some(ref clip) = sel_clip {
-                        crate::brush::stamp_samples_clipped(
+                let Some(split) = cache.tiles.get_mut(&key) else {
+                    continue;
+                };
+                // Only stamp onto pre-existing split tiles; freshly built tiles already include the folded stroke!
+                if !freshly_built.contains(&key) {
+                    if let Some(obj) = vector_cache_obj {
+                        if split.active.step() == 1 {
+                            self.stamp_stroke_via_cache(
+                                layer_id,
+                                obj,
+                                brush,
+                                geometry,
+                                active_app,
+                                &mut split.active,
+                            );
+                        } else {
+                            crate::brush::stamp_stroke_configured_on(
+                                &mut split.active,
+                                brush,
+                                geometry,
+                                active_app,
+                                None,
+                                canvas_size,
+                            );
+                        }
+                    } else if let Some(ref stamps) = plain_stamps {
+                        if let Some(ref clip) = sel_clip {
+                            crate::brush::stamp_samples_clipped(
+                                &mut split.active,
+                                brush,
+                                stamps,
+                                &|x, y| clip.coverage(x, y),
+                            );
+                        } else {
+                            crate::brush::stamp_samples_from(&mut split.active, brush, stamps, 0);
+                        }
+                    } else {
+                        let cov_fn = |x: f64, y: f64| {
+                            sel_clip.as_ref().map_or(1.0, |clip| clip.coverage(x, y))
+                        };
+                        let cov_ref: Option<&dyn Fn(f64, f64) -> f32> = sel_clip
+                            .as_ref()
+                            .map(|_| &cov_fn as &dyn Fn(f64, f64) -> f32);
+                        crate::brush::stamp_stroke_configured_on(
                             &mut split.active,
                             brush,
-                            stamps,
-                            &|x, y| clip.coverage(x, y),
+                            geometry,
+                            active_app,
+                            cov_ref,
+                            canvas_size,
                         );
-                    } else {
-                        crate::brush::stamp_samples_from(&mut split.active, brush, stamps, 0);
                     }
-                } else {
-                    let cov_fn =
-                        |x: f64, y: f64| sel_clip.as_ref().map_or(1.0, |clip| clip.coverage(x, y));
-                    let cov_ref: Option<&dyn Fn(f64, f64) -> f32> = sel_clip
-                        .as_ref()
-                        .map(|_| &cov_fn as &dyn Fn(f64, f64) -> f32);
-                    crate::brush::stamp_stroke_configured_on(
-                        &mut split.active,
-                        brush,
-                        geometry,
-                        active_app,
-                        cov_ref,
-                        canvas_size,
-                    );
+                    split.active_bounds =
+                        Self::union_subrect(split.active_bounds, rx0, ry0, rw, rh);
                 }
-                split.active_bounds = Self::union_subrect(split.active_bounds, rx0, ry0, rw, rh);
-            }
-            Self::composite_split_subrect(
-                split,
-                rx0,
-                ry0,
-                rw,
-                rh,
-                tile_side,
-                &mut self.subrect_scratch,
-            );
-            if let Some(tile) = self.cache.get_mut(key) {
-                tile.patch_rect_f32(rx0, ry0, rw, rh, &self.subrect_scratch);
+                Self::composite_split_subrect(
+                    split,
+                    rx0,
+                    ry0,
+                    rw,
+                    rh,
+                    tile_side,
+                    &mut subrect_scratch,
+                );
+                if let Some(tile) = self.cache.get_mut(key) {
+                    tile.patch_rect_f32(rx0, ry0, rw, rh, &subrect_scratch);
+                }
             }
         }
+        self.subrect_scratch = subrect_scratch;
+        self.layer_split_cache = split_cache;
 
         Ok(keys)
     }
@@ -7353,7 +7394,10 @@ impl Renderer {
             return Ok(false);
         };
         if target_layer.is_deleted()
-            || !matches!(target_layer.layer_type, yanshi_core::LayerType::Raster)
+            || !matches!(
+                target_layer.layer_type,
+                yanshi_core::LayerType::Raster | yanshi_core::LayerType::Vector
+            )
             || target_layer.style.is_some()
             || target_layer.transform != yanshi_core::Transform::IDENTITY
         {

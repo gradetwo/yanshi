@@ -9485,4 +9485,268 @@ mod direct_render_tests {
             1,
         );
     }
+
+    #[test]
+    fn zero_eviction_b87_vector_layer_draw_preview_erase_supersede_drag_and_tombstone() {
+        use yanshi_core::AtomKind;
+
+        let mut k = Kernel::new("doc_b87", 128, 512, 256, 64 * 1024 * 1024).unwrap();
+        let mut log: Vec<Atom> = Vec::new();
+        let mut seq = 0u64;
+        let mut push =
+            |k: &mut Kernel, log: &mut Vec<Atom>, kind: AtomKind, payload: Value| -> String {
+                seq += 1;
+                let id = format!("b87_{seq:04}");
+                let mut a = Atom::new(kind, "human:test", "s1", payload);
+                a.id = id.clone();
+                a.seq = 0;
+                log.push(a.clone());
+                k.apply_atom(a).expect("apply");
+                id
+            };
+        let full = Bbox::new(0.0, 0.0, 512.0, 256.0);
+        let assert_cold_eq = |k: &mut Kernel, log: &[Atom], label: &str| {
+            let before = k.stats().cache_misses;
+            let hot = k.render_region_rgba(full).expect("hot render");
+            let after = k.stats().cache_misses;
+            assert_eq!(after, before, "{label}: expected 0 tile cache misses");
+
+            let mut cold_k = Kernel::new("doc_b87", 128, 512, 256, 64 * 1024 * 1024).unwrap();
+            for a in log {
+                cold_k.apply_atom(a.clone()).expect("cold apply");
+            }
+            let cold = cold_k.render_region_rgba(full).expect("cold render");
+            let max_diff = hot
+                .iter()
+                .zip(cold.iter())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            let diff_px = hot
+                .chunks_exact(4)
+                .zip(cold.chunks_exact(4))
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(
+                max_diff, 0,
+                "{label}: hot vs cold pixel mismatch (max_diff={max_diff}, diff_px={diff_px})"
+            );
+        };
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateDocument,
+            serde_json::json!({"width": 512, "height": 256, "background": "transparent"}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L1", "name": "RasterBase", "z_index": 0}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "V1", "name": "VectorInk", "type": "vector", "z_index": 1}),
+        );
+        // Seed strokes on L1 and V1.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "r_base",
+                "layer_id": "L1",
+                "points": [[20.0, 30.0, 1.0], [460.0, 210.0, 1.0]],
+                "size": 36.0,
+                "hardness": 0.8,
+                "opacity": 0.9,
+                "spacing": 0.2,
+                "color": [0.85, 0.8, 0.65, 1.0]
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "v_s1",
+                "layer_id": "V1",
+                "points": [[40.0, 60.0, 1.0], [320.0, 190.0, 1.0]],
+                "size": 24.0,
+                "hardness": 0.75,
+                "opacity": 0.85,
+                "spacing": 0.2,
+                "color": [0.15, 0.35, 0.85, 1.0]
+            }),
+        );
+        // Warm tile cache.
+        let _ = k.render_region_rgba(full).expect("warm");
+        assert_cold_eq(&mut k, &log, "initial warm");
+
+        // 1. Live stroke preview + clear + commit DrawStroke #1 & #2 on Vector layer V1 -> LayerSplit + vector_raster cache, 0 evictions, bit-exact.
+        let misses_prev = k.stats().cache_misses;
+        let p1 = serde_json::json!({
+            "type": "stroke",
+            "layer_id": "V1",
+            "points": [[80.0, 200.0, 1.0], [220.0, 110.0, 1.0]],
+            "size": 20.0,
+            "hardness": 0.8,
+            "opacity": 0.8,
+            "spacing": 0.2,
+            "color": [0.9, 0.2, 0.3, 1.0]
+        });
+        let _ = k.extend_preview_stroke(&p1.to_string()).expect("preview 1");
+        let p2 = serde_json::json!({
+            "type": "stroke",
+            "layer_id": "V1",
+            "points": [[80.0, 200.0, 1.0], [220.0, 110.0, 1.0], [380.0, 60.0, 1.0]],
+            "size": 20.0,
+            "hardness": 0.8,
+            "opacity": 0.8,
+            "spacing": 0.2,
+            "color": [0.9, 0.2, 0.3, 1.0]
+        });
+        let _ = k.extend_preview_stroke(&p2.to_string()).expect("preview 2");
+        let _ = k.render_region_rgba(full).expect("render preview");
+        assert_eq!(
+            k.stats().cache_misses,
+            misses_prev,
+            "Preview stroke on Vector layer V1 should have 0 tile misses"
+        );
+        let _ = k.clear_preview();
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "v_s2",
+                "layer_id": "V1",
+                "points": [[80.0, 200.0, 1.0], [220.0, 110.0, 1.0], [380.0, 60.0, 1.0]],
+                "size": 20.0,
+                "hardness": 0.8,
+                "opacity": 0.8,
+                "spacing": 0.2,
+                "color": [0.9, 0.2, 0.3, 1.0]
+            }),
+        );
+        assert_cold_eq(&mut k, &log, "DrawStroke #1 on Vector layer V1");
+
+        // Second stroke hits pre-existing LayerSplit tiles -> exercises stamp_stroke_via_cache in split loop.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "v_s3",
+                "layer_id": "V1",
+                "points": [[120.0, 40.0, 1.0], [340.0, 210.0, 1.0]],
+                "size": 18.0,
+                "hardness": 0.7,
+                "opacity": 0.75,
+                "spacing": 0.2,
+                "color": [0.1, 0.75, 0.4, 1.0]
+            }),
+        );
+        assert_cold_eq(
+            &mut k,
+            &log,
+            "DrawStroke #2 (cached split) on Vector layer V1",
+        );
+
+        // 2. Erase on Vector layer V1 -> 0 evictions, bit-exact.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Erase,
+            serde_json::json!({
+                "object_id": "v_e1",
+                "layer_id": "V1",
+                "points": [[150.0, 100.0, 1.0], [270.0, 150.0, 1.0]],
+                "size": 26.0,
+                "hardness": 0.7,
+                "opacity": 1.0
+            }),
+        );
+        assert_cold_eq(&mut k, &log, "Erase on Vector layer V1");
+
+        // 3. CreateObject (Shape) + Move (ObjectDrag) on Vector layer V1 -> 0 evictions, bit-exact.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateObject,
+            serde_json::json!({
+                "object_id": "v_sh1",
+                "layer_id": "V1",
+                "object_type": "shape",
+                "data": {
+                    "kind": "rect",
+                    "x": 200.0,
+                    "y": 60.0,
+                    "w": 110.0,
+                    "h": 90.0,
+                    "color": [0.7, 0.2, 0.9, 0.85]
+                }
+            }),
+        );
+        assert_cold_eq(&mut k, &log, "CreateObject Shape on Vector layer V1");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Move,
+            serde_json::json!({"object_id": "v_sh1", "dx": 35.0, "dy": 25.0}),
+        );
+        assert_cold_eq(&mut k, &log, "ObjectDrag Move Shape on Vector layer V1");
+
+        // 4. Move a vector stroke (v_s3) -> ObjectDrag + vector_raster fingerprint update, 0 evictions, bit-exact.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Move,
+            serde_json::json!({"object_id": "v_s3", "dx": -24.0, "dy": 18.0}),
+        );
+        assert_cold_eq(&mut k, &log, "ObjectDrag Move Stroke on Vector layer V1");
+
+        // 5. Supersede a vector stroke (v_s2) in place -> ObjectDrag, 0 evictions, bit-exact.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Supersede,
+            serde_json::json!({
+                "object_id": "v_s2",
+                "layer_id": "V1",
+                "object_type": "stroke",
+                "data": {
+                    "points": [[90.0, 190.0, 1.0], [260.0, 90.0, 1.0], [410.0, 80.0, 1.0]],
+                    "size": 22.0,
+                    "hardness": 0.8,
+                    "opacity": 0.9,
+                    "spacing": 0.2,
+                    "color": [0.95, 0.55, 0.1, 1.0]
+                }
+            }),
+        );
+        assert_cold_eq(&mut k, &log, "Supersede Stroke on Vector layer V1");
+
+        // 6. Tombstone + Revert on Vector layer V1 -> ObjectDrag, 0 evictions, bit-exact.
+        let tomb_id = push(
+            &mut k,
+            &mut log,
+            AtomKind::Tombstone,
+            serde_json::json!({"object_id": "v_sh1"}),
+        );
+        assert_cold_eq(&mut k, &log, "Tombstone Shape on Vector layer V1");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Revert,
+            serde_json::json!({"target": tomb_id}),
+        );
+        assert_cold_eq(&mut k, &log, "Revert Tombstone Shape on Vector layer V1");
+    }
 }
