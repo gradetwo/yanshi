@@ -2400,10 +2400,109 @@ pub fn ensure_bitmap_masks_registered(
     BitmapMaskEnsureReport { failed, evicted }
 }
 
-/// 蒙版编译缓存：按 `mask.id` 存 `(指纹, 编译结果)`。
+#[derive(Debug)]
+struct MaskCacheEntry {
+    fingerprint: u64,
+    base_fingerprint: u64,
+    patches_len: usize,
+    patches_fingerprint: u64,
+    compiled: Arc<CompiledMask>,
+}
+
+fn mask_base_fingerprint(mask: &Selection, canvas_w: i32, canvas_h: i32) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    canvas_w.hash(&mut h);
+    canvas_h.hash(&mut h);
+    mask.id.hash(&mut h);
+    mask.deleted_by.hash(&mut h);
+    mask.invert.hash(&mut h);
+    mask.feather.to_bits().hash(&mut h);
+    mask.shape.to_string().hash(&mut h);
+    h.finish()
+}
+
+fn mask_patches_fingerprint(patches: &[yanshi_core::MaskPatchMeta]) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    patches.len().hash(&mut h);
+    for patch in patches {
+        patch.bbox.hash(&mut h);
+        patch.target_u8.hash(&mut h);
+        patch.op.hash(&mut h);
+        patch.blob.hash(&mut h);
+    }
+    h.finish()
+}
+
+impl CompiledMask {
+    /// 在既有编译结果基础上增量追加单条位于当前 `bbox` 内的 `LerpDeposit` 补丁，避免 $O(N^2)$ 全链重解码。
+    /// 若补丁会扩张 `bbox`（或当前 `bbox` 为空），返回 `None` 交由 `CompiledMask::build` 重算，
+    /// 保证基础形状的闭区间右/下边界像素与全量编译按字节一致。
+    fn try_append_lerp_patch_in_bounds(
+        &self,
+        patch: &yanshi_core::MaskPatchMeta,
+        canvas_w: i32,
+        canvas_h: i32,
+        load_blob: &dyn Fn(&str) -> Option<Vec<u8>>,
+    ) -> Option<Self> {
+        let [ox, oy, obw, obh] = self.bbox;
+        if obw <= 0 || obh <= 0 {
+            return None;
+        }
+        let [px, py, pw, ph] = patch.bbox;
+        if pw > 0 && ph > 0 {
+            let cx0 = px.clamp(0, canvas_w);
+            let cy0 = py.clamp(0, canvas_h);
+            let cx1 = (px + pw).clamp(0, canvas_w);
+            let cy1 = (py + ph).clamp(0, canvas_h);
+            if cx0 < ox || cy0 < oy || cx1 > ox + obw || cy1 > oy + obh {
+                return None;
+            }
+        }
+
+        let mut grid = self.grid.clone();
+        if pw > 0 && ph > 0 {
+            if let Some(blob_bytes) = load_blob(patch.blob.as_str()) {
+                if let Some((dec_w, dec_h, gray)) = decode_png_l8(&blob_bytes) {
+                    if pw == dec_w as i32 && ph == dec_h as i32 {
+                        let x_start = ox.max(px);
+                        let y_start = oy.max(py);
+                        let x_end = (ox + obw).min(px + pw);
+                        let y_end = (oy + obh).min(py + ph);
+                        if x_start < x_end && y_start < y_end {
+                            let copy_w = (x_end - x_start) as usize;
+                            let src_x0 = (x_start - px) as usize;
+                            let dst_x0 = (x_start - ox) as usize;
+                            let obw_u = obw as usize;
+                            let target_u8 = patch.target_u8;
+                            for gy in y_start..y_end {
+                                let src_off = ((gy - py) as usize) * (dec_w as usize) + src_x0;
+                                let dst_off = ((gy - oy) as usize) * obw_u + dst_x0;
+                                let src_row = &gray[src_off..src_off + copy_w];
+                                let dst_row = &mut grid[dst_off..dst_off + copy_w];
+                                crate::simd::lerp_deposit_u8_row(dst_row, src_row, target_u8);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Some(Self {
+            bbox: self.bbox,
+            default_outside: self.default_outside,
+            grid,
+        })
+    }
+}
+
+/// 蒙版编译缓存：按 `mask.id` 存 `(指纹, 基态/补丁前缀指纹, 编译结果)`，支持单条 `LerpDeposit` 追加的 $O(1)$ 增量更新。
 #[derive(Debug, Default)]
 pub struct MaskCache {
-    inner: Mutex<HashMap<String, (u64, Arc<CompiledMask>)>>,
+    inner: Mutex<HashMap<String, MaskCacheEntry>>,
 }
 
 impl MaskCache {
@@ -2421,18 +2520,58 @@ impl MaskCache {
         load_blob: &dyn Fn(&str) -> Option<Vec<u8>>,
     ) -> Arc<CompiledMask> {
         use std::collections::hash_map::DefaultHasher;
-        use std::hash::Hasher;
+        use std::hash::{Hash, Hasher};
         let mut hasher = DefaultHasher::new();
+        canvas_w.hash(&mut hasher);
+        canvas_h.hash(&mut hasher);
         mask.hash_fingerprint(&mut hasher);
         let fingerprint = hasher.finish();
+        let base_fp = mask_base_fingerprint(mask, canvas_w, canvas_h);
         let mut guard = self.inner.lock().expect("蒙版缓存锁中毒");
-        if let Some((fp, compiled)) = guard.get(&mask.id) {
-            if *fp == fingerprint {
-                return Arc::clone(compiled);
+        if let Some(entry) = guard.get(&mask.id) {
+            if entry.fingerprint == fingerprint {
+                return Arc::clone(&entry.compiled);
+            }
+            if entry.base_fingerprint == base_fp
+                && mask.patches.len() == entry.patches_len + 1
+                && mask.patches[entry.patches_len].op == MaskPatchOp::LerpDeposit
+                && mask_patches_fingerprint(&mask.patches[..entry.patches_len])
+                    == entry.patches_fingerprint
+            {
+                if let Some(updated_mask) = entry.compiled.try_append_lerp_patch_in_bounds(
+                    &mask.patches[entry.patches_len],
+                    canvas_w,
+                    canvas_h,
+                    load_blob,
+                ) {
+                    let updated = Arc::new(updated_mask);
+                    let patches_fp = mask_patches_fingerprint(&mask.patches);
+                    guard.insert(
+                        mask.id.clone(),
+                        MaskCacheEntry {
+                            fingerprint,
+                            base_fingerprint: base_fp,
+                            patches_len: mask.patches.len(),
+                            patches_fingerprint: patches_fp,
+                            compiled: Arc::clone(&updated),
+                        },
+                    );
+                    return updated;
+                }
             }
         }
         let compiled = Arc::new(CompiledMask::build(mask, canvas_w, canvas_h, load_blob));
-        guard.insert(mask.id.clone(), (fingerprint, Arc::clone(&compiled)));
+        let patches_fp = mask_patches_fingerprint(&mask.patches);
+        guard.insert(
+            mask.id.clone(),
+            MaskCacheEntry {
+                fingerprint,
+                base_fingerprint: base_fp,
+                patches_len: mask.patches.len(),
+                patches_fingerprint: patches_fp,
+                compiled: Arc::clone(&compiled),
+            },
+        );
         compiled
     }
 
@@ -2441,7 +2580,7 @@ impl MaskCache {
         let guard = self.inner.lock().expect("蒙版缓存锁中毒");
         guard
             .values()
-            .map(|(_, compiled)| compiled.grid.capacity())
+            .map(|entry| entry.compiled.grid.capacity())
             .sum()
     }
 }
@@ -3281,6 +3420,63 @@ mod tests {
         ));
         let compiled2 = build_with_blobs(&mask, &blobs);
         assert_near(compiled2.sample(14, 14), 1.0);
+    }
+
+    #[test]
+    fn mask_cache_incremental_append_matches_full_build_byte_exact() {
+        let mut blobs: HashMap<String, Vec<u8>> = HashMap::new();
+        let make_patch =
+            |blobs: &mut HashMap<String, Vec<u8>>, idx: usize, bbox: [i32; 4], target_u8: u8| {
+                let [_, _, w, h] = bbox;
+                let mut gray = vec![0u8; (w * h) as usize];
+                for y in 1..(h - 1) {
+                    for x in 1..(w - 1) {
+                        gray[(y * w + x) as usize] =
+                            ((idx * 37 + (x + y) as usize * 5) % 256) as u8;
+                    }
+                }
+                let png = crate::png::encode_png_l8(w as u32, h as u32, &gray).unwrap();
+                let hash = yanshi_core::BlobHash::from_bytes(&png);
+                blobs.insert(hash.as_str().to_owned(), png);
+                MaskPatchMeta {
+                    bbox,
+                    target_u8,
+                    op: yanshi_core::MaskPatchOp::LerpDeposit,
+                    blob: hash,
+                }
+            };
+
+        let mut mask = Selection {
+            id: "m_inc".to_owned(),
+            shape: json!({"kind": "rect", "x": 20, "y": 20, "w": 60, "h": 60}),
+            feather: 0.0,
+            mode: "new".to_owned(),
+            invert: false,
+            linked_layer: None,
+            refined_edges: false,
+            blobs: Vec::new(),
+            patches: Vec::new(),
+            created_by: "a_1".to_owned(),
+            deleted_by: None,
+        };
+
+        let cache = MaskCache::new();
+        let boxes = [
+            [24, 24, 20, 20],
+            [30, 30, 24, 24],
+            [10, 12, 24, 24], // expands left/top
+            [70, 68, 28, 24], // expands right/bottom
+            [40, 40, 16, 16],
+        ];
+        for (i, bbox) in boxes.into_iter().enumerate() {
+            let patch = make_patch(&mut blobs, i, bbox, if i % 2 == 0 { 0 } else { 255 });
+            mask.patches.push(patch);
+            let load = |k: &str| blobs.get(k).cloned();
+            let inc = cache.get_or_build(&mask, 128, 128, &load);
+            let fresh = CompiledMask::build(&mask, 128, 128, &load);
+            assert_eq!(inc.bbox, fresh.bbox, "bbox mismatch at patch {i}");
+            assert_eq!(inc.grid, fresh.grid, "grid mismatch at patch {i}");
+        }
     }
 
     #[test]

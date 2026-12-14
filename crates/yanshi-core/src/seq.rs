@@ -616,6 +616,34 @@ impl IncrementalFolder {
             AtomKind::DeleteMask => {
                 return self.fold_append_revert_reapply_delete_mask(log, base, atom, target);
             }
+            AtomKind::Tombstone
+                if target
+                    .payload
+                    .get("style_id")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some() =>
+            {
+                return self.fold_append_revert_reapply_style_tombstone(log, base, atom, target);
+            }
+            AtomKind::CreateStyle => {
+                return self.fold_append_revert_reapply_create_style(log, base, atom, target);
+            }
+            AtomKind::SetAnchor => {
+                return self.fold_append_revert_reapply_set_anchor(log, base, atom, target);
+            }
+            AtomKind::DeleteAnchor => {
+                return self.fold_append_revert_reapply_delete_anchor(log, base, atom, target);
+            }
+            AtomKind::CreateCheckpoint | AtomKind::Checkpoint => {
+                return self.fold_append_revert_reapply_checkpoint(log, base, atom, target);
+            }
+            AtomKind::Tag
+            | AtomKind::Comment
+            | AtomKind::Suggest
+            | AtomKind::AcceptSuggestion
+            | AtomKind::RejectSuggestion => {
+                return self.fold_append_revert_reapply_noop_metadata(log, base, atom, target);
+            }
             AtomKind::SetProperty => {
                 return self.fold_append_revert_reapply_set_property(log, base, atom, target);
             }
@@ -2142,6 +2170,7 @@ impl IncrementalFolder {
                 | "z_index"
                 | "alpha_lock"
                 | "mask_id"
+                | "metadata"
         ) {
             return FoldAppend::NotApplicable(base);
         }
@@ -2285,6 +2314,13 @@ impl IncrementalFolder {
                                     earlier
                                         .payload
                                         .get("mask_id")
+                                        .cloned()
+                                        .unwrap_or(serde_json::Value::Null),
+                                ),
+                                "metadata" => Some(
+                                    earlier
+                                        .payload
+                                        .get("metadata")
                                         .cloned()
                                         .unwrap_or(serde_json::Value::Null),
                                 ),
@@ -2801,6 +2837,418 @@ impl IncrementalFolder {
                     return FoldAppend::NotApplicable(base);
                 }
                 mask.deleted_by = Some(target.id.clone());
+            }
+        }
+
+        self.finish_fast_revert_reapply(log, base, atom, target, changed)
+    }
+
+    fn is_canvas_geometry_kind(kind: AtomKind) -> bool {
+        matches!(
+            kind,
+            AtomKind::ResizeCanvasBounds
+                | AtomKind::ScaleCanvas
+                | AtomKind::RotateCanvas
+                | AtomKind::FlipCanvas
+                | AtomKind::CropCanvas
+                | AtomKind::ExtendCanvas
+        )
+    }
+
+    fn has_active_anchor_conflict_after(
+        &self,
+        log: &AtomLog,
+        target_seq: Seq,
+        head_seq: Seq,
+        name: &str,
+    ) -> bool {
+        let suppressed = self.actions.suppressed();
+        for later in log.range_exclusive_inclusive(target_seq, head_seq) {
+            if matches!(later.kind, AtomKind::Revert | AtomKind::Reapply)
+                || suppressed.contains(&later.id)
+            {
+                continue;
+            }
+            if later.kind == AtomKind::DeclareHead
+                || crate::bake::is_bake_kind(later.kind)
+                || Self::is_canvas_geometry_kind(later.kind)
+            {
+                return true;
+            }
+            if matches!(later.kind, AtomKind::SetAnchor | AtomKind::DeleteAnchor)
+                && later
+                    .payload
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(name)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn has_active_style_conflict_after(
+        &self,
+        log: &AtomLog,
+        target_seq: Seq,
+        head_seq: Seq,
+        style_id: &str,
+    ) -> bool {
+        let suppressed = self.actions.suppressed();
+        for later in log.range_exclusive_inclusive(target_seq, head_seq) {
+            if matches!(later.kind, AtomKind::Revert | AtomKind::Reapply)
+                || suppressed.contains(&later.id)
+            {
+                continue;
+            }
+            if later.kind == AtomKind::DeclareHead || crate::bake::is_bake_kind(later.kind) {
+                return true;
+            }
+            if later
+                .payload
+                .get("style_id")
+                .and_then(serde_json::Value::as_str)
+                == Some(style_id)
+            {
+                return true;
+            }
+            if later.kind == AtomKind::SetProperty
+                && later.payload.get("key").and_then(serde_json::Value::as_str) == Some("style_id")
+                && later
+                    .payload
+                    .get("value")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(style_id)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn restore_anchor_before_target(
+        &self,
+        log: &AtomLog,
+        base: &mut DocumentState,
+        name: &str,
+        target_seq: Seq,
+    ) -> bool {
+        let suppressed = self.actions.suppressed();
+        for earlier in log
+            .range_exclusive_inclusive(self.origin, target_seq.saturating_sub(1))
+            .iter()
+            .rev()
+        {
+            if matches!(earlier.kind, AtomKind::Revert | AtomKind::Reapply)
+                || suppressed.contains(&earlier.id)
+            {
+                continue;
+            }
+            if Self::is_canvas_geometry_kind(earlier.kind) {
+                return false;
+            }
+            if earlier.kind == AtomKind::DeleteAnchor
+                && earlier
+                    .payload
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(name)
+            {
+                base.anchors.remove(name);
+                return true;
+            }
+            if earlier.kind == AtomKind::SetAnchor
+                && earlier
+                    .payload
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(name)
+            {
+                let x = earlier
+                    .payload
+                    .get("x")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(0.0);
+                let y = earlier
+                    .payload
+                    .get("y")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(0.0);
+                let note = earlier
+                    .payload
+                    .get("note")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                base.anchors
+                    .insert(name.to_owned(), crate::state::Anchor { x, y, note });
+                return true;
+            }
+        }
+        base.anchors.remove(name);
+        true
+    }
+
+    fn fold_append_revert_reapply_set_anchor(
+        &mut self,
+        log: &AtomLog,
+        mut base: DocumentState,
+        atom: &Atom,
+        target: &Atom,
+    ) -> FoldAppend {
+        let Some(name) = target
+            .payload
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+        else {
+            return FoldAppend::NotApplicable(base);
+        };
+        let was_suppressed = self.actions.suppressed().contains(&target.id);
+        let will_suppress = atom.kind == AtomKind::Revert;
+        let changed = was_suppressed != will_suppress;
+
+        if changed {
+            if self.has_active_anchor_conflict_after(log, target.seq, base.head_seq, name) {
+                return FoldAppend::NotApplicable(base);
+            }
+            if will_suppress {
+                if !self.restore_anchor_before_target(log, &mut base, name, target.seq) {
+                    return FoldAppend::NotApplicable(base);
+                }
+            } else if crate::fold::precondition(&base, target).is_err()
+                || crate::fold::apply(&mut base, target).is_err()
+            {
+                return FoldAppend::NotApplicable(base);
+            }
+        }
+
+        self.finish_fast_revert_reapply(log, base, atom, target, changed)
+    }
+
+    fn fold_append_revert_reapply_delete_anchor(
+        &mut self,
+        log: &AtomLog,
+        mut base: DocumentState,
+        atom: &Atom,
+        target: &Atom,
+    ) -> FoldAppend {
+        let Some(name) = target
+            .payload
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+        else {
+            return FoldAppend::NotApplicable(base);
+        };
+        let was_suppressed = self.actions.suppressed().contains(&target.id);
+        let will_suppress = atom.kind == AtomKind::Revert;
+        let changed = was_suppressed != will_suppress;
+
+        if changed {
+            if self.has_active_anchor_conflict_after(log, target.seq, base.head_seq, name) {
+                return FoldAppend::NotApplicable(base);
+            }
+            if will_suppress {
+                if !self.restore_anchor_before_target(log, &mut base, name, target.seq) {
+                    return FoldAppend::NotApplicable(base);
+                }
+            } else if crate::fold::precondition(&base, target).is_err()
+                || crate::fold::apply(&mut base, target).is_err()
+            {
+                return FoldAppend::NotApplicable(base);
+            }
+        }
+
+        self.finish_fast_revert_reapply(log, base, atom, target, changed)
+    }
+
+    fn fold_append_revert_reapply_create_style(
+        &mut self,
+        log: &AtomLog,
+        mut base: DocumentState,
+        atom: &Atom,
+        target: &Atom,
+    ) -> FoldAppend {
+        let Some(style_id) = target
+            .payload
+            .get("style_id")
+            .and_then(serde_json::Value::as_str)
+        else {
+            return FoldAppend::NotApplicable(base);
+        };
+        let was_suppressed = self.actions.suppressed().contains(&target.id);
+        let will_suppress = atom.kind == AtomKind::Revert;
+        let changed = was_suppressed != will_suppress;
+
+        if changed {
+            if self.has_active_style_conflict_after(log, target.seq, base.head_seq, style_id) {
+                return FoldAppend::NotApplicable(base);
+            }
+            if will_suppress {
+                let in_use =
+                    base.style.as_deref() == Some(style_id)
+                        || base.layers.values().any(|l| {
+                            l.deleted_by.is_none() && l.style.as_deref() == Some(style_id)
+                        })
+                        || base.objects.values().any(|o| {
+                            o.deleted_by.is_none() && o.style.as_deref() == Some(style_id)
+                        });
+                let can_remove = !in_use
+                    && base
+                        .styles
+                        .get(style_id)
+                        .is_some_and(|s| s.deleted_by.is_none() && s.created_by == target.id);
+                if !can_remove {
+                    return FoldAppend::NotApplicable(base);
+                }
+                base.styles.remove(style_id);
+            } else if base.styles.contains_key(style_id)
+                || crate::fold::precondition(&base, target).is_err()
+                || crate::fold::apply(&mut base, target).is_err()
+            {
+                return FoldAppend::NotApplicable(base);
+            }
+        }
+
+        self.finish_fast_revert_reapply(log, base, atom, target, changed)
+    }
+
+    fn fold_append_revert_reapply_style_tombstone(
+        &mut self,
+        log: &AtomLog,
+        mut base: DocumentState,
+        atom: &Atom,
+        target: &Atom,
+    ) -> FoldAppend {
+        let Some(style_id) = target
+            .payload
+            .get("style_id")
+            .and_then(serde_json::Value::as_str)
+        else {
+            return FoldAppend::NotApplicable(base);
+        };
+        let was_suppressed = self.actions.suppressed().contains(&target.id);
+        let will_suppress = atom.kind == AtomKind::Revert;
+        let changed = was_suppressed != will_suppress;
+
+        if changed {
+            if self.has_active_style_conflict_after(log, target.seq, base.head_seq, style_id) {
+                return FoldAppend::NotApplicable(base);
+            }
+            if will_suppress {
+                let Some(style) = base.styles.get_mut(style_id) else {
+                    return FoldAppend::NotApplicable(base);
+                };
+                if style.deleted_by.as_deref() != Some(target.id.as_str()) {
+                    return FoldAppend::NotApplicable(base);
+                }
+                style.deleted_by = None;
+            } else {
+                let Some(style) = base.styles.get_mut(style_id) else {
+                    return FoldAppend::NotApplicable(base);
+                };
+                if style.deleted_by.is_some() {
+                    return FoldAppend::NotApplicable(base);
+                }
+                style.deleted_by = Some(target.id.clone());
+            }
+        }
+
+        self.finish_fast_revert_reapply(log, base, atom, target, changed)
+    }
+
+    fn fold_append_revert_reapply_checkpoint(
+        &mut self,
+        log: &AtomLog,
+        mut base: DocumentState,
+        atom: &Atom,
+        target: &Atom,
+    ) -> FoldAppend {
+        let ckpt_id = target
+            .payload
+            .get("checkpoint_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("ckpt_{}", target.id));
+        let was_suppressed = self.actions.suppressed().contains(&target.id);
+        let will_suppress = atom.kind == AtomKind::Revert;
+        let changed = was_suppressed != will_suppress;
+
+        if changed {
+            let suppressed = self.actions.suppressed();
+            for later in log.range_exclusive_inclusive(target.seq, base.head_seq) {
+                if matches!(later.kind, AtomKind::Revert | AtomKind::Reapply)
+                    || suppressed.contains(&later.id)
+                {
+                    continue;
+                }
+                if later.kind == AtomKind::DeclareHead || crate::bake::is_bake_kind(later.kind) {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if matches!(
+                    later.kind,
+                    AtomKind::CreateCheckpoint | AtomKind::Checkpoint
+                ) {
+                    let lid = later
+                        .payload
+                        .get("checkpoint_id")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("ckpt_{}", later.id));
+                    if lid == ckpt_id {
+                        return FoldAppend::NotApplicable(base);
+                    }
+                }
+            }
+            if will_suppress {
+                let had_earlier = log
+                    .range_exclusive_inclusive(self.origin, target.seq.saturating_sub(1))
+                    .iter()
+                    .any(|e| {
+                        !suppressed.contains(&e.id)
+                            && matches!(e.kind, AtomKind::CreateCheckpoint | AtomKind::Checkpoint)
+                            && e.payload
+                                .get("checkpoint_id")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| format!("ckpt_{}", e.id))
+                                == ckpt_id
+                    });
+                if had_earlier {
+                    return FoldAppend::NotApplicable(base);
+                }
+                base.checkpoints.remove(&ckpt_id);
+            } else if crate::fold::precondition(&base, target).is_err()
+                || crate::fold::apply(&mut base, target).is_err()
+            {
+                return FoldAppend::NotApplicable(base);
+            }
+        }
+
+        self.finish_fast_revert_reapply(log, base, atom, target, changed)
+    }
+
+    fn fold_append_revert_reapply_noop_metadata(
+        &mut self,
+        log: &AtomLog,
+        base: DocumentState,
+        atom: &Atom,
+        target: &Atom,
+    ) -> FoldAppend {
+        let was_suppressed = self.actions.suppressed().contains(&target.id);
+        let will_suppress = atom.kind == AtomKind::Revert;
+        let changed = was_suppressed != will_suppress;
+
+        if changed {
+            let suppressed = self.actions.suppressed();
+            for later in log.range_exclusive_inclusive(target.seq, base.head_seq) {
+                if matches!(later.kind, AtomKind::Revert | AtomKind::Reapply)
+                    || suppressed.contains(&later.id)
+                {
+                    continue;
+                }
+                if later.kind == AtomKind::DeclareHead || crate::bake::is_bake_kind(later.kind) {
+                    return FoldAppend::NotApplicable(base);
+                }
             }
         }
 

@@ -1860,6 +1860,66 @@ impl Kernel {
                 }
             }
             if !stamped_incrementally {
+                let is_non_visual_target = |t: &Atom| -> bool {
+                    match t.kind {
+                        yanshi_core::AtomKind::SetAnchor
+                        | yanshi_core::AtomKind::DeleteAnchor
+                        | yanshi_core::AtomKind::CreateCheckpoint
+                        | yanshi_core::AtomKind::Checkpoint
+                        | yanshi_core::AtomKind::Tag
+                        | yanshi_core::AtomKind::Comment
+                        | yanshi_core::AtomKind::Suggest
+                        | yanshi_core::AtomKind::AcceptSuggestion
+                        | yanshi_core::AtomKind::RejectSuggestion => true,
+                        yanshi_core::AtomKind::CreateStyle => t
+                            .payload
+                            .get("style_id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|sid| {
+                                self.state.style.as_deref() != Some(sid)
+                                    && !self.state.layers.values().any(|l| {
+                                        l.deleted_by.is_none() && l.style.as_deref() == Some(sid)
+                                    })
+                                    && !self.state.objects.values().any(|o| {
+                                        o.deleted_by.is_none() && o.style.as_deref() == Some(sid)
+                                    })
+                            }),
+                        yanshi_core::AtomKind::Tombstone => t
+                            .payload
+                            .get("style_id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|sid| {
+                                self.state.style.as_deref() != Some(sid)
+                                    && !self.state.layers.values().any(|l| {
+                                        l.deleted_by.is_none() && l.style.as_deref() == Some(sid)
+                                    })
+                                    && !self.state.objects.values().any(|o| {
+                                        o.deleted_by.is_none() && o.style.as_deref() == Some(sid)
+                                    })
+                            }),
+                        _ => false,
+                    }
+                };
+                let is_non_visual_noop = if matches!(
+                    applied.kind,
+                    yanshi_core::AtomKind::Revert | yanshi_core::AtomKind::Reapply
+                ) {
+                    applied
+                        .target_atom()
+                        .and_then(|tid| self.log.get(tid))
+                        .is_some_and(is_non_visual_target)
+                } else {
+                    is_non_visual_target(&applied)
+                };
+                if is_non_visual_noop {
+                    self.renderer
+                        .advance_incremental_eligibility_version(prev_version, self.state_version);
+                    incremental_tiles = Some(Vec::new());
+                    stamped_incrementally = true;
+                    handled_undo_redo = true;
+                }
+            }
+            if !stamped_incrementally {
                 let prop_source = if applied.kind == yanshi_core::AtomKind::SetProperty {
                     Some(&applied)
                 } else if matches!(
@@ -1878,7 +1938,7 @@ impl Kernel {
                     if prop_atom.payload.get("object_id").is_none() {
                         let layer_id = prop_atom.payload.get("layer_id").and_then(Value::as_str);
                         match (layer_id, key) {
-                            (Some(_), Some("name" | "locked")) => {
+                            (Some(_), Some("name" | "locked" | "metadata")) => {
                                 self.renderer.advance_incremental_eligibility_version(
                                     prev_version,
                                     self.state_version,
@@ -6690,6 +6750,236 @@ mod direct_render_tests {
             kernel.fold_counters().1,
             full_folds_before,
             "expected 0 full folds across all B77 selection & mask ops"
+        );
+    }
+
+    #[test]
+    fn zero_eviction_b78_metadata_anchors_styles_collab_are_byte_exact() {
+        let mut kernel = Kernel::new("doc_b78_test", 128, 256, 256, 32 * 1024 * 1024).unwrap();
+        let full = Bbox::new(0.0, 0.0, 256.0, 256.0);
+        let mut atoms: Vec<Atom> = Vec::new();
+
+        let mut push_seed = |a: Atom, k: &mut Kernel| {
+            let rep = k.apply_atom(a).unwrap();
+            atoms.push(k.log.by_seq(rep.seq).unwrap().clone());
+        };
+        push_seed(
+            Atom::new(
+                yanshi_core::AtomKind::CreateDocument,
+                "u1",
+                "s1",
+                json!({"document_id": "doc_b78_test", "width": 256, "height": 256, "background": "#faf6f0"}),
+            ),
+            &mut kernel,
+        );
+        push_seed(
+            Atom::new(
+                yanshi_core::AtomKind::CreateLayer,
+                "u1",
+                "s1",
+                json!({"layer_id": "l0", "name": "L0", "z_index": 10}),
+            ),
+            &mut kernel,
+        );
+        push_seed(
+            Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u1",
+                "s1",
+                json!({
+                    "object_id": "s_0",
+                    "layer_id": "l0",
+                    "z_index": 1,
+                    "brush": {"size": 16.0, "color": "#2980b9", "opacity": 0.8, "hardness": 0.7},
+                    "points": [[32.0, 32.0, 1.0], [180.0, 160.0, 0.9]],
+                }),
+            ),
+            &mut kernel,
+        );
+        let _ = kernel.render_region_rgba(full).unwrap();
+        let misses_before = kernel.stats().cache_misses;
+        let full_folds_before = kernel.fold_counters().1;
+
+        let push_and_check = |a: Atom, atoms: &mut Vec<Atom>, k: &mut Kernel| -> String {
+            let rep = k.apply_atom(a).unwrap();
+            let applied = k.log.by_seq(rep.seq).unwrap().clone();
+            let id = applied.id.clone();
+            atoms.push(applied);
+            let actual = k.render_region_rgba(full).unwrap();
+
+            let mut fresh = Kernel::new("doc_b78_test", 128, 256, 256, 32 * 1024 * 1024).unwrap();
+            for item in atoms.iter() {
+                fresh.apply_atom(item.clone()).unwrap();
+            }
+            let expected = fresh.render_region_rgba(full).unwrap();
+            assert_eq!(actual, expected, "mismatch after atom {id}");
+            id
+        };
+
+        let a1 = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::SetAnchor,
+                "u1",
+                "s1",
+                json!({"name": "p1", "x": 100.0, "y": 120.0, "note": "n1"}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        let a2 = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::DeleteAnchor,
+                "u1",
+                "s1",
+                json!({"name": "p1"}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": a2}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": a1}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+
+        let st1 = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::CreateStyle,
+                "u1",
+                "s1",
+                json!({"style_id": "st1", "name": "Ink"}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        let st_del = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Tombstone,
+                "u1",
+                "s1",
+                json!({"style_id": "st1"}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": st_del}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": st1}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+
+        let c1 = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Comment,
+                "u1",
+                "s1",
+                json!({"text": "note"}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": c1}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+
+        let ck1 = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::CreateCheckpoint,
+                "u1",
+                "s1",
+                json!({"checkpoint_id": "ck1", "name": "v1"}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": ck1}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+
+        let md1 = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::SetProperty,
+                "u1",
+                "s1",
+                json!({"layer_id": "l0", "key": "metadata", "value": {"tag": "hero"}}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": md1}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u1",
+                "s1",
+                json!({"target": md1}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+
+        assert_eq!(
+            kernel.stats().cache_misses,
+            misses_before,
+            "expected 0 cache misses across all B78 metadata/anchor/style/collab ops"
+        );
+        assert_eq!(
+            kernel.fold_counters().1,
+            full_folds_before,
+            "expected 0 full folds across all B78 metadata/anchor/style/collab ops"
         );
     }
 }
