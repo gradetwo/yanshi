@@ -2016,7 +2016,7 @@ fn apply_geometry(state: &mut DocumentState, atom: &Atom) -> Result<()> {
     Ok(())
 }
 
-fn transform_from_payload(payload: &Value) -> Transform {
+pub(crate) fn transform_from_payload(payload: &Value) -> Transform {
     let Some(value) = payload.get("transform") else {
         return Transform::IDENTITY;
     };
@@ -2188,7 +2188,7 @@ fn as_object_mut(value: &mut Value) -> Option<&mut Map<String, Value>> {
     value.as_object_mut()
 }
 
-fn apply_property_to_layer(layer: &mut Layer, key: &str, value: &Value) {
+pub(crate) fn apply_property_to_layer(layer: &mut Layer, key: &str, value: &Value) {
     match key {
         "visible" => {
             if let Some(flag) = value.as_bool() {

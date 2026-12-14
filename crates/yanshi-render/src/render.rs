@@ -5747,8 +5747,7 @@ impl Renderer {
         let Some(target_obj) = state.objects.get(object_id) else {
             return Ok(false);
         };
-        if target_obj.deleted_by.is_some()
-            || target_obj.layer_id != layer_id
+        if target_obj.layer_id != layer_id
             || !matches!(
                 target_obj.object_type,
                 yanshi_core::ObjectType::Stroke
@@ -5835,21 +5834,39 @@ impl Renderer {
         if !cache_matches || !missing_tiles.is_empty() {
             let scene = self.prepare_scene_cached(state, state_version);
             let order = scene.layer_objects_or_collect(state, layer_id);
-            let Some(pos) = order.iter().position(|o| o.id == object_id) else {
-                return Ok(false);
+            let (before, tail, include_target_first) = if target_obj.deleted_by.is_some() {
+                let pos = order
+                    .iter()
+                    .position(|o| {
+                        (o.z_index, o.seq, o.id.as_str())
+                            > (target_obj.z_index, target_obj.seq, target_obj.id.as_str())
+                    })
+                    .unwrap_or(order.len());
+                (&order[..pos], &order[pos..], true)
+            } else {
+                let Some(pos) = order.iter().position(|o| o.id == object_id) else {
+                    return Ok(false);
+                };
+                (&order[..pos], &order[pos..], false)
             };
-            let before = &order[..pos];
-            let tail = &order[pos..];
-            if tail.len() > MAX_OBJECT_DRAG_TAIL
+            let total_tail = tail.len() + usize::from(include_target_first);
+            if total_tail > MAX_OBJECT_DRAG_TAIL
                 || tail.iter().any(|o| !Self::object_drag_tail_eligible(o))
             {
                 return Ok(false);
             }
             if !cache_matches {
+                let mut tail_ids = Vec::with_capacity(total_tail);
+                if include_target_first {
+                    tail_ids.push(object_id.to_owned());
+                }
+                for o in tail {
+                    tail_ids.push(o.id.clone());
+                }
                 self.object_drag_split_cache = Some(ObjectDragSplitCache {
                     layer_id: layer_id.to_owned(),
                     object_id: object_id.to_owned(),
-                    tail_ids: tail.iter().map(|o| o.id.clone()).collect(),
+                    tail_ids,
                     tiles: std::collections::HashMap::new(),
                 });
             }
@@ -5883,7 +5900,9 @@ impl Renderer {
             let mut tail_objs: Vec<&yanshi_core::Object> = Vec::with_capacity(cache.tail_ids.len());
             for id in &cache.tail_ids {
                 if let Some(obj) = state.objects.get(id) {
-                    tail_objs.push(obj);
+                    if obj.deleted_by.is_none() {
+                        tail_objs.push(obj);
+                    }
                 }
             }
             let tile_stride = (tile_side as usize) * 4;

@@ -1699,10 +1699,23 @@ impl Kernel {
             if !stamped_incrementally
                 && matches!(dirty.kind, DirtyKind::Geometry | DirtyKind::Structure)
             {
-                let drag_source = if matches!(
-                    applied.kind,
-                    yanshi_core::AtomKind::Move | yanshi_core::AtomKind::Transform
-                ) {
+                let is_object_drag_target = |a: &Atom| -> bool {
+                    match a.kind {
+                        yanshi_core::AtomKind::Move | yanshi_core::AtomKind::Transform => true,
+                        yanshi_core::AtomKind::Tombstone => {
+                            a.payload.get("object_id").and_then(Value::as_str).is_some()
+                        }
+                        yanshi_core::AtomKind::SetProperty => {
+                            a.payload.get("object_id").and_then(Value::as_str).is_some()
+                                && matches!(
+                                    a.payload.get("key").and_then(Value::as_str),
+                                    Some("visible" | "enabled")
+                                )
+                        }
+                        _ => false,
+                    }
+                };
+                let drag_source = if is_object_drag_target(&applied) {
                     Some(&applied)
                 } else if matches!(
                     applied.kind,
@@ -1711,18 +1724,23 @@ impl Kernel {
                     applied
                         .target_atom()
                         .and_then(|tid| self.log.get(tid))
-                        .filter(|t| {
-                            matches!(
-                                t.kind,
-                                yanshi_core::AtomKind::Move | yanshi_core::AtomKind::Transform
-                            )
-                        })
+                        .filter(|t| is_object_drag_target(t))
                 } else {
                     None
                 };
                 if let (Some(drag_atom), Some(dirty_bbox)) = (drag_source, dirty.bbox) {
                     if let Some(oid) = drag_atom.payload.get("object_id").and_then(Value::as_str) {
-                        if let Some(lid) = self.state.objects.get(oid).map(|o| o.layer_id.clone()) {
+                        if let Some(obj) = self.state.objects.get(oid) {
+                            let lid = obj.layer_id.clone();
+                            let tight_bbox = if matches!(
+                                drag_atom.kind,
+                                yanshi_core::AtomKind::Tombstone
+                                    | yanshi_core::AtomKind::SetProperty
+                            ) {
+                                yanshi_render::object_bbox(obj).unwrap_or(dirty_bbox)
+                            } else {
+                                dirty_bbox
+                            };
                             if self
                                 .renderer
                                 .recomposite_cached_tiles_for_object_drag(
@@ -1730,7 +1748,7 @@ impl Kernel {
                                     &self.store,
                                     &lid,
                                     oid,
-                                    dirty_bbox,
+                                    tight_bbox,
                                     prev_version,
                                     self.state_version,
                                 )
@@ -4285,5 +4303,278 @@ mod direct_render_tests {
                 "{label} after live erase commit_preview must not evict cached tiles"
             );
         }
+    }
+
+    #[test]
+    fn zero_eviction_tombstone_visibility_and_o1_undo_folds_are_byte_exact() {
+        let setup = |k: &mut Kernel| {
+            k.apply_atom(Atom::new(
+                yanshi_core::AtomKind::CreateDocument,
+                "u",
+                "s",
+                json!({
+                    "doc_id": "d_b72",
+                    "width": 512,
+                    "height": 256,
+                    "background": { "r": 0.96, "g": 0.96, "b": 0.96, "a": 1.0 }
+                }),
+            ))
+            .unwrap();
+            k.apply_atom(Atom::new(
+                yanshi_core::AtomKind::CreateLayer,
+                "u",
+                "s",
+                json!({ "layer_id": "layer_mid", "name": "mid", "z_index": 1, "blend_mode": "multiply", "opacity": 0.75 }),
+            ))
+            .unwrap();
+            k.apply_atom(Atom::new(
+                yanshi_core::AtomKind::CreateLayer,
+                "u",
+                "s",
+                json!({ "layer_id": "layer_top", "name": "top", "z_index": 2, "opacity": 0.9 }),
+            ))
+            .unwrap();
+            k.apply_atom(Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u",
+                "s",
+                json!({
+                    "object_id": "bg_mid",
+                    "layer_id": "layer_mid",
+                    "z_index": 1,
+                    "points": [{ "x": 50.0, "y": 50.0 }, { "x": 380.0, "y": 190.0 }],
+                    "size": 34.0,
+                    "hardness": 0.7,
+                    "color": [210, 70, 50, 230]
+                }),
+            ))
+            .unwrap();
+            k.apply_atom(Atom::new(
+                yanshi_core::AtomKind::DrawShape,
+                "u",
+                "s",
+                json!({
+                    "object_id": "target_shape",
+                    "layer_id": "layer_mid",
+                    "z_index": 10,
+                    "shape": "rect",
+                    "bbox": [120.0, 70.0, 96.0, 64.0],
+                    "color": [40, 140, 220, 220],
+                    "stroke_width": 4.0,
+                    "stroke_color": [20, 30, 60, 255]
+                }),
+            ))
+            .unwrap();
+            k.apply_atom(Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u",
+                "s",
+                json!({
+                    "object_id": "target_stroke",
+                    "layer_id": "layer_top",
+                    "z_index": 10,
+                    "points": [{ "x": 140.0, "y": 80.0 }, { "x": 260.0, "y": 140.0 }],
+                    "size": 18.0,
+                    "hardness": 0.65,
+                    "color": [40, 180, 90, 220]
+                }),
+            ))
+            .unwrap();
+        };
+
+        let mut live = Kernel::new("d_b72", 256, 512, 256, 16 * 1024 * 1024).unwrap();
+        let mut cold = Kernel::new("d_b72", 256, 512, 256, 16 * 1024 * 1024).unwrap();
+        setup(&mut live);
+        setup(&mut cold);
+
+        let viewport = Bbox::new(0.0, 0.0, 512.0, 256.0);
+        assert_eq!(
+            live.render_region_rgba(viewport).unwrap(),
+            cold.render_region_rgba(viewport).unwrap()
+        );
+        let misses0 = live.stats().cache_misses;
+        let (_, _, full0, _) = live.fold_counters();
+
+        // 1. Layer SetProperty + Revert + Reapply (0 full folds, 0 cache misses, byte-exact)
+        let mut lp1 = Atom::new(
+            yanshi_core::AtomKind::SetProperty,
+            "u",
+            "s",
+            json!({ "layer_id": "layer_mid", "key": "opacity", "value": 0.4 }),
+        );
+        lp1.id = "a_lp1".to_owned();
+        let mut lp2 = Atom::new(
+            yanshi_core::AtomKind::SetProperty,
+            "u",
+            "s",
+            json!({ "layer_id": "layer_mid", "key": "opacity", "value": 0.2 }),
+        );
+        lp2.id = "a_lp2".to_owned();
+        for atom in [
+            lp1,
+            lp2,
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u",
+                "s",
+                json!({ "target": "a_lp2" }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u",
+                "s",
+                json!({ "target": "a_lp1" }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u",
+                "s",
+                json!({ "target": "a_lp1" }),
+            ),
+        ] {
+            live.apply_atom(atom.clone()).unwrap();
+            cold.apply_atom(atom).unwrap();
+            assert_eq!(
+                live.render_region_rgba(viewport).unwrap(),
+                cold.render_region_rgba(viewport).unwrap()
+            );
+            assert_eq!(live.stats().cache_misses, misses0);
+        }
+
+        // 2. Transform + Revert + Reapply (0 full folds, 0 cache misses, byte-exact)
+        let mut tf1 = Atom::new(
+            yanshi_core::AtomKind::Transform,
+            "u",
+            "s",
+            json!({ "object_id": "target_stroke", "transform": { "matrix": [1.0, 0.0, 0.0, 1.0, 20.0, 12.0] } }),
+        );
+        tf1.id = "a_tf1".to_owned();
+        let mut tf2 = Atom::new(
+            yanshi_core::AtomKind::Transform,
+            "u",
+            "s",
+            json!({ "object_id": "target_stroke", "transform": { "matrix": [1.0, 0.0, 0.0, 1.0, 40.0, 24.0] } }),
+        );
+        tf2.id = "a_tf2".to_owned();
+        for atom in [
+            tf1,
+            tf2,
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u",
+                "s",
+                json!({ "target": "a_tf2" }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u",
+                "s",
+                json!({ "target": "a_tf1" }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u",
+                "s",
+                json!({ "target": "a_tf1" }),
+            ),
+        ] {
+            live.apply_atom(atom.clone()).unwrap();
+            cold.apply_atom(atom).unwrap();
+            assert_eq!(
+                live.render_region_rgba(viewport).unwrap(),
+                cold.render_region_rgba(viewport).unwrap()
+            );
+            assert_eq!(live.stats().cache_misses, misses0);
+        }
+
+        // 3. Object Tombstone + Revert + Reapply + Revert (0 full folds, 0 cache misses, byte-exact)
+        let mut tomb = Atom::new(
+            yanshi_core::AtomKind::Tombstone,
+            "u",
+            "s",
+            json!({ "object_id": "target_shape" }),
+        );
+        tomb.id = "a_tomb".to_owned();
+        for atom in [
+            tomb,
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u",
+                "s",
+                json!({ "target": "a_tomb" }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u",
+                "s",
+                json!({ "target": "a_tomb" }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u",
+                "s",
+                json!({ "target": "a_tomb" }),
+            ),
+        ] {
+            live.apply_atom(atom.clone()).unwrap();
+            cold.apply_atom(atom).unwrap();
+            assert_eq!(
+                live.render_region_rgba(viewport).unwrap(),
+                cold.render_region_rgba(viewport).unwrap()
+            );
+            assert_eq!(live.stats().cache_misses, misses0);
+        }
+
+        // 4. Object SetProperty (visible / enabled) + Revert + Reapply (0 full folds, 0 cache misses, byte-exact)
+        let mut hide = Atom::new(
+            yanshi_core::AtomKind::SetProperty,
+            "u",
+            "s",
+            json!({ "object_id": "target_shape", "key": "visible", "value": false }),
+        );
+        hide.id = "a_hide".to_owned();
+        let mut disable = Atom::new(
+            yanshi_core::AtomKind::SetProperty,
+            "u",
+            "s",
+            json!({ "object_id": "target_shape", "key": "enabled", "value": false }),
+        );
+        disable.id = "a_disable".to_owned();
+        for atom in [
+            hide,
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u",
+                "s",
+                json!({ "target": "a_hide" }),
+            ),
+            disable,
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u",
+                "s",
+                json!({ "target": "a_disable" }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u",
+                "s",
+                json!({ "target": "a_disable" }),
+            ),
+        ] {
+            live.apply_atom(atom.clone()).unwrap();
+            cold.apply_atom(atom).unwrap();
+            assert_eq!(
+                live.render_region_rgba(viewport).unwrap(),
+                cold.render_region_rgba(viewport).unwrap()
+            );
+            assert_eq!(live.stats().cache_misses, misses0);
+        }
+
+        let (_, _, full1, _) = live.fold_counters();
+        assert_eq!(
+            full1, full0,
+            "all Batch 72 Revert/Reapply operations must fold incrementally without full replay"
+        );
     }
 }
