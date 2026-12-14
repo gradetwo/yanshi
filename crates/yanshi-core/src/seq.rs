@@ -541,6 +541,143 @@ impl IncrementalFolder {
         })
     }
 
+    /// 追加折叠（带日志访问，热路径用）：
+    /// - 普通顺序原子直接走 [`Self::fold_append`]；
+    /// - 针对纯新建对象原子的 `Revert` / `Reapply`，若目标之后无依赖原子修改或引用该对象，
+    ///   则原地 `O(1)` 移除或重应用该对象，避免回落 `fold_from` / `full_fold` 全日志重放。
+    pub fn fold_append_with_log(
+        &mut self,
+        log: &AtomLog,
+        mut base: DocumentState,
+        atom: &Atom,
+    ) -> FoldAppend {
+        if !matches!(atom.kind, AtomKind::Revert | AtomKind::Reapply) {
+            return self.fold_append(base, atom);
+        }
+        if atom.seq != base.head_seq.saturating_add(1) {
+            return FoldAppend::NotApplicable(base);
+        }
+        let Some(target_id) = atom.target_atom() else {
+            return FoldAppend::NotApplicable(base);
+        };
+        let Some(target) = log.get(target_id) else {
+            return FoldAppend::NotApplicable(base);
+        };
+        if target.seq <= self.origin || target.seq > base.head_seq {
+            return FoldAppend::NotApplicable(base);
+        }
+        if !is_simple_object_create(target.kind) {
+            return FoldAppend::NotApplicable(base);
+        }
+        if self.carry.contains(target_id) {
+            return FoldAppend::NotApplicable(base);
+        }
+        let (Some(object_id), Some(layer_id)) = (target.object_id(), target.layer_id()) else {
+            return FoldAppend::NotApplicable(base);
+        };
+
+        let was_suppressed = self.actions.suppressed().contains(target_id);
+        let will_suppress = atom.kind == AtomKind::Revert;
+
+        if was_suppressed != will_suppress {
+            // 校验 (target.seq, base.head_seq] 之间没有影响或依赖 object_id 的原子。
+            let after = log.range_exclusive_inclusive(target.seq, base.head_seq);
+            for later in after {
+                if later.kind == AtomKind::DeclareHead
+                    || crate::bake::is_bake_kind(later.kind)
+                    || matches!(
+                        later.kind,
+                        AtomKind::CreateMask
+                            | AtomKind::UpdateMask
+                            | AtomKind::ReorderObjects
+                            | AtomKind::ResizeCanvasBounds
+                            | AtomKind::ScaleCanvas
+                            | AtomKind::RotateCanvas
+                            | AtomKind::FlipCanvas
+                            | AtomKind::CropCanvas
+                            | AtomKind::ExtendCanvas
+                    )
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if later.object_id() == Some(object_id) {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if later.kind == AtomKind::Tombstone
+                    && later.object_id().is_none()
+                    && later.layer_id() == Some(layer_id)
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if later.kind == AtomKind::CreateObject
+                    && matches!(
+                        later.payload.get("type").and_then(|v| v.as_str()),
+                        Some("instance" | "group")
+                    )
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if later.kind == AtomKind::SetProperty
+                    && matches!(
+                        later.payload.get("key").and_then(|v| v.as_str()),
+                        Some("master_ref" | "members")
+                    )
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+            }
+
+            if will_suppress {
+                let can_remove = base.objects.get(object_id).is_some_and(|existing| {
+                    existing.created_by == target.id
+                        && existing.seq == target.seq
+                        && existing.versions.len() == 1
+                        && existing.deleted_by.is_none()
+                });
+                if !can_remove {
+                    return FoldAppend::NotApplicable(base);
+                }
+                base.objects.remove(object_id);
+            } else {
+                if base.objects.contains_key(object_id) {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if crate::fold::precondition(&base, target).is_err() {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if crate::fold::apply(&mut base, target).is_err() {
+                    return FoldAppend::NotApplicable(base);
+                }
+            }
+        }
+
+        // 同步折叠器状态：更新有效动作表、失效 target.seq 之后的缓存/还原点。
+        let _ = self
+            .actions
+            .extend(std::slice::from_ref(atom), log, self.origin);
+        if was_suppressed != will_suppress {
+            self.cache.discard_from(target.seq);
+            self.stride.retain(|(seq, _)| *seq < target.seq);
+        }
+        base.head_seq = base.head_seq.max(atom.seq);
+        base.head_atom = Some(atom.id.clone());
+        self.append_head_seq = Some(atom.seq);
+        self.incremental_steps += 1;
+        self.replayed_atoms += 1;
+        let base_warnings = self
+            .last
+            .as_ref()
+            .map(|last| last.warnings.as_slice())
+            .unwrap_or(&[]);
+        FoldAppend::Applied(StateAt {
+            seq: atom.seq,
+            origin_seq: self.origin,
+            state: base,
+            suppressed: self.reported_suppressed(),
+            warnings: chain_warnings(base_warnings, &self.append_warnings),
+        })
+    }
+
     /// 零拷贝段提交（热路径）：调用方已在校验循环中把 `(base_seq, n]` 区间内不含
     /// `Revert`/`Reapply`/`DeclareHead` 的原子逐条 `apply_single_atom` 进 `state`，
     /// 此处直接接管终态并同步折叠器记账，避免整份 `DocumentState` 克隆与二次折叠。
@@ -1086,6 +1223,21 @@ impl IncrementalFolder {
             warnings,
         }
     }
+}
+
+fn is_simple_object_create(kind: AtomKind) -> bool {
+    matches!(
+        kind,
+        AtomKind::CreateObject
+            | AtomKind::ImportImage
+            | AtomKind::DrawStroke
+            | AtomKind::DrawShape
+            | AtomKind::DrawText
+            | AtomKind::Fill
+            | AtomKind::Erase
+            | AtomKind::Retouch
+            | AtomKind::Liquify
+    )
 }
 
 fn affects_fold(kind: AtomKind) -> bool {
@@ -2233,6 +2385,125 @@ mod tests {
             folder.full_steps(),
             full_after_jump,
             "跳变后一笔应当前推，不应再完整求值"
+        );
+    }
+
+    #[test]
+    fn fold_append_with_log_revert_reapply_matches_full_fold() {
+        let mut log = AtomLog::new();
+        let mut folder = IncrementalFolder::new();
+        let mut state = DocumentState::empty();
+
+        let doc = Atom::new(
+            AtomKind::CreateDocument,
+            "u",
+            "s",
+            json!({"doc_id": "d1", "width": 512, "height": 512}),
+        );
+        let s1 = Atom::new(
+            AtomKind::DrawStroke,
+            "u",
+            "s",
+            json!({
+                "object_id": "o1",
+                "layer_id": "layer_default",
+                "points": [{"x": 10.0, "y": 10.0}, {"x": 20.0, "y": 20.0}]
+            }),
+        );
+        let s1_id = s1.id.clone();
+        let s2 = Atom::new(
+            AtomKind::DrawStroke,
+            "u",
+            "s",
+            json!({
+                "object_id": "o2",
+                "layer_id": "layer_default",
+                "points": [{"x": 30.0, "y": 30.0}, {"x": 40.0, "y": 40.0}]
+            }),
+        );
+        let s2_id = s2.id.clone();
+
+        for atom in [doc, s1, s2] {
+            let seq = log.append(atom).unwrap().seq();
+            let stored = log.by_seq(seq).unwrap().clone();
+            let base = std::mem::take(&mut state);
+            match folder.fold_append_with_log(&log, base, &stored) {
+                FoldAppend::Applied(at) => state = at.state,
+                FoldAppend::NotApplicable(_) => panic!("expected fast append"),
+            }
+        }
+
+        // Revert s2 (fast O(1) inverse-fold)
+        let rev = Atom::new(AtomKind::Revert, "u", "s", json!({"target": s2_id}));
+        let seq = log.append(rev).unwrap().seq();
+        let stored = log.by_seq(seq).unwrap().clone();
+        let base = std::mem::take(&mut state);
+        match folder.fold_append_with_log(&log, base, &stored) {
+            FoldAppend::Applied(at) => state = at.state,
+            FoldAppend::NotApplicable(_) => panic!("expected O(1) revert"),
+        }
+        assert!(!state.objects.contains_key("o2"));
+        assert_eq!(
+            state,
+            state_at(&log, log.head_seq(), &mut StateAtCache::with_capacity(4))
+                .unwrap()
+                .state
+        );
+
+        // Reapply s2 (fast O(1) reapply)
+        let reapp = Atom::new(
+            AtomKind::Reapply,
+            "u",
+            "s",
+            json!({"target": s2_id}),
+        );
+        let seq = log.append(reapp).unwrap().seq();
+        let stored = log.by_seq(seq).unwrap().clone();
+        let base = std::mem::take(&mut state);
+        match folder.fold_append_with_log(&log, base, &stored) {
+            FoldAppend::Applied(at) => state = at.state,
+            FoldAppend::NotApplicable(_) => panic!("expected O(1) reapply"),
+        }
+        assert!(state.objects.contains_key("o2"));
+        assert_eq!(
+            state,
+            state_at(&log, log.head_seq(), &mut StateAtCache::with_capacity(4))
+                .unwrap()
+                .state
+        );
+
+        // Move o1 then revert s1: must fall back cleanly (NotApplicable) because Move depends on o1
+        let mv = Atom::new(
+            AtomKind::Move,
+            "u",
+            "s",
+            json!({"object_id": "o1", "dx": 5.0, "dy": 5.0}),
+        );
+        let seq = log.append(mv).unwrap().seq();
+        let stored = log.by_seq(seq).unwrap().clone();
+        let base = std::mem::take(&mut state);
+        match folder.fold_append_with_log(&log, base, &stored) {
+            FoldAppend::Applied(at) => state = at.state,
+            FoldAppend::NotApplicable(_) => panic!("expected fast append for Move"),
+        }
+        let rev_s1 = Atom::new(AtomKind::Revert, "u", "s", json!({"target": s1_id}));
+        let seq = log.append(rev_s1).unwrap().seq();
+        let stored = log.by_seq(seq).unwrap().clone();
+        let base = std::mem::take(&mut state);
+        match folder.fold_append_with_log(&log, base, &stored) {
+            FoldAppend::NotApplicable(mut base) => {
+                state = folder
+                    .fold_from(&log, &mut base, log.head_seq())
+                    .unwrap()
+                    .state;
+            }
+            FoldAppend::Applied(_) => panic!("must not O(1) revert when later Move touched o1"),
+        }
+        assert_eq!(
+            state,
+            state_at(&log, log.head_seq(), &mut StateAtCache::with_capacity(4))
+                .unwrap()
+                .state
         );
     }
 }

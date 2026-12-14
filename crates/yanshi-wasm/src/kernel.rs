@@ -10,7 +10,7 @@ use yanshi_core::fold::FoldWarning;
 use yanshi_core::{
     Atom, AtomLog, Bbox, BlobHash, DocumentState, IncrementalFolder, ObjectType, Seq,
 };
-use yanshi_render::dirty::{plan_dirty_with_log, DirtyKind, DirtySet};
+use yanshi_render::dirty::{plan_dirty_with_snapshot, DirtyKind, DirtySet, PreviousDirtySnapshot};
 use yanshi_render::png::encode_png;
 use yanshi_render::render::Renderer;
 use yanshi_render::tile::{TileGrid, TileKey};
@@ -207,6 +207,8 @@ pub struct Kernel {
     preview_points: Option<Vec<yanshi_render::brush::StrokePoint>>,
     /// 跨帧采样游标（保证逐段盖章与一次性整段逐点一致）。
     preview_cursor: Option<yanshi_render::geometry::StrokeCursor>,
+    /// 单调递增的本地文档状态版本号（每次修改 `self.state` 时自增，供 `Renderer::prepare_scene_cached` 命中复用）。
+    state_version: u64,
 }
 
 impl std::fmt::Debug for Kernel {
@@ -272,6 +274,7 @@ impl Kernel {
             last_tiles: Vec::new(),
             preview_points: None,
             preview_cursor: None,
+            state_version: 1,
         })
     }
 
@@ -288,6 +291,11 @@ impl Kernel {
     /// 本地状态。
     pub const fn state(&self) -> &DocumentState {
         &self.state
+    }
+
+    #[inline]
+    fn bump_state_version(&mut self) {
+        self.state_version = self.state_version.wrapping_add(1).max(1);
     }
 
     /// 本地日志。
@@ -411,6 +419,7 @@ impl Kernel {
         self.state
             .objects
             .insert(PREVIEW_OBJECT_ID.to_owned(), object);
+        self.bump_state_version();
         let dirty = union_bbox(previous, current);
         if invalidate {
             self.invalidate_bbox(dirty);
@@ -497,9 +506,9 @@ impl Kernel {
         let need_prev = yanshi_core::fold::atom_needs_previous_state(atom.kind);
         atom.seq = 0;
         let previous = if need_prev {
-            Some(self.state.clone())
+            PreviousDirtySnapshot::capture(&self.state, &self.log, &atom)
         } else {
-            None
+            PreviousDirtySnapshot::None
         };
         let outcome = self
             .log
@@ -509,7 +518,7 @@ impl Kernel {
         let applied = self.log.get(&applied_id).cloned();
         let base = std::mem::replace(&mut self.state, DocumentState::empty());
         let folded = match applied.as_ref() {
-            Some(applied) => match self.folder.fold_append(base, applied) {
+            Some(applied) => match self.folder.fold_append_with_log(&self.log, base, applied) {
                 yanshi_core::FoldAppend::Applied(folded) => folded,
                 yanshi_core::FoldAppend::NotApplicable(mut base) => self
                     .folder
@@ -524,12 +533,11 @@ impl Kernel {
             }
         };
         self.state = folded.state;
+        self.bump_state_version();
         self.atoms_applied += 1;
 
         let dirty = match applied.as_ref() {
-            Some(applied) => {
-                plan_dirty_with_log(&self.state, previous.as_ref(), &self.log, applied)
-            }
+            Some(applied) => plan_dirty_with_snapshot(&self.state, &previous, &self.log, applied),
             None => DirtySet::none(),
         };
         let tiles = self.renderer.apply_dirty(&self.state, &dirty);
@@ -560,6 +568,7 @@ impl Kernel {
     }
 
     fn remove_preview_bbox(&mut self) -> Option<Bbox> {
+        self.bump_state_version();
         self.state
             .objects
             .remove(PREVIEW_OBJECT_ID)
@@ -621,6 +630,7 @@ impl Kernel {
             .fold_from(&self.log, &mut empty, self.log.head_seq())
             .map_err(|error| KernelError::new("precondition_failed", error.to_string()))?;
         self.state = folded.state;
+        self.bump_state_version();
         self.renderer.cache_mut().clear();
         self.atoms_applied = self.log.len() as u64;
         Ok(json!({
@@ -670,9 +680,9 @@ impl Kernel {
 
         let need_prev = yanshi_core::fold::atom_needs_previous_state(atom.kind);
         let previous = if need_prev {
-            Some(self.state.clone())
+            PreviousDirtySnapshot::capture(&self.state, &self.log, &atom)
         } else {
-            None
+            PreviousDirtySnapshot::None
         };
         let outcome = self
             .log
@@ -690,7 +700,7 @@ impl Kernel {
             Vec::new()
         } else {
             let base = std::mem::replace(&mut self.state, DocumentState::empty());
-            let folded = match self.folder.fold_append(base, &applied) {
+            let folded = match self.folder.fold_append_with_log(&self.log, base, &applied) {
                 yanshi_core::FoldAppend::Applied(folded) => folded,
                 yanshi_core::FoldAppend::NotApplicable(mut base) => self
                     .folder
@@ -698,10 +708,11 @@ impl Kernel {
                     .map_err(|error| KernelError::new("precondition_failed", error.to_string()))?,
             };
             self.state = folded.state;
+            self.bump_state_version();
             folded.warnings
         };
 
-        let dirty = plan_dirty_with_log(&self.state, previous.as_ref(), &self.log, &applied);
+        let dirty = plan_dirty_with_snapshot(&self.state, &previous, &self.log, &applied);
         let tiles = self.renderer.apply_dirty(&self.state, &dirty);
         self.last_tiles = tiles.clone();
         self.atoms_applied += 1;
@@ -779,10 +790,19 @@ impl Kernel {
                 }
             }
         }
-        let previous = if need_prev && !appended.is_empty() {
-            Some(self.state.clone())
+        let snapshots: Vec<PreviousDirtySnapshot> = if need_prev && !appended.is_empty() {
+            appended
+                .iter()
+                .map(|atom| {
+                    if yanshi_core::fold::atom_needs_previous_state(atom.kind) {
+                        PreviousDirtySnapshot::capture(&self.state, &self.log, atom)
+                    } else {
+                        PreviousDirtySnapshot::None
+                    }
+                })
+                .collect()
         } else {
-            None
+            Vec::new()
         };
         let warnings = if appended.is_empty() {
             Vec::new()
@@ -799,13 +819,16 @@ impl Kernel {
                 }
             };
             self.state = folded.state;
+            self.bump_state_version();
             folded.warnings
         };
         let mut tile_set: BTreeSet<TileKey> = BTreeSet::new();
         let mut bbox: Option<Bbox> = None;
         let mut kind = DirtyKind::None;
-        for atom in &appended {
-            let dirty = plan_dirty_with_log(&self.state, previous.as_ref(), &self.log, atom);
+        let empty_snap = PreviousDirtySnapshot::None;
+        for (idx, atom) in appended.iter().enumerate() {
+            let snap = snapshots.get(idx).unwrap_or(&empty_snap);
+            let dirty = plan_dirty_with_snapshot(&self.state, snap, &self.log, atom);
             for tile in self.renderer.apply_dirty(&self.state, &dirty) {
                 tile_set.insert(tile);
             }
@@ -974,7 +997,9 @@ impl Kernel {
             .filter(|&key| !self.renderer.is_tile_cached(key))
             .collect();
         if uncached.len() >= 2 {
-            let built = self.renderer.prepare_scene(&self.state);
+            let built = self
+                .renderer
+                .prepare_scene_cached(&self.state, self.state_version);
             self.renderer
                 .render_tiles_batch_with_scene(
                     &self.state,
@@ -989,7 +1014,10 @@ impl Kernel {
 
         for key in keys {
             if scene.is_none() && !self.renderer.is_tile_cached(key) {
-                scene = Some(self.renderer.prepare_scene(&self.state));
+                scene = Some(
+                    self.renderer
+                        .prepare_scene_cached(&self.state, self.state_version),
+                );
             }
             let tile = self
                 .renderer
@@ -1044,8 +1072,10 @@ impl Kernel {
             self.render_region_tiles(region)?;
         let png = encode_png(width, height, &rgba8)
             .ok_or_else(|| KernelError::new("internal", "PNG 编码失败（尺寸与像素数不匹配）"))?;
-        let filter_padding =
-            scene_padding.unwrap_or_else(|| self.renderer.filter_padding(&self.state));
+        let filter_padding = scene_padding.unwrap_or_else(|| {
+            self.renderer
+                .cached_filter_padding(&self.state, self.state_version)
+        });
         let result = RenderResult {
             bbox: [clamped.x, clamped.y, width as f64, height as f64],
             width,

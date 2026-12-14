@@ -1094,6 +1094,21 @@ pub struct Renderer {
     /// **图层对象空间裁剪索引**（反馈 3 期 A + Batch 57 空间网格）：每层一份共享的裁剪计划与 256px 网格
     layer_index:
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<LayerSpatialIndex>>>,
+    /// **跨瓦片/跨平移帧持久化场景快照缓存**（Batch 65）：按调用方单调递增的 `state_version` 命中，
+    /// 平移揭露新瓦片时以 `O(L)` 复用空间索引与图层元数据，跳过 `O(N)` 对象扫描、排序与空间索引校验。
+    scene_cache: std::sync::Mutex<Option<std::sync::Arc<CachedScene>>>,
+}
+
+struct CachedScene {
+    state_version: u64,
+    only_layer: Option<String>,
+    include_hidden_layers: bool,
+    alive_layer_ids: Vec<String>,
+    layer_spatials: std::collections::HashMap<String, std::sync::Arc<LayerSpatialIndex>>,
+    layer_is_empty: std::collections::HashMap<String, bool>,
+    layer_is_adjustment_only: std::collections::HashMap<String, bool>,
+    global_padding: u32,
+    has_local_padding: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1437,6 +1452,7 @@ impl Renderer {
             prep_cache: std::sync::Mutex::new(crate::prep_cache::PrepCache::new()),
             prep_cache_enabled: crate::prep_cache::prep_cache_enabled_from_env(),
             layer_index: std::sync::Mutex::new(std::collections::HashMap::new()),
+            scene_cache: std::sync::Mutex::new(None),
         }
     }
 
@@ -1460,6 +1476,7 @@ impl Renderer {
             prep_cache: std::sync::Mutex::new(crate::prep_cache::PrepCache::new()),
             prep_cache_enabled: crate::prep_cache::prep_cache_enabled_from_env(),
             layer_index: std::sync::Mutex::new(std::collections::HashMap::new()),
+            scene_cache: std::sync::Mutex::new(None),
         };
 
         if let Ok(raw) = std::env::var("YANSHI_RENDER_WORKERS") {
@@ -1938,6 +1955,33 @@ impl Renderer {
         PreparedScene::build(self, state)
     }
 
+    /// 按调用方单调递增的 `state_version` 复用或构建场景快照：
+    /// `state_version == 0` 时退回全量构建；非零且命中缓存时以 `O(L)` 复用空间索引与图层元数据。
+    pub fn prepare_scene_cached<'a>(
+        &self,
+        state: &'a DocumentState,
+        state_version: u64,
+    ) -> PreparedScene<'a> {
+        PreparedScene::build_cached(self, state, state_version)
+    }
+
+    /// 命中同版本场景缓存时以 `O(1)` 返回全局滤镜外扩半径，否则回落 [`Self::filter_padding`]。
+    pub fn cached_filter_padding(&self, state: &DocumentState, state_version: u64) -> u32 {
+        if state_version != 0 {
+            if let Ok(guard) = self.scene_cache.lock() {
+                if let Some(cached) = guard.as_ref() {
+                    if cached.state_version == state_version
+                        && cached.only_layer == self.only_layer
+                        && cached.include_hidden_layers == self.options.include_hidden_layers
+                    {
+                        return cached.global_padding;
+                    }
+                }
+            }
+        }
+        self.filter_padding(state)
+    }
+
     /// 判断某 tile 是否已命中本地瓦片缓存（不触碰 LRU）。
     pub fn is_tile_cached(&self, key: TileKey) -> bool {
         self.cache.contains_key(key)
@@ -2298,7 +2342,6 @@ impl Renderer {
         };
         let scene: &PreparedScene<'_> = prepared.unwrap_or_else(|| owned_scene.as_ref().unwrap());
         let alive_layers = scene.alive_layers.as_slice();
-        let alive_by_layer = &scene.alive_by_layer;
         let mut visible_layers: Vec<&yanshi_core::Layer> = Vec::with_capacity(alive_layers.len());
         let mut except_seen = false;
         let need_except_check = step == 1 && self.only_layer.is_none() && alive_layers.len() > 1;
@@ -2318,11 +2361,10 @@ impl Renderer {
                 } else if !layer.visible && !self.options.include_hidden_layers {
                     continue;
                 }
-                let layer_objs = scene.layer_objects(layer.id.as_str());
                 if layer.clipping_mask {
                     except_seen = true;
                 }
-                if Self::layer_is_adjustment_only_for(layer_objs) {
+                if scene.layer_is_adjustment_only(layer.id.as_str()) {
                     except_seen = true;
                 }
                 let mask_is_path_ref = layer
@@ -2347,11 +2389,8 @@ impl Renderer {
                     except_seen = true;
                 }
                 if let Some(spatial) = scene.layer_spatial(layer.id.as_str()) {
+                    let layer_objs_opt = scene.layer_objects_opt(layer.id.as_str());
                     let mut check_idx = |idx: usize| {
-                        let obj = layer_objs[idx];
-                        if obj.object_type == yanshi_core::ObjectType::RasterPatch {
-                            return;
-                        }
                         let plan = spatial.entries[idx].plan;
                         let outside = !plan.whole_layer
                             && !plan.live
@@ -2359,6 +2398,16 @@ impl Renderer {
                                 !(bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&smudge_region))
                             });
                         if outside {
+                            return;
+                        }
+                        let obj = match layer_objs_opt {
+                            Some(objs) => objs[idx],
+                            None => match state.objects.get(&spatial.entries[idx].id) {
+                                Some(o) => o,
+                                None => return,
+                            },
+                        };
+                        if obj.object_type == yanshi_core::ObjectType::RasterPatch {
                             return;
                         }
                         stats.objects_smudge_scanned += 1;
@@ -2372,7 +2421,7 @@ impl Renderer {
                     };
                     match spatial.query_candidates(&smudge_region) {
                         SpatialCandidates::All => {
-                            for idx in 0..layer_objs.len() {
+                            for idx in 0..spatial.entries.len() {
                                 check_idx(idx);
                             }
                         }
@@ -2391,7 +2440,8 @@ impl Renderer {
                     if self.prep_cache_enabled && prep_cache_guard.is_none() {
                         prep_cache_guard = self.prep_cache.lock().ok();
                     }
-                    for &obj in layer_objs {
+                    let layer_objs = scene.layer_objects_or_collect(state, layer.id.as_str());
+                    for &obj in layer_objs.as_ref() {
                         if obj.object_type == yanshi_core::ObjectType::RasterPatch {
                             continue;
                         }
@@ -2429,7 +2479,7 @@ impl Renderer {
         let below_has_content = visible_layers
             .iter()
             .take(split)
-            .any(|layer| !scene.layer_objects(layer.id.as_str()).is_empty());
+            .any(|layer| !scene.layer_is_empty(layer.id.as_str()));
         let probe_path = env_below_probe();
         let cacheable = step == 1 && split > 0 && !except_seen;
         let above_wanted = cacheable
@@ -2446,12 +2496,8 @@ impl Renderer {
                 visible_layers[..split]
                     .iter()
                     .map(|&layer| {
-                        Self::build_layer_sig(
-                            layer,
-                            scene.layer_objects(layer.id.as_str()),
-                            state,
-                            &mut fp_cache_guard,
-                        )
+                        let objs = scene.layer_objects_or_collect(state, layer.id.as_str());
+                        Self::build_layer_sig(layer, objs.as_ref(), state, &mut fp_cache_guard)
                     })
                     .collect()
             } else {
@@ -2461,12 +2507,8 @@ impl Renderer {
                 visible_layers[split + 1..]
                     .iter()
                     .map(|&layer| {
-                        Self::build_layer_sig(
-                            layer,
-                            scene.layer_objects(layer.id.as_str()),
-                            state,
-                            &mut fp_cache_guard,
-                        )
+                        let objs = scene.layer_objects_or_collect(state, layer.id.as_str());
+                        Self::build_layer_sig(layer, objs.as_ref(), state, &mut fp_cache_guard)
                     })
                     .collect()
             } else {
@@ -2922,10 +2964,8 @@ impl Renderer {
             if reused && index_here < split {
                 continue; // **∴ 复用了下方 ⇒ 这些层不算已渲染 ✓**
             }
-            let layer_objs: &[&Object] = alive_by_layer
-                .get(layer.id.as_str())
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+            let layer_objs_opt = scene.layer_objects_opt(layer.id.as_str());
+            let layer_empty = scene.layer_is_empty(layer.id.as_str());
             stats.layers += 1;
             let mut probe_stage = stage_probe::Stage::start();
             let t_layer = crate::probe::ProbeClock::now();
@@ -2935,7 +2975,7 @@ impl Renderer {
                 && layer.style.is_none()
                 && !layer.clipping_mask
                 && BlendMode::from_name(&layer.blend_mode) == BlendMode::Normal
-                && (layer_objs.is_empty()
+                && (layer_empty
                     || scene
                         .layer_spatial(layer.id.as_str())
                         .is_some_and(|s| !s.has_active_candidate_in(&accumulation.bbox())));
@@ -2962,9 +3002,20 @@ impl Renderer {
                 }
                 continue;
             }
-            let (lb_ox, lb_oy, lb_w, lb_h) = if partial_below.is_none() && !env_trace_composite() {
+            let (lb_ox, lb_oy, lb_w, lb_h) = if partial_below.is_none()
+                && !env_trace_composite()
+                && (width as usize).saturating_mul(height as usize) >= 1024 * 1024
+            {
+                let collected = scene.layer_objects_or_collect(state, layer.id.as_str());
                 match self.tight_layer_bounds(
-                    state, layer, layer_objs, origin_x, origin_y, width, height, step,
+                    state,
+                    layer,
+                    collected.as_ref(),
+                    origin_x,
+                    origin_y,
+                    width,
+                    height,
+                    step,
                 ) {
                     Some(None) => {
                         let lb = self
@@ -2979,7 +3030,7 @@ impl Renderer {
                             .layer_spatial(layer.id.as_str())
                             .map(|s| s.active_count)
                             .unwrap_or_else(|| {
-                                layer_objs.iter().filter(|o| o.visible && o.enabled).count()
+                                collected.iter().filter(|o| o.visible && o.enabled).count()
                             });
                         track.visited_layers.insert(layer.id.as_str(), active_count);
                         if cacheable
@@ -3010,7 +3061,7 @@ impl Renderer {
             }
             if self.only_layer.is_none()
                 && !layer.clipping_mask
-                && Self::layer_is_adjustment_only_for(layer_objs)
+                && scene.layer_is_adjustment_only(layer.id.as_str())
             {
                 layer_buffer
                     .pixels_mut()
@@ -3020,7 +3071,7 @@ impl Renderer {
                 state,
                 store,
                 layer,
-                layer_objs,
+                layer_objs_opt,
                 scene.layer_spatial(layer.id.as_str()),
                 &mut layer_buffer,
                 track,
@@ -3599,7 +3650,6 @@ impl Renderer {
             let origin_y = region.y.floor() as i64;
             let width = ((region.x + region.w).ceil() as i64 - origin_x).max(0) as u32;
             let height = ((region.y + region.h).ceil() as i64 - origin_y).max(0) as u32;
-            let layer_objs = scene.layer_objects(layer.id.as_str());
             let simple_single_layer = visible
                 && origin_x == bounds.x as i64
                 && origin_y == bounds.y as i64
@@ -3610,7 +3660,7 @@ impl Renderer {
                 && layer.parent_id.is_none()
                 && !matches!(layer.layer_type, yanshi_core::LayerType::LayerGroup)
                 && BlendMode::from_name(&layer.blend_mode) == BlendMode::Normal
-                && !Self::layer_is_adjustment_only_for(layer_objs);
+                && !scene.layer_is_adjustment_only(layer.id.as_str());
             if simple_single_layer {
                 let mut layer_buffer = self
                     .buffer_pool
@@ -3620,7 +3670,7 @@ impl Renderer {
                     state,
                     store,
                     layer,
-                    layer_objs,
+                    scene.layer_objects_opt(layer.id.as_str()),
                     scene.layer_spatial(layer.id.as_str()),
                     &mut layer_buffer,
                     &mut track,
@@ -4093,7 +4143,7 @@ impl Renderer {
             state,
             store,
             layer,
-            &order,
+            Some(&order),
             spatial.as_deref(),
             layer_buffer,
             track,
@@ -4107,7 +4157,7 @@ impl Renderer {
         state: &'a DocumentState,
         store: &dyn BlobStore,
         layer: &'a Layer,
-        order: &[&'a Object],
+        order: Option<&[&'a Object]>,
         spatial: Option<&LayerSpatialIndex>,
         layer_buffer: &mut Buffer,
         track: &mut ObjectTrack<'a>,
@@ -4115,23 +4165,43 @@ impl Renderer {
     ) -> Result<()> {
         let mut probe_objects = stage_probe::ObjectTimings::default();
         if env_trace_object_order() {
-            for (i, o) in order.iter().enumerate() {
-                eprintln!(
-                    "OBJ_ORDER layer={} #{i} id={} z={} type={:?} created_by={:?} meta_keys={:?}",
-                    layer.id,
-                    o.id,
-                    o.z_index,
-                    o.object_type,
-                    o.metadata.get("created_by").and_then(Value::as_str),
-                    o.metadata
-                        .as_object()
-                        .map(|m| m.keys().take(6).cloned().collect::<Vec<_>>())
-                );
+            if let Some(objs) = order {
+                for (i, o) in objs.iter().enumerate() {
+                    eprintln!(
+                        "OBJ_ORDER layer={} #{i} id={} z={} type={:?} created_by={:?} meta_keys={:?}",
+                        layer.id,
+                        o.id,
+                        o.z_index,
+                        o.object_type,
+                        o.metadata.get("created_by").and_then(Value::as_str),
+                        o.metadata
+                            .as_object()
+                            .map(|m| m.keys().take(6).cloned().collect::<Vec<_>>())
+                    );
+                }
+            } else if let Some(s) = spatial {
+                for (i, e) in s.entries.iter().enumerate() {
+                    if let Some(o) = state.objects.get(&e.id) {
+                        eprintln!(
+                            "OBJ_ORDER layer={} #{i} id={} z={} type={:?} created_by={:?} meta_keys={:?}",
+                            layer.id,
+                            o.id,
+                            o.z_index,
+                            o.object_type,
+                            o.metadata.get("created_by").and_then(Value::as_str),
+                            o.metadata
+                                .as_object()
+                                .map(|m| m.keys().take(6).cloned().collect::<Vec<_>>())
+                        );
+                    }
+                }
             }
         }
-        let active_count = spatial
-            .map(|s| s.active_count)
-            .unwrap_or_else(|| order.iter().filter(|o| o.visible && o.enabled).count());
+        let active_count = spatial.map(|s| s.active_count).unwrap_or_else(|| {
+            order
+                .map(|objs| objs.iter().filter(|o| o.visible && o.enabled).count())
+                .unwrap_or(0)
+        });
         track.visited_layers.insert(layer.id.as_str(), active_count);
         let probe_on = stage_probe::enabled();
         let layer_sels = if state.selections.is_empty() {
@@ -4152,34 +4222,58 @@ impl Renderer {
             },
             None => None,
         };
-        let total_candidates = candidate_slice.map_or(order.len(), <[u32]>::len);
+        let total_candidates = candidate_slice.map_or_else(
+            || {
+                order
+                    .map(<[&Object]>::len)
+                    .or_else(|| spatial.map(|s| s.entries.len()))
+                    .unwrap_or(0)
+            },
+            <[u32]>::len,
+        );
         let mut active_objects: Vec<&'a Object> = Vec::with_capacity(total_candidates.min(256));
         for pos in 0..total_candidates {
             let idx = match candidate_slice {
                 Some(sl) => sl[pos] as usize,
                 None => pos,
             };
-            let object = order[idx];
-            if !object.visible || !object.enabled {
-                continue;
-            }
-            let plan = spatial.map_or(
+            let plan = if let Some(s) = spatial {
+                let entry = &s.entries[idx];
+                if !entry.visible || !entry.enabled {
+                    continue;
+                }
+                let plan = entry.plan;
+                if !plan.whole_layer && !plan.live {
+                    let intersects = plan
+                        .bbox
+                        .map(|bbox| bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&layer_bb))
+                        .unwrap_or(false);
+                    if !intersects {
+                        continue;
+                    }
+                }
+                plan
+            } else {
                 CullPlan {
                     whole_layer: false,
                     live: true,
                     bbox: None,
-                },
-                |s| s.entries[idx].plan,
-            );
-            if !plan.whole_layer && !plan.live {
-                let intersects = plan
-                    .bbox
-                    .map(|bbox| bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&layer_bb))
-                    .unwrap_or(false);
-                if !intersects {
-                    continue;
                 }
-            } else if plan.live {
+            };
+            let object = match order {
+                Some(objs) => objs[idx],
+                None => {
+                    let Some(s) = spatial else { continue };
+                    let Some(obj) = state.objects.get(&s.entries[idx].id) else {
+                        continue;
+                    };
+                    obj
+                }
+            };
+            if spatial.is_none() && (!object.visible || !object.enabled) {
+                continue;
+            }
+            if plan.live {
                 let outside = self.early_bbox(state, object).is_some_and(|bbox| {
                     !(bbox.w > 0.0 && bbox.h > 0.0 && bbox.intersects(&layer_bb))
                 });
@@ -6345,8 +6439,10 @@ fn clamp_region(state: &DocumentState, bbox: &Bbox) -> Result<Bbox> {
 /// 同一 `DocumentState` 的单遍预建场景快照，可跨多张瓦片渲染复用。
 pub struct PreparedScene<'a> {
     alive_layers: Vec<&'a yanshi_core::Layer>,
-    alive_by_layer: std::collections::HashMap<&'a str, Vec<&'a Object>>,
+    alive_by_layer: Option<std::collections::HashMap<&'a str, Vec<&'a Object>>>,
     layer_spatials: std::collections::HashMap<&'a str, std::sync::Arc<LayerSpatialIndex>>,
+    layer_is_empty: std::collections::HashMap<&'a str, bool>,
+    layer_is_adjustment_only: std::collections::HashMap<&'a str, bool>,
     global_padding: u32,
     has_local_padding: bool,
 }
@@ -6488,21 +6584,162 @@ impl<'a> PreparedScene<'a> {
                 }
             }
         }
+        let mut layer_is_empty = std::collections::HashMap::with_capacity(alive_layers.len());
+        let mut layer_is_adjustment_only =
+            std::collections::HashMap::with_capacity(alive_layers.len());
+        for &layer in &alive_layers {
+            let objs = alive_by_layer
+                .get(layer.id.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            layer_is_empty.insert(layer.id.as_str(), objs.is_empty());
+            layer_is_adjustment_only.insert(
+                layer.id.as_str(),
+                Renderer::layer_is_adjustment_only_for(objs),
+            );
+        }
         Self {
             alive_layers,
-            alive_by_layer,
+            alive_by_layer: Some(alive_by_layer),
             layer_spatials,
+            layer_is_empty,
+            layer_is_adjustment_only,
             global_padding,
             has_local_padding,
         }
     }
 
+    pub(crate) fn build_cached(
+        renderer: &Renderer,
+        state: &'a DocumentState,
+        state_version: u64,
+    ) -> Self {
+        if state_version != 0 && !env_no_layer_index() {
+            if let Ok(guard) = renderer.scene_cache.lock() {
+                if let Some(cached) = guard.as_ref() {
+                    if cached.state_version == state_version
+                        && cached.only_layer == renderer.only_layer
+                        && cached.include_hidden_layers == renderer.options.include_hidden_layers
+                    {
+                        let mut alive_layers = Vec::with_capacity(cached.alive_layer_ids.len());
+                        let mut all_found = true;
+                        for id in &cached.alive_layer_ids {
+                            if let Some(layer) = state.layers.get(id) {
+                                alive_layers.push(layer);
+                            } else {
+                                all_found = false;
+                                break;
+                            }
+                        }
+                        if all_found {
+                            let mut layer_spatials =
+                                std::collections::HashMap::with_capacity(alive_layers.len());
+                            let mut layer_is_empty =
+                                std::collections::HashMap::with_capacity(alive_layers.len());
+                            let mut layer_is_adjustment_only =
+                                std::collections::HashMap::with_capacity(alive_layers.len());
+                            for &layer in &alive_layers {
+                                let key = layer.id.as_str();
+                                if let Some(sp) = cached.layer_spatials.get(key) {
+                                    layer_spatials.insert(key, std::sync::Arc::clone(sp));
+                                }
+                                layer_is_empty.insert(
+                                    key,
+                                    cached.layer_is_empty.get(key).copied().unwrap_or(true),
+                                );
+                                layer_is_adjustment_only.insert(
+                                    key,
+                                    cached
+                                        .layer_is_adjustment_only
+                                        .get(key)
+                                        .copied()
+                                        .unwrap_or(false),
+                                );
+                            }
+                            return Self {
+                                alive_layers,
+                                alive_by_layer: None,
+                                layer_spatials,
+                                layer_is_empty,
+                                layer_is_adjustment_only,
+                                global_padding: cached.global_padding,
+                                has_local_padding: cached.has_local_padding,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+        let built = Self::build(renderer, state);
+        if state_version != 0 && !env_no_layer_index() {
+            let cached = CachedScene {
+                state_version,
+                only_layer: renderer.only_layer.clone(),
+                include_hidden_layers: renderer.options.include_hidden_layers,
+                alive_layer_ids: built.alive_layers.iter().map(|l| l.id.clone()).collect(),
+                layer_spatials: built
+                    .layer_spatials
+                    .iter()
+                    .map(|(&k, v)| (k.to_owned(), std::sync::Arc::clone(v)))
+                    .collect(),
+                layer_is_empty: built
+                    .layer_is_empty
+                    .iter()
+                    .map(|(&k, &v)| (k.to_owned(), v))
+                    .collect(),
+                layer_is_adjustment_only: built
+                    .layer_is_adjustment_only
+                    .iter()
+                    .map(|(&k, &v)| (k.to_owned(), v))
+                    .collect(),
+                global_padding: built.global_padding,
+                has_local_padding: built.has_local_padding,
+            };
+            if let Ok(mut guard) = renderer.scene_cache.lock() {
+                *guard = Some(std::sync::Arc::new(cached));
+            }
+        }
+        built
+    }
+
     #[inline]
-    fn layer_objects(&self, layer_id: &str) -> &[&'a Object] {
+    fn layer_objects_opt(&self, layer_id: &str) -> Option<&[&'a Object]> {
         self.alive_by_layer
+            .as_ref()
+            .map(|m| m.get(layer_id).map(Vec::as_slice).unwrap_or(&[]))
+    }
+
+    fn layer_objects_or_collect(
+        &self,
+        state: &'a DocumentState,
+        layer_id: &str,
+    ) -> std::borrow::Cow<'_, [&'a Object]> {
+        if let Some(objs) = self.layer_objects_opt(layer_id) {
+            return std::borrow::Cow::Borrowed(objs);
+        }
+        if let Some(spatial) = self.layer_spatials.get(layer_id) {
+            let mut out = Vec::with_capacity(spatial.entries.len());
+            for entry in &spatial.entries {
+                if let Some(obj) = state.objects.get(&entry.id) {
+                    out.push(obj);
+                }
+            }
+            return std::borrow::Cow::Owned(out);
+        }
+        std::borrow::Cow::Owned(Vec::new())
+    }
+
+    #[inline]
+    fn layer_is_empty(&self, layer_id: &str) -> bool {
+        self.layer_is_empty.get(layer_id).copied().unwrap_or(true)
+    }
+
+    #[inline]
+    fn layer_is_adjustment_only(&self, layer_id: &str) -> bool {
+        self.layer_is_adjustment_only
             .get(layer_id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+            .copied()
+            .unwrap_or(false)
     }
 
     #[inline]

@@ -289,6 +289,529 @@ pub fn plan_dirty_with_log(
     }
 }
 
+/// 折叠前捕获的轻量前态脏区快照：只保留计算旧包围盒与反向依赖所需的最小数据，
+/// 消除 `Move` / `Transform` / `SetProperty` / `Tombstone` / `Revert` / `Reapply` 上的整份 `DocumentState::clone()`。
+#[derive(Debug, Clone, Default)]
+pub enum PreviousDirtySnapshot {
+    /// 无需前态（或目标原子不读取前态）。
+    #[default]
+    None,
+    /// 单对象几何/非结构属性修改前快照。
+    Object {
+        /// 目标对象 ID。
+        object_id: ObjectId,
+        /// 前态中经 `object_bbox_in` 计算的包围盒。
+        old_bbox_in: Option<Bbox>,
+        /// 前态中经 `object_bbox` 计算的原始包围盒（对象删除分支用）。
+        old_bbox_raw: Option<Bbox>,
+        /// 前态中反向依赖实例的并集包围盒。
+        old_dependents_bbox: Option<Bbox>,
+        /// 前态中引用该对象作为 path 蒙版的宿主图层并集包围盒。
+        old_mask_host_bbox: Option<Bbox>,
+    },
+    /// 对象 tombstone 前快照。
+    ObjectTombstone {
+        /// 目标对象 ID。
+        object_id: ObjectId,
+        /// 对象前态所属图层 ID。
+        layer_id: Option<String>,
+        /// 对象前态包围盒。
+        bbox: Option<Bbox>,
+        /// 前态中引用该对象作为 path 蒙版的宿主图层内对象集合。
+        mask_host_objects: BTreeSet<ObjectId>,
+        /// 前态中蒙版宿主图层的并集包围盒。
+        mask_host_bbox: Option<Bbox>,
+    },
+    /// 图层 tombstone 前快照。
+    LayerTombstone {
+        /// 目标图层 ID。
+        layer_id: String,
+        /// 前态中该图层的对象 ID 集合。
+        objects: BTreeSet<ObjectId>,
+        /// 前态中该图层对象的并集包围盒。
+        bbox: Option<Bbox>,
+    },
+    /// 结构属性变更前快照（记录目标及其前态闭包对象的旧包围盒）。
+    StructureProperty {
+        /// 前态中相关对象的包围盒映射。
+        bboxes: std::collections::HashMap<ObjectId, Bbox>,
+    },
+}
+
+impl PreviousDirtySnapshot {
+    /// 在折叠 `atom` 之前，按原子类型与日志解包结果轻量捕获所需的最小前态信息。
+    pub fn capture(state: &DocumentState, log: &AtomLog, atom: &Atom) -> Self {
+        let effective = if matches!(atom.kind, AtomKind::Revert | AtomKind::Reapply) {
+            let mut current = atom;
+            let mut hops = 0usize;
+            loop {
+                let Some(target_id) = current.target_atom() else {
+                    return Self::None;
+                };
+                let Some(target) = log.get(target_id) else {
+                    return Self::None;
+                };
+                if target.kind == AtomKind::DeclareHead {
+                    return Self::None;
+                }
+                if !matches!(target.kind, AtomKind::Revert | AtomKind::Reapply) {
+                    break target;
+                }
+                hops += 1;
+                if hops > MAX_REVERT_DEPTH {
+                    return Self::None;
+                }
+                current = target;
+            }
+        } else {
+            atom
+        };
+
+        match effective.kind {
+            AtomKind::CreateObject | AtomKind::Move | AtomKind::Transform | AtomKind::Supersede => {
+                Self::capture_object(state, effective)
+            }
+            kind if GEOMETRY_KINDS.contains(&kind) => Self::capture_object(state, effective),
+            AtomKind::Tombstone
+                if effective.payload.get("selection_id").is_none()
+                    && effective.payload.get("mask_id").is_none()
+                    && effective.payload.get("style_id").is_none() =>
+            {
+                if let Some(object_id) = effective.object_id() {
+                    let prev_obj = state.objects.get(object_id);
+                    let layer_id = prev_obj.map(|o| o.layer_id.clone());
+                    let bbox = prev_obj.and_then(object_bbox);
+                    let mut mask_host_objects = BTreeSet::new();
+                    let mut mask_host_bbox: Option<Bbox> = None;
+                    if !state.masks.is_empty() {
+                        for host in mask_host_layers_of(state, object_id) {
+                            for hosted in state.objects_in_layer(&host) {
+                                mask_host_objects.insert(hosted.id.clone());
+                                if let Some(candidate) = object_bbox(hosted) {
+                                    mask_host_bbox = Some(match mask_host_bbox {
+                                        Some(cur) => cur.union(&candidate),
+                                        None => candidate,
+                                    });
+                                }
+                            }
+                            if let Some(bounds) = layer_bbox(state, &host) {
+                                mask_host_bbox = Some(match mask_host_bbox {
+                                    Some(cur) => cur.union(&bounds),
+                                    None => bounds,
+                                });
+                            }
+                        }
+                    }
+                    Self::ObjectTombstone {
+                        object_id: object_id.to_owned(),
+                        layer_id,
+                        bbox,
+                        mask_host_objects,
+                        mask_host_bbox,
+                    }
+                } else if let Some(layer_id) = effective.layer_id() {
+                    let mut objects = BTreeSet::new();
+                    let mut bbox: Option<Bbox> = None;
+                    for object in state.objects.values() {
+                        if object.layer_id == layer_id {
+                            objects.insert(object.id.clone());
+                            if let Some(b) = object_bbox(object) {
+                                bbox = Some(match bbox {
+                                    Some(cur) => cur.union(&b),
+                                    None => b,
+                                });
+                            }
+                        }
+                    }
+                    Self::LayerTombstone {
+                        layer_id: layer_id.to_owned(),
+                        objects,
+                        bbox,
+                    }
+                } else {
+                    Self::None
+                }
+            }
+            AtomKind::SetProperty => {
+                let key = effective
+                    .payload
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if !STRUCTURE_PROPERTIES.contains(&key) {
+                    Self::capture_object(state, effective)
+                } else if key == "layer_id" {
+                    Self::None
+                } else if let Some(object_id) = effective.object_id() {
+                    let seeds: BTreeSet<ObjectId> = std::iter::once(object_id.to_owned()).collect();
+                    let closure = structure_closure(state, &seeds);
+                    let mut bboxes = std::collections::HashMap::with_capacity(closure.len());
+                    for id in closure {
+                        if let Some(b) = state.objects.get(&id).and_then(object_bbox) {
+                            bboxes.insert(id, b);
+                        }
+                    }
+                    Self::StructureProperty { bboxes }
+                } else {
+                    Self::None
+                }
+            }
+            _ => Self::None,
+        }
+    }
+
+    fn capture_object(state: &DocumentState, atom: &Atom) -> Self {
+        let Some(object_id) = atom.object_id() else {
+            return Self::None;
+        };
+        let old_obj = state.objects.get(object_id);
+        let old_bbox_in = old_obj.and_then(|old| object_bbox_in(state, old));
+        let old_bbox_raw = old_obj.and_then(object_bbox);
+        let mut old_dependents_bbox: Option<Bbox> = None;
+        for dep in dependents_of(state, object_id) {
+            if let Some(b) = state
+                .objects
+                .get(&dep)
+                .and_then(|o| object_bbox_in(state, o))
+            {
+                old_dependents_bbox = Some(match old_dependents_bbox {
+                    Some(cur) => union_bbox(cur, b),
+                    None => b,
+                });
+            }
+        }
+        let old_mask_host_bbox = mask_host_bbox(state, object_id);
+        Self::Object {
+            object_id: object_id.to_owned(),
+            old_bbox_in,
+            old_bbox_raw,
+            old_dependents_bbox,
+            old_mask_host_bbox,
+        }
+    }
+}
+
+/// 结合日志与轻量前态快照规划失效范围（与 [`plan_dirty_with_log`] 等价，但无需克隆整份 `DocumentState`）。
+pub fn plan_dirty_with_snapshot(
+    state: &DocumentState,
+    previous: &PreviousDirtySnapshot,
+    log: &AtomLog,
+    atom: &Atom,
+) -> DirtySet {
+    if !matches!(atom.kind, AtomKind::Revert | AtomKind::Reapply) {
+        return plan_dirty_snap(state, previous, atom);
+    }
+    let mut current = atom;
+    let mut hops = 0usize;
+    loop {
+        let Some(target_id) = current.target_atom() else {
+            return DirtySet::full("revert/reapply 缺少 target");
+        };
+        let Some(target) = log.get(target_id) else {
+            return DirtySet::full(format!("revert 目标 {target_id} 不在日志中"));
+        };
+        if target.kind == AtomKind::DeclareHead {
+            return DirtySet::full("撤销 declare_head 起点变化，全量失效");
+        }
+        if !matches!(target.kind, AtomKind::Revert | AtomKind::Reapply) {
+            return amplify_revert(
+                plan_dirty_snap(state, previous, target),
+                hops + 1,
+                target.kind,
+            );
+        }
+        hops += 1;
+        if hops > MAX_REVERT_DEPTH {
+            return DirtySet::full(format!(
+                "撤销链超过 {MAX_REVERT_DEPTH} 层（疑似成环）⇒ 全量失效"
+            ));
+        }
+        current = target;
+    }
+}
+
+fn plan_dirty_snap(
+    state: &DocumentState,
+    previous: &PreviousDirtySnapshot,
+    atom: &Atom,
+) -> DirtySet {
+    match atom.kind {
+        AtomKind::CreateObject => {
+            let object_type = atom
+                .object_id()
+                .and_then(|object_id| state.objects.get(object_id))
+                .map(|object| object.object_type);
+            match object_type {
+                Some(ObjectType::Adjustment) | Some(ObjectType::Filter) => {
+                    dirty_for_layer(state, atom.layer_id(), format!("{} 影响整层", atom.kind))
+                }
+                Some(ObjectType::Instance) | Some(ObjectType::Group) => {
+                    DirtySet::whole_document(state, "实例/组引用作用范围未知")
+                }
+                _ => dirty_for_object_snap(state, previous, atom, "创建对象"),
+            }
+        }
+        AtomKind::Tombstone
+            if atom.payload.get("selection_id").is_none()
+                && atom.payload.get("mask_id").is_none()
+                && atom.payload.get("style_id").is_none() =>
+        {
+            dirty_for_tombstone_snap(state, previous, atom)
+        }
+        AtomKind::SetProperty => dirty_for_property_snap(state, previous, atom),
+        AtomKind::Move | AtomKind::Transform | AtomKind::Supersede => {
+            dirty_for_object_snap(state, previous, atom, "结构/几何修改")
+        }
+        kind if GEOMETRY_KINDS.contains(&kind) => {
+            if atom.object_id().is_some() {
+                dirty_for_object_snap(state, previous, atom, "几何修改")
+            } else if let Some(region) = exact_bitmap_region(&atom.payload) {
+                DirtySet::geometry(region, format!("{kind} 精确区域"))
+            } else {
+                dirty_for_layer(state, atom.layer_id(), format!("{kind} 影响整层"))
+            }
+        }
+        _ => plan_dirty(state, None, atom),
+    }
+}
+
+fn dirty_for_object_snap(
+    state: &DocumentState,
+    previous: &PreviousDirtySnapshot,
+    atom: &Atom,
+    reason: impl Into<String>,
+) -> DirtySet {
+    let reason = reason.into();
+    let Some(object_id) = atom.object_id() else {
+        return dirty_for_layer(state, atom.layer_id(), reason);
+    };
+    let snap = match previous {
+        PreviousDirtySnapshot::Object {
+            object_id: snap_id,
+            old_bbox_in,
+            old_bbox_raw,
+            old_dependents_bbox,
+            old_mask_host_bbox,
+        } if snap_id == object_id => Some((
+            *old_bbox_in,
+            *old_bbox_raw,
+            *old_dependents_bbox,
+            *old_mask_host_bbox,
+        )),
+        _ => None,
+    };
+    if let Some(object) = state.objects.get(object_id) {
+        if let Some(bbox) = object_bbox_in(state, object) {
+            if bbox.w > 0.0 && bbox.h > 0.0 {
+                let old_bbox = snap.and_then(|(b, _, _, _)| b);
+                let mut union = old_bbox.map(|old| union_bbox(old, bbox)).unwrap_or(bbox);
+                for dependent in dependents_of(state, object_id) {
+                    if let Some(b) = state
+                        .objects
+                        .get(&dependent)
+                        .and_then(|o| object_bbox_in(state, o))
+                    {
+                        union = union_bbox(union, b);
+                    }
+                }
+                if let Some(dep_b) = snap.and_then(|(_, _, d, _)| d) {
+                    union = union_bbox(union, dep_b);
+                }
+                if let Some(host_bbox) = mask_host_bbox(state, object_id) {
+                    union = union_bbox(union, host_bbox);
+                }
+                if let Some(host_bbox) = snap.and_then(|(_, _, _, m)| m) {
+                    union = union_bbox(union, host_bbox);
+                }
+                return DirtySet::geometry(
+                    union,
+                    format!(
+                        "{reason}: {object_id}{}",
+                        if union != bbox {
+                            "（含旧位置）"
+                        } else {
+                            ""
+                        }
+                    ),
+                );
+            }
+        }
+        return dirty_for_layer(
+            state,
+            Some(object.layer_id.as_str()),
+            format!("{reason}: {object_id} 包围盒未知"),
+        );
+    }
+    if let Some(bbox) = snap.and_then(|(_, raw, _, _)| raw) {
+        let mut union = bbox;
+        if let Some(host_bbox) = mask_host_bbox(state, object_id) {
+            union = union_bbox(union, host_bbox);
+        }
+        if let Some(host_bbox) = snap.and_then(|(_, _, _, m)| m) {
+            union = union_bbox(union, host_bbox);
+        }
+        return DirtySet::geometry(union, format!("{reason}: {object_id} 已删除"));
+    }
+    DirtySet::whole_document(state, format!("{reason}: {object_id} 状态中不存在"))
+}
+
+fn dirty_for_tombstone_snap(
+    state: &DocumentState,
+    previous: &PreviousDirtySnapshot,
+    atom: &Atom,
+) -> DirtySet {
+    if let Some(object_id) = atom.object_id() {
+        let snap = match previous {
+            PreviousDirtySnapshot::ObjectTombstone {
+                object_id: snap_id,
+                layer_id,
+                bbox,
+                mask_host_objects,
+                mask_host_bbox,
+            } if snap_id == object_id => Some((
+                layer_id.as_deref(),
+                *bbox,
+                mask_host_objects,
+                *mask_host_bbox,
+            )),
+            _ => None,
+        };
+        let layer_id = snap
+            .and_then(|(lid, _, _, _)| lid.map(str::to_owned))
+            .or_else(|| {
+                state
+                    .objects
+                    .get(object_id)
+                    .map(|object| object.layer_id.clone())
+            });
+        let mut objects: BTreeSet<ObjectId> = std::iter::once(object_id.to_owned()).collect();
+        let mut bbox: Option<Bbox> = snap
+            .and_then(|(_, b, _, _)| b)
+            .or_else(|| state.objects.get(object_id).and_then(object_bbox));
+        if let Some(layer_id) = &layer_id {
+            for sibling in state.objects_in_layer(layer_id) {
+                objects.insert(sibling.id.clone());
+                if let Some(candidate) = object_bbox(sibling) {
+                    bbox = Some(match bbox {
+                        Some(current) => current.union(&candidate),
+                        None => candidate,
+                    });
+                }
+            }
+            if let Some(layer_bounds) = layer_bbox(state, layer_id) {
+                bbox = Some(match bbox {
+                    Some(current) => current.union(&layer_bounds),
+                    None => layer_bounds,
+                });
+            }
+        }
+        if !state.masks.is_empty() {
+            for host in mask_host_layers_of(state, object_id) {
+                for hosted in state.objects_in_layer(&host) {
+                    objects.insert(hosted.id.clone());
+                    if let Some(candidate) = object_bbox(hosted) {
+                        bbox = Some(match bbox {
+                            Some(current) => current.union(&candidate),
+                            None => candidate,
+                        });
+                    }
+                }
+                if let Some(bounds) = layer_bbox(state, &host) {
+                    bbox = Some(match bbox {
+                        Some(current) => current.union(&bounds),
+                        None => bounds,
+                    });
+                }
+            }
+        }
+        if let Some((_, _, host_objs, host_bbox)) = snap {
+            objects.extend(host_objs.iter().cloned());
+            if let Some(bounds) = host_bbox {
+                bbox = Some(match bbox {
+                    Some(current) => current.union(&bounds),
+                    None => bounds,
+                });
+            }
+        }
+        DirtySet::structure(objects, bbox, "tombstone 影响整层")
+    } else if let Some(layer_id) = atom.layer_id() {
+        let dirty = dirty_for_layer(state, Some(layer_id), "图层 tombstone".to_owned());
+        if let PreviousDirtySnapshot::LayerTombstone {
+            layer_id: snap_lid,
+            objects,
+            bbox,
+        } = previous
+        {
+            if snap_lid == layer_id {
+                return dirty.union(DirtySet::structure(
+                    objects.clone(),
+                    *bbox,
+                    "图层 tombstone（变更前）",
+                ));
+            }
+        }
+        dirty
+    } else {
+        DirtySet::none()
+    }
+}
+
+fn dirty_for_property_snap(
+    state: &DocumentState,
+    previous: &PreviousDirtySnapshot,
+    atom: &Atom,
+) -> DirtySet {
+    let key = atom
+        .payload
+        .get("key")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let structural = STRUCTURE_PROPERTIES.contains(&key);
+    if !structural {
+        return if atom.object_id().is_some() {
+            dirty_for_object_snap(state, previous, atom, "属性修改")
+        } else {
+            dirty_for_layer(state, atom.layer_id(), format!("属性修改 {key}"))
+        };
+    }
+    if key == "layer_id" && atom.object_id().is_some() {
+        return DirtySet::whole_document(state, "图层归属变更 layer_id");
+    }
+    match atom.object_id() {
+        Some(object_id) => {
+            let seeds: BTreeSet<ObjectId> = std::iter::once(object_id.to_owned()).collect();
+            let closure = structure_closure(state, &seeds);
+            let prev_bboxes = match previous {
+                PreviousDirtySnapshot::StructureProperty { bboxes } => Some(bboxes),
+                _ => None,
+            };
+            let mut bbox: Option<Bbox> = None;
+            for id in &closure {
+                let from_state = state.objects.get(id).and_then(object_bbox);
+                let from_previous = prev_bboxes.and_then(|map| map.get(id).copied());
+                if let Some(candidate) = from_state.or(from_previous) {
+                    bbox = Some(match bbox {
+                        Some(current) => current.union(&candidate),
+                        None => candidate,
+                    });
+                }
+            }
+            if bbox.is_none() {
+                return DirtySet::whole_document(state, format!("结构属性 {key} 无几何线索"));
+            }
+            DirtySet::structure(closure, bbox, format!("结构属性 {key}"))
+        }
+        None => {
+            let layer_id = atom.layer_id();
+            let mut dirty = dirty_for_layer(state, layer_id, format!("结构属性 {key}"));
+            if key == "parent_id" || key == "layer_id" {
+                dirty = DirtySet::whole_document(state, format!("图层归属变更 {key}"));
+            }
+            dirty
+        }
+    }
+}
+
 /// `revert`／`reapply` 链的最大解包层数 ✓（2026-10-28，审计 Batch 2）。
 pub const MAX_REVERT_DEPTH: usize = 64;
 
@@ -1411,6 +1934,97 @@ mod tests {
             plan.reason.contains("超过"),
             "超深链必须说清是上限触发的，实际 {}",
             plan.reason
+        );
+    }
+
+    #[test]
+    fn plan_dirty_with_snapshot_matches_full_clone_across_mutations() {
+        let mut log = AtomLog::new();
+        let mut state = DocumentState::empty();
+        let apply_and_check = |state: &mut DocumentState, log: &mut AtomLog, atom: Atom| {
+            let snap = PreviousDirtySnapshot::capture(state, log, &atom);
+            let cloned_prev = state.clone();
+            let seq = log.append(atom).unwrap().seq();
+            let stored = log.by_seq(seq).unwrap().clone();
+            *state =
+                yanshi_core::state_at(log, seq, &mut yanshi_core::StateAtCache::with_capacity(4))
+                    .unwrap()
+                    .state;
+            let expected = plan_dirty_with_log(state, Some(&cloned_prev), log, &stored);
+            let actual = plan_dirty_with_snapshot(state, &snap, log, &stored);
+            assert_eq!(actual, expected, "mismatch for {:?}", stored.kind);
+            stored.id
+        };
+
+        apply_and_check(
+            &mut state,
+            &mut log,
+            Atom::new(
+                AtomKind::CreateDocument,
+                "u",
+                "s",
+                json!({"doc_id": "d", "width": 512, "height": 512}),
+            ),
+        );
+        let s1 = apply_and_check(
+            &mut state,
+            &mut log,
+            Atom::new(
+                AtomKind::DrawStroke,
+                "u",
+                "s",
+                json!({
+                    "object_id": "o1",
+                    "layer_id": "layer_default",
+                    "brush": {"size": 8.0},
+                    "points": [{"x": 20.0, "y": 20.0}, {"x": 80.0, "y": 80.0}]
+                }),
+            ),
+        );
+        apply_and_check(
+            &mut state,
+            &mut log,
+            Atom::new(
+                AtomKind::Move,
+                "u",
+                "s",
+                json!({"object_id": "o1", "dx": 40.0, "dy": 10.0}),
+            ),
+        );
+        apply_and_check(
+            &mut state,
+            &mut log,
+            Atom::new(
+                AtomKind::SetProperty,
+                "u",
+                "s",
+                json!({"object_id": "o1", "key": "opacity", "value": 0.5}),
+            ),
+        );
+        apply_and_check(
+            &mut state,
+            &mut log,
+            Atom::new(
+                AtomKind::SetProperty,
+                "u",
+                "s",
+                json!({"object_id": "o1", "key": "visible", "value": false}),
+            ),
+        );
+        apply_and_check(
+            &mut state,
+            &mut log,
+            Atom::new(AtomKind::Tombstone, "u", "s", json!({"object_id": "o1"})),
+        );
+        apply_and_check(
+            &mut state,
+            &mut log,
+            Atom::new(AtomKind::Revert, "u", "s", json!({"target": s1})),
+        );
+        apply_and_check(
+            &mut state,
+            &mut log,
+            Atom::new(AtomKind::Reapply, "u", "s", json!({"target": s1})),
         );
     }
 }
