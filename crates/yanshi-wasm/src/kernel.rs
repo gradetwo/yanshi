@@ -513,7 +513,6 @@ impl Kernel {
             && geom
                 .as_ref()
                 .is_some_and(|g| !g.smooth && !g.points.is_empty())
-            && brush.blend_mode == yanshi_render::blend::BlendMode::Normal
             && brush.symmetry == yanshi_render::brush::Symmetry::None
             && yanshi_render::brush::StrokeAppearance::from_data_if_active(data).is_none();
 
@@ -585,11 +584,12 @@ impl Kernel {
             && !self.state.objects.contains_key(PREVIEW_OBJECT_ID)
         {
             if let (Some(inc), Some(layer_id)) = (&incoming, &resolved_layer) {
-                let mode = self.renderer.incremental_stamp_mode(
+                let mode = self.renderer.incremental_stamp_mode_for_brush(
                     &self.state,
                     layer_id,
                     z_index.min(0),
                     self.state_version,
+                    brush.blend_mode == yanshi_render::blend::BlendMode::Normal,
                 );
                 if mode != yanshi_render::render::IncrementalStampMode::None {
                     let mut cursor =
@@ -1057,15 +1057,13 @@ impl Kernel {
                             yanshi_render::brush::StrokeGeometry::from_value(&obj.data)
                         {
                             let brush = yanshi_render::brush::BrushSpec::from_value(&obj.data);
-                            if !geom.smooth
-                                && brush.blend_mode == yanshi_render::blend::BlendMode::Normal
-                                && brush.symmetry == yanshi_render::brush::Symmetry::None
-                            {
-                                let mode = self.renderer.incremental_stamp_mode(
+                            if brush.symmetry == yanshi_render::brush::Symmetry::None {
+                                let mode = self.renderer.incremental_stamp_mode_for_brush(
                                     &self.state,
                                     &obj.layer_id,
                                     obj.z_index,
                                     prev_version,
+                                    brush.blend_mode == yanshi_render::blend::BlendMode::Normal,
                                 );
                                 match mode {
                                     yanshi_render::render::IncrementalStampMode::TopDirect => {
@@ -1105,6 +1103,30 @@ impl Kernel {
                             }
                         }
                     }
+                }
+            }
+        }
+        if !duplicate
+            && !stamped_incrementally
+            && !self.has_preview()
+            && applied.kind == yanshi_core::AtomKind::SetProperty
+            && applied.payload.get("object_id").is_none()
+        {
+            let layer_id = applied.payload.get("layer_id").and_then(Value::as_str);
+            let key = applied.payload.get("key").and_then(Value::as_str);
+            if let (Some(lid), Some("opacity" | "blend_mode" | "visible")) = (layer_id, key) {
+                if self
+                    .renderer
+                    .recomposite_cached_tiles_for_layer_property(
+                        &self.state,
+                        &self.store,
+                        lid,
+                        prev_version,
+                        self.state_version,
+                    )
+                    .map_err(render_error)?
+                {
+                    stamped_incrementally = true;
                 }
             }
         }
@@ -2672,6 +2694,199 @@ mod direct_render_tests {
         assert_eq!(
             live_after_direct, cold_after_direct,
             "multi-layer direct DrawStroke split stamping must be byte-exact with cold render"
+        );
+    }
+
+    #[test]
+    fn layer_property_recomposite_and_smooth_blended_strokes_match_cold_render() {
+        let viewport = Bbox::new(0.0, 0.0, 512.0, 256.0);
+        let mut live = Kernel::new("doc_b68", 256, 512, 256, 16 * 1024 * 1024).unwrap();
+        let mut cold = Kernel::new("doc_b68", 256, 512, 256, 16 * 1024 * 1024).unwrap();
+
+        let setup_atoms = vec![
+            Atom::new(
+                yanshi_core::AtomKind::CreateDocument,
+                "u",
+                "s",
+                json!({
+                    "doc_id": "doc_b68",
+                    "width": 512,
+                    "height": 256,
+                    "background": { "r": 0.96, "g": 0.94, "b": 0.90, "a": 1.0 }
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u",
+                "s",
+                json!({
+                    "object_id": "o_bg",
+                    "layer_id": "layer_default",
+                    "points": [
+                        { "x": 30.0, "y": 50.0, "pressure": 0.9 },
+                        { "x": 420.0, "y": 190.0, "pressure": 0.9 }
+                    ],
+                    "size": 32.0,
+                    "hardness": 0.5,
+                    "opacity": 0.85,
+                    "spacing": 0.25,
+                    "color": [220, 170, 80, 255]
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::CreateLayer,
+                "u",
+                "s",
+                json!({
+                    "layer_id": "layer_mid",
+                    "name": "Mid",
+                    "blend_mode": "multiply",
+                    "opacity": 0.75
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u",
+                "s",
+                json!({
+                    "object_id": "o_mid",
+                    "layer_id": "layer_mid",
+                    "points": [
+                        { "x": 100.0, "y": 40.0, "pressure": 0.85 },
+                        { "x": 360.0, "y": 180.0, "pressure": 0.85 }
+                    ],
+                    "size": 18.0,
+                    "hardness": 0.7,
+                    "opacity": 0.8,
+                    "spacing": 0.25,
+                    "color": [70, 90, 190, 255]
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::CreateLayer,
+                "u",
+                "s",
+                json!({
+                    "layer_id": "layer_top",
+                    "name": "Top",
+                    "blend_mode": "overlay",
+                    "opacity": 0.6
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u",
+                "s",
+                json!({
+                    "object_id": "o_top",
+                    "layer_id": "layer_top",
+                    "points": [
+                        { "x": 140.0, "y": 30.0, "pressure": 0.9 },
+                        { "x": 340.0, "y": 210.0, "pressure": 0.9 }
+                    ],
+                    "size": 24.0,
+                    "hardness": 0.6,
+                    "opacity": 0.85,
+                    "spacing": 0.25,
+                    "color": [240, 230, 110, 255]
+                }),
+            ),
+        ];
+        for atom in setup_atoms {
+            live.apply_atom(atom.clone()).unwrap();
+            cold.apply_atom(atom).unwrap();
+        }
+
+        // Warm both viewport tiles on `live`
+        let _ = live.render_region_rgba(viewport).unwrap();
+        let misses_after_warmup = live.stats().cache_misses;
+
+        // 1. Layer SetProperty (opacity, blend_mode, visible false -> true) with zero tile evictions
+        let prop_atoms = vec![
+            Atom::new(
+                yanshi_core::AtomKind::SetProperty,
+                "u",
+                "s",
+                json!({ "layer_id": "layer_mid", "key": "opacity", "value": 0.35 }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::SetProperty,
+                "u",
+                "s",
+                json!({ "layer_id": "layer_mid", "key": "blend_mode", "value": "screen" }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::SetProperty,
+                "u",
+                "s",
+                json!({ "layer_id": "layer_mid", "key": "visible", "value": false }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::SetProperty,
+                "u",
+                "s",
+                json!({ "layer_id": "layer_mid", "key": "visible", "value": true }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::SetProperty,
+                "u",
+                "s",
+                json!({ "layer_id": "layer_mid", "key": "opacity", "value": 0.8 }),
+            ),
+        ];
+        for atom in prop_atoms {
+            live.apply_atom(atom.clone()).unwrap();
+            cold.apply_atom(atom).unwrap();
+            let live_px = live.render_region_rgba(viewport).unwrap();
+            let cold_px = cold.render_region_rgba(viewport).unwrap();
+            assert_eq!(
+                live.stats().cache_misses,
+                misses_after_warmup,
+                "layer SetProperty recomposite must not evict cached tiles"
+            );
+            assert_eq!(
+                live_px, cold_px,
+                "layer SetProperty recomposite must be byte-exact with cold render"
+            );
+        }
+
+        // 2. Direct smooth + blended DrawStroke on middle layer & top layer
+        for (idx, lid) in ["layer_mid", "layer_top"].into_iter().enumerate() {
+            let stroke = Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u",
+                "s",
+                json!({
+                    "object_id": format!("o_smooth_blend_{idx}"),
+                    "layer_id": lid,
+                    "smooth": true,
+                    "blend_mode": "multiply",
+                    "points": [
+                        { "x": 180.0 + idx as f64 * 20.0, "y": 70.0, "pressure": 0.8 },
+                        { "x": 230.0 + idx as f64 * 20.0, "y": 110.0, "pressure": 0.9 },
+                        { "x": 280.0 + idx as f64 * 20.0, "y": 90.0, "pressure": 0.85 },
+                        { "x": 330.0 + idx as f64 * 20.0, "y": 140.0, "pressure": 0.75 }
+                    ],
+                    "size": 14.0,
+                    "hardness": 0.7,
+                    "opacity": 0.8,
+                    "spacing": 0.25,
+                    "color": [50, 130, 200, 255]
+                }),
+            );
+            live.apply_atom(stroke.clone()).unwrap();
+            cold.apply_atom(stroke).unwrap();
+        }
+        let live_after_sb = live.render_region_rgba(viewport).unwrap();
+        let cold_after_sb = cold.render_region_rgba(viewport).unwrap();
+        assert_eq!(
+            live.stats().cache_misses,
+            misses_after_warmup,
+            "smooth + blended direct DrawStroke must not evict cached tiles"
+        );
+        assert_eq!(
+            live_after_sb, cold_after_sb,
+            "smooth + blended direct DrawStroke must be byte-exact with cold render"
         );
     }
 }
