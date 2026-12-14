@@ -2451,12 +2451,7 @@ mod tests {
         );
 
         // Reapply s2 (fast O(1) reapply)
-        let reapp = Atom::new(
-            AtomKind::Reapply,
-            "u",
-            "s",
-            json!({"target": s2_id}),
-        );
+        let reapp = Atom::new(AtomKind::Reapply, "u", "s", json!({"target": s2_id}));
         let seq = log.append(reapp).unwrap().seq();
         let stored = log.by_seq(seq).unwrap().clone();
         let base = std::mem::take(&mut state);

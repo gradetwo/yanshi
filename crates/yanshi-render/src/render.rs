@@ -1091,6 +1091,8 @@ pub struct Renderer {
     prep_cache: std::sync::Mutex<crate::prep_cache::PrepCache>,
     /// 前置缓存开关：构造时读 `YANSHI_PREP_CACHE`（`0` ⇒ 关），
     prep_cache_enabled: bool,
+    /// 矢量笔触光栅缓存开关：构造时读 `YANSHI_VECTOR_RASTER_CACHE`（`0` ⇒ 关），零热路径 env 读取且支持测试动态切换。
+    vector_raster_cache_enabled: bool,
     /// **图层对象空间裁剪索引**（反馈 3 期 A + Batch 57 空间网格）：每层一份共享的裁剪计划与 256px 网格
     layer_index:
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<LayerSpatialIndex>>>,
@@ -1381,11 +1383,8 @@ impl Renderer {
         appearance: Option<&crate::brush::StrokeAppearance>,
         layer_buffer: &mut Buffer,
     ) -> usize {
-        static NO_VECTOR_RASTER_CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let canvas = (self.grid.width(), self.grid.height());
-        if *NO_VECTOR_RASTER_CACHE.get_or_init(|| {
-            std::env::var_os("YANSHI_VECTOR_RASTER_CACHE").is_some_and(|v| v == "0")
-        }) {
+        if !self.vector_raster_cache_enabled {
             return crate::brush::stamp_stroke_configured_on(
                 layer_buffer,
                 brush,
@@ -1469,6 +1468,8 @@ impl Renderer {
             fp_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             prep_cache: std::sync::Mutex::new(crate::prep_cache::PrepCache::new()),
             prep_cache_enabled: crate::prep_cache::prep_cache_enabled_from_env(),
+            vector_raster_cache_enabled: std::env::var_os("YANSHI_VECTOR_RASTER_CACHE")
+                .is_none_or(|v| v != "0"),
             layer_index: std::sync::Mutex::new(std::collections::HashMap::new()),
             scene_cache: std::sync::Mutex::new(None),
             preview_f32_tiles: std::collections::HashMap::new(),
@@ -1496,6 +1497,8 @@ impl Renderer {
             fp_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             prep_cache: std::sync::Mutex::new(crate::prep_cache::PrepCache::new()),
             prep_cache_enabled: crate::prep_cache::prep_cache_enabled_from_env(),
+            vector_raster_cache_enabled: std::env::var_os("YANSHI_VECTOR_RASTER_CACHE")
+                .is_none_or(|v| v != "0"),
             layer_index: std::sync::Mutex::new(std::collections::HashMap::new()),
             scene_cache: std::sync::Mutex::new(None),
             preview_f32_tiles: std::collections::HashMap::new(),
