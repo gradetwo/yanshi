@@ -342,6 +342,7 @@ pub fn stamp_stroke_configured_on(
     coverage: Option<&dyn Fn(f64, f64) -> f32>,
     canvas: (u32, u32),
 ) -> usize {
+    reset_dab_cache_stroke();
     let spacing = brush.spacing_pixels();
     const SMOOTH_SUBDIVISIONS: usize = 8;
     let smoothed;
@@ -890,6 +891,9 @@ pub fn stamp_samples_from(
     stamps: &[(f64, f64, f64)],
     base_index: u64,
 ) -> usize {
+    if base_index == 0 {
+        reset_dab_cache_stroke();
+    }
     let _t_stamp = StampTimer(if stamp_probe_on() {
         Some(crate::probe::ProbeClock::now())
     } else {
