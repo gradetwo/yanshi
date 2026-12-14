@@ -1947,21 +1947,30 @@ impl Renderer {
         state: &DocumentState,
         dirty: &crate::dirty::DirtySet,
     ) -> Vec<TileKey> {
-        if dirty.kind != crate::dirty::DirtyKind::None {
+        let keys = crate::dirty::invalidated_tiles(&self.grid, state, dirty);
+        if dirty.kind == crate::dirty::DirtyKind::Full {
             self.preview_f32_tiles.clear();
             self.layer_split_cache = None;
             self.object_drag_split_cache = None;
             self.layer_stack_split_cache = None;
-            if dirty.kind == crate::dirty::DirtyKind::Full {
-                if let Ok(mut guard) = self.below.lock() {
-                    *guard = None;
-                }
-                if let Ok(mut guard) = self.above.lock() {
-                    *guard = None;
+            if let Ok(mut guard) = self.below.lock() {
+                *guard = None;
+            }
+            if let Ok(mut guard) = self.above.lock() {
+                *guard = None;
+            }
+        } else if dirty.kind != crate::dirty::DirtyKind::None {
+            for key in &keys {
+                self.preview_f32_tiles.remove(key);
+            }
+            self.invalidate_layer_split_for_tiles(&keys);
+            if let Some(drag) = self.object_drag_split_cache.as_mut() {
+                for key in &keys {
+                    drag.tiles.remove(key);
                 }
             }
+            self.invalidate_layer_stack_tiles(&keys);
         }
-        let keys = crate::dirty::invalidated_tiles(&self.grid, state, dirty);
         self.cache.invalidate(&keys);
         keys
     }
@@ -3984,7 +3993,7 @@ impl Renderer {
             .collect()
     }
 
-    /// 原地恢复撤销/重做瓦片快照（`Some` 直接写回缓存，`None` 移出缓存）并清理派生分片/预览缓冲。
+    /// 原地恢复撤销/重做瓦片快照（`Some` 直接写回缓存，`None` 移出缓存）并精准失效受影响瓦片的派生分片缓存。
     pub fn restore_tile_snapshot(&mut self, tiles: Vec<(TileKey, Option<Tile>)>) {
         if let Ok(mut guard) = self.below.lock() {
             *guard = None;
@@ -3993,9 +4002,10 @@ impl Renderer {
             *guard = None;
         }
         self.preview_f32_tiles.clear();
-        self.layer_split_cache = None;
         self.object_drag_split_cache = None;
-        self.layer_stack_split_cache = None;
+        let keys: Vec<TileKey> = tiles.iter().map(|(k, _)| *k).collect();
+        self.invalidate_layer_split_for_tiles(&keys);
+        self.invalidate_layer_stack_tiles(&keys);
         for (key, maybe_tile) in tiles {
             match maybe_tile {
                 Some(tile) => self.cache.insert(tile),
@@ -4035,6 +4045,16 @@ impl Renderer {
                 if let Some(tile_entry) = stack.tiles.get_mut(k) {
                     tile_entry.layers.remove(layer_id);
                 }
+            }
+        }
+    }
+
+    /// 精准失效 `layer_stack_split_cache` 中受 `keys` 影响的整块瓦片条目
+    /// （保留所有未受影响瓦片的整栈缓存）。
+    fn invalidate_layer_stack_tiles(&mut self, keys: &[TileKey]) {
+        if let Some(stack) = self.layer_stack_split_cache.as_mut() {
+            for k in keys {
+                stack.tiles.remove(k);
             }
         }
     }
@@ -5348,16 +5368,11 @@ impl Renderer {
             return Ok(false);
         }
         for &l in &alive_layers {
-            let vis = l.visible || self.options.include_hidden_layers;
+            let vis = effective_layer_factors(state, l).0 || self.options.include_hidden_layers;
             if !vis {
                 continue;
             }
-            if matches!(l.layer_type, yanshi_core::LayerType::LayerGroup)
-                || l.parent_id.is_some()
-                || l.clipping_mask
-                || l.style.is_some()
-                || l.transform != yanshi_core::Transform::IDENTITY
-            {
+            if l.style.is_some() || l.transform != yanshi_core::Transform::IDENTITY {
                 return Ok(false);
             }
         }
@@ -5367,16 +5382,17 @@ impl Renderer {
             return Ok(false);
         }
 
-        let target_keys: Vec<TileKey> = self
-            .grid
-            .keys_for_bbox(&dirty_bbox)
-            .into_iter()
+        let all_keys = self.grid.keys_for_bbox(&dirty_bbox);
+        let target_keys: Vec<TileKey> = all_keys
+            .iter()
+            .copied()
             .filter(|k| self.cache.contains_key(*k))
             .collect();
         if target_keys.is_empty() {
-            self.layer_split_cache = None;
             self.object_drag_split_cache = None;
-            self.layer_stack_split_cache = None;
+            self.invalidate_layer_split_for_tiles(&all_keys);
+            self.invalidate_layer_stack_for_tiles(&all_keys, old_layer_id);
+            self.invalidate_layer_stack_for_tiles(&all_keys, new_layer_id);
             self.advance_incremental_eligibility_version(prev_version, state_version);
             return Ok(true);
         }
@@ -5391,7 +5407,7 @@ impl Renderer {
             *guard = None;
         }
         self.preview_f32_tiles.clear();
-        self.layer_split_cache = None;
+        self.invalidate_layer_split_for_tiles(&target_keys);
         self.object_drag_split_cache = None;
 
         let mut stack_cache =
@@ -5607,17 +5623,32 @@ impl Renderer {
             }
         }
 
-        let layer_params: Vec<(&str, BlendMode, f32)> = visible_layers
+        let background = self
+            .options
+            .background
+            .or_else(|| parse_background(&state.background));
+        let bg_linear = background
+            .filter(|c| c[3] > 0)
+            .map(u8x4_to_linear_premul)
+            .unwrap_or([0.0; 4]);
+
+        let layer_params: Vec<(&str, BlendMode, f32, bool)> = visible_layers
             .iter()
             .filter_map(|&l| {
                 let opacity = effective_layer_factors(state, l).1 as f32;
                 if opacity <= 0.0 {
                     None
                 } else {
-                    Some((l.id.as_str(), BlendMode::from_name(&l.blend_mode), opacity))
+                    Some((
+                        l.id.as_str(),
+                        BlendMode::from_name(&l.blend_mode),
+                        opacity,
+                        l.clipping_mask,
+                    ))
                 }
             })
             .collect();
+        let any_clipping = layer_params.iter().any(|&(_, _, _, clip)| clip);
 
         let key_set: std::collections::HashSet<TileKey> = rects.keys().copied().collect();
         let max_workers = self.max_workers;
@@ -5625,6 +5656,11 @@ impl Renderer {
         let mut tile_refs = self.cache.tiles_mut_for_keys(&key_set);
         parallel_impl::parallel_for_chunks_mut(&mut tile_refs, max_workers, |chunk| {
             let mut scratch: Vec<f32> = Vec::new();
+            let mut clip_row: Vec<f32> = if any_clipping {
+                vec![0.0f32; tile_stride]
+            } else {
+                Vec::new()
+            };
             for (key, tile) in chunk.iter_mut() {
                 let Some(&(ix0, iy0, rw, rh)) = rects.get(key) else {
                     continue;
@@ -5635,8 +5671,14 @@ impl Renderer {
                 let sub_stride = (rw as usize) * 4;
                 let total = sub_stride * (rh as usize);
                 scratch.resize(total, 0.0);
-                scratch.fill(0.0);
-                for &(lid, mode, opacity) in &layer_params {
+                if bg_linear == [0.0; 4] {
+                    scratch.fill(0.0);
+                } else {
+                    for px in scratch.chunks_exact_mut(4) {
+                        px.copy_from_slice(&bg_linear);
+                    }
+                }
+                for &(lid, mode, opacity, clipping_mask) in &layer_params {
                     let Some(Some((buf, (lrx, lry, lrw, lrh)))) = tile_entry.layers.get(lid) else {
                         continue;
                     };
@@ -5648,13 +5690,22 @@ impl Renderer {
                         continue;
                     }
                     let src_px = buf.pixels();
-                    let span_w = (cx1 - cx0) as usize;
+                    let span_len = ((cx1 - cx0) as usize) * 4;
                     for y in cy0..cy1 {
                         let s_off = (y as usize) * tile_stride + (cx0 as usize) * 4;
                         let d_off = ((y - iy0) as usize) * sub_stride + ((cx0 - ix0) as usize) * 4;
-                        let src_row = &src_px[s_off..s_off + span_w * 4];
-                        let dst_row = &mut scratch[d_off..d_off + span_w * 4];
-                        if mode == BlendMode::Normal {
+                        let src_row = &src_px[s_off..s_off + span_len];
+                        let dst_row = &mut scratch[d_off..d_off + span_len];
+                        if clipping_mask {
+                            clip_row[..span_len].copy_from_slice(src_row);
+                            crate::simd::multiply_alpha_row(&mut clip_row[..span_len], dst_row);
+                            crate::simd::composite_blend_row(
+                                dst_row,
+                                &clip_row[..span_len],
+                                opacity,
+                                mode,
+                            );
+                        } else if mode == BlendMode::Normal {
                             crate::simd::composite_normal_row(dst_row, src_row, opacity);
                         } else {
                             crate::simd::composite_blend_row(dst_row, src_row, opacity, mode);
@@ -5689,8 +5740,6 @@ impl Renderer {
         if let Ok(mut guard) = self.above.lock() {
             *guard = None;
         }
-        self.object_drag_split_cache = None;
-        self.layer_stack_split_cache = None;
         let samples: Vec<(f64, f64, f64)> =
             tail_points.iter().map(|p| (p.x, p.y, p.pressure)).collect();
         let stamps = crate::geometry::dashed_line_from_tail(&samples, brush.dash, cursor);
@@ -5710,6 +5759,8 @@ impl Renderer {
                 }
             }
         }
+        self.object_drag_split_cache = None;
+        self.invalidate_layer_stack_for_tiles(&keys, layer_id);
 
         if self
             .layer_split_cache
@@ -6424,9 +6475,6 @@ impl Renderer {
         if let Ok(mut guard) = self.above.lock() {
             *guard = None;
         }
-        self.object_drag_split_cache = None;
-        self.layer_stack_split_cache = None;
-
         let brush_radius = size.max(1.0) / 2.0;
         let erase_hardness = hardness.clamp(0.0, 1.0);
         let strength = opacity.clamp(0.0, 1.0);
@@ -6461,6 +6509,8 @@ impl Renderer {
             .into_iter()
             .filter(|key| self.grid.contains(*key))
             .collect();
+        self.object_drag_split_cache = None;
+        self.invalidate_layer_stack_for_tiles(&keys, layer_id);
 
         if self
             .layer_split_cache
@@ -6866,8 +6916,8 @@ impl Renderer {
             .filter(|&k| self.cache.contains_key(k))
             .collect();
         if cached_keys.is_empty() {
-            self.layer_split_cache = None;
-            self.layer_stack_split_cache = None;
+            self.invalidate_layer_split_for_tiles(&keys);
+            self.invalidate_layer_stack_for_tiles(&keys, layer_id);
             self.advance_incremental_eligibility_version(prev_version, state_version);
             return Ok(true);
         }
@@ -7430,18 +7480,17 @@ impl Renderer {
 
     /// 交互预览尾段增量盖章（全精度 f32 瓦片工作集 + 紧致子矩形 f16/`rgba8_cache` 原地更新）：
     /// `tail_points` 须以「上一帧末点」开头（首帧传整段点列）；返回本次新增采样包围盒与触及的瓦片键。
+    #[allow(clippy::too_many_arguments)]
     pub fn stamp_preview_tail_subrect(
         &mut self,
         state: &DocumentState,
         store: &dyn BlobStore,
+        layer_id: &str,
         brush: &crate::brush::BrushSpec,
         tail_points: &[crate::brush::StrokePoint],
         cursor: &mut crate::geometry::StrokeCursor,
         state_version: u64,
     ) -> Result<(Option<Bbox>, Vec<TileKey>)> {
-        self.layer_split_cache = None;
-        self.object_drag_split_cache = None;
-        self.layer_stack_split_cache = None;
         if let Ok(mut guard) = self.below.lock() {
             *guard = None;
         }
@@ -7467,6 +7516,9 @@ impl Renderer {
                 }
             }
         }
+        self.object_drag_split_cache = None;
+        self.invalidate_layer_split_for_tiles(&keys);
+        self.invalidate_layer_stack_for_tiles(&keys, layer_id);
 
         // Ensure any newly entered uncached tile is rendered from `state` BEFORE mutating tiles.
         let uncached: Vec<TileKey> = keys

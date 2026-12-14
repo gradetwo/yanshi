@@ -501,10 +501,7 @@ impl Kernel {
         }
     }
 
-    fn reset_preview_incremental(&mut self) {
-        if self.preview_mode == yanshi_render::render::IncrementalStampMode::LayerSplit {
-            self.renderer.clear_layer_split_cache();
-        }
+    fn reset_preview_incremental_fields(&mut self) {
         self.preview_mode = yanshi_render::render::IncrementalStampMode::None;
         self.preview_layer_id = None;
         self.preview_brush = None;
@@ -513,6 +510,13 @@ impl Kernel {
         self.preview_pre_tiles.clear();
         self.preview_snapshot_overflow = false;
         self.renderer.clear_preview_f32_tiles();
+    }
+
+    fn reset_preview_incremental(&mut self) {
+        if self.preview_mode == yanshi_render::render::IncrementalStampMode::LayerSplit {
+            self.renderer.clear_layer_split_cache();
+        }
+        self.reset_preview_incremental_fields();
     }
 
     /// 设置/更新**本地待提交覆盖层**（13.3 乐观渲染）。
@@ -765,6 +769,7 @@ impl Kernel {
                                 .stamp_preview_tail_subrect(
                                     &self.state,
                                     &self.store,
+                                    layer_id,
                                     &brush,
                                     tail,
                                     &mut cursor,
@@ -829,6 +834,7 @@ impl Kernel {
                             .stamp_preview_tail_subrect(
                                 &self.state,
                                 &self.store,
+                                layer_id,
                                 &brush,
                                 inc,
                                 &mut cursor,
@@ -1042,17 +1048,20 @@ impl Kernel {
                             self.capture_preview_pre_tiles(tail, &brush);
                             match prev_mode {
                                 yanshi_render::render::IncrementalStampMode::TopDirect => {
-                                    let _ = self
-                                        .renderer
-                                        .stamp_preview_tail_subrect(
-                                            &self.state,
-                                            &self.store,
-                                            &brush,
-                                            tail,
-                                            cursor,
-                                            self.state_version,
-                                        )
-                                        .map_err(render_error)?;
+                                    if let Some(lid_str) = lid {
+                                        let _ = self
+                                            .renderer
+                                            .stamp_preview_tail_subrect(
+                                                &self.state,
+                                                &self.store,
+                                                lid_str,
+                                                &brush,
+                                                tail,
+                                                cursor,
+                                                self.state_version,
+                                            )
+                                            .map_err(render_error)?;
+                                    }
                                 }
                                 yanshi_render::render::IncrementalStampMode::LayerSplit => {
                                     if let Some(lid_str) = lid {
@@ -1294,7 +1303,9 @@ impl Kernel {
             && !self.preview_pre_tiles.is_empty();
         if can_restore {
             let snaps = self.preview_pre_tiles.drain().collect::<Vec<_>>();
-            self.reset_preview_incremental();
+            // `restore_tile_snapshot` surgically invalidates only the restored preview tiles
+            // from `layer_split_cache` / `layer_stack_split_cache`, preserving untouched tiles.
+            self.reset_preview_incremental_fields();
             self.renderer.restore_tile_snapshot(snaps);
             return self.remove_preview_bbox();
         }
@@ -1549,7 +1560,7 @@ impl Kernel {
     fn invalidate_bbox(&mut self, bbox: Option<Bbox>) {
         let Some(bbox) = bbox else { return };
         let keys = self.renderer.grid().keys_for_bbox(&bbox);
-        self.renderer.cache_mut().invalidate(&keys);
+        let _ = self.renderer.invalidate_tiles(&keys);
     }
 
     /// 写入宿主 blob（设计 6.3：blob 先行），返回 CAS 哈希。
@@ -8277,5 +8288,279 @@ mod direct_render_tests {
             serde_json::json!({"layer_id": "L1", "key": "opacity", "value": 0.7}),
         );
         assert_cold_eq(&mut k, &log, "L1 opacity after surgical ObjectDrag");
+    }
+
+    #[test]
+    fn zero_eviction_b83_preview_undo_and_cross_layer_group_clip() {
+        use yanshi_core::AtomKind;
+        let mut k = Kernel::new("doc_b83", 128, 512, 256, 64 * 1024 * 1024).unwrap();
+        let mut log: Vec<Atom> = Vec::new();
+        let mut seq = 1u64;
+        let full = Bbox::new(0.0, 0.0, 512.0, 256.0);
+
+        let make_atom = |seq: &mut u64, kind: AtomKind, payload: Value| -> Atom {
+            let s = *seq;
+            *seq += 1;
+            let mut a = Atom::new(kind, "human:test", "s1", payload);
+            a.id = format!("b83_{s}");
+            a.seq = 0;
+            a
+        };
+
+        let mut push =
+            |k: &mut Kernel, log: &mut Vec<Atom>, kind: AtomKind, payload: Value| -> String {
+                let a = make_atom(&mut seq, kind, payload);
+                let id = a.id.clone();
+                k.apply_atom(a.clone()).unwrap();
+                log.push(a);
+                id
+            };
+
+        let assert_cold_eq = |k: &mut Kernel, log: &[Atom], label: &str| {
+            let misses_before = k.stats().cache_misses;
+            let hot = k.render_region_rgba(full).expect("hot");
+            let misses_after = k.stats().cache_misses;
+            assert_eq!(
+                misses_after, misses_before,
+                "{label}: must incur 0 tile cache misses (0 evictions)"
+            );
+            let mut cold = Kernel::new("doc_b83", 128, 512, 256, 64 * 1024 * 1024).unwrap();
+            for a in log {
+                cold.apply_atom(a.clone()).expect("cold apply");
+            }
+            let expected = cold.render_region_rgba(full).expect("cold");
+            assert_eq!(hot.len(), expected.len(), "{label}: length mismatch");
+            let max_diff = hot
+                .iter()
+                .zip(expected.iter())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                max_diff <= 1,
+                "{label}: pixel mismatch (max_diff={max_diff})"
+            );
+        };
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateDocument,
+            serde_json::json!({
+                "doc_id": "doc_b83",
+                "width": 512,
+                "height": 256,
+                "background": [240, 236, 228, 255]
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "G1", "name": "Group", "layer_type": "layer_group", "z_index": 0, "opacity": 0.9}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L1", "name": "Base", "parent_id": "G1", "z_index": 1, "blend_mode": "multiply", "opacity": 0.85}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L2", "name": "Clip", "parent_id": "G1", "z_index": 2, "clipping_mask": true, "opacity": 0.8}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L3", "name": "Top", "z_index": 3}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_base",
+                "layer_id": "L1",
+                "points": [[60.0, 60.0, 1.0], [200.0, 180.0, 1.0]],
+                "size": 36.0,
+                "hardness": 0.8,
+                "opacity": 0.95,
+                "spacing": 0.2,
+                "color": [0.85, 0.3, 0.2, 1.0]
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_clip",
+                "layer_id": "L2",
+                "points": [[80.0, 40.0, 1.0], [180.0, 200.0, 1.0]],
+                "size": 28.0,
+                "hardness": 0.7,
+                "opacity": 0.9,
+                "spacing": 0.2,
+                "color": [0.15, 0.45, 0.9, 1.0]
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_top",
+                "layer_id": "L3",
+                "points": [[300.0, 60.0, 1.0], [440.0, 180.0, 1.0]],
+                "size": 20.0,
+                "hardness": 0.85,
+                "opacity": 1.0,
+                "spacing": 0.2,
+                "color": [0.1, 0.7, 0.35, 1.0]
+            }),
+        );
+
+        // Warm tile cache + layer_stack_split_cache.
+        let _ = k.render_region_rgba(full).expect("warm");
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"layer_id": "G1", "key": "opacity", "value": 0.8}),
+        );
+        assert!(k.renderer.has_layer_stack_split_cache());
+        assert_cold_eq(&mut k, &log, "warm layer_stack_split_cache");
+
+        // 1. Live TopDirect preview -> commit_preview preserves layer_stack_split_cache.
+        let p1 = serde_json::json!({
+            "type": "stroke",
+            "layer_id": "L3",
+            "points": [[310.0, 50.0, 1.0], [340.0, 80.0, 1.0]],
+            "size": 12.0,
+            "hardness": 0.8,
+            "opacity": 1.0,
+            "spacing": 0.2,
+            "color": [0.9, 0.1, 0.2, 1.0]
+        });
+        let p2 = serde_json::json!({
+            "type": "stroke",
+            "layer_id": "L3",
+            "points": [[310.0, 50.0, 1.0], [340.0, 80.0, 1.0], [370.0, 110.0, 1.0]],
+            "size": 12.0,
+            "hardness": 0.8,
+            "opacity": 1.0,
+            "spacing": 0.2,
+            "color": [0.9, 0.1, 0.2, 1.0]
+        });
+        let _ = k.extend_preview_stroke(&p1.to_string()).expect("preview 1");
+        let _ = k.extend_preview_stroke(&p2.to_string()).expect("preview 2");
+        assert!(
+            k.renderer.has_layer_stack_split_cache(),
+            "TopDirect live preview must preserve layer_stack_split_cache"
+        );
+        let mut commit_atom = Atom::new(
+            AtomKind::DrawStroke,
+            "human:test",
+            "s1",
+            serde_json::json!({
+                "object_id": "s_live_top",
+                "layer_id": "L3",
+                "points": [[310.0, 50.0, 1.0], [340.0, 80.0, 1.0], [370.0, 110.0, 1.0]],
+                "size": 12.0,
+                "hardness": 0.8,
+                "opacity": 1.0,
+                "spacing": 0.2,
+                "color": [0.9, 0.1, 0.2, 1.0]
+            }),
+        );
+        commit_atom.id = "b83_commit_live".to_owned();
+        let commit_id = commit_atom.id.clone();
+        log.push(commit_atom.clone());
+        let commit_json = serde_json::to_string(&commit_atom).unwrap();
+        k.commit_preview(&commit_json).expect("commit preview");
+        assert!(k.renderer.has_layer_stack_split_cache());
+        assert_cold_eq(&mut k, &log, "TopDirect preview commit");
+
+        // 2. LIFO Revert + Reapply via restore_tile_snapshot preserves layer_stack_split_cache.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Revert,
+            serde_json::json!({"target": commit_id}),
+        );
+        assert!(
+            k.renderer.has_layer_stack_split_cache(),
+            "LIFO Revert restore_tile_snapshot must preserve layer_stack_split_cache"
+        );
+        assert_cold_eq(&mut k, &log, "LIFO Revert of TopDirect stroke");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Reapply,
+            serde_json::json!({"target": commit_id}),
+        );
+        assert!(
+            k.renderer.has_layer_stack_split_cache(),
+            "LIFO Reapply restore_tile_snapshot must preserve layer_stack_split_cache"
+        );
+        assert_cold_eq(&mut k, &log, "LIFO Reapply of TopDirect stroke");
+
+        // 3. LayerSplit live preview cancelled via clear_preview preserves layer_stack_split_cache.
+        let p_mid = serde_json::json!({
+            "type": "stroke",
+            "layer_id": "L1",
+            "points": [[90.0, 90.0, 1.0], [130.0, 130.0, 1.0]],
+            "size": 16.0,
+            "hardness": 0.7,
+            "opacity": 0.9,
+            "spacing": 0.2,
+            "color": [0.2, 0.8, 0.3, 1.0]
+        });
+        let _ = k
+            .extend_preview_stroke(&p_mid.to_string())
+            .expect("preview mid");
+        assert!(
+            k.renderer.has_layer_stack_split_cache(),
+            "LayerSplit live preview must preserve layer_stack_split_cache"
+        );
+        let _ = k.clear_preview();
+        assert!(
+            k.renderer.has_layer_stack_split_cache(),
+            "clear_preview restore_tile_snapshot must preserve layer_stack_split_cache"
+        );
+        assert_cold_eq(&mut k, &log, "after LayerSplit clear_preview");
+
+        // 4. Cross-layer move inside LayerGroup + clipping_mask + Multiply + non-transparent bg.
+        let move_id = push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"object_id": "s_clip", "key": "layer_id", "value": "L3"}),
+        );
+        assert_cold_eq(
+            &mut k,
+            &log,
+            "cross-layer move out of clipping_mask LayerGroup",
+        );
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Revert,
+            serde_json::json!({"target": move_id}),
+        );
+        assert_cold_eq(&mut k, &log, "Revert cross-layer move");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Reapply,
+            serde_json::json!({"target": move_id}),
+        );
+        assert_cold_eq(&mut k, &log, "Reapply cross-layer move");
     }
 }
