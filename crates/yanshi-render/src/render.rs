@@ -5037,22 +5037,49 @@ impl Renderer {
         let tile_side = self.grid.tile_size();
         let tile_stride = (tile_side as usize) * 4;
 
-        for &key in &target_keys {
-            let bounds = self.grid.bounds(key);
-            let tile_x = bounds.x as i64;
-            let tile_y = bounds.y as i64;
-            let already_built = self
-                .layer_split_cache
-                .as_ref()
-                .is_some_and(|c| c.tiles.contains_key(&key));
-
-            if !already_built {
-                let split_tile =
-                    self.build_layer_split_tile(state, store, key, layer_id, &scene)?;
+        let missing_keys: Vec<TileKey> = target_keys
+            .iter()
+            .copied()
+            .filter(|k| {
+                !self
+                    .layer_split_cache
+                    .as_ref()
+                    .is_some_and(|c| c.tiles.contains_key(k))
+            })
+            .collect();
+        let freshly_built: std::collections::HashSet<TileKey> =
+            missing_keys.iter().copied().collect();
+        if missing_keys.len() == 1 {
+            let key = missing_keys[0];
+            let split_tile = self.build_layer_split_tile(state, store, key, layer_id, &scene)?;
+            if let Some(cache) = self.layer_split_cache.as_mut() {
+                cache.tiles.insert(key, split_tile);
+            }
+        } else if missing_keys.len() > 1 {
+            let mut built: Vec<(TileKey, Option<Result<LayerSplitTile>>)> =
+                missing_keys.iter().copied().map(|k| (k, None)).collect();
+            let this = &*self;
+            let scene_ref = &scene;
+            parallel_impl::parallel_for_chunks_mut(&mut built, self.max_workers, |chunk| {
+                for slot in chunk.iter_mut() {
+                    slot.1 = Some(
+                        this.build_layer_split_tile(state, store, slot.0, layer_id, scene_ref),
+                    );
+                }
+            });
+            for (key, res) in built {
+                let split_tile = res.expect("populated")?;
                 if let Some(cache) = self.layer_split_cache.as_mut() {
                     cache.tiles.insert(key, split_tile);
                 }
             }
+        }
+
+        for &key in &target_keys {
+            let bounds = self.grid.bounds(key);
+            let tile_x = bounds.x as i64;
+            let tile_y = bounds.y as i64;
+            let already_built = !freshly_built.contains(&key);
 
             let ix0 = (dirty_bbox.x.floor() as i64 - tile_x).clamp(0, tile_side as i64) as u32;
             let iy0 = (dirty_bbox.y.floor() as i64 - tile_y).clamp(0, tile_side as i64) as u32;
@@ -6284,6 +6311,7 @@ impl Renderer {
             .collect();
         if cached_keys.is_empty() {
             self.layer_split_cache = None;
+            self.layer_stack_split_cache = None;
             self.advance_incremental_eligibility_version(prev_version, state_version);
             return Ok(true);
         }
@@ -6346,14 +6374,38 @@ impl Renderer {
                     tiles: std::collections::HashMap::new(),
                 });
             }
-            for key in missing_tiles {
-                let split_tile =
-                    self.build_object_drag_split_tile(state, store, key, layer_id, before, &scene)?;
-                if let Some(cache) = self.object_drag_split_cache.as_mut() {
-                    if cache.tiles.len() >= MAX_LAYER_SPLIT_TILES {
-                        cache.tiles.clear();
+            if missing_tiles.len() <= 1 {
+                for key in missing_tiles {
+                    let split_tile = self.build_object_drag_split_tile(
+                        state, store, key, layer_id, before, &scene,
+                    )?;
+                    if let Some(cache) = self.object_drag_split_cache.as_mut() {
+                        if cache.tiles.len() >= MAX_LAYER_SPLIT_TILES {
+                            cache.tiles.clear();
+                        }
+                        cache.tiles.insert(key, split_tile);
                     }
-                    cache.tiles.insert(key, split_tile);
+                }
+            } else {
+                let mut built: Vec<(TileKey, Option<Result<LayerSplitTile>>)> =
+                    missing_tiles.iter().copied().map(|k| (k, None)).collect();
+                let this = &*self;
+                let scene_ref = &scene;
+                parallel_impl::parallel_for_chunks_mut(&mut built, self.max_workers, |chunk| {
+                    for slot in chunk.iter_mut() {
+                        slot.1 = Some(this.build_object_drag_split_tile(
+                            state, store, slot.0, layer_id, before, scene_ref,
+                        ));
+                    }
+                });
+                for (key, res) in built {
+                    let split_tile = res.expect("populated")?;
+                    if let Some(cache) = self.object_drag_split_cache.as_mut() {
+                        if cache.tiles.len() >= MAX_LAYER_SPLIT_TILES {
+                            cache.tiles.clear();
+                        }
+                        cache.tiles.insert(key, split_tile);
+                    }
                 }
             }
         }

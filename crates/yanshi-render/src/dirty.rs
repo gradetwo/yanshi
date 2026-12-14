@@ -766,6 +766,11 @@ fn dirty_for_property_snap(
         .get("key")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if (atom.object_id().is_none() && matches!(key, "name" | "locked"))
+        || (atom.object_id().is_some() && key == "locked")
+    {
+        return DirtySet::none();
+    }
     let structural = STRUCTURE_PROPERTIES.contains(&key);
     if !structural {
         return if atom.object_id().is_some() {
@@ -1171,6 +1176,11 @@ fn dirty_for_property(
         .get("key")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if (atom.object_id().is_none() && matches!(key, "name" | "locked"))
+        || (atom.object_id().is_some() && key == "locked")
+    {
+        return DirtySet::none();
+    }
     let structural = STRUCTURE_PROPERTIES.contains(&key);
     if !structural {
         return if atom.object_id().is_some() {

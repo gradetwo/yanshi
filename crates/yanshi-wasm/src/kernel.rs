@@ -1370,6 +1370,60 @@ impl Kernel {
         } else {
             None
         };
+        let prev_empty_create_layer: Option<String> =
+            if !self.has_preview() {
+                let create_src = if atom.kind == yanshi_core::AtomKind::CreateLayer {
+                    Some(&atom)
+                } else if matches!(
+                    atom.kind,
+                    yanshi_core::AtomKind::Revert | yanshi_core::AtomKind::Reapply
+                ) {
+                    atom.target_atom()
+                        .and_then(|tid| self.log.get(tid))
+                        .filter(|t| t.kind == yanshi_core::AtomKind::CreateLayer)
+                } else {
+                    None
+                };
+                create_src.and_then(|ca| {
+                    let lid = ca.layer_id()?;
+                    let has_refs =
+                        self.state
+                            .objects
+                            .values()
+                            .any(|o| o.deleted_by.is_none() && o.layer_id == lid)
+                            || self.state.layers.values().any(|l| {
+                                l.deleted_by.is_none() && l.parent_id.as_deref() == Some(lid)
+                            });
+                    if has_refs {
+                        None
+                    } else {
+                        Some(lid.to_owned())
+                    }
+                })
+            } else {
+                None
+            };
+        let prev_supersede_layer: Option<(String, String)> = if !self.has_preview() {
+            let sup_src = if atom.kind == yanshi_core::AtomKind::Supersede {
+                Some(&atom)
+            } else if matches!(
+                atom.kind,
+                yanshi_core::AtomKind::Revert | yanshi_core::AtomKind::Reapply
+            ) {
+                atom.target_atom()
+                    .and_then(|tid| self.log.get(tid))
+                    .filter(|t| t.kind == yanshi_core::AtomKind::Supersede)
+            } else {
+                None
+            };
+            sup_src.and_then(|sa| {
+                let oid = sa.object_id()?;
+                let obj = self.state.objects.get(oid)?;
+                Some((oid.to_owned(), obj.layer_id.clone()))
+            })
+        } else {
+            None
+        };
         let prev_version = self.state_version;
         let need_prev = yanshi_core::fold::atom_needs_previous_state(atom.kind);
         let previous = if need_prev {
@@ -1717,16 +1771,22 @@ impl Kernel {
                     None
                 };
                 if let Some(prop_atom) = prop_source {
+                    let key = prop_atom.payload.get("key").and_then(Value::as_str);
                     if prop_atom.payload.get("object_id").is_none() {
                         let layer_id = prop_atom.payload.get("layer_id").and_then(Value::as_str);
-                        let key = prop_atom.payload.get("key").and_then(Value::as_str);
-                        if let (Some(lid), Some("opacity" | "blend_mode" | "visible")) =
-                            (layer_id, key)
-                        {
-                            let recomposited = if self.renderer.has_layer_stack_split_cache()
-                                && !self.renderer.layer_split_cache_matches(lid)
-                            {
-                                self.renderer
+                        match (layer_id, key) {
+                            (Some(_), Some("name" | "locked")) => {
+                                self.renderer.advance_incremental_eligibility_version(
+                                    prev_version,
+                                    self.state_version,
+                                );
+                                incremental_tiles = Some(Vec::new());
+                                stamped_incrementally = true;
+                                handled_undo_redo = true;
+                            }
+                            (Some(_), Some("z_index")) => {
+                                if self
+                                    .renderer
                                     .recomposite_cached_tiles_for_layer_stack(
                                         &self.state,
                                         &self.store,
@@ -1735,22 +1795,113 @@ impl Kernel {
                                         true,
                                     )
                                     .map_err(render_error)?
-                            } else {
-                                self.renderer
-                                    .recomposite_cached_tiles_for_layer_property(
-                                        &self.state,
-                                        &self.store,
-                                        lid,
-                                        prev_version,
-                                        self.state_version,
-                                    )
-                                    .map_err(render_error)?
-                            };
-                            if recomposited {
-                                self.clear_undo_redo_snapshots();
-                                stamped_incrementally = true;
+                                {
+                                    self.clear_undo_redo_snapshots();
+                                    stamped_incrementally = true;
+                                }
+                            }
+                            (Some(lid), Some("opacity" | "blend_mode" | "visible")) => {
+                                let recomposited = if self.renderer.has_layer_stack_split_cache()
+                                    && !self.renderer.layer_split_cache_matches(lid)
+                                {
+                                    self.renderer
+                                        .recomposite_cached_tiles_for_layer_stack(
+                                            &self.state,
+                                            &self.store,
+                                            prev_version,
+                                            self.state_version,
+                                            true,
+                                        )
+                                        .map_err(render_error)?
+                                } else {
+                                    self.renderer
+                                        .recomposite_cached_tiles_for_layer_property(
+                                            &self.state,
+                                            &self.store,
+                                            lid,
+                                            prev_version,
+                                            self.state_version,
+                                        )
+                                        .map_err(render_error)?
+                                };
+                                if recomposited {
+                                    self.clear_undo_redo_snapshots();
+                                    stamped_incrementally = true;
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else if let Some(oid) =
+                        prop_atom.payload.get("object_id").and_then(Value::as_str)
+                    {
+                        if key == Some("locked") {
+                            self.renderer.advance_incremental_eligibility_version(
+                                prev_version,
+                                self.state_version,
+                            );
+                            incremental_tiles = Some(Vec::new());
+                            stamped_incrementally = true;
+                            handled_undo_redo = true;
+                        } else if key == Some("z_index") {
+                            if let Some(obj) = self.state.objects.get(oid) {
+                                if obj.deleted_by.is_none() {
+                                    let lid = obj.layer_id.clone();
+                                    if let Some(b) = yanshi_render::object_bbox(obj) {
+                                        let padded = Bbox::new(
+                                            (b.x - 1.0).max(0.0),
+                                            (b.y - 1.0).max(0.0),
+                                            b.w + 2.0,
+                                            b.h + 2.0,
+                                        );
+                                        if self
+                                            .renderer
+                                            .recomposite_cached_tiles_for_layer_reorder_objects(
+                                                &self.state,
+                                                &self.store,
+                                                &lid,
+                                                padded,
+                                                prev_version,
+                                                self.state_version,
+                                            )
+                                            .map_err(render_error)?
+                                        {
+                                            self.clear_undo_redo_snapshots();
+                                            stamped_incrementally = true;
+                                        }
+                                    }
+                                }
                             }
                         }
+                    }
+                }
+            }
+            if !stamped_incrementally {
+                if let Some(ref lid) = prev_empty_create_layer {
+                    let still_empty =
+                        !self
+                            .state
+                            .objects
+                            .values()
+                            .any(|o| o.deleted_by.is_none() && o.layer_id == *lid)
+                            && !self.state.layers.values().any(|l| {
+                                l.deleted_by.is_none() && l.parent_id.as_deref() == Some(lid)
+                            });
+                    let simple_layer = self.state.layers.get(lid).is_none_or(|l| {
+                        matches!(l.layer_type, yanshi_core::LayerType::Raster)
+                            && l.parent_id.is_none()
+                            && !l.clipping_mask
+                            && l.mask_id.is_none()
+                            && l.style.is_none()
+                            && l.transform == yanshi_core::Transform::IDENTITY
+                    });
+                    if still_empty && simple_layer {
+                        self.renderer.advance_incremental_eligibility_version(
+                            prev_version,
+                            self.state_version,
+                        );
+                        incremental_tiles = Some(Vec::new());
+                        stamped_incrementally = true;
+                        handled_undo_redo = true;
                     }
                 }
             }
@@ -1910,14 +2061,28 @@ impl Kernel {
                 let is_object_drag_target = |a: &Atom| -> bool {
                     match a.kind {
                         yanshi_core::AtomKind::Move | yanshi_core::AtomKind::Transform => true,
+                        yanshi_core::AtomKind::Supersede => {
+                            a.payload.get("object_id").and_then(Value::as_str).is_some()
+                                && a.payload.get("z_index").is_none()
+                        }
                         yanshi_core::AtomKind::Tombstone => {
                             a.payload.get("object_id").and_then(Value::as_str).is_some()
                         }
                         yanshi_core::AtomKind::SetProperty => {
                             a.payload.get("object_id").and_then(Value::as_str).is_some()
-                                && matches!(
+                                && !matches!(
                                     a.payload.get("key").and_then(Value::as_str),
-                                    Some("visible" | "enabled")
+                                    Some(
+                                        "layer_id"
+                                            | "z_index"
+                                            | "type"
+                                            | "style_id"
+                                            | "mask_id"
+                                            | "master_ref"
+                                            | "group_transform"
+                                            | "sync_policy"
+                                            | "locked"
+                                    )
                                 )
                         }
                         _ => false,
@@ -1939,31 +2104,65 @@ impl Kernel {
                 if let (Some(drag_atom), Some(dirty_bbox)) = (drag_source, dirty.bbox) {
                     if let Some(oid) = drag_atom.payload.get("object_id").and_then(Value::as_str) {
                         if let Some(obj) = self.state.objects.get(oid) {
-                            let lid = obj.layer_id.clone();
-                            let tight_bbox = if matches!(
-                                drag_atom.kind,
-                                yanshi_core::AtomKind::Tombstone
-                                    | yanshi_core::AtomKind::SetProperty
-                            ) {
-                                yanshi_render::object_bbox(obj).unwrap_or(dirty_bbox)
+                            let same_layer = if drag_atom.kind == yanshi_core::AtomKind::Supersede {
+                                prev_supersede_layer.as_ref().is_some_and(|(poid, plid)| {
+                                    poid == oid && *plid == obj.layer_id
+                                })
                             } else {
-                                dirty_bbox
+                                true
                             };
-                            if self
-                                .renderer
-                                .recomposite_cached_tiles_for_object_drag(
-                                    &self.state,
-                                    &self.store,
-                                    &lid,
-                                    oid,
-                                    tight_bbox,
-                                    prev_version,
-                                    self.state_version,
-                                )
-                                .map_err(render_error)?
-                            {
-                                self.clear_undo_redo_snapshots();
-                                stamped_incrementally = true;
+                            if same_layer {
+                                let lid = obj.layer_id.clone();
+                                let tight_bbox =
+                                    if matches!(drag_atom.kind, yanshi_core::AtomKind::Tombstone)
+                                        || (drag_atom.kind == yanshi_core::AtomKind::SetProperty
+                                            && matches!(
+                                                drag_atom
+                                                    .payload
+                                                    .get("key")
+                                                    .and_then(Value::as_str),
+                                                Some("visible" | "enabled")
+                                            ))
+                                    {
+                                        yanshi_render::object_bbox(obj).unwrap_or(dirty_bbox)
+                                    } else {
+                                        dirty_bbox
+                                    };
+                                let mut ok = self
+                                    .renderer
+                                    .recomposite_cached_tiles_for_object_drag(
+                                        &self.state,
+                                        &self.store,
+                                        &lid,
+                                        oid,
+                                        tight_bbox,
+                                        prev_version,
+                                        self.state_version,
+                                    )
+                                    .map_err(render_error)?;
+                                if !ok {
+                                    let padded = Bbox::new(
+                                        (tight_bbox.x - 2.0).max(0.0),
+                                        (tight_bbox.y - 2.0).max(0.0),
+                                        tight_bbox.w + 4.0,
+                                        tight_bbox.h + 4.0,
+                                    );
+                                    ok = self
+                                        .renderer
+                                        .recomposite_cached_tiles_for_layer_reorder_objects(
+                                            &self.state,
+                                            &self.store,
+                                            &lid,
+                                            padded,
+                                            prev_version,
+                                            self.state_version,
+                                        )
+                                        .map_err(render_error)?;
+                                }
+                                if ok {
+                                    self.clear_undo_redo_snapshots();
+                                    stamped_incrementally = true;
+                                }
                             }
                         }
                     }
@@ -5193,6 +5392,371 @@ mod direct_render_tests {
                 "u1",
                 "s1",
                 json!({"target": r1_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+
+        assert_eq!(
+            kernel.stats().cache_misses,
+            misses_before,
+            "expected 0 cache misses"
+        );
+        assert_eq!(
+            kernel.fold_counters().1,
+            full_folds_before,
+            "expected 0 full folds"
+        );
+    }
+
+    #[test]
+    fn zero_eviction_b75_props_create_layer_supersede_are_byte_exact() {
+        let mut kernel = Kernel::new("doc_b75_test", 128, 256, 256, 16 * 1024 * 1024).unwrap();
+        let mut atoms: Vec<Atom> = Vec::new();
+        let full = Bbox::new(0.0, 0.0, 256.0, 256.0);
+
+        let setup = vec![
+            Atom::new(
+                yanshi_core::AtomKind::CreateDocument,
+                "u1",
+                "s1",
+                json!({"document_id": "doc_b75_test", "width": 256, "height": 256, "background": "#faf6f0"}),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::CreateLayer,
+                "u1",
+                "s1",
+                json!({"layer_id": "L0", "name": "L0", "z_index": 0, "blend_mode": "normal", "opacity": 0.9}),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::CreateLayer,
+                "u1",
+                "s1",
+                json!({"layer_id": "L1", "name": "L1", "z_index": 10, "blend_mode": "multiply", "opacity": 0.75}),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::CreateLayer,
+                "u1",
+                "s1",
+                json!({"layer_id": "L2", "name": "L2", "z_index": 20, "blend_mode": "normal", "opacity": 0.85}),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawShape,
+                "u1",
+                "s1",
+                json!({
+                    "object_id": "base_rect",
+                    "layer_id": "L0",
+                    "z_index": 1,
+                    "shape": "rect",
+                    "geometry": {"x": 20.0, "y": 20.0, "w": 180.0, "h": 180.0},
+                    "fill": "#2980b9",
+                    "opacity": 0.8,
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawShape,
+                "u1",
+                "s1",
+                json!({
+                    "object_id": "mid_a",
+                    "layer_id": "L1",
+                    "z_index": 10,
+                    "shape": "rect",
+                    "geometry": {"x": 50.0, "y": 50.0, "w": 120.0, "h": 120.0},
+                    "fill": "#c0392b",
+                    "opacity": 0.85,
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawShape,
+                "u1",
+                "s1",
+                json!({
+                    "object_id": "mid_b",
+                    "layer_id": "L1",
+                    "z_index": 20,
+                    "shape": "rect",
+                    "geometry": {"x": 80.0, "y": 80.0, "w": 120.0, "h": 120.0},
+                    "fill": "#27ae60",
+                    "opacity": 0.85,
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawShape,
+                "u1",
+                "s1",
+                json!({
+                    "object_id": "top_rect",
+                    "layer_id": "L2",
+                    "z_index": 1,
+                    "shape": "rect",
+                    "geometry": {"x": 100.0, "y": 40.0, "w": 100.0, "h": 140.0},
+                    "fill": "#8e44ad",
+                    "opacity": 0.5,
+                }),
+            ),
+        ];
+        for mut a in setup {
+            a.seq = (atoms.len() as u64) + 1;
+            atoms.push(a.clone());
+            kernel.apply_atom(a).unwrap();
+        }
+        let _ = kernel.render_region(full).unwrap();
+
+        let misses_before = kernel.stats().cache_misses;
+        let full_folds_before = kernel.fold_counters().1;
+
+        let push_and_check = |mut a: Atom, atoms: &mut Vec<Atom>, kernel: &mut Kernel| -> String {
+            a.seq = (atoms.len() as u64) + 1;
+            let id = a.id.clone();
+            atoms.push(a.clone());
+            kernel.apply_atom(a).unwrap();
+            let got = kernel.render_region(full).unwrap();
+            let mut cold = Kernel::new("doc_b75_test", 128, 256, 256, 16 * 1024 * 1024).unwrap();
+            for ca in atoms.iter() {
+                cold.apply_atom(ca.clone()).unwrap();
+            }
+            let expected = cold.render_region(full).unwrap();
+            assert_eq!(got.rgba8, expected.rgba8, "mismatch after atom {id}");
+            id
+        };
+
+        // 1. Layer name + locked + Revert/Reapply
+        let name_id = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::SetProperty,
+                "u1",
+                "s1",
+                json!({"layer_id": "L1", "key": "name", "value": "Renamed"}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        let lock_id = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::SetProperty,
+                "u1",
+                "s1",
+                json!({"layer_id": "L1", "key": "locked", "value": true}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": lock_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": name_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u1",
+                "s1",
+                json!({"target": name_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+
+        // 2. Empty CreateLayer + Revert + Reapply
+        let tmp_layer_id = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::CreateLayer,
+                "u1",
+                "s1",
+                json!({"layer_id": "L_tmp", "name": "Tmp", "z_index": 99}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": tmp_layer_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u1",
+                "s1",
+                json!({"target": tmp_layer_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+
+        // 3. Layer z_index + Revert + Reapply
+        let lz_id = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::SetProperty,
+                "u1",
+                "s1",
+                json!({"layer_id": "L1", "key": "z_index", "value": 30}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": lz_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u1",
+                "s1",
+                json!({"target": lz_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+
+        // 4. Object fill + opacity + locked + Revert/Reapply
+        let fill_id = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::SetProperty,
+                "u1",
+                "s1",
+                json!({"object_id": "mid_b", "key": "fill", "value": "#f39c12"}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        let obj_lock_id = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::SetProperty,
+                "u1",
+                "s1",
+                json!({"object_id": "mid_b", "key": "locked", "value": true}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": obj_lock_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": fill_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u1",
+                "s1",
+                json!({"target": fill_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+
+        // 5. Object Supersede + Revert + Reapply
+        let sup_id = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Supersede,
+                "u1",
+                "s1",
+                json!({
+                    "object_id": "mid_b",
+                    "data": {
+                        "shape": "rect",
+                        "geometry": {"x": 60.0, "y": 60.0, "w": 130.0, "h": 110.0},
+                        "fill": "#16a085",
+                        "opacity": 0.7,
+                    }
+                }),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": sup_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u1",
+                "s1",
+                json!({"target": sup_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+
+        // 6. Object z_index + Revert + Reapply
+        let oz_id = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::SetProperty,
+                "u1",
+                "s1",
+                json!({"object_id": "mid_b", "key": "z_index", "value": 5}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": oz_id}),
+            ),
+            &mut atoms,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u1",
+                "s1",
+                json!({"target": oz_id}),
             ),
             &mut atoms,
             &mut kernel,

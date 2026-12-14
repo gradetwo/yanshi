@@ -594,6 +594,12 @@ impl IncrementalFolder {
             AtomKind::ReorderObjects => {
                 return self.fold_append_revert_reapply_reorder_objects(log, base, atom, target);
             }
+            AtomKind::CreateLayer => {
+                return self.fold_append_revert_reapply_create_layer(log, base, atom, target);
+            }
+            AtomKind::Supersede => {
+                return self.fold_append_revert_reapply_supersede(log, base, atom, target);
+            }
             _ => {}
         }
         if !is_simple_object_create(target.kind) {
@@ -1535,6 +1541,241 @@ impl IncrementalFolder {
         self.finish_fast_revert_reapply(log, base, atom, target, changed)
     }
 
+    fn fold_append_revert_reapply_create_layer(
+        &mut self,
+        log: &AtomLog,
+        mut base: DocumentState,
+        atom: &Atom,
+        target: &Atom,
+    ) -> FoldAppend {
+        let Some(layer_id) = target.layer_id() else {
+            return FoldAppend::NotApplicable(base);
+        };
+        let was_suppressed = self.actions.suppressed().contains(&target.id);
+        let will_suppress = atom.kind == AtomKind::Revert;
+        let changed = was_suppressed != will_suppress;
+
+        if changed {
+            let suppressed = self.actions.suppressed();
+            for later in log.range_exclusive_inclusive(target.seq, base.head_seq) {
+                if matches!(later.kind, AtomKind::Revert | AtomKind::Reapply)
+                    || suppressed.contains(&later.id)
+                {
+                    continue;
+                }
+                if later.kind == AtomKind::DeclareHead
+                    || later.kind == AtomKind::ReorderLayers
+                    || crate::bake::is_bake_kind(later.kind)
+                    || matches!(
+                        later.kind,
+                        AtomKind::ResizeCanvasBounds
+                            | AtomKind::ScaleCanvas
+                            | AtomKind::RotateCanvas
+                            | AtomKind::FlipCanvas
+                            | AtomKind::CropCanvas
+                            | AtomKind::ExtendCanvas
+                    )
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if later.kind == AtomKind::CreateLayer
+                    && (later.payload.get("z_index").is_none()
+                        || later.layer_id() == Some(layer_id)
+                        || later
+                            .payload
+                            .get("parent_id")
+                            .and_then(serde_json::Value::as_str)
+                            == Some(layer_id))
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if later.layer_id() == Some(layer_id)
+                    || later
+                        .payload
+                        .get("parent_id")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(layer_id)
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if later.kind == AtomKind::SetProperty
+                    && matches!(
+                        later.payload.get("key").and_then(serde_json::Value::as_str),
+                        Some("layer_id" | "parent_id")
+                    )
+                    && later
+                        .payload
+                        .get("value")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(layer_id)
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+            }
+            if base.objects.values().any(|o| o.layer_id == layer_id)
+                || base
+                    .layers
+                    .values()
+                    .any(|l| l.parent_id.as_deref() == Some(layer_id))
+            {
+                return FoldAppend::NotApplicable(base);
+            }
+            if will_suppress {
+                let Some(layer) = base.layers.get(layer_id) else {
+                    return FoldAppend::NotApplicable(base);
+                };
+                if layer.deleted_by.is_some()
+                    || layer.updated_by.is_some()
+                    || layer.mask_id.is_some()
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+                // Ensure no earlier unsuppressed CreateLayer with same layer_id existed.
+                let has_earlier_same = log
+                    .range_exclusive_inclusive(self.origin, target.seq.saturating_sub(1))
+                    .iter()
+                    .any(|e| {
+                        !suppressed.contains(&e.id)
+                            && e.kind == AtomKind::CreateLayer
+                            && e.layer_id() == Some(layer_id)
+                    });
+                if has_earlier_same {
+                    return FoldAppend::NotApplicable(base);
+                }
+                base.layers.remove(layer_id);
+            } else {
+                if base.layers.contains_key(layer_id)
+                    || crate::fold::precondition(&base, target).is_err()
+                    || crate::fold::apply(&mut base, target).is_err()
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+            }
+        }
+
+        self.finish_fast_revert_reapply(log, base, atom, target, changed)
+    }
+
+    fn fold_append_revert_reapply_supersede(
+        &mut self,
+        log: &AtomLog,
+        mut base: DocumentState,
+        atom: &Atom,
+        target: &Atom,
+    ) -> FoldAppend {
+        let Some(object_id) = target.object_id() else {
+            return FoldAppend::NotApplicable(base);
+        };
+        let Some(layer_id) = base.objects.get(object_id).map(|o| o.layer_id.clone()) else {
+            return FoldAppend::NotApplicable(base);
+        };
+        let was_suppressed = self.actions.suppressed().contains(&target.id);
+        let will_suppress = atom.kind == AtomKind::Revert;
+        let changed = was_suppressed != will_suppress;
+
+        if changed {
+            if self.has_active_object_conflict_after(
+                log,
+                target.seq,
+                base.head_seq,
+                object_id,
+                &layer_id,
+            ) {
+                return FoldAppend::NotApplicable(base);
+            }
+            if base.objects.values().any(|o| {
+                o.deleted_by.is_none()
+                    && matches!(
+                        o.object_type,
+                        crate::state::ObjectType::Instance | crate::state::ObjectType::Group
+                    )
+            }) {
+                return FoldAppend::NotApplicable(base);
+            }
+            if will_suppress {
+                let Some(obj) = base.objects.get(object_id) else {
+                    return FoldAppend::NotApplicable(base);
+                };
+                if obj.deleted_by.is_some()
+                    || obj.versions.last().map(String::as_str) != Some(target.id.as_str())
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if obj.created_by == target.id {
+                    base.objects.remove(object_id);
+                } else {
+                    // Check no ReorderObjects before target affected this object's z_index.
+                    let suppressed = self.actions.suppressed();
+                    let before =
+                        log.range_exclusive_inclusive(self.origin, target.seq.saturating_sub(1));
+                    let has_prior_reorder = before.iter().any(|e| {
+                        !suppressed.contains(&e.id)
+                            && e.kind == AtomKind::ReorderObjects
+                            && e.payload
+                                .get("order")
+                                .and_then(serde_json::Value::as_array)
+                                .is_some_and(|arr| {
+                                    arr.iter().any(|v| v.as_str() == Some(object_id))
+                                })
+                    });
+                    if has_prior_reorder {
+                        return FoldAppend::NotApplicable(base);
+                    }
+                    let version_ids: Vec<String> = obj.versions[..obj.versions.len() - 1].to_vec();
+                    let mut replay_atoms: Vec<&Atom> = Vec::with_capacity(version_ids.len());
+                    for vid in &version_ids {
+                        let Some(a) = log.get(vid) else {
+                            return FoldAppend::NotApplicable(base);
+                        };
+                        if matches!(a.kind, AtomKind::CreateObject)
+                            && matches!(
+                                a.payload.get("type").and_then(serde_json::Value::as_str),
+                                Some("instance" | "group")
+                            )
+                        {
+                            return FoldAppend::NotApplicable(base);
+                        }
+                        if a.kind == AtomKind::SetProperty
+                            && matches!(
+                                a.payload.get("key").and_then(serde_json::Value::as_str),
+                                Some("group_transform" | "sync_policy" | "master_ref")
+                            )
+                        {
+                            return FoldAppend::NotApplicable(base);
+                        }
+                        replay_atoms.push(a);
+                    }
+                    let saved = base.objects.remove(object_id).expect("checked");
+                    let mut ok = true;
+                    for a in replay_atoms {
+                        if crate::fold::precondition(&base, a).is_err()
+                            || crate::fold::apply(&mut base, a).is_err()
+                        {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if !ok {
+                        base.objects.insert(object_id.to_owned(), saved);
+                        return FoldAppend::NotApplicable(base);
+                    }
+                }
+            } else {
+                let can_reapply = base.objects.get(object_id).is_some_and(|obj| {
+                    obj.deleted_by.is_none() && !obj.versions.iter().any(|v| v == &target.id)
+                });
+                if !can_reapply
+                    || crate::fold::precondition(&base, target).is_err()
+                    || crate::fold::apply(&mut base, target).is_err()
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+            }
+        }
+
+        self.finish_fast_revert_reapply(log, base, atom, target, changed)
+    }
+
     fn fold_append_revert_reapply_set_property(
         &mut self,
         log: &AtomLog,
@@ -1553,9 +1794,21 @@ impl IncrementalFolder {
         let will_suppress = atom.kind == AtomKind::Revert;
         let changed = was_suppressed != will_suppress;
 
-        // Case A: Object visible/enabled property
+        // Case A: Object property (visible / enabled / locked / z_index / data keys)
         if let Some(object_id) = target.object_id() {
-            if !matches!(key, "visible" | "enabled")
+            let unsupported_obj_key = matches!(
+                key,
+                "layer_id"
+                    | "type"
+                    | "metadata"
+                    | "transform"
+                    | "group_transform"
+                    | "sync_policy"
+                    | "master_ref"
+                    | "style_id"
+                    | "mask_id"
+            );
+            if unsupported_obj_key
                 || target.payload.get("data").is_some()
                 || target.payload.get("layer_id").is_some()
                 || target.payload.get("z_index").is_some()
@@ -1576,7 +1829,7 @@ impl IncrementalFolder {
                     return FoldAppend::NotApplicable(base);
                 }
                 if will_suppress {
-                    let Some(obj) = base.objects.get_mut(object_id) else {
+                    let Some(obj) = base.objects.get(object_id) else {
                         return FoldAppend::NotApplicable(base);
                     };
                     if obj.deleted_by.is_some()
@@ -1585,47 +1838,165 @@ impl IncrementalFolder {
                     {
                         return FoldAppend::NotApplicable(base);
                     }
-                    let mut prev_flag: Option<bool> = None;
-                    for prev_id in obj.versions[..obj.versions.len() - 1].iter().rev() {
-                        let Some(prev_atom) = log.get(prev_id) else {
-                            return FoldAppend::NotApplicable(base);
-                        };
-                        if prev_atom.kind == AtomKind::SetProperty
-                            && prev_atom
-                                .payload
-                                .get("key")
-                                .and_then(serde_json::Value::as_str)
-                                == Some(key)
-                        {
-                            if let Some(b) = prev_atom
-                                .payload
-                                .get("value")
-                                .and_then(serde_json::Value::as_bool)
-                            {
-                                prev_flag = Some(b);
-                                break;
+                    match key {
+                        "visible" | "enabled" | "locked" => {
+                            let default_flag = key != "locked";
+                            let mut prev_flag: Option<bool> = None;
+                            for prev_id in obj.versions[..obj.versions.len() - 1].iter().rev() {
+                                let Some(prev_atom) = log.get(prev_id) else {
+                                    return FoldAppend::NotApplicable(base);
+                                };
+                                if prev_atom.kind == AtomKind::SetProperty
+                                    && prev_atom
+                                        .payload
+                                        .get("key")
+                                        .and_then(serde_json::Value::as_str)
+                                        == Some(key)
+                                {
+                                    if let Some(b) = prev_atom
+                                        .payload
+                                        .get("value")
+                                        .and_then(serde_json::Value::as_bool)
+                                    {
+                                        prev_flag = Some(b);
+                                        break;
+                                    }
+                                }
+                                if prev_atom.id == obj.created_by {
+                                    prev_flag = Some(
+                                        prev_atom
+                                            .payload
+                                            .get(key)
+                                            .and_then(serde_json::Value::as_bool)
+                                            .unwrap_or(default_flag),
+                                    );
+                                    break;
+                                }
+                            }
+                            let Some(flag) = prev_flag else {
+                                return FoldAppend::NotApplicable(base);
+                            };
+                            let obj = base.objects.get_mut(object_id).expect("checked");
+                            obj.versions.pop();
+                            obj.current_version = obj.versions.last().cloned();
+                            match key {
+                                "visible" => obj.visible = flag,
+                                "enabled" => obj.enabled = flag,
+                                "locked" => obj.locked = flag,
+                                _ => {}
                             }
                         }
-                        if prev_atom.id == obj.created_by {
-                            prev_flag = Some(
-                                prev_atom
-                                    .payload
-                                    .get(key)
-                                    .and_then(serde_json::Value::as_bool)
-                                    .unwrap_or(true),
+                        "z_index" => {
+                            let suppressed = self.actions.suppressed();
+                            let before = log.range_exclusive_inclusive(
+                                self.origin,
+                                target.seq.saturating_sub(1),
                             );
-                            break;
+                            let mut prev_z: Option<i64> = None;
+                            for prev in before.iter().rev() {
+                                if suppressed.contains(&prev.id) {
+                                    continue;
+                                }
+                                if prev.kind == AtomKind::ReorderObjects {
+                                    if let Ok(ord) =
+                                        crate::fold::payload_ids(&prev.payload, "order")
+                                    {
+                                        if let Some(pos) = ord.iter().position(|id| id == object_id)
+                                        {
+                                            prev_z = Some(pos as i64);
+                                            break;
+                                        }
+                                    }
+                                } else if prev.object_id() == Some(object_id) {
+                                    if prev.kind == AtomKind::SetProperty
+                                        && prev
+                                            .payload
+                                            .get("key")
+                                            .and_then(serde_json::Value::as_str)
+                                            == Some("z_index")
+                                    {
+                                        if let Some(z) = prev
+                                            .payload
+                                            .get("value")
+                                            .and_then(serde_json::Value::as_i64)
+                                        {
+                                            prev_z = Some(z);
+                                            break;
+                                        }
+                                    } else if let Some(z) = prev
+                                        .payload
+                                        .get("z_index")
+                                        .and_then(serde_json::Value::as_u64)
+                                    {
+                                        prev_z = Some(z as i64);
+                                        break;
+                                    } else if prev.id == obj.created_by {
+                                        prev_z = Some(0);
+                                        break;
+                                    }
+                                }
+                            }
+                            let Some(z) = prev_z else {
+                                return FoldAppend::NotApplicable(base);
+                            };
+                            let obj = base.objects.get_mut(object_id).expect("checked");
+                            obj.versions.pop();
+                            obj.current_version = obj.versions.last().cloned();
+                            obj.z_index = z;
                         }
-                    }
-                    let Some(flag) = prev_flag else {
-                        return FoldAppend::NotApplicable(base);
-                    };
-                    obj.versions.pop();
-                    obj.current_version = obj.versions.last().cloned();
-                    if key == "visible" {
-                        obj.visible = flag;
-                    } else {
-                        obj.enabled = flag;
+                        other_data_key => {
+                            if !obj.data.is_object() {
+                                return FoldAppend::NotApplicable(base);
+                            }
+                            let mut prev_val: Option<Option<serde_json::Value>> = None;
+                            for prev_id in obj.versions[..obj.versions.len() - 1].iter().rev() {
+                                let Some(prev_atom) = log.get(prev_id) else {
+                                    return FoldAppend::NotApplicable(base);
+                                };
+                                if prev_atom.kind == AtomKind::SetProperty
+                                    && prev_atom
+                                        .payload
+                                        .get("key")
+                                        .and_then(serde_json::Value::as_str)
+                                        == Some(other_data_key)
+                                {
+                                    prev_val = Some(Some(
+                                        prev_atom
+                                            .payload
+                                            .get("value")
+                                            .cloned()
+                                            .unwrap_or(serde_json::Value::Null),
+                                    ));
+                                    break;
+                                }
+                                if prev_atom.payload.get("data").is_some()
+                                    || prev_atom.id == obj.created_by
+                                {
+                                    let data = crate::fold::object_data(
+                                        prev_atom.kind,
+                                        &prev_atom.payload,
+                                    );
+                                    prev_val = Some(data.get(other_data_key).cloned());
+                                    break;
+                                }
+                            }
+                            let Some(found) = prev_val else {
+                                return FoldAppend::NotApplicable(base);
+                            };
+                            let obj = base.objects.get_mut(object_id).expect("checked");
+                            obj.versions.pop();
+                            obj.current_version = obj.versions.last().cloned();
+                            if let Some(map) = obj.data.as_object_mut() {
+                                match found {
+                                    Some(v) => {
+                                        map.insert(other_data_key.to_owned(), v);
+                                    }
+                                    None => {
+                                        map.remove(other_data_key);
+                                    }
+                                }
+                            }
+                        }
                     }
                 } else {
                     let can_reapply = base.objects.get(object_id).is_some_and(|obj| {
@@ -1642,8 +2013,11 @@ impl IncrementalFolder {
             return self.finish_fast_revert_reapply(log, base, atom, target, changed);
         }
 
-        // Case B: Layer opacity / blend_mode / visible property
-        if !matches!(key, "opacity" | "blend_mode" | "visible") {
+        // Case B: Layer opacity / blend_mode / visible / name / locked / z_index property
+        if !matches!(
+            key,
+            "opacity" | "blend_mode" | "visible" | "name" | "locked" | "z_index"
+        ) {
             return FoldAppend::NotApplicable(base);
         }
         let Some(layer_id) = target.layer_id() else {
@@ -1660,6 +2034,12 @@ impl IncrementalFolder {
                 if later.kind == AtomKind::DeclareHead
                     || later.kind == AtomKind::ReorderLayers
                     || crate::bake::is_bake_kind(later.kind)
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if key == "z_index"
+                    && later.kind == AtomKind::CreateLayer
+                    && later.payload.get("z_index").is_none()
                 {
                     return FoldAppend::NotApplicable(base);
                 }
@@ -1689,14 +2069,21 @@ impl IncrementalFolder {
                         continue;
                     }
                     if earlier.kind == AtomKind::ReorderLayers {
-                        if prev_updated_by.is_none()
-                            && earlier
-                                .payload
-                                .get("order")
-                                .and_then(serde_json::Value::as_array)
-                                .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(layer_id)))
+                        if let Some(pos) = earlier
+                            .payload
+                            .get("order")
+                            .and_then(serde_json::Value::as_array)
+                            .and_then(|arr| arr.iter().position(|v| v.as_str() == Some(layer_id)))
                         {
-                            prev_updated_by = Some(Some(earlier.id.clone()));
+                            if prev_updated_by.is_none() {
+                                prev_updated_by = Some(Some(earlier.id.clone()));
+                            }
+                            if key == "z_index" && prev_val.is_none() {
+                                prev_val = Some(serde_json::json!(pos as i64));
+                            }
+                        }
+                        if prev_updated_by.is_some() && prev_val.is_some() {
+                            break;
                         }
                         continue;
                     }
@@ -1727,24 +2114,45 @@ impl IncrementalFolder {
                         }
                         if prev_val.is_none() {
                             let default_val = match key {
-                                "opacity" => earlier
-                                    .payload
-                                    .get("opacity")
-                                    .cloned()
-                                    .unwrap_or_else(|| serde_json::json!(1.0)),
-                                "blend_mode" => earlier
-                                    .payload
-                                    .get("blend_mode")
-                                    .cloned()
-                                    .unwrap_or_else(|| serde_json::json!("normal")),
-                                "visible" => earlier
-                                    .payload
-                                    .get("visible")
-                                    .cloned()
-                                    .unwrap_or(serde_json::Value::Bool(true)),
-                                _ => serde_json::Value::Null,
+                                "opacity" => Some(
+                                    earlier
+                                        .payload
+                                        .get("opacity")
+                                        .cloned()
+                                        .unwrap_or_else(|| serde_json::json!(1.0)),
+                                ),
+                                "blend_mode" => Some(
+                                    earlier
+                                        .payload
+                                        .get("blend_mode")
+                                        .cloned()
+                                        .unwrap_or_else(|| serde_json::json!("normal")),
+                                ),
+                                "visible" => Some(
+                                    earlier
+                                        .payload
+                                        .get("visible")
+                                        .cloned()
+                                        .unwrap_or(serde_json::Value::Bool(true)),
+                                ),
+                                "name" => Some(
+                                    earlier
+                                        .payload
+                                        .get("name")
+                                        .cloned()
+                                        .unwrap_or_else(|| serde_json::json!(layer_id)),
+                                ),
+                                "locked" => Some(
+                                    earlier
+                                        .payload
+                                        .get("locked")
+                                        .cloned()
+                                        .unwrap_or(serde_json::Value::Bool(false)),
+                                ),
+                                "z_index" => earlier.payload.get("z_index").cloned(),
+                                _ => None,
                             };
-                            prev_val = Some(default_val);
+                            prev_val = default_val;
                         }
                         break;
                     }

@@ -1740,7 +1740,7 @@ fn object_type_for(kind: AtomKind, declared: Option<&str>) -> ObjectType {
     }
 }
 
-fn object_data(kind: AtomKind, payload: &Value) -> Value {
+pub(crate) fn object_data(kind: AtomKind, payload: &Value) -> Value {
     let mut data = payload
         .get("data")
         .cloned()
