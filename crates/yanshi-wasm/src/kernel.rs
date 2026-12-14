@@ -1455,6 +1455,78 @@ impl Kernel {
         } else {
             None
         };
+        let prev_selection_meta: Option<(String, String, Option<String>)> = if !self.has_preview() {
+            let sel_src = if matches!(
+                atom.kind,
+                yanshi_core::AtomKind::CreateSelection
+                    | yanshi_core::AtomKind::UpdateSelection
+                    | yanshi_core::AtomKind::UpdateMask
+            ) || (atom.kind == yanshi_core::AtomKind::Tombstone
+                && atom
+                    .payload
+                    .get("selection_id")
+                    .and_then(Value::as_str)
+                    .is_some())
+            {
+                Some(&atom)
+            } else if matches!(
+                atom.kind,
+                yanshi_core::AtomKind::Revert | yanshi_core::AtomKind::Reapply
+            ) {
+                atom.target_atom()
+                    .and_then(|tid| self.log.get(tid))
+                    .filter(|t| {
+                        matches!(
+                            t.kind,
+                            yanshi_core::AtomKind::CreateSelection
+                                | yanshi_core::AtomKind::UpdateSelection
+                                | yanshi_core::AtomKind::UpdateMask
+                        ) || (t.kind == yanshi_core::AtomKind::Tombstone
+                            && t.payload
+                                .get("selection_id")
+                                .and_then(Value::as_str)
+                                .is_some())
+                    })
+            } else {
+                None
+            };
+            sel_src.and_then(|sa| {
+                let sid = sa
+                    .payload
+                    .get("selection_id")
+                    .or_else(|| sa.payload.get("mask_id"))
+                    .and_then(Value::as_str)?;
+                let sel = self.state.selections.get(sid)?;
+                Some((
+                    sid.to_owned(),
+                    sel.created_by.clone(),
+                    sel.linked_layer.clone(),
+                ))
+            })
+        } else {
+            None
+        };
+        let prev_mask_patch_count: Option<(String, usize)> = if !self.has_preview() {
+            let mask_src = if atom.kind == yanshi_core::AtomKind::UpdateMask {
+                Some(&atom)
+            } else if matches!(
+                atom.kind,
+                yanshi_core::AtomKind::Revert | yanshi_core::AtomKind::Reapply
+            ) {
+                atom.target_atom()
+                    .and_then(|tid| self.log.get(tid))
+                    .filter(|t| t.kind == yanshi_core::AtomKind::UpdateMask)
+            } else {
+                None
+            };
+            mask_src.and_then(|ma| {
+                let mid = ma.payload.get("mask_id").and_then(Value::as_str)?;
+                let mask = self.state.masks.get(mid)?;
+                Some((mid.to_owned(), mask.patches.len()))
+            })
+        } else {
+            None
+        };
         let prev_version = self.state_version;
         let need_prev = yanshi_core::fold::atom_needs_previous_state(atom.kind);
         let previous = if need_prev {
@@ -1815,7 +1887,7 @@ impl Kernel {
                                 stamped_incrementally = true;
                                 handled_undo_redo = true;
                             }
-                            (Some(lid), Some("alpha_lock")) => {
+                            (Some(lid), Some("alpha_lock" | "mask_id")) => {
                                 let layer_bbox = dirty.bbox.unwrap_or_else(|| {
                                     Bbox::new(
                                         0.0,
@@ -2008,6 +2080,176 @@ impl Kernel {
                         incremental_tiles = Some(Vec::new());
                         stamped_incrementally = true;
                         handled_undo_redo = true;
+                    }
+                }
+            }
+            if !stamped_incrementally {
+                let is_sel_or_mask_target = |a: &Atom| -> bool {
+                    matches!(
+                        a.kind,
+                        yanshi_core::AtomKind::CreateSelection
+                            | yanshi_core::AtomKind::UpdateSelection
+                            | yanshi_core::AtomKind::CreateMask
+                            | yanshi_core::AtomKind::UpdateMask
+                            | yanshi_core::AtomKind::DeleteMask
+                    ) || (a.kind == yanshi_core::AtomKind::Tombstone
+                        && (a
+                            .payload
+                            .get("selection_id")
+                            .and_then(Value::as_str)
+                            .is_some()
+                            || a.payload.get("mask_id").and_then(Value::as_str).is_some()))
+                };
+                let sm_source = if is_sel_or_mask_target(&applied) {
+                    Some(&applied)
+                } else if matches!(
+                    applied.kind,
+                    yanshi_core::AtomKind::Revert | yanshi_core::AtomKind::Reapply
+                ) {
+                    applied
+                        .target_atom()
+                        .and_then(|tid| self.log.get(tid))
+                        .filter(|t| is_sel_or_mask_target(t))
+                } else {
+                    None
+                };
+                if let Some(sm_atom) = sm_source {
+                    let is_selection_atom = matches!(
+                        sm_atom.kind,
+                        yanshi_core::AtomKind::CreateSelection
+                            | yanshi_core::AtomKind::UpdateSelection
+                    ) || (sm_atom.kind == yanshi_core::AtomKind::Tombstone
+                        && sm_atom
+                            .payload
+                            .get("selection_id")
+                            .and_then(Value::as_str)
+                            .is_some())
+                        || (sm_atom.kind == yanshi_core::AtomKind::UpdateMask
+                            && sm_atom
+                                .payload
+                                .get("mask_id")
+                                .and_then(Value::as_str)
+                                .is_some_and(|mid| {
+                                    self.state.selections.contains_key(mid)
+                                        || prev_selection_meta
+                                            .as_ref()
+                                            .is_some_and(|(sid, _, _)| sid == mid)
+                                }));
+                    if is_selection_atom {
+                        let sid = sm_atom
+                            .payload
+                            .get("selection_id")
+                            .or_else(|| sm_atom.payload.get("mask_id"))
+                            .and_then(Value::as_str);
+                        let meta = sid.and_then(|id| {
+                            self.state
+                                .selections
+                                .get(id)
+                                .map(|s| (s.created_by.as_str(), s.linked_layer.as_deref()))
+                                .or_else(|| {
+                                    prev_selection_meta
+                                        .as_ref()
+                                        .filter(|(pid, _, _)| pid == id)
+                                        .map(|(_, cb, ll)| (cb.as_str(), ll.as_deref()))
+                                })
+                        });
+                        if let Some((created_by, linked_layer)) = meta {
+                            let affects_any_object = self.state.objects.values().any(|o| {
+                                o.deleted_by.is_none()
+                                    && created_by < o.created_by.as_str()
+                                    && linked_layer.is_none_or(|ll| o.layer_id == ll)
+                            });
+                            if !affects_any_object {
+                                self.renderer.advance_incremental_eligibility_version(
+                                    prev_version,
+                                    self.state_version,
+                                );
+                                incremental_tiles = Some(Vec::new());
+                                stamped_incrementally = true;
+                                handled_undo_redo = true;
+                            }
+                        }
+                    } else if let Some(mid) = sm_atom.payload.get("mask_id").and_then(Value::as_str)
+                    {
+                        let host_layers: Vec<String> = self
+                            .state
+                            .layers
+                            .values()
+                            .filter(|l| l.deleted_by.is_none() && l.mask_id.as_deref() == Some(mid))
+                            .map(|l| l.id.clone())
+                            .collect();
+                        if host_layers.is_empty() {
+                            self.renderer.advance_incremental_eligibility_version(
+                                prev_version,
+                                self.state_version,
+                            );
+                            incremental_tiles = Some(Vec::new());
+                            stamped_incrementally = true;
+                            handled_undo_redo = true;
+                        } else if host_layers.len() == 1 {
+                            let full_bbox = Bbox::new(
+                                0.0,
+                                0.0,
+                                self.state.width as f64,
+                                self.state.height as f64,
+                            );
+                            let target_bbox = if sm_atom.kind == yanshi_core::AtomKind::UpdateMask {
+                                let is_replace_all = sm_atom
+                                    .payload
+                                    .get("patch")
+                                    .and_then(|p| p.get("op"))
+                                    .and_then(Value::as_str)
+                                    == Some("replace_all");
+                                let both_have_patches = prev_mask_patch_count
+                                    .as_ref()
+                                    .is_some_and(|(pmid, cnt)| pmid == mid && *cnt > 0)
+                                    && self
+                                        .state
+                                        .masks
+                                        .get(mid)
+                                        .is_some_and(|m| !m.patches.is_empty());
+                                if !is_replace_all && both_have_patches {
+                                    sm_atom
+                                        .payload
+                                        .get("patch")
+                                        .and_then(|p| p.get("bbox"))
+                                        .and_then(Value::as_array)
+                                        .filter(|arr| arr.len() == 4)
+                                        .and_then(|arr| {
+                                            let x = arr[0].as_f64()?;
+                                            let y = arr[1].as_f64()?;
+                                            let w = arr[2].as_f64()?;
+                                            let h = arr[3].as_f64()?;
+                                            Some(Bbox::new(
+                                                (x - 1.0).max(0.0),
+                                                (y - 1.0).max(0.0),
+                                                w + 2.0,
+                                                h + 2.0,
+                                            ))
+                                        })
+                                        .unwrap_or(full_bbox)
+                                } else {
+                                    full_bbox
+                                }
+                            } else {
+                                full_bbox
+                            };
+                            if self
+                                .renderer
+                                .recomposite_cached_tiles_for_layer_reorder_objects(
+                                    &self.state,
+                                    &self.store,
+                                    &host_layers[0],
+                                    target_bbox,
+                                    prev_version,
+                                    self.state_version,
+                                )
+                                .map_err(render_error)?
+                            {
+                                self.clear_undo_redo_snapshots();
+                                stamped_incrementally = true;
+                            }
+                        }
                     }
                 }
             }
@@ -6104,6 +6346,350 @@ mod direct_render_tests {
             kernel.fold_counters().1,
             full_folds_before,
             "expected 0 full folds"
+        );
+    }
+
+    #[test]
+    fn zero_eviction_b77_selection_and_mask_ops_are_byte_exact() {
+        let mut kernel = Kernel::new("doc_b77_test", 128, 256, 256, 32 * 1024 * 1024).unwrap();
+        let full = Bbox::new(0.0, 0.0, 256.0, 256.0);
+        let mut atoms: Vec<Atom> = Vec::new();
+        let mut blobs: Vec<Vec<u8>> = Vec::new();
+
+        let make_l8_patch = |w: u32, h: u32, val: u8| -> Vec<u8> {
+            let mut px = vec![0u8; (w * h) as usize];
+            for y in 2..h.saturating_sub(2) {
+                for x in 2..w.saturating_sub(2) {
+                    px[(y * w + x) as usize] = val;
+                }
+            }
+            yanshi_render::png::encode_png_l8(w, h, &px).expect("encode_png_l8")
+        };
+
+        let mut push_seed = |a: Atom, k: &mut Kernel| {
+            let rep = k.apply_atom(a.clone()).unwrap();
+            let applied = k.log.by_seq(rep.seq).unwrap().clone();
+            atoms.push(applied);
+        };
+        push_seed(
+            Atom::new(
+                yanshi_core::AtomKind::CreateDocument,
+                "u1",
+                "s1",
+                json!({"document_id": "doc_b77_test", "width": 256, "height": 256, "background": "#faf6f0"}),
+            ),
+            &mut kernel,
+        );
+        for (lid, z, blend) in [
+            ("l0", 10, "normal"),
+            ("l1", 20, "multiply"),
+            ("l2", 30, "normal"),
+        ] {
+            push_seed(
+                Atom::new(
+                    yanshi_core::AtomKind::CreateLayer,
+                    "u1",
+                    "s1",
+                    json!({"layer_id": lid, "name": lid, "z_index": z, "blend_mode": blend, "opacity": 0.85}),
+                ),
+                &mut kernel,
+            );
+        }
+        for i in 0..12usize {
+            let lid = ["l0", "l1", "l2"][i % 3];
+            let x = 20.0 + (i as f64) * 14.0;
+            let y = 24.0 + ((i * 23) % 160) as f64;
+            push_seed(
+                Atom::new(
+                    yanshi_core::AtomKind::DrawStroke,
+                    "u1",
+                    "s1",
+                    json!({
+                        "object_id": format!("s_{i}"),
+                        "layer_id": lid,
+                        "z_index": (i as i64) * 2,
+                        "brush": {"size": 18.0, "color": "#c0392b", "opacity": 0.7, "hardness": 0.75},
+                        "points": [[x, y, 1.0], [x + 48.0, y + 32.0, 0.9]],
+                    }),
+                ),
+                &mut kernel,
+            );
+        }
+        let _ = kernel.render_region_rgba(full).unwrap();
+        let misses_before = kernel.stats().cache_misses;
+        let full_folds_before = kernel.fold_counters().1;
+
+        let push_and_check =
+            |a: Atom, atoms: &mut Vec<Atom>, blobs: &[Vec<u8>], k: &mut Kernel| -> String {
+                let rep = k.apply_atom(a).unwrap();
+                let applied = k.log.by_seq(rep.seq).unwrap().clone();
+                let id = applied.id.clone();
+                atoms.push(applied);
+                let actual = k.render_region_rgba(full).unwrap();
+
+                let mut fresh =
+                    Kernel::new("doc_b77_test", 128, 256, 256, 32 * 1024 * 1024).unwrap();
+                for b in blobs {
+                    fresh.blob_put(b).unwrap();
+                }
+                for item in atoms.iter() {
+                    fresh.apply_atom(item.clone()).unwrap();
+                }
+                let expected = fresh.render_region_rgba(full).unwrap();
+                assert_eq!(actual, expected, "mismatch after atom {id}");
+                id
+            };
+
+        // 1. Selection lifecycle (CreateSelection -> UpdateSelection -> Tombstone -> Revert/Reapply)
+        let cs_id = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::CreateSelection,
+                "u1",
+                "s1",
+                json!({"selection_id": "sel_1", "shape": {"kind": "rect", "x": 16, "y": 16, "w": 120, "h": 120}}),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+        let us_id = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::UpdateSelection,
+                "u1",
+                "s1",
+                json!({"selection_id": "sel_1", "invert": true, "feather": 2.0}),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+        let ts_id = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Tombstone,
+                "u1",
+                "s1",
+                json!({"selection_id": "sel_1"}),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+        for tid in [ts_id.clone(), us_id.clone(), cs_id.clone()] {
+            push_and_check(
+                Atom::new(
+                    yanshi_core::AtomKind::Revert,
+                    "u1",
+                    "s1",
+                    json!({"target": tid}),
+                ),
+                &mut atoms,
+                &blobs,
+                &mut kernel,
+            );
+        }
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u1",
+                "s1",
+                json!({"target": cs_id}),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": cs_id}),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+
+        // 2. Unattached mask CreateMask -> DeleteMask -> Revert/Reapply
+        let cm_unattached = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::CreateMask,
+                "u1",
+                "s1",
+                json!({"mask_id": "m_unused", "shape": {"kind": "rect", "x": 10, "y": 10, "w": 64, "h": 64}}),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+        let dm_unattached = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::DeleteMask,
+                "u1",
+                "s1",
+                json!({"mask_id": "m_unused"}),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": dm_unattached}),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": cm_unattached}),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+
+        // 3. Attached mask: CreateMask -> SetProperty(mask_id) -> UpdateMask patches -> Revert/Reapply -> detach -> Revert
+        let p1_bytes = make_l8_patch(48, 48, 220);
+        let p1_hash = kernel.blob_put(&p1_bytes).unwrap();
+        blobs.push(p1_bytes);
+        let p2_bytes = make_l8_patch(48, 48, 180);
+        let p2_hash = kernel.blob_put(&p2_bytes).unwrap();
+        blobs.push(p2_bytes);
+
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::CreateMask,
+                "u1",
+                "s1",
+                json!({"mask_id": "m_live", "shape": {"kind": "rect", "x": 32, "y": 32, "w": 160, "h": 160}}),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+        let attach_id = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::SetProperty,
+                "u1",
+                "s1",
+                json!({"layer_id": "l1", "key": "mask_id", "value": "m_live"}),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+        let um1_id = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::UpdateMask,
+                "u1",
+                "s1",
+                json!({
+                    "mask_id": "m_live",
+                    "patch": {"bbox": [40, 40, 48, 48], "target_u8": 0, "op": "lerp_deposit", "blob": p1_hash}
+                }),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+        let um2_id = push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::UpdateMask,
+                "u1",
+                "s1",
+                json!({
+                    "mask_id": "m_live",
+                    "patch": {"bbox": [96, 80, 48, 48], "target_u8": 255, "op": "lerp_deposit", "blob": p2_hash}
+                }),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": um2_id}),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u1",
+                "s1",
+                json!({"target": um2_id}),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": um2_id}),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": um1_id}),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u1",
+                "s1",
+                json!({"target": attach_id}),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+        push_and_check(
+            Atom::new(
+                yanshi_core::AtomKind::Reapply,
+                "u1",
+                "s1",
+                json!({"target": attach_id}),
+            ),
+            &mut atoms,
+            &blobs,
+            &mut kernel,
+        );
+
+        assert_eq!(
+            kernel.stats().cache_misses,
+            misses_before,
+            "expected 0 cache misses across all B77 selection & mask ops"
+        );
+        assert_eq!(
+            kernel.fold_counters().1,
+            full_folds_before,
+            "expected 0 full folds across all B77 selection & mask ops"
         );
     }
 }
