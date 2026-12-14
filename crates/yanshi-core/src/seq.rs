@@ -566,10 +566,13 @@ impl IncrementalFolder {
         if target.seq <= self.origin || target.seq > base.head_seq {
             return FoldAppend::NotApplicable(base);
         }
-        if !is_simple_object_create(target.kind) {
+        if self.carry.contains(target_id) {
             return FoldAppend::NotApplicable(base);
         }
-        if self.carry.contains(target_id) {
+        if target.kind == AtomKind::Move {
+            return self.fold_append_revert_reapply_move(log, base, atom, target);
+        }
+        if !is_simple_object_create(target.kind) {
             return FoldAppend::NotApplicable(base);
         }
         let (Some(object_id), Some(layer_id)) = (target.object_id(), target.layer_id()) else {
@@ -652,6 +655,145 @@ impl IncrementalFolder {
         }
 
         // 同步折叠器状态：更新有效动作表、失效 target.seq 之后的缓存/还原点。
+        let _ = self
+            .actions
+            .extend(std::slice::from_ref(atom), log, self.origin);
+        if was_suppressed != will_suppress {
+            self.cache.discard_from(target.seq);
+            self.stride.retain(|(seq, _)| *seq < target.seq);
+        }
+        base.head_seq = base.head_seq.max(atom.seq);
+        base.head_atom = Some(atom.id.clone());
+        self.append_head_seq = Some(atom.seq);
+        self.incremental_steps += 1;
+        self.replayed_atoms += 1;
+        let base_warnings = self
+            .last
+            .as_ref()
+            .map(|last| last.warnings.as_slice())
+            .unwrap_or(&[]);
+        FoldAppend::Applied(StateAt {
+            seq: atom.seq,
+            origin_seq: self.origin,
+            state: base,
+            suppressed: self.reported_suppressed(),
+            warnings: chain_warnings(base_warnings, &self.append_warnings),
+        })
+    }
+
+    fn fold_append_revert_reapply_move(
+        &mut self,
+        log: &AtomLog,
+        mut base: DocumentState,
+        atom: &Atom,
+        target: &Atom,
+    ) -> FoldAppend {
+        if target.payload.get("data").is_some()
+            || target.payload.get("layer_id").is_some()
+            || target.payload.get("z_index").is_some()
+        {
+            return FoldAppend::NotApplicable(base);
+        }
+        let Some(delta_val) = target.payload.get("delta") else {
+            return FoldAppend::NotApplicable(base);
+        };
+        let dx = delta_val
+            .get("dx")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0);
+        let dy = delta_val
+            .get("dy")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0);
+        if !dx.is_finite() || !dy.is_finite() {
+            return FoldAppend::NotApplicable(base);
+        }
+        let Some(object_id) = target.object_id() else {
+            return FoldAppend::NotApplicable(base);
+        };
+        let Some(layer_id) = base.objects.get(object_id).map(|o| o.layer_id.clone()) else {
+            return FoldAppend::NotApplicable(base);
+        };
+
+        let was_suppressed = self.actions.suppressed().contains(&target.id);
+        let will_suppress = atom.kind == AtomKind::Revert;
+
+        if was_suppressed != will_suppress {
+            let suppressed = self.actions.suppressed();
+            let after = log.range_exclusive_inclusive(target.seq, base.head_seq);
+            for later in after {
+                if matches!(later.kind, AtomKind::Revert | AtomKind::Reapply)
+                    || suppressed.contains(&later.id)
+                {
+                    continue;
+                }
+                if later.kind == AtomKind::DeclareHead
+                    || crate::bake::is_bake_kind(later.kind)
+                    || matches!(
+                        later.kind,
+                        AtomKind::CreateMask
+                            | AtomKind::UpdateMask
+                            | AtomKind::ReorderObjects
+                            | AtomKind::ResizeCanvasBounds
+                            | AtomKind::ScaleCanvas
+                            | AtomKind::RotateCanvas
+                            | AtomKind::FlipCanvas
+                            | AtomKind::CropCanvas
+                            | AtomKind::ExtendCanvas
+                    )
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if later.object_id() == Some(object_id) {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if later.kind == AtomKind::Tombstone
+                    && later.object_id().is_none()
+                    && later.layer_id() == Some(layer_id.as_str())
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+            }
+
+            if will_suppress {
+                let Some(obj) = base.objects.get_mut(object_id) else {
+                    return FoldAppend::NotApplicable(base);
+                };
+                if obj.deleted_by.is_some()
+                    || obj.versions.len() < 2
+                    || obj.versions.last().map(String::as_str) != Some(target.id.as_str())
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+                let cur_tx = obj.transform.matrix[4];
+                let cur_ty = obj.transform.matrix[5];
+                let prev_tx = cur_tx - dx;
+                let prev_ty = cur_ty - dy;
+                if (prev_tx + dx).to_bits() != cur_tx.to_bits()
+                    || (prev_ty + dy).to_bits() != cur_ty.to_bits()
+                {
+                    return FoldAppend::NotApplicable(base);
+                }
+                obj.versions.pop();
+                obj.current_version = obj.versions.last().cloned();
+                obj.transform.matrix[4] = prev_tx;
+                obj.transform.matrix[5] = prev_ty;
+            } else {
+                let can_reapply = base.objects.get(object_id).is_some_and(|obj| {
+                    obj.deleted_by.is_none() && !obj.versions.iter().any(|v| v == &target.id)
+                });
+                if !can_reapply {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if crate::fold::precondition(&base, target).is_err() {
+                    return FoldAppend::NotApplicable(base);
+                }
+                if crate::fold::apply(&mut base, target).is_err() {
+                    return FoldAppend::NotApplicable(base);
+                }
+            }
+        }
+
         let _ = self
             .actions
             .extend(std::slice::from_ref(atom), log, self.origin);

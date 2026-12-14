@@ -225,6 +225,8 @@ pub struct Kernel {
     preview_layer_id: Option<String>,
     /// 当前增量预览绑定的画笔参数。
     preview_brush: Option<yanshi_render::brush::BrushSpec>,
+    /// 当前增量预览绑定的橡皮擦参数 `(size, hardness, opacity)`。
+    preview_erase_params: Option<(f64, f64, f64)>,
     /// 单调递增的本地文档状态版本号（每次修改 `self.state` 时自增，供 `Renderer::prepare_scene_cached` 命中复用）。
     state_version: u64,
 }
@@ -299,6 +301,7 @@ impl Kernel {
             redo_tile_snapshots: Vec::new(),
             preview_layer_id: None,
             preview_brush: None,
+            preview_erase_params: None,
             state_version: 1,
         })
     }
@@ -387,10 +390,18 @@ impl Kernel {
         pts: &[yanshi_render::brush::StrokePoint],
         brush: &yanshi_render::brush::BrushSpec,
     ) {
+        let margin = brush.size / 2.0 + brush.jitter + 2.0;
+        self.capture_preview_pre_tiles_margin(pts, margin);
+    }
+
+    fn capture_preview_pre_tiles_margin(
+        &mut self,
+        pts: &[yanshi_render::brush::StrokePoint],
+        margin: f64,
+    ) {
         if self.preview_snapshot_overflow || pts.is_empty() {
             return;
         }
-        let margin = brush.size / 2.0 + brush.jitter + 2.0;
         let mut min_x = f64::INFINITY;
         let mut min_y = f64::INFINITY;
         let mut max_x = f64::NEG_INFINITY;
@@ -435,6 +446,7 @@ impl Kernel {
         self.preview_mode = yanshi_render::render::IncrementalStampMode::None;
         self.preview_layer_id = None;
         self.preview_brush = None;
+        self.preview_erase_params = None;
         self.preview_cursor = None;
         self.preview_pre_tiles.clear();
         self.preview_snapshot_overflow = false;
@@ -591,6 +603,17 @@ impl Kernel {
             .and_then(Value::as_i64)
             .unwrap_or(i64::MAX);
         let data = value.get("data").unwrap_or(&Value::Null);
+        let is_erase_type = (object_type_str == "retouch"
+            && data.get("retouch_type").and_then(Value::as_str) == Some("erase"))
+            || object_type_str == "erase";
+        let erase_params = if is_erase_type {
+            let size = data.get("size").and_then(Value::as_f64).unwrap_or(24.0);
+            let hardness = data.get("hardness").and_then(Value::as_f64).unwrap_or(0.6);
+            let opacity = data.get("opacity").and_then(Value::as_f64).unwrap_or(1.0);
+            Some((size, hardness, opacity))
+        } else {
+            None
+        };
         let geom = yanshi_render::brush::StrokeGeometry::from_value(data);
         let brush = yanshi_render::brush::BrushSpec::from_value(data);
         let stroke_eligible = is_stroke_type
@@ -601,12 +624,66 @@ impl Kernel {
                 .is_some_and(|g| !g.smooth && !g.points.is_empty())
             && brush.symmetry == yanshi_render::brush::Symmetry::None
             && yanshi_render::brush::StrokeAppearance::from_data_if_active(data).is_none();
+        let erase_eligible = is_erase_type
+            && visible
+            && enabled
+            && geom.as_ref().is_some_and(|g| !g.points.is_empty());
 
         let incoming = geom.map(|g| g.points);
         let previous = self.preview_points.take();
         let resolved_layer = self.resolve_preview_layer_id(&value);
 
-        // Fast path A: monotonic continuation of an active incremental preview stroke.
+        // Fast path A (erase): monotonic continuation of an active incremental erase preview.
+        if erase_eligible
+            && self.preview_mode == yanshi_render::render::IncrementalStampMode::LayerSplit
+        {
+            if let (Some(prev), Some(inc), Some(layer_id), Some((size, hardness, opacity))) =
+                (&previous, &incoming, &resolved_layer, erase_params)
+            {
+                if self.preview_layer_id.as_deref() == Some(layer_id.as_str())
+                    && self.preview_erase_params == Some((size, hardness, opacity))
+                    && Self::points_match_prefix(prev, inc)
+                    && self.preview_cursor.is_some()
+                {
+                    let bbox = if inc.len() > prev.len() {
+                        let tail = &inc[prev.len().saturating_sub(1)..];
+                        self.capture_preview_pre_tiles_margin(tail, size.max(1.0) / 2.0 + 2.0);
+                        let mut cursor = self.preview_cursor.take().expect("checked");
+                        let (stamps_bbox, _tiles) = self
+                            .renderer
+                            .stamp_preview_erase_tail_split_subrect(
+                                &self.state,
+                                &self.store,
+                                layer_id,
+                                tail,
+                                size,
+                                hardness,
+                                opacity,
+                                &mut cursor,
+                                false,
+                                self.state_version,
+                            )
+                            .map_err(render_error)?;
+                        self.preview_cursor = Some(cursor);
+                        let prev_ver = self.state_version;
+                        let _ = self.upsert_preview_value(value, false)?;
+                        self.renderer.advance_incremental_eligibility(
+                            prev_ver,
+                            self.state_version,
+                            layer_id,
+                            0,
+                        );
+                        stamps_bbox
+                    } else {
+                        None
+                    };
+                    self.preview_points = incoming;
+                    return Ok(bbox);
+                }
+            }
+        }
+
+        // Fast path A (stroke): monotonic continuation of an active incremental preview stroke.
         if stroke_eligible && self.preview_mode != yanshi_render::render::IncrementalStampMode::None
         {
             if let (Some(prev), Some(inc), Some(layer_id)) = (&previous, &incoming, &resolved_layer)
@@ -674,7 +751,7 @@ impl Kernel {
                 let mode = self.renderer.incremental_stamp_mode_for_brush(
                     &self.state,
                     layer_id,
-                    z_index.min(0),
+                    z_index,
                     self.state_version,
                     brush.blend_mode == yanshi_render::blend::BlendMode::Normal,
                 );
@@ -721,6 +798,62 @@ impl Kernel {
                     self.preview_mode = mode;
                     self.preview_layer_id = Some(layer_id.clone());
                     self.preview_brush = Some(brush);
+                    self.preview_erase_params = None;
+                    self.preview_cursor = Some(cursor);
+                    self.preview_points = incoming;
+                    return Ok(stamps_bbox.or(fallback_bbox));
+                }
+            }
+        }
+
+        // Fast path B (erase): fresh incremental erase preview (first frame).
+        if erase_eligible
+            && previous.is_none()
+            && !self.state.objects.contains_key(PREVIEW_OBJECT_ID)
+        {
+            if let (Some(inc), Some(layer_id), Some((size, hardness, opacity))) =
+                (&incoming, &resolved_layer, erase_params)
+            {
+                let mode = self.renderer.incremental_stamp_mode_for_brush(
+                    &self.state,
+                    layer_id,
+                    z_index,
+                    self.state_version,
+                    false,
+                );
+                if mode == yanshi_render::render::IncrementalStampMode::LayerSplit {
+                    self.preview_pre_tiles.clear();
+                    self.preview_snapshot_overflow = false;
+                    self.capture_preview_pre_tiles_margin(inc, size.max(1.0) / 2.0 + 2.0);
+                    let spacing = (size.max(1.0) * 0.15).max(1.0);
+                    let mut cursor = yanshi_render::geometry::StrokeCursor::start(spacing);
+                    let (stamps_bbox, _tiles) = self
+                        .renderer
+                        .stamp_preview_erase_tail_split_subrect(
+                            &self.state,
+                            &self.store,
+                            layer_id,
+                            inc,
+                            size,
+                            hardness,
+                            opacity,
+                            &mut cursor,
+                            true,
+                            self.state_version,
+                        )
+                        .map_err(render_error)?;
+                    let prev_ver = self.state_version;
+                    let fallback_bbox = self.upsert_preview_value(value, false)?;
+                    self.renderer.advance_incremental_eligibility(
+                        prev_ver,
+                        self.state_version,
+                        layer_id,
+                        0,
+                    );
+                    self.preview_mode = mode;
+                    self.preview_layer_id = Some(layer_id.clone());
+                    self.preview_brush = None;
+                    self.preview_erase_params = Some((size, hardness, opacity));
                     self.preview_cursor = Some(cursor);
                     self.preview_points = incoming;
                     return Ok(stamps_bbox.or(fallback_bbox));
@@ -788,6 +921,7 @@ impl Kernel {
         let mut prev_cursor = self.preview_cursor.take();
         let prev_layer = self.preview_layer_id.take();
         let prev_brush = self.preview_brush.take();
+        let prev_erase = self.preview_erase_params.take();
         self.preview_mode = yanshi_render::render::IncrementalStampMode::None;
 
         // Check whether the committed DrawStroke matches our already-stamped incremental preview.
@@ -875,6 +1009,82 @@ impl Kernel {
                         }
                         promoted = true;
                         promoted_layer_id = lid.map(str::to_owned);
+                        promoted_z_index = z_idx;
+                    }
+                }
+            }
+        } else if was_incremental
+            && prev_mode == yanshi_render::render::IncrementalStampMode::LayerSplit
+            && atom.kind == yanshi_core::AtomKind::Erase
+            && prev_erase.is_some()
+        {
+            let oid = atom.payload.get("object_id").and_then(Value::as_str);
+            let lid = atom.payload.get("layer_id").and_then(Value::as_str);
+            let is_new_obj = oid.is_some_and(|id| !self.state.objects.contains_key(id));
+            let visible = atom
+                .payload
+                .get("visible")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let enabled = atom
+                .payload
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let has_style = atom
+                .payload
+                .get("style_id")
+                .and_then(Value::as_str)
+                .is_some();
+            let has_transform = atom.payload.get("transform").is_some();
+            let z_idx = atom
+                .payload
+                .get("z_index")
+                .and_then(Value::as_u64)
+                .map(|z| z as i64)
+                .unwrap_or(0);
+            let data = atom.payload.get("data").unwrap_or(&atom.payload);
+            let size = data.get("size").and_then(Value::as_f64).unwrap_or(24.0);
+            let hardness = data.get("hardness").and_then(Value::as_f64).unwrap_or(0.6);
+            let opacity = data.get("opacity").and_then(Value::as_f64).unwrap_or(1.0);
+            let geom = yanshi_render::brush::StrokeGeometry::from_value(data);
+            if is_new_obj
+                && visible
+                && enabled
+                && !has_style
+                && !has_transform
+                && z_idx >= 0
+                && lid == prev_layer.as_deref()
+                && prev_erase == Some((size, hardness, opacity))
+            {
+                if let (Some(prev_pts), Some(g), Some(cursor), Some(lid_str)) = (
+                    prev_points.as_ref(),
+                    geom.as_ref(),
+                    prev_cursor.as_mut(),
+                    lid,
+                ) {
+                    if Self::points_match_prefix(prev_pts, &g.points) {
+                        if g.points.len() > prev_pts.len() {
+                            let tail = &g.points[prev_pts.len().saturating_sub(1)..];
+                            self.capture_preview_pre_tiles_margin(tail, size.max(1.0) / 2.0 + 2.0);
+                            let _ = self
+                                .renderer
+                                .stamp_preview_erase_tail_split_subrect(
+                                    &self.state,
+                                    &self.store,
+                                    lid_str,
+                                    tail,
+                                    size,
+                                    hardness,
+                                    opacity,
+                                    cursor,
+                                    false,
+                                    self.state_version,
+                                )
+                                .map_err(render_error)?;
+                        }
+                        promoted = true;
+                        promoted_layer_id = Some(lid_str.to_owned());
                         promoted_z_index = z_idx;
                     }
                 }
@@ -1474,6 +1684,53 @@ impl Kernel {
                                     &self.state,
                                     &self.store,
                                     lid,
+                                    prev_version,
+                                    self.state_version,
+                                )
+                                .map_err(render_error)?
+                            {
+                                self.clear_undo_redo_snapshots();
+                                stamped_incrementally = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if !stamped_incrementally
+                && matches!(dirty.kind, DirtyKind::Geometry | DirtyKind::Structure)
+            {
+                let drag_source = if matches!(
+                    applied.kind,
+                    yanshi_core::AtomKind::Move | yanshi_core::AtomKind::Transform
+                ) {
+                    Some(&applied)
+                } else if matches!(
+                    applied.kind,
+                    yanshi_core::AtomKind::Revert | yanshi_core::AtomKind::Reapply
+                ) {
+                    applied
+                        .target_atom()
+                        .and_then(|tid| self.log.get(tid))
+                        .filter(|t| {
+                            matches!(
+                                t.kind,
+                                yanshi_core::AtomKind::Move | yanshi_core::AtomKind::Transform
+                            )
+                        })
+                } else {
+                    None
+                };
+                if let (Some(drag_atom), Some(dirty_bbox)) = (drag_source, dirty.bbox) {
+                    if let Some(oid) = drag_atom.payload.get("object_id").and_then(Value::as_str) {
+                        if let Some(lid) = self.state.objects.get(oid).map(|o| o.layer_id.clone()) {
+                            if self
+                                .renderer
+                                .recomposite_cached_tiles_for_object_drag(
+                                    &self.state,
+                                    &self.store,
+                                    &lid,
+                                    oid,
+                                    dirty_bbox,
                                     prev_version,
                                     self.state_version,
                                 )
@@ -3781,6 +4038,251 @@ mod direct_render_tests {
                 live.stats().cache_misses,
                 misses_after_warmup,
                 "{label} of layer SetProperty must not evict cached tiles"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_eviction_object_drag_and_live_erase_preview_are_byte_exact() {
+        let setup = |k: &mut Kernel| {
+            k.apply_atom(Atom::new(
+                yanshi_core::AtomKind::CreateDocument,
+                "u",
+                "s",
+                json!({
+                    "doc_id": "d_b71",
+                    "width": 512,
+                    "height": 256,
+                    "background": { "r": 0.95, "g": 0.95, "b": 0.95, "a": 1.0 }
+                }),
+            ))
+            .unwrap();
+            k.apply_atom(Atom::new(
+                yanshi_core::AtomKind::CreateLayer,
+                "u",
+                "s",
+                json!({ "layer_id": "layer_mid", "name": "mid", "z_index": 1, "blend_mode": "multiply", "opacity": 0.75 }),
+            ))
+            .unwrap();
+            k.apply_atom(Atom::new(
+                yanshi_core::AtomKind::CreateLayer,
+                "u",
+                "s",
+                json!({ "layer_id": "layer_top", "name": "top", "z_index": 2, "opacity": 0.85 }),
+            ))
+            .unwrap();
+            k.apply_atom(Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u",
+                "s",
+                json!({
+                    "object_id": "bg_mid",
+                    "layer_id": "layer_mid",
+                    "z_index": 1,
+                    "points": [{ "x": 60.0, "y": 60.0 }, { "x": 380.0, "y": 180.0 }],
+                    "size": 36.0,
+                    "hardness": 0.7,
+                    "color": [210, 80, 50, 230]
+                }),
+            ))
+            .unwrap();
+            k.apply_atom(Atom::new(
+                yanshi_core::AtomKind::DrawShape,
+                "u",
+                "s",
+                json!({
+                    "object_id": "drag_shape",
+                    "layer_id": "layer_mid",
+                    "z_index": 10,
+                    "shape": "rect",
+                    "bbox": [120.0, 70.0, 90.0, 60.0],
+                    "color": [40, 140, 220, 220],
+                    "stroke_width": 4.0,
+                    "stroke_color": [20, 30, 60, 255]
+                }),
+            ))
+            .unwrap();
+            k.apply_atom(Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u",
+                "s",
+                json!({
+                    "object_id": "drag_stroke",
+                    "layer_id": "layer_top",
+                    "z_index": 10,
+                    "points": [{ "x": 140.0, "y": 80.0 }, { "x": 260.0, "y": 140.0 }],
+                    "size": 20.0,
+                    "hardness": 0.6,
+                    "color": [40, 180, 90, 220]
+                }),
+            ))
+            .unwrap();
+        };
+
+        let mut live = Kernel::new("d_b71", 256, 512, 256, 16 * 1024 * 1024).unwrap();
+        let mut cold = Kernel::new("d_b71", 256, 512, 256, 16 * 1024 * 1024).unwrap();
+        setup(&mut live);
+        setup(&mut cold);
+
+        let viewport = Bbox::new(0.0, 0.0, 512.0, 256.0);
+        assert_eq!(
+            live.render_region_rgba(viewport).unwrap(),
+            cold.render_region_rgba(viewport).unwrap()
+        );
+        let misses_after_warmup = live.stats().cache_misses;
+
+        // 1. Move drag_shape on Multiply middle layer + Revert + Reapply (O(1) fold + 0 cache misses)
+        let mut mv1 = Atom::new(
+            yanshi_core::AtomKind::Move,
+            "u",
+            "s",
+            json!({ "object_id": "drag_shape", "delta": { "dx": 24.0, "dy": 14.0 } }),
+        );
+        mv1.id = "a_mv_1".to_owned();
+        let mut mv2 = Atom::new(
+            yanshi_core::AtomKind::Move,
+            "u",
+            "s",
+            json!({ "object_id": "drag_shape", "delta": { "dx": 18.0, "dy": -8.0 } }),
+        );
+        mv2.id = "a_mv_2".to_owned();
+        for atom in [mv1, mv2] {
+            live.apply_atom(atom.clone()).unwrap();
+            cold.apply_atom(atom).unwrap();
+            assert_eq!(
+                live.render_region_rgba(viewport).unwrap(),
+                cold.render_region_rgba(viewport).unwrap(),
+                "Move on Multiply layer must be byte-exact"
+            );
+            assert_eq!(
+                live.stats().cache_misses,
+                misses_after_warmup,
+                "Move on Multiply layer must not evict cached tiles"
+            );
+        }
+
+        let (_, _, full_before_undo, _) = live.fold_counters();
+        for (kind, target, label) in [
+            (yanshi_core::AtomKind::Revert, "a_mv_2", "Revert mv2"),
+            (yanshi_core::AtomKind::Revert, "a_mv_1", "Revert mv1"),
+            (yanshi_core::AtomKind::Reapply, "a_mv_1", "Reapply mv1"),
+        ] {
+            let op = Atom::new(kind, "u", "s", json!({ "target": target }));
+            live.apply_atom(op.clone()).unwrap();
+            cold.apply_atom(op).unwrap();
+            assert_eq!(
+                live.render_region_rgba(viewport).unwrap(),
+                cold.render_region_rgba(viewport).unwrap(),
+                "{label} must be byte-exact"
+            );
+            assert_eq!(
+                live.stats().cache_misses,
+                misses_after_warmup,
+                "{label} must not evict cached tiles"
+            );
+        }
+        let (_, _, full_after_undo, _) = live.fold_counters();
+        assert_eq!(
+            full_after_undo, full_before_undo,
+            "Move Revert/Reapply must fold incrementally without full replay"
+        );
+
+        // 2. Transform drag_stroke on top layer -> 0 cache misses & byte-exact
+        let tf = Atom::new(
+            yanshi_core::AtomKind::Transform,
+            "u",
+            "s",
+            json!({
+                "object_id": "drag_stroke",
+                "transform": { "matrix": [1.0, 0.0, 0.0, 1.0, 32.0, 18.0] }
+            }),
+        );
+        live.apply_atom(tf.clone()).unwrap();
+        cold.apply_atom(tf).unwrap();
+        assert_eq!(
+            live.render_region_rgba(viewport).unwrap(),
+            cold.render_region_rgba(viewport).unwrap(),
+            "Transform on top layer must be byte-exact"
+        );
+        assert_eq!(
+            live.stats().cache_misses,
+            misses_after_warmup,
+            "Transform on top layer must not evict cached tiles"
+        );
+
+        // 3. Live eraser preview across multiple frames + commit_preview + Undo/Redo
+        let pts_seq: Vec<[f64; 3]> = vec![
+            [110.0, 80.0, 0.9],
+            [155.0, 100.0, 0.85],
+            [210.0, 120.0, 0.95],
+            [275.0, 135.0, 0.8],
+        ];
+        for n in 1..=pts_seq.len() {
+            let preview = json!({
+                "type": "retouch",
+                "layer_id": "layer_mid",
+                "z_index": 50,
+                "data": {
+                    "retouch_type": "erase",
+                    "points": &pts_seq[..n],
+                    "size": 24.0,
+                    "hardness": 0.6,
+                    "opacity": 0.85
+                }
+            });
+            let _ = live.extend_preview_stroke(&preview.to_string()).unwrap();
+            let _ = live.render_region_rgba(viewport).unwrap();
+            assert_eq!(
+                live.stats().cache_misses,
+                misses_after_warmup,
+                "live erase preview frame {n} must not evict cached tiles"
+            );
+        }
+        let mut commit_erase = Atom::new(
+            yanshi_core::AtomKind::Erase,
+            "u",
+            "s",
+            json!({
+                "object_id": "o_live_er",
+                "layer_id": "layer_mid",
+                "z_index": 50,
+                "points": pts_seq,
+                "size": 24.0,
+                "hardness": 0.6,
+                "opacity": 0.85
+            }),
+        );
+        commit_erase.id = "a_live_er".to_owned();
+        live.commit_preview(&serde_json::to_string(&commit_erase).unwrap())
+            .unwrap();
+        cold.apply_atom(commit_erase).unwrap();
+        assert_eq!(
+            live.render_region_rgba(viewport).unwrap(),
+            cold.render_region_rgba(viewport).unwrap(),
+            "commit_preview of live erase must be byte-exact"
+        );
+        assert_eq!(
+            live.stats().cache_misses,
+            misses_after_warmup,
+            "commit_preview of live erase must not evict cached tiles"
+        );
+
+        for (kind, label) in [
+            (yanshi_core::AtomKind::Revert, "Revert"),
+            (yanshi_core::AtomKind::Reapply, "Reapply"),
+        ] {
+            let op = Atom::new(kind, "u", "s", json!({ "target": "a_live_er" }));
+            live.apply_atom(op.clone()).unwrap();
+            cold.apply_atom(op).unwrap();
+            assert_eq!(
+                live.render_region_rgba(viewport).unwrap(),
+                cold.render_region_rgba(viewport).unwrap(),
+                "{label} after live erase commit_preview must be byte-exact"
+            );
+            assert_eq!(
+                live.stats().cache_misses,
+                misses_after_warmup,
+                "{label} after live erase commit_preview must not evict cached tiles"
             );
         }
     }
