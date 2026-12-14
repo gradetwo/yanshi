@@ -3587,6 +3587,77 @@ impl Renderer {
         } else {
             0
         };
+        let tile_size = self.grid.tile_size();
+        if padding == 0
+            && self.only_layer.is_none()
+            && !env_trace_composite()
+            && scene.alive_layers.len() == 1
+        {
+            let layer = scene.alive_layers[0];
+            let visible = layer.visible || self.options.include_hidden_layers;
+            let origin_x = region.x.floor() as i64;
+            let origin_y = region.y.floor() as i64;
+            let width = ((region.x + region.w).ceil() as i64 - origin_x).max(0) as u32;
+            let height = ((region.y + region.h).ceil() as i64 - origin_y).max(0) as u32;
+            let layer_objs = scene.layer_objects(layer.id.as_str());
+            let simple_single_layer = visible
+                && origin_x == bounds.x as i64
+                && origin_y == bounds.y as i64
+                && width == tile_size
+                && height == tile_size
+                && !layer.clipping_mask
+                && layer.style.is_none()
+                && layer.parent_id.is_none()
+                && !matches!(layer.layer_type, yanshi_core::LayerType::LayerGroup)
+                && BlendMode::from_name(&layer.blend_mode) == BlendMode::Normal
+                && !Self::layer_is_adjustment_only_for(layer_objs);
+            if simple_single_layer {
+                let mut layer_buffer = self
+                    .buffer_pool
+                    .acquire_stepped(origin_x, origin_y, tile_size, tile_size, 1);
+                let mut track = ObjectTrack::default();
+                self.render_layer_objects_with(
+                    state,
+                    store,
+                    layer,
+                    layer_objs,
+                    scene.layer_spatial(layer.id.as_str()),
+                    &mut layer_buffer,
+                    &mut track,
+                    &self.bitmaps,
+                )?;
+                if layer.mask_id.is_some() {
+                    apply_layer_mask_warn(
+                        state,
+                        layer,
+                        &mut layer_buffer,
+                        &mut track.unsupported,
+                        store,
+                        &self.masks,
+                    );
+                }
+                let opacity = effective_layer_factors(state, layer).1 as f32;
+                let bg_linear = background
+                    .filter(|c| c[3] > 0)
+                    .map(u8x4_to_linear_premul)
+                    .unwrap_or([0.0; 4]);
+                if bg_linear != [0.0; 4] || opacity < 1.0 {
+                    crate::simd::composite_over_uniform_bg_in_place(
+                        layer_buffer.pixels_mut(),
+                        bg_linear,
+                        opacity,
+                    );
+                }
+                if let Some(tile) = Tile::from_f32_with_rgba8(
+                    key,
+                    tile_size,
+                    layer_buffer.pixels(),
+                    background_for_rgba8,
+                ) {
+                    return Ok(tile);
+                }
+            }
+        }
         let mut stats = RenderStats {
             filter_padding: padding,
             ..RenderStats::default()
@@ -3607,7 +3678,6 @@ impl Renderer {
             1,
             Some(scene),
         )?;
-        let tile_size = self.grid.tile_size();
         let (acc_x, acc_y) = accumulation.origin();
         let tile = if acc_x == bounds.x as i64
             && acc_y == bounds.y as i64
@@ -7636,13 +7706,25 @@ pub fn tile_from_buffer_preserving(
 ) -> Tile {
     let size = grid.tile_size();
     let bounds = grid.bounds(key);
+    let origin_x = bounds.x as i64;
+    let origin_y = bounds.y as i64;
+    let (buffer_origin_x, buffer_origin_y) = buffer.origin();
+    if previous.is_none()
+        && buffer_origin_x == origin_x
+        && buffer_origin_y == origin_y
+        && buffer.width() == size
+        && buffer.height() == size
+        && origin_x + size as i64 <= grid.width() as i64
+        && origin_y + size as i64 <= grid.height() as i64
+    {
+        if let Some(tile) = Tile::from_f32(key, size, buffer.pixels()) {
+            return tile;
+        }
+    }
     let mut tile = match previous {
         Some(previous) if previous.size() == size => previous,
         _ => Tile::new(key, size),
     };
-    let origin_x = bounds.x as i64;
-    let origin_y = bounds.y as i64;
-    let (buffer_origin_x, buffer_origin_y) = buffer.origin();
     let x_lo = (buffer_origin_x - origin_x).max(0);
     let x_hi = (size as i64)
         .min(grid.width() as i64 - origin_x)

@@ -1056,9 +1056,21 @@ pub fn dashed_line_clipped(
             arc += segment;
             continue;
         }
-        let Some((t_enter, t_exit)) =
+        let inside_aabb = x0 >= min_x
+            && x0 <= max_x
+            && x1 >= min_x
+            && x1 <= max_x
+            && y0 >= min_y
+            && y0 <= max_y
+            && y1 >= min_y
+            && y1 <= max_y;
+        let (t_enter, t_exit) = if inside_aabb {
+            (0.0, 1.0)
+        } else if let Some(clipped) =
             clip_segment_to_aabb((x0, y0), (x1, y1), (min_x, min_y), (max_x, max_y))
-        else {
+        {
+            clipped
+        } else {
             if let Some(d) = dash {
                 while next_at <= seg_end {
                     if (next_at % (d * 2.0)) < d {
@@ -1091,18 +1103,39 @@ pub fn dashed_line_clipped(
             }
         }
         let inv_seg = 1.0 / segment;
-        while next_at <= exit_arc {
-            let keep = dash.map(|d| (next_at % (d * 2.0)) < d).unwrap_or(true);
-            if keep {
+        let dp = p1 - p0;
+        if let Some(d) = dash {
+            let period = d * 2.0;
+            while next_at <= exit_arc {
+                if (next_at % period) < d {
+                    total += 1;
+                    let t = ((next_at - arc) * inv_seg).clamp(0.0, 1.0);
+                    let px = x0 + dx * t;
+                    let py = y0 + dy * t;
+                    if inside_aabb || (px >= min_x && px <= max_x && py >= min_y && py <= max_y) {
+                        stamps.push((px, py, p0 + dp * t));
+                    }
+                }
+                next_at += spacing;
+            }
+        } else if inside_aabb {
+            while next_at <= exit_arc {
+                total += 1;
+                let t = ((next_at - arc) * inv_seg).clamp(0.0, 1.0);
+                stamps.push((x0 + dx * t, y0 + dy * t, p0 + dp * t));
+                next_at += spacing;
+            }
+        } else {
+            while next_at <= exit_arc {
                 total += 1;
                 let t = ((next_at - arc) * inv_seg).clamp(0.0, 1.0);
                 let px = x0 + dx * t;
                 let py = y0 + dy * t;
                 if px >= min_x && px <= max_x && py >= min_y && py <= max_y {
-                    stamps.push((px, py, p0 + (p1 - p0) * t));
+                    stamps.push((px, py, p0 + dp * t));
                 }
+                next_at += spacing;
             }
-            next_at += spacing;
         }
         if next_at <= seg_end {
             if let Some(d) = dash {

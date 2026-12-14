@@ -95,6 +95,81 @@ unsafe fn composite_normal_row_avx2(dst: &mut [f32], src: &[f32], factor: f32) {
     }
 }
 
+/// In-place premultiplied source-over against a uniform background color:
+/// `pixels[i] = pixels[i] * factor + bg * (1 - pixels[i].a * factor)` for `sa > 0`, else `bg`.
+/// Bitwise identical to filling a backdrop with `bg` and calling `composite_normal_row`.
+#[inline]
+pub fn composite_over_uniform_bg_in_place(pixels: &mut [f32], bg: [f32; 4], factor: f32) {
+    debug_assert_eq!(pixels.len() % 4, 0);
+    if pixels.is_empty() {
+        return;
+    }
+    if factor <= 0.0 {
+        for px in pixels.chunks_exact_mut(4) {
+            px.copy_from_slice(&bg);
+        }
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() && pixels.len() >= 8 {
+            // SAFETY: runtime AVX2 check passed; slice length is a multiple of 4 and loop bounds hold.
+            unsafe { composite_over_uniform_bg_in_place_avx2(pixels, bg, factor) };
+            return;
+        }
+    }
+    composite_over_uniform_bg_in_place_scalar(pixels, bg, factor);
+}
+
+#[inline]
+fn composite_over_uniform_bg_in_place_scalar(pixels: &mut [f32], bg: [f32; 4], factor: f32) {
+    for px in pixels.chunks_exact_mut(4) {
+        let sa = px[3] * factor;
+        if sa <= 0.0 {
+            px.copy_from_slice(&bg);
+            continue;
+        }
+        let inv = 1.0 - sa;
+        px[0] = px[0] * factor + bg[0] * inv;
+        px[1] = px[1] * factor + bg[1] * inv;
+        px[2] = px[2] * factor + bg[2] * inv;
+        px[3] = sa + bg[3] * inv;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn composite_over_uniform_bg_in_place_avx2(pixels: &mut [f32], bg: [f32; 4], factor: f32) {
+    use std::arch::x86_64::*;
+
+    let len = pixels.len();
+    let v_bg = _mm256_set_ps(bg[3], bg[2], bg[1], bg[0], bg[3], bg[2], bg[1], bg[0]);
+    let v_factor = _mm256_set1_ps(factor);
+    let v_one = _mm256_set1_ps(1.0);
+    let v_zero = _mm256_setzero_ps();
+    let ptr = pixels.as_mut_ptr();
+    let mut i = 0usize;
+
+    while i + 8 <= len {
+        let s_raw = _mm256_loadu_ps(ptr.add(i));
+        let s = _mm256_mul_ps(s_raw, v_factor);
+        let sa = _mm256_permute_ps(s, 0xFF);
+        let gt_zero = _mm256_cmp_ps(sa, v_zero, _CMP_GT_OQ);
+        let out = if _mm256_movemask_ps(gt_zero) == 0 {
+            v_bg
+        } else {
+            let inv = _mm256_sub_ps(v_one, sa);
+            let blended = _mm256_add_ps(s, _mm256_mul_ps(v_bg, inv));
+            _mm256_blendv_ps(v_bg, blended, gt_zero)
+        };
+        _mm256_storeu_ps(ptr.add(i), out);
+        i += 8;
+    }
+    if i < len {
+        composite_over_uniform_bg_in_place_scalar(&mut pixels[i..], bg, factor);
+    }
+}
+
 /// Premultiplied source-over stroke dab row blending:
 #[inline]
 pub fn blend_stroke_row(dst: &mut [f32], mask_row: &[f32], cr: f32, cg: f32, cb: f32, ca: f32) {
@@ -15742,6 +15817,39 @@ unsafe fn mark_stroke_edge_row_sse2(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composite_over_uniform_bg_matches_composite_normal_bitwise() {
+        let bg = [0.95f32, 0.9, 0.85, 1.0];
+        let src: Vec<f32> = (0..33)
+            .flat_map(|i| {
+                if i % 4 == 0 {
+                    [0.0, 0.0, 0.0, 0.0]
+                } else {
+                    let a = ((i % 7) as f32 + 1.0) / 8.0;
+                    [0.2 * a, 0.4 * a, 0.7 * a, a]
+                }
+            })
+            .collect();
+        for factor in [0.0f32, 0.5, 1.0] {
+            let mut ref_dst: Vec<f32> = (0..33).flat_map(|_| bg).collect();
+            composite_normal_row(&mut ref_dst, &src, factor);
+            let mut in_place = src.clone();
+            composite_over_uniform_bg_in_place(&mut in_place, bg, factor);
+            let mut scalar = src.clone();
+            if factor <= 0.0 {
+                for px in scalar.chunks_exact_mut(4) {
+                    px.copy_from_slice(&bg);
+                }
+            } else {
+                composite_over_uniform_bg_in_place_scalar(&mut scalar, bg, factor);
+            }
+            for idx in 0..src.len() {
+                assert_eq!(in_place[idx].to_bits(), ref_dst[idx].to_bits());
+                assert_eq!(in_place[idx].to_bits(), scalar[idx].to_bits());
+            }
+        }
+    }
 
     #[test]
     fn composite_normal_row_matches_scalar_bitwise() {
