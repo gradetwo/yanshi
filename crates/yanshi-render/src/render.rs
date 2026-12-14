@@ -1137,9 +1137,10 @@ struct LayerSplitTile {
     active_blend: BlendMode,
     active_opacity: f32,
     active_visible: bool,
+    active_clipping_mask: bool,
     /// `active` 缓冲内非零像素的紧致子矩形 `(rx0, ry0, rw, rh)`；`None` 表示整块为空。
     active_bounds: Option<(u32, u32, u32, u32)>,
-    above: Vec<(Buffer, BlendMode, f32)>,
+    above: Vec<(Buffer, BlendMode, f32, bool)>,
 }
 
 struct LayerSplitCache {
@@ -4098,7 +4099,7 @@ impl Renderer {
                 if let Some(only) = self.only_layer.as_deref() {
                     layer.id == only
                 } else {
-                    layer.visible || self.options.include_hidden_layers
+                    effective_layer_factors(state, layer).0 || self.options.include_hidden_layers
                 }
             })
             .collect();
@@ -4109,29 +4110,26 @@ impl Renderer {
         if active.layer_type != yanshi_core::LayerType::Raster
             || active.mask_id.is_some()
             || active.style.is_some()
-            || active.clipping_mask
             || active.alpha_lock
-            || active.parent_id.is_some()
             || active.transform != yanshi_core::Transform::IDENTITY
         {
             return IncrementalStampMode::None;
         }
 
+        let active_eff_opacity = if self.only_layer.is_some() {
+            active.opacity.clamp(0.0, 1.0)
+        } else {
+            effective_layer_factors(state, active).1
+        };
         let is_top_direct = brush_is_normal
+            && !active.clipping_mask
             && active_idx + 1 == visible_layers.len()
             && BlendMode::from_name(&active.blend_mode) == BlendMode::Normal
-            && (active.opacity - 1.0).abs() <= f64::EPSILON;
+            && (active_eff_opacity - 1.0).abs() <= f64::EPSILON;
 
         if !is_top_direct {
-            // For LayerSplit, all sibling visible layers must be simple non-group, non-clipped,
-            // non-styled, identity-transform layers so our split loop matches render_accumulation bit-for-bit.
             for &l in &visible_layers {
-                if matches!(l.layer_type, yanshi_core::LayerType::LayerGroup)
-                    || l.parent_id.is_some()
-                    || l.clipping_mask
-                    || l.style.is_some()
-                    || l.transform != yanshi_core::Transform::IDENTITY
-                {
+                if l.style.is_some() || l.transform != yanshi_core::Transform::IDENTITY {
                     return IncrementalStampMode::None;
                 }
             }
@@ -4334,7 +4332,9 @@ impl Renderer {
                 if let Some(only) = self.only_layer.as_deref() {
                     layer.id == only
                 } else {
-                    layer.id == layer_id || layer.visible || self.options.include_hidden_layers
+                    layer.id == layer_id
+                        || effective_layer_factors(state, layer).0
+                        || self.options.include_hidden_layers
                 }
             })
             .collect();
@@ -4348,7 +4348,8 @@ impl Renderer {
         let mut active_blend = BlendMode::Normal;
         let mut active_opacity = 1.0f32;
         let mut active_visible = true;
-        let mut above: Vec<(Buffer, BlendMode, f32)> = Vec::new();
+        let mut active_clipping_mask = false;
+        let mut above: Vec<(Buffer, BlendMode, f32, bool)> = Vec::new();
 
         for (idx, &layer) in visible_layers.iter().enumerate() {
             let blend = BlendMode::from_name(&layer.blend_mode);
@@ -4379,6 +4380,9 @@ impl Renderer {
                         &self.masks,
                     );
                 }
+                if layer.clipping_mask {
+                    crate::simd::multiply_alpha_row(scratch_layer.pixels_mut(), below.pixels());
+                }
                 crate::simd::composite_blend_row(
                     below.pixels_mut(),
                     scratch_layer.pixels(),
@@ -4393,6 +4397,7 @@ impl Renderer {
                 } else {
                     effective_layer_factors(state, layer).0 || self.options.include_hidden_layers
                 };
+                active_clipping_mask = layer.clipping_mask;
                 if !scene.layer_is_empty(layer.id.as_str()) {
                     let mut track = ObjectTrack::default();
                     self.render_layer_objects_with(
@@ -4442,7 +4447,7 @@ impl Renderer {
                         &self.masks,
                     );
                 }
-                above.push((ab_buf, blend, opacity));
+                above.push((ab_buf, blend, opacity, layer.clipping_mask));
             }
         }
 
@@ -4453,6 +4458,7 @@ impl Renderer {
             active_blend,
             active_opacity,
             active_visible,
+            active_clipping_mask,
             active_bounds,
             above,
         })
@@ -4537,7 +4543,9 @@ impl Renderer {
         let rx_off = (rx0 as usize) * 4;
         let below_px = split.below.pixels();
         let active_px = split.active.pixels();
-        if rx0 == 0 && rw == tile_side {
+        let any_clip = (split.active_visible && split.active_clipping_mask)
+            || split.above.iter().any(|&(_, _, _, c)| c);
+        if rx0 == 0 && rw == tile_side && !any_clip {
             let start = (ry0 as usize) * tile_stride;
             let end = start + total;
             scratch.copy_from_slice(&below_px[start..end]);
@@ -4549,7 +4557,7 @@ impl Renderer {
                     split.active_blend,
                 );
             }
-            for (ab_buf, ab_blend, ab_opacity) in &split.above {
+            for (ab_buf, ab_blend, ab_opacity, _) in &split.above {
                 crate::simd::composite_blend_row(
                     scratch,
                     &ab_buf.pixels()[start..end],
@@ -4559,27 +4567,45 @@ impl Renderer {
             }
             return;
         }
+        let mut clip_row = if any_clip {
+            vec![0.0f32; row_len]
+        } else {
+            Vec::new()
+        };
         for row in 0..rh as usize {
             let src_base = (ry0 as usize + row) * tile_stride + rx_off;
             let dst_base = row * row_len;
             let dst_row = &mut scratch[dst_base..dst_base + row_len];
             dst_row.copy_from_slice(&below_px[src_base..src_base + row_len]);
             if split.active_visible {
-                crate::simd::composite_blend_row(
-                    dst_row,
-                    &active_px[src_base..src_base + row_len],
-                    split.active_opacity,
-                    split.active_blend,
-                );
+                let src_row = &active_px[src_base..src_base + row_len];
+                if split.active_clipping_mask {
+                    clip_row.copy_from_slice(src_row);
+                    crate::simd::multiply_alpha_row(&mut clip_row, dst_row);
+                    crate::simd::composite_blend_row(
+                        dst_row,
+                        &clip_row,
+                        split.active_opacity,
+                        split.active_blend,
+                    );
+                } else {
+                    crate::simd::composite_blend_row(
+                        dst_row,
+                        src_row,
+                        split.active_opacity,
+                        split.active_blend,
+                    );
+                }
             }
-            for (ab_buf, ab_blend, ab_opacity) in &split.above {
-                let ab_px = ab_buf.pixels();
-                crate::simd::composite_blend_row(
-                    dst_row,
-                    &ab_px[src_base..src_base + row_len],
-                    *ab_opacity,
-                    *ab_blend,
-                );
+            for (ab_buf, ab_blend, ab_opacity, ab_clip) in &split.above {
+                let ab_row = &ab_buf.pixels()[src_base..src_base + row_len];
+                if *ab_clip {
+                    clip_row.copy_from_slice(ab_row);
+                    crate::simd::multiply_alpha_row(&mut clip_row, dst_row);
+                    crate::simd::composite_blend_row(dst_row, &clip_row, *ab_opacity, *ab_blend);
+                } else {
+                    crate::simd::composite_blend_row(dst_row, ab_row, *ab_opacity, *ab_blend);
+                }
             }
         }
     }
@@ -4606,14 +4632,20 @@ impl Renderer {
         };
         if target_layer.is_deleted()
             || matches!(target_layer.layer_type, yanshi_core::LayerType::LayerGroup)
-            || target_layer.parent_id.is_some()
-            || target_layer.clipping_mask
             || target_layer.style.is_some()
             || target_layer.transform != yanshi_core::Transform::IDENTITY
         {
             return Ok(false);
         }
         let alive_layers = state.alive_layers();
+        if alive_layers
+            .iter()
+            .any(|l| l.parent_id.as_deref() == Some(layer_id))
+        {
+            // Parent layer opacity/visibility affects child layers' effective_layer_factors;
+            // delegate to layer-stack recomposite so every descendant updates cleanly.
+            return Ok(false);
+        }
         for &l in &alive_layers {
             if l.id == layer_id {
                 continue;
@@ -4621,17 +4653,12 @@ impl Renderer {
             let vis = if let Some(only) = self.only_layer.as_deref() {
                 l.id == only
             } else {
-                l.visible || self.options.include_hidden_layers
+                effective_layer_factors(state, l).0 || self.options.include_hidden_layers
             };
             if !vis {
                 continue;
             }
-            if matches!(l.layer_type, yanshi_core::LayerType::LayerGroup)
-                || l.parent_id.is_some()
-                || l.clipping_mask
-                || l.style.is_some()
-                || l.transform != yanshi_core::Transform::IDENTITY
-            {
+            if l.style.is_some() || l.transform != yanshi_core::Transform::IDENTITY {
                 return Ok(false);
             }
         }
@@ -4719,6 +4746,7 @@ impl Renderer {
                     split.active_blend = new_blend;
                     split.active_opacity = new_opacity;
                     split.active_visible = new_visible;
+                    split.active_clipping_mask = target_layer.clipping_mask;
                 }
             }
         }
@@ -5026,8 +5054,6 @@ impl Renderer {
         };
         if target_layer.is_deleted()
             || matches!(target_layer.layer_type, yanshi_core::LayerType::LayerGroup)
-            || target_layer.parent_id.is_some()
-            || target_layer.clipping_mask
             || target_layer.style.is_some()
             || target_layer.transform != yanshi_core::Transform::IDENTITY
         {
@@ -5041,17 +5067,12 @@ impl Renderer {
             let vis = if let Some(only) = self.only_layer.as_deref() {
                 l.id == only
             } else {
-                l.visible || self.options.include_hidden_layers
+                effective_layer_factors(state, l).0 || self.options.include_hidden_layers
             };
             if !vis {
                 continue;
             }
-            if matches!(l.layer_type, yanshi_core::LayerType::LayerGroup)
-                || l.parent_id.is_some()
-                || l.clipping_mask
-                || l.style.is_some()
-                || l.transform != yanshi_core::Transform::IDENTITY
-            {
+            if l.style.is_some() || l.transform != yanshi_core::Transform::IDENTITY {
                 return Ok(false);
             }
         }
@@ -6639,7 +6660,9 @@ impl Renderer {
                 if let Some(only) = self.only_layer.as_deref() {
                     layer.id == only
                 } else {
-                    layer.id == layer_id || layer.visible || self.options.include_hidden_layers
+                    layer.id == layer_id
+                        || effective_layer_factors(state, layer).0
+                        || self.options.include_hidden_layers
                 }
             })
             .collect();
@@ -6653,7 +6676,8 @@ impl Renderer {
         let mut active_blend = BlendMode::Normal;
         let mut active_opacity = 1.0f32;
         let mut active_visible = true;
-        let mut above: Vec<(Buffer, BlendMode, f32)> = Vec::new();
+        let mut active_clipping_mask = false;
+        let mut above: Vec<(Buffer, BlendMode, f32, bool)> = Vec::new();
 
         for (idx, &layer) in visible_layers.iter().enumerate() {
             let blend = BlendMode::from_name(&layer.blend_mode);
@@ -6684,6 +6708,9 @@ impl Renderer {
                         &self.masks,
                     );
                 }
+                if layer.clipping_mask {
+                    crate::simd::multiply_alpha_row(scratch_layer.pixels_mut(), below.pixels());
+                }
                 crate::simd::composite_blend_row(
                     below.pixels_mut(),
                     scratch_layer.pixels(),
@@ -6698,6 +6725,7 @@ impl Renderer {
                 } else {
                     effective_layer_factors(state, layer).0 || self.options.include_hidden_layers
                 };
+                active_clipping_mask = layer.clipping_mask;
                 if !before_objects.is_empty() {
                     let mut track = ObjectTrack::default();
                     self.render_layer_objects_with(
@@ -6737,7 +6765,7 @@ impl Renderer {
                         &self.masks,
                     );
                 }
-                above.push((ab_buf, blend, opacity));
+                above.push((ab_buf, blend, opacity, layer.clipping_mask));
             }
         }
 
@@ -6747,6 +6775,7 @@ impl Renderer {
             active_blend,
             active_opacity,
             active_visible,
+            active_clipping_mask,
             active_bounds: None,
             above,
         })
@@ -6769,27 +6798,47 @@ impl Renderer {
         let tile_stride = (tile_side as usize) * 4;
         let rx_off = (rx0 as usize) * 4;
         let below_px = split.below.pixels();
+        let any_clip = (split.active_visible && split.active_clipping_mask)
+            || split.above.iter().any(|&(_, _, _, c)| c);
+        let mut clip_row = if any_clip {
+            vec![0.0f32; row_len]
+        } else {
+            Vec::new()
+        };
         for row in 0..rh as usize {
             let src_base = (ry0 as usize + row) * tile_stride + rx_off;
             let dst_base = row * row_len;
             let dst_row = &mut scratch[dst_base..dst_base + row_len];
             dst_row.copy_from_slice(&below_px[src_base..src_base + row_len]);
             if split.active_visible {
-                crate::simd::composite_blend_row(
-                    dst_row,
-                    &active_subrect_px[dst_base..dst_base + row_len],
-                    split.active_opacity,
-                    split.active_blend,
-                );
+                let src_row = &active_subrect_px[dst_base..dst_base + row_len];
+                if split.active_clipping_mask {
+                    clip_row.copy_from_slice(src_row);
+                    crate::simd::multiply_alpha_row(&mut clip_row, dst_row);
+                    crate::simd::composite_blend_row(
+                        dst_row,
+                        &clip_row,
+                        split.active_opacity,
+                        split.active_blend,
+                    );
+                } else {
+                    crate::simd::composite_blend_row(
+                        dst_row,
+                        src_row,
+                        split.active_opacity,
+                        split.active_blend,
+                    );
+                }
             }
-            for (ab_buf, ab_blend, ab_opacity) in &split.above {
-                let ab_px = ab_buf.pixels();
-                crate::simd::composite_blend_row(
-                    dst_row,
-                    &ab_px[src_base..src_base + row_len],
-                    *ab_opacity,
-                    *ab_blend,
-                );
+            for (ab_buf, ab_blend, ab_opacity, ab_clip) in &split.above {
+                let ab_row = &ab_buf.pixels()[src_base..src_base + row_len];
+                if *ab_clip {
+                    clip_row.copy_from_slice(ab_row);
+                    crate::simd::multiply_alpha_row(&mut clip_row, dst_row);
+                    crate::simd::composite_blend_row(dst_row, &clip_row, *ab_opacity, *ab_blend);
+                } else {
+                    crate::simd::composite_blend_row(dst_row, ab_row, *ab_opacity, *ab_blend);
+                }
             }
         }
     }
@@ -6845,8 +6894,6 @@ impl Renderer {
         };
         if target_layer.is_deleted()
             || !matches!(target_layer.layer_type, yanshi_core::LayerType::Raster)
-            || target_layer.parent_id.is_some()
-            || target_layer.clipping_mask
             || target_layer.mask_id.is_some()
             || target_layer.style.is_some()
             || target_layer.transform != yanshi_core::Transform::IDENTITY
@@ -6878,17 +6925,12 @@ impl Renderer {
             let vis = if let Some(only) = self.only_layer.as_deref() {
                 l.id == only
             } else {
-                l.visible || self.options.include_hidden_layers
+                effective_layer_factors(state, l).0 || self.options.include_hidden_layers
             };
             if !vis {
                 continue;
             }
-            if matches!(l.layer_type, yanshi_core::LayerType::LayerGroup)
-                || l.parent_id.is_some()
-                || l.clipping_mask
-                || l.style.is_some()
-                || l.transform != yanshi_core::Transform::IDENTITY
-            {
+            if l.style.is_some() || l.transform != yanshi_core::Transform::IDENTITY {
                 return Ok(false);
             }
         }

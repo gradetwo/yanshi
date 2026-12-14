@@ -8563,4 +8563,262 @@ mod direct_render_tests {
         );
         assert_cold_eq(&mut k, &log, "Reapply cross-layer move");
     }
+
+    #[test]
+    fn zero_eviction_b84_layer_split_drag_reorder_in_group_and_clip() {
+        use yanshi_core::AtomKind;
+        let mut k = Kernel::new("doc_b84", 128, 512, 256, 64 * 1024 * 1024).unwrap();
+        let mut log: Vec<Atom> = Vec::new();
+        let mut seq = 1u64;
+        let full = Bbox::new(0.0, 0.0, 512.0, 256.0);
+
+        let mut push =
+            |k: &mut Kernel, log: &mut Vec<Atom>, kind: AtomKind, payload: Value| -> String {
+                let s = seq;
+                seq += 1;
+                let mut a = Atom::new(kind, "human:test", "s1", payload);
+                a.id = format!("b84_{s}");
+                a.seq = 0;
+                let id = a.id.clone();
+                k.apply_atom(a.clone()).unwrap();
+                log.push(a);
+                id
+            };
+
+        let assert_cold_eq = |k: &mut Kernel, log: &[Atom], label: &str| {
+            let misses_before = k.stats().cache_misses;
+            let hot = k.render_region_rgba(full).expect("hot");
+            let misses_after = k.stats().cache_misses;
+            assert_eq!(
+                misses_after, misses_before,
+                "{label}: must incur 0 tile cache misses (0 evictions)"
+            );
+            let mut cold = Kernel::new("doc_b84", 128, 512, 256, 64 * 1024 * 1024).unwrap();
+            for a in log {
+                cold.apply_atom(a.clone()).expect("cold apply");
+            }
+            let expected = cold.render_region_rgba(full).expect("cold");
+            assert_eq!(hot.len(), expected.len(), "{label}: length mismatch");
+            let max_diff = hot
+                .iter()
+                .zip(expected.iter())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                max_diff <= 1,
+                "{label}: pixel mismatch (max_diff={max_diff})"
+            );
+        };
+
+        // Transparent background so clipping_mask alpha clipping is strongly exercised!
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateDocument,
+            serde_json::json!({"doc_id": "doc_b84", "width": 512, "height": 256}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "G1", "name": "Group", "type": "layer_group", "z_index": 0, "opacity": 0.85}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L1", "name": "Base", "parent_id": "G1", "z_index": 1, "opacity": 0.9}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L2", "name": "Clip", "parent_id": "G1", "z_index": 2, "clipping_mask": true, "blend_mode": "multiply", "opacity": 0.8}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L3", "name": "TopChild", "parent_id": "G1", "z_index": 3, "opacity": 1.0}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_base_a",
+                "layer_id": "L1",
+                "points": [[60.0, 60.0, 1.0], [200.0, 180.0, 1.0]],
+                "size": 44.0,
+                "hardness": 0.8,
+                "opacity": 0.95,
+                "spacing": 0.2,
+                "color": [0.9, 0.35, 0.2, 1.0]
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_base_b",
+                "layer_id": "L1",
+                "points": [[100.0, 40.0, 1.0], [160.0, 200.0, 1.0]],
+                "size": 36.0,
+                "hardness": 0.75,
+                "opacity": 0.85,
+                "spacing": 0.2,
+                "color": [0.2, 0.8, 0.3, 1.0]
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_clip_a",
+                "layer_id": "L2",
+                "points": [[40.0, 120.0, 1.0], [230.0, 120.0, 1.0]],
+                "size": 40.0,
+                "hardness": 0.7,
+                "opacity": 0.9,
+                "spacing": 0.2,
+                "color": [0.15, 0.45, 0.95, 1.0]
+            }),
+        );
+
+        // Warm tile cache.
+        let _ = k.render_region_rgba(full).expect("warm");
+
+        // 1. Direct DrawStroke on child base layer L1 (under clipping_mask L2) -> LayerSplit, 0 evictions.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_base_c",
+                "layer_id": "L1",
+                "points": [[50.0, 150.0, 1.0], [210.0, 90.0, 1.0]],
+                "size": 24.0,
+                "hardness": 0.8,
+                "opacity": 0.9,
+                "spacing": 0.2,
+                "color": [0.95, 0.75, 0.1, 1.0]
+            }),
+        );
+        assert_cold_eq(
+            &mut k,
+            &log,
+            "LayerSplit DrawStroke on L1 under clipping_mask",
+        );
+
+        // 2. Direct DrawStroke + Erase on clipping_mask layer L2 -> LayerSplit, 0 evictions.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_clip_b",
+                "layer_id": "L2",
+                "points": [[70.0, 70.0, 1.0], [220.0, 170.0, 1.0]],
+                "size": 26.0,
+                "hardness": 0.75,
+                "opacity": 0.85,
+                "spacing": 0.2,
+                "color": [0.8, 0.15, 0.75, 1.0]
+            }),
+        );
+        assert_cold_eq(&mut k, &log, "LayerSplit DrawStroke on clipping_mask L2");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Erase,
+            serde_json::json!({
+                "object_id": "e_clip",
+                "layer_id": "L2",
+                "points": [[100.0, 100.0, 1.0], [160.0, 140.0, 1.0]],
+                "size": 22.0,
+                "hardness": 0.7,
+                "opacity": 0.8
+            }),
+        );
+        assert_cold_eq(&mut k, &log, "LayerSplit Erase on clipping_mask L2");
+
+        // 3. Live preview + commit on top child layer L3 (parent G1 has opacity 0.85 -> must use LayerSplit, NOT TopDirect!).
+        let p1 = serde_json::json!({
+            "type": "stroke",
+            "layer_id": "L3",
+            "points": [[280.0, 60.0, 1.0], [340.0, 120.0, 1.0]],
+            "size": 18.0,
+            "hardness": 0.8,
+            "opacity": 1.0,
+            "spacing": 0.2,
+            "color": [0.2, 0.6, 0.9, 1.0]
+        });
+        let _ = k
+            .extend_preview_stroke(&p1.to_string())
+            .expect("preview L3");
+        let mut c_atom = Atom::new(
+            AtomKind::DrawStroke,
+            "human:test",
+            "s1",
+            serde_json::json!({
+                "object_id": "s_top_child",
+                "layer_id": "L3",
+                "points": [[280.0, 60.0, 1.0], [340.0, 120.0, 1.0]],
+                "size": 18.0,
+                "hardness": 0.8,
+                "opacity": 1.0,
+                "spacing": 0.2,
+                "color": [0.2, 0.6, 0.9, 1.0]
+            }),
+        );
+        c_atom.id = "b84_commit_l3".to_owned();
+        c_atom.seq = 0;
+        log.push(c_atom.clone());
+        k.commit_preview(&serde_json::to_string(&c_atom).unwrap())
+            .expect("commit L3");
+        assert_cold_eq(
+            &mut k,
+            &log,
+            "live preview + commit on L3 inside opacity<1 group",
+        );
+
+        // 4. Object drag (Move) on L1 (under clipping_mask) AND on L2 (clipping_mask itself) -> 0 evictions.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Move,
+            serde_json::json!({"object_id": "s_base_c", "dx": 18.0, "dy": -12.0}),
+        );
+        assert_cold_eq(&mut k, &log, "ObjectDrag on L1 under clipping_mask");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Move,
+            serde_json::json!({"object_id": "s_clip_b", "dx": -14.0, "dy": 16.0}),
+        );
+        assert_cold_eq(&mut k, &log, "ObjectDrag on clipping_mask L2");
+
+        // 5. ReorderObjects on L1 (under clipping_mask) -> 0 evictions.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::ReorderObjects,
+            serde_json::json!({"layer_id": "L1", "order": ["s_base_c", "s_base_b", "s_base_a"]}),
+        );
+        assert_cold_eq(&mut k, &log, "ReorderObjects on L1 under clipping_mask");
+
+        // 6. Layer SetProperty on clipping_mask L2 -> LayerSplit recomposite, 0 evictions.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"layer_id": "L2", "key": "opacity", "value": 0.55}),
+        );
+        assert_cold_eq(&mut k, &log, "SetProperty opacity on clipping_mask L2");
+    }
 }
