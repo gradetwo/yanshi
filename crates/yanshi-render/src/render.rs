@@ -3715,24 +3715,7 @@ impl Renderer {
                 ));
             }
         }
-        if !state.selections.is_empty() {
-            let shapes: Vec<&serde_json::Value> = state
-                .selections
-                .values()
-                .filter(|s| !s.is_deleted())
-                .filter(|s| {
-                    s.shape.get("kind").and_then(serde_json::Value::as_str) == Some("bitmap")
-                })
-                .map(|s| &s.shape)
-                .collect();
-            if !shapes.is_empty() {
-                let _ = crate::selection::ensure_bitmap_masks_registered(&shapes, &|h| {
-                    h.parse::<yanshi_core::BlobHash>()
-                        .ok()
-                        .and_then(|hash| store.get(&hash).ok())
-                });
-            }
-        }
+        Self::ensure_selection_bitmaps_registered(state, store);
         let background = self
             .options
             .background
@@ -4077,6 +4060,46 @@ impl Renderer {
     }
 
     /// 判定在给定 `layer_id`、`z_index` 及笔刷是否为 `BlendMode::Normal` 时可用的增量盖章模式：
+    /// 确保文档中所有存活位图选区已向选区遮罩表注册（供增量/分片/拖拽路径与冷渲染共用）。
+    fn ensure_selection_bitmaps_registered(state: &DocumentState, store: &dyn BlobStore) {
+        if state.selections.is_empty() {
+            return;
+        }
+        let shapes: Vec<&serde_json::Value> = state
+            .selections
+            .values()
+            .filter(|s| !s.is_deleted())
+            .filter(|s| s.shape.get("kind").and_then(serde_json::Value::as_str) == Some("bitmap"))
+            .map(|s| &s.shape)
+            .collect();
+        if !shapes.is_empty() {
+            let _ = crate::selection::ensure_bitmap_masks_registered(&shapes, &|h| {
+                h.parse::<yanshi_core::BlobHash>()
+                    .ok()
+                    .and_then(|hash| store.get(&hash).ok())
+            });
+        }
+    }
+
+    /// 返回当前作用于 `layer_id` 的全部存活选区集合（供交互预览笔触/擦除实时裁剪）。
+    fn active_selection_clip_for_layer(
+        state: &DocumentState,
+        layer_id: &str,
+    ) -> Option<crate::selection::SelectionSet> {
+        if state.selections.is_empty() {
+            return None;
+        }
+        let sels = layer_selections(state, layer_id);
+        if sels.is_empty() {
+            return None;
+        }
+        let mut clip = crate::selection::SelectionSet::new();
+        for (_, shape) in sels {
+            clip.push(shape);
+        }
+        Some(clip)
+    }
+
     /// 非 `Normal` 笔刷跳过 `TopDirect`，自动降级为独立的 `LayerSplit` 缓冲以保证与冷渲染逐位一致。
     pub fn incremental_stamp_mode_for_brush(
         &self,
@@ -4091,9 +4114,10 @@ impl Renderer {
                 return IncrementalStampMode::None;
             }
         }
-        if state.selections.values().any(|s| !s.is_deleted()) {
-            return IncrementalStampMode::None;
-        }
+        let has_layer_sel = state
+            .selections
+            .values()
+            .any(|s| !s.is_deleted() && s.linked_layer.as_deref().is_none_or(|ll| ll == layer_id));
         let alive_layers = state.alive_layers();
         let visible_layers: Vec<&yanshi_core::Layer> = alive_layers
             .iter()
@@ -4123,6 +4147,7 @@ impl Renderer {
             effective_layer_factors(state, active).1
         };
         let is_top_direct = brush_is_normal
+            && !has_layer_sel
             && active.mask_id.is_none()
             && !active.clipping_mask
             && active_idx + 1 == visible_layers.len()
@@ -6173,6 +6198,8 @@ impl Renderer {
             crate::brush::reset_dab_cache_stroke();
         }
 
+        Self::ensure_selection_bitmaps_registered(state, store);
+        let sel_clip = Self::active_selection_clip_for_layer(state, layer_id);
         let tile_side = self.grid.tile_size();
         for &key in &keys {
             let bounds = self.grid.bounds(key);
@@ -6198,7 +6225,22 @@ impl Renderer {
                 else {
                     continue;
                 };
-                crate::brush::stamp_samples_from(&mut split.active, brush, pass_stamps, base_index);
+                if let Some(ref clip) = sel_clip {
+                    crate::brush::stamp_samples_clipped_from(
+                        &mut split.active,
+                        brush,
+                        pass_stamps,
+                        base_index,
+                        &|x, y| clip.coverage(x, y),
+                    );
+                } else {
+                    crate::brush::stamp_samples_from(
+                        &mut split.active,
+                        brush,
+                        pass_stamps,
+                        base_index,
+                    );
+                }
                 split.active_bounds = Self::union_subrect(split.active_bounds, rx0, ry0, rw, rh);
                 Self::composite_split_subrect(
                     split,
@@ -6277,6 +6319,7 @@ impl Renderer {
         if missing_split.is_empty() {
             return Ok(());
         }
+        Self::ensure_selection_bitmaps_registered(state, store);
         if missing_split.len() == 1 {
             let key = missing_split[0];
             let split_tile = self.build_layer_split_tile(state, store, key, layer_id, scene)?;
@@ -6409,6 +6452,7 @@ impl Renderer {
         state: &DocumentState,
         store: &dyn BlobStore,
         layer_id: &str,
+        object_id: &str,
         brush: &crate::brush::BrushSpec,
         geometry: &crate::brush::StrokeGeometry,
         appearance: Option<&crate::brush::StrokeAppearance>,
@@ -6486,6 +6530,11 @@ impl Renderer {
             freshly_built.extend(missing_split.iter().copied());
         }
 
+        Self::ensure_selection_bitmaps_registered(state, store);
+        let sel_clip = state
+            .objects
+            .get(object_id)
+            .and_then(|obj| object_clip(state, layer_id, obj));
         let tile_side = self.grid.tile_size();
         let canvas_size = (self.grid.width(), self.grid.height());
         for &key in &cached_keys {
@@ -6503,14 +6552,28 @@ impl Renderer {
             // Only stamp onto pre-existing split tiles; freshly built tiles already include the folded stroke!
             if !freshly_built.contains(&key) {
                 if let Some(ref stamps) = plain_stamps {
-                    crate::brush::stamp_samples_from(&mut split.active, brush, stamps, 0);
+                    if let Some(ref clip) = sel_clip {
+                        crate::brush::stamp_samples_clipped(
+                            &mut split.active,
+                            brush,
+                            stamps,
+                            &|x, y| clip.coverage(x, y),
+                        );
+                    } else {
+                        crate::brush::stamp_samples_from(&mut split.active, brush, stamps, 0);
+                    }
                 } else {
+                    let cov_fn =
+                        |x: f64, y: f64| sel_clip.as_ref().map_or(1.0, |clip| clip.coverage(x, y));
+                    let cov_ref: Option<&dyn Fn(f64, f64) -> f32> = sel_clip
+                        .as_ref()
+                        .map(|_| &cov_fn as &dyn Fn(f64, f64) -> f32);
                     crate::brush::stamp_stroke_configured_on(
                         &mut split.active,
                         brush,
                         geometry,
                         active_app,
-                        None,
+                        cov_ref,
                         canvas_size,
                     );
                 }
@@ -6540,6 +6603,7 @@ impl Renderer {
         state: &DocumentState,
         store: &dyn BlobStore,
         layer_id: &str,
+        object_id: &str,
         points: &[(f64, f64, f64)],
         size: f64,
         hardness: f64,
@@ -6627,6 +6691,11 @@ impl Renderer {
             freshly_built.extend(missing_split.iter().copied());
         }
 
+        Self::ensure_selection_bitmaps_registered(state, store);
+        let sel_clip = state
+            .objects
+            .get(object_id)
+            .and_then(|obj| object_clip(state, layer_id, obj));
         let tile_side = self.grid.tile_size();
         for &key in &cached_keys {
             let bounds = self.grid.bounds(key);
@@ -6655,14 +6724,26 @@ impl Renderer {
             if !freshly_built.contains(&key) {
                 crate::brush::reset_dab_cache_stroke();
                 for &(sx, sy, st) in &stamps {
-                    crate::brush::erase_stamp(
-                        &mut split.active,
-                        sx,
-                        sy,
-                        brush_radius,
-                        erase_hardness,
-                        st,
-                    );
+                    if let Some(ref clip) = sel_clip {
+                        crate::brush::erase_stamp_clipped(
+                            &mut split.active,
+                            sx,
+                            sy,
+                            brush_radius,
+                            erase_hardness,
+                            st,
+                            &|x, y| clip.coverage(x, y),
+                        );
+                    } else {
+                        crate::brush::erase_stamp(
+                            &mut split.active,
+                            sx,
+                            sy,
+                            brush_radius,
+                            erase_hardness,
+                            st,
+                        );
+                    }
                 }
             }
             Self::composite_split_subrect(
@@ -6762,6 +6843,7 @@ impl Renderer {
             freshly_built.extend(missing_split.iter().copied());
         }
 
+        Self::ensure_selection_bitmaps_registered(state, store);
         let tile_side = self.grid.tile_size();
         let mut split_cache = std::mem::take(&mut self.layer_split_cache);
         let mut subrect_scratch = std::mem::take(&mut self.subrect_scratch);
@@ -6922,6 +7004,8 @@ impl Renderer {
             self.ensure_layer_split_tiles_parallel(state, store, layer_id, &missing_split, &scene)?;
         }
 
+        Self::ensure_selection_bitmaps_registered(state, store);
+        let sel_clip = Self::active_selection_clip_for_layer(state, layer_id);
         let tile_side = self.grid.tile_size();
         for &key in &keys {
             let bounds = self.grid.bounds(key);
@@ -6950,14 +7034,26 @@ impl Renderer {
                 crate::brush::reset_dab_cache_stroke();
             }
             for &(sx, sy, st) in &stamps {
-                crate::brush::erase_stamp(
-                    &mut split.active,
-                    sx,
-                    sy,
-                    brush_radius,
-                    erase_hardness,
-                    st,
-                );
+                if let Some(ref clip) = sel_clip {
+                    crate::brush::erase_stamp_clipped(
+                        &mut split.active,
+                        sx,
+                        sy,
+                        brush_radius,
+                        erase_hardness,
+                        st,
+                        &|x, y| clip.coverage(x, y),
+                    );
+                } else {
+                    crate::brush::erase_stamp(
+                        &mut split.active,
+                        sx,
+                        sy,
+                        brush_radius,
+                        erase_hardness,
+                        st,
+                    );
+                }
             }
             Self::composite_split_subrect(
                 split,
@@ -7252,9 +7348,7 @@ impl Renderer {
                 return Ok(false);
             }
         }
-        if state.selections.values().any(|s| !s.is_deleted()) {
-            return Ok(false);
-        }
+        Self::ensure_selection_bitmaps_registered(state, store);
         let Some(target_layer) = state.layers.get(layer_id) else {
             return Ok(false);
         };
@@ -7636,7 +7730,11 @@ impl Renderer {
                 return false;
             }
         }
-        if state.selections.values().any(|s| !s.is_deleted()) {
+        if state
+            .selections
+            .values()
+            .any(|s| !s.is_deleted() && s.linked_layer.as_deref().is_none_or(|ll| ll == layer_id))
+        {
             return false;
         }
         let alive_layers = state.alive_layers();

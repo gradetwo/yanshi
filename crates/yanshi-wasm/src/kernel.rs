@@ -1386,6 +1386,7 @@ impl Kernel {
                                 &self.state,
                                 &self.store,
                                 &layer_id,
+                                oid,
                                 &brush,
                                 &geom,
                                 appearance.as_ref(),
@@ -1464,6 +1465,7 @@ impl Kernel {
                             &self.state,
                             &self.store,
                             &layer_id,
+                            oid,
                             &points,
                             size,
                             hardness,
@@ -9182,5 +9184,305 @@ mod direct_render_tests {
             serde_json::json!({"layer_id": "L3", "key": "alpha_lock", "value": false}),
         );
         assert_cold_eq_tol(&mut k, &log, "SetProperty alpha_lock O(1) toggle", 1);
+    }
+
+    #[test]
+    fn zero_eviction_b86_active_selection_stroke_preview_erase_drag_and_linked_layer() {
+        use yanshi_core::AtomKind;
+
+        let mut k = Kernel::new("doc_b86", 128, 512, 256, 64 * 1024 * 1024).unwrap();
+        let mut log: Vec<Atom> = Vec::new();
+        let mut seq = 0u64;
+        let mut push =
+            |k: &mut Kernel, log: &mut Vec<Atom>, kind: AtomKind, payload: Value| -> String {
+                seq += 1;
+                let id = format!("b86_{seq:04}");
+                let mut a = Atom::new(kind, "human:test", "s1", payload);
+                a.id = id.clone();
+                a.seq = 0;
+                log.push(a.clone());
+                k.apply_atom(a).expect("apply");
+                id
+            };
+        let full = Bbox::new(0.0, 0.0, 512.0, 256.0);
+        let assert_cold_eq_tol = |k: &mut Kernel, log: &[Atom], label: &str, tol: u8| {
+            let before = k.stats().cache_misses;
+            let hot = k.render_region_rgba(full).expect("hot render");
+            let after = k.stats().cache_misses;
+            assert_eq!(after, before, "{label}: expected 0 tile cache misses");
+
+            let mut cold_k = Kernel::new("doc_b86", 128, 512, 256, 64 * 1024 * 1024).unwrap();
+            for a in log {
+                cold_k.apply_atom(a.clone()).expect("cold apply");
+            }
+            let cold = cold_k.render_region_rgba(full).expect("cold render");
+            let max_diff = hot
+                .iter()
+                .zip(cold.iter())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            let diff_px = hot
+                .chunks_exact(4)
+                .zip(cold.chunks_exact(4))
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(
+                max_diff <= tol,
+                "{label}: hot vs cold pixel mismatch (max_diff={max_diff}, diff_px={diff_px}, tol={tol})"
+            );
+        };
+        let assert_cold_eq = |k: &mut Kernel, log: &[Atom], label: &str| {
+            assert_cold_eq_tol(k, log, label, 0);
+        };
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateDocument,
+            serde_json::json!({"width": 512, "height": 256, "background": "transparent"}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L1", "name": "Base", "z_index": 0}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L2", "name": "Top", "z_index": 1}),
+        );
+        // Base strokes on L1 & L2 before any selection.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_l1_base",
+                "layer_id": "L1",
+                "points": [[30.0, 40.0, 1.0], [260.0, 200.0, 1.0]],
+                "size": 28.0,
+                "hardness": 0.8,
+                "opacity": 1.0,
+                "spacing": 0.2,
+                "color": [0.2, 0.4, 0.85, 1.0]
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_l2_base",
+                "layer_id": "L2",
+                "points": [[60.0, 180.0, 1.0], [420.0, 70.0, 1.0]],
+                "size": 26.0,
+                "hardness": 0.8,
+                "opacity": 1.0,
+                "spacing": 0.2,
+                "color": [0.85, 0.25, 0.2, 1.0]
+            }),
+        );
+        // Warm tile cache.
+        let _ = k.render_region_rgba(full).expect("warm");
+        assert_cold_eq(&mut k, &log, "initial warm");
+
+        // 1. Create global selection SEL_GLOBAL -> 0 evictions, bit-exact.
+        let sel_global_id = push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateSelection,
+            serde_json::json!({
+                "selection_id": "SEL_GLOBAL",
+                "shape": {"kind": "rect", "x": 80.0, "y": 50.0, "w": 220.0, "h": 150.0}
+            }),
+        );
+        assert_cold_eq(&mut k, &log, "CreateSelection global SEL_GLOBAL");
+
+        // 2. Live stroke preview + clear + commit DrawStroke under SEL_GLOBAL -> LayerSplit, 0 evictions, bit-exact.
+        let misses_prev = k.stats().cache_misses;
+        let p1 = serde_json::json!({
+            "type": "stroke",
+            "layer_id": "L2",
+            "points": [[40.0, 120.0, 1.0], [180.0, 120.0, 1.0]],
+            "size": 24.0,
+            "hardness": 0.8,
+            "opacity": 0.9,
+            "spacing": 0.2,
+            "color": [0.95, 0.8, 0.1, 1.0]
+        });
+        let _ = k.extend_preview_stroke(&p1.to_string()).expect("preview 1");
+        let p2 = serde_json::json!({
+            "type": "stroke",
+            "layer_id": "L2",
+            "points": [[40.0, 120.0, 1.0], [180.0, 120.0, 1.0], [340.0, 120.0, 1.0]],
+            "size": 24.0,
+            "hardness": 0.8,
+            "opacity": 0.9,
+            "spacing": 0.2,
+            "color": [0.95, 0.8, 0.1, 1.0]
+        });
+        let _ = k.extend_preview_stroke(&p2.to_string()).expect("preview 2");
+        let _ = k.render_region_rgba(full).expect("render preview");
+        assert_eq!(
+            k.stats().cache_misses,
+            misses_prev,
+            "Preview stroke under SEL_GLOBAL should have 0 tile misses"
+        );
+        let _ = k.clear_preview();
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_l2_sel_a",
+                "layer_id": "L2",
+                "points": [[40.0, 120.0, 1.0], [180.0, 120.0, 1.0], [340.0, 120.0, 1.0]],
+                "size": 24.0,
+                "hardness": 0.8,
+                "opacity": 0.9,
+                "spacing": 0.2,
+                "color": [0.95, 0.8, 0.1, 1.0]
+            }),
+        );
+        assert_cold_eq(&mut k, &log, "DrawStroke #1 under SEL_GLOBAL");
+
+        // Second DrawStroke on already-built split tiles -> exercises pre-existing split tile clipped stamping.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_l2_sel_b",
+                "layer_id": "L2",
+                "points": [[60.0, 80.0, 1.0], [320.0, 190.0, 1.0]],
+                "size": 22.0,
+                "hardness": 0.7,
+                "opacity": 0.85,
+                "spacing": 0.2,
+                "color": [0.6, 0.2, 0.9, 1.0]
+            }),
+        );
+        assert_cold_eq(
+            &mut k,
+            &log,
+            "DrawStroke #2 (cached split) under SEL_GLOBAL",
+        );
+
+        // 3. Live erase preview + clear + commit Erase under SEL_GLOBAL -> 0 evictions, bit-exact.
+        let misses_eprev = k.stats().cache_misses;
+        let ep1 = serde_json::json!({
+            "type": "retouch",
+            "retouch_type": "erase",
+            "layer_id": "L2",
+            "points": [[60.0, 110.0, 1.0], [200.0, 130.0, 1.0]],
+            "size": 28.0,
+            "hardness": 0.7,
+            "opacity": 1.0
+        });
+        let _ = k
+            .extend_preview_stroke(&ep1.to_string())
+            .expect("erase preview");
+        let _ = k.render_region_rgba(full).expect("render erase preview");
+        assert_eq!(
+            k.stats().cache_misses,
+            misses_eprev,
+            "Preview erase under SEL_GLOBAL should have 0 tile misses"
+        );
+        let _ = k.clear_preview();
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Erase,
+            serde_json::json!({
+                "object_id": "e_l2_sel",
+                "layer_id": "L2",
+                "points": [[60.0, 110.0, 1.0], [200.0, 130.0, 1.0], [330.0, 130.0, 1.0]],
+                "size": 28.0,
+                "hardness": 0.7,
+                "opacity": 1.0
+            }),
+        );
+        assert_cold_eq(&mut k, &log, "Erase under SEL_GLOBAL");
+
+        // 4. CreateObject (Shape) under SEL_GLOBAL -> LayerSplit, 0 evictions, bit-exact.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateObject,
+            serde_json::json!({
+                "object_id": "sh_l2_sel",
+                "layer_id": "L2",
+                "object_type": "shape",
+                "data": {
+                    "kind": "rect",
+                    "x": 150.0,
+                    "y": 30.0,
+                    "w": 180.0,
+                    "h": 140.0,
+                    "color": [0.1, 0.8, 0.85, 0.9]
+                }
+            }),
+        );
+        assert_cold_eq(&mut k, &log, "CreateObject Shape under SEL_GLOBAL");
+
+        // 5. ObjectDrag (Move) under SEL_GLOBAL -> 0 evictions, bit-exact.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Move,
+            serde_json::json!({"object_id": "sh_l2_sel", "dx": -30.0, "dy": 25.0}),
+        );
+        assert_cold_eq(&mut k, &log, "ObjectDrag Move under SEL_GLOBAL");
+
+        // 6. Remove SEL_GLOBAL, create selection linked ONLY to L1 -> L2 uses TopDirect (0 evictions).
+        let _ = sel_global_id;
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Tombstone,
+            serde_json::json!({"selection_id": "SEL_GLOBAL", "target": sel_global_id}),
+        );
+        // Re-warm after removing SEL_GLOBAL (which affected objects created after it).
+        let _ = k
+            .render_region_rgba(full)
+            .expect("rewarm after tombstoning SEL_GLOBAL");
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateSelection,
+            serde_json::json!({
+                "selection_id": "SEL_L1",
+                "linked_layer": "L1",
+                "shape": {"kind": "rect", "x": 40.0, "y": 40.0, "w": 160.0, "h": 140.0}
+            }),
+        );
+        assert_cold_eq(&mut k, &log, "CreateSelection linked to L1");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_l2_unclipped",
+                "layer_id": "L2",
+                "points": [[280.0, 40.0, 1.0], [460.0, 210.0, 1.0]],
+                "size": 20.0,
+                "hardness": 0.8,
+                "opacity": 1.0,
+                "spacing": 0.2,
+                "color": [0.1, 0.75, 0.35, 1.0]
+            }),
+        );
+        assert_cold_eq_tol(
+            &mut k,
+            &log,
+            "DrawStroke on L2 with selection linked to L1",
+            1,
+        );
     }
 }

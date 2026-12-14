@@ -837,6 +837,20 @@ pub fn stamp_samples_clipped(
     stamps: &[(f64, f64, f64)],
     coverage: &dyn Fn(f64, f64) -> f32,
 ) -> usize {
+    stamp_samples_clipped_from(buffer, brush, stamps, 0, coverage)
+}
+
+/// 与 [`stamp_samples_clipped`] 相同，抖动序号从 `base_index` 起（供交互预览尾段增量盖章复用）。
+pub fn stamp_samples_clipped_from(
+    buffer: &mut Buffer,
+    brush: &BrushSpec,
+    stamps: &[(f64, f64, f64)],
+    base_index: u64,
+    coverage: &dyn Fn(f64, f64) -> f32,
+) -> usize {
+    if base_index == 0 {
+        reset_dab_cache_stroke();
+    }
     let _t_stamp = StampTimer(if stamp_probe_on() {
         Some(crate::probe::ProbeClock::now())
     } else {
@@ -847,7 +861,7 @@ pub fn stamp_samples_clipped(
     for (offset, (x, y, pressure)) in stamps.iter().enumerate() {
         let (mut cx, mut cy) = (*x, *y);
         if brush.jitter > 0.0 {
-            let mut stamp_rng = Prng::derive(brush.seed, offset as u64);
+            let mut stamp_rng = Prng::derive(brush.seed, base_index + offset as u64);
             cx += stamp_rng.signed() as f64 * brush.jitter;
             cy += stamp_rng.signed() as f64 * brush.jitter;
         }
