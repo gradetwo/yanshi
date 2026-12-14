@@ -193,45 +193,59 @@ impl BufferPool {
         step: u32,
     ) -> BufferLease<'_> {
         let needed = (width as usize).saturating_mul(height as usize);
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let id = inner.next_id;
-        inner.next_id += 1;
-        inner.max_request_bytes = inner
-            .max_request_bytes
-            .max(needed.saturating_mul(4 * std::mem::size_of::<f32>()));
+        let enabled = self.enabled.load(Ordering::Relaxed);
+        let (id, reused_buf) = {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let id = inner.next_id;
+            inner.next_id += 1;
+            inner.max_request_bytes = inner
+                .max_request_bytes
+                .max(needed.saturating_mul(4 * std::mem::size_of::<f32>()));
 
-        if self.enabled.load(Ordering::SeqCst) {
-            let best = inner
-                .free
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, buffer))| buffer.capacity_pixels() >= needed)
-                .min_by_key(|(_, (_, buffer))| buffer.capacity_pixels())
-                .map(|(index, _)| index);
-            if let Some(index) = best {
-                let (pooled_id, mut buffer) = inner.free.swap_remove(index);
-                if inner.in_use.contains(&pooled_id) {
-                    inner.counters.alias_violations += 1;
-                }
-                inner.retained_bytes = inner.retained_bytes.saturating_sub(buffer.capacity_bytes());
-                buffer.reset(origin_x, origin_y, width, height, step);
-                inner.counters.reused += 1;
-                inner.in_use.insert(id);
-                inner.counters.max_in_use = inner.counters.max_in_use.max(inner.in_use.len());
-                crate::alloc_probe::record(
-                    crate::alloc_probe::AllocPoint::PoolReuse,
-                    buffer.capacity_bytes(),
-                );
-                return BufferLease {
-                    pool: self,
-                    id,
-                    reused: true,
-                    buffer: Some(buffer),
-                };
+            let picked = if enabled {
+                let best = inner
+                    .free
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, buffer))| buffer.capacity_pixels() >= needed)
+                    .min_by_key(|(_, (_, buffer))| buffer.capacity_pixels())
+                    .map(|(index, _)| index);
+                best.map(|index| {
+                    let (pooled_id, buffer) = inner.free.swap_remove(index);
+                    if inner.in_use.contains(&pooled_id) {
+                        inner.counters.alias_violations += 1;
+                    }
+                    inner.retained_bytes =
+                        inner.retained_bytes.saturating_sub(buffer.capacity_bytes());
+                    inner.counters.reused += 1;
+                    buffer
+                })
+            } else {
+                None
+            };
+            if picked.is_none() {
+                inner.counters.allocated += 1;
             }
+            inner.in_use.insert(id);
+            inner.counters.max_in_use = inner.counters.max_in_use.max(inner.in_use.len());
+            (id, picked)
+        };
+
+        if let Some(mut buffer) = reused_buf {
+            buffer.reset(origin_x, origin_y, width, height, step);
+            crate::alloc_probe::record(
+                crate::alloc_probe::AllocPoint::PoolReuse,
+                buffer.capacity_bytes(),
+            );
+            return BufferLease {
+                pool: self,
+                id,
+                reused: true,
+                buffer: Some(buffer),
+            };
         }
 
         let buffer = Buffer::new_stepped(origin_x, origin_y, width, height, step);
@@ -239,9 +253,6 @@ impl BufferPool {
             crate::alloc_probe::AllocPoint::PoolFresh,
             buffer.capacity_bytes(),
         );
-        inner.counters.allocated += 1;
-        inner.in_use.insert(id);
-        inner.counters.max_in_use = inner.counters.max_in_use.max(inner.in_use.len());
         BufferLease {
             pool: self,
             id,
@@ -273,11 +284,16 @@ impl BufferPool {
                 .filter(|(_, buffer)| buffer.capacity_bytes() > MAX_RETAINED_PER_BUFFER_BYTES)
                 .count()
                 < MAX_RETAINED_LARGE_BUFFERS;
-        let retain = self.enabled.load(Ordering::SeqCst) && count_ok && bytes_ok && large_ok;
-        if retain {
+        let retain = self.enabled.load(Ordering::Relaxed) && count_ok && bytes_ok && large_ok;
+        let dropped = if retain {
             inner.retained_bytes += bytes;
             inner.free.push((id, buffer));
-        }
+            None
+        } else {
+            Some(buffer)
+        };
+        drop(inner);
+        drop(dropped);
     }
 
     /// 只读计数快照。

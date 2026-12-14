@@ -258,23 +258,73 @@ unsafe fn blend_stroke_rect_avx2(
 
     let [cr, cg, cb, ca] = color;
     let v_color = _mm256_set_ps(1.0, cb, cg, cr, 1.0, cb, cg, cr);
+    let v_zero = _mm256_setzero_ps();
     let v_one = _mm256_set1_ps(1.0);
+    let v_solid_a = _mm256_set1_ps(ca);
+    let v_solid_inv = _mm256_sub_ps(v_one, v_solid_a);
+    let v_solid_src = _mm256_mul_ps(v_color, v_solid_a);
     let dst_row_stride = buf_stride_px * 4;
 
     for r in 0..rows {
         let mask_row = &mask[(my_start + r) * mask_stride + mx_start..][..cols];
         let dst = &mut pixels[(ly_start + r) * dst_row_stride + lx_start * 4..][..cols * 4];
+        let m_ptr = mask_row.as_ptr();
+        let d_ptr = dst.as_mut_ptr();
         let mut i = 0usize;
+        while i + 8 <= cols {
+            let v_cov = _mm256_loadu_ps(m_ptr.add(i));
+            let pos_bits = _mm256_movemask_ps(_mm256_cmp_ps(v_cov, v_zero, _CMP_GT_OQ));
+            if pos_bits != 0 {
+                if _mm256_movemask_ps(_mm256_cmp_ps(v_cov, v_one, _CMP_EQ_OQ)) == 0xff {
+                    let base = d_ptr.add(i * 4);
+                    let d0 = _mm256_loadu_ps(base);
+                    let d1 = _mm256_loadu_ps(base.add(8));
+                    let d2 = _mm256_loadu_ps(base.add(16));
+                    let d3 = _mm256_loadu_ps(base.add(24));
+                    _mm256_storeu_ps(
+                        base,
+                        _mm256_add_ps(v_solid_src, _mm256_mul_ps(d0, v_solid_inv)),
+                    );
+                    _mm256_storeu_ps(
+                        base.add(8),
+                        _mm256_add_ps(v_solid_src, _mm256_mul_ps(d1, v_solid_inv)),
+                    );
+                    _mm256_storeu_ps(
+                        base.add(16),
+                        _mm256_add_ps(v_solid_src, _mm256_mul_ps(d2, v_solid_inv)),
+                    );
+                    _mm256_storeu_ps(
+                        base.add(24),
+                        _mm256_add_ps(v_solid_src, _mm256_mul_ps(d3, v_solid_inv)),
+                    );
+                } else {
+                    for p in 0..4 {
+                        if ((pos_bits >> (p * 2)) & 0b11) != 0 {
+                            let idx = i + p * 2;
+                            let a0 = ca * *m_ptr.add(idx);
+                            let a1 = ca * *m_ptr.add(idx + 1);
+                            let v_a = _mm256_set_ps(a1, a1, a1, a1, a0, a0, a0, a0);
+                            let v_inv = _mm256_sub_ps(v_one, v_a);
+                            let src = _mm256_mul_ps(v_color, v_a);
+                            let ptr = d_ptr.add(idx * 4);
+                            let d = _mm256_loadu_ps(ptr);
+                            _mm256_storeu_ps(ptr, _mm256_add_ps(src, _mm256_mul_ps(d, v_inv)));
+                        }
+                    }
+                }
+            }
+            i += 8;
+        }
         while i + 2 <= cols {
-            let c0 = *mask_row.get_unchecked(i);
-            let c1 = *mask_row.get_unchecked(i + 1);
+            let c0 = *m_ptr.add(i);
+            let c1 = *m_ptr.add(i + 1);
             if c0 > 0.0 || c1 > 0.0 {
                 let a0 = ca * c0;
                 let a1 = ca * c1;
                 let v_a = _mm256_set_ps(a1, a1, a1, a1, a0, a0, a0, a0);
                 let v_inv = _mm256_sub_ps(v_one, v_a);
                 let src = _mm256_mul_ps(v_color, v_a);
-                let ptr = dst.as_mut_ptr().add(i * 4);
+                let ptr = d_ptr.add(i * 4);
                 let d = _mm256_loadu_ps(ptr);
                 let out = _mm256_add_ps(src, _mm256_mul_ps(d, v_inv));
                 _mm256_storeu_ps(ptr, out);
@@ -283,6 +333,280 @@ unsafe fn blend_stroke_rect_avx2(
         }
         if i < cols {
             blend_stroke_row_scalar(&mut dst[i * 4..], &mask_row[i..], cr, cg, cb, ca);
+        }
+    }
+}
+
+/// Fused dab coverage computation + premultiplied source-over blending directly into `pixels`
+/// over the clipped overlapping rectangle, skipping intermediate dab mask allocation and
+/// memory round-trips while matching `fill_dab_mask_grid` + `blend_stroke_rect` bit-for-bit.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn stamp_dab_direct(
+    pixels: &mut [f32],
+    buf_stride_px: usize,
+    lx_start: usize,
+    ly_start: usize,
+    rows: usize,
+    cols: usize,
+    mx_start: usize,
+    my_start: usize,
+    dx0: f32,
+    radius: f64,
+    sub_y: f64,
+    radius_sq: f32,
+    hard_edge: f32,
+    hard_edge_sq: f32,
+    inv_soft_span: f32,
+    color: [f32; 4],
+) {
+    if rows == 0 || cols == 0 {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2() {
+            // SAFETY: runtime AVX2 check passed; slice bounds are verified per row.
+            unsafe {
+                stamp_dab_direct_avx2(
+                    pixels,
+                    buf_stride_px,
+                    lx_start,
+                    ly_start,
+                    rows,
+                    cols,
+                    mx_start,
+                    my_start,
+                    dx0,
+                    radius,
+                    sub_y,
+                    radius_sq,
+                    hard_edge,
+                    hard_edge_sq,
+                    inv_soft_span,
+                    color,
+                );
+            }
+            return;
+        }
+    }
+    stamp_dab_direct_scalar(
+        pixels,
+        buf_stride_px,
+        lx_start,
+        ly_start,
+        rows,
+        cols,
+        mx_start,
+        my_start,
+        dx0,
+        radius,
+        sub_y,
+        radius_sq,
+        hard_edge,
+        hard_edge_sq,
+        inv_soft_span,
+        color,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn stamp_dab_direct_scalar(
+    pixels: &mut [f32],
+    buf_stride_px: usize,
+    lx_start: usize,
+    ly_start: usize,
+    rows: usize,
+    cols: usize,
+    mx_start: usize,
+    my_start: usize,
+    dx0: f32,
+    radius: f64,
+    sub_y: f64,
+    radius_sq: f32,
+    hard_edge: f32,
+    hard_edge_sq: f32,
+    inv_soft_span: f32,
+    color: [f32; 4],
+) {
+    let [cr, cg, cb, ca] = color;
+    let dst_row_stride = buf_stride_px * 4;
+    for r in 0..rows {
+        let my = my_start + r;
+        let dy = (my as f64 - radius - sub_y + 0.5) as f32;
+        let dy2 = dy * dy;
+        if dy2 > radius_sq {
+            continue;
+        }
+        let dst = &mut pixels[(ly_start + r) * dst_row_stride + lx_start * 4..][..cols * 4];
+        for c in 0..cols {
+            let dx = dx0 + (mx_start + c) as f32;
+            let d2 = dx * dx + dy2;
+            if d2 > radius_sq {
+                continue;
+            }
+            let cov = if d2 <= hard_edge_sq {
+                1.0
+            } else {
+                let t = 1.0 - (d2.sqrt() - hard_edge) * inv_soft_span;
+                (t * t * (3.0 - 2.0 * t)).clamp(0.0, 1.0)
+            };
+            if cov > 0.0 {
+                let a = ca * cov;
+                let inv = 1.0 - a;
+                let idx = c * 4;
+                dst[idx] = cr * a + dst[idx] * inv;
+                dst[idx + 1] = cg * a + dst[idx + 1] * inv;
+                dst[idx + 2] = cb * a + dst[idx + 2] * inv;
+                dst[idx + 3] = a + dst[idx + 3] * inv;
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn stamp_dab_direct_avx2(
+    pixels: &mut [f32],
+    buf_stride_px: usize,
+    lx_start: usize,
+    ly_start: usize,
+    rows: usize,
+    cols: usize,
+    mx_start: usize,
+    my_start: usize,
+    dx0: f32,
+    radius: f64,
+    sub_y: f64,
+    radius_sq: f32,
+    hard_edge: f32,
+    hard_edge_sq: f32,
+    inv_soft_span: f32,
+    color: [f32; 4],
+) {
+    use std::arch::x86_64::*;
+
+    let [cr, cg, cb, ca] = color;
+    let v_zero = _mm256_setzero_ps();
+    let v_one = _mm256_set1_ps(1.0);
+    let v_two = _mm256_set1_ps(2.0);
+    let v_three = _mm256_set1_ps(3.0);
+    let v_step = _mm256_set1_ps(8.0);
+    let v_r2 = _mm256_set1_ps(radius_sq);
+    let v_hard = _mm256_set1_ps(hard_edge);
+    let v_h2 = _mm256_set1_ps(hard_edge_sq);
+    let v_inv_soft = _mm256_set1_ps(inv_soft_span);
+    let v_dx0 = _mm256_set1_ps(dx0);
+    let v_col_init = _mm256_add_ps(
+        _mm256_set1_ps(mx_start as f32),
+        _mm256_set_ps(7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.0),
+    );
+    let v_color = _mm256_set_ps(1.0, cb, cg, cr, 1.0, cb, cg, cr);
+    let v_solid_a = _mm256_set1_ps(ca);
+    let v_solid_inv = _mm256_sub_ps(v_one, v_solid_a);
+    let v_solid_src = _mm256_mul_ps(v_color, v_solid_a);
+    let dst_row_stride = buf_stride_px * 4;
+
+    for r in 0..rows {
+        let my = my_start + r;
+        let dy = (my as f64 - radius - sub_y + 0.5) as f32;
+        let dy2 = dy * dy;
+        if dy2 > radius_sq {
+            continue;
+        }
+        let dst = &mut pixels[(ly_start + r) * dst_row_stride + lx_start * 4..][..cols * 4];
+        let d_ptr = dst.as_mut_ptr();
+        let v_dy2 = _mm256_set1_ps(dy2);
+        let mut v_col = v_col_init;
+        let mut c = 0usize;
+        while c < cols {
+            let chunk_len = (cols - c).min(8);
+            let chunk_mask = (1i32 << chunk_len) - 1;
+            let v_dx = _mm256_add_ps(v_dx0, v_col);
+            let v_d2 = _mm256_add_ps(_mm256_mul_ps(v_dx, v_dx), v_dy2);
+            let m_in = _mm256_cmp_ps(v_d2, v_r2, _CMP_LE_OQ);
+            let in_bits = _mm256_movemask_ps(m_in) & chunk_mask;
+            if in_bits != 0 {
+                let m_hard = _mm256_cmp_ps(v_d2, v_h2, _CMP_LE_OQ);
+                let hard_bits = _mm256_movemask_ps(m_hard);
+                if chunk_len == 8 && hard_bits == 0xff {
+                    let base = d_ptr.add(c * 4);
+                    let d0 = _mm256_loadu_ps(base);
+                    let d1 = _mm256_loadu_ps(base.add(8));
+                    let d2 = _mm256_loadu_ps(base.add(16));
+                    let d3 = _mm256_loadu_ps(base.add(24));
+                    _mm256_storeu_ps(
+                        base,
+                        _mm256_add_ps(v_solid_src, _mm256_mul_ps(d0, v_solid_inv)),
+                    );
+                    _mm256_storeu_ps(
+                        base.add(8),
+                        _mm256_add_ps(v_solid_src, _mm256_mul_ps(d1, v_solid_inv)),
+                    );
+                    _mm256_storeu_ps(
+                        base.add(16),
+                        _mm256_add_ps(v_solid_src, _mm256_mul_ps(d2, v_solid_inv)),
+                    );
+                    _mm256_storeu_ps(
+                        base.add(24),
+                        _mm256_add_ps(v_solid_src, _mm256_mul_ps(d3, v_solid_inv)),
+                    );
+                } else {
+                    let v_cov = if (hard_bits & chunk_mask) == chunk_mask {
+                        v_one
+                    } else {
+                        let dist = _mm256_sqrt_ps(v_d2);
+                        let t = _mm256_sub_ps(
+                            v_one,
+                            _mm256_mul_ps(_mm256_sub_ps(dist, v_hard), v_inv_soft),
+                        );
+                        let t2 = _mm256_mul_ps(t, t);
+                        let smooth =
+                            _mm256_mul_ps(t2, _mm256_sub_ps(v_three, _mm256_mul_ps(v_two, t)));
+                        let clamped = _mm256_min_ps(_mm256_max_ps(smooth, v_zero), v_one);
+                        let with_hard = _mm256_blendv_ps(clamped, v_one, m_hard);
+                        _mm256_and_ps(with_hard, m_in)
+                    };
+                    let mut cov_buf = [0.0f32; 8];
+                    _mm256_storeu_ps(cov_buf.as_mut_ptr(), v_cov);
+                    let pairs = chunk_len / 2;
+                    for p in 0..pairs {
+                        if ((in_bits >> (p * 2)) & 0b11) != 0 {
+                            let c0 = cov_buf[p * 2];
+                            let c1 = cov_buf[p * 2 + 1];
+                            if c0 > 0.0 || c1 > 0.0 {
+                                let a0 = ca * c0;
+                                let a1 = ca * c1;
+                                let v_a = _mm256_set_ps(a1, a1, a1, a1, a0, a0, a0, a0);
+                                let v_inv = _mm256_sub_ps(v_one, v_a);
+                                let src = _mm256_mul_ps(v_color, v_a);
+                                let ptr = d_ptr.add((c + p * 2) * 4);
+                                let d = _mm256_loadu_ps(ptr);
+                                _mm256_storeu_ps(ptr, _mm256_add_ps(src, _mm256_mul_ps(d, v_inv)));
+                            }
+                        }
+                    }
+                    if (chunk_len & 1) != 0 {
+                        let last = chunk_len - 1;
+                        if ((in_bits >> last) & 1) != 0 {
+                            let cov = cov_buf[last];
+                            if cov > 0.0 {
+                                let a = ca * cov;
+                                let inv = 1.0 - a;
+                                let ptr = d_ptr.add((c + last) * 4);
+                                *ptr = cr * a + *ptr * inv;
+                                *ptr.add(1) = cg * a + *ptr.add(1) * inv;
+                                *ptr.add(2) = cb * a + *ptr.add(2) * inv;
+                                *ptr.add(3) = a + *ptr.add(3) * inv;
+                            }
+                        }
+                    }
+                }
+            }
+            v_col = _mm256_add_ps(v_col, v_step);
+            c += 8;
         }
     }
 }
@@ -15673,6 +15997,110 @@ mod tests {
             c[2] = 0.0;
         }
         assert_eq!(got_alpha, exp_alpha);
+    }
+
+    #[test]
+    fn stamp_dab_direct_matches_fill_plus_blend_bitwise() {
+        let color = [0.25f32, 0.5, 0.75, 0.6];
+        for &(radius, hardness, sub_x, sub_y, mx_start, my_start) in &[
+            (2.1f64, 0.75f64, 0.13f64, 0.42f64, 0usize, 0usize),
+            (3.0, 0.0, 0.37, 0.81, 1, 2),
+            (4.8, 1.0, 0.5, 0.5, 0, 0),
+            (7.5, 0.75, 0.25, 0.6, 2, 1),
+            (13.2, 0.5, 0.1, 0.9, 3, 4),
+        ] {
+            let hard_edge = radius * hardness.clamp(0.0, 1.0);
+            let soft_span = (radius - hard_edge).max(1e-6);
+            let radius_sq = (radius * radius) as f32;
+            let hard_edge_f32 = hard_edge as f32;
+            let hard_edge_sq = (hard_edge * hard_edge) as f32;
+            let inv_soft_span = (1.0 / soft_span) as f32;
+            let dx0 = (-radius - sub_x + 0.5) as f32;
+            let stride = (radius * 2.0).ceil() as usize + 2;
+            let rows = stride - my_start;
+            let cols = stride - mx_start;
+            let buf_w = stride + 4;
+            let buf_h = stride + 4;
+            let mut ref_px = vec![0.125f32; buf_w * buf_h * 4];
+            let mut direct_px = ref_px.clone();
+            let mut scalar_px = ref_px.clone();
+
+            let mut mask = vec![0.0f32; stride * stride];
+            fill_dab_mask_grid(
+                &mut mask,
+                stride,
+                dx0,
+                radius,
+                sub_y,
+                radius_sq,
+                hard_edge_f32,
+                hard_edge_sq,
+                inv_soft_span,
+            );
+            blend_stroke_rect(
+                &mut ref_px,
+                buf_w,
+                2,
+                1,
+                rows,
+                cols,
+                &mask,
+                stride,
+                mx_start,
+                my_start,
+                color,
+            );
+            stamp_dab_direct(
+                &mut direct_px,
+                buf_w,
+                2,
+                1,
+                rows,
+                cols,
+                mx_start,
+                my_start,
+                dx0,
+                radius,
+                sub_y,
+                radius_sq,
+                hard_edge_f32,
+                hard_edge_sq,
+                inv_soft_span,
+                color,
+            );
+            stamp_dab_direct_scalar(
+                &mut scalar_px,
+                buf_w,
+                2,
+                1,
+                rows,
+                cols,
+                mx_start,
+                my_start,
+                dx0,
+                radius,
+                sub_y,
+                radius_sq,
+                hard_edge_f32,
+                hard_edge_sq,
+                inv_soft_span,
+                color,
+            );
+            for (idx, (a, b)) in direct_px.iter().zip(scalar_px.iter()).enumerate() {
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "direct vs scalar mismatch at {idx} for radius={radius}"
+                );
+            }
+            for (idx, (a, b)) in direct_px.iter().zip(ref_px.iter()).enumerate() {
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "direct vs fill+blend mismatch at {idx} for radius={radius} mx={mx_start}"
+                );
+            }
+        }
     }
 
     #[test]

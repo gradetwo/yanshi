@@ -970,15 +970,46 @@ pub fn stamp_samples_from(
                 }
                 let sub_x = (cx - stamp_radius) - x0 as f64;
                 let sub_y = (cy - stamp_radius) - y0 as f64;
-                let (m, mw, mh) = cache.get_or_compute(
-                    stamp_radius,
-                    brush.hardness,
-                    sub_x,
-                    sub_y,
-                    *pressure as f32,
-                );
-                let (mask_slice, w, h) = (m.as_slice(), *mw as usize, *mh as usize);
                 if step == 1 {
+                    if cache.try_bypass(stamp_radius, *pressure as f32) {
+                        let size = (stamp_radius * 2.0).ceil() as u32 + 2;
+                        let side = size as i64;
+                        let ly_start = ly0.max(y0 - origin_y);
+                        let ly_end = ly1.min(y0 + side - 1 - origin_y);
+                        let lx_start = lx0.max(x0 - origin_x);
+                        let lx_end = lx1.min(x0 + side - 1 - origin_x);
+                        if ly_start > ly_end || lx_start > lx_end {
+                            continue;
+                        }
+                        let mx_start = (origin_x + lx_start - x0) as usize;
+                        let my_start = (origin_y + ly_start - y0) as usize;
+                        let rows = (ly_end - ly_start + 1) as usize;
+                        let cols = (lx_end - lx_start + 1) as usize;
+                        let hard_edge = stamp_radius * brush.hardness.clamp(0.0, 1.0);
+                        let soft_span = (stamp_radius - hard_edge).max(1e-6);
+                        crate::simd::stamp_dab_direct(
+                            pixels,
+                            bw_usize,
+                            lx_start as usize,
+                            ly_start as usize,
+                            rows,
+                            cols,
+                            mx_start,
+                            my_start,
+                            (-stamp_radius - sub_x + 0.5) as f32,
+                            stamp_radius,
+                            sub_y,
+                            (stamp_radius * stamp_radius) as f32,
+                            hard_edge as f32,
+                            (hard_edge * hard_edge) as f32,
+                            (1.0 / soft_span) as f32,
+                            color,
+                        );
+                        continue;
+                    }
+                    let (m, mw, mh) =
+                        cache.get_or_compute_cached(stamp_radius, brush.hardness, sub_x, sub_y);
+                    let (mask_slice, w, h) = (m.as_slice(), *mw as usize, *mh as usize);
                     let ly_start = ly0.max(y0 - origin_y);
                     let ly_end = ly1.min(y0 + h as i64 - 1 - origin_y);
                     let lx_start = lx0.max(x0 - origin_x);
@@ -1004,6 +1035,14 @@ pub fn stamp_samples_from(
                         color,
                     );
                 } else {
+                    let (m, mw, mh) = cache.get_or_compute(
+                        stamp_radius,
+                        brush.hardness,
+                        sub_x,
+                        sub_y,
+                        *pressure as f32,
+                    );
+                    let (mask_slice, w, h) = (m.as_slice(), *mw as usize, *mh as usize);
                     for ly in ly0..=ly1 {
                         let my = origin_y + ly * step - y0;
                         if my < 0 || my >= h as i64 {
@@ -2431,6 +2470,21 @@ impl DabCache {
         }
     }
 
+    /// 记录压感并判断本次盖章是否绕过缓存直接融合渲染（与 `get_or_compute` 保持相同计数与压感窗口语义）。
+    #[inline]
+    fn try_bypass(&mut self, radius: f64, pressure: f32) -> bool {
+        self.note_pressure(pressure);
+        if self.pressure_mode {
+            self.pressure_bypasses += 1;
+            return true;
+        }
+        if radius < SMALL_BRUSH_RADIUS {
+            self.bypasses += 1;
+            return true;
+        }
+        false
+    }
+
     /// 获取或计算掩膜。返回 (掩膜数据, 宽, 高)。
     fn get_or_compute(
         &mut self,
@@ -2440,23 +2494,24 @@ impl DabCache {
         sub_y: f64,
         pressure: f32,
     ) -> &(Vec<f32>, u32, u32) {
-        self.note_pressure(pressure);
-        if self.pressure_mode {
-            self.pressure_bypasses += 1;
+        if self.try_bypass(radius, pressure) {
             let entry = self.scratch.get_or_insert_with(|| (Vec::new(), 0, 0));
             let (w, h) = compute_dab_mask_into(&mut entry.0, radius, hardness, sub_x, sub_y);
             entry.1 = w;
             entry.2 = h;
             return self.scratch.as_ref().unwrap();
         }
-        if radius < SMALL_BRUSH_RADIUS {
-            self.bypasses += 1;
-            let entry = self.scratch.get_or_insert_with(|| (Vec::new(), 0, 0));
-            let (w, h) = compute_dab_mask_into(&mut entry.0, radius, hardness, sub_x, sub_y);
-            entry.1 = w;
-            entry.2 = h;
-            return self.scratch.as_ref().unwrap();
-        }
+        self.get_or_compute_cached(radius, hardness, sub_x, sub_y)
+    }
+
+    /// 已知命中缓存路径（非压感旁路、非小笔刷旁路）时查询或填充 LRU 掩膜。
+    fn get_or_compute_cached(
+        &mut self,
+        radius: f64,
+        hardness: f64,
+        sub_x: f64,
+        sub_y: f64,
+    ) -> &(Vec<f32>, u32, u32) {
         let key: DabKey = (
             (radius * 2.0).round().max(0.0) as u32,
             (hardness.clamp(0.0, 1.0) * 100.0).round() as u8,

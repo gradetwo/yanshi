@@ -3607,8 +3607,24 @@ impl Renderer {
             1,
             Some(scene),
         )?;
-        let tile = tile_from_buffer_preserving(&accumulation, &self.grid, key, None);
-        let _ = tile.get_or_init_rgba8(background_for_rgba8);
+        let tile_size = self.grid.tile_size();
+        let (acc_x, acc_y) = accumulation.origin();
+        let tile = if acc_x == bounds.x as i64
+            && acc_y == bounds.y as i64
+            && accumulation.width() == tile_size
+            && accumulation.height() == tile_size
+        {
+            Tile::from_f32_with_rgba8(key, tile_size, accumulation.pixels(), background_for_rgba8)
+                .unwrap_or_else(|| {
+                    let t = tile_from_buffer_preserving(&accumulation, &self.grid, key, None);
+                    let _ = t.get_or_init_rgba8(background_for_rgba8);
+                    t
+                })
+        } else {
+            let t = tile_from_buffer_preserving(&accumulation, &self.grid, key, None);
+            let _ = t.get_or_init_rgba8(background_for_rgba8);
+            t
+        };
         Ok(tile)
     }
 

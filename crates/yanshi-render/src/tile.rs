@@ -103,6 +103,45 @@ impl Tile {
         })
     }
 
+    /// 由 f32 线性预乘像素单遍构造 `Tile` 并直接预热 `rgba8_cache`（免去 f16→f32 二次解码）。
+    pub fn from_f32_with_rgba8(
+        key: TileKey,
+        size: u32,
+        data: &[f32],
+        background: Option<[u8; 4]>,
+    ) -> Option<Self> {
+        let len = (size * size * 4) as usize;
+        if data.len() != len {
+            return None;
+        }
+        let pixels = crate::simd::f32_slice_to_f16_bits(data);
+        let maybe_opaque = pixels.chunks_exact(4).any(|p| p[3] != 0);
+        let table = crate::color::srgb_encode_u8_table();
+        let bg_linear = background.map(crate::color::background_linear_premul);
+        let bg_bytes = bg_linear
+            .map(|bg| crate::color::linear_premul_to_u8x4_u8lut(table, bg))
+            .unwrap_or([0, 0, 0, 0]);
+        let mut rgba8 = vec![0u8; len];
+        if !maybe_opaque {
+            if bg_bytes != [0, 0, 0, 0] {
+                for dst_pixel in rgba8.chunks_exact_mut(4) {
+                    dst_pixel.copy_from_slice(&bg_bytes);
+                }
+            }
+        } else {
+            crate::simd::encode_quantized_row_simd(data, &mut rgba8, table, bg_linear, bg_bytes);
+        }
+        let rgba8_cache = OnceLock::new();
+        let _ = rgba8_cache.set((background, rgba8));
+        Some(Self {
+            key,
+            size,
+            pixels,
+            maybe_opaque,
+            rgba8_cache,
+        })
+    }
+
     /// tile 坐标。
     pub const fn key(&self) -> TileKey {
         self.key
