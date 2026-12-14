@@ -4741,7 +4741,6 @@ impl Renderer {
             }
             if matches!(l.layer_type, yanshi_core::LayerType::LayerGroup)
                 || l.parent_id.is_some()
-                || l.clipping_mask
                 || l.style.is_some()
                 || l.transform != yanshi_core::Transform::IDENTITY
             {
@@ -4869,17 +4868,23 @@ impl Renderer {
 
         let tile_stride = (tile_side as usize) * 4;
         let total = tile_stride * (tile_side as usize);
-        let layer_params: Vec<(&str, BlendMode, f32)> = visible_layers
+        let layer_params: Vec<(&str, BlendMode, f32, bool)> = visible_layers
             .iter()
             .filter_map(|&l| {
                 let opacity = effective_layer_factors(state, l).1 as f32;
                 if opacity <= 0.0 {
                     None
                 } else {
-                    Some((l.id.as_str(), BlendMode::from_name(&l.blend_mode), opacity))
+                    Some((
+                        l.id.as_str(),
+                        BlendMode::from_name(&l.blend_mode),
+                        opacity,
+                        l.clipping_mask,
+                    ))
                 }
             })
             .collect();
+        let any_clipping = layer_params.iter().any(|&(_, _, _, clip)| clip);
 
         let key_set: std::collections::HashSet<TileKey> = cached_keys.iter().copied().collect();
         let mut tile_refs = self.cache.tiles_mut_for_keys(&key_set);
@@ -4887,6 +4892,11 @@ impl Renderer {
         let max_workers = self.max_workers;
         parallel_impl::parallel_for_chunks_mut(&mut tile_refs, max_workers, |chunk| {
             let mut scratch = vec![0.0f32; total];
+            let mut clip_row = if any_clipping {
+                vec![0.0f32; tile_stride]
+            } else {
+                Vec::new()
+            };
             for (key, tile) in chunk.iter_mut() {
                 let Some(tile_entry) = stack_ref.tiles.get(key) else {
                     continue;
@@ -4898,14 +4908,32 @@ impl Renderer {
                         px.copy_from_slice(&bg_linear);
                     }
                 }
-                for &(lid, blend, opacity) in &layer_params {
+                for &(lid, blend, opacity, clipping_mask) in &layer_params {
                     let Some((buf, (rx0, ry0, rw, rh))) =
                         tile_entry.layers.get(lid).and_then(Option::as_ref)
                     else {
                         continue;
                     };
                     let src_px = buf.pixels();
-                    if *rx0 == 0 && *rw == tile_side {
+                    if clipping_mask {
+                        let x_off = (*rx0 as usize) * 4;
+                        let row_len = (*rw as usize) * 4;
+                        for dy in 0..(*rh as usize) {
+                            let start = ((*ry0 as usize) + dy) * tile_stride + x_off;
+                            let end = start + row_len;
+                            clip_row[..row_len].copy_from_slice(&src_px[start..end]);
+                            crate::simd::multiply_alpha_row(
+                                &mut clip_row[..row_len],
+                                &scratch[start..end],
+                            );
+                            crate::simd::composite_blend_row(
+                                &mut scratch[start..end],
+                                &clip_row[..row_len],
+                                opacity,
+                                blend,
+                            );
+                        }
+                    } else if *rx0 == 0 && *rw == tile_side {
                         let start = (*ry0 as usize) * tile_stride;
                         let end = start + (*rh as usize) * tile_stride;
                         crate::simd::composite_blend_row(
@@ -7393,6 +7421,7 @@ impl Renderer {
         cursor: &mut crate::geometry::StrokeCursor,
         state_version: u64,
     ) -> Result<(Option<Bbox>, Vec<TileKey>)> {
+        self.layer_split_cache = None;
         self.object_drag_split_cache = None;
         self.layer_stack_split_cache = None;
         if let Ok(mut guard) = self.below.lock() {
@@ -7499,6 +7528,7 @@ impl Renderer {
             *guard = None;
         }
         self.preview_f32_tiles.clear();
+        self.layer_split_cache = None;
         self.object_drag_split_cache = None;
         self.layer_stack_split_cache = None;
 

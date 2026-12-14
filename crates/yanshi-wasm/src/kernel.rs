@@ -2038,7 +2038,20 @@ impl Kernel {
                     if prop_atom.payload.get("object_id").is_none() {
                         let layer_id = prop_atom.payload.get("layer_id").and_then(Value::as_str);
                         match (layer_id, key) {
-                            (Some(_), Some("name" | "locked" | "metadata")) => {
+                            (Some(_), Some(k))
+                                if !matches!(
+                                    k,
+                                    "visible"
+                                        | "alpha_lock"
+                                        | "clipping_mask"
+                                        | "opacity"
+                                        | "blend_mode"
+                                        | "z_index"
+                                        | "parent_id"
+                                        | "mask_id"
+                                        | "type"
+                                ) =>
+                            {
                                 self.renderer.advance_incremental_eligibility_version(
                                     prev_version,
                                     self.state_version,
@@ -2078,7 +2091,7 @@ impl Kernel {
                                     stamped_incrementally = true;
                                 }
                             }
-                            (Some(_), Some("z_index")) => {
+                            (Some(_), Some("z_index" | "clipping_mask")) => {
                                 if self
                                     .renderer
                                     .recomposite_cached_tiles_for_layer_stack(
@@ -2095,10 +2108,33 @@ impl Kernel {
                                 }
                             }
                             (Some(lid), Some("opacity" | "blend_mode" | "visible")) => {
-                                let recomposited = if self.renderer.has_layer_stack_split_cache()
-                                    && !self.renderer.layer_split_cache_matches(lid)
-                                {
-                                    self.renderer
+                                let mut recomposited =
+                                    if self.renderer.has_layer_stack_split_cache()
+                                        && !self.renderer.layer_split_cache_matches(lid)
+                                    {
+                                        self.renderer
+                                            .recomposite_cached_tiles_for_layer_stack(
+                                                &self.state,
+                                                &self.store,
+                                                prev_version,
+                                                self.state_version,
+                                                true,
+                                            )
+                                            .map_err(render_error)?
+                                    } else {
+                                        self.renderer
+                                            .recomposite_cached_tiles_for_layer_property(
+                                                &self.state,
+                                                &self.store,
+                                                lid,
+                                                prev_version,
+                                                self.state_version,
+                                            )
+                                            .map_err(render_error)?
+                                    };
+                                if !recomposited {
+                                    recomposited = self
+                                        .renderer
                                         .recomposite_cached_tiles_for_layer_stack(
                                             &self.state,
                                             &self.store,
@@ -2106,18 +2142,8 @@ impl Kernel {
                                             self.state_version,
                                             true,
                                         )
-                                        .map_err(render_error)?
-                                } else {
-                                    self.renderer
-                                        .recomposite_cached_tiles_for_layer_property(
-                                            &self.state,
-                                            &self.store,
-                                            lid,
-                                            prev_version,
-                                            self.state_version,
-                                        )
-                                        .map_err(render_error)?
-                                };
+                                        .map_err(render_error)?;
+                                }
                                 if recomposited {
                                     self.clear_undo_redo_snapshots();
                                     stamped_incrementally = true;
@@ -2151,7 +2177,11 @@ impl Kernel {
                                                 incremental_tiles = Some(Vec::new());
                                                 stamped_incrementally = true;
                                                 handled_undo_redo = true;
-                                            } else if let Some(b) = yanshi_render::object_bbox(obj)
+                                            } else if let Some(b) =
+                                                yanshi_render::object::object_bbox_in(
+                                                    &self.state,
+                                                    obj,
+                                                )
                                             {
                                                 let padded = Bbox::new(
                                                     (b.x - 2.0).max(0.0),
@@ -2184,7 +2214,9 @@ impl Kernel {
                             if let Some(obj) = self.state.objects.get(oid) {
                                 if obj.deleted_by.is_none() {
                                     let lid = obj.layer_id.clone();
-                                    if let Some(b) = yanshi_render::object_bbox(obj) {
+                                    if let Some(b) =
+                                        yanshi_render::object::object_bbox_in(&self.state, obj)
+                                    {
                                         let padded = Bbox::new(
                                             (b.x - 1.0).max(0.0),
                                             (b.y - 1.0).max(0.0),
@@ -2522,7 +2554,9 @@ impl Kernel {
                         let mut any_missing_bbox = false;
                         for oid in moved_ids {
                             if let Some(obj) = self.state.objects.get(oid) {
-                                if let Some(b) = yanshi_render::object_bbox(obj) {
+                                if let Some(b) =
+                                    yanshi_render::object::object_bbox_in(&self.state, obj)
+                                {
                                     tight_bbox = union_bbox(tight_bbox, Some(b));
                                 } else {
                                     any_missing_bbox = true;
@@ -2632,7 +2666,8 @@ impl Kernel {
                                                 Some("visible" | "enabled")
                                             ))
                                     {
-                                        yanshi_render::object_bbox(obj).unwrap_or(dirty_bbox)
+                                        yanshi_render::object::object_bbox_in(&self.state, obj)
+                                            .unwrap_or(dirty_bbox)
                                     } else {
                                         dirty_bbox
                                     };
@@ -2740,6 +2775,11 @@ impl Kernel {
                 ));
             }
             expected += 1;
+        }
+        if !self.renderer.cache().is_empty() && atoms.len() <= 64 {
+            let report = self.apply_segment_atom_by_atom(atoms)?;
+            self.clear_undo_redo_snapshots();
+            return Ok(report);
         }
         let need_prev = atoms
             .iter()
@@ -7628,6 +7668,337 @@ mod direct_render_tests {
             k.fold_counters().2,
             full_before,
             "Batch 80 must incur zero full folds"
+        );
+    }
+
+    #[test]
+    fn zero_eviction_b81_clipping_mask_segment_metadata_and_symmetry() {
+        use yanshi_core::AtomKind;
+        let mut k = Kernel::new("doc_b81", 128, 384, 256, 64 * 1024 * 1024).unwrap();
+        let mut log: Vec<Atom> = Vec::new();
+        let mut seq = 1u64;
+        let full = Bbox::new(0.0, 0.0, 384.0, 256.0);
+
+        let make_atom = |seq: &mut u64, kind: AtomKind, payload: Value| -> Atom {
+            let s = *seq;
+            *seq += 1;
+            let mut a = Atom::new(kind, "human:test", "s1", payload);
+            a.id = format!("a_{s}");
+            a.seq = s;
+            a
+        };
+
+        let mut push =
+            |k: &mut Kernel, log: &mut Vec<Atom>, kind: AtomKind, payload: Value| -> String {
+                let a = make_atom(&mut seq, kind, payload);
+                let id = a.id.clone();
+                k.apply_atom(a.clone()).unwrap();
+                log.push(a);
+                id
+            };
+
+        // Transparent canvas so clipping_mask visibly clips against lower layer alpha
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateDocument,
+            serde_json::json!({
+                "doc_id": "doc_b81",
+                "width": 384,
+                "height": 256,
+                "background": [0, 0, 0, 0]
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L1", "name": "Base", "z_index": 0}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L2", "name": "Clip", "z_index": 1}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L3", "name": "Top", "z_index": 2}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "base_s",
+                "layer_id": "L1",
+                "points": [[60.0, 60.0, 1.0], [180.0, 140.0, 1.0]],
+                "size": 48.0,
+                "hardness": 0.7,
+                "opacity": 0.9,
+                "spacing": 0.2,
+                "color": [0.15, 0.55, 0.9, 1.0]
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "clip_s",
+                "layer_id": "L2",
+                "points": [[40.0, 120.0, 1.0], [260.0, 80.0, 1.0]],
+                "size": 44.0,
+                "hardness": 0.8,
+                "opacity": 0.85,
+                "spacing": 0.2,
+                "color": [0.95, 0.25, 0.2, 1.0]
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "sym_s",
+                "layer_id": "L1",
+                "points": [[30.0, 40.0, 0.9], [70.0, 190.0, 0.9]],
+                "size": 16.0,
+                "hardness": 0.8,
+                "opacity": 0.9,
+                "spacing": 0.2,
+                "color": [0.1, 0.85, 0.3, 1.0],
+                "symmetry": "vertical"
+            }),
+        );
+
+        // Warm tile cache
+        let _ = k.render_region_rgba(full).unwrap();
+        let warm_tiles = k.renderer.cache().len();
+        assert!(warm_tiles > 0);
+        let misses_baseline = k.renderer.cache().stats().misses;
+
+        let assert_cold_eq = |k: &mut Kernel, log: &[Atom], label: &str| {
+            let live = k.render_region_rgba(full).unwrap();
+            assert_eq!(
+                k.renderer.cache().len(),
+                warm_tiles,
+                "{label}: tile cache must not shrink"
+            );
+            assert_eq!(
+                k.renderer.cache().stats().misses,
+                misses_baseline,
+                "{label}: must incur 0 tile cache misses (0 evictions)"
+            );
+            let mut cold = Kernel::new("doc_b81_cold", 128, 384, 256, 64 * 1024 * 1024).unwrap();
+            for a in log {
+                cold.apply_atom(a.clone()).unwrap();
+            }
+            let expected = cold.render_region_rgba(full).unwrap();
+            if live != expected {
+                let mut diff_cnt = 0usize;
+                let mut first = None;
+                for i in (0..live.len()).step_by(4) {
+                    if live[i..i + 4] != expected[i..i + 4] {
+                        diff_cnt += 1;
+                        if first.is_none() {
+                            let px = i / 4;
+                            first =
+                                Some((px % 384, px / 384, &live[i..i + 4], &expected[i..i + 4]));
+                        }
+                    }
+                }
+                panic!("{label}: {diff_cnt} differing pixels, first={first:?}");
+            }
+        };
+
+        // 1. Toggle clipping_mask + blend_mode + opacity + Revert/Reapply (0 evictions)
+        let clip_on = push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"layer_id": "L2", "key": "clipping_mask", "value": true}),
+        );
+        assert_cold_eq(&mut k, &log, "clipping_mask on");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"layer_id": "L2", "key": "blend_mode", "value": "multiply"}),
+        );
+        assert_cold_eq(&mut k, &log, "blend_mode with clipping_mask");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"layer_id": "L2", "key": "opacity", "value": 0.55}),
+        );
+        assert_cold_eq(&mut k, &log, "opacity with clipping_mask");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Revert,
+            serde_json::json!({"target": clip_on}),
+        );
+        assert_cold_eq(&mut k, &log, "revert clipping_mask");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Reapply,
+            serde_json::json!({"target": clip_on}),
+        );
+        assert_cold_eq(&mut k, &log, "reapply clipping_mask");
+
+        // 2. Custom layer metadata key (0 dirty tiles & 0 evictions)
+        let meta_id = push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"layer_id": "L1", "key": "color_tag", "value": "orange"}),
+        );
+        assert_eq!(
+            k.last_tiles.len(),
+            0,
+            "custom layer metadata must report 0 dirty tiles"
+        );
+        assert_cold_eq(&mut k, &log, "custom layer metadata");
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Revert,
+            serde_json::json!({"target": meta_id}),
+        );
+        assert_eq!(k.last_tiles.len(), 0);
+        assert_cold_eq(&mut k, &log, "revert custom layer metadata");
+
+        // Turn clipping_mask off before cross-layer / reorder / tombstone symmetry tests
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"layer_id": "L2", "key": "clipping_mask", "value": false}),
+        );
+        assert_cold_eq(&mut k, &log, "clipping_mask off");
+
+        // 3. Symmetry stroke cross-layer move, z_index, tombstone (both halves bit-exact)
+        let move_sym = push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"object_id": "sym_s", "key": "layer_id", "value": "L3"}),
+        );
+        assert_cold_eq(&mut k, &log, "symmetry cross-layer move");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Revert,
+            serde_json::json!({"target": move_sym}),
+        );
+        assert_cold_eq(&mut k, &log, "revert symmetry cross-layer move");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"object_id": "sym_s", "key": "z_index", "value": -1}),
+        );
+        assert_cold_eq(&mut k, &log, "symmetry z_index");
+
+        let tomb_sym = push(
+            &mut k,
+            &mut log,
+            AtomKind::Tombstone,
+            serde_json::json!({"object_id": "sym_s"}),
+        );
+        assert_cold_eq(&mut k, &log, "symmetry tombstone");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Revert,
+            serde_json::json!({"target": tomb_sym}),
+        );
+        assert_cold_eq(&mut k, &log, "revert symmetry tombstone");
+
+        // 4. Warm-cache apply_segment (mixed strokes + layer props <= 64 atoms) -> 0 evictions + bit-exact
+        let mut bad_atom = Atom::new(
+            AtomKind::SetProperty,
+            "human:test",
+            "s1",
+            serde_json::json!({"layer_id": "L1", "key": "name", "value": "Bad"}),
+        );
+        bad_atom.id = "bad_ooo".to_owned();
+        bad_atom.seq = seq + 99;
+        assert!(
+            k.apply_segment(vec![bad_atom]).is_err(),
+            "out-of-order segment must fail atomically"
+        );
+
+        let seg_atoms = vec![
+            make_atom(
+                &mut seq,
+                AtomKind::DrawStroke,
+                serde_json::json!({
+                    "object_id": "seg_s1",
+                    "layer_id": "L3",
+                    "points": [[100.0, 20.0, 0.8], [220.0, 60.0, 0.9]],
+                    "size": 12.0,
+                    "hardness": 0.7,
+                    "opacity": 0.8,
+                    "spacing": 0.2,
+                    "color": [0.9, 0.8, 0.1, 1.0]
+                }),
+            ),
+            make_atom(
+                &mut seq,
+                AtomKind::SetProperty,
+                serde_json::json!({"layer_id": "L2", "key": "opacity", "value": 0.75}),
+            ),
+            make_atom(
+                &mut seq,
+                AtomKind::SetProperty,
+                serde_json::json!({"layer_id": "L3", "key": "color_tag", "value": "blue"}),
+            ),
+        ];
+        let _seg_report = k.apply_segment(seg_atoms.clone()).unwrap();
+        log.extend(seg_atoms);
+        assert_cold_eq(&mut k, &log, "warm-cache apply_segment");
+
+        // 5. Regression: TopDirect stroke on L3 after L2 opacity split-cache, then L2 opacity again
+        let seg2 = vec![
+            make_atom(
+                &mut seq,
+                AtomKind::DrawStroke,
+                serde_json::json!({
+                    "object_id": "seg_s2",
+                    "layer_id": "L3",
+                    "points": [[140.0, 100.0, 0.9], [260.0, 140.0, 0.9]],
+                    "size": 14.0,
+                    "hardness": 0.8,
+                    "opacity": 0.9,
+                    "spacing": 0.2,
+                    "color": [0.2, 0.9, 0.8, 1.0]
+                }),
+            ),
+            make_atom(
+                &mut seq,
+                AtomKind::SetProperty,
+                serde_json::json!({"layer_id": "L2", "key": "opacity", "value": 0.6}),
+            ),
+        ];
+        let _ = k.apply_segment(seg2.clone()).unwrap();
+        log.extend(seg2);
+        assert_cold_eq(
+            &mut k,
+            &log,
+            "top-direct invalidates lower layer_split_cache",
         );
     }
 }
