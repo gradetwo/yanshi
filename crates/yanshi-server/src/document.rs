@@ -323,8 +323,10 @@ pub struct Document {
     last_thumb_blob: Option<BlobHash>,
     /// **区域字节缓存** ✓（设计 §8.4 的 RegionBlock ✓）—— 命中时直接给已量化的 u8 ✓。
     region_cache: yanshi_render::region_block::RegionBlockCache,
-    /// 缓存的文档区域指纹（状态变化时置 `None`，避免重复 O(N) 扫描）。
-    cached_region_fingerprint: Option<u64>,
+    /// 单调递增的状态版本号（供渲染器增量瓦片资格缓存与场景缓存复用）。
+    state_version: u64,
+    /// `self.renderer.cache` 中已完整且无告警渲染的全文档瓦片集合（用于 O(1) 零重绘区域拼装）。
+    complete_tiles: std::collections::BTreeSet<TileKey>,
     /// **最近一次渲染里"被跳过的东西"** ✓（工程包体积专题 ✓）。
     last_render_warnings: Vec<String>,
     /// **最近一次渲染里缺失的本体 blob 哈希**（期 2 块 3，P2-11）。
@@ -356,6 +358,8 @@ impl std::fmt::Debug for Document {
             .finish()
     }
 }
+
+type CachedRegionBlit = (Bbox, u32, u32, Vec<u8>, Vec<TileKey>);
 
 impl Document {
     /// 新建文档并提交 `create_document` 原子。
@@ -482,7 +486,8 @@ impl Document {
             open_ms: 0,
             last_thumb_blob: None,
             region_cache: yanshi_render::region_block::RegionBlockCache::new(16),
-            cached_region_fingerprint: None,
+            state_version: 1,
+            complete_tiles: std::collections::BTreeSet::new(),
             last_render_warnings: Vec::new(),
             last_missing_blobs: Vec::new(),
             last_below_tiles: (0, 0, 0, 0),
@@ -634,7 +639,8 @@ impl Document {
         let head = self.log.head_seq();
         let mut empty = DocumentState::empty();
         self.state = self.folder.fold_from(&self.log, &mut empty, head)?.state;
-        self.cached_region_fingerprint = None;
+        self.bump_state_version();
+        self.complete_tiles.clear();
         self.render_watermark = self.state.head_seq;
         let grid = self.grid_for_state()?;
         let cache_bytes = self.settings.render_cache_bytes;
@@ -805,8 +811,9 @@ impl Document {
                     .fold_from(&self.log, &mut base, self.log.head_seq())?
             }
         };
+        let prev_version = self.state_version;
         self.state = folded.state;
-        self.cached_region_fingerprint = None;
+        self.bump_state_version();
         if self.state.width > 1 {
             if let Ok(grid) = self.grid_for_state() {
                 if grid.width() != self.renderer.grid().width()
@@ -815,6 +822,7 @@ impl Document {
                 {
                     let cache_bytes = self.settings.render_cache_bytes;
                     self.renderer = Renderer::with_budget(grid, cache_bytes);
+                    self.complete_tiles.clear();
                     self.render_watermark = 0;
                 }
             }
@@ -825,7 +833,7 @@ impl Document {
 
         let dirty_started = std::time::Instant::now();
         let dirty = plan_dirty_with_snapshot(&self.state, &previous, &self.log, &appended);
-        let dirty_tiles = self.renderer.apply_dirty(&self.state, &dirty);
+        let dirty_tiles = self.apply_dirty_or_incremental(&appended, &dirty, prev_version)?;
         let preview_dirty = if dirty_tiles.is_empty() && atom_cannot_change_pixels(appended.kind) {
             PreviewDirty::Clean
         } else {
@@ -1022,7 +1030,7 @@ impl Document {
             self.log.head_seq(),
         )?;
         self.state = folded.state;
-        self.cached_region_fingerprint = None;
+        self.bump_state_version();
         if self.state.width > 1 {
             if let Ok(grid) = self.grid_for_state() {
                 if grid.width() != self.renderer.grid().width()
@@ -1031,6 +1039,7 @@ impl Document {
                 {
                     let cache_bytes = self.settings.render_cache_bytes;
                     self.renderer = Renderer::with_budget(grid, cache_bytes);
+                    self.complete_tiles.clear();
                     self.render_watermark = 0;
                 }
             }
@@ -1049,6 +1058,7 @@ impl Document {
                 appended,
             );
             let tiles = self.renderer.apply_dirty(&self.state, &dirty);
+            self.invalidate_complete_tiles(&dirty, &tiles);
             let preview_dirty = if tiles.is_empty() && atom_cannot_change_pixels(appended.kind) {
                 PreviewDirty::Clean
             } else {
@@ -1183,9 +1193,10 @@ impl Document {
             }
         };
         self.state = folded.state;
-        self.cached_region_fingerprint = None;
+        self.bump_state_version();
         let dirty = plan_dirty_with_snapshot(&self.state, &previous, &self.log, &appended);
         let tiles = self.renderer.apply_dirty(&self.state, &dirty);
+        self.invalidate_complete_tiles(&dirty, &tiles);
         self.broadcaster.publish_atom(&appended);
         if !tiles.is_empty() {
             self.broadcaster
@@ -1208,13 +1219,268 @@ impl Document {
             .collect()
     }
 
-    fn region_fingerprint(&mut self) -> u64 {
-        if let Some(fp) = self.cached_region_fingerprint {
-            return fp;
+    fn bump_state_version(&mut self) {
+        self.state_version = self.state_version.wrapping_add(1).max(1);
+    }
+
+    fn invalidate_complete_tiles(&mut self, dirty: &DirtySet, tiles: &[TileKey]) {
+        if dirty.kind == DirtyKind::Full {
+            self.complete_tiles.clear();
+        } else {
+            for tile in tiles {
+                self.complete_tiles.remove(tile);
+            }
         }
-        let fp = yanshi_render::region_block::region_fingerprint(&self.state);
-        self.cached_region_fingerprint = Some(fp);
-        fp
+    }
+
+    fn record_complete_tiles(&mut self, rendered: &RegionRender) {
+        if !rendered.stats.unsupported.is_empty()
+            || !rendered.stats.missing_blobs.is_empty()
+            || rendered.stats.filter_padding != 0
+        {
+            return;
+        }
+        let bb = rendered.bbox;
+        for &key in &rendered.tiles {
+            let tb = self.renderer.grid().bounds(key);
+            let fully_covered = bb.x <= tb.x
+                && bb.y <= tb.y
+                && bb.x + bb.w >= tb.x + tb.w
+                && bb.y + bb.h >= tb.y + tb.h;
+            if fully_covered && self.renderer.is_tile_cached(key) {
+                self.complete_tiles.insert(key);
+            }
+        }
+    }
+
+    fn apply_dirty_or_incremental(
+        &mut self,
+        appended: &Atom,
+        dirty: &DirtySet,
+        prev_version: u64,
+    ) -> Result<Vec<TileKey>> {
+        if !self.complete_tiles.is_empty() {
+            if dirty.kind == DirtyKind::Geometry && appended.kind == AtomKind::DrawStroke {
+                if let Some(oid) = appended.object_id() {
+                    if let Some(obj) = self.state.objects.get(oid) {
+                        if obj.visible
+                            && obj.enabled
+                            && obj.deleted_by.is_none()
+                            && obj.style.is_none()
+                            && obj.object_type == yanshi_core::ObjectType::Stroke
+                            && obj.transform == yanshi_core::Transform::IDENTITY
+                        {
+                            if let Some(geom) =
+                                yanshi_render::brush::StrokeGeometry::from_value(&obj.data)
+                            {
+                                let brush = yanshi_render::brush::BrushSpec::from_value(&obj.data);
+                                let appearance =
+                                    yanshi_render::brush::StrokeAppearance::from_data_if_active(
+                                        &obj.data,
+                                    );
+                                let can_top_direct = brush.blend_mode
+                                    == yanshi_render::blend::BlendMode::Normal
+                                    && !appearance.as_ref().is_some_and(|a| a.paint.mixing > 0.0);
+                                let layer_id = obj.layer_id.clone();
+                                let z_index = obj.z_index;
+                                let mode = self.renderer.incremental_stamp_mode_for_brush(
+                                    &self.state,
+                                    &layer_id,
+                                    z_index,
+                                    prev_version,
+                                    can_top_direct,
+                                );
+                                match mode {
+                                    yanshi_render::render::IncrementalStampMode::TopDirect => {
+                                        let _ =
+                                            self.renderer.stamp_stroke_into_cached_tiles_subrect(
+                                                &layer_id,
+                                                &brush,
+                                                &geom,
+                                                appearance.as_ref(),
+                                            );
+                                        self.renderer.advance_incremental_eligibility(
+                                            prev_version,
+                                            self.state_version,
+                                            &layer_id,
+                                            z_index,
+                                        );
+                                        return Ok(yanshi_render::dirty::invalidated_tiles(
+                                            self.renderer.grid(),
+                                            &self.state,
+                                            dirty,
+                                        ));
+                                    }
+                                    yanshi_render::render::IncrementalStampMode::LayerSplit => {
+                                        let _ = self
+                                            .renderer
+                                            .stamp_stroke_into_cached_tiles_split_subrect(
+                                                &self.state,
+                                                &*self.store,
+                                                &layer_id,
+                                                oid,
+                                                &brush,
+                                                &geom,
+                                                appearance.as_ref(),
+                                                self.state_version,
+                                            )?;
+                                        self.renderer.advance_incremental_eligibility(
+                                            prev_version,
+                                            self.state_version,
+                                            &layer_id,
+                                            z_index,
+                                        );
+                                        return Ok(yanshi_render::dirty::invalidated_tiles(
+                                            self.renderer.grid(),
+                                            &self.state,
+                                            dirty,
+                                        ));
+                                    }
+                                    yanshi_render::render::IncrementalStampMode::None => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if dirty.kind == DirtyKind::Geometry
+                && matches!(
+                    appended.kind,
+                    AtomKind::Move | AtomKind::Transform | AtomKind::Supersede
+                )
+            {
+                if let (Some(oid), Some(bbox)) = (appended.object_id(), dirty.bbox) {
+                    if let Some(layer_id) = self.state.objects.get(oid).map(|o| o.layer_id.clone())
+                    {
+                        let padded = Bbox::new(
+                            (bbox.x - 1.0).max(0.0),
+                            (bbox.y - 1.0).max(0.0),
+                            bbox.w + 2.0,
+                            bbox.h + 2.0,
+                        );
+                        if self.renderer.recomposite_cached_tiles_for_object_drag(
+                            &self.state,
+                            &*self.store,
+                            &layer_id,
+                            oid,
+                            padded,
+                            prev_version,
+                            self.state_version,
+                        )? {
+                            return Ok(yanshi_render::dirty::invalidated_tiles(
+                                self.renderer.grid(),
+                                &self.state,
+                                dirty,
+                            ));
+                        }
+                    }
+                }
+            } else if appended.kind == AtomKind::SetProperty
+                && appended.payload.get("object_id").is_none()
+            {
+                if let (Some(lid), Some(key)) = (
+                    appended.payload.get("layer_id").and_then(Value::as_str),
+                    appended.payload.get("key").and_then(Value::as_str),
+                ) {
+                    if matches!(key, "visible" | "opacity" | "blend_mode" | "clipping_mask")
+                        && self.renderer.recomposite_cached_tiles_for_layer_property(
+                            &self.state,
+                            &*self.store,
+                            lid,
+                            prev_version,
+                            self.state_version,
+                        )?
+                    {
+                        return Ok(yanshi_render::dirty::invalidated_tiles(
+                            self.renderer.grid(),
+                            &self.state,
+                            dirty,
+                        ));
+                    }
+                }
+            }
+        }
+        let dirty_tiles = self.renderer.apply_dirty(&self.state, dirty);
+        self.invalidate_complete_tiles(dirty, &dirty_tiles);
+        Ok(dirty_tiles)
+    }
+
+    fn try_render_region_from_tile_cache(&mut self, bbox: Bbox) -> Option<CachedRegionBlit> {
+        if self.complete_tiles.is_empty()
+            || self.state.width == 0
+            || self.state.height == 0
+            || std::env::var_os("YANSHI_RENDER_PROBE").is_some()
+            || std::env::var_os("YANSHI_BELOW_PROBE").is_some()
+        {
+            return None;
+        }
+        if self
+            .renderer
+            .cached_filter_padding(&self.state, self.state_version)
+            > 0
+        {
+            return None;
+        }
+        let w = self.state.width as f64;
+        let h = self.state.height as f64;
+        let x0 = bbox.x.max(0.0).min(w);
+        let y0 = bbox.y.max(0.0).min(h);
+        let x1 = (bbox.x + bbox.w).max(0.0).min(w);
+        let y1 = (bbox.y + bbox.h).max(0.0).min(h);
+        let ox = x0.floor() as i64;
+        let oy = y0.floor() as i64;
+        let rw = (x1.ceil() as i64 - ox).max(0) as u32;
+        let rh = (y1.ceil() as i64 - oy).max(0) as u32;
+        if rw == 0 || rh == 0 {
+            return None;
+        }
+        let clamped = Bbox::new(ox as f64, oy as f64, rw as f64, rh as f64);
+        let keys = self.renderer.grid().keys_for_bbox(&clamped);
+        if keys.is_empty() {
+            return None;
+        }
+        for key in &keys {
+            if !self.complete_tiles.contains(key) || !self.renderer.is_tile_cached(*key) {
+                return None;
+            }
+        }
+        let background = yanshi_render::render::parse_background(&self.state.background);
+        let mut out = vec![0u8; (rw as usize) * (rh as usize) * 4];
+        let ox_end = ox + i64::from(rw);
+        let oy_end = oy + i64::from(rh);
+        for &key in &keys {
+            let tile = self
+                .renderer
+                .render_tile_ref_with_scene(&self.state, &*self.store, key, None)
+                .ok()?;
+            let tile_rgba = tile.get_or_init_rgba8(background)?;
+            let ts = i64::from(tile.size());
+            let tx0 = i64::from(key.x) * ts;
+            let ty0 = i64::from(key.y) * ts;
+            let ix0 = ox.max(tx0);
+            let iy0 = oy.max(ty0);
+            let ix1 = ox_end.min(tx0 + ts);
+            let iy1 = oy_end.min(ty0 + ts);
+            if ix1 <= ix0 || iy1 <= iy0 {
+                continue;
+            }
+            let copy_px = (ix1 - ix0) as usize;
+            let row_bytes = copy_px * 4;
+            let src_x = (ix0 - tx0) as usize;
+            let dst_x = (ix0 - ox) as usize;
+            let tile_stride = (ts as usize) * 4;
+            let dst_stride = (rw as usize) * 4;
+            for y in iy0..iy1 {
+                let src_y = (y - ty0) as usize;
+                let dst_y = (y - oy) as usize;
+                let src_off = src_y * tile_stride + src_x * 4;
+                let dst_off = dst_y * dst_stride + dst_x * 4;
+                out[dst_off..dst_off + row_bytes]
+                    .copy_from_slice(&tile_rgba[src_off..src_off + row_bytes]);
+            }
+        }
+        self.last_render_warnings.clear();
+        self.last_missing_blobs.clear();
+        Some((clamped, rw, rh, out, keys))
     }
 
     /// 渲染区域并输出 PNG 到 CAS（7.5：返回 URL 而非 base64）。
@@ -1251,7 +1517,7 @@ impl Document {
         if !stats.unsupported.is_empty() {
             return;
         }
-        let hash = yanshi_render::region_block::content_hash(&data);
+        let hash = String::new();
         self.region_cache
             .put(yanshi_render::region_block::RegionBlock {
                 key,
@@ -1274,6 +1540,15 @@ impl Document {
         bbox: Bbox,
         lod: u32,
     ) -> Result<(u32, u32, Vec<u8>)> {
+        self.render_region_raw_with_lod_inner(bbox, lod, true)
+    }
+
+    fn render_region_raw_with_lod_inner(
+        &mut self,
+        bbox: Bbox,
+        lod: u32,
+        allow_tile_cache: bool,
+    ) -> Result<(u32, u32, Vec<u8>)> {
         if let Ok(path) = std::env::var("YANSHI_REGION_PROBE") {
             use std::io::Write;
             if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -1288,7 +1563,7 @@ impl Document {
                 );
             }
         }
-        let version = self.region_fingerprint();
+        let version = self.state_version;
         let key = yanshi_render::region_block::BlockKey::from_bbox_lod(
             bbox.x, bbox.y, bbox.w, bbox.h, lod,
         );
@@ -1314,10 +1589,22 @@ impl Document {
         if let Some((cached_w, cached_h, cached_data)) = self.region_block_get(key, version) {
             return Ok((cached_w, cached_h, cached_data));
         }
+        if allow_tile_cache && lod == 0 {
+            if let Some((_clamped, w, h, rgba8, _tiles)) =
+                self.try_render_region_from_tile_cache(bbox)
+            {
+                let empty_stats = RenderStats::default();
+                self.region_block_put(key, version, &empty_stats, rgba8.clone());
+                return Ok((w, h, rgba8));
+            }
+        }
         let rendered =
             self.renderer
                 .render_region_with_lod(&self.state, &*self.store, bbox, lod)?;
         self.note_render_stats(&rendered.stats);
+        if allow_tile_cache && lod == 0 {
+            self.record_complete_tiles(&rendered);
+        }
         let data = rendered.rgba8.clone();
         self.region_block_put(key, version, &rendered.stats, data);
         Ok((rendered.width, rendered.height, rendered.rgba8))
@@ -1342,7 +1629,8 @@ impl Document {
         let previous = self
             .renderer
             .set_active_layer(active_layer.map(|id| id.to_owned()));
-        let rendered = self.render_region_raw(bbox);
+        self.complete_tiles.clear();
+        let rendered = self.render_region_raw_with_lod_inner(bbox, 0, false);
         self.renderer.set_active_layer(previous);
         rendered
     }
@@ -1363,7 +1651,7 @@ impl Document {
         layer_id: &str,
         lod: u32,
     ) -> Result<(u32, u32, Vec<u8>)> {
-        let version = self.region_fingerprint();
+        let version = self.state_version;
         let key = yanshi_render::region_block::BlockKey::from_bbox_lod(
             bbox.x, bbox.y, bbox.w, bbox.h, lod,
         )
@@ -1372,6 +1660,7 @@ impl Document {
             return Ok((w, h, data));
         }
         let previous = self.renderer.set_only_layer(Some(layer_id.to_owned()));
+        self.complete_tiles.clear();
         let rendered = self
             .renderer
             .render_region_with_lod(&self.state, &*self.store, bbox, lod);
@@ -1406,6 +1695,7 @@ impl Document {
         }
         let bbox = yanshi_core::Bbox::new(0.0, 0.0, filtered.width as f64, filtered.height as f64);
         let previous = self.renderer.set_only_layer(Some(layer_id.to_owned()));
+        self.complete_tiles.clear();
         let rendered = self.renderer.render_region(&filtered, &*self.store, bbox);
         self.renderer.set_only_layer(previous);
         let rendered = rendered?;
@@ -1440,6 +1730,7 @@ impl Document {
             }
         }
         let previous = self.renderer.set_only_layer(Some(layer_id.to_owned()));
+        self.complete_tiles.clear();
         let rendered = self.renderer.render_region(&filtered, &*self.store, bbox);
         self.renderer.set_only_layer(previous);
         rendered
@@ -1671,9 +1962,25 @@ impl Document {
             }
         }
         let full_canvas = covers_canvas(region, self.state.width, self.state.height);
-        let rendered = self
-            .renderer
-            .render_region(&self.state, &*self.store, region)?;
+        let rendered = if let Some((clamped, width, height, rgba8, tiles)) =
+            self.try_render_region_from_tile_cache(region)
+        {
+            RegionRender {
+                bbox: clamped,
+                width,
+                height,
+                rgba8,
+                buffer: None,
+                tiles,
+                stats: RenderStats::default(),
+            }
+        } else {
+            let rendered = self
+                .renderer
+                .render_region(&self.state, &*self.store, region)?;
+            self.record_complete_tiles(&rendered);
+            rendered
+        };
         if full_canvas {
             self.full_canvas_renders += 1;
         }
@@ -3038,33 +3345,38 @@ mod tests {
     }
 
     #[test]
-    fn cached_region_fingerprint_tracks_mutations_and_matches_direct() {
+    fn region_cache_version_tracks_mutations_and_hits() {
         let mut doc = document();
         for atom in drawing_atoms() {
             doc.commit(atom).unwrap();
         }
-        assert!(doc.cached_region_fingerprint.is_none());
-        let expected1 = yanshi_render::region_block::region_fingerprint(doc.state());
-        assert_eq!(doc.region_fingerprint(), expected1);
-        assert_eq!(doc.cached_region_fingerprint, Some(expected1));
-        assert_eq!(doc.region_fingerprint(), expected1);
+        let v1 = doc.state_version;
+        let full = Bbox::new(
+            0.0,
+            0.0,
+            doc.state().width as f64,
+            doc.state().height as f64,
+        );
+        let _ = doc.render_region_raw(full).unwrap();
+        let hits_before = doc.region_cache_stats().hits;
+        let _ = doc.render_region_raw(full).unwrap();
+        assert_eq!(doc.region_cache_stats().hits, hits_before + 1);
 
         let obj_id = doc.state().objects.keys().next().unwrap().clone();
         let mv = Atom::new(
             AtomKind::Move,
             "human:1",
             "sess:1",
-            json!({ "object_id": obj_id, "dx": 12.0, "dy": -5.0 }),
+            json!({ "object_id": obj_id, "delta": { "dx": 12.0, "dy": -5.0 } }),
         );
         doc.commit(mv).unwrap();
-        assert!(doc.cached_region_fingerprint.is_none());
-        let expected2 = yanshi_render::region_block::region_fingerprint(doc.state());
-        assert_ne!(expected1, expected2);
-        assert_eq!(doc.region_fingerprint(), expected2);
+        assert!(doc.state_version > v1);
+        let v2 = doc.state_version;
+        let _ = doc.render_region_raw(full).unwrap();
+        assert_eq!(doc.region_cache_stats().hits, hits_before + 1);
 
         doc.rebuild().unwrap();
-        assert!(doc.cached_region_fingerprint.is_none());
-        assert_eq!(doc.region_fingerprint(), expected2);
+        assert!(doc.state_version > v2);
     }
 
     #[test]
@@ -3084,5 +3396,96 @@ mod tests {
                 .collect();
             assert_eq!(fast, full, "mismatch for since={since}");
         }
+    }
+
+    #[test]
+    fn incremental_tile_cache_draw_move_layer_prop_matches_fresh_rebuild() {
+        let mut doc = document();
+        for atom in drawing_atoms() {
+            doc.commit(atom).unwrap();
+        }
+        let full = Bbox::new(
+            0.0,
+            0.0,
+            doc.state().width as f64,
+            doc.state().height as f64,
+        );
+        let (_w0, _h0, _px0) = doc.render_region_raw(full).unwrap();
+        assert!(
+            !doc.complete_tiles.is_empty(),
+            "warming full canvas should populate complete_tiles"
+        );
+        let tiles_after_warm = doc.complete_tiles.len();
+
+        let stroke = Atom::new(
+            AtomKind::DrawStroke,
+            "human:1",
+            "sess:1",
+            json!({
+                "object_id": "stroke_inc_1",
+                "layer_id": "layer_1",
+                "brush": "round",
+                "color": { "r": 20, "g": 120, "b": 220, "a": 255 },
+                "size": 10.0,
+                "points": [
+                    { "x": 40.0, "y": 40.0, "pressure": 1.0 },
+                    { "x": 120.0, "y": 80.0, "pressure": 1.0 }
+                ]
+            }),
+        );
+        doc.commit_as(stroke, "human:1", true, None).unwrap();
+        assert_eq!(
+            doc.complete_tiles.len(),
+            tiles_after_warm,
+            "DrawStroke should update cached tiles without evicting complete_tiles"
+        );
+        let (w1, h1, inc_px_draw) = doc.render_region_raw(full).unwrap();
+
+        let mv = Atom::new(
+            AtomKind::Move,
+            "human:1",
+            "sess:1",
+            json!({ "object_id": "stroke_inc_1", "delta": { "dx": 24.0, "dy": 16.0 } }),
+        );
+        doc.commit_as(mv, "human:1", true, None).unwrap();
+        assert_eq!(
+            doc.complete_tiles.len(),
+            tiles_after_warm,
+            "Move should recomposite cached tiles without evicting complete_tiles"
+        );
+        let (w2, h2, inc_px_move) = doc.render_region_raw(full).unwrap();
+
+        let set_op = Atom::new(
+            AtomKind::SetProperty,
+            "human:1",
+            "sess:1",
+            json!({ "layer_id": "layer_1", "key": "opacity", "value": 0.6 }),
+        );
+        doc.commit_as(set_op, "human:1", true, None).unwrap();
+        assert_eq!(
+            doc.complete_tiles.len(),
+            tiles_after_warm,
+            "layer opacity SetProperty should recomposite without evicting complete_tiles"
+        );
+        let (w3, h3, inc_px_prop) = doc.render_region_raw(full).unwrap();
+        assert_eq!((w1, h1), (w2, h2));
+        assert_eq!((w2, h2), (w3, h3));
+        assert_ne!(inc_px_draw, inc_px_move);
+        assert_ne!(inc_px_move, inc_px_prop);
+
+        doc.rebuild().unwrap();
+        assert!(doc.complete_tiles.is_empty());
+        let (wf, hf, fresh_px) = doc.render_region_raw(full).unwrap();
+        assert_eq!((w3, h3), (wf, hf));
+        let max_diff = inc_px_prop
+            .iter()
+            .zip(fresh_px.iter())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_diff <= 1,
+            "incremental tile-cached render must match fresh rebuild within <= 1 LSB, got {max_diff}"
+        );
     }
 }
