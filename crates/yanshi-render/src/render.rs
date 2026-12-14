@@ -4147,6 +4147,7 @@ impl Renderer {
                         global_padding = global_padding.max(kind.padding(params));
                     }
                 }
+                yanshi_core::ObjectType::Retouch if Self::is_erase_retouch(obj) => {}
                 yanshi_core::ObjectType::Retouch | yanshi_core::ObjectType::Liquify => {
                     *layer_has_blocking
                         .entry(obj.layer_id.clone())
@@ -4777,6 +4778,74 @@ impl Renderer {
     /// 多图层/半透明/混合模式层上的单笔 `DrawStroke` 子矩形增量盖章：
     /// 若瓦片已在 `layer_split_cache` 中，直接向 `active` 盖章并子矩形重合成；
     /// 否则从已包含新笔触的 `state` 构建一次 `LayerSplitTile`（为后续连续落笔预热）并原地更新缓存瓦片。
+    /// 判定给定对象是否为逐像素原地擦除（`ObjectType::Retouch` 且 `retouch_type == "erase"`）。
+    /// 擦除不读取邻域像素，不触发局部外扩也不阻塞后续增量路径。
+    #[inline]
+    fn is_erase_retouch(object: &yanshi_core::Object) -> bool {
+        object.object_type == yanshi_core::ObjectType::Retouch
+            && object.data.get("retouch_type").and_then(Value::as_str) == Some("erase")
+    }
+
+    /// 计算笔触（含可选 `StrokeAppearance` 动力学偏移/尺寸放大）实际可能覆盖的包围盒。
+    fn stroke_stamps_bbox(
+        brush: &crate::brush::BrushSpec,
+        pts: &[crate::brush::StrokePoint],
+        appearance: Option<&crate::brush::StrokeAppearance>,
+    ) -> Option<Bbox> {
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for p in pts {
+            min_x = min_x.min(p.x);
+            min_y = min_y.min(p.y);
+            max_x = max_x.max(p.x);
+            max_y = max_y.max(p.y);
+        }
+        if !min_x.is_finite() {
+            return None;
+        }
+        let base_radius = brush.size / 2.0;
+        let margin = if let Some(app) = appearance.filter(|a| a.active) {
+            let radius_scale =
+                f64::from(1.0 + app.dynamics.scatter) * f64::from(1.0 + app.dynamics.size_variance);
+            base_radius * radius_scale + brush.jitter + f64::from(app.dynamics.jitter) + 2.0
+        } else {
+            base_radius + brush.jitter + 2.0
+        };
+        Some(Bbox::new(
+            min_x - margin,
+            min_y - margin,
+            (max_x - min_x) + margin * 2.0,
+            (max_y - min_y) + margin * 2.0,
+        ))
+    }
+
+    /// 返回给定笔触（含可选 `StrokeAppearance` 动力学边距）在瓦片网格中相交的有效瓦片键列表。
+    pub fn stroke_tile_keys(
+        &self,
+        brush: &crate::brush::BrushSpec,
+        geometry: &crate::brush::StrokeGeometry,
+        appearance: Option<&crate::brush::StrokeAppearance>,
+    ) -> Vec<TileKey> {
+        let smoothed;
+        let pts: &[crate::brush::StrokePoint] = if geometry.smooth {
+            smoothed = crate::brush::catmull_rom_smooth(&geometry.points, 8);
+            &smoothed
+        } else {
+            &geometry.points
+        };
+        let Some(bbox) = Self::stroke_stamps_bbox(brush, pts, appearance) else {
+            return Vec::new();
+        };
+        self.grid
+            .keys_for_bbox(&bbox)
+            .into_iter()
+            .filter(|key| self.grid.contains(*key))
+            .collect()
+    }
+
+    /// 基于分层分片缓存（`LayerSplitCache`）在中间/混合/半透明层上增量盖章（支持可选 `StrokeAppearance`）。
     #[allow(clippy::too_many_arguments)]
     pub fn stamp_stroke_into_cached_tiles_split_subrect(
         &mut self,
@@ -4785,6 +4854,7 @@ impl Renderer {
         layer_id: &str,
         brush: &crate::brush::BrushSpec,
         geometry: &crate::brush::StrokeGeometry,
+        appearance: Option<&crate::brush::StrokeAppearance>,
         state_version: u64,
     ) -> Result<Vec<TileKey>> {
         if let Ok(mut guard) = self.below.lock() {
@@ -4795,6 +4865,7 @@ impl Renderer {
         }
         self.preview_f32_tiles.clear();
 
+        let active_app = appearance.filter(|a| a.active);
         let smoothed;
         let pts: &[crate::brush::StrokePoint] = if geometry.smooth {
             smoothed = crate::brush::catmull_rom_smooth(&geometry.points, 8);
@@ -4802,12 +4873,164 @@ impl Renderer {
         } else {
             &geometry.points
         };
-        let samples: Vec<(f64, f64, f64)> = pts.iter().map(|p| (p.x, p.y, p.pressure)).collect();
-        let stamps = crate::geometry::dashed_line(&samples, brush.spacing_pixels(), brush.dash);
+        let plain_stamps = if active_app.is_none() {
+            let samples: Vec<(f64, f64, f64)> =
+                pts.iter().map(|p| (p.x, p.y, p.pressure)).collect();
+            let stamps = crate::geometry::dashed_line(&samples, brush.spacing_pixels(), brush.dash);
+            if stamps.is_empty() {
+                return Ok(Vec::new());
+            }
+            Some(stamps)
+        } else {
+            None
+        };
+        let Some(stamps_bbox) = Self::stroke_stamps_bbox(brush, pts, active_app) else {
+            return Ok(Vec::new());
+        };
+        let keys: Vec<TileKey> = self
+            .grid
+            .keys_for_bbox(&stamps_bbox)
+            .into_iter()
+            .filter(|key| self.grid.contains(*key))
+            .collect();
+
+        if self
+            .layer_split_cache
+            .as_ref()
+            .is_none_or(|c| c.layer_id != layer_id)
+        {
+            self.layer_split_cache = Some(LayerSplitCache {
+                layer_id: layer_id.to_owned(),
+                tiles: std::collections::HashMap::new(),
+            });
+        }
+
+        // Only touch tiles already in the tile cache.
+        let cached_keys: Vec<TileKey> = keys
+            .iter()
+            .copied()
+            .filter(|&k| self.cache.contains_key(k))
+            .collect();
+        let missing_split: Vec<TileKey> = cached_keys
+            .iter()
+            .copied()
+            .filter(|k| {
+                !self
+                    .layer_split_cache
+                    .as_ref()
+                    .is_some_and(|c| c.tiles.contains_key(k))
+            })
+            .collect();
+
+        let mut freshly_built: std::collections::HashSet<TileKey> =
+            std::collections::HashSet::new();
+        if !missing_split.is_empty() {
+            let scene = self.prepare_scene_cached(state, state_version);
+            for key in missing_split {
+                let split_tile =
+                    self.build_layer_split_tile(state, store, key, layer_id, &scene)?;
+                if let Some(cache) = self.layer_split_cache.as_mut() {
+                    if cache.tiles.len() >= MAX_LAYER_SPLIT_TILES {
+                        cache.tiles.clear();
+                    }
+                    cache.tiles.insert(key, split_tile);
+                }
+                freshly_built.insert(key);
+            }
+        }
+
+        let tile_side = self.grid.tile_size();
+        let canvas_size = (self.grid.width(), self.grid.height());
+        for &key in &cached_keys {
+            let bounds = self.grid.bounds(key);
+            let tile_x = bounds.x as i64;
+            let tile_y = bounds.y as i64;
+            let rx0 = ((stamps_bbox.x.floor() as i64) - tile_x).clamp(0, tile_side as i64) as u32;
+            let ry0 = ((stamps_bbox.y.floor() as i64) - tile_y).clamp(0, tile_side as i64) as u32;
+            let rx1 = (((stamps_bbox.x + stamps_bbox.w).ceil() as i64) - tile_x)
+                .clamp(0, tile_side as i64) as u32;
+            let ry1 = (((stamps_bbox.y + stamps_bbox.h).ceil() as i64) - tile_y)
+                .clamp(0, tile_side as i64) as u32;
+            if rx1 <= rx0 || ry1 <= ry0 {
+                continue;
+            }
+            let rw = rx1 - rx0;
+            let rh = ry1 - ry0;
+
+            let Some(split) = self
+                .layer_split_cache
+                .as_mut()
+                .and_then(|c| c.tiles.get_mut(&key))
+            else {
+                continue;
+            };
+            // Only stamp onto pre-existing split tiles; freshly built tiles already include the folded stroke!
+            if !freshly_built.contains(&key) {
+                if let Some(ref stamps) = plain_stamps {
+                    crate::brush::stamp_samples_from(&mut split.active, brush, stamps, 0);
+                } else {
+                    crate::brush::stamp_stroke_configured_on(
+                        &mut split.active,
+                        brush,
+                        geometry,
+                        active_app,
+                        None,
+                        canvas_size,
+                    );
+                }
+                split.active_bounds = Self::union_subrect(split.active_bounds, rx0, ry0, rw, rh);
+            }
+            Self::composite_split_subrect(
+                split,
+                rx0,
+                ry0,
+                rw,
+                rh,
+                tile_side,
+                &mut self.subrect_scratch,
+            );
+            if let Some(tile) = self.cache.get_mut(key) {
+                tile.patch_rect_f32(rx0, ry0, rw, rh, &self.subrect_scratch);
+            }
+        }
+
+        Ok(keys)
+    }
+
+    /// 基于分层分片缓存（`LayerSplitCache`）在任意符合条件的栅格层上零驱逐增量擦除（`AtomKind::Erase`）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn erase_stroke_into_cached_tiles_split_subrect(
+        &mut self,
+        state: &DocumentState,
+        store: &dyn BlobStore,
+        layer_id: &str,
+        points: &[(f64, f64, f64)],
+        size: f64,
+        hardness: f64,
+        opacity: f64,
+        state_version: u64,
+    ) -> Result<Vec<TileKey>> {
+        if let Ok(mut guard) = self.below.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.above.lock() {
+            *guard = None;
+        }
+        self.preview_f32_tiles.clear();
+
+        let brush_radius = size.max(1.0) / 2.0;
+        let erase_hardness = hardness.clamp(0.0, 1.0);
+        let strength = opacity.clamp(0.0, 1.0);
+        let spacing = (size.max(1.0) * 0.15).max(1.0);
+        let samples: Vec<(f64, f64, f64)> = points
+            .iter()
+            .map(|&(x, y, p)| (x, y, strength * p.clamp(0.0, 1.0)))
+            .collect();
+        let stamps = crate::geometry::dashed_line(&samples, spacing, None);
         if stamps.is_empty() {
             return Ok(Vec::new());
         }
-        let margin = brush.size / 2.0 + brush.jitter + 2.0;
+        let margin = brush_radius + 2.0;
         let mut min_x = f64::INFINITY;
         let mut min_y = f64::INFINITY;
         let mut max_x = f64::NEG_INFINITY;
@@ -4842,7 +5065,6 @@ impl Renderer {
             });
         }
 
-        // Only touch tiles already in the tile cache.
         let cached_keys: Vec<TileKey> = keys
             .iter()
             .copied()
@@ -4900,10 +5122,19 @@ impl Renderer {
             else {
                 continue;
             };
-            // Only stamp onto pre-existing split tiles; freshly built tiles already include the folded stroke!
+            // Only erase on pre-existing split tiles; freshly built tiles already include the folded erase!
             if !freshly_built.contains(&key) {
-                crate::brush::stamp_samples_from(&mut split.active, brush, &stamps, 0);
-                split.active_bounds = Self::union_subrect(split.active_bounds, rx0, ry0, rw, rh);
+                crate::brush::reset_dab_cache_stroke();
+                for &(sx, sy, st) in &stamps {
+                    crate::brush::erase_stamp(
+                        &mut split.active,
+                        sx,
+                        sy,
+                        brush_radius,
+                        erase_hardness,
+                        st,
+                    );
+                }
             }
             Self::composite_split_subrect(
                 split,
@@ -4918,6 +5149,159 @@ impl Renderer {
                 tile.patch_rect_f32(rx0, ry0, rw, rh, &self.subrect_scratch);
             }
         }
+
+        Ok(keys)
+    }
+
+    /// 基于分层分片缓存（`LayerSplitCache`）将单个新落入的几何/文字/位图对象增量栅格化到已缓存瓦片，
+    /// 跳过瓦片驱逐与整层历史对象重绘，并与冷渲染保持逐像素一致。
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_new_object_into_cached_tiles_split_subrect(
+        &mut self,
+        state: &DocumentState,
+        store: &dyn BlobStore,
+        layer_id: &str,
+        object_id: &str,
+        dirty_bbox: Bbox,
+        state_version: u64,
+    ) -> Result<Vec<TileKey>> {
+        if let Ok(mut guard) = self.below.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.above.lock() {
+            *guard = None;
+        }
+        self.preview_f32_tiles.clear();
+
+        let Some(layer) = state.layers.get(layer_id) else {
+            return Ok(Vec::new());
+        };
+        let Some(obj) = state.objects.get(object_id) else {
+            return Ok(Vec::new());
+        };
+
+        let padded_bbox = Bbox::new(
+            dirty_bbox.x - 2.0,
+            dirty_bbox.y - 2.0,
+            dirty_bbox.w + 4.0,
+            dirty_bbox.h + 4.0,
+        );
+        let keys: Vec<TileKey> = self
+            .grid
+            .keys_for_bbox(&padded_bbox)
+            .into_iter()
+            .filter(|key| self.grid.contains(*key))
+            .collect();
+        if keys.is_empty() {
+            return Ok(keys);
+        }
+
+        if self
+            .layer_split_cache
+            .as_ref()
+            .is_none_or(|c| c.layer_id != layer_id)
+        {
+            self.layer_split_cache = Some(LayerSplitCache {
+                layer_id: layer_id.to_owned(),
+                tiles: std::collections::HashMap::new(),
+            });
+        }
+
+        let cached_keys: Vec<TileKey> = keys
+            .iter()
+            .copied()
+            .filter(|&k| self.cache.contains_key(k))
+            .collect();
+        let missing_split: Vec<TileKey> = cached_keys
+            .iter()
+            .copied()
+            .filter(|k| {
+                !self
+                    .layer_split_cache
+                    .as_ref()
+                    .is_some_and(|c| c.tiles.contains_key(k))
+            })
+            .collect();
+
+        let mut freshly_built: std::collections::HashSet<TileKey> =
+            std::collections::HashSet::new();
+        if !missing_split.is_empty() {
+            let scene = self.prepare_scene_cached(state, state_version);
+            for key in missing_split {
+                let split_tile =
+                    self.build_layer_split_tile(state, store, key, layer_id, &scene)?;
+                if let Some(cache) = self.layer_split_cache.as_mut() {
+                    if cache.tiles.len() >= MAX_LAYER_SPLIT_TILES {
+                        cache.tiles.clear();
+                    }
+                    cache.tiles.insert(key, split_tile);
+                }
+                freshly_built.insert(key);
+            }
+        }
+
+        let tile_side = self.grid.tile_size();
+        let mut split_cache = std::mem::take(&mut self.layer_split_cache);
+        let mut subrect_scratch = std::mem::take(&mut self.subrect_scratch);
+        let mut result = Ok(());
+        if let Some(cache) = split_cache.as_mut() {
+            let single_obj = [obj];
+            for &key in &cached_keys {
+                let bounds = self.grid.bounds(key);
+                let tile_x = bounds.x as i64;
+                let tile_y = bounds.y as i64;
+                let rx0 =
+                    ((padded_bbox.x.floor() as i64) - tile_x).clamp(0, tile_side as i64) as u32;
+                let ry0 =
+                    ((padded_bbox.y.floor() as i64) - tile_y).clamp(0, tile_side as i64) as u32;
+                let rx1 = (((padded_bbox.x + padded_bbox.w).ceil() as i64) - tile_x)
+                    .clamp(0, tile_side as i64) as u32;
+                let ry1 = (((padded_bbox.y + padded_bbox.h).ceil() as i64) - tile_y)
+                    .clamp(0, tile_side as i64) as u32;
+                if rx1 <= rx0 || ry1 <= ry0 {
+                    continue;
+                }
+                let rw = rx1 - rx0;
+                let rh = ry1 - ry0;
+
+                let Some(split) = cache.tiles.get_mut(&key) else {
+                    continue;
+                };
+                if !freshly_built.contains(&key) {
+                    let mut track = ObjectTrack::default();
+                    if let Err(err) = self.render_layer_objects_with(
+                        state,
+                        store,
+                        layer,
+                        Some(&single_obj),
+                        None,
+                        &mut split.active,
+                        &mut track,
+                        &self.bitmaps,
+                    ) {
+                        result = Err(err);
+                        break;
+                    }
+                    split.active_bounds =
+                        Self::union_subrect(split.active_bounds, rx0, ry0, rw, rh);
+                }
+                Self::composite_split_subrect(
+                    split,
+                    rx0,
+                    ry0,
+                    rw,
+                    rh,
+                    tile_side,
+                    &mut subrect_scratch,
+                );
+                if let Some(tile) = self.cache.get_mut(key) {
+                    tile.patch_rect_f32(rx0, ry0, rw, rh, &subrect_scratch);
+                }
+            }
+        }
+        self.subrect_scratch = subrect_scratch;
+        self.layer_split_cache = split_cache;
+        result?;
 
         Ok(keys)
     }
@@ -5047,6 +5431,7 @@ impl Renderer {
                         global_padding = global_padding.max(kind.padding(params));
                     }
                 }
+                yanshi_core::ObjectType::Retouch if Self::is_erase_retouch(obj) => {}
                 yanshi_core::ObjectType::Retouch | yanshi_core::ObjectType::Liquify => {
                     *layer_has_blocking
                         .entry(obj.layer_id.clone())
@@ -5252,10 +5637,12 @@ impl Renderer {
 
     /// 把单条完整普通笔触以**紧致子矩形**原地盖章到「已命中本地缓存」的瓦片上（跳过未缓存瓦片、
     /// 零瓦片淘汰、零整块重编码、复用 `subrect_scratch` 零额外堆分配），返回受影响的瓦片键。
+    /// 在顶层不透明 Normal 栅格层的已缓存瓦片上按子矩形直接增量盖章（支持可选 `StrokeAppearance`）。
     pub fn stamp_stroke_into_cached_tiles_subrect(
         &mut self,
         brush: &crate::brush::BrushSpec,
         geometry: &crate::brush::StrokeGeometry,
+        appearance: Option<&crate::brush::StrokeAppearance>,
     ) -> Vec<TileKey> {
         if let Ok(mut guard) = self.below.lock() {
             *guard = None;
@@ -5265,6 +5652,7 @@ impl Renderer {
         }
         self.preview_f32_tiles.clear();
 
+        let active_app = appearance.filter(|a| a.active);
         let smoothed;
         let pts: &[crate::brush::StrokePoint] = if geometry.smooth {
             smoothed = crate::brush::catmull_rom_smooth(&geometry.points, 8);
@@ -5272,28 +5660,20 @@ impl Renderer {
         } else {
             &geometry.points
         };
-        let samples: Vec<(f64, f64, f64)> = pts.iter().map(|p| (p.x, p.y, p.pressure)).collect();
-        let stamps = crate::geometry::dashed_line(&samples, brush.spacing_pixels(), brush.dash);
-        if stamps.is_empty() {
+        let plain_stamps = if active_app.is_none() {
+            let samples: Vec<(f64, f64, f64)> =
+                pts.iter().map(|p| (p.x, p.y, p.pressure)).collect();
+            let stamps = crate::geometry::dashed_line(&samples, brush.spacing_pixels(), brush.dash);
+            if stamps.is_empty() {
+                return Vec::new();
+            }
+            Some(stamps)
+        } else {
+            None
+        };
+        let Some(stamps_bbox) = Self::stroke_stamps_bbox(brush, pts, active_app) else {
             return Vec::new();
-        }
-        let margin = brush.size / 2.0 + brush.jitter + 2.0;
-        let mut min_x = f64::INFINITY;
-        let mut min_y = f64::INFINITY;
-        let mut max_x = f64::NEG_INFINITY;
-        let mut max_y = f64::NEG_INFINITY;
-        for &(x, y, _) in &stamps {
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
-        }
-        let stamps_bbox = Bbox::new(
-            min_x - margin,
-            min_y - margin,
-            (max_x - min_x) + margin * 2.0,
-            (max_y - min_y) + margin * 2.0,
-        );
+        };
         let keys: Vec<TileKey> = self
             .grid
             .keys_for_bbox(&stamps_bbox)
@@ -5301,6 +5681,7 @@ impl Renderer {
             .filter(|key| self.grid.contains(*key))
             .collect();
         let tile_side = self.grid.tile_size();
+        let canvas_size = (self.grid.width(), self.grid.height());
 
         for &key in &keys {
             let bounds = self.grid.bounds(key);
@@ -5325,7 +5706,18 @@ impl Renderer {
             let mut buf =
                 Buffer::from_raw_pixels(tile_x + rx0 as i64, tile_y + ry0 as i64, rw, rh, scratch);
             tile.read_rect_f32(rx0, ry0, rw, rh, &mut buf.pixels);
-            crate::brush::stamp_samples_from(&mut buf, brush, &stamps, 0);
+            if let Some(ref stamps) = plain_stamps {
+                crate::brush::stamp_samples_from(&mut buf, brush, stamps, 0);
+            } else {
+                crate::brush::stamp_stroke_configured_on(
+                    &mut buf,
+                    brush,
+                    geometry,
+                    active_app,
+                    None,
+                    canvas_size,
+                );
+            }
             tile.patch_rect_f32(rx0, ry0, rw, rh, &buf.pixels);
             self.subrect_scratch = std::mem::take(&mut buf.pixels);
         }
@@ -5413,6 +5805,7 @@ impl Renderer {
                         padding = padding.max(kind.padding(params));
                     }
                 }
+                yanshi_core::ObjectType::Retouch if Self::is_erase_retouch(object) => {}
                 yanshi_core::ObjectType::Retouch | yanshi_core::ObjectType::Liquify => {
                     has_local = true;
                 }
@@ -5430,6 +5823,7 @@ impl Renderer {
                 continue;
             }
             let reach: u32 = match object.object_type {
+                yanshi_core::ObjectType::Retouch if Self::is_erase_retouch(object) => continue,
                 yanshi_core::ObjectType::Retouch => {
                     let size = object
                         .data
@@ -6869,6 +7263,7 @@ impl Renderer {
                             .map(|(index, (x, y))| (*x, *y, strength * pressure_at(index)))
                             .collect();
                         let clip = object_clip(state, &layer.id, object);
+                        crate::brush::reset_dab_cache_stroke();
                         for stamp in crate::geometry::dashed_line(&samples, spacing, None) {
                             if let Some(clip) = &clip {
                                 crate::brush::erase_stamp_clipped(
@@ -8017,6 +8412,7 @@ impl<'a> PreparedScene<'a> {
                         global_padding = global_padding.max(kind.padding(params));
                     }
                 }
+                yanshi_core::ObjectType::Retouch if Renderer::is_erase_retouch(obj) => {}
                 yanshi_core::ObjectType::Retouch | yanshi_core::ObjectType::Liquify => {
                     has_local_padding = true;
                 }

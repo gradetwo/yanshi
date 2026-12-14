@@ -1096,16 +1096,25 @@ impl Kernel {
             ));
         }
 
-        let new_stroke_object_id =
-            if atom.kind == yanshi_core::AtomKind::DrawStroke && !self.has_preview() {
-                atom.payload
-                    .get("object_id")
-                    .and_then(Value::as_str)
-                    .filter(|oid| !self.state.objects.contains_key(*oid))
-                    .map(str::to_owned)
-            } else {
-                None
-            };
+        let new_incremental_object_id = if matches!(
+            atom.kind,
+            yanshi_core::AtomKind::DrawStroke
+                | yanshi_core::AtomKind::Erase
+                | yanshi_core::AtomKind::DrawShape
+                | yanshi_core::AtomKind::DrawText
+                | yanshi_core::AtomKind::Fill
+                | yanshi_core::AtomKind::ImportImage
+                | yanshi_core::AtomKind::CreateObject
+        ) && !self.has_preview()
+        {
+            atom.payload
+                .get("object_id")
+                .and_then(Value::as_str)
+                .filter(|oid| !self.state.objects.contains_key(*oid))
+                .map(str::to_owned)
+        } else {
+            None
+        };
         let prev_version = self.state_version;
         let need_prev = yanshi_core::fold::atom_needs_previous_state(atom.kind);
         let previous = if need_prev {
@@ -1146,8 +1155,9 @@ impl Kernel {
 
         let dirty = plan_dirty_with_snapshot(&self.state, &previous, &self.log, &applied);
         let mut stamped_incrementally = false;
+        let mut incremental_tiles: Option<Vec<TileKey>> = None;
         if !duplicate && dirty.kind == DirtyKind::Geometry {
-            if let Some(ref oid) = new_stroke_object_id {
+            if let Some(ref oid) = new_incremental_object_id {
                 if let Some(obj) = self.state.objects.get(oid) {
                     if obj.object_type == ObjectType::Stroke
                         && obj.visible
@@ -1155,26 +1165,31 @@ impl Kernel {
                         && obj.deleted_by.is_none()
                         && obj.style.is_none()
                         && obj.transform == yanshi_core::Transform::IDENTITY
-                        && yanshi_render::brush::StrokeAppearance::from_data_if_active(&obj.data)
-                            .is_none()
                     {
                         if let Some(geom) =
                             yanshi_render::brush::StrokeGeometry::from_value(&obj.data)
                         {
                             let brush = yanshi_render::brush::BrushSpec::from_value(&obj.data);
                             if brush.symmetry == yanshi_render::brush::Symmetry::None {
+                                let appearance =
+                                    yanshi_render::brush::StrokeAppearance::from_data_if_active(
+                                        &obj.data,
+                                    );
+                                let can_top_direct_brush = brush.blend_mode
+                                    == yanshi_render::blend::BlendMode::Normal
+                                    && !appearance.as_ref().is_some_and(|a| a.paint.mixing > 0.0);
                                 let mode = self.renderer.incremental_stamp_mode_for_brush(
                                     &self.state,
                                     &obj.layer_id,
                                     obj.z_index,
                                     prev_version,
-                                    brush.blend_mode == yanshi_render::blend::BlendMode::Normal,
+                                    can_top_direct_brush,
                                 );
                                 if mode != yanshi_render::render::IncrementalStampMode::None {
-                                    let snap_keys = yanshi_render::dirty::invalidated_tiles(
-                                        self.renderer.grid(),
-                                        &self.state,
-                                        &dirty,
+                                    let snap_keys = self.renderer.stroke_tile_keys(
+                                        &brush,
+                                        &geom,
+                                        appearance.as_ref(),
                                     );
                                     let pre_snap =
                                         if snap_keys.len() <= MAX_SNAPSHOT_TILES_PER_STROKE {
@@ -1184,10 +1199,12 @@ impl Kernel {
                                         };
                                     match mode {
                                         yanshi_render::render::IncrementalStampMode::TopDirect => {
-                                            let _ = self
+                                            let touched = self
                                                 .renderer
                                                 .stamp_stroke_into_cached_tiles_subrect(
-                                                    &brush, &geom,
+                                                    &brush,
+                                                    &geom,
+                                                    appearance.as_ref(),
                                                 );
                                             self.renderer.advance_incremental_eligibility(
                                                 prev_version,
@@ -1195,10 +1212,11 @@ impl Kernel {
                                                 &obj.layer_id,
                                                 obj.z_index,
                                             );
+                                            incremental_tiles = Some(touched);
                                             stamped_incrementally = true;
                                         }
                                         yanshi_render::render::IncrementalStampMode::LayerSplit => {
-                                            let _ = self
+                                            let touched = self
                                                 .renderer
                                                 .stamp_stroke_into_cached_tiles_split_subrect(
                                                     &self.state,
@@ -1206,6 +1224,7 @@ impl Kernel {
                                                     &obj.layer_id,
                                                     &brush,
                                                     &geom,
+                                                    appearance.as_ref(),
                                                     self.state_version,
                                                 )
                                                 .map_err(render_error)?;
@@ -1215,6 +1234,7 @@ impl Kernel {
                                                 &obj.layer_id,
                                                 obj.z_index,
                                             );
+                                            incremental_tiles = Some(touched);
                                             stamped_incrementally = true;
                                         }
                                         yanshi_render::render::IncrementalStampMode::None => {}
@@ -1226,6 +1246,161 @@ impl Kernel {
                                             self.clear_undo_redo_snapshots();
                                         }
                                     }
+                                }
+                            }
+                        }
+                    } else if obj.object_type == ObjectType::Retouch
+                        && obj.data.get("retouch_type").and_then(Value::as_str) == Some("erase")
+                        && obj.visible
+                        && obj.enabled
+                        && obj.deleted_by.is_none()
+                        && obj.style.is_none()
+                        && obj.transform == yanshi_core::Transform::IDENTITY
+                    {
+                        let points: Vec<(f64, f64, f64)> = obj
+                            .data
+                            .get("points")
+                            .and_then(Value::as_array)
+                            .map(|list| {
+                                list.iter()
+                                    .filter_map(|pt| {
+                                        let pair = pt.as_array()?;
+                                        let x = pair.first()?.as_f64()?;
+                                        let y = pair.get(1)?.as_f64()?;
+                                        let p = pair.get(2).and_then(Value::as_f64).unwrap_or(1.0);
+                                        Some((x, y, p))
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if !points.is_empty() {
+                            let mode = self.renderer.incremental_stamp_mode_for_brush(
+                                &self.state,
+                                &obj.layer_id,
+                                obj.z_index,
+                                prev_version,
+                                false,
+                            );
+                            if mode == yanshi_render::render::IncrementalStampMode::LayerSplit {
+                                let size =
+                                    obj.data.get("size").and_then(Value::as_f64).unwrap_or(24.0);
+                                let hardness = obj
+                                    .data
+                                    .get("hardness")
+                                    .and_then(Value::as_f64)
+                                    .unwrap_or(0.6);
+                                let opacity = obj
+                                    .data
+                                    .get("opacity")
+                                    .and_then(Value::as_f64)
+                                    .unwrap_or(1.0);
+                                let snap_keys = yanshi_render::dirty::invalidated_tiles(
+                                    self.renderer.grid(),
+                                    &self.state,
+                                    &dirty,
+                                );
+                                let pre_snap = if snap_keys.len() <= MAX_SNAPSHOT_TILES_PER_STROKE {
+                                    Some(self.renderer.snapshot_cached_tiles(&snap_keys))
+                                } else {
+                                    None
+                                };
+                                let touched = self
+                                    .renderer
+                                    .erase_stroke_into_cached_tiles_split_subrect(
+                                        &self.state,
+                                        &self.store,
+                                        &obj.layer_id,
+                                        &points,
+                                        size,
+                                        hardness,
+                                        opacity,
+                                        self.state_version,
+                                    )
+                                    .map_err(render_error)?;
+                                self.renderer.advance_incremental_eligibility(
+                                    prev_version,
+                                    self.state_version,
+                                    &obj.layer_id,
+                                    obj.z_index,
+                                );
+                                incremental_tiles = Some(touched);
+                                stamped_incrementally = true;
+                                if let Some(snaps) = pre_snap {
+                                    self.push_undo_snapshot(applied.id.clone(), snaps);
+                                } else {
+                                    self.clear_undo_redo_snapshots();
+                                }
+                            }
+                        }
+                    } else if matches!(
+                        obj.object_type,
+                        ObjectType::Shape
+                            | ObjectType::Path
+                            | ObjectType::Text
+                            | ObjectType::RasterPatch
+                    ) && obj.visible
+                        && obj.enabled
+                        && obj.deleted_by.is_none()
+                        && obj.style.is_none()
+                        && obj
+                            .data
+                            .get("geometry")
+                            .and_then(|g| g.get("feather"))
+                            .or_else(|| obj.data.get("feather"))
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0)
+                            <= 0.0
+                    {
+                        if let Some(dirty_bbox) = dirty.bbox {
+                            let mode = self.renderer.incremental_stamp_mode_for_brush(
+                                &self.state,
+                                &obj.layer_id,
+                                obj.z_index,
+                                prev_version,
+                                false,
+                            );
+                            if mode == yanshi_render::render::IncrementalStampMode::LayerSplit {
+                                let padded = Bbox::new(
+                                    dirty_bbox.x - 2.0,
+                                    dirty_bbox.y - 2.0,
+                                    dirty_bbox.w + 4.0,
+                                    dirty_bbox.h + 4.0,
+                                );
+                                let snap_keys: Vec<TileKey> = self
+                                    .renderer
+                                    .grid()
+                                    .keys_for_bbox(&padded)
+                                    .into_iter()
+                                    .filter(|k| self.renderer.grid().contains(*k))
+                                    .collect();
+                                let pre_snap = if snap_keys.len() <= MAX_SNAPSHOT_TILES_PER_STROKE {
+                                    Some(self.renderer.snapshot_cached_tiles(&snap_keys))
+                                } else {
+                                    None
+                                };
+                                let touched = self
+                                    .renderer
+                                    .render_new_object_into_cached_tiles_split_subrect(
+                                        &self.state,
+                                        &self.store,
+                                        &obj.layer_id,
+                                        oid,
+                                        dirty_bbox,
+                                        self.state_version,
+                                    )
+                                    .map_err(render_error)?;
+                                self.renderer.advance_incremental_eligibility(
+                                    prev_version,
+                                    self.state_version,
+                                    &obj.layer_id,
+                                    obj.z_index,
+                                );
+                                incremental_tiles = Some(touched);
+                                stamped_incrementally = true;
+                                if let Some(snaps) = pre_snap {
+                                    self.push_undo_snapshot(applied.id.clone(), snaps);
+                                } else {
+                                    self.clear_undo_redo_snapshots();
                                 }
                             }
                         }
@@ -1271,25 +1446,43 @@ impl Kernel {
                     stamped_incrementally = true;
                     handled_undo_redo = true;
                 }
-            } else if applied.kind == yanshi_core::AtomKind::SetProperty
-                && applied.payload.get("object_id").is_none()
-            {
-                let layer_id = applied.payload.get("layer_id").and_then(Value::as_str);
-                let key = applied.payload.get("key").and_then(Value::as_str);
-                if let (Some(lid), Some("opacity" | "blend_mode" | "visible")) = (layer_id, key) {
-                    if self
-                        .renderer
-                        .recomposite_cached_tiles_for_layer_property(
-                            &self.state,
-                            &self.store,
-                            lid,
-                            prev_version,
-                            self.state_version,
-                        )
-                        .map_err(render_error)?
-                    {
-                        self.clear_undo_redo_snapshots();
-                        stamped_incrementally = true;
+            }
+            if !stamped_incrementally {
+                let prop_source = if applied.kind == yanshi_core::AtomKind::SetProperty {
+                    Some(&applied)
+                } else if matches!(
+                    applied.kind,
+                    yanshi_core::AtomKind::Revert | yanshi_core::AtomKind::Reapply
+                ) {
+                    applied
+                        .target_atom()
+                        .and_then(|tid| self.log.get(tid))
+                        .filter(|t| t.kind == yanshi_core::AtomKind::SetProperty)
+                } else {
+                    None
+                };
+                if let Some(prop_atom) = prop_source {
+                    if prop_atom.payload.get("object_id").is_none() {
+                        let layer_id = prop_atom.payload.get("layer_id").and_then(Value::as_str);
+                        let key = prop_atom.payload.get("key").and_then(Value::as_str);
+                        if let (Some(lid), Some("opacity" | "blend_mode" | "visible")) =
+                            (layer_id, key)
+                        {
+                            if self
+                                .renderer
+                                .recomposite_cached_tiles_for_layer_property(
+                                    &self.state,
+                                    &self.store,
+                                    lid,
+                                    prev_version,
+                                    self.state_version,
+                                )
+                                .map_err(render_error)?
+                            {
+                                self.clear_undo_redo_snapshots();
+                                stamped_incrementally = true;
+                            }
+                        }
                     }
                 }
             }
@@ -1298,7 +1491,9 @@ impl Kernel {
             self.clear_undo_redo_snapshots();
         }
         let tiles = if stamped_incrementally {
-            yanshi_render::dirty::invalidated_tiles(self.renderer.grid(), &self.state, &dirty)
+            incremental_tiles.unwrap_or_else(|| {
+                yanshi_render::dirty::invalidated_tiles(self.renderer.grid(), &self.state, &dirty)
+            })
         } else {
             self.renderer.apply_dirty(&self.state, &dirty)
         };
@@ -3271,5 +3466,322 @@ mod direct_render_tests {
             cold.render_region_rgba(viewport).unwrap(),
             "out-of-order Revert fallback must be byte-exact with cold render"
         );
+    }
+
+    #[test]
+    fn erase_and_artistic_stroke_avoid_eviction_and_match_cold_render() {
+        let viewport = Bbox::new(0.0, 0.0, 512.0, 256.0);
+        let mut live = Kernel::new("doc_b70", 256, 512, 256, 16 * 1024 * 1024).unwrap();
+        let mut cold = Kernel::new("doc_b70", 256, 512, 256, 16 * 1024 * 1024).unwrap();
+
+        let setup = vec![
+            Atom::new(
+                yanshi_core::AtomKind::CreateDocument,
+                "u",
+                "s",
+                json!({
+                    "doc_id": "doc_b70",
+                    "width": 512,
+                    "height": 256,
+                    "background": { "r": 0.96, "g": 0.94, "b": 0.90, "a": 1.0 }
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u",
+                "s",
+                json!({
+                    "object_id": "o_bg",
+                    "layer_id": "layer_default",
+                    "points": [
+                        { "x": 40.0, "y": 60.0, "pressure": 0.9 },
+                        { "x": 380.0, "y": 180.0, "pressure": 0.9 }
+                    ],
+                    "size": 36.0,
+                    "hardness": 0.5,
+                    "opacity": 0.85,
+                    "spacing": 0.25,
+                    "color": [220, 180, 90, 255]
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::CreateLayer,
+                "u",
+                "s",
+                json!({
+                    "layer_id": "layer_mid",
+                    "name": "Mid",
+                    "blend_mode": "multiply",
+                    "opacity": 0.75
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u",
+                "s",
+                json!({
+                    "object_id": "o_mid",
+                    "layer_id": "layer_mid",
+                    "points": [
+                        { "x": 80.0, "y": 50.0, "pressure": 0.9 },
+                        { "x": 340.0, "y": 200.0, "pressure": 0.9 }
+                    ],
+                    "size": 32.0,
+                    "hardness": 0.6,
+                    "opacity": 0.9,
+                    "spacing": 0.25,
+                    "color": [80, 120, 200, 255]
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::CreateLayer,
+                "u",
+                "s",
+                json!({
+                    "layer_id": "layer_top",
+                    "name": "Top"
+                }),
+            ),
+            Atom::new(
+                yanshi_core::AtomKind::DrawStroke,
+                "u",
+                "s",
+                json!({
+                    "object_id": "o_top",
+                    "layer_id": "layer_top",
+                    "points": [
+                        { "x": 100.0, "y": 80.0, "pressure": 0.9 },
+                        { "x": 320.0, "y": 160.0, "pressure": 0.9 }
+                    ],
+                    "size": 28.0,
+                    "hardness": 0.7,
+                    "opacity": 0.9,
+                    "spacing": 0.25,
+                    "color": [210, 60, 70, 255]
+                }),
+            ),
+        ];
+        live.apply_segment(setup.clone()).unwrap();
+        cold.apply_segment(setup).unwrap();
+        let _ = live.render_region_rgba(viewport).unwrap();
+        let misses_after_warmup = live.stats().cache_misses;
+
+        // 1. Erase on middle Multiply layer -> zero cache misses & byte-exact
+        let mut er_mid = Atom::new(
+            yanshi_core::AtomKind::Erase,
+            "u",
+            "s",
+            json!({
+                "object_id": "er_mid_1",
+                "layer_id": "layer_mid",
+                "points": [[120.0, 80.0, 0.9], [280.0, 170.0, 0.8]],
+                "size": 24.0,
+                "hardness": 0.6,
+                "opacity": 0.85
+            }),
+        );
+        er_mid.id = "a_er_mid".to_owned();
+        live.apply_atom(er_mid.clone()).unwrap();
+        cold.apply_atom(er_mid).unwrap();
+        assert_eq!(
+            live.render_region_rgba(viewport).unwrap(),
+            cold.render_region_rgba(viewport).unwrap(),
+            "incremental Erase on middle Multiply layer must be byte-exact"
+        );
+        assert_eq!(
+            live.stats().cache_misses,
+            misses_after_warmup,
+            "incremental Erase must not evict cached tiles"
+        );
+
+        // 2. Undo & Redo of Erase -> zero cache misses & byte-exact
+        for (kind, label) in [
+            (yanshi_core::AtomKind::Revert, "Revert"),
+            (yanshi_core::AtomKind::Reapply, "Reapply"),
+        ] {
+            let op = Atom::new(kind, "u", "s", json!({ "target": "a_er_mid" }));
+            live.apply_atom(op.clone()).unwrap();
+            cold.apply_atom(op).unwrap();
+            assert_eq!(
+                live.render_region_rgba(viewport).unwrap(),
+                cold.render_region_rgba(viewport).unwrap(),
+                "LIFO {label} of Erase must be byte-exact"
+            );
+            assert_eq!(
+                live.stats().cache_misses,
+                misses_after_warmup,
+                "LIFO {label} of Erase must not evict cached tiles"
+            );
+        }
+
+        // 3. Configured artistic DrawStroke (curves + dynamics + wet paint mixing) on layer_mid
+        //    even AFTER an Erase exists in the document -> zero cache misses & byte-exact
+        let art = Atom::new(
+            yanshi_core::AtomKind::DrawStroke,
+            "u",
+            "s",
+            json!({
+                "object_id": "o_art_1",
+                "layer_id": "layer_mid",
+                "points": [
+                    { "x": 140.0, "y": 70.0, "pressure": 0.7 },
+                    { "x": 220.0, "y": 120.0, "pressure": 1.0 },
+                    { "x": 300.0, "y": 150.0, "pressure": 0.6 }
+                ],
+                "size": 18.0,
+                "hardness": 0.65,
+                "opacity": 0.9,
+                "spacing": 0.2,
+                "color": [40, 150, 110, 230],
+                "appearance": {
+                    "curves": {
+                        "size": [[0.0, 0.4], [0.5, 1.0], [1.0, 0.3]],
+                        "opacity": [[0.0, 0.6], [1.0, 1.0]]
+                    },
+                    "dynamics": {
+                        "jitter": 3.0,
+                        "scatter": 0.15,
+                        "size_variance": 0.15,
+                        "seed": 77,
+                        "texture": { "kind": "paper", "scale": 12.0, "strength": 0.35 }
+                    },
+                    "paint": {
+                        "wetness": 0.25,
+                        "mixing": 0.2,
+                        "paint_load": 0.85
+                    }
+                }
+            }),
+        );
+        live.apply_atom(art.clone()).unwrap();
+        cold.apply_atom(art).unwrap();
+        assert_eq!(
+            live.render_region_rgba(viewport).unwrap(),
+            cold.render_region_rgba(viewport).unwrap(),
+            "incremental artistic StrokeAppearance on Multiply layer must be byte-exact"
+        );
+        assert_eq!(
+            live.stats().cache_misses,
+            misses_after_warmup,
+            "incremental artistic StrokeAppearance must not evict cached tiles"
+        );
+
+        // 4. DrawShape + DrawText on layer_mid -> zero cache misses & byte-exact, plus Undo/Redo
+        let mut shape = Atom::new(
+            yanshi_core::AtomKind::DrawShape,
+            "u",
+            "s",
+            json!({
+                "object_id": "o_shape_1",
+                "layer_id": "layer_mid",
+                "shape": "rect",
+                "bbox": [160.0, 90.0, 120.0, 70.0],
+                "color": [230, 120, 40, 220],
+                "stroke_width": 4.0,
+                "stroke_color": [30, 40, 60, 255]
+            }),
+        );
+        shape.id = "a_shape_1".to_owned();
+        live.apply_atom(shape.clone()).unwrap();
+        cold.apply_atom(shape).unwrap();
+        assert_eq!(
+            live.render_region_rgba(viewport).unwrap(),
+            cold.render_region_rgba(viewport).unwrap(),
+            "incremental DrawShape on Multiply layer must be byte-exact"
+        );
+        assert_eq!(
+            live.stats().cache_misses,
+            misses_after_warmup,
+            "incremental DrawShape must not evict cached tiles"
+        );
+
+        let mut text = Atom::new(
+            yanshi_core::AtomKind::DrawText,
+            "u",
+            "s",
+            json!({
+                "object_id": "o_text_1",
+                "layer_id": "layer_mid",
+                "text": "Hi",
+                "position": [200.0, 110.0],
+                "font_size": 24.0,
+                "color": [20, 30, 40, 255]
+            }),
+        );
+        text.id = "a_text_1".to_owned();
+        live.apply_atom(text.clone()).unwrap();
+        cold.apply_atom(text).unwrap();
+        assert_eq!(
+            live.render_region_rgba(viewport).unwrap(),
+            cold.render_region_rgba(viewport).unwrap(),
+            "incremental DrawText on Multiply layer must be byte-exact"
+        );
+        assert_eq!(
+            live.stats().cache_misses,
+            misses_after_warmup,
+            "incremental DrawText must not evict cached tiles"
+        );
+
+        // Undo text & shape -> zero cache misses & byte-exact
+        for target in ["a_text_1", "a_shape_1"] {
+            let rev = Atom::new(
+                yanshi_core::AtomKind::Revert,
+                "u",
+                "s",
+                json!({ "target": target }),
+            );
+            live.apply_atom(rev.clone()).unwrap();
+            cold.apply_atom(rev).unwrap();
+            assert_eq!(
+                live.render_region_rgba(viewport).unwrap(),
+                cold.render_region_rgba(viewport).unwrap(),
+                "LIFO Revert of {target} must be byte-exact"
+            );
+            assert_eq!(
+                live.stats().cache_misses,
+                misses_after_warmup,
+                "LIFO Revert of {target} must not evict cached tiles"
+            );
+        }
+
+        // 5. SetProperty (opacity) + Revert + Reapply -> zero cache misses & byte-exact
+        let mut set_op = Atom::new(
+            yanshi_core::AtomKind::SetProperty,
+            "u",
+            "s",
+            json!({ "layer_id": "layer_mid", "key": "opacity", "value": 0.35 }),
+        );
+        set_op.id = "a_prop_op".to_owned();
+        live.apply_atom(set_op.clone()).unwrap();
+        cold.apply_atom(set_op).unwrap();
+        assert_eq!(
+            live.render_region_rgba(viewport).unwrap(),
+            cold.render_region_rgba(viewport).unwrap(),
+            "SetProperty opacity must be byte-exact"
+        );
+        assert_eq!(
+            live.stats().cache_misses,
+            misses_after_warmup,
+            "SetProperty opacity must not evict cached tiles"
+        );
+
+        for (kind, label) in [
+            (yanshi_core::AtomKind::Revert, "Revert"),
+            (yanshi_core::AtomKind::Reapply, "Reapply"),
+        ] {
+            let op = Atom::new(kind, "u", "s", json!({ "target": "a_prop_op" }));
+            live.apply_atom(op.clone()).unwrap();
+            cold.apply_atom(op).unwrap();
+            assert_eq!(
+                live.render_region_rgba(viewport).unwrap(),
+                cold.render_region_rgba(viewport).unwrap(),
+                "{label} of layer SetProperty must be byte-exact"
+            );
+            assert_eq!(
+                live.stats().cache_misses,
+                misses_after_warmup,
+                "{label} of layer SetProperty must not evict cached tiles"
+            );
+        }
     }
 }
