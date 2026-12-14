@@ -13,7 +13,9 @@ use yanshi_core::{
     ErrorCode, FoldEngine, HeadBase, IncrementalFolder, Result, Seq, Snapshot, SnapshotBase,
     SnapshotDecision, SnapshotStore, StateAt, YanshiError,
 };
-use yanshi_render::dirty::{plan_dirty_with_log, DirtyKind, DirtySet};
+use yanshi_render::dirty::{
+    plan_dirty_with_log, plan_dirty_with_snapshot, DirtyKind, DirtySet, PreviousDirtySnapshot,
+};
 use yanshi_render::png::encode_png;
 use yanshi_render::render::{RegionRender, RenderStats, Renderer};
 use yanshi_render::thumb::{render_thumbnail, thumb_source_lod, Thumb, ThumbKind};
@@ -321,6 +323,8 @@ pub struct Document {
     last_thumb_blob: Option<BlobHash>,
     /// **区域字节缓存** ✓（设计 §8.4 的 RegionBlock ✓）—— 命中时直接给已量化的 u8 ✓。
     region_cache: yanshi_render::region_block::RegionBlockCache,
+    /// 缓存的文档区域指纹（状态变化时置 `None`，避免重复 O(N) 扫描）。
+    cached_region_fingerprint: Option<u64>,
     /// **最近一次渲染里"被跳过的东西"** ✓（工程包体积专题 ✓）。
     last_render_warnings: Vec<String>,
     /// **最近一次渲染里缺失的本体 blob 哈希**（期 2 块 3，P2-11）。
@@ -478,6 +482,7 @@ impl Document {
             open_ms: 0,
             last_thumb_blob: None,
             region_cache: yanshi_render::region_block::RegionBlockCache::new(16),
+            cached_region_fingerprint: None,
             last_render_warnings: Vec::new(),
             last_missing_blobs: Vec::new(),
             last_below_tiles: (0, 0, 0, 0),
@@ -629,6 +634,7 @@ impl Document {
         let head = self.log.head_seq();
         let mut empty = DocumentState::empty();
         self.state = self.folder.fold_from(&self.log, &mut empty, head)?.state;
+        self.cached_region_fingerprint = None;
         self.render_watermark = self.state.head_seq;
         let grid = self.grid_for_state()?;
         let cache_bytes = self.settings.render_cache_bytes;
@@ -737,9 +743,9 @@ impl Document {
             }
         }
         let previous = if needs_previous_state(atom.kind) {
-            Some(self.state.clone())
+            PreviousDirtySnapshot::capture(&self.state, &self.log, &atom)
         } else {
-            None
+            PreviousDirtySnapshot::None
         };
         let atom_session = atom.session.clone();
         let atom_id = atom.id.clone();
@@ -792,7 +798,7 @@ impl Document {
 
         let fold_started = std::time::Instant::now();
         let base = std::mem::replace(&mut self.state, DocumentState::empty());
-        let folded: StateAt = match self.folder.fold_append(base, &appended) {
+        let folded: StateAt = match self.folder.fold_append_with_log(&self.log, base, &appended) {
             yanshi_core::FoldAppend::Applied(folded) => folded,
             yanshi_core::FoldAppend::NotApplicable(mut base) => {
                 self.folder
@@ -800,6 +806,7 @@ impl Document {
             }
         };
         self.state = folded.state;
+        self.cached_region_fingerprint = None;
         if self.state.width > 1 {
             if let Ok(grid) = self.grid_for_state() {
                 if grid.width() != self.renderer.grid().width()
@@ -817,7 +824,7 @@ impl Document {
             .saturating_add(fold_started.elapsed().as_micros() as u64);
 
         let dirty_started = std::time::Instant::now();
-        let dirty = plan_dirty_with_log(&self.state, previous.as_ref(), &self.log, &appended);
+        let dirty = plan_dirty_with_snapshot(&self.state, &previous, &self.log, &appended);
         let dirty_tiles = self.renderer.apply_dirty(&self.state, &dirty);
         let preview_dirty = if dirty_tiles.is_empty() && atom_cannot_change_pixels(appended.kind) {
             PreviewDirty::Clean
@@ -846,18 +853,22 @@ impl Document {
             None
         };
 
-        let now = yanshi_core::now_ms();
-        let decision: SnapshotDecision = yanshi_core::snapshot::snapshot_decision(
-            &self.log,
-            self.last_snapshot_seq,
-            self.last_snapshot_at,
-            now,
-        );
         let mut snapshotted = false;
-        if decision.needed && decision.lag_atoms >= self.settings.snapshot_lag_atoms {
-            if let Ok(id) = self.snapshot_now(now) {
-                let _ = id;
-                snapshotted = true;
+        if self.log.head_seq().saturating_sub(self.last_snapshot_seq)
+            >= self.settings.snapshot_lag_atoms
+        {
+            let now = yanshi_core::now_ms();
+            let decision: SnapshotDecision = yanshi_core::snapshot::snapshot_decision(
+                &self.log,
+                self.last_snapshot_seq,
+                self.last_snapshot_at,
+                now,
+            );
+            if decision.needed && decision.lag_atoms >= self.settings.snapshot_lag_atoms {
+                if let Ok(id) = self.snapshot_now(now) {
+                    let _ = id;
+                    snapshotted = true;
+                }
             }
         }
 
@@ -921,18 +932,11 @@ impl Document {
                 head_seq: self.log.head_seq(),
             });
         }
-        let need_prev = atoms
-            .iter()
-            .any(|atom| yanshi_core::fold::atom_needs_previous_state(atom.kind));
-        let previous = if need_prev {
-            Some(self.state.clone())
-        } else {
-            None
-        };
         let base_seq = self.state.head_seq;
         let mut work_state = std::mem::replace(&mut self.state, DocumentState::empty());
         let mut outcomes: Vec<SegmentAtomOutcome> = Vec::with_capacity(atoms.len());
         let mut committed: Vec<Atom> = Vec::new();
+        let mut committed_previous: Vec<PreviousDirtySnapshot> = Vec::new();
         let mut committed_outcome_idx: Vec<usize> = Vec::new();
         let mut segment_warnings: Vec<FoldWarning> = Vec::new();
         let log_started = std::time::Instant::now();
@@ -979,9 +983,15 @@ impl Document {
                 .by_seq(seq)
                 .cloned()
                 .ok_or_else(|| internal("刚追加的原子不在日志中"))?;
+            let prev_snapshot = if needs_previous_state(appended.kind) {
+                PreviousDirtySnapshot::capture(&work_state, &self.log, &appended)
+            } else {
+                PreviousDirtySnapshot::None
+            };
             let step = fold_atoms(work_state, std::slice::from_ref(&appended));
             work_state = step.state;
             segment_warnings.extend(step.warnings);
+            committed_previous.push(prev_snapshot);
             committed.push(appended);
             committed_outcome_idx.push(outcomes.len());
             outcomes.push(SegmentAtomOutcome {
@@ -1012,6 +1022,7 @@ impl Document {
             self.log.head_seq(),
         )?;
         self.state = folded.state;
+        self.cached_region_fingerprint = None;
         if self.state.width > 1 {
             if let Ok(grid) = self.grid_for_state() {
                 if grid.width() != self.renderer.grid().width()
@@ -1031,7 +1042,12 @@ impl Document {
         let dirty_started = std::time::Instant::now();
         let mut tile_set: std::collections::BTreeSet<TileKey> = std::collections::BTreeSet::new();
         for (committed_index, appended) in committed.iter().enumerate() {
-            let dirty = plan_dirty_with_log(&self.state, previous.as_ref(), &self.log, appended);
+            let dirty = plan_dirty_with_snapshot(
+                &self.state,
+                &committed_previous[committed_index],
+                &self.log,
+                appended,
+            );
             let tiles = self.renderer.apply_dirty(&self.state, &dirty);
             let preview_dirty = if tiles.is_empty() && atom_cannot_change_pixels(appended.kind) {
                 PreviewDirty::Clean
@@ -1070,15 +1086,19 @@ impl Document {
             .dirty_us
             .saturating_add(dirty_started.elapsed().as_micros() as u64);
 
-        let now = yanshi_core::now_ms();
-        let decision: SnapshotDecision = yanshi_core::snapshot::snapshot_decision(
-            &self.log,
-            self.last_snapshot_seq,
-            self.last_snapshot_at,
-            now,
-        );
-        if decision.needed && decision.lag_atoms >= self.settings.snapshot_lag_atoms {
-            let _ = self.snapshot_now(now);
+        if self.log.head_seq().saturating_sub(self.last_snapshot_seq)
+            >= self.settings.snapshot_lag_atoms
+        {
+            let now = yanshi_core::now_ms();
+            let decision: SnapshotDecision = yanshi_core::snapshot::snapshot_decision(
+                &self.log,
+                self.last_snapshot_seq,
+                self.last_snapshot_at,
+                now,
+            );
+            if decision.needed && decision.lag_atoms >= self.settings.snapshot_lag_atoms {
+                let _ = self.snapshot_now(now);
+            }
         }
 
         Ok(SegmentCommitResult {
@@ -1142,7 +1162,11 @@ impl Document {
 
     /// 追加服务端系统原子（不经客户端校验路径），并完成折叠、dirty 与广播。
     fn append_system_atom(&mut self, atom: Atom) -> Result<Seq> {
-        let previous = Some(self.state.clone());
+        let previous = if needs_previous_state(atom.kind) {
+            PreviousDirtySnapshot::capture(&self.state, &self.log, &atom)
+        } else {
+            PreviousDirtySnapshot::None
+        };
         let outcome = self.log.append(atom)?;
         let seq = outcome.seq();
         let appended = self
@@ -1150,12 +1174,17 @@ impl Document {
             .by_seq(seq)
             .cloned()
             .ok_or_else(|| internal("系统原子未进入日志"))?;
-        let mut base = std::mem::replace(&mut self.state, DocumentState::empty());
-        let folded = self
-            .folder
-            .fold_from(&self.log, &mut base, self.log.head_seq())?;
+        let base = std::mem::replace(&mut self.state, DocumentState::empty());
+        let folded: StateAt = match self.folder.fold_append_with_log(&self.log, base, &appended) {
+            yanshi_core::FoldAppend::Applied(folded) => folded,
+            yanshi_core::FoldAppend::NotApplicable(mut base) => {
+                self.folder
+                    .fold_from(&self.log, &mut base, self.log.head_seq())?
+            }
+        };
         self.state = folded.state;
-        let dirty = plan_dirty_with_log(&self.state, previous.as_ref(), &self.log, &appended);
+        self.cached_region_fingerprint = None;
+        let dirty = plan_dirty_with_snapshot(&self.state, &previous, &self.log, &appended);
         let tiles = self.renderer.apply_dirty(&self.state, &dirty);
         self.broadcaster.publish_atom(&appended);
         if !tiles.is_empty() {
@@ -1173,7 +1202,19 @@ impl Document {
 
     /// `seq > since` 的原子元数据（MCP 轮询 `get_log`，6.7）。
     pub fn log_since(&self, since: Seq) -> Vec<&Atom> {
-        self.log.iter().filter(|atom| atom.seq > since).collect()
+        self.log
+            .range_exclusive_inclusive(since, self.log.head_seq())
+            .iter()
+            .collect()
+    }
+
+    fn region_fingerprint(&mut self) -> u64 {
+        if let Some(fp) = self.cached_region_fingerprint {
+            return fp;
+        }
+        let fp = yanshi_render::region_block::region_fingerprint(&self.state);
+        self.cached_region_fingerprint = Some(fp);
+        fp
     }
 
     /// 渲染区域并输出 PNG 到 CAS（7.5：返回 URL 而非 base64）。
@@ -1247,7 +1288,7 @@ impl Document {
                 );
             }
         }
-        let version = yanshi_render::region_block::region_fingerprint(&self.state);
+        let version = self.region_fingerprint();
         let key = yanshi_render::region_block::BlockKey::from_bbox_lod(
             bbox.x, bbox.y, bbox.w, bbox.h, lod,
         );
@@ -1322,7 +1363,7 @@ impl Document {
         layer_id: &str,
         lod: u32,
     ) -> Result<(u32, u32, Vec<u8>)> {
-        let version = yanshi_render::region_block::region_fingerprint(&self.state);
+        let version = self.region_fingerprint();
         let key = yanshi_render::region_block::BlockKey::from_bbox_lod(
             bbox.x, bbox.y, bbox.w, bbox.h, lod,
         )
@@ -2946,5 +2987,102 @@ mod tests {
         let mut partial = render;
         partial.bbox = Bbox::new(500.0, 400.0, 1000.0, 800.0);
         check_case(2000, 1600, partial.bbox, &partial);
+    }
+
+    #[test]
+    fn revert_and_reapply_use_incremental_fold_without_full_replay() {
+        let mut doc = document();
+        let mut stroke_atom_id = None;
+        for atom in drawing_atoms() {
+            if atom.kind == AtomKind::DrawStroke {
+                stroke_atom_id = Some(atom.id.clone());
+            }
+            doc.commit(atom).unwrap();
+        }
+        let target_id = stroke_atom_id.expect("drawing_atoms should include DrawStroke");
+        let (inc_before, reb_before, full_before, replayed_before) = doc.fold_counters();
+
+        let revert = Atom::new(
+            AtomKind::Revert,
+            "human:1",
+            "sess:1",
+            json!({ "target": target_id }),
+        );
+        let revert_res = doc.commit_as(revert, "human:1", true, None).unwrap();
+        assert!(!revert_res.duplicate);
+        assert!(doc.state().objects.is_empty());
+
+        let reapply = Atom::new(
+            AtomKind::Reapply,
+            "human:1",
+            "sess:1",
+            json!({ "target": target_id }),
+        );
+        let reapply_res = doc.commit_as(reapply, "human:1", true, None).unwrap();
+        assert!(!reapply_res.duplicate);
+        assert_eq!(doc.state().objects.len(), 1);
+
+        let (inc_after, reb_after, full_after, replayed_after) = doc.fold_counters();
+        assert_eq!(
+            inc_after,
+            inc_before + 2,
+            "revert & reapply should fold incrementally"
+        );
+        assert_eq!(reb_after, reb_before, "no rebase expected");
+        assert_eq!(full_after, full_before, "no full fold replay expected");
+        assert_eq!(
+            replayed_after,
+            replayed_before + 2,
+            "only the 2 incremental atoms should be accounted"
+        );
+    }
+
+    #[test]
+    fn cached_region_fingerprint_tracks_mutations_and_matches_direct() {
+        let mut doc = document();
+        for atom in drawing_atoms() {
+            doc.commit(atom).unwrap();
+        }
+        assert!(doc.cached_region_fingerprint.is_none());
+        let expected1 = yanshi_render::region_block::region_fingerprint(doc.state());
+        assert_eq!(doc.region_fingerprint(), expected1);
+        assert_eq!(doc.cached_region_fingerprint, Some(expected1));
+        assert_eq!(doc.region_fingerprint(), expected1);
+
+        let obj_id = doc.state().objects.keys().next().unwrap().clone();
+        let mv = Atom::new(
+            AtomKind::Move,
+            "human:1",
+            "sess:1",
+            json!({ "object_id": obj_id, "dx": 12.0, "dy": -5.0 }),
+        );
+        doc.commit(mv).unwrap();
+        assert!(doc.cached_region_fingerprint.is_none());
+        let expected2 = yanshi_render::region_block::region_fingerprint(doc.state());
+        assert_ne!(expected1, expected2);
+        assert_eq!(doc.region_fingerprint(), expected2);
+
+        doc.rebuild().unwrap();
+        assert!(doc.cached_region_fingerprint.is_none());
+        assert_eq!(doc.region_fingerprint(), expected2);
+    }
+
+    #[test]
+    fn log_since_matches_full_filter_across_boundaries() {
+        let mut doc = document();
+        for atom in drawing_atoms() {
+            doc.commit(atom).unwrap();
+        }
+        let head = doc.head_seq();
+        for since in [0, 1, head.saturating_sub(1), head, head + 5] {
+            let fast: Vec<Seq> = doc.log_since(since).into_iter().map(|a| a.seq).collect();
+            let full: Vec<Seq> = doc
+                .log()
+                .iter()
+                .filter(|a| a.seq > since)
+                .map(|a| a.seq)
+                .collect();
+            assert_eq!(fast, full, "mismatch for since={since}");
+        }
     }
 }
