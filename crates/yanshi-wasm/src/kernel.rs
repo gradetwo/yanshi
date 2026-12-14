@@ -1363,6 +1363,7 @@ impl Kernel {
                     let touched = match mode {
                         yanshi_render::render::IncrementalStampMode::TopDirect => {
                             self.renderer.stamp_stroke_into_cached_tiles_subrect(
+                                &layer_id,
                                 &brush,
                                 &geom,
                                 appearance.as_ref(),
@@ -2091,7 +2092,7 @@ impl Kernel {
                                     stamped_incrementally = true;
                                 }
                             }
-                            (Some(_), Some("z_index" | "clipping_mask")) => {
+                            (Some(_), Some("z_index" | "clipping_mask" | "parent_id")) => {
                                 if self
                                     .renderer
                                     .recomposite_cached_tiles_for_layer_stack(
@@ -8000,5 +8001,281 @@ mod direct_render_tests {
             &log,
             "top-direct invalidates lower layer_split_cache",
         );
+    }
+
+    #[test]
+    fn zero_eviction_b82_layer_group_and_surgical_cache_invalidation() {
+        use yanshi_core::AtomKind;
+        let mut k = Kernel::new("doc_b82", 128, 384, 256, 64 * 1024 * 1024).unwrap();
+        let mut log: Vec<Atom> = Vec::new();
+        let mut seq = 1u64;
+        let full = Bbox::new(0.0, 0.0, 384.0, 256.0);
+
+        let make_atom = |seq: &mut u64, kind: AtomKind, payload: Value| -> Atom {
+            let s = *seq;
+            *seq += 1;
+            let mut a = Atom::new(kind, "human:test", "s1", payload);
+            a.id = format!("a_{s}");
+            a.seq = s;
+            a
+        };
+
+        let mut push =
+            |k: &mut Kernel, log: &mut Vec<Atom>, kind: AtomKind, payload: Value| -> String {
+                let a = make_atom(&mut seq, kind, payload);
+                let id = a.id.clone();
+                k.apply_atom(a.clone()).unwrap();
+                log.push(a);
+                id
+            };
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateDocument,
+            serde_json::json!({
+                "doc_id": "doc_b82",
+                "width": 384,
+                "height": 256,
+                "background": [250, 248, 245, 255]
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "G1", "name": "Group1", "type": "layer_group", "z_index": 0, "opacity": 0.8}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L1", "name": "Child1", "parent_id": "G1", "z_index": 1}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L2", "name": "Child2", "parent_id": "G1", "z_index": 2}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L3", "name": "Top", "z_index": 3}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s1",
+                "layer_id": "L1",
+                "points": [[40.0, 40.0, 1.0], [180.0, 120.0, 1.0]],
+                "size": 30.0,
+                "hardness": 0.7,
+                "opacity": 0.9,
+                "spacing": 0.2,
+                "color": [0.1, 0.45, 0.9, 1.0]
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s2",
+                "layer_id": "L2",
+                "points": [[80.0, 140.0, 1.0], [280.0, 60.0, 1.0]],
+                "size": 28.0,
+                "hardness": 0.8,
+                "opacity": 0.85,
+                "spacing": 0.2,
+                "color": [0.95, 0.25, 0.2, 1.0]
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s3",
+                "layer_id": "L3",
+                "points": [[240.0, 160.0, 1.0], [340.0, 210.0, 1.0]],
+                "size": 24.0,
+                "hardness": 0.8,
+                "opacity": 0.9,
+                "spacing": 0.2,
+                "color": [0.2, 0.8, 0.3, 1.0]
+            }),
+        );
+
+        let _ = k.render_region_rgba(full).unwrap();
+        let warm_tiles = k.renderer.cache().len();
+        let misses_baseline = k.renderer.cache().stats().misses;
+
+        let assert_cold_eq = |k: &mut Kernel, log: &[Atom], label: &str| {
+            let live = k.render_region_rgba(full).unwrap();
+            assert_eq!(k.renderer.cache().len(), warm_tiles, "{label}: cache size");
+            assert_eq!(
+                k.renderer.cache().stats().misses,
+                misses_baseline,
+                "{label}: must incur 0 cache misses"
+            );
+            let mut cold = Kernel::new("doc_b82_cold", 128, 384, 256, 64 * 1024 * 1024).unwrap();
+            for a in log {
+                cold.apply_atom(a.clone()).unwrap();
+            }
+            let expected = cold.render_region_rgba(full).unwrap();
+            let max_diff = live
+                .iter()
+                .zip(expected.iter())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            assert!(max_diff <= 1, "{label}: max_diff={max_diff} vs cold render");
+        };
+
+        // 1. LayerGroup opacity, visibility, reparenting (parent_id)
+        let g_op = push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"layer_id": "G1", "key": "opacity", "value": 0.45}),
+        );
+        assert!(k.renderer.has_layer_stack_split_cache());
+        assert_cold_eq(&mut k, &log, "group opacity");
+
+        let g_vis = push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"layer_id": "G1", "key": "visible", "value": false}),
+        );
+        assert_cold_eq(&mut k, &log, "group hide");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Revert,
+            serde_json::json!({"target": g_vis}),
+        );
+        assert_cold_eq(&mut k, &log, "group show via revert");
+
+        let reparent = push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"layer_id": "L3", "key": "parent_id", "value": "G1"}),
+        );
+        assert_cold_eq(&mut k, &log, "reparent L3 into G1");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Revert,
+            serde_json::json!({"target": reparent}),
+        );
+        assert_cold_eq(&mut k, &log, "revert reparent L3");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Revert,
+            serde_json::json!({"target": g_op}),
+        );
+        assert_cold_eq(&mut k, &log, "revert group opacity");
+
+        // 2. Surgical cache invalidation across TopDirect, LayerSplit, and ObjectDrag
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"layer_id": "L1", "key": "parent_id", "value": null}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"layer_id": "L2", "key": "parent_id", "value": null}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Tombstone,
+            serde_json::json!({"layer_id": "G1"}),
+        );
+        assert!(k.renderer.has_layer_stack_split_cache());
+        assert_cold_eq(&mut k, &log, "after removing group");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_top_surgical",
+                "layer_id": "L3",
+                "points": [[20.0, 20.0, 0.9], [50.0, 50.0, 0.9]],
+                "size": 12.0,
+                "hardness": 0.8,
+                "opacity": 0.9,
+                "spacing": 0.2,
+                "color": [0.9, 0.6, 0.1, 1.0]
+            }),
+        );
+        assert!(
+            k.renderer.has_layer_stack_split_cache(),
+            "TopDirect stroke must surgically preserve layer_stack_split_cache"
+        );
+        assert_cold_eq(&mut k, &log, "surgical TopDirect stroke");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"layer_id": "L2", "key": "opacity", "value": 0.55}),
+        );
+        assert_cold_eq(&mut k, &log, "L2 opacity after surgical TopDirect");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_mid_surgical",
+                "layer_id": "L2",
+                "points": [[290.0, 30.0, 0.9], [340.0, 70.0, 0.9]],
+                "size": 14.0,
+                "hardness": 0.7,
+                "opacity": 0.85,
+                "spacing": 0.2,
+                "color": [0.6, 0.1, 0.9, 1.0]
+            }),
+        );
+        assert!(
+            k.renderer.has_layer_stack_split_cache(),
+            "LayerSplit stroke must surgically preserve layer_stack_split_cache"
+        );
+        assert_cold_eq(&mut k, &log, "surgical LayerSplit stroke");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Move,
+            serde_json::json!({"object_id": "s1", "dx": 12.0, "dy": 8.0}),
+        );
+        assert!(
+            k.renderer.has_layer_stack_split_cache(),
+            "ObjectDrag must surgically preserve layer_stack_split_cache"
+        );
+        assert_cold_eq(&mut k, &log, "surgical ObjectDrag");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"layer_id": "L1", "key": "opacity", "value": 0.7}),
+        );
+        assert_cold_eq(&mut k, &log, "L1 opacity after surgical ObjectDrag");
     }
 }

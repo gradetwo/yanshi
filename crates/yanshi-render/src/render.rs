@@ -4018,6 +4018,27 @@ impl Renderer {
         self.layer_stack_split_cache = None;
     }
 
+    /// 精准失效 `layer_split_cache` 中受 `keys` 影响的瓦片（保留未受影响瓦片继续命中）。
+    fn invalidate_layer_split_for_tiles(&mut self, keys: &[TileKey]) {
+        if let Some(split) = self.layer_split_cache.as_mut() {
+            for k in keys {
+                split.tiles.remove(k);
+            }
+        }
+    }
+
+    /// 精准失效 `layer_stack_split_cache` 中受 `keys` 影响的单个图层 `layer_id` 缓冲
+    /// （保留同瓦片其它图层及所有未受影响瓦片的整栈缓存）。
+    fn invalidate_layer_stack_for_tiles(&mut self, keys: &[TileKey], layer_id: &str) {
+        if let Some(stack) = self.layer_stack_split_cache.as_mut() {
+            for k in keys {
+                if let Some(tile_entry) = stack.tiles.get_mut(k) {
+                    tile_entry.layers.remove(layer_id);
+                }
+            }
+        }
+    }
+
     /// 判定在 `layer_id` 上以 `z_index` 叠加普通笔触时的增量盖章模式：
     /// 顶层不透明 Normal 栅格层返回 [`IncrementalStampMode::TopDirect`]，
     /// 其余符合条件的中间/底层、半透明层或混合模式层返回 [`IncrementalStampMode::LayerSplit`]。
@@ -4735,15 +4756,11 @@ impl Renderer {
             return Ok(false);
         }
         for &l in &alive_layers {
-            let vis = l.visible || self.options.include_hidden_layers;
+            let vis = effective_layer_factors(state, l).0 || self.options.include_hidden_layers;
             if !vis {
                 continue;
             }
-            if matches!(l.layer_type, yanshi_core::LayerType::LayerGroup)
-                || l.parent_id.is_some()
-                || l.style.is_some()
-                || l.transform != yanshi_core::Transform::IDENTITY
-            {
+            if l.style.is_some() || l.transform != yanshi_core::Transform::IDENTITY {
                 return Ok(false);
             }
         }
@@ -5024,14 +5041,14 @@ impl Renderer {
             return Ok(false);
         }
 
-        let target_keys: Vec<TileKey> = self
-            .grid
-            .keys_for_bbox(&dirty_bbox)
-            .into_iter()
+        let all_keys = self.grid.keys_for_bbox(&dirty_bbox);
+        let target_keys: Vec<TileKey> = all_keys
+            .iter()
+            .copied()
             .filter(|k| self.cache.contains_key(*k))
             .collect();
         if target_keys.is_empty() {
-            self.layer_stack_split_cache = None;
+            self.invalidate_layer_stack_for_tiles(&all_keys, layer_id);
             self.object_drag_split_cache = None;
             self.advance_incremental_eligibility_version(prev_version, state_version);
             return Ok(true);
@@ -5048,7 +5065,7 @@ impl Renderer {
         }
         self.preview_f32_tiles.clear();
         self.object_drag_split_cache = None;
-        self.layer_stack_split_cache = None;
+        self.invalidate_layer_stack_for_tiles(&all_keys, layer_id);
 
         if self
             .layer_split_cache
@@ -5979,7 +5996,6 @@ impl Renderer {
         }
         self.preview_f32_tiles.clear();
         self.object_drag_split_cache = None;
-        self.layer_stack_split_cache = None;
 
         let active_app = appearance.filter(|a| a.active);
         let smoothed;
@@ -6006,6 +6022,7 @@ impl Renderer {
             return Ok(Vec::new());
         }
         let keys = self.keys_for_bboxes(&stamps_bboxes);
+        self.invalidate_layer_stack_for_tiles(&keys, layer_id);
 
         if self
             .layer_split_cache
@@ -6111,7 +6128,6 @@ impl Renderer {
         }
         self.preview_f32_tiles.clear();
         self.object_drag_split_cache = None;
-        self.layer_stack_split_cache = None;
 
         let brush_radius = size.max(1.0) / 2.0;
         let erase_hardness = hardness.clamp(0.0, 1.0);
@@ -6148,6 +6164,7 @@ impl Renderer {
             .into_iter()
             .filter(|key| self.grid.contains(*key))
             .collect();
+        self.invalidate_layer_stack_for_tiles(&keys, layer_id);
 
         if self
             .layer_split_cache
@@ -6259,7 +6276,6 @@ impl Renderer {
         }
         self.preview_f32_tiles.clear();
         self.object_drag_split_cache = None;
-        self.layer_stack_split_cache = None;
 
         let Some(layer) = state.layers.get(layer_id) else {
             return Ok(Vec::new());
@@ -6283,6 +6299,7 @@ impl Renderer {
         if keys.is_empty() {
             return Ok(keys);
         }
+        self.invalidate_layer_stack_for_tiles(&keys, layer_id);
 
         if self
             .layer_split_cache
@@ -6956,8 +6973,9 @@ impl Renderer {
             *guard = None;
         }
         self.preview_f32_tiles.clear();
-        self.layer_split_cache = None;
-        self.layer_stack_split_cache = None;
+        let all_drag_keys = self.grid.keys_for_bbox(&dirty_bbox);
+        self.invalidate_layer_split_for_tiles(&all_drag_keys);
+        self.invalidate_layer_stack_for_tiles(&all_drag_keys, layer_id);
 
         let tile_side = self.grid.tile_size();
         let drag_cache = std::mem::take(&mut self.object_drag_split_cache);
@@ -7517,6 +7535,7 @@ impl Renderer {
     /// 在顶层不透明 Normal 栅格层的已缓存瓦片上按子矩形直接增量盖章（支持可选 `StrokeAppearance`）。
     pub fn stamp_stroke_into_cached_tiles_subrect(
         &mut self,
+        layer_id: &str,
         brush: &crate::brush::BrushSpec,
         geometry: &crate::brush::StrokeGeometry,
         appearance: Option<&crate::brush::StrokeAppearance>,
@@ -7528,9 +7547,7 @@ impl Renderer {
             *guard = None;
         }
         self.preview_f32_tiles.clear();
-        self.layer_split_cache = None;
         self.object_drag_split_cache = None;
-        self.layer_stack_split_cache = None;
 
         let active_app = appearance.filter(|a| a.active);
         let smoothed;
@@ -7557,6 +7574,8 @@ impl Renderer {
             return Vec::new();
         }
         let keys = self.keys_for_bboxes(&stamps_bboxes);
+        self.invalidate_layer_split_for_tiles(&keys);
+        self.invalidate_layer_stack_for_tiles(&keys, layer_id);
         let canvas_size = (self.grid.width(), self.grid.height());
 
         for &key in &keys {
