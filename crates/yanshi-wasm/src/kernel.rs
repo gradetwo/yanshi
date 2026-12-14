@@ -2054,7 +2054,6 @@ impl Kernel {
                                 if !matches!(
                                     k,
                                     "visible"
-                                        | "alpha_lock"
                                         | "clipping_mask"
                                         | "opacity"
                                         | "blend_mode"
@@ -2072,7 +2071,7 @@ impl Kernel {
                                 stamped_incrementally = true;
                                 handled_undo_redo = true;
                             }
-                            (Some(lid), Some("alpha_lock" | "mask_id")) => {
+                            (Some(lid), Some("mask_id")) => {
                                 let layer_bbox = dirty.bbox.unwrap_or_else(|| {
                                     Bbox::new(
                                         0.0,
@@ -2089,13 +2088,14 @@ impl Kernel {
                                 );
                                 if self
                                     .renderer
-                                    .recomposite_cached_tiles_for_layer_reorder_objects(
+                                    .recomposite_cached_tiles_for_layer_mask(
                                         &self.state,
                                         &self.store,
                                         lid,
                                         padded,
                                         prev_version,
                                         self.state_version,
+                                        false,
                                     )
                                     .map_err(render_error)?
                                 {
@@ -2269,10 +2269,7 @@ impl Kernel {
                                 l.deleted_by.is_none() && l.parent_id.as_deref() == Some(lid)
                             });
                     let simple_layer = self.state.layers.get(lid).is_none_or(|l| {
-                        matches!(l.layer_type, yanshi_core::LayerType::Raster)
-                            && l.parent_id.is_none()
-                            && !l.clipping_mask
-                            && l.mask_id.is_none()
+                        l.mask_id.is_none()
                             && l.style.is_none()
                             && l.transform == yanshi_core::Transform::IDENTITY
                     });
@@ -2440,13 +2437,14 @@ impl Kernel {
                             };
                             if self
                                 .renderer
-                                .recomposite_cached_tiles_for_layer_reorder_objects(
+                                .recomposite_cached_tiles_for_layer_mask(
                                     &self.state,
                                     &self.store,
                                     &host_layers[0],
                                     target_bbox,
                                     prev_version,
                                     self.state_version,
+                                    sm_atom.kind == yanshi_core::AtomKind::UpdateMask,
                                 )
                                 .map_err(render_error)?
                             {
@@ -8820,5 +8818,369 @@ mod direct_render_tests {
             serde_json::json!({"layer_id": "L2", "key": "opacity", "value": 0.55}),
         );
         assert_cold_eq(&mut k, &log, "SetProperty opacity on clipping_mask L2");
+    }
+
+    #[test]
+    fn zero_eviction_b85_masked_layer_alpha_lock_and_empty_group_create() {
+        use yanshi_core::AtomKind;
+
+        let mut k = Kernel::new("doc_b85", 128, 512, 256, 64 * 1024 * 1024).unwrap();
+        let mut log: Vec<Atom> = Vec::new();
+        let mut idx = 0u64;
+        let mut push =
+            |k: &mut Kernel, log: &mut Vec<Atom>, kind: AtomKind, payload: Value| -> String {
+                idx += 1;
+                let mut a = Atom::new(kind, "human:test", "s1", payload);
+                a.id = format!("b85_{idx}");
+                a.seq = 0;
+                log.push(a.clone());
+                k.apply_atom(a).expect("apply");
+                format!("b85_{idx}")
+            };
+        let full = Bbox::new(0.0, 0.0, 512.0, 256.0);
+        let assert_cold_eq_tol = |k: &mut Kernel, log: &[Atom], label: &str, tol: u8| {
+            let before = k.stats().cache_misses;
+            let hot = k.render_region_rgba(full).expect("hot render");
+            let after = k.stats().cache_misses;
+            assert_eq!(after, before, "{label}: expected 0 tile cache misses");
+
+            let mut cold_k = Kernel::new("doc_b85", 128, 512, 256, 64 * 1024 * 1024).unwrap();
+            for a in log {
+                cold_k.apply_atom(a.clone()).expect("cold apply");
+            }
+            let cold = cold_k.render_region_rgba(full).expect("cold render");
+            let max_diff = hot
+                .iter()
+                .zip(cold.iter())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            let diff_px = hot
+                .chunks_exact(4)
+                .zip(cold.chunks_exact(4))
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(
+                max_diff <= tol,
+                "{label}: hot vs cold pixel mismatch (max_diff={max_diff}, diff_px={diff_px}, tol={tol})"
+            );
+        };
+        let assert_cold_eq = |k: &mut Kernel, log: &[Atom], label: &str| {
+            assert_cold_eq_tol(k, log, label, 0);
+        };
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateDocument,
+            serde_json::json!({"width": 512, "height": 256, "background": "transparent"}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L1", "name": "Base", "z_index": 0}),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateMask,
+            serde_json::json!({
+                "mask_id": "M1",
+                "shape": {"kind": "rect", "x": 60.0, "y": 40.0, "w": 220.0, "h": 170.0}
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({
+                "layer_id": "L2",
+                "name": "Masked",
+                "z_index": 1,
+                "mask_id": "M1",
+                "blend_mode": "multiply",
+                "opacity": 0.85
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({
+                "layer_id": "L3",
+                "name": "TopAlphaLock",
+                "z_index": 2,
+                "alpha_lock": true
+            }),
+        );
+
+        // Seed strokes on L1, L2 (masked), and L3 (alpha_lock).
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_l1",
+                "layer_id": "L1",
+                "points": [[20.0, 20.0, 1.0], [460.0, 220.0, 1.0]],
+                "size": 50.0,
+                "hardness": 0.8,
+                "opacity": 1.0,
+                "spacing": 0.2,
+                "color": [0.9, 0.85, 0.7, 1.0]
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_l2_a",
+                "layer_id": "L2",
+                "points": [[30.0, 80.0, 1.0], [340.0, 140.0, 1.0]],
+                "size": 36.0,
+                "hardness": 0.7,
+                "opacity": 0.9,
+                "spacing": 0.2,
+                "color": [0.85, 0.2, 0.2, 1.0]
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_l2_b",
+                "layer_id": "L2",
+                "points": [[120.0, 30.0, 1.0], [180.0, 230.0, 1.0]],
+                "size": 24.0,
+                "hardness": 0.8,
+                "opacity": 1.0,
+                "spacing": 0.2,
+                "color": [0.15, 0.45, 0.9, 1.0]
+            }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_l3_a",
+                "layer_id": "L3",
+                "points": [[300.0, 40.0, 1.0], [420.0, 160.0, 1.0]],
+                "size": 22.0,
+                "hardness": 0.8,
+                "opacity": 1.0,
+                "spacing": 0.2,
+                "color": [0.2, 0.75, 0.35, 1.0]
+            }),
+        );
+
+        // Warm tile cache.
+        let _ = k.render_region_rgba(full).expect("warm");
+        assert_cold_eq(&mut k, &log, "initial warm");
+
+        // 1. DrawStroke directly on masked layer L2 -> LayerSplit with active_mask, 0 evictions.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_l2_c",
+                "layer_id": "L2",
+                "points": [[40.0, 190.0, 1.0], [320.0, 70.0, 1.0]],
+                "size": 28.0,
+                "hardness": 0.6,
+                "opacity": 0.85,
+                "spacing": 0.2,
+                "color": [0.7, 0.1, 0.8, 1.0]
+            }),
+        );
+        assert_cold_eq(&mut k, &log, "DrawStroke on masked layer L2");
+
+        // 2. Live preview + commit on masked layer L2 -> 0 evictions.
+        let p1 = serde_json::json!({
+            "type": "stroke",
+            "layer_id": "L2",
+            "points": [[50.0, 50.0, 1.0], [140.0, 120.0, 1.0]],
+            "size": 20.0,
+            "hardness": 0.7,
+            "opacity": 0.9,
+            "spacing": 0.2,
+            "color": [0.1, 0.8, 0.7, 1.0]
+        });
+        let _ = k
+            .extend_preview_stroke(&p1.to_string())
+            .expect("preview 1 on masked L2");
+        let p2 = serde_json::json!({
+            "type": "stroke",
+            "layer_id": "L2",
+            "points": [[50.0, 50.0, 1.0], [140.0, 120.0, 1.0], [220.0, 180.0, 1.0], [310.0, 210.0, 1.0]],
+            "size": 20.0,
+            "hardness": 0.7,
+            "opacity": 0.9,
+            "spacing": 0.2,
+            "color": [0.1, 0.8, 0.7, 1.0]
+        });
+        let _ = k
+            .extend_preview_stroke(&p2.to_string())
+            .expect("preview 2 on masked L2");
+        let mut c_atom = Atom::new(
+            AtomKind::DrawStroke,
+            "human:test",
+            "s1",
+            serde_json::json!({
+                "object_id": "s_l2_prev",
+                "layer_id": "L2",
+                "points": [
+                    [50.0, 50.0, 1.0],
+                    [140.0, 120.0, 1.0],
+                    [220.0, 180.0, 1.0],
+                    [310.0, 210.0, 1.0]
+                ],
+                "size": 20.0,
+                "hardness": 0.7,
+                "opacity": 0.9,
+                "spacing": 0.2,
+                "color": [0.1, 0.8, 0.7, 1.0]
+            }),
+        );
+        c_atom.id = "b85_commit_l2".to_owned();
+        c_atom.seq = 0;
+        log.push(c_atom.clone());
+        k.commit_preview(&serde_json::to_string(&c_atom).unwrap())
+            .expect("commit preview on masked L2");
+        assert_cold_eq(&mut k, &log, "live preview + commit on masked L2");
+
+        // 3. Erase on masked layer L2 -> 0 evictions.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Erase,
+            serde_json::json!({
+                "object_id": "e_l2",
+                "layer_id": "L2",
+                "points": [[100.0, 90.0, 1.0], [200.0, 150.0, 1.0]],
+                "size": 22.0,
+                "hardness": 0.7,
+                "opacity": 0.8
+            }),
+        );
+        assert_cold_eq(&mut k, &log, "Erase on masked layer L2");
+
+        // 4. ObjectDrag (Move) on masked layer L2 -> ObjectDrag with active_mask, 0 evictions.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Move,
+            serde_json::json!({"object_id": "s_l2_c", "dx": 22.0, "dy": -14.0}),
+        );
+        assert_cold_eq(&mut k, &log, "ObjectDrag on masked layer L2");
+
+        // 5. UpdateMask (patch) + Revert + Reapply -> recomposite_cached_tiles_for_layer_mask, 0 evictions.
+        let um_id = push(
+            &mut k,
+            &mut log,
+            AtomKind::UpdateMask,
+            serde_json::json!({
+                "mask_id": "M1",
+                "patch": {
+                    "op": "subtract",
+                    "shape": {"kind": "rect", "x": 110.0, "y": 80.0, "w": 90.0, "h": 70.0},
+                    "bbox": [110.0, 80.0, 90.0, 70.0]
+                }
+            }),
+        );
+        assert_cold_eq(&mut k, &log, "UpdateMask patch on M1");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Revert,
+            serde_json::json!({"target": um_id}),
+        );
+        assert_cold_eq(&mut k, &log, "Revert UpdateMask on M1");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Reapply,
+            serde_json::json!({"target": um_id}),
+        );
+        assert_cold_eq(&mut k, &log, "Reapply UpdateMask on M1");
+
+        // 6. Detach and re-attach mask_id via SetProperty -> 0 evictions.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"layer_id": "L2", "key": "mask_id", "value": Value::Null}),
+        );
+        assert_cold_eq(&mut k, &log, "Detach mask_id on L2");
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"layer_id": "L2", "key": "mask_id", "value": "M1"}),
+        );
+        assert_cold_eq(&mut k, &log, "Re-attach mask_id on L2");
+
+        // 7. DrawStroke on top layer L3 with alpha_lock: true -> TopDirect, 0 evictions.
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            serde_json::json!({
+                "object_id": "s_l3_b",
+                "layer_id": "L3",
+                "points": [[310.0, 170.0, 1.0], [450.0, 70.0, 1.0]],
+                "size": 18.0,
+                "hardness": 0.8,
+                "opacity": 1.0,
+                "spacing": 0.2,
+                "color": [0.95, 0.5, 0.1, 1.0]
+            }),
+        );
+        assert_cold_eq_tol(&mut k, &log, "DrawStroke on alpha_lock top layer L3", 1);
+
+        // 8. Create empty LayerGroup, empty child layer, and empty clipping_mask layer -> 0 evictions.
+        let _ = push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "G_empty", "name": "EmptyGroup", "type": "layer_group", "z_index": 3}),
+        );
+        assert_cold_eq_tol(&mut k, &log, "CreateLayer empty LayerGroup", 1);
+
+        let c_empty_id = push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            serde_json::json!({"layer_id": "L_child_empty", "name": "EmptyChild", "parent_id": "G_empty", "clipping_mask": true, "z_index": 4}),
+        );
+        assert_cold_eq_tol(
+            &mut k,
+            &log,
+            "CreateLayer empty child clipping_mask layer",
+            1,
+        );
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::Revert,
+            serde_json::json!({"target": c_empty_id}),
+        );
+        assert_cold_eq_tol(&mut k, &log, "Revert empty child clipping_mask layer", 1);
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::SetProperty,
+            serde_json::json!({"layer_id": "L3", "key": "alpha_lock", "value": false}),
+        );
+        assert_cold_eq_tol(&mut k, &log, "SetProperty alpha_lock O(1) toggle", 1);
     }
 }
