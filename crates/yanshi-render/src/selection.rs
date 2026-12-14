@@ -2409,6 +2409,14 @@ struct MaskCacheEntry {
     compiled: Arc<CompiledMask>,
 }
 
+/// 每个蒙版 ID 保留最近两份编译态（`current` 与 `prev`），使蒙版绘制后的撤回/重做
+/// （`Revert`/`Reapply`）可直接 $O(1)$ 命中并交换槽位，无需重解码前 $N-1$ 条补丁。
+#[derive(Debug)]
+struct MaskCacheSlot {
+    current: MaskCacheEntry,
+    prev: Option<MaskCacheEntry>,
+}
+
 fn mask_base_fingerprint(mask: &Selection, canvas_w: i32, canvas_h: i32) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -2499,10 +2507,11 @@ impl CompiledMask {
     }
 }
 
-/// 蒙版编译缓存：按 `mask.id` 存 `(指纹, 基态/补丁前缀指纹, 编译结果)`，支持单条 `LerpDeposit` 追加的 $O(1)$ 增量更新。
+/// 蒙版编译缓存：按 `mask.id` 存双槽位 `(current, prev)`，支持单条 `LerpDeposit` 追加的 $O(1)$ 增量更新
+/// 以及相邻撤回/重做的 $O(1)$ 零解码命中。
 #[derive(Debug, Default)]
 pub struct MaskCache {
-    inner: Mutex<HashMap<String, MaskCacheEntry>>,
+    inner: Mutex<HashMap<String, MaskCacheSlot>>,
 }
 
 impl MaskCache {
@@ -2528,59 +2537,80 @@ impl MaskCache {
         let fingerprint = hasher.finish();
         let base_fp = mask_base_fingerprint(mask, canvas_w, canvas_h);
         let mut guard = self.inner.lock().expect("蒙版缓存锁中毒");
-        if let Some(entry) = guard.get(&mask.id) {
-            if entry.fingerprint == fingerprint {
-                return Arc::clone(&entry.compiled);
+        if let Some(slot) = guard.get_mut(&mask.id) {
+            if slot.current.fingerprint == fingerprint {
+                return Arc::clone(&slot.current.compiled);
             }
-            if entry.base_fingerprint == base_fp
-                && mask.patches.len() == entry.patches_len + 1
-                && mask.patches[entry.patches_len].op == MaskPatchOp::LerpDeposit
-                && mask_patches_fingerprint(&mask.patches[..entry.patches_len])
-                    == entry.patches_fingerprint
+            if slot
+                .prev
+                .as_ref()
+                .is_some_and(|prev| prev.fingerprint == fingerprint)
             {
-                if let Some(updated_mask) = entry.compiled.try_append_lerp_patch_in_bounds(
-                    &mask.patches[entry.patches_len],
+                let prev_entry = slot.prev.take().expect("checked");
+                let old_current = std::mem::replace(&mut slot.current, prev_entry);
+                slot.prev = Some(old_current);
+                return Arc::clone(&slot.current.compiled);
+            }
+            if slot.current.base_fingerprint == base_fp
+                && mask.patches.len() == slot.current.patches_len + 1
+                && mask.patches[slot.current.patches_len].op == MaskPatchOp::LerpDeposit
+                && mask_patches_fingerprint(&mask.patches[..slot.current.patches_len])
+                    == slot.current.patches_fingerprint
+            {
+                if let Some(updated_mask) = slot.current.compiled.try_append_lerp_patch_in_bounds(
+                    &mask.patches[slot.current.patches_len],
                     canvas_w,
                     canvas_h,
                     load_blob,
                 ) {
                     let updated = Arc::new(updated_mask);
                     let patches_fp = mask_patches_fingerprint(&mask.patches);
-                    guard.insert(
-                        mask.id.clone(),
-                        MaskCacheEntry {
-                            fingerprint,
-                            base_fingerprint: base_fp,
-                            patches_len: mask.patches.len(),
-                            patches_fingerprint: patches_fp,
-                            compiled: Arc::clone(&updated),
-                        },
-                    );
+                    let next_entry = MaskCacheEntry {
+                        fingerprint,
+                        base_fingerprint: base_fp,
+                        patches_len: mask.patches.len(),
+                        patches_fingerprint: patches_fp,
+                        compiled: Arc::clone(&updated),
+                    };
+                    let old_current = std::mem::replace(&mut slot.current, next_entry);
+                    slot.prev = Some(old_current);
                     return updated;
                 }
             }
         }
         let compiled = Arc::new(CompiledMask::build(mask, canvas_w, canvas_h, load_blob));
         let patches_fp = mask_patches_fingerprint(&mask.patches);
-        guard.insert(
-            mask.id.clone(),
-            MaskCacheEntry {
-                fingerprint,
-                base_fingerprint: base_fp,
-                patches_len: mask.patches.len(),
-                patches_fingerprint: patches_fp,
-                compiled: Arc::clone(&compiled),
-            },
-        );
+        let next_entry = MaskCacheEntry {
+            fingerprint,
+            base_fingerprint: base_fp,
+            patches_len: mask.patches.len(),
+            patches_fingerprint: patches_fp,
+            compiled: Arc::clone(&compiled),
+        };
+        if let Some(slot) = guard.get_mut(&mask.id) {
+            let old_current = std::mem::replace(&mut slot.current, next_entry);
+            slot.prev = Some(old_current);
+        } else {
+            guard.insert(
+                mask.id.clone(),
+                MaskCacheSlot {
+                    current: next_entry,
+                    prev: None,
+                },
+            );
+        }
         compiled
     }
 
-    /// 当前缓存的编译蒙版字节之和（`grid` 按分配容量计；RSS 修复 paint-rss：
+    /// 当前缓存的编译蒙版字节之和（`grid` 按分配容量计；含 `current` 与 `prev` 双槽位）。
     pub fn bytes(&self) -> usize {
         let guard = self.inner.lock().expect("蒙版缓存锁中毒");
         guard
             .values()
-            .map(|entry| entry.compiled.grid.capacity())
+            .map(|slot| {
+                slot.current.compiled.grid.capacity()
+                    + slot.prev.as_ref().map_or(0, |p| p.compiled.grid.capacity())
+            })
             .sum()
     }
 }
@@ -3477,6 +3507,84 @@ mod tests {
             assert_eq!(inc.bbox, fresh.bbox, "bbox mismatch at patch {i}");
             assert_eq!(inc.grid, fresh.grid, "grid mismatch at patch {i}");
         }
+    }
+
+    #[test]
+    fn mask_cache_undo_redo_hits_prev_slot_without_redecode() {
+        use std::cell::Cell;
+        use std::collections::HashMap;
+        use yanshi_core::{MaskPatchMeta, MaskPatchOp, Selection};
+
+        let mut blobs: HashMap<String, Vec<u8>> = HashMap::new();
+        let make_patch = |blobs: &mut HashMap<String, Vec<u8>>,
+                          id: &str,
+                          bbox: [i32; 4],
+                          val: u8,
+                          target_u8: u8| {
+            let png = crate::png::encode_png_l8(
+                bbox[2] as u32,
+                bbox[3] as u32,
+                &vec![val; (bbox[2] * bbox[3]) as usize],
+            )
+            .expect("encode l8");
+            let blob = yanshi_core::BlobHash::from_bytes(&png);
+            let _ = id;
+            blobs.insert(blob.as_str().to_owned(), png);
+            MaskPatchMeta {
+                blob,
+                bbox,
+                target_u8,
+                op: MaskPatchOp::LerpDeposit,
+            }
+        };
+
+        let p1 = make_patch(&mut blobs, "u1", [24, 24, 16, 16], 180, 0);
+        let p2 = make_patch(&mut blobs, "u2", [30, 30, 16, 16], 200, 255);
+        let p3 = make_patch(&mut blobs, "u3", [70, 68, 28, 24], 220, 255);
+
+        let mut mask = Selection {
+            id: "mask_undo_redo".to_owned(),
+            shape: serde_json::json!({ "kind": "rect", "x": 20, "y": 20, "w": 60, "h": 60 }),
+            feather: 0.0,
+            invert: false,
+            mode: "replace".to_owned(),
+            linked_layer: None,
+            refined_edges: false,
+            blobs: Vec::new(),
+            patches: vec![p1, p2],
+            created_by: "a0".to_owned(),
+            deleted_by: None,
+        };
+
+        let cache = MaskCache::new();
+        let calls = Cell::new(0usize);
+        let loader = |id: &str| {
+            calls.set(calls.get() + 1);
+            blobs.get(id).cloned()
+        };
+
+        let before = cache.get_or_build(&mask, 128, 128, &loader);
+        assert_eq!(calls.get(), 2);
+
+        // Append bbox-expanding patch p3 (triggers full build of 3 patches, saves `before` into `prev`).
+        calls.set(0);
+        mask.patches.push(p3.clone());
+        let after = cache.get_or_build(&mask, 128, 128, &loader);
+        assert_eq!(calls.get(), 3);
+
+        // Undo (pop p3): MUST hit `prev` slot with ZERO blob loads!
+        calls.set(0);
+        mask.patches.pop();
+        let undone = cache.get_or_build(&mask, 128, 128, &loader);
+        assert_eq!(calls.get(), 0, "undo must hit prev slot with zero decodes");
+        assert!(Arc::ptr_eq(&undone, &before));
+
+        // Redo (push p3 back): MUST hit `prev` slot with ZERO blob loads!
+        calls.set(0);
+        mask.patches.push(p3);
+        let redone = cache.get_or_build(&mask, 128, 128, &loader);
+        assert_eq!(calls.get(), 0, "redo must hit prev slot with zero decodes");
+        assert!(Arc::ptr_eq(&redone, &after));
     }
 
     #[test]

@@ -5709,16 +5709,7 @@ impl Renderer {
             for key in uncached {
                 let _ = self.render_tile_ref_with_scene(state, store, key, Some(&scene))?;
             }
-            for key in missing_split {
-                let split_tile =
-                    self.build_layer_split_tile(state, store, key, layer_id, &scene)?;
-                if let Some(cache) = self.layer_split_cache.as_mut() {
-                    if cache.tiles.len() >= MAX_LAYER_SPLIT_TILES {
-                        cache.tiles.clear();
-                    }
-                    cache.tiles.insert(key, split_tile);
-                }
-            }
+            self.ensure_layer_split_tiles_parallel(state, store, layer_id, &missing_split, &scene)?;
         }
 
         let tile_side = self.grid.tile_size();
@@ -5811,6 +5802,123 @@ impl Renderer {
     }
 
     /// 返回给定笔触（含可选 `StrokeAppearance` 动力学边距）在瓦片网格中相交的有效瓦片键列表。
+    /// 并行构建缺失的 `LayerSplitTile` 并写入 `self.layer_split_cache`（遵循容量上限）。
+    fn ensure_layer_split_tiles_parallel(
+        &mut self,
+        state: &DocumentState,
+        store: &dyn BlobStore,
+        layer_id: &str,
+        missing_split: &[TileKey],
+        scene: &PreparedScene,
+    ) -> Result<()> {
+        if missing_split.is_empty() {
+            return Ok(());
+        }
+        if missing_split.len() == 1 {
+            let key = missing_split[0];
+            let split_tile = self.build_layer_split_tile(state, store, key, layer_id, scene)?;
+            if let Some(cache) = self.layer_split_cache.as_mut() {
+                if cache.tiles.len() >= MAX_LAYER_SPLIT_TILES {
+                    cache.tiles.clear();
+                }
+                cache.tiles.insert(key, split_tile);
+            }
+            return Ok(());
+        }
+        let mut built: Vec<(TileKey, Option<Result<LayerSplitTile>>)> =
+            missing_split.iter().copied().map(|k| (k, None)).collect();
+        let this = &*self;
+        parallel_impl::parallel_for_chunks_mut(&mut built, self.max_workers, |chunk| {
+            for slot in chunk.iter_mut() {
+                slot.1 = Some(this.build_layer_split_tile(state, store, slot.0, layer_id, scene));
+            }
+        });
+        for (key, res) in built {
+            let split_tile = res.expect("populated")?;
+            if let Some(cache) = self.layer_split_cache.as_mut() {
+                if cache.tiles.len() >= MAX_LAYER_SPLIT_TILES {
+                    cache.tiles.clear();
+                }
+                cache.tiles.insert(key, split_tile);
+            }
+        }
+        Ok(())
+    }
+
+    /// 返回笔划（含对称镜像）的紧致包围盒列表（1 个或 2 个），避免跨中轴合并成整幅大包围盒。
+    fn stroke_stamps_bboxes(
+        &self,
+        brush: &crate::brush::BrushSpec,
+        pts: &[crate::brush::StrokePoint],
+        appearance: Option<&crate::brush::StrokeAppearance>,
+    ) -> Vec<Bbox> {
+        let Some(primary) = Self::stroke_stamps_bbox(brush, pts, appearance) else {
+            return Vec::new();
+        };
+        let cw = f64::from(self.grid.width());
+        let ch = f64::from(self.grid.height());
+        match brush.symmetry {
+            crate::brush::Symmetry::None => vec![primary],
+            crate::brush::Symmetry::Vertical => {
+                let mirrored = Bbox::new(
+                    cw - (primary.x + primary.w),
+                    primary.y,
+                    primary.w,
+                    primary.h,
+                );
+                vec![primary, mirrored]
+            }
+            crate::brush::Symmetry::Horizontal => {
+                let mirrored = Bbox::new(
+                    primary.x,
+                    ch - (primary.y + primary.h),
+                    primary.w,
+                    primary.h,
+                );
+                vec![primary, mirrored]
+            }
+        }
+    }
+
+    /// 收集与给定一组包围盒相交的去重有效瓦片键。
+    fn keys_for_bboxes(&self, bboxes: &[Bbox]) -> Vec<TileKey> {
+        let mut keys: Vec<TileKey> = Vec::new();
+        for bbox in bboxes {
+            for key in self.grid.keys_for_bbox(bbox) {
+                if self.grid.contains(key) && !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        keys
+    }
+
+    /// 计算单个瓦片上与一组包围盒相交的合并紧致子矩形 `(rx0, ry0, rw, rh)`。
+    fn tile_subrect_for_bboxes(
+        &self,
+        key: TileKey,
+        bboxes: &[Bbox],
+    ) -> Option<(u32, u32, u32, u32)> {
+        let tile_side = self.grid.tile_size();
+        let bounds = self.grid.bounds(key);
+        let tile_x = bounds.x as i64;
+        let tile_y = bounds.y as i64;
+        let mut out: Option<(u32, u32, u32, u32)> = None;
+        for bbox in bboxes {
+            let rx0 = ((bbox.x.floor() as i64) - tile_x).clamp(0, tile_side as i64) as u32;
+            let ry0 = ((bbox.y.floor() as i64) - tile_y).clamp(0, tile_side as i64) as u32;
+            let rx1 =
+                (((bbox.x + bbox.w).ceil() as i64) - tile_x).clamp(0, tile_side as i64) as u32;
+            let ry1 =
+                (((bbox.y + bbox.h).ceil() as i64) - tile_y).clamp(0, tile_side as i64) as u32;
+            if rx1 > rx0 && ry1 > ry0 {
+                out = Self::union_subrect(out, rx0, ry0, rx1 - rx0, ry1 - ry0);
+            }
+        }
+        out
+    }
+
+    /// 返回笔划（含对称镜像）所覆盖的有效瓦片键列表。
     pub fn stroke_tile_keys(
         &self,
         brush: &crate::brush::BrushSpec,
@@ -5824,14 +5932,11 @@ impl Renderer {
         } else {
             &geometry.points
         };
-        let Some(bbox) = Self::stroke_stamps_bbox(brush, pts, appearance) else {
+        let bboxes = self.stroke_stamps_bboxes(brush, pts, appearance);
+        if bboxes.is_empty() {
             return Vec::new();
-        };
-        self.grid
-            .keys_for_bbox(&bbox)
-            .into_iter()
-            .filter(|key| self.grid.contains(*key))
-            .collect()
+        }
+        self.keys_for_bboxes(&bboxes)
     }
 
     /// 基于分层分片缓存（`LayerSplitCache`）在中间/混合/半透明层上增量盖章（支持可选 `StrokeAppearance`）。
@@ -5864,7 +5969,8 @@ impl Renderer {
         } else {
             &geometry.points
         };
-        let plain_stamps = if active_app.is_none() {
+        let plain_stamps = if active_app.is_none() && brush.symmetry == crate::brush::Symmetry::None
+        {
             let samples: Vec<(f64, f64, f64)> =
                 pts.iter().map(|p| (p.x, p.y, p.pressure)).collect();
             let stamps = crate::geometry::dashed_line(&samples, brush.spacing_pixels(), brush.dash);
@@ -5875,15 +5981,11 @@ impl Renderer {
         } else {
             None
         };
-        let Some(stamps_bbox) = Self::stroke_stamps_bbox(brush, pts, active_app) else {
+        let stamps_bboxes = self.stroke_stamps_bboxes(brush, pts, active_app);
+        if stamps_bboxes.is_empty() {
             return Ok(Vec::new());
-        };
-        let keys: Vec<TileKey> = self
-            .grid
-            .keys_for_bbox(&stamps_bbox)
-            .into_iter()
-            .filter(|key| self.grid.contains(*key))
-            .collect();
+        }
+        let keys = self.keys_for_bboxes(&stamps_bboxes);
 
         if self
             .layer_split_cache
@@ -5917,36 +6019,16 @@ impl Renderer {
             std::collections::HashSet::new();
         if !missing_split.is_empty() {
             let scene = self.prepare_scene_cached(state, state_version);
-            for key in missing_split {
-                let split_tile =
-                    self.build_layer_split_tile(state, store, key, layer_id, &scene)?;
-                if let Some(cache) = self.layer_split_cache.as_mut() {
-                    if cache.tiles.len() >= MAX_LAYER_SPLIT_TILES {
-                        cache.tiles.clear();
-                    }
-                    cache.tiles.insert(key, split_tile);
-                }
-                freshly_built.insert(key);
-            }
+            self.ensure_layer_split_tiles_parallel(state, store, layer_id, &missing_split, &scene)?;
+            freshly_built.extend(missing_split.iter().copied());
         }
 
         let tile_side = self.grid.tile_size();
         let canvas_size = (self.grid.width(), self.grid.height());
         for &key in &cached_keys {
-            let bounds = self.grid.bounds(key);
-            let tile_x = bounds.x as i64;
-            let tile_y = bounds.y as i64;
-            let rx0 = ((stamps_bbox.x.floor() as i64) - tile_x).clamp(0, tile_side as i64) as u32;
-            let ry0 = ((stamps_bbox.y.floor() as i64) - tile_y).clamp(0, tile_side as i64) as u32;
-            let rx1 = (((stamps_bbox.x + stamps_bbox.w).ceil() as i64) - tile_x)
-                .clamp(0, tile_side as i64) as u32;
-            let ry1 = (((stamps_bbox.y + stamps_bbox.h).ceil() as i64) - tile_y)
-                .clamp(0, tile_side as i64) as u32;
-            if rx1 <= rx0 || ry1 <= ry0 {
+            let Some((rx0, ry0, rw, rh)) = self.tile_subrect_for_bboxes(key, &stamps_bboxes) else {
                 continue;
-            }
-            let rw = rx1 - rx0;
-            let rh = ry1 - ry0;
+            };
 
             let Some(split) = self
                 .layer_split_cache
@@ -6078,17 +6160,8 @@ impl Renderer {
             std::collections::HashSet::new();
         if !missing_split.is_empty() {
             let scene = self.prepare_scene_cached(state, state_version);
-            for key in missing_split {
-                let split_tile =
-                    self.build_layer_split_tile(state, store, key, layer_id, &scene)?;
-                if let Some(cache) = self.layer_split_cache.as_mut() {
-                    if cache.tiles.len() >= MAX_LAYER_SPLIT_TILES {
-                        cache.tiles.clear();
-                    }
-                    cache.tiles.insert(key, split_tile);
-                }
-                freshly_built.insert(key);
-            }
+            self.ensure_layer_split_tiles_parallel(state, store, layer_id, &missing_split, &scene)?;
+            freshly_built.extend(missing_split.iter().copied());
         }
 
         let tile_side = self.grid.tile_size();
@@ -6222,17 +6295,8 @@ impl Renderer {
             std::collections::HashSet::new();
         if !missing_split.is_empty() {
             let scene = self.prepare_scene_cached(state, state_version);
-            for key in missing_split {
-                let split_tile =
-                    self.build_layer_split_tile(state, store, key, layer_id, &scene)?;
-                if let Some(cache) = self.layer_split_cache.as_mut() {
-                    if cache.tiles.len() >= MAX_LAYER_SPLIT_TILES {
-                        cache.tiles.clear();
-                    }
-                    cache.tiles.insert(key, split_tile);
-                }
-                freshly_built.insert(key);
-            }
+            self.ensure_layer_split_tiles_parallel(state, store, layer_id, &missing_split, &scene)?;
+            freshly_built.extend(missing_split.iter().copied());
         }
 
         let tile_side = self.grid.tile_size();
@@ -6393,16 +6457,7 @@ impl Renderer {
             for key in uncached {
                 let _ = self.render_tile_ref_with_scene(state, store, key, Some(&scene))?;
             }
-            for key in missing_split {
-                let split_tile =
-                    self.build_layer_split_tile(state, store, key, layer_id, &scene)?;
-                if let Some(cache) = self.layer_split_cache.as_mut() {
-                    if cache.tiles.len() >= MAX_LAYER_SPLIT_TILES {
-                        cache.tiles.clear();
-                    }
-                    cache.tiles.insert(key, split_tile);
-                }
-            }
+            self.ensure_layer_split_tiles_parallel(state, store, layer_id, &missing_split, &scene)?;
         }
 
         let tile_side = self.grid.tile_size();
@@ -7430,7 +7485,8 @@ impl Renderer {
         } else {
             &geometry.points
         };
-        let plain_stamps = if active_app.is_none() {
+        let plain_stamps = if active_app.is_none() && brush.symmetry == crate::brush::Symmetry::None
+        {
             let samples: Vec<(f64, f64, f64)> =
                 pts.iter().map(|p| (p.x, p.y, p.pressure)).collect();
             let stamps = crate::geometry::dashed_line(&samples, brush.spacing_pixels(), brush.dash);
@@ -7441,33 +7497,20 @@ impl Renderer {
         } else {
             None
         };
-        let Some(stamps_bbox) = Self::stroke_stamps_bbox(brush, pts, active_app) else {
+        let stamps_bboxes = self.stroke_stamps_bboxes(brush, pts, active_app);
+        if stamps_bboxes.is_empty() {
             return Vec::new();
-        };
-        let keys: Vec<TileKey> = self
-            .grid
-            .keys_for_bbox(&stamps_bbox)
-            .into_iter()
-            .filter(|key| self.grid.contains(*key))
-            .collect();
-        let tile_side = self.grid.tile_size();
+        }
+        let keys = self.keys_for_bboxes(&stamps_bboxes);
         let canvas_size = (self.grid.width(), self.grid.height());
 
         for &key in &keys {
             let bounds = self.grid.bounds(key);
             let tile_x = bounds.x as i64;
             let tile_y = bounds.y as i64;
-            let rx0 = ((stamps_bbox.x.floor() as i64) - tile_x).clamp(0, tile_side as i64) as u32;
-            let ry0 = ((stamps_bbox.y.floor() as i64) - tile_y).clamp(0, tile_side as i64) as u32;
-            let rx1 = (((stamps_bbox.x + stamps_bbox.w).ceil() as i64) - tile_x)
-                .clamp(0, tile_side as i64) as u32;
-            let ry1 = (((stamps_bbox.y + stamps_bbox.h).ceil() as i64) - tile_y)
-                .clamp(0, tile_side as i64) as u32;
-            if rx1 <= rx0 || ry1 <= ry0 {
+            let Some((rx0, ry0, rw, rh)) = self.tile_subrect_for_bboxes(key, &stamps_bboxes) else {
                 continue;
-            }
-            let rw = rx1 - rx0;
-            let rh = ry1 - ry0;
+            };
 
             let Some(tile) = self.cache.get_mut(key) else {
                 continue;

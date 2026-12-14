@@ -642,7 +642,7 @@ fn dirty_for_object_snap(
             format!("{reason}: {object_id} 包围盒未知"),
         );
     }
-    if let Some(bbox) = snap.and_then(|(_, raw, _, _)| raw) {
+    if let Some(bbox) = snap.and_then(|(b_in, raw, _, _)| b_in.or(raw)) {
         let mut union = bbox;
         if let Some(host_bbox) = mask_host_bbox(state, object_id) {
             union = union_bbox(union, host_bbox);

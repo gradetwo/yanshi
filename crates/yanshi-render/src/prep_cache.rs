@@ -433,7 +433,29 @@ pub fn compute_prep_entry(state: &DocumentState, object: &Object) -> PrepEntry {
     } else if object.object_type == ObjectType::Instance {
         object_bbox_in(state, object)
     } else {
-        crate::object::bbox_of_primitive(&primitive)
+        crate::object::bbox_of_primitive(&primitive).map(|primary| {
+            if let Primitive::Stroke { ref brush, .. } = primitive {
+                let cw = f64::from(state.width);
+                let ch = f64::from(state.height);
+                match brush.symmetry {
+                    crate::brush::Symmetry::None => primary,
+                    crate::brush::Symmetry::Vertical => primary.union(&Bbox::new(
+                        cw - (primary.x + primary.w),
+                        primary.y,
+                        primary.w,
+                        primary.h,
+                    )),
+                    crate::brush::Symmetry::Horizontal => primary.union(&Bbox::new(
+                        primary.x,
+                        ch - (primary.y + primary.h),
+                        primary.w,
+                        primary.h,
+                    )),
+                }
+            } else {
+                primary
+            }
+        })
     };
     let appearance = if matches!(primitive, Primitive::Stroke { .. }) {
         crate::brush::StrokeAppearance::from_data_if_active(&object.data)

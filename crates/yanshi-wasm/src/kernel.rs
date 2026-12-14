@@ -1582,7 +1582,7 @@ impl Kernel {
                             yanshi_render::brush::StrokeGeometry::from_value(&obj.data)
                         {
                             let brush = yanshi_render::brush::BrushSpec::from_value(&obj.data);
-                            if brush.symmetry == yanshi_render::brush::Symmetry::None {
+                            {
                                 let appearance =
                                     yanshi_render::brush::StrokeAppearance::from_data_if_active(
                                         &obj.data,
@@ -1744,13 +1744,17 @@ impl Kernel {
                                 }
                             }
                         }
-                    } else if matches!(
+                    } else if (matches!(
                         obj.object_type,
                         ObjectType::Shape
                             | ObjectType::Path
                             | ObjectType::Text
                             | ObjectType::RasterPatch
-                    ) && obj.visible
+                    ) || (obj.object_type == ObjectType::Stroke
+                        && obj.transform != yanshi_core::Transform::IDENTITY
+                        && yanshi_render::brush::BrushSpec::from_value(&obj.data).symmetry
+                            == yanshi_render::brush::Symmetry::None))
+                        && obj.visible
                         && obj.enabled
                         && obj.deleted_by.is_none()
                         && obj.style.is_none()
@@ -6980,6 +6984,171 @@ mod direct_render_tests {
             kernel.fold_counters().1,
             full_folds_before,
             "expected 0 full folds across all B78 metadata/anchor/style/collab ops"
+        );
+    }
+
+    #[test]
+    fn zero_eviction_b79_symmetry_and_transformed_strokes_are_byte_exact() {
+        use yanshi_core::AtomKind;
+        let mut k = Kernel::new("doc_b79", 128, 256, 256, 64 * 1024 * 1024).expect("new");
+        let mut log: Vec<Atom> = Vec::new();
+        let mut seq = 1u64;
+        let mut push = |k: &mut Kernel, log: &mut Vec<Atom>, kind: AtomKind, payload: Value| {
+            let mut a =
+                Atom::new(kind, "human:1", "session:a", payload).with_id(format!("a_{seq}"));
+            a.seq = seq;
+            seq += 1;
+            log.push(a.clone());
+            k.apply_atom(a).expect("apply");
+        };
+
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateDocument,
+            json!({ "width": 256, "height": 256 }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            json!({ "layer_id": "L1", "z_index": 0 }),
+        );
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::CreateLayer,
+            json!({ "layer_id": "L2", "z_index": 1, "opacity": 0.85 }),
+        );
+        let full = Bbox::new(0.0, 0.0, 256.0, 256.0);
+        let blank = k.render_region_rgba(full).expect("warm");
+        let misses_before = k.stats().cache_misses;
+        let full_before = k.fold_counters().2;
+
+        let assert_cold_eq = |k: &mut Kernel, log: &[Atom], label: &str| -> Vec<u8> {
+            let live = k.render_region_rgba(full).expect("live");
+            let mut cold =
+                Kernel::new("doc_b79_cold", 128, 256, 256, 64 * 1024 * 1024).expect("cold new");
+            for a in log {
+                cold.apply_atom(a.clone()).expect("cold apply");
+            }
+            let expected = cold.render_region_rgba(full).expect("cold");
+            assert_eq!(live, expected, "mismatch at {label}");
+            live
+        };
+
+        // 1. Vertical symmetry stroke on top layer L2 (LayerSplit due to opacity < 1)
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            json!({
+                "object_id": "s_vert",
+                "layer_id": "L2",
+                "z_index": 0,
+                "points": [
+                    { "x": 24.0, "y": 40.0, "pressure": 0.8 },
+                    { "x": 64.0, "y": 96.0, "pressure": 1.0 }
+                ],
+                "size": 14.0,
+                "hardness": 0.7,
+                "opacity": 1.0,
+                "spacing": 0.25,
+                "color": [230, 50, 50, 255],
+                "symmetry": "vertical"
+            }),
+        );
+        let vert_id = log.last().unwrap().id.clone();
+        let after_vert = assert_cold_eq(&mut k, &log, "vertical symmetry stroke");
+        assert_ne!(after_vert, blank, "vertical symmetry stroke must paint ink");
+        // Verify mirrored side (x = 256 - 24 = 232, y = 40) actually received red ink
+        let m_idx = ((40 * 256 + 232) * 4) as usize;
+        assert!(
+            after_vert[m_idx + 3] > 0,
+            "mirrored pixel must be painted by vertical symmetry stroke"
+        );
+
+        // 2. Horizontal symmetry stroke on bottom layer L1 (LayerSplit)
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            json!({
+                "object_id": "s_horiz",
+                "layer_id": "L1",
+                "z_index": 0,
+                "points": [
+                    { "x": 36.0, "y": 30.0, "pressure": 0.9 },
+                    { "x": 140.0, "y": 62.0, "pressure": 0.8 }
+                ],
+                "size": 12.0,
+                "hardness": 0.6,
+                "opacity": 1.0,
+                "spacing": 0.25,
+                "color": [25, 130, 230, 255],
+                "symmetry": "horizontal"
+            }),
+        );
+        let horiz_id = log.last().unwrap().id.clone();
+        let after_horiz = assert_cold_eq(&mut k, &log, "horizontal symmetry stroke");
+        let mh_idx = (((256 - 30) * 256 + 36) * 4) as usize;
+        assert!(
+            after_horiz[mh_idx + 3] > 0,
+            "mirrored pixel must be painted by horizontal symmetry stroke"
+        );
+
+        // 3. Transformed stroke (non-identity transform)
+        push(
+            &mut k,
+            &mut log,
+            AtomKind::DrawStroke,
+            json!({
+                "object_id": "s_xform",
+                "layer_id": "L2",
+                "z_index": 1,
+                "transform": { "matrix": [1.0, 0.0, 0.0, 1.0, 30.0, 20.0], "pivot": [0.0, 0.0] },
+                "points": [
+                    { "x": 50.0, "y": 50.0, "pressure": 1.0 },
+                    { "x": 110.0, "y": 110.0, "pressure": 0.9 }
+                ],
+                "size": 10.0,
+                "hardness": 0.8,
+                "opacity": 1.0,
+                "spacing": 0.25,
+                "color": [25, 205, 50, 255]
+            }),
+        );
+        let xform_id = log.last().unwrap().id.clone();
+        let after_xform = assert_cold_eq(&mut k, &log, "transformed stroke");
+        assert_ne!(
+            after_xform, after_horiz,
+            "transformed stroke must paint ink"
+        );
+
+        // 4. Undo & Redo transformed stroke, horizontal symmetry stroke, vertical symmetry stroke
+        for (label, tid) in [("xform", xform_id), ("horiz", horiz_id), ("vert", vert_id)] {
+            push(&mut k, &mut log, AtomKind::Revert, json!({ "target": tid }));
+            let _ = assert_cold_eq(&mut k, &log, &format!("revert {label}"));
+            push(
+                &mut k,
+                &mut log,
+                AtomKind::Reapply,
+                json!({ "target": tid }),
+            );
+            let _ = assert_cold_eq(&mut k, &log, &format!("reapply {label}"));
+            push(&mut k, &mut log, AtomKind::Revert, json!({ "target": tid }));
+            let _ = assert_cold_eq(&mut k, &log, &format!("revert2 {label}"));
+        }
+
+        assert_eq!(
+            k.stats().cache_misses,
+            misses_before,
+            "symmetry and transformed strokes + undo/redo must incur zero tile cache misses"
+        );
+        assert_eq!(
+            k.fold_counters().2,
+            full_before,
+            "symmetry and transformed strokes + undo/redo must incur zero full folds"
         );
     }
 }

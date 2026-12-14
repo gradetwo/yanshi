@@ -1183,6 +1183,27 @@ fn compose_transform(outer: &Transform, inner: &Transform) -> Transform {
 
 /// **带状态的包围盒** ✓ —— 实例要按 master 解析 ✓，所以包围盒必须能拿到 [`DocumentState`] ✓。
 pub fn object_bbox_in(state: &yanshi_core::DocumentState, object: &Object) -> Option<Bbox> {
+    if object.object_type == yanshi_core::ObjectType::Stroke {
+        let primary = object_bbox(object)?;
+        let sym = crate::brush::BrushSpec::from_value(&object.data).symmetry;
+        let cw = f64::from(state.width);
+        let ch = f64::from(state.height);
+        return Some(match sym {
+            crate::brush::Symmetry::None => primary,
+            crate::brush::Symmetry::Vertical => primary.union(&Bbox::new(
+                cw - (primary.x + primary.w),
+                primary.y,
+                primary.w,
+                primary.h,
+            )),
+            crate::brush::Symmetry::Horizontal => primary.union(&Bbox::new(
+                primary.x,
+                ch - (primary.y + primary.h),
+                primary.w,
+                primary.h,
+            )),
+        });
+    }
     if object.object_type != yanshi_core::ObjectType::Instance {
         return object_bbox(object);
     }
