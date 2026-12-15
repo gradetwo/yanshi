@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
 
-const src = readFileSync("crates/yanshi-render/src/render.rs", "utf8");
+const src = readFileSync("crates/yanshi-render/src/render_parallel.rs", "utf8");
 const at = src.indexOf('"BAND_START thread={:?} y={} rows={} t_ns={} region=({},{},{},{})');
 if (at < 0) {
   console.error("  ⊘ 不可判：找不到 `BAND_START` 的格式串（探针改名了？）");

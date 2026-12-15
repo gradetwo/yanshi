@@ -8,7 +8,7 @@ const SHARED = "yanshi_core::stroke_length::total_length";
 
 let server = "";
 try {
-  server = readFileSync("crates/yanshi-server/src/tools.rs", "utf8");
+  server = readFileSync("crates/yanshi-server/src/tools_brush_engine.rs", "utf8");
 } catch {
   console.error("  ⊘ 不可判：读不到 crates/yanshi-server/src/tools.rs");
   process.exit(3);

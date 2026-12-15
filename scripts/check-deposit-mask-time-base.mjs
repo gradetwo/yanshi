@@ -2,7 +2,7 @@
 import { createReporter } from "./lib/criteria-harness.mjs";
 import { readFileSync } from "node:fs";
 
-const FILES = ["crates/yanshi-server/src/tools.rs", "crates/yanshi-server/src/tools_brush.rs",
+const FILES = ["crates/yanshi-server/src/tools_brush_engine.rs", "crates/yanshi-server/src/tools_brush.rs",
   "crates/yanshi-server/src/tools_mask.rs"];
 let texts;
 try {

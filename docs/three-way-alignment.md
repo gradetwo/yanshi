@@ -117,6 +117,8 @@ const DEAD_PARAMS_CEILING = 52;
 | `recover_baked_blobs` | Core | K | 不做：需 bake 重放 |
 | `release_document` | Core | M | 不做：PWA 没有「内存里放下的文档」这层；文档就在 IndexedDB |
 | `reopen_document` | Core | M | 不做：同上；`list_documents` 已是全量视图 |
+| `issue_token` | Core | M | 不做：PWA 的 token 是占位 `"local"`，没有真实令牌库 |
+| `list_tokens` | Core | M | 不做：PWA 的 token 是占位 `"local"`，没有真实令牌库 |
 | `revoke_token` | Core | M | 不做：PWA 的 token 是占位 `"local"`，没有真实令牌库 |
 | `rotate_canvas` | Core | F | 排期：先补 JS 折叠 |
 | `scale_canvas` | Core | F | 排期：先补 JS 折叠 |

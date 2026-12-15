@@ -15,7 +15,7 @@ const ALIGN_DOC = "docs/three-way-alignment.md";
 const SPEC_BEGIN = "// <gen:tool-specs>";
 const SPEC_END = "// </gen:tool-specs>";
 
-const MISSING_CEILING = 55;
+const MISSING_CEILING = 57; // +2 server-only capability token tools (issue_token, list_tokens)
 const DEAD_PARAMS_CEILING = 52;
 
 const failures = [];

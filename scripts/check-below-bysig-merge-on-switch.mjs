@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
 
-const path = "crates/yanshi-render/src/render.rs";
+const path = "crates/yanshi-render/src/render_accumulation.rs";
 const src = readFileSync(path, "utf8");
 
 const checks = [
