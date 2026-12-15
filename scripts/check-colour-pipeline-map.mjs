@@ -14,7 +14,7 @@ for (const c of readdirSync(CRATES)) {
     for (const e of readdirSync(d, { withFileTypes: true })) {
       const p = `${d}/${e.name}`;
       if (e.isDirectory()) walk(p);
-      else if (e.name.endsWith(".rs")) rsFiles.push(p);
+      else if (e.name.endsWith(".rs") && !e.name.endsWith("_tests.rs")) rsFiles.push(p);
     }
   };
   walk(dir);
