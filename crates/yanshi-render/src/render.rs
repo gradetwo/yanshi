@@ -2817,6 +2817,10 @@ pub use render_raw::{
 
 #[path = "render_incremental.rs"]
 mod render_incremental;
+#[path = "render_incremental_recomposite.rs"]
+mod render_incremental_recomposite;
+#[path = "render_incremental_split.rs"]
+mod render_incremental_split;
 
 #[cfg(test)]
 #[path = "render_tests.rs"]
