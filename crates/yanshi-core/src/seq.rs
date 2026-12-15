@@ -678,21 +678,7 @@ impl IncrementalFolder {
             // 校验 (target.seq, base.head_seq] 之间没有影响或依赖 object_id 的原子。
             let after = log.range_exclusive_inclusive(target.seq, base.head_seq);
             for later in after {
-                if later.kind == AtomKind::DeclareHead
-                    || crate::bake::is_bake_kind(later.kind)
-                    || matches!(
-                        later.kind,
-                        AtomKind::CreateMask
-                            | AtomKind::UpdateMask
-                            | AtomKind::ReorderObjects
-                            | AtomKind::ResizeCanvasBounds
-                            | AtomKind::ScaleCanvas
-                            | AtomKind::RotateCanvas
-                            | AtomKind::FlipCanvas
-                            | AtomKind::CropCanvas
-                            | AtomKind::ExtendCanvas
-                    )
-                {
+                if Self::is_revert_blocking_later_atom(later.kind) {
                     return FoldAppend::NotApplicable(base);
                 }
                 if later.object_id() == Some(object_id) {
@@ -747,30 +733,7 @@ impl IncrementalFolder {
         }
 
         // 同步折叠器状态：更新有效动作表、失效 target.seq 之后的缓存/还原点。
-        let _ = self
-            .actions
-            .extend(std::slice::from_ref(atom), log, self.origin);
-        if was_suppressed != will_suppress {
-            self.cache.discard_from(target.seq);
-            self.stride.retain(|(seq, _)| *seq < target.seq);
-        }
-        base.head_seq = base.head_seq.max(atom.seq);
-        base.head_atom = Some(atom.id.clone());
-        self.append_head_seq = Some(atom.seq);
-        self.incremental_steps += 1;
-        self.replayed_atoms += 1;
-        let base_warnings = self
-            .last
-            .as_ref()
-            .map(|last| last.warnings.as_slice())
-            .unwrap_or(&[]);
-        FoldAppend::Applied(StateAt {
-            seq: atom.seq,
-            origin_seq: self.origin,
-            state: base,
-            suppressed: self.reported_suppressed(),
-            warnings: chain_warnings(base_warnings, &self.append_warnings),
-        })
+        self.finish_fast_revert_reapply(log, base, atom, target, was_suppressed != will_suppress)
     }
 
     fn fold_append_revert_reapply_move(
@@ -819,21 +782,7 @@ impl IncrementalFolder {
                 {
                     continue;
                 }
-                if later.kind == AtomKind::DeclareHead
-                    || crate::bake::is_bake_kind(later.kind)
-                    || matches!(
-                        later.kind,
-                        AtomKind::CreateMask
-                            | AtomKind::UpdateMask
-                            | AtomKind::ReorderObjects
-                            | AtomKind::ResizeCanvasBounds
-                            | AtomKind::ScaleCanvas
-                            | AtomKind::RotateCanvas
-                            | AtomKind::FlipCanvas
-                            | AtomKind::CropCanvas
-                            | AtomKind::ExtendCanvas
-                    )
-                {
+                if Self::is_revert_blocking_later_atom(later.kind) {
                     return FoldAppend::NotApplicable(base);
                 }
                 if later.object_id() == Some(object_id) {
@@ -886,30 +835,24 @@ impl IncrementalFolder {
             }
         }
 
-        let _ = self
-            .actions
-            .extend(std::slice::from_ref(atom), log, self.origin);
-        if was_suppressed != will_suppress {
-            self.cache.discard_from(target.seq);
-            self.stride.retain(|(seq, _)| *seq < target.seq);
-        }
-        base.head_seq = base.head_seq.max(atom.seq);
-        base.head_atom = Some(atom.id.clone());
-        self.append_head_seq = Some(atom.seq);
-        self.incremental_steps += 1;
-        self.replayed_atoms += 1;
-        let base_warnings = self
-            .last
-            .as_ref()
-            .map(|last| last.warnings.as_slice())
-            .unwrap_or(&[]);
-        FoldAppend::Applied(StateAt {
-            seq: atom.seq,
-            origin_seq: self.origin,
-            state: base,
-            suppressed: self.reported_suppressed(),
-            warnings: chain_warnings(base_warnings, &self.append_warnings),
-        })
+        self.finish_fast_revert_reapply(log, base, atom, target, was_suppressed != will_suppress)
+    }
+
+    fn is_revert_blocking_later_atom(kind: AtomKind) -> bool {
+        kind == AtomKind::DeclareHead
+            || crate::bake::is_bake_kind(kind)
+            || matches!(
+                kind,
+                AtomKind::CreateMask
+                    | AtomKind::UpdateMask
+                    | AtomKind::ReorderObjects
+                    | AtomKind::ResizeCanvasBounds
+                    | AtomKind::ScaleCanvas
+                    | AtomKind::RotateCanvas
+                    | AtomKind::FlipCanvas
+                    | AtomKind::CropCanvas
+                    | AtomKind::ExtendCanvas
+            )
     }
 
     fn finish_fast_revert_reapply(
@@ -961,21 +904,7 @@ impl IncrementalFolder {
             {
                 continue;
             }
-            if later.kind == AtomKind::DeclareHead
-                || crate::bake::is_bake_kind(later.kind)
-                || matches!(
-                    later.kind,
-                    AtomKind::CreateMask
-                        | AtomKind::UpdateMask
-                        | AtomKind::ReorderObjects
-                        | AtomKind::ResizeCanvasBounds
-                        | AtomKind::ScaleCanvas
-                        | AtomKind::RotateCanvas
-                        | AtomKind::FlipCanvas
-                        | AtomKind::CropCanvas
-                        | AtomKind::ExtendCanvas
-                )
-            {
+            if Self::is_revert_blocking_later_atom(later.kind) {
                 return true;
             }
             if later.object_id() == Some(object_id) {

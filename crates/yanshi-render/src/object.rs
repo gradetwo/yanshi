@@ -1164,8 +1164,8 @@ fn transform_from_value(value: &Value) -> Transform {
 }
 
 fn compose_transform(outer: &Transform, inner: &Transform) -> Transform {
-    let outer_matrix = flatten(outer);
-    let inner_matrix = flatten(inner);
+    let outer_matrix = outer.flatten();
+    let inner_matrix = inner.flatten();
     let mut matrix = [0.0f64; 6];
     matrix[0] = outer_matrix[0] * inner_matrix[0] + outer_matrix[2] * inner_matrix[1];
     matrix[1] = outer_matrix[1] * inner_matrix[0] + outer_matrix[3] * inner_matrix[1];
@@ -1240,19 +1240,6 @@ fn resolved_master<'a>(
         return Some(master);
     }
     None
-}
-
-fn flatten(transform: &Transform) -> [f64; 6] {
-    let m = transform.matrix;
-    let (px, py) = (transform.pivot[0], transform.pivot[1]);
-    [
-        m[0],
-        m[1],
-        m[2],
-        m[3],
-        m[4] + px - (m[0] * px + m[2] * py),
-        m[5] + py - (m[1] * px + m[3] * py),
-    ]
 }
 
 /// 对图元施加仿射变换 ✓（内核里**唯一**施加对象变换的入口 ✓）。

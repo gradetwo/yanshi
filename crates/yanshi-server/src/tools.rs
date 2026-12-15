@@ -6116,20 +6116,8 @@ fn compose_transforms(
     outer: &yanshi_core::Transform,
     inner: &yanshi_core::Transform,
 ) -> yanshi_core::Transform {
-    let flatten = |transform: &yanshi_core::Transform| -> [f64; 6] {
-        let m = transform.matrix;
-        let (px, py) = (transform.pivot[0], transform.pivot[1]);
-        [
-            m[0],
-            m[1],
-            m[2],
-            m[3],
-            m[4] + px - (m[0] * px + m[2] * py),
-            m[5] + py - (m[1] * px + m[3] * py),
-        ]
-    };
-    let a = flatten(outer);
-    let b = flatten(inner);
+    let a = outer.flatten();
+    let b = inner.flatten();
     let mut matrix = [0.0f64; 6];
     matrix[0] = a[0] * b[0] + a[2] * b[1];
     matrix[1] = a[1] * b[0] + a[3] * b[1];

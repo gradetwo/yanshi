@@ -33,6 +33,20 @@ impl Transform {
         pivot: [0.0, 0.0],
     };
 
+    /// 将含枢轴的仿射变换展平为标准 2D 矩阵 `[a, b, c, d, e, f]`。
+    pub fn flatten(&self) -> [f64; 6] {
+        let m = self.matrix;
+        let (px, py) = (self.pivot[0], self.pivot[1]);
+        [
+            m[0],
+            m[1],
+            m[2],
+            m[3],
+            m[4] + px - (m[0] * px + m[2] * py),
+            m[5] + py - (m[1] * px + m[3] * py),
+        ]
+    }
+
     /// 是否为单位变换。
     pub fn apply_point(&self, x: f64, y: f64) -> (f64, f64) {
         let [a, b, c, d, e, f] = self.matrix;

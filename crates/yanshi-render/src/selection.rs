@@ -906,9 +906,11 @@ struct PolyMaskEdge {
     max_y: f64,
 }
 
-fn build_poly_mask_edges(points: &[(f64, f64)]) -> Vec<PolyMaskEdge> {
+fn push_ring_mask_edges(edges: &mut Vec<PolyMaskEdge>, points: &[(f64, f64)]) {
     let count = points.len();
-    let mut edges = Vec::with_capacity(count);
+    if count < 2 {
+        return;
+    }
     let mut j = count - 1;
     for i in 0..count {
         let (ax, ay) = points[j];
@@ -930,6 +932,11 @@ fn build_poly_mask_edges(points: &[(f64, f64)]) -> Vec<PolyMaskEdge> {
         });
         j = i;
     }
+}
+
+fn build_poly_mask_edges(points: &[(f64, f64)]) -> Vec<PolyMaskEdge> {
+    let mut edges = Vec::with_capacity(points.len());
+    push_ring_mask_edges(&mut edges, points);
     edges.sort_unstable_by(|a, b| a.min_y.total_cmp(&b.min_y));
     edges
 }
@@ -981,6 +988,19 @@ fn tight_edge_x_range_for_y(
     (x0, x1)
 }
 
+fn build_path_mask_edges(rings: &[Vec<(f64, f64)>]) -> Vec<PolyMaskEdge> {
+    let total: usize = rings
+        .iter()
+        .map(|r| if r.len() >= 2 { r.len() } else { 0 })
+        .sum();
+    let mut edges = Vec::with_capacity(total);
+    for ring in rings {
+        push_ring_mask_edges(&mut edges, ring);
+    }
+    edges.sort_unstable_by(|a, b| a.min_y.total_cmp(&b.min_y));
+    edges
+}
+
 #[allow(clippy::too_many_arguments)]
 fn rasterize_polygon_band(
     edges: &[PolyMaskEdge],
@@ -992,171 +1012,18 @@ fn rasterize_polygon_band(
     band_rows: usize,
     out: &mut [u8],
 ) {
-    let half = if feather > 0.0 && feather.is_finite() {
-        feather * 0.5
-    } else {
-        0.0
-    };
-    let half_sq = half * half;
-    let inside_u8: u8 = if invert { 0 } else { 255 };
-    let outside_u8: u8 = if invert { 255 } else { 0 };
-    let pad = if half > 0.0 { half } else { 1e-9 };
-    let mut crossings: Vec<f64> = Vec::with_capacity(32);
-    let mut active: Vec<usize> = Vec::with_capacity(32);
-    let first_y = y_start as f64;
-    let mut next_edge = edges.partition_point(|e| e.min_y - pad <= first_y);
-    for (idx, e) in edges[..next_edge].iter().enumerate() {
-        if e.max_y + pad >= first_y {
-            active.push(idx);
-        }
-    }
-    let mut min_dist_sq: Vec<f64> = if half > 0.0 {
-        vec![half_sq; bw]
-    } else {
-        Vec::new()
-    };
-
-    for rel_y in 0..band_rows {
-        let y = (y_start + rel_y as i32) as f64;
-        let row = &mut out[rel_y * bw..(rel_y + 1) * bw];
-
-        while next_edge < edges.len() && edges[next_edge].min_y - pad <= y {
-            if edges[next_edge].max_y + pad >= y {
-                active.push(next_edge);
-            }
-            next_edge += 1;
-        }
-        active.retain(|&idx| edges[idx].max_y + pad >= y);
-
-        // 1. 收集当前扫描线的射线交点并排序
-        crossings.clear();
-        for &idx in &active {
-            let edge = &edges[idx];
-            let yi = edge.by;
-            let yj = edge.ay;
-            if (yi > y) != (yj > y) {
-                let t = (y - yi) / (yj - yi);
-                crossings.push(edge.bx + t * (edge.ax - edge.bx));
-            }
-        }
-        crossings.sort_unstable_by(f64::total_cmp);
-
-        // 2. 用交点区间批量填充内/外初值
-        let mut x_cursor = 0usize;
-        let mut inside = (crossings.len() & 1) == 1;
-        for &xc in &crossings {
-            let cut = ((xc.ceil() as i32) - ux0).clamp(0, bw as i32) as usize;
-            if cut > x_cursor {
-                row[x_cursor..cut].fill(if inside { inside_u8 } else { outside_u8 });
-                x_cursor = cut;
-            }
-            inside = !inside;
-        }
-        if x_cursor < bw {
-            row[x_cursor..bw].fill(if inside { inside_u8 } else { outside_u8 });
-        }
-
-        if half <= 0.0 {
-            // 无羽化：只需补齐恰好落在边上的点（与 in_polygon::point_on_segment 一致）
-            for &idx in &active {
-                let edge = &edges[idx];
-                let x0 = ((edge.min_x - 1e-9).floor() as i32 - ux0).clamp(0, bw as i32) as usize;
-                let x1 = ((edge.max_x + 1e-9).ceil() as i32 + 1 - ux0).clamp(0, bw as i32) as usize;
-                for (offset, cell) in row[x0..x1].iter_mut().enumerate() {
-                    let x = (ux0 + (x0 + offset) as i32) as f64;
-                    if point_on_segment(x, y, (edge.ax, edge.ay), (edge.bx, edge.by)) {
-                        *cell = inside_u8;
-                    }
-                }
-            }
-            continue;
-        }
-
-        // 3. 有羽化：只对活跃边在局部 X 区间更新 min_dist_sq，并只对 min_dist_sq < half_sq 的边界像素算 sqrt + feather。
-        let mut touched_min = bw;
-        let mut touched_max = 0usize;
-        for &idx in &active {
-            let edge = &edges[idx];
-            let (x0, x1) = tight_edge_x_range_for_y(edge, y, half, ux0, bw);
-            if x0 >= x1 {
-                continue;
-            }
-            if touched_min == bw {
-                min_dist_sq[x0..x1].fill(half_sq);
-                touched_min = x0;
-                touched_max = x1;
-            } else {
-                if x0 < touched_min {
-                    min_dist_sq[x0..touched_min].fill(half_sq);
-                    touched_min = x0;
-                }
-                if x1 > touched_max {
-                    min_dist_sq[touched_max..x1].fill(half_sq);
-                    touched_max = x1;
-                }
-            }
-            crate::simd::min_poly_edge_dist_sq_row(
-                &mut min_dist_sq[x0..x1],
-                ux0 + x0 as i32,
-                y,
-                edge.ax,
-                edge.ay,
-                edge.dx,
-                edge.dy,
-                edge.len_sq,
-            );
-        }
-        if touched_min < touched_max {
-            for xx in touched_min..touched_max {
-                let d2 = min_dist_sq[xx];
-                if d2 < half_sq {
-                    let is_in = row[xx] == inside_u8;
-                    let d = d2.sqrt();
-                    let sdf = if is_in { -d } else { d };
-                    let base = feather_coverage(sdf, feather);
-                    let c = clamp01(if invert { 1.0 - base } else { base });
-                    row[xx] = (c * 255.0).round().clamp(0.0, 255.0) as u8;
-                }
-            }
-        }
-    }
-}
-
-fn build_path_mask_edges(rings: &[Vec<(f64, f64)>]) -> Vec<PolyMaskEdge> {
-    let total: usize = rings
-        .iter()
-        .map(|r| if r.len() >= 2 { r.len() } else { 0 })
-        .sum();
-    let mut edges = Vec::with_capacity(total);
-    for ring in rings {
-        let count = ring.len();
-        if count < 2 {
-            continue;
-        }
-        let mut j = count - 1;
-        for i in 0..count {
-            let (ax, ay) = ring[j];
-            let (bx, by) = ring[i];
-            let dx = bx - ax;
-            let dy = by - ay;
-            edges.push(PolyMaskEdge {
-                ax,
-                ay,
-                bx,
-                by,
-                dx,
-                dy,
-                len_sq: dx * dx + dy * dy,
-                min_x: ax.min(bx),
-                max_x: ax.max(bx),
-                min_y: ay.min(by),
-                max_y: ay.max(by),
-            });
-            j = i;
-        }
-    }
-    edges.sort_unstable_by(|a, b| a.min_y.total_cmp(&b.min_y));
-    edges
+    rasterize_edge_band(
+        edges,
+        crate::path::FillRule::EvenOdd,
+        true,
+        feather,
+        invert,
+        ux0,
+        y_start,
+        bw,
+        band_rows,
+        out,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1171,6 +1038,24 @@ fn rasterize_path_band(
     band_rows: usize,
     out: &mut [u8],
 ) {
+    rasterize_edge_band(
+        edges, fill_rule, false, feather, invert, ux0, y_start, bw, band_rows, out,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_edge_band(
+    edges: &[PolyMaskEdge],
+    fill_rule: crate::path::FillRule,
+    exact_segment_boundary: bool,
+    feather: f64,
+    invert: bool,
+    ux0: i32,
+    y_start: i32,
+    bw: usize,
+    band_rows: usize,
+    out: &mut [u8],
+) {
     let half = if feather > 0.0 && feather.is_finite() {
         feather * 0.5
     } else {
@@ -1179,9 +1064,15 @@ fn rasterize_path_band(
     let half_sq = half * half;
     let inside_u8: u8 = if invert { 0 } else { 255 };
     let outside_u8: u8 = if invert { 255 } else { 0 };
-    let pad = half;
+    let pad = if half > 0.0 {
+        half
+    } else if exact_segment_boundary {
+        1e-9
+    } else {
+        0.0
+    };
     let mut crossings: Vec<(f64, i32)> = Vec::with_capacity(64);
-    let mut active: Vec<usize> = Vec::with_capacity(64);
+    let mut active: Vec<usize> = Vec::with_capacity(32);
     let first_y = y_start as f64;
     let mut next_edge = edges.partition_point(|e| e.min_y - pad <= first_y);
     for (idx, e) in edges[..next_edge].iter().enumerate() {
@@ -1248,13 +1139,19 @@ fn rasterize_path_band(
         }
 
         if half <= 0.0 {
+            let eps = if exact_segment_boundary { 1e-9 } else { 0.0 };
             for &idx in &active {
                 let edge = &edges[idx];
-                let x0 = (edge.min_x.floor() as i32 - ux0).clamp(0, bw as i32) as usize;
-                let x1 = (edge.max_x.ceil() as i32 + 1 - ux0).clamp(0, bw as i32) as usize;
+                let x0 = ((edge.min_x - eps).floor() as i32 - ux0).clamp(0, bw as i32) as usize;
+                let x1 = ((edge.max_x + eps).ceil() as i32 + 1 - ux0).clamp(0, bw as i32) as usize;
                 for (offset, cell) in row[x0..x1].iter_mut().enumerate() {
                     let x = (ux0 + (x0 + offset) as i32) as f64;
-                    if poly_edge_dist_sq(x, y, edge) == 0.0 {
+                    let on_edge = if exact_segment_boundary {
+                        point_on_segment(x, y, (edge.ax, edge.ay), (edge.bx, edge.by))
+                    } else {
+                        poly_edge_dist_sq(x, y, edge) == 0.0
+                    };
+                    if on_edge {
                         *cell = inside_u8;
                     }
                 }
@@ -1262,6 +1159,7 @@ fn rasterize_path_band(
             continue;
         }
 
+        // 3. 有羽化：只对活跃边在局部 X 区间更新 min_dist_sq，并只对 min_dist_sq < half_sq 的边界像素算 sqrt + feather。
         let mut touched_min = bw;
         let mut touched_max = 0usize;
         for &idx in &active {

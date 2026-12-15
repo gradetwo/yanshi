@@ -4243,61 +4243,20 @@ impl Renderer {
             if obj.z_index > *entry_z {
                 *entry_z = obj.z_index;
             }
-            match obj.object_type {
-                yanshi_core::ObjectType::Adjustment => {
-                    *layer_has_blocking
-                        .entry(obj.layer_id.clone())
-                        .or_insert(false) = true;
-                    let kind_name = obj
-                        .data
-                        .get("adjustment_type")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let params = obj.data.get("params").unwrap_or(&null_value);
-                    if let Some(kind) = AdjustmentKind::from_name(kind_name) {
-                        global_padding = global_padding
-                            .max(kind.padding(params, (state.width as f64, state.height as f64)));
-                    }
-                }
-                yanshi_core::ObjectType::Filter => {
-                    *layer_has_blocking
-                        .entry(obj.layer_id.clone())
-                        .or_insert(false) = true;
-                    let name = obj
-                        .data
-                        .get("filter_name")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let params = obj.data.get("params").unwrap_or(&null_value);
-                    if let Some(kind) = FilterKind::from_name(name) {
-                        global_padding = global_padding.max(kind.padding(params));
-                    }
-                }
-                yanshi_core::ObjectType::Retouch if Self::is_erase_retouch(obj) => {}
-                yanshi_core::ObjectType::Retouch | yanshi_core::ObjectType::Liquify => {
-                    *layer_has_blocking
-                        .entry(obj.layer_id.clone())
-                        .or_insert(false) = true;
-                    has_local_padding = true;
-                }
-                yanshi_core::ObjectType::Stroke
-                | yanshi_core::ObjectType::RasterPatch
-                | yanshi_core::ObjectType::Text => {}
-                _ => {
-                    if let Some(f) = obj
-                        .data
-                        .get("geometry")
-                        .and_then(|g| g.get("feather"))
-                        .or_else(|| obj.data.get("feather"))
-                        .and_then(Value::as_f64)
-                    {
-                        if f > 0.0 {
-                            let radius = (f / 2.0).round().max(1.0) as u32;
-                            global_padding = global_padding.max(radius + 1);
-                        }
-                    }
-                }
+            let (pad, is_blocking, local_pad) = Self::classify_object_padding(
+                obj,
+                (state.width as f64, state.height as f64),
+                &null_value,
+            );
+            if is_blocking {
+                *layer_has_blocking
+                    .entry(obj.layer_id.clone())
+                    .or_insert(false) = true;
             }
+            if local_pad {
+                has_local_padding = true;
+            }
+            global_padding = global_padding.max(pad);
         }
 
         let active_blocked = layer_has_blocking.get(layer_id).copied().unwrap_or(false);
@@ -4703,21 +4662,8 @@ impl Renderer {
             // delegate to layer-stack recomposite so every descendant updates cleanly.
             return Ok(false);
         }
-        for &l in &alive_layers {
-            if l.id == layer_id {
-                continue;
-            }
-            let vis = if let Some(only) = self.only_layer.as_deref() {
-                l.id == only
-            } else {
-                effective_layer_factors(state, l).0 || self.options.include_hidden_layers
-            };
-            if !vis {
-                continue;
-            }
-            if l.style.is_some() || l.transform != yanshi_core::Transform::IDENTITY {
-                return Ok(false);
-            }
+        if self.other_visible_layers_have_style_or_transform(state, &alive_layers, layer_id) {
+            return Ok(false);
         }
         let (global_padding, has_local_padding, _active_blocked, _active_max_z, any_other_blocked) =
             self.query_incremental_eligibility(state, &alive_layers, layer_id, prev_version);
@@ -5118,21 +5064,8 @@ impl Renderer {
             return Ok(false);
         }
         let alive_layers = state.alive_layers();
-        for &l in &alive_layers {
-            if l.id == layer_id {
-                continue;
-            }
-            let vis = if let Some(only) = self.only_layer.as_deref() {
-                l.id == only
-            } else {
-                effective_layer_factors(state, l).0 || self.options.include_hidden_layers
-            };
-            if !vis {
-                continue;
-            }
-            if l.style.is_some() || l.transform != yanshi_core::Transform::IDENTITY {
-                return Ok(false);
-            }
+        if self.other_visible_layers_have_style_or_transform(state, &alive_layers, layer_id) {
+            return Ok(false);
         }
         let (global_padding, has_local_padding, _active_blocked, _active_max_z, any_other_blocked) =
             self.query_incremental_eligibility(state, &alive_layers, layer_id, prev_version);
@@ -5435,21 +5368,8 @@ impl Renderer {
             return Ok(false);
         }
         let alive_layers = state.alive_layers();
-        for &l in &alive_layers {
-            if l.id == layer_id {
-                continue;
-            }
-            let vis = if let Some(only) = self.only_layer.as_deref() {
-                l.id == only
-            } else {
-                effective_layer_factors(state, l).0 || self.options.include_hidden_layers
-            };
-            if !vis {
-                continue;
-            }
-            if l.style.is_some() || l.transform != yanshi_core::Transform::IDENTITY {
-                return Ok(false);
-            }
+        if self.other_visible_layers_have_style_or_transform(state, &alive_layers, layer_id) {
+            return Ok(false);
         }
         let elig_ver = if allow_prev_elig {
             prev_version
@@ -6270,6 +6190,83 @@ impl Renderer {
     /// 判定给定对象是否为逐像素原地擦除（`ObjectType::Retouch` 且 `retouch_type == "erase"`）。
     /// 擦除不读取邻域像素，不触发局部外扩也不阻塞后续增量路径。
     #[inline]
+    /// 统一计算单个对象的滤镜/羽化外扩像素半径、是否阻断增量直盖以及是否引入局部采样外扩。
+    fn classify_object_padding(
+        obj: &yanshi_core::Object,
+        canvas_size: (f64, f64),
+        null_value: &Value,
+    ) -> (u32, bool, bool) {
+        match obj.object_type {
+            yanshi_core::ObjectType::Adjustment => {
+                let kind_name = obj
+                    .data
+                    .get("adjustment_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let params = obj.data.get("params").unwrap_or(null_value);
+                let pad = AdjustmentKind::from_name(kind_name)
+                    .map(|kind| kind.padding(params, canvas_size))
+                    .unwrap_or(0);
+                (pad, true, false)
+            }
+            yanshi_core::ObjectType::Filter => {
+                let name = obj
+                    .data
+                    .get("filter_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let params = obj.data.get("params").unwrap_or(null_value);
+                let pad = FilterKind::from_name(name)
+                    .map(|kind| kind.padding(params))
+                    .unwrap_or(0);
+                (pad, true, false)
+            }
+            yanshi_core::ObjectType::Retouch if Self::is_erase_retouch(obj) => (0, false, false),
+            yanshi_core::ObjectType::Retouch | yanshi_core::ObjectType::Liquify => (0, true, true),
+            yanshi_core::ObjectType::Stroke
+            | yanshi_core::ObjectType::RasterPatch
+            | yanshi_core::ObjectType::Text => (0, false, false),
+            _ => {
+                let pad = obj
+                    .data
+                    .get("geometry")
+                    .and_then(|g| g.get("feather"))
+                    .or_else(|| obj.data.get("feather"))
+                    .and_then(Value::as_f64)
+                    .filter(|&f| f > 0.0)
+                    .map(|f| (f / 2.0).round().max(1.0) as u32 + 1)
+                    .unwrap_or(0);
+                (pad, false, false)
+            }
+        }
+    }
+
+    /// 检查除 `exclude_layer_id` 外的其他可见图层是否存在图层样式或非单位变换。
+    fn other_visible_layers_have_style_or_transform(
+        &self,
+        state: &DocumentState,
+        alive_layers: &[&yanshi_core::Layer],
+        exclude_layer_id: &str,
+    ) -> bool {
+        for &l in alive_layers {
+            if l.id == exclude_layer_id {
+                continue;
+            }
+            let vis = if let Some(only) = self.only_layer.as_deref() {
+                l.id == only
+            } else {
+                effective_layer_factors(state, l).0 || self.options.include_hidden_layers
+            };
+            if !vis {
+                continue;
+            }
+            if l.style.is_some() || l.transform != yanshi_core::Transform::IDENTITY {
+                return true;
+            }
+        }
+        false
+    }
+
     fn is_erase_retouch(object: &yanshi_core::Object) -> bool {
         object.object_type == yanshi_core::ObjectType::Retouch
             && object.data.get("retouch_type").and_then(Value::as_str) == Some("erase")
@@ -7421,21 +7418,8 @@ impl Renderer {
         }
 
         let alive_layers = state.alive_layers();
-        for &l in &alive_layers {
-            if l.id == layer_id {
-                continue;
-            }
-            let vis = if let Some(only) = self.only_layer.as_deref() {
-                l.id == only
-            } else {
-                effective_layer_factors(state, l).0 || self.options.include_hidden_layers
-            };
-            if !vis {
-                continue;
-            }
-            if l.style.is_some() || l.transform != yanshi_core::Transform::IDENTITY {
-                return Ok(false);
-            }
+        if self.other_visible_layers_have_style_or_transform(state, &alive_layers, layer_id) {
+            return Ok(false);
         }
         let (global_padding, has_local_padding, active_blocked, _active_max_z, any_other_blocked) =
             self.query_incremental_eligibility(state, &alive_layers, layer_id, prev_version);
@@ -7858,61 +7842,20 @@ impl Renderer {
             if obj.z_index > *entry_z {
                 *entry_z = obj.z_index;
             }
-            match obj.object_type {
-                yanshi_core::ObjectType::Adjustment => {
-                    *layer_has_blocking
-                        .entry(obj.layer_id.clone())
-                        .or_insert(false) = true;
-                    let kind_name = obj
-                        .data
-                        .get("adjustment_type")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let params = obj.data.get("params").unwrap_or(&null_value);
-                    if let Some(kind) = AdjustmentKind::from_name(kind_name) {
-                        global_padding = global_padding
-                            .max(kind.padding(params, (state.width as f64, state.height as f64)));
-                    }
-                }
-                yanshi_core::ObjectType::Filter => {
-                    *layer_has_blocking
-                        .entry(obj.layer_id.clone())
-                        .or_insert(false) = true;
-                    let name = obj
-                        .data
-                        .get("filter_name")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let params = obj.data.get("params").unwrap_or(&null_value);
-                    if let Some(kind) = FilterKind::from_name(name) {
-                        global_padding = global_padding.max(kind.padding(params));
-                    }
-                }
-                yanshi_core::ObjectType::Retouch if Self::is_erase_retouch(obj) => {}
-                yanshi_core::ObjectType::Retouch | yanshi_core::ObjectType::Liquify => {
-                    *layer_has_blocking
-                        .entry(obj.layer_id.clone())
-                        .or_insert(false) = true;
-                    has_local_padding = true;
-                }
-                yanshi_core::ObjectType::Stroke
-                | yanshi_core::ObjectType::RasterPatch
-                | yanshi_core::ObjectType::Text => {}
-                _ => {
-                    if let Some(f) = obj
-                        .data
-                        .get("geometry")
-                        .and_then(|g| g.get("feather"))
-                        .or_else(|| obj.data.get("feather"))
-                        .and_then(Value::as_f64)
-                    {
-                        if f > 0.0 {
-                            let radius = (f / 2.0).round().max(1.0) as u32;
-                            global_padding = global_padding.max(radius + 1);
-                        }
-                    }
-                }
+            let (pad, is_blocking, local_pad) = Self::classify_object_padding(
+                obj,
+                (state.width as f64, state.height as f64),
+                &null_value,
+            );
+            if is_blocking {
+                *layer_has_blocking
+                    .entry(obj.layer_id.clone())
+                    .or_insert(false) = true;
             }
+            if local_pad {
+                has_local_padding = true;
+            }
+            global_padding = global_padding.max(pad);
         }
 
         let ok = global_padding == 0
@@ -10854,57 +10797,15 @@ impl<'a> PreparedScene<'a> {
             if obj.deleted_by.is_some() {
                 continue;
             }
-            if !matches!(
-                obj.object_type,
-                yanshi_core::ObjectType::Stroke
-                    | yanshi_core::ObjectType::RasterPatch
-                    | yanshi_core::ObjectType::Text
-                    | yanshi_core::ObjectType::Adjustment
-                    | yanshi_core::ObjectType::Filter
-            ) {
-                if let Some(f) = obj
-                    .data
-                    .get("geometry")
-                    .and_then(|g| g.get("feather"))
-                    .or_else(|| obj.data.get("feather"))
-                    .and_then(Value::as_f64)
-                {
-                    if f > 0.0 {
-                        let radius = (f / 2.0).round().max(1.0) as u32;
-                        global_padding = global_padding.max(radius + 1);
-                    }
-                }
+            let (pad, _is_blocking, local_pad) = Renderer::classify_object_padding(
+                obj,
+                (state.width as f64, state.height as f64),
+                &null_value,
+            );
+            if local_pad {
+                has_local_padding = true;
             }
-            match obj.object_type {
-                yanshi_core::ObjectType::Adjustment => {
-                    let kind_name = obj
-                        .data
-                        .get("adjustment_type")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let params = obj.data.get("params").unwrap_or(&null_value);
-                    if let Some(kind) = AdjustmentKind::from_name(kind_name) {
-                        global_padding = global_padding
-                            .max(kind.padding(params, (state.width as f64, state.height as f64)));
-                    }
-                }
-                yanshi_core::ObjectType::Filter => {
-                    let name = obj
-                        .data
-                        .get("filter_name")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let params = obj.data.get("params").unwrap_or(&null_value);
-                    if let Some(kind) = FilterKind::from_name(name) {
-                        global_padding = global_padding.max(kind.padding(params));
-                    }
-                }
-                yanshi_core::ObjectType::Retouch if Renderer::is_erase_retouch(obj) => {}
-                yanshi_core::ObjectType::Retouch | yanshi_core::ObjectType::Liquify => {
-                    has_local_padding = true;
-                }
-                _ => {}
-            }
+            global_padding = global_padding.max(pad);
             if single_layer_id == Some(obj.layer_id.as_str()) {
                 single_layer_objs.push(obj);
             } else {

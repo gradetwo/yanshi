@@ -153,10 +153,249 @@ const GEOMETRY_KINDS: [AtomKind; 8] = [
     AtomKind::ImportImage,
 ];
 
+/// 前态只读寻址视图：统一 `Option<&DocumentState>` 与 `&PreviousDirtySnapshot` 的前态查询，
+/// 消除 `plan_dirty_with_log` 与 `plan_dirty_with_snapshot` 之间的重复实现。
+trait PreviousStateView {
+    /// 对象几何/非结构属性修改前的前态信息：`(old_bbox_in, old_bbox_raw, old_dependents_bbox, old_mask_host_bbox)`。
+    fn object_previous_info(
+        &self,
+        object_id: &str,
+    ) -> (Option<Bbox>, Option<Bbox>, Option<Bbox>, Option<Bbox>);
+
+    /// 对象 tombstone 前的前态信息：`(layer_id, bbox, mask_host_objects, mask_host_bbox)`。
+    fn tombstone_object_previous(
+        &self,
+        object_id: &str,
+    ) -> (Option<String>, Option<Bbox>, Vec<ObjectId>, Option<Bbox>);
+
+    /// 图层 tombstone 前的前态脏区。
+    fn tombstone_layer_previous(&self, layer_id: &str) -> Option<DirtySet>;
+
+    /// 结构属性变更前某闭包对象的旧包围盒。
+    fn structure_object_bbox(&self, object_id: &str) -> Option<Bbox>;
+}
+
+impl PreviousStateView for Option<&DocumentState> {
+    fn object_previous_info(
+        &self,
+        object_id: &str,
+    ) -> (Option<Bbox>, Option<Bbox>, Option<Bbox>, Option<Bbox>) {
+        let Some(prev) = *self else {
+            return (None, None, None, None);
+        };
+        let obj = prev.objects.get(object_id);
+        let old_bbox_in = obj.and_then(|o| object_bbox_in(prev, o));
+        let old_bbox_raw = obj.and_then(object_bbox);
+        let mut old_dependents_bbox: Option<Bbox> = None;
+        for dependent in dependents_of(prev, object_id) {
+            if let Some(b) = prev
+                .objects
+                .get(&dependent)
+                .and_then(|o| object_bbox_in(prev, o))
+            {
+                old_dependents_bbox = Some(match old_dependents_bbox {
+                    Some(cur) => union_bbox(cur, b),
+                    None => b,
+                });
+            }
+        }
+        let old_mask_host_bbox = mask_host_bbox(prev, object_id);
+        (
+            old_bbox_in,
+            old_bbox_raw,
+            old_dependents_bbox,
+            old_mask_host_bbox,
+        )
+    }
+
+    fn tombstone_object_previous(
+        &self,
+        object_id: &str,
+    ) -> (Option<String>, Option<Bbox>, Vec<ObjectId>, Option<Bbox>) {
+        let Some(prev) = *self else {
+            return (None, None, Vec::new(), None);
+        };
+        let obj = prev.objects.get(object_id);
+        let layer_id = obj.map(|o| o.layer_id.clone());
+        let bbox = obj.and_then(object_bbox);
+        let mut host_objs = Vec::new();
+        let mut host_bbox: Option<Bbox> = None;
+        if !prev.masks.is_empty() {
+            for host in mask_host_layers_of(prev, object_id) {
+                for hosted in prev.objects_in_layer(&host) {
+                    host_objs.push(hosted.id.clone());
+                    if let Some(candidate) = object_bbox(hosted) {
+                        host_bbox = Some(match host_bbox {
+                            Some(cur) => cur.union(&candidate),
+                            None => candidate,
+                        });
+                    }
+                }
+                if let Some(bounds) = layer_bbox(prev, &host) {
+                    host_bbox = Some(match host_bbox {
+                        Some(cur) => cur.union(&bounds),
+                        None => bounds,
+                    });
+                }
+            }
+        }
+        (layer_id, bbox, host_objs, host_bbox)
+    }
+
+    fn tombstone_layer_previous(&self, layer_id: &str) -> Option<DirtySet> {
+        let prev = (*self)?;
+        let objects: BTreeSet<ObjectId> = prev
+            .objects
+            .values()
+            .filter(|object| object.layer_id == layer_id)
+            .map(|object| object.id.clone())
+            .collect();
+        let bbox = prev
+            .objects
+            .values()
+            .filter(|object| object.layer_id == layer_id)
+            .filter_map(object_bbox)
+            .reduce(|a, b| a.union(&b));
+        Some(DirtySet::structure(
+            objects,
+            bbox,
+            "图层 tombstone（变更前）",
+        ))
+    }
+
+    fn structure_object_bbox(&self, object_id: &str) -> Option<Bbox> {
+        (*self)
+            .and_then(|prev| prev.objects.get(object_id))
+            .and_then(object_bbox)
+    }
+}
+
+impl PreviousStateView for &PreviousDirtySnapshot {
+    fn object_previous_info(
+        &self,
+        object_id: &str,
+    ) -> (Option<Bbox>, Option<Bbox>, Option<Bbox>, Option<Bbox>) {
+        match *self {
+            PreviousDirtySnapshot::Object {
+                object_id: snap_id,
+                old_bbox_in,
+                old_bbox_raw,
+                old_dependents_bbox,
+                old_mask_host_bbox,
+            } if snap_id == object_id => (
+                *old_bbox_in,
+                *old_bbox_raw,
+                *old_dependents_bbox,
+                *old_mask_host_bbox,
+            ),
+            _ => (None, None, None, None),
+        }
+    }
+
+    fn tombstone_object_previous(
+        &self,
+        object_id: &str,
+    ) -> (Option<String>, Option<Bbox>, Vec<ObjectId>, Option<Bbox>) {
+        match *self {
+            PreviousDirtySnapshot::ObjectTombstone {
+                object_id: snap_id,
+                layer_id,
+                bbox,
+                mask_host_objects,
+                mask_host_bbox,
+            } if snap_id == object_id => (
+                layer_id.clone(),
+                *bbox,
+                mask_host_objects.iter().cloned().collect(),
+                *mask_host_bbox,
+            ),
+            _ => (None, None, Vec::new(), None),
+        }
+    }
+
+    fn tombstone_layer_previous(&self, layer_id: &str) -> Option<DirtySet> {
+        match *self {
+            PreviousDirtySnapshot::LayerTombstone {
+                layer_id: snap_lid,
+                objects,
+                bbox,
+            } if snap_lid == layer_id => Some(DirtySet::structure(
+                objects.clone(),
+                *bbox,
+                "图层 tombstone（变更前）",
+            )),
+            _ => None,
+        }
+    }
+
+    fn structure_object_bbox(&self, object_id: &str) -> Option<Bbox> {
+        match *self {
+            PreviousDirtySnapshot::StructureProperty { bboxes } => bboxes.get(object_id).copied(),
+            _ => None,
+        }
+    }
+}
+
 /// 依据原子规划失效范围（设计文档 6.6）。
 pub fn plan_dirty(
     state: &DocumentState,
     previous: Option<&DocumentState>,
+    atom: &Atom,
+) -> DirtySet {
+    plan_dirty_core(state, &previous, atom)
+}
+
+/// 结合日志规划失效范围：`revert` / `reapply` 会尽量归约到目标原子的 dirty。
+pub fn plan_dirty_with_log(
+    state: &DocumentState,
+    previous: Option<&DocumentState>,
+    log: &AtomLog,
+    atom: &Atom,
+) -> DirtySet {
+    plan_dirty_with_log_core(state, &previous, log, atom)
+}
+
+fn plan_dirty_with_log_core<P: PreviousStateView>(
+    state: &DocumentState,
+    previous: &P,
+    log: &AtomLog,
+    atom: &Atom,
+) -> DirtySet {
+    if !matches!(atom.kind, AtomKind::Revert | AtomKind::Reapply) {
+        return plan_dirty_core(state, previous, atom);
+    }
+    let mut current = atom;
+    let mut hops = 0usize;
+    loop {
+        let Some(target_id) = current.target_atom() else {
+            return DirtySet::full("revert/reapply 缺少 target");
+        };
+        let Some(target) = log.get(target_id) else {
+            return DirtySet::full(format!("revert 目标 {target_id} 不在日志中"));
+        };
+        if target.kind == AtomKind::DeclareHead {
+            return DirtySet::full("撤销 declare_head 起点变化，全量失效");
+        }
+        if !matches!(target.kind, AtomKind::Revert | AtomKind::Reapply) {
+            return amplify_revert(
+                plan_dirty_core(state, previous, target),
+                hops + 1,
+                target.kind,
+            );
+        }
+        hops += 1;
+        if hops > MAX_REVERT_DEPTH {
+            return DirtySet::full(format!(
+                "撤销链超过 {MAX_REVERT_DEPTH} 层（疑似成环）⇒ 全量失效"
+            ));
+        }
+        current = target;
+    }
+}
+
+fn plan_dirty_core<P: PreviousStateView>(
+    state: &DocumentState,
+    previous: &P,
     atom: &Atom,
 ) -> DirtySet {
     match atom.kind {
@@ -218,13 +457,13 @@ pub fn plan_dirty(
                 Some(ObjectType::Instance) | Some(ObjectType::Group) => {
                     DirtySet::whole_document(state, "实例/组引用作用范围未知")
                 }
-                _ => dirty_for_object(state, previous, atom, "创建对象"),
+                _ => dirty_for_object_core(state, previous, atom, "创建对象"),
             }
         }
-        AtomKind::Tombstone => dirty_for_tombstone(state, previous, atom),
-        AtomKind::SetProperty => dirty_for_property(state, previous, atom),
+        AtomKind::Tombstone => dirty_for_tombstone_core(state, previous, atom),
+        AtomKind::SetProperty => dirty_for_property_core(state, previous, atom),
         AtomKind::Move | AtomKind::Transform | AtomKind::Supersede => {
-            dirty_for_object(state, previous, atom, "结构/几何修改")
+            dirty_for_object_core(state, previous, atom, "结构/几何修改")
         }
         AtomKind::BakeLayer => {
             DirtySet::whole_document(state, "bake_layer 替换整层图元（基底 Blob 换新）")
@@ -243,7 +482,7 @@ pub fn plan_dirty(
         }
         kind if GEOMETRY_KINDS.contains(&kind) => {
             if atom.object_id().is_some() {
-                dirty_for_object(state, previous, atom, "几何修改")
+                dirty_for_object_core(state, previous, atom, "几何修改")
             } else if let Some(region) = exact_bitmap_region(&atom.payload) {
                 DirtySet::geometry(region, format!("{kind} 精确区域"))
             } else {
@@ -251,41 +490,6 @@ pub fn plan_dirty(
             }
         }
         _ => DirtySet::none(),
-    }
-}
-
-/// 结合日志规划失效范围：`revert` / `reapply` 会尽量归约到目标原子的 dirty。
-pub fn plan_dirty_with_log(
-    state: &DocumentState,
-    previous: Option<&DocumentState>,
-    log: &AtomLog,
-    atom: &Atom,
-) -> DirtySet {
-    if !matches!(atom.kind, AtomKind::Revert | AtomKind::Reapply) {
-        return plan_dirty(state, previous, atom);
-    }
-    let mut current = atom;
-    let mut hops = 0usize;
-    loop {
-        let Some(target_id) = current.target_atom() else {
-            return DirtySet::full("revert/reapply 缺少 target");
-        };
-        let Some(target) = log.get(target_id) else {
-            return DirtySet::full(format!("revert 目标 {target_id} 不在日志中"));
-        };
-        if target.kind == AtomKind::DeclareHead {
-            return DirtySet::full("撤销 declare_head 起点变化，全量失效");
-        }
-        if !matches!(target.kind, AtomKind::Revert | AtomKind::Reapply) {
-            return amplify_revert(plan_dirty(state, previous, target), hops + 1, target.kind);
-        }
-        hops += 1;
-        if hops > MAX_REVERT_DEPTH {
-            return DirtySet::full(format!(
-                "撤销链超过 {MAX_REVERT_DEPTH} 层（疑似成环）⇒ 全量失效"
-            ));
-        }
-        current = target;
     }
 }
 
@@ -498,323 +702,7 @@ pub fn plan_dirty_with_snapshot(
     log: &AtomLog,
     atom: &Atom,
 ) -> DirtySet {
-    if !matches!(atom.kind, AtomKind::Revert | AtomKind::Reapply) {
-        return plan_dirty_snap(state, previous, atom);
-    }
-    let mut current = atom;
-    let mut hops = 0usize;
-    loop {
-        let Some(target_id) = current.target_atom() else {
-            return DirtySet::full("revert/reapply 缺少 target");
-        };
-        let Some(target) = log.get(target_id) else {
-            return DirtySet::full(format!("revert 目标 {target_id} 不在日志中"));
-        };
-        if target.kind == AtomKind::DeclareHead {
-            return DirtySet::full("撤销 declare_head 起点变化，全量失效");
-        }
-        if !matches!(target.kind, AtomKind::Revert | AtomKind::Reapply) {
-            return amplify_revert(
-                plan_dirty_snap(state, previous, target),
-                hops + 1,
-                target.kind,
-            );
-        }
-        hops += 1;
-        if hops > MAX_REVERT_DEPTH {
-            return DirtySet::full(format!(
-                "撤销链超过 {MAX_REVERT_DEPTH} 层（疑似成环）⇒ 全量失效"
-            ));
-        }
-        current = target;
-    }
-}
-
-fn plan_dirty_snap(
-    state: &DocumentState,
-    previous: &PreviousDirtySnapshot,
-    atom: &Atom,
-) -> DirtySet {
-    match atom.kind {
-        AtomKind::CreateObject => {
-            let object_type = atom
-                .object_id()
-                .and_then(|object_id| state.objects.get(object_id))
-                .map(|object| object.object_type);
-            match object_type {
-                Some(ObjectType::Adjustment) | Some(ObjectType::Filter) => {
-                    dirty_for_layer(state, atom.layer_id(), format!("{} 影响整层", atom.kind))
-                }
-                Some(ObjectType::Instance) | Some(ObjectType::Group) => {
-                    DirtySet::whole_document(state, "实例/组引用作用范围未知")
-                }
-                _ => dirty_for_object_snap(state, previous, atom, "创建对象"),
-            }
-        }
-        AtomKind::Tombstone
-            if atom.payload.get("selection_id").is_none()
-                && atom.payload.get("mask_id").is_none()
-                && atom.payload.get("style_id").is_none() =>
-        {
-            dirty_for_tombstone_snap(state, previous, atom)
-        }
-        AtomKind::SetProperty => dirty_for_property_snap(state, previous, atom),
-        AtomKind::Move | AtomKind::Transform | AtomKind::Supersede => {
-            dirty_for_object_snap(state, previous, atom, "结构/几何修改")
-        }
-        kind if GEOMETRY_KINDS.contains(&kind) => {
-            if atom.object_id().is_some() {
-                dirty_for_object_snap(state, previous, atom, "几何修改")
-            } else if let Some(region) = exact_bitmap_region(&atom.payload) {
-                DirtySet::geometry(region, format!("{kind} 精确区域"))
-            } else {
-                dirty_for_layer(state, atom.layer_id(), format!("{kind} 影响整层"))
-            }
-        }
-        _ => plan_dirty(state, None, atom),
-    }
-}
-
-fn dirty_for_object_snap(
-    state: &DocumentState,
-    previous: &PreviousDirtySnapshot,
-    atom: &Atom,
-    reason: impl Into<String>,
-) -> DirtySet {
-    let reason = reason.into();
-    let Some(object_id) = atom.object_id() else {
-        return dirty_for_layer(state, atom.layer_id(), reason);
-    };
-    let snap = match previous {
-        PreviousDirtySnapshot::Object {
-            object_id: snap_id,
-            old_bbox_in,
-            old_bbox_raw,
-            old_dependents_bbox,
-            old_mask_host_bbox,
-        } if snap_id == object_id => Some((
-            *old_bbox_in,
-            *old_bbox_raw,
-            *old_dependents_bbox,
-            *old_mask_host_bbox,
-        )),
-        _ => None,
-    };
-    if let Some(object) = state.objects.get(object_id) {
-        if let Some(bbox) = object_bbox_in(state, object) {
-            if bbox.w > 0.0 && bbox.h > 0.0 {
-                let old_bbox = snap.and_then(|(b, _, _, _)| b);
-                let mut union = old_bbox.map(|old| union_bbox(old, bbox)).unwrap_or(bbox);
-                for dependent in dependents_of(state, object_id) {
-                    if let Some(b) = state
-                        .objects
-                        .get(&dependent)
-                        .and_then(|o| object_bbox_in(state, o))
-                    {
-                        union = union_bbox(union, b);
-                    }
-                }
-                if let Some(dep_b) = snap.and_then(|(_, _, d, _)| d) {
-                    union = union_bbox(union, dep_b);
-                }
-                if let Some(host_bbox) = mask_host_bbox(state, object_id) {
-                    union = union_bbox(union, host_bbox);
-                }
-                if let Some(host_bbox) = snap.and_then(|(_, _, _, m)| m) {
-                    union = union_bbox(union, host_bbox);
-                }
-                return DirtySet::geometry(
-                    union,
-                    format!(
-                        "{reason}: {object_id}{}",
-                        if union != bbox {
-                            "（含旧位置）"
-                        } else {
-                            ""
-                        }
-                    ),
-                );
-            }
-        }
-        return dirty_for_layer(
-            state,
-            Some(object.layer_id.as_str()),
-            format!("{reason}: {object_id} 包围盒未知"),
-        );
-    }
-    if let Some(bbox) = snap.and_then(|(b_in, raw, _, _)| b_in.or(raw)) {
-        let mut union = bbox;
-        if let Some(host_bbox) = mask_host_bbox(state, object_id) {
-            union = union_bbox(union, host_bbox);
-        }
-        if let Some(host_bbox) = snap.and_then(|(_, _, _, m)| m) {
-            union = union_bbox(union, host_bbox);
-        }
-        return DirtySet::geometry(union, format!("{reason}: {object_id} 已删除"));
-    }
-    DirtySet::whole_document(state, format!("{reason}: {object_id} 状态中不存在"))
-}
-
-fn dirty_for_tombstone_snap(
-    state: &DocumentState,
-    previous: &PreviousDirtySnapshot,
-    atom: &Atom,
-) -> DirtySet {
-    if let Some(object_id) = atom.object_id() {
-        let snap = match previous {
-            PreviousDirtySnapshot::ObjectTombstone {
-                object_id: snap_id,
-                layer_id,
-                bbox,
-                mask_host_objects,
-                mask_host_bbox,
-            } if snap_id == object_id => Some((
-                layer_id.as_deref(),
-                *bbox,
-                mask_host_objects,
-                *mask_host_bbox,
-            )),
-            _ => None,
-        };
-        let layer_id = snap
-            .and_then(|(lid, _, _, _)| lid.map(str::to_owned))
-            .or_else(|| {
-                state
-                    .objects
-                    .get(object_id)
-                    .map(|object| object.layer_id.clone())
-            });
-        let mut objects: BTreeSet<ObjectId> = std::iter::once(object_id.to_owned()).collect();
-        let mut bbox: Option<Bbox> = snap
-            .and_then(|(_, b, _, _)| b)
-            .or_else(|| state.objects.get(object_id).and_then(object_bbox));
-        if let Some(layer_id) = &layer_id {
-            for sibling in state.objects_in_layer(layer_id) {
-                objects.insert(sibling.id.clone());
-                if let Some(candidate) = object_bbox(sibling) {
-                    bbox = Some(match bbox {
-                        Some(current) => current.union(&candidate),
-                        None => candidate,
-                    });
-                }
-            }
-            if let Some(layer_bounds) = layer_bbox(state, layer_id) {
-                bbox = Some(match bbox {
-                    Some(current) => current.union(&layer_bounds),
-                    None => layer_bounds,
-                });
-            }
-        }
-        if !state.masks.is_empty() {
-            for host in mask_host_layers_of(state, object_id) {
-                for hosted in state.objects_in_layer(&host) {
-                    objects.insert(hosted.id.clone());
-                    if let Some(candidate) = object_bbox(hosted) {
-                        bbox = Some(match bbox {
-                            Some(current) => current.union(&candidate),
-                            None => candidate,
-                        });
-                    }
-                }
-                if let Some(bounds) = layer_bbox(state, &host) {
-                    bbox = Some(match bbox {
-                        Some(current) => current.union(&bounds),
-                        None => bounds,
-                    });
-                }
-            }
-        }
-        if let Some((_, _, host_objs, host_bbox)) = snap {
-            objects.extend(host_objs.iter().cloned());
-            if let Some(bounds) = host_bbox {
-                bbox = Some(match bbox {
-                    Some(current) => current.union(&bounds),
-                    None => bounds,
-                });
-            }
-        }
-        DirtySet::structure(objects, bbox, "tombstone 影响整层")
-    } else if let Some(layer_id) = atom.layer_id() {
-        let dirty = dirty_for_layer(state, Some(layer_id), "图层 tombstone".to_owned());
-        if let PreviousDirtySnapshot::LayerTombstone {
-            layer_id: snap_lid,
-            objects,
-            bbox,
-        } = previous
-        {
-            if snap_lid == layer_id {
-                return dirty.union(DirtySet::structure(
-                    objects.clone(),
-                    *bbox,
-                    "图层 tombstone（变更前）",
-                ));
-            }
-        }
-        dirty
-    } else {
-        DirtySet::none()
-    }
-}
-
-fn dirty_for_property_snap(
-    state: &DocumentState,
-    previous: &PreviousDirtySnapshot,
-    atom: &Atom,
-) -> DirtySet {
-    let key = atom
-        .payload
-        .get("key")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if (atom.object_id().is_none() && matches!(key, "name" | "locked"))
-        || (atom.object_id().is_some() && key == "locked")
-    {
-        return DirtySet::none();
-    }
-    let structural = STRUCTURE_PROPERTIES.contains(&key);
-    if !structural {
-        return if atom.object_id().is_some() {
-            dirty_for_object_snap(state, previous, atom, "属性修改")
-        } else {
-            dirty_for_layer(state, atom.layer_id(), format!("属性修改 {key}"))
-        };
-    }
-    if key == "layer_id" && atom.object_id().is_some() {
-        return DirtySet::whole_document(state, "图层归属变更 layer_id");
-    }
-    match atom.object_id() {
-        Some(object_id) => {
-            let seeds: BTreeSet<ObjectId> = std::iter::once(object_id.to_owned()).collect();
-            let closure = structure_closure(state, &seeds);
-            let prev_bboxes = match previous {
-                PreviousDirtySnapshot::StructureProperty { bboxes } => Some(bboxes),
-                _ => None,
-            };
-            let mut bbox: Option<Bbox> = None;
-            for id in &closure {
-                let from_state = state.objects.get(id).and_then(object_bbox);
-                let from_previous = prev_bboxes.and_then(|map| map.get(id).copied());
-                if let Some(candidate) = from_state.or(from_previous) {
-                    bbox = Some(match bbox {
-                        Some(current) => current.union(&candidate),
-                        None => candidate,
-                    });
-                }
-            }
-            if bbox.is_none() {
-                return DirtySet::whole_document(state, format!("结构属性 {key} 无几何线索"));
-            }
-            DirtySet::structure(closure, bbox, format!("结构属性 {key}"))
-        }
-        None => {
-            let layer_id = atom.layer_id();
-            let mut dirty = dirty_for_layer(state, layer_id, format!("结构属性 {key}"));
-            if key == "parent_id" || key == "layer_id" {
-                dirty = DirtySet::whole_document(state, format!("图层归属变更 {key}"));
-            }
-            dirty
-        }
-    }
+    plan_dirty_with_log_core(state, &previous, log, atom)
 }
 
 /// `revert`／`reapply` 链的最大解包层数 ✓（2026-10-28，审计 Batch 2）。
@@ -849,9 +737,9 @@ fn union_bbox(a: yanshi_core::Bbox, b: yanshi_core::Bbox) -> yanshi_core::Bbox {
     yanshi_core::Bbox::new(x, y, right - x, bottom - y)
 }
 
-fn dirty_for_object(
+fn dirty_for_object_core<P: PreviousStateView>(
     state: &DocumentState,
-    previous: Option<&DocumentState>,
+    previous: &P,
     atom: &Atom,
     reason: impl Into<String>,
 ) -> DirtySet {
@@ -859,44 +747,29 @@ fn dirty_for_object(
     let Some(object_id) = atom.object_id() else {
         return dirty_for_layer(state, atom.layer_id(), reason);
     };
+    let (old_bbox_in, old_bbox_raw, old_dependents_bbox, old_mask_host_bbox) =
+        previous.object_previous_info(object_id);
     if let Some(object) = state.objects.get(object_id) {
         if let Some(bbox) = object_bbox_in(state, object) {
             if bbox.w > 0.0 && bbox.h > 0.0 {
-                let old_bbox = previous.and_then(|previous_state| {
-                    previous_state
-                        .objects
-                        .get(object_id)
-                        .and_then(|old| object_bbox_in(previous_state, old))
-                });
-                let union = old_bbox.map(|old| union_bbox(old, bbox)).unwrap_or(bbox);
-                let mut union = union;
+                let mut union = old_bbox_in.map(|old| union_bbox(old, bbox)).unwrap_or(bbox);
                 for dependent in dependents_of(state, object_id) {
-                    if let Some(bbox) = state
+                    if let Some(b) = state
                         .objects
                         .get(&dependent)
-                        .and_then(|object| object_bbox_in(state, object))
+                        .and_then(|o| object_bbox_in(state, o))
                     {
-                        union = union_bbox(union, bbox);
+                        union = union_bbox(union, b);
                     }
                 }
-                if let Some(previous) = previous {
-                    for dependent in dependents_of(previous, object_id) {
-                        if let Some(bbox) = previous
-                            .objects
-                            .get(&dependent)
-                            .and_then(|object| object_bbox_in(previous, object))
-                        {
-                            union = union_bbox(union, bbox);
-                        }
-                    }
+                if let Some(dep_b) = old_dependents_bbox {
+                    union = union_bbox(union, dep_b);
                 }
                 if let Some(host_bbox) = mask_host_bbox(state, object_id) {
                     union = union_bbox(union, host_bbox);
                 }
-                if let Some(previous) = previous {
-                    if let Some(host_bbox) = mask_host_bbox(previous, object_id) {
-                        union = union_bbox(union, host_bbox);
-                    }
+                if let Some(host_bbox) = old_mask_host_bbox {
+                    union = union_bbox(union, host_bbox);
                 }
                 return DirtySet::geometry(
                     union,
@@ -917,19 +790,15 @@ fn dirty_for_object(
             format!("{reason}: {object_id} 包围盒未知"),
         );
     }
-    if let Some(previous) = previous {
-        if let Some(object) = previous.objects.get(object_id) {
-            if let Some(bbox) = object_bbox(object) {
-                let mut union = bbox;
-                if let Some(host_bbox) = mask_host_bbox(state, object_id) {
-                    union = union_bbox(union, host_bbox);
-                }
-                if let Some(host_bbox) = mask_host_bbox(previous, object_id) {
-                    union = union_bbox(union, host_bbox);
-                }
-                return DirtySet::geometry(union, format!("{reason}: {object_id} 已删除"));
-            }
+    if let Some(bbox) = old_bbox_in.or(old_bbox_raw) {
+        let mut union = bbox;
+        if let Some(host_bbox) = mask_host_bbox(state, object_id) {
+            union = union_bbox(union, host_bbox);
         }
+        if let Some(host_bbox) = old_mask_host_bbox {
+            union = union_bbox(union, host_bbox);
+        }
+        return DirtySet::geometry(union, format!("{reason}: {object_id} 已删除"));
     }
     DirtySet::whole_document(state, format!("{reason}: {object_id} 状态中不存在"))
 }
@@ -1081,26 +950,23 @@ fn dirty_for_layer(
     }
 }
 
-fn dirty_for_tombstone(
+fn dirty_for_tombstone_core<P: PreviousStateView>(
     state: &DocumentState,
-    previous: Option<&DocumentState>,
+    previous: &P,
     atom: &Atom,
 ) -> DirtySet {
     if let Some(object_id) = atom.object_id() {
-        let layer_id = previous
-            .and_then(|previous| previous.objects.get(object_id))
-            .map(|object| object.layer_id.clone())
-            .or_else(|| {
-                state
-                    .objects
-                    .get(object_id)
-                    .map(|object| object.layer_id.clone())
-            });
+        let (prev_lid, prev_bbox, prev_host_objs, prev_host_bbox) =
+            previous.tombstone_object_previous(object_id);
+        let layer_id = prev_lid.or_else(|| {
+            state
+                .objects
+                .get(object_id)
+                .map(|object| object.layer_id.clone())
+        });
         let mut objects: BTreeSet<ObjectId> = std::iter::once(object_id.to_owned()).collect();
-        let mut bbox: Option<Bbox> = previous
-            .and_then(|previous| previous.objects.get(object_id))
-            .and_then(object_bbox)
-            .or_else(|| state.objects.get(object_id).and_then(object_bbox));
+        let mut bbox: Option<Bbox> =
+            prev_bbox.or_else(|| state.objects.get(object_id).and_then(object_bbox));
         if let Some(layer_id) = &layer_id {
             for sibling in state.objects_in_layer(layer_id) {
                 objects.insert(sibling.id.clone());
@@ -1118,9 +984,9 @@ fn dirty_for_tombstone(
                 });
             }
         }
-        for source in [Some(state), previous].into_iter().flatten() {
-            for host in mask_host_layers_of(source, object_id) {
-                for hosted in source.objects_in_layer(&host) {
+        if !state.masks.is_empty() {
+            for host in mask_host_layers_of(state, object_id) {
+                for hosted in state.objects_in_layer(&host) {
                     objects.insert(hosted.id.clone());
                     if let Some(candidate) = object_bbox(hosted) {
                         bbox = Some(match bbox {
@@ -1129,7 +995,7 @@ fn dirty_for_tombstone(
                         });
                     }
                 }
-                if let Some(bounds) = layer_bbox(source, &host) {
+                if let Some(bounds) = layer_bbox(state, &host) {
                     bbox = Some(match bbox {
                         Some(current) => current.union(&bounds),
                         None => bounds,
@@ -1137,27 +1003,18 @@ fn dirty_for_tombstone(
                 }
             }
         }
+        objects.extend(prev_host_objs);
+        if let Some(bounds) = prev_host_bbox {
+            bbox = Some(match bbox {
+                Some(current) => current.union(&bounds),
+                None => bounds,
+            });
+        }
         DirtySet::structure(objects, bbox, "tombstone 影响整层")
     } else if let Some(layer_id) = atom.layer_id() {
         let dirty = dirty_for_layer(state, Some(layer_id), "图层 tombstone".to_owned());
-        if let Some(previous) = previous {
-            let objects: BTreeSet<ObjectId> = previous
-                .objects
-                .values()
-                .filter(|object| object.layer_id == layer_id)
-                .map(|object| object.id.clone())
-                .collect();
-            let bbox = previous
-                .objects
-                .values()
-                .filter(|object| object.layer_id == layer_id)
-                .filter_map(object_bbox)
-                .reduce(|a, b| a.union(&b));
-            dirty.union(DirtySet::structure(
-                objects,
-                bbox,
-                "图层 tombstone（变更前）",
-            ))
+        if let Some(prev_dirty) = previous.tombstone_layer_previous(layer_id) {
+            dirty.union(prev_dirty)
         } else {
             dirty
         }
@@ -1166,9 +1023,9 @@ fn dirty_for_tombstone(
     }
 }
 
-fn dirty_for_property(
+fn dirty_for_property_core<P: PreviousStateView>(
     state: &DocumentState,
-    previous: Option<&DocumentState>,
+    previous: &P,
     atom: &Atom,
 ) -> DirtySet {
     let key = atom
@@ -1184,7 +1041,7 @@ fn dirty_for_property(
     let structural = STRUCTURE_PROPERTIES.contains(&key);
     if !structural {
         return if atom.object_id().is_some() {
-            dirty_for_object(state, previous, atom, "属性修改")
+            dirty_for_object_core(state, previous, atom, "属性修改")
         } else {
             dirty_for_layer(state, atom.layer_id(), format!("属性修改 {key}"))
         };
@@ -1199,9 +1056,7 @@ fn dirty_for_property(
             let mut bbox: Option<Bbox> = None;
             for id in &closure {
                 let from_state = state.objects.get(id).and_then(object_bbox);
-                let from_previous = previous
-                    .and_then(|p| p.objects.get(id))
-                    .and_then(object_bbox);
+                let from_previous = previous.structure_object_bbox(id);
                 if let Some(candidate) = from_state.or(from_previous) {
                     bbox = Some(match bbox {
                         Some(current) => current.union(&candidate),
