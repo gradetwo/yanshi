@@ -3238,7 +3238,7 @@ pub(super) fn write_smart_sample(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             walk
         };
         let (x0s, y0s) = walk[0];
-        let (x1s, y1s) = *walk.last().unwrap();
+        let (x1s, y1s) = walk.last().copied().unwrap_or((lx1, ly1));
         let (c0, _, _) = sample_ref(x0s, y0s);
         let (c1, _, _) = sample_ref(x1s, y1s);
         let dl = (srgb_f32_l(c1[0], c1[1], c1[2]) - srgb_f32_l(c0[0], c0[1], c0[2])).abs();
