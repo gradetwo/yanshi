@@ -438,6 +438,32 @@ fn plan_dirty_core<P: PreviousStateView>(
             DirtySet::whole_document(state, "create_selection 改变后续对象的渲染范围")
         }
         AtomKind::CreateMask | AtomKind::CreateStyle => DirtySet::none(),
+        AtomKind::UpdateMask => {
+            if let Some(patch) = atom.payload.get("patch") {
+                let is_replace = patch.get("op").and_then(Value::as_str) == Some("replace_all");
+                if !is_replace {
+                    if let Some(arr) = patch.get("bbox").and_then(Value::as_array) {
+                        if arr.len() == 4 {
+                            if let (Some(x), Some(y), Some(w), Some(h)) = (
+                                arr[0].as_f64(),
+                                arr[1].as_f64(),
+                                arr[2].as_f64(),
+                                arr[3].as_f64(),
+                            ) {
+                                if w > 0.0 && h > 0.0 {
+                                    return DirtySet::geometry(
+                                        Bbox::new(x, y, w, h),
+                                        "update_mask 局部蒙版涂抹",
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            DirtySet::whole_document(state, "update_mask 更新蒙版")
+        }
+        AtomKind::DeleteMask => DirtySet::whole_document(state, "delete_mask 删除蒙版"),
         AtomKind::Tombstone
             if atom.payload.get("selection_id").is_some()
                 || atom.payload.get("mask_id").is_some()

@@ -11,10 +11,11 @@ impl Drop for Cleanup {
     }
 }
 
-fn fresh_workspace(doc_w: u32, doc_h: u32) -> Workspace {
+fn fresh_workspace(root: &std::path::Path, doc_w: u32, doc_h: u32) -> Workspace {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-    let mut workspace =
-        Workspace::in_memory(DocumentSettings::default()).with_assets_dir(Some(assets));
+    let mut workspace = Workspace::with_file_store(root.to_path_buf(), DocumentSettings::default())
+        .expect("临时工作区应当能建")
+        .with_assets_dir(Some(assets));
     workspace
         .create_document(
             NewDocument::new("doc_ss6", doc_w, doc_h),
@@ -171,20 +172,25 @@ fn luma_correlation(a: &[f64], b: &[f64]) -> f64 {
 
 #[test]
 fn smart_sample_report_case_no_vertical_stripes() {
-    let dir = std::env::temp_dir();
-    let ref_full = dir.join("yanshi-smartsample-report6-full-ref.png");
-    let ref_small = dir.join("yanshi-smartsample-report6-small-ref.png");
-    let export_full = dir.join("yanshi-smartsample-report6-full-export.png");
-    let _cleanup_ref_full = Cleanup(ref_full.clone());
-    let _cleanup_ref_small = Cleanup(ref_small.clone());
+    let base =
+        std::env::temp_dir().join(format!("yanshi-smartsample-report6-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let root_full = base.join("full");
+    let root_small = base.join("small");
+    std::fs::create_dir_all(&root_full).expect("创建 full 工作区目录");
+    std::fs::create_dir_all(&root_small).expect("创建 small 工作区目录");
+    let _cleanup_base = common::DirCleanup(base.clone());
+    let ref_full = root_full.join("full-ref.png");
+    let ref_small = root_small.join("small-ref.png");
+    let export_full = std::env::temp_dir().join("yanshi-smartsample-report6-full-export.png");
     let _cleanup_export_full = Cleanup(export_full.clone());
     std::fs::write(&ref_full, reference_png(1620, 1920)).expect("参考图应当能落盘");
     std::fs::write(&ref_small, reference_png(810, 960)).expect("参考图应当能落盘");
 
-    let mut ws_full = fresh_workspace(1620, 1920);
+    let mut ws_full = fresh_workspace(&root_full, 1620, 1920);
     let strokes_full = run_report_case(&mut ws_full, &ref_full.display().to_string(), 1620, 1920);
 
-    let mut ws_small = fresh_workspace(810, 960);
+    let mut ws_small = fresh_workspace(&root_small, 810, 960);
     let strokes_small = run_report_case(&mut ws_small, &ref_small.display().to_string(), 810, 960);
 
     let (w, h, rgba) = export_rgba(&mut ws_full, &export_full.display().to_string());
