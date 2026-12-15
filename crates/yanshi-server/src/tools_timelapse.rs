@@ -91,8 +91,144 @@ fn output_size(doc_w: u32, doc_h: u32, width_cap: u32) -> (u32, u32) {
     )
 }
 
-fn flatten_to_rgb24(rgba: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(rgba.len() / 4 * 3);
+#[derive(Debug, Clone)]
+struct TimelineSegment {
+    from_pct: f64,
+    to_pct: f64,
+    weight: f64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct TimelapseExtras {
+    hold_frames: usize,
+    resume_from_frame: usize,
+    show_cursor: bool,
+}
+
+fn parse_timeline_segments(args: &Value) -> Result<Option<Vec<TimelineSegment>>> {
+    let Some(raw) = args.get("timeline_segments") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let arr = raw.as_array().ok_or_else(|| {
+        crate::tools::err_detail!(
+            InvalidArgument,
+            "timeline_segments 必须是数组：[{from_pct, to_pct, weight}, ...]"
+        )
+    })?;
+    if arr.is_empty() {
+        crate::tools::bail_invalid!("timeline_segments 不能为空数组");
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let from_pct = item
+            .get("from_pct")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| {
+                crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("timeline_segments[{idx}].from_pct 必须是 0..1 数值")
+                )
+            })?
+            .clamp(0.0, 1.0);
+        let to_pct = item
+            .get("to_pct")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| {
+                crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("timeline_segments[{idx}].to_pct 必须是 0..1 数值")
+                )
+            })?
+            .clamp(0.0, 1.0);
+        let weight = item.get("weight").and_then(Value::as_f64).ok_or_else(|| {
+            crate::tools::err_detail!(
+                InvalidArgument,
+                format!("timeline_segments[{idx}].weight 必须是正数")
+            )
+        })?;
+        if to_pct <= from_pct || weight <= 0.0 || !weight.is_finite() {
+            crate::tools::bail_invalid!(
+                "timeline_segments[{idx}] 非法：要求 to_pct > from_pct 且 weight > 0"
+            );
+        }
+        out.push(TimelineSegment {
+            from_pct,
+            to_pct,
+            weight,
+        });
+    }
+    Ok(Some(out))
+}
+
+fn plan_capture_counts_advanced(
+    total_atoms: usize,
+    step: usize,
+    max_frames: usize,
+    segments: Option<&[TimelineSegment]>,
+    easing: Option<&str>,
+) -> Vec<usize> {
+    if total_atoms == 0 {
+        return Vec::new();
+    }
+    if segments.is_none() && matches!(easing, None | Some("linear")) {
+        return plan_capture_counts(total_atoms, step);
+    }
+    let target_frames = total_atoms
+        .div_ceil(step.max(1))
+        .clamp(1, max_frames.max(1));
+    let mut set = BTreeSet::new();
+    if let Some(segs) = segments {
+        let total_w: f64 = segs.iter().map(|s| s.weight).sum();
+        for seg in segs {
+            let n = ((target_frames as f64 * (seg.weight / total_w)).round() as usize).max(1);
+            let start_a = (seg.from_pct * total_atoms as f64).floor() as usize;
+            let end_a = (seg.to_pct * total_atoms as f64).ceil() as usize;
+            let span = end_a.saturating_sub(start_a).max(1);
+            for i in 1..=n {
+                let pos = start_a + ((i as f64 / n as f64) * span as f64).round() as usize;
+                set.insert(pos.clamp(1, total_atoms));
+            }
+        }
+    } else if easing == Some("front_loaded") {
+        let segs = [
+            TimelineSegment {
+                from_pct: 0.0,
+                to_pct: 0.15,
+                weight: 0.30,
+            },
+            TimelineSegment {
+                from_pct: 0.15,
+                to_pct: 0.60,
+                weight: 0.40,
+            },
+            TimelineSegment {
+                from_pct: 0.60,
+                to_pct: 1.0,
+                weight: 0.30,
+            },
+        ];
+        return plan_capture_counts_advanced(total_atoms, step, max_frames, Some(&segs), None);
+    } else if easing == Some("ease_in_out") {
+        for i in 1..=target_frames {
+            let u = i as f64 / target_frames as f64;
+            let warped = u * u * (3.0 - 2.0 * u);
+            let pos = (warped * total_atoms as f64).round() as usize;
+            set.insert(pos.clamp(1, total_atoms));
+        }
+    }
+    set.insert(total_atoms);
+    set.into_iter().collect()
+}
+
+fn flatten_to_rgb24_into(rgba: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    let needed = rgba.len() / 4 * 3;
+    if out.capacity() < needed {
+        out.reserve(needed - out.len());
+    }
     for pixel in rgba.chunks_exact(4) {
         let alpha = pixel[3] as u32;
         if alpha == 255 {
@@ -106,7 +242,78 @@ fn flatten_to_rgb24(rgba: &[u8]) -> Vec<u8> {
             }
         }
     }
+}
+
+#[cfg(test)]
+fn flatten_to_rgb24(rgba: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    flatten_to_rgb24_into(rgba, &mut out);
     out
+}
+
+/// Feat-5: 在 RGB24 帧上绘制轻量笔尖指示环与微运笔残影。
+fn draw_cursor_overlay(
+    rgb: &mut [u8],
+    width: u32,
+    height: u32,
+    cursor: (f64, f64),
+    prev_cursor: Option<(f64, f64)>,
+) {
+    let w = width as i32;
+    let h = height as i32;
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let blend_px = |buf: &mut [u8], px: i32, py: i32, cr: u8, cg: u8, cb: u8, alpha: f32| {
+        if px < 0 || py < 0 || px >= w || py >= h || alpha <= 0.0 {
+            return;
+        }
+        let off = ((py * w + px) * 3) as usize;
+        if off + 2 >= buf.len() {
+            return;
+        }
+        let a = alpha.clamp(0.0, 1.0);
+        let inv = 1.0 - a;
+        buf[off] = (buf[off] as f32 * inv + cr as f32 * a).round() as u8;
+        buf[off + 1] = (buf[off + 1] as f32 * inv + cg as f32 * a).round() as u8;
+        buf[off + 2] = (buf[off + 2] as f32 * inv + cb as f32 * a).round() as u8;
+    };
+
+    if let Some((px0, py0)) = prev_cursor {
+        let dx = cursor.0 - px0;
+        let dy = cursor.1 - py0;
+        let dist = (dx * dx + dy * dy).sqrt();
+        if dist >= 3.0 && dist <= (width as f64 * 0.35) {
+            let steps = (dist as i32).clamp(4, 120);
+            for s in 1..steps {
+                let t = s as f64 / steps as f64;
+                let tx = (px0 + dx * t).round() as i32;
+                let ty = (py0 + dy * t).round() as i32;
+                let a = (0.35 * t) as f32;
+                blend_px(rgb, tx, ty, 255, 255, 255, a);
+                blend_px(rgb, tx + 1, ty, 40, 40, 40, a * 0.5);
+            }
+        }
+    }
+
+    let radius = (width as f64 / 220.0).clamp(5.0, 11.0) as f32;
+    let cx = cursor.0.round() as i32;
+    let cy = cursor.1.round() as i32;
+    let r_ceil = (radius + 2.0).ceil() as i32;
+    for dy in -r_ceil..=r_ceil {
+        for dx in -r_ceil..=r_ceil {
+            let d = ((dx * dx + dy * dy) as f32).sqrt();
+            if (d - radius).abs() <= 1.2 {
+                let w_a = (1.0 - (d - radius).abs() / 1.2) * 0.85;
+                blend_px(rgb, cx + dx, cy + dy, 255, 255, 255, w_a);
+            } else if (d - (radius - 1.5)).abs() <= 1.0 {
+                let k_a = (1.0 - (d - (radius - 1.5)).abs()) * 0.75;
+                blend_px(rgb, cx + dx, cy + dy, 24, 24, 24, k_a);
+            } else if d <= 1.6 {
+                blend_px(rgb, cx + dx, cy + dy, 255, 255, 255, 0.75);
+            }
+        }
+    }
 }
 
 fn ffmpeg_args(
@@ -367,6 +574,7 @@ fn replay_frames(
         capture_counts,
         out_w,
         out_h,
+        &TimelapseExtras::default(),
         cancel,
         on_progress,
         sink,
@@ -382,6 +590,7 @@ fn replay_frames_owned(
     capture_counts: &BTreeSet<usize>,
     out_w: u32,
     out_h: u32,
+    extras: &TimelapseExtras,
     cancel: Option<&std::sync::atomic::AtomicBool>,
     on_progress: &mut dyn FnMut(usize, usize),
     sink: &mut dyn FnMut(&[u8]) -> Result<()>,
@@ -405,6 +614,10 @@ fn replay_frames_owned(
     let mut frame: Option<(u32, u32, Vec<u8>)> = None;
     let mut pending: Option<Bbox> = None;
     let mut pending_full = true;
+    let mut last_dirty_center: Option<(f64, f64)> = None;
+    let mut prev_cursor: Option<(f64, f64)> = None;
+    let mut rgb_buf: Vec<u8> = Vec::new();
+    let mut capture_index: usize = 0;
     let mut segment: Vec<Atom> = Vec::new();
     let mut segment_kinds: Vec<&'static str> = Vec::new();
     let mut segment_start = 0usize;
@@ -460,6 +673,7 @@ fn replay_frames_owned(
                                 match seg_outcome.dirty_bbox {
                                     Some([x, y, w, h]) => {
                                         let dirty = Bbox::new(x, y, w, h);
+                                        last_dirty_center = Some((x + w * 0.5, y + h * 0.5));
                                         pending = Some(match pending {
                                             Some(previous) => union_bbox(previous, dirty),
                                             None => dirty,
@@ -531,6 +745,11 @@ fn replay_frames_owned(
         }
         pending = None;
         pending_full = false;
+        let current_capture_idx = capture_index;
+        capture_index += 1;
+        if current_capture_idx < extras.resume_from_frame {
+            continue;
+        }
         let (_, _, buffer) = frame.as_ref().expect("抓帧前帧缓冲必然已建");
         let scaled_owned;
         let scaled: &[u8] = if doc_w == out_w && doc_h == out_h {
@@ -552,9 +771,42 @@ fn replay_frames_owned(
             })?;
             scaled_owned.as_slice()
         };
-        sink(&flatten_to_rgb24(scaled))?;
+        flatten_to_rgb24_into(scaled, &mut rgb_buf);
+        let clean_last_rgb = if is_last && extras.hold_frames > 0 && extras.show_cursor {
+            Some(rgb_buf.clone())
+        } else {
+            None
+        };
+        if extras.show_cursor {
+            if let Some((cx, cy)) = last_dirty_center {
+                let sx = cx * (out_w as f64 / doc_w.max(1) as f64);
+                let sy = cy * (out_h as f64 / doc_h.max(1) as f64);
+                draw_cursor_overlay(&mut rgb_buf, out_w, out_h, (sx, sy), prev_cursor);
+                prev_cursor = Some((sx, sy));
+            }
+        }
+        sink(&rgb_buf)?;
         outcome.frames += 1;
-        on_progress(outcome.frames, capture_counts.len());
+        on_progress(
+            outcome.frames,
+            capture_counts
+                .len()
+                .saturating_sub(extras.resume_from_frame),
+        );
+        // B-03: 每 60 帧按块释放 scratch 瞬态缓存，防止 4K 重放内存峰值持续增长
+        if outcome.frames % 60 == 0 {
+            scratch.clear_transient_caches();
+        }
+        if is_last && extras.hold_frames > 0 {
+            let hold_rgb = clean_last_rgb.as_deref().unwrap_or(&rgb_buf);
+            for _ in 0..extras.hold_frames {
+                if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                    return Err(crate::tools::err_detail!(Conflict, "过程视频导出已取消"));
+                }
+                sink(hold_rgb)?;
+                outcome.frames += 1;
+            }
+        }
     }
     outcome.missing_body = missing_body_hashes.len();
     outcome.missing_derived = missing_derived_hashes.len();
@@ -591,21 +843,54 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         .unwrap_or(DEFAULT_MAX_FRAMES)
         .max(1);
     let run_async = args.get("async").and_then(Value::as_bool).unwrap_or(false);
+    let timeline_segments = parse_timeline_segments(args)?;
+    let easing = optional_str(args, "easing");
+    if let Some(ref e) = easing {
+        if !matches!(e.as_str(), "linear" | "front_loaded" | "ease_in_out") {
+            crate::tools::bail_invalid!(
+                "未知 easing「{e}」⇒ 可用：linear / front_loaded / ease_in_out"
+            );
+        }
+    }
+    let hold_end_sec = args
+        .get("hold_end_sec")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 30.0);
+    let hold_frames = if hold_end_sec > 0.0 {
+        (hold_end_sec * fps as f64).round() as usize
+    } else {
+        0
+    };
+    let resume_from_frame = optional_count(args, "resume_from_frame")?.unwrap_or(0) as usize;
+    let show_cursor = args
+        .get("show_cursor")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let extras = TimelapseExtras {
+        hold_frames,
+        resume_from_frame,
+        show_cursor,
+    };
 
     let (atoms, store, settings, source_w, source_h) = {
-        let document = ctx.workspace.document(&doc_id).ok_or_else(|| {
+        let document = ctx.workspace.document_mut(&doc_id).map_err(|_| {
             crate::tools::err_detail!(
                 ReferenceNotFound,
                 format!("文档 {doc_id} 未打开 ⇒ 无法导出过程视频")
             )
         })?;
+        // B-03: 导出前释放主文档渲染/区域瞬态缓存，防止同进程 4K 双倍内存占用触发 OOM / EOF
+        document.clear_transient_caches();
         let state = document.state();
+        let atoms_vec = document.log().atoms().to_vec();
+        let (w, h) = (state.width, state.height);
         (
-            document.log().atoms().to_vec(),
+            atoms_vec,
             ctx.workspace.store(),
             ctx.workspace.settings().clone(),
-            state.width,
-            state.height,
+            w,
+            h,
         )
     };
     if atoms.len() <= 1 {
@@ -622,7 +907,15 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
 
     let total = atoms.len();
     let step = compute_step(total, frame_every, duration_sec, fps, max_frames);
-    let capture: BTreeSet<usize> = plan_capture_counts(total, step).into_iter().collect();
+    let capture: BTreeSet<usize> = plan_capture_counts_advanced(
+        total,
+        step,
+        max_frames,
+        timeline_segments.as_deref(),
+        easing.as_deref(),
+    )
+    .into_iter()
+    .collect();
     let (out_w, out_h) = output_size(source_w, source_h, width_cap);
 
     let tmp_path = path.with_extension("part.mp4");
@@ -666,15 +959,18 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
                     out_h,
                     source_w,
                     source_h,
+                    &extras,
                     &tmp_path,
                     &bg_path,
                     started,
                     Some(live.cancel_flag()),
                     &mut |done, planned| {
+                        let pct = ((done as f64 / planned.max(1) as f64) * 100.0).min(100.0);
                         live.set_progress(json!({
                             "phase": "render",
                             "frames_done": done,
                             "frames_total": planned,
+                            "percent": (pct * 10.0).round() / 10.0,
                         }));
                     },
                 );
@@ -721,6 +1017,7 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
                     "phase": "render",
                     "frames_done": done,
                     "frames_total": planned,
+                    "percent": (((done as f64 / planned.max(1) as f64) * 100.0).min(100.0) * 10.0).round() / 10.0,
                 }),
                 ctx.now,
             );
@@ -741,6 +1038,7 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         out_h,
         source_w,
         source_h,
+        &extras,
         &tmp_path,
         &path,
         started,
@@ -779,6 +1077,7 @@ fn encode_timelapse_to_disk(
     out_h: u32,
     source_w: u32,
     source_h: u32,
+    extras: &TimelapseExtras,
     tmp_path: &std::path::Path,
     path: &std::path::Path,
     started: std::time::Instant,
@@ -795,6 +1094,7 @@ fn encode_timelapse_to_disk(
         capture,
         out_w,
         out_h,
+        extras,
         cancel,
         on_progress,
         &mut write_frame,
@@ -821,6 +1121,9 @@ fn encode_timelapse_to_disk(
         "job_id": job_id,
         "job_status": "committed",
         "frames": outcome.frames,
+        "hold_frames": extras.hold_frames,
+        "show_cursor": extras.show_cursor,
+        "resume_from_frame": extras.resume_from_frame,
         "atoms": total,
         "step": step,
         "fps": fps,
@@ -1333,5 +1636,80 @@ mod tests {
             "MCP 重放全分辨率应用原子、没有原子级 shrink ⇒ shrink_ms 恒为 0\
              （帧 resample 对应二进制的 scale 段，不在这三段内）"
         );
+    }
+
+    #[test]
+    fn front_loaded_and_segments_allocate_more_frames_to_early_atoms() {
+        let total = 1000;
+        let linear = plan_capture_counts_advanced(total, 10, 100, None, Some("linear"));
+        let front = plan_capture_counts_advanced(total, 10, 100, None, Some("front_loaded"));
+        let early_linear = linear.iter().filter(|&&n| n <= 150).count();
+        let early_front = front.iter().filter(|&&n| n <= 150).count();
+        assert!(
+            early_front > early_linear,
+            "front_loaded should allocate more frames to first 15%: front={early_front}, linear={early_linear}"
+        );
+        assert_eq!(front.last().copied(), Some(total));
+    }
+
+    #[test]
+    fn hold_end_resume_and_cursor_overlay_work_without_ffmpeg() {
+        let store: std::sync::Arc<dyn yanshi_core::BlobStore> =
+            std::sync::Arc::new(yanshi_core::blob::MemoryBlobStore::new());
+        let mut atoms = vec![
+            Atom::new(
+                AtomKind::CreateDocument,
+                "a",
+                "s",
+                json!({"width": 64, "height": 64, "background": {"r": 255, "g": 255, "b": 255, "a": 255}}),
+            ),
+            Atom::new(
+                AtomKind::CreateLayer,
+                "a",
+                "s",
+                json!({"layer_id": "L1", "name": "paint"}),
+            ),
+        ];
+        for i in 0..6 {
+            atoms.push(rect_atom(
+                "L1",
+                &format!("r{i}"),
+                (i * 8) as f64,
+                16.0,
+                12.0,
+                12.0,
+                40,
+            ));
+        }
+        let capture: BTreeSet<usize> = [4, 6, 8].into_iter().collect();
+        let extras = TimelapseExtras {
+            hold_frames: 2,
+            resume_from_frame: 1,
+            show_cursor: true,
+        };
+        let mut captured = Vec::new();
+        let outcome = replay_frames_owned(
+            atoms,
+            store,
+            DocumentSettings::default(),
+            "doc_tl_ext·scratch",
+            &capture,
+            64,
+            64,
+            &extras,
+            None,
+            &mut |_, _| {},
+            &mut |rgb| {
+                captured.push(rgb.to_vec());
+                Ok(())
+            },
+        )
+        .expect("replay with extras");
+        // 3 planned frames - 1 skipped by resume_from_frame + 2 hold_frames = 4 emitted frames
+        assert_eq!(outcome.frames, 4);
+        assert_eq!(captured.len(), 4);
+        // The two hold frames must be clean (identical to each other) and differ from the cursor-overlaid active frame
+        assert_eq!(captured[2], captured[3]);
+        assert_ne!(captured[1], captured[2]);
     }
 }

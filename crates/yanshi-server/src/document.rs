@@ -2688,6 +2688,12 @@ impl Document {
         self.renderer.cache_mut().evict_outside_viewport(viewport)
     }
 
+    /// B-03: 释放所有可重建的渲染/区域瞬态缓存（如导出 4K 过程视频前或重放期间按块释放内存，避免峰值 OOM）。
+    pub fn clear_transient_caches(&mut self) {
+        self.renderer.clear_all_caches();
+        self.region_cache.clear();
+    }
+
     /// **★ 取"最新可用的快照"（待办 ① 的加载路径要用 ✓，2026-10-15 ✓）★**
     pub fn latest_usable_snapshot(&self) -> Option<&yanshi_core::Snapshot> {
         self.snapshots.latest_usable()

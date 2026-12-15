@@ -1177,6 +1177,11 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("crf", Integer, false, "libx264 质量（缺省 20，0~51，越小越清晰、文件越大）"),
             param!("max_frames", Integer, false, "帧数上限（缺省 1800）：帧数将超时自动加大步长（过程仍完整、只是更粗），绝不截断过程"),
                     param!("async", Boolean, false, "true ⇒ 在后台线程重放并编码，立即返回 job_id（避免阻塞单线程 MCP；用 get_job 查进度、cancel_job 取消）；缺省 false（同步完成）"),
+            param!("timeline_segments", Array, false, "分段变速时间轴：[{from_pct, to_pct, weight}, ...]（如前 15% 原子分配 30% 帧数），与 easing 二选一"),
+            param!("easing", String, false, "非线性抽帧曲线：linear（缺省）/ front_loaded（前 15% 起稿给 30% 时长）/ ease_in_out（首尾放慢、中段加速）"),
+            param!("hold_end_sec", Number, false, "视频末尾定格展示成品的秒数（0..30，缺省 0；推荐 2.0）"),
+            param!("resume_from_frame", Integer, false, "断点续导起始帧索引（缺省 0；跳过前面已编码帧的缩放与写盘，保留完整画布状态）"),
+            param!("show_cursor", Boolean, false, "true ⇒ 在活动作画帧叠加轻量笔尖指示环与微运笔残影（末尾定格帧自动隐藏）；缺省 false"),
         ]),
     tool!("try_stroke", Core, false, "试一笔：算出这一笔的效果但**不写入文档**（不产生原子、不改 seq、不改文件）⇒ 看一眼满意再 commit", &[
             param!("layer_id", String, false, "落在哪个图层（只用于取该图的上下文，不写入）；无 `based_on` 时必填"),

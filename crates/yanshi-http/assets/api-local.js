@@ -439,7 +439,7 @@ const P2_TOOL_SPECS = {
   export_project: [0, [["path","s",0],["doc_id","s",0],["include_bitmaps","b",0],["blob_bundle_mode","s",0]]],
   export_psd_layers: [0, [["filename","s",0],["output_path","s",0]]],
   export_svg: [0, [["path","s",1],["validate","b",0],["flatten_opacity","b",0]]],
-  export_timelapse: [0, [["path","s",1],["doc_id","s",0],["fps","i",0],["frame_every","i",0],["duration_sec","n",0],["width","i",0],["crf","i",0],["max_frames","i",0]]],
+  export_timelapse: [0, [["path","s",1],["doc_id","s",0],["fps","i",0],["frame_every","i",0],["duration_sec","n",0],["width","i",0],["crf","i",0],["max_frames","i",0],["async","b",0],["timeline_segments","a",0],["easing","s",0],["hold_end_sec","n",0],["resume_from_frame","i",0],["show_cursor","b",0]]],
   extend_canvas: [1, [["margins","o",1]]],
   fill: [1, [["label","s",0],["group_id","s",0],["layer_id","s",1],["data","o",1],["object_id","s",0]]],
   fill_region: [1, [["layer_id","s",1],["shape","o",1],["feather","n",0],["color","x",0],["opacity","n",0],["texture","x",0]]],
