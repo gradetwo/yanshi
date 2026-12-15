@@ -317,4 +317,39 @@ mod tests {
         assert_eq!(extracted.stdout, vec![1, 2, 3]);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn fuzz_read_tar_never_panics_on_arbitrary_or_mutated_bytes() {
+        let valid = write_tar(&[TarEntry {
+            path: "doc/meta.json".to_owned(),
+            bytes: b"{\"ok\":true}".to_vec(),
+        }]);
+        let mut seed: u64 = 0x94D0_49BB_1331_11EB;
+        let next_u64 = |s: &mut u64| -> u64 {
+            *s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = *s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        for step in (0..=valid.len()).step_by(37) {
+            let _ = read_tar(&valid[..step]);
+        }
+        for i in 0..200 {
+            let buf: Vec<u8> = if i % 2 == 0 {
+                let mut m = valid.clone();
+                for _ in 0..4 {
+                    let pos = (next_u64(&mut seed) as usize) % m.len();
+                    m[pos] ^= (next_u64(&mut seed) & 0xFF) as u8;
+                }
+                m
+            } else {
+                let len = (next_u64(&mut seed) % 1536) as usize;
+                (0..len)
+                    .map(|_| (next_u64(&mut seed) & 0xFF) as u8)
+                    .collect()
+            };
+            let _ = read_tar(&buf);
+        }
+    }
 }

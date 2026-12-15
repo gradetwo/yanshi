@@ -494,4 +494,28 @@ mod tests {
             "截断应失败"
         );
     }
+
+    #[test]
+    fn fuzz_decode_jpeg_never_panics_on_arbitrary_or_mutated_bytes() {
+        let mut seed: u64 = 0xD1B5_4A32_D192_ED03;
+        let next_u64 = |s: &mut u64| -> u64 {
+            *s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = *s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        for i in 0..256 {
+            let len = (next_u64(&mut seed) % 256) as usize;
+            let mut buf: Vec<u8> = (0..len)
+                .map(|_| (next_u64(&mut seed) & 0xFF) as u8)
+                .collect();
+            if i % 2 == 0 && buf.len() >= 4 {
+                buf[0] = 0xFF;
+                buf[1] = 0xD8;
+                buf[2] = 0xFF;
+            }
+            let _ = decode_jpeg(&buf);
+        }
+    }
 }

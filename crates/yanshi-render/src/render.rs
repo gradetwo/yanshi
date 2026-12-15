@@ -1086,7 +1086,7 @@ pub struct Renderer {
     vector_raster: std::sync::Mutex<crate::vector::VectorRasterCache>,
 
     /// **对象内容指纹缓存**：键为 `(对象 id, current_version)`，值为 [`object_fingerprint`] 的结果。
-    fp_cache: std::sync::Mutex<std::collections::HashMap<FingerprintCacheKey, String>>,
+    fp_cache: std::sync::RwLock<std::collections::HashMap<FingerprintCacheKey, String>>,
     /// **对象前置工作缓存**（#1 第一期，见 [`crate::prep_cache`]）：解析后图元＋包围盒，
     prep_cache: std::sync::Mutex<crate::prep_cache::PrepCache>,
     /// 前置缓存开关：构造时读 `YANSHI_PREP_CACHE`（`0` ⇒ 关），
@@ -1529,7 +1529,7 @@ impl Renderer {
             below: std::sync::Mutex::new(None),
             above: std::sync::Mutex::new(None),
             vector_raster: std::sync::Mutex::new(crate::vector::VectorRasterCache::new()),
-            fp_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+            fp_cache: std::sync::RwLock::new(std::collections::HashMap::new()),
             prep_cache: std::sync::Mutex::new(crate::prep_cache::PrepCache::new()),
             prep_cache_enabled: crate::prep_cache::prep_cache_enabled_from_env(),
             vector_raster_cache_enabled: std::env::var_os("YANSHI_VECTOR_RASTER_CACHE")
@@ -1561,7 +1561,7 @@ impl Renderer {
             below: std::sync::Mutex::new(None),
             above: std::sync::Mutex::new(None),
             vector_raster: std::sync::Mutex::new(crate::vector::VectorRasterCache::new()),
-            fp_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+            fp_cache: std::sync::RwLock::new(std::collections::HashMap::new()),
             prep_cache: std::sync::Mutex::new(crate::prep_cache::PrepCache::new()),
             prep_cache_enabled: crate::prep_cache::prep_cache_enabled_from_env(),
             vector_raster_cache_enabled: std::env::var_os("YANSHI_VECTOR_RASTER_CACHE")
@@ -2003,40 +2003,66 @@ impl Renderer {
     }
 
     /// 对象内容指纹（带缓存）：命中时直接复用已算的指纹串，跳过整份 `data` 的 JSON 序列化。
+    fn ensure_fp_cache_populated(&self, layers_objs: &[&[&Object]]) {
+        let mut all_cached = true;
+        if let Ok(cache) = self.fp_cache.read() {
+            'scan: for objs in layers_objs {
+                for &o in *objs {
+                    if let Some(version) = &o.current_version {
+                        let matrix = o.transform.matrix.map(f64::to_bits);
+                        let lookup: (&str, &str, [u64; 6]) =
+                            (o.id.as_str(), version.as_str(), matrix);
+                        if !cache.contains_key(&lookup as &dyn FingerprintKeyLookup) {
+                            all_cached = false;
+                            break 'scan;
+                        }
+                    }
+                }
+            }
+        } else {
+            return;
+        }
+        if all_cached {
+            return;
+        }
+        if let Ok(mut cache) = self.fp_cache.write() {
+            for objs in layers_objs {
+                for &o in *objs {
+                    if let Some(version) = &o.current_version {
+                        let matrix = o.transform.matrix.map(f64::to_bits);
+                        let lookup: (&str, &str, [u64; 6]) =
+                            (o.id.as_str(), version.as_str(), matrix);
+                        if !cache.contains_key(&lookup as &dyn FingerprintKeyLookup) {
+                            if cache.len() >= 65_536 {
+                                cache.clear();
+                            }
+                            let fp = object_fingerprint(o);
+                            cache.insert(
+                                FingerprintCacheKey {
+                                    id: o.id.clone(),
+                                    version: version.clone(),
+                                    matrix,
+                                },
+                                fp,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn build_layer_sig(
         layer: &yanshi_core::Layer,
         layer_objs: &[&Object],
         state: &DocumentState,
-        fp_cache: &mut Option<
-            std::sync::MutexGuard<'_, std::collections::HashMap<FingerprintCacheKey, String>>,
-        >,
+        fp_cache: Option<&std::collections::HashMap<FingerprintCacheKey, String>>,
     ) -> String {
         use std::borrow::Cow;
         use std::fmt::Write as _;
 
         let mut fps: Vec<Cow<'_, str>> = Vec::with_capacity(layer_objs.len());
-        if let Some(cache) = fp_cache.as_deref_mut() {
-            // 第一遍确保所有带版本对象都在缓存中，避免后续借用与插入冲突。
-            for &o in layer_objs {
-                if let Some(version) = &o.current_version {
-                    let matrix = o.transform.matrix.map(f64::to_bits);
-                    let lookup: (&str, &str, [u64; 6]) = (o.id.as_str(), version.as_str(), matrix);
-                    if !cache.contains_key(&lookup as &dyn FingerprintKeyLookup) {
-                        if cache.len() >= 65_536 {
-                            cache.clear();
-                        }
-                        let fp = object_fingerprint(o);
-                        cache.insert(
-                            FingerprintCacheKey {
-                                id: o.id.clone(),
-                                version: version.clone(),
-                                matrix,
-                            },
-                            fp,
-                        );
-                    }
-                }
-            }
+        if let Some(cache) = fp_cache {
             for &o in layer_objs {
                 if let Some(version) = &o.current_version {
                     let matrix = o.transform.matrix.map(f64::to_bits);
@@ -2633,13 +2659,40 @@ impl Renderer {
         let need_below_sig = split > 0 && (cacheable || probe_path.is_some());
         let need_above_sig = above_wanted && split + 1 < visible_layers.len();
         let (sig, above_sig) = if need_below_sig || need_above_sig {
-            let mut fp_cache_guard = self.fp_cache.lock().ok();
+            let below_objs: Vec<_> = if need_below_sig {
+                visible_layers[..split]
+                    .iter()
+                    .map(|&layer| scene.layer_objects_or_collect(state, layer.id.as_str()))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let above_objs: Vec<_> = if need_above_sig {
+                visible_layers[split + 1..]
+                    .iter()
+                    .map(|&layer| scene.layer_objects_or_collect(state, layer.id.as_str()))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let all_slices: Vec<&[&Object]> = below_objs
+                .iter()
+                .chain(above_objs.iter())
+                .map(|objs| objs.as_ref())
+                .collect();
+            self.ensure_fp_cache_populated(&all_slices);
+            let fp_cache_guard = self.fp_cache.read().ok();
             let sig = if need_below_sig {
                 visible_layers[..split]
                     .iter()
-                    .map(|&layer| {
-                        let objs = scene.layer_objects_or_collect(state, layer.id.as_str());
-                        Self::build_layer_sig(layer, objs.as_ref(), state, &mut fp_cache_guard)
+                    .zip(below_objs.iter())
+                    .map(|(&layer, objs)| {
+                        Self::build_layer_sig(
+                            layer,
+                            objs.as_ref(),
+                            state,
+                            fp_cache_guard.as_deref(),
+                        )
                     })
                     .collect()
             } else {
@@ -2648,9 +2701,14 @@ impl Renderer {
             let above_sig = if need_above_sig {
                 visible_layers[split + 1..]
                     .iter()
-                    .map(|&layer| {
-                        let objs = scene.layer_objects_or_collect(state, layer.id.as_str());
-                        Self::build_layer_sig(layer, objs.as_ref(), state, &mut fp_cache_guard)
+                    .zip(above_objs.iter())
+                    .map(|(&layer, objs)| {
+                        Self::build_layer_sig(
+                            layer,
+                            objs.as_ref(),
+                            state,
+                            fp_cache_guard.as_deref(),
+                        )
                     })
                     .collect()
             } else {
@@ -12646,7 +12704,7 @@ mod tests {
         let store = MemoryBlobStore::new();
         let mut r = renderer();
         let first = r.render_document(&state, &store).unwrap();
-        assert_eq!(r.fp_cache.lock().unwrap().len(), 2, "两对象指纹都应进缓存");
+        assert_eq!(r.fp_cache.read().unwrap().len(), 2, "两对象指纹都应进缓存");
         let second = r.render_document(&state, &store).unwrap();
         assert_eq!(
             first.pixel(8, 4),

@@ -983,4 +983,42 @@ mod png_bench {
         let short = zlib_of(&[0u8; 8]);
         assert!(decode_png(&crafted_png(64, 64, 6, &short)).is_none());
     }
+
+    #[test]
+    fn fuzz_decode_png_never_panics_on_arbitrary_or_mutated_bytes() {
+        let valid = encode_png(4, 4, &[128u8; 4 * 4 * 4]).expect("encode valid png");
+        let mut seed: u64 = 0x517cc1b727220a95;
+        let next_u64 = |s: &mut u64| -> u64 {
+            *s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = *s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        // Truncations of valid PNG
+        for cut in 0..=valid.len() {
+            let _ = decode_png(&valid[..cut]);
+        }
+        // Bit-flipped mutations of valid PNG + arbitrary byte streams
+        for i in 0..256 {
+            let mut buf = if i % 2 == 0 {
+                let mut m = valid.clone();
+                let flips = (next_u64(&mut seed) % 6) as usize + 1;
+                for _ in 0..flips {
+                    let pos = (next_u64(&mut seed) as usize) % m.len();
+                    m[pos] ^= (next_u64(&mut seed) & 0xFF) as u8;
+                }
+                m
+            } else {
+                let len = (next_u64(&mut seed) % 256) as usize;
+                (0..len)
+                    .map(|_| (next_u64(&mut seed) & 0xFF) as u8)
+                    .collect()
+            };
+            if i % 8 == 0 && buf.len() >= 8 {
+                buf[..8].copy_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+            }
+            let _ = decode_png(&buf);
+        }
+    }
 }

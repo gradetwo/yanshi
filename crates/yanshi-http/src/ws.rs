@@ -529,4 +529,26 @@ mod tests {
             .collect();
         assert_eq!(total, payload);
     }
+
+    #[test]
+    fn fuzz_read_frame_never_panics_on_arbitrary_or_truncated_bytes() {
+        let mut seed: u64 = 0xA076_1D64_78BD_642F;
+        let next_u64 = |s: &mut u64| -> u64 {
+            *s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = *s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        for _ in 0..300 {
+            let len = (next_u64(&mut seed) % 128) as usize;
+            let buf: Vec<u8> = (0..len)
+                .map(|_| (next_u64(&mut seed) & 0xFF) as u8)
+                .collect();
+            let mut cur = std::io::Cursor::new(&buf);
+            let _ = read_frame(&mut cur);
+            let mut cur_any = std::io::Cursor::new(&buf);
+            let _ = read_frame_any(&mut cur_any);
+        }
+    }
 }
