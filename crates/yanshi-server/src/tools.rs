@@ -2052,6 +2052,7 @@ use tools_medium_strokes::*;
 
 #[path = "tools_query.rs"]
 mod tools_query;
+pub use tools_query::nearest_tool_names;
 use tools_query::*;
 
 #[path = "tools_shapes.rs"]
