@@ -595,6 +595,159 @@ fn paint_and_commit_brush_segment(
             }
         }
     }
+    // Feat-4a: 原生锁定透明像素（Alpha Lock）—— 仅在图层已有不透明像素处落墨，不向透明区扩张
+    let (layer_alpha_lock, doc_w_i32, doc_h_i32) = ctx
+        .workspace
+        .document(&ctx.doc_id)
+        .map(|doc| {
+            let st = doc.state();
+            let locked = st
+                .layers
+                .get(&layer_id)
+                .map(|layer| layer.alpha_lock)
+                .unwrap_or(false);
+            (locked, st.width as i32, st.height as i32)
+        })
+        .unwrap_or((false, 0, 0));
+    if layer_alpha_lock && width > 0 && height > 0 && doc_w_i32 > 0 && doc_h_i32 > 0 {
+        let cx0 = x0.max(0);
+        let cy0 = y0.max(0);
+        let cx1 = (x0 + width as i32).min(doc_w_i32);
+        let cy1 = (y0 + height as i32).min(doc_h_i32);
+        if cx1 > cx0 && cy1 > cy0 {
+            let lock_bbox = yanshi_core::Bbox::new(
+                f64::from(cx0),
+                f64::from(cy0),
+                f64::from(cx1 - cx0),
+                f64::from(cy1 - cy0),
+            );
+            if let Ok((lw, lh, layer_rgba)) =
+                ctx.workspace
+                    .render_region_layer_rgba(&ctx.doc_id, lock_bbox, &layer_id)
+            {
+                let (lw_usize, lh_usize) = (lw as usize, lh as usize);
+                for sy in 0..height {
+                    let doc_y = y0 + sy as i32;
+                    for sx in 0..width {
+                        let doc_x = x0 + sx as i32;
+                        let dst_i = (sy * width + sx) * 4;
+                        let dst_a = if doc_x >= cx0 && doc_y >= cy0 {
+                            let lx = (doc_x - cx0) as usize;
+                            let ly = (doc_y - cy0) as usize;
+                            if lx < lw_usize && ly < lh_usize {
+                                layer_rgba
+                                    .get((ly * lw_usize + lx) * 4 + 3)
+                                    .copied()
+                                    .unwrap_or(0)
+                            } else {
+                                0
+                            }
+                        } else {
+                            0
+                        };
+                        if dst_a == 0 {
+                            rgba[dst_i] = 0;
+                            rgba[dst_i + 1] = 0;
+                            rgba[dst_i + 2] = 0;
+                            rgba[dst_i + 3] = 0;
+                        } else if dst_a < 255 && rgba[dst_i + 3] > 0 {
+                            rgba[dst_i + 3] =
+                                ((u16::from(rgba[dst_i + 3]) * u16::from(dst_a) + 127) / 255) as u8;
+                        }
+                    }
+                }
+            }
+        } else {
+            rgba.fill(0);
+        }
+    }
+
+    // Feat-4b: 原生留白液（Protect Highlights / Masking Fluid）—— 按画布当前亮度阈值保护高光留白区
+    let protect_highlights_threshold = args
+        .get("protect_highlights")
+        .and_then(|v| {
+            v.as_f64()
+                .or_else(|| v.as_bool().map(|b| if b { 0.88 } else { 0.0 }))
+        })
+        .unwrap_or(0.0);
+    if protect_highlights_threshold > 0.0
+        && width > 0
+        && height > 0
+        && doc_w_i32 > 0
+        && doc_h_i32 > 0
+    {
+        let threshold = protect_highlights_threshold.clamp(0.05, 1.0);
+        let feather = 0.06_f64;
+        let cx0 = x0.max(0);
+        let cy0 = y0.max(0);
+        let cx1 = (x0 + width as i32).min(doc_w_i32);
+        let cy1 = (y0 + height as i32).min(doc_h_i32);
+        if cx1 > cx0 && cy1 > cy0 {
+            let mask_bbox = yanshi_core::Bbox::new(
+                f64::from(cx0),
+                f64::from(cy0),
+                f64::from(cx1 - cx0),
+                f64::from(cy1 - cy0),
+            );
+            if let Ok((mw, mh, canvas_rgba)) =
+                ctx.workspace.render_region_raw(&ctx.doc_id, mask_bbox)
+            {
+                let (mw_usize, mh_usize) = (mw as usize, mh as usize);
+                for sy in 0..height {
+                    let doc_y = y0 + sy as i32;
+                    if doc_y < cy0 {
+                        continue;
+                    }
+                    let my = (doc_y - cy0) as usize;
+                    if my >= mh_usize {
+                        continue;
+                    }
+                    for sx in 0..width {
+                        let dst_i = (sy * width + sx) * 4;
+                        if rgba[dst_i + 3] == 0 {
+                            continue;
+                        }
+                        let doc_x = x0 + sx as i32;
+                        if doc_x < cx0 {
+                            continue;
+                        }
+                        let mx = (doc_x - cx0) as usize;
+                        if mx >= mw_usize {
+                            continue;
+                        }
+                        let bg_i = (my * mw_usize + mx) * 4;
+                        if bg_i + 2 >= canvas_rgba.len() {
+                            continue;
+                        }
+                        let lum = (0.2126 * f64::from(canvas_rgba[bg_i])
+                            + 0.7152 * f64::from(canvas_rgba[bg_i + 1])
+                            + 0.0722 * f64::from(canvas_rgba[bg_i + 2]))
+                            / 255.0;
+                        if lum >= threshold {
+                            rgba[dst_i] = 0;
+                            rgba[dst_i + 1] = 0;
+                            rgba[dst_i + 2] = 0;
+                            rgba[dst_i + 3] = 0;
+                        } else if lum > threshold - feather {
+                            let t = ((lum - (threshold - feather)) / feather).clamp(0.0, 1.0);
+                            let smooth = t * t * (3.0 - 2.0 * t);
+                            let keep = 1.0 - smooth;
+                            rgba[dst_i + 3] = (f64::from(rgba[dst_i + 3]) * keep)
+                                .round()
+                                .clamp(0.0, 255.0)
+                                as u8;
+                            if rgba[dst_i + 3] == 0 {
+                                rgba[dst_i] = 0;
+                                rgba[dst_i + 1] = 0;
+                                rgba[dst_i + 2] = 0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let composite = ctx.workspace.store().put(&rgba)?;
     ctx.time(Phase::Raster, composite_started);
     let mut import_args = json!({

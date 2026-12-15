@@ -141,7 +141,22 @@ pub fn render_dab_into(
             let raw_noise = (splitmix64(&mut state) >> 40) as f32 / 16_777_215.0;
             let paper_tooth = 1.0 - tooth_scale * raw_noise;
             let flow = 0.9 + 0.1 * libm::sinf(angle * 5.0 + seed_f32);
-            let coverage = (pigment_base * deposit * paper_tooth * flow).clamp(0.0, 1.0);
+            // Feat-1: 干笔飞白（dry-brush flying-white）：低湿度 + 纸纹时，纸面高点跳过落墨形成自然飞白丝纹
+            let dry_factor = ((0.25 - wetness) / 0.25).clamp(0.0, 1.0) * texture;
+            let flying_white = if dry_factor > 0.01 {
+                let grain_wave = 0.5 + 0.5 * libm::sinf(dx * 0.45 + dy * 0.15 + seed_f32 * 0.3);
+                let tooth_height = raw_noise * 0.65 + grain_wave * 0.35;
+                let cutoff = 1.0 - dry_factor * 0.58;
+                if tooth_height > cutoff {
+                    0.0
+                } else {
+                    1.0 - dry_factor * 0.25 * (tooth_height / cutoff.max(0.05))
+                }
+            } else {
+                1.0
+            };
+            let coverage =
+                (pigment_base * deposit * paper_tooth * flow * flying_white).clamp(0.0, 1.0);
             row[index] = r_u8;
             row[index + 1] = g_u8;
             row[index + 2] = b_u8;
