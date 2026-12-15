@@ -801,19 +801,19 @@ impl Document {
             });
         }
 
-        let appended = self
-            .log
-            .by_seq(seq)
-            .cloned()
-            .ok_or_else(|| internal("刚追加的原子不在日志中"))?;
-
         let fold_started = std::time::Instant::now();
         let base = std::mem::replace(&mut self.state, DocumentState::empty());
-        let folded: StateAt = match self.folder.fold_append_with_log(&self.log, base, &appended) {
-            yanshi_core::FoldAppend::Applied(folded) => folded,
-            yanshi_core::FoldAppend::NotApplicable(mut base) => {
-                self.folder
-                    .fold_from(&self.log, &mut base, self.log.head_seq())?
+        let folded: StateAt = {
+            let appended = self
+                .log
+                .by_seq(seq)
+                .ok_or_else(|| internal("刚追加的原子不在日志中"))?;
+            match self.folder.fold_append_with_log(&self.log, base, appended) {
+                yanshi_core::FoldAppend::Applied(folded) => folded,
+                yanshi_core::FoldAppend::NotApplicable(mut base) => {
+                    self.folder
+                        .fold_from(&self.log, &mut base, self.log.head_seq())?
+                }
             }
         };
         let prev_version = self.state_version;
@@ -837,9 +837,18 @@ impl Document {
             .saturating_add(fold_started.elapsed().as_micros() as u64);
 
         let dirty_started = std::time::Instant::now();
-        let dirty = plan_dirty_with_snapshot(&self.state, &previous, &self.log, &appended);
-        let dirty_tiles = self.apply_dirty_or_incremental(&appended, &dirty, prev_version)?;
-        let preview_dirty = if dirty_tiles.is_empty() && atom_cannot_change_pixels(appended.kind) {
+        let (dirty, atom_kind) = {
+            let appended = self
+                .log
+                .by_seq(seq)
+                .ok_or_else(|| internal("刚追加的原子不在日志中"))?;
+            (
+                plan_dirty_with_snapshot(&self.state, &previous, &self.log, appended),
+                appended.kind,
+            )
+        };
+        let dirty_tiles = self.apply_dirty_or_incremental(seq, &dirty, prev_version)?;
+        let preview_dirty = if dirty_tiles.is_empty() && atom_cannot_change_pixels(atom_kind) {
             PreviewDirty::Clean
         } else {
             planned_preview_dirty(&dirty)
@@ -849,22 +858,33 @@ impl Document {
             .dirty_us
             .saturating_add(dirty_started.elapsed().as_micros() as u64);
 
-        self.broadcaster.publish_atom(&appended);
+        let (job_session, atom_changeset_id) = {
+            let appended = self
+                .log
+                .by_seq(seq)
+                .ok_or_else(|| internal("刚追加的原子不在日志中"))?;
+            self.broadcaster.publish_atom(appended);
+            let session = if appended.is_heavy() {
+                Some(appended.session.clone())
+            } else {
+                None
+            };
+            let cs = if changeset_id.is_none() {
+                appended.changeset_id.clone()
+            } else {
+                None
+            };
+            (session, cs)
+        };
         if !dirty_tiles.is_empty() {
             self.broadcaster
                 .publish_tiles(self.renderer.grid().tile_size(), &dirty_tiles);
         }
 
-        let job_id = if appended.is_heavy() {
-            let job = self.jobs.submit(
-                appended.kind.as_str(),
-                appended.session.clone(),
-                yanshi_core::now_ms(),
-            );
-            Some(job)
-        } else {
-            None
-        };
+        let job_id = job_session.map(|session| {
+            self.jobs
+                .submit(atom_kind.as_str(), session, yanshi_core::now_ms())
+        });
 
         let mut snapshotted = false;
         if self.log.head_seq().saturating_sub(self.last_snapshot_seq)
@@ -891,7 +911,7 @@ impl Document {
             atom_id,
             seq,
             duplicate: false,
-            changeset_id: changeset_id.or_else(|| appended.changeset_id.clone()),
+            changeset_id: changeset_id.or(atom_changeset_id),
             head_seq: self.log.head_seq(),
             dirty_kind: dirty_kind_str(&dirty),
             dirty_bbox: dirty.bbox.map(|bbox| [bbox.x, bbox.y, bbox.w, bbox.h]),
@@ -1184,25 +1204,34 @@ impl Document {
         };
         let outcome = self.log.append(atom)?;
         let seq = outcome.seq();
-        let appended = self
-            .log
-            .by_seq(seq)
-            .cloned()
-            .ok_or_else(|| internal("系统原子未进入日志"))?;
         let base = std::mem::replace(&mut self.state, DocumentState::empty());
-        let folded: StateAt = match self.folder.fold_append_with_log(&self.log, base, &appended) {
-            yanshi_core::FoldAppend::Applied(folded) => folded,
-            yanshi_core::FoldAppend::NotApplicable(mut base) => {
-                self.folder
-                    .fold_from(&self.log, &mut base, self.log.head_seq())?
+        let folded: StateAt = {
+            let appended = self
+                .log
+                .by_seq(seq)
+                .ok_or_else(|| internal("系统原子未进入日志"))?;
+            match self.folder.fold_append_with_log(&self.log, base, appended) {
+                yanshi_core::FoldAppend::Applied(folded) => folded,
+                yanshi_core::FoldAppend::NotApplicable(mut base) => {
+                    self.folder
+                        .fold_from(&self.log, &mut base, self.log.head_seq())?
+                }
             }
         };
         self.state = folded.state;
         self.bump_state_version();
-        let dirty = plan_dirty_with_snapshot(&self.state, &previous, &self.log, &appended);
+        let dirty = {
+            let appended = self
+                .log
+                .by_seq(seq)
+                .ok_or_else(|| internal("系统原子未进入日志"))?;
+            plan_dirty_with_snapshot(&self.state, &previous, &self.log, appended)
+        };
         let tiles = self.renderer.apply_dirty(&self.state, &dirty);
         self.invalidate_complete_tiles(&dirty, &tiles);
-        self.broadcaster.publish_atom(&appended);
+        if let Some(appended) = self.log.by_seq(seq) {
+            self.broadcaster.publish_atom(appended);
+        }
         if !tiles.is_empty() {
             self.broadcaster
                 .publish_tiles(self.renderer.grid().tile_size(), &tiles);
@@ -1260,11 +1289,15 @@ impl Document {
 
     fn apply_dirty_or_incremental(
         &mut self,
-        appended: &Atom,
+        seq: Seq,
         dirty: &DirtySet,
         prev_version: u64,
     ) -> Result<Vec<TileKey>> {
         if !self.complete_tiles.is_empty() {
+            let appended = self
+                .log
+                .by_seq(seq)
+                .ok_or_else(|| internal("刚追加的原子不在日志中"))?;
             if dirty.kind == DirtyKind::Geometry && appended.kind == AtomKind::DrawStroke {
                 if let Some(oid) = appended.object_id() {
                     if let Some(obj) = self.state.objects.get(oid) {
