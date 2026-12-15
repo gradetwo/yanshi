@@ -36,6 +36,8 @@ pub struct FileStore {
 }
 
 struct WriteLock {
+    /// 持有 OS 级劝告文件锁的句柄（`File::try_lock`）；进程异常退出时由内核自动释放。
+    _file: std::fs::File,
     path: PathBuf,
 }
 
@@ -110,66 +112,68 @@ fn acquire_write_lock(root: &Path) -> Result<std::sync::Arc<WriteLock>> {
     let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let lock_path = root.join(WRITE_LOCK_FILE);
     let own_pid = std::process::id();
-    for _ in 0..8 {
-        if let Some(live) = HELD_WRITE_LOCKS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&key)
-            .and_then(std::sync::Weak::upgrade)
-        {
-            return Ok(live);
-        }
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-        {
-            Ok(mut file) => {
-                use std::io::Write as _;
-                let _ = writeln!(file, "{own_pid}");
-                let _ = file.sync_all();
-                drop(file);
-                let guard = std::sync::Arc::new(WriteLock {
-                    path: lock_path.clone(),
-                });
-                HELD_WRITE_LOCKS
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(key, std::sync::Arc::downgrade(&guard));
-                return Ok(guard);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                match read_lock_holder(&lock_path) {
-                    Some(pid) if pid == own_pid => {
-                        std::thread::sleep(std::time::Duration::from_millis(25));
-                        continue;
-                    }
-                    Some(pid) if process_alive(pid) => {
-                        return Err(crate::tools::err_detail!(Conflict, format!("根目录 {} 已被进程 {pid} 占用：同一 root 同一时间只许一个写进程 ⇒ 请先停掉那个进程再开这一个；若那个进程已不存在却还报错，删掉 {} 后重试", root.display(), lock_path.display() )));
-                    }
-                    _ => {
-                        std::thread::sleep(std::time::Duration::from_millis(25));
-                        if let Some(pid) = read_lock_holder(&lock_path) {
-                            if pid != own_pid && process_alive(pid) {
-                                continue;
-                            }
-                        }
-                        let _ = std::fs::remove_file(&lock_path);
-                        continue;
-                    }
+    if let Some(live) = HELD_WRITE_LOCKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+        .and_then(std::sync::Weak::upgrade)
+    {
+        return Ok(live);
+    }
+    let mut file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+    {
+        Ok(f) => f,
+        Err(error) => return Err(io_error(&lock_path, error)),
+    };
+    #[allow(clippy::incompatible_msrv)]
+    match file.try_lock() {
+        Ok(()) => {
+            // 兼容仅写 PID 文件但未持 flock 的旧进程或测试模拟
+            if let Some(pid) = read_lock_holder(&lock_path) {
+                if pid != own_pid && process_alive(pid) {
+                    return Err(crate::tools::err_detail!(
+                        Conflict,
+                        format!(
+                            "根目录 {} 已被进程 {pid} 占用：同一 root 同一时间只许一个写进程 ⇒ 请先停掉那个进程再开这一个；若只需共看可用 yanshi-serve --read-only --watch",
+                            root.display()
+                        )
+                    ));
                 }
             }
-            Err(error) => return Err(io_error(&lock_path, error)),
+            use std::io::{Seek as _, Write as _};
+            let _ = file.set_len(0);
+            let _ = file.seek(std::io::SeekFrom::Start(0));
+            let _ = writeln!(file, "{own_pid}");
+            let _ = file.sync_all();
+            let guard = std::sync::Arc::new(WriteLock {
+                _file: file,
+                path: lock_path.clone(),
+            });
+            HELD_WRITE_LOCKS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(key, std::sync::Arc::downgrade(&guard));
+            Ok(guard)
         }
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let holder = read_lock_holder(&lock_path)
+                .map(|pid| format!("进程 {pid}"))
+                .unwrap_or_else(|| "另一进程".to_owned());
+            Err(crate::tools::err_detail!(
+                Conflict,
+                format!(
+                    "根目录 {} 已被{holder}占用：同一 root 同一时间只许一个写进程 ⇒ 请先停掉那个进程再开这一个；若只需共看可用 yanshi-serve --read-only --watch",
+                    root.display()
+                )
+            ))
+        }
+        Err(std::fs::TryLockError::Error(error)) => Err(io_error(&lock_path, error)),
     }
-    Err(crate::tools::err_detail!(
-        ResourceExhausted,
-        format!(
-            "根目录 {} 的写锁多次重试仍抢不到（{}）⇒ 请确认没有另一进程在用这个 root",
-            root.display(),
-            lock_path.display()
-        )
-    ))
 }
 
 /// 文档元数据（meta.json）。

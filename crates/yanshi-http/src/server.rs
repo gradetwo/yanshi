@@ -243,6 +243,15 @@ impl HttpOptions {
            --version                   显示版本与构建信息\n\
            --help                      显示帮助\n\
          \n\
+         环境变量：\n\
+           YANSHI_API_KEY              对外绑定或签发 owner 令牌时的共享密钥（经 X-Yanshi-Key 头传入）\n\
+           YANSHI_EXPORT_DIR           覆盖默认导出目录（缺省 <root>/exports 或 ./exports）\n\
+           YANSHI_FSYNC                设为 1 开启日志每次落盘 fsync（缺省关闭）\n\
+           YANSHI_MAX_UPLOAD_BYTES     工具导入/工程包体积上限（缺省 256 MiB；HTTP 请求体上限 32 MiB）\n\
+           YANSHI_WS_IDLE_TIMEOUT_SECS WebSocket 空闲读超时秒数（缺省 300）\n\
+           YANSHI_DOC_MEMORY_BUDGET_MB 文档内存预算 MB（缺省 2048）\n\
+           YANSHI_BELOW_SIG_GROUPS     below 合成缓存组数（缺省 2）\n\
+         \n\
          打开 http://127.0.0.1:8080/ 使用 Web 查看器（URL 中的 token 即文档 capability）。\n"
     }
 }

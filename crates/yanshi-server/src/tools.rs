@@ -12700,89 +12700,6 @@ fn write_reopen_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     }))
 }
 
-fn require_owner_for_tokens(ctx: &ToolContext<'_>, action: &str) -> Result<()> {
-    if ctx.role != crate::token::Role::Owner {
-        return Err(err_detail!(
-            PermissionDenied,
-            format!(
-                "{action}只允许 owner；当前角色是 {}（editor/viewer 请让 owner 来操作）",
-                ctx.role.as_str()
-            )
-        ));
-    }
-    Ok(())
-}
-
-fn read_list_tokens(ctx: &ToolContext<'_>) -> Result<Value> {
-    require_owner_for_tokens(ctx, "查看令牌列表")?;
-    let tokens = ctx.workspace.list_tokens(&ctx.doc_id)?;
-    Ok(ok_response(json!({
-        "doc_id": ctx.doc_id,
-        "count": tokens.len(),
-        "tokens": tokens,
-    })))
-}
-
-fn write_issue_token(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    require_owner_for_tokens(ctx, "签发令牌")?;
-    let actor = require_str(args, "actor")?;
-    let role_str = optional_str(args, "role").unwrap_or_else(|| "editor".to_owned());
-    let role = match role_str.as_str() {
-        "owner" => crate::token::Role::Owner,
-        "editor" => crate::token::Role::Editor,
-        "viewer" => crate::token::Role::Viewer,
-        other => {
-            bail_invalid!("未知角色 `{other}` ⇒ 支持 owner / editor / viewer");
-        }
-    };
-    let (token, evicted) = ctx.workspace.issue_token(&ctx.doc_id, &actor, role)?;
-    Ok(ok_response(json!({
-        "doc_id": ctx.doc_id,
-        "actor": actor,
-        "role": role.as_str(),
-        "token": token.as_str(),
-        "evicted_old_tokens": evicted,
-    })))
-}
-
-fn write_revoke_token(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    require_owner_for_tokens(ctx, "吊销令牌")?;
-    let raw_token = optional_str(args, "token");
-    let token_id = optional_str(args, "token_id");
-    let (removed, remaining) = match (raw_token, token_id) {
-        (Some(_), Some(_)) => {
-            bail_invalid!("token 与 token_id 只需提供其中一个");
-        }
-        (Some(raw), None) => {
-            let token = crate::token::CapabilityToken::parse(&raw).map_err(|_| {
-                err_detail!(InvalidArgument, "token 形态不对（应为 64 位小写十六进制）")
-            })?;
-            ctx.workspace.revoke_token(&ctx.doc_id, &token)?
-        }
-        (None, Some(id)) => {
-            let (digest, remaining) = ctx.workspace.revoke_token_by_id(&ctx.doc_id, &id)?;
-            (digest.is_some(), remaining)
-        }
-        (None, None) => {
-            bail_invalid!("缺少参数：请提供 token（明文）或 token_id（可从 list_tokens 获取）");
-        }
-    };
-    if !removed {
-        return Err(err_detail!(
-            ReferenceNotFound,
-            format!(
-                "文档 {} 下没有这个令牌（可能已吊销，或它属于别的文档）",
-                ctx.doc_id
-            )
-        ));
-    }
-    Ok(ok_response(json!({
-        "revoked": true,
-        "doc_id": ctx.doc_id,
-        "remaining_tokens": remaining,
-    })))
-}
-
 fn scatter_next(state: &mut u64) -> f64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
@@ -14959,16 +14876,6 @@ pub(crate) fn payloads_replay_rejection(
     "all_replayable_but_kept"
 }
 
-type ExportResultKey = (String, String, u64, bool, String);
-type ExportResultValue = (Vec<u8>, crate::service::ExportStats);
-const EXPORT_RESULT_CACHE_CAP: usize = 16;
-struct ExportResultCache {
-    map: std::collections::HashMap<ExportResultKey, ExportResultValue>,
-    order: std::collections::VecDeque<ExportResultKey>,
-}
-static EXPORT_RESULT_CACHE: std::sync::OnceLock<std::sync::Mutex<ExportResultCache>> =
-    std::sync::OnceLock::new();
-
 struct AttemptRecord {
     doc_id: String,
     layer_id: String,
@@ -14992,41 +14899,6 @@ static ATTEMPTS: std::sync::OnceLock<std::sync::Mutex<AttemptMap>> = std::sync::
 
 fn attempts() -> &'static std::sync::Mutex<AttemptMap> {
     ATTEMPTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-}
-
-fn export_result_cache() -> &'static std::sync::Mutex<ExportResultCache> {
-    EXPORT_RESULT_CACHE.get_or_init(|| {
-        std::sync::Mutex::new(ExportResultCache {
-            map: std::collections::HashMap::new(),
-            order: std::collections::VecDeque::new(),
-        })
-    })
-}
-
-fn export_result_lookup(key: &ExportResultKey) -> Option<ExportResultValue> {
-    export_result_cache()
-        .lock()
-        .ok()
-        .and_then(|guard| guard.map.get(key).cloned())
-}
-
-fn export_result_remember(key: ExportResultKey, value: ExportResultValue) {
-    if let Ok(mut guard) = export_result_cache().lock() {
-        if let Some(existing) = guard.map.get_mut(&key) {
-            *existing = value;
-            return;
-        }
-        while guard.map.len() >= EXPORT_RESULT_CACHE_CAP {
-            if let Some(oldest) = guard.order.pop_front() {
-                guard.map.remove(&oldest);
-            } else {
-                guard.map.clear();
-                break;
-            }
-        }
-        guard.order.push_back(key.clone());
-        guard.map.insert(key, value);
-    }
 }
 
 const MAX_ATTEMPTS_PER_DOC: usize = 100;
@@ -16777,139 +16649,6 @@ fn write_list_textures(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
         },
         "textures": items,
     }))
-}
-
-fn normalize_lexically(path: &std::path::Path) -> std::path::PathBuf {
-    let mut out = std::path::PathBuf::new();
-    for part in path.components() {
-        match part {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                if !out.pop() {
-                    out.push(std::path::Component::RootDir);
-                }
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-pub(crate) fn export_root_for(workspace_root: Option<&std::path::Path>) -> std::path::PathBuf {
-    std::env::var("YANSHI_EXPORT_DIR")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| match workspace_root {
-            Some(root) => root.join("exports"),
-            None => std::path::PathBuf::from("exports"),
-        })
-}
-
-/// 解析目标路径的规范化形式：沿父目录上溯到最近已存在的祖先做 `canonicalize`（防符号链接逃逸），
-/// 再拼回尚未创建的尾部组件。
-fn canonicalize_with_nonexistent_tail(path: &std::path::Path) -> Result<std::path::PathBuf> {
-    let mut cur = path;
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    while !cur.exists() {
-        let Some(name) = cur.file_name() else {
-            break;
-        };
-        tail.push(name.to_os_string());
-        let Some(parent) = cur.parent() else {
-            break;
-        };
-        cur = parent;
-    }
-    let mut base = std::fs::canonicalize(cur).unwrap_or_else(|_| normalize_lexically(cur));
-    for part in tail.into_iter().rev() {
-        base.push(part);
-    }
-    Ok(base)
-}
-
-fn guarded_output_path(ctx: &ToolContext<'_>, raw: &str) -> Result<std::path::PathBuf> {
-    if ctx.workspace.is_read_only() {
-        return Err(err_detail!(
-            PermissionDenied,
-            format!("工作区处于只读模式（--read-only）⇒ 拒绝向磁盘写出导出文件 {raw}")
-        ));
-    }
-    let candidate = std::path::Path::new(raw);
-    let root = export_root_for(ctx.workspace.root_path());
-    let normalized = normalize_lexically(candidate);
-    if let Err(error) = std::fs::create_dir_all(&root) {
-        return Err(err_detail!(
-            PreconditionFailed,
-            format!(
-                "导出目录 {} 建不出来 ⇒ {error}（可用 YANSHI_EXPORT_DIR 指定一个可写目录）",
-                root.display()
-            )
-        ));
-    }
-    let canonical_root =
-        std::fs::canonicalize(&root).unwrap_or_else(|_| normalize_lexically(&root));
-    let canonical_temp = std::fs::canonicalize(std::env::temp_dir())
-        .unwrap_or_else(|_| normalize_lexically(&std::env::temp_dir()));
-    if normalized.is_absolute() {
-        let canonical_target = canonicalize_with_nonexistent_tail(&normalized)?;
-        let inside = canonical_target.starts_with(&canonical_root)
-            || canonical_target.starts_with(&canonical_temp);
-        if !inside {
-            return Err(err_detail!(
-                PreconditionFailed,
-                format!(
-                    "拒绝写 {raw}：只能写进导出目录（缺省 <root>/exports 或 ./exports，可用 YANSHI_EXPORT_DIR 改）或系统临时目录；当前导出目录：{}",
-                    canonical_root.display()
-                )
-            ));
-        }
-        return Ok(canonical_target);
-    }
-    if candidate
-        .components()
-        .any(|part| matches!(part, std::path::Component::ParentDir))
-    {
-        return Err(err_detail!(
-            PreconditionFailed,
-            format!("拒绝写 {raw}：路径里不许出现 ..（导出目录内的相对路径才行）")
-        ));
-    }
-    let joined = root.join(candidate.strip_prefix("exports").unwrap_or(candidate));
-    let canonical_target = canonicalize_with_nonexistent_tail(&joined)?;
-    if !canonical_target.starts_with(&canonical_root) {
-        return Err(err_detail!(
-            PreconditionFailed,
-            format!(
-                "拒绝写 {raw}：解析符号链接后超出导出目录 {}",
-                canonical_root.display()
-            )
-        ));
-    }
-    Ok(canonical_target)
-}
-
-pub(crate) struct DeleteTargetOnFailure {
-    path: Option<std::path::PathBuf>,
-}
-
-impl DeleteTargetOnFailure {
-    pub(crate) fn new(path: Option<std::path::PathBuf>) -> Self {
-        Self { path }
-    }
-
-    /// 成功时调用：此后 `Drop` 不再删文件。
-    pub(crate) fn disarm(&mut self) {
-        self.path = None;
-    }
-}
-
-impl Drop for DeleteTargetOnFailure {
-    fn drop(&mut self) {
-        if let Some(path) = &self.path {
-            let _ = std::fs::remove_file(path);
-        }
-    }
 }
 
 fn write_revert_group(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
@@ -18937,6 +18676,17 @@ pub(super) fn delta_note() -> &'static str {
 
 #[path = "tools_geometry.rs"]
 mod tools_geometry;
+
+#[path = "tools_tokens.rs"]
+mod tools_tokens;
+use tools_tokens::{read_list_tokens, write_issue_token, write_revoke_token};
+
+#[path = "tools_export_guard.rs"]
+mod tools_export_guard;
+use tools_export_guard::{
+    export_result_lookup, export_result_remember, guarded_output_path, ExportResultKey,
+};
+pub(crate) use tools_export_guard::{export_root_for, DeleteTargetOnFailure};
 use tools_geometry::*;
 
 #[cfg(test)]

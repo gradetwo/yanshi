@@ -1098,13 +1098,13 @@ pub struct Renderer {
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<LayerSpatialIndex>>>,
     /// **跨瓦片/跨平移帧持久化场景快照缓存**（Batch 65）：按调用方单调递增的 `state_version` 命中，
     /// 平移揭露新瓦片时以 `O(L)` 复用空间索引与图层元数据，跳过 `O(N)` 对象扫描、排序与空间索引校验。
-    scene_cache: std::sync::Mutex<Option<std::sync::Arc<CachedScene>>>,
+    scene_cache: std::sync::RwLock<Option<std::sync::Arc<CachedScene>>>,
     /// **交互预览全精度 f32 瓦片工作集**（Batch 66）：仅保留当前预览笔迹触及的 1–4 块瓦片，
     /// 避免跨帧 f16 往返量化误差（与一次性渲染逐字节一致），在 commit/clear/apply_dirty 时清空。
     preview_f32_tiles: std::collections::HashMap<TileKey, Buffer>,
     /// **增量盖章准入判定缓存**（Batch 66）：按 `state_version` 以 `O(1)` 复用整图外扩与每层阻断状态，
     /// 连续落笔时通过 `advance_incremental_eligibility` 递增版本，避免每笔 `O(N)` 扫描。
-    incremental_elig_cache: std::sync::Mutex<Option<IncrementalEligibilityCache>>,
+    incremental_elig_cache: std::sync::RwLock<Option<IncrementalEligibilityCache>>,
     /// **子矩形增量盖章复用暂存缓冲**（Batch 66）：供单笔 `DrawStroke` 子矩形读写复用，零额外堆分配。
     subrect_scratch: Vec<f32>,
     /// **多图层分层增量缓存**（Batch 67）：在非顶层、半透明层或混合模式层上作画时，
@@ -1535,9 +1535,9 @@ impl Renderer {
             vector_raster_cache_enabled: std::env::var_os("YANSHI_VECTOR_RASTER_CACHE")
                 .is_none_or(|v| v != "0"),
             layer_index: std::sync::Mutex::new(std::collections::HashMap::new()),
-            scene_cache: std::sync::Mutex::new(None),
+            scene_cache: std::sync::RwLock::new(None),
             preview_f32_tiles: std::collections::HashMap::new(),
-            incremental_elig_cache: std::sync::Mutex::new(None),
+            incremental_elig_cache: std::sync::RwLock::new(None),
             subrect_scratch: Vec::new(),
             layer_split_cache: None,
             object_drag_split_cache: None,
@@ -1567,9 +1567,9 @@ impl Renderer {
             vector_raster_cache_enabled: std::env::var_os("YANSHI_VECTOR_RASTER_CACHE")
                 .is_none_or(|v| v != "0"),
             layer_index: std::sync::Mutex::new(std::collections::HashMap::new()),
-            scene_cache: std::sync::Mutex::new(None),
+            scene_cache: std::sync::RwLock::new(None),
             preview_f32_tiles: std::collections::HashMap::new(),
-            incremental_elig_cache: std::sync::Mutex::new(None),
+            incremental_elig_cache: std::sync::RwLock::new(None),
             subrect_scratch: Vec::new(),
             layer_split_cache: None,
             object_drag_split_cache: None,
@@ -2110,7 +2110,7 @@ impl Renderer {
     /// 命中同版本场景缓存时以 `O(1)` 返回全局滤镜外扩半径，否则回落 [`Self::filter_padding`]。
     pub fn cached_filter_padding(&self, state: &DocumentState, state_version: u64) -> u32 {
         if state_version != 0 {
-            if let Ok(guard) = self.scene_cache.lock() {
+            if let Ok(guard) = self.scene_cache.read() {
                 if let Some(cached) = guard.as_ref() {
                     if cached.state_version == state_version
                         && cached.only_layer == self.only_layer
@@ -4189,7 +4189,7 @@ impl Renderer {
         state_version: u64,
     ) -> (u32, bool, bool, i64, bool) {
         if state_version != 0 {
-            if let Ok(guard) = self.incremental_elig_cache.lock() {
+            if let Ok(guard) = self.incremental_elig_cache.read() {
                 if let Some(cached) = guard.as_ref() {
                     if cached.state_version == state_version
                         && cached.only_layer == self.only_layer
@@ -4264,7 +4264,7 @@ impl Renderer {
         let any_other_blocked = layer_has_blocking.values().any(|&b| b);
 
         if state_version != 0 {
-            if let Ok(mut guard) = self.incremental_elig_cache.lock() {
+            if let Ok(mut guard) = self.incremental_elig_cache.write() {
                 *guard = Some(IncrementalEligibilityCache {
                     state_version,
                     only_layer: self.only_layer.clone(),
@@ -7792,7 +7792,7 @@ impl Renderer {
 
         // O(1) hit in incremental_elig_cache when state_version matches.
         if state_version != 0 {
-            if let Ok(guard) = self.incremental_elig_cache.lock() {
+            if let Ok(guard) = self.incremental_elig_cache.read() {
                 if let Some(cached) = guard.as_ref() {
                     if cached.state_version == state_version
                         && cached.only_layer == self.only_layer
@@ -7864,7 +7864,7 @@ impl Renderer {
             && layer_max_z.get(layer_id).copied().unwrap_or(i64::MIN) <= z_index;
 
         if state_version != 0 {
-            if let Ok(mut guard) = self.incremental_elig_cache.lock() {
+            if let Ok(mut guard) = self.incremental_elig_cache.write() {
                 *guard = Some(IncrementalEligibilityCache {
                     state_version,
                     only_layer: self.only_layer.clone(),
@@ -7891,7 +7891,7 @@ impl Renderer {
         if prev_version == 0 || new_version == 0 {
             return;
         }
-        if let Ok(mut guard) = self.incremental_elig_cache.lock() {
+        if let Ok(mut guard) = self.incremental_elig_cache.write() {
             if let Some(cached) = guard.as_mut() {
                 if cached.state_version == prev_version
                     && cached.only_layer == self.only_layer
@@ -7916,7 +7916,7 @@ impl Renderer {
         if prev_version == 0 || new_version == 0 {
             return;
         }
-        if let Ok(mut guard) = self.incremental_elig_cache.lock() {
+        if let Ok(mut guard) = self.incremental_elig_cache.write() {
             if let Some(cached) = guard.as_mut() {
                 if cached.state_version == prev_version
                     && cached.only_layer == self.only_layer
@@ -10889,7 +10889,7 @@ impl<'a> PreparedScene<'a> {
         state_version: u64,
     ) -> Self {
         if state_version != 0 && !env_no_layer_index() {
-            if let Ok(guard) = renderer.scene_cache.lock() {
+            if let Ok(guard) = renderer.scene_cache.read() {
                 if let Some(cached) = guard.as_ref() {
                     if cached.state_version == state_version
                         && cached.only_layer == renderer.only_layer
@@ -10969,7 +10969,7 @@ impl<'a> PreparedScene<'a> {
                 global_padding: built.global_padding,
                 has_local_padding: built.has_local_padding,
             };
-            if let Ok(mut guard) = renderer.scene_cache.lock() {
+            if let Ok(mut guard) = renderer.scene_cache.write() {
                 *guard = Some(std::sync::Arc::new(cached));
             }
         }

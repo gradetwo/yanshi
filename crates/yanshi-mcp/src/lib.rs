@@ -8,8 +8,8 @@ use yanshi_server::{Profile, ToolContext, ToolRegistry, ToolsListQuery};
 
 /// MCP 协议版本（与 MCP 规范 2024-11-05 对齐）。
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
-/// 支持协商的 MCP 协议版本列表（UX-04：兼容 2025-03-26 与 2024-11-05）。
-pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 2] = ["2025-03-26", "2024-11-05"];
+/// 支持协商的 MCP 协议版本列表（兼容 2025-06-18、2025-03-26 与 2024-11-05）。
+pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 /// 服务器名。
 pub const SERVER_NAME: &str = "yanshi-mcp";
 /// 服务器版本。
