@@ -165,9 +165,87 @@ pub fn resolve_local_path(
             }
         }
     }
-    let bytes = std::fs::read(&resolved)
+    let bytes = read_file_bounded(&resolved, raw, "文件", cap)?;
+    Ok((bytes, resolved))
+}
+
+/// 带大小上限读取已规范化的本地文件（先看 metadata 再 take(cap + 1)，避免 OOM）。
+pub fn read_file_bounded(resolved: &Path, raw: &str, what: &str, cap: usize) -> Result<Vec<u8>> {
+    let meta = std::fs::metadata(resolved)
         .map_err(|e| crate::tools::err_detail!(InvalidArgument, format!("读不到 {raw}：{e}")))?;
-    check_size("文件", bytes.len(), cap)?;
+    if meta.len() > cap as u64 {
+        return Err(crate::tools::err_detail!(
+            ResourceExhausted,
+            format!("{what} {} 字节超过上限 {cap}", meta.len())
+        ));
+    }
+    let file = std::fs::File::open(resolved)
+        .map_err(|e| crate::tools::err_detail!(InvalidArgument, format!("读不到 {raw}：{e}")))?;
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(cap));
+    file.take(cap as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| crate::tools::err_detail!(InvalidArgument, format!("读不到 {raw}：{e}")))?;
+    check_size(what, bytes.len(), cap)?;
+    Ok(bytes)
+}
+
+/// 工程包输入路径沙箱（供 `verify_package` / `import_project` 共用）：
+/// 只允许位于工作区 `--root`、导出目录（`YANSHI_EXPORT_DIR` / `<root>/exports` / `./exports`）
+/// 或系统临时目录内的文件（经 `canonicalize` 防符号链接逃逸），且强制 `cap` 字节上限。
+pub fn resolve_package_path(
+    raw: &str,
+    workspace_root: Option<&Path>,
+    export_root: &Path,
+    cap: usize,
+) -> Result<(Vec<u8>, PathBuf)> {
+    if raw.trim().is_empty() {
+        return Err(crate::tools::err_detail!(InvalidArgument, "path 不能为空"));
+    }
+    if let Some(scheme) = url_scheme(raw) {
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            format!("工程包 path 只接受本地受限路径，不支持 {scheme}://")
+        ));
+    }
+    let candidate = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else if let Some(root) = workspace_root {
+        let in_root = root.join(raw);
+        if in_root.exists() {
+            in_root
+        } else {
+            export_root.join(raw)
+        }
+    } else {
+        export_root.join(raw)
+    };
+    let resolved = std::fs::canonicalize(&candidate).map_err(|error| {
+        crate::tools::err_detail!(ReferenceNotFound, format!("读不到工程包 {raw}：{error}"))
+    })?;
+    let mut allowed_roots = Vec::new();
+    if let Some(root) = workspace_root {
+        if let Ok(canon) = std::fs::canonicalize(root) {
+            allowed_roots.push(canon);
+        }
+    }
+    if let Ok(canon) = std::fs::canonicalize(export_root) {
+        allowed_roots.push(canon);
+    }
+    if let Ok(canon) = std::fs::canonicalize(std::env::temp_dir()) {
+        allowed_roots.push(canon);
+    }
+    let inside = allowed_roots
+        .iter()
+        .any(|allowed| resolved.starts_with(allowed));
+    if !inside {
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            format!(
+                "拒绝读取 {raw}：工程包必须位于工作区根目录（--root）、导出目录或系统临时目录之内"
+            )
+        ));
+    }
+    let bytes = read_file_bounded(&resolved, raw, "工程包", cap)?;
     Ok((bytes, resolved))
 }
 

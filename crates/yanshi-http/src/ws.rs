@@ -78,6 +78,15 @@ impl Frame {
         }
     }
 
+    /// 构造一帧 WebSocket Ping 控制帧（心跳保活用）。
+    pub fn ping(payload: impl Into<Vec<u8>>) -> Self {
+        Self {
+            fin: true,
+            opcode: OpCode::Ping,
+            payload: payload.into(),
+        }
+    }
+
     /// 控制帧。
     pub fn control(opcode: OpCode, payload: Vec<u8>) -> Self {
         Self {

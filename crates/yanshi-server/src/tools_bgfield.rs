@@ -177,6 +177,7 @@ pub(super) fn write_fit_background_field(ctx: &mut ToolContext<'_>, args: &Value
             samples += 1;
         }
     }
+    #[allow(clippy::needless_range_loop)]
     for i in 0..n {
         for j in (i + 1)..n {
             ata[j][i] = ata[i][j];

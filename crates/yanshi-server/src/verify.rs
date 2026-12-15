@@ -260,6 +260,11 @@ pub fn verify_package_bytes(
     bytes: &[u8],
     is_replayable: &dyn Fn(&Value) -> bool,
 ) -> Result<PackageReport> {
+    crate::file_source::check_size(
+        "工程包",
+        bytes.len(),
+        crate::file_source::max_upload_bytes(),
+    )?;
     let entries = crate::archive::read_tar(bytes)?;
     let atoms_entry = entries.iter().find(|entry| entry.path == "atoms.jsonl");
     let Some(atoms_entry) = atoms_entry else {

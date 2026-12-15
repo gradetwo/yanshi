@@ -1000,10 +1000,22 @@ impl AtomLog {
     /// **GC 根集的 blob 部分 = 全日志原子引用闭包**（设计文档 6.3 / 原则 21）。
     pub fn blob_roots(&self) -> BTreeSet<BlobHash> {
         let mut roots = BTreeSet::new();
-        for atom in &self.atoms {
-            atom.collect_blob_refs(&mut roots);
-        }
+        self.collect_blob_roots_since(0, &mut roots);
         roots
+    }
+
+    /// 增量收集 `seq > after_seq` 的原子引用的 blob，避免每次提交后 O(N) 全扫。
+    pub fn collect_blob_roots_since(&self, after_seq: u64, out: &mut BTreeSet<BlobHash>) {
+        if after_seq == 0 {
+            for atom in &self.atoms {
+                atom.collect_blob_refs(out);
+            }
+            return;
+        }
+        let start = self.atoms.partition_point(|a| a.seq <= after_seq);
+        for atom in &self.atoms[start..] {
+            atom.collect_blob_refs(out);
+        }
     }
 
     /// 引用了指定 blob 的原子（可观测性与排障用）。

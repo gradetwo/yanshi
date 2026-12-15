@@ -167,6 +167,7 @@ pub fn install_panic_hook() {
 
 #[derive(Debug, Clone)]
 struct ToolRecord {
+    doc_id: String,
     tool: String,
     at_ms: i64,
     timings: Value,
@@ -179,8 +180,9 @@ fn tool_ring() -> &'static Mutex<VecDeque<ToolRecord>> {
 }
 
 /// **记下一条工具结果** ✓（由 [`crate::tools::ToolRegistry::call`] 在收口处调用 ✓）。
-pub fn record_tool_result(tool: &str, response: &Value) {
+pub fn record_tool_result(doc_id: &str, tool: &str, response: &Value) {
     let record = ToolRecord {
+        doc_id: doc_id.to_owned(),
         tool: tool.to_owned(),
         at_ms: yanshi_core::now_ms(),
         timings: response.get("timings").cloned().unwrap_or(Value::Null),
@@ -196,10 +198,20 @@ pub fn record_tool_result(tool: &str, response: &Value) {
 
 /// 最近若干条工具结果的 `{tool, at_ms, timings, warnings}` ✓（最新在最后 ✓）。
 pub fn recent_tool_results() -> Vec<Value> {
+    recent_tool_results_filtered(None)
+}
+
+/// 仅返回指定文档的工具结果，避免诊断包跨文档泄露其它文档的调用记录。
+pub fn recent_tool_results_for_doc(doc_id: &str) -> Vec<Value> {
+    recent_tool_results_filtered(Some(doc_id))
+}
+
+fn recent_tool_results_filtered(doc_id: Option<&str>) -> Vec<Value> {
     tool_ring()
         .lock()
         .map(|ring| {
             ring.iter()
+                .filter(|record| doc_id.is_none_or(|wanted| record.doc_id == wanted))
                 .map(|record| {
                     json!({
                         "tool": record.tool,
@@ -667,7 +679,7 @@ pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<Di
     }
 
     let last_render_warnings = workspace.last_render_warnings(doc_id);
-    let recent = recent_tool_results();
+    let recent = recent_tool_results_for_doc(doc_id);
     let recent_warnings: Vec<Value> = recent
         .iter()
         .filter(|record| {

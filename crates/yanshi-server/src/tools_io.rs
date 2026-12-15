@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn write_export_project(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let path = match optional_str(args, "path") {
-        Some(text) => Some(guarded_output_path(&text)?),
+        Some(text) => Some(guarded_output_path(ctx, &text)?),
         None => None,
     };
     let mut delete_on_failure = DeleteTargetOnFailure::new(path.clone());
@@ -233,7 +233,7 @@ pub(super) fn write_export_book_pngs(ctx: &mut ToolContext<'_>, args: &Value) ->
             "doc_ids 不能为空 ⇒ 一本书至少一页"
         ));
     }
-    let dir = guarded_output_path(&require_str(args, "dir")?)?;
+    let dir = guarded_output_path(ctx, &require_str(args, "dir")?)?;
     std::fs::create_dir_all(&dir).map_err(|error| {
         crate::tools::err_detail!(
             PreconditionFailed,
@@ -287,7 +287,7 @@ pub(super) fn write_export_book_pngs(ctx: &mut ToolContext<'_>, args: &Value) ->
 pub(super) fn write_export_png(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let export_explicit_max_px = explicit_max_px(args)?;
     let export_wants_image = wants_return_image(args);
-    let path = guarded_output_path(&require_str(args, "path")?)?;
+    let path = guarded_output_path(ctx, &require_str(args, "path")?)?;
     let mut delete_on_failure = DeleteTargetOnFailure::new(Some(path.clone()));
     let region = match args.get("region") {
         Some(value) if !value.is_null() => parse_bbox(value)?,
@@ -1170,7 +1170,7 @@ fn assess_backdrop(
 
 pub(super) fn write_export_svg(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     use yanshi_render::svg as svgx;
-    let path = guarded_output_path(&require_str(args, "path")?)?;
+    let path = guarded_output_path(ctx, &require_str(args, "path")?)?;
     let validate = args
         .get("validate")
         .and_then(Value::as_bool)

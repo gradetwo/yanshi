@@ -164,7 +164,7 @@ pub(super) fn write_export_psd_layers(ctx: &mut ToolContext<'_>, args: &Value) -
         "note": "Phase 1：每层 rect 用整幅画布（不做内容裁剪 ⇒ 文件偏大但位置绝对正确）；蒙版／图层效果／智能对象不导出；组只导一层",
     });
     if let Some(raw_path) = optional_str(args, "output_path") {
-        let target = guarded_output_path(&raw_path)?;
+        let target = guarded_output_path(ctx, &raw_path)?;
         let overwritten = target.exists();
         std::fs::write(&target, &bytes).map_err(|error| {
             crate::tools::err_detail!(

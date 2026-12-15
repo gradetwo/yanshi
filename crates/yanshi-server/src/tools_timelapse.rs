@@ -536,7 +536,7 @@ fn replay_frames(
 
 pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let started = std::time::Instant::now();
-    let path = guarded_output_path(&require_str(args, "path")?)?;
+    let path = guarded_output_path(ctx, &require_str(args, "path")?)?;
     let mut delete_on_failure = DeleteTargetOnFailure::new(Some(path.clone()));
     let doc_id = optional_str(args, "doc_id").unwrap_or_else(|| ctx.doc_id.clone());
 

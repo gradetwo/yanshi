@@ -818,8 +818,12 @@ pub fn image_stats_rgba8_with_params(
             for i in 0..256 {
                 luma_buckets[i] = c0.luma_buckets[i] + c1.luma_buckets[i];
                 dark_buckets[i] = c0.dark_buckets[i] + c1.dark_buckets[i];
-                for ch in 0..3 {
-                    channel_buckets[ch][i] = c0.channel_buckets[ch][i] + c1.channel_buckets[ch][i];
+                for ((dst, a), b) in channel_buckets
+                    .iter_mut()
+                    .zip(c0.channel_buckets.iter())
+                    .zip(c1.channel_buckets.iter())
+                {
+                    dst[i] = a[i] + b[i];
                 }
             }
             for i in 0..UNIT_BUCKET_COUNT {
@@ -827,8 +831,12 @@ pub fn image_stats_rgba8_with_params(
                 sat_hist[i] = c0.sat_hist[i] + c1.sat_hist[i];
             }
             sat_sum = c0.sat_sum + c1.sat_sum;
-            for i in 0..36 {
-                hue_weighted[i] = c0.hue_weighted[i] + c1.hue_weighted[i];
+            for ((dst, a), b) in hue_weighted
+                .iter_mut()
+                .zip(c0.hue_weighted.iter())
+                .zip(c1.hue_weighted.iter())
+            {
+                *dst = *a + *b;
             }
             hue_weight_total = c0.hue_weight_total + c1.hue_weight_total;
             skin_count = c0.skin_count + c1.skin_count;

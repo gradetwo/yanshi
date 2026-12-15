@@ -1108,6 +1108,7 @@ impl Workspace {
             ));
         }
         if let Some(persist) = &self.persist {
+            persist.ensure_writable("新建文档")?;
             if persist.has_atoms(&doc_id)? {
                 return Err(crate::tools::err_detail!(
                     PreconditionFailed,
@@ -2072,6 +2073,9 @@ impl Workspace {
         owner: bool,
         phases: &mut CommitPhases,
     ) -> Result<CommitResult> {
+        if let Some(persist) = &self.persist {
+            persist.ensure_writable("提交原子")?;
+        }
         self.check_session_memory_hard_gate()?;
         let attempt = {
             let document = self.document_mut(doc_id)?;
@@ -2116,6 +2120,9 @@ impl Workspace {
         changeset_id: ChangesetId,
         phases: &mut CommitPhases,
     ) -> Result<Vec<CommitResult>> {
+        if let Some(persist) = &self.persist {
+            persist.ensure_writable("批量提交原子")?;
+        }
         self.check_session_memory_hard_gate_for_batch(doc_id, atoms.len())?;
         let mut results = Vec::with_capacity(atoms.len());
         for atom in atoms {
@@ -2440,12 +2447,18 @@ impl Workspace {
                 "missing_blob_policy 只接受 error（默认）或 replay_and_heal"
             ));
         }
+        crate::file_source::check_size(
+            "工程包",
+            bytes.len(),
+            crate::file_source::max_upload_bytes(),
+        )?;
         let Some(persist) = self.persist.clone() else {
             return Err(crate::tools::err_detail!(
                 PreconditionFailed,
                 "工程包导入需要落盘工作区（启动时给 --root）⇒ 纯内存模式没有地方放它"
             ));
         };
+        persist.ensure_writable("导入工程包")?;
         let entries = crate::archive::read_tar(bytes)?;
         let entry_count = entries.len();
         let mut atoms_text: Option<String> = None;

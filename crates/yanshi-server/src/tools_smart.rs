@@ -2917,12 +2917,11 @@ pub(super) fn read_reference_rgba(
             }
         }
     }
-    let bytes = std::fs::read(ref_src).map_err(|e| {
-        crate::tools::err_detail!(
-            InvalidArgument,
-            format!("「ref」既不是图层也不是 blob_hash，文件也读取失败：{e}")
-        )
-    })?;
+    let (bytes, _) = crate::file_source::resolve_local_path(
+        ref_src,
+        ctx.workspace.root_path(),
+        crate::file_source::max_upload_bytes(),
+    )?;
     yanshi_render::png::decode_png(&bytes)
         .map(|(w, h, px)| crop_rgba_to_region(w, h, px, region))
         .ok_or_else(|| {
@@ -3011,7 +3010,7 @@ fn polyline_point_at(walk: &[(f64, f64)], u: f64) -> (f64, f64) {
             );
         }
     }
-    *walk.last().unwrap()
+    walk.last().copied().unwrap_or((0.0, 0.0))
 }
 
 pub(super) fn write_smart_sample(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {

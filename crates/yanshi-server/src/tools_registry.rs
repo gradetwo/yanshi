@@ -1039,7 +1039,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
         ],
     },
     tool!("smart_sample", Core, true, "从参考图/参考图层采样区域内的明暗与色彩分布，自动生成顺应等明度线的多尺度笔触。两阶段：大笔软边铺底 + 梯度加权肌理笔触（落笔概率 ∝ 明暗梯度，方向取等明度切向）。", &[
-            param!("ref", String, true, "参考源：文档内参考图层 layer_id，或 blob_hash（sha256:…），或 PNG 文件路径"),
+            param!("ref", String, true, "参考源：文档内参考图层 layer_id，或 blob_hash（sha256:…），或位于工作区根目录（--root）内的 PNG 文件路径"),
             param!("shape", Object, true, "目标绘制形状（rect/circle/ellipse/polygon/path，支持 holes）"),
             param!("ref_bbox", Array, false, "可选 [x,y,w,h]：参考图采样框；缺省与 shape 的 bbox 相同（同尺寸对齐）"),
             param!("samples", Number, false, "明暗采样网格阶数 S（S×S 双线性色彩场），范围 4..24，缺省 8"),

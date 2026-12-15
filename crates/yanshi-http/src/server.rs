@@ -23,9 +23,14 @@ use crate::ws::{accept_key, is_valid_client_key, read_message, write_frame, Fram
 static GPU_MODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 type BlobRootsCache = std::collections::HashMap<
-    (String, u64),
-    Arc<std::collections::BTreeSet<yanshi_core::BlobHash>>,
+    String,
+    (u64, Arc<std::collections::BTreeSet<yanshi_core::BlobHash>>),
 >;
+
+struct DerivedBlobsCache {
+    map: std::collections::HashMap<String, String>,
+    order: std::collections::VecDeque<String>,
+}
 
 static CACHE_BUST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -262,8 +267,8 @@ pub struct ServerState {
     pub shutdown: AtomicBool,
     /// **blob 引用集缓存**的类型别名 ✓（审计 P1 存量 5.5）：
     pub blob_roots_cache: Mutex<BlobRootsCache>,
-    /// **派生 blob 登记表** ✓（审计 P1 存量 5.5）：`hash ⇒ 产出它的文档`。
-    pub derived_blobs: Mutex<std::collections::HashMap<String, String>>,
+    /// **派生 blob 登记表** ✓（审计 P1 存量 5.5）：`hash ⇒ 产出它的文档`（FIFO 淘汰，不整表清空）。
+    derived_blobs: Mutex<DerivedBlobsCache>,
 }
 
 impl std::fmt::Debug for ServerState {
@@ -289,20 +294,30 @@ impl ServerState {
         let Some(document) = workspace.document(doc_id) else {
             return false;
         };
-        let key = (doc_id.to_owned(), document.head_seq());
-        if let Ok(cache) = self.blob_roots_cache.lock() {
-            if let Some(roots) = cache.get(&key) {
-                return roots.contains(hash);
-            }
-        }
-        let roots = Arc::new(document.log().blob_roots());
+        let head_seq = document.head_seq();
         if let Ok(mut cache) = self.blob_roots_cache.lock() {
-            if cache.len() >= 32 {
-                cache.clear();
+            if let Some((cached_seq, roots)) = cache.get_mut(doc_id) {
+                if *cached_seq == head_seq {
+                    return roots.contains(hash);
+                }
+                if head_seq > *cached_seq {
+                    let set = Arc::make_mut(roots);
+                    document.log().collect_blob_roots_since(*cached_seq, set);
+                    *cached_seq = head_seq;
+                    return set.contains(hash);
+                }
             }
-            cache.insert(key, Arc::clone(&roots));
+            let roots = Arc::new(document.log().blob_roots());
+            if cache.len() >= 64 {
+                if let Some(evict_key) = cache.keys().next().cloned() {
+                    cache.remove(&evict_key);
+                }
+            }
+            let found = roots.contains(hash);
+            cache.insert(doc_id.to_owned(), (head_seq, roots));
+            return found;
         }
-        roots.contains(hash)
+        document.log().blob_roots().contains(hash)
     }
 
     /// **登记工具响应里的派生 blob** ✓（审计 P1 存量 5.5 的派生产物通道 ✓）。
@@ -317,10 +332,21 @@ impl ServerState {
     /// **登记单个派生 blob** ✓（`blob_upload`／[`Self::record_derived_blobs`] 共用 ✓）。
     fn record_derived_hash(&self, hash_hex: &str, doc_id: &str) {
         if let Ok(mut registry) = self.derived_blobs.lock() {
-            if registry.len() >= 4096 {
-                registry.clear();
+            let key = hash_hex.to_ascii_lowercase();
+            if let Some(existing) = registry.map.get_mut(&key) {
+                *existing = doc_id.to_owned();
+                return;
             }
-            registry.insert(hash_hex.to_ascii_lowercase(), doc_id.to_owned());
+            while registry.map.len() >= 4096 {
+                if let Some(oldest) = registry.order.pop_front() {
+                    registry.map.remove(&oldest);
+                } else {
+                    registry.map.clear();
+                    break;
+                }
+            }
+            registry.order.push_back(key.clone());
+            registry.map.insert(key, doc_id.to_owned());
         }
     }
 
@@ -330,6 +356,7 @@ impl ServerState {
             .lock()
             .map(|registry| {
                 registry
+                    .map
                     .get(&hash_hex.to_ascii_lowercase())
                     .map(|produced_by| produced_by == doc_id)
                     .unwrap_or(false)
@@ -516,7 +543,10 @@ pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
         connections: AtomicUsize::new(0),
         shutdown: AtomicBool::new(false),
         blob_roots_cache: Mutex::new(std::collections::HashMap::new()),
-        derived_blobs: Mutex::new(std::collections::HashMap::new()),
+        derived_blobs: Mutex::new(DerivedBlobsCache {
+            map: std::collections::HashMap::new(),
+            order: std::collections::VecDeque::new(),
+        }),
     });
 
     let listener = TcpListener::bind(&options.bind)?;
@@ -530,9 +560,20 @@ pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
                 break;
             }
             let Ok(stream) = incoming else { continue };
-            if accept_state.connections.load(Ordering::SeqCst)
-                >= accept_state.options.max_connections
-            {
+            let admitted = loop {
+                let current = accept_state.connections.load(Ordering::SeqCst);
+                if current >= accept_state.options.max_connections {
+                    break false;
+                }
+                if accept_state
+                    .connections
+                    .compare_exchange(current, current + 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
+                    break true;
+                }
+            };
+            if !admitted {
                 let mut stream = stream;
                 stream
                     .set_write_timeout(Some(std::time::Duration::from_secs(10)))
@@ -545,7 +586,6 @@ pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
                 continue;
             }
             let state = Arc::clone(&accept_state);
-            accept_state.connections.fetch_add(1, Ordering::SeqCst);
             thread::spawn(move || {
                 let _ = handle_connection(state.clone(), stream);
                 state.connections.fetch_sub(1, Ordering::SeqCst);
@@ -576,7 +616,14 @@ fn handle_connection(state: Arc<ServerState>, stream: TcpStream) -> std::io::Res
         };
         state.requests.fetch_add(1, Ordering::Relaxed);
         if request.is_websocket_upgrade() {
-            writer.set_read_timeout(None).ok();
+            let idle_secs = std::env::var("YANSHI_WS_IDLE_TIMEOUT_SECS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&v| v > 0)
+                .unwrap_or(300);
+            writer
+                .set_read_timeout(Some(std::time::Duration::from_secs(idle_secs)))
+                .ok();
             return handle_websocket(state, request, writer, reader);
         }
         let keep_alive = !request
@@ -617,6 +664,19 @@ fn decode_asset_segment(file: &str) -> String {
 
 /// 路由（`Request` → `Response`）。
 pub fn route(state: &ServerState, request: &Request) -> Response {
+    let mut response = route_inner(state, request);
+    if request.path.starts_with("/api/")
+        && !response
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("cache-control"))
+    {
+        response = response.with_header("Cache-Control", "no-store");
+    }
+    response
+}
+
+fn route_inner(state: &ServerState, request: &Request) -> Response {
     let trimmed = request.path.trim_end_matches('/');
     let path = if trimmed.is_empty() { "/" } else { trimmed };
     let method = request.method.as_str();
@@ -769,8 +829,16 @@ pub fn route(state: &ServerState, request: &Request) -> Response {
     if path == "/service-worker.js" {
         return match method {
             "GET" => {
-                let build_id = format!("{BUILD_ID}{}", cache_bust_suffix());
-                let body = SERVICE_WORKER_JS.replace("__BUILD_ID__", &build_id);
+                let suffix = cache_bust_suffix();
+                let body = if suffix.is_empty() {
+                    static CACHED_SW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                    CACHED_SW
+                        .get_or_init(|| SERVICE_WORKER_JS.replace("__BUILD_ID__", BUILD_ID))
+                        .clone()
+                } else {
+                    let build_id = format!("{BUILD_ID}{suffix}");
+                    SERVICE_WORKER_JS.replace("__BUILD_ID__", &build_id)
+                };
                 Response::bytes(200, "text/javascript; charset=utf-8", body.into_bytes())
                     .with_header("Cache-Control", "no-cache")
             }
@@ -945,78 +1013,91 @@ fn health(state: &ServerState, request: &Request) -> Response {
         .read()
         .map(|workspace| workspace.len())
         .unwrap_or(0);
-    Response::json(
-        200,
-        &json!({
-            "ok": true,
-            "version": env!("CARGO_PKG_VERSION"),
-            "commit": option_env!("YANSHI_COMMIT").unwrap_or("unknown"),
-            "built": option_env!("YANSHI_BUILD_TIME").unwrap_or("unknown"),
-            "build": build_identity(),
-            "documents": documents,
-            "requests": state.requests.load(Ordering::Relaxed),
-            "connections": state.connections.load(Ordering::Relaxed),
-            "uptime_ms": yanshi_core::now_ms() - state.started_at,
-            "profiles": state.registry.profiles().iter().map(|p| p.as_str()).collect::<Vec<_>>(),
-            "tools": state.registry.len(),
-            "wasm": wasm_available(state),
-            "cache": cache_stats(state),
-            "alloc_probe_sites": yanshi_render::alloc_probe::sites_snapshot()
-                .iter()
-                .map(|(file, bytes, count)| {
-                    (
-                        String::from(*file),
-                        serde_json::json!({"bytes": bytes, "count": count}),
-                    )
-                })
-                .collect::<serde_json::Map<_, _>>(),
-            "alloc_probe": yanshi_render::alloc_probe::snapshot()
-                .iter()
-                .map(|(name, bytes, count)| {
-                    (
-                        String::from(*name),
-                        serde_json::json!({"bytes": bytes, "count": count}),
-                    )
-                })
-                .collect::<serde_json::Map<_, _>>(),
-            "bitmap_cache": bitmap_cache_stats(state),
-            "region_cache": region_cache_stats(state),
-            "below_reuse": below_reuse_count(state),
-            "below_missing": below_missing_count(state),
-            "below_wanted": below_wanted_count(state),
-            "below_groups": below_groups_count(state),
-            "below_groups_peak": below_groups_peak_count(state),
-            "render_backend": yanshi_render::last_backend().as_str(),
-            "gpu_probe": {
-                "available": gpu_probe().0,
-                "reason": gpu_probe().1,
-            },
-            "gpu_adapter_note": gpu_probe().1,
-            "max_channel_delta": render_delta_json(),
-            "gpu_stage_upload_us": stage_timing_json()["upload_us"].clone(),
-            "gpu_stage_submit_us": stage_timing_json()["submit_us"].clone(),
-            "gpu_stage_readback_us": stage_timing_json()["readback_us"].clone(),
-            "gpu_stage_verify_us": stage_timing_json()["verify_us"].clone(),
-            "gpu_stage_gpu_us": stage_timing_json()["gpu_us"].clone(),
-            "gpu_stage_copy_us": stage_timing_json()["copy_us"].clone(),
-            "gpu_stage_calls": stage_timing_json()["calls"].clone(),
-        "verified_blobs": stage_timing_len(),
-            "selfcheck_max_channel_delta": gpu_selfcheck_delta(),
-            "max_channel_delta_note": gpu_selfcheck_note(),
-            "gpu_mode": GPU_MODE.get().cloned().unwrap_or_else(|| "auto".to_owned()),
-            "blob_fsync": if state
-                .workspace
-                .read()
-                .map(|workspace| workspace.store().unsupported_sync())
-                .unwrap_or(false)
-            {
-                "unsupported"
-            } else {
-                "ok"
-            },
-            "rss_bytes": rss_bytes(),
-        }),
-    )
+    let (gpu_available, gpu_reason) = gpu_probe();
+    let mut body = json!({
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "commit": option_env!("YANSHI_COMMIT").unwrap_or("unknown"),
+        "built": option_env!("YANSHI_BUILD_TIME").unwrap_or("unknown"),
+        "build": build_identity(),
+        "documents": documents,
+        "requests": state.requests.load(Ordering::Relaxed),
+        "connections": state.connections.load(Ordering::Relaxed),
+        "uptime_ms": yanshi_core::now_ms() - state.started_at,
+        "profiles": state.registry.profiles().iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+        "tools": state.registry.len(),
+        "wasm": wasm_available(state),
+        "cache": cache_stats(state),
+        "alloc_probe_sites": yanshi_render::alloc_probe::sites_snapshot()
+            .iter()
+            .map(|(file, bytes, count)| {
+                (
+                    String::from(*file),
+                    serde_json::json!({"bytes": bytes, "count": count}),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>(),
+        "alloc_probe": yanshi_render::alloc_probe::snapshot()
+            .iter()
+            .map(|(name, bytes, count)| {
+                (
+                    String::from(*name),
+                    serde_json::json!({"bytes": bytes, "count": count}),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>(),
+        "bitmap_cache": bitmap_cache_stats(state),
+        "region_cache": region_cache_stats(state),
+        "below_reuse": below_reuse_count(state),
+        "below_missing": below_missing_count(state),
+        "below_wanted": below_wanted_count(state),
+        "below_groups": below_groups_count(state),
+        "below_groups_peak": below_groups_peak_count(state),
+        "render_backend": yanshi_render::last_backend().as_str(),
+        "gpu_probe": {
+            "available": gpu_available,
+            "reason": gpu_reason,
+        },
+        "gpu_adapter_note": gpu_reason,
+        "max_channel_delta": render_delta_json(),
+        "gpu_stage_upload_us": stage_timing_json()["upload_us"].clone(),
+        "gpu_stage_submit_us": stage_timing_json()["submit_us"].clone(),
+        "gpu_stage_readback_us": stage_timing_json()["readback_us"].clone(),
+        "gpu_stage_verify_us": stage_timing_json()["verify_us"].clone(),
+        "gpu_stage_gpu_us": stage_timing_json()["gpu_us"].clone(),
+        "gpu_stage_copy_us": stage_timing_json()["copy_us"].clone(),
+        "gpu_stage_calls": stage_timing_json()["calls"].clone(),
+    "verified_blobs": stage_timing_len(),
+        "selfcheck_max_channel_delta": gpu_selfcheck_delta(),
+        "max_channel_delta_note": gpu_selfcheck_note(),
+        "gpu_mode": GPU_MODE.get().cloned().unwrap_or_else(|| "auto".to_owned()),
+        "blob_fsync": if state
+            .workspace
+            .read()
+            .map(|workspace| workspace.store().unsupported_sync())
+            .unwrap_or(false)
+        {
+            "unsupported"
+        } else {
+            "ok"
+        },
+        "rss_bytes": rss_bytes(),
+    });
+    if let Some(map) = body.as_object_mut() {
+        map.insert(
+            "max_body_bytes".to_owned(),
+            json!(crate::http::MAX_BODY_BYTES),
+        );
+        map.insert(
+            "max_upload_bytes".to_owned(),
+            json!(yanshi_server::file_source::max_upload_bytes()),
+        );
+        map.insert(
+            "journal_fsync".to_owned(),
+            json!(yanshi_server::persist::fsync_enabled()),
+        );
+    }
+    Response::json(200, &body)
 }
 
 fn below_groups_count(state: &ServerState) -> serde_json::Value {
@@ -1157,6 +1238,11 @@ fn gpu_probe() -> (bool, String) {
     if mode == "off" {
         return (false, "disabled_by_flag".to_owned());
     }
+    static CACHED_GPU_PROBE: std::sync::OnceLock<(bool, String)> = std::sync::OnceLock::new();
+    CACHED_GPU_PROBE.get_or_init(gpu_probe_uncached).clone()
+}
+
+fn gpu_probe_uncached() -> (bool, String) {
     let mut has_render_node = false;
     if let Ok(entries) = std::fs::read_dir("/dev/dri") {
         for entry in entries.flatten() {
@@ -1226,7 +1312,7 @@ fn rss_bytes() -> Option<u64> {
 }
 
 fn list_documents(state: &ServerState, request: &Request) -> Response {
-    if let Some(response) = require_write_access(state, request) {
+    if let Some(response) = require_local_or_key(state, request) {
         return response;
     }
     let Ok(workspace) = state.workspace.read() else {
@@ -1332,6 +1418,23 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
     if let Some(response) = require_write_access(state, request) {
         return response;
     }
+    if matches!(requested_role, Role::Owner) {
+        if let Some(key) = expected_api_key() {
+            let provided = provided_api_key(request);
+            if !provided
+                .as_deref()
+                .is_some_and(|value| secrets_equal(value, &key))
+            {
+                return Response::from_error(&YanshiError::new(
+                    ErrorCode::PermissionDenied,
+                    ErrorContext::detail(
+                        "已配置 YANSHI_API_KEY ⇒ 签发 owner 角色令牌必须在 X-Yanshi-Key 头带上密钥"
+                            .to_owned(),
+                    ),
+                ));
+            }
+        }
+    }
     let Ok(mut workspace) = state.workspace.write() else {
         return internal("工作区锁中毒");
     };
@@ -1429,6 +1532,10 @@ fn require_write_access(state: &ServerState, request: &Request) -> Option<Respon
             "服务处于只读模式（--read-only）⇒ 拒绝写入操作；如需编辑请去掉 --read-only 启动",
         ));
     }
+    require_local_or_key(state, request)
+}
+
+fn require_local_or_key(state: &ServerState, request: &Request) -> Option<Response> {
     let foreign_browser = request
         .header("origin")
         .is_some_and(|origin| !origin_is_local(origin));
@@ -2419,6 +2526,16 @@ fn control_plane(
             ))
         }
         "cancel_operation" => {
+            if state.options.read_only {
+                return Some((
+                    403,
+                    YanshiError::new(
+                        ErrorCode::PermissionDenied,
+                        ErrorContext::detail("服务处于只读模式（--read-only）⇒ 拒绝取消操作"),
+                    )
+                    .to_response(),
+                ));
+            }
             if let Err(error) = yanshi_server::ensure_doc_scope(doc_id, role, wanted) {
                 return Some((403, error.to_response()));
             }
@@ -3306,9 +3423,20 @@ fn handle_websocket(
         None
     };
     let interval = Duration::from_millis(state.options.push_interval_ms.max(5));
+    let ping_interval = Duration::from_secs(30);
     let pusher = thread::spawn(move || {
+        let mut last_ping = std::time::Instant::now();
         while !push_closed.load(Ordering::SeqCst) && !push_state.shutdown.load(Ordering::SeqCst) {
             thread::sleep(interval);
+            if last_ping.elapsed() >= ping_interval {
+                last_ping = std::time::Instant::now();
+                if let Ok(mut stream) = push_writer.lock() {
+                    if write_frame(&mut *stream, &Frame::ping(b"hb".to_vec())).is_err() {
+                        push_closed.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                }
+            }
             if let Some(tail) = watch_tail.as_mut() {
                 match tail.poll() {
                     Err(error) => {
@@ -3757,7 +3885,10 @@ mod tests {
             connections: AtomicUsize::new(0),
             shutdown: AtomicBool::new(false),
             blob_roots_cache: Mutex::new(std::collections::HashMap::new()),
-            derived_blobs: Mutex::new(std::collections::HashMap::new()),
+            derived_blobs: Mutex::new(DerivedBlobsCache {
+                map: std::collections::HashMap::new(),
+                order: std::collections::VecDeque::new(),
+            }),
         }
     }
 
@@ -4845,5 +4976,43 @@ mod tests {
             "不许按长得像放行"
         );
         assert!(!origin_is_local("http://"), "空 host 不是本地");
+    }
+
+    #[test]
+    fn p0_4_and_p1_12_read_only_lists_documents_and_api_sets_no_store() {
+        let mut s = state();
+        s.options.read_only = true;
+        let parse_req = |raw: &[u8]| {
+            let mut reader = std::io::BufReader::new(std::io::Cursor::new(raw));
+            Request::read(&mut reader).unwrap().unwrap()
+        };
+        let get_docs = parse_req(b"GET /api/documents HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n");
+        let resp = route(&s, &get_docs);
+        assert_eq!(
+            resp.status, 200,
+            "GET /api/documents must work in --read-only mode"
+        );
+        assert!(
+            resp.headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("cache-control") && v == "no-store"),
+            "all /api/* responses must default to Cache-Control: no-store"
+        );
+        let post_docs = parse_req(
+            b"POST /api/documents HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Length: 2\r\n\r\n{}",
+        );
+        let resp_post = route(&s, &post_docs);
+        assert_eq!(
+            resp_post.status, 403,
+            "POST /api/documents must be 403 in --read-only mode"
+        );
+
+        let get_health = parse_req(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n");
+        let health_resp = route(&s, &get_health);
+        assert_eq!(health_resp.status, 200);
+        let body: Value = serde_json::from_slice(&health_resp.body).unwrap();
+        assert!(body.get("max_body_bytes").is_some());
+        assert!(body.get("max_upload_bytes").is_some());
+        assert!(body.get("journal_fsync").is_some());
     }
 }

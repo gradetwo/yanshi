@@ -426,7 +426,7 @@ pub(super) fn read_render_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     value["renders_done"] =
         json!(yanshi_render::render::renders_done().saturating_sub(renders_before));
     if let Some(raw_path) = optional_str(args, "output_path") {
-        let target = guarded_output_path(&raw_path)?;
+        let target = guarded_output_path(ctx, &raw_path)?;
         let png = ctx.workspace.store().get(&preview.blob_hash)?;
         let overwritten = target.exists();
         std::fs::write(&target, &png).map_err(|error| {

@@ -875,6 +875,12 @@ impl ToolRegistry {
                 )),
             ));
         };
+        if spec.mutating && ctx.workspace.is_read_only() {
+            return error_response(&err_detail!(
+                PermissionDenied,
+                format!("工作区处于只读模式（--read-only）⇒ 拒绝调用写入工具 {name}")
+            ));
+        }
         if spec.mutating && !ctx.role.can_edit() {
             return error_response(&err_detail!(
                 PermissionDenied,
@@ -952,7 +958,7 @@ impl ToolRegistry {
             }
             response["auto_bake"] = section;
         }
-        crate::diagnostics::record_tool_result(name, &response);
+        crate::diagnostics::record_tool_result(&ctx.doc_id, name, &response);
         if response.get("ok").and_then(Value::as_bool) == Some(false) {
             let code = response
                 .get("error_code")
@@ -2821,7 +2827,9 @@ fn read_yanshi_help(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
                     return Err(err_detail!(ReferenceNotFound, format!("没有工具叫 `{name}` ⇒ 最接近的候选：{} ⇒ **要看全部**用 `GET /api/tools`（HTTP）或 `tools/list`（MCP）的精简清单", near.join("／"))));
                 };
                 if full {
-                    tools.push(tool_full_value(name).expect("刚查到在注册表里"));
+                    if let Some(full) = tool_full_value(name) {
+                        tools.push(full);
+                    }
                 } else {
                     tools.push(slim_tool_value(spec));
                 }
@@ -3365,7 +3373,7 @@ fn read_collect_diagnostics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
     });
     match optional_str(args, "path") {
         Some(raw) => {
-            let path = guarded_output_path(&raw)?;
+            let path = guarded_output_path(ctx, &raw)?;
             std::fs::write(&path, &zip).map_err(|error| {
                 err_detail!(
                     InvalidArgument,
@@ -10332,7 +10340,12 @@ fn revive_effect_in_place(
         }
         revive_object(ctx, object_id)?;
         let state = document_state(ctx)?;
-        let object = state.objects.get(object_id).expect("复活后对象必在状态里");
+        let object = state.objects.get(object_id).ok_or_else(|| {
+            err_detail!(
+                Conflict,
+                format!("复活后对象 {object_id} 未出现在文档状态中")
+            )
+        })?;
         let mut data = object.data.clone();
         data["params"] = params;
         data["opacity"] = json!(opacity);
@@ -10522,7 +10535,7 @@ fn write_apply_adjustments(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Va
         object_ids.push(item.object_id.clone());
         last_result = Some(result);
     }
-    let last = last_result.expect("已校验非空，必有至少一项");
+    let last = last_result.ok_or_else(|| err_detail!(InvalidArgument, "提交列表不能为空"))?;
     let region = region_of(&last);
     let mut value = finish_mutation(ctx, &last, region)?;
     value["created"] = json!(object_ids.len());
@@ -12563,8 +12576,13 @@ fn count_painted_and_delta(base: Option<&[u8]>, produced: &[u8]) -> PaintedDelta
 
 fn write_verify_package(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let path = require_str(args, "path")?;
-    let bytes = std::fs::read(&path)
-        .map_err(|error| err_detail!(ReferenceNotFound, format!("读不到工程包 {path}：{error}")))?;
+    let export_dir = export_root_for(ctx.workspace.root_path());
+    let (bytes, _) = crate::file_source::resolve_package_path(
+        &path,
+        ctx.workspace.root_path(),
+        &export_dir,
+        crate::file_source::max_upload_bytes(),
+    )?;
     let workspace = &*ctx.workspace;
     let report = crate::verify::verify_package_bytes(&bytes, &|payload| {
         let origin_drawn = match payload.get("origin").and_then(Value::as_str) {
@@ -12608,8 +12626,13 @@ fn write_import_project(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value
     if let Some(target) = &doc_id {
         crate::ensure_doc_scope(&ctx.doc_id, ctx.role, target)?;
     }
-    let bytes = std::fs::read(&path)
-        .map_err(|error| err_detail!(ReferenceNotFound, format!("读不到工程包 {path}：{error}")))?;
+    let export_dir = export_root_for(ctx.workspace.root_path());
+    let (bytes, _) = crate::file_source::resolve_package_path(
+        &path,
+        ctx.workspace.root_path(),
+        &export_dir,
+        crate::file_source::max_upload_bytes(),
+    )?;
     let missing_blob_policy =
         optional_str(args, "missing_blob_policy").unwrap_or_else(|| "error".to_owned());
     let value = ctx.workspace.import_project_with_policy(
@@ -14938,8 +14961,12 @@ pub(crate) fn payloads_replay_rejection(
 
 type ExportResultKey = (String, String, u64, bool, String);
 type ExportResultValue = (Vec<u8>, crate::service::ExportStats);
-type ExportResultMap = std::collections::HashMap<ExportResultKey, ExportResultValue>;
-static EXPORT_RESULT_CACHE: std::sync::OnceLock<std::sync::Mutex<ExportResultMap>> =
+const EXPORT_RESULT_CACHE_CAP: usize = 16;
+struct ExportResultCache {
+    map: std::collections::HashMap<ExportResultKey, ExportResultValue>,
+    order: std::collections::VecDeque<ExportResultKey>,
+}
+static EXPORT_RESULT_CACHE: std::sync::OnceLock<std::sync::Mutex<ExportResultCache>> =
     std::sync::OnceLock::new();
 
 struct AttemptRecord {
@@ -14967,21 +14994,38 @@ fn attempts() -> &'static std::sync::Mutex<AttemptMap> {
     ATTEMPTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-fn export_result_cache() -> &'static std::sync::Mutex<ExportResultMap> {
-    EXPORT_RESULT_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+fn export_result_cache() -> &'static std::sync::Mutex<ExportResultCache> {
+    EXPORT_RESULT_CACHE.get_or_init(|| {
+        std::sync::Mutex::new(ExportResultCache {
+            map: std::collections::HashMap::new(),
+            order: std::collections::VecDeque::new(),
+        })
+    })
 }
 
 fn export_result_lookup(key: &ExportResultKey) -> Option<ExportResultValue> {
     export_result_cache()
         .lock()
         .ok()
-        .and_then(|guard| guard.get(key).cloned())
+        .and_then(|guard| guard.map.get(key).cloned())
 }
 
 fn export_result_remember(key: ExportResultKey, value: ExportResultValue) {
     if let Ok(mut guard) = export_result_cache().lock() {
-        guard.clear();
-        guard.insert(key, value);
+        if let Some(existing) = guard.map.get_mut(&key) {
+            *existing = value;
+            return;
+        }
+        while guard.map.len() >= EXPORT_RESULT_CACHE_CAP {
+            if let Some(oldest) = guard.order.pop_front() {
+                guard.map.remove(&oldest);
+            } else {
+                guard.map.clear();
+                break;
+            }
+        }
+        guard.order.push_back(key.clone());
+        guard.map.insert(key, value);
     }
 }
 
@@ -16302,7 +16346,7 @@ fn write_brush_preview(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value>
     value["color_space_note"] = json!("`brush_preview` 恒在 **sRGB 字节空间**混色（`ColorMixing::Rgb` 直接对 u8 插值；`Pigment` 也以 `ks_to_srgb` 结束）⇒ **不是 linear**。所以 `max_channel_delta` 这类差值也在 sRGB 里量；若你的参考图或计算在 linear/LAB/HSV 里，**Δ 不能直接比**。输入色的解释空间另见 `applied.color_space`（`color_space` 参数：`srgb`/`linear`，不传 ⇒ 量级切换；只改输入解释，不改混色与输出）。");
     value["applied"] = applied_echo(ctx, args);
     if let Some(raw_path) = optional_str(args, "output_path") {
-        let target = guarded_output_path(&raw_path)?;
+        let target = guarded_output_path(ctx, &raw_path)?;
         let overwritten = target.exists();
         std::fs::write(&target, &png).map_err(|error| {
             err_detail!(
@@ -16403,7 +16447,7 @@ fn write_swatch_brush_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result
     );
     let output_dir = match optional_str(args, "output_path") {
         Some(raw) => {
-            let dir = guarded_output_path(&raw)?;
+            let dir = guarded_output_path(ctx, &raw)?;
             std::fs::create_dir_all(&dir).map_err(|error| {
                 err_detail!(
                     PreconditionFailed,
@@ -16751,11 +16795,48 @@ fn normalize_lexically(path: &std::path::Path) -> std::path::PathBuf {
     out
 }
 
-fn guarded_output_path(raw: &str) -> Result<std::path::PathBuf> {
-    let candidate = std::path::Path::new(raw);
-    let root = std::env::var("YANSHI_EXPORT_DIR")
+pub(crate) fn export_root_for(workspace_root: Option<&std::path::Path>) -> std::path::PathBuf {
+    std::env::var("YANSHI_EXPORT_DIR")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from("exports"));
+        .unwrap_or_else(|| match workspace_root {
+            Some(root) => root.join("exports"),
+            None => std::path::PathBuf::from("exports"),
+        })
+}
+
+/// 解析目标路径的规范化形式：沿父目录上溯到最近已存在的祖先做 `canonicalize`（防符号链接逃逸），
+/// 再拼回尚未创建的尾部组件。
+fn canonicalize_with_nonexistent_tail(path: &std::path::Path) -> Result<std::path::PathBuf> {
+    let mut cur = path;
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !cur.exists() {
+        let Some(name) = cur.file_name() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        cur = parent;
+    }
+    let mut base = std::fs::canonicalize(cur).unwrap_or_else(|_| normalize_lexically(cur));
+    for part in tail.into_iter().rev() {
+        base.push(part);
+    }
+    Ok(base)
+}
+
+fn guarded_output_path(ctx: &ToolContext<'_>, raw: &str) -> Result<std::path::PathBuf> {
+    if ctx.workspace.is_read_only() {
+        return Err(err_detail!(
+            PermissionDenied,
+            format!("工作区处于只读模式（--read-only）⇒ 拒绝向磁盘写出导出文件 {raw}")
+        ));
+    }
+    let candidate = std::path::Path::new(raw);
+    let root = export_root_for(ctx.workspace.root_path());
     let normalized = normalize_lexically(candidate);
     if let Err(error) = std::fs::create_dir_all(&root) {
         return Err(err_detail!(
@@ -16766,18 +16847,24 @@ fn guarded_output_path(raw: &str) -> Result<std::path::PathBuf> {
             )
         ));
     }
+    let canonical_root =
+        std::fs::canonicalize(&root).unwrap_or_else(|_| normalize_lexically(&root));
+    let canonical_temp = std::fs::canonicalize(std::env::temp_dir())
+        .unwrap_or_else(|_| normalize_lexically(&std::env::temp_dir()));
     if normalized.is_absolute() {
-        let normalized_root = normalize_lexically(&root);
-        let normalized_temp = normalize_lexically(&std::env::temp_dir());
-        let inside =
-            normalized.starts_with(&normalized_root) || normalized.starts_with(&normalized_temp);
+        let canonical_target = canonicalize_with_nonexistent_tail(&normalized)?;
+        let inside = canonical_target.starts_with(&canonical_root)
+            || canonical_target.starts_with(&canonical_temp);
         if !inside {
-            let absolute_root = std::path::absolute(&normalized_root)
-                .map(|path| normalize_lexically(&path))
-                .unwrap_or_else(|_| normalized_root.clone());
-            return Err(err_detail!(PreconditionFailed, format!("拒绝写 {raw}：只能写进导出目录（缺省 ./exports，可用 YANSHI_EXPORT_DIR 改）或系统临时目录；当前导出目录：{}", absolute_root.display())));
+            return Err(err_detail!(
+                PreconditionFailed,
+                format!(
+                    "拒绝写 {raw}：只能写进导出目录（缺省 <root>/exports 或 ./exports，可用 YANSHI_EXPORT_DIR 改）或系统临时目录；当前导出目录：{}",
+                    canonical_root.display()
+                )
+            ));
         }
-        return Ok(normalized);
+        return Ok(canonical_target);
     }
     if candidate
         .components()
@@ -16788,7 +16875,18 @@ fn guarded_output_path(raw: &str) -> Result<std::path::PathBuf> {
             format!("拒绝写 {raw}：路径里不许出现 ..（导出目录内的相对路径才行）")
         ));
     }
-    Ok(root.join(candidate.strip_prefix("exports").unwrap_or(candidate)))
+    let joined = root.join(candidate.strip_prefix("exports").unwrap_or(candidate));
+    let canonical_target = canonicalize_with_nonexistent_tail(&joined)?;
+    if !canonical_target.starts_with(&canonical_root) {
+        return Err(err_detail!(
+            PreconditionFailed,
+            format!(
+                "拒绝写 {raw}：解析符号链接后超出导出目录 {}",
+                canonical_root.display()
+            )
+        ));
+    }
+    Ok(canonical_target)
 }
 
 pub(crate) struct DeleteTargetOnFailure {
@@ -17400,7 +17498,7 @@ fn write_try_stroke(ctx: &mut ToolContext<'_>, raw_args: &Value) -> Result<Value
         {
             match &output_path {
                 Some(raw_path) => {
-                    let target = guarded_output_path(raw_path)?;
+                    let target = guarded_output_path(ctx, raw_path)?;
                     let overwritten = target.exists();
                     std::fs::write(&target, &bytes).map_err(|error| {
                         err_detail!(
@@ -18863,5 +18961,130 @@ mod dot_phase_tests {
         assert_ne!(a, b, "超大坐标下相位塌成同一个值 ⇒ 点彩会显整齐 ✗");
         assert!((0.0..std::f64::consts::TAU).contains(&a));
         assert!((0.0..std::f64::consts::TAU).contains(&b));
+    }
+}
+
+#[cfg(test)]
+mod audit_security_regression_tests {
+    use super::*;
+    use crate::{DocumentSettings, NewDocument, Workspace};
+
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "yanshi-audit-reg-{tag}-{}",
+            yanshi_core::Ulid::new().encode()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn p0_1_smart_sample_rejects_outside_root_path() {
+        let root = temp_root("p0_1");
+        let mut ws = Workspace::with_file_store(&root, DocumentSettings::default()).unwrap();
+        ws.create_document(NewDocument::new("doc1", 64, 64), "human:1", "s1")
+            .unwrap();
+        let registry = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut ws, "doc1", "human:1", "s1");
+        let _ = registry.call(
+            &mut ctx,
+            "create_layer",
+            &json!({"layer_id": "L1", "name": "L1"}),
+        );
+        let res = registry.call(
+            &mut ctx,
+            "smart_sample",
+            &json!({
+                "ref": "/etc/passwd",
+                "layer_id": "L1",
+                "shape": {"kind": "rect", "x": 0, "y": 0, "w": 32, "h": 32}
+            }),
+        );
+        assert_eq!(res["ok"], json!(false), "should reject /etc/passwd: {res}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn p0_2_verify_and_import_package_reject_outside_root_path() {
+        let root = temp_root("p0_2");
+        let mut ws = Workspace::with_file_store(&root, DocumentSettings::default()).unwrap();
+        ws.create_document(NewDocument::new("doc1", 64, 64), "human:1", "s1")
+            .unwrap();
+        let registry = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut ws, "doc1", "human:1", "s1");
+        let v_res = registry.call(&mut ctx, "verify_package", &json!({"path": "/etc/passwd"}));
+        assert_eq!(
+            v_res["ok"],
+            json!(false),
+            "verify_package must reject /etc/passwd: {v_res}"
+        );
+        let i_res = registry.call(&mut ctx, "import_project", &json!({"path": "/etc/passwd"}));
+        assert_eq!(
+            i_res["ok"],
+            json!(false),
+            "import_project must reject /etc/passwd: {i_res}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn p0_3_read_only_workspace_blocks_mutations_and_disk_exports_without_dirtying_memory() {
+        let root = temp_root("p0_3");
+        {
+            let mut rw = Workspace::with_file_store(&root, DocumentSettings::default()).unwrap();
+            rw.create_document(NewDocument::new("doc1", 64, 64), "human:1", "s1")
+                .unwrap();
+        }
+        let mut ro =
+            Workspace::with_read_only_file_store(&root, DocumentSettings::default()).unwrap();
+        let head_before = ro.open_document("doc1").unwrap().head_seq();
+        let registry = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut ro, "doc1", "human:1", "s1");
+        let add_res = registry.call(
+            &mut ctx,
+            "create_layer",
+            &json!({"layer_id": "L1", "name": "L1"}),
+        );
+        assert_eq!(add_res["ok"], json!(false));
+        assert_eq!(add_res["error_code"], json!("permission_denied"));
+        let export_path = root.join("exports").join("out.png");
+        let exp_res = registry.call(
+            &mut ctx,
+            "export_png",
+            &json!({"path": export_path.display().to_string()}),
+        );
+        assert_eq!(exp_res["ok"], json!(false));
+        assert_eq!(exp_res["error_code"], json!("permission_denied"));
+        assert!(!export_path.exists());
+        assert_eq!(ro.document("doc1").unwrap().head_seq(), head_before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn p0_5_diagnostics_tool_ring_isolates_documents() {
+        crate::diagnostics::clear_tool_results();
+        crate::diagnostics::record_tool_result("doc_a", "add_layer", &json!({"ok": true}));
+        crate::diagnostics::record_tool_result("doc_b", "brush_stroke", &json!({"ok": true}));
+        let a = crate::diagnostics::recent_tool_results_for_doc("doc_a");
+        let b = crate::diagnostics::recent_tool_results_for_doc("doc_b");
+        assert!(a.iter().all(|v| v["tool"] == "add_layer"));
+        assert!(b.iter().all(|v| v["tool"] == "brush_stroke"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn p0_6_guarded_output_path_blocks_symlink_escape() {
+        let root = temp_root("p0_6");
+        let outside = temp_root("p0_6_outside");
+        let exports = root.join("exports");
+        std::fs::create_dir_all(&exports).unwrap();
+        let link = exports.join("escape");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let mut ws = Workspace::with_file_store(&root, DocumentSettings::default()).unwrap();
+        let ctx = ToolContext::new(&mut ws, "doc1", "human:1", "s1");
+        let err = guarded_output_path(&ctx, "escape/evil.png").unwrap_err();
+        assert_eq!(err.code, ErrorCode::PreconditionFailed);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }

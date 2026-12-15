@@ -2,14 +2,19 @@
 
 /// 查看器页面（HTML + CSS + JS）。
 pub fn page_with_read_tools() -> String {
-    let names: Vec<String> = yanshi_server::tools::ALL_TOOLS
-        .iter()
-        .filter(|spec| !spec.mutating)
-        .map(|spec| format!("\"{}\"", spec.name))
-        .collect();
-    page_template()
-        .replace("__READ_TOOLS__", &names.join(", "))
-        .replace("__BUILD_ID__", crate::server::BUILD_ID_TEXT)
+    static CACHED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let names: Vec<String> = yanshi_server::tools::ALL_TOOLS
+                .iter()
+                .filter(|spec| !spec.mutating)
+                .map(|spec| format!("\"{}\"", spec.name))
+                .collect();
+            page_template()
+                .replace("__READ_TOOLS__", &names.join(", "))
+                .replace("__BUILD_ID__", crate::server::BUILD_ID_TEXT)
+        })
+        .clone()
 }
 
 const PAGE_HEAD: &str = r##"<!DOCTYPE html>

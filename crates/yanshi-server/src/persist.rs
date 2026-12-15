@@ -2,7 +2,8 @@
 
 use crate::token::{token_digest, CapabilityToken, Role};
 
-fn fsync_enabled() -> bool {
+/// 返回当前是否启用日志落盘 `fsync`（由环境变量 `YANSHI_FSYNC` 控制）。
+pub fn fsync_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
         std::env::var("YANSHI_FSYNC")
@@ -286,7 +287,7 @@ impl FileStore {
         self.read_only
     }
 
-    fn ensure_writable(&self, action: &str) -> Result<()> {
+    pub(crate) fn ensure_writable(&self, action: &str) -> Result<()> {
         if self.read_only {
             return Err(crate::tools::err_detail!(
                 Conflict,
