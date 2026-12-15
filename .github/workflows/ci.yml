@@ -136,9 +136,6 @@ jobs:
           toolchain: ${{ matrix.rust }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-shared
-          cache-on-failure: true
-        with:
           key: ${{ matrix.rust }}-dbg0
           cache-on-failure: true
       # ★ **环境诊断 ✗**（第五十七节 ✓）
@@ -191,9 +188,6 @@ jobs:
         with:
           toolchain: beta
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: ci-shared
-          cache-on-failure: true
         with:
           key: beta-dbg0
           cache-on-failure: true
@@ -340,10 +334,8 @@ jobs:
         run: rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-shared
-          cache-on-failure: true
-        with:
           key: wasm
+          cache-on-failure: true
       - name: Cache wasm-bindgen-cli
         # **缓存"不可并行的固定成本"** ✓：这一列判据分 6 片并行 ✓，但装工具**不该跟着复制 6 份** ✗
         #（从源码编要好几分钟 ✗）。缓存住了下一步的 `command -v` 就命中 ✓，没命中则照常 `cargo install` ✓（优雅降级 ✓）。
@@ -406,10 +398,8 @@ jobs:
         run: rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-shared
-          cache-on-failure: true
-        with:
           key: arm64-parity
+          cache-on-failure: true
       - name: Cache wasm-bindgen-cli
         uses: actions/cache@v5
         with:
@@ -483,9 +473,6 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: ci-shared
-          cache-on-failure: true
         with:
           key: criteria
           cache-on-failure: true
