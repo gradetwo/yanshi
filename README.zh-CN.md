@@ -60,6 +60,7 @@ curl -fsSL https://raw.githubusercontent.com/gradetwo/yanshi/main/scripts/instal
 二进制按包内布局（`bin/…` 与 `share/yanshi/…` 并列）自己找资产 ⇒ **∴ 解到哪儿都能跑** ✓。
 
 ```bash
+# 单写者模式（同一 --root 同一时间只允许一个写进程；若与 yanshi-mcp 并行观看请加 --read-only --watch）：
 yanshi-serve --root ~/paint --doc mydoc --bind 127.0.0.1:8080   # 然后打开 http://127.0.0.1:8080/
 yanshi-mcp   --root ~/paint --doc mydoc                          # stdio MCP 服务器，给 MCP 客户端用
 yanshi-mcp   --list-tools --profiles core                        # 只列出工具面
@@ -69,7 +70,7 @@ yanshi-mcp   --list-tools --profiles core                        # 只列出工�
 以及 `YANSHI_DRY_RUN=1`（只打印计划、不写盘 ✓）。
 
 **没有预编译包的平台**：Linux arm64 与 Windows ✓ —— 从源码编（`cargo build --release -p yanshi-http -p yanshi-mcp`，
-或 `make release`），或从 [releases 页](../../releases) 手动解 `…-x86_64-pc-windows-msvc.tar.gz`。
+或 `make release`），或从 [releases 页](https://github.com/gradetwo/yanshi/releases) 手动解 `…-x86_64-pc-windows-msvc.tar.gz`。
 
 ## 快速开始
 
@@ -187,3 +188,9 @@ make help       # 全部目标
 ## 许可
 
 MIT，见 [LICENSE](LICENSE)。
+
+
+## 运维、MCP 客户端配置与排障
+
+- Windows PowerShell 一键安装：`irm https://raw.githubusercontent.com/gradetwo/yanshi/main/scripts/install.ps1 | iex`
+- Claude Desktop / Cursor / Codex CLI / Gemini CLI 配置模板、远程部署 `YANSHI_API_KEY` 与常见故障排查见 [docs/troubleshooting.md](docs/troubleshooting.md)。

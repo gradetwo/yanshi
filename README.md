@@ -70,17 +70,31 @@ the WASM kernel all ship inside it, and the binaries locate them through the pac
 (`bin/…` next to `share/yanshi/…`), so nothing depends on where you unpack it.
 
 ```bash
-yanshi-serve --root ~/paint --doc mydoc --bind 127.0.0.1:8080   # then open http://127.0.0.1:8080/
-yanshi-mcp   --root ~/paint --doc mydoc                          # stdio MCP server, for MCP clients
-yanshi-mcp   --list-tools --profiles core                        # just show the tool surface
+# Single-writer mode (pick one writer per --root):
+yanshi-serve --root ~/paint --doc mydoc --bind 127.0.0.1:8080               # open http://127.0.0.1:8080/
+yanshi-mcp   --root ~/paint --doc mydoc                                     # stdio MCP server for AI clients
+
+# Parallel live-watch mode (yanshi-mcp writes, yanshi-serve watches read-only):
+yanshi-serve --root ~/paint --doc mydoc --read-only --watch --bind 127.0.0.1:8080
+
+# Inspect the tool surface:
+yanshi-mcp   --list-tools --profiles core
 ```
+
+Windows PowerShell one-liner (x86_64-pc-windows-msvc):
+
+```powershell
+irm https://raw.githubusercontent.com/gradetwo/yanshi/main/scripts/install.ps1 | iex
+```
+
+See [Operations, MCP Client Configs & Troubleshooting](docs/troubleshooting.md) for Claude Desktop, Cursor, Codex CLI, and Gemini CLI config templates, remote `YANSHI_API_KEY` setup, and common troubleshooting.
 
 Knobs: `YANSHI_VERSION=v0.2.1` (default `latest`), `YANSHI_PREFIX`, `YANSHI_BIN_DIR`, and
 `YANSHI_DRY_RUN=1` to print the plan without touching the disk.
 
 **Not covered by a prebuilt package:** Linux arm64, and Windows. On those, build from source
 (`cargo build --release -p yanshi-http -p yanshi-mcp`, or `make release`) — or unpack the
-`…-x86_64-pc-windows-msvc.tar.gz` asset from the [releases page](../../releases) by hand.
+`…-x86_64-pc-windows-msvc.tar.gz` asset from the [releases page](https://github.com/gradetwo/yanshi/releases) by hand.
 
 ## Quick start
 
@@ -104,7 +118,7 @@ git clone https://github.com/gradetwo/yanshi.git && cd yanshi
 make dev        # build the WASM kernel if the toolchain is present, build the server, start it
                 # ⇒ open http://127.0.0.1:8110/  (the page obtains its capability token)
 
-注：若用 zip 下载源码而非 git clone，解包可能丢可执行位；直接跑 `scripts/*.sh` 前请先 `chmod +x scripts/*.sh`。`make` 目标已改用 `bash` 显式调用脚本，不受此影响。
+# Note: if you downloaded a zip archive instead of git clone, run `chmod +x scripts/*.sh` before invoking scripts directly (`make` targets invoke `bash` explicitly).
 ```
 
 Data lives in `~/.local/share/yanshi/workspace` by default. To change the port or the data root, set

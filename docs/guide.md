@@ -186,10 +186,9 @@ normalised internally. `create_layer` returns the `layer_id` it created.
 
 The compute kernel is CPU code shared by the client and the server and is bit-exact, which the design calls the D0
 baseline and treats as the only authority; the compositing tier, previews and thumbnails are D1 and are allowed a
-one least-significant-bit difference. There is no GPU backend: the design makes GPU acceleration optional and scoped
-to the compositing tier alone, and adding one would mean taking on a dependency, which this project does not do. The
-CPU path currently serves both tiers within budget, and a GPU backend could be added behind the compositing tier
-later without changing the architecture.
+one least-significant-bit difference. GPU acceleration is optional and strictly scoped to the D1 compositing tier (`--gpu auto|on|off` on `yanshi-serve`,
+default `auto`), falling back seamlessly to the bit-exact CPU D0 path when no compatible adapter is present or below
+the measured break-even threshold.
 
 
 

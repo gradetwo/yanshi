@@ -1,3 +1,11 @@
+# Contributing to Yanshi / 参与贡献
+
+> **Quick Guide (English):**
+> 1. Install the Rust toolchain pinned in `rust-toolchain.toml` (plus `rustfmt` and `clippy`).
+> 2. Before opening a PR, run `make check` (or `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`), plus `node scripts/kernel-wasm-allowlist.mjs` and `node scripts/tool-kernel-determinism.mjs` for kernel changes.
+> 3. Keep shared logic DRY (extract common helpers instead of duplicating across files) and include unit tests for bug fixes or new tools.
+> 4. See [docs/troubleshooting.md](docs/troubleshooting.md) for MCP client setup and environment variables.
+
 # 贡献指南
 
 感谢参与偃师（Yanshi）。本文说明开发环境、提交前检查与协作流程。设计语义以 [docs/design/yanshi-v1.0-draft4.md](docs/design/yanshi-v1.0-draft4.md) 为唯一权威。
