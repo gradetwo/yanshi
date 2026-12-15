@@ -117,12 +117,33 @@ fn paint_and_commit_brush_segment(
     if let Some(group_id) = seg_group_id {
         ctx.pending_group_id = Some(group_id.to_owned());
     }
+    // GAP-02: pickup_color — 蘸取目标图层起笔处底色混入笔锋
+    let pickup_strength = match args.get("pickup_color") {
+        Some(Value::Bool(true)) => 0.35_f64,
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0).clamp(0.0, 1.0),
+        _ => 0.0_f64,
+    };
+    let pickup_color_override: Option<Value> = if pickup_strength > 0.0 && !seg_points.is_empty() {
+        sample_pickup_color_override(
+            ctx,
+            &layer_id,
+            seg_points,
+            args.get("size").and_then(Value::as_f64),
+            args.get("color"),
+            seg_color_space,
+            pickup_strength,
+        )
+    } else {
+        None
+    };
+    let effective_color = pickup_color_override.as_ref().or_else(|| args.get("color"));
+
     let paint = paint_brush(
         ctx,
         &seg_brush_name,
         seg_points,
         args.get("size").and_then(Value::as_f64),
-        args.get("color"),
+        effective_color,
         args.get("color_to"),
         seg_glaze_opacity,
         args.get("hardness").and_then(Value::as_f64),
@@ -662,7 +683,9 @@ fn paint_and_commit_brush_segment(
         }
     }
 
-    // Feat-4b: 原生留白液（Protect Highlights / Masking Fluid）—— 按画布当前亮度阈值保护高光留白区
+    // Feat-4b / BUG-02: 原生留白液（Protect Highlights / Masking Fluid）
+    // 默认 scope="painted_only" 仅保护目标图层已绘制像素（layer_alpha > 0.05）的高光，避免误伤空白浅色纸底；
+    // 显式传 protect_highlights_scope="composite" 时按整幅合成画布亮度保护（含纸底）。
     let protect_highlights_threshold = args
         .get("protect_highlights")
         .and_then(|v| {
@@ -670,6 +693,17 @@ fn paint_and_commit_brush_segment(
                 .or_else(|| v.as_bool().map(|b| if b { 0.88 } else { 0.0 }))
         })
         .unwrap_or(0.0);
+    let protect_highlights_scope = match optional_str(args, "protect_highlights_scope") {
+        Some(scope) => {
+            if !matches!(scope.as_str(), "painted_only" | "composite") {
+                crate::tools::bail_invalid!(
+                    "未知 protect_highlights_scope「{scope}」⇒ 可用：painted_only（缺省，仅保护目标图层已绘制高光）/ composite（按整幅合成画布含纸底保护）"
+                );
+            }
+            scope
+        }
+        None => "painted_only".to_owned(),
+    };
     if protect_highlights_threshold > 0.0
         && width > 0
         && height > 0
@@ -678,6 +712,7 @@ fn paint_and_commit_brush_segment(
     {
         let threshold = protect_highlights_threshold.clamp(0.05, 1.0);
         let feather = 0.06_f64;
+        let painted_only = protect_highlights_scope == "painted_only";
         let cx0 = x0.max(0);
         let cy0 = y0.max(0);
         let cx1 = (x0 + width as i32).min(doc_w_i32);
@@ -689,9 +724,13 @@ fn paint_and_commit_brush_segment(
                 f64::from(cx1 - cx0),
                 f64::from(cy1 - cy0),
             );
-            if let Ok((mw, mh, canvas_rgba)) =
+            let sample_res = if painted_only {
+                ctx.workspace
+                    .render_region_layer_rgba(&ctx.doc_id, mask_bbox, &layer_id)
+            } else {
                 ctx.workspace.render_region_raw(&ctx.doc_id, mask_bbox)
-            {
+            };
+            if let Ok((mw, mh, canvas_rgba)) = sample_res {
                 let (mw_usize, mh_usize) = (mw as usize, mh as usize);
                 for sy in 0..height {
                     let doc_y = y0 + sy as i32;
@@ -716,7 +755,11 @@ fn paint_and_commit_brush_segment(
                             continue;
                         }
                         let bg_i = (my * mw_usize + mx) * 4;
-                        if bg_i + 2 >= canvas_rgba.len() {
+                        if bg_i + 3 >= canvas_rgba.len() {
+                            continue;
+                        }
+                        if painted_only && canvas_rgba[bg_i + 3] <= 13 {
+                            // layer_alpha <= 0.05 => unpainted blank paper; allow paint to land
                             continue;
                         }
                         let lum = (0.2126 * f64::from(canvas_rgba[bg_i])
@@ -745,6 +788,26 @@ fn paint_and_commit_brush_segment(
                     }
                 }
             }
+        }
+    }
+
+    // GAP-02: depletion — 沿笔画弧长自然耗墨衰减 + 枯笔飞白断裂
+    let depletion = args
+        .get("depletion")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    if depletion > 0.0 && seg_points.len() >= 2 && width > 0 && height > 0 {
+        let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(0);
+        apply_stroke_depletion_rgba(
+            &mut rgba, x0, y0, width, height, seg_points, depletion, seed,
+        );
+    }
+
+    // GAP-05: canvas_tooth_map — 纸纹/布纹高度图参与像素沉积调制
+    if let Some(tooth_cfg) = parse_canvas_tooth_config(args.get("canvas_tooth_map"))? {
+        if width > 0 && height > 0 && tooth_cfg.strength > 0.0 {
+            apply_canvas_tooth_rgba(&mut rgba, x0, y0, width, height, &tooth_cfg);
         }
     }
 
@@ -1096,6 +1159,12 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             if let Some(Value::Object(ref mut map)) = merged {
                 map.entry("_override_mode".to_owned())
                     .or_insert_with(|| json!(mode));
+            }
+        }
+        if optional_bool(args, "min_dab_guarantee").unwrap_or(false) {
+            let map = merged.get_or_insert_with(|| json!({}));
+            if let Some(obj) = map.as_object_mut() {
+                obj.insert("_min_dab_guarantee".to_owned(), json!(1.0));
             }
         }
         merged
@@ -2072,6 +2141,66 @@ pub(super) fn paint_brush(
     } else {
         None
     };
+    // BUG-01: When smudge > 0 on a transparent/sparse layer, sample underlying alpha along
+    // the stroke path. If sampled_alpha < 0.05, degrade to pure paint deposit (smudge = 0)
+    // so blank transparent pixels are never mixed into pale/white spots or bleached washes;
+    // otherwise scale effective_smudge = smudge * sampled_alpha.
+    let mut skip_smudge = false;
+    if reads_canvas && !brush_is_pure_eraser(&brush) {
+        let has_smudge = {
+            let sv = brush.get(hokusai::BrushSetting::Smudge);
+            sv.base_value > 0.0 || !sv.inputs.is_empty()
+        };
+        if has_smudge {
+            if let Some(before) = before_pixels.as_deref() {
+                let mut alpha_sum = 0.0_f64;
+                let mut alpha_cnt = 0usize;
+                let rw = seed_region.width as i32;
+                let rh = seed_region.height as i32;
+                for &(px, py, _) in points {
+                    let cx = (px.round() as i32) - seed_region.x0;
+                    let cy = (py.round() as i32) - seed_region.y0;
+                    for dy in -2..=2 {
+                        let sy = cy + dy;
+                        if sy < 0 || sy >= rh {
+                            continue;
+                        }
+                        for dx in -2..=2 {
+                            let sx = cx + dx;
+                            if sx < 0 || sx >= rw {
+                                continue;
+                            }
+                            let off = ((sy as usize) * seed_region.width + (sx as usize)) * 4 + 3;
+                            if let Some(&a) = before.get(off) {
+                                alpha_sum += f64::from(a) / 255.0;
+                                alpha_cnt += 1;
+                            }
+                        }
+                    }
+                }
+                let sampled_alpha = if alpha_cnt > 0 {
+                    (alpha_sum / alpha_cnt as f64).clamp(0.0, 1.0) as f32
+                } else {
+                    0.0
+                };
+                if sampled_alpha < 0.05 {
+                    brush.set(
+                        hokusai::BrushSetting::Smudge,
+                        hokusai::SettingValue::constant(0.0),
+                    );
+                    skip_smudge = true;
+                } else if sampled_alpha < 0.99 {
+                    let sv = brush.get_mut(hokusai::BrushSetting::Smudge);
+                    sv.base_value *= sampled_alpha;
+                    for mapping in &mut sv.inputs {
+                        for (_, y) in &mut mapping.points {
+                            *y *= sampled_alpha;
+                        }
+                    }
+                }
+            }
+        }
+    }
     let stamp_started = std::time::Instant::now();
     let steps = match color_to {
         Some(color_to) => {
@@ -2116,7 +2245,7 @@ pub(super) fn paint_brush(
                     &mut previous,
                     dtimes,
                     sensors,
-                    false,
+                    skip_smudge,
                 );
                 cursor += 1;
             }
@@ -2147,7 +2276,7 @@ pub(super) fn paint_brush(
                     &mut previous_here,
                     dtimes,
                     sensors,
-                    false,
+                    skip_smudge,
                 );
                 if std::env::var_os("YANSHI_OPEN_TIMING").is_some() {
                     eprintln!("stamp_steps side=server steps={steps}");
@@ -2297,6 +2426,68 @@ pub(super) fn paint_brush(
     };
 
     ctx.time(Phase::Raster, read_started);
+    // PERF-04: `min_dab_guarantee: true` — if a short path produced 0 dabs (and opacity > 0, not pure eraser),
+    // force 1 valid dab at the path midpoint with current pressure so intentional dots/accents never fail.
+    let min_dab_guarantee = brush_params
+        .and_then(Value::as_object)
+        .and_then(|m| m.get("_min_dab_guarantee"))
+        .is_some();
+    if painted == 0
+        && min_dab_guarantee
+        && !is_erase
+        && brush.get(hokusai::BrushSetting::Opaque).base_value > 0.0
+        && !points.is_empty()
+    {
+        let mid = points[points.len() / 2];
+        let mx = mid.0;
+        let my = mid.1;
+        let mp = mid.2.clamp(0.35, 1.0);
+        let r_px = size.map(|s| (s * 0.5).max(1.0)).unwrap_or_else(|| {
+            f64::from(brush.get(hokusai::BrushSetting::Radius).base_value)
+                .exp()
+                .clamp(1.0, 256.0)
+        });
+        let color_bytes = color
+            .and_then(|c| brush_color_to_srgb_bytes_with_space(c, color_space).ok())
+            .unwrap_or([32, 32, 32]);
+        let eff_opacity = opacity
+            .unwrap_or_else(|| f64::from(brush.get(hokusai::BrushSetting::Opaque).base_value))
+            .clamp(0.05, 1.0);
+        let x0_i = region.x0;
+        let y0_i = region.y0;
+        let rw = region.width;
+        let rh = region.height;
+        let dx_min = ((mx - r_px).floor() as i32 - x0_i).max(0) as usize;
+        let dx_max = ((mx + r_px).ceil() as i32 - x0_i).min(rw as i32 - 1).max(0) as usize;
+        let dy_min = ((my - r_px).floor() as i32 - y0_i).max(0) as usize;
+        let dy_max = ((my + r_px).ceil() as i32 - y0_i).min(rh as i32 - 1).max(0) as usize;
+        let inv_r = 1.0 / r_px.max(1.0);
+        for py in dy_min..=dy_max {
+            let wy = (y0_i + py as i32) as f64 + 0.5 - my;
+            for px in dx_min..=dx_max {
+                let wx = (x0_i + px as i32) as f64 + 0.5 - mx;
+                let dist = (wx * wx + wy * wy).sqrt() * inv_r;
+                if dist <= 1.0 {
+                    let falloff = (1.0 - dist * dist).powf(1.2);
+                    let a = (falloff * eff_opacity * mp * 255.0)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                    if a > 0 {
+                        let off = (py * rw + px) * 4;
+                        if off + 3 < rgba.len() {
+                            if rgba[off + 3] == 0 {
+                                painted += 1;
+                            }
+                            rgba[off] = color_bytes[0];
+                            rgba[off + 1] = color_bytes[1];
+                            rgba[off + 2] = color_bytes[2];
+                            rgba[off + 3] = rgba[off + 3].max(a);
+                        }
+                    }
+                }
+            }
+        }
+    }
     if painted == 0 {
         let smudge = brush.get(hokusai::BrushSetting::Smudge).base_value;
         if smudge > 0.0 {
@@ -2498,4 +2689,604 @@ pub(super) fn apply_brush_style(
             format!("未知笔触风格 {other} ⇒ 可用：confident / sketchy（不给 = 原样 ✓）")
         )),
     }
+}
+
+// ---------------------------------------------------------------------------
+// GAP-02: pickup_color & depletion helpers
+// ---------------------------------------------------------------------------
+
+fn parse_simple_srgb_rgb(
+    value: &Value,
+    space: Option<yanshi_render::color::ColorSpace>,
+) -> Option<[f64; 3]> {
+    if let Some(hex) = value.as_str() {
+        let s = hex.trim().trim_start_matches('#');
+        if s.len() == 6 || s.len() == 8 {
+            let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+            return Some([f64::from(r), f64::from(g), f64::from(b)]);
+        }
+        return None;
+    }
+    if let Some(obj) = value.as_object() {
+        let r = obj.get("r")?.as_f64()?.clamp(0.0, 255.0);
+        let g = obj.get("g")?.as_f64()?.clamp(0.0, 255.0);
+        let b = obj.get("b")?.as_f64()?.clamp(0.0, 255.0);
+        return Some([r, g, b]);
+    }
+    let arr = value.as_array()?;
+    if arr.len() < 3 {
+        return None;
+    }
+    let r = arr[0].as_f64()?;
+    let g = arr[1].as_f64()?;
+    let b = arr[2].as_f64()?;
+    let is_bytes =
+        space != Some(yanshi_render::color::ColorSpace::Linear) && (r > 1.0 || g > 1.0 || b > 1.0);
+    if is_bytes {
+        Some([
+            r.clamp(0.0, 255.0),
+            g.clamp(0.0, 255.0),
+            b.clamp(0.0, 255.0),
+        ])
+    } else {
+        Some([
+            (r.clamp(0.0, 1.0) * 255.0),
+            (g.clamp(0.0, 1.0) * 255.0),
+            (b.clamp(0.0, 1.0) * 255.0),
+        ])
+    }
+}
+
+fn sample_pickup_color_override(
+    ctx: &mut ToolContext<'_>,
+    layer_id: &str,
+    seg_points: &[(f64, f64, f64)],
+    size: Option<f64>,
+    color_arg: Option<&Value>,
+    color_space: Option<yanshi_render::color::ColorSpace>,
+    pickup_strength: f64,
+) -> Option<Value> {
+    let base_rgb = color_arg.and_then(|v| parse_simple_srgb_rgb(v, color_space))?;
+    let (doc_w, doc_h) = ctx
+        .workspace
+        .document(&ctx.doc_id)
+        .map(|doc| (doc.state().width as i32, doc.state().height as i32))
+        .unwrap_or((0, 0));
+    if doc_w <= 0 || doc_h <= 0 {
+        return None;
+    }
+    let radius = (size.unwrap_or(16.0) * 0.35).clamp(4.0, 24.0).round() as i32;
+    let probe_indices = [0usize, seg_points.len() / 2];
+    for idx in probe_indices {
+        let Some(&(px, py, _)) = seg_points.get(idx) else {
+            continue;
+        };
+        let cx = px.round() as i32;
+        let cy = py.round() as i32;
+        let x0 = (cx - radius).clamp(0, doc_w - 1);
+        let y0 = (cy - radius).clamp(0, doc_h - 1);
+        let x1 = (cx + radius + 1).clamp(x0 + 1, doc_w);
+        let y1 = (cy + radius + 1).clamp(y0 + 1, doc_h);
+        let bbox = yanshi_core::Bbox::new(
+            f64::from(x0),
+            f64::from(y0),
+            f64::from(x1 - x0),
+            f64::from(y1 - y0),
+        );
+        let Ok((_, _, sample)) =
+            ctx.workspace
+                .render_region_layer_rgba(&ctx.doc_id, bbox, layer_id)
+        else {
+            continue;
+        };
+        let mut r_sum = 0.0_f64;
+        let mut g_sum = 0.0_f64;
+        let mut b_sum = 0.0_f64;
+        let mut w_sum = 0.0_f64;
+        for chunk in sample.chunks_exact(4) {
+            if chunk[3] > 13 {
+                let w = f64::from(chunk[3]) / 255.0;
+                r_sum += f64::from(chunk[0]) * w;
+                g_sum += f64::from(chunk[1]) * w;
+                b_sum += f64::from(chunk[2]) * w;
+                w_sum += w;
+            }
+        }
+        if w_sum > 0.0 {
+            let sr = r_sum / w_sum;
+            let sg = g_sum / w_sum;
+            let sb = b_sum / w_sum;
+            let t = pickup_strength.clamp(0.0, 1.0);
+            let br = (base_rgb[0] * (1.0 - t) + sr * t).round().clamp(0.0, 255.0) as u8;
+            let bg = (base_rgb[1] * (1.0 - t) + sg * t).round().clamp(0.0, 255.0) as u8;
+            let bb = (base_rgb[2] * (1.0 - t) + sb * t).round().clamp(0.0, 255.0) as u8;
+            return Some(json!({"r": br, "g": bg, "b": bb}));
+        }
+    }
+    None
+}
+
+fn tooth_hash2d(x: i32, y: i32, seed: u64) -> f64 {
+    let mut h = (x as i64 as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ (y as i64 as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+        ^ seed.wrapping_mul(0x94d0_49bb_1331_11eb);
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^= h >> 31;
+    (h & 0x00ff_ffff) as f64 / 16_777_215.0
+}
+
+fn value_noise_2d(x: f64, y: f64, seed: u64) -> f64 {
+    let xi = x.floor() as i32;
+    let yi = y.floor() as i32;
+    let xf = x - f64::from(xi);
+    let yf = y - f64::from(yi);
+    let u = xf * xf * (3.0 - 2.0 * xf);
+    let v = yf * yf * (3.0 - 2.0 * yf);
+    let n00 = tooth_hash2d(xi, yi, seed);
+    let n10 = tooth_hash2d(xi + 1, yi, seed);
+    let n01 = tooth_hash2d(xi, yi + 1, seed);
+    let n11 = tooth_hash2d(xi + 1, yi + 1, seed);
+    let nx0 = n00 + (n10 - n00) * u;
+    let nx1 = n01 + (n11 - n01) * u;
+    nx0 + (nx1 - nx0) * v
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_stroke_depletion_rgba(
+    rgba: &mut [u8],
+    x0: i32,
+    y0: i32,
+    width: usize,
+    height: usize,
+    seg_points: &[(f64, f64, f64)],
+    depletion: f64,
+    seed: u64,
+) {
+    // Build up to 32 uniformly sampled polyline stations with normalized arc-length t in [0, 1].
+    let mut cum = Vec::with_capacity(seg_points.len());
+    let mut total_len = 0.0_f64;
+    cum.push(0.0_f64);
+    for pair in seg_points.windows(2) {
+        let dx = pair[1].0 - pair[0].0;
+        let dy = pair[1].1 - pair[0].1;
+        total_len += (dx * dx + dy * dy).sqrt();
+        cum.push(total_len);
+    }
+    if total_len < 1.0 {
+        return;
+    }
+    let max_samples = 32usize;
+    let mut stations: Vec<(f64, f64, f64)> = Vec::with_capacity(max_samples);
+    if seg_points.len() <= max_samples {
+        for (p, &d) in seg_points.iter().zip(cum.iter()) {
+            stations.push((p.0, p.1, (d / total_len).clamp(0.0, 1.0)));
+        }
+    } else {
+        for k in 0..max_samples {
+            let idx = k * (seg_points.len() - 1) / (max_samples - 1);
+            let p = seg_points[idx];
+            stations.push((p.0, p.1, (cum[idx] / total_len).clamp(0.0, 1.0)));
+        }
+    }
+    for sy in 0..height {
+        let doc_y = f64::from(y0 + sy as i32);
+        let doc_yi = y0 + sy as i32;
+        for sx in 0..width {
+            let dst_i = (sy * width + sx) * 4;
+            let a = rgba[dst_i + 3];
+            if a == 0 {
+                continue;
+            }
+            let doc_x = f64::from(x0 + sx as i32);
+            let mut best_dist = f64::INFINITY;
+            let mut best_t = 0.0_f64;
+            for &(px, py, t) in &stations {
+                let d2 = (doc_x - px) * (doc_x - px) + (doc_y - py) * (doc_y - py);
+                if d2 < best_dist {
+                    best_dist = d2;
+                    best_t = t;
+                }
+            }
+            let fade = (1.0 - depletion * best_t.powf(1.25) * 0.88).clamp(0.06, 1.0);
+            let breakup = if depletion > 0.2 && best_t > 0.35 {
+                let h = tooth_hash2d(x0 + sx as i32, doc_yi, seed ^ 0x517c_c1b7);
+                let dry = ((best_t - 0.35) / 0.65) * depletion * 0.55;
+                if h < dry {
+                    (h / dry.max(1e-6)).clamp(0.12, 1.0)
+                } else {
+                    1.0
+                }
+            } else {
+                1.0
+            };
+            let new_a = (f64::from(a) * fade * breakup).round().clamp(0.0, 255.0) as u8;
+            rgba[dst_i + 3] = new_a;
+            if new_a == 0 {
+                rgba[dst_i] = 0;
+                rgba[dst_i + 1] = 0;
+                rgba[dst_i + 2] = 0;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GAP-05: canvas_tooth_map heightmap modulation
+// ---------------------------------------------------------------------------
+
+struct CanvasToothConfig {
+    preset: String,
+    strength: f64,
+    scale: f64,
+    seed: u64,
+}
+
+fn parse_canvas_tooth_config(value: Option<&Value>) -> Result<Option<CanvasToothConfig>> {
+    let Some(val) = value else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let (preset, strength, scale, seed) = if let Some(s) = val.as_str() {
+        (s.to_owned(), 0.45_f64, 1.0_f64, 0_u64)
+    } else if let Some(obj) = val.as_object() {
+        let preset = obj
+            .get("preset")
+            .and_then(Value::as_str)
+            .unwrap_or("cold_press")
+            .to_owned();
+        let strength = obj
+            .get("strength")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.45)
+            .clamp(0.0, 1.0);
+        let scale = obj
+            .get("scale")
+            .and_then(Value::as_f64)
+            .unwrap_or(1.0)
+            .clamp(0.25, 4.0);
+        let seed = obj.get("seed").and_then(Value::as_u64).unwrap_or(0);
+        (preset, strength, scale, seed)
+    } else {
+        crate::tools::bail_invalid!(
+            "canvas_tooth_map 须为预设名（none/cold_press/hot_press/linen/xuan_paper/rough）或对象 {{preset, strength, scale, seed}}"
+        );
+    };
+    if preset == "none" {
+        return Ok(None);
+    }
+    if !matches!(
+        preset.as_str(),
+        "cold_press" | "hot_press" | "linen" | "xuan_paper" | "rough"
+    ) {
+        crate::tools::bail_invalid!(
+            "未知 canvas_tooth_map 预设「{preset}」⇒ 可用：none / cold_press / hot_press / linen / xuan_paper / rough"
+        );
+    }
+    Ok(Some(CanvasToothConfig {
+        preset,
+        strength,
+        scale,
+        seed,
+    }))
+}
+
+fn sample_canvas_tooth_height(doc_x: i32, doc_y: i32, cfg: &CanvasToothConfig) -> f64 {
+    let x = f64::from(doc_x) / cfg.scale;
+    let y = f64::from(doc_y) / cfg.scale;
+    match cfg.preset.as_str() {
+        "hot_press" => {
+            let n1 = value_noise_2d(x * 0.25, y * 0.25, cfg.seed);
+            let n2 = value_noise_2d(x * 0.7, y * 0.7, cfg.seed ^ 0x1111);
+            (0.6 * n1 + 0.4 * n2).clamp(0.0, 1.0)
+        }
+        "linen" => {
+            let warp = (x * std::f64::consts::PI / 3.5).sin() * 0.5 + 0.5;
+            let weft = (y * std::f64::consts::PI / 3.5).sin() * 0.5 + 0.5;
+            let weave = 0.5 * warp + 0.5 * weft;
+            let micro = value_noise_2d(x * 0.35, y * 0.35, cfg.seed ^ 0x2222);
+            (0.7 * weave + 0.3 * micro).clamp(0.0, 1.0)
+        }
+        "xuan_paper" => {
+            let fiber_h = value_noise_2d(x * 0.08, y * 0.45, cfg.seed ^ 0x3333);
+            let fiber_v = value_noise_2d(x * 0.45, y * 0.08, cfg.seed ^ 0x4444);
+            let grain = value_noise_2d(x * 0.2, y * 0.2, cfg.seed ^ 0x5555);
+            (0.35 * fiber_h + 0.35 * fiber_v + 0.30 * grain).clamp(0.0, 1.0)
+        }
+        "rough" => {
+            let coarse = value_noise_2d(x * 0.09, y * 0.09, cfg.seed ^ 0x6666);
+            let fine = value_noise_2d(x * 0.35, y * 0.35, cfg.seed ^ 0x7777);
+            let v = (0.65 * coarse + 0.35 * fine).clamp(0.0, 1.0);
+            // Higher contrast valleys for charcoal/drybrush tooth
+            (v * v * (3.0 - 2.0 * v)).clamp(0.0, 1.0)
+        }
+        _ => {
+            // cold_press
+            let mid = value_noise_2d(x * 0.14, y * 0.14, cfg.seed ^ 0x8888);
+            let fine = value_noise_2d(x * 0.42, y * 0.42, cfg.seed ^ 0x9999);
+            (0.6 * mid + 0.4 * fine).clamp(0.0, 1.0)
+        }
+    }
+}
+
+fn apply_canvas_tooth_rgba(
+    rgba: &mut [u8],
+    x0: i32,
+    y0: i32,
+    width: usize,
+    height: usize,
+    cfg: &CanvasToothConfig,
+) {
+    for sy in 0..height {
+        let doc_y = y0 + sy as i32;
+        for sx in 0..width {
+            let dst_i = (sy * width + sx) * 4;
+            let a = rgba[dst_i + 3];
+            if a == 0 {
+                continue;
+            }
+            let h = sample_canvas_tooth_height(x0 + sx as i32, doc_y, cfg);
+            let alpha_norm = f64::from(a) / 255.0;
+            let deposit =
+                (1.0 - cfg.strength * (1.0 - h) * (1.0 - 0.50 * alpha_norm)).clamp(0.0, 1.0);
+            let new_a = (f64::from(a) * deposit).round().clamp(0.0, 255.0) as u8;
+            rgba[dst_i + 3] = new_a;
+            if new_a == 0 {
+                rgba[dst_i] = 0;
+                rgba[dst_i + 1] = 0;
+                rgba[dst_i + 2] = 0;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GAP-01: hatch_region — 原生排线/交叉排线区域填充（生成原子 brush_stroke）
+// ---------------------------------------------------------------------------
+
+fn hatch_prng_next(state: &mut u64) -> f64 {
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    let x = (*state >> 11) as f64;
+    x / ((1u64 << 53) as f64)
+}
+
+fn parse_hatch_polygon(args: &Value) -> Result<Vec<(f64, f64)>> {
+    if let Some(poly) = args.get("polygon").and_then(Value::as_array) {
+        let mut pts = Vec::with_capacity(poly.len());
+        for item in poly {
+            let pair = item.as_array().ok_or_else(|| {
+                crate::tools::err_detail!(InvalidArgument, "polygon 每个顶点必须是 [x, y] 数组")
+            })?;
+            if pair.len() < 2 {
+                crate::tools::bail_invalid!("polygon 每个顶点至少包含 [x, y]");
+            }
+            let x = pair[0].as_f64().ok_or_else(|| {
+                crate::tools::err_detail!(InvalidArgument, "polygon 顶点 x 必须是数字")
+            })?;
+            let y = pair[1].as_f64().ok_or_else(|| {
+                crate::tools::err_detail!(InvalidArgument, "polygon 顶点 y 必须是数字")
+            })?;
+            pts.push((x, y));
+        }
+        if pts.len() < 3 {
+            crate::tools::bail_invalid!("polygon 至少需要 3 个顶点");
+        }
+        return Ok(pts);
+    }
+    if let Some(reg) = args.get("region").and_then(Value::as_object) {
+        let x = reg.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+        let y = reg.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+        let w = reg.get("w").and_then(Value::as_f64).unwrap_or(0.0);
+        let h = reg.get("h").and_then(Value::as_f64).unwrap_or(0.0);
+        if w <= 1.0 || h <= 1.0 {
+            crate::tools::bail_invalid!("region 的 w 与 h 必须 > 1");
+        }
+        return Ok(vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)]);
+    }
+    crate::tools::bail_invalid!(
+        "hatch_region 必须提供 polygon（[[x,y],...]）或 region（{{x,y,w,h}}）之一"
+    );
+}
+
+pub(super) fn write_hatch_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let layer_id =
+        require_str(args, "layer_id").map_err(|error| missing_layer_id_with_layers(ctx, error))?;
+    let brush = require_str(args, "brush")?;
+    let polygon = parse_hatch_polygon(args)?;
+    let angle_deg = args
+        .get("angle_deg")
+        .and_then(Value::as_f64)
+        .unwrap_or(45.0);
+    let cross_angle_deg = args.get("cross_angle_deg").and_then(Value::as_f64);
+    let spacing = args
+        .get("spacing")
+        .and_then(Value::as_f64)
+        .unwrap_or(12.0)
+        .clamp(2.0, 512.0);
+    let pressure = args
+        .get("pressure")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.75)
+        .clamp(0.1, 1.0);
+    let jitter = args
+        .get("jitter")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.15)
+        .clamp(0.0, 1.0);
+    let wrist_arc = args
+        .get("wrist_arc")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.08)
+        .clamp(-0.5, 0.5);
+    let max_strokes = args
+        .get("max_strokes")
+        .and_then(Value::as_u64)
+        .unwrap_or(400)
+        .clamp(1, 2000) as usize;
+    let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(0);
+    let group_id = optional_str(args, "group_id")
+        .unwrap_or_else(|| format!("hatch_{}", yanshi_core::Ulid::new().encode()));
+    let label = optional_str(args, "label");
+    let wait_for_render = optional_bool(args, "wait_for_render").unwrap_or(false);
+
+    let (doc_w, doc_h) = ctx
+        .workspace
+        .document(&ctx.doc_id)
+        .map(|doc| (doc.state().width as f64, doc.state().height as f64))
+        .unwrap_or((4096.0, 4096.0));
+
+    let mut passes = vec![angle_deg];
+    if let Some(cross) = cross_angle_deg {
+        passes.push(cross);
+    }
+
+    let mut rng_state = seed ^ 0xa076_1d64_78bd_642f;
+    let mut atom_ids: Vec<String> = Vec::new();
+    let mut strokes_generated = 0usize;
+    let mut strokes_succeeded = 0usize;
+    let mut strokes_failed = 0usize;
+    let mut total_ink_footprint_pixels = 0u64;
+
+    'outer: for &pass_deg in &passes {
+        let theta = pass_deg.to_radians();
+        let (ux, uy) = (theta.cos(), theta.sin());
+        let (vx, vy) = (-theta.sin(), theta.cos());
+
+        let mut v_min = f64::INFINITY;
+        let mut v_max = f64::NEG_INFINITY;
+        for &(px, py) in &polygon {
+            let v = px * vx + py * vy;
+            v_min = v_min.min(v);
+            v_max = v_max.max(v);
+        }
+        if !v_min.is_finite() || !v_max.is_finite() || v_max - v_min < 1.0 {
+            continue;
+        }
+
+        let mut v_cur = v_min + spacing * 0.5;
+        while v_cur < v_max {
+            let mut intersections: Vec<f64> = Vec::new();
+            let n = polygon.len();
+            for i in 0..n {
+                let (x1, y1) = polygon[i];
+                let (x2, y2) = polygon[(i + 1) % n];
+                let v1 = x1 * vx + y1 * vy;
+                let v2 = x2 * vx + y2 * vy;
+                if (v1 <= v_cur && v2 > v_cur) || (v2 <= v_cur && v1 > v_cur) {
+                    let t = (v_cur - v1) / (v2 - v1);
+                    let ix = x1 + t * (x2 - x1);
+                    let iy = y1 + t * (y2 - y1);
+                    intersections.push(ix * ux + iy * uy);
+                }
+            }
+            intersections.sort_by(|a, b| a.total_cmp(b));
+
+            for pair in intersections.chunks_exact(2) {
+                if strokes_generated >= max_strokes {
+                    break 'outer;
+                }
+                let u0 = pair[0];
+                let u1 = pair[1];
+                let seg_len = u1 - u0;
+                if seg_len < 3.0 {
+                    continue;
+                }
+                let r_end0 =
+                    (hatch_prng_next(&mut rng_state) - 0.5) * 2.0 * jitter * spacing * 0.35;
+                let r_end1 =
+                    (hatch_prng_next(&mut rng_state) - 0.5) * 2.0 * jitter * spacing * 0.35;
+                let r_ang = (hatch_prng_next(&mut rng_state) - 0.5) * 2.0 * jitter * 0.08;
+                let arc_px = wrist_arc * seg_len.min(320.0) * 0.18;
+
+                let u_start = u0 + r_end0;
+                let u_end = u1 + r_end1;
+                let mut stroke_pts: Vec<Value> = Vec::with_capacity(5);
+                let weights = [0.30_f64, 0.85, 1.0, 0.85, 0.30];
+                for (k, &pw) in weights.iter().enumerate() {
+                    let t = k as f64 / 4.0;
+                    let u_val = u_start + (u_end - u_start) * t;
+                    let bend = 4.0 * t * (1.0 - t) * arc_px + (t - 0.5) * seg_len * r_ang;
+                    let v_val = v_cur + bend;
+                    let x = (u_val * ux + v_val * vx).clamp(1.0, (doc_w - 1.0).max(1.0));
+                    let y = (u_val * uy + v_val * vy).clamp(1.0, (doc_h - 1.0).max(1.0));
+                    let p = (pressure * pw).clamp(0.08, 1.0);
+                    stroke_pts.push(json!([x, y, p]));
+                }
+
+                let mut stroke_args = json!({
+                    "layer_id": layer_id,
+                    "brush": brush,
+                    "points": stroke_pts,
+                    "group_id": group_id,
+                    "preview": false,
+                    "wait_for_render": wait_for_render,
+                    "min_dab_guarantee": true,
+                    "seed": seed.wrapping_add(strokes_generated as u64),
+                });
+                if let Some(obj) = stroke_args.as_object_mut() {
+                    for passthrough in [
+                        "size",
+                        "color",
+                        "color_to",
+                        "color_space",
+                        "color_mixing",
+                        "opacity",
+                        "hardness",
+                        "depletion",
+                        "pickup_color",
+                        "canvas_tooth_map",
+                        "protect_highlights",
+                        "protect_highlights_scope",
+                        "brush_params",
+                        "override_mode",
+                        "clip_to_selection",
+                    ] {
+                        if let Some(val) = args.get(passthrough) {
+                            obj.insert(passthrough.to_owned(), val.clone());
+                        }
+                    }
+                    if let Some(ref lbl) = label {
+                        obj.insert("label".to_owned(), json!(lbl));
+                    }
+                }
+                strokes_generated += 1;
+                match write_brush_stroke(ctx, &stroke_args) {
+                    Ok(res) => {
+                        strokes_succeeded += 1;
+                        if let Some(aid) = res.get("atom_id").and_then(Value::as_str) {
+                            atom_ids.push(aid.to_owned());
+                        }
+                        if let Some(fp) = res.get("ink_footprint_pixels").and_then(Value::as_u64) {
+                            total_ink_footprint_pixels =
+                                total_ink_footprint_pixels.saturating_add(fp);
+                        }
+                    }
+                    Err(_) => {
+                        strokes_failed += 1;
+                    }
+                }
+            }
+
+            let step_jitter = 1.0 + (hatch_prng_next(&mut rng_state) - 0.5) * jitter * 0.45;
+            v_cur += (spacing * step_jitter).max(2.0);
+        }
+    }
+
+    Ok(json!({
+        "ok": strokes_failed == 0,
+        "tool": "hatch_region",
+        "group_id": group_id,
+        "passes": passes.len(),
+        "strokes_generated": strokes_generated,
+        "strokes_succeeded": strokes_succeeded,
+        "strokes_failed": strokes_failed,
+        "atom_ids": atom_ids,
+        "total_ink_footprint_pixels": total_ink_footprint_pixels,
+    }))
 }

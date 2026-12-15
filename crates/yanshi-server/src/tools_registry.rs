@@ -28,7 +28,7 @@ const IMPORT_IMAGE_PARAMS: &[ParamSpec] = &[
     param!("raw_options", Object, false, "仅当 bitmap 是 RAW 源（mime image/x-yanshi-rawsrc）时可用：展开参数 {wb: as_shot|auto（缺省 as_shot）, demosaic: malvar|bilinear（缺省 malvar）, pre_exposure_ev: -4..4（缺省 0，不 clamp、越界报错）, lens_correction: off|auto（缺省 off，D5 定版；auto = 文件自带校正逐项优先 + Lensfun 库匹配）, lens_override: string|null（手动点名镜头库中的镜头，查无此镜报错）, highlight_recovery: chroma|floor（缺省 chroma 真色度恢复，floor = 第三包保底机制）, tone: off|standard（缺省 standard，显影期基调曲线；off = 现行零调整链）, tone_strength: 0..1（缺省 1.0，越界报错、不 clamp；tone=off 时忽略）}；给到非 RAW blob 报错"),
 ];
 
-/// 核心层 147 个 + 扩展组中已实现的工具（10.2）。
+/// 核心层 148 个 + 扩展组中已实现的工具（10.2）。
 pub const ALL_TOOLS: &[ToolSpec] = &[
     tool!("get_document", Core, false, "读取文档元信息与统计（尺寸、head、图层/对象数、渲染水位、文档级缩略图）。**缩略图是一份缓存**：落后于 head 时会**当场重建**再返回 —— 所以「要一张最新的文档缩略图」就用它（`wait_for_render=true` 不承诺缩略图是新的，只承诺这一笔的渲染完成了）。回执另带提示字段（只加信息，不改读哪个文档）：`session_doc_id` = 本次读的会话当前文档（即 `doc_id`）；`documents` / `documents_count` = 与 `list_documents` 同口径的全部文档清单（doc_id、宽高、层数、存活对象数，含磁盘上未打开的文档）—— 续画前先核对这份清单，别只凭缺省文档画", &[param!("preview_size", Any, false, "缩略图档位 64/128/256 或 false 跳过（缺省 256）")]),
     tool!("set_anchor", Core, true, "**★ 在文档里钉死一个命名锚点 ★**（真机报告 2026-10-15：解决跨会话「错位」✓）。起稿阶段把关键点定死（left_eye／right_eye／nose_tip／mouth_left…✓），之后**每个新会话**（以及**重启之后** ✓）都用 `get_anchors` 读回**同一组坐标** ✓，**不许重新估算** ✗ —— 那正是草稿层与彩色层对不齐的根因 ✓（用户已实测：MCP 坐标系本身没有问题 ✓）。**锚点存在文档里** ⇒ 随原子日志持久化 ✓ ⇒ 清 `/tmp`、换 session、重启服务都**不丢** ✓。同名再设 = **覆盖** ✓（改主意时直接覆盖，不必先删 ✓）。", &[
@@ -927,7 +927,35 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("label", String, false, "笔迹标签（部位名，如「鼻子-轮廓」）⇒ 记进原子并可由 get_atom 读回；缺省不记"),
             param!("group_id", String, false, "组标识：一组笔共享一个 id ⇒ 用 revert_group 整组撤销（不给则不成组）"),
             param!("override_mode", String, false, "brush_params 覆盖模式：base（缺省，仅改 base_value 并在回执 brush_params_report 提示被预设曲线调制的字段）/ force（清除 .myb 内部输入曲线，强制按给定数值固定生效）"),
-            param!("protect_highlights", Number, false, "原生留白液高光保护阈值（0～1，如 0.85 表示画布亮度 ≥ 0.85 的纸底高光区自动留白不落墨，附带 0.06 柔和羽化；缺省 0 关闭）"),
+            param!("protect_highlights", Number, false, "原生留白液高光保护阈值（0～1，如 0.85 表示亮度 ≥ 0.85 的高光区自动留白不落墨，附带 0.06 柔和羽化；缺省 0 关闭）"),
+            param!("protect_highlights_scope", String, false, "高光保护作用域：painted_only（缺省，仅保护目标图层已绘制像素 layer_alpha > 0.05 的高光，不误伤空白浅色纸底）/ composite（按整幅合成画布含纸底亮度保护）"),
+            param!("min_dab_guarantee", Boolean, false, "短路径顿笔/点厾兜底：开启后若整笔因路径短于 dab 间距而未落下任何像素，自动在路径中点按当前压感强制落下 1 枚有效 dab（缺省 false）"),
+            param!("depletion", Number, false, "单笔耗墨/蘸料衰减强度 0..1（缺省 0 关闭）：沿笔画弧长自然变淡并在笔尾引入枯笔飞白断裂"),
+            param!("pickup_color", Any, false, "起笔蘸取目标图层已有底色混入笔锋：true（默认强度 0.35）或 0..1 浮点强度（缺省关闭）"),
+            param!("canvas_tooth_map", Any, false, "纸纹/布纹高度图调制像素沉积：预设名（none/cold_press/hot_press/linen/xuan_paper/rough）或对象 {preset, strength, scale, seed}"),
+        ]),
+    tool!("hatch_region", Core, true, "原生排线/交叉排线区域填充：对给定 polygon 或 region 沿主角度（及可选交叉角度）自动生成带手腕弧度、压感起伏与有机抖动的原子 brush_stroke 排线组，原生支持撤销/重做与延时摄影。", &[
+            param!("layer_id", String, true, "目标图层"),
+            param!("brush", String, true, "笔刷名（同 brush_stroke）"),
+            param!("polygon", Array, false, "多边形顶点 [[x,y],...]（至少 3 点）；与 region 二选一"),
+            param!("region", Object, false, "矩形区域 {x, y, w, h}；与 polygon 二选一"),
+            param!("angle_deg", Number, false, "主排线角度（度，缺省 45）"),
+            param!("cross_angle_deg", Number, false, "可选第二遍交叉排线角度（度）"),
+            param!("spacing", Number, false, "排线间距像素（缺省 12，范围 2..512）"),
+            param!("size", Number, false, "笔刷直径像素（透传 brush_stroke）"),
+            param!("color", Any, false, "笔触颜色（透传 brush_stroke）"),
+            param!("opacity", Number, false, "笔触不透明度 0..1（透传 brush_stroke）"),
+            param!("pressure", Number, false, "中段峰值压感 0.1..1（缺省 0.75，起收笔自动轻重过渡）"),
+            param!("jitter", Number, false, "间距/角度/端点有机抖动 0..1（缺省 0.15）"),
+            param!("wrist_arc", Number, false, "手腕自然弯曲弧度 -0.5..0.5（缺省 0.08）"),
+            param!("depletion", Number, false, "单笔耗墨衰减 0..1（透传 brush_stroke）"),
+            param!("canvas_tooth_map", Any, false, "纸纹高度图（透传 brush_stroke）"),
+            param!("brush_params", Object, false, "覆盖 .myb 字段（透传 brush_stroke）"),
+            param!("max_strokes", Integer, false, "最大生成笔数上限（缺省 400，上限 2000）"),
+            param!("seed", Integer, false, "确定性随机种子（缺省 0）"),
+            param!("group_id", String, false, "组标识（缺省自动生成 hatch_<ulid>，便于 revert_group 整组撤销）"),
+            param!("label", String, false, "笔迹标签（透传 brush_stroke）"),
+            param!("wait_for_render", Boolean, false, "每笔是否等待渲染（缺省 false）"),
         ]),
     tool!("smart_fill", Core, true, "智能填充：一笔一笔画出带人味的排线填充，替代 fill_region 的塑料感。输入形状 + 主方向，自动生成平行排线（带方向抖动），每条线用 hand_tremor + pressure_shape 保证自然。三种模式：hatch（单向排线）、cross_hatch（交叉）、contour（沿轮廓收缩）。 **⇒ `cross_hatch` 的排线是**真的画出来了**（笔触分两组角度，实测 0° 与 140–150° 两个峰）；看不见排线通常不是几何问题，而是**笔刷的单笔 alpha 太低** ⇒ 多笔叠加后只剩平均色 ⇒ 要看见排线请用不透明笔（如 `100%_Opaque.myb`）或减少叠笔。", &[
             param!("shape", Object, true, "形状：{\"type\":\"rect\",\"x\":100,\"y\":100,\"w\":200,\"h\":150} 或 {\"type\":\"circle\",\"cx\":200,\"cy\":200,\"r\":80} 或 {\"type\":\"polygon\",\"points\":[[x,y],...]} 或 {\"type\":\"path\",\"d\":\"M…Z\"}（path 也可给 subpaths 数组；缺 type 但带 d/subpaths 时按 path 解析）；可选 \"holes\"（[[[x,y],...]] 或子形状数组）挖孔"),
@@ -1183,6 +1211,10 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("hold_end_sec", Number, false, "视频末尾定格展示成品的秒数（0..30，缺省 0；推荐 2.0）"),
             param!("resume_from_frame", Integer, false, "断点续导起始帧索引（缺省 0；跳过前面已编码帧的缩放与写盘，保留完整画布状态）"),
             param!("show_cursor", Boolean, false, "true ⇒ 在活动作画帧叠加轻量笔尖指示环与微运笔残影（末尾定格帧自动隐藏）；缺省 false"),
+            param!("cursor_style", String, false, "笔尖光标样式：auto（缺省，按当前笔刷类别自动选择拟真轮廓）/ brush_silhouette（拟真笔尖轮廓并随运笔切线旋转）/ ring（极简双色圆环）"),
+            param!("resume", String, false, "断点续导模式：auto（若同路径 .part.mp4 有效，自动检测已写入帧数并无损续编合并）/ off（缺省，从头编码）"),
+            param!("streaming", Boolean, false, "单向流式低内存重放模式（缺省 true，自动限制瞬态缓存将 4K 导出峰值内存压至可控范围）"),
+            param!("progress_file", String, false, "可选进度文件路径：每 5 秒原子写入一次 JSON 状态（done_frames / total_frames / eta_sec / rss_mb）"),
         ]),
     tool!("try_stroke", Core, false, "试一笔：算出这一笔的效果但**不写入文档**（不产生原子、不改 seq、不改文件）⇒ 看一眼满意再 commit", &[
             param!("layer_id", String, false, "落在哪个图层（只用于取该图的上下文，不写入）；无 `based_on` 时必填"),
@@ -1308,7 +1340,9 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("silent", Boolean, false, "是否静默执行不返回单步预览图（缺省 true）"),
             param!("wait_for_render", Boolean, false, "是否等待每步渲染完成（缺省 false）"),
             param!("stop_on_error", Boolean, false, "遇到首个失败行是否立即停止（缺省 false）"),
-            param!("flush_every", Integer, false, "每执行多少行主动清理一次瞬态渲染缓存（缺省 500，0 表示不自动清理）"),
+            param!("flush_every", Integer, false, "每执行多少行主动清理一次瞬态渲染缓存（自适应缺省：4K≥400万像素为 2000，其余为 1000；或脏缓存超过 64MB 自动触发；0 表示不自动清理）"),
+            param!("compact_intermediate", Boolean, false, "正常完成（0 失败）时是否自动清理多余中间孤儿块以压缩磁盘占用（缺省 false）"),
+            param!("progress_file", String, false, "可选进度文件路径：每 5 秒原子写入一次 JSON 状态（done_strokes / total_strokes / eta_sec / rss_mb）"),
         ]),
     tool!("reference_trace_region", Study, false, "只读参考图分析：给定一幅参考图像 PNG 与一块显式掩膜（掩膜 PNG 或多边形二选一），返回掩膜内最大连通域的中轴直径路径、逐点半径、分层 RDP 中心线（细层＋只作 block-in 的粗层）、结构张量场角度与掩膜内平均色。不接受 doc_id／layer_id，不读不写任何文档。掩膜须由调用方显式给出——工具不做颜色分割；不输出接缝与压感映射（皆未经验证或已证伪）。逐点半径仅量级参考，分叉迂回处噪声大；中轴端点按半径内收；宽平区域骨架端点不稳定。", &[
             param!("image_path", String, true, "参考图像 PNG 路径（相对 --root；必须落在工作区根目录内；只接受 8 位非交错 RGB/RGBA PNG）"),

@@ -582,15 +582,55 @@ fn apply_watercolor_wet_physics(
     if width < 3 || height < 3 || wetness_map.len() < width * height {
         return;
     }
-    // 1. 湿画毛细扩散（1～2 轮按含水量加权的 3×3 邻域扩散，使颜料沿湿区自然晕开并混入底色）
+    // PERF-01: 扫描非零像素/湿区的紧致包围盒，跳过大面积透明空白行列，显著加速 4K 水彩湿画结算。
     let passes = if wetness >= 0.65 { 2 } else { 1 };
+    let mut min_y = height;
+    let mut max_y = 0usize;
+    let mut min_x = width;
+    let mut max_x = 0usize;
+    for y in 0..height {
+        let row_off = y * width * 4;
+        let row = &region[row_off..row_off + width * 4];
+        let wrow = &wetness_map[y * width..y * width + width];
+        for x in 0..width {
+            if row[x * 4 + 3] != 0 || wrow[x] >= 0.05 {
+                if y < min_y {
+                    min_y = y;
+                }
+                if y > max_y {
+                    max_y = y;
+                }
+                if x < min_x {
+                    min_x = x;
+                }
+                if x > max_x {
+                    max_x = x;
+                }
+            }
+        }
+    }
+    if min_y > max_y || min_x > max_x {
+        return;
+    }
+    let pad = passes + 2;
+    let ay0 = min_y.saturating_sub(pad).max(1);
+    let ay1 = (max_y + pad + 1).min(height - 1);
+    let ax0 = min_x.saturating_sub(pad).max(1);
+    let ax1 = (max_x + pad + 1).min(width - 1);
+    if ay0 >= ay1 || ax0 >= ax1 {
+        return;
+    }
+
+    // 1. 湿画毛细扩散（1～2 轮按含水量加权的 3×3 邻域扩散，使颜料沿湿区自然晕开并混入底色）
     let diffuse_strength = ((wetness - 0.15) * 0.45).clamp(0.0, 0.36);
-    let mut scratch = region.to_vec();
+    let mut scratch = vec![0u8; region.len()];
+    let copy_start = ay0.saturating_sub(1) * width * 4;
+    let copy_end = (ay1 + 1).min(height) * width * 4;
     for _ in 0..passes {
-        scratch.copy_from_slice(region);
-        for y in 1..(height - 1) {
+        scratch[copy_start..copy_end].copy_from_slice(&region[copy_start..copy_end]);
+        for y in ay0..ay1 {
             let row = y * width;
-            for x in 1..(width - 1) {
+            for x in ax0..ax1 {
                 let idx = row + x;
                 let mut max_w = wetness_map[idx];
                 let n_indices = [
@@ -682,10 +722,10 @@ fn apply_watercolor_wet_physics(
 
     // 2. 水痕沉淀边（Backrun / Edge Darkening）：在湿区边界（局部 alpha 高于邻域均值）聚集更深、更浓的颜料边缘
     let backrun_strength = (wetness * 0.32).clamp(0.0, 0.35);
-    scratch.copy_from_slice(region);
-    for y in 1..(height - 1) {
+    scratch[copy_start..copy_end].copy_from_slice(&region[copy_start..copy_end]);
+    for y in ay0..ay1 {
         let row = y * width;
-        for x in 1..(width - 1) {
+        for x in ax0..ax1 {
             let idx = row + x;
             let c_off = idx * 4;
             let ca = f32::from(scratch[c_off + 3]) / 255.0;

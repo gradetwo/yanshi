@@ -15,7 +15,7 @@ const ALIGN_DOC = "docs/three-way-alignment.md";
 const SPEC_BEGIN = "// <gen:tool-specs>";
 const SPEC_END = "// </gen:tool-specs>";
 
-const MISSING_CEILING = 60; // +3 server-only field-report tools (preview_canvas, inspect_region, replay_jsonl)
+const MISSING_CEILING = 61; // +4 server-only field-report tools (preview_canvas, inspect_region, replay_jsonl, hatch_region)
 const DEAD_PARAMS_CEILING = 52;
 
 const failures = [];

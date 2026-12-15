@@ -96,13 +96,40 @@ struct TimelineSegment {
     from_pct: f64,
     to_pct: f64,
     weight: f64,
+    layer_id: Option<String>,
+    tag: Option<String>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct TimelapseExtras {
     hold_frames: usize,
     resume_from_frame: usize,
     show_cursor: bool,
+    /// GAP-03: "ring" | "brush_silhouette" | "auto"
+    cursor_style: String,
+    /// PERF-02: Streaming monotonic replay mode (default true)
+    streaming: bool,
+    /// BUG-03: "auto" | "off"
+    resume_auto: bool,
+    /// PERF-03: Directory for 200-frame compressed checkpoints
+    checkpoint_dir: Option<std::path::PathBuf>,
+    /// ENG-01: Optional JSON progress file updated every 5 seconds
+    progress_file: Option<std::path::PathBuf>,
+}
+
+impl Default for TimelapseExtras {
+    fn default() -> Self {
+        Self {
+            hold_frames: 0,
+            resume_from_frame: 0,
+            show_cursor: false,
+            cursor_style: "auto".to_owned(),
+            streaming: true,
+            resume_auto: false,
+            checkpoint_dir: None,
+            progress_file: None,
+        }
+    }
 }
 
 fn parse_timeline_segments(args: &Value) -> Result<Option<Vec<TimelineSegment>>> {
@@ -123,41 +150,68 @@ fn parse_timeline_segments(args: &Value) -> Result<Option<Vec<TimelineSegment>>>
     }
     let mut out = Vec::with_capacity(arr.len());
     for (idx, item) in arr.iter().enumerate() {
-        let from_pct = item
-            .get("from_pct")
-            .and_then(Value::as_f64)
-            .ok_or_else(|| {
-                crate::tools::err_detail!(
-                    InvalidArgument,
-                    format!("timeline_segments[{idx}].from_pct 必须是 0..1 数值")
-                )
-            })?
-            .clamp(0.0, 1.0);
-        let to_pct = item
-            .get("to_pct")
-            .and_then(Value::as_f64)
-            .ok_or_else(|| {
-                crate::tools::err_detail!(
-                    InvalidArgument,
-                    format!("timeline_segments[{idx}].to_pct 必须是 0..1 数值")
-                )
-            })?
-            .clamp(0.0, 1.0);
+        let layer_id = item
+            .get("layer_id")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        let tag = item
+            .get("tag")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
         let weight = item.get("weight").and_then(Value::as_f64).ok_or_else(|| {
             crate::tools::err_detail!(
                 InvalidArgument,
                 format!("timeline_segments[{idx}].weight 必须是正数")
             )
         })?;
-        if to_pct <= from_pct || weight <= 0.0 || !weight.is_finite() {
-            crate::tools::bail_invalid!(
-                "timeline_segments[{idx}] 非法：要求 to_pct > from_pct 且 weight > 0"
-            );
+        if weight <= 0.0 || !weight.is_finite() {
+            crate::tools::bail_invalid!("timeline_segments[{idx}].weight 必须是正数");
         }
+        let (from_pct, to_pct) = if layer_id.is_some() || tag.is_some() {
+            (
+                item.get("from_pct")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0),
+                item.get("to_pct")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0)
+                    .clamp(0.0, 1.0),
+            )
+        } else {
+            let fp = item
+                .get("from_pct")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| {
+                    crate::tools::err_detail!(
+                        InvalidArgument,
+                        format!("timeline_segments[{idx}] 需提供 from_pct/to_pct 或 layer_id/tag")
+                    )
+                })?
+                .clamp(0.0, 1.0);
+            let tp = item
+                .get("to_pct")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| {
+                    crate::tools::err_detail!(
+                        InvalidArgument,
+                        format!("timeline_segments[{idx}].to_pct 必须是 0..1 数值")
+                    )
+                })?
+                .clamp(0.0, 1.0);
+            if tp <= fp {
+                crate::tools::bail_invalid!(
+                    "timeline_segments[{idx}] 非法：要求 to_pct > from_pct"
+                );
+            }
+            (fp, tp)
+        };
         out.push(TimelineSegment {
             from_pct,
             to_pct,
             weight,
+            layer_id,
+            tag,
         });
     }
     Ok(Some(out))
@@ -198,16 +252,22 @@ fn plan_capture_counts_advanced(
                 from_pct: 0.0,
                 to_pct: 0.15,
                 weight: 0.30,
+                layer_id: None,
+                tag: None,
             },
             TimelineSegment {
                 from_pct: 0.15,
                 to_pct: 0.60,
                 weight: 0.40,
+                layer_id: None,
+                tag: None,
             },
             TimelineSegment {
                 from_pct: 0.60,
                 to_pct: 1.0,
                 weight: 0.30,
+                layer_id: None,
+                tag: None,
             },
         ];
         return plan_capture_counts_advanced(total_atoms, step, max_frames, Some(&segs), None);
@@ -221,6 +281,78 @@ fn plan_capture_counts_advanced(
     }
     set.insert(total_atoms);
     set.into_iter().collect()
+}
+
+/// GAP-03: Resolve any `layer_id` or `tag` timeline segments into concrete atom index ranges.
+fn resolve_segments_against_atoms(
+    atoms: &[Atom],
+    segments: &[TimelineSegment],
+) -> Vec<TimelineSegment> {
+    let total = atoms.len().max(1) as f64;
+    let mut resolved = Vec::with_capacity(segments.len());
+    for seg in segments {
+        if seg.layer_id.is_none() && seg.tag.is_none() {
+            resolved.push(seg.clone());
+            continue;
+        }
+        let mut first_idx: Option<usize> = None;
+        let mut last_idx: Option<usize> = None;
+        for (i, atom) in atoms.iter().enumerate() {
+            let layer_ok = match seg.layer_id.as_deref() {
+                Some(lid) => {
+                    atom.payload
+                        .get("layer_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|v| v == lid)
+                        || atom
+                            .payload
+                            .get("object")
+                            .and_then(|o| o.get("layer_id"))
+                            .and_then(Value::as_str)
+                            .is_some_and(|v| v == lid)
+                }
+                None => true,
+            };
+            let tag_ok = match seg.tag.as_deref() {
+                Some(t) => {
+                    atom.payload
+                        .get("tag")
+                        .and_then(Value::as_str)
+                        .is_some_and(|v| v == t)
+                        || atom
+                            .payload
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .is_some_and(|v| v.contains(t))
+                        || atom
+                            .payload
+                            .get("meta")
+                            .and_then(|m| m.get("tag"))
+                            .and_then(Value::as_str)
+                            .is_some_and(|v| v == t)
+                }
+                None => true,
+            };
+            if layer_ok && tag_ok {
+                if first_idx.is_none() {
+                    first_idx = Some(i);
+                }
+                last_idx = Some(i + 1);
+            }
+        }
+        if let (Some(a), Some(b)) = (first_idx, last_idx) {
+            resolved.push(TimelineSegment {
+                from_pct: (a as f64 / total).clamp(0.0, 1.0),
+                to_pct: (b as f64 / total)
+                    .clamp(0.0, 1.0)
+                    .max((a as f64 + 1.0) / total),
+                weight: seg.weight,
+                layer_id: seg.layer_id.clone(),
+                tag: seg.tag.clone(),
+            });
+        }
+    }
+    resolved
 }
 
 fn flatten_to_rgb24_into(rgba: &[u8], out: &mut Vec<u8>) {
@@ -251,13 +383,15 @@ fn flatten_to_rgb24(rgba: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Feat-5: 在 RGB24 帧上绘制轻量笔尖指示环与微运笔残影。
+/// Feat-5 / GAP-03: 在 RGB24 帧上绘制拟真笔尖光标（ring / brush_silhouette / auto）与 3 帧渐隐运动尾迹。
 fn draw_cursor_overlay(
     rgb: &mut [u8],
     width: u32,
     height: u32,
     cursor: (f64, f64),
-    prev_cursor: Option<(f64, f64)>,
+    trail: &std::collections::VecDeque<(f64, f64)>,
+    cursor_style: &str,
+    brush_hint: Option<&str>,
 ) {
     let w = width as i32;
     let h = height as i32;
@@ -279,38 +413,91 @@ fn draw_cursor_overlay(
         buf[off + 2] = (buf[off + 2] as f32 * inv + cb as f32 * a).round() as u8;
     };
 
-    if let Some((px0, py0)) = prev_cursor {
-        let dx = cursor.0 - px0;
-        let dy = cursor.1 - py0;
+    // 3-frame fading motion trail
+    let mut pts: Vec<(f64, f64)> = trail.iter().copied().collect();
+    pts.push(cursor);
+    let seg_count = pts.len().saturating_sub(1);
+    let mut tangent = (1.0_f64, 0.0_f64);
+    for (seg_idx, pair) in pts.windows(2).enumerate() {
+        let (px0, py0) = pair[0];
+        let (px1, py1) = pair[1];
+        let dx = px1 - px0;
+        let dy = py1 - py0;
         let dist = (dx * dx + dy * dy).sqrt();
+        if dist >= 2.0 {
+            tangent = (dx / dist, dy / dist);
+        }
         if dist >= 3.0 && dist <= (width as f64 * 0.35) {
-            let steps = (dist as i32).clamp(4, 120);
+            let fade = (seg_idx + 1) as f32 / seg_count.max(1) as f32;
+            let steps = (dist as i32).clamp(4, 100);
             for s in 1..steps {
                 let t = s as f64 / steps as f64;
                 let tx = (px0 + dx * t).round() as i32;
                 let ty = (py0 + dy * t).round() as i32;
-                let a = (0.35 * t) as f32;
+                let a = (0.38 * fade * t as f32).clamp(0.0, 0.5);
                 blend_px(rgb, tx, ty, 255, 255, 255, a);
-                blend_px(rgb, tx + 1, ty, 40, 40, 40, a * 0.5);
+                blend_px(rgb, tx + 1, ty, 32, 32, 32, a * 0.55);
             }
         }
     }
 
-    let radius = (width as f64 / 220.0).clamp(5.0, 11.0) as f32;
+    let use_silhouette = match cursor_style {
+        "brush_silhouette" => true,
+        "ring" => false,
+        _ => true, // "auto"
+    };
     let cx = cursor.0.round() as i32;
     let cy = cursor.1.round() as i32;
-    let r_ceil = (radius + 2.0).ceil() as i32;
-    for dy in -r_ceil..=r_ceil {
-        for dx in -r_ceil..=r_ceil {
-            let d = ((dx * dx + dy * dy) as f32).sqrt();
-            if (d - radius).abs() <= 1.2 {
-                let w_a = (1.0 - (d - radius).abs() / 1.2) * 0.85;
-                blend_px(rgb, cx + dx, cy + dy, 255, 255, 255, w_a);
-            } else if (d - (radius - 1.5)).abs() <= 1.0 {
-                let k_a = (1.0 - (d - (radius - 1.5)).abs()) * 0.75;
-                blend_px(rgb, cx + dx, cy + dy, 24, 24, 24, k_a);
-            } else if d <= 1.6 {
-                blend_px(rgb, cx + dx, cy + dy, 255, 255, 255, 0.75);
+    let radius = (width as f64 / 210.0).clamp(6.0, 13.0) as f32;
+
+    if use_silhouette {
+        let lowered = brush_hint.unwrap_or("").to_lowercase();
+        let (rx, ry) = if lowered.contains("flat")
+            || lowered.contains("knife")
+            || lowered.contains("oil")
+        {
+            (radius * 1.45, radius * 0.52) // wide flat brush / palette knife
+        } else if lowered.contains("ink") || lowered.contains("water") || lowered.contains("callig")
+        {
+            (radius * 1.35, radius * 0.72) // tapered brush nib
+        } else if lowered.contains("charcoal") || lowered.contains("pencil") {
+            (radius * 1.2, radius * 0.45) // angled charcoal/pencil tip
+        } else {
+            (radius * 1.15, radius * 0.75)
+        };
+        let (tx, ty) = (tangent.0 as f32, tangent.1 as f32);
+        let bound = (rx.max(ry) + 3.0).ceil() as i32;
+        for dy in -bound..=bound {
+            for dx in -bound..=bound {
+                // Rotate into stroke tangent frame
+                let lx = dx as f32 * tx + dy as f32 * ty;
+                let ly = -dx as f32 * ty + dy as f32 * tx;
+                let norm = ((lx / rx).powi(2) + (ly / ry).powi(2)).sqrt();
+                if norm <= 0.85 {
+                    blend_px(rgb, cx + dx, cy + dy, 250, 248, 242, 0.24);
+                } else if norm <= 1.05 {
+                    let edge = (1.0 - (norm - 0.95).abs() / 0.12).clamp(0.0, 1.0);
+                    blend_px(rgb, cx + dx, cy + dy, 28, 28, 28, edge * 0.72);
+                } else if norm <= 1.22 {
+                    let halo = (1.0 - (norm - 1.12).abs() / 0.12).clamp(0.0, 1.0);
+                    blend_px(rgb, cx + dx, cy + dy, 255, 255, 255, halo * 0.65);
+                }
+            }
+        }
+    } else {
+        let r_ceil = (radius + 2.0).ceil() as i32;
+        for dy in -r_ceil..=r_ceil {
+            for dx in -r_ceil..=r_ceil {
+                let d = ((dx * dx + dy * dy) as f32).sqrt();
+                if (d - radius).abs() <= 1.2 {
+                    let w_a = (1.0 - (d - radius).abs() / 1.2) * 0.85;
+                    blend_px(rgb, cx + dx, cy + dy, 255, 255, 255, w_a);
+                } else if (d - (radius - 1.5)).abs() <= 1.0 {
+                    let k_a = (1.0 - (d - (radius - 1.5)).abs()) * 0.75;
+                    blend_px(rgb, cx + dx, cy + dy, 24, 24, 24, k_a);
+                } else if d <= 1.6 {
+                    blend_px(rgb, cx + dx, cy + dy, 255, 255, 255, 0.75);
+                }
             }
         }
     }
@@ -345,9 +532,150 @@ fn ffmpeg_args(
         "-pix_fmt".into(),
         "yuv420p".into(),
         "-movflags".into(),
-        "+faststart".into(),
+        // BUG-03: Write fragmented MP4 into .part.mp4 so any sudden crash/SIGKILL still leaves
+        // a valid, ffprobe-readable, playable file; final remux converts to +faststart.
+        "+frag_keyframe+empty_moov+default_base_moof".into(),
         output.display().to_string(),
     ]
+}
+
+/// BUG-03: Probe the exact number of decoded video frames in a fragmented `.part.mp4`.
+fn probe_mp4_frame_count(path: &std::path::Path) -> Option<usize> {
+    if !path.is_file() {
+        return None;
+    }
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-count_frames",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=nb_read_frames",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.trim().parse::<usize>().ok().filter(|&n| n > 0)
+}
+
+/// BUG-03: Fast lossless remux from fragmented `.part.mp4` to `+faststart` final MP4.
+fn remux_to_faststart(src: &std::path::Path, dst: &std::path::Path) -> Result<()> {
+    let status = Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-i"])
+        .arg(src)
+        .args(["-c", "copy", "-movflags", "+faststart"])
+        .arg(dst)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .status();
+    match status {
+        Ok(s) if s.success() => {
+            let _ = std::fs::remove_file(src);
+            Ok(())
+        }
+        _ => std::fs::rename(src, dst).map_err(|error| {
+            crate::tools::err_detail!(
+                PreconditionFailed,
+                format!("视频已编码但封装/改名到 {} 失败：{error}", dst.display())
+            )
+        }),
+    }
+}
+
+/// BUG-03: Losslessly concatenate existing `.part.mp4` + newly encoded tail `.part.resume.mp4` into `+faststart` MP4.
+fn concat_mp4_parts(
+    part1: &std::path::Path,
+    part2: &std::path::Path,
+    dst: &std::path::Path,
+) -> Result<()> {
+    let list_path = dst.with_extension("concat.txt");
+    let esc = |p: &std::path::Path| p.display().to_string().replace('\'', "'\\''");
+    let list_content = format!(
+        "file '{}'
+file '{}'
+",
+        esc(part1),
+        esc(part2)
+    );
+    std::fs::write(&list_path, list_content).map_err(|e| {
+        crate::tools::err_detail!(PreconditionFailed, format!("写入 concat 列表失败：{e}"))
+    })?;
+    let out = Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-f", "concat", "-safe", "0", "-i"])
+        .arg(&list_path)
+        .args(["-c", "copy", "-movflags", "+faststart"])
+        .arg(dst)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output();
+    let _ = std::fs::remove_file(&list_path);
+    match out {
+        Ok(o) if o.status.success() => {
+            let _ = std::fs::remove_file(part1);
+            let _ = std::fs::remove_file(part2);
+            Ok(())
+        }
+        Ok(o) => Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            format!(
+                "断点续导无损合并失败：{}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            )
+        )),
+        Err(e) => Err(crate::tools::err_detail!(
+            PreconditionFailed,
+            format!("启动 ffmpeg concat 失败：{e}")
+        )),
+    }
+}
+
+/// PERF-03: Save a compressed PNG canvas checkpoint every 200 frames for fast resume.
+fn save_frame_checkpoint(dir: &std::path::Path, frame_idx: usize, w: u32, h: u32, rgba: &[u8]) {
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    if let Some(png) = yanshi_render::png::encode_png(w, h, rgba) {
+        let p = dir.join(format!("ckpt_{frame_idx:06}.png"));
+        let tmp = dir.join(format!("ckpt_{frame_idx:06}.png.tmp"));
+        if std::fs::write(&tmp, &png).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
+    }
+}
+
+/// PERF-03: Load the latest checkpoint PNG <= `target_frame` if present.
+fn load_nearest_checkpoint(
+    dir: &std::path::Path,
+    target_frame: usize,
+) -> Option<(usize, u32, u32, Vec<u8>)> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut best: Option<(usize, std::path::PathBuf)> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let s = name.to_string_lossy();
+        if let Some(num) = s.strip_prefix("ckpt_").and_then(|r| r.strip_suffix(".png")) {
+            if let Ok(idx) = num.parse::<usize>() {
+                if idx <= target_frame && best.as_ref().is_none_or(|(b, _)| idx > *b) {
+                    best = Some((idx, entry.path()));
+                }
+            }
+        }
+    }
+    let (idx, path) = best?;
+    let bytes = std::fs::read(&path).ok()?;
+    let (w, h, rgba) = yanshi_render::png::decode_png(&bytes)?;
+    Some((idx, w, h, rgba))
 }
 
 struct FfmpegSink {
@@ -460,6 +788,10 @@ struct ReplayOutcome {
     apply_ms: u64,
     render_ms: u64,
     shrink_ms: u64,
+    /// GAP-04: Cursor jump statistics across canvas (>35% diagonal jumps)
+    cursor_total_moves: usize,
+    cursor_large_jumps: usize,
+    cursor_max_jump_pct: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -604,6 +936,9 @@ fn replay_frames_owned(
         apply_ms: 0,
         render_ms: 0,
         shrink_ms: 0,
+        cursor_total_moves: 0,
+        cursor_large_jumps: 0,
+        cursor_max_jump_pct: 0.0,
     };
     let blob_classes = classify_blob_refs(&atoms);
     let total_atoms = atoms.len();
@@ -615,9 +950,27 @@ fn replay_frames_owned(
     let mut pending: Option<Bbox> = None;
     let mut pending_full = true;
     let mut last_dirty_center: Option<(f64, f64)> = None;
-    let mut prev_cursor: Option<(f64, f64)> = None;
+    let mut last_brush_hint: Option<String> = None;
+    let mut cursor_trail: std::collections::VecDeque<(f64, f64)> =
+        std::collections::VecDeque::with_capacity(4);
+    let mut prev_doc_cursor: Option<(f64, f64)> = None;
     let mut rgb_buf: Vec<u8> = Vec::new();
     let mut capture_index: usize = 0;
+    let replay_started = std::time::Instant::now();
+    let mut last_progress_file_write = std::time::Instant::now();
+    // PERF-03: If resuming from a frame > 0 and a checkpoint exists, preload `frame` so we skip all pre-checkpoint renders.
+    let mut restored_ckpt_frame: Option<usize> = None;
+    if extras.resume_from_frame > 0 {
+        if let Some(ref dir) = extras.checkpoint_dir {
+            if let Some((ckpt_idx, cw, ch, crgba)) =
+                load_nearest_checkpoint(dir, extras.resume_from_frame)
+            {
+                frame = Some((cw, ch, crgba));
+                pending_full = false;
+                restored_ckpt_frame = Some(ckpt_idx);
+            }
+        }
+    }
     let mut segment: Vec<Atom> = Vec::new();
     let mut segment_kinds: Vec<&'static str> = Vec::new();
     let mut segment_start = 0usize;
@@ -628,6 +981,15 @@ fn replay_frames_owned(
             return Err(crate::tools::err_detail!(Conflict, "过程视频导出已取消"));
         }
         let committed = index + 1;
+        if let Some(b) = atom
+            .payload
+            .get("object")
+            .and_then(|o| o.get("data"))
+            .and_then(|d| d.get("brush"))
+            .and_then(Value::as_str)
+        {
+            last_brush_hint = Some(b.to_owned());
+        }
         segment_kinds.push(atom.kind.as_str());
         segment.push(atom);
         let is_capture = capture_counts.contains(&committed);
@@ -703,6 +1065,20 @@ fn replay_frames_owned(
         if doc_w == 0 || doc_h == 0 {
             continue;
         }
+        // PERF-03: When resuming (`resume_from_frame > 0`), skip expensive 4K pixel renders for
+        // already-encoded frames; if a checkpoint was loaded, accumulate dirty regions only after it.
+        if capture_index < extras.resume_from_frame {
+            if let Some(ckpt_idx) = restored_ckpt_frame {
+                if capture_index < ckpt_idx {
+                    pending = None;
+                    pending_full = false;
+                }
+            } else {
+                pending_full = true;
+            }
+            capture_index += 1;
+            continue;
+        }
         let size_changed = frame
             .as_ref()
             .map(|(w, h, _)| *w != doc_w || *h != doc_h)
@@ -743,6 +1119,11 @@ fn replay_frames_owned(
                 }
             }
         }
+        // PERF-02: In streaming replay mode, periodically trim scratch transient caches
+        // whenever pixel cache exceeds 128 MB so 4K export stays bounded in RAM.
+        if extras.streaming && scratch.pixel_bytes() > 128 * 1024 * 1024 {
+            scratch.clear_transient_caches();
+        }
         pending = None;
         pending_full = false;
         let current_capture_idx = capture_index;
@@ -777,22 +1158,77 @@ fn replay_frames_owned(
         } else {
             None
         };
-        if extras.show_cursor {
-            if let Some((cx, cy)) = last_dirty_center {
+        if let Some((cx, cy)) = last_dirty_center {
+            if let Some((px, py)) = prev_doc_cursor {
+                let diag = ((doc_w as f64).powi(2) + (doc_h as f64).powi(2))
+                    .sqrt()
+                    .max(1.0);
+                let dist = ((cx - px).powi(2) + (cy - py).powi(2)).sqrt();
+                let pct = dist / diag;
+                outcome.cursor_total_moves += 1;
+                if pct > outcome.cursor_max_jump_pct {
+                    outcome.cursor_max_jump_pct = pct;
+                }
+                if pct > 0.35 {
+                    outcome.cursor_large_jumps += 1;
+                }
+            }
+            prev_doc_cursor = Some((cx, cy));
+            if extras.show_cursor {
                 let sx = cx * (out_w as f64 / doc_w.max(1) as f64);
                 let sy = cy * (out_h as f64 / doc_h.max(1) as f64);
-                draw_cursor_overlay(&mut rgb_buf, out_w, out_h, (sx, sy), prev_cursor);
-                prev_cursor = Some((sx, sy));
+                draw_cursor_overlay(
+                    &mut rgb_buf,
+                    out_w,
+                    out_h,
+                    (sx, sy),
+                    &cursor_trail,
+                    &extras.cursor_style,
+                    last_brush_hint.as_deref(),
+                );
+                if cursor_trail.len() >= 3 {
+                    cursor_trail.pop_front();
+                }
+                cursor_trail.push_back((sx, sy));
+            }
+        }
+        // PERF-03: Save a compressed canvas checkpoint every 200 captured frames for instant resume
+        if let Some(ref ckpt_dir) = extras.checkpoint_dir {
+            if current_capture_idx > 0 && current_capture_idx % 200 == 0 {
+                if let Some((fw, fh, ref fbuf)) = frame {
+                    save_frame_checkpoint(ckpt_dir, current_capture_idx, fw, fh, fbuf);
+                }
             }
         }
         sink(&rgb_buf)?;
         outcome.frames += 1;
-        on_progress(
-            outcome.frames,
-            capture_counts
-                .len()
-                .saturating_sub(extras.resume_from_frame),
-        );
+        let planned_remaining = capture_counts
+            .len()
+            .saturating_sub(extras.resume_from_frame)
+            .max(1);
+        on_progress(outcome.frames, planned_remaining);
+        if let Some(ref pf) = extras.progress_file {
+            if last_progress_file_write.elapsed() >= std::time::Duration::from_secs(5) {
+                let elapsed_sec = replay_started.elapsed().as_secs_f64();
+                let rate = outcome.frames as f64 / elapsed_sec.max(0.001);
+                let eta_sec = ((planned_remaining.saturating_sub(outcome.frames)) as f64
+                    / rate.max(0.001))
+                .max(0.0);
+                crate::tools::tools_batch::write_progress_json_atomic(
+                    pf,
+                    &json!({
+                        "phase": "export_timelapse",
+                        "done_frames": outcome.frames,
+                        "total_frames": planned_remaining,
+                        "percent": (((outcome.frames as f64 / planned_remaining as f64) * 100.0).min(100.0) * 10.0).round() / 10.0,
+                        "elapsed_sec": (elapsed_sec * 10.0).round() / 10.0,
+                        "eta_sec": (eta_sec * 10.0).round() / 10.0,
+                        "rss_mb": crate::tools::tools_batch::current_process_rss_mb(),
+                    }),
+                );
+                last_progress_file_write = std::time::Instant::now();
+            }
+        }
         // B-03: 每 60 帧按块释放 scratch 瞬态缓存，防止 4K 重放内存峰值持续增长
         if outcome.frames % 60 == 0 {
             scratch.clear_transient_caches();
@@ -862,15 +1298,46 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
     } else {
         0
     };
-    let resume_from_frame = optional_count(args, "resume_from_frame")?.unwrap_or(0) as usize;
+    let mut resume_from_frame = optional_count(args, "resume_from_frame")?.unwrap_or(0) as usize;
+    let resume_auto = optional_str(args, "resume")
+        .map(|s| s == "auto")
+        .unwrap_or(false);
     let show_cursor = args
         .get("show_cursor")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let cursor_style = match optional_str(args, "cursor_style") {
+        Some(s) => {
+            if !matches!(s.as_str(), "ring" | "brush_silhouette" | "auto") {
+                crate::tools::bail_invalid!(
+                    "未知 cursor_style「{s}」⇒ 可用：ring / brush_silhouette / auto"
+                );
+            }
+            s
+        }
+        None => "auto".to_owned(),
+    };
+    let streaming = args
+        .get("streaming")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let progress_file = optional_str(args, "progress_file").map(std::path::PathBuf::from);
+    let tmp_path = path.with_extension("part.mp4");
+    let ckpt_dir = path.with_extension("ckpt");
+    if resume_auto && resume_from_frame == 0 {
+        if let Some(existing_frames) = probe_mp4_frame_count(&tmp_path) {
+            resume_from_frame = existing_frames;
+        }
+    }
     let extras = TimelapseExtras {
         hold_frames,
         resume_from_frame,
         show_cursor,
+        cursor_style,
+        streaming,
+        resume_auto,
+        checkpoint_dir: Some(ckpt_dir),
+        progress_file,
     };
 
     let (atoms, store, settings, source_w, source_h) = {
@@ -907,18 +1374,19 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
 
     let total = atoms.len();
     let step = compute_step(total, frame_every, duration_sec, fps, max_frames);
+    let resolved_segments = timeline_segments
+        .as_deref()
+        .map(|segs| resolve_segments_against_atoms(&atoms, segs));
     let capture: BTreeSet<usize> = plan_capture_counts_advanced(
         total,
         step,
         max_frames,
-        timeline_segments.as_deref(),
+        resolved_segments.as_deref(),
         easing.as_deref(),
     )
     .into_iter()
     .collect();
     let (out_w, out_h) = output_size(source_w, source_h, width_cap);
-
-    let tmp_path = path.with_extension("part.mp4");
 
     let job_id = {
         let document = ctx.workspace.document_mut(&doc_id)?;
@@ -977,7 +1445,9 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
                 match outcome {
                     Ok(result) => live.complete_with_result(result),
                     Err(error) => {
-                        let _ = std::fs::remove_file(&tmp_path);
+                        if !extras.resume_auto {
+                            let _ = std::fs::remove_file(&tmp_path);
+                        }
                         live.fail(&error);
                     }
                 }
@@ -1047,7 +1517,9 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
     ) {
         Ok(result) => result,
         Err(error) => {
-            let _ = std::fs::remove_file(&tmp_path);
+            if !extras.resume_auto {
+                let _ = std::fs::remove_file(&tmp_path);
+            }
             fail_job(ctx, &error);
             return Err(error);
         }
@@ -1084,7 +1556,13 @@ fn encode_timelapse_to_disk(
     cancel: Option<&std::sync::atomic::AtomicBool>,
     on_progress: &mut dyn FnMut(usize, usize),
 ) -> Result<Value> {
-    let mut sink = FfmpegSink::spawn(&ffmpeg_args(out_w, out_h, fps, crf, tmp_path))?;
+    let resuming_concat = extras.resume_auto && extras.resume_from_frame > 0 && tmp_path.is_file();
+    let encode_target = if resuming_concat {
+        path.with_extension("part.resume.mp4")
+    } else {
+        tmp_path.to_path_buf()
+    };
+    let mut sink = FfmpegSink::spawn(&ffmpeg_args(out_w, out_h, fps, crf, &encode_target))?;
     let mut write_frame = |rgb: &[u8]| sink.write_frame(rgb);
     let outcome = replay_frames_owned(
         atoms,
@@ -1100,7 +1578,7 @@ fn encode_timelapse_to_disk(
         &mut write_frame,
     )?;
     sink.finish()?;
-    if outcome.frames == 0 {
+    if outcome.frames == 0 && !resuming_concat {
         return Err(crate::tools::err_detail!(
             PreconditionFailed,
             format!(
@@ -1109,12 +1587,34 @@ fn encode_timelapse_to_disk(
             )
         ));
     }
-    std::fs::rename(tmp_path, path).map_err(|error| {
-        crate::tools::err_detail!(
-            PreconditionFailed,
-            format!("视频已编码但改名到 {} 失败：{error}", path.display())
-        )
-    })?;
+    if resuming_concat {
+        if outcome.frames == 0 {
+            let _ = std::fs::remove_file(&encode_target);
+            remux_to_faststart(tmp_path, path)?;
+        } else {
+            concat_mp4_parts(tmp_path, &encode_target, path)?;
+        }
+    } else {
+        remux_to_faststart(&encode_target, path)?;
+    }
+    // PERF-03: Clean up temporary 200-frame checkpoints on successful completion
+    if let Some(ref ckpt_dir) = extras.checkpoint_dir {
+        let _ = std::fs::remove_dir_all(ckpt_dir);
+    }
+    if let Some(ref pf) = extras.progress_file {
+        crate::tools::tools_batch::write_progress_json_atomic(
+            pf,
+            &json!({
+                "phase": "completed",
+                "done_frames": outcome.frames + if resuming_concat { extras.resume_from_frame } else { 0 },
+                "total_frames": outcome.frames + if resuming_concat { extras.resume_from_frame } else { 0 },
+                "percent": 100.0,
+                "elapsed_sec": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+                "eta_sec": 0.0,
+                "rss_mb": crate::tools::tools_batch::current_process_rss_mb(),
+            }),
+        );
+    }
     let bytes = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
     Ok(json!({
         "path": path,
@@ -1140,6 +1640,18 @@ fn encode_timelapse_to_disk(
         "scale_ms": Value::Null,
         "write_ms": Value::Null,
         "warnings": outcome.warnings,
+        "cursor_style": extras.cursor_style,
+        "resumed_auto": resuming_concat,
+        "cursor_jump_stats": {
+            "total_moves": outcome.cursor_total_moves,
+            "large_jumps_gt_35pct": outcome.cursor_large_jumps,
+            "jump_ratio": if outcome.cursor_total_moves > 0 {
+                ((outcome.cursor_large_jumps as f64 / outcome.cursor_total_moves as f64) * 1000.0).round() / 1000.0
+            } else {
+                0.0
+            },
+            "max_jump_pct": (outcome.cursor_max_jump_pct * 1000.0).round() / 1000.0,
+        },
         "missing_body": outcome.missing_body,
         "missing_derived": outcome.missing_derived,
     }))

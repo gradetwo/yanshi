@@ -1136,6 +1136,9 @@ pub(super) fn read_list_brushes(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                     "smooth_smudge": meta.smooth_smudge,
                     "recommended_size_range": meta.recommended_size_range,
                     "recommended_dabs_per_actual_radius": meta.recommended_dabs_per_actual_radius,
+                    "min_arc_to_size_ratio": meta.min_arc_to_size_ratio,
+                    "safe_on_empty_alpha": meta.safe_on_empty_alpha,
+                    "relative_cost": meta.relative_cost,
                 });
                 if smudge > 0.0 {
                     entry["smudge_note"] = json!("涂抹类：须先有颜料");
@@ -1276,6 +1279,12 @@ struct BrushIntrospectionMeta {
     smooth_smudge: bool,
     recommended_size_range: [u32; 2],
     recommended_dabs_per_actual_radius: f64,
+    /// ENG-02: Minimum path-arc / brush-size ratio to guarantee >= 1 dab without underflow.
+    min_arc_to_size_ratio: f64,
+    /// ENG-02: Whether this brush deposits cleanly on empty transparent layers (alpha == 0).
+    safe_on_empty_alpha: bool,
+    /// ENG-02: Relative rendering cost multiplier (1.0 = lightweight ink/pencil, ~4.5 = heavy watercolor/smudge).
+    relative_cost: f64,
 }
 
 fn brush_introspection_metadata(name: &str, brush: &hokusai::Brush) -> BrushIntrospectionMeta {
@@ -1375,6 +1384,21 @@ fn brush_introspection_metadata(name: &str, brush: &hokusai::Brush) -> BrushIntr
         4.0
     };
 
+    // ENG-02: Anti-pitfall parameter profile
+    let dabs_sum = (dpar + dpbr).max(0.25);
+    let min_arc_to_size_ratio = ((0.55 / dabs_sum).clamp(0.05, 2.5) * 1000.0).round() / 1000.0;
+    let safe_on_empty_alpha = eraser < 0.5 && (smudge < 0.05 || (opaque >= 0.35 && smudge <= 0.45));
+    let mut cost = 1.0_f64;
+    cost += (dabs_density - 1.5).max(0.0) * 0.35;
+    cost += smudge * 2.2;
+    cost += scatter * 0.4;
+    if matches!(medium, "watercolor") {
+        cost *= 1.45;
+    } else if matches!(medium, "oil") {
+        cost *= 1.15;
+    }
+    let relative_cost = ((cost.clamp(0.5, 8.0)) * 10.0).round() / 10.0;
+
     BrushIntrospectionMeta {
         medium,
         tip_shape,
@@ -1383,6 +1407,9 @@ fn brush_introspection_metadata(name: &str, brush: &hokusai::Brush) -> BrushIntr
         smooth_smudge,
         recommended_size_range: [min_sz, max_sz],
         recommended_dabs_per_actual_radius: recommended_dpar,
+        min_arc_to_size_ratio,
+        safe_on_empty_alpha,
+        relative_cost,
     }
 }
 
@@ -1516,7 +1543,10 @@ pub(super) fn read_inspect_region(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     let mut sum_a: u64 = 0;
     let mut lum_hist = [0u64; 256];
     let mut lum_sum: f64 = 0.0;
+    let mut sat_sum: f64 = 0.0;
+    let mut sat_covered_sum: f64 = 0.0;
     let layer_mode = layer_id.is_some();
+    let mut lum_plane = Vec::with_capacity(total_pixels);
 
     for px in rgba.chunks_exact(4) {
         let (r, g, b, a) = (px[0], px[1], px[2], px[3]);
@@ -1529,6 +1559,15 @@ pub(super) fn read_inspect_region(ctx: &mut ToolContext<'_>, args: &Value) -> Re
             .clamp(0.0, 255.0) as usize;
         lum_hist[lum] += 1;
         lum_sum += lum as f64;
+        lum_plane.push(lum as u8);
+        let max_c = r.max(g).max(b);
+        let min_c = r.min(g).min(b);
+        let sat = if max_c == 0 {
+            0.0
+        } else {
+            f64::from(max_c - min_c) / f64::from(max_c)
+        };
+        sat_sum += sat;
         let covered = if layer_mode {
             a > 2
         } else {
@@ -1538,8 +1577,56 @@ pub(super) fn read_inspect_region(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         };
         if covered {
             ink_pixels += 1;
+            sat_covered_sum += sat;
         }
     }
+
+    // GAP-04: Edge fragmentation ratio (short/isolated edge pixels vs total edge pixels)
+    let (uw, uh) = (w as usize, h as usize);
+    let edge_fragmentation_ratio = if uw >= 3 && uh >= 3 {
+        let mut edge_mask = vec![0u8; total_pixels];
+        let mut edge_total = 0usize;
+        for y in 1..(uh - 1) {
+            let row = y * uw;
+            for x in 1..(uw - 1) {
+                let idx = row + x;
+                let gx = (i32::from(lum_plane[idx + 1]) - i32::from(lum_plane[idx - 1])).abs();
+                let gy = (i32::from(lum_plane[idx + uw]) - i32::from(lum_plane[idx - uw])).abs();
+                if gx + gy >= 28 {
+                    edge_mask[idx] = 1;
+                    edge_total += 1;
+                }
+            }
+        }
+        if edge_total == 0 {
+            0.0
+        } else {
+            let mut fragmented = 0usize;
+            for y in 1..(uh - 1) {
+                let row = y * uw;
+                for x in 1..(uw - 1) {
+                    let idx = row + x;
+                    if edge_mask[idx] == 0 {
+                        continue;
+                    }
+                    let neighbors = edge_mask[idx - uw - 1]
+                        + edge_mask[idx - uw]
+                        + edge_mask[idx - uw + 1]
+                        + edge_mask[idx - 1]
+                        + edge_mask[idx + 1]
+                        + edge_mask[idx + uw - 1]
+                        + edge_mask[idx + uw]
+                        + edge_mask[idx + uw + 1];
+                    if neighbors <= 2 {
+                        fragmented += 1;
+                    }
+                }
+            }
+            ((fragmented as f64 / edge_total as f64) * 10_000.0).round() / 10_000.0
+        }
+    } else {
+        0.0
+    };
 
     let percentile = |pct: f64| -> u8 {
         let target = ((total_pixels as f64) * pct).ceil().max(1.0) as u64;
@@ -1576,6 +1663,13 @@ pub(super) fn read_inspect_region(ctx: &mut ToolContext<'_>, args: &Value) -> Re
             (sum_b as f64 / n * 10.0).round() / 10.0,
             (sum_a as f64 / n * 10.0).round() / 10.0,
         ],
+        "luminance_percentiles": {
+            "p5": (f64::from(percentile(0.05)) / 255.0 * 1000.0).round() / 1000.0,
+            "p50": (f64::from(percentile(0.50)) / 255.0 * 1000.0).round() / 1000.0,
+            "p95": (f64::from(percentile(0.95)) / 255.0 * 1000.0).round() / 1000.0,
+        },
+        "saturation_mean": ((if ink_pixels > 0 { sat_covered_sum / ink_pixels as f64 } else { sat_sum / n }) * 10_000.0).round() / 10_000.0,
+        "edge_fragmentation_ratio": edge_fragmentation_ratio,
         "luminance": {
             "mean": (lum_sum / n * 10.0).round() / 10.0,
             "p05": percentile(0.05),

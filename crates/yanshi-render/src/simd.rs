@@ -3960,6 +3960,46 @@ unsafe fn fill_premul_stroke_src_avx2(
 
 /// Mix a contiguous row of `[u16; 4]` pixels: `dst = round(dst * (1 - amount) + src * amount)`.
 /// Returns the number of pixels whose value changed.
+/// BUG-01: Alpha-safe smudge mixing for transparent layers.
+/// When a sampled `src` pixel has alpha < 5% (`src[3] < 3277`), skips mixing so empty
+/// transparent pixels never bleach or dilute newly deposited pigment.
+/// For semi-transparent `src` pixels, scales `effective_amount = amount * (src_alpha / 65535.0)`.
+/// When the entire `src` slice is opaque (`src[3] == 65535`), delegates to SIMD `smudge_mix_u16_row`.
+#[inline]
+pub fn smudge_mix_u16_row_alpha_safe(dst: &mut [[u16; 4]], src: &[[u16; 4]], amount: f32) -> usize {
+    debug_assert_eq!(dst.len(), src.len());
+    const ALPHA_MIN_U16: u16 = 3277; // ~0.05 * 65535
+    if src.iter().all(|s| s[3] == 65535) {
+        return smudge_mix_u16_row(dst, src, amount);
+    }
+    let mut touched = 0usize;
+    for (d, s) in dst.iter_mut().zip(src.iter()) {
+        if s[3] < ALPHA_MIN_U16 || d == s {
+            continue;
+        }
+        let eff = amount * (f32::from(s[3]) * (1.0 / 65535.0));
+        let inv = 1.0 - eff;
+        let mix = |dv: u16, sv: u16| -> u16 {
+            (f32::from(dv) * inv + f32::from(sv) * eff)
+                .round()
+                .clamp(0.0, 65535.0) as u16
+        };
+        let out = [
+            mix(d[0], s[0]),
+            mix(d[1], s[1]),
+            mix(d[2], s[2]),
+            mix(d[3], s[3]),
+        ];
+        if out != *d {
+            *d = out;
+            touched += 1;
+        }
+    }
+    touched
+}
+
+/// Mix a contiguous row of `[u16; 4]` pixels: `dst = round(dst * (1 - amount) + src * amount)`.
+/// Returns the number of pixels whose value changed.
 #[inline]
 pub fn smudge_mix_u16_row(dst: &mut [[u16; 4]], src: &[[u16; 4]], amount: f32) -> usize {
     debug_assert_eq!(dst.len(), src.len());
