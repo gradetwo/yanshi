@@ -926,6 +926,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("clip_to_selection", String, false, "只把墨落在该选区里（选区 id，或 latest；\"combined\" 则按创建顺序组合全部选区，add/subtract/intersect 生效）；缺省 = 不裁剪。注意：传的 id 必须与建选区时用的名字完全一致（不要自己加 sel- 之类前缀；不确定就用 latest 取最新那个）"),
             param!("label", String, false, "笔迹标签（部位名，如「鼻子-轮廓」）⇒ 记进原子并可由 get_atom 读回；缺省不记"),
             param!("group_id", String, false, "组标识：一组笔共享一个 id ⇒ 用 revert_group 整组撤销（不给则不成组）"),
+            param!("override_mode", String, false, "brush_params 覆盖模式：base（缺省，仅改 base_value 并在回执 brush_params_report 提示被预设曲线调制的字段）/ force（清除 .myb 内部输入曲线，强制按给定数值固定生效）"),
         ]),
     tool!("smart_fill", Core, true, "智能填充：一笔一笔画出带人味的排线填充，替代 fill_region 的塑料感。输入形状 + 主方向，自动生成平行排线（带方向抖动），每条线用 hand_tremor + pressure_shape 保证自然。三种模式：hatch（单向排线）、cross_hatch（交叉）、contour（沿轮廓收缩）。 **⇒ `cross_hatch` 的排线是**真的画出来了**（笔触分两组角度，实测 0° 与 140–150° 两个峰）；看不见排线通常不是几何问题，而是**笔刷的单笔 alpha 太低** ⇒ 多笔叠加后只剩平均色 ⇒ 要看见排线请用不透明笔（如 `100%_Opaque.myb`）或减少叠笔。", &[
             param!("shape", Object, true, "形状：{\"type\":\"rect\",\"x\":100,\"y\":100,\"w\":200,\"h\":150} 或 {\"type\":\"circle\",\"cx\":200,\"cy\":200,\"r\":80} 或 {\"type\":\"polygon\",\"points\":[[x,y],...]} 或 {\"type\":\"path\",\"d\":\"M…Z\"}（path 也可给 subpaths 数组；缺 type 但带 d/subpaths 时按 path 解析）；可选 \"holes\"（[[[x,y],...]] 或子形状数组）挖孔"),

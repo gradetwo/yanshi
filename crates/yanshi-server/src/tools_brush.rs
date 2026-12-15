@@ -149,6 +149,7 @@ fn paint_and_commit_brush_segment(
         fed_base,
         short_stroke_hint,
         is_erase,
+        brush_params_report,
     } = paint;
     let composite_started = std::time::Instant::now();
     if let Some(id) = optional_str(args, "clip_to_selection").filter(|s| !s.trim().is_empty()) {
@@ -655,6 +656,7 @@ fn paint_and_commit_brush_segment(
         delta_distribution,
         fed_base,
         short_stroke_hint,
+        brush_params_report,
         region_x: x0,
         region_y: y0,
         region_w: width,
@@ -687,6 +689,8 @@ struct BrushSegmentPainted {
     fed_base: bool,
     /// 短笔触兜底提示（反馈期 1：路径撑不满 dab 间距时延长落一枚 dab 的诊断事实；无兜底时 `None`）。
     short_stroke_hint: Option<String>,
+    /// `brush_params` 覆盖诊断报告。
+    brush_params_report: Option<Value>,
     /// 该段提交区域（文档坐标）。
     region_x: i32,
     region_y: i32,
@@ -928,7 +932,21 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         .get("opacity")
         .and_then(Value::as_f64)
         .map(|value| value / glaze_passes as f64);
-    let merged_brush_params = merge_intent_brush_params(args)?;
+    let merged_brush_params = {
+        let mut merged = merge_intent_brush_params(args)?;
+        if let Some(mode) = optional_str(args, "override_mode") {
+            if !matches!(mode.as_str(), "base" | "force" | "replace") {
+                crate::tools::bail_invalid!(
+                    "未知 override_mode「{mode}」⇒ 可用：base（缺省，仅改 base_value）/ force（清除 .myb 内部输入曲线强制固定）"
+                );
+            }
+            if let Some(Value::Object(ref mut map)) = merged {
+                map.entry("_override_mode".to_owned())
+                    .or_insert_with(|| json!(mode));
+            }
+        }
+        merged
+    };
 
     let color_space = parse_color_space_arg(args)?;
     let (
@@ -948,6 +966,7 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         width,
         height,
         short_stroke_hint,
+        brush_params_report,
     ) = if let Some(plan) = decide_smudge_split(
         ctx,
         args,
@@ -1099,6 +1118,7 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             (ux1 - ux0).max(0) as usize,
             (uy1 - uy0).max(0) as usize,
             all.iter().find_map(|s| s.short_stroke_hint.clone()),
+            all.iter().find_map(|s| s.brush_params_report.clone()),
         )
     } else {
         let seg = paint_and_commit_brush_segment(
@@ -1135,6 +1155,7 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             seg.region_w,
             seg.region_h,
             seg.short_stroke_hint,
+            seg.brush_params_report,
         )
     };
     value["brush"] = json!(name);
@@ -1264,6 +1285,15 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             Some(Value::Array(items)) => items.push(json!(hint)),
             _ => value["warnings"] = json!([hint]),
         }
+    }
+    if let Some(report) = brush_params_report {
+        if let Some(hint) = report.get("hint").and_then(Value::as_str) {
+            match value.get_mut("warnings") {
+                Some(Value::Array(items)) => items.push(json!(hint)),
+                _ => value["warnings"] = json!([hint]),
+            }
+        }
+        value["brush_params_report"] = report;
     }
     if value["ink_footprint_pixels"].as_u64().unwrap_or(0) > 0 && max_delta == 0 {
         let note = format!(
@@ -1823,8 +1853,8 @@ pub(super) fn paint_brush(
         .document(&ctx.doc_id)
         .map(|document| (document.state().width, document.state().height))
         .unwrap_or((0, 0));
-    let seed_region = PaintRegion::from_bounds(brush_stroke_region(points, size))
-        .clamped(canvas_width, canvas_height);
+    let unclamped_region = PaintRegion::from_bounds(brush_stroke_region(points, size));
+    let seed_region = unclamped_region.clamped(canvas_width, canvas_height);
     if let Some([r, g, b, a]) = background {
         let (w, h) = (seed_region.width as i32, seed_region.height as i32);
         if w > 0 && h > 0 {
@@ -1842,10 +1872,12 @@ pub(super) fn paint_brush(
             );
         }
     }
-    if let Some(params) = brush_params {
-        let applied = apply_brush_params(&mut brush, params)?;
-        let _ = applied;
-    }
+    let brush_params_report = if let Some(params) = brush_params {
+        let report = apply_brush_params_with_mode(&mut brush, params, false)?;
+        Some(report.to_json())
+    } else {
+        None
+    };
     let reads_canvas = feed_base && brush_reads_the_canvas(&brush);
     check_smudge_budget(&brush, points, size)?;
     let base_started = std::time::Instant::now();
@@ -1873,14 +1905,8 @@ pub(super) fn paint_brush(
                 );
             }
             if base_ok {
-                let fed = yanshi_render::brush::feed_base(
-                    &mut surface,
-                    seed_region.x0,
-                    seed_region.y0,
-                    seed_region.width as i32,
-                    seed_region.height as i32,
-                    &base,
-                );
+                let fed =
+                    feed_base_edge_clamped(&mut surface, seed_region, unclamped_region, &base);
                 if !fed {
                     eprintln!("  底图尺寸不符 ⇒ 这次不喂底图（涂抹类笔刷将没有东西可抹）");
                 }
@@ -2206,7 +2232,85 @@ pub(super) fn paint_brush(
         fed_base: reads_canvas,
         short_stroke_hint,
         is_erase,
+        brush_params_report,
     })
+}
+
+/// B-01: 喂底图时若笔触包围盒超出画布四边，对超出画布的 apron 区域按最近边界像素做 clamp 复制填充，
+/// 防止涂抹笔刷（`smudge > 0`）在四边采样到画布外零 Alpha 虚空而产生亮白光晕。
+/// 写回文档时仍只读取 `seed_region`（画布内精确裁剪区），不会把 apron 像素写进图层。
+pub(super) fn feed_base_edge_clamped(
+    surface: &mut hokusai::tile_mem::MemSurface,
+    seed_region: PaintRegion,
+    unclamped_region: PaintRegion,
+    base: &[u8],
+) -> bool {
+    const MAX_EDGE_PAD: usize = 256;
+    if seed_region.width == 0 || seed_region.height == 0 {
+        return false;
+    }
+    let pad_left = (seed_region.x0 - unclamped_region.x0)
+        .max(0)
+        .min(MAX_EDGE_PAD as i32) as usize;
+    let pad_top = (seed_region.y0 - unclamped_region.y0)
+        .max(0)
+        .min(MAX_EDGE_PAD as i32) as usize;
+    let seed_x1 = seed_region.x0 + seed_region.width as i32;
+    let seed_y1 = seed_region.y0 + seed_region.height as i32;
+    let unc_x1 = unclamped_region.x0 + unclamped_region.width as i32;
+    let unc_y1 = unclamped_region.y0 + unclamped_region.height as i32;
+    let pad_right = (unc_x1 - seed_x1).max(0).min(MAX_EDGE_PAD as i32) as usize;
+    let pad_bottom = (unc_y1 - seed_y1).max(0).min(MAX_EDGE_PAD as i32) as usize;
+
+    if pad_left == 0 && pad_top == 0 && pad_right == 0 && pad_bottom == 0 {
+        return yanshi_render::brush::feed_base(
+            surface,
+            seed_region.x0,
+            seed_region.y0,
+            seed_region.width as i32,
+            seed_region.height as i32,
+            base,
+        );
+    }
+
+    let src_w = seed_region.width;
+    let src_h = seed_region.height;
+    let dst_w = src_w + pad_left + pad_right;
+    let dst_h = src_h + pad_top + pad_bottom;
+    let mut padded = vec![0u8; dst_w * dst_h * 4];
+    for dy in 0..dst_h {
+        let sy = dy.saturating_sub(pad_top).min(src_h - 1);
+        let src_row = sy * src_w * 4;
+        let dst_row = dy * dst_w * 4;
+        // Left apron: replicate leftmost pixel of src_row
+        if pad_left > 0 {
+            let left_px = &base[src_row..src_row + 4];
+            for dx in 0..pad_left {
+                let off = dst_row + dx * 4;
+                padded[off..off + 4].copy_from_slice(left_px);
+            }
+        }
+        // Interior: bulk memcpy of src_row
+        let mid_start = dst_row + pad_left * 4;
+        padded[mid_start..mid_start + src_w * 4]
+            .copy_from_slice(&base[src_row..src_row + src_w * 4]);
+        // Right apron: replicate rightmost pixel of src_row
+        if pad_right > 0 {
+            let right_px = &base[src_row + (src_w - 1) * 4..src_row + src_w * 4];
+            for dx in (pad_left + src_w)..dst_w {
+                let off = dst_row + dx * 4;
+                padded[off..off + 4].copy_from_slice(right_px);
+            }
+        }
+    }
+    yanshi_render::brush::feed_base(
+        surface,
+        seed_region.x0 - pad_left as i32,
+        seed_region.y0 - pad_top as i32,
+        dst_w as i32,
+        dst_h as i32,
+        &padded,
+    )
 }
 
 pub(super) fn apply_brush_style(

@@ -874,6 +874,8 @@ pub(crate) struct BrushPaint {
     pub(crate) short_stroke_hint: Option<String>,
     /// **这一笔是不是纯橡皮擦除**（Y26-001 路线 B）：`true` ⇒ `rgba` 不是颜色，
     pub(crate) is_erase: bool,
+    /// `brush_params` 覆盖诊断报告（无 `brush_params` 时为 `None`）。
+    pub(crate) brush_params_report: Option<Value>,
 }
 
 pub(super) fn dtimes_from_times(times: &[Option<f64>]) -> Vec<f64> {

@@ -1175,12 +1175,48 @@ pub(super) fn alias_scale(group_key: &str, name: &str) -> f32 {
     }
 }
 
-pub(super) fn apply_brush_params(brush: &mut hokusai::Brush, params: &Value) -> Result<usize> {
+#[derive(Debug, Clone)]
+pub(super) struct BrushParamsReport {
+    pub(super) applied: usize,
+    pub(super) override_mode: &'static str,
+    pub(super) curve_modulated_keys: Vec<String>,
+}
+
+impl BrushParamsReport {
+    pub(super) fn to_json(&self) -> Value {
+        let mut obj = json!({
+            "applied": self.applied,
+            "override_mode": self.override_mode,
+            "curve_modulated_keys": self.curve_modulated_keys,
+        });
+        if !self.curve_modulated_keys.is_empty() && self.override_mode == "base" {
+            obj["hint"] = json!(
+                "这些字段在 .myb 预设中带有内部输入曲线（如 brush_radius/pressure/stroke），可能叠加或覆盖 base_value；如需强制固定为给定值，请传 override_mode='force'（或 brush_params._override_mode='force'）"
+            );
+        }
+        obj
+    }
+}
+
+pub(super) fn apply_brush_params_with_mode(
+    brush: &mut hokusai::Brush,
+    params: &Value,
+    force_override: bool,
+) -> Result<BrushParamsReport> {
     let object = params
         .as_object()
         .ok_or_else(|| err_detail!(InvalidArgument, "brush_params 必须是对象：{规范名: 数值}"))?;
+    let effective_force = force_override
+        || object
+            .get("_override_mode")
+            .and_then(Value::as_str)
+            .is_some_and(|m| matches!(m, "force" | "replace"));
     let mut applied = 0usize;
+    let mut curve_modulated_keys = Vec::new();
     for (key, value) in object {
+        if key == "_override_mode" {
+            continue;
+        }
         let number = value
             .as_f64()
             .ok_or_else(|| err_detail!(InvalidArgument, format!("brush_params.{key} 必须是数值")))?
@@ -1188,7 +1224,15 @@ pub(super) fn apply_brush_params(brush: &mut hokusai::Brush, params: &Value) -> 
         if let Some(group) = semantic_brush_alias(key) {
             for name in group {
                 if let Some(setting) = hokusai::BrushSetting::from_cname(name) {
-                    brush.get_mut(setting).base_value = number * alias_scale(key, name);
+                    let scaled = number * alias_scale(key, name);
+                    if effective_force {
+                        brush.set(setting, hokusai::SettingValue::constant(scaled));
+                    } else {
+                        if !brush.get(setting).inputs.is_empty() {
+                            curve_modulated_keys.push((*name).to_owned());
+                        }
+                        brush.get_mut(setting).base_value = scaled;
+                    }
                     applied += 1;
                 }
             }
@@ -1196,7 +1240,14 @@ pub(super) fn apply_brush_params(brush: &mut hokusai::Brush, params: &Value) -> 
         }
         match hokusai::BrushSetting::ALL.iter().find(|s| s.cname() == key) {
             Some(setting) => {
-                brush.get_mut(*setting).base_value = number;
+                if effective_force {
+                    brush.set(*setting, hokusai::SettingValue::constant(number));
+                } else {
+                    if !brush.get(*setting).inputs.is_empty() {
+                        curve_modulated_keys.push(key.clone());
+                    }
+                    brush.get_mut(*setting).base_value = number;
+                }
                 applied += 1;
             }
             None => {
@@ -1219,7 +1270,17 @@ pub(super) fn apply_brush_params(brush: &mut hokusai::Brush, params: &Value) -> 
             }
         }
     }
-    Ok(applied)
+    curve_modulated_keys.sort();
+    curve_modulated_keys.dedup();
+    Ok(BrushParamsReport {
+        applied,
+        override_mode: if effective_force { "force" } else { "base" },
+        curve_modulated_keys,
+    })
+}
+
+pub(super) fn apply_brush_params(brush: &mut hokusai::Brush, params: &Value) -> Result<usize> {
+    apply_brush_params_with_mode(brush, params, false).map(|report| report.applied)
 }
 
 // **★ `#[allow(clippy::too_many_arguments)]` ✗ ★**（**第 254 轮 CI 抓到 ✓）

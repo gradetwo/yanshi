@@ -809,6 +809,93 @@ pub(super) fn batch_validate_only(
     response
 }
 
+fn make_failed_call_entry(index: usize, name: &str, rendered: Value) -> Value {
+    let error_code = rendered
+        .get("error_code")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let detail = rendered
+        .get("context")
+        .and_then(|c| c.get("detail"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let reason = if detail.is_empty() {
+        error_code.clone()
+    } else {
+        detail
+    };
+    serde_json::json!({
+        "index": index,
+        "name": name,
+        "error_code": error_code,
+        "reason": reason,
+        "error": rendered,
+    })
+}
+
+fn build_failure_summary(failed_calls: &[Value]) -> Value {
+    let Some(first) = failed_calls.first() else {
+        return Value::Null;
+    };
+    let code = first
+        .get("error_code")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let reason = first
+        .get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or(&code)
+        .to_owned();
+    json!({
+        "fail_count": failed_calls.len(),
+        "first_index": first.get("index").cloned().unwrap_or(Value::Null),
+        "first_tool": first.get("name").cloned().unwrap_or(Value::Null),
+        "first_error_code": code,
+        "first_error": reason,
+    })
+}
+
+fn build_failed_reasons(failed_calls: &[Value]) -> Value {
+    if failed_calls.is_empty() {
+        return json!([]);
+    }
+    let mut grouped: std::collections::BTreeMap<(String, String), (usize, Vec<usize>)> =
+        std::collections::BTreeMap::new();
+    for entry in failed_calls {
+        let ec = entry
+            .get("error_code")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let rs = entry
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or(&ec)
+            .to_owned();
+        let idx = entry.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let bucket = grouped.entry((ec, rs)).or_insert_with(|| (0, Vec::new()));
+        bucket.0 += 1;
+        if bucket.1.len() < 20 {
+            bucket.1.push(idx);
+        }
+    }
+    let by_reason: Vec<Value> = grouped
+        .into_iter()
+        .map(|((ec, rs), (count, indices))| {
+            json!({
+                "error_code": ec,
+                "reason": rs,
+                "count": count,
+                "indices": indices,
+            })
+        })
+        .collect();
+    json!(by_reason)
+}
+
 pub(super) fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let calls = require_object(args, "calls")?;
     let calls = calls.as_array().ok_or_else(|| missing("calls"))?;
@@ -917,22 +1004,18 @@ pub(super) fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
                         error
                     };
                     let rendered = error_response(&error);
-                    failed_calls.push(serde_json::json!({
-                        "index": call_index,
-                        "name": name,
-                        "error": rendered,
-                    }));
+                    failed_calls.push(make_failed_call_entry(call_index, name, rendered.clone()));
                     rendered
                 }
                 Ok(()) => match dispatch(spec, ctx, &arguments) {
                     Ok(value) => ok_response(value),
                     Err(error) => {
                         let rendered = error_response(&error);
-                        failed_calls.push(serde_json::json!({
-                            "index": call_index,
-                            "name": name,
-                            "error": rendered,
-                        }));
+                        failed_calls.push(make_failed_call_entry(
+                            call_index,
+                            name,
+                            rendered.clone(),
+                        ));
                         rendered
                     }
                 },
@@ -942,11 +1025,7 @@ pub(super) fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
                     InvalidArgument,
                     format!("batch 中的工具 {name} 不存在")
                 ));
-                failed_calls.push(serde_json::json!({
-                    "index": call_index,
-                    "name": name,
-                    "error": rendered,
-                }));
+                failed_calls.push(make_failed_call_entry(call_index, name, rendered.clone()));
                 rendered
             }
         };
@@ -1048,6 +1127,9 @@ pub(super) fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
         response["ok_count"] = json!(results.len().saturating_sub(failed_calls.len()));
         response["fail_count"] = json!(failed_calls.len());
         response["all_ok"] = json!(failed_calls.is_empty());
+        response["failed_calls"] = json!(failed_calls);
+        response["failure_summary"] = build_failure_summary(&failed_calls);
+        response["failed_reasons"] = build_failed_reasons(&failed_calls);
         response["atom_ids"] = json!(atom_ids);
         response["head"] = json!(head);
         response["execution"] = execution_report(ctx);
@@ -1079,39 +1161,12 @@ pub(super) fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     } else {
         json!(results)
     };
-    let failure_summary = match failed_calls.first() {
-        None => Value::Null,
-        Some(first) => {
-            let first_error = first.get("error").cloned().unwrap_or(Value::Null);
-            let detail = first_error
-                .get("context")
-                .and_then(|context| context.get("detail"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let code = first_error
-                .get("error_code")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let reason = if detail.is_empty() {
-                code.clone()
-            } else {
-                detail
-            };
-            json!({
-                "fail_count": failed_n,
-                "first_index": first.get("index").cloned().unwrap_or(Value::Null),
-                "first_tool": first.get("name").cloned().unwrap_or(Value::Null),
-                "first_error_code": code,
-                "first_error": reason,
-            })
-        }
-    };
+    let failure_summary = build_failure_summary(&failed_calls);
     let mut response = json!({
         "ok": failed_n == 0,
         "failed_calls": failed_calls,
         "failure_summary": failure_summary,
+        "failed_reasons": build_failed_reasons(&failed_calls),
         "stroke_calls": stroke_calls,
         "painted_total": painted_total,
         "painted_clipped_total": painted_clipped_total,
