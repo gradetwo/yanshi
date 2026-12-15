@@ -183,6 +183,7 @@ pub struct Server {
     workspace: Workspace,
     initialized: bool,
     requests: u64,
+    cancelled_requests: std::collections::HashSet<String>,
 }
 
 impl Server {
@@ -193,7 +194,9 @@ impl Server {
             Some(root) => match Workspace::with_file_store(root.clone(), settings.clone()) {
                 Ok(workspace) => workspace,
                 Err(err) if err.code == yanshi_core::ErrorCode::Conflict => {
-                    return Err(format!("{SERVER_NAME} 启动失败：{err}"));
+                    return Err(format!(
+                        "{SERVER_NAME} 启动失败：{err}；若另有 yanshi-serve 在观察同一目录，请给 yanshi-serve 加上 --read-only --watch"
+                    ));
                 }
                 Err(err) => {
                     yanshi_server::diagnostics::log_line(format!(
@@ -235,6 +238,7 @@ impl Server {
             workspace,
             initialized: false,
             requests: 0,
+            cancelled_requests: std::collections::HashSet::new(),
         })
     }
 
@@ -279,10 +283,19 @@ impl Server {
         let method = message.get("method").and_then(Value::as_str).unwrap_or("");
         let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
 
+        if method == "notifications/cancelled" {
+            if let Some(req_id) = params.get("requestId") {
+                self.cancelled_requests.insert(req_id.to_string());
+            }
+            return None;
+        }
         if id.is_none() || method.starts_with("notifications/") {
             return None;
         }
         let id = id.unwrap_or(Value::Null);
+        if self.cancelled_requests.remove(&id.to_string()) {
+            return None;
+        }
         self.requests += 1;
 
         let response = match method {
@@ -404,17 +417,17 @@ impl Server {
             .registry
             .get(name)
             .is_some_and(|spec| spec.creates_own_document());
-        if pre_create
-            && self.workspace.document(&doc_id).is_none()
-            && doc_id != self.options.doc_id
-            && !self.registry.get(name).is_some_and(|spec| spec.mutating)
-        {
-            if let Err(error) = self.workspace.open_document(&doc_id) {
+        let existed = pre_create && self.workspace.document_exists(&doc_id);
+        if pre_create && self.workspace.document(&doc_id).is_none() {
+            if doc_id != self.options.doc_id && !existed {
+                let error = yanshi_core::YanshiError::new(
+                    yanshi_core::ErrorCode::ReferenceNotFound,
+                    yanshi_core::ErrorContext::detail(format!(
+                        "文档 `{doc_id}` 不存在 ⇒ 为防止拼写错误静默建空白画布，普通工具不会自动新建非默认文档；请先用 `new_document` 创建，或用 `list_documents` 核对文档 id"
+                    )),
+                );
                 return Ok(tool_error(&error.to_response()));
             }
-        }
-        let existed = pre_create && self.workspace.document_exists(&doc_id);
-        if pre_create {
             let spec = yanshi_server::NewDocument::new(
                 doc_id.clone(),
                 self.options.width,
@@ -426,10 +439,6 @@ impl Server {
             {
                 return Ok(tool_error(&error.to_response()));
             }
-        }
-
-        if arguments.get("doc_id").and_then(Value::as_str).is_some() {
-            self.options.doc_id = doc_id.clone();
         }
 
         let open_documents = self.workspace.len();

@@ -521,6 +521,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("slim_receipt", Boolean, false, "true = 精简回执：只留顶层计数与失败项，成功笔的逐笔调用回执不再列出（缺省 false，完整回执不变）"),
             param!("wait_for_render", Boolean, false, "批内子调用未显式指定 wait_for_render 时的缺省（反馈报告 2 期 1）：不给 = 各子调用按自己的值（单笔缺省 true）；给了 = 批量作画一键开关（false = 整批不等渲染，完工后用 export_png / render_region 取图）；子调用显式值只对自己那一笔生效，下一笔回到批值；smart_* 系内层笔触走自己的缺省 false，不受批值改写"),
             param!("validate_only", Boolean, false, "true = 只校验不执行（干跑）：全部子调用先全量预校验，任一失败整批 fast-fail、零原子落下；全过则只报告校验通过；缺省 false，行为不变"),
+            param!("atomic", Boolean, false, "true = 原子批处理：若任一子调用失败，自动撤销本批所有已落盘原子并返回 rolled_back；缺省 false"),
         ],
     },
     tool!("checkpoint", History, true, "创建检查点（用户语义，锚定 anchor_seq）", &[
@@ -791,7 +792,15 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     tool!("delete_document", Core, true, "**真删**一份文档（磁盘上的原子日志与元数据目录一并移除）；有实时连接时拒绝；**只删只有它引用的 blob**，被别的文档或 Stash 引用的一律保留（其他来源的孤儿不在范围内）", &[param!("document_id", String, true, "要删除的文档 id。**注意它跟 `doc_id` 不是一回事**：`doc_id` 是本次调用的会话文档（框架会按需创建），`document_id` 才是要被删掉的那一份")]),
     tool!("release_document", Core, true, "把一份文档从内存里放下（释放内存与堆，不删磁盘）：已在内存返回 closed 为真，磁盘上还在返回 persisted 为真；不存在的文档报错，不静默成功；重开请用 reopen_document，真删请用 delete_document", &[param!("document_id", String, true, "要从内存里放下的文档 id。注意它跟 doc_id 不是一回事：doc_id 是本次调用的会话文档，document_id 才是要被放下的那一份；只放内存，磁盘上的原子日志与元数据不动，下次重开就回来")]),
     tool!("reopen_document", Core, true, "把一份已落盘的文档重新装进内存：从磁盘原子日志全量折叠，尺寸与原子数与关闭前一致；绝不新建，不存在的文档报错；已在内存里直接返回，不重复加载；放下内存请用 release_document", &[param!("document_id", String, true, "要从磁盘重新装进内存的文档 id。注意它跟 doc_id 不是一回事：doc_id 是本次调用的会话文档，document_id 才是要被重开的那一份；只打开已存在的文档，绝不新建")]),
-    tool!("revoke_token", Core, true, "吊销本文档的一个 capability token（仅 owner）：内存与 meta.json 同步删除 ⇒ 泄露的令牌立即失效、重启不复活", &[param!("token", String, true, "要吊销的令牌（发放时返回的 64 位小写十六进制）")]),
+    tool!("list_tokens", Core, false, "列出本文档已签发的 capability token 摘要（仅 owner，返回 token_id/actor/role/issued_at/expires_at，绝不返回明文 secret）", NO_PARAMS),
+    tool!("issue_token", Core, true, "为本文档签发一枚新的 capability token（仅 owner；支持指定 actor 与 role）", &[
+            param!("actor", String, true, "绑定到该令牌的 actor 标识（如 human:alice / agent:review）"),
+            param!("role", String, false, "权限角色：owner | editor | viewer（缺省 editor）"),
+        ]),
+    tool!("revoke_token", Core, true, "吊销本文档的一个 capability token（仅 owner）：内存与 meta.json 同步删除 ⇒ 泄露的令牌立即失效、重启不复活；支持传明文 token 或从 list_tokens 获取的 token_id", &[
+            param!("token", String, false, "要吊销的明文令牌（64 位小写十六进制；与 token_id 二选一）"),
+            param!("token_id", String, false, "要吊销的令牌摘要或 ≥8 位唯一前缀（从 list_tokens 获取，无需明文 secret；与 token 二选一）"),
+        ]),
     tool!("scatter_strokes", Core, true, "在区域内随机撒一批笔触（必带 seed ⇒ 同 seed 逐字节可复现）；画毛发/背景纹理/破碎色彩", &[
             param!("layer_id", String, true, "目标图层"),
             param!("seed", Number, true, "随机种子（必填；同 seed ⇒ 同结果）"),
@@ -1142,7 +1151,9 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("max_edge", Integer, false, "限制最长边（按比例缩放；与 width/height 二选一）"),
             param!("filter", String, false, "nearest | bilinear（缺省 bilinear）"),
             param!("deterministic", Boolean, false, "true ⇒ 禁止缩放并强制 nearest，保证同一文档两次导出逐像素相同（外部 §164）"),
-            param!("layer_id", String, false, "只导出这一层（**忽略它的可见性** ✓；缺省导出整幅合成）"),            param!("return_image", Boolean, false, "统一回图开关：true 时在落盘回执之外再附加一张内嵌图，即本次导出的图再按 max_px 缩一份；缺省 false 只落盘不回图。"),
+            param!("layer_id", String, false, "只导出这一层（**忽略它的可见性** ✓；缺省导出整幅合成）"),            param!("format", String, false, "导出格式：png | jpeg（缺省 png；jpeg 会自动以白底压平透明通道）"),
+            param!("quality", Integer, false, "JPEG 压缩质量 1..=100（缺省 90；仅 format=jpeg 时生效）"),
+            param!("return_image", Boolean, false, "统一回图开关：true 时在落盘回执之外再附加一张内嵌图，即本次导出的图再按 max_px 缩一份；缺省 false 只落盘不回图。"),
             param!("max_px", Number, false, "回图长边上限：显式传了就钳制到 1 到 8192，超限自动缩小到该长边内并回 scaled_from；不传时缺省 512。只在请求回图时生效。"),
 
         ]),
@@ -1164,6 +1175,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("width", Integer, false, "输出宽度上限（缺省 2048）：等比缩小、从不放大、两边取偶（yuv420p 要求）"),
             param!("crf", Integer, false, "libx264 质量（缺省 20，0~51，越小越清晰、文件越大）"),
             param!("max_frames", Integer, false, "帧数上限（缺省 1800）：帧数将超时自动加大步长（过程仍完整、只是更粗），绝不截断过程"),
+                    param!("async", Boolean, false, "true ⇒ 在后台线程重放并编码，立即返回 job_id（避免阻塞单线程 MCP；用 get_job 查进度、cancel_job 取消）；缺省 false（同步完成）"),
         ]),
     tool!("try_stroke", Core, false, "试一笔：算出这一笔的效果但**不写入文档**（不产生原子、不改 seq、不改文件）⇒ 看一眼满意再 commit", &[
             param!("layer_id", String, false, "落在哪个图层（只用于取该图的上下文，不写入）；无 `based_on` 时必填"),

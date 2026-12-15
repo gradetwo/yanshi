@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use yanshi_core::{AtomId, Result, SessionId, YanshiError};
 
 /// Job 标识。
@@ -86,10 +88,80 @@ impl Job {
     }
 }
 
+#[derive(Debug, Default)]
+struct LiveJobState {
+    progress: Option<serde_json::Value>,
+    status: Option<JobStatus>,
+    result: Option<serde_json::Value>,
+    error: Option<serde_json::Value>,
+}
+
+/// 后台任务共享状态句柄（供异步 job 线程上报进度/结果并响应取消）。
+#[derive(Debug, Clone)]
+pub struct LiveJobHandle {
+    cancelled: Arc<AtomicBool>,
+    state: Arc<Mutex<LiveJobState>>,
+}
+
+impl LiveJobHandle {
+    fn new() -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            state: Arc::new(Mutex::new(LiveJobState::default())),
+        }
+    }
+
+    /// 是否已收到取消信号。
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// 获取取消标志引用（便于传给重放循环）。
+    pub fn cancel_flag(&self) -> &AtomicBool {
+        &self.cancelled
+    }
+
+    /// 发出取消信号。
+    pub fn request_cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    /// 更新运行进度。
+    pub fn set_progress(&self, progress: serde_json::Value) {
+        if let Ok(mut guard) = self.state.lock() {
+            if guard.status.is_none() {
+                guard.progress = Some(progress);
+            }
+        }
+    }
+
+    /// 标记完成并写入结果。
+    pub fn complete_with_result(&self, result: serde_json::Value) {
+        if let Ok(mut guard) = self.state.lock() {
+            if guard.status.is_none() {
+                guard.status = Some(JobStatus::Committed);
+                guard.result = Some(result);
+            }
+        }
+    }
+
+    /// 标记失败并写入错误体。
+    pub fn fail(&self, error: &YanshiError) {
+        if let Ok(mut guard) = self.state.lock() {
+            if guard.status.is_none() {
+                guard.status = Some(JobStatus::Failed);
+                guard.error = Some(error.to_response());
+            }
+        }
+    }
+}
+
 /// Job 管理器。
 #[derive(Debug)]
 pub struct JobManager {
     jobs: BTreeMap<JobId, Job>,
+    /// 后台异步 job 的共享进度/取消句柄。
+    live_handles: BTreeMap<JobId, LiveJobHandle>,
     /// 插入顺序，用于容量淘汰与 GC。
     order: VecDeque<JobId>,
     default_ttl: i64,
@@ -111,6 +183,7 @@ impl JobManager {
     pub fn new(default_ttl_seconds: i64) -> Self {
         Self {
             jobs: BTreeMap::new(),
+            live_handles: BTreeMap::new(),
             order: VecDeque::new(),
             default_ttl: default_ttl_seconds.max(1),
             max_jobs: 1024,
@@ -195,8 +268,57 @@ impl JobManager {
         self.cancelled
     }
 
-    /// 查询 job（顺带做 TTL 过期判定）。
+    /// 把后台异步 job 线程上报的进度/终态同步到 `self.jobs`。
+    pub fn sync_live(&mut self) {
+        let mut finished = Vec::new();
+        for (id, handle) in &self.live_handles {
+            let Some(job) = self.jobs.get_mut(id) else {
+                finished.push(id.clone());
+                continue;
+            };
+            if job.status.is_terminal() {
+                handle.request_cancel();
+                finished.push(id.clone());
+                continue;
+            }
+            if let Ok(guard) = handle.state.lock() {
+                if let Some(progress) = &guard.progress {
+                    job.progress = Some(progress.clone());
+                }
+                if let Some(status) = guard.status {
+                    job.status = status;
+                    if let Some(result) = &guard.result {
+                        job.result = Some(result.clone());
+                    }
+                    if let Some(error) = &guard.error {
+                        job.error = Some(error.clone());
+                    }
+                    finished.push(id.clone());
+                }
+            }
+        }
+        for id in finished {
+            self.live_handles.remove(&id);
+        }
+    }
+
+    /// 为运行中/已提交的 job 绑定一个后台异步共享句柄。
+    pub fn attach_live(&mut self, id: &str) -> Result<LiveJobHandle> {
+        let job = self.jobs.get(id).ok_or_else(|| not_found(id))?;
+        if job.status.is_terminal() {
+            return Err(invalid_transition(id, job.status, JobStatus::Running));
+        }
+        let handle = self
+            .live_handles
+            .entry(id.to_owned())
+            .or_insert_with(LiveJobHandle::new)
+            .clone();
+        Ok(handle)
+    }
+
+    /// 查询 job（顺带同步后台句柄并做 TTL 过期判定）。
     pub fn get(&mut self, id: &str, now: i64) -> Result<Job> {
+        self.sync_live();
         self.expire_due(now);
         self.jobs.get(id).cloned().ok_or_else(|| not_found(id))
     }
@@ -280,14 +402,18 @@ impl JobManager {
         Ok(job.status)
     }
 
-    /// 取消（只能取消未结束的 job）。
+    /// 取消（只能取消未结束的 job，同时向后台线程发出取消信号）。
     pub fn cancel(&mut self, id: &str, now: i64) -> Result<JobStatus> {
+        self.sync_live();
         self.expire_due(now);
         let job = self.jobs.get_mut(id).ok_or_else(|| not_found(id))?;
         if job.status.is_terminal() {
             return Err(invalid_transition(id, job.status, JobStatus::Cancelled));
         }
         job.status = JobStatus::Cancelled;
+        if let Some(handle) = self.live_handles.remove(id) {
+            handle.request_cancel();
+        }
         self.cancelled += 1;
         Ok(job.status)
     }
@@ -355,7 +481,7 @@ fn not_found(id: &str) -> YanshiError {
 
 fn invalid_transition(id: &str, from: JobStatus, to: JobStatus) -> YanshiError {
     crate::tools::err_detail!(
-        JobNotFound,
+        Conflict,
         format!("job {id} 状态 {} 不能转换为 {}", from.as_str(), to.as_str())
     )
     .with_extra("job_id", serde_json::json!(id))
@@ -403,7 +529,7 @@ mod tests {
         assert_eq!(manager.expired(), 1);
         assert_eq!(
             manager.fail(&id, &not_found("x"), 1).unwrap_err().code,
-            ErrorCode::JobNotFound
+            ErrorCode::Conflict
         );
     }
 

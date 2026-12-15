@@ -25,9 +25,11 @@ pub struct FileStore {
     root: PathBuf,
     /// `load_atoms` 的调用计数（跨 clone 共享）——供判据断言
     load_atoms_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    /// 本进程持有的写锁（P-13；同进程的多次 `open` 共享同一把 ✓）。
+    /// 本进程持有的写锁（P-13；同进程的多次 `open` 共享同一把 ✓；只读模式为 `None`）。
     #[allow(dead_code)]
-    write_lock: std::sync::Arc<WriteLock>,
+    write_lock: Option<std::sync::Arc<WriteLock>>,
+    /// 是否以只读模式打开（不抢写锁，允许与 `yanshi-mcp` 等写进程共享同一 `--root`）。
+    read_only: bool,
     /// **按文档缓存的 `atoms.jsonl` 追加句柄** ✓（F1）。
     journal_handles: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, fs::File>>>,
 }
@@ -66,7 +68,37 @@ fn process_alive(pid: u32) -> bool {
     {
         std::path::Path::new(&format!("/proc/{pid}")).exists()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        match std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .output()
+        {
+            Ok(out) => {
+                if out.status.success() {
+                    true
+                } else {
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    stderr.contains("Operation not permitted") || stderr.contains("EPERM")
+                }
+            }
+            Err(_) => true,
+        }
+    }
+    #[cfg(windows)]
+    {
+        match std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                stdout.contains(&format!(""{pid}""))
+            }
+            _ => true,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         true
@@ -218,11 +250,50 @@ impl FileStore {
         Ok(Self {
             root,
             load_atoms_calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            write_lock,
+            write_lock: Some(write_lock),
+            read_only: false,
             journal_handles: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashMap::new(),
             )),
         })
+    }
+
+    /// 以只读模式打开已有（或待同步的）根目录：不抢 `.yanshi-write.lock`，允许与写进程共享同一 `--root`。
+    pub fn open_read_only(root: impl Into<PathBuf>) -> Result<Self> {
+        let root = root.into();
+        if !root.exists() {
+            return Err(io_error(
+                &root,
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "只读根目录不存在（请先由写进程初始化，或确认 --root 路径）",
+                ),
+            ));
+        }
+        Ok(Self {
+            root,
+            load_atoms_calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            write_lock: None,
+            read_only: true,
+            journal_handles: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
+        })
+    }
+
+    /// 是否为只读模式。
+    pub const fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    fn ensure_writable(&self, action: &str) -> Result<()> {
+        if self.read_only {
+            return Err(crate::tools::err_detail!(
+                Conflict,
+                format!("工作区处于只读模式（--read-only），拒绝写入操作：{action}")
+            ));
+        }
+        Ok(())
     }
 
     /// `load_atoms` 累计调用次数（跨 clone 共享）✓——05 复审 NEW-C1 的观测口。
@@ -233,6 +304,7 @@ impl FileStore {
 
     /// 落盘一个悬空变更集 ✓（`<root>/stash/<id>.json` ✓）。
     pub fn write_stash(&self, stash: &crate::service::Stash) -> Result<()> {
+        self.ensure_writable("write_stash")?;
         let path = self.root.join("stash").join(format!("{}.json", stash.id));
         let encoded = serde_json::to_vec_pretty(stash).map_err(|error| {
             io_error(
@@ -247,6 +319,7 @@ impl FileStore {
 
     /// 删除一个悬空变更集的文件 ✓（重放成功或用户丢弃 ✓）。
     pub fn remove_stash(&self, stash_id: &str) -> Result<()> {
+        self.ensure_writable("remove_stash")?;
         let path = self.root.join("stash").join(format!("{stash_id}.json"));
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
@@ -398,6 +471,7 @@ impl FileStore {
 
     /// 追加一个原子（JSONL）。
     pub fn append_atom(&self, doc_id: &str, atom: &Atom) -> Result<()> {
+        self.ensure_writable("append_atom")?;
         let path = self.atoms_path(doc_id);
         let mut file = self.journal_handle(doc_id)?;
         let line = serde_json::to_string(atom).map_err(|error| {
@@ -785,12 +859,18 @@ impl FileStore {
     }
 
     /// 删掉一个已持久化的令牌（审计 H-2：吊销必须能跨重启 ✓）。
+    /// 按明文令牌从 `meta.json` 移除对应摘要记录。
     pub fn forget_token(&self, doc_id: &str, token: &str) -> Result<bool> {
+        self.forget_token_digest(doc_id, &token_digest(token))
+    }
+
+    /// 按 SHA-256 摘要从 `meta.json` 移除对应令牌记录。
+    pub fn forget_token_digest(&self, doc_id: &str, digest: &str) -> Result<bool> {
+        self.ensure_writable("forget_token_digest")?;
         let Some(mut meta) = self.load_meta(doc_id)? else {
             return Ok(false);
         };
         hash_legacy_tokens(&mut meta);
-        let digest = token_digest(token);
         let before = meta.tokens.len();
         meta.tokens.retain(|record| record.token != digest);
         if meta.tokens.len() == before {

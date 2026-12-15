@@ -356,6 +356,8 @@ pub struct ToolContext<'a> {
     call_started: std::time::Instant,
     /// HTTP 入口在全局锁外预拉取的外部 URL 结果（避免持锁等待网络 IO）。
     prefetched_url: Option<(String, crate::file_source::FetchedUrl)>,
+    /// 当前会话启用的工具组（由 `ToolRegistry::call` 注入，供 `batch` 遵循当前 profile 而不是硬编码 full）。
+    active_profiles: Option<Vec<Profile>>,
 }
 
 impl<'a> ToolContext<'a> {
@@ -388,6 +390,7 @@ impl<'a> ToolContext<'a> {
             cached_clip_mask: None,
             call_started: std::time::Instant::now(),
             prefetched_url: None,
+            active_profiles: None,
         }
     }
 
@@ -853,11 +856,8 @@ impl ToolRegistry {
     /// 调用工具；返回 10.1 或 5.7 形状的 JSON。
     pub fn call(&self, ctx: &mut ToolContext<'_>, name: &str, args: &Value) -> Value {
         let call_started = std::time::Instant::now();
-        let name = match name {
-            "undo" => "undo_last",
-            "redo" => "redo_last",
-            other => other,
-        };
+        let name = resolve_tool_alias(name);
+        ctx.active_profiles = Some(self.profiles.iter().copied().collect());
         let Some(spec) = self.get(name) else {
             return error_response(&YanshiError::new(
                 ErrorCode::InvalidArgument,
@@ -1091,6 +1091,14 @@ pub fn commit_response(
     response
 }
 
+fn resolve_tool_alias(name: &str) -> &str {
+    match name {
+        "undo" => "undo_last",
+        "redo" => "redo_last",
+        other => other,
+    }
+}
+
 fn input_schema(tool: &ToolSpec) -> Value {
     let mut properties = Map::new();
     let mut required = Vec::new();
@@ -1119,6 +1127,18 @@ fn input_schema(tool: &ToolSpec) -> Value {
                 description.push_str(&brush_params_catalog_text());
             }
         }
+    }
+    for (fw_name, fw_desc) in [
+        ("doc_id", "框架级可选参数：目标文档 id（缺省当前会话文档）"),
+        (
+            "actor",
+            "框架级可选参数：操作者标识（由框架或令牌默认填充）",
+        ),
+        ("session", "框架级可选参数：会话标识（由框架默认填充）"),
+    ] {
+        properties
+            .entry(fw_name.to_owned())
+            .or_insert_with(|| json!({"type": "string", "description": fw_desc}));
     }
     json!({
         "name": tool.name,
@@ -2066,6 +2086,8 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "delete_document" => write_delete_document(ctx, args),
         "release_document" => write_release_document(ctx, args),
         "reopen_document" => write_reopen_document(ctx, args),
+        "list_tokens" => read_list_tokens(ctx),
+        "issue_token" => write_issue_token(ctx, args),
         "revoke_token" => write_revoke_token(ctx, args),
         "import_asset" => write_import_asset(ctx, args),
         "export_png" => write_export_png(ctx, args),
@@ -2817,73 +2839,54 @@ fn read_yanshi_help(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
 
 fn topic_help(topic: &str) -> Result<Value> {
     const TOPICS: &str =
-        "core／history／changeset／retouch／conflict／annotation／collab／structure／photo";
+        "core／history／changeset／retouch／conflict／annotation／collab／structure／photo／oil／watercolor／sketch／ink／pastel／svg／study／all";
+    let by_profile = |profile: Profile| -> Vec<&'static ToolSpec> {
+        tools_registry::ALL_TOOLS
+            .iter()
+            .filter(|tool| tool.profile == profile)
+            .collect()
+    };
+    let by_names = |names: &[&str]| -> Vec<&'static ToolSpec> {
+        names
+            .iter()
+            .filter_map(|name| {
+                tools_registry::ALL_TOOLS
+                    .iter()
+                    .find(|tool| tool.name == *name)
+            })
+            .collect()
+    };
     let (intro, tools): (&str, Vec<&ToolSpec>) = match topic {
-        "core" => (
-            "核心层：默认注册的工具。",
-            tools_registry::ALL_TOOLS
-                .iter()
-                .filter(|tool| tool.profile == Profile::Core)
-                .collect(),
-        ),
-        "history" => (
-            "历史与检查点。",
-            tools_registry::ALL_TOOLS
-                .iter()
-                .filter(|tool| tool.profile == Profile::History)
-                .collect(),
-        ),
-        "changeset" => (
-            "变更集与事务。",
-            tools_registry::ALL_TOOLS
-                .iter()
-                .filter(|tool| tool.profile == Profile::Changeset)
-                .collect(),
-        ),
-        "retouch" => (
-            "修图。",
-            tools_registry::ALL_TOOLS
-                .iter()
-                .filter(|tool| tool.profile == Profile::Retouch)
-                .collect(),
-        ),
-        "conflict" => (
-            "冲突解决。",
-            tools_registry::ALL_TOOLS
-                .iter()
-                .filter(|tool| tool.profile == Profile::Conflict)
-                .collect(),
-        ),
-        "annotation" => (
-            "标注。",
-            tools_registry::ALL_TOOLS
-                .iter()
-                .filter(|tool| tool.profile == Profile::Annotation)
-                .collect(),
-        ),
-        "collab" => (
-            "协作评论与建议。",
-            tools_registry::ALL_TOOLS
-                .iter()
-                .filter(|tool| tool.profile == Profile::Collab)
-                .collect(),
-        ),
+        "core" => ("核心层：默认注册的工具。", by_profile(Profile::Core)),
+        "history" => ("历史与检查点。", by_profile(Profile::History)),
+        "changeset" => ("变更集与事务。", by_profile(Profile::Changeset)),
+        "retouch" => ("修图。", by_profile(Profile::Retouch)),
+        "conflict" => ("冲突解决。", by_profile(Profile::Conflict)),
+        "annotation" => ("标注。", by_profile(Profile::Annotation)),
+        "collab" => ("协作评论与建议。", by_profile(Profile::Collab)),
         "structure" => (
             "结构修改（属性、路径、笔刷）。",
-            tools_registry::ALL_TOOLS
-                .iter()
-                .filter(|tool| tool.profile == Profile::Structure)
-                .collect(),
+            by_profile(Profile::Structure),
         ),
         "photo" => (
             "照片修复/精修预设包含的工具（白名单）。",
-            tools_registry::PHOTO_TOOLS
+            by_names(tools_registry::PHOTO_TOOLS),
+        ),
+        "svg" => (
+            "矢量/SVG 工作面预设包含的工具（白名单）。",
+            by_names(tools_registry::SVG_TOOLS),
+        ),
+        "oil" => ("油画媒介预设工具。", by_profile(Profile::Oil)),
+        "watercolor" => ("水彩媒介预设工具。", by_profile(Profile::Watercolor)),
+        "sketch" => ("素描媒介预设工具。", by_profile(Profile::Sketch)),
+        "ink" => ("水墨媒介预设工具。", by_profile(Profile::Ink)),
+        "pastel" => ("粉彩媒介预设工具。", by_profile(Profile::Pastel)),
+        "study" => ("临摹/色卡学习预设工具。", by_profile(Profile::Study)),
+        "all" => (
+            "全部已实现工具（除预留的 semantic 组外）。",
+            tools_registry::ALL_TOOLS
                 .iter()
-                .filter_map(|name| {
-                    tools_registry::ALL_TOOLS
-                        .iter()
-                        .find(|tool| tool.name == *name)
-                })
+                .filter(|tool| tool.profile != Profile::Semantic)
                 .collect(),
         ),
         _ => {
@@ -12674,20 +12677,73 @@ fn write_reopen_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Valu
     }))
 }
 
-fn write_revoke_token(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+fn require_owner_for_tokens(ctx: &ToolContext<'_>, action: &str) -> Result<()> {
     if ctx.role != crate::token::Role::Owner {
         return Err(err_detail!(
             PermissionDenied,
             format!(
-                "吊销令牌只允许 owner；当前角色是 {}（editor/viewer 请让 owner 来吊销）",
+                "{action}只允许 owner；当前角色是 {}（editor/viewer 请让 owner 来操作）",
                 ctx.role.as_str()
             )
         ));
     }
-    let raw = require_str(args, "token")?;
-    let token = crate::token::CapabilityToken::parse(&raw)
-        .map_err(|_| err_detail!(InvalidArgument, "token 形态不对（应为 64 位小写十六进制）"))?;
-    let (removed, remaining) = ctx.workspace.revoke_token(&ctx.doc_id, &token)?;
+    Ok(())
+}
+
+fn read_list_tokens(ctx: &ToolContext<'_>) -> Result<Value> {
+    require_owner_for_tokens(ctx, "查看令牌列表")?;
+    let tokens = ctx.workspace.list_tokens(&ctx.doc_id)?;
+    Ok(ok_response(json!({
+        "doc_id": ctx.doc_id,
+        "count": tokens.len(),
+        "tokens": tokens,
+    })))
+}
+
+fn write_issue_token(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    require_owner_for_tokens(ctx, "签发令牌")?;
+    let actor = require_str(args, "actor")?;
+    let role_str = optional_str(args, "role").unwrap_or_else(|| "editor".to_owned());
+    let role = match role_str.as_str() {
+        "owner" => crate::token::Role::Owner,
+        "editor" => crate::token::Role::Editor,
+        "viewer" => crate::token::Role::Viewer,
+        other => {
+            bail_invalid!("未知角色 `{other}` ⇒ 支持 owner / editor / viewer");
+        }
+    };
+    let (token, evicted) = ctx.workspace.issue_token(&ctx.doc_id, &actor, role)?;
+    Ok(ok_response(json!({
+        "doc_id": ctx.doc_id,
+        "actor": actor,
+        "role": role.as_str(),
+        "token": token.as_str(),
+        "evicted_old_tokens": evicted,
+    })))
+}
+
+fn write_revoke_token(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    require_owner_for_tokens(ctx, "吊销令牌")?;
+    let raw_token = optional_str(args, "token");
+    let token_id = optional_str(args, "token_id");
+    let (removed, remaining) = match (raw_token, token_id) {
+        (Some(_), Some(_)) => {
+            bail_invalid!("token 与 token_id 只需提供其中一个");
+        }
+        (Some(raw), None) => {
+            let token = crate::token::CapabilityToken::parse(&raw).map_err(|_| {
+                err_detail!(InvalidArgument, "token 形态不对（应为 64 位小写十六进制）")
+            })?;
+            ctx.workspace.revoke_token(&ctx.doc_id, &token)?
+        }
+        (None, Some(id)) => {
+            let (digest, remaining) = ctx.workspace.revoke_token_by_id(&ctx.doc_id, &id)?;
+            (digest.is_some(), remaining)
+        }
+        (None, None) => {
+            bail_invalid!("缺少参数：请提供 token（明文）或 token_id（可从 list_tokens 获取）");
+        }
+    };
     if !removed {
         return Err(err_detail!(
             ReferenceNotFound,
@@ -18075,7 +18131,11 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
             }
         }
     }
-    let registry = ToolRegistry::full();
+    let registry = match &ctx.active_profiles {
+        Some(profiles) => ToolRegistry::with_profiles(profiles),
+        None => ToolRegistry::full(),
+    };
+    let atomic = optional_bool(args, "atomic").unwrap_or(false);
     if optional_bool(args, "validate_only").unwrap_or(false) {
         return Ok(batch_validate_only(ctx, &registry, calls));
     }
@@ -18127,11 +18187,12 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         }
         let saved_wait = ctx.wait_for_render;
         let saved_preview = ctx.preview;
-        let name = call
-            .get("tool")
-            .or_else(|| call.get("name"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| missing("calls[].tool"))?;
+        let name = resolve_tool_alias(
+            call.get("tool")
+                .or_else(|| call.get("name"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| missing("calls[].tool"))?,
+        );
         if name == "batch" {
             ctx.changeset = previous;
             ctx.batch_message = previous_message;
@@ -18385,6 +18446,23 @@ fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
         response["omitted_calls"] = json!(total_n);
     }
     if failed_n > 0 {
+        if atomic {
+            let outcome = revert_changeset_atoms(ctx, &changeset);
+            let (reverted, ok) = match outcome {
+                Ok((count, _)) => (count, true),
+                Err(_) => (0, false),
+            };
+            response["rolled_back"] = json!({
+                "changeset_id": changeset,
+                "reverted": reverted,
+                "ok": ok,
+            });
+            response["head"] = json!(ctx
+                .workspace
+                .document(&ctx.doc_id)
+                .map(|document| document.head_seq())
+                .unwrap_or(head));
+        }
         response["error"] = json!(format!(
             "{failed_n}/{total_n} 个子调用失败，见 failed_calls"
         ));

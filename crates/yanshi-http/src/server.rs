@@ -80,6 +80,8 @@ pub struct HttpOptions {
     pub cache_bust: Option<String>,
     /// **把 `viewer::page_with_read_tools()` 生成的那一份 HTML 写进文件并退出** ✓
     pub export_viewer_html: Option<std::path::PathBuf>,
+    /// 只读模式：不抢 `--root` 写锁，拒绝一切写操作，可与 `yanshi-mcp` 共享同一 `--root`（配合 `--watch` 实时观看）。
+    pub read_only: bool,
 }
 
 impl Default for HttpOptions {
@@ -103,6 +105,7 @@ impl Default for HttpOptions {
             assets_dir_explicit: false,
             cache_bust: None,
             export_viewer_html: None,
+            read_only: false,
         }
     }
 }
@@ -162,6 +165,7 @@ impl HttpOptions {
                 }
                 "--doc" => options.doc_id = value_of("--doc")?,
                 "--watch" => options.watch = true,
+                "--read-only" => options.read_only = true,
                 "--width" => {
                     options.width = value_of("--width")?
                         .parse()
@@ -213,29 +217,28 @@ impl HttpOptions {
          用法：yanshi-serve [选项]\n\
          \n\
          选项：\n\
-           --bind <addr>      监听地址（缺省 127.0.0.1:8080）\n\
-           --root <dir>       持久化根目录（缺省纯内存）\n\
-           --doc <id>         默认文档 id（缺省 default）\n\
-           --watch            监视 --root/docs/*/atoms.jsonl；别的进程追加的原子也**推**给 WS 客户端\n\
-                              （**缺省关**；增量解析，冲突最后写赢；不监视 blob）\n\
-           --width <n>        自动创建文档的宽（缺省 1024）\n\
-           --height <n>       自动创建文档的高（缺省 1024）\n\
-           --profile <list>   启用工具组，逗号分隔，可选：all,core,history,changeset,retouch,semantic,conflict,annotation,collab,structure,oil,watercolor,sketch,ink,pastel,photo,svg,study\n\
-                              （all = 全部已实现的组，即除 semantic 外；photo/svg 为白名单工作面预设，单独点名时按白名单收窄）\n\
-                              （缺省 = default 常用集：core,history,changeset,retouch,annotation,collab,conflict,structure,photo；semantic 组按既定裁定只预留不开发）\n\
-           --wasm-dir <dir>   WASM 计算内核产物目录（缺省 crates/yanshi-wasm/pkg）
-           --assets-dir <dir> 资产目录（缺省 assets；也可设 YANSHI_ASSETS_DIR 环境变量；--no-assets 显式不要资产）\n\
---medium-dir <dir> 介质插件目录（缺省 assets/mediums；发布包里在 share/yanshi/mediums）\n\
-           --no-wasm          不提供浏览器端 WASM 计算内核（查看器退化为服务端渲染）\n\
-           --brand-dir <dir>  品牌资源目录（缺省 assets/brand）\n\
-           --no-brand         不提供品牌资源（favicon/logo）\n\
-           ★ --cache-bust[=<token>] ★ 附一个唯一后缀到 SW 缓存名 ⇒ 客户端必然重装外壳 ⇒
-                              「改了代码却看不出变化」不再可能（不给 token ⇒ 用启动时间；测试用）
-                              ⚠ token 只能用**等号**给：`--cache-bust=abc` ✓；
-                              `--cache-bust abc` ✗ 会被当成未知参数（外部复测 QY-D06 ✓）
-           --help             显示帮助\n\
+           --bind <addr>               监听地址（缺省 127.0.0.1:8080）\n\
+           --root <dir>                持久化根目录（缺省纯内存）\n\
+           --read-only                 只读模式：不抢 --root 写锁，拒绝写入操作；配合 --watch 可与 yanshi-mcp 共享同一 --root\n\
+           --doc <id>                  默认文档 id（缺省 default）\n\
+           --watch                     监视 --root/docs/*/atoms.jsonl；别的进程追加的原子也推给 WS 客户端\n\
+                                       （缺省关；增量解析，冲突最后写赢；不监视 blob）\n\
+           --width <n>                 自动创建文档的宽（缺省 1024）\n\
+           --height <n>                自动创建文档的高（缺省 1024）\n\
+           --profile <list>            启用工具组，逗号分隔，可选：all,core,history,changeset,retouch,semantic,conflict,annotation,collab,structure,oil,watercolor,sketch,ink,pastel,photo,svg,study\n\
+                                       （缺省 = default 常用集：core,history,changeset,retouch,annotation,collab,conflict,structure,photo）\n\
+           --gpu <auto|on|off>         GPU 渲染后端模式（缺省 auto）\n\
+           --wasm-dir <dir>            WASM 计算内核产物目录（缺省 crates/yanshi-wasm/pkg）\n\
+           --no-wasm                   不提供浏览器端 WASM 计算内核（查看器退化为服务端渲染）\n\
+           --assets-dir <dir>          资产目录（缺省 assets；也可设 YANSHI_ASSETS_DIR；--no-assets 禁用）\n\
+           --medium-dir <dir>          介质插件目录（缺省 assets/mediums；发布包在 share/yanshi/mediums；--no-mediums 禁用）\n\
+           --brand-dir <dir>           品牌资源目录（缺省 assets/brand；--no-brand 禁用）\n\
+           --export-viewer-html <path> 导出离线单页查看器 HTML 并退出\n\
+           --cache-bust[=<token>]      附唯一后缀到 SW 缓存名以强制客户端更新外壳（需用等号传值：--cache-bust=abc）\n\
+           --version                   显示版本与构建信息\n\
+           --help                      显示帮助\n\
          \n\
-         打开 http://127.0.0.1:8080/ 使用最小 Web 查看器（URL 中的 token 即文档 capability）。\n"
+         打开 http://127.0.0.1:8080/ 使用 Web 查看器（URL 中的 token 即文档 capability）。\n"
     }
 }
 
@@ -460,15 +463,27 @@ pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
         }
     }
     let workspace = match &options.root {
+        Some(root) if options.read_only => {
+            Workspace::with_read_only_file_store(root.clone(), settings.clone()).map_err(|err| {
+                std::io::Error::other(format!("yanshi-serve 只读打开 --root 失败：{err}"))
+            })?
+        }
         Some(root) => match Workspace::with_file_store(root.clone(), settings.clone()) {
             Ok(workspace) => workspace,
             Err(err) if err.code == yanshi_core::ErrorCode::Conflict => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::ResourceBusy,
-                    format!("yanshi-serve 启动失败：{err}"),
+                    format!(
+                        "yanshi-serve 启动失败：{err}；若要与 yanshi-mcp 并行观看同一 --root，请加上 --read-only --watch"
+                    ),
                 ));
             }
-            Err(_) => Workspace::in_memory(settings),
+            Err(err) => {
+                return Err(std::io::Error::other(format!(
+                    "yanshi-serve 初始化持久化根目录 {} 失败（拒绝静默回退到内存）：{err}",
+                    root.display()
+                )));
+            }
         },
         None => Workspace::in_memory(settings),
     }
@@ -1409,6 +1424,11 @@ fn health_detail_allowed(
 }
 
 fn require_write_access(state: &ServerState, request: &Request) -> Option<Response> {
+    if state.options.read_only {
+        return Some(crate::http::forbidden(
+            "服务处于只读模式（--read-only）⇒ 拒绝写入操作；如需编辑请去掉 --read-only 启动",
+        ));
+    }
     let foreign_browser = request
         .header("origin")
         .is_some_and(|origin| !origin_is_local(origin));
@@ -1871,6 +1891,16 @@ fn delete_document(state: &ServerState, request: &Request, doc_id: &str) -> Resp
     if let Some(response) = require_write_access(state, request) {
         return response;
     }
+    let principal = match authorize(state, request, doc_id) {
+        Ok(principal) => principal,
+        Err(response) => return response,
+    };
+    if !principal.role.can_revert_others() {
+        return crate::http::forbidden(format!(
+            "该 token 的角色是 {} ⇒ 仅 Owner 允许永久删除文档",
+            principal.role.as_str()
+        ));
+    }
     match request.param("confirm") {
         Some(confirm) if confirm == doc_id => {}
         Some(confirm) => {
@@ -2180,10 +2210,13 @@ fn tool_route(state: &ServerState, request: &Request) -> Response {
         );
     };
     let name = name.to_owned();
-    let arguments = body
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| body.clone());
+    let arguments = body.get("arguments").cloned().unwrap_or_else(|| {
+        let mut flat = body.clone();
+        if let Value::Object(map) = &mut flat {
+            map.remove("tool");
+        }
+        flat
+    });
     tool_call_with(state, request, &name, arguments)
 }
 
@@ -2263,6 +2296,11 @@ fn tool_call_with(
         None
     };
 
+    if state.options.read_only && state.registry.get(name).is_some_and(|spec| spec.mutating) {
+        return crate::http::forbidden(format!(
+            "服务处于只读模式（--read-only）⇒ 拒绝写入类工具 `{name}`"
+        ));
+    }
     let Ok(mut workspace) = state.workspace.write() else {
         return internal("工作区锁中毒");
     };
@@ -3127,10 +3165,15 @@ fn method_not_allowed(request: &Request, allow: &str) -> Response {
 }
 
 fn internal(detail: &str) -> Response {
-    Response::from_error(&YanshiError::new(
-        ErrorCode::ResourceExhausted,
-        ErrorContext::detail(detail),
-    ))
+    Response::json(
+        500,
+        &json!({
+            "ok": false,
+            "error_code": "internal_error",
+            "retryable": true,
+            "context": { "detail": detail },
+        }),
+    )
 }
 
 fn origin_is_acceptable(origin: &str, request: &Request) -> bool {
@@ -3525,7 +3568,14 @@ pub fn routes() -> BTreeMap<&'static str, &'static str> {
             "打开/新建文档并返回 capability token",
         ),
         ("GET /api/documents/{id}", "文档摘要（需 token）"),
-        ("DELETE /api/documents/{id}", "关闭文档（需 token）"),
+        (
+            "POST /api/documents/{id}/close",
+            "关闭内存中文档（保留磁盘数据，需 token）",
+        ),
+        (
+            "DELETE /api/documents/{id}",
+            "永久删除文档（需 Owner token 与 ?confirm=<id>）",
+        ),
         ("POST /api/tools/{name}?doc=", "工具调用（需 token）"),
         (
             "GET /api/tools/{name}",

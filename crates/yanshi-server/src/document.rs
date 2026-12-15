@@ -608,6 +608,11 @@ impl Document {
         &mut self.annotations
     }
 
+    /// 令牌管理（只读）。
+    pub fn authority(&self) -> &crate::token::TokenAuthority {
+        &self.authority
+    }
+
     /// 令牌管理（可变）。
     pub fn authority_mut(&mut self) -> &mut crate::token::TokenAuthority {
         &mut self.authority

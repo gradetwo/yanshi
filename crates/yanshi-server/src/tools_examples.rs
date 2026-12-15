@@ -273,6 +273,11 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
     ),
     ("commit_batch", r#"{"attempt_ids":["a1","a2"]}"#),
     ("discard_stroke", r#"{"attempt_id":"abc123"}"#),
+    ("list_tokens", r##"{}"##),
+    (
+        "issue_token",
+        r##"{"actor": "human:guest", "role": "viewer"}"##,
+    ),
     (
         "revoke_token",
         r#"{"token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,

@@ -198,6 +198,24 @@ impl TokenEntry {
     }
 }
 
+/// 令牌摘要（供 `list_tokens` 返回，绝不包含明文 secret）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenSummary {
+    /// 令牌摘要标识（SHA-256 十六进制，可传给 `revoke_token(token_id=...)`）。
+    pub token_id: String,
+    /// 绑定 actor。
+    pub actor: ActorId,
+    /// 角色。
+    pub role: Role,
+    /// 签发时间戳（Unix 毫秒）。
+    pub issued_at: i64,
+    /// 过期时间戳（Unix 毫秒，`None` 表示永不过期）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    /// 当前是否已过期。
+    pub expired: bool,
+}
+
 /// 令牌管理器：一个文档一份 capability token 集合。
 #[derive(Debug, Default)]
 pub struct TokenAuthority {
@@ -303,11 +321,64 @@ impl TokenAuthority {
         evicted
     }
 
-    /// 吊销令牌。
+    /// 列出已签发令牌的非敏感摘要（不含明文 secret）。
+    pub fn list(&self) -> Vec<TokenSummary> {
+        let now = yanshi_core::now_ms();
+        self.order
+            .iter()
+            .filter_map(|digest| {
+                let entry = self.tokens.get(digest)?;
+                Some(TokenSummary {
+                    token_id: digest.clone(),
+                    actor: entry.principal.actor.clone(),
+                    role: entry.principal.role,
+                    issued_at: entry.issued_at,
+                    expires_at: entry.expires_at,
+                    expired: entry.is_expired_at(now),
+                })
+            })
+            .collect()
+    }
+
+    /// 吊销令牌（按明文令牌）。
     pub fn revoke(&mut self, token: &CapabilityToken) -> bool {
         let key = token_digest(token.as_str());
-        self.order.retain(|digest| digest != &key);
-        self.tokens.remove(&key).is_some()
+        self.revoke_digest(&key)
+    }
+
+    /// 按摘要精确吊销令牌。
+    pub fn revoke_digest(&mut self, digest: &str) -> bool {
+        self.order.retain(|item| item != digest);
+        self.tokens.remove(digest).is_some()
+    }
+
+    /// 按 `token_id`（完整 64 位摘要或 ≥8 位唯一前缀）解析出完整摘要并吊销。
+    pub fn revoke_by_id(&mut self, token_id: &str) -> Result<Option<String>> {
+        let query = token_id.trim().to_ascii_lowercase();
+        if query.len() < 8 || !query.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(crate::tools::err_detail!(
+                InvalidArgument,
+                "token_id 至少需要 8 位十六进制摘要前缀（可从 list_tokens 获取）"
+            ));
+        }
+        let matches: Vec<String> = self
+            .tokens
+            .keys()
+            .filter(|digest| digest.starts_with(&query))
+            .cloned()
+            .collect();
+        match matches.len() {
+            0 => Ok(None),
+            1 => {
+                let digest = matches[0].clone();
+                self.revoke_digest(&digest);
+                Ok(Some(digest))
+            }
+            n => Err(crate::tools::err_detail!(
+                Conflict,
+                format!("token_id 前缀 `{query}` 匹配到 {n} 条令牌，请提供更长前缀或完整 64 位 token_id")
+            )),
+        }
     }
 
     /// 恢复一个已持久化的令牌（服务端重启，12.7）。

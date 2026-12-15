@@ -238,6 +238,14 @@ pub fn resolve_assets_dir(
     if let Some(dir) = configured.clone() {
         candidates.push(dir);
     }
+    if !explicit {
+        if let Ok(env_dir) = std::env::var("YANSHI_ASSETS_DIR") {
+            if !env_dir.is_empty() {
+                candidates.push(std::path::PathBuf::from(env_dir));
+            }
+        }
+        candidates.push(std::path::PathBuf::from("../../assets"));
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(bin_dir) = exe.parent() {
             candidates.push(bin_dir.join("../share/yanshi"));
@@ -993,12 +1001,7 @@ impl Workspace {
         }
     }
 
-    /// 以文件存储构造（打开时加载已有文档索引）。
-    pub fn with_file_store(
-        root: impl Into<std::path::PathBuf>,
-        settings: DocumentSettings,
-    ) -> Result<Self> {
-        let persist = FileStore::open(root)?;
+    fn from_file_store(persist: FileStore, settings: DocumentSettings) -> Result<Self> {
         let store: Arc<dyn BlobStore> = Arc::new(
             persist
                 .blob_store()?
@@ -1028,6 +1031,27 @@ impl Workspace {
             session_commits: 0,
             session_memory_last_level: "ok",
         })
+    }
+
+    /// 以文件存储构造（打开时加载已有文档索引）。
+    pub fn with_file_store(
+        root: impl Into<std::path::PathBuf>,
+        settings: DocumentSettings,
+    ) -> Result<Self> {
+        Self::from_file_store(FileStore::open(root)?, settings)
+    }
+
+    /// 以只读文件存储构造（不抢写锁，可与写进程共享同一 `--root`）。
+    pub fn with_read_only_file_store(
+        root: impl Into<std::path::PathBuf>,
+        settings: DocumentSettings,
+    ) -> Result<Self> {
+        Self::from_file_store(FileStore::open_read_only(root)?, settings)
+    }
+
+    /// 当前工作区是否处于只读持久化模式。
+    pub fn is_read_only(&self) -> bool {
+        self.persist.as_ref().is_some_and(FileStore::is_read_only)
     }
 
     /// CAS。
@@ -3492,6 +3516,14 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
         Ok((token, evicted))
     }
 
+    /// 列出文档当前已签发令牌的非敏感摘要（不含明文）。
+    pub fn list_tokens(&self, doc_id: &str) -> Result<Vec<crate::token::TokenSummary>> {
+        let document = self.document(doc_id).ok_or_else(|| {
+            crate::tools::err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开"))
+        })?;
+        Ok(document.authority().list())
+    }
+
     /// 吊销令牌（审计 H-2）：**内存与 `meta.json` 同步删除** ✓ ⇒ 重启后不会复活 ✓。
     pub fn revoke_token(&mut self, doc_id: &str, token: &CapabilityToken) -> Result<(bool, usize)> {
         let (removed, remaining) = {
@@ -3503,6 +3535,23 @@ The first open replays any omitted bitmap into the local CAS; later opens just r
             persist.forget_token(doc_id, token.as_str())?;
         }
         Ok((removed, remaining))
+    }
+
+    /// 按 `token_id`（摘要或唯一前缀）吊销令牌，内存与 `meta.json` 同步删除。
+    pub fn revoke_token_by_id(
+        &mut self,
+        doc_id: &str,
+        token_id: &str,
+    ) -> Result<(Option<String>, usize)> {
+        let (digest, remaining) = {
+            let document = self.document_mut(doc_id)?;
+            let digest = document.authority_mut().revoke_by_id(token_id)?;
+            (digest, document.authority_mut().len())
+        };
+        if let (Some(persist), Some(digest)) = (&self.persist, digest.as_deref()) {
+            persist.forget_token_digest(doc_id, digest)?;
+        }
+        Ok((digest, remaining))
     }
 
     /// 鉴权（决定提交时的 actor 与权限）。

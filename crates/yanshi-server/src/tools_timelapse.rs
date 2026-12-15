@@ -354,6 +354,7 @@ fn replay_frames(
     capture_counts: &BTreeSet<usize>,
     out_w: u32,
     out_h: u32,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
     on_progress: &mut dyn FnMut(usize, usize),
     sink: &mut dyn FnMut(&[u8]) -> Result<()>,
 ) -> Result<ReplayOutcome> {
@@ -380,6 +381,9 @@ fn replay_frames(
     let mut apply_ns: u128 = 0;
     let mut render_ns: u128 = 0;
     for (index, atom) in atoms.iter().enumerate() {
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(crate::tools::err_detail!(Conflict, "过程视频导出已取消"));
+        }
         let committed = index + 1;
         segment.push(atom.clone());
         let is_capture = capture_counts.contains(&committed);
@@ -554,6 +558,7 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         .map(|value| value as usize)
         .unwrap_or(DEFAULT_MAX_FRAMES)
         .max(1);
+    let run_async = args.get("async").and_then(Value::as_bool).unwrap_or(false);
 
     let (atoms, store, settings, source_w, source_h) = {
         let document = ctx.workspace.document(&doc_id).ok_or_else(|| {
@@ -601,74 +606,185 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         let _ = document.jobs_mut().begin(&id, ctx.now);
         id
     };
+    if run_async {
+        let live = {
+            let document = ctx.workspace.document_mut(&doc_id)?;
+            document.jobs_mut().attach_live(&job_id)?
+        };
+        delete_on_failure.disarm();
+        let bg_job_id = job_id.clone();
+        let bg_doc_id = doc_id.clone();
+        let bg_path = path.clone();
+        let planned_frames = capture.len();
+        std::thread::Builder::new()
+            .name(format!("yanshi-timelapse-{bg_job_id}"))
+            .spawn(move || {
+                let outcome = encode_timelapse_to_disk(
+                    &atoms,
+                    store,
+                    settings,
+                    &bg_doc_id,
+                    &bg_job_id,
+                    &capture,
+                    total,
+                    step,
+                    fps,
+                    crf,
+                    out_w,
+                    out_h,
+                    source_w,
+                    source_h,
+                    &tmp_path,
+                    &bg_path,
+                    started,
+                    Some(live.cancel_flag()),
+                    &mut |done, planned| {
+                        live.set_progress(json!({
+                            "phase": "render",
+                            "frames_done": done,
+                            "frames_total": planned,
+                        }));
+                    },
+                );
+                match outcome {
+                    Ok(result) => live.complete_with_result(result),
+                    Err(error) => {
+                        let _ = std::fs::remove_file(&tmp_path);
+                        live.fail(&error);
+                    }
+                }
+            })
+            .map_err(|error| {
+                crate::tools::err_detail!(
+                    ResourceExhausted,
+                    format!("启动后台过程视频渲染线程失败：{error}")
+                )
+            })?;
+        return Ok(json!({
+            "path": path,
+            "job_id": job_id,
+            "job_status": "running",
+            "async": true,
+            "frames_planned": planned_frames,
+            "atoms": total,
+            "step": step,
+            "fps": fps,
+            "width": out_w,
+            "height": out_h,
+            "note": "过程视频已在后台渲染；请调用 get_job 查询进度与最终结果，或调用 cancel_job 取消",
+        }));
+    }
+
     let fail_job = |ctx: &mut ToolContext<'_>, error: &YanshiError| {
         if let Ok(document) = ctx.workspace.document_mut(&doc_id) {
             let _ = document.jobs_mut().fail(&job_id, error, ctx.now);
         }
     };
 
-    let run = (|| -> Result<ReplayOutcome> {
-        let mut sink = FfmpegSink::spawn(&ffmpeg_args(out_w, out_h, fps, crf, &tmp_path))?;
-        let mut progress = |done: usize, planned: usize| {
-            if let Ok(document) = ctx.workspace.document_mut(&doc_id) {
-                let _ = document.jobs_mut().set_progress(
-                    &job_id,
-                    json!({
-                        "phase": "render",
-                        "frames_done": done,
-                        "frames_total": planned,
-                    }),
-                    ctx.now,
-                );
-            }
-        };
-        let mut write_frame = |rgb: &[u8]| sink.write_frame(rgb);
-        let outcome = replay_frames(
-            &atoms,
-            store,
-            settings,
-            &format!("{doc_id}·timelapse"),
-            &capture,
-            out_w,
-            out_h,
-            &mut progress,
-            &mut write_frame,
-        )?;
-        sink.finish()?;
-        Ok(outcome)
-    })();
-
-    let outcome = match run {
-        Ok(outcome) => outcome,
+    let mut on_progress = |done: usize, planned: usize| {
+        if let Ok(document) = ctx.workspace.document_mut(&doc_id) {
+            let _ = document.jobs_mut().set_progress(
+                &job_id,
+                json!({
+                    "phase": "render",
+                    "frames_done": done,
+                    "frames_total": planned,
+                }),
+                ctx.now,
+            );
+        }
+    };
+    let result = match encode_timelapse_to_disk(
+        &atoms,
+        store,
+        settings,
+        &doc_id,
+        &job_id,
+        &capture,
+        total,
+        step,
+        fps,
+        crf,
+        out_w,
+        out_h,
+        source_w,
+        source_h,
+        &tmp_path,
+        &path,
+        started,
+        None,
+        &mut on_progress,
+    ) {
+        Ok(result) => result,
         Err(error) => {
             let _ = std::fs::remove_file(&tmp_path);
             fail_job(ctx, &error);
             return Err(error);
         }
     };
+    delete_on_failure.disarm();
+    if let Ok(document) = ctx.workspace.document_mut(&doc_id) {
+        let _ = document
+            .jobs_mut()
+            .complete_with_result(&job_id, result.clone(), ctx.now);
+    }
+    Ok(result)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_timelapse_to_disk(
+    atoms: &[Atom],
+    store: std::sync::Arc<dyn yanshi_core::BlobStore>,
+    settings: DocumentSettings,
+    doc_id: &str,
+    job_id: &str,
+    capture: &BTreeSet<usize>,
+    total: usize,
+    step: usize,
+    fps: u32,
+    crf: u32,
+    out_w: u32,
+    out_h: u32,
+    source_w: u32,
+    source_h: u32,
+    tmp_path: &std::path::Path,
+    path: &std::path::Path,
+    started: std::time::Instant,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    on_progress: &mut dyn FnMut(usize, usize),
+) -> Result<Value> {
+    let mut sink = FfmpegSink::spawn(&ffmpeg_args(out_w, out_h, fps, crf, tmp_path))?;
+    let mut write_frame = |rgb: &[u8]| sink.write_frame(rgb);
+    let outcome = replay_frames(
+        atoms,
+        store,
+        settings,
+        &format!("{doc_id}·timelapse"),
+        capture,
+        out_w,
+        out_h,
+        cancel,
+        on_progress,
+        &mut write_frame,
+    )?;
+    sink.finish()?;
     if outcome.frames == 0 {
-        let error = crate::tools::err_detail!(
+        return Err(crate::tools::err_detail!(
             PreconditionFailed,
             format!(
                 "文档 {doc_id} 重放后一帧都没抓到（{} 个 atom）⇒ 没有可导出的过程",
                 total
             )
-        );
-        let _ = std::fs::remove_file(&tmp_path);
-        fail_job(ctx, &error);
-        return Err(error);
+        ));
     }
-    std::fs::rename(&tmp_path, &path).map_err(|error| {
-        let wrapped = crate::tools::err_detail!(
+    std::fs::rename(tmp_path, path).map_err(|error| {
+        crate::tools::err_detail!(
             PreconditionFailed,
             format!("视频已编码但改名到 {} 失败：{error}", path.display())
-        );
-        fail_job(ctx, &wrapped);
-        wrapped
+        )
     })?;
-    let bytes = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-    delete_on_failure.disarm();
-    let result = json!({
+    let bytes = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+    Ok(json!({
         "path": path,
         "job_id": job_id,
         "job_status": "committed",
@@ -691,13 +807,7 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         "warnings": outcome.warnings,
         "missing_body": outcome.missing_body,
         "missing_derived": outcome.missing_derived,
-    });
-    if let Ok(document) = ctx.workspace.document_mut(&doc_id) {
-        let _ = document
-            .jobs_mut()
-            .complete_with_result(&job_id, result.clone(), ctx.now);
-    }
-    Ok(result)
+    }))
 }
 
 #[cfg(test)]
@@ -844,6 +954,7 @@ mod tests {
             &capture,
             64,
             48,
+            None,
             &mut |done, planned| progress.push((done, planned)),
             &mut |rgb| {
                 frames.push(rgb.to_vec());
@@ -1158,6 +1269,7 @@ mod tests {
             &capture,
             1024,
             768,
+            None,
             &mut |_, _| {},
             &mut |rgb| {
                 frames.push(rgb.to_vec());
