@@ -260,6 +260,8 @@ jobs:
         run: node scripts/tool-wasm-tree-no-wgpu.mjs
       - name: Criterion - the kernel async gpu path is real
         run: node scripts/tool-kernel-gpu-async.mjs
+      - name: Criterion - api-local.js LOCAL_IMPLEMENTED manifest stays in sync
+        run: node scripts/check-local-implemented.mjs
       # **∴ `clippy` 也要在**这个配置**下过**✗（**∴ 它是**另一个编译配置** ✓）
       - name: Clippy with the gpu feature
         run: cargo clippy -p yanshi-http --features gpu --all-targets -- -D warnings
