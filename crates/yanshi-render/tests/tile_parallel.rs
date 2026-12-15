@@ -469,7 +469,7 @@ fn perf_parallel_speedup_same_run() {
 
 #[test]
 fn thread_code_is_cfg_gated_out_of_wasm() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/render.rs");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/render_parallel.rs");
     let text = std::fs::read_to_string(&path).expect("应能读到 render.rs");
 
     let mut native_range = None;
@@ -605,7 +605,7 @@ fn thread_code_is_cfg_gated_out_of_wasm() {
 
 #[test]
 fn wasm_target_is_always_serial() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/render.rs");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/render_parallel.rs");
     let text = std::fs::read_to_string(&path).expect("应能读到 render.rs");
     assert!(
         text.contains(

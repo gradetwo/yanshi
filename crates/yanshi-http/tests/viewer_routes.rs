@@ -15,7 +15,14 @@ fn every_url_the_viewer_requests_is_a_route_the_server_serves() {
         read("crates/yanshi-http/src/viewer.rs"),
         read("crates/yanshi-http/assets/viewer-app.js")
     );
-    let server = read("crates/yanshi-http/src/server.rs");
+    let server = [
+        read("crates/yanshi-http/src/server.rs"),
+        read("crates/yanshi-http/src/server_assets.rs"),
+        read("crates/yanshi-http/src/server_health.rs"),
+        read("crates/yanshi-http/src/server_import.rs"),
+        read("crates/yanshi-http/src/server_ws.rs"),
+    ]
+    .join("\n");
     let mut wanted: Vec<String> = Vec::new();
     for needle in ["fetch(\"", "api(\"", "new WebSocket("] {
         let mut from = 0usize;
@@ -71,7 +78,14 @@ fn every_url_the_viewer_requests_is_a_route_the_server_serves() {
 #[test]
 fn every_shell_entry_is_served_by_the_server() {
     let sw = read("crates/yanshi-http/assets/service-worker.js");
-    let server = read("crates/yanshi-http/src/server.rs");
+    let server = [
+        read("crates/yanshi-http/src/server.rs"),
+        read("crates/yanshi-http/src/server_assets.rs"),
+        read("crates/yanshi-http/src/server_health.rs"),
+        read("crates/yanshi-http/src/server_import.rs"),
+        read("crates/yanshi-http/src/server_ws.rs"),
+    ]
+    .join("\n");
     let start = sw.find("const SHELL = [").expect("SW 应有 SHELL 清单");
     let end = sw[start..].find("];").expect("SHELL 应闭合") + start;
     let mut checked = 0usize;
