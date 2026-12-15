@@ -98,46 +98,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  fmt:
-    name: rustfmt
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-      # 钉住工具链版本：与本地一致，避免「本地 clippy 通过、CI clippy 报错」的版本漂移。
-      - uses: dtolnay/rust-toolchain@1.98.1
-        with:
-          components: rustfmt
-      - uses: Swatinem/rust-cache@v2
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
   clippy:
     name: clippy
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       # 钉住工具链版本：与本地一致，避免「本地 clippy 通过、CI clippy 报错」的版本漂移。
       - uses: dtolnay/rust-toolchain@1.98.1
         with:
-          components: clippy
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
     name: test (${{ matrix.rust }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     env:
       # Avoid filling runner disk with DWARF debuginfo across workspace + RAW test binaries
       # (which causes rust-lld SIGBUS on ubuntu-latest).
       CARGO_PROFILE_DEV_DEBUG: "0"
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
-        rust: [stable, beta]
+        rust: [stable]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@master
@@ -177,10 +165,30 @@ jobs:
       #   ⇒ 只跑直接相关的那几套（全套会翻倍；`--all-features` 的构建面太大 ✗）
       #   ⇒ 两次 rust 版本只跑一次（同一份代码，beta 不增加覆盖 ✓）
       - name: Run RAW-feature tests
-        if: matrix.rust == 'stable'
         run: |
           cargo test -p yanshi-raw
           cargo test -p yanshi-server --features raw --test raw_import --test file_transfer
+
+  test-beta:
+    # Beta toolchain duplicate of the stable test job (~6-7 min): demoted
+    # from every push to weekly schedule / manual runs (2026-12-15).
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: test (beta, weekly)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: beta
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: beta-dbg0
+          cache-on-failure: true
+      - name: Run tests
+        run: cargo test --workspace
 
   # **★ `--features gpu` 的**构建与体积** ✗ ★**（第 290 轮 ✓；**目标第 10 条 ✓）：
   #   **∴ 为什么必须交给 CI ✗**：
@@ -195,9 +203,12 @@ jobs:
   #     **∴ 收益**：**每次 push 都能看到 `gpu` feature 的体积与编译时间** ✓
   #     **∴ 代价**：**CI 时间增加**（**∴ 首次约几十秒 ＋ 依赖缓存 ✓）** ✓✓
   gpu-feature:
+    # Release gpu build (~6.5 min) demoted from every push (2026-12-15):
+    # PR, weekly schedule and manual runs still cover it.
+    if: github.event_name != 'push'
     name: GPU feature (build and size)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -305,7 +316,7 @@ jobs:
   wasm-smoke:
     name: wasm smoke (node)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       # 钉住工具链版本：与本地一致，避免「本地 clippy 通过、CI clippy 报错」的版本漂移。
@@ -438,13 +449,13 @@ jobs:
     # 每片各自构建 ✓（`Swatinem/rust-cache` 会命中缓存 ✓），因此**不依赖 build 产物传递** ✓（少一个失败点 ✓）。
     name: criteria shard ${{ matrix.shard }}/6
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     # 判据脚本会把 CARGO_TARGET_DIR 缺省成「target/criteria-cargo」（本机为了避免 /tmp 配额）；
     # CI 里显式指回「target」⇒ 复用 rust-cache 已有缓存，避免六个分片各多一次冷编。
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     steps:
