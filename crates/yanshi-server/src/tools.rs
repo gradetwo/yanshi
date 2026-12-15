@@ -40,7 +40,7 @@ pub(crate) use bail_invalid;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
-    /// 核心层：默认注册（147 个）。
+    /// 核心层：默认注册（148 个）。
     Core,
     /// 历史与检查点。
     History,
@@ -730,7 +730,7 @@ fn parse_non_negative(
 }
 
 impl ToolRegistry {
-    /// 核心层（默认注册，147 个）。
+    /// 核心层（默认注册，148 个）。
     pub fn core() -> Self {
         Self::with_profiles(&[Profile::Core])
     }
@@ -1772,6 +1772,7 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "cancel_operation" => write_cancel_operation(ctx, args),
         "batch" => write_batch(ctx, args),
         "replay_jsonl" => write_replay_jsonl(ctx, args),
+        "hatch_region" => write_hatch_region(ctx, args),
         "checkpoint" => write_checkpoint(ctx, args),
         "get_checkpoints" => read_get_checkpoints(ctx),
         "declare_head" => write_declare_head(ctx, args),

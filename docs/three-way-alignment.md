@@ -109,6 +109,7 @@ const DEAD_PARAMS_CEILING = 52;
 | `preview_canvas` | Core | K | 不做：服务端轻量缩放 PNG 快照接口，PWA 直接读画布 Canvas |
 | `inspect_region` | Core | K | 不做：服务端区域覆盖率/亮度统计接口，供 AI 审图巡检 |
 | `replay_jsonl` | Core | M | 不做：服务端本地 JSONL 文件流式回放，浏览器无本地文件系统直读 |
+| `hatch_region` | Core | M | 不做：服务端原子排线批量生成，浏览器端由画笔交互/智能填充覆盖 |
 | `extend_canvas` | Core | F | 排期：先补 JS 折叠 |
 | `fit_background_field` | Core | K | 不做：多项式拟合 + 像素铺底 |
 | `get_bake_status` | Core | K | 不做：状态来自 bake 机制 |

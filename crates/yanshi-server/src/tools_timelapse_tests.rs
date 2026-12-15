@@ -537,6 +537,7 @@ fn hold_end_resume_and_cursor_overlay_work_without_ffmpeg() {
         hold_frames: 2,
         resume_from_frame: 1,
         show_cursor: true,
+        ..TimelapseExtras::default()
     };
     let mut captured = Vec::new();
     let outcome = replay_frames_owned(

@@ -333,6 +333,10 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
         r#"{"bbox": {"x": 0, "y": 0, "width": 512, "height": 512}}"#,
     ),
     (
+        "hatch_region",
+        r##"{"layer_id": "L1", "brush": "charcoal-01", "region": {"x": 100, "y": 100, "w": 240, "h": 180}, "angle_deg": 45, "cross_angle_deg": -45, "spacing": 14, "color": "#2A2520", "size": 6}"##,
+    ),
+    (
         "replay_jsonl",
         r#"{"path": "strokes.jsonl", "flush_every": 500}"#,
     ),
