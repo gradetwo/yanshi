@@ -327,6 +327,15 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
     ("list_suggestions", r#"{}"#),
     ("preview_suggestion", r#"{}"#),
     ("list_brushes", r#"{}"#),
+    ("preview_canvas", r#"{"width": 640}"#),
+    (
+        "inspect_region",
+        r#"{"bbox": {"x": 0, "y": 0, "width": 512, "height": 512}}"#,
+    ),
+    (
+        "replay_jsonl",
+        r#"{"path": "strokes.jsonl", "flush_every": 500}"#,
+    ),
     ("reorder_layers", r#"{"order":["L1"]}"#),
     ("reorder_objects", r#"{"layer_id":"L1","order":["o1"]}"#),
     ("update_object", r#"{"object_id":"L1","patch":{}}"#),

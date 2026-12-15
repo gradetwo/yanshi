@@ -155,7 +155,8 @@ pub fn draw_dab_default<S: TiledSurface + ?Sized>(surface: &mut S, dab: &Dab) ->
     if dab.radius < 0.1 || dab.hardness <= 0.0 || dab.opaque <= 0.0 {
         return false;
     }
-    if std::env::var("HOKUSAI_TRACE_DABS").is_ok() {
+    static TRACE_DABS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *TRACE_DABS.get_or_init(|| std::env::var_os("HOKUSAI_TRACE_DABS").is_some()) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
@@ -236,8 +237,24 @@ pub fn draw_dab_default<S: TiledSurface + ?Sized>(surface: &mut S, dab: &Dab) ->
     // uint16_t parameter — truncation happens exactly once, here.
     let fix = |v: f32| -> u32 { (v * FIX15_ONE as f32) as u32 };
 
-    let mut mask_entries: Vec<(usize, usize, u32)> = Vec::new();
+    thread_local! {
+        static MASK_SCRATCH: std::cell::RefCell<Vec<(usize, usize, u32)>> =
+            std::cell::RefCell::new(Vec::with_capacity(TILE_SIZE * TILE_SIZE));
+    }
+    MASK_SCRATCH.with(|cell| {
+    let mut mask_entries = cell.borrow_mut();
     let mut painted = false;
+    let pure_normal_fast = paint == 0.0
+        && lock_alpha == 0.0
+        && colorize == 0.0
+        && posterize == 0.0
+        && color_a == 1.0
+        && normal_f != 0.0;
+    let fast_opacity = if pure_normal_fast {
+        fix(normal_f * opaque_f)
+    } else {
+        0
+    };
     for ty in ty0..=ty1 {
         for tx in tx0..=tx1 {
             // render_dab_mask works in tile-local coordinates and computes
@@ -260,6 +277,12 @@ pub fn draw_dab_default<S: TiledSurface + ?Sized>(surface: &mut S, dab: &Dab) ->
             }
 
             let tile = surface.tile_request_start(tx, ty);
+            if pure_normal_fast {
+                blend_normal(tile, &mask_entries, src_r, src_g, src_b, fast_opacity);
+                surface.tile_request_end(tx, ty);
+                painted = true;
+                continue;
+            }
             // The pass structure and opacity compositions mirror
             // process_op (mypaint-tiled-surface.c) exactly.
             if paint < 1.0 {
@@ -334,6 +357,7 @@ pub fn draw_dab_default<S: TiledSurface + ?Sized>(surface: &mut S, dab: &Dab) ->
         }
     }
     painted
+    })
 }
 
 /// Build the per-tile dab mask exactly like `render_dab_mask`: bbox from

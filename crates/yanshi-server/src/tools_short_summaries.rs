@@ -227,6 +227,9 @@ pub const TOOL_SHORT_SUMMARIES: &[(&str, &str)] = &[
     ("set_property", "设置对象或图层属性，低层原子操作。"),
     ("lock_layer", "锁定图层"),
     ("unlock_layer", "解锁图层"),
-    ("list_brushes", "列出可用笔刷，含各自参数摘要与规范字段名全表，先看有哪些笔刷再决定用哪支。"),
+    ("list_brushes", "列出可用笔刷，含各自参数摘要、自省元数据与规范字段名全表，先看有哪些笔刷再决定用哪支。"),
+    ("preview_canvas", "毫秒级轻量画布预览快照，默认缩放至 640px 宽，供 AI 实时审图纠偏。"),
+    ("inspect_region", "巡检指定区域或图层的覆盖率、空洞比例、平均色与亮度分布。"),
+    ("replay_jsonl", "从本地 JSONL 文件流式执行大批量工具调用，绕过 stdio 单行体积限制并按块释放缓存。"),
     ("reference_trace_region", "只读参考图分析：给定参考图与显式掩膜，返回中轴直径路径、逐点半径与分层中心线，不读写任何文档。"),
 ];

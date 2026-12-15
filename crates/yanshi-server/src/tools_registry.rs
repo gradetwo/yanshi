@@ -28,7 +28,7 @@ const IMPORT_IMAGE_PARAMS: &[ParamSpec] = &[
     param!("raw_options", Object, false, "仅当 bitmap 是 RAW 源（mime image/x-yanshi-rawsrc）时可用：展开参数 {wb: as_shot|auto（缺省 as_shot）, demosaic: malvar|bilinear（缺省 malvar）, pre_exposure_ev: -4..4（缺省 0，不 clamp、越界报错）, lens_correction: off|auto（缺省 off，D5 定版；auto = 文件自带校正逐项优先 + Lensfun 库匹配）, lens_override: string|null（手动点名镜头库中的镜头，查无此镜报错）, highlight_recovery: chroma|floor（缺省 chroma 真色度恢复，floor = 第三包保底机制）, tone: off|standard（缺省 standard，显影期基调曲线；off = 现行零调整链）, tone_strength: 0..1（缺省 1.0，越界报错、不 clamp；tone=off 时忽略）}；给到非 RAW blob 报错"),
 ];
 
-/// 核心层 144 个 + 扩展组中已实现的工具（10.2）。
+/// 核心层 147 个 + 扩展组中已实现的工具（10.2）。
 pub const ALL_TOOLS: &[ToolSpec] = &[
     tool!("get_document", Core, false, "读取文档元信息与统计（尺寸、head、图层/对象数、渲染水位、文档级缩略图）。**缩略图是一份缓存**：落后于 head 时会**当场重建**再返回 —— 所以「要一张最新的文档缩略图」就用它（`wait_for_render=true` 不承诺缩略图是新的，只承诺这一笔的渲染完成了）。回执另带提示字段（只加信息，不改读哪个文档）：`session_doc_id` = 本次读的会话当前文档（即 `doc_id`）；`documents` / `documents_count` = 与 `list_documents` 同口径的全部文档清单（doc_id、宽高、层数、存活对象数，含磁盘上未打开的文档）—— 续画前先核对这份清单，别只凭缺省文档画", &[param!("preview_size", Any, false, "缩略图档位 64/128/256 或 false 跳过（缺省 256）")]),
     tool!("set_anchor", Core, true, "**★ 在文档里钉死一个命名锚点 ★**（真机报告 2026-10-15：解决跨会话「错位」✓）。起稿阶段把关键点定死（left_eye／right_eye／nose_tip／mouth_left…✓），之后**每个新会话**（以及**重启之后** ✓）都用 `get_anchors` 读回**同一组坐标** ✓，**不许重新估算** ✗ —— 那正是草稿层与彩色层对不齐的根因 ✓（用户已实测：MCP 坐标系本身没有问题 ✓）。**锚点存在文档里** ⇒ 随原子日志持久化 ✓ ⇒ 清 `/tmp`、换 session、重启服务都**不丢** ✓。同名再设 = **覆盖** ✓（改主意时直接覆盖，不必先删 ✓）。", &[
@@ -1284,11 +1284,30 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
         ]),
     tool!("lock_layer", Structure, true, "锁定图层", LAYER_ID),
     tool!("unlock_layer", Structure, true, "解锁图层", LAYER_ID),
-    tool!("list_brushes", Core, false, "列出可用 .myb 笔刷（含各自参数摘要 ＋ 规范字段名全表）=> 先看有哪些笔刷，再决定 brush 与 brush_params；不传分页参数时返回过滤后的完整列表，传了分页参数时只返回对应的一页并附过滤后总数与下一页起点", &[
+    tool!("list_brushes", Core, false, "列出可用 .myb 笔刷（含各自参数摘要、自省元数据 ＋ 规范字段名全表）=> 先看有哪些笔刷，再决定 brush 与 brush_params；不传分页参数时返回过滤后的完整列表，传了分页参数时只返回对应的一页并附过滤后总数与下一页起点", &[
             param!("filter", String, false, "只列名字里含该子串的笔刷（如 oil／watercolor／pencil／Clouds）"),
             param!("medium", String, false, "按介质过滤：oil／watercolor／sketch／ink／pastel ⇒ 只返回该画法常用的笔刷白名单（与 filter 可叠加）"),
             param!("limit", Integer, false, "本页最多返回几支；缺省 = 不分页（返回过滤后的全部）；0 = 只返回总数、不返回笔刷条目（廉价探针，不要拿它翻页）；负数或非整数报 invalid_argument"),
             param!("offset", Integer, false, "跳过过滤后的前几支再取页；缺省 = 0；超出总数时返回空页，不报错；负数或非整数报 invalid_argument"),
+        ]),
+    tool!("preview_canvas", Core, false, "毫秒级轻量画布视觉快照：将当前画布按目标宽度（默认 640px）快速缩放并编码为 PNG（支持内联 base64/data_url 与可选落盘），避免 4K 全图 export_png 的高耗时", &[
+            param!("doc_id", String, false, "文档 ID（缺省为当前活动文档）"),
+            param!("width", Integer, false, "目标预览宽度像素（64～2048，缺省 640，按原画纵横比等比缩放）"),
+            param!("include_image", Boolean, false, "是否在响应内返回 image_base64 / data_url（缺省 true）"),
+            param!("output_path", String, false, "可选：同时把预览 PNG 写到本地路径（受工作区路径守卫约束）"),
+        ]),
+    tool!("inspect_region", Core, false, "快速巡检指定区域（或全画布）的像素覆盖率、未覆盖空洞比例、平均 RGB/RGBA 与亮度分位数（p05/p25/p50/p75/p95），支持全画布或单图层检测", &[
+            param!("doc_id", String, false, "文档 ID（缺省为当前活动文档）"),
+            param!("layer_id", String, false, "可选：仅检测单个图层的 alpha 覆盖情况；不传则按与画布背景色差判定"),
+            param!("bbox", Object, false, "检测区域 {x, y, width/w, height/h}（缺省为整幅画布）"),
+            param!("region", Object, false, "bbox 的别名"),
+        ]),
+    tool!("replay_jsonl", Core, true, "从本地 JSONL 文件流式逐行执行工具调用（绕过 stdio 单行体积限制），按块清理渲染瞬态缓存并返回分组失败原因与抽样行号", &[
+            param!("path", String, true, "本地 JSONL 文件路径，每行一条 {\"tool\":\"...\",\"arguments\":{...}}（支持空行与 # 注释行）"),
+            param!("silent", Boolean, false, "是否静默执行不返回单步预览图（缺省 true）"),
+            param!("wait_for_render", Boolean, false, "是否等待每步渲染完成（缺省 false）"),
+            param!("stop_on_error", Boolean, false, "遇到首个失败行是否立即停止（缺省 false）"),
+            param!("flush_every", Integer, false, "每执行多少行主动清理一次瞬态渲染缓存（缺省 500，0 表示不自动清理）"),
         ]),
     tool!("reference_trace_region", Study, false, "只读参考图分析：给定一幅参考图像 PNG 与一块显式掩膜（掩膜 PNG 或多边形二选一），返回掩膜内最大连通域的中轴直径路径、逐点半径、分层 RDP 中心线（细层＋只作 block-in 的粗层）、结构张量场角度与掩膜内平均色。不接受 doc_id／layer_id，不读不写任何文档。掩膜须由调用方显式给出——工具不做颜色分割；不输出接缝与压感映射（皆未经验证或已证伪）。逐点半径仅量级参考，分叉迂回处噪声大；中轴端点按半径内收；宽平区域骨架端点不稳定。", &[
             param!("image_path", String, true, "参考图像 PNG 路径（相对 --root；必须落在工作区根目录内；只接受 8 位非交错 RGB/RGBA PNG）"),

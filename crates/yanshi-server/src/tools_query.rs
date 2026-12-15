@@ -1121,6 +1121,7 @@ pub(super) fn read_list_brushes(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             Some(brush) => {
                 let (pressure_sensitive, pressure_settings) = brush_pressure_response(&brush);
                 let smudge = f64::from(brush.get(hokusai::BrushSetting::Smudge).base_value);
+                let meta = brush_introspection_metadata(&name, &brush);
                 let mut entry = json!({
                     "name": name,
                     "reads_canvas": brush_reads_the_canvas(&brush),
@@ -1128,6 +1129,13 @@ pub(super) fn read_list_brushes(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                     "pressure_settings": pressure_settings,
                     "params": canonical_param_summary(&brush),
                     "smudge": smudge,
+                    "medium": meta.medium,
+                    "tip_shape": meta.tip_shape,
+                    "effective_visibility": meta.effective_visibility,
+                    "visibility_tier": meta.visibility_tier,
+                    "smooth_smudge": meta.smooth_smudge,
+                    "recommended_size_range": meta.recommended_size_range,
+                    "recommended_dabs_per_actual_radius": meta.recommended_dabs_per_actual_radius,
                 });
                 if smudge > 0.0 {
                     entry["smudge_note"] = json!("涂抹类：须先有颜料");
@@ -1258,4 +1266,324 @@ pub(super) fn read_collect_diagnostics(ctx: &mut ToolContext<'_>, args: &Value) 
         }
     }
     Ok(value)
+}
+
+struct BrushIntrospectionMeta {
+    medium: &'static str,
+    tip_shape: &'static str,
+    effective_visibility: f64,
+    visibility_tier: &'static str,
+    smooth_smudge: bool,
+    recommended_size_range: [u32; 2],
+    recommended_dabs_per_actual_radius: f64,
+}
+
+fn brush_introspection_metadata(name: &str, brush: &hokusai::Brush) -> BrushIntrospectionMeta {
+    let lower = name.to_lowercase();
+    let opaque = f64::from(brush.get(hokusai::BrushSetting::Opaque).base_value).clamp(0.0, 2.0);
+    let linearize =
+        f64::from(brush.get(hokusai::BrushSetting::OpaqueLinearize).base_value).clamp(0.0, 2.0);
+    let dpar = f64::from(
+        brush
+            .get(hokusai::BrushSetting::DabsPerActualRadius)
+            .base_value,
+    )
+    .max(0.0);
+    let dpbr = f64::from(
+        brush
+            .get(hokusai::BrushSetting::DabsPerBasicRadius)
+            .base_value,
+    )
+    .max(0.0);
+    let scatter = f64::from(brush.get(hokusai::BrushSetting::OffsetByRandom).base_value).max(0.0);
+    let ratio = f64::from(
+        brush
+            .get(hokusai::BrushSetting::EllipticalDabRatio)
+            .base_value,
+    )
+    .max(1.0);
+    let smudge = f64::from(brush.get(hokusai::BrushSetting::Smudge).base_value).clamp(0.0, 1.0);
+    let eraser = f64::from(brush.get(hokusai::BrushSetting::Eraser).base_value).clamp(0.0, 1.0);
+    let radius_px = f64::from(brush.get(hokusai::BrushSetting::Radius).base_value)
+        .exp()
+        .clamp(1.0, 400.0);
+
+    let medium = if eraser >= 0.8 || lower.contains("eraser") {
+        "eraser"
+    } else if lower.contains("water") || lower.contains("wash") || lower.contains("aquarel") {
+        "watercolor"
+    } else if lower.contains("ink") || lower.contains("sumi") || lower.contains("callig") {
+        "ink"
+    } else if lower.contains("charcoal") || lower.contains("chalk") || lower.contains("pastel") {
+        "charcoal"
+    } else if lower.contains("pencil") || lower.contains("graphite") || lower.contains("sketch") {
+        "pencil"
+    } else if lower.contains("pen") || lower.contains("marker") || lower.contains("liner") {
+        "pen"
+    } else if lower.contains("oil")
+        || lower.contains("impasto")
+        || lower.contains("knife")
+        || lower.contains("bristle")
+        || lower.contains("acrylic")
+        || lower.contains("flat")
+    {
+        "oil"
+    } else {
+        "general"
+    };
+
+    let tip_shape = if lower.contains("knife") || lower.contains("blade") {
+        "knife"
+    } else if scatter >= 0.65
+        || lower.contains("spray")
+        || lower.contains("splatter")
+        || lower.contains("texture")
+    {
+        "scatter"
+    } else if lower.contains("bristle") || lower.contains("rake") || lower.contains("dry") {
+        "bristle"
+    } else if ratio >= 2.0
+        || lower.contains("flat")
+        || lower.contains("chisel")
+        || lower.contains("filbert")
+    {
+        "flat"
+    } else {
+        "round"
+    };
+
+    let dabs_density = (dpar + dpbr).max(1.0);
+    let linearize_factor = 1.0 / (1.0 + linearize * (dabs_density.min(10.0) - 1.0) * 0.25);
+    let deposit_factor = (1.0 - smudge * 0.75).max(0.1);
+    let raw_vis = (opaque.min(1.0) * linearize_factor * deposit_factor).clamp(0.0, 1.0);
+    let effective_visibility = (raw_vis * 1000.0).round() / 1000.0;
+    let visibility_tier = if effective_visibility >= 0.55 {
+        "high"
+    } else if effective_visibility >= 0.25 {
+        "medium"
+    } else {
+        "low"
+    };
+
+    let smooth_smudge = smudge > 0.05 && scatter < 0.4;
+    let base_dia = (radius_px * 2.0).round() as u32;
+    let min_sz = (base_dia / 3).clamp(2, 64);
+    let max_sz = (base_dia * 4).clamp(min_sz + 12, 320);
+    let recommended_dpar = if dpar > 0.5 {
+        (dpar.clamp(2.5, 8.0) * 10.0).round() / 10.0
+    } else {
+        4.0
+    };
+
+    BrushIntrospectionMeta {
+        medium,
+        tip_shape,
+        effective_visibility,
+        visibility_tier,
+        smooth_smudge,
+        recommended_size_range: [min_sz, max_sz],
+        recommended_dabs_per_actual_radius: recommended_dpar,
+    }
+}
+
+/// Feat-3: 轻量画布视觉快照（默认宽 640px，毫秒级缩放编码，避免 4K export_png 耗时）。
+pub(super) fn read_preview_canvas(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let started = std::time::Instant::now();
+    let doc_id = optional_str(args, "doc_id").unwrap_or_else(|| ctx.doc_id.clone());
+    let target_w = optional_count(args, "width")?
+        .map(|v| v as u32)
+        .unwrap_or(640)
+        .clamp(64, 2048);
+    let include_image = args
+        .get("include_image")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let output_path = optional_str(args, "output_path");
+
+    let (source_w, source_h) = {
+        let document = ctx
+            .workspace
+            .document(&doc_id)
+            .ok_or_else(|| err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开")))?;
+        let state = document.state();
+        (state.width, state.height)
+    };
+    if source_w == 0 || source_h == 0 {
+        bail_invalid!("文档 {doc_id} 尺寸不可用（{source_w}×{source_h}）");
+    }
+
+    let bbox = yanshi_core::Bbox::new(0.0, 0.0, source_w as f64, source_h as f64);
+    let (w, h, rgba) = ctx.workspace.render_region_raw(&doc_id, bbox)?;
+    let scale = (target_w as f64 / w as f64).min(1.0);
+    let out_w = ((w as f64 * scale).round() as u32).max(1);
+    let out_h = ((h as f64 * scale).round() as u32).max(1);
+    let scaled = if out_w == w && out_h == h {
+        rgba
+    } else {
+        yanshi_core::resample::resample_rgba(
+            &rgba,
+            w,
+            h,
+            out_w,
+            out_h,
+            yanshi_core::resample::ResampleFilter::Bilinear,
+        )
+        .ok_or_else(|| err_detail!(InvalidArgument, "preview_canvas 缩放失败"))?
+    };
+    let png = yanshi_render::png::encode_png(out_w, out_h, &scaled)
+        .ok_or_else(|| err_detail!(InvalidArgument, "preview_canvas PNG 编码失败"))?;
+    let bytes = png.len();
+    let mut saved_path: Option<String> = None;
+    if let Some(raw_path) = output_path {
+        let guarded = guarded_output_path(ctx, &raw_path)?;
+        std::fs::write(&guarded, &png)
+            .map_err(|e| err_detail!(PreconditionFailed, format!("写出预览图失败：{e}")))?;
+        saved_path = Some(guarded.to_string_lossy().into_owned());
+    }
+    let mut response = json!({
+        "doc_id": doc_id,
+        "width": out_w,
+        "height": out_h,
+        "source_width": source_w,
+        "source_height": source_h,
+        "bytes": bytes,
+        "elapsed_ms": started.elapsed().as_millis() as u64,
+    });
+    if let Some(p) = saved_path {
+        response["path"] = json!(p);
+    }
+    if include_image {
+        let b64 = base64::encode(&png);
+        response["mime_type"] = json!("image/png");
+        response["data_url"] = json!(format!("data:image/png;base64,{b64}"));
+        response["image_base64"] = json!(b64);
+    }
+    Ok(response)
+}
+
+/// Feat-3: 区域覆盖率、平均色、亮度分布与空洞比例快速巡检。
+pub(super) fn read_inspect_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let started = std::time::Instant::now();
+    let doc_id = optional_str(args, "doc_id").unwrap_or_else(|| ctx.doc_id.clone());
+    let layer_id = optional_str(args, "layer_id");
+    let (doc_w, doc_h, bg_rgb) = {
+        let document = ctx
+            .workspace
+            .document(&doc_id)
+            .ok_or_else(|| err_detail!(ReferenceNotFound, format!("文档 {doc_id} 未打开")))?;
+        let state = document.state();
+        let bg = &state.background;
+        let bg_r = bg.get("r").and_then(Value::as_u64).unwrap_or(255).min(255) as u8;
+        let bg_g = bg.get("g").and_then(Value::as_u64).unwrap_or(255).min(255) as u8;
+        let bg_b = bg.get("b").and_then(Value::as_u64).unwrap_or(255).min(255) as u8;
+        (state.width, state.height, [bg_r, bg_g, bg_b])
+    };
+    let bbox = if let Some(b) = args.get("bbox").or_else(|| args.get("region")) {
+        let x = b.get("x").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+        let y = b.get("y").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+        let w = b
+            .get("width")
+            .or_else(|| b.get("w"))
+            .and_then(Value::as_f64)
+            .unwrap_or(doc_w as f64)
+            .max(1.0)
+            .min((doc_w as f64 - x).max(1.0));
+        let h = b
+            .get("height")
+            .or_else(|| b.get("h"))
+            .and_then(Value::as_f64)
+            .unwrap_or(doc_h as f64)
+            .max(1.0)
+            .min((doc_h as f64 - y).max(1.0));
+        yanshi_core::Bbox::new(x, y, w, h)
+    } else {
+        yanshi_core::Bbox::new(0.0, 0.0, doc_w as f64, doc_h as f64)
+    };
+
+    let (w, h, rgba) = match layer_id.as_deref() {
+        Some(lid) => ctx.workspace.render_region_layer_rgba(&doc_id, bbox, lid)?,
+        None => ctx.workspace.render_region_raw(&doc_id, bbox)?,
+    };
+    let total_pixels = (w as usize) * (h as usize);
+    if total_pixels == 0 {
+        bail_invalid!("inspect_region 区域像素为空");
+    }
+
+    let mut ink_pixels: usize = 0;
+    let mut sum_r: u64 = 0;
+    let mut sum_g: u64 = 0;
+    let mut sum_b: u64 = 0;
+    let mut sum_a: u64 = 0;
+    let mut lum_hist = [0u64; 256];
+    let mut lum_sum: f64 = 0.0;
+    let layer_mode = layer_id.is_some();
+
+    for px in rgba.chunks_exact(4) {
+        let (r, g, b, a) = (px[0], px[1], px[2], px[3]);
+        sum_r += u64::from(r);
+        sum_g += u64::from(g);
+        sum_b += u64::from(b);
+        sum_a += u64::from(a);
+        let lum = (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b))
+            .round()
+            .clamp(0.0, 255.0) as usize;
+        lum_hist[lum] += 1;
+        lum_sum += lum as f64;
+        let covered = if layer_mode {
+            a > 2
+        } else {
+            (i32::from(r) - i32::from(bg_rgb[0])).abs() > 3
+                || (i32::from(g) - i32::from(bg_rgb[1])).abs() > 3
+                || (i32::from(b) - i32::from(bg_rgb[2])).abs() > 3
+        };
+        if covered {
+            ink_pixels += 1;
+        }
+    }
+
+    let percentile = |pct: f64| -> u8 {
+        let target = ((total_pixels as f64) * pct).ceil().max(1.0) as u64;
+        let mut acc = 0u64;
+        for (val, &cnt) in lum_hist.iter().enumerate() {
+            acc += cnt;
+            if acc >= target {
+                return val as u8;
+            }
+        }
+        255
+    };
+
+    let n = total_pixels as f64;
+    let coverage_ratio = (ink_pixels as f64 / n * 10_000.0).round() / 10_000.0;
+    let empty_ratio = ((1.0 - ink_pixels as f64 / n) * 10_000.0).round() / 10_000.0;
+
+    Ok(json!({
+        "doc_id": doc_id,
+        "layer_id": layer_id,
+        "bbox": {"x": bbox.x, "y": bbox.y, "width": w, "height": h},
+        "total_pixels": total_pixels,
+        "ink_pixels": ink_pixels,
+        "coverage_ratio": coverage_ratio,
+        "empty_ratio": empty_ratio,
+        "mean_rgb": [
+            (sum_r as f64 / n * 10.0).round() / 10.0,
+            (sum_g as f64 / n * 10.0).round() / 10.0,
+            (sum_b as f64 / n * 10.0).round() / 10.0,
+        ],
+        "mean_rgba": [
+            (sum_r as f64 / n * 10.0).round() / 10.0,
+            (sum_g as f64 / n * 10.0).round() / 10.0,
+            (sum_b as f64 / n * 10.0).round() / 10.0,
+            (sum_a as f64 / n * 10.0).round() / 10.0,
+        ],
+        "luminance": {
+            "mean": (lum_sum / n * 10.0).round() / 10.0,
+            "p05": percentile(0.05),
+            "p25": percentile(0.25),
+            "p50": percentile(0.50),
+            "p75": percentile(0.75),
+            "p95": percentile(0.95),
+        },
+        "elapsed_ms": started.elapsed().as_millis() as u64,
+    }))
 }

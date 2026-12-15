@@ -106,6 +106,9 @@ const DEAD_PARAMS_CEILING = 52;
 | `export_psd_layers` | Core | P | 排期：移植 PSD 树编码（本地已有单层 PSD 的 JS 解码） |
 | `export_svg` | Core | K | 不做：非矢量笔触要嵌 PNG，必须有渲染 |
 | `export_timelapse` | Core | K | 不做：服务端走 ffmpeg，浏览器没有等价编码器 |
+| `preview_canvas` | Core | K | 不做：服务端轻量缩放 PNG 快照接口，PWA 直接读画布 Canvas |
+| `inspect_region` | Core | K | 不做：服务端区域覆盖率/亮度统计接口，供 AI 审图巡检 |
+| `replay_jsonl` | Core | M | 不做：服务端本地 JSONL 文件流式回放，浏览器无本地文件系统直读 |
 | `extend_canvas` | Core | F | 排期：先补 JS 折叠 |
 | `fit_background_field` | Core | K | 不做：多项式拟合 + 像素铺底 |
 | `get_bake_status` | Core | K | 不做：状态来自 bake 机制 |

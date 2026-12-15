@@ -40,7 +40,7 @@ pub(crate) use bail_invalid;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
-    /// 核心层：默认注册（144 个）。
+    /// 核心层：默认注册（147 个）。
     Core,
     /// 历史与检查点。
     History,
@@ -730,7 +730,7 @@ fn parse_non_negative(
 }
 
 impl ToolRegistry {
-    /// 核心层（默认注册，144 个）。
+    /// 核心层（默认注册，147 个）。
     pub fn core() -> Self {
         Self::with_profiles(&[Profile::Core])
     }
@@ -1771,6 +1771,7 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "get_inflight" => read_get_inflight(ctx, args),
         "cancel_operation" => write_cancel_operation(ctx, args),
         "batch" => write_batch(ctx, args),
+        "replay_jsonl" => write_replay_jsonl(ctx, args),
         "checkpoint" => write_checkpoint(ctx, args),
         "get_checkpoints" => read_get_checkpoints(ctx),
         "declare_head" => write_declare_head(ctx, args),
@@ -1889,6 +1890,8 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "lock_layer" => write_lock_layer(ctx, args, true),
         "unlock_layer" => write_lock_layer(ctx, args, false),
         "list_brushes" => read_list_brushes(ctx, args),
+        "preview_canvas" => read_preview_canvas(ctx, args),
+        "inspect_region" => read_inspect_region(ctx, args),
         "collect_diagnostics" => read_collect_diagnostics(ctx, args),
         other => Err(err_detail!(
             InvalidArgument,

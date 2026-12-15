@@ -1227,3 +1227,185 @@ pub(super) fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     attach_batch_memory_signal(&mut response);
     Ok(response)
 }
+
+/// Opt-3: 从本地 JSONL 文件流式逐行执行工具调用（绕过 stdio 单行体积限制，按块清理瞬态缓存）。
+pub(super) fn write_replay_jsonl(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    use std::io::BufRead as _;
+
+    let started = std::time::Instant::now();
+    let raw_path = require_str(args, "path")?;
+    let path = std::path::PathBuf::from(&raw_path);
+    if !path.is_file() {
+        return Err(err_detail!(
+            ReferenceNotFound,
+            format!("replay_jsonl 文件不存在：{raw_path}")
+        ));
+    }
+    let file = std::fs::File::open(&path)
+        .map_err(|e| err_detail!(PreconditionFailed, format!("打开 JSONL 文件失败：{e}")))?;
+    let reader = std::io::BufReader::new(file);
+
+    let registry = match &ctx.active_profiles {
+        Some(profiles) => ToolRegistry::with_profiles(profiles),
+        None => ToolRegistry::full(),
+    };
+    let silent = optional_bool(args, "silent").unwrap_or(true);
+    let wait_for_render = optional_bool(args, "wait_for_render").unwrap_or(false);
+    let stop_on_error = optional_bool(args, "stop_on_error").unwrap_or(false);
+    let flush_every = optional_count(args, "flush_every")?.unwrap_or(500) as usize;
+
+    let changeset = Changeset::new_id();
+    let prev_changeset = ctx.changeset.replace(changeset.clone());
+    let prev_silent = ctx.silent;
+    let prev_wait = ctx.wait_for_render;
+    ctx.silent = silent;
+    ctx.set_wait_for_render(wait_for_render);
+
+    let mut total_lines: usize = 0;
+    let mut executed: usize = 0;
+    let mut ok_count: usize = 0;
+    let mut failed_calls: Vec<Value> = Vec::new();
+    let mut failed_samples: Vec<Value> = Vec::new();
+
+    for (idx, line_res) in reader.lines().enumerate() {
+        if ctx.check_cancelled().is_err() {
+            break;
+        }
+        let line_no = idx + 1;
+        let line = match line_res {
+            Ok(l) => l,
+            Err(e) => {
+                let err = error_response(&err_detail!(
+                    InvalidArgument,
+                    format!("第 {line_no} 行读取失败：{e}")
+                ));
+                let entry = make_failed_call_entry(line_no, "<io>", err);
+                if failed_samples.len() < 50 {
+                    failed_samples.push(entry.clone());
+                }
+                failed_calls.push(entry);
+                if stop_on_error {
+                    break;
+                }
+                continue;
+            }
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        total_lines += 1;
+        let parsed: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                let err = error_response(&err_detail!(
+                    InvalidArgument,
+                    format!("第 {line_no} 行 JSON 解析失败：{e}")
+                ));
+                let entry = make_failed_call_entry(line_no, "<json>", err);
+                if failed_samples.len() < 50 {
+                    failed_samples.push(entry.clone());
+                }
+                failed_calls.push(entry);
+                if stop_on_error {
+                    break;
+                }
+                continue;
+            }
+        };
+        let Some(raw_name) = parsed
+            .get("tool")
+            .or_else(|| parsed.get("name"))
+            .and_then(Value::as_str)
+        else {
+            let err = error_response(&err_detail!(
+                InvalidArgument,
+                format!("第 {line_no} 行缺少 tool/name 字段")
+            ));
+            let entry = make_failed_call_entry(line_no, "<missing>", err);
+            if failed_samples.len() < 50 {
+                failed_samples.push(entry.clone());
+            }
+            failed_calls.push(entry);
+            if stop_on_error {
+                break;
+            }
+            continue;
+        };
+        let name = resolve_tool_alias(raw_name);
+        if matches!(name, "batch" | "replay_jsonl") {
+            let err = error_response(&err_detail!(
+                InvalidArgument,
+                format!("第 {line_no} 行不允许在 replay_jsonl 中嵌套 {name}")
+            ));
+            let entry = make_failed_call_entry(line_no, name, err);
+            if failed_samples.len() < 50 {
+                failed_samples.push(entry.clone());
+            }
+            failed_calls.push(entry);
+            if stop_on_error {
+                break;
+            }
+            continue;
+        }
+        let arguments = parsed
+            .get("arguments")
+            .or_else(|| parsed.get("args"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        executed += 1;
+        let call_outcome = match registry.get(name) {
+            Some(spec) => match validate_args(spec, &arguments) {
+                Ok(()) => dispatch(spec, ctx, &arguments),
+                Err(e) => Err(e),
+            },
+            None => Err(err_detail!(
+                InvalidArgument,
+                format!("第 {line_no} 行的工具 {name} 不存在")
+            )),
+        };
+        match call_outcome {
+            Ok(_) => ok_count += 1,
+            Err(error) => {
+                let entry = make_failed_call_entry(line_no, name, error_response(&error));
+                if failed_samples.len() < 50 {
+                    failed_samples.push(entry.clone());
+                }
+                failed_calls.push(entry);
+                if stop_on_error {
+                    break;
+                }
+            }
+        }
+        if flush_every > 0 && executed % flush_every == 0 {
+            if let Ok(doc) = ctx.workspace.document_mut(&ctx.doc_id) {
+                doc.clear_transient_caches();
+            }
+        }
+    }
+
+    ctx.changeset = prev_changeset;
+    ctx.silent = prev_silent;
+    ctx.set_wait_for_render(prev_wait);
+
+    let fail_count = failed_calls.len();
+    let head = ctx
+        .workspace
+        .document(&ctx.doc_id)
+        .map(|d| d.head_seq())
+        .unwrap_or(0);
+    Ok(json!({
+        "path": raw_path,
+        "changeset_id": changeset,
+        "total_lines": total_lines,
+        "executed": executed,
+        "ok_count": ok_count,
+        "fail_count": fail_count,
+        "all_ok": fail_count == 0,
+        "head": head,
+        "elapsed_ms": started.elapsed().as_millis() as u64,
+        "failure_summary": build_failure_summary(&failed_calls),
+        "failed_reasons": build_failed_reasons(&failed_calls),
+        "failed_samples": failed_samples,
+    }))
+}
