@@ -176,7 +176,7 @@ fn export_rejection_names_the_effective_export_dir() {
     assert_eq!(refused["ok"], json!(false), "{refused}");
     let detail = refused["context"]["detail"].as_str().unwrap_or_default();
     assert!(
-        detail.contains("拒绝写 /proc/definitely/not/writable/x.png：只能写进导出目录（缺省 ./exports，可用 YANSHI_EXPORT_DIR 改）或系统临时目录"),
+        detail.contains("拒绝写 /proc/definitely/not/writable/x.png：只能写进导出目录（缺省 <root>/exports 或 ./exports，可用 YANSHI_EXPORT_DIR 改）或系统临时目录"),
         "旧句应当保留：{detail}"
     );
     let expected = match std::env::var("YANSHI_EXPORT_DIR") {
