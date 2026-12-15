@@ -1,3 +1,9 @@
+#[allow(unused_imports)]
+use super::simd_color_adjust::*;
+#[allow(unused_imports)]
+use super::simd_filters::*;
+#[allow(unused_imports)]
+use super::simd_raster::*;
 use super::*;
 
 #[cfg(test)]

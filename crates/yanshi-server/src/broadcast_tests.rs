@@ -1,0 +1,272 @@
+#[allow(unused_imports)]
+use super::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn atom(kind: AtomKind, seq: Seq, id: &str) -> Atom {
+        let mut atom = Atom::new(kind, "human:1", "session:a", json!({})).with_id(id);
+        atom.seq = seq;
+        atom
+    }
+
+    /// **★ `viewport_union` 的**保守规则**（2026-10-15 ✓）★**
+    #[test]
+    fn viewport_union_is_conservative() {
+        let mut broadcaster = Broadcaster::new();
+        assert!(
+            broadcaster.viewport_union().is_none(),
+            "没有观看者 ⇒ 必须是 None ✓（不淘汰 ✓）"
+        );
+        let a = broadcaster.subscribe("session:a", PushChannel::WebSocket);
+        broadcaster.set_viewport(a, Some(Bbox::new(0.0, 0.0, 10.0, 10.0)), 1.0);
+        let one = broadcaster
+            .viewport_union()
+            .expect("有视口 ⇒ 应当是 Some ✓");
+        assert!(
+            one.x == 0.0 && one.y == 0.0 && one.w == 10.0 && one.h == 10.0,
+            "单个观看者 ⇒ 并集就是它本身 ✓（实测 {one:?} ✗）"
+        );
+        let b = broadcaster.subscribe("session:b", PushChannel::WebSocket);
+        broadcaster.set_viewport(b, Some(Bbox::new(20.0, 30.0, 10.0, 10.0)), 1.0);
+        let both = broadcaster
+            .viewport_union()
+            .expect("都有视口 ⇒ 应当是 Some ✓");
+        assert!(
+            both.x <= 0.0 && both.y <= 0.0 && both.x + both.w >= 30.0 && both.y + both.h >= 40.0,
+            "并集必须**同时覆盖**两块 ✓（实测 {both:?} ✗）"
+        );
+        let c = broadcaster.subscribe("session:c", PushChannel::WebSocket);
+        assert!(
+            broadcaster.viewport_union().is_none(),
+            "**有人没声明视口 ⇒ 必须 None** ✓（那是「按需全量」✓ ⇒ 谁都不许淘汰 ✓）"
+        );
+        broadcaster.set_viewport(c, Some(Bbox::new(-5.0, -5.0, 1.0, 1.0)), 1.0);
+        let again = broadcaster.viewport_union().expect("三人都声明 ⇒ Some ✓");
+        assert!(
+            again.x <= -5.0 && again.y <= -5.0 && again.x + again.w >= 30.0,
+            "第三人加入后并集要**变大** ✓（实测 {again:?} ✗）"
+        );
+    }
+
+    #[test]
+    fn control_flow_reaches_every_pushing_subscriber_regardless_of_viewport() {
+        let mut broadcaster = Broadcaster::new();
+        let web = broadcaster.subscribe("session:web", PushChannel::WebSocket);
+        let other = broadcaster.subscribe("session:web2", PushChannel::WebSocket);
+        broadcaster.set_viewport(web, Some(Bbox::new(0.0, 0.0, 10.0, 10.0)), 1.0);
+        broadcaster.set_viewport(other, Some(Bbox::new(900.0, 900.0, 10.0, 10.0)), 1.0);
+
+        let deliveries = broadcaster.publish_atom(&atom(AtomKind::CreateLayer, 1, "a1"));
+        assert_eq!(deliveries.len(), 2, "创建类原子必须全局广播");
+        for subscriber in [web, other] {
+            let queued = broadcaster.drain(subscriber);
+            assert_eq!(queued.len(), 1);
+            match &queued[0] {
+                BroadcastEvent::Atom { kind, seq, .. } => {
+                    assert_eq!(*kind, AtomKind::CreateLayer);
+                    assert_eq!(*seq, 1);
+                }
+                other => panic!("期望 Atom 事件，得到 {other:?}"),
+            }
+        }
+        let stats = broadcaster.stats();
+        assert_eq!(stats.control_events, 1);
+        assert_eq!(stats.control_deliveries, 2);
+    }
+
+    #[test]
+    fn poll_channels_receive_no_pushes() {
+        let mut broadcaster = Broadcaster::new();
+        let stdio = broadcaster.subscribe("session:mcp", PushChannel::Poll);
+        let web = broadcaster.subscribe("session:web", PushChannel::WebSocket);
+
+        broadcaster.publish_atom(&atom(AtomKind::DrawStroke, 2, "a2"));
+        assert_eq!(broadcaster.queued(stdio), 0, "MCP stdio 不做推送");
+        assert_eq!(broadcaster.queued(web), 1);
+        assert_eq!(broadcaster.stats().polled_instead, 1);
+    }
+
+    #[test]
+    fn data_flow_is_filtered_by_viewport() {
+        let mut broadcaster = Broadcaster::new();
+        let near = broadcaster.subscribe("session:a", PushChannel::WebSocket);
+        let far = broadcaster.subscribe("session:b", PushChannel::WebSocket);
+        let no_viewport = broadcaster.subscribe("session:c", PushChannel::WebSocket);
+        broadcaster.set_viewport(near, Some(Bbox::new(0.0, 0.0, 512.0, 256.0)), 1.0);
+        broadcaster.set_viewport(far, Some(Bbox::new(8192.0, 8192.0, 64.0, 64.0)), 1.0);
+
+        let keys = vec![TileKey::new(0, 0), TileKey::new(1, 0), TileKey::new(64, 64)];
+        let deliveries = broadcaster.publish_tiles(256, &keys);
+        assert_eq!(deliveries.len(), 2);
+        let near_events = broadcaster.drain(near);
+        match &near_events[0] {
+            BroadcastEvent::Tiles { keys, .. } => {
+                assert_eq!(keys, &vec![TileKey::new(0, 0), TileKey::new(1, 0)]);
+            }
+            other => panic!("期望 Tiles，得到 {other:?}"),
+        }
+        assert!(broadcaster.drain(far).is_empty(), "视口外不推送数据流");
+        assert_eq!(broadcaster.drain(no_viewport).len(), 1);
+        let stats = broadcaster.stats();
+        assert_eq!(stats.data_filtered, 4);
+        assert_eq!(stats.data_deliveries, 2);
+    }
+
+    #[test]
+    fn unsubscribe_stops_delivery() {
+        let mut broadcaster = Broadcaster::new();
+        let id = broadcaster.subscribe("s", PushChannel::WebSocket);
+        assert!(broadcaster.unsubscribe(id));
+        assert!(broadcaster
+            .publish_atom(&atom(AtomKind::Comment, 3, "a3"))
+            .is_empty());
+        assert!(broadcaster.is_empty());
+        assert!(!broadcaster.unsubscribe(id));
+    }
+
+    #[test]
+    fn job_and_annotation_events_are_delivered() {
+        let mut broadcaster = Broadcaster::new();
+        let web = broadcaster.subscribe("s", PushChannel::WebSocket);
+        broadcaster.publish_job_finished("job_1", "committed");
+        broadcaster.publish_annotations(2);
+        broadcaster.publish_thumbnail(ThumbKind::Doc128);
+        let events = broadcaster.drain(web);
+        assert_eq!(events.len(), 3);
+        assert!(matches!(events[0], BroadcastEvent::JobFinished { .. }));
+        assert!(matches!(
+            events[1],
+            BroadcastEvent::Annotation { pending: 2 }
+        ));
+        assert!(matches!(events[2], BroadcastEvent::Thumbnail { .. }));
+    }
+
+    /// **慢客户端（审计 P1-3）**：数据流排队到上限就被丢，**控制流不丢**。
+    #[test]
+    fn queue_drops_data_flow_before_control_flow() {
+        let mut broadcaster = Broadcaster::new();
+        let web = broadcaster.subscribe("s", PushChannel::WebSocket);
+        let keys = vec![TileKey::new(0, 0)];
+        let overshoot = 10;
+        for _ in 0..QUEUE_DATA_LIMIT + overshoot {
+            broadcaster.publish_tiles(256, &keys);
+        }
+        assert_eq!(
+            broadcaster.queued(web),
+            QUEUE_DATA_LIMIT,
+            "数据流排队不得超过软上限"
+        );
+        assert_eq!(
+            broadcaster.stats().queue_dropped_data,
+            overshoot as u64,
+            "超出的数据流事件必须被**计数**（不许静默丢）"
+        );
+        assert!(
+            !broadcaster.take_overflowed(web),
+            "只丢数据流不算溢出（连接不该被断）"
+        );
+        broadcaster.publish_atom(&atom(AtomKind::Comment, 1, "a1"));
+        assert_eq!(broadcaster.queued(web), QUEUE_DATA_LIMIT + 1);
+        let drained = broadcaster.drain(web);
+        assert!(
+            matches!(drained.last(), Some(BroadcastEvent::Atom { .. })),
+            "控制流必须排在队尾、不许被丢"
+        );
+    }
+
+    /// **慢客户端（审计 P1-3）**：连控制流也顶到硬上限 ⇒ 标记溢出（推送线程据此断开）。
+    #[test]
+    fn queue_overflow_flags_the_subscriber() {
+        let mut broadcaster = Broadcaster::new();
+        let web = broadcaster.subscribe("s", PushChannel::WebSocket);
+        let overshoot = 5;
+        for seq in 0..QUEUE_HARD_LIMIT + overshoot {
+            broadcaster.publish_job_finished(format!("job_{seq}"), "committed");
+        }
+        assert_eq!(
+            broadcaster.queued(web),
+            QUEUE_HARD_LIMIT,
+            "硬上限必须把队列钉住（内存 DoS 的边界）"
+        );
+        assert_eq!(
+            broadcaster.stats().queue_dropped_overflow,
+            overshoot as u64,
+            "越过硬上限的每个事件都要计数"
+        );
+        assert!(broadcaster.take_overflowed(web), "越过硬上限必须标记溢出");
+        assert!(!broadcaster.take_overflowed(web), "标记只能取一次");
+        broadcaster.publish_job_finished("job_after", "committed");
+        assert_eq!(
+            broadcaster.queued(web),
+            QUEUE_HARD_LIMIT,
+            "已溢出后不再入队（等推送线程断开该连接）"
+        );
+    }
+
+    /// **控制流不丢**（审计 P1-3）：硬上限被占满时，先挤掉更旧的数据流再入队。
+    #[test]
+    fn control_flow_evicts_queued_data_before_overflowing() {
+        let mut broadcaster = Broadcaster::new();
+        let web = broadcaster.subscribe("s", PushChannel::WebSocket);
+        let keys = vec![TileKey::new(0, 0)];
+        for _ in 0..QUEUE_DATA_LIMIT {
+            broadcaster.publish_tiles(256, &keys);
+        }
+        for seq in 0..(QUEUE_HARD_LIMIT - QUEUE_DATA_LIMIT) {
+            broadcaster.publish_job_finished(format!("job_{seq}"), "committed");
+        }
+        assert_eq!(broadcaster.queued(web), QUEUE_HARD_LIMIT);
+        broadcaster.publish_job_finished("job_evict", "committed");
+        assert_eq!(broadcaster.queued(web), QUEUE_HARD_LIMIT, "上限仍被钉住");
+        assert_eq!(
+            broadcaster.stats().queue_dropped_data,
+            1,
+            "被挤掉的是数据流（可重取），不是控制流"
+        );
+        assert!(
+            !broadcaster.take_overflowed(web),
+            "队列里还有数据流可挤 ⇒ 不算溢出"
+        );
+        for seq in 0..QUEUE_DATA_LIMIT - 1 {
+            broadcaster.publish_job_finished(format!("job_more_{seq}"), "committed");
+        }
+        assert!(!broadcaster.take_overflowed(web), "还有数据流可挤");
+        broadcaster.publish_job_finished("job_last", "committed");
+        assert!(
+            broadcaster.take_overflowed(web),
+            "队列全是原子 ⇒ 读不动的证据 ⇒ 必须溢出"
+        );
+    }
+
+    /// 退订要同时清掉溢出标记（否则同一 id 的残留状态会误伤后续判断）。
+    #[test]
+    fn unsubscribe_clears_overflow_flag() {
+        let mut broadcaster = Broadcaster::new();
+        let web = broadcaster.subscribe("s", PushChannel::WebSocket);
+        for seq in 0..QUEUE_HARD_LIMIT + 1 {
+            broadcaster.publish_job_finished(format!("job_{seq}"), "committed");
+        }
+        assert!(broadcaster.unsubscribe(web));
+        assert!(
+            !broadcaster.take_overflowed(web),
+            "退订必须清掉溢出标记（否则标记会留在集合里）"
+        );
+    }
+
+    #[test]
+    fn fg09_presence_event_roundtrip_and_delivery() {
+        let mut hub = Broadcaster::new();
+        let sub = hub.subscribe("session:a", PushChannel::WebSocket);
+        let deliveries = hub.publish_presence("alice", PresenceAction::Cursor, Some([120.0, 45.5]));
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].subscriber, sub);
+        let json = serde_json::to_value(&deliveries[0].event).expect("serialize presence");
+        assert_eq!(json["event"], "presence");
+        assert_eq!(json["actor"], "alice");
+        assert_eq!(json["action"], "cursor");
+        assert_eq!(json["cursor"], serde_json::json!([120.0, 45.5]));
+    }
+}
