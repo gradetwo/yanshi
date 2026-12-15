@@ -3250,7 +3250,7 @@ mod raw_boundary_tests {
     #[test]
     fn develop_raw_source_rejects_garbage_bytes_loudly() {
         let options = yanshi_raw::DevelopOptions::default();
-        let result = super::develop_raw_source(b"this is not a raw file", &options);
+        let result = crate::render::develop_raw_source(b"this is not a raw file", &options);
         assert!(result.is_err(), "垃圾字节必须报错，实得 {result:?}");
     }
 
@@ -3317,7 +3317,8 @@ mod raw_boundary_tests {
         };
         assert_eq!((width, height), (8, 6));
         let direct =
-            super::develop_raw_source(&bytes, &yanshi_raw::DevelopOptions::default()).unwrap();
+            crate::render::develop_raw_source(&bytes, &yanshi_raw::DevelopOptions::default())
+                .unwrap();
         assert_eq!(
             values, direct.rgb_linear,
             "取图产物须与直接 develop 逐值一致"
