@@ -4021,9 +4021,11 @@ fn clamp_region(state: &DocumentState, bbox: &Bbox) -> Result<Bbox> {
 
 #[path = "render_parallel.rs"]
 mod render_parallel;
+pub(crate) use render_parallel::parallel_impl;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use render_parallel::workers;
 pub use render_parallel::PreparedScene;
 use render_parallel::{object_probe_label, stage_probe};
-pub(crate) use render_parallel::{parallel_impl, workers};
 
 #[path = "render_mask_shape.rs"]
 mod render_mask_shape;
