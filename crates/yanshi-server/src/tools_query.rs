@@ -1,0 +1,1261 @@
+//! 画布取色、锚点校准、文档/对象查询、帮助与诊断工具（从 `tools.rs` 拆出）。
+
+use super::*;
+
+pub(super) fn read_sample_colors(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let raw_points = args
+        .get("points")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            err_detail!(
+                InvalidArgument,
+                "缺少 points ⇒ 形如 [[120,64], [200,80]]（画布坐标，像素）"
+            )
+        })?;
+    let mut points: Vec<(f64, f64)> = Vec::with_capacity(raw_points.len());
+    for (index, point) in raw_points.iter().enumerate() {
+        let pair = point.as_array().ok_or_else(|| {
+            err_detail!(
+                InvalidArgument,
+                format!("points[{index}] 应为 [x,y]，实际 {point}")
+            )
+        })?;
+        let x = pair
+            .first()
+            .and_then(Value::as_f64)
+            .ok_or_else(|| err_detail!(InvalidArgument, format!("points[{index}][0] 不是数字")))?;
+        let y = pair
+            .get(1)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| err_detail!(InvalidArgument, format!("points[{index}][1] 不是数字")))?;
+        points.push((x, y));
+    }
+    if points.is_empty() {
+        return Err(err_detail!(InvalidArgument, "points 不能为空"));
+    }
+    let (mut ax, mut ay) = (f64::INFINITY, f64::INFINITY);
+    let (mut bx, mut by) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for (x, y) in &points {
+        ax = ax.min(*x);
+        ay = ay.min(*y);
+        bx = bx.max(*x);
+        by = by.max(*y);
+    }
+    let (canvas_w, canvas_h) = ctx
+        .workspace
+        .document(&ctx.doc_id)
+        .map(|document| {
+            (
+                document.state().width as f64,
+                document.state().height as f64,
+            )
+        })
+        .unwrap_or((0.0, 0.0));
+    let x0 = ax.floor().max(0.0);
+    let y0 = ay.floor().max(0.0);
+    let w = ((bx.floor() - x0) + 1.0)
+        .max(1.0)
+        .min((canvas_w - x0).max(1.0));
+    let h = ((by.floor() - y0) + 1.0)
+        .max(1.0)
+        .min((canvas_h - y0).max(1.0));
+    let region = Bbox::new(x0, y0, w, h);
+    ctx.count_region_render();
+    let render_started = std::time::Instant::now();
+    let (_, _, raw) = ctx.workspace.render_region_raw(&ctx.doc_id, region)?;
+    ctx.time(Phase::Render, render_started);
+    let stride = (w as usize) * 4;
+    let mut samples = Vec::with_capacity(points.len());
+    let mut outside_count = 0usize;
+    for (index, (x, y)) in points.iter().enumerate() {
+        let outside = *x < 0.0 || *y < 0.0 || *x >= canvas_w || *y >= canvas_h;
+        let rgba = if outside {
+            outside_count += 1;
+            Value::Null
+        } else {
+            let px = ((x.floor() as i64) - (x0 as i64)).max(0) as usize;
+            let py = ((y.floor() as i64) - (y0 as i64)).max(0) as usize;
+            let offset = py * stride + px * 4;
+            match raw.get(offset..offset + 4) {
+                Some(chunk) => json!([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                None => Value::Null,
+            }
+        };
+        samples.push(json!({"index": index, "x": x, "y": y, "rgba": rgba, "outside": outside}));
+    }
+    let warnings = if outside_count > 0 {
+        vec![format!(
+            "{outside_count} 个点在画布**外面** ⇒ 它们的 rgba 是 null ✓（画布 {canvas_w}×{canvas_h}，\
+             原点在**左上角** ✓）。这不是「画布边缘的颜色」✗ —— 那会让人以为取色成功 ✓。"
+        )]
+    } else {
+        Vec::new()
+    };
+    Ok(json!({
+        "ok": true,
+        "count": samples.len(),
+        "outside_count": outside_count,
+        "warnings": warnings,
+        "region": {"x": x0, "y": y0, "w": w, "h": h},
+        "samples": samples,
+    }))
+}
+
+pub(super) fn read_sample_color(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let number = |key: &str| -> Result<f64> {
+        args.get(key).and_then(Value::as_f64).ok_or_else(|| {
+            err_detail!(
+                InvalidArgument,
+                format!("缺少 {key}（画布坐标，像素 ⇒ 例如 {{\"x\": 120, \"y\": 64}}）")
+            )
+        })
+    };
+    let (x, y) = (number("x")?, number("y")?);
+    let region = Bbox::new(x, y, 1.0, 1.0);
+    let rendered = ctx.workspace.render_region(&ctx.doc_id, region)?;
+    let (_, _, raw) = ctx.workspace.render_region_raw(&ctx.doc_id, region)?;
+    let rgba = match raw.first_chunk::<4>() {
+        Some(chunk) => json!([chunk[0], chunk[1], chunk[2], chunk[3]]),
+        None => Value::Null,
+    };
+    Ok(json!({
+        "ok": true,
+        "x": x,
+        "y": y,
+        "rgba": rgba,
+        "bbox": rendered.bbox,
+        "width": rendered.width,
+        "height": rendered.height,
+        "mime_type": rendered.mime_type,
+        "blob_hash": rendered.blob_hash.to_string(),
+    }))
+}
+
+pub(super) fn require_f64(args: &Value, key: &str) -> Result<f64> {
+    args.get(key)
+        .and_then(Value::as_f64)
+        .ok_or_else(|| err_detail!(InvalidArgument, format!("{key} 必须是数值")))
+}
+
+pub(super) fn write_set_anchor(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let name = require_str(args, "name")?;
+    if name.is_empty() {
+        return Err(err_detail!(InvalidArgument, "name 不能为空"));
+    }
+    let x = require_f64(args, "x")?;
+    let y = require_f64(args, "y")?;
+    let mut payload = json!({"name": name, "x": x, "y": y});
+    if let Some(note) = optional_str(args, "note") {
+        payload["note"] = json!(note);
+    }
+    let result = ctx.commit(AtomKind::SetAnchor, payload)?;
+    finish_mutation(ctx, &result, None)
+}
+
+pub(super) fn write_delete_anchor(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let name = require_str(args, "name")?;
+    {
+        let document = open_doc(ctx)?;
+        if !document.state().anchors.contains_key(&name) {
+            bail_invalid!(
+                "找不到锚点 {name} ⇒ 现有锚点：{}",
+                document
+                    .state()
+                    .anchors
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+    }
+    let result = ctx.commit(AtomKind::DeleteAnchor, json!({ "name": name }))?;
+    finish_mutation(ctx, &result, None)
+}
+
+pub(super) fn write_calibrate(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let (width, height) = {
+        let document = open_doc(ctx)?;
+        (
+            document.state().width as f64,
+            document.state().height as f64,
+        )
+    };
+    if width <= 0.0 || height <= 0.0 {
+        return Err(err_detail!(InvalidArgument, "画布尺寸为 0 ⇒ 先建文档"));
+    }
+    let size = args
+        .get("size")
+        .and_then(Value::as_f64)
+        .unwrap_or(16.0)
+        .clamp(4.0, 96.0);
+    let tolerance = args
+        .get("tolerance")
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0)
+        .max(0.0);
+    let cleanup = args.get("cleanup").and_then(Value::as_bool).unwrap_or(true);
+    let inset = size * 2.0;
+    let expected: Vec<(f64, f64)> = match args.get("points").and_then(Value::as_array) {
+        Some(items) if !items.is_empty() => items
+            .iter()
+            .filter_map(|item| {
+                let pair = item.as_array()?;
+                Some((pair.first()?.as_f64()?, pair.get(1)?.as_f64()?))
+            })
+            .collect(),
+        _ => vec![
+            (inset, inset),
+            (width - inset, inset),
+            (width / 2.0, height / 2.0),
+            (inset, height - inset),
+            (width - inset, height - inset),
+        ],
+    };
+    if expected.is_empty() {
+        return Err(err_detail!(
+            InvalidArgument,
+            "points 解析后为空 ⇒ 每项要是 [x, y]"
+        ));
+    }
+    let layer_id = match optional_str(args, "layer_id") {
+        Some(explicit) => explicit,
+        None => {
+            let seq = ctx
+                .workspace
+                .document(&ctx.doc_id)
+                .map(|document| document.state().head_seq)
+                .unwrap_or(0);
+            format!("__calibration_{seq}")
+        }
+    };
+    let seq_before = ctx
+        .workspace
+        .document(&ctx.doc_id)
+        .map(|document| document.state().head_seq)
+        .unwrap_or(0);
+    ctx.commit(
+        AtomKind::CreateLayer,
+        json!({"layer_id": layer_id, "name": "__calibration"}),
+    )?;
+    for (index, (x, y)) in expected.iter().enumerate() {
+        ctx.commit(
+            AtomKind::DrawShape,
+            json!({
+                "layer_id": layer_id,
+                "object_id": format!("{layer_id}_{index}"),
+                "data": {
+                    "geometry": {
+                        "kind": "rect",
+                        "bbox": {"x": x - size / 2.0, "y": y - size / 2.0, "w": size, "h": size},
+                    },
+                    "color": {"r": 255, "g": 0, "b": 255, "a": 255},
+                },
+            }),
+        )?;
+    }
+    let region = Bbox::new(0.0, 0.0, width, height);
+    let (_, _, raw) = ctx.workspace.render_region_raw(&ctx.doc_id, region)?;
+    let stride = width.max(1.0) as usize;
+    let mut marks: Vec<Value> = Vec::new();
+    let mut worst = 0.0f64;
+    for (x, y) in &expected {
+        let radius = size * 2.0;
+        let x0 = ((x - radius).floor().max(0.0)) as usize;
+        let x1 = ((x + radius).ceil().min(width)) as usize;
+        let y0 = ((y - radius).floor().max(0.0)) as usize;
+        let y1 = ((y + radius).ceil().min(height)) as usize;
+        let (mut sum_x, mut sum_y, mut pixels) = (0.0f64, 0.0f64, 0u32);
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let at = (py * stride + px) * 4;
+                if at + 2 >= raw.len() {
+                    continue;
+                }
+                if raw[at] > 160 && raw[at + 1] < 96 && raw[at + 2] > 160 {
+                    sum_x += px as f64 + 0.5;
+                    sum_y += py as f64 + 0.5;
+                    pixels += 1;
+                }
+            }
+        }
+        let actual = if pixels > 0 {
+            Some((sum_x / f64::from(pixels), sum_y / f64::from(pixels)))
+        } else {
+            None
+        };
+        let (dx, dy, ok) = match actual {
+            Some((ax, ay)) => {
+                let dx = ax - x;
+                let dy = ay - y;
+                let ok = dx.abs() <= tolerance && dy.abs() <= tolerance;
+                if dx.abs().max(dy.abs()) > worst {
+                    worst = dx.abs().max(dy.abs());
+                }
+                (Some(dx), Some(dy), ok)
+            }
+            None => (None, None, false),
+        };
+        marks.push(json!({
+            "expected": {"x": x, "y": y},
+            "actual": actual.map(|(ax, ay)| json!({"x": ax, "y": ay})),
+            "dx": dx,
+            "dy": dy,
+            "pixels": pixels,
+            "ok": ok,
+        }));
+    }
+    let passed = marks
+        .iter()
+        .all(|mark| mark.get("ok").and_then(Value::as_bool) == Some(true));
+    let mut undone = 0u64;
+    if cleanup {
+        let targets: Vec<String> = ctx
+            .workspace
+            .document(&ctx.doc_id)
+            .map(|document| {
+                document
+                    .log()
+                    .iter()
+                    .filter(|atom| atom.seq > seq_before)
+                    .map(|atom| atom.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for atom_id in targets.iter().rev() {
+            let undone_result = write_history_atom(
+                ctx,
+                &json!({ "atom_id": atom_id }),
+                AtomKind::Revert,
+                "atom_id",
+            )?;
+            if undone_result.get("ok").and_then(Value::as_bool) == Some(true) {
+                undone += 1;
+            }
+        }
+    }
+    Ok(json!({
+        "ok": true,
+        "canvas": {"width": width, "height": height},
+        "size": size,
+        "tolerance": tolerance,
+        "marks": marks,
+        "max_deviation": worst,
+        "passed": passed,
+        "layer_id": layer_id,
+        "cleanup": {"requested": cleanup, "undone": undone},
+        "note": "偏差在 tolerance 内 ⇒ 这条链（写原子→折叠→栅格化→取像素）没有引入偏移 ✓；                 超出 ⇒ 先看 marks 里哪个点偏、偏多少 ✓（这就是排查的起点 ✓）。                 校准通过而画面仍错位 ⇒ 问题在调用方的坐标估算上 ✓。",
+    }))
+}
+
+pub(super) fn read_get_anchors(ctx: &mut ToolContext<'_>, _args: &Value) -> Result<Value> {
+    let document = open_doc(ctx)?;
+    let anchors = document.state().anchors.clone();
+    Ok(json!({
+        "ok": true,
+        "anchors": anchors,
+        "count": anchors.len(),
+    }))
+}
+
+pub(super) fn read_get_document(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let mut summary = ctx.workspace.summary_json(&ctx.doc_id)?;
+    let explicitly_asked_for_image = args.get("preview_size").is_some();
+    let requested_preview = args
+        .get("preview_size")
+        .and_then(Value::as_f64)
+        .filter(|value| *value > 0.0);
+    let size = args
+        .get("preview_size")
+        .map(DocThumbSize::parse)
+        .unwrap_or(DocThumbSize::S256);
+    let needs_preview = !ctx.workspace.document_thumbnail_is_current(&ctx.doc_id);
+    let already_deferred = ctx.workspace.mark_preview_deferred(&ctx.doc_id);
+    let first_preview = needs_preview && !already_deferred;
+    let preview_started = std::time::Instant::now();
+    let mut preview_gen_ms: u64 = 0;
+    let mut preview_state = ctx.workspace.preview_state(&ctx.doc_id, size)?;
+    match &preview_state {
+        crate::service::PreviewState::Ready(url) => {
+            summary["thumb_url"] = json!(url);
+            summary["thumb_size"] = json!(size.kind().size());
+        }
+        crate::service::PreviewState::Pending => {
+            if already_deferred || explicitly_asked_for_image {
+                let preview_started = std::time::Instant::now();
+                if let Some(url) = ctx.workspace.ensure_document_thumbnail(&ctx.doc_id, size)? {
+                    summary["thumb_url"] = json!(url);
+                    summary["thumb_size"] = json!(size.kind().size());
+                    preview_state = crate::service::PreviewState::Ready(url);
+                }
+                preview_gen_ms = preview_started
+                    .elapsed()
+                    .as_secs_f64()
+                    .mul_add(1000.0, 0.0)
+                    .round() as u64;
+            }
+        }
+        crate::service::PreviewState::Unavailable => {}
+    }
+    ctx.time(Phase::Preview, preview_started);
+    summary["preview_size"] = json!(size.kind().size());
+    summary["first_preview"] = json!(first_preview);
+    summary["preview_state"] = json!(match &preview_state {
+        crate::service::PreviewState::Ready(_) => "ready",
+        crate::service::PreviewState::Pending => "pending",
+        crate::service::PreviewState::Unavailable => "unavailable",
+    });
+    summary["first_preview_ms"] = json!(preview_gen_ms);
+    if let Some(document) = ctx.workspace.document(&ctx.doc_id) {
+        let (renders, full_canvas) = document.preview_render_counts();
+        summary["preview_renders"] = json!(renders);
+        summary["full_canvas_renders"] = json!(full_canvas);
+        summary["thumbnail_renders"] = json!(document.thumbnail_render_count());
+        summary["open_ms"] = json!(document.open_ms());
+        let cache = document.cache_stats();
+        summary["cache_evictions"] = json!(cache.evictions);
+        summary["cache_used_bytes"] = json!(cache.used_bytes);
+    }
+    if let Some(requested) = requested_preview {
+        let effective = summary
+            .get("thumb_size")
+            .and_then(Value::as_u64)
+            .map(|value| value as f64)
+            .unwrap_or(0.0);
+        if effective > 0.0 {
+            summary["preview_size_requested"] = json!(requested);
+            summary["preview_size_effective"] = json!(effective);
+            if requested > effective {
+                summary["preview_size_capped"] = json!(true);
+                let text = format!(
+                    "preview_size 要了 {requested}px，而缩略图目前只有 64/128/256 三档 ⇒ 本次**实际给的是 {effective}px** \
+                     （**这不是静默夹**：这两个字段就是让你看见 ✓）。要更高分辨率的局部预览请用 `render_region`（可 `max_px`）✓，\
+                     整幅导出请用 `export_png` ✓"
+                );
+                match summary.get_mut("warnings").and_then(Value::as_array_mut) {
+                    Some(list) => list.push(json!(text)),
+                    None => summary["warnings"] = json!([text]),
+                }
+            }
+        }
+    }
+    summary["session_doc_id"] = json!(ctx.doc_id.clone());
+    let documents_started = std::time::Instant::now();
+    let documents_result = documents_summary_json(ctx.workspace);
+    ctx.time(Phase::Fold, documents_started);
+    if let Ok(documents) = documents_result {
+        summary["documents_count"] = json!(documents.len());
+        summary["documents"] = json!(documents);
+    }
+    Ok(summary)
+}
+
+pub(super) fn read_get_state(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let include_objects = optional_bool(args, "include_objects").unwrap_or(false);
+    let include_hidden = optional_bool(args, "include_hidden").unwrap_or(false);
+    let state = document_state(ctx)?;
+    let layers: Vec<Value> = state
+        .alive_layers()
+        .into_iter()
+        .filter(|layer| include_hidden || layer.visible)
+        .map(|layer| {
+            json!({
+                "layer_id": layer.id,
+                "name": layer.name,
+                "type": layer.layer_type,
+                "z_index": layer.z_index,
+                "visible": layer.visible,
+                "opacity": layer.opacity,
+                "blend_mode": layer.blend_mode,
+                "locked": layer.locked,
+                "mask_id": layer.mask_id,
+            })
+        })
+        .collect();
+    let mut value = json!({
+        "doc_id": ctx.doc_id,
+        "head_seq": state.head_seq,
+        "width": state.width,
+        "height": state.height,
+        "color_space": state.color_space,
+        "layers": layers,
+        "checkpoints": state.checkpoints.len(),
+    });
+    if include_objects {
+        value["objects"] = json!(state
+            .alive_objects()
+            .into_iter()
+            .filter(|object| include_hidden || object.visible)
+            .map(summary_object)
+            .collect::<Vec<_>>());
+    }
+    let size = args
+        .get("preview_size")
+        .map(DocThumbSize::parse)
+        .unwrap_or(DocThumbSize::S256);
+    let preview_started = std::time::Instant::now();
+    if let Some(url) = ctx.workspace.ensure_document_thumbnail(&ctx.doc_id, size)? {
+        value["thumb_url"] = json!(url);
+    }
+    ctx.time(Phase::Preview, preview_started);
+    Ok(value)
+}
+
+pub(super) fn validate_medium(data: &Value) -> Result<()> {
+    let Some(medium) = data.get("medium") else {
+        return Ok(());
+    };
+    let object = medium.as_object().ok_or_else(|| {
+        err_detail!(
+            InvalidArgument,
+            "medium 必须是对象，形如 {\"id\": \"oil\", \"version\": 1}"
+        )
+    })?;
+    let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
+    if id.is_empty() {
+        return Err(err_detail!(InvalidArgument, "medium.id 不能为空"));
+    }
+    if !id
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-')
+    {
+        bail_invalid!("medium.id 只允许字母、数字、点、下划线与连字符，得到 {id}");
+    }
+    match object.get("version").and_then(Value::as_u64) {
+        Some(version) if version >= 1 => {}
+        _ => {
+            return Err(err_detail!(
+                InvalidArgument,
+                "medium.version 必须是 ≥1 的整数"
+            ))
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn medium_of(object: &yanshi_core::Object) -> Option<Value> {
+    object.data.get("medium").cloned()
+}
+
+pub(super) fn summary_object(object: &yanshi_core::Object) -> Value {
+    json!({
+        "object_id": object.id,
+        "layer_id": object.layer_id,
+        "type": object.object_type,
+        "z_index": object.z_index,
+        "visible": object.visible,
+        "enabled": object.enabled,
+        "locked": object.locked,
+        "current_version": object.current_version,
+        "versions": object.versions.len(),
+        "bbox": yanshi_render::object_bbox(object).map(|bbox| [bbox.x, bbox.y, bbox.w, bbox.h]),
+        "medium": medium_of(object),
+    })
+}
+
+pub(super) fn documents_summary_json(workspace: &Workspace) -> Result<Vec<Value>> {
+    Ok(workspace
+        .list_documents()?
+        .into_iter()
+        .map(|summary| {
+            json!({
+                "doc_id": summary.doc_id,
+                "width": summary.width,
+                "height": summary.height,
+                "layers": summary.layers,
+                "objects": summary.objects,
+            })
+        })
+        .collect())
+}
+
+pub(super) fn read_list_documents(ctx: &mut ToolContext<'_>) -> Result<Value> {
+    let started = std::time::Instant::now();
+    let documents = documents_summary_json(ctx.workspace);
+    ctx.time(Phase::Fold, started);
+    let documents = documents?;
+    Ok(json!({ "documents": documents, "count": documents.len() }))
+}
+
+pub(super) fn read_memory_status(ctx: &mut ToolContext<'_>) -> Result<Value> {
+    let status = ctx.workspace.session_memory_status();
+    Ok(json!({ "memory_status": status }))
+}
+
+/// 给错工具名时列出最接近的 3 个候选（`explain_tool`、`yanshi_help` 与 HTTP 工具详情共用，
+pub fn nearest_tool_names(name: &str) -> Vec<&'static str> {
+    let specs = tools_registry::ALL_TOOLS;
+    let lowered = name.to_lowercase();
+    let mut near: Vec<&'static str> = specs
+        .iter()
+        .map(|spec| spec.name)
+        .filter(|candidate| {
+            candidate.contains(lowered.as_str())
+                || lowered.contains(*candidate)
+                || candidate
+                    .split('_')
+                    .any(|part| !part.is_empty() && lowered.contains(part))
+        })
+        .take(3)
+        .collect();
+    if near.is_empty() {
+        near = specs.iter().map(|spec| spec.name).take(3).collect();
+    }
+    near
+}
+
+pub(super) fn read_explain_tool(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let _ = ctx; // 只读：不需要画布状态
+    let name = match args.get("name").and_then(Value::as_str) {
+        Some(name) => name.to_string(),
+        None => match args.get("tool").and_then(Value::as_str) {
+            Some(tool) => tool.to_string(),
+            None => {
+                return Err(err_detail!(
+                    InvalidArgument,
+                    "缺少 name（要查的工具名，如 `stroke_path`；也接受 `tool` 这个写法）"
+                        .to_string()
+                ));
+            }
+        },
+    };
+    let name = name.as_str();
+    let specs = tools_registry::ALL_TOOLS;
+    let Some(spec) = specs.iter().find(|spec| spec.name == name) else {
+        let near = nearest_tool_names(name);
+        return Err(err_detail!(ReferenceNotFound, format!("没有工具叫 `{name}` ⇒ 最接近的候选：{} ⇒ **要看全部**用 `GET /api/tools`（HTTP）或 `tools/list`（MCP）的精简清单；要某工具的完整参数面与示例 ⇒ `yanshi_help` 或 `GET /api/tools/{{name}}`", near.join("／"))));
+    };
+    let required: Vec<&str> = spec
+        .params
+        .iter()
+        .filter(|param| param.required)
+        .map(|param| param.name)
+        .collect();
+    let optional: Vec<&str> = spec
+        .params
+        .iter()
+        .filter(|param| !param.required)
+        .map(|param| param.name)
+        .collect();
+    Ok(json!({
+        "ok": true,
+        "name": spec.name,
+        "profile": format!("{:?}", spec.profile).to_lowercase(),
+        "mutating": spec.mutating,
+        "summary": spec.summary,
+        "required": required,
+        "optional": optional,
+        "params": spec.params.iter().map(|param| json!({
+            "name": param.name,
+            "type": format!("{:?}", param.kind),
+            "required": param.required,
+            "doc": param.description,
+        })).collect::<Vec<_>>(),
+        "example": tools_examples::TOOL_EXAMPLES
+            .iter()
+            .find(|(tool, _)| *tool == spec.name)
+            .map(|(_, example)| *example)
+            .unwrap_or(""),
+        "returns_hint": "返回字段没有一份权威表（**别信猜的** ✗）：\
+                         实际返回用一次真调用看（响应里的键就是全部），\
+                         或读 `docs/design/tool-examples.md` 里同一个工具的示例",
+        "how_to_call": if required.is_empty() {
+            "这个工具**没有必填参数** ⇒ 只给 optional 里的键即可".to_owned()
+        } else {
+            format!(
+                "**必填**：{}（缺了会明确报错）⇒ 其余键都在 optional 里，按需给",
+                required.join("、")
+            )
+        },
+    }))
+}
+
+pub(super) fn read_yanshi_help(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let _ = ctx; // 只读：不需要画布状态；查的是注册表（ALL_TOOLS，与 explain_tool 同口径）
+    let names = args.get("names").filter(|value| !value.is_null());
+    let topic = args.get("topic").and_then(Value::as_str);
+    let full = args.get("full").and_then(Value::as_bool).unwrap_or(true);
+    match (names, topic) {
+        (Some(_), Some(_)) => Err(err_detail!(InvalidArgument, "`names` 与 `topic` 二选一：要么查 1–3 个工具的完整契约（`names`），要么取一组工具的指引（`topic`）" .to_string())),
+        (None, None) => Err(err_detail!(InvalidArgument, "缺少 `names` 或 `topic`：`names: [\"brush_stroke\"]` 查完整契约，`topic: \"core\"` 取一组工具的指引（core／history／changeset／retouch／conflict／annotation／collab／structure／photo）" .to_string())),
+        (Some(names), None) => {
+            let list = names.as_array().ok_or_else(|| {
+                err_detail!(InvalidArgument, "`names` 必须是工具名数组，如 `[\"brush_stroke\"]`".to_string())
+            })?;
+            if list.is_empty() || list.len() > 3 {
+                bail_invalid!("`names` 只能 1–3 个工具，得到 {} 个", list.len());
+            }
+            let mut tools = Vec::new();
+            for name in list {
+                let name = name.as_str().ok_or_else(|| {
+                    err_detail!(InvalidArgument, "`names` 里的每一项都必须是工具名字符串".to_string())
+                })?;
+                let Some(spec) = tools_registry::ALL_TOOLS
+                    .iter()
+                    .find(|spec| spec.name == name)
+                else {
+                    let near = nearest_tool_names(name);
+                    return Err(err_detail!(ReferenceNotFound, format!("没有工具叫 `{name}` ⇒ 最接近的候选：{} ⇒ **要看全部**用 `GET /api/tools`（HTTP）或 `tools/list`（MCP）的精简清单", near.join("／"))));
+                };
+                if full {
+                    if let Some(full) = tool_full_value(name) {
+                        tools.push(full);
+                    }
+                } else {
+                    tools.push(slim_tool_value(spec));
+                }
+            }
+            Ok(json!({ "ok": true, "tools": tools }))
+        }
+        (None, Some(topic)) => {
+            if args.get("full").filter(|value| !value.is_null()).is_some() {
+                return Err(err_detail!(InvalidArgument, "`full` 只与 `names` 联用：`topic` 模式下不要给 `full`".to_string()));
+            }
+            topic_help(topic)
+        }
+    }
+}
+
+pub(super) fn topic_help(topic: &str) -> Result<Value> {
+    const TOPICS: &str =
+        "core／history／changeset／retouch／conflict／annotation／collab／structure／photo／oil／watercolor／sketch／ink／pastel／svg／study／all";
+    let by_profile = |profile: Profile| -> Vec<&'static ToolSpec> {
+        tools_registry::ALL_TOOLS
+            .iter()
+            .filter(|tool| tool.profile == profile)
+            .collect()
+    };
+    let by_names = |names: &[&str]| -> Vec<&'static ToolSpec> {
+        names
+            .iter()
+            .filter_map(|name| {
+                tools_registry::ALL_TOOLS
+                    .iter()
+                    .find(|tool| tool.name == *name)
+            })
+            .collect()
+    };
+    let (intro, tools): (&str, Vec<&ToolSpec>) = match topic {
+        "core" => ("核心层：默认注册的工具。", by_profile(Profile::Core)),
+        "history" => ("历史与检查点。", by_profile(Profile::History)),
+        "changeset" => ("变更集与事务。", by_profile(Profile::Changeset)),
+        "retouch" => ("修图。", by_profile(Profile::Retouch)),
+        "conflict" => ("冲突解决。", by_profile(Profile::Conflict)),
+        "annotation" => ("标注。", by_profile(Profile::Annotation)),
+        "collab" => ("协作评论与建议。", by_profile(Profile::Collab)),
+        "structure" => (
+            "结构修改（属性、路径、笔刷）。",
+            by_profile(Profile::Structure),
+        ),
+        "photo" => (
+            "照片修复/精修预设包含的工具（白名单）。",
+            by_names(tools_registry::PHOTO_TOOLS),
+        ),
+        "svg" => (
+            "矢量/SVG 工作面预设包含的工具（白名单）。",
+            by_names(tools_registry::SVG_TOOLS),
+        ),
+        "oil" => ("油画媒介预设工具。", by_profile(Profile::Oil)),
+        "watercolor" => ("水彩媒介预设工具。", by_profile(Profile::Watercolor)),
+        "sketch" => ("素描媒介预设工具。", by_profile(Profile::Sketch)),
+        "ink" => ("水墨媒介预设工具。", by_profile(Profile::Ink)),
+        "pastel" => ("粉彩媒介预设工具。", by_profile(Profile::Pastel)),
+        "study" => ("临摹/色卡学习预设工具。", by_profile(Profile::Study)),
+        "all" => (
+            "全部已实现工具（除预留的 semantic 组外）。",
+            tools_registry::ALL_TOOLS
+                .iter()
+                .filter(|tool| tool.profile != Profile::Semantic)
+                .collect(),
+        ),
+        _ => {
+            bail_invalid!("未知 topic `{topic}` ⇒ 可用的 topic：{TOPICS}");
+        }
+    };
+    Ok(json!({
+        "ok": true,
+        "topic": topic,
+        "guide": format!(
+            "【{topic}】{intro}共 {} 个工具。每个工具只给一句话摘要；\
+             要某工具的完整参数面与示例，用 `yanshi_help` 的 `names` 或 HTTP `GET /api/tools/{{name}}`。\
+             当前会话实际启用的组以 `tools/list` 的 `profiles` 字段为准。",
+            tools.len()
+        ),
+        "tools": tools
+            .iter()
+            .map(|tool| json!({
+                "name": tool.name,
+                "summary": short_summary(tool.name).unwrap_or(tool.summary),
+            }))
+            .collect::<Vec<_>>(),
+    }))
+}
+
+pub(super) fn estimate_memory_bytes(
+    rss_mb: Option<u64>,
+    rss_per_atom: u64,
+    atom_total: usize,
+    alive_objects: usize,
+) -> u64 {
+    if rss_per_atom > 0 {
+        return rss_per_atom.saturating_mul(atom_total as u64);
+    }
+    if let Some(mb) = rss_mb {
+        return mb.saturating_mul(1_024 * 1_024);
+    }
+    (alive_objects as u64).saturating_mul(180)
+}
+
+pub(super) fn read_describe_canvas(ctx: &mut ToolContext<'_>) -> Result<Value> {
+    let (width, height) = ctx
+        .workspace
+        .document(&ctx.doc_id)
+        .map(|document| (document.state().width, document.state().height))
+        .unwrap_or((0, 0));
+    let state = document_state(ctx)?;
+    let mut masks: Vec<Value> = state
+        .masks
+        .values()
+        .map(|mask| {
+            json!({
+                "mask_id": mask.id,
+                "mode": mask.mode,
+                "feather": mask.feather,
+                "shape": mask.shape,
+            })
+        })
+        .collect();
+    masks.sort_by(|a, b| {
+        a.get("mask_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .cmp(b.get("mask_id").and_then(Value::as_str).unwrap_or(""))
+    });
+    let mut selections: Vec<Value> = state
+        .selections
+        .values()
+        .filter(|selection| !selection.is_deleted())
+        .map(|selection| {
+            json!({
+                "selection_id": selection.id,
+                "mode": selection.mode,
+                "feather": selection.feather,
+                "invert": selection.invert,
+                "shape": selection.shape,
+            })
+        })
+        .collect();
+    selections.sort_by(|a, b| {
+        a.get("selection_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .cmp(b.get("selection_id").and_then(Value::as_str).unwrap_or(""))
+    });
+    let atom_total = ctx
+        .workspace
+        .document(&ctx.doc_id)
+        .map(|document| document.log().len())
+        .unwrap_or(0);
+    let rss_mb = proc_rss_mb();
+    const MIN_ATOMS_FOR_AVERAGE: usize = 100;
+    let rss_per_atom = match (rss_mb, atom_total) {
+        (Some(mb), n) if n >= MIN_ATOMS_FOR_AVERAGE => (mb * 1_024 * 1_024) / n as u64,
+        _ => 0,
+    };
+    let estimated_memory_bytes =
+        estimate_memory_bytes(rss_mb, rss_per_atom, atom_total, state.alive_object_count());
+    Ok(json!({
+        "ok": true,
+        "width": width,
+        "height": height,
+        "layers": state.alive_layers().into_iter().map(|layer| json!({
+            "layer_id": layer.id,
+            "name": layer.name,
+            "type": layer.layer_type,
+            "kind": layer.layer_type,
+            "visible": layer.visible,
+            "opacity": layer.opacity,
+            "blend_mode": layer.blend_mode,
+            "locked": layer.locked,
+            "mask_id": layer.mask_id,
+            "objects": state.objects_in_layer(&layer.id).len(),
+        })).collect::<Vec<_>>(),
+        "selections": selections,
+        "masks": masks,
+        "estimated_memory_bytes": estimated_memory_bytes,
+        "server_rss_mb": rss_mb,
+        "bytes_per_atom_avg": rss_per_atom,
+        "counts": {
+            "layers": state.alive_layer_count(),
+            "selections": selections.len(),
+            "masks": masks.len(),
+            "atoms": atom_total,
+        },
+    }))
+}
+
+pub(super) fn proc_rss_mb() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb / 1_024);
+        }
+    }
+    None
+}
+
+pub(super) fn proc_mem_available_mb() -> Option<u64> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    for line in meminfo.lines() {
+        if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb / 1_024);
+        }
+    }
+    None
+}
+
+pub(super) fn read_list_layers(ctx: &mut ToolContext<'_>) -> Result<Value> {
+    let state = document_state(ctx)?;
+    Ok(json!({
+        "layers": state.alive_layers().into_iter().map(|layer| json!({
+            "layer_id": layer.id,
+            "name": layer.name,
+            "metadata": layer.metadata,
+            "type": layer.layer_type,
+            "kind": layer.layer_type,
+            "parent_id": layer.parent_id,
+            "z_index": layer.z_index,
+            "visible": layer.visible,
+            "opacity": layer.opacity,
+            "blend_mode": layer.blend_mode,
+            "locked": layer.locked,
+            "alpha_lock": layer.alpha_lock,
+            "clipping_mask": layer.clipping_mask,
+            "mask_id": layer.mask_id,
+            "objects": state.objects_in_layer(&layer.id).len(),
+        })).collect::<Vec<_>>(),
+        "count": state.alive_layer_count(),
+    }))
+}
+
+pub(super) fn read_list_objects(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let layer_filter = optional_str(args, "layer_id");
+    let type_filter = optional_str(args, "type");
+    let include_hidden = optional_bool(args, "include_hidden").unwrap_or(false);
+    let state = document_state(ctx)?;
+    let objects: Vec<Value> = state
+        .alive_objects()
+        .into_iter()
+        .filter(|object| {
+            layer_filter
+                .as_deref()
+                .is_none_or(|id| object.layer_id == id)
+        })
+        .filter(|object| {
+            type_filter
+                .as_deref()
+                .is_none_or(|kind| object_type_name(object.object_type) == kind)
+        })
+        .filter(|object| include_hidden || object.visible)
+        .map(summary_object)
+        .collect();
+    Ok(json!({"objects": objects, "count": objects.len()}))
+}
+
+pub(super) fn read_get_object(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let object_id = require_str(args, "object_id")?;
+    let include_history = optional_bool(args, "include_history").unwrap_or(false);
+    let state = document_state(ctx)?;
+    let object = state.objects.get(&object_id).ok_or_else(|| {
+        err_detail!(ReferenceNotFound, format!("对象 {object_id} 不存在"))
+            .with_object(object_id.clone())
+    })?;
+    let mut value = summary_object(object);
+    value["data"] = object.data.clone();
+    value["transform"] =
+        json!({"matrix": object.transform.matrix, "pivot": object.transform.pivot});
+    value["created_by"] = json!(object.created_by);
+    value["deleted_by"] = json!(object.deleted_by);
+    value["blobs"] = json!(object
+        .blobs
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>());
+    if include_history {
+        value["version_chain"] = json!(object.versions);
+    }
+    Ok(value)
+}
+
+pub(super) fn read_collect_garbage(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let confirm = args
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let now = ctx.now;
+    let ttl = args
+        .get("ttl_seconds")
+        .and_then(Value::as_i64)
+        .map(|value| value.max(0))
+        .unwrap_or_else(|| ctx.workspace.settings().orphan_ttl_seconds);
+    let (report, plan) = if confirm {
+        let (report, plan) = ctx.workspace.collect_garbage_with_ttl(now, ttl)?;
+        (Some(report), plan)
+    } else {
+        (None, ctx.workspace.plan_garbage_with_ttl(now, ttl)?)
+    };
+
+    let expiring_bytes: u64 = plan.expiring.iter().map(|entry| entry.size).sum();
+    let orphan_bytes: u64 = plan.orphans.iter().map(|entry| entry.size).sum();
+    let historical_bytes: u64 = plan.historical.iter().map(|entry| entry.size).sum();
+
+    let mut response = json!({
+        "dry_run": !confirm,
+        "ttl_seconds": ttl,
+        "scanned": plan.active.len() + plan.historical.len() + plan.orphans.len(),
+        "active": plan.active.len(),
+        "historical": plan.historical.len(),
+        "historical_bytes": historical_bytes,
+        "orphans": plan.orphans.len(),
+        "orphan_bytes": orphan_bytes,
+        "expiring": plan.expiring.len(),
+        "expiring_bytes": expiring_bytes,
+        "reclaimed_blobs": 0,
+        "reclaimed_bytes": 0,
+        "note": if confirm {
+            "已回收超过 TTL 的孤儿；日志与 Manifest 引用的 blob 不会被删除"
+        } else {
+            "干跑：未删除任何 blob；确认回收请传 confirm=true"
+        },
+    });
+
+    if let Some(report) = report {
+        response["reclaimed_blobs"] = json!(report.deleted.len());
+        response["reclaimed_bytes"] = json!(report.bytes_reclaimed);
+        response["scanned"] = json!(report.scanned);
+        response["retained_active"] = json!(report.retained_active);
+        response["retained_historical"] = json!(report.retained_historical);
+    }
+    Ok(response)
+}
+
+pub(super) fn medium_brush_keywords(medium: &str) -> Option<&'static [&'static str]> {
+    match medium {
+        "oil" => Some(&[
+            "oil-",
+            "oil_",
+            "flat",
+            "mop",
+            "knife",
+            "smudge",
+            "smear",
+            "detail_brush",
+            "imp_details",
+            "classic-knife",
+        ]),
+        "watercolor" => Some(&[
+            "watercolor",
+            "water-",
+            "water_",
+            "wet_",
+            "wet-",
+            "thin_watercolor",
+            "wateryflat",
+            "acrylic",
+        ]),
+        "sketch" => Some(&["pencil", "2b", "4h", "8b", "charcoal", "sketch", "chalk"]),
+        "ink" => Some(&[
+            "calligraphy",
+            "ink",
+            "textured_ink",
+            "sumi",
+            "dip-pen",
+            "brushpen",
+            "kabura",
+            "penbrush",
+        ]),
+        "pastel" => Some(&["pastel", "chalk", "smudge", "smear", "charcoal-blur"]),
+        "marker" => Some(&["marker", "felt", "chisel", "brushpen"]),
+        "pencil" => Some(&["pencil", "graphite", "charcoal", "crayon", "2b", "4h", "8b"]),
+        "pixel" => Some(&["pixel", "block", "hard-edge", "square"]),
+        _ => None,
+    }
+}
+
+pub(super) fn read_list_brushes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let limit = optional_count(args, "limit")?;
+    let offset = optional_count(args, "offset")?.unwrap_or(0) as usize;
+    let filter = args
+        .get("filter")
+        .and_then(Value::as_str)
+        .map(|value| value.to_lowercase());
+    let medium_keywords = args
+        .get("medium")
+        .and_then(Value::as_str)
+        .and_then(|m| medium_brush_keywords(&m.to_lowercase()));
+    let entries = ctx.workspace.list_assets("brush").unwrap_or_default();
+    let mut brushes: Vec<Value> = Vec::new();
+    for entry in entries {
+        let name = entry.name.clone();
+        let name_lower = name.to_lowercase();
+        if let Some(needle) = filter.as_ref() {
+            if !name_lower.contains(needle.as_str()) {
+                continue;
+            }
+        }
+        if let Some(keywords) = medium_keywords {
+            if !keywords.iter().any(|kw| name_lower.contains(kw)) {
+                continue;
+            }
+        }
+        let parsed = ctx
+            .workspace
+            .resolve_asset("brush", &name)
+            .ok()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|text| hokusai::myb::from_str(&text).ok());
+        match parsed {
+            Some(brush) => {
+                let (pressure_sensitive, pressure_settings) = brush_pressure_response(&brush);
+                let smudge = f64::from(brush.get(hokusai::BrushSetting::Smudge).base_value);
+                let mut entry = json!({
+                    "name": name,
+                    "reads_canvas": brush_reads_the_canvas(&brush),
+                    "pressure_sensitive": pressure_sensitive,
+                    "pressure_settings": pressure_settings,
+                    "params": canonical_param_summary(&brush),
+                    "smudge": smudge,
+                });
+                if smudge > 0.0 {
+                    entry["smudge_note"] = json!("涂抹类：须先有颜料");
+                }
+                brushes.push(entry);
+            }
+            None => brushes.push(json!({
+                "name": name,
+                "params": null,
+                "reads_canvas": null,
+                "pressure_sensitive": null,
+                "pressure_settings": null,
+                "smudge": null,
+                "note": "读不到或解析失败",
+            })),
+        }
+    }
+    brushes.sort_by(|a, b| {
+        a.get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .cmp(b.get("name").and_then(Value::as_str).unwrap_or_default())
+    });
+    let total = brushes.len();
+    let page: Vec<Value> = match limit {
+        Some(max) => brushes
+            .into_iter()
+            .skip(offset)
+            .take(max as usize)
+            .collect(),
+        None => brushes.into_iter().skip(offset).collect(),
+    };
+    let count = page.len();
+    let end = offset.saturating_add(count);
+    let has_more = end < total;
+    let next_offset = if has_more { Some(end) } else { None };
+    Ok(json!({
+        "brushes": page,
+        "count": count,
+        "total": total,
+        "offset": offset,
+        "has_more": has_more,
+        "next_offset": next_offset,
+        "brushes_available": total > 0,
+        "filter": filter,
+        "canonical_param_names": hokusai::BrushSetting::ALL
+            .iter()
+            .map(|setting| setting.cname())
+            .collect::<Vec<_>>(),
+        "note": "列的是 assets/brushes 与工作区缓存里的 .myb（MyPaint 物理）。要覆盖其中任意字段 => 用 brush_stroke 的 brush_params{规范名: 数值}。内核自带的 4 支光栅笔刷（round/soft_round/jitter/dashed）不在这个列表里，它们用 draw_stroke。"
+    }))
+}
+
+pub(super) fn canonical_param_summary(brush: &hokusai::Brush) -> Value {
+    let defaults = hokusai::Brush::new();
+    let mut out = serde_json::Map::new();
+    for setting in hokusai::BrushSetting::ALL {
+        let value = brush.get(*setting).base_value;
+        if value != defaults.get(*setting).base_value {
+            out.insert(setting.cname().to_owned(), json!(value));
+        }
+    }
+    Value::Object(out)
+}
+
+pub(super) fn read_collect_diagnostics(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let mut limits = crate::diagnostics::Limits::default();
+    if let Some(include) = optional_bool(args, "include_thumbnail") {
+        limits.include_thumbnail = include;
+    }
+    if let Some(max_bytes) = optional_count(args, "max_bytes")? {
+        if max_bytes < 64 * 1024 {
+            return Err(err_detail!(
+                InvalidArgument,
+                "max_bytes 太小（至少 65536）⇒ 诊断包至少要装得下 README 与元数据"
+            ));
+        }
+        limits.max_archive_bytes = max_bytes as usize;
+        limits.max_content_bytes = ((max_bytes as usize) / 4 * 3).max(32 * 1024);
+    }
+    let facts =
+        ctx.diagnostics_facts()
+            .cloned()
+            .unwrap_or_else(|| crate::diagnostics::SurfaceFacts {
+                surface: "tool".to_owned(),
+                ..Default::default()
+            });
+    let request = crate::diagnostics::DiagnosticsRequest {
+        doc_id: ctx.doc_id.clone(),
+        facts,
+        limits,
+    };
+    let bundle = crate::diagnostics::collect(ctx.workspace, &request)?;
+    let zip = bundle.zip()?;
+    let hash = yanshi_core::BlobHash::from_bytes(&zip);
+    let mut value = json!({
+        "doc_id": ctx.doc_id,
+        "format": "zip (deflate)",
+        "bytes": zip.len(),
+        "content_bytes": bundle.content_bytes,
+        "sha256": hash.as_str(),
+        "entries": bundle.entry_names(),
+        "entry_sizes": bundle.entry_sizes(),
+        "notes": bundle.notes,
+        "privacy": bundle.privacy,
+        "max_archive_bytes": limits.max_archive_bytes,
+        "not_captured": [
+            "进程 fd 2 上第三方/panic 直接写出的原始字节（本 crate 禁止 unsafe，无法接管 stderr）",
+            "已被 stderr 环形缓冲覆盖掉的更早行（只在 stderr.meta.json 里报数量）",
+            "已被截断掉的更早原子（见 atoms.meta.json 的 total / first_included_seq）",
+            "全量像素与全部 blob（需要时用 export_project 单独导出）",
+        ],
+        "hint": "archive_base64 就是 zip 的全部字节：base64 解码后另存为 .zip，任何 zip 读取器都能打开，包内先读 README.txt",
+    });
+    match optional_str(args, "path") {
+        Some(raw) => {
+            let path = guarded_output_path(ctx, &raw)?;
+            std::fs::write(&path, &zip).map_err(|error| {
+                err_detail!(
+                    InvalidArgument,
+                    format!("写诊断包失败：{} ⇒ {error}", path.display())
+                )
+            })?;
+            value["archive_path"] = json!(path);
+        }
+        None => {
+            value["archive_base64"] = json!(crate::base64::encode(&zip));
+        }
+    }
+    Ok(value)
+}
