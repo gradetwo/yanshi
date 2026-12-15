@@ -68,7 +68,29 @@ pub fn render_dab_into(seed: u32, size: u32, hardness_milli: u32, dab: &mut [u8]
     bytes as u32
 }
 
+static LEGACY_ABI_BUSY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+struct LegacyAbiGuard;
+
+impl Drop for LegacyAbiGuard {
+    fn drop(&mut self) {
+        LEGACY_ABI_BUSY.store(false, core::sync::atomic::Ordering::Release);
+    }
+}
+
 fn example_dab_body(seed: u32, size: u32, hardness_milli: u32) -> u32 {
+    if LEGACY_ABI_BUSY
+        .compare_exchange(
+            false,
+            true,
+            core::sync::atomic::Ordering::Acquire,
+            core::sync::atomic::Ordering::Relaxed,
+        )
+        .is_err()
+    {
+        return 0;
+    }
+    let _guard = LegacyAbiGuard;
     unsafe {
         let dab = &mut *core::ptr::addr_of_mut!(DAB);
         render_dab_into(seed, size, hardness_milli, dab)

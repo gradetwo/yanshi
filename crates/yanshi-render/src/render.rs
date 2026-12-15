@@ -1095,7 +1095,7 @@ pub struct Renderer {
     vector_raster_cache_enabled: bool,
     /// **图层对象空间裁剪索引**（反馈 3 期 A + Batch 57 空间网格）：每层一份共享的裁剪计划与 256px 网格
     layer_index:
-        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<LayerSpatialIndex>>>,
+        std::sync::RwLock<std::collections::HashMap<String, std::sync::Arc<LayerSpatialIndex>>>,
     /// **跨瓦片/跨平移帧持久化场景快照缓存**（Batch 65）：按调用方单调递增的 `state_version` 命中，
     /// 平移揭露新瓦片时以 `O(L)` 复用空间索引与图层元数据，跳过 `O(N)` 对象扫描、排序与空间索引校验。
     scene_cache: std::sync::RwLock<Option<std::sync::Arc<CachedScene>>>,
@@ -1534,7 +1534,7 @@ impl Renderer {
             prep_cache_enabled: crate::prep_cache::prep_cache_enabled_from_env(),
             vector_raster_cache_enabled: std::env::var_os("YANSHI_VECTOR_RASTER_CACHE")
                 .is_none_or(|v| v != "0"),
-            layer_index: std::sync::Mutex::new(std::collections::HashMap::new()),
+            layer_index: std::sync::RwLock::new(std::collections::HashMap::new()),
             scene_cache: std::sync::RwLock::new(None),
             preview_f32_tiles: std::collections::HashMap::new(),
             incremental_elig_cache: std::sync::RwLock::new(None),
@@ -1566,7 +1566,7 @@ impl Renderer {
             prep_cache_enabled: crate::prep_cache::prep_cache_enabled_from_env(),
             vector_raster_cache_enabled: std::env::var_os("YANSHI_VECTOR_RASTER_CACHE")
                 .is_none_or(|v| v != "0"),
-            layer_index: std::sync::Mutex::new(std::collections::HashMap::new()),
+            layer_index: std::sync::RwLock::new(std::collections::HashMap::new()),
             scene_cache: std::sync::RwLock::new(None),
             preview_f32_tiles: std::collections::HashMap::new(),
             incremental_elig_cache: std::sync::RwLock::new(None),
@@ -8332,24 +8332,7 @@ impl Renderer {
                 .entry(layer_id.to_owned())
                 .or_insert_with(|| std::sync::Arc::new(LayerSpatialIndex::default())),
         };
-        let mut keep = 0usize;
-        {
-            let entries = &existing_arc.entries;
-            while keep < entries.len() && keep < order.len() {
-                let entry = &entries[keep];
-                let object = order[keep];
-                if entry.id == object.id
-                    && entry.version.as_deref() == object.current_version.as_deref()
-                    && entry.transform_bits == transform_bits(&object.transform)
-                    && entry.visible == object.visible
-                    && entry.enabled == object.enabled
-                {
-                    keep += 1;
-                } else {
-                    break;
-                }
-            }
-        }
+        let keep = Self::layer_spatial_prefix_match(existing_arc, order);
         if keep == existing_arc.entries.len() && keep == order.len() {
             return std::sync::Arc::clone(existing_arc);
         }
@@ -8428,6 +8411,31 @@ impl Renderer {
         std::sync::Arc::clone(existing_arc)
     }
 
+    fn layer_spatial_prefix_match(existing: &LayerSpatialIndex, order: &[&Object]) -> usize {
+        let entries = &existing.entries;
+        let mut keep = 0usize;
+        while keep < entries.len() && keep < order.len() {
+            let entry = &entries[keep];
+            let object = order[keep];
+            if entry.id == object.id
+                && entry.version.as_deref() == object.current_version.as_deref()
+                && entry.transform_bits == transform_bits(&object.transform)
+                && entry.visible == object.visible
+                && entry.enabled == object.enabled
+            {
+                keep += 1;
+            } else {
+                break;
+            }
+        }
+        keep
+    }
+
+    fn layer_spatial_exact_match(existing: &LayerSpatialIndex, order: &[&Object]) -> bool {
+        existing.entries.len() == order.len()
+            && Self::layer_spatial_prefix_match(existing, order) == order.len()
+    }
+
     fn layer_spatial_index(
         &self,
         state: &DocumentState,
@@ -8437,7 +8445,14 @@ impl Renderer {
         if env_no_layer_index() {
             return None;
         }
-        let mut guard = self.layer_index.lock().ok()?;
+        if let Ok(guard) = self.layer_index.read() {
+            if let Some(existing) = guard.get(layer_id) {
+                if Self::layer_spatial_exact_match(existing, order) {
+                    return Some(std::sync::Arc::clone(existing));
+                }
+            }
+        }
+        let mut guard = self.layer_index.write().ok()?;
         Some(self.update_layer_spatial_locked(&mut guard, state, layer_id, order))
     }
 
@@ -10834,8 +10849,9 @@ impl<'a> PreparedScene<'a> {
         }
         let mut layer_spatials = std::collections::HashMap::new();
         if !env_no_layer_index() {
-            if let Ok(mut guard) = renderer.layer_index.lock() {
-                layer_spatials.reserve(alive_layers.len());
+            layer_spatials.reserve(alive_layers.len());
+            let mut stale_layers: Vec<(&str, &[&Object])> = Vec::new();
+            if let Ok(guard) = renderer.layer_index.read() {
                 for &layer in &alive_layers {
                     if let Some(only) = renderer.only_layer.as_deref() {
                         if layer.id != only {
@@ -10848,13 +10864,23 @@ impl<'a> PreparedScene<'a> {
                         .get(layer.id.as_str())
                         .map(Vec::as_slice)
                         .unwrap_or(&[]);
-                    let spatial = renderer.update_layer_spatial_locked(
-                        &mut guard,
-                        state,
-                        layer.id.as_str(),
-                        objs,
-                    );
-                    layer_spatials.insert(layer.id.as_str(), spatial);
+                    if let Some(existing) = guard.get(layer.id.as_str()) {
+                        if Renderer::layer_spatial_exact_match(existing, objs) {
+                            layer_spatials
+                                .insert(layer.id.as_str(), std::sync::Arc::clone(existing));
+                            continue;
+                        }
+                    }
+                    stale_layers.push((layer.id.as_str(), objs));
+                }
+            }
+            if !stale_layers.is_empty() {
+                if let Ok(mut guard) = renderer.layer_index.write() {
+                    for (layer_id, objs) in stale_layers {
+                        let spatial =
+                            renderer.update_layer_spatial_locked(&mut guard, state, layer_id, objs);
+                        layer_spatials.insert(layer_id, spatial);
+                    }
                 }
             }
         }

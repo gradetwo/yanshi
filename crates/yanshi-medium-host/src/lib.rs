@@ -310,6 +310,37 @@ pub fn paint_stroke(
     paint_stroke_over(medium_name, points, settings, None)
 }
 
+/// 单线程复用的 dab 临时缓冲上限（4 MiB）；单笔超过该容量时不常驻 TLS，防止大笔刷长期占用内存。
+const MAX_DAB_SCRATCH_CAP: usize = 4 * 1024 * 1024;
+
+thread_local! {
+    static DAB_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct DabScratchGuard(Vec<u8>);
+
+impl DabScratchGuard {
+    fn take() -> Self {
+        let buf = DAB_SCRATCH.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+        Self(buf)
+    }
+}
+
+impl Drop for DabScratchGuard {
+    fn drop(&mut self) {
+        if self.0.capacity() <= MAX_DAB_SCRATCH_CAP {
+            let buf = std::mem::take(&mut self.0);
+            let _ = DAB_SCRATCH.try_with(|cell| {
+                if let Ok(mut slot) = cell.try_borrow_mut() {
+                    if slot.capacity() < buf.capacity() {
+                        *slot = buf;
+                    }
+                }
+            });
+        }
+    }
+}
+
 pub fn paint_stroke_over(
     medium_name: &str,
     points: &[(f64, f64, f64)],
@@ -395,7 +426,8 @@ pub fn paint_stroke_over(
     let points = &path[..];
     let mut counter: u32 = 0;
     let mut painted = 0usize;
-    let mut dab_buf: Vec<u8> = Vec::new();
+    let mut dab_guard = DabScratchGuard::take();
+    let dab_buf = &mut dab_guard.0;
     for (index, (x, y, pressure)) in points.iter().enumerate() {
         let pressure = pressure.clamp(0.0, 1.0);
         let dab_size = dab_size_for(size, pressure).min(medium.max_dab);
@@ -434,7 +466,7 @@ pub fn paint_stroke_over(
             dab_size,
             (pressure * 1000.0) as u32,
             input,
-            &mut dab_buf,
+            dab_buf,
         ) else {
             continue;
         };
@@ -448,7 +480,7 @@ pub fn paint_stroke_over(
         let inset = ((size - side as f64) / 2.0).round();
         let cx = (*x - origin_x - size / 2.0 + inset).round() as isize;
         let cy = (*y - origin_y - size / 2.0 + inset).round() as isize;
-        composite_over(&mut region, &dab_buf, width, height, cx, cy, side);
+        composite_over(&mut region, dab_buf, width, height, cx, cy, side);
         painted += 1;
     }
     if painted == 0 {
