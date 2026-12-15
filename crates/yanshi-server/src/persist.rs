@@ -96,7 +96,7 @@ fn process_alive(pid: u32) -> bool {
         {
             Ok(out) if out.status.success() => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
-                stdout.contains(&format!(""{pid}""))
+                stdout.contains(&format!("\"{pid}\""))
             }
             _ => true,
         }
