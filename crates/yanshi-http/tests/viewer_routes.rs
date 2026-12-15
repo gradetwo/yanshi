@@ -18,6 +18,7 @@ fn every_url_the_viewer_requests_is_a_route_the_server_serves() {
     let server = [
         read("crates/yanshi-http/src/server.rs"),
         read("crates/yanshi-http/src/server_assets.rs"),
+        read("crates/yanshi-http/src/server_blobs.rs"),
         read("crates/yanshi-http/src/server_health.rs"),
         read("crates/yanshi-http/src/server_import.rs"),
         read("crates/yanshi-http/src/server_ws.rs"),
@@ -81,6 +82,7 @@ fn every_shell_entry_is_served_by_the_server() {
     let server = [
         read("crates/yanshi-http/src/server.rs"),
         read("crates/yanshi-http/src/server_assets.rs"),
+        read("crates/yanshi-http/src/server_blobs.rs"),
         read("crates/yanshi-http/src/server_health.rs"),
         read("crates/yanshi-http/src/server_import.rs"),
         read("crates/yanshi-http/src/server_ws.rs"),
