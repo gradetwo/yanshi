@@ -921,13 +921,154 @@ function backgroundToCss(background) {
   return "rgb(" + channel(background.r) + "," + channel(background.g) + "," + channel(background.b) + ")";
 }
 
+function isTextInputTarget(target) {
+  if (!target) return false;
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) {
+    return true;
+  }
+  return Boolean(target.isContentEditable);
+}
+
+const HUMAN_ERROR_LABELS = {
+  permission_denied: "权限不足或令牌无效",
+  unauthorized: "需要身份令牌",
+  reference_not_found: "未找到目标文档或对象",
+  conflict: "操作冲突（可能被只读模式或并发修改拦截）",
+  invalid_argument: "参数无效",
+  precondition_failed: "前置条件未满足",
+  resource_exhausted: "系统资源不足或已达上限",
+  network: "网络连接失败",
+  not_json: "服务端返回了非 JSON 响应",
+  bad_json: "服务端响应解析失败",
+};
+
+function formatHumanError(code, detail) {
+  const label = HUMAN_ERROR_LABELS[code] || code || "未知错误";
+  return detail ? label + "：" + detail : label;
+}
+
+function openInputModal(opts) {
+  const { title, description = "", placeholder = "", defaultValue = "", password = false, submitText = "确定", cancelText = "取消" } = opts || {};
+  return new Promise((resolve) => {
+    const prevFocus = document.activeElement;
+    const backdrop = document.createElement("div");
+    backdrop.className = "yanshi-modal-backdrop";
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    const box = document.createElement("div");
+    box.className = "yanshi-modal";
+    const h3 = document.createElement("h3");
+    h3.textContent = title || "输入";
+    box.appendChild(h3);
+    if (description) {
+      const desc = document.createElement("p");
+      desc.textContent = description;
+      box.appendChild(desc);
+    }
+    const input = document.createElement("input");
+    input.type = password ? "password" : "text";
+    input.placeholder = placeholder;
+    input.value = defaultValue;
+    box.appendChild(input);
+    const actions = document.createElement("div");
+    actions.className = "yanshi-modal-actions";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.textContent = cancelText;
+    const okBtn = document.createElement("button");
+    okBtn.type = "button";
+    okBtn.textContent = submitText;
+    actions.append(cancelBtn, okBtn);
+    box.appendChild(actions);
+    backdrop.appendChild(box);
+    document.body.appendChild(backdrop);
+
+    const cleanup = (val) => {
+      document.removeEventListener("keydown", onKey, true);
+      backdrop.remove();
+      if (prevFocus && typeof prevFocus.focus === "function") prevFocus.focus();
+      resolve(val);
+    };
+    const onKey = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cleanup(null);
+      } else if (ev.key === "Enter" && !ev.isComposing) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cleanup(input.value);
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    backdrop.addEventListener("pointerdown", (ev) => {
+      if (ev.target === backdrop) cleanup(null);
+    });
+    cancelBtn.addEventListener("click", () => cleanup(null));
+    okBtn.addEventListener("click", () => cleanup(input.value));
+    input.focus();
+    input.select();
+  });
+}
+
+let __authPromptInFlight = null;
+async function promptForAuthToken(status) {
+  if (__authPromptInFlight) return __authPromptInFlight;
+  __authPromptInFlight = openInputModal({
+    title: status === 401 ? "需要访问令牌（401）" : "权限不足（403）",
+    description: "请输入该文档的 Capability Token（64 位十六进制），或留空取消：",
+    placeholder: "粘贴 Capability Token…",
+    defaultValue: state.token || "",
+    password: true,
+    submitText: "应用并重试",
+  }).then((val) => {
+    __authPromptInFlight = null;
+    if (val === null) return false;
+    const trimmed = val.trim();
+    if (!trimmed) return false;
+    state.token = trimmed;
+    try { sessionStorage.setItem("yanshi.token." + (state.docId || "default"), trimmed); } catch (_) {}
+    return true;
+  });
+  return __authPromptInFlight;
+}
+
+let __busyCount = 0;
+function setBusyIndicator(active, label) {
+  let pill = document.getElementById("yanshiBusyPill");
+  if (!pill) {
+    pill = document.createElement("div");
+    pill.id = "yanshiBusyPill";
+    pill.className = "yanshi-busy-pill";
+    pill.innerHTML = '<span class="yanshi-busy-spinner"></span><span class="yanshi-busy-text"></span>';
+    document.body.appendChild(pill);
+  }
+  __busyCount = Math.max(0, __busyCount + (active ? 1 : -1));
+  if (__busyCount > 0) {
+    const txt = pill.querySelector(".yanshi-busy-text");
+    if (txt && label) txt.textContent = label;
+    pill.style.display = "flex";
+  } else {
+    pill.style.display = "none";
+  }
+}
+
+async function withBusyIndicator(label, fn) {
+  setBusyIndicator(true, label);
+  try {
+    return await fn();
+  } finally {
+    setBusyIndicator(false);
+  }
+}
+
 function log(line, cls, forceNotice) {
   const el = document.createElement("div");
   el.textContent = line;
   if (cls) el.style.color = cls;
   $("log").prepend(el);
   while ($("log").childElementCount > 200) $("log").lastChild.remove();
-  if (cls === "#c33" || forceNotice === true) stageNotice(line);
+  if (cls === "#c33" || cls === "#c93" || forceNotice === true) stageNotice(line);
 }
 
 function setStatus(patch) {
@@ -1057,6 +1198,12 @@ async function callToolServer(name, args, options = {}) {
     return { ok: true, raw: true, raw_url: __url, image_url: __url,
              content_type: __ctype, bytes: __blob.size, source: "bytes" };
   }
+  if ((response.status === 401 || response.status === 403) && !options._authRetried && !window.__pwaLocalOnly) {
+    const updated = await promptForAuthToken(response.status);
+    if (updated) {
+      return callToolServer(name, args, { ...options, _authRetried: true });
+    }
+  }
   const value = await response.json();
   if (mutating) outboxNoteNetwork(true);
   $("last").textContent = JSON.stringify(value).slice(0, 600);
@@ -1072,7 +1219,7 @@ async function callToolServer(name, args, options = {}) {
     const __code = value.error_code || value.error || value.reason || "unknown";
     const __detail =
       (value.context && value.context.detail) || value.reason || value.message || "";
-    log("错误 " + __code + (__detail ? "：" + __detail : ""), "#c33");
+    log(formatHumanError(__code, __detail), "#c33");
   }
   return value;
 }
@@ -1343,11 +1490,16 @@ async function loadKernel(since = 0) {
   }
   const rebuilt = !state.kernel || since === 0;
   if (!state.kernel || since === 0) {
-    state.kernel = new state.wasm.WasmKernel(state.docId, 256, w, h, 64 * 1024 * 1024);
-    if (new URLSearchParams(location.search).has("debug")) window.yanshiKernel = state.kernel;
-    verifyKernelSurface(state.kernel);
-    window.yanshiKernelReady = true;
-    await repopulateKernelBlobs(state.kernel, atoms.atoms);
+    try {
+      state.kernel = new state.wasm.WasmKernel(state.docId, 256, w, h, 64 * 1024 * 1024);
+      if (new URLSearchParams(location.search).has("debug")) window.yanshiKernel = state.kernel;
+      verifyKernelSurface(state.kernel);
+      window.yanshiKernelReady = true;
+      await repopulateKernelBlobs(state.kernel, atoms.atoms);
+    } catch (error) {
+      window.yanshiKernelReady = false;
+      return localKernelUnusableNow("初始化或回填内核失败：" + String((error && error.message) || error).slice(0, 80));
+    }
     let loaded;
     try {
       loaded = JSON.parse(state.kernel.load_atoms_json(JSON.stringify(atoms.atoms)));
@@ -2948,7 +3100,13 @@ async function importLocalImage(file) {
 }
 
 async function promptDocument() {
-  const input = window.prompt("要打开的文档 id（不存在则新建）：", state.docId || "default");
+  const input = await openInputModal({
+    title: "打开或新建文档",
+    description: "输入文档 id（不存在则新建）：",
+    defaultValue: state.docId || "default",
+    placeholder: "例如 default",
+    submitText: "打开",
+  });
   if (input === null) return;
   const docId = input.trim();
   if (!docId) return;
@@ -6881,8 +7039,13 @@ async function commitTextWithFont(text, family, size, docX, docY) {
 }
 
 async function commitText(point) {
-  const text = window.prompt(
-    "要输入的文本（内置 ASCII 点阵 + 内嵌中日韩图集；图集之外的字形显示为 ?）", "");
+  const text = await openInputModal({
+    title: "输入画布文本",
+    description: "支持内置 ASCII 点阵与内嵌中日韩图集；也可以在上方选择系统字体。",
+    placeholder: "请输入文本内容…",
+    defaultValue: "",
+    submitText: "落字",
+  });
   if (text === null || text === "") return;
   const size = Number($("textSize").value) || 21;
   const family = (($("textFont") || {}).value || "builtin").trim();
@@ -7780,7 +7943,7 @@ function updatePanCursor() {
 let spaceHeld = false;
 window.addEventListener("keydown", (event) => {
   if (event.code !== "Space") return;
-  if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
+  if (isTextInputTarget(event.target)) return;
   if (spaceHeld) return;
   spaceHeld = true;
   event.preventDefault();
@@ -7793,7 +7956,7 @@ window.addEventListener("keyup", (event) => {
 });
 
 window.addEventListener("keydown", (event) => {
-  if (!kernelReady() || event.target instanceof HTMLInputElement) return;
+  if (!kernelReady() || isTextInputTarget(event.target)) return;
   if (event.key === "+" || event.key === "=") state.zoom = Math.min(16, state.zoom * 1.25);
   else if (event.key === "-") state.zoom = Math.max(0.1, state.zoom / 1.25);
   else if (event.key === "0") state.zoom = 1;
@@ -7807,7 +7970,7 @@ window.addEventListener("keydown", (event) => {
   if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
   if (event.key !== "s" && event.key !== "S") return;
   const target = event.target;
-  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+  if (isTextInputTarget(target)) return;
   event.preventDefault();
   stageNotice("不用手动保存：每一笔都已经落盘了（顶栏「已保存」是同一份记录）", false);
 });
@@ -8779,7 +8942,7 @@ function setupPanels() {
   const exit = document.getElementById("zenExit");
   if (exit) exit.addEventListener("click", () => { panels.zen = false; applyPanels(); });
   window.addEventListener("keydown", (event) => {
-    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
+    if (isTextInputTarget(event.target)) return;
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "z") {
       event.preventDefault();
       if (event.shiftKey) {
@@ -9586,7 +9749,7 @@ try {
 
 const TOOL_BY_KEY = new Map(TOOL_DEFS.filter((d) => d.key).map((d) => [d.key, d]));
 window.addEventListener("keydown", (event) => {
-  if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
+  if (isTextInputTarget(event.target)) return;
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   const def = TOOL_BY_KEY.get(event.key.toLowerCase());
   if (!def) return;
@@ -10244,7 +10407,7 @@ $("importFile").addEventListener("change", (event) => {
   const file = event.target.files && event.target.files[0];
   if (!file) return;
   closeOpenDialog();
-  void Promise.resolve(importLocalImage(file))
+  void withBusyIndicator("正在导入 " + file.name + "…", () => importLocalImage(file))
     .catch((error) => log("导入图片没走通：" + String((error && (error.name + ": " + error.message)) || error || "unknown"), "#c33"))
     .finally(() => { event.target.value = ""; });
 });
@@ -10936,3 +11099,199 @@ function clipAllHints() {
   for (const el of document.querySelectorAll(".hint, .note, aside small")) clipHintText(el);
 }
 clipAllHints();
+
+
+// === UX Enhancements: brush cursor preview, pinch-zoom/pan, drag-drop import, beforeunload guard, ? shortcuts modal ===
+(() => {
+  // 1) Surface any deferred PWA install error
+  if (window.__pwaInstallError) {
+    stageNotice("离线本地引擎初始化失败，部分离线功能不可用：" + String(window.__pwaInstallError).slice(0, 120), true);
+  }
+
+  // 2) Restore sessionStorage token if URL didn't supply one
+  if (!state.token) {
+    try {
+      const saved = sessionStorage.getItem("yanshi.token." + (state.docId || "default"));
+      if (saved) state.token = saved;
+    } catch (_) {}
+  }
+
+  // 3) Live brush circle cursor preview
+  const cursorEl = document.createElement("div");
+  cursorEl.className = "yanshi-brush-cursor";
+  document.body.appendChild(cursorEl);
+  const BRUSH_CURSOR_TOOLS = new Set(["brush", "eraser", "medium_dab", "smudge"]);
+  const updateBrushCursor = (ev) => {
+    if (!BRUSH_CURSOR_TOOLS.has(state.tool) || spaceHeld || ev.pointerType === "touch") {
+      cursorEl.style.display = "none";
+      return;
+    }
+    const sizeInput = $("size");
+    const brushPx = Math.max(2, Number(sizeInput && sizeInput.value) || 12);
+    const zoom = Number(state.zoom) || 1;
+    const diameter = Math.max(4, Math.min(512, brushPx * zoom));
+    cursorEl.style.width = diameter + "px";
+    cursorEl.style.height = diameter + "px";
+    cursorEl.style.left = ev.clientX + "px";
+    cursorEl.style.top = ev.clientY + "px";
+    cursorEl.style.display = "block";
+  };
+  if (typeof board !== "undefined" && board) {
+    board.addEventListener("pointermove", updateBrushCursor, { passive: true });
+    board.addEventListener("pointerleave", () => { cursorEl.style.display = "none"; });
+  }
+
+  // 4) Two-finger pinch-zoom & pan on touchscreens
+  const activeTouches = new Map();
+  let pinchStart = null;
+  if (typeof board !== "undefined" && board) {
+    board.addEventListener("pointerdown", (ev) => {
+      if (ev.pointerType !== "touch") return;
+      activeTouches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (activeTouches.size === 2) {
+        const pts = [...activeTouches.values()];
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
+        pinchStart = {
+          dist,
+          zoom: Number(state.zoom) || 1,
+          midX: (pts[0].x + pts[1].x) * 0.5,
+          midY: (pts[0].y + pts[1].y) * 0.5,
+          panX: Number(state.panX) || 0,
+          panY: Number(state.panY) || 0,
+        };
+      }
+    }, { capture: true, passive: true });
+    board.addEventListener("pointermove", (ev) => {
+      if (ev.pointerType !== "touch" || !activeTouches.has(ev.pointerId)) return;
+      activeTouches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (activeTouches.size === 2 && pinchStart && kernelReady()) {
+        const pts = [...activeTouches.values()];
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
+        const midX = (pts[0].x + pts[1].x) * 0.5;
+        const midY = (pts[0].y + pts[1].y) * 0.5;
+        state.zoom = Math.max(0.1, Math.min(16, pinchStart.zoom * (dist / pinchStart.dist)));
+        if (typeof state.panX === "number" && typeof state.panY === "number") {
+          state.panX = pinchStart.panX + (midX - pinchStart.midX);
+          state.panY = pinchStart.panY + (midY - pinchStart.midY);
+        }
+        clampViewport();
+        renderViewport();
+      }
+    }, { capture: true, passive: true });
+    const endTouch = (ev) => {
+      if (ev.pointerType !== "touch") return;
+      activeTouches.delete(ev.pointerId);
+      if (activeTouches.size < 2) pinchStart = null;
+    };
+    board.addEventListener("pointerup", endTouch, { capture: true, passive: true });
+    board.addEventListener("pointercancel", endTouch, { capture: true, passive: true });
+  }
+
+  // 5) Drag-and-drop file import onto canvas
+  const dropOverlay = document.createElement("div");
+  dropOverlay.className = "yanshi-drop-overlay";
+  dropOverlay.textContent = "松开鼠标即可导入图片 / PSD / SVG 到当前文档";
+  document.body.appendChild(dropOverlay);
+  let dragDepth = 0;
+  window.addEventListener("dragenter", (ev) => {
+    if (!ev.dataTransfer || !Array.from(ev.dataTransfer.types || []).includes("Files")) return;
+    ev.preventDefault();
+    dragDepth += 1;
+    dropOverlay.style.display = "flex";
+  });
+  window.addEventListener("dragover", (ev) => {
+    if (!ev.dataTransfer || !Array.from(ev.dataTransfer.types || []).includes("Files")) return;
+    ev.preventDefault();
+  });
+  window.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) dropOverlay.style.display = "none";
+  });
+  window.addEventListener("drop", (ev) => {
+    dragDepth = 0;
+    dropOverlay.style.display = "none";
+    const files = ev.dataTransfer && ev.dataTransfer.files;
+    if (!files || !files.length) return;
+    ev.preventDefault();
+    const file = files[0];
+    void withBusyIndicator("正在导入 " + file.name + "…", () => importLocalImage(file))
+      .catch((error) => log("拖拽导入失败：" + String((error && error.message) || error), "#c33"));
+  });
+
+  // 6) Unsaved/queued work beforeunload guard
+  window.addEventListener("beforeunload", (ev) => {
+    const outboxEl = $("outbox");
+    const outboxState = outboxEl ? outboxEl.getAttribute("data-state") : "saved";
+    if (__busyCount > 0 || (outboxState && outboxState !== "saved")) {
+      ev.preventDefault();
+      ev.returnValue = "";
+    }
+  });
+
+  // 7) Accessible '?' keyboard shortcuts modal with Escape & backdrop close
+  let shortcutsBackdrop = null;
+  function closeShortcutsModal() {
+    if (!shortcutsBackdrop) return;
+    shortcutsBackdrop.remove();
+    shortcutsBackdrop = null;
+  }
+  function openShortcutsModal() {
+    if (shortcutsBackdrop) { closeShortcutsModal(); return; }
+    const backdrop = document.createElement("div");
+    backdrop.className = "yanshi-modal-backdrop";
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    const box = document.createElement("div");
+    box.className = "yanshi-modal";
+    const h3 = document.createElement("h3");
+    h3.textContent = "键盘快捷键";
+    const grid = document.createElement("div");
+    grid.className = "yanshi-shortcuts-grid";
+    const items = [
+      ["Space + 拖动", "平移画布"],
+      ["+ / - / 0", "放大 / 缩小 / 复位 100%"],
+      ["Ctrl/Cmd + Z", "撤销"],
+      ["Ctrl/Cmd + Shift + Z", "重做"],
+      ["Ctrl/Cmd + S", "检查自动落盘状态"],
+      ["?", "打开 / 关闭此快捷键帮助"],
+      ["Esc", "关闭当前弹窗或浮层"],
+    ];
+    for (const def of (typeof TOOL_DEFS !== "undefined" ? TOOL_DEFS : [])) {
+      if (def.key) items.push([def.key.toUpperCase(), def.label || def.tool || def.id]);
+    }
+    for (const [k, desc] of items) {
+      const kbd = document.createElement("kbd");
+      kbd.textContent = k;
+      const span = document.createElement("span");
+      span.textContent = desc;
+      grid.append(kbd, span);
+    }
+    const actions = document.createElement("div");
+    actions.className = "yanshi-modal-actions";
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.textContent = "关闭 (Esc)";
+    closeBtn.addEventListener("click", closeShortcutsModal);
+    actions.appendChild(closeBtn);
+    box.append(h3, grid, actions);
+    backdrop.appendChild(box);
+    backdrop.addEventListener("pointerdown", (ev) => {
+      if (ev.target === backdrop) closeShortcutsModal();
+    });
+    document.body.appendChild(backdrop);
+    shortcutsBackdrop = backdrop;
+    closeBtn.focus();
+  }
+  window.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && shortcutsBackdrop) {
+      ev.preventDefault();
+      closeShortcutsModal();
+      return;
+    }
+    if (isTextInputTarget(ev.target) || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (ev.key === "?") {
+      ev.preventDefault();
+      openShortcutsModal();
+    }
+  });
+})();

@@ -21,6 +21,8 @@ const PAGE_HEAD: &str = r##"<!DOCTYPE html>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png" />
 <link rel="apple-touch-icon" href="/brand/png/favicon-180.png" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<meta name="theme-color" content="#1e1e22" />
 <link rel="stylesheet" href="/viewer.css" />"##;
 
 const PAGE_TAIL_A: &str = r##"</head>

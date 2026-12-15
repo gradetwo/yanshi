@@ -88,6 +88,18 @@
     // **∴ 装不上必须**说出来 ✗**（**否则表现为"服务端坏了"✗**）。
     window.__pwaInstallError = String((err && err.stack) || err);
     console.error("PWA 本地 API 安装失败 ✗", err);
+    const showErr = () => {
+      const el = document.getElementById("stageNotice");
+      if (el) {
+        el.textContent = "离线本地引擎初始化失败，部分离线功能可能不可用：" + String((err && err.message) || err);
+        el.hidden = false;
+      }
+    };
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", showErr, { once: true });
+    } else {
+      showErr();
+    }
   }
   // **∴ ② Service worker 的注册**：由 `viewer-app.js` 注册**唯一**的 `/service-worker.js` 完成 ✓。
   //   **别在这里再加第二个** ✗（第 125 轮实测：双 SW 是真缺陷 ⇒ 旧的 `/sw.js` 注册曾抢赢、
