@@ -173,7 +173,7 @@ jobs:
           rustup target add "${{ matrix.target }}"
           rustup target list --installed | sort
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       # **wasm 内核是构建产物** ✓ ⇒ 缺了只**警告**不失败 ✓（查看器回落服务端渲染 ✓），
       # 但发布包里应当尽量带上它 ✓ ⇒ 装一次 `wasm-bindgen-cli`（与 `ci.yml` 同一钉法 ✓）。
