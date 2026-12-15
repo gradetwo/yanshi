@@ -662,7 +662,9 @@ fn paint_and_commit_brush_segment(
         }
     }
 
-    // Feat-4b: 原生留白液（Protect Highlights / Masking Fluid）—— 按画布当前亮度阈值保护高光留白区
+    // Feat-4b / BUG-02: 原生留白液（Protect Highlights / Masking Fluid）
+    // 默认 scope="painted_only" 仅保护目标图层已绘制像素（layer_alpha > 0.05）的高光，避免误伤空白浅色纸底；
+    // 显式传 protect_highlights_scope="composite" 时按整幅合成画布亮度保护（含纸底）。
     let protect_highlights_threshold = args
         .get("protect_highlights")
         .and_then(|v| {
@@ -670,6 +672,17 @@ fn paint_and_commit_brush_segment(
                 .or_else(|| v.as_bool().map(|b| if b { 0.88 } else { 0.0 }))
         })
         .unwrap_or(0.0);
+    let protect_highlights_scope = match optional_str(args, "protect_highlights_scope") {
+        Some(scope) => {
+            if !matches!(scope.as_str(), "painted_only" | "composite") {
+                crate::tools::bail_invalid!(
+                    "未知 protect_highlights_scope「{scope}」⇒ 可用：painted_only（缺省，仅保护目标图层已绘制高光）/ composite（按整幅合成画布含纸底保护）"
+                );
+            }
+            scope
+        }
+        None => "painted_only".to_owned(),
+    };
     if protect_highlights_threshold > 0.0
         && width > 0
         && height > 0
@@ -678,6 +691,7 @@ fn paint_and_commit_brush_segment(
     {
         let threshold = protect_highlights_threshold.clamp(0.05, 1.0);
         let feather = 0.06_f64;
+        let painted_only = protect_highlights_scope == "painted_only";
         let cx0 = x0.max(0);
         let cy0 = y0.max(0);
         let cx1 = (x0 + width as i32).min(doc_w_i32);
@@ -689,9 +703,13 @@ fn paint_and_commit_brush_segment(
                 f64::from(cx1 - cx0),
                 f64::from(cy1 - cy0),
             );
-            if let Ok((mw, mh, canvas_rgba)) =
+            let sample_res = if painted_only {
+                ctx.workspace
+                    .render_region_layer_rgba(&ctx.doc_id, mask_bbox, &layer_id)
+            } else {
                 ctx.workspace.render_region_raw(&ctx.doc_id, mask_bbox)
-            {
+            };
+            if let Ok((mw, mh, canvas_rgba)) = sample_res {
                 let (mw_usize, mh_usize) = (mw as usize, mh as usize);
                 for sy in 0..height {
                     let doc_y = y0 + sy as i32;
@@ -716,7 +734,11 @@ fn paint_and_commit_brush_segment(
                             continue;
                         }
                         let bg_i = (my * mw_usize + mx) * 4;
-                        if bg_i + 2 >= canvas_rgba.len() {
+                        if bg_i + 3 >= canvas_rgba.len() {
+                            continue;
+                        }
+                        if painted_only && canvas_rgba[bg_i + 3] <= 13 {
+                            // layer_alpha <= 0.05 => unpainted blank paper; allow paint to land
                             continue;
                         }
                         let lum = (0.2126 * f64::from(canvas_rgba[bg_i])
@@ -1096,6 +1118,12 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             if let Some(Value::Object(ref mut map)) = merged {
                 map.entry("_override_mode".to_owned())
                     .or_insert_with(|| json!(mode));
+            }
+        }
+        if optional_bool(args, "min_dab_guarantee").unwrap_or(false) {
+            let map = merged.get_or_insert_with(|| json!({}));
+            if let Some(obj) = map.as_object_mut() {
+                obj.insert("_min_dab_guarantee".to_owned(), json!(1.0));
             }
         }
         merged
@@ -2072,6 +2100,66 @@ pub(super) fn paint_brush(
     } else {
         None
     };
+    // BUG-01: When smudge > 0 on a transparent/sparse layer, sample underlying alpha along
+    // the stroke path. If sampled_alpha < 0.05, degrade to pure paint deposit (smudge = 0)
+    // so blank transparent pixels are never mixed into pale/white spots or bleached washes;
+    // otherwise scale effective_smudge = smudge * sampled_alpha.
+    let mut skip_smudge = false;
+    if reads_canvas && !brush_is_pure_eraser(&brush) {
+        let has_smudge = {
+            let sv = brush.get(hokusai::BrushSetting::Smudge);
+            sv.base_value > 0.0 || !sv.inputs.is_empty()
+        };
+        if has_smudge {
+            if let Some(before) = before_pixels.as_deref() {
+                let mut alpha_sum = 0.0_f64;
+                let mut alpha_cnt = 0usize;
+                let rw = seed_region.width as i32;
+                let rh = seed_region.height as i32;
+                for &(px, py, _) in points {
+                    let cx = (px.round() as i32) - seed_region.x0;
+                    let cy = (py.round() as i32) - seed_region.y0;
+                    for dy in -2..=2 {
+                        let sy = cy + dy;
+                        if sy < 0 || sy >= rh {
+                            continue;
+                        }
+                        for dx in -2..=2 {
+                            let sx = cx + dx;
+                            if sx < 0 || sx >= rw {
+                                continue;
+                            }
+                            let off = ((sy as usize) * seed_region.width + (sx as usize)) * 4 + 3;
+                            if let Some(&a) = before.get(off) {
+                                alpha_sum += f64::from(a) / 255.0;
+                                alpha_cnt += 1;
+                            }
+                        }
+                    }
+                }
+                let sampled_alpha = if alpha_cnt > 0 {
+                    (alpha_sum / alpha_cnt as f64).clamp(0.0, 1.0) as f32
+                } else {
+                    0.0
+                };
+                if sampled_alpha < 0.05 {
+                    brush.set(
+                        hokusai::BrushSetting::Smudge,
+                        hokusai::SettingValue::constant(0.0),
+                    );
+                    skip_smudge = true;
+                } else if sampled_alpha < 0.99 {
+                    let sv = brush.get_mut(hokusai::BrushSetting::Smudge);
+                    sv.base_value *= sampled_alpha;
+                    for mapping in &mut sv.inputs {
+                        for (_, y) in &mut mapping.points {
+                            *y *= sampled_alpha;
+                        }
+                    }
+                }
+            }
+        }
+    }
     let stamp_started = std::time::Instant::now();
     let steps = match color_to {
         Some(color_to) => {
@@ -2116,7 +2204,7 @@ pub(super) fn paint_brush(
                     &mut previous,
                     dtimes,
                     sensors,
-                    false,
+                    skip_smudge,
                 );
                 cursor += 1;
             }
@@ -2147,7 +2235,7 @@ pub(super) fn paint_brush(
                     &mut previous_here,
                     dtimes,
                     sensors,
-                    false,
+                    skip_smudge,
                 );
                 if std::env::var_os("YANSHI_OPEN_TIMING").is_some() {
                     eprintln!("stamp_steps side=server steps={steps}");
@@ -2297,6 +2385,68 @@ pub(super) fn paint_brush(
     };
 
     ctx.time(Phase::Raster, read_started);
+    // PERF-04: `min_dab_guarantee: true` — if a short path produced 0 dabs (and opacity > 0, not pure eraser),
+    // force 1 valid dab at the path midpoint with current pressure so intentional dots/accents never fail.
+    let min_dab_guarantee = brush_params
+        .and_then(Value::as_object)
+        .and_then(|m| m.get("_min_dab_guarantee"))
+        .is_some();
+    if painted == 0
+        && min_dab_guarantee
+        && !is_erase
+        && brush.get(hokusai::BrushSetting::Opaque).base_value > 0.0
+        && !points.is_empty()
+    {
+        let mid = points[points.len() / 2];
+        let mx = mid.0;
+        let my = mid.1;
+        let mp = mid.2.clamp(0.35, 1.0);
+        let r_px = size.map(|s| (s * 0.5).max(1.0)).unwrap_or_else(|| {
+            f64::from(brush.get(hokusai::BrushSetting::Radius).base_value)
+                .exp()
+                .clamp(1.0, 256.0)
+        });
+        let color_bytes = color
+            .and_then(|c| brush_color_to_srgb_bytes_with_space(c, color_space).ok())
+            .unwrap_or([32, 32, 32]);
+        let eff_opacity = opacity
+            .unwrap_or_else(|| f64::from(brush.get(hokusai::BrushSetting::Opaque).base_value))
+            .clamp(0.05, 1.0);
+        let x0_i = region.x0;
+        let y0_i = region.y0;
+        let rw = region.width;
+        let rh = region.height;
+        let dx_min = ((mx - r_px).floor() as i32 - x0_i).max(0) as usize;
+        let dx_max = ((mx + r_px).ceil() as i32 - x0_i).min(rw as i32 - 1).max(0) as usize;
+        let dy_min = ((my - r_px).floor() as i32 - y0_i).max(0) as usize;
+        let dy_max = ((my + r_px).ceil() as i32 - y0_i).min(rh as i32 - 1).max(0) as usize;
+        let inv_r = 1.0 / r_px.max(1.0);
+        for py in dy_min..=dy_max {
+            let wy = (y0_i + py as i32) as f64 + 0.5 - my;
+            for px in dx_min..=dx_max {
+                let wx = (x0_i + px as i32) as f64 + 0.5 - mx;
+                let dist = (wx * wx + wy * wy).sqrt() * inv_r;
+                if dist <= 1.0 {
+                    let falloff = (1.0 - dist * dist).powf(1.2);
+                    let a = (falloff * eff_opacity * mp * 255.0)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                    if a > 0 {
+                        let off = (py * rw + px) * 4;
+                        if off + 3 < rgba.len() {
+                            if rgba[off + 3] == 0 {
+                                painted += 1;
+                            }
+                            rgba[off] = color_bytes[0];
+                            rgba[off + 1] = color_bytes[1];
+                            rgba[off + 2] = color_bytes[2];
+                            rgba[off + 3] = rgba[off + 3].max(a);
+                        }
+                    }
+                }
+            }
+        }
+    }
     if painted == 0 {
         let smudge = brush.get(hokusai::BrushSetting::Smudge).base_value;
         if smudge > 0.0 {

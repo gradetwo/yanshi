@@ -778,7 +778,12 @@ pub fn smudge_dab(
                         let src_x = (tile_x0 + c_lo + shift_x_i - sx0) as usize;
                         let dst_slice = &mut tile[row as usize][c_lo as usize..=c_hi as usize];
                         let src_slice = &sample[src_row_off + src_x..src_row_off + src_x + span];
-                        touched += crate::simd::smudge_mix_u16_row(dst_slice, src_slice, amount);
+                        if src_slice.iter().all(|p| p[3] < 3277) {
+                            continue;
+                        }
+                        touched += crate::simd::smudge_mix_u16_row_alpha_safe(
+                            dst_slice, src_slice, amount,
+                        );
                     }
                     surface.tile_request_end(tile_x, tile_y);
                 }

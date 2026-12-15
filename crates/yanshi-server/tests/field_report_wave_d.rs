@@ -235,6 +235,7 @@ fn feat_4_protect_highlights_masks_bright_paper_areas() {
             "size": 32.0,
             "opacity": 1.0,
             "protect_highlights": 0.85,
+            "protect_highlights_scope": "composite",
             "points": [[20.0, 60.0, 0.9], [100.0, 60.0, 0.9], [180.0, 60.0, 0.9]]
         }),
     );

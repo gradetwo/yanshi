@@ -858,11 +858,60 @@ fn build_failure_summary(failed_calls: &[Value]) -> Value {
     })
 }
 
+/// BUG-05: Classify error message into a stable template category so varying brush sizes
+/// or coordinates do not explode `failed_reasons` into dozens of near-identical entries.
+fn classify_failure_category(error_code: &str, reason: &str) -> (&'static str, &'static str) {
+    if reason.contains("涂抹类") || reason.contains("还没有颜色") {
+        (
+            "smudge_empty_canvas",
+            "涂抹笔刷需在已有颜料区域使用，或在空白图层降级为纯上色（smudge=0）",
+        )
+    } else if reason.contains("没落下任何像素")
+        || reason.contains("dab")
+        || reason.contains("路径") && reason.contains("短")
+    {
+        (
+            "dab_spacing_underflow",
+            "路径弧长短于笔刷 dab 间距；可加长路径、减小 size、增大 dabs_per_actual_radius 或传 min_dab_guarantee: true",
+        )
+    } else if error_code == "resource_exhausted"
+        || reason.contains("CAS")
+        || reason.contains("磁盘")
+    {
+        (
+            "cas_io_exhausted",
+            "磁盘或 CAS 空间不足；请调大 flush_every（4K 建议 >= 2000）并开启 compact_intermediate: true",
+        )
+    } else if reason.contains("opacity") && reason.contains("0") {
+        ("zero_opacity", "有效透明度为 0，请增大 opacity 或 color.a")
+    } else if error_code == "invalid_argument" {
+        (
+            "invalid_argument",
+            "参数校验失败，请检查坐标、压感或字段类型",
+        )
+    } else if error_code == "precondition_failed" {
+        (
+            "precondition_failed",
+            "前置条件不满足，请检查图层、笔刷或画布状态",
+        )
+    } else {
+        ("other", "调用失败，请结合 sample_indices 检查原始入参")
+    }
+}
+
 fn build_failed_reasons(failed_calls: &[Value]) -> Value {
     if failed_calls.is_empty() {
         return json!([]);
     }
-    let mut grouped: std::collections::BTreeMap<(String, String), (usize, Vec<usize>)> =
+    struct Bucket {
+        count: usize,
+        size_min: Option<f64>,
+        size_max: Option<f64>,
+        indices: Vec<usize>,
+        hint: &'static str,
+        sample_reason: String,
+    }
+    let mut grouped: std::collections::BTreeMap<(String, String, String), Bucket> =
         std::collections::BTreeMap::new();
     for entry in failed_calls {
         let ec = entry
@@ -875,24 +924,75 @@ fn build_failed_reasons(failed_calls: &[Value]) -> Value {
             .and_then(Value::as_str)
             .unwrap_or(&ec)
             .to_owned();
+        let brush = entry
+            .get("brush")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let size = entry.get("size").and_then(Value::as_f64);
         let idx = entry.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-        let bucket = grouped.entry((ec, rs)).or_insert_with(|| (0, Vec::new()));
-        bucket.0 += 1;
-        if bucket.1.len() < 20 {
-            bucket.1.push(idx);
+        let (category, hint) = classify_failure_category(&ec, &rs);
+        let bucket = grouped
+            .entry((ec, brush, category.to_owned()))
+            .or_insert_with(|| {
+                let short_reason: String = rs.chars().take(120).collect();
+                Bucket {
+                    count: 0,
+                    size_min: None,
+                    size_max: None,
+                    indices: Vec::new(),
+                    hint,
+                    sample_reason: short_reason,
+                }
+            });
+        bucket.count += 1;
+        if let Some(sz) = size {
+            bucket.size_min = Some(bucket.size_min.map_or(sz, |m| m.min(sz)));
+            bucket.size_max = Some(bucket.size_max.map_or(sz, |m| m.max(sz)));
+        }
+        if bucket.indices.len() < 10 {
+            bucket.indices.push(idx);
         }
     }
-    let by_reason: Vec<Value> = grouped
-        .into_iter()
-        .map(|((ec, rs), (count, indices))| {
-            json!({
-                "error_code": ec,
-                "reason": rs,
-                "count": count,
-                "indices": indices,
-            })
-        })
-        .collect();
+    let mut entries: Vec<_> = grouped.into_iter().collect();
+    entries.sort_by_key(|a| std::cmp::Reverse(a.1.count));
+
+    // Cap serialized output to <= 2048 bytes to protect MCP / LLM context windows.
+    const MAX_JSON_BYTES: usize = 2048;
+    let mut by_reason: Vec<Value> = Vec::new();
+    let mut total_bytes = 2usize; // "[]"
+    let mut omitted_groups = 0usize;
+    for ((ec, brush, category), b) in entries {
+        let mut obj = json!({
+            "error_code": ec,
+            "category": category,
+            "reason": b.sample_reason,
+            "count": b.count,
+            "indices": b.indices,
+            "sample_indices": b.indices,
+            "hint": b.hint,
+        });
+        if !brush.is_empty() {
+            obj["brush"] = json!(brush);
+        }
+        if let (Some(lo), Some(hi)) = (b.size_min, b.size_max) {
+            obj["size_range"] = json!([(lo * 10.0).round() / 10.0, (hi * 10.0).round() / 10.0]);
+        }
+        let encoded_len = serde_json::to_string(&obj).map(|s| s.len()).unwrap_or(256);
+        if !by_reason.is_empty() && total_bytes + encoded_len + 80 > MAX_JSON_BYTES {
+            omitted_groups += 1;
+            continue;
+        }
+        total_bytes += encoded_len + 1;
+        by_reason.push(obj);
+    }
+    if omitted_groups > 0 {
+        by_reason.push(json!({
+            "category": "truncated",
+            "omitted_groups": omitted_groups,
+            "hint": "已按 2KB 上限截断剩余低频错误分组",
+        }));
+    }
     json!(by_reason)
 }
 
@@ -1228,6 +1328,34 @@ pub(super) fn write_batch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Val
     Ok(response)
 }
 
+/// ENG-01: Read current process RSS in MiB (best-effort on Linux via `/proc/self/statm`).
+pub(super) fn current_process_rss_mb() -> f64 {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(statm) = std::fs::read_to_string("/proc/self/statm") {
+            if let Some(pages) = statm
+                .split_whitespace()
+                .nth(1)
+                .and_then(|s| s.parse::<u64>().ok())
+            {
+                return ((pages * 4096) as f64 / (1024.0 * 1024.0) * 10.0).round() / 10.0;
+            }
+        }
+    }
+    0.0
+}
+
+pub(super) fn write_progress_json_atomic(path: &std::path::Path, payload: &Value) {
+    let tmp = path.with_extension("progress.tmp");
+    if let Ok(bytes) = serde_json::to_vec_pretty(payload) {
+        if std::fs::write(&tmp, &bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        } else {
+            let _ = std::fs::write(path, &bytes);
+        }
+    }
+}
+
 /// Opt-3: 从本地 JSONL 文件流式逐行执行工具调用（绕过 stdio 单行体积限制，按块清理瞬态缓存）。
 pub(super) fn write_replay_jsonl(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     use std::io::BufRead as _;
@@ -1252,7 +1380,33 @@ pub(super) fn write_replay_jsonl(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let silent = optional_bool(args, "silent").unwrap_or(true);
     let wait_for_render = optional_bool(args, "wait_for_render").unwrap_or(false);
     let stop_on_error = optional_bool(args, "stop_on_error").unwrap_or(false);
-    let flush_every = optional_count(args, "flush_every")?.unwrap_or(500) as usize;
+    // BUG-04: Adaptive default flush_every (4K canvas >= 4M px defaults to 2000 strokes; smaller defaults to 1000)
+    // to prevent high-frequency snapshot / CAS disk explosion.
+    let doc_pixels = ctx
+        .workspace
+        .document(&ctx.doc_id)
+        .map(|d| u64::from(d.state().width) * u64::from(d.state().height))
+        .unwrap_or(0);
+    let default_flush = if doc_pixels >= 4_000_000 { 2000 } else { 1000 };
+    let flush_every = optional_count(args, "flush_every")?.unwrap_or(default_flush) as usize;
+    let compact_intermediate = optional_bool(args, "compact_intermediate").unwrap_or(false);
+    let progress_file = optional_str(args, "progress_file").map(std::path::PathBuf::from);
+    let total_file_lines: Option<usize> = if progress_file.is_some() {
+        std::fs::File::open(&path).ok().map(|f| {
+            std::io::BufReader::new(f)
+                .lines()
+                .map_while(std::result::Result::ok)
+                .filter(|l| {
+                    let t = l.trim();
+                    !t.is_empty() && !t.starts_with('#')
+                })
+                .count()
+        })
+    } else {
+        None
+    };
+    let mut last_progress_write = std::time::Instant::now();
+    const DIRTY_CACHE_FLUSH_BYTES: usize = 64 * 1024 * 1024;
 
     let changeset = Changeset::new_id();
     let prev_changeset = ctx.changeset.replace(changeset.clone());
@@ -1367,8 +1521,14 @@ pub(super) fn write_replay_jsonl(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         match call_outcome {
             Ok(_) => ok_count += 1,
             Err(error) => {
-                let entry = make_failed_call_entry(line_no, name, error_response(&error));
-                if failed_samples.len() < 50 {
+                let mut entry = make_failed_call_entry(line_no, name, error_response(&error));
+                if let Some(b) = arguments.get("brush").and_then(Value::as_str) {
+                    entry["brush"] = json!(b);
+                }
+                if let Some(sz) = arguments.get("size").and_then(Value::as_f64) {
+                    entry["size"] = json!(sz);
+                }
+                if failed_samples.len() < 20 {
                     failed_samples.push(entry.clone());
                 }
                 failed_calls.push(entry);
@@ -1377,11 +1537,65 @@ pub(super) fn write_replay_jsonl(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                 }
             }
         }
-        if flush_every > 0 && executed % flush_every == 0 {
-            if let Ok(doc) = ctx.workspace.document_mut(&ctx.doc_id) {
-                doc.clear_transient_caches();
+        if flush_every > 0 {
+            let need_flush = executed % flush_every == 0
+                || ctx
+                    .workspace
+                    .document(&ctx.doc_id)
+                    .map(|d| d.pixel_bytes() >= DIRTY_CACHE_FLUSH_BYTES)
+                    .unwrap_or(false);
+            if need_flush {
+                if let Ok(doc) = ctx.workspace.document_mut(&ctx.doc_id) {
+                    doc.clear_transient_caches();
+                }
             }
         }
+        if let Some(ref pf) = progress_file {
+            if last_progress_write.elapsed() >= std::time::Duration::from_secs(5) {
+                let elapsed_sec = started.elapsed().as_secs_f64();
+                let total = total_file_lines.unwrap_or(executed).max(1);
+                let rate = executed as f64 / elapsed_sec.max(0.001);
+                let eta_sec = ((total.saturating_sub(executed)) as f64 / rate.max(0.001)).max(0.0);
+                write_progress_json_atomic(
+                    pf,
+                    &json!({
+                        "phase": "replay_jsonl",
+                        "done_strokes": executed,
+                        "total_strokes": total,
+                        "ok_count": ok_count,
+                        "fail_count": failed_calls.len(),
+                        "percent": (((executed as f64 / total as f64) * 100.0).min(100.0) * 10.0).round() / 10.0,
+                        "elapsed_sec": (elapsed_sec * 10.0).round() / 10.0,
+                        "eta_sec": (eta_sec * 10.0).round() / 10.0,
+                        "rss_mb": current_process_rss_mb(),
+                    }),
+                );
+                last_progress_write = std::time::Instant::now();
+            }
+        }
+    }
+    if let Some(ref pf) = progress_file {
+        let elapsed_sec = started.elapsed().as_secs_f64();
+        write_progress_json_atomic(
+            pf,
+            &json!({
+                "phase": "completed",
+                "done_strokes": executed,
+                "total_strokes": total_file_lines.unwrap_or(executed),
+                "ok_count": ok_count,
+                "fail_count": failed_calls.len(),
+                "percent": 100.0,
+                "elapsed_sec": (elapsed_sec * 10.0).round() / 10.0,
+                "eta_sec": 0.0,
+                "rss_mb": current_process_rss_mb(),
+            }),
+        );
+    }
+
+    // PERF-02: Automatically trim transient/historical tile caches after replay completes
+    // so the same process can proceed directly to export_timelapse without OOM.
+    if let Ok(doc) = ctx.workspace.document_mut(&ctx.doc_id) {
+        doc.clear_transient_caches();
     }
 
     ctx.changeset = prev_changeset;
@@ -1389,6 +1603,18 @@ pub(super) fn write_replay_jsonl(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     ctx.set_wait_for_render(prev_wait);
 
     let fail_count = failed_calls.len();
+    let compacted_blobs = if compact_intermediate && fail_count == 0 {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        ctx.workspace
+            .collect_garbage_with_ttl(now_ms, 0)
+            .map(|(report, _)| report.deleted.len())
+            .unwrap_or(0)
+    } else {
+        0
+    };
     let head = ctx
         .workspace
         .document(&ctx.doc_id)
@@ -1403,6 +1629,8 @@ pub(super) fn write_replay_jsonl(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         "fail_count": fail_count,
         "all_ok": fail_count == 0,
         "head": head,
+        "flush_every": flush_every,
+        "compacted_blobs": compacted_blobs,
         "elapsed_ms": started.elapsed().as_millis() as u64,
         "failure_summary": build_failure_summary(&failed_calls),
         "failed_reasons": build_failed_reasons(&failed_calls),

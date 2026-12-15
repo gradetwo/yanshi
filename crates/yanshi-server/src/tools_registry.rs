@@ -927,7 +927,9 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("label", String, false, "笔迹标签（部位名，如「鼻子-轮廓」）⇒ 记进原子并可由 get_atom 读回；缺省不记"),
             param!("group_id", String, false, "组标识：一组笔共享一个 id ⇒ 用 revert_group 整组撤销（不给则不成组）"),
             param!("override_mode", String, false, "brush_params 覆盖模式：base（缺省，仅改 base_value 并在回执 brush_params_report 提示被预设曲线调制的字段）/ force（清除 .myb 内部输入曲线，强制按给定数值固定生效）"),
-            param!("protect_highlights", Number, false, "原生留白液高光保护阈值（0～1，如 0.85 表示画布亮度 ≥ 0.85 的纸底高光区自动留白不落墨，附带 0.06 柔和羽化；缺省 0 关闭）"),
+            param!("protect_highlights", Number, false, "原生留白液高光保护阈值（0～1，如 0.85 表示亮度 ≥ 0.85 的高光区自动留白不落墨，附带 0.06 柔和羽化；缺省 0 关闭）"),
+            param!("protect_highlights_scope", String, false, "高光保护作用域：painted_only（缺省，仅保护目标图层已绘制像素 layer_alpha > 0.05 的高光，不误伤空白浅色纸底）/ composite（按整幅合成画布含纸底亮度保护）"),
+            param!("min_dab_guarantee", Boolean, false, "短路径顿笔/点厾兜底：开启后若整笔因路径短于 dab 间距而未落下任何像素，自动在路径中点按当前压感强制落下 1 枚有效 dab（缺省 false）"),
         ]),
     tool!("smart_fill", Core, true, "智能填充：一笔一笔画出带人味的排线填充，替代 fill_region 的塑料感。输入形状 + 主方向，自动生成平行排线（带方向抖动），每条线用 hand_tremor + pressure_shape 保证自然。三种模式：hatch（单向排线）、cross_hatch（交叉）、contour（沿轮廓收缩）。 **⇒ `cross_hatch` 的排线是**真的画出来了**（笔触分两组角度，实测 0° 与 140–150° 两个峰）；看不见排线通常不是几何问题，而是**笔刷的单笔 alpha 太低** ⇒ 多笔叠加后只剩平均色 ⇒ 要看见排线请用不透明笔（如 `100%_Opaque.myb`）或减少叠笔。", &[
             param!("shape", Object, true, "形状：{\"type\":\"rect\",\"x\":100,\"y\":100,\"w\":200,\"h\":150} 或 {\"type\":\"circle\",\"cx\":200,\"cy\":200,\"r\":80} 或 {\"type\":\"polygon\",\"points\":[[x,y],...]} 或 {\"type\":\"path\",\"d\":\"M…Z\"}（path 也可给 subpaths 数组；缺 type 但带 d/subpaths 时按 path 解析）；可选 \"holes\"（[[[x,y],...]] 或子形状数组）挖孔"),
@@ -1183,6 +1185,10 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("hold_end_sec", Number, false, "视频末尾定格展示成品的秒数（0..30，缺省 0；推荐 2.0）"),
             param!("resume_from_frame", Integer, false, "断点续导起始帧索引（缺省 0；跳过前面已编码帧的缩放与写盘，保留完整画布状态）"),
             param!("show_cursor", Boolean, false, "true ⇒ 在活动作画帧叠加轻量笔尖指示环与微运笔残影（末尾定格帧自动隐藏）；缺省 false"),
+            param!("cursor_style", String, false, "笔尖光标样式：auto（缺省，按当前笔刷类别自动选择拟真轮廓）/ brush_silhouette（拟真笔尖轮廓并随运笔切线旋转）/ ring（极简双色圆环）"),
+            param!("resume", String, false, "断点续导模式：auto（若同路径 .part.mp4 有效，自动检测已写入帧数并无损续编合并）/ off（缺省，从头编码）"),
+            param!("streaming", Boolean, false, "单向流式低内存重放模式（缺省 true，自动限制瞬态缓存将 4K 导出峰值内存压至可控范围）"),
+            param!("progress_file", String, false, "可选进度文件路径：每 5 秒原子写入一次 JSON 状态（done_frames / total_frames / eta_sec / rss_mb）"),
         ]),
     tool!("try_stroke", Core, false, "试一笔：算出这一笔的效果但**不写入文档**（不产生原子、不改 seq、不改文件）⇒ 看一眼满意再 commit", &[
             param!("layer_id", String, false, "落在哪个图层（只用于取该图的上下文，不写入）；无 `based_on` 时必填"),
@@ -1308,7 +1314,9 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("silent", Boolean, false, "是否静默执行不返回单步预览图（缺省 true）"),
             param!("wait_for_render", Boolean, false, "是否等待每步渲染完成（缺省 false）"),
             param!("stop_on_error", Boolean, false, "遇到首个失败行是否立即停止（缺省 false）"),
-            param!("flush_every", Integer, false, "每执行多少行主动清理一次瞬态渲染缓存（缺省 500，0 表示不自动清理）"),
+            param!("flush_every", Integer, false, "每执行多少行主动清理一次瞬态渲染缓存（自适应缺省：4K≥400万像素为 2000，其余为 1000；或脏缓存超过 64MB 自动触发；0 表示不自动清理）"),
+            param!("compact_intermediate", Boolean, false, "正常完成（0 失败）时是否自动清理多余中间孤儿块以压缩磁盘占用（缺省 false）"),
+            param!("progress_file", String, false, "可选进度文件路径：每 5 秒原子写入一次 JSON 状态（done_strokes / total_strokes / eta_sec / rss_mb）"),
         ]),
     tool!("reference_trace_region", Study, false, "只读参考图分析：给定一幅参考图像 PNG 与一块显式掩膜（掩膜 PNG 或多边形二选一），返回掩膜内最大连通域的中轴直径路径、逐点半径、分层 RDP 中心线（细层＋只作 block-in 的粗层）、结构张量场角度与掩膜内平均色。不接受 doc_id／layer_id，不读不写任何文档。掩膜须由调用方显式给出——工具不做颜色分割；不输出接缝与压感映射（皆未经验证或已证伪）。逐点半径仅量级参考，分叉迂回处噪声大；中轴端点按半径内收；宽平区域骨架端点不稳定。", &[
             param!("image_path", String, true, "参考图像 PNG 路径（相对 --root；必须落在工作区根目录内；只接受 8 位非交错 RGB/RGBA PNG）"),

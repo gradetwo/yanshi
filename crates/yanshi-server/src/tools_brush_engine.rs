@@ -1211,12 +1211,23 @@ pub(super) fn apply_brush_params_with_mode(
             .get("_override_mode")
             .and_then(Value::as_str)
             .is_some_and(|m| matches!(m, "force" | "replace"));
+    // BUG-01: When `_explicit_keys` is present, `override_mode: "force"` only clears curves on
+    // keys explicitly passed by the caller in `brush_params`, preserving preset shape/pressure curves
+    // (such as elliptical_dab_ratio, hardness) on intent-derived or unpassed settings.
+    let explicit_keys: Option<std::collections::HashSet<&str>> = object
+        .get("_explicit_keys")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect());
     let mut applied = 0usize;
     let mut curve_modulated_keys = Vec::new();
     for (key, value) in object {
-        if key == "_override_mode" {
+        if key == "_override_mode" || key == "_explicit_keys" || key == "_min_dab_guarantee" {
             continue;
         }
+        let force_this_key = effective_force
+            && explicit_keys
+                .as_ref()
+                .is_none_or(|set| set.contains(key.as_str()));
         let number = value
             .as_f64()
             .ok_or_else(|| err_detail!(InvalidArgument, format!("brush_params.{key} 必须是数值")))?
@@ -1225,7 +1236,7 @@ pub(super) fn apply_brush_params_with_mode(
             for name in group {
                 if let Some(setting) = hokusai::BrushSetting::from_cname(name) {
                     let scaled = number * alias_scale(key, name);
-                    if effective_force {
+                    if force_this_key {
                         brush.set(setting, hokusai::SettingValue::constant(scaled));
                     } else {
                         if !brush.get(setting).inputs.is_empty() {
@@ -1240,7 +1251,7 @@ pub(super) fn apply_brush_params_with_mode(
         }
         match hokusai::BrushSetting::ALL.iter().find(|s| s.cname() == key) {
             Some(setting) => {
-                if effective_force {
+                if force_this_key {
                     brush.set(*setting, hokusai::SettingValue::constant(number));
                 } else {
                     if !brush.get(*setting).inputs.is_empty() {
@@ -1415,10 +1426,20 @@ pub(super) fn merge_intent_brush_params(args: &Value) -> Result<Option<Value>> {
             map.insert("smudge_transparency".to_string(), json!(0.0));
         }
     }
+    let has_intent_keys = !map.is_empty();
     if let Some(obj) = args.get("brush_params").and_then(Value::as_object) {
+        let mut explicit = Vec::new();
         for (k, v) in obj {
+            if k != "_override_mode" && k != "_explicit_keys" {
+                explicit.push(Value::String(k.clone()));
+            }
             map.insert(k.clone(), v.clone());
         }
+        if has_intent_keys {
+            map.insert("_explicit_keys".to_string(), Value::Array(explicit));
+        }
+    } else if has_intent_keys {
+        map.insert("_explicit_keys".to_string(), Value::Array(Vec::new()));
     }
     if map.is_empty() {
         Ok(None)
