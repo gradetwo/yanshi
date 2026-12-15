@@ -147,7 +147,7 @@ make help       # every target
 
 The project is MIT (see `LICENSE`), with two notable exceptions and additions.
 
-`assets/brushes` holds 196 brushes from **mypaint-brushes 2.0.2**, which is **CC0 1.0**; the upstream `COPYING` is kept
+`assets/brushes` holds 200 brushes from **mypaint-brushes 2.0.2**, which is **CC0 1.0**; the upstream `COPYING` is kept
 there as `LICENSE-CC0.txt`.
 
 Paper and canvas grain assets are being sourced from CC0 providers rather than from MyPaint's own assets, whose

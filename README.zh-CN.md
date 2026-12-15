@@ -118,7 +118,7 @@ make help       # 全部目标
 
 本项目主体是 **MIT**（见 `LICENSE` ✓），但有两处重要的补充与例外 ✓。
 
-`assets/brushes` ✓：**196 支**来自 **mypaint-brushes 2.0.2** 的笔刷 ✓，该包是 **CC0 1.0** ✓；
+`assets/brushes` ✓：**200 支**来自 **mypaint-brushes 2.0.2** 的笔刷 ✓，该包是 **CC0 1.0** ✓；
 上游 `COPYING` 一并保留为 `LICENSE-CC0.txt` ✓。
 
 纸张/画布纹理改从 **CC0** 来源取材 ✓，不再用 MyPaint 自带那份 ✗ ——

@@ -73,6 +73,12 @@ const params = new URLSearchParams(location.search);
 window.yanshiStats.docId = params.get("doc");
 window.yanshiStats.token = params.get("token");
 const DEBUG = params.get("debug") === "1";
+function pushBlitLog(entry) {
+  if (!DEBUG) return;
+  const arr = (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []);
+  arr.push(entry);
+  if (arr.length > 40) arr.splice(0, arr.length - 40);
+}
 const state = {
   docId: params.get("doc") || "default",
   token: params.get("token") || "",
@@ -770,11 +776,10 @@ function syncOverlayGeometry() {
 }
 
 function sizeBoards(width, height) {
-    (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+    pushBlitLog({
       reason: "enter sizeBoards", area: -1, at: Math.round(performance.now()),
       serverInk: -1, canvasInk: -1,
     });
-    window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
   const changed = board.width !== width || board.height !== height;
   if (changed) {
     window.yanshiStats.sizeBoardClears = (window.yanshiStats.sizeBoardClears || 0) + 1;
@@ -782,11 +787,10 @@ function sizeBoards(width, height) {
       from: [board.width, board.height], to: [width, height] };
     board.width = width;   // reset of the backing store follows
     board.height = height;
-    (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+    pushBlitLog({
       reason: "assign board size", area: -1, at: Math.round(performance.now()),
       serverInk: -1, canvasInk: -1,
     });
-    window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
     overlay.width = width;
     overlay.height = height;
     kernel.width = width;
@@ -794,22 +798,19 @@ function sizeBoards(width, height) {
     const background = state.backgroundCss || "#ffffff";
     ctx.fillStyle = background;
     ctx.fillRect(0, 0, width, height);
-    (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+    pushBlitLog({
       reason: "clear ctx.fillRect", area: -1, at: Math.round(performance.now()),
       serverInk: -1, canvasInk: -1,
     });
-    window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
     octx.clearRect(0, 0, width, height);
-    (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+    pushBlitLog({
       reason: "clear octx.clearRect", area: -1, at: Math.round(performance.now()),
       serverInk: -1, canvasInk: -1,
     });
-    window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
-    (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+    pushBlitLog({
       reason: "erase sizeBoards " + width + "x" + height, area: width * height,
       at: Math.round(performance.now()), serverInk: -1, canvasInk: -1,
     });
-    window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
   }
   state.viewport.w = width;
   state.viewport.h = height;
@@ -1731,56 +1732,49 @@ async function blitServerBox(bbox) {
   const w = Math.round(x1 - x0);
   const h = Math.round(y1 - y0);
   if (w <= 0 || h <= 0) {
-    (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+    pushBlitLog({
       reason: "empty-clip " + JSON.stringify([x0, y0, w, h]), area: w * h,
       at: Math.round(performance.now()), serverInk: -1, canvasInk: -1,
     });
-    window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
     return 0;
   }
   await settleFrames();
-  (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+  pushBlitLog({
     reason: "fetch: call render_region", area: -1, at: Math.round(performance.now()),
     serverInk: -1, canvasInk: -1,
   });
-  window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
   const value = await callTool(
     "render_region",
     { region: { x: x0, y: y0, w, h }, raw: true },
     { refresh: false },
   );
-  (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+  pushBlitLog({
     reason: "fetch: got region url", area: -1, at: Math.round(performance.now()),
     serverInk: -1, canvasInk: -1,
   });
-  window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
   const url = value.raw_url || value.thumb_url;
   if (!url) {
-    (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+    pushBlitLog({
       reason: "no-url " + JSON.stringify([x0, y0, w, h]), area: w * h,
       at: Math.round(performance.now()), serverInk: -1, canvasInk: -1,
     });
-    window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
     return 0;
   }
-  (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+  pushBlitLog({
     reason: "fetch: downloading bytes", area: -1, at: Math.round(performance.now()),
     serverInk: -1, canvasInk: -1,
   });
-  window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
   const bytes = new Uint8ClampedArray(await fetchOrLocal(api(url)).then((r) => r.arrayBuffer()));
-  (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+  pushBlitLog({
     reason: "fetch: bytes downloaded", area: -1, at: Math.round(performance.now()),
     serverInk: -1, canvasInk: -1,
   });
-  window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
   if (bytes.length < w * h * 4) {
-    (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+    pushBlitLog({
       reason: "short-bytes " + bytes.length + "/" + (w * h * 4),
       area: w * h, at: Math.round(performance.now()),
       serverInk: -1, canvasInk: -1,
     });
-    window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
     return 0;
   }
   let serverInk = 0;
@@ -1798,23 +1792,21 @@ async function blitServerBox(bbox) {
     }
     if (canvasInk > 0 && !serverBlitForceBlank) {
       window.yanshiStats.blankBlitsSkipped = (window.yanshiStats.blankBlitsSkipped || 0) + 1;
-      (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+      pushBlitLog({
         reason: "skipped-blank-over-ink " + JSON.stringify([x0, y0, w, h]),
         area: w * h,
         at: Math.round(performance.now()),
         serverInk,
         canvasInk,
       });
-      window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
       return 0;
     }
     if (canvasInk > 0 && serverBlitForceBlank) {
-      (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+      pushBlitLog({
         reason: "applied-authoritative-blank " + JSON.stringify([x0, y0, w, h]),
         area: w * h, at: Math.round(performance.now()),
         serverInk, canvasInk,
       });
-      window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
     }
   }
   serverBlitForceBlank = false;
@@ -1823,11 +1815,10 @@ async function blitServerBox(bbox) {
     const knownSeq = Number(window.yanshiStats.serverHead || state.localSeq || 0);
     if (patchSeq > 0 && knownSeq > 0 && patchSeq < knownSeq) {
       window.yanshiStats.staleBlitsSkipped = (window.yanshiStats.staleBlitsSkipped || 0) + 1;
-      (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+      pushBlitLog({
         reason: "skipped-stale " + patchSeq + "<" + knownSeq + " " + JSON.stringify([x0, y0, w, h]),
         area: w * h, at: Math.round(performance.now()), serverInk, canvasInk: -1,
       });
-      window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
       return 0;
     }
   }
@@ -1840,23 +1831,21 @@ async function blitServerBox(bbox) {
     for (let i = 0; i < back.length; i += 4) {
       if (back[i + 3] > 32 && !(back[i] > 245 && back[i + 1] > 245 && back[i + 2] > 245)) landed += 1;
     }
-    (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+    pushBlitLog({
       reason: "landed " + landed + "/" + serverInk, area: w * h,
       at: Math.round(performance.now()), serverInk, canvasInk: landed,
     });
-    window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
   }
   window.yanshiStats.serverBlits = (window.yanshiStats.serverBlits || 0) + 1;
   window.yanshiStats.lastServerBlitArea = w * h;
   window.yanshiStats.lastArea = w * h;
   window.yanshiStats.lastServerBlitReason = "box " + JSON.stringify([x0, y0, w, h]);
-  (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+  pushBlitLog({
     reason: window.yanshiStats.lastServerBlitReason,
     area: w * h,
     at: Math.round(performance.now()),
     serverInk,
   });
-  window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
   return w * h;
 }
 
@@ -1898,11 +1887,10 @@ function queueServerBlit(bbox = null, options = {}) {
   serverBlitBusy = true;
   serverBlitChain = blitServerViewport()
     .catch((error) => {
-      (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+      pushBlitLog({
         reason: "threw " + String((error && error.message) || error),
         area: -1, at: Math.round(performance.now()), serverInk: -1, canvasInk: -1,
       });
-      window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
       window.yanshiStats.blitErrors = (window.yanshiStats.blitErrors || 0) + 1;
     })
     .finally(() => {
@@ -1924,12 +1912,11 @@ async function blitServerViewport() {
   serverBlitBox = null;
   serverBlitWhole = false;
   window.yanshiStats.lastServerBlitReason = "viewport";
-  (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+  pushBlitLog({
     reason: "viewport",
     area: 0,
     at: Math.round(performance.now()),
   });
-  window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
   const { x, y, w, h } = state.viewport;
   return blitServerBox([x, y, w, h]);
 }
@@ -6674,11 +6661,10 @@ function smoothEnabled() {
 function redraw() {
   syncOverlayGeometry();
   octx.clearRect(0, 0, overlay.width, overlay.height);
-  (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+  pushBlitLog({
     reason: "clear octx.clearRect", area: -1, at: Math.round(performance.now()),
     serverInk: -1, canvasInk: -1,
   });
-  window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
   redrawSourceMark();
   drawSelectionBox();
   drawSelectionOutline();
@@ -6749,16 +6735,23 @@ function localPoint(event) {
     state.lastPointerUpViewport = { x: state.viewport.x, y: state.viewport.y };
   }
   const rect = localPointRect;
-  const pressure = event.pointerType === "pen" && typeof event.pressure === "number"
-    ? Math.max(0, Math.min(1, event.pressure))
-    : null;
+  const hasRealPressure =
+    typeof event.pressure === "number" &&
+    (event.pointerType === "pen" ||
+      (event.pointerType === "touch" && event.pressure > 0 && event.pressure !== 0.5));
+  const pressure = hasRealPressure ? Math.max(0, Math.min(1, event.pressure)) : null;
   const docW = Number(state.docSize && state.docSize.w) > 0 ? Number(state.docSize.w) : board.width;
   const docH = Number(state.docSize && state.docSize.h) > 0 ? Number(state.docSize.h) : board.height;
-  return {
+  const pt = {
     x: state.viewport.x + (event.clientX - rect.left) * docW / rect.width,
     y: state.viewport.y + (event.clientY - rect.top) * docH / rect.height,
     pressure: pressure,
   };
+  if (event.pointerType === "pen" && typeof event.tiltX === "number" && typeof event.tiltY === "number") {
+    pt.tiltX = event.tiltX;
+    pt.tiltY = event.tiltY;
+  }
+  return pt;
 }
 
 let pendingStroke = null;
@@ -8239,18 +8232,27 @@ async function paintLiveFrame() {
 
 board.addEventListener("pointermove", (event) => {
   if (state.dragging !== event.pointerId) return;
-  const point = localPoint(event);
+  const coalesced =
+    typeof event.getCoalescedEvents === "function" ? event.getCoalescedEvents() : null;
+  const samples = coalesced && coalesced.length > 0 ? coalesced : [event];
+  const point = localPoint(samples[samples.length - 1]);
   if (state.tool === MOVE_LAYER_TOOL) {
     state.points = layerMoveState ? [layerMoveState.start, point] : [point];
     redraw();
     return;
   }
   if (state.tool === "medium_dab" && mediumStrokeState) {
-    const last = mediumStrokeState.points[mediumStrokeState.points.length - 1];
-    const gap = Math.hypot(point.x - last.x, point.y - last.y);
     const spacing = Math.max(1, (Number($("size").value) || 6) / 8);
-    if (gap >= spacing) {
-      mediumStrokeState.points.push(point);
+    let added = false;
+    for (const ev of samples) {
+      const sp = localPoint(ev);
+      const last = mediumStrokeState.points[mediumStrokeState.points.length - 1];
+      if (Math.hypot(sp.x - last.x, sp.y - last.y) >= spacing) {
+        mediumStrokeState.points.push(sp);
+        added = true;
+      }
+    }
+    if (added) {
       state.points = mediumStrokeState.points.slice();
       redraw();
     }
@@ -8264,11 +8266,10 @@ board.addEventListener("pointermove", (event) => {
       const [x, y, w, h] = moveState.bbox;
       const topLeft = toCanvas({ x: x + dx, y: y + dy });
       octx.clearRect(0, 0, overlay.width, overlay.height);
-      (window.yanshiStats.blitLog = window.yanshiStats.blitLog || []).push({
+      pushBlitLog({
         reason: "clear octx.clearRect", area: -1, at: Math.round(performance.now()),
         serverInk: -1, canvasInk: -1,
       });
-      window.yanshiStats.blitLog = window.yanshiStats.blitLog.slice(-40);
       octx.save();
       octx.strokeStyle = "#4a7dff";
       octx.lineWidth = 1;
@@ -8280,8 +8281,11 @@ board.addEventListener("pointermove", (event) => {
   }
   const TWO_CORNER_TOOLS = new Set(["rect", "ellipse", "select_rect", "mask_rect", "mask_ellipse",
                                     "mask_linear_gradient", "mask_radial_gradient"]);
-  if (TWO_CORNER_TOOLS.has(state.tool)) state.points = [state.points[0], point];
-  else state.points.push(point);
+  if (TWO_CORNER_TOOLS.has(state.tool)) {
+    state.points = [state.points[0], point];
+  } else {
+    for (const ev of samples) state.points.push(localPoint(ev));
+  }
   if (liveStroke) octx.clearRect(0, 0, overlay.width, overlay.height);
   if (!liveStroke && pendingStroke && state.points.length >= 2 &&
       !RETOUCH_TOOLS.has(state.tool) && !MASK_BRUSH_TOOLS.has(state.tool)) {

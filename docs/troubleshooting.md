@@ -80,6 +80,8 @@ args = ["--root", "/Users/you/paint", "--doc", "mydoc"]
 | `YANSHI_TOKEN_TTL_SECS` | unset (no expiry) | Default TTL in seconds for newly issued capability tokens. |
 | `YANSHI_FSYNC` | `0` | Set to `1` / `true` to fsync after every atom append. |
 | `YANSHI_BELOW_SIG_GROUPS` | `2` | Max cached below-layer composite groups (each 4K group ≈ 256 MiB). |
+| `YANSHI_MAX_UPLOAD_BYTES` | `268435456` (256 MiB) | Max local/URL import & package size (HTTP request body limit is 32 MiB; both are reported in `/health`). |
+| `YANSHI_WS_IDLE_TIMEOUT_SECS` | `300` | WebSocket idle read timeout in seconds (server sends Ping heartbeats every 30s). |
 | `YANSHI_BATCH_RSS_LIMIT_MB` | `4096` | RSS watermark in MiB where long `batch` calls pause gracefully. |
 | `YANSHI_GPU` / `--gpu` | `auto` | GPU compositing mode (`auto`, `on`, `off`). |
 
