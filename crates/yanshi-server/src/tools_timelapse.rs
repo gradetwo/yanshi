@@ -345,9 +345,37 @@ fn extract_hex64(text: &str) -> Vec<String> {
     found
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn replay_frames(
     atoms: &[Atom],
+    store: std::sync::Arc<dyn yanshi_core::BlobStore>,
+    settings: DocumentSettings,
+    scratch_id: &str,
+    capture_counts: &BTreeSet<usize>,
+    out_w: u32,
+    out_h: u32,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    on_progress: &mut dyn FnMut(usize, usize),
+    sink: &mut dyn FnMut(&[u8]) -> Result<()>,
+) -> Result<ReplayOutcome> {
+    replay_frames_owned(
+        atoms.to_vec(),
+        store,
+        settings,
+        scratch_id,
+        capture_counts,
+        out_w,
+        out_h,
+        cancel,
+        on_progress,
+        sink,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replay_frames_owned(
+    atoms: Vec<Atom>,
     store: std::sync::Arc<dyn yanshi_core::BlobStore>,
     settings: DocumentSettings,
     scratch_id: &str,
@@ -368,7 +396,8 @@ fn replay_frames(
         render_ms: 0,
         shrink_ms: 0,
     };
-    let blob_classes = classify_blob_refs(atoms);
+    let blob_classes = classify_blob_refs(&atoms);
+    let total_atoms = atoms.len();
     let mut missing_body_hashes: std::collections::HashSet<String> =
         std::collections::HashSet::new();
     let mut missing_derived_hashes: std::collections::HashSet<String> =
@@ -377,20 +406,23 @@ fn replay_frames(
     let mut pending: Option<Bbox> = None;
     let mut pending_full = true;
     let mut segment: Vec<Atom> = Vec::new();
+    let mut segment_kinds: Vec<&'static str> = Vec::new();
     let mut segment_start = 0usize;
     let mut apply_ns: u128 = 0;
     let mut render_ns: u128 = 0;
-    for (index, atom) in atoms.iter().enumerate() {
+    for (index, atom) in atoms.into_iter().enumerate() {
         if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
             return Err(crate::tools::err_detail!(Conflict, "过程视频导出已取消"));
         }
         let committed = index + 1;
-        segment.push(atom.clone());
+        segment_kinds.push(atom.kind.as_str());
+        segment.push(atom);
         let is_capture = capture_counts.contains(&committed);
-        let is_last = index + 1 == atoms.len();
+        let is_last = index + 1 == total_atoms;
         if !is_capture && !is_last {
             continue;
         }
+        let kinds = std::mem::take(&mut segment_kinds);
         let t_apply = std::time::Instant::now();
         let committed_result = scratch.commit_segment_as(
             std::mem::take(&mut segment),
@@ -402,7 +434,7 @@ fn replay_frames(
             Ok(result) => {
                 for (offset, seg_outcome) in result.atoms.iter().enumerate() {
                     let atom_committed = segment_start + offset + 1;
-                    let atom_kind = atoms[segment_start + offset].kind.as_str();
+                    let atom_kind = kinds.get(offset).copied().unwrap_or("unknown");
                     match &seg_outcome.error {
                         Some(error) => {
                             outcome.warnings.push(format!(
@@ -620,7 +652,7 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
             .name(format!("yanshi-timelapse-{bg_job_id}"))
             .spawn(move || {
                 let outcome = encode_timelapse_to_disk(
-                    &atoms,
+                    atoms,
                     store,
                     settings,
                     &bg_doc_id,
@@ -695,7 +727,7 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         }
     };
     let result = match encode_timelapse_to_disk(
-        &atoms,
+        atoms,
         store,
         settings,
         &doc_id,
@@ -733,7 +765,7 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
 
 #[allow(clippy::too_many_arguments)]
 fn encode_timelapse_to_disk(
-    atoms: &[Atom],
+    atoms: Vec<Atom>,
     store: std::sync::Arc<dyn yanshi_core::BlobStore>,
     settings: DocumentSettings,
     doc_id: &str,
@@ -755,7 +787,7 @@ fn encode_timelapse_to_disk(
 ) -> Result<Value> {
     let mut sink = FfmpegSink::spawn(&ffmpeg_args(out_w, out_h, fps, crf, tmp_path))?;
     let mut write_frame = |rgb: &[u8]| sink.write_frame(rgb);
-    let outcome = replay_frames(
+    let outcome = replay_frames_owned(
         atoms,
         store,
         settings,
