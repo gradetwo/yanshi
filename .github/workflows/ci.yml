@@ -42,12 +42,23 @@ on:
     # **为什么 tag 不必再跑** ✓：tag 指向的提交**必然已经在分支上跑过 CI** ✓
     #（tag 就是"给已验证的提交贴标签" ✓）⇒ 重复跑**不增加任何保证** ✗，只占 runner ✓。
     # 只跑分支推送：写 branches 通配则 tag 推送不触发（tag 由 release/pwa 处理）。
-    branches: ['**']
+    # 2026-12-15 CI optimization: push runs only on main; branch work is
+    # covered by pull_request runs. Previously every branch push plus its PR
+    # ran the full suite twice on the same commit.
+    branches: [main]
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
       - 'scripts/criteria-known-red.txt'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'scripts/criteria-known-red.txt'
+  # Weekly full run: beta toolchain, gpu-feature and brush-parity jobs are
+  # gated to schedule/dispatch/PR below instead of every push.
+  schedule:
+    - cron: '0 3 * * 1'
   workflow_dispatch:
 
 env:
