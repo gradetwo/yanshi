@@ -2146,7 +2146,10 @@ pub(super) fn paint_brush(
     // so blank transparent pixels are never mixed into pale/white spots or bleached washes;
     // otherwise scale effective_smudge = smudge * sampled_alpha.
     let mut skip_smudge = false;
-    if reads_canvas && !brush_is_pure_eraser(&brush) {
+    let caller_overrode_smudge = brush_params
+        .and_then(Value::as_object)
+        .is_some_and(|map| map.contains_key("smudge"));
+    if reads_canvas && caller_overrode_smudge && !brush_is_pure_eraser(&brush) {
         let has_smudge = {
             let sv = brush.get(hokusai::BrushSetting::Smudge);
             sv.base_value > 0.0 || !sv.inputs.is_empty()

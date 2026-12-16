@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 fn allowlist() -> Vec<(&'static str, usize, &'static str)> {
     vec![
         (
-            "crates/yanshi-render/src/bitmap_tiles.rs",
+            "crates/yanshi-render/src/bitmap_tiles_tests.rs",
             6,
             "**`#[cfg(test)]` 里的 6 处 `Instant::now()`**（都在 `raster_patch_fixed_cost_splits_into_four_segments` \
              这一条测试里，做四段分段计时：索引/分块/装配/解码与位块拷贝）—— **只在测试里、不进 wasm 目标代码** ✓。\
@@ -12,7 +12,7 @@ fn allowlist() -> Vec<(&'static str, usize, &'static str)> {
         ),
 
         (
-            "crates/yanshi-render/src/brush.rs",
+            "crates/yanshi-render/src/brush_tests.rs",
             1,
             "`#[cfg(test)] mod dab_cache_ab` 里的 1 处 `Instant::now()`：\
              掩膜缓存的组件级 A/B 基准（4000 次盖章，量 YANSHI_DAB_CACHE 开／关的墙钟）；\
