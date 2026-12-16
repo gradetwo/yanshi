@@ -14,9 +14,9 @@
 **▶ 在线试用 — [yanshi-online.wangda.today](https://yanshi-online.wangda.today)** —— 同一套 Rust 内核
 以 WebAssembly 在你的浏览器里运行。免安装，打开即用。
 
-<p align="center">
-  <a href="web/showcase/painting-anime-girl.mp4"><img src="web/showcase/painting-anime-girl.webp" alt="动漫少女 · 绘画过程" width="280"></a> <a href="web/showcase/painting-classical.mp4"><img src="web/showcase/painting-classical.webp" alt="古典油画女子 · 绘画过程" width="280"></a> <a href="web/showcase/painting-portrait.mp4"><img src="web/showcase/painting-portrait.webp" alt="写实肖像 · 绘画过程" width="280"></a>
-</p>
+<table>
+<tr><td><a href="web/showcase/painting-anime-girl.mp4"><img src="web/showcase/painting-anime-girl.webp" alt="动漫少女 · 绘画过程" width="100%"></a></td><td><a href="web/showcase/painting-classical.mp4"><img src="web/showcase/painting-classical.webp" alt="古典油画女子 · 绘画过程" width="100%"></a></td><td><a href="web/showcase/painting-portrait.mp4"><img src="web/showcase/painting-portrait.webp" alt="写实肖像 · 绘画过程" width="100%"></a></td></tr>
+</table>
 
 <p align="center"><em>AI agent 用本引擎的 MCP 工具一笔一笔所绘。点击看完整视频。</em></p>
 
