@@ -160,7 +160,9 @@ pub(super) fn showcase_asset(state: &ServerState, file: &str) -> Response {
         || file.contains('\\')
         || !(file.ends_with(".png") || file.ends_with(".jpg") || file.ends_with(".mp4"))
     {
-        return crate::http::bad_request("非法展示文件名（只接受展示目录下的 *.png / *.jpg / *.mp4）");
+        return crate::http::bad_request(
+            "非法展示文件名（只接受展示目录下的 *.png / *.jpg / *.mp4）",
+        );
     }
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Some(root) = state.options.root.as_ref() {
