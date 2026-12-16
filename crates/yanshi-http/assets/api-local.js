@@ -547,7 +547,7 @@ const P2_TOOL_SPECS = {
   revert_group: [1, [["group_id","s",1]]],
   revert_to: [1, [["atom_id","s",1]]],
   revert_to_seq: [1, [["seq","i",1]]],
-  revoke_token: [1, [["token","s",1]]],
+  revoke_token: [1, [["token","s",0],["token_id","s",0]]],
   rotate_canvas: [1, [["degrees","n",1],["anchor","o",0],["anchor_name","s",0]]],
   sample_color: [0, [["x","n",1],["y","n",1]]],
   sample_colors: [0, [["points","a",1]]],

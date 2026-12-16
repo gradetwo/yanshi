@@ -177,8 +177,22 @@ fn feat_3_preview_canvas_and_inspect_region() {
 
 #[test]
 fn opt_3_replay_jsonl_streams_and_reports_failures() {
-    let (mut ws, doc_id) = setup_doc(200, 200);
+    let tmp_dir = std::env::temp_dir().join(format!("yanshi_wave_c_replay_{}", std::process::id()));
+    let _guard = TempCleanup(tmp_dir.clone());
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let mut ws = Workspace::with_file_store(&tmp_dir, DocumentSettings::default())
+        .expect("open workspace")
+        .with_assets_dir(Some(assets_dir()));
     let registry = ToolRegistry::full();
+    let doc_id = {
+        let mut ctx = ToolContext::new(&mut ws, "init", "test", "s-opt3");
+        let res = registry.call(
+            &mut ctx,
+            "new_document",
+            &json!({"width": 200, "height": 200}),
+        );
+        res["doc_id"].as_str().expect("doc_id").to_owned()
+    };
     let mut ctx = ToolContext::new(&mut ws, doc_id.as_str(), "test", "s-opt3");
 
     let layers = registry.call(&mut ctx, "list_layers", &json!({}));
@@ -187,9 +201,7 @@ fn opt_3_replay_jsonl_streams_and_reports_failures() {
         .expect("default layer_id")
         .to_owned();
 
-    let tmp_path =
-        std::env::temp_dir().join(format!("yanshi_wave_c_replay_{}.jsonl", std::process::id()));
-    let _guard = TempCleanup(tmp_path.clone());
+    let tmp_path = tmp_dir.join("replay.jsonl");
     let lines = [
         "# comment line should be ignored".to_owned(),
         "".to_owned(),
