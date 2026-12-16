@@ -322,9 +322,12 @@ if (existsSync(mcpBin)) {
   check("找得到 MCP 可执行文件（否则「两个面」缺一半）", false, mcpBin);
 }
 
-const toolPackagePath = join(freshRoot, "tool-surface-import.yanshi");
-writeFileSync(toolPackagePath, packageBytes);
 const serverC = await spawnFreshServer("tool");
+// import_project only reads packages inside the serving workspace root (or
+// its export dir), so the package must live under serverC's own root, not
+// under serverB's freshRoot.
+const toolPackagePath = join(serverC.root, "tool-surface-import.yanshi");
+writeFileSync(toolPackagePath, packageBytes);
 check("工具面用的服务端（又一个全新根目录）可用", serverC.base.length > 0, serverC.base || serverC.log.slice(0, 200));
 if (serverC.base) {
   const sessionDoc = await postJsonAt(serverC.base, "/api/documents?role=owner", {
