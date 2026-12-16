@@ -2400,16 +2400,14 @@ async function confirmDeleteDocument() {
   const error = $("deleteError");
   if (!docId) return;
   try {
-    let deleteToken = docId === state.docId ? (state.token || "") : "";
-    if (!deleteToken) {
-      const opened = await fetch("/api/documents", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ doc_id: docId }),
-      }).then((r) => r.json()).catch(() => null);
-      if (opened && opened.token) deleteToken = opened.token;
-      else if (state.token) deleteToken = state.token;
-    }
+    let deleteToken = "";
+    const opened = await fetch("/api/documents?role=owner", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ doc_id: docId }),
+    }).then((r) => r.json()).catch(() => null);
+    if (opened && opened.token) deleteToken = opened.token;
+    else if (docId === state.docId && state.token) deleteToken = state.token;
     const url =
       "/api/documents/" + encodeURIComponent(docId) + "?confirm=" + encodeURIComponent(docId) +
       (deleteToken ? "&token=" + encodeURIComponent(deleteToken) : "");

@@ -54,7 +54,7 @@ const B = "crit_delete_b";
 const C = "crit_delete_c";
 const D = "crit_delete_inuse";
 const MISSING = "crit_delete_never_existed";
-const tokenA = await makeDoc(A);
+const tokenA = await makeDoc(A, "owner");
 const tokenB = await makeDoc(B);
 await makeDoc(C);
 const tokenD = await makeDoc(D);
@@ -266,9 +266,9 @@ check(
 const S1 = "crit_delete_share_1";
 const S2 = "crit_delete_share_2";
 const OWNER = "crit_delete_only_1";
-const tokenS1 = await makeDoc(S1);
+const tokenS1 = await makeDoc(S1, "owner");
 const tokenS2 = await makeDoc(S2);
-const tokenOwner = await makeDoc(OWNER);
+const tokenOwner = await makeDoc(OWNER, "owner");
 const createLayerIn = (doc, token, layer) =>
   json(`/api/tools/create_layer?doc=${encodeURIComponent(doc)}&token=${encodeURIComponent(token)}`, {
     method: "POST",

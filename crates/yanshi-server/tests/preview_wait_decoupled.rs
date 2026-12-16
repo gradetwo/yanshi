@@ -550,7 +550,7 @@ fn criterion_four_names_the_existing_harnesses_instead_of_writing_a_third_one() 
     for entry in &named[3..] {
         let (file, path) = entry.split_once("::").expect("形如 file::function");
         let source = match file {
-            "document" => server.join("src/document.rs"),
+            "document" => server.join("src/document_tests.rs"),
             "service_flow" => server.join("tests/service_flow.rs"),
             other => panic!("没登记过 {other}"),
         };
