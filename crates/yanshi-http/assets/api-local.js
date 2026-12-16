@@ -524,7 +524,6 @@ const P2_TOOL_SPECS = {
   rebackground: [1, [["color","o",1]]],
   recover_baked_blobs: [1, [["layer_id","s",0],["up_to_seq","n",0],["target_seq","n",0],["on_hash_mismatch","s",0]]],
   redo_last: [1, [["count","i",0]]],
-  reference_trace_region: [0, [["image_path","s",1],["mask_path","s",0],["polygon","a",0],["tensor_radius","i",0],["dp_eps_fine","n",0],["spur_prune_min_px","i",0]]],
   reject_annotation: [0, [["annotation_id","s",1]]],
   reject_suggestion: [1, [["suggestion_id","s",1],["reason","s",0]]],
   reject_suggestions: [1, [["suggestion_ids","a",1],["reason","s",0]]],
@@ -6808,6 +6807,22 @@ async function withKernel(doc, fn) {
       }
       const exDeterministic = body.deterministic === true;
       const exWantsImage = exReturn.value;
+      if (body.format !== undefined && body.format !== null && body.format !== "png") {
+        return p2ToolFailure(501, "not_implemented_locally",
+          "本地 export_png 只有 PNG 编码器 ⇒ format=" + JSON.stringify(body.format)
+          + " 本地不支持（不会静默回 PNG）；请去掉 format，或在联网（服务端）模式下导出");
+      }
+      if (body.quality !== undefined && body.quality !== null) {
+        const rawQuality = body.quality;
+        if (typeof rawQuality !== "number" || !Number.isInteger(rawQuality)
+            || rawQuality < 1 || rawQuality > 100) {
+          return p2Bad("quality 必须是 1..=100 的整数（仅 format=jpeg 时生效），得到 "
+                       + JSON.stringify(rawQuality));
+        }
+        return p2ToolFailure(501, "not_implemented_locally",
+          "quality 只对 JPEG 生效，本地 export_png 只有 PNG 编码器 ⇒ 本地不支持"
+          + "（不会静默忽略）；请去掉 quality，或在联网（服务端）模式下导出");
+      }
       if (body.layer_id !== undefined && body.layer_id !== null) {
         return p2Bad("本地内核的 render_region_png 没有图层参数 ⇒ 按层导出本地暂不支持（请先用 get_state 确认要导出的层）");
       }
@@ -7969,6 +7984,16 @@ async function withKernel(doc, fn) {
         return p2Bad("slim_receipt 必须是布尔值，得到 " + JSON.stringify(slimRaw));
       }
       const slimReceipt = slimRaw === true;
+      if (body.atomic !== undefined && body.atomic !== null
+          && typeof body.atomic !== "boolean") {
+        return p2Bad("atomic 必须是布尔值，得到 " + JSON.stringify(body.atomic));
+      }
+      if (body.atomic === true) {
+        return p2ToolFailure(501, "not_implemented_locally",
+          "本地 batch 没有 changeset 回滚 ⇒ atomic:true 本地不支持"
+          + "（一个子调用都未执行，不会静默降级成非原子）；"
+          + "请去掉 atomic，或在联网（服务端）模式下运行");
+      }
       const results = [];
       for (let i = 0; i < calls.length; i++) {
         const call = calls[i] || {};
@@ -8312,6 +8337,33 @@ async function withKernel(doc, fn) {
     }
 
     if (path === "/api/tools/brush_stroke" || path === "/api/tools/draw_stroke") {
+      const unsupportedStroke = [];
+      if (body.protect_highlights_scope !== undefined
+          && body.protect_highlights_scope !== null
+          && body.protect_highlights_scope !== "painted_only") {
+        unsupportedStroke.push("protect_highlights_scope");
+      }
+      if (body.min_dab_guarantee === true) unsupportedStroke.push("min_dab_guarantee");
+      if (body.depletion !== undefined && body.depletion !== null
+          && Number(body.depletion) !== 0) {
+        unsupportedStroke.push("depletion");
+      }
+      if (body.pickup_color !== undefined && body.pickup_color !== null
+          && body.pickup_color !== false && Number(body.pickup_color) !== 0) {
+        unsupportedStroke.push("pickup_color");
+      }
+      const tooth = body.canvas_tooth_map;
+      if (tooth !== undefined && tooth !== null && tooth !== "none"
+          && !(typeof tooth === "object" && !Array.isArray(tooth)
+               && (tooth.preset === undefined || tooth.preset === "none"))) {
+        unsupportedStroke.push("canvas_tooth_map");
+      }
+      if (unsupportedStroke.length > 0) {
+        return p2ToolFailure(501, "not_implemented_locally",
+          "本地 brush_stroke 内核路径不转发 " + unsupportedStroke.join("、")
+          + " ⇒ 没有写入任何原子（不会静默降级）；"
+          + "请去掉这些参数，或在联网（服务端）模式下使用");
+      }
       const d = (body && body.data) || {};
       body = Object.assign({}, body, {
         points: d.points != null ? d.points : body.points,
