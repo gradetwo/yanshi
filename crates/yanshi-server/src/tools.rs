@@ -2291,8 +2291,12 @@ mod audit_security_regression_tests {
         assert_eq!(made["ok"], json!(true), "new_document doc3: {made}");
         assert_eq!(made["width"], json!(640));
         assert_eq!(made["session_document"], json!("doc1"));
-        assert!(made["next"].as_str().is_some_and(|next| next.contains("doc3")));
-        assert!(made["default_layer"].as_str().is_some_and(|layer| !layer.is_empty()));
+        assert!(made["next"]
+            .as_str()
+            .is_some_and(|next| next.contains("doc3")));
+        assert!(made["default_layer"]
+            .as_str()
+            .is_some_and(|layer| !layer.is_empty()));
         // Opening an existing cross-document target still needs owner scope.
         let opened = registry.call(&mut ctx, "new_document", &json!({"doc_id": "doc2"}));
         assert_eq!(opened["ok"], json!(false), "open doc2: {opened}");

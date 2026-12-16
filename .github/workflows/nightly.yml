@@ -62,7 +62,8 @@ jobs:
               # Spread the two mac legs over two runner pools: both on
               # macos-15 queued 15 minutes and were cancelled unassigned
               # three runs in a row, skipping publish each time.
-              {"os": "macos-14", "label": "macos-x86_64", "target": "x86_64-apple-darwin"},
+              # (macos-14 is retired: "configuration not supported".)
+              {"os": "macos-26", "label": "macos-x86_64", "target": "x86_64-apple-darwin"},
               {"os": "macos-15", "label": "macos-arm64", "target": "aarch64-apple-darwin"},
               {"os": "windows-latest", "label": "windows-x86_64", "target": "x86_64-pc-windows-msvc"},
           ]

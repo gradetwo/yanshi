@@ -534,7 +534,7 @@ const P2_TOOL_SPECS = {
   reorder_layers: [1, [["order","a",1]]],
   reorder_objects: [1, [["layer_id","s",1],["order","a",1]]],
   replace_object_data: [1, [["object_id","s",1],["data","o",1],["type","s",0]]],
-  replay_jsonl: [1, [["path","s",1],["silent","b",0],["wait_for_render","b",0],["stop_on_error","b",0],["flush_every","i",0],["compact_intermediate","b",0],["progress_file","s",0]]],
+  replay_jsonl: [1, [["path","s",1],["silent","b",0],["wait_for_render","b",0],["stop_on_error","b",0],["flush_every","i",0],["compact_intermediate","b",0],["progress_file","s",0],["max_lines","i",0],["max_seconds","i",0]]],
   resample: [1, [["object_id","s",1],["width","i",0],["height","i",0],["scale","n",0],["filter","s",0]]],
   resize_canvas_bounds: [1, [["width","i",1],["height","i",1]]],
   resolve_annotation: [0, [["annotation_id","s",1],["atom_id","s",0]]],
