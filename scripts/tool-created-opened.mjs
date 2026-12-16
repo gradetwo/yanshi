@@ -71,12 +71,19 @@ check(
 const after = await ids();
 check(!after.includes(fake), `② 调用之后文档列表里没有 ${fake}（只读工具不建文档）`);
 
+const ownerSessionDoc = `b6_owner_${Date.now().toString(36)}`;
+const ownerSess = await (await fetch(`${base}/api/documents?role=owner`, {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ doc_id: ownerSessionDoc, width: 64, height: 64 }),
+})).json();
+const ownerTok = ownerSess?.token || token;
 const freshDoc = `b6_new_${Date.now().toString(36)}`;
-const created = await call("new_document", { doc_id: freshDoc, width: 320, height: 240 });
+const created = await call("new_document", { doc_id: freshDoc, width: 320, height: 240 }, ownerSessionDoc, ownerTok);
 if (created.ok !== true) fail(`③ new_document（新建）⇒ ${JSON.stringify(created).slice(0, 160)}`);
 check(created.created === true, `③ 新建 ⇒ created=${created.created}（应为 true）`);
 check(created.opened === false, `③ 新建 ⇒ opened=${created.opened}（应为 false）`);
-const reopened = await call("new_document", { doc_id: freshDoc, width: 320, height: 240 });
+const reopened = await call("new_document", { doc_id: freshDoc, width: 320, height: 240 }, ownerSessionDoc, ownerTok);
 if (reopened.ok !== true) fail(`③ new_document（同名再调）⇒ ${JSON.stringify(reopened).slice(0, 160)}`);
 check(reopened.opened === true, `③ 同名再调 ⇒ opened=${reopened.opened}（应为 true）`);
 check(reopened.created === false, `③ 同名再调 ⇒ created=${reopened.created}（应为 false）`);

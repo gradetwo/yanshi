@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, existsSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { trackTemp } from "./lib/temp-dirs.mjs";
@@ -93,7 +93,9 @@ const body = (message) => {
   try { return JSON.parse(text.text); } catch { return null; }
 };
 
-const imported = await call("import_project", { path: packPath, doc_id: DST });
+const localPack = join(root, PACK_NAME);
+copyFileSync(packPath, localPack);
+const imported = await call("import_project", { path: localPack, doc_id: DST });
 const importedBody = body(imported);
 console.log(`  ② MCP import_project(doc_id=${DST}) ⇒ ${JSON.stringify(importedBody).slice(0, 200)}`);
 child.kill();
