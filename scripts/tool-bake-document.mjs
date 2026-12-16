@@ -9,7 +9,7 @@
 installUncaughtGuard();
 import { installUncaughtGuard, sleep, findServeBinary, failPre } from "./lib/criteria-harness.mjs";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, existsSync, statSync, rmSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, statSync, rmSync, readdirSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { trackTemp } from "./lib/temp-dirs.mjs";
@@ -293,7 +293,9 @@ try {
   if (!sess2.token) failPre("第二服务器建会话文档未返回 token", sess2);
   const callX = async (tool, args, docId) => (await fetch(base2 + "/api/tools/" + tool + "?doc=" + (docId || "imp_session") + "&token=" + sess2.token, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args || {}) })).json();
-  const impF = await callX("import_project", { path: pathF, doc_id: "bakedoc_import_f" });
+  const pathF2 = join(ROOT2, "bakedoc_frontier.yanshi");
+  copyFileSync(pathF, pathF2);
+  const impF = await callX("import_project", { path: pathF2, doc_id: "bakedoc_import_f" });
   check(impF.ok === true, "门七 frontier 包跨机导入成功（直接打开当前态）", JSON.stringify(impF).slice(0, 240));
   const sessImp = await (await fetch(`${base2}/api/documents?role=owner`, { method: "POST",
     headers: { "content-type": "application/json" },

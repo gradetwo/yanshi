@@ -188,11 +188,11 @@ try {
   const impDir = trackTemp(mkdtempSync(join(tmpdir(), "bake-imp-")));
   spawnSync("tar", ["-xf", pathA, "-C", impDir], { timeout: 90_000 });
   rmSync(join(impDir, blobTarPath(b1c.blob_hash)), { force: true });
-  const stripped = join(ROOT, "bake_stripped.yanshi");
-  const entriesA = tarList(pathA);
-  spawnSync("tar", ["-cf", stripped, "-C", impDir, ...entriesA], { timeout: 90_000 });
   const port2 = port + 1000;
   const ROOT2 = trackTemp(mkdtempSync(join(tmpdir(), "bake-imp-")));
+  const stripped = join(ROOT2, "bake_stripped.yanshi");
+  const entriesA = tarList(pathA);
+  spawnSync("tar", ["-cf", stripped, "-C", impDir, ...entriesA], { timeout: 90_000 });
   const base2 = `http://127.0.0.1:${port2}`;
   const proc2 = spawn(BIN, ["--root", ROOT2, "--bind", `127.0.0.1:${port2}`], { stdio: "ignore" });
   process.on("exit", () => { try { proc2.kill(); } catch { /* 已退出 */ } });

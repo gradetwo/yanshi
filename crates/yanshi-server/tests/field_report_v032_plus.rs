@@ -220,8 +220,26 @@ fn case_2_bug02_protect_highlights_painted_only_vs_composite_on_light_paper() {
 
 #[test]
 fn case_3_replay_jsonl_diagnostics_min_dab_depletion_pickup_tooth_hatch_and_inspect() {
-    let (mut ws, doc_id) = setup_doc(480, 360, (245, 242, 236));
+    let tmp_dir = std::env::temp_dir().join(format!("yanshi_v032_test_{}", std::process::id()));
+    let _guard = TempCleanup(tmp_dir.clone());
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let mut ws = Workspace::with_file_store(&tmp_dir, DocumentSettings::default())
+        .expect("open workspace")
+        .with_assets_dir(Some(assets_dir()));
     let registry = ToolRegistry::full();
+    let doc_id = {
+        let mut ctx = ToolContext::new(&mut ws, "init", "test", "s-case3");
+        let created = registry.call(
+            &mut ctx,
+            "new_document",
+            &json!({
+                "width": 480,
+                "height": 360,
+                "background": {"r": 245, "g": 242, "b": 236, "a": 255}
+            }),
+        );
+        created["doc_id"].as_str().expect("doc_id").to_owned()
+    };
     let layer_id = {
         let mut ctx = ToolContext::new(&mut ws, &doc_id, "test", "s-case3");
         let res = registry.call(&mut ctx, "create_layer", &json!({"name": "L_main"}));
@@ -345,9 +363,6 @@ fn case_3_replay_jsonl_diagnostics_min_dab_depletion_pickup_tooth_hatch_and_insp
     }
 
     // 6. BUG-04, BUG-05, PERF-02, ENG-01: replay_jsonl with progress_file & aggregated failed_reasons <= 2KB
-    let tmp_dir = std::env::temp_dir().join(format!("yanshi_v032_test_{}", std::process::id()));
-    let _guard = TempCleanup(tmp_dir.clone());
-    let _ = std::fs::create_dir_all(&tmp_dir);
     let jsonl_path = tmp_dir.join("batch.jsonl");
     let progress_path = tmp_dir.join("progress.json");
 

@@ -7,8 +7,8 @@ import { trackTemp } from "./lib/temp-dirs.mjs";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-const dir = trackTemp(mkdtempSync(join(tmpdir(), "import-layers-")));
-const pkg = `${dir}/p.yanshi`;
+const baseDir = process.env.YANSHI_EXPORT_DIR || process.env.YANSHI_WORKSPACE || trackTemp(mkdtempSync(join(tmpdir(), "import-layers-")));
+const pkg = join(baseDir, `import_layers_${Date.now()}.yanshi`);
 
 const created = await (await fetch(`${base}/api/documents?role=owner`, {
   method: "POST", headers: { "content-type": "application/json" },
