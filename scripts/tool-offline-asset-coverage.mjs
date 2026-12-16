@@ -30,7 +30,11 @@ const read = (path) => {
 };
 
 const sw = read(SW_PATH);
-const server = read(SERVER_RS);
+const server = readdirSync("crates/yanshi-http/src")
+  .filter((name) => /^server.*\.rs$/.test(name))
+  .sort()
+  .map((name) => read(`crates/yanshi-http/src/${name}`))
+  .join("\n");
 const tools = readdirSync(TOOLS_DIR)
   .filter((name) => /^tools.*\.rs$/.test(name))
   .sort()
@@ -176,7 +180,7 @@ const KINDS = {
 function makeServiceWorker(source, buildId, sharedStore = new Map()) {
   const handlers = new Map();
   let offline = false;
-  const onlineBody = (path) => "YANSHI-ASSET-BODY " + path;
+  const onlineBody = (path) => (path === "/brush-previews/index.json" ? JSON.stringify({ files: {} }) : "YANSHI-ASSET-BODY " + path);
   const cacheKey = (request, ignoreSearch) => {
     const url = new URL(typeof request === "string" ? request : request.url, ORIGIN);
     return url.pathname + (ignoreSearch ? "" : url.search);
@@ -281,7 +285,7 @@ const swFor = (buildId, store) => makeServiceWorker(SW_TEMPLATE, buildId, store)
 const rows = [];
 const coverageFor = async (worker, kind, representative, url) => {
   const key = new URL(url, ORIGIN).pathname + new URL(url, ORIGIN).search;
-  const expected = "YANSHI-ASSET-BODY " + key;
+  const expected = key === "/brush-previews/index.json" ? JSON.stringify({ files: {} }) : "YANSHI-ASSET-BODY " + key;
   worker.setOffline(false);
   const online = await worker.dispatch(url);
   if (!online.intercepted) return { ok: false, why: "请求没有被 SW 接管（落进了 `/api/` 或 `/ws` 那条早退？）" };

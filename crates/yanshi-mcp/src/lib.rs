@@ -471,7 +471,7 @@ impl Server {
         };
         let mut context = ToolContext::new(
             &mut self.workspace,
-            doc_id,
+            doc_id.clone(),
             "agent:mcp",
             format!("session:{SERVER_NAME}"),
         )
@@ -480,6 +480,13 @@ impl Server {
         .with_diagnostics_facts(facts);
 
         let mut result = self.registry.call(&mut context, name, &arguments);
+        if name == "new_document" && result.get("ok") == Some(&json!(true)) {
+            let switched = result
+                .get("doc_id")
+                .and_then(Value::as_str)
+                .unwrap_or(&doc_id);
+            self.options.doc_id = switched.to_owned();
+        }
         if pre_create {
             if let Value::Object(map) = &mut result {
                 map.insert("created".to_owned(), json!(!existed));

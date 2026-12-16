@@ -2153,8 +2153,7 @@ pub(super) fn paint_brush(
         };
         if has_smudge {
             if let Some(before) = before_pixels.as_deref() {
-                let mut alpha_sum = 0.0_f64;
-                let mut alpha_cnt = 0usize;
+                let mut max_alpha = 0.0_f32;
                 let rw = seed_region.width as i32;
                 let rh = seed_region.height as i32;
                 for &(px, py, _) in points {
@@ -2172,31 +2171,20 @@ pub(super) fn paint_brush(
                             }
                             let off = ((sy as usize) * seed_region.width + (sx as usize)) * 4 + 3;
                             if let Some(&a) = before.get(off) {
-                                alpha_sum += f64::from(a) / 255.0;
-                                alpha_cnt += 1;
+                                let af = f32::from(a) / 255.0;
+                                if af > max_alpha {
+                                    max_alpha = af;
+                                }
                             }
                         }
                     }
                 }
-                let sampled_alpha = if alpha_cnt > 0 {
-                    (alpha_sum / alpha_cnt as f64).clamp(0.0, 1.0) as f32
-                } else {
-                    0.0
-                };
-                if sampled_alpha < 0.05 {
+                if max_alpha < 0.05 {
                     brush.set(
                         hokusai::BrushSetting::Smudge,
                         hokusai::SettingValue::constant(0.0),
                     );
                     skip_smudge = true;
-                } else if sampled_alpha < 0.99 {
-                    let sv = brush.get_mut(hokusai::BrushSetting::Smudge);
-                    sv.base_value *= sampled_alpha;
-                    for mapping in &mut sv.inputs {
-                        for (_, y) in &mut mapping.points {
-                            *y *= sampled_alpha;
-                        }
-                    }
                 }
             }
         }

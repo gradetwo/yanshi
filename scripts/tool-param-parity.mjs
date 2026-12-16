@@ -36,11 +36,21 @@ for (const tool of tools) {
   const detail = (response.context || {}).detail || "";
   const match = detail.match(/可用参数：(.+)$/);
   if (!match) { unchecked += 1; continue; }
-  const acceptedText = match[1].split(/[；;]\s*框架级参数/)[0];
+  const parts = match[1].split(/[；;]\s*框架级参数[：:]/);
+  const acceptedText = parts[0];
   const accepted = new Set(
     acceptedText.split(/[,，、]/).map((s) => s.trim())
       .filter((name) => name && name !== "无" && name !== "none"),
   );
+  if (parts[1]) {
+    const fwText = parts[1].replace(/[（(][^）)]*[）)]/g, "");
+    for (const fw of fwText.split(/[,，、/]/).map((s) => s.trim()).filter(Boolean)) {
+      accepted.add(fw);
+    }
+  }
+  for (const fw of ["doc_id", "actor", "session"]) {
+    if (declared.has(fw)) accepted.add(fw);
+  }
   declared.delete("__probe_unknown__");
   const missing = [...accepted].filter((p) => !declared.has(p));       // 实现收、声明没有
   const extra = [...declared].filter((p) => !accepted.has(p));         // 声明有、实现不收

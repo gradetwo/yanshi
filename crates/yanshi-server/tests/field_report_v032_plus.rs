@@ -24,6 +24,17 @@ fn assets_dir() -> PathBuf {
         .join("assets")
 }
 
+struct TempCleanup(std::path::PathBuf);
+impl Drop for TempCleanup {
+    fn drop(&mut self) {
+        if self.0.is_dir() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        } else {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+}
+
 fn setup_doc(w: u32, h: u32, bg: (u8, u8, u8)) -> (Workspace, String) {
     let mut ws =
         Workspace::in_memory(DocumentSettings::default()).with_assets_dir(Some(assets_dir()));
@@ -335,6 +346,7 @@ fn case_3_replay_jsonl_diagnostics_min_dab_depletion_pickup_tooth_hatch_and_insp
 
     // 6. BUG-04, BUG-05, PERF-02, ENG-01: replay_jsonl with progress_file & aggregated failed_reasons <= 2KB
     let tmp_dir = std::env::temp_dir().join(format!("yanshi_v032_test_{}", std::process::id()));
+    let _guard = TempCleanup(tmp_dir.clone());
     let _ = std::fs::create_dir_all(&tmp_dir);
     let jsonl_path = tmp_dir.join("batch.jsonl");
     let progress_path = tmp_dir.join("progress.json");
@@ -447,6 +459,7 @@ fn case_4_bug03_perf03_gap03_timelapse_fragmented_resume_cursor_and_stats() {
     }
 
     let tmp_dir = std::env::temp_dir().join(format!("yanshi_tl_v032_{}", std::process::id()));
+    let _guard = TempCleanup(tmp_dir.clone());
     let _ = std::fs::create_dir_all(&tmp_dir);
     let out_mp4 = tmp_dir.join("timelapse.mp4");
     let progress_json = tmp_dir.join("tl_progress.json");

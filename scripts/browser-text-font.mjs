@@ -138,6 +138,19 @@ const main = async () => {
          return true;
        })()`,
     );
+    await new Promise((r) => setTimeout(r, 200));
+    await evaluate(
+      `(() => {
+         const input = document.querySelector(".yanshi-modal input");
+         const okBtn = document.querySelector(".yanshi-modal-actions button:last-child");
+         if (input && okBtn) {
+           input.value = ${JSON.stringify(draft)};
+           okBtn.click();
+           return true;
+         }
+         return false;
+       })()`,
+    );
     await new Promise((r) => setTimeout(r, 2500));
     const after = await api("get_render_status", {});
     const objects = await api("list_objects", {});

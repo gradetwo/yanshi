@@ -10,7 +10,7 @@ const ALLOWED = new Set([
   ".github", ".gitignore",
   "AGENTS.md", "CONTRIBUTING.md", "LICENSE", "Makefile", "README.md", "README.zh-CN.md",
   "HANDOFF.md",
-  "SECURITY.md", "Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain.toml",
+  "SECURITY.md", "Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain.toml", "deny.toml",
   "assets", "crates", "deploy", "docs", "scripts", "target",
   "skills",
   "vendor",

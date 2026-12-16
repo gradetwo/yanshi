@@ -1199,13 +1199,15 @@ async function callToolServer(name, args, options = {}) {
     return { ok: true, raw: true, raw_url: __url, image_url: __url,
              content_type: __ctype, bytes: __blob.size, source: "bytes" };
   }
-  if ((response.status === 401 || response.status === 403) && !options._authRetried && !window.__pwaLocalOnly) {
+  const value = await response.json();
+  const __authDetail = String((value && value.context && value.context.detail) || value.reason || value.message || "");
+  const __isTokenAuthError = response.status === 401 || (response.status === 403 && /token|令牌|认证|授权|unauth|Role/i.test(__authDetail));
+  if (__isTokenAuthError && !options._authRetried && !window.__pwaLocalOnly) {
     const updated = await promptForAuthToken(response.status);
     if (updated) {
       return callToolServer(name, args, { ...options, _authRetried: true });
     }
   }
-  const value = await response.json();
   if (mutating) outboxNoteNetwork(true);
   $("last").textContent = JSON.stringify(value).slice(0, 600);
   if (value.ok) {

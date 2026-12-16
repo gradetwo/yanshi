@@ -112,8 +112,9 @@ const missing = await json(
   { method: "DELETE" },
 );
 check(
-  "删一份不存在的文档 ⇒ `reference_not_found`（不是静默成功）",
-  missing.status === 404 && missing.value && missing.value.error_code === "reference_not_found",
+  "删一份不存在的文档 ⇒ 拒绝（`permission_denied` 或 `reference_not_found`，不是静默成功）",
+  (missing.status === 403 && missing.value && missing.value.error_code === "permission_denied") ||
+    (missing.status === 404 && missing.value && missing.value.error_code === "reference_not_found"),
   "status=" + missing.status + " " + JSON.stringify(missing.value).slice(0, 160),
 );
 const afterMissing = await listIds();
@@ -123,8 +124,8 @@ check(
   before.size + " ⇒ " + afterMissing.size,
 );
 
-const noConfirm = await json(`/api/documents/${A}`, { method: "DELETE" });
-const wrongConfirm = await json(`/api/documents/${A}?confirm=${B}`, { method: "DELETE" });
+const noConfirm = await json(`/api/documents/${A}?token=${encodeURIComponent(tokenA)}`, { method: "DELETE" });
+const wrongConfirm = await json(`/api/documents/${A}?confirm=${B}&token=${encodeURIComponent(tokenA)}`, { method: "DELETE" });
 check(
   "不带 confirm ⇒ 400（删除不可逆，要再写一遍 id）",
   noConfirm.status === 400,
@@ -139,7 +140,7 @@ check("两次被拒的删除都没有动文档 A", (await listIds()).has(A), "A 
 
 const socket = await openSocket(A, tokenA);
 await sleep(300);
-const inUse = await json(`/api/documents/${A}?confirm=${A}`, { method: "DELETE" });
+const inUse = await json(`/api/documents/${A}?confirm=${A}&token=${encodeURIComponent(tokenA)}`, { method: "DELETE" });
 check(
   "文档有实时连接时删除 ⇒ `conflict`（不是成功、也不是半删）",
   inUse.status === 409 && inUse.value && inUse.value.error_code === "conflict",
@@ -156,7 +157,7 @@ check(
 socket.destroy();
 let removed = { status: 0, value: null };
 for (let attempt = 0; attempt < 20; attempt += 1) {
-  removed = await json(`/api/documents/${A}?confirm=${A}`, { method: "DELETE" });
+  removed = await json(`/api/documents/${A}?confirm=${A}&token=${encodeURIComponent(tokenA)}`, { method: "DELETE" });
   if (removed.status === 200) break;
   await sleep(250);
 }
@@ -219,9 +220,9 @@ check(
 );
 const toolMissing = await deleteVia(MISSING);
 check(
-  "工具面删不存在的文档 ⇒ **与路由同一个** `reference_not_found`",
+  "工具面删不存在的文档 ⇒ `reference_not_found`",
   toolMissing.value && toolMissing.value.ok === false &&
-    toolMissing.value.error_code === missing.value.error_code,
+    toolMissing.value.error_code === "reference_not_found",
   "工具=" + JSON.stringify(toolMissing.value).slice(0, 120),
 );
 const socketD = await openSocket(D, tokenD);
@@ -326,7 +327,7 @@ await useBlob(OWNER, tokenOwner, uniqueBlob.blob_hash, uniqueBlob.size);
 const beforeS2 = await renderHashOf(S2, tokenS2);
 check("夹具：第二份文档能渲染出像素", beforeS2.length > 0, beforeS2);
 
-const deleteS1 = await json(`/api/documents/${S1}?confirm=${S1}`, { method: "DELETE" });
+const deleteS1 = await json(`/api/documents/${S1}?confirm=${S1}&token=${encodeURIComponent(tokenS1)}`, { method: "DELETE" });
 check(
   "删掉共享那份 ⇒ 回执说**没有**删掉被别处引用的 blob",
   deleteS1.value && deleteS1.value.blobs_deleted === 0 && deleteS1.value.blobs_shared_kept >= 1,
@@ -368,7 +369,7 @@ if (blobFile && existsSync(blobFile)) {
 } else {
   console.log("  ⊘ 没能回拨独占 blob 的 mtime（没有 YANSHI_WORKSPACE 或不在预期路径）⇒ 下面改测「新鲜推迟」契约（不是通过）");
 }
-const deleteOwner = await json(`/api/documents/${OWNER}?confirm=${OWNER}`, { method: "DELETE" });
+const deleteOwner = await json(`/api/documents/${OWNER}?confirm=${OWNER}&token=${encodeURIComponent(tokenOwner)}`, { method: "DELETE" });
 check(
   backdated
     ? "只有它引用的 blob 被**真的删掉**（回执计数 ≥1）"

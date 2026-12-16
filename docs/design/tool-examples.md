@@ -1040,6 +1040,26 @@
 }
 ```
 
+## `hatch_region`
+
+```json
+{
+  "layer_id": "L1",
+  "brush": "charcoal-01",
+  "region": {
+    "x": 100,
+    "y": 100,
+    "w": 240,
+    "h": 180
+  },
+  "angle_deg": 45,
+  "cross_angle_deg": -45,
+  "spacing": 14,
+  "color": "#2A2520",
+  "size": 6
+}
+```
+
 ## `heal_stamp`
 
 ```json
@@ -1124,6 +1144,28 @@
 {
   "blob_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
   "name_prefix": "PSD·"
+}
+```
+
+## `inspect_region`
+
+```json
+{
+  "bbox": {
+    "x": 0,
+    "y": 0,
+    "width": 512,
+    "height": 512
+  }
+}
+```
+
+## `issue_token`
+
+```json
+{
+  "actor": "human:guest",
+  "role": "viewer"
 }
 ```
 
@@ -1303,6 +1345,12 @@
 {}
 ```
 
+## `list_tokens`
+
+```json
+{}
+```
+
 ## `lock_layer`
 
 ```json
@@ -1401,6 +1449,14 @@
 {
   "op": "reverse",
   "object_id": "L1"
+}
+```
+
+## `preview_canvas`
+
+```json
+{
+  "width": 640
 }
 ```
 
@@ -1583,6 +1639,15 @@
 {
   "object_id": "L1",
   "data": {}
+}
+```
+
+## `replay_jsonl`
+
+```json
+{
+  "path": "strokes.jsonl",
+  "flush_every": 500
 }
 ```
 

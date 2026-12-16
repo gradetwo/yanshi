@@ -17,6 +17,17 @@ fn assets_dir() -> PathBuf {
         .join("assets")
 }
 
+struct TempCleanup(std::path::PathBuf);
+impl Drop for TempCleanup {
+    fn drop(&mut self) {
+        if self.0.is_dir() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        } else {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+}
+
 fn setup_doc(w: u32, h: u32) -> (Workspace, String) {
     let mut ws =
         Workspace::in_memory(DocumentSettings::default()).with_assets_dir(Some(assets_dir()));
@@ -178,6 +189,7 @@ fn opt_3_replay_jsonl_streams_and_reports_failures() {
 
     let tmp_path =
         std::env::temp_dir().join(format!("yanshi_wave_c_replay_{}.jsonl", std::process::id()));
+    let _guard = TempCleanup(tmp_path.clone());
     let lines = [
         "# comment line should be ignored".to_owned(),
         "".to_owned(),

@@ -1,11 +1,15 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 
-const SRC = "crates/yanshi-render/src/render.rs";
+const SRC = "crates/yanshi-render/src/render_parallel.rs";
 const text = readFileSync(SRC, "utf8");
+const allRenderText = readdirSync("crates/yanshi-render/src")
+  .filter((f) => /^render.*\.rs$/.test(f))
+  .map((f) => readFileSync(`crates/yanshi-render/src/${f}`, "utf8"))
+  .join("\n");
 const lines = text.split("\n");
 
-const starts = lines.map((l, i) => (l.match(/^mod stage_probe \{/) ? i : -1)).filter((i) => i >= 0);
+const starts = lines.map((l, i) => (l.match(/^(?:pub(?:\([^)]*\))?\s+)?mod stage_probe \{/) ? i : -1)).filter((i) => i >= 0);
 if (starts.length !== 2) {
   console.error("❌ 应有**两份** mod stage_probe，实际 " + starts.length + " 份 ⇒ 判据无法运行（不是通过 ✗）");
   process.exit(1);
@@ -38,7 +42,7 @@ const moduleLevel = (body) => {
 const [real, stub] = [moduleLevel(blocks[0]), moduleLevel(blocks[1])];
 
 const used = new Set();
-for (const m of text.matchAll(/stage_probe::([A-Za-z_0-9]+)/g)) used.add(m[1]);
+for (const m of allRenderText.matchAll(/stage_probe::([A-Za-z_0-9]+)/g)) used.add(m[1]);
 
 let failed = false;
 const say = (m) => { console.error("  ✗ " + m); failed = true; };
