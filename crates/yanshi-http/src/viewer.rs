@@ -157,19 +157,19 @@ const PAGE_TAIL_A: &str = r##"</head>
   <p style="opacity:.75;font-size:12px;margin:12px 0 8px">绘画过程 · 自动重复播放</p>
   <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px">
     <figure style="margin:0">
-      <video src="showcase/painting-anime-girl.mp4" poster="showcase/painting-anime-girl-poster.jpg"
+      <video src="showcase/painting-summer-girl.mp4" poster="showcase/painting-summer-girl-poster.jpg"
              autoplay muted loop playsinline preload="metadata"
              style="width:100%;height:auto;border-radius:6px;display:block"></video>
       <figcaption style="opacity:.75;font-size:11px;margin-top:4px">动漫少女 · 绘画过程</figcaption>
     </figure>
     <figure style="margin:0">
-      <video src="showcase/painting-classical.mp4" poster="showcase/painting-classical-poster.jpg"
+      <video src="showcase/painting-white-dress.mp4" poster="showcase/painting-white-dress-poster.jpg"
              autoplay muted loop playsinline preload="metadata"
              style="width:100%;height:auto;border-radius:6px;display:block"></video>
       <figcaption style="opacity:.75;font-size:11px;margin-top:4px">古典油画女子 · 绘画过程</figcaption>
     </figure>
     <figure style="margin:0">
-      <video src="showcase/painting-portrait.mp4" poster="showcase/painting-portrait-poster.jpg"
+      <video src="showcase/painting-teal-portrait.mp4" poster="showcase/painting-teal-portrait-poster.jpg"
              autoplay muted loop playsinline preload="metadata"
              style="width:100%;height:auto;border-radius:6px;display:block"></video>
       <figcaption style="opacity:.75;font-size:11px;margin-top:4px">写实肖像 · 绘画过程</figcaption>
