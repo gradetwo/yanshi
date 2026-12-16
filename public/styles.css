@@ -106,3 +106,10 @@ footer a { color: var(--muted); text-decoration: underline; }
 .showcase .rail img { height:260px; width:auto; display:block; }
 .showcase .hint { opacity:.75; font-size:.92em; }
 @media (max-width:640px){ .showcase .rail img { height:180px; } }
+
+/* 首屏绘画视频：三支并排自动循环（一键安装栏目之前） */
+.paint-videos { display:grid; grid-template-columns:repeat(3,1fr); gap:.75rem; margin:1.75rem 0 .5rem; }
+.paint-videos video { display:block; width:100%; aspect-ratio:3/4; object-fit:cover;
+  border-radius:10px; background:var(--code-bg); }
+.paint-videos-caption { color:var(--muted); font-size:.92em; margin:.25rem 0 0; }
+@media (max-width:34rem){ .paint-videos { gap:.5rem; } .paint-videos video { border-radius:8px; } }
