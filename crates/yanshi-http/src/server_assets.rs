@@ -155,8 +155,12 @@ pub(super) fn sample_asset(file: &str) -> Response {
 }
 
 pub(super) fn showcase_asset(state: &ServerState, file: &str) -> Response {
-    if file.contains("..") || file.contains('/') || file.contains('\\') || !file.ends_with(".png") {
-        return crate::http::bad_request("非法展示图名（只接受展示目录下的 *.png）");
+    if file.contains("..")
+        || file.contains('/')
+        || file.contains('\\')
+        || !(file.ends_with(".png") || file.ends_with(".jpg") || file.ends_with(".mp4"))
+    {
+        return crate::http::bad_request("非法展示文件名（只接受展示目录下的 *.png / *.jpg / *.mp4）");
     }
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Some(root) = state.options.root.as_ref() {
@@ -167,12 +171,19 @@ pub(super) fn showcase_asset(state: &ServerState, file: &str) -> Response {
     }
     for path in &candidates {
         if let Ok(bytes) = std::fs::read(path) {
-            return Response::bytes(200, "image/png", bytes)
+            let content_type = if file.ends_with(".mp4") {
+                "video/mp4"
+            } else if file.ends_with(".jpg") {
+                "image/jpeg"
+            } else {
+                "image/png"
+            };
+            return Response::bytes(200, content_type, bytes)
                 .with_header("Cache-Control", "public, max-age=31536000, immutable");
         }
     }
     crate::http::not_found(format!(
-        "没有这张展示图：{file} ⇒ 内置的在 assets/showcase/ ✓"
+        "没有这个展示文件：{file} ⇒ 内置的在 assets/showcase/ ✓"
     ))
 }
 

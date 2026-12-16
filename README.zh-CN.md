@@ -35,6 +35,10 @@
 
 <a href="web/showcase/degas-backstage-oil.png"><img src="web/showcase/degas-backstage-oil.png" alt="后台舞者" width="260"></a> <a href="web/showcase/degas-four-dancers-oil.png"><img src="web/showcase/degas-four-dancers-oil.png" alt="四位舞者" width="260"></a> <a href="web/showcase/ballet-reference-study-4k.png"><img src="web/showcase/ballet-reference-study-4k.png" alt="芭蕾参考研究（4K 成品）" width="260"></a>
 
+绘画过程，自动重复播放——点击看完整视频：
+
+<a href="web/showcase/painting-anime-girl.mp4"><img src="web/showcase/painting-anime-girl.webp" alt="动漫少女 · 绘画过程" width="260"></a> <a href="web/showcase/painting-classical.mp4"><img src="web/showcase/painting-classical.webp" alt="古典油画女子 · 绘画过程" width="260"></a> <a href="web/showcase/painting-portrait.mp4"><img src="web/showcase/painting-portrait.webp" alt="写实肖像 · 绘画过程" width="260"></a>
+
 
 
 
