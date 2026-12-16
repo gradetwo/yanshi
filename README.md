@@ -15,10 +15,10 @@
 running as WebAssembly in your browser. No install, nothing to set up.
 
 <p align="center">
-  <a href="https://yanshi-online.wangda.today"><img src="web/showcase/degas-four-dancers-oil.png" alt="Four dancers — painted by an AI agent driving Yanshi's own MCP tools" width="880"></a>
+  <a href="web/showcase/painting-anime-girl.mp4"><img src="web/showcase/painting-anime-girl.webp" alt="Anime girl — painting in progress" width="290"></a> <a href="web/showcase/painting-classical.mp4"><img src="web/showcase/painting-classical.webp" alt="Classical oil painting — painting in progress" width="290"></a> <a href="web/showcase/painting-portrait.mp4"><img src="web/showcase/painting-portrait.webp" alt="Realistic portrait — painting in progress" width="290"></a>
 </p>
 
-<p align="center"><em>Painted by an AI agent driving this engine's own MCP tools. Every stroke is an atom in the log.</em></p>
+<p align="center"><em>Painted stroke by stroke by an AI agent driving this engine's own MCP tools. Click for the full video.</em></p>
 
 - **One kernel, two hosts.** The same Rust kernel runs natively on the server and as WebAssembly in the browser,
   so local rendering and server rendering are one implementation, not two approximations.
@@ -36,12 +36,6 @@ recorded as ordinary atoms.
 
 
 <a href="web/showcase/degas-backstage-oil.png"><img src="web/showcase/degas-backstage-oil.png" alt="Backstage" width="260"></a> <a href="web/showcase/degas-four-dancers-oil.png"><img src="web/showcase/degas-four-dancers-oil.png" alt="Four dancers" width="260"></a> <a href="web/showcase/ballet-reference-study-4k.png"><img src="web/showcase/ballet-reference-study-4k.png" alt="Ballet reference study (4K)" width="260"></a>
-
-Painting in progress, looping — click for the full video:
-
-<a href="web/showcase/painting-anime-girl.mp4"><img src="web/showcase/painting-anime-girl.webp" alt="Anime girl — painting in progress" width="260"></a> <a href="web/showcase/painting-classical.mp4"><img src="web/showcase/painting-classical.webp" alt="Classical oil painting — painting in progress" width="260"></a> <a href="web/showcase/painting-portrait.mp4"><img src="web/showcase/painting-portrait.webp" alt="Realistic portrait — painting in progress" width="260"></a>
-
-
 
 
 These paintings were produced by an outside agent driving the same MCP tools; the per-painting numbers (canvas size, layer/anchor counts) come from its own package.

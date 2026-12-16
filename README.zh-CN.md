@@ -15,10 +15,10 @@
 以 WebAssembly 在你的浏览器里运行。免安装，打开即用。
 
 <p align="center">
-  <a href="https://yanshi-online.wangda.today"><img src="web/showcase/degas-four-dancers-oil.png" alt="四位舞者 —— 由 AI agent 驱动偃师自带的 MCP 工具画出" width="880"></a>
+  <a href="web/showcase/painting-anime-girl.mp4"><img src="web/showcase/painting-anime-girl.webp" alt="动漫少女 · 绘画过程" width="290"></a> <a href="web/showcase/painting-classical.mp4"><img src="web/showcase/painting-classical.webp" alt="古典油画女子 · 绘画过程" width="290"></a> <a href="web/showcase/painting-portrait.mp4"><img src="web/showcase/painting-portrait.webp" alt="写实肖像 · 绘画过程" width="290"></a>
 </p>
 
-<p align="center"><em>由 AI agent 驱动本引擎自带的 MCP 工具画出。每一笔都是日志里的一个原子。</em></p>
+<p align="center"><em>AI agent 用本引擎的 MCP 工具一笔一笔所绘。点击看完整视频。</em></p>
 
 - **一份内核，两个宿主。** 同一套 Rust 内核在服务端原生编译、在浏览器编译为 WebAssembly
   ⇒ 本地渲染与服务端渲染是**同一份实现**，不是两份近似。
@@ -34,12 +34,6 @@
 
 
 <a href="web/showcase/degas-backstage-oil.png"><img src="web/showcase/degas-backstage-oil.png" alt="后台舞者" width="260"></a> <a href="web/showcase/degas-four-dancers-oil.png"><img src="web/showcase/degas-four-dancers-oil.png" alt="四位舞者" width="260"></a> <a href="web/showcase/ballet-reference-study-4k.png"><img src="web/showcase/ballet-reference-study-4k.png" alt="芭蕾参考研究（4K 成品）" width="260"></a>
-
-绘画过程，自动重复播放——点击看完整视频：
-
-<a href="web/showcase/painting-anime-girl.mp4"><img src="web/showcase/painting-anime-girl.webp" alt="动漫少女 · 绘画过程" width="260"></a> <a href="web/showcase/painting-classical.mp4"><img src="web/showcase/painting-classical.webp" alt="古典油画女子 · 绘画过程" width="260"></a> <a href="web/showcase/painting-portrait.mp4"><img src="web/showcase/painting-portrait.webp" alt="写实肖像 · 绘画过程" width="260"></a>
-
-
 
 
 以上数字出自**对方自己的作品包**；它的报告里也写了**它没有**做的事（**没有**跑本仓自带的判据）✗
