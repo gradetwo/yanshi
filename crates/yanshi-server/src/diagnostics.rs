@@ -33,7 +33,7 @@ pub const MAX_TIMING_RECORDS: usize = 32;
 
 #[derive(Debug)]
 struct LogRing {
-    lines: VecDeque<String>,
+    lines: VecDeque<(Option<String>, String)>,
     capacity: usize,
     dropped: u64,
 }
@@ -49,7 +49,7 @@ impl LogRing {
     }
 
     /// 追加一行；满了就丢最旧的（`dropped` 只增不减 ✓）。
-    fn push(&mut self, line: String) {
+    fn push(&mut self, doc_id: Option<String>, line: String) {
         if self.capacity == 0 {
             self.dropped += 1;
             return;
@@ -58,12 +58,23 @@ impl LogRing {
             self.lines.pop_front();
             self.dropped += 1;
         }
-        self.lines.push_back(line);
+        self.lines.push_back((doc_id, line));
     }
 
     /// 当前内容的快照（最旧 → 最新 ✓）。
     fn snapshot(&self) -> Vec<String> {
-        self.lines.iter().cloned().collect()
+        self.lines.iter().map(|(_, line)| line.clone()).collect()
+    }
+
+    /// 按文档隔离的日志快照：非 owner 仅保留本 doc 与无归属的系统日志。
+    fn snapshot_for_doc(&self, doc_id: &str, include_other_docs: bool) -> Vec<String> {
+        self.lines
+            .iter()
+            .filter(|(entry_doc, _)| {
+                include_other_docs || entry_doc.is_none() || entry_doc.as_deref() == Some(doc_id)
+            })
+            .map(|(_, line)| line.clone())
+            .collect()
     }
 
     /// 清空（测试用 ✓）。
@@ -93,7 +104,16 @@ fn log_ring() -> &'static Mutex<LogRing> {
 pub fn log_line(text: impl AsRef<str>) {
     let text = text.as_ref();
     if let Ok(mut ring) = log_ring().lock() {
-        ring.push(text.to_owned());
+        ring.push(None, text.to_owned());
+    }
+    eprintln!("{text}");
+}
+
+/// 写一行归属特定文档的服务端日志（供诊断包按文档隔离，避免跨文档泄露）。
+pub fn log_line_for_doc(doc_id: &str, text: impl AsRef<str>) {
+    let text = text.as_ref();
+    if let Ok(mut ring) = log_ring().lock() {
+        ring.push(Some(doc_id.to_owned()), text.to_owned());
     }
     eprintln!("{text}");
 }
@@ -119,6 +139,14 @@ pub fn log_lines() -> Vec<String> {
     log_ring()
         .lock()
         .map(|ring| ring.snapshot())
+        .unwrap_or_default()
+}
+
+/// 按文档隔离的环形缓冲日志快照。
+pub fn log_lines_for_doc(doc_id: &str, include_other_docs: bool) -> Vec<String> {
+    log_ring()
+        .lock()
+        .map(|ring| ring.snapshot_for_doc(doc_id, include_other_docs))
         .unwrap_or_default()
 }
 
@@ -496,6 +524,8 @@ pub struct DiagnosticsRequest {
     pub facts: SurfaceFacts,
     /// 上限 ✓。
     pub limits: Limits,
+    /// 是否允许包含工作区其它文档的摘要与日志（仅 Owner 为 true；非 Owner 按 doc_id 隔离）。
+    pub include_other_docs: bool,
 }
 
 /// 采集结果：包内文件（**尚未压缩** ✓）+ 人读说明 ✓。
@@ -610,6 +640,7 @@ pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<Di
     let open_documents: Vec<Value> = workspace
         .list_documents()?
         .into_iter()
+        .filter(|summary| request.include_other_docs || summary.doc_id == doc_id)
         .map(|summary| {
             json!({
                 "doc_id": summary.doc_id,
@@ -638,6 +669,7 @@ pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<Di
         let loaded: Vec<Value> = workspace
             .loaded_documents()
             .into_iter()
+            .filter(|info| request.include_other_docs || info.doc_id == doc_id)
             .map(|info| {
                 json!({
                     "doc_id": info.doc_id,
@@ -650,12 +682,19 @@ pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<Di
             .collect();
         map.insert("documents".to_owned(), Value::Array(loaded));
         let evictions = workspace.doc_eviction_stats();
+        let last_evicted_doc = if request.include_other_docs
+            || evictions.last_evicted_doc.as_deref() == Some(doc_id)
+        {
+            evictions.last_evicted_doc
+        } else {
+            None
+        };
         map.insert(
             "doc_evictions".to_owned(),
             json!({
                 "evictions": evictions.evictions,
                 "skipped_busy": evictions.skipped_busy,
-                "last_evicted_doc": evictions.last_evicted_doc,
+                "last_evicted_doc": last_evicted_doc,
                 "last_reason": evictions.last_reason,
             }),
         );
@@ -713,7 +752,7 @@ pub fn collect(workspace: &Workspace, request: &DiagnosticsRequest) -> Result<Di
 
     let (thumbnail_bytes, thumbnail_meta) = read_thumbnail(workspace, doc_id, limits, &mut notes);
 
-    let all_log_lines = log_lines();
+    let all_log_lines = log_lines_for_doc(doc_id, request.include_other_docs);
     let ring = log_stats();
     let mut stderr_text = String::new();
     let mut kept_from = all_log_lines.len();
@@ -1313,7 +1352,7 @@ mod tests {
     fn log_ring_is_bounded_and_keeps_the_newest() {
         let mut ring = LogRing::new(8);
         for index in 0..100 {
-            ring.push(format!("line-{index}"));
+            ring.push(None, format!("line-{index}"));
         }
         assert_eq!(ring.lines.len(), 8, "环形缓冲不得超过容量");
         assert_eq!(ring.dropped, 92, "被覆盖的行数要如实记账");

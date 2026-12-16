@@ -72,8 +72,8 @@ targets:  ## 看看本机装了哪些发布目标（以及缺哪个要 rustup ta
 release-dynamic:  ## 打出动态链接的发布包（仅在你确实需要时用）
 	bash scripts/package-release.sh --dynamic --out $(OUT)
 
-test:  ## 跑工作区测试（快的那一批）
-	cargo test --workspace
+test:  ## 跑工作区测试（快的那一批；关闭 debuginfo 避免 300+ 测试二进制占满磁盘）
+	CARGO_PROFILE_DEV_DEBUG=0 cargo test --workspace
 
 test-heavy:  ## 跑长任务（--ignored；很慢，别和其他编译并行）
 	cargo test --workspace --exclude yanshi-wasm --release -- --ignored

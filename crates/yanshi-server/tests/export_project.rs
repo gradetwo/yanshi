@@ -128,10 +128,13 @@ fn a_project_package_contains_the_log_the_blobs_and_a_current_preview() {
 
 #[test]
 fn exporting_from_a_memory_workspace_succeeds_with_a_complete_package() {
-    let dir = temp_dir("mem_export");
-    let _cleanup = common::DirCleanup(dir.clone());
-    std::fs::create_dir_all(&dir).unwrap();
-    let pack = dir.join("mem.yanshi");
+    let pack_name = format!("mem_export_{}.yanshi", std::process::id());
+    let pack = std::env::var_os("YANSHI_EXPORT_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap().join("exports"))
+        .join(&pack_name);
+    let _ = std::fs::remove_file(&pack);
     let mut workspace = Workspace::in_memory(DocumentSettings::default());
     workspace
         .create_document(
@@ -171,4 +174,5 @@ fn exporting_from_a_memory_workspace_succeeds_with_a_complete_package() {
     };
     assert_eq!(verified["ok"], json!(true), "{verified}");
     assert_eq!(verified["complete"], json!(true), "{verified}");
+    let _ = std::fs::remove_file(&pack);
 }

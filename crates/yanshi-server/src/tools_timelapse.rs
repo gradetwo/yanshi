@@ -1256,9 +1256,10 @@ fn replay_frames_owned(
 
 pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let started = std::time::Instant::now();
+    let doc_id = optional_str(args, "doc_id").unwrap_or_else(|| ctx.doc_id.clone());
+    crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &doc_id)?;
     let path = guarded_output_path(ctx, &require_str(args, "path")?)?;
     let mut delete_on_failure = DeleteTargetOnFailure::new(Some(path.clone()));
-    let doc_id = optional_str(args, "doc_id").unwrap_or_else(|| ctx.doc_id.clone());
 
     let fps = optional_count(args, "fps")?
         .map(|value| value as u32)

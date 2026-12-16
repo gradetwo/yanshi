@@ -48,6 +48,7 @@ fn request(doc: &str, facts: SurfaceFacts) -> DiagnosticsRequest {
         doc_id: doc.to_owned(),
         facts,
         limits: Limits::default(),
+        include_other_docs: true,
     }
 }
 
@@ -347,11 +348,13 @@ fn skipped_patch_warnings_are_in_the_archive() {
             .with_assets_dir(Some(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"),
             ));
+    let restore_doctored = restore_root.join("doctored.yanshi");
+    std::fs::copy(&doctored, &restore_doctored).expect("复制工程包进目标工作区");
     let imported = call(
         &mut restored,
         doc,
         "import_project",
-        json!({"path": doctored.to_string_lossy(), "doc_id": doc}),
+        json!({"path": restore_doctored.to_string_lossy(), "doc_id": doc}),
     );
     assert_eq!(imported["ok"], json!(true), "{imported}");
 
@@ -468,6 +471,7 @@ fn oversized_content_is_trimmed_and_metadata_stays_consistent() {
                 ..SurfaceFacts::default()
             },
             limits,
+            include_other_docs: true,
         },
     )
     .expect("采集应当成功");

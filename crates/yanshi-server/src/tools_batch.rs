@@ -1360,18 +1360,45 @@ pub(super) fn write_progress_json_atomic(path: &std::path::Path, payload: &Value
 pub(super) fn write_replay_jsonl(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     use std::io::BufRead as _;
 
+    const DEFAULT_REPLAY_MAX_LINES: usize = 20_000;
+    const HARD_REPLAY_MAX_LINES: usize = 100_000;
+    const DEFAULT_REPLAY_MAX_SECS: u64 = 120;
+    const HARD_REPLAY_MAX_SECS: u64 = 600;
+
     let started = std::time::Instant::now();
     let raw_path = require_str(args, "path")?;
-    let path = std::path::PathBuf::from(&raw_path);
-    if !path.is_file() {
-        return Err(err_detail!(
-            ReferenceNotFound,
-            format!("replay_jsonl 文件不存在：{raw_path}")
-        ));
-    }
-    let file = std::fs::File::open(&path)
-        .map_err(|e| err_detail!(PreconditionFailed, format!("打开 JSONL 文件失败：{e}")))?;
-    let reader = std::io::BufReader::new(file);
+    let (file_bytes, _resolved_path) = crate::file_source::resolve_local_path(
+        &raw_path,
+        ctx.workspace.root_path(),
+        crate::file_source::max_upload_bytes(),
+    )?;
+    let progress_file = match optional_str(args, "progress_file") {
+        Some(raw) => Some(crate::tools::tools_export_guard::guarded_output_path(
+            ctx, &raw,
+        )?),
+        None => None,
+    };
+    let max_lines = optional_count(args, "max_lines")?
+        .map(|v| (v as usize).clamp(1, HARD_REPLAY_MAX_LINES))
+        .unwrap_or(DEFAULT_REPLAY_MAX_LINES);
+    let max_seconds = optional_count(args, "max_seconds")?
+        .map(|v| v.clamp(1, HARD_REPLAY_MAX_SECS))
+        .unwrap_or(DEFAULT_REPLAY_MAX_SECS);
+    let total_file_lines: Option<usize> = if progress_file.is_some() {
+        Some(
+            std::io::BufReader::new(std::io::Cursor::new(&file_bytes))
+                .lines()
+                .map_while(std::result::Result::ok)
+                .filter(|l| {
+                    let t = l.trim();
+                    !t.is_empty() && !t.starts_with('#')
+                })
+                .count(),
+        )
+    } else {
+        None
+    };
+    let reader = std::io::BufReader::new(std::io::Cursor::new(file_bytes));
 
     let registry = match &ctx.active_profiles {
         Some(profiles) => ToolRegistry::with_profiles(profiles),
@@ -1390,21 +1417,6 @@ pub(super) fn write_replay_jsonl(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let default_flush = if doc_pixels >= 4_000_000 { 2000 } else { 1000 };
     let flush_every = optional_count(args, "flush_every")?.unwrap_or(default_flush) as usize;
     let compact_intermediate = optional_bool(args, "compact_intermediate").unwrap_or(false);
-    let progress_file = optional_str(args, "progress_file").map(std::path::PathBuf::from);
-    let total_file_lines: Option<usize> = if progress_file.is_some() {
-        std::fs::File::open(&path).ok().map(|f| {
-            std::io::BufReader::new(f)
-                .lines()
-                .map_while(std::result::Result::ok)
-                .filter(|l| {
-                    let t = l.trim();
-                    !t.is_empty() && !t.starts_with('#')
-                })
-                .count()
-        })
-    } else {
-        None
-    };
     let mut last_progress_write = std::time::Instant::now();
     const DIRTY_CACHE_FLUSH_BYTES: usize = 64 * 1024 * 1024;
 
@@ -1420,9 +1432,19 @@ pub(super) fn write_replay_jsonl(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let mut ok_count: usize = 0;
     let mut failed_calls: Vec<Value> = Vec::new();
     let mut failed_samples: Vec<Value> = Vec::new();
+    let mut truncated_reason: Option<String> = None;
 
     for (idx, line_res) in reader.lines().enumerate() {
         if ctx.check_cancelled().is_err() {
+            truncated_reason = Some("cancelled".to_owned());
+            break;
+        }
+        if executed >= max_lines {
+            truncated_reason = Some(format!("max_lines({max_lines}) reached"));
+            break;
+        }
+        if started.elapsed().as_secs() >= max_seconds {
+            truncated_reason = Some(format!("max_seconds({max_seconds}) reached"));
             break;
         }
         let line_no = idx + 1;
@@ -1632,6 +1654,8 @@ pub(super) fn write_replay_jsonl(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         "flush_every": flush_every,
         "compacted_blobs": compacted_blobs,
         "elapsed_ms": started.elapsed().as_millis() as u64,
+        "truncated": truncated_reason.is_some(),
+        "truncated_reason": truncated_reason,
         "failure_summary": build_failure_summary(&failed_calls),
         "failed_reasons": build_failed_reasons(&failed_calls),
         "failed_samples": failed_samples,

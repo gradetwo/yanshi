@@ -357,6 +357,12 @@ impl Workspace {
         bytes: &[u8],
         overwrite: bool,
     ) -> Result<std::path::PathBuf> {
+        if self.is_read_only() {
+            return Err(crate::tools::err_detail!(
+                PermissionDenied,
+                format!("工作区处于只读模式（--read-only）⇒ 拒绝向磁盘写入资产 {name}")
+            ));
+        }
         let (sub, extensions) = asset_layout(kind)?;
         let clean = asset_file_name(name)?;
         let extension = clean

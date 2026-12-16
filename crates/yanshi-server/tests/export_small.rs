@@ -233,11 +233,13 @@ fn a_small_export_omits_bitmaps_and_replays_within_one_channel_step() {
                 .with_assets_dir(Some(
                     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"),
                 ));
+        let restore_pack = restore_root.join("small.yanshi");
+        std::fs::copy(&pack, &restore_pack).expect("复制工程包进目标工作区");
         let imported = call(
             &mut restored,
             "doc_small",
             "import_project",
-            json!({"path": pack.to_string_lossy()}),
+            json!({"path": restore_pack.to_string_lossy()}),
         );
         assert_eq!(imported["ok"], json!(true), "{imported}");
         assert!(
@@ -549,11 +551,13 @@ fn a_package_with_a_missing_blob_still_opens_and_warns() {
             .with_assets_dir(Some(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"),
             ));
+    let restore_doctored = restore_root.join("missing_doctored.yanshi");
+    std::fs::copy(&doctored_path, &restore_doctored).expect("复制工程包进目标工作区");
     let imported = call(
         &mut restored,
         "doc_missing_blob",
         "import_project",
-        json!({"path": doctored_path.to_string_lossy()}),
+        json!({"path": restore_doctored.to_string_lossy()}),
     );
     assert_eq!(
         imported["ok"],

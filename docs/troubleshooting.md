@@ -75,7 +75,7 @@ args = ["--root", "/Users/you/paint", "--doc", "mydoc"]
 | Variable | Default | Description |
 |---|---|---|
 | `YANSHI_API_KEY` | unset | Required when binding to non-loopback or accepting foreign `Origin` headers. |
-| `YANSHI_EXPORT_DIR` | `./exports` | Sandbox directory allowed for `export_png`, `export_svg`, `export_timelapse`. |
+| `YANSHI_EXPORT_DIR` | `<root>/exports` (with `--root`) or `./exports` | Sandbox directory allowed for `export_png`, `export_svg`, `export_timelapse`, `preview_canvas`, and `replay_jsonl` progress files. |
 | `YANSHI_ASSETS_DIR` | auto-detected | Override path to `assets/` containing `brushes/`, `textures/`, `mediums/`. |
 | `YANSHI_TOKEN_TTL_SECS` | unset (no expiry) | Default TTL in seconds for newly issued capability tokens. |
 | `YANSHI_FSYNC` | `0` | Set to `1` / `true` to fsync after every atom append. |

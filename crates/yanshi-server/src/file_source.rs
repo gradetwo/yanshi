@@ -190,8 +190,8 @@ pub fn read_file_bounded(resolved: &Path, raw: &str, what: &str, cap: usize) -> 
 }
 
 /// 工程包输入路径沙箱（供 `verify_package` / `import_project` 共用）：
-/// 只允许位于工作区 `--root`、导出目录（`YANSHI_EXPORT_DIR` / `<root>/exports` / `./exports`）
-/// 或系统临时目录内的文件（经 `canonicalize` 防符号链接逃逸），且强制 `cap` 字节上限。
+/// 只允许位于工作区 `--root` 或导出目录（`YANSHI_EXPORT_DIR` / `<root>/exports` / `./exports`）
+/// 内的文件（经 `canonicalize` 防符号链接逃逸），且强制 `cap` 字节上限。
 pub fn resolve_package_path(
     raw: &str,
     workspace_root: Option<&Path>,
@@ -231,18 +231,13 @@ pub fn resolve_package_path(
     if let Ok(canon) = std::fs::canonicalize(export_root) {
         allowed_roots.push(canon);
     }
-    if let Ok(canon) = std::fs::canonicalize(std::env::temp_dir()) {
-        allowed_roots.push(canon);
-    }
     let inside = allowed_roots
         .iter()
         .any(|allowed| resolved.starts_with(allowed));
     if !inside {
         return Err(crate::tools::err_detail!(
             InvalidArgument,
-            format!(
-                "拒绝读取 {raw}：工程包必须位于工作区根目录（--root）、导出目录或系统临时目录之内"
-            )
+            format!("拒绝读取 {raw}：工程包必须位于工作区根目录（--root）或导出目录之内")
         ));
     }
     let bytes = read_file_bounded(&resolved, raw, "工程包", cap)?;

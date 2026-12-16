@@ -241,6 +241,7 @@ pub struct Workspace {
     inflight: Arc<InflightRegistry>,
     documents: BTreeMap<String, Document>,
     persist: Option<FileStore>,
+    read_only: bool,
     /// **每个文档上次看到的 `atoms.jsonl` 长度** ✓（第 762 轮，性能）
     disk_len_seen: std::collections::HashMap<String, u64>,
     /// 未载入文档的摘要缓存：`doc_id -> ((atoms_len, atoms_mtime_ns), DocumentSummary)`，避免 `list_documents` O(N×M) 全量重放。
@@ -633,6 +634,7 @@ impl Workspace {
             inflight: Arc::new(InflightRegistry::new()),
             documents: BTreeMap::new(),
             persist: None,
+            read_only: false,
             disk_len_seen: std::collections::HashMap::new(),
             disk_summary_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             assets_dir: None,
@@ -665,6 +667,7 @@ impl Workspace {
             inflight: Arc::new(InflightRegistry::new()),
             documents: BTreeMap::new(),
             preferences: read_preferences(&persist),
+            read_only: persist.is_read_only(),
             persist: Some(persist),
             disk_len_seen: std::collections::HashMap::new(),
             disk_summary_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -696,9 +699,15 @@ impl Workspace {
         Self::from_file_store(FileStore::open_read_only(root)?, settings)
     }
 
-    /// 当前工作区是否处于只读持久化模式。
+    /// 显式标记工作区只读（用于 `--read-only` 且未指定 `--root` 的内存工作区，统一拦截 WS/导出/资产写盘）。
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    /// 当前工作区是否处于只读模式（持久化只读或显式只读标记）。
     pub fn is_read_only(&self) -> bool {
-        self.persist.as_ref().is_some_and(FileStore::is_read_only)
+        self.read_only || self.persist.as_ref().is_some_and(FileStore::is_read_only)
     }
 
     /// CAS。

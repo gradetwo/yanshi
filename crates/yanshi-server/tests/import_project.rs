@@ -76,10 +76,12 @@ fn a_project_package_round_trips_to_identical_pixels() {
 
     let root_b = temp_dir("round_b");
     let mut target = workspace(&root_b);
+    let pack_b = root_b.join("pack.yanshi");
+    std::fs::copy(&pack, &pack_b).expect("复制工程包进目标工作区");
     let imported = call(
         &mut target,
         "import_project",
-        json!({ "path": pack.display().to_string(), "doc_id": "doc_copy" }),
+        json!({ "path": pack_b.display().to_string(), "doc_id": "doc_copy" }),
     );
     assert_eq!(imported["ok"], json!(true), "{imported}");
     assert_eq!(imported["doc_id"], json!("doc_copy"), "{imported}");
@@ -277,10 +279,12 @@ fn importing_under_a_new_id_writes_meta_into_the_new_document_directory() {
     );
 
     let mut target = workspace(&root_b);
+    let pack_b = root_b.join("meta728.yanshi");
+    std::fs::copy(&pack, &pack_b).expect("复制工程包进目标工作区");
     let imported = call(
         &mut target,
         "import_project",
-        json!({ "path": pack.display().to_string(), "doc_id": "doc_copy" }),
+        json!({ "path": pack_b.display().to_string(), "doc_id": "doc_copy" }),
     );
     assert_eq!(imported["ok"], json!(true), "{imported}");
 

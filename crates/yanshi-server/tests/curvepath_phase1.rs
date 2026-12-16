@@ -429,11 +429,15 @@ fn path_export_svg_native_curves_and_project_roundtrip() {
     );
     assert_eq!(exported_pack["ok"], json!(true), "{exported_pack}");
     let mut ws2 = assets_workspace("roundtrip_b");
+    let ws2_root = ws2.root_path().unwrap().to_path_buf();
+    std::fs::create_dir_all(&ws2_root).expect("确保目标工作区目录存在");
+    let pack_in_ws2 = ws2_root.join("roundtrip.yanshi");
+    std::fs::copy(&pack, &pack_in_ws2).expect("复制工程包进目标工作区");
     let imported = call(
         &mut ws2,
         "docA",
         "import_project",
-        &json!({"path": pack.to_string_lossy(), "doc_id": "docA"}),
+        &json!({"path": pack_in_ws2.to_string_lossy(), "doc_id": "docA"}),
     );
     assert_eq!(imported["ok"], json!(true), "{imported}");
     let _ = std::fs::remove_file(&pack);

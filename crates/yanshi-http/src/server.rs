@@ -521,7 +521,7 @@ pub fn serve(mut options: HttpOptions) -> std::io::Result<ServerHandle> {
                 )));
             }
         },
-        None => Workspace::in_memory(settings),
+        None => Workspace::in_memory(settings).with_read_only(options.read_only),
     }
     .with_assets_dir(assets_resolved);
     yanshi_server::diagnostics::log_line(format!(
@@ -1356,6 +1356,7 @@ fn diagnostics_route(state: &ServerState, request: &Request) -> Response {
             doc_id: doc_id.clone(),
             facts,
             limits: yanshi_server::Limits::default(),
+            include_other_docs: matches!(principal.role, yanshi_server::Role::Owner),
         },
     ) {
         Ok(bundle) => bundle,

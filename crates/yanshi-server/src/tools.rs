@@ -969,7 +969,10 @@ impl ToolRegistry {
                 .and_then(|context| context.get("detail"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            crate::diagnostics::log_line(format!("tool {name} 失败：{code} {detail}"));
+            crate::diagnostics::log_line_for_doc(
+                &ctx.doc_id,
+                format!("tool {name} 失败：{code} {detail}"),
+            );
         }
         response
     }
@@ -1606,6 +1609,11 @@ fn region_of(result: &CommitResult) -> Option<Bbox> {
         .map(|b| Bbox::new(b[0], b[1], b[2].max(1.0), b[3].max(1.0)))
 }
 fn dispatch(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    if let Some(target_doc) = args.get("doc_id").and_then(Value::as_str) {
+        if !target_doc.is_empty() {
+            crate::ensure_doc_scope(&ctx.doc_id, ctx.role, target_doc)?;
+        }
+    }
     let started = std::time::Instant::now();
     let base = ctx.timings;
     let smart_max_px = if is_smart_tool(spec.name)
@@ -2296,5 +2304,217 @@ mod audit_security_regression_tests {
         assert_eq!(err.code, ErrorCode::PreconditionFailed);
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn p0_n1_replay_jsonl_rejects_outside_root_and_unsafe_progress_file() {
+        let root = temp_root("p0_n1");
+        let mut ws = Workspace::with_file_store(&root, DocumentSettings::default()).unwrap();
+        ws.create_document(NewDocument::new("doc1", 64, 64), "human:1", "s1")
+            .unwrap();
+        let registry = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut ws, "doc1", "human:1", "s1");
+
+        // 1. 拒绝任意本地文件读
+        let read_res = registry.call(&mut ctx, "replay_jsonl", &json!({"path": "/etc/passwd"}));
+        assert_eq!(
+            read_res["ok"],
+            json!(false),
+            "replay_jsonl must reject /etc/passwd: {read_res}"
+        );
+
+        // 2. 拒绝工作区外任意路径写 progress_file
+        let valid_jsonl = root.join("ok.jsonl");
+        std::fs::write(&valid_jsonl, "").unwrap();
+        let write_res = registry.call(
+            &mut ctx,
+            "replay_jsonl",
+            &json!({
+                "path": valid_jsonl.display().to_string(),
+                "progress_file": "../../etc/yanshi_evil_progress.json"
+            }),
+        );
+        assert_eq!(
+            write_res["ok"],
+            json!(false),
+            "replay_jsonl must reject escaped progress_file: {write_res}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn p1_n1_read_only_blocks_import_asset_and_in_memory_read_only_mode() {
+        // 1. 磁盘只读模式拦截 import_asset / save_palette
+        let root = temp_root("p1_n1");
+        {
+            let mut rw = Workspace::with_file_store(&root, DocumentSettings::default()).unwrap();
+            rw.create_document(NewDocument::new("doc1", 64, 64), "human:1", "s1")
+                .unwrap();
+        }
+        let ro = Workspace::with_read_only_file_store(&root, DocumentSettings::default()).unwrap();
+        let err = ro
+            .import_asset("palette", "evil.gpl", b"GIMP Palette\n", true)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::PermissionDenied);
+
+        // 2. 无 --root 的内存只读工作区同样报告 is_read_only() 并拦截写入
+        let mut mem_ro = Workspace::in_memory(DocumentSettings::default()).with_read_only(true);
+        assert!(mem_ro.is_read_only());
+        mem_ro
+            .create_document(NewDocument::new("doc1", 64, 64), "human:1", "s1")
+            .unwrap();
+        let registry = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut mem_ro, "doc1", "human:1", "s1");
+        let res = registry.call(
+            &mut ctx,
+            "create_layer",
+            &json!({"layer_id": "L1", "name": "L1"}),
+        );
+        assert_eq!(res["ok"], json!(false));
+        assert_eq!(res["error_code"], json!("permission_denied"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn p1_n2_cross_doc_scope_blocks_preview_inspect_and_timelapse() {
+        let root = temp_root("p1_n2");
+        let mut ws = Workspace::with_file_store(&root, DocumentSettings::default()).unwrap();
+        ws.create_document(NewDocument::new("doc_a", 64, 64), "human:1", "s1")
+            .unwrap();
+        ws.create_document(NewDocument::new("doc_b", 64, 64), "human:1", "s1")
+            .unwrap();
+        let registry = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut ws, "doc_a", "human:1", "s1");
+        ctx.role = crate::Role::Editor;
+
+        let p_res = registry.call(&mut ctx, "preview_canvas", &json!({"doc_id": "doc_b"}));
+        assert_eq!(
+            p_res["ok"],
+            json!(false),
+            "preview_canvas cross-doc: {p_res}"
+        );
+        assert_eq!(p_res["error_code"], json!("permission_denied"));
+
+        let i_res = registry.call(&mut ctx, "inspect_region", &json!({"doc_id": "doc_b"}));
+        assert_eq!(
+            i_res["ok"],
+            json!(false),
+            "inspect_region cross-doc: {i_res}"
+        );
+        assert_eq!(i_res["error_code"], json!("permission_denied"));
+
+        let t_res = registry.call(
+            &mut ctx,
+            "export_timelapse",
+            &json!({"doc_id": "doc_b", "path": "out.mp4"}),
+        );
+        assert_eq!(
+            t_res["ok"],
+            json!(false),
+            "export_timelapse cross-doc: {t_res}"
+        );
+        assert_eq!(t_res["error_code"], json!("permission_denied"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn p2_n1_diagnostics_isolates_stderr_and_open_documents_for_non_owner() {
+        let mut ws = Workspace::in_memory(DocumentSettings::default());
+        ws.create_document(NewDocument::new("doc_a", 64, 64), "human:1", "s1")
+            .unwrap();
+        ws.create_document(NewDocument::new("doc_b", 64, 64), "human:1", "s1")
+            .unwrap();
+        crate::diagnostics::clear_logs();
+        crate::diagnostics::log_line_for_doc("doc_a", "secret-alpha-line");
+        crate::diagnostics::log_line_for_doc("doc_b", "secret-beta-line");
+        crate::diagnostics::log_line("global-system-line");
+
+        let bundle = crate::diagnostics::collect(
+            &ws,
+            &crate::diagnostics::DiagnosticsRequest {
+                doc_id: "doc_a".to_owned(),
+                facts: crate::diagnostics::SurfaceFacts::default(),
+                limits: crate::diagnostics::Limits::default(),
+                include_other_docs: false,
+            },
+        )
+        .unwrap();
+        let stderr = bundle
+            .entries
+            .iter()
+            .find(|e| e.path == "stderr.log")
+            .map(|e| String::from_utf8_lossy(&e.bytes).into_owned())
+            .unwrap_or_default();
+        assert!(stderr.contains("secret-alpha-line"));
+        assert!(stderr.contains("global-system-line"));
+        assert!(
+            !stderr.contains("secret-beta-line"),
+            "non-owner stderr leaked doc_b: {stderr}"
+        );
+        let doc_json: Value = serde_json::from_slice(
+            &bundle
+                .entries
+                .iter()
+                .find(|e| e.path == "document.json")
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        let open_docs = doc_json["open_documents"].as_array().unwrap();
+        assert_eq!(open_docs.len(), 1);
+        assert_eq!(open_docs[0]["doc_id"], json!("doc_a"));
+    }
+
+    #[test]
+    fn p2_n5_resolve_package_path_rejects_unrelated_temp_dir_file() {
+        let root = temp_root("p2_n5_root");
+        let other = temp_root("p2_n5_other");
+        let pack = other.join("other.tar");
+        std::fs::write(&pack, b"dummy").unwrap();
+        let export_root = root.join("exports");
+        std::fs::create_dir_all(&export_root).unwrap();
+        let err = crate::file_source::resolve_package_path(
+            &pack.display().to_string(),
+            Some(&root),
+            &export_root,
+            1024 * 1024,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn p2_n6_replay_jsonl_respects_max_lines_budget() {
+        let root = temp_root("p2_n6");
+        let mut ws = Workspace::with_file_store(&root, DocumentSettings::default()).unwrap();
+        ws.create_document(NewDocument::new("doc1", 64, 64), "human:1", "s1")
+            .unwrap();
+        let jsonl = root.join("many.jsonl");
+        std::fs::write(
+            &jsonl,
+            concat!(
+                r#"{"tool":"get_summary","arguments":{}}"#,
+                "\n",
+                r#"{"tool":"get_summary","arguments":{}}"#,
+                "\n",
+                r#"{"tool":"get_summary","arguments":{}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let registry = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut ws, "doc1", "human:1", "s1");
+        let res = registry.call(
+            &mut ctx,
+            "replay_jsonl",
+            &json!({"path": jsonl.display().to_string(), "max_lines": 2}),
+        );
+        assert_eq!(res["ok"], json!(true), "{res}");
+        assert_eq!(res["executed"], json!(2));
+        assert_eq!(res["truncated"], json!(true));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

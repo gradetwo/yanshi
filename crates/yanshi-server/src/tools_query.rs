@@ -1230,6 +1230,7 @@ pub(super) fn read_collect_diagnostics(ctx: &mut ToolContext<'_>, args: &Value) 
         doc_id: ctx.doc_id.clone(),
         facts,
         limits,
+        include_other_docs: matches!(ctx.role, crate::Role::Owner),
     };
     let bundle = crate::diagnostics::collect(ctx.workspace, &request)?;
     let zip = bundle.zip()?;
@@ -1417,6 +1418,7 @@ fn brush_introspection_metadata(name: &str, brush: &hokusai::Brush) -> BrushIntr
 pub(super) fn read_preview_canvas(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let started = std::time::Instant::now();
     let doc_id = optional_str(args, "doc_id").unwrap_or_else(|| ctx.doc_id.clone());
+    crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &doc_id)?;
     let target_w = optional_count(args, "width")?
         .map(|v| v as u32)
         .unwrap_or(640)
@@ -1440,10 +1442,16 @@ pub(super) fn read_preview_canvas(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     }
 
     let bbox = yanshi_core::Bbox::new(0.0, 0.0, source_w as f64, source_h as f64);
-    let (w, h, rgba) = ctx.workspace.render_region_raw(&doc_id, bbox)?;
-    let scale = (target_w as f64 / w as f64).min(1.0);
-    let out_w = ((w as f64 * scale).round() as u32).max(1);
-    let out_h = ((h as f64 * scale).round() as u32).max(1);
+    let mut lod = 0u32;
+    while lod < 3 && (source_w >> (lod + 1)) >= target_w {
+        lod += 1;
+    }
+    let (w, h, rgba) = ctx
+        .workspace
+        .render_region_raw_with_lod(&doc_id, bbox, lod)?;
+    let scale = (target_w as f64 / source_w as f64).min(1.0);
+    let out_w = ((source_w as f64 * scale).round() as u32).max(1);
+    let out_h = ((source_h as f64 * scale).round() as u32).max(1);
     let scaled = if out_w == w && out_h == h {
         rgba
     } else {
@@ -1492,6 +1500,7 @@ pub(super) fn read_preview_canvas(ctx: &mut ToolContext<'_>, args: &Value) -> Re
 pub(super) fn read_inspect_region(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let started = std::time::Instant::now();
     let doc_id = optional_str(args, "doc_id").unwrap_or_else(|| ctx.doc_id.clone());
+    crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &doc_id)?;
     let layer_id = optional_str(args, "layer_id");
     let (doc_w, doc_h, bg_rgb) = {
         let document = ctx
