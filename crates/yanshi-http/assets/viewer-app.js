@@ -2397,9 +2397,20 @@ async function confirmDeleteDocument() {
   const docId = pendingDelete;
   const error = $("deleteError");
   if (!docId) return;
-  const url =
-    "/api/documents/" + encodeURIComponent(docId) + "?confirm=" + encodeURIComponent(docId);
   try {
+    let deleteToken = docId === state.docId ? (state.token || "") : "";
+    if (!deleteToken) {
+      const opened = await fetch("/api/documents", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ doc_id: docId }),
+      }).then((r) => r.json()).catch(() => null);
+      if (opened && opened.token) deleteToken = opened.token;
+      else if (state.token) deleteToken = state.token;
+    }
+    const url =
+      "/api/documents/" + encodeURIComponent(docId) + "?confirm=" + encodeURIComponent(docId) +
+      (deleteToken ? "&token=" + encodeURIComponent(deleteToken) : "");
     const response = await fetch(url, { method: "DELETE" });
     const value = await response.json();
     if (!response.ok || value.ok === false) {
@@ -11194,7 +11205,7 @@ clipAllHints();
   // 5) Drag-and-drop file import onto canvas
   const dropOverlay = document.createElement("div");
   dropOverlay.className = "yanshi-drop-overlay";
-  dropOverlay.textContent = "松开鼠标即可导入图片 / PSD / SVG 到当前文档";
+  dropOverlay.textContent = uiText("松开鼠标即可导入图片 / PSD / SVG 到当前文档");
   document.body.appendChild(dropOverlay);
   let dragDepth = 0;
   window.addEventListener("dragenter", (ev) => {

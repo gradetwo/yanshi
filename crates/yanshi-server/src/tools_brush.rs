@@ -3079,11 +3079,30 @@ fn parse_hatch_polygon(args: &Value) -> Result<Vec<(f64, f64)>> {
         }
         return Ok(pts);
     }
-    if let Some(reg) = args.get("region").and_then(Value::as_object) {
-        let x = reg.get("x").and_then(Value::as_f64).unwrap_or(0.0);
-        let y = reg.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-        let w = reg.get("w").and_then(Value::as_f64).unwrap_or(0.0);
-        let h = reg.get("h").and_then(Value::as_f64).unwrap_or(0.0);
+    if let Some(reg_val) = args.get("region") {
+        let (x, y, w, h) = if let Some(arr) = reg_val.as_array() {
+            (
+                arr.first().and_then(Value::as_f64).unwrap_or(0.0),
+                arr.get(1).and_then(Value::as_f64).unwrap_or(0.0),
+                arr.get(2).and_then(Value::as_f64).unwrap_or(0.0),
+                arr.get(3).and_then(Value::as_f64).unwrap_or(0.0),
+            )
+        } else if let Some(reg) = reg_val.as_object() {
+            (
+                reg.get("x").and_then(Value::as_f64).unwrap_or(0.0),
+                reg.get("y").and_then(Value::as_f64).unwrap_or(0.0),
+                reg.get("w")
+                    .or_else(|| reg.get("width"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+                reg.get("h")
+                    .or_else(|| reg.get("height"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+            )
+        } else {
+            crate::tools::bail_invalid!("region 须为 {{x, y, w, h}} 或 [x, y, w, h]");
+        };
         if w <= 1.0 || h <= 1.0 {
             crate::tools::bail_invalid!("region 的 w 与 h 必须 > 1");
         }

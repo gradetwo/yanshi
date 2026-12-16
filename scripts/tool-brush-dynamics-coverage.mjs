@@ -4,9 +4,9 @@ import { fileURLToPath } from "node:url";
 
 const MIN_MAPPED = 7;
 const root = new URL("../", import.meta.url);
-const src = readFileSync(fileURLToPath(new URL("crates/yanshi-server/src/tools.rs", root)), "utf8");
+const src = readFileSync(fileURLToPath(new URL("crates/yanshi-server/src/tools_brush_config.rs", root)), "utf8");
 const block = src.match(/const MAPPING: \[\(&str, &str, &str\); \d+\] = \[([\s\S]*?)\n    \];/);
-if (!block) { console.log("  ✗ 在 tools.rs 里找不到 MAPPING 表"); process.exit(1); }
+if (!block) { console.log("  ✗ 在 tools_brush_config.rs 里找不到 MAPPING 表"); process.exit(1); }
 const mapped = [...block[1].matchAll(/\("([^"]+)",\s*"([^"]+)",\s*"([^"]+)"\)/g)]
   .map((m) => `${m[2]}/${m[3]}`);
 const have = new Set(mapped);

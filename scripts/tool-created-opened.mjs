@@ -143,7 +143,7 @@ const mcpCall = async (tool, args) => {
     return { _unparsed: text.slice(0, 120), _isError: reply.result?.isError };
   }
 };
-const firstStroke = await mcpCall("brush_stroke", {
+const missingStroke = await mcpCall("brush_stroke", {
   doc_id: freshMcp,
   layer_id: "layer_default",
   brush: "calligraphy",
@@ -151,11 +151,16 @@ const firstStroke = await mcpCall("brush_stroke", {
   size: 30,
   color: [0.2, 0.4, 0.9, 1.0],
 });
-if (!firstStroke || firstStroke.ok !== true) {
-  fail(`④ MCP brush_stroke（不存在的 doc）⇒ ${JSON.stringify(firstStroke ?? null).slice(0, 160)}`);
+check(
+  missingStroke && missingStroke.ok === false && missingStroke.error_code === "reference_not_found",
+  `④a MCP 普通工具打不存在的非默认 doc ⇒ 拒绝且不静默建空白画布（error_code=${missingStroke?.error_code}）`,
+);
+const mcpCreated = await mcpCall("new_document", { doc_id: freshMcp, width: 320, height: 240 });
+if (!mcpCreated || mcpCreated.ok !== true) {
+  fail(`④b MCP new_document（新建）⇒ ${JSON.stringify(mcpCreated ?? null).slice(0, 160)}`);
 }
-check(firstStroke.created === true, `④ 不存在的 doc 上落笔 ⇒ created=${firstStroke.created}（应为 true）`);
-check(firstStroke.opened === false, `④ 不存在的 doc 上落笔 ⇒ opened=${firstStroke.opened}（应为 false）`);
+check(mcpCreated.created === true, `④b MCP new_document 新建 ⇒ created=${mcpCreated.created}（应为 true）`);
+check(mcpCreated.opened === false, `④b MCP new_document 新建 ⇒ opened=${mcpCreated.opened}（应为 false）`);
 const listing = await mcpCall("list_documents", {});
 const listedIds = (listing?.documents ?? []).map((entry) =>
   typeof entry === "string" ? entry : entry.doc_id,

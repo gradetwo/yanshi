@@ -16,7 +16,7 @@ const caps = await call("list_engine_capabilities", {});
 const names = caps?.brush_settings ?? [];
 if (names.length < 63) { console.log(`  ✗ brush_settings 只有 ${names.length} 个（至少应有 63）⇒ 判据无法判定`); process.exit(3); }
 const medium = caps?.medium_params?.names ?? [];
-const src = readFileSync(new URL("../crates/yanshi-server/src/tools.rs", import.meta.url), "utf8");
+const src = readFileSync(new URL("../crates/yanshi-server/src/tools_brush_engine.rs", import.meta.url), "utf8");
 const aliases = [...src.matchAll(/"([a-z_]+)"\s*=>\s*Some\(&\[([^\]]*)\]\)/g)]
   .map((m) => ({ alias: m[1], expands: m[2].split(",").map((x) => x.trim().replace(/^"|"$/g, "")).filter(Boolean) }));
 if (aliases.length < 4) { console.log(`  ✗ 源码里别名组只有 ${aliases.length} 个（至少应有 4）⇒ 判据无法判定`); process.exit(3); }

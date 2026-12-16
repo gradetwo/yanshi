@@ -938,7 +938,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("layer_id", String, true, "目标图层"),
             param!("brush", String, true, "笔刷名（同 brush_stroke）"),
             param!("polygon", Array, false, "多边形顶点 [[x,y],...]（至少 3 点）；与 region 二选一"),
-            param!("region", Object, false, "矩形区域 {x, y, w, h}；与 polygon 二选一"),
+            param!("region", Any, false, "矩形区域 {x, y, w, h} 或 [x, y, w, h]；与 polygon 二选一"),
             param!("angle_deg", Number, false, "主排线角度（度，缺省 45）"),
             param!("cross_angle_deg", Number, false, "可选第二遍交叉排线角度（度）"),
             param!("spacing", Number, false, "排线间距像素（缺省 12，范围 2..512）"),
@@ -1332,8 +1332,8 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
     tool!("inspect_region", Core, false, "快速巡检指定区域（或全画布）的像素覆盖率、未覆盖空洞比例、平均 RGB/RGBA 与亮度分位数（p05/p25/p50/p75/p95），支持全画布或单图层检测", &[
             param!("doc_id", String, false, "文档 ID（缺省为当前活动文档）"),
             param!("layer_id", String, false, "可选：仅检测单个图层的 alpha 覆盖情况；不传则按与画布背景色差判定"),
-            param!("bbox", Object, false, "检测区域 {x, y, width/w, height/h}（缺省为整幅画布）"),
-            param!("region", Object, false, "bbox 的别名"),
+            param!("bbox", Any, false, "检测区域 {x, y, width/w, height/h} 或 [x, y, w, h]（缺省为整幅画布）"),
+            param!("region", Any, false, "bbox 的别名（支持 {x, y, w, h} 或 [x, y, w, h]）"),
         ]),
     tool!("replay_jsonl", Core, true, "从本地 JSONL 文件流式逐行执行工具调用（绕过 stdio 单行体积限制），按块清理渲染瞬态缓存并返回分组失败原因与抽样行号", &[
             param!("path", String, true, "本地 JSONL 文件路径，每行一条 {\"tool\":\"...\",\"arguments\":{...}}（支持空行与 # 注释行）"),

@@ -34,7 +34,7 @@ const strip = (value) => {
 };
 let bad = 0;
 {
-  const source = readFileSync(new URL("../crates/yanshi-server/src/tools.rs", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../crates/yanshi-server/src/tools_brush_engine.rs", import.meta.url), "utf8");
   for (const [alias, real] of GROUPS) {
     const pattern = new RegExp(`"${alias}"\\s*=>\\s*Some\\(&\\[([^\\]]*)\\]\\)`);
     const hit = source.match(pattern);

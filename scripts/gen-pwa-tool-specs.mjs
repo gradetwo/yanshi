@@ -222,10 +222,15 @@ export function buildRows(tools, specOf) {
     const schema = tool.inputSchema || {};
     const required = new Set(schema.required || []);
     const props = schema.properties || {};
+    const FRAMEWORK_PARAMS = new Set(["doc_id", "actor", "session"]);
     const fromSchema = Object.keys(props);
     const setEq = (list) => {
       const dedup = [...new Set(list)];
-      return dedup.length === fromSchema.length &&
+      const declaredSet = new Set(dedup);
+      const effectiveSchema = fromSchema.filter(
+        (n) => !FRAMEWORK_PARAMS.has(n) || declaredSet.has(n),
+      );
+      return dedup.length === effectiveSchema.length &&
         dedup.every((n) => Object.prototype.hasOwnProperty.call(props, n));
     };
     let declared = spec.params;

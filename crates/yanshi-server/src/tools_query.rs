@@ -1506,22 +1506,29 @@ pub(super) fn read_inspect_region(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         (state.width, state.height, [bg_r, bg_g, bg_b])
     };
     let bbox = if let Some(b) = args.get("bbox").or_else(|| args.get("region")) {
-        let x = b.get("x").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
-        let y = b.get("y").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
-        let w = b
-            .get("width")
-            .or_else(|| b.get("w"))
-            .and_then(Value::as_f64)
-            .unwrap_or(doc_w as f64)
-            .max(1.0)
-            .min((doc_w as f64 - x).max(1.0));
-        let h = b
-            .get("height")
-            .or_else(|| b.get("h"))
-            .and_then(Value::as_f64)
-            .unwrap_or(doc_h as f64)
-            .max(1.0)
-            .min((doc_h as f64 - y).max(1.0));
+        let (x, y, raw_w, raw_h) = if let Some(arr) = b.as_array() {
+            let x = arr.first().and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+            let y = arr.get(1).and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+            let w = arr.get(2).and_then(Value::as_f64).unwrap_or(doc_w as f64);
+            let h = arr.get(3).and_then(Value::as_f64).unwrap_or(doc_h as f64);
+            (x, y, w, h)
+        } else {
+            let x = b.get("x").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+            let y = b.get("y").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+            let w = b
+                .get("width")
+                .or_else(|| b.get("w"))
+                .and_then(Value::as_f64)
+                .unwrap_or(doc_w as f64);
+            let h = b
+                .get("height")
+                .or_else(|| b.get("h"))
+                .and_then(Value::as_f64)
+                .unwrap_or(doc_h as f64);
+            (x, y, w, h)
+        };
+        let w = raw_w.max(1.0).min((doc_w as f64 - x).max(1.0));
+        let h = raw_h.max(1.0).min((doc_h as f64 - y).max(1.0));
         yanshi_core::Bbox::new(x, y, w, h)
     } else {
         yanshi_core::Bbox::new(0.0, 0.0, doc_w as f64, doc_h as f64)

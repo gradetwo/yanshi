@@ -3,9 +3,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ALLOWED = [
-  { file: "crates/yanshi-render/src/render.rs", anchor: "mod stage_probe",
+  { file: "crates/yanshi-render/src/render_parallel.rs", anchor: "mod stage_probe",
     why: "计时探针模块 stage_probe：wasm 上为空实现（只影响性能观测，不参与像素）" },
-  { file: "crates/yanshi-render/src/render.rs", anchor: "fn object_probe_label",
+  { file: "crates/yanshi-render/src/render_parallel.rs", anchor: "fn object_probe_label",
     why: "调试标签 object_probe_label：wasm 上返回空串（只是日志/诊断字符串，不参与像素）" },
   { file: "crates/yanshi-render/src/buffer.rs", anchor: "let _ = workers;",
     why: "量化行编码（encode_quantized_rows）的 wasm32 分支：wasm32 没有共享内存线程 ⇒ 该目标下整条并行路径被 cfg 掉、改为**纯串行** ✓。它**不改变像素** ✓：并行只是把同一份编码工作分块，每个输出字节只由该字节自己的输入决定 ⇒ 串行与并行**逐字节相同** ✓，而这一点已经有既有判据钉住（`crates/yanshi-render/tests/quantize_no_copy.rs` 与分块一致性判据 ✓）。⇒ 属于「按目标分叉但不影响像素」的登记范围 ✓。" },
@@ -13,7 +13,7 @@ const ALLOWED = [
     why: "wasm32 的哑计时器（struct 之前的 derive）：该目标不支持 std::time::Instant ⇒ 用空结构体替代；它只服务于性能观测 ⇒ **没有任何数值进入像素路径** ✓" },
   { file: "crates/yanshi-core/src/probe.rs", anchor: "impl ProbeClock {",
     why: "wasm32 的哑计时器（impl）：now() 返回 Self、elapsed() 与 duration_since() 恒为 Duration::ZERO ⇒ 与上一条是同一件事的实现体；取值恒零 ⇒ **不改变任何像素** ✓" },
-  { file: "crates/yanshi-render/src/render.rs", anchor: "mod parallel_impl",
+  { file: "crates/yanshi-render/src/render_parallel.rs", anchor: "mod parallel_impl",
     why: "并行分块渲染的执行器：wasm32 没有共享内存线程 ⇒ 该目标下 workers() 恒为 1、整条 std::thread 路径被 cfg 掉（不参与编译），回退是**纯串行**；并行只是把同一段 render_accumulation 分块，块的像素由该像素自己的输入决定 ⇒ 与串行逐字节一致（仅滑动窗口方框模糊有项目已批准的 ±1 LSB D1 例外）" },
   { file: "crates/yanshi-render/src/render.rs", anchor: "inner.in_flight.remove(key);",
     why: "位图缓存单飞（BitmapCache::get_or_decode）的 wasm32 等待分支：wasm32 单线程 ⇒ 不可能有他人在途解码，走到这里只可能是解码 panic 残留的认领 ⇒ 直接接管不等（native 那侧是 Condvar wait）。这是**调度/等待簿记**，不改变解码字节本身 ⇒ 两端像素逐位一致 ✓" },
