@@ -69,7 +69,6 @@ render_region.active_layer
 batch.preview_every_n_strokes
 batch.preview_interval_ms
 batch.silent
-batch.wait_for_render
 batch.validate_only
 brush_preview.brush_params
 brush_preview.output_path
@@ -90,7 +89,6 @@ brush_stroke.tilt_shade
 brush_stroke.scatter_texture
 brush_stroke.edge
 brush_stroke.path_guide
-brush_stroke.wait_for_render
 brush_stroke.sensors
 brush_stroke.anchor_mode
 brush_stroke.grid_spacing

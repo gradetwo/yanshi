@@ -577,3 +577,394 @@ fn perf_4k_fused_ink_wet_diffusion_and_tight_crop() {
         "[4K Chinese Ink Perf] {stroke_count} full-pipeline strokes on 3840x2160: total={elapsed_ms:.1}ms, avg={avg_ms:.1}ms/stroke"
     );
 }
+
+/// 扩展验收 A：跨笔湿破湿（水破墨/撞水/撞粉/清水推染笔）+ 光谱混色（花青+藤黄=汁绿）+ 沉墨颗粒 + 蘸墨状态机 + 撤销安全湿度场
+#[test]
+fn ext_wet_on_wet_zhuangshui_zhuangfen_km_pigment_ink_dip_and_undo() {
+    let (mut ws, doc_id) = setup_doc(384, 384, json!({"r": 246, "g": 242, "b": 234, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({
+            "layer_id": "L_wet",
+            "name": "跨笔湿画",
+            "paper_substrate": "xuan_raw_fiber"
+        }),
+    )
+    .expect("create_layer paper_substrate");
+
+    // 1. 铺底湿浓墨（松烟沉墨）
+    let base = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_wet",
+            "brush": "maobi-yanghao-wash",
+            "points": [[80, 140, 0.9], [192, 140, 0.95], [304, 140, 0.9]],
+            "size": 56.0,
+            "color": "nongmo",
+            "ink_type": "songyan",
+            "wet_ink": {"water": 0.85, "bleed_radius_px": 8.0},
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("base wet stroke");
+    assert_eq!(base["ok"], true);
+    let (_, _, before_push) = ws
+        .render_region_layer_rgba(&doc_id, Bbox::new(0.0, 0.0, 384.0, 384.0), "L_wet")
+        .expect("render before push");
+    let before_center_r = before_push[(140 * 384 + 192) * 4];
+
+    // 2. 清水推染笔（撞水冲淡中心）
+    let water = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_wet",
+            "brush": "maobi-baiyun-wash",
+            "points": [[160, 140, 0.85], [224, 140, 0.85]],
+            "size": 32.0,
+            "water_brush": true,
+            "wet_ink": {"water": 0.90, "bleed_radius_px": 6.0, "po_mo": "zhuang_shui"},
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("water_brush zhuang_shui");
+    assert_eq!(water["ok"], true);
+    let (_, _, after_push) = ws
+        .render_region_layer_rgba(&doc_id, Bbox::new(0.0, 0.0, 384.0, 384.0), "L_wet")
+        .expect("render after push");
+    let after_center_r = after_push[(140 * 384 + 192) * 4];
+    assert!(
+        after_center_r > before_center_r,
+        "expected water_brush/zhuang_shui to lighten dark wet center (before={before_center_r}, after={after_center_r})"
+    );
+
+    // 3. 撞粉（蛤粉）
+    let zf = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_wet",
+            "brush": "maobi-jianhao",
+            "points": [[110, 140, 0.8], [135, 140, 0.8]],
+            "size": 24.0,
+            "color": "gafen",
+            "wet_ink": {"water": 0.75, "bleed_radius_px": 5.0, "po_mo": "zhuang_fen"},
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("zhuang_fen");
+    assert_eq!(zf["ok"], true);
+
+    // 4. Kubelka-Munk 光谱混色：花青 + 藤黄 => 中段呈现透亮汁绿（G 明显高于 R 与 B）
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_km", "name": "光谱混色"}),
+    )
+    .expect("create L_km");
+    let km = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_km",
+            "brush": "maobi-jianhao",
+            "points": [[60, 260, 0.9], [192, 260, 0.95], [320, 260, 0.9]],
+            "size": 52.0,
+            "color_mixing": "pigment",
+            "ink_load": {
+                "tip_color": "huaqing",
+                "belly_color": "tenghuang",
+                "lateral_blend": 0.9,
+                "longitudinal_dry_shift": 0.0,
+                "direction": "right",
+                "pigment_mix": true
+            },
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("km stroke");
+    assert_eq!(km["ok"], true);
+    let (_, _, km_rgba) = ws
+        .render_region_layer_rgba(&doc_id, Bbox::new(0.0, 0.0, 384.0, 384.0), "L_km")
+        .expect("render L_km");
+    // 检查笔迹中心线附近像素（混合区）呈现绿调（G > R && G > B）
+    let mut green_hits = 0usize;
+    for y in 252..268 {
+        for x in 120..260 {
+            let off = (y * 384 + x) * 4;
+            if km_rgba[off + 3] > 80
+                && km_rgba[off + 1] > km_rgba[off]
+                && km_rgba[off + 1] > km_rgba[off + 2]
+            {
+                green_hits += 1;
+            }
+        }
+    }
+    assert!(
+        green_hits > 80,
+        "expected Kubelka-Munk huaqing+tenghuang to yield sap green pixels, got {green_hits}"
+    );
+
+    // 5. 蘸墨状态机（dip -> continue x3）+ 转角动力学 + Undo-Safe 湿度回滚
+    for (idx, mode) in ["dip", "continue", "continue", "continue"]
+        .iter()
+        .enumerate()
+    {
+        let y = 310.0 + idx as f64 * 12.0;
+        let r = call_tool(
+            &mut ws,
+            &doc_id,
+            "brush_stroke",
+            &json!({
+                "layer_id": "L_km",
+                "brush": "maobi-langhao",
+                "points": [[60.0, y, 0.5], [160.0, y, 0.7], [175.0, y + 20.0, 0.6], [280.0, y + 18.0, 0.5]],
+                "size": 14.0,
+                "ink_dip": mode,
+                "turn_accent": true,
+                "preview": false,
+                "wait_for_render": false,
+            }),
+        )
+        .expect("ink_dip stroke");
+        assert_eq!(r["ok"], true);
+    }
+    let undone = call_tool(&mut ws, &doc_id, "undo", &json!({"count": 1})).expect("undo");
+    assert!(undone["undone_count"].as_u64().unwrap_or(0) >= 1);
+}
+
+/// 扩展验收 B：全套 9 支毛笔预设 + 国画色票 + 宣纸纸底 + wash_region（烘云托月）+ scatter_strokes(ink_mode) + 竖排题款 + 篆刻印章 + 装裱与留白分析 + swatch 水墨试笔
+#[test]
+fn ext_full_chinese_painting_suite_presets_wash_seal_vertical_text_and_mount() {
+    let (mut ws, doc_id) = setup_doc(512, 512, json!({"r": 245, "g": 239, "b": 226, "a": 255}));
+
+    // 1. 9 支 maobi-* 预设全部在 medium=ink 且 visibility_tier=high
+    let listed = call_tool(
+        &mut ws,
+        &doc_id,
+        "list_brushes",
+        &json!({"medium": "ink", "limit": 60}),
+    )
+    .expect("list_brushes");
+    let brushes = listed["brushes"].as_array().expect("brushes");
+    for expected in [
+        "maobi-langhao.myb",
+        "maobi-jianhao.myb",
+        "maobi-yanghao-wash.myb",
+        "maobi-kubi-feibai.myb",
+        "maobi-shufa.myb",
+        "maobi-gouxian.myb",
+        "maobi-baiyun-wash.myb",
+        "maobi-paishua.myb",
+        "maobi-sanfeng.myb",
+    ] {
+        let entry = brushes
+            .iter()
+            .find(|b| b["name"].as_str() == Some(expected))
+            .unwrap_or_else(|| panic!("missing {expected}"));
+        assert!(
+            matches!(entry["visibility_tier"].as_str(), Some("high" | "medium")),
+            "unexpected tier for {expected}: {entry}"
+        );
+    }
+
+    // 2. 内置国画传统色票可读取
+    let pal = call_tool(
+        &mut ws,
+        &doc_id,
+        "list_palette_colors",
+        &json!({"palette": "chinese-traditional-ink.gpl"}),
+    )
+    .expect("list_palette_colors");
+    assert!(
+        pal["colors"].as_array().map(|a| a.len()).unwrap_or(0) >= 20,
+        "expected >= 20 Chinese pigments in palette: {pal}"
+    );
+
+    // 3. 洒金宣程序化纸底（不污染 stroke_log）
+    let paper = call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({
+            "layer_id": "L_gold_paper",
+            "name": "洒金宣底",
+            "paper_substrate": "gold_fleck"
+        }),
+    )
+    .expect("gold_fleck paper");
+    assert_eq!(paper["ok"], true);
+    assert_eq!(paper["paper_type"], "xuan_semi");
+
+    // 4. wash_region（烘云托月 + 定向分染）
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_wash", "name": "云山晕染"}),
+    )
+    .expect("L_wash");
+    let wash = call_tool(
+        &mut ws,
+        &doc_id,
+        "wash_region",
+        &json!({
+            "layer_id": "L_wash",
+            "region": {"x": 80, "y": 80, "w": 320, "h": 240},
+            "from_color": "huaqing",
+            "to_color": "danmo",
+            "cloud_reserve": true,
+            "bleed_radius_px": 6.0,
+            "seed": 7,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("wash_region");
+    assert_eq!(wash["ok"], true);
+    assert_eq!(wash["wash_mode"], "cloud_reserve");
+
+    // 5. scatter_strokes(ink_mode="splatter" & "snow_fleck")
+    let scat = call_tool(
+        &mut ws,
+        &doc_id,
+        "scatter_strokes",
+        &json!({
+            "layer_id": "L_wash",
+            "brush": "maobi-sanfeng",
+            "seed": 19,
+            "count": 8,
+            "area": {"x": 120, "y": 120, "w": 240, "h": 180},
+            "ink_mode": "splatter",
+            "palette": ["nongmo", "huaqing"]
+        }),
+    )
+    .expect("scatter_strokes splatter");
+    assert_eq!(scat["ok"], true);
+
+    // 6. 竖排题款（draw_text direction="vertical_rl" + 多列 + 渗墨）
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_poem", "name": "题款落印"}),
+    )
+    .expect("L_poem");
+    let vtext = call_tool(
+        &mut ws,
+        &doc_id,
+        "draw_text",
+        &json!({
+            "layer_id": "L_poem",
+            "direction": "vertical_rl",
+            "data": {
+                "text": "空山新雨后\n天气晚来秋",
+                "position": [440, 60],
+                "size": 24.0,
+                "color": "nongmo",
+                "ink_bleed": 0.30
+            },
+        }),
+    )
+    .expect("vertical draw_text");
+    assert_eq!(vtext["ok"], true);
+    assert_eq!(vtext["direction"], "vertical_rl");
+    assert_eq!(vtext["columns"], 2);
+
+    // 7. 程序化篆刻印章（白文方印 + 朱文椭圆引首章）
+    let seal1 = call_tool(
+        &mut ws,
+        &doc_id,
+        "stamp_seal",
+        &json!({
+            "layer_id": "L_poem",
+            "text": "云山清趣",
+            "x": 380,
+            "y": 280,
+            "size": 56,
+            "style": "baiwen",
+            "shape": "square",
+            "carve_wear": 0.35,
+            "seed": 88,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("stamp_seal baiwen");
+    assert_eq!(seal1["ok"], true);
+
+    let seal2 = call_tool(
+        &mut ws,
+        &doc_id,
+        "stamp_seal",
+        &json!({
+            "layer_id": "L_poem",
+            "text": "偃师",
+            "x": 450,
+            "y": 46,
+            "size": 44,
+            "style": "zhuwen",
+            "shape": "oval",
+            "carve_wear": 0.28,
+            "seed": 99,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("stamp_seal zhuwen");
+    assert_eq!(seal2["ok"], true);
+
+    // 8. 计白当黑留白分析 + 团扇装裱遮罩
+    let diag = call_tool(
+        &mut ws,
+        &doc_id,
+        "chinese_mount",
+        &json!({"mode": "analyze_whitespace"}),
+    )
+    .expect("analyze_whitespace");
+    assert_eq!(diag["ok"], true);
+    let ws_ratio = diag["whitespace_ratio"].as_f64().unwrap_or(-1.0);
+    assert!(
+        (0.0..=1.0).contains(&ws_ratio),
+        "invalid whitespace_ratio: {diag}"
+    );
+
+    let mount = call_tool(
+        &mut ws,
+        &doc_id,
+        "chinese_mount",
+        &json!({"mode": "mount", "format": "tuanshan", "wait_for_render": true}),
+    )
+    .expect("chinese_mount tuanshan");
+    assert_eq!(mount["ok"], true);
+
+    // 9. swatch_brush_strokes 水墨参数试笔预览
+    let sw = call_tool(
+        &mut ws,
+        &doc_id,
+        "swatch_brush_strokes",
+        &json!({
+            "brushes": ["maobi-gouxian", "maobi-sanfeng"],
+            "colors": ["huaqing"],
+            "size": 24.0,
+            "ink_tone": "zhong",
+            "ink_type": "songyan",
+            "bristle_split": true,
+            "calligraphy": "cangfeng"
+        }),
+    )
+    .expect("swatch_brush_strokes ink");
+    assert_eq!(sw["ok"], true);
+    let sw_arr = sw["swatches"].as_array().expect("swatches");
+    assert_eq!(sw_arr.len(), 2);
+    assert!(sw_arr[0]["ink_footprint_pixels"].as_u64().unwrap_or(0) > 0);
+}

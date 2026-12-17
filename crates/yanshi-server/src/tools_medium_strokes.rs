@@ -707,15 +707,38 @@ pub(super) fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> 
         }
         None => (ax, ay, aw, ah),
     };
+    let ink_mode = optional_str(args, "ink_mode");
+    let ink_mode_key = ink_mode.as_deref().map(|s| s.trim().to_ascii_lowercase());
+    let default_ink_palette: Option<Vec<Value>> = match ink_mode_key.as_deref() {
+        Some("splatter" | "泼墨" | "dian_tai" | "点苔") => {
+            Some(vec![json!("#18191B"), json!("#2C2E32"), json!("#4A4E54")])
+        }
+        Some("pour" | "泼彩") => Some(vec![
+            json!("huaqing"),
+            json!("shilv"),
+            json!("zheshi"),
+            json!("#25282C"),
+        ]),
+        Some("snow_fleck" | "点雪" | "弹粉") => Some(vec![json!("gafen"), json!("#FAF8F2")]),
+        Some("gold_fleck" | "洒金") => Some(vec![json!("nijin"), json!("#E2C068")]),
+        None => None,
+        Some(other) => {
+            return Err(err_detail!(
+                InvalidArgument,
+                format!("未知 scatter_strokes ink_mode「{other}」⇒ 可用：splatter（泼墨飞溅）/ pour（泼彩）/ dian_tai（焦墨点苔）/ snow_fleck（弹粉点雪）/ gold_fleck（洒金点）")
+            ));
+        }
+    };
     let palette = args
         .get("palette")
         .and_then(Value::as_array)
         .cloned()
         .filter(|items| !items.is_empty())
+        .or(default_ink_palette)
         .ok_or_else(|| {
             err_detail!(
                 InvalidArgument,
-                "palette 不能为空（给 [{r,g,b,a} 或 #rrggbb]）".to_string()
+                "palette 不能为空（给 [{r,g,b,a} 或 #rrggbb]，或指定 ink_mode）".to_string()
             )
         })?;
     let range = |key: &str, low: f64, high: f64| -> (f64, f64) {
@@ -769,7 +792,8 @@ pub(super) fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> 
         let pick = palette
             [(scatter_next(&mut state) * palette.len() as f64) as usize % palette.len()]
         .clone();
-        let rgb = parse_colour_value(&pick, "palette")?;
+        let norm_pick = normalize_chinese_color_value(&pick).0;
+        let rgb = parse_colour_value(&norm_pick, "palette")?;
         let color = json!({
             "r": rgb[0] as f64,
             "g": rgb[1] as f64,
@@ -777,6 +801,13 @@ pub(super) fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> 
             "a": ((rgb[3] as f64) * alpha).clamp(0.0, 255.0),
         });
         let length = (size * 1.2).max(4.0);
+        let eff_size = match ink_mode_key.as_deref() {
+            Some("pour" | "泼彩") => (size * 2.4).round() as i64,
+            Some("snow_fleck" | "点雪" | "弹粉" | "gold_fleck" | "洒金") => {
+                (size * 0.45).max(2.0).round() as i64
+            }
+            _ => size.round() as i64,
+        };
         let mut stroke = json!({
             "layer_id": layer_id,
             "brush": brush,
@@ -784,9 +815,20 @@ pub(super) fn write_scatter_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> 
                 [x.round(), y.round(), 0.5],
                 [(x + angle.cos() * length).round(), (y + angle.sin() * length).round(), 0.5],
             ],
-            "size": size.round() as i64,
+            "size": eff_size.max(1),
             "color": color,
         });
+        if let Some(tone) = args.get("ink_tone").filter(|v| !v.is_null()) {
+            stroke["ink_tone"] = tone.clone();
+        }
+        if let Some(wet) = args.get("wet_ink").filter(|v| !v.is_null()) {
+            stroke["wet_ink"] = wet.clone();
+        } else if matches!(
+            ink_mode_key.as_deref(),
+            Some("splatter" | "泼墨" | "pour" | "泼彩")
+        ) {
+            stroke["wet_ink"] = json!({"water": 0.80, "bleed_radius_px": 7.0});
+        }
         if let Some(id) = &clip {
             stroke["clip_to_selection"] = json!(id);
         }

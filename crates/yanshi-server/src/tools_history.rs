@@ -526,6 +526,14 @@ pub(super) fn write_undo_last(ctx: &mut ToolContext<'_>, args: &Value) -> Result
         }
     }
     let undone_count = undone.len();
+    if undone_count > 0 {
+        let min_undone_seq = undone
+            .iter()
+            .filter_map(|u| u.get("seq").and_then(Value::as_u64))
+            .min()
+            .unwrap_or(1);
+        rollback_wetness_to_seq(&ctx.doc_id, min_undone_seq.saturating_sub(1));
+    }
     Ok(json!({
         "undone": undone,
         "skipped": skipped,
