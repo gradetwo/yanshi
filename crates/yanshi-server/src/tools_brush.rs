@@ -89,6 +89,7 @@ fn paint_and_commit_brush_segment(
     args: &Value,
     seg_points: &[(f64, f64, f64)],
     seg_tilts: Option<&[(f32, f32)]>,
+    seg_widths: Option<&[f64]>,
     seg_dtimes: &[f64],
     seg_points_source: &Value,
     seg_times_source: &Value,
@@ -177,12 +178,41 @@ fn paint_and_commit_brush_segment(
     let effective_opacity =
         seg_glaze_opacity.or_else(|| ink_tone_resolved.as_ref().map(|(_, op, _)| *op));
 
+    // P1-2：若提供了逐点显式像素直径 width/widths，则构造精确对数半径映射并重映射压力，确保逐点粗细 100% 精准落地
+    let (explicit_width_range, remapped_points_owned) =
+        if let Some(ws) = seg_widths.filter(|w| !w.is_empty() && w.len() == seg_points.len()) {
+            let w_min = ws.iter().copied().fold(f64::INFINITY, f64::min).max(1.0);
+            let w_max = ws.iter().copied().fold(0.0_f64, f64::max).max(w_min);
+            let span = (w_max / w_min).ln();
+            let mapped: Vec<(f64, f64, f64)> = seg_points
+                .iter()
+                .zip(ws.iter())
+                .map(|(&(x, y, _), &w)| {
+                    let p = if span > 1e-4 {
+                        (0.05 + 0.95 * ((w.max(1.0) / w_min).ln() / span)).clamp(0.05, 1.0)
+                    } else {
+                        1.0
+                    };
+                    (x, y, p)
+                })
+                .collect();
+            (Some((w_min, w_max)), Some(mapped))
+        } else {
+            (None, None)
+        };
+    let effective_size = explicit_width_range
+        .map(|(_, w_max)| w_max)
+        .or_else(|| args.get("size").and_then(Value::as_f64));
+    let effective_points = remapped_points_owned.as_deref().unwrap_or(seg_points);
+    let dab_profile = DabProfile::parse(optional_str(args, "dab_profile").as_deref())?;
+
     let paint = paint_brush_ext(
         ctx,
         &seg_brush_name,
-        seg_points,
+        effective_points,
         seg_tilts,
-        args.get("size").and_then(Value::as_f64),
+        effective_size,
+        explicit_width_range,
         effective_color,
         normalized_arg_color_to
             .as_ref()
@@ -857,6 +887,9 @@ fn paint_and_commit_brush_segment(
         .unwrap_or(0.0);
     let bristle_cfg = parse_bristle_split_config(args, &name, depletion, long_dry)?;
     if !is_erase && width > 0 && height > 0 {
+        let est_r = explicit_width_range
+            .map(|(_, w_max)| (w_max * 0.5).max(1.5))
+            .unwrap_or(est_radius_px);
         apply_chinese_ink_fused_rgba(
             &mut rgba,
             x0,
@@ -865,11 +898,13 @@ fn paint_and_commit_brush_segment(
             height,
             seg_points,
             seg_tilts,
+            seg_widths,
             seg_sensors,
-            est_radius_px,
+            est_r,
             depletion.max(long_dry * 0.8),
             ink_load_cfg.as_ref(),
             bristle_cfg.as_ref(),
+            dab_profile,
             ink_seed,
         );
     }
@@ -1232,11 +1267,32 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     };
     let mut tilts = parse_brush_point_tilts(args, sensors)?;
     let mut points = apply_brush_style(points, args)?;
+    let mut widths = parse_brush_point_widths(args, points.len())?;
     if let Some(cal_mode) = optional_str(args, "calligraphy") {
         apply_calligraphy_dynamics(&mut points, &mut tilts, &cal_mode)?;
         apply_curvature_turn_dynamics(&mut points);
     } else if optional_bool(args, "turn_accent").unwrap_or(false) {
         apply_curvature_turn_dynamics(&mut points);
+    }
+    // P1-2：中锋细线宣纸阻力“涩笔微颤”（对 maobi-langhao/gouxian/shufa/jianhao 联动 hand_tremor）
+    if let Some(ht) = args
+        .get("hand_tremor")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.005)
+    {
+        let bn = brush_name.to_ascii_lowercase();
+        if bn.contains("maobi-langhao")
+            || bn.contains("maobi-gouxian")
+            || bn.contains("maobi-shufa")
+            || bn.contains("maobi-jianhao")
+        {
+            let seed = args
+                .get("tremor_seed")
+                .or_else(|| args.get("seed"))
+                .and_then(Value::as_u64)
+                .unwrap_or(17);
+            apply_paper_resistance_tremor(&mut points, &mut tilts, &mut widths, ht, seed);
+        }
     }
     let points: Vec<(f64, f64, f64)> = if args.get("path_guide").is_some() {
         let coords: Vec<(f64, f64)> = points.iter().map(|p| (p.0, p.1)).collect();
@@ -1431,11 +1487,15 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             let seg_tilts_owned = tilts
                 .as_deref()
                 .map(|t| resample_tilts_to_len(t, seg_points.len()));
+            let seg_widths_owned = widths
+                .as_deref()
+                .map(|w| resample_widths_to_len(w, seg_points.len()));
             let seg = paint_and_commit_brush_segment(
                 ctx,
                 args,
                 seg_points,
                 seg_tilts_owned.as_deref(),
+                seg_widths_owned.as_deref(),
                 &plan.segment_dtimes[index],
                 &seg_points_source,
                 &Value::Null,
@@ -1572,11 +1632,15 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         let single_tilts_owned = tilts
             .as_deref()
             .map(|t| resample_tilts_to_len(t, points.len()));
+        let single_widths_owned = widths
+            .as_deref()
+            .map(|w| resample_widths_to_len(w, points.len()));
         let seg = paint_and_commit_brush_segment(
             ctx,
             args,
             &points,
             single_tilts_owned.as_deref(),
+            single_widths_owned.as_deref(),
             &dtimes,
             &points_source,
             &times_source,
@@ -2198,6 +2262,7 @@ pub(super) fn paint_brush(
         points,
         None,
         size,
+        None,
         color,
         color_to,
         opacity,
@@ -2221,6 +2286,7 @@ pub(super) fn paint_brush_ext(
     points: &[(f64, f64, f64)],
     tilts: Option<&[(f32, f32)]>,
     size: Option<f64>,
+    explicit_width_range: Option<(f64, f64)>,
     color: Option<&Value>,
     color_to: Option<&Value>,
     opacity: Option<f64>,
@@ -2267,7 +2333,22 @@ pub(super) fn paint_brush_ext(
             );
         }
     }
-    if let Some(diameter) = size {
+    if let Some((w_min, w_max)) = explicit_width_range {
+        // MyPaint/Hokusai 笔触含硬度羽化与抗锯齿，实际可见直径约为 2.6 * r_log；按 0.36 系数校准使指定像素直径精准落地
+        let log_max = libm::log((w_max * 0.36).max(0.35)) as f32;
+        let log_offset_min = libm::log((w_min / w_max).clamp(0.01, 1.0)) as f32;
+        brush.set(
+            hokusai::BrushSetting::Radius,
+            hokusai::SettingValue {
+                base_value: log_max,
+                inputs: vec![hokusai::InputMapping {
+                    input: hokusai::BrushInput::Pressure,
+                    points: vec![(0.0, log_offset_min), (0.05, log_offset_min), (1.0, 0.0)],
+                }],
+                unknown_inputs: std::collections::BTreeMap::new(),
+            },
+        );
+    } else if let Some(diameter) = size {
         if diameter <= 0.0 {
             return Err(crate::tools::err_detail!(
                 InvalidArgument,

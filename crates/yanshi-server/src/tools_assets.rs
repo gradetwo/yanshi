@@ -89,11 +89,13 @@ pub(super) fn write_brush_preview(ctx: &mut ToolContext<'_>, args: &Value) -> Re
             paint.height,
             &points,
             preview_tilts.as_deref(),
+            None,
             BrushSensors::default(),
             (size * 0.5).max(2.0),
             preview_dep.max(long_dry * 0.8),
             ink_load_cfg.as_ref(),
             bristle_cfg.as_ref(),
+            DabProfile::Round,
             0,
         );
     }

@@ -954,6 +954,8 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("ink_type", String, false, "墨品与颜料颗粒属性：songyan（松烟沉墨）/ youyan（油烟乌亮）/ mineral（矿物石色颗粒）/ plant（透明草色）"),
             param!("water_brush", Boolean, false, "清水推染笔模式（true 时不带新色，温和推开/冲淡目标层已有湿墨与颜料，适合工笔分染与撞水）"),
             param!("turn_accent", Boolean, false, "路径转折动力学：在急转弯折笔处自动施加顿笔压感增幅"),
+            param!("dab_profile", String, false, "非对称点厾/按笔足迹包络：round（默认）/ teardrop（水滴点厾：前尖后圆）/ almond（杏仁兰叶：两头尖中腹饱满）"),
+            param!("widths", Array, false, "逐点显式像素直径数组（如 [2.5, 4.0, 6.5, 11.0, 2.0]），也支持在 points 对象中逐点传 width/width_px"),
         ]),
     tool!("hatch_region", Core, true, "原生排线/交叉排线区域填充：对给定 polygon 或 region 沿主角度（及可选交叉角度）自动生成带手腕弧度、压感起伏与有机抖动的原子 brush_stroke 排线组，原生支持撤销/重做与延时摄影。", &[
             param!("layer_id", String, true, "目标图层"),
