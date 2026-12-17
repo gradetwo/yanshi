@@ -77,7 +77,22 @@ pub(super) fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     }
     let fill_with_background = optional_bool(args, "fill_with_background").unwrap_or(false);
     let init_color_opt = args.get("init_color").filter(|v| !v.is_null()).cloned();
-    if fill_with_background || init_color_opt.is_some() {
+    let paper_substrate_opt = optional_str(args, "paper_substrate");
+    if let Some(ref sub) = paper_substrate_opt {
+        metadata_map.insert("paper_substrate".to_owned(), json!(sub));
+        if !metadata_map.contains_key("paper_type") {
+            let auto_pt = match sub.trim().to_ascii_lowercase().as_str() {
+                "xuan_sized_silk" | "熟宣矾绢" | "矾绢" | "绢本" | "cold_gold" | "冷金笺" => {
+                    "xuan_sized"
+                }
+                "antique_tea" | "仿古茶染" | "仿古宣" | "茶染纸" | "gold_fleck" | "洒金宣"
+                | "洒金" => "xuan_semi",
+                _ => "xuan_raw",
+            };
+            metadata_map.insert("paper_type".to_owned(), json!(auto_pt));
+        }
+    }
+    if fill_with_background || init_color_opt.is_some() || paper_substrate_opt.is_some() {
         metadata_map.insert("initialized_fill".to_owned(), json!(true));
     }
     if !metadata_map.is_empty() {
@@ -128,7 +143,37 @@ pub(super) fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     // P1-1: fill_with_background / init_color — 建层时直接以文档底色或指定色铺底，
     // 消除空白透明层 (alpha=0) 混色白边与溢色，且不污染笔刷 stroke_log。
     let effective_type = layer_type.as_deref().unwrap_or("raster");
-    if (fill_with_background || init_color_opt.is_some()) && effective_type == "raster" {
+    if let Some(ref sub) = paper_substrate_opt {
+        if effective_type == "raster" {
+            let (doc_w, doc_h) = ctx
+                .workspace
+                .document(&ctx.doc_id)
+                .map(|doc| (doc.state().width, doc.state().height))
+                .unwrap_or((0, 0));
+            if doc_w > 0 && doc_h > 0 {
+                let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(2026);
+                let (auto_pt, paper_rgba) =
+                    generate_chinese_paper_substrate_rgba(sub, doc_w, doc_h, seed)?;
+                let blob = ctx.workspace.store().put(&paper_rgba)?;
+                let import_args = json!({
+                    "source": {"kind": "paper_substrate", "substrate": sub, "seed": seed},
+                    "layer_id": layer_id,
+                    "bitmap": {
+                        "blob_hash": blob.to_string(),
+                        "size": paper_rgba.len(),
+                        "mime_type": "image/x-yanshi-raw",
+                    },
+                    "region": {"x": 0, "y": 0, "w": doc_w, "h": doc_h},
+                    "preview": false,
+                    "wait_for_render": false,
+                });
+                let _ = write_import_image(ctx, &import_args)?;
+                value["filled_initial"] = json!(true);
+                value["paper_substrate"] = json!(sub);
+                value["paper_type"] = json!(auto_pt);
+            }
+        }
+    } else if (fill_with_background || init_color_opt.is_some()) && effective_type == "raster" {
         let (doc_w, doc_h, doc_bg) = ctx
             .workspace
             .document(&ctx.doc_id)

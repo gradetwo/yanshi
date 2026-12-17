@@ -29,14 +29,40 @@ pub(super) fn write_brush_preview(ctx: &mut ToolContext<'_>, args: &Value) -> Re
     } else {
         points
     };
-    let paint = paint_brush(
+    let mut points = points;
+    let mut preview_tilts = parse_brush_point_tilts(args, BrushSensors::default())?;
+    if let Some(cal) = optional_str(args, "calligraphy") {
+        apply_calligraphy_dynamics(&mut points, &mut preview_tilts, &cal)?;
+        apply_curvature_turn_dynamics(&mut points);
+    }
+    let ink_tone_res = match optional_str(args, "ink_tone") {
+        Some(t) => Some(resolve_ink_tone_preset(&t)?),
+        None => None,
+    };
+    let norm_color = args
+        .get("color")
+        .filter(|v| !v.is_null())
+        .map(normalize_chinese_color_value);
+    let norm_color_to = args
+        .get("color_to")
+        .filter(|v| !v.is_null())
+        .map(|v| normalize_chinese_color_value(v).0);
+    let eff_color = norm_color
+        .as_ref()
+        .map(|(v, _)| v)
+        .or_else(|| ink_tone_res.as_ref().map(|(c, _, _)| c));
+    let eff_opacity = args
+        .get("opacity")
+        .and_then(Value::as_f64)
+        .or_else(|| ink_tone_res.as_ref().map(|(_, op, _)| *op));
+    let mut paint = paint_brush(
         ctx,
         &brush_name,
         &points,
         Some(size),
-        args.get("color"),
-        args.get("color_to"),
-        args.get("opacity").and_then(Value::as_f64),
+        eff_color,
+        norm_color_to.as_ref().or_else(|| args.get("color_to")),
+        eff_opacity,
         args.get("hardness").and_then(Value::as_f64),
         optional_bool(args, "read_canvas").unwrap_or(false),
         None,
@@ -47,6 +73,47 @@ pub(super) fn write_brush_preview(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         BrushSensors::default(),
         parse_color_space_arg(args)?,
     )?;
+    let ink_load_cfg = parse_ink_load_config(args, parse_color_space_arg(args)?)?;
+    let preview_dep = ink_tone_res.as_ref().map(|(_, _, d)| *d).unwrap_or(0.0);
+    let long_dry = ink_load_cfg
+        .as_ref()
+        .map(|c| c.longitudinal_dry_shift)
+        .unwrap_or(0.0);
+    let bristle_cfg = parse_bristle_split_config(args, &brush_name, preview_dep, long_dry)?;
+    if ink_load_cfg.is_some() || bristle_cfg.is_some() || preview_tilts.is_some() {
+        apply_chinese_ink_fused_rgba(
+            &mut paint.rgba,
+            paint.x0,
+            paint.y0,
+            paint.width,
+            paint.height,
+            &points,
+            preview_tilts.as_deref(),
+            BrushSensors::default(),
+            (size * 0.5).max(2.0),
+            preview_dep.max(long_dry * 0.8),
+            ink_load_cfg.as_ref(),
+            bristle_cfg.as_ref(),
+            0,
+        );
+    }
+    let ink_type_opt = optional_str(args, "ink_type");
+    let pig_gran = norm_color
+        .as_ref()
+        .and_then(|(_, p)| p.map(|x| x.granulation))
+        .unwrap_or(0.0);
+    if ink_type_opt.is_some() || pig_gran >= 0.12 {
+        apply_ink_granulation_rgba(
+            &mut paint.rgba,
+            paint.x0,
+            paint.y0,
+            paint.width,
+            paint.height,
+            ink_type_opt.as_deref(),
+            pig_gran,
+            0,
+        )?;
+    }
     let (width, height) = (paint.width as u32, paint.height as u32);
     let png = yanshi_render::png::encode_png(width, height, &paint.rgba).ok_or_else(|| {
         err_detail!(
@@ -250,6 +317,13 @@ pub(super) fn write_swatch_brush_strokes(ctx: &mut ToolContext<'_>, args: &Value
                     "opacity",
                     "hardness",
                     "color_to",
+                    "ink_tone",
+                    "ink_load",
+                    "wet_ink",
+                    "paper_type",
+                    "bristle_split",
+                    "calligraphy",
+                    "ink_type",
                 ] {
                     if let Some(value) = args.get(key) {
                         sub.insert(key.to_owned(), value.clone());

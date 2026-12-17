@@ -1,0 +1,27 @@
+GIMP Palette
+Name: Chinese Traditional Ink & Pigments (中国国画传统色票)
+Columns: 5
+#
+# Authentic Chinese painting pigments (墨分五色 + 草色植物颜料 + 石色矿物颜料 + 印泥泥金)
+#
+ 15  15  16	焦墨 JiaoMo (Scorched Ink)
+ 31  32  35	浓墨 NongMo (Heavy Ink)
+ 63  66  70	重墨 ZhongMo (Medium Ink)
+132 138 144	淡墨 DanMo (Light Ink)
+194 198 202	清墨 QingMo (Clear Ink)
+ 43  76 111	花青 HuaQing (Indigo Plant)
+230 180  34	藤黄 TengHuang (Gamboge Plant)
+154  91  58	赭石 ZheShi (Burnt Sienna Earth)
+212  77  42	朱磦 ZhuBiao (Vermilion Wash)
+192  44  36	朱砂 ZhuSha (Cinnabar Mineral)
+184  41  30	八宝印泥 YinNi (Seal Paste Red)
+209  62  82	曙红 ShuHong (Eosin Red Plant)
+138  34  56	胭脂 YanZhi (Rouge Plant)
+ 34  78 138	头青 TouQing (Deep Azurite Mineral)
+ 68 118 176	二青 ErQing (Mid Azurite Mineral)
+124 166 206	三青 SanQing (Light Azurite Mineral)
+ 46 118  82	头绿 TouLv (Deep Malachite Mineral)
+ 86 154 114	二绿 ErLv (Mid Malachite Mineral)
+142 194 156	三绿 SanLv (Light Malachite Mineral)
+244 241 234	蛤粉 GaFen (Shell White Mineral)
+212 175  55	泥金 NiJin (Gold Leaf Pigment)

@@ -1718,18 +1718,31 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "draw_shape" => write_draw(ctx, args, AtomKind::DrawShape),
         "fill_region" => write_fill_region(ctx, args),
         "draw_text" => {
-            let family = args
+            let dir = args
                 .get("data")
-                .and_then(|data| data.get("font"))
+                .and_then(|data| data.get("direction"))
                 .and_then(Value::as_str)
-                .unwrap_or("builtin")
-                .to_owned();
-            if family.is_empty() || family == "builtin" {
-                write_draw(ctx, args, AtomKind::DrawText)
+                .or_else(|| args.get("direction").and_then(Value::as_str))
+                .unwrap_or("horizontal");
+            if matches!(dir, "vertical_rl" | "vertical" | "竖排") {
+                write_draw_vertical_text(ctx, args)
             } else {
-                write_draw_text_with_font(ctx, args, &family)
+                let family = args
+                    .get("data")
+                    .and_then(|data| data.get("font"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("builtin")
+                    .to_owned();
+                if family.is_empty() || family == "builtin" {
+                    write_draw(ctx, args, AtomKind::DrawText)
+                } else {
+                    write_draw_text_with_font(ctx, args, &family)
+                }
             }
         }
+        "wash_region" => write_wash_region(ctx, args),
+        "stamp_seal" => write_stamp_seal(ctx, args),
+        "chinese_mount" => write_chinese_mount(ctx, args),
         "list_fonts" => read_list_fonts(ctx, args),
         "fill" => write_draw(ctx, args, AtomKind::Fill),
         "erase" => write_draw(ctx, args, AtomKind::Erase),
@@ -1991,7 +2004,10 @@ mod tools_brush;
 use tools_brush::*;
 #[path = "tools_chinese_ink.rs"]
 mod tools_chinese_ink;
+#[path = "tools_chinese_ink_ext.rs"]
+mod tools_chinese_ink_ext;
 use tools_chinese_ink::*;
+use tools_chinese_ink_ext::*;
 #[path = "tools_study.rs"]
 mod tools_study;
 use tools_study::*;

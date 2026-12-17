@@ -432,18 +432,64 @@ fn build_stroke_stations(
 
 #[inline]
 fn nearest_station_fast(stations: &[StrokeStation], doc_x: f64, doc_y: f64) -> StrokeStation {
+    if stations.len() <= 1 {
+        return stations[0];
+    }
     let mut best_d2 = f64::INFINITY;
-    let mut best_idx = 0usize;
-    for (i, st) in stations.iter().enumerate() {
-        let dx = doc_x - st.x;
-        let dy = doc_y - st.y;
+    let mut best_seg = 0usize;
+    let mut best_u = 0.0_f64;
+    for i in 0..stations.len() - 1 {
+        let a = &stations[i];
+        let b = &stations[i + 1];
+        let sx = b.x - a.x;
+        let sy = b.y - a.y;
+        let len2 = sx * sx + sy * sy;
+        let u = if len2 > 1e-9 {
+            (((doc_x - a.x) * sx + (doc_y - a.y) * sy) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let px = a.x + sx * u;
+        let py = a.y + sy * u;
+        let dx = doc_x - px;
+        let dy = doc_y - py;
         let d2 = dx * dx + dy * dy;
         if d2 < best_d2 {
             best_d2 = d2;
-            best_idx = i;
+            best_seg = i;
+            best_u = u;
         }
     }
-    stations[best_idx]
+    let a = &stations[best_seg];
+    let b = &stations[best_seg + 1];
+    let u = best_u;
+    let one_m_u = 1.0 - u;
+    let raw_tx = a.tx * one_m_u + b.tx * u;
+    let raw_ty = a.ty * one_m_u + b.ty * u;
+    let tlen = (raw_tx * raw_tx + raw_ty * raw_ty).sqrt();
+    let (tx, ty) = if tlen > 1e-6 {
+        (raw_tx / tlen, raw_ty / tlen)
+    } else {
+        (a.tx, a.ty)
+    };
+    let (nx, ny) = (-ty, tx);
+    let tilt_x = a.tilt_x * one_m_u + b.tilt_x * u;
+    let tilt_y = a.tilt_y * one_m_u + b.tilt_y * u;
+    let tilt_mag = (tilt_x * tilt_x + tilt_y * tilt_y).sqrt().min(1.0);
+    StrokeStation {
+        x: a.x + (b.x - a.x) * u,
+        y: a.y + (b.y - a.y) * u,
+        pressure: a.pressure * one_m_u + b.pressure * u,
+        t: a.t * one_m_u + b.t * u,
+        arc_px: a.arc_px + (b.arc_px - a.arc_px) * u,
+        tx,
+        ty,
+        nx,
+        ny,
+        tilt_x,
+        tilt_y,
+        tilt_mag,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -456,6 +502,7 @@ pub(super) struct InkLoadConfig {
     pub(super) lateral_blend: f64,
     pub(super) longitudinal_dry_shift: f64,
     pub(super) direction: String,
+    pub(super) pigment_mix: bool,
 }
 
 pub(super) struct BristleSplitConfig {
@@ -510,8 +557,10 @@ pub(super) fn parse_ink_load_config(
             "ink_load 缺少 belly_color（笔肚色，如 \"#8A8D8A\"）"
         )
     })?;
-    let tip_bytes = brush_color_to_srgb_bytes_with_space(tip_val, color_space)?;
-    let belly_bytes = brush_color_to_srgb_bytes_with_space(belly_val, color_space)?;
+    let tip_norm = super::tools_chinese_ink_ext::normalize_chinese_color_value(tip_val).0;
+    let tip_bytes = brush_color_to_srgb_bytes_with_space(&tip_norm, color_space)?;
+    let belly_norm = super::tools_chinese_ink_ext::normalize_chinese_color_value(belly_val).0;
+    let belly_bytes = brush_color_to_srgb_bytes_with_space(&belly_norm, color_space)?;
     let lateral_blend = obj
         .get("lateral_blend")
         .and_then(Value::as_f64)
@@ -546,6 +595,14 @@ pub(super) fn parse_ink_load_config(
         lateral_blend,
         longitudinal_dry_shift,
         direction,
+        pigment_mix: obj
+            .get("pigment_mix")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| {
+                args.get("color_mixing")
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m.eq_ignore_ascii_case("pigment"))
+            }),
     }))
 }
 
@@ -701,9 +758,28 @@ pub(super) fn apply_chinese_ink_fused_rgba(
                     let long_shift = cfg.longitudinal_dry_shift * st.t.powf(1.15) * 0.65;
                     mix_t = (mix_t + long_shift * (1.0 - mix_t)).clamp(0.0, 1.0);
 
-                    let r = cfg.tip_rgb[0] + (cfg.belly_rgb[0] - cfg.tip_rgb[0]) * mix_t;
-                    let g = cfg.tip_rgb[1] + (cfg.belly_rgb[1] - cfg.tip_rgb[1]) * mix_t;
-                    let b = cfg.tip_rgb[2] + (cfg.belly_rgb[2] - cfg.tip_rgb[2]) * mix_t;
+                    let (r, g, b) = if cfg.pigment_mix {
+                        let km = super::tools_chinese_ink_ext::mix_kubelka_munk_srgb(
+                            [
+                                cfg.tip_rgb[0].round() as u8,
+                                cfg.tip_rgb[1].round() as u8,
+                                cfg.tip_rgb[2].round() as u8,
+                            ],
+                            [
+                                cfg.belly_rgb[0].round() as u8,
+                                cfg.belly_rgb[1].round() as u8,
+                                cfg.belly_rgb[2].round() as u8,
+                            ],
+                            mix_t,
+                        );
+                        (f64::from(km[0]), f64::from(km[1]), f64::from(km[2]))
+                    } else {
+                        (
+                            cfg.tip_rgb[0] + (cfg.belly_rgb[0] - cfg.tip_rgb[0]) * mix_t,
+                            cfg.tip_rgb[1] + (cfg.belly_rgb[1] - cfg.tip_rgb[1]) * mix_t,
+                            cfg.tip_rgb[2] + (cfg.belly_rgb[2] - cfg.tip_rgb[2]) * mix_t,
+                        )
+                    };
                     row[idx] = r.round().clamp(0.0, 255.0) as u8;
                     row[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
                     row[idx + 2] = b.round().clamp(0.0, 255.0) as u8;
@@ -749,25 +825,41 @@ pub(super) fn apply_chinese_ink_fused_rgba(
                         .clamp(0.0, 1.0)
                             * bcfg.split;
                         if dryness > 0.02 {
+                            // 多频 2D 非周期笔毫聚散噪声：打破机械等距五线谱，形成粗细错落的天然飞白
                             let bristles = bcfg.count.clamp(5, 12) as f64;
-                            let drift =
-                                (ink_value_noise(s_along * 0.018, u * 1.5, seed ^ 0x243f_6a88)
-                                    - 0.5)
-                                    * 0.55;
-                            let phase = (u * 0.5 + 0.5) * bristles + drift;
-                            let bristle_idx = phase.floor() as i32;
-                            let frac = phase - phase.floor();
-                            let bristle_ink = ink_hash2d(bristle_idx, 17, seed ^ 0x85a3_08d3);
-                            let ridge = 1.0 - (2.0 * (frac - 0.5)).abs();
-                            let paper = xuan_fiber_noise(doc_x, doc_y, 0.7, seed ^ 0x1319_8a2e);
-                            let threshold = dryness * (0.48 + 0.36 * (1.0 - bristle_ink));
-                            let score = ridge * 0.76 + paper * 0.24;
-                            let mask = if score < threshold {
-                                ((score / threshold.max(1e-4)).powf(2.6) * 0.18).clamp(0.0, 1.0)
+                            let entry_solid = ((st.t - 0.06) / 0.16).clamp(0.0, 1.0);
+                            let eff_dry = dryness * (0.28 + 0.72 * entry_solid);
+                            // 低频横向聚散扭曲（相邻笔毫自然并股/分叉）
+                            let clump_warp = (ink_value_noise(
+                                u * bristles * 0.32,
+                                s_along * 0.0085,
+                                seed ^ 0x243f_6a88,
+                            ) - 0.5)
+                                * 1.35;
+                            let lat = u * bristles * 0.78 + clump_warp;
+                            // 粗笔毫主股（不均匀宽窄）
+                            let coarse_strand =
+                                ink_value_noise(lat * 0.65, s_along * 0.007, seed ^ 0x85a3_08d3);
+                            // 细笔毫分丝（高频随机聚散）
+                            let fine_strand =
+                                ink_value_noise(lat * 1.55, s_along * 0.019, seed ^ 0x517c_c1b7);
+                            // 沿行笔方向的干笔断续（避免拉出僵直长铁轨）
+                            let streak_break =
+                                ink_value_noise(lat * 0.9, s_along * 0.055, seed ^ 0x9e37_79b9);
+                            let paper = xuan_fiber_noise(doc_x, doc_y, 0.75, seed ^ 0x1319_8a2e);
+                            let strand_density = coarse_strand * 0.44
+                                + fine_strand * 0.28
+                                + streak_break * 0.14
+                                + paper * 0.14;
+                            let threshold = (eff_dry * 0.86 + 0.06).clamp(0.05, 0.92);
+                            let mask = if strand_density < threshold {
+                                let gap = (strand_density / threshold.max(1e-4)).clamp(0.0, 1.0);
+                                (gap.powf(3.2) * 0.12).clamp(0.0, 1.0)
                             } else {
-                                let soft = ((score - threshold) / (1.0 - threshold).max(0.08))
-                                    .clamp(0.0, 1.0);
-                                (0.72 + 0.28 * soft).clamp(0.0, 1.0)
+                                let soft = ((strand_density - threshold)
+                                    / (1.0 - threshold).max(0.08))
+                                .clamp(0.0, 1.0);
+                                (0.62 + 0.38 * soft.sqrt()).clamp(0.0, 1.0)
                             };
                             af *= mask;
                         }
@@ -847,6 +939,8 @@ pub(super) enum PoMoMode {
     NongPoDan,
     DanPoNong,
     ShuiPoMo,
+    ZhuangShui,
+    ZhuangFen,
     JiMo,
 }
 
@@ -857,10 +951,12 @@ impl PoMoMode {
             "nong_po_dan" | "浓破淡" => Ok(Self::NongPoDan),
             "dan_po_nong" | "淡破浓" => Ok(Self::DanPoNong),
             "shui_po_mo" | "水破墨" => Ok(Self::ShuiPoMo),
+            "zhuang_shui" | "撞水" => Ok(Self::ZhuangShui),
+            "zhuang_fen" | "撞粉" => Ok(Self::ZhuangFen),
             "ji_mo" | "积墨" => Ok(Self::JiMo),
             other => Err(err_detail!(
                 InvalidArgument,
-                format!("未知 po_mo「{other}」⇒ 可用：auto / nong_po_dan（浓破淡）/ dan_po_nong（淡破浓）/ shui_po_mo（水破墨）/ ji_mo（积墨）")
+                format!("未知 po_mo「{other}」⇒ 可用：auto / nong_po_dan（浓破淡）/ dan_po_nong（淡破浓）/ shui_po_mo（水破墨）/ zhuang_shui（撞水）/ zhuang_fen（撞粉）/ ji_mo（积墨）")
             )),
         }
     }
@@ -1042,8 +1138,18 @@ impl LayerWetnessMap {
     }
 }
 
+#[derive(Clone)]
+struct WetnessSnapshot {
+    seq: u64,
+    grid_w: usize,
+    grid_h: usize,
+    global_scale: f32,
+    sparse_cells: Vec<(u32, f32)>,
+}
+
 struct WetnessRegistry {
     maps: HashMap<(String, String), LayerWetnessMap>,
+    history: HashMap<(String, String), Vec<WetnessSnapshot>>,
     clock: u64,
 }
 
@@ -1053,6 +1159,7 @@ fn wetness_registry() -> &'static Mutex<WetnessRegistry> {
     WETNESS_REGISTRY.get_or_init(|| {
         Mutex::new(WetnessRegistry {
             maps: HashMap::new(),
+            history: HashMap::new(),
             clock: 0,
         })
     })
@@ -1212,15 +1319,19 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
 
     // 4. 多轮各向异性毛细渗化（零重复噪声计算 + 并行行更新）
     let in_wet_merge = wet_overlap_pixels > 0 && cfg.po_mo != PoMoMode::JiMo;
-    let iters = if in_wet_merge {
-        (base_iters + 3).min(12)
+    let strong_pomo_bloom =
+        in_wet_merge && matches!(cfg.po_mo, PoMoMode::NongPoDan | PoMoMode::Auto);
+    let iters = if strong_pomo_bloom {
+        (base_iters * 2 + 4).min(18)
+    } else if in_wet_merge {
+        (base_iters + 4).min(14)
     } else {
         base_iters
     };
     let aniso = cfg.fiber_anisotropy as f32;
     let water_f = cfg.water as f32;
     let po_mo = cfg.po_mo;
-    let step_rate = (0.28 + 0.34 * water_f).clamp(0.18, 0.62);
+    let step_rate = (0.30 + 0.38 * water_f).clamp(0.20, 0.68);
 
     for iter in 0..iters {
         let buf_ref: &[[f32; 4]] = &buf;
@@ -1258,19 +1369,29 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
 
                     let fiber = fiber_ref[idx];
                     let wet_here = wet_ref[idx];
-                    let mut local_rate = step_rate * (0.45 + 0.95 * fiber);
+                    // 强化宣纸纤维导流差异：高纤维通道加速渗化，纤维阻力区显著阻滞形成天然毛刺绒边
+                    let fiber_drive = (fiber * fiber * (3.0 - 2.0 * fiber)).clamp(0.0, 1.0);
+                    let mut local_rate = step_rate * (0.22 + (1.35 + 0.45 * aniso) * fiber_drive);
                     if in_wet_merge {
-                        if wet_here > 0.08 {
-                            local_rate = (local_rate * (1.0 + 0.55 * wet_here)).min(0.82);
+                        if wet_here > 0.20 {
+                            // 浓破淡命中湿润区：显著放大扩散速率，使浓墨入水肉眼可见晕开
+                            let bloom_mul = if strong_pomo_bloom {
+                                1.45 + 0.95 * wet_here
+                            } else {
+                                1.15 + 0.65 * wet_here
+                            };
+                            local_rate = (local_rate * bloom_mul).min(0.90);
+                        } else if wet_here > 0.06 {
+                            local_rate = (local_rate * (1.0 + 0.45 * wet_here)).min(0.82);
                         } else if orig_ref[idx] == 0 && iter >= 2 {
-                            local_rate *= 0.12;
+                            local_rate *= 0.08;
                         }
-                    } else if orig_ref[idx] == 0 && fiber < 0.28 + 0.18 * (1.0 - water_f) {
-                        local_rate *= 0.18;
+                    } else if orig_ref[idx] == 0 && fiber < 0.34 + 0.20 * (1.0 - water_f) {
+                        local_rate *= 0.09;
                     }
 
-                    let wx = 1.0 + aniso * (fiber - 0.35);
-                    let wy = (1.0 - aniso * 0.35 * (fiber - 0.35)).max(0.35);
+                    let wx = (1.0 + aniso * 1.45 * (fiber - 0.38)).max(0.25);
+                    let wy = (1.0 - aniso * 0.55 * (fiber - 0.38)).max(0.25);
                     let inv_w_sum = 0.5 / (wx + wy);
                     let push = if po_mo == PoMoMode::ShuiPoMo && wet_here > 0.15 {
                         0.88
@@ -1306,8 +1427,6 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
     let mut diffused_pixels = 0usize;
     let edge_strength = cfg.edge_darkening as f32;
     for sy in 0..rh {
-        let y_up = sy.saturating_sub(1);
-        let y_dn = (sy + 1).min(rh - 1);
         let dst_row = (ry0 + sy) * width;
         for sx in 0..rw {
             let idx = sy * rw + sx;
@@ -1326,21 +1445,47 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
             let mut g = (p[1] * inv_a).clamp(0.0, 1.0);
             let mut b = (p[2] * inv_a).clamp(0.0, 1.0);
 
-            if edge_strength > 0.01 && a > 0.04 && a < 0.85 {
-                let x_lt = sx.saturating_sub(1);
-                let x_rt = (sx + 1).min(rw - 1);
-                let min_nb = buf[sy * rw + x_lt][3]
-                    .min(buf[sy * rw + x_rt][3])
-                    .min(buf[y_up * rw + sx][3])
-                    .min(buf[y_dn * rw + sx][3]);
+            // 生宣绒边毛刺调制：在半透明扩散外缘按纸纤维噪声切出微观绒毛，消除均匀喷枪感
+            let fiber_here = fiber_cache[idx];
+            if aniso > 0.08 && orig_alpha[idx] < 180 && a < 0.62 {
+                let edge_zone = ((0.62 - a) / 0.62).clamp(0.0, 1.0);
+                let barb = ink_value_noise(
+                    f64::from(sub_x0 + sx as i32) * 0.42,
+                    f64::from(sub_y0 + sy as i32) * 0.42,
+                    seed ^ 0x7171_3333,
+                ) as f32;
+                let fuzz = (fiber_here * 0.65 + barb * 0.35 - 0.46) * aniso * edge_zone;
+                a = (a + fuzz * 0.42).clamp(0.0, 1.0);
+                if a < 0.012 {
+                    rgba[dst_off] = 0;
+                    rgba[dst_off + 1] = 0;
+                    rgba[dst_off + 2] = 0;
+                    rgba[dst_off + 3] = 0;
+                    continue;
+                }
+            }
+
+            // 毛细边缘水痕沉积（2px 宽邻域检测，确保柔和扩散外缘也能析出清晰微暗水线）
+            if edge_strength > 0.01 && a > 0.03 && a < 0.92 {
+                let x_lt2 = sx.saturating_sub(2);
+                let x_rt2 = (sx + 2).min(rw - 1);
+                let y_up2 = sy.saturating_sub(2);
+                let y_dn2 = (sy + 2).min(rh - 1);
+                let min_nb = buf[sy * rw + x_lt2][3]
+                    .min(buf[sy * rw + x_rt2][3])
+                    .min(buf[y_up2 * rw + sx][3])
+                    .min(buf[y_dn2 * rw + sx][3]);
                 let grad = (a - min_nb).clamp(0.0, 1.0);
-                if grad > 0.025 {
-                    let pool = (grad * 2.4 * edge_strength).clamp(0.0, 0.45);
-                    let darken = 1.0 - pool * 0.55;
+                if grad > 0.012 {
+                    let ring_profile = (1.0 - (a - 0.36).abs() / 0.52).clamp(0.25, 1.0);
+                    let pool =
+                        (grad * 3.8 * edge_strength * ring_profile * (0.75 + 0.5 * fiber_here))
+                            .clamp(0.0, 0.72);
+                    let darken = (1.0 - pool * 0.78).clamp(0.28, 1.0);
                     r *= darken;
                     g *= darken;
                     b *= darken;
-                    a = (a + pool * 0.22).min(1.0);
+                    a = (a + pool * 0.34).min(1.0);
                 }
             }
 
@@ -1555,5 +1700,270 @@ pub(super) fn resolve_cunfa_defaults(cunfa: &str) -> Result<CunfaDefaults> {
             InvalidArgument,
             format!("未知 cunfa 皴法「{other}」⇒ 可用：fupi（斧劈皴）/ pima（披麻皴）/ zhedai（折带皴）/ midian（米点皴）/ diantai（点苔）")
         )),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. 撤销安全湿度快照（Undo-Safe WetnessMap）
+// ---------------------------------------------------------------------------
+
+pub(super) fn record_wetness_snapshot_for_seq(doc_id: &str, layer_id: &str, seq: u64) {
+    let Ok(mut reg) = wetness_registry().lock() else {
+        return;
+    };
+    let key = (doc_id.to_owned(), layer_id.to_owned());
+    let Some(map) = reg.maps.get(&key) else {
+        return;
+    };
+    let sparse_cells: Vec<(u32, f32)> = map
+        .cells
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &v)| {
+            if v * map.global_scale > 0.015 {
+                Some((idx as u32, v))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let snap = WetnessSnapshot {
+        seq,
+        grid_w: map.grid_w,
+        grid_h: map.grid_h,
+        global_scale: map.global_scale,
+        sparse_cells,
+    };
+    let hist = reg.history.entry(key).or_default();
+    hist.push(snap);
+    if hist.len() > 16 {
+        let drop_n = hist.len() - 16;
+        hist.drain(0..drop_n);
+    }
+}
+
+pub(super) fn rollback_wetness_to_seq(doc_id: &str, max_surviving_seq: u64) {
+    let Ok(mut reg) = wetness_registry().lock() else {
+        return;
+    };
+    let keys: Vec<(String, String)> = reg
+        .maps
+        .keys()
+        .filter(|(d, _)| d == doc_id)
+        .cloned()
+        .collect();
+    for key in keys {
+        let restored = reg.history.get_mut(&key).and_then(|hist| {
+            hist.retain(|s| s.seq <= max_surviving_seq);
+            hist.last().cloned()
+        });
+        if let Some(snap) = restored {
+            if let Some(map) = reg.maps.get_mut(&key) {
+                if map.grid_w == snap.grid_w && map.grid_h == snap.grid_h {
+                    map.cells.fill(0.0);
+                    map.global_scale = snap.global_scale;
+                    for (idx, val) in snap.sparse_cells {
+                        if let Some(cell) = map.cells.get_mut(idx as usize) {
+                            *cell = val;
+                        }
+                    }
+                }
+            }
+        } else {
+            reg.maps.remove(&key);
+        }
+    }
+}
+
+pub(super) fn sample_wetness_patch(
+    doc_id: &str,
+    layer_id: &str,
+    x0: i32,
+    y0: i32,
+    width: usize,
+    height: usize,
+) -> Vec<f32> {
+    let mut out = vec![0.0_f32; width * height];
+    let Ok(reg) = wetness_registry().lock() else {
+        return out;
+    };
+    let Some(map) = reg.maps.get(&(doc_id.to_owned(), layer_id.to_owned())) else {
+        return out;
+    };
+    for sy in 0..height {
+        let dy = y0 + sy as i32;
+        let row = sy * width;
+        for sx in 0..width {
+            out[row + sx] = map.sample(x0 + sx as i32, dy);
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 9. 会话级「砚台蘸墨」跨笔连续耗墨状态机（`ink_dip`）
+// ---------------------------------------------------------------------------
+
+struct InkDipState {
+    remaining: f64,
+    strokes_per_dip: f64,
+}
+
+static INK_DIP_REGISTRY: OnceLock<Mutex<HashMap<(String, String), InkDipState>>> = OnceLock::new();
+
+pub(super) fn resolve_ink_dip_depletion(
+    doc_id: &str,
+    layer_id: &str,
+    args: &Value,
+) -> Result<Option<f64>> {
+    let Some(raw) = args.get("ink_dip").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let (mode, strokes_per_dip) = if let Some(s) = raw.as_str() {
+        (s.trim().to_ascii_lowercase(), 5.0_f64)
+    } else if let Some(obj) = raw.as_object() {
+        let m = obj
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("continue")
+            .trim()
+            .to_ascii_lowercase();
+        let spd = obj
+            .get("strokes_per_dip")
+            .and_then(Value::as_f64)
+            .unwrap_or(5.0)
+            .clamp(2.0, 20.0);
+        (m, spd)
+    } else {
+        return Err(err_detail!(
+            InvalidArgument,
+            "ink_dip 须为字符串（dip/continue/reset）或对象 {mode, strokes_per_dip?}"
+        ));
+    };
+
+    let reg = INK_DIP_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(mut guard) = reg.lock() else {
+        return Ok(None);
+    };
+    let key = (doc_id.to_owned(), layer_id.to_owned());
+    match mode.as_str() {
+        "reset" => {
+            guard.remove(&key);
+            Ok(Some(0.0))
+        }
+        "dip" | "蘸墨" => {
+            guard.insert(
+                key,
+                InkDipState {
+                    remaining: 1.0,
+                    strokes_per_dip,
+                },
+            );
+            Ok(Some(0.04))
+        }
+        "continue" | "连笔" => {
+            let st = guard.entry(key).or_insert(InkDipState {
+                remaining: 1.0,
+                strokes_per_dip,
+            });
+            let dep = (1.0 - st.remaining).clamp(0.0, 0.92);
+            st.remaining = (st.remaining - (1.0 / st.strokes_per_dip.max(2.0))).max(0.08);
+            Ok(Some(dep))
+        }
+        other => Err(err_detail!(
+            InvalidArgument,
+            format!(
+                "未知 ink_dip 模式「{other}」⇒ 可用：dip（重新蘸墨）/ continue（连续耗墨）/ reset"
+            )
+        )),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 10. 沉墨颗粒感（松烟 / 油烟 / 矿物石色）与路径转折动力学
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_ink_granulation_rgba(
+    rgba: &mut [u8],
+    x0: i32,
+    y0: i32,
+    width: usize,
+    height: usize,
+    ink_type: Option<&str>,
+    pigment_granulation: f64,
+    seed: u64,
+) -> Result<()> {
+    let base_gran = match ink_type.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        None => pigment_granulation,
+        Some("youyan" | "油烟") => 0.06,
+        Some("songyan" | "松烟") => 0.58,
+        Some("mineral" | "石色" | "矿物") => 0.72,
+        Some("plant" | "草色" | "植物") => 0.14,
+        Some(other) => {
+            return Err(err_detail!(
+                InvalidArgument,
+                format!("未知 ink_type「{other}」⇒ 可用：songyan（松烟沉墨）/ youyan（油烟乌亮）/ mineral（矿物石色颗粒）/ plant（透明草色）")
+            ));
+        }
+    };
+    if base_gran < 0.12 || width == 0 || height == 0 {
+        return Ok(());
+    }
+    let strength = base_gran.clamp(0.0, 0.85);
+    let is_songyan = matches!(
+        ink_type.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("songyan" | "松烟")
+    );
+    for sy in 0..height {
+        let dy = f64::from(y0 + sy as i32);
+        let row = sy * width * 4;
+        for sx in 0..width {
+            let off = row + sx * 4;
+            let a = rgba[off + 3];
+            if a == 0 {
+                continue;
+            }
+            let dx = f64::from(x0 + sx as i32);
+            let tooth = xuan_fiber_noise(dx, dy, 0.45, seed ^ 0x6789);
+            let valley = (1.0 - tooth).powf(1.6);
+            let mod_a = (1.0 - strength * 0.45 + strength * 0.55 * valley).clamp(0.25, 1.15);
+            rgba[off + 3] = (f64::from(a) * mod_a).round().clamp(0.0, 255.0) as u8;
+            if is_songyan {
+                rgba[off] = (f64::from(rgba[off]) * (0.94 + 0.08 * tooth))
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                rgba[off + 1] = (f64::from(rgba[off + 1]) * (0.94 + 0.08 * tooth))
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                rgba[off + 2] = (f64::from(rgba[off + 2]) * (0.96 + 0.08 * tooth))
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn apply_curvature_turn_dynamics(points: &mut [(f64, f64, f64)]) {
+    if points.len() < 3 {
+        return;
+    }
+    let orig: Vec<(f64, f64, f64)> = points.to_vec();
+    for i in 1..orig.len() - 1 {
+        let v1x = orig[i].0 - orig[i - 1].0;
+        let v1y = orig[i].1 - orig[i - 1].1;
+        let v2x = orig[i + 1].0 - orig[i].0;
+        let v2y = orig[i + 1].1 - orig[i].1;
+        let l1 = v1x.hypot(v1y);
+        let l2 = v2x.hypot(v2y);
+        if l1 < 2.0 || l2 < 2.0 {
+            continue;
+        }
+        let cos_theta = ((v1x * v2x + v1y * v2y) / (l1 * l2)).clamp(-1.0, 1.0);
+        if cos_theta < 0.65 {
+            let turn = ((0.65 - cos_theta) / 1.65).clamp(0.0, 1.0);
+            points[i].2 = (orig[i].2 * (1.0 + 0.24 * turn)).clamp(0.15, 1.0);
+        }
     }
 }

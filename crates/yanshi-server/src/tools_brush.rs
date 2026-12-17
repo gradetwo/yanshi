@@ -157,9 +157,21 @@ fn paint_and_commit_brush_segment(
             "b": cfg.tip_rgb[2].round() as u8,
         })
     });
+    let normalized_arg_color = args
+        .get("color")
+        .filter(|v| !v.is_null())
+        .map(normalize_chinese_color_value);
+    let normalized_arg_color_to = args
+        .get("color_to")
+        .filter(|v| !v.is_null())
+        .map(|v| normalize_chinese_color_value(v).0);
+    let chinese_pigment_granulation = normalized_arg_color
+        .as_ref()
+        .and_then(|(_, pig)| pig.map(|p| p.granulation))
+        .unwrap_or(0.0);
     let effective_color = pickup_color_override
         .as_ref()
-        .or_else(|| args.get("color").filter(|v| !v.is_null()))
+        .or_else(|| normalized_arg_color.as_ref().map(|(v, _)| v))
         .or(fallback_ink_color.as_ref())
         .or(ink_load_base_color.as_ref());
     let effective_opacity =
@@ -172,7 +184,9 @@ fn paint_and_commit_brush_segment(
         seg_tilts,
         args.get("size").and_then(Value::as_f64),
         effective_color,
-        args.get("color_to"),
+        normalized_arg_color_to
+            .as_ref()
+            .or_else(|| args.get("color_to")),
         effective_opacity,
         args.get("hardness").and_then(Value::as_f64),
         true,
@@ -829,9 +843,11 @@ fn paint_and_commit_brush_segment(
 
     // P0-1 / P0-2 / P0-4 融合单趟并行：单笔双色蘸墨 + 侧锋水滴足迹 + 多股笔毛开叉飞白
     // 每像素仅做 1 次最近路径站查询，且大包围盒自动多线程并行；开叉启用时接管枯笔断裂避免双重发灰
+    let dip_depletion = resolve_ink_dip_depletion(&ctx.doc_id, &layer_id, args)?;
     let depletion = args
         .get("depletion")
         .and_then(Value::as_f64)
+        .or(dip_depletion)
         .or_else(|| ink_tone_resolved.as_ref().map(|(_, _, dep)| *dep))
         .unwrap_or(0.0)
         .clamp(0.0, 1.0);
@@ -871,10 +887,35 @@ fn paint_and_commit_brush_segment(
         }
     }
 
-    // P0-3: 生宣湿墨渗化、毛细水痕与趁湿破墨（wetness_map）
+    // 沉墨颗粒感（松烟 / 油烟 / 矿物石色）
+    let ink_type_str = optional_str(args, "ink_type");
+    if !is_erase
+        && width > 0
+        && height > 0
+        && (ink_type_str.is_some() || chinese_pigment_granulation >= 0.12)
+    {
+        apply_ink_granulation_rgba(
+            &mut rgba,
+            x0,
+            y0,
+            width,
+            height,
+            ink_type_str.as_deref(),
+            chinese_pigment_granulation,
+            ink_seed,
+        )?;
+    }
+
+    // P0-3 + 跨笔湿破湿 / 撞水 / 撞粉 / 清水推染笔
+    let water_brush = optional_bool(args, "water_brush").unwrap_or(false);
+    let pigment_mix_flag = args
+        .get("color_mixing")
+        .and_then(Value::as_str)
+        .is_some_and(|m| m.eq_ignore_ascii_case("pigment"));
     if optional_bool(args, "dry_wetness").unwrap_or(false) {
         clear_layer_wetness(&ctx.doc_id, &layer_id);
     }
+    let mut touched_wetness = false;
     if let Some(ref wet_cfg) = wet_ink_cfg {
         if !is_erase && width >= 3 && height >= 3 {
             let (doc_w, doc_h) = ctx
@@ -882,6 +923,45 @@ fn paint_and_commit_brush_segment(
                 .document(&ctx.doc_id)
                 .map(|doc| (doc.state().width, doc.state().height))
                 .unwrap_or((0, 0));
+            let needs_under_blend = water_brush
+                || matches!(
+                    wet_cfg.po_mo,
+                    PoMoMode::ShuiPoMo
+                        | PoMoMode::DanPoNong
+                        | PoMoMode::ZhuangShui
+                        | PoMoMode::ZhuangFen
+                );
+            if needs_under_blend && doc_w > 0 && doc_h > 0 {
+                let sample_box = yanshi_core::Bbox::new(
+                    f64::from(x0),
+                    f64::from(y0),
+                    width as f64,
+                    height as f64,
+                );
+                if let Ok((uw, uh, under_rgba)) =
+                    ctx.workspace
+                        .render_region_layer_rgba(&ctx.doc_id, sample_box, &layer_id)
+                {
+                    if uw as usize == width && uh as usize == height {
+                        let wet_patch =
+                            sample_wetness_patch(&ctx.doc_id, &layer_id, x0, y0, width, height);
+                        let _ = blend_wet_on_wet_with_under_layer(
+                            &mut rgba,
+                            &under_rgba,
+                            &wet_patch,
+                            x0,
+                            y0,
+                            width,
+                            height,
+                            wet_cfg.po_mo,
+                            water_brush,
+                            wet_cfg.water,
+                            pigment_mix_flag,
+                            ink_seed,
+                        );
+                    }
+                }
+            }
             let _ = apply_wet_ink_diffusion_rgba(
                 &ctx.doc_id,
                 &layer_id,
@@ -895,6 +975,32 @@ fn paint_and_commit_brush_segment(
                 wet_cfg,
                 ink_seed,
             );
+            touched_wetness = true;
+        }
+    } else if water_brush && !is_erase && width >= 3 && height >= 3 {
+        let sample_box =
+            yanshi_core::Bbox::new(f64::from(x0), f64::from(y0), width as f64, height as f64);
+        if let Ok((uw, uh, under_rgba)) =
+            ctx.workspace
+                .render_region_layer_rgba(&ctx.doc_id, sample_box, &layer_id)
+        {
+            if uw as usize == width && uh as usize == height {
+                let wet_patch = sample_wetness_patch(&ctx.doc_id, &layer_id, x0, y0, width, height);
+                let _ = blend_wet_on_wet_with_under_layer(
+                    &mut rgba,
+                    &under_rgba,
+                    &wet_patch,
+                    x0,
+                    y0,
+                    width,
+                    height,
+                    PoMoMode::ShuiPoMo,
+                    true,
+                    0.82,
+                    pigment_mix_flag,
+                    ink_seed,
+                );
+            }
         }
     }
 
@@ -946,6 +1052,11 @@ fn paint_and_commit_brush_segment(
         import_args["blend"] = json!("erase");
     }
     let value = write_import_image(ctx, &import_args)?;
+    if touched_wetness {
+        if let Some(seq) = value.get("seq").and_then(Value::as_u64) {
+            record_wetness_snapshot_for_seq(&ctx.doc_id, &layer_id, seq);
+        }
+    }
 
     let (ink_footprint_pixels, ink_mass) =
         rgba.chunks_exact(4)
@@ -1116,6 +1227,9 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let mut points = apply_brush_style(points, args)?;
     if let Some(cal_mode) = optional_str(args, "calligraphy") {
         apply_calligraphy_dynamics(&mut points, &mut tilts, &cal_mode)?;
+        apply_curvature_turn_dynamics(&mut points);
+    } else if optional_bool(args, "turn_accent").unwrap_or(false) {
+        apply_curvature_turn_dynamics(&mut points);
     }
     let points: Vec<(f64, f64, f64)> = if args.get("path_guide").is_some() {
         let coords: Vec<(f64, f64)> = points.iter().map(|p| (p.0, p.1)).collect();
