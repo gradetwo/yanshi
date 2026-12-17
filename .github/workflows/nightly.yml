@@ -184,7 +184,12 @@ jobs:
             *-apple-darwin)
               dmg=$(ls dist/*.dmg | head -1)
               echo "-- DMG：$dmg"
-              hdiutil verify "$dmg"
+              verified=no
+              for _ in 1 2 3; do
+                if hdiutil verify "$dmg"; then verified=yes; break; fi
+                sleep 3
+              done
+              [ "$verified" = yes ] || { echo "✗ hdiutil verify 重试 3 次仍失败"; exit 1; }
               mnt=$(mktemp -d)
               hdiutil attach "$dmg" -nobrowse -mountpoint "$mnt" >/dev/null
               test -d "$mnt/Yanshi.app" || { echo "✗ DMG 里没有 Yanshi.app"; hdiutil detach "$mnt" >/dev/null || true; exit 1; }

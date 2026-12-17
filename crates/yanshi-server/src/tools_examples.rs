@@ -458,4 +458,16 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
         "reference_trace_region",
         r#"{"image_path":"ref.png","polygon":[[10,10],[200,10],[200,300],[10,300]]}"#,
     ),
+    (
+        "wash_region",
+        r#"{"layer_id":"L1","region":{"x":0,"y":0,"w":400,"h":300},"from_color":"huaqing","to_color":"tenghuang","cloud_reserve":true}"#,
+    ),
+    (
+        "stamp_seal",
+        r#"{"layer_id":"L1","text":"齐白石","x":120,"y":120,"size":48,"style":"zhuwen"}"#,
+    ),
+    (
+        "chinese_mount",
+        r##"{"mode":"liding","border_color":"#EDE6D3","border_width":60}"##,
+    ),
 ];

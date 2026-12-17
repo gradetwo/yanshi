@@ -208,12 +208,21 @@ pub(super) fn brush_effective_padding(
         setting_max_value(brush, hokusai::BrushSetting::TrackingNoise).max(0.0);
     let smudge_len = setting_max_value(brush, hokusai::BrushSetting::SmudgeLength).max(0.0);
 
+    let min_pad = size.unwrap_or(128.0) * 0.5 + 4.0;
+    // 无散射/随机半径放大且无额外水墨扩散余量时，严格沿用 size/2 + 4 经典包围盒（与 WASM 内核/重放口径一致）
+    if extra_pad_px <= 0.0
+        && max_offset_random <= 0.05
+        && max_offset_speed <= 0.05
+        && max_tracking_noise <= 0.05
+        && radius_log_boost <= 0.05
+    {
+        return min_pad;
+    }
     let scatter_pad =
         max_radius * (max_offset_random * 3.5 + max_offset_speed * 1.5 + max_tracking_noise * 2.0);
     let smudge_pad = (smudge_len * base_radius).min(64.0);
     let total = max_radius + scatter_pad + smudge_pad + extra_pad_px.max(0.0) + 8.0;
 
-    let min_pad = size.unwrap_or(128.0) * 0.5 + 4.0;
     total
         .max(min_pad)
         .min(base_radius * 8.0 + extra_pad_px.max(0.0) + 192.0)

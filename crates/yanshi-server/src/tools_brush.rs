@@ -1039,8 +1039,13 @@ fn paint_and_commit_brush_segment(
         }
     }
 
-    // 落盘 CAS 前紧裁四周全透明边距（缩小存储体积与下游脏区合成面积）
-    if !is_erase && width > 0 && height > 0 {
+    // 落盘 CAS 前仅对启用水墨扩散/外扩边距的笔触紧裁四周全透明边距，常规笔触与 replay_brush_bitmap 保持逐字节一致
+    let has_ink_post = extra_pad_px > 0.0
+        || wet_ink_cfg.is_some()
+        || ink_load_cfg.is_some()
+        || bristle_cfg.is_some()
+        || dab_profile != DabProfile::Round;
+    if !is_erase && has_ink_post && width > 0 && height > 0 {
         let (cropped_rgba, cx0, cy0, cw, ch) = tight_crop_rgba_region(rgba, x0, y0, width, height);
         rgba = cropped_rgba;
         x0 = cx0;
@@ -2393,10 +2398,11 @@ pub(super) fn paint_brush_ext(
             && opaque > 0.0
             && dabs_sum > 0.0
             && total_len.is_finite()
-            && total_len < radius / dabs_sum
+            && total_len < (radius / dabs_sum) * 1.15
         {
             let spacing = radius / dabs_sum;
-            match extend_short_path(points, spacing, spacing * 1.5) {
+            let trigger = spacing * 1.15;
+            match extend_short_path(points, trigger, spacing * 1.5) {
                 Some(extended) => {
                     let n = points.len();
                     let size_text = match size {
@@ -2513,7 +2519,10 @@ pub(super) fn paint_brush_ext(
     // so blank transparent pixels are never mixed into pale/white spots or bleached washes;
     // otherwise scale effective_smudge = smudge * sampled_alpha.
     let mut skip_smudge = false;
-    if reads_canvas && !brush_is_pure_eraser(&brush) {
+    let caller_overrode_smudge = brush_params
+        .and_then(Value::as_object)
+        .is_some_and(|map| map.contains_key("smudge"));
+    if reads_canvas && caller_overrode_smudge && !brush_is_pure_eraser(&brush) {
         let has_smudge = {
             let sv = brush.get(hokusai::BrushSetting::Smudge);
             sv.base_value > 0.0 || !sv.inputs.is_empty()

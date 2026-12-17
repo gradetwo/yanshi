@@ -1,6 +1,6 @@
 
 export // **★ 声明必须与**实现分支数**一致 ✗ ★**（第 72 轮 ✓；**判据抓到的 ✓）：
-const LOCAL_IMPLEMENTED = 179;
+const LOCAL_IMPLEMENTED = 182;
 
 let lastFold = null;
 
@@ -525,6 +525,7 @@ const P2_TOOL_SPECS = {
   rebackground: [1, [["color","o",1]]],
   recover_baked_blobs: [1, [["layer_id","s",0],["up_to_seq","n",0],["target_seq","n",0],["on_hash_mismatch","s",0]]],
   redo_last: [1, [["count","i",0]]],
+  reference_trace_region: [0, [["image_path","s",1],["mask_path","s",0],["polygon","a",0],["tensor_radius","i",0],["dp_eps_fine","n",0],["spur_prune_min_px","i",0]]],
   reject_annotation: [0, [["annotation_id","s",1]]],
   reject_suggestion: [1, [["suggestion_id","s",1],["reason","s",0]]],
   reject_suggestions: [1, [["suggestion_ids","a",1],["reason","s",0]]],
@@ -574,8 +575,8 @@ const P2_TOOL_SPECS = {
   smart_sample: [1, [["ref","s",1],["shape","o",1],["ref_bbox","a",0],["samples","n",0],["texture_type","s",0],["density","n",0],["size","n",0],["brush","s",0],["layer_id","s",1],["wait_for_render","b",0],["clip_to_selection","s",0],["return_image","b",0],["max_px","n",0]]],
   smart_select: [1, [["selection_id","s",0],["seed","a",0],["seeds","a",0],["tolerance","n",0],["contiguous","b",0],["refine_edges","b",0],["layer_id","s",0],["mode","s",0],["feather","n",0],["preview","b",0],["return_image","b",0],["max_px","n",0]]],
   smart_texture: [1, [["shape","o",1],["texture_type","s",1],["direction_guides","a",0],["direction_from","s",0],["density","n",0],["neutral","b",0],["size","n",0],["color","a",0],["brush","s",0],["layer_id","s",1],["wait_for_render","b",0],["clip_to_selection","s",0],["return_image","b",0],["max_px","n",0]]],
-  stamp_seal: [1, [["layer_id","s",1],["text","s",1],["x","n",0],["y","n",0],["size","n",0],["style","s",0],["shape","s",0],["color","x",0],["carve_wear","n",0],["seed","i",0],["preview","b",0],["wait_for_render","b",0]]],
   smudge: [1, [["layer_id","s",1],["points","a",1],["size","n",0],["smudge_length","n",0],["deposit","n",0],["hardness","n",0],["opacity","n",0],["object_id","s",0],["z_index","i",0]]],
+  stamp_seal: [1, [["layer_id","s",1],["text","s",1],["x","n",0],["y","n",0],["size","n",0],["style","s",0],["shape","s",0],["color","x",0],["carve_wear","n",0],["seed","i",0],["preview","b",0],["wait_for_render","b",0]]],
   stroke_heatmap: [0, [["region","x",1],["cell_size","n",0]]],
   stroke_path: [1, [["label","s",0],["group_id","s",0],["layer_id","s",1],["path_object_id","s",0],["subpaths","a",0],["d","s",0],["brush","s",1],["size","n",0],["color","x",0],["brush_params","o",0],["pressure_profile","s",0],["pressure_max","n",0],["ramp_ratio","n",0],["virtual_speed","n",0],["preview","b",0],["wait_for_render","b",0],["opacity","n",0],["clip_to_selection","s",0]]],
   submit_offline: [1, [["atoms","a",1]]],
@@ -592,7 +593,6 @@ const P2_TOOL_SPECS = {
   update_adjustment: [1, [["object_id","s",1],["params","o",1],["opacity","n",0]]],
   update_annotation: [0, [["annotation_id","s",1],["content","s",0],["intent","s",0],["status","s",0]]],
   update_filter: [1, [["object_id","s",1],["params","o",1],["opacity","n",0]]],
-  wash_region: [1, [["layer_id","s",1],["region","o",1],["from_color","x",0],["color","x",0],["to_color","x",0],["ink_tone","s",0],["angle_deg","n",0],["opacity","n",0],["feather_px","n",0],["bleed_radius_px","n",0],["paper_type","s",0],["cloud_reserve","b",0],["pigment_mix","b",0],["seed","i",0],["preview","b",0],["wait_for_render","b",0]]],
   update_layer: [1, [["layer_id","s",1],["patch","o",1]]],
   update_object: [1, [["object_id","s",1],["patch","o",1]]],
   update_override: [1, [["instance_id","s",1],["transform","o",0]]],
@@ -601,6 +601,7 @@ const P2_TOOL_SPECS = {
   vector_erase: [1, [["layer_id","s",1],["points","a",1],["radius","n",1]]],
   vector_hit_test: [0, [["layer_id","s",1],["x","n",1],["y","n",1],["tolerance","n",0]]],
   verify_package: [0, [["path","s",1]]],
+  wash_region: [1, [["layer_id","s",1],["region","o",1],["from_color","x",0],["color","x",0],["to_color","x",0],["ink_tone","s",0],["angle_deg","n",0],["opacity","n",0],["feather_px","n",0],["bleed_radius_px","n",0],["paper_type","s",0],["cloud_reserve","b",0],["pigment_mix","b",0],["seed","i",0],["preview","b",0],["wait_for_render","b",0]]],
   yanshi_help: [0, [["names","a",0],["topic","s",0],["full","b",0]]],
 // </gen:tool-specs>
 };
@@ -3700,7 +3701,7 @@ async function withKernel(doc, fn) {
     }
 
     if (path === "/api/tools/create_layer") {
-      const _paperSubstrate = args.paper_substrate;
+      const _paperSubstrate = body && body.paper_substrate;
       void _paperSubstrate;
       const pl = (body && body.payload) || {};
       const arg = (key) => (body && body[key] !== undefined ? body[key] : pl[key]);
@@ -4065,7 +4066,7 @@ async function withKernel(doc, fn) {
     }
 
     if (path === "/api/tools/brush_preview") {
-      const _inkPrev = [args.ink_tone, args.ink_load, args.wet_ink, args.paper_type, args.bristle_split, args.calligraphy, args.ink_type];
+      const _inkPrev = body ? [body.ink_tone, body.ink_load, body.wet_ink, body.paper_type, body.bristle_split, body.calligraphy, body.ink_type] : [];
       void _inkPrev;
       const boolArg = (key) => {
         const value = body[key];
@@ -5972,7 +5973,7 @@ async function withKernel(doc, fn) {
                     note: "已写入 supersede 原子（params 已合并）" });
     }
     if (path === "/api/tools/draw_text") {
-      const _textDir = args.direction;
+      const _textDir = body && body.direction;
       void _textDir;
       const d = body.data;
       if (!d || typeof d !== "object" || typeof d.text !== "string" || !d.text) {
@@ -8372,7 +8373,7 @@ async function withKernel(doc, fn) {
     }
 
     if (path === "/api/tools/brush_stroke" || path === "/api/tools/draw_stroke") {
-      const _inkExt = [args.ink_dip, args.ink_type, args.water_brush, args.turn_accent, args.dab_profile, args.widths];
+      const _inkExt = body ? [body.ink_dip, body.ink_type, body.water_brush, body.turn_accent, body.dab_profile, body.widths] : [];
       void _inkExt;
       const unsupportedStroke = [];
       if (body.protect_highlights_scope !== undefined
