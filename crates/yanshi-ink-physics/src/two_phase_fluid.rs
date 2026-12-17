@@ -160,11 +160,43 @@ impl Default for FluidStepParams {
     }
 }
 
+/// 跨笔双向平流模式（ENH-1：撞水/撞粉把底层未固着湿墨向外物理推开）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdvectionMode {
+    #[default]
+    Normal,
+    /// 撞水：清水冲击未固着湿墨，将表层湿墨向外推开形成明亮反冲水痕。
+    ZhuangShui,
+    /// 撞粉：不透明白色蛤粉（`hu_fen`）推开底层湿墨并形成粉润浮雕边。
+    ZhuangFen,
+}
+
+impl AdvectionMode {
+    pub fn parse(s: Option<&str>) -> Self {
+        match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("zhuang_shui" | "zhuangshui" | "water_push" | "撞水") => Self::ZhuangShui,
+            Some("zhuang_fen" | "zhuangfen" | "powder_push" | "撞粉") => Self::ZhuangFen,
+            _ => Self::Normal,
+        }
+    }
+}
+
 /// 将单笔 `StrokeDepositBuffer` 沉积到图层的稀疏流体瓦片中（受胶矾阻流掩码约束）。
 pub fn deposit_stroke_to_layer(
     layer: &mut LayerXuanState,
     buf: &StrokeDepositBuffer,
     po_mo_wet_gate: bool,
+) -> PixelRect {
+    deposit_stroke_to_layer_with_mode(layer, buf, po_mo_wet_gate, AdvectionMode::Normal)
+}
+
+/// 支持撞水/撞粉双向平流的单笔沉积函数（ENH-1）。
+pub fn deposit_stroke_to_layer_with_mode(
+    layer: &mut LayerXuanState,
+    buf: &StrokeDepositBuffer,
+    po_mo_wet_gate: bool,
+    mode: AdvectionMode,
 ) -> PixelRect {
     let r = buf.rect;
     if r.is_empty() {
@@ -241,6 +273,121 @@ pub fn deposit_stroke_to_layer(
                 }
             }
         }
+    }
+
+    // ENH-1：撞水/撞粉双向平流——新落入的高含水清水或蛤粉把底层尚未固着的表层湿墨向外物理推开
+    if mode != AdvectionMode::Normal {
+        let cx = (r.x0 + r.x1) as f32 * 0.5;
+        let cy = (r.y0 + r.y1) as f32 * 0.5;
+        let push_dist = if mode == AdvectionMode::ZhuangShui {
+            4.5f32
+        } else {
+            3.5f32
+        };
+        let push_frac = if mode == AdvectionMode::ZhuangShui {
+            0.78f32
+        } else {
+            0.68f32
+        };
+        let mut pushed: Vec<(i32, i32, f32, f32, f32, f32, f32)> = Vec::new();
+        let rw_i = r.width() as i32;
+        let rh_i = r.height() as i32;
+        for by in 0..rh_i {
+            let gy = r.y0 + by;
+            let row_b = by as usize * rw;
+            for bx in 0..rw_i {
+                let bidx = row_b + bx as usize;
+                let cov = buf.coverage[bidx];
+                if cov < 0.12 {
+                    continue;
+                }
+                let gx = r.x0 + bx;
+                let tc = TileCoord::new(
+                    gx.div_euclid(TILE_SIZE as i32),
+                    gy.div_euclid(TILE_SIZE as i32),
+                );
+                let lx = gx.rem_euclid(TILE_SIZE as i32) as usize;
+                let ly = gy.rem_euclid(TILE_SIZE as i32) as usize;
+                let tidx = ly * TILE_SIZE + lx;
+                if let Some(ft) = layer.fluid_tiles.get_mut(tc) {
+                    let cur_m = ft.pigment_mass[tidx];
+                    if cur_m > 1e-4 && ft.water[tidx] > 0.04 {
+                        let moved = cur_m * (cov * push_frac).clamp(0.0, 0.88);
+                        if moved > 1e-5 {
+                            let dx = gx as f32 - cx;
+                            let dy = gy as f32 - cy;
+                            let d = (dx * dx + dy * dy).sqrt().max(1e-3);
+                            let nx = gx + (dx / d * push_dist).round() as i32;
+                            let ny = gy + (dy / d * push_dist).round() as i32;
+                            pushed.push((
+                                nx,
+                                ny,
+                                moved,
+                                ft.pigment_r[tidx],
+                                ft.pigment_g[tidx],
+                                ft.pigment_b[tidx],
+                                u8_to_f32(ft.opaque_weight[tidx]),
+                            ));
+                            ft.pigment_mass[tidx] = (cur_m - moved).max(0.0);
+                            if mode == AdvectionMode::ZhuangFen {
+                                // 撞粉在被推开的中心填入粉润白色蛤粉
+                                ft.deposit_wet(
+                                    tidx,
+                                    0.0,
+                                    cov * 0.52,
+                                    244.0 / 255.0,
+                                    241.0 / 255.0,
+                                    234.0 / 255.0,
+                                    0.55,
+                                    0.32,
+                                    0.78,
+                                    1.0,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut out_rect = r;
+        for (nx, ny, moved, pr, pg, pb, opq_p) in pushed {
+            let tc = TileCoord::new(
+                nx.div_euclid(TILE_SIZE as i32),
+                ny.div_euclid(TILE_SIZE as i32),
+            );
+            let lx = nx.rem_euclid(TILE_SIZE as i32) as usize;
+            let ly = ny.rem_euclid(TILE_SIZE as i32) as usize;
+            let tidx = ly * TILE_SIZE + lx;
+            let resist = layer
+                .alum_tiles
+                .get(tc)
+                .map_or(1.0, |at| (1.0 - at.get(tidx)).clamp(0.0, 1.0));
+            if resist <= 1e-4 {
+                continue;
+            }
+            let ft = layer
+                .fluid_tiles
+                .get_or_insert_with(tc, InkFluidTile::default);
+            ft.deposit_wet(
+                tidx,
+                0.08 * resist,
+                moved * resist,
+                pr,
+                pg,
+                pb,
+                0.28,
+                0.62,
+                opq_p,
+                1.0,
+            );
+            out_rect = out_rect.union(PixelRect {
+                x0: nx - 1,
+                y0: ny - 1,
+                x1: nx + 2,
+                y1: ny + 2,
+            });
+        }
+        return out_rect;
     }
     r
 }
@@ -593,12 +740,16 @@ fn step_single_tile(
                             };
                             let sieve = smoothstep(0.01, 0.08 + (1.0 - gamma_i) * 0.18, wj);
                             let pomo_boost = if wg_i > 0.5 && wj > params.wet_gate_hi {
-                                1.35
+                                // BUG-4b：破墨湿区内增强各向异性纤维通道（0.55–0.75），催生 4–10px 不规则羽状墨丝
+                                let pomo_aniso = aniso.max(0.68);
+                                let filament =
+                                    (1.0 - pomo_aniso * 0.55 + pomo_aniso * 1.45 * align).max(0.25);
+                                1.48 * filament
                             } else {
                                 1.0
                             };
                             let jp =
-                                (jw * conc_i * gamma_i * gate * sieve * pomo_boost).min(mi * 0.22);
+                                (jw * conc_i * gamma_i * gate * sieve * pomo_boost).min(mi * 0.28);
                             out_m += jp;
                         }
                     }
@@ -627,11 +778,14 @@ fn step_single_tile(
                         let gamma_j = u8_to_f32(inp.diffusivity[nidx]);
                         let sieve = smoothstep(0.01, 0.08 + (1.0 - gamma_j) * 0.18, wi);
                         let pomo_boost = if wg_j > 0.5 && wi > params.wet_gate_hi {
-                            1.35
+                            let pomo_aniso = aniso.max(0.68);
+                            let filament =
+                                (1.0 - pomo_aniso * 0.55 + pomo_aniso * 1.45 * align).max(0.25);
+                            1.48 * filament
                         } else {
                             1.0
                         };
-                        let jp = (jw * conc_j * gamma_j * gate * sieve * pomo_boost).min(mj * 0.22);
+                        let jp = (jw * conc_j * gamma_j * gate * sieve * pomo_boost).min(mj * 0.28);
                         if jp > 1e-6 {
                             in_m += jp;
                             in_r += inp.pigment_r[nidx] * jp;

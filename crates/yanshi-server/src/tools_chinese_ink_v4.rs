@@ -8,10 +8,11 @@ use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Value};
 use yanshi_core::{AtomKind, ErrorCode, ErrorContext, YanshiError};
-use yanshi_ink_physics::bristle3d::StrokeSamplePoint;
+use yanshi_ink_physics::bristle3d::{EntryStyle, ExitStyle, StrokeSamplePoint};
 use yanshi_ink_physics::pigment_alum::PigmentPhysicsSpec;
 use yanshi_ink_physics::reservoir::{BrushReservoirState, DipInkParams};
 use yanshi_ink_physics::tile_field::PixelRect;
+use yanshi_ink_physics::two_phase_fluid::AdvectionMode;
 use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
 use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
 
@@ -75,7 +76,7 @@ fn parse_rgb_value(v: Option<&Value>, fallback: [u8; 3]) -> [u8; 3] {
         .unwrap_or(fallback)
 }
 
-fn parse_dip_ink_params(args: &Value) -> DipInkParams {
+pub(super) fn parse_dip_ink_params(args: &Value) -> DipInkParams {
     let tip_rgb = parse_rgb_value(
         args.get("tip_color").or_else(|| args.get("color")),
         [14, 13, 12],
@@ -134,7 +135,7 @@ fn parse_xy_points(v: &Value) -> Vec<(f32, f32)> {
     out
 }
 
-fn parse_stroke_sample_points(args: &Value) -> Vec<StrokeSamplePoint> {
+pub(super) fn parse_stroke_sample_points(args: &Value) -> Vec<StrokeSamplePoint> {
     let Some(arr) = args.get("points").and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -524,10 +525,21 @@ fn execute_v4_physics_stroke_inner(
         .and_then(|v| v.get("asymmetric_feather"))
         .and_then(Value::as_f64)
         .unwrap_or(0.55) as f32;
-    let po_mo_wet_gate = matches!(
-        args.get("po_mo").and_then(Value::as_str),
-        Some("nong_po_dan" | "dan_po_nong")
+    let po_mo_str = args.get("po_mo").and_then(Value::as_str);
+    let advection_mode = AdvectionMode::parse(
+        args.get("advection_mode")
+            .and_then(Value::as_str)
+            .or(po_mo_str),
     );
+    let po_mo_wet_gate = matches!(po_mo_str, Some("nong_po_dan" | "dan_po_nong"))
+        || advection_mode != AdvectionMode::Normal;
+    let entry_style = EntryStyle::parse(args.get("entry_style").and_then(Value::as_str));
+    let exit_style = ExitStyle::parse(args.get("exit_style").and_then(Value::as_str));
+    let splay_boost = args
+        .get("splay_boost")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
     let evolve_steps = args
         .get("wet_ink")
         .and_then(|v| v.get("evolve_steps"))
@@ -557,6 +569,10 @@ fn execute_v4_physics_stroke_inner(
         asymmetric_feather,
         po_mo_wet_gate,
         evolve_steps,
+        entry_style,
+        exit_style,
+        splay_boost,
+        advection_mode,
     };
 
     let (outcome, rgba, mem_bytes, resolved_pigment) = with_synced_world(ctx, |world| {
@@ -626,12 +642,39 @@ fn execute_v4_physics_stroke_inner(
     if let Some(wait) = args.get("wait_for_render").and_then(Value::as_bool) {
         import_args["wait_for_render"] = json!(wait);
     }
+    let mut source_meta = serde_json::Map::new();
     if let Some(rem) = &outcome.reservoir_remaining {
-        import_args["source"] = json!({
-            "v4_physics_reservoir_slot": brush_slot,
-            "v4_physics_reservoir_after": serde_json::to_value(rem).unwrap_or(Value::Null),
-        });
+        source_meta.insert("v4_physics_reservoir_slot".into(), json!(brush_slot));
+        source_meta.insert(
+            "v4_physics_reservoir_after".into(),
+            serde_json::to_value(rem).unwrap_or(Value::Null),
+        );
     }
+    source_meta.insert(
+        "v4_physics_stroke".into(),
+        json!({
+            "layer_id": layer_id,
+            "brush": brush_name,
+            "brush_slot": brush_slot,
+            "size": size_px,
+            "use_reservoir": use_reservoir,
+            "pigment_type": resolved_pigment.id,
+            "paper_type": args.get("paper_type").and_then(Value::as_str).unwrap_or("xuan_raw"),
+            "tip_rgb": fallback_tip_rgb,
+            "belly_rgb": fallback_belly_rgb,
+            "tip_ink": fallback_tip_ink,
+            "belly_ink": fallback_belly_ink,
+            "water": fallback_water,
+            "asymmetric_feather": asymmetric_feather,
+            "po_mo_wet_gate": po_mo_wet_gate,
+            "entry_style": args.get("entry_style").and_then(Value::as_str).unwrap_or("default"),
+            "exit_style": args.get("exit_style").and_then(Value::as_str).unwrap_or("default"),
+            "splay_boost": splay_boost,
+            "advection_mode": args.get("advection_mode").and_then(Value::as_str).or(po_mo_str).unwrap_or("normal"),
+            "points": args.get("points").cloned().unwrap_or(Value::Null),
+        }),
+    );
+    import_args["source"] = Value::Object(source_meta);
 
     let mut resp = write_import_image(ctx, &import_args)?;
     update_cached_fingerprint(ctx);
@@ -651,4 +694,292 @@ fn execute_v4_physics_stroke_inner(
         }
     }
     Ok(resp)
+}
+
+/// ENH-6：原图/画布水墨结构分析辅助工具（`analyze_ink_structure`）。
+///
+/// 输入当前文档区域或外部参考图路径，返回：
+/// - 建议宣纸底色与纸质类型；
+/// - 主墨色与冷暖墨性（松烟/油烟/茶墨）；
+/// - 墨分五色（焦/浓/重/淡/清）灰度阈值与面积占比；
+/// - 主导笔触方向场摘要（主方向角、各向异性/连贯度、建议笔刷与 V4 参数）。
+pub(super) fn read_analyze_ink_structure(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let (img_w, img_h, rgba): (u32, u32, Vec<u8>) =
+        if let Some(path_str) = args.get("path").and_then(Value::as_str) {
+            let p = std::path::Path::new(path_str);
+            let bytes = std::fs::read(p).map_err(|e| {
+                YanshiError::new(
+                    ErrorCode::InvalidArgument,
+                    ErrorContext::detail(format!("读取参考图 {path_str} 失败：{e}")),
+                )
+            })?;
+            if let Some((w, h, px)) = yanshi_render::png::decode_png(&bytes) {
+                (w, h, px)
+            } else {
+                let dyn_img = image::load_from_memory(&bytes).map_err(|e| {
+                    YanshiError::new(
+                        ErrorCode::InvalidArgument,
+                        ErrorContext::detail(format!("解码参考图 {path_str} 失败：{e}")),
+                    )
+                })?;
+                let rgba_img = dyn_img.to_rgba8();
+                (rgba_img.width(), rgba_img.height(), rgba_img.into_raw())
+            }
+        } else {
+            let doc_id = args
+                .get("doc_id")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| ctx.doc_id.clone());
+            let doc = ctx.workspace.document_mut(&doc_id)?;
+            let st = doc.state();
+            let (cw, ch) = (st.width, st.height);
+            if cw == 0 || ch == 0 {
+                return Err(YanshiError::new(
+                    ErrorCode::InvalidArgument,
+                    ErrorContext::detail("文档画布尺寸为空，无法分析水墨结构"),
+                ));
+            }
+            let region = if let Some(reg) = args.get("region").and_then(Value::as_object) {
+                let rx = reg.get("x").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+                let ry = reg.get("y").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+                let rw = reg
+                    .get("w")
+                    .or_else(|| reg.get("width"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(cw as f64)
+                    .clamp(1.0, (cw as f64 - rx).max(1.0));
+                let rh = reg
+                    .get("h")
+                    .or_else(|| reg.get("height"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(ch as f64)
+                    .clamp(1.0, (ch as f64 - ry).max(1.0));
+                Bbox::new(rx, ry, rw, rh)
+            } else {
+                Bbox::new(0.0, 0.0, cw as f64, ch as f64)
+            };
+            doc.render_region_raw(region)?
+        };
+
+    // 若给出了外图 + region，按 region 裁剪
+    let (rx0, ry0, rw, rh) = if args.get("path").is_some() {
+        if let Some(reg) = args.get("region").and_then(Value::as_object) {
+            let x0 = (reg.get("x").and_then(Value::as_f64).unwrap_or(0.0) as u32)
+                .min(img_w.saturating_sub(1));
+            let y0 = (reg.get("y").and_then(Value::as_f64).unwrap_or(0.0) as u32)
+                .min(img_h.saturating_sub(1));
+            let w = (reg
+                .get("w")
+                .or_else(|| reg.get("width"))
+                .and_then(Value::as_f64)
+                .unwrap_or(img_w as f64) as u32)
+                .clamp(1, img_w.saturating_sub(x0).max(1));
+            let h = (reg
+                .get("h")
+                .or_else(|| reg.get("height"))
+                .and_then(Value::as_f64)
+                .unwrap_or(img_h as f64) as u32)
+                .clamp(1, img_h.saturating_sub(y0).max(1));
+            (x0, y0, w, h)
+        } else {
+            (0, 0, img_w, img_h)
+        }
+    } else {
+        (0, 0, img_w, img_h)
+    };
+
+    // 自适应步长，确保 4K 原图分析也在 < 5ms 内完成
+    let stride = (((rw as u64 * rh as u64) as f64 / 65536.0).sqrt().ceil() as u32).max(1);
+    let mut lum_hist = [0u64; 256];
+    let mut bright_rgb_sum = [0u64; 3];
+    let mut bright_cnt = 0u64;
+    let mut dark_rgb_sum = [0u64; 3];
+    let mut dark_cnt = 0u64;
+    let mut total_px = 0u64;
+
+    // 墨分五色统计（焦/浓/重/淡/清/留白）
+    let mut c_jiao = 0u64;
+    let mut c_nong = 0u64;
+    let mut c_zhong = 0u64;
+    let mut c_dan = 0u64;
+    let mut c_qing = 0u64;
+    let mut c_blank = 0u64;
+
+    // 结构张量累加（主导笔触方向场）
+    let mut j_xx = 0.0f64;
+    let mut j_yy = 0.0f64;
+    let mut j_xy = 0.0f64;
+    let mut grad_sum = 0.0f64;
+    let mut grad_cnt = 0u64;
+
+    let sample_lum = |x: u32, y: u32| -> (u8, u8, u8, u8) {
+        let off = ((y as usize) * (img_w as usize) + (x as usize)) * 4;
+        let r = rgba[off];
+        let g = rgba[off + 1];
+        let b = rgba[off + 2];
+        let a = rgba[off + 3];
+        // 将透明像素视为宣纸底白（246）
+        let af = f32::from(a) * (1.0 / 255.0);
+        let er = (f32::from(r) * af + 246.0 * (1.0 - af)).round() as u8;
+        let eg = (f32::from(g) * af + 241.0 * (1.0 - af)).round() as u8;
+        let eb = (f32::from(b) * af + 231.0 * (1.0 - af)).round() as u8;
+        let l =
+            ((77u32 * u32::from(er) + 150u32 * u32::from(eg) + 29u32 * u32::from(eb)) >> 8) as u8;
+        (er, eg, eb, l)
+    };
+
+    let y_end = ry0 + rh;
+    let x_end = rx0 + rw;
+    let mut y = ry0;
+    while y < y_end {
+        let mut x = rx0;
+        while x < x_end {
+            let (r, g, b, l) = sample_lum(x, y);
+            lum_hist[l as usize] += 1;
+            total_px += 1;
+            if l >= 218 {
+                bright_rgb_sum[0] += u64::from(r);
+                bright_rgb_sum[1] += u64::from(g);
+                bright_rgb_sum[2] += u64::from(b);
+                bright_cnt += 1;
+            } else if l <= 68 {
+                dark_rgb_sum[0] += u64::from(r);
+                dark_rgb_sum[1] += u64::from(g);
+                dark_rgb_sum[2] += u64::from(b);
+                dark_cnt += 1;
+            }
+            match l {
+                0..=32 => c_jiao += 1,
+                33..=78 => c_nong += 1,
+                79..=132 => c_zhong += 1,
+                133..=188 => c_dan += 1,
+                189..=226 => c_qing += 1,
+                _ => c_blank += 1,
+            }
+            if x + stride < x_end
+                && y + stride < y_end
+                && x >= rx0 + stride
+                && y >= ry0 + stride
+                && l < 224
+            {
+                let lx0 = f64::from(sample_lum(x - stride, y).3);
+                let lx1 = f64::from(sample_lum(x + stride, y).3);
+                let ly0 = f64::from(sample_lum(x, y - stride).3);
+                let ly1 = f64::from(sample_lum(x, y + stride).3);
+                let gx = (lx1 - lx0) * 0.5;
+                let gy = (ly1 - ly0) * 0.5;
+                let gmag = (gx * gx + gy * gy).sqrt();
+                if gmag > 6.0 {
+                    // 笔触切向垂直于灰度梯度 (tx, ty) = (-gy, gx)
+                    let tx = -gy;
+                    let ty = gx;
+                    j_xx += tx * tx;
+                    j_yy += ty * ty;
+                    j_xy += tx * ty;
+                    grad_sum += gmag;
+                    grad_cnt += 1;
+                }
+            }
+            x += stride;
+        }
+        y += stride;
+    }
+
+    let paper_rgb = [
+        bright_rgb_sum[0].checked_div(bright_cnt).unwrap_or(246) as u8,
+        bright_rgb_sum[1].checked_div(bright_cnt).unwrap_or(241) as u8,
+        bright_rgb_sum[2].checked_div(bright_cnt).unwrap_or(231) as u8,
+    ];
+    let ink_rgb = [
+        dark_rgb_sum[0].checked_div(dark_cnt).unwrap_or(18) as u8,
+        dark_rgb_sum[1].checked_div(dark_cnt).unwrap_or(17) as u8,
+        dark_rgb_sum[2].checked_div(dark_cnt).unwrap_or(16) as u8,
+    ];
+
+    let warm_delta = i32::from(paper_rgb[0]) - i32::from(paper_rgb[2]);
+    let suggested_paper_type = if warm_delta >= 22 {
+        "xuan_aged"
+    } else if warm_delta >= 8 {
+        "xuan_raw"
+    } else {
+        "xuan_semi"
+    };
+    let ink_warmth = i32::from(ink_rgb[0]) - i32::from(ink_rgb[2]);
+    let suggested_pigment = if ink_warmth >= 8 {
+        "tea_ink"
+    } else if ink_warmth <= -4 {
+        "pine_soot"
+    } else {
+        "oil_soot"
+    };
+
+    let total_f = total_px.max(1) as f64;
+    let pct = |c: u64| ((c as f64 / total_f) * 1000.0).round() / 10.0;
+
+    // 计算结构张量主方向角与相干性（anisotropy / coherence）
+    let diff = j_xx - j_yy;
+    let trace = (j_xx + j_yy).max(1e-9);
+    let disc = (diff * diff + 4.0 * j_xy * j_xy).sqrt();
+    let coherence = (disc / trace).clamp(0.0, 1.0);
+    let dominant_angle_deg = (0.5 * (2.0 * j_xy).atan2(diff).to_degrees()).rem_euclid(180.0);
+    let mean_edge_strength = if grad_cnt > 0 {
+        grad_sum / grad_cnt as f64
+    } else {
+        0.0
+    };
+
+    let dan_ratio = (c_dan + c_qing) as f64 / total_f;
+    let jiao_ratio = (c_jiao + c_nong) as f64 / total_f;
+    let recommended_brush = if coherence > 0.65 && mean_edge_strength > 36.0 {
+        "maobi-langhao"
+    } else if dan_ratio > jiao_ratio * 1.3 {
+        "maobi-yanghao-wash"
+    } else {
+        "maobi-jianhao"
+    };
+    let recommended_splay_boost = if mean_edge_strength > 42.0 && coherence > 0.5 {
+        0.35
+    } else {
+        0.0
+    };
+    let recommended_po_mo = if dan_ratio > 0.12 && jiao_ratio > 0.05 {
+        "nong_po_dan"
+    } else {
+        "none"
+    };
+    let recommended_water_load = if dan_ratio > 0.25 { 0.82 } else { 0.58 };
+
+    Ok(json!({
+        "ok": true,
+        "region": { "x": rx0, "y": ry0, "w": rw, "h": rh },
+        "sampled_pixels": total_px,
+        "paper_base_color": {
+            "hex": format!("#{:02X}{:02X}{:02X}", paper_rgb[0], paper_rgb[1], paper_rgb[2]),
+            "rgb": paper_rgb,
+            "suggested_paper_type": suggested_paper_type,
+        },
+        "primary_ink_color": {
+            "hex": format!("#{:02X}{:02X}{:02X}", ink_rgb[0], ink_rgb[1], ink_rgb[2]),
+            "rgb": ink_rgb,
+            "suggested_pigment_type": suggested_pigment,
+        },
+        "five_ink_tones": {
+            "jiao_mo":  { "lum_range": [0, 32],   "pct": pct(c_jiao) },
+            "nong_mo":  { "lum_range": [33, 78],  "pct": pct(c_nong) },
+            "zhong_mo": { "lum_range": [79, 132], "pct": pct(c_zhong) },
+            "dan_mo":   { "lum_range": [133, 188],"pct": pct(c_dan) },
+            "qing_mo":  { "lum_range": [189, 226],"pct": pct(c_qing) },
+            "paper_blank_pct": pct(c_blank),
+        },
+        "orientation_field": {
+            "dominant_angle_deg": (dominant_angle_deg * 10.0).round() / 10.0,
+            "coherence": (coherence * 1000.0).round() / 1000.0,
+            "mean_edge_strength": (mean_edge_strength * 10.0).round() / 10.0,
+            "recommended_brush": recommended_brush,
+            "recommended_splay_boost": recommended_splay_boost,
+            "recommended_po_mo": recommended_po_mo,
+            "recommended_water_load": recommended_water_load,
+        },
+    }))
 }

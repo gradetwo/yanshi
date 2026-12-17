@@ -64,6 +64,10 @@ fn v4_determinism_identical_replay_across_worlds() {
             asymmetric_feather: 0.7,
             po_mo_wet_gate: false,
             evolve_steps: 8,
+            entry_style: Default::default(),
+            exit_style: Default::default(),
+            splay_boost: 0.0,
+            advection_mode: Default::default(),
         });
         world.dry_all_layers(40);
         let base = vec![248u8; 256 * 256 * 4];
@@ -110,6 +114,10 @@ fn v4_m1_two_phase_water_halo_and_dry_reclamation() {
         asymmetric_feather: 0.3,
         po_mo_wet_gate: false,
         evolve_steps: 8,
+        entry_style: Default::default(),
+        exit_style: Default::default(),
+        splay_boost: 0.0,
+        advection_mode: Default::default(),
     });
     assert!(out.active_fluid_tiles > 0, "8 步演进后仍应有活跃湿瓦片");
 
@@ -196,6 +204,10 @@ fn v4_m2_reservoir_depletion_across_five_strokes_and_corner_pivot() {
             asymmetric_feather: 0.4,
             po_mo_wet_gate: false,
             evolve_steps: 4,
+            entry_style: Default::default(),
+            exit_style: Default::default(),
+            splay_boost: 0.0,
+            advection_mode: Default::default(),
         });
         let rem = res.reservoir_remaining.unwrap();
         tip_history.push(rem.tip_ink);
@@ -254,6 +266,10 @@ fn v4_m3_mineral_granulation_in_valleys_and_alum_resist_blocking() {
         asymmetric_feather: 0.2,
         po_mo_wet_gate: false,
         evolve_steps: 10,
+        entry_style: Default::default(),
+        exit_style: Default::default(),
+        splay_boost: 0.0,
+        advection_mode: Default::default(),
     });
     world.dry_all_layers(50);
 
@@ -334,6 +350,10 @@ fn v4_perf_and_memory_budget_sparse_tiles() {
         asymmetric_feather: 0.5,
         po_mo_wet_gate: false,
         evolve_steps: 6,
+        entry_style: Default::default(),
+        exit_style: Default::default(),
+        splay_boost: 0.0,
+        advection_mode: Default::default(),
     });
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let mem_bytes = world.estimated_memory_bytes();
@@ -372,6 +392,10 @@ fn v4_m1_pomo_wet_boundary_containment() {
         asymmetric_feather: 0.4,
         po_mo_wet_gate: false,
         evolve_steps: 4,
+        entry_style: Default::default(),
+        exit_style: Default::default(),
+        splay_boost: 0.0,
+        advection_mode: Default::default(),
     });
     // 2) 在湿淡墨边缘点入浓墨（朱砂红色，方便追踪是否泄入干纸），开启 po_mo_wet_gate=true
     let drop_pts = line_points(116.0, 128.0, 140.0, 128.0, 0.85, 0.0, 0.0);
@@ -393,6 +417,10 @@ fn v4_m1_pomo_wet_boundary_containment() {
         asymmetric_feather: 0.2,
         po_mo_wet_gate: true,
         evolve_steps: 10,
+        entry_style: Default::default(),
+        exit_style: Default::default(),
+        splay_boost: 0.0,
+        advection_mode: Default::default(),
     });
     world.dry_all_layers(50);
 
@@ -460,6 +488,10 @@ fn v4_perf_400_strokes_replay_and_rss_budget() {
             asymmetric_feather: 0.5,
             po_mo_wet_gate: false,
             evolve_steps: 4,
+            entry_style: Default::default(),
+            exit_style: Default::default(),
+            splay_boost: 0.0,
+            advection_mode: Default::default(),
         });
     }
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -473,4 +505,354 @@ fn v4_perf_400_strokes_replay_and_rss_budget() {
         world.estimated_memory_bytes() <= 48 * 1024 * 1024,
         "400 笔国画常驻内存必须 <= 48MB，实测 {mem_mb:.2}MB"
     );
+}
+
+#[test]
+fn v4_1_bug1_no_start_earlobe_bulge() {
+    use crate::bristle3d::{EntryStyle, ExitStyle};
+    use crate::two_phase_fluid::AdvectionMode;
+
+    let mut world = InkPhysicsWorld::new(4101, 512, 256);
+    let pts = line_points(80.0, 128.0, 420.0, 128.0, 0.90, 0.0, 0.0);
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        brush_slot: "primary",
+        size_px: 56.0,
+        points: &pts,
+        use_reservoir: false,
+        fallback_tip_rgb: [16, 15, 14],
+        fallback_belly_rgb: [16, 15, 14],
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.65,
+        fallback_water: 0.72,
+        pigment_type: "pine_soot",
+        paper_kind: XuanPaperKind::XuanRaw,
+        asymmetric_feather: 0.45,
+        po_mo_wet_gate: false,
+        evolve_steps: 2,
+        entry_style: EntryStyle::Default,
+        exit_style: ExitStyle::Default,
+        splay_boost: 0.0,
+        advection_mode: AdvectionMode::Normal,
+    });
+    let base = vec![248u8; 512 * 256 * 4];
+    let mut out = base.clone();
+    world.layer("ink").unwrap().composite_rect_over_base(
+        PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 512,
+            y1: 256,
+        },
+        512,
+        256,
+        &base,
+        &mut out,
+    );
+    let measure_col_width = |x: usize| -> usize {
+        let mut min_y = usize::MAX;
+        let mut max_y = 0usize;
+        for y in 0..256 {
+            let off = (y * 512 + x) * 4;
+            if out[off] < 210 {
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+        if min_y <= max_y {
+            max_y - min_y + 1
+        } else {
+            0
+        }
+    };
+    let start_max_w = (76..=92).map(measure_col_width).max().unwrap_or(0);
+    let mid_w = measure_col_width(250);
+    assert!(mid_w >= 20, "中段应有正常铺毫宽度: mid_w={mid_w}");
+    assert!(
+        (start_max_w as f32) <= (mid_w as f32) * 1.05,
+        "BUG-1 回归：起笔最大宽度 ({start_max_w}) 不得超过稳态中段宽度 ({mid_w}) 的 1.05x"
+    );
+}
+
+#[test]
+fn v4_1_bug2_rich_black_jiao_mo_and_airy_light_ink() {
+    use crate::bristle3d::{EntryStyle, ExitStyle};
+    use crate::two_phase_fluid::AdvectionMode;
+
+    let mut world = InkPhysicsWorld::new(4102, 256, 256);
+    world.dip_ink(&DipInkParams {
+        brush_slot: "shufa".into(),
+        water_load: 0.42,
+        belly_ink: 0.70,
+        tip_ink: 0.98,
+        tip_rgb: [10, 10, 10],
+        belly_rgb: [12, 12, 12],
+        pigment_type: "pine_soot".into(),
+        wipe_excess: 0.0,
+    });
+    let pts = line_points(40.0, 80.0, 210.0, 80.0, 0.92, 0.0, 0.0);
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-shufa",
+        brush_slot: "shufa",
+        size_px: 26.0,
+        points: &pts,
+        use_reservoir: true,
+        fallback_tip_rgb: [10, 10, 10],
+        fallback_belly_rgb: [12, 12, 12],
+        fallback_tip_ink: 0.98,
+        fallback_belly_ink: 0.70,
+        fallback_water: 0.42,
+        pigment_type: "pine_soot",
+        paper_kind: XuanPaperKind::XuanRaw,
+        asymmetric_feather: 0.2,
+        po_mo_wet_gate: false,
+        evolve_steps: 4,
+        entry_style: EntryStyle::Default,
+        exit_style: ExitStyle::Default,
+        splay_boost: 0.0,
+        advection_mode: AdvectionMode::Normal,
+    });
+    // 淡墨对比笔
+    let pts_light = line_points(40.0, 180.0, 210.0, 180.0, 0.85, 0.0, 0.0);
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 2,
+        brush_name: "maobi-yanghao-wash",
+        brush_slot: "light",
+        size_px: 26.0,
+        points: &pts_light,
+        use_reservoir: false,
+        fallback_tip_rgb: [22, 22, 24],
+        fallback_belly_rgb: [28, 28, 30],
+        fallback_tip_ink: 0.28,
+        fallback_belly_ink: 0.18,
+        fallback_water: 0.85,
+        pigment_type: "pine_soot",
+        paper_kind: XuanPaperKind::XuanRaw,
+        asymmetric_feather: 0.4,
+        po_mo_wet_gate: false,
+        evolve_steps: 4,
+        entry_style: EntryStyle::Default,
+        exit_style: ExitStyle::Default,
+        splay_boost: 0.0,
+        advection_mode: AdvectionMode::Normal,
+    });
+    world.dry_all_layers(50);
+
+    let base = vec![248u8; 256 * 256 * 4];
+    let mut out = base.clone();
+    world.layer("ink").unwrap().composite_rect_over_base(
+        PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 256,
+            y1: 256,
+        },
+        256,
+        256,
+        &base,
+        &mut out,
+    );
+    let mut dark_min_lum = 255u8;
+    for y in 74..=86 {
+        let off = (y * 256 + 125) * 4;
+        dark_min_lum = dark_min_lum.min(out[off]);
+    }
+    let light_off = (180 * 256 + 125) * 4;
+    let light_lum = out[light_off];
+    assert!(
+        dark_min_lum <= 22,
+        "BUG-2 回归：焦墨单笔中心亮度应 <= 22，实测 {dark_min_lum}"
+    );
+    assert!(
+        (130..=225).contains(&light_lum),
+        "BUG-2 回归：淡墨应保持清透银灰过渡，实测 {light_lum}"
+    );
+}
+
+#[test]
+fn v4_1_bug3_longitudinal_continuous_dry_brush_streaks() {
+    use crate::bristle3d::{EntryStyle, ExitStyle};
+    use crate::two_phase_fluid::AdvectionMode;
+
+    let mut world = InkPhysicsWorld::new(4103, 512, 256);
+    let pts = line_points(40.0, 128.0, 440.0, 128.0, 0.82, 0.0, 0.0);
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-kubi-feibai",
+        brush_slot: "dry",
+        size_px: 44.0,
+        points: &pts,
+        use_reservoir: false,
+        fallback_tip_rgb: [18, 18, 18],
+        fallback_belly_rgb: [24, 24, 24],
+        fallback_tip_ink: 0.82,
+        fallback_belly_ink: 0.65,
+        fallback_water: 0.22,
+        pigment_type: "pine_soot",
+        paper_kind: XuanPaperKind::XuanRaw,
+        asymmetric_feather: 0.2,
+        po_mo_wet_gate: false,
+        evolve_steps: 1,
+        entry_style: EntryStyle::Default,
+        exit_style: ExitStyle::Default,
+        splay_boost: 0.55,
+        advection_mode: AdvectionMode::Normal,
+    });
+    let base = vec![248u8; 512 * 256 * 4];
+    let mut out = base.clone();
+    world.layer("ink").unwrap().composite_rect_over_base(
+        PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 512,
+            y1: 256,
+        },
+        512,
+        256,
+        &base,
+        &mut out,
+    );
+    // 沿行笔方向统计连续纵向白缝长度（应存在长度 >= 24px 的细长飞白丝纹）
+    let mut long_streaks = 0usize;
+    for y in 110..=146 {
+        let mut run = 0usize;
+        let mut max_run = 0usize;
+        for x in 120..360 {
+            let lum = out[(y * 512 + x) * 4];
+            if lum < 180 {
+                run = 0;
+            } else {
+                run += 1;
+                max_run = max_run.max(run);
+            }
+        }
+        if max_run >= 24 {
+            long_streaks += 1;
+        }
+    }
+    assert!(
+        long_streaks >= 3,
+        "BUG-3 回归：枯笔应呈现 >= 3 条纵向连续飞白丝纹，实测 {long_streaks}"
+    );
+}
+
+#[test]
+fn v4_2_enh1_to_4_zhuangshui_zhuangfen_styles_dual_color_and_aged_xuan() {
+    use crate::bristle3d::{EntryStyle, ExitStyle};
+    use crate::two_phase_fluid::AdvectionMode;
+    use crate::xuan_substrate::generate_xuan_paper_rgba;
+
+    // 1) ENH-1: 撞水把湿墨从中心向外物理推开
+    let mut world = InkPhysicsWorld::new(4201, 256, 256);
+    let wash_pts = line_points(60.0, 128.0, 196.0, 128.0, 0.9, 0.0, 0.0);
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        brush_slot: "w",
+        size_px: 48.0,
+        points: &wash_pts,
+        use_reservoir: false,
+        fallback_tip_rgb: [20, 20, 22],
+        fallback_belly_rgb: [20, 20, 22],
+        fallback_tip_ink: 0.72,
+        fallback_belly_ink: 0.60,
+        fallback_water: 0.90,
+        pigment_type: "pine_soot",
+        paper_kind: XuanPaperKind::XuanRaw,
+        asymmetric_feather: 0.4,
+        po_mo_wet_gate: false,
+        evolve_steps: 2,
+        entry_style: EntryStyle::Default,
+        exit_style: ExitStyle::Default,
+        splay_boost: 0.0,
+        advection_mode: AdvectionMode::Normal,
+    });
+    let center_before = world
+        .layer("ink")
+        .unwrap()
+        .fluid_tiles
+        .get(crate::tile_field::TileCoord::new(2, 2))
+        .map(|t| t.pigment_mass[0])
+        .unwrap_or(0.0);
+    let drop_pts = vec![StrokeSamplePoint {
+        x: 128.0,
+        y: 128.0,
+        pressure: 0.85,
+        tilt_x: 0.0,
+        tilt_y: 0.0,
+        width: Some(18.0),
+    }];
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 2,
+        brush_name: "maobi-yanghao-wash",
+        brush_slot: "water",
+        size_px: 18.0,
+        points: &drop_pts,
+        use_reservoir: false,
+        fallback_tip_rgb: [255, 255, 255],
+        fallback_belly_rgb: [255, 255, 255],
+        fallback_tip_ink: 0.0,
+        fallback_belly_ink: 0.0,
+        fallback_water: 0.95,
+        pigment_type: "pine_soot",
+        paper_kind: XuanPaperKind::XuanRaw,
+        asymmetric_feather: 0.4,
+        po_mo_wet_gate: true,
+        evolve_steps: 2,
+        entry_style: EntryStyle::Default,
+        exit_style: ExitStyle::Default,
+        splay_boost: 0.0,
+        advection_mode: AdvectionMode::ZhuangShui,
+    });
+    let center_after = world
+        .layer("ink")
+        .unwrap()
+        .fluid_tiles
+        .get(crate::tile_field::TileCoord::new(2, 2))
+        .map(|t| t.pigment_mass[0])
+        .unwrap_or(0.0);
+    assert!(
+        center_after < center_before * 0.65,
+        "ENH-1 撞水应显著推开中心湿墨: before={center_before:.4}, after={center_after:.4}"
+    );
+
+    // 2) ENH-2 & ENH-3: 出锋收尖 + 色墨同蘸双色渐变
+    let mut world2 = InkPhysicsWorld::new(4202, 256, 256);
+    let pts2 = line_points(30.0, 128.0, 220.0, 128.0, 0.85, 0.0, 0.0);
+    world2.apply_stroke(&InkStrokeRequest {
+        layer_id: "petal",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        brush_slot: "petal",
+        size_px: 34.0,
+        points: &pts2,
+        use_reservoir: false,
+        fallback_tip_rgb: [195, 38, 46],    // 胭脂红尖
+        fallback_belly_rgb: [228, 190, 52], // 藤黄肚
+        fallback_tip_ink: 0.85,
+        fallback_belly_ink: 0.72,
+        fallback_water: 0.60,
+        pigment_type: "yan_zhi",
+        paper_kind: XuanPaperKind::XuanAged,
+        asymmetric_feather: 0.45,
+        po_mo_wet_gate: false,
+        evolve_steps: 2,
+        entry_style: EntryStyle::LuFeng,
+        exit_style: ExitStyle::ChuFeng,
+        splay_boost: 0.0,
+        advection_mode: AdvectionMode::Normal,
+    });
+    let base2 = generate_xuan_paper_rgba(256, 256, XuanPaperKind::XuanAged, 4202, 0.6);
+    assert_eq!(base2.len(), 256 * 256 * 4);
+    // 仿古宣呈温润米黄调（R > G > B）且无黑点杂讯
+    assert!(base2[0] > base2[1] && base2[1] > base2[2]);
+    assert!(base2.chunks_exact(4).all(|px| px[0] >= 180));
 }

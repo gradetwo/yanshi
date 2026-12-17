@@ -115,6 +115,10 @@ fn v4_ink_physics_deterministic_wasm_native_parity() {
             asymmetric_feather: 0.55,
             po_mo_wet_gate: false,
             evolve_steps: 6,
+            entry_style: Default::default(),
+            exit_style: Default::default(),
+            splay_boost: 0.0,
+            advection_mode: Default::default(),
         });
         world.dry_all_layers(40);
         let base = vec![248u8; 128 * 128 * 4];

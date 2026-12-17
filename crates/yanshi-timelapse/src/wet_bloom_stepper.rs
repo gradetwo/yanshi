@@ -10,26 +10,7 @@ use yanshi_ink_physics::tile_field::PixelRect;
 use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
 use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
 
-/// 延时视频实时湿墨晕染配置。
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub struct TimelapseBloomConfig {
-    /// 是否启用帧间湿墨持续晕染（默认对 `xuan_raw` 图层为 `true`）。
-    pub live_wet_bloom: bool,
-    /// 每视频帧（1/30s）推进的双相流体步数（默认 `2`）。
-    pub bloom_substeps_per_frame: u8,
-    /// 最后一笔结束后继续演化收干的尾帧时长（秒，默认 `1.2`）。
-    pub drying_tail_sec: f32,
-}
-
-impl Default for TimelapseBloomConfig {
-    fn default() -> Self {
-        Self {
-            live_wet_bloom: true,
-            bloom_substeps_per_frame: 2,
-            drying_tail_sec: 1.2,
-        }
-    }
-}
+pub use yanshi_ink_physics::rhythm::{human_rhythm_extra_frames, TimelapseBloomConfig};
 
 /// 单帧晕染步进结果。
 #[derive(Copy, Clone, Debug)]
@@ -259,6 +240,10 @@ mod tests {
             asymmetric_feather: 0.5,
             po_mo_wet_gate: false,
             evolve_steps: 1,
+            entry_style: Default::default(),
+            exit_style: Default::default(),
+            splay_boost: 0.0,
+            advection_mode: Default::default(),
         };
 
         // 1) 延时步进器：落笔后逐帧演化直至干燥

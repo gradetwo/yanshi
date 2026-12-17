@@ -115,6 +115,16 @@ struct TimelapseExtras {
     checkpoint_dir: Option<std::path::PathBuf>,
     /// ENG-01: Optional JSON progress file updated every 5 seconds
     progress_file: Option<std::path::PathBuf>,
+    /// V4.1 BUG-5: 启用帧间实时湿墨晕染步进
+    live_wet_bloom: bool,
+    /// V4.1 BUG-5: 每视频帧推进的双相流体子步数（默认 2）
+    bloom_substeps_per_frame: u8,
+    /// V4.1 BUG-5: 末笔结束后收干尾帧时长（秒，默认 1.2）
+    drying_tail_sec: f32,
+    /// V4.2 ENH-5: 启用人类执笔节奏模型（蘸墨停顿、泼墨慢稳、甩锋疾速）
+    human_rhythm: bool,
+    /// 输出帧率（供 drying_tail_sec 与 human_rhythm 换算帧数）
+    fps: u32,
 }
 
 impl Default for TimelapseExtras {
@@ -128,6 +138,11 @@ impl Default for TimelapseExtras {
             resume_auto: false,
             checkpoint_dir: None,
             progress_file: None,
+            live_wet_bloom: false,
+            bloom_substeps_per_frame: 2,
+            drying_tail_sec: 1.2,
+            human_rhythm: false,
+            fps: DEFAULT_FPS,
         }
     }
 }
@@ -913,6 +928,148 @@ fn replay_frames(
     )
 }
 
+fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, atom: &Atom) {
+    use yanshi_ink_physics::bristle3d::{EntryStyle, ExitStyle};
+    use yanshi_ink_physics::two_phase_fluid::AdvectionMode;
+    use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
+    use yanshi_ink_physics::InkStrokeRequest;
+
+    match atom.kind {
+        AtomKind::DipInk => {
+            let dp = crate::tools::tools_chinese_ink_v4::parse_dip_ink_params(&atom.payload);
+            world.dip_ink(&dp);
+        }
+        AtomKind::ApplyAlum => {
+            let layer_id = atom
+                .payload
+                .get("layer_id")
+                .and_then(Value::as_str)
+                .unwrap_or("ink");
+            let paper = XuanPaperKind::parse(
+                atom.payload
+                    .get("paper_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("xuan_raw"),
+            );
+            let strength = atom
+                .payload
+                .get("strength")
+                .or_else(|| atom.payload.get("alum_strength"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.95) as f32;
+            if let Some(pts_v) = atom.payload.get("points").and_then(Value::as_array) {
+                let mut pts = Vec::with_capacity(pts_v.len());
+                for item in pts_v {
+                    if let Some(a) = item.as_array() {
+                        if a.len() >= 2 {
+                            if let (Some(x), Some(y)) = (a[0].as_f64(), a[1].as_f64()) {
+                                pts.push((x as f32, y as f32));
+                            }
+                        }
+                    } else if let Some(obj) = item.as_object() {
+                        if let (Some(x), Some(y)) = (
+                            obj.get("x").and_then(Value::as_f64),
+                            obj.get("y").and_then(Value::as_f64),
+                        ) {
+                            pts.push((x as f32, y as f32));
+                        }
+                    }
+                }
+                let radius = atom
+                    .payload
+                    .get("radius")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(16.0) as f32;
+                world.apply_alum_stroke(layer_id, paper, &pts, radius, strength);
+            }
+        }
+        AtomKind::ImportImage => {
+            let Some(meta) = atom
+                .payload
+                .get("source")
+                .and_then(|src| src.get("v4_physics_stroke"))
+            else {
+                return;
+            };
+            let pts = crate::tools::tools_chinese_ink_v4::parse_stroke_sample_points(meta);
+            if pts.is_empty() {
+                return;
+            }
+            let parse_rgb3 = |key: &str, def: [u8; 3]| -> [u8; 3] {
+                meta.get(key)
+                    .and_then(Value::as_array)
+                    .filter(|a| a.len() >= 3)
+                    .map(|a| {
+                        [
+                            a[0].as_u64().unwrap_or(def[0] as u64) as u8,
+                            a[1].as_u64().unwrap_or(def[1] as u64) as u8,
+                            a[2].as_u64().unwrap_or(def[2] as u64) as u8,
+                        ]
+                    })
+                    .unwrap_or(def)
+            };
+            let req = InkStrokeRequest {
+                layer_id: meta
+                    .get("layer_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("ink"),
+                atom_seq: atom.seq,
+                brush_name: meta
+                    .get("brush")
+                    .and_then(Value::as_str)
+                    .unwrap_or("maobi-jianhao"),
+                brush_slot: meta
+                    .get("brush_slot")
+                    .and_then(Value::as_str)
+                    .unwrap_or("primary"),
+                size_px: meta.get("size").and_then(Value::as_f64).unwrap_or(24.0) as f32,
+                points: &pts,
+                use_reservoir: meta
+                    .get("use_reservoir")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                fallback_tip_rgb: parse_rgb3("tip_rgb", [14, 13, 12]),
+                fallback_belly_rgb: parse_rgb3("belly_rgb", [14, 13, 12]),
+                fallback_tip_ink: meta.get("tip_ink").and_then(Value::as_f64).unwrap_or(0.9) as f32,
+                fallback_belly_ink: meta
+                    .get("belly_ink")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.45) as f32,
+                fallback_water: meta.get("water").and_then(Value::as_f64).unwrap_or(0.72) as f32,
+                pigment_type: meta
+                    .get("pigment_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("pine_soot"),
+                paper_kind: XuanPaperKind::parse(
+                    meta.get("paper_type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("xuan_raw"),
+                ),
+                asymmetric_feather: meta
+                    .get("asymmetric_feather")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.55) as f32,
+                po_mo_wet_gate: meta
+                    .get("po_mo_wet_gate")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                evolve_steps: 1,
+                entry_style: EntryStyle::parse(meta.get("entry_style").and_then(Value::as_str)),
+                exit_style: ExitStyle::parse(meta.get("exit_style").and_then(Value::as_str)),
+                splay_boost: meta
+                    .get("splay_boost")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
+                advection_mode: AdvectionMode::parse(
+                    meta.get("advection_mode").and_then(Value::as_str),
+                ),
+            };
+            world.apply_stroke(&req);
+        }
+        _ => {}
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn replay_frames_owned(
     atoms: Vec<Atom>,
@@ -974,6 +1131,8 @@ fn replay_frames_owned(
     let mut segment: Vec<Atom> = Vec::new();
     let mut segment_kinds: Vec<&'static str> = Vec::new();
     let mut segment_start = 0usize;
+    let mut bloom_world: Option<yanshi_ink_physics::InkPhysicsWorld> = None;
+    let mut segment_rhythm_extra: usize = 0usize;
     let mut apply_ns: u128 = 0;
     let mut render_ns: u128 = 0;
     for (index, atom) in atoms.into_iter().enumerate() {
@@ -989,6 +1148,20 @@ fn replay_frames_owned(
             .and_then(Value::as_str)
         {
             last_brush_hint = Some(b.to_owned());
+        }
+        if extras.human_rhythm {
+            segment_rhythm_extra = segment_rhythm_extra.saturating_add(
+                yanshi_ink_physics::rhythm::human_rhythm_extra_frames(
+                    atom.kind.as_str(),
+                    &atom.payload,
+                    extras.fps,
+                ),
+            );
+        }
+        if extras.live_wet_bloom {
+            if let Some(ref mut bw) = bloom_world {
+                sync_atom_to_bloom_world(bw, &atom);
+            }
         }
         segment_kinds.push(atom.kind.as_str());
         segment.push(atom);
@@ -1131,6 +1304,21 @@ fn replay_frames_owned(
         if current_capture_idx < extras.resume_from_frame {
             continue;
         }
+        if extras.live_wet_bloom && bloom_world.is_none() && doc_w > 0 && doc_h > 0 {
+            let mut seed = 0xCBF2_9CE4_8422_2325u64;
+            for b in scratch_id.as_bytes() {
+                seed ^= u64::from(*b);
+                seed = seed.wrapping_mul(0x0000_0100_0000_01B3);
+            }
+            bloom_world = Some(yanshi_ink_physics::InkPhysicsWorld::new(seed, doc_w, doc_h));
+        }
+        if extras.live_wet_bloom {
+            if let Some(ref mut bw) = bloom_world {
+                if bw.total_active_fluid_tiles() > 0 {
+                    bw.step_active_tiles(extras.bloom_substeps_per_frame.max(1) as usize);
+                }
+            }
+        }
         let (_, _, buffer) = frame.as_ref().expect("抓帧前帧缓冲必然已建");
         let scaled_owned;
         let scaled: &[u8] = if doc_w == out_w && doc_h == out_h {
@@ -1202,6 +1390,24 @@ fn replay_frames_owned(
         }
         sink(&rgb_buf)?;
         outcome.frames += 1;
+        if extras.human_rhythm && segment_rhythm_extra > 0 && !is_last {
+            let extra_n = segment_rhythm_extra.min(24);
+            for _ in 0..extra_n {
+                if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                    return Err(crate::tools::err_detail!(Conflict, "过程视频导出已取消"));
+                }
+                if extras.live_wet_bloom {
+                    if let Some(ref mut bw) = bloom_world {
+                        if bw.total_active_fluid_tiles() > 0 {
+                            bw.step_active_tiles(extras.bloom_substeps_per_frame.max(1) as usize);
+                        }
+                    }
+                }
+                sink(&rgb_buf)?;
+                outcome.frames += 1;
+            }
+        }
+        segment_rhythm_extra = 0;
         let planned_remaining = capture_counts
             .len()
             .saturating_sub(extras.resume_from_frame)
@@ -1232,6 +1438,31 @@ fn replay_frames_owned(
         // B-03: 每 60 帧按块释放 scratch 瞬态缓存，防止 4K 重放内存峰值持续增长
         if outcome.frames % 60 == 0 {
             scratch.clear_transient_caches();
+        }
+        if is_last && extras.live_wet_bloom {
+            if let Some(ref mut bw) = bloom_world {
+                let tail_frames = ((extras.drying_tail_sec.max(0.0) * extras.fps.max(1) as f32)
+                    .round() as usize)
+                    .min(180);
+                for _ in 0..tail_frames {
+                    if bw.total_active_fluid_tiles() == 0 {
+                        break;
+                    }
+                    if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                        return Err(crate::tools::err_detail!(Conflict, "过程视频导出已取消"));
+                    }
+                    bw.step_active_tiles(extras.bloom_substeps_per_frame.max(1) as usize);
+                    sink(&rgb_buf)?;
+                    outcome.frames += 1;
+                }
+                if bw.total_active_fluid_tiles() > 0 {
+                    bw.dry_all_layers(120);
+                }
+                // 末帧以精确干燥静态帧收尾，保证与 export_png 逐像素 MAE == 0
+                let final_rgb = clean_last_rgb.as_deref().unwrap_or(&rgb_buf);
+                sink(final_rgb)?;
+                outcome.frames += 1;
+            }
         }
         if is_last && extras.hold_frames > 0 {
             let hold_rgb = clean_last_rgb.as_deref().unwrap_or(&rgb_buf);
@@ -1330,6 +1561,24 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
             resume_from_frame = existing_frames;
         }
     }
+    let live_wet_bloom = args
+        .get("live_wet_bloom")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let bloom_substeps_per_frame = args
+        .get("bloom_substeps_per_frame")
+        .and_then(Value::as_u64)
+        .unwrap_or(2)
+        .clamp(1, 16) as u8;
+    let drying_tail_sec = args
+        .get("drying_tail_sec")
+        .and_then(Value::as_f64)
+        .unwrap_or(1.2)
+        .clamp(0.0, 10.0) as f32;
+    let human_rhythm = args
+        .get("human_rhythm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let extras = TimelapseExtras {
         hold_frames,
         resume_from_frame,
@@ -1339,6 +1588,11 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         resume_auto,
         checkpoint_dir: Some(ckpt_dir),
         progress_file,
+        live_wet_bloom,
+        bloom_substeps_per_frame,
+        drying_tail_sec,
+        human_rhythm,
+        fps,
     };
 
     let (atoms, store, settings, source_w, source_h) = {

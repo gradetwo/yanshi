@@ -10,6 +10,7 @@
 pub mod bristle3d;
 pub mod pigment_alum;
 pub mod reservoir;
+pub mod rhythm;
 pub mod tile_field;
 pub mod two_phase_fluid;
 pub mod xuan_substrate;
@@ -19,13 +20,16 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use bristle3d::{rasterize_stroke_buffer, BristleProfile, BristleRasterConfig, StrokeSamplePoint};
+use bristle3d::{
+    rasterize_stroke_buffer, BristleProfile, BristleRasterConfig, EntryStyle, ExitStyle,
+    StrokeSamplePoint,
+};
 use pigment_alum::{stamp_alum_rect, stamp_alum_stroke, PigmentPhysicsSpec};
 use reservoir::{BrushReservoirState, DipInkParams};
 use tile_field::{splitmix64, PixelRect};
 use two_phase_fluid::{
-    deposit_stroke_to_layer, dry_layer_completely, hibernate_excess_fluid_tiles, step_layer_fluid,
-    step_layer_fluid_scoped, FluidStepParams,
+    deposit_stroke_to_layer_with_mode, dry_layer_completely, hibernate_excess_fluid_tiles,
+    step_layer_fluid, step_layer_fluid_scoped, AdvectionMode, FluidStepParams,
 };
 use xuan_substrate::{LayerXuanState, PaperSubstrateSpec, XuanPaperKind};
 
@@ -56,6 +60,14 @@ pub struct InkStrokeRequest<'a> {
     pub po_mo_wet_gate: bool,
     /// 落笔后立即推进的双相渗流步数（实时绘画推荐 `6..=10`，延时视频模式设为 `1`）。
     pub evolve_steps: usize,
+    /// 起笔语义（藏锋/露锋，ENH-2）。
+    pub entry_style: EntryStyle,
+    /// 收笔语义（回锋/出锋，ENH-2）。
+    pub exit_style: ExitStyle,
+    /// 主动散锋开叉增强 `0.0..=1.0`（ENH-2）。
+    pub splay_boost: f32,
+    /// 跨笔双向平流模式（普通 / 撞水 / 撞粉，ENH-1）。
+    pub advection_mode: AdvectionMode,
 }
 
 /// 一次物理笔触提交的结果摘要。
@@ -195,13 +207,21 @@ impl InkPhysicsWorld {
             seed: stroke_seed,
             canvas_w: cw,
             canvas_h: ch,
-            ink_density: 1.15,
+            ink_density: 1.18,
             asymmetric_feather: req.asymmetric_feather,
+            entry_style: req.entry_style,
+            exit_style: req.exit_style,
+            splay_boost: req.splay_boost,
         };
 
         let deposit_buf = rasterize_stroke_buffer(req.points, &raster_cfg, &mut temp_res);
         let layer = self.ensure_layer(req.layer_id, req.paper_kind);
-        let dep_rect = deposit_stroke_to_layer(layer, &deposit_buf, req.po_mo_wet_gate);
+        let dep_rect = deposit_stroke_to_layer_with_mode(
+            layer,
+            &deposit_buf,
+            req.po_mo_wet_gate,
+            req.advection_mode,
+        );
         // 标记本笔触及瓦片的最新序号，供活跃瓦片池 LRU 自动休眠回收
         let tx0 = dep_rect.x0.div_euclid(tile_field::TILE_SIZE as i32);
         let tx1 = (dep_rect.x1 - 1).div_euclid(tile_field::TILE_SIZE as i32);

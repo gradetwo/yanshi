@@ -5,7 +5,9 @@
 
 use crate::pigment_alum::PigmentPhysicsSpec;
 use crate::reservoir::BrushReservoirState;
-use crate::tile_field::{hash_to_unit_f32, splitmix64, PixelRect};
+use crate::tile_field::{
+    grid_hash_2d, hash_to_unit_f32, smoothstep, splitmix64, value_noise_2d, PixelRect,
+};
 use crate::xuan_substrate::{dry_brush_grazing_mask, sample_paper_height, PaperSubstrateSpec};
 use serde::{Deserialize, Serialize};
 
@@ -138,6 +140,50 @@ impl StrokeDepositBuffer {
     }
 }
 
+/// 起笔运笔语义（V4.2 ENH-2）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryStyle {
+    #[default]
+    Default,
+    /// 藏锋逆入：起笔圆厚沉稳。
+    CangFeng,
+    /// 露锋切入：起笔尖锐明快。
+    LuFeng,
+}
+
+impl EntryStyle {
+    pub fn parse(s: Option<&str>) -> Self {
+        match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("cang_feng" | "cangfeng" | "hidden" | "藏锋") => Self::CangFeng,
+            Some("lu_feng" | "lufeng" | "exposed" | "露锋") => Self::LuFeng,
+            _ => Self::Default,
+        }
+    }
+}
+
+/// 收笔运笔语义（V4.2 ENH-2）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitStyle {
+    #[default]
+    Default,
+    /// 回锋收束：收笔圆润沉实。
+    HuiFeng,
+    /// 出锋甩尖：收笔凌厉如兰叶/虾须。
+    ChuFeng,
+}
+
+impl ExitStyle {
+    pub fn parse(s: Option<&str>) -> Self {
+        match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("hui_feng" | "huifeng" | "return" | "回锋") => Self::HuiFeng,
+            Some("chu_feng" | "chufeng" | "flick" | "出锋") => Self::ChuFeng,
+            _ => Self::Default,
+        }
+    }
+}
+
 /// 3D 笔毫光栅化配置。
 #[derive(Clone, Debug)]
 pub struct BristleRasterConfig {
@@ -151,6 +197,12 @@ pub struct BristleRasterConfig {
     pub ink_density: f32,
     /// 非对称笔肚羽化强度 `0.0..=1.0`。
     pub asymmetric_feather: f32,
+    /// 起笔语义（藏锋/露锋）。
+    pub entry_style: EntryStyle,
+    /// 收笔语义（回锋/出锋）。
+    pub exit_style: ExitStyle,
+    /// 主动散锋开叉增强 `0.0..=1.0`（用于马鬃马尾、干皴飞白）。
+    pub splay_boost: f32,
 }
 
 /// 按 3D 弹性笔毫动力学沿轨迹光栅化出单笔独立 `StrokeDepositBuffer`，同时更新可选蓄墨器。
@@ -206,14 +258,25 @@ pub fn rasterize_stroke_buffer(
         [1.0, 0.0]
     };
 
+    let total_stroke_len: f32 = points
+        .windows(2)
+        .map(|seg| {
+            let dx = seg[1].x - seg[0].x;
+            let dy = seg[1].y - seg[0].y;
+            (dx * dx + dy * dy).sqrt()
+        })
+        .sum::<f32>()
+        .max(1.0);
+
+    // BUG-1 修复：初始 bend_vec 模长设为 0.6 沿 -init_dir，彻底消除首帧 90° 旋转耳垂畸变
     let mut state = BristleState {
         root_pos: [
             p0.x,
             p0.y,
             cfg.profile.length_px * (1.0 - libm::powf(p0.pressure.clamp(0.05, 1.0), 0.85)),
         ],
-        tip_pos: [p0.x, p0.y],
-        bend_vec: [-init_dir[0] * 0.25, -init_dir[1] * 0.25],
+        tip_pos: [p0.x - init_dir[0] * 0.6, p0.y - init_dir[1] * 0.6],
+        bend_vec: [-init_dir[0] * 0.6, -init_dir[1] * 0.6],
         flatten_ratio: 1.0,
         twist_rad: libm::atan2f(init_dir[1], init_dir[0]),
         split_factor: 0.0,
@@ -222,11 +285,14 @@ pub fn rasterize_stroke_buffer(
 
     let mut prev_dir = init_dir;
     let mut step_counter = 0u64;
+    let mut travel_px = 0.0f32;
+    let splay_boost = cfg.splay_boost.clamp(0.0, 1.0);
 
     let stamp_step = |pt: StrokeSamplePoint,
                       move_dir: [f32; 2],
                       step_len: f32,
                       turn_cos: f32,
+                      cur_travel: f32,
                       st: &mut BristleState,
                       res: &mut BrushReservoirState,
                       out: &mut StrokeDepositBuffer| {
@@ -240,13 +306,37 @@ pub fn rasterize_stroke_buffer(
             .unwrap_or(cfg.profile.belly_radius_px)
             .max(0.6);
 
-        // 1) 笔管高度 z 与铺毫宽度 w_contact
+        // 1) 笔管高度 z、起收锋包络（ENH-2）与铺毫宽度 w_contact
         let z = l * (1.0 - libm::powf(p, 0.85));
         let w_factor = ((l - z) / l * (1.2 - 0.45 * stiff)).clamp(0.08, 1.0);
+        let stroke_u = (cur_travel / total_stroke_len).clamp(0.0, 1.0);
+        let entry_ramp = (0.5 * l).clamp(2.0, 12.0);
+        let entry_env = smoothstep(0.0, entry_ramp, cur_travel);
+        let style_width_mul = {
+            let em = match cfg.entry_style {
+                EntryStyle::LuFeng => {
+                    0.34 + 0.66 * smoothstep(0.0, (0.45 * l).max(4.0), cur_travel)
+                }
+                EntryStyle::CangFeng => 0.88 + 0.12 * entry_env,
+                EntryStyle::Default => 1.0,
+            };
+            let xm = match cfg.exit_style {
+                ExitStyle::ChuFeng => {
+                    let tail = smoothstep(0.72, 1.0, stroke_u);
+                    1.0 - 0.90 * tail
+                }
+                ExitStyle::HuiFeng => {
+                    let tail = smoothstep(0.84, 1.0, stroke_u);
+                    1.0 - 0.25 * tail
+                }
+                ExitStyle::Default => 1.0,
+            };
+            (em * xm).clamp(0.08, 1.05)
+        };
         let w_contact = if pt.width.is_some() {
-            r_base
+            (r_base * style_width_mul).max(0.55)
         } else {
-            (r_base * w_factor).max(0.6)
+            (r_base * w_factor * style_width_mul).max(0.55)
         };
 
         // 2) 拖锋摩擦滞后与拐角急转方折
@@ -283,25 +373,32 @@ pub fn rasterize_stroke_buffer(
         let tilt_mag = (pt.tilt_x * pt.tilt_x + pt.tilt_y * pt.tilt_y)
             .sqrt()
             .min(1.0);
-        st.flatten_ratio =
+        // BUG-1 修复：起笔前 min(12, 0.5*L) 行程平滑铺毫（入纸—铺毫），出锋收尖同步衰减侧锋展宽
+        let exit_att = if cfg.exit_style == ExitStyle::ChuFeng {
+            1.0 - smoothstep(0.72, 1.0, stroke_u)
+        } else {
+            1.0
+        };
+        let raw_flatten =
             (1.0 + p * (1.0 - stiff) * 1.65 + tilt_mag * 1.15 + st.corner_flare * 0.65)
                 .clamp(1.0, 3.8);
+        st.flatten_ratio = 1.0 + (raw_flatten - 1.0) * entry_env * exit_att;
         st.twist_rad = libm::atan2f(move_dir[1], move_dir[0]);
 
         // 3) 蓄墨消耗
         let (tip_ink, belly_ink, water_load) =
             res.deplete_step(step_len, w_contact * 2.0, cfg.paper.absorb_rate);
 
-        // 4) 散锋分叉度（低含水 + 高压力时自然裂解为多股子毫束）
+        // 4) 散锋分叉度（低含水 + 高压力，叠加 splay_boost 主动控制）
         let dry_deficit = (cfg.profile.split_threshold - water_load).max(0.0)
             / cfg.profile.split_threshold.max(0.05);
-        st.split_factor = (dry_deficit * (0.45 + 0.55 * p)).clamp(0.0, 1.0);
+        st.split_factor = (dry_deficit * (0.45 + 0.55 * p) + splay_boost * 0.85).clamp(0.0, 1.0);
 
-        // 5) 局部坐标系：主轴 u 沿笔肚弯曲/侧锋方向，次轴 v 垂直于 u
+        // 5) 局部坐标系：主轴 u 沿笔肚弯曲/侧锋方向；回退方向保持与 -move_dir 连续一致（杜绝 90° 突变）
         let (ux, uy) = if bend_mag > 0.25 {
             (st.bend_vec[0] / bend_mag, st.bend_vec[1] / bend_mag)
         } else {
-            (-move_dir[1], move_dir[0])
+            (-move_dir[0], -move_dir[1])
         };
         let (vx, vy) = (-uy, ux);
 
@@ -332,11 +429,36 @@ pub fn rasterize_stroke_buffer(
             res.belly_rgb[2] as f32 * (1.0 / 255.0),
         ];
 
-        let tufts = if st.split_factor > 0.15 {
-            cfg.profile.sub_tuft_count.clamp(2, 7) as usize
+        let tufts = if st.split_factor > 0.12 || splay_boost > 0.15 {
+            let base_t = cfg.profile.sub_tuft_count.clamp(3, 7);
+            let extra = if splay_boost > 0.35 { 1 } else { 0 };
+            (base_t + extra).min(8) as usize
         } else {
             1
         };
+        // 预计算当前步各子毫束沿行笔切向缓慢漂移的连续槽沟参数（BUG-3：丝状拉丝而非椒盐噪点）
+        let mut tuft_drift = [0.0f32; 8];
+        let mut tuft_widths = [0.65f32; 8];
+        if tufts > 1 {
+            let travel_slow = cur_travel * 0.011;
+            for ti in 0..tufts {
+                let n_pos =
+                    value_noise_2d(ti as f32 * 1.73 + 0.5, travel_slow, cfg.seed ^ 0x41C6_4E6D);
+                let n_w = value_noise_2d(
+                    ti as f32 * 2.31 + 7.1,
+                    travel_slow * 0.75,
+                    cfg.seed ^ 0x6073_9B25,
+                );
+                tuft_drift[ti] = (n_pos - 0.5) * 0.32;
+                let h_tuft = hash_to_unit_f32(splitmix64(
+                    cfg.seed ^ ((ti as u64).wrapping_mul(0x9E37_79B9)),
+                ));
+                tuft_widths[ti] = (0.38 + 0.34 * h_tuft + 0.22 * (n_w - 0.5)).clamp(0.24, 0.88);
+            }
+        }
+        // 笔毫法向（用于横向连续子毫束坐标，沿行笔切向拉出长条飞白）
+        let (nx_m, ny_m) = (-move_dir[1], move_dir[0]);
+        let inv_lat = 1.0 / r_minor.max(0.6);
 
         let rw = out.rect.width();
         let inv_major = 1.0 / r_major.max(0.5);
@@ -377,46 +499,67 @@ pub fn rasterize_stroke_buffer(
                 }
 
                 // 非对称边缘软度：笔锋侧锐利（0.08），笔肚拖尾侧按 asymmetric_feather 柔和羽化
+                // 叠加微量确定性亚像素抖动（BUG-4a），消除大面积平滑晕染中的同心椭圆阶梯环
                 let side_t = ((u_n + 1.0) * 0.5).clamp(0.0, 1.0);
                 let edge_soft = 0.08 + side_t * (0.14 + 0.42 * feather);
-                let mut cov = ((1.06 - dist) / edge_soft.max(0.06)).clamp(0.0, 1.0);
+                let dither = (grid_hash_2d(px, py, cfg.seed ^ 0xD174_E201) - 0.5) * 0.016;
+                let mut cov = (((1.06 - dist) / edge_soft.max(0.06)) + dither).clamp(0.0, 1.0);
                 if cov <= 1e-4 {
                     continue;
                 }
 
-                // 散锋多股子毫束分裂调制
-                if tufts > 1 {
-                    let tuft_coord =
-                        ((vs + 1.0) * 0.5 * tufts as f32).clamp(0.0, tufts as f32 - 0.001);
-                    let tuft_idx = tuft_coord as u64;
-                    let local_f = (tuft_coord - tuft_idx as f32 - 0.5).abs() * 2.0;
-                    let h_tuft = hash_to_unit_f32(splitmix64(
-                        cfg.seed ^ (tuft_idx.wrapping_mul(0x9E37_79B9)),
-                    ));
-                    let tuft_width = 0.48 + 0.42 * h_tuft;
-                    let gap_mask = ((tuft_width - local_f) * 3.2).clamp(0.0, 1.0);
-                    cov *= 1.0 - st.split_factor * 0.85 * (1.0 - gap_mask);
-                    if cov <= 1e-4 {
-                        continue;
+                // BUG-3：枯笔飞白升级为 75% 沿切向连续的子毫束槽沟 + 25% 宣纸各向异性微地形阈值
+                let is_dry_zone = water_load * 0.72 + p * 0.48 < 0.78;
+                if tufts > 1 || is_dry_zone {
+                    let lat_n = ((dx * nx_m + dy * ny_m) * inv_lat).clamp(-1.0, 1.0);
+                    let eff_tufts = if tufts > 1 {
+                        tufts
+                    } else {
+                        cfg.profile.sub_tuft_count.clamp(4, 6) as usize
+                    };
+                    let tuft_coord = ((lat_n + 1.0) * 0.5 * eff_tufts as f32)
+                        .clamp(0.0, eff_tufts as f32 - 0.001);
+                    let tuft_idx = tuft_coord as usize;
+                    let drift = if tufts > 1 { tuft_drift[tuft_idx] } else { 0.0 };
+                    let tw = if tufts > 1 {
+                        tuft_widths[tuft_idx]
+                    } else {
+                        0.56
+                    };
+                    let local_f =
+                        ((tuft_coord - tuft_idx as f32 - 0.5 + drift).abs() * 2.0).min(1.0);
+                    let groove_mask = smoothstep(tw + 0.16, (tw - 0.16).max(0.0), local_f);
+
+                    let dryness = if is_dry_zone {
+                        ((0.78 - (water_load * 0.72 + p * 0.48)) / 0.78).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let split_drive = st.split_factor.max(dryness * 0.85);
+                    if split_drive > 0.05 {
+                        let paper_mask = if is_dry_zone {
+                            let paper_h = sample_paper_height(px, py, &cfg.paper, cfg.seed);
+                            dry_brush_grazing_mask(water_load, p, paper_h, cfg.paper.roughness_amp)
+                        } else {
+                            1.0
+                        };
+                        // 75% 连续纵向槽沟 + 25% 宣纸纤维微地形调制（杜绝孤立椒盐白点）
+                        let streak_mask = groove_mask * 0.75 + paper_mask * 0.25;
+                        cov *= 1.0 - split_drive * 0.92 * (1.0 - streak_mask);
+                        if cov <= 1e-4 {
+                            continue;
+                        }
                     }
                 }
 
-                // 3D 宣纸微地形真物理飞白挂墨（仅在枯笔/轻提时采样 3D 纸纤维，润泽笔触零开销跳过）
-                if water_load * 0.72 + p * 0.48 < 0.78 {
-                    let paper_h = sample_paper_height(px, py, &cfg.paper, cfg.seed);
-                    let grazing =
-                        dry_brush_grazing_mask(water_load, p, paper_h, cfg.paper.roughness_amp);
-                    cov *= grazing;
-                    if cov <= 1e-4 {
-                        continue;
-                    }
-                }
-
-                // 笔锋→笔肚浓度与色相渐变（天然一笔分浓淡）
-                let ink_grad = tip_ink + (belly_ink - tip_ink) * side_t;
-                let col_r = tip_rgb[0] + (belly_rgb[0] - tip_rgb[0]) * side_t;
-                let col_g = tip_rgb[1] + (belly_rgb[1] - tip_rgb[1]) * side_t;
-                let col_b = tip_rgb[2] + (belly_rgb[2] - tip_rgb[2]) * side_t;
+                // ENH-3：真「色墨同蘸」笔锋→笔肚 + 笔尖→笔尾 二维双色透明渐变
+                let lateral_mix = side_t * side_t * (3.0 - 2.0 * side_t);
+                let color_mix = (lateral_mix * 0.72 + stroke_u * 0.28).clamp(0.0, 1.0);
+                // 笔锋核心段保留高浓 tip_ink，笔肚平滑过渡至 belly_ink（支撑 BUG-2 焦墨上限）
+                let ink_grad = tip_ink + (belly_ink - tip_ink) * lateral_mix;
+                let col_r = tip_rgb[0] + (belly_rgb[0] - tip_rgb[0]) * color_mix;
+                let col_g = tip_rgb[1] + (belly_rgb[1] - tip_rgb[1]) * color_mix;
+                let col_b = tip_rgb[2] + (belly_rgb[2] - tip_rgb[2]) * color_mix;
 
                 let mass = cov * ink_grad * cfg.ink_density.clamp(0.05, 2.5);
                 let water = cov * water_load * (0.45 + 0.55 * side_t);
@@ -440,7 +583,7 @@ pub fn rasterize_stroke_buffer(
     };
 
     if points.len() == 1 {
-        stamp_step(p0, init_dir, 0.0, 1.0, &mut state, reservoir, &mut buf);
+        stamp_step(p0, init_dir, 0.0, 1.0, 0.0, &mut state, reservoir, &mut buf);
         return buf;
     }
 
@@ -460,7 +603,8 @@ pub fn rasterize_stroke_buffer(
             .width
             .map(|w| w * 0.5)
             .unwrap_or(cfg.profile.belly_radius_px);
-        let ds = (r_ref * 0.25).max(1.0);
+        // BUG-4a：步进上限锁在 2.5px 内，消除宽笔晕染（如石青）同心椭圆阶梯环
+        let ds = (r_ref * 0.14).clamp(0.75, 2.5);
         let steps = (libm::ceilf(seg_len / ds) as usize).max(1);
         let sub_len = seg_len / steps as f32;
 
@@ -479,14 +623,19 @@ pub fn rasterize_stroke_buffer(
                 },
             };
             let tc = if s == 0 { turn_cos } else { 1.0 };
-            stamp_step(pt, cur_dir, sub_len, tc, &mut state, reservoir, &mut buf);
+            stamp_step(
+                pt, cur_dir, sub_len, tc, travel_px, &mut state, reservoir, &mut buf,
+            );
+            travel_px += sub_len;
             step_counter = step_counter.wrapping_add(1);
         }
         prev_dir = cur_dir;
     }
     // 落笔终点补齐最后一帧
     let last = *points.last().unwrap();
-    stamp_step(last, prev_dir, 0.0, 1.0, &mut state, reservoir, &mut buf);
+    stamp_step(
+        last, prev_dir, 0.0, 1.0, travel_px, &mut state, reservoir, &mut buf,
+    );
     let _ = step_counter;
     buf
 }

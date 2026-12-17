@@ -251,3 +251,98 @@ fn v4_e2e_4k_canvas_rss_budget() {
         "4K 单文档物理瓦片常驻内存必须 < 48MB，实测 {mem_bytes} bytes"
     );
 }
+
+#[test]
+fn v4_2_e2e_analyze_ink_structure_and_new_brush_params() {
+    let (mut ws, doc_id) = setup_doc(512, 512);
+    // 1. 色墨同蘸 + 藏锋起笔 + 出锋收尖 + 仿古宣
+    assert_eq!(
+        call_tool(
+            &mut ws,
+            &doc_id,
+            "dip_ink",
+            &json!({
+                "brush_slot": "shufa",
+                "water_load": 0.65,
+                "belly_ink": 0.45,
+                "tip_ink": 0.96,
+                "tip_color": "#0C0C0C",
+                "belly_color": "#3A3A3A",
+                "pigment_type": "pine_soot"
+            }),
+        )["ok"],
+        true
+    );
+    let st1 = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "ink",
+            "brush": "maobi-shufa",
+            "bristle_physics": true,
+            "use_reservoir": true,
+            "brush_slot": "shufa",
+            "paper_type": "xuan_aged",
+            "entry_style": "cang_feng",
+            "exit_style": "chu_feng",
+            "splay_boost": 0.25,
+            "size": 34,
+            "points": [[80, 200, 0.92], [240, 200, 0.88], [420, 200, 0.30]],
+            "wait_for_render": true
+        }),
+    );
+    assert_eq!(st1["ok"], true, "stroke 1 failed: {st1}");
+
+    // 2. 撞水反冲
+    let st2 = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "ink",
+            "brush": "maobi-yanghao-wash",
+            "bristle_physics": true,
+            "advection_mode": "zhuang_shui",
+            "size": 24,
+            "opacity": 0.0,
+            "wet_ink": { "water": 0.92 },
+            "points": [[220, 200, 0.85]],
+            "wait_for_render": true
+        }),
+    );
+    assert_eq!(st2["ok"], true, "zhuang_shui stroke failed: {st2}");
+
+    // 3. 调用 ENH-6 analyze_ink_structure
+    let analysis = call_tool(
+        &mut ws,
+        &doc_id,
+        "analyze_ink_structure",
+        &json!({ "doc_id": doc_id }),
+    );
+    assert_eq!(
+        analysis["ok"], true,
+        "analyze_ink_structure failed: {analysis}"
+    );
+    assert!(analysis["paper_base_color"]["hex"]
+        .as_str()
+        .unwrap()
+        .starts_with('#'));
+    assert!(analysis["primary_ink_color"]["hex"]
+        .as_str()
+        .unwrap()
+        .starts_with('#'));
+    assert!(
+        analysis["five_ink_tones"]["jiao_mo"]["pct"]
+            .as_f64()
+            .unwrap()
+            >= 0.0
+    );
+    assert!(analysis["orientation_field"]["recommended_brush"]
+        .as_str()
+        .is_some());
+    assert!(
+        yanshi_ink_physics::rhythm::human_rhythm_extra_frames("dip_ink", &json!({}), 30) >= 10,
+        "dip_ink 人类节奏停顿应约 0.45s (>= 10 帧 @ 30fps)"
+    );
+}

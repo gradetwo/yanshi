@@ -19,6 +19,8 @@ pub enum XuanPaperKind {
     XuanSized,
     /// 皮纸/麻纸：强长纤维纹理、极强飞白颗粒感。
     PiPaper,
+    /// 仿古旧宣：温润包浆与自然纤维丝，略柔于新生宣但保留清润渗化与零扫描杂点。
+    XuanAged,
 }
 
 impl XuanPaperKind {
@@ -27,6 +29,9 @@ impl XuanPaperKind {
             "xuan_semi" | "semi" | "half_sized" | "半生熟" | "半熟宣" => Self::XuanSemi,
             "xuan_sized" | "sized" | "shuxuan" | "熟宣" | "矾宣" => Self::XuanSized,
             "pi_paper" | "pizhi" | "ma_zhi" | "皮纸" | "麻纸" => Self::PiPaper,
+            "xuan_aged" | "aged_xuan" | "antique_xuan" | "antique" | "仿古宣" | "旧宣" => {
+                Self::XuanAged
+            }
             _ => Self::XuanRaw,
         }
     }
@@ -82,6 +87,14 @@ impl PaperSubstrateSpec {
                 absorb_rate: 0.20,
                 capillary_thresh: 0.015,
                 evap_rate: 0.008,
+            },
+            XuanPaperKind::XuanAged => Self {
+                paper_type: XuanPaperKind::XuanAged,
+                fiber_anisotropy: 0.58,
+                roughness_amp: 0.72,
+                absorb_rate: 0.15,
+                capillary_thresh: 0.018,
+                evap_rate: 0.0085,
             },
         }
     }
@@ -307,7 +320,7 @@ impl LayerXuanState {
                         if let Some(ft) = fix {
                             if ft.mass_q[idx] > 0 {
                                 let m = ft.mass(idx);
-                                let a = 1.0 - libm::expf(-m * 1.45);
+                                let a = ink_mass_to_alpha(m);
                                 (dr, dg, db) = blend_ink_optical(
                                     dr,
                                     dg,
@@ -325,7 +338,7 @@ impl LayerXuanState {
                             let m = fl.pigment_mass[idx];
                             let w = fl.water[idx];
                             if m > 1e-4 {
-                                let a = 1.0 - libm::expf(-m * 1.45);
+                                let a = ink_mass_to_alpha(m);
                                 (dr, dg, db) = blend_ink_optical(
                                     dr,
                                     dg,
@@ -416,7 +429,7 @@ impl LayerXuanState {
                         }
                         if total_m > 1e-4 {
                             let inv = 1.0 / total_m;
-                            let a = (1.0 - libm::expf(-total_m * 1.45)).clamp(0.0, 1.0);
+                            let a = ink_mass_to_alpha(total_m);
                             let off = (row_out + px as usize) * 4;
                             rgba[off] = ((sr * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                             rgba[off + 1] = ((sg * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
@@ -429,6 +442,77 @@ impl LayerXuanState {
         }
         rgba
     }
+}
+
+/// 校准后的比尔-朗伯水墨质量→光学不透明度映射（V4.1 BUG-2）：
+/// - 淡墨区（`mass <= 0.35`）保持清透柔和的银灰过渡；
+/// - 浓墨/焦墨区（`mass > 0.35`）平滑加速饱和，确保 `tip_ink >= 0.92` 单笔中心亮度 `≤ 22`。
+#[inline]
+pub fn ink_mass_to_alpha(mass: f32) -> f32 {
+    if mass <= 1e-5 {
+        return 0.0;
+    }
+    let m = mass.max(0.0);
+    let hi = (m - 0.32).max(0.0);
+    let optical_depth = m * 1.58 + hi * hi * 4.4;
+    (1.0 - libm::expf(-optical_depth)).clamp(0.0, 1.0)
+}
+
+/// 程序化生成无扫描杂点的宣纸基底 RGBA8（支持 `XuanAged` 仿古宣包浆、自然纤维丝与微弱折痕）。
+pub fn generate_xuan_paper_rgba(
+    w: u32,
+    h: u32,
+    kind: XuanPaperKind,
+    seed: u64,
+    aging_patina: f32,
+) -> Vec<u8> {
+    let w_usize = w as usize;
+    let h_usize = h as usize;
+    let mut out = vec![255u8; w_usize * h_usize * 4];
+    let patina = aging_patina.clamp(0.0, 1.0);
+    let (base_r, base_g, base_b) = match kind {
+        XuanPaperKind::XuanRaw => (246.0f32, 241.0f32, 231.0f32),
+        XuanPaperKind::XuanSemi => (248.0, 244.0, 236.0),
+        XuanPaperKind::XuanSized => (250.0, 247.0, 240.0),
+        XuanPaperKind::PiPaper => (243.0, 236.0, 222.0),
+        XuanPaperKind::XuanAged => (
+            238.0 - patina * 14.0,
+            227.0 - patina * 18.0,
+            204.0 - patina * 24.0,
+        ),
+    };
+    let spec = PaperSubstrateSpec::from_kind(kind);
+    let aged_boost = if kind == XuanPaperKind::XuanAged {
+        0.35 + 0.65 * patina
+    } else {
+        patina * 0.25
+    };
+    for y in 0..h_usize {
+        let yi = y as i32;
+        let row = y * w_usize;
+        for x in 0..w_usize {
+            let xi = x as i32;
+            let fiber_h = fast_grid_noise(xi, yi, 4, 1, seed ^ 0xA1B2_C3D4);
+            let fiber_v = fast_grid_noise(xi, yi, 1, 4, seed ^ 0x5E6F_7081);
+            let cloud = fast_grid_noise(xi, yi, 6, 6, seed ^ 0x1357_9BDF);
+            let strand = ((fiber_h * 0.6 + fiber_v * 0.4) - 0.5) * (6.0 + 4.5 * spec.roughness_amp);
+            let warm_patch = (cloud - 0.5) * (10.0 * aged_boost);
+            // 极柔和的自然长折痕光影（零尖锐杂点）
+            let crease = if kind == XuanPaperKind::XuanAged && patina > 0.15 {
+                let c_noise = fast_grid_noise(xi, yi, 7, 3, seed ^ 0x2468_ACE0);
+                ((c_noise - 0.5) * 4.5 * patina).clamp(-3.0, 3.0)
+            } else {
+                0.0
+            };
+            let delta = strand + warm_patch + crease;
+            let off = (row + x) * 4;
+            out[off] = (base_r + delta).clamp(180.0, 255.0) as u8;
+            out[off + 1] = (base_g + delta * 0.96 - aged_boost * 1.2).clamp(170.0, 255.0) as u8;
+            out[off + 2] = (base_b + delta * 0.88 - aged_boost * 2.5).clamp(155.0, 255.0) as u8;
+            out[off + 3] = 255;
+        }
+    }
+    out
 }
 
 /// 光学叠墨混合：透明水墨/植物色走 Multiply 吸收，不透明矿物粉质（石青/蛤粉）按 `opaque_weight` 混合常规覆盖。
