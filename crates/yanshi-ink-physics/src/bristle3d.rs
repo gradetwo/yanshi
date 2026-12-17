@@ -528,7 +528,20 @@ pub fn rasterize_stroke_buffer(
                     }
                 }
             };
-            (em * xm).clamp(0.08, 1.22)
+            let waist = if cfg.entry_style == EntryStyle::CangFeng
+                && cfg.exit_style == ExitStyle::HuiFeng
+                && pt.width.is_none()
+                && !has_asym
+                && stroke_u > 0.16
+                && stroke_u < 0.80
+            {
+                // 传统书法「起按—行提—收顿」中腰轻提：横竖中段自然微收 10%
+                let mid_t = ((stroke_u - 0.16) / 0.64).clamp(0.0, 1.0);
+                1.0 - 0.10 * libm::sinf(mid_t * core::f32::consts::PI)
+            } else {
+                1.0
+            };
+            (em * xm * waist).clamp(0.08, 1.22)
         };
 
         let max_bend =

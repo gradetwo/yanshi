@@ -567,7 +567,7 @@ fn execute_v4_physics_stroke_inner(
         .get("calligraphy")
         .and_then(Value::as_str)
         .map(|s| s.trim().to_ascii_lowercase());
-    let (def_entry, def_exit, def_pivot, def_ceil, def_crisp, def_tension) =
+    let (def_entry, def_exit, def_pivot, def_ceil, def_crisp, def_tension, def_nib_ar) =
         match callig_preset.as_deref() {
             Some("cangfeng" | "藏锋") => (
                 EntryStyle::CangFeng,
@@ -576,6 +576,7 @@ fn execute_v4_physics_stroke_inner(
                 0.78f32,
                 0.72f32,
                 0.0f32,
+                1.0f32,
             ),
             Some("huifeng" | "回锋") => (
                 EntryStyle::CangFeng,
@@ -584,6 +585,7 @@ fn execute_v4_physics_stroke_inner(
                 0.78,
                 0.70,
                 0.0,
+                1.0,
             ),
             Some("lufeng" | "露锋") => (
                 EntryStyle::LuFeng,
@@ -592,6 +594,7 @@ fn execute_v4_physics_stroke_inner(
                 0.78,
                 0.65,
                 0.0,
+                1.0,
             ),
             Some("kaishu" | "楷书") => (
                 EntryStyle::CangFeng,
@@ -600,6 +603,7 @@ fn execute_v4_physics_stroke_inner(
                 0.78,
                 0.78,
                 0.0,
+                1.0,
             ),
             Some("xingshu" | "行书" | "caoshu" | "草书") => (
                 EntryStyle::LuFeng,
@@ -608,8 +612,35 @@ fn execute_v4_physics_stroke_inner(
                 0.75,
                 0.60,
                 0.55,
+                1.0,
             ),
-            _ => (EntryStyle::Default, ExitStyle::Default, 0.0, 0.0, 0.0, 0.0),
+            Some("lishu" | "隶书") => (
+                EntryStyle::CangFeng,
+                ExitStyle::ChuFeng,
+                0.32,
+                0.78,
+                0.74,
+                0.25,
+                0.62,
+            ),
+            Some("zhuanshu" | "篆书") => (
+                EntryStyle::CangFeng,
+                ExitStyle::HuiFeng,
+                0.0,
+                0.78,
+                0.82,
+                0.65,
+                1.0,
+            ),
+            _ => (
+                EntryStyle::Default,
+                ExitStyle::Default,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+            ),
         };
     let entry_style = if args.get("entry_style").is_some() {
         EntryStyle::parse(args.get("entry_style").and_then(Value::as_str))
@@ -648,8 +679,9 @@ fn execute_v4_physics_stroke_inner(
     let nib_aspect_ratio = args
         .get("nib_aspect_ratio")
         .and_then(Value::as_f64)
-        .unwrap_or(1.0)
-        .clamp(0.25, 1.0) as f32;
+        .map(|v| v as f32)
+        .unwrap_or(def_nib_ar)
+        .clamp(0.25, 1.0);
     let nib_angle_deg = args
         .get("nib_angle_deg")
         .and_then(Value::as_f64)

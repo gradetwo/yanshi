@@ -591,30 +591,58 @@ struct TileStepOutput {
     fix_dm: Vec<(u16, f32, f32, f32, f32, f32)>,
 }
 
-fn build_tile_halo(
+impl TileHaloInput {
+    fn new_boxed() -> Box<Self> {
+        Box::new(Self {
+            coord: TileCoord::new(0, 0),
+            water: [0.0; HALO_LEN],
+            pigment_mass: [0.0; HALO_LEN],
+            pigment_r: [0.0; HALO_LEN],
+            pigment_g: [0.0; HALO_LEN],
+            pigment_b: [0.0; HALO_LEN],
+            granulation: [46; HALO_LEN],
+            diffusivity: [158; HALO_LEN],
+            opaque_weight: [0; HALO_LEN],
+            wet_gate: [0; HALO_LEN],
+            edge_barrier: [0; HALO_LEN],
+            alum: [0; HALO_LEN],
+            has_barrier: false,
+            has_wet_gate: false,
+            has_mineral: false,
+            has_alum: false,
+        })
+    }
+}
+
+thread_local! {
+    static HALO_SCRATCH: std::cell::RefCell<Box<TileHaloInput>> =
+        std::cell::RefCell::new(TileHaloInput::new_boxed());
+}
+
+fn fill_tile_halo(
+    inp: &mut TileHaloInput,
     layer: &LayerXuanState,
     coord: TileCoord,
     canvas_w: u32,
     canvas_h: u32,
-) -> Box<TileHaloInput> {
-    let mut inp = Box::new(TileHaloInput {
-        coord,
-        water: [0.0; HALO_LEN],
-        pigment_mass: [0.0; HALO_LEN],
-        pigment_r: [0.0; HALO_LEN],
-        pigment_g: [0.0; HALO_LEN],
-        pigment_b: [0.0; HALO_LEN],
-        granulation: [46; HALO_LEN],
-        diffusivity: [158; HALO_LEN],
-        opaque_weight: [0; HALO_LEN],
-        wet_gate: [0; HALO_LEN],
-        edge_barrier: [0; HALO_LEN],
-        alum: [0; HALO_LEN],
-        has_barrier: false,
-        has_wet_gate: false,
-        has_mineral: false,
-        has_alum: false,
-    });
+) {
+    let prev_barrier = inp.has_barrier;
+    let prev_wet_gate = inp.has_wet_gate;
+    let prev_alum = inp.has_alum;
+    inp.coord = coord;
+    inp.has_barrier = false;
+    inp.has_wet_gate = false;
+    inp.has_mineral = false;
+    inp.has_alum = false;
+    if prev_barrier {
+        inp.edge_barrier.fill(0);
+    }
+    if prev_wet_gate {
+        inp.wet_gate.fill(0);
+    }
+    if prev_alum {
+        inp.alum.fill(0);
+    }
 
     let (ox, oy) = coord.origin_px();
     let cw = canvas_w as i32;
@@ -651,6 +679,12 @@ fn build_tile_halo(
                     .copy_from_slice(&center.edge_barrier[src..src + TILE_SIZE]);
             }
         }
+    } else {
+        for ly in 0..TILE_SIZE {
+            let dst = (ly + 1) * HALO_W + 1;
+            inp.water[dst..dst + TILE_SIZE].fill(0.0);
+            inp.pigment_mass[dst..dst + TILE_SIZE].fill(0.0);
+        }
     }
     if let Some(at) = layer.alum_tiles.get(coord) {
         inp.has_alum = true;
@@ -664,6 +698,8 @@ fn build_tile_halo(
     let copy_one =
         |inp: &mut TileHaloInput, hidx: usize, nc: TileCoord, tidx: usize, gx: i32, gy: i32| {
             if gx < 0 || gy < 0 || gx >= cw || gy >= ch {
+                inp.water[hidx] = 0.0;
+                inp.pigment_mass[hidx] = 0.0;
                 inp.alum[hidx] = 255;
                 inp.has_alum = true;
                 return;
@@ -691,6 +727,14 @@ fn build_tile_halo(
                 if eb > 0 {
                     inp.has_barrier = true;
                 }
+            } else {
+                inp.water[hidx] = 0.0;
+                inp.pigment_mass[hidx] = 0.0;
+                inp.granulation[hidx] = 46;
+                inp.diffusivity[hidx] = 158;
+                inp.opaque_weight[hidx] = 0;
+                inp.wet_gate[hidx] = 0;
+                inp.edge_barrier[hidx] = 0;
             }
             if let Some(at) = layer.alum_tiles.get(nc) {
                 let a = at.mask[tidx];
@@ -711,7 +755,7 @@ fn build_tile_halo(
             (0, hx - 1)
         };
         copy_one(
-            &mut inp,
+            inp,
             hx,
             TileCoord::new(coord.tx + dx, coord.ty - 1),
             (TILE_SIZE - 1) * TILE_SIZE + lx,
@@ -719,7 +763,7 @@ fn build_tile_halo(
             oy - 1,
         );
         copy_one(
-            &mut inp,
+            inp,
             (HALO_W - 1) * HALO_W + hx,
             TileCoord::new(coord.tx + dx, coord.ty + 1),
             lx,
@@ -731,7 +775,7 @@ fn build_tile_halo(
         let gy = oy + hy as i32 - 1;
         let ly = hy - 1;
         copy_one(
-            &mut inp,
+            inp,
             hy * HALO_W,
             TileCoord::new(coord.tx - 1, coord.ty),
             ly * TILE_SIZE + (TILE_SIZE - 1),
@@ -739,7 +783,7 @@ fn build_tile_halo(
             gy,
         );
         copy_one(
-            &mut inp,
+            inp,
             hy * HALO_W + (HALO_W - 1),
             TileCoord::new(coord.tx + 1, coord.ty),
             ly * TILE_SIZE,
@@ -760,8 +804,6 @@ fn build_tile_halo(
             }
         }
     }
-
-    inp
 }
 
 const NB8: [(isize, isize, f32); 8] = [
@@ -868,34 +910,44 @@ fn step_single_tile(
             }
             let cidx = cy + (hx >> 2).min(COARSE_W - 1);
             let knb = &k_nb_c[cidx];
-            let bar_i = inp.edge_barrier[idx];
             let mut sum_jw = 0.0f32;
-            for (ni, &(dx, dy, _)) in NB8.iter().enumerate() {
-                let nx = hx as isize + dx;
-                let ny = hy as isize + dy;
-                if nx < 0 || ny < 0 || nx >= HALO_W as isize || ny >= HALO_W as isize {
-                    continue;
+            let wi_t = wi - tau_cap;
+            if !has_alum && !has_barrier && hy > 0 && hy < HALO_W - 1 && hx > 0 && hx < HALO_W - 1 {
+                for (ni, &off) in NB8_OFF.iter().enumerate() {
+                    let diff = wi_t - inp.water[(idx as isize + off) as usize];
+                    if diff > 0.0 {
+                        sum_jw += diff * knb[ni];
+                    }
                 }
-                let nidx = ny as usize * HALO_W + nx as usize;
-                let wj = inp.water[nidx];
-                let diff = wi - wj - tau_cap;
-                if diff <= 0.0 {
-                    continue;
+            } else {
+                let bar_i = inp.edge_barrier[idx];
+                for (ni, &(dx, dy, _)) in NB8.iter().enumerate() {
+                    let nx = hx as isize + dx;
+                    let ny = hy as isize + dy;
+                    if nx < 0 || ny < 0 || nx >= HALO_W as isize || ny >= HALO_W as isize {
+                        continue;
+                    }
+                    let nidx = ny as usize * HALO_W + nx as usize;
+                    let wj = inp.water[nidx];
+                    let diff = wi_t - wj;
+                    if diff <= 0.0 {
+                        continue;
+                    }
+                    let resist = if has_alum {
+                        1.0 - u8_to_f32(inp.alum[nidx])
+                    } else {
+                        1.0
+                    };
+                    if resist <= 1e-4 {
+                        continue;
+                    }
+                    let b_trans = if has_barrier {
+                        barrier_transmission(bar_i, inp.edge_barrier[nidx], wj)
+                    } else {
+                        1.0
+                    };
+                    sum_jw += diff * knb[ni] * resist * b_trans;
                 }
-                let resist = if has_alum {
-                    1.0 - u8_to_f32(inp.alum[nidx])
-                } else {
-                    1.0
-                };
-                if resist <= 1e-4 {
-                    continue;
-                }
-                let b_trans = if has_barrier {
-                    barrier_transmission(bar_i, inp.edge_barrier[nidx], wj)
-                } else {
-                    1.0
-                };
-                sum_jw += diff * knb[ni] * resist * b_trans;
             }
             let max_out = wi * 0.78;
             if sum_jw > max_out && sum_jw > 1e-6 {
@@ -1505,33 +1557,23 @@ pub fn step_layer_fluid_scoped(
             }
         }
 
+        let run_tile = |c: TileCoord| -> TileStepOutput {
+            HALO_SCRATCH.with(|cell| {
+                let mut inp = cell.borrow_mut();
+                fill_tile_halo(&mut inp, layer, c, canvas_w, canvas_h);
+                step_single_tile(&inp, &layer.fiber_cache[&c], &spec, seed, params)
+            })
+        };
+
         #[cfg(feature = "parallel")]
         let outputs: Vec<TileStepOutput> = if coords_vec.len() >= 4 {
-            coords_vec
-                .par_iter()
-                .map(|&c| {
-                    let inp = build_tile_halo(layer, c, canvas_w, canvas_h);
-                    step_single_tile(&inp, &layer.fiber_cache[&c], &spec, seed, params)
-                })
-                .collect()
+            coords_vec.par_iter().map(|&c| run_tile(c)).collect()
         } else {
-            coords_vec
-                .iter()
-                .map(|&c| {
-                    let inp = build_tile_halo(layer, c, canvas_w, canvas_h);
-                    step_single_tile(&inp, &layer.fiber_cache[&c], &spec, seed, params)
-                })
-                .collect()
+            coords_vec.iter().map(|&c| run_tile(c)).collect()
         };
 
         #[cfg(not(feature = "parallel"))]
-        let outputs: Vec<TileStepOutput> = coords_vec
-            .iter()
-            .map(|&c| {
-                let inp = build_tile_halo(layer, c, canvas_w, canvas_h);
-                step_single_tile(&inp, &layer.fiber_cache[&c], &spec, seed, params)
-            })
-            .collect();
+        let outputs: Vec<TileStepOutput> = coords_vec.iter().map(|&c| run_tile(c)).collect();
 
         for mut out in outputs {
             if !out.fix_dm.is_empty() {

@@ -2237,6 +2237,42 @@ fn v4_4_calligraphy_shufa_modes_and_pomo_sharpness() {
     )
     .expect("xingshu stroke");
 
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "shufa",
+            "brush": "maobi-shufa",
+            "bristle_physics": true,
+            "calligraphy": "lishu",
+            "size": 16.0,
+            "color": "#161616",
+            "opacity": 0.84,
+            "wet_ink": { "water": 0.45, "evolve_steps": 2 },
+            "points": [[40, 250, 0.80], [160, 255, 0.78], [260, 240, 0.88]]
+        }),
+    )
+    .expect("lishu stroke");
+
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "shufa",
+            "brush": "maobi-shufa",
+            "bristle_physics": true,
+            "calligraphy": "zhuanshu",
+            "size": 12.0,
+            "color": "#181818",
+            "opacity": 0.85,
+            "wet_ink": { "water": 0.42, "evolve_steps": 2 },
+            "points": [[230, 60, 0.78], [260, 120, 0.78], [230, 180, 0.78]]
+        }),
+    )
+    .expect("zhuanshu stroke");
+
     let (_, _, rgba) = ws
         .render_region_layer_rgba(
             &doc_id,
