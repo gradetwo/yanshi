@@ -1147,17 +1147,24 @@ fn decide_smudge_split(
     size: Option<f64>,
 ) -> Option<SmudgeSplitDecision> {
     let brush_name = require_str(args, "brush").ok()?;
-    let (_, mut brush) = load_brush(ctx.workspace, &brush_name).ok()?;
+    let (loaded_name, mut brush) = load_brush(ctx.workspace, &brush_name).ok()?;
     brush.viewzoom = sensors.viewzoom;
     brush.barrel_rotation = sensors.barrel_rotation_deg;
     if let Some(diameter) = size {
         if diameter <= 0.0 {
             return None;
         }
-        brush.set(
-            hokusai::BrushSetting::Radius,
-            hokusai::SettingValue::constant(libm::log(diameter / 2.0) as f32),
-        );
+        let log_r = libm::log(diameter / 2.0) as f32;
+        if loaded_name.starts_with("maobi-") {
+            let mut radius_setting = brush.get(hokusai::BrushSetting::Radius).clone();
+            radius_setting.base_value = log_r;
+            brush.set(hokusai::BrushSetting::Radius, radius_setting);
+        } else {
+            brush.set(
+                hokusai::BrushSetting::Radius,
+                hokusai::SettingValue::constant(log_r),
+            );
+        }
     }
     if let Some(params) = merged_brush_params {
         apply_brush_params(&mut brush, params).ok()?;
@@ -2267,10 +2274,19 @@ pub(super) fn paint_brush_ext(
                 "size 必须大于 0"
             ));
         }
-        brush.set(
-            hokusai::BrushSetting::Radius,
-            hokusai::SettingValue::constant(libm::log(diameter / 2.0) as f32),
-        );
+        let log_r = libm::log(diameter / 2.0) as f32;
+        // 中国毛笔预设（maobi-*）保留压感与侧锋倾角半径曲线，确保低压力可收出针尖出锋；
+        // 其余常规笔刷沿用恒定半径覆盖，避免破坏既有笔刷尺寸回归基线。
+        if name.starts_with("maobi-") {
+            let mut radius_setting = brush.get(hokusai::BrushSetting::Radius).clone();
+            radius_setting.base_value = log_r;
+            brush.set(hokusai::BrushSetting::Radius, radius_setting);
+        } else {
+            brush.set(
+                hokusai::BrushSetting::Radius,
+                hokusai::SettingValue::constant(log_r),
+            );
+        }
     }
 
     let owned_points: Vec<(f64, f64, f64)>;

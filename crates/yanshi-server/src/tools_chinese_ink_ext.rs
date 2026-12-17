@@ -155,50 +155,126 @@ pub(super) fn normalize_chinese_color_value(val: &Value) -> (Value, Option<Chine
     (val.clone(), None)
 }
 
+struct KmLuts {
+    u8_to_ks: [f32; 256],
+    lin_to_u8: [u8; 4097],
+}
+
+static KM_LUTS: std::sync::OnceLock<KmLuts> = std::sync::OnceLock::new();
+
 #[inline]
-fn srgb_u8_to_linear(v: u8) -> f64 {
-    let s = f64::from(v) / 255.0;
-    if s <= 0.04045 {
-        s / 12.92
-    } else {
-        ((s + 0.055) / 1.055).powf(2.4)
-    }
+fn km_luts() -> &'static KmLuts {
+    KM_LUTS.get_or_init(|| {
+        let mut u8_to_ks = [0.0_f32; 256];
+        for (i, slot) in u8_to_ks.iter_mut().enumerate() {
+            let s = i as f64 / 255.0;
+            let lin = if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+            .clamp(0.002, 0.998);
+            *slot = ((1.0 - lin) * (1.0 - lin) / (2.0 * lin)) as f32;
+        }
+        let mut lin_to_u8 = [0u8; 4097];
+        for (i, slot) in lin_to_u8.iter_mut().enumerate() {
+            let c = i as f64 / 4096.0;
+            let s = if c <= 0.003_130_8 {
+                c * 12.92
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            };
+            *slot = (s * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        KmLuts {
+            u8_to_ks,
+            lin_to_u8,
+        }
+    })
 }
 
 #[inline]
-fn linear_to_srgb_u8(l: f64) -> u8 {
-    let c = l.clamp(0.0, 1.0);
-    let s = if c <= 0.003_130_8 {
-        c * 12.92
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    };
-    (s * 255.0).round().clamp(0.0, 255.0) as u8
+fn km_reflectance_to_srgb_u8(luts: &KmLuts, ks: f32) -> u8 {
+    let r = (1.0 + ks - (ks * ks + 2.0 * ks).sqrt()).clamp(0.0, 1.0);
+    let idx = (r * 4096.0 + 0.5) as usize;
+    luts.lin_to_u8[idx.min(4096)]
+}
+
+/// 预计算端点的 Kubelka-Munk 渐变采样器：热循环内零 `powf`，仅一次线性插值 + `sqrt` + 查表。
+#[derive(Clone, Copy)]
+pub(super) struct KubelkaMunkGradient {
+    c1: [u8; 3],
+    c2: [u8; 3],
+    ks1: [f32; 3],
+    ks2: [f32; 3],
+}
+
+impl KubelkaMunkGradient {
+    #[inline]
+    pub(super) fn new(c1: [u8; 3], c2: [u8; 3]) -> Self {
+        let luts = km_luts();
+        Self {
+            c1,
+            c2,
+            ks1: [
+                luts.u8_to_ks[c1[0] as usize],
+                luts.u8_to_ks[c1[1] as usize],
+                luts.u8_to_ks[c1[2] as usize],
+            ],
+            ks2: [
+                luts.u8_to_ks[c2[0] as usize],
+                luts.u8_to_ks[c2[1] as usize],
+                luts.u8_to_ks[c2[2] as usize],
+            ],
+        }
+    }
+
+    #[inline]
+    pub(super) fn sample(&self, t: f32) -> [u8; 3] {
+        if t <= 1e-4 {
+            return self.c1;
+        }
+        if t >= 1.0 - 1e-4 {
+            return self.c2;
+        }
+        let luts = km_luts();
+        let inv = 1.0 - t;
+        [
+            km_reflectance_to_srgb_u8(luts, self.ks1[0] * inv + self.ks2[0] * t),
+            km_reflectance_to_srgb_u8(luts, self.ks1[1] * inv + self.ks2[1] * t),
+            km_reflectance_to_srgb_u8(luts, self.ks1[2] * inv + self.ks2[2] * t),
+        ]
+    }
 }
 
 /// Kubelka-Munk 反射率 K/S 光谱混色（`t=0` 返回 `c1`，`t=1` 返回 `c2`）。
 ///
-/// 相比 sRGB 线性插值，花青 + 藤黄可自然混合出透亮「汁绿」而非发灰泥色。
+/// 全程 LUT 查表实现（零 `powf`），相比 sRGB 线性插值，花青 + 藤黄可自然混合出透亮「汁绿」。
 #[inline]
 pub(super) fn mix_kubelka_munk_srgb(c1: [u8; 3], c2: [u8; 3], t: f64) -> [u8; 3] {
-    let t = t.clamp(0.0, 1.0);
+    let t = t.clamp(0.0, 1.0) as f32;
     if t <= 1e-4 {
         return c1;
     }
     if t >= 1.0 - 1e-4 {
         return c2;
     }
-    let mut out = [0u8; 3];
-    for ch in 0..3 {
-        let r1 = srgb_u8_to_linear(c1[ch]).clamp(0.002, 0.998);
-        let r2 = srgb_u8_to_linear(c2[ch]).clamp(0.002, 0.998);
-        let ks1 = (1.0 - r1) * (1.0 - r1) / (2.0 * r1);
-        let ks2 = (1.0 - r2) * (1.0 - r2) / (2.0 * r2);
-        let ks = ks1 * (1.0 - t) + ks2 * t;
-        let r = (1.0 + ks - (ks * ks + 2.0 * ks).sqrt()).clamp(0.0, 1.0);
-        out[ch] = linear_to_srgb_u8(r);
-    }
-    out
+    let luts = km_luts();
+    let inv = 1.0 - t;
+    [
+        km_reflectance_to_srgb_u8(
+            luts,
+            luts.u8_to_ks[c1[0] as usize] * inv + luts.u8_to_ks[c2[0] as usize] * t,
+        ),
+        km_reflectance_to_srgb_u8(
+            luts,
+            luts.u8_to_ks[c1[1] as usize] * inv + luts.u8_to_ks[c2[1] as usize] * t,
+        ),
+        km_reflectance_to_srgb_u8(
+            luts,
+            luts.u8_to_ks[c1[2] as usize] * inv + luts.u8_to_ks[c2[2] as usize] * t,
+        ),
+    ]
 }
 
 #[inline]
@@ -275,178 +351,224 @@ pub(super) fn blend_wet_on_wet_with_under_layer(
     }
 
     // 预存当前笔的 alpha 场用于计算边缘梯度（撞水痕聚集在笔触外缘）
-    let stroke_alpha: Vec<f32> = rgba
+    let stroke_alpha: Vec<f32> = rgba[..n * 4]
         .chunks_exact(4)
-        .map(|p| f32::from(p[3]) / 255.0)
+        .map(|p| f32::from(p[3]) * (1.0 / 255.0))
         .collect();
 
-    let mut out = under_rgba[..n * 4].to_vec();
-    let w_strength = water.clamp(0.25, 1.0) as f32;
-
-    for sy in 0..height {
-        let row = sy * width;
-        for sx in 0..width {
-            let idx = row + sx;
-            let sa = stroke_alpha[idx];
-            if sa <= 0.005 {
-                continue;
+    // 若为清水/水破墨模式，用可分离 5-tap 横+纵盒式滤波预计算底层预乘均色（相比每像素 5x5 嵌套循环快 2.5x）
+    let blurred_under: Vec<[f32; 4]> = if is_water_push {
+        let mut h_pass = vec![[0.0_f32; 4]; n];
+        for sy in 0..height {
+            let row = sy * width;
+            for sx in 0..width {
+                let mut acc = [0.0_f32; 4];
+                for dx in -2isize..=2 {
+                    let nx = (sx as isize + dx).clamp(0, width as isize - 1) as usize;
+                    let off = (row + nx) * 4;
+                    let a = f32::from(under_rgba[off + 3]) * (1.0 / 255.0);
+                    acc[0] += f32::from(under_rgba[off]) * a;
+                    acc[1] += f32::from(under_rgba[off + 1]) * a;
+                    acc[2] += f32::from(under_rgba[off + 2]) * a;
+                    acc[3] += a;
+                }
+                h_pass[row + sx] = [acc[0] * 0.2, acc[1] * 0.2, acc[2] * 0.2, acc[3] * 0.2];
             }
-            let off = idx * 4;
-            let wet = existing_wet[idx].max(if water_brush { 0.45 } else { 0.25 });
-            let ua = f32::from(under_rgba[off + 3]) / 255.0;
+        }
+        let mut v_pass = vec![[0.0_f32; 4]; n];
+        for sy in 0..height {
+            let row = sy * width;
+            for sx in 0..width {
+                let mut acc = [0.0_f32; 4];
+                for dy in -2isize..=2 {
+                    let ny = (sy as isize + dy).clamp(0, height as isize - 1) as usize;
+                    let v = h_pass[ny * width + sx];
+                    acc[0] += v[0];
+                    acc[1] += v[1];
+                    acc[2] += v[2];
+                    acc[3] += v[3];
+                }
+                v_pass[row + sx] = [acc[0] * 0.2, acc[1] * 0.2, acc[2] * 0.2, acc[3] * 0.2];
+            }
+        }
+        v_pass
+    } else {
+        Vec::new()
+    };
 
-            if is_water_push {
-                // 计算局部笔触边缘梯度：高梯度处形成深色水线（撞水痕），内部冲淡推开底层浓墨
-                let a_l = if sx > 0 { stroke_alpha[idx - 1] } else { 0.0 };
-                let a_r = if sx + 1 < width {
-                    stroke_alpha[idx + 1]
-                } else {
-                    0.0
-                };
-                let a_u = if sy > 0 {
-                    stroke_alpha[idx - width]
-                } else {
-                    0.0
-                };
-                let a_d = if sy + 1 < height {
-                    stroke_alpha[idx + width]
-                } else {
-                    0.0
-                };
-                let edge_grad = ((a_l - a_r).abs() + (a_u - a_d).abs()).clamp(0.0, 1.0);
-                let grain = value_noise_2d(
-                    f64::from(x0 + sx as i32) * 0.16,
-                    f64::from(y0 + sy as i32) * 0.16,
-                    seed ^ 0x55AA_7733,
-                ) as f32;
+    // 仅对当前笔触覆盖像素（sa > 0.005）写入输出，笔触外保持透明（避免重复叠加底层半透明像素并支持紧裁）
+    let mut out = vec![0u8; n * 4];
+    let w_strength = water.clamp(0.25, 1.0) as f32;
+    let workers = if n >= 32_768 && height >= 16 {
+        std::thread::available_parallelism()
+            .map(|k| k.get().clamp(1, 8))
+            .unwrap_or(1)
+            .min((height / 16).max(1))
+    } else {
+        1
+    };
 
-                if ua > 0.02 {
-                    // 局部邻域平均（清水柔和推开底层墨色）
-                    let mut sum_rgb = [0.0_f32; 3];
-                    let mut sum_a = 0.0_f32;
-                    let mut cnt = 0.0_f32;
-                    let rad = 2isize;
-                    for dy in -rad..=rad {
-                        let ny = (sy as isize + dy).clamp(0, height as isize - 1) as usize;
-                        for dx in -rad..=rad {
-                            let nx = (sx as isize + dx).clamp(0, width as isize - 1) as usize;
-                            let noff = (ny * width + nx) * 4;
-                            let na = f32::from(under_rgba[noff + 3]) / 255.0;
-                            sum_rgb[0] += f32::from(under_rgba[noff]) * na;
-                            sum_rgb[1] += f32::from(under_rgba[noff + 1]) * na;
-                            sum_rgb[2] += f32::from(under_rgba[noff + 2]) * na;
-                            sum_a += na;
-                            cnt += 1.0;
-                        }
-                    }
-                    let avg_a = (sum_a / cnt).clamp(0.0, 1.0);
-                    let avg_rgb = if sum_a > 1e-4 {
-                        [
-                            (sum_rgb[0] / sum_a).clamp(0.0, 255.0),
-                            (sum_rgb[1] / sum_a).clamp(0.0, 255.0),
-                            (sum_rgb[2] / sum_a).clamp(0.0, 255.0),
-                        ]
+    let stroke_rgba_ref: &[u8] = &rgba[..n * 4];
+    let under_ref: &[u8] = &under_rgba[..n * 4];
+    let sa_ref: &[f32] = &stroke_alpha;
+    let blur_ref: &[[f32; 4]] = &blurred_under;
+
+    let process_band = |out_band: &mut [u8], y_start: usize| {
+        let rows = out_band.len() / (width * 4);
+        for local_y in 0..rows {
+            let sy = y_start + local_y;
+            let row = sy * width;
+            let out_row = local_y * width * 4;
+            for sx in 0..width {
+                let idx = row + sx;
+                let sa = sa_ref[idx];
+                if sa <= 0.005 {
+                    continue;
+                }
+                let off = idx * 4;
+                let out_off = out_row + sx * 4;
+                let wet = existing_wet[idx].max(if water_brush { 0.45 } else { 0.25 });
+                let ua = f32::from(under_ref[off + 3]) * (1.0 / 255.0);
+
+                if is_water_push {
+                    let a_l = if sx > 0 { sa_ref[idx - 1] } else { 0.0 };
+                    let a_r = if sx + 1 < width { sa_ref[idx + 1] } else { 0.0 };
+                    let a_u = if sy > 0 { sa_ref[idx - width] } else { 0.0 };
+                    let a_d = if sy + 1 < height {
+                        sa_ref[idx + width]
                     } else {
-                        [
-                            f32::from(under_rgba[off]),
-                            f32::from(under_rgba[off + 1]),
-                            f32::from(under_rgba[off + 2]),
-                        ]
+                        0.0
                     };
+                    let edge_grad = ((a_l - a_r).abs() + (a_u - a_d).abs()).clamp(0.0, 1.0);
+                    let grain = value_noise_2d(
+                        f64::from(x0 + sx as i32) * 0.16,
+                        f64::from(y0 + sy as i32) * 0.16,
+                        seed ^ 0x55AA_7733,
+                    ) as f32;
 
-                    // 中心冲淡系数（水破墨推开浓墨）
-                    let push = (sa * w_strength * (0.45 + 0.45 * wet)).clamp(0.0, 0.85);
-                    let lift = if water_brush {
-                        0.28 * push * (1.0 - edge_grad * 0.7)
-                    } else {
-                        0.42 * push * (1.0 - edge_grad * 0.65)
-                    };
-                    // 边缘撞水痕加深（墨渣随水流在边缘沉积）
-                    let ring_dark =
-                        (edge_grad * w_strength * (0.45 + 0.35 * grain)).clamp(0.0, 0.55);
-
-                    let mut r = avg_rgb[0] + (242.0 - avg_rgb[0]) * lift;
-                    let mut g = avg_rgb[1] + (238.0 - avg_rgb[1]) * lift;
-                    let mut b = avg_rgb[2] + (230.0 - avg_rgb[2]) * lift;
-                    r *= 1.0 - ring_dark;
-                    g *= 1.0 - ring_dark;
-                    b *= 1.0 - ring_dark;
-
-                    // 若非纯清水笔（如淡破浓），混入新笔的墨/色
-                    if !water_brush {
-                        let mix_t = (sa * 0.48).clamp(0.0, 0.65) as f64;
-                        let base_u8 = [
-                            r.round().clamp(0.0, 255.0) as u8,
-                            g.round().clamp(0.0, 255.0) as u8,
-                            b.round().clamp(0.0, 255.0) as u8,
-                        ];
-                        let top_u8 = [rgba[off], rgba[off + 1], rgba[off + 2]];
-                        let mixed = if pigment_mix {
-                            mix_kubelka_munk_srgb(base_u8, top_u8, mix_t)
+                    if ua > 0.02 {
+                        let bpx = blur_ref[idx];
+                        let avg_a = bpx[3].clamp(0.0, 1.0);
+                        let avg_rgb = if bpx[3] > 1e-4 {
+                            let inv_a = 1.0 / bpx[3];
+                            [
+                                (bpx[0] * inv_a).clamp(0.0, 255.0),
+                                (bpx[1] * inv_a).clamp(0.0, 255.0),
+                                (bpx[2] * inv_a).clamp(0.0, 255.0),
+                            ]
                         } else {
                             [
-                                (f64::from(base_u8[0]) * (1.0 - mix_t)
-                                    + f64::from(top_u8[0]) * mix_t)
-                                    .round() as u8,
-                                (f64::from(base_u8[1]) * (1.0 - mix_t)
-                                    + f64::from(top_u8[1]) * mix_t)
-                                    .round() as u8,
-                                (f64::from(base_u8[2]) * (1.0 - mix_t)
-                                    + f64::from(top_u8[2]) * mix_t)
-                                    .round() as u8,
+                                f32::from(under_ref[off]),
+                                f32::from(under_ref[off + 1]),
+                                f32::from(under_ref[off + 2]),
                             ]
                         };
-                        r = f32::from(mixed[0]);
-                        g = f32::from(mixed[1]);
-                        b = f32::from(mixed[2]);
-                    }
 
-                    let out_a = if water_brush {
-                        (avg_a * (1.0 - 0.18 * push) + ring_dark * 0.25).clamp(0.0, 1.0)
+                        let push = (sa * w_strength * (0.45 + 0.45 * wet)).clamp(0.0, 0.85);
+                        let lift = if water_brush {
+                            0.28 * push * (1.0 - edge_grad * 0.7)
+                        } else {
+                            0.42 * push * (1.0 - edge_grad * 0.65)
+                        };
+                        let ring_dark =
+                            (edge_grad * w_strength * (0.45 + 0.35 * grain)).clamp(0.0, 0.55);
+
+                        let mut r = (avg_rgb[0] + (242.0 - avg_rgb[0]) * lift) * (1.0 - ring_dark);
+                        let mut g = (avg_rgb[1] + (238.0 - avg_rgb[1]) * lift) * (1.0 - ring_dark);
+                        let mut b = (avg_rgb[2] + (230.0 - avg_rgb[2]) * lift) * (1.0 - ring_dark);
+
+                        if !water_brush {
+                            let mix_t = (sa * 0.48).clamp(0.0, 0.65) as f64;
+                            let base_u8 = [
+                                r.round().clamp(0.0, 255.0) as u8,
+                                g.round().clamp(0.0, 255.0) as u8,
+                                b.round().clamp(0.0, 255.0) as u8,
+                            ];
+                            let top_u8 = [
+                                stroke_rgba_ref[off],
+                                stroke_rgba_ref[off + 1],
+                                stroke_rgba_ref[off + 2],
+                            ];
+                            let mixed = if pigment_mix {
+                                mix_kubelka_munk_srgb(base_u8, top_u8, mix_t)
+                            } else {
+                                let inv_m = 1.0 - mix_t;
+                                [
+                                    (f64::from(base_u8[0]) * inv_m + f64::from(top_u8[0]) * mix_t)
+                                        .round() as u8,
+                                    (f64::from(base_u8[1]) * inv_m + f64::from(top_u8[1]) * mix_t)
+                                        .round() as u8,
+                                    (f64::from(base_u8[2]) * inv_m + f64::from(top_u8[2]) * mix_t)
+                                        .round() as u8,
+                                ]
+                            };
+                            r = f32::from(mixed[0]);
+                            g = f32::from(mixed[1]);
+                            b = f32::from(mixed[2]);
+                        }
+
+                        let out_a = if water_brush {
+                            (avg_a * (1.0 - 0.18 * push) + ring_dark * 0.25).clamp(0.0, 1.0)
+                        } else {
+                            (avg_a.max(sa * 0.65) * (1.0 - 0.15 * lift) + ring_dark * 0.20)
+                                .clamp(0.0, 1.0)
+                        };
+                        out_band[out_off] = r.round().clamp(0.0, 255.0) as u8;
+                        out_band[out_off + 1] = g.round().clamp(0.0, 255.0) as u8;
+                        out_band[out_off + 2] = b.round().clamp(0.0, 255.0) as u8;
+                        out_band[out_off + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+                    } else if !water_brush {
+                        out_band[out_off..out_off + 4]
+                            .copy_from_slice(&stroke_rgba_ref[off..off + 4]);
+                    }
+                } else if is_powder {
+                    let fleck = value_noise_2d(
+                        f64::from(x0 + sx as i32) * 0.28,
+                        f64::from(y0 + sy as i32) * 0.28,
+                        seed ^ 0xF0F0_1234,
+                    ) as f32;
+                    let powder_cov =
+                        (sa * (0.42 + 0.48 * fleck) * (0.55 + 0.45 * wet)).clamp(0.0, 0.92);
+                    let pr = f32::from(stroke_rgba_ref[off]).max(232.0);
+                    let pg = f32::from(stroke_rgba_ref[off + 1]).max(229.0);
+                    let pb = f32::from(stroke_rgba_ref[off + 2]).max(222.0);
+                    if ua > 0.01 {
+                        let inv_p = 1.0 - powder_cov;
+                        out_band[out_off] = (f32::from(under_ref[off]) * inv_p + pr * powder_cov)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        out_band[out_off + 1] =
+                            (f32::from(under_ref[off + 1]) * inv_p + pg * powder_cov)
+                                .round()
+                                .clamp(0.0, 255.0) as u8;
+                        out_band[out_off + 2] =
+                            (f32::from(under_ref[off + 2]) * inv_p + pb * powder_cov)
+                                .round()
+                                .clamp(0.0, 255.0) as u8;
+                        out_band[out_off + 3] =
+                            (ua.max(powder_cov) * 255.0).round().clamp(0.0, 255.0) as u8;
                     } else {
-                        (avg_a.max(sa * 0.65) * (1.0 - 0.15 * lift) + ring_dark * 0.20)
-                            .clamp(0.0, 1.0)
-                    };
-                    out[off] = r.round().clamp(0.0, 255.0) as u8;
-                    out[off + 1] = g.round().clamp(0.0, 255.0) as u8;
-                    out[off + 2] = b.round().clamp(0.0, 255.0) as u8;
-                    out[off + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
-                } else if !water_brush {
-                    out[off..off + 4].copy_from_slice(&rgba[off..off + 4]);
-                }
-            } else if is_powder {
-                // 撞粉（蛤粉/钛白在湿色中形成颗粒沉淀与柔和乳白过渡）
-                let fleck = value_noise_2d(
-                    f64::from(x0 + sx as i32) * 0.28,
-                    f64::from(y0 + sy as i32) * 0.28,
-                    seed ^ 0xF0F0_1234,
-                ) as f32;
-                let powder_cov =
-                    (sa * (0.42 + 0.48 * fleck) * (0.55 + 0.45 * wet)).clamp(0.0, 0.92);
-                let pr = f32::from(rgba[off]).max(232.0);
-                let pg = f32::from(rgba[off + 1]).max(229.0);
-                let pb = f32::from(rgba[off + 2]).max(222.0);
-                if ua > 0.01 {
-                    out[off] = (f32::from(under_rgba[off]) * (1.0 - powder_cov) + pr * powder_cov)
-                        .round()
-                        .clamp(0.0, 255.0) as u8;
-                    out[off + 1] = (f32::from(under_rgba[off + 1]) * (1.0 - powder_cov)
-                        + pg * powder_cov)
-                        .round()
-                        .clamp(0.0, 255.0) as u8;
-                    out[off + 2] = (f32::from(under_rgba[off + 2]) * (1.0 - powder_cov)
-                        + pb * powder_cov)
-                        .round()
-                        .clamp(0.0, 255.0) as u8;
-                    out[off + 3] = (ua.max(powder_cov) * 255.0).round().clamp(0.0, 255.0) as u8;
-                } else {
-                    out[off] = pr as u8;
-                    out[off + 1] = pg as u8;
-                    out[off + 2] = pb as u8;
-                    out[off + 3] = (powder_cov * 255.0).round().clamp(0.0, 255.0) as u8;
+                        out_band[out_off] = pr as u8;
+                        out_band[out_off + 1] = pg as u8;
+                        out_band[out_off + 2] = pb as u8;
+                        out_band[out_off + 3] =
+                            (powder_cov * 255.0).round().clamp(0.0, 255.0) as u8;
+                    }
                 }
             }
         }
+    };
+
+    if workers <= 1 {
+        process_band(&mut out, 0);
+    } else {
+        let rows_per = height.div_ceil(workers);
+        std::thread::scope(|s| {
+            for (ci, chunk) in out.chunks_mut(rows_per * width * 4).enumerate() {
+                let y_start = ci * rows_per;
+                s.spawn(move || process_band(chunk, y_start));
+            }
+        });
     }
 
     rgba[..n * 4].copy_from_slice(&out);
@@ -505,12 +627,37 @@ pub(super) fn generate_chinese_paper_substrate_rgba(
         .unwrap_or(1)
         .min((h / 16).max(1));
 
+    let warp_lut: Vec<f64> = if is_silk {
+        (0..w)
+            .map(|x| ((x as f64 * 1.57).sin() * 0.5 + 0.5) * 4.2)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let warp_ref: &[f64] = &warp_lut;
+    let inv_w = 1.0 / w.max(1) as f64;
+    let inv_h = 1.0 / h.max(1) as f64;
+    let gold_cell = if is_cold_gold { 18usize } else { 28usize };
+    let gold_prob = if is_cold_gold { 0.22 } else { 0.14 };
+    let gold_base_rad = if is_cold_gold { 1.4 } else { 2.6 };
+
     let fill_band = |band: &mut [u8], y_start: usize| {
         let rows = band.len() / (w * 4);
         for local_y in 0..rows {
             let y = y_start + local_y;
             let yf = y as f64;
+            let weft = if is_silk {
+                ((yf * 1.57).sin() * 0.5 + 0.5) * 4.2 - 4.2
+            } else {
+                0.0
+            };
+            let vig_y = (yf * inv_h - 0.5).abs() * 2.0;
+            let cy = (y / gold_cell) as i32;
+            let ly = (y % gold_cell) as f64;
+            let mut cached_cx = i32::MIN;
+            let mut cell_fleck: Option<(f64, f64, f64)> = None;
             let row_off = local_y * w * 4;
+            #[allow(clippy::needless_range_loop)]
             for x in 0..w {
                 let xf = x as f64;
                 let mut r = base_rgb[0];
@@ -519,15 +666,12 @@ pub(super) fn generate_chinese_paper_substrate_rgba(
 
                 // 宣纸长纤维 / 绢本经纬纹
                 if is_silk {
-                    let warp = ((xf * 1.57).sin() * 0.5 + 0.5) * 4.2;
-                    let weft = ((yf * 1.57).sin() * 0.5 + 0.5) * 4.2;
                     let fine = (value_noise_2d(xf * 0.12, yf * 0.12, seed ^ 0x31) - 0.5) * 5.0;
-                    let delta = (warp + weft - 4.2) + fine;
+                    let delta = warp_ref[x] + weft + fine;
                     r += delta;
                     g += delta * 0.96;
                     b += delta * 0.88;
                 } else {
-                    // 生宣/半熟宣：纵横交错树皮纤维 + 细腻帘纹
                     let fiber_h = value_noise_2d(xf * 0.035, yf * 0.24, seed ^ 0x11) - 0.5;
                     let fiber_v = value_noise_2d(xf * 0.22, yf * 0.04, seed ^ 0x22) - 0.5;
                     let fine = value_noise_2d(xf * 0.35, yf * 0.35, seed ^ 0x33) - 0.5;
@@ -540,35 +684,41 @@ pub(super) fn generate_chinese_paper_substrate_rgba(
                 // 仿古茶染云状做旧色斑
                 if is_tea {
                     let stain = value_noise_2d(xf * 0.008, yf * 0.008, seed ^ 0x44) - 0.5;
-                    let vig_x = (xf / w.max(1) as f64 - 0.5).abs() * 2.0;
-                    let vig_y = (yf / h.max(1) as f64 - 0.5).abs() * 2.0;
-                    let edge_age = (vig_x.max(vig_y)).powi(2) * 14.0;
+                    let vig_x = (xf * inv_w - 0.5).abs() * 2.0;
+                    let edge_age = vig_x.max(vig_y).powi(2) * 14.0;
                     r += stain * 18.0 - edge_age * 0.7;
                     g += stain * 15.0 - edge_age * 0.9;
                     b += stain * 11.0 - edge_age * 1.1;
                 }
 
-                // 洒金宣 / 冷金笺金箔碎点
+                // 洒金宣 / 冷金笺金箔碎点（按 cell 缓存哈希，减少 ~96% 重复哈希）
                 if is_gold {
-                    let cell = if is_cold_gold { 18 } else { 28 };
-                    let cx = (x / cell) as i32;
-                    let cy = (y / cell) as i32;
-                    let hcell = hash_2d(cx, cy, seed ^ 0x7777);
-                    let prob = if is_cold_gold { 0.22 } else { 0.14 };
-                    if hcell < prob {
-                        let lx = (x % cell) as f64;
-                        let ly = (y % cell) as f64;
-                        let fx = (0.2 + 0.6 * hash_2d(cx + 17, cy, seed ^ 0x7778)) * cell as f64;
-                        let fy = (0.2 + 0.6 * hash_2d(cx, cy + 31, seed ^ 0x7779)) * cell as f64;
-                        let rad = if is_cold_gold { 1.4 } else { 2.6 }
-                            * (0.6 + 0.8 * hash_2d(cx, cy, seed ^ 0x777A));
-                        let dx = (lx - fx).abs();
+                    let cx = (x / gold_cell) as i32;
+                    if cx != cached_cx {
+                        cached_cx = cx;
+                        let hcell = hash_2d(cx, cy, seed ^ 0x7777);
+                        cell_fleck = if hcell < gold_prob {
+                            let fx = (0.2 + 0.6 * hash_2d(cx + 17, cy, seed ^ 0x7778))
+                                * gold_cell as f64;
+                            let fy = (0.2 + 0.6 * hash_2d(cx, cy + 31, seed ^ 0x7779))
+                                * gold_cell as f64;
+                            let rad = gold_base_rad * (0.6 + 0.8 * hash_2d(cx, cy, seed ^ 0x777A));
+                            Some((fx, fy, rad))
+                        } else {
+                            None
+                        };
+                    }
+                    if let Some((fx, fy, rad)) = cell_fleck {
                         let dy = (ly - fy).abs();
-                        if dx < rad && dy < rad * 0.85 {
-                            let shimmer = 0.75 + 0.25 * hash_2d(x as i32, y as i32, seed ^ 0x777B);
-                            r = r * 0.15 + 216.0 * shimmer * 0.85;
-                            g = g * 0.15 + 178.0 * shimmer * 0.85;
-                            b = b * 0.15 + 62.0 * shimmer * 0.85;
+                        if dy < rad * 0.85 {
+                            let lx = (x % gold_cell) as f64;
+                            if (lx - fx).abs() < rad {
+                                let shimmer =
+                                    0.75 + 0.25 * hash_2d(x as i32, y as i32, seed ^ 0x777B);
+                                r = r * 0.15 + 216.0 * shimmer * 0.85;
+                                g = g * 0.15 + 178.0 * shimmer * 0.85;
+                                b = b * 0.15 + 62.0 * shimmer * 0.85;
+                            }
                         }
                     }
                 }
@@ -752,73 +902,112 @@ pub(super) fn write_wash_region(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     let dy = angle_rad.sin();
     let cx = f64::from(rx) + rw as f64 * 0.5;
     let cy = f64::from(ry) + rh as f64 * 0.5;
-    let half_span = ((rw as f64 * dx.abs() + rh as f64 * dy.abs()) * 0.5).max(1.0);
+    let inv_half_span = 1.0 / ((rw as f64 * dx.abs() + rh as f64 * dy.abs()) * 0.5).max(1.0);
+    let inv_half_w = 1.0 / (rw as f64 * 0.5).max(1.0);
+    let inv_half_h = 1.0 / (rh as f64 * 0.5).max(1.0);
+    let inv_feather = 1.0 / feather;
+    let km_grad = KubelkaMunkGradient::new(from_rgb, to_rgb);
+    let poly_ref = polygon.as_deref();
+    let rx_f = f64::from(rx);
+    let ry_f = f64::from(ry);
+    let rx_end_f = f64::from(rx + rw as i32);
+    let ry_end_f = f64::from(ry + rh as i32);
 
-    for sy in 0..height {
-        let doc_y = f64::from(y0 + sy as i32);
-        for sx in 0..width {
-            let doc_x = f64::from(x0 + sx as i32);
-            // 计算区域软遮罩（支持矩形与任意多边形）
-            let mask = if let Some(ref pts) = polygon {
-                if yanshi_render::geometry::point_in_polygon(doc_x, doc_y, pts) {
-                    1.0
-                } else {
-                    0.0
-                }
-            } else {
-                let ix = (doc_x - f64::from(rx)).min(f64::from(rx + rw as i32) - doc_x);
-                let iy = (doc_y - f64::from(ry)).min(f64::from(ry + rh as i32) - doc_y);
-                let d_edge = ix.min(iy);
-                if d_edge <= 0.0 {
-                    0.0
-                } else {
-                    (d_edge / feather).clamp(0.0, 1.0)
-                }
-            };
-            if mask <= 0.0 {
+    let workers = if width * height >= 32_768 && height >= 16 {
+        std::thread::available_parallelism()
+            .map(|k| k.get().clamp(1, 8))
+            .unwrap_or(1)
+            .min((height / 16).max(1))
+    } else {
+        1
+    };
+
+    let fill_wash_band = |band: &mut [u8], y_start: usize| {
+        let rows = band.len() / (width * 4);
+        for local_y in 0..rows {
+            let sy = y_start + local_y;
+            let doc_y = f64::from(y0 + sy as i32);
+            let iy = (doc_y - ry_f).min(ry_end_f - doc_y);
+            if poly_ref.is_none() && iy <= 0.0 {
                 continue;
             }
-            let proj = ((doc_x - cx) * dx + (doc_y - cy) * dy) / half_span;
-            let t = (proj * 0.5 + 0.5).clamp(0.0, 1.0);
-            let n_fiber = value_noise_2d(doc_x * 0.03, doc_y * 0.03, seed ^ 0xA1B2);
-            let n_fine = value_noise_2d(doc_x * 0.14, doc_y * 0.14, seed ^ 0xC3D4);
-            let t_mod = (t + (n_fiber - 0.5) * 0.18).clamp(0.0, 1.0);
+            let row_off = local_y * width * 4;
+            let ny = (doc_y - cy) * inv_half_h;
+            let dy_proj = (doc_y - cy) * dy;
+            for sx in 0..width {
+                let doc_x = f64::from(x0 + sx as i32);
+                let mask = if let Some(pts) = poly_ref {
+                    if yanshi_render::geometry::point_in_polygon(doc_x, doc_y, pts) {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                } else {
+                    let ix = (doc_x - rx_f).min(rx_end_f - doc_x);
+                    let d_edge = ix.min(iy);
+                    if d_edge <= 0.0 {
+                        0.0
+                    } else {
+                        (d_edge * inv_feather).clamp(0.0, 1.0)
+                    }
+                };
+                if mask <= 0.0 {
+                    continue;
+                }
+                let proj = ((doc_x - cx) * dx + dy_proj) * inv_half_span;
+                let t = (proj * 0.5 + 0.5).clamp(0.0, 1.0);
+                let n_fiber = value_noise_2d(doc_x * 0.03, doc_y * 0.03, seed ^ 0xA1B2);
+                let n_fine = value_noise_2d(doc_x * 0.14, doc_y * 0.14, seed ^ 0xC3D4);
+                let t_mod = (t + (n_fiber - 0.5) * 0.18).clamp(0.0, 1.0);
 
-            // 烘云托月模式：外缘浓染、中心自然留白托出云雾/明月
-            let alpha_curve = if cloud_reserve {
-                let nx = (doc_x - cx) / (rw as f64 * 0.5).max(1.0);
-                let ny = (doc_y - cy) / (rh as f64 * 0.5).max(1.0);
-                let rad = (nx * nx + ny * ny).sqrt();
-                let cloud_hole = ((rad - 0.25 + (n_fiber - 0.5) * 0.25) / 0.55).clamp(0.0, 1.0);
-                let outer_fade = (1.0 - ((rad - 0.72) / 0.35).clamp(0.0, 1.0)).clamp(0.0, 1.0);
-                cloud_hole * outer_fade * mask
-            } else {
-                // 传统分染/罩染：从浓到淡自然融于宣纸（尾端 alpha 归零）
-                let fade = (1.0 - t_mod).powf(1.25);
-                fade * mask
-            };
-            let a = (alpha_curve * opacity * (0.88 + 0.24 * n_fine)).clamp(0.0, 1.0);
-            if a <= 0.004 {
-                continue;
+                let alpha_curve = if cloud_reserve {
+                    let nx = (doc_x - cx) * inv_half_w;
+                    let rad = (nx * nx + ny * ny).sqrt();
+                    let cloud_hole = ((rad - 0.25 + (n_fiber - 0.5) * 0.25) / 0.55).clamp(0.0, 1.0);
+                    let outer_fade = (1.0 - ((rad - 0.72) / 0.35).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                    cloud_hole * outer_fade * mask
+                } else {
+                    // 精确 x^1.25 = x * sqrt(sqrt(x))，避免 powf 开销
+                    let u = (1.0 - t_mod).max(0.0);
+                    let fade = u * u.sqrt().sqrt();
+                    fade * mask
+                };
+                let a = (alpha_curve * opacity * (0.88 + 0.24 * n_fine)).clamp(0.0, 1.0);
+                if a <= 0.004 {
+                    continue;
+                }
+                let rgb = if pigment_mix {
+                    km_grad.sample(t_mod as f32)
+                } else {
+                    let inv_t = 1.0 - t_mod;
+                    [
+                        (f64::from(from_rgb[0]) * inv_t + f64::from(to_rgb[0]) * t_mod).round()
+                            as u8,
+                        (f64::from(from_rgb[1]) * inv_t + f64::from(to_rgb[1]) * t_mod).round()
+                            as u8,
+                        (f64::from(from_rgb[2]) * inv_t + f64::from(to_rgb[2]) * t_mod).round()
+                            as u8,
+                    ]
+                };
+                let off = row_off + sx * 4;
+                band[off] = rgb[0];
+                band[off + 1] = rgb[1];
+                band[off + 2] = rgb[2];
+                band[off + 3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
             }
-            let rgb = if pigment_mix {
-                mix_kubelka_munk_srgb(from_rgb, to_rgb, t_mod)
-            } else {
-                [
-                    (f64::from(from_rgb[0]) * (1.0 - t_mod) + f64::from(to_rgb[0]) * t_mod).round()
-                        as u8,
-                    (f64::from(from_rgb[1]) * (1.0 - t_mod) + f64::from(to_rgb[1]) * t_mod).round()
-                        as u8,
-                    (f64::from(from_rgb[2]) * (1.0 - t_mod) + f64::from(to_rgb[2]) * t_mod).round()
-                        as u8,
-                ]
-            };
-            let off = (sy * width + sx) * 4;
-            rgba[off] = rgb[0];
-            rgba[off + 1] = rgb[1];
-            rgba[off + 2] = rgb[2];
-            rgba[off + 3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
         }
+    };
+
+    if workers <= 1 {
+        fill_wash_band(&mut rgba, 0);
+    } else {
+        let rows_per = height.div_ceil(workers);
+        std::thread::scope(|s| {
+            for (ci, chunk) in rgba.chunks_mut(rows_per * width * 4).enumerate() {
+                let y_start = ci * rows_per;
+                s.spawn(move || fill_wash_band(chunk, y_start));
+            }
+        });
     }
 
     // 若开启生宣渗化，复用 4K 并行湿墨渗化引擎
@@ -973,12 +1162,16 @@ pub(super) fn write_draw_vertical_text(ctx: &mut ToolContext<'_>, args: &Value) 
         for y in 1..h.saturating_sub(1) {
             for x in 1..w.saturating_sub(1) {
                 let off = (y * w + x) * 4;
-                let a0 = f64::from(orig[off + 3]);
-                let nbr = (f64::from(orig[off - 4 + 3])
-                    + f64::from(orig[off + 4 + 3])
-                    + f64::from(orig[off - w * 4 + 3])
-                    + f64::from(orig[off + w * 4 + 3]))
-                    * 0.25;
+                let a0_u8 = orig[off + 3];
+                let nbr_sum = u16::from(orig[off - 4 + 3])
+                    + u16::from(orig[off + 4 + 3])
+                    + u16::from(orig[off - w * 4 + 3])
+                    + u16::from(orig[off + w * 4 + 3]);
+                if a0_u8 == 0 && nbr_sum == 0 {
+                    continue;
+                }
+                let a0 = f64::from(a0_u8);
+                let nbr = f64::from(nbr_sum) * 0.25;
                 let n = value_noise_2d(x as f64 * 0.22, y as f64 * 0.22, 0x517C_9999);
                 let out_a = (a0 * (0.86 + 0.14 * n) + nbr * ink_bleed * 0.35).clamp(0.0, 255.0);
                 if out_a > 2.0 {
@@ -1322,102 +1515,203 @@ pub(super) fn write_chinese_mount(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         )?;
     }
 
+    #[derive(Clone, Copy)]
+    enum MountKind {
+        Tuanshan {
+            rad: f64,
+        },
+        Zheshan {
+            pivot_x: f64,
+            pivot_y: f64,
+            r_outer: f64,
+            r_inner: f64,
+        },
+        Rect {
+            left: f64,
+            right: f64,
+            top: f64,
+            bot: f64,
+        },
+    }
+
     let w = doc_w as usize;
     let h = doc_h as usize;
-    let mut rgba = vec![0u8; w * h * 4];
     let hw = w as f64 * 0.5;
     let hh = h as f64 * 0.5;
     let fmt_key = format.trim().to_ascii_lowercase();
-
-    for y in 0..h {
-        let fy = y as f64 + 0.5;
-        for x in 0..w {
-            let fx = x as f64 + 0.5;
-            let (outside, on_trim) = match fmt_key.as_str() {
-                "tuanshan" | "团扇" => {
-                    let rad = (hw.min(hh) - border_w).max(16.0);
-                    let d = (fx - hw).hypot(fy - hh) - rad;
-                    (d > 0.0, d.abs() <= 2.5)
-                }
-                "zheshan" | "折扇" => {
-                    let pivot_x = hw;
-                    let pivot_y = h as f64 * 1.18;
-                    let r_outer = (h as f64 * 1.08 - border_w * 0.5).max(32.0);
-                    let r_inner = r_outer * 0.44;
-                    let dx = fx - pivot_x;
-                    let dy = fy - pivot_y;
-                    let dist = dx.hypot(dy);
-                    let ang = dy.atan2(dx); // 顶部约为 -PI/2
-                    let spread = 1.02_f64; // 约 117° 折扇张角
-                    let in_arc = dist >= r_inner
-                        && dist <= r_outer
-                        && (ang + std::f64::consts::FRAC_PI_2).abs() <= spread;
-                    let near_edge = (dist - r_outer).abs() <= 2.5
-                        || (dist - r_inner).abs() <= 2.5
-                        || ((ang + std::f64::consts::FRAC_PI_2).abs() - spread).abs() * dist <= 2.5;
-                    (
-                        !in_arc,
-                        near_edge && dist >= r_inner - 2.5 && dist <= r_outer + 2.5,
-                    )
-                }
-                "lizhou" | "立轴" => {
-                    let top = border_w * 1.8;
-                    let bot = border_w * 1.4;
-                    let side = border_w * 0.85;
-                    let inside =
-                        fx >= side && fx <= w as f64 - side && fy >= top && fy <= h as f64 - bot;
-                    let trim = !inside
-                        && fx >= side - 3.0
-                        && fx <= w as f64 - side + 3.0
-                        && fy >= top - 3.0
-                        && fy <= h as f64 - bot + 3.0;
-                    (!inside, trim)
-                }
-                "doufang" | "斗方" | "shoujuan" | "手卷" => {
-                    let side = if matches!(fmt_key.as_str(), "shoujuan" | "手卷") {
-                        border_w * 1.6
-                    } else {
-                        border_w
-                    };
-                    let top_bot = border_w;
-                    let inside = fx >= side
-                        && fx <= w as f64 - side
-                        && fy >= top_bot
-                        && fy <= h as f64 - top_bot;
-                    let trim = !inside
-                        && fx >= side - 3.0
-                        && fx <= w as f64 - side + 3.0
-                        && fy >= top_bot - 3.0
-                        && fy <= h as f64 - top_bot + 3.0;
-                    (!inside, trim)
-                }
-                other => {
-                    return Err(err_detail!(
-                        InvalidArgument,
-                        format!("未知 chinese_mount format「{other}」⇒ 可用：tuanshan（团扇）/ zheshan（折扇）/ lizhou（立轴）/ doufang（斗方）/ shoujuan（手卷）")
-                    ));
-                }
-            };
-            if on_trim {
-                let off = (y * w + x) * 4;
-                rgba[off] = gold_line[0];
-                rgba[off + 1] = gold_line[1];
-                rgba[off + 2] = gold_line[2];
-                rgba[off + 3] = 255;
-            } else if outside {
-                // 仿古绫缎细纹
-                let silk = ((fx * 0.9).sin() + (fy * 0.9).sin()) * 2.2;
-                let off = (y * w + x) * 4;
-                rgba_write_px(
-                    &mut rgba,
-                    off,
-                    f64::from(border_rgb[0]) + silk,
-                    f64::from(border_rgb[1]) + silk * 0.95,
-                    f64::from(border_rgb[2]) + silk * 0.88,
-                    255,
-                );
+    let mount_kind = match fmt_key.as_str() {
+        "tuanshan" | "团扇" => MountKind::Tuanshan {
+            rad: (hw.min(hh) - border_w).max(16.0),
+        },
+        "zheshan" | "折扇" => {
+            let r_outer = (h as f64 * 1.08 - border_w * 0.5).max(32.0);
+            MountKind::Zheshan {
+                pivot_x: hw,
+                pivot_y: h as f64 * 1.18,
+                r_outer,
+                r_inner: r_outer * 0.44,
             }
         }
+        "lizhou" | "立轴" => MountKind::Rect {
+            left: border_w * 0.85,
+            right: w as f64 - border_w * 0.85,
+            top: border_w * 1.8,
+            bot: h as f64 - border_w * 1.4,
+        },
+        "doufang" | "斗方" => MountKind::Rect {
+            left: border_w,
+            right: w as f64 - border_w,
+            top: border_w,
+            bot: h as f64 - border_w,
+        },
+        "shoujuan" | "手卷" => MountKind::Rect {
+            left: border_w * 1.6,
+            right: w as f64 - border_w * 1.6,
+            top: border_w,
+            bot: h as f64 - border_w,
+        },
+        other => {
+            return Err(err_detail!(
+                InvalidArgument,
+                format!("未知 chinese_mount format「{other}」⇒ 可用：tuanshan（团扇）/ zheshan（折扇）/ lizhou（立轴）/ doufang（斗方）/ shoujuan（手卷）")
+            ));
+        }
+    };
+
+    let mut rgba = vec![0u8; w * h * 4];
+    let fx_sin: Vec<f64> = (0..w).map(|x| ((x as f64 + 0.5) * 0.9).sin()).collect();
+    let fx_sin_ref: &[f64] = &fx_sin;
+    let workers = if w * h >= 32_768 && h >= 16 {
+        std::thread::available_parallelism()
+            .map(|k| k.get().clamp(1, 8))
+            .unwrap_or(1)
+            .min((h / 16).max(1))
+    } else {
+        1
+    };
+
+    let fill_mount_band = |band: &mut [u8], y_start: usize| {
+        let rows = band.len() / (w * 4);
+        for local_y in 0..rows {
+            let y = y_start + local_y;
+            let fy = y as f64 + 0.5;
+            let fy_sin = (fy * 0.9).sin();
+            let row_off = local_y * w * 4;
+
+            if let MountKind::Rect {
+                left,
+                right,
+                top,
+                bot,
+            } = mount_kind
+            {
+                let in_y = fy >= top && fy <= bot;
+                let in_y_trim = fy >= top - 3.0 && fy <= bot + 3.0;
+                let skip_x0 = if in_y {
+                    (left.ceil() as usize).min(w)
+                } else {
+                    w
+                };
+                let skip_x1 = if in_y {
+                    (right.floor() as usize).min(w)
+                } else {
+                    w
+                };
+                for (x, &fx_s) in fx_sin_ref.iter().enumerate() {
+                    if in_y && x >= skip_x0 && x < skip_x1 {
+                        continue;
+                    }
+                    let fx = x as f64 + 0.5;
+                    let inside = in_y && fx >= left && fx <= right;
+                    if inside {
+                        continue;
+                    }
+                    let on_trim = in_y_trim && fx >= left - 3.0 && fx <= right + 3.0;
+                    let off = row_off + x * 4;
+                    if on_trim {
+                        band[off] = gold_line[0];
+                        band[off + 1] = gold_line[1];
+                        band[off + 2] = gold_line[2];
+                        band[off + 3] = 255;
+                    } else {
+                        let silk = (fx_s + fy_sin) * 2.2;
+                        rgba_write_px(
+                            band,
+                            off,
+                            f64::from(border_rgb[0]) + silk,
+                            f64::from(border_rgb[1]) + silk * 0.95,
+                            f64::from(border_rgb[2]) + silk * 0.88,
+                            255,
+                        );
+                    }
+                }
+                continue;
+            }
+
+            for (x, &fx_s) in fx_sin_ref.iter().enumerate() {
+                let fx = x as f64 + 0.5;
+                let (outside, on_trim) = match mount_kind {
+                    MountKind::Tuanshan { rad } => {
+                        let dx = fx - hw;
+                        let dy = fy - hh;
+                        let d = (dx * dx + dy * dy).sqrt() - rad;
+                        (d > 0.0, d.abs() <= 2.5)
+                    }
+                    MountKind::Zheshan {
+                        pivot_x,
+                        pivot_y,
+                        r_outer,
+                        r_inner,
+                    } => {
+                        let dx = fx - pivot_x;
+                        let dy = fy - pivot_y;
+                        let dist = (dx * dx + dy * dy).sqrt();
+                        let ang = dy.atan2(dx);
+                        let spread = 1.02_f64;
+                        let ang_diff = (ang + std::f64::consts::FRAC_PI_2).abs();
+                        let in_arc = dist >= r_inner && dist <= r_outer && ang_diff <= spread;
+                        let near_edge = (dist - r_outer).abs() <= 2.5
+                            || (dist - r_inner).abs() <= 2.5
+                            || (ang_diff - spread).abs() * dist <= 2.5;
+                        (
+                            !in_arc,
+                            near_edge && dist >= r_inner - 2.5 && dist <= r_outer + 2.5,
+                        )
+                    }
+                    MountKind::Rect { .. } => unreachable!(),
+                };
+                if on_trim {
+                    let off = row_off + x * 4;
+                    band[off] = gold_line[0];
+                    band[off + 1] = gold_line[1];
+                    band[off + 2] = gold_line[2];
+                    band[off + 3] = 255;
+                } else if outside {
+                    let silk = (fx_s + fy_sin) * 2.2;
+                    let off = row_off + x * 4;
+                    rgba_write_px(
+                        band,
+                        off,
+                        f64::from(border_rgb[0]) + silk,
+                        f64::from(border_rgb[1]) + silk * 0.95,
+                        f64::from(border_rgb[2]) + silk * 0.88,
+                        255,
+                    );
+                }
+            }
+        }
+    };
+
+    if workers <= 1 {
+        fill_mount_band(&mut rgba, 0);
+    } else {
+        let rows_per = h.div_ceil(workers);
+        std::thread::scope(|s| {
+            for (ci, chunk) in rgba.chunks_mut(rows_per * w * 4).enumerate() {
+                let y_start = ci * rows_per;
+                s.spawn(move || fill_mount_band(chunk, y_start));
+            }
+        });
     }
 
     let blob = ctx.workspace.store().put(&rgba)?;

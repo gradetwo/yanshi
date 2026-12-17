@@ -968,3 +968,171 @@ fn ext_full_chinese_painting_suite_presets_wash_seal_vertical_text_and_mount() {
     assert_eq!(sw_arr.len(), 2);
     assert!(sw_arr[0]["ink_footprint_pixels"].as_u64().unwrap_or(0) > 0);
 }
+
+/// 扩展验收 C：新增水墨工具（4K 洒金宣纸底 / 大区域晕染 / 4K 中式装裱 / 跨笔撞水 + 松烟沉墨颗粒）4K 性能压测 + 针尖出锋验收
+#[test]
+fn ext_perf_4k_suite_and_needle_tip_taper() {
+    use std::time::Instant;
+
+    let (mut ws, doc_id) = setup_doc(3840, 2160, json!({"r": 246, "g": 240, "b": 228, "a": 255}));
+
+    // 1. 4K 洒金宣纸底生成耗时
+    let t0 = Instant::now();
+    let paper = call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({
+            "layer_id": "L_4k_paper",
+            "name": "4K洒金宣",
+            "paper_substrate": "gold_fleck",
+        }),
+    )
+    .expect("4K gold_fleck paper");
+    assert_eq!(paper["ok"], true);
+    let paper_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    // 2. 4K 画布大区域定向晕染（Kubelka-Munk LUT + 多线程）
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_4k_ink", "name": "4K水墨层", "paper_type": "xuan_raw"}),
+    )
+    .expect("L_4k_ink");
+    let t1 = Instant::now();
+    let wash = call_tool(
+        &mut ws,
+        &doc_id,
+        "wash_region",
+        &json!({
+            "layer_id": "L_4k_ink",
+            "region": {"x": 400, "y": 300, "w": 1200, "h": 800},
+            "from_color": "huaqing",
+            "to_color": "tenghuang",
+            "cloud_reserve": true,
+            "pigment_mix": true,
+            "bleed_radius_px": 8.0,
+            "seed": 11,
+            "wait_for_render": false,
+        }),
+    )
+    .expect("4K wash_region");
+    assert_eq!(wash["ok"], true);
+    let wash_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+    // 3. 4K 跨笔撞水 + 松烟沉墨颗粒
+    let t2 = Instant::now();
+    let r_gran = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_4k_ink",
+            "brush": "maobi-jianhao",
+            "points": [
+                [800.0, 600.0, 0.96, 0.5, 0.2],
+                [1000.0, 620.0, 0.72, 0.5, 0.2],
+                [1220.0, 650.0, 0.35, 0.4, 0.15],
+                [1420.0, 690.0, 0.08, 0.4, 0.15],
+            ],
+            "size": 34.0,
+            "color": "nongmo",
+            "ink_type": "songyan",
+            "wet_ink": {"water": 0.82, "bleed_radius_px": 10.0, "po_mo": "zhuang_shui"},
+            "preview": false,
+            "wait_for_render": false,
+        }),
+    )
+    .expect("4K zhuang_shui + songyan stroke");
+    assert_eq!(r_gran["ok"], true);
+    let stroke_ms = t2.elapsed().as_secs_f64() * 1000.0;
+
+    // 4. 4K 中式立轴装裱（跳过透明画心 + 多线程）
+    let t3 = Instant::now();
+    let mount = call_tool(
+        &mut ws,
+        &doc_id,
+        "chinese_mount",
+        &json!({
+            "format": "lizhou",
+            "wait_for_render": false,
+        }),
+    )
+    .expect("4K chinese_mount");
+    assert_eq!(mount["ok"], true);
+    let mount_ms = t3.elapsed().as_secs_f64() * 1000.0;
+
+    eprintln!(
+        "[4K Extended Ink Perf] paper_4k={paper_ms:.1}ms, wash_1200x800={wash_ms:.1}ms, zhuangshui_songyan={stroke_ms:.1}ms, mount_4k={mount_ms:.1}ms"
+    );
+    assert!(paper_ms < 4000.0, "4K paper too slow: {paper_ms:.1}ms");
+    assert!(wash_ms < 4000.0, "4K wash too slow: {wash_ms:.1}ms");
+    assert!(stroke_ms < 3000.0, "4K stroke too slow: {stroke_ms:.1}ms");
+    assert!(mount_ms < 3000.0, "4K mount too slow: {mount_ms:.1}ms");
+
+    // 5. 针尖出锋收尖验收：size=34 从 p=0.96 收至 p=0.08（带侧锋 tilt），尾端宽度应显著窄于中腹（< 30% 中腹宽）
+    let (mut ws2, doc2) = setup_doc(512, 256, json!({"r": 250, "g": 246, "b": 238, "a": 255}));
+    call_tool(
+        &mut ws2,
+        &doc2,
+        "create_layer",
+        &json!({"layer_id": "L_leaf", "name": "竹叶收尖"}),
+    )
+    .expect("L_leaf");
+    call_tool(
+        &mut ws2,
+        &doc2,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_leaf",
+            "brush": "maobi-jianhao",
+            "points": [
+                [60.0, 128.0, 0.96, 0.55, 0.25],
+                [160.0, 128.0, 0.85, 0.55, 0.25],
+                [280.0, 128.0, 0.45, 0.55, 0.25],
+                [380.0, 128.0, 0.16, 0.55, 0.25],
+                [440.0, 128.0, 0.08, 0.55, 0.25],
+            ],
+            "size": 34.0,
+            "color": "#1A1B1E",
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("bamboo leaf stroke");
+    let (rw, rh, px) = ws2
+        .render_region_raw(&doc2, yanshi_core::Bbox::new(0.0, 0.0, 512.0, 256.0))
+        .expect("render");
+    let (w, h) = (rw as usize, rh as usize);
+    let col_ink_height = |x: usize| -> usize {
+        let mut min_y = h;
+        let mut max_y = 0usize;
+        for y in 0..h {
+            let off = (y * w + x) * 4;
+            let lum = 0.299 * f64::from(px[off])
+                + 0.587 * f64::from(px[off + 1])
+                + 0.114 * f64::from(px[off + 2]);
+            if lum < 210.0 {
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+        if max_y >= min_y {
+            max_y - min_y + 1
+        } else {
+            0
+        }
+    };
+    let belly_h = col_ink_height(150);
+    let tail_h = col_ink_height(435);
+    eprintln!("[Needle Tip Taper] size=34 belly_h={belly_h}px, tail_h(p=0.08)={tail_h}px");
+    assert!(
+        belly_h >= 12,
+        "expected broad bamboo leaf belly (>=12px), got {belly_h}px"
+    );
+    assert!(
+        tail_h > 0 && tail_h <= 8 && (tail_h as f64) < (belly_h as f64) * 0.35,
+        "expected needle-like tail (<=8px and <35% of belly), got tail_h={tail_h}px vs belly_h={belly_h}px"
+    );
+}
