@@ -64,6 +64,11 @@ pub(super) fn write_new_document(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             ))
         }
     };
+    // Creating a fresh document is allowed from any session; touching an
+    // existing cross-document target (open / create / reset) needs scope.
+    if ctx.workspace.document_exists(&doc_id) {
+        crate::ensure_doc_scope(&ctx.doc_id, ctx.role, &doc_id)?;
+    }
     let mut reset_deleted = false;
     if mode != "open"
         && ctx.workspace.document_exists(&doc_id)

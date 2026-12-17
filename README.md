@@ -15,7 +15,7 @@
 running as WebAssembly in your browser. No install, nothing to set up.
 
 <table>
-<tr><td><a href="web/showcase/painting-anime-girl.mp4"><img src="web/showcase/painting-anime-girl.webp" alt="Anime girl — painting in progress" width="100%"></a></td><td><a href="web/showcase/painting-classical.mp4"><img src="web/showcase/painting-classical.webp" alt="Classical oil painting — painting in progress" width="100%"></a></td><td><a href="web/showcase/painting-portrait.mp4"><img src="web/showcase/painting-portrait.webp" alt="Realistic portrait — painting in progress" width="100%"></a></td></tr>
+<tr><td><a href="web/showcase/painting-summer-girl.mp4"><img src="web/showcase/painting-summer-girl.webp" alt="Anime girl in a summer dress — painting in progress" width="100%"></a></td><td><a href="web/showcase/painting-white-dress.mp4"><img src="web/showcase/painting-white-dress.webp" alt="Classical oil painting, woman in a white dress — painting in progress" width="100%"></a></td><td><a href="web/showcase/painting-teal-portrait.mp4"><img src="web/showcase/painting-teal-portrait.webp" alt="Realistic portrait on teal — painting in progress" width="100%"></a></td></tr>
 </table>
 
 <p align="center"><em>Painted stroke by stroke by an AI agent driving this engine's own MCP tools. Click for the full video.</em></p>

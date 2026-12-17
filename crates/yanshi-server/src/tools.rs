@@ -875,6 +875,20 @@ impl ToolRegistry {
                 )),
             ));
         };
+        // Export failure must not leave a stale target file behind, whichever
+        // gate rejects the call (read-only, role, argument validation, doc
+        // scope, or the export itself). The per-tool guards only run once
+        // dispatch reaches the tool, so the guard lives here, before every
+        // rejection path. Only paths that pass the output sandbox are
+        // armed; an out-of-sandbox path is never deleted.
+        let mut export_guard = match spec.name {
+            "export_project" | "export_png" | "export_svg" => args
+                .get("path")
+                .and_then(Value::as_str)
+                .and_then(|raw| guarded_output_path(ctx, raw).ok())
+                .map(|path| DeleteTargetOnFailure::new(Some(path))),
+            _ => None,
+        };
         if spec.mutating && ctx.workspace.is_read_only() {
             return error_response(&err_detail!(
                 PermissionDenied,
@@ -973,6 +987,11 @@ impl ToolRegistry {
                 &ctx.doc_id,
                 format!("tool {name} 失败：{code} {detail}"),
             );
+        }
+        if response.get("ok").and_then(Value::as_bool) == Some(true) {
+            if let Some(guard) = &mut export_guard {
+                guard.disarm();
+            }
         }
         response
     }
@@ -1609,9 +1628,15 @@ fn region_of(result: &CommitResult) -> Option<Bbox> {
         .map(|b| Bbox::new(b[0], b[1], b[2].max(1.0), b[3].max(1.0)))
 }
 fn dispatch(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
-    if let Some(target_doc) = args.get("doc_id").and_then(Value::as_str) {
-        if !target_doc.is_empty() {
-            crate::ensure_doc_scope(&ctx.doc_id, ctx.role, target_doc)?;
+    // new_document's doc_id names the canvas to create, not an existing
+    // document to access: creating a fresh document must not need an owner
+    // token. Opening/resetting an existing cross-document target is scope
+    // checked inside write_new_document.
+    if spec.name != "new_document" {
+        if let Some(target_doc) = args.get("doc_id").and_then(Value::as_str) {
+            if !target_doc.is_empty() {
+                crate::ensure_doc_scope(&ctx.doc_id, ctx.role, target_doc)?;
+            }
         }
     }
     let started = std::time::Instant::now();
@@ -2245,6 +2270,51 @@ mod audit_security_regression_tests {
             json!(false),
             "import_project must reject /etc/passwd: {i_res}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn editor_creates_new_document_but_cannot_open_existing_cross_document() {
+        let root = temp_root("new_doc_scope");
+        let mut ws = Workspace::with_file_store(&root, DocumentSettings::default()).unwrap();
+        ws.create_document(NewDocument::new("doc1", 64, 64), "human:1", "s1")
+            .unwrap();
+        ws.create_document(NewDocument::new("doc2", 64, 64), "human:1", "s1")
+            .unwrap();
+        let registry = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut ws, "doc1", "human:1", "s1")
+            .with_role(crate::token::Role::Editor);
+        // Creating a fresh canvas from another document's session is allowed
+        // and the receipt reports the session document and how to switch.
+        let made = registry.call(
+            &mut ctx,
+            "new_document",
+            &json!({"doc_id": "doc3", "width": 640, "height": 480}),
+        );
+        assert_eq!(made["ok"], json!(true), "new_document doc3: {made}");
+        assert_eq!(made["width"], json!(640));
+        assert_eq!(made["session_document"], json!("doc1"));
+        assert!(made["next"]
+            .as_str()
+            .is_some_and(|next| next.contains("doc3")));
+        assert!(made["default_layer"]
+            .as_str()
+            .is_some_and(|layer| !layer.is_empty()));
+        // Opening an existing cross-document target still needs owner scope.
+        let opened = registry.call(&mut ctx, "new_document", &json!({"doc_id": "doc2"}));
+        assert_eq!(opened["ok"], json!(false), "open doc2: {opened}");
+        assert_eq!(opened["error_code"], json!("permission_denied"));
+        // A scope-rejected export must not leave the stale target behind.
+        let stale = root.join("exports").join("stale.yanshi");
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(&stale, "old export").unwrap();
+        let exported = registry.call(
+            &mut ctx,
+            "export_project",
+            &json!({"path": stale.display().to_string(), "doc_id": "doc_nope"}),
+        );
+        assert_eq!(exported["ok"], json!(false), "export doc_nope: {exported}");
+        assert!(!stale.exists(), "failed export left stale target behind");
         let _ = std::fs::remove_dir_all(&root);
     }
 

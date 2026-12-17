@@ -383,12 +383,12 @@ const P2_TOOL_SPECS = {
   auto_retouch: [1, [["layer_id","s",0],["strength","n",0],["groups","a",0],["dry_run","b",0],["force","b",0]]],
   bake_document: [1, [["allow_rasterize_editable","b",0],["allow_clip_off_canvas","b",0],["flatten_mask","b",0]]],
   bake_layer: [1, [["layer_id","s",1],["allow_rasterize_editable","b",0],["allow_clip_off_canvas","b",0],["flatten_mask","b",0]]],
-  batch: [1, [["calls","a",1],["preview_every_n_strokes","n",0],["preview_interval_ms","n",0],["preview","b",0],["message","s",0],["silent","b",0],["slim_receipt","b",0],["wait_for_render","b",0],["validate_only","b",0]]],
+  batch: [1, [["calls","a",1],["preview_every_n_strokes","n",0],["preview_interval_ms","n",0],["preview","b",0],["message","s",0],["silent","b",0],["slim_receipt","b",0],["wait_for_render","b",0],["validate_only","b",0],["atomic","b",0]]],
   begin_changeset: [0, []],
   begin_transaction: [0, []],
   blob_gc: [1, [["dry_run","b",0],["confirm","b",0],["ttl_days","n",0],["demote","b",0]]],
   brush_preview: [0, [["brush","s",1],["size","n",0],["color","x",0],["points","a",0],["color_to","x",0],["color_space","s",0],["smooth","b",0],["opacity","n",0],["hardness","n",0],["background","x",0],["read_canvas","b",0],["brush_params","o",0],["include_image","b",0],["output_path","s",0],["return_image","b",0],["max_px","n",0]]],
-  brush_stroke: [1, [["brush_params","o",0],["hand_tremor","n",0],["speed_ink","n",0],["color_breath","n",0],["paint_push","n",0],["pressure_shape","n",0],["stroke_taper","n",0],["dry_brush","n",0],["edge_soft","n",0],["tilt_shade","n",0],["scatter_texture","n",0],["edge","s",0],["pressure_shape","n",0],["path_guide","o",0],["stroke_taper","n",0],["preview","b",0],["wait_for_render","b",0],["sensors","o",0],["layer_id","s",1],["symmetry","s",0],["anchor_mode","s",0],["grid_spacing","n",0],["humanize","b",0],["pressure_curve","s",0],["dwell","n",0],["tremor","n",0],["tremor_seed","i",0],["glaze","b",0],["glaze_passes","i",0],["brush","s",1],["points","a",1],["size","n",0],["color","x",0],["color_mixing","s",0],["color_to","x",0],["color_space","s",0],["opacity","n",0],["hardness","n",0],["smooth","b",0],["object_id","s",0],["style","s",0],["clip_to_selection","s",0],["label","s",0],["group_id","s",0],["override_mode","s",0],["protect_highlights","n",0],["ink_load","o",0],["color_gradient","o",0],["ink_tone","s",0],["wet_ink","x",0],["paper_type","s",0],["po_mo","s",0],["dry_wetness","b",0],["bristle_split","x",0],["calligraphy","s",0]]],
+  brush_stroke: [1, [["brush_params","o",0],["hand_tremor","n",0],["speed_ink","n",0],["color_breath","n",0],["paint_push","n",0],["pressure_shape","n",0],["stroke_taper","n",0],["dry_brush","n",0],["edge_soft","n",0],["tilt_shade","n",0],["scatter_texture","n",0],["edge","s",0],["pressure_shape","n",0],["path_guide","o",0],["stroke_taper","n",0],["preview","b",0],["wait_for_render","b",0],["sensors","o",0],["layer_id","s",1],["symmetry","s",0],["anchor_mode","s",0],["grid_spacing","n",0],["humanize","b",0],["pressure_curve","s",0],["dwell","n",0],["tremor","n",0],["tremor_seed","i",0],["glaze","b",0],["glaze_passes","i",0],["brush","s",1],["points","a",1],["size","n",0],["color","x",0],["color_mixing","s",0],["color_to","x",0],["color_space","s",0],["opacity","n",0],["hardness","n",0],["smooth","b",0],["object_id","s",0],["style","s",0],["clip_to_selection","s",0],["label","s",0],["group_id","s",0],["override_mode","s",0],["protect_highlights","n",0],["protect_highlights_scope","s",0],["min_dab_guarantee","b",0],["depletion","n",0],["pickup_color","x",0],["canvas_tooth_map","x",0],["ink_load","o",0],["color_gradient","o",0],["ink_tone","s",0],["wet_ink","x",0],["paper_type","s",0],["po_mo","s",0],["dry_wetness","b",0],["bristle_split","x",0],["calligraphy","s",0]]],
   calibrate: [1, [["size","n",0],["points","x",0],["tolerance","n",0],["layer_id","s",0],["cleanup","b",0]]],
   cancel_job: [0, [["job_id","s",1]]],
   cancel_operation: [0, [["doc_id","s",0]]],
@@ -435,11 +435,11 @@ const P2_TOOL_SPECS = {
   estimate_dehaze: [0, []],
   explain_tool: [0, [["name","s",0],["tool","s",0]]],
   export_book_pngs: [0, [["doc_ids","x",1],["dir","s",1]]],
-  export_png: [0, [["path","s",1],["region","x",0],["lod","i",0],["width","i",0],["height","i",0],["max_edge","i",0],["filter","s",0],["deterministic","b",0],["layer_id","s",0],["return_image","b",0],["max_px","n",0]]],
+  export_png: [0, [["path","s",1],["region","x",0],["lod","i",0],["width","i",0],["height","i",0],["max_edge","i",0],["filter","s",0],["deterministic","b",0],["layer_id","s",0],["format","s",0],["quality","i",0],["return_image","b",0],["max_px","n",0]]],
   export_project: [0, [["path","s",0],["doc_id","s",0],["include_bitmaps","b",0],["blob_bundle_mode","s",0]]],
   export_psd_layers: [0, [["filename","s",0],["output_path","s",0]]],
   export_svg: [0, [["path","s",1],["validate","b",0],["flatten_opacity","b",0]]],
-  export_timelapse: [0, [["path","s",1],["doc_id","s",0],["fps","i",0],["frame_every","i",0],["duration_sec","n",0],["width","i",0],["crf","i",0],["max_frames","i",0],["async","b",0],["timeline_segments","a",0],["easing","s",0],["hold_end_sec","n",0],["resume_from_frame","i",0],["show_cursor","b",0]]],
+  export_timelapse: [0, [["path","s",1],["doc_id","s",0],["fps","i",0],["frame_every","i",0],["duration_sec","n",0],["width","i",0],["crf","i",0],["max_frames","i",0],["async","b",0],["timeline_segments","a",0],["easing","s",0],["hold_end_sec","n",0],["resume_from_frame","i",0],["show_cursor","b",0],["cursor_style","s",0],["resume","s",0],["streaming","b",0],["progress_file","s",0]]],
   extend_canvas: [1, [["margins","o",1]]],
   fill: [1, [["label","s",0],["group_id","s",0],["layer_id","s",1],["data","o",1],["object_id","s",0]]],
   fill_region: [1, [["layer_id","s",1],["shape","o",1],["feather","n",0],["color","x",0],["opacity","n",0],["texture","x",0]]],
@@ -534,7 +534,7 @@ const P2_TOOL_SPECS = {
   reorder_layers: [1, [["order","a",1]]],
   reorder_objects: [1, [["layer_id","s",1],["order","a",1]]],
   replace_object_data: [1, [["object_id","s",1],["data","o",1],["type","s",0]]],
-  replay_jsonl: [1, [["path","s",1],["silent","b",0],["wait_for_render","b",0],["stop_on_error","b",0],["flush_every","i",0],["compact_intermediate","b",0],["progress_file","s",0]]],
+  replay_jsonl: [1, [["path","s",1],["silent","b",0],["wait_for_render","b",0],["stop_on_error","b",0],["flush_every","i",0],["compact_intermediate","b",0],["progress_file","s",0],["max_lines","i",0],["max_seconds","i",0]]],
   resample: [1, [["object_id","s",1],["width","i",0],["height","i",0],["scale","n",0],["filter","s",0]]],
   resize_canvas_bounds: [1, [["width","i",1],["height","i",1]]],
   resolve_annotation: [0, [["annotation_id","s",1],["atom_id","s",0]]],
@@ -6816,6 +6816,22 @@ async function withKernel(doc, fn) {
       }
       const exDeterministic = body.deterministic === true;
       const exWantsImage = exReturn.value;
+      if (body.format !== undefined && body.format !== null && body.format !== "png") {
+        return p2ToolFailure(501, "not_implemented_locally",
+          "本地 export_png 只有 PNG 编码器 ⇒ format=" + JSON.stringify(body.format)
+          + " 本地不支持（不会静默回 PNG）；请去掉 format，或在联网（服务端）模式下导出");
+      }
+      if (body.quality !== undefined && body.quality !== null) {
+        const rawQuality = body.quality;
+        if (typeof rawQuality !== "number" || !Number.isInteger(rawQuality)
+            || rawQuality < 1 || rawQuality > 100) {
+          return p2Bad("quality 必须是 1..=100 的整数（仅 format=jpeg 时生效），得到 "
+                       + JSON.stringify(rawQuality));
+        }
+        return p2ToolFailure(501, "not_implemented_locally",
+          "quality 只对 JPEG 生效，本地 export_png 只有 PNG 编码器 ⇒ 本地不支持"
+          + "（不会静默忽略）；请去掉 quality，或在联网（服务端）模式下导出");
+      }
       if (body.layer_id !== undefined && body.layer_id !== null) {
         return p2Bad("本地内核的 render_region_png 没有图层参数 ⇒ 按层导出本地暂不支持（请先用 get_state 确认要导出的层）");
       }
@@ -7977,6 +7993,16 @@ async function withKernel(doc, fn) {
         return p2Bad("slim_receipt 必须是布尔值，得到 " + JSON.stringify(slimRaw));
       }
       const slimReceipt = slimRaw === true;
+      if (body.atomic !== undefined && body.atomic !== null
+          && typeof body.atomic !== "boolean") {
+        return p2Bad("atomic 必须是布尔值，得到 " + JSON.stringify(body.atomic));
+      }
+      if (body.atomic === true) {
+        return p2ToolFailure(501, "not_implemented_locally",
+          "本地 batch 没有 changeset 回滚 ⇒ atomic:true 本地不支持"
+          + "（一个子调用都未执行，不会静默降级成非原子）；"
+          + "请去掉 atomic，或在联网（服务端）模式下运行");
+      }
       const results = [];
       for (let i = 0; i < calls.length; i++) {
         const call = calls[i] || {};
@@ -8320,6 +8346,33 @@ async function withKernel(doc, fn) {
     }
 
     if (path === "/api/tools/brush_stroke" || path === "/api/tools/draw_stroke") {
+      const unsupportedStroke = [];
+      if (body.protect_highlights_scope !== undefined
+          && body.protect_highlights_scope !== null
+          && body.protect_highlights_scope !== "painted_only") {
+        unsupportedStroke.push("protect_highlights_scope");
+      }
+      if (body.min_dab_guarantee === true) unsupportedStroke.push("min_dab_guarantee");
+      if (body.depletion !== undefined && body.depletion !== null
+          && Number(body.depletion) !== 0) {
+        unsupportedStroke.push("depletion");
+      }
+      if (body.pickup_color !== undefined && body.pickup_color !== null
+          && body.pickup_color !== false && Number(body.pickup_color) !== 0) {
+        unsupportedStroke.push("pickup_color");
+      }
+      const tooth = body.canvas_tooth_map;
+      if (tooth !== undefined && tooth !== null && tooth !== "none"
+          && !(typeof tooth === "object" && !Array.isArray(tooth)
+               && (tooth.preset === undefined || tooth.preset === "none"))) {
+        unsupportedStroke.push("canvas_tooth_map");
+      }
+      if (unsupportedStroke.length > 0) {
+        return p2ToolFailure(501, "not_implemented_locally",
+          "本地 brush_stroke 内核路径不转发 " + unsupportedStroke.join("、")
+          + " ⇒ 没有写入任何原子（不会静默降级）；"
+          + "请去掉这些参数，或在联网（服务端）模式下使用");
+      }
       const d = (body && body.data) || {};
       body = Object.assign({}, body, {
         points: d.points != null ? d.points : body.points,

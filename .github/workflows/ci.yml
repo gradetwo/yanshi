@@ -468,7 +468,10 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     strategy:
-      fail-fast: true
+      # fail-fast cancelled the remaining shards whenever one shard went
+      # red, so their verdicts stayed unknown run after run. Let every
+      # shard finish and report.
+      fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     steps:
