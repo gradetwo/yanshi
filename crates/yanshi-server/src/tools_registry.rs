@@ -950,7 +950,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("po_mo", String, false, "破墨/积墨模式：auto / nong_po_dan（浓破淡）/ dan_po_nong（淡破浓）/ shui_po_mo（水破墨）/ ji_mo（积墨）"),
             param!("dry_wetness", Boolean, false, "为 true 时先烘干该层湿度场再落笔（适合传统积墨干后叠画）"),
             param!("bristle_split", Any, false, "多股笔毛开叉飞白：布尔、0..1 强度或 {count?: 5..12, split?: 0..1, dry_threshold?: 0..1}"),
-            param!("calligraphy", String, false, "书法运笔起收笔动态：cangfeng（藏锋顿挫）/ lufeng（露锋出尖）/ huifeng（回锋）/ standard"),
+            param!("calligraphy", String, false, "书法运笔起收笔动态：cangfeng（藏锋顿挫）/ lufeng（露锋出尖）/ huifeng（回锋）/ kaishu（楷书方折）/ xingshu（行书连笔牵丝）/ standard"),
             param!("ink_dip", Any, false, "会话级砚台蘸墨连续耗墨状态机：dip（重新蘸墨）/ continue（连笔自然由饱墨→润墨→渴笔→飞白）/ reset，或 {mode, strokes_per_dip?}"),
             param!("ink_type", String, false, "墨品与颜料颗粒属性：songyan（松烟沉墨）/ youyan（油烟乌亮）/ mineral（矿物石色颗粒）/ plant（透明草色）"),
             param!("water_brush", Boolean, false, "清水推染笔模式（true 时不带新色，温和推开/冲淡目标层已有湿墨与颜料，适合工笔分染与撞水）"),

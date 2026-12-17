@@ -2188,3 +2188,65 @@ fn v4_4_end_to_end_crisp_edge_chisel_wet_merge_paper_and_substroke() {
         "AT-3: ink_wet_merge intersection alpha ({merge_alpha}) should be lighter than ink_multiply ({mul_alpha})"
     );
 }
+
+#[test]
+fn v4_4_calligraphy_shufa_modes_and_pomo_sharpness() {
+    let (mut ws, doc_id) = setup_doc(320, 320, json!({"r": 248, "g": 244, "b": 232, "a": 255}));
+
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "shufa", "paper_type": "xuan_raw" }),
+    )
+    .expect("create shufa layer");
+
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "shufa",
+            "brush": "maobi-shufa",
+            "bristle_physics": true,
+            "calligraphy": "kaishu",
+            "size": 18.0,
+            "color": "#141414",
+            "opacity": 0.85,
+            "wet_ink": { "water": 0.52, "evolve_steps": 3 },
+            "points": [[40, 80, 0.82], [180, 80, 0.78], [180, 210, 0.84]]
+        }),
+    )
+    .expect("kaishu stroke");
+
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "shufa",
+            "brush": "maobi-shufa",
+            "bristle_physics": true,
+            "calligraphy": "xingshu",
+            "size": 14.0,
+            "color": "#181818",
+            "opacity": 0.80,
+            "wet_ink": { "water": 0.48, "pomo_core_sharpness": 0.85, "contain_in_wet_region": false, "evolve_steps": 3 },
+            "points": [[60, 150, 0.75], [140, 140, 0.65], [240, 185, 0.35]]
+        }),
+    )
+    .expect("xingshu stroke");
+
+    let (_, _, rgba) = ws
+        .render_region_layer_rgba(
+            &doc_id,
+            yanshi_core::Bbox::new(0.0, 0.0, 320.0, 320.0),
+            "shufa",
+        )
+        .expect("render shufa");
+    let inked = rgba.chunks_exact(4).filter(|p| p[3] > 30).count();
+    assert!(
+        inked > 2500,
+        "calligraphy kaishu + xingshu should deposit substantial ink, inked={inked}"
+    );
+}

@@ -86,6 +86,8 @@ pub struct InkStrokeRequest<'a> {
     pub corner_angle_deg: f32,
     /// V4.4 水痕边线深浅覆盖（`None` 时沿用全局 `step_params.coffee_ring_strength`）。
     pub edge_darkening: Option<f32>,
+    /// V4.4 破墨核保形强度（来自 `wet_ink.pomo_core_sharpness`，0..1，默认 0.0）。
+    pub pomo_core_sharpness: f32,
 }
 
 impl Default for InkStrokeRequest<'_> {
@@ -121,6 +123,7 @@ impl Default for InkStrokeRequest<'_> {
             spline_tension: 0.0,
             corner_angle_deg: 35.0,
             edge_darkening: None,
+            pomo_core_sharpness: 0.0,
         }
     }
 }
@@ -221,6 +224,7 @@ impl InkPhysicsWorld {
         if let Some(ed) = req.edge_darkening {
             params.coffee_ring_strength = (ed * 3.0).clamp(0.0, 1.2);
         }
+        params.pomo_core_sharpness = req.pomo_core_sharpness.clamp(0.0, 1.0);
 
         let mut temp_res = if req.use_reservoir {
             self.reservoirs
@@ -340,6 +344,7 @@ impl InkPhysicsWorld {
         if let Some(ed) = req.edge_darkening {
             params.coffee_ring_strength = (ed * 3.0).clamp(0.0, 1.2);
         }
+        params.pomo_core_sharpness = req.pomo_core_sharpness.clamp(0.0, 1.0);
 
         let mut temp_res = if req.use_reservoir {
             self.reservoirs

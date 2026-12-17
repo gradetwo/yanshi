@@ -1346,6 +1346,10 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .get("edge_darkening")
                     .and_then(Value::as_f64)
                     .map(|v| v as f32),
+                pomo_core_sharpness: meta
+                    .get("pomo_core_sharpness")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
             };
             world.apply_stroke(&req);
         }

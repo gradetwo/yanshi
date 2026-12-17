@@ -218,6 +218,8 @@ pub struct FluidStepParams {
     pub wet_gate_lo: f32,
     pub wet_gate_hi: f32,
     pub coffee_ring_strength: f32,
+    /// V4.4 破墨核保形强度（0..1）：抑制均匀高斯糊化、保留纤维毛刺渗化并严禁穿透笔锋锁边。
+    pub pomo_core_sharpness: f32,
 }
 
 impl Default for FluidStepParams {
@@ -227,6 +229,7 @@ impl Default for FluidStepParams {
             wet_gate_lo: 0.04,
             wet_gate_hi: 0.20,
             coffee_ring_strength: 0.18,
+            pomo_core_sharpness: 0.0,
         }
     }
 }
@@ -302,23 +305,25 @@ pub fn deposit_stroke_to_layer_full(
             let lx1 = (r.x1 - ox).min(TILE_SIZE as i32) as usize;
             let ly1 = (r.y1 - oy).min(TILE_SIZE as i32) as usize;
 
-            let mut touched = false;
-            'scan: for ly in ly0..ly1 {
-                let by = (oy + ly as i32 - r.y0) as usize * rw;
-                for lx in lx0..lx1 {
-                    let bx = (ox + lx as i32 - r.x0) as usize;
-                    let bidx = by + bx;
-                    if buf.water[bidx] > 1e-5
-                        || buf.pigment_mass[bidx] > 1e-5
-                        || buf.edge_barrier[bidx] > 1e-4
-                    {
-                        touched = true;
-                        break 'scan;
+            let has_eb = buf.has_edge_barrier;
+            if layer.fluid_tiles.get(coord).is_none() {
+                let mut touched = false;
+                'scan: for ly in ly0..ly1 {
+                    let by = (oy + ly as i32 - r.y0) as usize * rw;
+                    for lx in lx0..lx1 {
+                        let bidx = by + (ox + lx as i32 - r.x0) as usize;
+                        if buf.water[bidx] > 1e-5
+                            || buf.pigment_mass[bidx] > 1e-5
+                            || (has_eb && buf.edge_barrier[bidx] > 1e-4)
+                        {
+                            touched = true;
+                            break 'scan;
+                        }
                     }
                 }
-            }
-            if !touched {
-                continue;
+                if !touched {
+                    continue;
+                }
             }
 
             let alum_tile = layer.alum_tiles.get(coord);
@@ -341,7 +346,7 @@ pub fn deposit_stroke_to_layer_full(
                     let bidx = by + bx;
                     let w = buf.water[bidx];
                     let m = buf.pigment_mass[bidx];
-                    let eb = buf.edge_barrier[bidx];
+                    let eb = if has_eb { buf.edge_barrier[bidx] } else { 0.0 };
                     if w <= 1e-5 && m <= 1e-5 && eb <= 1e-4 {
                         continue;
                     }
@@ -1149,6 +1154,7 @@ fn step_single_tile(
                     }
 
                     if has_wet_gate {
+                        let pomo_sharp = params.pomo_core_sharpness.clamp(0.0, 1.0);
                         if wg_i > 0.5
                             && mi > 1e-4
                             && wi > params.wet_gate_hi
@@ -1157,36 +1163,51 @@ fn step_single_tile(
                             && conc_i > conc_j + 0.04
                         {
                             let b_trans = if has_barrier {
-                                barrier_transmission(bar_i, bar_j, wj)
+                                if bar_j >= 200 || bar_i >= 200 {
+                                    0.0
+                                } else {
+                                    barrier_transmission(bar_i, bar_j, wj)
+                                }
                             } else {
                                 1.0
                             };
-                            let inv_l = if dx != 0 && dy != 0 {
-                                0.707_106_77
-                            } else {
-                                1.0
-                            };
-                            let align_i = ((dx as f32 * cos_c[cidx_i] + dy as f32 * sin_c[cidx_i])
-                                * inv_l)
-                                .abs();
-                            let gate = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wj);
-                            let vein = xuan_fiber_vein(
-                                gx + dx as i32,
-                                gy + dy as i32,
-                                align_i,
-                                aniso,
-                                seed,
-                            );
-                            let fick = ((conc_i - conc_j)
-                                * gamma_i
-                                * gate
-                                * vein
-                                * b_trans
-                                * w_nb
-                                * dt
-                                * 0.95)
-                                .min(mi * 0.22);
-                            jp_out_pair += fick;
+                            if b_trans > 1e-4 {
+                                let inv_l = if dx != 0 && dy != 0 {
+                                    0.707_106_77
+                                } else {
+                                    1.0
+                                };
+                                let align_i = ((dx as f32 * cos_c[cidx_i]
+                                    + dy as f32 * sin_c[cidx_i])
+                                    * inv_l)
+                                    .abs();
+                                let gate = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wj);
+                                let vein = xuan_fiber_vein(
+                                    gx + dx as i32,
+                                    gy + dy as i32,
+                                    align_i,
+                                    aniso,
+                                    seed,
+                                );
+                                let core_damp = if pomo_sharp > 0.01 {
+                                    let non_align = 1.0 - align_i * align_i;
+                                    (1.0 - 0.62 * pomo_sharp * non_align)
+                                        * (1.0 - 0.28 * pomo_sharp)
+                                } else {
+                                    1.0
+                                };
+                                let fick = ((conc_i - conc_j)
+                                    * gamma_i
+                                    * gate
+                                    * vein
+                                    * core_damp
+                                    * b_trans
+                                    * w_nb
+                                    * dt
+                                    * 0.95)
+                                    .min(mi * (0.22 - 0.08 * pomo_sharp));
+                                jp_out_pair += fick;
+                            }
                         }
                         if wg_j > 0.5
                             && mj > 1e-4
@@ -1196,33 +1217,47 @@ fn step_single_tile(
                             && conc_j > conc_i + 0.04
                         {
                             let b_trans = if has_barrier {
-                                barrier_transmission(bar_j, bar_i, wi)
+                                if bar_i >= 200 || bar_j >= 200 {
+                                    0.0
+                                } else {
+                                    barrier_transmission(bar_j, bar_i, wi)
+                                }
                             } else {
                                 1.0
                             };
-                            let cidx_j = (nhy >> 2).min(COARSE_W - 1) * COARSE_W
-                                + (nhx >> 2).min(COARSE_W - 1);
-                            let inv_l = if dx != 0 && dy != 0 {
-                                0.707_106_77
-                            } else {
-                                1.0
-                            };
-                            let align_j = (((-dx) as f32 * cos_c[cidx_j]
-                                + (-dy) as f32 * sin_c[cidx_j])
-                                * inv_l)
-                                .abs();
-                            let gate = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wi);
-                            let vein = xuan_fiber_vein(gx, gy, align_j, aniso, seed);
-                            let fick = ((conc_j - conc_i)
-                                * gamma_j
-                                * gate
-                                * vein
-                                * b_trans
-                                * w_nb
-                                * dt
-                                * 0.95)
-                                .min(mj * 0.22);
-                            jp_in_pair += fick;
+                            if b_trans > 1e-4 {
+                                let cidx_j = (nhy >> 2).min(COARSE_W - 1) * COARSE_W
+                                    + (nhx >> 2).min(COARSE_W - 1);
+                                let inv_l = if dx != 0 && dy != 0 {
+                                    0.707_106_77
+                                } else {
+                                    1.0
+                                };
+                                let align_j = (((-dx) as f32 * cos_c[cidx_j]
+                                    + (-dy) as f32 * sin_c[cidx_j])
+                                    * inv_l)
+                                    .abs();
+                                let gate = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wi);
+                                let vein = xuan_fiber_vein(gx, gy, align_j, aniso, seed);
+                                let core_damp = if pomo_sharp > 0.01 {
+                                    let non_align = 1.0 - align_j * align_j;
+                                    (1.0 - 0.62 * pomo_sharp * non_align)
+                                        * (1.0 - 0.28 * pomo_sharp)
+                                } else {
+                                    1.0
+                                };
+                                let fick = ((conc_j - conc_i)
+                                    * gamma_j
+                                    * gate
+                                    * vein
+                                    * core_damp
+                                    * b_trans
+                                    * w_nb
+                                    * dt
+                                    * 0.95)
+                                    .min(mj * (0.22 - 0.08 * pomo_sharp));
+                                jp_in_pair += fick;
+                            }
                         }
                     }
 

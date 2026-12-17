@@ -555,10 +555,72 @@ fn execute_v4_physics_stroke_inner(
             .and_then(Value::as_str)
             .or(po_mo_str),
     );
-    let po_mo_wet_gate = matches!(po_mo_str, Some("nong_po_dan" | "dan_po_nong"))
+    let default_wet_gate = matches!(po_mo_str, Some("nong_po_dan" | "dan_po_nong"))
         || advection_mode != AdvectionMode::Normal;
-    let entry_style = EntryStyle::parse(args.get("entry_style").and_then(Value::as_str));
-    let exit_style = ExitStyle::parse(args.get("exit_style").and_then(Value::as_str));
+    let po_mo_wet_gate = args
+        .get("wet_ink")
+        .and_then(|v| v.get("contain_in_wet_region"))
+        .and_then(Value::as_bool)
+        .unwrap_or(default_wet_gate);
+    // V4.4 书法快捷语义直通物理参数（不覆盖用户显式传入值）
+    let callig_preset = args
+        .get("calligraphy")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+    let (def_entry, def_exit, def_pivot, def_ceil, def_crisp, def_tension) =
+        match callig_preset.as_deref() {
+            Some("cangfeng" | "藏锋") => (
+                EntryStyle::CangFeng,
+                ExitStyle::HuiFeng,
+                0.55f32,
+                0.78f32,
+                0.72f32,
+                0.0f32,
+            ),
+            Some("huifeng" | "回锋") => (
+                EntryStyle::CangFeng,
+                ExitStyle::HuiFeng,
+                0.50,
+                0.78,
+                0.70,
+                0.0,
+            ),
+            Some("lufeng" | "露锋") => (
+                EntryStyle::LuFeng,
+                ExitStyle::ChuFeng,
+                0.35,
+                0.78,
+                0.65,
+                0.0,
+            ),
+            Some("kaishu" | "楷书") => (
+                EntryStyle::CangFeng,
+                ExitStyle::HuiFeng,
+                0.68,
+                0.78,
+                0.78,
+                0.0,
+            ),
+            Some("xingshu" | "行书" | "caoshu" | "草书") => (
+                EntryStyle::LuFeng,
+                ExitStyle::ChuFeng,
+                0.45,
+                0.75,
+                0.60,
+                0.55,
+            ),
+            _ => (EntryStyle::Default, ExitStyle::Default, 0.0, 0.0, 0.0, 0.0),
+        };
+    let entry_style = if args.get("entry_style").is_some() {
+        EntryStyle::parse(args.get("entry_style").and_then(Value::as_str))
+    } else {
+        def_entry
+    };
+    let exit_style = if args.get("exit_style").is_some() {
+        ExitStyle::parse(args.get("exit_style").and_then(Value::as_str))
+    } else {
+        def_exit
+    };
     let splay_boost = args
         .get("splay_boost")
         .and_then(Value::as_f64)
@@ -580,8 +642,9 @@ fn execute_v4_physics_stroke_inner(
         .and_then(|v| v.get("crisp_tip_edge"))
         .or_else(|| args.get("crisp_tip_edge"))
         .and_then(Value::as_f64)
-        .unwrap_or(0.0)
-        .clamp(0.0, 1.0) as f32;
+        .map(|v| v as f32)
+        .unwrap_or(def_crisp)
+        .clamp(0.0, 1.0);
     let nib_aspect_ratio = args
         .get("nib_aspect_ratio")
         .and_then(Value::as_f64)
@@ -595,22 +658,25 @@ fn execute_v4_physics_stroke_inner(
     let wet_overlap_ceiling = args
         .get("wet_overlap_ceiling")
         .and_then(Value::as_f64)
+        .map(|v| v as f32)
         .unwrap_or(if blend_mode_str == Some("ink_wet_merge") {
             0.85
         } else {
-            0.0
+            def_ceil
         })
-        .clamp(0.0, 1.0) as f32;
+        .clamp(0.0, 1.0);
     let corner_pivot_flare = args
         .get("corner_pivot_flare")
         .and_then(Value::as_f64)
-        .unwrap_or(0.0)
-        .clamp(0.0, 1.0) as f32;
+        .map(|v| v as f32)
+        .unwrap_or(def_pivot)
+        .clamp(0.0, 1.0);
     let spline_tension = args
         .get("spline_tension")
         .and_then(Value::as_f64)
-        .unwrap_or(0.0)
-        .clamp(0.0, 1.0) as f32;
+        .map(|v| v as f32)
+        .unwrap_or(def_tension)
+        .clamp(0.0, 1.0);
     let corner_angle_deg = args
         .get("corner_angle_deg")
         .and_then(Value::as_f64)
@@ -621,6 +687,12 @@ fn execute_v4_physics_stroke_inner(
         .and_then(|v| v.get("edge_darkening"))
         .and_then(Value::as_f64)
         .map(|v| v.clamp(0.0, 1.0) as f32);
+    let pomo_core_sharpness = args
+        .get("wet_ink")
+        .and_then(|v| v.get("pomo_core_sharpness"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
 
     let atom_seq = ctx
         .workspace
@@ -658,6 +730,7 @@ fn execute_v4_physics_stroke_inner(
         spline_tension,
         corner_angle_deg,
         edge_darkening,
+        pomo_core_sharpness,
     };
 
     let (outcome, rgba, mem_bytes, resolved_pigment) = with_synced_world(ctx, |world| {
@@ -752,8 +825,16 @@ fn execute_v4_physics_stroke_inner(
             "asymmetric_feather": asymmetric_feather,
             "ink_load_direction": ink_load_dir_str.unwrap_or("auto"),
             "po_mo_wet_gate": po_mo_wet_gate,
-            "entry_style": args.get("entry_style").and_then(Value::as_str).unwrap_or("default"),
-            "exit_style": args.get("exit_style").and_then(Value::as_str).unwrap_or("default"),
+            "entry_style": match entry_style {
+                EntryStyle::CangFeng => "cang_feng",
+                EntryStyle::LuFeng => "lu_feng",
+                EntryStyle::Default => "default",
+            },
+            "exit_style": match exit_style {
+                ExitStyle::HuiFeng => "hui_feng",
+                ExitStyle::ChuFeng => "chu_feng",
+                ExitStyle::Default => "default",
+            },
             "splay_boost": splay_boost,
             "advection_mode": args.get("advection_mode").and_then(Value::as_str).or(po_mo_str).unwrap_or("normal"),
             "crisp_tip_edge": crisp_tip_edge,
@@ -764,6 +845,7 @@ fn execute_v4_physics_stroke_inner(
             "spline_tension": spline_tension,
             "corner_angle_deg": corner_angle_deg,
             "edge_darkening": edge_darkening,
+            "pomo_core_sharpness": pomo_core_sharpness,
             "points": args.get("points").cloned().unwrap_or(Value::Null),
         }),
     );

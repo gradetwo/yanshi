@@ -1788,3 +1788,174 @@ fn v4_4_at5_non_orthogonal_xuan_paper_substrate() {
         "paper fiber variance should be reasonably isotropic, ratio={ratio}"
     );
 }
+
+#[test]
+fn v4_4_calligraphy_cangfeng_huifeng_chufeng_and_pomo_core_sharpness() {
+    let pts = [
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 120.0,
+            pressure: 0.78,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 200.0,
+            y: 120.0,
+            pressure: 0.78,
+            ..Default::default()
+        },
+    ];
+    let mut w_cf = InkPhysicsWorld::new(202607, 256, 256);
+    let out_cf = w_cf.apply_stroke(&InkStrokeRequest {
+        layer_id: "shufa",
+        atom_seq: 1,
+        brush_name: "maobi-shufa",
+        size_px: 20.0,
+        points: &pts,
+        fallback_tip_ink: 0.92,
+        fallback_belly_ink: 0.85,
+        fallback_water: 0.45,
+        entry_style: crate::EntryStyle::CangFeng,
+        exit_style: crate::ExitStyle::HuiFeng,
+        crisp_tip_edge: 0.78,
+        evolve_steps: 2,
+        ..Default::default()
+    });
+    let rgba_cf = w_cf.layer("shufa").unwrap().render_rect_transparent_rgba(
+        PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 256,
+            y1: 256,
+        },
+        256,
+        256,
+    );
+    let col_h = |buf: &[u8], x: usize| -> usize {
+        (0..256)
+            .filter(|&y| buf[(y * 256 + x) * 4 + 3] > 60)
+            .count()
+    };
+    let head_h = (44..58).map(|x| col_h(&rgba_cf, x)).max().unwrap_or(0);
+    let mid_h = col_h(&rgba_cf, 120);
+    let hui_h = (174..192).map(|x| col_h(&rgba_cf, x)).max().unwrap_or(0);
+    assert!(
+        !out_cf.dirty_rect.is_empty() && head_h >= mid_h && hui_h >= mid_h,
+        "CangFeng head ({head_h}) & HuiFeng stop ({hui_h}) should press full shoulder >= mid ({mid_h})"
+    );
+
+    let mut w_chu = InkPhysicsWorld::new(202607, 256, 256);
+    w_chu.apply_stroke(&InkStrokeRequest {
+        layer_id: "shufa",
+        atom_seq: 1,
+        brush_name: "maobi-shufa",
+        size_px: 20.0,
+        points: &pts,
+        fallback_tip_ink: 0.92,
+        fallback_belly_ink: 0.85,
+        fallback_water: 0.45,
+        entry_style: crate::EntryStyle::LuFeng,
+        exit_style: crate::ExitStyle::ChuFeng,
+        evolve_steps: 2,
+        ..Default::default()
+    });
+    let rgba_chu = w_chu.layer("shufa").unwrap().render_rect_transparent_rgba(
+        PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 256,
+            y1: 256,
+        },
+        256,
+        256,
+    );
+    let chu_mid = col_h(&rgba_chu, 120);
+    let chu_tip = col_h(&rgba_chu, 196);
+    assert!(
+        chu_mid >= 12 && chu_tip * 2 <= chu_mid,
+        "ChuFeng exit tip ({chu_tip}) should taper sharply vs mid ({chu_mid})"
+    );
+
+    let run_pomo = |sharp: f32| -> (f32, f32) {
+        let mut w = InkPhysicsWorld::new(202608, 256, 256);
+        let wash = [
+            StrokeSamplePoint {
+                x: 60.0,
+                y: 128.0,
+                pressure: 0.85,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 196.0,
+                y: 128.0,
+                pressure: 0.85,
+                ..Default::default()
+            },
+        ];
+        w.apply_stroke(&InkStrokeRequest {
+            layer_id: "pomo",
+            atom_seq: 1,
+            brush_name: "maobi-yanghao-wash",
+            size_px: 44.0,
+            points: &wash,
+            fallback_tip_ink: 0.30,
+            fallback_belly_ink: 0.25,
+            fallback_water: 0.88,
+            crisp_tip_edge: 0.92,
+            ink_load_direction: crate::InkLoadDirection::Top,
+            evolve_steps: 2,
+            ..Default::default()
+        });
+        let core = [
+            StrokeSamplePoint {
+                x: 118.0,
+                y: 128.0,
+                pressure: 0.80,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 138.0,
+                y: 128.0,
+                pressure: 0.80,
+                ..Default::default()
+            },
+        ];
+        w.apply_stroke(&InkStrokeRequest {
+            layer_id: "pomo",
+            atom_seq: 2,
+            brush_name: "maobi-jianhao",
+            size_px: 12.0,
+            points: &core,
+            fallback_tip_ink: 0.98,
+            fallback_belly_ink: 0.92,
+            fallback_water: 0.72,
+            po_mo_wet_gate: true,
+            pomo_core_sharpness: sharp,
+            evolve_steps: 10,
+            ..Default::default()
+        });
+        let rgba = w.layer("pomo").unwrap().render_rect_transparent_rgba(
+            PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: 256,
+                y1: 256,
+            },
+            256,
+            256,
+        );
+        let center_a = rgba[(128 * 256 + 128) * 4 + 3] as f32;
+        // 测量浓墨核外缘 2px 过渡带（距中心 8..9px）的晕散量：保形越强则核外糊化越少、明暗反差越锐利
+        let halo_a = ((119..=120)
+            .map(|y| rgba[(y * 256 + 128) * 4 + 3] as f32)
+            .sum::<f32>())
+            * 0.5;
+        (center_a, center_a - halo_a)
+    };
+    let (c_soft, contrast_soft) = run_pomo(0.0);
+    let (c_sharp, contrast_sharp) = run_pomo(0.90);
+    assert!(
+        c_sharp >= c_soft - 1.0 && contrast_sharp >= contrast_soft,
+        "pomo_core_sharpness=0.90 should preserve sharper core contrast: sharp=({c_sharp},{contrast_sharp}) vs soft=({c_soft},{contrast_soft})"
+    );
+}

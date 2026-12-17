@@ -123,6 +123,7 @@ pub struct StrokeDepositBuffer {
     pub pigment_b: Vec<f32>,
     pub coverage: Vec<f32>,
     pub edge_barrier: Vec<f32>,
+    pub has_edge_barrier: bool,
     pub granulation: f32,
     pub diffusivity: f32,
     pub is_opaque_mineral: bool,
@@ -140,6 +141,7 @@ impl StrokeDepositBuffer {
             pigment_b: vec![0.0; len],
             coverage: vec![0.0; len],
             edge_barrier: vec![0.0; len],
+            has_edge_barrier: false,
             granulation: pigment.granulation,
             diffusivity: pigment.diffusivity,
             is_opaque_mineral: pigment.is_opaque_mineral,
@@ -469,12 +471,26 @@ pub fn rasterize_stroke_buffer(
         let stroke_u = (cur_travel / total_stroke_len).clamp(0.0, 1.0);
         let entry_ramp = (0.5 * l).clamp(2.0, 12.0);
         let entry_env = smoothstep(0.0, entry_ramp, cur_travel);
+        let mut callig_square_boost = 0.0f32;
+        let mut callig_ink_boost = 1.0f32;
+        let mut chufeng_elong = 0.0f32;
         let style_width_mul = {
             let em = match cfg.entry_style {
                 EntryStyle::LuFeng => {
                     0.26 + 0.74 * smoothstep(0.0, (0.45 * l).max(4.0), cur_travel)
                 }
-                EntryStyle::CangFeng => 0.88 + 0.12 * entry_env,
+                EntryStyle::CangFeng => {
+                    // 藏锋逆入顿笔：起笔前 16% 形成圆厚方肩顿笔头并微聚墨量
+                    if stroke_u < 0.16 {
+                        let phase = (stroke_u / 0.16).clamp(0.0, 1.0);
+                        let press = libm::sinf(phase * core::f32::consts::PI);
+                        callig_square_boost = callig_square_boost.max(0.42 * (1.0 - phase * 0.65));
+                        callig_ink_boost *= 1.0 + 0.12 * press;
+                        0.94 + 0.22 * press
+                    } else {
+                        1.0
+                    }
+                }
                 EntryStyle::Default => {
                     if use_chisel_or_asym {
                         0.42 + 0.58 * smoothstep(0.0, 0.18, stroke_u)
@@ -486,11 +502,23 @@ pub fn rasterize_stroke_buffer(
             let xm = match cfg.exit_style {
                 ExitStyle::ChuFeng => {
                     let tail = smoothstep(0.70, 1.0, stroke_u);
+                    chufeng_elong = tail;
                     1.0 - 0.90 * tail
                 }
                 ExitStyle::HuiFeng => {
-                    let tail = smoothstep(0.84, 1.0, stroke_u);
-                    1.0 - 0.25 * tail
+                    // 回锋驻笔收束：80%~94% 顿挫按肩蓄墨，94%~100% 干净收笔
+                    if stroke_u > 0.80 && stroke_u <= 0.94 {
+                        let phase = ((stroke_u - 0.80) / 0.14).clamp(0.0, 1.0);
+                        let press = libm::sinf(phase * core::f32::consts::PI);
+                        callig_square_boost = callig_square_boost.max(0.36 * press);
+                        callig_ink_boost *= 1.0 + 0.08 * press;
+                        1.0 + 0.15 * press
+                    } else if stroke_u > 0.94 {
+                        let tuck = ((stroke_u - 0.94) / 0.06).clamp(0.0, 1.0);
+                        1.0 - 0.24 * tuck
+                    } else {
+                        1.0
+                    }
                 }
                 ExitStyle::Default => {
                     if use_chisel_or_asym {
@@ -500,7 +528,7 @@ pub fn rasterize_stroke_buffer(
                     }
                 }
             };
-            (em * xm).clamp(0.08, 1.05)
+            (em * xm).clamp(0.08, 1.22)
         };
 
         let max_bend =
@@ -594,13 +622,16 @@ pub fn rasterize_stroke_buffer(
         } else {
             ((st.flatten_ratio - 1.0) * 0.22).min(0.32)
         };
-        let (r_major, r_perp) = if eff_nib_angle.is_some() || nib_ar_cfg < 0.99 {
+        let (mut r_major, r_perp) = if eff_nib_angle.is_some() || nib_ar_cfg < 0.99 {
             let eff_ar = if nib_ar_cfg < 0.99 { nib_ar_cfg } else { 0.42 };
             let blade_r = w_contact.max(0.55);
             (blade_r, (blade_r * eff_ar).max(0.55))
         } else {
             ((w_contact * (1.0 + major_gain)).max(r_minor), r_minor)
         };
+        if chufeng_elong > 0.01 {
+            r_major *= 1.0 + 0.22 * chufeng_elong;
+        }
 
         let mid_lat = if has_asym { (wr_px - wl_px) * 0.5 } else { 0.0 };
         let (cx, cy) = if has_asym {
@@ -661,10 +692,12 @@ pub fn rasterize_stroke_buffer(
         let inv_major = 1.0 / r_major.max(0.5);
         let inv_perp = 1.0 / r_perp.max(0.5);
         let feather = cfg.asymmetric_feather.clamp(0.0, 1.0);
-        let squareness = (st.corner_flare * (0.75 + 0.55 * pivot_flare_cfg)).clamp(0.0, 1.0);
+        let squareness = (st.corner_flare * (0.75 + 0.55 * pivot_flare_cfg))
+            .max(callig_square_boost)
+            .clamp(0.0, 1.0);
         let is_chisel = eff_nib_angle.is_some() || nib_ar_cfg < 0.99;
         let is_hairline = w_contact < 1.25;
-        let eff_ink_density = cfg.ink_density.clamp(0.05, 2.5) * dwell_ink_mul;
+        let eff_ink_density = cfg.ink_density.clamp(0.05, 2.5) * dwell_ink_mul * callig_ink_boost;
         let eff_water_load = (water_load * dwell_water_mul).min(1.35);
         let is_dry_zone = !is_hairline && (water_load * 0.72 + p * 0.48 < 0.78);
         let dryness = if is_dry_zone {
@@ -869,6 +902,7 @@ pub fn rasterize_stroke_buffer(
                         (crisp_tip * (0.86 + 0.12 * (1.0 - side_t)) * tip_zone).clamp(0.0, 0.98);
                     if barrier > out.edge_barrier[idx] {
                         out.edge_barrier[idx] = barrier;
+                        out.has_edge_barrier = true;
                     }
                 }
             }
