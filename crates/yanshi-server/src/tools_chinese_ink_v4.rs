@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Value};
 use yanshi_core::{AtomKind, ErrorCode, ErrorContext, YanshiError};
-use yanshi_ink_physics::bristle3d::{EntryStyle, ExitStyle, StrokeSamplePoint};
+use yanshi_ink_physics::bristle3d::{EntryStyle, ExitStyle, InkLoadDirection, StrokeSamplePoint};
 use yanshi_ink_physics::pigment_alum::PigmentPhysicsSpec;
 use yanshi_ink_physics::reservoir::{BrushReservoirState, DipInkParams};
 use yanshi_ink_physics::tile_field::PixelRect;
@@ -540,11 +540,17 @@ fn execute_v4_physics_stroke_inner(
         .and_then(Value::as_f64)
         .unwrap_or(0.0)
         .clamp(0.0, 1.0) as f32;
+    let ink_load_dir_str = args
+        .get("ink_load")
+        .and_then(|v| v.get("direction"))
+        .and_then(Value::as_str);
+    let ink_load_direction = InkLoadDirection::parse(ink_load_dir_str);
+    let default_evolve = if po_mo_wet_gate { 10 } else { 6 };
     let evolve_steps = args
         .get("wet_ink")
         .and_then(|v| v.get("evolve_steps"))
         .and_then(Value::as_u64)
-        .unwrap_or(6) as usize;
+        .unwrap_or(default_evolve) as usize;
 
     let atom_seq = ctx
         .workspace
@@ -573,6 +579,7 @@ fn execute_v4_physics_stroke_inner(
         exit_style,
         splay_boost,
         advection_mode,
+        ink_load_direction,
     };
 
     let (outcome, rgba, mem_bytes, resolved_pigment) = with_synced_world(ctx, |world| {
@@ -666,6 +673,7 @@ fn execute_v4_physics_stroke_inner(
             "belly_ink": fallback_belly_ink,
             "water": fallback_water,
             "asymmetric_feather": asymmetric_feather,
+            "ink_load_direction": ink_load_dir_str.unwrap_or("auto"),
             "po_mo_wet_gate": po_mo_wet_gate,
             "entry_style": args.get("entry_style").and_then(Value::as_str).unwrap_or("default"),
             "exit_style": args.get("exit_style").and_then(Value::as_str).unwrap_or("default"),

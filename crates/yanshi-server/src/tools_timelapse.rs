@@ -929,7 +929,7 @@ fn replay_frames(
 }
 
 fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, atom: &Atom) {
-    use yanshi_ink_physics::bristle3d::{EntryStyle, ExitStyle};
+    use yanshi_ink_physics::bristle3d::{EntryStyle, ExitStyle, InkLoadDirection};
     use yanshi_ink_physics::two_phase_fluid::AdvectionMode;
     use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
     use yanshi_ink_physics::InkStrokeRequest;
@@ -1063,6 +1063,9 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                 advection_mode: AdvectionMode::parse(
                     meta.get("advection_mode").and_then(Value::as_str),
                 ),
+                ink_load_direction: InkLoadDirection::parse(
+                    meta.get("ink_load_direction").and_then(Value::as_str),
+                ),
             };
             world.apply_stroke(&req);
         }
@@ -1132,6 +1135,8 @@ fn replay_frames_owned(
     let mut segment_kinds: Vec<&'static str> = Vec::new();
     let mut segment_start = 0usize;
     let mut bloom_world: Option<yanshi_ink_physics::InkPhysicsWorld> = None;
+    let mut pending_bloom_atoms: Vec<Atom> = Vec::new();
+    let mut bloom_rgb_buf: Vec<u8> = Vec::new();
     let mut segment_rhythm_extra: usize = 0usize;
     let mut apply_ns: u128 = 0;
     let mut render_ns: u128 = 0;
@@ -1161,6 +1166,8 @@ fn replay_frames_owned(
         if extras.live_wet_bloom {
             if let Some(ref mut bw) = bloom_world {
                 sync_atom_to_bloom_world(bw, &atom);
+            } else {
+                pending_bloom_atoms.push(atom.clone());
             }
         }
         segment_kinds.push(atom.kind.as_str());
@@ -1310,7 +1317,11 @@ fn replay_frames_owned(
                 seed ^= u64::from(*b);
                 seed = seed.wrapping_mul(0x0000_0100_0000_01B3);
             }
-            bloom_world = Some(yanshi_ink_physics::InkPhysicsWorld::new(seed, doc_w, doc_h));
+            let mut bw = yanshi_ink_physics::InkPhysicsWorld::new(seed, doc_w, doc_h);
+            for pa in pending_bloom_atoms.drain(..) {
+                sync_atom_to_bloom_world(&mut bw, &pa);
+            }
+            bloom_world = Some(bw);
         }
         if extras.live_wet_bloom {
             if let Some(ref mut bw) = bloom_world {
@@ -1341,11 +1352,28 @@ fn replay_frames_owned(
             scaled_owned.as_slice()
         };
         flatten_to_rgb24_into(scaled, &mut rgb_buf);
-        let clean_last_rgb = if is_last && extras.hold_frames > 0 && extras.show_cursor {
+        let clean_last_rgb = if is_last
+            && ((extras.hold_frames > 0 && extras.show_cursor) || extras.live_wet_bloom)
+        {
             Some(rgb_buf.clone())
         } else {
             None
         };
+        let clean_base_for_bloom = if extras.live_wet_bloom
+            && bloom_world
+                .as_ref()
+                .is_some_and(|bw| bw.total_active_fluid_tiles() > 0)
+        {
+            Some(rgb_buf.clone())
+        } else {
+            None
+        };
+        if let (Some(ref bw), Some(ref base_rgb)) = (&bloom_world, &clean_base_for_bloom) {
+            if bw.total_active_fluid_tiles() > 0 {
+                rgb_buf.copy_from_slice(base_rgb);
+                bw.composite_active_fluid_onto_rgb24(out_w, out_h, &mut rgb_buf);
+            }
+        }
         if let Some((cx, cy)) = last_dirty_center {
             if let Some((px, py)) = prev_doc_cursor {
                 let diag = ((doc_w as f64).powi(2) + (doc_h as f64).powi(2))
@@ -1400,6 +1428,18 @@ fn replay_frames_owned(
                     if let Some(ref mut bw) = bloom_world {
                         if bw.total_active_fluid_tiles() > 0 {
                             bw.step_active_tiles(extras.bloom_substeps_per_frame.max(1) as usize);
+                            if let Some(ref base_rgb) = clean_base_for_bloom {
+                                bloom_rgb_buf.clear();
+                                bloom_rgb_buf.extend_from_slice(base_rgb);
+                                bw.composite_active_fluid_onto_rgb24(
+                                    out_w,
+                                    out_h,
+                                    &mut bloom_rgb_buf,
+                                );
+                                sink(&bloom_rgb_buf)?;
+                                outcome.frames += 1;
+                                continue;
+                            }
                         }
                     }
                 }
@@ -1452,7 +1492,11 @@ fn replay_frames_owned(
                         return Err(crate::tools::err_detail!(Conflict, "过程视频导出已取消"));
                     }
                     bw.step_active_tiles(extras.bloom_substeps_per_frame.max(1) as usize);
-                    sink(&rgb_buf)?;
+                    let base_tail = clean_last_rgb.as_deref().unwrap_or(&rgb_buf);
+                    bloom_rgb_buf.clear();
+                    bloom_rgb_buf.extend_from_slice(base_tail);
+                    bw.composite_active_fluid_onto_rgb24(out_w, out_h, &mut bloom_rgb_buf);
+                    sink(&bloom_rgb_buf)?;
                     outcome.frames += 1;
                 }
                 if bw.total_active_fluid_tiles() > 0 {

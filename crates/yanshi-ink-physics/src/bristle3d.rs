@@ -184,6 +184,38 @@ impl ExitStyle {
     }
 }
 
+/// 侧锋一笔浓淡横向方向（统一 V3 `ink_load.direction` 与 V4 `bristle3d` 足迹）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InkLoadDirection {
+    /// 自动：优先跟随笔毫自然侧锋/拖锋弯曲轴。
+    #[default]
+    Auto,
+    /// 行笔左侧为浓墨锐利笔锋，右侧为淡墨羽化笔肚（与 V3 `ink_load.direction="left"` 符号一致）。
+    Left,
+    /// 行笔右侧为浓墨锐利笔锋，左侧为淡墨羽化笔肚（与 V3 `ink_load.direction="right"` 符号一致）。
+    Right,
+    /// 严格跟随压感笔倾角 `(tilt_x, tilt_y)`：倾角反侧为笔锋、倾角侧为笔肚。
+    Tilt,
+    /// 画布上方为浓墨笔锋，下方为淡墨羽化笔肚。
+    Top,
+    /// 画布下方为浓墨笔锋，上方为淡墨羽化笔肚。
+    Bottom,
+}
+
+impl InkLoadDirection {
+    pub fn parse(s: Option<&str>) -> Self {
+        match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("left" | "左") => Self::Left,
+            Some("right" | "右") => Self::Right,
+            Some("tilt" | "侧锋" | "倾角") => Self::Tilt,
+            Some("top" | "up" | "上") => Self::Top,
+            Some("bottom" | "down" | "下") => Self::Bottom,
+            _ => Self::Auto,
+        }
+    }
+}
+
 /// 3D 笔毫光栅化配置。
 #[derive(Clone, Debug)]
 pub struct BristleRasterConfig {
@@ -203,6 +235,8 @@ pub struct BristleRasterConfig {
     pub exit_style: ExitStyle,
     /// 主动散锋开叉增强 `0.0..=1.0`（用于马鬃马尾、干皴飞白）。
     pub splay_boost: f32,
+    /// 横向侧锋一笔浓淡方向（统一 V3 `ink_load.direction`）。
+    pub ink_load_direction: InkLoadDirection,
 }
 
 /// 按 3D 弹性笔毫动力学沿轨迹光栅化出单笔独立 `StrokeDepositBuffer`，同时更新可选蓄墨器。
@@ -333,10 +367,11 @@ pub fn rasterize_stroke_buffer(
             };
             (em * xm).clamp(0.08, 1.05)
         };
+        // V4.3 1:1 FWHM 笔宽标定：抵消柔边衰减与比尔-朗伯光学展宽，使 width=20px 实测 FWHM 严格落在 18–22px
         let w_contact = if pt.width.is_some() {
-            (r_base * style_width_mul).max(0.55)
+            (r_base * 1.02 * style_width_mul).max(0.55)
         } else {
-            (r_base * w_factor * style_width_mul).max(0.55)
+            (r_base * w_factor * 1.06 * style_width_mul).max(0.55)
         };
 
         // 2) 拖锋摩擦滞后与拐角急转方折
@@ -402,9 +437,14 @@ pub fn rasterize_stroke_buffer(
         };
         let (vx, vy) = (-uy, ux);
 
-        // 笔锋半轴与笔肚展宽半轴
+        // 笔锋半轴与笔肚展宽半轴（标定后杜绝铺毫把 20px 笔触撑大 1.35–1.5x）
         let r_minor = w_contact.max(0.55);
-        let r_major = (w_contact * (1.0 + (st.flatten_ratio - 1.0) * 0.42)).max(r_minor);
+        let major_gain = if pt.width.is_some() {
+            ((st.flatten_ratio - 1.0) * 0.14).min(0.18)
+        } else {
+            ((st.flatten_ratio - 1.0) * 0.22).min(0.32)
+        };
+        let r_major = (w_contact * (1.0 + major_gain)).max(r_minor);
         let max_ext = (r_major.max(r_minor) + 2.0).ceil() as i32;
 
         let cx = pt.x + st.bend_vec[0] * 0.18;
@@ -494,58 +534,91 @@ pub fn rasterize_stroke_buffer(
                     (u_n * u_n + vs * vs).sqrt()
                 };
 
-                if dist >= 1.12 {
+                if dist >= 1.04 {
                     continue;
                 }
 
-                // 非对称边缘软度：笔锋侧锐利（0.08），笔肚拖尾侧按 asymmetric_feather 柔和羽化
+                // 统一 V3 ink_load 横向侧锋一笔浓淡与 V4 3D 笔毫足迹
+                let lat_n = ((dx * nx_m + dy * ny_m) * inv_lat).clamp(-1.0, 1.0);
+                let side_t = match cfg.ink_load_direction {
+                    InkLoadDirection::Auto => ((u_n + 1.0) * 0.5).clamp(0.0, 1.0),
+                    InkLoadDirection::Left => ((lat_n + 1.0) * 0.5).clamp(0.0, 1.0),
+                    InkLoadDirection::Right => ((1.0 - lat_n) * 0.5).clamp(0.0, 1.0),
+                    InkLoadDirection::Tilt => {
+                        if tilt_mag > 0.05 {
+                            let inv_tm = 1.0 / tilt_mag;
+                            let proj =
+                                (dx * pt.tilt_x * inv_tm + dy * pt.tilt_y * inv_tm) * inv_lat;
+                            ((proj + 1.0) * 0.5).clamp(0.0, 1.0)
+                        } else {
+                            ((u_n + 1.0) * 0.5).clamp(0.0, 1.0)
+                        }
+                    }
+                    InkLoadDirection::Top => ((dy * inv_lat + 1.0) * 0.5).clamp(0.0, 1.0),
+                    InkLoadDirection::Bottom => ((-dy * inv_lat + 1.0) * 0.5).clamp(0.0, 1.0),
+                };
+
+                // 非对称边缘软度：笔锋侧锐利（0.07），笔肚侧按 asymmetric_feather 柔和羽化
                 // 叠加微量确定性亚像素抖动（BUG-4a），消除大面积平滑晕染中的同心椭圆阶梯环
-                let side_t = ((u_n + 1.0) * 0.5).clamp(0.0, 1.0);
-                let edge_soft = 0.08 + side_t * (0.14 + 0.42 * feather);
+                let edge_soft = 0.07 + side_t * (0.14 + 0.44 * feather);
                 let dither = (grid_hash_2d(px, py, cfg.seed ^ 0xD174_E201) - 0.5) * 0.016;
-                let mut cov = (((1.06 - dist) / edge_soft.max(0.06)) + dither).clamp(0.0, 1.0);
+                let mut cov = (((1.00 - dist) / edge_soft.max(0.06)) + dither).clamp(0.0, 1.0);
                 if cov <= 1e-4 {
                     continue;
                 }
 
-                // BUG-3：枯笔飞白升级为 75% 沿切向连续的子毫束槽沟 + 25% 宣纸各向异性微地形阈值
+                // BUG-3 + V4.3 枯笔飞白凌厉露白纸：低含水/高 split_factor 时沟槽彻底切穿至 0.0（纯白宣纸露底）
                 let is_dry_zone = water_load * 0.72 + p * 0.48 < 0.78;
                 if tufts > 1 || is_dry_zone {
-                    let lat_n = ((dx * nx_m + dy * ny_m) * inv_lat).clamp(-1.0, 1.0);
-                    let eff_tufts = if tufts > 1 {
-                        tufts
-                    } else {
-                        cfg.profile.sub_tuft_count.clamp(4, 6) as usize
-                    };
-                    let tuft_coord = ((lat_n + 1.0) * 0.5 * eff_tufts as f32)
-                        .clamp(0.0, eff_tufts as f32 - 0.001);
-                    let tuft_idx = tuft_coord as usize;
-                    let drift = if tufts > 1 { tuft_drift[tuft_idx] } else { 0.0 };
-                    let tw = if tufts > 1 {
-                        tuft_widths[tuft_idx]
-                    } else {
-                        0.56
-                    };
-                    let local_f =
-                        ((tuft_coord - tuft_idx as f32 - 0.5 + drift).abs() * 2.0).min(1.0);
-                    let groove_mask = smoothstep(tw + 0.16, (tw - 0.16).max(0.0), local_f);
-
                     let dryness = if is_dry_zone {
                         ((0.78 - (water_load * 0.72 + p * 0.48)) / 0.78).clamp(0.0, 1.0)
                     } else {
                         0.0
                     };
-                    let split_drive = st.split_factor.max(dryness * 0.85);
+                    let split_drive = st.split_factor.max(dryness * 0.90);
                     if split_drive > 0.05 {
+                        let eff_tufts = if tufts > 1 {
+                            tufts
+                        } else {
+                            cfg.profile.sub_tuft_count.clamp(4, 6) as usize
+                        };
+                        let tuft_coord = ((lat_n + 1.0) * 0.5 * eff_tufts as f32)
+                            .clamp(0.0, eff_tufts as f32 - 0.001);
+                        let tuft_idx = tuft_coord as usize;
+                        let drift = if tufts > 1 { tuft_drift[tuft_idx] } else { 0.0 };
+                        let base_tw = if tufts > 1 {
+                            tuft_widths[tuft_idx]
+                        } else {
+                            0.54
+                        };
+                        // 越枯笔毫束越收窄，沟槽自然拉宽露出清晰白纸通道
+                        let eff_tw = (base_tw * (1.0 - 0.42 * split_drive)).clamp(0.14, 0.76);
+                        let local_f =
+                            ((tuft_coord - tuft_idx as f32 - 0.5 + drift).abs() * 2.0).min(1.0);
+                        let groove_mask =
+                            smoothstep(eff_tw + 0.12, (eff_tw - 0.12).max(0.0), local_f);
+
                         let paper_mask = if is_dry_zone {
                             let paper_h = sample_paper_height(px, py, &cfg.paper, cfg.seed);
                             dry_brush_grazing_mask(water_load, p, paper_h, cfg.paper.roughness_amp)
                         } else {
                             1.0
                         };
-                        // 75% 连续纵向槽沟 + 25% 宣纸纤维微地形调制（杜绝孤立椒盐白点）
-                        let streak_mask = groove_mask * 0.75 + paper_mask * 0.25;
-                        cov *= 1.0 - split_drive * 0.92 * (1.0 - streak_mask);
+                        let groove_depth = smoothstep(0.10, 0.55, split_drive);
+                        let paper_cut = if is_dry_zone {
+                            smoothstep(0.16, 0.70, paper_mask)
+                        } else {
+                            1.0
+                        };
+                        let strand = groove_mask * (0.70 + 0.30 * paper_cut);
+                        let kept = (1.0 - groove_depth * (1.0 - strand)).clamp(0.0, 1.0);
+                        // 沟槽深切直接归零露纯白宣纸，避免中灰夹浅灰的发闷感
+                        let sharp_kept = if groove_depth > 0.42 && kept < 0.28 {
+                            0.0
+                        } else {
+                            kept
+                        };
+                        cov *= sharp_kept;
                         if cov <= 1e-4 {
                             continue;
                         }

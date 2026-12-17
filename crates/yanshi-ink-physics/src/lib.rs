@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 use bristle3d::{
     rasterize_stroke_buffer, BristleProfile, BristleRasterConfig, EntryStyle, ExitStyle,
-    StrokeSamplePoint,
+    InkLoadDirection, StrokeSamplePoint,
 };
 use pigment_alum::{stamp_alum_rect, stamp_alum_stroke, PigmentPhysicsSpec};
 use reservoir::{BrushReservoirState, DipInkParams};
@@ -68,6 +68,8 @@ pub struct InkStrokeRequest<'a> {
     pub splay_boost: f32,
     /// 跨笔双向平流模式（普通 / 撞水 / 撞粉，ENH-1）。
     pub advection_mode: AdvectionMode,
+    /// 横向侧锋一笔浓淡方向（统一 V3 `ink_load.direction` 与 V4 `bristle3d`）。
+    pub ink_load_direction: InkLoadDirection,
 }
 
 /// 一次物理笔触提交的结果摘要。
@@ -212,6 +214,7 @@ impl InkPhysicsWorld {
             entry_style: req.entry_style,
             exit_style: req.exit_style,
             splay_boost: req.splay_boost,
+            ink_load_direction: req.ink_load_direction,
         };
 
         let deposit_buf = rasterize_stroke_buffer(req.points, &raster_cfg, &mut temp_res);
@@ -301,6 +304,112 @@ impl InkPhysicsWorld {
     /// 当前活跃（尚未干透）的流体瓦片总数。
     pub fn total_active_fluid_tiles(&self) -> usize {
         self.layers.values().map(|l| l.fluid_tiles.len()).sum()
+    }
+
+    /// 将当前活跃湿墨流体瓦片的实时水晕与纤维羽化渗流叠加到输出 RGB24 帧缓冲上（供 `export_timelapse` 实时晕染使用）。
+    /// 仅遍历活跃湿瓦片区域，单帧耗时 < 0.3ms；返回本帧被湿墨着色的输出像素数。
+    pub fn composite_active_fluid_onto_rgb24(
+        &self,
+        out_w: u32,
+        out_h: u32,
+        rgb_buf: &mut [u8],
+    ) -> usize {
+        if out_w == 0 || out_h == 0 || self.canvas_w == 0 || self.canvas_h == 0 {
+            return 0;
+        }
+        if rgb_buf.len() < (out_w as usize) * (out_h as usize) * 3 {
+            return 0;
+        }
+        let sx = self.canvas_w as f32 / out_w as f32;
+        let sy = self.canvas_h as f32 / out_h as f32;
+        let inv_sx = out_w as f32 / self.canvas_w as f32;
+        let inv_sy = out_h as f32 / self.canvas_h as f32;
+        let ow = out_w as usize;
+        let ts = tile_field::TILE_SIZE as i32;
+        let mut touched = 0usize;
+
+        for layer in self.layers.values() {
+            if layer.fluid_tiles.is_empty() {
+                continue;
+            }
+            for (coord, fl) in layer.fluid_tiles.iter() {
+                if fl.max_water < tile_field::DRY_WATER_THRESHOLD {
+                    continue;
+                }
+                let (ox, oy) = coord.origin_px();
+                let x0 = ((ox.max(0) as f32 * inv_sx).floor() as u32).min(out_w);
+                let y0 = ((oy.max(0) as f32 * inv_sy).floor() as u32).min(out_h);
+                let x1 = (((ox + ts).min(self.canvas_w as i32).max(0) as f32 * inv_sx).ceil()
+                    as u32)
+                    .min(out_w);
+                let y1 = (((oy + ts).min(self.canvas_h as i32).max(0) as f32 * inv_sy).ceil()
+                    as u32)
+                    .min(out_h);
+                for py in y0..y1 {
+                    let cy = ((py as f32 + 0.5) * sy) as i32 - oy;
+                    if !(0..ts).contains(&cy) {
+                        continue;
+                    }
+                    let tile_row = cy as usize * tile_field::TILE_SIZE;
+                    let out_row = py as usize * ow;
+                    for px in x0..x1 {
+                        let cx = ((px as f32 + 0.5) * sx) as i32 - ox;
+                        if !(0..ts).contains(&cx) {
+                            continue;
+                        }
+                        let tidx = tile_row + cx as usize;
+                        let w = fl.water[tidx];
+                        let m = fl.pigment_mass[tidx];
+                        if w < 0.015 && m < 1e-4 {
+                            continue;
+                        }
+                        let off = (out_row + px as usize) * 3;
+                        let mut dr = f32::from(rgb_buf[off]) * (1.0 / 255.0);
+                        let mut dg = f32::from(rgb_buf[off + 1]) * (1.0 / 255.0);
+                        let mut db = f32::from(rgb_buf[off + 2]) * (1.0 / 255.0);
+
+                        if m > 1e-4 {
+                            // 活跃湿墨随水分演进在生宣纤维间实时晕开，干燥时随 water→0 自然淡出汇入静态干帧
+                            let wet_vis = (w * 0.65).clamp(0.06, 0.48);
+                            let a = (1.0 - libm::expf(-m * 2.15)).clamp(0.0, 1.0) * wet_vis;
+                            let pr = fl.pigment_r[tidx].clamp(0.0, 1.0);
+                            let pg = fl.pigment_g[tidx].clamp(0.0, 1.0);
+                            let pb = fl.pigment_b[tidx].clamp(0.0, 1.0);
+                            let opq = f32::from(fl.opaque_weight[tidx]) * (1.0 / 255.0);
+                            let tr = (1.0 - a) + a * pr;
+                            let tg = (1.0 - a) + a * pg;
+                            let tb = (1.0 - a) + a * pb;
+                            let mr = dr * tr;
+                            let mg = dg * tg;
+                            let mb = db * tb;
+                            if opq > 1e-4 {
+                                let oa = a * opq;
+                                dr = mr * (1.0 - oa) + pr * oa;
+                                dg = mg * (1.0 - oa) + pg * oa;
+                                db = mb * (1.0 - oa) + pb * oa;
+                            } else {
+                                dr = mr;
+                                dg = mg;
+                                db = mb;
+                            }
+                            touched += 1;
+                        } else if w > 0.015 {
+                            // 领先颜料相的透明水晕微暗润泽反光
+                            let halo = (w * 0.085).min(0.075);
+                            dr *= 1.0 - halo;
+                            dg *= 1.0 - halo;
+                            db *= 1.0 - halo * 0.88;
+                            touched += 1;
+                        }
+
+                        rgb_buf[off] = (dr.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        rgb_buf[off + 1] = (dg.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        rgb_buf[off + 2] = (db.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    }
+                }
+            }
+        }
+        touched
     }
 
     /// 估算整个物理世界常驻堆内存（字节，用于验证单文档 `<= 48MB` 红线）。

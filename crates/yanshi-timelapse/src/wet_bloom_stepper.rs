@@ -244,6 +244,7 @@ mod tests {
             exit_style: Default::default(),
             splay_boost: 0.0,
             advection_mode: Default::default(),
+            ink_load_direction: Default::default(),
         };
 
         // 1) 延时步进器：落笔后逐帧演化直至干燥

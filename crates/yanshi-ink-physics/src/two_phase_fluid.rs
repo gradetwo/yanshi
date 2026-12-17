@@ -8,8 +8,23 @@
 
 use crate::bristle3d::StrokeDepositBuffer;
 use crate::tile_field::{
-    smoothstep, value_noise_2d, PixelRect, TileCoord, DRY_WATER_THRESHOLD, TILE_PIXELS, TILE_SIZE,
+    grid_hash_2d, smoothstep, value_noise_2d, PixelRect, TileCoord, DRY_WATER_THRESHOLD,
+    TILE_PIXELS, TILE_SIZE,
 };
+
+/// 快速高对比生宣纤维通道导流系数（纯整数格点哈希，零三角运算）：
+/// 在破墨湿区内拉出 4–10px 不规则羽状墨丝，消除规整胶囊边缘。
+#[inline]
+fn xuan_fiber_vein(gx: i32, gy: i32, align: f32, aniso: f32, seed: u64) -> f32 {
+    let f1 = grid_hash_2d(gx >> 2, gy >> 1, seed ^ 0x51A7_9C31);
+    let f2 = grid_hash_2d(gx >> 1, gy >> 2, seed ^ 0xA3E2_17F9);
+    let fine = grid_hash_2d(gx >> 1, gy >> 1, seed ^ 0x7731_C9B5);
+    let raw = f1 * 0.42 + f2 * 0.38 + fine * 0.20;
+    // 高对比通道塑形：高导流宣纸纤维束 2.5–4.2x，阻流纸脊 0.16–0.45x，催生 4–10px 羽状墨丝
+    let channel = smoothstep(0.26, 0.74, raw);
+    let dir_gain = (0.35 + 1.95 * align * align) * aniso.max(0.72);
+    (0.16 + channel * 3.10 * dir_gain).clamp(0.16, 4.20)
+}
 use crate::xuan_substrate::{sample_paper_height, FixtureTile, LayerXuanState, PaperSubstrateSpec};
 use std::collections::BTreeSet;
 
@@ -651,6 +666,23 @@ fn step_single_tile(
         *wet_flag = any_w;
     }
 
+    // 仅当瓦片含重矿物颜料（gran > 0.35）时预计算 66×66 宣纸微地形，普通墨水 0% 额外开销
+    let has_mineral = inp.granulation.iter().any(|&g| g > 90);
+    let paper_h_halo: Option<Box<[f32; HALO_LEN]>> = if has_mineral {
+        let mut hbuf = Box::new([0.5f32; HALO_LEN]);
+        for hy in 0..HALO_W {
+            let gy_h = oy + hy as i32 - 1;
+            let row = hy * HALO_W;
+            for hx in 0..HALO_W {
+                let gx_h = ox + hx as i32 - 1;
+                hbuf[row + hx] = sample_paper_height(gx_h, gy_h, spec, seed);
+            }
+        }
+        Some(hbuf)
+    } else {
+        None
+    };
+
     let mut out_fluid = InkFluidTile::default();
     let mut fix_dm: Vec<(u16, f32, f32, f32, f32, f32)> = Vec::with_capacity(256);
 
@@ -694,9 +726,12 @@ fn step_single_tile(
             let ca_i = cos_c[cidx_i];
             let sa_i = sin_c[cidx_i];
             let scale_i = out_scale[hidx];
+            let gx = ox + lx as i32;
             let conc_i = if wi > 1e-4 { mi / (wi + 1e-4) } else { 0.0 };
             let gamma_i = u8_to_f32(inp.diffusivity[hidx]);
+            let gran_i = u8_to_f32(inp.granulation[hidx]);
             let wg_i = u8_to_f32(inp.wet_gate[hidx]);
+            let h_i = paper_h_halo.as_ref().map_or(0.5, |hb| hb[hidx]);
 
             let mut net_w = wi;
             let mut out_m = 0.0f32;
@@ -724,79 +759,134 @@ fn step_single_tile(
                     1.0
                 };
 
-                if wi > wj + tau_cap {
-                    let resist_j = 1.0 - u8_to_f32(inp.alum[nidx]);
-                    if resist_j > 1e-4 {
-                        let align = ((dx as f32 * ca_i + dy as f32 * sa_i) * inv_l).abs();
-                        let k_fiber = 1.0 - aniso * 0.42 + aniso * 0.82 * align;
-                        let jw = (wi - wj - tau_cap) * k_fiber * resist_j * w_nb * k_dt * scale_i;
-                        net_w -= jw;
-                        if mi > 1e-5 {
-                            let gate = if wg_i > 0.01 {
-                                let g = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wj);
-                                1.0 - wg_i + wg_i * g
-                            } else {
-                                1.0
-                            };
-                            let sieve = smoothstep(0.01, 0.08 + (1.0 - gamma_i) * 0.18, wj);
-                            let pomo_boost = if wg_i > 0.5 && wj > params.wet_gate_hi {
-                                // BUG-4b：破墨湿区内增强各向异性纤维通道（0.55–0.75），催生 4–10px 不规则羽状墨丝
-                                let pomo_aniso = aniso.max(0.68);
-                                let filament =
-                                    (1.0 - pomo_aniso * 0.55 + pomo_aniso * 1.45 * align).max(0.25);
-                                1.48 * filament
-                            } else {
-                                1.0
-                            };
-                            let jp =
-                                (jw * conc_i * gamma_i * gate * sieve * pomo_boost).min(mi * 0.28);
-                            out_m += jp;
-                        }
+                let resist_j = 1.0 - u8_to_f32(inp.alum[nidx]);
+                let align_i = ((dx as f32 * ca_i + dy as f32 * sa_i) * inv_l).abs();
+                let mut jp_out_pair = 0.0f32;
+                let mut jp_in_pair = 0.0f32;
+
+                if wi > wj + tau_cap && resist_j > 1e-4 {
+                    let k_fiber = 1.0 - aniso * 0.42 + aniso * 0.82 * align_i;
+                    let jw = (wi - wj - tau_cap) * k_fiber * resist_j * w_nb * k_dt * scale_i;
+                    net_w -= jw;
+                    if mi > 1e-5 {
+                        let gate = if wg_i > 0.01 {
+                            let g = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wj);
+                            1.0 - wg_i + wg_i * g
+                        } else {
+                            1.0
+                        };
+                        let sieve = smoothstep(0.01, 0.08 + (1.0 - gamma_i) * 0.18, wj);
+                        let pomo_boost = if wg_i > 0.5 && wj > params.wet_gate_hi {
+                            xuan_fiber_vein(gx + dx as i32, gy + dy as i32, align_i, aniso, seed)
+                                * 1.65
+                        } else {
+                            1.0
+                        };
+                        jp_out_pair +=
+                            (jw * conc_i * gamma_i * gate * sieve * pomo_boost).min(mi * 0.24);
                     }
                 }
+
+                let mj = inp.pigment_mass[nidx];
+                let wg_j = u8_to_f32(inp.wet_gate[nidx]);
+                let gamma_j = u8_to_f32(inp.diffusivity[nidx]);
+                let conc_j = if wj > 1e-4 { mj / (wj + 1e-4) } else { 0.0 };
+                let mut align_j_cached = None;
 
                 if wj > wi + tau_cap && resist_i > 1e-4 {
                     let cidx_j =
                         (nhy >> 2).min(COARSE_W - 1) * COARSE_W + (nhx >> 2).min(COARSE_W - 1);
                     let ca_j = cos_c[cidx_j];
                     let sa_j = sin_c[cidx_j];
-                    let align = (((-dx) as f32 * ca_j + (-dy) as f32 * sa_j) * inv_l).abs();
-                    let k_fiber = 1.0 - aniso * 0.42 + aniso * 0.82 * align;
+                    let align_j = (((-dx) as f32 * ca_j + (-dy) as f32 * sa_j) * inv_l).abs();
+                    align_j_cached = Some(align_j);
+                    let k_fiber = 1.0 - aniso * 0.42 + aniso * 0.82 * align_j;
                     let jw =
                         (wj - wi - tau_cap) * k_fiber * resist_i * w_nb * k_dt * out_scale[nidx];
                     net_w += jw;
-                    let mj = inp.pigment_mass[nidx];
                     if mj > 1e-5 {
-                        let wg_j = u8_to_f32(inp.wet_gate[nidx]);
                         let gate = if wg_j > 0.01 {
                             let g = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wi);
                             1.0 - wg_j + wg_j * g
                         } else {
                             1.0
                         };
-                        let conc_j = mj / (wj + 1e-4);
-                        let gamma_j = u8_to_f32(inp.diffusivity[nidx]);
                         let sieve = smoothstep(0.01, 0.08 + (1.0 - gamma_j) * 0.18, wi);
                         let pomo_boost = if wg_j > 0.5 && wi > params.wet_gate_hi {
-                            let pomo_aniso = aniso.max(0.68);
-                            let filament =
-                                (1.0 - pomo_aniso * 0.55 + pomo_aniso * 1.45 * align).max(0.25);
-                            1.48 * filament
+                            xuan_fiber_vein(gx, gy, align_j, aniso, seed) * 1.65
                         } else {
                             1.0
                         };
-                        let jp = (jw * conc_j * gamma_j * gate * sieve * pomo_boost).min(mj * 0.28);
-                        if jp > 1e-6 {
-                            in_m += jp;
-                            in_r += inp.pigment_r[nidx] * jp;
-                            in_g += inp.pigment_g[nidx] * jp;
-                            in_b += inp.pigment_b[nidx] * jp;
-                            in_gran += u8_to_f32(inp.granulation[nidx]) * jp;
-                            in_diff += gamma_j * jp;
-                            in_opq += u8_to_f32(inp.opaque_weight[nidx]) * jp;
-                            in_wg = in_wg.max(wg_j);
+                        jp_in_pair +=
+                            (jw * conc_j * gamma_j * gate * sieve * pomo_boost).min(mj * 0.24);
+                    }
+                }
+
+                // V4.3 破墨湿区内浓度梯度（∇C）纤维通道指进扩散：
+                // 即使浓墨与底层湿淡墨含水量相近，浓墨也会沿生宣高导流纤维束向外炸开 4–10px 羽状墨丝，
+                // 且受 wet_gate_hi 严格门控，干纸区域零泄漏。
+                if wg_i > 0.5
+                    && mi > 1e-4
+                    && wi > params.wet_gate_hi
+                    && wj > params.wet_gate_hi
+                    && resist_j > 1e-4
+                    && conc_i > conc_j + 0.04
+                {
+                    let gate = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wj);
+                    let vein =
+                        xuan_fiber_vein(gx + dx as i32, gy + dy as i32, align_i, aniso, seed);
+                    let fick = ((conc_i - conc_j) * gamma_i * gate * vein * w_nb * dt * 0.95)
+                        .min(mi * 0.22);
+                    jp_out_pair += fick;
+                }
+                if wg_j > 0.5
+                    && mj > 1e-4
+                    && wj > params.wet_gate_hi
+                    && wi > params.wet_gate_hi
+                    && resist_i > 1e-4
+                    && conc_j > conc_i + 0.04
+                {
+                    let align_j = align_j_cached.unwrap_or_else(|| {
+                        let cidx_j =
+                            (nhy >> 2).min(COARSE_W - 1) * COARSE_W + (nhx >> 2).min(COARSE_W - 1);
+                        (((-dx) as f32 * cos_c[cidx_j] + (-dy) as f32 * sin_c[cidx_j]) * inv_l)
+                            .abs()
+                    });
+                    let gate = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wi);
+                    let vein = xuan_fiber_vein(gx, gy, align_j, aniso, seed);
+                    let fick = ((conc_j - conc_i) * gamma_j * gate * vein * w_nb * dt * 0.95)
+                        .min(mj * 0.22);
+                    jp_in_pair += fick;
+                }
+
+                // V4.3 矿物颜料凹谷趋沉微漂移（Granulation）：悬浮颗粒顺宣纸微地形坡度从峰顶滚入凹谷
+                if let Some(ref hb) = paper_h_halo {
+                    if wi > 0.03 && wj > 0.03 {
+                        let h_j = hb[nidx];
+                        if gran_i > 0.35 && mi > 1e-4 && h_i > h_j + 0.02 && resist_j > 1e-4 {
+                            let drift =
+                                (gran_i * 0.95 * (h_i - h_j) * mi * w_nb * dt).min(mi * 0.12);
+                            jp_out_pair += drift;
+                        }
+                        let gran_j = u8_to_f32(inp.granulation[nidx]);
+                        if gran_j > 0.35 && mj > 1e-4 && h_j > h_i + 0.02 && resist_i > 1e-4 {
+                            let drift =
+                                (gran_j * 0.95 * (h_j - h_i) * mj * w_nb * dt).min(mj * 0.12);
+                            jp_in_pair += drift;
                         }
                     }
+                }
+
+                out_m += jp_out_pair;
+                if jp_in_pair > 1e-6 {
+                    in_m += jp_in_pair;
+                    in_r += inp.pigment_r[nidx] * jp_in_pair;
+                    in_g += inp.pigment_g[nidx] * jp_in_pair;
+                    in_b += inp.pigment_b[nidx] * jp_in_pair;
+                    in_gran += u8_to_f32(inp.granulation[nidx]) * jp_in_pair;
+                    in_diff += gamma_j * jp_in_pair;
+                    in_opq += u8_to_f32(inp.opaque_weight[nidx]) * jp_in_pair;
+                    in_wg = in_wg.max(wg_j);
                 }
             }
 
@@ -824,18 +914,32 @@ fn step_single_tile(
             let after_evap_w = (net_w - evap).clamp(0.0, 1.5);
             let mut surf_m = total_m;
             if total_m > 1e-5 {
-                let gx = ox + lx as i32;
-                let paper_h = sample_paper_height(gx, gy, spec, seed);
-                let valley_boost = 1.0 + gran * 2.2 * (1.0 - paper_h);
+                let paper_h = if paper_h_halo.is_some() {
+                    h_i
+                } else {
+                    sample_paper_height(gx, gy, spec, seed)
+                };
+                let valley_depth = (1.0 - paper_h).clamp(0.0, 1.0);
+                // V4.3 矿物颜料凹谷吸收增益放大 2.5–3x：峰顶抗锁固以便滚落入谷，凹谷强力沉淀出肉眼可见颗粒肌理
+                let valley_boost = if gran > 0.35 {
+                    (0.28 + gran * 5.8 * valley_depth * valley_depth).clamp(0.22, 6.2)
+                } else {
+                    1.0 + gran * 2.2 * valley_depth
+                };
                 let rim_boost = if (2..=6).contains(&dry_nb_count) {
                     1.0 + params.coffee_ring_strength * (dry_nb_count as f32 * 0.25)
+                } else {
+                    1.0
+                };
+                let pomo_suspend = if wg > 0.5 && after_evap_w > params.wet_gate_hi {
+                    0.52
                 } else {
                     1.0
                 };
                 let absorb_frac = if after_evap_w < DRY_WATER_THRESHOLD {
                     1.0
                 } else {
-                    (absorb_base * valley_boost * rim_boost).clamp(0.01, 0.85)
+                    (absorb_base * valley_boost * rim_boost * pomo_suspend).clamp(0.01, 0.85)
                 };
                 let dm = total_m * absorb_frac;
                 surf_m = (total_m - dm).max(0.0);
