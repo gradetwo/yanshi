@@ -401,11 +401,16 @@ impl InkPhysicsWorld {
         let snap_rect = if deposit_buf.rect.is_empty() {
             PixelRect::empty()
         } else {
+            let ts = tile_field::TILE_SIZE as i32;
+            let tx0 = (deposit_buf.rect.x0 - 4).div_euclid(ts);
+            let ty0 = (deposit_buf.rect.y0 - 4).div_euclid(ts);
+            let tx1 = (deposit_buf.rect.x1 + 3).div_euclid(ts);
+            let ty1 = (deposit_buf.rect.y1 + 3).div_euclid(ts);
             PixelRect {
-                x0: deposit_buf.rect.x0 - 64,
-                y0: deposit_buf.rect.y0 - 64,
-                x1: deposit_buf.rect.x1 + 64,
-                y1: deposit_buf.rect.y1 + 64,
+                x0: tx0 * ts,
+                y0: ty0 * ts,
+                x1: (tx1 + 1) * ts,
+                y1: (ty1 + 1) * ts,
             }
             .clamp_to_canvas(cw, ch)
         };

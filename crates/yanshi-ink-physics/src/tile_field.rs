@@ -186,6 +186,11 @@ impl<T> SparseTileGrid<T> {
     }
 
     #[inline]
+    pub fn insert_boxed(&mut self, coord: TileCoord, tile: Box<T>) {
+        self.tiles.insert(coord, tile);
+    }
+
+    #[inline]
     pub fn remove(&mut self, coord: TileCoord) -> Option<Box<T>> {
         self.tiles.remove(&coord)
     }

@@ -292,6 +292,9 @@ pub struct LayerXuanState {
     pub fluid_tiles: SparseTileGrid<InkFluidTile>,
     pub fixture_tiles: SparseTileGrid<FixtureTile>,
     pub alum_tiles: SparseTileGrid<AlumTile>,
+    pub(crate) fiber_cache:
+        std::collections::HashMap<TileCoord, Box<crate::two_phase_fluid::CoarseFiberField>>,
+    pub(crate) fiber_cache_k_dt: f32,
 }
 
 impl LayerXuanState {
@@ -302,6 +305,8 @@ impl LayerXuanState {
             fluid_tiles: SparseTileGrid::new(),
             fixture_tiles: SparseTileGrid::new(),
             alum_tiles: SparseTileGrid::new(),
+            fiber_cache: std::collections::HashMap::new(),
+            fiber_cache_k_dt: -1.0,
         }
     }
 
@@ -499,14 +504,18 @@ impl LayerXuanState {
                         }
 
                         // 精确反向合成：使 (1 - a_old) * (1 - a_delta) = (1 - a_new)
-                        let a_old = ink_mass_to_alpha(old_m);
                         let a_new = ink_mass_to_alpha(new_m);
-                        let a_delta = if a_old < 1e-5 {
+                        let a_delta = if old_m <= 1e-5 {
                             a_new
-                        } else if a_old >= 0.999 {
-                            0.0
                         } else {
-                            ((a_new - a_old) / (1.0 - a_old)).clamp(0.0, 1.0)
+                            let a_old = ink_mass_to_alpha(old_m);
+                            if a_old < 1e-5 {
+                                a_new
+                            } else if a_old >= 0.999 {
+                                0.0
+                            } else {
+                                ((a_new - a_old) / (1.0 - a_old)).clamp(0.0, 1.0)
+                            }
                         };
                         if a_delta <= 1e-4 {
                             continue;
@@ -776,9 +785,12 @@ pub fn generate_xuan_paper_rgba_with_base(
         patina * 0.25
     };
     let fiber_amp = 4.5 + 3.2 * spec.roughness_amp;
-    for y in 0..h_usize {
+    let row_bytes = w_usize * 4;
+    let fill_row = |y: usize, row_slice: &mut [u8]| {
         let yi = y as i32;
-        let row = y * w_usize;
+        let g_bias = aged_boost * 0.8;
+        let b_bias = aged_boost * 1.8;
+        let do_crease = kind == XuanPaperKind::XuanAged && patina > 0.15;
         for x in 0..w_usize {
             let xi = x as i32;
             let (u1, v1) = rot_23(xi, yi);
@@ -790,18 +802,37 @@ pub fn generate_xuan_paper_rgba_with_base(
             let cloud = fast_grid_noise(u1 >> 1, v1 >> 1, 6, 5, seed ^ 0x1357_9BDF);
             let strand = ((fiber_a * 0.44 + fiber_b * 0.36 + grain * 0.20) - 0.5) * fiber_amp;
             let warm_patch = (cloud - 0.5) * (8.5 * aged_boost);
-            let crease = if kind == XuanPaperKind::XuanAged && patina > 0.15 {
+            let crease = if do_crease {
                 let c_noise = fast_grid_noise(u2, v2, 7, 3, seed ^ 0x2468_ACE0);
                 ((c_noise - 0.5) * 4.0 * patina).clamp(-2.8, 2.8)
             } else {
                 0.0
             };
             let delta = strand + warm_patch + crease;
-            let off = (row + x) * 4;
-            out[off] = (base_r + delta).clamp(0.0, 255.0) as u8;
-            out[off + 1] = (base_g + delta * 0.96 - aged_boost * 0.8).clamp(0.0, 255.0) as u8;
-            out[off + 2] = (base_b + delta * 0.86 - aged_boost * 1.8).clamp(0.0, 255.0) as u8;
-            out[off + 3] = 255;
+            let off = x * 4;
+            row_slice[off] = (base_r + delta).clamp(0.0, 255.0) as u8;
+            row_slice[off + 1] = (base_g + delta * 0.96 - g_bias).clamp(0.0, 255.0) as u8;
+            row_slice[off + 2] = (base_b + delta * 0.86 - b_bias).clamp(0.0, 255.0) as u8;
+            row_slice[off + 3] = 255;
+        }
+    };
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        if row_bytes > 0 && h_usize >= 64 {
+            out.par_chunks_mut(row_bytes)
+                .enumerate()
+                .for_each(|(y, row_slice)| fill_row(y, row_slice));
+        } else if row_bytes > 0 {
+            for (y, row_slice) in out.chunks_mut(row_bytes).enumerate() {
+                fill_row(y, row_slice);
+            }
+        }
+    }
+    #[cfg(not(feature = "parallel"))]
+    if row_bytes > 0 {
+        for (y, row_slice) in out.chunks_mut(row_bytes).enumerate() {
+            fill_row(y, row_slice);
         }
     }
     out

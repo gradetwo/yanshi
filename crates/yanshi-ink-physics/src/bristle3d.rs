@@ -666,14 +666,62 @@ pub fn rasterize_stroke_buffer(
         let is_hairline = w_contact < 1.25;
         let eff_ink_density = cfg.ink_density.clamp(0.05, 2.5) * dwell_ink_mul;
         let eff_water_load = (water_load * dwell_water_mul).min(1.35);
+        let is_dry_zone = !is_hairline && (water_load * 0.72 + p * 0.48 < 0.78);
+        let dryness = if is_dry_zone {
+            ((0.78 - (water_load * 0.72 + p * 0.48)) / 0.78).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let split_drive = st.split_factor.max(dryness * 0.90);
+        let do_split = !is_hairline && (tufts > 1 || is_dry_zone) && split_drive > 0.05;
+        let eff_tufts = if tufts > 1 {
+            tufts
+        } else {
+            cfg.profile.sub_tuft_count.clamp(4, 6) as usize
+        };
+        let eff_tufts_f = eff_tufts as f32;
+        let groove_depth = if do_split {
+            smoothstep(0.10, 0.55, split_drive)
+        } else {
+            0.0
+        };
+        let use_squareness = squareness > 0.15;
+        let edge_limit = if is_hairline { 1.04 } else { 1.00 };
+        let max_mass_cap = tip_ink.max(belly_ink) * eff_ink_density;
+        let (tip_w_lo, belly_w_hi) = if crisp_tip > 0.01 {
+            (0.22 + 0.23 * (1.0 - crisp_tip), 1.05 + 0.22 * crisp_tip)
+        } else {
+            (0.45, 1.00)
+        };
+        let max_water_cap = eff_water_load * belly_w_hi;
+        let can_skip_saturated = crisp_tip <= 0.01;
+        let ux_m = ux * inv_major;
+        let uy_m = uy * inv_major;
+        let vx_p = vx * inv_perp;
+        let vy_p = vy * inv_perp;
+        let nx_l = nx_m * inv_lat;
+        let ny_l = ny_m * inv_lat;
+        let feather_slope = 0.14 + 0.44 * feather;
+        let x0_rect = out.rect.x0;
 
         for py in by0..by1 {
             let dy = py as f32 + 0.5 - cy;
+            let dy_u = dy * uy_m;
+            let dy_v = dy * vy_p;
+            let dy_n = dy * ny_l;
             let row_off = (py - out.rect.y0) as usize * rw;
             for px in bx0..bx1 {
+                let idx = row_off + (px - x0_rect) as usize;
+                if can_skip_saturated
+                    && out.coverage[idx] >= 0.9999
+                    && out.pigment_mass[idx] >= max_mass_cap
+                    && out.water[idx] >= max_water_cap
+                {
+                    continue;
+                }
                 let dx = px as f32 + 0.5 - cx;
-                let u_n = (dx * ux + dy * uy) * inv_major;
-                let v_n = (dx * vx + dy * vy) * inv_perp;
+                let u_n = dx * ux_m + dy_u;
+                let v_n = dx * vx_p + dy_v;
 
                 if u_n.abs() >= 1.08 || v_n.abs() >= 1.50 {
                     continue;
@@ -691,11 +739,15 @@ pub fn rasterize_stroke_buffer(
                 };
 
                 let e2 = u_n * u_n + vs * vs;
-                if e2 >= 1.12 {
+                if use_squareness {
+                    if e2 >= 1.12 {
+                        continue;
+                    }
+                } else if e2 >= 1.0816 {
                     continue;
                 }
 
-                let dist = if squareness > 0.15 {
+                let dist = if use_squareness {
                     let e4 = (u_n * u_n) * (u_n * u_n) + (vs * vs) * (vs * vs);
                     let d2 = e2.sqrt();
                     let d4 = e4.sqrt().sqrt();
@@ -708,7 +760,7 @@ pub fn rasterize_stroke_buffer(
                     continue;
                 }
 
-                let lat_n = ((dx * nx_m + dy * ny_m) * inv_lat).clamp(-1.0, 1.0);
+                let lat_n = (dx * nx_l + dy_n).clamp(-1.0, 1.0);
                 let side_t = match cfg.ink_load_direction {
                     InkLoadDirection::Auto => {
                         if has_asym {
@@ -738,9 +790,8 @@ pub fn rasterize_stroke_buffer(
                     0.22
                 } else {
                     let tip_floor = 0.07 - 0.045 * crisp_tip * tip_zone;
-                    tip_floor + side_t * (0.14 + 0.44 * feather)
+                    tip_floor + side_t * feather_slope
                 };
-                let edge_limit = if is_hairline { 1.04 } else { 1.00 };
                 let soft_eff = base_edge_soft.max(0.025);
                 let mut cov = if dist <= edge_limit - soft_eff {
                     1.0
@@ -752,59 +803,42 @@ pub fn rasterize_stroke_buffer(
                     continue;
                 }
 
-                let is_dry_zone = !is_hairline && (water_load * 0.72 + p * 0.48 < 0.78);
-                if !is_hairline && (tufts > 1 || is_dry_zone) {
-                    let dryness = if is_dry_zone {
-                        ((0.78 - (water_load * 0.72 + p * 0.48)) / 0.78).clamp(0.0, 1.0)
+                if do_split {
+                    let tuft_coord =
+                        ((lat_n + 1.0) * 0.5 * eff_tufts_f).clamp(0.0, eff_tufts_f - 0.001);
+                    let tuft_idx = tuft_coord as usize;
+                    let drift = if tufts > 1 { tuft_drift[tuft_idx] } else { 0.0 };
+                    let base_tw = if tufts > 1 {
+                        tuft_widths[tuft_idx]
                     } else {
-                        0.0
+                        0.54
                     };
-                    let split_drive = st.split_factor.max(dryness * 0.90);
-                    if split_drive > 0.05 {
-                        let eff_tufts = if tufts > 1 {
-                            tufts
-                        } else {
-                            cfg.profile.sub_tuft_count.clamp(4, 6) as usize
-                        };
-                        let tuft_coord = ((lat_n + 1.0) * 0.5 * eff_tufts as f32)
-                            .clamp(0.0, eff_tufts as f32 - 0.001);
-                        let tuft_idx = tuft_coord as usize;
-                        let drift = if tufts > 1 { tuft_drift[tuft_idx] } else { 0.0 };
-                        let base_tw = if tufts > 1 {
-                            tuft_widths[tuft_idx]
-                        } else {
-                            0.54
-                        };
-                        let eff_tw = (base_tw * (1.0 - 0.42 * split_drive)).clamp(0.14, 0.76);
-                        let local_f =
-                            ((tuft_coord - tuft_idx as f32 - 0.5 + drift).abs() * 2.0).min(1.0);
-                        let groove_mask =
-                            smoothstep(eff_tw + 0.12, (eff_tw - 0.12).max(0.0), local_f);
+                    let eff_tw = (base_tw * (1.0 - 0.42 * split_drive)).clamp(0.14, 0.76);
+                    let local_f =
+                        ((tuft_coord - tuft_idx as f32 - 0.5 + drift).abs() * 2.0).min(1.0);
+                    let groove_mask = smoothstep(eff_tw + 0.12, (eff_tw - 0.12).max(0.0), local_f);
 
-                        let paper_mask = if is_dry_zone {
-                            let paper_h =
-                                sample_paper_height_fast(px, py, &cfg.paper, cfg.paper_seed);
-                            dry_brush_grazing_mask(water_load, p, paper_h, cfg.paper.roughness_amp)
-                        } else {
-                            1.0
-                        };
-                        let groove_depth = smoothstep(0.10, 0.55, split_drive);
-                        let paper_cut = if is_dry_zone {
-                            smoothstep(0.16, 0.70, paper_mask)
-                        } else {
-                            1.0
-                        };
-                        let strand = groove_mask * (0.70 + 0.30 * paper_cut);
-                        let kept = (1.0 - groove_depth * (1.0 - strand)).clamp(0.0, 1.0);
-                        let sharp_kept = if groove_depth > 0.42 && kept < 0.28 {
-                            0.0
-                        } else {
-                            kept
-                        };
-                        cov *= sharp_kept;
-                        if cov <= 1e-4 {
-                            continue;
-                        }
+                    let paper_mask = if is_dry_zone {
+                        let paper_h = sample_paper_height_fast(px, py, &cfg.paper, cfg.paper_seed);
+                        dry_brush_grazing_mask(water_load, p, paper_h, cfg.paper.roughness_amp)
+                    } else {
+                        1.0
+                    };
+                    let paper_cut = if is_dry_zone {
+                        smoothstep(0.16, 0.70, paper_mask)
+                    } else {
+                        1.0
+                    };
+                    let strand = groove_mask * (0.70 + 0.30 * paper_cut);
+                    let kept = (1.0 - groove_depth * (1.0 - strand)).clamp(0.0, 1.0);
+                    let sharp_kept = if groove_depth > 0.42 && kept < 0.28 {
+                        0.0
+                    } else {
+                        kept
+                    };
+                    cov *= sharp_kept;
+                    if cov <= 1e-4 {
+                        continue;
                     }
                 }
 
@@ -816,16 +850,8 @@ pub fn rasterize_stroke_buffer(
                 let col_b = tip_rgb[2] + (belly_rgb[2] - tip_rgb[2]) * color_mix;
 
                 let mass = cov * ink_grad * eff_ink_density;
-                let water_side = if crisp_tip > 0.01 {
-                    let tip_w = 0.22 + 0.23 * (1.0 - crisp_tip);
-                    let belly_w = 1.05 + 0.22 * crisp_tip;
-                    tip_w + (belly_w - tip_w) * side_t
-                } else {
-                    0.45 + 0.55 * side_t
-                };
+                let water_side = tip_w_lo + (belly_w_hi - tip_w_lo) * side_t;
                 let water = cov * eff_water_load * water_side;
-
-                let idx = row_off + (px - out.rect.x0) as usize;
                 if cov > out.coverage[idx] {
                     out.coverage[idx] = cov;
                 }

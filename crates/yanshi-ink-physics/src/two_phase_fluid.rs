@@ -523,23 +523,28 @@ struct TileHaloInput {
 
 const COARSE_W: usize = 17;
 
-#[derive(Clone)]
-struct CoarseFiberField {
+#[derive(Clone, Debug)]
+pub(crate) struct CoarseFiberField {
     cos_c: [f32; COARSE_W * COARSE_W],
     sin_c: [f32; COARSE_W * COARSE_W],
     k_nb_c: [[f32; 8]; COARSE_W * COARSE_W],
+    paper_h_q: [u8; TILE_PIXELS],
 }
 
 fn build_coarse_fiber_field(
     coord: TileCoord,
-    aniso: f32,
+    spec: &PaperSubstrateSpec,
     k_dt: f32,
     seed: u64,
-) -> CoarseFiberField {
+) -> Box<CoarseFiberField> {
+    let aniso = spec.fiber_anisotropy.clamp(0.0, 1.0);
     let (ox, oy) = coord.origin_px();
-    let mut cos_c = [1.0f32; COARSE_W * COARSE_W];
-    let mut sin_c = [0.0f32; COARSE_W * COARSE_W];
-    let mut k_nb_c = [[0.0f32; 8]; COARSE_W * COARSE_W];
+    let mut field = Box::new(CoarseFiberField {
+        cos_c: [1.0f32; COARSE_W * COARSE_W],
+        sin_c: [0.0f32; COARSE_W * COARSE_W],
+        k_nb_c: [[0.0f32; 8]; COARSE_W * COARSE_W],
+        paper_h_q: [128u8; TILE_PIXELS],
+    });
     for cy in 0..COARSE_W {
         let gy = (oy + (cy as i32) * 4) as f32 * 0.06;
         let row = cy * COARSE_W;
@@ -549,8 +554,8 @@ fn build_coarse_fiber_field(
             let ca = libm::cosf(ang);
             let sa = libm::sinf(ang);
             let idx = row + cx;
-            cos_c[idx] = ca;
-            sin_c[idx] = sa;
+            field.cos_c[idx] = ca;
+            field.sin_c[idx] = sa;
             for (ni, &(dx, dy, w_nb)) in NB8.iter().enumerate() {
                 let inv_l = if dx != 0 && dy != 0 {
                     0.707_106_77
@@ -559,20 +564,25 @@ fn build_coarse_fiber_field(
                 };
                 let align = ((dx as f32 * ca + dy as f32 * sa) * inv_l).abs();
                 let k_fiber = 1.0 - aniso * 0.42 + aniso * 0.82 * align;
-                k_nb_c[idx][ni] = k_fiber * w_nb * k_dt;
+                field.k_nb_c[idx][ni] = k_fiber * w_nb * k_dt;
             }
         }
     }
-    CoarseFiberField {
-        cos_c,
-        sin_c,
-        k_nb_c,
+    for ly in 0..TILE_SIZE {
+        let gy = oy + ly as i32;
+        let row = ly * TILE_SIZE;
+        for lx in 0..TILE_SIZE {
+            let gx = ox + lx as i32;
+            let h = sample_paper_height_fast(gx, gy, spec, seed);
+            field.paper_h_q[row + lx] = f32_to_u8(h);
+        }
     }
+    field
 }
 
 struct TileStepOutput {
     coord: TileCoord,
-    fluid: InkFluidTile,
+    fluid: Box<InkFluidTile>,
     fix_dm: Vec<(u16, f32, f32, f32, f32, f32)>,
 }
 
@@ -581,8 +591,8 @@ fn build_tile_halo(
     coord: TileCoord,
     canvas_w: u32,
     canvas_h: u32,
-) -> TileHaloInput {
-    let mut inp = TileHaloInput {
+) -> Box<TileHaloInput> {
+    let mut inp = Box::new(TileHaloInput {
         coord,
         water: [0.0; HALO_LEN],
         pigment_mass: [0.0; HALO_LEN],
@@ -599,7 +609,7 @@ fn build_tile_halo(
         has_wet_gate: false,
         has_mineral: false,
         has_alum: false,
-    };
+    });
 
     let (ox, oy) = coord.origin_px();
     let cw = canvas_w as i32;
@@ -904,7 +914,7 @@ fn step_single_tile(
         None
     };
 
-    let mut out_fluid = InkFluidTile::default();
+    let mut out_fluid = Box::<InkFluidTile>::default();
     let mut fix_dm: Vec<(u16, f32, f32, f32, f32, f32)> = Vec::with_capacity(256);
 
     for ly in 0..TILE_SIZE {
@@ -994,19 +1004,14 @@ fn step_single_tile(
                     if wj < 0.02 {
                         dry_nb_count += 1;
                     }
-                    let mut jp_out_pair = 0.0f32;
-                    let mut jp_in_pair = 0.0f32;
                     if wi > wj + tau_cap {
                         let jw = (wi - wj - tau_cap) * knb_i[ni] * scale_i;
                         net_w -= jw;
                         if mi > 1e-5 {
                             let sieve = smoothstep(0.01, 0.08 + (1.0 - gamma_i) * 0.18, wj);
-                            jp_out_pair = (jw * conc_i * gamma_i * sieve).min(mi * 0.24);
+                            out_m += (jw * conc_i * gamma_i * sieve).min(mi * 0.24);
                         }
-                    }
-                    let mj = inp.pigment_mass[nidx];
-                    let gamma_j = u8_to_f32(inp.diffusivity[nidx]);
-                    if wj > wi + tau_cap {
+                    } else if wj > wi + tau_cap {
                         let (dx, dy, _) = NB8[ni];
                         let nhx = (hx as isize + dx) as usize;
                         let nhy = (hy as isize + dy) as usize;
@@ -1015,21 +1020,22 @@ fn step_single_tile(
                         let jw =
                             (wj - wi - tau_cap) * k_nb_c[cidx_j][OPP_NB8[ni]] * out_scale[nidx];
                         net_w += jw;
+                        let mj = inp.pigment_mass[nidx];
                         if mj > 1e-5 {
+                            let gamma_j = u8_to_f32(inp.diffusivity[nidx]);
                             let conc_j = mj / (wj + 1e-4);
                             let sieve = smoothstep(0.01, 0.08 + (1.0 - gamma_j) * 0.18, wi);
-                            jp_in_pair = (jw * conc_j * gamma_j * sieve).min(mj * 0.24);
+                            let jp_in_pair = (jw * conc_j * gamma_j * sieve).min(mj * 0.24);
+                            if jp_in_pair > 1e-6 {
+                                in_m += jp_in_pair;
+                                in_r += inp.pigment_r[nidx] * jp_in_pair;
+                                in_g += inp.pigment_g[nidx] * jp_in_pair;
+                                in_b += inp.pigment_b[nidx] * jp_in_pair;
+                                in_gran += u8_to_f32(inp.granulation[nidx]) * jp_in_pair;
+                                in_diff += gamma_j * jp_in_pair;
+                                in_opq += u8_to_f32(inp.opaque_weight[nidx]) * jp_in_pair;
+                            }
                         }
-                    }
-                    out_m += jp_out_pair;
-                    if jp_in_pair > 1e-6 {
-                        in_m += jp_in_pair;
-                        in_r += inp.pigment_r[nidx] * jp_in_pair;
-                        in_g += inp.pigment_g[nidx] * jp_in_pair;
-                        in_b += inp.pigment_b[nidx] * jp_in_pair;
-                        in_gran += u8_to_f32(inp.granulation[nidx]) * jp_in_pair;
-                        in_diff += gamma_j * jp_in_pair;
-                        in_opq += u8_to_f32(inp.opaque_weight[nidx]) * jp_in_pair;
                     }
                 }
             } else {
@@ -1110,7 +1116,7 @@ fn step_single_tile(
                         let cidx_j =
                             (nhy >> 2).min(COARSE_W - 1) * COARSE_W + (nhx >> 2).min(COARSE_W - 1);
                         let jw = (wj - wi - tau_cap)
-                            * k_nb_c[cidx_j][ni]
+                            * k_nb_c[cidx_j][OPP_NB8[ni]]
                             * resist_i
                             * b_trans
                             * out_scale[nidx];
@@ -1278,7 +1284,7 @@ fn step_single_tile(
                 let paper_h = if paper_h_halo.is_some() {
                     h_i
                 } else {
-                    sample_paper_height_fast(gx, gy, spec, seed)
+                    u8_to_f32(fiber.paper_h_q[tidx])
                 };
                 let valley_depth = (1.0 - paper_h).clamp(0.0, 1.0);
                 let valley_boost = if gran > 0.35 {
@@ -1374,10 +1380,11 @@ pub fn step_layer_fluid_scoped(
         (tx0, ty0, tx1, ty1)
     });
 
-    let mut fiber_cache: std::collections::HashMap<TileCoord, CoarseFiberField> =
-        std::collections::HashMap::with_capacity(16);
     let k_dt = params.dt.clamp(0.05, 0.45) * 0.92;
-    let aniso = layer.spec.fiber_anisotropy.clamp(0.0, 1.0);
+    if (layer.fiber_cache_k_dt - k_dt).abs() > 1e-6 {
+        layer.fiber_cache.clear();
+        layer.fiber_cache_k_dt = k_dt;
+    }
     for _ in 0..substeps {
         if layer.fluid_tiles.is_empty() {
             break;
@@ -1432,36 +1439,63 @@ pub fn step_layer_fluid_scoped(
             break;
         }
 
-        let inputs: Vec<TileHaloInput> = work_coords
-            .iter()
-            .map(|&c| build_tile_halo(layer, c, canvas_w, canvas_h))
-            .collect();
-
         let spec = layer.spec;
         let seed = layer.seed;
-        for inp in &inputs {
-            fiber_cache
-                .entry(inp.coord)
-                .or_insert_with(|| build_coarse_fiber_field(inp.coord, aniso, k_dt, seed));
+        let coords_vec: Vec<TileCoord> = work_coords.into_iter().collect();
+        let missing_fibers: Vec<TileCoord> = coords_vec
+            .iter()
+            .copied()
+            .filter(|c| !layer.fiber_cache.contains_key(c))
+            .collect();
+        if !missing_fibers.is_empty() {
+            #[cfg(feature = "parallel")]
+            let built: Vec<(TileCoord, Box<CoarseFiberField>)> = if missing_fibers.len() >= 4 {
+                missing_fibers
+                    .par_iter()
+                    .map(|&c| (c, build_coarse_fiber_field(c, &spec, k_dt, seed)))
+                    .collect()
+            } else {
+                missing_fibers
+                    .iter()
+                    .map(|&c| (c, build_coarse_fiber_field(c, &spec, k_dt, seed)))
+                    .collect()
+            };
+            #[cfg(not(feature = "parallel"))]
+            let built: Vec<(TileCoord, Box<CoarseFiberField>)> = missing_fibers
+                .iter()
+                .map(|&c| (c, build_coarse_fiber_field(c, &spec, k_dt, seed)))
+                .collect();
+            for (c, f) in built {
+                layer.fiber_cache.insert(c, f);
+            }
         }
 
         #[cfg(feature = "parallel")]
-        let outputs: Vec<TileStepOutput> = if inputs.len() >= 4 {
-            inputs
+        let outputs: Vec<TileStepOutput> = if coords_vec.len() >= 4 {
+            coords_vec
                 .par_iter()
-                .map(|inp| step_single_tile(inp, &fiber_cache[&inp.coord], &spec, seed, params))
+                .map(|&c| {
+                    let inp = build_tile_halo(layer, c, canvas_w, canvas_h);
+                    step_single_tile(&inp, &layer.fiber_cache[&c], &spec, seed, params)
+                })
                 .collect()
         } else {
-            inputs
+            coords_vec
                 .iter()
-                .map(|inp| step_single_tile(inp, &fiber_cache[&inp.coord], &spec, seed, params))
+                .map(|&c| {
+                    let inp = build_tile_halo(layer, c, canvas_w, canvas_h);
+                    step_single_tile(&inp, &layer.fiber_cache[&c], &spec, seed, params)
+                })
                 .collect()
         };
 
         #[cfg(not(feature = "parallel"))]
-        let outputs: Vec<TileStepOutput> = inputs
+        let outputs: Vec<TileStepOutput> = coords_vec
             .iter()
-            .map(|inp| step_single_tile(inp, &fiber_cache[&inp.coord], &spec, seed, params))
+            .map(|&c| {
+                let inp = build_tile_halo(layer, c, canvas_w, canvas_h);
+                step_single_tile(&inp, &layer.fiber_cache[&c], &spec, seed, params)
+            })
             .collect();
 
         for mut out in outputs {
@@ -1475,12 +1509,10 @@ pub fn step_layer_fluid_scoped(
                 dirty = dirty.union(PixelRect::from_tile(out.coord));
             }
             if out.fluid.max_water >= DRY_WATER_THRESHOLD {
-                if let Some(existing) = layer.fluid_tiles.get_mut(out.coord) {
+                if let Some(existing) = layer.fluid_tiles.get(out.coord) {
                     out.fluid.last_touched_seq = existing.last_touched_seq;
-                    *existing = out.fluid;
-                } else {
-                    layer.fluid_tiles.insert(out.coord, out.fluid);
                 }
+                layer.fluid_tiles.insert_boxed(out.coord, out.fluid);
                 dirty = dirty.union(PixelRect::from_tile(out.coord));
             } else {
                 let any_rem = out.fluid.pigment_mass.iter().any(|&m| m > 1e-5);
@@ -1522,11 +1554,8 @@ pub fn dry_layer_completely(
 ) -> (PixelRect, usize) {
     let mut dirty = PixelRect::empty();
     let mut total_reclaimed = 0usize;
-    for _ in 0..max_steps {
-        if layer.fluid_tiles.is_empty() {
-            break;
-        }
-        let (d, rec) = step_layer_fluid(layer, canvas_w, canvas_h, 1, params);
+    if max_steps > 0 && !layer.fluid_tiles.is_empty() {
+        let (d, rec) = step_layer_fluid(layer, canvas_w, canvas_h, max_steps, params);
         dirty = dirty.union(d);
         total_reclaimed += rec;
     }
