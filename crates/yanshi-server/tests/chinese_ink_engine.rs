@@ -1972,7 +1972,8 @@ fn v3_at5_corner_pivot_flare_and_continuous_hairline() {
         .expect("render hair");
     let mut gap_cols = 0usize;
     for col in 10..(wh_w as usize - 10) {
-        let has_ink = (0..wh_h as usize).any(|row| hair_rgba[(row * wh_w as usize + col) * 4 + 3] > 20);
+        let has_ink =
+            (0..wh_h as usize).any(|row| hair_rgba[(row * wh_w as usize + col) * 4 + 3] > 20);
         if !has_ink {
             gap_cols += 1;
         }

@@ -163,6 +163,7 @@ pub(super) fn parse_stroke_sample_points(args: &Value) -> Vec<StrokeSamplePoint>
                     tilt_x: 0.0,
                     tilt_y: 0.0,
                     width: w_override,
+                    ..Default::default()
                 });
             }
         } else if let Some(obj) = item.as_object() {
@@ -181,6 +182,25 @@ pub(super) fn parse_stroke_sample_points(args: &Value) -> Vec<StrokeSamplePoint>
                 .map(|w| w as f32)
                 .or(w_override)
                 .filter(|w| *w > 0.0);
+            let width_left = obj
+                .get("width_left")
+                .and_then(Value::as_f64)
+                .map(|w| w as f32)
+                .filter(|w| *w >= 0.0);
+            let width_right = obj
+                .get("width_right")
+                .and_then(Value::as_f64)
+                .map(|w| w as f32)
+                .filter(|w| *w >= 0.0);
+            let nib_angle_deg = obj
+                .get("nib_angle_deg")
+                .and_then(Value::as_f64)
+                .map(|a| a as f32);
+            let dwell = obj
+                .get("dwell")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0) as f32;
             out.push(StrokeSamplePoint {
                 x,
                 y,
@@ -188,6 +208,10 @@ pub(super) fn parse_stroke_sample_points(args: &Value) -> Vec<StrokeSamplePoint>
                 tilt_x,
                 tilt_y,
                 width,
+                width_left,
+                width_right,
+                nib_angle_deg,
+                dwell,
             });
         }
     }
@@ -551,6 +575,47 @@ fn execute_v4_physics_stroke_inner(
         .and_then(|v| v.get("evolve_steps"))
         .and_then(Value::as_u64)
         .unwrap_or(default_evolve) as usize;
+    let crisp_tip_edge = args
+        .get("wet_ink")
+        .and_then(|v| v.get("crisp_tip_edge"))
+        .or_else(|| args.get("crisp_tip_edge"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
+    let nib_aspect_ratio = args
+        .get("nib_aspect_ratio")
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0)
+        .clamp(0.25, 1.0) as f32;
+    let nib_angle_deg = args
+        .get("nib_angle_deg")
+        .and_then(Value::as_f64)
+        .map(|a| a as f32);
+    let blend_mode_str = args.get("blend_mode").and_then(Value::as_str);
+    let wet_overlap_ceiling = args
+        .get("wet_overlap_ceiling")
+        .and_then(Value::as_f64)
+        .unwrap_or(if blend_mode_str == Some("ink_wet_merge") {
+            0.85
+        } else {
+            0.0
+        })
+        .clamp(0.0, 1.0) as f32;
+    let corner_pivot_flare = args
+        .get("corner_pivot_flare")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
+    let spline_tension = args
+        .get("spline_tension")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
+    let corner_angle_deg = args
+        .get("corner_angle_deg")
+        .and_then(Value::as_f64)
+        .unwrap_or(35.0)
+        .clamp(5.0, 175.0) as f32;
 
     let atom_seq = ctx
         .workspace
@@ -580,16 +645,17 @@ fn execute_v4_physics_stroke_inner(
         splay_boost,
         advection_mode,
         ink_load_direction,
+        crisp_tip_edge,
+        nib_aspect_ratio,
+        nib_angle_deg,
+        wet_overlap_ceiling,
+        corner_pivot_flare,
+        spline_tension,
+        corner_angle_deg,
     };
 
     let (outcome, rgba, mem_bytes, resolved_pigment) = with_synced_world(ctx, |world| {
-        let outcome = world.apply_stroke(&req);
-        let rgba = world
-            .layer(layer_id)
-            .map(|l| {
-                l.render_rect_transparent_rgba(outcome.dirty_rect, world.canvas_w, world.canvas_h)
-            })
-            .unwrap_or_default();
+        let (outcome, rgba) = world.apply_stroke_with_delta(&req);
         let mem = world.estimated_memory_bytes();
         let resolved = PigmentPhysicsSpec::resolve(
             outcome
@@ -616,10 +682,15 @@ fn execute_v4_physics_stroke_inner(
     }
 
     let blob = ctx.workspace.store().put(&rgba)?;
-    let use_ink_multiply = match args.get("blend_mode").and_then(Value::as_str) {
-        Some("ink_multiply") => true,
-        Some(_) => false,
-        None => !resolved_pigment.is_opaque_mineral,
+    let effective_blend = match blend_mode_str {
+        Some("ink_wet_merge") => Some("ink_wet_merge"),
+        Some("ink_multiply") => Some("ink_multiply"),
+        Some(_) => None,
+        None if wet_overlap_ceiling > 0.01 && !resolved_pigment.is_opaque_mineral => {
+            Some("ink_wet_merge")
+        }
+        None if !resolved_pigment.is_opaque_mineral => Some("ink_multiply"),
+        None => None,
     };
 
     let mut import_args = json!({
@@ -640,8 +711,8 @@ fn execute_v4_physics_stroke_inner(
         "preview": optional_bool(args, "preview").unwrap_or(false),
         "wait_for_render": optional_bool(args, "wait_for_render").unwrap_or(true),
     });
-    if use_ink_multiply {
-        import_args["blend"] = json!("ink_multiply");
+    if let Some(blend) = effective_blend {
+        import_args["blend"] = json!(blend);
     }
     if let Some(oid) = args.get("object_id").and_then(Value::as_str) {
         import_args["object_id"] = json!(oid);
@@ -679,6 +750,13 @@ fn execute_v4_physics_stroke_inner(
             "exit_style": args.get("exit_style").and_then(Value::as_str).unwrap_or("default"),
             "splay_boost": splay_boost,
             "advection_mode": args.get("advection_mode").and_then(Value::as_str).or(po_mo_str).unwrap_or("normal"),
+            "crisp_tip_edge": crisp_tip_edge,
+            "nib_aspect_ratio": nib_aspect_ratio,
+            "nib_angle_deg": nib_angle_deg,
+            "wet_overlap_ceiling": wet_overlap_ceiling,
+            "corner_pivot_flare": corner_pivot_flare,
+            "spline_tension": spline_tension,
+            "corner_angle_deg": corner_angle_deg,
             "points": args.get("points").cloned().unwrap_or(Value::Null),
         }),
     );

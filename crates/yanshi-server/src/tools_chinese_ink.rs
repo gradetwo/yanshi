@@ -970,7 +970,13 @@ pub(super) fn apply_chinese_ink_fused_rgba(
                 // P1-1 + V3 P0-1：非对称点厾/按笔水滴/杏仁足迹包络裁剪（预计算 LUT 零 powf）
                 if let Some(ref lut) = dab_lut {
                     let lut_idx = ((st.t.clamp(0.0, 1.0) * 256.0).round() as usize).min(256);
-                    let env_w = lut[lut_idx];
+                    // V4.4 细线防断珠：窄线（local_r < 4px）保留最小包络宽度，避免 almond/teardrop 首尾被裁断。
+                    let env_floor = if local_r < 4.0 {
+                        (0.45 + 0.55 * (1.0 - (local_r / 4.0).clamp(0.0, 1.0))).clamp(0.45, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let env_w = lut[lut_idx].max(env_floor);
                     let signed_u = (vx * st.nx + vy * st.ny) * inv_local_r;
                     let u_lat = signed_u.abs();
                     let asym = prepared_ink.map(|c| c.asymmetric_feather).unwrap_or(0.0);
@@ -1738,15 +1744,59 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
                         let x_rt2 = (sx + 2).min(rw - 1);
                         let y_up2 = sy.saturating_sub(2);
                         let y_dn2 = (sy + 2).min(rh - 1);
-                        let w_lt1 = if wet_ref[sy * rw + x_lt] >= 0.05 || orig_ref[sy * rw + x_lt] > 0 { wx } else { 0.0 };
-                        let w_rt1 = if wet_ref[sy * rw + x_rt] >= 0.05 || orig_ref[sy * rw + x_rt] > 0 { wx } else { 0.0 };
-                        let w_up1 = if wet_ref[y_up * rw + sx] >= 0.05 || orig_ref[y_up * rw + sx] > 0 { wy } else { 0.0 };
-                        let w_dn1 = if wet_ref[y_dn * rw + sx] >= 0.05 || orig_ref[y_dn * rw + sx] > 0 { wy } else { 0.0 };
+                        let w_lt1 =
+                            if wet_ref[sy * rw + x_lt] >= 0.05 || orig_ref[sy * rw + x_lt] > 0 {
+                                wx
+                            } else {
+                                0.0
+                            };
+                        let w_rt1 =
+                            if wet_ref[sy * rw + x_rt] >= 0.05 || orig_ref[sy * rw + x_rt] > 0 {
+                                wx
+                            } else {
+                                0.0
+                            };
+                        let w_up1 =
+                            if wet_ref[y_up * rw + sx] >= 0.05 || orig_ref[y_up * rw + sx] > 0 {
+                                wy
+                            } else {
+                                0.0
+                            };
+                        let w_dn1 =
+                            if wet_ref[y_dn * rw + sx] >= 0.05 || orig_ref[y_dn * rw + sx] > 0 {
+                                wy
+                            } else {
+                                0.0
+                            };
                         let hop2_w = 0.85 * wet_gate;
-                        let w_lt2 = if w_lt1 > 0.0 && (wet_ref[sy * rw + x_lt2] >= 0.08 || orig_ref[sy * rw + x_lt2] > 0) { wx * hop2_w } else { 0.0 };
-                        let w_rt2 = if w_rt1 > 0.0 && (wet_ref[sy * rw + x_rt2] >= 0.08 || orig_ref[sy * rw + x_rt2] > 0) { wx * hop2_w } else { 0.0 };
-                        let w_up2 = if w_up1 > 0.0 && (wet_ref[y_up2 * rw + sx] >= 0.08 || orig_ref[y_up2 * rw + sx] > 0) { wy * hop2_w } else { 0.0 };
-                        let w_dn2 = if w_dn1 > 0.0 && (wet_ref[y_dn2 * rw + sx] >= 0.08 || orig_ref[y_dn2 * rw + sx] > 0) { wy * hop2_w } else { 0.0 };
+                        let w_lt2 = if w_lt1 > 0.0
+                            && (wet_ref[sy * rw + x_lt2] >= 0.08 || orig_ref[sy * rw + x_lt2] > 0)
+                        {
+                            wx * hop2_w
+                        } else {
+                            0.0
+                        };
+                        let w_rt2 = if w_rt1 > 0.0
+                            && (wet_ref[sy * rw + x_rt2] >= 0.08 || orig_ref[sy * rw + x_rt2] > 0)
+                        {
+                            wx * hop2_w
+                        } else {
+                            0.0
+                        };
+                        let w_up2 = if w_up1 > 0.0
+                            && (wet_ref[y_up2 * rw + sx] >= 0.08 || orig_ref[y_up2 * rw + sx] > 0)
+                        {
+                            wy * hop2_w
+                        } else {
+                            0.0
+                        };
+                        let w_dn2 = if w_dn1 > 0.0
+                            && (wet_ref[y_dn2 * rw + sx] >= 0.08 || orig_ref[y_dn2 * rw + sx] > 0)
+                        {
+                            wy * hop2_w
+                        } else {
+                            0.0
+                        };
                         let w_sum = w_lt1 + w_rt1 + w_up1 + w_dn1 + w_lt2 + w_rt2 + w_up2 + w_dn2;
                         if w_sum <= 1e-5 {
                             dst_row[sx] = center;
@@ -1770,10 +1820,15 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
                             dst_row[sx] = [0.0; 4];
                             continue;
                         }
-                        let rate = (0.78 * wet_gate * (0.65 + 0.55 * fiber_drive)).clamp(0.18, 0.94);
+                        let rate =
+                            (0.78 * wet_gate * (0.65 + 0.55 * fiber_drive)).clamp(0.18, 0.94);
                         let keep = 1.0 - rate;
                         // 温和毛细输运增益：防止宽湿区内淡扩散时边缘被过度稀释
-                        let cap_boost = if orig_ref[idx] == 0 && wet_here >= 0.15 { 1.045 } else { 1.0 };
+                        let cap_boost = if orig_ref[idx] == 0 && wet_here >= 0.15 {
+                            1.045
+                        } else {
+                            1.0
+                        };
                         let mut out_px = [0.0_f32; 4];
                         for c in 0..4 {
                             let avg = (w_lt1 * n_lt[c]
@@ -1896,7 +1951,8 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
                     row_slice[dst_off + 3] = 0;
                     continue;
                 }
-                if aniso > 0.08 && oa_u8 < 180 && a < 0.62 && (!contain_wet || wet_ref[idx] >= 0.08) {
+                if aniso > 0.08 && oa_u8 < 180 && a < 0.62 && (!contain_wet || wet_ref[idx] >= 0.08)
+                {
                     let edge_zone = ((0.62 - a) / 0.62).clamp(0.0, 1.0);
                     let barb = ink_value_noise(
                         f64::from(sub_x0 + sx as i32) * 0.42,
@@ -2676,7 +2732,6 @@ pub(super) fn apply_paper_resistance_tremor(
     }
 }
 
-
 // ---------------------------------------------------------------------------
 // 12. V3 P0-2：单笔独立缓冲 Max-Alpha 合成（消除 MyPaint Dab 自我叠黑）与透明叠墨模式
 // ---------------------------------------------------------------------------
@@ -2707,6 +2762,7 @@ impl StrokeAccumMode {
 pub(super) enum InkBlendMode {
     SrcOver,
     InkMultiply,
+    InkWetMerge,
 }
 
 impl InkBlendMode {
@@ -2717,9 +2773,10 @@ impl InkBlendMode {
         match s.to_ascii_lowercase().as_str() {
             "src_over" | "source-over" | "normal" | "default" => Ok(Self::SrcOver),
             "ink_multiply" | "multiply" => Ok(Self::InkMultiply),
+            "ink_wet_merge" | "wet_merge" => Ok(Self::InkWetMerge),
             other => Err(err_detail!(
                 InvalidArgument,
-                format!("未知 blend_mode「{other}」⇒ 可用：src_over（默认）/ ink_multiply（透明叠墨正片叠底）")
+                format!("未知 blend_mode「{other}」⇒ 可用：src_over（默认）/ ink_multiply（透明叠墨正片叠底）/ ink_wet_merge（湿墨同浓度融合）")
             )),
         }
     }
@@ -2800,10 +2857,8 @@ impl hokusai::TiledSurface for MaxAlphaSurface {
 
         let min_x = ((dab.x - r_ext).floor() as i32 - self.x0).max(0) as usize;
         let min_y = ((dab.y - r_ext).floor() as i32 - self.y0).max(0) as usize;
-        let max_x = ((dab.x + r_ext).ceil() as i32 - self.x0)
-            .min(self.width as i32 - 1);
-        let max_y = ((dab.y + r_ext).ceil() as i32 - self.y0)
-            .min(self.height as i32 - 1);
+        let max_x = ((dab.x + r_ext).ceil() as i32 - self.x0).min(self.width as i32 - 1);
+        let max_y = ((dab.y + r_ext).ceil() as i32 - self.y0).min(self.height as i32 - 1);
         if max_x < min_x as i32 || max_y < min_y as i32 {
             return false;
         }
@@ -2982,8 +3037,14 @@ pub(super) fn calibrated_explicit_width_radius(
     accum_mode: StrokeAccumMode,
 ) -> f64 {
     let lower = brush_name.to_ascii_lowercase();
-    let hardness = f64::from(brush.get(hokusai::BrushSetting::Hardness).base_value).clamp(0.08, 1.0);
-    let aspect = f64::from(brush.get(hokusai::BrushSetting::EllipticalDabRatio).base_value).max(1.0);
+    let hardness =
+        f64::from(brush.get(hokusai::BrushSetting::Hardness).base_value).clamp(0.08, 1.0);
+    let aspect = f64::from(
+        brush
+            .get(hokusai::BrushSetting::EllipticalDabRatio)
+            .base_value,
+    )
+    .max(1.0);
 
     // 解析求逆 libmypaint `opa_at(rr, hardness) == 0.5` 的半高半径比
     let rr_half = if hardness >= 0.5 {
@@ -3254,7 +3315,8 @@ pub(super) fn reinforce_hairline_aa_rgba(
                 let dist = dist2.sqrt();
                 // 亚像素平滑覆盖率（宽 <= 1px 时保持能量连续不断墨）
                 let coverage = if half_w < 0.75 {
-                    ((half_w + 0.65 - dist) / 1.1).clamp(0.0, 1.0) * (half_w / 0.75).clamp(0.55, 1.0)
+                    ((half_w + 0.65 - dist) / 1.1).clamp(0.0, 1.0)
+                        * (half_w / 0.75).clamp(0.55, 1.0)
                 } else {
                     ((half_w + 0.5 - dist) / 1.0).clamp(0.0, 1.0)
                 };

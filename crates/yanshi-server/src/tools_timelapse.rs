@@ -125,6 +125,18 @@ struct TimelapseExtras {
     human_rhythm: bool,
     /// 输出帧率（供 drying_tail_sec 与 human_rhythm 换算帧数）
     fps: u32,
+    /// V4.4 需求 6：单笔渐进落笔生长（默认 false 保持向后兼容）
+    substroke_progression: bool,
+    /// V4.4 需求 6：每帧推进弧长（像素，默认 36.0）
+    substroke_px_per_frame: f32,
+    /// V4.4 需求 6：单笔最少生长帧数（默认 2）
+    substroke_min_frames: usize,
+    /// V4.4 需求 6：单笔最多生长帧数（默认 16）
+    substroke_max_frames: usize,
+    /// V4.4 需求 6：行笔速度曲线（"calligraphic_ease" | "linear" | "ease_in_out"）
+    substroke_speed_curve: String,
+    /// V4.4 需求 6：笔间虚空移笔弧线帧数（默认 2）
+    cursor_travel_frames: usize,
 }
 
 impl Default for TimelapseExtras {
@@ -143,6 +155,197 @@ impl Default for TimelapseExtras {
             drying_tail_sec: 1.2,
             human_rhythm: false,
             fps: DEFAULT_FPS,
+            substroke_progression: false,
+            substroke_px_per_frame: 36.0,
+            substroke_min_frames: 2,
+            substroke_max_frames: 16,
+            substroke_speed_curve: "calligraphic_ease".to_owned(),
+            cursor_travel_frames: 2,
+        }
+    }
+}
+
+fn extract_stroke_polyline_from_atom(atom: &Atom) -> Option<Vec<(f64, f64)>> {
+    let pts_val = atom
+        .payload
+        .get("object")
+        .and_then(|o| o.get("data"))
+        .and_then(|d| {
+            d.get("source")
+                .and_then(|src| {
+                    src.get("v4_physics_stroke")
+                        .and_then(|v| v.get("points"))
+                        .or_else(|| src.get("points"))
+                })
+                .or_else(|| d.get("points"))
+        })
+        .or_else(|| {
+            atom.payload.get("source").and_then(|src| {
+                src.get("v4_physics_stroke")
+                    .and_then(|v| v.get("points"))
+                    .or_else(|| src.get("points"))
+            })
+        })?;
+    let arr = pts_val.as_array()?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        if let Some(a) = item.as_array() {
+            if a.len() >= 2 {
+                if let (Some(x), Some(y)) = (a[0].as_f64(), a[1].as_f64()) {
+                    out.push((x, y));
+                }
+            }
+        } else if let Some(obj) = item.as_object() {
+            if let (Some(x), Some(y)) = (
+                obj.get("x").and_then(Value::as_f64),
+                obj.get("y").and_then(Value::as_f64),
+            ) {
+                out.push((x, y));
+            }
+        }
+    }
+    if out.len() >= 2 {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn polyline_arc_length(pts: &[(f64, f64)]) -> f64 {
+    let mut total = 0.0;
+    for w in pts.windows(2) {
+        let dx = w[1].0 - w[0].0;
+        let dy = w[1].1 - w[0].1;
+        total += (dx * dx + dy * dy).sqrt();
+    }
+    total
+}
+
+fn substroke_ease_progress(u: f64, curve: &str) -> f64 {
+    let t = u.clamp(0.0, 1.0);
+    match curve {
+        "linear" => t,
+        "ease_in_out" => t * t * (3.0 - 2.0 * t),
+        // "calligraphic_ease": 顿笔入锋慢 -> 行笔中段快 -> 收锋轻稳
+        _ => {
+            let s1 = t * t * (3.0 - 2.0 * t);
+            let s2 = 1.0 - (1.0 - t).powi(3);
+            (s1 * 0.65 + s2 * 0.35).clamp(0.0, 1.0)
+        }
+    }
+}
+
+fn sample_polyline_at_len(pts: &[(f64, f64)], target_len: f64) -> (f64, f64) {
+    if pts.is_empty() {
+        return (0.0, 0.0);
+    }
+    let mut acc = 0.0;
+    for w in pts.windows(2) {
+        let dx = w[1].0 - w[0].0;
+        let dy = w[1].1 - w[0].1;
+        let seg = (dx * dx + dy * dy).sqrt();
+        if acc + seg >= target_len && seg > 1e-6 {
+            let f = ((target_len - acc) / seg).clamp(0.0, 1.0);
+            return (w[0].0 + dx * f, w[0].1 + dy * f);
+        }
+        acc += seg;
+    }
+    *pts.last().unwrap()
+}
+
+fn blend_substroke_prefix_rgb24(
+    pre: &[u8],
+    post: &[u8],
+    w: u32,
+    h: u32,
+    dirty_doc: Option<Bbox>,
+    doc_w: u32,
+    doc_h: u32,
+    pts: &[(f64, f64)],
+    reveal_len: f64,
+    total_len: f64,
+    out: &mut [u8],
+) {
+    out.copy_from_slice(pre);
+    let sx = w as f64 / doc_w.max(1) as f64;
+    let sy = h as f64 / doc_h.max(1) as f64;
+    let (bx0, by0, bx1, by1) = match dirty_doc {
+        Some(b) => (
+            ((b.x * sx).floor() as i32 - 2).max(0) as usize,
+            ((b.y * sy).floor() as i32 - 2).max(0) as usize,
+            (((b.x + b.w) * sx).ceil() as i32 + 2).min(w as i32) as usize,
+            (((b.y + b.h) * sy).ceil() as i32 + 2).min(h as i32) as usize,
+        ),
+        None => (0, 0, w as usize, h as usize),
+    };
+    if bx1 <= bx0 || by1 <= by0 || pts.len() < 2 {
+        return;
+    }
+    // 将 polyline 转换为输出分辨率并计算累计弧长
+    let mut cum = Vec::with_capacity(pts.len());
+    let mut spts: Vec<(f64, f64)> = Vec::with_capacity(pts.len());
+    let mut acc = 0.0;
+    for (i, &(x, y)) in pts.iter().enumerate() {
+        let px = x * sx;
+        let py = y * sy;
+        if i > 0 {
+            let (px0, py0) = spts[i - 1];
+            acc += ((px - px0).powi(2) + (py - py0).powi(2)).sqrt();
+        }
+        spts.push((px, py));
+        cum.push(acc);
+    }
+    let scale_len = if total_len > 1e-6 {
+        acc / total_len
+    } else {
+        1.0
+    };
+    let rev_scaled = reveal_len * scale_len;
+    let feather = 18.0_f64.max(acc * 0.08);
+    let stride = w as usize * 3;
+    for y in by0..by1 {
+        let fy = y as f64;
+        for x in bx0..bx1 {
+            let i3 = y * stride + x * 3;
+            if pre[i3] == post[i3] && pre[i3 + 1] == post[i3 + 1] && pre[i3 + 2] == post[i3 + 2] {
+                continue;
+            }
+            let fx = x as f64;
+            let mut best_d2 = f64::MAX;
+            let mut best_s = 0.0;
+            for k in 0..spts.len() - 1 {
+                let (x0, y0) = spts[k];
+                let (x1, y1) = spts[k + 1];
+                let vx = x1 - x0;
+                let vy = y1 - y0;
+                let l2 = vx * vx + vy * vy;
+                let t = if l2 > 1e-6 {
+                    (((fx - x0) * vx + (fy - y0) * vy) / l2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let cx = x0 + vx * t;
+                let cy = y0 + vy * t;
+                let d2 = (fx - cx) * (fx - cx) + (fy - cy) * (fy - cy);
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    best_s = cum[k] + (cum[k + 1] - cum[k]) * t;
+                }
+            }
+            let m = if best_s <= rev_scaled {
+                1.0
+            } else if best_s >= rev_scaled + feather {
+                0.0
+            } else {
+                let e = (best_s - rev_scaled) / feather;
+                1.0 - e * e * (3.0 - 2.0 * e)
+            };
+            if m > 0.0 {
+                let inv = 1.0 - m;
+                out[i3] = (pre[i3] as f64 * inv + post[i3] as f64 * m).round() as u8;
+                out[i3 + 1] = (pre[i3 + 1] as f64 * inv + post[i3 + 1] as f64 * m).round() as u8;
+                out[i3 + 2] = (pre[i3 + 2] as f64 * inv + post[i3 + 2] as f64 * m).round() as u8;
+            }
         }
     }
 }
@@ -1066,6 +1269,7 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                 ink_load_direction: InkLoadDirection::parse(
                     meta.get("ink_load_direction").and_then(Value::as_str),
                 ),
+                ..Default::default()
             };
             world.apply_stroke(&req);
         }
@@ -1138,6 +1342,9 @@ fn replay_frames_owned(
     let mut pending_bloom_atoms: Vec<Atom> = Vec::new();
     let mut bloom_rgb_buf: Vec<u8> = Vec::new();
     let mut segment_rhythm_extra: usize = 0usize;
+    let mut segment_polyline: Option<Vec<(f64, f64)>> = None;
+    let mut prev_clean_rgb: Option<Vec<u8>> = None;
+    let mut substroke_rgb_buf: Vec<u8> = Vec::new();
     let mut apply_ns: u128 = 0;
     let mut render_ns: u128 = 0;
     for (index, atom) in atoms.into_iter().enumerate() {
@@ -1168,6 +1375,11 @@ fn replay_frames_owned(
                 sync_atom_to_bloom_world(bw, &atom);
             } else {
                 pending_bloom_atoms.push(atom.clone());
+            }
+        }
+        if extras.substroke_progression {
+            if let Some(poly) = extract_stroke_polyline_from_atom(&atom) {
+                segment_polyline = Some(poly);
             }
         }
         segment_kinds.push(atom.kind.as_str());
@@ -1304,6 +1516,7 @@ fn replay_frames_owned(
         if extras.streaming && scratch.pixel_bytes() > 128 * 1024 * 1024 {
             scratch.clear_transient_caches();
         }
+        let seg_dirty_for_sub = pending;
         pending = None;
         pending_full = false;
         let current_capture_idx = capture_index;
@@ -1351,7 +1564,100 @@ fn replay_frames_owned(
             })?;
             scaled_owned.as_slice()
         };
+        let seg_poly_owned = segment_polyline.take();
         flatten_to_rgb24_into(scaled, &mut rgb_buf);
+        if extras.substroke_progression && current_capture_idx >= extras.resume_from_frame {
+            if let (Some(ref pre_rgb), Some(ref poly)) = (&prev_clean_rgb, &seg_poly_owned) {
+                if pre_rgb.len() == rgb_buf.len() {
+                    let total_len = polyline_arc_length(poly);
+                    let raw_n = if extras.substroke_px_per_frame > 0.0 {
+                        (total_len / f64::from(extras.substroke_px_per_frame)).ceil() as usize
+                    } else {
+                        extras.substroke_min_frames
+                    };
+                    let n_frames = raw_n
+                        .max(extras.substroke_min_frames)
+                        .min(extras.substroke_max_frames);
+                    // 笔间虚空移笔弧线
+                    if extras.show_cursor && extras.cursor_travel_frames > 0 {
+                        if let Some((px, py)) = prev_doc_cursor {
+                            let (sx0, sy0) = (
+                                px * (out_w as f64 / doc_w.max(1) as f64),
+                                py * (out_h as f64 / doc_h.max(1) as f64),
+                            );
+                            let (sx1, sy1) = (
+                                poly[0].0 * (out_w as f64 / doc_w.max(1) as f64),
+                                poly[0].1 * (out_h as f64 / doc_h.max(1) as f64),
+                            );
+                            let dist = ((sx1 - sx0).powi(2) + (sy1 - sy0).powi(2)).sqrt();
+                            if dist > 8.0 {
+                                for ti in 1..=extras.cursor_travel_frames {
+                                    let u = ti as f64 / (extras.cursor_travel_frames + 1) as f64;
+                                    let lift =
+                                        (u * std::f64::consts::PI).sin() * (dist * 0.08).min(24.0);
+                                    let mx = sx0 + (sx1 - sx0) * u;
+                                    let my = sy0 + (sy1 - sy0) * u - lift;
+                                    substroke_rgb_buf.resize(pre_rgb.len(), 0);
+                                    substroke_rgb_buf.copy_from_slice(pre_rgb);
+                                    draw_cursor_overlay(
+                                        &mut substroke_rgb_buf,
+                                        out_w,
+                                        out_h,
+                                        (mx, my),
+                                        &cursor_trail,
+                                        &extras.cursor_style,
+                                        last_brush_hint.as_deref(),
+                                    );
+                                    sink(&substroke_rgb_buf)?;
+                                    outcome.frames += 1;
+                                }
+                            }
+                        }
+                    }
+                    // 渐进落笔生长帧（末帧交由后续完整 post 帧输出，确保与 export_png 0 像素误差）
+                    if n_frames > 1 {
+                        substroke_rgb_buf.resize(rgb_buf.len(), 0);
+                        for fi in 1..n_frames {
+                            let u = fi as f64 / n_frames as f64;
+                            let p = substroke_ease_progress(u, &extras.substroke_speed_curve);
+                            let rev_len = total_len * p;
+                            blend_substroke_prefix_rgb24(
+                                pre_rgb,
+                                &rgb_buf,
+                                out_w,
+                                out_h,
+                                seg_dirty_for_sub,
+                                doc_w,
+                                doc_h,
+                                poly,
+                                rev_len,
+                                total_len,
+                                &mut substroke_rgb_buf,
+                            );
+                            if extras.show_cursor {
+                                let (tx, ty) = sample_polyline_at_len(poly, rev_len);
+                                let sx = tx * (out_w as f64 / doc_w.max(1) as f64);
+                                let sy = ty * (out_h as f64 / doc_h.max(1) as f64);
+                                draw_cursor_overlay(
+                                    &mut substroke_rgb_buf,
+                                    out_w,
+                                    out_h,
+                                    (sx, sy),
+                                    &cursor_trail,
+                                    &extras.cursor_style,
+                                    last_brush_hint.as_deref(),
+                                );
+                            }
+                            sink(&substroke_rgb_buf)?;
+                            outcome.frames += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if extras.substroke_progression {
+            prev_clean_rgb = Some(rgb_buf.clone());
+        }
         let clean_last_rgb = if is_last
             && ((extras.hold_frames > 0 && extras.show_cursor) || extras.live_wet_bloom)
         {
@@ -1623,6 +1929,35 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         .get("human_rhythm")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let substroke_progression = args
+        .get("substroke_progression")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let substroke_px_per_frame = args
+        .get("substroke_px_per_frame")
+        .and_then(Value::as_f64)
+        .unwrap_or(36.0)
+        .clamp(4.0, 512.0) as f32;
+    let substroke_min_frames = args
+        .get("substroke_min_frames")
+        .and_then(Value::as_u64)
+        .unwrap_or(2)
+        .clamp(1, 32) as usize;
+    let substroke_max_frames = args
+        .get("substroke_max_frames")
+        .and_then(Value::as_u64)
+        .unwrap_or(16)
+        .clamp(substroke_min_frames as u64, 64) as usize;
+    let substroke_speed_curve = args
+        .get("substroke_speed_curve")
+        .and_then(Value::as_str)
+        .unwrap_or("calligraphic_ease")
+        .to_owned();
+    let cursor_travel_frames = args
+        .get("cursor_travel_frames")
+        .and_then(Value::as_u64)
+        .unwrap_or(2)
+        .clamp(0, 12) as usize;
     let extras = TimelapseExtras {
         hold_frames,
         resume_from_frame,
@@ -1637,6 +1972,12 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         drying_tail_sec,
         human_rhythm,
         fps,
+        substroke_progression,
+        substroke_px_per_frame,
+        substroke_min_frames,
+        substroke_max_frames,
+        substroke_speed_curve,
+        cursor_travel_frames,
     };
 
     let (atoms, store, settings, source_w, source_h) = {

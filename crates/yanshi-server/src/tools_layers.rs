@@ -145,15 +145,48 @@ pub(super) fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let effective_type = layer_type.as_deref().unwrap_or("raster");
     if let Some(ref sub) = paper_substrate_opt {
         if effective_type == "raster" {
-            let (doc_w, doc_h) = ctx
+            let (doc_w, doc_h, doc_bg) = ctx
                 .workspace
                 .document(&ctx.doc_id)
-                .map(|doc| (doc.state().width, doc.state().height))
-                .unwrap_or((0, 0));
+                .map(|doc| {
+                    let s = doc.state();
+                    (s.width, s.height, s.background.clone())
+                })
+                .unwrap_or((0, 0, Value::Null));
             if doc_w > 0 && doc_h > 0 {
                 let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(2026);
-                let (auto_pt, paper_rgba) =
-                    generate_chinese_paper_substrate_rgba(sub, doc_w, doc_h, seed)?;
+                let base_color_val = init_color_opt.as_ref().or(if fill_with_background {
+                    Some(&doc_bg)
+                } else {
+                    None
+                });
+                let base_rgb_opt = base_color_val.and_then(|v| {
+                    if let Some(hex) = v.as_str() {
+                        let h = hex.trim().trim_start_matches('#');
+                        if h.len() >= 6 {
+                            let r = u8::from_str_radix(&h[0..2], 16).ok()?;
+                            let g = u8::from_str_radix(&h[2..4], 16).ok()?;
+                            let b = u8::from_str_radix(&h[4..6], 16).ok()?;
+                            return Some([f64::from(r), f64::from(g), f64::from(b)]);
+                        }
+                    } else if let Some(arr) = v.as_array() {
+                        if arr.len() >= 3 {
+                            return Some([
+                                arr[0].as_f64()? * 255.0,
+                                arr[1].as_f64()? * 255.0,
+                                arr[2].as_f64()? * 255.0,
+                            ]);
+                        }
+                    }
+                    None
+                });
+                let (auto_pt, paper_rgba) = generate_chinese_paper_substrate_rgba_with_base(
+                    sub,
+                    doc_w,
+                    doc_h,
+                    seed,
+                    base_rgb_opt,
+                )?;
                 let blob = ctx.workspace.store().put(&paper_rgba)?;
                 let import_args = json!({
                     "source": {"kind": "paper_substrate", "substrate": sub, "seed": seed},

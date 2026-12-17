@@ -857,10 +857,17 @@ impl Renderer {
                                 if rgba.chunks_exact(4).any(|pixel| pixel[3] > 0) {
                                     match blend {
                                         PatchBlend::Erase => {
-                                            layer_buffer.erase_rgba8(x0, y0, rw, rh, &rgba, opacity);
+                                            layer_buffer
+                                                .erase_rgba8(x0, y0, rw, rh, &rgba, opacity);
                                         }
                                         PatchBlend::InkMultiply => {
-                                            layer_buffer.ink_multiply_rgba8(x0, y0, rw, rh, &rgba, opacity);
+                                            layer_buffer
+                                                .ink_multiply_rgba8(x0, y0, rw, rh, &rgba, opacity);
+                                        }
+                                        PatchBlend::InkWetMerge => {
+                                            layer_buffer.ink_wet_merge_rgba8(
+                                                x0, y0, rw, rh, &rgba, opacity,
+                                            );
                                         }
                                         PatchBlend::SourceOver => {
                                             layer_buffer.blit_rgba8(x0, y0, rw, rh, &rgba, opacity);
@@ -998,6 +1005,9 @@ impl Renderer {
                                             PatchBlend::InkMultiply => {
                                                 layer_buffer.ink_multiply_at(lx, ly, pixel);
                                             }
+                                            PatchBlend::InkWetMerge => {
+                                                layer_buffer.ink_wet_merge_at(lx, ly, pixel);
+                                            }
                                             PatchBlend::SourceOver => {
                                                 layer_buffer.blend(lx, ly, pixel);
                                             }
@@ -1046,40 +1056,48 @@ impl Renderer {
                         }
                     } else {
                         match &*entry {
-                            DecodedPixels::Rgba8(w, h, bytes) => {
-                                match blend {
-                                    PatchBlend::Erase => {
-                                        layer_buffer.erase_rgba8(
-                                            offset.0 as i64,
-                                            offset.1 as i64,
-                                            *w,
-                                            *h,
-                                            bytes,
-                                            opacity,
-                                        );
-                                    }
-                                    PatchBlend::InkMultiply => {
-                                        layer_buffer.ink_multiply_rgba8(
-                                            offset.0 as i64,
-                                            offset.1 as i64,
-                                            *w,
-                                            *h,
-                                            bytes,
-                                            opacity,
-                                        );
-                                    }
-                                    PatchBlend::SourceOver => {
-                                        layer_buffer.blit_rgba8(
-                                            offset.0 as i64,
-                                            offset.1 as i64,
-                                            *w,
-                                            *h,
-                                            bytes,
-                                            opacity,
-                                        );
-                                    }
+                            DecodedPixels::Rgba8(w, h, bytes) => match blend {
+                                PatchBlend::Erase => {
+                                    layer_buffer.erase_rgba8(
+                                        offset.0 as i64,
+                                        offset.1 as i64,
+                                        *w,
+                                        *h,
+                                        bytes,
+                                        opacity,
+                                    );
                                 }
-                            }
+                                PatchBlend::InkMultiply => {
+                                    layer_buffer.ink_multiply_rgba8(
+                                        offset.0 as i64,
+                                        offset.1 as i64,
+                                        *w,
+                                        *h,
+                                        bytes,
+                                        opacity,
+                                    );
+                                }
+                                PatchBlend::InkWetMerge => {
+                                    layer_buffer.ink_wet_merge_rgba8(
+                                        offset.0 as i64,
+                                        offset.1 as i64,
+                                        *w,
+                                        *h,
+                                        bytes,
+                                        opacity,
+                                    );
+                                }
+                                PatchBlend::SourceOver => {
+                                    layer_buffer.blit_rgba8(
+                                        offset.0 as i64,
+                                        offset.1 as i64,
+                                        *w,
+                                        *h,
+                                        bytes,
+                                        opacity,
+                                    );
+                                }
+                            },
                             #[cfg(feature = "raw")]
                             DecodedPixels::Linear(w, h, values) => {
                                 layer_buffer.blit_linear(

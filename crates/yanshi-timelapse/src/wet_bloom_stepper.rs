@@ -212,6 +212,7 @@ mod tests {
                 tilt_x: 0.0,
                 tilt_y: 0.15,
                 width: None,
+                ..Default::default()
             },
             StrokeSamplePoint {
                 x: 192.0,
@@ -220,6 +221,7 @@ mod tests {
                 tilt_x: 0.0,
                 tilt_y: 0.15,
                 width: None,
+                ..Default::default()
             },
         ];
         let req = InkStrokeRequest {
@@ -245,6 +247,7 @@ mod tests {
             splay_boost: 0.0,
             advection_mode: Default::default(),
             ink_load_direction: Default::default(),
+            ..Default::default()
         };
 
         // 1) 延时步进器：落笔后逐帧演化直至干燥

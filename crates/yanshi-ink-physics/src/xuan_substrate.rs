@@ -1,4 +1,10 @@
-//! 模块 3：宣纸 3D 纤维微地形 + 表层活跃湿墨 / 底层固着纤维双层结构。
+//! 模块 3：宣纸 3D 纤维微地形 + 表层活跃湿墨 / 底层固着纤维双层结构（V4.4）。
+//!
+//! 升级要点：
+//! - 非正交各向同性生宣纤维高度场（23°/71° 旋转长纤维束 + 37° 旋转纸浆粒），彻底消除正交网格感；
+//! - `ink_mass_to_alpha` 1025 项 L1 查找表（`OnceLock`），比尔-朗伯映射零 `expf` 开销；
+//! - `LayerPreStrokeSnapshot` + `render_rect_delta_rgba` 增量 Delta 导出，彻底根除脏矩形重复叠黑；
+//! - `generate_xuan_paper_rgba_with_base` 暖米色无网格手工宣纤维底纸并支持与自定义基准色融合。
 
 use crate::pigment_alum::AlumTile;
 use crate::tile_field::{
@@ -6,6 +12,7 @@ use crate::tile_field::{
 };
 use crate::two_phase_fluid::InkFluidTile;
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
 /// 宣纸物理介质类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -29,9 +36,8 @@ impl XuanPaperKind {
             "xuan_semi" | "semi" | "half_sized" | "半生熟" | "半熟宣" => Self::XuanSemi,
             "xuan_sized" | "sized" | "shuxuan" | "熟宣" | "矾宣" => Self::XuanSized,
             "pi_paper" | "pizhi" | "ma_zhi" | "皮纸" | "麻纸" => Self::PiPaper,
-            "xuan_aged" | "aged_xuan" | "antique_xuan" | "antique" | "仿古宣" | "旧宣" => {
-                Self::XuanAged
-            }
+            "xuan_aged" | "aged_xuan" | "antique_xuan" | "antique" | "antique_tea" | "仿古宣"
+            | "旧宣" => Self::XuanAged,
             _ => Self::XuanRaw,
         }
     }
@@ -106,7 +112,7 @@ impl Default for PaperSubstrateSpec {
     }
 }
 
-/// 快速整数格点双线性噪声（无 `floorf`，比浮点版快 ~3x，跨平台 100% 确定性）。
+/// 快速整数格点双线性噪声（无 `floorf`，跨平台 100% 确定性）。
 #[inline]
 fn fast_grid_noise(x: i32, y: i32, shift_x: u32, shift_y: u32, seed: u64) -> f32 {
     let gx = x >> shift_x;
@@ -126,20 +132,53 @@ fn fast_grid_noise(x: i32, y: i32, shift_x: u32, shift_y: u32, seed: u64) -> f32
     a + (b - a) * uy
 }
 
-/// 确定性采样宣纸 3D 微地形高度 `h(x, y) ∈ [0.0, 1.0]`。
+/// 纯定点旋转坐标（cos/sin 放大 256 倍，零浮点三角函数），彻底打破水平/垂直正交周期网格。
+#[inline]
+fn rot_23(x: i32, y: i32) -> (i32, i32) {
+    // cos(23°) ≈ 236/256, sin(23°) ≈ 100/256
+    ((x * 236 - y * 100) >> 8, (x * 100 + y * 236) >> 8)
+}
+
+#[inline]
+fn rot_71(x: i32, y: i32) -> (i32, i32) {
+    // cos(71°) ≈ 83/256, sin(71°) ≈ 242/256
+    ((x * 83 - y * 242) >> 8, (x * 242 + y * 83) >> 8)
+}
+
+#[inline]
+fn rot_37(x: i32, y: i32) -> (i32, i32) {
+    // cos(37°) ≈ 204/256, sin(37°) ≈ 154/256
+    ((x * 204 - y * 154) >> 8, (x * 154 + y * 204) >> 8)
+}
+
+/// 确定性采样无网格各向同性宣纸 3D 微地形高度 `h(x, y) ∈ [0.0, 1.0]`（V4.4 需求 5）。
 ///
-/// 由横纵宣纸长纤维条纹噪声与高频纸浆粒噪声叠加而成：
-/// 凸峰（高值）用于枯笔飞白挂墨，凹谷（低值）用于重矿物质颜料沉降（Granulation）。
+/// 由两组非正交随机角度（23° 与 71°）的长纤维束与 37° 旋转纸浆微粒叠加而成，
+/// 彻底消除正交编织网格纹与周期性平铺感。
 #[inline]
 pub fn sample_paper_height(x: i32, y: i32, spec: &PaperSubstrateSpec, seed: u64) -> f32 {
-    // 水平长纤维（8px × 2px 尺度）+ 竖向交织纤维（2px × 8px 尺度）+ 高频纸浆粒
-    let f_h = fast_grid_noise(x, y, 3, 1, seed ^ 0xA1B2_C3D4);
-    let f_v = fast_grid_noise(x, y, 1, 3, seed ^ 0x5E6F_7081);
-    let grain = grid_hash_2d(x >> 1, y >> 1, seed ^ 0x9988_7766);
+    let (u1, v1) = rot_23(x, y);
+    let (u2, v2) = rot_71(x + 17, y - 31);
+    let (u3, v3) = rot_37(x - 11, y + 23);
+    let f1 = fast_grid_noise(u1, v1, 3, 1, seed ^ 0xA1B2_C3D4);
+    let f2 = fast_grid_noise(u2, v2, 4, 1, seed ^ 0x5E6F_7081);
+    let grain = fast_grid_noise(u3, v3, 1, 1, seed ^ 0x9988_7766);
 
-    let raw_h = f_h * 0.42 + f_v * 0.36 + grain * 0.22;
+    let raw_h = f1 * 0.40 + f2 * 0.36 + grain * 0.24;
     let amp = spec.roughness_amp.clamp(0.1, 1.0);
     (0.5 + (raw_h - 0.5) * (0.45 + 1.15 * amp)).clamp(0.0, 1.0)
+}
+
+/// 极速单次纸纹采样（用于笔锋边缘咬纸纹与热循环，同样使用非正交旋转避免网格感）。
+#[inline]
+pub fn sample_paper_height_fast(x: i32, y: i32, spec: &PaperSubstrateSpec, seed: u64) -> f32 {
+    let (u1, v1) = rot_23(x, y);
+    let (u2, v2) = rot_71(x + 13, y - 19);
+    let f1 = fast_grid_noise(u1, v1, 3, 1, seed ^ 0xA1B2_C3D4);
+    let f2 = fast_grid_noise(u2, v2, 3, 1, seed ^ 0x5E6F_7081);
+    let raw_h = f1 * 0.54 + f2 * 0.46;
+    let amp = spec.roughness_amp.clamp(0.1, 1.0);
+    (0.5 + (raw_h - 0.5) * (0.45 + 1.10 * amp)).clamp(0.0, 1.0)
 }
 
 /// 枯笔飞白真物理挂墨掩码（结合含水、压力与 3D 纸面微地形高度 `h`）。
@@ -160,7 +199,6 @@ const FIX_MASS_TO_U16: f32 = 65535.0 / FIX_MASS_MAX;
 const FIX_MASS_FROM_U16: f32 = FIX_MASS_MAX / 65535.0;
 
 /// 底层已固着纤维颜料瓦片（紧凑量化存储：单瓦片仅 ~24KB，比 f32 版省 70% 内存！）。
-/// 永久保留，不被后续新落湿墨冲散搅浑，支持无限次积墨而不发脏。
 #[derive(Clone, Debug)]
 pub struct FixtureTile {
     pub pigment_r: [u8; TILE_PIXELS],
@@ -186,7 +224,6 @@ impl Default for FixtureTile {
 }
 
 impl FixtureTile {
-    /// 读取像素已固着颜料质量 `0.0..=6.0`。
     #[inline]
     pub fn mass(&self, idx: usize) -> f32 {
         f32::from(self.mass_q[idx]) * FIX_MASS_FROM_U16
@@ -212,7 +249,6 @@ impl FixtureTile {
         f32::from(self.opaque_weight[idx]) * (1.0 / 255.0)
     }
 
-    /// 将新吸收的一份颜料质量 `dm` 固着入底层纤维（增量色相质量加权混合）。
     #[inline]
     pub fn deposit_fixed(&mut self, idx: usize, dm: f32, r: f32, g: f32, b: f32, is_opaque: f32) {
         if dm <= 1e-5 {
@@ -238,16 +274,23 @@ impl FixtureTile {
     }
 }
 
+/// V4.4 需求 0（方案 A）：落笔前脏矩形总墨量快照，用于精确计算增量 Delta RGBA8。
+#[derive(Clone, Debug)]
+pub struct LayerPreStrokeSnapshot {
+    pub rect: PixelRect,
+    pub total_m: Vec<f32>,
+    pub premul_r: Vec<f32>,
+    pub premul_g: Vec<f32>,
+    pub premul_b: Vec<f32>,
+}
+
 /// 单个图层绑定的完整双层宣纸物理状态（全部采用稀疏 64×64 瓦片）。
 #[derive(Clone, Debug)]
 pub struct LayerXuanState {
     pub spec: PaperSubstrateSpec,
     pub seed: u64,
-    /// 表层活跃湿墨瓦片（`max_water < 0.005` 自动冻结转入 `fixture_tiles` 并释放内存）。
     pub fluid_tiles: SparseTileGrid<InkFluidTile>,
-    /// 底层已固着纤维颜料瓦片（单瓦片仅 24KB，支持无限次积墨而不发脏）。
     pub fixture_tiles: SparseTileGrid<FixtureTile>,
-    /// 模块 5：胶矾阻流掩码瓦片（按需分配，单瓦片仅 4KB）。
     pub alum_tiles: SparseTileGrid<AlumTile>,
 }
 
@@ -262,11 +305,228 @@ impl LayerXuanState {
         }
     }
 
-    /// 估算本图层所有稀疏物理瓦片的堆内存占用（字节）。
     pub fn estimated_memory_bytes(&self) -> usize {
         self.fluid_tiles.estimated_bytes()
             + self.fixture_tiles.estimated_bytes()
             + self.alum_tiles.estimated_bytes()
+    }
+
+    /// 捕获指定矩形落笔前的累计墨量快照（V4.4 需求 0 方案 A）。
+    pub fn snapshot_rect(
+        &self,
+        rect: PixelRect,
+        canvas_w: u32,
+        canvas_h: u32,
+    ) -> LayerPreStrokeSnapshot {
+        let r = rect.clamp_to_canvas(canvas_w, canvas_h);
+        if r.is_empty() {
+            return LayerPreStrokeSnapshot {
+                rect: PixelRect::empty(),
+                total_m: Vec::new(),
+                premul_r: Vec::new(),
+                premul_g: Vec::new(),
+                premul_b: Vec::new(),
+            };
+        }
+        let w = r.width();
+        let h = r.height();
+        let len = w * h;
+        let mut total_m = vec![0.0f32; len];
+        let mut premul_r = vec![0.0f32; len];
+        let mut premul_g = vec![0.0f32; len];
+        let mut premul_b = vec![0.0f32; len];
+
+        let tx0 = r.x0.div_euclid(TILE_SIZE as i32);
+        let tx1 = (r.x1 - 1).div_euclid(TILE_SIZE as i32);
+        let ty0 = r.y0.div_euclid(TILE_SIZE as i32);
+        let ty1 = (r.y1 - 1).div_euclid(TILE_SIZE as i32);
+
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                let coord = TileCoord::new(tx, ty);
+                let fix = self.fixture_tiles.get(coord);
+                let flu = self.fluid_tiles.get(coord);
+                if fix.is_none() && flu.is_none() {
+                    continue;
+                }
+                let (ox, oy) = coord.origin_px();
+                let lx0 = (r.x0 - ox).max(0) as usize;
+                let ly0 = (r.y0 - oy).max(0) as usize;
+                let lx1 = (r.x1 - ox).min(TILE_SIZE as i32) as usize;
+                let ly1 = (r.y1 - oy).min(TILE_SIZE as i32) as usize;
+
+                for ly in ly0..ly1 {
+                    let py = (oy + ly as i32 - r.y0) as usize;
+                    let row_tile = ly * TILE_SIZE;
+                    let row_out = py * w;
+                    for lx in lx0..lx1 {
+                        let tidx = row_tile + lx;
+                        let mut m_sum = 0.0f32;
+                        let (mut sr, mut sg, mut sb) = (0.0f32, 0.0f32, 0.0f32);
+                        if let Some(ft) = fix {
+                            if ft.mass_q[tidx] > 0 {
+                                let m = ft.mass(tidx);
+                                m_sum += m;
+                                sr += ft.pigment_r_f32(tidx) * m;
+                                sg += ft.pigment_g_f32(tidx) * m;
+                                sb += ft.pigment_b_f32(tidx) * m;
+                            }
+                        }
+                        if let Some(fl) = flu {
+                            let m = fl.pigment_mass[tidx];
+                            if m > 1e-4 {
+                                m_sum += m;
+                                sr += fl.pigment_r[tidx] * m;
+                                sg += fl.pigment_g[tidx] * m;
+                                sb += fl.pigment_b[tidx] * m;
+                            }
+                        }
+                        if m_sum > 1e-4 {
+                            let px = (ox + lx as i32 - r.x0) as usize;
+                            let oidx = row_out + px;
+                            total_m[oidx] = m_sum;
+                            premul_r[oidx] = sr;
+                            premul_g[oidx] = sg;
+                            premul_b[oidx] = sb;
+                        }
+                    }
+                }
+            }
+        }
+
+        LayerPreStrokeSnapshot {
+            rect: r,
+            total_m,
+            premul_r,
+            premul_g,
+            premul_b,
+        }
+    }
+
+    /// 导出相对 `snap` 的精确增量 Delta RGBA8（V4.4 需求 0 方案 A）。
+    /// 未新增墨量的历史像素严格保持 RGBA=(0,0,0,0)，彻底杜绝脏矩形二次叠黑。
+    pub fn render_rect_delta_rgba(
+        &self,
+        rect: PixelRect,
+        snap: &LayerPreStrokeSnapshot,
+        canvas_w: u32,
+        canvas_h: u32,
+    ) -> Vec<u8> {
+        let r = rect.clamp_to_canvas(canvas_w, canvas_h);
+        if r.is_empty() {
+            return Vec::new();
+        }
+        let w = r.width();
+        let h = r.height();
+        let mut rgba = vec![0u8; w * h * 4];
+        let sr = snap.rect;
+        let sw = sr.width();
+
+        let tx0 = r.x0.div_euclid(TILE_SIZE as i32);
+        let tx1 = (r.x1 - 1).div_euclid(TILE_SIZE as i32);
+        let ty0 = r.y0.div_euclid(TILE_SIZE as i32);
+        let ty1 = (r.y1 - 1).div_euclid(TILE_SIZE as i32);
+
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                let coord = TileCoord::new(tx, ty);
+                let fix = self.fixture_tiles.get(coord);
+                let flu = self.fluid_tiles.get(coord);
+                if fix.is_none() && flu.is_none() {
+                    continue;
+                }
+                let (ox, oy) = coord.origin_px();
+                let lx0 = (r.x0 - ox).max(0) as usize;
+                let ly0 = (r.y0 - oy).max(0) as usize;
+                let lx1 = (r.x1 - ox).min(TILE_SIZE as i32) as usize;
+                let ly1 = (r.y1 - oy).min(TILE_SIZE as i32) as usize;
+
+                for ly in ly0..ly1 {
+                    let gy = oy + ly as i32;
+                    let py = (gy - r.y0) as usize;
+                    let row_tile = ly * TILE_SIZE;
+                    let row_out = py * w;
+                    let in_snap_y = !sr.is_empty() && gy >= sr.y0 && gy < sr.y1;
+                    let snap_row = if in_snap_y {
+                        (gy - sr.y0) as usize * sw
+                    } else {
+                        0
+                    };
+
+                    for lx in lx0..lx1 {
+                        let tidx = row_tile + lx;
+                        let mut new_m = 0.0f32;
+                        let (mut nr, mut ng, mut nb) = (0.0f32, 0.0f32, 0.0f32);
+                        if let Some(ft) = fix {
+                            if ft.mass_q[tidx] > 0 {
+                                let m = ft.mass(tidx);
+                                new_m += m;
+                                nr += ft.pigment_r_f32(tidx) * m;
+                                ng += ft.pigment_g_f32(tidx) * m;
+                                nb += ft.pigment_b_f32(tidx) * m;
+                            }
+                        }
+                        if let Some(fl) = flu {
+                            let m = fl.pigment_mass[tidx];
+                            if m > 1e-4 {
+                                new_m += m;
+                                nr += fl.pigment_r[tidx] * m;
+                                ng += fl.pigment_g[tidx] * m;
+                                nb += fl.pigment_b[tidx] * m;
+                            }
+                        }
+                        if new_m <= 1e-4 {
+                            continue;
+                        }
+
+                        let gx = ox + lx as i32;
+                        let (old_m, old_r, old_g, old_b) = if in_snap_y && gx >= sr.x0 && gx < sr.x1
+                        {
+                            let sidx = snap_row + (gx - sr.x0) as usize;
+                            (
+                                snap.total_m[sidx],
+                                snap.premul_r[sidx],
+                                snap.premul_g[sidx],
+                                snap.premul_b[sidx],
+                            )
+                        } else {
+                            (0.0, 0.0, 0.0, 0.0)
+                        };
+
+                        let dm = new_m - old_m;
+                        if dm <= 1e-4 {
+                            continue;
+                        }
+
+                        // 精确反向合成：使 (1 - a_old) * (1 - a_delta) = (1 - a_new)
+                        let a_old = ink_mass_to_alpha(old_m);
+                        let a_new = ink_mass_to_alpha(new_m);
+                        let a_delta = if a_old < 1e-5 {
+                            a_new
+                        } else if a_old >= 0.999 {
+                            0.0
+                        } else {
+                            ((a_new - a_old) / (1.0 - a_old)).clamp(0.0, 1.0)
+                        };
+                        if a_delta <= 1e-4 {
+                            continue;
+                        }
+
+                        let dr = ((nr - old_r).max(0.0) / dm).clamp(0.0, 1.0);
+                        let dg = ((ng - old_g).max(0.0) / dm).clamp(0.0, 1.0);
+                        let db = ((nb - old_b).max(0.0) / dm).clamp(0.0, 1.0);
+
+                        let px = (gx - r.x0) as usize;
+                        let off = (row_out + px) * 4;
+                        rgba[off] = (dr * 255.0 + 0.5) as u8;
+                        rgba[off + 1] = (dg * 255.0 + 0.5) as u8;
+                        rgba[off + 2] = (db * 255.0 + 0.5) as u8;
+                        rgba[off + 3] = (a_delta * 255.0 + 0.5) as u8;
+                    }
+                }
+            }
+        }
+        rgba
     }
 
     /// 将指定区域内 `fixture_tiles + fluid_tiles` 以光学 `InkMultiply` / Kubelka-Munk 模型
@@ -444,21 +704,33 @@ impl LayerXuanState {
     }
 }
 
-/// 校准后的比尔-朗伯水墨质量→光学不透明度映射（V4.1 BUG-2）：
-/// - 淡墨区（`mass <= 0.35`）保持清透柔和的银灰过渡；
-/// - 浓墨/焦墨区（`mass > 0.35`）平滑加速饱和，确保 `tip_ink >= 0.92` 单笔中心亮度 `≤ 22`。
+/// 校准后的比尔-朗伯水墨质量→光学不透明度映射（V4.4 1025 项 L1 查找表，零 `expf` 开销）。
 #[inline]
 pub fn ink_mass_to_alpha(mass: f32) -> f32 {
+    static LUT: OnceLock<[f32; 1025]> = OnceLock::new();
     if mass <= 1e-5 {
         return 0.0;
     }
-    let m = mass.max(0.0);
-    let hi = (m - 0.32).max(0.0);
-    let optical_depth = m * 1.58 + hi * hi * 4.4;
-    (1.0 - libm::expf(-optical_depth)).clamp(0.0, 1.0)
+    if mass >= 4.0 {
+        return 1.0;
+    }
+    let table = LUT.get_or_init(|| {
+        let mut arr = [0.0f32; 1025];
+        for (i, slot) in arr.iter_mut().enumerate() {
+            let m = i as f32 * (4.0 / 1024.0);
+            let hi = (m - 0.32).max(0.0);
+            let optical_depth = m * 1.58 + hi * hi * 4.4;
+            *slot = (1.0 - libm::expf(-optical_depth)).clamp(0.0, 1.0);
+        }
+        arr
+    });
+    let scaled = mass * 256.0;
+    let idx = scaled as usize;
+    let frac = scaled - idx as f32;
+    table[idx] + (table[idx + 1] - table[idx]) * frac
 }
 
-/// 程序化生成无扫描杂点的宣纸基底 RGBA8（支持 `XuanAged` 仿古宣包浆、自然纤维丝与微弱折痕）。
+/// 程序化生成暖米色无网格手工宣纸基底 RGBA8（支持 `XuanAged` 仿古宣包浆、非正交长纤维丝）。
 pub fn generate_xuan_paper_rgba(
     w: u32,
     h: u32,
@@ -466,49 +738,69 @@ pub fn generate_xuan_paper_rgba(
     seed: u64,
     aging_patina: f32,
 ) -> Vec<u8> {
+    let patina = aging_patina.clamp(0.0, 1.0);
+    let base_rgb = match kind {
+        XuanPaperKind::XuanRaw => [246, 241, 231],
+        XuanPaperKind::XuanSemi => [248, 244, 236],
+        XuanPaperKind::XuanSized => [250, 247, 240],
+        XuanPaperKind::PiPaper => [243, 236, 222],
+        XuanPaperKind::XuanAged => [
+            (238.0 - patina * 14.0) as u8,
+            (227.0 - patina * 18.0) as u8,
+            (204.0 - patina * 24.0) as u8,
+        ],
+    };
+    generate_xuan_paper_rgba_with_base(w, h, kind, seed, aging_patina, base_rgb)
+}
+
+/// 在用户自定义基准色 `base_rgb` 上叠加 ±3~6 灰阶的无网格非正交手工生宣纤维纹理（V4.4 需求 5 + 第五节补充 1）。
+pub fn generate_xuan_paper_rgba_with_base(
+    w: u32,
+    h: u32,
+    kind: XuanPaperKind,
+    seed: u64,
+    aging_patina: f32,
+    base_rgb: [u8; 3],
+) -> Vec<u8> {
     let w_usize = w as usize;
     let h_usize = h as usize;
     let mut out = vec![255u8; w_usize * h_usize * 4];
     let patina = aging_patina.clamp(0.0, 1.0);
-    let (base_r, base_g, base_b) = match kind {
-        XuanPaperKind::XuanRaw => (246.0f32, 241.0f32, 231.0f32),
-        XuanPaperKind::XuanSemi => (248.0, 244.0, 236.0),
-        XuanPaperKind::XuanSized => (250.0, 247.0, 240.0),
-        XuanPaperKind::PiPaper => (243.0, 236.0, 222.0),
-        XuanPaperKind::XuanAged => (
-            238.0 - patina * 14.0,
-            227.0 - patina * 18.0,
-            204.0 - patina * 24.0,
-        ),
-    };
+    let base_r = f32::from(base_rgb[0]);
+    let base_g = f32::from(base_rgb[1]);
+    let base_b = f32::from(base_rgb[2]);
     let spec = PaperSubstrateSpec::from_kind(kind);
     let aged_boost = if kind == XuanPaperKind::XuanAged {
         0.35 + 0.65 * patina
     } else {
         patina * 0.25
     };
+    let fiber_amp = 4.5 + 3.2 * spec.roughness_amp;
     for y in 0..h_usize {
         let yi = y as i32;
         let row = y * w_usize;
         for x in 0..w_usize {
             let xi = x as i32;
-            let fiber_h = fast_grid_noise(xi, yi, 4, 1, seed ^ 0xA1B2_C3D4);
-            let fiber_v = fast_grid_noise(xi, yi, 1, 4, seed ^ 0x5E6F_7081);
-            let cloud = fast_grid_noise(xi, yi, 6, 6, seed ^ 0x1357_9BDF);
-            let strand = ((fiber_h * 0.6 + fiber_v * 0.4) - 0.5) * (6.0 + 4.5 * spec.roughness_amp);
-            let warm_patch = (cloud - 0.5) * (10.0 * aged_boost);
-            // 极柔和的自然长折痕光影（零尖锐杂点）
+            let (u1, v1) = rot_23(xi, yi);
+            let (u2, v2) = rot_71(xi + 17, yi - 31);
+            let (u3, v3) = rot_37(xi - 11, yi + 23);
+            let fiber_a = fast_grid_noise(u1, v1, 4, 1, seed ^ 0xA1B2_C3D4);
+            let fiber_b = fast_grid_noise(u2, v2, 4, 1, seed ^ 0x5E6F_7081);
+            let grain = fast_grid_noise(u3, v3, 2, 2, seed ^ 0x9988_7766);
+            let cloud = fast_grid_noise(u1 >> 1, v1 >> 1, 6, 5, seed ^ 0x1357_9BDF);
+            let strand = ((fiber_a * 0.44 + fiber_b * 0.36 + grain * 0.20) - 0.5) * fiber_amp;
+            let warm_patch = (cloud - 0.5) * (8.5 * aged_boost);
             let crease = if kind == XuanPaperKind::XuanAged && patina > 0.15 {
-                let c_noise = fast_grid_noise(xi, yi, 7, 3, seed ^ 0x2468_ACE0);
-                ((c_noise - 0.5) * 4.5 * patina).clamp(-3.0, 3.0)
+                let c_noise = fast_grid_noise(u2, v2, 7, 3, seed ^ 0x2468_ACE0);
+                ((c_noise - 0.5) * 4.0 * patina).clamp(-2.8, 2.8)
             } else {
                 0.0
             };
             let delta = strand + warm_patch + crease;
             let off = (row + x) * 4;
-            out[off] = (base_r + delta).clamp(180.0, 255.0) as u8;
-            out[off + 1] = (base_g + delta * 0.96 - aged_boost * 1.2).clamp(170.0, 255.0) as u8;
-            out[off + 2] = (base_b + delta * 0.88 - aged_boost * 2.5).clamp(155.0, 255.0) as u8;
+            out[off] = (base_r + delta).clamp(0.0, 255.0) as u8;
+            out[off + 1] = (base_g + delta * 0.96 - aged_boost * 0.8).clamp(0.0, 255.0) as u8;
+            out[off + 2] = (base_b + delta * 0.86 - aged_boost * 1.8).clamp(0.0, 255.0) as u8;
             out[off + 3] = 255;
         }
     }

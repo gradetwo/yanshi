@@ -1251,7 +1251,6 @@ impl Buffer {
         }
     }
 
-
     /// 单像素线性预乘水墨正片叠底（`ink_multiply`）：零除法 W3C Multiply，只增深不泛灰。
     #[inline]
     pub fn ink_multiply_at(&mut self, x: u32, y: u32, pixel: [f32; 4]) {
@@ -1436,6 +1435,121 @@ impl Buffer {
                 self.pixels[di + 2] =
                     p[2] * inv_da + self.pixels[di + 2] * inv_sa + p[2] * self.pixels[di + 2];
                 self.pixels[di + 3] = sa + da * inv_sa;
+            }
+        }
+    }
+
+    /// 湿墨同浓度融合（`PatchBlend::InkWetMerge`）：
+    /// 相比正片叠底 `1-(1-da)*(1-sa)`，湿墨交汇处按 `max(da, sa) + 0.08 * min(da, sa)` 融合，
+    /// 彻底消除行草书法交叉与紧扣虾节处的假性黑圆斑。
+    #[inline]
+    pub fn ink_wet_merge_at(&mut self, lx: u32, ly: u32, src: LinearRgba) {
+        if lx >= self.width || ly >= self.height {
+            return;
+        }
+        let di = (ly as usize * self.width as usize + lx as usize) * 4;
+        self.ink_wet_merge_pixel(di, src);
+    }
+
+    #[inline]
+    fn ink_wet_merge_pixel(&mut self, di: usize, p: LinearRgba) {
+        let sa = p[3].clamp(0.0, 1.0);
+        if sa <= 0.0 {
+            return;
+        }
+        let da = self.pixels[di + 3].clamp(0.0, 1.0);
+        if da <= 1e-5 {
+            self.pixels[di] = p[0];
+            self.pixels[di + 1] = p[1];
+            self.pixels[di + 2] = p[2];
+            self.pixels[di + 3] = sa;
+            return;
+        }
+        let sr = (p[0] / sa).clamp(0.0, 1.0);
+        let sg = (p[1] / sa).clamp(0.0, 1.0);
+        let sb = (p[2] / sa).clamp(0.0, 1.0);
+        let dr = (self.pixels[di] / da).clamp(0.0, 1.0);
+        let dg = (self.pixels[di + 1] / da).clamp(0.0, 1.0);
+        let db = (self.pixels[di + 2] / da).clamp(0.0, 1.0);
+
+        if da >= 0.99 {
+            let d_lum = (0.2126 * dr + 0.7152 * dg + 0.0722 * db).clamp(0.0, 1.0);
+            let s_lum = (0.2126 * sr + 0.7152 * sg + 0.0722 * sb).clamp(0.0, 1.0);
+            let d_ink = 1.0 - d_lum;
+            let s_ink = sa * (1.0 - s_lum);
+            let target_ink = (d_ink.max(s_ink) + 0.08 * d_ink.min(s_ink)).clamp(0.0, 1.0);
+            let eff_sa = if d_ink < 0.999 {
+                ((target_ink - d_ink) / (1.0 - d_ink)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let inv = 1.0 - eff_sa;
+            self.pixels[di] = (dr * inv + sr * eff_sa).max(0.0) * da;
+            self.pixels[di + 1] = (dg * inv + sg * eff_sa).max(0.0) * da;
+            self.pixels[di + 2] = (db * inv + sb * eff_sa).max(0.0) * da;
+            self.pixels[di + 3] = da;
+        } else {
+            let out_a = (da.max(sa) + 0.08 * da.min(sa)).clamp(0.0, 1.0);
+            let w_sum = (da + sa).max(1e-6);
+            let or = (dr * da + sr * sa) / w_sum;
+            let og = (dg * da + sg * sa) / w_sum;
+            let ob = (db * da + sb * sa) / w_sum;
+            self.pixels[di] = or * out_a;
+            self.pixels[di + 1] = og * out_a;
+            self.pixels[di + 2] = ob * out_a;
+            self.pixels[di + 3] = out_a;
+        }
+    }
+
+    /// 将 RGBA8 区域按湿墨同浓度融合规则（`PatchBlend::InkWetMerge`）合入当前缓冲。
+    pub fn ink_wet_merge_rgba8(
+        &mut self,
+        x: i64,
+        y: i64,
+        width: u32,
+        height: u32,
+        rgba8: &[u8],
+        factor: f32,
+    ) {
+        let step = self.step as i64;
+        let ix0 = self.origin_x.max(x);
+        let iy0 = self.origin_y.max(y);
+        let ix1 = (self.origin_x + self.width as i64 * step).min(x + width as i64);
+        let iy1 = (self.origin_y + self.height as i64 * step).min(y + height as i64);
+        if ix1 <= ix0 || iy1 <= iy0 {
+            return;
+        }
+        let first_lx = div_ceil_i64(ix0 - self.origin_x, step);
+        let first_ly = div_ceil_i64(iy0 - self.origin_y, step);
+        let last_lx = (ix1 - 1 - self.origin_x) / step;
+        let last_ly = (iy1 - 1 - self.origin_y) / step;
+        if first_lx > last_lx || first_ly > last_ly {
+            return;
+        }
+        let dst_row_len = self.width as usize * 4;
+        let src_w = width as usize;
+        for ly in first_ly..=last_ly {
+            let row = (self.origin_y + ly * step - y) as usize;
+            for lx in first_lx..=last_lx {
+                let col = (self.origin_x + lx * step - x) as usize;
+                let si = (row * src_w + col) * 4;
+                if si + 3 >= rgba8.len() || rgba8[si + 3] == 0 {
+                    continue;
+                }
+                let mut p = crate::color::u8x4_to_linear_premul([
+                    rgba8[si],
+                    rgba8[si + 1],
+                    rgba8[si + 2],
+                    rgba8[si + 3],
+                ]);
+                if factor < 1.0 {
+                    p[0] *= factor;
+                    p[1] *= factor;
+                    p[2] *= factor;
+                    p[3] *= factor;
+                }
+                let di = (ly as usize) * dst_row_len + (lx as usize) * 4;
+                self.ink_wet_merge_pixel(di, p);
             }
         }
     }

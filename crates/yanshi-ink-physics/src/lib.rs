@@ -1,9 +1,9 @@
-//! `yanshi-ink-physics`：稀疏 64×64 瓦片确定性国画水墨物理引擎 V4。
+//! `yanshi-ink-physics`：稀疏 64×64 瓦片确定性国画水墨物理引擎 V4.4。
 //!
 //! 统一供 `yanshi-server`、`yanshi-timelapse` 与 `yanshi-wasm` 复用：
-//! 1. `bristle3d`：3D 弹性笔毫束力学与非对称水滴/散锋光栅化；
-//! 2. `two_phase_fluid`：水—烟双相毛细渗流、干湿边界破墨与瓦片干燥回收；
-//! 3. `xuan_substrate`：宣纸 3D 纤维微地形 + 表层湿墨 / 底层固着双层结构；
+//! 1. `bristle3d`：3D 弹性笔毫束力学、侧锋扁笔非对称足迹、顿笔关节与弹力样条；
+//! 2. `two_phase_fluid`：水—烟双相毛细渗流、笔锋锁边阻尼、湿墨同浓度融合上限与瓦片回收；
+//! 3. `xuan_substrate`：无网格非正交宣纸 3D 纤维微地形 + 增量 Delta 导出；
 //! 4. `reservoir`：有状态笔肚蓄墨—耗墨—蘸墨状态机；
 //! 5. `pigment_alum`：矿物质颜料凹谷沉降（Granulation）与胶矾留白阻流掩码。
 
@@ -28,7 +28,7 @@ use pigment_alum::{stamp_alum_rect, stamp_alum_stroke, PigmentPhysicsSpec};
 use reservoir::{BrushReservoirState, DipInkParams};
 use tile_field::{splitmix64, PixelRect};
 use two_phase_fluid::{
-    deposit_stroke_to_layer_with_mode, dry_layer_completely, hibernate_excess_fluid_tiles,
+    deposit_stroke_to_layer_full, dry_layer_completely, hibernate_excess_fluid_tiles,
     step_layer_fluid, step_layer_fluid_scoped, AdvectionMode, FluidStepParams,
 };
 use xuan_substrate::{LayerXuanState, PaperSubstrateSpec, XuanPaperKind};
@@ -70,6 +70,56 @@ pub struct InkStrokeRequest<'a> {
     pub advection_mode: AdvectionMode,
     /// 横向侧锋一笔浓淡方向（统一 V3 `ink_load.direction` 与 V4 `bristle3d`）。
     pub ink_load_direction: InkLoadDirection,
+    /// V4.4 需求 1：笔锋侧毛细扩散锁边强度 `0.0..=1.0`（默认 `0.0`）。
+    pub crisp_tip_edge: f32,
+    /// V4.4 需求 2：侧锋扁笔纵横比 `0.25..=1.0`（默认 `1.0`）。
+    pub nib_aspect_ratio: f32,
+    /// V4.4 需求 2：笔触级独立笔锋方位角（度）。
+    pub nib_angle_deg: Option<f32>,
+    /// V4.4 需求 3：湿墨同浓度融合上限 `0.0..=1.0`（默认 `0.0`）。
+    pub wet_overlap_ceiling: f32,
+    /// V4.4 需求 4：折笔方折顿笔肩部强度 `0.0..=1.0`（默认 `0.0`）。
+    pub corner_pivot_flare: f32,
+    /// V4.4 需求 4：弹力曲线重采样张力 `0.0..=1.0`（默认 `0.0`）。
+    pub spline_tension: f32,
+    /// V4.4 需求 4：折角保持阈值（度，默认 `35.0`）。
+    pub corner_angle_deg: f32,
+}
+
+impl Default for InkStrokeRequest<'_> {
+    fn default() -> Self {
+        Self {
+            layer_id: "ink",
+            atom_seq: 0,
+            brush_name: "maobi-jianhao",
+            brush_slot: "primary",
+            size_px: 16.0,
+            points: &[],
+            use_reservoir: false,
+            fallback_tip_rgb: [18, 18, 18],
+            fallback_belly_rgb: [28, 28, 28],
+            fallback_tip_ink: 0.85,
+            fallback_belly_ink: 0.55,
+            fallback_water: 0.55,
+            pigment_type: "pine_soot",
+            paper_kind: XuanPaperKind::XuanRaw,
+            asymmetric_feather: 0.50,
+            po_mo_wet_gate: false,
+            evolve_steps: 4,
+            entry_style: EntryStyle::Default,
+            exit_style: ExitStyle::Default,
+            splay_boost: 0.0,
+            advection_mode: AdvectionMode::Normal,
+            ink_load_direction: InkLoadDirection::Auto,
+            crisp_tip_edge: 0.0,
+            nib_aspect_ratio: 1.0,
+            nib_angle_deg: None,
+            wet_overlap_ceiling: 0.0,
+            corner_pivot_flare: 0.0,
+            spline_tension: 0.0,
+            corner_angle_deg: 35.0,
+        }
+    }
 }
 
 /// 一次物理笔触提交的结果摘要。
@@ -104,7 +154,6 @@ impl InkPhysicsWorld {
         }
     }
 
-    /// 确保图层存在（按 `paper_kind` 初始化宣纸物理基底）。
     pub fn ensure_layer(
         &mut self,
         layer_id: &str,
@@ -116,17 +165,14 @@ impl InkPhysicsWorld {
             .or_insert_with(|| LayerXuanState::new(PaperSubstrateSpec::from_kind(paper_kind), seed))
     }
 
-    /// 获取只读图层状态。
     pub fn layer(&self, layer_id: &str) -> Option<&LayerXuanState> {
         self.layers.get(layer_id)
     }
 
-    /// 获取可变图层状态。
     pub fn layer_mut(&mut self, layer_id: &str) -> Option<&mut LayerXuanState> {
         self.layers.get_mut(layer_id)
     }
 
-    /// 执行一次蘸墨操作（模块 4），重置或更新指定笔槽的蓄墨器状态。
     pub fn dip_ink(&mut self, params: &DipInkParams) -> BrushReservoirState {
         let state = BrushReservoirState::from_dip(params);
         self.reservoirs
@@ -134,12 +180,10 @@ impl InkPhysicsWorld {
         state
     }
 
-    /// 读取指定笔槽当前蓄墨状态。
     pub fn reservoir(&self, brush_slot: &str) -> Option<&BrushReservoirState> {
         self.reservoirs.get(brush_slot)
     }
 
-    /// 在指定图层涂布折线胶矾阻流掩码（模块 5）。
     pub fn apply_alum_stroke(
         &mut self,
         layer_id: &str,
@@ -153,7 +197,6 @@ impl InkPhysicsWorld {
         stamp_alum_stroke(&mut layer.alum_tiles, points, radius_px, strength, cw, ch)
     }
 
-    /// 在指定图层涂布矩形胶矾阻流掩码（模块 5）。
     pub fn apply_alum_rect(
         &mut self,
         layer_id: &str,
@@ -196,17 +239,23 @@ impl InkPhysicsWorld {
             req.pigment_type
         };
         let pigment = PigmentPhysicsSpec::resolve(pigment_name);
-        let paper_spec = self
+        let (paper_spec, paper_seed) = self
             .layers
             .get(req.layer_id)
-            .map(|l| l.spec)
-            .unwrap_or_else(|| PaperSubstrateSpec::from_kind(req.paper_kind));
+            .map(|l| (l.spec, l.seed))
+            .unwrap_or_else(|| {
+                (
+                    PaperSubstrateSpec::from_kind(req.paper_kind),
+                    splitmix64(self.doc_seed ^ hash_str(req.layer_id)),
+                )
+            });
 
         let raster_cfg = BristleRasterConfig {
             profile: BristleProfile::for_brush(req.brush_name, req.size_px),
             pigment,
             paper: paper_spec,
             seed: stroke_seed,
+            paper_seed,
             canvas_w: cw,
             canvas_h: ch,
             ink_density: 1.18,
@@ -215,32 +264,40 @@ impl InkPhysicsWorld {
             exit_style: req.exit_style,
             splay_boost: req.splay_boost,
             ink_load_direction: req.ink_load_direction,
+            crisp_tip_edge: req.crisp_tip_edge,
+            nib_aspect_ratio: req.nib_aspect_ratio,
+            nib_angle_deg: req.nib_angle_deg,
+            corner_pivot_flare: req.corner_pivot_flare,
+            spline_tension: req.spline_tension,
+            corner_angle_deg: req.corner_angle_deg,
         };
 
         let deposit_buf = rasterize_stroke_buffer(req.points, &raster_cfg, &mut temp_res);
         let layer = self.ensure_layer(req.layer_id, req.paper_kind);
-        let dep_rect = deposit_stroke_to_layer_with_mode(
+        let dep_rect = deposit_stroke_to_layer_full(
             layer,
             &deposit_buf,
             req.po_mo_wet_gate,
             req.advection_mode,
+            req.wet_overlap_ceiling,
         );
-        // 标记本笔触及瓦片的最新序号，供活跃瓦片池 LRU 自动休眠回收
-        let tx0 = dep_rect.x0.div_euclid(tile_field::TILE_SIZE as i32);
-        let tx1 = (dep_rect.x1 - 1).div_euclid(tile_field::TILE_SIZE as i32);
-        let ty0 = dep_rect.y0.div_euclid(tile_field::TILE_SIZE as i32);
-        let ty1 = (dep_rect.y1 - 1).div_euclid(tile_field::TILE_SIZE as i32);
-        for ty in ty0..=ty1 {
-            for tx in tx0..=tx1 {
-                if let Some(t) = layer
-                    .fluid_tiles
-                    .get_mut(tile_field::TileCoord::new(tx, ty))
-                {
-                    t.last_touched_seq = req.atom_seq;
+        if !dep_rect.is_empty() {
+            let tx0 = dep_rect.x0.div_euclid(tile_field::TILE_SIZE as i32);
+            let tx1 = (dep_rect.x1 - 1).div_euclid(tile_field::TILE_SIZE as i32);
+            let ty0 = dep_rect.y0.div_euclid(tile_field::TILE_SIZE as i32);
+            let ty1 = (dep_rect.y1 - 1).div_euclid(tile_field::TILE_SIZE as i32);
+            for ty in ty0..=ty1 {
+                for tx in tx0..=tx1 {
+                    if let Some(t) = layer
+                        .fluid_tiles
+                        .get_mut(tile_field::TileCoord::new(tx, ty))
+                    {
+                        t.last_touched_seq = req.atom_seq;
+                    }
                 }
             }
         }
-        let (step_rect, mut reclaimed) = if req.evolve_steps > 0 {
+        let (step_rect, mut reclaimed) = if req.evolve_steps > 0 && !dep_rect.is_empty() {
             step_layer_fluid_scoped(layer, cw, ch, req.evolve_steps, &params, Some(dep_rect))
         } else {
             (PixelRect::empty(), 0)
@@ -264,8 +321,140 @@ impl InkPhysicsWorld {
         }
     }
 
-    /// 推进所有图层上的活跃流体瓦片（供 `yanshi-timelapse` 逐帧湿墨晕染步进使用）。
-    /// 返回 `(合并脏区, 回收瓦片数, 剩余活跃瓦片数)`。
+    /// V4.4 需求 0（方案 A）：执行一笔物理笔触并仅导出相对落笔前的净增量 Delta RGBA8。
+    /// 与 `ink_multiply` 组合时严格避免历史墨层二次叠黑与脏矩形接缝。
+    pub fn apply_stroke_with_delta(
+        &mut self,
+        req: &InkStrokeRequest<'_>,
+    ) -> (InkStrokeOutcome, Vec<u8>) {
+        let stroke_seed =
+            splitmix64(self.doc_seed ^ req.atom_seq.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let (cw, ch) = (self.canvas_w, self.canvas_h);
+        let params = self.step_params;
+
+        let mut temp_res = if req.use_reservoir {
+            self.reservoirs
+                .entry(req.brush_slot.to_string())
+                .or_default()
+                .clone()
+        } else {
+            BrushReservoirState {
+                tip_ink: req.fallback_tip_ink.clamp(0.0, 1.0),
+                belly_ink: req.fallback_belly_ink.clamp(0.0, 1.0),
+                water_load: req.fallback_water.clamp(0.0, 1.0),
+                tip_rgb: req.fallback_tip_rgb,
+                belly_rgb: req.fallback_belly_rgb,
+                pigment_id: req.pigment_type.to_string(),
+                total_travel_px: 0.0,
+            }
+        };
+
+        let pigment_name = if req.use_reservoir && !temp_res.pigment_id.is_empty() {
+            temp_res.pigment_id.as_str()
+        } else {
+            req.pigment_type
+        };
+        let pigment = PigmentPhysicsSpec::resolve(pigment_name);
+        let (paper_spec, paper_seed) = self
+            .layers
+            .get(req.layer_id)
+            .map(|l| (l.spec, l.seed))
+            .unwrap_or_else(|| {
+                (
+                    PaperSubstrateSpec::from_kind(req.paper_kind),
+                    splitmix64(self.doc_seed ^ hash_str(req.layer_id)),
+                )
+            });
+
+        let raster_cfg = BristleRasterConfig {
+            profile: BristleProfile::for_brush(req.brush_name, req.size_px),
+            pigment,
+            paper: paper_spec,
+            seed: stroke_seed,
+            paper_seed,
+            canvas_w: cw,
+            canvas_h: ch,
+            ink_density: 1.18,
+            asymmetric_feather: req.asymmetric_feather,
+            entry_style: req.entry_style,
+            exit_style: req.exit_style,
+            splay_boost: req.splay_boost,
+            ink_load_direction: req.ink_load_direction,
+            crisp_tip_edge: req.crisp_tip_edge,
+            nib_aspect_ratio: req.nib_aspect_ratio,
+            nib_angle_deg: req.nib_angle_deg,
+            corner_pivot_flare: req.corner_pivot_flare,
+            spline_tension: req.spline_tension,
+            corner_angle_deg: req.corner_angle_deg,
+        };
+
+        let deposit_buf = rasterize_stroke_buffer(req.points, &raster_cfg, &mut temp_res);
+        let snap_rect = if deposit_buf.rect.is_empty() {
+            PixelRect::empty()
+        } else {
+            PixelRect {
+                x0: deposit_buf.rect.x0 - 64,
+                y0: deposit_buf.rect.y0 - 64,
+                x1: deposit_buf.rect.x1 + 64,
+                y1: deposit_buf.rect.y1 + 64,
+            }
+            .clamp_to_canvas(cw, ch)
+        };
+        let layer = self.ensure_layer(req.layer_id, req.paper_kind);
+        let pre_snap = layer.snapshot_rect(snap_rect, cw, ch);
+
+        let dep_rect = deposit_stroke_to_layer_full(
+            layer,
+            &deposit_buf,
+            req.po_mo_wet_gate,
+            req.advection_mode,
+            req.wet_overlap_ceiling,
+        );
+        if !dep_rect.is_empty() {
+            let tx0 = dep_rect.x0.div_euclid(tile_field::TILE_SIZE as i32);
+            let tx1 = (dep_rect.x1 - 1).div_euclid(tile_field::TILE_SIZE as i32);
+            let ty0 = dep_rect.y0.div_euclid(tile_field::TILE_SIZE as i32);
+            let ty1 = (dep_rect.y1 - 1).div_euclid(tile_field::TILE_SIZE as i32);
+            for ty in ty0..=ty1 {
+                for tx in tx0..=tx1 {
+                    if let Some(t) = layer
+                        .fluid_tiles
+                        .get_mut(tile_field::TileCoord::new(tx, ty))
+                    {
+                        t.last_touched_seq = req.atom_seq;
+                    }
+                }
+            }
+        }
+        let (step_rect, mut reclaimed) = if req.evolve_steps > 0 && !dep_rect.is_empty() {
+            step_layer_fluid_scoped(layer, cw, ch, req.evolve_steps, &params, Some(dep_rect))
+        } else {
+            (PixelRect::empty(), 0)
+        };
+        reclaimed += hibernate_excess_fluid_tiles(layer, 64);
+        let dirty_rect = dep_rect.union(step_rect).clamp_to_canvas(cw, ch);
+        let delta_rgba = layer.render_rect_delta_rgba(dirty_rect, &pre_snap, cw, ch);
+        let active_fluid_tiles = layer.fluid_tiles.len();
+
+        let remaining = if req.use_reservoir {
+            self.reservoirs
+                .insert(req.brush_slot.to_string(), temp_res.clone());
+            Some(temp_res)
+        } else {
+            None
+        };
+
+        (
+            InkStrokeOutcome {
+                dirty_rect,
+                active_fluid_tiles,
+                reclaimed_tiles: reclaimed,
+                reservoir_remaining: remaining,
+            },
+            delta_rgba,
+        )
+    }
+
     pub fn step_active_tiles(&mut self, substeps: usize) -> (PixelRect, usize, usize) {
         let mut dirty = PixelRect::empty();
         let mut reclaimed = 0usize;
@@ -284,7 +473,6 @@ impl InkPhysicsWorld {
         (dirty.clamp_to_canvas(cw, ch), reclaimed, remaining)
     }
 
-    /// 将所有图层的剩余湿墨演化至彻底干透定影（保证延时末帧与静态 `export_png` MAE = 0.0）。
     pub fn dry_all_layers(&mut self, max_steps: usize) -> (PixelRect, usize) {
         let mut dirty = PixelRect::empty();
         let mut reclaimed = 0usize;
@@ -301,13 +489,10 @@ impl InkPhysicsWorld {
         (dirty.clamp_to_canvas(cw, ch), reclaimed)
     }
 
-    /// 当前活跃（尚未干透）的流体瓦片总数。
     pub fn total_active_fluid_tiles(&self) -> usize {
         self.layers.values().map(|l| l.fluid_tiles.len()).sum()
     }
 
-    /// 将当前活跃湿墨流体瓦片的实时水晕与纤维羽化渗流叠加到输出 RGB24 帧缓冲上（供 `export_timelapse` 实时晕染使用）。
-    /// 仅遍历活跃湿瓦片区域，单帧耗时 < 0.3ms；返回本帧被湿墨着色的输出像素数。
     pub fn composite_active_fluid_onto_rgb24(
         &self,
         out_w: u32,
@@ -369,7 +554,6 @@ impl InkPhysicsWorld {
                         let mut db = f32::from(rgb_buf[off + 2]) * (1.0 / 255.0);
 
                         if m > 1e-4 {
-                            // 活跃湿墨随水分演进在生宣纤维间实时晕开，干燥时随 water→0 自然淡出汇入静态干帧
                             let wet_vis = (w * 0.65).clamp(0.06, 0.48);
                             let a = (1.0 - libm::expf(-m * 2.15)).clamp(0.0, 1.0) * wet_vis;
                             let pr = fl.pigment_r[tidx].clamp(0.0, 1.0);
@@ -394,7 +578,6 @@ impl InkPhysicsWorld {
                             }
                             touched += 1;
                         } else if w > 0.015 {
-                            // 领先颜料相的透明水晕微暗润泽反光
                             let halo = (w * 0.085).min(0.075);
                             dr *= 1.0 - halo;
                             dg *= 1.0 - halo;
@@ -412,7 +595,6 @@ impl InkPhysicsWorld {
         touched
     }
 
-    /// 估算整个物理世界常驻堆内存（字节，用于验证单文档 `<= 48MB` 红线）。
     pub fn estimated_memory_bytes(&self) -> usize {
         self.layers
             .values()

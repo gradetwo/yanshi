@@ -580,17 +580,28 @@ pub(super) fn blend_wet_on_wet_with_under_layer(
 // ---------------------------------------------------------------------------
 
 /// 根据 `paper_substrate` 返回 `(推荐 paper_type, RGBA 位图)`。
+#[allow(dead_code)]
 pub(super) fn generate_chinese_paper_substrate_rgba(
     substrate: &str,
     width: u32,
     height: u32,
     seed: u64,
 ) -> Result<(&'static str, Vec<u8>)> {
+    generate_chinese_paper_substrate_rgba_with_base(substrate, width, height, seed, None)
+}
+
+pub(super) fn generate_chinese_paper_substrate_rgba_with_base(
+    substrate: &str,
+    width: u32,
+    height: u32,
+    seed: u64,
+    custom_base_rgb: Option<[f64; 3]>,
+) -> Result<(&'static str, Vec<u8>)> {
     let w = width as usize;
     let h = height as usize;
     let mode = substrate.trim().to_ascii_lowercase();
-    let (paper_type, base_rgb): (&'static str, [f64; 3]) = match mode.as_str() {
-        "xuan_raw_fiber" | "生宣皮纸" | "生宣" => ("xuan_raw", [247.0, 243.0, 234.0]),
+    let (paper_type, default_base_rgb): (&'static str, [f64; 3]) = match mode.as_str() {
+        "xuan_raw_fiber" | "生宣皮纸" | "生宣" => ("xuan_raw", [248.0, 244.0, 232.0]),
         "xuan_sized_silk" | "熟宣矾绢" | "矾绢" | "绢本" => {
             ("xuan_sized", [241.0, 234.0, 218.0])
         }
@@ -605,6 +616,15 @@ pub(super) fn generate_chinese_paper_substrate_rgba(
                 format!("未知 paper_substrate「{other}」⇒ 可用：xuan_raw_fiber（生宣皮纸）/ xuan_sized_silk（熟宣矾绢）/ antique_tea（仿古茶染）/ gold_fleck（洒金宣）/ cold_gold（冷金笺）")
             ));
         }
+    };
+    let base_rgb = if let Some(c) = custom_base_rgb {
+        [
+            default_base_rgb[0] * 0.28 + c[0] * 0.72,
+            default_base_rgb[1] * 0.28 + c[1] * 0.72,
+            default_base_rgb[2] * 0.28 + c[2] * 0.72,
+        ]
+    } else {
+        default_base_rgb
     };
 
     let mut rgba = vec![0u8; w * h * 4];
@@ -672,12 +692,26 @@ pub(super) fn generate_chinese_paper_substrate_rgba(
                     g += delta * 0.96;
                     b += delta * 0.88;
                 } else {
-                    let fiber_h = value_noise_2d(xf * 0.035, yf * 0.24, seed ^ 0x11) - 0.5;
-                    let fiber_v = value_noise_2d(xf * 0.22, yf * 0.04, seed ^ 0x22) - 0.5;
-                    let fine = value_noise_2d(xf * 0.35, yf * 0.35, seed ^ 0x33) - 0.5;
-                    let delta = fiber_h * 9.0 + fiber_v * 6.0 + fine * 4.0;
-                    r += delta;
-                    g += delta * 0.95;
+                    // V4.4 需求 5：非正交各向同性生宣纤维场（23°/71° 旋转 + 37° 细帘），消除正交编织网格感与冷灰偏色。
+                    const C23: f64 = 0.920_504_85;
+                    const S23: f64 = 0.390_731_13;
+                    const C71: f64 = 0.325_568_15;
+                    const S71: f64 = 0.945_518_58;
+                    const C37: f64 = 0.798_635_51;
+                    const S37: f64 = 0.601_815_02;
+                    let u1 = xf * C23 + yf * S23;
+                    let v1 = -xf * S23 + yf * C23;
+                    let u2 = xf * C71 + yf * S71;
+                    let v2 = -xf * S71 + yf * C71;
+                    let u3 = xf * C37 + yf * S37;
+                    let v3 = -xf * S37 + yf * C37;
+                    let fiber_1 = value_noise_2d(u1 * 0.032, v1 * 0.21, seed ^ 0x11) - 0.5;
+                    let fiber_2 = value_noise_2d(u2 * 0.045, v2 * 0.19, seed ^ 0x22) - 0.5;
+                    let grain = value_noise_2d(u3 * 0.28, v3 * 0.28, seed ^ 0x33) - 0.5;
+                    let cloud = value_noise_2d(xf * 0.011, yf * 0.011, seed ^ 0x55) - 0.5;
+                    let delta = fiber_1 * 7.5 + fiber_2 * 5.5 + grain * 3.5 + cloud * 4.0;
+                    r += delta * 1.02;
+                    g += delta * 0.97;
                     b += delta * 0.86;
                 }
 

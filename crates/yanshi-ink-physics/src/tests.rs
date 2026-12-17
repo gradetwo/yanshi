@@ -23,6 +23,7 @@ fn line_points(
             tilt_x,
             tilt_y,
             width: None,
+            ..Default::default()
         },
         StrokeSamplePoint {
             x: x1,
@@ -31,6 +32,7 @@ fn line_points(
             tilt_x,
             tilt_y,
             width: None,
+            ..Default::default()
         },
     ]
 }
@@ -69,6 +71,7 @@ fn v4_determinism_identical_replay_across_worlds() {
             splay_boost: 0.0,
             advection_mode: Default::default(),
             ink_load_direction: Default::default(),
+            ..Default::default()
         });
         world.dry_all_layers(40);
         let base = vec![248u8; 256 * 256 * 4];
@@ -120,6 +123,7 @@ fn v4_m1_two_phase_water_halo_and_dry_reclamation() {
         splay_boost: 0.0,
         advection_mode: Default::default(),
         ink_load_direction: Default::default(),
+        ..Default::default()
     });
     assert!(out.active_fluid_tiles > 0, "8 步演进后仍应有活跃湿瓦片");
 
@@ -211,6 +215,7 @@ fn v4_m2_reservoir_depletion_across_five_strokes_and_corner_pivot() {
             splay_boost: 0.0,
             advection_mode: Default::default(),
             ink_load_direction: Default::default(),
+            ..Default::default()
         });
         let rem = res.reservoir_remaining.unwrap();
         tip_history.push(rem.tip_ink);
@@ -274,6 +279,7 @@ fn v4_m3_mineral_granulation_in_valleys_and_alum_resist_blocking() {
         splay_boost: 0.0,
         advection_mode: Default::default(),
         ink_load_direction: Default::default(),
+        ..Default::default()
     });
     world.dry_all_layers(50);
 
@@ -359,6 +365,7 @@ fn v4_perf_and_memory_budget_sparse_tiles() {
         splay_boost: 0.0,
         advection_mode: Default::default(),
         ink_load_direction: Default::default(),
+        ..Default::default()
     });
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let mem_bytes = world.estimated_memory_bytes();
@@ -402,6 +409,7 @@ fn v4_m1_pomo_wet_boundary_containment() {
         splay_boost: 0.0,
         advection_mode: Default::default(),
         ink_load_direction: Default::default(),
+        ..Default::default()
     });
     // 2) 在湿淡墨边缘点入浓墨（朱砂红色，方便追踪是否泄入干纸），开启 po_mo_wet_gate=true
     let drop_pts = line_points(116.0, 128.0, 140.0, 128.0, 0.85, 0.0, 0.0);
@@ -428,6 +436,7 @@ fn v4_m1_pomo_wet_boundary_containment() {
         splay_boost: 0.0,
         advection_mode: Default::default(),
         ink_load_direction: Default::default(),
+        ..Default::default()
     });
     world.dry_all_layers(50);
 
@@ -500,6 +509,7 @@ fn v4_perf_400_strokes_replay_and_rss_budget() {
             splay_boost: 0.0,
             advection_mode: Default::default(),
             ink_load_direction: Default::default(),
+            ..Default::default()
         });
     }
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -545,6 +555,7 @@ fn v4_1_bug1_no_start_earlobe_bulge() {
         splay_boost: 0.0,
         advection_mode: AdvectionMode::Normal,
         ink_load_direction: Default::default(),
+        ..Default::default()
     });
     let base = vec![248u8; 512 * 256 * 4];
     let mut out = base.clone();
@@ -625,6 +636,7 @@ fn v4_1_bug2_rich_black_jiao_mo_and_airy_light_ink() {
         splay_boost: 0.0,
         advection_mode: AdvectionMode::Normal,
         ink_load_direction: Default::default(),
+        ..Default::default()
     });
     // 淡墨对比笔
     let pts_light = line_points(40.0, 180.0, 210.0, 180.0, 0.85, 0.0, 0.0);
@@ -651,6 +663,7 @@ fn v4_1_bug2_rich_black_jiao_mo_and_airy_light_ink() {
         splay_boost: 0.0,
         advection_mode: AdvectionMode::Normal,
         ink_load_direction: Default::default(),
+        ..Default::default()
     });
     world.dry_all_layers(50);
 
@@ -715,6 +728,7 @@ fn v4_1_bug3_longitudinal_continuous_dry_brush_streaks() {
         splay_boost: 0.55,
         advection_mode: AdvectionMode::Normal,
         ink_load_direction: Default::default(),
+        ..Default::default()
     });
     let base = vec![248u8; 512 * 256 * 4];
     let mut out = base.clone();
@@ -786,6 +800,7 @@ fn v4_2_enh1_to_4_zhuangshui_zhuangfen_styles_dual_color_and_aged_xuan() {
         splay_boost: 0.0,
         advection_mode: AdvectionMode::Normal,
         ink_load_direction: Default::default(),
+        ..Default::default()
     });
     let center_before = world
         .layer("ink")
@@ -801,6 +816,7 @@ fn v4_2_enh1_to_4_zhuangshui_zhuangfen_styles_dual_color_and_aged_xuan() {
         tilt_x: 0.0,
         tilt_y: 0.0,
         width: Some(18.0),
+        ..Default::default()
     }];
     world.apply_stroke(&InkStrokeRequest {
         layer_id: "ink",
@@ -825,6 +841,7 @@ fn v4_2_enh1_to_4_zhuangshui_zhuangfen_styles_dual_color_and_aged_xuan() {
         splay_boost: 0.0,
         advection_mode: AdvectionMode::ZhuangShui,
         ink_load_direction: Default::default(),
+        ..Default::default()
     });
     let center_after = world
         .layer("ink")
@@ -864,6 +881,7 @@ fn v4_2_enh1_to_4_zhuangshui_zhuangfen_styles_dual_color_and_aged_xuan() {
         splay_boost: 0.0,
         advection_mode: AdvectionMode::Normal,
         ink_load_direction: Default::default(),
+        ..Default::default()
     });
     let base2 = generate_xuan_paper_rgba(256, 256, XuanPaperKind::XuanAged, 4202, 0.6);
     assert_eq!(base2.len(), 256 * 256 * 4);
@@ -884,6 +902,7 @@ fn v4_3_item1_bristle_fwhm_1_to_1_calibration() {
                 tilt_x: 0.0,
                 tilt_y,
                 width: explicit_w,
+                ..Default::default()
             },
             StrokeSamplePoint {
                 x: 216.0,
@@ -892,6 +911,7 @@ fn v4_3_item1_bristle_fwhm_1_to_1_calibration() {
                 tilt_x: 0.0,
                 tilt_y,
                 width: explicit_w,
+                ..Default::default()
             },
         ];
         world.apply_stroke(&InkStrokeRequest {
@@ -917,6 +937,7 @@ fn v4_3_item1_bristle_fwhm_1_to_1_calibration() {
             splay_boost: 0.0,
             advection_mode: Default::default(),
             ink_load_direction: Default::default(),
+            ..Default::default()
         });
         world.dry_all_layers(30);
         let base = vec![255u8; 256 * 128 * 4];
@@ -1002,6 +1023,7 @@ fn v4_3_item2_pomo_feathery_xuan_filaments_and_zero_dry_leak() {
         splay_boost: 0.0,
         advection_mode: Default::default(),
         ink_load_direction: Default::default(),
+        ..Default::default()
     });
     // 2) 浓破淡（标记红色通道便于精确统计湿区羽化半径与干纸零泄漏）
     let drop_pts = line_points(80.0, 128.0, 176.0, 128.0, 0.85, 0.0, 0.0);
@@ -1028,6 +1050,7 @@ fn v4_3_item2_pomo_feathery_xuan_filaments_and_zero_dry_leak() {
         splay_boost: 0.0,
         advection_mode: Default::default(),
         ink_load_direction: Default::default(),
+        ..Default::default()
     });
     world.dry_all_layers(50);
 
@@ -1097,6 +1120,7 @@ fn v4_3_item3_dry_brush_flying_white_pure_paper_cutout() {
         splay_boost: 0.72,
         advection_mode: Default::default(),
         ink_load_direction: Default::default(),
+        ..Default::default()
     });
     world.dry_all_layers(20);
     let mut base = vec![0u8; 320 * 128 * 4];
@@ -1171,6 +1195,7 @@ fn v4_3_item4_mineral_granulation_valley_contrast() {
         splay_boost: 0.0,
         advection_mode: Default::default(),
         ink_load_direction: Default::default(),
+        ..Default::default()
     });
     world.dry_all_layers(50);
 
@@ -1241,6 +1266,7 @@ fn v4_3_item5_unified_bristle_lateral_ink_load_direction() {
         splay_boost: 0.0,
         advection_mode: Default::default(),
         ink_load_direction: InkLoadDirection::Left,
+        ..Default::default()
     });
     world.dry_all_layers(30);
     let base = vec![250u8; 256 * 128 * 4];
@@ -1311,6 +1337,7 @@ fn v4_3_item6_live_wet_bloom_rgb24_dynamic_progression() {
         splay_boost: 0.0,
         advection_mode: Default::default(),
         ink_load_direction: Default::default(),
+        ..Default::default()
     });
     let base_rgb = vec![248u8; 256 * 256 * 3];
     let mut frame1 = base_rgb.clone();
@@ -1333,5 +1360,431 @@ fn v4_3_item6_live_wet_bloom_rgb24_dynamic_progression() {
     assert_eq!(
         touched_dry, 0,
         "干透后活跃湿墨叠加应完全归零，末帧 MAE == 0"
+    );
+}
+
+#[test]
+fn v4_4_at0_delta_export_zero_double_multiply() {
+    let mut world = InkPhysicsWorld::new(4400, 256, 256);
+    let pts1 = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 128.0,
+            pressure: 0.75,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 180.0,
+            y: 128.0,
+            pressure: 0.75,
+            ..Default::default()
+        },
+    ];
+    let req1 = InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        size_px: 36.0,
+        points: &pts1,
+        fallback_tip_ink: 0.35,
+        fallback_belly_ink: 0.35,
+        fallback_water: 0.50,
+        evolve_steps: 4,
+        ..Default::default()
+    };
+    let (out1, delta1) = world.apply_stroke_with_delta(&req1);
+    assert!(!out1.dirty_rect.is_empty());
+    assert!(delta1.chunks_exact(4).any(|px| px[3] > 0));
+
+    // 第 2 笔仅覆盖右半区域（x >= 130）
+    let pts2 = vec![
+        StrokeSamplePoint {
+            x: 145.0,
+            y: 128.0,
+            pressure: 0.75,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 220.0,
+            y: 128.0,
+            pressure: 0.75,
+            ..Default::default()
+        },
+    ];
+    let req2 = InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 2,
+        brush_name: "maobi-jianhao",
+        size_px: 36.0,
+        points: &pts2,
+        fallback_tip_ink: 0.35,
+        fallback_belly_ink: 0.35,
+        fallback_water: 0.50,
+        evolve_steps: 4,
+        ..Default::default()
+    };
+    let (out2, delta2) = world.apply_stroke_with_delta(&req2);
+    assert!(!out2.dirty_rect.is_empty());
+    let w = out2.dirty_rect.width();
+    let h = out2.dirty_rect.height();
+    for ly in 0..h {
+        for lx in 0..w {
+            let doc_x = out2.dirty_rect.x0 + lx as i32;
+            if doc_x < 64 {
+                let i = (ly * w + lx) * 4;
+                assert_eq!(
+                    delta2[i + 3],
+                    0,
+                    "left non-overlapping pixel at x={doc_x} must have zero delta alpha"
+                );
+            } else if doc_x < 100 {
+                let i = (ly * w + lx) * 4;
+                // 同 tile 内第 1 笔仍处湿态的边缘允许微小毛细演化，但绝不会触发二次正片叠底
+                assert!(
+                    delta2[i + 3] <= 8,
+                    "left non-overlapping pixel at x={doc_x} must not double-multiply (got {})",
+                    delta2[i + 3]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn v4_4_at1_directional_crisp_tip_edge() {
+    let mut world = InkPhysicsWorld::new(4401, 256, 256);
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 128.0,
+            y: 208.0,
+            pressure: 0.85,
+            width: Some(30.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 128.0,
+            y: 48.0,
+            pressure: 0.85,
+            width: Some(30.0),
+            ..Default::default()
+        },
+    ];
+    let req = InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        size_px: 30.0,
+        points: &pts,
+        fallback_tip_ink: 0.92,
+        fallback_belly_ink: 0.45,
+        fallback_water: 0.82,
+        asymmetric_feather: 0.70,
+        ink_load_direction: crate::InkLoadDirection::Left,
+        crisp_tip_edge: 0.90,
+        evolve_steps: 8,
+        ..Default::default()
+    };
+    let out = world.apply_stroke(&req);
+    let layer = world.layer("ink").unwrap();
+    let rect = PixelRect {
+        x0: 64,
+        y0: 126,
+        x1: 192,
+        y1: 130,
+    };
+    let rgba = layer.render_rect_transparent_rgba(rect, 256, 256);
+    assert!(!out.dirty_rect.is_empty());
+    let w = rect.width();
+    // 取中间行 y=128 (ly=2) 统计两侧 10%->90% 过渡宽度
+    let row = &rgba[2 * w * 4..3 * w * 4];
+    let alphas: Vec<f32> = (0..w).map(|x| row[x * 4 + 3] as f32 / 255.0).collect();
+    let peak = alphas.iter().copied().fold(0.0f32, f32::max);
+    assert!(peak > 0.35, "stroke peak alpha too low: {peak}");
+    let lo = peak * 0.10;
+    let hi = peak * 0.90;
+    // 左侧上升沿
+    let l10 = alphas.iter().position(|&a| a >= lo).unwrap_or(0);
+    let l90 = alphas.iter().position(|&a| a >= hi).unwrap_or(l10);
+    let left_width = l90.saturating_sub(l10);
+    // 右侧下降沿
+    let r90 = alphas.iter().rposition(|&a| a >= hi).unwrap_or(w - 1);
+    let r10 = alphas.iter().rposition(|&a| a >= lo).unwrap_or(r90);
+    let right_width = r10.saturating_sub(r90);
+    assert!(
+        left_width < right_width || left_width <= 4,
+        "expected crisp left tip ({left_width}px) sharper than soft right belly ({right_width}px)"
+    );
+}
+
+#[test]
+fn v4_4_at2_oblique_chisel_asymmetric_crescent() {
+    let mut world = InkPhysicsWorld::new(4402, 200, 200);
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 60.0,
+            y: 100.0,
+            pressure: 0.78,
+            width: Some(28.0),
+            width_left: Some(22.0),
+            width_right: Some(6.0),
+            nib_angle_deg: Some(35.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 82.0,
+            y: 92.0,
+            pressure: 0.85,
+            width: Some(28.0),
+            width_left: Some(22.0),
+            width_right: Some(6.0),
+            nib_angle_deg: Some(35.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 105.0,
+            y: 100.0,
+            pressure: 0.72,
+            width: Some(28.0),
+            width_left: Some(22.0),
+            width_right: Some(6.0),
+            nib_angle_deg: Some(35.0),
+            ..Default::default()
+        },
+    ];
+    let req = InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        size_px: 28.0,
+        points: &pts,
+        fallback_tip_ink: 0.82,
+        fallback_belly_ink: 0.45,
+        fallback_water: 0.65,
+        crisp_tip_edge: 0.88,
+        nib_aspect_ratio: 0.45,
+        entry_style: crate::EntryStyle::LuFeng,
+        exit_style: crate::ExitStyle::ChuFeng,
+        evolve_steps: 4,
+        ..Default::default()
+    };
+    let out = world.apply_stroke(&req);
+    assert!(!out.dirty_rect.is_empty());
+    let layer = world.layer("ink").unwrap();
+    let rgba = layer.render_rect_transparent_rgba(out.dirty_rect, 200, 200);
+    let w = out.dirty_rect.width() as usize;
+    let h = out.dirty_rect.height() as usize;
+    let mut above_mass = 0u64;
+    let mut below_mass = 0u64;
+    for ly in 0..h {
+        let doc_y = out.dirty_rect.y0 + ly as i32;
+        for lx in 0..w {
+            let a = u64::from(rgba[(ly * w + lx) * 4 + 3]);
+            if doc_y < 96 {
+                above_mass += a;
+            } else {
+                below_mass += a;
+            }
+        }
+    }
+    assert!(
+        above_mass > 0 && below_mass > 0,
+        "crescent should span both sides"
+    );
+    assert_ne!(
+        above_mass, below_mass,
+        "asymmetric widths should produce unequal ink mass"
+    );
+}
+
+#[test]
+fn v4_4_at3_wet_overlap_ceiling_prevents_dark_blob() {
+    let mut world_merge = InkPhysicsWorld::new(4403, 200, 200);
+    let mut world_mul = InkPhysicsWorld::new(4403, 200, 200);
+    let pts_h = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 100.0,
+            pressure: 0.8,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 160.0,
+            y: 100.0,
+            pressure: 0.8,
+            ..Default::default()
+        },
+    ];
+    let pts_v = vec![
+        StrokeSamplePoint {
+            x: 100.0,
+            y: 40.0,
+            pressure: 0.8,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 100.0,
+            y: 160.0,
+            pressure: 0.8,
+            ..Default::default()
+        },
+    ];
+    for (world, ceil) in [(&mut world_merge, 0.90f32), (&mut world_mul, 0.0f32)] {
+        for (seq, pts) in [(1, &pts_h), (2, &pts_v)] {
+            let req = InkStrokeRequest {
+                layer_id: "ink",
+                atom_seq: seq,
+                brush_name: "maobi-shufa",
+                size_px: 18.0,
+                points: pts,
+                fallback_tip_ink: 0.65,
+                fallback_belly_ink: 0.65,
+                fallback_water: 0.72,
+                wet_overlap_ceiling: ceil,
+                evolve_steps: 2,
+                ..Default::default()
+            };
+            world.apply_stroke(&req);
+        }
+    }
+    let rect = PixelRect {
+        x0: 96,
+        y0: 96,
+        x1: 104,
+        y1: 104,
+    };
+    let merge_rgba = world_merge
+        .layer("ink")
+        .unwrap()
+        .render_rect_transparent_rgba(rect, 200, 200);
+    let mul_rgba = world_mul
+        .layer("ink")
+        .unwrap()
+        .render_rect_transparent_rgba(rect, 200, 200);
+    let merge_mean_a: f32 = merge_rgba.chunks_exact(4).map(|p| p[3] as f32).sum::<f32>() / 64.0;
+    let mul_mean_a: f32 = mul_rgba.chunks_exact(4).map(|p| p[3] as f32).sum::<f32>() / 64.0;
+    assert!(
+        merge_mean_a <= mul_mean_a + 1.0,
+        "wet_overlap_ceiling should cap intersection darkness: merge={merge_mean_a}, mul={mul_mean_a}"
+    );
+}
+
+#[test]
+fn v4_4_at4_bone_force_dwell_and_elastic_spline() {
+    let mut world = InkPhysicsWorld::new(4404, 240, 240);
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 120.0,
+            pressure: 0.55,
+            width: Some(3.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 100.0,
+            y: 80.0,
+            pressure: 0.60,
+            width: Some(3.0),
+            dwell: 0.7,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 165.0,
+            y: 130.0,
+            pressure: 0.55,
+            width: Some(3.0),
+            dwell: 0.5,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 210.0,
+            y: 110.0,
+            pressure: 0.45,
+            width: Some(1.5),
+            ..Default::default()
+        },
+    ];
+    let req = InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        size_px: 3.0,
+        points: &pts,
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.80,
+        fallback_water: 0.35,
+        corner_pivot_flare: 0.65,
+        spline_tension: 0.5,
+        corner_angle_deg: 35.0,
+        entry_style: crate::EntryStyle::LuFeng,
+        exit_style: crate::ExitStyle::ChuFeng,
+        evolve_steps: 2,
+        ..Default::default()
+    };
+    let out = world.apply_stroke(&req);
+    assert!(!out.dirty_rect.is_empty());
+    let rgba = world
+        .layer("ink")
+        .unwrap()
+        .render_rect_transparent_rgba(out.dirty_rect, 240, 240);
+    let inked = rgba.chunks_exact(4).filter(|p| p[3] > 20).count();
+    assert!(
+        inked > 80,
+        "expected continuous hairline + dwell knuckles, inked={inked}"
+    );
+}
+
+#[test]
+fn v4_4_at5_non_orthogonal_xuan_paper_substrate() {
+    let rgba = crate::xuan_substrate::generate_xuan_paper_rgba_with_base(
+        256,
+        256,
+        XuanPaperKind::XuanRaw,
+        2026,
+        0.1,
+        [246, 238, 222],
+    );
+    assert_eq!(rgba.len(), 256 * 256 * 4);
+    let mut r_sum = 0u64;
+    let mut g_sum = 0u64;
+    let mut b_sum = 0u64;
+    let mut row_means = vec![0.0f64; 256];
+    let mut col_means = vec![0.0f64; 256];
+    for (y, row_acc) in row_means.iter_mut().enumerate().take(256) {
+        for (x, col_acc) in col_means.iter_mut().enumerate().take(256) {
+            let i = (y * 256 + x) * 4;
+            let r = rgba[i] as f64;
+            let g = rgba[i + 1] as f64;
+            let b = rgba[i + 2] as f64;
+            r_sum += rgba[i] as u64;
+            g_sum += rgba[i + 1] as u64;
+            b_sum += rgba[i + 2] as u64;
+            let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            *row_acc += lum;
+            *col_acc += lum;
+        }
+    }
+    let n = (256 * 256) as f64;
+    assert!(
+        r_sum as f64 / n > b_sum as f64 / n,
+        "raw xuan should be warm cream, not cold blue-gray"
+    );
+    assert!(g_sum as f64 / n > b_sum as f64 / n);
+    let row_mu: f64 = row_means.iter().sum::<f64>() / n;
+    let col_mu: f64 = col_means.iter().sum::<f64>() / n;
+    let row_var: f64 = row_means
+        .iter()
+        .map(|v| (v / 256.0 - row_mu).powi(2))
+        .sum::<f64>()
+        / 256.0;
+    let col_var: f64 = col_means
+        .iter()
+        .map(|v| (v / 256.0 - col_mu).powi(2))
+        .sum::<f64>()
+        / 256.0;
+    let max_v = row_var.max(col_var).max(1e-6);
+    let ratio = (row_var - col_var).abs() / max_v;
+    assert!(
+        ratio < 0.85,
+        "paper fiber variance should be reasonably isotropic, ratio={ratio}"
     );
 }

@@ -66,6 +66,8 @@ pub enum PatchBlend {
     Erase,
     /// 中国水墨光学吸收正片叠底（透明叠墨，只增深不泛灰）。
     InkMultiply,
+    /// 湿墨同浓度融合：高浓度同色叠加时向 max + 0.08*min 融合，避免交叉假性黑斑。
+    InkWetMerge,
 }
 
 /// 渲染图元。
@@ -1060,6 +1062,7 @@ fn parse_raster_patch(data: &Value) -> Primitive {
         None | Some(Value::Null) => PatchBlend::SourceOver,
         Some(Value::String(value)) if value == "erase" => PatchBlend::Erase,
         Some(Value::String(value)) if value == "ink_multiply" => PatchBlend::InkMultiply,
+        Some(Value::String(value)) if value == "ink_wet_merge" => PatchBlend::InkWetMerge,
         Some(Value::String(value)) => {
             return Primitive::Unsupported {
                 reason: format!("raster_patch 的 blend 未知：{value}"),

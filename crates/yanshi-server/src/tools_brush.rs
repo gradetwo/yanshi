@@ -169,7 +169,8 @@ fn paint_and_commit_brush_segment(
             .and_then(Value::as_f64)
             .map(|s| s * 0.5)
             .unwrap_or(12.0);
-        extra_pad_px = extra_pad_px.max((base_r * 0.45 * corner_pivot_flare + 4.0).clamp(4.0, 32.0));
+        extra_pad_px =
+            extra_pad_px.max((base_r * 0.45 * corner_pivot_flare + 4.0).clamp(4.0, 32.0));
     }
 
     let fallback_ink_color = ink_tone_resolved.as_ref().map(|(c, _, _)| c.clone());
@@ -1170,6 +1171,8 @@ fn paint_and_commit_brush_segment(
         import_args["blend"] = json!("erase");
     } else if ink_blend_mode == InkBlendMode::InkMultiply {
         import_args["blend"] = json!("ink_multiply");
+    } else if ink_blend_mode == InkBlendMode::InkWetMerge {
+        import_args["blend"] = json!("ink_wet_merge");
     }
     let value = write_import_image(ctx, &import_args)?;
     if touched_wetness {
@@ -2427,7 +2430,8 @@ pub(super) fn paint_brush_ext(
         // V3 P1-1：按笔刷硬度/椭圆度/合成模式精确标定 1:1 FWHM 像素宽度（误差 ≤ ±10%）
         let cal_r = calibrated_explicit_width_radius(&brush, &name, w_max, accum_mode);
         let cal_r_min = calibrated_explicit_width_radius(&brush, &name, w_min, accum_mode);
-        let aa = f64::from(brush.get(hokusai::BrushSetting::AntiAliasing).base_value).clamp(0.0, 2.0);
+        let aa =
+            f64::from(brush.get(hokusai::BrushSetting::AntiAliasing).base_value).clamp(0.0, 2.0);
         // 细端（w_min 较小时）扣除 libmypaint 抗锯齿固定外扩半径，避免 2–3px 细笔被 AA 虚胖
         let eff_r_min = if w_min < w_max && w_min <= 4.0 && aa > 0.1 {
             (cal_r_min - 0.28 * aa).max(0.45)
@@ -2755,92 +2759,96 @@ pub(super) fn paint_brush_ext(
         }
     } else {
         match color_to {
-        Some(color_to) => {
-            let Some(from) = color else {
-                return Err(crate::tools::err_detail!(InvalidArgument, "要给 color_to（一笔多色）就必须同时给 color ✓：起点色不猜 —— 不给的话只能拿 .myb 自带色当起点 ✗，画面会与调用方以为的不一样 ✓"));
-            };
-            let from_bytes = brush_color_to_srgb_bytes_with_space(from, color_space)?;
-            let to_bytes = brush_color_to_srgb_bytes_with_space(color_to, color_space)?;
-            let dense = densify_for_ramp(points, 4.0, 128);
-            let seats = dense.len().saturating_sub(1);
-            let mut previous: Option<(f64, f64, f64)> = None;
-            let mut steps = 0usize;
-            let mut cursor = 0usize;
-            while cursor < seats {
-                ctx.check_cancelled()?;
-                let t = if seats == 0 {
-                    0.0
-                } else {
-                    cursor as f64 / seats as f64
+            Some(color_to) => {
+                let Some(from) = color else {
+                    return Err(crate::tools::err_detail!(InvalidArgument, "要给 color_to（一笔多色）就必须同时给 color ✓：起点色不猜 —— 不给的话只能拿 .myb 自带色当起点 ✗，画面会与调用方以为的不一样 ✓"));
                 };
-                let bytes =
-                    yanshi_render::color::mix_colors(color_mixing, from_bytes, to_bytes, t as f32);
-                let (hue, saturation, value) =
-                    yanshi_render::color::rgb_to_hsv(bytes[0], bytes[1], bytes[2]);
-                brush.set(
-                    hokusai::BrushSetting::ColorH,
-                    hokusai::SettingValue::constant(hue),
-                );
-                brush.set(
-                    hokusai::BrushSetting::ColorS,
-                    hokusai::SettingValue::constant(saturation),
-                );
-                brush.set(
-                    hokusai::BrushSetting::ColorV,
-                    hokusai::SettingValue::constant(value),
-                );
-                let dense_tilts = tilts.map(|t| resample_tilts_to_len(t, dense.len()));
-                let seg_tilt_slice = dense_tilts.as_deref().map(|t| &t[cursor..=cursor + 1]);
-                steps += stamp_stroke_from_with_tilts(
-                    &brush,
-                    &mut state,
-                    &mut surface,
-                    &dense[cursor..=cursor + 1],
-                    seg_tilt_slice,
-                    &mut previous,
-                    dtimes,
-                    sensors,
-                    skip_smudge,
-                );
-                cursor += 1;
-            }
-            steps
-        }
-        None => {
-            if std::env::var_os("YANSHI_OPEN_TIMING").is_some() {
-                let radius = brush.get(hokusai::BrushSetting::Radius).base_value;
-                let opaque = brush.get(hokusai::BrushSetting::Opaque).base_value;
-                let hard = brush.get(hokusai::BrushSetting::Hardness).base_value;
-                let dabs_basic = brush
-                    .get(hokusai::BrushSetting::DabsPerBasicRadius)
-                    .base_value;
-                let dabs_actual = brush
-                    .get(hokusai::BrushSetting::DabsPerActualRadius)
-                    .base_value;
-                eprintln!(
-                    "stamp_input side=server radius={radius:?} opaque={opaque:?} hardness={hard:?} dabs_basic={dabs_basic:?} dabs_actual={dabs_actual:?} points={points:?}"
-                );
-            }
-            {
-                let mut previous_here = None;
-                let aligned_tilts = tilts.map(|t| resample_tilts_to_len(t, points.len()));
-                let steps = stamp_stroke_from_with_tilts(
-                    &brush,
-                    &mut state,
-                    &mut surface,
-                    points,
-                    aligned_tilts.as_deref(),
-                    &mut previous_here,
-                    dtimes,
-                    sensors,
-                    skip_smudge,
-                );
-                if std::env::var_os("YANSHI_OPEN_TIMING").is_some() {
-                    eprintln!("stamp_steps side=server steps={steps}");
+                let from_bytes = brush_color_to_srgb_bytes_with_space(from, color_space)?;
+                let to_bytes = brush_color_to_srgb_bytes_with_space(color_to, color_space)?;
+                let dense = densify_for_ramp(points, 4.0, 128);
+                let seats = dense.len().saturating_sub(1);
+                let mut previous: Option<(f64, f64, f64)> = None;
+                let mut steps = 0usize;
+                let mut cursor = 0usize;
+                while cursor < seats {
+                    ctx.check_cancelled()?;
+                    let t = if seats == 0 {
+                        0.0
+                    } else {
+                        cursor as f64 / seats as f64
+                    };
+                    let bytes = yanshi_render::color::mix_colors(
+                        color_mixing,
+                        from_bytes,
+                        to_bytes,
+                        t as f32,
+                    );
+                    let (hue, saturation, value) =
+                        yanshi_render::color::rgb_to_hsv(bytes[0], bytes[1], bytes[2]);
+                    brush.set(
+                        hokusai::BrushSetting::ColorH,
+                        hokusai::SettingValue::constant(hue),
+                    );
+                    brush.set(
+                        hokusai::BrushSetting::ColorS,
+                        hokusai::SettingValue::constant(saturation),
+                    );
+                    brush.set(
+                        hokusai::BrushSetting::ColorV,
+                        hokusai::SettingValue::constant(value),
+                    );
+                    let dense_tilts = tilts.map(|t| resample_tilts_to_len(t, dense.len()));
+                    let seg_tilt_slice = dense_tilts.as_deref().map(|t| &t[cursor..=cursor + 1]);
+                    steps += stamp_stroke_from_with_tilts(
+                        &brush,
+                        &mut state,
+                        &mut surface,
+                        &dense[cursor..=cursor + 1],
+                        seg_tilt_slice,
+                        &mut previous,
+                        dtimes,
+                        sensors,
+                        skip_smudge,
+                    );
+                    cursor += 1;
                 }
                 steps
             }
-        }
+            None => {
+                if std::env::var_os("YANSHI_OPEN_TIMING").is_some() {
+                    let radius = brush.get(hokusai::BrushSetting::Radius).base_value;
+                    let opaque = brush.get(hokusai::BrushSetting::Opaque).base_value;
+                    let hard = brush.get(hokusai::BrushSetting::Hardness).base_value;
+                    let dabs_basic = brush
+                        .get(hokusai::BrushSetting::DabsPerBasicRadius)
+                        .base_value;
+                    let dabs_actual = brush
+                        .get(hokusai::BrushSetting::DabsPerActualRadius)
+                        .base_value;
+                    eprintln!(
+                    "stamp_input side=server radius={radius:?} opaque={opaque:?} hardness={hard:?} dabs_basic={dabs_basic:?} dabs_actual={dabs_actual:?} points={points:?}"
+                );
+                }
+                {
+                    let mut previous_here = None;
+                    let aligned_tilts = tilts.map(|t| resample_tilts_to_len(t, points.len()));
+                    let steps = stamp_stroke_from_with_tilts(
+                        &brush,
+                        &mut state,
+                        &mut surface,
+                        points,
+                        aligned_tilts.as_deref(),
+                        &mut previous_here,
+                        dtimes,
+                        sensors,
+                        skip_smudge,
+                    );
+                    if std::env::var_os("YANSHI_OPEN_TIMING").is_some() {
+                        eprintln!("stamp_steps side=server steps={steps}");
+                    }
+                    steps
+                }
+            }
         }
     };
     ctx.time(Phase::Raster, stamp_started);
