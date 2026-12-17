@@ -613,14 +613,22 @@ pub(super) fn stamp_stroke_from_with_tilts(
         };
         match *previous {
             None => {
+                // 提笔低压力出锋时同步衰减侧锋倾角展宽，确保笔尖自然收拢为中锋针尖
+                let p0 = *pressure as f32;
+                let tilt_taper0 = if p0 < 0.22 {
+                    let u = (p0 / 0.22).clamp(0.0, 1.0);
+                    u * u
+                } else {
+                    1.0
+                };
                 brush.stroke_to(
                     state,
                     surface,
                     *x as f32,
                     *y as f32,
-                    *pressure as f32,
-                    cur_tilt.0,
-                    cur_tilt.1,
+                    p0,
+                    cur_tilt.0 * tilt_taper0,
+                    cur_tilt.1 * tilt_taper0,
                     STEP_SECONDS,
                 );
                 steps += 1;
@@ -634,14 +642,21 @@ pub(super) fn stamp_stroke_from_with_tilts(
                     let ix = px + (x - px) * t;
                     let iy = py + (y - py) * t;
                     let ip = pp + (pressure - pp) * t;
-                    let itx = prev_tilt.0 + (cur_tilt.0 - prev_tilt.0) * tf;
-                    let ity = prev_tilt.1 + (cur_tilt.1 - prev_tilt.1) * tf;
+                    let ip_f = ip as f32;
+                    let tilt_taper = if ip_f < 0.22 {
+                        let u = (ip_f / 0.22).clamp(0.0, 1.0);
+                        u * u
+                    } else {
+                        1.0
+                    };
+                    let itx = (prev_tilt.0 + (cur_tilt.0 - prev_tilt.0) * tf) * tilt_taper;
+                    let ity = (prev_tilt.1 + (cur_tilt.1 - prev_tilt.1) * tf) * tilt_taper;
                     brush.stroke_to(
                         state,
                         surface,
                         ix as f32,
                         iy as f32,
-                        ip as f32,
+                        ip_f,
                         itx,
                         ity,
                         if distribute {
