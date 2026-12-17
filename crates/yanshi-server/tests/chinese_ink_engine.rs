@@ -1136,3 +1136,276 @@ fn ext_perf_4k_suite_and_needle_tip_taper() {
         "expected needle-like tail (<=8px and <35% of belly), got tail_h={tail_h}px vs belly_h={belly_h}px"
     );
 }
+
+/// V2 PRD 验收 AT-1 + AT-2：锐核生宣湿墨（maobi-yanghao-wash + core_preserve=0.75）与淡墨水痕可见度（≥10 灰阶亮度差）
+#[test]
+fn v2_at1_and_at2_sharp_core_wet_ink_and_light_ink_edge_pooling() {
+    let (mut ws, doc_id) = setup_doc(400, 320, json!({"r": 248, "g": 244, "b": 236, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_sharp", "name": "锐核湿墨", "paper_type": "xuan_raw"}),
+    )
+    .expect("L_sharp");
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_blur", "name": "零保锐对比", "paper_type": "xuan_raw"}),
+    )
+    .expect("L_blur");
+
+    // AT-1: core_preserve=0.75 vs core_preserve=0.0 对比（30px 羊毫淡墨虾腹）
+    let res_sharp = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_sharp",
+            "brush": "maobi-yanghao-wash",
+            "points": [[60.0, 90.0, 0.85], [180.0, 90.0, 0.92], [300.0, 90.0, 0.82]],
+            "size": 30.0,
+            "ink_tone": "dan",
+            "wet_ink": {"water": 0.75, "bleed_radius_px": 8.0, "edge_darkening": 0.35, "core_preserve": 0.75},
+            "tremor_seed": 11,
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("sharp core stroke");
+    assert_eq!(
+        res_sharp["ok"], true,
+        "AT-1 sharp stroke failed: {res_sharp}"
+    );
+
+    let res_blur = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_blur",
+            "brush": "maobi-yanghao-wash",
+            "points": [[60.0, 220.0, 0.85], [180.0, 220.0, 0.92], [300.0, 220.0, 0.82]],
+            "size": 30.0,
+            "ink_tone": "dan",
+            "wet_ink": {"water": 0.75, "bleed_radius_px": 8.0, "edge_darkening": 0.0, "core_preserve": 0.0},
+            "tremor_seed": 11,
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("blur stroke");
+    assert_eq!(res_blur["ok"], true, "AT-1 blur stroke failed: {res_blur}");
+
+    let (rw, rh, px) = ws
+        .render_region_raw(&doc_id, yanshi_core::Bbox::new(0.0, 0.0, 400.0, 320.0))
+        .expect("render");
+    let (w, _h) = (rw as usize, rh as usize);
+    let lum_at = |x: usize, y: usize| -> f64 {
+        let off = (y * w + x) * 4;
+        0.299 * f64::from(px[off]) + 0.587 * f64::from(px[off + 1]) + 0.114 * f64::from(px[off + 2])
+    };
+
+    // AT-1 验证：锐核保护下笔触边界梯度更锐利、外缘不发雾（对比 y=60..120 vs y=190..250 最大边沿梯度与墨骨保持）
+    let max_grad = |y0: usize, y1: usize| -> f64 {
+        (y0..y1)
+            .map(|y| (lum_at(180, y) - lum_at(180, y + 1)).abs())
+            .fold(0.0_f64, f64::max)
+    };
+    let sharp_grad = max_grad(55, 125);
+    let blur_grad = max_grad(185, 255);
+    let sharp_core_lum = lum_at(180, 90);
+    let blur_core_lum = lum_at(180, 220);
+    eprintln!(
+        "[V2 AT-1] sharp_grad={sharp_grad:.1} vs blur_grad={blur_grad:.1}, sharp_core={sharp_core_lum:.1}, blur_core={blur_core_lum:.1}"
+    );
+    assert!(
+        sharp_grad > blur_grad * 1.25,
+        "AT-1: core_preserve=0.75 should keep a sharper stroke boundary gradient than core_preserve=0.0 (sharp_grad={sharp_grad:.1} vs blur_grad={blur_grad:.1})"
+    );
+
+    // AT-2 验证：沿 x=180 纵向扫描淡墨笔触（y=55..125），外缘水痕环应比内部平涂区更暗（亮度差 ≥ 10 灰阶）
+    let mut interior_lums = Vec::new();
+    for y in 86..=94 {
+        interior_lums.push(lum_at(180, y));
+    }
+    let avg_interior = interior_lums.iter().sum::<f64>() / interior_lums.len() as f64;
+    let mut min_rim_lum = 255.0_f64;
+    for y in (45..=82).chain(98..=135) {
+        min_rim_lum = min_rim_lum.min(lum_at(180, y));
+    }
+    let rim_contrast = avg_interior - min_rim_lum;
+    eprintln!(
+        "[V2 AT-1/AT-2] sharp_core={sharp_core_lum:.1}, blur_core={blur_core_lum:.1}, interior={avg_interior:.1}, rim_min={min_rim_lum:.1}, rim_contrast={rim_contrast:.1}"
+    );
+    assert!(
+        rim_contrast >= 10.0,
+        "AT-2: expected light-ink waterline rim contrast >= 10 gray levels, got {rim_contrast:.1} (interior={avg_interior:.1}, rim_min={min_rim_lum:.1})"
+    );
+}
+
+/// V2 PRD 验收 AT-3 + AT-4：1:10 提按 + ink_load 尖锋对齐 + dab_profile(almond/teardrop) + 逐点显式 width 虾钳 + 涩笔微颤
+#[test]
+fn v2_at3_and_at4_dab_profiles_explicit_widths_and_tremor() {
+    let (mut ws, doc_id) = setup_doc(560, 420, json!({"r": 250, "g": 246, "b": 238, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_v2", "name": "V2笔法验收"}),
+    )
+    .expect("L_v2");
+
+    // AT-3: maobi-jianhao 0.08 -> 0.95 -> 0.08 两头收尖 + 双色 ink_load
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_v2",
+            "brush": "maobi-jianhao",
+            "points": [
+                [50.0, 70.0, 0.08],
+                [140.0, 70.0, 0.55],
+                [260.0, 70.0, 0.95],
+                [380.0, 70.0, 0.50],
+                [470.0, 70.0, 0.08],
+            ],
+            "size": 32.0,
+            "ink_load": {
+                "tip_color": "#141518",
+                "belly_color": "#C6CBD0",
+                "lateral_blend": 0.45,
+                "direction": "left"
+            },
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("AT-3 bamboo leaf");
+
+    // AT-4a: dab_profile="almond" 饱满杏仁虾腹（两头尖、中腹宽）
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_v2",
+            "brush": "maobi-yanghao-wash",
+            "points": [[60.0, 180.0, 0.85], [160.0, 180.0, 0.85], [260.0, 180.0, 0.85]],
+            "size": 36.0,
+            "color": "#45484E",
+            "dab_profile": "almond",
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("AT-4a almond stroke");
+
+    // AT-4b: dab_profile="teardrop" 水滴形（前尖后胖）
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_v2",
+            "brush": "maobi-yanghao-wash",
+            "points": [[330.0, 180.0, 0.85], [410.0, 180.0, 0.85], [490.0, 180.0, 0.85]],
+            "size": 36.0,
+            "color": "#45484E",
+            "dab_profile": "teardrop",
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("AT-4b teardrop stroke");
+
+    // AT-4c: 逐点显式 width 齐派折节虾钳 [2.5, 4.0, 6.5, 11.0, 2.0] + hand_tremor 涩笔微颤
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_v2",
+            "brush": "maobi-langhao",
+            "points": [
+                {"x": 60.0, "y": 310.0, "width": 2.5},
+                {"x": 160.0, "y": 310.0, "width": 4.0},
+                {"x": 270.0, "y": 310.0, "width": 6.5},
+                {"x": 380.0, "y": 310.0, "width": 11.0},
+                {"x": 490.0, "y": 310.0, "width": 2.0},
+            ],
+            "color": "#1A1B1E",
+            "hand_tremor": 0.35,
+            "tremor_seed": 42,
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("AT-4c explicit widths shrimp pincer");
+
+    let (rw, rh, px) = ws
+        .render_region_raw(&doc_id, yanshi_core::Bbox::new(0.0, 0.0, 560.0, 420.0))
+        .expect("render");
+    let (w, _h) = (rw as usize, rh as usize);
+    let band_height = |x: usize, y_lo: usize, y_hi: usize| -> usize {
+        let mut min_y = y_hi;
+        let mut max_y = y_lo;
+        let mut found = false;
+        for y in y_lo..=y_hi {
+            let off = (y * w + x) * 4;
+            let lum = 0.299 * f64::from(px[off])
+                + 0.587 * f64::from(px[off + 1])
+                + 0.114 * f64::from(px[off + 2]);
+            if lum < 220.0 {
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+                found = true;
+            }
+        }
+        if found {
+            max_y - min_y + 1
+        } else {
+            0
+        }
+    };
+
+    // AT-3 检查：两头针尖 <= 5px，中腹宽 >= 20px
+    let leaf_head = band_height(55, 35, 105);
+    let leaf_mid = band_height(260, 35, 105);
+    let leaf_tail = band_height(465, 35, 105);
+    assert!(
+        leaf_mid >= 20 && leaf_head > 0 && leaf_head <= 5 && leaf_tail > 0 && leaf_tail <= 5,
+        "AT-3: expected needle tips <=5px and belly >=20px, got head={leaf_head}, mid={leaf_mid}, tail={leaf_tail}"
+    );
+
+    // AT-4a 检查：almond 中腹明显宽于两端
+    let alm_head = band_height(68, 140, 220);
+    let alm_mid = band_height(160, 140, 220);
+    let alm_tail = band_height(252, 140, 220);
+    assert!(
+        alm_mid > alm_head + 6 && alm_mid > alm_tail + 6,
+        "AT-4a: almond profile should be plump in middle and tapered at ends (head={alm_head}, mid={alm_mid}, tail={alm_tail})"
+    );
+
+    // AT-4b 检查：teardrop 后端明显比前端丰满
+    let td_front = band_height(338, 140, 220);
+    let td_rear = band_height(455, 140, 220);
+    assert!(
+        td_rear > td_front + 4,
+        "AT-4b: teardrop rear should be wider than front tip (front={td_front}, rear={td_rear})"
+    );
+
+    // AT-4c 检查：逐点宽度虾钳 2.5px -> 11.0px -> 2.0px
+    let claw_start = band_height(65, 275, 345);
+    let claw_joint = band_height(380, 275, 345);
+    let claw_tip = band_height(485, 275, 345);
+    eprintln!(
+        "[V2 AT-3/AT-4] leaf=({leaf_head},{leaf_mid},{leaf_tail}), almond=({alm_head},{alm_mid},{alm_tail}), teardrop=({td_front}->{td_rear}), claw=({claw_start}->{claw_joint}->{claw_tip})"
+    );
+    assert!(
+        claw_joint >= 8 && claw_joint > claw_start * 2 && claw_joint > claw_tip * 2,
+        "AT-4c: explicit width claw should expand at joint and taper to tip (start={claw_start}, joint={claw_joint}, tip={claw_tip})"
+    );
+}

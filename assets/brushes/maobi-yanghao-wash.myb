@@ -104,7 +104,7 @@
       "inputs": {}
     },
     "hardness": {
-      "base_value": 0.42,
+      "base_value": 0.66,
       "inputs": {
         "pressure": [
           [
@@ -194,7 +194,11 @@
         "pressure": [
           [
             0.0,
-            -1.0
+            -2.6
+          ],
+          [
+            0.12,
+            -1.7
           ],
           [
             0.5,

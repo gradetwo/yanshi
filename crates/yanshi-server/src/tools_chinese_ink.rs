@@ -363,11 +363,13 @@ struct StrokeStation {
     tilt_x: f64,
     tilt_y: f64,
     tilt_mag: f64,
+    width_px: f64,
 }
 
 fn build_stroke_stations(
     points: &[(f64, f64, f64)],
     tilts: Option<&[(f32, f32)]>,
+    widths: Option<&[f64]>,
     default_sensors: BrushSensors,
     max_stations: usize,
 ) -> Vec<StrokeStation> {
@@ -425,6 +427,7 @@ fn build_stroke_stations(
             tilt_x,
             tilt_y,
             tilt_mag,
+            width_px: widths.and_then(|w| w.get(idx).copied()).unwrap_or(0.0),
         });
     }
     out
@@ -545,6 +548,7 @@ fn nearest_station_fast(
         tilt_x,
         tilt_y,
         tilt_mag,
+        width_px: a.width_px + (b.width_px - a.width_px) * u,
     }
 }
 
@@ -565,6 +569,68 @@ pub(super) struct BristleSplitConfig {
     pub(super) count: usize,
     pub(super) split: f64,
     pub(super) dry_threshold: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DabProfile {
+    Round,
+    Teardrop,
+    Almond,
+}
+
+impl DabProfile {
+    pub(super) fn parse(raw: Option<&str>) -> Result<Self> {
+        let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(Self::Round);
+        };
+        match s.to_ascii_lowercase().as_str() {
+            "round" | "圆" | "默认" => Ok(Self::Round),
+            "teardrop" | "水滴" | "点厾" => Ok(Self::Teardrop),
+            "almond" | "杏仁" | "兰叶" | "竹叶" => Ok(Self::Almond),
+            other => Err(err_detail!(
+                InvalidArgument,
+                format!("未知 dab_profile「{other}」⇒ 可用：round（默认）/ teardrop（水滴点厾）/ almond（杏仁兰叶）")
+            )),
+        }
+    }
+
+    /// 预计算 257 点横向包络表（热循环内零 powf / sin 开销）。
+    fn build_lut(self) -> Option<[f64; 257]> {
+        match self {
+            Self::Round => None,
+            Self::Teardrop => {
+                // w(t) = t^0.45 * (1 - t)^0.22，归一化到最大值为 1.0（前端尖锐、后端丰满圆润）
+                let mut lut = [0.0_f64; 257];
+                let mut max_v = 1e-6_f64;
+                for (i, slot) in lut.iter_mut().enumerate() {
+                    let t = i as f64 / 256.0;
+                    let v = if t <= 0.0 || t >= 1.0 {
+                        0.0
+                    } else {
+                        t.powf(0.45) * (1.0 - t).powf(0.22)
+                    };
+                    *slot = v;
+                    if v > max_v {
+                        max_v = v;
+                    }
+                }
+                for slot in &mut lut {
+                    *slot = (*slot / max_v).clamp(0.0, 1.0);
+                }
+                Some(lut)
+            }
+            Self::Almond => {
+                // w(t) = sin(pi * t)^0.55（两头尖锐、中腹饱满）
+                let mut lut = [0.0_f64; 257];
+                for (i, slot) in lut.iter_mut().enumerate() {
+                    let t = i as f64 / 256.0;
+                    let s = (std::f64::consts::PI * t).sin().max(0.0);
+                    *slot = s.powf(0.55).clamp(0.0, 1.0);
+                }
+                Some(lut)
+            }
+        }
+    }
 }
 
 /// 五墨快捷预设（焦 / 浓 / 重 / 淡 / 清）→ `(推荐色 Value, 默认不透明度建议, 默认耗墨建议)`。
@@ -744,11 +810,13 @@ pub(super) fn apply_chinese_ink_fused_rgba(
     height: usize,
     points: &[(f64, f64, f64)],
     tilts: Option<&[(f32, f32)]>,
+    widths: Option<&[f64]>,
     sensors: BrushSensors,
     radius_px: f64,
     depletion: f64,
     ink_load: Option<&InkLoadConfig>,
     bristle_split: Option<&BristleSplitConfig>,
+    dab_profile: DabProfile,
     seed: u64,
 ) {
     if points.is_empty() || width == 0 || height == 0 {
@@ -758,7 +826,8 @@ pub(super) fn apply_chinese_ink_fused_rgba(
         .is_some_and(|arr| arr.iter().any(|(tx, ty)| tx * tx + ty * ty > 0.08 * 0.08))
         || (sensors.xtilt * sensors.xtilt + sensors.ytilt * sensors.ytilt > 0.08 * 0.08);
     let do_bristle = bristle_split.is_some_and(|b| b.split > 0.0) && points.len() >= 2;
-    if ink_load.is_none() && !has_tilt && !do_bristle {
+    let dab_lut = dab_profile.build_lut();
+    if ink_load.is_none() && !has_tilt && !do_bristle && dab_lut.is_none() {
         return;
     }
 
@@ -823,7 +892,7 @@ pub(super) fn apply_chinese_ink_fused_rgba(
         }
     });
 
-    let stations = build_stroke_stations(points, tilts, sensors, 56);
+    let stations = build_stroke_stations(points, tilts, widths, sensors, 56);
     let segments = build_stroke_segments(&stations);
     let r_base = radius_px.max(2.0);
     let row_bytes = width * 4;
@@ -845,9 +914,34 @@ pub(super) fn apply_chinese_ink_fused_rgba(
                 let st = nearest_station_fast(&stations, &segments, doc_x, doc_y);
                 let vx = doc_x - st.x;
                 let vy = doc_y - st.y;
-                let local_r = (r_base * (0.12 + 0.92 * st.pressure)).max(1.5);
+                // P0-2：与新版 1:10 尖锋压力曲线对齐（优先使用逐点显式 width_px，否则用非线性 p^1.5 映射）
+                let local_r = if st.width_px > 0.5 {
+                    (st.width_px * 0.5).max(1.0)
+                } else {
+                    let p = st.pressure.clamp(0.0, 1.0);
+                    (r_base * (0.08 + 0.92 * p * p.sqrt())).max(1.2)
+                };
                 let inv_local_r = 1.0 / local_r;
                 let mut af = f64::from(a_raw) * (1.0 / 255.0);
+
+                // P1-1：非对称点厾/按笔水滴/杏仁足迹包络裁剪（预计算 LUT 零 powf）
+                if let Some(ref lut) = dab_lut {
+                    let lut_idx = ((st.t.clamp(0.0, 1.0) * 256.0).round() as usize).min(256);
+                    let env_w = lut[lut_idx];
+                    let u_lat = (vx * st.nx + vy * st.ny).abs() * inv_local_r;
+                    let soft = 0.14;
+                    if u_lat > env_w {
+                        let edge_t = ((u_lat - env_w) / soft).clamp(0.0, 1.0);
+                        af *= 1.0 - edge_t * edge_t * (3.0 - 2.0 * edge_t);
+                    }
+                    if af <= 0.002 {
+                        row[idx] = 0;
+                        row[idx + 1] = 0;
+                        row[idx + 2] = 0;
+                        row[idx + 3] = 0;
+                        continue;
+                    }
+                }
 
                 // 1) P0-1: 横向双色蘸墨 + 纵向耗墨过渡（零 powf + 预计算 KM 渐变）
                 if let Some(cfg) = prepared_ink {
@@ -901,9 +995,8 @@ pub(super) fn apply_chinese_ink_fused_rgba(
                 }
 
                 // 2) P0-2: 侧锋非对称水滴 / 圆锥足迹（低压提笔出锋时同步衰减侧锋展宽）
-                let tilt_taper = if st.pressure < 0.22 {
-                    let u = (st.pressure / 0.22).clamp(0.0, 1.0);
-                    u * u
+                let tilt_taper = if st.pressure < 0.18 {
+                    (st.pressure / 0.18).clamp(0.0, 1.0)
                 } else {
                     1.0
                 };
@@ -1088,6 +1181,7 @@ pub(super) struct WetInkConfig {
     pub(super) bleed_radius_px: f64,
     pub(super) edge_darkening: f64,
     pub(super) fiber_anisotropy: f64,
+    pub(super) core_preserve: f64,
     pub(super) po_mo: PoMoMode,
 }
 
@@ -1131,6 +1225,7 @@ pub(super) fn parse_wet_ink_config(
                 bleed_radius_px: (8.0 * bleed_mul).clamp(1.0, 24.0),
                 edge_darkening: 0.32 * edge_mul,
                 fiber_anisotropy: default_aniso,
+                core_preserve: 0.72,
                 po_mo,
             }));
         }
@@ -1144,6 +1239,7 @@ pub(super) fn parse_wet_ink_config(
             bleed_radius_px: (8.0 * bleed_mul).clamp(1.0, 24.0),
             edge_darkening: 0.30 * edge_mul,
             fiber_anisotropy: default_aniso,
+            core_preserve: 0.72,
             po_mo: PoMoMode::Auto,
         }));
     }
@@ -1177,6 +1273,11 @@ pub(super) fn parse_wet_ink_config(
         .and_then(Value::as_f64)
         .unwrap_or(default_aniso)
         .clamp(0.0, 1.0);
+    let core_preserve = obj
+        .get("core_preserve")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.72)
+        .clamp(0.0, 1.0);
     let po_mo = match obj
         .get("po_mo")
         .and_then(Value::as_str)
@@ -1191,6 +1292,7 @@ pub(super) fn parse_wet_ink_config(
         bleed_radius_px: (bleed_radius_px * bleed_mul.max(0.25)).clamp(0.0, 32.0),
         edge_darkening,
         fiber_anisotropy,
+        core_preserve,
         po_mo,
     }))
 }
@@ -1378,8 +1480,10 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
         }
     }
 
-    // 3. 拷贝子矩形预乘浮点缓冲 + 一次性预计算宣纸纤维噪声（并行）
+    // 3. 拷贝子矩形预乘浮点缓冲 + 原始清晰内核备份 + 一次性预计算内核保护权重与宣纸纤维噪声（并行）
     let mut orig_alpha = vec![0u8; sub_n];
+    let mut orig_core_rgba = vec![[0u8; 4]; sub_n];
+    let mut core_w_cache = vec![0.0_f32; sub_n];
     let mut buf = vec![[0.0_f32; 4]; sub_n];
     let mut tmp = vec![[0.0_f32; 4]; sub_n];
     let mut fiber_cache = vec![0.0_f32; sub_n];
@@ -1391,11 +1495,14 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
             let a_u8 = rgba[src_i + 3];
             orig_alpha[dst_i] = a_u8;
             if a_u8 != 0 {
-                let a = f32::from(a_u8) / 255.0;
+                orig_core_rgba[dst_i] = [rgba[src_i], rgba[src_i + 1], rgba[src_i + 2], a_u8];
+                let a = f32::from(a_u8) * (1.0 / 255.0);
+                // a^1.5 近似 a^1.4，预计算一次零 powf
+                core_w_cache[dst_i] = a * a.sqrt();
                 buf[dst_i] = [
-                    (f32::from(rgba[src_i]) / 255.0) * a,
-                    (f32::from(rgba[src_i + 1]) / 255.0) * a,
-                    (f32::from(rgba[src_i + 2]) / 255.0) * a,
+                    (f32::from(rgba[src_i]) * (1.0 / 255.0)) * a,
+                    (f32::from(rgba[src_i + 1]) * (1.0 / 255.0)) * a,
+                    (f32::from(rgba[src_i + 2]) * (1.0 / 255.0)) * a,
                     a,
                 ];
             }
@@ -1451,6 +1558,7 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
     };
     let aniso = cfg.fiber_anisotropy as f32;
     let water_f = cfg.water as f32;
+    let core_preserve = cfg.core_preserve as f32;
     let po_mo = cfg.po_mo;
     let step_rate = (0.30 + 0.38 * water_f).clamp(0.20, 0.68);
 
@@ -1459,6 +1567,7 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
         let fiber_ref: &[f32] = &fiber_cache;
         let wet_ref: &[f32] = &existing_wet;
         let orig_ref: &[u8] = &orig_alpha;
+        let core_w_ref: &[f32] = &core_w_cache;
 
         let step_band = |dst_band: &mut [[f32; 4]], start_y: usize| {
             let local_rows = dst_band.len() / rw;
@@ -1490,9 +1599,12 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
 
                     let fiber = fiber_ref[idx];
                     let wet_here = wet_ref[idx];
-                    // 强化宣纸纤维导流差异：高纤维通道加速渗化，纤维阻力区显著阻滞形成天然毛刺绒边
+                    // 强化宣纸纤维导流差异 + P0-1 锐核保护（非破墨重叠加区抑制内核热传导，保墨骨清脆不发糊）
                     let fiber_drive = (fiber * fiber * (3.0 - 2.0 * fiber)).clamp(0.0, 1.0);
                     let mut local_rate = step_rate * (0.22 + (1.35 + 0.45 * aniso) * fiber_drive);
+                    if !strong_pomo_bloom && core_preserve > 0.01 {
+                        local_rate *= (1.0 - core_preserve * 0.80 * core_w_ref[idx]).max(0.06);
+                    }
                     if in_wet_merge {
                         let hw_boost = (water_f - 0.70).max(0.0) * 1.4;
                         if wet_here > 0.14 {
@@ -1546,96 +1658,136 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
         std::mem::swap(&mut buf, &mut tmp);
     }
 
-    // 5. 写回子矩形 + 毛细边缘颜料沉积（水痕 edge_darkening）
-    let mut diffused_pixels = 0usize;
+    // 5. 多线程并行写回子矩形 + P0-1 锐核回融 + 生宣绒边 + P0-3 淡墨水痕暗边（3px 梯度 + 等值带峰值响应）
     let edge_strength = cfg.edge_darkening as f32;
-    for sy in 0..rh {
-        let dst_row = (ry0 + sy) * width;
-        for sx in 0..rw {
-            let idx = sy * rw + sx;
-            let dst_off = (dst_row + rx0 + sx) * 4;
-            let p = buf[idx];
-            let mut a = p[3].clamp(0.0, 1.0);
-            if a < 0.006 {
-                rgba[dst_off] = 0;
-                rgba[dst_off + 1] = 0;
-                rgba[dst_off + 2] = 0;
-                rgba[dst_off + 3] = 0;
-                continue;
-            }
-            let inv_a = 1.0 / a;
-            let mut r = (p[0] * inv_a).clamp(0.0, 1.0);
-            let mut g = (p[1] * inv_a).clamp(0.0, 1.0);
-            let mut b = (p[2] * inv_a).clamp(0.0, 1.0);
+    let buf_ref: &[[f32; 4]] = &buf;
+    let fiber_ref: &[f32] = &fiber_cache;
+    let wet_ref: &[f32] = &existing_wet;
+    let orig_a_ref: &[u8] = &orig_alpha;
+    let orig_core_ref: &[[u8; 4]] = &orig_core_rgba;
+    let core_w_ref: &[f32] = &core_w_cache;
 
-            // 生宣绒边毛刺调制：在半透明扩散外缘按纸纤维噪声切出微观绒毛，消除均匀喷枪感
-            let fiber_here = fiber_cache[idx];
-            if aniso > 0.08 && orig_alpha[idx] < 180 && a < 0.62 {
-                let edge_zone = ((0.62 - a) / 0.62).clamp(0.0, 1.0);
-                let barb = ink_value_noise(
-                    f64::from(sub_x0 + sx as i32) * 0.42,
-                    f64::from(sub_y0 + sy as i32) * 0.42,
-                    seed ^ 0x7171_3333,
-                ) as f32;
-                let fuzz = (fiber_here * 0.65 + barb * 0.35 - 0.45) * aniso * edge_zone;
-                a = (a + fuzz * 0.54).clamp(0.0, 1.0);
-                if a < 0.012 {
-                    rgba[dst_off] = 0;
-                    rgba[dst_off + 1] = 0;
-                    rgba[dst_off + 2] = 0;
-                    rgba[dst_off + 3] = 0;
+    let write_band = |dst_rows: &mut [u8], start_sy: usize| -> usize {
+        let local_rows = dst_rows.len() / (width * 4);
+        let mut local_diffused = 0usize;
+        for ly in 0..local_rows {
+            let sy = start_sy + ly;
+            let row_slice = &mut dst_rows[ly * width * 4..(ly + 1) * width * 4];
+            for sx in 0..rw {
+                let idx = sy * rw + sx;
+                let dst_off = (rx0 + sx) * 4;
+                let p = buf_ref[idx];
+                let mut a = p[3].clamp(0.0, 1.0);
+                if a < 0.006 {
+                    row_slice[dst_off] = 0;
+                    row_slice[dst_off + 1] = 0;
+                    row_slice[dst_off + 2] = 0;
+                    row_slice[dst_off + 3] = 0;
                     continue;
                 }
-            }
+                let inv_a = 1.0 / a;
+                let mut r = (p[0] * inv_a).clamp(0.0, 1.0);
+                let mut g = (p[1] * inv_a).clamp(0.0, 1.0);
+                let mut b = (p[2] * inv_a).clamp(0.0, 1.0);
 
-            // 毛细边缘水痕沉积（2px + 3px 双尺度外缘检测，在 100% 视图下析出清晰生宣微暗水线）
-            if edge_strength > 0.01 && a > 0.025 && a < 0.94 {
-                let x_lt2 = sx.saturating_sub(2);
-                let x_rt2 = (sx + 2).min(rw - 1);
-                let y_up2 = sy.saturating_sub(2);
-                let y_dn2 = (sy + 2).min(rh - 1);
-                let x_lt3 = sx.saturating_sub(3);
-                let x_rt3 = (sx + 3).min(rw - 1);
-                let y_up3 = sy.saturating_sub(3);
-                let y_dn3 = (sy + 3).min(rh - 1);
-                let min_nb = buf[sy * rw + x_lt2][3]
-                    .min(buf[sy * rw + x_rt2][3])
-                    .min(buf[y_up2 * rw + sx][3])
-                    .min(buf[y_dn2 * rw + sx][3])
-                    .min(buf[sy * rw + x_lt3][3])
-                    .min(buf[sy * rw + x_rt3][3])
-                    .min(buf[y_up3 * rw + sx][3])
-                    .min(buf[y_dn3 * rw + sx][3]);
-                let grad = (a - min_nb).clamp(0.0, 1.0);
-                if grad > 0.01 {
-                    let ring_profile = (1.0 - (a - 0.38).abs() / 0.56).clamp(0.30, 1.0);
-                    let pool =
-                        (grad * 4.8 * edge_strength * ring_profile * (0.72 + 0.56 * fiber_here))
-                            .clamp(0.0, 0.85);
-                    let darken = (1.0 - pool * 0.84).clamp(0.22, 1.0);
-                    r *= darken;
-                    g *= darken;
-                    b *= darken;
-                    a = (a + pool * 0.44).min(1.0);
+                // P0-1 锐核回融：对原始实心笔触内核保留清晰的墨骨与横向 ink_load 浓淡对比
+                let oa_u8 = orig_a_ref[idx];
+                if !strong_pomo_bloom && core_preserve > 0.01 && oa_u8 >= 48 {
+                    let orig_px = orig_core_ref[idx];
+                    let orig_a = f32::from(oa_u8) * (1.0 / 255.0);
+                    let preserve = (core_preserve * 0.72 * core_w_ref[idx]).clamp(0.0, 0.85);
+                    let inv_p = 1.0 - preserve;
+                    r = r * inv_p + (f32::from(orig_px[0]) * (1.0 / 255.0)) * preserve;
+                    g = g * inv_p + (f32::from(orig_px[1]) * (1.0 / 255.0)) * preserve;
+                    b = b * inv_p + (f32::from(orig_px[2]) * (1.0 / 255.0)) * preserve;
+                    a = (a * inv_p + orig_a * preserve).clamp(0.0, 1.0);
                 }
-            }
 
-            if po_mo == PoMoMode::DanPoNong && existing_wet[idx] > 0.12 {
-                let lift = 0.08 * existing_wet[idx];
-                r = (r + lift).min(1.0);
-                g = (g + lift).min(1.0);
-                b = (b + lift).min(1.0);
-            }
+                // 生宣绒边毛刺调制：在半透明扩散外缘按纸纤维噪声切出微观绒毛，消除均匀喷枪感
+                let fiber_here = fiber_ref[idx];
+                if aniso > 0.08 && oa_u8 < 180 && a < 0.62 {
+                    let edge_zone = ((0.62 - a) / 0.62).clamp(0.0, 1.0);
+                    let barb = ink_value_noise(
+                        f64::from(sub_x0 + sx as i32) * 0.42,
+                        f64::from(sub_y0 + sy as i32) * 0.42,
+                        seed ^ 0x7171_3333,
+                    ) as f32;
+                    let fuzz = (fiber_here * 0.65 + barb * 0.35 - 0.45) * aniso * edge_zone;
+                    a = (a + fuzz * 0.54).clamp(0.0, 1.0);
+                    if a < 0.012 {
+                        row_slice[dst_off] = 0;
+                        row_slice[dst_off + 1] = 0;
+                        row_slice[dst_off + 2] = 0;
+                        row_slice[dst_off + 3] = 0;
+                        continue;
+                    }
+                }
 
-            if orig_alpha[idx] == 0 && a > 0.01 {
-                diffused_pixels += 1;
+                // P0-3 毛细边缘水痕暗边（5px 邻域梯度：内部平涂 grad≈0 自动豁免，外缘过渡带同步析出色素聚集与墨色微沉）
+                if edge_strength > 0.01 && a > 0.12 {
+                    let x_lt = sx.saturating_sub(5);
+                    let x_rt = (sx + 5).min(rw - 1);
+                    let y_up = sy.saturating_sub(5);
+                    let y_dn = (sy + 5).min(rh - 1);
+                    let min_nb = buf_ref[sy * rw + x_lt][3]
+                        .min(buf_ref[sy * rw + x_rt][3])
+                        .min(buf_ref[y_up * rw + sx][3])
+                        .min(buf_ref[y_dn * rw + sx][3]);
+                    let grad = (a - min_nb).clamp(0.0, 1.0);
+                    if grad > 0.025 {
+                        // 淡墨笔触叠点后 alpha 常接近 0.85..1.0，按 5px 邻域梯度驱动毛细边沿水痕环，
+                        // 使 edge_darkening=0.35 时于纸面形成 10–18 灰阶清雅水痕
+                        let iso_band = (a / 0.40).clamp(0.25, 1.0);
+                        let rel_grad = (grad / a.max(0.20)).clamp(0.0, 1.0);
+                        let pool = ((grad * 2.4 + rel_grad * 0.60)
+                            * edge_strength
+                            * iso_band
+                            * (0.82 + 0.36 * fiber_here))
+                            .clamp(0.0, 0.78);
+                        let darken = (1.0 - pool * 0.56).clamp(0.30, 1.0);
+                        r *= darken;
+                        g *= darken;
+                        b *= darken;
+                        a = (a + pool * 0.52).min(1.0);
+                    }
+                }
+
+                if po_mo == PoMoMode::DanPoNong && wet_ref[idx] > 0.12 {
+                    let lift = 0.08 * wet_ref[idx];
+                    r = (r + lift).min(1.0);
+                    g = (g + lift).min(1.0);
+                    b = (b + lift).min(1.0);
+                }
+
+                if oa_u8 == 0 && a > 0.01 {
+                    local_diffused += 1;
+                }
+                row_slice[dst_off] = (r * 255.0).round().clamp(0.0, 255.0) as u8;
+                row_slice[dst_off + 1] = (g * 255.0).round().clamp(0.0, 255.0) as u8;
+                row_slice[dst_off + 2] = (b * 255.0).round().clamp(0.0, 255.0) as u8;
+                row_slice[dst_off + 3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
             }
-            rgba[dst_off] = (r * 255.0).round().clamp(0.0, 255.0) as u8;
-            rgba[dst_off + 1] = (g * 255.0).round().clamp(0.0, 255.0) as u8;
-            rgba[dst_off + 2] = (b * 255.0).round().clamp(0.0, 255.0) as u8;
-            rgba[dst_off + 3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
         }
-    }
+        local_diffused
+    };
+
+    let sub_rgba = &mut rgba[ry0 * width * 4..(ry0 + rh) * width * 4];
+    let diffused_pixels = if workers <= 1 {
+        write_band(sub_rgba, 0)
+    } else {
+        let rows_per = rh.div_ceil(workers);
+        std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(workers);
+            for (ci, band) in sub_rgba.chunks_mut(rows_per * width * 4).enumerate() {
+                let start_sy = ci * rows_per;
+                handles.push(s.spawn(move || write_band(band, start_sy)));
+            }
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or(0))
+                .sum::<usize>()
+        })
+    };
 
     // 6. 仅更新子矩形内的图层湿度场
     if let Ok(mut reg) = wetness_registry().lock() {
@@ -2127,5 +2279,206 @@ pub(super) fn apply_curvature_turn_dynamics(points: &mut [(f64, f64, f64)]) {
             let turn = ((0.65 - cos_theta) / 1.65).clamp(0.0, 1.0);
             points[i].2 = (orig[i].2 * (1.0 + 0.24 * turn)).clamp(0.15, 1.0);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 11. P1-2：逐点显式笔宽（`width` / `widths`）与中锋细线宣纸阻力“涩笔微颤”
+// ---------------------------------------------------------------------------
+
+/// 解析逐点显式像素直径：支持点对象 `{x, y, width}` / `{x, y, width_px}` 或顶层 `widths: [f64, ...]`。
+pub(super) fn parse_brush_point_widths(
+    args: &Value,
+    target_len: usize,
+) -> Result<Option<Vec<f64>>> {
+    if target_len == 0 {
+        return Ok(None);
+    }
+    if let Some(arr) = args.get("widths").and_then(Value::as_array) {
+        if !arr.is_empty() {
+            let mut out = Vec::with_capacity(arr.len());
+            for (i, item) in arr.iter().enumerate() {
+                let Some(w) = item.as_f64() else {
+                    return Err(err_detail!(
+                        InvalidArgument,
+                        format!("widths[{i}] 必须是正数像素直径")
+                    ));
+                };
+                if !w.is_finite() || w <= 0.0 {
+                    return Err(err_detail!(
+                        InvalidArgument,
+                        format!("widths[{i}] 必须 > 0（给了 {w}）")
+                    ));
+                }
+                out.push(w.clamp(1.0, 512.0));
+            }
+            return Ok(Some(resample_widths_to_len(&out, target_len)));
+        }
+    }
+
+    let Some(points) = args.get("points").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    let mut raw_widths: Vec<Option<f64>> = Vec::with_capacity(points.len());
+    let mut any_width = false;
+    for (i, item) in points.iter().enumerate() {
+        let w_opt = item
+            .as_object()
+            .and_then(|o| o.get("width").or_else(|| o.get("width_px")))
+            .and_then(Value::as_f64);
+        if let Some(w) = w_opt {
+            if !w.is_finite() || w <= 0.0 {
+                return Err(err_detail!(
+                    InvalidArgument,
+                    format!("points[{i}].width 必须 > 0（给了 {w}）")
+                ));
+            }
+            any_width = true;
+            raw_widths.push(Some(w.clamp(1.0, 512.0)));
+        } else {
+            raw_widths.push(None);
+        }
+    }
+    if !any_width {
+        return Ok(None);
+    }
+    // 缺省宽度点按前后已知宽度线性插值（兜底取默认 size 或 8.0）
+    let fallback = args
+        .get("size")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(8.0);
+    let mut filled = vec![fallback; raw_widths.len()];
+    let mut last_known: Option<(usize, f64)> = None;
+    for i in 0..raw_widths.len() {
+        if let Some(w) = raw_widths[i] {
+            filled[i] = w;
+            if let Some((prev_i, prev_w)) = last_known {
+                if i > prev_i + 1 {
+                    let span = (i - prev_i) as f64;
+                    for (offset, slot) in filled[(prev_i + 1)..i].iter_mut().enumerate() {
+                        let t = (offset + 1) as f64 / span;
+                        *slot = prev_w + (w - prev_w) * t;
+                    }
+                }
+            } else {
+                for slot in filled.iter_mut().take(i) {
+                    *slot = w;
+                }
+            }
+            last_known = Some((i, w));
+        }
+    }
+    if let Some((last_i, last_w)) = last_known {
+        for slot in filled.iter_mut().skip(last_i + 1) {
+            *slot = last_w;
+        }
+    }
+    Ok(Some(resample_widths_to_len(&filled, target_len)))
+}
+
+pub(super) fn resample_widths_to_len(widths: &[f64], target_len: usize) -> Vec<f64> {
+    if target_len == 0 || widths.is_empty() {
+        return Vec::new();
+    }
+    if widths.len() == target_len {
+        return widths.to_vec();
+    }
+    if widths.len() == 1 || target_len == 1 {
+        return vec![widths[0]; target_len];
+    }
+    let last_src = (widths.len() - 1) as f64;
+    let last_dst = (target_len - 1) as f64;
+    let mut out = Vec::with_capacity(target_len);
+    for i in 0..target_len {
+        let pos = (i as f64 / last_dst) * last_src;
+        let idx = (pos.floor() as usize).min(widths.len() - 1);
+        let next = (idx + 1).min(widths.len() - 1);
+        let frac = pos - idx as f64;
+        out.push(widths[idx] + (widths[next] - widths[idx]) * frac);
+    }
+    out
+}
+
+/// 中锋细线“涩笔微颤”：为长细毛笔线（虾须、枯枝、工笔游丝）施加低幅高频宣纸阻力法向微扰（±0.4–1.2px）与墨色呼吸。
+pub(super) fn apply_paper_resistance_tremor(
+    points: &mut Vec<(f64, f64, f64)>,
+    tilts: &mut Option<Vec<(f32, f32)>>,
+    widths: &mut Option<Vec<f64>>,
+    tremor: f64,
+    seed: u64,
+) {
+    if points.len() < 2 || tremor <= 0.005 {
+        return;
+    }
+    let amp = (0.4 + 0.8 * tremor.clamp(0.0, 1.0)).clamp(0.4, 1.2);
+    let mut dense_pts: Vec<(f64, f64, f64)> = Vec::with_capacity(points.len() * 3);
+    let mut dense_tilts: Option<Vec<(f32, f32)>> = tilts.as_ref().map(|_| Vec::new());
+    let mut dense_widths: Option<Vec<f64>> = widths.as_ref().map(|_| Vec::new());
+
+    let mut arc = 0.0_f64;
+    for seg in 0..points.len() - 1 {
+        let a = points[seg];
+        let b = points[seg + 1];
+        let dx = b.0 - a.0;
+        let dy = b.1 - a.1;
+        let len = (dx * dx + dy * dy).sqrt();
+        let steps = ((len / 6.0).ceil() as usize).clamp(1, 64);
+        let (nx, ny) = if len > 1e-6 {
+            (-dy / len, dx / len)
+        } else {
+            (0.0, 1.0)
+        };
+        let ta = tilts
+            .as_ref()
+            .and_then(|arr| arr.get(seg).copied())
+            .unwrap_or((0.0, 0.0));
+        let tb = tilts
+            .as_ref()
+            .and_then(|arr| arr.get(seg + 1).copied())
+            .unwrap_or(ta);
+        let wa = widths
+            .as_ref()
+            .and_then(|arr| arr.get(seg).copied())
+            .unwrap_or(0.0);
+        let wb = widths
+            .as_ref()
+            .and_then(|arr| arr.get(seg + 1).copied())
+            .unwrap_or(wa);
+
+        let start_k = if seg == 0 { 0 } else { 1 };
+        for k in start_k..=steps {
+            let t = k as f64 / steps as f64;
+            let s_here = arc + len * t;
+            let is_endpoint = (seg == 0 && k == 0) || (seg + 1 == points.len() - 1 && k == steps);
+            let n_lat = (ink_value_noise(s_here * 0.14, 1.7, seed ^ 0x5EED_1234) - 0.5) * 2.0;
+            let n_hi = (ink_value_noise(s_here * 0.36, 5.3, seed ^ 0x5EED_5678) - 0.5) * 2.0;
+            let offset = if is_endpoint {
+                0.0
+            } else {
+                (n_lat * 0.65 + n_hi * 0.35) * amp
+            };
+            let breath = 1.0 + n_lat * 0.05 * tremor.clamp(0.0, 1.0);
+            let px = a.0 + dx * t + nx * offset;
+            let py = a.1 + dy * t + ny * offset;
+            let pp = ((a.2 + (b.2 - a.2) * t) * breath).clamp(0.05, 1.0);
+            dense_pts.push((px, py, pp));
+            if let Some(ref mut dt) = dense_tilts {
+                let tf = t as f32;
+                dt.push((ta.0 + (tb.0 - ta.0) * tf, ta.1 + (tb.1 - ta.1) * tf));
+            }
+            if let Some(ref mut dw) = dense_widths {
+                dw.push(wa + (wb - wa) * t);
+            }
+        }
+        arc += len;
+    }
+
+    *points = dense_pts;
+    if let Some(dt) = dense_tilts {
+        *tilts = Some(dt);
+    }
+    if let Some(dw) = dense_widths {
+        *widths = Some(dw);
     }
 }
