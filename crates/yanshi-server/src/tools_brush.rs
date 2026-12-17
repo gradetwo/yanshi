@@ -88,6 +88,7 @@ fn paint_and_commit_brush_segment(
     ctx: &mut ToolContext<'_>,
     args: &Value,
     seg_points: &[(f64, f64, f64)],
+    seg_tilts: Option<&[(f32, f32)]>,
     seg_dtimes: &[f64],
     seg_points_source: &Value,
     seg_times_source: &Value,
@@ -136,16 +137,43 @@ fn paint_and_commit_brush_segment(
     } else {
         None
     };
-    let effective_color = pickup_color_override.as_ref().or_else(|| args.get("color"));
+    // 墨分五色快捷预设（焦/浓/重/淡/清）
+    let ink_tone_resolved = match optional_str(args, "ink_tone") {
+        Some(tone) => Some(resolve_ink_tone_preset(&tone)?),
+        None => None,
+    };
+    let ink_load_cfg = parse_ink_load_config(args, seg_color_space)?;
+    let wet_ink_cfg = parse_wet_ink_config(ctx, args, &layer_id)?;
+    let extra_pad_px = wet_ink_cfg
+        .as_ref()
+        .map(|w| (w.bleed_radius_px * 1.5 + 6.0).clamp(4.0, 48.0))
+        .unwrap_or(0.0);
 
-    let paint = paint_brush(
+    let fallback_ink_color = ink_tone_resolved.as_ref().map(|(c, _, _)| c.clone());
+    let ink_load_base_color = ink_load_cfg.as_ref().map(|cfg| {
+        json!({
+            "r": cfg.tip_rgb[0].round() as u8,
+            "g": cfg.tip_rgb[1].round() as u8,
+            "b": cfg.tip_rgb[2].round() as u8,
+        })
+    });
+    let effective_color = pickup_color_override
+        .as_ref()
+        .or_else(|| args.get("color").filter(|v| !v.is_null()))
+        .or(fallback_ink_color.as_ref())
+        .or(ink_load_base_color.as_ref());
+    let effective_opacity =
+        seg_glaze_opacity.or_else(|| ink_tone_resolved.as_ref().map(|(_, op, _)| *op));
+
+    let paint = paint_brush_ext(
         ctx,
         &seg_brush_name,
         seg_points,
+        seg_tilts,
         args.get("size").and_then(Value::as_f64),
         effective_color,
         args.get("color_to"),
-        seg_glaze_opacity,
+        effective_opacity,
         args.get("hardness").and_then(Value::as_f64),
         true,
         Some(&layer_id),
@@ -155,6 +183,7 @@ fn paint_and_commit_brush_segment(
         None,
         seg_sensors,
         seg_color_space,
+        extra_pad_px,
     )?;
     let BrushPaint {
         name,
@@ -791,16 +820,47 @@ fn paint_and_commit_brush_segment(
         }
     }
 
-    // GAP-02: depletion — 沿笔画弧长自然耗墨衰减 + 枯笔飞白断裂
+    let ink_seed = args.get("seed").and_then(Value::as_u64).unwrap_or(0);
+    let est_radius_px = args
+        .get("size")
+        .and_then(Value::as_f64)
+        .map(|s| (s * 0.5).max(2.0))
+        .unwrap_or(12.0);
+
+    // P0-1 / P0-2 / P0-4 融合单趟并行：单笔双色蘸墨 + 侧锋水滴足迹 + 多股笔毛开叉飞白
+    // 每像素仅做 1 次最近路径站查询，且大包围盒自动多线程并行；开叉启用时接管枯笔断裂避免双重发灰
     let depletion = args
         .get("depletion")
         .and_then(Value::as_f64)
+        .or_else(|| ink_tone_resolved.as_ref().map(|(_, _, dep)| *dep))
         .unwrap_or(0.0)
         .clamp(0.0, 1.0);
-    if depletion > 0.0 && seg_points.len() >= 2 && width > 0 && height > 0 {
-        let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(0);
+    let long_dry = ink_load_cfg
+        .as_ref()
+        .map(|c| c.longitudinal_dry_shift)
+        .unwrap_or(0.0);
+    let bristle_cfg = parse_bristle_split_config(args, &name, depletion, long_dry)?;
+    if !is_erase && width > 0 && height > 0 {
+        apply_chinese_ink_fused_rgba(
+            &mut rgba,
+            x0,
+            y0,
+            width,
+            height,
+            seg_points,
+            seg_tilts,
+            seg_sensors,
+            est_radius_px,
+            depletion.max(long_dry * 0.8),
+            ink_load_cfg.as_ref(),
+            bristle_cfg.as_ref(),
+            ink_seed,
+        );
+    }
+    if bristle_cfg.is_none() && depletion > 0.0 && seg_points.len() >= 2 && width > 0 && height > 0
+    {
         apply_stroke_depletion_rgba(
-            &mut rgba, x0, y0, width, height, seg_points, depletion, seed,
+            &mut rgba, x0, y0, width, height, seg_points, depletion, ink_seed,
         );
     }
 
@@ -809,6 +869,43 @@ fn paint_and_commit_brush_segment(
         if width > 0 && height > 0 && tooth_cfg.strength > 0.0 {
             apply_canvas_tooth_rgba(&mut rgba, x0, y0, width, height, &tooth_cfg);
         }
+    }
+
+    // P0-3: 生宣湿墨渗化、毛细水痕与趁湿破墨（wetness_map）
+    if optional_bool(args, "dry_wetness").unwrap_or(false) {
+        clear_layer_wetness(&ctx.doc_id, &layer_id);
+    }
+    if let Some(ref wet_cfg) = wet_ink_cfg {
+        if !is_erase && width >= 3 && height >= 3 {
+            let (doc_w, doc_h) = ctx
+                .workspace
+                .document(&ctx.doc_id)
+                .map(|doc| (doc.state().width, doc.state().height))
+                .unwrap_or((0, 0));
+            let _ = apply_wet_ink_diffusion_rgba(
+                &ctx.doc_id,
+                &layer_id,
+                doc_w,
+                doc_h,
+                &mut rgba,
+                x0,
+                y0,
+                width,
+                height,
+                wet_cfg,
+                ink_seed,
+            );
+        }
+    }
+
+    // 落盘 CAS 前紧裁四周全透明边距（缩小存储体积与下游脏区合成面积）
+    if !is_erase && width > 0 && height > 0 {
+        let (cropped_rgba, cx0, cy0, cw, ch) = tight_crop_rgba_region(rgba, x0, y0, width, height);
+        rgba = cropped_rgba;
+        x0 = cx0;
+        y0 = cy0;
+        width = cw;
+        height = ch;
     }
 
     let composite = ctx.workspace.store().put(&rgba)?;
@@ -1015,7 +1112,11 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         Some(value) if !value.is_null() => brush_sensors_from_value(value)?,
         _ => BrushSensors::default(),
     };
-    let points = apply_brush_style(points, args)?;
+    let mut tilts = parse_brush_point_tilts(args, sensors)?;
+    let mut points = apply_brush_style(points, args)?;
+    if let Some(cal_mode) = optional_str(args, "calligraphy") {
+        apply_calligraphy_dynamics(&mut points, &mut tilts, &cal_mode)?;
+    }
     let points: Vec<(f64, f64, f64)> = if args.get("path_guide").is_some() {
         let coords: Vec<(f64, f64)> = points.iter().map(|p| (p.0, p.1)).collect();
         let snapped = apply_path_guide_xy(ctx, args, coords)?;
@@ -1206,10 +1307,14 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                 .iter()
                 .map(|(x, y, pressure)| json!([x, y, pressure]))
                 .collect::<Vec<_>>());
+            let seg_tilts_owned = tilts
+                .as_deref()
+                .map(|t| resample_tilts_to_len(t, seg_points.len()));
             let seg = paint_and_commit_brush_segment(
                 ctx,
                 args,
                 seg_points,
+                seg_tilts_owned.as_deref(),
                 &plan.segment_dtimes[index],
                 &seg_points_source,
                 &Value::Null,
@@ -1343,10 +1448,14 @@ pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             all.iter().find_map(|s| s.brush_params_report.clone()),
         )
     } else {
+        let single_tilts_owned = tilts
+            .as_deref()
+            .map(|t| resample_tilts_to_len(t, points.len()));
         let seg = paint_and_commit_brush_segment(
             ctx,
             args,
             &points,
+            single_tilts_owned.as_deref(),
             &dtimes,
             &points_source,
             &times_source,
@@ -1962,6 +2071,49 @@ pub(super) fn paint_brush(
     sensors: BrushSensors,
     color_space: Option<yanshi_render::color::ColorSpace>,
 ) -> Result<BrushPaint> {
+    paint_brush_ext(
+        ctx,
+        brush_name,
+        points,
+        None,
+        size,
+        color,
+        color_to,
+        opacity,
+        hardness,
+        feed_base,
+        read_layer,
+        brush_params,
+        color_mixing,
+        dtimes,
+        background,
+        sensors,
+        color_space,
+        0.0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_brush_ext(
+    ctx: &mut ToolContext<'_>,
+    brush_name: &str,
+    points: &[(f64, f64, f64)],
+    tilts: Option<&[(f32, f32)]>,
+    size: Option<f64>,
+    color: Option<&Value>,
+    color_to: Option<&Value>,
+    opacity: Option<f64>,
+    hardness: Option<f64>,
+    feed_base: bool,
+    read_layer: Option<&str>,
+    brush_params: Option<&Value>,
+    color_mixing: yanshi_render::color::ColorMixing,
+    dtimes: &[f64],
+    background: Option<[u8; 4]>,
+    sensors: BrushSensors,
+    color_space: Option<yanshi_render::color::ColorSpace>,
+    extra_pad_px: f64,
+) -> Result<BrushPaint> {
     let (name, mut brush) = load_brush(ctx.workspace, brush_name)?;
     brush.viewzoom = sensors.viewzoom;
     brush.barrel_rotation = sensors.barrel_rotation_deg;
@@ -2075,7 +2227,17 @@ pub(super) fn paint_brush(
         .document(&ctx.doc_id)
         .map(|document| (document.state().width, document.state().height))
         .unwrap_or((0, 0));
-    let unclamped_region = PaintRegion::from_bounds(brush_stroke_region(points, size));
+    let brush_params_report = if let Some(params) = brush_params {
+        let report = apply_brush_params_with_mode(&mut brush, params, false)?;
+        Some(report.to_json())
+    } else {
+        None
+    };
+    // P0-4: 按笔刷实际散射/随机半径/湿墨渗化半径外扩渲染与采样包围盒，
+    // 彻底消除 dry_brush / textured_ink / Flat2#1 在大尺寸下的 64×64 瓦片矩形裁切。
+    let effective_pad = brush_effective_padding(&brush, size, extra_pad_px);
+    let unclamped_region =
+        PaintRegion::from_bounds(brush_stroke_region_padded(points, effective_pad));
     let seed_region = unclamped_region.clamped(canvas_width, canvas_height);
     if let Some([r, g, b, a]) = background {
         let (w, h) = (seed_region.width as i32, seed_region.height as i32);
@@ -2094,12 +2256,6 @@ pub(super) fn paint_brush(
             );
         }
     }
-    let brush_params_report = if let Some(params) = brush_params {
-        let report = apply_brush_params_with_mode(&mut brush, params, false)?;
-        Some(report.to_json())
-    } else {
-        None
-    };
     let reads_canvas = feed_base && brush_reads_the_canvas(&brush);
     check_smudge_budget(&brush, points, size)?;
     let base_started = std::time::Instant::now();
@@ -2146,10 +2302,7 @@ pub(super) fn paint_brush(
     // so blank transparent pixels are never mixed into pale/white spots or bleached washes;
     // otherwise scale effective_smudge = smudge * sampled_alpha.
     let mut skip_smudge = false;
-    let caller_overrode_smudge = brush_params
-        .and_then(Value::as_object)
-        .is_some_and(|map| map.contains_key("smudge"));
-    if reads_canvas && caller_overrode_smudge && !brush_is_pure_eraser(&brush) {
+    if reads_canvas && !brush_is_pure_eraser(&brush) {
         let has_smudge = {
             let sv = brush.get(hokusai::BrushSetting::Smudge);
             sv.base_value > 0.0 || !sv.inputs.is_empty()
@@ -2228,11 +2381,14 @@ pub(super) fn paint_brush(
                     hokusai::BrushSetting::ColorV,
                     hokusai::SettingValue::constant(value),
                 );
-                steps += stamp_stroke_from(
+                let dense_tilts = tilts.map(|t| resample_tilts_to_len(t, dense.len()));
+                let seg_tilt_slice = dense_tilts.as_deref().map(|t| &t[cursor..=cursor + 1]);
+                steps += stamp_stroke_from_with_tilts(
                     &brush,
                     &mut state,
                     &mut surface,
                     &dense[cursor..=cursor + 1],
+                    seg_tilt_slice,
                     &mut previous,
                     dtimes,
                     sensors,
@@ -2259,11 +2415,13 @@ pub(super) fn paint_brush(
             }
             {
                 let mut previous_here = None;
-                let steps = stamp_stroke_from(
+                let aligned_tilts = tilts.map(|t| resample_tilts_to_len(t, points.len()));
+                let steps = stamp_stroke_from_with_tilts(
                     &brush,
                     &mut state,
                     &mut surface,
                     points,
+                    aligned_tilts.as_deref(),
                     &mut previous_here,
                     dtimes,
                     sensors,
@@ -2772,17 +2930,42 @@ fn sample_pickup_color_override(
         else {
             continue;
         };
+        let doc_bg = ctx
+            .workspace
+            .document(&ctx.doc_id)
+            .map(|doc| {
+                let bg = &doc.state().background;
+                [
+                    bg.get("r")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(255.0)
+                        .clamp(0.0, 255.0),
+                    bg.get("g")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(255.0)
+                        .clamp(0.0, 255.0),
+                    bg.get("b")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(255.0)
+                        .clamp(0.0, 255.0),
+                ]
+            })
+            .unwrap_or([255.0, 255.0, 255.0]);
         let mut r_sum = 0.0_f64;
         let mut g_sum = 0.0_f64;
         let mut b_sum = 0.0_f64;
         let mut w_sum = 0.0_f64;
         for chunk in sample.chunks_exact(4) {
             if chunk[3] > 13 {
-                let w = f64::from(chunk[3]) / 255.0;
-                r_sum += f64::from(chunk[0]) * w;
-                g_sum += f64::from(chunk[1]) * w;
-                b_sum += f64::from(chunk[2]) * w;
-                w_sum += w;
+                let a = (f64::from(chunk[3]) / 255.0).clamp(0.0, 1.0);
+                // P1-1: alpha < 1.0 先与文档底色合成再采样，彻底避免预乘白边与溢色
+                let cr = f64::from(chunk[0]) * a + doc_bg[0] * (1.0 - a);
+                let cg = f64::from(chunk[1]) * a + doc_bg[1] * (1.0 - a);
+                let cb = f64::from(chunk[2]) * a + doc_bg[2] * (1.0 - a);
+                r_sum += cr * a;
+                g_sum += cg * a;
+                b_sum += cb * a;
+                w_sum += a;
             }
         }
         if w_sum > 0.0 {
@@ -3109,30 +3292,37 @@ pub(super) fn write_hatch_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         require_str(args, "layer_id").map_err(|error| missing_layer_id_with_layers(ctx, error))?;
     let brush = require_str(args, "brush")?;
     let polygon = parse_hatch_polygon(args)?;
+    let cunfa_defaults = match optional_str(args, "cunfa") {
+        Some(name) => Some(resolve_cunfa_defaults(&name)?),
+        None => None,
+    };
     let angle_deg = args
         .get("angle_deg")
         .and_then(Value::as_f64)
-        .unwrap_or(45.0);
-    let cross_angle_deg = args.get("cross_angle_deg").and_then(Value::as_f64);
+        .unwrap_or_else(|| cunfa_defaults.as_ref().map(|c| c.angle_deg).unwrap_or(45.0));
+    let cross_angle_deg = args
+        .get("cross_angle_deg")
+        .and_then(Value::as_f64)
+        .or_else(|| cunfa_defaults.as_ref().and_then(|c| c.cross_angle_deg));
     let spacing = args
         .get("spacing")
         .and_then(Value::as_f64)
-        .unwrap_or(12.0)
+        .unwrap_or_else(|| cunfa_defaults.as_ref().map(|c| c.spacing).unwrap_or(12.0))
         .clamp(2.0, 512.0);
     let pressure = args
         .get("pressure")
         .and_then(Value::as_f64)
-        .unwrap_or(0.75)
+        .unwrap_or_else(|| cunfa_defaults.as_ref().map(|c| c.pressure).unwrap_or(0.75))
         .clamp(0.1, 1.0);
     let jitter = args
         .get("jitter")
         .and_then(Value::as_f64)
-        .unwrap_or(0.15)
+        .unwrap_or_else(|| cunfa_defaults.as_ref().map(|c| c.jitter).unwrap_or(0.15))
         .clamp(0.0, 1.0);
     let wrist_arc = args
         .get("wrist_arc")
         .and_then(Value::as_f64)
-        .unwrap_or(0.08)
+        .unwrap_or_else(|| cunfa_defaults.as_ref().map(|c| c.wrist_arc).unwrap_or(0.08))
         .clamp(-0.5, 0.5);
     let max_strokes = args
         .get("max_strokes")
@@ -3226,7 +3416,11 @@ pub(super) fn write_hatch_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                     let x = (u_val * ux + v_val * vx).clamp(1.0, (doc_w - 1.0).max(1.0));
                     let y = (u_val * uy + v_val * vy).clamp(1.0, (doc_h - 1.0).max(1.0));
                     let p = (pressure * pw).clamp(0.08, 1.0);
-                    stroke_pts.push(json!([x, y, p]));
+                    if let Some((tx, ty)) = cunfa_defaults.as_ref().and_then(|c| c.tilt) {
+                        stroke_pts.push(json!([x, y, p, tx, ty]));
+                    } else {
+                        stroke_pts.push(json!([x, y, p]));
+                    }
                 }
 
                 let mut stroke_args = json!({
@@ -3256,9 +3450,22 @@ pub(super) fn write_hatch_region(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                         "brush_params",
                         "override_mode",
                         "clip_to_selection",
+                        "ink_load",
+                        "color_gradient",
+                        "ink_tone",
+                        "wet_ink",
+                        "paper_type",
+                        "po_mo",
+                        "bristle_split",
+                        "calligraphy",
                     ] {
                         if let Some(val) = args.get(passthrough) {
                             obj.insert(passthrough.to_owned(), val.clone());
+                        }
+                    }
+                    if args.get("depletion").is_none() {
+                        if let Some(ref cf) = cunfa_defaults {
+                            obj.insert("depletion".to_owned(), json!(cf.depletion));
                         }
                     }
                     if let Some(ref lbl) = label {

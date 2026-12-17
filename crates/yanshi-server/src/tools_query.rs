@@ -1067,6 +1067,7 @@ pub(super) fn medium_brush_keywords(medium: &str) -> Option<&'static [&'static s
         ]),
         "sketch" => Some(&["pencil", "2b", "4h", "8b", "charcoal", "sketch", "chalk"]),
         "ink" => Some(&[
+            "maobi",
             "calligraphy",
             "ink",
             "textured_ink",

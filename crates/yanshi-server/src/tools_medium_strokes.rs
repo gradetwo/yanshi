@@ -904,14 +904,7 @@ pub(super) fn parse_brush_point_times(args: &Value) -> Result<Vec<f64>> {
     let Some(raw) = args.get("points").and_then(Value::as_array) else {
         return Ok(Vec::new());
     };
-    let times: Vec<Option<f64>> = raw
-        .iter()
-        .map(|item| {
-            item.as_array()
-                .and_then(|pair| pair.get(3))
-                .and_then(Value::as_f64)
-        })
-        .collect();
+    let times: Vec<Option<f64>> = raw.iter().map(extract_point_time_ms).collect();
     Ok(dtimes_from_times(&times))
 }
 
@@ -1025,21 +1018,30 @@ pub(super) fn brush_points_from_json(value: Option<&Value>) -> Result<Vec<(f64, 
     }
     let mut points: Vec<(f64, f64, f64)> = Vec::new();
     for (index, raw) in raw_points.iter().enumerate() {
-        let pair = raw.as_array().ok_or_else(|| {
-            err_detail!(
+        let (x, y, pressure_raw) = if let Some(pair) = raw.as_array() {
+            let x = pair.first().and_then(Value::as_f64).ok_or_else(|| {
+                err_detail!(InvalidArgument, format!("points[{index}][0] 不是数字"))
+            })?;
+            let y = pair.get(1).and_then(Value::as_f64).ok_or_else(|| {
+                err_detail!(InvalidArgument, format!("points[{index}][1] 不是数字"))
+            })?;
+            let pressure_raw = pair.get(2).and_then(Value::as_f64).unwrap_or(0.5);
+            (x, y, pressure_raw)
+        } else if let Some(obj) = raw.as_object() {
+            let x = obj.get("x").and_then(Value::as_f64).ok_or_else(|| {
+                err_detail!(InvalidArgument, format!("points[{index}].x 不是数字"))
+            })?;
+            let y = obj.get("y").and_then(Value::as_f64).ok_or_else(|| {
+                err_detail!(InvalidArgument, format!("points[{index}].y 不是数字"))
+            })?;
+            let pressure_raw = obj.get("pressure").and_then(Value::as_f64).unwrap_or(0.5);
+            (x, y, pressure_raw)
+        } else {
+            return Err(err_detail!(
                 InvalidArgument,
-                format!("points[{index}] 不是数组 ⇒ 应为 [x, y, pressure]")
-            )
-        })?;
-        let x = pair
-            .first()
-            .and_then(Value::as_f64)
-            .ok_or_else(|| err_detail!(InvalidArgument, format!("points[{index}][0] 不是数字")))?;
-        let y = pair
-            .get(1)
-            .and_then(Value::as_f64)
-            .ok_or_else(|| err_detail!(InvalidArgument, format!("points[{index}][1] 不是数字")))?;
-        let pressure_raw = pair.get(2).and_then(Value::as_f64).unwrap_or(0.5);
+                format!("points[{index}] 不是数组或对象 ⇒ 应为 [x, y, pressure] 或 [x, y, pressure, tilt_x, tilt_y]")
+            ));
+        };
         if !(0.0..=1.0).contains(&pressure_raw) {
             bail_invalid!("points[{index}] 的压力必须在 0..1（给了 {pressure_raw}）⇒ 越界不再静默夹紧，请改数字；若想表示「最重」，用 1.0");
         }
