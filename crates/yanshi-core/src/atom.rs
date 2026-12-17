@@ -359,6 +359,10 @@ pub enum AtomKind {
     DeleteAnchor,
     /// 改已有文档的底色（`rebackground` 工具）。
     SetBackground,
+    /// 国画毛笔蘸墨（V4 蓄墨状态机，支持确定性重放与撤销）。
+    DipInk,
+    /// 国画胶矾留白防渗掩码涂布（V4 胶矾阻流层，支持确定性重放与撤销）。
+    ApplyAlum,
     /// 几何（路线三）：只改画布尺寸，内容不动。
     ResizeCanvasBounds,
     /// 几何（路线三）：绕锚点缩放画布与内容。
@@ -430,6 +434,8 @@ impl AtomKind {
             Self::SetAnchor => "set_anchor",
             Self::DeleteAnchor => "delete_anchor",
             Self::SetBackground => "set_background",
+            Self::DipInk => "dip_ink",
+            Self::ApplyAlum => "apply_alum",
             Self::ResizeCanvasBounds => "resize_canvas_bounds",
             Self::ScaleCanvas => "scale_canvas",
             Self::RotateCanvas => "rotate_canvas",
@@ -511,6 +517,8 @@ impl AtomKind {
                 | Self::SetAnchor
                 | Self::DeleteAnchor
                 | Self::SetBackground
+                | Self::DipInk
+                | Self::ApplyAlum
                 | Self::ResizeCanvasBounds
                 | Self::ScaleCanvas
                 | Self::RotateCanvas
@@ -588,7 +596,7 @@ impl AtomKind {
     }
 
     /// 全部原子类型，便于穷举测试。
-    pub const ALL: [AtomKind; 45] = [
+    pub const ALL: [AtomKind; 47] = [
         Self::CreateDocument,
         Self::CreateLayer,
         Self::CreateObject,
@@ -614,6 +622,8 @@ impl AtomKind {
         Self::SetAnchor,
         Self::DeleteAnchor,
         Self::SetBackground,
+        Self::DipInk,
+        Self::ApplyAlum,
         Self::ResizeCanvasBounds,
         Self::ScaleCanvas,
         Self::RotateCanvas,

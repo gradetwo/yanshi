@@ -1,0 +1,945 @@
+//! 模块 2：稀疏 64×64 瓦片水—烟双相毛细渗流与水痕沉积引擎（高性能优化版）。
+//!
+//! 优化要点：
+//! - 紧凑 `InkFluidTile` 布局（辅助通道 `u8` 量化，L2 缓存友好）；
+//! - 仅当瓦片边界像素真实含水时才唤醒对应邻接瓦片（避免 9x 空瓦片扩散）；
+//! - 纤维主轴按 4×4 低频块预计算（`cosf/sinf` 调用减少 16x）；
+//! - 干像素快路径提前跳过 + Rayon 确定性双缓冲并行。
+
+use crate::bristle3d::StrokeDepositBuffer;
+use crate::tile_field::{
+    smoothstep, value_noise_2d, PixelRect, TileCoord, DRY_WATER_THRESHOLD, TILE_PIXELS, TILE_SIZE,
+};
+use crate::xuan_substrate::{sample_paper_height, FixtureTile, LayerXuanState, PaperSubstrateSpec};
+use std::collections::BTreeSet;
+
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
+
+/// 单个 64×64 活跃表层流体瓦片（干燥至 `max_water < 0.005` 自动释放）。
+#[derive(Clone, Debug)]
+pub struct InkFluidTile {
+    pub water: [f32; TILE_PIXELS],
+    pub pigment_r: [f32; TILE_PIXELS],
+    pub pigment_g: [f32; TILE_PIXELS],
+    pub pigment_b: [f32; TILE_PIXELS],
+    pub pigment_mass: [f32; TILE_PIXELS],
+    /// 像素级颗粒沉降权重（`0..=255` 对应 `0.0..=1.0`）。
+    pub granulation: [u8; TILE_PIXELS],
+    /// 像素级随水扩散率 γ_p（`0..=255` 对应 `0.0..=1.0`）。
+    pub diffusivity: [u8; TILE_PIXELS],
+    /// 像素级矿物不透明覆盖权重（`0..=255` 对应 `0.0..=1.0`）。
+    pub opaque_weight: [u8; TILE_PIXELS],
+    /// 像素级破墨湿区门控强度（`0..=255` 对应 `0.0..=1.0`）。
+    pub wet_gate_strength: [u8; TILE_PIXELS],
+    pub max_water: f32,
+    pub last_touched_seq: u64,
+}
+
+impl Default for InkFluidTile {
+    fn default() -> Self {
+        Self {
+            water: [0.0; TILE_PIXELS],
+            pigment_r: [0.0; TILE_PIXELS],
+            pigment_g: [0.0; TILE_PIXELS],
+            pigment_b: [0.0; TILE_PIXELS],
+            pigment_mass: [0.0; TILE_PIXELS],
+            granulation: [46; TILE_PIXELS],  // ~0.18
+            diffusivity: [158; TILE_PIXELS], // ~0.62
+            opaque_weight: [0; TILE_PIXELS],
+            wet_gate_strength: [0; TILE_PIXELS],
+            max_water: 0.0,
+            last_touched_seq: 0,
+        }
+    }
+}
+
+#[inline]
+fn f32_to_u8(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+#[inline]
+fn u8_to_f32(v: u8) -> f32 {
+    f32::from(v) * (1.0 / 255.0)
+}
+
+impl InkFluidTile {
+    /// 向表层流体瓦片注入一份墨水（质量加权混色）。
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn deposit_wet(
+        &mut self,
+        idx: usize,
+        add_water: f32,
+        add_mass: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        granulation: f32,
+        diffusivity: f32,
+        opaque_weight: f32,
+        wet_gate: f32,
+    ) {
+        let new_w = (self.water[idx] + add_water).min(1.5);
+        self.water[idx] = new_w;
+        if new_w > self.max_water {
+            self.max_water = new_w;
+        }
+        if add_mass > 1e-6 {
+            let old_m = self.pigment_mass[idx];
+            let new_m = (old_m + add_mass).min(4.0);
+            let inv = 1.0 / new_m.max(1e-6);
+            self.pigment_r[idx] = (self.pigment_r[idx] * old_m + r * add_mass) * inv;
+            self.pigment_g[idx] = (self.pigment_g[idx] * old_m + g * add_mass) * inv;
+            self.pigment_b[idx] = (self.pigment_b[idx] * old_m + b * add_mass) * inv;
+            let ng = (u8_to_f32(self.granulation[idx]) * old_m + granulation * add_mass) * inv;
+            let nd = (u8_to_f32(self.diffusivity[idx]) * old_m + diffusivity * add_mass) * inv;
+            let no = (u8_to_f32(self.opaque_weight[idx]) * old_m + opaque_weight * add_mass) * inv;
+            self.granulation[idx] = f32_to_u8(ng);
+            self.diffusivity[idx] = f32_to_u8(nd);
+            self.opaque_weight[idx] = f32_to_u8(no);
+            let wg_u8 = f32_to_u8(wet_gate);
+            if wg_u8 > self.wet_gate_strength[idx] {
+                self.wet_gate_strength[idx] = wg_u8;
+            }
+            self.pigment_mass[idx] = new_m;
+        }
+    }
+
+    /// 检查瓦片四个方向边界是否存在 `water > thresh`，用于按需唤醒邻接瓦片。
+    #[inline]
+    fn border_wet_flags(&self, thresh: f32) -> (bool, bool, bool, bool) {
+        let mut top = false;
+        let mut bot = false;
+        let mut left = false;
+        let mut right = false;
+        if self.water.iter().take(TILE_SIZE).any(|&w| w > thresh) {
+            top = true;
+        }
+        let bot_off = (TILE_SIZE - 1) * TILE_SIZE;
+        if self.water[bot_off..bot_off + TILE_SIZE]
+            .iter()
+            .any(|&w| w > thresh)
+        {
+            bot = true;
+        }
+        for y in 0..TILE_SIZE {
+            if self.water[y * TILE_SIZE] > thresh {
+                left = true;
+                break;
+            }
+        }
+        for y in 0..TILE_SIZE {
+            if self.water[y * TILE_SIZE + (TILE_SIZE - 1)] > thresh {
+                right = true;
+                break;
+            }
+        }
+        (left, right, top, bot)
+    }
+}
+
+/// 双相流体推进参数。
+#[derive(Copy, Clone, Debug)]
+pub struct FluidStepParams {
+    pub dt: f32,
+    pub wet_gate_lo: f32,
+    pub wet_gate_hi: f32,
+    pub coffee_ring_strength: f32,
+}
+
+impl Default for FluidStepParams {
+    fn default() -> Self {
+        Self {
+            dt: 0.25,
+            wet_gate_lo: 0.04,
+            wet_gate_hi: 0.20,
+            coffee_ring_strength: 0.18,
+        }
+    }
+}
+
+/// 将单笔 `StrokeDepositBuffer` 沉积到图层的稀疏流体瓦片中（受胶矾阻流掩码约束）。
+pub fn deposit_stroke_to_layer(
+    layer: &mut LayerXuanState,
+    buf: &StrokeDepositBuffer,
+    po_mo_wet_gate: bool,
+) -> PixelRect {
+    let r = buf.rect;
+    if r.is_empty() {
+        return PixelRect::empty();
+    }
+    let rw = r.width();
+    let opq = if buf.is_opaque_mineral { 0.72 } else { 0.0 };
+    let wg = if po_mo_wet_gate { 1.0 } else { 0.0 };
+
+    let tx0 = r.x0.div_euclid(TILE_SIZE as i32);
+    let tx1 = (r.x1 - 1).div_euclid(TILE_SIZE as i32);
+    let ty0 = r.y0.div_euclid(TILE_SIZE as i32);
+    let ty1 = (r.y1 - 1).div_euclid(TILE_SIZE as i32);
+
+    for ty in ty0..=ty1 {
+        for tx in tx0..=tx1 {
+            let coord = TileCoord::new(tx, ty);
+            let (ox, oy) = coord.origin_px();
+            let lx0 = (r.x0 - ox).max(0) as usize;
+            let ly0 = (r.y0 - oy).max(0) as usize;
+            let lx1 = (r.x1 - ox).min(TILE_SIZE as i32) as usize;
+            let ly1 = (r.y1 - oy).min(TILE_SIZE as i32) as usize;
+
+            let mut touched = false;
+            'scan: for ly in ly0..ly1 {
+                let by = (oy + ly as i32 - r.y0) as usize * rw;
+                for lx in lx0..lx1 {
+                    let bx = (ox + lx as i32 - r.x0) as usize;
+                    if buf.water[by + bx] > 1e-5 || buf.pigment_mass[by + bx] > 1e-5 {
+                        touched = true;
+                        break 'scan;
+                    }
+                }
+            }
+            if !touched {
+                continue;
+            }
+
+            let alum_tile = layer.alum_tiles.get(coord).cloned();
+            let fluid = layer
+                .fluid_tiles
+                .get_or_insert_with(coord, InkFluidTile::default);
+
+            for ly in ly0..ly1 {
+                let by = (oy + ly as i32 - r.y0) as usize * rw;
+                let row_tile = ly * TILE_SIZE;
+                for lx in lx0..lx1 {
+                    let bx = (ox + lx as i32 - r.x0) as usize;
+                    let bidx = by + bx;
+                    let w = buf.water[bidx];
+                    let m = buf.pigment_mass[bidx];
+                    if w <= 1e-5 && m <= 1e-5 {
+                        continue;
+                    }
+                    let tidx = row_tile + lx;
+                    let resist = alum_tile
+                        .as_ref()
+                        .map_or(1.0, |at| (1.0 - at.get(tidx)).clamp(0.0, 1.0));
+                    if resist <= 1e-4 {
+                        continue;
+                    }
+                    fluid.deposit_wet(
+                        tidx,
+                        w * resist,
+                        m * resist,
+                        buf.pigment_r[bidx],
+                        buf.pigment_g[bidx],
+                        buf.pigment_b[bidx],
+                        buf.granulation,
+                        buf.diffusivity,
+                        opq,
+                        wg,
+                    );
+                }
+            }
+        }
+    }
+    r
+}
+
+const HALO_W: usize = TILE_SIZE + 2;
+const HALO_LEN: usize = HALO_W * HALO_W;
+
+/// 紧凑 66×66 瓦片只读快照（总大小约 ~115KB，L2 缓存友好）。
+struct TileHaloInput {
+    coord: TileCoord,
+    water: [f32; HALO_LEN],
+    pigment_mass: [f32; HALO_LEN],
+    pigment_r: [f32; HALO_LEN],
+    pigment_g: [f32; HALO_LEN],
+    pigment_b: [f32; HALO_LEN],
+    granulation: [u8; HALO_LEN],
+    diffusivity: [u8; HALO_LEN],
+    opaque_weight: [u8; HALO_LEN],
+    wet_gate: [u8; HALO_LEN],
+    alum: [u8; HALO_LEN],
+}
+
+struct TileStepOutput {
+    coord: TileCoord,
+    fluid: InkFluidTile,
+    fix_dm: Vec<(u16, f32, f32, f32, f32, f32)>,
+}
+
+fn build_tile_halo(
+    layer: &LayerXuanState,
+    coord: TileCoord,
+    canvas_w: u32,
+    canvas_h: u32,
+) -> TileHaloInput {
+    let mut inp = TileHaloInput {
+        coord,
+        water: [0.0; HALO_LEN],
+        pigment_mass: [0.0; HALO_LEN],
+        pigment_r: [0.0; HALO_LEN],
+        pigment_g: [0.0; HALO_LEN],
+        pigment_b: [0.0; HALO_LEN],
+        granulation: [46; HALO_LEN],
+        diffusivity: [158; HALO_LEN],
+        opaque_weight: [0; HALO_LEN],
+        wet_gate: [0; HALO_LEN],
+        alum: [0; HALO_LEN],
+    };
+
+    let (ox, oy) = coord.origin_px();
+    let cw = canvas_w as i32;
+    let ch = canvas_h as i32;
+
+    // 1) 中心 64×64 直接按行 slice 拷贝（极速 memcpy！）
+    if let Some(center) = layer.fluid_tiles.get(coord) {
+        for ly in 0..TILE_SIZE {
+            let src = ly * TILE_SIZE;
+            let dst = (ly + 1) * HALO_W + 1;
+            inp.water[dst..dst + TILE_SIZE].copy_from_slice(&center.water[src..src + TILE_SIZE]);
+            inp.pigment_mass[dst..dst + TILE_SIZE]
+                .copy_from_slice(&center.pigment_mass[src..src + TILE_SIZE]);
+            inp.pigment_r[dst..dst + TILE_SIZE]
+                .copy_from_slice(&center.pigment_r[src..src + TILE_SIZE]);
+            inp.pigment_g[dst..dst + TILE_SIZE]
+                .copy_from_slice(&center.pigment_g[src..src + TILE_SIZE]);
+            inp.pigment_b[dst..dst + TILE_SIZE]
+                .copy_from_slice(&center.pigment_b[src..src + TILE_SIZE]);
+            inp.granulation[dst..dst + TILE_SIZE]
+                .copy_from_slice(&center.granulation[src..src + TILE_SIZE]);
+            inp.diffusivity[dst..dst + TILE_SIZE]
+                .copy_from_slice(&center.diffusivity[src..src + TILE_SIZE]);
+            inp.opaque_weight[dst..dst + TILE_SIZE]
+                .copy_from_slice(&center.opaque_weight[src..src + TILE_SIZE]);
+            inp.wet_gate[dst..dst + TILE_SIZE]
+                .copy_from_slice(&center.wet_gate_strength[src..src + TILE_SIZE]);
+        }
+    }
+    if let Some(at) = layer.alum_tiles.get(coord) {
+        for ly in 0..TILE_SIZE {
+            let src = ly * TILE_SIZE;
+            let dst = (ly + 1) * HALO_W + 1;
+            inp.alum[dst..dst + TILE_SIZE].copy_from_slice(&at.mask[src..src + TILE_SIZE]);
+        }
+    }
+
+    // 2) 仅拷贝 1px 外圈（260 像素）的邻域数据 + 画布越界阻流壁
+    let copy_one =
+        |inp: &mut TileHaloInput, hidx: usize, nc: TileCoord, tidx: usize, gx: i32, gy: i32| {
+            if gx < 0 || gy < 0 || gx >= cw || gy >= ch {
+                inp.alum[hidx] = 255;
+                return;
+            }
+            if let Some(ft) = layer.fluid_tiles.get(nc) {
+                inp.water[hidx] = ft.water[tidx];
+                inp.pigment_mass[hidx] = ft.pigment_mass[tidx];
+                inp.pigment_r[hidx] = ft.pigment_r[tidx];
+                inp.pigment_g[hidx] = ft.pigment_g[tidx];
+                inp.pigment_b[hidx] = ft.pigment_b[tidx];
+                inp.granulation[hidx] = ft.granulation[tidx];
+                inp.diffusivity[hidx] = ft.diffusivity[tidx];
+                inp.opaque_weight[hidx] = ft.opaque_weight[tidx];
+                inp.wet_gate[hidx] = ft.wet_gate_strength[tidx];
+            }
+            if let Some(at) = layer.alum_tiles.get(nc) {
+                inp.alum[hidx] = at.mask[tidx];
+            }
+        };
+
+    // 上下边（含 4 角）
+    for hx in 0..HALO_W {
+        let gx = ox + hx as i32 - 1;
+        let (dx, lx) = if hx == 0 {
+            (-1, TILE_SIZE - 1)
+        } else if hx == HALO_W - 1 {
+            (1, 0)
+        } else {
+            (0, hx - 1)
+        };
+        copy_one(
+            &mut inp,
+            hx,
+            TileCoord::new(coord.tx + dx, coord.ty - 1),
+            (TILE_SIZE - 1) * TILE_SIZE + lx,
+            gx,
+            oy - 1,
+        );
+        copy_one(
+            &mut inp,
+            (HALO_W - 1) * HALO_W + hx,
+            TileCoord::new(coord.tx + dx, coord.ty + 1),
+            lx,
+            gx,
+            oy + TILE_SIZE as i32,
+        );
+    }
+    // 左右边（不含已处理的 4 角）
+    for hy in 1..HALO_W - 1 {
+        let gy = oy + hy as i32 - 1;
+        let ly = hy - 1;
+        copy_one(
+            &mut inp,
+            hy * HALO_W,
+            TileCoord::new(coord.tx - 1, coord.ty),
+            ly * TILE_SIZE + (TILE_SIZE - 1),
+            ox - 1,
+            gy,
+        );
+        copy_one(
+            &mut inp,
+            hy * HALO_W + (HALO_W - 1),
+            TileCoord::new(coord.tx + 1, coord.ty),
+            ly * TILE_SIZE,
+            ox + TILE_SIZE as i32,
+            gy,
+        );
+    }
+    // 若中心瓦片右/下越过画布边界，标为阻流壁
+    if ox + TILE_SIZE as i32 > cw || oy + TILE_SIZE as i32 > ch {
+        for ly in 0..TILE_SIZE {
+            let gy = oy + ly as i32;
+            let row = (ly + 1) * HALO_W + 1;
+            for lx in 0..TILE_SIZE {
+                let gx = ox + lx as i32;
+                if gx >= cw || gy >= ch {
+                    inp.alum[row + lx] = 255;
+                }
+            }
+        }
+    }
+
+    inp
+}
+
+const NB8: [(isize, isize, f32); 8] = [
+    (-1, 0, 1.0),
+    (1, 0, 1.0),
+    (0, -1, 1.0),
+    (0, 1, 1.0),
+    (-1, -1, 0.55),
+    (1, -1, 0.55),
+    (-1, 1, 0.55),
+    (1, 1, 0.55),
+];
+
+/// 单瓦片双相渗流 + 蒸发 + 颗粒凹谷沉降核（纯函数，可无锁并行，100% 确定性）。
+fn step_single_tile(
+    inp: &TileHaloInput,
+    spec: &PaperSubstrateSpec,
+    seed: u64,
+    params: &FluidStepParams,
+) -> TileStepOutput {
+    let (ox, oy) = inp.coord.origin_px();
+    let tau_cap = spec.capillary_thresh;
+    let dt = params.dt.clamp(0.05, 0.45);
+    let aniso = spec.fiber_anisotropy.clamp(0.0, 1.0);
+    let evap = spec.evap_rate * (dt * 4.0);
+    let absorb_base = spec.absorb_rate * (dt * 4.0);
+    let k_dt = dt * 0.92;
+
+    // 1. 按 4×4 低频块预计算 17×17 纤维主轴余弦/正弦（减少 16x 三角运算！）
+    const COARSE_W: usize = 17;
+    let mut cos_c = [1.0f32; COARSE_W * COARSE_W];
+    let mut sin_c = [0.0f32; COARSE_W * COARSE_W];
+    for cy in 0..COARSE_W {
+        let gy = (oy + (cy as i32) * 4) as f32 * 0.06;
+        let row = cy * COARSE_W;
+        for cx in 0..COARSE_W {
+            let gx = (ox + (cx as i32) * 4) as f32 * 0.06;
+            let ang = value_noise_2d(gx, gy, seed ^ 0x3141_5926) * core::f32::consts::PI;
+            cos_c[row + cx] = libm::cosf(ang);
+            sin_c[row + cx] = libm::sinf(ang);
+        }
+    }
+
+    // 2. 预计算含水单元的 CFL 守恒总流出缩放因子（同时记录含水行，跳过全干行）
+    let mut out_scale = [1.0f32; HALO_LEN];
+    let mut row_wet = [false; HALO_W];
+    for (hy, wet_flag) in row_wet.iter_mut().enumerate() {
+        let row = hy * HALO_W;
+        let cy = (hy >> 2).min(COARSE_W - 1) * COARSE_W;
+        let mut any_w = false;
+        for hx in 0..HALO_W {
+            let idx = row + hx;
+            let wi = inp.water[idx];
+            if wi <= tau_cap + 1e-5 {
+                continue;
+            }
+            any_w = true;
+            let cidx = cy + (hx >> 2).min(COARSE_W - 1);
+            let ca = cos_c[cidx];
+            let sa = sin_c[cidx];
+            let mut sum_jw = 0.0f32;
+            for &(dx, dy, w_nb) in &NB8 {
+                let nx = hx as isize + dx;
+                let ny = hy as isize + dy;
+                if nx < 0 || ny < 0 || nx >= HALO_W as isize || ny >= HALO_W as isize {
+                    continue;
+                }
+                let nidx = ny as usize * HALO_W + nx as usize;
+                let diff = wi - inp.water[nidx] - tau_cap;
+                if diff <= 0.0 {
+                    continue;
+                }
+                let resist = 1.0 - u8_to_f32(inp.alum[nidx]);
+                if resist <= 1e-4 {
+                    continue;
+                }
+                let inv_l = if dx != 0 && dy != 0 {
+                    0.707_106_77
+                } else {
+                    1.0
+                };
+                let align = ((dx as f32 * ca + dy as f32 * sa) * inv_l).abs();
+                let k_fiber = 1.0 - aniso * 0.42 + aniso * 0.82 * align;
+                sum_jw += diff * k_fiber * resist * w_nb * k_dt;
+            }
+            let max_out = wi * 0.78;
+            if sum_jw > max_out && sum_jw > 1e-6 {
+                out_scale[idx] = max_out / sum_jw;
+            }
+        }
+        *wet_flag = any_w;
+    }
+
+    let mut out_fluid = InkFluidTile::default();
+    let mut fix_dm: Vec<(u16, f32, f32, f32, f32, f32)> = Vec::with_capacity(256);
+
+    for ly in 0..TILE_SIZE {
+        let hy = ly + 1;
+        if !row_wet[hy - 1] && !row_wet[hy] && !row_wet[hy + 1] {
+            continue;
+        }
+        let h_row = hy * HALO_W;
+        let t_row = ly * TILE_SIZE;
+        let gy = oy + ly as i32;
+        let cy_row = (hy >> 2).min(COARSE_W - 1) * COARSE_W;
+
+        for lx in 0..TILE_SIZE {
+            let hx = lx + 1;
+            let hidx = h_row + hx;
+            let tidx = t_row + lx;
+
+            let alum_u8 = inp.alum[hidx];
+            if alum_u8 == 255 {
+                continue;
+            }
+            let wi = inp.water[hidx];
+            let mi = inp.pigment_mass[hidx];
+            if wi <= 1e-5
+                && mi <= 1e-5
+                && inp.water[hidx - 1] <= tau_cap
+                && inp.water[hidx + 1] <= tau_cap
+                && inp.water[hidx - HALO_W] <= tau_cap
+                && inp.water[hidx + HALO_W] <= tau_cap
+                && inp.water[hidx - HALO_W - 1] <= tau_cap
+                && inp.water[hidx - HALO_W + 1] <= tau_cap
+                && inp.water[hidx + HALO_W - 1] <= tau_cap
+                && inp.water[hidx + HALO_W + 1] <= tau_cap
+            {
+                continue;
+            }
+
+            let resist_i = 1.0 - u8_to_f32(alum_u8);
+            let cidx_i = cy_row + (hx >> 2).min(COARSE_W - 1);
+            let ca_i = cos_c[cidx_i];
+            let sa_i = sin_c[cidx_i];
+            let scale_i = out_scale[hidx];
+            let conc_i = if wi > 1e-4 { mi / (wi + 1e-4) } else { 0.0 };
+            let gamma_i = u8_to_f32(inp.diffusivity[hidx]);
+            let wg_i = u8_to_f32(inp.wet_gate[hidx]);
+
+            let mut net_w = wi;
+            let mut out_m = 0.0f32;
+            let mut in_m = 0.0f32;
+            let mut in_r = 0.0f32;
+            let mut in_g = 0.0f32;
+            let mut in_b = 0.0f32;
+            let mut in_gran = 0.0f32;
+            let mut in_diff = 0.0f32;
+            let mut in_opq = 0.0f32;
+            let mut in_wg = 0.0f32;
+            let mut dry_nb_count = 0u8;
+
+            for &(dx, dy, w_nb) in &NB8 {
+                let nhx = (hx as isize + dx) as usize;
+                let nhy = (hy as isize + dy) as usize;
+                let nidx = nhy * HALO_W + nhx;
+                let wj = inp.water[nidx];
+                if wj < 0.02 {
+                    dry_nb_count += 1;
+                }
+                let inv_l = if dx != 0 && dy != 0 {
+                    0.707_106_77
+                } else {
+                    1.0
+                };
+
+                if wi > wj + tau_cap {
+                    let resist_j = 1.0 - u8_to_f32(inp.alum[nidx]);
+                    if resist_j > 1e-4 {
+                        let align = ((dx as f32 * ca_i + dy as f32 * sa_i) * inv_l).abs();
+                        let k_fiber = 1.0 - aniso * 0.42 + aniso * 0.82 * align;
+                        let jw = (wi - wj - tau_cap) * k_fiber * resist_j * w_nb * k_dt * scale_i;
+                        net_w -= jw;
+                        if mi > 1e-5 {
+                            let gate = if wg_i > 0.01 {
+                                let g = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wj);
+                                1.0 - wg_i + wg_i * g
+                            } else {
+                                1.0
+                            };
+                            let sieve = smoothstep(0.01, 0.08 + (1.0 - gamma_i) * 0.18, wj);
+                            let pomo_boost = if wg_i > 0.5 && wj > params.wet_gate_hi {
+                                1.35
+                            } else {
+                                1.0
+                            };
+                            let jp =
+                                (jw * conc_i * gamma_i * gate * sieve * pomo_boost).min(mi * 0.22);
+                            out_m += jp;
+                        }
+                    }
+                }
+
+                if wj > wi + tau_cap && resist_i > 1e-4 {
+                    let cidx_j =
+                        (nhy >> 2).min(COARSE_W - 1) * COARSE_W + (nhx >> 2).min(COARSE_W - 1);
+                    let ca_j = cos_c[cidx_j];
+                    let sa_j = sin_c[cidx_j];
+                    let align = (((-dx) as f32 * ca_j + (-dy) as f32 * sa_j) * inv_l).abs();
+                    let k_fiber = 1.0 - aniso * 0.42 + aniso * 0.82 * align;
+                    let jw =
+                        (wj - wi - tau_cap) * k_fiber * resist_i * w_nb * k_dt * out_scale[nidx];
+                    net_w += jw;
+                    let mj = inp.pigment_mass[nidx];
+                    if mj > 1e-5 {
+                        let wg_j = u8_to_f32(inp.wet_gate[nidx]);
+                        let gate = if wg_j > 0.01 {
+                            let g = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wi);
+                            1.0 - wg_j + wg_j * g
+                        } else {
+                            1.0
+                        };
+                        let conc_j = mj / (wj + 1e-4);
+                        let gamma_j = u8_to_f32(inp.diffusivity[nidx]);
+                        let sieve = smoothstep(0.01, 0.08 + (1.0 - gamma_j) * 0.18, wi);
+                        let pomo_boost = if wg_j > 0.5 && wi > params.wet_gate_hi {
+                            1.35
+                        } else {
+                            1.0
+                        };
+                        let jp = (jw * conc_j * gamma_j * gate * sieve * pomo_boost).min(mj * 0.22);
+                        if jp > 1e-6 {
+                            in_m += jp;
+                            in_r += inp.pigment_r[nidx] * jp;
+                            in_g += inp.pigment_g[nidx] * jp;
+                            in_b += inp.pigment_b[nidx] * jp;
+                            in_gran += u8_to_f32(inp.granulation[nidx]) * jp;
+                            in_diff += gamma_j * jp;
+                            in_opq += u8_to_f32(inp.opaque_weight[nidx]) * jp;
+                            in_wg = in_wg.max(wg_j);
+                        }
+                    }
+                }
+            }
+
+            let rem_m = (mi - out_m).max(0.0);
+            let total_m = rem_m + in_m;
+            if net_w <= 1e-5 && total_m <= 1e-5 {
+                continue;
+            }
+
+            let (pr, pg, pb, gran, diff, opq, wg) = if total_m > 1e-6 {
+                let inv = 1.0 / total_m;
+                (
+                    (inp.pigment_r[hidx] * rem_m + in_r) * inv,
+                    (inp.pigment_g[hidx] * rem_m + in_g) * inv,
+                    (inp.pigment_b[hidx] * rem_m + in_b) * inv,
+                    (u8_to_f32(inp.granulation[hidx]) * rem_m + in_gran) * inv,
+                    (gamma_i * rem_m + in_diff) * inv,
+                    (u8_to_f32(inp.opaque_weight[hidx]) * rem_m + in_opq) * inv,
+                    wg_i.max(in_wg),
+                )
+            } else {
+                (0.0, 0.0, 0.0, 0.18, 0.62, 0.0, 0.0)
+            };
+
+            let after_evap_w = (net_w - evap).clamp(0.0, 1.5);
+            let mut surf_m = total_m;
+            if total_m > 1e-5 {
+                let gx = ox + lx as i32;
+                let paper_h = sample_paper_height(gx, gy, spec, seed);
+                let valley_boost = 1.0 + gran * 2.2 * (1.0 - paper_h);
+                let rim_boost = if (2..=6).contains(&dry_nb_count) {
+                    1.0 + params.coffee_ring_strength * (dry_nb_count as f32 * 0.25)
+                } else {
+                    1.0
+                };
+                let absorb_frac = if after_evap_w < DRY_WATER_THRESHOLD {
+                    1.0
+                } else {
+                    (absorb_base * valley_boost * rim_boost).clamp(0.01, 0.85)
+                };
+                let dm = total_m * absorb_frac;
+                surf_m = (total_m - dm).max(0.0);
+                if dm > 1e-6 {
+                    fix_dm.push((tidx as u16, dm, pr, pg, pb, opq));
+                }
+            }
+
+            if after_evap_w > 1e-5 || surf_m > 1e-5 {
+                out_fluid.water[tidx] = after_evap_w;
+                out_fluid.pigment_mass[tidx] = surf_m;
+                out_fluid.pigment_r[tidx] = pr;
+                out_fluid.pigment_g[tidx] = pg;
+                out_fluid.pigment_b[tidx] = pb;
+                out_fluid.granulation[tidx] = f32_to_u8(gran);
+                out_fluid.diffusivity[tidx] = f32_to_u8(diff);
+                out_fluid.opaque_weight[tidx] = f32_to_u8(opq);
+                out_fluid.wet_gate_strength[tidx] = f32_to_u8(wg);
+                if after_evap_w > out_fluid.max_water {
+                    out_fluid.max_water = after_evap_w;
+                }
+            }
+        }
+    }
+
+    TileStepOutput {
+        coord: inp.coord,
+        fluid: out_fluid,
+        fix_dm,
+    }
+}
+
+/// 将图层的活跃流体瓦片向前推进 `substeps` 步（支持可选 `roi` 局部区域加速）。
+pub fn step_layer_fluid(
+    layer: &mut LayerXuanState,
+    canvas_w: u32,
+    canvas_h: u32,
+    substeps: usize,
+    params: &FluidStepParams,
+) -> (PixelRect, usize) {
+    step_layer_fluid_scoped(layer, canvas_w, canvas_h, substeps, params, None)
+}
+
+/// 局部区域受限推进（单笔提交时仅演化本笔周边瓦片，避免 400 笔时重复步进远端已存在瓦片）。
+pub fn step_layer_fluid_scoped(
+    layer: &mut LayerXuanState,
+    canvas_w: u32,
+    canvas_h: u32,
+    substeps: usize,
+    params: &FluidStepParams,
+    roi: Option<PixelRect>,
+) -> (PixelRect, usize) {
+    let mut dirty = PixelRect::empty();
+    let mut reclaimed = 0usize;
+    let max_tx = (canvas_w as i32 - 1).div_euclid(TILE_SIZE as i32);
+    let max_ty = (canvas_h as i32 - 1).div_euclid(TILE_SIZE as i32);
+    let roi_tiles = roi.map(|r| {
+        let tx0 = (r.x0.div_euclid(TILE_SIZE as i32) - 1).max(0);
+        let ty0 = (r.y0.div_euclid(TILE_SIZE as i32) - 1).max(0);
+        let tx1 = ((r.x1 - 1).div_euclid(TILE_SIZE as i32) + 1).min(max_tx);
+        let ty1 = ((r.y1 - 1).div_euclid(TILE_SIZE as i32) + 1).min(max_ty);
+        (tx0, ty0, tx1, ty1)
+    });
+
+    for _ in 0..substeps {
+        if layer.fluid_tiles.is_empty() {
+            break;
+        }
+        let wake_thresh = layer.spec.capillary_thresh + 0.005;
+        let mut work_coords: BTreeSet<TileCoord> = BTreeSet::new();
+        for (coord, tile) in layer.fluid_tiles.iter() {
+            if let Some((tx0, ty0, tx1, ty1)) = roi_tiles {
+                if coord.tx < tx0 || coord.tx > tx1 || coord.ty < ty0 || coord.ty > ty1 {
+                    continue;
+                }
+            }
+            work_coords.insert(coord);
+            if tile.max_water > wake_thresh {
+                let (wl, wr, wt, wb) = tile.border_wet_flags(wake_thresh);
+                if wl && coord.tx > 0 {
+                    work_coords.insert(TileCoord::new(coord.tx - 1, coord.ty));
+                }
+                if wr && coord.tx < max_tx {
+                    work_coords.insert(TileCoord::new(coord.tx + 1, coord.ty));
+                }
+                if wt && coord.ty > 0 {
+                    work_coords.insert(TileCoord::new(coord.tx, coord.ty - 1));
+                }
+                if wb && coord.ty < max_ty {
+                    work_coords.insert(TileCoord::new(coord.tx, coord.ty + 1));
+                }
+                if wl && wt && coord.tx > 0 && coord.ty > 0 {
+                    work_coords.insert(TileCoord::new(coord.tx - 1, coord.ty - 1));
+                }
+                if wr && wt && coord.tx < max_tx && coord.ty > 0 {
+                    work_coords.insert(TileCoord::new(coord.tx + 1, coord.ty - 1));
+                }
+                if wl && wb && coord.tx > 0 && coord.ty < max_ty {
+                    work_coords.insert(TileCoord::new(coord.tx - 1, coord.ty + 1));
+                }
+                if wr && wb && coord.tx < max_tx && coord.ty < max_ty {
+                    work_coords.insert(TileCoord::new(coord.tx + 1, coord.ty + 1));
+                }
+            }
+        }
+        if work_coords.is_empty() {
+            break;
+        }
+
+        let inputs: Vec<TileHaloInput> = work_coords
+            .iter()
+            .map(|&c| build_tile_halo(layer, c, canvas_w, canvas_h))
+            .collect();
+
+        let spec = layer.spec;
+        let seed = layer.seed;
+
+        #[cfg(feature = "parallel")]
+        let outputs: Vec<TileStepOutput> = if inputs.len() >= 4 {
+            inputs
+                .par_iter()
+                .map(|inp| step_single_tile(inp, &spec, seed, params))
+                .collect()
+        } else {
+            inputs
+                .iter()
+                .map(|inp| step_single_tile(inp, &spec, seed, params))
+                .collect()
+        };
+
+        #[cfg(not(feature = "parallel"))]
+        let outputs: Vec<TileStepOutput> = inputs
+            .iter()
+            .map(|inp| step_single_tile(inp, &spec, seed, params))
+            .collect();
+
+        for out in outputs {
+            if !out.fix_dm.is_empty() {
+                let ft = layer
+                    .fixture_tiles
+                    .get_or_insert_with(out.coord, FixtureTile::default);
+                for (idx, dm, r, g, b, opq) in out.fix_dm {
+                    ft.deposit_fixed(idx as usize, dm, r, g, b, opq);
+                }
+                dirty = dirty.union(PixelRect::from_tile(out.coord));
+            }
+            if out.fluid.max_water >= DRY_WATER_THRESHOLD {
+                layer.fluid_tiles.insert(out.coord, out.fluid);
+                dirty = dirty.union(PixelRect::from_tile(out.coord));
+            } else {
+                let any_rem = out.fluid.pigment_mass.iter().any(|&m| m > 1e-5);
+                if any_rem {
+                    let ft = layer
+                        .fixture_tiles
+                        .get_or_insert_with(out.coord, FixtureTile::default);
+                    for i in 0..TILE_PIXELS {
+                        let m = out.fluid.pigment_mass[i];
+                        if m > 1e-5 {
+                            ft.deposit_fixed(
+                                i,
+                                m,
+                                out.fluid.pigment_r[i],
+                                out.fluid.pigment_g[i],
+                                out.fluid.pigment_b[i],
+                                u8_to_f32(out.fluid.opaque_weight[i]),
+                            );
+                        }
+                    }
+                    dirty = dirty.union(PixelRect::from_tile(out.coord));
+                }
+                if layer.fluid_tiles.remove(out.coord).is_some() {
+                    reclaimed += 1;
+                }
+            }
+        }
+    }
+
+    (dirty.clamp_to_canvas(canvas_w, canvas_h), reclaimed)
+}
+
+/// 强制将图层全部剩余活跃湿墨演化至彻底干透并回收所有流体瓦片。
+pub fn dry_layer_completely(
+    layer: &mut LayerXuanState,
+    canvas_w: u32,
+    canvas_h: u32,
+    params: &FluidStepParams,
+    max_steps: usize,
+) -> (PixelRect, usize) {
+    let mut dirty = PixelRect::empty();
+    let mut total_reclaimed = 0usize;
+    for _ in 0..max_steps {
+        if layer.fluid_tiles.is_empty() {
+            break;
+        }
+        let (d, rec) = step_layer_fluid(layer, canvas_w, canvas_h, 1, params);
+        dirty = dirty.union(d);
+        total_reclaimed += rec;
+    }
+    let remaining_coords: Vec<TileCoord> = layer.fluid_tiles.keys().collect();
+    for coord in remaining_coords {
+        if let Some(tile) = layer.fluid_tiles.remove(coord) {
+            let ft = layer
+                .fixture_tiles
+                .get_or_insert_with(coord, FixtureTile::default);
+            for i in 0..TILE_PIXELS {
+                let m = tile.pigment_mass[i];
+                if m > 1e-5 {
+                    ft.deposit_fixed(
+                        i,
+                        m,
+                        tile.pigment_r[i],
+                        tile.pigment_g[i],
+                        tile.pigment_b[i],
+                        u8_to_f32(tile.opaque_weight[i]),
+                    );
+                }
+            }
+            dirty = dirty.union(PixelRect::from_tile(coord));
+            total_reclaimed += 1;
+        }
+    }
+    (dirty.clamp_to_canvas(canvas_w, canvas_h), total_reclaimed)
+}
+
+/// 当活跃湿瓦片数超过上限 `max_active` 时，将最早未触及的旧湿瓦片自动固着入底层纤维并释放，
+/// 确保千笔长卷常驻内存严格受控（单文档远低于 48MB 红线）。
+pub fn hibernate_excess_fluid_tiles(layer: &mut LayerXuanState, max_active: usize) -> usize {
+    if layer.fluid_tiles.len() <= max_active {
+        return 0;
+    }
+    let to_drop = layer.fluid_tiles.len() - max_active;
+    let mut ranked: Vec<(u64, TileCoord)> = layer
+        .fluid_tiles
+        .iter()
+        .map(|(c, t)| (t.last_touched_seq, c))
+        .collect();
+    ranked.sort_unstable_by_key(|&(seq, coord)| (seq, coord));
+    let mut reclaimed = 0usize;
+    for &(_, coord) in ranked.iter().take(to_drop) {
+        if let Some(tile) = layer.fluid_tiles.remove(coord) {
+            let ft = layer
+                .fixture_tiles
+                .get_or_insert_with(coord, FixtureTile::default);
+            for i in 0..TILE_PIXELS {
+                let m = tile.pigment_mass[i];
+                if m > 1e-5 {
+                    ft.deposit_fixed(
+                        i,
+                        m,
+                        tile.pigment_r[i],
+                        tile.pigment_g[i],
+                        tile.pigment_b[i],
+                        u8_to_f32(tile.opaque_weight[i]),
+                    );
+                }
+            }
+            reclaimed += 1;
+        }
+    }
+    reclaimed
+}

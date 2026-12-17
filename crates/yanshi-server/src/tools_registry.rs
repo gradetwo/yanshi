@@ -28,7 +28,7 @@ const IMPORT_IMAGE_PARAMS: &[ParamSpec] = &[
     param!("raw_options", Object, false, "仅当 bitmap 是 RAW 源（mime image/x-yanshi-rawsrc）时可用：展开参数 {wb: as_shot|auto（缺省 as_shot）, demosaic: malvar|bilinear（缺省 malvar）, pre_exposure_ev: -4..4（缺省 0，不 clamp、越界报错）, lens_correction: off|auto（缺省 off，D5 定版；auto = 文件自带校正逐项优先 + Lensfun 库匹配）, lens_override: string|null（手动点名镜头库中的镜头，查无此镜报错）, highlight_recovery: chroma|floor（缺省 chroma 真色度恢复，floor = 第三包保底机制）, tone: off|standard（缺省 standard，显影期基调曲线；off = 现行零调整链）, tone_strength: 0..1（缺省 1.0，越界报错、不 clamp；tone=off 时忽略）}；给到非 RAW blob 报错"),
 ];
 
-/// 核心层 151 个 + 扩展组中已实现的工具（10.2）。
+/// 核心层 153 个 + 扩展组中已实现的工具（10.2）。
 pub const ALL_TOOLS: &[ToolSpec] = &[
     tool!("get_document", Core, false, "读取文档元信息与统计（尺寸、head、图层/对象数、渲染水位、文档级缩略图）。**缩略图是一份缓存**：落后于 head 时会**当场重建**再返回 —— 所以「要一张最新的文档缩略图」就用它（`wait_for_render=true` 不承诺缩略图是新的，只承诺这一笔的渲染完成了）。回执另带提示字段（只加信息，不改读哪个文档）：`session_doc_id` = 本次读的会话当前文档（即 `doc_id`）；`documents` / `documents_count` = 与 `list_documents` 同口径的全部文档清单（doc_id、宽高、层数、存活对象数，含磁盘上未打开的文档）—— 续画前先核对这份清单，别只凭缺省文档画", &[param!("preview_size", Any, false, "缩略图档位 64/128/256 或 false 跳过（缺省 256）")]),
     tool!("set_anchor", Core, true, "**★ 在文档里钉死一个命名锚点 ★**（真机报告 2026-10-15：解决跨会话「错位」✓）。起稿阶段把关键点定死（left_eye／right_eye／nose_tip／mouth_left…✓），之后**每个新会话**（以及**重启之后** ✓）都用 `get_anchors` 读回**同一组坐标** ✓，**不许重新估算** ✗ —— 那正是草稿层与彩色层对不齐的根因 ✓（用户已实测：MCP 坐标系本身没有问题 ✓）。**锚点存在文档里** ⇒ 随原子日志持久化 ✓ ⇒ 清 `/tmp`、换 session、重启服务都**不丢** ✓。同名再设 = **覆盖** ✓（改主意时直接覆盖，不必先删 ✓）。", &[
@@ -959,6 +959,12 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("stroke_accum_mode", String, false, "单笔内部 dab 叠加模式：default（默认 src-over）/ max_then_composite（单笔湿墨缓冲 max 合并，消除起收笔与转角自叠黑疙瘩）"),
             param!("blend_mode", String, false, "笔触落入图层的混合模式：src_over（默认）/ ink_multiply（透明水墨光学吸收正片叠底，淡墨叠黑墨不泛灰打洞）"),
             param!("corner_pivot_flare", Number, false, "毛笔顿挫转锋方折强度（0..1，默认 0）：在折角 >35° 处自动生成外角方折顿笔肩部"),
+            param!("bristle_physics", Boolean, false, "启用 V4 稀疏 64×64 瓦片 3D 弹性笔毫 + 水烟双相毛细渗流物理管线"),
+            param!("use_reservoir", Boolean, false, "启用 V4 有状态笔肚蓄墨/耗墨状态机（配合 dip_ink，连写自动由焦浓渐淡枯并返回 reservoir_remaining）"),
+            param!("brush_slot", String, false, "V4 蓄墨器笔槽名（默认 primary，可为不同毛笔分别蓄墨）"),
+            param!("pigment_type", String, false, "V4 颜料物理属性（pine_soot / oil_soot / hua_qing / teng_huang / yan_zhi / shi_qing / shi_lv / zhu_sha / zhe_shi / hu_fen）"),
+            param!("medium_channel", String, false, "V4 介质通道：ink（默认水墨）/ alum（向不可见胶矾阻流层涂布防渗留白掩码）"),
+            param!("alum_strength", Number, false, "当 medium_channel=alum 时的胶矾防渗强度 0..1（默认 0.95）"),
         ]),
     tool!("hatch_region", Core, true, "原生排线/交叉排线区域填充：对给定 polygon 或 region 沿主角度（及可选交叉角度）自动生成带手腕弧度、压感起伏与有机抖动的原子 brush_stroke 排线组，原生支持撤销/重做与延时摄影。", &[
             param!("layer_id", String, true, "目标图层"),
@@ -1030,6 +1036,25 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("layer_id", String, false, "装裱目标图层（缺省自动新建 L_mount）"),
             param!("preview", Boolean, false, "是否返回缩略图"),
             param!("wait_for_render", Boolean, false, "是否同步等待渲染"),
+        ]),
+    tool!("dip_ink", Core, true, "国画 V4 有状态毛笔蘸墨：写入确定性 DipInk 原子，设定笔肚清水、笔肚淡墨、笔尖浓墨、双色与颜料物理属性（支持撤销回滚与连续挥毫自然耗墨）。", &[
+            param!("brush_slot", String, false, "笔槽标识（默认 primary）"),
+            param!("water_load", Number, false, "笔肚清水储备 0..1（默认 0.72）"),
+            param!("belly_ink", Number, false, "笔肚淡墨储备 0..1（默认 0.28）"),
+            param!("tip_ink", Number, false, "笔尖浓墨储备 0..1（默认 0.90）"),
+            param!("tip_color", Any, false, "笔尖主色（十六进制或 RGB 数组，默认 #0E0D0C）"),
+            param!("belly_color", Any, false, "笔肚底色（可与笔尖同色或色墨同蘸，默认同 tip_color）"),
+            param!("pigment_type", String, false, "颜料物理属性：pine_soot / oil_soot / hua_qing / shi_qing / shi_lv / zhu_sha / zhe_shi / hu_fen"),
+            param!("wipe_excess", Number, false, "掭笔刮去多余水分与浮墨比例 0..0.8（默认 0）"),
+        ]),
+    tool!("apply_alum", Core, true, "国画 V4 胶矾留白防渗掩码：写入确定性 ApplyAlum 原子，在图层不可见胶矾通道涂布阻流区域，后续水墨泼洒自动绕流留白（支持撤销回滚）。", &[
+            param!("layer_id", String, true, "目标图层 id"),
+            param!("points", Array, false, "胶矾涂布折线点 [[x,y],...]（与 region 二选一）"),
+            param!("region", Object, false, "胶矾涂布矩形区域 {x, y, w, h}（与 points 二选一）"),
+            param!("size", Number, false, "折线涂布直径像素（默认 32）"),
+            param!("radius", Number, false, "折线涂布半径像素（优先于 size）"),
+            param!("strength", Number, false, "胶矾防渗强度 0..1（默认 0.95，1.0 表示 100% 留白不渗入）"),
+            param!("paper_type", String, false, "纸张介质类型（默认 xuan_raw）"),
         ]),
     tool!("smart_fill", Core, true, "智能填充：一笔一笔画出带人味的排线填充，替代 fill_region 的塑料感。输入形状 + 主方向，自动生成平行排线（带方向抖动），每条线用 hand_tremor + pressure_shape 保证自然。三种模式：hatch（单向排线）、cross_hatch（交叉）、contour（沿轮廓收缩）。 **⇒ `cross_hatch` 的排线是**真的画出来了**（笔触分两组角度，实测 0° 与 140–150° 两个峰）；看不见排线通常不是几何问题，而是**笔刷的单笔 alpha 太低** ⇒ 多笔叠加后只剩平均色 ⇒ 要看见排线请用不透明笔（如 `100%_Opaque.myb`）或减少叠笔。", &[
             param!("shape", Object, true, "形状：{\"type\":\"rect\",\"x\":100,\"y\":100,\"w\":200,\"h\":150} 或 {\"type\":\"circle\",\"cx\":200,\"cy\":200,\"r\":80} 或 {\"type\":\"polygon\",\"points\":[[x,y],...]} 或 {\"type\":\"path\",\"d\":\"M…Z\"}（path 也可给 subpaths 数组；缺 type 但带 d/subpaths 时按 path 解析）；可选 \"holes\"（[[[x,y],...]] 或子形状数组）挖孔"),

@@ -40,7 +40,7 @@ pub(crate) use bail_invalid;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
-    /// 核心层：默认注册（151 个）。
+    /// 核心层：默认注册（153 个）。
     Core,
     /// 历史与检查点。
     History,
@@ -730,7 +730,7 @@ fn parse_non_negative(
 }
 
 impl ToolRegistry {
-    /// 核心层（默认注册，151 个）。
+    /// 核心层（默认注册，153 个）。
     pub fn core() -> Self {
         Self::with_profiles(&[Profile::Core])
     }
@@ -1743,6 +1743,8 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "wash_region" => write_wash_region(ctx, args),
         "stamp_seal" => write_stamp_seal(ctx, args),
         "chinese_mount" => write_chinese_mount(ctx, args),
+        "dip_ink" => write_dip_ink(ctx, args),
+        "apply_alum" => write_apply_alum(ctx, args),
         "list_fonts" => read_list_fonts(ctx, args),
         "fill" => write_draw(ctx, args, AtomKind::Fill),
         "erase" => write_draw(ctx, args, AtomKind::Erase),
@@ -2008,6 +2010,9 @@ mod tools_chinese_ink;
 mod tools_chinese_ink_ext;
 use tools_chinese_ink::*;
 use tools_chinese_ink_ext::*;
+#[path = "tools_chinese_ink_v4.rs"]
+mod tools_chinese_ink_v4;
+use tools_chinese_ink_v4::*;
 #[path = "tools_study.rs"]
 mod tools_study;
 use tools_study::*;

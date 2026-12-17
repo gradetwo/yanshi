@@ -2949,6 +2949,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "yanshi-ink-physics"
+version = "0.3.2"
+dependencies = [
+ "libm",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "yanshi-mcp"
 version = "0.3.2"
 dependencies = [
@@ -3058,6 +3068,7 @@ dependencies = [
  "ureq",
  "yanshi-core",
  "yanshi-heap",
+ "yanshi-ink-physics",
  "yanshi-medium-host",
  "yanshi-raw",
  "yanshi-render",
@@ -3072,6 +3083,7 @@ dependencies = [
  "anyhow",
  "serde_json",
  "yanshi-core",
+ "yanshi-ink-physics",
  "yanshi-render",
  "yanshi-server",
  "yanshi-wasm",
@@ -3089,6 +3101,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "yanshi-core",
  "yanshi-gpu",
+ "yanshi-ink-physics",
  "yanshi-render",
 ]
 

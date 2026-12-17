@@ -1327,6 +1327,9 @@ fn decide_smudge_split(
 }
 
 pub(super) fn write_brush_stroke(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    if let Some(v4_res) = try_execute_v4_physics_stroke(ctx, args) {
+        return v4_res;
+    }
     let anchor_mode = optional_str(args, "anchor_mode").unwrap_or_else(|| "data".to_owned());
     if anchor_mode != "data" {
         crate::tools::bail_invalid!("anchor_mode 只支持 data（缺省）—— {anchor_mode} 还没实现：dual（两张图：干净 ＋ 带 Overlay）需要额外的缩略图合成通道，已记录在需求文档 P1 #12" );

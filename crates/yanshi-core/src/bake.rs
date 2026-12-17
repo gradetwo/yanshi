@@ -152,6 +152,8 @@ pub fn is_bake_shell_kind(kind: AtomKind) -> bool {
         AtomKind::CreateLayer
             | AtomKind::ReorderLayers
             | AtomKind::SetBackground
+            | AtomKind::DipInk
+            | AtomKind::ApplyAlum
             | AtomKind::CreateSelection
             | AtomKind::UpdateSelection
             | AtomKind::CreateMask

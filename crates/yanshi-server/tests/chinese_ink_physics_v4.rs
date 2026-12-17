@@ -1,0 +1,253 @@
+//! 国画水墨物理引擎 V4 端到端集成测试：
+//! 覆盖 `dip_ink` 蓄墨耗墨、`undo_last` 状态回滚、`apply_alum` / `medium_channel="alum"` 胶矾留白、
+//! 重矿物质颜料沉降与 4K 画布稀疏瓦片 `< 48MB` 内存红线。
+
+use std::path::PathBuf;
+
+use serde_json::{json, Value};
+use yanshi_core::Bbox;
+use yanshi_server::tools::{ToolContext, ToolRegistry};
+use yanshi_server::{DocumentSettings, Workspace};
+
+fn assets_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .join("assets")
+}
+
+fn call_tool(ws: &mut Workspace, doc_id: &str, name: &str, args: &Value) -> Value {
+    let registry = ToolRegistry::full();
+    let mut ctx = ToolContext::new(ws, doc_id, "agent:test", "sess:ink_v4");
+    registry.call(&mut ctx, name, args)
+}
+
+fn setup_doc(w: u32, h: u32) -> (Workspace, String) {
+    let mut ws =
+        Workspace::in_memory(DocumentSettings::default()).with_assets_dir(Some(assets_dir()));
+    let created = call_tool(
+        &mut ws,
+        "init",
+        "new_document",
+        &json!({
+            "width": w,
+            "height": h,
+            "background": {"r": 0.9725, "g": 0.9608, "b": 0.9333, "a": 1.0}
+        }),
+    );
+    let doc_id = created["doc_id"]
+        .as_str()
+        .expect("doc_id from new_document")
+        .to_string();
+    let layer = call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "ink", "name": "水墨层"}),
+    );
+    assert_eq!(layer["ok"], true, "create_layer failed: {layer}");
+    (ws, doc_id)
+}
+
+#[test]
+fn v4_e2e_dip_ink_multi_stroke_reservoir_and_undo_last_rollback() {
+    let (mut ws, doc_id) = setup_doc(512, 256);
+
+    let dip = call_tool(
+        &mut ws,
+        &doc_id,
+        "dip_ink",
+        &json!({
+            "brush_slot": "primary",
+            "water_load": 0.80,
+            "belly_ink": 0.30,
+            "tip_ink": 0.95,
+            "tip_color": "#0E0D0C",
+            "belly_color": "#0E0D0C",
+            "pigment_type": "pine_soot"
+        }),
+    );
+    assert_eq!(dip["ok"], true, "dip_ink failed: {dip}");
+    let init_tip = dip["reservoir_remaining"]["tip_ink"].as_f64().unwrap();
+    assert!((init_tip - 0.95).abs() < 0.01);
+
+    let mut tips = vec![init_tip];
+    for i in 0..4 {
+        let y = 40.0 + i as f64 * 48.0;
+        let res = call_tool(
+            &mut ws,
+            &doc_id,
+            "brush_stroke",
+            &json!({
+                "layer_id": "ink",
+                "brush": "maobi-langhao",
+                "size": 24.0,
+                "points": [
+                    {"x": 40.0, "y": y, "pressure": 0.85, "tilt_x": 0.0, "tilt_y": 0.25},
+                    {"x": 460.0, "y": y, "pressure": 0.80, "tilt_x": 0.0, "tilt_y": 0.25}
+                ],
+                "bristle_physics": true,
+                "use_reservoir": true,
+                "brush_slot": "primary",
+                "paper_type": "xuan_raw",
+                "wait_for_render": true
+            }),
+        );
+        assert_eq!(res["ok"], true, "brush_stroke failed: {res}");
+        let t = res["reservoir_remaining"]["tip_ink"].as_f64().unwrap();
+        tips.push(t);
+    }
+    for w in tips.windows(2) {
+        assert!(w[1] < w[0], "连续挥毫蓄墨应单调递减: {tips:?}");
+    }
+
+    // 撤销最后 2 笔（回到第 2 笔结束后的蓄墨状态）
+    let undo = call_tool(&mut ws, &doc_id, "undo_last", &json!({"count": 2}));
+    assert_eq!(undo["ok"], true, "undo_last failed: {undo}");
+
+    // 再画第 3 笔，其耗墨后的 tip_ink 应与原第 3 笔一致（精确回滚，而非沿用第 4 笔余量！）
+    let after_undo_stroke = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "ink",
+            "brush": "maobi-langhao",
+            "size": 24.0,
+            "points": [
+                {"x": 40.0, "y": 136.0, "pressure": 0.85, "tilt_x": 0.0, "tilt_y": 0.25},
+                {"x": 460.0, "y": 136.0, "pressure": 0.80, "tilt_x": 0.0, "tilt_y": 0.25}
+            ],
+            "bristle_physics": true,
+            "use_reservoir": true,
+            "brush_slot": "primary",
+            "paper_type": "xuan_raw",
+            "wait_for_render": true
+        }),
+    );
+    assert_eq!(
+        after_undo_stroke["ok"], true,
+        "stroke after undo failed: {after_undo_stroke}"
+    );
+    let tip_after_undo = after_undo_stroke["reservoir_remaining"]["tip_ink"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        (tip_after_undo - tips[3]).abs() < 0.02,
+        "undo_last 回滚后蓄墨状态必须精确还原: tip_after_undo={tip_after_undo:.4}, expected≈{:.4}, history={tips:?}",
+        tips[3]
+    );
+}
+
+#[test]
+fn v4_e2e_apply_alum_and_medium_channel_resist_blocking() {
+    let (mut ws, doc_id) = setup_doc(256, 256);
+
+    // 1) 通过独立 apply_alum 工具涂布中心胶矾留白矩形
+    let alum = call_tool(
+        &mut ws,
+        &doc_id,
+        "apply_alum",
+        &json!({
+            "layer_id": "ink",
+            "region": {"x": 100, "y": 90, "w": 56, "h": 76},
+            "strength": 1.0,
+            "paper_type": "xuan_raw"
+        }),
+    );
+    assert_eq!(alum["ok"], true, "apply_alum failed: {alum}");
+
+    // 2) 通过 brush_stroke(medium_channel="alum") 额外涂布一笔胶矾
+    let alum2 = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "ink",
+            "brush": "maobi-jianhao",
+            "size": 24.0,
+            "points": [[60.0, 200.0], [180.0, 200.0]],
+            "medium_channel": "alum",
+            "alum_strength": 1.0
+        }),
+    );
+    assert_eq!(alum2["ok"], true, "medium_channel alum failed: {alum2}");
+
+    // 3) 用重矿物石青横扫整个画布（穿过胶矾区）
+    let stroke = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "ink",
+            "brush": "maobi-yanghao-wash",
+            "size": 44.0,
+            "color": "#2A5698",
+            "points": [
+                {"x": 30.0, "y": 128.0, "pressure": 0.9},
+                {"x": 226.0, "y": 128.0, "pressure": 0.9}
+            ],
+            "bristle_physics": true,
+            "pigment_type": "shi_qing",
+            "paper_type": "xuan_raw",
+            "wet_ink": {"water": 0.9, "evolve_steps": 8},
+            "wait_for_render": true
+        }),
+    );
+    assert_eq!(stroke["ok"], true, "mineral stroke failed: {stroke}");
+
+    let (rw, rh, rgba) = ws
+        .render_region_raw(&doc_id, Bbox::new(0.0, 0.0, 256.0, 256.0))
+        .expect("render");
+    assert_eq!((rw, rh), (256, 256));
+
+    let lum_at = |x: usize, y: usize| -> f64 {
+        let off = (y * 256 + x) * 4;
+        0.299 * f64::from(rgba[off])
+            + 0.587 * f64::from(rgba[off + 1])
+            + 0.114 * f64::from(rgba[off + 2])
+    };
+    let center_lum = lum_at(128, 128);
+    let left_lum = lum_at(64, 128);
+    let right_lum = lum_at(192, 128);
+    assert!(
+        center_lum > 240.0,
+        "胶矾保护区内部必须 100% 留白: center_lum={center_lum:.1}"
+    );
+    assert!(
+        left_lum < 200.0 && right_lum < 200.0,
+        "胶矾保护区两侧应正常着色: left_lum={left_lum:.1}, right_lum={right_lum:.1}"
+    );
+}
+
+#[test]
+fn v4_e2e_4k_canvas_rss_budget() {
+    let (mut ws, doc_id) = setup_doc(3840, 2160);
+    let res = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "ink",
+            "brush": "maobi-jianhao",
+            "size": 30.0,
+            "color": "#101010",
+            "points": [
+                {"x": 400.0, "y": 500.0, "pressure": 0.85},
+                {"x": 900.0, "y": 580.0, "pressure": 0.75}
+            ],
+            "bristle_physics": true,
+            "paper_type": "xuan_raw",
+            "wait_for_render": false
+        }),
+    );
+    assert_eq!(res["ok"], true, "4k stroke failed: {res}");
+    let mem_bytes = res["v4_physics"]["estimated_memory_bytes"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        mem_bytes < 48 * 1024 * 1024,
+        "4K 单文档物理瓦片常驻内存必须 < 48MB，实测 {mem_bytes} bytes"
+    );
+}

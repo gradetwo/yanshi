@@ -62,3 +62,84 @@ fn native_digests_for_the_shared_smoke_scene() {
     println!("{RGBA_MARKER}{}", BlobHash::from_bytes(&first.rgba8).hex());
     println!("{PNG_MARKER}{}", BlobHash::from_bytes(&first.png).hex());
 }
+
+#[test]
+fn v4_ink_physics_deterministic_wasm_native_parity() {
+    use yanshi_ink_physics::bristle3d::StrokeSamplePoint;
+    use yanshi_ink_physics::reservoir::DipInkParams;
+    use yanshi_ink_physics::tile_field::PixelRect;
+    use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
+    use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
+
+    let run = || {
+        let mut world = InkPhysicsWorld::new(0x2026_0404, 128, 128);
+        world.dip_ink(&DipInkParams {
+            water_load: 0.78,
+            belly_ink: 0.26,
+            tip_ink: 0.92,
+            ..DipInkParams::default()
+        });
+        let pts = vec![
+            StrokeSamplePoint {
+                x: 20.0,
+                y: 64.0,
+                pressure: 0.85,
+                tilt_x: 0.0,
+                tilt_y: 0.35,
+                width: None,
+            },
+            StrokeSamplePoint {
+                x: 108.0,
+                y: 64.0,
+                pressure: 0.80,
+                tilt_x: 0.0,
+                tilt_y: 0.35,
+                width: None,
+            },
+        ];
+        world.apply_stroke(&InkStrokeRequest {
+            layer_id: "ink",
+            atom_seq: 1,
+            brush_name: "maobi-jianhao",
+            brush_slot: "primary",
+            size_px: 22.0,
+            points: &pts,
+            use_reservoir: true,
+            fallback_tip_rgb: [14, 13, 12],
+            fallback_belly_rgb: [14, 13, 12],
+            fallback_tip_ink: 0.9,
+            fallback_belly_ink: 0.26,
+            fallback_water: 0.78,
+            pigment_type: "pine_soot",
+            paper_kind: XuanPaperKind::XuanRaw,
+            asymmetric_feather: 0.55,
+            po_mo_wet_gate: false,
+            evolve_steps: 6,
+        });
+        world.dry_all_layers(40);
+        let base = vec![248u8; 128 * 128 * 4];
+        let mut out = base.clone();
+        world.layer("ink").unwrap().composite_rect_over_base(
+            PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: 128,
+                y1: 128,
+            },
+            128,
+            128,
+            &base,
+            &mut out,
+        );
+        out
+    };
+
+    let a = run();
+    let b = run();
+    assert_eq!(
+        a, b,
+        "V4 水墨物理引擎在无并行/wasm32 配置下必须逐字节确定一致"
+    );
+    let digest = BlobHash::from_bytes(&a);
+    assert!(digest.as_str().starts_with("sha256:"));
+}

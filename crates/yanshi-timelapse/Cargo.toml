@@ -27,6 +27,7 @@ path = "src/main.rs"
 anyhow = "1"
 serde_json.workspace = true
 yanshi-core = { path = "../yanshi-core" }
+yanshi-ink-physics = { path = "../yanshi-ink-physics" }
 yanshi-render = { path = "../yanshi-render" }
 yanshi-server = { path = "../yanshi-server" }
 yanshi-wasm = { path = "../yanshi-wasm" }

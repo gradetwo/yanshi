@@ -498,6 +498,7 @@ fn plan_dirty_core<P: PreviousStateView>(
             DirtySet::whole_document(state, "bake_document 逐层替换图元（各层基底 Blob 换新）")
         }
         AtomKind::SetBackground => DirtySet::whole_document(state, "set_background 改变文档底色"),
+        AtomKind::DipInk | AtomKind::ApplyAlum => DirtySet::none(),
         AtomKind::ResizeCanvasBounds
         | AtomKind::ScaleCanvas
         | AtomKind::RotateCanvas

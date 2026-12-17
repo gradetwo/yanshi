@@ -641,7 +641,9 @@ impl IncrementalFolder {
             | AtomKind::Comment
             | AtomKind::Suggest
             | AtomKind::AcceptSuggestion
-            | AtomKind::RejectSuggestion => {
+            | AtomKind::RejectSuggestion
+            | AtomKind::DipInk
+            | AtomKind::ApplyAlum => {
                 return self.fold_append_revert_reapply_noop_metadata(log, base, atom, target);
             }
             AtomKind::SetProperty => {

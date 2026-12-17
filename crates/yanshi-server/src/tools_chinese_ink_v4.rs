@@ -1,0 +1,654 @@
+//! 国画水墨物理引擎 V4 MCP 工具桥接层：
+//! - `dip_ink`（写入 `AtomKind::DipInk`，支持确定性重放与 `undo_last` 回滚）
+//! - `apply_alum`（写入 `AtomKind::ApplyAlum`，涂布不可见胶矾防渗留白掩码）
+//! - `brush_stroke` V4 物理路径（`bristle_physics: true` / `use_reservoir: true` / `medium_channel: "alum"`）
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+use serde_json::{json, Value};
+use yanshi_core::{AtomKind, ErrorCode, ErrorContext, YanshiError};
+use yanshi_ink_physics::bristle3d::StrokeSamplePoint;
+use yanshi_ink_physics::pigment_alum::PigmentPhysicsSpec;
+use yanshi_ink_physics::reservoir::{BrushReservoirState, DipInkParams};
+use yanshi_ink_physics::tile_field::PixelRect;
+use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
+use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
+
+use super::*;
+
+struct CachedPhysicsDoc {
+    /// 最近同步时的活跃原子序列指纹（一旦发生 `undo_last` / `Revert` / `Reapply`，指纹即变并自动重建）。
+    active_fingerprint: u64,
+    world: InkPhysicsWorld,
+}
+
+fn physics_worlds() -> &'static Mutex<HashMap<String, CachedPhysicsDoc>> {
+    static WORLDS: OnceLock<Mutex<HashMap<String, CachedPhysicsDoc>>> = OnceLock::new();
+    WORLDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn hash_doc_seed(doc_id: &str) -> u64 {
+    let mut h = 0xCBF2_9CE4_8422_2325u64;
+    for b in doc_id.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    h
+}
+
+/// 扫描文档原子日志，提取当前未被撤销的 `DipInk` / `ApplyAlum` 活跃原子列表与指纹。
+fn active_v4_atoms(ctx: &ToolContext<'_>) -> (u64, Vec<(u64, AtomKind, Value)>) {
+    let Some(doc) = ctx.workspace.document(&ctx.doc_id) else {
+        return (0, Vec::new());
+    };
+    let atoms = doc.log().atoms();
+    let suppressed = yanshi_core::fold::compute_suppressed(atoms);
+    let mut fp = 0x9E37_79B9_7F4A_7C15u64;
+    let mut out = Vec::new();
+    for atom in atoms {
+        if suppressed.contains(&atom.id) {
+            continue;
+        }
+        if matches!(atom.kind, AtomKind::DipInk | AtomKind::ApplyAlum) {
+            fp ^= atom.seq.wrapping_mul(0x517C_C1B7_2722_0A95);
+            fp = fp.rotate_left(13).wrapping_add(1);
+            out.push((atom.seq, atom.kind, atom.payload.clone()));
+        } else if atom.kind == AtomKind::ImportImage
+            && atom
+                .payload
+                .get("source")
+                .and_then(|st| st.get("v4_physics_reservoir_slot"))
+                .and_then(Value::as_str)
+                .is_some()
+        {
+            fp ^= atom.seq.wrapping_mul(0x94D0_49BB_1331_11EB);
+            fp = fp.rotate_left(7).wrapping_add(3);
+            out.push((atom.seq, atom.kind, atom.payload.clone()));
+        }
+    }
+    (fp, out)
+}
+
+fn parse_rgb_value(v: Option<&Value>, fallback: [u8; 3]) -> [u8; 3] {
+    v.and_then(|c| brush_color_to_srgb_bytes_with_space(c, None).ok())
+        .unwrap_or(fallback)
+}
+
+fn parse_dip_ink_params(args: &Value) -> DipInkParams {
+    let tip_rgb = parse_rgb_value(
+        args.get("tip_color").or_else(|| args.get("color")),
+        [14, 13, 12],
+    );
+    let belly_rgb = parse_rgb_value(args.get("belly_color"), tip_rgb);
+    DipInkParams {
+        brush_slot: args
+            .get("brush_slot")
+            .and_then(Value::as_str)
+            .unwrap_or("primary")
+            .to_string(),
+        water_load: args
+            .get("water_load")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.72) as f32,
+        belly_ink: args
+            .get("belly_ink")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.28) as f32,
+        tip_ink: args.get("tip_ink").and_then(Value::as_f64).unwrap_or(0.90) as f32,
+        tip_rgb,
+        belly_rgb,
+        pigment_type: args
+            .get("pigment_type")
+            .and_then(Value::as_str)
+            .unwrap_or("pine_soot")
+            .to_string(),
+        wipe_excess: args
+            .get("wipe_excess")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0) as f32,
+    }
+}
+
+fn parse_xy_points(v: &Value) -> Vec<(f32, f32)> {
+    let Some(arr) = v.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        if let Some(a) = item.as_array() {
+            if a.len() >= 2 {
+                if let (Some(x), Some(y)) = (a[0].as_f64(), a[1].as_f64()) {
+                    out.push((x as f32, y as f32));
+                }
+            }
+        } else if let Some(obj) = item.as_object() {
+            if let (Some(x), Some(y)) = (
+                obj.get("x").and_then(Value::as_f64),
+                obj.get("y").and_then(Value::as_f64),
+            ) {
+                out.push((x as f32, y as f32));
+            }
+        }
+    }
+    out
+}
+
+fn parse_stroke_sample_points(args: &Value) -> Vec<StrokeSamplePoint> {
+    let Some(arr) = args.get("points").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let explicit_widths: Option<Vec<f32>> = args.get("widths").and_then(Value::as_array).map(|a| {
+        a.iter()
+            .filter_map(Value::as_f64)
+            .map(|w| w as f32)
+            .collect()
+    });
+    let mut out = Vec::with_capacity(arr.len());
+    for (i, item) in arr.iter().enumerate() {
+        let w_override = explicit_widths
+            .as_ref()
+            .and_then(|ws| ws.get(i).copied())
+            .filter(|w| *w > 0.0);
+        if let Some(a) = item.as_array() {
+            if a.len() >= 2 {
+                let x = a[0].as_f64().unwrap_or(0.0) as f32;
+                let y = a[1].as_f64().unwrap_or(0.0) as f32;
+                let pressure = a.get(2).and_then(Value::as_f64).unwrap_or(0.8) as f32;
+                out.push(StrokeSamplePoint {
+                    x,
+                    y,
+                    pressure,
+                    tilt_x: 0.0,
+                    tilt_y: 0.0,
+                    width: w_override,
+                });
+            }
+        } else if let Some(obj) = item.as_object() {
+            let x = obj.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let y = obj.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let pressure = obj
+                .get("pressure")
+                .or_else(|| obj.get("p"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.8) as f32;
+            let tilt_x = obj.get("tilt_x").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let tilt_y = obj.get("tilt_y").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let width = obj
+                .get("width")
+                .and_then(Value::as_f64)
+                .map(|w| w as f32)
+                .or(w_override)
+                .filter(|w| *w > 0.0);
+            out.push(StrokeSamplePoint {
+                x,
+                y,
+                pressure,
+                tilt_x,
+                tilt_y,
+                width,
+            });
+        }
+    }
+    out
+}
+
+fn apply_alum_payload_to_world(world: &mut InkPhysicsWorld, payload: &Value) -> PixelRect {
+    let layer_id = payload
+        .get("layer_id")
+        .and_then(Value::as_str)
+        .unwrap_or("ink");
+    let paper_kind = XuanPaperKind::parse(
+        payload
+            .get("paper_type")
+            .and_then(Value::as_str)
+            .unwrap_or("xuan_raw"),
+    );
+    let strength = payload
+        .get("strength")
+        .or_else(|| payload.get("alum_strength"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.95) as f32;
+
+    if let Some(reg) = payload.get("region").and_then(Value::as_object) {
+        let x = reg.get("x").and_then(Value::as_f64).unwrap_or(0.0) as i32;
+        let y = reg.get("y").and_then(Value::as_f64).unwrap_or(0.0) as i32;
+        let w = reg
+            .get("w")
+            .or_else(|| reg.get("width"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0) as i32;
+        let h = reg
+            .get("h")
+            .or_else(|| reg.get("height"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0) as i32;
+        return world.apply_alum_rect(
+            layer_id,
+            paper_kind,
+            PixelRect {
+                x0: x,
+                y0: y,
+                x1: x + w,
+                y1: y + h,
+            },
+            strength,
+        );
+    }
+
+    if let Some(pts_val) = payload.get("points") {
+        let pts = parse_xy_points(pts_val);
+        let radius = payload
+            .get("radius")
+            .and_then(Value::as_f64)
+            .or_else(|| payload.get("size").and_then(Value::as_f64).map(|s| s * 0.5))
+            .unwrap_or(16.0) as f32;
+        return world.apply_alum_stroke(layer_id, paper_kind, &pts, radius, strength);
+    }
+    PixelRect::empty()
+}
+
+/// 确保文档的 `InkPhysicsWorld` 与当前活跃原子日志一致（若发生撤销/重做则确定性重建）。
+fn with_synced_world<F, R>(ctx: &ToolContext<'_>, f: F) -> R
+where
+    F: FnOnce(&mut InkPhysicsWorld) -> R,
+{
+    let (fp, atoms) = active_v4_atoms(ctx);
+    let (cw, ch) = ctx
+        .workspace
+        .document(&ctx.doc_id)
+        .map(|d| (d.state().width.max(1), d.state().height.max(1)))
+        .unwrap_or((1024, 1024));
+    let mut map = physics_worlds().lock().unwrap_or_else(|e| e.into_inner());
+    let needs_rebuild = match map.get(&ctx.doc_id) {
+        Some(cached) => {
+            cached.active_fingerprint != fp
+                || cached.world.canvas_w != cw
+                || cached.world.canvas_h != ch
+        }
+        None => true,
+    };
+
+    if needs_rebuild {
+        let mut world = InkPhysicsWorld::new(hash_doc_seed(&ctx.doc_id), cw, ch);
+        for (_seq, kind, payload) in &atoms {
+            match kind {
+                AtomKind::DipInk => {
+                    let dip = parse_dip_ink_params(payload);
+                    world.dip_ink(&dip);
+                }
+                AtomKind::ApplyAlum => {
+                    apply_alum_payload_to_world(&mut world, payload);
+                }
+                AtomKind::ImportImage => {
+                    if let (Some(slot), Some(rem)) = (
+                        payload
+                            .get("source")
+                            .and_then(|st| st.get("v4_physics_reservoir_slot"))
+                            .and_then(Value::as_str),
+                        payload
+                            .get("source")
+                            .and_then(|st| st.get("v4_physics_reservoir_after")),
+                    ) {
+                        if let Ok(st) = serde_json::from_value::<BrushReservoirState>(rem.clone()) {
+                            let dip = DipInkParams {
+                                brush_slot: slot.to_string(),
+                                water_load: st.water_load,
+                                belly_ink: st.belly_ink,
+                                tip_ink: st.tip_ink,
+                                tip_rgb: st.tip_rgb,
+                                belly_rgb: st.belly_rgb,
+                                pigment_type: st.pigment_id.clone(),
+                                wipe_excess: 0.0,
+                            };
+                            world.dip_ink(&dip);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        map.insert(
+            ctx.doc_id.clone(),
+            CachedPhysicsDoc {
+                active_fingerprint: fp,
+                world,
+            },
+        );
+    }
+
+    let entry = map.get_mut(&ctx.doc_id).expect("world just inserted");
+    f(&mut entry.world)
+}
+
+fn update_cached_fingerprint(ctx: &ToolContext<'_>) {
+    let (fp, _) = active_v4_atoms(ctx);
+    let mut map = physics_worlds().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = map.get_mut(&ctx.doc_id) {
+        entry.active_fingerprint = fp;
+    }
+}
+
+/// MCP 工具：`dip_ink` — 有状态毛笔蘸墨（写入 `AtomKind::DipInk`，支持 `undo_last` 回滚）。
+pub(super) fn write_dip_ink(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let params = parse_dip_ink_params(args);
+    let pigment = PigmentPhysicsSpec::resolve(&params.pigment_type);
+    let payload = json!({
+        "brush_slot": params.brush_slot,
+        "water_load": params.water_load,
+        "belly_ink": params.belly_ink,
+        "tip_ink": params.tip_ink,
+        "tip_color": format!("#{:02X}{:02X}{:02X}", params.tip_rgb[0], params.tip_rgb[1], params.tip_rgb[2]),
+        "belly_color": format!("#{:02X}{:02X}{:02X}", params.belly_rgb[0], params.belly_rgb[1], params.belly_rgb[2]),
+        "pigment_type": pigment.id,
+        "wipe_excess": params.wipe_excess,
+    });
+    let commit = ctx.commit(AtomKind::DipInk, payload)?;
+    let state = with_synced_world(ctx, |world| world.dip_ink(&params));
+    update_cached_fingerprint(ctx);
+
+    Ok(json!({
+        "ok": true,
+        "atom_seq": commit.seq,
+        "brush_slot": params.brush_slot,
+        "reservoir_remaining": state.remaining_json(),
+        "pigment_physics": {
+            "id": pigment.id,
+            "name_zh": pigment.name_zh,
+            "granulation": pigment.granulation,
+            "diffusivity": pigment.diffusivity,
+            "is_opaque_mineral": pigment.is_opaque_mineral,
+        }
+    }))
+}
+
+/// MCP 工具：`apply_alum` — 涂布不可见胶矾防渗留白掩码（写入 `AtomKind::ApplyAlum`，支持 `undo_last` 回滚）。
+pub(super) fn write_apply_alum(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let layer_id = args
+        .get("layer_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            YanshiError::new(
+                ErrorCode::InvalidArgument,
+                ErrorContext::detail("apply_alum 缺少 layer_id"),
+            )
+        })?;
+    if args.get("points").is_none() && args.get("region").is_none() {
+        return Err(YanshiError::new(
+            ErrorCode::InvalidArgument,
+            ErrorContext::detail("apply_alum 需要 points 或 region"),
+        ));
+    }
+    let strength = args
+        .get("strength")
+        .or_else(|| args.get("alum_strength"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.95)
+        .clamp(0.0, 1.0);
+    let mut payload = json!({
+        "layer_id": layer_id,
+        "strength": strength,
+        "paper_type": args.get("paper_type").and_then(Value::as_str).unwrap_or("xuan_raw"),
+    });
+    if let Some(pts) = args.get("points") {
+        payload["points"] = pts.clone();
+    }
+    if let Some(reg) = args.get("region") {
+        payload["region"] = reg.clone();
+    }
+    if let Some(sz) = args.get("size").and_then(Value::as_f64) {
+        payload["size"] = json!(sz);
+    }
+    if let Some(r) = args.get("radius").and_then(Value::as_f64) {
+        payload["radius"] = json!(r);
+    }
+
+    let commit = ctx.commit(AtomKind::ApplyAlum, payload.clone())?;
+    let dirty = with_synced_world(ctx, |world| apply_alum_payload_to_world(world, &payload));
+    update_cached_fingerprint(ctx);
+
+    Ok(json!({
+        "ok": true,
+        "atom_seq": commit.seq,
+        "layer_id": layer_id,
+        "alum_strength": strength,
+        "dirty_bbox": {
+            "x": dirty.x0,
+            "y": dirty.y0,
+            "w": dirty.width(),
+            "h": dirty.height(),
+        }
+    }))
+}
+
+/// 若 `brush_stroke` 请求了 V4 物理管线（`bristle_physics: true` / `use_reservoir: true` / `medium_channel: "alum"`），
+/// 则接管执行并返回 `Some(Result<Value>)`；否则返回 `None` 走原有 V1–V3 管线。
+pub(super) fn try_execute_v4_physics_stroke(
+    ctx: &mut ToolContext<'_>,
+    args: &Value,
+) -> Option<Result<Value>> {
+    let medium_channel = args
+        .get("medium_channel")
+        .and_then(Value::as_str)
+        .unwrap_or("ink");
+    if medium_channel.eq_ignore_ascii_case("alum") {
+        return Some(write_apply_alum(ctx, args));
+    }
+
+    let bristle_physics = args
+        .get("bristle_physics")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let use_reservoir = args
+        .get("use_reservoir")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !bristle_physics && !use_reservoir {
+        return None;
+    }
+
+    Some(execute_v4_physics_stroke_inner(ctx, args, use_reservoir))
+}
+
+fn execute_v4_physics_stroke_inner(
+    ctx: &mut ToolContext<'_>,
+    args: &Value,
+    use_reservoir: bool,
+) -> Result<Value> {
+    let layer_id = args
+        .get("layer_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            YanshiError::new(
+                ErrorCode::InvalidArgument,
+                ErrorContext::detail("brush_stroke 缺少 layer_id"),
+            )
+        })?;
+    let brush_name = args
+        .get("brush")
+        .and_then(Value::as_str)
+        .unwrap_or("maobi-jianhao");
+    let brush_slot = args
+        .get("brush_slot")
+        .and_then(Value::as_str)
+        .unwrap_or("primary");
+    let size_px = args.get("size").and_then(Value::as_f64).unwrap_or(24.0) as f32;
+    let points = parse_stroke_sample_points(args);
+    if points.is_empty() {
+        return Err(YanshiError::new(
+            ErrorCode::InvalidArgument,
+            ErrorContext::detail("brush_stroke 缺少有效的 points"),
+        ));
+    }
+
+    let pigment_type = args
+        .get("pigment_type")
+        .and_then(Value::as_str)
+        .unwrap_or("pine_soot");
+    let paper_kind = XuanPaperKind::parse(
+        args.get("paper_type")
+            .and_then(Value::as_str)
+            .unwrap_or("xuan_raw"),
+    );
+    let fallback_tip_rgb = parse_rgb_value(
+        args.get("ink_load")
+            .and_then(|v| v.get("tip_color"))
+            .or_else(|| args.get("color")),
+        [14, 13, 12],
+    );
+    let fallback_belly_rgb = parse_rgb_value(
+        args.get("ink_load").and_then(|v| v.get("belly_color")),
+        fallback_tip_rgb,
+    );
+    let fallback_tip_ink = args
+        .get("ink_load")
+        .and_then(|v| v.get("tip_opacity"))
+        .and_then(Value::as_f64)
+        .or_else(|| args.get("opacity").and_then(Value::as_f64))
+        .unwrap_or(0.90) as f32;
+    let fallback_belly_ink = args
+        .get("ink_load")
+        .and_then(|v| v.get("belly_opacity"))
+        .and_then(Value::as_f64)
+        .unwrap_or(fallback_tip_ink as f64 * 0.45) as f32;
+    let fallback_water = args
+        .get("wet_ink")
+        .and_then(|v| {
+            v.get("water")
+                .and_then(Value::as_f64)
+                .or_else(|| v.as_bool().map(|b| if b { 0.78 } else { 0.25 }))
+        })
+        .unwrap_or(0.72) as f32;
+    let asymmetric_feather = args
+        .get("ink_load")
+        .and_then(|v| v.get("asymmetric_feather"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.55) as f32;
+    let po_mo_wet_gate = matches!(
+        args.get("po_mo").and_then(Value::as_str),
+        Some("nong_po_dan" | "dan_po_nong")
+    );
+    let evolve_steps = args
+        .get("wet_ink")
+        .and_then(|v| v.get("evolve_steps"))
+        .and_then(Value::as_u64)
+        .unwrap_or(6) as usize;
+
+    let atom_seq = ctx
+        .workspace
+        .document(&ctx.doc_id)
+        .map(|d| d.state().head_seq.saturating_add(1))
+        .unwrap_or(1);
+    let req = InkStrokeRequest {
+        layer_id,
+        atom_seq,
+        brush_name,
+        brush_slot,
+        size_px,
+        points: &points,
+        use_reservoir,
+        fallback_tip_rgb,
+        fallback_belly_rgb,
+        fallback_tip_ink,
+        fallback_belly_ink,
+        fallback_water,
+        pigment_type,
+        paper_kind,
+        asymmetric_feather,
+        po_mo_wet_gate,
+        evolve_steps,
+    };
+
+    let (outcome, rgba, mem_bytes, resolved_pigment) = with_synced_world(ctx, |world| {
+        let outcome = world.apply_stroke(&req);
+        let rgba = world
+            .layer(layer_id)
+            .map(|l| {
+                l.render_rect_transparent_rgba(outcome.dirty_rect, world.canvas_w, world.canvas_h)
+            })
+            .unwrap_or_default();
+        let mem = world.estimated_memory_bytes();
+        let resolved = PigmentPhysicsSpec::resolve(
+            outcome
+                .reservoir_remaining
+                .as_ref()
+                .map(|r| r.pigment_id.as_str())
+                .unwrap_or(pigment_type),
+        );
+        (outcome, rgba, mem, resolved)
+    });
+
+    if outcome.dirty_rect.is_empty() || rgba.is_empty() {
+        return Ok(json!({
+            "ok": true,
+            "layer_id": layer_id,
+            "v4_physics": {
+                "active_fluid_tiles": outcome.active_fluid_tiles,
+                "reclaimed_tiles": outcome.reclaimed_tiles,
+                "estimated_memory_bytes": mem_bytes,
+                "pigment_type": resolved_pigment.id,
+            },
+            "reservoir_remaining": outcome.reservoir_remaining.as_ref().map(BrushReservoirState::remaining_json),
+        }));
+    }
+
+    let blob = ctx.workspace.store().put(&rgba)?;
+    let use_ink_multiply = match args.get("blend_mode").and_then(Value::as_str) {
+        Some("ink_multiply") => true,
+        Some(_) => false,
+        None => !resolved_pigment.is_opaque_mineral,
+    };
+
+    let mut import_args = json!({
+        "layer_id": layer_id,
+        "bitmap": {
+            "blob_hash": blob.to_string(),
+            "size": rgba.len(),
+            "mime_type": "image/x-yanshi-raw",
+            "width": outcome.dirty_rect.width(),
+            "height": outcome.dirty_rect.height(),
+        },
+        "region": {
+            "x": outcome.dirty_rect.x0,
+            "y": outcome.dirty_rect.y0,
+            "w": outcome.dirty_rect.width(),
+            "h": outcome.dirty_rect.height(),
+        },
+        "preview": optional_bool(args, "preview").unwrap_or(false),
+        "wait_for_render": optional_bool(args, "wait_for_render").unwrap_or(true),
+    });
+    if use_ink_multiply {
+        import_args["blend"] = json!("ink_multiply");
+    }
+    if let Some(oid) = args.get("object_id").and_then(Value::as_str) {
+        import_args["object_id"] = json!(oid);
+    }
+    if let Some(wait) = args.get("wait_for_render").and_then(Value::as_bool) {
+        import_args["wait_for_render"] = json!(wait);
+    }
+    if let Some(rem) = &outcome.reservoir_remaining {
+        import_args["source"] = json!({
+            "v4_physics_reservoir_slot": brush_slot,
+            "v4_physics_reservoir_after": serde_json::to_value(rem).unwrap_or(Value::Null),
+        });
+    }
+
+    let mut resp = write_import_image(ctx, &import_args)?;
+    update_cached_fingerprint(ctx);
+
+    if let Some(obj) = resp.as_object_mut() {
+        obj.insert(
+            "v4_physics".to_string(),
+            json!({
+                "active_fluid_tiles": outcome.active_fluid_tiles,
+                "reclaimed_tiles": outcome.reclaimed_tiles,
+                "estimated_memory_bytes": mem_bytes,
+                "pigment_type": resolved_pigment.id,
+            }),
+        );
+        if let Some(rem) = &outcome.reservoir_remaining {
+            obj.insert("reservoir_remaining".to_string(), rem.remaining_json());
+        }
+    }
+    Ok(resp)
+}

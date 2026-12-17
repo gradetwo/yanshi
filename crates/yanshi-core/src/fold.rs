@@ -1011,7 +1011,9 @@ pub fn precondition(state: &DocumentState, atom: &Atom) -> Result<()> {
         | AtomKind::Suggest
         | AtomKind::AcceptSuggestion
         | AtomKind::RejectSuggestion
-        | AtomKind::SetBackground => {}
+        | AtomKind::SetBackground
+        | AtomKind::DipInk
+        | AtomKind::ApplyAlum => {}
     }
     check_auxiliary_refs(state, atom)
 }
@@ -1140,6 +1142,7 @@ pub fn apply(state: &mut DocumentState, atom: &Atom) -> Result<()> {
         | AtomKind::ExtendCanvas => {
             apply_geometry(state, atom)?;
         }
+        AtomKind::DipInk | AtomKind::ApplyAlum => {}
         AtomKind::SetBackground => {
             let background = atom.payload.get("background").ok_or_else(|| {
                 err(
