@@ -1964,6 +1964,9 @@ use tools_smart::*;
 #[path = "tools_brush.rs"]
 mod tools_brush;
 use tools_brush::*;
+#[path = "tools_chinese_ink.rs"]
+mod tools_chinese_ink;
+use tools_chinese_ink::*;
 #[path = "tools_study.rs"]
 mod tools_study;
 use tools_study::*;

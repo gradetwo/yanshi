@@ -549,6 +549,31 @@ pub(super) fn stamp_stroke_from(
     sensors: BrushSensors,
     skip_smudge: bool,
 ) -> usize {
+    stamp_stroke_from_with_tilts(
+        brush,
+        state,
+        surface,
+        points,
+        None,
+        previous,
+        dtimes,
+        sensors,
+        skip_smudge,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stamp_stroke_from_with_tilts(
+    brush: &hokusai::Brush,
+    state: &mut hokusai::BrushState,
+    surface: &mut hokusai::tile_mem::MemSurface,
+    points: &[(f64, f64, f64)],
+    tilts: Option<&[(f32, f32)]>,
+    previous: &mut Option<(f64, f64, f64)>,
+    dtimes: &[f64],
+    sensors: BrushSensors,
+    skip_smudge: bool,
+) -> usize {
     let __t_stamp = std::time::Instant::now();
     let __stamp_probe = std::env::var_os("YANSHI_RENDER_PROBE").is_some();
     const STEP_SECONDS: f64 = 0.01;
@@ -575,7 +600,11 @@ pub(super) fn stamp_stroke_from(
     state.stroke_current_length = 0.0;
 
     let mut steps = 0usize;
+    let mut prev_tilt: (f32, f32) = (sensors.xtilt, sensors.ytilt);
     for (index, (x, y, pressure)) in points.iter().enumerate() {
+        let cur_tilt = tilts
+            .and_then(|arr| arr.get(index).copied())
+            .unwrap_or((sensors.xtilt, sensors.ytilt));
         let provided = dtimes.get(index).copied().unwrap_or(-1.0);
         let (segment_seconds, distribute) = if provided >= 0.0 {
             (provided, true)
@@ -590,8 +619,8 @@ pub(super) fn stamp_stroke_from(
                     *x as f32,
                     *y as f32,
                     *pressure as f32,
-                    sensors.xtilt,
-                    sensors.ytilt,
+                    cur_tilt.0,
+                    cur_tilt.1,
                     STEP_SECONDS,
                 );
                 steps += 1;
@@ -601,17 +630,20 @@ pub(super) fn stamp_stroke_from(
                 let divisions = ((distance / 2.0).ceil() as usize).clamp(1, 4096);
                 for step in 1..=divisions {
                     let t = step as f64 / divisions as f64;
+                    let tf = t as f32;
                     let ix = px + (x - px) * t;
                     let iy = py + (y - py) * t;
                     let ip = pp + (pressure - pp) * t;
+                    let itx = prev_tilt.0 + (cur_tilt.0 - prev_tilt.0) * tf;
+                    let ity = prev_tilt.1 + (cur_tilt.1 - prev_tilt.1) * tf;
                     brush.stroke_to(
                         state,
                         surface,
                         ix as f32,
                         iy as f32,
                         ip as f32,
-                        sensors.xtilt,
-                        sensors.ytilt,
+                        itx,
+                        ity,
                         if distribute {
                             segment_seconds / divisions.max(1) as f64
                         } else {
@@ -633,6 +665,7 @@ pub(super) fn stamp_stroke_from(
             }
         }
         *previous = Some((*x, *y, *pressure));
+        prev_tilt = cur_tilt;
     }
     if __stamp_probe {
         let ms = __t_stamp.elapsed().as_secs_f64() * 1000.0;

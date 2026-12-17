@@ -59,14 +59,29 @@ pub(super) fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     if let Some(z_index) = args.get("z_index").and_then(Value::as_i64) {
         payload["z_index"] = json!(z_index);
     }
-    if let Some(value) = args.get("metadata") {
-        let object = value.as_object().ok_or_else(|| {
-            err_detail!(
-                InvalidArgument,
-                "metadata 必须是对象（例如 {\"name_recipe\": {...}}）"
-            )
-        })?;
-        payload["metadata"] = Value::Object(object.clone());
+    let mut metadata_map = match args.get("metadata") {
+        Some(value) if !value.is_null() => value
+            .as_object()
+            .ok_or_else(|| {
+                err_detail!(
+                    InvalidArgument,
+                    "metadata 必须是对象（例如 {\"name_recipe\": {...}}）"
+                )
+            })?
+            .clone(),
+        _ => serde_json::Map::new(),
+    };
+    if let Some(paper_raw) = optional_str(args, "paper_type") {
+        let parsed = PaperType::parse(&paper_raw)?;
+        metadata_map.insert("paper_type".to_owned(), json!(parsed.as_str()));
+    }
+    let fill_with_background = optional_bool(args, "fill_with_background").unwrap_or(false);
+    let init_color_opt = args.get("init_color").filter(|v| !v.is_null()).cloned();
+    if fill_with_background || init_color_opt.is_some() {
+        metadata_map.insert("initialized_fill".to_owned(), json!(true));
+    }
+    if !metadata_map.is_empty() {
+        payload["metadata"] = Value::Object(metadata_map);
     }
     let if_exists = optional_str(args, "if_exists").unwrap_or_default();
     if if_exists == "reuse" {
@@ -109,6 +124,38 @@ pub(super) fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     let mut value = finish_mutation(ctx, &result, region)?;
     value["layer_id"] = json!(layer_id);
     value["layer_type"] = json!(layer_type.as_deref().unwrap_or("raster"));
+
+    // P1-1: fill_with_background / init_color — 建层时直接以文档底色或指定色铺底，
+    // 消除空白透明层 (alpha=0) 混色白边与溢色，且不污染笔刷 stroke_log。
+    let effective_type = layer_type.as_deref().unwrap_or("raster");
+    if (fill_with_background || init_color_opt.is_some()) && effective_type == "raster" {
+        let (doc_w, doc_h, doc_bg) = ctx
+            .workspace
+            .document(&ctx.doc_id)
+            .map(|doc| {
+                let s = doc.state();
+                (s.width, s.height, s.background.clone())
+            })
+            .unwrap_or((0, 0, Value::Null));
+        let resolved_color = init_color_opt.unwrap_or_else(|| {
+            if doc_bg.is_object() || doc_bg.is_string() || doc_bg.is_array() {
+                doc_bg
+            } else {
+                json!({"r": 255, "g": 255, "b": 255, "a": 255})
+            }
+        });
+        if doc_w > 0 && doc_h > 0 {
+            let fill_args = json!({
+                "layer_id": layer_id,
+                "shape": {"type": "rect", "x": 0, "y": 0, "w": doc_w, "h": doc_h},
+                "color": resolved_color,
+                "preview": false,
+                "wait_for_render": false,
+            });
+            let _ = write_fill_region(ctx, &fill_args)?;
+            value["filled_initial"] = json!(true);
+        }
+    }
     Ok(value)
 }
 
