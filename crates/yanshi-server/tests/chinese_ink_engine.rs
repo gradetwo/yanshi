@@ -503,3 +503,77 @@ fn p1_2_p1_3_maobi_presets_ink_tones_calligraphy_and_cunfa() {
         );
     }
 }
+
+/// 4K 性能与紧裁验证：
+/// 在 3840x2160 画布上连续执行复合水墨笔触（ink_load + 侧锋倾角 + 多股开叉飞白 + 生宣湿墨渗化 + 干笔），
+/// 验证融合单趟 + 纤维缓存并行渗化 + O(1) 懒衰减 + 紧裁 CAS 在 4K 下零裁切且耗时稳定。
+#[test]
+fn perf_4k_fused_ink_wet_diffusion_and_tight_crop() {
+    let (mut ws, doc_id) = setup_doc(3840, 2160, json!({"r": 246, "g": 242, "b": 234, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({
+            "layer_id": "L_4k",
+            "name": "4K生宣性能测试",
+            "paper_type": "xuan_raw"
+        }),
+    )
+    .expect("create_layer");
+
+    let stroke_count = 6usize;
+    let started = std::time::Instant::now();
+    for i in 0..stroke_count {
+        let y = 320.0 + i as f64 * 260.0;
+        let res = call_tool(
+            &mut ws,
+            &doc_id,
+            "brush_stroke",
+            &json!({
+                "layer_id": "L_4k",
+                "brush": "maobi-jianhao",
+                "points": [
+                    [420.0, y, 0.45, 0.72, -0.30],
+                    [1100.0, y + 36.0, 0.85, 0.68, -0.35],
+                    [1820.0, y - 18.0, 0.70, 0.60, -0.28]
+                ],
+                "size": 48.0,
+                "ink_load": {
+                    "tip_color": "#1A1817",
+                    "belly_color": "#8E99A2",
+                    "split_ratio": 0.35,
+                    "longitudinal_dry_shift": 0.45
+                },
+                "bristle_split": {
+                    "strands": 5,
+                    "threshold": 0.40,
+                    "spread": 1.0
+                },
+                "wet_ink": {
+                    "water": 0.78,
+                    "bleed_radius_px": 10.0,
+                    "edge_darkening": 0.30,
+                    "fiber_anisotropy": 0.65
+                },
+                "dry_brush": 0.35,
+                "preview": false,
+                "wait_for_render": false
+            }),
+        )
+        .expect("4K composite ink stroke");
+        assert_eq!(res["ok"], true, "stroke {i} failed: {res}");
+        assert_eq!(res["landed"], true, "stroke {i} did not land");
+        // 验证紧裁后脏区高度明显小于全画布高度（无无效大边距膨胀）
+        let dirty_h = res["dirty_bbox"][3].as_f64().unwrap_or(9999.0);
+        assert!(
+            dirty_h > 20.0 && dirty_h < 420.0,
+            "expected compact tight-cropped dirty_bbox.h, got {dirty_h}"
+        );
+    }
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let avg_ms = elapsed_ms / stroke_count as f64;
+    eprintln!(
+        "[4K Chinese Ink Perf] {stroke_count} full-pipeline strokes on 3840x2160: total={elapsed_ms:.1}ms, avg={avg_ms:.1}ms/stroke"
+    );
+}

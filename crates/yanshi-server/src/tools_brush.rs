@@ -827,41 +827,8 @@ fn paint_and_commit_brush_segment(
         .map(|s| (s * 0.5).max(2.0))
         .unwrap_or(12.0);
 
-    // P0-1: ink_load / color_gradient — 单笔横向双色蘸墨（笔尖浓、笔肚淡）+ 纵向耗墨过渡
-    if let Some(ref cfg) = ink_load_cfg {
-        if !is_erase && width > 0 && height > 0 {
-            apply_ink_load_rgba(
-                &mut rgba,
-                x0,
-                y0,
-                width,
-                height,
-                seg_points,
-                seg_tilts,
-                seg_sensors,
-                est_radius_px,
-                cfg,
-                ink_seed,
-            );
-        }
-    }
-
-    // P0-2: 侧锋倾角非对称水滴 / 圆锥足迹调制（笔尖锐利骨边、笔肚饱满淡出）
-    if !is_erase && width > 0 && height > 0 {
-        apply_teardrop_tilt_footprint_rgba(
-            &mut rgba,
-            x0,
-            y0,
-            width,
-            height,
-            seg_points,
-            seg_tilts,
-            seg_sensors,
-            est_radius_px,
-        );
-    }
-
-    // GAP-02 & P0-4: depletion 与多股笔毛开叉飞白联动（开叉模型接管枯笔断裂，避免双重叠加发灰）
+    // P0-1 / P0-2 / P0-4 融合单趟并行：单笔双色蘸墨 + 侧锋水滴足迹 + 多股笔毛开叉飞白
+    // 每像素仅做 1 次最近路径站查询，且大包围盒自动多线程并行；开叉启用时接管枯笔断裂避免双重发灰
     let depletion = args
         .get("depletion")
         .and_then(Value::as_f64)
@@ -873,24 +840,25 @@ fn paint_and_commit_brush_segment(
         .map(|c| c.longitudinal_dry_shift)
         .unwrap_or(0.0);
     let bristle_cfg = parse_bristle_split_config(args, &name, depletion, long_dry)?;
-    if let Some(ref bcfg) = bristle_cfg {
-        if !is_erase && seg_points.len() >= 2 && width > 0 && height > 0 {
-            apply_multi_bristle_feibai_rgba(
-                &mut rgba,
-                x0,
-                y0,
-                width,
-                height,
-                seg_points,
-                seg_tilts,
-                seg_sensors,
-                est_radius_px,
-                depletion.max(long_dry * 0.8),
-                bcfg,
-                ink_seed,
-            );
-        }
-    } else if depletion > 0.0 && seg_points.len() >= 2 && width > 0 && height > 0 {
+    if !is_erase && width > 0 && height > 0 {
+        apply_chinese_ink_fused_rgba(
+            &mut rgba,
+            x0,
+            y0,
+            width,
+            height,
+            seg_points,
+            seg_tilts,
+            seg_sensors,
+            est_radius_px,
+            depletion.max(long_dry * 0.8),
+            ink_load_cfg.as_ref(),
+            bristle_cfg.as_ref(),
+            ink_seed,
+        );
+    }
+    if bristle_cfg.is_none() && depletion > 0.0 && seg_points.len() >= 2 && width > 0 && height > 0
+    {
         apply_stroke_depletion_rgba(
             &mut rgba, x0, y0, width, height, seg_points, depletion, ink_seed,
         );
@@ -928,6 +896,16 @@ fn paint_and_commit_brush_segment(
                 ink_seed,
             );
         }
+    }
+
+    // 落盘 CAS 前紧裁四周全透明边距（缩小存储体积与下游脏区合成面积）
+    if !is_erase && width > 0 && height > 0 {
+        let (cropped_rgba, cx0, cy0, cw, ch) = tight_crop_rgba_region(rgba, x0, y0, width, height);
+        rgba = cropped_rgba;
+        x0 = cx0;
+        y0 = cy0;
+        width = cw;
+        height = ch;
     }
 
     let composite = ctx.workspace.store().put(&rgba)?;
