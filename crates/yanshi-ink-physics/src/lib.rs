@@ -84,6 +84,8 @@ pub struct InkStrokeRequest<'a> {
     pub spline_tension: f32,
     /// V4.4 需求 4：折角保持阈值（度，默认 `35.0`）。
     pub corner_angle_deg: f32,
+    /// V4.4 水痕边线深浅覆盖（`None` 时沿用全局 `step_params.coffee_ring_strength`）。
+    pub edge_darkening: Option<f32>,
 }
 
 impl Default for InkStrokeRequest<'_> {
@@ -118,6 +120,7 @@ impl Default for InkStrokeRequest<'_> {
             corner_pivot_flare: 0.0,
             spline_tension: 0.0,
             corner_angle_deg: 35.0,
+            edge_darkening: None,
         }
     }
 }
@@ -214,7 +217,10 @@ impl InkPhysicsWorld {
         let stroke_seed =
             splitmix64(self.doc_seed ^ req.atom_seq.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let (cw, ch) = (self.canvas_w, self.canvas_h);
-        let params = self.step_params;
+        let mut params = self.step_params;
+        if let Some(ed) = req.edge_darkening {
+            params.coffee_ring_strength = (ed * 3.0).clamp(0.0, 1.2);
+        }
 
         let mut temp_res = if req.use_reservoir {
             self.reservoirs
@@ -330,7 +336,10 @@ impl InkPhysicsWorld {
         let stroke_seed =
             splitmix64(self.doc_seed ^ req.atom_seq.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let (cw, ch) = (self.canvas_w, self.canvas_h);
-        let params = self.step_params;
+        let mut params = self.step_params;
+        if let Some(ed) = req.edge_darkening {
+            params.coffee_ring_strength = (ed * 3.0).clamp(0.0, 1.2);
+        }
 
         let mut temp_res = if req.use_reservoir {
             self.reservoirs

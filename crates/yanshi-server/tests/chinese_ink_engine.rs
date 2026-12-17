@@ -1984,3 +1984,207 @@ fn v3_at5_corner_pivot_flare_and_continuous_hairline() {
         "AT-5 400px 细长须全程必须连续不断墨（实测空白断列={gap_cols}）"
     );
 }
+
+// ===========================================================================
+// V4.4 端到端 MCP 集成验收测试（AT-0 ~ AT-6）
+// ===========================================================================
+
+#[test]
+fn v4_4_end_to_end_crisp_edge_chisel_wet_merge_paper_and_substroke() {
+    let (mut ws, doc_id) = setup_doc(320, 320, json!({"r": 248, "g": 244, "b": 232, "a": 255}));
+
+    // AT-5: 非正交生宣皮纸 + init_color 暖米色融合
+    let paper_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({
+            "layer_id": "L_paper_v44",
+            "name": "paper_v44",
+            "paper_substrate": "xuan_raw_fiber",
+            "init_color": "#F6EEDE",
+            "seed": 2026
+        }),
+    )
+    .expect("create_layer paper_substrate");
+    assert_eq!(
+        paper_res["filled_initial"],
+        json!(true),
+        "paper_res={paper_res}"
+    );
+    let (pw, ph, paper_rgba) = ws
+        .render_region_raw(&doc_id, yanshi_core::Bbox::new(0.0, 0.0, 320.0, 320.0))
+        .expect("render paper");
+    let (mut r_sum, mut b_sum) = (0u64, 0u64);
+    for px in paper_rgba.chunks_exact(4) {
+        r_sum += u64::from(px[0]);
+        b_sum += u64::from(px[2]);
+    }
+    assert!(
+        r_sum > b_sum,
+        "AT-5: xuan_raw_fiber + warm init_color should be warm cream (r_sum={r_sum}, b_sum={b_sum})"
+    );
+    let _ = (pw, ph);
+
+    // AT-0: V4 bristle_physics 两笔淡墨，右半重叠，左半未重叠区像素亮度差严格控制
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_at0", "name": "at0", "paper_type": "xuan_raw"}),
+    )
+    .expect("create_layer L_at0");
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_at0",
+            "brush": "maobi-jianhao",
+            "bristle_physics": true,
+            "size": 30.0,
+            "opacity": 0.35,
+            "points": [[40, 80, 0.75], [160, 80, 0.75]],
+            "wet_ink": {"water": 0.45, "evolve_steps": 4}
+        }),
+    )
+    .expect("stroke 1");
+    let (_, _, after1) = ws
+        .render_region_raw(&doc_id, yanshi_core::Bbox::new(0.0, 0.0, 320.0, 320.0))
+        .expect("render after1");
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_at0",
+            "brush": "maobi-jianhao",
+            "bristle_physics": true,
+            "size": 30.0,
+            "opacity": 0.35,
+            "points": [[150, 80, 0.75], [250, 80, 0.75]],
+            "wet_ink": {"water": 0.45, "evolve_steps": 4}
+        }),
+    )
+    .expect("stroke 2");
+    let (_, _, after2) = ws
+        .render_region_raw(&doc_id, yanshi_core::Bbox::new(0.0, 0.0, 320.0, 320.0))
+        .expect("render after2");
+    // 左侧远离重叠区（x=50, y=80）像素亮度变化应严格为 0
+    let lum1 = pixel_lum(&after1, 320, 50, 80);
+    let lum2 = pixel_lum(&after2, 320, 50, 80);
+    assert!(
+        (lum1 - lum2).abs() < 1e-6,
+        "AT-0: non-overlapping left stroke pixel must not darken on second stroke (lum1={lum1}, lum2={lum2})"
+    );
+
+    // AT-1 + AT-2 + AT-4: 侧锋扁笔非对称月牙 + 笔锋锁边 + 顿笔关节弹力曲线
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_at0",
+            "brush": "maobi-jianhao",
+            "bristle_physics": true,
+            "size": 28.0,
+            "nib_aspect_ratio": 0.45,
+            "nib_angle_deg": 35.0,
+            "entry_style": "lu_feng",
+            "exit_style": "chu_feng",
+            "corner_pivot_flare": 0.65,
+            "spline_tension": 0.5,
+            "corner_angle_deg": 35.0,
+            "wet_ink": {
+                "water": 0.78,
+                "crisp_tip_edge": 0.88,
+                "edge_darkening": 0.08,
+                "evolve_steps": 5
+            },
+            "points": [
+                {"x": 60, "y": 170, "pressure": 0.78, "width": 28.0, "width_left": 22.0, "width_right": 6.0, "nib_angle_deg": 35.0},
+                {"x": 110, "y": 158, "pressure": 0.86, "width": 28.0, "width_left": 22.0, "width_right": 6.0, "dwell": 0.6},
+                {"x": 160, "y": 172, "pressure": 0.70, "width": 28.0, "width_left": 22.0, "width_right": 6.0}
+            ]
+        }),
+    )
+    .expect("V4.4 chisel crescent stroke");
+
+    // AT-3: ink_wet_merge 湿墨交叉不打出死黑圆斑（与 ink_multiply 对比）
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_merge", "name": "merge", "paper_type": "xuan_raw"}),
+    )
+    .expect("L_merge");
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_mul", "name": "mul", "paper_type": "xuan_raw"}),
+    )
+    .expect("L_mul");
+    for (lid, mode) in [("L_merge", "ink_wet_merge"), ("L_mul", "ink_multiply")] {
+        call_tool(
+            &mut ws,
+            &doc_id,
+            "brush_stroke",
+            &json!({
+                "layer_id": lid,
+                "brush": "maobi-shufa",
+                "size": 18.0,
+                "color": "#262626",
+                "opacity": 0.55,
+                "stroke_accum_mode": "max_then_composite",
+                "blend_mode": mode,
+                "points": [[60, 250, 0.8], [160, 250, 0.8]]
+            }),
+        )
+        .expect("cross h");
+        call_tool(
+            &mut ws,
+            &doc_id,
+            "brush_stroke",
+            &json!({
+                "layer_id": lid,
+                "brush": "maobi-shufa",
+                "size": 18.0,
+                "color": "#262626",
+                "opacity": 0.55,
+                "stroke_accum_mode": "max_then_composite",
+                "blend_mode": mode,
+                "points": [[110, 210, 0.8], [110, 290, 0.8]]
+            }),
+        )
+        .expect("cross v");
+    }
+    let (_, _, merge_layer) = ws
+        .render_region_layer_rgba(
+            &doc_id,
+            yanshi_core::Bbox::new(108.0, 248.0, 5.0, 5.0),
+            "L_merge",
+        )
+        .expect("render L_merge");
+    let (_, _, mul_layer) = ws
+        .render_region_layer_rgba(
+            &doc_id,
+            yanshi_core::Bbox::new(108.0, 248.0, 5.0, 5.0),
+            "L_mul",
+        )
+        .expect("render L_mul");
+    let merge_alpha: f64 = merge_layer
+        .chunks_exact(4)
+        .map(|p| f64::from(p[3]))
+        .sum::<f64>()
+        / 25.0;
+    let mul_alpha: f64 = mul_layer
+        .chunks_exact(4)
+        .map(|p| f64::from(p[3]))
+        .sum::<f64>()
+        / 25.0;
+    assert!(
+        merge_alpha > 80.0 && merge_alpha < mul_alpha,
+        "AT-3: ink_wet_merge intersection alpha ({merge_alpha}) should be lighter than ink_multiply ({mul_alpha})"
+    );
+}

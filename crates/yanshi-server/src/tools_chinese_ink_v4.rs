@@ -616,6 +616,11 @@ fn execute_v4_physics_stroke_inner(
         .and_then(Value::as_f64)
         .unwrap_or(35.0)
         .clamp(5.0, 175.0) as f32;
+    let edge_darkening = args
+        .get("wet_ink")
+        .and_then(|v| v.get("edge_darkening"))
+        .and_then(Value::as_f64)
+        .map(|v| v.clamp(0.0, 1.0) as f32);
 
     let atom_seq = ctx
         .workspace
@@ -652,6 +657,7 @@ fn execute_v4_physics_stroke_inner(
         corner_pivot_flare,
         spline_tension,
         corner_angle_deg,
+        edge_darkening,
     };
 
     let (outcome, rgba, mem_bytes, resolved_pigment) = with_synced_world(ctx, |world| {
@@ -757,6 +763,7 @@ fn execute_v4_physics_stroke_inner(
             "corner_pivot_flare": corner_pivot_flare,
             "spline_tension": spline_tension,
             "corner_angle_deg": corner_angle_deg,
+            "edge_darkening": edge_darkening,
             "points": args.get("points").cloned().unwrap_or(Value::Null),
         }),
     );

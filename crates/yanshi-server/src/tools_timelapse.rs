@@ -302,6 +302,42 @@ fn blend_substroke_prefix_rgb24(
     };
     let rev_scaled = reveal_len * scale_len;
     let feather = 18.0_f64.max(acc * 0.08);
+    // 预计算每段几何与 AABB，内层按 AABB 下界剪枝且避免重复除法
+    struct SegInfo {
+        x0: f64,
+        y0: f64,
+        vx: f64,
+        vy: f64,
+        inv_l2: f64,
+        c0: f64,
+        dc: f64,
+        min_x: f64,
+        max_x: f64,
+        min_y: f64,
+        max_y: f64,
+    }
+    let segs: Vec<SegInfo> = (0..spts.len() - 1)
+        .map(|k| {
+            let (x0, y0) = spts[k];
+            let (x1, y1) = spts[k + 1];
+            let vx = x1 - x0;
+            let vy = y1 - y0;
+            let l2 = vx * vx + vy * vy;
+            SegInfo {
+                x0,
+                y0,
+                vx,
+                vy,
+                inv_l2: if l2 > 1e-6 { 1.0 / l2 } else { 0.0 },
+                c0: cum[k],
+                dc: cum[k + 1] - cum[k],
+                min_x: x0.min(x1),
+                max_x: x0.max(x1),
+                min_y: y0.min(y1),
+                max_y: y0.max(y1),
+            }
+        })
+        .collect();
     let stride = w as usize * 3;
     for y in by0..by1 {
         let fy = y as f64;
@@ -313,23 +349,32 @@ fn blend_substroke_prefix_rgb24(
             let fx = x as f64;
             let mut best_d2 = f64::MAX;
             let mut best_s = 0.0;
-            for k in 0..spts.len() - 1 {
-                let (x0, y0) = spts[k];
-                let (x1, y1) = spts[k + 1];
-                let vx = x1 - x0;
-                let vy = y1 - y0;
-                let l2 = vx * vx + vy * vy;
-                let t = if l2 > 1e-6 {
-                    (((fx - x0) * vx + (fy - y0) * vy) / l2).clamp(0.0, 1.0)
+            for seg in &segs {
+                let dx_box = if fx < seg.min_x {
+                    seg.min_x - fx
+                } else if fx > seg.max_x {
+                    fx - seg.max_x
                 } else {
                     0.0
                 };
-                let cx = x0 + vx * t;
-                let cy = y0 + vy * t;
+                let dy_box = if fy < seg.min_y {
+                    seg.min_y - fy
+                } else if fy > seg.max_y {
+                    fy - seg.max_y
+                } else {
+                    0.0
+                };
+                if dx_box * dx_box + dy_box * dy_box >= best_d2 {
+                    continue;
+                }
+                let t = (((fx - seg.x0) * seg.vx + (fy - seg.y0) * seg.vy) * seg.inv_l2)
+                    .clamp(0.0, 1.0);
+                let cx = seg.x0 + seg.vx * t;
+                let cy = seg.y0 + seg.vy * t;
                 let d2 = (fx - cx) * (fx - cx) + (fy - cy) * (fy - cy);
                 if d2 < best_d2 {
                     best_d2 = d2;
-                    best_s = cum[k] + (cum[k + 1] - cum[k]) * t;
+                    best_s = seg.c0 + seg.dc * t;
                 }
             }
             let m = if best_s <= rev_scaled {
@@ -1269,7 +1314,38 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                 ink_load_direction: InkLoadDirection::parse(
                     meta.get("ink_load_direction").and_then(Value::as_str),
                 ),
-                ..Default::default()
+                crisp_tip_edge: meta
+                    .get("crisp_tip_edge")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
+                nib_aspect_ratio: meta
+                    .get("nib_aspect_ratio")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0) as f32,
+                nib_angle_deg: meta
+                    .get("nib_angle_deg")
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32),
+                wet_overlap_ceiling: meta
+                    .get("wet_overlap_ceiling")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
+                corner_pivot_flare: meta
+                    .get("corner_pivot_flare")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
+                spline_tension: meta
+                    .get("spline_tension")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
+                corner_angle_deg: meta
+                    .get("corner_angle_deg")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(35.0) as f32,
+                edge_darkening: meta
+                    .get("edge_darkening")
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32),
             };
             world.apply_stroke(&req);
         }

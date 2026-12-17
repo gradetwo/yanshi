@@ -740,10 +740,14 @@ pub fn rasterize_stroke_buffer(
                     let tip_floor = 0.07 - 0.045 * crisp_tip * tip_zone;
                     tip_floor + side_t * (0.14 + 0.44 * feather)
                 };
-                let dither = (grid_hash_2d(px, py, cfg.seed ^ 0xD174_E201) - 0.5) * 0.014;
                 let edge_limit = if is_hairline { 1.04 } else { 1.00 };
-                let mut cov =
-                    (((edge_limit - dist) / base_edge_soft.max(0.025)) + dither).clamp(0.0, 1.0);
+                let soft_eff = base_edge_soft.max(0.025);
+                let mut cov = if dist <= edge_limit - soft_eff {
+                    1.0
+                } else {
+                    let dither = (grid_hash_2d(px, py, cfg.seed ^ 0xD174_E201) - 0.5) * 0.014;
+                    (((edge_limit - dist) / soft_eff) + dither).clamp(0.0, 1.0)
+                };
                 if cov <= 1e-4 {
                     continue;
                 }
@@ -866,7 +870,11 @@ pub fn rasterize_stroke_buffer(
                 .map(|(l, r)| (l + r) * 0.5)
                 .or_else(|| a.width.map(|w| w * 0.5))
                 .unwrap_or(cfg.profile.belly_radius_px);
-            let ds = (r_ref * 0.14).clamp(0.35, 2.5);
+            let ds = if r_ref < 3.0 {
+                (r_ref * 0.14).clamp(0.35, 1.5)
+            } else {
+                (r_ref * 0.22).clamp(0.65, 3.2)
+            };
             let steps = (libm::ceilf(seg_len / ds) as usize).max(1);
             let sub_len = seg_len / steps as f32;
 

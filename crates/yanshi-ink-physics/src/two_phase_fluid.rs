@@ -321,9 +321,9 @@ pub fn deposit_stroke_to_layer_full(
                 continue;
             }
 
-            let alum_tile = layer.alum_tiles.get(coord).cloned();
+            let alum_tile = layer.alum_tiles.get(coord);
             let fixed_tile = if ceil > 1e-3 {
-                layer.fixture_tiles.get(coord).cloned()
+                layer.fixture_tiles.get(coord)
             } else {
                 None
             };
@@ -346,13 +346,11 @@ pub fn deposit_stroke_to_layer_full(
                         continue;
                     }
                     let tidx = row_tile + lx;
-                    let resist = alum_tile
-                        .as_ref()
-                        .map_or(1.0, |at| (1.0 - at.get(tidx)).clamp(0.0, 1.0));
+                    let resist = alum_tile.map_or(1.0, |at| (1.0 - at.get(tidx)).clamp(0.0, 1.0));
                     if resist <= 1e-4 {
                         continue;
                     }
-                    let fixed_m = fixed_tile.as_ref().map_or(0.0, |ft| ft.mass(tidx));
+                    let fixed_m = fixed_tile.map_or(0.0, |ft| ft.mass(tidx));
                     fluid.deposit_wet_v44(
                         tidx,
                         w * resist,
@@ -520,6 +518,56 @@ struct TileHaloInput {
     has_barrier: bool,
     has_wet_gate: bool,
     has_mineral: bool,
+    has_alum: bool,
+}
+
+const COARSE_W: usize = 17;
+
+#[derive(Clone)]
+struct CoarseFiberField {
+    cos_c: [f32; COARSE_W * COARSE_W],
+    sin_c: [f32; COARSE_W * COARSE_W],
+    k_nb_c: [[f32; 8]; COARSE_W * COARSE_W],
+}
+
+fn build_coarse_fiber_field(
+    coord: TileCoord,
+    aniso: f32,
+    k_dt: f32,
+    seed: u64,
+) -> CoarseFiberField {
+    let (ox, oy) = coord.origin_px();
+    let mut cos_c = [1.0f32; COARSE_W * COARSE_W];
+    let mut sin_c = [0.0f32; COARSE_W * COARSE_W];
+    let mut k_nb_c = [[0.0f32; 8]; COARSE_W * COARSE_W];
+    for cy in 0..COARSE_W {
+        let gy = (oy + (cy as i32) * 4) as f32 * 0.06;
+        let row = cy * COARSE_W;
+        for cx in 0..COARSE_W {
+            let gx = (ox + (cx as i32) * 4) as f32 * 0.06;
+            let ang = value_noise_2d(gx, gy, seed ^ 0x3141_5926) * core::f32::consts::PI;
+            let ca = libm::cosf(ang);
+            let sa = libm::sinf(ang);
+            let idx = row + cx;
+            cos_c[idx] = ca;
+            sin_c[idx] = sa;
+            for (ni, &(dx, dy, w_nb)) in NB8.iter().enumerate() {
+                let inv_l = if dx != 0 && dy != 0 {
+                    0.707_106_77
+                } else {
+                    1.0
+                };
+                let align = ((dx as f32 * ca + dy as f32 * sa) * inv_l).abs();
+                let k_fiber = 1.0 - aniso * 0.42 + aniso * 0.82 * align;
+                k_nb_c[idx][ni] = k_fiber * w_nb * k_dt;
+            }
+        }
+    }
+    CoarseFiberField {
+        cos_c,
+        sin_c,
+        k_nb_c,
+    }
 }
 
 struct TileStepOutput {
@@ -550,6 +598,7 @@ fn build_tile_halo(
         has_barrier: false,
         has_wet_gate: false,
         has_mineral: false,
+        has_alum: false,
     };
 
     let (ox, oy) = coord.origin_px();
@@ -578,8 +627,10 @@ fn build_tile_halo(
                 .copy_from_slice(&center.diffusivity[src..src + TILE_SIZE]);
             inp.opaque_weight[dst..dst + TILE_SIZE]
                 .copy_from_slice(&center.opaque_weight[src..src + TILE_SIZE]);
-            inp.wet_gate[dst..dst + TILE_SIZE]
-                .copy_from_slice(&center.wet_gate_strength[src..src + TILE_SIZE]);
+            if center.max_wet_gate > 0 {
+                inp.wet_gate[dst..dst + TILE_SIZE]
+                    .copy_from_slice(&center.wet_gate_strength[src..src + TILE_SIZE]);
+            }
             if center.max_barrier > 0 {
                 inp.edge_barrier[dst..dst + TILE_SIZE]
                     .copy_from_slice(&center.edge_barrier[src..src + TILE_SIZE]);
@@ -587,6 +638,7 @@ fn build_tile_halo(
         }
     }
     if let Some(at) = layer.alum_tiles.get(coord) {
+        inp.has_alum = true;
         for ly in 0..TILE_SIZE {
             let src = ly * TILE_SIZE;
             let dst = (ly + 1) * HALO_W + 1;
@@ -598,6 +650,7 @@ fn build_tile_halo(
         |inp: &mut TileHaloInput, hidx: usize, nc: TileCoord, tidx: usize, gx: i32, gy: i32| {
             if gx < 0 || gy < 0 || gx >= cw || gy >= ch {
                 inp.alum[hidx] = 255;
+                inp.has_alum = true;
                 return;
             }
             if let Some(ft) = layer.fluid_tiles.get(nc) {
@@ -625,7 +678,11 @@ fn build_tile_halo(
                 }
             }
             if let Some(at) = layer.alum_tiles.get(nc) {
-                inp.alum[hidx] = at.mask[tidx];
+                let a = at.mask[tidx];
+                inp.alum[hidx] = a;
+                if a > 0 {
+                    inp.has_alum = true;
+                }
             }
         };
 
@@ -683,6 +740,7 @@ fn build_tile_halo(
                 let gx = ox + lx as i32;
                 if gx >= cw || gy >= ch {
                     inp.alum[row + lx] = 255;
+                    inp.has_alum = true;
                 }
             }
         }
@@ -702,6 +760,19 @@ const NB8: [(isize, isize, f32); 8] = [
     (1, 1, 0.55),
 ];
 
+const OPP_NB8: [usize; 8] = [1, 0, 3, 2, 7, 6, 5, 4];
+
+const NB8_OFF: [isize; 8] = [
+    -1,
+    1,
+    -(HALO_W as isize),
+    HALO_W as isize,
+    -(HALO_W as isize) - 1,
+    -(HALO_W as isize) + 1,
+    HALO_W as isize - 1,
+    HALO_W as isize + 1,
+];
+
 #[inline]
 fn barrier_transmission(src_barrier: u8, dst_barrier: u8, dst_water: f32) -> f32 {
     if src_barrier == 0 && dst_barrier == 0 {
@@ -714,6 +785,7 @@ fn barrier_transmission(src_barrier: u8, dst_barrier: u8, dst_water: f32) -> f32
 
 fn step_single_tile(
     inp: &TileHaloInput,
+    fiber: &CoarseFiberField,
     spec: &PaperSubstrateSpec,
     seed: u64,
     params: &FluidStepParams,
@@ -724,73 +796,56 @@ fn step_single_tile(
     let aniso = spec.fiber_anisotropy.clamp(0.0, 1.0);
     let evap = spec.evap_rate * (dt * 4.0);
     let absorb_base = spec.absorb_rate * (dt * 4.0);
-    let k_dt = dt * 0.92;
     let has_barrier = inp.has_barrier;
     let has_wet_gate = inp.has_wet_gate;
+    let has_alum = inp.has_alum;
+    let cos_c = &fiber.cos_c;
+    let sin_c = &fiber.sin_c;
+    let k_nb_c = &fiber.k_nb_c;
 
-    const COARSE_W: usize = 17;
-    let mut row_wet = [false; HALO_W];
-    let mut coarse_row_wet = [false; COARSE_W];
-    for (hy, wet_flag) in row_wet.iter_mut().enumerate() {
+    // 每行精确记录湿润或有墨像素的列区间 [x_min, x_max]（空行用 (255, 0) 表示）
+    let mut row_x_range = [(255u8, 0u8); HALO_W];
+    let mut row_wet_range = [(255u8, 0u8); HALO_W];
+    for hy in 0..HALO_W {
         let row = hy * HALO_W;
-        let mut any_w = false;
-        for &w in &inp.water[row..row + HALO_W] {
+        let w_slice = &inp.water[row..row + HALO_W];
+        let m_slice = &inp.pigment_mass[row..row + HALO_W];
+        let mut xmin = 255u8;
+        let mut xmax = 0u8;
+        let mut wmin = 255u8;
+        let mut wmax = 0u8;
+        for hx in 0..HALO_W {
+            let w = w_slice[hx];
             if w > tau_cap + 1e-5 {
-                any_w = true;
-                break;
+                let b = hx as u8;
+                if wmin == 255 {
+                    wmin = b;
+                }
+                wmax = b;
+                if xmin == 255 {
+                    xmin = b;
+                }
+                xmax = b;
+            } else if w > 1e-5 || m_slice[hx] > 1e-5 {
+                let b = hx as u8;
+                if xmin == 255 {
+                    xmin = b;
+                }
+                xmax = b;
             }
         }
-        *wet_flag = any_w;
-        if any_w {
-            let cy = (hy >> 2).min(COARSE_W - 1);
-            coarse_row_wet[cy] = true;
-            if cy > 0 {
-                coarse_row_wet[cy - 1] = true;
-            }
-            if cy + 1 < COARSE_W {
-                coarse_row_wet[cy + 1] = true;
-            }
-        }
-    }
-
-    let mut cos_c = [1.0f32; COARSE_W * COARSE_W];
-    let mut sin_c = [0.0f32; COARSE_W * COARSE_W];
-    let mut k_nb_c = [[0.0f32; 8]; COARSE_W * COARSE_W];
-    for (cy, &is_wet) in coarse_row_wet.iter().enumerate().take(COARSE_W) {
-        if !is_wet {
-            continue;
-        }
-        let gy = (oy + (cy as i32) * 4) as f32 * 0.06;
-        let row = cy * COARSE_W;
-        for cx in 0..COARSE_W {
-            let gx = (ox + (cx as i32) * 4) as f32 * 0.06;
-            let ang = value_noise_2d(gx, gy, seed ^ 0x3141_5926) * core::f32::consts::PI;
-            let ca = libm::cosf(ang);
-            let sa = libm::sinf(ang);
-            let idx = row + cx;
-            cos_c[idx] = ca;
-            sin_c[idx] = sa;
-            for (ni, &(dx, dy, w_nb)) in NB8.iter().enumerate() {
-                let inv_l = if dx != 0 && dy != 0 {
-                    0.707_106_77
-                } else {
-                    1.0
-                };
-                let align = ((dx as f32 * ca + dy as f32 * sa) * inv_l).abs();
-                let k_fiber = 1.0 - aniso * 0.42 + aniso * 0.82 * align;
-                k_nb_c[idx][ni] = k_fiber * w_nb * k_dt;
-            }
-        }
+        row_x_range[hy] = (xmin, xmax);
+        row_wet_range[hy] = (wmin, wmax);
     }
 
     let mut out_scale = [1.0f32; HALO_LEN];
-    for (hy, &is_wet) in row_wet.iter().enumerate().take(HALO_W) {
-        if !is_wet {
+    for (hy, &(wmin, wmax)) in row_wet_range.iter().enumerate() {
+        if wmin > wmax {
             continue;
         }
         let row = hy * HALO_W;
         let cy = (hy >> 2).min(COARSE_W - 1) * COARSE_W;
-        for hx in 0..HALO_W {
+        for hx in (wmin as usize)..=(wmax as usize) {
             let idx = row + hx;
             let wi = inp.water[idx];
             if wi <= tau_cap + 1e-5 {
@@ -812,7 +867,11 @@ fn step_single_tile(
                 if diff <= 0.0 {
                     continue;
                 }
-                let resist = 1.0 - u8_to_f32(inp.alum[nidx]);
+                let resist = if has_alum {
+                    1.0 - u8_to_f32(inp.alum[nidx])
+                } else {
+                    1.0
+                };
                 if resist <= 1e-4 {
                     continue;
                 }
@@ -850,7 +909,24 @@ fn step_single_tile(
 
     for ly in 0..TILE_SIZE {
         let hy = ly + 1;
-        if !row_wet[hy - 1] && !row_wet[hy] && !row_wet[hy + 1] {
+        let (a0, a1) = row_x_range[hy];
+        let (u0, u1) = row_wet_range[hy - 1];
+        let (m0, m1) = row_wet_range[hy];
+        let (d0, d1) = row_wet_range[hy + 1];
+        let mut hmin = a0;
+        let mut hmax = a1;
+        for &(w0, w1) in &[(u0, u1), (m0, m1), (d0, d1)] {
+            if w0 <= w1 {
+                hmin = hmin.min(w0.saturating_sub(1));
+                hmax = hmax.max((w1 + 1).min((HALO_W - 1) as u8));
+            }
+        }
+        if hmin > hmax {
+            continue;
+        }
+        let lx_start = (hmin as usize).saturating_sub(1).min(TILE_SIZE - 1);
+        let lx_end = (hmax as usize).saturating_sub(1).min(TILE_SIZE - 1);
+        if lx_start > lx_end {
             continue;
         }
         let h_row = hy * HALO_W;
@@ -858,12 +934,12 @@ fn step_single_tile(
         let gy = oy + ly as i32;
         let cy_row = (hy >> 2).min(COARSE_W - 1) * COARSE_W;
 
-        for lx in 0..TILE_SIZE {
+        for lx in lx_start..=lx_end {
             let hx = lx + 1;
             let hidx = h_row + hx;
             let tidx = t_row + lx;
 
-            let alum_u8 = inp.alum[hidx];
+            let alum_u8 = if has_alum { inp.alum[hidx] } else { 0 };
             if alum_u8 == 255 {
                 continue;
             }
@@ -911,37 +987,174 @@ fn step_single_tile(
             let mut in_wg = 0.0f32;
             let mut dry_nb_count = 0u8;
 
-            for (ni, &(dx, dy, w_nb)) in NB8.iter().enumerate() {
-                let nhx = (hx as isize + dx) as usize;
-                let nhy = (hy as isize + dy) as usize;
-                let nidx = nhy * HALO_W + nhx;
-                let wj = inp.water[nidx];
-                if wj < 0.02 {
-                    dry_nb_count += 1;
+            if !has_wet_gate && !has_barrier && !has_alum && paper_h_halo.is_none() {
+                for (ni, &off) in NB8_OFF.iter().enumerate() {
+                    let nidx = (hidx as isize + off) as usize;
+                    let wj = inp.water[nidx];
+                    if wj < 0.02 {
+                        dry_nb_count += 1;
+                    }
+                    let mut jp_out_pair = 0.0f32;
+                    let mut jp_in_pair = 0.0f32;
+                    if wi > wj + tau_cap {
+                        let jw = (wi - wj - tau_cap) * knb_i[ni] * scale_i;
+                        net_w -= jw;
+                        if mi > 1e-5 {
+                            let sieve = smoothstep(0.01, 0.08 + (1.0 - gamma_i) * 0.18, wj);
+                            jp_out_pair = (jw * conc_i * gamma_i * sieve).min(mi * 0.24);
+                        }
+                    }
+                    let mj = inp.pigment_mass[nidx];
+                    let gamma_j = u8_to_f32(inp.diffusivity[nidx]);
+                    if wj > wi + tau_cap {
+                        let (dx, dy, _) = NB8[ni];
+                        let nhx = (hx as isize + dx) as usize;
+                        let nhy = (hy as isize + dy) as usize;
+                        let cidx_j =
+                            (nhy >> 2).min(COARSE_W - 1) * COARSE_W + (nhx >> 2).min(COARSE_W - 1);
+                        let jw =
+                            (wj - wi - tau_cap) * k_nb_c[cidx_j][OPP_NB8[ni]] * out_scale[nidx];
+                        net_w += jw;
+                        if mj > 1e-5 {
+                            let conc_j = mj / (wj + 1e-4);
+                            let sieve = smoothstep(0.01, 0.08 + (1.0 - gamma_j) * 0.18, wi);
+                            jp_in_pair = (jw * conc_j * gamma_j * sieve).min(mj * 0.24);
+                        }
+                    }
+                    out_m += jp_out_pair;
+                    if jp_in_pair > 1e-6 {
+                        in_m += jp_in_pair;
+                        in_r += inp.pigment_r[nidx] * jp_in_pair;
+                        in_g += inp.pigment_g[nidx] * jp_in_pair;
+                        in_b += inp.pigment_b[nidx] * jp_in_pair;
+                        in_gran += u8_to_f32(inp.granulation[nidx]) * jp_in_pair;
+                        in_diff += gamma_j * jp_in_pair;
+                        in_opq += u8_to_f32(inp.opaque_weight[nidx]) * jp_in_pair;
+                    }
                 }
+            } else {
+                for (ni, &(dx, dy, w_nb)) in NB8.iter().enumerate() {
+                    let nhx = (hx as isize + dx) as usize;
+                    let nhy = (hy as isize + dy) as usize;
+                    let nidx = (hidx as isize + NB8_OFF[ni]) as usize;
+                    let wj = inp.water[nidx];
+                    if wj < 0.02 {
+                        dry_nb_count += 1;
+                    }
 
-                let resist_j = 1.0 - u8_to_f32(inp.alum[nidx]);
-                let bar_j = inp.edge_barrier[nidx];
-                let mut jp_out_pair = 0.0f32;
-                let mut jp_in_pair = 0.0f32;
-
-                if wi > wj + tau_cap && resist_j > 1e-4 {
-                    let b_trans = if has_barrier {
-                        barrier_transmission(bar_i, bar_j, wj)
+                    let resist_j = if has_alum {
+                        1.0 - u8_to_f32(inp.alum[nidx])
                     } else {
                         1.0
                     };
-                    let jw = (wi - wj - tau_cap) * knb_i[ni] * resist_j * b_trans * scale_i;
-                    net_w -= jw;
-                    if mi > 1e-5 {
-                        let gate = if wg_i > 0.01 {
-                            let g = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wj);
-                            1.0 - wg_i + wg_i * g
+                    let bar_j = inp.edge_barrier[nidx];
+                    let mut jp_out_pair = 0.0f32;
+                    let mut jp_in_pair = 0.0f32;
+
+                    if wi > wj + tau_cap && resist_j > 1e-4 {
+                        let b_trans = if has_barrier {
+                            barrier_transmission(bar_i, bar_j, wj)
                         } else {
                             1.0
                         };
-                        let sieve = smoothstep(0.01, 0.08 + (1.0 - gamma_i) * 0.18, wj);
-                        let pomo_boost = if wg_i > 0.5 && wj > params.wet_gate_hi {
+                        let jw = (wi - wj - tau_cap) * knb_i[ni] * resist_j * b_trans * scale_i;
+                        net_w -= jw;
+                        if mi > 1e-5 {
+                            let gate = if wg_i > 0.01 {
+                                let g = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wj);
+                                1.0 - wg_i + wg_i * g
+                            } else {
+                                1.0
+                            };
+                            let sieve = smoothstep(0.01, 0.08 + (1.0 - gamma_i) * 0.18, wj);
+                            let pomo_boost = if wg_i > 0.5 && wj > params.wet_gate_hi {
+                                let inv_l = if dx != 0 && dy != 0 {
+                                    0.707_106_77
+                                } else {
+                                    1.0
+                                };
+                                let align_i = ((dx as f32 * cos_c[cidx_i]
+                                    + dy as f32 * sin_c[cidx_i])
+                                    * inv_l)
+                                    .abs();
+                                xuan_fiber_vein(
+                                    gx + dx as i32,
+                                    gy + dy as i32,
+                                    align_i,
+                                    aniso,
+                                    seed,
+                                ) * 1.65
+                            } else {
+                                1.0
+                            };
+                            jp_out_pair +=
+                                (jw * conc_i * gamma_i * gate * sieve * pomo_boost).min(mi * 0.24);
+                        }
+                    }
+
+                    let mj = inp.pigment_mass[nidx];
+                    let wg_j = if has_wet_gate {
+                        u8_to_f32(inp.wet_gate[nidx])
+                    } else {
+                        0.0
+                    };
+                    let gamma_j = u8_to_f32(inp.diffusivity[nidx]);
+                    let conc_j = if wj > 1e-4 { mj / (wj + 1e-4) } else { 0.0 };
+
+                    if wj > wi + tau_cap && resist_i > 1e-4 {
+                        let b_trans = if has_barrier {
+                            barrier_transmission(bar_j, bar_i, wi)
+                        } else {
+                            1.0
+                        };
+                        let cidx_j =
+                            (nhy >> 2).min(COARSE_W - 1) * COARSE_W + (nhx >> 2).min(COARSE_W - 1);
+                        let jw = (wj - wi - tau_cap)
+                            * k_nb_c[cidx_j][ni]
+                            * resist_i
+                            * b_trans
+                            * out_scale[nidx];
+                        net_w += jw;
+                        if mj > 1e-5 {
+                            let gate = if wg_j > 0.01 {
+                                let g = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wi);
+                                1.0 - wg_j + wg_j * g
+                            } else {
+                                1.0
+                            };
+                            let sieve = smoothstep(0.01, 0.08 + (1.0 - gamma_j) * 0.18, wi);
+                            let pomo_boost = if wg_j > 0.5 && wi > params.wet_gate_hi {
+                                let inv_l = if dx != 0 && dy != 0 {
+                                    0.707_106_77
+                                } else {
+                                    1.0
+                                };
+                                let align_j = (((-dx) as f32 * cos_c[cidx_j]
+                                    + (-dy) as f32 * sin_c[cidx_j])
+                                    * inv_l)
+                                    .abs();
+                                xuan_fiber_vein(gx, gy, align_j, aniso, seed) * 1.65
+                            } else {
+                                1.0
+                            };
+                            jp_in_pair +=
+                                (jw * conc_j * gamma_j * gate * sieve * pomo_boost).min(mj * 0.24);
+                        }
+                    }
+
+                    if has_wet_gate {
+                        if wg_i > 0.5
+                            && mi > 1e-4
+                            && wi > params.wet_gate_hi
+                            && wj > params.wet_gate_hi
+                            && resist_j > 1e-4
+                            && conc_i > conc_j + 0.04
+                        {
+                            let b_trans = if has_barrier {
+                                barrier_transmission(bar_i, bar_j, wj)
+                            } else {
+                                1.0
+                            };
                             let inv_l = if dx != 0 && dy != 0 {
                                 0.707_106_77
                             } else {
@@ -950,48 +1163,39 @@ fn step_single_tile(
                             let align_i = ((dx as f32 * cos_c[cidx_i] + dy as f32 * sin_c[cidx_i])
                                 * inv_l)
                                 .abs();
-                            xuan_fiber_vein(gx + dx as i32, gy + dy as i32, align_i, aniso, seed)
-                                * 1.65
-                        } else {
-                            1.0
-                        };
-                        jp_out_pair +=
-                            (jw * conc_i * gamma_i * gate * sieve * pomo_boost).min(mi * 0.24);
-                    }
-                }
-
-                let mj = inp.pigment_mass[nidx];
-                let wg_j = if has_wet_gate {
-                    u8_to_f32(inp.wet_gate[nidx])
-                } else {
-                    0.0
-                };
-                let gamma_j = u8_to_f32(inp.diffusivity[nidx]);
-                let conc_j = if wj > 1e-4 { mj / (wj + 1e-4) } else { 0.0 };
-
-                if wj > wi + tau_cap && resist_i > 1e-4 {
-                    let b_trans = if has_barrier {
-                        barrier_transmission(bar_j, bar_i, wi)
-                    } else {
-                        1.0
-                    };
-                    let cidx_j =
-                        (nhy >> 2).min(COARSE_W - 1) * COARSE_W + (nhx >> 2).min(COARSE_W - 1);
-                    let jw = (wj - wi - tau_cap)
-                        * k_nb_c[cidx_j][ni]
-                        * resist_i
-                        * b_trans
-                        * out_scale[nidx];
-                    net_w += jw;
-                    if mj > 1e-5 {
-                        let gate = if wg_j > 0.01 {
-                            let g = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wi);
-                            1.0 - wg_j + wg_j * g
-                        } else {
-                            1.0
-                        };
-                        let sieve = smoothstep(0.01, 0.08 + (1.0 - gamma_j) * 0.18, wi);
-                        let pomo_boost = if wg_j > 0.5 && wi > params.wet_gate_hi {
+                            let gate = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wj);
+                            let vein = xuan_fiber_vein(
+                                gx + dx as i32,
+                                gy + dy as i32,
+                                align_i,
+                                aniso,
+                                seed,
+                            );
+                            let fick = ((conc_i - conc_j)
+                                * gamma_i
+                                * gate
+                                * vein
+                                * b_trans
+                                * w_nb
+                                * dt
+                                * 0.95)
+                                .min(mi * 0.22);
+                            jp_out_pair += fick;
+                        }
+                        if wg_j > 0.5
+                            && mj > 1e-4
+                            && wj > params.wet_gate_hi
+                            && wi > params.wet_gate_hi
+                            && resist_i > 1e-4
+                            && conc_j > conc_i + 0.04
+                        {
+                            let b_trans = if has_barrier {
+                                barrier_transmission(bar_j, bar_i, wi)
+                            } else {
+                                1.0
+                            };
+                            let cidx_j = (nhy >> 2).min(COARSE_W - 1) * COARSE_W
+                                + (nhx >> 2).min(COARSE_W - 1);
                             let inv_l = if dx != 0 && dy != 0 {
                                 0.707_106_77
                             } else {
@@ -1001,113 +1205,49 @@ fn step_single_tile(
                                 + (-dy) as f32 * sin_c[cidx_j])
                                 * inv_l)
                                 .abs();
-                            xuan_fiber_vein(gx, gy, align_j, aniso, seed) * 1.65
-                        } else {
-                            1.0
-                        };
-                        jp_in_pair +=
-                            (jw * conc_j * gamma_j * gate * sieve * pomo_boost).min(mj * 0.24);
-                    }
-                }
-
-                if has_wet_gate {
-                    if wg_i > 0.5
-                        && mi > 1e-4
-                        && wi > params.wet_gate_hi
-                        && wj > params.wet_gate_hi
-                        && resist_j > 1e-4
-                        && conc_i > conc_j + 0.04
-                    {
-                        let b_trans = if has_barrier {
-                            barrier_transmission(bar_i, bar_j, wj)
-                        } else {
-                            1.0
-                        };
-                        let inv_l = if dx != 0 && dy != 0 {
-                            0.707_106_77
-                        } else {
-                            1.0
-                        };
-                        let align_i =
-                            ((dx as f32 * cos_c[cidx_i] + dy as f32 * sin_c[cidx_i]) * inv_l).abs();
-                        let gate = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wj);
-                        let vein =
-                            xuan_fiber_vein(gx + dx as i32, gy + dy as i32, align_i, aniso, seed);
-                        let fick = ((conc_i - conc_j)
-                            * gamma_i
-                            * gate
-                            * vein
-                            * b_trans
-                            * w_nb
-                            * dt
-                            * 0.95)
-                            .min(mi * 0.22);
-                        jp_out_pair += fick;
-                    }
-                    if wg_j > 0.5
-                        && mj > 1e-4
-                        && wj > params.wet_gate_hi
-                        && wi > params.wet_gate_hi
-                        && resist_i > 1e-4
-                        && conc_j > conc_i + 0.04
-                    {
-                        let b_trans = if has_barrier {
-                            barrier_transmission(bar_j, bar_i, wi)
-                        } else {
-                            1.0
-                        };
-                        let cidx_j =
-                            (nhy >> 2).min(COARSE_W - 1) * COARSE_W + (nhx >> 2).min(COARSE_W - 1);
-                        let inv_l = if dx != 0 && dy != 0 {
-                            0.707_106_77
-                        } else {
-                            1.0
-                        };
-                        let align_j =
-                            (((-dx) as f32 * cos_c[cidx_j] + (-dy) as f32 * sin_c[cidx_j]) * inv_l)
-                                .abs();
-                        let gate = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wi);
-                        let vein = xuan_fiber_vein(gx, gy, align_j, aniso, seed);
-                        let fick = ((conc_j - conc_i)
-                            * gamma_j
-                            * gate
-                            * vein
-                            * b_trans
-                            * w_nb
-                            * dt
-                            * 0.95)
-                            .min(mj * 0.22);
-                        jp_in_pair += fick;
-                    }
-                }
-
-                if let Some(ref hb) = paper_h_halo {
-                    if wi > 0.03 && wj > 0.03 {
-                        let h_j = hb[nidx];
-                        if gran_i > 0.35 && mi > 1e-4 && h_i > h_j + 0.02 && resist_j > 1e-4 {
-                            let drift =
-                                (gran_i * 0.95 * (h_i - h_j) * mi * w_nb * dt).min(mi * 0.12);
-                            jp_out_pair += drift;
-                        }
-                        let gran_j = u8_to_f32(inp.granulation[nidx]);
-                        if gran_j > 0.35 && mj > 1e-4 && h_j > h_i + 0.02 && resist_i > 1e-4 {
-                            let drift =
-                                (gran_j * 0.95 * (h_j - h_i) * mj * w_nb * dt).min(mj * 0.12);
-                            jp_in_pair += drift;
+                            let gate = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wi);
+                            let vein = xuan_fiber_vein(gx, gy, align_j, aniso, seed);
+                            let fick = ((conc_j - conc_i)
+                                * gamma_j
+                                * gate
+                                * vein
+                                * b_trans
+                                * w_nb
+                                * dt
+                                * 0.95)
+                                .min(mj * 0.22);
+                            jp_in_pair += fick;
                         }
                     }
-                }
 
-                out_m += jp_out_pair;
-                if jp_in_pair > 1e-6 {
-                    in_m += jp_in_pair;
-                    in_r += inp.pigment_r[nidx] * jp_in_pair;
-                    in_g += inp.pigment_g[nidx] * jp_in_pair;
-                    in_b += inp.pigment_b[nidx] * jp_in_pair;
-                    in_gran += u8_to_f32(inp.granulation[nidx]) * jp_in_pair;
-                    in_diff += gamma_j * jp_in_pair;
-                    in_opq += u8_to_f32(inp.opaque_weight[nidx]) * jp_in_pair;
-                    in_wg = in_wg.max(wg_j);
+                    if let Some(ref hb) = paper_h_halo {
+                        if wi > 0.03 && wj > 0.03 {
+                            let h_j = hb[nidx];
+                            if gran_i > 0.35 && mi > 1e-4 && h_i > h_j + 0.02 && resist_j > 1e-4 {
+                                let drift =
+                                    (gran_i * 0.95 * (h_i - h_j) * mi * w_nb * dt).min(mi * 0.12);
+                                jp_out_pair += drift;
+                            }
+                            let gran_j = u8_to_f32(inp.granulation[nidx]);
+                            if gran_j > 0.35 && mj > 1e-4 && h_j > h_i + 0.02 && resist_i > 1e-4 {
+                                let drift =
+                                    (gran_j * 0.95 * (h_j - h_i) * mj * w_nb * dt).min(mj * 0.12);
+                                jp_in_pair += drift;
+                            }
+                        }
+                    }
+
+                    out_m += jp_out_pair;
+                    if jp_in_pair > 1e-6 {
+                        in_m += jp_in_pair;
+                        in_r += inp.pigment_r[nidx] * jp_in_pair;
+                        in_g += inp.pigment_g[nidx] * jp_in_pair;
+                        in_b += inp.pigment_b[nidx] * jp_in_pair;
+                        in_gran += u8_to_f32(inp.granulation[nidx]) * jp_in_pair;
+                        in_diff += gamma_j * jp_in_pair;
+                        in_opq += u8_to_f32(inp.opaque_weight[nidx]) * jp_in_pair;
+                        in_wg = in_wg.max(wg_j);
+                    }
                 }
             }
 
@@ -1234,6 +1374,10 @@ pub fn step_layer_fluid_scoped(
         (tx0, ty0, tx1, ty1)
     });
 
+    let mut fiber_cache: std::collections::HashMap<TileCoord, CoarseFiberField> =
+        std::collections::HashMap::with_capacity(16);
+    let k_dt = params.dt.clamp(0.05, 0.45) * 0.92;
+    let aniso = layer.spec.fiber_anisotropy.clamp(0.0, 1.0);
     for _ in 0..substeps {
         if layer.fluid_tiles.is_empty() {
             break;
@@ -1295,24 +1439,29 @@ pub fn step_layer_fluid_scoped(
 
         let spec = layer.spec;
         let seed = layer.seed;
+        for inp in &inputs {
+            fiber_cache
+                .entry(inp.coord)
+                .or_insert_with(|| build_coarse_fiber_field(inp.coord, aniso, k_dt, seed));
+        }
 
         #[cfg(feature = "parallel")]
         let outputs: Vec<TileStepOutput> = if inputs.len() >= 4 {
             inputs
                 .par_iter()
-                .map(|inp| step_single_tile(inp, &spec, seed, params))
+                .map(|inp| step_single_tile(inp, &fiber_cache[&inp.coord], &spec, seed, params))
                 .collect()
         } else {
             inputs
                 .iter()
-                .map(|inp| step_single_tile(inp, &spec, seed, params))
+                .map(|inp| step_single_tile(inp, &fiber_cache[&inp.coord], &spec, seed, params))
                 .collect()
         };
 
         #[cfg(not(feature = "parallel"))]
         let outputs: Vec<TileStepOutput> = inputs
             .iter()
-            .map(|inp| step_single_tile(inp, &spec, seed, params))
+            .map(|inp| step_single_tile(inp, &fiber_cache[&inp.coord], &spec, seed, params))
             .collect();
 
         for mut out in outputs {
