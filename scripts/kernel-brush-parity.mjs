@@ -75,13 +75,29 @@ const cropWhole = (bytes, region) => {
   }
   return out;
 };
+// 每轮建 2 层（底图层 + 笔刷层）⇒ 不删则 50 支 × 5 色 = 500 层撞 256 存活上限，
+// 后段建层被拒、数据被污染；且旧层留在文档里会污染整层合成的画前/画后底图。
+// ∴ 每轮开头删掉上一轮的两层（delete_layer 走 tombstone，不占存活计数）。
+let pendingCleanup = [];
+const cleanupLayers = async () => {
+  for (const id of pendingCleanup) {
+    const gone = await tool("delete_layer", { layer_id: id });
+    if (!gone.ok) {
+      console.log(`  清理图层 ${id} 失败：${(gone.context || {}).detail?.slice(0, 60)} ⇒ 后续底图可能被污染 ✗`);
+      allEqual = false;
+    }
+  }
+  pendingCleanup = [];
+};
 for (const brush of names) {
  for (const [colourName, colour] of colours) {
+  await cleanupLayers();
   const slug = `${brush.replace(/[^a-z0-9]/gi, "_")}_${colourName}`;
   const baseLayerId = `B_${slug}`;
   const baseLayer = await tool("create_layer", { layer_id: baseLayerId });
   let beforeWhole = null;
   if (baseLayer.ok) {
+    pendingCleanup.push(baseLayerId);
     const seeded = await tool("brush_stroke", {
       layer_id: baseLayerId, object_id: `ob_${slug}`, brush: "100%_Opaque",
       size: 44, color: { r: 40, g: 120, b: 200, a: 255 },
@@ -91,6 +107,7 @@ for (const brush of names) {
   }
   const layerId = `L_${slug}`;
   const layer = await tool("create_layer", { layer_id: layerId });
+  if (layer.ok) pendingCleanup.push(layerId);
   if (!layer.ok) {
     console.log(`  ${brush.padEnd(14)} 建图层被拒：${(layer.context || {}).detail?.slice(0, 60)}`);
     allEqual = false;
@@ -262,6 +279,7 @@ for (const brush of names) {
   );
  }
 }
+await cleanupLayers();
 const total = allBrushes.length;
 const pct = total > 0 ? (100 * names.length / total).toFixed(1) : "?";
 const sample = wantsAll ? "全量" : (brushes.length ? "指定" : "**默认样本**");

@@ -18,12 +18,15 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # 发布档 codegen-units=1 让冷编串行化（wgpu 栈一编几十分钟）。
+  # 本工作流只验长任务正确性与量级预算，16 单元并行编译，LTO 保持 thin。
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
 
 jobs:
   ignored-suite:
     name: full --ignored suite
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v5
       # 钉住工具链版本：与本地一致，避免「本地 clippy 通过、CI clippy 报错」的版本漂移。
@@ -31,6 +34,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: heavy
+          # 取消/失败也存缓存：冷编一轮 90 分钟被超时取消时若不存，
+          # 下一轮从零再编 ⇒ 永远跑不完（run 49949050881 实证）。
+          cache-on-failure: true
       - name: ★ 实测：渲染的**两本账**（墙钟 ＋ 进程 CPU ＋ 峰值驻留）
         # 依据：用户第 594 轮要求 GPU 收益必须记「时间账 ＋ CPU 占用账」；
         # 本机没有可用 GPU ⇒ 现在两行都是 CPU ⇒ 脚本会如实说明「没有两路可对比」。
@@ -44,6 +50,8 @@ jobs:
         # 4K 剖面、单效果成本、内核原生计时、tile 一致性等全部 `#[ignore]` 长任务。
         run: |
           set -o pipefail
+          # 先只编译：编译与运行分开计时，超时也能看出卡在哪一段。
+          cargo test --release --workspace --no-run
           cargo test --release --workspace -- --ignored --nocapture 2>&1 | tee ignored-suite.log
       - uses: actions/upload-artifact@v5
         if: failure()
