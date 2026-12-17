@@ -1409,3 +1409,577 @@ fn v2_at3_and_at4_dab_profiles_explicit_widths_and_tremor() {
         "AT-4c: explicit width claw should expand at joint and taper to tip (start={claw_start}, joint={claw_joint}, tip={claw_tip})"
     );
 }
+
+// ===========================================================================
+// V3 PRD 量化验收基准（AT-1 ~ AT-5）
+// ===========================================================================
+
+fn pixel_lum(rgba: &[u8], w: usize, x: usize, y: usize) -> f64 {
+    let i = (y * w + x) * 4;
+    0.2126 * f64::from(rgba[i]) + 0.7152 * f64::from(rgba[i + 1]) + 0.0722 * f64::from(rgba[i + 2])
+}
+
+/// V3 AT-1：一笔透明浓淡 + 非对称侧锋卧笔足迹
+/// 1) 单笔呈现清晰的前缘浓墨锐边 -> 后腹透明淡墨渐变；
+/// 2) 笔肚淡墨压过底层黑块时，黑块亮度绝不升高（无灰白洞）。
+#[test]
+fn v3_at1_transparent_ink_load_and_asymmetric_feather() {
+    let (mut ws, doc_id) = setup_doc(512, 512, json!({"r": 248, "g": 244, "b": 234, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_at1", "name": "at1", "paper_type": "xuan_raw"}),
+    )
+    .expect("create_layer");
+
+    // 1. 在上半画布白宣纸上画一笔 40px 宽水平弧线（direction="left" => 上侧/左侧为笔锋浓锐、下侧/右侧为笔肚淡润）
+    let stroke_white = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_at1",
+            "brush": "maobi-yanghao-wash",
+            "points": [[60, 140, 0.92], [256, 130, 0.95], [450, 140, 0.90]],
+            "size": 40.0,
+            "color": "#0E0D0C",
+            "opacity": 0.95,
+            "stroke_accum_mode": "max_then_composite",
+            "blend_mode": "ink_multiply",
+            "ink_load": {
+                "tip_color": "#0E0D0C",
+                "belly_color": "#0E0D0C",
+                "tip_opacity": 0.92,
+                "belly_opacity": 0.16,
+                "lateral_blend": 0.85,
+                "direction": "left",
+                "longitudinal_dry_shift": 0.20,
+                "asymmetric_feather": 0.45
+            },
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("at1 stroke on white");
+    assert_eq!(stroke_white["ok"], true, "at1 white failed: {stroke_white}");
+
+    // 2. 在下半画布先铺一块纯黑墨块，记录黑块原始亮度
+    let black_base = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_at1",
+            "brush": "maobi-shufa",
+            "points": [[180, 340, 1.0], [330, 340, 1.0]],
+            "size": 60.0,
+            "color": "#0E0D0C",
+            "opacity": 0.98,
+            "stroke_accum_mode": "max_then_composite",
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("at1 black base");
+    assert_eq!(black_base["ok"], true);
+
+    let (w, _h, before_rgba) = ws
+        .render_region_raw(&doc_id, Bbox::new(0.0, 0.0, 512.0, 512.0))
+        .expect("render before");
+    let w = w as usize;
+    let mut black_before_avg = 0.0;
+    let mut black_cnt = 0usize;
+    for y in 332..=348 {
+        for x in 230..=280 {
+            black_before_avg += pixel_lum(&before_rgba, w, x, y);
+            black_cnt += 1;
+        }
+    }
+    black_before_avg /= black_cnt as f64;
+
+    // 用同一透明浓淡笔横跨黑块（笔肚淡墨覆盖黑块）
+    let stroke_over = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_at1",
+            "brush": "maobi-yanghao-wash",
+            "points": [[120, 332, 0.92], [256, 332, 0.95], [390, 332, 0.90]],
+            "size": 40.0,
+            "color": "#0E0D0C",
+            "opacity": 0.95,
+            "stroke_accum_mode": "max_then_composite",
+            "blend_mode": "ink_multiply",
+            "ink_load": {
+                "tip_color": "#0E0D0C",
+                "belly_color": "#0E0D0C",
+                "tip_opacity": 0.92,
+                "belly_opacity": 0.16,
+                "lateral_blend": 0.85,
+                "direction": "left",
+                "asymmetric_feather": 0.45
+            },
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("at1 over black");
+    assert_eq!(stroke_over["ok"], true);
+
+    let (_w, _h, after_rgba) = ws
+        .render_region_raw(&doc_id, Bbox::new(0.0, 0.0, 512.0, 512.0))
+        .expect("render after");
+
+    // 检查白宣纸笔触两侧浓淡梯度（x=256 处纵向扫描 y=110..150）
+    let mut tip_side_min_lum = 255.0_f64;
+    let mut belly_side_avg_lum = 0.0_f64;
+    let mut belly_samples = 0usize;
+    for y in 115..=128 {
+        tip_side_min_lum = tip_side_min_lum.min(pixel_lum(&after_rgba, w, 256, y));
+    }
+    for y in 135..=146 {
+        belly_side_avg_lum += pixel_lum(&after_rgba, w, 256, y);
+        belly_samples += 1;
+    }
+    belly_side_avg_lum /= belly_samples as f64;
+    eprintln!(
+        "AT-1: tip_side_min_lum={tip_side_min_lum:.1}, belly_side_avg_lum={belly_side_avg_lum:.1}, black_before={black_before_avg:.1}"
+    );
+    assert!(
+        belly_side_avg_lum - tip_side_min_lum > 45.0,
+        "AT-1 应有清晰的浓墨前缘到淡墨后腹渐变（实测 tip={tip_side_min_lum:.1}, belly={belly_side_avg_lum:.1}）"
+    );
+
+    // 检查黑块被笔肚淡墨覆盖后亮度绝不升高
+    let mut black_after_avg = 0.0;
+    for y in 332..=348 {
+        for x in 230..=280 {
+            black_after_avg += pixel_lum(&after_rgba, w, x, y);
+        }
+    }
+    black_after_avg /= black_cnt as f64;
+    eprintln!("AT-1: black_after={black_after_avg:.1}");
+    assert!(
+        black_after_avg <= black_before_avg + 0.5,
+        "AT-1 笔肚淡墨压过黑块不得提亮出灰洞（before={black_before_avg:.2}, after={black_after_avg:.2}）"
+    );
+}
+
+/// V3 AT-2：单笔缓冲不自黑 + 透明叠墨
+/// 1) 单笔起收笔及 90° 拐角处亮度波动 ≤ ±4；
+/// 2) 两笔交叉区亮度严格低于单笔区（通透积墨加深）。
+#[test]
+fn v3_at2_max_alpha_buffer_no_clump_and_ink_multiply() {
+    let (mut ws, doc_id) = setup_doc(512, 512, json!({"r": 248, "g": 244, "b": 234, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_at2", "name": "at2"}),
+    )
+    .expect("create_layer");
+
+    // 笔 1：90° 折线，opacity=0.30
+    let s1 = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_at2",
+            "brush": "maobi-yanghao-wash",
+            "points": [[80, 140, 1.0], [260, 140, 1.0], [260, 340, 1.0]],
+            "size": 32.0,
+            "color": "#0E0D0C",
+            "opacity": 0.30,
+            "stroke_accum_mode": "max_then_composite",
+            "blend_mode": "ink_multiply",
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("s1");
+    assert_eq!(s1["ok"], true);
+
+    let (w, _h, after_s1) = ws
+        .render_region_raw(&doc_id, Bbox::new(0.0, 0.0, 512.0, 512.0))
+        .expect("render s1");
+    let w = w as usize;
+    let lum_start = pixel_lum(&after_s1, w, 84, 140);
+    let lum_mid = pixel_lum(&after_s1, w, 170, 140);
+    let lum_corner = pixel_lum(&after_s1, w, 260, 140);
+    let lum_end = pixel_lum(&after_s1, w, 260, 336);
+    let spread = [lum_start, lum_mid, lum_corner, lum_end]
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max)
+        - [lum_start, lum_mid, lum_corner, lum_end]
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
+    eprintln!(
+        "AT-2: start={lum_start:.1}, mid={lum_mid:.1}, corner={lum_corner:.1}, end={lum_end:.1}, spread={spread:.2}"
+    );
+    assert!(
+        spread <= 8.0,
+        "AT-2 单笔起收笔及 90° 拐角处亮度波动应 ≤ ±4（全距 ≤ 8），实测 {spread:.2}"
+    );
+
+    // 笔 2：交叉穿过笔 1 竖段 (260, 240)
+    let s2 = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_at2",
+            "brush": "maobi-yanghao-wash",
+            "points": [[160, 240, 1.0], [360, 240, 1.0]],
+            "size": 32.0,
+            "color": "#0E0D0C",
+            "opacity": 0.30,
+            "stroke_accum_mode": "max_then_composite",
+            "blend_mode": "ink_multiply",
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("s2");
+    assert_eq!(s2["ok"], true);
+
+    let (_w, _h, after_s2) = ws
+        .render_region_raw(&doc_id, Bbox::new(0.0, 0.0, 512.0, 512.0))
+        .expect("render s2");
+    let lum_single = pixel_lum(&after_s2, w, 200, 240);
+    let lum_cross = pixel_lum(&after_s2, w, 260, 240);
+    eprintln!("AT-2: single={lum_single:.1}, cross={lum_cross:.1}");
+    assert!(
+        lum_cross < lum_single - 20.0,
+        "AT-2 两笔交叉区亮度必须严格低于单笔区（single={lum_single:.1}, cross={lum_cross:.1}）"
+    );
+}
+
+/// V3 AT-3：湿区边界兜墨破墨
+/// 先用 opacity=0.28 画 120×50px 湿虾头，再趁湿点入 30px 浓墨（po_mo=nong_po_dan, contain_in_wet_region=true）：
+/// 1) 浓墨在湿虾头内部形成 6–12px 羽化扩散墨韵；
+/// 2) 湿虾头外侧干宣纸上泄漏晕染 ≤ 2px。
+#[test]
+fn v3_at3_wetness_map_contained_pomo_spread() {
+    let (mut ws, doc_id) = setup_doc(512, 512, json!({"r": 248, "g": 244, "b": 234, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_at3", "name": "at3", "paper_type": "xuan_raw"}),
+    )
+    .expect("create_layer");
+
+    // 1. 湿虾头（120×50px 区域，opacity=0.28, water=0.80）
+    let wash = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_at3",
+            "brush": "maobi-yanghao-wash",
+            "points": [[196, 256, 1.0], [316, 256, 1.0]],
+            "size": 50.0,
+            "color": "#1A1918",
+            "opacity": 0.28,
+            "stroke_accum_mode": "max_then_composite",
+            "blend_mode": "ink_multiply",
+            "wet_ink": {
+                "water": 0.80,
+                "bleed_radius_px": 2.0,
+                "edge_darkening": 0.10,
+                "fiber_anisotropy": 0.55
+            },
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("at3 wet wash");
+    assert_eq!(wash["ok"], true);
+
+    let (w, _h, after_wash) = ws
+        .render_region_raw(&doc_id, Bbox::new(0.0, 0.0, 512.0, 512.0))
+        .expect("render wash");
+    let w = w as usize;
+    let bg_lum = pixel_lum(&after_wash, w, 10, 10);
+
+    // 找湿虾头上边缘 y_top（在 x=256 处）
+    let mut wet_y_top = 256usize;
+    for y in (180..256).rev() {
+        if bg_lum - pixel_lum(&after_wash, w, 256, y) > 3.0 {
+            wet_y_top = y;
+        } else {
+            break;
+        }
+    }
+
+    // 2. 趁湿在虾头上半部点入 30px 浓墨（po_mo="nong_po_dan", contain_in_wet_region=true）
+    let pomo = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_at3",
+            "brush": "maobi-yanghao-wash",
+            "points": [[241, 246, 1.0], [271, 246, 1.0]],
+            "size": 24.0,
+            "color": "#0E0D0C",
+            "opacity": 0.92,
+            "stroke_accum_mode": "max_then_composite",
+            "blend_mode": "ink_multiply",
+            "wet_ink": {
+                "water": 0.85,
+                "bleed_radius_px": 8.0,
+                "edge_darkening": 0.20,
+                "fiber_anisotropy": 0.65,
+                "po_mo": "nong_po_dan",
+                "contain_in_wet_region": true,
+                "pomo_spread_px": 10.0
+            },
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("at3 pomo");
+    assert_eq!(pomo["ok"], true);
+
+    let (_w, _h, after_pomo) = ws
+        .render_region_raw(&doc_id, Bbox::new(0.0, 0.0, 512.0, 512.0))
+        .expect("render pomo");
+
+    // 检查湿虾头内部（向右超出浓墨核心 271+12=283 处）是否形成明显羽化扩散（6..12px）
+    let mut spread_inside_px = 0usize;
+    for dx in 1..=25 {
+        let x = 283 + dx;
+        let delta = pixel_lum(&after_wash, w, x, 246) - pixel_lum(&after_pomo, w, x, 246);
+        if delta > 4.0 {
+            spread_inside_px = dx;
+        }
+    }
+
+    // 检查湿虾头上边缘之外的干宣纸（y < wet_y_top - 2）泄漏是否 ≤ 2px
+    let mut dry_leak_px = 0usize;
+    for dy in 1..=16 {
+        let y = wet_y_top.saturating_sub(dy);
+        let delta = pixel_lum(&after_wash, w, 256, y) - pixel_lum(&after_pomo, w, 256, y);
+        if delta > 4.0 {
+            dry_leak_px = dy;
+        }
+    }
+    eprintln!(
+        "AT-3: wet_y_top={wet_y_top}, spread_inside_px={spread_inside_px}, dry_leak_px={dry_leak_px}"
+    );
+    assert!(
+        spread_inside_px >= 6,
+        "AT-3 浓墨应在湿区内形成 ≥6px 羽化扩散（实测 {spread_inside_px}px）"
+    );
+    assert!(
+        dry_leak_px <= 2,
+        "AT-3 湿区外侧干宣纸泄漏应 ≤2px（实测 {dry_leak_px}px）"
+    );
+}
+
+/// V3 AT-4：1:1 真实笔宽标定
+/// 对 maobi-yanghao-wash / maobi-baiyun-wash / maobi-shufa / maobi-jianhao 分别传入 width=20.0px，
+/// 实测渲染 fwhm_px 均落在 18px–22px（±10%）区间内。
+#[test]
+fn v3_at4_explicit_width_1to1_calibration() {
+    let brushes = [
+        "maobi-yanghao-wash",
+        "maobi-baiyun-wash",
+        "maobi-shufa",
+        "maobi-jianhao",
+    ];
+    for (idx, brush) in brushes.iter().enumerate() {
+        let (mut ws, doc_id) = setup_doc(256, 256, json!({"r": 255, "g": 255, "b": 255, "a": 255}));
+        let layer_id = format!("L_w_{idx}");
+        call_tool(
+            &mut ws,
+            &doc_id,
+            "create_layer",
+            &json!({"layer_id": layer_id, "name": brush}),
+        )
+        .expect("create_layer");
+
+        let res = call_tool(
+            &mut ws,
+            &doc_id,
+            "brush_stroke",
+            &json!({
+                "layer_id": layer_id,
+                "brush": brush,
+                "points": [
+                    {"x": 40.0, "y": 128.0, "width": 20.0},
+                    {"x": 216.0, "y": 128.0, "width": 20.0}
+                ],
+                "color": "#0E0D0C",
+                "opacity": 0.90,
+                "preview": false,
+                "wait_for_render": true,
+            }),
+        )
+        .expect("stroke");
+        assert_eq!(res["ok"], true, "{brush} failed: {res}");
+
+        let (w, _h, rgba) = ws
+            .render_region_raw(&doc_id, Bbox::new(0.0, 0.0, 256.0, 256.0))
+            .expect("render");
+        let w = w as usize;
+        // 在 x=128 处测量纵向半高宽（FWHM）
+        let mut peak_dark = 0.0_f64;
+        for y in 80..176 {
+            let dark = 255.0 - pixel_lum(&rgba, w, 128, y);
+            if dark > peak_dark {
+                peak_dark = dark;
+            }
+        }
+        let half = peak_dark * 0.5;
+        let fwhm_px = (80..176)
+            .filter(|&y| (255.0 - pixel_lum(&rgba, w, 128, y)) >= half)
+            .count();
+        eprintln!("AT-4 [{brush}]: peak_dark={peak_dark:.1}, fwhm_px={fwhm_px}");
+        assert!(
+            (18..=22).contains(&fwhm_px),
+            "AT-4 [{brush}] 传入 width=20.0px，实测 fwhm_px={fwhm_px} 超出 18..=22px 区间"
+        );
+    }
+}
+
+/// V3 AT-5：顿笔方折（corner_pivot_flare=0.6）+ 400px 超细长须不断墨
+#[test]
+fn v3_at5_corner_pivot_flare_and_continuous_hairline() {
+    let (mut ws, doc_id) = setup_doc(512, 512, json!({"r": 248, "g": 244, "b": 234, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_at5_a", "name": "no_flare"}),
+    )
+    .expect("create_layer");
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_at5_b", "name": "with_flare"}),
+    )
+    .expect("create_layer");
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_at5_hair", "name": "hairline"}),
+    )
+    .expect("create_layer");
+
+    // 1. 90° 横折对比：无顿笔 vs corner_pivot_flare=0.6
+    let corner_pts = json!([[80, 140, 0.85], [220, 140, 0.85], [220, 280, 0.85]]);
+    let r_plain = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_at5_a",
+            "brush": "maobi-shufa",
+            "points": corner_pts,
+            "size": 24.0,
+            "color": "#0E0D0C",
+            "opacity": 0.95,
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("plain corner");
+    assert_eq!(r_plain["ok"], true);
+
+    let r_flare = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_at5_b",
+            "brush": "maobi-shufa",
+            "points": corner_pts,
+            "size": 24.0,
+            "color": "#0E0D0C",
+            "opacity": 0.95,
+            "corner_pivot_flare": 0.6,
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("flare corner");
+    assert_eq!(r_flare["ok"], true);
+
+    let (wa, _ha, layer_a) = ws
+        .render_region_layer_rgba(&doc_id, Bbox::new(200.0, 120.0, 44.0, 44.0), "L_at5_a")
+        .expect("render L_at5_a");
+    let (wb, _hb, layer_b) = ws
+        .render_region_layer_rgba(&doc_id, Bbox::new(200.0, 120.0, 44.0, 44.0), "L_at5_b")
+        .expect("render L_at5_b");
+    assert_eq!(wa, wb);
+    // 外角右上肩（文档坐标 228..236, 126..134 => 局部 x=28..36, y=6..14）应有显著顿笔方折增墨
+    let outer_alpha = |buf: &[u8], w: usize| -> u64 {
+        let mut sum = 0u64;
+        for y in 6..=15 {
+            for x in 27..=36 {
+                sum += u64::from(buf[(y * w + x) * 4 + 3]);
+            }
+        }
+        sum
+    };
+    let a_shoulder = outer_alpha(&layer_a, wa as usize);
+    let b_shoulder = outer_alpha(&layer_b, wb as usize);
+    eprintln!("AT-5 corner: plain_shoulder={a_shoulder}, flare_shoulder={b_shoulder}");
+    assert!(
+        b_shoulder > a_shoulder + 2000,
+        "AT-5 corner_pivot_flare=0.6 应在外角右上肩形成清晰顿笔方折（plain={a_shoulder}, flare={b_shoulder}）"
+    );
+
+    // 2. 400px 超细长须（width: 2.0 -> 1.0px, depletion=0.05, min_dab_guarantee=true）全程不断墨
+    let mut whisker_pts = Vec::new();
+    for i in 0..=40 {
+        let t = i as f64 / 40.0;
+        let x = 50.0 + 400.0 * t;
+        let y = 380.0 + (t * std::f64::consts::PI).sin() * 28.0;
+        let w_px = 2.0 - 1.0 * t;
+        whisker_pts.push(json!({"x": x, "y": y, "width": w_px}));
+    }
+    let r_hair = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_at5_hair",
+            "brush": "maobi-gouxian",
+            "points": whisker_pts,
+            "color": "#0E0D0C",
+            "opacity": 0.90,
+            "depletion": 0.05,
+            "min_dab_guarantee": true,
+            "preview": false,
+            "wait_for_render": true,
+        }),
+    )
+    .expect("hairline");
+    assert_eq!(r_hair["ok"], true, "hairline failed: {r_hair}");
+
+    let (wh_w, wh_h, hair_rgba) = ws
+        .render_region_layer_rgba(&doc_id, Bbox::new(50.0, 350.0, 400.0, 70.0), "L_at5_hair")
+        .expect("render hair");
+    let mut gap_cols = 0usize;
+    for col in 10..(wh_w as usize - 10) {
+        let has_ink = (0..wh_h as usize).any(|row| hair_rgba[(row * wh_w as usize + col) * 4 + 3] > 20);
+        if !has_ink {
+            gap_cols += 1;
+        }
+    }
+    eprintln!("AT-5 hairline: 400px whisker gap_cols={gap_cols}");
+    assert_eq!(
+        gap_cols, 0,
+        "AT-5 400px 细长须全程必须连续不断墨（实测空白断列={gap_cols}）"
+    );
+}

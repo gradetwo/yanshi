@@ -1251,6 +1251,195 @@ impl Buffer {
         }
     }
 
+
+    /// 单像素线性预乘水墨正片叠底（`ink_multiply`）：零除法 W3C Multiply，只增深不泛灰。
+    #[inline]
+    pub fn ink_multiply_at(&mut self, x: u32, y: u32, pixel: [f32; 4]) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
+        let sa = pixel[3].clamp(0.0, 1.0);
+        if sa <= 0.0 {
+            return;
+        }
+        let i = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
+        let da = self.pixels[i + 3];
+        let inv_sa = 1.0 - sa;
+        let inv_da = 1.0 - da;
+        self.pixels[i] = pixel[0] * inv_da + self.pixels[i] * inv_sa + pixel[0] * self.pixels[i];
+        self.pixels[i + 1] =
+            pixel[1] * inv_da + self.pixels[i + 1] * inv_sa + pixel[1] * self.pixels[i + 1];
+        self.pixels[i + 2] =
+            pixel[2] * inv_da + self.pixels[i + 2] * inv_sa + pixel[2] * self.pixels[i + 2];
+        self.pixels[i + 3] = sa + da * inv_sa;
+    }
+
+    /// 整块 RGBA8 补丁的水墨正片叠底合成（`ink_multiply`），大区域自动多线程并行。
+    pub fn ink_multiply_rgba8(
+        &mut self,
+        x: i64,
+        y: i64,
+        width: u32,
+        height: u32,
+        rgba8: &[u8],
+        opacity: f32,
+    ) {
+        let factor = opacity.clamp(0.0, 1.0);
+        if factor <= 0.0 {
+            return;
+        }
+        if self.step > 1 {
+            self.ink_multiply_rgba8_strided(x, y, width, height, rgba8, factor);
+            return;
+        }
+        let col_start = (self.origin_x - x).max(0);
+        let row_start = (self.origin_y - y).max(0);
+        let col_end = (self.origin_x + self.width as i64 - x).min(width as i64);
+        let row_end = (self.origin_y + self.height as i64 - y).min(height as i64);
+        if col_end <= col_start || row_end <= row_start {
+            return;
+        }
+        let src_w = width as usize;
+        let max_rows_in_src = if src_w == 0 {
+            0
+        } else {
+            rgba8.len() / (src_w * 4)
+        };
+        let safe_row_end = (row_end as usize).min(max_rows_in_src);
+        let row_start_u = row_start as usize;
+        let col_start_u = col_start as usize;
+        let overlap_w = (col_end - col_start) as usize;
+        if safe_row_end <= row_start_u || overlap_w == 0 {
+            return;
+        }
+        let overlap_h = safe_row_end - row_start_u;
+        let local_x0 = (x + col_start - self.origin_x) as usize;
+        let local_y0 = (y + row_start - self.origin_y) as usize;
+        let dst_row_len = self.width as usize * 4;
+        let src_row_len = src_w * 4;
+
+        let blend_band = |band_y_off: usize, band_rows: usize, dst_band: &mut [f32]| {
+            for rel_y in 0..band_rows {
+                let src_row_idx = row_start_u + band_y_off + rel_y;
+                let src_off = src_row_idx * src_row_len + col_start_u * 4;
+                let src_slice = &rgba8[src_off..src_off + overlap_w * 4];
+                let dst_off = rel_y * dst_row_len + local_x0 * 4;
+                let dst_slice = &mut dst_band[dst_off..dst_off + overlap_w * 4];
+                for (src_px, dst_px) in src_slice.chunks_exact(4).zip(dst_slice.chunks_exact_mut(4))
+                {
+                    if src_px[3] == 0 {
+                        continue;
+                    }
+                    let mut p = crate::color::u8x4_to_linear_premul([
+                        src_px[0], src_px[1], src_px[2], src_px[3],
+                    ]);
+                    if factor < 1.0 {
+                        p[0] *= factor;
+                        p[1] *= factor;
+                        p[2] *= factor;
+                        p[3] *= factor;
+                    }
+                    let sa = p[3];
+                    let da = dst_px[3];
+                    let inv_sa = 1.0 - sa;
+                    let inv_da = 1.0 - da;
+                    dst_px[0] = p[0] * inv_da + dst_px[0] * inv_sa + p[0] * dst_px[0];
+                    dst_px[1] = p[1] * inv_da + dst_px[1] * inv_sa + p[1] * dst_px[1];
+                    dst_px[2] = p[2] * inv_da + dst_px[2] * inv_sa + p[2] * dst_px[2];
+                    dst_px[3] = sa + da * inv_sa;
+                }
+            }
+        };
+
+        let dst_slice =
+            &mut self.pixels[local_y0 * dst_row_len..(local_y0 + overlap_h) * dst_row_len];
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
+            if workers > 1 && overlap_w * overlap_h >= crate::rows::PARALLEL_MIN_PIXELS {
+                let bands = crate::rows::split_bands(overlap_h as u32, workers);
+                if bands.len() > 1 {
+                    let mut jobs: Vec<(usize, usize, &mut [f32])> = Vec::with_capacity(bands.len());
+                    let mut rest = dst_slice;
+                    for &(y_off, rows) in &bands {
+                        let (head, tail) = rest.split_at_mut(rows as usize * dst_row_len);
+                        jobs.push((y_off as usize, rows as usize, head));
+                        rest = tail;
+                    }
+                    let work_ref = &blend_band;
+                    std::thread::scope(|scope| {
+                        for (y_off, rows, band) in jobs {
+                            scope.spawn(move || work_ref(y_off, rows, band));
+                        }
+                    });
+                    return;
+                }
+            }
+        }
+        blend_band(0, overlap_h, dst_slice);
+    }
+
+    fn ink_multiply_rgba8_strided(
+        &mut self,
+        x: i64,
+        y: i64,
+        width: u32,
+        height: u32,
+        rgba8: &[u8],
+        factor: f32,
+    ) {
+        let step = self.step as i64;
+        let ix0 = self.origin_x.max(x);
+        let iy0 = self.origin_y.max(y);
+        let ix1 = (self.origin_x + self.width as i64 * step).min(x + width as i64);
+        let iy1 = (self.origin_y + self.height as i64 * step).min(y + height as i64);
+        if ix1 <= ix0 || iy1 <= iy0 {
+            return;
+        }
+        let first_lx = div_ceil_i64(ix0 - self.origin_x, step);
+        let first_ly = div_ceil_i64(iy0 - self.origin_y, step);
+        let last_lx = (ix1 - 1 - self.origin_x) / step;
+        let last_ly = (iy1 - 1 - self.origin_y) / step;
+        if first_lx > last_lx || first_ly > last_ly {
+            return;
+        }
+        let dst_row_len = self.width as usize * 4;
+        let src_w = width as usize;
+        for ly in first_ly..=last_ly {
+            let row = (self.origin_y + ly * step - y) as usize;
+            for lx in first_lx..=last_lx {
+                let col = (self.origin_x + lx * step - x) as usize;
+                let si = (row * src_w + col) * 4;
+                if si + 3 >= rgba8.len() || rgba8[si + 3] == 0 {
+                    continue;
+                }
+                let mut p = crate::color::u8x4_to_linear_premul([
+                    rgba8[si],
+                    rgba8[si + 1],
+                    rgba8[si + 2],
+                    rgba8[si + 3],
+                ]);
+                if factor < 1.0 {
+                    p[0] *= factor;
+                    p[1] *= factor;
+                    p[2] *= factor;
+                    p[3] *= factor;
+                }
+                let di = (ly as usize) * dst_row_len + (lx as usize) * 4;
+                let sa = p[3];
+                let da = self.pixels[di + 3];
+                let inv_sa = 1.0 - sa;
+                let inv_da = 1.0 - da;
+                self.pixels[di] = p[0] * inv_da + self.pixels[di] * inv_sa + p[0] * self.pixels[di];
+                self.pixels[di + 1] =
+                    p[1] * inv_da + self.pixels[di + 1] * inv_sa + p[1] * self.pixels[di + 1];
+                self.pixels[di + 2] =
+                    p[2] * inv_da + self.pixels[di + 2] * inv_sa + p[2] * self.pixels[di + 2];
+                self.pixels[di + 3] = sa + da * inv_sa;
+            }
+        }
+    }
+
     /// **destination-out 擦除**（Y26-001 路线 B）：与 [`Buffer::blit_rgba8`] 同口径
     pub fn erase_rgba8(
         &mut self,

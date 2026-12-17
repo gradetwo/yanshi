@@ -1027,6 +1027,8 @@ pub(super) fn write_wash_region(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             fiber_anisotropy: 0.65,
             core_preserve: 0.65,
             po_mo: super::tools_chinese_ink::PoMoMode::Auto,
+            contain_in_wet_region: false,
+            pomo_spread_px: 8.0,
         };
         let _ = apply_wet_ink_diffusion_rgba(
             &ctx.doc_id,

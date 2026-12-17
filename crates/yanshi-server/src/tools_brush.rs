@@ -145,10 +145,32 @@ fn paint_and_commit_brush_segment(
     };
     let ink_load_cfg = parse_ink_load_config(args, seg_color_space)?;
     let wet_ink_cfg = parse_wet_ink_config(ctx, args, &layer_id)?;
-    let extra_pad_px = wet_ink_cfg
+    let accum_mode = StrokeAccumMode::parse(optional_str(args, "stroke_accum_mode").as_deref())?;
+    let ink_blend_mode = InkBlendMode::parse(optional_str(args, "blend_mode").as_deref())?;
+    let corner_pivot_flare = args
+        .get("corner_pivot_flare")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    let mut extra_pad_px = wet_ink_cfg
         .as_ref()
-        .map(|w| (w.bleed_radius_px * 1.5 + 6.0).clamp(4.0, 48.0))
+        .map(|w| {
+            let base = (w.bleed_radius_px * 1.5 + 6.0).clamp(4.0, 48.0);
+            if matches!(w.po_mo, PoMoMode::NongPoDan | PoMoMode::DanPoNong) {
+                base.max(w.pomo_spread_px + 12.0).min(56.0)
+            } else {
+                base
+            }
+        })
         .unwrap_or(0.0);
+    if corner_pivot_flare > 0.005 {
+        let base_r = args
+            .get("size")
+            .and_then(Value::as_f64)
+            .map(|s| s * 0.5)
+            .unwrap_or(12.0);
+        extra_pad_px = extra_pad_px.max((base_r * 0.45 * corner_pivot_flare + 4.0).clamp(4.0, 32.0));
+    }
 
     let fallback_ink_color = ink_tone_resolved.as_ref().map(|(c, _, _)| c.clone());
     let ink_load_base_color = ink_load_cfg.as_ref().map(|cfg| {
@@ -228,6 +250,7 @@ fn paint_and_commit_brush_segment(
         seg_sensors,
         seg_color_space,
         extra_pad_px,
+        accum_mode,
     )?;
     let BrushPaint {
         name,
@@ -886,6 +909,29 @@ fn paint_and_commit_brush_segment(
         .map(|c| c.longitudinal_dry_shift)
         .unwrap_or(0.0);
     let bristle_cfg = parse_bristle_split_config(args, &name, depletion, long_dry)?;
+    let stroke_ink_rgb = effective_color
+        .and_then(|c| brush_color_to_srgb_bytes_with_space(c, seg_color_space).ok())
+        .unwrap_or([14, 13, 12]);
+    let stroke_target_opacity = effective_opacity.unwrap_or(0.95).clamp(0.05, 1.0);
+    if !is_erase && corner_pivot_flare > 0.005 && seg_points.len() >= 3 && width > 0 && height > 0 {
+        let est_r = explicit_width_range
+            .map(|(_, w_max)| (w_max * 0.5).max(1.5))
+            .unwrap_or(est_radius_px);
+        apply_corner_pivot_flare_rgba(
+            &mut rgba,
+            x0,
+            y0,
+            width,
+            height,
+            seg_points,
+            seg_widths,
+            est_r,
+            corner_pivot_flare,
+            stroke_ink_rgb,
+            stroke_target_opacity,
+            ink_seed,
+        );
+    }
     if !is_erase && width > 0 && height > 0 {
         let est_r = explicit_width_range
             .map(|(_, w_max)| (w_max * 0.5).max(1.5))
@@ -908,7 +954,39 @@ fn paint_and_commit_brush_segment(
             ink_seed,
         );
     }
-    if bristle_cfg.is_none() && depletion > 0.0 && seg_points.len() >= 2 && width > 0 && height > 0
+    let min_dab_flag = optional_bool(args, "min_dab_guarantee").unwrap_or(false);
+    let hairline_w_max = explicit_width_range
+        .map(|(_, w_max)| w_max)
+        .or_else(|| args.get("size").and_then(Value::as_f64))
+        .unwrap_or(999.0);
+    let hairline_w_min = explicit_width_range
+        .map(|(w_min, _)| w_min)
+        .unwrap_or(hairline_w_max);
+    let hairline_protected = !is_erase
+        && min_dab_flag
+        && hairline_w_min <= 2.5
+        && seg_points.len() >= 2
+        && width > 0
+        && height > 0;
+    if hairline_protected {
+        let _ = reinforce_hairline_aa_rgba(
+            &mut rgba,
+            x0,
+            y0,
+            width,
+            height,
+            seg_points,
+            seg_widths,
+            hairline_w_max.min(2.5),
+            stroke_ink_rgb,
+            stroke_target_opacity,
+            depletion,
+        );
+    } else if bristle_cfg.is_none()
+        && depletion > 0.0
+        && seg_points.len() >= 2
+        && width > 0
+        && height > 0
     {
         apply_stroke_depletion_rgba(
             &mut rgba, x0, y0, width, height, seg_points, depletion, ink_seed,
@@ -1090,6 +1168,8 @@ fn paint_and_commit_brush_segment(
     });
     if is_erase {
         import_args["blend"] = json!("erase");
+    } else if ink_blend_mode == InkBlendMode::InkMultiply {
+        import_args["blend"] = json!("ink_multiply");
     }
     let value = write_import_image(ctx, &import_args)?;
     if touched_wetness {
@@ -2281,6 +2361,7 @@ pub(super) fn paint_brush(
         sensors,
         color_space,
         0.0,
+        StrokeAccumMode::Default,
     )
 }
 
@@ -2305,6 +2386,7 @@ pub(super) fn paint_brush_ext(
     sensors: BrushSensors,
     color_space: Option<yanshi_render::color::ColorSpace>,
     extra_pad_px: f64,
+    accum_mode: StrokeAccumMode,
 ) -> Result<BrushPaint> {
     let (name, mut brush) = load_brush(ctx.workspace, brush_name)?;
     brush.viewzoom = sensors.viewzoom;
@@ -2339,9 +2421,18 @@ pub(super) fn paint_brush_ext(
         }
     }
     if let Some((w_min, w_max)) = explicit_width_range {
-        // MyPaint/Hokusai 笔触含硬度羽化与抗锯齿，实际可见直径约为 2.6 * r_log；按 0.36 系数校准使指定像素直径精准落地
-        let log_max = libm::log((w_max * 0.36).max(0.35)) as f32;
-        let log_offset_min = libm::log((w_min / w_max).clamp(0.01, 1.0)) as f32;
+        // V3 P1-1：按笔刷硬度/椭圆度/合成模式精确标定 1:1 FWHM 像素宽度（误差 ≤ ±10%）
+        let cal_r = calibrated_explicit_width_radius(&brush, &name, w_max, accum_mode);
+        let cal_r_min = calibrated_explicit_width_radius(&brush, &name, w_min, accum_mode);
+        let aa = f64::from(brush.get(hokusai::BrushSetting::AntiAliasing).base_value).clamp(0.0, 2.0);
+        // 细端（w_min 较小时）扣除 libmypaint 抗锯齿固定外扩半径，避免 2–3px 细笔被 AA 虚胖
+        let eff_r_min = if w_min < w_max && w_min <= 4.0 && aa > 0.1 {
+            (cal_r_min - 0.28 * aa).max(0.45)
+        } else {
+            cal_r_min
+        };
+        let log_max = libm::log(cal_r) as f32;
+        let log_offset_min = libm::log((eff_r_min / cal_r).clamp(0.01, 1.0)) as f32;
         brush.set(
             hokusai::BrushSetting::Radius,
             hokusai::SettingValue {
@@ -2565,8 +2656,102 @@ pub(super) fn paint_brush_ext(
             }
         }
     }
+    let use_max_surface = accum_mode == StrokeAccumMode::MaxThenComposite
+        && !reads_canvas
+        && background.is_none()
+        && seed_region.width > 0
+        && seed_region.height > 0;
+    if use_max_surface {
+        // 单笔独立 max 缓冲无自叠累加，关闭 libmypaint 的 opaque_linearize 以保持真实目标 opacity
+        brush.set(
+            hokusai::BrushSetting::OpaqueLinearize,
+            hokusai::SettingValue::constant(0.0),
+        );
+    }
     let stamp_started = std::time::Instant::now();
-    let steps = match color_to {
+    let mut max_surface_opt = if use_max_surface {
+        Some(MaxAlphaSurface::new(
+            seed_region.x0,
+            seed_region.y0,
+            seed_region.width,
+            seed_region.height,
+        ))
+    } else {
+        None
+    };
+    let steps = if let Some(ref mut max_surf) = max_surface_opt {
+        match color_to {
+            Some(color_to) => {
+                let Some(from) = color else {
+                    return Err(crate::tools::err_detail!(InvalidArgument, "要给 color_to（一笔多色）就必须同时给 color ✓：起点色不猜 —— 不给的话只能拿 .myb 自带色当起点 ✗，画面会与调用方以为的不一样 ✓"));
+                };
+                let from_bytes = brush_color_to_srgb_bytes_with_space(from, color_space)?;
+                let to_bytes = brush_color_to_srgb_bytes_with_space(color_to, color_space)?;
+                let dense = densify_for_ramp(points, 4.0, 128);
+                let seats = dense.len().saturating_sub(1);
+                let mut previous: Option<(f64, f64, f64)> = None;
+                let mut steps = 0usize;
+                let mut cursor = 0usize;
+                while cursor < seats {
+                    ctx.check_cancelled()?;
+                    let t = if seats == 0 {
+                        0.0
+                    } else {
+                        cursor as f64 / seats as f64
+                    };
+                    let bytes = yanshi_render::color::mix_colors(
+                        color_mixing,
+                        from_bytes,
+                        to_bytes,
+                        t as f32,
+                    );
+                    let (hue, saturation, value) =
+                        yanshi_render::color::rgb_to_hsv(bytes[0], bytes[1], bytes[2]);
+                    brush.set(
+                        hokusai::BrushSetting::ColorH,
+                        hokusai::SettingValue::constant(hue),
+                    );
+                    brush.set(
+                        hokusai::BrushSetting::ColorS,
+                        hokusai::SettingValue::constant(saturation),
+                    );
+                    brush.set(
+                        hokusai::BrushSetting::ColorV,
+                        hokusai::SettingValue::constant(value),
+                    );
+                    let dense_tilts = tilts.map(|t| resample_tilts_to_len(t, dense.len()));
+                    let seg_tilt_slice = dense_tilts.as_deref().map(|t| &t[cursor..=cursor + 1]);
+                    steps += stamp_stroke_max_alpha(
+                        &brush,
+                        &mut state,
+                        max_surf,
+                        &dense[cursor..=cursor + 1],
+                        seg_tilt_slice,
+                        &mut previous,
+                        dtimes,
+                        sensors,
+                    );
+                    cursor += 1;
+                }
+                steps
+            }
+            None => {
+                let mut previous_here = None;
+                let aligned_tilts = tilts.map(|t| resample_tilts_to_len(t, points.len()));
+                stamp_stroke_max_alpha(
+                    &brush,
+                    &mut state,
+                    max_surf,
+                    points,
+                    aligned_tilts.as_deref(),
+                    &mut previous_here,
+                    dtimes,
+                    sensors,
+                )
+            }
+        }
+    } else {
+        match color_to {
         Some(color_to) => {
             let Some(from) = color else {
                 return Err(crate::tools::err_detail!(InvalidArgument, "要给 color_to（一笔多色）就必须同时给 color ✓：起点色不猜 —— 不给的话只能拿 .myb 自带色当起点 ✗，画面会与调用方以为的不一样 ✓"));
@@ -2653,6 +2838,7 @@ pub(super) fn paint_brush_ext(
                 steps
             }
         }
+        }
     };
     ctx.time(Phase::Raster, stamp_started);
 
@@ -2674,7 +2860,11 @@ pub(super) fn paint_brush_ext(
     };
     let region = seed_region;
     let read_started = std::time::Instant::now();
-    let (mut rgba, mut painted) = read_surface_region(&surface, region);
+    let (mut rgba, mut painted) = if let Some(max_surf) = max_surface_opt {
+        max_surf.into_rgba_and_count()
+    } else {
+        read_surface_region(&surface, region)
+    };
     if reads_canvas {
         let paint_size = size.unwrap_or(20.0);
         let deposit = brush_deposit_mask(&brush, paint_size, points, region, dtimes);

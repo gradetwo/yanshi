@@ -568,10 +568,13 @@ fn nearest_station_fast(
 pub(super) struct InkLoadConfig {
     pub(super) tip_rgb: [f64; 3],
     pub(super) belly_rgb: [f64; 3],
+    pub(super) tip_opacity: Option<f64>,
+    pub(super) belly_opacity: Option<f64>,
     pub(super) lateral_blend: f64,
     pub(super) longitudinal_dry_shift: f64,
     pub(super) direction: String,
     pub(super) pigment_mix: bool,
+    pub(super) asymmetric_feather: f64,
 }
 
 pub(super) struct BristleSplitConfig {
@@ -682,12 +685,24 @@ pub(super) fn parse_ink_load_config(
             "ink_load 缺少 tip_color（笔尖色，如 \"#111111\"）"
         )
     })?;
-    let belly_val = obj.get("belly_color").ok_or_else(|| {
-        err_detail!(
-            InvalidArgument,
-            "ink_load 缺少 belly_color（笔肚色，如 \"#8A8D8A\"）"
-        )
-    })?;
+    let tip_opacity = obj
+        .get("tip_opacity")
+        .and_then(Value::as_f64)
+        .map(|v| v.clamp(0.0, 1.0));
+    let belly_opacity = obj
+        .get("belly_opacity")
+        .and_then(Value::as_f64)
+        .map(|v| v.clamp(0.0, 1.0));
+    let belly_val = match obj.get("belly_color") {
+        Some(v) if !v.is_null() => v,
+        _ if tip_opacity.is_some() || belly_opacity.is_some() => tip_val,
+        _ => {
+            return Err(err_detail!(
+                InvalidArgument,
+                "ink_load 缺少 belly_color（笔肚色，如 \"#8A8D8A\"）"
+            ));
+        }
+    };
     let tip_norm = super::tools_chinese_ink_ext::normalize_chinese_color_value(tip_val).0;
     let tip_bytes = brush_color_to_srgb_bytes_with_space(&tip_norm, color_space)?;
     let belly_norm = super::tools_chinese_ink_ext::normalize_chinese_color_value(belly_val).0;
@@ -701,6 +716,11 @@ pub(super) fn parse_ink_load_config(
         .get("longitudinal_dry_shift")
         .and_then(Value::as_f64)
         .unwrap_or(0.35)
+        .clamp(0.0, 1.0);
+    let asymmetric_feather = obj
+        .get("asymmetric_feather")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
         .clamp(0.0, 1.0);
     let direction = obj
         .get("direction")
@@ -723,6 +743,8 @@ pub(super) fn parse_ink_load_config(
             f64::from(belly_bytes[1]),
             f64::from(belly_bytes[2]),
         ],
+        tip_opacity,
+        belly_opacity,
         lateral_blend,
         longitudinal_dry_shift,
         direction,
@@ -734,6 +756,7 @@ pub(super) fn parse_ink_load_config(
                     .and_then(Value::as_str)
                     .is_some_and(|m| m.eq_ignore_ascii_case("pigment"))
             }),
+        asymmetric_feather,
     }))
 }
 
@@ -852,6 +875,10 @@ pub(super) fn apply_chinese_ink_fused_rgba(
         dir: InkLoadDir,
         tip_rgb: [f64; 3],
         belly_delta: [f64; 3],
+        has_opacity_grad: bool,
+        tip_opacity: f64,
+        belly_opacity_delta: f64,
+        asymmetric_feather: f64,
         edge0: f64,
         inv_edge_span: f64,
         lateral_blend: f64,
@@ -885,6 +912,9 @@ pub(super) fn apply_chinese_ink_fused_rgba(
         } else {
             None
         };
+        let has_opacity_grad = cfg.tip_opacity.is_some() || cfg.belly_opacity.is_some();
+        let tip_op = cfg.tip_opacity.unwrap_or(1.0);
+        let belly_op = cfg.belly_opacity.unwrap_or(1.0);
         PreparedInkLoad {
             dir,
             tip_rgb: cfg.tip_rgb,
@@ -893,6 +923,10 @@ pub(super) fn apply_chinese_ink_fused_rgba(
                 cfg.belly_rgb[1] - cfg.tip_rgb[1],
                 cfg.belly_rgb[2] - cfg.tip_rgb[2],
             ],
+            has_opacity_grad,
+            tip_opacity: tip_op,
+            belly_opacity_delta: belly_op - tip_op,
+            asymmetric_feather: cfg.asymmetric_feather,
             edge0,
             inv_edge_span: 1.0 / (edge1 - edge0),
             lateral_blend: cfg.lateral_blend,
@@ -933,12 +967,26 @@ pub(super) fn apply_chinese_ink_fused_rgba(
                 let inv_local_r = 1.0 / local_r;
                 let mut af = f64::from(a_raw) * (1.0 / 255.0);
 
-                // P1-1：非对称点厾/按笔水滴/杏仁足迹包络裁剪（预计算 LUT 零 powf）
+                // P1-1 + V3 P0-1：非对称点厾/按笔水滴/杏仁足迹包络裁剪（预计算 LUT 零 powf）
                 if let Some(ref lut) = dab_lut {
                     let lut_idx = ((st.t.clamp(0.0, 1.0) * 256.0).round() as usize).min(256);
                     let env_w = lut[lut_idx];
-                    let u_lat = (vx * st.nx + vy * st.ny).abs() * inv_local_r;
-                    let soft = 0.14;
+                    let signed_u = (vx * st.nx + vy * st.ny) * inv_local_r;
+                    let u_lat = signed_u.abs();
+                    let asym = prepared_ink.map(|c| c.asymmetric_feather).unwrap_or(0.0);
+                    let soft = if asym > 0.005 {
+                        let belly_sign = match prepared_ink.map(|c| c.dir) {
+                            Some(InkLoadDir::Right) => -1.0,
+                            _ => 1.0,
+                        };
+                        if signed_u * belly_sign < 0.0 {
+                            0.08
+                        } else {
+                            0.14 + 0.45 * asym
+                        }
+                    } else {
+                        0.14
+                    };
                     if u_lat > env_w {
                         let edge_t = ((u_lat - env_w) / soft).clamp(0.0, 1.0);
                         af *= 1.0 - edge_t * edge_t * (3.0 - 2.0 * edge_t);
@@ -998,9 +1046,42 @@ pub(super) fn apply_chinese_ink_fused_rgba(
                             .clamp(0.0, 255.0) as u8;
                     }
 
-                    let belly_alpha_mul = 1.0 - mix_t * 0.18 * cfg.lateral_blend;
                     let tail_alpha_mul = 1.0 - cfg.longitudinal_dry_shift * (st.t * t_sqrt) * 0.28;
-                    af *= belly_alpha_mul * tail_alpha_mul;
+                    if cfg.has_opacity_grad {
+                        let alpha_grad =
+                            (cfg.tip_opacity + cfg.belly_opacity_delta * mix_t).clamp(0.0, 1.0);
+                        af *= alpha_grad * tail_alpha_mul;
+                    } else {
+                        let belly_alpha_mul = 1.0 - mix_t * 0.18 * cfg.lateral_blend;
+                        af *= belly_alpha_mul * tail_alpha_mul;
+                    }
+
+                    // V3 P0-1：非对称侧锋卧笔足迹（笔锋侧 raw_u < 0 锐利成骨，笔肚侧 raw_u > 0 柔化带丝状散锋）
+                    if cfg.asymmetric_feather > 0.005 {
+                        if raw_u < 0.0 {
+                            let tip_dist = -raw_u;
+                            if tip_dist > 0.88 {
+                                let edge_t = ((tip_dist - 0.88) / 0.08).clamp(0.0, 1.0);
+                                af *= 1.0 - edge_t * edge_t * (3.0 - 2.0 * edge_t);
+                            }
+                        } else {
+                            let soft_band = 0.14 + 0.45 * cfg.asymmetric_feather;
+                            let start_feather = (1.0 - soft_band).clamp(0.20, 0.86);
+                            if raw_u > start_feather {
+                                let ft = ((raw_u - start_feather) / soft_band).clamp(0.0, 1.0);
+                                let smooth_f = 1.0 - ft * ft * (3.0 - 2.0 * ft);
+                                let s_along = st.arc_px + (vx * st.tx + vy * st.ty);
+                                let wisp = ink_value_noise(
+                                    raw_u * 6.5,
+                                    s_along * 0.045,
+                                    seed ^ 0xA5A5_5A5A,
+                                );
+                                let wisp_mod =
+                                    1.0 - cfg.asymmetric_feather * ft * (0.65 - 0.55 * wisp);
+                                af *= (smooth_f * wisp_mod).clamp(0.0, 1.0);
+                            }
+                        }
+                    }
                 }
 
                 // 2) P0-2: 侧锋非对称水滴 / 圆锥足迹（低压提笔出锋时同步衰减侧锋展宽）
@@ -1192,6 +1273,8 @@ pub(super) struct WetInkConfig {
     pub(super) fiber_anisotropy: f64,
     pub(super) core_preserve: f64,
     pub(super) po_mo: PoMoMode,
+    pub(super) contain_in_wet_region: bool,
+    pub(super) pomo_spread_px: f64,
 }
 
 pub(super) fn resolve_paper_type(
@@ -1236,6 +1319,8 @@ pub(super) fn parse_wet_ink_config(
                 fiber_anisotropy: default_aniso,
                 core_preserve: 0.72,
                 po_mo,
+                contain_in_wet_region: matches!(po_mo, PoMoMode::NongPoDan | PoMoMode::DanPoNong),
+                pomo_spread_px: 8.0,
             }));
         }
         return Ok(None);
@@ -1250,6 +1335,8 @@ pub(super) fn parse_wet_ink_config(
             fiber_anisotropy: default_aniso,
             core_preserve: 0.72,
             po_mo: PoMoMode::Auto,
+            contain_in_wet_region: false,
+            pomo_spread_px: 8.0,
         }));
     }
 
@@ -1295,6 +1382,16 @@ pub(super) fn parse_wet_ink_config(
         Some(s) => PoMoMode::parse(s)?,
         None => PoMoMode::Auto,
     };
+    let default_contain = matches!(po_mo, PoMoMode::NongPoDan | PoMoMode::DanPoNong);
+    let contain_in_wet_region = obj
+        .get("contain_in_wet_region")
+        .and_then(Value::as_bool)
+        .unwrap_or(default_contain);
+    let pomo_spread_px = obj
+        .get("pomo_spread_px")
+        .and_then(Value::as_f64)
+        .unwrap_or(8.0)
+        .clamp(1.0, 24.0);
     Ok(Some(WetInkConfig {
         _paper_type: paper_type,
         water,
@@ -1303,10 +1400,12 @@ pub(super) fn parse_wet_ink_config(
         fiber_anisotropy,
         core_preserve,
         po_mo,
+        contain_in_wet_region,
+        pomo_spread_px,
     }))
 }
 
-const WETNESS_SCALE: usize = 4;
+const WETNESS_SCALE: usize = 2;
 const MAX_WETNESS_LAYERS: usize = 16;
 
 struct LayerWetnessMap {
@@ -1452,7 +1551,14 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
     let base_iters = ((cfg.bleed_radius_px * cfg.water) / 2.2)
         .round()
         .clamp(1.0, 10.0) as usize;
-    let margin = (cfg.bleed_radius_px.ceil() as usize + base_iters * 2 + 8).min(64);
+    let pomo_extra = if matches!(cfg.po_mo, PoMoMode::NongPoDan | PoMoMode::DanPoNong) {
+        cfg.pomo_spread_px.ceil() as usize + 12
+    } else {
+        0
+    };
+    let margin = (cfg.bleed_radius_px.ceil() as usize + base_iters * 2 + 8)
+        .max(pomo_extra)
+        .min(64);
     let rx0 = min_x.saturating_sub(margin);
     let ry0 = min_y.saturating_sub(margin);
     let rx1 = (max_x + margin + 1).min(width);
@@ -1555,10 +1661,13 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
 
     // 4. 多轮各向异性毛细渗化（零重复噪声计算 + 并行行更新）
     let in_wet_merge = wet_overlap_pixels > 0 && cfg.po_mo != PoMoMode::JiMo;
+    let contain_wet = in_wet_merge && cfg.contain_in_wet_region;
     let strong_pomo_bloom =
         in_wet_merge && matches!(cfg.po_mo, PoMoMode::NongPoDan | PoMoMode::Auto);
     let extra_high_water = ((cfg.water - 0.70).max(0.0) * 20.0).round() as usize;
-    let iters = if strong_pomo_bloom {
+    let iters = if contain_wet {
+        ((cfg.pomo_spread_px * 1.6).round() as usize).clamp(10, 22)
+    } else if strong_pomo_bloom {
         (base_iters * 2 + 6 + extra_high_water).min(24)
     } else if in_wet_merge {
         (base_iters + 5 + extra_high_water / 2).min(18)
@@ -1596,7 +1705,8 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
                     let n_up = buf_ref[y_up * rw + sx];
                     let n_dn = buf_ref[y_dn * rw + sx];
 
-                    if center[3] <= 1e-4
+                    if !contain_wet
+                        && center[3] <= 1e-4
                         && n_lt[3] <= 1e-4
                         && n_rt[3] <= 1e-4
                         && n_up[3] <= 1e-4
@@ -1614,7 +1724,72 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
                     if !strong_pomo_bloom && core_preserve > 0.01 {
                         local_rate *= (1.0 - core_preserve * 0.80 * core_w_ref[idx]).max(0.06);
                     }
-                    if in_wet_merge {
+                    if contain_wet {
+                        // V3 P0-3：干湿边界兜墨——湿区内部 2px 毛细纤维高速渗化（6–12px 羽化），遇干纸边界即刻刹停（泄漏 ≤ 2px）
+                        if wet_here < 0.05 && orig_ref[idx] == 0 {
+                            dst_row[sx] = [0.0; 4];
+                            continue;
+                        }
+                        let wet_gate = (wet_here / 0.20).clamp(0.08, 1.0);
+                        let wx = (1.0 + aniso * 1.45 * (fiber - 0.38)).max(0.25);
+                        let wy = (1.0 - aniso * 0.55 * (fiber - 0.38)).max(0.25);
+                        // 2-hop 宣纸纤维毛细采样（仅当中间与远端均在湿区内时导通，绝不跨过干湿边界）
+                        let x_lt2 = sx.saturating_sub(2);
+                        let x_rt2 = (sx + 2).min(rw - 1);
+                        let y_up2 = sy.saturating_sub(2);
+                        let y_dn2 = (sy + 2).min(rh - 1);
+                        let w_lt1 = if wet_ref[sy * rw + x_lt] >= 0.05 || orig_ref[sy * rw + x_lt] > 0 { wx } else { 0.0 };
+                        let w_rt1 = if wet_ref[sy * rw + x_rt] >= 0.05 || orig_ref[sy * rw + x_rt] > 0 { wx } else { 0.0 };
+                        let w_up1 = if wet_ref[y_up * rw + sx] >= 0.05 || orig_ref[y_up * rw + sx] > 0 { wy } else { 0.0 };
+                        let w_dn1 = if wet_ref[y_dn * rw + sx] >= 0.05 || orig_ref[y_dn * rw + sx] > 0 { wy } else { 0.0 };
+                        let hop2_w = 0.85 * wet_gate;
+                        let w_lt2 = if w_lt1 > 0.0 && (wet_ref[sy * rw + x_lt2] >= 0.08 || orig_ref[sy * rw + x_lt2] > 0) { wx * hop2_w } else { 0.0 };
+                        let w_rt2 = if w_rt1 > 0.0 && (wet_ref[sy * rw + x_rt2] >= 0.08 || orig_ref[sy * rw + x_rt2] > 0) { wx * hop2_w } else { 0.0 };
+                        let w_up2 = if w_up1 > 0.0 && (wet_ref[y_up2 * rw + sx] >= 0.08 || orig_ref[y_up2 * rw + sx] > 0) { wy * hop2_w } else { 0.0 };
+                        let w_dn2 = if w_dn1 > 0.0 && (wet_ref[y_dn2 * rw + sx] >= 0.08 || orig_ref[y_dn2 * rw + sx] > 0) { wy * hop2_w } else { 0.0 };
+                        let w_sum = w_lt1 + w_rt1 + w_up1 + w_dn1 + w_lt2 + w_rt2 + w_up2 + w_dn2;
+                        if w_sum <= 1e-5 {
+                            dst_row[sx] = center;
+                            continue;
+                        }
+                        let inv_ws = 1.0 / w_sum;
+                        let n_lt2 = buf_ref[sy * rw + x_lt2];
+                        let n_rt2 = buf_ref[sy * rw + x_rt2];
+                        let n_up2 = buf_ref[y_up2 * rw + sx];
+                        let n_dn2 = buf_ref[y_dn2 * rw + sx];
+                        if center[3] <= 1e-4
+                            && n_lt[3] <= 1e-4
+                            && n_rt[3] <= 1e-4
+                            && n_up[3] <= 1e-4
+                            && n_dn[3] <= 1e-4
+                            && n_lt2[3] <= 1e-4
+                            && n_rt2[3] <= 1e-4
+                            && n_up2[3] <= 1e-4
+                            && n_dn2[3] <= 1e-4
+                        {
+                            dst_row[sx] = [0.0; 4];
+                            continue;
+                        }
+                        let rate = (0.78 * wet_gate * (0.65 + 0.55 * fiber_drive)).clamp(0.18, 0.94);
+                        let keep = 1.0 - rate;
+                        // 温和毛细输运增益：防止宽湿区内淡扩散时边缘被过度稀释
+                        let cap_boost = if orig_ref[idx] == 0 && wet_here >= 0.15 { 1.045 } else { 1.0 };
+                        let mut out_px = [0.0_f32; 4];
+                        for c in 0..4 {
+                            let avg = (w_lt1 * n_lt[c]
+                                + w_rt1 * n_rt[c]
+                                + w_up1 * n_up[c]
+                                + w_dn1 * n_dn[c]
+                                + w_lt2 * n_lt2[c]
+                                + w_rt2 * n_rt2[c]
+                                + w_up2 * n_up2[c]
+                                + w_dn2 * n_dn2[c])
+                                * inv_ws;
+                            out_px[c] = ((center[c] * keep + avg * rate) * cap_boost).min(1.0);
+                        }
+                        dst_row[sx] = out_px;
+                        continue;
+                    } else if in_wet_merge {
                         let hw_boost = (water_f - 0.70).max(0.0) * 1.4;
                         if wet_here > 0.14 {
                             // 浓破淡命中湿润区：water>0.7 时进一步放大向湿区外围的羽化晕开幅度
@@ -1714,7 +1889,14 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
 
                 // 生宣绒边毛刺调制：在半透明扩散外缘按纸纤维噪声切出微观绒毛，消除均匀喷枪感
                 let fiber_here = fiber_ref[idx];
-                if aniso > 0.08 && oa_u8 < 180 && a < 0.62 {
+                if contain_wet && oa_u8 == 0 && wet_ref[idx] < 0.05 {
+                    row_slice[dst_off] = 0;
+                    row_slice[dst_off + 1] = 0;
+                    row_slice[dst_off + 2] = 0;
+                    row_slice[dst_off + 3] = 0;
+                    continue;
+                }
+                if aniso > 0.08 && oa_u8 < 180 && a < 0.62 && (!contain_wet || wet_ref[idx] >= 0.08) {
                     let edge_zone = ((0.62 - a) / 0.62).clamp(0.0, 1.0);
                     let barb = ink_value_noise(
                         f64::from(sub_x0 + sx as i32) * 0.42,
@@ -1824,7 +2006,9 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
             for sx in (0..rw).step_by(2) {
                 let a = f32::from(rgba[(dst_row + rx0 + sx) * 4 + 3]) / 255.0;
                 if a > 0.05 {
-                    map.deposit(sub_x0 + sx as i32, dy, (a * water_f).clamp(0.0, 1.0));
+                    // 淡墨水洗（如 opacity=0.28）含水量同样充沛，避免按低 alpha 误判为干纸
+                    let paper_wet = (water_f * (0.58 + 0.42 * (a / 0.30).min(1.0))).clamp(0.0, 1.0);
+                    map.deposit(sub_x0 + sx as i32, dy, paper_wet);
                 }
             }
         }
@@ -2490,4 +2674,616 @@ pub(super) fn apply_paper_resistance_tremor(
     if let Some(dw) = dense_widths {
         *widths = Some(dw);
     }
+}
+
+
+// ---------------------------------------------------------------------------
+// 12. V3 P0-2：单笔独立缓冲 Max-Alpha 合成（消除 MyPaint Dab 自我叠黑）与透明叠墨模式
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StrokeAccumMode {
+    Default,
+    MaxThenComposite,
+}
+
+impl StrokeAccumMode {
+    pub(super) fn parse(raw: Option<&str>) -> Result<Self> {
+        let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(Self::Default);
+        };
+        match s.to_ascii_lowercase().as_str() {
+            "default" | "normal" | "src_over" | "mypaint" => Ok(Self::Default),
+            "max_then_composite" | "max" | "single_stroke_max" => Ok(Self::MaxThenComposite),
+            other => Err(err_detail!(
+                InvalidArgument,
+                format!("未知 stroke_accum_mode「{other}」⇒ 可用：default（默认）/ max_then_composite（单笔湿墨缓冲不自黑）")
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InkBlendMode {
+    SrcOver,
+    InkMultiply,
+}
+
+impl InkBlendMode {
+    pub(super) fn parse(raw: Option<&str>) -> Result<Self> {
+        let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(Self::SrcOver);
+        };
+        match s.to_ascii_lowercase().as_str() {
+            "src_over" | "source-over" | "normal" | "default" => Ok(Self::SrcOver),
+            "ink_multiply" | "multiply" => Ok(Self::InkMultiply),
+            other => Err(err_detail!(
+                InvalidArgument,
+                format!("未知 blend_mode「{other}」⇒ 可用：src_over（默认）/ ink_multiply（透明叠墨正片叠底）")
+            )),
+        }
+    }
+}
+
+#[inline]
+fn linear_to_srgb_u8(v: f32) -> u8 {
+    let c = v.clamp(0.0, 1.0);
+    let s = if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// 单笔湿墨独立缓冲区：实现 `hokusai::TiledSurface`，将同一笔内所有 dab 按
+/// `max(buf_a, dab_a)` 合并，彻底消除起收笔与转弯处的自叠黑疙瘩，且省去瓦片哈希开销。
+pub(super) struct MaxAlphaSurface {
+    x0: i32,
+    y0: i32,
+    width: usize,
+    height: usize,
+    alpha: Vec<f32>,
+    rgb: Vec<[u8; 3]>,
+}
+
+impl MaxAlphaSurface {
+    pub(super) fn new(x0: i32, y0: i32, width: usize, height: usize) -> Self {
+        let n = width.saturating_mul(height);
+        Self {
+            x0,
+            y0,
+            width,
+            height,
+            alpha: vec![0.0_f32; n],
+            rgb: vec![[0u8; 3]; n],
+        }
+    }
+
+    pub(super) fn into_rgba_and_count(self) -> (Vec<u8>, usize) {
+        let n = self.width.saturating_mul(self.height);
+        let mut rgba = vec![0u8; n * 4];
+        let mut painted = 0usize;
+        for i in 0..n {
+            let a = (self.alpha[i] * 255.0).round().clamp(0.0, 255.0) as u8;
+            if a != 0 {
+                let off = i * 4;
+                let c = self.rgb[i];
+                rgba[off] = c[0];
+                rgba[off + 1] = c[1];
+                rgba[off + 2] = c[2];
+                rgba[off + 3] = a;
+                painted += 1;
+            }
+        }
+        (rgba, painted)
+    }
+}
+
+impl hokusai::TiledSurface for MaxAlphaSurface {
+    fn tile_request_start(&mut self, _tx: i32, _ty: i32) -> &mut hokusai::TilePixels {
+        unreachable!("MaxAlphaSurface overrides draw_dab directly")
+    }
+
+    fn tile_request_end(&mut self, _tx: i32, _ty: i32) {}
+
+    fn draw_dab(&mut self, dab: &hokusai::Dab) -> bool {
+        if dab.radius < 0.1 || dab.hardness <= 0.0 || dab.opaque <= 0.0 {
+            return false;
+        }
+        let radius = dab.radius;
+        let aspect = dab.aspect_ratio.max(1.0);
+        let angle = ((dab.angle / 360.0 * 2.0) as f64 * std::f64::consts::PI) as f32;
+        let cs = libm::cosf(angle);
+        let sn = libm::sinf(angle);
+        let r_ext = radius + 1.0;
+
+        let min_x = ((dab.x - r_ext).floor() as i32 - self.x0).max(0) as usize;
+        let min_y = ((dab.y - r_ext).floor() as i32 - self.y0).max(0) as usize;
+        let max_x = ((dab.x + r_ext).ceil() as i32 - self.x0)
+            .min(self.width as i32 - 1);
+        let max_y = ((dab.y + r_ext).ceil() as i32 - self.y0)
+            .min(self.height as i32 - 1);
+        if max_x < min_x as i32 || max_y < min_y as i32 {
+            return false;
+        }
+        let max_x = max_x as usize;
+        let max_y = max_y as usize;
+
+        let inv_r2 = 1.0 / (radius * radius);
+        let hardness = dab.hardness.clamp(0.0, 1.0);
+        let opaque = dab.opaque.clamp(0.0, 1.0);
+        // 预计算硬度分段斜率与步进增量：热循环零除法、零 powf、零额外旋转乘法
+        let s1_slope = if hardness > 0.0 && hardness < 1.0 {
+            1.0 - 1.0 / hardness
+        } else {
+            0.0
+        };
+        let s2_slope = if hardness > 0.0 && hardness < 1.0 {
+            hardness / (1.0 - hardness)
+        } else {
+            0.0
+        };
+        let sn_asp = sn * aspect;
+        let cs_asp = cs * aspect;
+        let xx_start = (self.x0 + min_x as i32) as f32 + 0.5 - dab.x;
+        let srgb = [
+            linear_to_srgb_u8(dab.color.r),
+            linear_to_srgb_u8(dab.color.g),
+            linear_to_srgb_u8(dab.color.b),
+        ];
+        let mut modified = false;
+        for ly in min_y..=max_y {
+            let yy = (self.y0 + ly as i32) as f32 + 0.5 - dab.y;
+            let row_off = ly * self.width;
+            let mut yyr = yy * cs_asp - xx_start * sn_asp;
+            let mut xxr = yy * sn + xx_start * cs;
+            for lx in min_x..=max_x {
+                let rr = (yyr * yyr + xxr * xxr) * inv_r2;
+                yyr -= sn_asp;
+                xxr += cs;
+                if rr >= 1.0 {
+                    continue;
+                }
+                let mask = if hardness >= 1.0 {
+                    1.0
+                } else if hardness <= 0.0 {
+                    1.0 - rr
+                } else if rr <= hardness {
+                    1.0 + rr * s1_slope
+                } else {
+                    s2_slope * (1.0 - rr)
+                };
+                let dab_a = mask * opaque;
+                if dab_a <= 1e-4 {
+                    continue;
+                }
+                let idx = row_off + lx;
+                if dab_a > self.alpha[idx] {
+                    self.alpha[idx] = dab_a;
+                    self.rgb[idx] = srgb;
+                    modified = true;
+                }
+            }
+        }
+        modified
+    }
+}
+
+/// 驱动 `MaxAlphaSurface` 渲染整段笔触（复用与 `stamp_stroke_from_with_tilts` 一致的路径细分与低压收锋曲线）。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stamp_stroke_max_alpha(
+    brush: &hokusai::Brush,
+    state: &mut hokusai::BrushState,
+    surface: &mut MaxAlphaSurface,
+    points: &[(f64, f64, f64)],
+    tilts: Option<&[(f32, f32)]>,
+    previous: &mut Option<(f64, f64, f64)>,
+    dtimes: &[f64],
+    sensors: BrushSensors,
+) -> usize {
+    const STEP_SECONDS: f64 = 0.01;
+    let total_len: f32 = points
+        .windows(2)
+        .map(|w| {
+            let dx = w[1].0 - w[0].0;
+            let dy = w[1].1 - w[0].1;
+            (dx * dx + dy * dy).sqrt() as f32
+        })
+        .sum();
+    state.stroke_total_length = total_len;
+    state.stroke_current_length = 0.0;
+
+    let mut steps = 0usize;
+    let mut prev_tilt: (f32, f32) = (sensors.xtilt, sensors.ytilt);
+    for (index, (x, y, pressure)) in points.iter().enumerate() {
+        let cur_tilt = tilts
+            .and_then(|arr| arr.get(index).copied())
+            .unwrap_or((sensors.xtilt, sensors.ytilt));
+        let provided = dtimes.get(index).copied().unwrap_or(-1.0);
+        let (segment_seconds, distribute) = if provided >= 0.0 {
+            (provided, true)
+        } else {
+            (STEP_SECONDS, false)
+        };
+        match *previous {
+            None => {
+                let p0 = *pressure as f32;
+                let tilt_taper0 = if p0 < 0.18 {
+                    let u = (p0 / 0.18).clamp(0.0, 1.0);
+                    u * u
+                } else {
+                    1.0
+                };
+                brush.stroke_to(
+                    state,
+                    surface,
+                    *x as f32,
+                    *y as f32,
+                    p0,
+                    cur_tilt.0 * tilt_taper0,
+                    cur_tilt.1 * tilt_taper0,
+                    STEP_SECONDS,
+                );
+                steps += 1;
+            }
+            Some((px, py, pp)) => {
+                let distance = ((x - px).powi(2) + (y - py).powi(2)).sqrt();
+                let divisions = ((distance / 2.0).ceil() as usize).clamp(1, 4096);
+                for step in 1..=divisions {
+                    let t = step as f64 / divisions as f64;
+                    let tf = t as f32;
+                    let ix = px + (x - px) * t;
+                    let iy = py + (y - py) * t;
+                    let ip = pp + (pressure - pp) * t;
+                    let ip_f = ip as f32;
+                    let tilt_taper = if ip_f < 0.18 {
+                        let u = (ip_f / 0.18).clamp(0.0, 1.0);
+                        u * u
+                    } else {
+                        1.0
+                    };
+                    let itx = (prev_tilt.0 + (cur_tilt.0 - prev_tilt.0) * tf) * tilt_taper;
+                    let ity = (prev_tilt.1 + (cur_tilt.1 - prev_tilt.1) * tf) * tilt_taper;
+                    brush.stroke_to(
+                        state,
+                        surface,
+                        ix as f32,
+                        iy as f32,
+                        ip_f,
+                        itx,
+                        ity,
+                        if distribute {
+                            segment_seconds / divisions.max(1) as f64
+                        } else {
+                            STEP_SECONDS
+                        },
+                    );
+                    steps += 1;
+                }
+            }
+        }
+        *previous = Some((*x, *y, *pressure));
+        prev_tilt = cur_tilt;
+    }
+    steps
+}
+
+// ---------------------------------------------------------------------------
+// 13. V3 P1-1：points[i].width 与真实渲染 FWHM 像素宽度的 1:1 精确标定
+// ---------------------------------------------------------------------------
+
+/// 计算给定笔刷的 `radius / target_width` 标定系数，使传入 `width = W` 时
+/// 实际渲染半高宽（FWHM）落在 `W ± 10%` 区间内。
+pub(super) fn calibrated_explicit_width_radius(
+    brush: &hokusai::Brush,
+    brush_name: &str,
+    w_max: f64,
+    accum_mode: StrokeAccumMode,
+) -> f64 {
+    let lower = brush_name.to_ascii_lowercase();
+    let hardness = f64::from(brush.get(hokusai::BrushSetting::Hardness).base_value).clamp(0.08, 1.0);
+    let aspect = f64::from(brush.get(hokusai::BrushSetting::EllipticalDabRatio).base_value).max(1.0);
+
+    // 解析求逆 libmypaint `opa_at(rr, hardness) == 0.5` 的半高半径比
+    let rr_half = if hardness >= 0.5 {
+        ((3.0 * hardness - 1.0) / (2.0 * hardness)).clamp(0.15, 1.0)
+    } else {
+        (0.5 * hardness / (1.0 - hardness)).clamp(0.08, 0.5)
+    };
+    let single_dab_fwhm_ratio = rr_half.sqrt();
+
+    // 默认 src-over 模式下多 dab 叠放会轻微外推可见半高宽；max_then_composite 严格等于单 dab 廓线
+    let overlap_expand = if accum_mode == StrokeAccumMode::MaxThenComposite {
+        1.0
+    } else {
+        // 硬度越低，多 dab 叠放对外缘半高宽的抬升越明显
+        1.0 + (1.0 - hardness) * 0.24
+    };
+
+    // 椭圆笔刷（elliptical_dab_ratio > 1）的横截有效半径随长短轴几何均值折算
+    let aspect_comp = aspect.sqrt().min(1.45);
+    let mut radius_factor = 0.5 * aspect_comp / (single_dab_fwhm_ratio * overlap_expand);
+
+    // 针对 9 支中国毛笔预设的微调锚定（结合 opacity/dabs 密度实测，保证 1:1 ±10%）
+    if lower.contains("maobi-baiyun-wash") {
+        radius_factor *= if accum_mode == StrokeAccumMode::MaxThenComposite {
+            0.96
+        } else {
+            0.80
+        };
+    } else if lower.contains("maobi-jianhao") {
+        radius_factor *= 1.28;
+    } else if lower.contains("maobi-yanghao-wash") {
+        radius_factor *= 0.96;
+    } else if lower.contains("maobi-shufa") {
+        radius_factor *= 0.94;
+    } else if lower.contains("maobi-langhao") {
+        radius_factor *= 0.76;
+    }
+
+    (w_max * radius_factor.clamp(0.38, 1.45)).max(0.35)
+}
+
+// ---------------------------------------------------------------------------
+// 14. V3 P1-2：毛笔顿挫转锋方折（corner_pivot_flare）+ 细须亚像素不断墨抗锯齿
+// ---------------------------------------------------------------------------
+
+/// 在折角 `> 35°` 处叠加书法/虾钳顿笔方折肩部足迹（外角平分线方向切角压扁顿挫，宽度瞬增 15%–28%）。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_corner_pivot_flare_rgba(
+    rgba: &mut [u8],
+    x0: i32,
+    y0: i32,
+    width: usize,
+    height: usize,
+    points: &[(f64, f64, f64)],
+    widths: Option<&[f64]>,
+    radius_px: f64,
+    flare: f64,
+    ink_rgb: [u8; 3],
+    target_opacity: f64,
+    seed: u64,
+) {
+    let flare = flare.clamp(0.0, 1.0);
+    if flare <= 0.005 || points.len() < 3 || width == 0 || height == 0 {
+        return;
+    }
+    // cos(35°) ≈ 0.819152
+    const COS_35: f64 = 0.819_152;
+    let base_alpha = target_opacity.clamp(0.08, 1.0);
+
+    for i in 1..points.len() - 1 {
+        let p_prev = points[i - 1];
+        let p_cur = points[i];
+        let p_next = points[i + 1];
+        let v1x = p_cur.0 - p_prev.0;
+        let v1y = p_cur.1 - p_prev.1;
+        let v2x = p_next.0 - p_cur.0;
+        let v2y = p_next.1 - p_cur.1;
+        let l1 = v1x.hypot(v1y);
+        let l2 = v2x.hypot(v2y);
+        if l1 < 2.0 || l2 < 2.0 {
+            continue;
+        }
+        let u1x = v1x / l1;
+        let u1y = v1y / l1;
+        let u2x = v2x / l2;
+        let u2y = v2y / l2;
+        let cos_theta = (u1x * u2x + u1y * u2y).clamp(-1.0, 1.0);
+        if cos_theta >= COS_35 {
+            continue;
+        }
+        // 转角强度：35° -> 0.0，90° -> ~0.68，150°+ -> 1.0
+        let turn_strength = ((COS_35 - cos_theta) / (COS_35 + 0.5)).clamp(0.0, 1.0);
+        // 外角肩部方向：沿入笔前进方向与出笔反向的角平分线（例如横折右上肩）
+        let bx_raw = u1x - u2x;
+        let by_raw = u1y - u2y;
+        let b_len = bx_raw.hypot(by_raw);
+        if b_len < 1e-5 {
+            continue;
+        }
+        let bx = bx_raw / b_len;
+        let by = by_raw / b_len;
+        let tx = -by;
+        let ty = bx;
+
+        let local_r = widths
+            .and_then(|ws| ws.get(i).copied())
+            .map(|w| (w * 0.5).max(1.5))
+            .unwrap_or_else(|| (radius_px * (0.25 + 0.75 * p_cur.2.clamp(0.1, 1.0))).max(1.5));
+        // 宽度瞬增 15%–28%，形成清晰毛笔顿笔方折外肩
+        let flare_gain = 1.0 + (0.15 + 0.24 * flare) * (0.55 + 0.45 * turn_strength);
+        let r_out = local_r * flare_gain;
+        let r_side = local_r * (1.02 + 0.18 * flare * turn_strength);
+        // 肩部中心略向外角偏移，拉出方折棱角而非圆弧
+        let cx = p_cur.0 + bx * (local_r * 0.24 * flare * turn_strength);
+        let cy = p_cur.1 + by * (local_r * 0.24 * flare * turn_strength);
+
+        // 读取拐点处实测墨色与最大不透明度，保证顿笔与笔触主体色泽无缝融合
+        let probe_x = (p_cur.0.round() as i32 - x0).clamp(0, width as i32 - 1) as usize;
+        let probe_y = (p_cur.1.round() as i32 - y0).clamp(0, height as i32 - 1) as usize;
+        let probe_off = (probe_y * width + probe_x) * 4;
+        let (use_rgb, use_a) = if rgba[probe_off + 3] > 20 {
+            (
+                [rgba[probe_off], rgba[probe_off + 1], rgba[probe_off + 2]],
+                (f64::from(rgba[probe_off + 3]) / 255.0).max(base_alpha * 0.85),
+            )
+        } else {
+            (ink_rgb, base_alpha)
+        };
+
+        let pad = (r_out.max(r_side).ceil() as i32) + 2;
+        let min_x = ((cx.floor() as i32 - pad) - x0).max(0) as usize;
+        let max_x = ((cx.ceil() as i32 + pad) - x0).min(width as i32 - 1);
+        let min_y = ((cy.floor() as i32 - pad) - y0).max(0) as usize;
+        let max_y = ((cy.ceil() as i32 + pad) - y0).min(height as i32 - 1);
+        if max_x < min_x as i32 || max_y < min_y as i32 {
+            continue;
+        }
+        let max_x = max_x as usize;
+        let max_y = max_y as usize;
+
+        for ly in min_y..=max_y {
+            let doc_y = (y0 + ly as i32) as f64 + 0.5;
+            let dy = doc_y - cy;
+            for lx in min_x..=max_x {
+                let doc_x = (x0 + lx as i32) as f64 + 0.5;
+                let dx = doc_x - cx;
+                // 旋转到外角平分线坐标系：u 沿外角肩方向，v 沿切向
+                let u = dx * bx + dy * by;
+                let v = dx * tx + dy * ty;
+                // 仅在外角肩与转折核心处强化，避免内角发胖
+                if u < -local_r * 0.65 {
+                    continue;
+                }
+                // 四次超椭圆方折肩（零 powf：内区直接用 d^4 判定，仅边缘 12% 羽化带开两次方）
+                let nu = u / r_out;
+                let nv = v / r_side;
+                let nu2 = nu * nu;
+                let nv2 = nv * nv;
+                let d4 = nu2 * nu2 + nv2 * nv2;
+                // 1.08^4 ≈ 1.360489，(1 - 0.12)^4 = 0.88^4 ≈ 0.599695
+                if d4 > 1.360_489 {
+                    continue;
+                }
+                let mut mask = if d4 <= 0.599_695 {
+                    1.0
+                } else {
+                    let d_chisel = d4.sqrt().sqrt();
+                    let t = ((d_chisel - 0.88) / 0.20).clamp(0.0, 1.0);
+                    1.0 - t * t * (3.0 - 2.0 * t)
+                };
+                if mask <= 0.01 {
+                    continue;
+                }
+                let grain = 0.94 + 0.06 * xuan_fiber_noise(doc_x, doc_y, 0.4, seed ^ 0xC04E_1234);
+                mask = (mask * grain).clamp(0.0, 1.0);
+                let new_a = (mask * use_a * 255.0).round().clamp(0.0, 255.0) as u8;
+                let off = (ly * width + lx) * 4;
+                if new_a > rgba[off + 3] {
+                    rgba[off] = use_rgb[0];
+                    rgba[off + 1] = use_rgb[1];
+                    rgba[off + 2] = use_rgb[2];
+                    rgba[off + 3] = new_a;
+                }
+            }
+        }
+    }
+}
+
+/// 超细毛笔线（虾须/游丝，width <= 2.5px 且开启 min_dab_guarantee）亚像素连续抗锯齿保底：
+/// 彻底消除长细线中段因亚像素 dab 能量不足或随机枯笔导致的空白断裂，仅在最末 15% 笔尾平滑枯淡收尖。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn reinforce_hairline_aa_rgba(
+    rgba: &mut [u8],
+    x0: i32,
+    y0: i32,
+    width: usize,
+    height: usize,
+    points: &[(f64, f64, f64)],
+    widths: Option<&[f64]>,
+    fallback_width: f64,
+    ink_rgb: [u8; 3],
+    target_opacity: f64,
+    depletion: f64,
+) -> usize {
+    if points.len() < 2 || width == 0 || height == 0 {
+        return 0;
+    }
+    let mut cum_arc = Vec::with_capacity(points.len());
+    cum_arc.push(0.0_f64);
+    for w in points.windows(2) {
+        let len = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+        cum_arc.push(cum_arc.last().copied().unwrap_or(0.0) + len);
+    }
+    let total_arc = cum_arc.last().copied().unwrap_or(0.0).max(1e-6);
+    let base_op = target_opacity.clamp(0.08, 1.0);
+    let dep = depletion.clamp(0.0, 1.0);
+    let mut added = 0usize;
+
+    for seg in 0..points.len() - 1 {
+        let a = points[seg];
+        let b = points[seg + 1];
+        let w_a = widths
+            .and_then(|ws| ws.get(seg).copied())
+            .unwrap_or_else(|| (fallback_width * (0.35 + 0.65 * a.2.clamp(0.1, 1.0))).max(0.8));
+        let w_b = widths
+            .and_then(|ws| ws.get(seg + 1).copied())
+            .unwrap_or_else(|| (fallback_width * (0.35 + 0.65 * b.2.clamp(0.1, 1.0))).max(0.8));
+        let max_r = (w_a.max(w_b) * 0.5).max(0.5) + 1.25;
+
+        let min_x = ((a.0.min(b.0) - max_r).floor() as i32 - x0).max(0) as usize;
+        let max_x = ((a.0.max(b.0) + max_r).ceil() as i32 - x0).min(width as i32 - 1);
+        let min_y = ((a.1.min(b.1) - max_r).floor() as i32 - y0).max(0) as usize;
+        let max_y = ((a.1.max(b.1) + max_r).ceil() as i32 - y0).min(height as i32 - 1);
+        if max_x < min_x as i32 || max_y < min_y as i32 {
+            continue;
+        }
+        let max_x = max_x as usize;
+        let max_y = max_y as usize;
+
+        let dx = b.0 - a.0;
+        let dy = b.1 - a.1;
+        let len2 = dx * dx + dy * dy;
+        let inv_len2 = if len2 > 1e-9 { 1.0 / len2 } else { 0.0 };
+        let arc_a = cum_arc[seg];
+        let arc_b = cum_arc[seg + 1];
+
+        for ly in min_y..=max_y {
+            let py = (y0 + ly as i32) as f64 + 0.5;
+            let row_off = ly * width;
+            for lx in min_x..=max_x {
+                let px = (x0 + lx as i32) as f64 + 0.5;
+                let u = if inv_len2 > 0.0 {
+                    (((px - a.0) * dx + (py - a.1) * dy) * inv_len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let cx = a.0 + dx * u;
+                let cy = a.1 + dy * u;
+                let dpx = px - cx;
+                let dpy = py - cy;
+                let local_w = w_a + (w_b - w_a) * u;
+                let half_w = (local_w * 0.5).max(0.45);
+                let max_d = half_w + 1.0;
+                let dist2 = dpx * dpx + dpy * dpy;
+                if dist2 > max_d * max_d {
+                    continue;
+                }
+                let dist = dist2.sqrt();
+                // 亚像素平滑覆盖率（宽 <= 1px 时保持能量连续不断墨）
+                let coverage = if half_w < 0.75 {
+                    ((half_w + 0.65 - dist) / 1.1).clamp(0.0, 1.0) * (half_w / 0.75).clamp(0.55, 1.0)
+                } else {
+                    ((half_w + 0.5 - dist) / 1.0).clamp(0.0, 1.0)
+                };
+                if coverage <= 0.01 {
+                    continue;
+                }
+                // 平滑单调耗墨：前 85% 稳定连续不断墨，仅在末段 15% 自然收尖淡出
+                let t_global = ((arc_a + (arc_b - arc_a) * u) / total_arc).clamp(0.0, 1.0);
+                let tail_fade = if t_global > 0.85 {
+                    let tt = (t_global - 0.85) / 0.15;
+                    1.0 - dep * 0.65 * tt * tt
+                } else {
+                    1.0 - dep * 0.12 * t_global
+                };
+                let aa_a = (coverage * base_op * tail_fade.clamp(0.25, 1.0) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let off = (row_off + lx) * 4;
+                if aa_a > rgba[off + 3] {
+                    if rgba[off + 3] == 0 {
+                        added += 1;
+                    }
+                    rgba[off] = ink_rgb[0];
+                    rgba[off + 1] = ink_rgb[1];
+                    rgba[off + 2] = ink_rgb[2];
+                    rgba[off + 3] = aa_a;
+                }
+            }
+        }
+    }
+    added
 }
