@@ -1709,6 +1709,19 @@ pub(super) fn write_chinese_mount(ctx: &mut ToolContext<'_>, args: &Value) -> Re
             doc_w, doc_h, &layout, grid_style, line_alpha,
         );
         let layer_id = optional_str(args, "layer_id").unwrap_or_else(|| "L_grid".to_owned());
+        let exists = ctx
+            .workspace
+            .document(&ctx.doc_id)
+            .is_some_and(|d| d.state().layer_alive(&layer_id));
+        if !exists {
+            let _ = write_create_layer(
+                ctx,
+                &json!({
+                    "layer_id": layer_id,
+                    "name": format!("书法界格({grid_style_str})"),
+                }),
+            )?;
+        }
         let blob = ctx.workspace.store().put(&rgba)?;
         let import_args = json!({
             "source": {
