@@ -950,13 +950,15 @@ fn execute_v4_physics_stroke_inner(
     }
 
     let blob = ctx.workspace.store().put(&rgba)?;
+    // V4.6.1 修复：V4 物理引擎在 `apply_stroke_with_delta` 中已通过 `wet_overlap_ceiling` 完成同浓度湿墨融合，
+    // 导出的 `rgba` 是精确反向增量 Delta（满足 (1-a_old)*(1-a_delta)=(1-a_new)）。
+    // 若再用 `ink_wet_merge` 二次叠合增量 Delta，会导致高含水淡墨被二次截断甚至隐形；
+    // 因此透明水墨 Delta 统一走精确光学 `ink_multiply` 还原物理层的 `a_new`（非湿墨上限处仍保持墨色叠加）。
     let effective_blend = match blend_mode_str {
+        Some("ink_wet_merge") if !resolved_pigment.is_opaque_mineral => Some("ink_multiply"),
         Some("ink_wet_merge") => Some("ink_wet_merge"),
         Some("ink_multiply") => Some("ink_multiply"),
         Some(_) => None,
-        None if wet_overlap_ceiling > 0.01 && !resolved_pigment.is_opaque_mineral => {
-            Some("ink_wet_merge")
-        }
         None if !resolved_pigment.is_opaque_mineral => Some("ink_multiply"),
         None => None,
     };

@@ -2620,3 +2620,146 @@ fn v4_6_full_stack_master_presets_sumo_three_zone_silk_and_wetness_window_e2e() 
         "V4.6 综合落笔应产出饱满像素，实测 inked={inked}"
     );
 }
+
+#[test]
+fn v4_6_1_ink_wet_merge_with_water_dilutes_ink_visible_on_warm_paper_and_no_dark_blob() {
+    let (mut ws, doc_id) = setup_doc(256, 256, json!({"r": 240, "g": 226, "b": 200, "a": 255}));
+
+    // 1. 仿古宣纸不透明底图层 (#f0e2c8) 上直接用 ink_wet_merge + water_dilutes_ink=true 画淡湿墨
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({
+            "layer_id": "L_paper",
+            "name": "WarmPaper",
+            "paper_substrate": "xuan_raw_fiber",
+            "init_color": { "r": 240, "g": 226, "b": 200 }
+        }),
+    )
+    .expect("create L_paper");
+
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_paper",
+            "brush": "maobi-yanghao-wash",
+            "size": 36.0,
+            "color": "#2b2824",
+            "blend_mode": "ink_wet_merge",
+            "bristle_physics": true,
+            "wet_ink": {
+                "water": 0.72,
+                "ink_density": 0.55,
+                "water_dilutes_ink": true,
+                "evolve_steps": 2
+            },
+            "points": [[40.0, 128.0, 0.78], [216.0, 128.0, 0.78]]
+        }),
+    )
+    .expect("wet merge diluted stroke on warm paper");
+
+    let (_, _, paper_rgba) = ws
+        .render_region_layer_rgba(
+            &doc_id,
+            yanshi_core::Bbox::new(0.0, 0.0, 256.0, 256.0),
+            "L_paper",
+        )
+        .expect("render L_paper");
+    let bg_luma = (paper_rgba[(20 * 256 + 20) * 4] as f32) * 0.299
+        + (paper_rgba[(20 * 256 + 20) * 4 + 1] as f32) * 0.587
+        + (paper_rgba[(20 * 256 + 20) * 4 + 2] as f32) * 0.114;
+    let mut darkened_px = 0usize;
+    let mut min_stroke_luma = 255.0f32;
+    for y in 112..144 {
+        for x in 60..196 {
+            let i = (y * 256 + x) * 4;
+            let l = (paper_rgba[i] as f32) * 0.299
+                + (paper_rgba[i + 1] as f32) * 0.587
+                + (paper_rgba[i + 2] as f32) * 0.114;
+            if bg_luma - l > 18.0 {
+                darkened_px += 1;
+            }
+            if l < min_stroke_luma {
+                min_stroke_luma = l;
+            }
+        }
+    }
+    assert!(
+        darkened_px > 1200 && (bg_luma - min_stroke_luma) > 35.0,
+        "ink_wet_merge + water_dilutes_ink=true 在仿古纸底上必须清晰显色而非近乎隐形：bg_luma={bg_luma:.1}, min_stroke_luma={min_stroke_luma:.1}, darkened_px={darkened_px}"
+    );
+
+    // 2. 透明水墨图层上两道湿墨笔触交叉，验证显色清晰且交叠处无异常深黑结块
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "L_bamboo", "name": "Bamboo", "paper_substrate": "xuan_raw_fiber" }),
+    )
+    .expect("create L_bamboo");
+
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_bamboo",
+            "brush": "maobi-yanghao-wash",
+            "size": 30.0,
+            "color": "#1e2022",
+            "blend_mode": "ink_wet_merge",
+            "bristle_physics": true,
+            "wet_ink": {
+                "water": 0.70,
+                "ink_density": 0.52,
+                "water_dilutes_ink": true,
+                "evolve_steps": 2
+            },
+            "points": [[48.0, 128.0, 0.75], [208.0, 128.0, 0.75]]
+        }),
+    )
+    .expect("first bamboo stroke");
+
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_bamboo",
+            "brush": "maobi-yanghao-wash",
+            "size": 30.0,
+            "color": "#1e2022",
+            "blend_mode": "ink_wet_merge",
+            "bristle_physics": true,
+            "wet_ink": {
+                "water": 0.70,
+                "ink_density": 0.52,
+                "water_dilutes_ink": true,
+                "evolve_steps": 2
+            },
+            "points": [[128.0, 48.0, 0.75], [128.0, 208.0, 0.75]]
+        }),
+    )
+    .expect("second crossing bamboo stroke");
+
+    let (_, _, ink_rgba) = ws
+        .render_region_layer_rgba(
+            &doc_id,
+            yanshi_core::Bbox::new(0.0, 0.0, 256.0, 256.0),
+            "L_bamboo",
+        )
+        .expect("render L_bamboo");
+    let single_a = ink_rgba[(128 * 256 + 80) * 4 + 3] as f32 / 255.0;
+    let cross_a = ink_rgba[(128 * 256 + 128) * 4 + 3] as f32 / 255.0;
+    assert!(
+        single_a > 0.22,
+        "透明图层上 ink_wet_merge + water_dilutes_ink=true 单笔应清晰显色，实测 single_a={single_a:.3}"
+    );
+    assert!(
+        cross_a <= single_a * 1.45,
+        "湿墨交叠处应受湿墨上限控制、避免双倍死黑点：single_a={single_a:.3}, cross_a={cross_a:.3}"
+    );
+}

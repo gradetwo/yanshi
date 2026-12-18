@@ -361,6 +361,7 @@ impl InkPhysicsWorld {
             paper_bite: req.paper_bite,
             trim_wet_merge_halo: req.evolve_steps == 0 && req.wet_overlap_ceiling > 0.01,
             speed_dynamics: req.speed_dynamics,
+            stateless_stroke: !req.use_reservoir,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -497,6 +498,7 @@ impl InkPhysicsWorld {
             paper_bite: req.paper_bite,
             trim_wet_merge_halo: req.evolve_steps == 0 && req.wet_overlap_ceiling > 0.01,
             speed_dynamics: req.speed_dynamics,
+            stateless_stroke: !req.use_reservoir,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,

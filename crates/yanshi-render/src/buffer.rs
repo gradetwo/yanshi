@@ -1473,15 +1473,27 @@ impl Buffer {
         let db = (self.pixels[di + 2] / da).clamp(0.0, 1.0);
 
         if da >= 0.99 {
+            // V4.6.1 修复：用感知亮度（sqrt 近似 sRGB）并扣除暖色古宣纸底色基线，
+            // 防止古宣/硬黄纸的线性亮度（0.65~0.72）被误判为“已有 30% 浓墨”而把 water_dilutes_ink 湿墨吞成隐形。
             let d_lum = (0.2126 * dr + 0.7152 * dg + 0.0722 * db).clamp(0.0, 1.0);
             let s_lum = (0.2126 * sr + 0.7152 * sg + 0.0722 * sb).clamp(0.0, 1.0);
-            let d_ink = 1.0 - d_lum;
-            let s_ink = sa * (1.0 - s_lum);
-            let target_ink = (d_ink.max(s_ink) + 0.08 * d_ink.min(s_ink)).clamp(0.0, 1.0);
-            let eff_sa = if d_ink < 0.999 {
-                ((target_ink - d_ink) / (1.0 - d_ink)).clamp(0.0, 1.0)
+            let d_p = d_lum.sqrt();
+            let s_p = s_lum.sqrt();
+            let paper_ref = 0.86f32;
+            let d_ink = ((paper_ref - d_p) / paper_ref).clamp(0.0, 1.0);
+            let s_ink = sa * (1.0 - s_p).max(0.12);
+            // 当底面几乎是干净纸色（d_ink < 0.14）时直接按正常透明度显色；已有较深墨层时按湿墨上限融合
+            let merge_w = ((d_ink - 0.06) / 0.18).clamp(0.0, 1.0);
+            let eff_sa = if merge_w <= 1e-4 {
+                sa
             } else {
-                0.0
+                let target_ink = (d_ink.max(s_ink) + 0.08 * d_ink.min(s_ink)).clamp(0.0, 1.0);
+                let merged_sa = if d_ink < 0.999 {
+                    ((target_ink - d_ink) / (1.0 - d_ink)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                sa * (1.0 - merge_w) + merged_sa * merge_w
             };
             let inv = 1.0 - eff_sa;
             self.pixels[di] = (dr * inv + sr * eff_sa).max(0.0) * da;

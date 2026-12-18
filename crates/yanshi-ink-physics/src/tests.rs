@@ -2890,3 +2890,129 @@ fn v4_6_direction3_wetness_window_lifecycle_saturated_semidry_dry() {
         r_dry
     );
 }
+
+#[test]
+fn v4_6_1_wide_long_bristle_stroke_does_not_break_midway() {
+    let w = 900u32;
+    let h = 192u32;
+    let mut world = InkPhysicsWorld::new(46101, w, h);
+    let mut pts = Vec::new();
+    for i in 0..=40 {
+        let x = 40.0 + (i as f32) * 20.0; // 40..=840 (800px 宽长扫地笔触)
+        pts.push(StrokeSamplePoint {
+            x,
+            y: 96.0,
+            pressure: 0.72,
+            width: Some(56.0),
+            ..Default::default()
+        });
+    }
+    let out = world.apply_stroke(&InkStrokeRequest {
+        layer_id: "ochre_ground",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 56.0,
+        points: &pts,
+        fallback_tip_rgb: [158, 107, 61],
+        fallback_belly_rgb: [168, 118, 72],
+        fallback_water: 0.55,
+        fallback_tip_ink: 0.75,
+        fallback_belly_ink: 0.65,
+        use_reservoir: false,
+        evolve_steps: 1,
+        ..Default::default()
+    });
+    assert!(!out.dirty_rect.is_empty());
+
+    let mut rgb = vec![255u8; (w * h * 3) as usize];
+    world.composite_active_fluid_onto_rgb24(w, h, &mut rgb);
+    let mean_darkness_in_x = |x0: usize, x1: usize| -> f32 {
+        let mut sum = 0.0f64;
+        let mut cnt = 0usize;
+        for y in 76..116 {
+            for x in x0..x1 {
+                let i = (y * w as usize + x) * 3;
+                let lum =
+                    (rgb[i] as f64 * 0.299 + rgb[i + 1] as f64 * 0.587 + rgb[i + 2] as f64 * 0.114)
+                        / 255.0;
+                sum += 1.0 - lum;
+                cnt += 1;
+            }
+        }
+        (sum / cnt.max(1) as f64) as f32
+    };
+
+    let head = mean_darkness_in_x(80, 220);
+    let mid = mean_darkness_in_x(380, 540);
+    let tail = mean_darkness_in_x(620, 800);
+    assert!(head > 0.12, "宽长笔触起笔段应饱满显色，实测 head={head:.3}");
+    assert!(
+        mid > head * 0.55 && tail > head * 0.55,
+        "800px 宽长笔触中途与收尾不应在 350px 处断墨归零：head={head:.3}, mid={mid:.3}, tail={tail:.3}"
+    );
+}
+
+#[test]
+fn v4_6_1_high_water_wide_overlap_has_no_64px_tile_seam() {
+    let w = 192u32;
+    let h = 192u32;
+    let mut world = InkPhysicsWorld::new(46102, w, h);
+    // 多道高含水宽笔横跨 x=64/128 与 y=64/128 瓦片边界叠加
+    for i in 0..3 {
+        let dy = (i as f32 - 1.0) * 18.0;
+        let pts = vec![
+            StrokeSamplePoint {
+                x: 20.0,
+                y: 96.0 + dy,
+                pressure: 0.80,
+                width: Some(52.0),
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 172.0,
+                y: 96.0 + dy,
+                pressure: 0.80,
+                width: Some(52.0),
+                ..Default::default()
+            },
+        ];
+        world.apply_stroke(&InkStrokeRequest {
+            layer_id: "wash",
+            atom_seq: (i + 1) as u64,
+            brush_name: "maobi-yanghao-wash",
+            size_px: 52.0,
+            points: &pts,
+            fallback_tip_rgb: [46, 56, 61],
+            fallback_belly_rgb: [56, 66, 72],
+            fallback_water: 0.88,
+            fallback_tip_ink: 0.48,
+            fallback_belly_ink: 0.42,
+            evolve_steps: 5,
+            ..Default::default()
+        });
+    }
+
+    let mut rgb = vec![255u8; (w * h * 3) as usize];
+    world.composite_active_fluid_onto_rgb24(w, h, &mut rgb);
+    let col_mean_darkness = |x: usize| -> f32 {
+        let mut sum = 0.0f64;
+        for y in 60..132 {
+            let i = (y * w as usize + x) * 3;
+            let lum =
+                (rgb[i] as f64 * 0.299 + rgb[i + 1] as f64 * 0.587 + rgb[i + 2] as f64 * 0.114)
+                    / 255.0;
+            sum += 1.0 - lum;
+        }
+        (sum / 72.0) as f32
+    };
+
+    for boundary in [64usize, 128usize] {
+        let b_avg = 0.5 * (col_mean_darkness(boundary - 1) + col_mean_darkness(boundary));
+        let nb_avg = 0.5 * (col_mean_darkness(boundary - 3) + col_mean_darkness(boundary + 2));
+        let jump = (b_avg - nb_avg).abs();
+        assert!(
+            jump < 0.035,
+            "高含水宽笔跨 64x64 瓦片边界 x={boundary} 不应出现暗缝跳变：b_avg={b_avg:.4}, nb_avg={nb_avg:.4}, jump={jump:.4}"
+        );
+    }
+}

@@ -123,9 +123,10 @@ impl BrushReservoirState {
 
         // 归一化纸面吸墨强度（生宣 0.18 -> ~1.0，熟宣 0.03 -> ~0.35）
         let absorb_factor = (0.25 + paper_absorb_rate * 4.2).clamp(0.25, 1.5);
-        // 接触宽度越大耗墨越快，按 16px 基准归一化
-        let area_factor = (contact_width_px / 16.0).clamp(0.25, 2.5);
-        let base_drain = step_px * 0.00024 * absorb_factor * area_factor;
+        // V4.6.1 修复：大号宽笔（斗笔/大羊毫）笔肚蓄墨容积随笔径增大，单位行笔距离耗墨不应线性飙升 2.5x，
+        // 改用平方根亚线性缩放（0.45..1.20），避免 60~120px 宽长笔在 350px 处中途断墨。
+        let area_factor = (contact_width_px / 16.0).max(0.01).sqrt().clamp(0.45, 1.20);
+        let base_drain = step_px * 0.00020 * absorb_factor * area_factor;
 
         // 1. 笔尖消耗最快（~1.6x）
         self.tip_ink = (self.tip_ink - base_drain * 1.65).max(0.0);

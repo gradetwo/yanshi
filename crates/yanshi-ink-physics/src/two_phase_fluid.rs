@@ -620,30 +620,24 @@ fn build_coarse_fiber_field(
         }
     }
     let vein_mod = (0.28 + 0.92 * aniso).clamp(0.25, 1.0);
-    for ly in 0..TILE_SIZE {
-        let gy = oy + ly as i32;
-        let row = ly * TILE_SIZE;
-        let hrow = (ly + 1) * HALO_W + 1;
-        for lx in 0..TILE_SIZE {
-            let gx = ox + lx as i32;
+    // V4.6.1：连同 1px Halo 外环按真实世界坐标 (ox + hx - 1, oy + hy - 1) 采样纤维脉络，
+    // 保证相邻 64x64 瓦片在交界处流出/流入通量严格对称，消除高含水宽笔跨瓦片暗缝。
+    for hy in 0..HALO_W {
+        let gy = oy + hy as i32 - 1;
+        let hrow = hy * HALO_W;
+        let is_inner_y = (1..=TILE_SIZE).contains(&hy);
+        let prow = if is_inner_y { (hy - 1) * TILE_SIZE } else { 0 };
+        for hx in 0..HALO_W {
+            let gx = ox + hx as i32 - 1;
             let h = sample_paper_height_fast(gx, gy, spec, seed);
-            field.paper_h_q[row + lx] = f32_to_u8(h);
+            if is_inner_y && (1..=TILE_SIZE).contains(&hx) {
+                field.paper_h_q[prow + (hx - 1)] = f32_to_u8(h);
+            }
             let mv = sample_micro_vein_fast(gx, gy, seed);
             let raw_v = (mv * 0.72 + (1.0 - h) * 0.28).clamp(0.0, 1.0);
             let centered = (0.47 + (raw_v - 0.5) * (1.35 * vein_mod)).clamp(0.0, 1.0);
-            field.vein_halo[hrow + lx] = 0.25 + centered * 1.60;
+            field.vein_halo[hrow + hx] = 0.25 + centered * 1.60;
         }
-    }
-    // 填充 1px Halo 边框（复制最近内缘），使 NB8_OFF 可零边界判断直接索引
-    for lx in 0..TILE_SIZE {
-        field.vein_halo[lx + 1] = field.vein_halo[HALO_W + lx + 1];
-        field.vein_halo[(HALO_W - 1) * HALO_W + lx + 1] =
-            field.vein_halo[(HALO_W - 2) * HALO_W + lx + 1];
-    }
-    for hy in 0..HALO_W {
-        let r = hy * HALO_W;
-        field.vein_halo[r] = field.vein_halo[r + 1];
-        field.vein_halo[r + HALO_W - 1] = field.vein_halo[r + HALO_W - 2];
     }
     field
 }
@@ -1657,6 +1651,9 @@ pub fn step_layer_fluid_scoped(
         let wake_thresh = layer.spec.capillary_thresh + 0.005;
         let mut work_coords: BTreeSet<TileCoord> = BTreeSet::new();
         let try_wake = |set: &mut BTreeSet<TileCoord>, tx: i32, ty: i32| {
+            if tx < 0 || ty < 0 || tx > max_tx || ty > max_ty {
+                return;
+            }
             if let Some((tx0, ty0, tx1, ty1)) = roi_tiles {
                 if tx < tx0 || tx > tx1 || ty < ty0 || ty > ty1 {
                     return;

@@ -290,6 +290,8 @@ pub struct BristleRasterConfig {
     pub speed_dynamics: f32,
     /// V4.6 三段蘸色笔根色 RGB 0..1（配合笔尖 tip_rgb 与笔肚 belly_rgb 实现一笔三色渐变，如胭脂→曙红→清水）。
     pub root_color: Option<[f32; 3]>,
+    /// V4.6.1 非有状态蓄墨模式（`use_reservoir == false`）时启用自然呼吸保底，杜绝超长宽笔单笔中途归零断墨。
+    pub stateless_stroke: bool,
 }
 
 #[inline]
@@ -474,6 +476,9 @@ pub fn rasterize_stroke_buffer(
         .sum::<f32>()
         .max(1.0);
 
+    let init_tip_ink = reservoir.tip_ink.clamp(0.0, 1.0);
+    let init_belly_ink = reservoir.belly_ink.clamp(0.0, 1.0);
+    let init_water_load = reservoir.water_load.clamp(0.0, 1.0);
     let mut state = BristleState {
         root_pos: [
             p0.x,
@@ -747,8 +752,26 @@ pub fn rasterize_stroke_buffer(
         st.flatten_ratio = 1.0 + (raw_flatten - 1.0) * entry_env * exit_att;
         st.twist_rad = libm::atan2f(move_dir[1], move_dir[0]);
 
-        let (tip_ink, belly_ink, water_load) =
+        let (mut tip_ink, mut belly_ink, mut water_load) =
             res.deplete_step(step_len, w_contact * 2.0, cfg.paper.absorb_rate);
+        if cfg.stateless_stroke {
+            // 非蓄墨状态机模式下，单笔宽长扫地（如 800~2000px）允许尾段自然微淡 25~35%，但严禁归零断墨
+            let tip_floor = init_tip_ink * 0.75;
+            let belly_floor = init_belly_ink * 0.78;
+            let water_floor = init_water_load * 0.80;
+            if res.tip_ink < tip_floor {
+                res.tip_ink = tip_floor;
+            }
+            if res.belly_ink < belly_floor {
+                res.belly_ink = belly_floor;
+            }
+            if res.water_load < water_floor {
+                res.water_load = water_floor;
+            }
+            tip_ink = tip_ink.max(tip_floor);
+            belly_ink = belly_ink.max(belly_floor);
+            water_load = water_load.max(water_floor);
+        }
 
         // Calligraphy V4.5 需求 3：重按铺毫出墨物理（pressure > 0.65 或笔宽骤扩时挤墨增浓并抑制非预期散锋空心）
         let dw_rate = if st.prev_w_contact > 0.0 && step_len > 1e-3 {
