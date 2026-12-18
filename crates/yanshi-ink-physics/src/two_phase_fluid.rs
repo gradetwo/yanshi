@@ -1022,18 +1022,55 @@ fn step_single_tile(
     canvas_h: u32,
 ) -> TileStepOutput {
     let (ox, oy) = inp.coord.origin_px();
-    // V5.0.1 P0-1：仅当瓦片贴近 +1-tile halo 的画布内边界时启用 8px 余弦平滑窗，内部瓦片零开销
+    // V5.1 性能优化：预计算 1D 余弦窗查找表（仅边界瓦片构建，内部瓦片零开销，彻底消除像素内循环 cosf）
     const HALO_TAPER_PX: f32 = 8.0;
-    let taper_edges = roi_taper_rect.and_then(|r| {
+    let taper_lut: Option<([f32; TILE_SIZE], [f32; TILE_SIZE])> = roi_taper_rect.and_then(|r| {
         let check_l = r.x0 > 0 && ox < r.x0 + 10;
         let check_r = r.x1 < canvas_w as i32 && ox + TILE_SIZE as i32 > r.x1 - 10;
         let check_t = r.y0 > 0 && oy < r.y0 + 10;
         let check_b = r.y1 < canvas_h as i32 && oy + TILE_SIZE as i32 > r.y1 - 10;
-        if check_l || check_r || check_t || check_b {
-            Some((r, check_l, check_r, check_t, check_b))
-        } else {
-            None
+        if !(check_l || check_r || check_t || check_b) {
+            return None;
         }
+        let mut tx_lut = [1.0f32; TILE_SIZE];
+        let mut ty_lut = [1.0f32; TILE_SIZE];
+        if check_l || check_r {
+            for (lx, slot) in tx_lut.iter_mut().enumerate() {
+                let gx = ox + lx as i32;
+                let mut d = HALO_TAPER_PX;
+                if check_l {
+                    d = d.min((gx - r.x0) as f32);
+                }
+                if check_r {
+                    d = d.min((r.x1 - 1 - gx) as f32);
+                }
+                if d <= 0.0 {
+                    *slot = 0.0;
+                } else if d < HALO_TAPER_PX {
+                    let t = d / HALO_TAPER_PX;
+                    *slot = 0.5 * (1.0 - libm::cosf(core::f32::consts::PI * t));
+                }
+            }
+        }
+        if check_t || check_b {
+            for (ly, slot) in ty_lut.iter_mut().enumerate() {
+                let gy = oy + ly as i32;
+                let mut d = HALO_TAPER_PX;
+                if check_t {
+                    d = d.min((gy - r.y0) as f32);
+                }
+                if check_b {
+                    d = d.min((r.y1 - 1 - gy) as f32);
+                }
+                if d <= 0.0 {
+                    *slot = 0.0;
+                } else if d < HALO_TAPER_PX {
+                    let t = d / HALO_TAPER_PX;
+                    *slot = 0.5 * (1.0 - libm::cosf(core::f32::consts::PI * t));
+                }
+            }
+        }
+        Some((tx_lut, ty_lut))
     });
     let tau_cap = spec.capillary_thresh;
     let dt = params.dt.clamp(0.05, 0.45);
@@ -1279,6 +1316,42 @@ fn step_single_tile(
             }
             let wi = inp.water[hidx];
             let mi = inp.pigment_mass[hidx];
+            let roi_w = if let Some((ref tx_lut, ref ty_lut)) = taper_lut {
+                tx_lut[lx].min(ty_lut[ly])
+            } else {
+                1.0
+            };
+            // V5.1 性能优化：halo 窗外像素零扩散开销直通复制
+            if roi_w <= 1e-4 {
+                if wi > 1e-5 || mi > 1e-5 {
+                    out_fluid.water[tidx] = wi;
+                    out_fluid.pigment_mass[tidx] = mi;
+                    out_fluid.pigment_r[tidx] = inp.pigment_r[hidx];
+                    out_fluid.pigment_g[tidx] = inp.pigment_g[hidx];
+                    out_fluid.pigment_b[tidx] = inp.pigment_b[hidx];
+                    let g_u8 = inp.granulation[hidx];
+                    out_fluid.granulation[tidx] = g_u8;
+                    if g_u8 > out_fluid.max_granulation {
+                        out_fluid.max_granulation = g_u8;
+                    }
+                    out_fluid.diffusivity[tidx] = inp.diffusivity[hidx];
+                    out_fluid.opaque_weight[tidx] = inp.opaque_weight[hidx];
+                    let wg_u8 = inp.wet_gate[hidx];
+                    out_fluid.wet_gate_strength[tidx] = wg_u8;
+                    if wg_u8 > out_fluid.max_wet_gate {
+                        out_fluid.max_wet_gate = wg_u8;
+                    }
+                    let bar = inp.edge_barrier[hidx];
+                    out_fluid.edge_barrier[tidx] = bar;
+                    if bar > out_fluid.max_barrier {
+                        out_fluid.max_barrier = bar;
+                    }
+                    if wi > out_fluid.max_water {
+                        out_fluid.max_water = wi;
+                    }
+                }
+                continue;
+            }
             if wi <= 1e-5
                 && mi <= 1e-5
                 && inp.water[hidx - 1] <= tau_cap
@@ -1690,32 +1763,7 @@ fn step_single_tile(
                 }
             }
 
-            // V5.0.1 P0-1：halo 外缘 8px 余弦平滑窗，将通量、蒸发与固着连续衰减至 0，杜绝 64×64 边界硬截断
-            let roi_w = if let Some((r, cl, cr, ct, cb)) = taper_edges {
-                let gx = ox + lx as i32;
-                let gy = oy + ly as i32;
-                let mut d = HALO_TAPER_PX;
-                if cl {
-                    d = d.min((gx - r.x0) as f32);
-                }
-                if cr {
-                    d = d.min((r.x1 - 1 - gx) as f32);
-                }
-                if ct {
-                    d = d.min((gy - r.y0) as f32);
-                }
-                if cb {
-                    d = d.min((r.y1 - 1 - gy) as f32);
-                }
-                if d < HALO_TAPER_PX {
-                    let t = (d / HALO_TAPER_PX).clamp(0.0, 1.0);
-                    0.5 * (1.0 - libm::cosf(core::f32::consts::PI * t))
-                } else {
-                    1.0
-                }
-            } else {
-                1.0
-            };
+            // V5.1：roi_w 已由上方 1D LUT 查表给出
 
             let eff_net_w = if roi_w < 0.9999 {
                 wi + (net_w - wi) * roi_w
@@ -1771,10 +1819,22 @@ fn step_single_tile(
                 };
                 // 高含水时碳粒悬浮在自由水中，固着速率随水分降低（防止高水笔触前 3 步就被过早锁死在笔芯内）
                 let wet_suspend = 1.0 - 0.78 * smoothstep(0.16, 0.68, after_evap_w);
+                // V5.1 墨分五色双峰碳粒滞留：高浓度墨心（浓墨骨）粗碳粒更快沉降固着，淡墨清晕细胶体继续随水晕开
+                let bimodal_core = if opq < 0.25 && total_m > 0.42 && after_evap_w > 0.34 {
+                    1.0 + 0.16 * smoothstep(0.42, 0.95, total_m)
+                } else {
+                    1.0
+                };
                 let absorb_frac = if after_evap_w < DRY_WATER_THRESHOLD {
                     roi_w
                 } else {
-                    (absorb_base * valley_boost * rim_boost * pomo_suspend * wet_suspend * roi_w)
+                    (absorb_base
+                        * valley_boost
+                        * rim_boost
+                        * pomo_suspend
+                        * wet_suspend
+                        * bimodal_core
+                        * roi_w)
                         .clamp(0.0, 0.85)
                 };
                 let dm = total_m * absorb_frac;
@@ -1876,7 +1936,9 @@ pub fn step_layer_fluid_coupled(
         )
     });
     let roi_taper_rect = roi.map(|r| {
-        let halo_px = (roi_pad + 48).min(64);
+        // V5.1 性能优化：毛细 8 邻域每步至多推进 1px，(substeps + 20) 像素级 halo（24..40px）
+        // 既远超物理扩散半径 + 8px 余弦窗，又避免唤醒无关远端瓦片
+        let halo_px = (substeps as i32 + 20).clamp(24, 40);
         PixelRect {
             x0: (r.x0 - halo_px).max(0),
             y0: (r.y0 - halo_px).max(0),
@@ -1904,6 +1966,17 @@ pub fn step_layer_fluid_coupled(
             }
             if let Some((tx0, ty0, tx1, ty1)) = roi_tiles {
                 if tx < tx0 || tx > tx1 || ty < ty0 || ty > ty1 {
+                    return;
+                }
+            }
+            if let Some(tr) = roi_taper_rect {
+                let x0 = tx * TILE_SIZE as i32;
+                let y0 = ty * TILE_SIZE as i32;
+                if x0 + TILE_SIZE as i32 <= tr.x0
+                    || x0 >= tr.x1
+                    || y0 + TILE_SIZE as i32 <= tr.y0
+                    || y0 >= tr.y1
+                {
                     return;
                 }
             }
@@ -2073,8 +2146,8 @@ pub fn step_layer_fluid_coupled(
         }
     }
 
-    if tile_pool.len() > 16 {
-        tile_pool.truncate(16);
+    if tile_pool.len() > 64 {
+        tile_pool.truncate(64);
     }
     FLUID_TILE_POOL.with(|cell| {
         *cell.borrow_mut() = tile_pool;

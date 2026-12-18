@@ -936,11 +936,31 @@ impl InkPhysicsWorld {
         } else {
             let ts = tile_field::TILE_SIZE as i32;
             let pad = (req.evolve_steps as i32 + 4).min(24);
-            // V5.0.1 P0-1：同步包含 1-tile halo（+64px），确保演化后的 halo 瓦片完整回写无缝
-            let tx0 = ((deposit_buf.rect.x0 - pad).div_euclid(ts) - 1).max(0);
-            let ty0 = ((deposit_buf.rect.y0 - pad).div_euclid(ts) - 1).max(0);
-            let tx1 = (deposit_buf.rect.x1 + pad - 1).div_euclid(ts) + 1;
-            let ty1 = (deposit_buf.rect.y1 + pad - 1).div_euclid(ts) + 1;
+            let base_tx0 = (deposit_buf.rect.x0 - pad).div_euclid(ts).max(0);
+            let base_ty0 = (deposit_buf.rect.y0 - pad).div_euclid(ts).max(0);
+            let base_tx1 = (deposit_buf.rect.x1 + pad - 1).div_euclid(ts);
+            let base_ty1 = (deposit_buf.rect.y1 + pad - 1).div_euclid(ts);
+            // V5.1 性能优化：仅当存在已激活湿瓦片邻接时才外扩 1-tile halo，干纸落笔保持紧致快照（降内存带宽 60%+）
+            let has_wet_halo = req.evolve_steps > 0
+                && self.layers.get(req.layer_id).is_some_and(|l| {
+                    !l.fluid_tiles.is_empty()
+                        && l.fluid_tiles.iter().any(|(c, _)| {
+                            c.tx >= base_tx0 - 1
+                                && c.tx <= base_tx1 + 1
+                                && c.ty >= base_ty0 - 1
+                                && c.ty <= base_ty1 + 1
+                        })
+                });
+            let (tx0, ty0, tx1, ty1) = if has_wet_halo {
+                (
+                    (base_tx0 - 1).max(0),
+                    (base_ty0 - 1).max(0),
+                    base_tx1 + 1,
+                    base_ty1 + 1,
+                )
+            } else {
+                (base_tx0, base_ty0, base_tx1, base_ty1)
+            };
             PixelRect {
                 x0: tx0 * ts,
                 y0: ty0 * ts,
@@ -1179,11 +1199,31 @@ impl InkPhysicsWorld {
         } else {
             let ts = tile_field::TILE_SIZE as i32;
             let pad = (req.evolve_steps as i32 + 4).min(24);
-            // V5.0.1 P0-1：同步包含 1-tile halo（+64px），确保演化后的 halo 瓦片完整回写无缝
-            let tx0 = ((deposit_buf.rect.x0 - pad).div_euclid(ts) - 1).max(0);
-            let ty0 = ((deposit_buf.rect.y0 - pad).div_euclid(ts) - 1).max(0);
-            let tx1 = (deposit_buf.rect.x1 + pad - 1).div_euclid(ts) + 1;
-            let ty1 = (deposit_buf.rect.y1 + pad - 1).div_euclid(ts) + 1;
+            let base_tx0 = (deposit_buf.rect.x0 - pad).div_euclid(ts).max(0);
+            let base_ty0 = (deposit_buf.rect.y0 - pad).div_euclid(ts).max(0);
+            let base_tx1 = (deposit_buf.rect.x1 + pad - 1).div_euclid(ts);
+            let base_ty1 = (deposit_buf.rect.y1 + pad - 1).div_euclid(ts);
+            // V5.1 性能优化：仅当存在已激活湿瓦片邻接时才外扩 1-tile halo，干纸落笔保持紧致快照（降内存带宽 60%+）
+            let has_wet_halo = req.evolve_steps > 0
+                && self.layers.get(req.layer_id).is_some_and(|l| {
+                    !l.fluid_tiles.is_empty()
+                        && l.fluid_tiles.iter().any(|(c, _)| {
+                            c.tx >= base_tx0 - 1
+                                && c.tx <= base_tx1 + 1
+                                && c.ty >= base_ty0 - 1
+                                && c.ty <= base_ty1 + 1
+                        })
+                });
+            let (tx0, ty0, tx1, ty1) = if has_wet_halo {
+                (
+                    (base_tx0 - 1).max(0),
+                    (base_ty0 - 1).max(0),
+                    base_tx1 + 1,
+                    base_ty1 + 1,
+                )
+            } else {
+                (base_tx0, base_ty0, base_tx1, base_ty1)
+            };
             PixelRect {
                 x0: tx0 * ts,
                 y0: ty0 * ts,

@@ -5102,3 +5102,125 @@ fn v501_at3_cun_ca_narrow_lateral_fade_mid_grain() {
         "AT-501-3 淡出侧平均墨度必须 < 0.18，实测 {fade_mean:.3}"
     );
 }
+
+#[test]
+fn v51_bimodal_ink_separation_and_pivot_pool() {
+    // 1. 墨分五色双峰碳粒滞留：高含水生宣单笔应呈现“墨心沉黑 + 外晕清透”的自然分层
+    let mut world = InkPhysicsWorld::new(5101, 200, 200);
+    let pts = [
+        StrokeSamplePoint {
+            x: 50.0,
+            y: 100.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 150.0,
+            y: 100.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+    ];
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-shuimo",
+        size_px: 28.0,
+        points: &pts,
+        fallback_tip_rgb: [16, 16, 18],
+        fallback_belly_rgb: [22, 22, 26],
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.78,
+        fallback_water: 0.76,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 5,
+        ..Default::default()
+    });
+    let roi = PixelRect {
+        x0: 80,
+        y0: 70,
+        x1: 120,
+        y1: 130,
+    };
+    let rgba = world
+        .layer("ink")
+        .unwrap()
+        .render_rect_transparent_rgba(roi, 200, 200);
+    let rw = roi.width();
+    let mean_alpha_row = |y_doc: i32| -> f64 {
+        let ly = (y_doc - roi.y0) as usize;
+        let sum: f64 = (0..rw)
+            .map(|lx| f64::from(rgba[(ly * rw + lx) * 4 + 3]) / 255.0)
+            .sum();
+        sum / rw as f64
+    };
+    let core_a = mean_alpha_row(100);
+    let halo_a = mean_alpha_row(113).max(mean_alpha_row(87));
+    assert!(
+        core_a > 0.38 && halo_a > 0.04 && core_a > halo_a + 0.18,
+        "V5.1 双峰碳粒应呈现浓墨心与淡墨清晕分层：core_a={core_a:.3}, halo_a={halo_a:.3}"
+    );
+
+    // 2. 折笔顿挫蓄墨：90° 急折顿笔处的墨量应自然高于平直行笔段
+    let mut w2 = InkPhysicsWorld::new(5102, 200, 200);
+    let turn_pts = [
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 60.0,
+            pressure: 0.78,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 120.0,
+            y: 60.0,
+            pressure: 0.86,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 120.0,
+            y: 140.0,
+            pressure: 0.78,
+            ..Default::default()
+        },
+    ];
+    w2.apply_stroke(&InkStrokeRequest {
+        layer_id: "cal",
+        atom_seq: 1,
+        brush_name: "maobi-shufa",
+        size_px: 18.0,
+        points: &turn_pts,
+        fallback_tip_rgb: [18, 16, 14],
+        fallback_belly_rgb: [20, 18, 16],
+        fallback_tip_ink: 0.76,
+        fallback_belly_ink: 0.72,
+        fallback_water: 0.36,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 1,
+        ..Default::default()
+    });
+    let r2 = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: 200,
+        y1: 200,
+    };
+    let rgba2 = w2
+        .layer("cal")
+        .unwrap()
+        .render_rect_transparent_rgba(r2, 200, 200);
+    let patch_alpha = |cx: usize, cy: usize| -> f64 {
+        let mut s = 0.0;
+        for y in (cy - 3)..=(cy + 3) {
+            for x in (cx - 3)..=(cx + 3) {
+                s += f64::from(rgba2[(y * 200 + x) * 4 + 3]) / 255.0;
+            }
+        }
+        s / 49.0
+    };
+    let straight_a = patch_alpha(80, 60);
+    let pivot_a = patch_alpha(120, 60);
+    assert!(
+        pivot_a >= straight_a,
+        "V5.1 折笔顿挫处蓄墨应不低于平直段：pivot={pivot_a:.3}, straight={straight_a:.3}"
+    );
+}

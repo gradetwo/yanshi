@@ -1826,9 +1826,20 @@ pub fn rasterize_stroke_buffer(
                         }
                     }
                 }
-                // V5.0 P1-1：翻锋立体墨脊（锐边侧微增墨脊浓度，增强晋人八面出锋立体感）
+                // V5.0 P1-1：翻锋立体墨脊 + V5.1 折笔顿挫蓄墨（急折顿笔处自然蓄积 8–12% 墨量，增强骨力）
                 let torsion_ridge_mul = 1.0 + 0.16 * torsion_asym.max(0.0);
-                let mass = cov * ink_grad * eff_ink_density * torsion_ridge_mul * cun_ridge_boost;
+                let pivot_pool_mul = if !cun_ca_enabled && !sym_wash && turn_cos < 0.25 && p > 0.55
+                {
+                    1.0 + 0.12 * smoothstep(0.25, -0.45, turn_cos) * smoothstep(0.55, 0.90, p)
+                } else {
+                    1.0
+                };
+                let mass = cov
+                    * ink_grad
+                    * eff_ink_density
+                    * torsion_ridge_mul
+                    * pivot_pool_mul
+                    * cun_ridge_boost;
                 // V5.0 P1-3b：松烟老墨岁月暖褐氧化色温（淡墨边缘与半透明层呈现自然暖褐包浆）
                 let (col_r, col_g, col_b) = if aged_warmth > 1e-4 {
                     let light_w = (1.0 - (mass * 0.85).clamp(0.0, 0.72)) * aged_warmth;
