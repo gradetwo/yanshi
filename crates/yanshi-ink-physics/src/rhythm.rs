@@ -204,6 +204,129 @@ pub struct CalligraphySheetLayout {
     /// V6.1 书体配套笔毫/墨性/曲线/运笔动力学推荐预设。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended_brush_params: Option<CalligraphyPreset>,
+    /// V6.6 一蘸多字“涨—润—渴—枯”自动蘸墨节奏规划表（与 `chars` 一一对应）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dip_schedule: Vec<CalligraphyDipPlan>,
+}
+
+/// V6.6 整篇书法单字级蘸墨节奏计划（驱动一蘸多字的涨润渴枯自然呼吸感）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CalligraphyDipPlan {
+    pub char_index: usize,
+    pub column: usize,
+    pub row: usize,
+    pub glyph: String,
+    /// 是否在本字落笔前重新蘸墨
+    pub dip_before: bool,
+    /// 预期墨色干湿阶段：`saturated_run` | `rich_nong` | `thirsty_ke` | `dry_feibai`
+    pub phase: String,
+    /// 推荐本次蘸墨含水量（仅 `dip_before == true` 时用于 `dip_ink`）
+    pub water_load: f32,
+    /// 推荐笔尖浓墨量
+    pub tip_ink: f32,
+    /// 推荐笔肚淡墨量
+    pub belly_ink: f32,
+    /// 蘸墨时是否掭笔理锋（楷隶篆常理锋，狂草/涨墨行中可保留散锋）
+    pub reshape_tip: bool,
+}
+
+/// V6.6 根据书体预设与毫性蓄水容量生成整篇“一蘸多字”涨润渴枯节奏表。
+pub fn plan_calligraphy_dip_schedule(
+    chars: &[CalligraphyCharBox],
+    preset: &CalligraphyPreset,
+    base_size_px: f32,
+    seed: u64,
+) -> Vec<CalligraphyDipPlan> {
+    if chars.is_empty() {
+        return Vec::new();
+    }
+    let profile = crate::bristle3d::BristleProfile::for_brush(&preset.brush_name, base_size_px);
+    let cap_mul = profile.water_capacity_mul.clamp(0.55, 1.9);
+    let is_expressive = matches!(
+        preset.style.as_str(),
+        "kuangcao" | "wangduo" | "erwang" | "zheng_banqiao"
+    );
+    let is_zhangmo = preset.ink_glue == "zhangmo";
+    // 依据毫性蓄水量与书体决定每蘸续航字数（紫毫瘦金 2~3 字，楷隶 3~4 字，王铎/羊毫 5~7 字，狂草 6~8 字）
+    let base_cycle: usize = match preset.style.as_str() {
+        "shoujin" => 3,
+        "yanti" | "outi" | "lishu" | "zhuanshu" => 4,
+        "erwang" | "zheng_banqiao" => 5,
+        "wangduo" => 6,
+        "kuangcao" => 7,
+        _ => ((3.2 * cap_mul).round() as usize).clamp(3, 7),
+    };
+
+    let mut out = Vec::with_capacity(chars.len());
+    let mut since_dip: usize = 0;
+    let mut cur_cycle = base_cycle;
+    let mut dip_count: usize = 0;
+
+    for (idx, ch) in chars.iter().enumerate() {
+        let is_first = idx == 0;
+        let col_changed = idx > 0 && ch.col != chars[idx - 1].col;
+        // 避免在整篇最后 1 字前突兀重新蘸墨（除非本来就只剩 1 字或刚满周期且为工整楷书）
+        let remaining = chars.len() - idx;
+        let dip_before = is_first
+            || (since_dip >= cur_cycle && (remaining > 1 || !is_expressive))
+            || (col_changed && since_dip + 1 >= cur_cycle && remaining > 1);
+
+        if dip_before {
+            since_dip = 0;
+            dip_count += 1;
+            // 在基准周期上叠加 ±1 确定性微抖动，避免机械等距蘸墨
+            let jitter = if is_expressive {
+                let h = crate::tile_field::splitmix64(
+                    seed ^ (dip_count as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                );
+                ((h % 3) as isize) - 1
+            } else {
+                0
+            };
+            cur_cycle = ((base_cycle as isize + jitter).clamp(2, 9)) as usize;
+        }
+
+        let frac = since_dip as f32 / cur_cycle.max(1) as f32;
+        let phase = if frac < 0.22 {
+            "saturated_run"
+        } else if frac < 0.56 {
+            "rich_nong"
+        } else if frac < 0.82 {
+            "thirsty_ke"
+        } else {
+            "dry_feibai"
+        };
+
+        let (water_load, tip_ink, belly_ink) = if is_zhangmo {
+            (0.84, 0.96, 0.68)
+        } else if preset.style == "kuangcao" {
+            (0.68, 0.92, 0.52)
+        } else if preset.style == "shoujin" {
+            (0.46, 0.94, 0.42)
+        } else {
+            (
+                (0.54 + 0.16 * (cap_mul - 0.7)).clamp(0.45, 0.78),
+                0.90,
+                0.46,
+            )
+        };
+        let reshape_tip = !is_expressive || is_first || (dip_count % 2 == 1);
+
+        out.push(CalligraphyDipPlan {
+            char_index: idx,
+            column: ch.col,
+            row: ch.row,
+            glyph: ch.char.clone(),
+            dip_before,
+            phase: phase.to_string(),
+            water_load: (water_load * 100.0).round() / 100.0,
+            tip_ink,
+            belly_ink,
+            reshape_tip,
+        });
+        since_dip += 1;
+    }
+    out
 }
 
 /// V6.1 传统书法名家/书体一站式笔墨物理预设（毛笔毫性 + 墨胶 + 起收折锋 + 力度/速度曲线 + 运笔动力学）。
@@ -466,6 +589,7 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             fan_outer_radius: None,
             fan_inner_radius: None,
             recommended_brush_params: Some(CalligraphyPreset::for_style(style_norm)),
+            dip_schedule: Vec::new(),
         };
     }
 
@@ -574,6 +698,8 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             center_y: (last_colo_xy.1 * 100.0).round() / 100.0,
             size_px: (seal_sz * 100.0).round() / 100.0,
         }];
+        let preset = CalligraphyPreset::for_style(style_norm);
+        let dip_schedule = plan_calligraphy_dip_schedule(&chars_out, &preset, base_size, req.seed);
         return CalligraphySheetLayout {
             style: style_norm.to_string(),
             format: fmt.to_string(),
@@ -590,7 +716,8 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             ]),
             fan_outer_radius: Some((outer_r * 100.0).round() / 100.0),
             fan_inner_radius: Some((inner_r * 100.0).round() / 100.0),
-            recommended_brush_params: Some(CalligraphyPreset::for_style(style_norm)),
+            dip_schedule,
+            recommended_brush_params: Some(preset),
         };
     }
 
@@ -814,6 +941,8 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
         size_px: (seal_sz * 0.95 * 100.0).round() / 100.0,
     });
 
+    let preset = CalligraphyPreset::for_style(style_norm);
+    let dip_schedule = plan_calligraphy_dip_schedule(&chars_out, &preset, base_size, req.seed);
     CalligraphySheetLayout {
         style: style_norm.to_string(),
         format: fmt.to_string(),
@@ -827,7 +956,8 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
         fan_center: None,
         fan_outer_radius: None,
         fan_inner_radius: None,
-        recommended_brush_params: Some(CalligraphyPreset::for_style(style_norm)),
+        dip_schedule,
+        recommended_brush_params: Some(preset),
     }
 }
 

@@ -6280,3 +6280,48 @@ fn v61_6dof_roll_deg_and_master_calligraphy_presets() {
     assert_eq!(rec.style, "wangduo");
     assert_eq!(rec.ink_glue, "zhangmo");
 }
+
+#[test]
+fn v66_calligraphy_dip_schedule_rhythm_by_style() {
+    use crate::rhythm::{layout_calligraphy_sheet, CalligraphySheetRequest};
+    let cols = vec![
+        "永和九年岁在癸丑暮春之初".to_string(),
+        "会于会稽山阴之兰亭修禊事也".to_string(),
+    ];
+    let wd = layout_calligraphy_sheet(&CalligraphySheetRequest {
+        canvas_w: 1024.0,
+        canvas_h: 1536.0,
+        columns_text: cols.clone(),
+        style: "wangduo".into(),
+        format: Some("scroll".into()),
+        margin: Some(80.0),
+        seed: 6601,
+        colophon_text: None,
+        enable_grouping: true,
+    });
+    let sj = layout_calligraphy_sheet(&CalligraphySheetRequest {
+        canvas_w: 1024.0,
+        canvas_h: 1536.0,
+        columns_text: cols,
+        style: "shoujin".into(),
+        format: Some("scroll".into()),
+        margin: Some(80.0),
+        seed: 6601,
+        colophon_text: None,
+        enable_grouping: false,
+    });
+
+    assert_eq!(wd.dip_schedule.len(), wd.total_chars);
+    assert_eq!(sj.dip_schedule.len(), sj.total_chars);
+    assert!(wd.dip_schedule[0].dip_before);
+    assert_eq!(wd.dip_schedule[0].phase, "saturated_run");
+    assert!(wd.dip_schedule.iter().any(|d| d.phase == "dry_feibai"));
+    // 王铎羊毫涨墨续航比瘦金紫毫更长，因此整篇蘸墨次数应更少
+    let wd_dips = wd.dip_schedule.iter().filter(|d| d.dip_before).count();
+    let sj_dips = sj.dip_schedule.iter().filter(|d| d.dip_before).count();
+    assert!(
+        wd_dips < sj_dips,
+        "wangduo (yanghao) should dip fewer times than shoujin (zihao): wd={wd_dips}, sj={sj_dips}"
+    );
+    assert!(sj.dip_schedule.iter().all(|d| d.reshape_tip));
+}

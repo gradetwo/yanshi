@@ -821,9 +821,17 @@ fn fill_tile_halo(
         for ly in 0..TILE_SIZE {
             let src = ly * TILE_SIZE;
             let dst = (ly + 1) * HALO_W + 1;
-            inp.water[dst..dst + TILE_SIZE].copy_from_slice(&center.water[src..src + TILE_SIZE]);
-            inp.pigment_mass[dst..dst + TILE_SIZE]
-                .copy_from_slice(&center.pigment_mass[src..src + TILE_SIZE]);
+            let w_src = &center.water[src..src + TILE_SIZE];
+            let m_src = &center.pigment_mass[src..src + TILE_SIZE];
+            // V6.6 稀疏行剪枝：空水空墨行仅清零 water/pigment_mass，跳过 6 通道辅助数组拷贝（每空行省 960B 带宽）
+            let row_active = w_src.iter().any(|&w| w > 0.0) || m_src.iter().any(|&m| m > 0.0);
+            if !row_active {
+                inp.water[dst..dst + TILE_SIZE].fill(0.0);
+                inp.pigment_mass[dst..dst + TILE_SIZE].fill(0.0);
+                continue;
+            }
+            inp.water[dst..dst + TILE_SIZE].copy_from_slice(w_src);
+            inp.pigment_mass[dst..dst + TILE_SIZE].copy_from_slice(m_src);
             inp.pigment_r[dst..dst + TILE_SIZE]
                 .copy_from_slice(&center.pigment_r[src..src + TILE_SIZE]);
             inp.pigment_g[dst..dst + TILE_SIZE]
