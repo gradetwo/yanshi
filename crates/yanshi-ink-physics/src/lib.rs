@@ -158,30 +158,52 @@ pub struct InkStrokeRequest<'a> {
 /// - 浓墨/重墨（water ≈ 0.45..0.55）→ 4..5 步（2-3.5px 细微纤维毛边）
 /// - 淡墨/润墨（water ≈ 0.72..0.82）→ 9..11 步（5-8.5px 不规则毛细微渗）
 /// - 清墨/饱水（water ≈ 0.92..1.00）→ 14..16 步（9-15px 雾状羽化水晕）
-fn apply_zhuang_ku_phase_override(res: &mut BrushReservoirState, phase: Option<&str>) {
+// V7.5.1：涨润渴枯阶段物理调制（零堆分配、无跨笔累乘断崖、严格遵守 `ink_floor` 底线）：
+// 枯笔/飞白的核心物理是“低含水（paper-skip 飞白）+ 足够墨色浓度（苍润焦黑）”，而非浅灰半透明。
+fn apply_zhuang_ku_phase_override(
+    res: &mut BrushReservoirState,
+    phase: Option<&str>,
+    ink_floor: f32,
+) {
     let Some(p) = phase else { return };
-    match p.to_ascii_lowercase().as_str() {
-        "saturated_run" | "saturated" | "heavy" | "zhang" => {
-            res.tip_ink = (res.tip_ink * 1.15).clamp(0.75, 1.0);
-            res.belly_ink = (res.belly_ink * 1.10).clamp(0.65, 1.0);
-            res.water_load = (res.water_load * 1.25).clamp(0.68, 0.96);
-        }
-        "rich_nong" | "rich" | "run" => {
-            res.tip_ink = res.tip_ink.clamp(0.55, 0.88);
-            res.belly_ink = res.belly_ink.clamp(0.45, 0.78);
-            res.water_load = res.water_load.clamp(0.38, 0.65);
-        }
-        "thirsty_ke" | "thirsty" | "ke" => {
-            res.tip_ink = (res.tip_ink * 0.68).clamp(0.24, 0.52);
-            res.belly_ink = (res.belly_ink * 0.65).clamp(0.20, 0.48);
-            res.water_load = (res.water_load * 0.55).clamp(0.14, 0.34);
-        }
-        "dry_feibai" | "dry" | "ku" | "feibai" => {
-            res.tip_ink = (res.tip_ink * 0.45).clamp(0.12, 0.32);
-            res.belly_ink = (res.belly_ink * 0.40).clamp(0.08, 0.25);
-            res.water_load = (res.water_load * 0.30).clamp(0.04, 0.16);
-        }
-        _ => {}
+    let floor = ink_floor.clamp(0.0, 0.85);
+    let belly_fl = (floor * 0.88).clamp(0.0, 0.80);
+    if p.eq_ignore_ascii_case("saturated_run")
+        || p.eq_ignore_ascii_case("saturated")
+        || p.eq_ignore_ascii_case("heavy")
+        || p.eq_ignore_ascii_case("zhang")
+    {
+        res.tip_ink = res.tip_ink.clamp(0.82f32.max(floor), 1.0);
+        res.belly_ink = res.belly_ink.clamp(0.72f32.max(belly_fl), 1.0);
+        res.water_load = res.water_load.clamp(0.68, 0.96);
+    } else if p.eq_ignore_ascii_case("rich_nong")
+        || p.eq_ignore_ascii_case("rich")
+        || p.eq_ignore_ascii_case("run")
+        || p.eq_ignore_ascii_case("moist")
+    {
+        res.tip_ink = res.tip_ink.clamp(0.68f32.max(floor), 0.92);
+        res.belly_ink = res.belly_ink.clamp(0.58f32.max(belly_fl), 0.84);
+        res.water_load = res.water_load.clamp(0.42, 0.68);
+    } else if p.eq_ignore_ascii_case("thirsty_ke")
+        || p.eq_ignore_ascii_case("thirsty")
+        || p.eq_ignore_ascii_case("ke")
+        || p.eq_ignore_ascii_case("semi_dry")
+    {
+        let lo_tip = 0.54f32.max(floor);
+        let lo_belly = 0.46f32.max(belly_fl);
+        res.tip_ink = res.tip_ink.clamp(lo_tip, 0.78f32.max(lo_tip));
+        res.belly_ink = res.belly_ink.clamp(lo_belly, 0.70f32.max(lo_belly));
+        res.water_load = res.water_load.clamp(0.20, 0.38);
+    } else if p.eq_ignore_ascii_case("dry_feibai")
+        || p.eq_ignore_ascii_case("dry")
+        || p.eq_ignore_ascii_case("ku")
+        || p.eq_ignore_ascii_case("feibai")
+    {
+        let lo_tip = 0.44f32.max(floor);
+        let lo_belly = 0.36f32.max(belly_fl);
+        res.tip_ink = res.tip_ink.clamp(lo_tip, 0.64f32.max(lo_tip));
+        res.belly_ink = res.belly_ink.clamp(lo_belly, 0.56f32.max(lo_belly));
+        res.water_load = res.water_load.clamp(0.10, 0.22);
     }
 }
 
@@ -819,7 +841,7 @@ impl InkPhysicsWorld {
             }),
         };
 
-        apply_zhuang_ku_phase_override(&mut temp_res, req.zhuang_ku_phase);
+        apply_zhuang_ku_phase_override(&mut temp_res, req.zhuang_ku_phase, req.ink_floor);
         let qiansi_owned: Vec<StrokeSamplePoint>;
         let stroke_points: &[StrokeSamplePoint] =
             if req.qiansi_connect && temp_res.carryover.valid && req.points.len() >= 2 {
@@ -1049,7 +1071,7 @@ impl InkPhysicsWorld {
             }),
         };
 
-        apply_zhuang_ku_phase_override(&mut temp_res, req.zhuang_ku_phase);
+        apply_zhuang_ku_phase_override(&mut temp_res, req.zhuang_ku_phase, req.ink_floor);
         let qiansi_owned: Vec<StrokeSamplePoint>;
         let stroke_points: &[StrokeSamplePoint] =
             if req.qiansi_connect && temp_res.carryover.valid && req.points.len() >= 2 {

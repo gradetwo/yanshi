@@ -7212,7 +7212,7 @@ fn v75_ink_floor_xingshu_topology_vrtl_snap_21_masters_and_fan_center() {
 
     // 3. P1-2：行书部首连笔拓扑（xingshu_allograph + xingshu_fused）+ 王铎/苏轼大尺度起伏
     let xing = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
-        text: "之水清江".into(),
+        text: "之水湖江".into(),
         script: "xingshu".into(),
         master: Some("erwang".into()),
         practice_mode: None,
@@ -7405,4 +7405,254 @@ fn v75_ink_floor_xingshu_topology_vrtl_snap_21_masters_and_fan_center() {
         new_y_mean > orig_y_mean + 1.5,
         "弹性吸附应把骨架向 +6px 墨脊拉近：orig={orig_y_mean}, new={new_y_mean}"
     );
+}
+
+#[test]
+fn v751_smooth_dry_feibai_floor_restrained_qiansi_bold_qi_baishi_and_xingshu_allographs() {
+    use crate::hanzi_skeleton::{
+        plan_calligraphy_strokes, resolve_master_style_dna, PlanCalligraphyStrokesRequest,
+    };
+    use crate::rhythm::CalligraphyPreset;
+    use crate::script_topology::lookup_xingshu_allograph;
+    use crate::{DipInkParams, InkPhysicsWorld, InkStrokeRequest, StrokeSamplePoint};
+
+    // 1. 同一字内连续多笔处于 dry_feibai 阶段时，绝不因跨笔累乘掉成浅灰断崖
+    let mut world = InkPhysicsWorld::new(75101, 256, 256);
+    world.dip_ink(&DipInkParams {
+        brush_slot: "v751_dry".to_string(),
+        tip_ink: 0.92,
+        belly_ink: 0.82,
+        water_load: 0.50,
+        ..Default::default()
+    });
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 24.0,
+            y: 60.0,
+            pressure: 0.70,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 180.0,
+            y: 60.0,
+            pressure: 0.72,
+            ..Default::default()
+        },
+    ];
+    let mut tips = Vec::new();
+    for seq in 1..=5u64 {
+        let req = InkStrokeRequest {
+            layer_id: "L1",
+            atom_seq: seq,
+            brush_name: "maobi-jianhao",
+            brush_slot: "v751_dry",
+            size_px: 14.0,
+            points: &pts,
+            use_reservoir: true,
+            depletion_scale: 0.14,
+            reservoir_capacity: 4.5,
+            ink_floor: 0.42,
+            zhuang_ku_phase: Some("dry_feibai"),
+            ..Default::default()
+        };
+        let (out, _) = world.apply_stroke_with_delta(&req);
+        let rem = out.reservoir_remaining.expect("res");
+        assert!(rem.tip_ink >= 0.42, "seq={seq} tip_ink={}", rem.tip_ink);
+        assert!(rem.water_load <= 0.25, "dry_feibai 仍应保持低含水飞白感");
+        tips.push(rem.tip_ink);
+    }
+    assert!(
+        (tips[0] - tips[1]).abs() < 0.08,
+        "第 1 笔与第 2 笔之间不应出现断崖式掉墨：tips={tips:?}"
+    );
+
+    // 2. 常规行书（二王）默认“笔断意连”，不再拉出夸张字内飞线
+    let erwang = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "永和九年".into(),
+        script: "xingshu".into(),
+        master: Some("erwang".into()),
+        practice_mode: None,
+        material_override: None,
+        canvas_w: 600.0,
+        canvas_h: 900.0,
+        layout_mode: Some("vertical_rtl".into()),
+        format: Some("scroll".into()),
+        char_size_px: Some(140.0),
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: None,
+        seed: 751,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: None,
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
+    });
+    for c in &erwang.characters {
+        assert!(
+            c.strokes
+                .iter()
+                .all(|s| s.qiansi_bridge_from_prev.is_empty()),
+            "二王常规行书默认应笔断意连，不应绘制夸张字内飞线"
+        );
+    }
+
+    // 3. 齐白石 DNA 加厚验证 + 专用 CalligraphyPreset
+    let qb = resolve_master_style_dna("xingshu", Some("qi_baishi"));
+    assert!(qb.stroke_metrics.heng_weight >= 1.18);
+    assert!(qb.stroke_metrics.shu_weight >= 1.26);
+    assert!(qb.brushwork.pause_emphasis >= 1.45);
+    assert_eq!(CalligraphyPreset::for_style("qi_baishi").style, "qi_baishi");
+    assert_eq!(
+        CalligraphyPreset::for_style("bada_shanren").style,
+        "bada_shanren"
+    );
+    assert_eq!(
+        CalligraphyPreset::for_style("wu_changshuo").style,
+        "wu_changshuo"
+    );
+
+    // 4. 新增 10 个高频画款/诗文行书异体全部命中
+    for ch in ['秋', '花', '竹', '松', '鹤', '石', '梅', '兰', '清', '明'] {
+        assert!(
+            lookup_xingshu_allograph(ch).is_some(),
+            "行书异体库缺少高频画款字: {ch}"
+        );
+    }
+
+    // 5. 关闭 enable_intra_char_qiansi 时，xingshu_fused 退回 canonical「笔断意连」，绝不硬连飞线
+    let no_fuse = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "在临序和癸".into(),
+        script: "xingshu".into(),
+        master: Some("erwang".into()),
+        practice_mode: None,
+        material_override: None,
+        canvas_w: 900.0,
+        canvas_h: 1200.0,
+        layout_mode: Some("vertical_rtl".into()),
+        format: Some("scroll".into()),
+        char_size_px: Some(96.0),
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: None,
+        seed: 7511,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: Some(false),
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: Some(false),
+        dip_every_n_chars: None,
+    });
+    for c in &no_fuse.characters {
+        assert_ne!(
+            c.topology_source, "xingshu_fused",
+            "关闭字内牵丝时「{}」不应触发 xingshu_fused 硬连",
+            c.char
+        );
+        assert!(
+            c.strokes
+                .iter()
+                .all(|s| s.points.iter().all(|p| p.width_scale.is_none())),
+            "关闭字内牵丝时「{}」不应出现合笔桥段",
+            c.char
+        );
+    }
+
+    // 6. 开启字内连笔时，凡命中 xingshu_fused 的合笔过渡段均强制抬笔降压减宽（z>=0.72, pressure<=0.14, width_scale<=0.22）
+    let with_fuse = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "湖河清海说请心忆".into(),
+        script: "xingshu".into(),
+        master: Some("erwang".into()),
+        practice_mode: None,
+        material_override: None,
+        canvas_w: 900.0,
+        canvas_h: 1200.0,
+        layout_mode: Some("vertical_rtl".into()),
+        format: Some("scroll".into()),
+        char_size_px: Some(96.0),
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: Some(3.0),
+        seed: 7512,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: Some(false),
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: Some(true),
+        dip_every_n_chars: None,
+    });
+    let mut bridge_pts_checked = 0usize;
+    for c in &with_fuse.characters {
+        if c.topology_source == "xingshu_fused" {
+            for s in &c.strokes {
+                for p in &s.points {
+                    if let Some(ws) = p.width_scale {
+                        if ws <= 0.221 {
+                            assert!(p.z >= 0.72, "合笔过渡段抬笔不足: z={}", p.z);
+                            assert!(p.pressure <= 0.141, "合笔过渡段降压不足: p={}", p.pressure);
+                            bridge_pts_checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        bridge_pts_checked > 0,
+        "应至少检测到 1 个 xingshu_fused 合笔过渡段点满足 z>=0.72/pressure<=0.14/width<=0.22x"
+    );
+
+    // 7. dip_every_n_chars=2 时，zhuang_ku_phase 必须同步重算，年/癸/丑等字绝不被旧周期分配成 thirsty_ke/dry_feibai
+    let dip2 = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "永和九年岁在癸丑".into(),
+        script: "xingshu".into(),
+        master: Some("erwang".into()),
+        practice_mode: None,
+        material_override: None,
+        canvas_w: 900.0,
+        canvas_h: 1200.0,
+        layout_mode: Some("vertical_rtl".into()),
+        format: Some("scroll".into()),
+        char_size_px: Some(96.0),
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: None,
+        seed: 7513,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: Some(false),
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: Some(false),
+        dip_every_n_chars: Some(2),
+    });
+    for (idx, c) in dip2.characters.iter().enumerate() {
+        assert_eq!(c.dip_before, idx % 2 == 0);
+        assert!(
+            matches!(c.zhuang_ku_phase.as_str(), "rich_nong" | "balanced_run"),
+            "dip_every_n_chars=2 时第 {idx} 字「{}」不应落入干笔阶段，实际={}",
+            c.char,
+            c.zhuang_ku_phase
+        );
+    }
 }

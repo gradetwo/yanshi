@@ -1601,26 +1601,26 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
                 default_exit: "huifeng".into(),
                 default_edge: "zhongfeng".into(),
                 corner_style: "square_chisel".into(),
-                press_lift_amp: 0.96,
-                tempo_scale: 0.94,
-                pause_emphasis: 1.32,
+                press_lift_amp: 1.08,
+                tempo_scale: 0.90,
+                pause_emphasis: 1.48,
                 ligature_tendency: 0.42,
-                dry_contrast: 0.46,
+                dry_contrast: 0.44,
                 signature_moves: SignatureMoves {
-                    heng_entry_hook: 0.52,
-                    na_wave_exaggeration: 0.78,
+                    heng_entry_hook: 0.62,
+                    na_wave_exaggeration: 0.84,
                     gou_kick_angle_deg: -130.0,
-                    gou_size_ratio: 0.92,
+                    gou_size_ratio: 0.96,
                     pie_curvature: 0.20,
                     dian_shape: "round_thick".into(),
                 },
             },
             stroke_metrics: StrokeMetrics {
-                heng_tilt_deg: 5.5,
-                heng_weight: 1.10,
-                shu_weight: 1.18,
+                heng_tilt_deg: 5.8,
+                heng_weight: 1.18,
+                shu_weight: 1.26,
                 shu_bow_curvature: 0.08,
-                primary_stretch: 1.24,
+                primary_stretch: 1.28,
                 secondary_simplify: 0.88,
                 stroke_gap_bias: 0.04,
             },
@@ -1632,8 +1632,8 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
                 vertical_parallelism: 0.72,
             },
             composition: CompositionHabits {
-                col_sway_amp: 0.14,
-                char_scale_variance: 0.18,
+                col_sway_amp: 0.15,
+                char_scale_variance: 0.20,
                 grouping_enabled: true,
                 dip_interval_chars: 3,
             },
@@ -1641,9 +1641,9 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
                 brush_name: "maobi-jianhao".into(),
                 paper_kind: "xuan_raw".into(),
                 ink_glue: "songyan".into(),
-                water_load: 0.56,
-                tip_ink: 0.96,
-                belly_ink: 0.78,
+                water_load: 0.58,
+                tip_ink: 0.98,
+                belly_ink: 0.84,
             },
             style_brief: vec![
                 "取法：以金石篆刻与魏碑笔意入行书，大开大合、老辣朴拙".into(),
@@ -2021,6 +2021,9 @@ pub struct PlannedStrokePoint {
     pub dwell_ms: f32,
     /// 从整篇起笔算起的累计物理时间戳（ms）
     pub time_ms: f32,
+    /// V7.5.1 可选单点笔宽倍率（合笔过渡段强制 <= 0.22x，常规笔画为 None）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_scale: Option<f32>,
 }
 
 /// 单条规划笔画（含语义、笔法、3D 轨迹与可选空中移位）。
@@ -2534,6 +2537,7 @@ fn synthesize_3d_stroke(
     char_size_px: f32,
     sample_step_px: f32,
     start_time_ms: f32,
+    bridge_u_ranges: &[[f32; 2]],
 ) -> (Vec<PlannedStrokePoint>, f32) {
     let dense = resample_polyline_2d(pts_px, sample_step_px);
     let n = dense.len().max(2);
@@ -2662,8 +2666,43 @@ fn synthesize_3d_stroke(
         }
         t_ms += dwell_ms;
 
-        // Z 高度与压力反相关（0.0=最重贴纸，0.85=极轻提锋）
-        let z = (1.0 - pressure * 0.88).clamp(0.05, 0.92);
+        // V7.5.1 合笔过渡段强制抬笔降压减宽（z >= 0.72, pressure <= 0.14, width <= 0.22x）
+        let mut bridge_blend = 0.0f32;
+        for &[u0, u1] in bridge_u_ranges {
+            let margin = 0.025f32;
+            if u >= u0 && u <= u1 {
+                bridge_blend = 1.0;
+                break;
+            } else if u >= u0 - margin && u < u0 {
+                bridge_blend = bridge_blend.max((u - (u0 - margin)) / margin);
+            } else if u > u1 && u <= u1 + margin {
+                bridge_blend = bridge_blend.max(((u1 + margin) - u) / margin);
+            }
+        }
+        let mut final_pressure = pressure;
+        let mut z = (1.0 - final_pressure * 0.88).clamp(0.05, 0.92);
+        let mut final_speed_mul = speed_mul;
+        let mut final_dwell_ms = dwell_ms;
+        let width_scale = if bridge_blend > 0.05 {
+            if bridge_blend >= 0.5 {
+                let b_inner = ((bridge_blend - 0.5) * 2.0).clamp(0.0, 1.0);
+                final_pressure = final_pressure.min(0.14 - 0.06 * b_inner).clamp(0.05, 0.14);
+                z = z.max(0.74 + 0.14 * b_inner).clamp(0.72, 0.96);
+                final_speed_mul *= 1.0 + 0.90 * bridge_blend;
+                final_dwell_ms = 0.0;
+                Some((0.22 - 0.06 * b_inner).clamp(0.14, 0.22))
+            } else {
+                let t = (bridge_blend * 2.0).clamp(0.0, 1.0);
+                final_pressure = final_pressure * (1.0 - t) + 0.14 * t;
+                z = z.max(0.72 * t + z * (1.0 - t));
+                final_speed_mul *= 1.0 + 0.45 * t;
+                final_dwell_ms *= 1.0 - t;
+                Some((1.0 - 0.78 * t).clamp(0.22, 1.0))
+            }
+        } else {
+            None
+        };
+
         let tangent_deg = ty.atan2(tx).to_degrees();
         let (tilt_x, tilt_y) = if is_cefeng {
             (
@@ -2685,13 +2724,14 @@ fn synthesize_3d_stroke(
             x: (p[0] * 100.0).round() / 100.0,
             y: (p[1] * 100.0).round() / 100.0,
             z: (z * 1000.0).round() / 1000.0,
-            pressure: (pressure * 1000.0).round() / 1000.0,
+            pressure: (final_pressure * 1000.0).round() / 1000.0,
             tilt_x: (tilt_x * 1000.0).round() / 1000.0,
             tilt_y: (tilt_y * 1000.0).round() / 1000.0,
             roll_deg: (roll_deg * 10.0).round() / 10.0,
-            speed_px_s: (base_speed * speed_mul * 10.0).round() / 10.0,
-            dwell_ms: (dwell_ms * 10.0).round() / 10.0,
+            speed_px_s: (base_speed * final_speed_mul * 10.0).round() / 10.0,
+            dwell_ms: (final_dwell_ms * 10.0).round() / 10.0,
             time_ms: (t_ms * 10.0).round() / 10.0,
+            width_scale: width_scale.map(|w| (w * 1000.0).round() / 1000.0),
         });
     }
 
@@ -2724,6 +2764,7 @@ fn synthesize_airborne_arc(
             speed_px_s: 420.0,
             dwell_ms: 0.0,
             time_ms: ((start_time_ms + travel_ms * u) * 10.0).round() / 10.0,
+            width_scale: None,
         });
     }
     (pts, start_time_ms + travel_ms)
@@ -3008,15 +3049,18 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         };
         let initial_kinds: Vec<StrokeKind> =
             rec.strokes.iter().map(|s| classify_stroke(s)).collect();
+        let allow_fused_bridges = req.enable_intra_char_qiansi.unwrap_or(true);
         let topo = crate::script_topology::apply_script_topology(
             ch,
             &script,
             &rec.strokes,
             &rec.comp_slots,
             &initial_kinds,
+            allow_fused_bridges,
         );
         let raw_medians = topo.strokes;
         let comp_slots = topo.comp_slots;
+        let bridge_u_ranges_all = topo.bridge_u_ranges;
         let topology_source = topo.source.to_string();
         let structure_kind = rec.structure_kind;
 
@@ -3051,7 +3095,8 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         let step_px = req
             .sample_step_px
             .unwrap_or_else(|| (char_sz / 14.0).clamp(3.0, 18.0));
-        let base_brush_px = (char_sz * 0.088).clamp(3.5, 42.0);
+        let master_size_boost = if dna.id == "qi_baishi" { 1.08 } else { 1.0 };
+        let base_brush_px = (char_sz * 0.088 * master_size_boost).clamp(3.5, 46.0);
 
         let has_rot = cbox.angle_deg.abs() > 0.01;
         let (rot_cos, rot_sin, box_cx, box_cy) = if has_rot {
@@ -3083,6 +3128,11 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 .collect();
 
             let stroke_start = cursor_time_ms;
+            let empty_bridges: &[[f32; 2]] = &[];
+            let st_bridges = bridge_u_ranges_all
+                .get(si)
+                .map(|v| v.as_slice())
+                .unwrap_or(empty_bridges);
             let (pts_3d, stroke_end) = synthesize_3d_stroke(
                 &pts_px,
                 kind,
@@ -3092,14 +3142,18 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 char_sz,
                 step_px,
                 stroke_start,
+                st_bridges,
             );
             cursor_time_ms = stroke_end;
 
+            let avg_body_w = ((dna.stroke_metrics.heng_weight + dna.stroke_metrics.shu_weight)
+                * 0.5)
+                .clamp(0.85, 1.24);
             let weight_mul = match kind {
                 StrokeKind::Heng => dna.stroke_metrics.heng_weight,
                 StrokeKind::Shu => dna.stroke_metrics.shu_weight,
-                StrokeKind::Dian => 1.08,
-                _ => 1.0,
+                StrokeKind::Dian => (1.08 * avg_body_w.max(1.0)).min(1.30),
+                _ => avg_body_w,
             };
             let brush_size_px =
                 ((base_brush_px * weight_mul * if is_primary { 1.12 } else { 0.96 }) * 10.0)
@@ -3125,13 +3179,13 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 _ => dna.brushwork.default_exit.clone(),
             };
 
-            // V7.4 行书字内牵丝严格限距：仅在相邻笔画收起笔间距短（< 0.34*字宽；狂草放宽至 0.46）时触发，杜绝“月/九/岁”长斜线闭合三角
+            // V7.5.1 克制自然的字内牵丝：仅高连带狂草/王铎（>=0.80）或显式开启时才画极细短游丝；常规行书以“笔断意连”为主，绝不拉夸张飞线
             let max_intra_qiansi_dist = if script == "caoshu" || dna.id == "kuangcao" {
-                char_sz * 0.46
+                char_sz * 0.30
             } else {
-                char_sz * 0.34
+                char_sz * 0.24
             };
-            let prev_gap_opt = if si > 0 && dna.brushwork.ligature_tendency >= 0.55 {
+            let prev_gap_opt = if si > 0 && dna.brushwork.ligature_tendency >= 0.70 {
                 planned_strokes
                     .last()
                     .and_then(|s| s.points.last())
@@ -3144,35 +3198,36 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             } else {
                 None
             };
-            let qiansi_from_prev = prev_gap_opt
-                .map(|(_, _, _, dist)| dist > 2.5 && dist < max_intra_qiansi_dist)
-                .unwrap_or(false);
-            let mut qiansi_bridge_from_prev = Vec::new();
             let allow_intra_qiansi = req
                 .enable_intra_char_qiansi
-                .unwrap_or(dna.brushwork.ligature_tendency >= 0.72);
+                .unwrap_or(dna.brushwork.ligature_tendency >= 0.80);
+            let qiansi_from_prev = prev_gap_opt
+                .map(|(_, _, dy, dist)| {
+                    dist > 2.5 && dist < max_intra_qiansi_dist && dy >= -char_sz * 0.10
+                })
+                .unwrap_or(false);
+            let mut qiansi_bridge_from_prev = Vec::new();
             if qiansi_from_prev && allow_intra_qiansi {
                 if let Some((prev_end, dx, dy, dist)) = prev_gap_opt {
-                    let is_long_return_diag =
-                        script != "caoshu" && dy < -char_sz * 0.22 && dx < -char_sz * 0.18;
-                    if dist > 3.5 && dist < max_intra_qiansi_dist && !is_long_return_diag {
+                    if dist > 3.5 && dist < max_intra_qiansi_dist && dy >= -char_sz * 0.10 {
                         let steps = 4usize;
                         for k in 0..=steps {
                             let u = k as f32 / steps as f32;
                             let arc = (u * core::f32::consts::PI).sin();
-                            let px = prev_end.x + dx * u + dy * 0.12 * arc;
-                            let py = prev_end.y + dy * u - dx * 0.12 * arc;
+                            let px = prev_end.x + dx * u + dy * 0.045 * arc;
+                            let py = prev_end.y + dy * u - dx * 0.045 * arc;
                             qiansi_bridge_from_prev.push(PlannedStrokePoint {
                                 x: (px * 100.0).round() / 100.0,
                                 y: (py * 100.0).round() / 100.0,
-                                z: (0.84 + 0.10 * arc).clamp(0.78, 0.96),
-                                pressure: (0.09 - 0.045 * arc).clamp(0.04, 0.12),
+                                z: (0.88 + 0.08 * arc).clamp(0.84, 0.98),
+                                pressure: (0.065 - 0.030 * arc).clamp(0.03, 0.075),
                                 tilt_x: 0.0,
                                 tilt_y: 0.0,
                                 roll_deg: prev_end.roll_deg,
-                                speed_px_s: 400.0,
+                                speed_px_s: 460.0,
                                 dwell_ms: 0.0,
-                                time_ms: ((prev_end.time_ms + 18.0 * u) * 10.0).round() / 10.0,
+                                time_ms: ((prev_end.time_ms + 14.0 * u) * 10.0).round() / 10.0,
+                                width_scale: None,
                             });
                         }
                     }
@@ -3234,28 +3289,33 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                         let dx = cur_start.x - prev_end.x;
                         let dy = cur_start.y - prev_end.y;
                         let dist = (dx * dx + dy * dy).sqrt();
-                        if dist > 4.0 && dist < char_sz * 1.85 {
+                        let max_inter_dist = if req.enable_inter_char_qiansi == Some(true) {
+                            char_sz * 1.85
+                        } else {
+                            char_sz * 1.18
+                        };
+                        if dist > 4.0 && dist < max_inter_dist && dy > -char_sz * 0.12 {
                             qiansi_from_prev_char = true;
                             let steps = 6usize;
                             let sway_sign = if ci % 2 == 0 { 1.0f32 } else { -1.0f32 };
                             for k in 0..=steps {
                                 let u = k as f32 / steps as f32;
                                 let arc = (u * core::f32::consts::PI).sin();
-                                let s_wave = (u * core::f32::consts::TAU).sin();
-                                let lat = sway_sign * (0.14 * arc + 0.05 * s_wave);
+                                let lat = sway_sign * (0.055 * arc);
                                 let px = prev_end.x + dx * u + dy * lat;
                                 let py = prev_end.y + dy * u - dx * lat;
                                 inter_char_qiansi.push(PlannedStrokePoint {
                                     x: (px * 100.0).round() / 100.0,
                                     y: (py * 100.0).round() / 100.0,
-                                    z: (0.84 + 0.11 * arc).clamp(0.78, 0.96),
-                                    pressure: (0.11 - 0.055 * arc).clamp(0.04, 0.14),
+                                    z: (0.88 + 0.08 * arc).clamp(0.84, 0.98),
+                                    pressure: (0.068 - 0.032 * arc).clamp(0.03, 0.075),
                                     tilt_x: 0.0,
                                     tilt_y: 0.0,
                                     roll_deg: prev_end.roll_deg,
                                     speed_px_s: 420.0,
                                     dwell_ms: 0.0,
                                     time_ms: ((prev_end.time_ms + 26.0 * u) * 10.0).round() / 10.0,
+                                    width_scale: None,
                                 });
                             }
                         }
@@ -3277,9 +3337,34 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             ],
             dip_before: custom_dip_before
                 .unwrap_or_else(|| dip_info.map_or(cbox.dip_before, |d| d.dip_before)),
-            zhuang_ku_phase: dip_info
-                .map(|d| d.phase.clone())
-                .unwrap_or_else(|| cbox.zhuang_ku_phase.clone()),
+            zhuang_ku_phase: if let Some(n) = req.dip_every_n_chars.filter(|&n| n >= 1) {
+                let pos = ci % n;
+                let is_formal = matches!(script.as_str(), "kaishu" | "lishu" | "zhuanshu");
+                if pos == 0 {
+                    "rich_nong".to_string()
+                } else if n <= 2 {
+                    "balanced_run".to_string()
+                } else if n == 3 {
+                    if pos == 1 || is_formal {
+                        "balanced_run".to_string()
+                    } else {
+                        "thirsty_ke".to_string()
+                    }
+                } else {
+                    let frac = pos as f32 / (n - 1) as f32;
+                    if frac < 0.45 {
+                        "balanced_run".to_string()
+                    } else if frac < 0.80 || is_formal {
+                        "thirsty_ke".to_string()
+                    } else {
+                        "dry_feibai".to_string()
+                    }
+                }
+            } else {
+                dip_info
+                    .map(|d| d.phase.clone())
+                    .unwrap_or_else(|| cbox.zhuang_ku_phase.clone())
+            },
             structure_kind,
             topology_source,
             stroke_count: planned_strokes.len(),
@@ -3327,12 +3412,14 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             continue;
         };
         let init_kinds: Vec<StrokeKind> = rec.strokes.iter().map(|s| classify_stroke(s)).collect();
+        let allow_colo_bridges = req.enable_intra_char_qiansi.unwrap_or(true);
         let topo = crate::script_topology::apply_script_topology(
             ch,
             &colo_script,
             &rec.strokes,
             &rec.comp_slots,
             &init_kinds,
+            allow_colo_bridges,
         );
         let kinds: Vec<StrokeKind> = topo.strokes.iter().map(|s| classify_stroke(s)).collect();
         let mut p_idx = 0usize;
@@ -3380,6 +3467,12 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 })
                 .collect();
             let s0 = cursor_time_ms;
+            let empty_bridges: &[[f32; 2]] = &[];
+            let st_bridges = topo
+                .bridge_u_ranges
+                .get(si)
+                .map(|v| v.as_slice())
+                .unwrap_or(empty_bridges);
             let (pts_3d, s1) = synthesize_3d_stroke(
                 &pts_px,
                 kinds[si],
@@ -3389,6 +3482,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 csz,
                 cstep,
                 s0,
+                st_bridges,
             );
             cursor_time_ms = s1;
             cstrokes.push(PlannedStroke {
@@ -4077,6 +4171,7 @@ pub fn parse_attempted_strokes_flexible(
                     speed_px_s: 220.0,
                     dwell_ms: def_dwell,
                     time_ms: cur_t,
+                    width_scale: None,
                 });
             } else if let Some(obj) = item.as_object() {
                 let (Some(x), Some(y)) = (
@@ -4134,6 +4229,10 @@ pub fn parse_attempted_strokes_flexible(
                         .unwrap_or(220.0) as f32,
                     dwell_ms,
                     time_ms,
+                    width_scale: obj
+                        .get("width_scale")
+                        .and_then(serde_json::Value::as_f64)
+                        .map(|v| v as f32),
                 });
             }
         }

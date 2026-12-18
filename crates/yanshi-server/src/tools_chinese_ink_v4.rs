@@ -3246,18 +3246,18 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             arr[0].as_f64().unwrap_or(0.055),
             arr[1].as_f64().unwrap_or(0.047),
             arr[2].as_f64().unwrap_or(0.039),
-            (arr[3].as_f64().unwrap_or(1.0) * 0.34).clamp(0.16, 0.42),
+            (arr[3].as_f64().unwrap_or(1.0) * 0.18).clamp(0.10, 0.24),
         ]),
-        _ => json!([0.055, 0.047, 0.039, 0.34]),
+        _ => json!([0.055, 0.047, 0.039, 0.18]),
     };
     let intra_qiansi_color = match color.as_array() {
         Some(arr) if arr.len() >= 4 => json!([
             arr[0].as_f64().unwrap_or(0.055),
             arr[1].as_f64().unwrap_or(0.047),
             arr[2].as_f64().unwrap_or(0.039),
-            (arr[3].as_f64().unwrap_or(1.0) * 0.28).clamp(0.14, 0.34),
+            (arr[3].as_f64().unwrap_or(1.0) * 0.16).clamp(0.09, 0.22),
         ]),
-        _ => json!([0.055, 0.047, 0.039, 0.28]),
+        _ => json!([0.055, 0.047, 0.039, 0.16]),
     };
     let qiansi_roughness = (fiber_edge_roughness + 0.22).min(0.75);
 
@@ -3285,7 +3285,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                     let qsize = ch
                         .strokes
                         .first()
-                        .map(|s| (s.brush_size_px * 0.19).max(1.5))
+                        .map(|s| (s.brush_size_px * 0.13).max(1.1))
                         .unwrap_or(3.0);
                     let q_args = json!({
                         "layer_id": layer_id,
@@ -3298,7 +3298,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         "brush_slot": brush_slot,
                         "reservoir_capacity": callig_reservoir_capacity,
                         "depletion_scale": callig_depletion_scale,
-                        "ink_floor": callig_ink_floor,
+                        "ink_floor": 0.0,
                         "paper_type": paper_kind,
                         "blend_mode": "ink_wet_merge",
                         "wet_overlap_ceiling": 0.96,
@@ -3371,7 +3371,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         let b_args = json!({
                             "layer_id": layer_id,
                             "brush": brush_name,
-                            "size": (st.brush_size_px * 0.20).max(1.6),
+                            "size": (st.brush_size_px * 0.14).max(1.1),
                             "color": intra_qiansi_color,
                             "points": bpts,
                             "bristle_physics": true,
@@ -3379,7 +3379,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                             "brush_slot": brush_slot,
                             "reservoir_capacity": callig_reservoir_capacity,
                             "depletion_scale": callig_depletion_scale,
-                            "ink_floor": callig_ink_floor,
+                            "ink_floor": 0.0,
                             "paper_type": paper_kind,
                             "blend_mode": "ink_wet_merge",
                             "wet_overlap_ceiling": 0.96,
@@ -3416,19 +3416,34 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                     strokes_written += 1;
                     strokes_since_dip += 1;
                     let is_last = strokes_written == total_strokes_planned && !has_post_decor;
+                    let has_width_scale = st.points.iter().any(|p| p.width_scale.is_some());
                     let pts: Vec<Value> = st
                         .points
                         .iter()
                         .map(|p| {
-                            json!({
-                                "x": p.x,
-                                "y": p.y,
-                                "z": p.z,
-                                "pressure": p.pressure,
-                                "dwell_ms": p.dwell_ms,
-                                "time_ms": p.time_ms,
-                                "roll_deg": p.roll_deg
-                            })
+                            if has_width_scale {
+                                let w = (st.brush_size_px * p.width_scale.unwrap_or(1.0)).max(1.0);
+                                json!({
+                                    "x": p.x,
+                                    "y": p.y,
+                                    "z": p.z,
+                                    "pressure": p.pressure,
+                                    "width": (w * 100.0).round() / 100.0,
+                                    "dwell_ms": p.dwell_ms,
+                                    "time_ms": p.time_ms,
+                                    "roll_deg": p.roll_deg
+                                })
+                            } else {
+                                json!({
+                                    "x": p.x,
+                                    "y": p.y,
+                                    "z": p.z,
+                                    "pressure": p.pressure,
+                                    "dwell_ms": p.dwell_ms,
+                                    "time_ms": p.time_ms,
+                                    "roll_deg": p.roll_deg
+                                })
+                            }
                         })
                         .collect();
                     let airborne_json: Value = if st.airborne_to_next.len() >= 2 {
@@ -3464,7 +3479,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         "edge_mode": st.edge_mode,
                         "corner_style": st.corner_style,
                         "stroke_carryover": true,
-                        "qiansi_connect": st.qiansi_from_prev,
+                        "qiansi_connect": false,
                         "zhuang_ku_phase": ch.zhuang_ku_phase,
                         "aged_warmth": aged_warmth,
                         "fast_batch": !is_last,

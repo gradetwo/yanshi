@@ -11,6 +11,8 @@ use crate::hanzi_skeleton::{CalligraphyStrokePlan, StrokeKind};
 pub struct TopologyTransformResult {
     pub strokes: Vec<Vec<[f32; 2]>>,
     pub comp_slots: Vec<u8>,
+    /// V7.5.1 每笔内部的合笔过渡桥接段归一化弧长区间 `[u0, u1]`（用于在 3D 骨架层强制抬笔降压减宽，避免硬连铁丝）
+    pub bridge_u_ranges: Vec<Vec<[f32; 2]>>,
     /// `"canonical"` | `"xingshu_allograph"` | `"xingshu_fused"` | `"cursive_allograph"` | `"cursive_fused"` | `"seal_allograph"` | `"seal_reconstructed"`
     pub source: &'static str,
 }
@@ -1815,30 +1817,166 @@ pub fn lookup_xingshu_allograph(ch: char) -> Option<Vec<Vec<[f32; 2]>>> {
                 [0.82, 0.86],
             ],
         ],
+        // 秋：禾旁流畅带火点捺
+        '秋' => &[
+            &[[0.40, 0.16], [0.22, 0.28]],
+            &[[0.16, 0.44], [0.44, 0.40]],
+            &[[0.32, 0.24], [0.32, 0.86]],
+            &[[0.30, 0.44], [0.16, 0.72], [0.36, 0.56], [0.46, 0.66]],
+            &[[0.52, 0.40], [0.58, 0.50]],
+            &[[0.84, 0.34], [0.72, 0.48]],
+            &[[0.66, 0.16], [0.64, 0.56], [0.48, 0.84]],
+            &[[0.66, 0.56], [0.88, 0.84]],
+        ],
+        // 花：草字头连波 + 化字朗健
+        '花' => &[
+            &[[0.20, 0.26], [0.80, 0.22]],
+            &[[0.36, 0.14], [0.38, 0.34]],
+            &[[0.64, 0.14], [0.60, 0.34]],
+            &[[0.38, 0.40], [0.20, 0.64]],
+            &[[0.32, 0.54], [0.32, 0.86]],
+            &[[0.78, 0.46], [0.56, 0.62]],
+            &[[0.56, 0.40], [0.56, 0.80], [0.82, 0.82], [0.86, 0.70]],
+        ],
+        // 竹：左右二个简练连写
+        '竹' => &[
+            &[[0.32, 0.16], [0.18, 0.44]],
+            &[[0.26, 0.34], [0.46, 0.30]],
+            &[[0.34, 0.36], [0.32, 0.82]],
+            &[[0.66, 0.16], [0.54, 0.42]],
+            &[[0.62, 0.32], [0.86, 0.28]],
+            &[[0.72, 0.34], [0.72, 0.86], [0.62, 0.76]],
+        ],
+        // 松：木字旁 + 公字撇捺折点
+        '松' => &[
+            &[[0.16, 0.38], [0.44, 0.34]],
+            &[[0.32, 0.16], [0.32, 0.86]],
+            &[[0.30, 0.40], [0.16, 0.70]],
+            &[[0.36, 0.52], [0.46, 0.62]],
+            &[[0.60, 0.24], [0.48, 0.48]],
+            &[[0.70, 0.22], [0.86, 0.48]],
+            &[[0.66, 0.48], [0.52, 0.78], [0.80, 0.72], [0.86, 0.82]],
+        ],
+        // 石：横撇爽利 + 口字顺带
+        '石' => &[
+            &[[0.20, 0.24], [0.84, 0.20]],
+            &[[0.46, 0.24], [0.34, 0.52], [0.18, 0.76]],
+            &[[0.38, 0.52], [0.40, 0.84]],
+            &[[0.42, 0.52], [0.76, 0.48], [0.72, 0.80], [0.42, 0.80]],
+        ],
+        // 梅：木旁 + 每字流畅
+        '梅' => &[
+            &[[0.16, 0.38], [0.40, 0.34]],
+            &[[0.30, 0.16], [0.30, 0.86]],
+            &[[0.28, 0.40], [0.16, 0.70]],
+            &[[0.34, 0.52], [0.42, 0.60]],
+            &[[0.58, 0.14], [0.46, 0.36]],
+            &[[0.54, 0.26], [0.84, 0.22]],
+            &[[0.54, 0.42], [0.48, 0.74], [0.84, 0.78]],
+            &[[0.56, 0.42], [0.78, 0.38], [0.74, 0.86], [0.64, 0.78]],
+            &[[0.44, 0.58], [0.88, 0.54]],
+        ],
+        // 兰：两点呼应 + 三横错落有致
+        '兰' => &[
+            &[[0.34, 0.16], [0.44, 0.28]],
+            &[[0.68, 0.16], [0.58, 0.28]],
+            &[[0.24, 0.40], [0.76, 0.36]],
+            &[[0.30, 0.60], [0.70, 0.56]],
+            &[[0.16, 0.82], [0.86, 0.78]],
+        ],
+        // 清：三点水连波 + 青字清秀
+        '清' => &[
+            &[[0.20, 0.22], [0.28, 0.30]],
+            &[[0.18, 0.44], [0.26, 0.52], [0.18, 0.76], [0.32, 0.60]],
+            &[[0.44, 0.24], [0.80, 0.20]],
+            &[[0.48, 0.34], [0.76, 0.30]],
+            &[[0.38, 0.44], [0.86, 0.40]],
+            &[[0.62, 0.14], [0.62, 0.42]],
+            &[[0.48, 0.52], [0.48, 0.86]],
+            &[[0.50, 0.52], [0.76, 0.48], [0.76, 0.86], [0.66, 0.78]],
+            &[[0.50, 0.64], [0.72, 0.62]],
+            &[[0.52, 0.74], [0.72, 0.72]],
+        ],
+        // 明：左日简带 + 右月修长
+        '明' => &[
+            &[[0.20, 0.24], [0.20, 0.68]],
+            &[[0.22, 0.24], [0.42, 0.22], [0.40, 0.66], [0.22, 0.64]],
+            &[[0.22, 0.44], [0.38, 0.42]],
+            &[[0.56, 0.18], [0.54, 0.58], [0.44, 0.86]],
+            &[[0.58, 0.20], [0.80, 0.16], [0.80, 0.86], [0.70, 0.78]],
+            &[[0.58, 0.42], [0.76, 0.38]],
+            &[[0.58, 0.58], [0.76, 0.54]],
+        ],
+        // 鹤：左壳简带 + 右鸟流畅收势
+        '鹤' => &[
+            &[[0.30, 0.14], [0.36, 0.22]],
+            &[[0.18, 0.26], [0.46, 0.22], [0.44, 0.36]],
+            &[[0.30, 0.26], [0.18, 0.56]],
+            &[[0.24, 0.46], [0.24, 0.82]],
+            &[[0.26, 0.48], [0.46, 0.46]],
+            &[[0.26, 0.60], [0.44, 0.58]],
+            &[[0.26, 0.76], [0.46, 0.74]],
+            &[[0.68, 0.16], [0.58, 0.28]],
+            &[[0.56, 0.28], [0.80, 0.24], [0.76, 0.46], [0.56, 0.46]],
+            &[
+                [0.56, 0.30],
+                [0.56, 0.62],
+                [0.84, 0.58],
+                [0.78, 0.86],
+                [0.68, 0.78],
+            ],
+            &[[0.52, 0.74], [0.76, 0.72]],
+        ],
         _ => return None,
     };
     Some(strokes.iter().map(|s| s.to_vec()).collect())
 }
 
-/// V7.5 P1-2：行书通用部首连笔拓扑重构（覆盖全量 9,574 汉字：三点水/言字旁/竖心旁连波、多横Z连、同部首短笔顺势连带）。
+fn unit_dir(a: [f32; 2], b: [f32; 2]) -> Option<[f32; 2]> {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let d = (dx * dx + dy * dy).sqrt();
+    if d > 1e-4 {
+        Some([dx / d, dy / d])
+    } else {
+        None
+    }
+}
+
+/// V7.5.1 行书通用部首连笔拓扑重构：
+/// - 受 `allow_fused_bridges`（由 `enable_intra_char_qiansi` 驱动）控制，关闭时退回「笔断意连」不硬连；
+/// - 仅在收起笔间距极短（`< 0.25 * char_size`）且顺势方向时合并，并记录精确过渡段弧长区间供 3D 层强制抬笔降压减宽。
 pub fn apply_xingshu_topology(
     ch: char,
     raw_strokes: &[Vec<[f32; 2]>],
     comp_slots: &[u8],
     kinds: &[StrokeKind],
+    allow_fused_bridges: bool,
 ) -> TopologyTransformResult {
     if let Some(allo) = lookup_xingshu_allograph(ch) {
         let slots = vec![0u8; allo.len()];
+        let bridges = vec![Vec::new(); allo.len()];
         return TopologyTransformResult {
             strokes: allo,
             comp_slots: slots,
+            bridge_u_ranges: bridges,
             source: "xingshu_allograph",
         };
     }
 
     let n = raw_strokes.len();
+    if !allow_fused_bridges {
+        return TopologyTransformResult {
+            strokes: raw_strokes.to_vec(),
+            comp_slots: comp_slots.to_vec(),
+            bridge_u_ranges: vec![Vec::new(); n],
+            source: "canonical",
+        };
+    }
+
     let mut fused: Vec<Vec<[f32; 2]>> = Vec::with_capacity(n);
     let mut fused_slots: Vec<u8> = Vec::with_capacity(n);
+    let mut fused_bridges: Vec<Vec<[f32; 2]>> = Vec::with_capacity(n);
     let mut any_fused = false;
     let mut i = 0usize;
 
@@ -1847,6 +1985,7 @@ pub fn apply_xingshu_topology(
         let mut chain = raw_strokes[i].clone();
         let mut merged_count = 1usize;
         let mut cur_kind = kinds.get(i).copied().unwrap_or(StrokeKind::Heng);
+        let mut bridge_lens: Vec<[f32; 2]> = Vec::new();
 
         while i + 1 < n && merged_count < 3 {
             let next_slot = comp_slots.get(i + 1).copied().unwrap_or(0);
@@ -1862,40 +2001,79 @@ pub fn apply_xingshu_topology(
             let dx = next_start[0] - prev_end[0];
             let dy = next_start[1] - prev_end[1];
             let gap = (dx * dx + dy * dy).sqrt();
+            // 严格硬上限：间距必须 < 0.25 * char_size，且禁止大跨度逆向/上跳绕圈
+            if gap >= 0.25 || dy < -0.08 || dx < -0.18 {
+                break;
+            }
+            // 顺势方向校验：防止 180° 急折回绕飞线
+            let natural_flow = if let Some(bu) = unit_dir(prev_end, next_start) {
+                let prev_ok = if chain.len() >= 2 {
+                    unit_dir(chain[chain.len() - 2], prev_end)
+                        .map(|pu| pu[0] * bu[0] + pu[1] * bu[1] >= -0.45)
+                        .unwrap_or(true)
+                } else {
+                    true
+                };
+                let next_ok = if next.len() >= 2 {
+                    unit_dir(next_start, next[1])
+                        .map(|nu| bu[0] * nu[0] + bu[1] * nu[1] >= -0.35)
+                        .unwrap_or(true)
+                } else {
+                    true
+                };
+                prev_ok || next_ok
+            } else {
+                true
+            };
+            if !natural_flow {
+                break;
+            }
+
             let next_kind = kinds.get(i + 1).copied().unwrap_or(StrokeKind::Heng);
             let next_len = poly_len(next);
             let prev_len = poly_len(&raw_strokes[i]);
 
-            // 规则 1：连续点画/挑画（氵/讠/忄/灬/心点）连波
+            // 规则 1：连续点画/挑画（氵/讠/忄/灬/心点）短距顺势连波
             let dot_chain = matches!(cur_kind, StrokeKind::Dian | StrokeKind::Ti)
                 && matches!(next_kind, StrokeKind::Dian | StrokeKind::Ti)
-                && gap < 0.29;
+                && gap < 0.245
+                && dy >= -0.06
+                && dx >= -0.16;
 
-            // 规则 2：平行短中横连带（日/月/目/王/土/言/青）
+            // 规则 2：极近平行短横顺势连带（仅限真正近距离短横，严禁跨字斜拉Z线）
             let parallel_heng = cur_kind == StrokeKind::Heng
                 && next_kind == StrokeKind::Heng
-                && prev_len < 0.56
-                && next_len < 0.56
+                && prev_len < 0.48
+                && next_len < 0.48
                 && dy > 0.02
-                && dy < 0.22
-                && gap < 0.34;
+                && dy < 0.20
+                && gap < 0.22
+                && dx >= -0.16;
 
-            // 规则 3：同部首短笔顺势连带（艹/竹/宀/扌/木/亻/女/纟/金/足 等）
-            let short_radical_flow = gap < 0.22
-                && next_len < 0.36
+            // 规则 3：同部首紧邻短笔顺势连带
+            let short_radical_flow = gap < 0.16
+                && next_len < 0.34
                 && matches!(
                     next_kind,
                     StrokeKind::Dian | StrokeKind::Heng | StrokeKind::Ti | StrokeKind::Zhe
                 )
-                && dy >= -0.14;
+                && dy >= -0.08
+                && dx >= -0.14;
 
             if dot_chain || parallel_heng || short_radical_flow {
+                let len_before = poly_len(&chain);
                 let mid = [
-                    (prev_end[0] + next_start[0]) * 0.5 + dy * 0.06,
-                    (prev_end[1] + next_start[1]) * 0.5 - dx * 0.06,
+                    (prev_end[0] + next_start[0]) * 0.5 + dy * 0.02,
+                    (prev_end[1] + next_start[1]) * 0.5 - dx * 0.02,
                 ];
-                chain.push([mid[0].clamp(0.03, 0.97), mid[1].clamp(0.03, 0.97)]);
-                chain.extend_from_slice(next);
+                let mid_clamped = [mid[0].clamp(0.03, 0.97), mid[1].clamp(0.03, 0.97)];
+                chain.push(mid_clamped);
+                chain.push(next_start);
+                let len_after = poly_len(&chain);
+                bridge_lens.push([len_before, len_after]);
+                if next.len() > 1 {
+                    chain.extend_from_slice(&next[1..]);
+                }
                 i += 1;
                 merged_count += 1;
                 cur_kind = next_kind;
@@ -1905,18 +2083,30 @@ pub fn apply_xingshu_topology(
             }
         }
 
+        let total_len = poly_len(&chain).max(1e-4);
+        let u_ranges: Vec<[f32; 2]> = bridge_lens
+            .into_iter()
+            .map(|[l0, l1]| {
+                let u0 = (l0 / total_len).clamp(0.02, 0.96);
+                let u1 = (l1 / total_len).clamp(u0 + 0.01, 0.98);
+                [u0, u1]
+            })
+            .collect();
+
         if merged_count > 1 {
             fused.push(chaikin_smooth(&chain, 1));
         } else {
             fused.push(chain);
         }
         fused_slots.push(slot_i);
+        fused_bridges.push(u_ranges);
         i += 1;
     }
 
     TopologyTransformResult {
         strokes: fused,
         comp_slots: fused_slots,
+        bridge_u_ranges: fused_bridges,
         source: if any_fused {
             "xingshu_fused"
         } else {
@@ -1932,28 +2122,41 @@ pub fn apply_script_topology(
     raw_strokes: &[Vec<[f32; 2]>],
     comp_slots: &[u8],
     kinds: &[StrokeKind],
+    allow_fused_bridges: bool,
 ) -> TopologyTransformResult {
     if script == "xingshu" {
-        return apply_xingshu_topology(ch, raw_strokes, comp_slots, kinds);
+        return apply_xingshu_topology(ch, raw_strokes, comp_slots, kinds, allow_fused_bridges);
     }
 
     if script == "caoshu" {
         if let Some(allo) = lookup_cursive_allograph(ch) {
             let slots = vec![0u8; allo.len()];
+            let bridges = vec![Vec::new(); allo.len()];
             return TopologyTransformResult {
                 strokes: allo,
                 comp_slots: slots,
+                bridge_u_ranges: bridges,
                 source: "cursive_allograph",
             };
         }
-        // 通用草法笔势合并：将同一部首内距离接近的连续短笔（点画/短横/折框）合并成连绵一势
+        if !allow_fused_bridges {
+            return TopologyTransformResult {
+                strokes: raw_strokes.to_vec(),
+                comp_slots: comp_slots.to_vec(),
+                bridge_u_ranges: vec![Vec::new(); raw_strokes.len()],
+                source: "canonical",
+            };
+        }
+        // 通用草法笔势合并：将同一部首内距离接近的连续短笔（点画/短横/折框）合并成连绵一势，并标记过渡桥段提笔减宽
         let mut fused: Vec<Vec<[f32; 2]>> = Vec::with_capacity(raw_strokes.len());
         let mut fused_slots: Vec<u8> = Vec::with_capacity(raw_strokes.len());
+        let mut fused_bridges: Vec<Vec<[f32; 2]>> = Vec::with_capacity(raw_strokes.len());
         let mut i = 0usize;
         while i < raw_strokes.len() {
             let slot_i = comp_slots.get(i).copied().unwrap_or(0);
             let mut chain = raw_strokes[i].clone();
             let mut merged_count = 1usize;
+            let mut bridge_lens: Vec<[f32; 2]> = Vec::new();
 
             while i + 1 < raw_strokes.len() && merged_count < 4 {
                 let next_slot = comp_slots.get(i + 1).copied().unwrap_or(0);
@@ -1971,27 +2174,43 @@ pub fn apply_script_topology(
                     kinds.get(i + 1).copied().unwrap_or(StrokeKind::Heng),
                     StrokeKind::Dian | StrokeKind::Heng | StrokeKind::Ti | StrokeKind::Zhe
                 );
-                if gap < 0.34 && (next_len < 0.42 || is_short_or_parallel) {
-                    // 插入平滑牵丝过渡控制点，形成真实连笔回环
+                if gap < 0.28 && (next_len < 0.38 || is_short_or_parallel) {
+                    let len_before = poly_len(&chain);
                     let mid = [
-                        (prev_end[0] + next_start[0]) * 0.5 + (next_start[1] - prev_end[1]) * 0.08,
-                        (prev_end[1] + next_start[1]) * 0.5 - (next_start[0] - prev_end[0]) * 0.08,
+                        (prev_end[0] + next_start[0]) * 0.5 + (next_start[1] - prev_end[1]) * 0.05,
+                        (prev_end[1] + next_start[1]) * 0.5 - (next_start[0] - prev_end[0]) * 0.05,
                     ];
                     chain.push([mid[0].clamp(0.03, 0.97), mid[1].clamp(0.03, 0.97)]);
-                    chain.extend_from_slice(next);
+                    chain.push(next_start);
+                    let len_after = poly_len(&chain);
+                    bridge_lens.push([len_before, len_after]);
+                    if next.len() > 1 {
+                        chain.extend_from_slice(&next[1..]);
+                    }
                     i += 1;
                     merged_count += 1;
                 } else {
                     break;
                 }
             }
+            let total_len = poly_len(&chain).max(1e-4);
+            let u_ranges: Vec<[f32; 2]> = bridge_lens
+                .into_iter()
+                .map(|[l0, l1]| {
+                    let u0 = (l0 / total_len).clamp(0.02, 0.96);
+                    let u1 = (l1 / total_len).clamp(u0 + 0.01, 0.98);
+                    [u0, u1]
+                })
+                .collect();
             fused.push(chaikin_smooth(&chain, 1));
             fused_slots.push(slot_i);
+            fused_bridges.push(u_ranges);
             i += 1;
         }
         return TopologyTransformResult {
             strokes: fused,
             comp_slots: fused_slots,
+            bridge_u_ranges: fused_bridges,
             source: "cursive_fused",
         };
     }
@@ -1999,9 +2218,11 @@ pub fn apply_script_topology(
     if script == "zhuanshu" {
         if let Some(allo) = lookup_seal_allograph(ch) {
             let slots = vec![0u8; allo.len()];
+            let bridges = vec![Vec::new(); allo.len()];
             return TopologyTransformResult {
                 strokes: allo,
                 comp_slots: slots,
+                bridge_u_ranges: bridges,
                 source: "seal_allograph",
             };
         }
@@ -2023,9 +2244,11 @@ pub fn apply_script_topology(
             }
             out.push(chaikin_smooth(&pts, 2));
         }
+        let bridges = vec![Vec::new(); out.len()];
         return TopologyTransformResult {
             strokes: out,
             comp_slots: comp_slots.to_vec(),
+            bridge_u_ranges: bridges,
             source: "seal_reconstructed",
         };
     }
@@ -2033,6 +2256,7 @@ pub fn apply_script_topology(
     TopologyTransformResult {
         strokes: raw_strokes.to_vec(),
         comp_slots: comp_slots.to_vec(),
+        bridge_u_ranges: vec![Vec::new(); raw_strokes.len()],
         source: "canonical",
     }
 }
