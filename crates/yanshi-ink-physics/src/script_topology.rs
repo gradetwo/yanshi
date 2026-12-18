@@ -11,7 +11,7 @@ use crate::hanzi_skeleton::{CalligraphyStrokePlan, StrokeKind};
 pub struct TopologyTransformResult {
     pub strokes: Vec<Vec<[f32; 2]>>,
     pub comp_slots: Vec<u8>,
-    /// `"canonical"` | `"cursive_allograph"` | `"cursive_fused"` | `"seal_allograph"` | `"seal_reconstructed"`
+    /// `"canonical"` | `"xingshu_allograph"` | `"xingshu_fused"` | `"cursive_allograph"` | `"cursive_fused"` | `"seal_allograph"` | `"seal_reconstructed"`
     pub source: &'static str,
 }
 
@@ -1616,6 +1616,315 @@ fn chaikin_smooth(pts: &[[f32; 2]], iterations: usize) -> Vec<[f32; 2]> {
     cur
 }
 
+/// V7.5 P1-2：高频行书经典结体异体库（保留清晰可辨的楷意骨架，同时实现“点画连波、横折带锋、部首化简”的真行书拓扑）。
+pub fn lookup_xingshu_allograph(ch: char) -> Option<Vec<Vec<[f32; 2]>>> {
+    let strokes: &[&[[f32; 2]]] = match resolve_variant_char(ch) {
+        // 之：点略倾 + 横撇捺顺势一波三折
+        '之' => &[
+            &[[0.44, 0.16], [0.54, 0.28]],
+            &[
+                [0.26, 0.42],
+                [0.66, 0.36],
+                [0.34, 0.66],
+                [0.20, 0.78],
+                [0.48, 0.74],
+                [0.84, 0.84],
+            ],
+        ],
+        // 不：长横带撇 + 中竖连右点
+        '不' => &[
+            &[[0.18, 0.24], [0.80, 0.19]],
+            &[[0.54, 0.23], [0.36, 0.48], [0.18, 0.68]],
+            &[[0.49, 0.34], [0.50, 0.86]],
+            &[[0.56, 0.48], [0.70, 0.58], [0.82, 0.72]],
+        ],
+        // 水：中竖钩 + 左横撇连势 + 右撇捺连带
+        '水' => &[
+            &[[0.50, 0.12], [0.50, 0.84], [0.38, 0.74]],
+            &[[0.18, 0.46], [0.38, 0.42], [0.22, 0.74]],
+            &[[0.76, 0.32], [0.55, 0.50], [0.84, 0.78]],
+        ],
+        // 心：卧钩连带三点成波势
+        '心' => &[
+            &[[0.22, 0.48], [0.16, 0.70]],
+            &[[0.30, 0.42], [0.36, 0.72], [0.68, 0.78], [0.78, 0.66]],
+            &[[0.48, 0.30], [0.56, 0.44], [0.74, 0.38], [0.84, 0.52]],
+        ],
+        // 永：侧点 + 横折竖钩 + 左挑撇 + 右撇捺
+        '永' => &[
+            &[[0.44, 0.12], [0.54, 0.24]],
+            &[[0.32, 0.36], [0.53, 0.32], [0.50, 0.86], [0.38, 0.76]],
+            &[[0.20, 0.54], [0.38, 0.48], [0.20, 0.76]],
+            &[[0.74, 0.40], [0.55, 0.54], [0.84, 0.80]],
+        ],
+        // 为：首点连撇 + 横折钩内点顺带
+        '为' => &[
+            &[[0.32, 0.24], [0.40, 0.34]],
+            &[[0.56, 0.14], [0.42, 0.50], [0.20, 0.82]],
+            &[
+                [0.24, 0.44],
+                [0.72, 0.38],
+                [0.74, 0.68],
+                [0.64, 0.84],
+                [0.52, 0.76],
+            ],
+            &[[0.48, 0.54], [0.60, 0.64]],
+        ],
+        // 云：二横轻带 + 撇折挑点
+        '云' => &[
+            &[[0.28, 0.26], [0.70, 0.22]],
+            &[[0.18, 0.48], [0.82, 0.42]],
+            &[[0.48, 0.46], [0.26, 0.76], [0.72, 0.70], [0.82, 0.82]],
+        ],
+        // 风：外框朗健 + 内叉顺势连写
+        '风' => &[
+            &[[0.28, 0.20], [0.26, 0.56], [0.18, 0.84]],
+            &[
+                [0.30, 0.22],
+                [0.74, 0.18],
+                [0.72, 0.58],
+                [0.78, 0.78],
+                [0.88, 0.84],
+            ],
+            &[[0.60, 0.34], [0.38, 0.68], [0.44, 0.44], [0.64, 0.70]],
+        ],
+        // 山：中竖挺立 + 左竖折横连右竖
+        '山' => &[
+            &[[0.50, 0.16], [0.50, 0.78]],
+            &[
+                [0.24, 0.42],
+                [0.22, 0.78],
+                [0.78, 0.72],
+                [0.78, 0.40],
+                [0.76, 0.84],
+            ],
+        ],
+        // 月：左撇竖 + 横折钩 + 内二短横连写
+        '月' => &[
+            &[[0.32, 0.18], [0.30, 0.56], [0.22, 0.86]],
+            &[[0.34, 0.20], [0.72, 0.16], [0.70, 0.84], [0.58, 0.76]],
+            &[[0.36, 0.42], [0.64, 0.38], [0.38, 0.58], [0.66, 0.54]],
+        ],
+        // 书：二折流畅连带 + 中竖贯下 + 右点
+        '书' => &[
+            &[[0.26, 0.24], [0.70, 0.20], [0.66, 0.38]],
+            &[[0.18, 0.44], [0.82, 0.38], [0.76, 0.68], [0.64, 0.62]],
+            &[[0.48, 0.14], [0.48, 0.88]],
+            &[[0.64, 0.12], [0.74, 0.20]],
+        ],
+        // 年：撇横连带 + 双横贯中竖
+        '年' => &[
+            &[[0.36, 0.14], [0.22, 0.36]],
+            &[[0.32, 0.26], [0.76, 0.22]],
+            &[[0.32, 0.44], [0.70, 0.40], [0.20, 0.64], [0.84, 0.58]],
+            &[[0.52, 0.28], [0.52, 0.90]],
+        ],
+        // 春：三横Z连 + 撇捺开张 + 日框简带
+        '春' => &[
+            &[
+                [0.26, 0.22],
+                [0.72, 0.18],
+                [0.30, 0.34],
+                [0.70, 0.30],
+                [0.18, 0.46],
+                [0.82, 0.42],
+            ],
+            &[[0.50, 0.12], [0.38, 0.46], [0.18, 0.70]],
+            &[[0.56, 0.44], [0.84, 0.68]],
+            &[
+                [0.38, 0.60],
+                [0.66, 0.58],
+                [0.64, 0.86],
+                [0.38, 0.84],
+                [0.40, 0.72],
+                [0.62, 0.70],
+            ],
+        ],
+        // 无：二横连带 + 撇 + 竖弯钩
+        '无' => &[
+            &[[0.26, 0.24], [0.72, 0.20], [0.20, 0.48], [0.80, 0.42]],
+            &[[0.46, 0.26], [0.38, 0.58], [0.20, 0.84]],
+            &[[0.56, 0.48], [0.56, 0.78], [0.78, 0.82], [0.84, 0.70]],
+        ],
+        // 气：撇连三横折弯钩
+        '气' => &[
+            &[[0.36, 0.14], [0.22, 0.38]],
+            &[[0.32, 0.24], [0.76, 0.20]],
+            &[[0.30, 0.38], [0.68, 0.34]],
+            &[
+                [0.24, 0.52],
+                [0.70, 0.48],
+                [0.66, 0.74],
+                [0.78, 0.84],
+                [0.88, 0.74],
+            ],
+        ],
+        // 长：撇横竖提捺流畅连贯
+        '长' => &[
+            &[[0.68, 0.16], [0.38, 0.34]],
+            &[[0.18, 0.48], [0.82, 0.42]],
+            &[[0.38, 0.22], [0.38, 0.82], [0.56, 0.70]],
+            &[[0.46, 0.48], [0.84, 0.84]],
+        ],
+        // 来：横 + 两点连挑 + 中竖撇捺
+        '来' => &[
+            &[[0.24, 0.26], [0.76, 0.22]],
+            &[[0.30, 0.36], [0.40, 0.44], [0.70, 0.34], [0.60, 0.44]],
+            &[[0.18, 0.54], [0.82, 0.48]],
+            &[[0.50, 0.12], [0.50, 0.88]],
+            &[[0.48, 0.52], [0.20, 0.80]],
+            &[[0.52, 0.54], [0.82, 0.80]],
+        ],
+        // 飞：横斜钩 + 撇点连带
+        '飞' => &[
+            &[
+                [0.24, 0.28],
+                [0.68, 0.22],
+                [0.64, 0.64],
+                [0.76, 0.84],
+                [0.86, 0.72],
+            ],
+            &[[0.78, 0.34], [0.64, 0.48], [0.78, 0.58]],
+        ],
+        // 东：横 + 撇折 + 竖钩 + 左右点连带
+        '东' => &[
+            &[[0.22, 0.28], [0.78, 0.24]],
+            &[[0.50, 0.14], [0.28, 0.54], [0.74, 0.48]],
+            &[[0.50, 0.36], [0.50, 0.86], [0.40, 0.76]],
+            &[[0.34, 0.62], [0.20, 0.78]],
+            &[[0.64, 0.60], [0.80, 0.76]],
+        ],
+        // 墨：上部黑四点连波 + 下土流畅连笔
+        '墨' => &[
+            &[
+                [0.28, 0.16],
+                [0.72, 0.14],
+                [0.68, 0.40],
+                [0.32, 0.40],
+                [0.30, 0.18],
+            ],
+            &[[0.50, 0.18], [0.50, 0.54]],
+            &[[0.32, 0.48], [0.68, 0.46], [0.24, 0.56], [0.76, 0.54]],
+            &[[0.22, 0.64], [0.36, 0.68], [0.54, 0.64], [0.76, 0.68]],
+            &[
+                [0.30, 0.76],
+                [0.70, 0.74],
+                [0.50, 0.68],
+                [0.50, 0.86],
+                [0.20, 0.88],
+                [0.82, 0.86],
+            ],
+        ],
+        _ => return None,
+    };
+    Some(strokes.iter().map(|s| s.to_vec()).collect())
+}
+
+/// V7.5 P1-2：行书通用部首连笔拓扑重构（覆盖全量 9,574 汉字：三点水/言字旁/竖心旁连波、多横Z连、同部首短笔顺势连带）。
+pub fn apply_xingshu_topology(
+    ch: char,
+    raw_strokes: &[Vec<[f32; 2]>],
+    comp_slots: &[u8],
+    kinds: &[StrokeKind],
+) -> TopologyTransformResult {
+    if let Some(allo) = lookup_xingshu_allograph(ch) {
+        let slots = vec![0u8; allo.len()];
+        return TopologyTransformResult {
+            strokes: allo,
+            comp_slots: slots,
+            source: "xingshu_allograph",
+        };
+    }
+
+    let n = raw_strokes.len();
+    let mut fused: Vec<Vec<[f32; 2]>> = Vec::with_capacity(n);
+    let mut fused_slots: Vec<u8> = Vec::with_capacity(n);
+    let mut any_fused = false;
+    let mut i = 0usize;
+
+    while i < n {
+        let slot_i = comp_slots.get(i).copied().unwrap_or(0);
+        let mut chain = raw_strokes[i].clone();
+        let mut merged_count = 1usize;
+        let mut cur_kind = kinds.get(i).copied().unwrap_or(StrokeKind::Heng);
+
+        while i + 1 < n && merged_count < 3 {
+            let next_slot = comp_slots.get(i + 1).copied().unwrap_or(0);
+            if next_slot != slot_i {
+                break;
+            }
+            let next = &raw_strokes[i + 1];
+            if chain.is_empty() || next.is_empty() {
+                break;
+            }
+            let prev_end = chain[chain.len() - 1];
+            let next_start = next[0];
+            let dx = next_start[0] - prev_end[0];
+            let dy = next_start[1] - prev_end[1];
+            let gap = (dx * dx + dy * dy).sqrt();
+            let next_kind = kinds.get(i + 1).copied().unwrap_or(StrokeKind::Heng);
+            let next_len = poly_len(next);
+            let prev_len = poly_len(&raw_strokes[i]);
+
+            // 规则 1：连续点画/挑画（氵/讠/忄/灬/心点）连波
+            let dot_chain = matches!(cur_kind, StrokeKind::Dian | StrokeKind::Ti)
+                && matches!(next_kind, StrokeKind::Dian | StrokeKind::Ti)
+                && gap < 0.29;
+
+            // 规则 2：平行短中横连带（日/月/目/王/土/言/青）
+            let parallel_heng = cur_kind == StrokeKind::Heng
+                && next_kind == StrokeKind::Heng
+                && prev_len < 0.56
+                && next_len < 0.56
+                && dy > 0.02
+                && dy < 0.22
+                && gap < 0.34;
+
+            // 规则 3：同部首短笔顺势连带（艹/竹/宀/扌/木/亻/女/纟/金/足 等）
+            let short_radical_flow = gap < 0.22
+                && next_len < 0.36
+                && matches!(
+                    next_kind,
+                    StrokeKind::Dian | StrokeKind::Heng | StrokeKind::Ti | StrokeKind::Zhe
+                )
+                && dy >= -0.14;
+
+            if dot_chain || parallel_heng || short_radical_flow {
+                let mid = [
+                    (prev_end[0] + next_start[0]) * 0.5 + dy * 0.06,
+                    (prev_end[1] + next_start[1]) * 0.5 - dx * 0.06,
+                ];
+                chain.push([mid[0].clamp(0.03, 0.97), mid[1].clamp(0.03, 0.97)]);
+                chain.extend_from_slice(next);
+                i += 1;
+                merged_count += 1;
+                cur_kind = next_kind;
+                any_fused = true;
+            } else {
+                break;
+            }
+        }
+
+        if merged_count > 1 {
+            fused.push(chaikin_smooth(&chain, 1));
+        } else {
+            fused.push(chain);
+        }
+        fused_slots.push(slot_i);
+        i += 1;
+    }
+
+    TopologyTransformResult {
+        strokes: fused,
+        comp_slots: fused_slots,
+        source: if any_fused {
+            "xingshu_fused"
+        } else {
+            "canonical"
+        },
+    }
+}
+
 /// 对任意汉字执行五体拓扑前置重构（草书异体/笔势合并、小篆异体/上密下疏婉通重构）。
 pub fn apply_script_topology(
     ch: char,
@@ -1624,6 +1933,10 @@ pub fn apply_script_topology(
     comp_slots: &[u8],
     kinds: &[StrokeKind],
 ) -> TopologyTransformResult {
+    if script == "xingshu" {
+        return apply_xingshu_topology(ch, raw_strokes, comp_slots, kinds);
+    }
+
     if script == "caoshu" {
         if let Some(allo) = lookup_cursive_allograph(ch) {
             let slots = vec![0u8; allo.len()];

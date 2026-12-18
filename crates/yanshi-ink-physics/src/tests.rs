@@ -6366,6 +6366,11 @@ fn v70_hanzi_skeleton_full_db_and_master_dna_morphing() {
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
     };
 
     let yanti_slow = plan_calligraphy_strokes(&mk_req("yanti", "kaishu", "slow_form"));
@@ -6491,6 +6496,11 @@ fn v71_ids_radical_morphing_cursive_seal_allographs_and_skeleton_preview() {
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
     });
     assert_eq!(cao.characters[0].topology_source, "cursive_allograph");
     assert_eq!(
@@ -6529,6 +6539,11 @@ fn v71_ids_radical_morphing_cursive_seal_allographs_and_skeleton_preview() {
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
     });
     assert_eq!(zhuan.characters[0].topology_source, "seal_allograph");
     assert_eq!(zhuan.characters[1].topology_source, "seal_reconstructed");
@@ -6589,6 +6604,11 @@ fn v72_blend_extract_self_correct_and_colophon_qiansi() {
         enable_inter_char_qiansi: Some(true),
         blend_masters: Some(vec![("erwang".into(), 0.7), ("wangduo".into(), 0.3)]),
         dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
     });
     assert_eq!(plan.total_chars, 4);
     assert_eq!(plan.colophon_characters.len(), 4);
@@ -6688,6 +6708,11 @@ fn v721_audit_fixes_and_perf_100_hanzi() {
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
     });
     assert_eq!(yong_plan.material.brush_name, "maobi-langhao");
     assert!((yong_plan.material.water_load - 0.30).abs() < 1e-4);
@@ -6753,6 +6778,11 @@ fn v721_audit_fixes_and_perf_100_hanzi() {
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
     });
     assert!(
         fan_plan.missing_chars.is_empty(),
@@ -6785,6 +6815,11 @@ fn v721_audit_fixes_and_perf_100_hanzi() {
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
     });
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(p100.total_chars, text100.chars().count());
@@ -6810,7 +6845,7 @@ fn v73_14_masters_lishu_wave_qiansi_punctuation_and_fan_margin() {
 
     // 1. 14 位名家/五体 DNA 全部使用合法毛笔资产
     let dnas = list_master_style_dnas();
-    assert_eq!(dnas.len(), 18, "V7.4 应包含 18 套名家/五体 DNA");
+    assert_eq!(dnas.len(), 21, "V7.5 应包含 21 套名家/五体 DNA");
     for id in ["liuti", "zhaoti", "mi_fu", "su_shi"] {
         assert!(dnas.iter().any(|d| d.id == id), "缺少新名家 DNA: {id}");
     }
@@ -6856,6 +6891,11 @@ fn v73_14_masters_lishu_wave_qiansi_punctuation_and_fan_margin() {
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
     });
     let primary_heng = li_plan.characters[0]
         .strokes
@@ -6886,6 +6926,11 @@ fn v73_14_masters_lishu_wave_qiansi_punctuation_and_fan_margin() {
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
     };
     let erwang_plan = plan_calligraphy_strokes(&mk_req("xingshu", "erwang"));
     assert!(
@@ -6962,7 +7007,7 @@ fn v74_18_masters_colophon_auto_xingshu_and_short_intra_qiansi() {
     };
 
     let dnas = list_master_style_dnas();
-    assert_eq!(dnas.len(), 18);
+    assert_eq!(dnas.len(), 21);
     for id in ["huang_tingjian", "chu_suiliang", "deng_shiru", "cao_quan"] {
         let d = dnas
             .iter()
@@ -6993,11 +7038,20 @@ fn v74_18_masters_colophon_auto_xingshu_and_short_intra_qiansi() {
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
     });
     assert_eq!(seal_plan.characters[0].topology_source, "seal_allograph");
-    assert_eq!(
-        seal_plan.colophon_characters[0].topology_source,
-        "canonical"
+    assert!(
+        matches!(
+            seal_plan.colophon_characters[0].topology_source.as_str(),
+            "xingshu_allograph" | "xingshu_fused" | "canonical"
+        ),
+        "篆书正文自动行书落款应命中行书拓扑而非篆书，实际={}",
+        seal_plan.colophon_characters[0].topology_source
     );
     assert_eq!(seal_plan.colophon_characters.len(), 3);
 
@@ -7023,6 +7077,11 @@ fn v74_18_masters_colophon_auto_xingshu_and_short_intra_qiansi() {
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
     });
     for ch in &xing.characters {
         let sz = ch.box_rect[2].max(ch.box_rect[3]);
@@ -7042,4 +7101,308 @@ fn v74_18_masters_colophon_auto_xingshu_and_short_intra_qiansi() {
             }
         }
     }
+}
+
+#[test]
+fn v75_ink_floor_xingshu_topology_vrtl_snap_21_masters_and_fan_center() {
+    use crate::hanzi_skeleton::{
+        list_master_style_dnas, plan_calligraphy_strokes, snap_plan_to_ink_ridge,
+        PlanCalligraphyStrokesRequest, CANONICAL_MAOBI_BRUSHES,
+    };
+    use crate::rhythm::{
+        layout_calligraphy_sheet, plan_calligraphy_dip_schedule, CalligraphyPreset,
+        CalligraphySheetRequest,
+    };
+    use crate::{DipInkParams, InkPhysicsWorld, InkStrokeRequest, StrokeSamplePoint};
+
+    // 1. P2-1：21 套名家 DNA（新增齐白石、八大山人、吴昌硕）全部使用合法毛笔资产
+    let dnas = list_master_style_dnas();
+    assert_eq!(dnas.len(), 21);
+    for id in ["qi_baishi", "bada_shanren", "wu_changshuo"] {
+        let d = dnas
+            .iter()
+            .find(|x| x.id == id)
+            .unwrap_or_else(|| panic!("缺少画款名家 DNA: {id}"));
+        assert!(CANONICAL_MAOBI_BRUSHES.contains(&d.default_material.brush_name.as_str()));
+    }
+
+    // 2. P0-1：楷/隶/篆正书蘸墨计划绝不输出极端 dry_feibai + ink_floor 蓄墨底线保护
+    for formal in [
+        "yanti",
+        "outi",
+        "lishu",
+        "zhuanshu",
+        "cao_quan",
+        "deng_shiru",
+    ] {
+        let layout = layout_calligraphy_sheet(&CalligraphySheetRequest {
+            canvas_w: 800.0,
+            canvas_h: 1000.0,
+            columns_text: vec!["永和九年岁在癸丑".into()],
+            style: formal.into(),
+            margin: None,
+            seed: 75,
+            format: Some("scroll".into()),
+            colophon_text: None,
+            enable_grouping: false,
+        });
+        let preset = CalligraphyPreset::for_style(formal);
+        let sched = plan_calligraphy_dip_schedule(&layout.chars, &preset, 80.0, 75);
+        assert!(
+            sched.iter().all(|d| d.phase != "dry_feibai"),
+            "正书 {formal} 不应输出 dry_feibai"
+        );
+    }
+    let mut world = InkPhysicsWorld::new(75001, 256, 256);
+    world.dip_ink(&DipInkParams {
+        brush_slot: "v75_floor".to_string(),
+        tip_ink: 0.96,
+        belly_ink: 0.85,
+        water_load: 0.52,
+        ..Default::default()
+    });
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 20.0,
+            y: 40.0,
+            pressure: 0.72,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 230.0,
+            y: 40.0,
+            pressure: 0.72,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 230.0,
+            y: 210.0,
+            pressure: 0.72,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 20.0,
+            y: 210.0,
+            pressure: 0.72,
+            ..Default::default()
+        },
+    ];
+    for seq in 1..=4u64 {
+        let req = InkStrokeRequest {
+            layer_id: "L1",
+            atom_seq: seq,
+            brush_name: "maobi-jianhao",
+            brush_slot: "v75_floor",
+            size_px: 18.0,
+            points: &pts,
+            use_reservoir: true,
+            depletion_scale: 0.8,
+            reservoir_capacity: 1.0,
+            ink_floor: 0.55,
+            ..Default::default()
+        };
+        let (out, _) = world.apply_stroke_with_delta(&req);
+        let rem = out.reservoir_remaining.expect("reservoir state");
+        assert!(
+            rem.tip_ink >= 0.54,
+            "ink_floor=0.55 应保持笔尖残墨 >= 0.54，实际={}",
+            rem.tip_ink
+        );
+    }
+
+    // 3. P1-2：行书部首连笔拓扑（xingshu_allograph + xingshu_fused）+ 王铎/苏轼大尺度起伏
+    let xing = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "之水清江".into(),
+        script: "xingshu".into(),
+        master: Some("erwang".into()),
+        practice_mode: None,
+        material_override: None,
+        canvas_w: 600.0,
+        canvas_h: 900.0,
+        layout_mode: Some("vertical_rtl".into()),
+        format: Some("scroll".into()),
+        char_size_px: Some(120.0),
+        origin_x: None,
+        origin_y: None,
+        include_airborne: true,
+        sample_step_px: None,
+        seed: 75,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: None,
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
+    });
+    assert_eq!(xing.characters[0].topology_source, "xingshu_allograph");
+    assert!(
+        xing.characters[2..]
+            .iter()
+            .any(|c| c.topology_source == "xingshu_fused"),
+        "三点水等高频部首汉字在行书下应触发 xingshu_fused"
+    );
+    let wd_layout = layout_calligraphy_sheet(&CalligraphySheetRequest {
+        canvas_w: 800.0,
+        canvas_h: 1200.0,
+        columns_text: vec!["风雨如晦鸡鸣不已".into()],
+        style: "wangduo".into(),
+        margin: None,
+        seed: 75,
+        format: Some("scroll".into()),
+        colophon_text: None,
+        enable_grouping: true,
+    });
+    let min_sc = wd_layout
+        .chars
+        .iter()
+        .map(|c| c.scale)
+        .fold(f32::MAX, f32::min);
+    let max_sc = wd_layout
+        .chars
+        .iter()
+        .map(|c| c.scale)
+        .fold(f32::MIN, f32::max);
+    assert!(
+        max_sc - min_sc > 0.25,
+        "王铎大小错落应显著拉开，min={min_sc}, max={max_sc}"
+    );
+
+    // 4. P1-1 & P2-3：vertical_rtl target_box + origin_x/origin_y + dip_every_n_chars + enable_intra_char_qiansi=false
+    let boxed = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "春风\n秋月".into(),
+        script: "xingshu".into(),
+        master: Some("qi_baishi".into()),
+        practice_mode: None,
+        material_override: None,
+        canvas_w: 1200.0,
+        canvas_h: 900.0,
+        layout_mode: Some("vertical_rtl".into()),
+        format: Some("scroll".into()),
+        char_size_px: None,
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: None,
+        seed: 75,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: None,
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: Some([80.0, 60.0, 260.0, 320.0]),
+        enable_intra_char_qiansi: Some(false),
+        dip_every_n_chars: Some(2),
+    });
+    for c in &boxed.characters {
+        assert!(c.box_rect[0] >= 60.0 && c.box_rect[0] + c.box_rect[2] <= 360.0);
+        assert!(c.box_rect[1] >= 40.0 && c.box_rect[1] + c.box_rect[3] <= 400.0);
+        assert!(c
+            .strokes
+            .iter()
+            .all(|s| s.qiansi_bridge_from_prev.is_empty()));
+    }
+    assert!(boxed.characters[0].dip_before);
+    assert!(!boxed.characters[1].dip_before);
+    assert!(boxed.characters[2].dip_before);
+
+    // 5. P2-2：折扇 2 列自动收窄扇角并围绕中轴居中
+    let fan2 = layout_calligraphy_sheet(&CalligraphySheetRequest {
+        canvas_w: 1200.0,
+        canvas_h: 720.0,
+        columns_text: vec!["清风".into(), "明月".into()],
+        style: "erwang".into(),
+        margin: None,
+        seed: 75,
+        format: Some("fan".into()),
+        colophon_text: None,
+        enable_grouping: false,
+    });
+    let fan6 = layout_calligraphy_sheet(&CalligraphySheetRequest {
+        canvas_w: 1200.0,
+        canvas_h: 720.0,
+        columns_text: vec![
+            "一二".into(),
+            "三四".into(),
+            "五六".into(),
+            "七八".into(),
+            "九十".into(),
+            "百千".into(),
+        ],
+        style: "erwang".into(),
+        margin: None,
+        seed: 75,
+        format: Some("fan".into()),
+        colophon_text: None,
+        enable_grouping: false,
+    });
+    let spread2 = fan2.column_centers_x.first().unwrap() - fan2.column_centers_x.last().unwrap();
+    let spread6 = fan6.column_centers_x.first().unwrap() - fan6.column_centers_x.last().unwrap();
+    assert!(
+        spread2 < spread6 * 0.65,
+        "2 列折扇应显著收窄居中：spread2={spread2}, spread6={spread6}"
+    );
+
+    // 6. P1-3：snap_plan_to_ink_ridge 向平移 5px 的参考墨脊弹性吸附
+    let mut single = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "一".into(),
+        script: "kaishu".into(),
+        master: Some("yanti".into()),
+        practice_mode: None,
+        material_override: None,
+        canvas_w: 256.0,
+        canvas_h: 256.0,
+        layout_mode: Some("single_char".into()),
+        format: None,
+        char_size_px: Some(140.0),
+        origin_x: Some(58.0),
+        origin_y: Some(58.0),
+        include_airborne: false,
+        sample_step_px: Some(8.0),
+        seed: 75,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: None,
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
+    });
+    let orig_y_mean: f32 = single.characters[0].strokes[0]
+        .points
+        .iter()
+        .map(|p| p.y)
+        .sum::<f32>()
+        / single.characters[0].strokes[0].points.len() as f32;
+    let mut ref_rgba = vec![0u8; 256 * 256 * 4];
+    let target_y = (orig_y_mean + 6.0).round() as usize;
+    for y in (target_y.saturating_sub(3))..=(target_y + 3).min(255) {
+        for x in 40..220 {
+            let off = (y * 256 + x) * 4;
+            ref_rgba[off] = 12;
+            ref_rgba[off + 1] = 12;
+            ref_rgba[off + 2] = 12;
+            ref_rgba[off + 3] = 240;
+        }
+    }
+    let snap = snap_plan_to_ink_ridge(&mut single, &ref_rgba, 256, 256, None);
+    let new_y_mean: f32 = single.characters[0].strokes[0]
+        .points
+        .iter()
+        .map(|p| p.y)
+        .sum::<f32>()
+        / single.characters[0].strokes[0].points.len() as f32;
+    assert!(snap.snapped_points > 0 && snap.alignment_confidence > 0.2);
+    assert!(
+        new_y_mean > orig_y_mean + 1.5,
+        "弹性吸附应把骨架向 +6px 墨脊拉近：orig={orig_y_mean}, new={new_y_mean}"
+    );
 }

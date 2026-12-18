@@ -4359,3 +4359,138 @@ fn v74_four_seals_ritual_colophon_auto_xingshu_and_new_masters() {
     assert_eq!(res["yajiao_seal_applied"]["style"], json!("zhuwen"));
     assert!(res["total_ink_footprint_pixels"].as_u64().unwrap_or(0) > 400);
 }
+
+#[test]
+fn v75_avoid_existing_ink_reference_snap_airborne_timelapse_and_painting_masters() {
+    let (mut ws, doc_id) = setup_doc(512, 384, json!({"r": 248, "g": 243, "b": 232, "a": 255}));
+
+    // 1. 先在右侧画一团重墨主景，测试 avoid_existing_ink 自动避让至左侧留白
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "painting", "paper_type": "xuan_raw" }),
+    )
+    .expect("create painting layer");
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "painting",
+            "brush": "maobi-yanghao-wash",
+            "bristle_physics": true,
+            "size": 72.0,
+            "color": "#141210",
+            "points": [[360, 60, 0.85], [380, 180, 0.90], [365, 310, 0.85]],
+            "wait_for_render": true
+        }),
+    )
+    .expect("paint ink block");
+
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "inscribe", "paper_type": "xuan_raw" }),
+    )
+    .expect("create inscribe layer");
+
+    let wc = call_tool(
+        &mut ws,
+        &doc_id,
+        "write_calligraphy",
+        &json!({
+            "layer_id": "inscribe",
+            "text": "清风",
+            "script": "xingshu",
+            "master": "qi_baishi",
+            "target_box": [310, 50, 140, 260],
+            "avoid_existing_ink": true,
+            "dip_every_n_chars": 2,
+            "ink_floor": 0.42,
+            "enable_intra_char_qiansi": false,
+            "include_airborne": true,
+            "wait_for_render": true
+        }),
+    )
+    .expect("write_calligraphy v75");
+    assert_eq!(wc["ok"], true);
+    assert_eq!(wc["master"], "qi_baishi");
+    assert_eq!(wc["intra_char_qiansi_written"], 0);
+    assert!(wc["ink_avoidance"]["applied"].as_bool().unwrap_or(false));
+    assert!(
+        wc["ink_avoidance"]["final_overlap_ratio"]
+            .as_f64()
+            .unwrap_or(1.0)
+            < wc["ink_avoidance"]["initial_overlap_ratio"]
+                .as_f64()
+                .unwrap_or(0.0)
+    );
+
+    // 2. 测试 reference_layer_id 墨脊弹性对齐（以 inscribe 层为参考临摹）
+    let plan_snap = call_tool(
+        &mut ws,
+        &doc_id,
+        "plan_calligraphy_strokes",
+        &json!({
+            "text": "清风",
+            "script": "xingshu",
+            "master": "bada_shanren",
+            "reference_layer_id": "inscribe",
+            "target_box": [40, 50, 160, 260]
+        }),
+    )
+    .expect("plan with reference_layer_id");
+    assert_eq!(plan_snap["ok"], true);
+    assert!(plan_snap.get("reference_snap").is_some());
+
+    // 3. 验证 airborne_to_next 已写入原子元数据，且在 ffmpeg 可用时 export_timelapse 虚空移笔游标正常出片
+    let has_airborne_atom = ws
+        .document(&doc_id)
+        .expect("doc")
+        .log()
+        .atoms()
+        .iter()
+        .any(|a| {
+            a.payload
+                .get("source")
+                .and_then(|s| s.get("v4_physics_stroke"))
+                .and_then(|v| v.get("airborne_to_next"))
+                .and_then(|v| v.as_array())
+                .is_some_and(|arr| arr.len() >= 2)
+        });
+    assert!(
+        has_airborne_atom,
+        "write_calligraphy(include_airborne=true) 应将 airborne_to_next 写入原子元数据"
+    );
+
+    let has_ffmpeg = std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if has_ffmpeg {
+        let out_mp4 = std::env::temp_dir().join(format!(
+            "yanshi_v75_airborne_timelapse_{}.mp4",
+            std::process::id()
+        ));
+        let tl = call_tool(
+            &mut ws,
+            &doc_id,
+            "export_timelapse",
+            &json!({
+                "path": out_mp4.to_string_lossy(),
+                "width": 160,
+                "fps": 6,
+                "frame_every": 1,
+                "substroke_progression": true,
+                "show_cursor": true,
+                "cursor_travel_frames": 2,
+                "hold_end_sec": 0.2
+            }),
+        )
+        .expect("export_timelapse v75");
+        assert!(tl["frames"].as_u64().unwrap_or(0) > 2, "tl={tl}");
+        let _ = std::fs::remove_file(&out_mp4);
+    }
+}

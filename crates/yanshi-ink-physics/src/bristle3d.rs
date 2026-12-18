@@ -750,6 +750,8 @@ pub struct BristleRasterConfig {
     pub depletion_scale: f32,
     /// V4.7 笔肚蓄墨池容量倍率（默认 1.0；如 3.0 表示 3 倍大排刷高容量蓄墨池）。
     pub reservoir_capacity: f32,
+    /// V7.5 蓄墨底线保护（0.0..=0.85，默认 0.0 关闭；> 0 时有状态蓄墨耗墨不低于此底线）。
+    pub ink_floor: f32,
     /// V4.8 离心飞白与长弧甩锋强度（0..1，默认 0.0；狂草默认 0.55）：弯弧内侧聚锋实墨、外侧离心散锋拉丝。
     pub centrifugal_splay: f32,
     /// V4.9 P0-1 扁笔随切线自动转锋模式（`Auto` / `Tangent` / `Perpendicular` / `Fixed`）。
@@ -1582,6 +1584,23 @@ pub fn rasterize_stroke_buffer(
                 res.water_load = water_floor;
             }
             tip_ink = tip_ink.max(tip_floor);
+            belly_ink = belly_ink.max(belly_floor);
+            water_load = water_load.max(water_floor);
+        } else if cfg.ink_floor > 0.0 {
+            // V7.5 P0-1：有状态蓄墨底线保护，确保一蘸多字末字保持苍润枯笔而非半透明隐形
+            let floor = cfg.ink_floor.clamp(0.0, 0.85);
+            let belly_floor = (floor * 0.90).clamp(0.0, 0.82);
+            let water_floor = (floor * 0.45).min(init_water_load.max(0.18));
+            if res.tip_ink < floor {
+                res.tip_ink = floor;
+            }
+            if res.belly_ink < belly_floor {
+                res.belly_ink = belly_floor;
+            }
+            if res.water_load < water_floor {
+                res.water_load = water_floor;
+            }
+            tip_ink = tip_ink.max(floor);
             belly_ink = belly_ink.max(belly_floor);
             water_load = water_load.max(water_floor);
         }

@@ -116,6 +116,8 @@ pub struct InkStrokeRequest<'a> {
     pub depletion_scale: f32,
     /// V4.7 蓄墨池容量倍率（默认 1.0；如 3.0 表示大排刷 3 倍蓄墨池容量）。
     pub reservoir_capacity: f32,
+    /// V7.5 蓄墨底线保护（0.0..=0.85，默认 0.0 关闭；> 0 时有状态蓄墨耗墨不低于此底线，避免蘸墨末字发虚隐形）。
+    pub ink_floor: f32,
     /// V4.7 显式涨枯阶段覆写（`saturated_run` / `rich_nong` / `thirsty_ke` / `dry_feibai`）。
     pub zhuang_ku_phase: Option<&'a str>,
     /// V4.7 跨层胶矾留白耦合：只读感知这些图层的胶矾防渗掩码（不修改源图层）。
@@ -249,6 +251,7 @@ impl Default for InkStrokeRequest<'_> {
             ink_glue: InkGlueKind::Default,
             depletion_scale: 1.0,
             reservoir_capacity: 1.0,
+            ink_floor: 0.0,
             zhuang_ku_phase: None,
             couple_alum_layers: &[],
             couple_wetness_layers: &[],
@@ -795,6 +798,7 @@ impl InkPhysicsWorld {
             stateless_stroke: !req.use_reservoir,
             depletion_scale: req.depletion_scale,
             reservoir_capacity: req.reservoir_capacity,
+            ink_floor: req.ink_floor,
             centrifugal_splay: req.centrifugal_splay,
             nib_orientation: req.nib_orientation,
             nib_offset_deg: req.nib_offset_deg,
@@ -1024,6 +1028,7 @@ impl InkPhysicsWorld {
             stateless_stroke: !req.use_reservoir,
             depletion_scale: req.depletion_scale,
             reservoir_capacity: req.reservoir_capacity,
+            ink_floor: req.ink_floor,
             centrifugal_splay: req.centrifugal_splay,
             nib_orientation: req.nib_orientation,
             nib_offset_deg: req.nib_offset_deg,

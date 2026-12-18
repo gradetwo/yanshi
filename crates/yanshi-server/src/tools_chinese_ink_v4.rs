@@ -1075,6 +1075,12 @@ fn execute_v4_physics_stroke_inner(
         .and_then(Value::as_f64)
         .unwrap_or(1.0)
         .clamp(0.1, 10.0) as f32;
+    let ink_floor = args
+        .get("ink_floor")
+        .or_else(|| wet_obj.and_then(|o| o.get("ink_floor")))
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.0, 0.85))
+        .unwrap_or(0.0);
 
     let parse_str_list = |v: Option<&Value>| -> Vec<String> {
         v.and_then(Value::as_array)
@@ -1254,6 +1260,7 @@ fn execute_v4_physics_stroke_inner(
         ink_glue,
         depletion_scale,
         reservoir_capacity,
+        ink_floor,
         zhuang_ku_phase: zhuang_ku_owned.as_deref(),
         couple_alum_layers: &couple_alum_refs,
         couple_wetness_layers: &couple_wet_refs,
@@ -1469,6 +1476,12 @@ fn execute_v4_physics_stroke_inner(
     if let Some(m) = stroke_meta_val.as_object_mut() {
         m.insert("depletion_scale".into(), json!(depletion_scale));
         m.insert("reservoir_capacity".into(), json!(reservoir_capacity));
+        if ink_floor > 0.0 {
+            m.insert("ink_floor".into(), json!(ink_floor));
+        }
+        if let Some(air) = args.get("airborne_to_next").filter(|v| v.is_array()) {
+            m.insert("airborne_to_next".into(), air.clone());
+        }
         m.insert("zhuang_ku_phase".into(), json!(zhuang_ku_owned));
         m.insert("couple_alum_layers".into(), json!(couple_alum_owned));
         m.insert("couple_wetness_layers".into(), json!(couple_wet_owned));
@@ -2453,7 +2466,10 @@ fn parse_material_override_strict(
 }
 
 /// V7.0 / V7.2.1：全量 9,574 汉字 3D 书写骨架规划、名家风格 DNA（含融合/反向抽取/自我修正）与临摹比对只读工具（`plan_calligraphy_strokes`）。
-pub(super) fn read_plan_calligraphy_strokes(ctx: &ToolContext<'_>, args: &Value) -> Result<Value> {
+pub(super) fn read_plan_calligraphy_strokes(
+    ctx: &mut ToolContext<'_>,
+    args: &Value,
+) -> Result<Value> {
     use yanshi_ink_physics::hanzi_skeleton::{
         apply_dna_delta, compare_stroke_plan, extract_master_dna, hanzi_db_count,
         list_master_style_dnas, parse_attempted_strokes_flexible, plan_calligraphy_strokes,
@@ -2610,14 +2626,59 @@ pub(super) fn read_plan_calligraphy_strokes(ctx: &ToolContext<'_>, args: &Value)
             .and_then(Value::as_bool),
         blend_masters,
         dna_override,
+        column_spacing_px: args
+            .get("column_spacing_px")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        row_spacing_px: args
+            .get("row_spacing_px")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        target_box: parse_rect4(args.get("target_box")),
+        enable_intra_char_qiansi: args
+            .get("enable_intra_char_qiansi")
+            .and_then(Value::as_bool),
+        dip_every_n_chars: args
+            .get("dip_every_n_chars")
+            .and_then(Value::as_u64)
+            .map(|v| v as usize),
     };
 
-    let plan = plan_calligraphy_strokes(&req);
+    let mut plan = plan_calligraphy_strokes(&req);
+    let reference_bbox = parse_rect4(args.get("reference_bbox"));
+    let mut reference_snap_val: Option<Value> = None;
+    if let Some(ref_layer_id) = args
+        .get("reference_layer_id")
+        .and_then(Value::as_str)
+        .filter(|v| !v.trim().is_empty())
+    {
+        if let Ok(doc) = ctx.workspace.document_mut(&ctx.doc_id) {
+            let bbox = yanshi_core::Bbox {
+                x: 0.0,
+                y: 0.0,
+                w: doc.state().width as f64,
+                h: doc.state().height as f64,
+            };
+            if let Ok((rw, rh, rgba)) = doc.render_region_raw_layer(bbox, ref_layer_id) {
+                let report = yanshi_ink_physics::hanzi_skeleton::snap_plan_to_ink_ridge(
+                    &mut plan,
+                    &rgba,
+                    rw,
+                    rh,
+                    reference_bbox,
+                );
+                reference_snap_val = Some(json!(report));
+            }
+        }
+    }
     let mut out = json!({
         "ok": true,
         "hanzi_db_count": hanzi_db_count(),
         "plan": plan,
     });
+    if let Some(rs) = reference_snap_val {
+        out["reference_snap"] = rs;
+    }
 
     if let Some(cmp_arr) = args.get("compare_strokes").and_then(Value::as_array) {
         if let Some(first_char) = plan.characters.first() {
@@ -2637,6 +2698,195 @@ pub(super) fn read_plan_calligraphy_strokes(ctx: &ToolContext<'_>, args: &Value)
         out["masters"] = json!(list_master_style_dnas());
     }
     Ok(out)
+}
+
+fn parse_rect4(v: Option<&Value>) -> Option<[f32; 4]> {
+    let arr = v?.as_array()?;
+    if arr.len() < 4 {
+        return None;
+    }
+    Some([
+        arr[0].as_f64()? as f32,
+        arr[1].as_f64()? as f32,
+        arr[2].as_f64()? as f32,
+        arr[3].as_f64()? as f32,
+    ])
+}
+
+/// V7.5 P1-1：扫描画幅已有墨迹（lod=1 快速下采样）并将题款整体微调至低墨留白区（“字画相让、不压主景”）。
+fn apply_avoid_existing_ink(
+    plan: &mut yanshi_ink_physics::hanzi_skeleton::CalligraphyStrokePlan,
+    rgba: &[u8],
+    img_w: u32,
+    img_h: u32,
+    lod_scale: f32,
+    canvas_w: f32,
+    canvas_h: f32,
+) -> Value {
+    let w = img_w as usize;
+    let h = img_h as usize;
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 || plan.characters.is_empty() {
+        return json!({ "applied": false, "shift_dx": 0.0, "shift_dy": 0.0 });
+    }
+
+    // 计算当前题款整体包围盒
+    let mut min_x = f32::MAX;
+    let mut min_y = f32::MAX;
+    let mut max_x = f32::MIN;
+    let mut max_y = f32::MIN;
+    for ch in plan
+        .characters
+        .iter()
+        .chain(plan.colophon_characters.iter())
+    {
+        min_x = min_x.min(ch.box_rect[0]);
+        min_y = min_y.min(ch.box_rect[1]);
+        max_x = max_x.max(ch.box_rect[0] + ch.box_rect[2]);
+        max_y = max_y.max(ch.box_rect[1] + ch.box_rect[3]);
+    }
+    if !min_x.is_finite() {
+        return json!({ "applied": false, "shift_dx": 0.0, "shift_dy": 0.0 });
+    }
+
+    let inv_scale = 1.0 / lod_scale.max(1.0);
+    let sample_overlap = |dx: f32, dy: f32| -> f32 {
+        let mut ink_hits = 0u64;
+        let mut total = 0u64;
+        for ch in plan
+            .characters
+            .iter()
+            .chain(plan.colophon_characters.iter())
+        {
+            let x0 = (((ch.box_rect[0] + dx) * inv_scale).floor() as isize).clamp(0, w as isize - 1)
+                as usize;
+            let y0 = (((ch.box_rect[1] + dy) * inv_scale).floor() as isize).clamp(0, h as isize - 1)
+                as usize;
+            let x1 = (((ch.box_rect[0] + ch.box_rect[2] + dx) * inv_scale).ceil() as isize)
+                .clamp(0, w as isize) as usize;
+            let y1 = (((ch.box_rect[1] + ch.box_rect[3] + dy) * inv_scale).ceil() as isize)
+                .clamp(0, h as isize) as usize;
+            let step = ((x1.saturating_sub(x0)).max(y1.saturating_sub(y0)) / 12).max(1);
+            let mut y = y0;
+            while y < y1 {
+                let row = y * w * 4;
+                let mut x = x0;
+                while x < x1 {
+                    let off = row + x * 4;
+                    let a = rgba[off + 3];
+                    if a > 24 {
+                        let luma = (rgba[off] as u32 * 3
+                            + rgba[off + 1] as u32 * 6
+                            + rgba[off + 2] as u32)
+                            / 10;
+                        if luma < 210 {
+                            ink_hits += 1;
+                        }
+                    }
+                    total += 1;
+                    x += step;
+                }
+                y += step;
+            }
+        }
+        if total == 0 {
+            0.0
+        } else {
+            ink_hits as f32 / total as f32
+        }
+    };
+
+    let init_overlap = sample_overlap(0.0, 0.0);
+    if init_overlap <= 0.06 {
+        return json!({
+            "applied": false,
+            "shift_dx": 0.0,
+            "shift_dy": 0.0,
+            "initial_overlap_ratio": (init_overlap * 1000.0).round() / 1000.0,
+            "final_overlap_ratio": (init_overlap * 1000.0).round() / 1000.0,
+        });
+    }
+
+    let margin = 16.0f32;
+    let dx_min = (margin - min_x).min(0.0);
+    let dx_max = (canvas_w - margin - max_x).max(0.0);
+    let dy_min = (margin - min_y).min(0.0);
+    let dy_max = (canvas_h - margin - max_y).max(0.0);
+
+    let mut best_dx = 0.0f32;
+    let mut best_dy = 0.0f32;
+    let mut best_score = init_overlap;
+
+    let steps_x = 7isize;
+    let steps_y = 5isize;
+    for ix in 0..=steps_x {
+        let tx = ix as f32 / steps_x as f32;
+        let dx = dx_min + (dx_max - dx_min) * tx;
+        for iy in 0..=steps_y {
+            let ty = iy as f32 / steps_y as f32;
+            let dy = dy_min + (dy_max - dy_min) * ty;
+            let ov = sample_overlap(dx, dy);
+            let dist_pen = ((dx * dx + dy * dy).sqrt() / canvas_w.max(canvas_h).max(1.0)) * 0.04;
+            let sc = ov + dist_pen;
+            if sc < best_score {
+                best_score = sc;
+                best_dx = dx;
+                best_dy = dy;
+            }
+        }
+    }
+
+    let final_overlap = sample_overlap(best_dx, best_dy);
+    if (best_dx.abs() > 1.0 || best_dy.abs() > 1.0) && final_overlap + 0.015 < init_overlap {
+        for ch in plan
+            .characters
+            .iter_mut()
+            .chain(plan.colophon_characters.iter_mut())
+        {
+            ch.box_rect[0] = ((ch.box_rect[0] + best_dx) * 10.0).round() / 10.0;
+            ch.box_rect[1] = ((ch.box_rect[1] + best_dy) * 10.0).round() / 10.0;
+            for pt in &mut ch.inter_char_qiansi {
+                pt.x = ((pt.x + best_dx) * 100.0).round() / 100.0;
+                pt.y = ((pt.y + best_dy) * 100.0).round() / 100.0;
+            }
+            for st in &mut ch.strokes {
+                for pt in &mut st.points {
+                    pt.x = ((pt.x + best_dx) * 100.0).round() / 100.0;
+                    pt.y = ((pt.y + best_dy) * 100.0).round() / 100.0;
+                }
+                for pt in &mut st.qiansi_bridge_from_prev {
+                    pt.x = ((pt.x + best_dx) * 100.0).round() / 100.0;
+                    pt.y = ((pt.y + best_dy) * 100.0).round() / 100.0;
+                }
+                for pt in &mut st.airborne_to_next {
+                    pt.x = ((pt.x + best_dx) * 100.0).round() / 100.0;
+                    pt.y = ((pt.y + best_dy) * 100.0).round() / 100.0;
+                }
+            }
+        }
+        for sl in &mut plan.seal_slots {
+            sl.center_x = ((sl.center_x + best_dx) * 10.0).round() / 10.0;
+            sl.center_y = ((sl.center_y + best_dy) * 10.0).round() / 10.0;
+        }
+        for pd in &mut plan.punctuation_dots {
+            pd[0] = ((pd[0] + best_dx) * 100.0).round() / 100.0;
+            pd[1] = ((pd[1] + best_dy) * 100.0).round() / 100.0;
+        }
+        json!({
+            "applied": true,
+            "shift_dx": (best_dx * 10.0).round() / 10.0,
+            "shift_dy": (best_dy * 10.0).round() / 10.0,
+            "initial_overlap_ratio": (init_overlap * 1000.0).round() / 1000.0,
+            "final_overlap_ratio": (final_overlap * 1000.0).round() / 1000.0,
+        })
+    } else {
+        json!({
+            "applied": false,
+            "shift_dx": 0.0,
+            "shift_dy": 0.0,
+            "initial_overlap_ratio": (init_overlap * 1000.0).round() / 1000.0,
+            "final_overlap_ratio": (init_overlap * 1000.0).round() / 1000.0,
+        })
+    }
 }
 
 /// V7.1 / V7.2.1 一键闭环书法创作工具（`write_calligraphy`）：
@@ -2733,10 +2983,25 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_else(|| "none".to_string());
     let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(7100);
+    // V7.5 P1-4：默认生成空中移笔轨线以直通 export_timelapse 虚空移笔游标（仍可显式设 false 关闭）
     let include_airborne = args
         .get("include_airborne")
         .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let avoid_existing_ink = args
+        .get("avoid_existing_ink")
+        .and_then(Value::as_bool)
         .unwrap_or(false);
+    let reference_layer_id = args
+        .get("reference_layer_id")
+        .and_then(Value::as_str)
+        .filter(|v| !v.trim().is_empty())
+        .map(ToOwned::to_owned);
+    let reference_bbox = parse_rect4(args.get("reference_bbox"));
+    let dip_every_n_chars = args
+        .get("dip_every_n_chars")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
 
     let req = PlanCalligraphyStrokesRequest {
         text,
@@ -2789,9 +3054,61 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             .and_then(Value::as_bool),
         blend_masters,
         dna_override,
+        column_spacing_px: args
+            .get("column_spacing_px")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        row_spacing_px: args
+            .get("row_spacing_px")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        target_box: parse_rect4(args.get("target_box")),
+        enable_intra_char_qiansi: args
+            .get("enable_intra_char_qiansi")
+            .and_then(Value::as_bool),
+        dip_every_n_chars,
     };
 
-    let plan = plan_calligraphy_strokes(&req);
+    let mut plan = plan_calligraphy_strokes(&req);
+    // V7.5 P1-1：画幅避墨防重叠扫描（avoid_existing_ink）
+    let mut ink_avoidance_val: Option<Value> = None;
+    if avoid_existing_ink {
+        if let Ok(doc) = ctx.workspace.document_mut(&ctx.doc_id) {
+            let bbox = yanshi_core::Bbox {
+                x: 0.0,
+                y: 0.0,
+                w: doc.state().width as f64,
+                h: doc.state().height as f64,
+            };
+            if let Ok((rw, rh, rgba)) = doc.render_region_raw_with_lod(bbox, 1) {
+                ink_avoidance_val = Some(apply_avoid_existing_ink(
+                    &mut plan, &rgba, rw, rh, 2.0, canvas_w, canvas_h,
+                ));
+            }
+        }
+    }
+    // V7.5 P1-3：参考字帖图层墨脊弹性对齐（reference_layer_id）
+    let mut reference_snap_val: Option<Value> = None;
+    if let Some(ref ref_lid) = reference_layer_id {
+        if let Ok(doc) = ctx.workspace.document_mut(&ctx.doc_id) {
+            let bbox = yanshi_core::Bbox {
+                x: 0.0,
+                y: 0.0,
+                w: doc.state().width as f64,
+                h: doc.state().height as f64,
+            };
+            if let Ok((rw, rh, rgba)) = doc.render_region_raw_layer(bbox, ref_lid) {
+                let report = yanshi_ink_physics::hanzi_skeleton::snap_plan_to_ink_ridge(
+                    &mut plan,
+                    &rgba,
+                    rw,
+                    rh,
+                    reference_bbox,
+                );
+                reference_snap_val = Some(json!(report));
+            }
+        }
+    }
     let auto_dip = args
         .get("auto_dip")
         .and_then(Value::as_bool)
@@ -2890,10 +3207,37 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     // V7.3 提升默认蓄墨量与笔画上限保护：确保一蘸写多字时保持“涨润渴枯”层次而不会第 3~5 字淡至不可见
     let dip_tip_ink = (plan.material.tip_ink + 0.06).clamp(0.92, 1.0);
     let dip_belly_ink = (plan.material.belly_ink + 0.22).clamp(0.80, 0.96);
-    let dip_stroke_budget: usize = match plan.master.as_str() {
-        "kuangcao" | "wangduo" => 24,
-        "erwang" | "mi_fu" | "su_shi" | "zheng_banqiao" => 18,
-        _ => 14,
+    // V7.5 P0-1 & P2-3：高续航蓄墨池（4.5 / 0.14）+ 书体墨底保护（楷隶篆 0.55 / 行草 0.38）
+    let callig_reservoir_capacity = args
+        .get("reservoir_capacity")
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.5, 10.0))
+        .unwrap_or(4.5);
+    let callig_depletion_scale = args
+        .get("depletion_scale")
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.0, 2.0))
+        .unwrap_or(0.14);
+    let callig_ink_floor = args
+        .get("ink_floor")
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.0, 0.85))
+        .unwrap_or_else(|| {
+            if matches!(plan.script.as_str(), "kaishu" | "lishu" | "zhuanshu") {
+                0.55
+            } else {
+                0.38
+            }
+        });
+    let dip_stroke_budget: usize = if let Some(n) = dip_every_n_chars.filter(|&v| v >= 1) {
+        (n * 14).clamp(14, 120)
+    } else {
+        match plan.master.as_str() {
+            "kuangcao" | "wangduo" => 36,
+            "erwang" | "mi_fu" | "su_shi" | "huang_tingjian" | "zheng_banqiao" | "qi_baishi"
+            | "bada_shanren" | "wu_changshuo" => 26,
+            _ => 20,
+        }
     };
     let reshape_tip =
         plan.script == "kaishu" || plan.script == "lishu" || plan.script == "zhuanshu";
@@ -2952,8 +3296,9 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         "bristle_physics": true,
                         "use_reservoir": auto_dip,
                         "brush_slot": brush_slot,
-                        "reservoir_capacity": 1.85,
-                        "depletion_scale": 0.52,
+                        "reservoir_capacity": callig_reservoir_capacity,
+                        "depletion_scale": callig_depletion_scale,
+                        "ink_floor": callig_ink_floor,
                         "paper_type": paper_kind,
                         "blend_mode": "ink_wet_merge",
                         "wet_overlap_ceiling": 0.96,
@@ -3032,8 +3377,9 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                             "bristle_physics": true,
                             "use_reservoir": auto_dip,
                             "brush_slot": brush_slot,
-                            "reservoir_capacity": 1.85,
-                            "depletion_scale": 0.52,
+                            "reservoir_capacity": callig_reservoir_capacity,
+                            "depletion_scale": callig_depletion_scale,
+                            "ink_floor": callig_ink_floor,
                             "paper_type": paper_kind,
                             "blend_mode": "ink_wet_merge",
                             "wet_overlap_ceiling": 0.96,
@@ -3085,7 +3431,17 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                             })
                         })
                         .collect();
-                    let stroke_args = json!({
+                    let airborne_json: Value = if st.airborne_to_next.len() >= 2 {
+                        Value::Array(
+                            st.airborne_to_next
+                                .iter()
+                                .map(|p| json!([p.x, p.y]))
+                                .collect(),
+                        )
+                    } else {
+                        Value::Null
+                    };
+                    let mut stroke_args = json!({
                         "layer_id": layer_id,
                         "brush": brush_name,
                         "size": st.brush_size_px,
@@ -3094,8 +3450,9 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         "bristle_physics": true,
                         "use_reservoir": auto_dip,
                         "brush_slot": brush_slot,
-                        "reservoir_capacity": 1.85,
-                        "depletion_scale": 0.52,
+                        "reservoir_capacity": callig_reservoir_capacity,
+                        "depletion_scale": callig_depletion_scale,
+                        "ink_floor": callig_ink_floor,
                         "paper_type": paper_kind,
                         "blend_mode": "ink_wet_merge",
                         "wet_overlap_ceiling": 0.96,
@@ -3121,6 +3478,9 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         "wait_for_render": is_last && wait_for_render,
                         "preview": false
                     });
+                    if airborne_json.is_array() {
+                        stroke_args["airborne_to_next"] = airborne_json;
+                    }
                     let res = execute_v4_physics_stroke_inner(ctx, &stroke_args, auto_dip)?;
                     total_ink_footprint_pixels += res["v4_physics"]["ink_coverage_px"]
                         .as_u64()
@@ -3398,6 +3758,12 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     }
     if let Some(ya) = yajiao_seal_applied {
         out["yajiao_seal_applied"] = ya;
+    }
+    if let Some(ia) = ink_avoidance_val {
+        out["ink_avoidance"] = ia;
+    }
+    if let Some(rs) = reference_snap_val {
+        out["reference_snap"] = rs;
     }
     if include_plan {
         out["plan"] = json!(plan);

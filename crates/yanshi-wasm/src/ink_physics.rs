@@ -596,6 +596,31 @@ impl WasmInkWorld {
                 .get("dna_override")
                 .filter(|x| x.is_object())
                 .and_then(|x| serde_json::from_value(x.clone()).ok()),
+            column_spacing_px: v
+                .get("column_spacing_px")
+                .and_then(Value::as_f64)
+                .map(|v| v as f32),
+            row_spacing_px: v
+                .get("row_spacing_px")
+                .and_then(Value::as_f64)
+                .map(|v| v as f32),
+            target_box: v
+                .get("target_box")
+                .and_then(Value::as_array)
+                .filter(|a| a.len() >= 4)
+                .and_then(|a| {
+                    Some([
+                        a[0].as_f64()? as f32,
+                        a[1].as_f64()? as f32,
+                        a[2].as_f64()? as f32,
+                        a[3].as_f64()? as f32,
+                    ])
+                }),
+            enable_intra_char_qiansi: v.get("enable_intra_char_qiansi").and_then(Value::as_bool),
+            dip_every_n_chars: v
+                .get("dip_every_n_chars")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize),
         };
         let plan = plan_calligraphy_strokes(&req);
         let mut out = json!({

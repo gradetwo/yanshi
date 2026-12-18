@@ -251,10 +251,26 @@ pub fn plan_calligraphy_dip_schedule(
     );
     let is_zhangmo = preset.ink_glue == "zhangmo";
     // V7.3 依据毫性蓄水量与书体决定每蘸续航字数（每 2~4 字补蘸，避免实测第 3~5 字过淡失形）
+    let is_formal_script = matches!(
+        preset.style.as_str(),
+        "shoujin"
+            | "yanti"
+            | "outi"
+            | "liuti"
+            | "zhaoti"
+            | "chu_suiliang"
+            | "lishu"
+            | "cao_quan"
+            | "zhuanshu"
+            | "deng_shiru"
+            | "kaishu"
+            | "wu_changshuo"
+    );
     let base_cycle: usize = match preset.style.as_str() {
         "shoujin" | "yanti" | "outi" | "liuti" | "zhaoti" | "chu_suiliang" | "lishu"
         | "cao_quan" | "zhuanshu" | "deng_shiru" | "kaishu" => 2,
-        "erwang" | "mi_fu" | "su_shi" | "huang_tingjian" | "zheng_banqiao" => 3,
+        "erwang" | "mi_fu" | "su_shi" | "huang_tingjian" | "zheng_banqiao" | "qi_baishi"
+        | "bada_shanren" | "wu_changshuo" => 3,
         "wangduo" | "kuangcao" => 4,
         _ => ((2.4 * cap_mul).round() as usize).clamp(2, 4),
     };
@@ -289,11 +305,12 @@ pub fn plan_calligraphy_dip_schedule(
         }
 
         let frac = since_dip as f32 / cur_cycle.max(1) as f32;
+        // V7.5 P0-1：楷/隶/篆等工整正书不触发极端 dry_feibai，最高至 thirsty_ke 保持苍润清晰
         let phase = if frac < 0.22 {
             "saturated_run"
         } else if frac < 0.56 {
             "rich_nong"
-        } else if frac < 0.82 {
+        } else if frac < 0.82 || is_formal_script {
             "thirsty_ke"
         } else {
             "dry_feibai"
@@ -575,23 +592,42 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
     let style_norm = match lower.as_str() {
         "yanti" | "颜体" | "颜真卿" => "yanti",
         "outi" | "欧体" | "欧阳询" => "outi",
+        "liuti" | "柳体" | "柳公权" => "liuti",
+        "zhaoti" | "赵体" | "赵孟頫" => "zhaoti",
+        "chu_suiliang" | "chuti" | "褚体" | "褚遂良" => "chu_suiliang",
         "kuangcao" | "caoshu" | "狂草" | "草书" => "kuangcao",
         "zheng_banqiao" | "banqiao" | "郑板桥" | "六分半书" => "zheng_banqiao",
         "lishu" | "隶书" => "lishu",
+        "cao_quan" | "caoquan" | "曹全碑" | "曹全" => "cao_quan",
         "zhuanshu" | "篆书" => "zhuanshu",
+        "deng_shiru" | "dengshiru" | "邓石如" => "deng_shiru",
         "wangduo" | "王铎" | "涨墨" => "wangduo",
+        "su_shi" | "sushi" | "苏轼" | "苏东坡" => "su_shi",
+        "mi_fu" | "mifu" | "米芾" => "mi_fu",
+        "huang_tingjian" | "huangtingjian" | "黄庭坚" => "huang_tingjian",
+        "qi_baishi" | "qibaishi" | "齐白石" => "qi_baishi",
+        "bada_shanren" | "badashanren" | "bada" | "八大山人" | "朱耷" => "bada_shanren",
+        "wu_changshuo" | "wuchangshuo" | "吴昌硕" => "wu_changshuo",
         "shoujin" | "瘦金" | "瘦金体" => "shoujin",
         _ => "erwang",
     };
 
+    // V7.5 P1-2 & P2-1：强化王铎(±25%)/苏轼(±22%)大小错落与纵轴摇曳，并补齐画款三大家节奏
     let (sway_min, sway_max, scale_amp, dip_cycle) = match style_norm {
-        "kuangcao" => (6.0f32, 12.0f32, 0.16f32, 7usize),
-        "zheng_banqiao" => (4.5, 10.5, 0.15, 6),
-        "erwang" => (4.0, 9.5, 0.13, 8),
-        "yanti" => (3.0, 6.0, 0.09, 9),
-        "lishu" => (1.5, 3.5, 0.05, 10),
-        "zhuanshu" => (1.0, 2.5, 0.03, 12),
-        _ => (3.0, 5.5, 0.08, 10),
+        "wangduo" => (6.0f32, 14.0f32, 0.25f32, 4usize),
+        "kuangcao" => (6.0, 12.5, 0.20, 4),
+        "su_shi" => (4.5, 11.0, 0.22, 3),
+        "qi_baishi" => (5.0, 11.5, 0.18, 3),
+        "huang_tingjian" => (4.5, 10.5, 0.17, 3),
+        "mi_fu" => (4.5, 10.5, 0.16, 3),
+        "zheng_banqiao" => (4.5, 10.5, 0.15, 3),
+        "bada_shanren" => (3.5, 8.5, 0.15, 3),
+        "erwang" => (4.0, 9.5, 0.13, 3),
+        "wu_changshuo" => (3.0, 7.0, 0.12, 3),
+        "yanti" | "liuti" | "zhaoti" | "chu_suiliang" => (2.5, 5.5, 0.08, 2),
+        "lishu" | "cao_quan" => (1.5, 3.5, 0.05, 2),
+        "zhuanshu" | "deng_shiru" => (1.0, 2.5, 0.03, 2),
+        _ => (2.5, 5.0, 0.07, 2),
     };
 
     let col_chars: Vec<Vec<char>> = req
@@ -635,7 +671,8 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
         let outer_r = (cw * 0.54).min(ch * 1.06).max(80.0);
         let inner_r = outer_r * 0.44;
         let total_cols = col_count + usize::from(has_colophon);
-        let span_deg = 112.0f32;
+        // V7.5 P2-2：折扇少列时自动收窄扇角并围绕 -90° 居中，避免 2~4 列散落到扇面两角
+        let span_deg = ((total_cols as f32 * 18.0) + 16.0).clamp(48.0, 112.0);
         let start_deg = -90.0 + span_deg * 0.5; // 最右侧列起
         let step_deg = span_deg / total_cols.max(1) as f32;
         let max_rows = col_chars

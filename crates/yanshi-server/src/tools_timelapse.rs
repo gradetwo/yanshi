@@ -165,6 +165,47 @@ impl Default for TimelapseExtras {
     }
 }
 
+/// V7.5 P1-4：提取书法 3D 骨架写入的空中移笔轨迹（`v4_physics_stroke.airborne_to_next`），
+/// 供 `export_timelapse` 在笔间虚空移笔帧沿真实提笔抬锋弧线移动游标。
+fn extract_airborne_polyline_from_atom(atom: &Atom) -> Option<Vec<(f64, f64)>> {
+    let air_val = atom
+        .payload
+        .get("object")
+        .and_then(|o| o.get("data"))
+        .and_then(|d| d.get("source"))
+        .and_then(|src| src.get("v4_physics_stroke"))
+        .and_then(|v| v.get("airborne_to_next"))
+        .or_else(|| {
+            atom.payload
+                .get("source")
+                .and_then(|src| src.get("v4_physics_stroke"))
+                .and_then(|v| v.get("airborne_to_next"))
+        })?;
+    let arr = air_val.as_array()?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        if let Some(a) = item.as_array() {
+            if a.len() >= 2 {
+                if let (Some(x), Some(y)) = (a[0].as_f64(), a[1].as_f64()) {
+                    out.push((x, y));
+                }
+            }
+        } else if let Some(obj) = item.as_object() {
+            if let (Some(x), Some(y)) = (
+                obj.get("x").and_then(Value::as_f64),
+                obj.get("y").and_then(Value::as_f64),
+            ) {
+                out.push((x, y));
+            }
+        }
+    }
+    if out.len() >= 2 {
+        Some(out)
+    } else {
+        None
+    }
+}
+
 fn extract_stroke_polyline_from_atom(atom: &Atom) -> Option<Vec<(f64, f64)>> {
     let pts_val = atom
         .payload
@@ -1592,6 +1633,7 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .get("reservoir_capacity")
                     .and_then(Value::as_f64)
                     .unwrap_or(1.0) as f32,
+                ink_floor: meta.get("ink_floor").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                 zhuang_ku_phase: meta.get("zhuang_ku_phase").and_then(Value::as_str),
                 couple_alum_layers: &couple_alum_refs,
                 couple_wetness_layers: &couple_wet_refs,
@@ -1715,6 +1757,8 @@ fn replay_frames_owned(
     let mut bloom_rgb_buf: Vec<u8> = Vec::new();
     let mut segment_rhythm_extra: usize = 0usize;
     let mut segment_polyline: Option<Vec<(f64, f64)>> = None;
+    let mut segment_airborne: Option<Vec<(f64, f64)>> = None;
+    let mut prev_airborne_poly: Option<Vec<(f64, f64)>> = None;
     let mut prev_clean_rgb: Option<Vec<u8>> = None;
     let mut substroke_rgb_buf: Vec<u8> = Vec::new();
     let mut apply_ns: u128 = 0;
@@ -1752,6 +1796,7 @@ fn replay_frames_owned(
         if extras.substroke_progression {
             if let Some(poly) = extract_stroke_polyline_from_atom(&atom) {
                 segment_polyline = Some(poly);
+                segment_airborne = extract_airborne_polyline_from_atom(&atom);
             }
         }
         segment_kinds.push(atom.kind.as_str());
@@ -1937,6 +1982,7 @@ fn replay_frames_owned(
             scaled_owned.as_slice()
         };
         let seg_poly_owned = segment_polyline.take();
+        let seg_airborne_owned = segment_airborne.take();
         flatten_to_rgb24_into(scaled, &mut rgb_buf);
         if extras.substroke_progression && current_capture_idx >= extras.resume_from_frame {
             if let (Some(ref pre_rgb), Some(ref poly)) = (&prev_clean_rgb, &seg_poly_owned) {
@@ -1950,17 +1996,36 @@ fn replay_frames_owned(
                     let n_frames = raw_n
                         .max(extras.substroke_min_frames)
                         .min(extras.substroke_max_frames);
-                    // 笔间虚空移笔弧线
+                    // 笔间虚空移笔弧线（V7.5 P1-4：优先沿书法 3D 规划的 airborne_to_next 真实空中轨迹插值）
                     if extras.show_cursor && extras.cursor_travel_frames > 0 {
-                        if let Some((px, py)) = prev_doc_cursor {
-                            let (sx0, sy0) = (
-                                px * (out_w as f64 / doc_w.max(1) as f64),
-                                py * (out_h as f64 / doc_h.max(1) as f64),
-                            );
-                            let (sx1, sy1) = (
-                                poly[0].0 * (out_w as f64 / doc_w.max(1) as f64),
-                                poly[0].1 * (out_h as f64 / doc_h.max(1) as f64),
-                            );
+                        let scale_x = out_w as f64 / doc_w.max(1) as f64;
+                        let scale_y = out_h as f64 / doc_h.max(1) as f64;
+                        if let Some(ref air_poly) = prev_airborne_poly {
+                            let air_len = polyline_arc_length(air_poly);
+                            if air_len * scale_x.max(scale_y) > 4.0 {
+                                for ti in 1..=extras.cursor_travel_frames {
+                                    let u = ti as f64 / (extras.cursor_travel_frames + 1) as f64;
+                                    let (tx, ty) = sample_polyline_at_len(air_poly, air_len * u);
+                                    let mx = tx * scale_x;
+                                    let my = ty * scale_y;
+                                    substroke_rgb_buf.resize(pre_rgb.len(), 0);
+                                    substroke_rgb_buf.copy_from_slice(pre_rgb);
+                                    draw_cursor_overlay(
+                                        &mut substroke_rgb_buf,
+                                        out_w,
+                                        out_h,
+                                        (mx, my),
+                                        &cursor_trail,
+                                        &extras.cursor_style,
+                                        last_brush_hint.as_deref(),
+                                    );
+                                    sink(&substroke_rgb_buf)?;
+                                    outcome.frames += 1;
+                                }
+                            }
+                        } else if let Some((px, py)) = prev_doc_cursor {
+                            let (sx0, sy0) = (px * scale_x, py * scale_y);
+                            let (sx1, sy1) = (poly[0].0 * scale_x, poly[0].1 * scale_y);
                             let dist = ((sx1 - sx0).powi(2) + (sy1 - sy0).powi(2)).sqrt();
                             if dist > 8.0 {
                                 for ti in 1..=extras.cursor_travel_frames {
@@ -2068,6 +2133,7 @@ fn replay_frames_owned(
                 }
             }
             prev_doc_cursor = Some((cx, cy));
+            prev_airborne_poly = seg_airborne_owned;
             if extras.show_cursor {
                 let sx = cx * (out_w as f64 / doc_w.max(1) as f64);
                 let sy = cy * (out_h as f64 / doc_h.max(1) as f64);

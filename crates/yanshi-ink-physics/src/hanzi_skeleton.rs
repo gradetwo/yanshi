@@ -772,7 +772,7 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
                 vertical_parallelism: 0.45,
             },
             composition: CompositionHabits {
-                col_sway_amp: 0.16,
+                col_sway_amp: 0.24,
                 char_scale_variance: 0.26,
                 grouping_enabled: true,
                 dip_interval_chars: 7,
@@ -1302,8 +1302,8 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
                 vertical_parallelism: 0.60,
             },
             composition: CompositionHabits {
-                col_sway_amp: 0.13,
-                char_scale_variance: 0.17,
+                col_sway_amp: 0.18,
+                char_scale_variance: 0.22,
                 grouping_enabled: true,
                 dip_interval_chars: 5,
             },
@@ -1585,6 +1585,204 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
                 "结字：横平竖直、燕不双飞、左右舒展飘逸".into(),
             ],
         },
+        "qi_baishi" | "qibaishi" | "齐白石" => MasterStyleDNA {
+            id: "qi_baishi".into(),
+            display_name: "齐白石（金石大行书·画款）".into(),
+            script: "xingshu".into(),
+            temperament: Temperament {
+                bei_tie_bias: 0.72,
+                center_of_gravity_y: 0.48,
+                axis_slant_deg: 2.2,
+                palace_tension: 0.34,
+                vibe: "老辣纵横、金石篆隶入行、大刀阔斧".into(),
+            },
+            brushwork: BrushworkHabits {
+                default_entry: "cangfeng".into(),
+                default_exit: "huifeng".into(),
+                default_edge: "zhongfeng".into(),
+                corner_style: "square_chisel".into(),
+                press_lift_amp: 0.96,
+                tempo_scale: 0.94,
+                pause_emphasis: 1.32,
+                ligature_tendency: 0.42,
+                dry_contrast: 0.46,
+                signature_moves: SignatureMoves {
+                    heng_entry_hook: 0.52,
+                    na_wave_exaggeration: 0.78,
+                    gou_kick_angle_deg: -130.0,
+                    gou_size_ratio: 0.92,
+                    pie_curvature: 0.20,
+                    dian_shape: "round_thick".into(),
+                },
+            },
+            stroke_metrics: StrokeMetrics {
+                heng_tilt_deg: 5.5,
+                heng_weight: 1.10,
+                shu_weight: 1.18,
+                shu_bow_curvature: 0.08,
+                primary_stretch: 1.24,
+                secondary_simplify: 0.88,
+                stroke_gap_bias: 0.04,
+            },
+            structure: StructureRules {
+                aspect_ratio: 1.12,
+                lr_balance: 0.10,
+                tb_stagger_x: 0.05,
+                spacing_evenness: 0.74,
+                vertical_parallelism: 0.72,
+            },
+            composition: CompositionHabits {
+                col_sway_amp: 0.14,
+                char_scale_variance: 0.18,
+                grouping_enabled: true,
+                dip_interval_chars: 3,
+            },
+            default_material: MaterialRig {
+                brush_name: "maobi-jianhao".into(),
+                paper_kind: "xuan_raw".into(),
+                ink_glue: "songyan".into(),
+                water_load: 0.56,
+                tip_ink: 0.96,
+                belly_ink: 0.78,
+            },
+            style_brief: vec![
+                "取法：以金石篆刻与魏碑笔意入行书，大开大合、老辣朴拙".into(),
+                "笔法：重按涩行、方折斩钉截铁、枯润对比鲜明".into(),
+                "适用：大写意花鸟/山水画题款与豪放长题".into(),
+            ],
+        },
+        "bada_shanren" | "badashanren" | "bada" | "八大山人" | "朱耷" => MasterStyleDNA {
+            id: "bada_shanren".into(),
+            display_name: "八大山人（冷逸小行书·画款）".into(),
+            script: "xingshu".into(),
+            temperament: Temperament {
+                bei_tie_bias: -0.25,
+                center_of_gravity_y: 0.50,
+                axis_slant_deg: 0.8,
+                palace_tension: 0.42,
+                vibe: "冷逸空灵、圆浑简淡、中锋秃笔".into(),
+            },
+            brushwork: BrushworkHabits {
+                default_entry: "cangfeng".into(),
+                default_exit: "huifeng".into(),
+                default_edge: "zhongfeng".into(),
+                corner_style: "round".into(),
+                press_lift_amp: 0.52,
+                tempo_scale: 0.88,
+                pause_emphasis: 1.18,
+                ligature_tendency: 0.36,
+                dry_contrast: 0.24,
+                signature_moves: SignatureMoves {
+                    heng_entry_hook: 0.18,
+                    na_wave_exaggeration: 0.35,
+                    gou_kick_angle_deg: -125.0,
+                    gou_size_ratio: 0.72,
+                    pie_curvature: 0.28,
+                    dian_shape: "round_thick".into(),
+                },
+            },
+            stroke_metrics: StrokeMetrics {
+                heng_tilt_deg: 2.0,
+                heng_weight: 0.88,
+                shu_weight: 0.94,
+                shu_bow_curvature: 0.14,
+                primary_stretch: 1.08,
+                secondary_simplify: 0.86,
+                stroke_gap_bias: 0.10,
+            },
+            structure: StructureRules {
+                aspect_ratio: 1.02,
+                lr_balance: 0.04,
+                tb_stagger_x: 0.03,
+                spacing_evenness: 0.82,
+                vertical_parallelism: 0.78,
+            },
+            composition: CompositionHabits {
+                col_sway_amp: 0.10,
+                char_scale_variance: 0.15,
+                grouping_enabled: true,
+                dip_interval_chars: 3,
+            },
+            default_material: MaterialRig {
+                brush_name: "maobi-yanghao-wash".into(),
+                paper_kind: "xuan_raw".into(),
+                ink_glue: "songyan".into(),
+                water_load: 0.54,
+                tip_ink: 0.92,
+                belly_ink: 0.74,
+            },
+            style_brief: vec![
+                "取法：脱胎晋唐小行书而化为秃笔圆浑，疏朗空灵、不激不厉".into(),
+                "笔法：纯中锋圆转、藏头护尾、少圭角而多篆意".into(),
+                "适用：水墨写意鱼鸟、荒寒山水画穷款与禅意题跋".into(),
+            ],
+        },
+        "wu_changshuo" | "wuchangshuo" | "吴昌硕" => MasterStyleDNA {
+            id: "wu_changshuo".into(),
+            display_name: "吴昌硕（石鼓篆行·画款）".into(),
+            script: "xingshu".into(),
+            temperament: Temperament {
+                bei_tie_bias: 0.82,
+                center_of_gravity_y: 0.44,
+                axis_slant_deg: 3.4,
+                palace_tension: 0.26,
+                vibe: "苍茫雄浑、左低右高、石鼓金石气".into(),
+            },
+            brushwork: BrushworkHabits {
+                default_entry: "cangfeng".into(),
+                default_exit: "huifeng".into(),
+                default_edge: "zhongfeng".into(),
+                corner_style: "round".into(),
+                press_lift_amp: 0.86,
+                tempo_scale: 0.82,
+                pause_emphasis: 1.38,
+                ligature_tendency: 0.34,
+                dry_contrast: 0.42,
+                signature_moves: SignatureMoves {
+                    heng_entry_hook: 0.40,
+                    na_wave_exaggeration: 0.65,
+                    gou_kick_angle_deg: -132.0,
+                    gou_size_ratio: 0.82,
+                    pie_curvature: 0.22,
+                    dian_shape: "round_thick".into(),
+                },
+            },
+            stroke_metrics: StrokeMetrics {
+                heng_tilt_deg: 7.2,
+                heng_weight: 1.12,
+                shu_weight: 1.16,
+                shu_bow_curvature: 0.12,
+                primary_stretch: 1.20,
+                secondary_simplify: 0.90,
+                stroke_gap_bias: 0.03,
+            },
+            structure: StructureRules {
+                aspect_ratio: 1.24,
+                lr_balance: 0.08,
+                tb_stagger_x: 0.04,
+                spacing_evenness: 0.80,
+                vertical_parallelism: 0.82,
+            },
+            composition: CompositionHabits {
+                col_sway_amp: 0.09,
+                char_scale_variance: 0.12,
+                grouping_enabled: false,
+                dip_interval_chars: 3,
+            },
+            default_material: MaterialRig {
+                brush_name: "maobi-yanghao-wash".into(),
+                paper_kind: "xuan_raw".into(),
+                ink_glue: "songyan".into(),
+                water_load: 0.58,
+                tip_ink: 0.96,
+                belly_ink: 0.80,
+            },
+            style_brief: vec![
+                "取法：以《石鼓文》篆籀笔法融于行书，修长挺拔（1.24x）、左低右高（+7.2°）".into(),
+                "笔法：逆入平出、长锋羊毫涩行苍厚、枯笔飞白具金石味".into(),
+                "适用：海派金石写意花卉（梅兰竹菊/藤萝牡丹）题跋".into(),
+            ],
+        },
         _ => MasterStyleDNA {
             id: "kaishu".into(),
             display_name: "标准楷书".into(),
@@ -1672,6 +1870,9 @@ pub fn list_master_style_dnas() -> Vec<MasterStyleDNA> {
         ("lishu", Some("cao_quan")),
         ("lishu", Some("zheng_banqiao")),
         ("zhuanshu", Some("deng_shiru")),
+        ("xingshu", Some("qi_baishi")),
+        ("xingshu", Some("bada_shanren")),
+        ("xingshu", Some("wu_changshuo")),
         ("kaishu", None),
         ("lishu", None),
         ("zhuanshu", None),
@@ -1928,6 +2129,21 @@ pub struct PlanCalligraphyStrokesRequest {
     /// V7.2 直接传入自定义/反向抽取的 MasterStyleDNA 覆写
     #[serde(default)]
     pub dna_override: Option<MasterStyleDNA>,
+    /// V7.5 P1-1：vertical_rtl 列间距（px，可选；未设时按字号自适应）
+    #[serde(default)]
+    pub column_spacing_px: Option<f32>,
+    /// V7.5 P1-1：vertical_rtl 行内字距（px，可选；未设时按字号自适应）
+    #[serde(default)]
+    pub row_spacing_px: Option<f32>,
+    /// V7.5 P1-1：局部题款包围盒 `[x, y, w, h]`（在 vertical_rtl 中把整块题款自动落于画幅指定留白区）
+    #[serde(default)]
+    pub target_box: Option<[f32; 4]>,
+    /// V7.5 P2-3：是否启用行草字内连笔牵丝（None 时随名家 DNA 自动决定）
+    #[serde(default)]
+    pub enable_intra_char_qiansi: Option<bool>,
+    /// V7.5 P2-3：显式覆写每蘸墨写几字（None 时随书体自动节奏）
+    #[serde(default)]
+    pub dip_every_n_chars: Option<usize>,
 }
 
 fn default_script() -> String {
@@ -2640,12 +2856,31 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         } else {
             cols
         };
+        let (eff_w, eff_h, box_ox, box_oy) = if let Some([bx, by, bw, bh]) = req.target_box {
+            (bw.max(64.0), bh.max(64.0), bx, by)
+        } else {
+            (req.canvas_w, req.canvas_h, 0.0, 0.0)
+        };
+        let is_fan = req
+            .format
+            .as_deref()
+            .map(|f| {
+                matches!(
+                    f.trim().to_ascii_lowercase().as_str(),
+                    "fan" | "folding_fan" | "扇面" | "折扇"
+                )
+            })
+            .unwrap_or(false);
         let sheet = layout_calligraphy_sheet(&CalligraphySheetRequest {
-            canvas_w: req.canvas_w,
-            canvas_h: req.canvas_h,
+            canvas_w: eff_w,
+            canvas_h: eff_h,
             columns_text,
             style: dna.id.clone(),
-            margin: None,
+            margin: if req.target_box.is_some() {
+                Some((eff_w.min(eff_h) * 0.04).clamp(4.0, 28.0))
+            } else {
+                None
+            },
             seed: req.seed,
             format: req.format.clone(),
             colophon_text: req.colophon_text.clone(),
@@ -2654,9 +2889,90 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         colophon_boxes = sheet.colophon_chars;
         seal_slots = sheet.seal_slots;
         punctuation_dots = sheet.punctuation_dots;
-        if let Some(sz_override) = req.char_size_px {
-            sheet
-                .chars
+        let mut chars_v = sheet.chars;
+        if req.target_box.is_some() {
+            for b in &mut chars_v {
+                b.x += box_ox;
+                b.y += box_oy;
+            }
+            for b in &mut colophon_boxes {
+                b.x += box_ox;
+                b.y += box_oy;
+            }
+            for sl in &mut seal_slots {
+                sl.center_x += box_ox;
+                sl.center_y += box_oy;
+            }
+            for pd in &mut punctuation_dots {
+                pd[0] += box_ox;
+                pd[1] += box_oy;
+            }
+        }
+        // V7.5 P1-1：vertical_rtl 原生支持 origin_x / origin_y / column_spacing_px / row_spacing_px 局部画款精确定位
+        let has_manual_vrtl = !is_fan
+            && (req.origin_x.is_some()
+                || req.origin_y.is_some()
+                || req.column_spacing_px.is_some()
+                || req.row_spacing_px.is_some());
+        if has_manual_vrtl {
+            let base_sz = req
+                .char_size_px
+                .unwrap_or(sheet.base_char_size_px.max(24.0))
+                .clamp(16.0, 512.0);
+            let col_step = req
+                .column_spacing_px
+                .unwrap_or(base_sz * 1.28)
+                .clamp(base_sz * 0.65, req.canvas_w);
+            let row_step = req
+                .row_spacing_px
+                .unwrap_or(base_sz * 1.12)
+                .clamp(base_sz * 0.65, req.canvas_h);
+            let first_col_x = req.origin_x.unwrap_or_else(|| {
+                chars_v
+                    .first()
+                    .map(|b| b.x + b.w * 0.5)
+                    .unwrap_or(req.canvas_w - base_sz)
+            });
+            let top_y = req
+                .origin_y
+                .unwrap_or_else(|| chars_v.first().map(|b| b.y).unwrap_or(base_sz * 0.5));
+            for b in &mut chars_v {
+                let w = base_sz * b.scale;
+                let h = base_sz * b.scale;
+                let col_cx = first_col_x - (b.col as f32) * col_step + b.x_sway_px;
+                b.w = (w * 100.0).round() / 100.0;
+                b.h = (h * 100.0).round() / 100.0;
+                b.x = ((col_cx - w * 0.5) * 100.0).round() / 100.0;
+                b.y = ((top_y + (b.row as f32) * row_step) * 100.0).round() / 100.0;
+            }
+            if !colophon_boxes.is_empty() {
+                let max_col = chars_v.iter().map(|b| b.col).max().unwrap_or(0) + 1;
+                let c_sz = (base_sz * 0.58).clamp(10.0, 64.0);
+                let c_cx = first_col_x - (max_col as f32) * col_step;
+                let c_top = top_y + base_sz * 0.65;
+                for (r, cb) in colophon_boxes.iter_mut().enumerate() {
+                    cb.w = (c_sz * 100.0).round() / 100.0;
+                    cb.h = (c_sz * 100.0).round() / 100.0;
+                    cb.x = ((c_cx - c_sz * 0.5) * 100.0).round() / 100.0;
+                    cb.y = ((c_top + (r as f32) * (c_sz * 1.12)) * 100.0).round() / 100.0;
+                }
+                if let Some(last_cb) = colophon_boxes.last() {
+                    for sl in &mut seal_slots {
+                        if sl.role == "mingzhang" {
+                            sl.center_x = c_cx;
+                            sl.center_y = last_cb.y + last_cb.h + c_sz * 0.72;
+                            sl.size_px = (c_sz * 0.95).clamp(14.0, 56.0);
+                        } else if sl.role == "zizhang" {
+                            sl.center_x = c_cx;
+                            sl.center_y = last_cb.y + last_cb.h + c_sz * 1.92;
+                            sl.size_px = (c_sz * 0.95).clamp(14.0, 56.0);
+                        }
+                    }
+                }
+            }
+            chars_v
+        } else if let Some(sz_override) = req.char_size_px {
+            chars_v
                 .into_iter()
                 .map(|mut b| {
                     let cx = b.x + b.w * 0.5;
@@ -2669,7 +2985,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 })
                 .collect()
         } else {
-            sheet.chars
+            chars_v
         }
     };
 
@@ -2832,7 +3148,10 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 .map(|(_, _, _, dist)| dist > 2.5 && dist < max_intra_qiansi_dist)
                 .unwrap_or(false);
             let mut qiansi_bridge_from_prev = Vec::new();
-            if qiansi_from_prev && dna.brushwork.ligature_tendency >= 0.72 {
+            let allow_intra_qiansi = req
+                .enable_intra_char_qiansi
+                .unwrap_or(dna.brushwork.ligature_tendency >= 0.72);
+            if qiansi_from_prev && allow_intra_qiansi {
                 if let Some((prev_end, dx, dy, dist)) = prev_gap_opt {
                     let is_long_return_diag =
                         script != "caoshu" && dy < -char_sz * 0.22 && dx < -char_sz * 0.18;
@@ -2893,6 +3212,10 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         }
 
         let dip_info = dip_plans.get(ci);
+        let custom_dip_before = req
+            .dip_every_n_chars
+            .filter(|&n| n >= 1)
+            .map(|n| ci % n == 0);
         total_strokes += planned_strokes.len();
         // V7.3 跨字行气牵丝：默认仅在狂草/王铎（ligature_tendency >= 0.80）显式落墨，二王等行书默认“笔断意连”
         let enable_icq = req.enable_inter_char_qiansi.unwrap_or(
@@ -2952,7 +3275,8 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 (cbox.w * 10.0).round() / 10.0,
                 (cbox.h * 10.0).round() / 10.0,
             ],
-            dip_before: dip_info.map_or(cbox.dip_before, |d| d.dip_before),
+            dip_before: custom_dip_before
+                .unwrap_or_else(|| dip_info.map_or(cbox.dip_before, |d| d.dip_before)),
             zhuang_ku_phase: dip_info
                 .map(|d| d.phase.clone())
                 .unwrap_or_else(|| cbox.zhuang_ku_phase.clone()),
@@ -3843,4 +4167,196 @@ pub fn parse_attempted_strokes_flexible(
         );
     }
     Ok(out)
+}
+
+/// V7.5 P1-3：参考字帖图层墨脊弹性对齐（Prior-Guided Snapping）诊断报告。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReferenceSnapReport {
+    pub snapped_points: usize,
+    pub total_points: usize,
+    pub mean_shift_px: f32,
+    pub alignment_confidence: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_bbox: Option<[f32; 4]>,
+}
+
+/// V7.5 P1-3：基于参考图层 RGBA 墨色能量场，将 3D 骨架控制点弹性吸附至真实字帖墨迹主脊，
+/// 保持 9,574 汉字库的规范笔顺，同时以拉普拉斯平滑保曲率并按局部墨宽微调压感。
+pub fn snap_plan_to_ink_ridge(
+    plan: &mut CalligraphyStrokePlan,
+    rgba: &[u8],
+    img_w: u32,
+    img_h: u32,
+    reference_bbox: Option<[f32; 4]>,
+) -> ReferenceSnapReport {
+    let w = img_w as usize;
+    let h = img_h as usize;
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return ReferenceSnapReport {
+            snapped_points: 0,
+            total_points: 0,
+            mean_shift_px: 0.0,
+            alignment_confidence: 0.0,
+            reference_bbox,
+        };
+    }
+
+    // 性能优化：大图采用 2x 步进采样能量场，零额外大图拷贝
+    let stride = if w.max(h) > 1024 { 2usize } else { 1usize };
+    let gw = w.div_ceil(stride);
+    let gh = h.div_ceil(stride);
+    let mut energy = vec![0.0f32; gw * gh];
+    for gy in 0..gh {
+        let py = (gy * stride).min(h - 1);
+        let row_off = py * w * 4;
+        for gx in 0..gw {
+            let px = (gx * stride).min(w - 1);
+            let off = row_off + px * 4;
+            let a = rgba[off + 3] as f32 * (1.0 / 255.0);
+            if a > 0.03 {
+                let luma = (0.299 * rgba[off] as f32
+                    + 0.587 * rgba[off + 1] as f32
+                    + 0.114 * rgba[off + 2] as f32)
+                    * (1.0 / 255.0);
+                energy[gy * gw + gx] = (a * (1.0 - luma)).clamp(0.0, 1.0);
+            }
+        }
+    }
+
+    let (bx0, by0, bx1, by1) = if let Some([rx, ry, rw, rh]) = reference_bbox {
+        (rx, ry, rx + rw.max(1.0), ry + rh.max(1.0))
+    } else {
+        (0.0, 0.0, w as f32, h as f32)
+    };
+
+    let mut total_points = 0usize;
+    let mut snapped_points = 0usize;
+    let mut shift_sum = 0.0f32;
+    let mut conf_sum = 0.0f32;
+    let mut raw_xy: Vec<[f32; 2]> = Vec::new();
+    let mut smooth_xy: Vec<[f32; 2]> = Vec::new();
+
+    for ch in plan
+        .characters
+        .iter_mut()
+        .chain(plan.colophon_characters.iter_mut())
+    {
+        for st in &mut ch.strokes {
+            let n = st.points.len();
+            if n == 0 {
+                continue;
+            }
+            let search_r = (st.brush_size_px * 1.45).clamp(6.0, 22.0);
+            let search_gr = ((search_r / stride as f32).ceil() as isize).clamp(2, 16);
+            let inv_2sigma2 = 1.0 / (2.0 * (search_r * 0.55).powi(2)).max(1.0);
+
+            raw_xy.clear();
+            raw_xy.reserve(n);
+            for pt in &mut st.points {
+                total_points += 1;
+                if pt.x < bx0 || pt.x > bx1 || pt.y < by0 || pt.y > by1 {
+                    raw_xy.push([pt.x, pt.y]);
+                    continue;
+                }
+                let cgx = ((pt.x / stride as f32).round() as isize).clamp(0, gw as isize - 1);
+                let cgy = ((pt.y / stride as f32).round() as isize).clamp(0, gh as isize - 1);
+
+                let mut w_sum = 0.0f32;
+                let mut wx = 0.0f32;
+                let mut wy = 0.0f32;
+                let mut ink_hits = 0usize;
+                let mut sample_cnt = 0usize;
+
+                let y_lo = (cgy - search_gr).max(0);
+                let y_hi = (cgy + search_gr).min(gh as isize - 1);
+                let x_lo = (cgx - search_gr).max(0);
+                let x_hi = (cgx + search_gr).min(gw as isize - 1);
+
+                for gy in y_lo..=y_hi {
+                    let py = (gy as usize * stride) as f32;
+                    let dy = py - pt.y;
+                    let dy2 = dy * dy;
+                    let row_i = gy as usize * gw;
+                    for gx in x_lo..=x_hi {
+                        sample_cnt += 1;
+                        let e = energy[row_i + gx as usize];
+                        if e <= 0.06 {
+                            continue;
+                        }
+                        let px = (gx as usize * stride) as f32;
+                        let dx = px - pt.x;
+                        let d2 = dx * dx + dy2;
+                        if d2 > search_r * search_r {
+                            continue;
+                        }
+                        ink_hits += 1;
+                        let g = (-d2 * inv_2sigma2).exp();
+                        let wt = e * g;
+                        w_sum += wt;
+                        wx += px * wt;
+                        wy += py * wt;
+                    }
+                }
+
+                if w_sum > 0.08 {
+                    let tx = wx / w_sum;
+                    let ty = wy / w_sum;
+                    let local_fill = (ink_hits as f32 / sample_cnt.max(1) as f32).clamp(0.0, 1.0);
+                    let conf = (w_sum / (w_sum + 0.65)).clamp(0.15, 0.96);
+                    let pull = 0.68 * conf;
+                    let nx = pt.x + (tx - pt.x) * pull;
+                    let ny = pt.y + (ty - pt.y) * pull;
+                    let shift = ((nx - pt.x).powi(2) + (ny - pt.y).powi(2)).sqrt();
+                    raw_xy.push([nx, ny]);
+                    // 按局部墨迹覆盖粗细微调压感（粗处重按、细处轻提）
+                    let p_mul = (0.86 + local_fill * 0.42).clamp(0.82, 1.18);
+                    pt.pressure = (pt.pressure * p_mul).clamp(0.08, 1.0);
+                    snapped_points += 1;
+                    shift_sum += shift;
+                    conf_sum += conf;
+                } else {
+                    raw_xy.push([pt.x, pt.y]);
+                }
+            }
+
+            // 2-pass 拉普拉斯曲线平滑，保留端点头尾锚定，消除像素锯齿
+            if n >= 3 {
+                smooth_xy.clear();
+                smooth_xy.extend_from_slice(&raw_xy);
+                for _ in 0..2 {
+                    for k in 1..(n - 1) {
+                        smooth_xy[k][0] =
+                            0.25 * raw_xy[k - 1][0] + 0.50 * raw_xy[k][0] + 0.25 * raw_xy[k + 1][0];
+                        smooth_xy[k][1] =
+                            0.25 * raw_xy[k - 1][1] + 0.50 * raw_xy[k][1] + 0.25 * raw_xy[k + 1][1];
+                    }
+                    raw_xy.copy_from_slice(&smooth_xy);
+                }
+            }
+
+            for (pt, xy) in st.points.iter_mut().zip(raw_xy.iter()) {
+                pt.x = (xy[0] * 100.0).round() / 100.0;
+                pt.y = (xy[1] * 100.0).round() / 100.0;
+            }
+        }
+    }
+
+    let mean_shift_px = if snapped_points > 0 {
+        (shift_sum / snapped_points as f32 * 100.0).round() / 100.0
+    } else {
+        0.0
+    };
+    let alignment_confidence = if total_points > 0 {
+        ((conf_sum / total_points as f32) * 1000.0).round() / 1000.0
+    } else {
+        0.0
+    };
+
+    ReferenceSnapReport {
+        snapped_points,
+        total_points,
+        mean_shift_px,
+        alignment_confidence,
+        reference_bbox,
+    }
 }
