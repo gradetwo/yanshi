@@ -116,6 +116,10 @@ pub(super) fn parse_dip_ink_params(args: &Value) -> DipInkParams {
             .get("wipe_excess")
             .and_then(Value::as_f64)
             .unwrap_or(0.0) as f32,
+        reshape_tip: args
+            .get("reshape_tip")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
     }
 }
 
@@ -289,6 +293,11 @@ pub(super) fn parse_stroke_sample_points(args: &Value) -> Vec<StrokeSamplePoint>
                 .or_else(|| obj.get("t_ms"))
                 .and_then(Value::as_f64)
                 .map(|t| t as f32);
+            let dwell_ms = obj
+                .get("dwell_ms")
+                .and_then(Value::as_f64)
+                .map(|t| t as f32);
+            let z = obj.get("z").and_then(Value::as_f64).map(|v| v as f32);
             out.push(StrokeSamplePoint {
                 x,
                 y,
@@ -301,6 +310,8 @@ pub(super) fn parse_stroke_sample_points(args: &Value) -> Vec<StrokeSamplePoint>
                 nib_angle_deg,
                 dwell,
                 time_ms,
+                dwell_ms,
+                z,
             });
         }
     }
@@ -415,6 +426,7 @@ where
                                 belly_rgb: st.belly_rgb,
                                 pigment_type: st.pigment_id.clone(),
                                 wipe_excess: 0.0,
+                                reshape_tip: true,
                             };
                             world.dip_ink(&dip);
                         }
@@ -1131,6 +1143,32 @@ fn execute_v4_physics_stroke_inner(
         .or_else(|| wet_obj.and_then(|o| o.get("max_active_fluid_tiles")))
         .and_then(Value::as_u64)
         .map(|v| (v as usize).clamp(32, 1024));
+    let edge_mode = yanshi_ink_physics::bristle3d::EdgeMode::parse(
+        args.get("edge_mode")
+            .or_else(|| wet_obj.and_then(|o| o.get("edge_mode")))
+            .and_then(Value::as_str),
+    );
+    let stroke_carryover = args
+        .get("stroke_carryover")
+        .or_else(|| wet_obj.and_then(|o| o.get("stroke_carryover")))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let micro_reverse_hook = args
+        .get("micro_reverse_hook")
+        .or_else(|| wet_obj.and_then(|o| o.get("micro_reverse_hook")))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let qiansi_connect = args
+        .get("qiansi_connect")
+        .or_else(|| wet_obj.and_then(|o| o.get("qiansi_connect")))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let parse_curve = |key: &str| -> Option<yanshi_ink_physics::bristle3d::StrokeCurve> {
+        let val = args.get(key).or_else(|| wet_obj.and_then(|o| o.get(key)))?;
+        serde_json::from_value::<yanshi_ink_physics::bristle3d::StrokeCurve>(val.clone()).ok()
+    };
+    let pressure_curve = parse_curve("pressure_curve");
+    let speed_curve = parse_curve("speed_curve");
 
     let req = InkStrokeRequest {
         layer_id,
@@ -1186,6 +1224,12 @@ fn execute_v4_physics_stroke_inner(
         symmetric_wash,
         cun_ca,
         aged_warmth,
+        edge_mode,
+        stroke_carryover,
+        micro_reverse_hook,
+        qiansi_connect,
+        pressure_curve,
+        speed_curve,
     };
 
     let (outcome, rgba, mem_bytes, resolved_pigment, wetness_window) =
@@ -1308,6 +1352,7 @@ fn execute_v4_physics_stroke_inner(
             EntryStyle::CangFeng => "cang_feng",
             EntryStyle::LuFeng => "lu_feng",
             EntryStyle::QieFeng => "qie_feng",
+            EntryStyle::CanTou => "can_tou",
             EntryStyle::Default => "default",
         },
         "exit_style": match exit_style {
@@ -1315,6 +1360,8 @@ fn execute_v4_physics_stroke_inner(
             ExitStyle::ChuFeng => "chu_feng",
             ExitStyle::XuanZhen => "xuan_zhen",
             ExitStyle::ChuiLu => "chui_lu",
+            ExitStyle::YanWei => "yan_wei",
+            ExitStyle::ZhuanRound => "zhuan_round",
             ExitStyle::Default => "default",
         },
         "entry_angle_deg": entry_angle_deg,
@@ -1322,6 +1369,7 @@ fn execute_v4_physics_stroke_inner(
             CornerStyle::Round => "round",
             CornerStyle::SquareChisel => "square_chisel",
             CornerStyle::Auto => "auto",
+            CornerStyle::ZhuanUniform => "zhuan_uniform",
         },
         "paper_bite": paper_bite,
         "splay_boost": splay_boost,
@@ -1345,6 +1393,7 @@ fn execute_v4_physics_stroke_inner(
             InkGlueKind::YouYan => "youyan",
             InkGlueKind::SuMo => "sumo",
             InkGlueKind::JiMo => "jimo",
+            InkGlueKind::ZhangMo => "zhangmo",
             InkGlueKind::Default => "default",
         },
         "points": args.get("points").cloned().unwrap_or(Value::Null),
@@ -2208,6 +2257,28 @@ pub(super) fn read_layout_calligraphy_sheet(ctx: &ToolContext<'_>, args: &Value)
     let margin = args.get("margin").and_then(Value::as_f64).map(|v| v as f32);
     let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(5000);
 
+    let format = args
+        .get("format")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let colophon_text = args
+        .get("colophon_text")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let enable_grouping = args
+        .get("enable_grouping")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let include_timelapse = args
+        .get("include_timelapse")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let timelapse_duration_ms = args
+        .get("timelapse_duration_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(12_000)
+        .clamp(1_000, 300_000) as u32;
+
     let layout = yanshi_ink_physics::rhythm::layout_calligraphy_sheet(
         &yanshi_ink_physics::rhythm::CalligraphySheetRequest {
             canvas_w,
@@ -2216,10 +2287,21 @@ pub(super) fn read_layout_calligraphy_sheet(ctx: &ToolContext<'_>, args: &Value)
             style,
             margin,
             seed,
+            format,
+            colophon_text,
+            enable_grouping,
         },
     );
-    Ok(json!({
+    let mut out = json!({
         "ok": true,
         "layout": layout,
-    }))
+    });
+    if include_timelapse {
+        let schedule = yanshi_ink_physics::rhythm::build_calligraphy_timelapse_schedule(
+            &layout,
+            timelapse_duration_ms,
+        );
+        out["timelapse_schedule"] = json!(schedule);
+    }
+    Ok(out)
 }

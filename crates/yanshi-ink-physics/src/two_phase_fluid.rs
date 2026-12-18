@@ -1299,6 +1299,8 @@ fn step_single_tile(
         InkGlueKind::SuMo => (1.38, 0.78, 0.28),
         // 积墨：固着稳健、层层透底
         InkGlueKind::JiMo => (0.90, 1.12, 0.85),
+        // V6.0 涨墨：极高水分漫延 + 中低墨粒平流，留骨晕边
+        InkGlueKind::ZhangMo => (1.52, 0.68, 1.32),
     };
     let absorb_base = spec.absorb_rate * (dt * 4.0) * glue_absorb_mul;
     let has_barrier = inp.has_barrier;
@@ -2070,17 +2072,27 @@ fn step_single_tile(
                 } else {
                     1.0
                 };
-                // V5.4 宿墨“脱胶分水”双相沉降：浓墨心粗碳团加速固着滞留，外围清水微胶体保持悬浮远渗，呈现沉黑芯+灰青清晕
-                let sumo_sep = if params.ink_glue == InkGlueKind::SuMo {
-                    if total_m > 0.30 {
-                        1.0 + 0.32 * smoothstep(0.30, 0.85, total_m)
-                    } else if after_evap_w > 0.14 {
-                        0.70
-                    } else {
-                        1.0
+                // V5.4 宿墨“脱胶分水” & V6.0 涨墨“黑中留骨、外晕清透”双相沉降
+                let sumo_sep = match params.ink_glue {
+                    InkGlueKind::SuMo => {
+                        if total_m > 0.30 {
+                            1.0 + 0.32 * smoothstep(0.30, 0.85, total_m)
+                        } else if after_evap_w > 0.14 {
+                            0.70
+                        } else {
+                            1.0
+                        }
                     }
-                } else {
-                    1.0
+                    InkGlueKind::ZhangMo => {
+                        if total_m > 0.36 {
+                            1.0 + 0.42 * smoothstep(0.36, 0.90, total_m)
+                        } else if after_evap_w > 0.12 {
+                            0.58
+                        } else {
+                            1.0
+                        }
+                    }
+                    _ => 1.0,
                 };
                 let absorb_frac = if after_evap_w < DRY_WATER_THRESHOLD {
                     roi_w

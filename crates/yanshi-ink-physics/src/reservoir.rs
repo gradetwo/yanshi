@@ -31,6 +31,13 @@ pub struct DipInkParams {
     /// 舔笔/掭笔刮去多余水分与浮墨比例 `0.0..=0.8`。
     #[serde(default)]
     pub wipe_excess: f32,
+    /// V6.0 掭笔理锋：是否在蘸墨时顺带聚拢散开的笔锋并清零绞锋扭力（默认 `true`）。
+    #[serde(default = "default_reshape_tip")]
+    pub reshape_tip: bool,
+}
+
+fn default_reshape_tip() -> bool {
+    true
 }
 
 fn default_brush_slot() -> String {
@@ -63,11 +70,22 @@ impl Default for DipInkParams {
             belly_rgb: default_ink_rgb(),
             pigment_type: default_pigment_type(),
             wipe_excess: 0.0,
+            reshape_tip: true,
         }
     }
 }
 
 /// 挂接在文档物理世界中的有状态毛笔蓄墨器（按 `brush_slot` 持久化，支持 Atom 重放回滚）。
+/// V6.0 跨笔锋势记忆（行草书“笔断意连、顺锋切入、借势翻锋”与散锋累积状态）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BrushTipCarryover {
+    pub last_end_pos: [f32; 2],
+    pub last_dir: [f32; 2],
+    pub tip_torsion: f32,
+    pub splay_accum: f32,
+    pub valid: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BrushReservoirState {
     pub tip_ink: f32,
@@ -77,6 +95,9 @@ pub struct BrushReservoirState {
     pub belly_rgb: [u8; 3],
     pub pigment_id: String,
     pub total_travel_px: f32,
+    /// V6.0 跨笔锋势与散锋记忆状态（按 brush_slot 持久化）。
+    #[serde(default)]
+    pub carryover: BrushTipCarryover,
 }
 
 impl Default for BrushReservoirState {
@@ -97,6 +118,16 @@ impl BrushReservoirState {
             belly_rgb: p.belly_rgb,
             pigment_id: p.pigment_type.clone(),
             total_travel_px: 0.0,
+            carryover: BrushTipCarryover::default(),
+        }
+    }
+
+    /// V6.0 蘸墨更新现有蓄墨器（保留或按 `reshape_tip` 聚拢笔锋状态）。
+    pub fn apply_dip(&mut self, p: &DipInkParams) {
+        let prev_carryover = self.carryover;
+        *self = Self::from_dip(p);
+        if !p.reshape_tip {
+            self.carryover = prev_carryover;
         }
     }
 
@@ -141,6 +172,12 @@ impl BrushReservoirState {
             self.tip_ink += (self.belly_ink - self.tip_ink) * dilute;
         }
         self.total_travel_px += step_px;
+        // V6.0 渴墨/枯笔阶段笔毫逐渐散锋累积，直到重新蘸墨掭笔理锋（reshape_tip=true）才聚拢
+        if self.water_load < 0.34 {
+            let dry_rate = ((0.34 - self.water_load) / 0.34).clamp(0.0, 1.0);
+            self.carryover.splay_accum =
+                (self.carryover.splay_accum + step_px * 0.00055 * dry_rate).clamp(0.0, 0.85);
+        }
 
         (eff_tip, eff_belly, eff_water)
     }
@@ -168,6 +205,8 @@ impl BrushReservoirState {
             "total_travel_px": (self.total_travel_px * 10.0).round() / 10.0,
             "pigment_type": self.pigment_id,
             "zhuang_ku_phase": self.zhuang_ku_phase(),
+            "splay_accum": (self.carryover.splay_accum * 1000.0).round() / 1000.0,
+            "tip_torsion": (self.carryover.tip_torsion * 1000.0).round() / 1000.0,
         })
     }
 }

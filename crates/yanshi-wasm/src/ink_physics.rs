@@ -236,6 +236,27 @@ impl WasmInkWorld {
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0)
                 .clamp(0.0, 1.0) as f32,
+            edge_mode: yanshi_ink_physics::bristle3d::EdgeMode::parse(
+                v.get("edge_mode").and_then(Value::as_str),
+            ),
+            stroke_carryover: v
+                .get("stroke_carryover")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            micro_reverse_hook: v
+                .get("micro_reverse_hook")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            qiansi_connect: v
+                .get("qiansi_connect")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            pressure_curve: v
+                .get("pressure_curve")
+                .and_then(|c| serde_json::from_value(c.clone()).ok()),
+            speed_curve: v
+                .get("speed_curve")
+                .and_then(|c| serde_json::from_value(c.clone()).ok()),
             ..Default::default()
         };
         if let Some(max_tiles) = v.get("max_active_fluid_tiles").and_then(Value::as_u64) {
@@ -580,13 +601,100 @@ impl WasmInkWorld {
                 .to_string(),
             margin: v.get("margin").and_then(Value::as_f64).map(|m| m as f32),
             seed: v.get("seed").and_then(Value::as_u64).unwrap_or(5000),
+            format: v
+                .get("format")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            colophon_text: v
+                .get("colophon_text")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            enable_grouping: v
+                .get("enable_grouping")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         };
         let layout = yanshi_ink_physics::rhythm::layout_calligraphy_sheet(&req);
-        json!({
+        let mut out = json!({
             "ok": true,
             "layout": layout,
-        })
-        .to_string()
+        });
+        if v.get("include_timelapse")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            let dur_ms = v
+                .get("timelapse_duration_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(12_000)
+                .clamp(1_000, 300_000) as u32;
+            let schedule =
+                yanshi_ink_physics::rhythm::build_calligraphy_timelapse_schedule(&layout, dur_ms);
+            out["timelapse_schedule"] = json!(schedule);
+        }
+        out.to_string()
+    }
+
+    /// V6.0：渲染古法朱丝栏 / 乌丝栏 / 折扇界格为透明底 RGBA 像素字节流。
+    pub fn render_calligraphy_grid_rgba(&self, req_json: &str) -> Vec<u8> {
+        let v: Value = match serde_json::from_str(req_json) {
+            Ok(val) => val,
+            Err(_) => return Vec::new(),
+        };
+        let cw = v
+            .get("canvas_w")
+            .and_then(Value::as_u64)
+            .unwrap_or(512)
+            .clamp(64, 4096) as u32;
+        let ch = v
+            .get("canvas_h")
+            .and_then(Value::as_u64)
+            .unwrap_or(512)
+            .clamp(64, 4096) as u32;
+        let grid_style = yanshi_ink_physics::rhythm::CalligraphyGridStyle::parse(
+            v.get("grid_style").and_then(Value::as_str),
+        )
+        .unwrap_or(yanshi_ink_physics::rhythm::CalligraphyGridStyle::ZhuSiLan);
+        let line_alpha = v.get("line_alpha").and_then(Value::as_f64).unwrap_or(0.75) as f32;
+        let columns_text: Vec<String> = v
+            .get("columns_text")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_else(|| vec!["永和九年".into(), "岁在癸丑".into()]);
+        let layout = yanshi_ink_physics::rhythm::layout_calligraphy_sheet(
+            &yanshi_ink_physics::rhythm::CalligraphySheetRequest {
+                canvas_w: cw as f32,
+                canvas_h: ch as f32,
+                columns_text,
+                style: v
+                    .get("style")
+                    .and_then(Value::as_str)
+                    .unwrap_or("erwang")
+                    .to_string(),
+                margin: v.get("margin").and_then(Value::as_f64).map(|m| m as f32),
+                seed: v.get("seed").and_then(Value::as_u64).unwrap_or(5000),
+                format: v
+                    .get("format")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                colophon_text: v
+                    .get("colophon_text")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                enable_grouping: v
+                    .get("enable_grouping")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            },
+        );
+        yanshi_ink_physics::rhythm::render_calligraphy_grid_rgba(
+            cw, ch, &layout, grid_style, line_alpha,
+        )
     }
 
     /// 推进所有图层干燥收水（`steps` 为演进步数，0 时直接彻底收干）。

@@ -1588,6 +1588,18 @@ pub(super) fn write_stamp_seal(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         rgba
     };
 
+    // V6.0 半遮盖厚重朱砂印泥（opaque_cinnabar=true 时提升朱砂实色不透明度，盖压下方墨迹）
+    let opaque_cinnabar = optional_bool(args, "opaque_cinnabar").unwrap_or(false);
+    let mut final_rgba = final_rgba;
+    if opaque_cinnabar {
+        for px in final_rgba.chunks_exact_mut(4) {
+            if px[3] > 120 {
+                px[0] = px[0].saturating_add(10);
+                px[3] = px[3].max(246);
+            }
+        }
+    }
+
     let x0 = (cx - hw).round() as i32 - pad as i32;
     let y0 = (cy - hh).round() as i32 - pad as i32;
     let blob = ctx.workspace.store().put(&final_rgba)?;
@@ -1614,7 +1626,32 @@ pub(super) fn write_stamp_seal(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     let mut res = write_import_image(ctx, &import_args)?;
     res["seal_style"] = json!(if is_zhuwen { "zhuwen" } else { "baiwen" });
     res["seal_shape"] = json!(shape);
+    res["opaque_cinnabar"] = json!(opaque_cinnabar);
     res["region"] = json!({"x": x0, "y": y0, "w": w_px, "h": h_px});
+
+    // V6.0 双印（朱白文引伴联钤）：自动在主印正下方留半印间距、反转朱白文并微偏 ±1.5° 手盖倾角
+    if let Some(comp_text) = optional_str(args, "companion_text") {
+        let comp_trim = comp_text.trim();
+        if !comp_trim.is_empty() {
+            let mut comp_args = args.clone();
+            if let Some(map) = comp_args.as_object_mut() {
+                map.remove("companion_text");
+                map.insert("text".into(), json!(comp_trim));
+                map.insert(
+                    "style".into(),
+                    json!(if is_zhuwen { "baiwen" } else { "zhuwen" }),
+                );
+                let gap_y = (h_px as f64) * 1.48;
+                let jitter_x = (((seed ^ 0xA5A5_5A5A) % 5) as f64 - 2.0) * 0.6;
+                map.insert("x".into(), json!(cx + jitter_x));
+                map.insert("y".into(), json!(cy + gap_y));
+                map.insert("seed".into(), json!(seed.wrapping_add(131)));
+            }
+            if let Ok(comp_res) = write_stamp_seal(ctx, &comp_args) {
+                res["companion_seal"] = comp_res;
+            }
+        }
+    }
     Ok(res)
 }
 

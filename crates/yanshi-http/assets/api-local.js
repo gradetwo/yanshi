@@ -382,7 +382,7 @@ const P2_TOOL_SPECS = {
   query_wetness_window: [0, [["layer_id","s",1],["region","o",0],["couple_layers","a",0]]],
   advance_drying: [1, [["layer_id","s",0],["all_layers","b",0],["seconds","n",0]]],
   ink_wash_patch: [1, [["layer_id","s",1],["polygon","a",1],["holes","a",0],["flow_axis_deg","n",0],["color","x",0],["ink_type","s",0],["pigment_type","s",0],["opacity","n",0],["ink_gradient","o",0],["wet_ink","o",0],["water","n",0],["paper_type","s",0],["blend_mode","s",0],["wet_overlap_ceiling","n",0],["gravity_tilt","o",0],["couple_layers","a",0],["couple_alum_layers","a",0],["couple_wetness_layers","a",0],["object_id","s",0],["preview","b",0],["aged_warmth","n",0],["max_active_fluid_tiles","i",0],["wait_for_render","b",0]]],
-  layout_calligraphy_sheet: [0, [["canvas_w","n",0],["canvas_h","n",0],["columns_text","a",1],["style","s",0],["margin","n",0],["seed","i",0]]],
+  layout_calligraphy_sheet: [0, [["canvas_w","n",0],["canvas_h","n",0],["columns_text","a",1],["style","s",0],["margin","n",0],["seed","i",0],["format","s",0],["colophon_text","s",0],["enable_grouping","b",0],["include_timelapse","b",0],["timelapse_duration_ms","i",0]]],
   apply_curve_preset: [0, [["brush","s",1],["shape","s",1],["target","s",0]]],
   apply_preset: [1, [["preset_id","s",1],["layer_id","s",1],["strength","n",0],["knobs","o",0],["include_correction","b",0]]],
   apply_stash: [1, [["stash_id","s",1]]],
@@ -394,7 +394,7 @@ const P2_TOOL_SPECS = {
   begin_transaction: [0, []],
   blob_gc: [1, [["dry_run","b",0],["confirm","b",0],["ttl_days","n",0],["demote","b",0]]],
   brush_preview: [0, [["brush","s",1],["size","n",0],["color","x",0],["points","a",0],["color_to","x",0],["color_space","s",0],["smooth","b",0],["opacity","n",0],["hardness","n",0],["background","x",0],["read_canvas","b",0],["brush_params","o",0],["include_image","b",0],["output_path","s",0],["return_image","b",0],["max_px","n",0],["ink_tone","s",0],["ink_load","o",0],["wet_ink","x",0],["paper_type","s",0],["bristle_split","x",0],["calligraphy","s",0],["ink_type","s",0]]],
-  brush_stroke: [1, [["brush_params","o",0],["hand_tremor","n",0],["speed_ink","n",0],["color_breath","n",0],["paint_push","n",0],["pressure_shape","n",0],["stroke_taper","n",0],["dry_brush","n",0],["edge_soft","n",0],["tilt_shade","n",0],["scatter_texture","n",0],["edge","s",0],["pressure_shape","n",0],["path_guide","o",0],["stroke_taper","n",0],["preview","b",0],["wait_for_render","b",0],["sensors","o",0],["layer_id","s",1],["symmetry","s",0],["anchor_mode","s",0],["grid_spacing","n",0],["humanize","b",0],["pressure_curve","s",0],["dwell","n",0],["tremor","n",0],["tremor_seed","i",0],["glaze","b",0],["glaze_passes","i",0],["brush","s",1],["points","a",1],["size","n",0],["color","x",0],["color_mixing","s",0],["color_to","x",0],["color_space","s",0],["opacity","n",0],["hardness","n",0],["smooth","b",0],["object_id","s",0],["style","s",0],["clip_to_selection","s",0],["label","s",0],["group_id","s",0],["override_mode","s",0],["protect_highlights","n",0],["protect_highlights_scope","s",0],["min_dab_guarantee","b",0],["depletion","n",0],["pickup_color","x",0],["canvas_tooth_map","x",0],["ink_load","o",0],["color_gradient","o",0],["ink_tone","s",0],["wet_ink","x",0],["paper_type","s",0],["po_mo","s",0],["dry_wetness","b",0],["bristle_split","x",0],["calligraphy","s",0],["ink_dip","x",0],["ink_type","s",0],["water_brush","b",0],["turn_accent","b",0],["dab_profile","s",0],["widths","a",0],["stroke_accum_mode","s",0],["blend_mode","s",0],["corner_pivot_flare","n",0],["bristle_physics","b",0],["use_reservoir","b",0],["brush_slot","s",0],["pigment_type","s",0],["medium_channel","s",0],["alum_strength","n",0],["entry_style","s",0],["exit_style","s",0],["splay_boost","n",0],["advection_mode","s",0],["crisp_tip_edge","n",0],["nib_aspect_ratio","n",0],["nib_angle_deg","n",0],["wet_overlap_ceiling","n",0],["spline_tension","n",0],["corner_angle_deg","n",0],["entry_angle_deg","n",0],["corner_style","s",0],["paper_bite","n",0],["speed_dynamics","n",0],["zhuang_ku_phase","x",0],["column_rhythm","o",0],["depletion_scale","n",0],["reservoir_capacity","n",0],["couple_layers","a",0],["couple_alum_layers","a",0],["couple_wetness_layers","a",0],["centrifugal_splay","n",0],["gravity_tilt","o",0],["nib_orientation","s",0],["nib_offset_deg","n",0],["symmetric_wash","b",0],["cun_ca","x",0],["aged_warmth","n",0],["max_active_fluid_tiles","i",0]]],
+  brush_stroke: [1, [["brush_params","o",0],["hand_tremor","n",0],["speed_ink","n",0],["color_breath","n",0],["paint_push","n",0],["pressure_shape","n",0],["stroke_taper","n",0],["dry_brush","n",0],["edge_soft","n",0],["tilt_shade","n",0],["scatter_texture","n",0],["edge","s",0],["pressure_shape","n",0],["path_guide","o",0],["stroke_taper","n",0],["preview","b",0],["wait_for_render","b",0],["sensors","o",0],["layer_id","s",1],["symmetry","s",0],["anchor_mode","s",0],["grid_spacing","n",0],["humanize","b",0],["pressure_curve","s",0],["dwell","n",0],["tremor","n",0],["tremor_seed","i",0],["glaze","b",0],["glaze_passes","i",0],["brush","s",1],["points","a",1],["size","n",0],["color","x",0],["color_mixing","s",0],["color_to","x",0],["color_space","s",0],["opacity","n",0],["hardness","n",0],["smooth","b",0],["object_id","s",0],["style","s",0],["clip_to_selection","s",0],["label","s",0],["group_id","s",0],["override_mode","s",0],["protect_highlights","n",0],["protect_highlights_scope","s",0],["min_dab_guarantee","b",0],["depletion","n",0],["pickup_color","x",0],["canvas_tooth_map","x",0],["ink_load","o",0],["color_gradient","o",0],["ink_tone","s",0],["wet_ink","x",0],["paper_type","s",0],["po_mo","s",0],["dry_wetness","b",0],["bristle_split","x",0],["calligraphy","s",0],["ink_dip","x",0],["ink_type","s",0],["water_brush","b",0],["turn_accent","b",0],["dab_profile","s",0],["widths","a",0],["stroke_accum_mode","s",0],["blend_mode","s",0],["corner_pivot_flare","n",0],["bristle_physics","b",0],["use_reservoir","b",0],["brush_slot","s",0],["pigment_type","s",0],["medium_channel","s",0],["alum_strength","n",0],["entry_style","s",0],["exit_style","s",0],["splay_boost","n",0],["advection_mode","s",0],["crisp_tip_edge","n",0],["nib_aspect_ratio","n",0],["nib_angle_deg","n",0],["wet_overlap_ceiling","n",0],["spline_tension","n",0],["corner_angle_deg","n",0],["entry_angle_deg","n",0],["corner_style","s",0],["paper_bite","n",0],["speed_dynamics","n",0],["zhuang_ku_phase","x",0],["column_rhythm","o",0],["depletion_scale","n",0],["reservoir_capacity","n",0],["couple_layers","a",0],["couple_alum_layers","a",0],["couple_wetness_layers","a",0],["centrifugal_splay","n",0],["gravity_tilt","o",0],["nib_orientation","s",0],["nib_offset_deg","n",0],["symmetric_wash","b",0],["cun_ca","x",0],["aged_warmth","n",0],["max_active_fluid_tiles","i",0],["edge_mode","s",0],["stroke_carryover","b",0],["micro_reverse_hook","b",0],["qiansi_connect","b",0],["speed_curve","x",0]]],
   calibrate: [1, [["size","n",0],["points","x",0],["tolerance","n",0],["layer_id","s",0],["cleanup","b",0]]],
   cancel_job: [0, [["job_id","s",1]]],
   cancel_operation: [0, [["doc_id","s",0]]],
@@ -430,7 +430,7 @@ const P2_TOOL_SPECS = {
   delete_selection: [1, [["selection_id","s",1]]],
   describe_canvas: [0, []],
   detach_instance: [1, [["instance_id","s",1],["object_id","s",0]]],
-  dip_ink: [1, [["brush_slot","s",0],["water_load","n",0],["belly_ink","n",0],["tip_ink","n",0],["tip_color","x",0],["belly_color","x",0],["pigment_type","s",0],["wipe_excess","n",0]]],
+  dip_ink: [1, [["brush_slot","s",0],["water_load","n",0],["belly_ink","n",0],["tip_ink","n",0],["tip_color","x",0],["belly_color","x",0],["pigment_type","s",0],["wipe_excess","n",0],["reshape_tip","b",0]]],
   discard_stash: [1, [["stash_id","s",1]]],
   discard_stroke: [0, [["attempt_id","s",1]]],
   dodge_burn_setup: [1, [["layer_id","s",1],["mode","s",0],["dodge_mid","n",0],["burn_mid","n",0],["name","s",0]]],
@@ -583,7 +583,7 @@ const P2_TOOL_SPECS = {
   smart_select: [1, [["selection_id","s",0],["seed","a",0],["seeds","a",0],["tolerance","n",0],["contiguous","b",0],["refine_edges","b",0],["layer_id","s",0],["mode","s",0],["feather","n",0],["preview","b",0],["return_image","b",0],["max_px","n",0]]],
   smart_texture: [1, [["shape","o",1],["texture_type","s",1],["direction_guides","a",0],["direction_from","s",0],["density","n",0],["neutral","b",0],["size","n",0],["color","a",0],["brush","s",0],["layer_id","s",1],["wait_for_render","b",0],["clip_to_selection","s",0],["return_image","b",0],["max_px","n",0]]],
   smudge: [1, [["layer_id","s",1],["points","a",1],["size","n",0],["smudge_length","n",0],["deposit","n",0],["hardness","n",0],["opacity","n",0],["object_id","s",0],["z_index","i",0]]],
-  stamp_seal: [1, [["layer_id","s",1],["text","s",1],["x","n",0],["y","n",0],["size","n",0],["style","s",0],["shape","s",0],["color","x",0],["carve_wear","n",0],["oil_bleed","n",0],["seed","i",0],["preview","b",0],["wait_for_render","b",0]]],
+  stamp_seal: [1, [["layer_id","s",1],["text","s",1],["x","n",0],["y","n",0],["size","n",0],["style","s",0],["shape","s",0],["color","x",0],["carve_wear","n",0],["oil_bleed","n",0],["companion_text","s",0],["opaque_cinnabar","b",0],["seed","i",0],["preview","b",0],["wait_for_render","b",0]]],
   stroke_heatmap: [0, [["region","x",1],["cell_size","n",0]]],
   stroke_path: [1, [["label","s",0],["group_id","s",0],["layer_id","s",1],["path_object_id","s",0],["subpaths","a",0],["d","s",0],["brush","s",1],["size","n",0],["color","x",0],["brush_params","o",0],["pressure_profile","s",0],["pressure_max","n",0],["ramp_ratio","n",0],["virtual_speed","n",0],["preview","b",0],["wait_for_render","b",0],["opacity","n",0],["clip_to_selection","s",0]]],
   submit_offline: [1, [["atoms","a",1]]],
@@ -6220,7 +6220,7 @@ async function withKernel(doc, fn) {
       return { ok: false, error_code: "unsupported_in_local_pwa", detail: "wash_region 需连接服务端水墨引擎执行" };
     }
     if (path === "/api/tools/stamp_seal") {
-      const _p = [args.layer_id, args.text, args.x, args.y, args.size, args.style, args.shape, args.color, args.carve_wear, args.oil_bleed, args.seed, args.preview, args.wait_for_render];
+      const _p = [args.layer_id, args.text, args.x, args.y, args.size, args.style, args.shape, args.color, args.carve_wear, args.oil_bleed, args.companion_text, args.opaque_cinnabar, args.seed, args.preview, args.wait_for_render];
       void _p;
       return { ok: false, error_code: "unsupported_in_local_pwa", detail: "stamp_seal 需连接服务端篆刻引擎执行" };
     }
@@ -6230,7 +6230,7 @@ async function withKernel(doc, fn) {
       return { ok: false, error_code: "unsupported_in_local_pwa", detail: "chinese_mount 需连接服务端装裱与留白分析引擎执行" };
     }
     if (path === "/api/tools/dip_ink") {
-      const _p = [args.brush_slot, args.water_load, args.belly_ink, args.tip_ink, args.tip_color, args.belly_color, args.pigment_type, args.wipe_excess];
+      const _p = [args.brush_slot, args.water_load, args.belly_ink, args.tip_ink, args.tip_color, args.belly_color, args.pigment_type, args.wipe_excess, args.reshape_tip];
       void _p;
       return { ok: false, error_code: "unsupported_in_local_pwa", detail: "dip_ink 需连接服务端 V4 水墨物理引擎执行" };
     }
@@ -6260,7 +6260,7 @@ async function withKernel(doc, fn) {
       return { ok: false, error_code: "unsupported_in_local_pwa", detail: "ink_wash_patch 需连接服务端 V4 物理水墨引擎执行" };
     }
     if (path === "/api/tools/layout_calligraphy_sheet") {
-      const _lcs = [args.canvas_w, args.canvas_h, args.columns_text, args.style, args.margin, args.seed];
+      const _lcs = [args.canvas_w, args.canvas_h, args.columns_text, args.style, args.margin, args.seed, args.format, args.colophon_text, args.enable_grouping, args.include_timelapse, args.timelapse_duration_ms];
       void _lcs;
       return { ok: false, error_code: "unsupported_in_local_pwa", detail: "layout_calligraphy_sheet 需连接服务端或 WASM V5 书法章法引擎执行" };
     }
@@ -8415,7 +8415,7 @@ async function withKernel(doc, fn) {
     }
 
     if (path === "/api/tools/brush_stroke" || path === "/api/tools/draw_stroke") {
-      const _inkExt = body ? [body.ink_dip, body.ink_type, body.water_brush, body.turn_accent, body.dab_profile, body.widths, body.stroke_accum_mode, body.blend_mode, body.corner_pivot_flare, body.bristle_physics, body.use_reservoir, body.brush_slot, body.pigment_type, body.medium_channel, body.alum_strength, body.entry_style, body.exit_style, body.splay_boost, body.advection_mode, body.crisp_tip_edge, body.nib_aspect_ratio, body.nib_angle_deg, body.wet_overlap_ceiling, body.spline_tension, body.corner_angle_deg, body.entry_angle_deg, body.corner_style, body.paper_bite, body.speed_dynamics, body.zhuang_ku_phase, body.column_rhythm, body.depletion_scale, body.reservoir_capacity, body.couple_layers, body.couple_alum_layers, body.couple_wetness_layers, body.centrifugal_splay, body.gravity_tilt, body.nib_orientation, body.nib_offset_deg, body.symmetric_wash, body.cun_ca, body.aged_warmth, body.max_active_fluid_tiles] : [];
+      const _inkExt = body ? [body.ink_dip, body.ink_type, body.water_brush, body.turn_accent, body.dab_profile, body.widths, body.stroke_accum_mode, body.blend_mode, body.corner_pivot_flare, body.bristle_physics, body.use_reservoir, body.brush_slot, body.pigment_type, body.medium_channel, body.alum_strength, body.entry_style, body.exit_style, body.splay_boost, body.advection_mode, body.crisp_tip_edge, body.nib_aspect_ratio, body.nib_angle_deg, body.wet_overlap_ceiling, body.spline_tension, body.corner_angle_deg, body.entry_angle_deg, body.corner_style, body.paper_bite, body.speed_dynamics, body.zhuang_ku_phase, body.column_rhythm, body.depletion_scale, body.reservoir_capacity, body.couple_layers, body.couple_alum_layers, body.couple_wetness_layers, body.centrifugal_splay, body.gravity_tilt, body.nib_orientation, body.nib_offset_deg, body.symmetric_wash, body.cun_ca, body.aged_warmth, body.max_active_fluid_tiles, body.edge_mode, body.stroke_carryover, body.micro_reverse_hook, body.qiansi_connect, body.speed_curve] : [];
       void _inkExt;
       const unsupportedStroke = [];
       if (body.protect_highlights_scope !== undefined

@@ -67,6 +67,8 @@ pub enum InkGlueKind {
     SuMo,
     /// 积墨：干透后反复叠画仍保留底层透亮层次，避免死黑发腻。
     JiMo,
+    /// V6.0 涨墨（王铎/傅山连绵行草）：墨心焦黑留骨不散，外围大清水晕漫延至邻字边界而互不浑浊。
+    ZhangMo,
 }
 
 impl InkGlueKind {
@@ -76,6 +78,7 @@ impl InkGlueKind {
             "youyan" | "you_yan" | "oil_soot" | "油烟" | "油烟墨" => Self::YouYan,
             "sumo" | "su_mo" | "aged_ink" | "overnight" | "宿墨" => Self::SuMo,
             "jimo" | "ji_mo" | "layered_ink" | "积墨" => Self::JiMo,
+            "zhangmo" | "zhang_mo" | "bloom_ink" | "涨墨" => Self::ZhangMo,
             _ => Self::Default,
         }
     }

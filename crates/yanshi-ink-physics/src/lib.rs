@@ -22,11 +22,12 @@ mod tests;
 use std::collections::{BTreeMap, HashMap};
 
 use bristle3d::{
-    rasterize_stroke_buffer, BristleProfile, BristleRasterConfig, CornerStyle, CunCaConfig,
-    EntryStyle, ExitStyle, InkLoadDirection, NibOrientation, StrokeSamplePoint,
+    rasterize_stroke_buffer, synthesize_qiansi_points, BristleProfile, BristleRasterConfig,
+    CornerStyle, CunCaConfig, EdgeMode, EntryStyle, ExitStyle, InkLoadDirection, NibOrientation,
+    StrokeCurve, StrokeSamplePoint,
 };
 use pigment_alum::{stamp_alum_rect, stamp_alum_stroke, PigmentPhysicsSpec};
-use reservoir::{BrushReservoirState, DipInkParams};
+use reservoir::{BrushReservoirState, BrushTipCarryover, DipInkParams};
 use tile_field::{splitmix64, PixelRect};
 use two_phase_fluid::{
     deposit_stroke_to_layer_tracked, dry_layer_completely, hibernate_excess_fluid_tiles_protected,
@@ -134,6 +135,18 @@ pub struct InkStrokeRequest<'a> {
     pub cun_ca: CunCaConfig,
     /// V5.0 P1-3b 松烟老墨岁月暖褐氧化色温（0..1，默认 0.0）。
     pub aged_warmth: f32,
+    /// V6.0 显式用锋姿态（中锋 / 侧锋 / 绞锋）。
+    pub edge_mode: EdgeMode,
+    /// V6.0 跨笔画笔势延续（继承并写回 `tip_torsion`、`last_end_pos`、`last_dir`、`splay_accum`）。
+    pub stroke_carryover: bool,
+    /// V6.0 藏锋逆入/回锋微钩轨迹注入。
+    pub micro_reverse_hook: bool,
+    /// V6.0 行草自动游丝牵丝：若上一笔有效则自动在起笔前拼接细劲游丝映带。
+    pub qiansi_connect: bool,
+    /// V6.0 声明式整笔力度变化曲线（命名预设或控制点数组）。
+    pub pressure_curve: Option<StrokeCurve>,
+    /// V6.0 声明式整笔速度变化曲线（未显式提供 time_ms 时自动合成物理时间戳）。
+    pub speed_curve: Option<StrokeCurve>,
 }
 
 /// V4.5 根据含水量自适应映射默认双相毛细演化步数（当调用方未显式指定 `evolve_steps` 时生效）。
@@ -245,6 +258,12 @@ impl Default for InkStrokeRequest<'_> {
             symmetric_wash: false,
             cun_ca: CunCaConfig::default(),
             aged_warmth: 0.0,
+            edge_mode: EdgeMode::Default,
+            stroke_carryover: false,
+            micro_reverse_hook: false,
+            qiansi_connect: false,
+            pressure_curve: None,
+            speed_curve: None,
         }
     }
 }
@@ -644,10 +663,12 @@ impl InkPhysicsWorld {
     }
 
     pub fn dip_ink(&mut self, params: &DipInkParams) -> BrushReservoirState {
-        let state = BrushReservoirState::from_dip(params);
-        self.reservoirs
-            .insert(params.brush_slot.clone(), state.clone());
-        state
+        let entry = self
+            .reservoirs
+            .entry(params.brush_slot.clone())
+            .or_insert_with(|| BrushReservoirState::from_dip(params));
+        entry.apply_dip(params);
+        entry.clone()
     }
 
     pub fn reservoir(&self, brush_slot: &str) -> Option<&BrushReservoirState> {
@@ -716,6 +737,7 @@ impl InkPhysicsWorld {
                 belly_rgb: req.fallback_belly_rgb,
                 pigment_id: req.pigment_type.to_string(),
                 total_travel_px: 0.0,
+                carryover: BrushTipCarryover::default(),
             }
         };
 
@@ -772,6 +794,11 @@ impl InkPhysicsWorld {
             symmetric_wash: eff_symmetric_wash,
             cun_ca: req.cun_ca,
             aged_warmth: req.aged_warmth,
+            edge_mode: req.edge_mode,
+            stroke_carryover: req.stroke_carryover || req.qiansi_connect,
+            micro_reverse_hook: req.micro_reverse_hook,
+            pressure_curve: req.pressure_curve.clone(),
+            speed_curve: req.speed_curve.clone(),
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -782,7 +809,39 @@ impl InkPhysicsWorld {
         };
 
         apply_zhuang_ku_phase_override(&mut temp_res, req.zhuang_ku_phase);
-        let deposit_buf = rasterize_stroke_buffer(req.points, &raster_cfg, &mut temp_res);
+        let qiansi_owned: Vec<StrokeSamplePoint>;
+        let stroke_points: &[StrokeSamplePoint] =
+            if req.qiansi_connect && temp_res.carryover.valid && req.points.len() >= 2 {
+                let p0 = req.points[0];
+                let p1 = req.points[1];
+                let dx = p1.x - p0.x;
+                let dy = p1.y - p0.y;
+                let d = (dx * dx + dy * dy).sqrt();
+                let next_dir = if d > 1e-4 {
+                    [dx / d, dy / d]
+                } else {
+                    [1.0, 0.0]
+                };
+                let lig = synthesize_qiansi_points(
+                    temp_res.carryover.last_end_pos,
+                    temp_res.carryover.last_dir,
+                    [p0.x, p0.y],
+                    next_dir,
+                    req.size_px,
+                );
+                if lig.is_empty() {
+                    req.points
+                } else {
+                    let mut v = Vec::with_capacity(lig.len() + req.points.len());
+                    v.extend_from_slice(&lig);
+                    v.extend_from_slice(req.points);
+                    qiansi_owned = v;
+                    &qiansi_owned
+                }
+            } else {
+                req.points
+            };
+        let deposit_buf = rasterize_stroke_buffer(stroke_points, &raster_cfg, &mut temp_res);
         let ext_alum = self.collect_coupled_alum(req.layer_id, req.couple_alum_layers);
         let ext_wet =
             self.collect_coupled_wetness(req.layer_id, req.couple_wetness_layers, deposit_buf.rect);
@@ -907,6 +966,7 @@ impl InkPhysicsWorld {
                 belly_rgb: req.fallback_belly_rgb,
                 pigment_id: req.pigment_type.to_string(),
                 total_travel_px: 0.0,
+                carryover: BrushTipCarryover::default(),
             }
         };
 
@@ -963,6 +1023,11 @@ impl InkPhysicsWorld {
             symmetric_wash: eff_symmetric_wash,
             cun_ca: req.cun_ca,
             aged_warmth: req.aged_warmth,
+            edge_mode: req.edge_mode,
+            stroke_carryover: req.stroke_carryover || req.qiansi_connect,
+            micro_reverse_hook: req.micro_reverse_hook,
+            pressure_curve: req.pressure_curve.clone(),
+            speed_curve: req.speed_curve.clone(),
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -973,7 +1038,39 @@ impl InkPhysicsWorld {
         };
 
         apply_zhuang_ku_phase_override(&mut temp_res, req.zhuang_ku_phase);
-        let deposit_buf = rasterize_stroke_buffer(req.points, &raster_cfg, &mut temp_res);
+        let qiansi_owned: Vec<StrokeSamplePoint>;
+        let stroke_points: &[StrokeSamplePoint] =
+            if req.qiansi_connect && temp_res.carryover.valid && req.points.len() >= 2 {
+                let p0 = req.points[0];
+                let p1 = req.points[1];
+                let dx = p1.x - p0.x;
+                let dy = p1.y - p0.y;
+                let d = (dx * dx + dy * dy).sqrt();
+                let next_dir = if d > 1e-4 {
+                    [dx / d, dy / d]
+                } else {
+                    [1.0, 0.0]
+                };
+                let lig = synthesize_qiansi_points(
+                    temp_res.carryover.last_end_pos,
+                    temp_res.carryover.last_dir,
+                    [p0.x, p0.y],
+                    next_dir,
+                    req.size_px,
+                );
+                if lig.is_empty() {
+                    req.points
+                } else {
+                    let mut v = Vec::with_capacity(lig.len() + req.points.len());
+                    v.extend_from_slice(&lig);
+                    v.extend_from_slice(req.points);
+                    qiansi_owned = v;
+                    &qiansi_owned
+                }
+            } else {
+                req.points
+            };
+        let deposit_buf = rasterize_stroke_buffer(stroke_points, &raster_cfg, &mut temp_res);
         let snap_rect = if deposit_buf.rect.is_empty() {
             PixelRect::empty()
         } else {

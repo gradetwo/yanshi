@@ -186,6 +186,7 @@ fn v4_m2_reservoir_depletion_across_five_strokes_and_corner_pivot() {
         belly_rgb: [12, 11, 10],
         pigment_type: "pine_soot".into(),
         wipe_excess: 0.0,
+        reshape_tip: true,
     });
     let mut tip_history = vec![init.tip_ink];
     let mut water_history = vec![init.water_load];
@@ -612,6 +613,7 @@ fn v4_1_bug2_rich_black_jiao_mo_and_airy_light_ink() {
         belly_rgb: [12, 12, 12],
         pigment_type: "pine_soot".into(),
         wipe_excess: 0.0,
+        reshape_tip: true,
     });
     let pts = line_points(40.0, 80.0, 210.0, 80.0, 0.92, 0.0, 0.0);
     world.apply_stroke(&InkStrokeRequest {
@@ -4454,6 +4456,9 @@ fn v50_at4_layout_calligraphy_sheet_rhythm_and_non_overlap() {
         style: "erwang".to_string(),
         margin: Some(80.0),
         seed: 5004,
+        format: None,
+        colophon_text: None,
+        enable_grouping: false,
     });
     assert_eq!(layout.column_count, 5);
     assert_eq!(layout.total_chars, 40);
@@ -5502,4 +5507,692 @@ fn v56_layer_stats_and_coupled_tile_major_wetness() {
         rep.max_water > 0.45 && (rep.wet_px > 0 || rep.semi_dry_px > 0),
         "V5.6 瓦片主序跨层湿度查询应能感知下层湿润区域：{rep:?}"
     );
+}
+
+#[test]
+fn v60_writing_dynamics_carryover_dwell_ms_edge_mode_and_reverse_hook() {
+    use crate::bristle3d::{apply_micro_reverse_hook, EdgeMode, EntryStyle, ExitStyle};
+
+    // 1) micro_reverse_hook 应为 CangFeng + HuiFeng 注入起收笔逆入/回锋微钩点
+    let base_pts = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 40.0,
+            pressure: 0.7,
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 140.0,
+            y: 40.0,
+            pressure: 0.7,
+            ..StrokeSamplePoint::default()
+        },
+    ];
+    let hooked =
+        apply_micro_reverse_hook(&base_pts, EntryStyle::CangFeng, ExitStyle::HuiFeng, 12.0);
+    assert_eq!(
+        hooked.len(),
+        4,
+        "CangFeng + HuiFeng should inject 2 reverse hook points"
+    );
+    assert!(
+        hooked[0].x < base_pts[0].x,
+        "entry reverse hook should step backward"
+    );
+    assert!(
+        hooked[3].x < base_pts[1].x,
+        "exit return hook should tuck backward"
+    );
+
+    // 2) dwell_ms 物理停笔时长驱动更强毛细渗润
+    let mut w_short = InkPhysicsWorld::new(601, 256, 128);
+    let mut w_long = InkPhysicsWorld::new(601, 256, 128);
+    let p_short = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 64.0,
+            pressure: 0.72,
+            dwell_ms: Some(10.0),
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 120.0,
+            y: 64.0,
+            pressure: 0.72,
+            dwell_ms: Some(10.0),
+            ..StrokeSamplePoint::default()
+        },
+    ];
+    let p_long = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 64.0,
+            pressure: 0.72,
+            dwell_ms: Some(500.0),
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 120.0,
+            y: 64.0,
+            pressure: 0.72,
+            dwell_ms: Some(500.0),
+            ..StrokeSamplePoint::default()
+        },
+    ];
+    let req_s = InkStrokeRequest {
+        layer_id: "l1",
+        paper_kind: XuanPaperKind::XuanRaw,
+        brush_name: "shufa_langhao",
+        size_px: 14.0,
+        points: &p_short,
+        fallback_water: 0.55,
+        evolve_steps: 2,
+        ..InkStrokeRequest::default()
+    };
+    let req_l = InkStrokeRequest {
+        points: &p_long,
+        ..req_s.clone()
+    };
+    w_short.apply_stroke(&req_s);
+    w_long.apply_stroke(&req_l);
+    let px_s = w_short
+        .layer("l1")
+        .unwrap()
+        .render_rect_transparent_rgba(
+            PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: 256,
+                y1: 128,
+            },
+            256,
+            128,
+        )
+        .chunks_exact(4)
+        .filter(|c| c[3] > 10)
+        .count();
+    let px_l = w_long
+        .layer("l1")
+        .unwrap()
+        .render_rect_transparent_rgba(
+            PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: 256,
+                y1: 128,
+            },
+            256,
+            128,
+        )
+        .chunks_exact(4)
+        .filter(|c| c[3] > 10)
+        .count();
+    assert!(
+        px_l > px_s,
+        "longer dwell_ms should soak wider area: {} vs {}",
+        px_l,
+        px_s
+    );
+
+    // 3) stroke_carryover 跨笔画保留笔毫绞转与末端位置，并验证 EdgeMode 解析
+    assert_eq!(EdgeMode::parse(Some("中锋")), EdgeMode::ZhongFeng);
+    assert_eq!(EdgeMode::parse(Some("ce_feng")), EdgeMode::CeFeng);
+    assert_eq!(EdgeMode::parse(Some("jiao_feng")), EdgeMode::JiaoFeng);
+    let mut w_carry = InkPhysicsWorld::new(602, 256, 256);
+    w_carry.dip_ink(&DipInkParams {
+        brush_slot: "c1".to_string(),
+        ..DipInkParams::default()
+    });
+    let turn_pts = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 40.0,
+            pressure: 0.75,
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 110.0,
+            y: 40.0,
+            pressure: 0.78,
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 110.0,
+            y: 115.0,
+            pressure: 0.72,
+            ..StrokeSamplePoint::default()
+        },
+    ];
+    w_carry.apply_stroke(&InkStrokeRequest {
+        layer_id: "l1",
+        brush_slot: "c1",
+        use_reservoir: true,
+        stroke_carryover: true,
+        edge_mode: EdgeMode::JiaoFeng,
+        micro_reverse_hook: true,
+        entry_style: EntryStyle::CangFeng,
+        exit_style: ExitStyle::HuiFeng,
+        size_px: 16.0,
+        points: &turn_pts,
+        ..InkStrokeRequest::default()
+    });
+    let res = w_carry.reservoir("c1").unwrap();
+    assert!(
+        res.carryover.valid,
+        "carryover should be marked valid after stroke"
+    );
+    assert!(
+        res.carryover.tip_torsion.abs() > 0.01,
+        "sharp turn should leave non-zero tip_torsion carryover"
+    );
+}
+
+#[test]
+fn v60_script_brushwork_qiansi_cantou_yanwei_zhuan_and_reshape_tip() {
+    use crate::bristle3d::{CornerStyle, EntryStyle, ExitStyle};
+
+    assert_eq!(EntryStyle::parse(Some("蚕头")), EntryStyle::CanTou);
+    assert_eq!(ExitStyle::parse(Some("燕尾")), ExitStyle::YanWei);
+    assert_eq!(ExitStyle::parse(Some("zhuan_round")), ExitStyle::ZhuanRound);
+    assert_eq!(
+        CornerStyle::parse(Some("zhuan_uniform")),
+        CornerStyle::ZhuanUniform
+    );
+
+    // 1) 汉隶蚕头燕尾 vs 篆书玉筋圆收
+    let mut world = InkPhysicsWorld::new(603, 320, 160);
+    let lishu_pts = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 80.0,
+            pressure: 0.75,
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 260.0,
+            y: 80.0,
+            pressure: 0.75,
+            ..StrokeSamplePoint::default()
+        },
+    ];
+    let out_li = world.apply_stroke(&InkStrokeRequest {
+        layer_id: "lishu",
+        brush_name: "shufa_jianhao",
+        size_px: 18.0,
+        entry_style: EntryStyle::CanTou,
+        exit_style: ExitStyle::YanWei,
+        points: &lishu_pts,
+        evolve_steps: 0,
+        ..InkStrokeRequest::default()
+    });
+    assert!(!out_li.dirty_rect.is_empty());
+
+    // 2) 行草自动牵丝 qiansi_connect：在两笔之间自动拉出细劲连丝
+    let mut w_qs = InkPhysicsWorld::new(604, 256, 256);
+    w_qs.dip_ink(&DipInkParams {
+        brush_slot: "qs".to_string(),
+        ..DipInkParams::default()
+    });
+    let s1 = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 40.0,
+            pressure: 0.7,
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 100.0,
+            y: 50.0,
+            pressure: 0.65,
+            ..StrokeSamplePoint::default()
+        },
+    ];
+    let s2 = vec![
+        StrokeSamplePoint {
+            x: 80.0,
+            y: 110.0,
+            pressure: 0.7,
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 150.0,
+            y: 120.0,
+            pressure: 0.7,
+            ..StrokeSamplePoint::default()
+        },
+    ];
+    w_qs.apply_stroke(&InkStrokeRequest {
+        layer_id: "c",
+        brush_slot: "qs",
+        use_reservoir: true,
+        stroke_carryover: true,
+        size_px: 14.0,
+        points: &s1,
+        evolve_steps: 0,
+        ..InkStrokeRequest::default()
+    });
+    let out_s2 = w_qs.apply_stroke(&InkStrokeRequest {
+        layer_id: "c",
+        atom_seq: 2,
+        brush_slot: "qs",
+        use_reservoir: true,
+        qiansi_connect: true,
+        size_px: 14.0,
+        points: &s2,
+        evolve_steps: 0,
+        ..InkStrokeRequest::default()
+    });
+    assert!(
+        out_s2.dirty_rect.y0 <= 56,
+        "qiansi_connect should extend dirty_rect up to previous stroke end y=50, got y0={}",
+        out_s2.dirty_rect.y0
+    );
+
+    // 3) 干笔累积 splay_accum 与舔笔整锋 reshape_tip
+    let mut w_tip = InkPhysicsWorld::new(605, 320, 128);
+    w_tip.dip_ink(&DipInkParams {
+        brush_slot: "dry".to_string(),
+        tip_ink: 0.40,
+        belly_ink: 0.30,
+        water_load: 0.14,
+        reshape_tip: true,
+        ..DipInkParams::default()
+    });
+    let long_dry = vec![
+        StrokeSamplePoint {
+            x: 20.0,
+            y: 64.0,
+            pressure: 0.75,
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 290.0,
+            y: 64.0,
+            pressure: 0.75,
+            ..StrokeSamplePoint::default()
+        },
+    ];
+    w_tip.apply_stroke(&InkStrokeRequest {
+        layer_id: "d",
+        brush_slot: "dry",
+        use_reservoir: true,
+        stroke_carryover: true,
+        size_px: 18.0,
+        points: &long_dry,
+        evolve_steps: 0,
+        ..InkStrokeRequest::default()
+    });
+    let splay_after_dry = w_tip.reservoir("dry").unwrap().carryover.splay_accum;
+    assert!(
+        splay_after_dry > 0.01,
+        "dry stroke should accumulate splay_accum, got {}",
+        splay_after_dry
+    );
+    // 不整锋蘸墨保留 splay_accum
+    w_tip.dip_ink(&DipInkParams {
+        brush_slot: "dry".to_string(),
+        reshape_tip: false,
+        ..DipInkParams::default()
+    });
+    assert!(w_tip.reservoir("dry").unwrap().carryover.splay_accum > 0.01);
+    // 舔笔整锋后归零
+    w_tip.dip_ink(&DipInkParams {
+        brush_slot: "dry".to_string(),
+        reshape_tip: true,
+        ..DipInkParams::default()
+    });
+    assert_eq!(w_tip.reservoir("dry").unwrap().carryover.splay_accum, 0.0);
+}
+
+#[test]
+fn v60_zhangmo_bloom_grid_render_and_timelapse_schedule() {
+    use crate::rhythm::{
+        build_calligraphy_timelapse_schedule, layout_calligraphy_sheet,
+        render_calligraphy_grid_rgba, CalligraphyGridStyle, CalligraphySheetRequest,
+    };
+    use crate::xuan_substrate::InkGlueKind;
+
+    // 1) 涨墨 ZhangMo 物理渗化：墨心留骨 + 外围宽水晕
+    assert_eq!(InkGlueKind::parse(Some("涨墨")), InkGlueKind::ZhangMo);
+    let mut w_zm = InkPhysicsWorld::new(606, 256, 256);
+    let mut w_std = InkPhysicsWorld::new(606, 256, 256);
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 80.0,
+            y: 128.0,
+            pressure: 0.85,
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 176.0,
+            y: 128.0,
+            pressure: 0.85,
+            ..StrokeSamplePoint::default()
+        },
+    ];
+    let req_zm = InkStrokeRequest {
+        layer_id: "z",
+        paper_kind: XuanPaperKind::XuanRaw,
+        brush_name: "shufa_yanghao",
+        size_px: 26.0,
+        fallback_tip_ink: 0.92,
+        fallback_belly_ink: 0.86,
+        fallback_water: 0.82,
+        ink_glue: InkGlueKind::ZhangMo,
+        evolve_steps: 5,
+        points: &pts,
+        ..InkStrokeRequest::default()
+    };
+    let req_std = InkStrokeRequest {
+        ink_glue: InkGlueKind::SongYan,
+        ..req_zm.clone()
+    };
+    w_zm.apply_stroke(&req_zm);
+    w_std.apply_stroke(&req_std);
+    let px_zm = w_zm
+        .layer("z")
+        .unwrap()
+        .render_rect_transparent_rgba(
+            PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: 256,
+                y1: 256,
+            },
+            256,
+            256,
+        )
+        .chunks_exact(4)
+        .filter(|c| c[3] > 8)
+        .count();
+    let px_std = w_std
+        .layer("z")
+        .unwrap()
+        .render_rect_transparent_rgba(
+            PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: 256,
+                y1: 256,
+            },
+            256,
+            256,
+        )
+        .chunks_exact(4)
+        .filter(|c| c[3] > 8)
+        .count();
+    assert!(
+        px_zm > px_std,
+        "ZhangMo bloom should spread wider halo than HeavyGlue: {} vs {}",
+        px_zm,
+        px_std
+    );
+
+    // 2) 朱丝栏 & 折扇界格 RGBA 渲染 + 整篇延时挥毫时间轴
+    let layout = layout_calligraphy_sheet(&CalligraphySheetRequest {
+        canvas_w: 512.0,
+        canvas_h: 512.0,
+        columns_text: vec!["永和九年".into(), "岁在癸丑".into(), "暮春之初".into()],
+        style: "erwang".into(),
+        margin: Some(40.0),
+        seed: 42,
+        format: Some("scroll".into()),
+        colophon_text: Some("王羲之书".into()),
+        enable_grouping: true,
+    });
+    let zhu = render_calligraphy_grid_rgba(512, 512, &layout, CalligraphyGridStyle::ZhuSiLan, 0.75);
+    assert_eq!(zhu.len(), 512 * 512 * 4);
+    let non_zero_zhu = zhu
+        .chunks_exact(4)
+        .filter(|px| px[3] > 0 && px[0] > px[2])
+        .count();
+    assert!(
+        non_zero_zhu > 1000,
+        "ZhuSiLan should draw vermilion borders & column lines"
+    );
+
+    let schedule = build_calligraphy_timelapse_schedule(&layout, 12_000);
+    assert_eq!(
+        schedule.len(),
+        layout.chars.len() + layout.colophon_chars.len()
+    );
+    assert!(schedule.iter().any(|f| f.is_colophon));
+    assert!(schedule.windows(2).all(|w| w[1].start_ms >= w[0].start_ms));
+}
+
+#[test]
+fn v60_full_format_layout_fan_colophon_grouping_and_seal_slots() {
+    use crate::rhythm::{
+        layout_calligraphy_sheet, render_calligraphy_grid_rgba, CalligraphyGridStyle,
+        CalligraphySheetRequest,
+    };
+
+    // 1) 立轴 + 落款 + 字组聚散 + 4 印位
+    let scroll = layout_calligraphy_sheet(&CalligraphySheetRequest {
+        canvas_w: 800.0,
+        canvas_h: 1400.0,
+        columns_text: vec!["大江东去浪淘尽".into(), "千古风流人物".into()],
+        style: "kuangcao".into(),
+        margin: None,
+        seed: 7,
+        format: Some("scroll".into()),
+        colophon_text: Some("丙午秋日书".into()),
+        enable_grouping: true,
+    });
+    assert_eq!(scroll.format, "scroll");
+    assert_eq!(scroll.colophon_chars.len(), 5);
+    assert_eq!(scroll.seal_slots.len(), 4);
+    assert!(scroll.chars.iter().any(|c| c.group_id > 0));
+    assert!(scroll.colophon_chars[0].w < scroll.base_char_size_px * 0.72);
+
+    // 2) 折扇扇面辐射排布 + 扇面界格渲染
+    let fan = layout_calligraphy_sheet(&CalligraphySheetRequest {
+        canvas_w: 1024.0,
+        canvas_h: 640.0,
+        columns_text: vec!["清风徐来".into(), "水波不兴".into(), "举酒属客".into()],
+        style: "erwang".into(),
+        margin: None,
+        seed: 9,
+        format: Some("fan".into()),
+        colophon_text: Some("东坡".into()),
+        enable_grouping: false,
+    });
+    assert_eq!(fan.format, "fan");
+    assert!(fan.fan_center.is_some());
+    assert!(fan.fan_outer_radius.unwrap() > fan.fan_inner_radius.unwrap());
+    assert!(fan.chars.iter().any(|c| c.angle_deg.abs() > 5.0));
+    let fan_grid = render_calligraphy_grid_rgba(512, 320, &fan, CalligraphyGridStyle::FanGrid, 0.7);
+    assert!(fan_grid.chunks_exact(4).filter(|px| px[3] > 0).count() > 300);
+}
+
+#[test]
+fn v60_3d_z_trajectory_curves_and_brush_hair_differences() {
+    use crate::bristle3d::{BristleProfile, BrushHairKind, StrokeCurve};
+
+    // 1) 不同毛笔毫性物理参数差异：紫毫 > 狼毫 > 兼毫 > 羊毫 > 鸡毫 刚度与回弹递减，蓄水容量递增
+    let zi = BristleProfile::for_brush("shufa_zihao", 20.0);
+    let lang = BristleProfile::for_brush("shufa_langhao", 20.0);
+    let jian = BristleProfile::for_brush("shufa_jianhao", 20.0);
+    let yang = BristleProfile::for_brush("shufa_yanghao", 20.0);
+    let ji = BristleProfile::for_brush("shufa_jihao", 20.0);
+    assert_eq!(zi.hair_kind, BrushHairKind::ZiHao);
+    assert_eq!(lang.hair_kind, BrushHairKind::LangHao);
+    assert_eq!(jian.hair_kind, BrushHairKind::JianHao);
+    assert_eq!(yang.hair_kind, BrushHairKind::YangHao);
+    assert_eq!(ji.hair_kind, BrushHairKind::JiHao);
+    assert!(
+        zi.stiffness > lang.stiffness
+            && lang.stiffness > jian.stiffness
+            && jian.stiffness > yang.stiffness
+            && yang.stiffness > ji.stiffness
+    );
+    assert!(
+        yang.water_capacity_mul > jian.water_capacity_mul
+            && jian.water_capacity_mul > lang.water_capacity_mul
+    );
+    assert!(lang.rebound_speed > yang.rebound_speed);
+
+    // 2) 狼毫 vs 羊毫 同距离行笔：羊毫蓄墨更丰，剩余墨量更高
+    let mut w_lang = InkPhysicsWorld::new(610, 320, 128);
+    let mut w_yang = InkPhysicsWorld::new(610, 320, 128);
+    w_lang.dip_ink(&DipInkParams {
+        brush_slot: "b".into(),
+        ..DipInkParams::default()
+    });
+    w_yang.dip_ink(&DipInkParams {
+        brush_slot: "b".into(),
+        ..DipInkParams::default()
+    });
+    let line = vec![
+        StrokeSamplePoint {
+            x: 20.0,
+            y: 64.0,
+            pressure: 0.75,
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 290.0,
+            y: 64.0,
+            pressure: 0.75,
+            ..StrokeSamplePoint::default()
+        },
+    ];
+    w_lang.apply_stroke(&InkStrokeRequest {
+        layer_id: "l",
+        brush_name: "shufa_langhao",
+        brush_slot: "b",
+        use_reservoir: true,
+        size_px: 18.0,
+        points: &line,
+        evolve_steps: 0,
+        ..InkStrokeRequest::default()
+    });
+    w_yang.apply_stroke(&InkStrokeRequest {
+        layer_id: "l",
+        brush_name: "shufa_yanghao",
+        brush_slot: "b",
+        use_reservoir: true,
+        size_px: 18.0,
+        points: &line,
+        evolve_steps: 0,
+        ..InkStrokeRequest::default()
+    });
+    assert!(
+        w_yang.reservoir("b").unwrap().tip_ink > w_lang.reservoir("b").unwrap().tip_ink,
+        "yanghao should retain more ink than langhao over same travel"
+    );
+
+    // 3) 显式 3D 轨迹 z：悬空段 (z >= 1.0) 不落墨，落纸段 (z = 0.15) 正常落墨
+    let mut w_3d = InkPhysicsWorld::new(611, 256, 128);
+    let pts_3d = vec![
+        StrokeSamplePoint {
+            x: 30.0,
+            y: 64.0,
+            pressure: 0.75,
+            z: Some(0.15),
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 70.0,
+            y: 64.0,
+            pressure: 0.75,
+            z: Some(0.15),
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 110.0,
+            y: 64.0,
+            pressure: 0.75,
+            z: Some(1.20),
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 150.0,
+            y: 64.0,
+            pressure: 0.75,
+            z: Some(1.20),
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 190.0,
+            y: 64.0,
+            pressure: 0.75,
+            z: Some(0.15),
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 225.0,
+            y: 64.0,
+            pressure: 0.75,
+            z: Some(0.15),
+            ..StrokeSamplePoint::default()
+        },
+    ];
+    w_3d.apply_stroke(&InkStrokeRequest {
+        layer_id: "l",
+        brush_name: "shufa_langhao",
+        size_px: 14.0,
+        points: &pts_3d,
+        evolve_steps: 0,
+        ..InkStrokeRequest::default()
+    });
+    let rgba_3d = w_3d.layer("l").unwrap().render_rect_transparent_rgba(
+        PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 256,
+            y1: 128,
+        },
+        256,
+        128,
+    );
+    let alpha_at = |x: usize, y: usize| rgba_3d[(y * 256 + x) * 4 + 3];
+    assert!(
+        alpha_at(50, 64) > 80,
+        "first grounded segment should deposit ink"
+    );
+    assert_eq!(
+        alpha_at(130, 64),
+        0,
+        "aerial hover segment (z=1.2) should deposit zero ink"
+    );
+    assert!(
+        alpha_at(208, 64) > 80,
+        "second grounded segment should deposit ink, got {}",
+        alpha_at(208, 64)
+    );
+
+    // 4) 声明式力度曲线与速度曲线
+    let mut w_c = InkPhysicsWorld::new(612, 256, 128);
+    let out_c = w_c.apply_stroke(&InkStrokeRequest {
+        layer_id: "l",
+        brush_name: "shufa_jianhao",
+        size_px: 18.0,
+        speed_dynamics: 0.65,
+        pressure_curve: Some(StrokeCurve::Named("press_lift_press".into())),
+        speed_curve: Some(StrokeCurve::Named("slow_fast_slow".into())),
+        points: &[
+            StrokeSamplePoint {
+                x: 30.0,
+                y: 64.0,
+                pressure: 0.70,
+                ..StrokeSamplePoint::default()
+            },
+            StrokeSamplePoint {
+                x: 128.0,
+                y: 64.0,
+                pressure: 0.70,
+                ..StrokeSamplePoint::default()
+            },
+            StrokeSamplePoint {
+                x: 226.0,
+                y: 64.0,
+                pressure: 0.70,
+                ..StrokeSamplePoint::default()
+            },
+        ],
+        evolve_steps: 0,
+        ..InkStrokeRequest::default()
+    });
+    assert!(!out_c.dirty_rect.is_empty());
 }

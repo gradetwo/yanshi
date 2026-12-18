@@ -117,7 +117,7 @@ impl CalligraphyColumnRhythm {
     }
 }
 
-/// V5.0 P1-2：整篇书法智能章法规划请求。
+/// V5.0 / V6.0：整篇书法智能章法规划请求（支持立轴/斗方/横披/折扇/册页、落款与印位）。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CalligraphySheetRequest {
     pub canvas_w: f32,
@@ -130,9 +130,18 @@ pub struct CalligraphySheetRequest {
     pub margin: Option<f32>,
     /// 随机种子（确定性章法生成）。
     pub seed: u64,
+    /// V6.0 传统形制：`scroll`（立轴/中堂，默认）/ `doufang`（斗方）/ `hengpi`（横披）/ `fan`（折扇扇面）/ `album`（册页）。
+    #[serde(default)]
+    pub format: Option<String>,
+    /// V6.0 落款文字（可选）：自动在最左侧生成缩小约 0.58x 的穷款/长款列并下留印位。
+    #[serde(default)]
+    pub colophon_text: Option<String>,
+    /// V6.0 行草字组聚散开关（true 时自动形成 2–3 字紧连字组与组间呼吸留白）。
+    #[serde(default)]
+    pub enable_grouping: bool,
 }
 
-/// V5.0 P1-2：单字章法包围盒与行气/蘸墨节奏建议。
+/// V5.0 / V6.0：单字章法包围盒与行气/蘸墨节奏建议。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CalligraphyCharBox {
     pub char: String,
@@ -146,26 +155,85 @@ pub struct CalligraphyCharBox {
     pub x_sway_px: f32,
     pub zhuang_ku_phase: String,
     pub dip_before: bool,
+    /// V6.0 扇面辐射排布时的字框倾角（度，常规形制为 0.0）。
+    #[serde(default)]
+    pub angle_deg: f32,
+    /// V6.0 所属行草字组索引（未启用分组时等于 row）。
+    #[serde(default)]
+    pub group_id: usize,
 }
 
-/// V5.0 P1-2：整篇书法章法规划输出。
+/// V6.0 传统印章推荐落位（引首章 / 名章白文 / 字章朱文 / 压角章）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CalligraphySealSlot {
+    /// `yinshou` | `mingzhang` | `zizhang` | `yajiao`
+    pub role: String,
+    /// 推荐印风：`zhuwen`（朱文）或 `baiwen`（白文）
+    pub style: String,
+    pub center_x: f32,
+    pub center_y: f32,
+    pub size_px: f32,
+}
+
+/// V5.0 / V6.0：整篇书法章法规划输出。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CalligraphySheetLayout {
     pub style: String,
+    #[serde(default = "default_scroll_format")]
+    pub format: String,
     pub column_count: usize,
     pub total_chars: usize,
     pub base_char_size_px: f32,
     pub column_centers_x: Vec<f32>,
     pub chars: Vec<CalligraphyCharBox>,
+    /// V6.0 落款列单字包围盒列表（未提供 `colophon_text` 时为空）。
+    #[serde(default)]
+    pub colophon_chars: Vec<CalligraphyCharBox>,
+    /// V6.0 自动避让正文与落款的传统印章落位建议。
+    #[serde(default)]
+    pub seal_slots: Vec<CalligraphySealSlot>,
+    /// V6.0 折扇形制圆心坐标 `[cx, cy]`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fan_center: Option<[f32; 2]>,
+    /// V6.0 折扇形制外弧半径（px）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fan_outer_radius: Option<f32>,
+    /// V6.0 折扇形制内弧半径（px）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fan_inner_radius: Option<f32>,
 }
 
-/// V5.0 P1-2：确定性生成传统竖排书法章法布局（右→左列排、自然行气摆动、字号错落、涨枯蘸墨节拍、零重叠包围盒）。
+fn default_scroll_format() -> String {
+    "scroll".to_string()
+}
+
+fn normalize_format(fmt: Option<&str>) -> &'static str {
+    match fmt.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("doufang" | "square" | "斗方") => "doufang",
+        Some("hengpi" | "horizontal" | "手卷" | "横披") => "hengpi",
+        Some("fan" | "folding_fan" | "扇面" | "折扇") => "fan",
+        Some("album" | "ceye" | "册页") => "album",
+        _ => "scroll",
+    }
+}
+
+/// V5.0 / V6.0：确定性生成传统书法章法布局（支持 5 种形制、右→左列排、字组聚散、落款、自动印位、零重叠包围盒）。
 pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphySheetLayout {
     let cw = req.canvas_w.max(128.0);
     let ch = req.canvas_h.max(128.0);
+    let fmt = normalize_format(req.format.as_deref());
     let margin = req
         .margin
-        .unwrap_or_else(|| (cw.min(ch) * 0.08).clamp(24.0, 120.0))
+        .unwrap_or_else(|| {
+            let ratio = match fmt {
+                "doufang" => 0.09,
+                "hengpi" => 0.10,
+                "album" => 0.085,
+                "fan" => 0.06,
+                _ => 0.08,
+            };
+            (cw.min(ch) * ratio).clamp(20.0, 120.0)
+        })
         .clamp(8.0, cw.min(ch) * 0.35);
 
     let lower = req.style.trim().to_ascii_lowercase();
@@ -174,6 +242,8 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
         "outi" | "欧体" | "欧阳询" => "outi",
         "kuangcao" | "caoshu" | "狂草" | "草书" => "kuangcao",
         "zheng_banqiao" | "banqiao" | "郑板桥" | "六分半书" => "zheng_banqiao",
+        "lishu" | "隶书" => "lishu",
+        "zhuanshu" | "篆书" => "zhuanshu",
         _ => "erwang",
     };
 
@@ -182,6 +252,8 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
         "zheng_banqiao" => (4.5, 10.5, 0.15, 6),
         "erwang" => (4.0, 9.5, 0.13, 8),
         "yanti" => (3.0, 6.0, 0.09, 9),
+        "lishu" => (1.5, 3.5, 0.05, 10),
+        "zhuanshu" => (1.0, 2.5, 0.03, 12),
         _ => (3.0, 5.5, 0.08, 10),
     };
 
@@ -195,18 +267,150 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
     if col_count == 0 {
         return CalligraphySheetLayout {
             style: style_norm.to_string(),
+            format: fmt.to_string(),
             column_count: 0,
             total_chars: 0,
             base_char_size_px: 0.0,
             column_centers_x: Vec::new(),
             chars: Vec::new(),
+            colophon_chars: Vec::new(),
+            seal_slots: Vec::new(),
+            fan_center: None,
+            fan_outer_radius: None,
+            fan_inner_radius: None,
         };
     }
 
+    let colophon_glyphs: Vec<char> = req
+        .colophon_text
+        .as_deref()
+        .map(|s| s.chars().filter(|c| !c.is_whitespace()).collect())
+        .unwrap_or_default();
+    let has_colophon = !colophon_glyphs.is_empty();
+
+    // 折扇扇面特殊辐射章法
+    if fmt == "fan" {
+        let fan_cx = cw * 0.5;
+        let fan_cy = ch * 1.18;
+        let outer_r = (cw * 0.54).min(ch * 1.06).max(80.0);
+        let inner_r = outer_r * 0.44;
+        let total_cols = col_count + usize::from(has_colophon);
+        let span_deg = 112.0f32;
+        let start_deg = -90.0 + span_deg * 0.5; // 最右侧列起
+        let step_deg = span_deg / total_cols.max(1) as f32;
+        let max_rows = col_chars.iter().map(Vec::len).max().unwrap_or(1).max(1);
+        let radial_span = (outer_r - inner_r) * 0.84;
+        let arc_pitch = ((outer_r + inner_r) * 0.5) * step_deg.to_radians();
+        let base_size = (arc_pitch * 0.68)
+            .min(radial_span / max_rows as f32 * 0.80)
+            .clamp(14.0, 120.0);
+
+        let mut column_centers_x = Vec::with_capacity(col_count);
+        let mut chars_out = Vec::new();
+        let mut global_idx = 0usize;
+        for (col_idx, glyphs) in col_chars.iter().enumerate() {
+            let deg = start_deg - step_deg * (col_idx as f32 + 0.5);
+            let rad = deg.to_radians();
+            let mid_r = (outer_r + inner_r) * 0.5;
+            column_centers_x.push(((fan_cx + mid_r * libm::cosf(rad)) * 100.0).round() / 100.0);
+            let n = glyphs.len();
+            let r_top = outer_r - base_size * 0.65;
+            let r_bot = inner_r + base_size * 0.55;
+            let r_step = if n > 1 {
+                ((r_top - r_bot) / (n - 1) as f32).min(base_size * 1.25)
+            } else {
+                0.0
+            };
+            for (r, &ch_char) in glyphs.iter().enumerate() {
+                let rad_cur = (r_top - r_step * r as f32).max(inner_r + base_size * 0.4);
+                let cx = fan_cx + rad_cur * libm::cosf(rad);
+                let cy = fan_cy + rad_cur * libm::sinf(rad);
+                let cycle_pos = global_idx % dip_cycle;
+                let phase_str = phase_name(cycle_pos, dip_cycle);
+                let w = base_size;
+                let h = base_size;
+                chars_out.push(CalligraphyCharBox {
+                    char: ch_char.to_string(),
+                    col: col_idx,
+                    row: r,
+                    x: ((cx - w * 0.5) * 100.0).round() / 100.0,
+                    y: ((cy - h * 0.5) * 100.0).round() / 100.0,
+                    w: (w * 100.0).round() / 100.0,
+                    h: (h * 100.0).round() / 100.0,
+                    scale: 1.0,
+                    x_sway_px: 0.0,
+                    zhuang_ku_phase: phase_str.to_string(),
+                    dip_before: cycle_pos == 0,
+                    angle_deg: ((deg + 90.0) * 100.0).round() / 100.0,
+                    group_id: r,
+                });
+                global_idx += 1;
+            }
+        }
+        let mut colophon_chars = Vec::new();
+        let mut last_colo_xy = (fan_cx - outer_r * 0.55, fan_cy - outer_r * 0.55);
+        if has_colophon {
+            let deg = start_deg - step_deg * (col_count as f32 + 0.5);
+            let rad = deg.to_radians();
+            let c_size = (base_size * 0.58).clamp(10.0, 64.0);
+            let r_top = outer_r - base_size * 1.35;
+            let r_step = (c_size * 1.12)
+                .min((r_top - inner_r - c_size) / colophon_glyphs.len().max(1) as f32);
+            for (r, &ch_char) in colophon_glyphs.iter().enumerate() {
+                let rad_cur = (r_top - r_step * r as f32).max(inner_r + c_size * 0.5);
+                let cx = fan_cx + rad_cur * libm::cosf(rad);
+                let cy = fan_cy + rad_cur * libm::sinf(rad);
+                last_colo_xy = (cx, cy + c_size * 1.15);
+                colophon_chars.push(CalligraphyCharBox {
+                    char: ch_char.to_string(),
+                    col: col_count,
+                    row: r,
+                    x: ((cx - c_size * 0.5) * 100.0).round() / 100.0,
+                    y: ((cy - c_size * 0.5) * 100.0).round() / 100.0,
+                    w: (c_size * 100.0).round() / 100.0,
+                    h: (c_size * 100.0).round() / 100.0,
+                    scale: 0.58,
+                    x_sway_px: 0.0,
+                    zhuang_ku_phase: "moist".to_string(),
+                    dip_before: r == 0,
+                    angle_deg: ((deg + 90.0) * 100.0).round() / 100.0,
+                    group_id: r,
+                });
+            }
+        }
+        let seal_sz = (base_size * 0.56).clamp(16.0, 56.0);
+        let seal_slots = vec![CalligraphySealSlot {
+            role: "mingzhang".to_string(),
+            style: "baiwen".to_string(),
+            center_x: (last_colo_xy.0 * 100.0).round() / 100.0,
+            center_y: (last_colo_xy.1 * 100.0).round() / 100.0,
+            size_px: (seal_sz * 100.0).round() / 100.0,
+        }];
+        return CalligraphySheetLayout {
+            style: style_norm.to_string(),
+            format: fmt.to_string(),
+            column_count: col_count,
+            total_chars: chars_out.len(),
+            base_char_size_px: (base_size * 100.0).round() / 100.0,
+            column_centers_x,
+            chars: chars_out,
+            colophon_chars,
+            seal_slots,
+            fan_center: Some([
+                (fan_cx * 100.0).round() / 100.0,
+                (fan_cy * 100.0).round() / 100.0,
+            ]),
+            fan_outer_radius: Some((outer_r * 100.0).round() / 100.0),
+            fan_inner_radius: Some((inner_r * 100.0).round() / 100.0),
+        };
+    }
+
+    // 常规竖排形制（scroll / doufang / hengpi / album）
     let max_rows = col_chars.iter().map(Vec::len).max().unwrap_or(1).max(1);
     let usable_w = (cw - margin * 2.0).max(40.0);
     let usable_h = (ch - margin * 2.0).max(40.0);
-    let col_pitch = usable_w / col_count as f32;
+    let effective_cols = col_count as f32 + if has_colophon { 0.82 } else { 0.0 };
+    let col_pitch = usable_w / effective_cols;
     let row_pitch = usable_h / max_rows as f32;
     let base_size = (col_pitch * 0.68).min(row_pitch * 0.78).clamp(16.0, 180.0);
     let max_safe_sway = ((col_pitch - base_size * 1.18) * 0.42).max(sway_min);
@@ -250,18 +454,49 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             global_idx += 1;
         }
 
+        // V6.0 字组聚散：为每对相邻字计算权重（组内紧密 0.65，组间疏朗 1.48）
+        let mut group_ids = Vec::with_capacity(n);
+        let mut gap_weights = Vec::with_capacity(n.saturating_sub(1));
+        if req.enable_grouping && n >= 3 {
+            let mut gid = 0usize;
+            let mut in_group = 0usize;
+            let mut cur_group_len = 2 + ((req.seed.wrapping_add(col_idx as u64) & 1) as usize);
+            for r in 0..n {
+                group_ids.push(gid);
+                in_group += 1;
+                if r + 1 < n {
+                    if in_group >= cur_group_len {
+                        gap_weights.push(1.48f32);
+                        gid += 1;
+                        in_group = 0;
+                        cur_group_len =
+                            2 + (((req.seed.wrapping_add((gid + col_idx) as u64)) & 1) as usize);
+                    } else {
+                        gap_weights.push(0.62f32);
+                    }
+                }
+            }
+        } else {
+            for r in 0..n {
+                group_ids.push(r);
+                if r + 1 < n {
+                    gap_weights.push(1.0f32);
+                }
+            }
+        }
+
         let start_global = global_idx - n;
         let min_gap = (base_size * 0.08).max(2.0);
-        let sum_h: f32 = scales.iter().map(|&s| base_size * s).sum::<f32>()
-            + min_gap * (n.saturating_sub(1) as f32);
+        let sum_char_h: f32 = scales.iter().map(|&s| base_size * s).sum::<f32>();
+        let sum_gap_w: f32 = gap_weights.iter().sum::<f32>().max(1.0);
+        let base_gaps_total = min_gap * sum_gap_w;
+        let sum_h = sum_char_h + base_gaps_total;
         let fit_mul = if sum_h > usable_h {
-            (usable_h - min_gap * (n.saturating_sub(1) as f32)).max(12.0)
-                / scales.iter().map(|&s| base_size * s).sum::<f32>().max(1.0)
+            (usable_h - base_gaps_total).max(12.0) / sum_char_h.max(1.0)
         } else {
             1.0
         };
-        let extra_space = (usable_h - sum_h * fit_mul).max(0.0);
-        let gap = min_gap + if n > 1 { extra_space / (n as f32) } else { 0.0 };
+        let extra_space = (usable_h - (sum_char_h * fit_mul + base_gaps_total)).max(0.0);
         let mut cursor_y = margin
             + if n > 1 {
                 (extra_space / (n as f32)) * 0.35
@@ -273,15 +508,7 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             let g_idx = start_global + r;
             let cycle_pos = g_idx % dip_cycle;
             let dip_before = cycle_pos == 0;
-            let phase_str = if cycle_pos == 0 {
-                "saturated"
-            } else if cycle_pos * 3 < dip_cycle {
-                "moist"
-            } else if cycle_pos * 3 < dip_cycle * 2 {
-                "semi_dry"
-            } else {
-                "dry_feibai"
-            };
+            let phase_str = phase_name(cycle_pos, dip_cycle);
             let sc = scales[r];
             let w = (base_size * sc * fit_mul).min(col_pitch - 4.0).max(8.0);
             let h = (base_size * sc * fit_mul).min(col_row_pitch - 2.0).max(8.0);
@@ -290,7 +517,13 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             let half_col_max = col_cx + col_pitch * 0.5 - 2.0 - w;
             let x = (col_cx + sway - w * 0.5).clamp(half_col_min, half_col_max.max(half_col_min));
             let y = cursor_y.min((ch - margin - h).max(margin));
-            cursor_y = y + h + gap;
+            let step_gap = if r < gap_weights.len() {
+                let gw = gap_weights[r];
+                min_gap * gw + (extra_space * 0.65) * (gw / sum_gap_w)
+            } else {
+                0.0
+            };
+            cursor_y = y + h + step_gap;
 
             chars_out.push(CalligraphyCharBox {
                 char: ch_char.to_string(),
@@ -304,16 +537,355 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
                 x_sway_px: (sway * 100.0).round() / 100.0,
                 zhuang_ku_phase: phase_str.to_string(),
                 dip_before,
+                angle_deg: 0.0,
+                group_id: group_ids[r],
             });
         }
     }
 
+    // V6.0 落款列布局（置于最左侧，字号约 0.58x，顶部低头下沉）
+    let mut colophon_chars = Vec::new();
+    let colo_cx = margin + col_pitch * 0.41;
+    let mut seal_anchor_x = colo_cx;
+    let mut seal_anchor_y = ch - margin - base_size * 1.4;
+    if has_colophon {
+        let c_size = (base_size * 0.58).clamp(12.0, 96.0);
+        let start_y = margin + usable_h * 0.22;
+        let max_colo_h = (ch - margin - start_y - c_size * 2.6).max(c_size * 1.5);
+        let c_gap = (c_size * 0.16).max(2.0);
+        let needed = colophon_glyphs.len() as f32 * (c_size + c_gap);
+        let c_fit = if needed > max_colo_h {
+            (max_colo_h / needed).clamp(0.55, 1.0)
+        } else {
+            1.0
+        };
+        let eff_c = (c_size * c_fit).max(10.0);
+        let eff_g = c_gap * c_fit;
+        let mut cy = start_y;
+        for (r, &ch_char) in colophon_glyphs.iter().enumerate() {
+            let x = (colo_cx - eff_c * 0.5).clamp(margin * 0.5, cw - margin - eff_c);
+            colophon_chars.push(CalligraphyCharBox {
+                char: ch_char.to_string(),
+                col: col_count,
+                row: r,
+                x: (x * 100.0).round() / 100.0,
+                y: (cy * 100.0).round() / 100.0,
+                w: (eff_c * 100.0).round() / 100.0,
+                h: (eff_c * 100.0).round() / 100.0,
+                scale: 0.58,
+                x_sway_px: 0.0,
+                zhuang_ku_phase: if r == 0 { "saturated" } else { "moist" }.to_string(),
+                dip_before: r == 0,
+                angle_deg: 0.0,
+                group_id: r,
+            });
+            cy += eff_c + eff_g;
+        }
+        seal_anchor_x = colo_cx;
+        seal_anchor_y = (cy + eff_c * 0.55).min(ch - margin - c_size * 1.4);
+    } else if let Some(&last_cx) = column_centers_x.last() {
+        seal_anchor_x = (last_cx - col_pitch * 0.68).max(margin + base_size * 0.35);
+    }
+
+    // V6.0 自动计算引首章 + 名章/字章 + 压角章落位
+    let seal_sz = (base_size * 0.56).clamp(18.0, 64.0);
+    let mut seal_slots = Vec::with_capacity(4);
+    if let Some(&first_cx) = column_centers_x.first() {
+        let yinshou_x = (first_cx + col_pitch * 0.44).min(cw - seal_sz * 0.65);
+        let yinshou_y = (margin + base_size * 0.65).clamp(seal_sz * 0.7, ch * 0.35);
+        seal_slots.push(CalligraphySealSlot {
+            role: "yinshou".to_string(),
+            style: "zhuwen".to_string(),
+            center_x: (yinshou_x * 100.0).round() / 100.0,
+            center_y: (yinshou_y * 100.0).round() / 100.0,
+            size_px: (seal_sz * 0.92 * 100.0).round() / 100.0,
+        });
+    }
+    let ming_y = seal_anchor_y.clamp(margin + seal_sz, ch - margin - seal_sz * 1.8);
+    let zi_y = (ming_y + seal_sz * 1.35).min(ch - margin - seal_sz * 0.55);
+    seal_slots.push(CalligraphySealSlot {
+        role: "mingzhang".to_string(),
+        style: "baiwen".to_string(),
+        center_x: (seal_anchor_x * 100.0).round() / 100.0,
+        center_y: (ming_y * 100.0).round() / 100.0,
+        size_px: (seal_sz * 100.0).round() / 100.0,
+    });
+    seal_slots.push(CalligraphySealSlot {
+        role: "zizhang".to_string(),
+        style: "zhuwen".to_string(),
+        center_x: (seal_anchor_x * 100.0).round() / 100.0,
+        center_y: (zi_y * 100.0).round() / 100.0,
+        size_px: (seal_sz * 100.0).round() / 100.0,
+    });
+    seal_slots.push(CalligraphySealSlot {
+        role: "yajiao".to_string(),
+        style: "zhuwen".to_string(),
+        center_x: ((cw - margin * 0.65).min(cw - seal_sz * 0.65) * 100.0).round() / 100.0,
+        center_y: ((ch - margin * 0.65).min(ch - seal_sz * 0.65) * 100.0).round() / 100.0,
+        size_px: (seal_sz * 0.95 * 100.0).round() / 100.0,
+    });
+
     CalligraphySheetLayout {
         style: style_norm.to_string(),
+        format: fmt.to_string(),
         column_count: col_count,
         total_chars: chars_out.len(),
         base_char_size_px: (base_size * 100.0).round() / 100.0,
         column_centers_x,
         chars: chars_out,
+        colophon_chars,
+        seal_slots,
+        fan_center: None,
+        fan_outer_radius: None,
+        fan_inner_radius: None,
     }
+}
+
+#[inline]
+fn phase_name(cycle_pos: usize, dip_cycle: usize) -> &'static str {
+    if cycle_pos == 0 {
+        "saturated"
+    } else if cycle_pos * 3 < dip_cycle {
+        "moist"
+    } else if cycle_pos * 3 < dip_cycle * 2 {
+        "semi_dry"
+    } else {
+        "dry_feibai"
+    }
+}
+
+/// V6.0 古法书画界格样式（朱丝栏 / 乌丝栏 / 折扇扇骨界格）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CalligraphyGridStyle {
+    /// 朱丝栏（宫廷写经/信笺朱砂细界格）
+    ZhuSiLan,
+    /// 乌丝栏（唐人写经/宋版淡墨细界格）
+    WuSiLan,
+    /// 折扇扇面弧线与扇骨辐射界格
+    FanGrid,
+}
+
+impl CalligraphyGridStyle {
+    pub fn parse(s: Option<&str>) -> Option<Self> {
+        match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("zhusilan" | "zhu_si_lan" | "vermilion_grid" | "朱丝栏") => {
+                Some(Self::ZhuSiLan)
+            }
+            Some("wusilan" | "wu_si_lan" | "ink_grid" | "乌丝栏") => Some(Self::WuSiLan),
+            Some("fan_grid" | "fangrid" | "扇面格" | "扇骨") => Some(Self::FanGrid),
+            _ => None,
+        }
+    }
+}
+
+/// V6.0 渲染古法朱丝栏/乌丝栏/折扇界格为透明底 RGBA 缓冲，可直接叠合至宣纸图层。
+pub fn render_calligraphy_grid_rgba(
+    canvas_w: u32,
+    canvas_h: u32,
+    layout: &CalligraphySheetLayout,
+    style: CalligraphyGridStyle,
+    line_alpha: f32,
+) -> Vec<u8> {
+    let w = canvas_w as usize;
+    let h = canvas_h as usize;
+    let mut rgba = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+    if w == 0 || h == 0 {
+        return rgba;
+    }
+    let a_u8 = (line_alpha.clamp(0.05, 1.0) * 255.0).round() as u8;
+    let (cr, cg, cb) = match style {
+        CalligraphyGridStyle::ZhuSiLan => (186u8, 56u8, 44u8),
+        CalligraphyGridStyle::WuSiLan => (52u8, 50u8, 46u8),
+        CalligraphyGridStyle::FanGrid => (154u8, 126u8, 92u8),
+    };
+    let mut put = |x: i32, y: i32, alpha: u8| {
+        if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+            let i = ((y as usize) * w + (x as usize)) * 4;
+            if alpha > rgba[i + 3] {
+                rgba[i] = cr;
+                rgba[i + 1] = cg;
+                rgba[i + 2] = cb;
+                rgba[i + 3] = alpha;
+            }
+        }
+    };
+
+    if style == CalligraphyGridStyle::FanGrid {
+        let [fcx, fcy] = layout
+            .fan_center
+            .unwrap_or([canvas_w as f32 * 0.5, canvas_h as f32 * 1.18]);
+        let outer_r = layout
+            .fan_outer_radius
+            .unwrap_or((canvas_w as f32 * 0.54).min(canvas_h as f32 * 1.06));
+        let inner_r = layout.fan_inner_radius.unwrap_or(outer_r * 0.44);
+        let span = 114.0f32;
+        let deg_start = -90.0 - span * 0.5;
+        // 外弧与内弧
+        let steps = ((outer_r * span.to_radians()).ceil() as usize).max(120);
+        for s in 0..=steps {
+            let deg = deg_start + span * (s as f32 / steps as f32);
+            let rad = deg.to_radians();
+            for &r in &[outer_r, inner_r] {
+                let px = (fcx + r * libm::cosf(rad)).round() as i32;
+                let py = (fcy + r * libm::sinf(rad)).round() as i32;
+                put(px, py, a_u8);
+                put(px, py + 1, (a_u8 as f32 * 0.6) as u8);
+            }
+        }
+        // 扇骨辐射线
+        let ribs = (layout.column_count + 2).clamp(6, 18);
+        for k in 0..=ribs {
+            let deg = deg_start + span * (k as f32 / ribs as f32);
+            let rad = deg.to_radians();
+            let (ca, sa) = (libm::cosf(rad), libm::sinf(rad));
+            let r_steps = ((outer_r - inner_r).ceil() as usize).max(32);
+            let rib_a = if k == 0 || k == ribs {
+                a_u8
+            } else {
+                (a_u8 as f32 * 0.55) as u8
+            };
+            for s in 0..=r_steps {
+                let r = inner_r + (outer_r - inner_r) * (s as f32 / r_steps as f32);
+                put(
+                    (fcx + r * ca).round() as i32,
+                    (fcy + r * sa).round() as i32,
+                    rib_a,
+                );
+            }
+        }
+        return rgba;
+    }
+
+    // 朱丝栏 / 乌丝栏：双层外框 + 列间细丝栏线
+    let margin = (canvas_w.min(canvas_h) as f32 * 0.075).clamp(16.0, 96.0);
+    let x0 = margin.round() as i32;
+    let y0 = margin.round() as i32;
+    let x1 = (canvas_w as f32 - margin).round() as i32;
+    let y1 = (canvas_h as f32 - margin).round() as i32;
+    // 外框（粗）+ 内框（细，内缩 4px）
+    for &(bx0, by0, bx1, by1, thick, alpha) in &[
+        (x0, y0, x1, y1, 2i32, a_u8),
+        (
+            x0 + 4,
+            y0 + 4,
+            x1 - 4,
+            y1 - 4,
+            1i32,
+            (a_u8 as f32 * 0.85) as u8,
+        ),
+    ] {
+        for t in 0..thick {
+            for x in bx0..=bx1 {
+                put(x, by0 + t, alpha);
+                put(x, by1 - t, alpha);
+            }
+            for y in by0..=by1 {
+                put(bx0 + t, y, alpha);
+                put(bx1 - t, y, alpha);
+            }
+        }
+    }
+    // 栏线：根据 layout.column_centers_x 相邻中点绘制竖向界格丝线
+    let inner_a = (a_u8 as f32 * 0.72) as u8;
+    if layout.column_centers_x.len() >= 2 {
+        for pair in layout.column_centers_x.windows(2) {
+            let mid_x = ((pair[0] + pair[1]) * 0.5).round() as i32;
+            for y in (y0 + 4)..=(y1 - 4) {
+                put(mid_x, y, inner_a);
+            }
+        }
+    }
+    rgba
+}
+
+/// V6.0 整篇书法延时挥毫节奏帧节点。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CalligraphyTimelapseFrame {
+    pub seq: usize,
+    pub char: String,
+    pub is_colophon: bool,
+    pub col: usize,
+    pub row: usize,
+    pub start_ms: u32,
+    pub duration_ms: u32,
+    pub dip_pause_ms: u32,
+    pub zhuang_ku_phase: String,
+}
+
+/// V6.0 基于整篇章法规划生成自然书写延时时间轴（含蘸墨停顿、列间换气、狂草快慢起伏）。
+pub fn build_calligraphy_timelapse_schedule(
+    layout: &CalligraphySheetLayout,
+    total_duration_ms: u32,
+) -> Vec<CalligraphyTimelapseFrame> {
+    let all_count = layout.chars.len() + layout.colophon_chars.len();
+    if all_count == 0 {
+        return Vec::new();
+    }
+    let total_ms = total_duration_ms.max(1000) as f32;
+    let mut raw_weights = Vec::with_capacity(all_count);
+    let mut prev_col: Option<usize> = None;
+
+    for c in &layout.chars {
+        let phase_w = match c.zhuang_ku_phase.as_str() {
+            "saturated" => 1.18f32,
+            "dry_feibai" => 0.82f32,
+            _ => 1.0f32,
+        };
+        let dip_w = if c.dip_before { 0.42f32 } else { 0.0 };
+        let col_gap_w = if prev_col.is_some_and(|pc| pc != c.col) {
+            0.30f32
+        } else {
+            0.0
+        };
+        raw_weights.push((phase_w, dip_w + col_gap_w));
+        prev_col = Some(c.col);
+    }
+    for (idx, _) in layout.colophon_chars.iter().enumerate() {
+        raw_weights.push((0.72f32, if idx == 0 { 0.55f32 } else { 0.0 }));
+    }
+
+    let sum_w: f32 = raw_weights.iter().map(|(d, p)| d + p).sum::<f32>().max(1.0);
+    let scale = total_ms / sum_w;
+    let mut cursor = 0.0f32;
+    let mut out = Vec::with_capacity(all_count);
+
+    for (i, c) in layout.chars.iter().enumerate() {
+        let (dw, pw) = raw_weights[i];
+        let pause_ms = (pw * scale).round() as u32;
+        cursor += pause_ms as f32;
+        let dur_ms = (dw * scale).round().max(40.0) as u32;
+        out.push(CalligraphyTimelapseFrame {
+            seq: i,
+            char: c.char.clone(),
+            is_colophon: false,
+            col: c.col,
+            row: c.row,
+            start_ms: cursor.round() as u32,
+            duration_ms: dur_ms,
+            dip_pause_ms: pause_ms,
+            zhuang_ku_phase: c.zhuang_ku_phase.clone(),
+        });
+        cursor += dur_ms as f32;
+    }
+    let base_seq = layout.chars.len();
+    for (j, c) in layout.colophon_chars.iter().enumerate() {
+        let (dw, pw) = raw_weights[base_seq + j];
+        let pause_ms = (pw * scale).round() as u32;
+        cursor += pause_ms as f32;
+        let dur_ms = (dw * scale).round().max(35.0) as u32;
+        out.push(CalligraphyTimelapseFrame {
+            seq: base_seq + j,
+            char: c.char.clone(),
+            is_colophon: true,
+            col: c.col,
+            row: c.row,
+            start_ms: cursor.round() as u32,
+            duration_ms: dur_ms,
+            dip_pause_ms: pause_ms,
+            zhuang_ku_phase: c.zhuang_ku_phase.clone(),
+        });
+        cursor += dur_ms as f32;
+    }
+    out
 }

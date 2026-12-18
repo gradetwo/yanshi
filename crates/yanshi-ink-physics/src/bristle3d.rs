@@ -11,6 +11,40 @@ use crate::xuan_substrate::{
 };
 use serde::{Deserialize, Serialize};
 
+/// V6.0 传统毛笔毫性分类（决定刚度、回弹速度、蓄水容量与锋颖锐度）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrushHairKind {
+    #[default]
+    Standard,
+    /// 狼毫：弹性强、回弹迅捷、聚锋锐利、蓄水适中（楷/行/兰竹）
+    LangHao,
+    /// 羊毫：柔软丰润、蓄水极丰、回弹舒缓、铺毫宽厚（泼墨/榜书/润墨）
+    YangHao,
+    /// 兼毫：外羊内狼、刚柔并济、蓄墨与弹力均衡（行楷通用）
+    JianHao,
+    /// 紫毫（兔毫）：锋颖如锥、刚劲弹跳、最宜瘦金/小楷/魏碑
+    ZiHao,
+    /// 鸡毫 / 长锋：超长极柔、滞后摆幅大、最宜狂草长弧使转
+    JiHao,
+    /// 斗笔 / 排刷：超大笔肚与蓄水容量、阔幅渲染
+    DouBi,
+    /// 勾线 / 鼠须：细劲弹性、稳定中锋细线
+    GouXian,
+    /// 枯笔 / 竹笔：高摩擦高散锋阈值、天生苍茫飞白
+    KuBi,
+}
+
+fn default_rebound_speed() -> f32 {
+    0.65
+}
+fn default_water_capacity_mul() -> f32 {
+    1.0
+}
+fn default_tip_sharpness() -> f32 {
+    0.72
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BristleProfile {
     pub belly_radius_px: f32,
@@ -19,13 +53,89 @@ pub struct BristleProfile {
     pub friction: f32,
     pub split_threshold: f32,
     pub sub_tuft_count: u8,
+    /// V6.0 毫性枚举（狼毫/羊毫/兼毫/紫毫/鸡毫/斗笔等）
+    #[serde(default)]
+    pub hair_kind: BrushHairKind,
+    /// V6.0 提笔与转折后笔毫回弹复原速度（0.1..1.0；紫毫/狼毫极快，羊毫/鸡毫舒缓）
+    #[serde(default = "default_rebound_speed")]
+    pub rebound_speed: f32,
+    /// V6.0 毫性蓄墨/蓄水容量倍率（羊毫/斗笔 >1.4，狼毫/紫毫 0.68..0.80）
+    #[serde(default = "default_water_capacity_mul")]
+    pub water_capacity_mul: f32,
+    /// V6.0 笔锋锐度（0.2..1.0；紫毫/狼毫尖锐爽利，羊毫圆润浑厚）
+    #[serde(default = "default_tip_sharpness")]
+    pub tip_sharpness: f32,
 }
 
 impl BristleProfile {
     pub fn for_brush(brush_name: &str, size_px: f32) -> Self {
         let r = (size_px * 0.5).max(1.0);
         let lower = brush_name.to_ascii_lowercase();
-        if lower.contains("yanghao") || lower.contains("baiyun") || lower.contains("wash") {
+        if lower.contains("zihao") || lower.contains("tuhao") || lower.contains("紫毫") {
+            Self {
+                belly_radius_px: r,
+                length_px: (r * 1.9).max(5.0),
+                stiffness: 0.86,
+                friction: 0.52,
+                split_threshold: 0.24,
+                sub_tuft_count: 3,
+                hair_kind: BrushHairKind::ZiHao,
+                rebound_speed: 0.94,
+                water_capacity_mul: 0.68,
+                tip_sharpness: 0.96,
+            }
+        } else if lower.contains("jihao")
+            || lower.contains("changfeng")
+            || lower.contains("鸡毫")
+            || lower.contains("长锋")
+        {
+            Self {
+                belly_radius_px: r,
+                length_px: (r * 3.1).max(8.0),
+                stiffness: 0.16,
+                friction: 0.70,
+                split_threshold: 0.42,
+                sub_tuft_count: 6,
+                hair_kind: BrushHairKind::JiHao,
+                rebound_speed: 0.22,
+                water_capacity_mul: 1.56,
+                tip_sharpness: 0.55,
+            }
+        } else if lower.contains("doubi")
+            || lower.contains("paishua")
+            || lower.contains("斗笔")
+            || lower.contains("排刷")
+        {
+            Self {
+                belly_radius_px: r,
+                length_px: (r * 2.7).max(8.0),
+                stiffness: 0.30,
+                friction: 0.66,
+                split_threshold: 0.34,
+                sub_tuft_count: 6,
+                hair_kind: BrushHairKind::DouBi,
+                rebound_speed: 0.38,
+                water_capacity_mul: 1.85,
+                tip_sharpness: 0.38,
+            }
+        } else if lower.contains("jianhao") || lower.contains("兼毫") {
+            Self {
+                belly_radius_px: r,
+                length_px: (r * 2.1).max(5.0),
+                stiffness: 0.58,
+                friction: 0.62,
+                split_threshold: 0.38,
+                sub_tuft_count: 5,
+                hair_kind: BrushHairKind::JianHao,
+                rebound_speed: 0.64,
+                water_capacity_mul: 1.12,
+                tip_sharpness: 0.70,
+            }
+        } else if lower.contains("yanghao")
+            || lower.contains("baiyun")
+            || lower.contains("wash")
+            || lower.contains("羊毫")
+        {
             Self {
                 belly_radius_px: r,
                 length_px: (r * 2.4).max(6.0),
@@ -33,8 +143,12 @@ impl BristleProfile {
                 friction: 0.65,
                 split_threshold: 0.36,
                 sub_tuft_count: 5,
+                hair_kind: BrushHairKind::YangHao,
+                rebound_speed: 0.34,
+                water_capacity_mul: 1.48,
+                tip_sharpness: 0.42,
             }
-        } else if lower.contains("langhao") || lower.contains("shufa") {
+        } else if lower.contains("langhao") || lower.contains("shufa") || lower.contains("狼毫") {
             Self {
                 belly_radius_px: r,
                 length_px: (r * 2.0).max(5.0),
@@ -42,8 +156,16 @@ impl BristleProfile {
                 friction: 0.58,
                 split_threshold: 0.30,
                 sub_tuft_count: 4,
+                hair_kind: BrushHairKind::LangHao,
+                rebound_speed: 0.88,
+                water_capacity_mul: 0.78,
+                tip_sharpness: 0.90,
             }
-        } else if lower.contains("gouxian") || lower.contains("yemao") || lower.contains("hair") {
+        } else if lower.contains("gouxian")
+            || lower.contains("yemao")
+            || lower.contains("hair")
+            || lower.contains("shuxu")
+        {
             Self {
                 belly_radius_px: r.min(6.0),
                 length_px: (r * 1.8).max(4.0),
@@ -51,6 +173,10 @@ impl BristleProfile {
                 friction: 0.45,
                 split_threshold: 0.20,
                 sub_tuft_count: 3,
+                hair_kind: BrushHairKind::GouXian,
+                rebound_speed: 0.92,
+                water_capacity_mul: 0.65,
+                tip_sharpness: 0.95,
             }
         } else if lower.contains("kubi") || lower.contains("feibai") || lower.contains("dry") {
             Self {
@@ -60,6 +186,10 @@ impl BristleProfile {
                 friction: 0.72,
                 split_threshold: 0.62,
                 sub_tuft_count: 7,
+                hair_kind: BrushHairKind::KuBi,
+                rebound_speed: 0.72,
+                water_capacity_mul: 0.75,
+                tip_sharpness: 0.76,
             }
         } else {
             Self {
@@ -69,6 +199,10 @@ impl BristleProfile {
                 friction: 0.62,
                 split_threshold: 0.38,
                 sub_tuft_count: 5,
+                hair_kind: BrushHairKind::Standard,
+                rebound_speed: 0.65,
+                water_capacity_mul: 1.0,
+                tip_sharpness: 0.72,
             }
         }
     }
@@ -108,6 +242,25 @@ pub struct StrokeSamplePoint {
     /// V4.8 可选采样时间戳（毫秒）。提供有效递增 `time_ms` 时按真实物理速度驱动 `speed_dynamics`；
     /// 缺失时自动由压感 `pressure` 与驻笔 `dwell` 反推隐含速度，防止重按弯笔误触发平行空心飞白。
     pub time_ms: Option<f32>,
+    /// V6.0 书法停笔物理时长（毫秒，可选）：驱动毛细持续浸润与墨晕自然扩张。
+    pub dwell_ms: Option<f32>,
+    /// V6.0 显式三维笔根离纸高度（归一化至笔毫长度 L：<=0 全按铺毫，0..1 部分接触，>=1 悬空离纸不落墨）。
+    pub z: Option<f32>,
+}
+
+impl StrokeSamplePoint {
+    /// 综合归一化驻笔权重 `dwell` 与物理停笔时长 `dwell_ms`（ms）返回有效驻笔强度 `0..=1.25`。
+    #[inline]
+    pub fn effective_dwell(&self) -> f32 {
+        let base = self.dwell.clamp(0.0, 1.0);
+        match self.dwell_ms {
+            Some(ms) if ms > 0.0 => {
+                let cap = 1.0 - libm::expf(-ms.min(2000.0) / 240.0);
+                base.max(cap * 1.15)
+            }
+            _ => base,
+        }
+    }
 }
 
 impl Default for StrokeSamplePoint {
@@ -124,6 +277,8 @@ impl Default for StrokeSamplePoint {
             nib_angle_deg: None,
             dwell: 0.0,
             time_ms: None,
+            dwell_ms: None,
+            z: None,
         }
     }
 }
@@ -188,6 +343,8 @@ pub enum EntryStyle {
     LuFeng,
     /// Calligraphy V4.5：45° 切锋斜入（平直斜切刃口，晋唐行楷/魏碑圭角方笔）
     QieFeng,
+    /// V6.0 汉隶蚕头起笔（逆锋重顿成饱满圆厚蚕首）
+    CanTou,
 }
 
 impl EntryStyle {
@@ -196,6 +353,7 @@ impl EntryStyle {
             Some("cang_feng" | "cangfeng" | "hidden" | "藏锋") => Self::CangFeng,
             Some("lu_feng" | "lufeng" | "exposed" | "露锋") => Self::LuFeng,
             Some("qie_feng" | "qiefeng" | "chisel" | "切锋") => Self::QieFeng,
+            Some("can_tou" | "cantou" | "silkworm" | "蚕头") => Self::CanTou,
             _ => Self::Default,
         }
     }
@@ -212,6 +370,10 @@ pub enum ExitStyle {
     XuanZhen,
     /// Calligraphy V4.5：垂露竖（末段微顿回蓄成饱满露珠）
     ChuiLu,
+    /// V6.0 汉隶燕尾波磔（末段重按铺开后斜挑出锋如燕尾）
+    YanWei,
+    /// V6.0 篆书玉筋圆收（收笔均匀圆润无波磔尖锋）
+    ZhuanRound,
 }
 
 impl ExitStyle {
@@ -221,6 +383,8 @@ impl ExitStyle {
             Some("chu_feng" | "chufeng" | "flick" | "出锋") => Self::ChuFeng,
             Some("xuan_zhen" | "xuanzhen" | "needle" | "悬针") => Self::XuanZhen,
             Some("chui_lu" | "chuilu" | "dewdrop" | "垂露") => Self::ChuiLu,
+            Some("yan_wei" | "yanwei" | "swallowtail" | "燕尾") => Self::YanWei,
+            Some("zhuan_round" | "zhuan" | "seal" | "篆圆") => Self::ZhuanRound,
             _ => Self::Default,
         }
     }
@@ -233,6 +397,8 @@ pub enum CornerStyle {
     Round,
     SquareChisel,
     Auto,
+    /// V6.0 篆书均匀圆转（抑制折角棱角，全程玉筋等粗）
+    ZhuanUniform,
 }
 
 impl CornerStyle {
@@ -241,8 +407,94 @@ impl CornerStyle {
             Some("square_chisel" | "square" | "chisel" | "fangzhe" | "方折") => {
                 Self::SquareChisel
             }
+            Some("zhuan_uniform" | "zhuan" | "seal" | "篆圆转") => Self::ZhuanUniform,
             Some("auto" | "自动") => Self::Auto,
             _ => Self::Round,
+        }
+    }
+}
+
+/// V6.0 传统书法用锋姿态（中锋 / 侧锋 / 绞锋）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeMode {
+    #[default]
+    Default,
+    /// 中锋行笔：笔锋居中、两边齐平、墨脊饱满（篆隶颜欧主笔）
+    ZhongFeng,
+    /// 侧锋取妍：笔锋偏侧、一侧峻利一侧毛糙（魏碑/米芾/行草刷字）
+    CeFeng,
+    /// 绞锋使转：增强笔毫扭转张力与行进节律（狂草/王铎）
+    JiaoFeng,
+}
+
+impl EdgeMode {
+    pub fn parse(s: Option<&str>) -> Self {
+        match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("zhong_feng" | "zhongfeng" | "center" | "中锋") => Self::ZhongFeng,
+            Some("ce_feng" | "cefeng" | "side" | "侧锋") => Self::CeFeng,
+            Some("jiao_feng" | "jiaofeng" | "twisted" | "绞锋") => Self::JiaoFeng,
+            _ => Self::Default,
+        }
+    }
+}
+
+/// V6.0 声明式力度/速度变化曲线（支持传统书法命名曲线或自定义控制点数组）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StrokeCurve {
+    /// 命名预设：`uniform` / `press_lift_press`（起按行提收顿）/ `taper_in` / `taper_out` /
+    /// `wave_three_turns`（一波三折）/ `slow_fast_slow`（慢起疾行慢收）/ `fast_flick`（疾扫出锋）/ `hesitant_heavy`（涩行屋漏）
+    Named(String),
+    /// 自定义采样控制点（沿笔程 u∈[0,1] 等距分布，分段线性平滑插值，值域 0.05..2.5）
+    ControlPoints(Vec<f32>),
+}
+
+impl StrokeCurve {
+    /// 在归一化笔程 `u ∈ [0, 1]` 处评估曲线倍率/值。
+    pub fn sample(&self, u: f32) -> f32 {
+        let u = u.clamp(0.0, 1.0);
+        match self {
+            Self::ControlPoints(pts) => {
+                if pts.is_empty() {
+                    return 1.0;
+                }
+                if pts.len() == 1 {
+                    return pts[0].clamp(0.05, 2.5);
+                }
+                let scaled = u * (pts.len() - 1) as f32;
+                let idx = (scaled.floor() as usize).min(pts.len() - 2);
+                let frac = scaled - idx as f32;
+                let s = frac * frac * (3.0 - 2.0 * frac);
+                (pts[idx] + (pts[idx + 1] - pts[idx]) * s).clamp(0.05, 2.5)
+            }
+            Self::Named(name) => {
+                let lower = name.trim().to_ascii_lowercase();
+                match lower.as_str() {
+                    "press_lift_press" | "起按行提收顿" => {
+                        // 起笔按重(1.18) -> 中段轻提(0.78) -> 收笔顿蓄(1.16)
+                        1.18 - 0.40 * libm::sinf(u * core::f32::consts::PI)
+                    }
+                    "taper_in" | "轻入渐重" => 0.35 + 0.80 * smoothstep(0.0, 0.75, u),
+                    "taper_out" | "重入渐轻" => 1.15 - 0.85 * smoothstep(0.25, 1.0, u),
+                    "wave_three_turns" | "一波三折" => {
+                        1.0 + 0.24 * libm::sinf(u * core::f32::consts::PI * 3.0)
+                    }
+                    "slow_fast_slow" | "慢起疾行慢收" => {
+                        // 速度倍率：起收慢(0.45)，中段疾(1.65)
+                        0.45 + 1.20 * libm::sinf(u * core::f32::consts::PI)
+                    }
+                    "fast_flick" | "疾扫出锋" => {
+                        // 起笔稳(0.70)，后段骤疾甩锋(2.10)
+                        0.70 + 1.40 * smoothstep(0.35, 1.0, u)
+                    }
+                    "hesitant_heavy" | "涩行屋漏" => {
+                        // 慢行涩进并带微颤节奏(0.32..0.52)
+                        0.42 + 0.10 * libm::sinf(u * core::f32::consts::PI * 5.0)
+                    }
+                    _ => 1.0,
+                }
+            }
         }
     }
 }
@@ -496,6 +748,16 @@ pub struct BristleRasterConfig {
     pub cun_ca: CunCaConfig,
     /// V5.0 P1-3b 松烟老墨岁月暖褐氧化色温（0..1，默认 0.0）。
     pub aged_warmth: f32,
+    /// V6.0 显式用锋姿态（默认 `Default`，可选 `ZhongFeng` / `CeFeng` / `JiaoFeng`）。
+    pub edge_mode: EdgeMode,
+    /// V6.0 跨笔画笔势延续（继承上一笔末端的 `tip_torsion` 与干笔散锋记忆，并在本笔结束时写回）。
+    pub stroke_carryover: bool,
+    /// V6.0 藏锋逆入/回锋微钩轨迹（在起/收笔自动注入 2–4px 真实折回路径）。
+    pub micro_reverse_hook: bool,
+    /// V6.0 声明式整笔力度变化曲线（自动调制各采样点压感）。
+    pub pressure_curve: Option<StrokeCurve>,
+    /// V6.0 声明式整笔速度变化曲线（未显式提供 `time_ms` 时自动合成物理时间戳驱动疾徐飞白/屋漏痕）。
+    pub speed_curve: Option<StrokeCurve>,
 }
 
 #[inline]
@@ -597,11 +859,118 @@ pub fn resample_elastic_spline(
                 nib_angle_deg: lerp_opt(a.nib_angle_deg, b.nib_angle_deg, t),
                 dwell,
                 time_ms: lerp_opt(a.time_ms, b.time_ms, t),
+                dwell_ms: lerp_opt(a.dwell_ms, b.dwell_ms, t),
+                z: lerp_opt(a.z, b.z, t),
             });
         }
     }
     out.push(points[n - 1]);
     out
+}
+
+/// V6.0 藏锋/蚕头逆锋起笔与回锋微钩轨迹注入：在首尾自动插入 2–4px 物理折回路径，还原真实逆入平出与回锋收束。
+pub fn apply_micro_reverse_hook(
+    points: &[StrokeSamplePoint],
+    entry_style: EntryStyle,
+    exit_style: ExitStyle,
+    radius_px: f32,
+) -> Vec<StrokeSamplePoint> {
+    if points.len() < 2 {
+        return points.to_vec();
+    }
+    let need_entry = matches!(entry_style, EntryStyle::CangFeng | EntryStyle::CanTou);
+    let need_exit = matches!(exit_style, ExitStyle::HuiFeng);
+    if !need_entry && !need_exit {
+        return points.to_vec();
+    }
+    let hook_len = (radius_px * 0.42).clamp(2.0, 5.5);
+    let mut out = Vec::with_capacity(points.len() + 2);
+    if need_entry {
+        let p0 = points[0];
+        let p1 = points[1];
+        let dx = p1.x - p0.x;
+        let dy = p1.y - p0.y;
+        let d = (dx * dx + dy * dy).sqrt();
+        if d > 1e-3 {
+            let ux = dx / d;
+            let uy = dy / d;
+            let mut pre = p0;
+            // 逆锋轻触（沿行进反方向偏上微回）
+            pre.x = p0.x - ux * hook_len - uy * (hook_len * 0.22);
+            pre.y = p0.y - uy * hook_len + ux * (hook_len * 0.22);
+            pre.pressure = (p0.pressure * 0.52).clamp(0.12, 0.48);
+            pre.dwell = pre.dwell.max(0.18);
+            out.push(pre);
+        }
+    }
+    out.extend_from_slice(points);
+    if need_exit {
+        let pn = points[points.len() - 1];
+        let pm = points[points.len() - 2];
+        let dx = pn.x - pm.x;
+        let dy = pn.y - pm.y;
+        let d = (dx * dx + dy * dy).sqrt();
+        if d > 1e-3 {
+            let ux = dx / d;
+            let uy = dy / d;
+            let mut post = pn;
+            post.x = pn.x - ux * (hook_len * 0.85) + uy * (hook_len * 0.18);
+            post.y = pn.y - uy * (hook_len * 0.85) - ux * (hook_len * 0.18);
+            post.pressure = (pn.pressure * 0.45).clamp(0.10, 0.42);
+            out.push(post);
+        }
+    }
+    out
+}
+
+/// V6.0 行草自然游丝牵丝生成器：根据上一笔终点/切向与本笔起点/切向，生成 0.8–1.8px 细劲弧线映带。
+pub fn synthesize_qiansi_points(
+    prev_end: [f32; 2],
+    prev_dir: [f32; 2],
+    next_start: [f32; 2],
+    next_dir: [f32; 2],
+    base_width_px: f32,
+) -> Vec<StrokeSamplePoint> {
+    let dx = next_start[0] - prev_end[0];
+    let dy = next_start[1] - prev_end[1];
+    let dist = (dx * dx + dy * dy).sqrt();
+    if !(2.0..=260.0).contains(&dist) {
+        return Vec::new();
+    }
+    let handle = (dist * 0.32).clamp(3.0, 56.0);
+    let c1 = [
+        prev_end[0] + prev_dir[0] * handle,
+        prev_end[1] + prev_dir[1] * handle,
+    ];
+    let c2 = [
+        next_start[0] - next_dir[0] * handle,
+        next_start[1] - next_dir[1] * handle,
+    ];
+    let segs = ((dist / 9.0).ceil() as usize).clamp(4, 14);
+    let w_hair = (base_width_px * 0.14).clamp(0.85, 1.85);
+    let mut pts = Vec::with_capacity(segs);
+    for i in 0..segs {
+        let t = i as f32 / segs as f32;
+        let omt = 1.0 - t;
+        let x = omt * omt * omt * prev_end[0]
+            + 3.0 * omt * omt * t * c1[0]
+            + 3.0 * omt * t * t * c2[0]
+            + t * t * t * next_start[0];
+        let y = omt * omt * omt * prev_end[1]
+            + 3.0 * omt * omt * t * c1[1]
+            + 3.0 * omt * t * t * c2[1]
+            + t * t * t * next_start[1];
+        // 中段最细，起落稍承接
+        let mid_thin = 1.0 - 0.35 * libm::sinf(t * core::f32::consts::PI);
+        pts.push(StrokeSamplePoint {
+            x,
+            y,
+            pressure: (0.17 * mid_thin).clamp(0.10, 0.24),
+            width: Some((w_hair * mid_thin).max(0.75)),
+            ..StrokeSamplePoint::default()
+        });
+    }
+    pts
 }
 
 pub fn rasterize_stroke_buffer(
@@ -613,13 +982,73 @@ pub fn rasterize_stroke_buffer(
         return StrokeDepositBuffer::new(PixelRect::empty(), &cfg.pigment);
     }
 
-    let resampled_owned: Vec<StrokeSamplePoint>;
-    let points: &[StrokeSamplePoint] = if cfg.spline_tension > 1e-3 && raw_points.len() >= 3 {
-        resampled_owned =
-            resample_elastic_spline(raw_points, cfg.spline_tension, cfg.corner_angle_deg);
-        &resampled_owned
+    let hooked_owned: Vec<StrokeSamplePoint>;
+    let base_points: &[StrokeSamplePoint] = if cfg.micro_reverse_hook && raw_points.len() >= 2 {
+        hooked_owned = apply_micro_reverse_hook(
+            raw_points,
+            cfg.entry_style,
+            cfg.exit_style,
+            cfg.profile.belly_radius_px,
+        );
+        &hooked_owned
     } else {
         raw_points
+    };
+    let resampled_owned: Vec<StrokeSamplePoint>;
+    let points: &[StrokeSamplePoint] = if cfg.spline_tension > 1e-3 && base_points.len() >= 3 {
+        resampled_owned =
+            resample_elastic_spline(base_points, cfg.spline_tension, cfg.corner_angle_deg);
+        &resampled_owned
+    } else {
+        base_points
+    };
+
+    let curved_owned: Vec<StrokeSamplePoint>;
+    let points: &[StrokeSamplePoint] = if cfg.pressure_curve.is_some() || cfg.speed_curve.is_some()
+    {
+        let mut pts = points.to_vec();
+        let total_arc: f32 = pts
+            .windows(2)
+            .map(|w| {
+                let dx = w[1].x - w[0].x;
+                let dy = w[1].y - w[0].y;
+                (dx * dx + dy * dy).sqrt()
+            })
+            .sum::<f32>()
+            .max(1.0);
+        let has_explicit_time = pts.len() >= 2
+            && pts.windows(2).any(
+                |w| matches!((w[0].time_ms, w[1].time_ms), (Some(a), Some(b)) if b > a + 1e-4),
+            );
+        let mut arc = 0.0f32;
+        let mut t_ms = 0.0f32;
+        for i in 0..pts.len() {
+            if i > 0 {
+                let dx = pts[i].x - pts[i - 1].x;
+                let dy = pts[i].y - pts[i - 1].y;
+                let seg = (dx * dx + dy * dy).sqrt();
+                arc += seg;
+                if !has_explicit_time {
+                    if let Some(ref sc) = cfg.speed_curve {
+                        let u_mid = ((arc - seg * 0.5) / total_arc).clamp(0.0, 1.0);
+                        // 基准运笔速率 ~0.45 px/ms，乘以速度曲线倍率
+                        let spd = (0.45 * sc.sample(u_mid)).clamp(0.04, 4.0);
+                        t_ms += seg / spd;
+                    }
+                }
+            }
+            let u = (arc / total_arc).clamp(0.0, 1.0);
+            if let Some(ref pc) = cfg.pressure_curve {
+                pts[i].pressure = (pts[i].pressure * pc.sample(u)).clamp(0.04, 1.0);
+            }
+            if !has_explicit_time && cfg.speed_curve.is_some() {
+                pts[i].time_ms = Some(t_ms);
+            }
+        }
+        curved_owned = pts;
+        &curved_owned
+    } else {
+        points
     };
 
     let mut min_x = f32::INFINITY;
@@ -632,7 +1061,7 @@ pub fn rasterize_stroke_buffer(
         min_y = min_y.min(pt.y);
         max_x = max_x.max(pt.x);
         max_y = max_y.max(pt.y);
-        let dwell_mul = 1.0 + pt.dwell.clamp(0.0, 1.0) * 0.45;
+        let dwell_mul = 1.0 + pt.effective_dwell().clamp(0.0, 1.25) * 0.45;
         if let Some(w) = pt.width {
             max_r = max_r.max(w * 0.5 * dwell_mul);
         }
@@ -700,7 +1129,11 @@ pub fn rasterize_stroke_buffer(
         corner_chisel_pos: [p0.x, p0.y],
         corner_chisel_outer: [0.707_106_77, -0.707_106_77],
         prev_w_contact: 0.0,
-        tip_torsion: 0.0,
+        tip_torsion: if cfg.stroke_carryover && reservoir.carryover.valid {
+            reservoir.carryover.tip_torsion.clamp(-0.85, 0.85)
+        } else {
+            0.0
+        },
     };
     let entry_rad = cfg.entry_angle_deg.clamp(5.0, 85.0).to_radians();
     let (entry_bcos, entry_bsin) = (libm::cosf(entry_rad), libm::sinf(entry_rad));
@@ -717,7 +1150,13 @@ pub fn rasterize_stroke_buffer(
     let mut prev_dir = init_dir;
     let mut step_counter = 0u64;
     let mut travel_px = 0.0f32;
-    let splay_boost = cfg.splay_boost.clamp(0.0, 1.0);
+    let splay_boost = (cfg.splay_boost.clamp(0.0, 1.0)
+        + if cfg.stroke_carryover {
+            reservoir.carryover.splay_accum.clamp(0.0, 0.65) * 0.45
+        } else {
+            0.0
+        })
+    .clamp(0.0, 1.0);
     let crisp_tip = cfg.crisp_tip_edge.clamp(0.0, 1.0);
     let pivot_flare_cfg = cfg.corner_pivot_flare.clamp(0.0, 1.0);
     let nib_ar_cfg = cfg.nib_aspect_ratio.clamp(0.10, 1.0);
@@ -778,10 +1217,15 @@ pub fn rasterize_stroke_buffer(
                       res: &mut BrushReservoirState,
                       out: &mut StrokeDepositBuffer| {
         let p = pt.pressure.clamp(0.04, 1.0);
-        let dwell = pt.dwell.clamp(0.0, 1.0);
-        let dwell_w_mul = 1.0 + dwell * 0.45;
-        let dwell_ink_mul = 1.0 + dwell * 0.18;
-        let dwell_water_mul = 1.0 + dwell * 0.18;
+        let dwell = pt.effective_dwell().clamp(0.0, 1.25);
+        let dwell_ms_extra = pt
+            .dwell_ms
+            .filter(|ms| *ms > 0.0)
+            .map(|ms| (1.0 - libm::expf(-ms.min(2000.0) / 280.0)) * 0.35)
+            .unwrap_or(0.0);
+        let dwell_w_mul = 1.0 + dwell * 0.45 + dwell_ms_extra * 0.28;
+        let dwell_ink_mul = 1.0 + dwell * 0.18 + dwell_ms_extra * 0.20;
+        let dwell_water_mul = 1.0 + dwell * 0.18 + dwell_ms_extra * 0.55;
 
         let l = cfg.profile.length_px.max(2.0);
         let stiff = cfg.profile.stiffness.clamp(0.05, 0.98);
@@ -796,8 +1240,34 @@ pub fn rasterize_stroke_buffer(
         let eff_nib_angle = pt.nib_angle_deg.or(cfg.nib_angle_deg);
         let use_chisel_or_asym = has_asym || eff_nib_angle.is_some() || nib_ar_cfg < 0.99;
 
-        let z = l * (1.0 - libm::powf(p, 0.85));
-        let w_factor = ((l - z) / l * (1.2 - 0.45 * stiff)).clamp(0.08, 1.0);
+        let prev_z_norm = (st.root_pos[2] / l).clamp(0.0, 1.5);
+        let z_norm = match pt.z {
+            Some(zn) => zn.clamp(0.0, 1.5),
+            None => (1.0 - libm::powf(p, 0.85)).clamp(0.0, 1.0),
+        };
+        let z = l * z_norm;
+        let vz = (z_norm - prev_z_norm) / (dt_ms.max(1.0) * 0.001);
+        // 显式 3D 悬空离纸（z >= 0.995）：仅推进笔根/笔尖与回弹调锋，不落墨
+        if pt.z.is_some() && z_norm >= 0.995 {
+            st.root_pos = [pt.x, pt.y, z];
+            let reb = cfg.profile.rebound_speed.clamp(0.1, 1.0);
+            st.tip_pos[0] += (pt.x - st.tip_pos[0]) * (0.35 + 0.50 * reb);
+            st.tip_pos[1] += (pt.y - st.tip_pos[1]) * (0.35 + 0.50 * reb);
+            st.tip_torsion *= 1.0 - 0.45 * reb;
+            return;
+        }
+        let (vz_plunge, vz_lift) = if pt.z.is_some() {
+            ((-vz * 0.08).clamp(0.0, 0.26), (vz * 0.08).clamp(0.0, 0.35))
+        } else {
+            (0.0, 0.0)
+        };
+        let z_contact = (1.0 - z_norm).clamp(0.0, 1.0);
+        let w_factor = if pt.z.is_some() {
+            (z_contact * (1.2 - 0.45 * stiff) * (1.0 + vz_plunge * 0.45 - vz_lift * 0.35))
+                .clamp(0.08, 1.08)
+        } else {
+            (z_contact * (1.2 - 0.45 * stiff)).clamp(0.08, 1.0)
+        };
         let stroke_u = (cur_travel / total_stroke_len).clamp(0.0, 1.0);
         let entry_ramp = (0.5 * l).clamp(2.0, 12.0);
         let entry_env = smoothstep(0.0, entry_ramp, cur_travel);
@@ -828,6 +1298,17 @@ pub fn rasterize_stroke_buffer(
                         callig_square_boost = callig_square_boost.max(0.72 * (1.0 - phase * 0.60));
                         callig_ink_boost *= 1.0 + 0.10 * (1.0 - phase);
                         0.96 + 0.10 * (1.0 - phase)
+                    } else {
+                        1.0
+                    }
+                }
+                EntryStyle::CanTou => {
+                    // V6.0 汉隶蚕头：起笔前 20% 逆锋重按成饱满圆润蚕首并蓄墨
+                    if stroke_u < 0.20 {
+                        let phase = (stroke_u / 0.20).clamp(0.0, 1.0);
+                        let bulb = libm::sinf(phase * core::f32::consts::PI);
+                        callig_ink_boost *= 1.0 + 0.16 * bulb;
+                        1.04 + 0.34 * bulb
                     } else {
                         1.0
                     }
@@ -886,6 +1367,30 @@ pub fn rasterize_stroke_buffer(
                         1.0
                     }
                 }
+                ExitStyle::YanWei => {
+                    // V6.0 汉隶燕尾波磔：72%..89% 铺毫放宽至 1.42x，89%..100% 斜挑锐收出锋
+                    if stroke_u > 0.72 && stroke_u <= 0.89 {
+                        let phase = ((stroke_u - 0.72) / 0.17).clamp(0.0, 1.0);
+                        let swell = smoothstep(0.0, 1.0, phase);
+                        callig_ink_boost *= 1.0 + 0.14 * swell;
+                        1.0 + 0.42 * swell
+                    } else if stroke_u > 0.89 {
+                        let flick = ((stroke_u - 0.89) / 0.11).clamp(0.0, 1.0);
+                        chufeng_elong = flick * 1.05;
+                        (1.42 * (1.0 - 0.84 * flick)).max(0.20)
+                    } else {
+                        1.0
+                    }
+                }
+                ExitStyle::ZhuanRound => {
+                    // V6.0 篆书玉筋圆收：全程等粗，末 8% 均匀圆润收束
+                    if stroke_u > 0.92 {
+                        let tuck = ((stroke_u - 0.92) / 0.08).clamp(0.0, 1.0);
+                        1.0 - 0.10 * tuck
+                    } else {
+                        1.0
+                    }
+                }
                 ExitStyle::Default => {
                     if is_perp_mode {
                         1.0 - 0.08 * smoothstep(0.95, 1.0, stroke_u)
@@ -909,7 +1414,7 @@ pub fn rasterize_stroke_buffer(
             } else {
                 1.0
             };
-            (em * xm * waist).clamp(0.08, 1.22)
+            (em * xm * waist).clamp(0.08, 1.46)
         };
 
         let max_bend =
@@ -927,7 +1432,7 @@ pub fn rasterize_stroke_buffer(
         let chisel_thresh = match cfg.corner_style {
             CornerStyle::SquareChisel => 0.766, // > 40°
             CornerStyle::Auto => 0.5736,        // > 55°
-            CornerStyle::Round => -2.0,
+            CornerStyle::Round | CornerStyle::ZhuanUniform => -2.0,
         };
         if turn_cos < chisel_thresh {
             let ox_raw = prev_seg_dir[0] - move_dir[0];
@@ -947,7 +1452,13 @@ pub fn rasterize_stroke_buffer(
         // - 提笔轻按（p < 0.38）自动触发「提笔调锋」，扭力快速回正恢复中锋聚毫。
         let turn_cross = prev_seg_dir[0] * move_dir[1] - prev_seg_dir[1] * move_dir[0];
         if turn_cross.abs() > 0.08 {
-            st.tip_torsion = (st.tip_torsion * 0.65 + turn_cross * 0.52).clamp(-0.85, 0.85);
+            let edge_t_mul = match cfg.edge_mode {
+                EdgeMode::ZhongFeng => 0.50,
+                EdgeMode::JiaoFeng => 1.45,
+                _ => 1.0,
+            };
+            st.tip_torsion =
+                (st.tip_torsion * 0.65 + turn_cross * 0.52 * edge_t_mul).clamp(-0.85, 0.85);
         } else if step_len > 0.0 {
             let realign_rate = if p < 0.38 { 0.22 } else { 0.65 };
             st.tip_torsion *= libm::expf(-step_len / (realign_rate * l).max(2.2));
@@ -1011,7 +1522,13 @@ pub fn rasterize_stroke_buffer(
         st.twist_rad = libm::atan2f(move_dir[1], move_dir[0]);
 
         let eff_drain_len = step_len
-            * (cfg.depletion_scale.clamp(0.0, 4.0) / cfg.reservoir_capacity.clamp(0.1, 10.0));
+            * (cfg.depletion_scale.clamp(0.0, 4.0)
+                / (if cfg.stateless_stroke {
+                    cfg.reservoir_capacity
+                } else {
+                    cfg.reservoir_capacity * cfg.profile.water_capacity_mul
+                })
+                .clamp(0.1, 10.0));
         let (mut tip_ink, mut belly_ink, mut water_load) =
             res.deplete_step(eff_drain_len, w_contact * 2.0, cfg.paper.absorb_rate);
         if cfg.stateless_stroke {
@@ -1226,7 +1743,14 @@ pub fn rasterize_stroke_buffer(
         let rw = out.rect.width();
         let inv_major = 1.0 / r_major.max(0.5);
         let inv_perp = 1.0 / r_perp.max(0.5);
-        let feather = cfg.asymmetric_feather.clamp(0.0, 1.0);
+        let feather = match cfg.edge_mode {
+            EdgeMode::ZhongFeng => (cfg.asymmetric_feather * 0.25).clamp(0.0, 0.25),
+            EdgeMode::CeFeng => cfg.asymmetric_feather.max(0.58).clamp(0.0, 1.0),
+            EdgeMode::JiaoFeng => {
+                (cfg.asymmetric_feather + 0.18 * st.tip_torsion.abs()).clamp(0.0, 1.0)
+            }
+            EdgeMode::Default => cfg.asymmetric_feather.clamp(0.0, 1.0),
+        };
         let squareness = (st.corner_flare * (0.75 + 0.55 * pivot_flare_cfg))
             .max(callig_square_boost)
             .max(st.corner_chisel * 0.90)
@@ -1997,6 +2521,8 @@ pub fn rasterize_stroke_buffer(
                     nib_angle_deg: lerp_opt(a.nib_angle_deg, b.nib_angle_deg, t),
                     dwell: a.dwell + (b.dwell - a.dwell) * t,
                     time_ms: lerp_opt(a.time_ms, b.time_ms, t),
+                    dwell_ms: lerp_opt(a.dwell_ms, b.dwell_ms, t),
+                    z: lerp_opt(a.z, b.z, t),
                 };
                 let tc = if s == 0 { turn_cos } else { 1.0 };
                 let pdir = if s == 0 { prev_dir } else { cur_dir };
@@ -2057,6 +2583,14 @@ pub fn rasterize_stroke_buffer(
         }
     }
 
+    if cfg.stroke_carryover {
+        if let Some(last) = points.last() {
+            reservoir.carryover.tip_torsion = (state.tip_torsion * 0.72).clamp(-0.85, 0.85);
+            reservoir.carryover.last_end_pos = [last.x, last.y];
+            reservoir.carryover.last_dir = prev_dir;
+            reservoir.carryover.valid = true;
+        }
+    }
     let _ = step_counter;
     buf
 }
