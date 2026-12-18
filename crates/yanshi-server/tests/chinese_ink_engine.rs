@@ -3673,3 +3673,190 @@ fn v6_e2e_calligraphy_sheet_grid_dual_seal_and_6dof_stroke() {
     assert_eq!(seal["companion_seal"]["ok"], json!(true));
     assert_eq!(seal["companion_seal"]["seal_style"], json!("zhuwen"));
 }
+
+/// V6.3 E2E：验证 V6.0/V6.1 书法参数与 6-DoF 轨迹点的 Atom 持久化、`dip_ink(reshape_tip=false)` 持久化、
+/// `with_synced_world` 冷重放完整保留跨笔锋势 `carryover`（不因 undo/redo 丢失扭力/散锋/里程），
+/// 以及 `export_timelapse(live_wet_bloom=true)` 全链路一致性。
+#[test]
+fn v63_atom_persistence_carryover_replay_and_timelapse_parity() {
+    let (mut ws, doc_id) = setup_doc(400, 400, json!({"r": 248, "g": 244, "b": 234, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "L_v63", "name": "V63书法", "paper_type": "xuan_raw" }),
+    )
+    .expect("create L_v63");
+
+    // 1. 首次蘸墨（reshape_tip: true）
+    let dip1 = call_tool(
+        &mut ws,
+        &doc_id,
+        "dip_ink",
+        &json!({
+            "brush_slot": "slot_v63",
+            "water_load": 0.30,
+            "belly_ink": 0.55,
+            "tip_ink": 0.88,
+            "reshape_tip": true
+        }),
+    )
+    .expect("dip1");
+    assert_eq!(dip1["ok"], json!(true));
+
+    // 2. 第一笔 6-DoF 绞锋运笔，累积 tip_torsion 与 splay_accum
+    let s1 = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_v63",
+            "brush": "shufa_langhao",
+            "brush_slot": "slot_v63",
+            "use_reservoir": true,
+            "bristle_physics": true,
+            "edge_mode": "jiao_feng",
+            "stroke_carryover": true,
+            "micro_reverse_hook": true,
+            "qiansi_connect": true,
+            "pressure_curve": "press_lift_press",
+            "speed_curve": [0.6, 1.5, 0.7],
+            "size": 16.0,
+            "points": [
+                {"x": 80.0, "y": 100.0, "pressure": 0.75, "z": 0.20, "roll_deg": 10.0, "dwell_ms": 90.0},
+                {"x": 190.0, "y": 115.0, "pressure": 0.78, "z": 0.16, "roll_deg": 55.0},
+                {"x": 280.0, "y": 105.0, "pressure": 0.70, "z": 0.24, "roll_deg": -25.0}
+            ],
+            "wait_for_render": true
+        }),
+    )
+    .expect("s1");
+    assert_eq!(s1["ok"], json!(true));
+    let travel_after_s1 = s1["reservoir_remaining"]["total_travel_px"]
+        .as_f64()
+        .unwrap_or(0.0);
+    assert!(travel_after_s1 > 100.0, "s1 travel_px should accumulate");
+
+    // 检查 ImportImage Atom 持久化了全部 V6.0/V6.1 字段与 carryover 状态
+    {
+        let doc = ws.document(&doc_id).expect("doc");
+        let import_atom = doc
+            .log()
+            .atoms()
+            .iter()
+            .rev()
+            .find(|a| a.kind == yanshi_core::AtomKind::ImportImage)
+            .expect("import atom");
+        let meta = &import_atom.payload["source"]["v4_physics_stroke"];
+        assert_eq!(meta["edge_mode"], json!("jiao_feng"));
+        assert_eq!(meta["stroke_carryover"], json!(true));
+        assert_eq!(meta["micro_reverse_hook"], json!(true));
+        assert_eq!(meta["qiansi_connect"], json!(true));
+        assert_eq!(meta["pressure_curve"], json!("press_lift_press"));
+        let sc_arr = meta["speed_curve"].as_array().expect("speed_curve array");
+        assert_eq!(sc_arr.len(), 3);
+        assert!((sc_arr[0].as_f64().unwrap() - 0.6).abs() < 1e-5);
+        assert!((sc_arr[1].as_f64().unwrap() - 1.5).abs() < 1e-5);
+        assert!((sc_arr[2].as_f64().unwrap() - 0.7).abs() < 1e-5);
+        let res_after = &import_atom.payload["source"]["v4_physics_reservoir_after"];
+        assert_eq!(res_after["carryover"]["valid"], json!(true));
+        assert!(res_after["total_travel_px"].as_f64().unwrap_or(0.0) > 100.0);
+    }
+
+    // 3. 写入一笔临时蘸墨并立即 undo_last，触发 with_synced_world 冷重放（restore_reservoir）
+    let dip_temp = call_tool(
+        &mut ws,
+        &doc_id,
+        "dip_ink",
+        &json!({
+            "brush_slot": "slot_v63",
+            "water_load": 0.85,
+            "belly_ink": 0.70,
+            "tip_ink": 0.95,
+            "reshape_tip": false
+        }),
+    )
+    .expect("dip_temp");
+    assert_eq!(dip_temp["ok"], json!(true));
+    // 验证 AtomKind::DipInk 持久化了 reshape_tip=false，并精准撤销该蘸墨原子以触发 with_synced_world 冷重放
+    let dip_temp_id = {
+        let doc = ws.document(&doc_id).expect("doc");
+        let dip_atom = doc
+            .log()
+            .atoms()
+            .iter()
+            .rev()
+            .find(|a| a.kind == yanshi_core::AtomKind::DipInk)
+            .expect("dip atom");
+        assert_eq!(dip_atom.payload["reshape_tip"], json!(false));
+        dip_atom.id.to_string()
+    };
+
+    let rev = call_tool(
+        &mut ws,
+        &doc_id,
+        "revert",
+        &json!({ "atom_id": dip_temp_id }),
+    )
+    .expect("revert dip_temp");
+    assert_eq!(rev["ok"], json!(true));
+
+    // 4. 冷重放后紧接第二笔（stroke_carryover + qiansi_connect），验证总里程连续累加而非重置为 0
+    let s2 = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_v63",
+            "brush": "shufa_langhao",
+            "brush_slot": "slot_v63",
+            "use_reservoir": true,
+            "bristle_physics": true,
+            "edge_mode": "jiao_feng",
+            "stroke_carryover": true,
+            "qiansi_connect": true,
+            "size": 16.0,
+            "points": [
+                {"x": 270.0, "y": 135.0, "pressure": 0.72, "z": 0.22, "roll_deg": 15.0},
+                {"x": 268.0, "y": 240.0, "pressure": 0.76, "z": 0.18, "roll_deg": 40.0}
+            ],
+            "wait_for_render": true
+        }),
+    )
+    .expect("s2 after cold replay");
+    assert_eq!(s2["ok"], json!(true));
+    let travel_after_s2 = s2["reservoir_remaining"]["total_travel_px"]
+        .as_f64()
+        .unwrap_or(0.0);
+    assert!(
+        travel_after_s2 > travel_after_s1 + 50.0,
+        "cold replay must preserve total_travel_px & carryover (s1={travel_after_s1}, s2={travel_after_s2})"
+    );
+
+    // 5. 若 ffmpeg 可用，验证 export_timelapse(live_wet_bloom=true) 完整重放 V6.3 笔画无报错
+    if std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let tmp_dir = std::env::temp_dir().join("yanshi_v63_timelapse_test");
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let mp4_path = tmp_dir.join("v63.mp4");
+        let tl = call_tool(
+            &mut ws,
+            &doc_id,
+            "export_timelapse",
+            &json!({
+                "path": mp4_path.to_string_lossy(),
+                "fps": 10,
+                "frame_every": 1,
+                "width": 256,
+                "crf": 23,
+                "live_wet_bloom": true
+            }),
+        )
+        .expect("export_timelapse v63");
+        assert_eq!(tl["ok"], json!(true), "v63 timelapse failed: {tl}");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}

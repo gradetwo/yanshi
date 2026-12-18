@@ -1186,7 +1186,7 @@ fn replay_frames(
 
 fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, atom: &Atom) {
     use yanshi_ink_physics::bristle3d::{
-        CornerStyle, EntryStyle, ExitStyle, InkLoadDirection, NibOrientation,
+        CornerStyle, EdgeMode, EntryStyle, ExitStyle, InkLoadDirection, NibOrientation,
     };
     use yanshi_ink_physics::two_phase_fluid::AdvectionMode;
     use yanshi_ink_physics::xuan_substrate::{InkGlueKind, XuanPaperKind};
@@ -1215,7 +1215,31 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                 .or_else(|| atom.payload.get("alum_strength"))
                 .and_then(Value::as_f64)
                 .unwrap_or(0.95) as f32;
-            if let Some(pts_v) = atom.payload.get("points").and_then(Value::as_array) {
+            if let Some(reg) = atom.payload.get("region").and_then(Value::as_object) {
+                let x = reg.get("x").and_then(Value::as_f64).unwrap_or(0.0) as i32;
+                let y = reg.get("y").and_then(Value::as_f64).unwrap_or(0.0) as i32;
+                let w = reg
+                    .get("w")
+                    .or_else(|| reg.get("width"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as i32;
+                let h = reg
+                    .get("h")
+                    .or_else(|| reg.get("height"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as i32;
+                world.apply_alum_rect(
+                    layer_id,
+                    paper,
+                    yanshi_ink_physics::tile_field::PixelRect {
+                        x0: x,
+                        y0: y,
+                        x1: x + w,
+                        y1: y + h,
+                    },
+                    strength,
+                );
+            } else if let Some(pts_v) = atom.payload.get("points").and_then(Value::as_array) {
                 let mut pts = Vec::with_capacity(pts_v.len());
                 for item in pts_v {
                     if let Some(a) = item.as_array() {
@@ -1598,7 +1622,25 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .get("aged_warmth")
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0) as f32,
-                ..InkStrokeRequest::default()
+                edge_mode: EdgeMode::parse(meta.get("edge_mode").and_then(Value::as_str)),
+                stroke_carryover: meta
+                    .get("stroke_carryover")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                micro_reverse_hook: meta
+                    .get("micro_reverse_hook")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                qiansi_connect: meta
+                    .get("qiansi_connect")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                pressure_curve: crate::tools::tools_chinese_ink_v4::parse_stroke_curve_value(
+                    meta.get("pressure_curve"),
+                ),
+                speed_curve: crate::tools::tools_chinese_ink_v4::parse_stroke_curve_value(
+                    meta.get("speed_curve"),
+                ),
             };
             world.apply_stroke(&req);
         }

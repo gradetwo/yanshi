@@ -675,6 +675,11 @@ impl InkPhysicsWorld {
         self.reservoirs.get(brush_slot)
     }
 
+    /// V6.3 确定性冷重放：直接恢复完整蓄墨器快照（保留跨笔锋势 `carryover` 与累计行笔里程 `total_travel_px`）。
+    pub fn restore_reservoir(&mut self, brush_slot: &str, state: BrushReservoirState) {
+        self.reservoirs.insert(brush_slot.to_string(), state);
+    }
+
     pub fn apply_alum_stroke(
         &mut self,
         layer_id: &str,

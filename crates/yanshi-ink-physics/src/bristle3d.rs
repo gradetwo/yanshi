@@ -442,6 +442,15 @@ impl EdgeMode {
             _ => Self::Default,
         }
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ZhongFeng => "zhong_feng",
+            Self::CeFeng => "ce_feng",
+            Self::JiaoFeng => "jiao_feng",
+            Self::Default => "default",
+        }
+    }
 }
 
 /// V6.0 声明式力度/速度变化曲线（支持传统书法命名曲线或自定义控制点数组）。

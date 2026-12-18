@@ -164,6 +164,13 @@ pub(super) fn parse_cun_ca_value(v: Option<&Value>) -> CunCaConfig {
     CunCaConfig::default()
 }
 
+pub(super) fn parse_stroke_curve_value(
+    v: Option<&Value>,
+) -> Option<yanshi_ink_physics::bristle3d::StrokeCurve> {
+    let val = v?;
+    serde_json::from_value::<yanshi_ink_physics::bristle3d::StrokeCurve>(val.clone()).ok()
+}
+
 fn parse_polygon_2d(v: Option<&Value>) -> Vec<[f32; 2]> {
     let Some(arr) = v.and_then(Value::as_array) else {
         return Vec::new();
@@ -423,18 +430,7 @@ where
                             .and_then(|st| st.get("v4_physics_reservoir_after")),
                     ) {
                         if let Ok(st) = serde_json::from_value::<BrushReservoirState>(rem.clone()) {
-                            let dip = DipInkParams {
-                                brush_slot: slot.to_string(),
-                                water_load: st.water_load,
-                                belly_ink: st.belly_ink,
-                                tip_ink: st.tip_ink,
-                                tip_rgb: st.tip_rgb,
-                                belly_rgb: st.belly_rgb,
-                                pigment_type: st.pigment_id.clone(),
-                                wipe_excess: 0.0,
-                                reshape_tip: true,
-                            };
-                            world.dip_ink(&dip);
+                            world.restore_reservoir(slot, st);
                         }
                     }
                 }
@@ -476,6 +472,7 @@ pub(super) fn write_dip_ink(ctx: &mut ToolContext<'_>, args: &Value) -> Result<V
         "belly_color": format!("#{:02X}{:02X}{:02X}", params.belly_rgb[0], params.belly_rgb[1], params.belly_rgb[2]),
         "pigment_type": pigment.id,
         "wipe_excess": params.wipe_excess,
+        "reshape_tip": params.reshape_tip,
     });
     let commit = ctx.commit(AtomKind::DipInk, payload)?;
     let state = with_synced_world(ctx, |world| world.dip_ink(&params));
@@ -1456,6 +1453,26 @@ fn execute_v4_physics_stroke_inner(
         m.insert("symmetric_wash".into(), json!(symmetric_wash));
         if aged_warmth > 1e-4 {
             m.insert("aged_warmth".into(), json!(aged_warmth));
+        }
+        m.insert("edge_mode".into(), json!(edge_mode.as_str()));
+        if stroke_carryover {
+            m.insert("stroke_carryover".into(), json!(true));
+        }
+        if micro_reverse_hook {
+            m.insert("micro_reverse_hook".into(), json!(true));
+        }
+        if qiansi_connect {
+            m.insert("qiansi_connect".into(), json!(true));
+        }
+        if let Some(ref pc) = req.pressure_curve {
+            if let Ok(v) = serde_json::to_value(pc) {
+                m.insert("pressure_curve".into(), v);
+            }
+        }
+        if let Some(ref sc) = req.speed_curve {
+            if let Ok(v) = serde_json::to_value(sc) {
+                m.insert("speed_curve".into(), v);
+            }
         }
         if cun_ca.is_enabled() {
             let lf_str = match cun_ca.lateral_fade {
