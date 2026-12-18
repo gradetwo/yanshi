@@ -3362,13 +3362,16 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         let structure_kind = rec.structure_kind;
 
         let kinds: Vec<StrokeKind> = raw_medians.iter().map(|s| classify_stroke(s)).collect();
-        // 识别主笔（优先最长捺/长横/主竖/弯钩）
+        // V8.3 识别主笔（戈钩/竖弯钩/长捺优先舒展；隶书偏重波磔横捺，避免竖画误抢燕尾）
         let mut primary_idx = 0usize;
         let mut best_score = -1.0f32;
         for (si, s) in raw_medians.iter().enumerate() {
             let base_l = polyline_length(s);
             let bonus = match kinds[si] {
-                StrokeKind::Na | StrokeKind::Wan => 1.25,
+                StrokeKind::Na | StrokeKind::Wan => 1.26,
+                StrokeKind::Gou => 1.22,
+                StrokeKind::Heng if script == "lishu" => 1.28,
+                StrokeKind::Shu if script == "lishu" => 0.94,
                 StrokeKind::Heng | StrokeKind::Shu => 1.10,
                 _ => 0.90,
             };
@@ -3539,7 +3542,14 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 .get(si)
                 .map(|v| v.as_slice())
                 .unwrap_or(empty_bridges);
-            let is_fan_na = char_occ % 2 == 1 && kind == StrokeKind::Na && script != "lishu";
+            // V8.3：左右结构左偏旁（slot 0）中的捺画自动收束为反捺/长点避让右部（「左旁捺画变点」法度），同时保留重字奇次反捺交替
+            let is_left_radical_na = structure_kind == StructureKind::LeftRight
+                && comp_slots.get(si).copied().unwrap_or(255) == 0
+                && kind == StrokeKind::Na
+                && !is_primary;
+            let is_fan_na = (is_left_radical_na || char_occ % 2 == 1)
+                && kind == StrokeKind::Na
+                && script != "lishu";
             let is_xuanzhen =
                 is_xuanzhen_shu(norm_pts, kind, si, morphed.len(), is_primary, &script);
             let (pts_3d, stroke_end) = synthesize_3d_stroke(

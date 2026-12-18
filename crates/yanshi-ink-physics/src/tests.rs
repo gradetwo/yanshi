@@ -7928,3 +7928,43 @@ fn v82_pie_ti_xuanzhen_colophon_and_resample_forensics() {
         assert!(g.unwrap().len() >= 2, "行书异体「{ch}」应包含有效笔画");
     }
 }
+
+#[test]
+fn v83_gou_primary_and_left_radical_na_avoidance() {
+    use crate::hanzi_skeleton::{
+        plan_calligraphy_strokes, PlanCalligraphyStrokesRequest, StrokeKind,
+    };
+
+    // 1. 「我 / 成」的斜戈钩应获主笔加权并作为全字主笔舒展
+    let req: PlanCalligraphyStrokesRequest = serde_json::from_value(serde_json::json!({
+        "text": "我成林",
+        "script": "kaishu",
+        "master": "yan_zhenqing",
+        "layout_mode": "horizontal_ltr",
+        "canvas_w": 960.0,
+        "canvas_h": 400.0,
+        "seed": 8301
+    }))
+    .unwrap();
+    let plan = plan_calligraphy_strokes(&req);
+    let wo_primary = plan.characters[0]
+        .strokes
+        .iter()
+        .find(|s| s.is_primary)
+        .expect("「我」应有主笔");
+    assert!(
+        matches!(wo_primary.kind, StrokeKind::Gou | StrokeKind::Wan),
+        "「我」字主笔应为斜戈钩，实得 {:?}",
+        wo_primary.kind
+    );
+
+    // 2. 左右结构「林」左木旁（slot 0）若含非主笔捺画，应收束为反捺回锋避让右部
+    for st in &plan.characters[2].strokes {
+        if st.component_slot == 0 && st.kind == StrokeKind::Na && !st.is_primary {
+            assert_eq!(
+                st.exit_style, "huifeng",
+                "左右结构左旁非主笔捺画应自动收束为反捺避让右部"
+            );
+        }
+    }
+}
