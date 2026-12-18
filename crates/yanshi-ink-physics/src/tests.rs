@@ -8070,3 +8070,193 @@ fn v90_spirit_momentum_aesthetics_and_allograph_variants() {
         "V9.0 修正狂草「永」应为 3 笔分势呼应，不误连成「山」"
     );
 }
+
+#[test]
+fn v100_cfl_smooth_wet_ink_auto_column_wrap_and_sculpted_dian() {
+    use crate::hanzi_skeleton;
+
+    // 1. 竖排无换行长句 + 指定 char_size_px 自动均衡分列，杜绝末段字符堆叠在画布底部
+    let plan =
+        hanzi_skeleton::plan_calligraphy_strokes(&hanzi_skeleton::PlanCalligraphyStrokesRequest {
+            text: "永和九年岁在癸丑暮春之初会于会稽山阴之兰亭".into(),
+            script: "xingshu".into(),
+            master: Some("erwang".into()),
+            practice_mode: Some("expressive".into()),
+            material_override: None,
+            canvas_w: 960.0,
+            canvas_h: 720.0,
+            layout_mode: Some("vertical_rtl".into()),
+            format: Some("handscroll".into()),
+            char_size_px: Some(92.0),
+            origin_x: None,
+            origin_y: None,
+            include_airborne: false,
+            sample_step_px: Some(5.0),
+            seed: 10001,
+            colophon_text: None,
+            colophon_script: None,
+            enable_inter_char_qiansi: Some(true),
+            blend_masters: None,
+            dna_override: None,
+            column_spacing_px: None,
+            row_spacing_px: None,
+            target_box: None,
+            enable_intra_char_qiansi: Some(true),
+            dip_every_n_chars: None,
+        });
+    let max_col = plan.characters.iter().map(|c| c.col).max().unwrap_or(0);
+    assert!(
+        max_col >= 3,
+        "22 字手卷在 960x720 + 92px 字号下应自动均衡分为至少 4 列，实际 max_col={max_col}"
+    );
+    for col in 0..=max_col {
+        let ys: Vec<f32> = plan
+            .characters
+            .iter()
+            .filter(|c| c.col == col)
+            .map(|c| c.box_rect[1] + c.box_rect[3] * 0.5)
+            .collect();
+        for w in ys.windows(2) {
+            assert!(
+                w[1] - w[0] >= 55.0,
+                "第 {col} 列相邻字间距过窄（发生挤压堆叠）：{:.1} -> {:.1}",
+                w[0],
+                w[1]
+            );
+        }
+    }
+    for ch in &plan.characters {
+        if ch.dip_before {
+            assert!(
+                !ch.qiansi_from_prev_char,
+                "蘸墨首字「{}」不应携带上一字的跨字牵丝",
+                ch.char
+            );
+        }
+    }
+
+    // 2. 点画（Dian）雕琢上限校验：width_scale <= 0.96，彻底告别大黑圆球
+    let kai =
+        hanzi_skeleton::plan_calligraphy_strokes(&hanzi_skeleton::PlanCalligraphyStrokesRequest {
+            text: "永之我".into(),
+            script: "kaishu".into(),
+            master: Some("yan_zhenqing".into()),
+            practice_mode: Some("slow_form".into()),
+            material_override: None,
+            canvas_w: 960.0,
+            canvas_h: 480.0,
+            layout_mode: Some("horizontal_ltr".into()),
+            format: None,
+            char_size_px: Some(200.0),
+            origin_x: None,
+            origin_y: None,
+            include_airborne: false,
+            sample_step_px: Some(4.0),
+            seed: 10002,
+            colophon_text: None,
+            colophon_script: None,
+            enable_inter_char_qiansi: Some(false),
+            blend_masters: None,
+            dna_override: None,
+            column_spacing_px: None,
+            row_spacing_px: None,
+            target_box: None,
+            enable_intra_char_qiansi: Some(false),
+            dip_every_n_chars: None,
+        });
+    let mut dian_checked = 0usize;
+    for ch in &kai.characters {
+        for st in &ch.strokes {
+            if st.kind == hanzi_skeleton::StrokeKind::Dian {
+                dian_checked += 1;
+                for pt in &st.points {
+                    if let Some(ws) = pt.width_scale {
+                        assert!(ws <= 0.96, "点画 width_scale={ws:.3} 过大，易膨胀为黑圆球");
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        dian_checked >= 3,
+        "应校验至少 3 笔点画，实际={dian_checked}"
+    );
+
+    // 3. 湿墨双相流体 CFL 内部平滑性校验（默认 coffee_ring_strength=0.18 下 3 步演化内部无指纹振荡）
+    let mut world = InkPhysicsWorld::new(10003, 256, 128);
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 64.0,
+            pressure: 0.78,
+            width: Some(36.0),
+            time_ms: Some(0.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 120.0,
+            y: 64.0,
+            pressure: 0.80,
+            width: Some(36.0),
+            time_ms: Some(120.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 200.0,
+            y: 64.0,
+            pressure: 0.78,
+            width: Some(36.0),
+            time_ms: Some(240.0),
+            ..Default::default()
+        },
+    ];
+    let _ = world.apply_stroke(&InkStrokeRequest {
+        layer_id: "v100_wet",
+        atom_seq: 1,
+        brush_name: "maobi-zhongfeng",
+        size_px: 36.0,
+        points: &pts,
+        fallback_tip_rgb: [14, 11, 9],
+        fallback_belly_rgb: [14, 11, 9],
+        root_color: None,
+        fallback_tip_ink: 0.94,
+        fallback_belly_ink: 0.92,
+        fallback_water: 0.78,
+        water_dilutes_ink: 0.0,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 3,
+        ..InkStrokeRequest::default()
+    });
+    let full = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: 256,
+        y1: 128,
+    };
+    let white = vec![245u8; 256 * 128 * 4];
+    let mut rgba = white.clone();
+    world
+        .layer("v100_wet")
+        .unwrap()
+        .composite_rect_over_base(full, 256, 128, &white, &mut rgba);
+    let mut prev_l: Option<f32> = None;
+    let mut max_adj_jump = 0.0f32;
+    let mut max_core_lum = 0.0f32;
+    for x in 80..=160usize {
+        let off = (64 * 256 + x) * 4;
+        let lum = (rgba[off] as f32 + rgba[off + 1] as f32 + rgba[off + 2] as f32) / 3.0;
+        max_core_lum = max_core_lum.max(lum);
+        if let Some(pl) = prev_l {
+            max_adj_jump = max_adj_jump.max((lum - pl).abs());
+        }
+        prev_l = Some(lum);
+    }
+    assert!(
+        max_core_lum < 90.0,
+        "饱墨湿笔中心线应保持乌润实墨，不应出现发白条纹: max_core_lum={max_core_lum:.1}"
+    );
+    assert!(
+        max_adj_jump < 22.0,
+        "湿墨演化后笔腹内部不应出现 CFL 棋盘/迷宫剧烈亮度跳变: max_adj_jump={max_adj_jump:.1}"
+    );
+}

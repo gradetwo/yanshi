@@ -2702,12 +2702,12 @@ fn synthesize_3d_stroke(
     // 基准行笔速度（px/s）
     let base_speed = (char_size_px * 1.45 * tempo).clamp(45.0, 950.0);
     let base_press = match kind {
-        StrokeKind::Heng => 0.56 * dna.stroke_metrics.heng_weight,
-        StrokeKind::Shu => 0.60 * dna.stroke_metrics.shu_weight,
-        StrokeKind::Dian => 0.72,
-        StrokeKind::Na => 0.64,
-        StrokeKind::Pie | StrokeKind::Ti => 0.52,
-        _ => 0.58,
+        StrokeKind::Heng => 0.55 * dna.stroke_metrics.heng_weight,
+        StrokeKind::Shu => 0.59 * dna.stroke_metrics.shu_weight,
+        StrokeKind::Dian => 0.54,
+        StrokeKind::Na => 0.62,
+        StrokeKind::Pie | StrokeKind::Ti => 0.50,
+        _ => 0.56,
     }
     .clamp(0.28, 0.92);
 
@@ -2842,16 +2842,17 @@ fn synthesize_3d_stroke(
                 let mid = (u / 0.78 * core::f32::consts::PI).sin();
                 pressure = (base_press * (0.94 - 0.22 * mid)).clamp(0.32, 0.88);
                 speed_mul = 0.88 + 0.26 * mid;
-            } else if u < 0.89 {
-                let t = (u - 0.78) / 0.11;
+            } else if u < 0.86 {
+                let t = (u - 0.78) / 0.08;
                 let hook_pause = (t * core::f32::consts::PI).sin();
-                pressure = (base_press * (1.06 + 0.22 * hook_pause)).clamp(0.68, 0.98);
-                speed_mul = 0.36;
-                dwell_ms = 34.0 * pause_mul * (0.4 + 0.6 * hook_pause);
+                pressure = (base_press * (0.94 + 0.14 * hook_pause)).clamp(0.56, 0.86);
+                speed_mul = 0.44;
+                dwell_ms = 26.0 * pause_mul * (0.4 + 0.6 * hook_pause);
             } else {
-                let t = (u - 0.89) / 0.11;
-                pressure = (base_press * (0.98 * (1.0 - t) + 0.16 * t)).clamp(0.13, 0.88);
-                speed_mul = 1.15 + 0.60 * t;
+                let t = (u - 0.86) / 0.14;
+                let taper = (1.0 - t).powf(1.35);
+                pressure = (base_press * (0.14 + 0.78 * taper)).clamp(0.11, 0.82);
+                speed_mul = 1.25 + 0.75 * t;
                 dwell_ms = 0.0;
             }
         } else if kind == StrokeKind::Pie {
@@ -2939,10 +2940,10 @@ fn synthesize_3d_stroke(
                 pressure = (pressure * 1.08).clamp(0.15, 1.0);
             }
             if corner_strength > 0.05 {
-                // V8.1：折处重顿蓄力（圭角/竹节肩峰）
-                pressure = (pressure + 0.30 * corner_strength * amp).clamp(0.22, 1.0);
-                dwell_ms = (58.0 * corner_strength) * pause_mul;
-                speed_mul = (1.0 - 0.70 * corner_strength).clamp(0.26, 1.0);
+                // V10.0：折处精炼顿肩蓄力（保留圭角肩峰，杜绝转折处肿胀成圆墨团）
+                pressure = (pressure + 0.18 * corner_strength * amp).clamp(0.22, 0.90);
+                dwell_ms = (42.0 * corner_strength) * pause_mul;
+                speed_mul = (1.0 - 0.62 * corner_strength).clamp(0.32, 1.0);
             } else if pre_corner_lift > 0.25 {
                 // V8.1：折前微提锋（提锋蓄势准备翻折）
                 pressure = (pressure * (1.0 - 0.16 * pre_corner_lift)).clamp(0.18, 0.95);
@@ -2977,12 +2978,15 @@ fn synthesize_3d_stroke(
         let mut z = (1.0 - final_pressure * 0.88).clamp(0.05, 0.92);
         let mut final_speed_mul = speed_mul;
         let mut final_dwell_ms = dwell_ms;
-        // V9.0 A1：非线性毛笔铺毫粗细曲线（width ∝ pressure^1.55，单笔内重按笔腹 1.48x ↔ 轻提笔尖 0.34x，粗细比 >= 3.5:1）
+        // V10.0：非线性毛笔铺毫粗细曲线（普通笔画重按 1.44x ↔ 轻提 0.28x 粗细比 >= 4:1；点画上限收束至 0.94x 雕琢瓜子/杏仁形，杜绝黑圆球）
         let splay_w = if dna.script == "zhuanshu" {
             None
+        } else if is_short_dot {
+            let p_norm = ((final_pressure - 0.10) / 0.82).clamp(0.0, 1.0);
+            Some((0.24 + 0.70 * p_norm.powf(1.45)).clamp(0.22, 0.94))
         } else {
             let p_norm = ((final_pressure - 0.10) / 0.85).clamp(0.0, 1.0);
-            Some((0.34 + 1.18 * p_norm.powf(1.55)).clamp(0.32, 1.52))
+            Some((0.28 + 1.18 * p_norm.powf(1.55)).clamp(0.26, 1.46))
         };
         let width_scale = if bridge_blend > 0.05 {
             if bridge_blend >= 0.5 {
@@ -3194,7 +3198,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
-        let columns_text = if cols.is_empty() {
+        let raw_columns_text = if cols.is_empty() {
             vec![req.text.trim().to_string()]
         } else {
             cols
@@ -3214,6 +3218,40 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 )
             })
             .unwrap_or(false);
+        // V10.0：竖排智能均衡换列——当传入无换行长句且指定 char_size_px（或单列超高溢出画布）时，按画布有效高度自动均衡分列，杜绝末段字叠成黑团
+        let auto_margin = if req.target_box.is_some() {
+            (eff_w.min(eff_h) * 0.04).clamp(4.0, 28.0)
+        } else {
+            (eff_w.min(eff_h) * 0.09).clamp(24.0, 96.0)
+        };
+        let columns_text: Vec<String> = if !is_fan && req.origin_y.is_none() {
+            if let Some(sz) = req.char_size_px {
+                let usable_h = (eff_h - 2.0 * auto_margin).max(sz * 1.2);
+                let max_per_col = (usable_h / (sz * 1.12)).floor().max(2.0) as usize;
+                let mut wrapped = Vec::new();
+                for col_s in raw_columns_text {
+                    let chars: Vec<char> = col_s.chars().collect();
+                    if chars.len() > max_per_col {
+                        let n_sub = chars.len().div_ceil(max_per_col);
+                        let base_len = chars.len() / n_sub;
+                        let extra = chars.len() % n_sub;
+                        let mut idx = 0usize;
+                        for k in 0..n_sub {
+                            let take = base_len + usize::from(k < extra);
+                            wrapped.push(chars[idx..idx + take].iter().collect());
+                            idx += take;
+                        }
+                    } else {
+                        wrapped.push(col_s);
+                    }
+                }
+                wrapped
+            } else {
+                raw_columns_text
+            }
+        } else {
+            raw_columns_text
+        };
         let sheet = layout_calligraphy_sheet(&CalligraphySheetRequest {
             canvas_w: eff_w,
             canvas_h: eff_h,
@@ -3315,18 +3353,91 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             }
             chars_v
         } else if let Some(sz_override) = req.char_size_px {
-            chars_v
-                .into_iter()
-                .map(|mut b| {
-                    let cx = b.x + b.w * 0.5;
-                    let cy = b.y + b.h * 0.5;
-                    b.w = sz_override * b.scale;
-                    b.h = sz_override * b.scale;
-                    b.x = cx - b.w * 0.5;
-                    b.y = cy - b.h * 0.5;
-                    b
-                })
-                .collect()
+            if is_fan {
+                chars_v
+                    .into_iter()
+                    .map(|mut b| {
+                        let cx = b.x + b.w * 0.5;
+                        let cy = b.y + b.h * 0.5;
+                        b.w = sz_override * b.scale;
+                        b.h = sz_override * b.scale;
+                        b.x = cx - b.w * 0.5;
+                        b.y = cy - b.h * 0.5;
+                        b
+                    })
+                    .collect()
+            } else {
+                // V10.0：按指定 char_size_px 重新计算居中行列步距与印章落位，避免放大后字框互相挤压碰撞
+                let col_count = chars_v.iter().map(|b| b.col).max().unwrap_or(0) + 1;
+                let max_rows = chars_v.iter().map(|b| b.row).max().unwrap_or(0) + 1;
+                let usable_w = (eff_w - 2.0 * auto_margin).max(sz_override);
+                let usable_h = (eff_h - 2.0 * auto_margin).max(sz_override);
+                let ideal_col_step = (sz_override * 1.38).max(sz_override + 16.0);
+                let col_step = if col_count > 1 {
+                    ideal_col_step
+                        .min(
+                            (usable_w - sz_override).max(sz_override * 0.95)
+                                / (col_count - 1) as f32,
+                        )
+                        .max(sz_override * 0.95)
+                } else {
+                    ideal_col_step
+                };
+                let ideal_row_step = sz_override * 1.08;
+                let row_step = if max_rows > 1 {
+                    ideal_row_step
+                        .min(
+                            (usable_h - sz_override).max(sz_override * 0.88)
+                                / (max_rows - 1) as f32,
+                        )
+                        .max(sz_override * 0.88)
+                } else {
+                    ideal_row_step
+                };
+                let total_cols_w = (col_count.saturating_sub(1) as f32) * col_step + sz_override;
+                let total_rows_h = (max_rows.saturating_sub(1) as f32) * row_step + sz_override;
+                let first_col_cx = box_ox + (eff_w + total_cols_w) * 0.5 - sz_override * 0.5;
+                let top_y = box_oy + ((eff_h - total_rows_h) * 0.5).max(auto_margin * 0.7);
+                for b in &mut chars_v {
+                    let w = sz_override * b.scale;
+                    let h = sz_override * b.scale;
+                    let col_cx = first_col_cx - (b.col as f32) * col_step + b.x_sway_px;
+                    b.w = (w * 100.0).round() / 100.0;
+                    b.h = (h * 100.0).round() / 100.0;
+                    b.x = ((col_cx - w * 0.5) * 100.0).round() / 100.0;
+                    b.y = ((top_y + (b.row as f32) * row_step) * 100.0).round() / 100.0;
+                }
+                // 将名章/字章紧贴末列正文下方落位（若末列底部空间不足则移至末列左侧落款区）
+                let last_col = col_count.saturating_sub(1);
+                if let Some(last_box) = chars_v
+                    .iter()
+                    .filter(|b| b.col == last_col)
+                    .max_by_key(|b| b.row)
+                {
+                    let seal_sz = (sz_override * 0.62).clamp(24.0, 56.0);
+                    let below_y = last_box.y + last_box.h + seal_sz * 0.85;
+                    let (sx, sy) = if below_y + seal_sz * 0.55 <= box_oy + eff_h - 16.0 {
+                        (last_box.x + last_box.w * 0.5, below_y)
+                    } else {
+                        (
+                            (last_box.x - col_step * 0.62).max(box_ox + seal_sz * 0.7),
+                            (last_box.y + last_box.h * 0.35).min(box_oy + eff_h - seal_sz * 0.8),
+                        )
+                    };
+                    for sl in &mut seal_slots {
+                        if sl.role == "mingzhang" {
+                            sl.center_x = sx;
+                            sl.center_y = sy;
+                            sl.size_px = seal_sz;
+                        } else if sl.role == "zizhang" {
+                            sl.center_x = sx;
+                            sl.center_y = (sy + seal_sz * 1.25).min(box_oy + eff_h - seal_sz * 0.6);
+                            sl.size_px = seal_sz;
+                        }
+                    }
+                }
+                chars_v
+            }
         } else {
             chars_v
         }
@@ -3847,10 +3958,15 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         );
         let mut qiansi_from_prev_char = false;
         let mut inter_char_qiansi = Vec::new();
-        // V8.0：蘸墨换气后必须断笔（不可能提笔蘸墨还拉丝）；自动模式最多连 2 字即自然喘气断笔，且仅在短距顺势下行时连带，杜绝“糖葫芦铁丝”
-        if char_dip_before && !explicit_icq {
+        // V10.0：蘸墨换气必断笔（无论显式/自动），且连续牵丝最多 2~3 字即自然留白喘气，呈现真正“笔断意连”而非整列铁丝串字
+        let max_consec_icq = if matches!(dna.id.as_str(), "kuangcao" | "wangduo") {
+            3usize
+        } else {
+            2usize
+        };
+        if char_dip_before {
             consecutive_icq = 0;
-        } else if enable_icq && (explicit_icq || consecutive_icq < 2) {
+        } else if enable_icq && consecutive_icq < max_consec_icq {
             if let Some(prev_char) = planned_chars.last() {
                 if prev_char.col == cbox.col {
                     if let (Some(prev_end), Some(cur_start)) = (

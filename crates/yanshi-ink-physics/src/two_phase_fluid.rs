@@ -1453,12 +1453,15 @@ fn step_single_tile(
                 }
                 sum_jw *= perm_i;
             }
-            // V4.9 CFL 稳定上界：仅在湿碰湿内部交界（邻域均已湿润）限制单步压差防 1px 棋盘振荡，保留干宣前沿全速渗化
+            // V10.0 CFL 稳定上界：湿墨内部（8 邻域均已湿润 min_nb_w > 0.10 且非剧烈阶跃）强制按压差 0.45 封顶，
+            // 无论是否开启 coffee_ring/backrun/gravity（这些效应仅作用于干湿前沿），彻底根除湿墨笔腹内部的指纹/迷宫式数值振荡
+            let is_ink_core = !has_wet_gate && !has_barrier && inp.pigment_mass[idx] > 0.22;
             let max_out = if min_nb_w > 0.10
-                && params.coffee_ring_strength <= 1e-4
-                && params.backrun_strength <= 1e-4
-                && params.gravity_strength <= 1e-4
                 && max_diff < wi * 0.55
+                && (is_ink_core
+                    || (params.coffee_ring_strength <= 1e-4
+                        && params.backrun_strength <= 1e-4
+                        && params.gravity_strength <= 1e-4))
             {
                 (wi * 0.48).min(max_diff * 0.45)
             } else {

@@ -1241,7 +1241,12 @@ pub fn rasterize_stroke_buffer(
             .filter(|ms| *ms > 0.0)
             .map(|ms| (1.0 - libm::expf(-ms.min(2000.0) / 280.0)) * 0.35)
             .unwrap_or(0.0);
-        let dwell_w_mul = 1.0 + dwell * 0.45 + dwell_ms_extra * 0.28;
+        // V10.0：当外部已显式提供 pt.width（如书法铺毫曲线 width_scale）时，驻笔仅产生温和渗墨微胀，杜绝点画/转折重复膨胀成大黑圆球
+        let dwell_w_mul = if pt.width.is_some() {
+            (1.0 + dwell * 0.14 + dwell_ms_extra * 0.10).min(1.16)
+        } else {
+            1.0 + dwell * 0.45 + dwell_ms_extra * 0.28
+        };
         let dwell_ink_mul = 1.0 + dwell * 0.18 + dwell_ms_extra * 0.20;
         let dwell_water_mul = 1.0 + dwell * 0.18 + dwell_ms_extra * 0.55;
 
@@ -1955,15 +1960,26 @@ pub fn rasterize_stroke_buffer(
         } else {
             (0.0, 0.0)
         };
-        let heavy_no_hollow = if !has_valid_time_ms && p > 0.62 && splay_boost <= 0.30 {
-            smoothstep(0.62, 0.76, p)
+        // V10.0 湿墨表面张力聚锋：饱墨湿笔（water_load > 0.44 且非干枯区/非主动散锋）自然聚合成温润乌亮的实墨，
+        // 彻底消除湿笔内部出现指纹/迷宫状空心条纹，仅在干笔、高曲率枯扫或显式散锋时自然拉丝飞白
+        let wet_cohesion = if !is_dry_zone && !cun_ca_enabled && splay_boost <= 0.30 {
+            smoothstep(0.44, 0.64, water_load)
         } else {
             0.0
         };
+        let heavy_no_hollow =
+            if p > 0.62 && splay_boost <= 0.30 && (!has_valid_time_ms || water_load > 0.44) {
+                smoothstep(0.62, 0.76, p)
+            } else {
+                0.0
+            };
+        let wet_keep = 1.0 - wet_cohesion * 0.94;
         let torsion_split = ((torsion_abs - 0.32) * 0.55).clamp(0.0, 0.38)
             * (1.0 - heavy_split_suppress * 0.7)
-            * (1.0 - heavy_no_hollow);
-        let speed_split = smoothstep(0.32, 0.75, fast_sweep) * 0.68 * (1.0 - heavy_no_hollow);
+            * (1.0 - heavy_no_hollow)
+            * wet_keep;
+        let speed_split =
+            smoothstep(0.32, 0.75, fast_sweep) * 0.68 * (1.0 - heavy_no_hollow) * wet_keep;
         // V4.8 P1-1 离心飞白：使用局部有符号曲率与外侧法向，内侧聚锋实墨、外侧散锋拉丝
         let cent_out_sign = if signed_turn >= 0.0 { -1.0f32 } else { 1.0f32 };
         let cent_curv = (signed_turn.abs() * 6.5).clamp(0.0, 1.0);
@@ -1976,10 +1992,11 @@ pub fn rasterize_stroke_buffer(
         // V4.8 P1-2 & V4.9 P0-2a：卧笔大笔肚阔墨块平滑 / symmetric_wash 彻底抑制内部平行刷毛条纹
         let flat_belly_smooth =
             !cun_ca_enabled && (sym_wash || (nib_ar_cfg < 0.28 && water_load >= 0.45));
+        let eff_base_split = st.split_factor * wet_keep;
         let split_drive = if flat_belly_smooth {
             0.0
         } else {
-            st.split_factor
+            eff_base_split
                 .max(dryness * 0.90)
                 .max(torsion_split)
                 .max(speed_split)
@@ -1994,12 +2011,17 @@ pub fn rasterize_stroke_buffer(
                 || torsion_split > 0.12
                 || cent_drive > 0.12)
             && split_drive > 0.05;
-        let eff_tufts = if tufts > 1 {
+        let raw_eff_tufts = if tufts > 1 {
             tufts
         } else {
             cfg.profile.sub_tuft_count.clamp(4, 6) as usize
         };
-        let eff_tufts_f = eff_tufts as f32;
+        // V10.0：细笔干扫按真实笔锋接触半径自适应笔束数，避免 3~4px 细笔画硬塞 6 束笔毛产生斜切虚线锯齿
+        let eff_tufts_f = if w_contact < 4.8 {
+            (w_contact * 0.65).clamp(2.0, raw_eff_tufts as f32)
+        } else {
+            raw_eff_tufts as f32
+        };
         let groove_depth = if do_split {
             smoothstep(0.10, 0.55, split_drive)
         } else {
@@ -2358,9 +2380,9 @@ pub fn rasterize_stroke_buffer(
                     } else {
                         1.0
                     };
-                    // V9.0 A5 飞白笔丝空间低频随机分叉扰动：打破等距平行梳齿纹，呈现自然苍茫撕裂的干丝飞白
+                    // V10.0 飞白纵向连贯丝缕：以低频沿笔向平滑演进的自然毛束分叉替代斜切虚线，呈现真狼毫/兼毫苍润飞白
                     let strand_coh = if is_dry_zone && dryness > 0.25 && !sym_wash {
-                        let seg_bucket = (cur_travel * 0.032) as u64;
+                        let seg_bucket = (cur_travel * 0.012) as u64;
                         let h_fork = hash_to_unit_f32(splitmix64(
                             cfg.paper_seed
                                 ^ (tuft_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -2373,19 +2395,16 @@ pub fn rasterize_stroke_buffer(
                                     .wrapping_add(1)
                                     .wrapping_mul(0xBF58_476D_1CE4_E5B9),
                         ));
-                        let seg_f = (cur_travel * 0.032).fract();
+                        let seg_f = (cur_travel * 0.012).fract();
                         let seg_u = seg_f * seg_f * (3.0 - 2.0 * seg_f);
                         let fork_rand = h_fork + (h_next - h_fork) * seg_u;
-                        let wobble_u = (cur_travel * 0.0056 + lat_n * 0.27 + fork_rand * 0.38)
-                            .fract()
-                            .abs();
-                        let wobble = (1.0 - 2.0 * (2.0 * wobble_u - 1.0).abs()) * 0.52;
-                        let track_phase =
-                            lat_n * (eff_tufts_f * (0.92 + 0.42 * fork_rand)) + wobble;
+                        let wobble_u = (cur_travel * 0.0042 + fork_rand * 0.22).fract().abs();
+                        let wobble = (1.0 - 2.0 * (2.0 * wobble_u - 1.0).abs()) * 0.22;
+                        let track_phase = lat_n * (eff_tufts_f * 0.96) + wobble;
                         let f = (track_phase * 0.5).fract().abs();
                         let tri = 1.0 - (2.0 * f - 1.0).abs();
                         let track = tri * tri * (3.0 - 2.0 * tri);
-                        (0.58 + 0.42 * track) * (0.82 + 0.34 * fork_rand)
+                        (0.64 + 0.36 * track) * (0.86 + 0.24 * fork_rand)
                     } else {
                         1.0
                     };
@@ -2404,7 +2423,8 @@ pub fn rasterize_stroke_buffer(
                         groove_depth
                     };
                     let kept = (1.0 - eff_groove_depth * (1.0 - strand)).clamp(0.0, 1.0);
-                    let sharp_kept = if eff_groove_depth > 0.36 && kept < 0.34 {
+                    let cut_thresh = if w_contact < 4.2 { 0.22 } else { 0.34 };
+                    let sharp_kept = if eff_groove_depth > 0.36 && kept < cut_thresh {
                         0.0
                     } else {
                         kept
