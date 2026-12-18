@@ -6196,3 +6196,87 @@ fn v60_3d_z_trajectory_curves_and_brush_hair_differences() {
     });
     assert!(!out_c.dirty_rect.is_empty());
 }
+
+#[test]
+fn v61_6dof_roll_deg_and_master_calligraphy_presets() {
+    use crate::rhythm::{layout_calligraphy_sheet, CalligraphyPreset, CalligraphySheetRequest};
+
+    // 1) 6-DoF 捻管自转角 roll_deg 驱动 tip_torsion 变化并保持可延续
+    let mut world = InkPhysicsWorld::new(6110, 256, 128);
+    world.dip_ink(&DipInkParams {
+        brush_slot: "roll".into(),
+        ..DipInkParams::default()
+    });
+    let pts_roll = vec![
+        StrokeSamplePoint {
+            x: 30.0,
+            y: 64.0,
+            pressure: 0.72,
+            roll_deg: Some(0.0),
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 120.0,
+            y: 64.0,
+            pressure: 0.72,
+            roll_deg: Some(45.0),
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 210.0,
+            y: 64.0,
+            pressure: 0.72,
+            roll_deg: Some(90.0),
+            ..StrokeSamplePoint::default()
+        },
+    ];
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "l",
+        brush_name: "shufa_jianhao",
+        brush_slot: "roll",
+        use_reservoir: true,
+        stroke_carryover: true,
+        size_px: 16.0,
+        points: &pts_roll,
+        evolve_steps: 0,
+        ..InkStrokeRequest::default()
+    });
+    let torsion = world.reservoir("roll").unwrap().carryover.tip_torsion;
+    assert!(
+        torsion > 0.02,
+        "rolling shaft +90deg should drive positive tip_torsion, got {}",
+        torsion
+    );
+
+    // 2) 9 种名家/书体一站式配方自动匹配毫性、墨胶、笔法与曲线
+    let wangduo = CalligraphyPreset::for_style("王铎");
+    assert_eq!(wangduo.ink_glue, "zhangmo");
+    assert_eq!(wangduo.brush_name, "shufa_yanghao");
+    assert!(wangduo.qiansi_connect);
+
+    let shoujin = CalligraphyPreset::for_style("瘦金体");
+    assert_eq!(shoujin.brush_name, "shufa_zihao");
+    assert_eq!(shoujin.exit_style, "xuan_zhen");
+
+    let lishu = CalligraphyPreset::for_style("隶书");
+    assert_eq!(lishu.entry_style, "can_tou");
+    assert_eq!(lishu.exit_style, "yan_wei");
+
+    let layout = layout_calligraphy_sheet(&CalligraphySheetRequest {
+        canvas_w: 800.0,
+        canvas_h: 1200.0,
+        columns_text: vec!["落霞与孤鹜齐飞".into()],
+        style: "wangduo".into(),
+        margin: None,
+        seed: 61,
+        format: Some("scroll".into()),
+        colophon_text: None,
+        enable_grouping: true,
+    });
+    let rec = layout
+        .recommended_brush_params
+        .as_ref()
+        .expect("should include preset");
+    assert_eq!(rec.style, "wangduo");
+    assert_eq!(rec.ink_glue, "zhangmo");
+}

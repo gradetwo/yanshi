@@ -225,6 +225,8 @@ pub struct BristleState {
     pub prev_w_contact: f32,
     /// 使转绞转微扭力（行草弧弯处笔毫自然微偏）
     pub tip_torsion: f32,
+    /// V6.1 上一微步笔杆自转角（度，用于捻管调锋增量计算）
+    pub prev_roll_deg: Option<f32>,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -246,6 +248,8 @@ pub struct StrokeSamplePoint {
     pub dwell_ms: Option<f32>,
     /// V6.0 显式三维笔根离纸高度（归一化至笔毫长度 L：<=0 全按铺毫，0..1 部分接触，>=1 悬空离纸不落墨）。
     pub z: Option<f32>,
+    /// V6.1 笔杆自转/捻管角（度，可选）：与 `(x, y, z, tilt_x, tilt_y)` 构成完整 6-DoF 毛笔姿态，驱动捻管调锋。
+    pub roll_deg: Option<f32>,
 }
 
 impl StrokeSamplePoint {
@@ -279,6 +283,7 @@ impl Default for StrokeSamplePoint {
             time_ms: None,
             dwell_ms: None,
             z: None,
+            roll_deg: None,
         }
     }
 }
@@ -861,6 +866,7 @@ pub fn resample_elastic_spline(
                 time_ms: lerp_opt(a.time_ms, b.time_ms, t),
                 dwell_ms: lerp_opt(a.dwell_ms, b.dwell_ms, t),
                 z: lerp_opt(a.z, b.z, t),
+                roll_deg: lerp_opt(a.roll_deg, b.roll_deg, t),
             });
         }
     }
@@ -1134,6 +1140,7 @@ pub fn rasterize_stroke_buffer(
         } else {
             0.0
         },
+        prev_roll_deg: p0.roll_deg,
     };
     let entry_rad = cfg.entry_angle_deg.clamp(5.0, 85.0).to_radians();
     let (entry_bcos, entry_bsin) = (libm::cosf(entry_rad), libm::sinf(entry_rad));
@@ -1507,9 +1514,12 @@ pub fn rasterize_stroke_buffer(
         st.bend_vec[1] += (target_bend_y - st.bend_vec[1]) * blend_b;
 
         let bend_mag = (st.bend_vec[0] * st.bend_vec[0] + st.bend_vec[1] * st.bend_vec[1]).sqrt();
-        let tilt_mag = (pt.tilt_x * pt.tilt_x + pt.tilt_y * pt.tilt_y)
-            .sqrt()
-            .min(1.0);
+        let tilt_sq = pt.tilt_x * pt.tilt_x + pt.tilt_y * pt.tilt_y;
+        let tilt_mag = if tilt_sq > 1e-8 {
+            tilt_sq.sqrt().min(1.0)
+        } else {
+            0.0
+        };
         let exit_att = if cfg.exit_style == ExitStyle::ChuFeng {
             1.0 - smoothstep(0.72, 1.0, stroke_u)
         } else {
@@ -1519,7 +1529,24 @@ pub fn rasterize_stroke_buffer(
             (1.0 + p * (1.0 - stiff) * 1.65 + tilt_mag * 1.15 + st.corner_flare * 0.65)
                 .clamp(1.0, 3.8);
         st.flatten_ratio = 1.0 + (raw_flatten - 1.0) * entry_env * exit_att;
-        st.twist_rad = libm::atan2f(move_dir[1], move_dir[0]);
+        let mut twist = libm::atan2f(move_dir[1], move_dir[0]);
+        if let Some(roll) = pt.roll_deg {
+            if let Some(prev_r) = st.prev_roll_deg {
+                let mut d_roll = (roll - prev_r) % 360.0;
+                if d_roll > 180.0 {
+                    d_roll -= 360.0;
+                } else if d_roll < -180.0 {
+                    d_roll += 360.0;
+                }
+                if d_roll.abs() > 1e-3 {
+                    st.tip_torsion =
+                        (st.tip_torsion + d_roll.to_radians() * 0.48).clamp(-0.85, 0.85);
+                }
+            }
+            st.prev_roll_deg = Some(roll);
+            twist += roll.to_radians();
+        }
+        st.twist_rad = twist;
 
         let eff_drain_len = step_len
             * (cfg.depletion_scale.clamp(0.0, 4.0)
@@ -2523,6 +2550,7 @@ pub fn rasterize_stroke_buffer(
                     time_ms: lerp_opt(a.time_ms, b.time_ms, t),
                     dwell_ms: lerp_opt(a.dwell_ms, b.dwell_ms, t),
                     z: lerp_opt(a.z, b.z, t),
+                    roll_deg: lerp_opt(a.roll_deg, b.roll_deg, t),
                 };
                 let tc = if s == 0 { turn_cos } else { 1.0 };
                 let pdir = if s == 0 { prev_dir } else { cur_dir };

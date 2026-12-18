@@ -201,6 +201,191 @@ pub struct CalligraphySheetLayout {
     /// V6.0 折扇形制内弧半径（px）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fan_inner_radius: Option<f32>,
+    /// V6.1 书体配套笔毫/墨性/曲线/运笔动力学推荐预设。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_brush_params: Option<CalligraphyPreset>,
+}
+
+/// V6.1 传统书法名家/书体一站式笔墨物理预设（毛笔毫性 + 墨胶 + 起收折锋 + 力度/速度曲线 + 运笔动力学）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CalligraphyPreset {
+    pub style: String,
+    pub brush_name: String,
+    pub ink_glue: String,
+    pub paper_type: String,
+    pub entry_style: String,
+    pub exit_style: String,
+    pub corner_style: String,
+    pub edge_mode: String,
+    pub pressure_curve: String,
+    pub speed_curve: String,
+    pub speed_dynamics: f32,
+    pub centrifugal_splay: f32,
+    pub stroke_carryover: bool,
+    pub micro_reverse_hook: bool,
+    pub qiansi_connect: bool,
+}
+
+impl CalligraphyPreset {
+    /// 根据书体或名家风格名返回对应的传统笔墨物理配方。
+    pub fn for_style(style: &str) -> Self {
+        let lower = style.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "yanti" | "颜体" | "颜真卿" => Self {
+                style: "yanti".into(),
+                brush_name: "shufa_yanghao".into(),
+                ink_glue: "songyan".into(),
+                paper_type: "xuan_half".into(),
+                entry_style: "cang_feng".into(),
+                exit_style: "hui_feng".into(),
+                corner_style: "round".into(),
+                edge_mode: "zhong_feng".into(),
+                pressure_curve: "press_lift_press".into(),
+                speed_curve: "hesitant_heavy".into(),
+                speed_dynamics: 0.45,
+                centrifugal_splay: 0.08,
+                stroke_carryover: true,
+                micro_reverse_hook: true,
+                qiansi_connect: false,
+            },
+            "outi" | "欧体" | "欧阳询" => Self {
+                style: "outi".into(),
+                brush_name: "shufa_langhao".into(),
+                ink_glue: "songyan".into(),
+                paper_type: "xuan_ripe".into(),
+                entry_style: "qie_feng".into(),
+                exit_style: "hui_feng".into(),
+                corner_style: "square_chisel".into(),
+                edge_mode: "zhong_feng".into(),
+                pressure_curve: "press_lift_press".into(),
+                speed_curve: "uniform".into(),
+                speed_dynamics: 0.30,
+                centrifugal_splay: 0.0,
+                stroke_carryover: false,
+                micro_reverse_hook: true,
+                qiansi_connect: false,
+            },
+            "shoujin" | "瘦金" | "瘦金体" => Self {
+                style: "shoujin".into(),
+                brush_name: "shufa_zihao".into(),
+                ink_glue: "songyan".into(),
+                paper_type: "xuan_ripe".into(),
+                entry_style: "qie_feng".into(),
+                exit_style: "xuan_zhen".into(),
+                corner_style: "square_chisel".into(),
+                edge_mode: "ce_feng".into(),
+                pressure_curve: "taper_out".into(),
+                speed_curve: "fast_flick".into(),
+                speed_dynamics: 0.55,
+                centrifugal_splay: 0.05,
+                stroke_carryover: true,
+                micro_reverse_hook: false,
+                qiansi_connect: false,
+            },
+            "kuangcao" | "caoshu" | "狂草" | "草书" => Self {
+                style: "kuangcao".into(),
+                brush_name: "shufa_jihao".into(),
+                ink_glue: "youyan".into(),
+                paper_type: "xuan_raw".into(),
+                entry_style: "lu_feng".into(),
+                exit_style: "chu_feng".into(),
+                corner_style: "round".into(),
+                edge_mode: "jiao_feng".into(),
+                pressure_curve: "wave_three_turns".into(),
+                speed_curve: "fast_flick".into(),
+                speed_dynamics: 0.82,
+                centrifugal_splay: 0.58,
+                stroke_carryover: true,
+                micro_reverse_hook: false,
+                qiansi_connect: true,
+            },
+            "wangduo" | "王铎" | "涨墨" => Self {
+                style: "wangduo".into(),
+                brush_name: "shufa_yanghao".into(),
+                ink_glue: "zhangmo".into(),
+                paper_type: "xuan_raw".into(),
+                entry_style: "cang_feng".into(),
+                exit_style: "chu_feng".into(),
+                corner_style: "auto".into(),
+                edge_mode: "jiao_feng".into(),
+                pressure_curve: "wave_three_turns".into(),
+                speed_curve: "slow_fast_slow".into(),
+                speed_dynamics: 0.72,
+                centrifugal_splay: 0.42,
+                stroke_carryover: true,
+                micro_reverse_hook: false,
+                qiansi_connect: true,
+            },
+            "lishu" | "隶书" => Self {
+                style: "lishu".into(),
+                brush_name: "shufa_jianhao".into(),
+                ink_glue: "songyan".into(),
+                paper_type: "xuan_half".into(),
+                entry_style: "can_tou".into(),
+                exit_style: "yan_wei".into(),
+                corner_style: "round".into(),
+                edge_mode: "zhong_feng".into(),
+                pressure_curve: "wave_three_turns".into(),
+                speed_curve: "slow_fast_slow".into(),
+                speed_dynamics: 0.40,
+                centrifugal_splay: 0.0,
+                stroke_carryover: false,
+                micro_reverse_hook: true,
+                qiansi_connect: false,
+            },
+            "zhuanshu" | "篆书" => Self {
+                style: "zhuanshu".into(),
+                brush_name: "shufa_yanghao".into(),
+                ink_glue: "songyan".into(),
+                paper_type: "xuan_half".into(),
+                entry_style: "cang_feng".into(),
+                exit_style: "zhuan_round".into(),
+                corner_style: "zhuan_uniform".into(),
+                edge_mode: "zhong_feng".into(),
+                pressure_curve: "uniform".into(),
+                speed_curve: "hesitant_heavy".into(),
+                speed_dynamics: 0.35,
+                centrifugal_splay: 0.0,
+                stroke_carryover: false,
+                micro_reverse_hook: true,
+                qiansi_connect: false,
+            },
+            "zheng_banqiao" | "banqiao" | "郑板桥" | "六分半书" => Self {
+                style: "zheng_banqiao".into(),
+                brush_name: "shufa_langhao".into(),
+                ink_glue: "youyan".into(),
+                paper_type: "xuan_raw".into(),
+                entry_style: "qie_feng".into(),
+                exit_style: "chu_feng".into(),
+                corner_style: "auto".into(),
+                edge_mode: "ce_feng".into(),
+                pressure_curve: "wave_three_turns".into(),
+                speed_curve: "slow_fast_slow".into(),
+                speed_dynamics: 0.62,
+                centrifugal_splay: 0.25,
+                stroke_carryover: true,
+                micro_reverse_hook: false,
+                qiansi_connect: false,
+            },
+            _ => Self {
+                style: "erwang".into(),
+                brush_name: "shufa_jianhao".into(),
+                ink_glue: "youyan".into(),
+                paper_type: "xuan_half".into(),
+                entry_style: "qie_feng".into(),
+                exit_style: "chu_feng".into(),
+                corner_style: "auto".into(),
+                edge_mode: "default".into(),
+                pressure_curve: "press_lift_press".into(),
+                speed_curve: "slow_fast_slow".into(),
+                speed_dynamics: 0.58,
+                centrifugal_splay: 0.18,
+                stroke_carryover: true,
+                micro_reverse_hook: false,
+                qiansi_connect: true,
+            },
+        }
+    }
 }
 
 fn default_scroll_format() -> String {
@@ -244,6 +429,8 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
         "zheng_banqiao" | "banqiao" | "郑板桥" | "六分半书" => "zheng_banqiao",
         "lishu" | "隶书" => "lishu",
         "zhuanshu" | "篆书" => "zhuanshu",
+        "wangduo" | "王铎" | "涨墨" => "wangduo",
+        "shoujin" | "瘦金" | "瘦金体" => "shoujin",
         _ => "erwang",
     };
 
@@ -278,6 +465,7 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             fan_center: None,
             fan_outer_radius: None,
             fan_inner_radius: None,
+            recommended_brush_params: Some(CalligraphyPreset::for_style(style_norm)),
         };
     }
 
@@ -402,6 +590,7 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             ]),
             fan_outer_radius: Some((outer_r * 100.0).round() / 100.0),
             fan_inner_radius: Some((inner_r * 100.0).round() / 100.0),
+            recommended_brush_params: Some(CalligraphyPreset::for_style(style_norm)),
         };
     }
 
@@ -638,6 +827,7 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
         fan_center: None,
         fan_outer_radius: None,
         fan_inner_radius: None,
+        recommended_brush_params: Some(CalligraphyPreset::for_style(style_norm)),
     }
 }
 

@@ -399,7 +399,7 @@ const P2_TOOL_SPECS = {
   cancel_job: [0, [["job_id","s",1]]],
   cancel_operation: [0, [["doc_id","s",0]]],
   checkpoint: [1, [["name","s",0],["message","s",0]]],
-  chinese_mount: [1, [["mode","s",0],["format","s",0],["border_color","x",0],["border_width","n",0],["layer_id","s",0],["preview","b",0],["wait_for_render","b",0]]],
+  chinese_mount: [1, [["mode","s",0],["format","s",0],["border_color","x",0],["border_width","n",0],["grid_style","s",0],["columns","i",0],["line_alpha","n",0],["layer_id","s",0],["preview","b",0],["wait_for_render","b",0]]],
   clear_reference: [0, []],
   clone_stamp: [1, [["layer_id","s",1],["points","a",1],["source_offset","a",1],["size","n",0],["hardness","n",0],["opacity","n",0],["object_id","s",0],["z_index","i",0]]],
   collect_diagnostics: [0, [["path","s",0],["include_thumbnail","b",0],["max_bytes","i",0]]],
@@ -6225,7 +6225,7 @@ async function withKernel(doc, fn) {
       return { ok: false, error_code: "unsupported_in_local_pwa", detail: "stamp_seal 需连接服务端篆刻引擎执行" };
     }
     if (path === "/api/tools/chinese_mount") {
-      const _p = [args.mode, args.format, args.border_color, args.border_width, args.layer_id, args.preview, args.wait_for_render];
+      const _p = [args.mode, args.format, args.border_color, args.border_width, args.grid_style, args.columns, args.line_alpha, args.layer_id, args.preview, args.wait_for_render];
       void _p;
       return { ok: false, error_code: "unsupported_in_local_pwa", detail: "chinese_mount 需连接服务端装裱与留白分析引擎执行" };
     }

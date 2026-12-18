@@ -298,6 +298,11 @@ pub(super) fn parse_stroke_sample_points(args: &Value) -> Vec<StrokeSamplePoint>
                 .and_then(Value::as_f64)
                 .map(|t| t as f32);
             let z = obj.get("z").and_then(Value::as_f64).map(|v| v as f32);
+            let roll_deg = obj
+                .get("roll_deg")
+                .or_else(|| obj.get("roll"))
+                .and_then(Value::as_f64)
+                .map(|v| v as f32);
             out.push(StrokeSamplePoint {
                 x,
                 y,
@@ -312,6 +317,7 @@ pub(super) fn parse_stroke_sample_points(args: &Value) -> Vec<StrokeSamplePoint>
                 time_ms,
                 dwell_ms,
                 z,
+                roll_deg,
             });
         }
     }

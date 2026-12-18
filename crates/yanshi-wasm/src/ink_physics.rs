@@ -102,7 +102,21 @@ impl WasmInkWorld {
                     x: obj.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                     y: obj.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                     pressure: obj.get("pressure").and_then(Value::as_f64).unwrap_or(0.75) as f32,
+                    tilt_x: obj.get("tilt_x").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    tilt_y: obj.get("tilt_y").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                     width: obj.get("width").and_then(Value::as_f64).map(|w| w as f32),
+                    dwell: obj.get("dwell").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    time_ms: obj.get("time_ms").and_then(Value::as_f64).map(|x| x as f32),
+                    dwell_ms: obj
+                        .get("dwell_ms")
+                        .and_then(Value::as_f64)
+                        .map(|x| x as f32),
+                    z: obj.get("z").and_then(Value::as_f64).map(|x| x as f32),
+                    roll_deg: obj
+                        .get("roll_deg")
+                        .or_else(|| obj.get("roll"))
+                        .and_then(Value::as_f64)
+                        .map(|x| x as f32),
                     ..Default::default()
                 });
             }

@@ -1670,6 +1670,70 @@ pub(super) fn write_chinese_mount(ctx: &mut ToolContext<'_>, args: &Value) -> Re
         return Err(err_detail!(PreconditionFailed, "当前文档尺寸无效"));
     }
 
+    if mode.trim().eq_ignore_ascii_case("grid") {
+        let grid_style_str =
+            optional_str(args, "grid_style").unwrap_or_else(|| "zhusilan".to_owned());
+        let grid_style =
+            yanshi_ink_physics::rhythm::CalligraphyGridStyle::parse(Some(&grid_style_str))
+                .unwrap_or(yanshi_ink_physics::rhythm::CalligraphyGridStyle::ZhuSiLan);
+        let columns = args
+            .get("columns")
+            .and_then(Value::as_u64)
+            .unwrap_or(6)
+            .clamp(1, 32) as usize;
+        let line_alpha = args
+            .get("line_alpha")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.72)
+            .clamp(0.05, 1.0) as f32;
+        let fmt_opt = if grid_style == yanshi_ink_physics::rhythm::CalligraphyGridStyle::FanGrid {
+            Some("fan".to_string())
+        } else {
+            optional_str(args, "format")
+        };
+        let dummy_cols: Vec<String> = (0..columns).map(|_| "永和九年".to_string()).collect();
+        let layout = yanshi_ink_physics::rhythm::layout_calligraphy_sheet(
+            &yanshi_ink_physics::rhythm::CalligraphySheetRequest {
+                canvas_w: doc_w as f32,
+                canvas_h: doc_h as f32,
+                columns_text: dummy_cols,
+                style: "erwang".to_string(),
+                margin: None,
+                seed: 6100,
+                format: fmt_opt,
+                colophon_text: None,
+                enable_grouping: false,
+            },
+        );
+        let rgba = yanshi_ink_physics::rhythm::render_calligraphy_grid_rgba(
+            doc_w, doc_h, &layout, grid_style, line_alpha,
+        );
+        let layer_id = optional_str(args, "layer_id").unwrap_or_else(|| "L_grid".to_owned());
+        let blob = ctx.workspace.store().put(&rgba)?;
+        let import_args = json!({
+            "source": {
+                "kind": "calligraphy_grid",
+                "grid_style": grid_style_str,
+                "columns": columns,
+                "line_alpha": line_alpha,
+            },
+            "layer_id": layer_id,
+            "bitmap": {
+                "blob_hash": blob.to_string(),
+                "size": rgba.len(),
+                "mime_type": "image/x-yanshi-raw",
+            },
+            "region": {"x": 0, "y": 0, "w": doc_w, "h": doc_h},
+            "preview": optional_bool(args, "preview").unwrap_or(false),
+            "wait_for_render": optional_bool(args, "wait_for_render").unwrap_or(true),
+        });
+        let mut res = write_import_image(ctx, &import_args)?;
+        res["mode"] = json!("grid");
+        res["grid_style"] = json!(grid_style_str);
+        res["columns"] = json!(columns);
+        return Ok(res);
+    }
+
     if mode.trim().eq_ignore_ascii_case("analyze_whitespace") {
         let bbox = yanshi_core::Bbox::new(0.0, 0.0, f64::from(doc_w), f64::from(doc_h));
         let (rw, rh, canvas) = ctx.workspace.render_region_raw(&ctx.doc_id, bbox)?;
