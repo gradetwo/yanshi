@@ -900,4 +900,59 @@ mod tests {
             "WASM 泼墨块面渐进回放应单调扩张：half={cov_half}, full={cov_full}"
         );
     }
+
+    #[test]
+    fn wasm_v6_calligraphy_6dof_grid_and_timelapse() {
+        let mut w = WasmInkWorld::new(6202, 256, 256);
+        let sheet_str = w.layout_calligraphy_sheet_json(
+            r##"{
+                "canvas_w": 256,
+                "canvas_h": 256,
+                "columns_text": ["山高月小", "水落石出"],
+                "style": "wangduo",
+                "format": "fan",
+                "colophon_text": "觉斯",
+                "enable_grouping": true,
+                "include_timelapse": true,
+                "timelapse_duration_ms": 6000,
+                "seed": 62
+            }"##,
+        );
+        let sheet: Value = serde_json::from_str(&sheet_str).unwrap();
+        assert_eq!(sheet["ok"], json!(true));
+        assert_eq!(sheet["layout"]["format"], json!("fan"));
+        assert_eq!(
+            sheet["layout"]["recommended_brush_params"]["ink_glue"],
+            json!("zhangmo")
+        );
+        assert_eq!(sheet["timelapse_schedule"].as_array().unwrap().len(), 10);
+
+        let grid_rgba = w.render_calligraphy_grid_rgba(
+            r##"{"canvas_w":128,"canvas_h":128,"grid_style":"zhusilan","columns_text":["永和","九年"]}"##,
+        );
+        assert_eq!(grid_rgba.len(), 128 * 128 * 4);
+        assert!(grid_rgba.chunks_exact(4).filter(|p| p[3] > 0).count() > 200);
+
+        let s_res: Value = serde_json::from_str(&w.apply_stroke_json(
+            r##"{
+                "layer_id": "cal",
+                "brush": "shufa_zihao",
+                "size": 14.0,
+                "color": "#141210",
+                "edge_mode": "ce_feng",
+                "stroke_carryover": true,
+                "pressure_curve": "press_lift_press",
+                "speed_curve": "fast_flick",
+                "evolve_steps": 1,
+                "water": 0.40,
+                "points": [
+                    {"x": 24, "y": 64, "pressure": 0.78, "z": 0.2, "roll_deg": 0.0, "dwell_ms": 80},
+                    {"x": 110, "y": 64, "pressure": 0.74, "z": 0.25, "roll_deg": 45.0}
+                ]
+            }"##,
+        ))
+        .unwrap();
+        assert_eq!(s_res["ok"], json!(true));
+        assert!(!w.take_last_delta_rgba().is_empty());
+    }
 }

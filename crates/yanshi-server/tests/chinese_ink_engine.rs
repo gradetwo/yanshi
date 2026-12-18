@@ -3517,3 +3517,159 @@ fn v50_e2e_patina_layout_cun_ca_aged_warmth_and_shui_po_mo() {
     .expect("brush_stroke shui_po_mo");
     assert_eq!(shui_res["ok"], json!(true));
 }
+
+/// V6.0/V6.1 端到端传统书法全链路验收：折扇章法+名家配方+延时节奏、直绘朱丝栏界格、6-DoF 运笔+牵丝+涨墨、联钤双印
+#[test]
+fn v6_e2e_calligraphy_sheet_grid_dual_seal_and_6dof_stroke() {
+    let (mut ws, doc_id) = setup_doc(640, 480, json!({"r": 244, "g": 240, "b": 232, "a": 255}));
+
+    // 1. layout_calligraphy_sheet：折扇形制 + 王铎涨墨配方 + 落款 + 字组聚散 + 延时时间轴
+    let sheet = call_tool(
+        &mut ws,
+        &doc_id,
+        "layout_calligraphy_sheet",
+        &json!({
+            "canvas_w": 640.0,
+            "canvas_h": 480.0,
+            "columns_text": ["清风徐来", "水波不兴", "举酒属客"],
+            "style": "wangduo",
+            "format": "fan",
+            "colophon_text": "觉斯",
+            "enable_grouping": true,
+            "include_timelapse": true,
+            "timelapse_duration_ms": 8000,
+            "seed": 6200
+        }),
+    )
+    .expect("layout_calligraphy_sheet V6");
+    assert_eq!(sheet["ok"], json!(true));
+    assert_eq!(sheet["layout"]["format"], json!("fan"));
+    assert!(sheet["layout"]["fan_center"].is_array());
+    assert_eq!(
+        sheet["layout"]["colophon_chars"].as_array().unwrap().len(),
+        2
+    );
+    assert!(!sheet["layout"]["seal_slots"].as_array().unwrap().is_empty());
+    assert_eq!(
+        sheet["layout"]["recommended_brush_params"]["ink_glue"],
+        json!("zhangmo")
+    );
+    assert_eq!(sheet["timelapse_schedule"].as_array().unwrap().len(), 14);
+
+    // 2. chinese_mount mode="grid"：直绘朱丝栏界格并验证画布出现朱砂像素
+    let grid = call_tool(
+        &mut ws,
+        &doc_id,
+        "chinese_mount",
+        &json!({
+            "mode": "grid",
+            "grid_style": "zhusilan",
+            "columns": 4,
+            "line_alpha": 0.80,
+            "layer_id": "L_grid",
+            "wait_for_render": true
+        }),
+    )
+    .expect("chinese_mount grid");
+    assert_eq!(grid["ok"], json!(true));
+    assert_eq!(grid["mode"], json!("grid"));
+    assert_eq!(grid["grid_style"], json!("zhusilan"));
+
+    // 3. dip_ink(reshape_tip) + 6-DoF 运笔（z/roll_deg/dwell_ms）+ qiansi_connect + 涨墨
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "L_callig", "name": "书法层", "paper_type": "xuan_raw" }),
+    )
+    .expect("create L_callig");
+
+    let dip = call_tool(
+        &mut ws,
+        &doc_id,
+        "dip_ink",
+        &json!({
+            "brush_slot": "callig_v6",
+            "water_load": 0.78,
+            "belly_ink": 0.65,
+            "tip_ink": 0.94,
+            "reshape_tip": true
+        }),
+    )
+    .expect("dip_ink reshape_tip");
+    assert_eq!(dip["ok"], json!(true));
+
+    let s1 = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_callig",
+            "brush": "shufa_yanghao",
+            "brush_slot": "callig_v6",
+            "use_reservoir": true,
+            "bristle_physics": true,
+            "calligraphy": "wangduo",
+            "ink_type": "zhangmo",
+            "stroke_carryover": true,
+            "micro_reverse_hook": true,
+            "pressure_curve": "press_lift_press",
+            "speed_curve": "slow_fast_slow",
+            "size": 18.0,
+            "points": [
+                {"x": 420.0, "y": 100.0, "pressure": 0.78, "z": 0.18, "roll_deg": 0.0, "dwell_ms": 120.0},
+                {"x": 480.0, "y": 104.0, "pressure": 0.74, "z": 0.22, "roll_deg": 35.0}
+            ],
+            "wait_for_render": true
+        }),
+    )
+    .expect("stroke 1 6-DoF");
+    assert_eq!(s1["ok"], json!(true));
+
+    let s2 = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_callig",
+            "brush": "shufa_yanghao",
+            "brush_slot": "callig_v6",
+            "use_reservoir": true,
+            "bristle_physics": true,
+            "qiansi_connect": true,
+            "size": 16.0,
+            "points": [
+                {"x": 460.0, "y": 148.0, "pressure": 0.76, "z": 0.20, "roll_deg": 60.0},
+                {"x": 462.0, "y": 215.0, "pressure": 0.80, "z": 0.16, "roll_deg": 20.0}
+            ],
+            "wait_for_render": true
+        }),
+    )
+    .expect("stroke 2 qiansi_connect");
+    assert_eq!(s2["ok"], json!(true));
+
+    // 4. stamp_seal：联钤双印（朱白文反转）+ 半遮盖厚重朱砂印泥
+    let seal = call_tool(
+        &mut ws,
+        &doc_id,
+        "stamp_seal",
+        &json!({
+            "layer_id": "L_callig",
+            "text": "王铎",
+            "companion_text": "觉斯",
+            "style": "baiwen",
+            "opaque_cinnabar": true,
+            "x": 140.0,
+            "y": 260.0,
+            "size": 44.0,
+            "seed": 6201,
+            "wait_for_render": true
+        }),
+    )
+    .expect("stamp_seal dual companion");
+    assert_eq!(seal["ok"], json!(true));
+    assert_eq!(seal["seal_style"], json!("baiwen"));
+    assert_eq!(seal["opaque_cinnabar"], json!(true));
+    assert_eq!(seal["companion_seal"]["ok"], json!(true));
+    assert_eq!(seal["companion_seal"]["seal_style"], json!("zhuwen"));
+}

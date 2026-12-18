@@ -779,8 +779,8 @@ fn execute_v4_physics_stroke_inner(
                 1.0,
             ),
             Some("lishu" | "隶书") => (
-                EntryStyle::CangFeng,
-                ExitStyle::ChuFeng,
+                EntryStyle::CanTou,
+                ExitStyle::YanWei,
                 CornerStyle::Round,
                 0.32,
                 0.78,
@@ -790,13 +790,33 @@ fn execute_v4_physics_stroke_inner(
             ),
             Some("zhuanshu" | "篆书") => (
                 EntryStyle::CangFeng,
-                ExitStyle::HuiFeng,
-                CornerStyle::Round,
+                ExitStyle::ZhuanRound,
+                CornerStyle::ZhuanUniform,
                 0.0,
                 0.78,
                 0.82,
                 0.65,
                 1.0,
+            ),
+            Some("wangduo" | "王铎" | "涨墨") => (
+                EntryStyle::CangFeng,
+                ExitStyle::ChuFeng,
+                CornerStyle::Auto,
+                0.42,
+                0.74,
+                0.56,
+                0.65,
+                1.0,
+            ),
+            Some("shoujin" | "瘦金" | "瘦金体") => (
+                EntryStyle::QieFeng,
+                ExitStyle::XuanZhen,
+                CornerStyle::SquareChisel,
+                0.78,
+                0.82,
+                0.90,
+                0.0,
+                0.85,
             ),
             _ => (
                 EntryStyle::Default,
@@ -1149,11 +1169,29 @@ fn execute_v4_physics_stroke_inner(
         .or_else(|| wet_obj.and_then(|o| o.get("max_active_fluid_tiles")))
         .and_then(Value::as_u64)
         .map(|v| (v as usize).clamp(32, 1024));
-    let edge_mode = yanshi_ink_physics::bristle3d::EdgeMode::parse(
-        args.get("edge_mode")
+    let edge_mode = {
+        let explicit = args
+            .get("edge_mode")
             .or_else(|| wet_obj.and_then(|o| o.get("edge_mode")))
-            .and_then(Value::as_str),
-    );
+            .and_then(Value::as_str);
+        if explicit.is_some() {
+            yanshi_ink_physics::bristle3d::EdgeMode::parse(explicit)
+        } else {
+            match callig_preset.as_deref() {
+                Some(
+                    "yanti" | "颜体" | "颜真卿" | "outi" | "欧体" | "欧阳询" | "lishu" | "隶书"
+                    | "zhuanshu" | "篆书",
+                ) => yanshi_ink_physics::bristle3d::EdgeMode::ZhongFeng,
+                Some("shoujin" | "瘦金" | "瘦金体" | "weibei" | "魏碑" | "方笔") => {
+                    yanshi_ink_physics::bristle3d::EdgeMode::CeFeng
+                }
+                Some("kuangcao" | "狂草" | "怀素" | "wangduo" | "王铎" | "涨墨") => {
+                    yanshi_ink_physics::bristle3d::EdgeMode::JiaoFeng
+                }
+                _ => yanshi_ink_physics::bristle3d::EdgeMode::Default,
+            }
+        }
+    };
     let stroke_carryover = args
         .get("stroke_carryover")
         .or_else(|| wet_obj.and_then(|o| o.get("stroke_carryover")))
