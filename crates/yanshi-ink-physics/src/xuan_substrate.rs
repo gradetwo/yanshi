@@ -377,6 +377,23 @@ impl FixtureTile {
     }
 
     #[inline]
+    pub fn color_and_opaque(&self, idx: usize) -> (f32, f32, f32, f32) {
+        (
+            self.pigment_r_f32(idx),
+            self.pigment_g_f32(idx),
+            self.pigment_b_f32(idx),
+            self.opaque_f32(idx),
+        )
+    }
+
+    #[inline]
+    pub fn scale_mass(&mut self, idx: usize, factor: f32) {
+        let f = factor.clamp(0.0, 1.0);
+        let cur = self.mass_q[idx] as f32;
+        self.mass_q[idx] = (cur * f + 0.5).clamp(0.0, 65535.0) as u16;
+    }
+
+    #[inline]
     pub fn deposit_fixed(&mut self, idx: usize, dm: f32, r: f32, g: f32, b: f32, is_opaque: f32) {
         if dm <= 1e-5 {
             return;

@@ -148,6 +148,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("paper_type", String, false, "宣纸纸性：xuan_raw（生宣强渗化）/ xuan_semi（半生熟）/ xuan_sized（熟宣工笔），供该层水墨笔触自动继承"),
             param!("paper_substrate", String, false, "程序化中式书画纸底：xuan_raw_fiber（生宣皮纸）/ xuan_sized_silk（熟宣矾绢）/ silk_weave（宋画绢本双丝织纹）/ antique_tea（仿古茶染）/ antique_hemp_laid（古麻硬黄帘纹纸）/ gold_fleck 或 gold_fleck_xuan（洒金宣斥水金箔）/ cold_gold（冷金笺）；自动生成纹理底并联动 paper_type"),
             param!("seed", Integer, false, "程序化宣纸纹理随机种子（搭配 paper_substrate 使用，相同种子严格确定性复现纤维分布）"),
+            param!("patina_strength", Number, false, "V5.0 古纸陈旧包浆与低频微斑强度 0..1（默认 0.35，作用于 antique_hemp_laid / antique_tea，零均值不偏移基底主色）"),
         ]),
     tool!("update_layer", Core, true, "修改图层属性（名称、可见性、不透明度、混合模式、锁定、蒙版）", &[
             param!("layer_id", String, true, "图层 id"),
@@ -992,7 +993,9 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("nib_orientation", String, false, "V4.9 扁笔随切线自动转锋模式：auto | tangent | perpendicular（卧笔侧锋横扫，弯弧全程保持宽笔肚不收细）| fixed"),
             param!("nib_offset_deg", Number, false, "V4.9 叠加在切线或垂直轴上的可选扁笔偏角（度，默认 0）"),
             param!("symmetric_wash", Boolean, false, "V4.9 对称无暗脊水膜模式（默认 false；亦可写在 wet_ink.symmetric_wash 中）：消除笔锋单侧暗脊，多道卧笔并排零接缝"),
-            param!("cun_ca", Any, false, "V4.9 山石枯笔侧锋皴擦原语：支持预设字符串（fu_pi 斧劈皴 / zhe_dai 折带皴 / pi_ma 披麻皴）或对象 { style, roughness, paper_skip, width_jitter }"),
+            param!("cun_ca", Any, false, "V4.9/V5.0 山石枯笔侧锋皴擦原语：支持预设字符串（fu_pi 斧劈皴 / zhe_dai 折带皴 / pi_ma 披麻皴）或对象 { style, roughness, paper_skip, width_jitter, lateral_fade: none|left|right|both }"),
+            param!("aged_warmth", Number, false, "V5.0 古墨淡边暖褐老旧感 0..1（默认 0.0，推荐松烟墨配 0.20..0.30，不偏暗）"),
+            param!("max_active_fluid_tiles", Integer, false, "V5.0 流体场最大活跃 64×64 瓦片上限（默认 256，支持大尺幅多块面保护不回收当前脏区）"),
         ]),
     tool!("hatch_region", Core, true, "原生排线/交叉排线区域填充：对给定 polygon 或 region 沿主角度（及可选交叉角度）自动生成带手腕弧度、压感起伏与有机抖动的原子 brush_stroke 排线组，原生支持撤销/重做与延时摄影。", &[
             param!("layer_id", String, true, "目标图层"),
@@ -1122,7 +1125,17 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("couple_wetness_layers", Array, false, "跨层只读耦合下层湿度的源图层 id 列表"),
             param!("object_id", String, false, "可选指定写入对象 id"),
             param!("preview", Boolean, false, "是否返回预览缩略图"),
+            param!("aged_warmth", Number, false, "V5.0 古墨淡边暖褐老旧感 0..1（默认 0.0）"),
+            param!("max_active_fluid_tiles", Integer, false, "V5.0 流体场最大活跃 64×64 瓦片上限（默认 256）"),
             param!("wait_for_render", Boolean, false, "是否等待渲染完成（默认 true）"),
+        ]),
+    tool!("layout_calligraphy_sheet", Core, false, "国画书法 V5.0 只读章法布局规划器：输入画布尺寸、竖排多列文本与书风预设（erwang / yanti / outi / kuangcao），按右起竖排自动生成不重叠字框、列摇曳、大小错落节奏、燥枯期与蘸墨建议（dip_before）。", &[
+            param!("canvas_w", Number, false, "画布宽度 px（缺省取当前文档宽度）"),
+            param!("canvas_h", Number, false, "画布高度 px（缺省取当前文档高度）"),
+            param!("columns_text", Array, true, "竖排多列文本数组，按从右到左列顺序排列（例如 [\"山高月小\", \"水落石出\"]）"),
+            param!("style", String, false, "书风预设：erwang（默认）/ yanti / outi / kuangcao"),
+            param!("margin", Number, false, "页边距 px（缺省按画布尺寸自适应）"),
+            param!("seed", Integer, false, "确定性随机种子（默认 5000）"),
         ]),
     tool!("smart_fill", Core, true, "智能填充：一笔一笔画出带人味的排线填充，替代 fill_region 的塑料感。输入形状 + 主方向，自动生成平行排线（带方向抖动），每条线用 hand_tremor + pressure_shape 保证自然。三种模式：hatch（单向排线）、cross_hatch（交叉）、contour（沿轮廓收缩）。 **⇒ `cross_hatch` 的排线是**真的画出来了**（笔触分两组角度，实测 0° 与 140–150° 两个峰）；看不见排线通常不是几何问题，而是**笔刷的单笔 alpha 太低** ⇒ 多笔叠加后只剩平均色 ⇒ 要看见排线请用不透明笔（如 `100%_Opaque.myb`）或减少叠笔。", &[
             param!("shape", Object, true, "形状：{\"type\":\"rect\",\"x\":100,\"y\":100,\"w\":200,\"h\":150} 或 {\"type\":\"circle\",\"cx\":200,\"cy\":200,\"r\":80} 或 {\"type\":\"polygon\",\"points\":[[x,y],...]} 或 {\"type\":\"path\",\"d\":\"M…Z\"}（path 也可给 subpaths 数组；缺 type 但带 d/subpaths 时按 path 解析）；可选 \"holes\"（[[[x,y],...]] 或子形状数组）挖孔"),

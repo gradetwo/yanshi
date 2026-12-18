@@ -3352,3 +3352,168 @@ fn v49_e2e_at1_to_at5_mcp_and_timelapse() {
     }
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn v50_e2e_patina_layout_cun_ca_aged_warmth_and_shui_po_mo() {
+    let (mut ws, doc_id) = setup_doc(256, 256, json!({"r": 212, "g": 202, "b": 185, "a": 255}));
+
+    // 1. AT-5a: antique_hemp_laid with patina_strength=0.4 preserves init_color mean (< 1.5)
+    //    while producing organic low-frequency mottling (std_dev in 3.5..7.5).
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({
+            "layer_id": "L_paper",
+            "name": "古麻纸底",
+            "paper_substrate": "antique_hemp_laid",
+            "init_color": "#D4CAB9",
+            "patina_strength": 0.4,
+            "seed": 5001
+        }),
+    )
+    .expect("create antique_hemp_laid with patina");
+
+    let (pw, ph, rgba) = ws
+        .render_region_layer_rgba(
+            &doc_id,
+            yanshi_core::Bbox::new(0.0, 0.0, 256.0, 256.0),
+            "L_paper",
+        )
+        .expect("render L_paper");
+    assert_eq!((pw, ph), (256, 256));
+    let n = (256 * 256) as f64;
+    let (mut sum_r, mut sum_g, mut sum_b) = (0.0, 0.0, 0.0);
+    let mut lums = Vec::with_capacity(256 * 256);
+    for px in rgba.chunks_exact(4) {
+        let r = f64::from(px[0]);
+        let g = f64::from(px[1]);
+        let b = f64::from(px[2]);
+        sum_r += r;
+        sum_g += g;
+        sum_b += b;
+        lums.push(0.299 * r + 0.587 * g + 0.114 * b);
+    }
+    let mean_r = sum_r / n;
+    let mean_g = sum_g / n;
+    let mean_b = sum_b / n;
+    let err_r = (mean_r - 212.0).abs();
+    let err_g = (mean_g - 202.0).abs();
+    let err_b = (mean_b - 185.0).abs();
+    assert!(
+        err_r < 1.5 && err_g < 1.5 && err_b < 1.5,
+        "AT-5a init_color mean error must be < 1.5, got err=({err_r:.2}, {err_g:.2}, {err_b:.2})"
+    );
+    let mean_lum = lums.iter().sum::<f64>() / n;
+    let var_lum = lums.iter().map(|&l| (l - mean_lum).powi(2)).sum::<f64>() / n;
+    let std_lum = var_lum.sqrt();
+    assert!(
+        (3.5..=7.5).contains(&std_lum),
+        "AT-5a antique_hemp_laid(patina_strength=0.4) std_dev expected in 3.5..=7.5, got {std_lum:.3}"
+    );
+
+    // 2. AT-4 MCP: layout_calligraphy_sheet (5 cols, 40 chars)
+    let layout_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "layout_calligraphy_sheet",
+        &json!({
+            "canvas_w": 1024,
+            "canvas_h": 1536,
+            "columns_text": [
+                "山高月小水落石出",
+                "清风徐来水波不兴",
+                "白露横江水光接天",
+                "纵一苇之所如凌万",
+                "顷之茫然浩浩乎如"
+            ],
+            "style": "erwang",
+            "seed": 5002
+        }),
+    )
+    .expect("layout_calligraphy_sheet");
+    assert_eq!(layout_res["ok"], json!(true));
+    let boxes = layout_res["layout"]["chars"].as_array().expect("boxes");
+    assert_eq!(boxes.len(), 40);
+    let mut dip_count = 0usize;
+    let mut max_sway = 0.0f64;
+    for b in boxes {
+        let sc = b["scale"].as_f64().unwrap();
+        assert!((0.82..=1.18).contains(&sc), "scale out of range: {sc}");
+        max_sway = max_sway.max(b["x_sway_px"].as_f64().unwrap().abs());
+        if b["dip_before"].as_bool().unwrap_or(false) {
+            dip_count += 1;
+        }
+    }
+    assert!(max_sway >= 3.0 && max_sway <= 12.0, "max_sway={max_sway}");
+    assert!(dip_count >= 5, "dip_count={dip_count}");
+
+    // 3. AT-1/AT-5b/AT-6/AT-7 MCP integration: brush_stroke + ink_wash_patch with V5.0 params
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({
+            "layer_id": "L_ink",
+            "name": "水墨层",
+            "paper_type": "xuan_raw"
+        }),
+    )
+    .expect("create L_ink");
+
+    let patch_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "ink_wash_patch",
+        &json!({
+            "layer_id": "L_ink",
+            "polygon": [[32.0, 32.0], [180.0, 32.0], [180.0, 150.0], [32.0, 150.0]],
+            "ink_type": "songyan",
+            "opacity": 0.45,
+            "water": 0.65,
+            "aged_warmth": 0.25,
+            "max_active_fluid_tiles": 256
+        }),
+    )
+    .expect("ink_wash_patch V5.0");
+    assert_eq!(patch_res["ok"], json!(true));
+
+    let cunca_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_ink",
+            "brush": "maobi-shanshui",
+            "size": 36.0,
+            "color": "#1C1A18",
+            "ink_type": "songyan",
+            "aged_warmth": 0.25,
+            "max_active_fluid_tiles": 256,
+            "bristle_physics": true,
+            "cun_ca": { "style": "fu_pi", "lateral_fade": "right" },
+            "points": [[40.0, 180.0, 0.85], [120.0, 195.0, 0.82], [210.0, 210.0, 0.78]]
+        }),
+    )
+    .expect("brush_stroke cun_ca lateral_fade");
+    assert_eq!(cunca_res["ok"], json!(true));
+
+    // Clean water drop (shui_po_mo) on semi-dry ink
+    let shui_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_ink",
+            "brush": "maobi-shuimo",
+            "size": 28.0,
+            "color": "#FFFFFF",
+            "po_mo": "shui_po_mo",
+            "bristle_physics": true,
+            "wet_ink": { "water": 0.92, "evolve_steps": 6 },
+            "points": [[95.0, 85.0, 0.8], [115.0, 95.0, 0.8]]
+        }),
+    )
+    .expect("brush_stroke shui_po_mo");
+    assert_eq!(shui_res["ok"], json!(true));
+}

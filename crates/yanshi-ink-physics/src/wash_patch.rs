@@ -55,6 +55,8 @@ pub struct InkWashPatchRequest<'a> {
     pub wet_overlap_ceiling: f32,
     /// 隐含运笔主轴（度，供延时摄影沿主轴渐进泼开）。
     pub flow_axis_deg: Option<f32>,
+    /// V5.0 P1-3b：松烟老墨岁月暖褐氧化色温（0..1，默认 0.0）。
+    pub aged_warmth: f32,
 }
 
 impl Default for InkWashPatchRequest<'_> {
@@ -81,6 +83,7 @@ impl Default for InkWashPatchRequest<'_> {
             couple_wetness_layers: &[],
             wet_overlap_ceiling: 0.0,
             flow_axis_deg: None,
+            aged_warmth: 0.0,
         }
     }
 }
@@ -132,6 +135,7 @@ pub fn polygon_area_and_perimeter(polygon: &[[f32; 2]]) -> (f32, f32) {
     ((area2.abs() * 0.5) as f32, perim as f32)
 }
 
+#[allow(dead_code)]
 #[inline]
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     if (edge1 - edge0).abs() < 1e-6 {
@@ -217,7 +221,9 @@ pub fn rasterize_wash_patch_buffer(
 
     let rough = req.fiber_edge_roughness.clamp(0.0, 1.5);
     let water = req.water.clamp(0.05, 1.0);
-    let edge_band = (3.5 + 4.5 * rough + 2.5 * water).clamp(3.5, 14.0);
+    // V5.0 P0-2：4–6px 有机宣纸纤维调制软 SDF 羽化带宽，彻底消除外缘 2px 阶梯灰环
+    let edge_soft = (4.2 + 2.4 * water).clamp(4.0, 6.8);
+    let edge_band = (edge_soft + 3.2 + 3.6 * rough).clamp(6.8, 16.0);
     let pad = (edge_band + 2.0).ceil() as i32;
 
     let rect = PixelRect {
@@ -262,9 +268,10 @@ pub fn rasterize_wash_patch_buffer(
 
     let mut buf = StrokeDepositBuffer::new(rect, &pigment);
     let rw = rect.width();
-    let pr = f32::from(req.rgb[0]) * (1.0 / 255.0);
-    let pg = f32::from(req.rgb[1]) * (1.0 / 255.0);
-    let pb = f32::from(req.rgb[2]) * (1.0 / 255.0);
+    let warmth = req.aged_warmth.clamp(0.0, 1.0);
+    let pr = (f32::from(req.rgb[0]) * (1.0 / 255.0) + warmth * 0.095).clamp(0.0, 1.0);
+    let pg = (f32::from(req.rgb[1]) * (1.0 / 255.0) + warmth * 0.040).clamp(0.0, 1.0);
+    let pb = (f32::from(req.rgb[2]) * (1.0 / 255.0) - warmth * 0.055).clamp(0.0, 1.0);
 
     let dil_str = req.water_dilutes_ink.clamp(0.0, 1.0);
     let dil_factor = 1.0 - dil_str * (0.48 * water * water);
@@ -276,8 +283,7 @@ pub fn rasterize_wash_patch_buffer(
     let mut row_hole_edges: Vec<EdgeSeg> = Vec::with_capacity(16);
 
     let band_sq = edge_band * edge_band;
-    let bite_amp = 2.4 + 4.8 * rough;
-    let edge_soft = (1.6 + 2.8 * water).clamp(1.2, 4.8);
+    let bite_amp = 2.4 + 4.4 * rough;
 
     for py in rect.y0..rect.y1 {
         let fy = py as f32 + 0.5;
@@ -393,8 +399,11 @@ pub fn rasterize_wash_patch_buffer(
                     let (ph, mv) = sample_paper_height_and_vein_fast(px, py, paper, paper_seed);
                     ((ph - 0.5) * 0.65 + (mv - 0.5) * 0.55) * bite_amp
                 };
-                let eff_d = signed_d + jitter;
-                let c = smoothstep(-edge_soft * 0.5, edge_soft * 0.85, eff_d);
+                // 沿 4–6px 软过渡带平滑调制宣纸纤维微扰，并用 C2 五次 smootherstep 消除 2px 阶梯灰环
+                let tail_damp = 1.0 - ((-signed_d).max(0.0) / edge_band).clamp(0.0, 1.0) * 0.45;
+                let eff_d = signed_d + jitter * tail_damp;
+                let t = ((eff_d + edge_soft * 0.55) / (edge_soft * 1.20)).clamp(0.0, 1.0);
+                let c = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
                 if c <= 1e-4 {
                     continue;
                 }

@@ -597,6 +597,25 @@ pub(super) fn generate_chinese_paper_substrate_rgba_with_base(
     seed: u64,
     custom_base_rgb: Option<[f64; 3]>,
 ) -> Result<(&'static str, Vec<u8>)> {
+    generate_chinese_paper_substrate_rgba_full(
+        substrate,
+        width,
+        height,
+        seed,
+        custom_base_rgb,
+        0.35,
+    )
+}
+
+pub(super) fn generate_chinese_paper_substrate_rgba_full(
+    substrate: &str,
+    width: u32,
+    height: u32,
+    seed: u64,
+    custom_base_rgb: Option<[f64; 3]>,
+    patina_strength: f64,
+) -> Result<(&'static str, Vec<u8>)> {
+    let patina_s = patina_strength.clamp(0.0, 1.0);
     let w = width as usize;
     let h = height as usize;
     let mode = substrate.trim().to_ascii_lowercase();
@@ -717,9 +736,11 @@ pub(super) fn generate_chinese_paper_substrate_rgba_with_base(
                     b += delta * 0.86;
                 }
 
-                // 仿古茶染云状做旧色斑（显式 init_color 时做零均值中心化，确保纸色均值误差 ≤ ±2）
+                // 仿古茶染云状做旧色斑（V5.0 P1-3：patina_strength 可控，显式 init_color 时做零均值中心化，误差 ≤ ±1.5）
                 if is_tea {
+                    let p_mul = 0.45 + patina_s * 1.55;
                     let stain = value_noise_2d(xf * 0.008, yf * 0.008, seed ^ 0x44) - 0.5;
+                    let mottle = value_noise_2d(xf * 0.0035, yf * 0.0035, seed ^ 0x45) - 0.5;
                     let vig_x = (xf * inv_w - 0.5).abs() * 2.0;
                     let raw_age = vig_x.max(vig_y).powi(2) * 14.0;
                     let edge_age = if keep_exact_base {
@@ -727,30 +748,36 @@ pub(super) fn generate_chinese_paper_substrate_rgba_with_base(
                     } else {
                         raw_age
                     };
-                    r += stain * 16.0 - edge_age * 0.55;
-                    g += stain * 13.5 - edge_age * 0.72;
-                    b += stain * 10.0 - edge_age * 0.88;
+                    let p_delta = (stain * 14.0 + mottle * 12.0) * p_mul;
+                    r += p_delta * 1.04 - edge_age * 0.55;
+                    g += p_delta * 0.90 - edge_age * 0.72;
+                    b += p_delta * 0.70 - edge_age * 0.88;
                 }
 
-                // Calligraphy V4.5 需求 5：古麻硬黄帘纹纸（手工非严格周期竹帘纹 ±2.5 + 岁月包浆起伏 ±6 + 零均值忠实 init_color）
+                // Calligraphy V4.5 & V5.0 P1-3：古麻硬黄帘纹纸（手工竹帘纹 + 零均值低频岁月包浆斑驳 + 极淡纵向折痕与纤维丝缕）
                 if is_hemp_laid {
                     let warp = (value_noise_2d(xf * 0.007, yf * 0.007, seed ^ 0x611A) - 0.5) * 2.6;
                     let pitch_mod =
                         0.68 + 0.32 * value_noise_2d(xf * 0.025, yf * 0.015, seed ^ 0x611B);
-                    // 约 5.2px 手工竹帘竖纹（带轻微有机弯曲抖动，无机械像素网格）
                     let laid =
                         ((xf + warp) * (core::f64::consts::TAU / 5.2)).sin() * 2.4 * pitch_mod;
-                    // 约 38px 稀疏帘线横纹
                     let chain_w =
                         (value_noise_2d(xf * 0.005, yf * 0.005, seed ^ 0x611C) - 0.5) * 3.0;
                     let chain = ((yf + chain_w) * (core::f64::consts::TAU / 38.0)).sin() * 1.1;
-                    // 岁月茶渍包浆色温起伏（严格零均值）
-                    let patina_hi = value_noise_2d(xf * 0.009, yf * 0.009, seed ^ 0x611D) - 0.5;
-                    let patina_lo = value_noise_2d(xf * 0.0035, yf * 0.0035, seed ^ 0x611E) - 0.5;
-                    let patina = patina_hi * 9.0 + patina_lo * 7.0;
+                    // V5.0 P1-3：零均值岁月茶渍低频斑驳 + 极淡纵向古纸折痕与麻纤维丝缕（patina_strength=0.4 时低频 std_dev ≈ 4.5..6.5）
+                    let patina_hi = value_noise_2d(xf * 0.012, yf * 0.012, seed ^ 0x611D) - 0.5;
+                    let patina_lo = value_noise_2d(xf * 0.0055, yf * 0.0055, seed ^ 0x611E) - 0.5;
+                    let crease =
+                        (value_noise_2d(xf * 0.045, yf * 0.004, seed ^ 0x611F) - 0.5) * 5.0;
+                    let hemp_thread =
+                        (value_noise_2d(xf * 0.14, yf * 0.032, seed ^ 0x6120) - 0.5) * 3.6;
+                    let p_scale = 0.25 + patina_s * 2.15;
+                    let patina =
+                        (patina_hi * 12.0 + patina_lo * 14.5 + crease + hemp_thread * 0.65)
+                            * p_scale;
                     let total_l = laid + chain;
-                    r += total_l * 1.02 + patina * 1.05;
-                    g += total_l * 0.96 + patina * 0.92;
+                    r += total_l * 1.02 + patina * 1.06;
+                    g += total_l * 0.96 + patina * 0.93;
                     b += total_l * 0.84 + patina * 0.72;
                 }
 
@@ -802,6 +829,27 @@ pub(super) fn generate_chinese_paper_substrate_rgba_with_base(
                 s.spawn(move || fill_band(chunk, y0));
             }
         });
+    }
+
+    // V5.0 P1-3：对古麻纸 / 仿古茶染执行精确零均值校色，消除低频斑驳在小尺幅上的采样均值漂移（误差 < 0.5 灰阶）
+    if (is_hemp_laid || (is_tea && keep_exact_base)) && !rgba.is_empty() {
+        let px_count = (w * h) as f64;
+        let (mut sr, mut sg, mut sb) = (0u64, 0u64, 0u64);
+        for px in rgba.chunks_exact(4) {
+            sr += u64::from(px[0]);
+            sg += u64::from(px[1]);
+            sb += u64::from(px[2]);
+        }
+        let dr = (base_rgb[0] - (sr as f64 / px_count)).round() as i32;
+        let dg = (base_rgb[1] - (sg as f64 / px_count)).round() as i32;
+        let db = (base_rgb[2] - (sb as f64 / px_count)).round() as i32;
+        if dr != 0 || dg != 0 || db != 0 {
+            for px in rgba.chunks_exact_mut(4) {
+                px[0] = (i32::from(px[0]) + dr).clamp(0, 255) as u8;
+                px[1] = (i32::from(px[1]) + dg).clamp(0, 255) as u8;
+                px[2] = (i32::from(px[2]) + db).clamp(0, 255) as u8;
+            }
+        }
     }
 
     Ok((paper_type, rgba))

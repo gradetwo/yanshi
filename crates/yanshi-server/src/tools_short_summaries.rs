@@ -239,4 +239,5 @@ pub const TOOL_SHORT_SUMMARIES: &[(&str, &str)] = &[
     ("query_wetness_window", "独立只读探测图层及跨层干湿度窗口（semi_dry_optimal 破墨时机）。"),
     ("advance_drying", "按秒推进水墨图层或全画布自然风干蒸发并回收干瓦片，返回最新干湿窗口。"),
     ("ink_wash_patch", "按闭合多边形（含 holes 留白）原生注入泼墨大块面，零接缝且外缘纤维渗化。"),
+    ("layout_calligraphy_sheet", "只读竖排书法章法布局规划：输出不重叠字框、列摇曳、大小节奏与蘸墨点。"),
 ];

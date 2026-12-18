@@ -479,4 +479,8 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
         "ink_wash_patch",
         r#"{"layer_id":"L_ink","polygon":[[120,100],[320,120],[300,260],[110,240]],"wet_ink":{"water":0.68}}"#,
     ),
+    (
+        "layout_calligraphy_sheet",
+        r#"{"canvas_w":1200,"canvas_h":1600,"columns_text":["山高月小","水落石出"],"style":"erwang","seed":5000}"#,
+    ),
 ];

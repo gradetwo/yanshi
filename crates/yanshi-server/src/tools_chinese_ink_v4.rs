@@ -9,8 +9,8 @@ use std::sync::{Mutex, OnceLock};
 use serde_json::{json, Value};
 use yanshi_core::{AtomKind, ErrorCode, ErrorContext, YanshiError};
 use yanshi_ink_physics::bristle3d::{
-    CornerStyle, CunCaConfig, CunCaStyle, EntryStyle, ExitStyle, InkLoadDirection, NibOrientation,
-    StrokeSamplePoint,
+    CornerStyle, CunCaConfig, CunCaLateralFade, CunCaStyle, EntryStyle, ExitStyle,
+    InkLoadDirection, NibOrientation, StrokeSamplePoint,
 };
 use yanshi_ink_physics::pigment_alum::PigmentPhysicsSpec;
 use yanshi_ink_physics::reservoir::{BrushReservoirState, DipInkParams};
@@ -136,6 +136,7 @@ pub(super) fn parse_cun_ca_value(v: Option<&Value>) -> CunCaConfig {
                 roughness: 0.75,
                 paper_skip: 0.55,
                 width_jitter: 0.65,
+                lateral_fade: CunCaLateralFade::None,
             }
         };
         if let Some(r) = obj.get("roughness").and_then(Value::as_f64) {
@@ -146,6 +147,9 @@ pub(super) fn parse_cun_ca_value(v: Option<&Value>) -> CunCaConfig {
         }
         if let Some(wj) = obj.get("width_jitter").and_then(Value::as_f64) {
             cfg.width_jitter = (wj as f32).clamp(0.0, 1.0);
+        }
+        if let Some(lf) = obj.get("lateral_fade").and_then(Value::as_str) {
+            cfg.lateral_fade = CunCaLateralFade::parse(Some(lf));
         }
         return cfg;
     }
@@ -1112,6 +1116,17 @@ fn execute_v4_physics_stroke_inner(
             .or_else(|| args.get("dry_rub_tremor"))
             .or_else(|| wet_obj.and_then(|o| o.get("cun_ca"))),
     );
+    let aged_warmth = args
+        .get("aged_warmth")
+        .or_else(|| wet_obj.and_then(|o| o.get("aged_warmth")))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
+    let max_active_tiles_override = args
+        .get("max_active_fluid_tiles")
+        .or_else(|| wet_obj.and_then(|o| o.get("max_active_fluid_tiles")))
+        .and_then(Value::as_u64)
+        .map(|v| (v as usize).clamp(32, 1024));
 
     let req = InkStrokeRequest {
         layer_id,
@@ -1166,10 +1181,14 @@ fn execute_v4_physics_stroke_inner(
         nib_offset_deg,
         symmetric_wash,
         cun_ca,
+        aged_warmth,
     };
 
     let (outcome, rgba, mem_bytes, resolved_pigment, wetness_window) =
         with_synced_world(ctx, |world| {
+            if let Some(mt) = max_active_tiles_override {
+                world.max_active_fluid_tiles = mt;
+            }
             let (outcome, rgba) = world.apply_stroke_with_delta(&req);
             let mem = world.estimated_memory_bytes();
             let resolved = PigmentPhysicsSpec::resolve(
@@ -1338,7 +1357,16 @@ fn execute_v4_physics_stroke_inner(
         m.insert("nib_orientation".into(), json!(nib_orientation.as_str()));
         m.insert("nib_offset_deg".into(), json!(nib_offset_deg));
         m.insert("symmetric_wash".into(), json!(symmetric_wash));
+        if aged_warmth > 1e-4 {
+            m.insert("aged_warmth".into(), json!(aged_warmth));
+        }
         if cun_ca.is_enabled() {
+            let lf_str = match cun_ca.lateral_fade {
+                CunCaLateralFade::None => "none",
+                CunCaLateralFade::Left => "left",
+                CunCaLateralFade::Right => "right",
+                CunCaLateralFade::Both => "both",
+            };
             m.insert(
                 "cun_ca".into(),
                 json!({
@@ -1346,6 +1374,7 @@ fn execute_v4_physics_stroke_inner(
                     "roughness": cun_ca.roughness,
                     "paper_skip": cun_ca.paper_skip,
                     "width_jitter": cun_ca.width_jitter,
+                    "lateral_fade": lf_str,
                 }),
             );
         }
@@ -1958,10 +1987,24 @@ pub(super) fn write_ink_wash_patch(ctx: &mut ToolContext<'_>, args: &Value) -> R
         couple_wetness_layers: &couple_wet_refs,
         wet_overlap_ceiling,
         flow_axis_deg: Some(flow_axis_deg),
+        aged_warmth: args
+            .get("aged_warmth")
+            .or_else(|| wet_obj.and_then(|o| o.get("aged_warmth")))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0) as f32,
     };
+    let max_active_tiles_override = args
+        .get("max_active_fluid_tiles")
+        .or_else(|| wet_obj.and_then(|o| o.get("max_active_fluid_tiles")))
+        .and_then(Value::as_u64)
+        .map(|v| (v as usize).clamp(32, 1024));
 
     let (outcome, rgba, mem_bytes, resolved_pigment, wetness_window) =
         with_synced_world(ctx, |world| {
+            if let Some(mt) = max_active_tiles_override {
+                world.max_active_fluid_tiles = mt;
+            }
             let (outcome, rgba) = world.apply_wash_patch_with_delta(&req);
             let mem = world.estimated_memory_bytes();
             let resolved = PigmentPhysicsSpec::resolve(pigment_type);
@@ -2083,6 +2126,9 @@ pub(super) fn write_ink_wash_patch(ctx: &mut ToolContext<'_>, args: &Value) -> R
     patch_meta.insert("couple_alum_layers".into(), json!(couple_alum_owned));
     patch_meta.insert("couple_wetness_layers".into(), json!(couple_wet_owned));
     patch_meta.insert("wet_overlap_ceiling".into(), json!(wet_overlap_ceiling));
+    if req.aged_warmth > 1e-4 {
+        patch_meta.insert("aged_warmth".into(), json!(req.aged_warmth));
+    }
 
     let mut source_meta = serde_json::Map::new();
     source_meta.insert("v4_physics_patch".into(), Value::Object(patch_meta));
@@ -2112,4 +2158,63 @@ pub(super) fn write_ink_wash_patch(ctx: &mut ToolContext<'_>, args: &Value) -> R
         );
     }
     Ok(resp)
+}
+
+/// V5.0 P1-2：整篇书法智能章法与行气规划只读工具（`layout_calligraphy_sheet`）。
+pub(super) fn read_layout_calligraphy_sheet(ctx: &ToolContext<'_>, args: &Value) -> Result<Value> {
+    let (doc_w, doc_h) = ctx
+        .workspace
+        .document(&ctx.doc_id)
+        .map(|d| (d.state().width as f32, d.state().height as f32))
+        .unwrap_or((1200.0, 1600.0));
+    let canvas_w = args
+        .get("canvas_w")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(doc_w);
+    let canvas_h = args
+        .get("canvas_h")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(doc_h);
+    let columns_text: Vec<String> = args
+        .get("columns_text")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if columns_text.is_empty() {
+        return Err(YanshiError::new(
+            ErrorCode::InvalidArgument,
+            ErrorContext::detail(
+                "layout_calligraphy_sheet 需要非空数组 columns_text（每元素为一列竖排文字）",
+            ),
+        ));
+    }
+    let style = args
+        .get("style")
+        .and_then(Value::as_str)
+        .unwrap_or("erwang")
+        .to_string();
+    let margin = args.get("margin").and_then(Value::as_f64).map(|v| v as f32);
+    let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(5000);
+
+    let layout = yanshi_ink_physics::rhythm::layout_calligraphy_sheet(
+        &yanshi_ink_physics::rhythm::CalligraphySheetRequest {
+            canvas_w,
+            canvas_h,
+            columns_text,
+            style,
+            margin,
+            seed,
+        },
+    );
+    Ok(json!({
+        "ok": true,
+        "layout": layout,
+    }))
 }

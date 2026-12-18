@@ -220,12 +220,18 @@ pub(super) fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                     }
                     None
                 });
-                let (auto_pt, paper_rgba) = generate_chinese_paper_substrate_rgba_with_base(
+                let patina_strength = args
+                    .get("patina_strength")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.35)
+                    .clamp(0.0, 1.0);
+                let (auto_pt, paper_rgba) = generate_chinese_paper_substrate_rgba_full(
                     sub,
                     doc_w,
                     doc_h,
                     seed,
                     base_rgb_opt,
+                    patina_strength,
                 )?;
                 let blob = ctx.workspace.store().put(&paper_rgba)?;
                 let import_args = json!({

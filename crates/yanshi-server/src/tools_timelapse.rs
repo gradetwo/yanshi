@@ -1376,6 +1376,10 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                             .get("flow_axis_deg")
                             .and_then(Value::as_f64)
                             .map(|v| v as f32),
+                        aged_warmth: pmeta
+                            .get("aged_warmth")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0) as f32,
                     };
                     world.apply_wash_patch(&preq);
                 }
@@ -1590,6 +1594,10 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
                 cun_ca: crate::tools::tools_chinese_ink_v4::parse_cun_ca_value(meta.get("cun_ca")),
+                aged_warmth: meta
+                    .get("aged_warmth")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
             };
             world.apply_stroke(&req);
         }

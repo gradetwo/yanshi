@@ -297,7 +297,9 @@ pub enum AdvectionMode {
 impl AdvectionMode {
     pub fn parse(s: Option<&str>) -> Self {
         match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-            Some("zhuang_shui" | "zhuangshui" | "water_push" | "撞水") => Self::ZhuangShui,
+            Some(
+                "zhuang_shui" | "zhuangshui" | "water_push" | "撞水" | "shui_po_mo" | "水破墨",
+            ) => Self::ZhuangShui,
             Some("zhuang_fen" | "zhuangfen" | "powder_push" | "撞粉") => Self::ZhuangFen,
             _ => Self::Normal,
         }
@@ -472,15 +474,17 @@ pub fn deposit_stroke_to_layer_tracked(
     if mode != AdvectionMode::Normal {
         let cx = (r.x0 + r.x1) as f32 * 0.5;
         let cy = (r.y0 + r.y1) as f32 * 0.5;
+        let drop_rad = (r.width().min(r.height()) as f32 * 0.5).max(4.0);
+        // V5.0 P1-5：水破墨（ZhuangShui）增强径向反冲外推并在 4–10px 外圈形成自然水痕聚墨环；撞粉（ZhuangFen）提升表层浮色张力
         let push_dist = if mode == AdvectionMode::ZhuangShui {
-            4.5f32
+            6.5f32
         } else {
-            3.5f32
+            4.0f32
         };
         let push_frac = if mode == AdvectionMode::ZhuangShui {
-            0.78f32
+            0.88f32
         } else {
-            0.68f32
+            0.72f32
         };
         let mut pushed: Vec<(i32, i32, f32, f32, f32, f32, f32)> = Vec::new();
         let rw_i = r.width() as i32;
@@ -502,25 +506,51 @@ pub fn deposit_stroke_to_layer_tracked(
                 let lx = gx.rem_euclid(TILE_SIZE as i32) as usize;
                 let ly = gy.rem_euclid(TILE_SIZE as i32) as usize;
                 let tidx = ly * TILE_SIZE + lx;
+                let dx = gx as f32 - cx;
+                let dy = gy as f32 - cy;
+                let d = (dx * dx + dy * dy).sqrt();
+                let (ux_p, uy_p) = if d < 0.25 {
+                    (0.707_106_77, 0.707_106_77)
+                } else {
+                    (dx / d, dy / d)
+                };
+                // 水破墨时，清水反冲推动现有湿墨 + 局部松动半干已固着墨粒，使其聚向外圈 4–10px 水痕环
+                let ring_target_dist = if mode == AdvectionMode::ZhuangShui {
+                    (drop_rad + 5.5 - d).clamp(4.5, 9.5)
+                } else {
+                    push_dist
+                };
+                if mode == AdvectionMode::ZhuangShui && buf.water[bidx] > 0.25 {
+                    if let Some(fix_t) = layer.fixture_tiles.get_mut(tc) {
+                        let fm = fix_t.mass(tidx);
+                        if fm > 1e-4 {
+                            let loosened = fm * (cov * 0.56).clamp(0.0, 0.68);
+                            if loosened > 1e-5 {
+                                let (fr, fg, fb, fopq) = fix_t.color_and_opaque(tidx);
+                                let nx = gx + (ux_p * ring_target_dist).round() as i32;
+                                let ny = gy + (uy_p * ring_target_dist).round() as i32;
+                                pushed.push((nx, ny, loosened * 1.18, fr, fg, fb, fopq));
+                                fix_t.scale_mass(tidx, ((fm - loosened) / fm).clamp(0.0, 1.0));
+                            }
+                        }
+                    }
+                }
                 if let Some(ft) = layer.fluid_tiles.get_mut(tc) {
                     let cur_m = ft.pigment_mass[tidx];
                     if cur_m > 1e-4 && ft.water[tidx] > 0.04 {
-                        let moved = cur_m * (cov * push_frac).clamp(0.0, 0.88);
+                        let moved = cur_m * (cov * push_frac).clamp(0.0, 0.92);
                         if moved > 1e-5 {
-                            let dx = gx as f32 - cx;
-                            let dy = gy as f32 - cy;
-                            let d = (dx * dx + dy * dy).sqrt();
-                            let (ux_p, uy_p) = if d < 0.25 {
-                                (0.707_106_77, 0.707_106_77)
+                            let nx = gx + (ux_p * ring_target_dist).round() as i32;
+                            let ny = gy + (uy_p * ring_target_dist).round() as i32;
+                            let ring_boost = if mode == AdvectionMode::ZhuangShui {
+                                1.16
                             } else {
-                                (dx / d, dy / d)
+                                1.0
                             };
-                            let nx = gx + (ux_p * push_dist).round() as i32;
-                            let ny = gy + (uy_p * push_dist).round() as i32;
                             pushed.push((
                                 nx,
                                 ny,
-                                moved,
+                                moved * ring_boost,
                                 ft.pigment_r[tidx],
                                 ft.pigment_g[tidx],
                                 ft.pigment_b[tidx],
@@ -531,13 +561,13 @@ pub fn deposit_stroke_to_layer_tracked(
                                 ft.deposit_wet(
                                     tidx,
                                     0.0,
-                                    cov * 0.52,
-                                    244.0 / 255.0,
-                                    241.0 / 255.0,
-                                    234.0 / 255.0,
-                                    0.55,
-                                    0.32,
-                                    0.78,
+                                    cov * 0.68,
+                                    246.0 / 255.0,
+                                    243.0 / 255.0,
+                                    236.0 / 255.0,
+                                    0.58,
+                                    0.28,
+                                    0.88,
                                     1.0,
                                 );
                             }
@@ -2133,18 +2163,53 @@ pub fn dry_layer_completely(
 }
 
 pub fn hibernate_excess_fluid_tiles(layer: &mut LayerXuanState, max_active: usize) -> usize {
+    hibernate_excess_fluid_tiles_protected(layer, max_active, None)
+}
+
+/// V5.0 P0-1：按「保护当前 dirty_rect（含 1-tile halo）+ 优先淘汰最远且最干瓦片」安全休眠超额活跃流体瓦片。
+pub fn hibernate_excess_fluid_tiles_protected(
+    layer: &mut LayerXuanState,
+    max_active: usize,
+    protected_rect: Option<PixelRect>,
+) -> usize {
     if layer.fluid_tiles.len() <= max_active {
         return 0;
     }
     let to_drop = layer.fluid_tiles.len() - max_active;
-    let mut ranked: Vec<(u64, TileCoord)> = layer
-        .fluid_tiles
-        .iter()
-        .map(|(c, t)| (t.last_touched_seq, c))
-        .collect();
-    ranked.sort_unstable_by_key(|&(seq, coord)| (seq, coord));
+    let prot_bounds = protected_rect.filter(|r| !r.is_empty()).map(|r| {
+        let tx0 = r.x0.div_euclid(TILE_SIZE as i32) - 1;
+        let tx1 = (r.x1 - 1).div_euclid(TILE_SIZE as i32) + 1;
+        let ty0 = r.y0.div_euclid(TILE_SIZE as i32) - 1;
+        let ty1 = (r.y1 - 1).div_euclid(TILE_SIZE as i32) + 1;
+        let cx = (tx0 + tx1) as f32 * 0.5;
+        let cy = (ty0 + ty1) as f32 * 0.5;
+        (tx0, tx1, ty0, ty1, cx, cy)
+    });
+
+    // (water_q 升序 = 越干越先淘汰, neg_dist2 升序 = 越远越先淘汰, seq 升序 = 越久未触碰越先淘汰)
+    let mut ranked: Vec<(u32, i64, u64, TileCoord)> = Vec::with_capacity(layer.fluid_tiles.len());
+    for (c, t) in layer.fluid_tiles.iter() {
+        if let Some((tx0, tx1, ty0, ty1, cx, cy)) = prot_bounds {
+            if c.tx >= tx0 && c.tx <= tx1 && c.ty >= ty0 && c.ty <= ty1 {
+                // 严禁淘汰当前笔触/块面 dirty_rect（含 1-tile halo）内的瓦片，彻底杜绝 64×64 矩形框
+                continue;
+            }
+            let dx = c.tx as f32 - cx;
+            let dy = c.ty as f32 - cy;
+            let dist2 = (dx * dx + dy * dy).round() as i64;
+            let water_q = (t.max_water.clamp(0.0, 2.4) * 1000.0) as u32;
+            ranked.push((water_q, -dist2, t.last_touched_seq, c));
+        } else {
+            let water_q = (t.max_water.clamp(0.0, 2.4) * 1000.0) as u32;
+            ranked.push((water_q, 0, t.last_touched_seq, c));
+        }
+    }
+    if ranked.is_empty() {
+        return 0;
+    }
+    ranked.sort_unstable_by_key(|&(wq, neg_d2, seq, coord)| (neg_d2, wq, seq, coord));
     let mut reclaimed = 0usize;
-    for &(_, coord) in ranked.iter().take(to_drop) {
+    for &(_, _, _, coord) in ranked.iter().take(to_drop) {
         if let Some(tile) = layer.fluid_tiles.remove(coord) {
             let ft = layer
                 .fixture_tiles

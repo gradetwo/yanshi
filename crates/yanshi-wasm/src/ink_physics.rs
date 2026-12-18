@@ -6,7 +6,8 @@
 use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 use yanshi_ink_physics::bristle3d::{
-    CornerStyle, EntryStyle, ExitStyle, InkLoadDirection, StrokeSamplePoint,
+    CornerStyle, CunCaConfig, CunCaLateralFade, CunCaStyle, EntryStyle, ExitStyle,
+    InkLoadDirection, StrokeSamplePoint,
 };
 use yanshi_ink_physics::tile_field::PixelRect;
 use yanshi_ink_physics::two_phase_fluid::AdvectionMode;
@@ -172,7 +173,11 @@ impl WasmInkWorld {
             ink_load_direction: InkLoadDirection::parse(
                 v.get("ink_load_direction").and_then(Value::as_str),
             ),
-            advection_mode: AdvectionMode::parse(v.get("advection_mode").and_then(Value::as_str)),
+            advection_mode: AdvectionMode::parse(
+                v.get("advection_mode")
+                    .or_else(|| v.get("po_mo"))
+                    .and_then(Value::as_str),
+            ),
             depletion_scale: v
                 .get("depletion_scale")
                 .and_then(Value::as_f64)
@@ -196,8 +201,42 @@ impl WasmInkWorld {
                 .and_then(|g| g.get("strength"))
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0) as f32,
+            cun_ca: v
+                .get("cun_ca")
+                .map(|cc| {
+                    if let Some(st) = cc.as_str() {
+                        CunCaConfig::from_style(CunCaStyle::parse(Some(st)))
+                    } else if let Some(obj) = cc.as_object() {
+                        let style = CunCaStyle::parse(obj.get("style").and_then(Value::as_str));
+                        let mut p = CunCaConfig::from_style(style);
+                        if let Some(r) = obj.get("roughness").and_then(Value::as_f64) {
+                            p.roughness = (r as f32).clamp(0.0, 1.0);
+                        }
+                        if let Some(sk) = obj.get("paper_skip").and_then(Value::as_f64) {
+                            p.paper_skip = (sk as f32).clamp(0.0, 1.0);
+                        }
+                        if let Some(wj) = obj.get("width_jitter").and_then(Value::as_f64) {
+                            p.width_jitter = (wj as f32).clamp(0.0, 1.0);
+                        }
+                        if let Some(lf) = obj.get("lateral_fade").and_then(Value::as_str) {
+                            p.lateral_fade = CunCaLateralFade::parse(Some(lf));
+                        }
+                        p
+                    } else {
+                        CunCaConfig::default()
+                    }
+                })
+                .unwrap_or_default(),
+            aged_warmth: v
+                .get("aged_warmth")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0) as f32,
             ..Default::default()
         };
+        if let Some(max_tiles) = v.get("max_active_fluid_tiles").and_then(Value::as_u64) {
+            self.world.max_active_fluid_tiles = (max_tiles as usize).clamp(16, 4096);
+        }
 
         let (outcome, rgba) = self.world.apply_stroke_with_delta(&req);
         let wetness = self
@@ -313,8 +352,20 @@ impl WasmInkWorld {
                 .and_then(Value::as_f64)
                 .unwrap_or(1.0) as f32,
             evolve_steps: v.get("evolve_steps").and_then(Value::as_u64).unwrap_or(6) as usize,
+            flow_axis_deg: v
+                .get("flow_axis_deg")
+                .and_then(Value::as_f64)
+                .map(|x| x as f32),
+            aged_warmth: v
+                .get("aged_warmth")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0) as f32,
             ..Default::default()
         };
+        if let Some(max_tiles) = v.get("max_active_fluid_tiles").and_then(Value::as_u64) {
+            self.world.max_active_fluid_tiles = (max_tiles as usize).clamp(16, 4096);
+        }
         let (out, delta) = self.world.apply_wash_patch_with_delta(&req);
         let metrics = yanshi_ink_physics::compute_delta_metrics_patch(
             &delta,
@@ -322,6 +373,7 @@ impl WasmInkWorld {
             &holes_slices,
             out.wet_merge_clamped_ratio,
         );
+        self.last_delta_rgba = delta;
         json!({
             "ok": true,
             "dirty": { "x": out.dirty_rect.x0, "y": out.dirty_rect.y0, "w": out.dirty_rect.width(), "h": out.dirty_rect.height() },
@@ -434,10 +486,135 @@ impl WasmInkWorld {
         self.apply_stroke_json(&sliced_json)
     }
 
+    /// V5.0 P2-1：WASM 端泼墨大块面沿 `flow_axis_deg` 主轴的渐进生长回放（`progress ∈ (0, 1]`）。
+    pub fn apply_wash_patch_progressive_json(&mut self, req_json: &str, progress: f32) -> String {
+        let mut v: Value = match serde_json::from_str(req_json) {
+            Ok(val) => val,
+            Err(e) => {
+                return json!({ "ok": false, "error": format!("invalid json: {e}") }).to_string()
+            }
+        };
+        let p = progress.clamp(0.05, 1.0);
+        if p >= 0.999 {
+            return self.apply_wash_patch_json(req_json);
+        }
+        let Some(poly_arr) = v.get("polygon").and_then(Value::as_array) else {
+            return json!({ "ok": false, "error": "polygon requires >= 3 points" }).to_string();
+        };
+        let pts: Vec<[f32; 2]> = poly_arr
+            .iter()
+            .filter_map(|it| {
+                let a = it.as_array()?;
+                if a.len() >= 2 {
+                    Some([a[0].as_f64()? as f32, a[1].as_f64()? as f32])
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if pts.len() < 3 {
+            return json!({ "ok": false, "error": "polygon requires >= 3 points" }).to_string();
+        }
+        let axis_deg = v
+            .get("flow_axis_deg")
+            .and_then(Value::as_f64)
+            .map(|d| d as f32)
+            .unwrap_or(0.0);
+        let rad = axis_deg.to_radians();
+        let (ax, ay) = (libm::cosf(rad), libm::sinf(rad));
+        let mut min_t = f32::INFINITY;
+        let mut max_t = f32::NEG_INFINITY;
+        for &[x, y] in &pts {
+            let t = x * ax + y * ay;
+            if t < min_t {
+                min_t = t;
+            }
+            if t > max_t {
+                max_t = t;
+            }
+        }
+        let cut_t = min_t + (max_t - min_t) * p;
+        let clipped = clip_polygon_halfplane(&pts, ax, ay, cut_t);
+        if clipped.len() < 3 {
+            self.last_delta_rgba.clear();
+            return json!({ "ok": true, "dirty": { "x": 0, "y": 0, "w": 0, "h": 0 }, "ink_coverage_px": 0 }).to_string();
+        }
+        v["polygon"] = Value::Array(clipped.into_iter().map(|[x, y]| json!([x, y])).collect());
+        self.apply_wash_patch_json(&v.to_string())
+    }
+
+    /// V5.0 P2-1：WASM 端只读书法章法布局规划器（与服务端 `layout_calligraphy_sheet` 逐字节同源）。
+    pub fn layout_calligraphy_sheet_json(&self, req_json: &str) -> String {
+        let v: Value = match serde_json::from_str(req_json) {
+            Ok(val) => val,
+            Err(e) => {
+                return json!({ "ok": false, "error": format!("invalid json: {e}") }).to_string()
+            }
+        };
+        let columns_text: Vec<String> = v
+            .get("columns_text")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if columns_text.is_empty() {
+            return json!({ "ok": false, "error": "columns_text must be a non-empty array" })
+                .to_string();
+        }
+        let req = yanshi_ink_physics::rhythm::CalligraphySheetRequest {
+            canvas_w: v.get("canvas_w").and_then(Value::as_f64).unwrap_or(1200.0) as f32,
+            canvas_h: v.get("canvas_h").and_then(Value::as_f64).unwrap_or(1600.0) as f32,
+            columns_text,
+            style: v
+                .get("style")
+                .and_then(Value::as_str)
+                .unwrap_or("erwang")
+                .to_string(),
+            margin: v.get("margin").and_then(Value::as_f64).map(|m| m as f32),
+            seed: v.get("seed").and_then(Value::as_u64).unwrap_or(5000),
+        };
+        let layout = yanshi_ink_physics::rhythm::layout_calligraphy_sheet(&req);
+        json!({
+            "ok": true,
+            "layout": layout,
+        })
+        .to_string()
+    }
+
     /// 推进所有图层干燥收水（`steps` 为演进步数，0 时直接彻底收干）。
     pub fn dry_all_layers(&mut self, steps: u32) {
         self.world.dry_all_layers(steps as usize);
     }
+}
+
+fn clip_polygon_halfplane(poly: &[[f32; 2]], ax: f32, ay: f32, max_t: f32) -> Vec<[f32; 2]> {
+    let mut out = Vec::with_capacity(poly.len() + 2);
+    let n = poly.len();
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        let ta = a[0] * ax + a[1] * ay - max_t;
+        let tb = b[0] * ax + b[1] * ay - max_t;
+        let ina = ta <= 0.0;
+        let inb = tb <= 0.0;
+        if ina && inb {
+            out.push(b);
+        } else if ina && !inb {
+            let denom = (ta - tb).abs().max(1e-6);
+            let frac = (ta.abs() / denom).clamp(0.0, 1.0);
+            out.push([a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac]);
+        } else if !ina && inb {
+            let denom = (tb - ta).abs().max(1e-6);
+            let frac = (ta.abs() / denom).clamp(0.0, 1.0);
+            out.push([a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac]);
+            out.push(b);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -553,6 +730,41 @@ mod tests {
         assert!(
             inked_early > 80 && inked_full > inked_early * 2,
             "WASM 逐笔生长回放应单调推进：early={inked_early}, full={inked_full}"
+        );
+    }
+
+    #[test]
+    fn wasm_v50_layout_sheet_and_progressive_wash_patch() {
+        let mut w_early = WasmInkWorld::new(5050, 256, 256);
+        let sheet_res: Value = serde_json::from_str(&w_early.layout_calligraphy_sheet_json(
+            r#"{"canvas_w":1024,"canvas_h":1536,"columns_text":["山高月小水落石出","清风徐来水波不兴"],"style":"erwang","seed":5050}"#,
+        ))
+        .unwrap();
+        assert_eq!(sheet_res["ok"], json!(true));
+        let boxes = sheet_res["layout"]["chars"].as_array().unwrap();
+        assert_eq!(boxes.len(), 16);
+
+        let patch = r#"{
+            "layer_id": "wash",
+            "polygon": [[32, 48], [224, 48], [224, 200], [32, 200]],
+            "flow_axis_deg": 0.0,
+            "water": 0.72,
+            "aged_warmth": 0.25,
+            "max_active_fluid_tiles": 256
+        }"#;
+        let r_half: Value =
+            serde_json::from_str(&w_early.apply_wash_patch_progressive_json(patch, 0.45)).unwrap();
+        assert_eq!(r_half["ok"], json!(true));
+        let cov_half = r_half["ink_coverage_px"].as_u64().unwrap_or(0);
+
+        let mut w_full = WasmInkWorld::new(5050, 256, 256);
+        let r_full: Value =
+            serde_json::from_str(&w_full.apply_wash_patch_progressive_json(patch, 1.0)).unwrap();
+        assert_eq!(r_full["ok"], json!(true));
+        let cov_full = r_full["ink_coverage_px"].as_u64().unwrap_or(0);
+        assert!(
+            cov_half > 200 && cov_full > cov_half + 1000,
+            "WASM 泼墨块面渐进回放应单调扩张：half={cov_half}, full={cov_full}"
         );
     }
 }

@@ -29,7 +29,7 @@ use pigment_alum::{stamp_alum_rect, stamp_alum_stroke, PigmentPhysicsSpec};
 use reservoir::{BrushReservoirState, DipInkParams};
 use tile_field::{splitmix64, PixelRect};
 use two_phase_fluid::{
-    deposit_stroke_to_layer_tracked, dry_layer_completely, hibernate_excess_fluid_tiles,
+    deposit_stroke_to_layer_tracked, dry_layer_completely, hibernate_excess_fluid_tiles_protected,
     step_layer_fluid, step_layer_fluid_coupled, AdvectionMode, FluidStepParams,
 };
 use xuan_substrate::{
@@ -132,6 +132,8 @@ pub struct InkStrokeRequest<'a> {
     pub symmetric_wash: bool,
     /// V4.9 P1-1 山石枯笔侧锋皴擦物理参数（斧劈/折带/披麻皴）。
     pub cun_ca: CunCaConfig,
+    /// V5.0 P1-3b 松烟老墨岁月暖褐氧化色温（0..1，默认 0.0）。
+    pub aged_warmth: f32,
 }
 
 /// V4.5 根据含水量自适应映射默认双相毛细演化步数（当调用方未显式指定 `evolve_steps` 时生效）。
@@ -242,6 +244,7 @@ impl Default for InkStrokeRequest<'_> {
             nib_offset_deg: 0.0,
             symmetric_wash: false,
             cun_ca: CunCaConfig::default(),
+            aged_warmth: 0.0,
         }
     }
 }
@@ -371,12 +374,17 @@ pub fn compute_delta_metrics_patch(
 }
 
 /// 文档级确定性水墨物理世界（按 `layer_id` 隔离双层宣纸瓦片，按 `brush_slot` 管理蓄墨器）。
+/// V5.0 P0-1：默认单层活跃流体瓦片上限（256 tiles，覆盖 2K 画布多张巨幅泼墨块面，避免 64×64 休眠框）。
+pub const DEFAULT_MAX_ACTIVE_FLUID_TILES: usize = 256;
+
 #[derive(Clone, Debug)]
 pub struct InkPhysicsWorld {
     pub doc_seed: u64,
     pub canvas_w: u32,
     pub canvas_h: u32,
     pub step_params: FluidStepParams,
+    /// 单层活跃流体瓦片上限（默认 256，可按需配置）。
+    pub max_active_fluid_tiles: usize,
     layers: BTreeMap<String, LayerXuanState>,
     reservoirs: BTreeMap<String, BrushReservoirState>,
 }
@@ -388,6 +396,7 @@ impl InkPhysicsWorld {
             canvas_w,
             canvas_h,
             step_params: FluidStepParams::default(),
+            max_active_fluid_tiles: DEFAULT_MAX_ACTIVE_FLUID_TILES,
             layers: BTreeMap::new(),
             reservoirs: BTreeMap::new(),
         }
@@ -719,6 +728,7 @@ impl InkPhysicsWorld {
             nib_offset_deg: req.nib_offset_deg,
             symmetric_wash: eff_symmetric_wash,
             cun_ca: req.cun_ca,
+            aged_warmth: req.aged_warmth,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -733,6 +743,7 @@ impl InkPhysicsWorld {
         let ext_alum = self.collect_coupled_alum(req.layer_id, req.couple_alum_layers);
         let ext_wet =
             self.collect_coupled_wetness(req.layer_id, req.couple_wetness_layers, deposit_buf.rect);
+        let max_tiles = self.max_active_fluid_tiles;
         let layer = self.ensure_layer(req.layer_id, req.paper_kind);
         for (coord, wbuf) in &ext_wet {
             let ft = layer
@@ -791,7 +802,8 @@ impl InkPhysicsWorld {
         } else {
             (PixelRect::empty(), 0)
         };
-        reclaimed += hibernate_excess_fluid_tiles(layer, 64);
+        let dirty_rect = dep_rect.union(step_rect).clamp_to_canvas(cw, ch);
+        reclaimed += hibernate_excess_fluid_tiles_protected(layer, max_tiles, Some(dirty_rect));
         let active_fluid_tiles = layer.fluid_tiles.len();
 
         let remaining = if req.use_reservoir {
@@ -907,6 +919,7 @@ impl InkPhysicsWorld {
             nib_offset_deg: req.nib_offset_deg,
             symmetric_wash: eff_symmetric_wash,
             cun_ca: req.cun_ca,
+            aged_warmth: req.aged_warmth,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -938,6 +951,7 @@ impl InkPhysicsWorld {
         let ext_alum = self.collect_coupled_alum(req.layer_id, req.couple_alum_layers);
         let ext_wet =
             self.collect_coupled_wetness(req.layer_id, req.couple_wetness_layers, snap_rect);
+        let max_tiles = self.max_active_fluid_tiles;
         let layer = self.ensure_layer(req.layer_id, req.paper_kind);
         let pre_snap = layer.snapshot_rect(snap_rect, cw, ch);
         for (coord, wbuf) in &ext_wet {
@@ -998,8 +1012,8 @@ impl InkPhysicsWorld {
         } else {
             (PixelRect::empty(), 0)
         };
-        reclaimed += hibernate_excess_fluid_tiles(layer, 64);
         let dirty_rect = dep_rect.union(step_rect).clamp_to_canvas(cw, ch);
+        reclaimed += hibernate_excess_fluid_tiles_protected(layer, max_tiles, Some(dirty_rect));
         let delta_rgba = layer.render_rect_delta_rgba(dirty_rect, &pre_snap, cw, ch);
         let active_fluid_tiles = layer.fluid_tiles.len();
 
@@ -1054,6 +1068,7 @@ impl InkPhysicsWorld {
         let ext_alum = self.collect_coupled_alum(req.layer_id, req.couple_alum_layers);
         let ext_wet =
             self.collect_coupled_wetness(req.layer_id, req.couple_wetness_layers, deposit_buf.rect);
+        let max_tiles = self.max_active_fluid_tiles;
         let layer = self.ensure_layer(req.layer_id, req.paper_kind);
         for (coord, wbuf) in &ext_wet {
             let ft = layer
@@ -1108,10 +1123,11 @@ impl InkPhysicsWorld {
         } else {
             (PixelRect::empty(), 0)
         };
-        reclaimed += hibernate_excess_fluid_tiles(layer, 64);
+        let dirty_rect = dep_rect.union(step_rect).clamp_to_canvas(cw, ch);
+        reclaimed += hibernate_excess_fluid_tiles_protected(layer, max_tiles, Some(dirty_rect));
         let active_fluid_tiles = layer.fluid_tiles.len();
         InkStrokeOutcome {
-            dirty_rect: dep_rect.union(step_rect).clamp_to_canvas(cw, ch),
+            dirty_rect,
             active_fluid_tiles,
             reclaimed_tiles: reclaimed,
             reservoir_remaining: None,
@@ -1167,6 +1183,7 @@ impl InkPhysicsWorld {
         let ext_alum = self.collect_coupled_alum(req.layer_id, req.couple_alum_layers);
         let ext_wet =
             self.collect_coupled_wetness(req.layer_id, req.couple_wetness_layers, snap_rect);
+        let max_tiles = self.max_active_fluid_tiles;
         let layer = self.ensure_layer(req.layer_id, req.paper_kind);
         let pre_snap = layer.snapshot_rect(snap_rect, cw, ch);
         for (coord, wbuf) in &ext_wet {
@@ -1222,8 +1239,8 @@ impl InkPhysicsWorld {
         } else {
             (PixelRect::empty(), 0)
         };
-        reclaimed += hibernate_excess_fluid_tiles(layer, 64);
         let dirty_rect = dep_rect.union(step_rect).clamp_to_canvas(cw, ch);
+        reclaimed += hibernate_excess_fluid_tiles_protected(layer, max_tiles, Some(dirty_rect));
         let delta_rgba = layer.render_rect_delta_rgba(dirty_rect, &pre_snap, cw, ch);
         let active_fluid_tiles = layer.fluid_tiles.len();
         (

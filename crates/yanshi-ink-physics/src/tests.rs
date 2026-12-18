@@ -4142,3 +4142,620 @@ fn v49_at5_delta_metrics_overhead_under_0_2ms() {
         "AT-5 compute_delta_metrics_stroke overhead too high: {avg_ms:.4}ms"
     );
 }
+
+// ============================================================================
+// V5.0 自动化验收测试（AT-1 / AT-2 / AT-3 / AT-4 / AT-5b / AT-6 / AT-7）
+// ============================================================================
+
+#[test]
+fn v50_at1_256_tile_protected_hibernation() {
+    use crate::wash_patch::InkWashPatchRequest;
+    let cw = 1024u32;
+    let ch = 1536u32;
+    let mut world = InkPhysicsWorld::new(5001, cw, ch);
+    assert_eq!(
+        world.max_active_fluid_tiles,
+        crate::DEFAULT_MAX_ACTIVE_FLUID_TILES
+    );
+    assert!(world.max_active_fluid_tiles >= 256);
+
+    // 连续绘制 3 张 340px+ 巨幅荷叶块面
+    let patches: [[[f32; 2]; 4]; 3] = [
+        [
+            [100.0, 100.0],
+            [460.0, 100.0],
+            [460.0, 440.0],
+            [100.0, 440.0],
+        ],
+        [
+            [420.0, 500.0],
+            [820.0, 500.0],
+            [820.0, 860.0],
+            [420.0, 860.0],
+        ],
+        [
+            [180.0, 920.0],
+            [560.0, 920.0],
+            [560.0, 1300.0],
+            [180.0, 1300.0],
+        ],
+    ];
+    for (i, poly) in patches.iter().enumerate() {
+        let out = world.apply_wash_patch(&InkWashPatchRequest {
+            layer_id: "L_lotus",
+            atom_seq: (i + 1) as u64,
+            polygon: poly,
+            rgb: [20, 26, 22],
+            ink_amount: 0.56,
+            water: 0.72,
+            evolve_steps: 4,
+            ..Default::default()
+        });
+        assert_eq!(
+            out.reclaimed_tiles, 0,
+            "AT-1 256-Tile 上限下 3 张巨幅荷叶不应触发休眠淘汰：patch #{i} reclaimed={}",
+            out.reclaimed_tiles
+        );
+    }
+
+    // 检查第三张巨幅荷叶内部跨越 64px 瓦片边界（x=256, 320, 384, 448, 512）处亮度跳变 < 1.0
+    let rect = PixelRect {
+        x0: 210,
+        y0: 960,
+        x1: 530,
+        y1: 1260,
+    };
+    let rgba = world
+        .layer("L_lotus")
+        .unwrap()
+        .render_rect_transparent_rgba(rect, cw, ch);
+    let rw = rect.width();
+    let rh = rect.height();
+    let col_lum = |gx: i32| -> f32 {
+        let lx = (gx - rect.x0) as usize;
+        let mut sum = 0.0f32;
+        for ly in 20..(rh - 20) {
+            let off = (ly * rw + lx) * 4;
+            let a = rgba[off + 3] as f32 / 255.0;
+            let lum = (0.299 * rgba[off] as f32
+                + 0.587 * rgba[off + 1] as f32
+                + 0.114 * rgba[off + 2] as f32)
+                * a
+                + 244.0 * (1.0 - a);
+            sum += lum;
+        }
+        sum / (rh - 40) as f32
+    };
+    for &seam_x in &[256i32, 320, 384, 448, 512] {
+        let jump = (col_lum(seam_x) - col_lum(seam_x - 1)).abs();
+        assert!(
+            jump < 1.0,
+            "AT-1 瓦片边界 x={seam_x} 亮度跳变应 < 1.0，实测 {jump:.3}"
+        );
+    }
+
+    // 即使人为调低上限到 32，也严禁淘汰当前 dirty_rect 内的活跃瓦片
+    world.max_active_fluid_tiles = 32;
+    let small_poly: [[f32; 2]; 4] = [
+        [260.0, 980.0],
+        [420.0, 980.0],
+        [420.0, 1140.0],
+        [260.0, 1140.0],
+    ];
+    let out4 = world.apply_wash_patch(&InkWashPatchRequest {
+        layer_id: "L_lotus",
+        atom_seq: 4,
+        polygon: &small_poly,
+        rgb: [20, 26, 22],
+        ink_amount: 0.56,
+        water: 0.72,
+        evolve_steps: 2,
+        ..Default::default()
+    });
+    let layer = world.layer("L_lotus").unwrap();
+    let tx0 = out4.dirty_rect.x0.div_euclid(64);
+    let tx1 = (out4.dirty_rect.x1 - 1).div_euclid(64);
+    let ty0 = out4.dirty_rect.y0.div_euclid(64);
+    let ty1 = (out4.dirty_rect.y1 - 1).div_euclid(64);
+    for ty in ty0..=ty1 {
+        for tx in tx0..=tx1 {
+            assert!(
+                layer
+                    .fluid_tiles
+                    .get(crate::tile_field::TileCoord::new(tx, ty))
+                    .is_some(),
+                "AT-1 严禁淘汰当前 dirty_rect 内活跃瓦片 ({tx}, {ty})"
+            );
+        }
+    }
+}
+
+#[test]
+fn v50_at2_wash_patch_smooth_outer_sdf_feather() {
+    use crate::wash_patch::InkWashPatchRequest;
+    let cw = 260u32;
+    let ch = 260u32;
+    let mut world = InkPhysicsWorld::new(5002, cw, ch);
+    let poly: [[f32; 2]; 4] = [[60.0, 60.0], [200.0, 60.0], [200.0, 200.0], [60.0, 200.0]];
+    world.apply_wash_patch(&InkWashPatchRequest {
+        layer_id: "L_p",
+        atom_seq: 1,
+        polygon: &poly,
+        rgb: [24, 24, 26],
+        ink_amount: 0.58,
+        water: 0.72,
+        fiber_edge_roughness: 0.35,
+        evolve_steps: 5,
+        edge_darkening: Some(0.0),
+        backrun_strength: 0.0,
+        ..Default::default()
+    });
+    let rect = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: cw as i32,
+        y1: ch as i32,
+    };
+    let rgba = world
+        .layer("L_p")
+        .unwrap()
+        .render_rect_transparent_rgba(rect, cw, ch);
+    // 沿中段 y=90..170 求平均水平亮度剖面，检查右外缘 x=194..210 单调平滑上升、无 2px 阶梯双环
+    let mut prof = vec![0.0f32; cw as usize];
+    for y in 90..170usize {
+        for (x, slot) in prof.iter_mut().enumerate().take(cw as usize) {
+            let off = (y * cw as usize + x) * 4;
+            let a = rgba[off + 3] as f32 / 255.0;
+            let lum = (0.299 * rgba[off] as f32
+                + 0.587 * rgba[off + 1] as f32
+                + 0.114 * rgba[off + 2] as f32)
+                * a
+                + 244.0 * (1.0 - a);
+            *slot += lum;
+        }
+    }
+    for v in &mut prof {
+        *v /= 80.0;
+    }
+    // 检查过渡带内无明显回折（双环/阶梯回落 < 1.5 灰阶），且过渡带宽 >= 4px
+    let mut reversals = 0usize;
+    let mut transition_px = 0usize;
+    let inner_lum = prof[170];
+    for x in 194..212usize {
+        let dl = prof[x + 1] - prof[x];
+        if dl < -1.5 {
+            reversals += 1;
+        }
+        if prof[x] > inner_lum + 4.0 && prof[x] < 240.0 {
+            transition_px += 1;
+        }
+    }
+    assert_eq!(
+        reversals, 0,
+        "AT-2 外缘过渡带应单调平滑，不应出现阶梯回落/双环"
+    );
+    assert!(
+        transition_px >= 4,
+        "AT-2 外缘软羽化过渡带应 >= 4px，实测 {transition_px}px"
+    );
+}
+
+#[test]
+fn v50_at3_torsion_asymmetric_chisel_and_lift_realign() {
+    use crate::bristle3d::{CornerStyle, EntryStyle};
+    let cw = 320u32;
+    let ch = 320u32;
+    let mut world = InkPhysicsWorld::new(5003, cw, ch);
+    // 90° 急折笔触：横行至 (160, 80) 急折向下，折后 30px 重按保持翻锋不对称，末段提笔 p=0.28 回正
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 60.0,
+            y: 80.0,
+            pressure: 0.78,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 160.0,
+            y: 80.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 160.0,
+            y: 120.0,
+            pressure: 0.80,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 160.0,
+            y: 170.0,
+            pressure: 0.28,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 160.0,
+            y: 235.0,
+            pressure: 0.28,
+            ..Default::default()
+        },
+    ];
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "L_cal",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao-shufa",
+        size_px: 26.0,
+        points: &pts,
+        fallback_tip_ink: 0.92,
+        fallback_belly_ink: 0.74,
+        fallback_water: 0.42,
+        entry_style: EntryStyle::QieFeng,
+        corner_style: CornerStyle::SquareChisel,
+        evolve_steps: 2,
+        ..Default::default()
+    });
+    let rect = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: cw as i32,
+        y1: ch as i32,
+    };
+    let rgba = world
+        .layer("L_cal")
+        .unwrap()
+        .render_rect_transparent_rgba(rect, cw, ch);
+
+    // 测量某 y 截面左右两翼的边缘梯度差（|left_grad - right_grad|）
+    let side_grad_diff = |y_start: usize, y_end: usize| -> (f32, f32) {
+        let mut left_max = 0.0f32;
+        let mut right_max = 0.0f32;
+        let mut cnt = 0.0f32;
+        for y in y_start..y_end {
+            let mut lmax = 0.0f32;
+            let mut rmax = 0.0f32;
+            for dx in 1..24usize {
+                let lx = 160 - dx;
+                let rx = 160 + dx;
+                let la0 = rgba[(y * cw as usize + lx) * 4 + 3] as f32 / 255.0;
+                let la1 = rgba[(y * cw as usize + lx + 1) * 4 + 3] as f32 / 255.0;
+                let ra0 = rgba[(y * cw as usize + rx) * 4 + 3] as f32 / 255.0;
+                let ra1 = rgba[(y * cw as usize + rx - 1) * 4 + 3] as f32 / 255.0;
+                lmax = lmax.max((la1 - la0).abs());
+                rmax = rmax.max((ra1 - ra0).abs());
+            }
+            left_max += lmax;
+            right_max += rmax;
+            cnt += 1.0;
+        }
+        (left_max / cnt, right_max / cnt)
+    };
+    let (l_turn, r_turn) = side_grad_diff(88, 116);
+    let (l_lift, r_lift) = side_grad_diff(200, 228);
+    let asym_turn = (l_turn - r_turn).abs();
+    let asym_lift = (l_lift - r_lift).abs();
+    assert!(
+        asym_turn > asym_lift + 0.03 || asym_turn > 0.06,
+        "AT-3 急折后应呈现一侧锐边一侧微毛糙且提笔后回正：turn=({l_turn:.3},{r_turn:.3}, diff={asym_turn:.3}), lift=({l_lift:.3},{r_lift:.3}, diff={asym_lift:.3})"
+    );
+}
+
+#[test]
+fn v50_at4_layout_calligraphy_sheet_rhythm_and_non_overlap() {
+    use crate::rhythm::{layout_calligraphy_sheet, CalligraphySheetRequest};
+    let layout = layout_calligraphy_sheet(&CalligraphySheetRequest {
+        canvas_w: 1200.0,
+        canvas_h: 1600.0,
+        columns_text: vec![
+            "床前明月光疑是地".to_string(),
+            "上霜举头望明月低".to_string(),
+            "头思故乡静夜思李".to_string(),
+            "白诗意行草手卷清".to_string(),
+            "风徐来水波不兴也".to_string(),
+        ],
+        style: "erwang".to_string(),
+        margin: Some(80.0),
+        seed: 5004,
+    });
+    assert_eq!(layout.column_count, 5);
+    assert_eq!(layout.total_chars, 40);
+    assert_eq!(layout.chars.len(), 40);
+
+    // 1. 严禁任何两个字符包围盒重叠
+    for i in 0..layout.chars.len() {
+        let a = &layout.chars[i];
+        assert!(
+            a.scale >= 0.82 && a.scale <= 1.18,
+            "scale out of range: {}",
+            a.scale
+        );
+        for b in &layout.chars[(i + 1)..] {
+            let overlap_x = a.x < b.x + b.w && a.x + a.w > b.x;
+            let overlap_y = a.y < b.y + b.h && a.y + a.h > b.y;
+            assert!(
+                !(overlap_x && overlap_y),
+                "AT-4 包围盒不应重叠：{a:?} vs {b:?}"
+            );
+        }
+    }
+    // 2. 列中轴自然摆幅落在 3-12px
+    let max_sway = layout
+        .chars
+        .iter()
+        .map(|c| c.x_sway_px.abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        (3.0..=12.0).contains(&max_sway),
+        "AT-4 列中轴摆幅应在 3..12px，实测 {max_sway:.2}px"
+    );
+    // 3. 自动 dip_before 涨枯节奏点存在且合理
+    let dip_count = layout.chars.iter().filter(|c| c.dip_before).count();
+    assert!(
+        dip_count >= 4,
+        "AT-4 40 字应包含多处蘸墨节奏点，实测 {dip_count}"
+    );
+}
+
+#[test]
+fn v50_at5b_songyan_aged_warmth_light_ink_edge() {
+    let cw = 220u32;
+    let ch = 120u32;
+    let mut world = InkPhysicsWorld::new(5005, cw, ch);
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 60.0,
+            pressure: 0.78,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 180.0,
+            y: 60.0,
+            pressure: 0.78,
+            ..Default::default()
+        },
+    ];
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "L_old",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 34.0,
+        points: &pts,
+        fallback_tip_rgb: [24, 24, 24],
+        fallback_belly_rgb: [24, 24, 24],
+        fallback_tip_ink: 0.34,
+        fallback_belly_ink: 0.22,
+        fallback_water: 0.72,
+        pigment_type: "pine_soot",
+        aged_warmth: 0.25,
+        evolve_steps: 4,
+        ..Default::default()
+    });
+    let rect = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: cw as i32,
+        y1: ch as i32,
+    };
+    let rgba = world
+        .layer("L_old")
+        .unwrap()
+        .render_rect_transparent_rgba(rect, cw, ch);
+    // 在淡墨过渡像素（alpha 25..140）上统计平均 R - B
+    let mut rb_sum = 0.0f64;
+    let mut cnt = 0usize;
+    for px in rgba.chunks_exact(4) {
+        if (25..=140).contains(&px[3]) {
+            // 合成到纯白底 (255,255,255) 上测量真实可见色偏 R - B
+            let a = px[3] as f64 / 255.0;
+            let r = px[0] as f64 * a + 255.0 * (1.0 - a);
+            let b = px[2] as f64 * a + 255.0 * (1.0 - a);
+            rb_sum += r - b;
+            cnt += 1;
+        }
+    }
+    assert!(cnt > 100);
+    let mean_rb = rb_sum / cnt as f64;
+    assert!(
+        (3.0..=8.0).contains(&mean_rb),
+        "AT-5b songyan(aged_warmth=0.25) 淡墨边缘 R-B 应在 +3..+8，实测 {mean_rb:+.2}"
+    );
+}
+
+#[test]
+fn v50_at6_cun_ca_lateral_fade_solid_to_void() {
+    use crate::bristle3d::{CunCaConfig, CunCaLateralFade, CunCaStyle};
+    let cw = 260u32;
+    let ch = 260u32;
+    let mut world = InkPhysicsWorld::new(5006, cw, ch);
+    // 竖直向下绘制宽 60px 的斧劈皴，lateral_fade=Right：左侧（x 偏大或偏小对应 lat_n=-1）实墨，另一侧枯笔渐隐
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 130.0,
+            y: 40.0,
+            pressure: 0.82,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 130.0,
+            y: 220.0,
+            pressure: 0.82,
+            ..Default::default()
+        },
+    ];
+    let mut cc = CunCaConfig::from_style(CunCaStyle::FuPi);
+    cc.lateral_fade = CunCaLateralFade::Right;
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "L_rock",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        size_px: 64.0,
+        points: &pts,
+        fallback_tip_ink: 0.96,
+        fallback_belly_ink: 0.92,
+        fallback_water: 0.24,
+        cun_ca: cc,
+        evolve_steps: 1,
+        ..Default::default()
+    });
+    let rect = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: cw as i32,
+        y1: ch as i32,
+    };
+    let rgba = world
+        .layer("L_rock")
+        .unwrap()
+        .render_rect_transparent_rgba(rect, cw, ch);
+
+    // 统计中段 y=70..190 笔宽内两翼 25% 的平均墨度（1 - lum/255）
+    let mut xs_hit = Vec::new();
+    for x in 80..180usize {
+        let mut dark = 0.0f32;
+        for y in 70..190usize {
+            let off = (y * cw as usize + x) * 4;
+            let a = rgba[off + 3] as f32 / 255.0;
+            let lum = (0.299 * rgba[off] as f32
+                + 0.587 * rgba[off + 1] as f32
+                + 0.114 * rgba[off + 2] as f32)
+                * a
+                + 255.0 * (1.0 - a);
+            dark += 1.0 - lum / 255.0;
+        }
+        dark /= 120.0;
+        if dark > 0.02 {
+            xs_hit.push((x, dark));
+        }
+    }
+    assert!(
+        xs_hit.len() >= 20,
+        "AT-6 皴笔有效宽度过窄：{}",
+        xs_hit.len()
+    );
+    let q = (xs_hit.len() / 4).max(1);
+    let side_a: f32 = xs_hit[..q].iter().map(|&(_, d)| d).sum::<f32>() / q as f32;
+    let side_b: f32 = xs_hit[(xs_hit.len() - q)..]
+        .iter()
+        .map(|&(_, d)| d)
+        .sum::<f32>()
+        / q as f32;
+    let solid = side_a.max(side_b);
+    let faded = side_a.min(side_b);
+    assert!(
+        solid > 0.65 && faded < 0.22,
+        "AT-6 lateral_fade 实墨侧应 >0.65 且渐隐侧应 <0.22，实测 solid={solid:.3}, faded={faded:.3}"
+    );
+}
+
+#[test]
+fn v50_at7_shui_po_mo_bloom_and_outer_ring() {
+    use crate::two_phase_fluid::AdvectionMode;
+    let cw = 240u32;
+    let ch = 240u32;
+    let mut world = InkPhysicsWorld::new(5007, cw, ch);
+    // 先铺底墨面并推进至半干窗口
+    let base_pts = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 120.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 200.0,
+            y: 120.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
+    ];
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "L_pomo",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 96.0,
+        points: &base_pts,
+        fallback_tip_ink: 0.85,
+        fallback_belly_ink: 0.78,
+        fallback_water: 0.65,
+        evolve_steps: 5,
+        ..Default::default()
+    });
+    let rect = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: cw as i32,
+        y1: ch as i32,
+    };
+    let before = world
+        .layer("L_pomo")
+        .unwrap()
+        .render_rect_transparent_rgba(rect, cw, ch);
+    let lum_at = |buf: &[u8], x: usize, y: usize| -> f32 {
+        let off = (y * cw as usize + x) * 4;
+        let a = buf[off + 3] as f32 / 255.0;
+        (0.299 * buf[off] as f32 + 0.587 * buf[off + 1] as f32 + 0.114 * buf[off + 2] as f32) * a
+            + 244.0 * (1.0 - a)
+    };
+    let ring_mean = |buf: &[u8], r0: f32, r1: f32| -> f32 {
+        let mut s = 0.0f32;
+        let mut c = 0usize;
+        for y in 85..155usize {
+            for x in 85..155usize {
+                let d = (((x as f32 - 120.0).powi(2)) + ((y as f32 - 120.0).powi(2))).sqrt();
+                if d >= r0 && d <= r1 {
+                    s += lum_at(buf, x, y);
+                    c += 1;
+                }
+            }
+        }
+        s / c.max(1) as f32
+    };
+    let center_before = ring_mean(&before, 0.0, 8.0);
+
+    // 滴落清水水破墨（shui_po_mo / ZhuangShui）
+    let drop_pts = vec![
+        StrokeSamplePoint {
+            x: 118.0,
+            y: 120.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 122.0,
+            y: 120.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+    ];
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "L_pomo",
+        atom_seq: 2,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 26.0,
+        points: &drop_pts,
+        fallback_tip_ink: 0.0,
+        fallback_belly_ink: 0.0,
+        fallback_water: 0.94,
+        po_mo_wet_gate: true,
+        advection_mode: AdvectionMode::ZhuangShui,
+        backrun_strength: 0.75,
+        evolve_steps: 4,
+        ..Default::default()
+    });
+    let after = world
+        .layer("L_pomo")
+        .unwrap()
+        .render_rect_transparent_rgba(rect, cw, ch);
+    let center_after = ring_mean(&after, 0.0, 8.0);
+    let outer_ring = ring_mean(&after, 16.0, 24.0);
+    let far_bg = ring_mean(&after, 26.0, 32.0);
+    let brighten_ratio = (center_after - center_before) / center_before.max(1.0);
+    assert!(
+        brighten_ratio >= 0.28,
+        "AT-7 水破墨中心亮度提亮应 >= 28%，实测 {:.1}% (before={center_before:.1}, after={center_after:.1})",
+        brighten_ratio * 100.0
+    );
+    assert!(
+        outer_ring + 3.0 < far_bg && outer_ring + 15.0 < center_after,
+        "AT-7 水破墨外圈 4-10px 应形成自然聚墨水痕环：center={center_after:.1}, ring={outer_ring:.1}, bg={far_bg:.1}"
+    );
+}
