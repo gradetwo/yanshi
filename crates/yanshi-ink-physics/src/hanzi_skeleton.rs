@@ -2309,6 +2309,7 @@ fn morph_character_strokes(
     let bb1 = component_bbox(raw_strokes, comp_slots, 1);
     let has_ids_split = bb0.is_some() && bb1.is_some();
 
+    let total_hengs = kinds.iter().filter(|k| **k == StrokeKind::Heng).count();
     let mut out = Vec::with_capacity(raw_strokes.len());
     for (si, stroke) in raw_strokes.iter().enumerate() {
         let kind = kinds[si];
@@ -2439,7 +2440,6 @@ fn morph_character_strokes(
             }
         }
 
-        let total_hengs = kinds.iter().filter(|k| **k == StrokeKind::Heng).count();
         match kind {
             StrokeKind::Heng => {
                 // V8.0：确保横画至少 5 点（隶书主横 7 点），以便呈现俯仰微拱而非僵直印刷横杠
@@ -2600,6 +2600,39 @@ fn morph_character_strokes(
                     }
                 }
             }
+            StrokeKind::Zhe if script != "zhuanshu" && pts.len() >= 3 => {
+                // V8.1：折笔（横折/竖折/横折钩）耸肩顿折微提，赋予欧/颜/瘦金/二王真实圭角骨力
+                let mut best_k = 0usize;
+                let mut min_dot = 1.0f32;
+                for k in 1..pts.len() - 1 {
+                    let ax = pts[k][0] - pts[k - 1][0];
+                    let ay = pts[k][1] - pts[k - 1][1];
+                    let bx = pts[k + 1][0] - pts[k][0];
+                    let by = pts[k + 1][1] - pts[k][1];
+                    let la = (ax * ax + ay * ay).sqrt();
+                    let lb = (bx * bx + by * by).sqrt();
+                    if la > 0.03 && lb > 0.03 {
+                        let d = ((ax * bx + ay * by) / (la * lb)).clamp(-1.0, 1.0);
+                        if d < min_dot {
+                            min_dot = d;
+                            best_k = k;
+                        }
+                    }
+                }
+                if best_k > 0 && min_dot < 0.45 {
+                    let in_dx = pts[best_k][0] - pts[best_k - 1][0];
+                    let out_dy = pts[best_k + 1][1] - pts[best_k][1];
+                    if in_dx > 0.05 && out_dy > 0.05 {
+                        let lift = if dna.brushwork.corner_style == "square_chisel" {
+                            0.015
+                        } else {
+                            0.009
+                        };
+                        pts[best_k][0] = (pts[best_k][0] + lift).clamp(0.02, 0.98);
+                        pts[best_k][1] = (pts[best_k][1] - lift * 0.85).clamp(0.02, 0.98);
+                    }
+                }
+            }
             _ => {}
         }
 
@@ -2634,6 +2667,7 @@ fn synthesize_3d_stroke(
     sample_step_px: f32,
     start_time_ms: f32,
     bridge_u_ranges: &[[f32; 2]],
+    is_fan_na: bool,
 ) -> (Vec<PlannedStrokePoint>, f32) {
     let dense = resample_polyline_2d(pts_px, sample_step_px);
     let n = dense.len().max(2);
@@ -2654,6 +2688,25 @@ fn synthesize_3d_stroke(
     }
     .clamp(0.28, 0.92);
 
+    // V8.1 性能优化：外提全笔总长与单次 O(N) 转折角数组（支持“折前轻提 → 折处顿肩”）
+    let total_stroke_px = polyline_length(&dense);
+    let is_short_dot = kind == StrokeKind::Dian || total_stroke_px < char_size_px * 0.19;
+    let mut corner_strengths = vec![0.0f32; n];
+    for idx in 1..n.saturating_sub(1) {
+        let p = dense[idx];
+        let ax = p[0] - dense[idx - 1][0];
+        let ay = p[1] - dense[idx - 1][1];
+        let bx = dense[idx + 1][0] - p[0];
+        let by = dense[idx + 1][1] - p[1];
+        let la = (ax * ax + ay * ay).sqrt().max(1e-4);
+        let lb = (bx * bx + by * by).sqrt().max(1e-4);
+        let dot = ((ax * bx + ay * by) / (la * lb)).clamp(-1.0, 1.0);
+        let deg = dot.acos().to_degrees();
+        if deg > 28.0 {
+            corner_strengths[idx] = ((deg - 28.0) / 72.0).clamp(0.0, 1.0);
+        }
+    }
+
     let mut out = Vec::with_capacity(n);
     let mut t_ms = start_time_ms;
     let is_cefeng = dna.brushwork.default_edge == "cefeng";
@@ -2663,7 +2716,7 @@ fn synthesize_3d_stroke(
         let u = i as f32 / (n - 1) as f32;
         let p = dense[i];
 
-        // 局部切线与转折角检测
+        // 局部切线
         let (tx, ty) = if i + 1 < n {
             let dx = dense[i + 1][0] - p[0];
             let dy = dense[i + 1][1] - p[1];
@@ -2676,28 +2729,17 @@ fn synthesize_3d_stroke(
             (dx / l, dy / l)
         };
 
-        let mut corner_strength = 0.0f32;
-        if i > 0 && i + 1 < n {
-            let ax = p[0] - dense[i - 1][0];
-            let ay = p[1] - dense[i - 1][1];
-            let bx = dense[i + 1][0] - p[0];
-            let by = dense[i + 1][1] - p[1];
-            let la = (ax * ax + ay * ay).sqrt().max(1e-4);
-            let lb = (bx * bx + by * by).sqrt().max(1e-4);
-            let dot = ((ax * bx + ay * by) / (la * lb)).clamp(-1.0, 1.0);
-            let deg = dot.acos().to_degrees();
-            if deg > 28.0 {
-                corner_strength = ((deg - 28.0) / 72.0).clamp(0.0, 1.0);
-            }
-        }
+        let corner_strength = corner_strengths[i];
+        let pre_corner_lift = if i + 1 < n {
+            corner_strengths[i + 1]
+        } else {
+            0.0
+        };
 
         // 按笔画语义与名家 DNA 调制压力包络
         let mut pressure = base_press;
         let mut dwell_ms = 0.0f32;
         let speed_mul;
-
-        let total_stroke_px = polyline_length(&dense);
-        let is_short_dot = kind == StrokeKind::Dian || total_stroke_px < char_size_px * 0.19;
         if is_short_dot {
             // V8.0：点画专属单峰“水滴/瓜子”笔压曲线（尖入轻切 → 渐按成饱满圆腹 → 顺势回锋收圆），彻底消除“花生米/小哑铃”
             if u < 0.25 {
@@ -2720,6 +2762,26 @@ fn synthesize_3d_stroke(
                 pressure = (base_press * (1.14 - 0.48 * t)).clamp(0.42, 0.92);
                 speed_mul = 0.52 + 0.35 * t;
                 dwell_ms = if i == n - 1 { 16.0 * pause_mul } else { 0.0 };
+            }
+        } else if kind == StrokeKind::Na && is_fan_na {
+            // V8.1：重字奇次“反捺”笔法（轻切渐按 → 尾端浑厚回锋顿收，如《兰亭序》多「之」长捺/反捺交替）
+            if u < 0.20 {
+                let t = u / 0.20;
+                pressure = (base_press * (0.32 + 0.36 * t)).clamp(0.18, 0.62);
+                speed_mul = 1.08 - 0.20 * t;
+            } else if u < 0.82 {
+                let t = (u - 0.20) / 0.62;
+                pressure = (base_press * (0.68 + 0.44 * t)).clamp(0.45, 0.96);
+                speed_mul = 0.85 - 0.30 * t;
+            } else {
+                let t = (u - 0.82) / 0.18;
+                pressure = (base_press * (1.12 - 0.24 * t)).clamp(0.58, 0.96);
+                speed_mul = 0.42;
+                dwell_ms = if i == n - 1 {
+                    30.0 * pause_mul
+                } else {
+                    12.0 * pause_mul
+                };
             }
         } else if kind == StrokeKind::Na {
             // V8.0：捺画专属“一波三折”笔压曲线（轻入 → 中腹微弧渐按 → 饱满三角形捺脚重顿 → 水平利落撇出）
@@ -2810,9 +2872,14 @@ fn synthesize_3d_stroke(
                 pressure = (pressure * 1.08).clamp(0.15, 1.0);
             }
             if corner_strength > 0.05 {
-                pressure = (pressure + 0.26 * corner_strength * amp).clamp(0.18, 1.0);
-                dwell_ms = (55.0 * corner_strength) * pause_mul;
-                speed_mul = (1.0 - 0.65 * corner_strength).clamp(0.28, 1.0);
+                // V8.1：折处重顿蓄力（圭角/竹节肩峰）
+                pressure = (pressure + 0.30 * corner_strength * amp).clamp(0.22, 1.0);
+                dwell_ms = (58.0 * corner_strength) * pause_mul;
+                speed_mul = (1.0 - 0.70 * corner_strength).clamp(0.26, 1.0);
+            } else if pre_corner_lift > 0.25 {
+                // V8.1：折前微提锋（提锋蓄势准备翻折）
+                pressure = (pressure * (1.0 - 0.16 * pre_corner_lift)).clamp(0.18, 0.95);
+                speed_mul = 1.08 + 0.18 * pre_corner_lift;
             } else {
                 speed_mul = 0.90 + 0.32 * mid_lift;
             }
@@ -3252,8 +3319,8 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             *entry += 1;
             cur
         };
-        let char_dna = if char_occ == 0 {
-            dna.clone()
+        let char_dna: std::borrow::Cow<'_, MasterStyleDNA> = if char_occ == 0 {
+            std::borrow::Cow::Borrowed(&dna)
         } else {
             let mut d = dna.clone();
             let h = req
@@ -3283,7 +3350,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 (d.stroke_metrics.heng_weight * (1.0 + u1 * 0.07)).clamp(0.70, 1.38);
             d.stroke_metrics.shu_weight =
                 (d.stroke_metrics.shu_weight * (1.0 - u1 * 0.06)).clamp(0.75, 1.42);
-            d
+            std::borrow::Cow::Owned(d)
         };
 
         let mut morphed = morph_character_strokes(
@@ -3314,6 +3381,52 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 for p in st_pts.iter_mut() {
                     p[0] = (p[0] + jx * scale_k).clamp(0.03, 0.97);
                     p[1] = (p[1] + jy * scale_k).clamp(0.03, 0.97);
+                }
+            }
+        }
+        // V8.1 章法「字随画密，大小参差」：简笔字略收小聚气，繁笔字微舒展透气（小篆保持等框匀称）
+        if script != "zhuanshu" {
+            let sc_cnt = rec.strokes.len();
+            let is_free_script = matches!(script.as_str(), "xingshu" | "caoshu");
+            let density_scale = if sc_cnt <= 4 {
+                if is_free_script {
+                    0.89
+                } else {
+                    0.94
+                }
+            } else if sc_cnt >= 12 {
+                if is_free_script {
+                    1.06
+                } else {
+                    1.03
+                }
+            } else {
+                1.0
+            };
+            if (density_scale - 1.0f32).abs() > 1e-3 {
+                for st_pts in &mut morphed {
+                    for p in st_pts.iter_mut() {
+                        p[0] = (0.5 + (p[0] - 0.5) * density_scale).clamp(0.02, 0.98);
+                        p[1] = (0.5 + (p[1] - 0.5) * density_scale).clamp(0.02, 0.98);
+                    }
+                }
+            }
+        }
+        // V8.1 行书「笔断意连」字内气脉呼应：相邻两笔物理断开时，前笔收锋微向后笔起笔轻指（启下微势，绝不拉假铁丝）
+        if script == "xingshu" && morphed.len() >= 2 {
+            for si in 0..morphed.len() - 1 {
+                if morphed[si].len() >= 2 && !morphed[si + 1].is_empty() {
+                    let prev_end = *morphed[si].last().unwrap();
+                    let next_start = morphed[si + 1][0];
+                    let dx = next_start[0] - prev_end[0];
+                    let dy = next_start[1] - prev_end[1];
+                    let gap = (dx * dx + dy * dy).sqrt();
+                    if gap > 0.04 && gap < 0.34 {
+                        let nudge = (0.016f32).min(gap * 0.14);
+                        let last = morphed[si].last_mut().unwrap();
+                        last[0] = (last[0] + (dx / gap) * nudge).clamp(0.02, 0.98);
+                        last[1] = (last[1] + (dy / gap) * nudge).clamp(0.02, 0.98);
+                    }
                 }
             }
         }
@@ -3359,6 +3472,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 .get(si)
                 .map(|v| v.as_slice())
                 .unwrap_or(empty_bridges);
+            let is_fan_na = char_occ % 2 == 1 && kind == StrokeKind::Na && script != "lishu";
             let (pts_3d, stroke_end) = synthesize_3d_stroke(
                 &pts_px,
                 kind,
@@ -3369,6 +3483,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 step_px,
                 stroke_start,
                 st_bridges,
+                is_fan_na,
             );
             cursor_time_ms = stroke_end;
 
@@ -3395,14 +3510,15 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             };
 
             let exit_style = match kind {
+                StrokeKind::Na if is_fan_na => "huifeng".to_string(),
                 StrokeKind::Pie | StrokeKind::Ti => "chufeng".to_string(),
                 StrokeKind::Na | StrokeKind::Heng
                     if is_primary
-                        && (script == "lishu" || dna.brushwork.default_exit == "yanwei") =>
+                        && (script == "lishu" || char_dna.brushwork.default_exit == "yanwei") =>
                 {
                     "yanwei".to_string()
                 }
-                _ => dna.brushwork.default_exit.clone(),
+                _ => char_dna.brushwork.default_exit.clone(),
             };
 
             // V7.5.1 克制自然的字内牵丝：仅高连带狂草/王铎（>=0.80）或显式开启时才画极细短游丝；常规行书以“笔断意连”为主，绝不拉夸张飞线
@@ -3677,7 +3793,13 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 p_idx = si;
             }
         }
-        let morphed = morph_character_strokes(
+        let colo_occ = {
+            let entry = seen_char_counts.entry(ch).or_insert(0);
+            let cur = *entry;
+            *entry += 1;
+            cur
+        };
+        let mut morphed = morph_character_strokes(
             &topo.strokes,
             &topo.comp_slots,
             rec.structure_kind,
@@ -3686,6 +3808,22 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             &colo_dna,
             &colo_script,
         );
+        if colo_occ > 0 {
+            let h = req
+                .seed
+                .wrapping_add((ch as u64) * 193 + (colo_occ as u64) * 619);
+            for (si, st_pts) in morphed.iter_mut().enumerate() {
+                let sh = h
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(si as u64 * 1442695040888963407);
+                let jx = (((sh & 0xFF) as f32 / 255.0) - 0.5) * 0.04;
+                let jy = ((((sh >> 8) & 0xFF) as f32 / 255.0) - 0.5) * 0.036;
+                for p in st_pts.iter_mut() {
+                    p[0] = (p[0] + jx).clamp(0.03, 0.97);
+                    p[1] = (p[1] + jy).clamp(0.03, 0.97);
+                }
+            }
+        }
         let csz = cbox.w.max(cbox.h).max(16.0);
         let cstep = (csz / 12.0).clamp(2.5, 14.0);
         let cbrush = (csz * 0.085).clamp(2.8, 28.0);
@@ -3729,6 +3867,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 cstep,
                 s0,
                 st_bridges,
+                false,
             );
             cursor_time_ms = s1;
             cstrokes.push(PlannedStroke {

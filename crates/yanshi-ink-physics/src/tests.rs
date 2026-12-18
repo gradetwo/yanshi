@@ -7809,4 +7809,24 @@ fn v80_calligraphy_aesthetics_and_realism_forensics() {
             streak = 0;
         }
     }
+
+    // 4. V8.1 重字奇次反捺交替（「之之」第 2 个「之」的捺画应切换为 huifeng 反捺顿收）
+    let zhi_na_0 = rep.characters[0]
+        .strokes
+        .iter()
+        .find(|s| s.kind == StrokeKind::Na);
+    let zhi_na_1 = rep.characters[1]
+        .strokes
+        .iter()
+        .find(|s| s.kind == StrokeKind::Na);
+    if let (Some(na0), Some(na1)) = (zhi_na_0, zhi_na_1) {
+        assert_eq!(
+            na1.exit_style, "huifeng",
+            "重字奇次捺画应切换为反捺回锋顿收"
+        );
+        assert!(
+            na1.points.last().unwrap().pressure > na0.points.last().unwrap().pressure + 0.20,
+            "反捺收尾笔压应浑厚高于长捺出锋"
+        );
+    }
 }
