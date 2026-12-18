@@ -85,7 +85,17 @@ pub(super) fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                 "xuan_sized_silk" | "熟宣矾绢" | "矾绢" | "绢本" | "cold_gold" | "冷金笺" => {
                     "xuan_sized"
                 }
-                "antique_tea" | "仿古茶染" | "仿古宣" | "茶染纸" | "gold_fleck" | "洒金宣"
+                "antique_tea"
+                | "仿古茶染"
+                | "仿古宣"
+                | "茶染纸"
+                | "antique_hemp_laid"
+                | "古麻硬黄帘纹纸"
+                | "硬黄纸"
+                | "古麻纸"
+                | "帘纹纸"
+                | "gold_fleck"
+                | "洒金宣"
                 | "洒金" => "xuan_semi",
                 _ => "xuan_raw",
             };

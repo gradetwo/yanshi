@@ -608,12 +608,15 @@ pub(super) fn generate_chinese_paper_substrate_rgba_with_base(
         "antique_tea" | "仿古茶染" | "仿古宣" | "茶染纸" => {
             ("xuan_semi", [228.0, 212.0, 184.0])
         }
+        "antique_hemp_laid" | "古麻硬黄帘纹纸" | "硬黄纸" | "古麻纸" | "帘纹纸" => {
+            ("xuan_semi", [241.0, 217.0, 171.0])
+        }
         "gold_fleck" | "洒金宣" | "洒金" => ("xuan_semi", [245.0, 237.0, 218.0]),
         "cold_gold" | "冷金笺" => ("xuan_sized", [235.0, 224.0, 194.0]),
         other => {
             return Err(err_detail!(
                 InvalidArgument,
-                format!("未知 paper_substrate「{other}」⇒ 可用：xuan_raw_fiber（生宣皮纸）/ xuan_sized_silk（熟宣矾绢）/ antique_tea（仿古茶染）/ gold_fleck（洒金宣）/ cold_gold（冷金笺）")
+                format!("未知 paper_substrate「{other}」⇒ 可用：xuan_raw_fiber（生宣皮纸）/ xuan_sized_silk（熟宣矾绢）/ antique_tea（仿古茶染）/ antique_hemp_laid（古麻硬黄帘纹纸）/ gold_fleck（洒金宣）/ cold_gold（冷金笺）")
             ));
         }
     };
@@ -629,6 +632,11 @@ pub(super) fn generate_chinese_paper_substrate_rgba_with_base(
         mode.as_str(),
         "antique_tea" | "仿古茶染" | "仿古宣" | "茶染纸"
     );
+    let is_hemp_laid = matches!(
+        mode.as_str(),
+        "antique_hemp_laid" | "古麻硬黄帘纹纸" | "硬黄纸" | "古麻纸" | "帘纹纸"
+    );
+    let keep_exact_base = custom_base_rgb.is_some();
     let is_gold = matches!(
         mode.as_str(),
         "gold_fleck" | "洒金宣" | "洒金" | "cold_gold" | "冷金笺"
@@ -708,14 +716,41 @@ pub(super) fn generate_chinese_paper_substrate_rgba_with_base(
                     b += delta * 0.86;
                 }
 
-                // 仿古茶染云状做旧色斑
+                // 仿古茶染云状做旧色斑（显式 init_color 时做零均值中心化，确保纸色均值误差 ≤ ±2）
                 if is_tea {
                     let stain = value_noise_2d(xf * 0.008, yf * 0.008, seed ^ 0x44) - 0.5;
                     let vig_x = (xf * inv_w - 0.5).abs() * 2.0;
-                    let edge_age = vig_x.max(vig_y).powi(2) * 14.0;
-                    r += stain * 18.0 - edge_age * 0.7;
-                    g += stain * 15.0 - edge_age * 0.9;
-                    b += stain * 11.0 - edge_age * 1.1;
+                    let raw_age = vig_x.max(vig_y).powi(2) * 14.0;
+                    let edge_age = if keep_exact_base {
+                        raw_age - 7.0
+                    } else {
+                        raw_age
+                    };
+                    r += stain * 16.0 - edge_age * 0.55;
+                    g += stain * 13.5 - edge_age * 0.72;
+                    b += stain * 10.0 - edge_age * 0.88;
+                }
+
+                // Calligraphy V4.5 需求 5：古麻硬黄帘纹纸（手工非严格周期竹帘纹 ±2.5 + 岁月包浆起伏 ±6 + 零均值忠实 init_color）
+                if is_hemp_laid {
+                    let warp = (value_noise_2d(xf * 0.007, yf * 0.007, seed ^ 0x611A) - 0.5) * 2.6;
+                    let pitch_mod =
+                        0.68 + 0.32 * value_noise_2d(xf * 0.025, yf * 0.015, seed ^ 0x611B);
+                    // 约 5.2px 手工竹帘竖纹（带轻微有机弯曲抖动，无机械像素网格）
+                    let laid =
+                        ((xf + warp) * (core::f64::consts::TAU / 5.2)).sin() * 2.4 * pitch_mod;
+                    // 约 38px 稀疏帘线横纹
+                    let chain_w =
+                        (value_noise_2d(xf * 0.005, yf * 0.005, seed ^ 0x611C) - 0.5) * 3.0;
+                    let chain = ((yf + chain_w) * (core::f64::consts::TAU / 38.0)).sin() * 1.1;
+                    // 岁月茶渍包浆色温起伏（严格零均值）
+                    let patina_hi = value_noise_2d(xf * 0.009, yf * 0.009, seed ^ 0x611D) - 0.5;
+                    let patina_lo = value_noise_2d(xf * 0.0035, yf * 0.0035, seed ^ 0x611E) - 0.5;
+                    let patina = patina_hi * 9.0 + patina_lo * 7.0;
+                    let total_l = laid + chain;
+                    r += total_l * 1.02 + patina * 1.05;
+                    g += total_l * 0.96 + patina * 0.92;
+                    b += total_l * 0.84 + patina * 0.72;
                 }
 
                 // 洒金宣 / 冷金笺金箔碎点（按 cell 缓存哈希，减少 ~96% 重复哈希）

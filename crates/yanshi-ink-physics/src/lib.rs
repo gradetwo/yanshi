@@ -21,8 +21,8 @@ mod tests;
 use std::collections::BTreeMap;
 
 use bristle3d::{
-    rasterize_stroke_buffer, BristleProfile, BristleRasterConfig, EntryStyle, ExitStyle,
-    InkLoadDirection, StrokeSamplePoint,
+    rasterize_stroke_buffer, BristleProfile, BristleRasterConfig, CornerStyle, EntryStyle,
+    ExitStyle, InkLoadDirection, StrokeSamplePoint,
 };
 use pigment_alum::{stamp_alum_rect, stamp_alum_stroke, PigmentPhysicsSpec};
 use reservoir::{BrushReservoirState, DipInkParams};
@@ -94,6 +94,12 @@ pub struct InkStrokeRequest<'a> {
     pub fiber_edge_roughness: f32,
     /// V4.5 湿碰湿水线/回渗（backrun）强度（`0.0..=1.0`，默认 `0.35`）。
     pub backrun_strength: f32,
+    /// Calligraphy V4.5：切锋入纸与方折翻锋倾角（度，默认 `45.0`）。
+    pub entry_angle_deg: f32,
+    /// Calligraphy V4.5：转折风格（`Round` / `SquareChisel` / `Auto`）。
+    pub corner_style: CornerStyle,
+    /// Calligraphy V4.5：书法纸墨咬合涩感（`None` 随纸性自动设定；`Some(0..=1)` 显式覆盖）。
+    pub paper_bite: Option<f32>,
 }
 
 /// V4.5 根据含水量自适应映射默认双相毛细演化步数（当调用方未显式指定 `evolve_steps` 时生效）。
@@ -159,6 +165,9 @@ impl Default for InkStrokeRequest<'_> {
             water_dilutes_ink: 0.72,
             fiber_edge_roughness: 1.0,
             backrun_strength: 0.35,
+            entry_angle_deg: 45.0,
+            corner_style: CornerStyle::Round,
+            paper_bite: None,
         }
     }
 }
@@ -318,6 +327,10 @@ impl InkPhysicsWorld {
             corner_angle_deg: req.corner_angle_deg,
             water_dilutes_ink: req.water_dilutes_ink,
             fiber_edge_roughness: req.fiber_edge_roughness,
+            entry_angle_deg: req.entry_angle_deg,
+            corner_style: req.corner_style,
+            paper_bite: req.paper_bite,
+            trim_wet_merge_halo: req.evolve_steps == 0 && req.wet_overlap_ceiling > 0.01,
         };
 
         let deposit_buf = rasterize_stroke_buffer(req.points, &raster_cfg, &mut temp_res);
@@ -441,6 +454,10 @@ impl InkPhysicsWorld {
             corner_angle_deg: req.corner_angle_deg,
             water_dilutes_ink: req.water_dilutes_ink,
             fiber_edge_roughness: req.fiber_edge_roughness,
+            entry_angle_deg: req.entry_angle_deg,
+            corner_style: req.corner_style,
+            paper_bite: req.paper_bite,
+            trim_wet_merge_halo: req.evolve_steps == 0 && req.wet_overlap_ceiling > 0.01,
         };
 
         let deposit_buf = rasterize_stroke_buffer(req.points, &raster_cfg, &mut temp_res);

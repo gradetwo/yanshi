@@ -8,7 +8,9 @@ use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Value};
 use yanshi_core::{AtomKind, ErrorCode, ErrorContext, YanshiError};
-use yanshi_ink_physics::bristle3d::{EntryStyle, ExitStyle, InkLoadDirection, StrokeSamplePoint};
+use yanshi_ink_physics::bristle3d::{
+    CornerStyle, EntryStyle, ExitStyle, InkLoadDirection, StrokeSamplePoint,
+};
 use yanshi_ink_physics::pigment_alum::PigmentPhysicsSpec;
 use yanshi_ink_physics::reservoir::{BrushReservoirState, DipInkParams};
 use yanshi_ink_physics::tile_field::PixelRect;
@@ -567,11 +569,12 @@ fn execute_v4_physics_stroke_inner(
         .get("calligraphy")
         .and_then(Value::as_str)
         .map(|s| s.trim().to_ascii_lowercase());
-    let (def_entry, def_exit, def_pivot, def_ceil, def_crisp, def_tension, def_nib_ar) =
+    let (def_entry, def_exit, def_corner, def_pivot, def_ceil, def_crisp, def_tension, def_nib_ar) =
         match callig_preset.as_deref() {
             Some("cangfeng" | "藏锋") => (
                 EntryStyle::CangFeng,
                 ExitStyle::HuiFeng,
+                CornerStyle::Round,
                 0.55f32,
                 0.78f32,
                 0.72f32,
@@ -581,6 +584,7 @@ fn execute_v4_physics_stroke_inner(
             Some("huifeng" | "回锋") => (
                 EntryStyle::CangFeng,
                 ExitStyle::HuiFeng,
+                CornerStyle::Round,
                 0.50,
                 0.78,
                 0.70,
@@ -590,6 +594,7 @@ fn execute_v4_physics_stroke_inner(
             Some("lufeng" | "露锋") => (
                 EntryStyle::LuFeng,
                 ExitStyle::ChuFeng,
+                CornerStyle::Round,
                 0.35,
                 0.78,
                 0.65,
@@ -599,15 +604,27 @@ fn execute_v4_physics_stroke_inner(
             Some("kaishu" | "楷书") => (
                 EntryStyle::CangFeng,
                 ExitStyle::HuiFeng,
+                CornerStyle::Auto,
                 0.68,
                 0.78,
                 0.78,
                 0.0,
                 1.0,
             ),
+            Some("weibei" | "魏碑" | "方笔") => (
+                EntryStyle::QieFeng,
+                ExitStyle::HuiFeng,
+                CornerStyle::SquareChisel,
+                0.72,
+                0.80,
+                0.82,
+                0.0,
+                1.0,
+            ),
             Some("xingshu" | "行书" | "caoshu" | "草书") => (
                 EntryStyle::LuFeng,
                 ExitStyle::ChuFeng,
+                CornerStyle::Auto,
                 0.45,
                 0.75,
                 0.60,
@@ -617,6 +634,7 @@ fn execute_v4_physics_stroke_inner(
             Some("lishu" | "隶书") => (
                 EntryStyle::CangFeng,
                 ExitStyle::ChuFeng,
+                CornerStyle::Round,
                 0.32,
                 0.78,
                 0.74,
@@ -626,6 +644,7 @@ fn execute_v4_physics_stroke_inner(
             Some("zhuanshu" | "篆书") => (
                 EntryStyle::CangFeng,
                 ExitStyle::HuiFeng,
+                CornerStyle::Round,
                 0.0,
                 0.78,
                 0.82,
@@ -635,6 +654,7 @@ fn execute_v4_physics_stroke_inner(
             _ => (
                 EntryStyle::Default,
                 ExitStyle::Default,
+                CornerStyle::Round,
                 0.0,
                 0.0,
                 0.0,
@@ -754,6 +774,26 @@ fn execute_v4_physics_stroke_inner(
         .and_then(Value::as_f64)
         .unwrap_or(0.35)
         .clamp(0.0, 1.0) as f32;
+    let entry_angle_deg = args
+        .get("entry_angle_deg")
+        .or_else(|| args.get("wet_ink").and_then(|v| v.get("entry_angle_deg")))
+        .and_then(Value::as_f64)
+        .unwrap_or(45.0)
+        .clamp(5.0, 85.0) as f32;
+    let corner_style = if let Some(cs) = args
+        .get("corner_style")
+        .or_else(|| args.get("wet_ink").and_then(|v| v.get("corner_style")))
+        .and_then(Value::as_str)
+    {
+        CornerStyle::parse(Some(cs))
+    } else {
+        def_corner
+    };
+    let paper_bite = args
+        .get("paper_bite")
+        .or_else(|| args.get("wet_ink").and_then(|v| v.get("paper_bite")))
+        .and_then(Value::as_f64)
+        .map(|v| v.clamp(0.0, 1.0) as f32);
 
     let atom_seq = ctx
         .workspace
@@ -795,6 +835,9 @@ fn execute_v4_physics_stroke_inner(
         water_dilutes_ink,
         fiber_edge_roughness,
         backrun_strength,
+        entry_angle_deg,
+        corner_style,
+        paper_bite,
     };
 
     let (outcome, rgba, mem_bytes, resolved_pigment) = with_synced_world(ctx, |world| {
@@ -892,13 +935,23 @@ fn execute_v4_physics_stroke_inner(
             "entry_style": match entry_style {
                 EntryStyle::CangFeng => "cang_feng",
                 EntryStyle::LuFeng => "lu_feng",
+                EntryStyle::QieFeng => "qie_feng",
                 EntryStyle::Default => "default",
             },
             "exit_style": match exit_style {
                 ExitStyle::HuiFeng => "hui_feng",
                 ExitStyle::ChuFeng => "chu_feng",
+                ExitStyle::XuanZhen => "xuan_zhen",
+                ExitStyle::ChuiLu => "chui_lu",
                 ExitStyle::Default => "default",
             },
+            "entry_angle_deg": entry_angle_deg,
+            "corner_style": match corner_style {
+                CornerStyle::Round => "round",
+                CornerStyle::SquareChisel => "square_chisel",
+                CornerStyle::Auto => "auto",
+            },
+            "paper_bite": paper_bite,
             "splay_boost": splay_boost,
             "advection_mode": args.get("advection_mode").and_then(Value::as_str).or(po_mo_str).unwrap_or("normal"),
             "crisp_tip_edge": crisp_tip_edge,

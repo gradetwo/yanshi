@@ -2248,3 +2248,368 @@ fn v4_5_at2_and_at3_four_tier_water_permeability_dilution_and_multizone_edge() {
         "V4.5 AT-3: 笔肚侧渐变带({belly_trans}px)应显著宽于笔锋侧({tip_trans}px)"
     );
 }
+
+fn render_layer_rgba(world: &InkPhysicsWorld, layer_id: &str, bg: [u8; 3]) -> Vec<u8> {
+    let layer = world.layer(layer_id).unwrap();
+    let w = world.canvas_w as usize;
+    let h = world.canvas_h as usize;
+    let mut base = vec![255u8; w * h * 4];
+    for px in base.chunks_exact_mut(4) {
+        px[0] = bg[0];
+        px[1] = bg[1];
+        px[2] = bg[2];
+        px[3] = 255;
+    }
+    let mut out = base.clone();
+    let full = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: world.canvas_w as i32,
+        y1: world.canvas_h as i32,
+    };
+    layer.composite_rect_over_base(full, world.canvas_w, world.canvas_h, &base, &mut out);
+    out
+}
+
+#[test]
+fn cal_v4_5_at1_qie_feng_chisel_entry_and_square_chisel_corner() {
+    use crate::bristle3d::{CornerStyle, EntryStyle, ExitStyle};
+
+    // 写一笔典型晋唐行楷「横折钩」：左起 45° 切锋，右上 90° 真方折翻锋
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 70.0,
+            y: 80.0,
+            pressure: 0.78,
+            width: Some(18.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 160.0,
+            y: 80.0,
+            pressure: 0.80,
+            width: Some(18.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 160.0,
+            y: 185.0,
+            pressure: 0.82,
+            width: Some(18.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 138.0,
+            y: 170.0,
+            pressure: 0.40,
+            width: Some(6.0),
+            ..Default::default()
+        },
+    ];
+
+    let mut world_qie = InkPhysicsWorld::new(4510, 256, 256);
+    world_qie.apply_stroke(&InkStrokeRequest {
+        layer_id: "cal",
+        atom_seq: 1,
+        brush_name: "maobi-shufa",
+        size_px: 18.0,
+        points: &pts,
+        fallback_tip_ink: 0.92,
+        fallback_belly_ink: 0.88,
+        fallback_water: 0.32,
+        paper_kind: XuanPaperKind::XuanSemi,
+        entry_style: EntryStyle::QieFeng,
+        exit_style: ExitStyle::ChuFeng,
+        entry_angle_deg: 45.0,
+        corner_style: CornerStyle::SquareChisel,
+        corner_pivot_flare: 0.65,
+        evolve_steps: 0,
+        ..Default::default()
+    });
+    let rgba_qie = render_layer_rgba(&world_qie, "cal", [241, 217, 171]);
+
+    // 对比常规圆头起笔 + 圆转折
+    let mut world_round = InkPhysicsWorld::new(4510, 256, 256);
+    world_round.apply_stroke(&InkStrokeRequest {
+        layer_id: "cal",
+        atom_seq: 1,
+        brush_name: "maobi-shufa",
+        size_px: 18.0,
+        points: &pts,
+        fallback_tip_ink: 0.92,
+        fallback_belly_ink: 0.88,
+        fallback_water: 0.32,
+        paper_kind: XuanPaperKind::XuanSemi,
+        entry_style: EntryStyle::Default,
+        exit_style: ExitStyle::ChuFeng,
+        corner_style: CornerStyle::Round,
+        corner_pivot_flare: 0.65,
+        evolve_steps: 0,
+        ..Default::default()
+    });
+    let rgba_round = render_layer_rgba(&world_round, "cal", [241, 217, 171]);
+
+    let is_ink = |buf: &[u8], x: usize, y: usize| -> bool {
+        let i = (y * 256 + x) * 4;
+        buf[i] < 160
+    };
+    let left_edge =
+        |buf: &[u8], y: usize| -> Option<usize> { (45..95).find(|&x| is_ink(buf, x, y)) };
+
+    // 1) 验证 45° 切锋斜切面：上缘 (y=74) 比下缘 (y=86) 更靠左（左上→右下斜刃）
+    let top_left = left_edge(&rgba_qie, 74).expect("qie_feng top entry edge");
+    let bot_left = left_edge(&rgba_qie, 86).expect("qie_feng bot entry edge");
+    assert!(
+        bot_left >= top_left + 4,
+        "45° 切锋起笔应呈左上→右下刀削斜切面（下缘明显右缩），实测 top_left={top_left}, bot_left={bot_left}"
+    );
+
+    // 2) 验证真方折翻锋：右上折角外肩不应像圆转那样向外鼓出远超方肩切面
+    let qie_outer_bulge = (0..12)
+        .filter(|&k| is_ink(&rgba_qie, 168 + k, 72usize.saturating_sub(k)))
+        .count();
+    let round_outer_bulge = (0..12)
+        .filter(|&k| is_ink(&rgba_round, 168 + k, 72usize.saturating_sub(k)))
+        .count();
+    assert!(
+        qie_outer_bulge <= round_outer_bulge,
+        "square_chisel 方折外肩应干脆削角而非圆球鼓包（qie={qie_outer_bulge}, round={round_outer_bulge}）"
+    );
+}
+
+#[test]
+fn cal_v4_5_at2_paper_bite_and_zero_wet_merge_gray_halo() {
+    let mut world = InkPhysicsWorld::new(4520, 256, 256);
+    let pts = line_points(40.0, 128.0, 216.0, 128.0, 0.85, 0.0, 0.0);
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "cal",
+        atom_seq: 1,
+        brush_name: "maobi-shufa",
+        size_px: 22.0,
+        points: &pts,
+        fallback_tip_ink: 0.95,
+        fallback_belly_ink: 0.92,
+        fallback_water: 0.30,
+        paper_kind: XuanPaperKind::XuanSized,
+        wet_overlap_ceiling: 0.85,
+        paper_bite: Some(0.65),
+        evolve_steps: 0,
+        ..Default::default()
+    });
+    let rgba = render_layer_rgba(&world, "cal", [245, 240, 228]);
+
+    // 1) 上缘在 1..2px 范围内应有自然纸齿起伏（非绝对光滑水平矢量线）
+    let mut top_ys = Vec::new();
+    for x in 65..190 {
+        if let Some(y) = (95..128).find(|&y| rgba[(y * 256 + x) * 4] < 200) {
+            top_ys.push(y as i32);
+        }
+    }
+    let min_y = *top_ys.iter().min().unwrap();
+    let max_y = *top_ys.iter().max().unwrap();
+    let span = max_y - min_y;
+    assert!(
+        (1..=4).contains(&span),
+        "熟宣开启 paper_bite=0.65 时 22px 笔画边缘应有 1-4px 自然纸齿咬合，实测 span={span}px"
+    );
+
+    // 2) 检查外缘浅灰晕圈像素数极少（trim_wet_merge_halo 生效）
+    let mut faint_halo_count = 0usize;
+    for x in 65..190 {
+        for y in 100..156 {
+            let r = rgba[(y * 256 + x) * 4];
+            if r > 220 && r < 243 {
+                faint_halo_count += 1;
+            }
+        }
+    }
+    let avg_halo_per_col = faint_halo_count as f32 / 125.0;
+    assert!(
+        avg_halo_per_col < 1.8,
+        "ink_wet_merge + evolve_steps=0 外缘不应遗留半透明灰晕圈，实测每列平均浅灰像素={avg_halo_per_col:.2}"
+    );
+}
+
+#[test]
+fn cal_v4_5_at3_heavy_press_squeeze_out_solid_jet_black_belly() {
+    // 一笔内：1.5px 游丝牵丝 → 急转重按至 24px 笔肚 → 提笔甩回 2px 出锋
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 70.0,
+            pressure: 0.18,
+            width: Some(1.5),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 95.0,
+            y: 78.0,
+            pressure: 0.25,
+            width: Some(2.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 120.0,
+            y: 115.0,
+            pressure: 0.88,
+            width: Some(24.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 145.0,
+            y: 155.0,
+            pressure: 0.92,
+            width: Some(24.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 105.0,
+            y: 175.0,
+            pressure: 0.22,
+            width: Some(2.0),
+            ..Default::default()
+        },
+    ];
+    let mut world = InkPhysicsWorld::new(4530, 256, 256);
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "cal",
+        atom_seq: 1,
+        brush_name: "maobi-shufa",
+        size_px: 24.0,
+        points: &pts,
+        fallback_tip_rgb: [12, 11, 10],
+        fallback_belly_rgb: [14, 13, 12],
+        fallback_tip_ink: 0.95,
+        fallback_belly_ink: 0.45,
+        fallback_water: 0.28,
+        paper_kind: XuanPaperKind::XuanSemi,
+        evolve_steps: 0,
+        ..Default::default()
+    });
+    let rgba = render_layer_rgba(&world, "cal", [241, 217, 171]);
+
+    // 采样 24px 笔肚中心区域（围绕 (132, 135) 的 9x9 核）
+    let mut lumas = Vec::new();
+    for y in 131..=139 {
+        for x in 128..=136 {
+            let i = (y * 256 + x) * 4;
+            let l =
+                0.299 * rgba[i] as f32 + 0.587 * rgba[i + 1] as f32 + 0.114 * rgba[i + 2] as f32;
+            lumas.push(l);
+        }
+    }
+    let mean = lumas.iter().sum::<f32>() / lumas.len() as f32;
+    let var = lumas.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / lumas.len() as f32;
+    let std_dev = var.sqrt();
+    assert!(
+        mean <= 28.0 && std_dev <= 8.0,
+        "重按 24px 笔肚中心应乌黑饱满零空心（mean <= 28, std <= 8），实测 mean={mean:.2}, std={std_dev:.2}"
+    );
+}
+
+#[test]
+fn cal_v4_5_at4_hairline_ligature_zero_breaks_8_connected() {
+    // 1.3px 宽、180px 长带 3 个 S 弯的行草游丝牵丝
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 30.0,
+            y: 120.0,
+            pressure: 0.18,
+            width: Some(1.3),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 75.0,
+            y: 92.0,
+            pressure: 0.16,
+            width: Some(1.3),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 120.0,
+            y: 148.0,
+            pressure: 0.18,
+            width: Some(1.3),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 165.0,
+            y: 96.0,
+            pressure: 0.16,
+            width: Some(1.3),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 210.0,
+            y: 128.0,
+            pressure: 0.15,
+            width: Some(1.3),
+            ..Default::default()
+        },
+    ];
+    let mut world = InkPhysicsWorld::new(4540, 256, 256);
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "cal",
+        atom_seq: 1,
+        brush_name: "maobi-shufa",
+        size_px: 1.3,
+        points: &pts,
+        fallback_tip_ink: 0.88,
+        fallback_belly_ink: 0.82,
+        fallback_water: 0.35,
+        spline_tension: 0.55,
+        evolve_steps: 0,
+        ..Default::default()
+    });
+    let rgba = render_layer_rgba(&world, "cal", [248, 244, 232]);
+
+    // 8-连通性 BFS：必须恰好为 1 个完整连通域（0 处断点）
+    let mut mask = vec![false; 256 * 256];
+    let mut total_ink = 0usize;
+    for idx in 0..256 * 256 {
+        if rgba[idx * 4] < 215 {
+            mask[idx] = true;
+            total_ink += 1;
+        }
+    }
+    assert!(
+        total_ink >= 160,
+        "游丝牵丝应有足够墨迹像素，实测 {total_ink}"
+    );
+
+    let mut visited = vec![false; 256 * 256];
+    let mut components = 0usize;
+    let mut queue = std::collections::VecDeque::new();
+    for y in 0..256i32 {
+        for x in 0..256i32 {
+            let idx = (y * 256 + x) as usize;
+            if mask[idx] && !visited[idx] {
+                components += 1;
+                visited[idx] = true;
+                queue.push_back((x, y));
+                while let Some((cx, cy)) = queue.pop_front() {
+                    for dy in -1..=1 {
+                        for dx in -1..=1 {
+                            if dx == 0 && dy == 0 {
+                                continue;
+                            }
+                            let nx = cx + dx;
+                            let ny = cy + dy;
+                            if (0..256).contains(&nx) && (0..256).contains(&ny) {
+                                let nidx = (ny * 256 + nx) as usize;
+                                if mask[nidx] && !visited[nidx] {
+                                    visited[nidx] = true;
+                                    queue.push_back((nx, ny));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        components, 1,
+        "1.3px 180px S 弯行草游丝牵丝必须保持 1 个完整 8-连通域（0 处断点），实测 {components}"
+    );
+}

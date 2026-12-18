@@ -2420,3 +2420,111 @@ fn v4_5_water_permeability_organic_edge_and_faithful_xuan_paper_color() {
         "V4.5 E2E: 含水量升高应自然稀释中心墨色，实测 center_alphas={center_alphas:?}"
     );
 }
+
+#[test]
+fn cal_v4_5_antique_hemp_laid_paper_and_qie_feng_mcp_e2e() {
+    let (mut ws, doc_id) = setup_doc(256, 256, json!({"r": 241, "g": 217, "b": 171, "a": 255}));
+
+    // CAL-AT-5：古麻硬黄帘纹纸 + 精确 init_color {r:241, g:217, b:171}
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({
+            "layer_id": "L_hemp",
+            "name": "古麻硬黄纸",
+            "paper_substrate": "antique_hemp_laid",
+            "init_color": { "r": 241, "g": 217, "b": 171 },
+            "seed": 4505
+        }),
+    )
+    .expect("create L_hemp");
+
+    let (pw, ph, rgba) = ws
+        .render_region_layer_rgba(
+            &doc_id,
+            yanshi_core::Bbox::new(0.0, 0.0, 256.0, 256.0),
+            "L_hemp",
+        )
+        .expect("render L_hemp");
+    assert_eq!((pw, ph), (256, 256));
+
+    let mut rs = Vec::with_capacity(256 * 256);
+    let mut gs = Vec::with_capacity(256 * 256);
+    let mut bs = Vec::with_capacity(256 * 256);
+    for px in rgba.chunks_exact(4) {
+        rs.push(px[0]);
+        gs.push(px[1]);
+        bs.push(px[2]);
+    }
+    rs.sort_unstable();
+    gs.sort_unstable();
+    bs.sort_unstable();
+    let mid = rs.len() / 2;
+    let (mr, mg, mb) = (rs[mid] as i32, gs[mid] as i32, bs[mid] as i32);
+    assert!(
+        (239..=243).contains(&mr) && (215..=219).contains(&mg) && (169..=173).contains(&mb),
+        "antique_hemp_laid 中位 RGB 应忠实落在 [239..243, 215..219, 169..173]，实测 [{mr}, {mg}, {mb}]"
+    );
+
+    // 验证竹帘竖纹存在细腻水平波动（非纯单色也非生硬高反差网格）
+    let mut col_means = Vec::with_capacity(64);
+    for x in 64..128usize {
+        let sum: u32 = (64..192usize).map(|y| rgba[(y * 256 + x) * 4] as u32).sum();
+        col_means.push(sum as f32 / 128.0);
+    }
+    let cmin = col_means.iter().cloned().fold(f32::INFINITY, f32::min);
+    let cmax = col_means.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        (cmax - cmin) >= 1.2 && (cmax - cmin) <= 12.0,
+        "古麻硬黄帘纹纸应有温润细微竹帘纹起伏（1.2..12.0），实测 span={:.2}",
+        cmax - cmin
+    );
+
+    // 验证 MCP 端到端调用 qie_feng + square_chisel + paper_bite + weibei
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "L_cal", "name": "书法墨层", "paper_type": "xuan_semi" }),
+    )
+    .expect("create L_cal");
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_cal",
+            "brush": "maobi-shufa",
+            "size": 18.0,
+            "color": "#141210",
+            "bristle_physics": true,
+            "calligraphy": "weibei",
+            "entry_style": "qie_feng",
+            "entry_angle_deg": 45.0,
+            "corner_style": "square_chisel",
+            "paper_bite": 0.45,
+            "blend_mode": "ink_wet_merge",
+            "wet_ink": { "evolve_steps": 0, "water": 0.30 },
+            "points": [
+                [60.0, 80.0, 0.78],
+                [165.0, 80.0, 0.82],
+                [165.0, 190.0, 0.84]
+            ]
+        }),
+    )
+    .expect("draw weibei stroke");
+
+    let (_iw, _ih, ink_rgba) = ws
+        .render_region_layer_rgba(
+            &doc_id,
+            yanshi_core::Bbox::new(0.0, 0.0, 256.0, 256.0),
+            "L_cal",
+        )
+        .expect("render L_cal");
+    let inked = ink_rgba.chunks_exact(4).filter(|p| p[3] > 80).count();
+    assert!(
+        inked > 2000,
+        "weibei + qie_feng + square_chisel 应落下饱满墨迹，实测 inked={inked}"
+    );
+}

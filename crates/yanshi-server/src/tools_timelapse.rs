@@ -1177,7 +1177,7 @@ fn replay_frames(
 }
 
 fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, atom: &Atom) {
-    use yanshi_ink_physics::bristle3d::{EntryStyle, ExitStyle, InkLoadDirection};
+    use yanshi_ink_physics::bristle3d::{CornerStyle, EntryStyle, ExitStyle, InkLoadDirection};
     use yanshi_ink_physics::two_phase_fluid::AdvectionMode;
     use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
     use yanshi_ink_physics::InkStrokeRequest;
@@ -1362,6 +1362,15 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .get("backrun_strength")
                     .and_then(Value::as_f64)
                     .unwrap_or(0.35) as f32,
+                entry_angle_deg: meta
+                    .get("entry_angle_deg")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(45.0) as f32,
+                corner_style: CornerStyle::parse(meta.get("corner_style").and_then(Value::as_str)),
+                paper_bite: meta
+                    .get("paper_bite")
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32),
             };
             world.apply_stroke(&req);
         }
