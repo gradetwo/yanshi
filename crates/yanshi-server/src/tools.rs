@@ -1748,6 +1748,7 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "analyze_ink_structure" => read_analyze_ink_structure(ctx, args),
         "query_wetness_window" => read_query_wetness_window(ctx, args),
         "advance_drying" => write_advance_drying(ctx, args),
+        "ink_wash_patch" => write_ink_wash_patch(ctx, args),
         "list_fonts" => read_list_fonts(ctx, args),
         "fill" => write_draw(ctx, args, AtomKind::Fill),
         "erase" => write_draw(ctx, args, AtomKind::Erase),

@@ -1,0 +1,427 @@
+//! V4.9 P0-2b 原生写意泼墨大块面原语（`ink_wash_patch`）：
+//! - 直接在双相毛细流体场内按闭合多边形（支持任意 `holes` 留白孔洞）扫描线注入水膜与墨量；
+//! - 内部零排线接缝（亮度标准差 < 6.0），外轮廓经宣纸纤维高度/导通率调制与毛细演化形成 >= 2.5px 自然有机咬边；
+//! - 支持沿任意主轴的内部浓淡渐变（`ink_gradient`）与跨层胶矾/湿度耦合。
+
+use crate::bristle3d::StrokeDepositBuffer;
+use crate::pigment_alum::PigmentPhysicsSpec;
+use crate::tile_field::PixelRect;
+use crate::xuan_substrate::{sample_paper_height_and_vein_fast, PaperSubstrateSpec, XuanPaperKind};
+
+#[derive(Clone, Debug)]
+pub struct WashPatchGradient {
+    pub from_dark: f32,
+    pub to_dark: f32,
+    pub axis_deg: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct InkWashPatchRequest<'a> {
+    pub layer_id: &'a str,
+    pub atom_seq: u64,
+    /// 外轮廓闭合多边形顶点（至少 3 点）。
+    pub polygon: &'a [[f32; 2]],
+    /// 可选内部留白孔洞多边形列表（例如《奔马图》白鼻梁、高光留白）。
+    pub holes: &'a [&'a [[f32; 2]]],
+    /// 颜料 RGB（0..255）。
+    pub rgb: [u8; 3],
+    /// 基础墨度（0..1，默认 0.72）。
+    pub ink_amount: f32,
+    /// 含水量（0..1，默认 0.68）。
+    pub water: f32,
+    /// 颜料物理类型（默认 `"pine_soot"`）。
+    pub pigment_type: &'a str,
+    /// 纸张介质类型。
+    pub paper_kind: XuanPaperKind,
+    /// 宣纸纤维有机咬边强度（0..1.5，默认 1.0）。
+    pub fiber_edge_roughness: f32,
+    /// 双相毛细流体演化步数。
+    pub evolve_steps: usize,
+    /// 含水量物理稀释墨色强度（0..1，默认 0.55）。
+    pub water_dilutes_ink: f32,
+    /// 水痕回渗强度（0..1，默认 0.35）。
+    pub backrun_strength: f32,
+    /// 边缘水痕深浅（`None` 沿用全局默认）。
+    pub edge_darkening: Option<f32>,
+    /// 块面内部浓淡渐变。
+    pub ink_gradient: Option<WashPatchGradient>,
+    /// 倾角流挂方向与强度。
+    pub gravity_angle_deg: f32,
+    pub gravity_strength: f32,
+    /// 跨层胶矾与破墨湿度耦合。
+    pub couple_alum_layers: &'a [&'a str],
+    pub couple_wetness_layers: &'a [&'a str],
+    /// 湿墨同浓度融合上限（默认 0.0）。
+    pub wet_overlap_ceiling: f32,
+    /// 隐含运笔主轴（度，供延时摄影沿主轴渐进泼开）。
+    pub flow_axis_deg: Option<f32>,
+}
+
+impl Default for InkWashPatchRequest<'_> {
+    fn default() -> Self {
+        Self {
+            layer_id: "ink",
+            atom_seq: 0,
+            polygon: &[],
+            holes: &[],
+            rgb: [22, 22, 24],
+            ink_amount: 0.72,
+            water: 0.68,
+            pigment_type: "pine_soot",
+            paper_kind: XuanPaperKind::XuanRaw,
+            fiber_edge_roughness: 1.0,
+            evolve_steps: 6,
+            water_dilutes_ink: 0.55,
+            backrun_strength: 0.35,
+            edge_darkening: None,
+            ink_gradient: None,
+            gravity_angle_deg: 90.0,
+            gravity_strength: 0.0,
+            couple_alum_layers: &[],
+            couple_wetness_layers: &[],
+            wet_overlap_ceiling: 0.0,
+            flow_axis_deg: None,
+        }
+    }
+}
+
+/// 由多边形顶点 PCA 协方差矩阵自动推导主轴方向（度，`-90..=90`）。
+pub fn estimate_polygon_flow_axis_deg(polygon: &[[f32; 2]]) -> f32 {
+    if polygon.len() < 2 {
+        return 0.0;
+    }
+    let n = polygon.len() as f64;
+    let mut mx = 0.0f64;
+    let mut my = 0.0f64;
+    for &[x, y] in polygon {
+        mx += f64::from(x);
+        my += f64::from(y);
+    }
+    mx /= n;
+    my /= n;
+    let mut cxx = 0.0f64;
+    let mut cyy = 0.0f64;
+    let mut cxy = 0.0f64;
+    for &[x, y] in polygon {
+        let dx = f64::from(x) - mx;
+        let dy = f64::from(y) - my;
+        cxx += dx * dx;
+        cyy += dy * dy;
+        cxy += dx * dy;
+    }
+    let angle = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
+    angle.to_degrees() as f32
+}
+
+/// 计算简单多边形的面积与周长（用于量化回执 `actual_bleed_px` 估算）。
+pub fn polygon_area_and_perimeter(polygon: &[[f32; 2]]) -> (f32, f32) {
+    let n = polygon.len();
+    if n < 3 {
+        return (0.0, 0.0);
+    }
+    let mut area2 = 0.0f64;
+    let mut perim = 0.0f64;
+    for i in 0..n {
+        let a = polygon[i];
+        let b = polygon[(i + 1) % n];
+        area2 += f64::from(a[0]) * f64::from(b[1]) - f64::from(b[0]) * f64::from(a[1]);
+        let dx = f64::from(b[0] - a[0]);
+        let dy = f64::from(b[1] - a[1]);
+        perim += (dx * dx + dy * dy).sqrt();
+    }
+    ((area2.abs() * 0.5) as f32, perim as f32)
+}
+
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if (edge1 - edge0).abs() < 1e-6 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn dist_sq_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let abx = bx - ax;
+    let aby = by - ay;
+    let apx = px - ax;
+    let apy = py - ay;
+    let denom = abx * abx + aby * aby;
+    if denom <= 1e-6 {
+        return apx * apx + apy * apy;
+    }
+    let t = ((apx * abx + apy * aby) / denom).clamp(0.0, 1.0);
+    let dx = apx - abx * t;
+    let dy = apy - aby * t;
+    dx * dx + dy * dy
+}
+
+#[derive(Copy, Clone)]
+struct EdgeSeg {
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+}
+
+fn collect_edges(ring: &[[f32; 2]], out: &mut Vec<EdgeSeg>) {
+    if ring.len() < 3 {
+        return;
+    }
+    let n = ring.len();
+    for i in 0..n {
+        let a = ring[i];
+        let b = ring[(i + 1) % n];
+        out.push(EdgeSeg {
+            ax: a[0],
+            ay: a[1],
+            bx: b[0],
+            by: b[1],
+            min_x: a[0].min(b[0]),
+            max_x: a[0].max(b[0]),
+            min_y: a[1].min(b[1]),
+            max_y: a[1].max(b[1]),
+        });
+    }
+}
+
+/// 高速扫描线光栅化泼墨块面（含任意内部留白孔洞 + 外缘宣纸纤维有机咬边）。
+/// 仅在距离边界 `edge_band` 内计算精确边距离与纤维采样，内部核心区零额外开销。
+pub fn rasterize_wash_patch_buffer(
+    req: &InkWashPatchRequest<'_>,
+    pigment: PigmentPhysicsSpec,
+    paper: &PaperSubstrateSpec,
+    paper_seed: u64,
+    canvas_w: u32,
+    canvas_h: u32,
+) -> StrokeDepositBuffer {
+    if req.polygon.len() < 3 || canvas_w == 0 || canvas_h == 0 {
+        return StrokeDepositBuffer::new(PixelRect::empty(), &pigment);
+    }
+
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for &[x, y] in req.polygon {
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+
+    let rough = req.fiber_edge_roughness.clamp(0.0, 1.5);
+    let water = req.water.clamp(0.05, 1.0);
+    let edge_band = (3.5 + 4.5 * rough + 2.5 * water).clamp(3.5, 14.0);
+    let pad = (edge_band + 2.0).ceil() as i32;
+
+    let rect = PixelRect {
+        x0: (libm::floorf(min_x) as i32 - pad).max(0),
+        y0: (libm::floorf(min_y) as i32 - pad).max(0),
+        x1: (libm::ceilf(max_x) as i32 + pad).min(canvas_w as i32),
+        y1: (libm::ceilf(max_y) as i32 + pad).min(canvas_h as i32),
+    };
+    if rect.is_empty() {
+        return StrokeDepositBuffer::new(PixelRect::empty(), &pigment);
+    }
+
+    let mut outer_edges = Vec::with_capacity(req.polygon.len());
+    collect_edges(req.polygon, &mut outer_edges);
+    let mut hole_edges = Vec::new();
+    for hole in req.holes {
+        collect_edges(hole, &mut hole_edges);
+    }
+
+    // 预计算渐变投影范围
+    let grad_ctx = req.ink_gradient.as_ref().map(|g| {
+        let rad = g.axis_deg.to_radians();
+        let gx = libm::cosf(rad);
+        let gy = libm::sinf(rad);
+        let mut pmin = f32::INFINITY;
+        let mut pmax = f32::NEG_INFINITY;
+        for &[x, y] in req.polygon {
+            let proj = x * gx + y * gy;
+            pmin = pmin.min(proj);
+            pmax = pmax.max(proj);
+        }
+        let inv_span = 1.0 / (pmax - pmin).max(1.0);
+        (
+            gx,
+            gy,
+            pmin,
+            inv_span,
+            g.from_dark.clamp(0.05, 1.0),
+            g.to_dark.clamp(0.05, 1.0),
+        )
+    });
+
+    let mut buf = StrokeDepositBuffer::new(rect, &pigment);
+    let rw = rect.width();
+    let pr = f32::from(req.rgb[0]) * (1.0 / 255.0);
+    let pg = f32::from(req.rgb[1]) * (1.0 / 255.0);
+    let pb = f32::from(req.rgb[2]) * (1.0 / 255.0);
+
+    let dil_str = req.water_dilutes_ink.clamp(0.0, 1.0);
+    let dil_factor = 1.0 - dil_str * (0.48 * water * water);
+    let base_ink = (req.ink_amount.clamp(0.05, 1.0) * dil_factor * 1.12).clamp(0.04, 1.35);
+
+    let mut xs_outer: Vec<f32> = Vec::with_capacity(16);
+    let mut xs_hole: Vec<f32> = Vec::with_capacity(16);
+    let mut row_outer_edges: Vec<EdgeSeg> = Vec::with_capacity(16);
+    let mut row_hole_edges: Vec<EdgeSeg> = Vec::with_capacity(16);
+
+    let band_sq = edge_band * edge_band;
+    let bite_amp = 2.4 + 4.8 * rough;
+    let edge_soft = (1.6 + 2.8 * water).clamp(1.2, 4.8);
+
+    for py in rect.y0..rect.y1 {
+        let fy = py as f32 + 0.5;
+        let row_off = (py - rect.y0) as usize * rw;
+
+        // 筛选当前行 ±edge_band 范围内的有效边（极速裁剪）
+        row_outer_edges.clear();
+        for e in &outer_edges {
+            if fy >= e.min_y - edge_band && fy <= e.max_y + edge_band {
+                row_outer_edges.push(*e);
+            }
+        }
+        if row_outer_edges.is_empty() {
+            continue;
+        }
+        row_hole_edges.clear();
+        for e in &hole_edges {
+            if fy >= e.min_y - edge_band && fy <= e.max_y + edge_band {
+                row_hole_edges.push(*e);
+            }
+        }
+
+        // 计算扫描线交点（外轮廓 & 孔洞）
+        xs_outer.clear();
+        for e in &outer_edges {
+            if (e.ay <= fy && e.by > fy) || (e.by <= fy && e.ay > fy) {
+                let t = (fy - e.ay) / (e.by - e.ay);
+                xs_outer.push(e.ax + t * (e.bx - e.ax));
+            }
+        }
+        xs_outer.sort_unstable_by(|a, b| a.total_cmp(b));
+
+        xs_hole.clear();
+        for e in &hole_edges {
+            if (e.ay <= fy && e.by > fy) || (e.by <= fy && e.ay > fy) {
+                let t = (fy - e.ay) / (e.by - e.ay);
+                xs_hole.push(e.ax + t * (e.bx - e.ax));
+            }
+        }
+        xs_hole.sort_unstable_by(|a, b| a.total_cmp(b));
+
+        // 扫描行有效 X 区间
+        let mut x_min_row = rect.x1;
+        let mut x_max_row = rect.x0;
+        for e in &row_outer_edges {
+            x_min_row = x_min_row.min((libm::floorf(e.min_x) as i32 - pad).max(rect.x0));
+            x_max_row = x_max_row.max((libm::ceilf(e.max_x) as i32 + pad).min(rect.x1));
+        }
+        if let (Some(&first_x), Some(&last_x)) = (xs_outer.first(), xs_outer.last()) {
+            x_min_row = x_min_row.min((libm::floorf(first_x) as i32 - pad).max(rect.x0));
+            x_max_row = x_max_row.max((libm::ceilf(last_x) as i32 + pad).min(rect.x1));
+        }
+        if x_min_row >= x_max_row {
+            continue;
+        }
+
+        let mut outer_idx = 0usize;
+        let mut hole_idx = 0usize;
+
+        for px in x_min_row..x_max_row {
+            let fx = px as f32 + 0.5;
+            while outer_idx < xs_outer.len() && xs_outer[outer_idx] < fx {
+                outer_idx += 1;
+            }
+            while hole_idx < xs_hole.len() && xs_hole[hole_idx] < fx {
+                hole_idx += 1;
+            }
+            let inside_outer = (outer_idx & 1) == 1;
+            let inside_hole = (hole_idx & 1) == 1;
+            let inside = inside_outer && !inside_hole;
+
+            // 快速判断：若在孔洞内部，直接留白（严守孔洞留白 < 0.05）
+            if inside_hole {
+                continue;
+            }
+
+            // 查找是否靠近外轮廓或孔洞边缘（仅对靠近边缘的像素计算精确距离与宣纸纤维咬边）
+            let mut min_d2 = band_sq + 1.0;
+            let mut near_hole = false;
+            for e in &row_outer_edges {
+                if fx >= e.min_x - edge_band && fx <= e.max_x + edge_band {
+                    let d2 = dist_sq_to_segment(fx, fy, e.ax, e.ay, e.bx, e.by);
+                    if d2 < min_d2 {
+                        min_d2 = d2;
+                    }
+                }
+            }
+            for e in &row_hole_edges {
+                if fx >= e.min_x - edge_band && fx <= e.max_x + edge_band {
+                    let d2 = dist_sq_to_segment(fx, fy, e.ax, e.ay, e.bx, e.by);
+                    if d2 < min_d2 {
+                        min_d2 = d2;
+                        near_hole = true;
+                    }
+                }
+            }
+
+            let cov = if min_d2 > band_sq {
+                if inside {
+                    1.0f32
+                } else {
+                    continue;
+                }
+            } else {
+                let d = min_d2.sqrt();
+                let signed_d = if inside { d } else { -d };
+                let jitter = if near_hole {
+                    // 孔洞边缘保持干净清晰但微带自然宣纸质感
+                    let (ph, _) = sample_paper_height_and_vein_fast(px, py, paper, paper_seed);
+                    (ph - 0.5) * 1.1
+                } else {
+                    // 外轮廓叠加真实宣纸纤维高度 + 导通率有机咬边（>= 2.5px 起伏）
+                    let (ph, mv) = sample_paper_height_and_vein_fast(px, py, paper, paper_seed);
+                    ((ph - 0.5) * 0.65 + (mv - 0.5) * 0.55) * bite_amp
+                };
+                let eff_d = signed_d + jitter;
+                let c = smoothstep(-edge_soft * 0.5, edge_soft * 0.85, eff_d);
+                if c <= 1e-4 {
+                    continue;
+                }
+                c
+            };
+
+            let grad_mul = if let Some((gx, gy, pmin, inv_span, fd, td)) = grad_ctx {
+                let t = ((fx * gx + fy * gy - pmin) * inv_span).clamp(0.0, 1.0);
+                fd + (td - fd) * t
+            } else {
+                1.0
+            };
+
+            let idx = row_off + (px - rect.x0) as usize;
+            buf.coverage[idx] = cov;
+            buf.water[idx] = cov * water;
+            buf.pigment_mass[idx] = cov * base_ink * grad_mul;
+            buf.pigment_r[idx] = pr;
+            buf.pigment_g[idx] = pg;
+            buf.pigment_b[idx] = pb;
+            // 孔洞内沿设轻微防渗壁垒，确保毛细演化后留白孔洞平均墨度严守 < 0.05
+            if near_hole && min_d2 <= 16.0 {
+                buf.edge_barrier[idx] = 0.92;
+                buf.has_edge_barrier = true;
+            }
+        }
+    }
+
+    buf
+}

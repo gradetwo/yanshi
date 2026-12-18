@@ -240,6 +240,101 @@ impl WasmInkWorld {
     }
 
     /// V4.8 时间轴自然风干推进（支持浏览器端实时蒸发至 semi_dry_optimal 黄金窗口）。
+    /// V4.9 P0-2b：WASM 端原生泼墨大块面（`ink_wash_patch`）同源渲染。
+    pub fn apply_wash_patch_json(&mut self, req_json: &str) -> String {
+        let v: Value = match serde_json::from_str(req_json) {
+            Ok(val) => val,
+            Err(e) => {
+                return json!({ "ok": false, "error": format!("invalid json: {e}") }).to_string()
+            }
+        };
+        let parse_ring = |val: Option<&Value>| -> Vec<[f32; 2]> {
+            val.and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|it| {
+                            let a = it.as_array()?;
+                            if a.len() >= 2 {
+                                Some([a[0].as_f64()? as f32, a[1].as_f64()? as f32])
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let polygon = parse_ring(v.get("polygon"));
+        if polygon.len() < 3 {
+            return json!({ "ok": false, "error": "polygon requires >= 3 points" }).to_string();
+        }
+        let holes_owned: Vec<Vec<[f32; 2]>> = v
+            .get("holes")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .map(|h| parse_ring(Some(h)))
+                    .filter(|r| r.len() >= 3)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let holes_slices: Vec<&[[f32; 2]]> = holes_owned.iter().map(Vec::as_slice).collect();
+        let rgb = v
+            .get("rgb")
+            .and_then(Value::as_array)
+            .filter(|a| a.len() >= 3)
+            .map(|a| {
+                [
+                    a[0].as_u64().unwrap_or(22) as u8,
+                    a[1].as_u64().unwrap_or(22) as u8,
+                    a[2].as_u64().unwrap_or(24) as u8,
+                ]
+            })
+            .unwrap_or([22, 22, 24]);
+        let req = yanshi_ink_physics::wash_patch::InkWashPatchRequest {
+            layer_id: v.get("layer_id").and_then(Value::as_str).unwrap_or("ink"),
+            atom_seq: v.get("atom_seq").and_then(Value::as_u64).unwrap_or(1),
+            polygon: &polygon,
+            holes: &holes_slices,
+            rgb,
+            ink_amount: v.get("ink_amount").and_then(Value::as_f64).unwrap_or(0.72) as f32,
+            water: v.get("water").and_then(Value::as_f64).unwrap_or(0.68) as f32,
+            pigment_type: v
+                .get("pigment_type")
+                .and_then(Value::as_str)
+                .unwrap_or("pine_soot"),
+            paper_kind: XuanPaperKind::parse(
+                v.get("paper_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("xuan_raw"),
+            ),
+            fiber_edge_roughness: v
+                .get("fiber_edge_roughness")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0) as f32,
+            evolve_steps: v.get("evolve_steps").and_then(Value::as_u64).unwrap_or(6) as usize,
+            ..Default::default()
+        };
+        let (out, delta) = self.world.apply_wash_patch_with_delta(&req);
+        let metrics = yanshi_ink_physics::compute_delta_metrics_patch(
+            &delta,
+            &polygon,
+            &holes_slices,
+            out.wet_merge_clamped_ratio,
+        );
+        json!({
+            "ok": true,
+            "dirty": { "x": out.dirty_rect.x0, "y": out.dirty_rect.y0, "w": out.dirty_rect.width(), "h": out.dirty_rect.height() },
+            "active_fluid_tiles": out.active_fluid_tiles,
+            "ink_coverage_px": metrics.ink_coverage_px,
+            "mean_ink_darkness": metrics.mean_ink_darkness,
+            "actual_bleed_px": metrics.actual_bleed_px,
+            "wet_merge_clamped_ratio": metrics.wet_merge_clamped_ratio,
+        })
+        .to_string()
+    }
+
+    /// V4.8 P1-3：WASM 端按秒推进图层自然风干蒸发。
     pub fn advance_drying_json(&mut self, layer_id: &str, seconds: f32) -> String {
         let (dirty, reclaimed, report) = if layer_id.is_empty() || layer_id == "*" {
             self.world.advance_drying_all(seconds)

@@ -3717,3 +3717,428 @@ fn v48_at6_kubelka_munk_glazing_plant_vs_mineral() {
         v_mean / p_mean.max(1e-6)
     );
 }
+
+#[test]
+fn v49_at1_perpendicular_nib_orientation_arc_width() {
+    use crate::bristle3d::NibOrientation;
+    let cw = 320u32;
+    let ch = 320u32;
+    let cx = 160.0f32;
+    let cy = 180.0f32;
+    let rad_arc = 100.0f32;
+    let mut pts = Vec::new();
+    for i in 0..=24 {
+        let deg = -150.0f32 + 120.0f32 * (i as f32 / 24.0);
+        let r = deg.to_radians();
+        pts.push(StrokeSamplePoint {
+            x: cx + rad_arc * r.cos(),
+            y: cy + rad_arc * r.sin(),
+            pressure: 0.78,
+            ..Default::default()
+        });
+    }
+
+    let mut world = InkPhysicsWorld::new(4901, cw, ch);
+    let req = InkStrokeRequest {
+        layer_id: "L_arc",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 48.0,
+        points: &pts,
+        fallback_tip_ink: 0.80,
+        fallback_belly_ink: 0.80,
+        fallback_water: 0.55,
+        nib_aspect_ratio: 0.16,
+        nib_orientation: NibOrientation::Perpendicular,
+        evolve_steps: 2,
+        ..Default::default()
+    };
+    world.apply_stroke(&req);
+    let rect = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: cw as i32,
+        y1: ch as i32,
+    };
+    let rgba = world
+        .layer("L_arc")
+        .unwrap()
+        .render_rect_transparent_rgba(rect, cw, ch);
+
+    let measure_radial_width = |deg: f32| -> f32 {
+        let r = deg.to_radians();
+        let (dx, dy) = (r.cos(), r.sin());
+        let mut count = 0u32;
+        for step in -40..=40 {
+            let rr = rad_arc + step as f32;
+            let x = (cx + rr * dx).round() as i32;
+            let y = (cy + rr * dy).round() as i32;
+            if x >= 0 && x < cw as i32 && y >= 0 && y < ch as i32 {
+                let off = ((y as usize) * (cw as usize) + (x as usize)) * 4;
+                if rgba[off + 3] > 24 {
+                    count += 1;
+                }
+            }
+        }
+        count as f32
+    };
+
+    let w_start = measure_radial_width(-135.0);
+    let w_mid = measure_radial_width(-90.0);
+    let w_apex = measure_radial_width(-45.0);
+    let w_min = w_start.min(w_mid).min(w_apex);
+    let w_max = w_start.max(w_mid).max(w_apex);
+    let fluct = (w_max - w_min) / w_max.max(1.0);
+    assert!(
+        w_min >= 30.0 && fluct <= 0.12,
+        "AT-1 failed: start={w_start}, mid={w_mid}, apex={w_apex}, fluct={:.3}",
+        fluct
+    );
+}
+
+#[test]
+fn v49_at2_symmetric_wash_eliminates_junction_ridge() {
+    use crate::bristle3d::NibOrientation;
+    let cw = 320u32;
+    let ch = 260u32;
+    let rect = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: cw as i32,
+        y1: ch as i32,
+    };
+
+    let run_3_stripes = |symmetric: bool| -> f32 {
+        let mut world = InkPhysicsWorld::new(4902, cw, ch);
+        for (i, &xc) in [115.0f32, 160.0f32, 205.0f32].iter().enumerate() {
+            let pts = vec![
+                StrokeSamplePoint {
+                    x: xc,
+                    y: 40.0,
+                    pressure: 0.80,
+                    ..Default::default()
+                },
+                StrokeSamplePoint {
+                    x: xc,
+                    y: 220.0,
+                    pressure: 0.80,
+                    ..Default::default()
+                },
+            ];
+            let req = InkStrokeRequest {
+                layer_id: "L_wash",
+                atom_seq: (i + 1) as u64,
+                brush_name: "maobi-yanghao-wash",
+                size_px: 80.0,
+                points: &pts,
+                fallback_tip_ink: 0.88,
+                fallback_belly_ink: 0.42,
+                fallback_water: 0.68,
+                nib_aspect_ratio: 0.22,
+                nib_orientation: NibOrientation::Perpendicular,
+                wet_overlap_ceiling: 0.88,
+                crisp_tip_edge: if symmetric { 0.0 } else { 0.55 },
+                edge_darkening: if symmetric { Some(0.0) } else { Some(0.35) },
+                symmetric_wash: symmetric,
+                evolve_steps: 4,
+                ..Default::default()
+            };
+            world.apply_stroke(&req);
+        }
+        let rgba = world
+            .layer("L_wash")
+            .unwrap()
+            .render_rect_transparent_rgba(rect, cw, ch);
+        // 沿中段 y=100..160 取水平亮度剖面，计算拼接带 x=125..195 处的最大水平亮度梯度峰值
+        let mut profile = vec![0.0f32; cw as usize];
+        for y in 100..160usize {
+            for (x, slot) in profile.iter_mut().enumerate().take(cw as usize) {
+                let off = (y * cw as usize + x) * 4;
+                let a = rgba[off + 3] as f32 / 255.0;
+                let lum = (0.299 * rgba[off] as f32
+                    + 0.587 * rgba[off + 1] as f32
+                    + 0.114 * rgba[off + 2] as f32)
+                    * a
+                    + 244.0 * (1.0 - a);
+                *slot += lum;
+            }
+        }
+        for v in &mut profile {
+            *v /= 60.0;
+        }
+        let mut max_grad = 0.0f32;
+        for x in 125..195usize {
+            let g = (profile[x + 1] - profile[x - 1]).abs() * 0.5;
+            if g > max_grad {
+                max_grad = g;
+            }
+        }
+        max_grad
+    };
+
+    let grad_default = run_3_stripes(false);
+    let grad_sym = run_3_stripes(true);
+    let reduction = 1.0 - (grad_sym / grad_default.max(1e-3));
+    assert!(
+        grad_default > 1.5 && reduction >= 0.75,
+        "AT-2 failed: grad_default={grad_default:.3}, grad_sym={grad_sym:.3}, reduction={:.1}%",
+        reduction * 100.0
+    );
+}
+
+#[test]
+fn v49_at3_ink_wash_patch_uniform_hole_and_organic_edge() {
+    use crate::wash_patch::InkWashPatchRequest;
+    let cw = 320u32;
+    let ch = 320u32;
+    let poly: [[f32; 2]; 4] = [[60.0, 60.0], [260.0, 60.0], [260.0, 260.0], [60.0, 260.0]];
+    let hole: [[f32; 2]; 4] = [
+        [135.0, 135.0],
+        [185.0, 135.0],
+        [185.0, 185.0],
+        [135.0, 185.0],
+    ];
+    let holes_slice: [&[[f32; 2]]; 1] = [&hole];
+
+    let mut world = InkPhysicsWorld::new(4903, cw, ch);
+    let req = InkWashPatchRequest {
+        layer_id: "L_patch",
+        atom_seq: 1,
+        polygon: &poly,
+        holes: &holes_slice,
+        rgb: [22, 22, 24],
+        ink_amount: 0.78,
+        water: 0.68,
+        fiber_edge_roughness: 1.15,
+        evolve_steps: 6,
+        ..Default::default()
+    };
+    let (_out, _delta) = world.apply_wash_patch_with_delta(&req);
+    let rect = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: cw as i32,
+        y1: ch as i32,
+    };
+    let rgba = world
+        .layer("L_patch")
+        .unwrap()
+        .render_rect_transparent_rgba(rect, cw, ch);
+
+    // 1. 内部区域亮度标准差 < 6.0（采样左上非孔洞内部 [80..120, 80..240]）
+    let mut lums = Vec::new();
+    for y in 80..240usize {
+        for x in 80..120usize {
+            let off = (y * cw as usize + x) * 4;
+            let a = rgba[off + 3] as f32 / 255.0;
+            let lum = (0.299 * rgba[off] as f32
+                + 0.587 * rgba[off + 1] as f32
+                + 0.114 * rgba[off + 2] as f32)
+                * a
+                + 244.0 * (1.0 - a);
+            lums.push(lum);
+        }
+    }
+    let mean = lums.iter().sum::<f32>() / lums.len() as f32;
+    let var = lums.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / lums.len() as f32;
+    let std_dev = var.sqrt();
+    assert!(
+        std_dev < 6.0,
+        "AT-3 interior luminance std_dev too high: {std_dev:.3}"
+    );
+
+    // 2. 留白孔洞内部平均墨度 < 0.05（采样孔洞核心 [142..178, 142..178]）
+    let mut hole_dark_sum = 0.0f32;
+    let mut hole_cnt = 0usize;
+    for y in 142..178usize {
+        for x in 142..178usize {
+            let off = (y * cw as usize + x) * 4;
+            let a = rgba[off + 3] as f32 / 255.0;
+            let lum = (0.299 * rgba[off] as f32
+                + 0.587 * rgba[off + 1] as f32
+                + 0.114 * rgba[off + 2] as f32)
+                / 255.0;
+            hole_dark_sum += a * (1.0 - lum);
+            hole_cnt += 1;
+        }
+    }
+    let hole_mean_dark = hole_dark_sum / hole_cnt as f32;
+    assert!(
+        hole_mean_dark < 0.05,
+        "AT-3 hole mean darkness too high: {hole_mean_dark:.4}"
+    );
+
+    // 3. 外轮廓有机纤维咬边起伏 >= 2.5px（扫描左边界 x 首次 alpha > 24 的位置，在 y=80..240 上测峰谷差）
+    let mut min_edge_x = cw as i32;
+    let mut max_edge_x = 0i32;
+    for y in 80..240usize {
+        for x in 35..85usize {
+            let off = (y * cw as usize + x) * 4;
+            if rgba[off + 3] > 24 {
+                min_edge_x = min_edge_x.min(x as i32);
+                max_edge_x = max_edge_x.max(x as i32);
+                break;
+            }
+        }
+    }
+    let edge_span = (max_edge_x - min_edge_x) as f32;
+    assert!(
+        edge_span >= 2.5,
+        "AT-3 outer organic fiber bite too smooth: span={edge_span:.2}px"
+    );
+}
+
+#[test]
+fn v49_at4_cun_ca_fu_pi_jagged_contour_and_paper_skip() {
+    use crate::bristle3d::{CunCaConfig, CunCaStyle};
+    let cw = 260u32;
+    let ch = 260u32;
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 50.0,
+            y: 60.0,
+            pressure: 0.72,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 130.0,
+            y: 130.0,
+            pressure: 0.72,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 210.0,
+            y: 200.0,
+            pressure: 0.72,
+            ..Default::default()
+        },
+    ];
+    let rect = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: cw as i32,
+        y1: ch as i32,
+    };
+
+    let render_case = |cun_ca: CunCaConfig| -> (f32, f32) {
+        let mut world = InkPhysicsWorld::new(4904, cw, ch);
+        let req = InkStrokeRequest {
+            layer_id: "L_rock",
+            atom_seq: 1,
+            brush_name: "maobi-jianhao",
+            size_px: 34.0,
+            points: &pts,
+            fallback_tip_ink: 0.82,
+            fallback_belly_ink: 0.65,
+            fallback_water: 0.22,
+            fiber_edge_roughness: if cun_ca.is_enabled() { 1.0 } else { 0.0 },
+            evolve_steps: 1,
+            cun_ca,
+            ..Default::default()
+        };
+        world.apply_stroke(&req);
+        let rgba = world
+            .layer("L_rock")
+            .unwrap()
+            .render_rect_transparent_rgba(rect, cw, ch);
+
+        // 沿主对角线采样法向轮廓边缘锯齿起伏 + 内部纸谷留白占比
+        let mut top_edges = Vec::new();
+        let mut inner_total = 0u32;
+        let mut inner_blank = 0u32;
+        for s in 25..135i32 {
+            let t = s as f32 / 160.0;
+            let cx = 50.0 + 160.0 * t;
+            let cy = 60.0 + 140.0 * t;
+            // 法向 (-0.658, 0.753)
+            let (nx, ny) = (-0.6585f32, 0.7526f32);
+            let mut first_hit: Option<i32> = None;
+            for d in -35..=35i32 {
+                let x = (cx + nx * d as f32).round() as i32;
+                let y = (cy + ny * d as f32).round() as i32;
+                if x >= 0 && x < cw as i32 && y >= 0 && y < ch as i32 {
+                    let off = ((y as usize) * (cw as usize) + (x as usize)) * 4;
+                    let a = rgba[off + 3];
+                    if a > 20 && first_hit.is_none() {
+                        first_hit = Some(d);
+                    }
+                    if d.abs() <= 9 {
+                        inner_total += 1;
+                        if a <= 16 {
+                            inner_blank += 1;
+                        }
+                    }
+                }
+            }
+            if let Some(fh) = first_hit {
+                top_edges.push(fh as f32);
+            }
+        }
+        let jagged = top_edges
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .sum::<f32>()
+            / top_edges.len().max(1) as f32;
+        let blank_ratio = inner_blank as f32 / inner_total.max(1) as f32;
+        (jagged, blank_ratio)
+    };
+
+    let (smooth_jag, _) = render_case(CunCaConfig::default());
+    let (fupi_jag, fupi_blank) = render_case(CunCaConfig::from_style(CunCaStyle::FuPi));
+    let ratio = fupi_jag / smooth_jag.max(0.05);
+    assert!(
+        ratio >= 3.0,
+        "AT-4 jaggedness ratio too low: fupi={fupi_jag:.3}, smooth={smooth_jag:.3}, ratio={ratio:.2}x"
+    );
+    assert!(
+        (0.15..=0.45).contains(&fupi_blank),
+        "AT-4 interior paper-valley blank ratio out of 15%-45%: {:.1}%",
+        fupi_blank * 100.0
+    );
+}
+
+#[test]
+fn v49_at5_delta_metrics_overhead_under_0_2ms() {
+    let mut world = InkPhysicsWorld::new(4905, 320, 200);
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 100.0,
+            pressure: 0.78,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 240.0,
+            y: 100.0,
+            pressure: 0.78,
+            ..Default::default()
+        },
+    ];
+    let req = InkStrokeRequest {
+        layer_id: "L_m",
+        atom_seq: 1,
+        size_px: 28.0,
+        points: &pts,
+        fallback_water: 0.70,
+        wet_overlap_ceiling: 0.85,
+        ..Default::default()
+    };
+    let (out1, delta1) = world.apply_stroke_with_delta(&req);
+    let (out2, delta2) = world.apply_stroke_with_delta(&InkStrokeRequest { atom_seq: 2, ..req });
+    let t0 = std::time::Instant::now();
+    let mut last = crate::StrokeDeltaMetrics::default();
+    for _ in 0..100 {
+        last =
+            crate::compute_delta_metrics_stroke(&delta2, 14.0, 200.0, out2.wet_merge_clamped_ratio);
+    }
+    let avg_ms = t0.elapsed().as_secs_f64() * 1000.0 / 100.0;
+    let m1 =
+        crate::compute_delta_metrics_stroke(&delta1, 14.0, 200.0, out1.wet_merge_clamped_ratio);
+    assert!(m1.ink_coverage_px > 1000);
+    assert!(m1.mean_ink_darkness > 0.05 && m1.mean_ink_darkness <= 1.0);
+    assert!(last.wet_merge_clamped_ratio > 0.10);
+    assert!(
+        avg_ms < 0.2,
+        "AT-5 compute_delta_metrics_stroke overhead too high: {avg_ms:.4}ms"
+    );
+}

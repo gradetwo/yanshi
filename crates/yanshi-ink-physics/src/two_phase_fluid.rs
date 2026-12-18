@@ -126,9 +126,18 @@ impl InkFluidTile {
         edge_barrier: f32,
         wet_overlap_ceiling: f32,
         fixed_mass: f32,
-    ) {
+    ) -> bool {
         let prev_w = self.water[idx];
-        let new_w = (prev_w + add_water).min(2.4);
+        let mut clamped = false;
+        let ceil = wet_overlap_ceiling.clamp(0.0, 1.0);
+        let new_w = if ceil > 1e-3 && prev_w > 0.01 {
+            let add_w = (prev_w + add_water).min(2.4);
+            let merge_bonus = if ceil >= 0.95 { 0.02 } else { 0.08 };
+            let merged_w = prev_w.max(add_water) + merge_bonus * prev_w.min(add_water);
+            (add_w + (merged_w - add_w) * ceil).min(2.4)
+        } else {
+            (prev_w + add_water).min(2.4)
+        };
         self.water[idx] = new_w;
         if new_w > self.max_water {
             self.max_water = new_w;
@@ -142,13 +151,18 @@ impl InkFluidTile {
         }
         if add_mass > 1e-6 {
             let old_m = self.pigment_mass[idx];
-            let new_m = if wet_overlap_ceiling > 1e-3 && prev_w > 0.10 {
+            let new_m = if ceil > 1e-3 && prev_w > 0.01 {
                 let total_old = old_m + fixed_mass;
                 let additive_total = (total_old + add_mass).min(4.0);
-                let merged_total = total_old.max(add_mass) + 0.08 * total_old.min(add_mass);
-                let ceil = wet_overlap_ceiling.clamp(0.0, 1.0);
+                let overlap_bonus = if ceil >= 0.95 { 0.0 } else { 0.08 };
+                let merged_total =
+                    total_old.max(add_mass) + overlap_bonus * total_old.min(add_mass);
                 let target_total = additive_total + (merged_total - additive_total) * ceil;
-                (target_total - fixed_mass).max(old_m).min(4.0)
+                let res_m = (target_total - fixed_mass).max(old_m).min(4.0);
+                if total_old > 1e-4 && res_m + 1e-4 < (old_m + add_mass).min(4.0) {
+                    clamped = true;
+                }
+                res_m
             } else {
                 (old_m + add_mass).min(4.0)
             };
@@ -179,6 +193,7 @@ impl InkFluidTile {
             }
             self.pigment_mass[idx] = new_m;
         }
+        clamped
     }
 
     /// 高速清零复用（避免子步间反复分配与拷贝 102KB 瓦片内存）。
@@ -313,9 +328,20 @@ pub fn deposit_stroke_to_layer_full(
     mode: AdvectionMode,
     wet_overlap_ceiling: f32,
 ) -> PixelRect {
+    deposit_stroke_to_layer_tracked(layer, buf, po_mo_wet_gate, mode, wet_overlap_ceiling).0
+}
+
+/// 沉积笔触/块面到流体层，并返回 `(dirty_rect, wet_merge_clamped_ratio)`。
+pub fn deposit_stroke_to_layer_tracked(
+    layer: &mut LayerXuanState,
+    buf: &StrokeDepositBuffer,
+    po_mo_wet_gate: bool,
+    mode: AdvectionMode,
+    wet_overlap_ceiling: f32,
+) -> (PixelRect, f32) {
     let r = buf.rect;
     if r.is_empty() {
-        return PixelRect::empty();
+        return (PixelRect::empty(), 0.0);
     }
     let rw = r.width();
     let opq = if buf.is_opaque_mineral { 0.72 } else { 0.0 };
@@ -331,6 +357,8 @@ pub fn deposit_stroke_to_layer_full(
     let mut act_y0 = i32::MAX;
     let mut act_x1 = i32::MIN;
     let mut act_y1 = i32::MIN;
+    let mut deposited_ink_px = 0u32;
+    let mut clamped_ink_px = 0u32;
 
     for ty in ty0..=ty1 {
         for tx in tx0..=tx1 {
@@ -399,10 +427,11 @@ pub fn deposit_stroke_to_layer_full(
                         continue;
                     }
                     let fixed_m = fixed_tile.map_or(0.0, |ft| ft.mass(tidx));
-                    fluid.deposit_wet_v44(
+                    let add_m = m * resist;
+                    let was_clamped = fluid.deposit_wet_v44(
                         tidx,
                         w * resist,
-                        m * resist,
+                        add_m,
                         buf.pigment_r[bidx],
                         buf.pigment_g[bidx],
                         buf.pigment_b[bidx],
@@ -414,6 +443,12 @@ pub fn deposit_stroke_to_layer_full(
                         ceil,
                         fixed_m,
                     );
+                    if add_m > 1e-4 {
+                        deposited_ink_px += 1;
+                        if was_clamped {
+                            clamped_ink_px += 1;
+                        }
+                    }
                     act_x0 = act_x0.min(gx);
                     act_y0 = act_y0.min(gy);
                     act_x1 = act_x1.max(gx + 1);
@@ -549,7 +584,12 @@ pub fn deposit_stroke_to_layer_full(
             });
         }
     }
-    out_rect
+    let clamped_ratio = if deposited_ink_px > 0 {
+        (clamped_ink_px as f32 / deposited_ink_px as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (out_rect, clamped_ratio)
 }
 
 const HALO_W: usize = TILE_SIZE + 2;
@@ -1026,17 +1066,29 @@ fn step_single_tile(
             let cidx = cy + (hx >> 2).min(COARSE_W - 1);
             let knb = &k_nb_c[cidx];
             let mut sum_jw = 0.0f32;
+            let mut max_diff = 0.0f32;
+            let mut min_nb_w = wi;
             let wi_t = wi - tau_cap;
             if !has_alum && !has_barrier && hy > 0 && hy < HALO_W - 1 && hx > 0 && hx < HALO_W - 1 {
                 // V4.6 无分支 8 邻域展开：便于 LLVM 自动 SIMD 向量化
-                let d0 = (wi_t - inp.water[(idx as isize + NB8_OFF[0]) as usize]).max(0.0);
-                let d1 = (wi_t - inp.water[(idx as isize + NB8_OFF[1]) as usize]).max(0.0);
-                let d2 = (wi_t - inp.water[(idx as isize + NB8_OFF[2]) as usize]).max(0.0);
-                let d3 = (wi_t - inp.water[(idx as isize + NB8_OFF[3]) as usize]).max(0.0);
-                let d4 = (wi_t - inp.water[(idx as isize + NB8_OFF[4]) as usize]).max(0.0);
-                let d5 = (wi_t - inp.water[(idx as isize + NB8_OFF[5]) as usize]).max(0.0);
-                let d6 = (wi_t - inp.water[(idx as isize + NB8_OFF[6]) as usize]).max(0.0);
-                let d7 = (wi_t - inp.water[(idx as isize + NB8_OFF[7]) as usize]).max(0.0);
+                let w0 = inp.water[(idx as isize + NB8_OFF[0]) as usize];
+                let w1 = inp.water[(idx as isize + NB8_OFF[1]) as usize];
+                let w2 = inp.water[(idx as isize + NB8_OFF[2]) as usize];
+                let w3 = inp.water[(idx as isize + NB8_OFF[3]) as usize];
+                let w4 = inp.water[(idx as isize + NB8_OFF[4]) as usize];
+                let w5 = inp.water[(idx as isize + NB8_OFF[5]) as usize];
+                let w6 = inp.water[(idx as isize + NB8_OFF[6]) as usize];
+                let w7 = inp.water[(idx as isize + NB8_OFF[7]) as usize];
+                let d0 = (wi_t - w0).max(0.0);
+                let d1 = (wi_t - w1).max(0.0);
+                let d2 = (wi_t - w2).max(0.0);
+                let d3 = (wi_t - w3).max(0.0);
+                let d4 = (wi_t - w4).max(0.0);
+                let d5 = (wi_t - w5).max(0.0);
+                let d6 = (wi_t - w6).max(0.0);
+                let d7 = (wi_t - w7).max(0.0);
+                max_diff = d0.max(d1).max(d2).max(d3).max(d4).max(d5).max(d6).max(d7);
+                min_nb_w = w0.min(w1).min(w2).min(w3).min(w4).min(w5).min(w6).min(w7);
                 sum_jw = (d0 * knb[0] * vein_halo[(idx as isize + NB8_OFF[0]) as usize]
                     + d1 * knb[1] * vein_halo[(idx as isize + NB8_OFF[1]) as usize]
                     + d2 * knb[2] * vein_halo[(idx as isize + NB8_OFF[2]) as usize]
@@ -1056,6 +1108,9 @@ fn step_single_tile(
                     }
                     let nidx = ny as usize * HALO_W + nx as usize;
                     let wj = inp.water[nidx];
+                    if wj < min_nb_w {
+                        min_nb_w = wj;
+                    }
                     let diff = wi_t - wj;
                     if diff <= 0.0 {
                         continue;
@@ -1073,12 +1128,25 @@ fn step_single_tile(
                     } else {
                         1.0
                     };
+                    if diff > max_diff {
+                        max_diff = diff;
+                    }
                     let vn = vein_halo[nidx];
                     sum_jw += diff * knb[ni] * vn * resist * b_trans;
                 }
                 sum_jw *= perm_i;
             }
-            let max_out = wi * 0.48;
+            // V4.9 CFL 稳定上界：仅在湿碰湿内部交界（邻域均已湿润）限制单步压差防 1px 棋盘振荡，保留干宣前沿全速渗化
+            let max_out = if min_nb_w > 0.10
+                && params.coffee_ring_strength <= 1e-4
+                && params.backrun_strength <= 1e-4
+                && params.gravity_strength <= 1e-4
+                && max_diff < wi * 0.55
+            {
+                (wi * 0.48).min(max_diff * 0.45)
+            } else {
+                wi * 0.48
+            };
             let scale = if sum_jw > max_out && sum_jw > 1e-6 {
                 max_out / sum_jw
             } else {

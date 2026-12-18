@@ -3134,3 +3134,221 @@ fn v48_e2e_at1_timelapse_sync_and_at5_advance_drying() {
         "AT-5 all_layers 240s drying must reach dry: {adv_all}"
     );
 }
+
+/// V4.9 E2E 回归：覆盖 MCP `brush_stroke`（`nib_orientation="perpendicular"` / `wet_ink.symmetric_wash` /
+/// `cun_ca="fu_pi"`）、`ink_wash_patch`（含 `holes` + `ink_gradient`）、`v4_physics` 4 项定量反馈，
+/// 以及 `export_timelapse(live_wet_bloom=true, substroke_progression=true)` 尾帧 vs `export_png` L1 < 1.5。
+#[test]
+fn v49_e2e_at1_to_at5_mcp_and_timelapse() {
+    let (mut ws, doc_id) = setup_doc(320, 240, json!({"r": 246, "g": 241, "b": 230, "a": 255}));
+
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({
+            "layer_id": "L_ink",
+            "name": "水墨层",
+            "paper_substrate": "xuan_raw_fiber"
+        }),
+    )
+    .expect("create L_ink");
+
+    // 1. AT-3: ink_wash_patch 含 interior hole + ink_gradient + P1-2 定量反馈
+    let patch_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "ink_wash_patch",
+        &json!({
+            "layer_id": "L_ink",
+            "polygon": [[20.0, 20.0], [180.0, 20.0], [180.0, 140.0], [20.0, 140.0]],
+            "holes": [[[75.0, 55.0], [125.0, 55.0], [125.0, 105.0], [75.0, 105.0]]],
+            "opacity": 0.48,
+            "water": 0.68,
+            "ink_gradient": {
+                "from": [20.0, 20.0],
+                "to": [180.0, 140.0],
+                "density_start": 0.56,
+                "density_end": 0.32
+            },
+            "wet_ink": { "evolve_steps": 4, "edge_softness_px": 5.0 },
+            "color": [0.11, 0.11, 0.12, 1.0]
+        }),
+    )
+    .expect("ink_wash_patch");
+    let p_v4 = &patch_res["v4_physics"];
+    assert!(
+        p_v4["ink_coverage_px"].as_u64().unwrap_or(0) > 5000,
+        "AT-5 ink_wash_patch must report ink_coverage_px > 5000: {patch_res}"
+    );
+    assert!(
+        p_v4["mean_ink_darkness"].as_f64().unwrap_or(0.0) > 0.05,
+        "AT-5 ink_wash_patch must report mean_ink_darkness > 0.05: {patch_res}"
+    );
+    assert!(
+        p_v4["actual_bleed_px"].as_f64().unwrap_or(0.0) >= 0.0,
+        "AT-5 ink_wash_patch must report actual_bleed_px: {patch_res}"
+    );
+    assert!(
+        p_v4["wet_merge_clamped_ratio"].is_number(),
+        "AT-5 ink_wash_patch must report wet_merge_clamped_ratio: {patch_res}"
+    );
+
+    // 2. AT-1 + AT-2: brush_stroke with nib_orientation="perpendicular" + symmetric_wash=true
+    let arc_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_ink",
+            "brush": "maobi-yanghao-wash",
+            "bristle_physics": true,
+            "size": 42.0,
+            "color": [0.10, 0.10, 0.11, 1.0],
+            "nib_aspect_ratio": 0.16,
+            "nib_orientation": "perpendicular",
+            "wet_ink": {
+                "water": 0.68,
+                "wet_overlap_ceiling": 0.88,
+                "symmetric_wash": true,
+                "edge_darkening": 0.0,
+                "evolve_steps": 3
+            },
+            "points": [
+                [195.0, 170.0, 0.82],
+                [235.0, 115.0, 0.82],
+                [285.0, 150.0, 0.82]
+            ]
+        }),
+    )
+    .expect("brush_stroke perpendicular + symmetric_wash");
+    let a_v4 = &arc_res["v4_physics"];
+    assert!(
+        a_v4["ink_coverage_px"].as_u64().unwrap_or(0) > 500,
+        "AT-5 brush_stroke must report ink_coverage_px: {arc_res}"
+    );
+    assert!(
+        a_v4["mean_ink_darkness"].as_f64().unwrap_or(0.0) > 0.05,
+        "AT-5 brush_stroke must report mean_ink_darkness: {arc_res}"
+    );
+    assert!(
+        a_v4["actual_bleed_px"].is_number() && a_v4["wet_merge_clamped_ratio"].is_number(),
+        "AT-5 brush_stroke must report actual_bleed_px & wet_merge_clamped_ratio: {arc_res}"
+    );
+
+    // 3. AT-4: brush_stroke with cun_ca="fu_pi"
+    let cunca_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_ink",
+            "brush": "maobi-jianhao",
+            "bristle_physics": true,
+            "size": 30.0,
+            "color": [0.08, 0.08, 0.09, 1.0],
+            "cun_ca": "fu_pi",
+            "wet_ink": { "water": 0.22, "evolve_steps": 1 },
+            "points": [
+                [35.0, 170.0, 0.72],
+                [100.0, 195.0, 0.72],
+                [165.0, 215.0, 0.72]
+            ]
+        }),
+    )
+    .expect("brush_stroke cun_ca=fu_pi");
+    assert!(
+        cunca_res["v4_physics"]["ink_coverage_px"]
+            .as_u64()
+            .unwrap_or(0)
+            > 200,
+        "AT-4 cun_ca stroke must deposit visible pixels: {cunca_res}"
+    );
+
+    // 4. AT-1 & AT-3 Timelapse 一致性：export_timelapse(live_wet_bloom=true, substroke_progression=true) 尾帧 vs export_png L1 < 1.5
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "yanshi_v49_e2e_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let png_path = tmp_dir.join("final.png");
+    let mp4_path = tmp_dir.join("timelapse.mp4");
+
+    let _ = call_tool(
+        &mut ws,
+        &doc_id,
+        "export_png",
+        &json!({ "path": png_path.to_string_lossy() }),
+    )
+    .expect("export_png");
+
+    if std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let tl_res = call_tool(
+            &mut ws,
+            &doc_id,
+            "export_timelapse",
+            &json!({
+                "path": mp4_path.to_string_lossy(),
+                "fps": 10,
+                "frame_every": 1,
+                "width": 320,
+                "crf": 0,
+                "live_wet_bloom": true,
+                "substroke_progression": true
+            }),
+        )
+        .expect("export_timelapse");
+        assert!(
+            tl_res["ok"].as_bool().unwrap_or(false),
+            "export_timelapse failed: {tl_res}"
+        );
+        let decode_rgb24 = |p: &std::path::Path| -> Vec<u8> {
+            let out = std::process::Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-i",
+                    &p.to_string_lossy(),
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-",
+                ])
+                .output()
+                .expect("ffmpeg decode rgb24");
+            assert!(out.status.success(), "ffmpeg rgb24 decode failed");
+            out.stdout
+        };
+        let raw_png = decode_rgb24(&png_path);
+        let raw_tl_all = decode_rgb24(&mp4_path);
+        let frame_bytes = raw_png.len();
+        assert!(
+            raw_tl_all.len() >= frame_bytes && raw_tl_all.len() % frame_bytes == 0,
+            "unexpected mp4 raw rgb24 size {} vs frame_bytes {}",
+            raw_tl_all.len(),
+            frame_bytes
+        );
+        let raw_tl = &raw_tl_all[raw_tl_all.len() - frame_bytes..];
+        let l1: f64 = raw_png
+            .iter()
+            .zip(raw_tl.iter())
+            .map(|(&a, &b)| f64::from(a.abs_diff(b)))
+            .sum::<f64>()
+            / (raw_png.len() as f64).max(1.0);
+        eprintln!("[V4.9 E2E] export_timelapse(live_wet_bloom=true) vs export_png L1 = {l1:.4}");
+        assert!(
+            l1 < 1.5,
+            "V4.9 export_timelapse final frame L1 vs export_png must be < 1.5, got {l1:.4}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

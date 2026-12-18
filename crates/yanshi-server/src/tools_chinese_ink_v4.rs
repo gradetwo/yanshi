@@ -9,14 +9,20 @@ use std::sync::{Mutex, OnceLock};
 use serde_json::{json, Value};
 use yanshi_core::{AtomKind, ErrorCode, ErrorContext, YanshiError};
 use yanshi_ink_physics::bristle3d::{
-    CornerStyle, EntryStyle, ExitStyle, InkLoadDirection, StrokeSamplePoint,
+    CornerStyle, CunCaConfig, CunCaStyle, EntryStyle, ExitStyle, InkLoadDirection, NibOrientation,
+    StrokeSamplePoint,
 };
 use yanshi_ink_physics::pigment_alum::PigmentPhysicsSpec;
 use yanshi_ink_physics::reservoir::{BrushReservoirState, DipInkParams};
 use yanshi_ink_physics::tile_field::PixelRect;
 use yanshi_ink_physics::two_phase_fluid::AdvectionMode;
+use yanshi_ink_physics::wash_patch::{
+    estimate_polygon_flow_axis_deg, InkWashPatchRequest, WashPatchGradient,
+};
 use yanshi_ink_physics::xuan_substrate::{InkGlueKind, XuanPaperKind};
-use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
+use yanshi_ink_physics::{
+    compute_delta_metrics_patch, compute_delta_metrics_stroke, InkPhysicsWorld, InkStrokeRequest,
+};
 
 use super::*;
 
@@ -111,6 +117,73 @@ pub(super) fn parse_dip_ink_params(args: &Value) -> DipInkParams {
             .and_then(Value::as_f64)
             .unwrap_or(0.0) as f32,
     }
+}
+
+pub(super) fn parse_cun_ca_value(v: Option<&Value>) -> CunCaConfig {
+    let Some(val) = v else {
+        return CunCaConfig::default();
+    };
+    if let Some(s) = val.as_str() {
+        return CunCaConfig::from_style(CunCaStyle::parse(Some(s)));
+    }
+    if let Some(obj) = val.as_object() {
+        let style = CunCaStyle::parse(obj.get("style").and_then(Value::as_str));
+        let mut cfg = if style != CunCaStyle::None {
+            CunCaConfig::from_style(style)
+        } else {
+            CunCaConfig {
+                style: CunCaStyle::FuPi,
+                roughness: 0.75,
+                paper_skip: 0.55,
+                width_jitter: 0.65,
+            }
+        };
+        if let Some(r) = obj.get("roughness").and_then(Value::as_f64) {
+            cfg.roughness = (r as f32).clamp(0.0, 1.0);
+        }
+        if let Some(ps) = obj.get("paper_skip").and_then(Value::as_f64) {
+            cfg.paper_skip = (ps as f32).clamp(0.0, 1.0);
+        }
+        if let Some(wj) = obj.get("width_jitter").and_then(Value::as_f64) {
+            cfg.width_jitter = (wj as f32).clamp(0.0, 1.0);
+        }
+        return cfg;
+    }
+    CunCaConfig::default()
+}
+
+fn parse_polygon_2d(v: Option<&Value>) -> Vec<[f32; 2]> {
+    let Some(arr) = v.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        if let Some(a) = item.as_array() {
+            if a.len() >= 2 {
+                if let (Some(x), Some(y)) = (a[0].as_f64(), a[1].as_f64()) {
+                    out.push([x as f32, y as f32]);
+                }
+            }
+        } else if let Some(obj) = item.as_object() {
+            if let (Some(x), Some(y)) = (
+                obj.get("x").and_then(Value::as_f64),
+                obj.get("y").and_then(Value::as_f64),
+            ) {
+                out.push([x as f32, y as f32]);
+            }
+        }
+    }
+    out
+}
+
+fn parse_holes_2d(v: Option<&Value>) -> Vec<Vec<[f32; 2]>> {
+    let Some(arr) = v.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .map(|h| parse_polygon_2d(Some(h)))
+        .filter(|ring| ring.len() >= 3)
+        .collect()
 }
 
 fn parse_xy_points(v: &Value) -> Vec<(f32, f32)> {
@@ -1019,6 +1092,26 @@ fn execute_v4_physics_stroke_inner(
         .and_then(Value::as_f64)
         .unwrap_or(0.0)
         .clamp(0.0, 1.0) as f32;
+    let nib_orientation = NibOrientation::parse(
+        args.get("nib_orientation")
+            .or_else(|| wet_obj.and_then(|o| o.get("nib_orientation")))
+            .and_then(Value::as_str),
+    );
+    let nib_offset_deg = args
+        .get("nib_offset_deg")
+        .or_else(|| wet_obj.and_then(|o| o.get("nib_offset_deg")))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0) as f32;
+    let symmetric_wash = wet_obj
+        .and_then(|o| o.get("symmetric_wash"))
+        .or_else(|| args.get("symmetric_wash"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let cun_ca = parse_cun_ca_value(
+        args.get("cun_ca")
+            .or_else(|| args.get("dry_rub_tremor"))
+            .or_else(|| wet_obj.and_then(|o| o.get("cun_ca"))),
+    );
 
     let req = InkStrokeRequest {
         layer_id,
@@ -1069,6 +1162,10 @@ fn execute_v4_physics_stroke_inner(
         centrifugal_splay,
         gravity_angle_deg,
         gravity_strength,
+        nib_orientation,
+        nib_offset_deg,
+        symmetric_wash,
+        cun_ca,
     };
 
     let (outcome, rgba, mem_bytes, resolved_pigment, wetness_window) =
@@ -1082,9 +1179,24 @@ fn execute_v4_physics_stroke_inner(
                     .map(|r| r.pigment_id.as_str())
                     .unwrap_or(pigment_type),
             );
-            let wet_win = world.query_wetness_window(layer_id, outcome.dirty_rect);
+            let wet_win = world.query_wetness_window(&layer_id, outcome.dirty_rect);
             (outcome, rgba, mem, resolved, wet_win)
         });
+
+    let geom_len_px: f32 = points
+        .windows(2)
+        .map(|w| {
+            let dx = w[1].x - w[0].x;
+            let dy = w[1].y - w[0].y;
+            (dx * dx + dy * dy).sqrt()
+        })
+        .sum();
+    let delta_metrics = compute_delta_metrics_stroke(
+        &rgba,
+        size_px * 0.5,
+        geom_len_px,
+        outcome.wet_merge_clamped_ratio,
+    );
 
     if outcome.dirty_rect.is_empty() || rgba.is_empty() {
         return Ok(json!({
@@ -1095,6 +1207,10 @@ fn execute_v4_physics_stroke_inner(
                 "reclaimed_tiles": outcome.reclaimed_tiles,
                 "estimated_memory_bytes": mem_bytes,
                 "pigment_type": resolved_pigment.id,
+                "ink_coverage_px": 0,
+                "mean_ink_darkness": 0.0,
+                "actual_bleed_px": 0.0,
+                "wet_merge_clamped_ratio": 0.0,
             },
             "reservoir_remaining": outcome.reservoir_remaining.as_ref().map(BrushReservoirState::remaining_json),
         }));
@@ -1219,6 +1335,20 @@ fn execute_v4_physics_stroke_inner(
         m.insert("centrifugal_splay".into(), json!(centrifugal_splay));
         m.insert("gravity_angle_deg".into(), json!(gravity_angle_deg));
         m.insert("gravity_strength".into(), json!(gravity_strength));
+        m.insert("nib_orientation".into(), json!(nib_orientation.as_str()));
+        m.insert("nib_offset_deg".into(), json!(nib_offset_deg));
+        m.insert("symmetric_wash".into(), json!(symmetric_wash));
+        if cun_ca.is_enabled() {
+            m.insert(
+                "cun_ca".into(),
+                json!({
+                    "style": cun_ca.style.as_str(),
+                    "roughness": cun_ca.roughness,
+                    "paper_skip": cun_ca.paper_skip,
+                    "width_jitter": cun_ca.width_jitter,
+                }),
+            );
+        }
     }
     source_meta.insert("v4_physics_stroke".into(), stroke_meta_val);
     import_args["source"] = Value::Object(source_meta);
@@ -1239,6 +1369,10 @@ fn execute_v4_physics_stroke_inner(
             "zhuang_ku_phase": zhuang_ku_owned,
             "depletion_scale": depletion_scale,
             "reservoir_capacity": reservoir_capacity,
+            "ink_coverage_px": delta_metrics.ink_coverage_px,
+            "mean_ink_darkness": (delta_metrics.mean_ink_darkness * 1000.0).round() / 1000.0,
+            "actual_bleed_px": (delta_metrics.actual_bleed_px * 100.0).round() / 100.0,
+            "wet_merge_clamped_ratio": (delta_metrics.wet_merge_clamped_ratio * 1000.0).round() / 1000.0,
                 }),
         );
         if let Some(rem) = &outcome.reservoir_remaining {
@@ -1642,4 +1776,340 @@ pub(super) fn write_advance_drying(ctx: &mut ToolContext<'_>, args: &Value) -> R
         "wetness_window": report,
         "ready_for_pomo": ready_for_pomo,
     }))
+}
+
+/// V4.9 P0-2b：原生写意泼墨大块面原语（`ink_wash_patch`）。
+/// 直接在双相毛细流体场内按闭合多边形（支持任意 `holes` 留白孔洞）注入水膜与墨量，
+/// 内部零排线接缝、外缘经宣纸纤维毛细渗化形成自然有机咬边，并自动记录沿 `flow_axis_deg` 的延时渐进主轴。
+pub(super) fn write_ink_wash_patch(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let layer_id = require_str(args, "layer_id")?;
+    let polygon = parse_polygon_2d(args.get("polygon"));
+    if polygon.len() < 3 {
+        return Err(YanshiError::new(
+            ErrorCode::InvalidArgument,
+            ErrorContext::detail("ink_wash_patch 需要至少 3 个顶点的闭合多边形 polygon"),
+        ));
+    }
+    let holes_owned = parse_holes_2d(args.get("holes"));
+    let holes_slices: Vec<&[[f32; 2]]> = holes_owned.iter().map(Vec::as_slice).collect();
+
+    let flow_axis_deg = args
+        .get("flow_axis_deg")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or_else(|| estimate_polygon_flow_axis_deg(&polygon));
+
+    let rgb = parse_rgb_value(args.get("color"), [22, 22, 24]);
+    let opacity = args
+        .get("opacity")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.85)
+        .clamp(0.05, 1.0) as f32;
+    let pigment_type = args
+        .get("pigment_type")
+        .or_else(|| args.get("ink_type"))
+        .and_then(Value::as_str)
+        .unwrap_or("pine_soot");
+    let paper_type_str = args
+        .get("paper_type")
+        .and_then(Value::as_str)
+        .unwrap_or("xuan_raw");
+    let paper_kind = XuanPaperKind::parse(paper_type_str);
+
+    let wet_obj = args.get("wet_ink").and_then(Value::as_object);
+    let water = wet_obj
+        .and_then(|o| o.get("water"))
+        .or_else(|| args.get("water"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.68)
+        .clamp(0.05, 1.0) as f32;
+    let fiber_edge_roughness = wet_obj
+        .and_then(|o| o.get("fiber_edge_roughness"))
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.5) as f32;
+    let default_evolve = yanshi_ink_physics::adaptive_evolve_steps(water, false).min(12);
+    let evolve_steps = wet_obj
+        .and_then(|o| o.get("evolve_steps"))
+        .and_then(Value::as_u64)
+        .map(|v| v as usize)
+        .unwrap_or(default_evolve);
+    let water_dilutes_ink = wet_obj
+        .and_then(|o| o.get("water_dilutes_ink"))
+        .map(|v| {
+            if let Some(b) = v.as_bool() {
+                if b {
+                    0.55
+                } else {
+                    0.0
+                }
+            } else {
+                v.as_f64().unwrap_or(0.55) as f32
+            }
+        })
+        .unwrap_or(0.55)
+        .clamp(0.0, 1.0);
+    let backrun_strength = wet_obj
+        .and_then(|o| o.get("backrun_strength"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.35)
+        .clamp(0.0, 1.0) as f32;
+    let edge_darkening = wet_obj
+        .and_then(|o| o.get("edge_darkening"))
+        .and_then(Value::as_f64)
+        .map(|v| v.clamp(0.0, 1.0) as f32);
+
+    let ink_gradient = args
+        .get("ink_gradient")
+        .and_then(Value::as_object)
+        .map(|g| WashPatchGradient {
+            from_dark: g.get("from_dark").and_then(Value::as_f64).unwrap_or(0.85) as f32,
+            to_dark: g.get("to_dark").and_then(Value::as_f64).unwrap_or(0.35) as f32,
+            axis_deg: g
+                .get("axis_deg")
+                .and_then(Value::as_f64)
+                .map(|v| v as f32)
+                .unwrap_or(flow_axis_deg),
+        });
+
+    let grav_obj = wet_obj
+        .and_then(|o| o.get("gravity_tilt"))
+        .or_else(|| args.get("gravity_tilt"))
+        .and_then(Value::as_object);
+    let gravity_angle_deg = grav_obj
+        .and_then(|o| o.get("angle_deg"))
+        .and_then(Value::as_f64)
+        .unwrap_or(90.0) as f32;
+    let gravity_strength = grav_obj
+        .and_then(|o| o.get("strength"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
+
+    let parse_str_list = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut couple_alum_owned = parse_str_list(
+        args.get("couple_alum_layers")
+            .or_else(|| wet_obj.and_then(|o| o.get("couple_alum_layers"))),
+    );
+    let mut couple_wet_owned = parse_str_list(
+        args.get("couple_wetness_layers")
+            .or_else(|| wet_obj.and_then(|o| o.get("couple_wetness_layers"))),
+    );
+    for id in parse_str_list(
+        args.get("couple_layers")
+            .or_else(|| wet_obj.and_then(|o| o.get("couple_layers"))),
+    ) {
+        if !couple_alum_owned.contains(&id) {
+            couple_alum_owned.push(id.clone());
+        }
+        if !couple_wet_owned.contains(&id) {
+            couple_wet_owned.push(id);
+        }
+    }
+    let couple_alum_refs: Vec<&str> = couple_alum_owned.iter().map(String::as_str).collect();
+    let couple_wet_refs: Vec<&str> = couple_wet_owned.iter().map(String::as_str).collect();
+
+    let blend_mode_str = args.get("blend_mode").and_then(Value::as_str);
+    let wet_overlap_ceiling = args
+        .get("wet_overlap_ceiling")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(if blend_mode_str == Some("ink_wet_merge") {
+            0.85
+        } else {
+            0.0
+        })
+        .clamp(0.0, 1.0);
+
+    let atom_seq = ctx
+        .workspace
+        .document(&ctx.doc_id)
+        .map(|d| d.state().head_seq.saturating_add(1))
+        .unwrap_or(1);
+
+    let req = InkWashPatchRequest {
+        layer_id: &layer_id,
+        atom_seq,
+        polygon: &polygon,
+        holes: &holes_slices,
+        rgb,
+        ink_amount: opacity,
+        water,
+        pigment_type,
+        paper_kind,
+        fiber_edge_roughness,
+        evolve_steps,
+        water_dilutes_ink,
+        backrun_strength,
+        edge_darkening,
+        ink_gradient: ink_gradient.clone(),
+        gravity_angle_deg,
+        gravity_strength,
+        couple_alum_layers: &couple_alum_refs,
+        couple_wetness_layers: &couple_wet_refs,
+        wet_overlap_ceiling,
+        flow_axis_deg: Some(flow_axis_deg),
+    };
+
+    let (outcome, rgba, mem_bytes, resolved_pigment, wetness_window) =
+        with_synced_world(ctx, |world| {
+            let (outcome, rgba) = world.apply_wash_patch_with_delta(&req);
+            let mem = world.estimated_memory_bytes();
+            let resolved = PigmentPhysicsSpec::resolve(pigment_type);
+            let wet_win = world.query_wetness_window(&layer_id, outcome.dirty_rect);
+            (outcome, rgba, mem, resolved, wet_win)
+        });
+
+    let delta_metrics = compute_delta_metrics_patch(
+        &rgba,
+        &polygon,
+        &holes_slices,
+        outcome.wet_merge_clamped_ratio,
+    );
+
+    if outcome.dirty_rect.is_empty() || rgba.is_empty() {
+        return Ok(json!({
+            "ok": true,
+            "layer_id": layer_id,
+            "flow_axis_deg": flow_axis_deg,
+            "v4_physics": {
+                "active_fluid_tiles": outcome.active_fluid_tiles,
+                "reclaimed_tiles": outcome.reclaimed_tiles,
+                "estimated_memory_bytes": mem_bytes,
+                "pigment_type": resolved_pigment.id,
+                "ink_coverage_px": 0,
+                "mean_ink_darkness": 0.0,
+                "actual_bleed_px": 0.0,
+                "wet_merge_clamped_ratio": 0.0,
+            },
+        }));
+    }
+
+    // 计算沿 flow_axis_deg 的渐进主轴端点（供 export_timelapse substroke_progression 沿主轴自然刷开）
+    let rad = flow_axis_deg.to_radians();
+    let (ax, ay) = (rad.cos(), rad.sin());
+    let mut cx_sum = 0.0f32;
+    let mut cy_sum = 0.0f32;
+    let mut pmin = f32::INFINITY;
+    let mut pmax = f32::NEG_INFINITY;
+    for &[x, y] in &polygon {
+        cx_sum += x;
+        cy_sum += y;
+        let proj = x * ax + y * ay;
+        pmin = pmin.min(proj);
+        pmax = pmax.max(proj);
+    }
+    let inv_n = 1.0 / polygon.len() as f32;
+    let (mx, my) = (cx_sum * inv_n, cy_sum * inv_n);
+    let mproj = mx * ax + my * ay;
+    let p_start = [mx + (pmin - mproj) * ax, my + (pmin - mproj) * ay];
+    let p_end = [mx + (pmax - mproj) * ax, my + (pmax - mproj) * ay];
+
+    let blob = ctx.workspace.store().put(&rgba)?;
+    let effective_blend = match blend_mode_str {
+        Some("ink_wet_merge") if !resolved_pigment.is_opaque_mineral => Some("ink_multiply"),
+        Some("ink_wet_merge") => Some("ink_wet_merge"),
+        Some("ink_multiply") => Some("ink_multiply"),
+        Some(_) => None,
+        None if !resolved_pigment.is_opaque_mineral => Some("ink_multiply"),
+        None => None,
+    };
+
+    let mut import_args = json!({
+        "layer_id": layer_id,
+        "bitmap": {
+            "blob_hash": blob.to_string(),
+            "size": rgba.len(),
+            "mime_type": "image/x-yanshi-raw",
+            "width": outcome.dirty_rect.width(),
+            "height": outcome.dirty_rect.height(),
+        },
+        "region": {
+            "x": outcome.dirty_rect.x0,
+            "y": outcome.dirty_rect.y0,
+            "w": outcome.dirty_rect.width(),
+            "h": outcome.dirty_rect.height(),
+        },
+        "preview": optional_bool(args, "preview").unwrap_or(false),
+        "wait_for_render": optional_bool(args, "wait_for_render").unwrap_or(true),
+    });
+    if let Some(blend) = effective_blend {
+        import_args["blend"] = json!(blend);
+    }
+    if let Some(oid) = args.get("object_id").and_then(Value::as_str) {
+        import_args["object_id"] = json!(oid);
+    }
+    if let Some(wait) = args.get("wait_for_render").and_then(Value::as_bool) {
+        import_args["wait_for_render"] = json!(wait);
+    }
+
+    let mut patch_meta = serde_json::Map::new();
+    patch_meta.insert("layer_id".into(), json!(layer_id));
+    patch_meta.insert("polygon".into(), json!(polygon));
+    patch_meta.insert("holes".into(), json!(holes_owned));
+    patch_meta.insert("flow_axis_deg".into(), json!(flow_axis_deg));
+    patch_meta.insert("flow_axis_polyline".into(), json!([p_start, p_end]));
+    patch_meta.insert("rgb".into(), json!(rgb));
+    patch_meta.insert("ink_amount".into(), json!(opacity));
+    patch_meta.insert("water".into(), json!(water));
+    patch_meta.insert("pigment_type".into(), json!(resolved_pigment.id));
+    patch_meta.insert("paper_type".into(), json!(paper_type_str));
+    patch_meta.insert("fiber_edge_roughness".into(), json!(fiber_edge_roughness));
+    patch_meta.insert("evolve_steps".into(), json!(evolve_steps));
+    patch_meta.insert("water_dilutes_ink".into(), json!(water_dilutes_ink));
+    patch_meta.insert("backrun_strength".into(), json!(backrun_strength));
+    patch_meta.insert("edge_darkening".into(), json!(edge_darkening));
+    if let Some(g) = &ink_gradient {
+        patch_meta.insert(
+            "ink_gradient".into(),
+            json!({
+                "from_dark": g.from_dark,
+                "to_dark": g.to_dark,
+                "axis_deg": g.axis_deg,
+            }),
+        );
+    }
+    patch_meta.insert("gravity_angle_deg".into(), json!(gravity_angle_deg));
+    patch_meta.insert("gravity_strength".into(), json!(gravity_strength));
+    patch_meta.insert("couple_alum_layers".into(), json!(couple_alum_owned));
+    patch_meta.insert("couple_wetness_layers".into(), json!(couple_wet_owned));
+    patch_meta.insert("wet_overlap_ceiling".into(), json!(wet_overlap_ceiling));
+
+    let mut source_meta = serde_json::Map::new();
+    source_meta.insert("v4_physics_patch".into(), Value::Object(patch_meta));
+    import_args["source"] = Value::Object(source_meta);
+
+    let mut resp = write_import_image(ctx, &import_args)?;
+    update_cached_fingerprint(ctx);
+
+    if let Some(obj) = resp.as_object_mut() {
+        obj.insert(
+            "flow_axis_deg".into(),
+            json!((flow_axis_deg * 100.0).round() / 100.0),
+        );
+        obj.insert(
+            "v4_physics".to_string(),
+            json!({
+                "active_fluid_tiles": outcome.active_fluid_tiles,
+                "reclaimed_tiles": outcome.reclaimed_tiles,
+                "estimated_memory_bytes": mem_bytes,
+                "pigment_type": resolved_pigment.id,
+                "wetness_window": wetness_window,
+                "ink_coverage_px": delta_metrics.ink_coverage_px,
+                "mean_ink_darkness": (delta_metrics.mean_ink_darkness * 1000.0).round() / 1000.0,
+                "actual_bleed_px": (delta_metrics.actual_bleed_px * 100.0).round() / 100.0,
+                "wet_merge_clamped_ratio": (delta_metrics.wet_merge_clamped_ratio * 1000.0).round() / 1000.0,
+            }),
+        );
+    }
+    Ok(resp)
 }

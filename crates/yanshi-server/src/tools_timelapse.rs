@@ -175,6 +175,10 @@ fn extract_stroke_polyline_from_atom(atom: &Atom) -> Option<Vec<(f64, f64)>> {
                 .and_then(|src| {
                     src.get("v4_physics_stroke")
                         .and_then(|v| v.get("points"))
+                        .or_else(|| {
+                            src.get("v4_physics_patch")
+                                .and_then(|v| v.get("flow_axis_polyline"))
+                        })
                         .or_else(|| src.get("points"))
                 })
                 .or_else(|| d.get("points"))
@@ -183,6 +187,10 @@ fn extract_stroke_polyline_from_atom(atom: &Atom) -> Option<Vec<(f64, f64)>> {
             atom.payload.get("source").and_then(|src| {
                 src.get("v4_physics_stroke")
                     .and_then(|v| v.get("points"))
+                    .or_else(|| {
+                        src.get("v4_physics_patch")
+                            .and_then(|v| v.get("flow_axis_polyline"))
+                    })
                     .or_else(|| src.get("points"))
             })
         })?;
@@ -1177,7 +1185,9 @@ fn replay_frames(
 }
 
 fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, atom: &Atom) {
-    use yanshi_ink_physics::bristle3d::{CornerStyle, EntryStyle, ExitStyle, InkLoadDirection};
+    use yanshi_ink_physics::bristle3d::{
+        CornerStyle, EntryStyle, ExitStyle, InkLoadDirection, NibOrientation,
+    };
     use yanshi_ink_physics::two_phase_fluid::AdvectionMode;
     use yanshi_ink_physics::xuan_substrate::{InkGlueKind, XuanPaperKind};
     use yanshi_ink_physics::InkStrokeRequest;
@@ -1232,6 +1242,145 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
             }
         }
         AtomKind::ImportImage => {
+            if let Some(pmeta) = atom
+                .payload
+                .get("source")
+                .and_then(|src| src.get("v4_physics_patch"))
+            {
+                let parse_ring = |v: Option<&Value>| -> Vec<[f32; 2]> {
+                    v.and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|it| {
+                                    let a = it.as_array()?;
+                                    if a.len() >= 2 {
+                                        Some([a[0].as_f64()? as f32, a[1].as_f64()? as f32])
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                let polygon = parse_ring(pmeta.get("polygon"));
+                if polygon.len() >= 3 {
+                    let holes_owned: Vec<Vec<[f32; 2]>> = pmeta
+                        .get("holes")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .map(|h| parse_ring(Some(h)))
+                                .filter(|r| r.len() >= 3)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let holes_slices: Vec<&[[f32; 2]]> =
+                        holes_owned.iter().map(Vec::as_slice).collect();
+                    let rgb = pmeta
+                        .get("rgb")
+                        .and_then(Value::as_array)
+                        .filter(|a| a.len() >= 3)
+                        .map(|a| {
+                            [
+                                a[0].as_u64().unwrap_or(22) as u8,
+                                a[1].as_u64().unwrap_or(22) as u8,
+                                a[2].as_u64().unwrap_or(24) as u8,
+                            ]
+                        })
+                        .unwrap_or([22, 22, 24]);
+                    let parse_sl = |key: &str| -> Vec<String> {
+                        pmeta
+                            .get(key)
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    };
+                    let ca = parse_sl("couple_alum_layers");
+                    let cw = parse_sl("couple_wetness_layers");
+                    let ca_refs: Vec<&str> = ca.iter().map(String::as_str).collect();
+                    let cw_refs: Vec<&str> = cw.iter().map(String::as_str).collect();
+                    let grad = pmeta
+                        .get("ink_gradient")
+                        .and_then(Value::as_object)
+                        .map(|g| yanshi_ink_physics::wash_patch::WashPatchGradient {
+                            from_dark: g.get("from_dark").and_then(Value::as_f64).unwrap_or(0.85)
+                                as f32,
+                            to_dark: g.get("to_dark").and_then(Value::as_f64).unwrap_or(0.35)
+                                as f32,
+                            axis_deg: g.get("axis_deg").and_then(Value::as_f64).unwrap_or(0.0)
+                                as f32,
+                        });
+                    let preq = yanshi_ink_physics::wash_patch::InkWashPatchRequest {
+                        layer_id: pmeta
+                            .get("layer_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("ink"),
+                        atom_seq: atom.seq,
+                        polygon: &polygon,
+                        holes: &holes_slices,
+                        rgb,
+                        ink_amount: pmeta
+                            .get("ink_amount")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.72) as f32,
+                        water: pmeta.get("water").and_then(Value::as_f64).unwrap_or(0.68) as f32,
+                        pigment_type: pmeta
+                            .get("pigment_type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("pine_soot"),
+                        paper_kind: XuanPaperKind::parse(
+                            pmeta
+                                .get("paper_type")
+                                .and_then(Value::as_str)
+                                .unwrap_or("xuan_raw"),
+                        ),
+                        fiber_edge_roughness: pmeta
+                            .get("fiber_edge_roughness")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(1.0) as f32,
+                        evolve_steps: 1,
+                        water_dilutes_ink: pmeta
+                            .get("water_dilutes_ink")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.55) as f32,
+                        backrun_strength: pmeta
+                            .get("backrun_strength")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.35) as f32,
+                        edge_darkening: pmeta
+                            .get("edge_darkening")
+                            .and_then(Value::as_f64)
+                            .map(|v| v as f32),
+                        ink_gradient: grad,
+                        gravity_angle_deg: pmeta
+                            .get("gravity_angle_deg")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(90.0) as f32,
+                        gravity_strength: pmeta
+                            .get("gravity_strength")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0) as f32,
+                        couple_alum_layers: &ca_refs,
+                        couple_wetness_layers: &cw_refs,
+                        wet_overlap_ceiling: pmeta
+                            .get("wet_overlap_ceiling")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0) as f32,
+                        flow_axis_deg: pmeta
+                            .get("flow_axis_deg")
+                            .and_then(Value::as_f64)
+                            .map(|v| v as f32),
+                    };
+                    world.apply_wash_patch(&preq);
+                }
+                return;
+            }
             let Some(meta) = atom
                 .payload
                 .get("source")
@@ -1429,6 +1578,18 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .get("gravity_strength")
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0) as f32,
+                nib_orientation: NibOrientation::parse(
+                    meta.get("nib_orientation").and_then(Value::as_str),
+                ),
+                nib_offset_deg: meta
+                    .get("nib_offset_deg")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
+                symmetric_wash: meta
+                    .get("symmetric_wash")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                cun_ca: crate::tools::tools_chinese_ink_v4::parse_cun_ca_value(meta.get("cun_ca")),
             };
             world.apply_stroke(&req);
         }

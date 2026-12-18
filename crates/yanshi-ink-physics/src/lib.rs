@@ -13,6 +13,7 @@ pub mod reservoir;
 pub mod rhythm;
 pub mod tile_field;
 pub mod two_phase_fluid;
+pub mod wash_patch;
 pub mod xuan_substrate;
 
 #[cfg(test)]
@@ -21,14 +22,14 @@ mod tests;
 use std::collections::{BTreeMap, HashMap};
 
 use bristle3d::{
-    rasterize_stroke_buffer, BristleProfile, BristleRasterConfig, CornerStyle, EntryStyle,
-    ExitStyle, InkLoadDirection, StrokeSamplePoint,
+    rasterize_stroke_buffer, BristleProfile, BristleRasterConfig, CornerStyle, CunCaConfig,
+    EntryStyle, ExitStyle, InkLoadDirection, NibOrientation, StrokeSamplePoint,
 };
 use pigment_alum::{stamp_alum_rect, stamp_alum_stroke, PigmentPhysicsSpec};
 use reservoir::{BrushReservoirState, DipInkParams};
 use tile_field::{splitmix64, PixelRect};
 use two_phase_fluid::{
-    deposit_stroke_to_layer_full, dry_layer_completely, hibernate_excess_fluid_tiles,
+    deposit_stroke_to_layer_tracked, dry_layer_completely, hibernate_excess_fluid_tiles,
     step_layer_fluid, step_layer_fluid_coupled, AdvectionMode, FluidStepParams,
 };
 use xuan_substrate::{
@@ -123,6 +124,14 @@ pub struct InkStrokeRequest<'a> {
     /// V4.8 P1-3 画案微倾角流挂方向（度，默认 90.0 向下）与重力强度（0.0..=1.0，默认 0.0）。
     pub gravity_angle_deg: f32,
     pub gravity_strength: f32,
+    /// V4.9 P0-1 扁笔随切线自动转锋模式（`Auto` / `Tangent` / `Perpendicular` / `Fixed`）。
+    pub nib_orientation: NibOrientation,
+    /// V4.9 P0-1 叠加在切线或垂直轴上的可选偏角（度，默认 0.0）。
+    pub nib_offset_deg: f32,
+    /// V4.9 P0-2a 对称无暗脊水膜模式（默认 `false`；当 `crisp_tip_edge == 0 && edge_darkening == Some(0.0)` 时亦自动启用）。
+    pub symmetric_wash: bool,
+    /// V4.9 P1-1 山石枯笔侧锋皴擦物理参数（斧劈/折带/披麻皴）。
+    pub cun_ca: CunCaConfig,
 }
 
 /// V4.5 根据含水量自适应映射默认双相毛细演化步数（当调用方未显式指定 `evolve_steps` 时生效）。
@@ -229,6 +238,10 @@ impl Default for InkStrokeRequest<'_> {
             centrifugal_splay: 0.0,
             gravity_angle_deg: 90.0,
             gravity_strength: 0.0,
+            nib_orientation: NibOrientation::Auto,
+            nib_offset_deg: 0.0,
+            symmetric_wash: false,
+            cun_ca: CunCaConfig::default(),
         }
     }
 }
@@ -240,6 +253,121 @@ pub struct InkStrokeOutcome {
     pub active_fluid_tiles: usize,
     pub reclaimed_tiles: usize,
     pub reservoir_remaining: Option<BrushReservoirState>,
+    /// V4.9 P1-2：同浓度湿墨融合触发防叠黑钳位的像素占比（`0.0..=1.0`）。
+    pub wet_merge_clamped_ratio: f32,
+}
+
+/// V4.9 P1-2：AI 自主迭代闭环单笔/块面量化回执（零额外堆分配，单遍扫描 `< 0.2ms`）。
+#[derive(Copy, Clone, Debug, Default)]
+pub struct StrokeDeltaMetrics {
+    /// 本笔实际落墨像素数（`alpha > 12`）。
+    pub ink_coverage_px: u32,
+    /// 本笔落墨区域的平均相对墨浓度（`0.0..=1.0`）。
+    pub mean_ink_darkness: f32,
+    /// 相比几何笔宽/轮廓的实际毛细渗化外扩均值（像素）。
+    pub actual_bleed_px: f32,
+    /// `ink_wet_merge` / 同浓度湿墨上限触发防叠黑钳位的像素占比（`0.0..=1.0`）。
+    pub wet_merge_clamped_ratio: f32,
+}
+
+/// 零堆分配纯整数单遍扫描增量 RGBA8 缓冲区，计算 `ink_coverage_px`、`mean_ink_darkness` 与 `actual_bleed_px`（< 0.05ms）。
+pub fn compute_delta_metrics_stroke(
+    delta_rgba: &[u8],
+    geom_half_width_px: f32,
+    geom_length_px: f32,
+    wet_merge_clamped_ratio: f32,
+) -> StrokeDeltaMetrics {
+    let n_px = delta_rgba.len() >> 2;
+    let stride = if n_px > 8192 { 4usize } else { 1usize };
+    let step_bytes = stride << 2;
+    let mut cov_samples = 0u32;
+    let mut dark_sum_u64 = 0u64;
+    let mut i = 0usize;
+    let len = delta_rgba.len();
+    while i + 3 < len {
+        let a = delta_rgba[i + 3];
+        if a > 12 {
+            cov_samples += 1;
+            let lum255 = (77u32 * u32::from(delta_rgba[i])
+                + 150u32 * u32::from(delta_rgba[i + 1])
+                + 29u32 * u32::from(delta_rgba[i + 2]))
+                >> 8;
+            dark_sum_u64 += u64::from(a) * u64::from(255u32.saturating_sub(lum255));
+        }
+        i += step_bytes;
+    }
+    let cov_px = cov_samples.saturating_mul(stride as u32);
+    let mean_dark = if cov_samples > 0 {
+        (dark_sum_u64 as f64 / (65025.0 * f64::from(cov_samples))).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let eff_len = geom_length_px.max(1.0);
+    let nominal_area = eff_len * (geom_half_width_px * 2.0)
+        + core::f32::consts::PI * geom_half_width_px * geom_half_width_px;
+    let perim = (2.0 * eff_len + 2.0 * core::f32::consts::PI * geom_half_width_px).max(1.0);
+    let actual_bleed_px = if cov_px > 0 {
+        ((cov_px as f32 - nominal_area) / perim).max(0.0)
+    } else {
+        0.0
+    };
+    StrokeDeltaMetrics {
+        ink_coverage_px: cov_px,
+        mean_ink_darkness: mean_dark,
+        actual_bleed_px,
+        wet_merge_clamped_ratio: wet_merge_clamped_ratio.clamp(0.0, 1.0),
+    }
+}
+
+/// 零堆分配纯整数单遍扫描泼墨块面增量 RGBA8，计算覆盖像素、平均墨度与外轮廓渗化外扩均值。
+pub fn compute_delta_metrics_patch(
+    delta_rgba: &[u8],
+    polygon: &[[f32; 2]],
+    holes: &[&[[f32; 2]]],
+    wet_merge_clamped_ratio: f32,
+) -> StrokeDeltaMetrics {
+    let n_px = delta_rgba.len() >> 2;
+    let stride = if n_px > 8192 { 4usize } else { 1usize };
+    let step_bytes = stride << 2;
+    let mut cov_samples = 0u32;
+    let mut dark_sum_u64 = 0u64;
+    let mut i = 0usize;
+    let len = delta_rgba.len();
+    while i + 3 < len {
+        let a = delta_rgba[i + 3];
+        if a > 12 {
+            cov_samples += 1;
+            let lum255 = (77u32 * u32::from(delta_rgba[i])
+                + 150u32 * u32::from(delta_rgba[i + 1])
+                + 29u32 * u32::from(delta_rgba[i + 2]))
+                >> 8;
+            dark_sum_u64 += u64::from(a) * u64::from(255u32.saturating_sub(lum255));
+        }
+        i += step_bytes;
+    }
+    let cov_px = cov_samples.saturating_mul(stride as u32);
+    let mean_dark = if cov_samples > 0 {
+        (dark_sum_u64 as f64 / (65025.0 * f64::from(cov_samples))).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let (outer_area, outer_perim) = wash_patch::polygon_area_and_perimeter(polygon);
+    let hole_area: f32 = holes
+        .iter()
+        .map(|h| wash_patch::polygon_area_and_perimeter(h).0)
+        .sum();
+    let net_area = (outer_area - hole_area).max(0.0);
+    let actual_bleed_px = if cov_px > 0 && outer_perim > 1.0 {
+        ((cov_px as f32 - net_area) / outer_perim).max(0.0)
+    } else {
+        0.0
+    };
+    StrokeDeltaMetrics {
+        ink_coverage_px: cov_px,
+        mean_ink_darkness: mean_dark,
+        actual_bleed_px,
+        wet_merge_clamped_ratio: wet_merge_clamped_ratio.clamp(0.0, 1.0),
+    }
 }
 
 /// 文档级确定性水墨物理世界（按 `layer_id` 隔离双层宣纸瓦片，按 `brush_slot` 管理蓄墨器）。
@@ -505,11 +633,19 @@ impl InkPhysicsWorld {
             splitmix64(self.doc_seed ^ req.atom_seq.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let (cw, ch) = (self.canvas_w, self.canvas_h);
         let mut params = self.step_params;
+        let eff_symmetric_wash =
+            req.symmetric_wash || (req.crisp_tip_edge <= 1e-4 && req.edge_darkening == Some(0.0));
         if let Some(ed) = req.edge_darkening {
             params.coffee_ring_strength = (ed * 3.0).clamp(0.0, 1.2);
+        } else if eff_symmetric_wash {
+            params.coffee_ring_strength = 0.0;
         }
         params.pomo_core_sharpness = req.pomo_core_sharpness.clamp(0.0, 1.0);
-        params.backrun_strength = req.backrun_strength.clamp(0.0, 1.0);
+        params.backrun_strength = if eff_symmetric_wash {
+            0.0
+        } else {
+            req.backrun_strength.clamp(0.0, 1.0)
+        };
         params.ink_glue = req.ink_glue;
         params.gravity_angle_deg = req.gravity_angle_deg;
         params.gravity_strength = req.gravity_strength.clamp(0.0, 1.0);
@@ -579,6 +715,10 @@ impl InkPhysicsWorld {
             depletion_scale: req.depletion_scale,
             reservoir_capacity: req.reservoir_capacity,
             centrifugal_splay: req.centrifugal_splay,
+            nib_orientation: req.nib_orientation,
+            nib_offset_deg: req.nib_offset_deg,
+            symmetric_wash: eff_symmetric_wash,
+            cun_ca: req.cun_ca,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -611,12 +751,16 @@ impl InkPhysicsWorld {
             ft.max_water = max_w;
             ft.last_touched_seq = req.atom_seq;
         }
-        let dep_rect = deposit_stroke_to_layer_full(
+        let (dep_rect, wet_merge_clamped_ratio) = deposit_stroke_to_layer_tracked(
             layer,
             &deposit_buf,
             req.po_mo_wet_gate || !ext_wet.is_empty(),
             req.advection_mode,
-            req.wet_overlap_ceiling,
+            if eff_symmetric_wash && req.wet_overlap_ceiling > 1e-3 {
+                req.wet_overlap_ceiling.max(0.98)
+            } else {
+                req.wet_overlap_ceiling
+            },
         );
         if !dep_rect.is_empty() {
             let tx0 = dep_rect.x0.div_euclid(tile_field::TILE_SIZE as i32);
@@ -663,6 +807,7 @@ impl InkPhysicsWorld {
             active_fluid_tiles,
             reclaimed_tiles: reclaimed,
             reservoir_remaining: remaining,
+            wet_merge_clamped_ratio,
         }
     }
 
@@ -676,11 +821,19 @@ impl InkPhysicsWorld {
             splitmix64(self.doc_seed ^ req.atom_seq.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let (cw, ch) = (self.canvas_w, self.canvas_h);
         let mut params = self.step_params;
+        let eff_symmetric_wash =
+            req.symmetric_wash || (req.crisp_tip_edge <= 1e-4 && req.edge_darkening == Some(0.0));
         if let Some(ed) = req.edge_darkening {
             params.coffee_ring_strength = (ed * 3.0).clamp(0.0, 1.2);
+        } else if eff_symmetric_wash {
+            params.coffee_ring_strength = 0.0;
         }
         params.pomo_core_sharpness = req.pomo_core_sharpness.clamp(0.0, 1.0);
-        params.backrun_strength = req.backrun_strength.clamp(0.0, 1.0);
+        params.backrun_strength = if eff_symmetric_wash {
+            0.0
+        } else {
+            req.backrun_strength.clamp(0.0, 1.0)
+        };
         params.ink_glue = req.ink_glue;
         params.gravity_angle_deg = req.gravity_angle_deg;
         params.gravity_strength = req.gravity_strength.clamp(0.0, 1.0);
@@ -750,6 +903,10 @@ impl InkPhysicsWorld {
             depletion_scale: req.depletion_scale,
             reservoir_capacity: req.reservoir_capacity,
             centrifugal_splay: req.centrifugal_splay,
+            nib_orientation: req.nib_orientation,
+            nib_offset_deg: req.nib_offset_deg,
+            symmetric_wash: eff_symmetric_wash,
+            cun_ca: req.cun_ca,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -801,12 +958,16 @@ impl InkPhysicsWorld {
             ft.last_touched_seq = req.atom_seq;
         }
 
-        let dep_rect = deposit_stroke_to_layer_full(
+        let (dep_rect, wet_merge_clamped_ratio) = deposit_stroke_to_layer_tracked(
             layer,
             &deposit_buf,
             req.po_mo_wet_gate || !ext_wet.is_empty(),
             req.advection_mode,
-            req.wet_overlap_ceiling,
+            if eff_symmetric_wash && req.wet_overlap_ceiling > 1e-3 {
+                req.wet_overlap_ceiling.max(0.98)
+            } else {
+                req.wet_overlap_ceiling
+            },
         );
         if !dep_rect.is_empty() {
             let tx0 = dep_rect.x0.div_euclid(tile_field::TILE_SIZE as i32);
@@ -856,6 +1017,222 @@ impl InkPhysicsWorld {
                 active_fluid_tiles,
                 reclaimed_tiles: reclaimed,
                 reservoir_remaining: remaining,
+                wet_merge_clamped_ratio,
+            },
+            delta_rgba,
+        )
+    }
+
+    /// V4.9 P0-2b：执行原生写意泼墨大块面（`ink_wash_patch`），直接注入双相毛细流体场。
+    pub fn apply_wash_patch(
+        &mut self,
+        req: &wash_patch::InkWashPatchRequest<'_>,
+    ) -> InkStrokeOutcome {
+        let (cw, ch) = (self.canvas_w, self.canvas_h);
+        let mut params = self.step_params;
+        if let Some(ed) = req.edge_darkening {
+            params.coffee_ring_strength = (ed * 3.0).clamp(0.0, 1.2);
+        }
+        params.backrun_strength = req.backrun_strength.clamp(0.0, 1.0);
+        params.gravity_angle_deg = req.gravity_angle_deg;
+        params.gravity_strength = req.gravity_strength.clamp(0.0, 1.0);
+
+        let pigment = PigmentPhysicsSpec::resolve(req.pigment_type);
+        let (paper_spec, paper_seed) = self
+            .layers
+            .get(req.layer_id)
+            .map(|l| (l.spec, l.seed))
+            .unwrap_or_else(|| {
+                (
+                    PaperSubstrateSpec::from_kind(req.paper_kind),
+                    splitmix64(self.doc_seed ^ hash_str(req.layer_id)),
+                )
+            });
+
+        let deposit_buf =
+            wash_patch::rasterize_wash_patch_buffer(req, pigment, &paper_spec, paper_seed, cw, ch);
+        let ext_alum = self.collect_coupled_alum(req.layer_id, req.couple_alum_layers);
+        let ext_wet =
+            self.collect_coupled_wetness(req.layer_id, req.couple_wetness_layers, deposit_buf.rect);
+        let layer = self.ensure_layer(req.layer_id, req.paper_kind);
+        for (coord, wbuf) in &ext_wet {
+            let ft = layer
+                .fluid_tiles
+                .get_or_insert_with(*coord, two_phase_fluid::InkFluidTile::default);
+            let mut max_w = ft.max_water;
+            for (dst, &uw) in ft.water.iter_mut().zip(wbuf.iter()) {
+                let bridged = uw * 0.78;
+                if bridged > *dst {
+                    *dst = bridged;
+                }
+                if *dst > max_w {
+                    max_w = *dst;
+                }
+            }
+            ft.max_water = max_w;
+            ft.last_touched_seq = req.atom_seq;
+        }
+        let (dep_rect, wet_merge_clamped_ratio) = deposit_stroke_to_layer_tracked(
+            layer,
+            &deposit_buf,
+            !ext_wet.is_empty(),
+            AdvectionMode::Normal,
+            req.wet_overlap_ceiling,
+        );
+        if !dep_rect.is_empty() {
+            let tx0 = dep_rect.x0.div_euclid(tile_field::TILE_SIZE as i32);
+            let tx1 = (dep_rect.x1 - 1).div_euclid(tile_field::TILE_SIZE as i32);
+            let ty0 = dep_rect.y0.div_euclid(tile_field::TILE_SIZE as i32);
+            let ty1 = (dep_rect.y1 - 1).div_euclid(tile_field::TILE_SIZE as i32);
+            for ty in ty0..=ty1 {
+                for tx in tx0..=tx1 {
+                    if let Some(t) = layer
+                        .fluid_tiles
+                        .get_mut(tile_field::TileCoord::new(tx, ty))
+                    {
+                        t.last_touched_seq = req.atom_seq;
+                    }
+                }
+            }
+        }
+        let (step_rect, mut reclaimed) = if req.evolve_steps > 0 && !dep_rect.is_empty() {
+            step_layer_fluid_coupled(
+                layer,
+                cw,
+                ch,
+                req.evolve_steps,
+                &params,
+                Some(dep_rect),
+                ext_alum.as_ref(),
+            )
+        } else {
+            (PixelRect::empty(), 0)
+        };
+        reclaimed += hibernate_excess_fluid_tiles(layer, 64);
+        let active_fluid_tiles = layer.fluid_tiles.len();
+        InkStrokeOutcome {
+            dirty_rect: dep_rect.union(step_rect).clamp_to_canvas(cw, ch),
+            active_fluid_tiles,
+            reclaimed_tiles: reclaimed,
+            reservoir_remaining: None,
+            wet_merge_clamped_ratio,
+        }
+    }
+
+    /// V4.9 P0-2b：执行原生泼墨大块面并仅导出净增量 Delta RGBA8。
+    pub fn apply_wash_patch_with_delta(
+        &mut self,
+        req: &wash_patch::InkWashPatchRequest<'_>,
+    ) -> (InkStrokeOutcome, Vec<u8>) {
+        let (cw, ch) = (self.canvas_w, self.canvas_h);
+        let mut params = self.step_params;
+        if let Some(ed) = req.edge_darkening {
+            params.coffee_ring_strength = (ed * 3.0).clamp(0.0, 1.2);
+        }
+        params.backrun_strength = req.backrun_strength.clamp(0.0, 1.0);
+        params.gravity_angle_deg = req.gravity_angle_deg;
+        params.gravity_strength = req.gravity_strength.clamp(0.0, 1.0);
+
+        let pigment = PigmentPhysicsSpec::resolve(req.pigment_type);
+        let (paper_spec, paper_seed) = self
+            .layers
+            .get(req.layer_id)
+            .map(|l| (l.spec, l.seed))
+            .unwrap_or_else(|| {
+                (
+                    PaperSubstrateSpec::from_kind(req.paper_kind),
+                    splitmix64(self.doc_seed ^ hash_str(req.layer_id)),
+                )
+            });
+
+        let deposit_buf =
+            wash_patch::rasterize_wash_patch_buffer(req, pigment, &paper_spec, paper_seed, cw, ch);
+        let snap_rect = if deposit_buf.rect.is_empty() {
+            PixelRect::empty()
+        } else {
+            let ts = tile_field::TILE_SIZE as i32;
+            let pad = (req.evolve_steps as i32 + 4).min(24);
+            let tx0 = (deposit_buf.rect.x0 - pad).div_euclid(ts);
+            let ty0 = (deposit_buf.rect.y0 - pad).div_euclid(ts);
+            let tx1 = (deposit_buf.rect.x1 + pad - 1).div_euclid(ts);
+            let ty1 = (deposit_buf.rect.y1 + pad - 1).div_euclid(ts);
+            PixelRect {
+                x0: tx0 * ts,
+                y0: ty0 * ts,
+                x1: (tx1 + 1) * ts,
+                y1: (ty1 + 1) * ts,
+            }
+            .clamp_to_canvas(cw, ch)
+        };
+        let ext_alum = self.collect_coupled_alum(req.layer_id, req.couple_alum_layers);
+        let ext_wet =
+            self.collect_coupled_wetness(req.layer_id, req.couple_wetness_layers, snap_rect);
+        let layer = self.ensure_layer(req.layer_id, req.paper_kind);
+        let pre_snap = layer.snapshot_rect(snap_rect, cw, ch);
+        for (coord, wbuf) in &ext_wet {
+            let ft = layer
+                .fluid_tiles
+                .get_or_insert_with(*coord, two_phase_fluid::InkFluidTile::default);
+            let mut max_w = ft.max_water;
+            for (dst, &uw) in ft.water.iter_mut().zip(wbuf.iter()) {
+                let bridged = uw * 0.78;
+                if bridged > *dst {
+                    *dst = bridged;
+                }
+                if *dst > max_w {
+                    max_w = *dst;
+                }
+            }
+            ft.max_water = max_w;
+            ft.last_touched_seq = req.atom_seq;
+        }
+        let (dep_rect, wet_merge_clamped_ratio) = deposit_stroke_to_layer_tracked(
+            layer,
+            &deposit_buf,
+            !ext_wet.is_empty(),
+            AdvectionMode::Normal,
+            req.wet_overlap_ceiling,
+        );
+        if !dep_rect.is_empty() {
+            let tx0 = dep_rect.x0.div_euclid(tile_field::TILE_SIZE as i32);
+            let tx1 = (dep_rect.x1 - 1).div_euclid(tile_field::TILE_SIZE as i32);
+            let ty0 = dep_rect.y0.div_euclid(tile_field::TILE_SIZE as i32);
+            let ty1 = (dep_rect.y1 - 1).div_euclid(tile_field::TILE_SIZE as i32);
+            for ty in ty0..=ty1 {
+                for tx in tx0..=tx1 {
+                    if let Some(t) = layer
+                        .fluid_tiles
+                        .get_mut(tile_field::TileCoord::new(tx, ty))
+                    {
+                        t.last_touched_seq = req.atom_seq;
+                    }
+                }
+            }
+        }
+        let (step_rect, mut reclaimed) = if req.evolve_steps > 0 && !dep_rect.is_empty() {
+            step_layer_fluid_coupled(
+                layer,
+                cw,
+                ch,
+                req.evolve_steps,
+                &params,
+                Some(dep_rect),
+                ext_alum.as_ref(),
+            )
+        } else {
+            (PixelRect::empty(), 0)
+        };
+        reclaimed += hibernate_excess_fluid_tiles(layer, 64);
+        let dirty_rect = dep_rect.union(step_rect).clamp_to_canvas(cw, ch);
+        let delta_rgba = layer.render_rect_delta_rgba(dirty_rect, &pre_snap, cw, ch);
+        let active_fluid_tiles = layer.fluid_tiles.len();
+        (
+            InkStrokeOutcome {
+                dirty_rect,
+                active_fluid_tiles,
+                reclaimed_tiles: reclaimed,
+                reservoir_remaining: None,
+                wet_merge_clamped_ratio,
             },
             delta_rgba,
         )

@@ -475,4 +475,8 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
         r#"{"layer_id":"L_ink","region":{"x":64,"y":64,"w":256,"h":256},"couple_layers":["L_base"]}"#,
     ),
     ("advance_drying", r#"{"layer_id":"L_ink","seconds":18.0}"#),
+    (
+        "ink_wash_patch",
+        r#"{"layer_id":"L_ink","polygon":[[120,100],[320,120],[300,260],[110,240]],"wet_ink":{"water":0.68}}"#,
+    ),
 ];
