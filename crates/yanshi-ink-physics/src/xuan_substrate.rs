@@ -570,7 +570,53 @@ impl LayerXuanState {
         let h = r.height();
         let mut rgba = vec![0u8; w * h * 4];
         let sr = snap.rect;
+        let has_snap = !sr.is_empty();
         let sw = sr.width();
+
+        #[inline(always)]
+        #[allow(clippy::too_many_arguments)]
+        fn write_delta_px(
+            rgba: &mut [u8],
+            off: usize,
+            new_m: f32,
+            nr: f32,
+            ng: f32,
+            nb: f32,
+            old_m: f32,
+            old_r: f32,
+            old_g: f32,
+            old_b: f32,
+        ) {
+            let dm = new_m - old_m;
+            if dm <= 1e-4 {
+                return;
+            }
+            // 精确反向合成：使 (1 - a_old) * (1 - a_delta) = (1 - a_new)
+            let a_new = ink_mass_to_alpha(new_m);
+            let a_delta = if old_m <= 1e-5 {
+                a_new
+            } else {
+                let a_old = ink_mass_to_alpha(old_m);
+                if a_old < 1e-5 {
+                    a_new
+                } else if a_old >= 0.999 {
+                    0.0
+                } else {
+                    ((a_new - a_old) / (1.0 - a_old)).clamp(0.0, 1.0)
+                }
+            };
+            if a_delta <= 1e-4 {
+                return;
+            }
+            let inv_dm = 1.0 / dm;
+            let dr = ((nr - old_r).max(0.0) * inv_dm).clamp(0.0, 1.0);
+            let dg = ((ng - old_g).max(0.0) * inv_dm).clamp(0.0, 1.0);
+            let db = ((nb - old_b).max(0.0) * inv_dm).clamp(0.0, 1.0);
+            rgba[off] = (dr * 255.0 + 0.5) as u8;
+            rgba[off + 1] = (dg * 255.0 + 0.5) as u8;
+            rgba[off + 2] = (db * 255.0 + 0.5) as u8;
+            rgba[off + 3] = (a_delta * 255.0 + 0.5) as u8;
+        }
 
         let tx0 = r.x0.div_euclid(TILE_SIZE as i32);
         let tx1 = (r.x1 - 1).div_euclid(TILE_SIZE as i32);
@@ -590,92 +636,141 @@ impl LayerXuanState {
                 let ly0 = (r.y0 - oy).max(0) as usize;
                 let lx1 = (r.x1 - ox).min(TILE_SIZE as i32) as usize;
                 let ly1 = (r.y1 - oy).min(TILE_SIZE as i32) as usize;
+                let tile_hits_snap = has_snap
+                    && ox + (lx1 as i32) > sr.x0
+                    && ox + (lx0 as i32) < sr.x1
+                    && oy + (ly1 as i32) > sr.y0
+                    && oy + (ly0 as i32) < sr.y1;
 
+                // V5.3 性能优化：按 (fix, flu) 组合与是否命中快照外提分支，消除热循环内每像素判空
                 for ly in ly0..ly1 {
                     let gy = oy + ly as i32;
                     let py = (gy - r.y0) as usize;
                     let row_tile = ly * TILE_SIZE;
                     let row_out = py * w;
-                    let in_snap_y = !sr.is_empty() && gy >= sr.y0 && gy < sr.y1;
+                    let in_snap_y = tile_hits_snap && gy >= sr.y0 && gy < sr.y1;
                     let snap_row = if in_snap_y {
                         (gy - sr.y0) as usize * sw
                     } else {
                         0
                     };
 
-                    for lx in lx0..lx1 {
-                        let tidx = row_tile + lx;
-                        let mut new_m = 0.0f32;
-                        let (mut nr, mut ng, mut nb) = (0.0f32, 0.0f32, 0.0f32);
-                        if let Some(ft) = fix {
-                            if ft.mass_q[tidx] > 0 {
-                                let m = ft.mass(tidx);
-                                new_m += m;
-                                nr += ft.pigment_r_f32(tidx) * m;
-                                ng += ft.pigment_g_f32(tidx) * m;
-                                nb += ft.pigment_b_f32(tidx) * m;
+                    match (fix, flu) {
+                        (Some(ft), Some(fl)) => {
+                            for lx in lx0..lx1 {
+                                let tidx = row_tile + lx;
+                                let mut new_m = 0.0f32;
+                                let (mut nr, mut ng, mut nb) = (0.0f32, 0.0f32, 0.0f32);
+                                if ft.mass_q[tidx] > 0 {
+                                    let m = ft.mass(tidx);
+                                    new_m += m;
+                                    nr += ft.pigment_r_f32(tidx) * m;
+                                    ng += ft.pigment_g_f32(tidx) * m;
+                                    nb += ft.pigment_b_f32(tidx) * m;
+                                }
+                                let fm = fl.pigment_mass[tidx];
+                                if fm > 1e-4 {
+                                    new_m += fm;
+                                    nr += fl.pigment_r[tidx] * fm;
+                                    ng += fl.pigment_g[tidx] * fm;
+                                    nb += fl.pigment_b[tidx] * fm;
+                                }
+                                if new_m <= 1e-4 {
+                                    continue;
+                                }
+                                let gx = ox + lx as i32;
+                                let off = (row_out + (gx - r.x0) as usize) * 4;
+                                if in_snap_y && gx >= sr.x0 && gx < sr.x1 {
+                                    let sidx = snap_row + (gx - sr.x0) as usize;
+                                    write_delta_px(
+                                        &mut rgba,
+                                        off,
+                                        new_m,
+                                        nr,
+                                        ng,
+                                        nb,
+                                        snap.total_m[sidx],
+                                        snap.premul_r[sidx],
+                                        snap.premul_g[sidx],
+                                        snap.premul_b[sidx],
+                                    );
+                                } else {
+                                    write_delta_px(
+                                        &mut rgba, off, new_m, nr, ng, nb, 0.0, 0.0, 0.0, 0.0,
+                                    );
+                                }
                             }
                         }
-                        if let Some(fl) = flu {
-                            let m = fl.pigment_mass[tidx];
-                            if m > 1e-4 {
-                                new_m += m;
-                                nr += fl.pigment_r[tidx] * m;
-                                ng += fl.pigment_g[tidx] * m;
-                                nb += fl.pigment_b[tidx] * m;
+                        (Some(ft), None) => {
+                            for lx in lx0..lx1 {
+                                let tidx = row_tile + lx;
+                                if ft.mass_q[tidx] == 0 {
+                                    continue;
+                                }
+                                let new_m = ft.mass(tidx);
+                                if new_m <= 1e-4 {
+                                    continue;
+                                }
+                                let nr = ft.pigment_r_f32(tidx) * new_m;
+                                let ng = ft.pigment_g_f32(tidx) * new_m;
+                                let nb = ft.pigment_b_f32(tidx) * new_m;
+                                let gx = ox + lx as i32;
+                                let off = (row_out + (gx - r.x0) as usize) * 4;
+                                if in_snap_y && gx >= sr.x0 && gx < sr.x1 {
+                                    let sidx = snap_row + (gx - sr.x0) as usize;
+                                    write_delta_px(
+                                        &mut rgba,
+                                        off,
+                                        new_m,
+                                        nr,
+                                        ng,
+                                        nb,
+                                        snap.total_m[sidx],
+                                        snap.premul_r[sidx],
+                                        snap.premul_g[sidx],
+                                        snap.premul_b[sidx],
+                                    );
+                                } else {
+                                    write_delta_px(
+                                        &mut rgba, off, new_m, nr, ng, nb, 0.0, 0.0, 0.0, 0.0,
+                                    );
+                                }
                             }
                         }
-                        if new_m <= 1e-4 {
-                            continue;
-                        }
-
-                        let gx = ox + lx as i32;
-                        let (old_m, old_r, old_g, old_b) = if in_snap_y && gx >= sr.x0 && gx < sr.x1
-                        {
-                            let sidx = snap_row + (gx - sr.x0) as usize;
-                            (
-                                snap.total_m[sidx],
-                                snap.premul_r[sidx],
-                                snap.premul_g[sidx],
-                                snap.premul_b[sidx],
-                            )
-                        } else {
-                            (0.0, 0.0, 0.0, 0.0)
-                        };
-
-                        let dm = new_m - old_m;
-                        if dm <= 1e-4 {
-                            continue;
-                        }
-
-                        // 精确反向合成：使 (1 - a_old) * (1 - a_delta) = (1 - a_new)
-                        let a_new = ink_mass_to_alpha(new_m);
-                        let a_delta = if old_m <= 1e-5 {
-                            a_new
-                        } else {
-                            let a_old = ink_mass_to_alpha(old_m);
-                            if a_old < 1e-5 {
-                                a_new
-                            } else if a_old >= 0.999 {
-                                0.0
-                            } else {
-                                ((a_new - a_old) / (1.0 - a_old)).clamp(0.0, 1.0)
+                        (None, Some(fl)) => {
+                            for lx in lx0..lx1 {
+                                let tidx = row_tile + lx;
+                                let new_m = fl.pigment_mass[tidx];
+                                if new_m <= 1e-4 {
+                                    continue;
+                                }
+                                let nr = fl.pigment_r[tidx] * new_m;
+                                let ng = fl.pigment_g[tidx] * new_m;
+                                let nb = fl.pigment_b[tidx] * new_m;
+                                let gx = ox + lx as i32;
+                                let off = (row_out + (gx - r.x0) as usize) * 4;
+                                if in_snap_y && gx >= sr.x0 && gx < sr.x1 {
+                                    let sidx = snap_row + (gx - sr.x0) as usize;
+                                    write_delta_px(
+                                        &mut rgba,
+                                        off,
+                                        new_m,
+                                        nr,
+                                        ng,
+                                        nb,
+                                        snap.total_m[sidx],
+                                        snap.premul_r[sidx],
+                                        snap.premul_g[sidx],
+                                        snap.premul_b[sidx],
+                                    );
+                                } else {
+                                    write_delta_px(
+                                        &mut rgba, off, new_m, nr, ng, nb, 0.0, 0.0, 0.0, 0.0,
+                                    );
+                                }
                             }
-                        };
-                        if a_delta <= 1e-4 {
-                            continue;
                         }
-
-                        let dr = ((nr - old_r).max(0.0) / dm).clamp(0.0, 1.0);
-                        let dg = ((ng - old_g).max(0.0) / dm).clamp(0.0, 1.0);
-                        let db = ((nb - old_b).max(0.0) / dm).clamp(0.0, 1.0);
-
-                        let px = (gx - r.x0) as usize;
-                        let off = (row_out + px) * 4;
-                        rgba[off] = (dr * 255.0 + 0.5) as u8;
-                        rgba[off + 1] = (dg * 255.0 + 0.5) as u8;
-                        rgba[off + 2] = (db * 255.0 + 0.5) as u8;
-                        rgba[off + 3] = (a_delta * 255.0 + 0.5) as u8;
+                        (None, None) => {}
                     }
                 }
             }

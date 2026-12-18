@@ -5224,3 +5224,82 @@ fn v51_bimodal_ink_separation_and_pivot_pool() {
         "V5.1 折笔顿挫处蓄墨应不低于平直段：pivot={pivot_a:.3}, straight={straight_a:.3}"
     );
 }
+
+#[test]
+fn v53_jimo_breathable_dark_layering() {
+    let seed = 5301u64;
+    let mut world = InkPhysicsWorld::new(seed, 200, 200);
+    let pts = [
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 100.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 160.0,
+            y: 100.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+    ];
+    // 连续叠画 5 层积墨（InkGlueKind::JiMo），验证谷底深沉而高纸脊保留透气亮度对比（黑中透亮）
+    for seq in 1..=5u64 {
+        world.apply_stroke(&InkStrokeRequest {
+            layer_id: "jimo",
+            atom_seq: seq,
+            brush_name: "maobi-shuimo",
+            size_px: 32.0,
+            points: &pts,
+            fallback_tip_rgb: [16, 16, 18],
+            fallback_belly_rgb: [20, 20, 24],
+            fallback_tip_ink: 0.52,
+            fallback_belly_ink: 0.46,
+            fallback_water: 0.56,
+            paper_kind: XuanPaperKind::XuanRaw,
+            ink_glue: crate::InkGlueKind::JiMo,
+            evolve_steps: 4,
+            ..Default::default()
+        });
+    }
+
+    let layer = world.layer("jimo").expect("jimo layer");
+    let spec = crate::PaperSubstrateSpec::from_kind(XuanPaperKind::XuanRaw);
+    let mut crest_sum = 0.0f64;
+    let mut crest_n = 0usize;
+    let mut valley_sum = 0.0f64;
+    let mut valley_n = 0usize;
+    for y in 92..=108 {
+        for x in 60..=140 {
+            let h = crate::xuan_substrate::sample_paper_height_fast(x, y, &spec, layer.seed);
+            let coord = crate::tile_field::TileCoord::from_pixel(x, y);
+            let tidx = crate::tile_field::TileCoord::local_index(x, y);
+            let fix_m = layer
+                .fixture_tiles
+                .get(coord)
+                .map_or(0.0f32, |ft| ft.mass(tidx));
+            let flu_m = layer
+                .fluid_tiles
+                .get(coord)
+                .map_or(0.0f32, |fl| fl.pigment_mass[tidx]);
+            let total_m = f64::from(fix_m + flu_m);
+            if h > 0.72 {
+                crest_sum += total_m;
+                crest_n += 1;
+            } else if h < 0.30 {
+                valley_sum += total_m;
+                valley_n += 1;
+            }
+        }
+    }
+    assert!(
+        crest_n > 10 && valley_n > 10,
+        "样本区需同时覆盖纸脊与纸谷：crest_n={crest_n}, valley_n={valley_n}"
+    );
+    let crest_mean = crest_sum / crest_n as f64;
+    let valley_mean = valley_sum / valley_n as f64;
+    assert!(
+        valley_mean > 0.85 && valley_mean > crest_mean * 1.08,
+        "V5.3 积墨应呈现纸谷沉黑、纸脊透亮的肌理层次：valley={valley_mean:.3}, crest={crest_mean:.3}"
+    );
+}

@@ -1513,36 +1513,60 @@ pub(super) fn write_stamp_seal(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             (f64::from(seal_rgb[1]) * 0.55 + 150.0 * 0.45).min(255.0) as u8,
             (f64::from(seal_rgb[2]) * 0.50 + 82.0 * 0.50).min(255.0) as u8,
         ];
+        // V5.3 性能优化：1D 预计算衰减核 + 两趟可分离（水平→垂直）油边毛细扩张，消除 O(r²) 像素内 sqrt/powf
+        let reach = 1.2 + oil_bleed * 3.0;
         let max_r = (1.5 + oil_bleed * 3.2).ceil() as isize;
-        for y in 0..out_h {
+        let w_lut: Vec<f64> = (0..=max_r as usize)
+            .map(|d| {
+                let df = d as f64;
+                if df <= reach {
+                    (1.0 - df / (reach + 0.35)).powf(1.65)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let mut h_infl = vec![0.0f64; out_w * out_h];
+        for y in 0..h_px {
+            let src_row = y * w_px;
+            let dst_row = (y + pad) * out_w;
             for x in 0..out_w {
-                let dst_off = (y * out_w + x) * 4;
+                let mut best = 0.0f64;
+                for dx in -max_r..=max_r {
+                    let sx = x as isize + dx - pad as isize;
+                    if sx < 0 || sx >= w_px as isize {
+                        continue;
+                    }
+                    let sa = f64::from(rgba[(src_row + sx as usize) * 4 + 3]) / 255.0;
+                    if sa < 0.25 {
+                        continue;
+                    }
+                    let v = sa * w_lut[dx.unsigned_abs()];
+                    if v > best {
+                        best = v;
+                    }
+                }
+                h_infl[dst_row + x] = best;
+            }
+        }
+        for y in 0..out_h {
+            let dst_row = y * out_w;
+            for x in 0..out_w {
+                let dst_off = (dst_row + x) * 4;
                 if out[dst_off + 3] > 20 {
                     continue;
                 }
                 let mut best_infl = 0.0f64;
                 for dy in -max_r..=max_r {
-                    let sy = y as isize + dy - pad as isize;
-                    if sy < 0 || sy >= h_px as isize {
+                    let ny = y as isize + dy;
+                    if ny < 0 || ny >= out_h as isize {
                         continue;
                     }
-                    for dx in -max_r..=max_r {
-                        let sx = x as isize + dx - pad as isize;
-                        if sx < 0 || sx >= w_px as isize {
-                            continue;
-                        }
-                        let sa =
-                            f64::from(rgba[(sy as usize * w_px + sx as usize) * 4 + 3]) / 255.0;
-                        if sa < 0.25 {
-                            continue;
-                        }
-                        let d = ((dx * dx + dy * dy) as f64).sqrt();
-                        let reach = 1.2 + oil_bleed * 3.0;
-                        if d <= reach {
-                            let infl = sa * (1.0 - d / (reach + 0.35)).powf(1.65);
-                            if infl > best_infl {
-                                best_infl = infl;
-                            }
+                    let hv = h_infl[ny as usize * out_w + x];
+                    if hv > 0.0 {
+                        let v = hv * w_lut[dy.unsigned_abs()];
+                        if v > best_infl {
+                            best_infl = v;
                         }
                     }
                 }

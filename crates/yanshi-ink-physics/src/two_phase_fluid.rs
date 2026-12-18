@@ -716,10 +716,12 @@ fn build_coarse_fiber_field(
     field
 }
 
+type FixDmEntry = (u16, f32, f32, f32, f32, f32);
+
 struct TileStepOutput {
     coord: TileCoord,
     fluid: Box<InkFluidTile>,
-    fix_dm: Vec<(u16, f32, f32, f32, f32, f32)>,
+    fix_dm: Vec<FixDmEntry>,
 }
 
 impl TileHaloInput {
@@ -751,6 +753,8 @@ thread_local! {
     static PERM_SCALE_SCRATCH: std::cell::RefCell<Box<[f32; HALO_LEN]>> =
         std::cell::RefCell::new(Box::new([1.0f32; HALO_LEN]));
     static FLUID_TILE_POOL: std::cell::RefCell<Vec<Box<InkFluidTile>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static FIX_DM_POOL: std::cell::RefCell<Vec<Vec<FixDmEntry>>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -1012,6 +1016,7 @@ fn step_single_tile(
     inp: &TileHaloInput,
     perm_scale: &mut [f32; HALO_LEN],
     mut out_fluid: Box<InkFluidTile>,
+    mut fix_dm: Vec<FixDmEntry>,
     fiber: &CoarseFiberField,
     spec: &PaperSubstrateSpec,
     seed: u64,
@@ -1246,7 +1251,8 @@ fn step_single_tile(
         }
     }
 
-    let paper_h_halo: Option<Box<[f32; HALO_LEN]>> = if inp.has_mineral {
+    let is_jimo = params.ink_glue == InkGlueKind::JiMo;
+    let paper_h_halo: Option<Box<[f32; HALO_LEN]>> = if inp.has_mineral || is_jimo {
         let mut hbuf = Box::new([0.5f32; HALO_LEN]);
         for hy in 0..HALO_W {
             let gy_h = oy + hy as i32 - 1;
@@ -1282,7 +1288,7 @@ fn step_single_tile(
         [1.0f32; 8]
     };
 
-    let mut fix_dm: Vec<(u16, f32, f32, f32, f32, f32)> = Vec::with_capacity(256);
+    fix_dm.clear();
 
     for ly in 0..TILE_SIZE {
         let hy = ly + 1;
@@ -1752,15 +1758,21 @@ fn step_single_tile(
                     if let Some(ref hb) = paper_h_halo {
                         if wi > 0.03 && wj > 0.03 {
                             let h_j = hb[nidx];
-                            if gran_i > 0.35 && mi > 1e-4 && h_i > h_j + 0.02 && resist_j > 1e-4 {
-                                let drift =
-                                    (gran_i * 0.95 * (h_i - h_j) * mi * w_nb * dt).min(mi * 0.12);
+                            let eff_gran_i = if is_jimo { gran_i.max(0.68) } else { gran_i };
+                            let drift_k = if is_jimo { 1.45 } else { 0.95 };
+                            let drift_cap = if is_jimo { 0.16 } else { 0.12 };
+                            if eff_gran_i > 0.35 && mi > 1e-4 && h_i > h_j + 0.02 && resist_j > 1e-4
+                            {
+                                let drift = (eff_gran_i * drift_k * (h_i - h_j) * mi * w_nb * dt)
+                                    .min(mi * drift_cap);
                                 jp_out_pair += drift;
                             }
                             let gran_j = u8_to_f32(inp.granulation[nidx]);
-                            if gran_j > 0.35 && mj > 1e-4 && h_j > h_i + 0.02 && resist_i > 1e-4 {
-                                let drift =
-                                    (gran_j * 0.95 * (h_j - h_i) * mj * w_nb * dt).min(mj * 0.12);
+                            let eff_gran_j = if is_jimo { gran_j.max(0.68) } else { gran_j };
+                            if eff_gran_j > 0.35 && mj > 1e-4 && h_j > h_i + 0.02 && resist_i > 1e-4
+                            {
+                                let drift = (eff_gran_j * drift_k * (h_j - h_i) * mj * w_nb * dt)
+                                    .min(mj * drift_cap);
                                 jp_in_pair += drift;
                             }
                         }
@@ -1819,10 +1831,11 @@ fn step_single_tile(
                     u8_to_f32(fiber.paper_h_q[tidx])
                 };
                 let valley_depth = (1.0 - paper_h).clamp(0.0, 1.0);
-                let valley_boost = if gran > 0.35 {
-                    (0.28 + gran * 5.8 * valley_depth * valley_depth).clamp(0.22, 6.2)
+                let eff_gran_fix = if is_jimo { gran.max(0.58) } else { gran };
+                let valley_boost = if eff_gran_fix > 0.35 {
+                    (0.28 + eff_gran_fix * 5.8 * valley_depth * valley_depth).clamp(0.22, 6.2)
                 } else {
-                    1.0 + gran * 2.2 * valley_depth
+                    1.0 + eff_gran_fix * 2.2 * valley_depth
                 };
                 let rim_boost = (if (2..=6).contains(&dry_nb_count) {
                     1.0 + params.coffee_ring_strength * (dry_nb_count as f32 * 0.25)
@@ -1842,6 +1855,12 @@ fn step_single_tile(
                 } else {
                     1.0
                 };
+                // V5.3 积墨“黑中透亮”纸脊透气因子：多层积墨时高纸脊处减缓固着，碳粒自然沉入纸谷，保留宣纸透气肌理
+                let jimo_crest = if is_jimo && paper_h > 0.72 {
+                    1.0 - 0.14 * smoothstep(0.72, 0.94, paper_h)
+                } else {
+                    1.0
+                };
                 let absorb_frac = if after_evap_w < DRY_WATER_THRESHOLD {
                     roi_w
                 } else {
@@ -1851,6 +1870,7 @@ fn step_single_tile(
                         * pomo_suspend
                         * wet_suspend
                         * bimodal_core
+                        * jimo_crest
                         * roi_w)
                         .clamp(0.0, 0.85)
                 };
@@ -1971,6 +1991,8 @@ pub fn step_layer_fluid_coupled(
     }
     let mut tile_pool: Vec<Box<InkFluidTile>> =
         FLUID_TILE_POOL.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+    let mut fix_dm_pool: Vec<Vec<FixDmEntry>> =
+        FIX_DM_POOL.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
     // V5.2 性能优化：复用紧凑 Vec<TileCoord> 替代每子步 BTreeSet 节点堆分配
     let mut coords_vec: Vec<TileCoord> = Vec::with_capacity(64);
     for _ in 0..substeps {
@@ -2073,7 +2095,7 @@ pub fn step_layer_fluid_coupled(
             }
         }
 
-        let work_items: Vec<(TileCoord, Box<InkFluidTile>)> = coords_vec
+        let work_items: Vec<(TileCoord, Box<InkFluidTile>, Vec<FixDmEntry>)> = coords_vec
             .iter()
             .copied()
             .map(|c| {
@@ -2083,11 +2105,19 @@ pub fn step_layer_fluid_coupled(
                 } else {
                     Box::<InkFluidTile>::default()
                 };
-                (c, buf)
+                let fdm = fix_dm_pool
+                    .pop()
+                    .unwrap_or_else(|| Vec::with_capacity(1024));
+                (c, buf, fdm)
             })
             .collect();
 
-        let run_tile = |(c, out_buf): (TileCoord, Box<InkFluidTile>)| -> TileStepOutput {
+        let run_tile = |(c, out_buf, fix_dm_buf): (
+            TileCoord,
+            Box<InkFluidTile>,
+            Vec<FixDmEntry>,
+        )|
+         -> TileStepOutput {
             HALO_SCRATCH.with(|cell| {
                 PERM_SCALE_SCRATCH.with(|pcell| {
                     let mut inp = cell.borrow_mut();
@@ -2097,6 +2127,7 @@ pub fn step_layer_fluid_coupled(
                         &inp,
                         &mut pscale,
                         out_buf,
+                        fix_dm_buf,
                         &layer.fiber_cache[&c],
                         &spec,
                         seed,
@@ -2124,10 +2155,13 @@ pub fn step_layer_fluid_coupled(
                 let ft = layer
                     .fixture_tiles
                     .get_or_insert_with(out.coord, FixtureTile::default);
-                for (idx, dm, r, g, b, opq) in out.fix_dm {
+                for (idx, dm, r, g, b, opq) in out.fix_dm.drain(..) {
                     ft.deposit_fixed(idx as usize, dm, r, g, b, opq);
                 }
                 dirty = dirty.union(PixelRect::from_tile(out.coord));
+            }
+            if fix_dm_pool.len() < 64 {
+                fix_dm_pool.push(out.fix_dm);
             }
             if out.fluid.max_water >= DRY_WATER_THRESHOLD {
                 if let Some(existing) = layer.fluid_tiles.get(out.coord) {
@@ -2172,6 +2206,12 @@ pub fn step_layer_fluid_coupled(
     }
     FLUID_TILE_POOL.with(|cell| {
         *cell.borrow_mut() = tile_pool;
+    });
+    if fix_dm_pool.len() > 64 {
+        fix_dm_pool.truncate(64);
+    }
+    FIX_DM_POOL.with(|cell| {
+        *cell.borrow_mut() = fix_dm_pool;
     });
     (dirty.clamp_to_canvas(canvas_w, canvas_h), reclaimed)
 }
