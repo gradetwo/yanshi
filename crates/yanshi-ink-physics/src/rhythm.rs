@@ -207,6 +207,9 @@ pub struct CalligraphySheetLayout {
     /// V6.6 一蘸多字“涨—润—渴—枯”自动蘸墨节奏规划表（与 `chars` 一一对应）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dip_schedule: Vec<CalligraphyDipPlan>,
+    /// V7.3 传统句读朱点/墨点推荐落位坐标列表 `[[x, y], ...]`（置于标点前字的右下偏外侧）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub punctuation_dots: Vec<[f32; 2]>,
 }
 
 /// V6.6 整篇书法单字级蘸墨节奏计划（驱动一蘸多字的涨润渴枯自然呼吸感）。
@@ -247,14 +250,12 @@ pub fn plan_calligraphy_dip_schedule(
         "kuangcao" | "wangduo" | "erwang" | "zheng_banqiao"
     );
     let is_zhangmo = preset.ink_glue == "zhangmo";
-    // 依据毫性蓄水量与书体决定每蘸续航字数（紫毫瘦金 2~3 字，楷隶 3~4 字，王铎/羊毫 5~7 字，狂草 6~8 字）
+    // V7.3 依据毫性蓄水量与书体决定每蘸续航字数（每 2~4 字补蘸，避免实测第 3~5 字过淡失形）
     let base_cycle: usize = match preset.style.as_str() {
-        "shoujin" => 3,
-        "yanti" | "outi" | "lishu" | "zhuanshu" => 4,
-        "erwang" | "zheng_banqiao" => 5,
-        "wangduo" => 6,
-        "kuangcao" => 7,
-        _ => ((3.2 * cap_mul).round() as usize).clamp(3, 7),
+        "shoujin" | "yanti" | "outi" | "liuti" | "zhaoti" | "lishu" | "zhuanshu" | "kaishu" => 2,
+        "erwang" | "mi_fu" | "su_shi" | "zheng_banqiao" => 3,
+        "wangduo" | "kuangcao" => 4,
+        _ => ((2.4 * cap_mul).round() as usize).clamp(2, 4),
     };
 
     let mut out = Vec::with_capacity(chars.len());
@@ -298,16 +299,16 @@ pub fn plan_calligraphy_dip_schedule(
         };
 
         let (water_load, tip_ink, belly_ink) = if is_zhangmo {
-            (0.84, 0.96, 0.68)
+            (0.84, 0.98, 0.86)
         } else if preset.style == "kuangcao" {
-            (0.68, 0.92, 0.52)
+            (0.66, 0.96, 0.78)
         } else if preset.style == "shoujin" {
-            (0.46, 0.94, 0.42)
+            (0.46, 0.96, 0.74)
         } else {
             (
-                (0.54 + 0.16 * (cap_mul - 0.7)).clamp(0.45, 0.78),
-                0.90,
-                0.46,
+                (0.52 + 0.14 * (cap_mul - 0.7)).clamp(0.44, 0.74),
+                0.95,
+                0.78,
             )
         };
         let reshape_tip = !is_expressive || is_first || (dip_count % 2 == 1);
@@ -615,6 +616,7 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             fan_inner_radius: None,
             recommended_brush_params: Some(CalligraphyPreset::for_style(style_norm)),
             dip_schedule: Vec::new(),
+            punctuation_dots: Vec::new(),
         };
     }
 
@@ -641,14 +643,15 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             .max()
             .unwrap_or(1)
             .max(1);
-        let radial_span = (outer_r - inner_r) * 0.86;
+        let radial_span = (outer_r - inner_r) * 0.76;
         let arc_pitch = ((outer_r + inner_r) * 0.5) * step_deg.to_radians();
-        let base_size = (arc_pitch * 0.78)
-            .min(radial_span / max_rows as f32 * 0.86)
-            .clamp(18.0, 148.0);
+        let base_size = (arc_pitch * 0.76)
+            .min(radial_span / max_rows as f32 * 0.84)
+            .clamp(18.0, 142.0);
 
         let mut column_centers_x = Vec::with_capacity(col_count);
-        let mut chars_out = Vec::new();
+        let mut chars_out: Vec<CalligraphyCharBox> = Vec::new();
+        let mut punctuation_dots: Vec<[f32; 2]> = Vec::new();
         let mut global_idx = 0usize;
         for (col_idx, glyphs) in col_chars.iter().enumerate() {
             let deg = start_deg - step_deg * (col_idx as f32 + 0.5);
@@ -659,10 +662,10 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
                 .iter()
                 .map(|&c| if is_chinese_punctuation(c) { 0.35 } else { 1.0 })
                 .sum();
-            let r_top = outer_r - base_size * 0.62;
-            let r_bot = inner_r + base_size * 0.52;
+            let r_top = outer_r - base_size * 0.72;
+            let r_bot = inner_r + base_size * 1.05;
             let r_step = if eff_units > 1.0 {
-                ((r_top - r_bot) / (eff_units - 1.0).max(0.5)).min(base_size * 1.24)
+                ((r_top - r_bot).max(0.0) / (eff_units - 1.0).max(0.5)).min(base_size * 1.20)
             } else {
                 0.0
             };
@@ -670,10 +673,16 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             let mut row_idx = 0usize;
             for &ch_char in glyphs {
                 if is_chinese_punctuation(ch_char) {
+                    if let Some(prev) = chars_out.last() {
+                        let px = prev.x + prev.w * 0.92;
+                        let py = prev.y + prev.h * 0.92;
+                        punctuation_dots
+                            .push([(px * 100.0).round() / 100.0, (py * 100.0).round() / 100.0]);
+                    }
                     cursor_u += 0.35;
                     continue;
                 }
-                let rad_cur = (r_top - r_step * cursor_u).max(inner_r + base_size * 0.42);
+                let rad_cur = (r_top - r_step * cursor_u).max(inner_r + base_size * 0.96);
                 let radial_frac =
                     ((rad_cur - inner_r) / (outer_r - inner_r).max(1.0)).clamp(0.0, 1.0);
                 let radial_scale = 0.86 + 0.24 * radial_frac;
@@ -709,11 +718,12 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             let deg = start_deg - step_deg * (col_count as f32 + 0.5);
             let rad = deg.to_radians();
             let c_size = (base_size * 0.58).clamp(10.0, 64.0);
-            let r_top = outer_r - base_size * 1.35;
-            let r_step = (c_size * 1.12)
-                .min((r_top - inner_r - c_size) / colophon_glyphs.len().max(1) as f32);
+            let r_top = outer_r - base_size * 1.32;
+            let r_bot_colo = inner_r + c_size * 1.18;
+            let r_step = (c_size * 1.10)
+                .min(((r_top - r_bot_colo).max(0.0)) / colophon_glyphs.len().max(1) as f32);
             for (r, &ch_char) in colophon_glyphs.iter().enumerate() {
-                let rad_cur = (r_top - r_step * r as f32).max(inner_r + c_size * 0.5);
+                let rad_cur = (r_top - r_step * r as f32).max(inner_r + c_size * 1.05);
                 let cx = fan_cx + rad_cur * libm::cosf(rad);
                 let cy = fan_cy + rad_cur * libm::sinf(rad);
                 last_colo_xy = (cx, cy + c_size * 1.15);
@@ -762,6 +772,7 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             fan_inner_radius: Some((inner_r * 100.0).round() / 100.0),
             dip_schedule,
             recommended_brush_params: Some(preset),
+            punctuation_dots,
         };
     }
 
@@ -777,7 +788,8 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
     let sway_amp = sway_max.min(max_safe_sway).max(sway_min * 0.85);
 
     let mut column_centers_x = Vec::with_capacity(col_count);
-    let mut chars_out = Vec::new();
+    let mut chars_out: Vec<CalligraphyCharBox> = Vec::new();
+    let mut punctuation_dots: Vec<[f32; 2]> = Vec::new();
     let mut global_idx = 0usize;
 
     for (col_idx, glyphs) in col_chars.iter().enumerate() {
@@ -866,6 +878,12 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
 
         for (r, &ch_char) in glyphs.iter().enumerate() {
             if is_chinese_punctuation(ch_char) {
+                if let Some(prev) = chars_out.last() {
+                    let px = (prev.x + prev.w * 0.94).min(cw - 4.0);
+                    let py = (prev.y + prev.h * 0.96).min(ch - 4.0);
+                    punctuation_dots
+                        .push([(px * 100.0).round() / 100.0, (py * 100.0).round() / 100.0]);
+                }
                 cursor_y += (base_size * fit_mul * 0.35).max(6.0);
                 continue;
             }
@@ -1006,6 +1024,7 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
         fan_inner_radius: None,
         dip_schedule,
         recommended_brush_params: Some(preset),
+        punctuation_dots,
     }
 }
 

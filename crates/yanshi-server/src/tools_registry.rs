@@ -1181,7 +1181,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("layer_id", String, true, "目标落墨图层 id（必填）"),
             param!("text", String, true, "要书写的单个或一串汉字（竖排多列可用 \n 分列）"),
             param!("script", String, false, "书体：kaishu（默认）/ xingshu / caoshu / lishu / zhuanshu"),
-            param!("master", String, false, "名家风格 DNA：yanti / outi / erwang / shoujin / wangduo / kuangcao / zheng_banqiao"),
+            param!("master", String, false, "名家风格 DNA（14种）：yanti / outi / liuti / zhaoti / shoujin / erwang / mi_fu / su_shi / wangduo / kuangcao / zheng_banqiao / kaishu / lishu / zhuanshu"),
             param!("practice_mode", String, false, "临摹节奏模式：slow_form（默认）/ fast_momentum"),
             param!("material_override", Object, false, "独立材料覆写（{brush_name, paper_kind, ink_glue, water_load, tip_ink, belly_ink}）"),
             param!("canvas_w", Number, false, "画布宽度 px（缺省取当前文档宽度）"),
@@ -1204,6 +1204,8 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("dna_override", Object, false, "V7.2 直接传入自定义或反向抽取的 MasterStyleDNA 覆写"),
             param!("grid_style", String, false, "V7.2 可选界格铺底样式：zhusilan（朱丝栏）/ wusilan（乌丝栏）/ fangrid（扇骨格）"),
             param!("seal_text", String, false, "V7.2 可选印章文字（1..6 汉字），自动避让正文与落款在推荐名章位盖印"),
+            param!("yinshou_seal_text", String, false, "V7.3 可选右上角引首章文字（1..4 汉字，自动以椭圆朱文印盖于引首落位）"),
+            param!("punctuation_style", String, false, "V7.3 传统句读点样式：none（默认，仅留呼吸气口）/ zhudian（朱砂句读圆点）/ modian（墨色句读圆点）"),
             param!("include_airborne", Boolean, false, "是否在 include_plan 返回的骨架中附带 strokes[i].airborne_to_next 提笔空中弧线（默认 false）"),
         ]),
     tool!("smart_fill", Core, true, "智能填充：一笔一笔画出带人味的排线填充，替代 fill_region 的塑料感。输入形状 + 主方向，自动生成平行排线（带方向抖动），每条线用 hand_tremor + pressure_shape 保证自然。三种模式：hatch（单向排线）、cross_hatch（交叉）、contour（沿轮廓收缩）。 **⇒ `cross_hatch` 的排线是**真的画出来了**（笔触分两组角度，实测 0° 与 140–150° 两个峰）；看不见排线通常不是几何问题，而是**笔刷的单笔 alpha 太低** ⇒ 多笔叠加后只剩平均色 ⇒ 要看见排线请用不透明笔（如 `100%_Opaque.myb`）或减少叠笔。", &[

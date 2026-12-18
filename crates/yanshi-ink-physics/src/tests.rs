@@ -6791,3 +6791,156 @@ fn v721_audit_fixes_and_perf_100_hanzi() {
         "100-hanzi planning should be fast, took {elapsed_ms:.2}ms"
     );
 }
+
+#[test]
+fn v73_14_masters_lishu_wave_qiansi_punctuation_and_fan_margin() {
+    use crate::hanzi_skeleton::{
+        list_master_style_dnas, plan_calligraphy_strokes, PlanCalligraphyStrokesRequest,
+        StrokeKind, CANONICAL_MAOBI_BRUSHES,
+    };
+    use crate::rhythm::{layout_calligraphy_sheet, CalligraphySheetRequest};
+    use crate::script_topology::{lookup_cursive_allograph, lookup_seal_allograph};
+
+    // 1. 14 位名家/五体 DNA 全部使用合法毛笔资产
+    let dnas = list_master_style_dnas();
+    assert_eq!(dnas.len(), 14, "V7.3 应包含 14 套名家/五体 DNA");
+    for id in ["liuti", "zhaoti", "mi_fu", "su_shi"] {
+        assert!(dnas.iter().any(|d| d.id == id), "缺少新名家 DNA: {id}");
+    }
+    for d in &dnas {
+        assert!(
+            CANONICAL_MAOBI_BRUSHES.contains(&d.default_material.brush_name.as_str()),
+            "非法笔刷: {} -> {}",
+            d.id,
+            d.default_material.brush_name
+        );
+    }
+
+    // 2. 扩充草书/小篆异体拓扑库命中
+    for ch in ['禅', '地', '花', '鸟', '泉', '墨', '诗', '酒'] {
+        assert!(
+            lookup_cursive_allograph(ch).is_some(),
+            "草书异体应包含 {ch}"
+        );
+    }
+    for ch in ['春', '秋', '花', '鸟', '道', '和', '福', '寿'] {
+        assert!(lookup_seal_allograph(ch).is_some(), "小篆异体应包含 {ch}");
+    }
+
+    // 3. 隶书主横 7 点蚕头燕尾波磔重采样
+    let li_plan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "三".into(),
+        script: "lishu".into(),
+        master: None,
+        practice_mode: None,
+        material_override: None,
+        canvas_w: 512.0,
+        canvas_h: 512.0,
+        layout_mode: Some("single_char".into()),
+        format: None,
+        char_size_px: Some(300.0),
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: Some(12.0),
+        seed: 73,
+        colophon_text: None,
+        enable_inter_char_qiansi: None,
+        blend_masters: None,
+        dna_override: None,
+    });
+    let primary_heng = li_plan.characters[0]
+        .strokes
+        .iter()
+        .find(|s| s.is_primary && s.kind == StrokeKind::Heng)
+        .expect("三 应有主横");
+    assert!(primary_heng.points.len() >= 7, "隶书主横应重采样至 >=7 点");
+
+    // 4. 视觉调优 #2：erwang 默认“笔断意连”（无显式跨字铁丝），kuangcao 默认带有机弧度跨字游丝
+    let mk_req = |script: &str, master: &str| PlanCalligraphyStrokesRequest {
+        text: "永和九年，岁在癸丑。".into(),
+        script: script.into(),
+        master: Some(master.into()),
+        practice_mode: None,
+        material_override: None,
+        canvas_w: 768.0,
+        canvas_h: 1024.0,
+        layout_mode: None,
+        format: Some("scroll".into()),
+        char_size_px: None,
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: None,
+        seed: 73,
+        colophon_text: None,
+        enable_inter_char_qiansi: None,
+        blend_masters: None,
+        dna_override: None,
+    };
+    let erwang_plan = plan_calligraphy_strokes(&mk_req("xingshu", "erwang"));
+    assert!(
+        erwang_plan
+            .characters
+            .iter()
+            .all(|c| !c.qiansi_from_prev_char),
+        "二王行书默认应笔断意连，不应自动画跨字黑线"
+    );
+    assert_eq!(
+        erwang_plan.punctuation_dots.len(),
+        2,
+        "逗号与句号应各生成一个句读点位"
+    );
+
+    let kc_plan = plan_calligraphy_strokes(&mk_req("caoshu", "kuangcao"));
+    let icq_char = kc_plan
+        .characters
+        .iter()
+        .find(|c| c.qiansi_from_prev_char)
+        .expect("狂草默认应生成跨字游丝");
+    assert_eq!(
+        icq_char.inter_char_qiansi.len(),
+        7,
+        "跨字游丝应为 7 点有机弧线"
+    );
+    assert!(
+        icq_char
+            .inter_char_qiansi
+            .iter()
+            .all(|p| p.z >= 0.78 && p.pressure <= 0.14),
+        "跨字游丝应高提笔轻压力"
+    );
+
+    // 5. 视觉调优 #1 & #3：折扇下缘内弧留白充裕 + 缩短蘸墨间隔（2~4字）
+    let fan = layout_calligraphy_sheet(&CalligraphySheetRequest {
+        canvas_w: 1200.0,
+        canvas_h: 800.0,
+        columns_text: vec!["清风徐来".into(), "水波不兴".into(), "山高月小".into()],
+        style: "yanti".into(),
+        margin: None,
+        seed: 73,
+        format: Some("fan".into()),
+        colophon_text: Some("丙午题".into()),
+        enable_grouping: false,
+    });
+    let [fcx, fcy] = fan.fan_center.expect("fan_center");
+    let inner_r = fan.fan_inner_radius.expect("fan_inner_radius");
+    for ch in &fan.chars {
+        let cx = ch.x + ch.w * 0.5;
+        let cy = ch.y + ch.h * 0.5;
+        let r = ((cx - fcx).powi(2) + (cy - fcy).powi(2)).sqrt();
+        assert!(
+            r >= inner_r + fan.base_char_size_px * 0.88,
+            "折扇字 {} 距内弧过近: r={:.1}, inner_r={:.1}, base={:.1}",
+            ch.char,
+            r,
+            inner_r,
+            fan.base_char_size_px
+        );
+    }
+    let dip_count = fan.dip_schedule.iter().filter(|d| d.dip_before).count();
+    assert!(
+        dip_count >= 5,
+        "12字颜楷缩短蘸墨间隔后应至少蘸墨 5 次，实际 {dip_count}"
+    );
+}

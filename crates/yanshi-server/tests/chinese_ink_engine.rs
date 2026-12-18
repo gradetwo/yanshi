@@ -4237,3 +4237,83 @@ fn v721_all_10_masters_v4_physics_partial_override_compare_and_fan() {
         cmp_res["comparison"]
     );
 }
+
+#[test]
+fn v73_dual_seals_zhudian_qiansi_tuning_and_new_masters() {
+    let (mut ws, doc_id) = setup_doc(512, 640, json!({"r": 248, "g": 244, "b": 234, "a": 255}));
+    let layer_id = "L_v73_mifu";
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": layer_id, "name": "V73MiFu", "paper_type": "xuan_semi" }),
+    )
+    .expect("create layer");
+
+    // 1. 新名家米芾 + 朱砂句读点 + 右上椭圆引首章 + 左下名章
+    let res = call_tool(
+        &mut ws,
+        &doc_id,
+        "write_calligraphy",
+        &json!({
+            "layer_id": layer_id,
+            "text": "清风徐来，\n水波不兴。",
+            "script": "xingshu",
+            "master": "mi_fu",
+            "format": "scroll",
+            "colophon_text": "米芾书",
+            "yinshou_seal_text": "潇洒",
+            "seal_text": "米芾",
+            "punctuation_style": "zhudian",
+            "wait_for_render": true
+        }),
+    )
+    .expect("v73 mi_fu write_calligraphy");
+    assert_eq!(res["ok"], json!(true));
+    assert_eq!(res["master"], json!("mi_fu"));
+    assert_eq!(res["punctuation_dots_written"], json!(2));
+    assert_eq!(res["yinshou_seal_applied"]["shape"], json!("oval"));
+    assert_eq!(res["yinshou_seal_applied"]["style"], json!("zhuwen"));
+    assert_eq!(res["seal_applied"]["ok"], json!(true));
+    assert_eq!(
+        res["inter_char_qiansi_written"],
+        json!(0),
+        "米芾行书默认应笔断意连，不画跨字铁丝"
+    );
+    assert!(
+        res["dips_performed"].as_u64().unwrap_or(0) >= 3,
+        "8字正文+落款应多次补蘸避免后字过淡: {}",
+        res["dips_performed"]
+    );
+    assert!(res["total_ink_footprint_pixels"].as_u64().unwrap_or(0) > 400);
+
+    // 2. 狂草验证跨字游丝生效
+    let (mut ws2, doc_id2) = setup_doc(512, 640, json!({"r": 248, "g": 244, "b": 234, "a": 255}));
+    let layer2_id = "L_v73_kc";
+    call_tool(
+        &mut ws2,
+        &doc_id2,
+        "create_layer",
+        &json!({ "layer_id": layer2_id, "name": "V73KC", "paper_type": "xuan_raw" }),
+    )
+    .expect("create layer2");
+    let res2 = call_tool(
+        &mut ws2,
+        &doc_id2,
+        "write_calligraphy",
+        &json!({
+            "layer_id": layer2_id,
+            "text": "山高月小",
+            "script": "caoshu",
+            "master": "kuangcao",
+            "format": "scroll",
+            "wait_for_render": false
+        }),
+    )
+    .expect("v73 kuangcao write_calligraphy");
+    assert_eq!(res2["ok"], json!(true));
+    assert!(
+        res2["inter_char_qiansi_written"].as_u64().unwrap_or(0) >= 1,
+        "狂草默认应生成柔和枯润的跨字游丝"
+    );
+}

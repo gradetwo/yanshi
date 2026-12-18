@@ -1303,20 +1303,35 @@ fn execute_v4_physics_stroke_inner(
             (outcome, rgba, mem, resolved, wet_win)
         });
 
-    let geom_len_px: f32 = points
-        .windows(2)
-        .map(|w| {
-            let dx = w[1].x - w[0].x;
-            let dy = w[1].y - w[0].y;
-            (dx * dx + dy * dy).sqrt()
-        })
-        .sum();
-    let delta_metrics = compute_delta_metrics_stroke(
-        &rgba,
-        size_px * 0.5,
-        geom_len_px,
-        outcome.wet_merge_clamped_ratio,
-    );
+    let delta_metrics = if fast_batch {
+        let mut cov = 0u32;
+        for px in rgba.chunks_exact(4) {
+            if px[3] > 2 {
+                cov += 1;
+            }
+        }
+        yanshi_ink_physics::StrokeDeltaMetrics {
+            ink_coverage_px: cov,
+            mean_ink_darkness: 0.0,
+            actual_bleed_px: 0.0,
+            wet_merge_clamped_ratio: outcome.wet_merge_clamped_ratio,
+        }
+    } else {
+        let geom_len_px: f32 = points
+            .windows(2)
+            .map(|w| {
+                let dx = w[1].x - w[0].x;
+                let dy = w[1].y - w[0].y;
+                (dx * dx + dy * dy).sqrt()
+            })
+            .sum();
+        compute_delta_metrics_stroke(
+            &rgba,
+            size_px * 0.5,
+            geom_len_px,
+            outcome.wet_merge_clamped_ratio,
+        )
+    };
 
     if outcome.dirty_rect.is_empty() || rgba.is_empty() {
         return Ok(json!({
@@ -2685,6 +2700,16 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .map(ToOwned::to_owned);
+    let yinshou_seal_text = args
+        .get("yinshou_seal_text")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToOwned::to_owned);
+    let punctuation_style = args
+        .get("punctuation_style")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "none".to_string());
     let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(7100);
     let include_airborne = args
         .get("include_airborne")
@@ -2798,8 +2823,13 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .map(|c| c.strokes.len())
         .sum();
     let mut strokes_written = 0usize;
+    let mut intra_char_qiansi_written = 0usize;
     let mut inter_char_qiansi_written = 0usize;
     let mut dips_performed = 0usize;
+    let has_post_decor = seal_text.is_some()
+        || yinshou_seal_text.is_some()
+        || ((punctuation_style == "zhudian" || punctuation_style == "modian")
+            && !plan.punctuation_dots.is_empty());
     let mut total_ink_footprint_pixels = 0u64;
     let mut char_summaries = Vec::with_capacity(plan.characters.len());
 
@@ -2832,15 +2862,41 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         _ => 0.10,
     };
     let water_load = plan.material.water_load;
-    let tip_ink = plan.material.tip_ink;
-    let belly_ink = plan.material.belly_ink;
+    // V7.3 提升默认蓄墨量与笔画上限保护：确保一蘸写多字时保持“涨润渴枯”层次而不会第 3~5 字淡至不可见
+    let dip_tip_ink = (plan.material.tip_ink + 0.06).clamp(0.92, 1.0);
+    let dip_belly_ink = (plan.material.belly_ink + 0.22).clamp(0.80, 0.96);
+    let dip_stroke_budget: usize = match plan.master.as_str() {
+        "kuangcao" | "wangduo" => 24,
+        "erwang" | "mi_fu" | "su_shi" | "zheng_banqiao" => 18,
+        _ => 14,
+    };
     let reshape_tip =
         plan.script == "kaishu" || plan.script == "lishu" || plan.script == "zhuanshu";
+    let qiansi_color = match color.as_array() {
+        Some(arr) if arr.len() >= 4 => json!([
+            arr[0].as_f64().unwrap_or(0.055),
+            arr[1].as_f64().unwrap_or(0.047),
+            arr[2].as_f64().unwrap_or(0.039),
+            (arr[3].as_f64().unwrap_or(1.0) * 0.34).clamp(0.16, 0.42),
+        ]),
+        _ => json!([0.055, 0.047, 0.039, 0.34]),
+    };
+    let intra_qiansi_color = match color.as_array() {
+        Some(arr) if arr.len() >= 4 => json!([
+            arr[0].as_f64().unwrap_or(0.055),
+            arr[1].as_f64().unwrap_or(0.047),
+            arr[2].as_f64().unwrap_or(0.039),
+            (arr[3].as_f64().unwrap_or(1.0) * 0.44).clamp(0.22, 0.52),
+        ]),
+        _ => json!([0.055, 0.047, 0.039, 0.44]),
+    };
+    let qiansi_roughness = (fiber_edge_roughness + 0.22).min(0.75);
 
     let mut render_char_seq =
         |chars: &[PlannedHanziChar], force_first_dip: bool, collect_summary: bool| -> Result<()> {
+            let mut strokes_since_dip = 0usize;
             for (idx, ch) in chars.iter().enumerate() {
-                // 跨字行气牵丝游丝（直通 V4 物理管线 + 3D z）
+                // V7.3 跨字行气牵丝游丝：压低不透明度 + 增枯润毛糙，杜绝“铁丝挂字”
                 if ch.qiansi_from_prev_char && ch.inter_char_qiansi.len() >= 2 {
                     let qpts: Vec<Value> = ch
                         .inter_char_qiansi
@@ -2860,13 +2916,13 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                     let qsize = ch
                         .strokes
                         .first()
-                        .map(|s| (s.brush_size_px * 0.28).max(2.0))
-                        .unwrap_or(4.0);
+                        .map(|s| (s.brush_size_px * 0.19).max(1.5))
+                        .unwrap_or(3.0);
                     let q_args = json!({
                         "layer_id": layer_id,
                         "brush": brush_name,
                         "size": qsize,
-                        "color": color,
+                        "color": qiansi_color,
                         "points": qpts,
                         "bristle_physics": true,
                         "use_reservoir": auto_dip,
@@ -2887,10 +2943,10 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         "aged_warmth": aged_warmth,
                         "fast_batch": true,
                         "wet_ink": {
-                            "water": water_load * 0.85,
+                            "water": water_load * 0.48,
                             "water_dilutes_ink": false,
                             "crisp_tip_edge": crisp_tip_edge,
-                            "fiber_edge_roughness": fiber_edge_roughness,
+                            "fiber_edge_roughness": qiansi_roughness,
                             "evolve_steps": 0
                         },
                         "wait_for_render": false,
@@ -2904,22 +2960,87 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                     inter_char_qiansi_written += 1;
                 }
 
-                if auto_dip && (ch.dip_before || (force_first_dip && idx == 0)) {
+                if auto_dip
+                    && (ch.dip_before
+                        || (force_first_dip && idx == 0)
+                        || strokes_since_dip >= dip_stroke_budget)
+                {
                     let dip_args = json!({
                         "brush_slot": brush_slot,
-                        "tip_ink": tip_ink,
-                        "belly_ink": belly_ink,
+                        "tip_ink": dip_tip_ink,
+                        "belly_ink": dip_belly_ink,
                         "water": water_load,
                         "pigment_type": pigment_type,
                         "reshape_tip": reshape_tip
                     });
                     let _ = write_dip_ink(ctx, &dip_args)?;
                     dips_performed += 1;
+                    strokes_since_dip = 0;
                 }
 
                 for st in &ch.strokes {
+                    // V7.3 字内连笔牵丝游丝落墨（高连带倾向行草相邻笔画轻提游丝）
+                    if st.qiansi_bridge_from_prev.len() >= 2 {
+                        let bpts: Vec<Value> = st
+                            .qiansi_bridge_from_prev
+                            .iter()
+                            .map(|p| {
+                                json!({
+                                    "x": p.x,
+                                    "y": p.y,
+                                    "z": p.z,
+                                    "pressure": p.pressure,
+                                    "dwell_ms": p.dwell_ms,
+                                    "time_ms": p.time_ms,
+                                    "roll_deg": p.roll_deg
+                                })
+                            })
+                            .collect();
+                        let b_args = json!({
+                            "layer_id": layer_id,
+                            "brush": brush_name,
+                            "size": (st.brush_size_px * 0.20).max(1.6),
+                            "color": intra_qiansi_color,
+                            "points": bpts,
+                            "bristle_physics": true,
+                            "use_reservoir": auto_dip,
+                            "brush_slot": brush_slot,
+                            "paper_type": paper_kind,
+                            "blend_mode": "ink_wet_merge",
+                            "wet_overlap_ceiling": 0.96,
+                            "ink_type": ink_glue,
+                            "pigment_type": pigment_type,
+                            "calligraphy": plan.master,
+                            "entry_style": "lufeng",
+                            "exit_style": "chufeng",
+                            "edge_mode": "zhongfeng",
+                            "corner_style": "round",
+                            "stroke_carryover": true,
+                            "qiansi_connect": true,
+                            "zhuang_ku_phase": ch.zhuang_ku_phase,
+                            "aged_warmth": aged_warmth,
+                            "fast_batch": true,
+                            "wet_ink": {
+                                "water": water_load * 0.52,
+                                "water_dilutes_ink": false,
+                                "crisp_tip_edge": crisp_tip_edge,
+                                "fiber_edge_roughness": qiansi_roughness,
+                                "evolve_steps": 0
+                            },
+                            "wait_for_render": false,
+                            "preview": false
+                        });
+                        let bres = execute_v4_physics_stroke_inner(ctx, &b_args, auto_dip)?;
+                        total_ink_footprint_pixels += bres["v4_physics"]["ink_coverage_px"]
+                            .as_u64()
+                            .or_else(|| bres["ink_footprint_pixels"].as_u64())
+                            .unwrap_or(0);
+                        intra_char_qiansi_written += 1;
+                    }
+
                     strokes_written += 1;
-                    let is_last = strokes_written == total_strokes_planned && seal_text.is_none();
+                    strokes_since_dip += 1;
+                    let is_last = strokes_written == total_strokes_planned && !has_post_decor;
                     let pts: Vec<Value> = st
                         .points
                         .iter()
@@ -2998,7 +3119,103 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         render_char_seq(&plan.colophon_characters, true, false)?;
     }
 
-    // 3. 可选自动避让盖印（优先取 mingzhang 印位）
+    // 3. V7.3 可选传统句读朱点/墨点落墨（zhudian / modian）
+    let mut punctuation_dots_written = 0usize;
+    if (punctuation_style == "zhudian" || punctuation_style == "modian")
+        && !plan.punctuation_dots.is_empty()
+    {
+        let dot_color = if punctuation_style == "zhudian" {
+            json!([0.74, 0.14, 0.11, 0.94])
+        } else {
+            color.clone()
+        };
+        let dot_pigment = if punctuation_style == "zhudian" {
+            "cinnabar"
+        } else {
+            pigment_type
+        };
+        let dot_size = plan
+            .characters
+            .first()
+            .map(|c| (c.box_rect[2].min(c.box_rect[3]) * 0.14).clamp(5.0, 18.0))
+            .unwrap_or(8.0);
+        let dot_count = plan.punctuation_dots.len();
+        for (di, &[dx, dy]) in plan.punctuation_dots.iter().enumerate() {
+            let is_final_op =
+                di + 1 == dot_count && seal_text.is_none() && yinshou_seal_text.is_none();
+            let d_args = json!({
+                "layer_id": layer_id,
+                "brush": "maobi-langhao",
+                "size": dot_size,
+                "color": dot_color,
+                "points": [
+                    {"x": dx, "y": dy - dot_size * 0.12, "z": 0.40, "pressure": 0.55, "dwell_ms": 10.0, "time_ms": 0.0},
+                    {"x": dx + dot_size * 0.14, "y": dy + dot_size * 0.12, "z": 0.18, "pressure": 0.85, "dwell_ms": 35.0, "time_ms": 25.0}
+                ],
+                "bristle_physics": true,
+                "use_reservoir": false,
+                "paper_type": paper_kind,
+                "blend_mode": "ink_wet_merge",
+                "wet_overlap_ceiling": 0.96,
+                "pigment_type": dot_pigment,
+                "entry_style": "cangfeng",
+                "exit_style": "huifeng",
+                "fast_batch": !is_final_op,
+                "wet_ink": {
+                    "water": 0.32,
+                    "water_dilutes_ink": false,
+                    "crisp_tip_edge": 0.85,
+                    "fiber_edge_roughness": 0.25,
+                    "evolve_steps": 0
+                },
+                "wait_for_render": is_final_op && wait_for_render,
+                "preview": false
+            });
+            let dres = execute_v4_physics_stroke_inner(ctx, &d_args, false)?;
+            total_ink_footprint_pixels += dres["v4_physics"]["ink_coverage_px"]
+                .as_u64()
+                .or_else(|| dres["ink_footprint_pixels"].as_u64())
+                .unwrap_or(0);
+            punctuation_dots_written += 1;
+        }
+    }
+
+    // 4. V7.3 可选右上角引首章（椭圆形朱文）
+    let mut yinshou_seal_applied: Option<Value> = None;
+    if let Some(ytext) = yinshou_seal_text.as_deref() {
+        let chosen_slot = plan.seal_slots.iter().find(|s| s.role == "yinshou");
+        let (yx, yy, ysz) = chosen_slot
+            .map(|s| (s.center_x, s.center_y, s.size_px))
+            .unwrap_or((
+                canvas_w * 0.90,
+                canvas_h * 0.14,
+                (canvas_w * 0.058).clamp(24.0, 84.0),
+            ));
+        let y_args = json!({
+            "layer_id": layer_id,
+            "text": ytext,
+            "x": yx,
+            "y": yy,
+            "size": ysz.clamp(24.0, 256.0),
+            "style": "zhuwen",
+            "shape": "oval",
+            "seed": seed.wrapping_add(66),
+            "wait_for_render": seal_text.is_none() && wait_for_render,
+            "preview": false
+        });
+        let yres = super::tools_chinese_ink_ext::write_stamp_seal(ctx, &y_args)?;
+        yinshou_seal_applied = Some(json!({
+            "text": ytext,
+            "x": yx,
+            "y": yy,
+            "size": ysz,
+            "style": "zhuwen",
+            "shape": "oval",
+            "ok": yres["ok"],
+        }));
+    }
+
+    // 5. 可选自动避让盖印（优先取 mingzhang 印位）
     let mut seal_applied: Option<Value> = None;
     if let Some(stext) = seal_text.as_deref() {
         let chosen_slot = plan
@@ -3049,7 +3266,9 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         "total_chars": plan.total_chars,
         "colophon_chars_written": plan.colophon_characters.len(),
         "strokes_written": strokes_written,
+        "intra_char_qiansi_written": intra_char_qiansi_written,
         "inter_char_qiansi_written": inter_char_qiansi_written,
+        "punctuation_dots_written": punctuation_dots_written,
         "dips_performed": dips_performed,
         "total_ink_footprint_pixels": total_ink_footprint_pixels,
         "missing_chars": plan.missing_chars,
@@ -3058,6 +3277,9 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     });
     if let Some(g) = grid_applied {
         out["grid_applied"] = g;
+    }
+    if let Some(ys) = yinshou_seal_applied {
+        out["yinshou_seal_applied"] = ys;
     }
     if let Some(s) = seal_applied {
         out["seal_applied"] = s;
