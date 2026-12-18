@@ -6362,6 +6362,7 @@ fn v70_hanzi_skeleton_full_db_and_master_dna_morphing() {
         sample_step_px: None,
         seed: 7001,
         colophon_text: None,
+        colophon_script: None,
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
@@ -6486,6 +6487,7 @@ fn v71_ids_radical_morphing_cursive_seal_allographs_and_skeleton_preview() {
         sample_step_px: None,
         seed: 7101,
         colophon_text: None,
+        colophon_script: None,
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
@@ -6523,6 +6525,7 @@ fn v71_ids_radical_morphing_cursive_seal_allographs_and_skeleton_preview() {
         sample_step_px: None,
         seed: 7102,
         colophon_text: None,
+        colophon_script: None,
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
@@ -6582,6 +6585,7 @@ fn v72_blend_extract_self_correct_and_colophon_qiansi() {
         sample_step_px: None,
         seed: 7201,
         colophon_text: Some("丙午春題".into()),
+        colophon_script: None,
         enable_inter_char_qiansi: Some(true),
         blend_masters: Some(vec![("erwang".into(), 0.7), ("wangduo".into(), 0.3)]),
         dna_override: None,
@@ -6680,6 +6684,7 @@ fn v721_audit_fixes_and_perf_100_hanzi() {
         sample_step_px: None,
         seed: 7210,
         colophon_text: None,
+        colophon_script: None,
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
@@ -6744,6 +6749,7 @@ fn v721_audit_fixes_and_perf_100_hanzi() {
         sample_step_px: None,
         seed: 7211,
         colophon_text: None,
+        colophon_script: None,
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
@@ -6775,6 +6781,7 @@ fn v721_audit_fixes_and_perf_100_hanzi() {
         sample_step_px: None,
         seed: 7212,
         colophon_text: None,
+        colophon_script: None,
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
@@ -6803,7 +6810,7 @@ fn v73_14_masters_lishu_wave_qiansi_punctuation_and_fan_margin() {
 
     // 1. 14 位名家/五体 DNA 全部使用合法毛笔资产
     let dnas = list_master_style_dnas();
-    assert_eq!(dnas.len(), 14, "V7.3 应包含 14 套名家/五体 DNA");
+    assert_eq!(dnas.len(), 18, "V7.4 应包含 18 套名家/五体 DNA");
     for id in ["liuti", "zhaoti", "mi_fu", "su_shi"] {
         assert!(dnas.iter().any(|d| d.id == id), "缺少新名家 DNA: {id}");
     }
@@ -6845,6 +6852,7 @@ fn v73_14_masters_lishu_wave_qiansi_punctuation_and_fan_margin() {
         sample_step_px: Some(12.0),
         seed: 73,
         colophon_text: None,
+        colophon_script: None,
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
@@ -6874,6 +6882,7 @@ fn v73_14_masters_lishu_wave_qiansi_punctuation_and_fan_margin() {
         sample_step_px: None,
         seed: 73,
         colophon_text: None,
+        colophon_script: None,
         enable_inter_char_qiansi: None,
         blend_masters: None,
         dna_override: None,
@@ -6943,4 +6952,94 @@ fn v73_14_masters_lishu_wave_qiansi_punctuation_and_fan_margin() {
         dip_count >= 5,
         "12字颜楷缩短蘸墨间隔后应至少蘸墨 5 次，实际 {dip_count}"
     );
+}
+
+#[test]
+fn v74_18_masters_colophon_auto_xingshu_and_short_intra_qiansi() {
+    use crate::hanzi_skeleton::{
+        list_master_style_dnas, plan_calligraphy_strokes, PlanCalligraphyStrokesRequest,
+        CANONICAL_MAOBI_BRUSHES,
+    };
+
+    let dnas = list_master_style_dnas();
+    assert_eq!(dnas.len(), 18);
+    for id in ["huang_tingjian", "chu_suiliang", "deng_shiru", "cao_quan"] {
+        let d = dnas
+            .iter()
+            .find(|x| x.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        assert!(CANONICAL_MAOBI_BRUSHES.contains(&d.default_material.brush_name.as_str()));
+    }
+
+    // 篆书正文 + 缺省落款书体 => 落款自动走行书小字（canonical）而非小篆
+    let seal_plan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "山水清音".into(),
+        script: "zhuanshu".into(),
+        master: Some("deng_shiru".into()),
+        practice_mode: None,
+        material_override: None,
+        canvas_w: 1024.0,
+        canvas_h: 800.0,
+        layout_mode: None,
+        format: Some("fan".into()),
+        char_size_px: None,
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: None,
+        seed: 74,
+        colophon_text: Some("山人书".into()),
+        colophon_script: None,
+        enable_inter_char_qiansi: None,
+        blend_masters: None,
+        dna_override: None,
+    });
+    assert_eq!(seal_plan.characters[0].topology_source, "seal_allograph");
+    assert_eq!(
+        seal_plan.colophon_characters[0].topology_source,
+        "canonical"
+    );
+    assert_eq!(seal_plan.colophon_characters.len(), 3);
+
+    // 行书字内牵丝限距校验（不出现 > 0.35 * char_size 的长斜线）
+    let xing = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "月九岁".into(),
+        script: "xingshu".into(),
+        master: Some("erwang".into()),
+        practice_mode: None,
+        material_override: None,
+        canvas_w: 600.0,
+        canvas_h: 900.0,
+        layout_mode: None,
+        format: Some("scroll".into()),
+        char_size_px: Some(160.0),
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: None,
+        seed: 74,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: None,
+        blend_masters: None,
+        dna_override: None,
+    });
+    for ch in &xing.characters {
+        let sz = ch.box_rect[2].max(ch.box_rect[3]);
+        for i in 1..ch.strokes.len() {
+            if ch.strokes[i].qiansi_from_prev {
+                let a = ch.strokes[i - 1].points.last().unwrap();
+                let b = ch.strokes[i].points.first().unwrap();
+                let d = ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt();
+                assert!(
+                    d < sz * 0.35,
+                    "行书字 {} 笔 {} 牵丝距离过长: {:.1} >= {:.1}",
+                    ch.char,
+                    i,
+                    d,
+                    sz * 0.35
+                );
+            }
+        }
+    }
 }

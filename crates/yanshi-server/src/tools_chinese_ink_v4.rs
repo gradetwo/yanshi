@@ -1525,7 +1525,9 @@ fn execute_v4_physics_stroke_inner(
     import_args["source"] = Value::Object(source_meta);
 
     let mut resp = write_import_image(ctx, &import_args)?;
-    update_cached_fingerprint(ctx);
+    if !fast_batch {
+        update_cached_fingerprint(ctx);
+    }
 
     if let Some(obj) = resp.as_object_mut() {
         obj.insert(
@@ -2598,6 +2600,11 @@ pub(super) fn read_plan_calligraphy_strokes(ctx: &ToolContext<'_>, args: &Value)
             .get("colophon_text")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
+        colophon_script: args
+            .get("colophon_script")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(ToOwned::to_owned),
         enable_inter_char_qiansi: args
             .get("enable_inter_char_qiansi")
             .and_then(Value::as_bool),
@@ -2690,6 +2697,11 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .map(ToOwned::to_owned);
+    let colophon_script = args
+        .get("colophon_script")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToOwned::to_owned);
     let grid_style = args
         .get("grid_style")
         .and_then(Value::as_str)
@@ -2702,6 +2714,16 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .map(ToOwned::to_owned);
     let yinshou_seal_text = args
         .get("yinshou_seal_text")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToOwned::to_owned);
+    let zizhang_seal_text = args
+        .get("zizhang_seal_text")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToOwned::to_owned);
+    let yajiao_seal_text = args
+        .get("yajiao_seal_text")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .map(ToOwned::to_owned);
@@ -2761,6 +2783,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             .map(|v| v as f32),
         seed,
         colophon_text,
+        colophon_script,
         enable_inter_char_qiansi: args
             .get("enable_inter_char_qiansi")
             .and_then(Value::as_bool),
@@ -2828,6 +2851,8 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     let mut dips_performed = 0usize;
     let has_post_decor = seal_text.is_some()
         || yinshou_seal_text.is_some()
+        || zizhang_seal_text.is_some()
+        || yajiao_seal_text.is_some()
         || ((punctuation_style == "zhudian" || punctuation_style == "modian")
             && !plan.punctuation_dots.is_empty());
     let mut total_ink_footprint_pixels = 0u64;
@@ -2886,9 +2911,9 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             arr[0].as_f64().unwrap_or(0.055),
             arr[1].as_f64().unwrap_or(0.047),
             arr[2].as_f64().unwrap_or(0.039),
-            (arr[3].as_f64().unwrap_or(1.0) * 0.44).clamp(0.22, 0.52),
+            (arr[3].as_f64().unwrap_or(1.0) * 0.28).clamp(0.14, 0.34),
         ]),
-        _ => json!([0.055, 0.047, 0.039, 0.44]),
+        _ => json!([0.055, 0.047, 0.039, 0.28]),
     };
     let qiansi_roughness = (fiber_edge_roughness + 0.22).min(0.75);
 
@@ -2927,6 +2952,8 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         "bristle_physics": true,
                         "use_reservoir": auto_dip,
                         "brush_slot": brush_slot,
+                        "reservoir_capacity": 1.85,
+                        "depletion_scale": 0.52,
                         "paper_type": paper_kind,
                         "blend_mode": "ink_wet_merge",
                         "wet_overlap_ceiling": 0.96,
@@ -3005,6 +3032,8 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                             "bristle_physics": true,
                             "use_reservoir": auto_dip,
                             "brush_slot": brush_slot,
+                            "reservoir_capacity": 1.85,
+                            "depletion_scale": 0.52,
                             "paper_type": paper_kind,
                             "blend_mode": "ink_wet_merge",
                             "wet_overlap_ceiling": 0.96,
@@ -3065,6 +3094,8 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         "bristle_physics": true,
                         "use_reservoir": auto_dip,
                         "brush_slot": brush_slot,
+                        "reservoir_capacity": 1.85,
+                        "depletion_scale": 0.52,
                         "paper_type": paper_kind,
                         "blend_mode": "ink_wet_merge",
                         "wet_overlap_ceiling": 0.96,
@@ -3141,8 +3172,11 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             .unwrap_or(8.0);
         let dot_count = plan.punctuation_dots.len();
         for (di, &[dx, dy]) in plan.punctuation_dots.iter().enumerate() {
-            let is_final_op =
-                di + 1 == dot_count && seal_text.is_none() && yinshou_seal_text.is_none();
+            let is_final_op = di + 1 == dot_count
+                && seal_text.is_none()
+                && yinshou_seal_text.is_none()
+                && zizhang_seal_text.is_none()
+                && yajiao_seal_text.is_none();
             let d_args = json!({
                 "layer_id": layer_id,
                 "brush": "maobi-langhao",
@@ -3200,7 +3234,10 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             "style": "zhuwen",
             "shape": "oval",
             "seed": seed.wrapping_add(66),
-            "wait_for_render": seal_text.is_none() && wait_for_render,
+            "wait_for_render": seal_text.is_none()
+                && zizhang_seal_text.is_none()
+                && yajiao_seal_text.is_none()
+                && wait_for_render,
             "preview": false
         });
         let yres = super::tools_chinese_ink_ext::write_stamp_seal(ctx, &y_args)?;
@@ -3240,7 +3277,9 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             "style": sstyle,
             "shape": "square",
             "seed": seed.wrapping_add(88),
-            "wait_for_render": wait_for_render,
+            "wait_for_render": zizhang_seal_text.is_none()
+                && yajiao_seal_text.is_none()
+                && wait_for_render,
             "preview": false
         });
         let sres = super::tools_chinese_ink_ext::write_stamp_seal(ctx, &seal_args)?;
@@ -3251,6 +3290,76 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             "size": ssz,
             "style": sstyle,
             "ok": sres["ok"],
+        }));
+    }
+
+    // 6. V7.4 可选字章（朱文方印，与名章白文组成传统“一白一朱”联珠双印）
+    let mut zizhang_seal_applied: Option<Value> = None;
+    if let Some(ztext) = zizhang_seal_text.as_deref() {
+        let chosen_slot = plan.seal_slots.iter().find(|s| s.role == "zizhang");
+        let (zx, zy, zsz) = chosen_slot
+            .map(|s| (s.center_x, s.center_y, s.size_px))
+            .unwrap_or((
+                canvas_w * 0.14,
+                canvas_h * 0.88,
+                (canvas_w * 0.062).clamp(24.0, 92.0),
+            ));
+        let z_args = json!({
+            "layer_id": layer_id,
+            "text": ztext,
+            "x": zx,
+            "y": zy,
+            "size": zsz.clamp(24.0, 256.0),
+            "style": "zhuwen",
+            "shape": "square",
+            "seed": seed.wrapping_add(108),
+            "wait_for_render": yajiao_seal_text.is_none() && wait_for_render,
+            "preview": false
+        });
+        let zres = super::tools_chinese_ink_ext::write_stamp_seal(ctx, &z_args)?;
+        zizhang_seal_applied = Some(json!({
+            "text": ztext,
+            "x": zx,
+            "y": zy,
+            "size": zsz,
+            "style": "zhuwen",
+            "shape": "square",
+            "ok": zres["ok"],
+        }));
+    }
+
+    // 7. V7.4 可选右下角压角章（朱文方印）
+    let mut yajiao_seal_applied: Option<Value> = None;
+    if let Some(atext) = yajiao_seal_text.as_deref() {
+        let chosen_slot = plan.seal_slots.iter().find(|s| s.role == "yajiao");
+        let (ax, ay, asz) = chosen_slot
+            .map(|s| (s.center_x, s.center_y, s.size_px))
+            .unwrap_or((
+                canvas_w * 0.90,
+                canvas_h * 0.90,
+                (canvas_w * 0.060).clamp(24.0, 88.0),
+            ));
+        let a_args = json!({
+            "layer_id": layer_id,
+            "text": atext,
+            "x": ax,
+            "y": ay,
+            "size": asz.clamp(24.0, 256.0),
+            "style": "zhuwen",
+            "shape": "square",
+            "seed": seed.wrapping_add(128),
+            "wait_for_render": wait_for_render,
+            "preview": false
+        });
+        let ares = super::tools_chinese_ink_ext::write_stamp_seal(ctx, &a_args)?;
+        yajiao_seal_applied = Some(json!({
+            "text": atext,
+            "x": ax,
+            "y": ay,
+            "size": asz,
+            "style": "zhuwen",
+            "shape": "square",
+            "ok": ares["ok"],
         }));
     }
 
@@ -3283,6 +3392,12 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     }
     if let Some(s) = seal_applied {
         out["seal_applied"] = s;
+    }
+    if let Some(zs) = zizhang_seal_applied {
+        out["zizhang_seal_applied"] = zs;
+    }
+    if let Some(ya) = yajiao_seal_applied {
+        out["yajiao_seal_applied"] = ya;
     }
     if include_plan {
         out["plan"] = json!(plan);

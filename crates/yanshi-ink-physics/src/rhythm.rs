@@ -252,8 +252,9 @@ pub fn plan_calligraphy_dip_schedule(
     let is_zhangmo = preset.ink_glue == "zhangmo";
     // V7.3 依据毫性蓄水量与书体决定每蘸续航字数（每 2~4 字补蘸，避免实测第 3~5 字过淡失形）
     let base_cycle: usize = match preset.style.as_str() {
-        "shoujin" | "yanti" | "outi" | "liuti" | "zhaoti" | "lishu" | "zhuanshu" | "kaishu" => 2,
-        "erwang" | "mi_fu" | "su_shi" | "zheng_banqiao" => 3,
+        "shoujin" | "yanti" | "outi" | "liuti" | "zhaoti" | "chu_suiliang" | "lishu"
+        | "cao_quan" | "zhuanshu" | "deng_shiru" | "kaishu" => 2,
+        "erwang" | "mi_fu" | "su_shi" | "huang_tingjian" | "zheng_banqiao" => 3,
         "wangduo" | "kuangcao" => 4,
         _ => ((2.4 * cap_mul).round() as usize).clamp(2, 4),
     };

@@ -4317,3 +4317,45 @@ fn v73_dual_seals_zhudian_qiansi_tuning_and_new_masters() {
         "狂草默认应生成柔和枯润的跨字游丝"
     );
 }
+
+#[test]
+fn v74_four_seals_ritual_colophon_auto_xingshu_and_new_masters() {
+    let (mut ws, doc_id) = setup_doc(640, 800, json!({"r": 248, "g": 244, "b": 234, "a": 255}));
+    let layer_id = "L_v74_four_seals";
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": layer_id, "name": "V74FourSeals", "paper_type": "xuan_semi" }),
+    )
+    .expect("create layer");
+
+    let res = call_tool(
+        &mut ws,
+        &doc_id,
+        "write_calligraphy",
+        &json!({
+            "layer_id": layer_id,
+            "text": "松风阁",
+            "script": "xingshu",
+            "master": "huang_tingjian",
+            "format": "scroll",
+            "colophon_text": "山谷题",
+            "yinshou_seal_text": "涪翁",
+            "seal_text": "庭坚",
+            "zizhang_seal_text": "鲁直",
+            "yajiao_seal_text": "清赏",
+            "wait_for_render": true
+        }),
+    )
+    .expect("v74 huang_tingjian four seals");
+    assert_eq!(res["ok"], json!(true));
+    assert_eq!(res["master"], json!("huang_tingjian"));
+    assert_eq!(res["yinshou_seal_applied"]["ok"], json!(true));
+    assert_eq!(res["seal_applied"]["ok"], json!(true));
+    assert_eq!(res["zizhang_seal_applied"]["ok"], json!(true));
+    assert_eq!(res["zizhang_seal_applied"]["style"], json!("zhuwen"));
+    assert_eq!(res["yajiao_seal_applied"]["ok"], json!(true));
+    assert_eq!(res["yajiao_seal_applied"]["style"], json!("zhuwen"));
+    assert!(res["total_ink_footprint_pixels"].as_u64().unwrap_or(0) > 400);
+}

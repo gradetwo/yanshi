@@ -565,6 +565,11 @@ impl WasmInkWorld {
                 .get("colophon_text")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned),
+            colophon_script: v
+                .get("colophon_script")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(ToOwned::to_owned),
             enable_inter_char_qiansi: v.get("enable_inter_char_qiansi").and_then(Value::as_bool),
             blend_masters: v.get("blend_masters").and_then(Value::as_array).map(|arr| {
                 arr.iter()

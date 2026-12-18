@@ -1321,6 +1321,270 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
                 "结字：左低右高扛肩（+6.2°）、重心沉稳、大小疏密跌宕".into(),
             ],
         },
+        "huang_tingjian" | "huang" | "shangu" | "黄庭坚" | "山谷" => MasterStyleDNA {
+            id: "huang_tingjian".into(),
+            display_name: "黄庭坚（行书·松风阁）".into(),
+            script: "xingshu".into(),
+            temperament: Temperament {
+                bei_tie_bias: -0.30,
+                center_of_gravity_y: 0.48,
+                axis_slant_deg: 4.2,
+                palace_tension: -0.74,
+                vibe: "长枪大戟、中宫紧结、荡漾奇崛".into(),
+            },
+            brushwork: BrushworkHabits {
+                default_entry: "cangfeng".into(),
+                default_exit: "huifeng".into(),
+                default_edge: "zhongfeng".into(),
+                corner_style: "round".into(),
+                press_lift_amp: 0.86,
+                tempo_scale: 0.96,
+                pause_emphasis: 1.28,
+                ligature_tendency: 0.64,
+                dry_contrast: 0.36,
+                signature_moves: SignatureMoves {
+                    heng_entry_hook: 0.38,
+                    na_wave_exaggeration: 0.92,
+                    gou_kick_angle_deg: -118.0,
+                    gou_size_ratio: 1.22,
+                    pie_curvature: 0.42,
+                    dian_shape: "droplet_taper".into(),
+                },
+            },
+            stroke_metrics: StrokeMetrics {
+                heng_tilt_deg: 6.8,
+                heng_weight: 0.82,
+                shu_weight: 1.08,
+                shu_bow_curvature: -0.10,
+                primary_stretch: 1.38,
+                secondary_simplify: 0.82,
+                stroke_gap_bias: -0.06,
+            },
+            structure: StructureRules {
+                aspect_ratio: 1.10,
+                lr_balance: 0.22,
+                tb_stagger_x: 0.12,
+                spacing_evenness: 0.64,
+                vertical_parallelism: 0.56,
+            },
+            composition: CompositionHabits {
+                col_sway_amp: 0.14,
+                char_scale_variance: 0.16,
+                grouping_enabled: true,
+                dip_interval_chars: 3,
+            },
+            default_material: MaterialRig {
+                brush_name: "maobi-langhao".into(),
+                paper_kind: "xuan_semi".into(),
+                ink_glue: "songyan".into(),
+                water_load: 0.52,
+                tip_ink: 0.94,
+                belly_ink: 0.66,
+            },
+            style_brief: vec![
+                "取法：中宫极紧、四面辐射，长横撇捺如长枪大戟".into(),
+                "笔法：藏锋颤笔行进、提按起伏一波三折、擒纵有度".into(),
+                "结字：欹侧险绝、主笔极度伸展（1.38x）、副笔收束紧凑".into(),
+            ],
+        },
+        "chu_suiliang" | "chu" | "chuti" | "褚遂良" | "褚体" => MasterStyleDNA {
+            id: "chu_suiliang".into(),
+            display_name: "褚遂良（褚楷·雁塔圣教序）".into(),
+            script: "kaishu".into(),
+            temperament: Temperament {
+                bei_tie_bias: -0.22,
+                center_of_gravity_y: 0.46,
+                axis_slant_deg: 1.6,
+                palace_tension: -0.42,
+                vibe: "婀娜刚健、瘦劲婉转、空灵舒朗".into(),
+            },
+            brushwork: BrushworkHabits {
+                default_entry: "lufeng".into(),
+                default_exit: "huifeng".into(),
+                default_edge: "zhongfeng".into(),
+                corner_style: "round".into(),
+                press_lift_amp: 0.82,
+                tempo_scale: 0.98,
+                pause_emphasis: 1.16,
+                ligature_tendency: 0.26,
+                dry_contrast: 0.14,
+                signature_moves: SignatureMoves {
+                    heng_entry_hook: 0.42,
+                    na_wave_exaggeration: 0.72,
+                    gou_kick_angle_deg: -136.0,
+                    gou_size_ratio: 1.02,
+                    pie_curvature: 0.36,
+                    dian_shape: "droplet_taper".into(),
+                },
+            },
+            stroke_metrics: StrokeMetrics {
+                heng_tilt_deg: 4.4,
+                heng_weight: 0.72,
+                shu_weight: 0.96,
+                shu_bow_curvature: 0.16,
+                primary_stretch: 1.20,
+                secondary_simplify: 0.88,
+                stroke_gap_bias: 0.05,
+            },
+            structure: StructureRules {
+                aspect_ratio: 1.06,
+                lr_balance: 0.14,
+                tb_stagger_x: 0.02,
+                spacing_evenness: 0.88,
+                vertical_parallelism: 0.80,
+            },
+            composition: CompositionHabits {
+                col_sway_amp: 0.03,
+                char_scale_variance: 0.06,
+                grouping_enabled: false,
+                dip_interval_chars: 2,
+            },
+            default_material: MaterialRig {
+                brush_name: "maobi-jianhao".into(),
+                paper_kind: "xuan_semi".into(),
+                ink_glue: "youyan".into(),
+                water_load: 0.48,
+                tip_ink: 0.94,
+                belly_ink: 0.64,
+            },
+            style_brief: vec![
+                "取法：外柔内刚、如瑶台青琐，空灵疏朗而骨气清劲".into(),
+                "笔法：露锋轻入、中段提细、转折提笔暗过、捺脚波磔舒展".into(),
+                "结字：横细微拱、字内留白清雅、长撇弧度婀娜".into(),
+            ],
+        },
+        "deng_shiru" | "deng" | "wanbai" | "邓石如" | "完白山人" => MasterStyleDNA {
+            id: "deng_shiru".into(),
+            display_name: "邓石如（小篆·白氏草堂记）".into(),
+            script: "zhuanshu".into(),
+            temperament: Temperament {
+                bei_tie_bias: 0.62,
+                center_of_gravity_y: 0.42,
+                axis_slant_deg: 0.0,
+                palace_tension: 0.12,
+                vibe: "以隶入篆、圆劲浑厚、疏密对比强烈".into(),
+            },
+            brushwork: BrushworkHabits {
+                default_entry: "cangfeng".into(),
+                default_exit: "huifeng".into(),
+                default_edge: "zhongfeng".into(),
+                corner_style: "round".into(),
+                press_lift_amp: 0.34,
+                tempo_scale: 0.70,
+                pause_emphasis: 1.38,
+                ligature_tendency: 0.0,
+                dry_contrast: 0.12,
+                signature_moves: SignatureMoves {
+                    heng_entry_hook: 0.08,
+                    na_wave_exaggeration: 0.0,
+                    gou_kick_angle_deg: -90.0,
+                    gou_size_ratio: 0.0,
+                    pie_curvature: 0.10,
+                    dian_shape: "round_thick".into(),
+                },
+            },
+            stroke_metrics: StrokeMetrics {
+                heng_tilt_deg: 0.0,
+                heng_weight: 1.06,
+                shu_weight: 1.08,
+                shu_bow_curvature: 0.06,
+                primary_stretch: 1.06,
+                secondary_simplify: 0.98,
+                stroke_gap_bias: 0.04,
+            },
+            structure: StructureRules {
+                aspect_ratio: 1.32,
+                lr_balance: 0.0,
+                tb_stagger_x: 0.0,
+                spacing_evenness: 0.94,
+                vertical_parallelism: 0.95,
+            },
+            composition: CompositionHabits {
+                col_sway_amp: 0.01,
+                char_scale_variance: 0.03,
+                grouping_enabled: false,
+                dip_interval_chars: 2,
+            },
+            default_material: MaterialRig {
+                brush_name: "maobi-yanghao-wash".into(),
+                paper_kind: "xuan_semi".into(),
+                ink_glue: "songyan".into(),
+                water_load: 0.50,
+                tip_ink: 0.95,
+                belly_ink: 0.74,
+            },
+            style_brief: vec![
+                "取法：书从印入、以隶笔写小篆，打破铁线刻板而显笔墨血肉".into(),
+                "笔法：逆锋起笔微方、中锋浑厚圆转、行笔沉着迟涩".into(),
+                "结字：修长挺拔（1.32x）、上密下疏、计白当黑".into(),
+            ],
+        },
+        "cao_quan" | "caoquan" | "曹全碑" | "曹全" => MasterStyleDNA {
+            id: "cao_quan".into(),
+            display_name: "《曹全碑》（汉隶秀逸派）".into(),
+            script: "lishu".into(),
+            temperament: Temperament {
+                bei_tie_bias: 0.40,
+                center_of_gravity_y: 0.50,
+                axis_slant_deg: 0.0,
+                palace_tension: 0.36,
+                vibe: "秀逸飘洒、圆润舒展、波磔飞扬".into(),
+            },
+            brushwork: BrushworkHabits {
+                default_entry: "cangfeng".into(),
+                default_exit: "yanwei".into(),
+                default_edge: "zhongfeng".into(),
+                corner_style: "round".into(),
+                press_lift_amp: 0.80,
+                tempo_scale: 0.84,
+                pause_emphasis: 1.24,
+                ligature_tendency: 0.04,
+                dry_contrast: 0.14,
+                signature_moves: SignatureMoves {
+                    heng_entry_hook: 0.45,
+                    na_wave_exaggeration: 1.25,
+                    gou_kick_angle_deg: -110.0,
+                    gou_size_ratio: 0.55,
+                    pie_curvature: 0.32,
+                    dian_shape: "round_thick".into(),
+                },
+            },
+            stroke_metrics: StrokeMetrics {
+                heng_tilt_deg: -0.4,
+                heng_weight: 0.94,
+                shu_weight: 0.88,
+                shu_bow_curvature: 0.10,
+                primary_stretch: 1.28,
+                secondary_simplify: 0.92,
+                stroke_gap_bias: 0.06,
+            },
+            structure: StructureRules {
+                aspect_ratio: 0.74,
+                lr_balance: 0.06,
+                tb_stagger_x: 0.0,
+                spacing_evenness: 0.92,
+                vertical_parallelism: 0.86,
+            },
+            composition: CompositionHabits {
+                col_sway_amp: 0.02,
+                char_scale_variance: 0.05,
+                grouping_enabled: false,
+                dip_interval_chars: 2,
+            },
+            default_material: MaterialRig {
+                brush_name: "maobi-yanghao-wash".into(),
+                paper_kind: "xuan_semi".into(),
+                ink_glue: "songyan".into(),
+                water_load: 0.52,
+                tip_ink: 0.94,
+                belly_ink: 0.72,
+            },
+            style_brief: vec![
+                "取法：汉隶秀美巅峰，字形扁方舒展（0.74x）、外拓开张".into(),
+                "笔法：圆笔为主、蚕头圆润、雁尾波磔长扬飞动（1.25x）".into(),
+                "结字：横平竖直、燕不双飞、左右舒展飘逸".into(),
+            ],
+        },
         _ => MasterStyleDNA {
             id: "kaishu".into(),
             display_name: "标准楷书".into(),
@@ -1397,13 +1661,17 @@ pub fn list_master_style_dnas() -> Vec<MasterStyleDNA> {
         ("kaishu", Some("outi")),
         ("kaishu", Some("liuti")),
         ("kaishu", Some("zhaoti")),
+        ("kaishu", Some("chu_suiliang")),
         ("kaishu", Some("shoujin")),
         ("xingshu", Some("erwang")),
         ("xingshu", Some("mi_fu")),
         ("xingshu", Some("su_shi")),
+        ("xingshu", Some("huang_tingjian")),
         ("xingshu", Some("wangduo")),
         ("caoshu", Some("kuangcao")),
+        ("lishu", Some("cao_quan")),
         ("lishu", Some("zheng_banqiao")),
+        ("zhuanshu", Some("deng_shiru")),
         ("kaishu", None),
         ("lishu", None),
         ("zhuanshu", None),
@@ -1648,6 +1916,9 @@ pub struct PlanCalligraphyStrokesRequest {
     /// V7.2 可选落款文字（在最左侧生成 0.58x 缩小落款列并规划印章落位）
     #[serde(default)]
     pub colophon_text: Option<String>,
+    /// V7.4 可选落款书体（缺省时：正文为篆书/隶书则自动以行书小字落款，否则沿用正文书体）
+    #[serde(default)]
+    pub colophon_script: Option<String>,
     /// V7.2 是否启用行草跨字行气牵丝（None 时随名家 DNA 自动决定）
     #[serde(default)]
     pub enable_inter_char_qiansi: Option<bool>,
@@ -2466,21 +2737,17 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             .unwrap_or_else(|| (char_sz / 14.0).clamp(3.0, 18.0));
         let base_brush_px = (char_sz * 0.088).clamp(3.5, 42.0);
 
+        let has_rot = cbox.angle_deg.abs() > 0.01;
+        let (rot_cos, rot_sin, box_cx, box_cy) = if has_rot {
+            let (rs, rc) = cbox.angle_deg.to_radians().sin_cos();
+            (rc, rs, cbox.x + cbox.w * 0.5, cbox.y + cbox.h * 0.5)
+        } else {
+            (1.0f32, 0.0f32, 0.0f32, 0.0f32)
+        };
         let mut planned_strokes: Vec<PlannedStroke> = Vec::with_capacity(morphed.len());
         for (si, norm_pts) in morphed.iter().enumerate() {
             let kind = kinds[si];
             let is_primary = si == primary_idx;
-            let (rot_cos, rot_sin, box_cx, box_cy) = if cbox.angle_deg.abs() > 0.01 {
-                let r = cbox.angle_deg.to_radians();
-                (
-                    r.cos(),
-                    r.sin(),
-                    cbox.x + cbox.w * 0.5,
-                    cbox.y + cbox.h * 0.5,
-                )
-            } else {
-                (1.0f32, 0.0f32, 0.0f32, 0.0f32)
-            };
             let pts_px: Vec<[f32; 2]> = norm_pts
                 .iter()
                 .map(|p| {
@@ -2542,18 +2809,34 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 _ => dna.brushwork.default_exit.clone(),
             };
 
-            let qiansi_from_prev = si > 0 && dna.brushwork.ligature_tendency >= 0.55;
-            // V7.3 字内连笔牵丝游丝轨迹（高连带倾向书体且相邻两笔间距适中时合成 5 点轻提枯润游丝）
+            // V7.4 行书字内牵丝严格限距：仅在相邻笔画收起笔间距短（< 0.34*字宽；狂草放宽至 0.46）时触发，杜绝“月/九/岁”长斜线闭合三角
+            let max_intra_qiansi_dist = if script == "caoshu" || dna.id == "kuangcao" {
+                char_sz * 0.46
+            } else {
+                char_sz * 0.34
+            };
+            let prev_gap_opt = if si > 0 && dna.brushwork.ligature_tendency >= 0.55 {
+                planned_strokes
+                    .last()
+                    .and_then(|s| s.points.last())
+                    .zip(pts_3d.first())
+                    .map(|(a, b)| {
+                        let dx = b.x - a.x;
+                        let dy = b.y - a.y;
+                        (a, dx, dy, (dx * dx + dy * dy).sqrt())
+                    })
+            } else {
+                None
+            };
+            let qiansi_from_prev = prev_gap_opt
+                .map(|(_, _, _, dist)| dist > 2.5 && dist < max_intra_qiansi_dist)
+                .unwrap_or(false);
             let mut qiansi_bridge_from_prev = Vec::new();
-            if qiansi_from_prev && dna.brushwork.ligature_tendency >= 0.70 {
-                if let (Some(prev_end), Some(cur_start)) = (
-                    planned_strokes.last().and_then(|s| s.points.last()),
-                    pts_3d.first(),
-                ) {
-                    let dx = cur_start.x - prev_end.x;
-                    let dy = cur_start.y - prev_end.y;
-                    let dist = (dx * dx + dy * dy).sqrt();
-                    if dist > 3.5 && dist < char_sz * 0.52 {
+            if qiansi_from_prev && dna.brushwork.ligature_tendency >= 0.72 {
+                if let Some((prev_end, dx, dy, dist)) = prev_gap_opt {
+                    let is_long_return_diag =
+                        script != "caoshu" && dy < -char_sz * 0.22 && dx < -char_sz * 0.18;
+                    if dist > 3.5 && dist < max_intra_qiansi_dist && !is_long_return_diag {
                         let steps = 4usize;
                         for k in 0..=steps {
                             let u = k as f32 / steps as f32;
@@ -2563,14 +2846,14 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                             qiansi_bridge_from_prev.push(PlannedStrokePoint {
                                 x: (px * 100.0).round() / 100.0,
                                 y: (py * 100.0).round() / 100.0,
-                                z: (0.82 + 0.12 * arc).clamp(0.76, 0.96),
-                                pressure: (0.10 - 0.05 * arc).clamp(0.04, 0.13),
+                                z: (0.84 + 0.10 * arc).clamp(0.78, 0.96),
+                                pressure: (0.09 - 0.045 * arc).clamp(0.04, 0.12),
                                 tilt_x: 0.0,
                                 tilt_y: 0.0,
                                 roll_deg: prev_end.roll_deg,
-                                speed_px_s: 390.0,
+                                speed_px_s: 400.0,
                                 dwell_ms: 0.0,
-                                time_ms: ((prev_end.time_ms + 20.0 * u) * 10.0).round() / 10.0,
+                                time_ms: ((prev_end.time_ms + 18.0 * u) * 10.0).round() / 10.0,
                             });
                         }
                     }
@@ -2688,7 +2971,28 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         };
     }
 
-    // V7.2 落款列单字 3D 骨架规划（使用缩小字框与行书/原体）
+    // V7.4 落款列单字 3D 骨架规划：篆/隶正文默认以行书小字落款（传统“篆隶正文+行书落款”法度），并支持折扇径向旋转
+    let (colo_script, colo_dna): (String, MasterStyleDNA) = if let Some(cs) = req
+        .colophon_script
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let lower = cs.to_ascii_lowercase();
+        let d = if lower == "xingshu" {
+            resolve_master_style_dna("xingshu", Some("erwang"))
+        } else {
+            resolve_master_style_dna(&lower, None)
+        };
+        (lower, d)
+    } else if script == "zhuanshu" || script == "lishu" {
+        (
+            "xingshu".to_string(),
+            resolve_master_style_dna("xingshu", Some("erwang")),
+        )
+    } else {
+        (script.clone(), dna.clone())
+    };
     let mut colophon_characters = Vec::with_capacity(colophon_boxes.len());
     for (ci, cbox) in colophon_boxes.iter().enumerate() {
         let Some(ch) = cbox.char.chars().next() else {
@@ -2701,7 +3005,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         let init_kinds: Vec<StrokeKind> = rec.strokes.iter().map(|s| classify_stroke(s)).collect();
         let topo = crate::script_topology::apply_script_topology(
             ch,
-            &script,
+            &colo_script,
             &rec.strokes,
             &rec.comp_slots,
             &init_kinds,
@@ -2722,24 +3026,41 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             rec.structure_kind,
             &kinds,
             p_idx,
-            &dna,
-            &script,
+            &colo_dna,
+            &colo_script,
         );
         let csz = cbox.w.max(cbox.h).max(16.0);
         let cstep = (csz / 12.0).clamp(2.5, 14.0);
         let cbrush = (csz * 0.085).clamp(2.8, 28.0);
+        let c_has_rot = cbox.angle_deg.abs() > 0.01;
+        let (c_rc, c_rs, c_cx, c_cy) = if c_has_rot {
+            let (rs, rc) = cbox.angle_deg.to_radians().sin_cos();
+            (rc, rs, cbox.x + cbox.w * 0.5, cbox.y + cbox.h * 0.5)
+        } else {
+            (1.0f32, 0.0f32, 0.0f32, 0.0f32)
+        };
         let mut cstrokes = Vec::with_capacity(morphed.len());
         for (si, norm_pts) in morphed.iter().enumerate() {
             let pts_px: Vec<[f32; 2]> = norm_pts
                 .iter()
-                .map(|p| [cbox.x + p[0] * cbox.w, cbox.y + p[1] * cbox.h])
+                .map(|p| {
+                    let gx = cbox.x + p[0] * cbox.w;
+                    let gy = cbox.y + p[1] * cbox.h;
+                    if c_has_rot {
+                        let dx = gx - c_cx;
+                        let dy = gy - c_cy;
+                        [c_cx + dx * c_rc - dy * c_rs, c_cy + dx * c_rs + dy * c_rc]
+                    } else {
+                        [gx, gy]
+                    }
+                })
                 .collect();
             let s0 = cursor_time_ms;
             let (pts_3d, s1) = synthesize_3d_stroke(
                 &pts_px,
                 kinds[si],
                 si == p_idx,
-                &dna,
+                &colo_dna,
                 &practice_mode,
                 csz,
                 cstep,
