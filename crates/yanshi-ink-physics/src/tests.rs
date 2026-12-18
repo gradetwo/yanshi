@@ -5303,3 +5303,82 @@ fn v53_jimo_breathable_dark_layering() {
         "V5.3 积墨应呈现纸谷沉黑、纸脊透亮的肌理层次：valley={valley_mean:.3}, crest={crest_mean:.3}"
     );
 }
+
+#[test]
+fn v54_sumo_core_halo_separation() {
+    let pts = [
+        StrokeSamplePoint {
+            x: 50.0,
+            y: 100.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 150.0,
+            y: 100.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+    ];
+    let run_glue = |glue: crate::InkGlueKind| -> (f64, f64, f64) {
+        let mut world = InkPhysicsWorld::new(5401, 200, 200);
+        world.apply_stroke(&InkStrokeRequest {
+            layer_id: "ink",
+            atom_seq: 1,
+            brush_name: "maobi-shuimo",
+            size_px: 20.0,
+            points: &pts,
+            fallback_tip_rgb: [16, 16, 18],
+            fallback_belly_rgb: [22, 22, 26],
+            fallback_tip_ink: 0.88,
+            fallback_belly_ink: 0.80,
+            fallback_water: 0.68,
+            paper_kind: XuanPaperKind::XuanRaw,
+            ink_glue: glue,
+            evolve_steps: 9,
+            ..Default::default()
+        });
+        let layer = world.layer("ink").expect("ink layer");
+        let roi = PixelRect {
+            x0: 70,
+            y0: 55,
+            x1: 130,
+            y1: 145,
+        };
+        let rgba = layer.render_rect_transparent_rgba(roi, 200, 200);
+        let rw = roi.width();
+        let row_mean_a = |y_doc: i32| -> f64 {
+            let ly = (y_doc - roi.y0) as usize;
+            (0..rw)
+                .map(|lx| f64::from(rgba[(ly * rw + lx) * 4 + 3]) / 255.0)
+                .sum::<f64>()
+                / rw as f64
+        };
+        let core_a = row_mean_a(100);
+        let halo_a = (row_mean_a(88) + row_mean_a(112)) * 0.5;
+        let outer_w: f64 = [84, 85, 86, 114, 115, 116]
+            .iter()
+            .map(|&y| {
+                let coord = crate::tile_field::TileCoord::from_pixel(100, y);
+                let tidx = crate::tile_field::TileCoord::local_index(100, y);
+                f64::from(
+                    layer
+                        .fluid_tiles
+                        .get(coord)
+                        .map_or(0.0f32, |ft| ft.water[tidx]),
+                )
+            })
+            .sum::<f64>()
+            / 6.0;
+        (core_a, halo_a, outer_w)
+    };
+    let (sumo_core, sumo_halo, sumo_w) = run_glue(crate::InkGlueKind::SuMo);
+    let (youyan_core, youyan_halo, youyan_w) = run_glue(crate::InkGlueKind::YouYan);
+    // 宿墨（SuMo）相比油烟（YouYan）：外围清水外渗更充沛，且墨心/外晕反差比更大（脱胶分水）
+    let sumo_ratio = sumo_core / sumo_halo.max(0.01);
+    let youyan_ratio = youyan_core / youyan_halo.max(0.01);
+    assert!(
+        sumo_core > 0.35 && sumo_ratio > youyan_ratio * 1.10 && sumo_w >= youyan_w * 0.95,
+        "V5.4 宿墨应呈现更强墨心/清晕分水反差：sumo=(core={sumo_core:.3}, halo={sumo_halo:.3}, ratio={sumo_ratio:.2}, outer_w={sumo_w:.3}), youyan=(core={youyan_core:.3}, halo={youyan_halo:.3}, ratio={youyan_ratio:.2}, outer_w={youyan_w:.3})"
+    );
+}

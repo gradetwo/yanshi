@@ -478,6 +478,33 @@ impl LayerXuanState {
                 premul_b: Vec::new(),
             };
         }
+        let tx0 = r.x0.div_euclid(TILE_SIZE as i32);
+        let tx1 = (r.x1 - 1).div_euclid(TILE_SIZE as i32);
+        let ty0 = r.y0.div_euclid(TILE_SIZE as i32);
+        let ty1 = (r.y1 - 1).div_euclid(TILE_SIZE as i32);
+
+        // V5.4 性能优化：若目标矩形内无任何已有墨迹瓦片，直接零分配返回空快照，同时让后续 delta 渲染走极速无快照分支
+        let mut any_tile = false;
+        'probe: for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                let coord = TileCoord::new(tx, ty);
+                if self.fixture_tiles.get(coord).is_some() || self.fluid_tiles.get(coord).is_some()
+                {
+                    any_tile = true;
+                    break 'probe;
+                }
+            }
+        }
+        if !any_tile {
+            return LayerPreStrokeSnapshot {
+                rect: PixelRect::empty(),
+                total_m: Vec::new(),
+                premul_r: Vec::new(),
+                premul_g: Vec::new(),
+                premul_b: Vec::new(),
+            };
+        }
+
         let w = r.width();
         let h = r.height();
         let len = w * h;
@@ -485,11 +512,6 @@ impl LayerXuanState {
         let mut premul_r = vec![0.0f32; len];
         let mut premul_g = vec![0.0f32; len];
         let mut premul_b = vec![0.0f32; len];
-
-        let tx0 = r.x0.div_euclid(TILE_SIZE as i32);
-        let tx1 = (r.x1 - 1).div_euclid(TILE_SIZE as i32);
-        let ty0 = r.y0.div_euclid(TILE_SIZE as i32);
-        let ty1 = (r.y1 - 1).div_euclid(TILE_SIZE as i32);
 
         for ty in ty0..=ty1 {
             for tx in tx0..=tx1 {
@@ -505,41 +527,80 @@ impl LayerXuanState {
                 let lx1 = (r.x1 - ox).min(TILE_SIZE as i32) as usize;
                 let ly1 = (r.y1 - oy).min(TILE_SIZE as i32) as usize;
 
-                for ly in ly0..ly1 {
-                    let py = (oy + ly as i32 - r.y0) as usize;
-                    let row_tile = ly * TILE_SIZE;
-                    let row_out = py * w;
-                    for lx in lx0..lx1 {
-                        let tidx = row_tile + lx;
-                        let mut m_sum = 0.0f32;
-                        let (mut sr, mut sg, mut sb) = (0.0f32, 0.0f32, 0.0f32);
-                        if let Some(ft) = fix {
-                            if ft.mass_q[tidx] > 0 {
-                                let m = ft.mass(tidx);
-                                m_sum += m;
-                                sr += ft.pigment_r_f32(tidx) * m;
-                                sg += ft.pigment_g_f32(tidx) * m;
-                                sb += ft.pigment_b_f32(tidx) * m;
+                match (fix, flu) {
+                    (Some(ft), Some(fl)) => {
+                        for ly in ly0..ly1 {
+                            let py = (oy + ly as i32 - r.y0) as usize;
+                            let row_tile = ly * TILE_SIZE;
+                            let row_out = py * w;
+                            for lx in lx0..lx1 {
+                                let tidx = row_tile + lx;
+                                let mut m_sum = 0.0f32;
+                                let (mut sr, mut sg, mut sb) = (0.0f32, 0.0f32, 0.0f32);
+                                if ft.mass_q[tidx] > 0 {
+                                    let m = ft.mass(tidx);
+                                    m_sum += m;
+                                    sr += ft.pigment_r_f32(tidx) * m;
+                                    sg += ft.pigment_g_f32(tidx) * m;
+                                    sb += ft.pigment_b_f32(tidx) * m;
+                                }
+                                let fm = fl.pigment_mass[tidx];
+                                if fm > 1e-4 {
+                                    m_sum += fm;
+                                    sr += fl.pigment_r[tidx] * fm;
+                                    sg += fl.pigment_g[tidx] * fm;
+                                    sb += fl.pigment_b[tidx] * fm;
+                                }
+                                if m_sum > 1e-4 {
+                                    let oidx = row_out + (ox + lx as i32 - r.x0) as usize;
+                                    total_m[oidx] = m_sum;
+                                    premul_r[oidx] = sr;
+                                    premul_g[oidx] = sg;
+                                    premul_b[oidx] = sb;
+                                }
                             }
-                        }
-                        if let Some(fl) = flu {
-                            let m = fl.pigment_mass[tidx];
-                            if m > 1e-4 {
-                                m_sum += m;
-                                sr += fl.pigment_r[tidx] * m;
-                                sg += fl.pigment_g[tidx] * m;
-                                sb += fl.pigment_b[tidx] * m;
-                            }
-                        }
-                        if m_sum > 1e-4 {
-                            let px = (ox + lx as i32 - r.x0) as usize;
-                            let oidx = row_out + px;
-                            total_m[oidx] = m_sum;
-                            premul_r[oidx] = sr;
-                            premul_g[oidx] = sg;
-                            premul_b[oidx] = sb;
                         }
                     }
+                    (Some(ft), None) => {
+                        for ly in ly0..ly1 {
+                            let py = (oy + ly as i32 - r.y0) as usize;
+                            let row_tile = ly * TILE_SIZE;
+                            let row_out = py * w;
+                            for lx in lx0..lx1 {
+                                let tidx = row_tile + lx;
+                                if ft.mass_q[tidx] == 0 {
+                                    continue;
+                                }
+                                let m = ft.mass(tidx);
+                                if m > 1e-4 {
+                                    let oidx = row_out + (ox + lx as i32 - r.x0) as usize;
+                                    total_m[oidx] = m;
+                                    premul_r[oidx] = ft.pigment_r_f32(tidx) * m;
+                                    premul_g[oidx] = ft.pigment_g_f32(tidx) * m;
+                                    premul_b[oidx] = ft.pigment_b_f32(tidx) * m;
+                                }
+                            }
+                        }
+                    }
+                    (None, Some(fl)) => {
+                        for ly in ly0..ly1 {
+                            let py = (oy + ly as i32 - r.y0) as usize;
+                            let row_tile = ly * TILE_SIZE;
+                            let row_out = py * w;
+                            for lx in lx0..lx1 {
+                                let tidx = row_tile + lx;
+                                let m = fl.pigment_mass[tidx];
+                                if m > 1e-4 {
+                                    let oidx = row_out + (ox + lx as i32 - r.x0) as usize;
+                                    total_m[oidx] = m;
+                                    premul_r[oidx] = fl.pigment_r[tidx] * m;
+                                    premul_g[oidx] = fl.pigment_g[tidx] * m;
+                                    premul_b[oidx] = fl.pigment_b[tidx] * m;
+                                }
+                            }
+                        }
+                    }
+                    (None, None) => {}
                 }
             }
         }

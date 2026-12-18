@@ -1731,11 +1731,14 @@ pub fn rasterize_stroke_buffer(
                     } else {
                         1.0
                     };
-                    // V5.2 飞白笔丝纵向连贯性：干笔快行时沿行笔方向保持丝缕轨迹连贯，避免散点化噪点
+                    // V5.2 & V5.4 飞白笔丝纵向连贯性（零三角函数 Hermite 周期波，消除干笔逐像素 sinf/cosf）
                     let strand_coh = if is_dry_zone && dryness > 0.25 && !sym_wash {
-                        let track_phase = lat_n * (eff_tufts_f * 1.15)
-                            + libm::sinf(cur_travel * 0.035 + lat_n * 1.7) * 0.45;
-                        let track = 0.5 + 0.5 * libm::cosf(track_phase * core::f32::consts::PI);
+                        let wobble_u = (cur_travel * 0.0056 + lat_n * 0.27).fract().abs();
+                        let wobble = (1.0 - 2.0 * (2.0 * wobble_u - 1.0).abs()) * 0.45;
+                        let track_phase = lat_n * (eff_tufts_f * 1.15) + wobble;
+                        let f = (track_phase * 0.5).fract().abs();
+                        let tri = 1.0 - (2.0 * f - 1.0).abs();
+                        let track = tri * tri * (3.0 - 2.0 * tri);
                         0.72 + 0.28 * track
                     } else {
                         1.0

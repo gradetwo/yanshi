@@ -848,101 +848,286 @@ fn fill_tile_halo(
         }
     }
 
-    let copy_one =
-        |inp: &mut TileHaloInput, hidx: usize, nc: TileCoord, tidx: usize, gx: i32, gy: i32| {
-            if gx < 0 || gy < 0 || gx >= cw || gy >= ch {
-                inp.water[hidx] = 0.0;
-                inp.pigment_mass[hidx] = 0.0;
-                inp.alum[hidx] = 255;
-                inp.has_alum = true;
-                return;
+    // V5.4 性能优化：预取 8 邻域瓦片指针（将每瓦片 ~780 次 HashMap 查询骤降至 <=8 次），
+    // 并对顶/底 64px 连续边使用 copy_from_slice 向量化拷贝。
+    let has_layer_alum = !layer.alum_tiles.is_empty();
+    let fetch_nb = |dx: i32, dy: i32| {
+        let nc = TileCoord::new(coord.tx + dx, coord.ty + dy);
+        let ft = layer.fluid_tiles.get(nc);
+        let at = if has_layer_alum {
+            layer.alum_tiles.get(nc).map(|t| &t.mask)
+        } else {
+            None
+        };
+        let ext = ext_alum.and_then(|m| m.get(&nc));
+        (ft, at, ext)
+    };
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn copy_one_resolved(
+        inp: &mut TileHaloInput,
+        hidx: usize,
+        ft: Option<&InkFluidTile>,
+        at: Option<&[u8; TILE_PIXELS]>,
+        ext: Option<&[u8; TILE_PIXELS]>,
+        tidx: usize,
+        gx: i32,
+        gy: i32,
+        cw: i32,
+        ch: i32,
+    ) {
+        if gx < 0 || gy < 0 || gx >= cw || gy >= ch {
+            inp.water[hidx] = 0.0;
+            inp.pigment_mass[hidx] = 0.0;
+            inp.alum[hidx] = 255;
+            inp.has_alum = true;
+            return;
+        }
+        if let Some(ft) = ft {
+            inp.water[hidx] = ft.water[tidx];
+            inp.pigment_mass[hidx] = ft.pigment_mass[tidx];
+            inp.pigment_r[hidx] = ft.pigment_r[tidx];
+            inp.pigment_g[hidx] = ft.pigment_g[tidx];
+            inp.pigment_b[hidx] = ft.pigment_b[tidx];
+            let gr = ft.granulation[tidx];
+            inp.granulation[hidx] = gr;
+            if gr > 90 {
+                inp.has_mineral = true;
             }
-            if let Some(ft) = layer.fluid_tiles.get(nc) {
-                inp.water[hidx] = ft.water[tidx];
-                inp.pigment_mass[hidx] = ft.pigment_mass[tidx];
-                inp.pigment_r[hidx] = ft.pigment_r[tidx];
-                inp.pigment_g[hidx] = ft.pigment_g[tidx];
-                inp.pigment_b[hidx] = ft.pigment_b[tidx];
-                let gr = ft.granulation[tidx];
-                inp.granulation[hidx] = gr;
-                if gr > 90 {
+            inp.diffusivity[hidx] = ft.diffusivity[tidx];
+            inp.opaque_weight[hidx] = ft.opaque_weight[tidx];
+            let wg = ft.wet_gate_strength[tidx];
+            inp.wet_gate[hidx] = wg;
+            if wg > 0 {
+                inp.has_wet_gate = true;
+            }
+            let eb = ft.edge_barrier[tidx];
+            inp.edge_barrier[hidx] = eb;
+            if eb > 0 {
+                inp.has_barrier = true;
+            }
+        } else {
+            inp.water[hidx] = 0.0;
+            inp.pigment_mass[hidx] = 0.0;
+            inp.granulation[hidx] = 46;
+            inp.diffusivity[hidx] = 158;
+            inp.opaque_weight[hidx] = 0;
+            inp.wet_gate[hidx] = 0;
+            inp.edge_barrier[hidx] = 0;
+        }
+        let mut a = at.map_or(0u8, |m| m[tidx]);
+        if let Some(em) = ext {
+            a = a.max(em[tidx]);
+        }
+        inp.alum[hidx] = a;
+        if a > 0 {
+            inp.has_alum = true;
+        }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn copy_horiz_edge(
+        inp: &mut TileHaloInput,
+        dst_start: usize,
+        src_start: usize,
+        ft: Option<&InkFluidTile>,
+        at: Option<&[u8; TILE_PIXELS]>,
+        ext: Option<&[u8; TILE_PIXELS]>,
+        ox: i32,
+        gy: i32,
+        cw: i32,
+        ch: i32,
+    ) {
+        if gy >= 0 && gy < ch && ox >= 0 && ox + TILE_SIZE as i32 <= cw {
+            if let Some(ft) = ft {
+                inp.water[dst_start..dst_start + TILE_SIZE]
+                    .copy_from_slice(&ft.water[src_start..src_start + TILE_SIZE]);
+                inp.pigment_mass[dst_start..dst_start + TILE_SIZE]
+                    .copy_from_slice(&ft.pigment_mass[src_start..src_start + TILE_SIZE]);
+                inp.pigment_r[dst_start..dst_start + TILE_SIZE]
+                    .copy_from_slice(&ft.pigment_r[src_start..src_start + TILE_SIZE]);
+                inp.pigment_g[dst_start..dst_start + TILE_SIZE]
+                    .copy_from_slice(&ft.pigment_g[src_start..src_start + TILE_SIZE]);
+                inp.pigment_b[dst_start..dst_start + TILE_SIZE]
+                    .copy_from_slice(&ft.pigment_b[src_start..src_start + TILE_SIZE]);
+                inp.granulation[dst_start..dst_start + TILE_SIZE]
+                    .copy_from_slice(&ft.granulation[src_start..src_start + TILE_SIZE]);
+                if ft.max_granulation > 90 {
                     inp.has_mineral = true;
                 }
-                inp.diffusivity[hidx] = ft.diffusivity[tidx];
-                inp.opaque_weight[hidx] = ft.opaque_weight[tidx];
-                let wg = ft.wet_gate_strength[tidx];
-                inp.wet_gate[hidx] = wg;
-                if wg > 0 {
+                inp.diffusivity[dst_start..dst_start + TILE_SIZE]
+                    .copy_from_slice(&ft.diffusivity[src_start..src_start + TILE_SIZE]);
+                inp.opaque_weight[dst_start..dst_start + TILE_SIZE]
+                    .copy_from_slice(&ft.opaque_weight[src_start..src_start + TILE_SIZE]);
+                if ft.max_wet_gate > 0 {
+                    inp.wet_gate[dst_start..dst_start + TILE_SIZE]
+                        .copy_from_slice(&ft.wet_gate_strength[src_start..src_start + TILE_SIZE]);
                     inp.has_wet_gate = true;
+                } else {
+                    inp.wet_gate[dst_start..dst_start + TILE_SIZE].fill(0);
                 }
-                let eb = ft.edge_barrier[tidx];
-                inp.edge_barrier[hidx] = eb;
-                if eb > 0 {
+                if ft.max_barrier > 0 {
+                    inp.edge_barrier[dst_start..dst_start + TILE_SIZE]
+                        .copy_from_slice(&ft.edge_barrier[src_start..src_start + TILE_SIZE]);
                     inp.has_barrier = true;
+                } else {
+                    inp.edge_barrier[dst_start..dst_start + TILE_SIZE].fill(0);
                 }
             } else {
-                inp.water[hidx] = 0.0;
-                inp.pigment_mass[hidx] = 0.0;
-                inp.granulation[hidx] = 46;
-                inp.diffusivity[hidx] = 158;
-                inp.opaque_weight[hidx] = 0;
-                inp.wet_gate[hidx] = 0;
-                inp.edge_barrier[hidx] = 0;
+                inp.water[dst_start..dst_start + TILE_SIZE].fill(0.0);
+                inp.pigment_mass[dst_start..dst_start + TILE_SIZE].fill(0.0);
+                inp.granulation[dst_start..dst_start + TILE_SIZE].fill(46);
+                inp.diffusivity[dst_start..dst_start + TILE_SIZE].fill(158);
+                inp.opaque_weight[dst_start..dst_start + TILE_SIZE].fill(0);
+                inp.wet_gate[dst_start..dst_start + TILE_SIZE].fill(0);
+                inp.edge_barrier[dst_start..dst_start + TILE_SIZE].fill(0);
             }
-            let mut a = layer.alum_tiles.get(nc).map_or(0u8, |at| at.mask[tidx]);
-            if let Some(ext) = ext_alum.and_then(|m| m.get(&nc)) {
-                a = a.max(ext[tidx]);
+            if at.is_none() && ext.is_none() {
+                inp.alum[dst_start..dst_start + TILE_SIZE].fill(0);
+            } else {
+                for lx in 0..TILE_SIZE {
+                    let mut a = at.map_or(0u8, |m| m[src_start + lx]);
+                    if let Some(em) = ext {
+                        a = a.max(em[src_start + lx]);
+                    }
+                    inp.alum[dst_start + lx] = a;
+                    if a > 0 {
+                        inp.has_alum = true;
+                    }
+                }
             }
-            inp.alum[hidx] = a;
-            if a > 0 {
-                inp.has_alum = true;
-            }
-        };
-
-    for hx in 0..HALO_W {
-        let gx = ox + hx as i32 - 1;
-        let (dx, lx) = if hx == 0 {
-            (-1, TILE_SIZE - 1)
-        } else if hx == HALO_W - 1 {
-            (1, 0)
         } else {
-            (0, hx - 1)
-        };
-        copy_one(
-            inp,
-            hx,
-            TileCoord::new(coord.tx + dx, coord.ty - 1),
-            (TILE_SIZE - 1) * TILE_SIZE + lx,
-            gx,
-            oy - 1,
-        );
-        copy_one(
-            inp,
-            (HALO_W - 1) * HALO_W + hx,
-            TileCoord::new(coord.tx + dx, coord.ty + 1),
-            lx,
-            gx,
-            oy + TILE_SIZE as i32,
-        );
+            for lx in 0..TILE_SIZE {
+                copy_one_resolved(
+                    inp,
+                    dst_start + lx,
+                    ft,
+                    at,
+                    ext,
+                    src_start + lx,
+                    ox + lx as i32,
+                    gy,
+                    cw,
+                    ch,
+                );
+            }
+        }
     }
-    for hy in 1..HALO_W - 1 {
-        let gy = oy + hy as i32 - 1;
-        let ly = hy - 1;
-        copy_one(
+
+    let (nw_ft, nw_at, nw_ext) = fetch_nb(-1, -1);
+    let (n_ft, n_at, n_ext) = fetch_nb(0, -1);
+    let (ne_ft, ne_at, ne_ext) = fetch_nb(1, -1);
+    let (sw_ft, sw_at, sw_ext) = fetch_nb(-1, 1);
+    let (s_ft, s_at, s_ext) = fetch_nb(0, 1);
+    let (se_ft, se_at, se_ext) = fetch_nb(1, 1);
+    let (w_ft, w_at, w_ext) = fetch_nb(-1, 0);
+    let (e_ft, e_at, e_ext) = fetch_nb(1, 0);
+
+    // 4 corners
+    copy_one_resolved(
+        inp,
+        0,
+        nw_ft,
+        nw_at,
+        nw_ext,
+        (TILE_SIZE - 1) * TILE_SIZE + (TILE_SIZE - 1),
+        ox - 1,
+        oy - 1,
+        cw,
+        ch,
+    );
+    copy_one_resolved(
+        inp,
+        HALO_W - 1,
+        ne_ft,
+        ne_at,
+        ne_ext,
+        (TILE_SIZE - 1) * TILE_SIZE,
+        ox + TILE_SIZE as i32,
+        oy - 1,
+        cw,
+        ch,
+    );
+    copy_one_resolved(
+        inp,
+        (HALO_W - 1) * HALO_W,
+        sw_ft,
+        sw_at,
+        sw_ext,
+        TILE_SIZE - 1,
+        ox - 1,
+        oy + TILE_SIZE as i32,
+        cw,
+        ch,
+    );
+    copy_one_resolved(
+        inp,
+        (HALO_W - 1) * HALO_W + (HALO_W - 1),
+        se_ft,
+        se_at,
+        se_ext,
+        0,
+        ox + TILE_SIZE as i32,
+        oy + TILE_SIZE as i32,
+        cw,
+        ch,
+    );
+
+    // Top & bottom 64px horizontal edges
+    copy_horiz_edge(
+        inp,
+        1,
+        (TILE_SIZE - 1) * TILE_SIZE,
+        n_ft,
+        n_at,
+        n_ext,
+        ox,
+        oy - 1,
+        cw,
+        ch,
+    );
+    copy_horiz_edge(
+        inp,
+        (HALO_W - 1) * HALO_W + 1,
+        0,
+        s_ft,
+        s_at,
+        s_ext,
+        ox,
+        oy + TILE_SIZE as i32,
+        cw,
+        ch,
+    );
+
+    // Left & right 64px vertical edges
+    for ly in 0..TILE_SIZE {
+        let hy = ly + 1;
+        let gy = oy + ly as i32;
+        copy_one_resolved(
             inp,
             hy * HALO_W,
-            TileCoord::new(coord.tx - 1, coord.ty),
+            w_ft,
+            w_at,
+            w_ext,
             ly * TILE_SIZE + (TILE_SIZE - 1),
             ox - 1,
             gy,
+            cw,
+            ch,
         );
-        copy_one(
+        copy_one_resolved(
             inp,
             hy * HALO_W + (HALO_W - 1),
-            TileCoord::new(coord.tx + 1, coord.ty),
+            e_ft,
+            e_at,
+            e_ext,
             ly * TILE_SIZE,
             ox + TILE_SIZE as i32,
             gy,
+            cw,
+            ch,
         );
     }
     if ox + TILE_SIZE as i32 > cw || oy + TILE_SIZE as i32 > ch {
@@ -1861,6 +2046,18 @@ fn step_single_tile(
                 } else {
                     1.0
                 };
+                // V5.4 宿墨“脱胶分水”双相沉降：浓墨心粗碳团加速固着滞留，外围清水微胶体保持悬浮远渗，呈现沉黑芯+灰青清晕
+                let sumo_sep = if params.ink_glue == InkGlueKind::SuMo {
+                    if total_m > 0.30 {
+                        1.0 + 0.32 * smoothstep(0.30, 0.85, total_m)
+                    } else if after_evap_w > 0.14 {
+                        0.70
+                    } else {
+                        1.0
+                    }
+                } else {
+                    1.0
+                };
                 let absorb_frac = if after_evap_w < DRY_WATER_THRESHOLD {
                     roi_w
                 } else {
@@ -1871,6 +2068,7 @@ fn step_single_tile(
                         * wet_suspend
                         * bimodal_core
                         * jimo_crest
+                        * sumo_sep
                         * roi_w)
                         .clamp(0.0, 0.85)
                 };
