@@ -2492,3 +2492,222 @@ pub(super) fn read_plan_calligraphy_strokes(ctx: &ToolContext<'_>, args: &Value)
     }
     Ok(out)
 }
+
+/// V7.1 一键闭环书法创作工具（`write_calligraphy`）：
+/// 自动完成“9,574字 IDS 部首结字 + 五体/名家拓扑 + 6-DoF 3D 骨架规划 → 按涨润渴枯自动蘸墨 → 逐笔物理落墨”。
+pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    use yanshi_ink_physics::hanzi_skeleton::{
+        plan_calligraphy_strokes, MaterialRig, PlanCalligraphyStrokesRequest,
+    };
+
+    let layer_id = args
+        .get("layer_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            YanshiError::new(
+                ErrorCode::InvalidArgument,
+                ErrorContext::detail("write_calligraphy 需要非空字符串 layer_id"),
+            )
+        })?
+        .to_string();
+    let text = args
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            YanshiError::new(
+                ErrorCode::InvalidArgument,
+                ErrorContext::detail("write_calligraphy 需要非空汉字文本 text"),
+            )
+        })?
+        .to_string();
+
+    let (doc_w, doc_h) = ctx
+        .workspace
+        .document(&ctx.doc_id)
+        .map(|d| (d.state().width as f32, d.state().height as f32))
+        .unwrap_or((1024.0, 1024.0));
+    let canvas_w = args
+        .get("canvas_w")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(doc_w);
+    let canvas_h = args
+        .get("canvas_h")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(doc_h);
+
+    let material_override: Option<MaterialRig> = args
+        .get("material_override")
+        .filter(|v| v.is_object())
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+
+    let req = PlanCalligraphyStrokesRequest {
+        text,
+        script: args
+            .get("script")
+            .and_then(Value::as_str)
+            .unwrap_or("kaishu")
+            .to_string(),
+        master: args
+            .get("master")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        practice_mode: args
+            .get("practice_mode")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        material_override,
+        canvas_w,
+        canvas_h,
+        layout_mode: args
+            .get("layout_mode")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        format: args
+            .get("format")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        char_size_px: args
+            .get("char_size_px")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        origin_x: args
+            .get("origin_x")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        origin_y: args
+            .get("origin_y")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        include_airborne: false,
+        sample_step_px: args
+            .get("sample_step_px")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        seed: args.get("seed").and_then(Value::as_u64).unwrap_or(7100),
+    };
+
+    let plan = plan_calligraphy_strokes(&req);
+    let auto_dip = args
+        .get("auto_dip")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let brush_slot = args
+        .get("brush_slot")
+        .and_then(Value::as_str)
+        .unwrap_or("calligraphy_v7");
+    let color = args
+        .get("color")
+        .cloned()
+        .unwrap_or_else(|| json!([0.08, 0.08, 0.09, 1.0]));
+    let wait_for_render = args
+        .get("wait_for_render")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let include_plan = args
+        .get("include_plan")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let total_strokes_planned = plan.total_strokes;
+    let mut strokes_written = 0usize;
+    let mut dips_performed = 0usize;
+    let mut total_ink_footprint_pixels = 0u64;
+    let mut char_summaries = Vec::with_capacity(plan.characters.len());
+
+    let brush_name = plan.material.brush_name.clone();
+    let paper_kind = plan.material.paper_kind.clone();
+    let water_load = plan.material.water_load;
+    let tip_ink = plan.material.tip_ink;
+    let belly_ink = plan.material.belly_ink;
+
+    for ch in &plan.characters {
+        if auto_dip && ch.dip_before {
+            let dip_args = json!({
+                "brush_slot": brush_slot,
+                "tip_ink": tip_ink,
+                "belly_ink": belly_ink,
+                "water": water_load,
+                "reshape_tip": plan.script == "kaishu" || plan.script == "lishu" || plan.script == "zhuanshu"
+            });
+            let _ = write_dip_ink(ctx, &dip_args)?;
+            dips_performed += 1;
+        }
+
+        for st in &ch.strokes {
+            strokes_written += 1;
+            let is_last = strokes_written == total_strokes_planned;
+            let pts: Vec<Value> = st
+                .points
+                .iter()
+                .map(|p| {
+                    json!({
+                        "x": p.x,
+                        "y": p.y,
+                        "pressure": p.pressure,
+                        "dwell_ms": p.dwell_ms,
+                        "time_ms": p.time_ms,
+                        "roll_deg": p.roll_deg
+                    })
+                })
+                .collect();
+            let stroke_args = json!({
+                "layer_id": layer_id,
+                "brush": brush_name,
+                "size": st.brush_size_px,
+                "color": color,
+                "points": pts,
+                "wet_ink": {
+                    "water": water_load,
+                    "paper_type": paper_kind,
+                    "use_reservoir": auto_dip,
+                    "brush_slot": brush_slot,
+                    "entry_style": st.entry_style,
+                    "exit_style": st.exit_style,
+                    "edge_mode": st.edge_mode,
+                    "corner_style": st.corner_style,
+                    "stroke_carryover": true,
+                    "qiansi_connect": st.qiansi_from_prev,
+                    "zhuang_ku_phase": ch.zhuang_ku_phase
+                },
+                "wait_for_render": is_last && wait_for_render,
+                "preview": false
+            });
+            let res = super::tools_brush::write_brush_stroke(ctx, &stroke_args)?;
+            total_ink_footprint_pixels += res["ink_footprint_pixels"].as_u64().unwrap_or(0);
+        }
+
+        char_summaries.push(json!({
+            "char": ch.char,
+            "structure_kind": ch.structure_kind,
+            "topology_source": ch.topology_source,
+            "stroke_count": ch.stroke_count,
+            "dip_before": ch.dip_before,
+            "zhuang_ku_phase": ch.zhuang_ku_phase,
+            "box_rect": ch.box_rect,
+        }));
+    }
+
+    let mut out = json!({
+        "ok": true,
+        "layer_id": layer_id,
+        "script": plan.script,
+        "master": plan.master,
+        "practice_mode": plan.practice_mode,
+        "style_brief": plan.style_brief,
+        "material": plan.material,
+        "total_chars": plan.total_chars,
+        "strokes_written": strokes_written,
+        "dips_performed": dips_performed,
+        "total_ink_footprint_pixels": total_ink_footprint_pixels,
+        "missing_chars": plan.missing_chars,
+        "characters": char_summaries,
+    });
+    if include_plan {
+        out["plan"] = json!(plan);
+    }
+    Ok(out)
+}

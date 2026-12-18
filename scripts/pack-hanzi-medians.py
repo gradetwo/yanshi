@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""Pack MakeMeAHanzi graphics.txt medians into compact zlib-compressed binary table.
+"""Pack MakeMeAHanzi graphics.txt + dictionary.txt into compact zlib-compressed binary table.
 
 Binary format (little-endian, before zlib compression):
   - magic:      4 bytes  b"YSHZ"
-  - version:    u16      2 (RDP-simplified + delta-encoded stroke points)
+  - version:    u16      3 (RDP-simplified + delta-encoded + IDS structure_kind + per-stroke comp_slot)
   - flags:      u16      0
   - count:      u32      N (sorted by Unicode scalar value)
   - codepoints: N * u32  sorted Unicode codepoints
   - offsets:    N * u32  byte offsets into payload section
   - payload:    concatenated per-character records:
-      stroke_count: u8
+      structure_kind: u8  (0=Atomic, 1=LR ⿰, 2=TB ⿱, 3=LMR ⿲, 4=TMB ⿳,
+                           5=SurroundFull ⿴, 6=SurroundTop ⿵, 7=SurroundBottom ⿶,
+                           8=SurroundLeft ⿷, 9=SurroundUL ⿸, 10=SurroundUR ⿹,
+                           11=SurroundLL ⿺, 12=Overlaid ⿻)
+      stroke_count:   u8
       for each stroke:
-        point_count: u8   (>= 2)
+        comp_slot:    u8  (0=first/left/top/outer, 1=second/right/bottom/inner, 2=third/middle, 255=unknown)
+        point_count:  u8  (>= 2)
         x0: u8, y0: u8    (Y-down [0..255] normalized from MMAH [0..1024]x[-124..900])
         (point_count - 1) * (dx: i8, dy: i8)  # wrapping delta from previous point
 """
@@ -22,6 +27,22 @@ import os
 import struct
 import sys
 import zlib
+
+
+IDS_MAP = {
+    "⿰": 1,   # Left-Right
+    "⿱": 2,   # Top-Bottom
+    "⿲": 3,   # Left-Middle-Right
+    "⿳": 4,   # Top-Middle-Bottom
+    "⿴": 5,   # Surround Full
+    "⿵": 6,   # Surround Above
+    "⿶": 7,   # Surround Below
+    "⿷": 8,   # Surround Left
+    "⿸": 9,   # Surround Upper-Left
+    "⿹": 10,  # Surround Upper-Right
+    "⿺": 11,  # Surround Lower-Left
+    "⿻": 12,  # Overlaid
+}
 
 
 def clamp_u8(val: float) -> int:
@@ -81,7 +102,6 @@ def simplify_points(pts, eps: float = 2.0):
     if len(q) == 1:
         q.append(q[0])
 
-    # Ensure every consecutive delta fits cleanly in signed i8 [-127, 127].
     out = [q[0]]
     for nx, ny in q[1:]:
         px, py = out[-1]
@@ -107,15 +127,39 @@ def simplify_points(pts, eps: float = 2.0):
 
 
 def main():
-    src = sys.argv[1] if len(sys.argv) > 1 else "/tmp/mmah_graphics.txt"
+    graphics_src = sys.argv[1] if len(sys.argv) > 1 else "/tmp/mmah_graphics.txt"
+    dict_src = sys.argv[2] if len(sys.argv) > 2 else "/tmp/mmah_dictionary.txt"
     dst = (
-        sys.argv[2]
-        if len(sys.argv) > 2
+        sys.argv[3]
+        if len(sys.argv) > 3
         else "crates/yanshi-ink-physics/assets/hanzi_medians.bin.zlib"
     )
 
+    # Load IDS decomposition & per-stroke component matches
+    dict_meta = {}
+    if os.path.exists(dict_src):
+        with open(dict_src, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                obj = json.loads(line)
+                ch = obj.get("character", "")
+                if len(ch) != 1:
+                    continue
+                decomp = obj.get("decomposition", "")
+                sk = IDS_MAP.get(decomp[0], 0) if decomp else 0
+                raw_matches = obj.get("matches", [])
+                slots = []
+                for m in raw_matches:
+                    if isinstance(m, list) and len(m) > 0 and isinstance(m[0], int):
+                        slots.append(min(254, max(0, m[0])))
+                    else:
+                        slots.append(255)
+                dict_meta[ord(ch)] = (sk, slots)
+
     entries = {}
-    with open(src, "r", encoding="utf-8") as f:
+    with open(graphics_src, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -126,15 +170,17 @@ def main():
             if len(ch) != 1 or not medians:
                 continue
             cp = ord(ch)
+            sk, slots = dict_meta.get(cp, (0, []))
             strokes = []
-            for m in medians[:255]:
+            for idx, m in enumerate(medians[:255]):
                 if not m:
                     continue
                 q = simplify_points(m)
                 if q:
-                    strokes.append(q)
+                    comp_slot = slots[idx] if idx < len(slots) else 255
+                    strokes.append((comp_slot, q))
             if strokes:
-                entries[cp] = strokes
+                entries[cp] = (sk, strokes)
 
     sorted_cps = sorted(entries.keys())
     count = len(sorted_cps)
@@ -143,12 +189,16 @@ def main():
     offsets = []
     total_strokes = 0
     total_points = 0
+    struct_hist = {}
     for cp in sorted_cps:
         offsets.append(len(payload))
-        strokes = entries[cp]
+        sk, strokes = entries[cp]
+        struct_hist[sk] = struct_hist.get(sk, 0) + 1
+        payload.append(sk)
         payload.append(len(strokes))
         total_strokes += len(strokes)
-        for pts in strokes:
+        for comp_slot, pts in strokes:
+            payload.append(comp_slot)
             payload.append(len(pts))
             total_points += len(pts)
             x0, y0 = pts[0]
@@ -165,7 +215,7 @@ def main():
 
     header = bytearray()
     header.extend(b"YSHZ")
-    header.extend(struct.pack("<HHI", 2, 0, count))
+    header.extend(struct.pack("<HHI", 3, 0, count))
     for cp in sorted_cps:
         header.extend(struct.pack("<I", cp))
     for off in offsets:
@@ -179,13 +229,15 @@ def main():
         out.write(compressed)
 
     print(
-        f"Packed {count} hanzi ({total_strokes} strokes, {total_points} pts): "
+        f"Packed v3 {count} hanzi ({total_strokes} strokes, {total_points} pts): "
         f"raw={len(raw):,} B -> zlib={len(compressed):,} B ({dst})"
     )
-    for test_ch in "永和九年王铎兰亭":
+    print(f"  Structure histogram: {dict(sorted(struct_hist.items()))}")
+    for test_ch in "永和国花明亭铎兰":
         cp = ord(test_ch)
-        s = entries.get(cp)
-        print(f"  '{test_ch}' (U+{cp:04X}): {len(s) if s else 0} strokes")
+        sk, s = entries[cp]
+        slots = [c for c, _ in s]
+        print(f"  '{test_ch}': struct={sk}, strokes={len(s)}, comp_slots={slots}")
 
 
 if __name__ == "__main__":

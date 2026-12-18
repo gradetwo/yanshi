@@ -12,6 +12,7 @@ pub mod hanzi_skeleton;
 pub mod pigment_alum;
 pub mod reservoir;
 pub mod rhythm;
+pub mod script_topology;
 pub mod tile_field;
 pub mod two_phase_fluid;
 pub mod wash_patch;

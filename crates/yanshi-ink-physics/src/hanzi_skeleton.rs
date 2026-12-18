@@ -45,7 +45,7 @@ fn db() -> &'static HanziSkeletonDb {
             "invalid YSHZ header"
         );
         let version = u16::from_le_bytes([raw[4], raw[5]]);
-        assert_eq!(version, 2, "unsupported YSHZ version");
+        assert_eq!(version, 3, "unsupported YSHZ version");
         let count = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]) as usize;
         let cp_offset = 12usize;
         let off_offset = cp_offset + count * 4;
@@ -71,8 +71,70 @@ pub fn hanzi_db_count() -> usize {
     db().count
 }
 
-/// O(log N) 二分查找单个汉字的规范化中轴骨架（Y 轴向下，`[0.0..=1.0]` 归一化字框）。
-pub fn lookup_hanzi_medians(ch: char) -> Option<Vec<Vec<[f32; 2]>>> {
+/// 汉字 IDS 结字结构类型（来自 MakeMeAHanzi `dictionary.txt`）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StructureKind {
+    #[default]
+    Atomic,
+    LeftRight,
+    TopBottom,
+    LeftMiddleRight,
+    TopMiddleBottom,
+    SurroundFull,
+    SurroundAbove,
+    SurroundBelow,
+    SurroundLeft,
+    SurroundUpperLeft,
+    SurroundUpperRight,
+    SurroundLowerLeft,
+    Overlaid,
+}
+
+impl StructureKind {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::LeftRight,
+            2 => Self::TopBottom,
+            3 => Self::LeftMiddleRight,
+            4 => Self::TopMiddleBottom,
+            5 => Self::SurroundFull,
+            6 => Self::SurroundAbove,
+            7 => Self::SurroundBelow,
+            8 => Self::SurroundLeft,
+            9 => Self::SurroundUpperLeft,
+            10 => Self::SurroundUpperRight,
+            11 => Self::SurroundLowerLeft,
+            12 => Self::Overlaid,
+            _ => Self::Atomic,
+        }
+    }
+
+    pub fn is_surround(self) -> bool {
+        matches!(
+            self,
+            Self::SurroundFull
+                | Self::SurroundAbove
+                | Self::SurroundBelow
+                | Self::SurroundLeft
+                | Self::SurroundUpperLeft
+                | Self::SurroundUpperRight
+                | Self::SurroundLowerLeft
+        )
+    }
+}
+
+/// 单个汉字的完整骨架记录（含 IDS 结构类型与每笔所属部首槽位）。
+#[derive(Clone, Debug)]
+pub struct HanziSkeletonRecord {
+    pub structure_kind: StructureKind,
+    pub strokes: Vec<Vec<[f32; 2]>>,
+    /// 每笔所属顶层部首槽位：`0`=左/上/外框，`1`=右/下/内芯，`2`=第三部首，`255`=未标注
+    pub comp_slots: Vec<u8>,
+}
+
+/// O(log N) 二分查找单个汉字的完整骨架与部首结构记录（Y 轴向下，`[0.0..=1.0]`）。
+pub fn lookup_hanzi_record(ch: char) -> Option<HanziSkeletonRecord> {
     let d = db();
     let target = ch as u32;
     let mut lo = 0usize;
@@ -93,19 +155,22 @@ pub fn lookup_hanzi_medians(ch: char) -> Option<Vec<Vec<[f32; 2]>>> {
     let idx = found?;
     let rel_off = read_u32_le(&d.raw, d.off_offset + idx * 4) as usize;
     let mut pos = d.payload_offset + rel_off;
-    if pos >= d.raw.len() {
+    if pos + 2 > d.raw.len() {
         return None;
     }
-    let stroke_count = d.raw[pos] as usize;
-    pos += 1;
+    let structure_kind = StructureKind::from_u8(d.raw[pos]);
+    let stroke_count = d.raw[pos + 1] as usize;
+    pos += 2;
     let mut strokes = Vec::with_capacity(stroke_count);
+    let mut comp_slots = Vec::with_capacity(stroke_count);
     let inv255 = 1.0f32 / 255.0;
     for _ in 0..stroke_count {
-        if pos >= d.raw.len() {
+        if pos + 2 > d.raw.len() {
             break;
         }
-        let pt_count = d.raw[pos] as usize;
-        pos += 1;
+        let comp_slot = d.raw[pos];
+        let pt_count = d.raw[pos + 1] as usize;
+        pos += 2;
         if pt_count == 0 || pos + 2 > d.raw.len() {
             break;
         }
@@ -126,8 +191,18 @@ pub fn lookup_hanzi_medians(ch: char) -> Option<Vec<Vec<[f32; 2]>>> {
             pts.push([cx as f32 * inv255, cy as f32 * inv255]);
         }
         strokes.push(pts);
+        comp_slots.push(comp_slot);
     }
-    Some(strokes)
+    Some(HanziSkeletonRecord {
+        structure_kind,
+        strokes,
+        comp_slots,
+    })
+}
+
+/// O(log N) 二分查找单个汉字的规范化中轴骨架（Y 轴向下，`[0.0..=1.0]` 归一化字框）。
+pub fn lookup_hanzi_medians(ch: char) -> Option<Vec<Vec<[f32; 2]>>> {
+    lookup_hanzi_record(ch).map(|r| r.strokes)
 }
 
 /// 1. 取法与整体气质。
@@ -1100,6 +1175,9 @@ pub struct PlannedStroke {
     pub stroke_index: usize,
     pub kind: StrokeKind,
     pub is_primary: bool,
+    /// 所属 IDS 部首槽位（0=左/上/外框，1=右/下/内芯，2=第三部首，255=未标注）
+    #[serde(default)]
+    pub component_slot: u8,
     pub entry_style: String,
     pub exit_style: String,
     pub edge_mode: String,
@@ -1125,6 +1203,12 @@ pub struct PlannedHanziChar {
     pub box_rect: [f32; 4],
     pub dip_before: bool,
     pub zhuang_ku_phase: String,
+    /// IDS 结字结构类型（如 left_right / top_bottom / surround_full）
+    #[serde(default)]
+    pub structure_kind: StructureKind,
+    /// 拓扑来源（canonical / cursive_allograph / cursive_fused / seal_allograph / seal_reconstructed）
+    #[serde(default)]
+    pub topology_source: String,
     pub stroke_count: usize,
     pub strokes: Vec<PlannedStroke>,
 }
@@ -1269,8 +1353,35 @@ fn chaikin_round(pts: &[[f32; 2]], iterations: usize) -> Vec<[f32; 2]> {
 }
 
 /// 按名家 DNA 与五体规律对单字所有归一化骨架做 2D 结字与点画形变。
+fn component_bbox(strokes: &[Vec<[f32; 2]>], comp_slots: &[u8], slot: u8) -> Option<[f32; 4]> {
+    let mut x0 = f32::INFINITY;
+    let mut y0 = f32::INFINITY;
+    let mut x1 = f32::NEG_INFINITY;
+    let mut y1 = f32::NEG_INFINITY;
+    let mut any = false;
+    for (si, st) in strokes.iter().enumerate() {
+        if comp_slots.get(si).copied().unwrap_or(255) != slot {
+            continue;
+        }
+        for p in st {
+            x0 = x0.min(p[0]);
+            y0 = y0.min(p[1]);
+            x1 = x1.max(p[0]);
+            y1 = y1.max(p[1]);
+            any = true;
+        }
+    }
+    if any {
+        Some([x0, y0, x1, y1])
+    } else {
+        None
+    }
+}
+
 fn morph_character_strokes(
     raw_strokes: &[Vec<[f32; 2]>],
+    comp_slots: &[u8],
+    structure_kind: StructureKind,
     kinds: &[StrokeKind],
     primary_idx: usize,
     dna: &MasterStyleDNA,
@@ -1288,11 +1399,88 @@ fn morph_character_strokes(
         (1.0, aspect.sqrt().clamp(0.74, 1.0))
     };
 
+    let bb0 = component_bbox(raw_strokes, comp_slots, 0);
+    let bb1 = component_bbox(raw_strokes, comp_slots, 1);
+    let has_ids_split = bb0.is_some() && bb1.is_some();
+
     let mut out = Vec::with_capacity(raw_strokes.len());
     for (si, stroke) in raw_strokes.iter().enumerate() {
         let kind = kinds[si];
         let is_primary = si == primary_idx;
+        let slot = comp_slots.get(si).copied().unwrap_or(255);
         let mut pts = stroke.clone();
+
+        // 0. V7.1 部首级 IDS 精确结字形变（左收右放避让、上下错位、包围内芯紧松、三叠中宫收放）
+        if has_ids_split {
+            match structure_kind {
+                StructureKind::LeftRight => {
+                    if slot == 0 {
+                        if let Some([x0, y0, x1, y1]) = bb0 {
+                            let rcx = (x0 + x1) * 0.5;
+                            let rcy = (y0 + y1) * 0.5;
+                            let sx = (1.0 - dna.structure.lr_balance * 0.42).clamp(0.76, 1.16);
+                            let lift_y = -dna.structure.lr_balance * 0.045;
+                            let shift_x = dna.structure.lr_balance * 0.025;
+                            for p in &mut pts {
+                                p[0] = (rcx + (p[0] - rcx) * sx + shift_x).clamp(0.03, 0.97);
+                                p[1] = (rcy + (p[1] - rcy) * 0.96 + lift_y).clamp(0.03, 0.97);
+                            }
+                        }
+                    } else if slot == 1 {
+                        if let Some([x0, y0, x1, y1]) = bb1 {
+                            let rcx = (x0 + x1) * 0.5;
+                            let rcy = (y0 + y1) * 0.5;
+                            let sx = (1.0 + dna.structure.lr_balance * 0.30).clamp(0.86, 1.18);
+                            for p in &mut pts {
+                                p[0] = (rcx + (p[0] - rcx) * sx).clamp(0.03, 0.97);
+                                p[1] = (rcy + (p[1] - rcy) * 1.02).clamp(0.03, 0.97);
+                            }
+                        }
+                    }
+                }
+                StructureKind::TopBottom => {
+                    let stag = dna.structure.tb_stagger_x * 0.14;
+                    let gap = dna.stroke_metrics.stroke_gap_bias * 0.12;
+                    if slot == 0 {
+                        for p in &mut pts {
+                            p[0] = (p[0] - stag).clamp(0.03, 0.97);
+                            p[1] = (p[1] - gap).clamp(0.03, 0.97);
+                        }
+                    } else if slot == 1 {
+                        for p in &mut pts {
+                            p[0] = (p[0] + stag).clamp(0.03, 0.97);
+                            p[1] = (p[1] + gap).clamp(0.03, 0.97);
+                        }
+                    }
+                }
+                sk if sk.is_surround() => {
+                    // 包围结构：外框（slot 0）稳住边界，内芯（slot 1）按中宫松紧精准缩放
+                    if slot == 1 {
+                        if let Some([x0, y0, x1, y1]) = bb1 {
+                            let rcx = (x0 + x1) * 0.5;
+                            let rcy = (y0 + y1) * 0.5;
+                            let inner_scale = (1.0 + palace * 0.16).clamp(0.76, 1.16);
+                            for p in &mut pts {
+                                p[0] = (rcx + (p[0] - rcx) * inner_scale).clamp(0.05, 0.95);
+                                p[1] = (rcy + (p[1] - rcy) * inner_scale).clamp(0.05, 0.95);
+                            }
+                        }
+                    }
+                }
+                StructureKind::LeftMiddleRight | StructureKind::TopMiddleBottom if slot == 1 => {
+                    if let Some([x0, y0, x1, y1]) = bb1 {
+                        let rcx = (x0 + x1) * 0.5;
+                        let rcy = (y0 + y1) * 0.5;
+                        let mid_scale = (1.0 + palace * 0.14).clamp(0.80, 1.14);
+                        for p in &mut pts {
+                            p[0] = (rcx + (p[0] - rcx) * mid_scale).clamp(0.03, 0.97);
+                            p[1] = (rcy + (p[1] - rcy) * mid_scale).clamp(0.03, 0.97);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
 
         // 1. 先做全字中宫松紧（palace_tension）、重心偏移、欹侧、高宽比、左右收放与上下错位
         let mut cx = 0.0f32;
@@ -1758,10 +1946,23 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         let Some(ch) = cbox.char.chars().next() else {
             continue;
         };
-        let Some(raw_medians) = lookup_hanzi_medians(ch) else {
+        let Some(rec) = lookup_hanzi_record(ch) else {
             missing_chars.push(ch.to_string());
             continue;
         };
+        let initial_kinds: Vec<StrokeKind> =
+            rec.strokes.iter().map(|s| classify_stroke(s)).collect();
+        let topo = crate::script_topology::apply_script_topology(
+            ch,
+            &script,
+            &rec.strokes,
+            &rec.comp_slots,
+            &initial_kinds,
+        );
+        let raw_medians = topo.strokes;
+        let comp_slots = topo.comp_slots;
+        let topology_source = topo.source.to_string();
+        let structure_kind = rec.structure_kind;
 
         let kinds: Vec<StrokeKind> = raw_medians.iter().map(|s| classify_stroke(s)).collect();
         // 识别主笔（优先最长捺/长横/主竖/弯钩）
@@ -1781,7 +1982,15 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             }
         }
 
-        let morphed = morph_character_strokes(&raw_medians, &kinds, primary_idx, &dna, &script);
+        let morphed = morph_character_strokes(
+            &raw_medians,
+            &comp_slots,
+            structure_kind,
+            &kinds,
+            primary_idx,
+            &dna,
+            &script,
+        );
         let char_sz = cbox.w.max(cbox.h).max(24.0);
         let step_px = req
             .sample_step_px
@@ -1843,6 +2052,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 stroke_index: si,
                 kind,
                 is_primary,
+                component_slot: comp_slots.get(si).copied().unwrap_or(255),
                 entry_style: dna.brushwork.default_entry.clone(),
                 exit_style,
                 edge_mode: dna.brushwork.default_edge.clone(),
@@ -1886,6 +2096,8 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             zhuang_ku_phase: dip_info
                 .map(|d| d.phase.clone())
                 .unwrap_or_else(|| cbox.zhuang_ku_phase.clone()),
+            structure_kind,
+            topology_source,
             stroke_count: planned_strokes.len(),
             strokes: planned_strokes,
         });

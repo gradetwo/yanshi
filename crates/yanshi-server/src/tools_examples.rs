@@ -487,4 +487,8 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
         "plan_calligraphy_strokes",
         r#"{"text":"永和九年","script":"xingshu","master":"erwang","practice_mode":"fast_momentum","canvas_w":1024,"canvas_h":1024,"include_airborne":true}"#,
     ),
+    (
+        "write_calligraphy",
+        r#"{"layer_id":"L_ink","text":"永和九年","script":"xingshu","master":"wangduo","layout_mode":"vertical_rtl","auto_dip":true}"#,
+    ),
 ];

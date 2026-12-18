@@ -3962,3 +3962,71 @@ fn v70_plan_calligraphy_strokes_and_render_hanzi() {
         cmp["comparison"]
     );
 }
+
+#[test]
+fn v71_write_calligraphy_closed_loop_ids_and_allographs() {
+    let (mut ws, doc_id) = setup_doc(512, 512, json!({"r": 248, "g": 244, "b": 234, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "L_callig", "name": "Calligraphy", "paper_type": "xuan_raw" }),
+    )
+    .expect("create layer");
+
+    // 1. 狂草一键闭环书写“之水”（触发真草书异体 + 自动蘸墨 + 物理落墨）
+    let res_cao = call_tool(
+        &mut ws,
+        &doc_id,
+        "write_calligraphy",
+        &json!({
+            "layer_id": "L_callig",
+            "text": "之水",
+            "script": "caoshu",
+            "master": "kuangcao",
+            "practice_mode": "fast_momentum",
+            "layout_mode": "horizontal_ltr",
+            "char_size_px": 180.0,
+            "origin_x": 60.0,
+            "origin_y": 150.0,
+            "auto_dip": true
+        }),
+    )
+    .expect("write_calligraphy caoshu");
+    assert_eq!(res_cao["ok"], json!(true));
+    assert_eq!(res_cao["total_chars"], json!(2));
+    assert!(res_cao["dips_performed"].as_u64().unwrap() >= 1);
+    assert!(res_cao["strokes_written"].as_u64().unwrap() >= 2);
+    assert!(
+        res_cao["total_ink_footprint_pixels"].as_u64().unwrap() > 400,
+        "write_calligraphy should deposit ink pixels: {res_cao}"
+    );
+    assert_eq!(
+        res_cao["characters"][0]["topology_source"],
+        json!("cursive_allograph")
+    );
+
+    // 2. 颜体一键闭环书写左右结构“和”（验证 IDS left_right 结构标注）
+    let res_kai = call_tool(
+        &mut ws,
+        &doc_id,
+        "write_calligraphy",
+        &json!({
+            "layer_id": "L_callig",
+            "text": "和",
+            "script": "kaishu",
+            "master": "yanti",
+            "layout_mode": "single_char",
+            "char_size_px": 200.0,
+            "auto_dip": true,
+            "include_plan": true
+        }),
+    )
+    .expect("write_calligraphy yanti");
+    assert_eq!(res_kai["ok"], json!(true));
+    assert_eq!(
+        res_kai["characters"][0]["structure_kind"],
+        json!("left_right")
+    );
+    assert!(res_kai["plan"]["characters"][0]["strokes"].is_array());
+}

@@ -638,6 +638,22 @@ impl WasmInkWorld {
         .to_string()
     }
 
+    /// V7.1 渲染 3D 书写骨架、压力热力线与空中移位虚线预览叠加层（RGBA8 字节数组，供 PWA 画布实时显示）。
+    pub fn render_skeleton_preview_rgba(
+        &self,
+        plan_json: &str,
+        width: u32,
+        height: u32,
+    ) -> Vec<u8> {
+        use yanshi_ink_physics::hanzi_skeleton::CalligraphyStrokePlan;
+        use yanshi_ink_physics::script_topology::render_skeleton_preview_rgba;
+
+        let Ok(plan) = serde_json::from_str::<CalligraphyStrokePlan>(plan_json) else {
+            return vec![0u8; (width.max(1) as usize) * (height.max(1) as usize) * 4];
+        };
+        render_skeleton_preview_rgba(&plan, width, height)
+    }
+
     /// 查询图层指定区域的干湿度窗口诊断（JSON）。
     pub fn query_wetness_window_json(
         &self,
@@ -1433,5 +1449,13 @@ mod tests {
         let cv: Value = serde_json::from_str(&cmp_str).unwrap();
         assert_eq!(cv["ok"], json!(true));
         assert!(cv["comparison"]["overall_score"].as_f64().unwrap() >= 99.0);
+
+        let rgba = w.render_skeleton_preview_rgba(&pv["plan"].to_string(), 256, 256);
+        assert_eq!(rgba.len(), 256 * 256 * 4);
+        let non_zero = rgba.chunks_exact(4).filter(|px| px[3] > 0).count();
+        assert!(
+            non_zero > 200,
+            "skeleton preview should draw visible strokes, got {non_zero}"
+        );
     }
 }

@@ -6442,3 +6442,90 @@ fn v70_hanzi_skeleton_full_db_and_master_dna_morphing() {
     );
     assert!(!poor.diagnostics.is_empty());
 }
+
+#[test]
+fn v71_ids_radical_morphing_cursive_seal_allographs_and_skeleton_preview() {
+    use crate::hanzi_skeleton::{
+        lookup_hanzi_record, plan_calligraphy_strokes, PlanCalligraphyStrokesRequest, StructureKind,
+    };
+    use crate::script_topology::render_skeleton_preview_rgba;
+
+    // 1. 验证 IDS 部首拆分元数据
+    let he = lookup_hanzi_record('和').expect("和");
+    assert_eq!(he.structure_kind, StructureKind::LeftRight);
+    assert!(he.comp_slots.contains(&0) && he.comp_slots.contains(&1));
+
+    let guo = lookup_hanzi_record('国').expect("国");
+    assert_eq!(guo.structure_kind, StructureKind::SurroundFull);
+    assert!(guo.comp_slots.contains(&0) && guo.comp_slots.contains(&1));
+
+    let hua = lookup_hanzi_record('花').expect("花");
+    assert_eq!(hua.structure_kind, StructureKind::TopBottom);
+
+    // 2. 验证真草书异体符号库（"之" 1 笔连折）与通用草法合并（"鹤" 笔画显著减少）
+    let cao = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "之水鹤".into(),
+        script: "caoshu".into(),
+        master: Some("kuangcao".into()),
+        practice_mode: Some("fast_momentum".into()),
+        material_override: None,
+        canvas_w: 512.0,
+        canvas_h: 512.0,
+        layout_mode: Some("horizontal_ltr".into()),
+        format: None,
+        char_size_px: Some(120.0),
+        origin_x: Some(40.0),
+        origin_y: Some(180.0),
+        include_airborne: true,
+        sample_step_px: None,
+        seed: 7101,
+    });
+    assert_eq!(cao.characters[0].topology_source, "cursive_allograph");
+    assert_eq!(
+        cao.characters[0].stroke_count, 1,
+        "cursive '之' should be 1 continuous stroke"
+    );
+    assert_eq!(cao.characters[1].topology_source, "cursive_allograph");
+    assert_eq!(cao.characters[2].topology_source, "cursive_fused");
+    let he_kai_strokes = lookup_hanzi_record('鹤').unwrap().strokes.len();
+    assert!(
+        cao.characters[2].stroke_count < he_kai_strokes,
+        "cursive_fused '鹤' ({}) should reduce stroke count vs kai ({})",
+        cao.characters[2].stroke_count,
+        he_kai_strokes
+    );
+
+    // 3. 验证真小篆异体符号库（"山水"）与通用小篆重构（"国"）
+    let zhuan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "山国".into(),
+        script: "zhuanshu".into(),
+        master: None,
+        practice_mode: Some("slow_form".into()),
+        material_override: None,
+        canvas_w: 512.0,
+        canvas_h: 512.0,
+        layout_mode: Some("horizontal_ltr".into()),
+        format: None,
+        char_size_px: Some(140.0),
+        origin_x: Some(60.0),
+        origin_y: Some(160.0),
+        include_airborne: false,
+        sample_step_px: None,
+        seed: 7102,
+    });
+    assert_eq!(zhuan.characters[0].topology_source, "seal_allograph");
+    assert_eq!(zhuan.characters[1].topology_source, "seal_reconstructed");
+    assert_eq!(
+        zhuan.characters[1].structure_kind,
+        StructureKind::SurroundFull
+    );
+
+    // 4. 验证 3D 骨架预览 RGBA8 渲染器输出非空可视化像素
+    let preview = render_skeleton_preview_rgba(&cao, 512, 512);
+    assert_eq!(preview.len(), 512 * 512 * 4);
+    let visible_px = preview.chunks_exact(4).filter(|px| px[3] > 0).count();
+    assert!(
+        visible_px > 500,
+        "preview overlay should render visible pixels, got {visible_px}"
+    );
+}

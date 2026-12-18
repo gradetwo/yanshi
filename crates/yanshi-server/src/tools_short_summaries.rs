@@ -241,4 +241,5 @@ pub const TOOL_SHORT_SUMMARIES: &[(&str, &str)] = &[
     ("ink_wash_patch", "按闭合多边形（含 holes 留白）原生注入泼墨大块面，零接缝且外缘纤维渗化。"),
     ("layout_calligraphy_sheet", "只读竖排书法章法布局规划：输出不重叠字框、列摇曳、大小节奏与蘸墨点。"),
     ("plan_calligraphy_strokes", "V7.0 全量 9,574 汉字 3D 骨架与名家风格轨迹规划器：输出笔顺、6-DoF 力度/速度轨迹与临摹比对诊断。"),
+    ("write_calligraphy", "V7.1 一键闭环书法创作：自动完成 IDS 部首结字、草篆异体拓扑、按节奏蘸墨与逐笔 6-DoF 物理落墨。"),
 ];
