@@ -397,9 +397,20 @@ pub fn deposit_stroke_to_layer_tracked(
             } else {
                 None
             };
-            let fluid = layer
-                .fluid_tiles
-                .get_or_insert_with(coord, InkFluidTile::default);
+            // V5.5 性能优化：新建湿润瓦片优先从 FLUID_TILE_POOL 复用，闭环消除 116KB 反复堆分配
+            let fluid = if layer.fluid_tiles.get(coord).is_some() {
+                layer.fluid_tiles.get_mut(coord).unwrap()
+            } else {
+                let recycled = FLUID_TILE_POOL.with(|cell| cell.borrow_mut().pop());
+                let tile = if let Some(mut t) = recycled {
+                    t.reset_for_reuse();
+                    t
+                } else {
+                    Box::<InkFluidTile>::default()
+                };
+                layer.fluid_tiles.insert_boxed(coord, tile);
+                layer.fluid_tiles.get_mut(coord).unwrap()
+            };
 
             for ly in ly0..ly1 {
                 let gy = oy + ly as i32;
@@ -2631,6 +2642,13 @@ pub fn hibernate_excess_fluid_tiles_protected(
                     );
                 }
             }
+            // V5.5 性能优化：休眠淘汰的流体瓦片回收到 FLUID_TILE_POOL 供后续落笔复用
+            FLUID_TILE_POOL.with(|cell| {
+                let mut pool = cell.borrow_mut();
+                if pool.len() < 64 {
+                    pool.push(tile);
+                }
+            });
             reclaimed += 1;
         }
     }

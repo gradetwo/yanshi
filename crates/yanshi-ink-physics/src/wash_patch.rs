@@ -436,8 +436,7 @@ pub fn rasterize_wash_patch_buffer(
             buf.pigment_b[idx] = pb;
             // 孔洞内沿设轻微防渗壁垒，确保毛细演化后留白孔洞平均墨度严守 < 0.05
             if near_hole && min_d2 <= 16.0 {
-                buf.edge_barrier[idx] = 0.92;
-                buf.has_edge_barrier = true;
+                buf.set_edge_barrier(idx, 0.92);
             }
         }
     }

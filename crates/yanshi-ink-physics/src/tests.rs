@@ -5382,3 +5382,67 @@ fn v54_sumo_core_halo_separation() {
         "V5.4 宿墨应呈现更强墨心/清晕分水反差：sumo=(core={sumo_core:.3}, halo={sumo_halo:.3}, ratio={sumo_ratio:.2}, outer_w={sumo_w:.3}), youyan=(core={youyan_core:.3}, halo={youyan_halo:.3}, ratio={youyan_ratio:.2}, outer_w={youyan_w:.3})"
     );
 }
+
+#[test]
+fn v55_wetness_semi_dry_eta_and_drying_convergence() {
+    let mut world = InkPhysicsWorld::new(5501, 200, 200);
+    let pts = [
+        StrokeSamplePoint {
+            x: 50.0,
+            y: 100.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 150.0,
+            y: 100.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
+    ];
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "wash",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 36.0,
+        points: &pts,
+        fallback_tip_rgb: [28, 30, 34],
+        fallback_belly_rgb: [34, 36, 40],
+        fallback_tip_ink: 0.45,
+        fallback_belly_ink: 0.42,
+        fallback_water: 0.82,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 2,
+        ..Default::default()
+    });
+    let roi = PixelRect {
+        x0: 70,
+        y0: 85,
+        x1: 130,
+        y1: 115,
+    };
+    let rep0 = world.query_wetness_window("wash", roi);
+    assert!(
+        rep0.phase == "saturated" || rep0.phase == "wet",
+        "刚落饱水笔触应处于湿润/饱水态，实测 {:?}",
+        rep0
+    );
+    assert!(
+        rep0.estimated_semi_dry_seconds >= 1.0 && rep0.estimated_semi_dry_seconds <= 30.0,
+        "V5.5 应给出合理的半干窗口预计风干秒数，实测 {:.1}s (mean_w={:.3})",
+        rep0.estimated_semi_dry_seconds,
+        rep0.mean_water
+    );
+    // 按预测秒数推进风干后，应准确落入 semi_dry_optimal 黄金破墨窗口
+    let _ = world.advance_drying("wash", rep0.estimated_semi_dry_seconds);
+    let rep1 = world.query_wetness_window("wash", roi);
+    assert_eq!(
+        rep1.phase, "semi_dry_optimal",
+        "按 estimated_semi_dry_seconds ({:.1}s) 风干后应进入 semi_dry_optimal，实测 {:?}",
+        rep0.estimated_semi_dry_seconds, rep1
+    );
+    assert_eq!(
+        rep1.estimated_semi_dry_seconds, 0.0,
+        "进入 semi_dry_optimal 后预计等待秒数应归零"
+    );
+}

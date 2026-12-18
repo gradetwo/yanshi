@@ -119,6 +119,20 @@ pub struct LayerWetnessReport {
     pub phase: String,
     /// 中文创作时机建议
     pub recommended_technique: String,
+    /// V5.5：预计还需风干多少秒进入 `semi_dry_optimal` 黄金半干破墨窗口（已达半干或已干透时为 0.0）
+    #[serde(default)]
+    pub estimated_semi_dry_seconds: f32,
+}
+
+/// V5.5：按 `advance_drying_layer` 指数蒸发曲线反推抵达半干窗口（target_w ≈ 0.34）的建议风干秒数。
+#[inline]
+pub fn estimate_semi_dry_seconds(mean_w: f32, evap_rate: f32) -> f32 {
+    if mean_w <= 0.38 {
+        return 0.0;
+    }
+    let evap_scale = (evap_rate / 0.008).clamp(0.85, 1.35);
+    let secs = (libm::logf(mean_w / 0.34) / (0.078 * evap_scale)).clamp(0.5, 60.0);
+    (secs * 10.0).round() / 10.0
 }
 
 /// 宣纸微结构物理参数（按 tile 坐标确定性程序生成，零全图贴图内存开销）。
@@ -856,6 +870,7 @@ impl LayerXuanState {
                 dry_px: 0,
                 phase: "dry".to_string(),
                 recommended_technique: "积墨/干皴/重勾（纸面已干透）".to_string(),
+                estimated_semi_dry_seconds: 0.0,
             };
         }
         let tx0 = r.x0.div_euclid(TILE_SIZE as i32);
@@ -931,6 +946,11 @@ impl LayerXuanState {
         } else {
             ("dry", "积墨/干皴/重勾（纸面已干透，叠墨不晕不浑）")
         };
+        let eta_secs = if phase == "saturated" || phase == "wet" {
+            estimate_semi_dry_seconds(mean_w, self.spec.evap_rate)
+        } else {
+            0.0
+        };
         LayerWetnessReport {
             mean_water: (mean_w * 1000.0).round() / 1000.0,
             max_water: (max_w * 1000.0).round() / 1000.0,
@@ -939,6 +959,7 @@ impl LayerXuanState {
             dry_px,
             phase: phase.to_string(),
             recommended_technique: rec.to_string(),
+            estimated_semi_dry_seconds: eta_secs,
         }
     }
 

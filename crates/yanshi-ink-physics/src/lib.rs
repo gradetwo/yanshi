@@ -426,6 +426,7 @@ impl InkPhysicsWorld {
                 dry_px: 0,
                 phase: "dry".to_string(),
                 recommended_technique: "积墨/干皴/重勾（纸面尚未落水）".to_string(),
+                estimated_semi_dry_seconds: 0.0,
             }
         }
     }
@@ -505,6 +506,12 @@ impl InkPhysicsWorld {
         } else {
             ("wet", "湿破湿/淡墨晕染（纸面润泽，边缘柔和过渡）")
         };
+        let evap_rate = sources.first().map_or(0.008, |l| l.spec.evap_rate);
+        let eta_secs = if phase == "saturated" || phase == "wet" {
+            xuan_substrate::estimate_semi_dry_seconds(mean_w, evap_rate)
+        } else {
+            0.0
+        };
         LayerWetnessReport {
             mean_water: (mean_w * 1000.0).round() / 1000.0,
             max_water: (max_w * 1000.0).round() / 1000.0,
@@ -513,6 +520,7 @@ impl InkPhysicsWorld {
             dry_px,
             phase: phase.to_string(),
             recommended_technique: rec.to_string(),
+            estimated_semi_dry_seconds: eta_secs,
         }
     }
 
@@ -1373,6 +1381,7 @@ impl InkPhysicsWorld {
                     dry_px: 0,
                     phase: "dry".to_string(),
                     recommended_technique: "积墨/干皴/重勾（纸面已干透，叠墨不晕不浑）".to_string(),
+                    estimated_semi_dry_seconds: 0.0,
                 },
             )
         }
@@ -1445,6 +1454,11 @@ impl InkPhysicsWorld {
                 dry_px,
                 phase: phase.to_string(),
                 recommended_technique: rec.to_string(),
+                estimated_semi_dry_seconds: if phase == "saturated" || phase == "wet" {
+                    xuan_substrate::estimate_semi_dry_seconds(mean_w, 0.008)
+                } else {
+                    0.0
+                },
             },
         )
     }

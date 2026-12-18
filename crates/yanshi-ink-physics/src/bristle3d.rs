@@ -155,11 +155,26 @@ impl StrokeDepositBuffer {
             pigment_g: vec![0.0; len],
             pigment_b: vec![0.0; len],
             coverage: vec![0.0; len],
-            edge_barrier: vec![0.0; len],
+            // V5.5 性能优化：edge_barrier 按需惰性分配，常规笔触零分配/零清零开销
+            edge_barrier: Vec::new(),
             has_edge_barrier: false,
             granulation: pigment.granulation,
             diffusivity: pigment.diffusivity,
             is_opaque_mineral: pigment.is_opaque_mineral,
+        }
+    }
+
+    #[inline]
+    pub fn set_edge_barrier(&mut self, idx: usize, val: f32) {
+        if val <= 1e-4 {
+            return;
+        }
+        if self.edge_barrier.is_empty() {
+            self.edge_barrier.resize(self.water.len(), 0.0);
+        }
+        if val > self.edge_barrier[idx] {
+            self.edge_barrier[idx] = val;
+            self.has_edge_barrier = true;
         }
     }
 }
@@ -849,9 +864,12 @@ pub fn rasterize_stroke_buffer(
                     }
                 }
                 ExitStyle::XuanZhen => {
-                    // 悬针：末段 58%..100% 匀速渐收为锋锐细针
+                    // 悬针：末段 58%..100% 匀速渐收为锋锐细针，末 15% 轻提拉丝收尖防钝点
                     let tail = smoothstep(0.58, 1.0, stroke_u);
                     chufeng_elong = tail * 1.15;
+                    if stroke_u > 0.85 {
+                        callig_ink_boost *= 1.0 - 0.18 * smoothstep(0.85, 1.0, stroke_u);
+                    }
                     1.0 - 0.93 * tail
                 }
                 ExitStyle::ChuiLu => {
@@ -1891,10 +1909,7 @@ pub fn rasterize_stroke_buffer(
                 if effective_crisp_tip > 0.01 && tip_zone > 0.01 {
                     let barrier = (effective_crisp_tip * (0.86 + 0.12 * (1.0 - side_t)) * tip_zone)
                         .clamp(0.0, 0.98);
-                    if barrier > out.edge_barrier[idx] {
-                        out.edge_barrier[idx] = barrier;
-                        out.has_edge_barrier = true;
-                    }
+                    out.set_edge_barrier(idx, barrier);
                 }
             }
         }
