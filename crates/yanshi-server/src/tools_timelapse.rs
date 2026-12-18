@@ -1256,6 +1256,22 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     })
                     .unwrap_or(def)
             };
+            let parse_str_list = |key: &str| -> Vec<String> {
+                meta.get(key)
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let couple_alum_owned = parse_str_list("couple_alum_layers");
+            let couple_wet_owned = parse_str_list("couple_wetness_layers");
+            let couple_alum_refs: Vec<&str> =
+                couple_alum_owned.iter().map(String::as_str).collect();
+            let couple_wet_refs: Vec<&str> = couple_wet_owned.iter().map(String::as_str).collect();
             let req = InkStrokeRequest {
                 layer_id: meta
                     .get("layer_id")
@@ -1390,7 +1406,29 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                         }
                     }),
                 ink_glue: InkGlueKind::parse(meta.get("ink_glue").and_then(Value::as_str)),
-                ..Default::default()
+                depletion_scale: meta
+                    .get("depletion_scale")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0) as f32,
+                reservoir_capacity: meta
+                    .get("reservoir_capacity")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0) as f32,
+                zhuang_ku_phase: meta.get("zhuang_ku_phase").and_then(Value::as_str),
+                couple_alum_layers: &couple_alum_refs,
+                couple_wetness_layers: &couple_wet_refs,
+                centrifugal_splay: meta
+                    .get("centrifugal_splay")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
+                gravity_angle_deg: meta
+                    .get("gravity_angle_deg")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(90.0) as f32,
+                gravity_strength: meta
+                    .get("gravity_strength")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
             };
             world.apply_stroke(&req);
         }

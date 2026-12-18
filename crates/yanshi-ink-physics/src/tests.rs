@@ -3159,3 +3159,561 @@ fn v4_7_cross_layer_alum_resist_and_cross_layer_pomo_non_destructive() {
         "跨层耦合必须是严格非破坏性的，不得污染源胶矾图层 L_alum"
     );
 }
+
+// =========================================================================
+// V4.8 PRD Automated Acceptance Tests (AT-2 .. AT-6)
+// =========================================================================
+
+#[test]
+fn v48_at2_no_time_ms_heavy_press_no_hollow_and_light_exit_feibai() {
+    let mut world_heavy = InkPhysicsWorld::new(0x48A2_0001, 320, 220);
+    let mut pts_heavy = Vec::new();
+    for i in 0..=16 {
+        let t = i as f32 / 16.0;
+        let x = 40.0 + t * 240.0;
+        let y = 110.0 + (t * std::f32::consts::PI).sin() * 28.0;
+        pts_heavy.push(StrokeSamplePoint {
+            x,
+            y,
+            pressure: 0.85,
+            dwell: 0.25,
+            ..Default::default()
+        });
+    }
+    let req_heavy = InkStrokeRequest {
+        layer_id: "cal",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        size_px: 24.0,
+        points: &pts_heavy,
+        fallback_tip_rgb: [14, 13, 12],
+        fallback_belly_rgb: [18, 17, 15],
+        fallback_tip_ink: 0.96,
+        fallback_belly_ink: 0.88,
+        fallback_water: 0.34,
+        paper_kind: XuanPaperKind::parse("xuan_half_ripe"),
+        evolve_steps: 1,
+        speed_dynamics: 0.55,
+        entry_style: crate::bristle3d::EntryStyle::QieFeng,
+        exit_style: crate::bristle3d::ExitStyle::HuiFeng,
+        ..Default::default()
+    };
+    world_heavy.apply_stroke(&req_heavy);
+    let rgba = render_layer_rgba(&world_heavy, "cal", [244, 240, 232]);
+    let mut center_total = 0usize;
+    let mut center_solid = 0usize;
+    for i in 2..=14 {
+        let t = i as f32 / 16.0;
+        let cx = (40.0 + t * 240.0).round() as usize;
+        let cy = (110.0 + (t * std::f32::consts::PI).sin() * 28.0).round() as usize;
+        for dy in -1isize..=1 {
+            let py = (cy as isize + dy) as usize;
+            let off = (py * 320 + cx) * 4;
+            let lum =
+                (u32::from(rgba[off]) + u32::from(rgba[off + 1]) + u32::from(rgba[off + 2])) / 3;
+            center_total += 1;
+            if lum < 150 {
+                center_solid += 1;
+            }
+        }
+    }
+    let solid_ratio = center_solid as f32 / center_total.max(1) as f32;
+    assert!(
+        solid_ratio >= 0.98,
+        "AT-2 heavy press without time_ms must have >= 98% solid centerline, got {:.2}%",
+        solid_ratio * 100.0
+    );
+
+    // Light press (0.25) exit stroke should produce natural flying-white gaps
+    let mut world_light = InkPhysicsWorld::new(0x48A2_0002, 320, 220);
+    let mut pts_light = Vec::new();
+    for i in 0..=16 {
+        let t = i as f32 / 16.0;
+        pts_light.push(StrokeSamplePoint {
+            x: 40.0 + t * 240.0,
+            y: 110.0,
+            pressure: 0.25,
+            dwell: 0.0,
+            ..Default::default()
+        });
+    }
+    let req_light = InkStrokeRequest {
+        layer_id: "cal",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        size_px: 26.0,
+        points: &pts_light,
+        fallback_tip_rgb: [14, 13, 12],
+        fallback_belly_rgb: [18, 17, 15],
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.72,
+        fallback_water: 0.22,
+        paper_kind: XuanPaperKind::parse("xuan_half_ripe"),
+        evolve_steps: 1,
+        speed_dynamics: 0.72,
+        exit_style: crate::bristle3d::ExitStyle::ChuFeng,
+        ..Default::default()
+    };
+    world_light.apply_stroke(&req_light);
+    let rgba_l = render_layer_rgba(&world_light, "cal", [244, 240, 232]);
+    let mut ink_px = 0usize;
+    let mut gap_px = 0usize;
+    for y in 103..=117 {
+        for x in 100..=240 {
+            let off = (y * 320 + x) * 4;
+            let lum =
+                (u32::from(rgba_l[off]) + u32::from(rgba_l[off + 1]) + u32::from(rgba_l[off + 2]))
+                    / 3;
+            if lum < 210 {
+                ink_px += 1;
+            } else {
+                gap_px += 1;
+            }
+        }
+    }
+    assert!(
+        ink_px > 120 && gap_px > 80,
+        "AT-2 light press exit must show flying-white streaks (ink_px={}, gap_px={})",
+        ink_px,
+        gap_px
+    );
+}
+
+#[test]
+fn v48_at3_centrifugal_splay_asymmetric_arc() {
+    let w = 360usize;
+    let h = 360usize;
+    let cx = 240.0f32;
+    let cy = 240.0f32;
+    let rad = 140.0f32;
+    // 90° clockwise arc from top-left (180°) to top (270°)
+    let mut pts = Vec::new();
+    for i in 0..=24 {
+        let ang = std::f32::consts::PI + (i as f32 / 24.0) * std::f32::consts::FRAC_PI_2;
+        pts.push(StrokeSamplePoint {
+            x: cx + rad * ang.cos(),
+            y: cy + rad * ang.sin(),
+            pressure: 0.72,
+            ..Default::default()
+        });
+    }
+    let mut world = InkPhysicsWorld::new(0x48A3_0001, w as u32, h as u32);
+    let req = InkStrokeRequest {
+        layer_id: "arc",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        size_px: 38.0,
+        points: &pts,
+        fallback_tip_rgb: [16, 15, 14],
+        fallback_belly_rgb: [22, 20, 18],
+        fallback_tip_ink: 0.94,
+        fallback_belly_ink: 0.86,
+        fallback_water: 0.36,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 1,
+        centrifugal_splay: 0.75,
+        ..Default::default()
+    };
+    world.apply_stroke(&req);
+    let rgba = render_layer_rgba(&world, "arc", [244, 240, 232]);
+
+    // Measure radial cross-sections along middle 60% of the 90° arc (r_in < rad < r_out)
+    let half_w = 15.0f32;
+    let mut inner_total = 0usize;
+    let mut inner_ink = 0usize;
+    let mut outer_total = 0usize;
+    let mut outer_white = 0usize;
+    for k in 5..=19 {
+        let ang = std::f32::consts::PI + (k as f32 / 24.0) * std::f32::consts::FRAC_PI_2;
+        let ux = ang.cos();
+        let uy = ang.sin();
+        // Inner 30%: r in [rad - half_w * 0.80, rad - half_w * 0.20]
+        for s in 0..10 {
+            let dr = -half_w * (0.20 + 0.60 * (s as f32 / 9.0));
+            let px = (cx + (rad + dr) * ux).round() as usize;
+            let py = (cy + (rad + dr) * uy).round() as usize;
+            let off = (py * w + px) * 4;
+            let lum =
+                (u32::from(rgba[off]) + u32::from(rgba[off + 1]) + u32::from(rgba[off + 2])) / 3;
+            inner_total += 1;
+            if lum < 175 {
+                inner_ink += 1;
+            }
+        }
+        // Outer 40%: r in [rad + half_w * 0.20, rad + half_w * 0.95]
+        for s in 0..12 {
+            let dr = half_w * (0.20 + 0.75 * (s as f32 / 11.0));
+            let px = (cx + (rad + dr) * ux).round() as usize;
+            let py = (cy + (rad + dr) * uy).round() as usize;
+            let off = (py * w + px) * 4;
+            let lum =
+                (u32::from(rgba[off]) + u32::from(rgba[off + 1]) + u32::from(rgba[off + 2])) / 3;
+            outer_total += 1;
+            if lum >= 205 {
+                outer_white += 1;
+            }
+        }
+    }
+    let inner_solidity = inner_ink as f32 / inner_total.max(1) as f32;
+    let outer_white_ratio = outer_white as f32 / outer_total.max(1) as f32;
+    assert!(
+        inner_solidity > 0.85,
+        "AT-3 inner 30% must be solid (>0.85), got {:.3}",
+        inner_solidity
+    );
+    assert!(
+        (0.25..=0.55).contains(&outer_white_ratio),
+        "AT-3 outer 40% white ratio must be in 25%..55%, got {:.3}",
+        outer_white_ratio
+    );
+}
+
+#[test]
+fn v48_at4_flat_belly_wash_smooth_interior_and_organic_edge() {
+    let w = 320usize;
+    let h = 240usize;
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 60.0,
+            y: 120.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 260.0,
+            y: 120.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
+    ];
+    // Flat-belly V4.8 wash (nib_aspect_ratio=0.15, water=0.62)
+    let mut world_flat = InkPhysicsWorld::new(0x48A4_0001, w as u32, h as u32);
+    let req_flat = InkStrokeRequest {
+        layer_id: "wash",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao",
+        size_px: 120.0,
+        points: &pts,
+        fallback_tip_rgb: [28, 30, 32],
+        fallback_belly_rgb: [40, 42, 44],
+        fallback_tip_ink: 0.65,
+        fallback_belly_ink: 0.55,
+        fallback_water: 0.62,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 4,
+        nib_aspect_ratio: 0.15,
+        nib_angle_deg: Some(90.0),
+        splay_boost: 0.35,
+        ..Default::default()
+    };
+    world_flat.apply_stroke(&req_flat);
+    let rgba_flat = render_layer_rgba(&world_flat, "wash", [244, 240, 232]);
+
+    // Legacy non-flat-belly baseline (nib_aspect_ratio=0.35, same splay)
+    let mut world_base = InkPhysicsWorld::new(0x48A4_0001, w as u32, h as u32);
+    let mut req_base = req_flat;
+    req_base.nib_aspect_ratio = 0.35;
+    world_base.apply_stroke(&req_base);
+    let rgba_base = render_layer_rgba(&world_base, "wash", [244, 240, 232]);
+
+    let interior_std = |rgba: &[u8]| -> f64 {
+        let mut vals = Vec::new();
+        for y in 92..148 {
+            for x in 90..230 {
+                let off = (y * w + x) * 4;
+                let lum =
+                    (f64::from(rgba[off]) + f64::from(rgba[off + 1]) + f64::from(rgba[off + 2]))
+                        / 3.0;
+                vals.push(lum);
+            }
+        }
+        let mean = vals.iter().sum::<f64>() / vals.len() as f64;
+        let var = vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / vals.len() as f64;
+        var.sqrt()
+    };
+    let std_flat = interior_std(&rgba_flat);
+    let std_base = interior_std(&rgba_base);
+    assert!(
+        std_base > 1.0 && std_flat <= std_base * 0.60,
+        "AT-4 flat-belly interior std_dev must drop >= 40%: flat={:.2}, base={:.2}",
+        std_flat,
+        std_base
+    );
+
+    // Check outer top edge has >= 2px organic fiber bite variation along x
+    let mut edge_ys = Vec::new();
+    for x in 90..230 {
+        for y in 40..120 {
+            let off = (y * w + x) * 4;
+            let lum = (u32::from(rgba_flat[off])
+                + u32::from(rgba_flat[off + 1])
+                + u32::from(rgba_flat[off + 2]))
+                / 3;
+            if lum < 235 {
+                edge_ys.push(y as i32);
+                break;
+            }
+        }
+    }
+    let min_ey = *edge_ys.iter().min().unwrap_or(&0);
+    let max_ey = *edge_ys.iter().max().unwrap_or(&0);
+    assert!(
+        max_ey - min_ey >= 2,
+        "AT-4 outer edge must retain >= 2px organic fiber bite, got range {}px",
+        max_ey - min_ey
+    );
+}
+
+#[test]
+fn v48_at5_advance_drying_and_gravity_tilt() {
+    // Part A: saturated -> advance_drying(18s) -> semi_dry_optimal
+    let mut world = InkPhysicsWorld::new(0x48A5_0001, 256, 256);
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 64.0,
+            y: 128.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 192.0,
+            y: 128.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
+    ];
+    let req = InkStrokeRequest {
+        layer_id: "wash",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao",
+        size_px: 36.0,
+        points: &pts,
+        fallback_tip_rgb: [30, 30, 32],
+        fallback_belly_rgb: [45, 45, 48],
+        fallback_tip_ink: 0.55,
+        fallback_belly_ink: 0.45,
+        fallback_water: 0.95,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 4,
+        ..Default::default()
+    };
+    let out = world.apply_stroke(&req);
+    let rep_before = world.query_wetness_window("wash", out.dirty_rect);
+    assert_eq!(
+        rep_before.phase, "saturated",
+        "AT-5 initial saturated stroke must report saturated, got {:?}",
+        rep_before
+    );
+    let (_d, _rec, rep_after) = world.advance_drying("wash", 18.0);
+    assert_eq!(
+        rep_after.phase, "semi_dry_optimal",
+        "AT-5 after 18s advance_drying must enter semi_dry_optimal, got {:?}",
+        rep_after
+    );
+
+    // Part B: gravity_tilt(angle_deg=90, strength=0.6) downward spread >= 35% greater than upward
+    let mut world_g = InkPhysicsWorld::new(0x48A5_0002, 256, 256);
+    let pts_g = vec![
+        StrokeSamplePoint {
+            x: 100.0,
+            y: 128.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 156.0,
+            y: 128.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+    ];
+    let req_g = InkStrokeRequest {
+        layer_id: "grav",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao",
+        size_px: 24.0,
+        points: &pts_g,
+        fallback_tip_rgb: [24, 24, 26],
+        fallback_belly_rgb: [32, 32, 36],
+        fallback_tip_ink: 0.72,
+        fallback_belly_ink: 0.65,
+        fallback_water: 0.96,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 18,
+        gravity_angle_deg: 90.0,
+        gravity_strength: 0.6,
+        ..Default::default()
+    };
+    world_g.apply_stroke(&req_g);
+    let rgba_g = render_layer_rgba(&world_g, "grav", [244, 240, 232]);
+    let mut top_y = 128usize;
+    let mut bot_y = 128usize;
+    for y in 0..256 {
+        let mut row_dark = 0usize;
+        for x in 108..148 {
+            let off = (y * 256 + x) * 4;
+            let lum =
+                (u32::from(rgba_g[off]) + u32::from(rgba_g[off + 1]) + u32::from(rgba_g[off + 2]))
+                    / 3;
+            if lum < 236 {
+                row_dark += 1;
+            }
+        }
+        if row_dark >= 6 {
+            if y < top_y {
+                top_y = y;
+            }
+            if y > bot_y {
+                bot_y = y;
+            }
+        }
+    }
+    let up_spread = (128usize.saturating_sub(top_y)) as f32;
+    let down_spread = (bot_y.saturating_sub(128)) as f32;
+    assert!(
+        up_spread > 4.0 && down_spread >= up_spread * 1.35,
+        "AT-5 gravity_tilt(90°, 0.6) downward spread must exceed upward by >=35%: down={:.1}px, up={:.1}px",
+        down_spread,
+        up_spread
+    );
+}
+
+#[test]
+fn v48_at6_kubelka_munk_glazing_plant_vs_mineral() {
+    // Part A: hua_qing (transparent plant pigment) glazed 5 times stays luminous high-chroma
+    let mut world_p = InkPhysicsWorld::new(0x48A6_0001, 200, 200);
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 100.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 160.0,
+            y: 100.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+    ];
+    for pass in 0..5u64 {
+        let req = InkStrokeRequest {
+            layer_id: "glaze",
+            atom_seq: pass + 1,
+            brush_name: "maobi-yanghao",
+            size_px: 44.0,
+            points: &pts,
+            fallback_tip_rgb: [24, 62, 118],
+            fallback_belly_rgb: [36, 82, 146],
+            fallback_tip_ink: 0.32,
+            fallback_belly_ink: 0.28,
+            fallback_water: 0.55,
+            pigment_type: "hua_qing",
+            paper_kind: XuanPaperKind::parse("xuan_half_ripe"),
+            evolve_steps: 2,
+            ..Default::default()
+        };
+        world_p.apply_stroke(&req);
+    }
+    let rgba_p = render_layer_rgba(&world_p, "glaze", [244, 240, 232]);
+    let off_c = (100 * 200 + 100) * 4;
+    let (r, g, b) = (rgba_p[off_c], rgba_p[off_c + 1], rgba_p[off_c + 2]);
+    assert!(
+        b > r + 45 && b > 85,
+        "AT-6 hua_qing 5x glaze must keep high luminous blue chroma, got rgb=({},{},{})",
+        r,
+        g,
+        b
+    );
+
+    // Part B: shi_lv (mineral pigment) over dark black ink line shows Kubelka-Munk semi-opaque hiding + >=2.0x valley/peak granulation
+    let mut world_m = InkPhysicsWorld::new(0x48A6_0002, 200, 200);
+    let ink_req = InkStrokeRequest {
+        layer_id: "mineral",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        size_px: 28.0,
+        points: &pts,
+        fallback_tip_rgb: [12, 12, 12],
+        fallback_belly_rgb: [16, 16, 16],
+        fallback_tip_ink: 0.96,
+        fallback_belly_ink: 0.92,
+        fallback_water: 0.25,
+        pigment_type: "pine_soot",
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 1,
+        ..Default::default()
+    };
+    world_m.apply_stroke(&ink_req);
+    world_m.advance_drying("mineral", 120.0);
+    let rgba_ink = render_layer_rgba(&world_m, "mineral", [244, 240, 232]);
+    let g_before = rgba_ink[(100 * 200 + 100) * 4 + 1];
+
+    let mineral_req = InkStrokeRequest {
+        layer_id: "mineral",
+        atom_seq: 2,
+        brush_name: "maobi-yanghao",
+        size_px: 48.0,
+        points: &pts,
+        fallback_tip_rgb: [52, 148, 108],
+        fallback_belly_rgb: [64, 162, 120],
+        fallback_tip_ink: 0.92,
+        fallback_belly_ink: 0.85,
+        fallback_water: 0.72,
+        pigment_type: "shi_lv",
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 8,
+        ..Default::default()
+    };
+    world_m.apply_stroke(&mineral_req);
+    let rgba_after = render_layer_rgba(&world_m, "mineral", [244, 240, 232]);
+    let g_after = rgba_after[(100 * 200 + 100) * 4 + 1];
+    assert!(
+        g_after > g_before + 30,
+        "AT-6 shi_lv over dark ink must show Kubelka-Munk semi-opaque mineral hiding: g_before={}, g_after={}",
+        g_before,
+        g_after
+    );
+
+    // Measure mineral granulation valley/peak fixed pigment mass ratio on clean shi_lv layer
+    let mut world_gran = InkPhysicsWorld::new(0x48A6_0003, 200, 200);
+    world_gran.apply_stroke(&mineral_req);
+    world_gran.advance_drying("mineral", 120.0);
+    let layer = world_gran.layer("mineral").expect("mineral layer");
+    let mut valley_sum = 0.0f64;
+    let mut valley_cnt = 0usize;
+    let mut peak_sum = 0.0f64;
+    let mut peak_cnt = 0usize;
+    for y in 86i32..114 {
+        for x in 60i32..140 {
+            let ph = crate::xuan_substrate::sample_paper_height_fast(x, y, &layer.spec, layer.seed);
+            let tx = x.div_euclid(crate::tile_field::TILE_SIZE as i32);
+            let ty = y.div_euclid(crate::tile_field::TILE_SIZE as i32);
+            let lx = x.rem_euclid(crate::tile_field::TILE_SIZE as i32) as usize;
+            let ly = y.rem_euclid(crate::tile_field::TILE_SIZE as i32) as usize;
+            let tidx = ly * crate::tile_field::TILE_SIZE + lx;
+            let mass = layer
+                .fixture_tiles
+                .get(crate::tile_field::TileCoord::new(tx, ty))
+                .map_or(0.0, |ft| f32::from(ft.mass_q[tidx]));
+            if mass > 1e-4 {
+                if ph < 0.30 {
+                    valley_sum += f64::from(mass);
+                    valley_cnt += 1;
+                } else if ph > 0.72 {
+                    peak_sum += f64::from(mass);
+                    peak_cnt += 1;
+                }
+            }
+        }
+    }
+    let v_mean = valley_sum / valley_cnt.max(1) as f64;
+    let p_mean = peak_sum / peak_cnt.max(1) as f64;
+    assert!(
+        valley_cnt > 10 && peak_cnt > 10 && v_mean >= p_mean * 2.0,
+        "AT-6 shi_lv mineral granulation must settle strongly in paper valleys: v_mean={:.4}, p_mean={:.4}, ratio={:.2}x",
+        v_mean,
+        p_mean,
+        v_mean / p_mean.max(1e-6)
+    );
+}

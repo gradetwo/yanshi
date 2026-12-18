@@ -249,6 +249,9 @@ pub struct FluidStepParams {
     pub backrun_strength: f32,
     /// V4.6 墨胶与烟粒类型（松烟 / 油烟 / 宿墨 / 积墨）。
     pub ink_glue: InkGlueKind,
+    /// V4.8 P1-3 画案微倾角流挂方向（度，0°=+X 右，90°=+Y 下）与重力强度（0.0..=1.0）。
+    pub gravity_angle_deg: f32,
+    pub gravity_strength: f32,
 }
 
 impl Default for FluidStepParams {
@@ -261,6 +264,8 @@ impl Default for FluidStepParams {
             pomo_core_sharpness: 0.0,
             backrun_strength: 0.35,
             ink_glue: InkGlueKind::Default,
+            gravity_angle_deg: 90.0,
+            gravity_strength: 0.0,
         }
     }
 }
@@ -1098,6 +1103,27 @@ fn step_single_tile(
         None
     };
 
+    let grav_str = params.gravity_strength.clamp(0.0, 1.0);
+    let has_grav = grav_str > 1e-4;
+    let grav_bias: [f32; 8] = if has_grav {
+        let rad = params.gravity_angle_deg.to_radians();
+        let gx_u = libm::cosf(rad);
+        let gy_u = libm::sinf(rad);
+        let mut arr = [1.0f32; 8];
+        for (ni, &(dx, dy, _)) in NB8.iter().enumerate() {
+            let inv_l = if dx != 0 && dy != 0 {
+                0.707_106_77
+            } else {
+                1.0
+            };
+            let dot = (dx as f32 * gx_u + dy as f32 * gy_u) * inv_l;
+            arr[ni] = (1.0 + grav_str * 2.35 * dot).clamp(0.08, 3.25);
+        }
+        arr
+    } else {
+        [1.0f32; 8]
+    };
+
     let mut fix_dm: Vec<(u16, f32, f32, f32, f32, f32)> = Vec::with_capacity(256);
 
     for ly in 0..TILE_SIZE {
@@ -1196,7 +1222,13 @@ fn step_single_tile(
                         dry_nb_count += 1;
                     }
                     if wi > wj + tau_cap {
-                        let jw = (wi - wj - tau_cap) * knb_i[ni] * vein_halo[nidx] * scale_i;
+                        let g_mul = if has_grav && wi > 0.35 {
+                            1.0 + (grav_bias[ni] - 1.0) * smoothstep(0.35, 0.62, wi)
+                        } else {
+                            1.0
+                        };
+                        let jw =
+                            (wi - wj - tau_cap) * knb_i[ni] * vein_halo[nidx] * scale_i * g_mul;
                         net_w -= jw;
                         if mi > 1e-5 {
                             let fine_sieve = (0.38
@@ -1212,10 +1244,16 @@ fn step_single_tile(
                         let nhy = (hy as isize + dy) as usize;
                         let cidx_j =
                             (nhy >> 2).min(COARSE_W - 1) * COARSE_W + (nhx >> 2).min(COARSE_W - 1);
+                        let g_mul = if has_grav && wj > 0.35 {
+                            1.0 + (grav_bias[OPP_NB8[ni]] - 1.0) * smoothstep(0.35, 0.62, wj)
+                        } else {
+                            1.0
+                        };
                         let jw = (wj - wi - tau_cap)
                             * k_nb_c[cidx_j][OPP_NB8[ni]]
                             * vein_i
-                            * perm_scale[nidx];
+                            * perm_scale[nidx]
+                            * g_mul;
                         net_w += jw;
                         if backrun_s > 0.01 && wi > 0.05 && wj > wi + 0.16 && mi > 0.04 {
                             backrun_hit = backrun_hit.max(((wj - wi - 0.16) * 2.4).min(1.0));
@@ -1273,8 +1311,18 @@ fn step_single_tile(
                             1.0
                         };
                         let vein_j = vein_halo[nidx];
-                        let jw =
-                            (wi - wj - tau_cap) * knb_i[ni] * vein_j * resist_j * b_trans * scale_i;
+                        let g_mul = if has_grav && wi > 0.35 {
+                            1.0 + (grav_bias[ni] - 1.0) * smoothstep(0.35, 0.62, wi)
+                        } else {
+                            1.0
+                        };
+                        let jw = (wi - wj - tau_cap)
+                            * knb_i[ni]
+                            * vein_j
+                            * resist_j
+                            * b_trans
+                            * scale_i
+                            * g_mul;
                         net_w -= jw;
                         if mi > 1e-5 {
                             let gate = if wg_i > 0.01 {
@@ -1335,12 +1383,18 @@ fn step_single_tile(
                         };
                         let cidx_j =
                             (nhy >> 2).min(COARSE_W - 1) * COARSE_W + (nhx >> 2).min(COARSE_W - 1);
+                        let g_mul = if has_grav && wj > 0.35 {
+                            1.0 + (grav_bias[OPP_NB8[ni]] - 1.0) * smoothstep(0.35, 0.62, wj)
+                        } else {
+                            1.0
+                        };
                         let jw = (wj - wi - tau_cap)
                             * k_nb_c[cidx_j][OPP_NB8[ni]]
                             * vein_i
                             * resist_i
                             * b_trans
-                            * perm_scale[nidx];
+                            * perm_scale[nidx]
+                            * g_mul;
                         net_w += jw;
                         if backrun_s > 0.01 && wi > 0.05 && wj > wi + 0.16 && mi > 0.04 {
                             backrun_hit = backrun_hit.max(((wj - wi - 0.16) * 2.4).min(1.0));
@@ -1856,6 +1910,118 @@ pub fn step_layer_fluid_coupled(
         *cell.borrow_mut() = tile_pool;
     });
     (dirty.clamp_to_canvas(canvas_w, canvas_h), reclaimed)
+}
+
+/// V4.8 P1-3：按真实时间轴推进单层湿墨的自然风干蒸发与微弱余渗，自动回收已干瓦片。
+/// `seconds` 范围 `0.5..=300.0`：约 15~22 秒可将刚落笔的 `saturated` 饱水区蒸发至 `semi_dry_optimal` 黄金半干破墨窗口。
+pub fn advance_drying_layer(
+    layer: &mut LayerXuanState,
+    canvas_w: u32,
+    canvas_h: u32,
+    params: &FluidStepParams,
+    seconds: f32,
+) -> (PixelRect, usize) {
+    let secs = seconds.clamp(0.5, 300.0);
+    if layer.fluid_tiles.is_empty() {
+        return (PixelRect::empty(), 0);
+    }
+    let mut dirty = PixelRect::empty();
+    let mut total_reclaimed = 0usize;
+
+    if secs >= 1.5 {
+        let mut gentle = *params;
+        gentle.dt = (params.dt * 0.55).clamp(0.08, 0.20);
+        let (d, rec) = step_layer_fluid(layer, canvas_w, canvas_h, 1, &gentle);
+        dirty = dirty.union(d);
+        total_reclaimed += rec;
+    }
+
+    let evap_scale = (layer.spec.evap_rate / 0.008).clamp(0.85, 1.35);
+    let decay = libm::expf(-0.078 * evap_scale * secs).clamp(0.0, 0.99);
+    let fix_frac = (1.0 - decay).clamp(0.05, 1.0);
+
+    let coords: Vec<TileCoord> = layer.fluid_tiles.keys().collect();
+    for coord in coords {
+        let mut drop_tile = false;
+        if let Some(tile) = layer.fluid_tiles.get_mut(coord) {
+            let mut new_max_w = 0.0f32;
+            let mut has_any = false;
+            let mut fix_list: Vec<(usize, f32, f32, f32, f32, f32)> = Vec::new();
+            for i in 0..TILE_PIXELS {
+                let w = tile.water[i];
+                let m = tile.pigment_mass[i];
+                if w <= 1e-5 && m <= 1e-5 {
+                    continue;
+                }
+                let nw = w * decay;
+                let dm = if nw < DRY_WATER_THRESHOLD {
+                    m
+                } else {
+                    m * (fix_frac * 0.55)
+                };
+                if dm > 1e-6 {
+                    fix_list.push((
+                        i,
+                        dm,
+                        tile.pigment_r[i],
+                        tile.pigment_g[i],
+                        tile.pigment_b[i],
+                        u8_to_f32(tile.opaque_weight[i]),
+                    ));
+                }
+                let rem_m = (m - dm).max(0.0);
+                if nw < DRY_WATER_THRESHOLD {
+                    tile.water[i] = 0.0;
+                    tile.pigment_mass[i] = 0.0;
+                } else {
+                    tile.water[i] = nw;
+                    tile.pigment_mass[i] = rem_m;
+                    if nw > new_max_w {
+                        new_max_w = nw;
+                    }
+                    has_any = true;
+                }
+            }
+            tile.max_water = new_max_w;
+            if !fix_list.is_empty() {
+                let ft = layer
+                    .fixture_tiles
+                    .get_or_insert_with(coord, FixtureTile::default);
+                for (idx, dm, r, g, b, opq) in fix_list {
+                    ft.deposit_fixed(idx, dm, r, g, b, opq);
+                }
+                dirty = dirty.union(PixelRect::from_tile(coord));
+            } else if new_max_w > 0.0 {
+                dirty = dirty.union(PixelRect::from_tile(coord));
+            }
+            if !has_any || new_max_w < DRY_WATER_THRESHOLD {
+                drop_tile = true;
+            }
+        }
+        if drop_tile {
+            if let Some(tile) = layer.fluid_tiles.remove(coord) {
+                let ft = layer
+                    .fixture_tiles
+                    .get_or_insert_with(coord, FixtureTile::default);
+                for i in 0..TILE_PIXELS {
+                    let m = tile.pigment_mass[i];
+                    if m > 1e-5 {
+                        ft.deposit_fixed(
+                            i,
+                            m,
+                            tile.pigment_r[i],
+                            tile.pigment_g[i],
+                            tile.pigment_b[i],
+                            u8_to_f32(tile.opaque_weight[i]),
+                        );
+                    }
+                }
+                dirty = dirty.union(PixelRect::from_tile(coord));
+                total_reclaimed += 1;
+            }
+        }
+    }
+    (dirty.clamp_to_canvas(canvas_w, canvas_h), total_reclaimed)
 }
 
 pub fn dry_layer_completely(

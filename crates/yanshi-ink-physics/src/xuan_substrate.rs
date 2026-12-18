@@ -1131,7 +1131,11 @@ pub fn generate_xuan_paper_rgba_with_base(
     out
 }
 
-/// 光学叠墨混合：透明水墨/植物色走 Multiply 吸收，不透明矿物粉质（石青/蛤粉）按 `opaque_weight` 混合常规覆盖。
+/// V4.8 P2-1 工笔「三矾九染」光学罩染混合：
+/// - 透明植物色（`opaque_weight == 0` 且高彩度，如花青/藤黄/胭脂）：采用 Beer-Lambert 分通道光学透射
+///   `T_c = pow(s_c, a)`，多层薄染保持高彩度通透不泛黑灰；中性墨色保持标准线性 Multiply 吸收；
+/// - 矿物石色（`opaque_weight > 0`，如石青/石绿/朱砂/蛤粉）：采用 Kubelka-Munk 散射/遮盖模型，
+///   低浓度透底、高浓度半遮盖/全遮盖墨线并保留矿物亮度。
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn blend_ink_optical(
@@ -1145,15 +1149,37 @@ fn blend_ink_optical(
     opaque_weight: f32,
 ) -> (f32, f32, f32) {
     let a = alpha.clamp(0.0, 1.0);
-    let mr = dr * (1.0 - a + a * sr);
-    let mg = dg * (1.0 - a + a * sg);
-    let mb = db * (1.0 - a + a * sb);
+    let max_c = sr.max(sg).max(sb);
+    let min_c = sr.min(sg).min(sb);
+    let chroma = max_c - min_c;
+    let (mr, mg, mb) = if opaque_weight <= 1e-4 && chroma > 0.08 {
+        let bl_mix = ((chroma - 0.08) / 0.16).clamp(0.0, 1.0);
+        let lin_r = dr * (1.0 - a + a * sr);
+        let lin_g = dg * (1.0 - a + a * sg);
+        let lin_b = db * (1.0 - a + a * sb);
+        let bl_r = dr * libm::powf(sr.max(0.04), a * 0.92);
+        let bl_g = dg * libm::powf(sg.max(0.04), a * 0.92);
+        let bl_b = db * libm::powf(sb.max(0.04), a * 0.92);
+        (
+            lin_r + (bl_r - lin_r) * bl_mix,
+            lin_g + (bl_g - lin_g) * bl_mix,
+            lin_b + (bl_b - lin_b) * bl_mix,
+        )
+    } else {
+        (
+            dr * (1.0 - a + a * sr),
+            dg * (1.0 - a + a * sg),
+            db * (1.0 - a + a * sb),
+        )
+    };
     if opaque_weight <= 1e-4 {
         return (mr, mg, mb);
     }
-    let or = dr * (1.0 - a) + sr * a;
-    let og = dg * (1.0 - a) + sg * a;
-    let ob = db * (1.0 - a) + sb * a;
-    let t = opaque_weight.clamp(0.0, 0.85);
-    (mr + (or - mr) * t, mg + (og - mg) * t, mb + (ob - mb) * t)
+    let opq = opaque_weight.clamp(0.0, 1.0);
+    let km_hide = (1.0 - libm::expf(-a * (1.15 + 2.45 * opq))).clamp(0.0, 0.94);
+    let kr = dr * (1.0 - km_hide) * (0.35 + 0.65 * sr) + sr * km_hide;
+    let kg = dg * (1.0 - km_hide) * (0.35 + 0.65 * sg) + sg * km_hide;
+    let kb = db * (1.0 - km_hide) * (0.35 + 0.65 * sb) + sb * km_hide;
+    let t = (0.25 + 0.75 * opq).clamp(0.0, 0.96);
+    (mr + (kr - mr) * t, mg + (kg - mg) * t, mb + (kb - mb) * t)
 }

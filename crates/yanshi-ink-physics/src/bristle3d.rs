@@ -105,6 +105,9 @@ pub struct StrokeSamplePoint {
     pub width_right: Option<f32>,
     pub nib_angle_deg: Option<f32>,
     pub dwell: f32,
+    /// V4.8 可选采样时间戳（毫秒）。提供有效递增 `time_ms` 时按真实物理速度驱动 `speed_dynamics`；
+    /// 缺失时自动由压感 `pressure` 与驻笔 `dwell` 反推隐含速度，防止重按弯笔误触发平行空心飞白。
+    pub time_ms: Option<f32>,
 }
 
 impl Default for StrokeSamplePoint {
@@ -120,6 +123,7 @@ impl Default for StrokeSamplePoint {
             width_right: None,
             nib_angle_deg: None,
             dwell: 0.0,
+            time_ms: None,
         }
     }
 }
@@ -296,6 +300,8 @@ pub struct BristleRasterConfig {
     pub depletion_scale: f32,
     /// V4.7 笔肚蓄墨池容量倍率（默认 1.0；如 3.0 表示 3 倍大排刷高容量蓄墨池）。
     pub reservoir_capacity: f32,
+    /// V4.8 离心飞白与长弧甩锋强度（0..1，默认 0.0；狂草默认 0.55）：弯弧内侧聚锋实墨、外侧离心散锋拉丝。
+    pub centrifugal_splay: f32,
 }
 
 #[inline]
@@ -396,6 +402,7 @@ pub fn resample_elastic_spline(
                 width_right: lerp_opt(a.width_right, b.width_right, t),
                 nib_angle_deg: lerp_opt(a.nib_angle_deg, b.nib_angle_deg, t),
                 dwell,
+                time_ms: lerp_opt(a.time_ms, b.time_ms, t),
             });
         }
     }
@@ -519,7 +526,23 @@ pub fn rasterize_stroke_buffer(
     let splay_boost = cfg.splay_boost.clamp(0.0, 1.0);
     let crisp_tip = cfg.crisp_tip_edge.clamp(0.0, 1.0);
     let pivot_flare_cfg = cfg.corner_pivot_flare.clamp(0.0, 1.0);
-    let nib_ar_cfg = cfg.nib_aspect_ratio.clamp(0.25, 1.0);
+    let nib_ar_cfg = cfg.nib_aspect_ratio.clamp(0.10, 1.0);
+    let centrifugal_cfg = cfg.centrifugal_splay.clamp(0.0, 1.0);
+    let has_valid_time_ms = {
+        let mut prev_t: Option<f32> = None;
+        let mut inc_count = 0usize;
+        for sp in raw_points {
+            if let Some(t) = sp.time_ms {
+                if let Some(pt_prev) = prev_t {
+                    if t > pt_prev + 1e-4 {
+                        inc_count += 1;
+                    }
+                }
+                prev_t = Some(t);
+            }
+        }
+        inc_count >= 1
+    };
 
     let stamp_step = |pt: StrokeSamplePoint,
                       move_dir: [f32; 2],
@@ -527,6 +550,8 @@ pub fn rasterize_stroke_buffer(
                       step_len: f32,
                       turn_cos: f32,
                       cur_travel: f32,
+                      dt_ms: f32,
+                      signed_turn: f32,
                       st: &mut BristleState,
                       res: &mut BrushReservoirState,
                       out: &mut StrokeDepositBuffer| {
@@ -1033,31 +1058,70 @@ pub fn rasterize_stroke_buffer(
             }
             return;
         }
-        // V4.6 运笔速度动力学（由压感轻重与转向曲率估算相对运笔速度：轻压直行=疾扫，重压折转=慢行涩进）
+        // V4.8 P0-2 速度动力学：有有效递增 time_ms 时按真实速度计算；
+        // 无 time_ms 时严禁按几何点距误判“高速”，改为由压感 pressure 与驻笔 dwell 反推隐含速度：
+        // 重按（p > 0.65）强制慢行涩进、彻底压制平行空心分叉；仅轻提（p < 0.38）或收锋出尖段触发疾扫飞白。
         let speed_dyn = cfg.speed_dynamics.clamp(0.0, 1.0);
-        let fast_sweep = if speed_dyn > 1e-3 {
-            let straightness = turn_cos.clamp(0.0, 1.0);
-            ((1.0 - p) * 0.72 + straightness * 0.28).clamp(0.0, 1.0) * speed_dyn
+        let (fast_sweep, slow_soak) = if speed_dyn > 1e-3 {
+            if has_valid_time_ms {
+                let eff_dt = dt_ms.max(0.25);
+                let vel = (step_len / eff_dt).clamp(0.0, 6.0);
+                let v_norm = smoothstep(0.35, 1.8, vel);
+                let fs = (v_norm * (0.65 + 0.35 * (1.0 - p))) * speed_dyn;
+                let ss = ((1.0 - v_norm) * 0.65 + p * 0.35) * speed_dyn;
+                (fs.clamp(0.0, 1.0), ss.clamp(0.0, 1.0))
+            } else {
+                let dwell_damp = (1.0 - pt.dwell.clamp(0.0, 1.0) * 0.75).clamp(0.15, 1.0);
+                let light_lift = smoothstep(0.42, 0.22, p);
+                let exit_flick =
+                    smoothstep(0.68, 0.25, exit_att) * (1.0 - smoothstep(0.55, 0.78, p));
+                let fs =
+                    (light_lift.max(exit_flick * 0.75) * dwell_damp * speed_dyn).clamp(0.0, 1.0);
+                let heavy_press = smoothstep(0.50, 0.75, p);
+                let ss = ((heavy_press * 0.75 + pt.dwell.clamp(0.0, 1.0) * 0.25) * speed_dyn)
+                    .clamp(0.0, 1.0);
+                (fs, ss)
+            }
+        } else {
+            (0.0, 0.0)
+        };
+        let heavy_no_hollow = if !has_valid_time_ms && p > 0.62 && splay_boost <= 0.30 {
+            smoothstep(0.62, 0.76, p)
         } else {
             0.0
         };
-        let slow_soak = if speed_dyn > 1e-3 {
-            (p * 0.65 + (1.0 - turn_cos.clamp(0.0, 1.0)) * 0.35).clamp(0.0, 1.0) * speed_dyn
+        let torsion_split = ((torsion_abs - 0.32) * 0.55).clamp(0.0, 0.38)
+            * (1.0 - heavy_split_suppress * 0.7)
+            * (1.0 - heavy_no_hollow);
+        let speed_split = smoothstep(0.32, 0.75, fast_sweep) * 0.68 * (1.0 - heavy_no_hollow);
+        // V4.8 P1-1 离心飞白：使用局部有符号曲率与外侧法向，内侧聚锋实墨、外侧散锋拉丝
+        let cent_out_sign = if signed_turn >= 0.0 { -1.0f32 } else { 1.0f32 };
+        let cent_curv = (signed_turn.abs() * 6.5).clamp(0.0, 1.0);
+        let cent_drive = if centrifugal_cfg > 1e-3 && cent_curv > 0.04 {
+            (centrifugal_cfg * (0.45 + 0.55 * cent_curv) * (0.65 + 0.35 * (1.0 - p * 0.45)))
+                .clamp(0.0, 1.0)
         } else {
             0.0
         };
-        // 绞锋未调锋时（|tip_torsion| > 0.32）产生轻微偏锋散毫；疾扫轻提自动拉出枯飞白
-        let torsion_split =
-            ((torsion_abs - 0.32) * 0.55).clamp(0.0, 0.38) * (1.0 - heavy_split_suppress * 0.7);
-        let speed_split = smoothstep(0.45, 0.82, fast_sweep) * 0.62;
-        let split_drive = st
-            .split_factor
-            .max(dryness * 0.90)
-            .max(torsion_split)
-            .max(speed_split);
+        // V4.8 P1-2 卧笔大笔肚阔墨块平滑：nib_aspect_ratio < 0.28 且 water >= 0.45 时抑制内部平行刷毛条纹
+        let flat_belly_smooth = nib_ar_cfg < 0.28 && water_load >= 0.45;
+        let split_drive = if flat_belly_smooth {
+            0.0
+        } else {
+            st.split_factor
+                .max(dryness * 0.90)
+                .max(torsion_split)
+                .max(speed_split)
+                .max(cent_drive * 0.92)
+        };
         let eff_ink_density = eff_ink_density * (1.0 + slow_soak * 0.14 - fast_sweep * 0.22);
         let do_split = !is_hairline
-            && (tufts > 1 || is_dry_zone || speed_split > 0.12 || torsion_split > 0.12)
+            && !flat_belly_smooth
+            && (tufts > 1
+                || is_dry_zone
+                || speed_split > 0.10
+                || torsion_split > 0.12
+                || cent_drive > 0.12)
             && split_drive > 0.05;
         let eff_tufts = if tufts > 1 {
             tufts
@@ -1288,8 +1352,21 @@ pub fn rasterize_stroke_buffer(
                         1.0
                     };
                     let strand = groove_mask * (0.70 + 0.30 * paper_cut);
-                    let kept = (1.0 - groove_depth * (1.0 - strand)).clamp(0.0, 1.0);
-                    let sharp_kept = if groove_depth > 0.42 && kept < 0.28 {
+                    // V4.8 P1-1 离心飞白内外非对称调制：内侧 30% 保持聚锋实墨，外侧 40% 按离心力渐进拉开丝缕飞白
+                    let eff_groove_depth = if cent_drive > 0.12 {
+                        let out_coord = lat_n * cent_out_sign;
+                        if out_coord < -0.15 {
+                            groove_depth * 0.08
+                        } else {
+                            let outer_t = smoothstep(-0.15, 0.72, out_coord);
+                            let cent_g = (0.35 + 0.65 * outer_t) * cent_drive;
+                            groove_depth.max(cent_g) * (0.20 + 0.80 * outer_t)
+                        }
+                    } else {
+                        groove_depth
+                    };
+                    let kept = (1.0 - eff_groove_depth * (1.0 - strand)).clamp(0.0, 1.0);
+                    let sharp_kept = if eff_groove_depth > 0.36 && kept < 0.34 {
                         0.0
                     } else {
                         kept
@@ -1300,9 +1377,19 @@ pub fn rasterize_stroke_buffer(
                     }
                 }
 
-                let lateral_base = side_t * side_t * (3.0 - 2.0 * side_t);
+                let lateral_base = if flat_belly_smooth && dist < 0.78 {
+                    // V4.8 P1-2：卧笔大笔肚水膜平滑——抑制内部周期条纹，仅保留轮廓外缘纤维咬边
+                    0.50 + (side_t - 0.50) * 0.18
+                } else {
+                    side_t * side_t * (3.0 - 2.0 * side_t)
+                };
                 let lateral_mix = if let Some(ph) = paper_h_opt {
-                    (lateral_base + (ph - 0.5) * 0.08).clamp(0.0, 1.0)
+                    let j_amp = if flat_belly_smooth && dist < 0.78 {
+                        0.015
+                    } else {
+                        0.08
+                    };
+                    (lateral_base + (ph - 0.5) * j_amp).clamp(0.0, 1.0)
                 } else {
                     lateral_base
                 };
@@ -1369,12 +1456,30 @@ pub fn rasterize_stroke_buffer(
 
     if points.len() == 1 {
         stamp_step(
-            p0, init_dir, init_dir, 0.0, 1.0, 0.0, &mut state, reservoir, &mut buf,
+            p0, init_dir, init_dir, 0.0, 1.0, 0.0, 16.0, 0.0, &mut state, reservoir, &mut buf,
         );
     } else {
-        for seg in points.windows(2) {
-            let a = seg[0];
-            let b = seg[1];
+        for seg_idx in 0..points.len() - 1 {
+            let a = points[seg_idx];
+            let b = points[seg_idx + 1];
+            let seg_signed_turn = if points.len() >= 3 {
+                let p_prev = points[seg_idx.saturating_sub(2)];
+                let p_mid = a;
+                let p_next = points[(seg_idx + 2).min(points.len() - 1)];
+                let d1x = p_mid.x - p_prev.x;
+                let d1y = p_mid.y - p_prev.y;
+                let d2x = p_next.x - p_mid.x;
+                let d2y = p_next.y - p_mid.y;
+                let l1 = (d1x * d1x + d1y * d1y).sqrt();
+                let l2 = (d2x * d2x + d2y * d2y).sqrt();
+                if l1 > 1e-3 && l2 > 1e-3 {
+                    (d1x * d2y - d1y * d2x) / (l1 * l2)
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
             let dx = b.x - a.x;
             let dy = b.y - a.y;
             let seg_len = (dx * dx + dy * dy).sqrt();
@@ -1426,11 +1531,26 @@ pub fn rasterize_stroke_buffer(
                     width_right: lerp_opt(a.width_right, b.width_right, t),
                     nib_angle_deg: lerp_opt(a.nib_angle_deg, b.nib_angle_deg, t),
                     dwell: a.dwell + (b.dwell - a.dwell) * t,
+                    time_ms: lerp_opt(a.time_ms, b.time_ms, t),
                 };
                 let tc = if s == 0 { turn_cos } else { 1.0 };
                 let pdir = if s == 0 { prev_dir } else { cur_dir };
+                let sub_dt_ms = match (a.time_ms, b.time_ms) {
+                    (Some(t0), Some(t1)) if t1 > t0 + 1e-4 => (t1 - t0) / steps as f32,
+                    _ => 16.0,
+                };
                 stamp_step(
-                    pt, cur_dir, pdir, sub_len, tc, travel_px, &mut state, reservoir, &mut buf,
+                    pt,
+                    cur_dir,
+                    pdir,
+                    sub_len,
+                    tc,
+                    travel_px,
+                    sub_dt_ms,
+                    seg_signed_turn,
+                    &mut state,
+                    reservoir,
+                    &mut buf,
                 );
                 travel_px += sub_len;
                 step_counter = step_counter.wrapping_add(1);
@@ -1439,7 +1559,8 @@ pub fn rasterize_stroke_buffer(
         }
         let last = *points.last().unwrap();
         stamp_step(
-            last, prev_dir, prev_dir, 0.0, 1.0, travel_px, &mut state, reservoir, &mut buf,
+            last, prev_dir, prev_dir, 0.0, 1.0, travel_px, 16.0, 0.0, &mut state, reservoir,
+            &mut buf,
         );
     }
 

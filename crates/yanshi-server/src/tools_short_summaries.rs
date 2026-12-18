@@ -237,4 +237,5 @@ pub const TOOL_SHORT_SUMMARIES: &[(&str, &str)] = &[
     ("hatch_region", "对多边形或矩形区域生成带手腕弧度、压感起伏与有机抖动的原生原子排线/交叉排线笔触组。"),
     ("reference_trace_region", "只读参考图分析：给定参考图与显式掩膜，返回中轴直径路径、逐点半径与分层中心线，不读写任何文档。"),
     ("query_wetness_window", "独立只读探测图层及跨层干湿度窗口（semi_dry_optimal 破墨时机）。"),
+    ("advance_drying", "按秒推进水墨图层或全画布自然风干蒸发并回收干瓦片，返回最新干湿窗口。"),
 ];

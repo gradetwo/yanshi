@@ -987,6 +987,8 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("couple_layers", Array, false, "V4.7 跨层物理耦合源图层 ID 列表（同时只读感知下层胶矾留白与湿润区域，支持非破坏性跨层破墨与工笔分染）"),
             param!("couple_alum_layers", Array, false, "V4.7 跨层胶矾留白耦合源图层 ID 列表（仅只读感知下层胶矾防渗掩码）"),
             param!("couple_wetness_layers", Array, false, "V4.7 跨层破墨湿度耦合源图层 ID 列表（仅只读感知下层含水量并桥接跨层破墨）"),
+            param!("centrifugal_splay", Number, false, "V4.8 离心飞白与长弧甩锋强度（0.0..1.0，默认 0.0；calligraphy=kuangcao 默认 0.55；大曲率弯弧内侧聚锋实墨、外侧散锋拉丝）"),
+            param!("gravity_tilt", Object, false, "V4.8 画案微倾角流挂 {angle_deg: 0..360(默认 90 向下), strength: 0..1(默认 0)}，仅作用于高含水饱和区，模拟泼墨/泼彩微流挂"),
         ]),
     tool!("hatch_region", Core, true, "原生排线/交叉排线区域填充：对给定 polygon 或 region 沿主角度（及可选交叉角度）自动生成带手腕弧度、压感起伏与有机抖动的原子 brush_stroke 排线组，原生支持撤销/重做与延时摄影。", &[
             param!("layer_id", String, true, "目标图层"),
@@ -1089,6 +1091,11 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("layer_id", String, true, "目标水墨图层 id"),
             param!("region", Object, false, "可选探测区域 {x, y, w, h}（缺省全画布）"),
             param!("couple_layers", Array, false, "可选跨层湿度耦合源图层 id 列表（合并查询下层湿度以辅助跨层破墨决策）"),
+        ]),
+    tool!("advance_drying", Core, true, "国画 V4.8 全画布/单层时间轴自然风干推进：按纸性蒸发系数推进活跃湿墨瓦片蒸发与微弱余渗，自动回收已干瓦片，返回更新后的 wetness_window 与 ready_for_pomo（约 18 秒可将 saturated 饱水区推进至 semi_dry_optimal 黄金破墨窗口）。", &[
+            param!("layer_id", String, false, "目标水墨图层 id（当 all_layers=false 时必填）"),
+            param!("all_layers", Boolean, false, "是否推进全画布所有图层风干（默认 false）"),
+            param!("seconds", Number, false, "自然风干推进秒数（0.5..300.0，默认 18.0）"),
         ]),
     tool!("smart_fill", Core, true, "智能填充：一笔一笔画出带人味的排线填充，替代 fill_region 的塑料感。输入形状 + 主方向，自动生成平行排线（带方向抖动），每条线用 hand_tremor + pressure_shape 保证自然。三种模式：hatch（单向排线）、cross_hatch（交叉）、contour（沿轮廓收缩）。 **⇒ `cross_hatch` 的排线是**真的画出来了**（笔触分两组角度，实测 0° 与 140–150° 两个峰）；看不见排线通常不是几何问题，而是**笔刷的单笔 alpha 太低** ⇒ 多笔叠加后只剩平均色 ⇒ 要看见排线请用不透明笔（如 `100%_Opaque.myb`）或减少叠笔。", &[
             param!("shape", Object, true, "形状：{\"type\":\"rect\",\"x\":100,\"y\":100,\"w\":200,\"h\":150} 或 {\"type\":\"circle\",\"cx\":200,\"cy\":200,\"r\":80} 或 {\"type\":\"polygon\",\"points\":[[x,y],...]} 或 {\"type\":\"path\",\"d\":\"M…Z\"}（path 也可给 subpaths 数组；缺 type 但带 d/subpaths 时按 path 解析）；可选 \"holes\"（[[[x,y],...]] 或子形状数组）挖孔"),

@@ -2915,3 +2915,222 @@ fn v4_7_e2e_deep_antique_paper_wet_merge_query_wetness_column_rhythm_and_seal_oi
         "开启 oil_bleed 后朱砂印泥应在宣纸纤维外缘渗出柔和油晕：dry_px={dry_px}, oil_px={oil_px}"
     );
 }
+
+#[test]
+fn v48_e2e_at1_timelapse_sync_and_at5_advance_drying() {
+    let (mut ws, doc_id) = setup_doc(256, 256, json!({"r": 244, "g": 240, "b": 232, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "L_base", "name": "BaseWash", "paper_substrate": "xuan_raw_fiber" }),
+    )
+    .expect("create L_base");
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "L_pomo", "name": "UpperPomo", "paper_substrate": "xuan_raw_fiber" }),
+    )
+    .expect("create L_pomo");
+
+    // Apply alum resist on L_base
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "apply_alum",
+        &json!({
+            "layer_id": "L_base",
+            "region": { "x": 160, "y": 80, "w": 64, "h": 96 },
+            "strength": 0.98
+        }),
+    )
+    .expect("apply_alum");
+
+    // Saturated wash on L_base
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_base",
+            "brush": "maobi-yanghao",
+            "bristle_physics": true,
+            "size": 40.0,
+            "color": [0.15, 0.15, 0.17, 1.0],
+            "wet_ink": { "water": 0.95, "evolve_steps": 4, "gravity_tilt": { "angle_deg": 90.0, "strength": 0.6 } },
+            "points": [[48.0, 128.0, 0.90], [180.0, 128.0, 0.90]]
+        }),
+    )
+    .expect("L_base saturated wash");
+
+    // AT-5 MCP: query_wetness_window -> saturated -> advance_drying(18s) -> semi_dry_optimal
+    let q0 = call_tool(
+        &mut ws,
+        &doc_id,
+        "query_wetness_window",
+        &json!({ "layer_id": "L_base" }),
+    )
+    .expect("query_wetness_window before drying");
+    assert_eq!(
+        q0["wetness_window"]["phase"].as_str(),
+        Some("saturated"),
+        "AT-5 MCP initial phase must be saturated: {q0}"
+    );
+    let adv18 = call_tool(
+        &mut ws,
+        &doc_id,
+        "advance_drying",
+        &json!({ "layer_id": "L_base", "seconds": 18.0 }),
+    )
+    .expect("advance_drying 18s");
+    assert_eq!(
+        adv18["wetness_window"]["phase"].as_str(),
+        Some("semi_dry_optimal"),
+        "AT-5 MCP after 18s must enter semi_dry_optimal: {adv18}"
+    );
+    assert_eq!(adv18["ready_for_pomo"].as_bool(), Some(true));
+
+    // AT-1: Cross-layer coupled stroke with all V4.7 + V4.8 fields
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_pomo",
+            "brush": "maobi-jianhao",
+            "bristle_physics": true,
+            "size": 28.0,
+            "color": [0.06, 0.06, 0.06, 1.0],
+            "reservoir_capacity": 3.0,
+            "depletion_scale": 0.25,
+            "zhuang_ku_phase": "dry_feibai",
+            "couple_alum_layers": ["L_base"],
+            "couple_wetness_layers": ["L_base"],
+            "centrifugal_splay": 0.55,
+            "wet_ink": { "water": 0.50, "evolve_steps": 3, "gravity_tilt": { "angle_deg": 90.0, "strength": 0.4 } },
+            "points": [[60.0, 128.0, 0.85], [140.0, 110.0, 0.80], [210.0, 128.0, 0.75]]
+        }),
+    )
+    .expect("L_pomo coupled stroke");
+
+    // Verify all 8 V4.7 + V4.8 fields are persisted in v4_physics_stroke atom metadata
+    let doc = ws.document(&doc_id).expect("doc");
+    let v4_meta = doc
+        .log()
+        .atoms()
+        .iter()
+        .rev()
+        .find_map(|a| {
+            a.payload
+                .get("source")
+                .and_then(|s| s.get("v4_physics_stroke"))
+        })
+        .expect("v4_physics_stroke metadata");
+    assert!((v4_meta["reservoir_capacity"].as_f64().unwrap_or(0.0) - 3.0).abs() < 1e-3);
+    assert!((v4_meta["depletion_scale"].as_f64().unwrap_or(0.0) - 0.25).abs() < 1e-3);
+    assert_eq!(v4_meta["zhuang_ku_phase"].as_str(), Some("dry_feibai"));
+    assert_eq!(
+        v4_meta["couple_alum_layers"].as_array().map(|a| a.len()),
+        Some(1)
+    );
+    assert_eq!(
+        v4_meta["couple_wetness_layers"].as_array().map(|a| a.len()),
+        Some(1)
+    );
+    assert!((v4_meta["centrifugal_splay"].as_f64().unwrap_or(0.0) - 0.55).abs() < 1e-3);
+    assert!((v4_meta["gravity_angle_deg"].as_f64().unwrap_or(0.0) - 90.0).abs() < 1e-3);
+    assert!((v4_meta["gravity_strength"].as_f64().unwrap_or(0.0) - 0.4).abs() < 1e-3);
+
+    // AT-1: export_png vs export_timelapse(live_wet_bloom=true) final frame L1 < 1.5 (when ffmpeg available)
+    let tmp_dir = std::env::temp_dir().join(format!("yanshi_v48_at1_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let png_path = tmp_dir.join("final.png");
+    let mp4_path = tmp_dir.join("timelapse.mp4");
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "export_png",
+        &json!({ "path": png_path.to_string_lossy() }),
+    )
+    .expect("export_png");
+
+    let has_ffmpeg = std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if has_ffmpeg {
+        call_tool(
+            &mut ws,
+            &doc_id,
+            "export_timelapse",
+            &json!({
+                "path": mp4_path.to_string_lossy(),
+                "fps": 10,
+                "frame_every": 1,
+                "width": 256,
+                "crf": 0,
+                "live_wet_bloom": true,
+                "substroke_progression": true,
+                "drying_tail_sec": 0.4
+            }),
+        )
+        .expect("export_timelapse");
+        let decode_rgb24 = |p: &std::path::Path| -> Vec<u8> {
+            let out = std::process::Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-i",
+                    &p.to_string_lossy(),
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-",
+                ])
+                .output()
+                .expect("ffmpeg decode rgb24");
+            assert!(out.status.success(), "ffmpeg rgb24 decode failed");
+            out.stdout
+        };
+        let raw_png = decode_rgb24(&png_path);
+        let raw_tl_all = decode_rgb24(&mp4_path);
+        let frame_bytes = raw_png.len();
+        assert!(
+            raw_tl_all.len() >= frame_bytes && raw_tl_all.len() % frame_bytes == 0,
+            "unexpected mp4 raw rgb24 size {} vs frame_bytes {}",
+            raw_tl_all.len(),
+            frame_bytes
+        );
+        let raw_tl = &raw_tl_all[raw_tl_all.len() - frame_bytes..];
+        let total = raw_png.len() as f64;
+        let l1: f64 = raw_png
+            .iter()
+            .zip(raw_tl.iter())
+            .map(|(&a, &b)| f64::from(a.abs_diff(b)))
+            .sum::<f64>()
+            / total.max(1.0);
+        eprintln!("[AT-1] export_timelapse(live_wet_bloom=true) vs export_png L1 = {l1:.4}");
+        assert!(
+            l1 < 1.5,
+            "AT-1 export_timelapse(live_wet_bloom=true) final frame L1 vs export_png must be < 1.5, got {l1:.4}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    // AT-5 all_layers full drying
+    let adv_all = call_tool(
+        &mut ws,
+        &doc_id,
+        "advance_drying",
+        &json!({ "all_layers": true, "seconds": 240.0 }),
+    )
+    .expect("advance_drying all_layers");
+    assert_eq!(
+        adv_all["wetness_window"]["phase"].as_str(),
+        Some("dry"),
+        "AT-5 all_layers 240s drying must reach dry: {adv_all}"
+    );
+}

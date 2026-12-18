@@ -118,6 +118,11 @@ pub struct InkStrokeRequest<'a> {
     pub couple_alum_layers: &'a [&'a str],
     /// V4.7 跨层破墨湿度耦合：只读感知这些图层的湿润区域，使上层破墨自然渗入下层湿域（不修改源图层）。
     pub couple_wetness_layers: &'a [&'a str],
+    /// V4.8 P1-1 离心飞白强度（0.0..=1.0，默认 0.0；kuangcao 预设默认 0.55）。
+    pub centrifugal_splay: f32,
+    /// V4.8 P1-3 画案微倾角流挂方向（度，默认 90.0 向下）与重力强度（0.0..=1.0，默认 0.0）。
+    pub gravity_angle_deg: f32,
+    pub gravity_strength: f32,
 }
 
 /// V4.5 根据含水量自适应映射默认双相毛细演化步数（当调用方未显式指定 `evolve_steps` 时生效）。
@@ -221,6 +226,9 @@ impl Default for InkStrokeRequest<'_> {
             zhuang_ku_phase: None,
             couple_alum_layers: &[],
             couple_wetness_layers: &[],
+            centrifugal_splay: 0.0,
+            gravity_angle_deg: 90.0,
+            gravity_strength: 0.0,
         }
     }
 }
@@ -503,6 +511,8 @@ impl InkPhysicsWorld {
         params.pomo_core_sharpness = req.pomo_core_sharpness.clamp(0.0, 1.0);
         params.backrun_strength = req.backrun_strength.clamp(0.0, 1.0);
         params.ink_glue = req.ink_glue;
+        params.gravity_angle_deg = req.gravity_angle_deg;
+        params.gravity_strength = req.gravity_strength.clamp(0.0, 1.0);
 
         let mut temp_res = if req.use_reservoir {
             self.reservoirs
@@ -568,6 +578,7 @@ impl InkPhysicsWorld {
             stateless_stroke: !req.use_reservoir,
             depletion_scale: req.depletion_scale,
             reservoir_capacity: req.reservoir_capacity,
+            centrifugal_splay: req.centrifugal_splay,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -671,6 +682,8 @@ impl InkPhysicsWorld {
         params.pomo_core_sharpness = req.pomo_core_sharpness.clamp(0.0, 1.0);
         params.backrun_strength = req.backrun_strength.clamp(0.0, 1.0);
         params.ink_glue = req.ink_glue;
+        params.gravity_angle_deg = req.gravity_angle_deg;
+        params.gravity_strength = req.gravity_strength.clamp(0.0, 1.0);
 
         let mut temp_res = if req.use_reservoir {
             self.reservoirs
@@ -736,6 +749,7 @@ impl InkPhysicsWorld {
             stateless_stroke: !req.use_reservoir,
             depletion_scale: req.depletion_scale,
             reservoir_capacity: req.reservoir_capacity,
+            centrifugal_splay: req.centrifugal_splay,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -881,6 +895,114 @@ impl InkPhysicsWorld {
         (dirty.clamp_to_canvas(cw, ch), reclaimed)
     }
 
+    /// V4.8 P1-3：按秒推进指定图层的自然风干蒸发，返回 `(dirty_rect, reclaimed_tiles, LayerWetnessReport)`。
+    pub fn advance_drying(
+        &mut self,
+        layer_id: &str,
+        seconds: f32,
+    ) -> (PixelRect, usize, LayerWetnessReport) {
+        let cw = self.canvas_w;
+        let ch = self.canvas_h;
+        let params = self.step_params;
+        if let Some(layer) = self.layers.get_mut(layer_id) {
+            let (dirty, rec) =
+                two_phase_fluid::advance_drying_layer(layer, cw, ch, &params, seconds);
+            let full_rect = PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: cw as i32,
+                y1: ch as i32,
+            };
+            let report = layer.query_wetness_window(full_rect, cw, ch);
+            (dirty, rec, report)
+        } else {
+            (
+                PixelRect::empty(),
+                0,
+                LayerWetnessReport {
+                    mean_water: 0.0,
+                    max_water: 0.0,
+                    wet_px: 0,
+                    semi_dry_px: 0,
+                    dry_px: 0,
+                    phase: "dry".to_string(),
+                    recommended_technique: "积墨/干皴/重勾（纸面已干透，叠墨不晕不浑）".to_string(),
+                },
+            )
+        }
+    }
+
+    /// V4.8 P1-3：按秒推进全画布所有图层的自然风干蒸发，返回 `(dirty_rect, reclaimed_tiles, aggregated_report)`。
+    pub fn advance_drying_all(&mut self, seconds: f32) -> (PixelRect, usize, LayerWetnessReport) {
+        let cw = self.canvas_w;
+        let ch = self.canvas_h;
+        let params = self.step_params;
+        let mut dirty = PixelRect::empty();
+        let mut total_rec = 0usize;
+        let mut max_w = 0.0f32;
+        let mut sum_mean = 0.0f64;
+        let mut wet_px = 0u32;
+        let mut semi_dry_px = 0u32;
+        let mut dry_px = 0u32;
+        let mut active_layers = 0u32;
+        for layer in self.layers.values_mut() {
+            let (d, rec) = two_phase_fluid::advance_drying_layer(layer, cw, ch, &params, seconds);
+            dirty = dirty.union(d);
+            total_rec += rec;
+            let full_rect = PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: cw as i32,
+                y1: ch as i32,
+            };
+            let rep = layer.query_wetness_window(full_rect, cw, ch);
+            if rep.wet_px > 0 || rep.semi_dry_px > 0 || rep.dry_px > 0 {
+                max_w = max_w.max(rep.max_water);
+                sum_mean += f64::from(rep.mean_water);
+                wet_px = wet_px.saturating_add(rep.wet_px);
+                semi_dry_px = semi_dry_px.saturating_add(rep.semi_dry_px);
+                dry_px = dry_px.saturating_add(rep.dry_px);
+                active_layers += 1;
+            }
+        }
+        let mean_w = if active_layers > 0 {
+            (sum_mean / f64::from(active_layers)) as f32
+        } else {
+            0.0
+        };
+        let (phase, rec) = if max_w >= 0.72 || (wet_px > semi_dry_px * 2 && mean_w >= 0.55) {
+            (
+                "saturated",
+                "泼墨/湿底自然融合（当前含水极饱，慎用精细线描）",
+            )
+        } else if semi_dry_px > 0 && (semi_dry_px >= wet_px || (0.14..=0.52).contains(&mean_w)) {
+            (
+                "semi_dry_optimal",
+                "破墨/撞水/撞粉黄金窗口（七八分干，渗而不糊）",
+            )
+        } else if wet_px > 0 {
+            (
+                "wet",
+                "湿破墨/淡墨衔接（可轻笔点染或稍候 2~4 步进入半干窗口）",
+            )
+        } else {
+            ("dry", "积墨/干皴/重勾（纸面已干透，叠墨不晕不浑）")
+        };
+        (
+            dirty.clamp_to_canvas(cw, ch),
+            total_rec,
+            LayerWetnessReport {
+                mean_water: (mean_w * 1000.0).round() / 1000.0,
+                max_water: (max_w * 1000.0).round() / 1000.0,
+                wet_px,
+                semi_dry_px,
+                dry_px,
+                phase: phase.to_string(),
+                recommended_technique: rec.to_string(),
+            },
+        )
+    }
+
     pub fn total_active_fluid_tiles(&self) -> usize {
         self.layers.values().map(|l| l.fluid_tiles.len()).sum()
     }
@@ -952,17 +1074,37 @@ impl InkPhysicsWorld {
                             let pg = fl.pigment_g[tidx].clamp(0.0, 1.0);
                             let pb = fl.pigment_b[tidx].clamp(0.0, 1.0);
                             let opq = f32::from(fl.opaque_weight[tidx]) * (1.0 / 255.0);
-                            let tr = (1.0 - a) + a * pr;
-                            let tg = (1.0 - a) + a * pg;
-                            let tb = (1.0 - a) + a * pb;
-                            let mr = dr * tr;
-                            let mg = dg * tg;
-                            let mb = db * tb;
+                            let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
+                            let (mr, mg, mb) = if opq <= 1e-4 && chroma > 0.08 {
+                                let bl_mix = ((chroma - 0.08) / 0.16).clamp(0.0, 1.0);
+                                let lr = dr * (1.0 - a + a * pr);
+                                let lg = dg * (1.0 - a + a * pg);
+                                let lb = db * (1.0 - a + a * pb);
+                                let br = dr * libm::powf(pr.max(0.04), a * 0.92);
+                                let bg = dg * libm::powf(pg.max(0.04), a * 0.92);
+                                let bb = db * libm::powf(pb.max(0.04), a * 0.92);
+                                (
+                                    lr + (br - lr) * bl_mix,
+                                    lg + (bg - lg) * bl_mix,
+                                    lb + (bb - lb) * bl_mix,
+                                )
+                            } else {
+                                (
+                                    dr * (1.0 - a + a * pr),
+                                    dg * (1.0 - a + a * pg),
+                                    db * (1.0 - a + a * pb),
+                                )
+                            };
                             if opq > 1e-4 {
-                                let oa = a * opq;
-                                dr = mr * (1.0 - oa) + pr * oa;
-                                dg = mg * (1.0 - oa) + pg * oa;
-                                db = mb * (1.0 - oa) + pb * oa;
+                                let km_hide =
+                                    (1.0 - libm::expf(-a * (1.15 + 2.45 * opq))).clamp(0.0, 0.94);
+                                let kr = dr * (1.0 - km_hide) * (0.35 + 0.65 * pr) + pr * km_hide;
+                                let kg = dg * (1.0 - km_hide) * (0.35 + 0.65 * pg) + pg * km_hide;
+                                let kb = db * (1.0 - km_hide) * (0.35 + 0.65 * pb) + pb * km_hide;
+                                let t = (0.25 + 0.75 * opq).clamp(0.0, 0.96);
+                                dr = mr + (kr - mr) * t;
+                                dg = mg + (kg - mg) * t;
+                                db = mb + (kb - mb) * t;
                             } else {
                                 dr = mr;
                                 dg = mg;

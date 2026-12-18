@@ -474,4 +474,5 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
         "query_wetness_window",
         r#"{"layer_id":"L_ink","region":{"x":64,"y":64,"w":256,"h":256},"couple_layers":["L_base"]}"#,
     ),
+    ("advance_drying", r#"{"layer_id":"L_ink","seconds":18.0}"#),
 ];

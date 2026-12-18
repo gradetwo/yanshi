@@ -203,6 +203,11 @@ pub(super) fn parse_stroke_sample_points(args: &Value) -> Vec<StrokeSamplePoint>
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0)
                 .clamp(0.0, 1.0) as f32;
+            let time_ms = obj
+                .get("time_ms")
+                .or_else(|| obj.get("t_ms"))
+                .and_then(Value::as_f64)
+                .map(|t| t as f32);
             out.push(StrokeSamplePoint {
                 x,
                 y,
@@ -214,6 +219,7 @@ pub(super) fn parse_stroke_sample_points(args: &Value) -> Vec<StrokeSamplePoint>
                 width_right,
                 nib_angle_deg,
                 dwell,
+                time_ms,
             });
         }
     }
@@ -286,8 +292,9 @@ where
         .document(&ctx.doc_id)
         .map(|d| (d.state().width.max(1), d.state().height.max(1)))
         .unwrap_or((1024, 1024));
+    let cache_key = format!("{:p}:{}", ctx.workspace as *const _, ctx.doc_id);
     let mut map = physics_worlds().lock().unwrap_or_else(|e| e.into_inner());
-    let needs_rebuild = match map.get(&ctx.doc_id) {
+    let needs_rebuild = match map.get(&cache_key) {
         Some(cached) => {
             cached.active_fingerprint != fp
                 || cached.world.canvas_w != cw
@@ -336,7 +343,7 @@ where
             }
         }
         map.insert(
-            ctx.doc_id.clone(),
+            cache_key.clone(),
             CachedPhysicsDoc {
                 active_fingerprint: fp,
                 world,
@@ -344,14 +351,15 @@ where
         );
     }
 
-    let entry = map.get_mut(&ctx.doc_id).expect("world just inserted");
+    let entry = map.get_mut(&cache_key).expect("world just inserted");
     f(&mut entry.world)
 }
 
 fn update_cached_fingerprint(ctx: &ToolContext<'_>) {
     let (fp, _) = active_v4_atoms(ctx);
+    let cache_key = format!("{:p}:{}", ctx.workspace as *const _, ctx.doc_id);
     let mut map = physics_worlds().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(entry) = map.get_mut(&ctx.doc_id) {
+    if let Some(entry) = map.get_mut(&cache_key) {
         entry.active_fingerprint = fp;
     }
 }
@@ -742,7 +750,7 @@ fn execute_v4_physics_stroke_inner(
         .and_then(Value::as_f64)
         .map(|v| v as f32)
         .unwrap_or(def_nib_ar)
-        .clamp(0.25, 1.0);
+        .clamp(0.10, 1.0);
     let nib_angle_deg = args
         .get("nib_angle_deg")
         .and_then(Value::as_f64)
@@ -985,6 +993,33 @@ fn execute_v4_physics_stroke_inner(
     let couple_alum_refs: Vec<&str> = couple_alum_owned.iter().map(String::as_str).collect();
     let couple_wet_refs: Vec<&str> = couple_wet_owned.iter().map(String::as_str).collect();
 
+    let def_centrifugal = if matches!(callig_preset.as_deref(), Some("kuangcao" | "狂草" | "怀素"))
+    {
+        0.55f32
+    } else {
+        0.0f32
+    };
+    let centrifugal_splay = args
+        .get("centrifugal_splay")
+        .or_else(|| wet_obj.and_then(|o| o.get("centrifugal_splay")))
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(def_centrifugal)
+        .clamp(0.0, 1.0);
+    let grav_obj = wet_obj
+        .and_then(|o| o.get("gravity_tilt"))
+        .or_else(|| args.get("gravity_tilt"))
+        .and_then(Value::as_object);
+    let gravity_angle_deg = grav_obj
+        .and_then(|o| o.get("angle_deg"))
+        .and_then(Value::as_f64)
+        .unwrap_or(90.0) as f32;
+    let gravity_strength = grav_obj
+        .and_then(|o| o.get("strength"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
+
     let req = InkStrokeRequest {
         layer_id,
         atom_seq,
@@ -1031,6 +1066,9 @@ fn execute_v4_physics_stroke_inner(
         zhuang_ku_phase: zhuang_ku_owned.as_deref(),
         couple_alum_layers: &couple_alum_refs,
         couple_wetness_layers: &couple_wet_refs,
+        centrifugal_splay,
+        gravity_angle_deg,
+        gravity_strength,
     };
 
     let (outcome, rgba, mem_bytes, resolved_pigment, wetness_window) =
@@ -1111,70 +1149,78 @@ fn execute_v4_physics_stroke_inner(
             serde_json::to_value(rem).unwrap_or(Value::Null),
         );
     }
-    source_meta.insert(
-        "v4_physics_stroke".into(),
-        json!({
-            "layer_id": layer_id,
-            "brush": brush_name,
-            "brush_slot": brush_slot,
-            "size": size_px,
-            "use_reservoir": use_reservoir,
-            "pigment_type": resolved_pigment.id,
-            "paper_type": args.get("paper_type").and_then(Value::as_str).unwrap_or("xuan_raw"),
-            "tip_rgb": fallback_tip_rgb,
-            "belly_rgb": fallback_belly_rgb,
-            "tip_ink": fallback_tip_ink,
-            "belly_ink": fallback_belly_ink,
-            "water": fallback_water,
-            "asymmetric_feather": asymmetric_feather,
-            "ink_load_direction": ink_load_dir_str.unwrap_or("auto"),
-            "po_mo_wet_gate": po_mo_wet_gate,
-            "entry_style": match entry_style {
-                EntryStyle::CangFeng => "cang_feng",
-                EntryStyle::LuFeng => "lu_feng",
-                EntryStyle::QieFeng => "qie_feng",
-                EntryStyle::Default => "default",
-            },
-            "exit_style": match exit_style {
-                ExitStyle::HuiFeng => "hui_feng",
-                ExitStyle::ChuFeng => "chu_feng",
-                ExitStyle::XuanZhen => "xuan_zhen",
-                ExitStyle::ChuiLu => "chui_lu",
-                ExitStyle::Default => "default",
-            },
-            "entry_angle_deg": entry_angle_deg,
-            "corner_style": match corner_style {
-                CornerStyle::Round => "round",
-                CornerStyle::SquareChisel => "square_chisel",
-                CornerStyle::Auto => "auto",
-            },
-            "paper_bite": paper_bite,
-            "splay_boost": splay_boost,
-            "advection_mode": args.get("advection_mode").and_then(Value::as_str).or(po_mo_str).unwrap_or("normal"),
-            "crisp_tip_edge": crisp_tip_edge,
-            "nib_aspect_ratio": nib_aspect_ratio,
-            "nib_angle_deg": nib_angle_deg,
-            "wet_overlap_ceiling": wet_overlap_ceiling,
-            "corner_pivot_flare": corner_pivot_flare,
-            "spline_tension": spline_tension,
-            "corner_angle_deg": corner_angle_deg,
-            "edge_darkening": edge_darkening,
-            "pomo_core_sharpness": pomo_core_sharpness,
-            "water_dilutes_ink": water_dilutes_ink,
-            "fiber_edge_roughness": fiber_edge_roughness,
-            "backrun_strength": backrun_strength,
-            "speed_dynamics": speed_dynamics,
-            "root_color": root_color,
-            "ink_glue": match ink_glue {
-                InkGlueKind::SongYan => "songyan",
-                InkGlueKind::YouYan => "youyan",
-                InkGlueKind::SuMo => "sumo",
-                InkGlueKind::JiMo => "jimo",
-                InkGlueKind::Default => "default",
-            },
-            "points": args.get("points").cloned().unwrap_or(Value::Null),
-        }),
-    );
+    let mut stroke_meta_val = json!({
+        "layer_id": layer_id,
+        "brush": brush_name,
+        "brush_slot": brush_slot,
+        "size": size_px,
+        "use_reservoir": use_reservoir,
+        "pigment_type": resolved_pigment.id,
+        "paper_type": args.get("paper_type").and_then(Value::as_str).unwrap_or("xuan_raw"),
+        "tip_rgb": fallback_tip_rgb,
+        "belly_rgb": fallback_belly_rgb,
+        "tip_ink": fallback_tip_ink,
+        "belly_ink": fallback_belly_ink,
+        "water": fallback_water,
+        "asymmetric_feather": asymmetric_feather,
+        "ink_load_direction": ink_load_dir_str.unwrap_or("auto"),
+        "po_mo_wet_gate": po_mo_wet_gate,
+        "entry_style": match entry_style {
+            EntryStyle::CangFeng => "cang_feng",
+            EntryStyle::LuFeng => "lu_feng",
+            EntryStyle::QieFeng => "qie_feng",
+            EntryStyle::Default => "default",
+        },
+        "exit_style": match exit_style {
+            ExitStyle::HuiFeng => "hui_feng",
+            ExitStyle::ChuFeng => "chu_feng",
+            ExitStyle::XuanZhen => "xuan_zhen",
+            ExitStyle::ChuiLu => "chui_lu",
+            ExitStyle::Default => "default",
+        },
+        "entry_angle_deg": entry_angle_deg,
+        "corner_style": match corner_style {
+            CornerStyle::Round => "round",
+            CornerStyle::SquareChisel => "square_chisel",
+            CornerStyle::Auto => "auto",
+        },
+        "paper_bite": paper_bite,
+        "splay_boost": splay_boost,
+        "advection_mode": args.get("advection_mode").and_then(Value::as_str).or(po_mo_str).unwrap_or("normal"),
+        "crisp_tip_edge": crisp_tip_edge,
+        "nib_aspect_ratio": nib_aspect_ratio,
+        "nib_angle_deg": nib_angle_deg,
+        "wet_overlap_ceiling": wet_overlap_ceiling,
+        "corner_pivot_flare": corner_pivot_flare,
+        "spline_tension": spline_tension,
+        "corner_angle_deg": corner_angle_deg,
+        "edge_darkening": edge_darkening,
+        "pomo_core_sharpness": pomo_core_sharpness,
+        "water_dilutes_ink": water_dilutes_ink,
+        "fiber_edge_roughness": fiber_edge_roughness,
+        "backrun_strength": backrun_strength,
+        "speed_dynamics": speed_dynamics,
+        "root_color": root_color,
+        "ink_glue": match ink_glue {
+            InkGlueKind::SongYan => "songyan",
+            InkGlueKind::YouYan => "youyan",
+            InkGlueKind::SuMo => "sumo",
+            InkGlueKind::JiMo => "jimo",
+            InkGlueKind::Default => "default",
+        },
+        "points": args.get("points").cloned().unwrap_or(Value::Null),
+    });
+    if let Some(m) = stroke_meta_val.as_object_mut() {
+        m.insert("depletion_scale".into(), json!(depletion_scale));
+        m.insert("reservoir_capacity".into(), json!(reservoir_capacity));
+        m.insert("zhuang_ku_phase".into(), json!(zhuang_ku_owned));
+        m.insert("couple_alum_layers".into(), json!(couple_alum_owned));
+        m.insert("couple_wetness_layers".into(), json!(couple_wet_owned));
+        m.insert("centrifugal_splay".into(), json!(centrifugal_splay));
+        m.insert("gravity_angle_deg".into(), json!(gravity_angle_deg));
+        m.insert("gravity_strength".into(), json!(gravity_strength));
+    }
+    source_meta.insert("v4_physics_stroke".into(), stroke_meta_val);
     import_args["source"] = Value::Object(source_meta);
 
     let mut resp = write_import_image(ctx, &import_args)?;
@@ -1552,6 +1598,47 @@ pub(super) fn read_query_wetness_window(ctx: &mut ToolContext<'_>, args: &Value)
             "h": (rect.y1 - rect.y0).max(0),
         },
         "couple_layers": couple_owned,
+        "wetness_window": report,
+        "ready_for_pomo": ready_for_pomo,
+    }))
+}
+
+/// V4.8 P1-3 全画布/单层时间轴自然风干推进工具：
+/// 按纸性蒸发系数推进活跃湿墨瓦片蒸发与微弱余渗，自动回收已干瓦片，并返回最新 `wetness_window` 与 `ready_for_pomo`。
+pub(super) fn write_advance_drying(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let all_layers = optional_bool(args, "all_layers").unwrap_or(false);
+    let layer_id_opt = args.get("layer_id").and_then(Value::as_str);
+    if !all_layers && layer_id_opt.is_none() {
+        let _ = require_str(args, "layer_id")?;
+    }
+    let seconds = args
+        .get("seconds")
+        .and_then(Value::as_f64)
+        .unwrap_or(18.0)
+        .clamp(0.5, 300.0) as f32;
+
+    let (dirty_rect, reclaimed_tiles, report, active_tiles) = with_synced_world(ctx, |world| {
+        let (dirty, rec, rep) = if all_layers {
+            world.advance_drying_all(seconds)
+        } else {
+            world.advance_drying(layer_id_opt.unwrap_or("ink"), seconds)
+        };
+        (dirty, rec, rep, world.total_active_fluid_tiles())
+    });
+    let ready_for_pomo = report.phase == "semi_dry_optimal" || report.phase == "wet";
+    Ok(json!({
+        "ok": true,
+        "all_layers": all_layers,
+        "layer_id": layer_id_opt,
+        "seconds": seconds,
+        "reclaimed_tiles": reclaimed_tiles,
+        "active_fluid_tiles": active_tiles,
+        "dirty_region": {
+            "x": dirty_rect.x0,
+            "y": dirty_rect.y0,
+            "w": dirty_rect.width(),
+            "h": dirty_rect.height(),
+        },
         "wetness_window": report,
         "ready_for_pomo": ready_for_pomo,
     }))

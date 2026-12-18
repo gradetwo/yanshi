@@ -182,6 +182,20 @@ impl WasmInkWorld {
                 .and_then(Value::as_f64)
                 .unwrap_or(1.0) as f32,
             zhuang_ku_phase: v.get("zhuang_ku_phase").and_then(Value::as_str),
+            centrifugal_splay: v
+                .get("centrifugal_splay")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32,
+            gravity_angle_deg: v
+                .get("gravity_tilt")
+                .and_then(|g| g.get("angle_deg"))
+                .and_then(Value::as_f64)
+                .unwrap_or(90.0) as f32,
+            gravity_strength: v
+                .get("gravity_tilt")
+                .and_then(|g| g.get("strength"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32,
             ..Default::default()
         };
 
@@ -223,6 +237,23 @@ impl WasmInkWorld {
             .world
             .query_wetness_window(layer_id, PixelRect { x0, y0, x1, y1 });
         serde_json::to_string(&rep).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// V4.8 时间轴自然风干推进（支持浏览器端实时蒸发至 semi_dry_optimal 黄金窗口）。
+    pub fn advance_drying_json(&mut self, layer_id: &str, seconds: f32) -> String {
+        let (dirty, reclaimed, report) = if layer_id.is_empty() || layer_id == "*" {
+            self.world.advance_drying_all(seconds)
+        } else {
+            self.world.advance_drying(layer_id, seconds)
+        };
+        json!({
+            "ok": true,
+            "seconds": seconds.clamp(0.5, 300.0),
+            "reclaimed_tiles": reclaimed,
+            "dirty_rect": { "x": dirty.x0, "y": dirty.y0, "w": dirty.width(), "h": dirty.height() },
+            "wetness_window": report,
+        })
+        .to_string()
     }
 
     /// V4.7 跨层干湿度窗口查询（支持浏览器端与服务端一致的跨层破墨时机判断）。
