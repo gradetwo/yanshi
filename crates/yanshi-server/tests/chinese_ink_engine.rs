@@ -4030,3 +4030,89 @@ fn v71_write_calligraphy_closed_loop_ids_and_allographs() {
     );
     assert!(res_kai["plan"]["characters"][0]["strokes"].is_array());
 }
+
+#[test]
+fn v72_complete_scroll_colophon_seal_grid_and_blend() {
+    let (mut ws, doc_id) = setup_doc(640, 800, json!({"r": 248, "g": 244, "b": 234, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "L_v72", "name": "ScrollV72", "paper_type": "xuan_raw" }),
+    )
+    .expect("create layer");
+
+    // 1. 一键成画：正文 + 落款 + 朱丝栏界格 + 自动避让盖印 + 名家融合 + 跨字牵丝
+    let res = call_tool(
+        &mut ws,
+        &doc_id,
+        "write_calligraphy",
+        &json!({
+            "layer_id": "L_v72",
+            "text": "清風",
+            "colophon_text": "丙午春",
+            "script": "xingshu",
+            "blend_masters": [["erwang", 0.65], ["yanti", 0.35]],
+            "practice_mode": "fast_momentum",
+            "layout_mode": "vertical_rtl",
+            "format": "scroll",
+            "enable_inter_char_qiansi": true,
+            "grid_style": "zhusilan",
+            "seal_text": "偃師",
+            "auto_dip": true
+        }),
+    )
+    .expect("write_calligraphy v72 complete work");
+    assert_eq!(res["ok"], json!(true));
+    assert_eq!(res["total_chars"], json!(2));
+    assert_eq!(res["colophon_chars_written"], json!(3));
+    assert!(res["inter_char_qiansi_written"].as_u64().unwrap() >= 1);
+    assert_eq!(res["grid_applied"]["grid_style"], json!("zhusilan"));
+    assert_eq!(res["seal_applied"]["ok"], json!(true));
+    assert!(res["total_ink_footprint_pixels"].as_u64().unwrap() > 400);
+
+    // 2. plan_calligraphy_strokes 反向 DNA 抽取 + 临摹自我修正补丁
+    let plan_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "plan_calligraphy_strokes",
+        &json!({
+            "text": "龍",
+            "script": "kaishu",
+            "master": "yanti",
+            "colophon_text": "甲辰"
+        }),
+    )
+    .expect("plan variant char");
+    assert_eq!(plan_res["ok"], json!(true));
+    assert_eq!(plan_res["plan"]["total_chars"], json!(1));
+    assert_eq!(
+        plan_res["plan"]["colophon_characters"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let first_strokes: Vec<Value> = plan_res["plan"]["characters"][0]["strokes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["points"].clone())
+        .collect();
+    let ext_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "plan_calligraphy_strokes",
+        &json!({
+            "master": "样本自提体",
+            "extract_from_samples": [{ "char": "龍", "strokes": first_strokes }]
+        }),
+    )
+    .expect("extract_from_samples");
+    assert_eq!(ext_res["ok"], json!(true));
+    assert_eq!(
+        ext_res["extracted_dna"]["display_name"],
+        json!("样本自提体")
+    );
+}

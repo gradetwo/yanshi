@@ -2367,11 +2367,41 @@ pub(super) fn read_layout_calligraphy_sheet(ctx: &ToolContext<'_>, args: &Value)
     Ok(out)
 }
 
-/// V7.0：全量 9,574 汉字 3D 书写骨架规划、名家风格 DNA 与临摹比对只读工具（`plan_calligraphy_strokes`）。
+fn parse_blend_masters(v: Option<&Value>) -> Option<Vec<(String, f32)>> {
+    let arr = v?.as_array()?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        if let Some(pair) = item.as_array() {
+            if let (Some(name), Some(w)) = (
+                pair.first().and_then(Value::as_str),
+                pair.get(1).and_then(Value::as_f64),
+            ) {
+                out.push((name.to_string(), w as f32));
+            }
+        } else if let Some(obj) = item.as_object() {
+            if let (Some(name), Some(w)) = (
+                obj.get("master")
+                    .or_else(|| obj.get("id"))
+                    .and_then(Value::as_str),
+                obj.get("weight").and_then(Value::as_f64),
+            ) {
+                out.push((name.to_string(), w as f32));
+            }
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// V7.0 / V7.2：全量 9,574 汉字 3D 书写骨架规划、名家风格 DNA（含融合/反向抽取/自我修正）与临摹比对只读工具（`plan_calligraphy_strokes`）。
 pub(super) fn read_plan_calligraphy_strokes(ctx: &ToolContext<'_>, args: &Value) -> Result<Value> {
     use yanshi_ink_physics::hanzi_skeleton::{
-        compare_stroke_plan, hanzi_db_count, list_master_style_dnas, plan_calligraphy_strokes,
-        MaterialRig, PlanCalligraphyStrokesRequest, PlannedStrokePoint,
+        apply_dna_delta, compare_stroke_plan, extract_master_dna, hanzi_db_count,
+        list_master_style_dnas, plan_calligraphy_strokes, MasterStyleDNA, MaterialRig,
+        PlanCalligraphyStrokesRequest, PlannedStrokePoint,
     };
 
     let list_masters = args
@@ -2384,18 +2414,63 @@ pub(super) fn read_plan_calligraphy_strokes(ctx: &ToolContext<'_>, args: &Value)
         .unwrap_or("")
         .to_string();
 
-    if text.trim().is_empty() && list_masters {
-        return Ok(json!({
+    // V7.2 反向名家风格特征抽取：允许单独传 extract_from_samples 或与 text 同时传
+    let extracted_dna = args
+        .get("extract_from_samples")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            let mut samples: Vec<(String, Vec<Vec<PlannedStrokePoint>>)> =
+                Vec::with_capacity(arr.len());
+            for item in arr {
+                let ch = item
+                    .get("char")
+                    .and_then(Value::as_str)
+                    .unwrap_or("永")
+                    .to_string();
+                let strokes: Vec<Vec<PlannedStrokePoint>> = item
+                    .get("strokes")
+                    .and_then(Value::as_array)
+                    .map(|sa| {
+                        sa.iter()
+                            .filter_map(|st| {
+                                serde_json::from_value::<Vec<PlannedStrokePoint>>(st.clone()).ok()
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !strokes.is_empty() {
+                    samples.push((ch, strokes));
+                }
+            }
+            if samples.is_empty() {
+                None
+            } else {
+                let name = args
+                    .get("master")
+                    .and_then(Value::as_str)
+                    .unwrap_or("自定义抽取风格");
+                Some(extract_master_dna(&samples, name))
+            }
+        });
+
+    if text.trim().is_empty() && (list_masters || extracted_dna.is_some()) {
+        let mut out = json!({
             "ok": true,
             "hanzi_db_count": hanzi_db_count(),
-            "masters": list_master_style_dnas(),
-        }));
+        });
+        if list_masters {
+            out["masters"] = json!(list_master_style_dnas());
+        }
+        if let Some(dna) = extracted_dna {
+            out["extracted_dna"] = json!(dna);
+        }
+        return Ok(out);
     }
     if text.trim().is_empty() {
         return Err(YanshiError::new(
             ErrorCode::InvalidArgument,
             ErrorContext::detail(
-                "plan_calligraphy_strokes 需要非空文本 text（或传 list_masters: true 查看内置名家 DNA）",
+                "plan_calligraphy_strokes 需要非空文本 text（或传 list_masters: true / extract_from_samples）",
             ),
         ));
     }
@@ -2420,6 +2495,12 @@ pub(super) fn read_plan_calligraphy_strokes(ctx: &ToolContext<'_>, args: &Value)
         .get("material_override")
         .filter(|v| v.is_object())
         .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let dna_override: Option<MasterStyleDNA> = args
+        .get("dna_override")
+        .filter(|v| v.is_object())
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .or_else(|| extracted_dna.clone());
+    let blend_masters = parse_blend_masters(args.get("blend_masters"));
 
     let req = PlanCalligraphyStrokesRequest {
         text,
@@ -2468,6 +2549,15 @@ pub(super) fn read_plan_calligraphy_strokes(ctx: &ToolContext<'_>, args: &Value)
             .and_then(Value::as_f64)
             .map(|v| v as f32),
         seed: args.get("seed").and_then(Value::as_u64).unwrap_or(7000),
+        colophon_text: args
+            .get("colophon_text")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        enable_inter_char_qiansi: args
+            .get("enable_inter_char_qiansi")
+            .and_then(Value::as_bool),
+        blend_masters,
+        dna_override,
     };
 
     let plan = plan_calligraphy_strokes(&req);
@@ -2484,8 +2574,13 @@ pub(super) fn read_plan_calligraphy_strokes(ctx: &ToolContext<'_>, args: &Value)
                 .filter_map(|st| serde_json::from_value::<Vec<PlannedStrokePoint>>(st.clone()).ok())
                 .collect();
             let report = compare_stroke_plan(first_char, &attempted, &plan.master);
+            let patched_dna = apply_dna_delta(&plan.master_dna, &report.suggested_dna_delta);
             out["comparison"] = json!(report);
+            out["comparison_patched_dna"] = json!(patched_dna);
         }
+    }
+    if let Some(dna) = extracted_dna {
+        out["extracted_dna"] = json!(dna);
     }
     if list_masters {
         out["masters"] = json!(list_master_style_dnas());
@@ -2493,11 +2588,12 @@ pub(super) fn read_plan_calligraphy_strokes(ctx: &ToolContext<'_>, args: &Value)
     Ok(out)
 }
 
-/// V7.1 一键闭环书法创作工具（`write_calligraphy`）：
-/// 自动完成“9,574字 IDS 部首结字 + 五体/名家拓扑 + 6-DoF 3D 骨架规划 → 按涨润渴枯自动蘸墨 → 逐笔物理落墨”。
+/// V7.1 / V7.2 一键闭环书法创作工具（`write_calligraphy`）：
+/// 自动完成“可选界格铺底 → 9,574字 IDS 部首结字 + 五体/名家/融合 DNA 拓扑 + 跨字行气牵丝 + 落款列规划 → 按涨润渴枯自动蘸墨 → 逐笔物理落墨 → 自动避让盖印”。
 pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     use yanshi_ink_physics::hanzi_skeleton::{
-        plan_calligraphy_strokes, MaterialRig, PlanCalligraphyStrokesRequest,
+        plan_calligraphy_strokes, MasterStyleDNA, MaterialRig, PlanCalligraphyStrokesRequest,
+        PlannedHanziChar,
     };
 
     let layer_id = args
@@ -2543,6 +2639,27 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .get("material_override")
         .filter(|v| v.is_object())
         .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let dna_override: Option<MasterStyleDNA> = args
+        .get("dna_override")
+        .filter(|v| v.is_object())
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let blend_masters = parse_blend_masters(args.get("blend_masters"));
+    let colophon_text = args
+        .get("colophon_text")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToOwned::to_owned);
+    let grid_style = args
+        .get("grid_style")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToOwned::to_owned);
+    let seal_text = args
+        .get("seal_text")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToOwned::to_owned);
+    let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(7100);
 
     let req = PlanCalligraphyStrokesRequest {
         text,
@@ -2587,7 +2704,13 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             .get("sample_step_px")
             .and_then(Value::as_f64)
             .map(|v| v as f32),
-        seed: args.get("seed").and_then(Value::as_u64).unwrap_or(7100),
+        seed,
+        colophon_text,
+        enable_inter_char_qiansi: args
+            .get("enable_inter_char_qiansi")
+            .and_then(Value::as_bool),
+        blend_masters,
+        dna_override,
     };
 
     let plan = plan_calligraphy_strokes(&req);
@@ -2612,8 +2735,39 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let total_strokes_planned = plan.total_strokes;
+    // 1. 可选界格铺底（乌丝栏/朱丝栏/扇骨格）
+    let mut grid_applied: Option<Value> = None;
+    if let Some(gs) = grid_style.as_deref() {
+        let grid_layer_id = format!("{layer_id}_grid");
+        let grid_cols = plan.characters.iter().map(|c| c.col).max().unwrap_or(0)
+            + 1
+            + usize::from(!plan.colophon_characters.is_empty());
+        let grid_args = json!({
+            "mode": "grid",
+            "grid_style": gs,
+            "columns": grid_cols.clamp(1, 32),
+            "layer_id": grid_layer_id,
+            "format": req.format,
+            "wait_for_render": false,
+            "preview": false
+        });
+        if let Ok(gres) = super::tools_chinese_ink_ext::write_chinese_mount(ctx, &grid_args) {
+            grid_applied = Some(json!({
+                "layer_id": grid_layer_id,
+                "grid_style": gs,
+                "columns": gres["columns"],
+            }));
+        }
+    }
+
+    let total_strokes_planned: usize = plan
+        .characters
+        .iter()
+        .chain(plan.colophon_characters.iter())
+        .map(|c| c.strokes.len())
+        .sum();
     let mut strokes_written = 0usize;
+    let mut inter_char_qiansi_written = 0usize;
     let mut dips_performed = 0usize;
     let mut total_ink_footprint_pixels = 0u64;
     let mut char_summaries = Vec::with_capacity(plan.characters.len());
@@ -2623,71 +2777,174 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     let water_load = plan.material.water_load;
     let tip_ink = plan.material.tip_ink;
     let belly_ink = plan.material.belly_ink;
+    let reshape_tip =
+        plan.script == "kaishu" || plan.script == "lishu" || plan.script == "zhuanshu";
 
-    for ch in &plan.characters {
-        if auto_dip && ch.dip_before {
-            let dip_args = json!({
-                "brush_slot": brush_slot,
-                "tip_ink": tip_ink,
-                "belly_ink": belly_ink,
-                "water": water_load,
-                "reshape_tip": plan.script == "kaishu" || plan.script == "lishu" || plan.script == "zhuanshu"
-            });
-            let _ = write_dip_ink(ctx, &dip_args)?;
-            dips_performed += 1;
-        }
+    let mut render_char_seq =
+        |chars: &[PlannedHanziChar], force_first_dip: bool, collect_summary: bool| -> Result<()> {
+            for (idx, ch) in chars.iter().enumerate() {
+                // 跨字行气牵丝游丝（在蘸墨之前从上一字末锋顺势带出）
+                if ch.qiansi_from_prev_char && ch.inter_char_qiansi.len() >= 2 {
+                    let qpts: Vec<Value> = ch
+                        .inter_char_qiansi
+                        .iter()
+                        .map(|p| {
+                            json!({
+                                "x": p.x,
+                                "y": p.y,
+                                "pressure": p.pressure,
+                                "dwell_ms": p.dwell_ms,
+                                "time_ms": p.time_ms,
+                                "roll_deg": p.roll_deg
+                            })
+                        })
+                        .collect();
+                    let qsize = ch
+                        .strokes
+                        .first()
+                        .map(|s| (s.brush_size_px * 0.28).max(2.0))
+                        .unwrap_or(4.0);
+                    let q_args = json!({
+                        "layer_id": layer_id,
+                        "brush": brush_name,
+                        "size": qsize,
+                        "color": color,
+                        "points": qpts,
+                        "wet_ink": {
+                            "water": water_load * 0.85,
+                            "paper_type": paper_kind,
+                            "use_reservoir": auto_dip,
+                            "brush_slot": brush_slot,
+                            "entry_style": "lufeng",
+                            "exit_style": "chufeng",
+                            "edge_mode": "zhongfeng",
+                            "corner_style": "round",
+                            "stroke_carryover": true,
+                            "qiansi_connect": true,
+                            "zhuang_ku_phase": ch.zhuang_ku_phase
+                        },
+                        "wait_for_render": false,
+                        "preview": false
+                    });
+                    let qres = super::tools_brush::write_brush_stroke(ctx, &q_args)?;
+                    total_ink_footprint_pixels +=
+                        qres["ink_footprint_pixels"].as_u64().unwrap_or(0);
+                    inter_char_qiansi_written += 1;
+                }
 
-        for st in &ch.strokes {
-            strokes_written += 1;
-            let is_last = strokes_written == total_strokes_planned;
-            let pts: Vec<Value> = st
-                .points
-                .iter()
-                .map(|p| {
-                    json!({
-                        "x": p.x,
-                        "y": p.y,
-                        "pressure": p.pressure,
-                        "dwell_ms": p.dwell_ms,
-                        "time_ms": p.time_ms,
-                        "roll_deg": p.roll_deg
-                    })
-                })
-                .collect();
-            let stroke_args = json!({
-                "layer_id": layer_id,
-                "brush": brush_name,
-                "size": st.brush_size_px,
-                "color": color,
-                "points": pts,
-                "wet_ink": {
-                    "water": water_load,
-                    "paper_type": paper_kind,
-                    "use_reservoir": auto_dip,
-                    "brush_slot": brush_slot,
-                    "entry_style": st.entry_style,
-                    "exit_style": st.exit_style,
-                    "edge_mode": st.edge_mode,
-                    "corner_style": st.corner_style,
-                    "stroke_carryover": true,
-                    "qiansi_connect": st.qiansi_from_prev,
-                    "zhuang_ku_phase": ch.zhuang_ku_phase
-                },
-                "wait_for_render": is_last && wait_for_render,
-                "preview": false
-            });
-            let res = super::tools_brush::write_brush_stroke(ctx, &stroke_args)?;
-            total_ink_footprint_pixels += res["ink_footprint_pixels"].as_u64().unwrap_or(0);
-        }
+                if auto_dip && (ch.dip_before || (force_first_dip && idx == 0)) {
+                    let dip_args = json!({
+                        "brush_slot": brush_slot,
+                        "tip_ink": tip_ink,
+                        "belly_ink": belly_ink,
+                        "water": water_load,
+                        "reshape_tip": reshape_tip
+                    });
+                    let _ = write_dip_ink(ctx, &dip_args)?;
+                    dips_performed += 1;
+                }
 
-        char_summaries.push(json!({
-            "char": ch.char,
-            "structure_kind": ch.structure_kind,
-            "topology_source": ch.topology_source,
-            "stroke_count": ch.stroke_count,
-            "dip_before": ch.dip_before,
-            "zhuang_ku_phase": ch.zhuang_ku_phase,
-            "box_rect": ch.box_rect,
+                for st in &ch.strokes {
+                    strokes_written += 1;
+                    let is_last = strokes_written == total_strokes_planned && seal_text.is_none();
+                    let pts: Vec<Value> = st
+                        .points
+                        .iter()
+                        .map(|p| {
+                            json!({
+                                "x": p.x,
+                                "y": p.y,
+                                "pressure": p.pressure,
+                                "dwell_ms": p.dwell_ms,
+                                "time_ms": p.time_ms,
+                                "roll_deg": p.roll_deg
+                            })
+                        })
+                        .collect();
+                    let stroke_args = json!({
+                        "layer_id": layer_id,
+                        "brush": brush_name,
+                        "size": st.brush_size_px,
+                        "color": color,
+                        "points": pts,
+                        "wet_ink": {
+                            "water": water_load,
+                            "paper_type": paper_kind,
+                            "use_reservoir": auto_dip,
+                            "brush_slot": brush_slot,
+                            "entry_style": st.entry_style,
+                            "exit_style": st.exit_style,
+                            "edge_mode": st.edge_mode,
+                            "corner_style": st.corner_style,
+                            "stroke_carryover": true,
+                            "qiansi_connect": st.qiansi_from_prev,
+                            "zhuang_ku_phase": ch.zhuang_ku_phase
+                        },
+                        "wait_for_render": is_last && wait_for_render,
+                        "preview": false
+                    });
+                    let res = super::tools_brush::write_brush_stroke(ctx, &stroke_args)?;
+                    total_ink_footprint_pixels += res["ink_footprint_pixels"].as_u64().unwrap_or(0);
+                }
+
+                if collect_summary {
+                    char_summaries.push(json!({
+                        "char": ch.char,
+                        "structure_kind": ch.structure_kind,
+                        "topology_source": ch.topology_source,
+                        "stroke_count": ch.stroke_count,
+                        "dip_before": ch.dip_before,
+                        "zhuang_ku_phase": ch.zhuang_ku_phase,
+                        "qiansi_from_prev_char": ch.qiansi_from_prev_char,
+                        "box_rect": ch.box_rect,
+                    }));
+                }
+            }
+            Ok(())
+        };
+
+    // 2. 书写正文与可选落款列
+    render_char_seq(&plan.characters, false, true)?;
+    if !plan.colophon_characters.is_empty() {
+        render_char_seq(&plan.colophon_characters, true, false)?;
+    }
+
+    // 3. 可选自动避让盖印（优先取 mingzhang 印位）
+    let mut seal_applied: Option<Value> = None;
+    if let Some(stext) = seal_text.as_deref() {
+        let chosen_slot = plan
+            .seal_slots
+            .iter()
+            .find(|s| s.role == "mingzhang")
+            .or_else(|| plan.seal_slots.first());
+        let (sx, sy, ssz, sstyle) = chosen_slot
+            .map(|s| (s.center_x, s.center_y, s.size_px, s.style.as_str()))
+            .unwrap_or((
+                canvas_w * 0.14,
+                canvas_h * 0.80,
+                (canvas_w * 0.065).clamp(28.0, 96.0),
+                "baiwen",
+            ));
+        let seal_args = json!({
+            "layer_id": layer_id,
+            "text": stext,
+            "x": sx,
+            "y": sy,
+            "size": ssz.clamp(24.0, 256.0),
+            "style": sstyle,
+            "shape": "square",
+            "seed": seed.wrapping_add(88),
+            "wait_for_render": wait_for_render,
+            "preview": false
+        });
+        let sres = super::tools_chinese_ink_ext::write_stamp_seal(ctx, &seal_args)?;
+        seal_applied = Some(json!({
+            "text": stext,
+            "x": sx,
+            "y": sy,
+            "size": ssz,
+            "style": sstyle,
+            "ok": sres["ok"],
         }));
     }
 
@@ -2700,12 +2957,21 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         "style_brief": plan.style_brief,
         "material": plan.material,
         "total_chars": plan.total_chars,
+        "colophon_chars_written": plan.colophon_characters.len(),
         "strokes_written": strokes_written,
+        "inter_char_qiansi_written": inter_char_qiansi_written,
         "dips_performed": dips_performed,
         "total_ink_footprint_pixels": total_ink_footprint_pixels,
         "missing_chars": plan.missing_chars,
+        "seal_slots": plan.seal_slots,
         "characters": char_summaries,
     });
+    if let Some(g) = grid_applied {
+        out["grid_applied"] = g;
+    }
+    if let Some(s) = seal_applied {
+        out["seal_applied"] = s;
+    }
     if include_plan {
         out["plan"] = json!(plan);
     }

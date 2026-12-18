@@ -164,7 +164,7 @@ pub struct CalligraphyCharBox {
 }
 
 /// V6.0 传统印章推荐落位（引首章 / 名章白文 / 字章朱文 / 压角章）。
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CalligraphySealSlot {
     /// `yinshou` | `mingzhang` | `zizhang` | `yajiao`
     pub role: String,

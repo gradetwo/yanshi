@@ -12,6 +12,7 @@
 use std::io::Read;
 use std::sync::OnceLock;
 
+use crate::rhythm::CalligraphySealSlot;
 use flate2::read::ZlibDecoder;
 use serde::{Deserialize, Serialize};
 
@@ -152,7 +153,16 @@ pub fn lookup_hanzi_record(ch: char) -> Option<HanziSkeletonRecord> {
             break;
         }
     }
-    let idx = found?;
+    let idx = match found {
+        Some(i) => i,
+        None => {
+            let fb = crate::script_topology::resolve_variant_char(ch);
+            if fb != ch {
+                return lookup_hanzi_record(fb);
+            }
+            return None;
+        }
+    };
     let rel_off = read_u32_le(&d.raw, d.off_offset + idx * 4) as usize;
     let mut pos = d.payload_offset + rel_off;
     if pos + 2 > d.raw.len() {
@@ -1211,6 +1221,12 @@ pub struct PlannedHanziChar {
     pub topology_source: String,
     pub stroke_count: usize,
     pub strokes: Vec<PlannedStroke>,
+    /// V7.2 是否与上一字存在跨字行气牵丝映带
+    #[serde(default)]
+    pub qiansi_from_prev_char: bool,
+    /// V7.2 跨字牵丝轨迹（从上一字末笔收锋轻提游丝连接至本字第一笔起笔）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inter_char_qiansi: Vec<PlannedStrokePoint>,
 }
 
 /// 书法 3D 骨架规划请求。
@@ -1251,6 +1267,18 @@ pub struct PlanCalligraphyStrokesRequest {
     pub sample_step_px: Option<f32>,
     #[serde(default = "default_seed")]
     pub seed: u64,
+    /// V7.2 可选落款文字（在最左侧生成 0.58x 缩小落款列并规划印章落位）
+    #[serde(default)]
+    pub colophon_text: Option<String>,
+    /// V7.2 是否启用行草跨字行气牵丝（None 时随名家 DNA 自动决定）
+    #[serde(default)]
+    pub enable_inter_char_qiansi: Option<bool>,
+    /// V7.2 多名家风格加权混合（如 `[("erwang", 0.7), ("yanti", 0.3)]`）
+    #[serde(default)]
+    pub blend_masters: Option<Vec<(String, f32)>>,
+    /// V7.2 直接传入自定义/反向抽取的 MasterStyleDNA 覆写
+    #[serde(default)]
+    pub dna_override: Option<MasterStyleDNA>,
 }
 
 fn default_script() -> String {
@@ -1281,6 +1309,12 @@ pub struct CalligraphyStrokePlan {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_chars: Vec<String>,
     pub characters: Vec<PlannedHanziChar>,
+    /// V7.2 落款列单字 3D 骨架规划列表（未提供 colophon_text 时为空）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub colophon_characters: Vec<PlannedHanziChar>,
+    /// V7.2 自动避让正文与落款的传统印章推荐落位（引首/名章/字章/压角）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seal_slots: Vec<CalligraphySealSlot>,
 }
 
 fn polyline_length(pts: &[[f32; 2]]) -> f32 {
@@ -1814,7 +1848,18 @@ fn synthesize_airborne_arc(
 
 /// 规划单字或整段汉字的 3D 书写骨架、笔画顺序、提按/速度曲线与名家风格轨迹。
 pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> CalligraphyStrokePlan {
-    let dna = resolve_master_style_dna(&req.script, req.master.as_deref());
+    let dna = if let Some(custom) = &req.dna_override {
+        custom.clone()
+    } else if let Some(blends) = &req.blend_masters {
+        if !blends.is_empty() {
+            let pairs: Vec<(&str, f32)> = blends.iter().map(|(k, w)| (k.as_str(), *w)).collect();
+            blend_master_dna(&pairs, None)
+        } else {
+            resolve_master_style_dna(&req.script, req.master.as_deref())
+        }
+    } else {
+        resolve_master_style_dna(&req.script, req.master.as_deref())
+    };
     let script = if req.script.trim().is_empty() {
         dna.script.clone()
     } else {
@@ -1836,6 +1881,8 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         .to_ascii_lowercase();
 
     // 1. 构建每字章法位置框（复用 `layout_calligraphy_sheet` + `plan_calligraphy_dip_schedule`）
+    let mut colophon_boxes: Vec<CalligraphyCharBox> = Vec::new();
+    let mut seal_slots: Vec<CalligraphySealSlot> = Vec::new();
     let char_boxes: Vec<CalligraphyCharBox> = if layout_mode == "single_char" {
         let first_ch = req.text.chars().find(|c| !c.is_whitespace());
         if let Some(ch) = first_ch {
@@ -1911,9 +1958,11 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             margin: None,
             seed: req.seed,
             format: req.format.clone(),
-            colophon_text: None,
+            colophon_text: req.colophon_text.clone(),
             enable_grouping: dna.composition.grouping_enabled,
         });
+        colophon_boxes = sheet.colophon_chars;
+        seal_slots = sheet.seal_slots;
         if let Some(sz_override) = req.char_size_px {
             sheet
                 .chars
@@ -1938,7 +1987,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
     let dip_plans = plan_calligraphy_dip_schedule(&char_boxes, &preset, base_sz, req.seed);
 
     let mut missing_chars = Vec::new();
-    let mut planned_chars = Vec::with_capacity(char_boxes.len());
+    let mut planned_chars: Vec<PlannedHanziChar> = Vec::with_capacity(char_boxes.len());
     let mut total_strokes = 0usize;
     let mut cursor_time_ms = 0.0f32;
 
@@ -2081,6 +2130,49 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
 
         let dip_info = dip_plans.get(ci);
         total_strokes += planned_strokes.len();
+        // V7.2 跨字行气牵丝（同列相邻字且书体倾向高时，从上一字末笔收锋轻提细游丝映带至本字首笔）
+        let enable_icq = req
+            .enable_inter_char_qiansi
+            .unwrap_or(dna.brushwork.ligature_tendency >= 0.65);
+        let mut qiansi_from_prev_char = false;
+        let mut inter_char_qiansi = Vec::new();
+        if enable_icq {
+            if let Some(prev_char) = planned_chars.last() {
+                if prev_char.col == cbox.col {
+                    if let (Some(prev_end), Some(cur_start)) = (
+                        prev_char.strokes.last().and_then(|s| s.points.last()),
+                        planned_strokes.first().and_then(|s| s.points.first()),
+                    ) {
+                        let dx = cur_start.x - prev_end.x;
+                        let dy = cur_start.y - prev_end.y;
+                        let dist = (dx * dx + dy * dy).sqrt();
+                        if dist > 4.0 && dist < char_sz * 1.85 {
+                            qiansi_from_prev_char = true;
+                            let steps = 5usize;
+                            for k in 0..=steps {
+                                let u = k as f32 / steps as f32;
+                                let arc = (u * core::f32::consts::PI).sin();
+                                let px = prev_end.x + dx * u + dy * 0.06 * arc;
+                                let py = prev_end.y + dy * u - dx * 0.06 * arc;
+                                inter_char_qiansi.push(PlannedStrokePoint {
+                                    x: (px * 100.0).round() / 100.0,
+                                    y: (py * 100.0).round() / 100.0,
+                                    z: (0.78 + 0.10 * arc).clamp(0.65, 0.92),
+                                    pressure: (0.14 - 0.06 * arc).clamp(0.06, 0.20),
+                                    tilt_x: 0.0,
+                                    tilt_y: 0.0,
+                                    roll_deg: prev_end.roll_deg,
+                                    speed_px_s: 360.0,
+                                    dwell_ms: 0.0,
+                                    time_ms: ((prev_end.time_ms + 30.0 * u) * 10.0).round() / 10.0,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         planned_chars.push(PlannedHanziChar {
             char: ch.to_string(),
             char_index: ci,
@@ -2100,6 +2192,8 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             topology_source,
             stroke_count: planned_strokes.len(),
             strokes: planned_strokes,
+            qiansi_from_prev_char,
+            inter_char_qiansi,
         });
         // 字间自然换气停顿
         cursor_time_ms += if practice_mode == "slow_form" {
@@ -2107,6 +2201,105 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         } else {
             110.0
         };
+    }
+
+    // V7.2 落款列单字 3D 骨架规划（使用缩小字框与行书/原体）
+    let mut colophon_characters = Vec::with_capacity(colophon_boxes.len());
+    for (ci, cbox) in colophon_boxes.iter().enumerate() {
+        let Some(ch) = cbox.char.chars().next() else {
+            continue;
+        };
+        let Some(rec) = lookup_hanzi_record(ch) else {
+            missing_chars.push(ch.to_string());
+            continue;
+        };
+        let init_kinds: Vec<StrokeKind> = rec.strokes.iter().map(|s| classify_stroke(s)).collect();
+        let topo = crate::script_topology::apply_script_topology(
+            ch,
+            &script,
+            &rec.strokes,
+            &rec.comp_slots,
+            &init_kinds,
+        );
+        let kinds: Vec<StrokeKind> = topo.strokes.iter().map(|s| classify_stroke(s)).collect();
+        let mut p_idx = 0usize;
+        let mut best_sc = -1.0f32;
+        for (si, st) in topo.strokes.iter().enumerate() {
+            let sc = polyline_length(st);
+            if sc > best_sc {
+                best_sc = sc;
+                p_idx = si;
+            }
+        }
+        let morphed = morph_character_strokes(
+            &topo.strokes,
+            &topo.comp_slots,
+            rec.structure_kind,
+            &kinds,
+            p_idx,
+            &dna,
+            &script,
+        );
+        let csz = cbox.w.max(cbox.h).max(16.0);
+        let cstep = (csz / 12.0).clamp(2.5, 14.0);
+        let cbrush = (csz * 0.085).clamp(2.8, 28.0);
+        let mut cstrokes = Vec::with_capacity(morphed.len());
+        for (si, norm_pts) in morphed.iter().enumerate() {
+            let pts_px: Vec<[f32; 2]> = norm_pts
+                .iter()
+                .map(|p| [cbox.x + p[0] * cbox.w, cbox.y + p[1] * cbox.h])
+                .collect();
+            let s0 = cursor_time_ms;
+            let (pts_3d, s1) = synthesize_3d_stroke(
+                &pts_px,
+                kinds[si],
+                si == p_idx,
+                &dna,
+                &practice_mode,
+                csz,
+                cstep,
+                s0,
+            );
+            cursor_time_ms = s1;
+            cstrokes.push(PlannedStroke {
+                stroke_index: si,
+                kind: kinds[si],
+                is_primary: si == p_idx,
+                component_slot: topo.comp_slots.get(si).copied().unwrap_or(255),
+                entry_style: dna.brushwork.default_entry.clone(),
+                exit_style: dna.brushwork.default_exit.clone(),
+                edge_mode: dna.brushwork.default_edge.clone(),
+                corner_style: dna.brushwork.corner_style.clone(),
+                brush_size_px: (cbrush * 10.0).round() / 10.0,
+                qiansi_from_prev: si > 0 && dna.brushwork.ligature_tendency >= 0.55,
+                duration_ms: ((s1 - s0) * 10.0).round() / 10.0,
+                recommended_pressure_curve: "dun_ti_dun".into(),
+                recommended_speed_curve: "slow_fast_slow".into(),
+                points: pts_3d,
+                airborne_to_next: Vec::new(),
+            });
+        }
+        total_strokes += cstrokes.len();
+        colophon_characters.push(PlannedHanziChar {
+            char: ch.to_string(),
+            char_index: ci,
+            col: cbox.col,
+            row: cbox.row,
+            box_rect: [
+                (cbox.x * 10.0).round() / 10.0,
+                (cbox.y * 10.0).round() / 10.0,
+                (cbox.w * 10.0).round() / 10.0,
+                (cbox.h * 10.0).round() / 10.0,
+            ],
+            dip_before: ci == 0,
+            zhuang_ku_phase: "rich_nong".into(),
+            structure_kind: rec.structure_kind,
+            topology_source: topo.source.to_string(),
+            stroke_count: cstrokes.len(),
+            strokes: cstrokes,
+            qiansi_from_prev_char: false,
+            inter_char_qiansi: Vec::new(),
+        });
     }
 
     CalligraphyStrokePlan {
@@ -2121,10 +2314,31 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         total_duration_ms: (cursor_time_ms * 10.0).round() / 10.0,
         missing_chars,
         characters: planned_chars,
+        colophon_characters,
+        seal_slots,
     }
 }
 
-/// 临摹四维对比诊断结果（起收笔、转折顿挫、重心与中宫、点画疏密与扛肩）。
+/// V7.2 可执行临摹自动纠偏参数补丁（可直接传给 `apply_dna_delta` 进入下一轮迭代修正）。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SuggestedDnaDelta {
+    /// 建议增减的横画扛肩角（度）
+    pub heng_tilt_delta_deg: f32,
+    /// 建议乘上的起收/转折停顿倍率
+    pub pause_emphasis_mul: f32,
+    /// 建议增减的提按幅度
+    pub press_lift_delta: f32,
+    /// 建议增减的字心重心纵坐标偏移
+    pub center_of_gravity_delta_y: f32,
+    /// 建议增减的中宫松紧
+    pub palace_tension_delta: f32,
+    /// 建议整体水平平移校正（px）
+    pub x_shift_px: f32,
+    /// 建议整体垂直平移校正（px）
+    pub y_shift_px: f32,
+}
+
+/// 临摹四维对比诊断结果（起收笔、转折顿挫、重心与中宫、点画疏密与扛肩 + 自动纠偏补丁）。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImitationComparisonReport {
     pub char: String,
@@ -2141,6 +2355,9 @@ pub struct ImitationComparisonReport {
     pub overall_score: f32,
     /// 可执行修正建议清单
     pub diagnostics: Vec<String>,
+    /// V7.2 自动生成的 DNA 纠偏补丁
+    #[serde(default)]
+    pub suggested_dna_delta: SuggestedDnaDelta,
 }
 
 /// 将 Agent 临摹轨迹与名家标准骨架计划对比，定位偏差属于起收笔、转折、重心还是疏密。
@@ -2160,6 +2377,10 @@ pub fn compare_stroke_plan(
             stroke_balance_score: 0.0,
             overall_score: 0.0,
             diagnostics: vec!["缺少有效比对笔画".into()],
+            suggested_dna_delta: SuggestedDnaDelta {
+                pause_emphasis_mul: 1.0,
+                ..Default::default()
+            },
         };
     }
 
@@ -2175,7 +2396,10 @@ pub fn compare_stroke_plan(
     let mut entry_exit_err = 0.0f32;
     let mut corner_err = 0.0f32;
     let mut heng_tilt_err_sum = 0.0f32;
+    let mut heng_signed_err_sum = 0.0f32;
     let mut heng_count = 0usize;
+    let mut press_signed_err_sum = 0.0f32;
+    let mut dwell_ratio_sum = 0.0f32;
 
     let mut ref_cx = 0.0f32;
     let mut ref_cy = 0.0f32;
@@ -2200,6 +2424,8 @@ pub fn compare_stroke_plan(
         let d_diff =
             ((r0.dwell_ms - a0.dwell_ms).abs() + (rl.dwell_ms - al.dwell_ms).abs()) / 120.0;
         entry_exit_err += (p_diff * 0.65 + d_diff * 0.35).min(1.5);
+        press_signed_err_sum += (r0.pressure - a0.pressure) + (rl.pressure - al.pressure);
+        dwell_ratio_sum += (r0.dwell_ms + rl.dwell_ms + 10.0) / (a0.dwell_ms + al.dwell_ms + 10.0);
 
         // 2. 转折/中段最大顿笔差异
         let r_max_dwell = rs
@@ -2221,7 +2447,9 @@ pub fn compare_stroke_plan(
         if rs.kind == StrokeKind::Heng {
             let r_ang = (rl.y - r0.y).atan2(rl.x - r0.x).to_degrees();
             let a_ang = (al.y - a0.y).atan2(al.x - a0.x).to_degrees();
-            heng_tilt_err_sum += (r_ang - a_ang).abs();
+            let diff = r_ang - a_ang;
+            heng_tilt_err_sum += diff.abs();
+            heng_signed_err_sum += diff;
             heng_count += 1;
         }
 
@@ -2286,6 +2514,25 @@ pub fn compare_stroke_plan(
         diagnostics.push("形神契合度良好：起收、转折、重心与横斜均符合目标名家特征".into());
     }
 
+    let mean_signed_heng = if heng_count > 0 {
+        // Y-down 角度负向对应扛肩正向，故取反
+        -(heng_signed_err_sum / heng_count as f32)
+    } else {
+        0.0
+    };
+    let suggested_dna_delta = SuggestedDnaDelta {
+        heng_tilt_delta_deg: (mean_signed_heng.clamp(-8.0, 8.0) * 10.0).round() / 10.0,
+        pause_emphasis_mul: ((dwell_ratio_sum / nf).clamp(0.65, 1.65) * 100.0).round() / 100.0,
+        press_lift_delta: ((press_signed_err_sum / (nf * 2.0)).clamp(-0.35, 0.35) * 100.0).round()
+            / 100.0,
+        center_of_gravity_delta_y: (((ref_cy - att_cy) / box_sz).clamp(-0.15, 0.15) * 1000.0)
+            .round()
+            / 1000.0,
+        palace_tension_delta: 0.0,
+        x_shift_px: ((ref_cx - att_cx) * 10.0).round() / 10.0,
+        y_shift_px: ((ref_cy - att_cy) * 10.0).round() / 10.0,
+    };
+
     ImitationComparisonReport {
         char: reference.char.clone(),
         master: master_id.to_string(),
@@ -2295,5 +2542,297 @@ pub fn compare_stroke_plan(
         stroke_balance_score: (stroke_balance_score * 10.0).round() / 10.0,
         overall_score: (overall_score * 10.0).round() / 10.0,
         diagnostics,
+        suggested_dna_delta,
     }
+}
+
+/// V7.2 将临摹比对产生的 `SuggestedDnaDelta` 纠偏补丁应用到 `MasterStyleDNA`，实现“写→比→改→再写”自迭代闭环。
+pub fn apply_dna_delta(base: &MasterStyleDNA, delta: &SuggestedDnaDelta) -> MasterStyleDNA {
+    let mut out = base.clone();
+    out.stroke_metrics.heng_tilt_deg =
+        (out.stroke_metrics.heng_tilt_deg + delta.heng_tilt_delta_deg).clamp(-8.0, 14.0);
+    let pm = if delta.pause_emphasis_mul > 0.01 {
+        delta.pause_emphasis_mul
+    } else {
+        1.0
+    };
+    out.brushwork.pause_emphasis = (out.brushwork.pause_emphasis * pm).clamp(0.45, 2.2);
+    out.brushwork.press_lift_amp =
+        (out.brushwork.press_lift_amp + delta.press_lift_delta).clamp(0.10, 1.0);
+    out.temperament.center_of_gravity_y =
+        (out.temperament.center_of_gravity_y + delta.center_of_gravity_delta_y).clamp(0.36, 0.58);
+    out.temperament.palace_tension =
+        (out.temperament.palace_tension + delta.palace_tension_delta).clamp(-1.0, 1.0);
+    out
+}
+
+/// V7.2 多名家风格 DNA 加权混合插值（如 `[("erwang", 0.7), ("yanti", 0.3)]`）。
+pub fn blend_master_dna(weights: &[(&str, f32)], custom_id: Option<&str>) -> MasterStyleDNA {
+    if weights.is_empty() {
+        return resolve_master_style_dna("kaishu", None);
+    }
+    let mut sum_w = 0.0f32;
+    let mut resolved = Vec::with_capacity(weights.len());
+    for &(name, w) in weights {
+        let cw = w.max(0.0);
+        if cw > 1e-5 {
+            resolved.push((resolve_master_style_dna(name, Some(name)), cw));
+            sum_w += cw;
+        }
+    }
+    if resolved.is_empty() || sum_w <= 1e-5 {
+        return resolve_master_style_dna("kaishu", None);
+    }
+    // 离散类别特征继承权重最高的主名家
+    let primary_idx = resolved
+        .iter()
+        .enumerate()
+        .max_by(|a, b| {
+            a.1 .1
+                .partial_cmp(&b.1 .1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    let mut out = resolved[primary_idx].0.clone();
+
+    let mut bei_tie = 0.0f32;
+    let mut cg_y = 0.0f32;
+    let mut axis_slant = 0.0f32;
+    let mut palace = 0.0f32;
+    let mut press_amp = 0.0f32;
+    let mut tempo = 0.0f32;
+    let mut pause = 0.0f32;
+    let mut lig = 0.0f32;
+    let mut dry = 0.0f32;
+    let mut heng_hook = 0.0f32;
+    let mut na_wave = 0.0f32;
+    let mut gou_ang = 0.0f32;
+    let mut gou_sz = 0.0f32;
+    let mut pie_c = 0.0f32;
+    let mut heng_tilt = 0.0f32;
+    let mut heng_w = 0.0f32;
+    let mut shu_w = 0.0f32;
+    let mut shu_bow = 0.0f32;
+    let mut p_stretch = 0.0f32;
+    let mut s_simp = 0.0f32;
+    let mut gap = 0.0f32;
+    let mut aspect = 0.0f32;
+    let mut lr = 0.0f32;
+    let mut tb = 0.0f32;
+    let mut even = 0.0f32;
+    let mut para = 0.0f32;
+    let mut sway = 0.0f32;
+    let mut svar = 0.0f32;
+    let mut dip_int = 0.0f32;
+    let mut wl = 0.0f32;
+    let mut ti = 0.0f32;
+    let mut bi = 0.0f32;
+
+    let mut label_parts = Vec::with_capacity(resolved.len());
+    for (dna, w) in &resolved {
+        let wn = *w / sum_w;
+        label_parts.push(format!("{} {:.0}%", dna.display_name, wn * 100.0));
+        bei_tie += dna.temperament.bei_tie_bias * wn;
+        cg_y += dna.temperament.center_of_gravity_y * wn;
+        axis_slant += dna.temperament.axis_slant_deg * wn;
+        palace += dna.temperament.palace_tension * wn;
+        press_amp += dna.brushwork.press_lift_amp * wn;
+        tempo += dna.brushwork.tempo_scale * wn;
+        pause += dna.brushwork.pause_emphasis * wn;
+        lig += dna.brushwork.ligature_tendency * wn;
+        dry += dna.brushwork.dry_contrast * wn;
+        heng_hook += dna.brushwork.signature_moves.heng_entry_hook * wn;
+        na_wave += dna.brushwork.signature_moves.na_wave_exaggeration * wn;
+        gou_ang += dna.brushwork.signature_moves.gou_kick_angle_deg * wn;
+        gou_sz += dna.brushwork.signature_moves.gou_size_ratio * wn;
+        pie_c += dna.brushwork.signature_moves.pie_curvature * wn;
+        heng_tilt += dna.stroke_metrics.heng_tilt_deg * wn;
+        heng_w += dna.stroke_metrics.heng_weight * wn;
+        shu_w += dna.stroke_metrics.shu_weight * wn;
+        shu_bow += dna.stroke_metrics.shu_bow_curvature * wn;
+        p_stretch += dna.stroke_metrics.primary_stretch * wn;
+        s_simp += dna.stroke_metrics.secondary_simplify * wn;
+        gap += dna.stroke_metrics.stroke_gap_bias * wn;
+        aspect += dna.structure.aspect_ratio * wn;
+        lr += dna.structure.lr_balance * wn;
+        tb += dna.structure.tb_stagger_x * wn;
+        even += dna.structure.spacing_evenness * wn;
+        para += dna.structure.vertical_parallelism * wn;
+        sway += dna.composition.col_sway_amp * wn;
+        svar += dna.composition.char_scale_variance * wn;
+        dip_int += f32::from(dna.composition.dip_interval_chars) * wn;
+        wl += dna.default_material.water_load * wn;
+        ti += dna.default_material.tip_ink * wn;
+        bi += dna.default_material.belly_ink * wn;
+    }
+
+    out.id = custom_id
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("blend_{}", out.id));
+    out.display_name = format!("融合书风（{}）", label_parts.join(" + "));
+    out.temperament.bei_tie_bias = bei_tie;
+    out.temperament.center_of_gravity_y = cg_y;
+    out.temperament.axis_slant_deg = axis_slant;
+    out.temperament.palace_tension = palace;
+    out.brushwork.press_lift_amp = press_amp;
+    out.brushwork.tempo_scale = tempo;
+    out.brushwork.pause_emphasis = pause;
+    out.brushwork.ligature_tendency = lig;
+    out.brushwork.dry_contrast = dry;
+    out.brushwork.signature_moves.heng_entry_hook = heng_hook;
+    out.brushwork.signature_moves.na_wave_exaggeration = na_wave;
+    out.brushwork.signature_moves.gou_kick_angle_deg = gou_ang;
+    out.brushwork.signature_moves.gou_size_ratio = gou_sz;
+    out.brushwork.signature_moves.pie_curvature = pie_c;
+    out.stroke_metrics.heng_tilt_deg = heng_tilt;
+    out.stroke_metrics.heng_weight = heng_w;
+    out.stroke_metrics.shu_weight = shu_w;
+    out.stroke_metrics.shu_bow_curvature = shu_bow;
+    out.stroke_metrics.primary_stretch = p_stretch;
+    out.stroke_metrics.secondary_simplify = s_simp;
+    out.stroke_metrics.stroke_gap_bias = gap;
+    out.structure.aspect_ratio = aspect;
+    out.structure.lr_balance = lr;
+    out.structure.tb_stagger_x = tb;
+    out.structure.spacing_evenness = even;
+    out.structure.vertical_parallelism = para;
+    out.composition.col_sway_amp = sway;
+    out.composition.char_scale_variance = svar;
+    out.composition.dip_interval_chars = dip_int.round().clamp(1.0, 12.0) as u8;
+    out.default_material.water_load = wl;
+    out.default_material.tip_ink = ti;
+    out.default_material.belly_ink = bi;
+    out.style_brief = vec![
+        format!("融合取法：{}", label_parts.join(" + ")),
+        format!(
+            "量化特征：横扛肩 {:+.1}°、高宽比 {:.2}、中宫 {:+.2}、提按幅度 {:.2}",
+            heng_tilt, aspect, palace, press_amp
+        ),
+    ];
+    out
+}
+
+/// V7.2 从一组代表字（建议 5–20 字）的实测书写轨迹反向抽取可复用的自定义 `MasterStyleDNA`。
+pub fn extract_master_dna(
+    samples: &[(String, Vec<Vec<PlannedStrokePoint>>)],
+    display_name: &str,
+) -> MasterStyleDNA {
+    let mut out = resolve_master_style_dna("kaishu", None);
+    out.id = "custom_extracted".into();
+    out.display_name = if display_name.trim().is_empty() {
+        "自定义抽取书风".into()
+    } else {
+        display_name.trim().to_string()
+    };
+
+    if samples.is_empty() {
+        return out;
+    }
+
+    let mut heng_tilts = Vec::new();
+    let mut pressures = Vec::new();
+    let mut dwells = Vec::new();
+    let mut speeds = Vec::new();
+    let mut aspects = Vec::new();
+    let mut cg_ys = Vec::new();
+    let mut radii = Vec::new();
+
+    for (_ch, strokes) in samples {
+        let mut x0 = f32::INFINITY;
+        let mut y0 = f32::INFINITY;
+        let mut x1 = f32::NEG_INFINITY;
+        let mut y1 = f32::NEG_INFINITY;
+        let mut sum_y = 0.0f32;
+        let mut pt_n = 0usize;
+
+        for st in strokes {
+            for p in st {
+                x0 = x0.min(p.x);
+                y0 = y0.min(p.y);
+                x1 = x1.max(p.x);
+                y1 = y1.max(p.y);
+                sum_y += p.y;
+                pt_n += 1;
+                if p.pressure > 0.01 {
+                    pressures.push(p.pressure);
+                }
+                if p.dwell_ms > 0.0 {
+                    dwells.push(p.dwell_ms);
+                }
+                if p.speed_px_s > 1.0 {
+                    speeds.push(p.speed_px_s);
+                }
+            }
+            if st.len() >= 2 {
+                let a = &st[0];
+                let b = &st[st.len() - 1];
+                let dx = b.x - a.x;
+                let dy = b.y - a.y;
+                if dx > 8.0 && dy.abs() < dx * 0.45 {
+                    // Y-down：右上扬为负 dy，故扛肩角取 -atan2
+                    heng_tilts.push((-dy).atan2(dx).to_degrees());
+                }
+            }
+        }
+        let bw = (x1 - x0).max(1.0);
+        let bh = (y1 - y0).max(1.0);
+        if pt_n > 0 {
+            aspects.push((bh / bw).clamp(0.68, 1.42));
+            cg_ys.push(((sum_y / pt_n as f32 - y0) / bh).clamp(0.38, 0.58));
+            let cx = (x0 + x1) * 0.5;
+            let cy = (y0 + y1) * 0.5;
+            let norm = bw.max(bh).max(1.0);
+            for st in strokes {
+                for p in st {
+                    let r = ((p.x - cx).powi(2) + (p.y - cy).powi(2)).sqrt() / norm;
+                    radii.push(r);
+                }
+            }
+        }
+    }
+
+    if !heng_tilts.is_empty() {
+        let mean_t = heng_tilts.iter().sum::<f32>() / heng_tilts.len() as f32;
+        out.stroke_metrics.heng_tilt_deg = (mean_t.clamp(-6.0, 12.0) * 10.0).round() / 10.0;
+    }
+    if pressures.len() >= 4 {
+        pressures.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let p10 = pressures[pressures.len() / 10];
+        let p90 = pressures[(pressures.len() * 9) / 10];
+        out.brushwork.press_lift_amp = ((p90 - p10) * 1.45).clamp(0.15, 0.98);
+    }
+    if !dwells.is_empty() {
+        let mean_d = dwells.iter().sum::<f32>() / dwells.len() as f32;
+        out.brushwork.pause_emphasis = (mean_d / 40.0).clamp(0.55, 1.95);
+    }
+    if !speeds.is_empty() {
+        let mean_s = speeds.iter().sum::<f32>() / speeds.len() as f32;
+        out.brushwork.tempo_scale = (mean_s / 210.0).clamp(0.60, 1.65);
+    }
+    if !aspects.is_empty() {
+        out.structure.aspect_ratio =
+            ((aspects.iter().sum::<f32>() / aspects.len() as f32) * 100.0).round() / 100.0;
+    }
+    if !cg_ys.is_empty() {
+        out.temperament.center_of_gravity_y =
+            ((cg_ys.iter().sum::<f32>() / cg_ys.len() as f32) * 1000.0).round() / 1000.0;
+    }
+    if !radii.is_empty() {
+        let mean_r = radii.iter().sum::<f32>() / radii.len() as f32;
+        // 常规字心平均半径约 0.28；小于此偏紧收，大于此偏外拓
+        out.temperament.palace_tension = ((mean_r - 0.28) * 5.0).clamp(-0.95, 0.95);
+    }
+    out.style_brief = vec![
+        format!("样本抽取：基于 {} 个代表字实测轨迹反推", samples.len()),
+        format!(
+            "核心特征：横扛肩 {:+.1}°、高宽比 {:.2}、重心 {:.2}、中宫 {:+.2}、提按幅度 {:.2}",
+            out.stroke_metrics.heng_tilt_deg,
+            out.structure.aspect_ratio,
+            out.temperament.center_of_gravity_y,
+            out.temperament.palace_tension,
+            out.brushwork.press_lift_amp
+        ),
+    ];
+    out
 }

@@ -548,6 +548,36 @@ impl WasmInkWorld {
                 .and_then(Value::as_f64)
                 .map(|x| x as f32),
             seed: v.get("seed").and_then(Value::as_u64).unwrap_or(7000),
+            colophon_text: v
+                .get("colophon_text")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            enable_inter_char_qiansi: v.get("enable_inter_char_qiansi").and_then(Value::as_bool),
+            blend_masters: v.get("blend_masters").and_then(Value::as_array).map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        if let Some(pair) = item.as_array() {
+                            Some((
+                                pair.first()?.as_str()?.to_string(),
+                                pair.get(1)?.as_f64()? as f32,
+                            ))
+                        } else {
+                            let obj = item.as_object()?;
+                            Some((
+                                obj.get("master")
+                                    .or_else(|| obj.get("id"))?
+                                    .as_str()?
+                                    .to_string(),
+                                obj.get("weight")?.as_f64()? as f32,
+                            ))
+                        }
+                    })
+                    .collect()
+            }),
+            dna_override: v
+                .get("dna_override")
+                .filter(|x| x.is_object())
+                .and_then(|x| serde_json::from_value(x.clone()).ok()),
         };
         let plan = plan_calligraphy_strokes(&req);
         let mut out = json!({
@@ -652,6 +682,116 @@ impl WasmInkWorld {
             return vec![0u8; (width.max(1) as usize) * (height.max(1) as usize) * 4];
         };
         render_skeleton_preview_rgba(&plan, width, height)
+    }
+
+    /// V7.2 多名家风格 DNA 加权融合（输入 `{weights: [["erwang", 0.7], ["yanti", 0.3]], custom_id?}` 返回融合后的 `MasterStyleDNA` JSON）。
+    pub fn blend_master_dna_json(&self, request_json: &str) -> String {
+        use yanshi_ink_physics::hanzi_skeleton::blend_master_dna;
+
+        let v: Value = match serde_json::from_str(request_json) {
+            Ok(val) => val,
+            Err(e) => {
+                return json!({ "ok": false, "error": format!("invalid json: {e}") }).to_string()
+            }
+        };
+        let mut owned: Vec<(String, f32)> = Vec::new();
+        if let Some(arr) = v.get("weights").and_then(Value::as_array) {
+            for item in arr {
+                if let Some(pair) = item.as_array() {
+                    if let (Some(n), Some(w)) = (
+                        pair.first().and_then(Value::as_str),
+                        pair.get(1).and_then(Value::as_f64),
+                    ) {
+                        owned.push((n.to_string(), w as f32));
+                    }
+                } else if let Some(obj) = item.as_object() {
+                    if let (Some(n), Some(w)) = (
+                        obj.get("master")
+                            .or_else(|| obj.get("id"))
+                            .and_then(Value::as_str),
+                        obj.get("weight").and_then(Value::as_f64),
+                    ) {
+                        owned.push((n.to_string(), w as f32));
+                    }
+                }
+            }
+        }
+        let pairs: Vec<(&str, f32)> = owned.iter().map(|(s, w)| (s.as_str(), *w)).collect();
+        let custom_id = v.get("custom_id").and_then(Value::as_str);
+        let dna = blend_master_dna(&pairs, custom_id);
+        json!({ "ok": true, "master_dna": dna }).to_string()
+    }
+
+    /// V7.2 反向风格 DNA 抽取（从若干字轨迹样本 `{samples: [{char, strokes}], display_name?}` 提取可复用 `MasterStyleDNA` JSON）。
+    pub fn extract_master_dna_json(&self, request_json: &str) -> String {
+        use yanshi_ink_physics::hanzi_skeleton::{extract_master_dna, PlannedStrokePoint};
+
+        let v: Value = match serde_json::from_str(request_json) {
+            Ok(val) => val,
+            Err(e) => {
+                return json!({ "ok": false, "error": format!("invalid json: {e}") }).to_string()
+            }
+        };
+        let samples: Vec<(String, Vec<Vec<PlannedStrokePoint>>)> = v
+            .get("samples")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let ch = item
+                            .get("char")
+                            .and_then(Value::as_str)
+                            .unwrap_or("永")
+                            .to_string();
+                        let strokes: Vec<Vec<PlannedStrokePoint>> = item
+                            .get("strokes")
+                            .and_then(Value::as_array)?
+                            .iter()
+                            .filter_map(|st| {
+                                serde_json::from_value::<Vec<PlannedStrokePoint>>(st.clone()).ok()
+                            })
+                            .collect();
+                        if strokes.is_empty() {
+                            None
+                        } else {
+                            Some((ch, strokes))
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let display_name = v
+            .get("display_name")
+            .and_then(Value::as_str)
+            .unwrap_or("自定义抽取风格");
+        let dna = extract_master_dna(&samples, display_name);
+        json!({ "ok": true, "master_dna": dna }).to_string()
+    }
+
+    /// V7.2 将临摹诊断返回的 `SuggestedDnaDelta` 自动修补到基础 `MasterStyleDNA`（输入 `{base_dna, delta}`）。
+    pub fn apply_dna_delta_json(&self, request_json: &str) -> String {
+        use yanshi_ink_physics::hanzi_skeleton::{
+            apply_dna_delta, MasterStyleDNA, SuggestedDnaDelta,
+        };
+
+        let v: Value = match serde_json::from_str(request_json) {
+            Ok(val) => val,
+            Err(e) => {
+                return json!({ "ok": false, "error": format!("invalid json: {e}") }).to_string()
+            }
+        };
+        let Ok(base) = serde_json::from_value::<MasterStyleDNA>(
+            v.get("base_dna").cloned().unwrap_or(Value::Null),
+        ) else {
+            return json!({ "ok": false, "error": "invalid base_dna" }).to_string();
+        };
+        let Ok(delta) = serde_json::from_value::<SuggestedDnaDelta>(
+            v.get("delta").cloned().unwrap_or(Value::Null),
+        ) else {
+            return json!({ "ok": false, "error": "invalid delta" }).to_string();
+        };
+        let patched = apply_dna_delta(&base, &delta);
+        json!({ "ok": true, "master_dna": patched }).to_string()
     }
 
     /// 查询图层指定区域的干湿度窗口诊断（JSON）。
@@ -1457,5 +1597,41 @@ mod tests {
             non_zero > 200,
             "skeleton preview should draw visible strokes, got {non_zero}"
         );
+
+        // V7.2: blend_master_dna_json + extract_master_dna_json + apply_dna_delta_json
+        let blend_v: Value = serde_json::from_str(
+            &w.blend_master_dna_json(
+                &json!({"weights": [["erwang", 0.6], ["yanti", 0.4]], "custom_id": "erwang_yanti"})
+                    .to_string(),
+            ),
+        )
+        .unwrap();
+        assert_eq!(blend_v["ok"], json!(true));
+        assert_eq!(blend_v["master_dna"]["id"], json!("erwang_yanti"));
+
+        let ext_v: Value = serde_json::from_str(
+            &w.extract_master_dna_json(
+                &json!({
+                    "display_name": "测试抽取体",
+                    "samples": [{"char": "永", "strokes": strokes}]
+                })
+                .to_string(),
+            ),
+        )
+        .unwrap();
+        assert_eq!(ext_v["ok"], json!(true));
+        assert_eq!(ext_v["master_dna"]["display_name"], json!("测试抽取体"));
+
+        let patch_v: Value = serde_json::from_str(
+            &w.apply_dna_delta_json(
+                &json!({
+                    "base_dna": blend_v["master_dna"],
+                    "delta": cv["comparison"]["suggested_dna_delta"]
+                })
+                .to_string(),
+            ),
+        )
+        .unwrap();
+        assert_eq!(patch_v["ok"], json!(true));
     }
 }

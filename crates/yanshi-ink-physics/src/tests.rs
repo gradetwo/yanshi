@@ -6361,6 +6361,10 @@ fn v70_hanzi_skeleton_full_db_and_master_dna_morphing() {
         include_airborne: true,
         sample_step_px: None,
         seed: 7001,
+        colophon_text: None,
+        enable_inter_char_qiansi: None,
+        blend_masters: None,
+        dna_override: None,
     };
 
     let yanti_slow = plan_calligraphy_strokes(&mk_req("yanti", "kaishu", "slow_form"));
@@ -6479,6 +6483,10 @@ fn v71_ids_radical_morphing_cursive_seal_allographs_and_skeleton_preview() {
         include_airborne: true,
         sample_step_px: None,
         seed: 7101,
+        colophon_text: None,
+        enable_inter_char_qiansi: None,
+        blend_masters: None,
+        dna_override: None,
     });
     assert_eq!(cao.characters[0].topology_source, "cursive_allograph");
     assert_eq!(
@@ -6512,6 +6520,10 @@ fn v71_ids_radical_morphing_cursive_seal_allographs_and_skeleton_preview() {
         include_airborne: false,
         sample_step_px: None,
         seed: 7102,
+        colophon_text: None,
+        enable_inter_char_qiansi: None,
+        blend_masters: None,
+        dna_override: None,
     });
     assert_eq!(zhuan.characters[0].topology_source, "seal_allograph");
     assert_eq!(zhuan.characters[1].topology_source, "seal_reconstructed");
@@ -6527,5 +6539,94 @@ fn v71_ids_radical_morphing_cursive_seal_allographs_and_skeleton_preview() {
     assert!(
         visible_px > 500,
         "preview overlay should render visible pixels, got {visible_px}"
+    );
+}
+
+#[test]
+fn v72_blend_extract_self_correct_and_colophon_qiansi() {
+    use crate::hanzi_skeleton::{
+        apply_dna_delta, blend_master_dna, compare_stroke_plan, extract_master_dna,
+        lookup_hanzi_record, plan_calligraphy_strokes, PlanCalligraphyStrokesRequest,
+    };
+
+    // 1. 繁体/异体字回退：查“龍”“書”“國”应命中有效骨架而非缺失
+    for ch in ['龍', '書', '國', '風', '歲'] {
+        assert!(
+            lookup_hanzi_record(ch).is_some(),
+            "variant char {ch} should resolve cleanly"
+        );
+    }
+
+    // 2. 多名家加权融合：二王 0.6 + 颜体 0.4
+    let blended = blend_master_dna(&[("erwang", 0.6), ("yanti", 0.4)], Some("erwang_yanti_mix"));
+    assert_eq!(blended.id, "erwang_yanti_mix");
+    assert!(blended.brushwork.ligature_tendency > 0.25);
+
+    // 3. 完整作品规划：正文 + 落款 + 跨字牵丝 + 自动避让印位
+    let plan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "清風明月".into(),
+        script: "xingshu".into(),
+        master: Some("erwang".into()),
+        practice_mode: Some("fast_momentum".into()),
+        material_override: None,
+        canvas_w: 1024.0,
+        canvas_h: 1280.0,
+        layout_mode: Some("vertical_rtl".into()),
+        format: Some("scroll".into()),
+        char_size_px: Some(150.0),
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: None,
+        seed: 7201,
+        colophon_text: Some("丙午春題".into()),
+        enable_inter_char_qiansi: Some(true),
+        blend_masters: Some(vec![("erwang".into(), 0.7), ("wangduo".into(), 0.3)]),
+        dna_override: None,
+    });
+    assert_eq!(plan.total_chars, 4);
+    assert_eq!(plan.colophon_characters.len(), 4);
+    assert!(!plan.seal_slots.is_empty());
+    assert!(
+        plan.characters
+            .iter()
+            .skip(1)
+            .any(|c| c.qiansi_from_prev_char && !c.inter_char_qiansi.is_empty()),
+        "expected inter-character qiansi in xingshu vertical_rtl"
+    );
+
+    // 4. 反向风格抽取：从规划样本中提取自定义 DNA
+    let samples: Vec<_> = plan
+        .characters
+        .iter()
+        .map(|c| {
+            (
+                c.char.clone(),
+                c.strokes
+                    .iter()
+                    .map(|s| s.points.clone())
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let extracted = extract_master_dna(&samples, "自采行书");
+    assert_eq!(extracted.display_name, "自采行书");
+    assert!(extracted.brushwork.tempo_scale > 0.1);
+
+    // 5. 自我修正闭环：故意漂移后生成 SuggestedDnaDelta 并应用补丁
+    let ref_ch = &plan.characters[0];
+    let mut drifted: Vec<_> = ref_ch.strokes.iter().map(|s| s.points.clone()).collect();
+    for st in &mut drifted {
+        for p in st {
+            p.pressure = (p.pressure * 0.45).max(0.1);
+            p.dwell_ms = 0.0;
+        }
+    }
+    let cmp = compare_stroke_plan(ref_ch, &drifted, &plan.master);
+    assert!(cmp.overall_score < 90.0);
+    let patched = apply_dna_delta(&plan.master_dna, &cmp.suggested_dna_delta);
+    assert_ne!(
+        patched.brushwork.press_lift_amp,
+        plan.master_dna.brushwork.press_lift_amp
     );
 }

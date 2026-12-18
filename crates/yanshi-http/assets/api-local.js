@@ -383,8 +383,8 @@ const P2_TOOL_SPECS = {
   advance_drying: [1, [["layer_id","s",0],["all_layers","b",0],["seconds","n",0]]],
   ink_wash_patch: [1, [["layer_id","s",1],["polygon","a",1],["holes","a",0],["flow_axis_deg","n",0],["color","x",0],["ink_type","s",0],["pigment_type","s",0],["opacity","n",0],["ink_gradient","o",0],["wet_ink","o",0],["water","n",0],["paper_type","s",0],["blend_mode","s",0],["wet_overlap_ceiling","n",0],["gravity_tilt","o",0],["couple_layers","a",0],["couple_alum_layers","a",0],["couple_wetness_layers","a",0],["object_id","s",0],["preview","b",0],["aged_warmth","n",0],["max_active_fluid_tiles","i",0],["wait_for_render","b",0]]],
   layout_calligraphy_sheet: [0, [["canvas_w","n",0],["canvas_h","n",0],["columns_text","a",1],["style","s",0],["margin","n",0],["seed","i",0],["format","s",0],["colophon_text","s",0],["enable_grouping","b",0],["include_timelapse","b",0],["timelapse_duration_ms","i",0]]],
-  plan_calligraphy_strokes: [0, [["text","s",0],["script","s",0],["master","s",0],["practice_mode","s",0],["material_override","o",0],["canvas_w","n",0],["canvas_h","n",0],["layout_mode","s",0],["format","s",0],["char_size_px","n",0],["origin_x","n",0],["origin_y","n",0],["include_airborne","b",0],["sample_step_px","n",0],["seed","i",0],["list_masters","b",0],["compare_strokes","a",0]]],
-  write_calligraphy: [1, [["layer_id","s",1],["text","s",1],["script","s",0],["master","s",0],["practice_mode","s",0],["material_override","o",0],["canvas_w","n",0],["canvas_h","n",0],["layout_mode","s",0],["format","s",0],["char_size_px","n",0],["origin_x","n",0],["origin_y","n",0],["sample_step_px","n",0],["seed","i",0],["auto_dip","b",0],["brush_slot","s",0],["color","a",0],["wait_for_render","b",0],["include_plan","b",0]]],
+  plan_calligraphy_strokes: [0, [["text","s",0],["script","s",0],["master","s",0],["practice_mode","s",0],["material_override","o",0],["canvas_w","n",0],["canvas_h","n",0],["layout_mode","s",0],["format","s",0],["char_size_px","n",0],["origin_x","n",0],["origin_y","n",0],["include_airborne","b",0],["sample_step_px","n",0],["seed","i",0],["list_masters","b",0],["compare_strokes","a",0],["colophon_text","s",0],["enable_inter_char_qiansi","b",0],["blend_masters","a",0],["dna_override","o",0],["extract_from_samples","a",0]]],
+  write_calligraphy: [1, [["layer_id","s",1],["text","s",1],["script","s",0],["master","s",0],["practice_mode","s",0],["material_override","o",0],["canvas_w","n",0],["canvas_h","n",0],["layout_mode","s",0],["format","s",0],["char_size_px","n",0],["origin_x","n",0],["origin_y","n",0],["sample_step_px","n",0],["seed","i",0],["auto_dip","b",0],["brush_slot","s",0],["color","a",0],["wait_for_render","b",0],["include_plan","b",0],["colophon_text","s",0],["enable_inter_char_qiansi","b",0],["blend_masters","a",0],["dna_override","o",0],["grid_style","s",0],["seal_text","s",0]]],
   apply_curve_preset: [0, [["brush","s",1],["shape","s",1],["target","s",0]]],
   apply_preset: [1, [["preset_id","s",1],["layer_id","s",1],["strength","n",0],["knobs","o",0],["include_correction","b",0]]],
   apply_stash: [1, [["stash_id","s",1]]],
@@ -6285,6 +6285,11 @@ async function withKernel(doc, fn) {
         seed: args.seed ?? 7000,
         list_masters: Boolean(args.list_masters),
         compare_strokes: args.compare_strokes ?? null,
+        colophon_text: args.colophon_text ?? null,
+        enable_inter_char_qiansi: args.enable_inter_char_qiansi ?? null,
+        blend_masters: args.blend_masters ?? null,
+        dna_override: args.dna_override ?? null,
+        extract_from_samples: args.extract_from_samples ?? null,
       };
       const wasmMod = typeof window !== "undefined" ? window.__yanshiWasm : null;
       if (wasmMod && typeof wasmMod.plan_calligraphy_strokes_json === "function") {
@@ -6299,6 +6304,8 @@ async function withKernel(doc, fn) {
         args.format, args.char_size_px, args.origin_x, args.origin_y,
         args.sample_step_px, args.seed, args.auto_dip, args.brush_slot,
         args.color, args.wait_for_render, args.include_plan,
+        args.colophon_text, args.enable_inter_char_qiansi, args.blend_masters,
+        args.dna_override, args.grid_style, args.seal_text,
       ];
       void _wc;
       return { ok: false, error_code: "unsupported_in_local_pwa", detail: "write_calligraphy 需连接服务端 V7.1 物理书法闭环引擎执行" };
