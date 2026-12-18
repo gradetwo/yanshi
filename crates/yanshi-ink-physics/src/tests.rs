@@ -7830,3 +7830,101 @@ fn v80_calligraphy_aesthetics_and_realism_forensics() {
         );
     }
 }
+
+#[test]
+fn v82_pie_ti_xuanzhen_colophon_and_resample_forensics() {
+    use crate::hanzi_skeleton::{
+        plan_calligraphy_strokes, PlanCalligraphyStrokesRequest, StrokeKind,
+    };
+    // 1. 撇画渐提收锋 + 悬针竖识别（「中」「丰」「人」）
+    let req1: PlanCalligraphyStrokesRequest = serde_json::from_value(serde_json::json!({
+        "text": "中丰人",
+        "script": "kaishu",
+        "master": "yan_zhenqing",
+        "layout_mode": "horizontal_ltr",
+        "canvas_w": 960.0,
+        "canvas_h": 400.0,
+        "seed": 8201
+    }))
+    .unwrap();
+    let plan = plan_calligraphy_strokes(&req1);
+    // 「中」末笔中轴竖应识别为悬针竖（exit_style = chufeng，尾段渐提收尖）
+    let zhong_shu = plan.characters[0]
+        .strokes
+        .iter()
+        .rev()
+        .find(|s| s.kind == StrokeKind::Shu)
+        .expect("「中」应有主竖");
+    assert_eq!(
+        zhong_shu.exit_style, "chufeng",
+        "「中」字中轴末竖应识别为悬针竖出锋"
+    );
+    let n_shu = zhong_shu.points.len();
+    assert!(n_shu >= 6, "悬针竖应有足够采样点");
+    let mid_p = zhong_shu.points[n_shu / 2].pressure;
+    let near_tail_p = zhong_shu.points[n_shu - 2].pressure;
+    let tail_p = zhong_shu.points[n_shu - 1].pressure;
+    assert!(
+        near_tail_p < mid_p && tail_p <= near_tail_p,
+        "悬针竖尾段应平滑渐提收尖而非单点突降: mid={mid_p}, near_tail={near_tail_p}, tail={tail_p}"
+    );
+
+    // 「人」撇画应呈渐提渐快送锋，而非粗香肠末尾单点骤降
+    let ren_pie = plan.characters[2]
+        .strokes
+        .iter()
+        .find(|s| s.kind == StrokeKind::Pie)
+        .expect("「人」应有撇画");
+    let n_pie = ren_pie.points.len();
+    assert!(n_pie >= 6, "撇画应有足够采样点");
+    let p_head = ren_pie.points[0].pressure;
+    let p_75 = ren_pie.points[(n_pie * 3) / 4].pressure;
+    let p_end = ren_pie.points[n_pie - 1].pressure;
+    assert!(
+        p_head > p_75 && p_75 > p_end,
+        "撇画后半段应平滑单调渐提收锋: head={p_head}, p75={p_75}, end={p_end}"
+    );
+
+    // 2. 篆书正文 + 行书落款：落款应使用 colo_dna（xingshu）的起收笔法与自然墨色节奏
+    let req2: PlanCalligraphyStrokesRequest = serde_json::from_value(serde_json::json!({
+        "text": "清风",
+        "script": "zhuanshu",
+        "master": "wu_changshuo",
+        "colophon_text": "丙午秋月烟雨江天静道",
+        "canvas_w": 800.0,
+        "canvas_h": 1200.0,
+        "seed": 8202
+    }))
+    .unwrap();
+    let seal_plan = plan_calligraphy_strokes(&req2);
+    assert!(
+        seal_plan.colophon_characters.len() >= 8,
+        "篆书配行书落款应完整生成落款列"
+    );
+    let has_chufeng_in_colo = seal_plan
+        .colophon_characters
+        .iter()
+        .flat_map(|c| c.strokes.iter())
+        .any(|s| s.exit_style == "chufeng");
+    assert!(
+        has_chufeng_in_colo,
+        "行书落款的撇/提/悬针应使用出锋，不应被篆书正文 DNA 覆写为全回锋"
+    );
+    let has_balanced_run = seal_plan
+        .colophon_characters
+        .iter()
+        .any(|c| c.zhuang_ku_phase == "balanced_run");
+    assert!(
+        has_balanced_run,
+        "长落款应呈现 rich_nong -> balanced_run 自然润燥节奏"
+    );
+
+    // 3. V8.2 新增 12 个高频诗文行书异体全部可用
+    for ch in [
+        '天', '下', '人', '生', '江', '雪', '夜', '雨', '烟', '流', '道', '静',
+    ] {
+        let g = crate::script_topology::lookup_xingshu_allograph(ch);
+        assert!(g.is_some(), "高频行书异体「{ch}」应已收录");
+        assert!(g.unwrap().len() >= 2, "行书异体「{ch}」应包含有效笔画");
+    }
+}

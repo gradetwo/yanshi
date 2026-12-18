@@ -2206,7 +2206,8 @@ fn resample_polyline_2d(pts: &[[f32; 2]], step: f32) -> Vec<[f32; 2]> {
     if total < 1e-4 {
         return vec![pts[0], pts[pts.len() - 1]];
     }
-    let n_segs = ((total / step.max(1.0)).ceil() as usize).clamp(3, 64);
+    // V8.2: 支持归一化 [0,1] 坐标与像素坐标两套尺度的重采样（避免归一化折线被误截断为 3 段）
+    let n_segs = ((total / step.max(0.01)).ceil() as usize).clamp(3, 64);
     let seg_len = total / n_segs as f32;
     let mut out = Vec::with_capacity(n_segs + 1);
     out.push(pts[0]);
@@ -2655,6 +2656,27 @@ fn morph_character_strokes(
     out
 }
 
+/// V8.2：识别楷/行/草书中的「悬针竖」（中轴主竖/末竖，垂直伸展入下部），与「垂露竖」在笔压收锋上自然分化。
+fn is_xuanzhen_shu(
+    norm_pts: &[[f32; 2]],
+    kind: StrokeKind,
+    stroke_idx: usize,
+    total_strokes: usize,
+    is_primary: bool,
+    script: &str,
+) -> bool {
+    if kind != StrokeKind::Shu || matches!(script, "zhuanshu" | "lishu") || norm_pts.len() < 2 {
+        return false;
+    }
+    let mean_x = norm_pts.iter().map(|p| p[0]).sum::<f32>() / norm_pts.len() as f32;
+    let y0 = norm_pts[0][1];
+    let y1 = norm_pts[norm_pts.len() - 1][1];
+    let span_y = y1 - y0;
+    let is_central = (0.38..=0.62).contains(&mean_x);
+    let is_final_or_spine = stroke_idx + 1 == total_strokes || is_primary;
+    is_central && is_final_or_spine && y1 > 0.74 && span_y > 0.46
+}
+
 /// 将 2D 像素折线提升为 6-DoF 3D 运动轨迹（包含起收顿按、转折停顿、提按力度、自转角与物理时间戳）。
 #[allow(clippy::too_many_arguments)]
 fn synthesize_3d_stroke(
@@ -2668,6 +2690,7 @@ fn synthesize_3d_stroke(
     start_time_ms: f32,
     bridge_u_ranges: &[[f32; 2]],
     is_fan_na: bool,
+    is_xuanzhen: bool,
 ) -> (Vec<PlannedStrokePoint>, f32) {
     let dense = resample_polyline_2d(pts_px, sample_step_px);
     let n = dense.len().max(2);
@@ -2831,34 +2854,78 @@ fn synthesize_3d_stroke(
                 speed_mul = 1.15 + 0.60 * t;
                 dwell_ms = 0.0;
             }
-        } else if i == 0 {
-            // 起笔：藏锋逆入顿按重、停顿久；露锋切入略轻快
+        } else if kind == StrokeKind::Pie {
+            // V8.2：撇画专属「力送笔端」渐提曲线（重按切入 → 中段蓄势 → 后半段渐提加速出锋，杜绝粗香肠尾突降）
+            if u < 0.14 {
+                let t = u / 0.14;
+                let entry_boost = if dna.brushwork.default_entry == "cangfeng" {
+                    0.20
+                } else {
+                    0.12
+                };
+                pressure = (base_press + entry_boost * amp * (1.0 - 0.55 * t)).clamp(0.32, 0.96);
+                speed_mul = 0.40 + 0.45 * t;
+                dwell_ms = if i == 0 { 30.0 * pause_mul } else { 0.0 };
+            } else if u < 0.48 {
+                let t = (u - 0.14) / 0.34;
+                pressure = (base_press * (1.00 - 0.16 * t)).clamp(0.34, 0.90);
+                speed_mul = 0.88 + 0.18 * t;
+            } else {
+                let t = ((u - 0.48) / 0.52).clamp(0.0, 1.0);
+                let taper = (1.0 - t).powf(1.35);
+                pressure = (base_press * (0.14 + 0.70 * taper)).clamp(0.11, 0.86);
+                speed_mul = 1.06 + 0.80 * t * t;
+                dwell_ms = 0.0;
+            }
+        } else if kind == StrokeKind::Ti {
+            // V8.2：提画专属「顿根疾挑」曲线（重顿扎根 → 斜上疾挑渐提收尖）
+            if u < 0.18 {
+                let t = u / 0.18;
+                pressure = (base_press * (1.08 + 0.18 * amp * (1.0 - 0.4 * t))).clamp(0.42, 0.98);
+                speed_mul = 0.36 + 0.24 * t;
+                dwell_ms = if i == 0 { 26.0 * pause_mul } else { 0.0 };
+            } else {
+                let t = ((u - 0.18) / 0.82).clamp(0.0, 1.0);
+                let taper = (1.0 - t).powf(1.25);
+                pressure = (base_press * (0.13 + 0.92 * taper)).clamp(0.11, 0.94);
+                speed_mul = 0.62 + 1.30 * t;
+                dwell_ms = 0.0;
+            }
+        } else if is_xuanzhen && u >= 0.68 {
+            // V8.2：悬针竖尾段「引针渐提」收尖（区别于垂露竖的顿收）
+            let t = ((u - 0.68) / 0.32).clamp(0.0, 1.0);
+            let taper = (1.0 - t).powf(1.30);
+            pressure = (base_press * (0.13 + 0.80 * taper)).clamp(0.11, 0.90);
+            speed_mul = 0.96 + 0.76 * t;
+            dwell_ms = 0.0;
+        } else if u < 0.13 {
+            // V8.2：平滑多点起笔顿按包络（藏锋逆入顿按重、露锋切入轻快，过渡自然无单点台阶）
+            let t = (u / 0.13).clamp(0.0, 1.0);
+            let env = (1.0 - t) * (1.0 - t);
             let entry_boost = if dna.brushwork.default_entry == "cangfeng" {
                 0.24
             } else {
                 0.10 + dna.brushwork.signature_moves.heng_entry_hook * 0.14
             };
-            pressure = (base_press + entry_boost * amp).clamp(0.20, 1.0);
-            dwell_ms = (42.0 + 38.0 * dna.brushwork.signature_moves.heng_entry_hook) * pause_mul;
-            speed_mul = 0.35;
-        } else if i == n - 1 {
-            // 收笔：撇/提/出锋轻提收尖，顿收/回锋/燕尾重按驻锋
-            match kind {
-                StrokeKind::Pie | StrokeKind::Ti => {
-                    pressure = (base_press * 0.28).clamp(0.12, 0.35);
-                    speed_mul = 1.45;
-                    dwell_ms = 4.0 * pause_mul;
-                }
-                _ if dna.brushwork.default_exit == "chufeng" => {
-                    pressure = (base_press * 0.42).clamp(0.14, 0.50);
-                    speed_mul = 1.32;
-                    dwell_ms = 8.0 * pause_mul;
-                }
-                _ => {
-                    pressure = (base_press + 0.22 * amp).clamp(0.35, 1.0);
-                    speed_mul = 0.38;
-                    dwell_ms = 46.0 * pause_mul;
-                }
+            pressure = (base_press + entry_boost * amp * env).clamp(0.20, 1.0);
+            dwell_ms = if i == 0 {
+                (42.0 + 38.0 * dna.brushwork.signature_moves.heng_entry_hook) * pause_mul
+            } else {
+                0.0
+            };
+            speed_mul = 0.35 + 0.55 * t;
+        } else if u > 0.86 {
+            // V8.2：平滑多点收笔包络（出锋渐提收尖；垂露竖/横画回锋渐按驻收）
+            let t = ((u - 0.86) / 0.14).clamp(0.0, 1.0);
+            let env = t * t;
+            if dna.brushwork.default_exit == "chufeng" {
+                pressure = (base_press * (1.0 - 0.58 * env)).clamp(0.14, 0.88);
+                speed_mul = 0.95 + 0.42 * t;
+                dwell_ms = if i == n - 1 { 8.0 * pause_mul } else { 0.0 };
+            } else {
+                pressure = (base_press + 0.22 * amp * env).clamp(0.35, 1.0);
+                speed_mul = 0.86 - 0.48 * t;
+                dwell_ms = if i == n - 1 { 46.0 * pause_mul } else { 0.0 };
             }
         } else {
             // 中段：瘦金/欧体中段略提细劲，转折处提按顿挫
@@ -3473,6 +3540,8 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 .map(|v| v.as_slice())
                 .unwrap_or(empty_bridges);
             let is_fan_na = char_occ % 2 == 1 && kind == StrokeKind::Na && script != "lishu";
+            let is_xuanzhen =
+                is_xuanzhen_shu(norm_pts, kind, si, morphed.len(), is_primary, &script);
             let (pts_3d, stroke_end) = synthesize_3d_stroke(
                 &pts_px,
                 kind,
@@ -3484,6 +3553,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 stroke_start,
                 st_bridges,
                 is_fan_na,
+                is_xuanzhen,
             );
             cursor_time_ms = stroke_end;
 
@@ -3511,6 +3581,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
 
             let exit_style = match kind {
                 StrokeKind::Na if is_fan_na => "huifeng".to_string(),
+                StrokeKind::Shu if is_xuanzhen => "chufeng".to_string(),
                 StrokeKind::Pie | StrokeKind::Ti => "chufeng".to_string(),
                 StrokeKind::Na | StrokeKind::Heng
                     if is_primary
@@ -3857,39 +3928,84 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 .get(si)
                 .map(|v| v.as_slice())
                 .unwrap_or(empty_bridges);
+            let c_kind = kinds[si];
+            let c_is_primary = si == p_idx;
+            let c_is_fan_na =
+                colo_occ % 2 == 1 && c_kind == StrokeKind::Na && colo_script != "lishu";
+            let c_is_xuanzhen = is_xuanzhen_shu(
+                norm_pts,
+                c_kind,
+                si,
+                morphed.len(),
+                c_is_primary,
+                &colo_script,
+            );
             let (pts_3d, s1) = synthesize_3d_stroke(
                 &pts_px,
-                kinds[si],
-                si == p_idx,
+                c_kind,
+                c_is_primary,
                 &colo_dna,
                 &practice_mode,
                 csz,
                 cstep,
                 s0,
                 st_bridges,
-                false,
+                c_is_fan_na,
+                c_is_xuanzhen,
             );
             cursor_time_ms = s1;
+            let c_avg_w =
+                ((colo_dna.stroke_metrics.heng_weight + colo_dna.stroke_metrics.shu_weight) * 0.5)
+                    .clamp(0.85, 1.20);
+            let c_w_mul = match c_kind {
+                StrokeKind::Heng => colo_dna.stroke_metrics.heng_weight,
+                StrokeKind::Shu => colo_dna.stroke_metrics.shu_weight,
+                StrokeKind::Dian => (1.06 * c_avg_w.max(1.0)).min(1.26),
+                _ => c_avg_w,
+            };
+            let c_brush_px =
+                ((cbrush * c_w_mul * if c_is_primary { 1.10 } else { 0.96 }) * 10.0).round() / 10.0;
+            let (c_p_curve, c_s_curve) = match c_kind {
+                StrokeKind::Pie | StrokeKind::Ti => ("heavy_to_light", "accelerate"),
+                StrokeKind::Na => ("light_to_heavy", "slow_heavy_end"),
+                _ => ("dun_ti_dun", "slow_fast_slow"),
+            };
+            let c_exit_style = match c_kind {
+                StrokeKind::Na if c_is_fan_na => "huifeng".to_string(),
+                StrokeKind::Shu if c_is_xuanzhen => "chufeng".to_string(),
+                StrokeKind::Pie | StrokeKind::Ti => "chufeng".to_string(),
+                _ => colo_dna.brushwork.default_exit.clone(),
+            };
             cstrokes.push(PlannedStroke {
                 stroke_index: si,
-                kind: kinds[si],
-                is_primary: si == p_idx,
+                kind: c_kind,
+                is_primary: c_is_primary,
                 component_slot: topo.comp_slots.get(si).copied().unwrap_or(255),
-                entry_style: dna.brushwork.default_entry.clone(),
-                exit_style: dna.brushwork.default_exit.clone(),
-                edge_mode: dna.brushwork.default_edge.clone(),
-                corner_style: dna.brushwork.corner_style.clone(),
-                brush_size_px: (cbrush * 10.0).round() / 10.0,
-                qiansi_from_prev: si > 0 && dna.brushwork.ligature_tendency >= 0.55,
+                entry_style: if c_kind == StrokeKind::Dian {
+                    "lufeng".to_string()
+                } else {
+                    colo_dna.brushwork.default_entry.clone()
+                },
+                exit_style: c_exit_style,
+                edge_mode: colo_dna.brushwork.default_edge.clone(),
+                corner_style: colo_dna.brushwork.corner_style.clone(),
+                brush_size_px: c_brush_px,
+                qiansi_from_prev: si > 0 && colo_dna.brushwork.ligature_tendency >= 0.65,
                 duration_ms: ((s1 - s0) * 10.0).round() / 10.0,
-                recommended_pressure_curve: "dun_ti_dun".into(),
-                recommended_speed_curve: "slow_fast_slow".into(),
+                recommended_pressure_curve: c_p_curve.into(),
+                recommended_speed_curve: c_s_curve.into(),
                 points: pts_3d,
                 airborne_to_next: Vec::new(),
                 qiansi_bridge_from_prev: Vec::new(),
             });
         }
         total_strokes += cstrokes.len();
+        let colo_dip = ci % 6 == 0;
+        let colo_phase = if ci % 6 < 3 {
+            "rich_nong"
+        } else {
+            "balanced_run"
+        };
         colophon_characters.push(PlannedHanziChar {
             char: ch.to_string(),
             char_index: ci,
@@ -3901,8 +4017,8 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 (cbox.w * 10.0).round() / 10.0,
                 (cbox.h * 10.0).round() / 10.0,
             ],
-            dip_before: ci == 0,
-            zhuang_ku_phase: "rich_nong".into(),
+            dip_before: colo_dip,
+            zhuang_ku_phase: colo_phase.into(),
             structure_kind: rec.structure_kind,
             topology_source: topo.source.to_string(),
             stroke_count: cstrokes.len(),
