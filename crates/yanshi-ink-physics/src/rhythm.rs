@@ -526,6 +526,31 @@ fn normalize_format(fmt: Option<&str>) -> &'static str {
 }
 
 /// V5.0 / V6.0：确定性生成传统书法章法布局（支持 5 种形制、右→左列排、字组聚散、落款、自动印位、零重叠包围盒）。
+/// 判断字符是否为中文/英文句读标点（在书法章法中作为轻度气口停顿而非缺失字）。
+pub fn is_chinese_punctuation(ch: char) -> bool {
+    matches!(
+        ch,
+        '，' | '。'
+            | '、'
+            | '；'
+            | '：'
+            | '！'
+            | '？'
+            | '《'
+            | '》'
+            | '「'
+            | '」'
+            | '『'
+            | '』'
+            | ','
+            | '.'
+            | ';'
+            | ':'
+            | '!'
+            | '?'
+    )
+}
+
 pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphySheetLayout {
     let cw = req.canvas_w.max(128.0);
     let ch = req.canvas_h.max(128.0);
@@ -610,12 +635,17 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
         let span_deg = 112.0f32;
         let start_deg = -90.0 + span_deg * 0.5; // 最右侧列起
         let step_deg = span_deg / total_cols.max(1) as f32;
-        let max_rows = col_chars.iter().map(Vec::len).max().unwrap_or(1).max(1);
-        let radial_span = (outer_r - inner_r) * 0.84;
+        let max_rows = col_chars
+            .iter()
+            .map(|g| g.iter().filter(|&&c| !is_chinese_punctuation(c)).count())
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let radial_span = (outer_r - inner_r) * 0.86;
         let arc_pitch = ((outer_r + inner_r) * 0.5) * step_deg.to_radians();
-        let base_size = (arc_pitch * 0.68)
-            .min(radial_span / max_rows as f32 * 0.80)
-            .clamp(14.0, 120.0);
+        let base_size = (arc_pitch * 0.78)
+            .min(radial_span / max_rows as f32 * 0.86)
+            .clamp(18.0, 148.0);
 
         let mut column_centers_x = Vec::with_capacity(col_count);
         let mut chars_out = Vec::new();
@@ -625,37 +655,51 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             let rad = deg.to_radians();
             let mid_r = (outer_r + inner_r) * 0.5;
             column_centers_x.push(((fan_cx + mid_r * libm::cosf(rad)) * 100.0).round() / 100.0);
-            let n = glyphs.len();
-            let r_top = outer_r - base_size * 0.65;
-            let r_bot = inner_r + base_size * 0.55;
-            let r_step = if n > 1 {
-                ((r_top - r_bot) / (n - 1) as f32).min(base_size * 1.25)
+            let eff_units: f32 = glyphs
+                .iter()
+                .map(|&c| if is_chinese_punctuation(c) { 0.35 } else { 1.0 })
+                .sum();
+            let r_top = outer_r - base_size * 0.62;
+            let r_bot = inner_r + base_size * 0.52;
+            let r_step = if eff_units > 1.0 {
+                ((r_top - r_bot) / (eff_units - 1.0).max(0.5)).min(base_size * 1.24)
             } else {
                 0.0
             };
-            for (r, &ch_char) in glyphs.iter().enumerate() {
-                let rad_cur = (r_top - r_step * r as f32).max(inner_r + base_size * 0.4);
+            let mut cursor_u = 0.0f32;
+            let mut row_idx = 0usize;
+            for &ch_char in glyphs {
+                if is_chinese_punctuation(ch_char) {
+                    cursor_u += 0.35;
+                    continue;
+                }
+                let rad_cur = (r_top - r_step * cursor_u).max(inner_r + base_size * 0.42);
+                let radial_frac =
+                    ((rad_cur - inner_r) / (outer_r - inner_r).max(1.0)).clamp(0.0, 1.0);
+                let radial_scale = 0.86 + 0.24 * radial_frac;
                 let cx = fan_cx + rad_cur * libm::cosf(rad);
                 let cy = fan_cy + rad_cur * libm::sinf(rad);
                 let cycle_pos = global_idx % dip_cycle;
                 let phase_str = phase_name(cycle_pos, dip_cycle);
-                let w = base_size;
-                let h = base_size;
+                let w = base_size * radial_scale;
+                let h = base_size * radial_scale;
                 chars_out.push(CalligraphyCharBox {
                     char: ch_char.to_string(),
                     col: col_idx,
-                    row: r,
+                    row: row_idx,
                     x: ((cx - w * 0.5) * 100.0).round() / 100.0,
                     y: ((cy - h * 0.5) * 100.0).round() / 100.0,
                     w: (w * 100.0).round() / 100.0,
                     h: (h * 100.0).round() / 100.0,
-                    scale: 1.0,
+                    scale: (radial_scale * 1000.0).round() / 1000.0,
                     x_sway_px: 0.0,
                     zhuang_ku_phase: phase_str.to_string(),
                     dip_before: cycle_pos == 0,
                     angle_deg: ((deg + 90.0) * 100.0).round() / 100.0,
-                    group_id: r,
+                    group_id: row_idx,
                 });
+                cursor_u += 1.0;
+                row_idx += 1;
                 global_idx += 1;
             }
         }
@@ -821,6 +865,10 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             };
 
         for (r, &ch_char) in glyphs.iter().enumerate() {
+            if is_chinese_punctuation(ch_char) {
+                cursor_y += (base_size * fit_mul * 0.35).max(6.0);
+                continue;
+            }
             let g_idx = start_global + r;
             let cycle_pos = g_idx % dip_cycle;
             let dip_before = cycle_pos == 0;
@@ -1039,7 +1087,7 @@ pub fn render_calligraphy_grid_rgba(
             .fan_outer_radius
             .unwrap_or((canvas_w as f32 * 0.54).min(canvas_h as f32 * 1.06));
         let inner_r = layout.fan_inner_radius.unwrap_or(outer_r * 0.44);
-        let span = 114.0f32;
+        let span = 112.0f32;
         let deg_start = -90.0 - span * 0.5;
         // 外弧与内弧
         let steps = ((outer_r * span.to_radians()).ceil() as usize).max(120);
@@ -1053,8 +1101,9 @@ pub fn render_calligraphy_grid_rgba(
                 put(px, py + 1, (a_u8 as f32 * 0.6) as u8);
             }
         }
-        // 扇骨辐射线
-        let ribs = (layout.column_count + 2).clamp(6, 18);
+        // 扇骨辐射线：与正文列+落款列严格对齐，确保每列字居中落在两根扇骨正中
+        let ribs = (layout.column_count.max(1) + usize::from(!layout.colophon_chars.is_empty()))
+            .clamp(2, 24);
         for k in 0..=ribs {
             let deg = deg_start + span * (k as f32 / ribs as f32);
             let rad = deg.to_radians();

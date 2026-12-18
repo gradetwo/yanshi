@@ -473,8 +473,9 @@ impl WasmInkWorld {
     /// V7.0 全量 9,574 汉字 3D 骨架与名家风格轨迹规划（返回 6-DoF 运动轨迹、读帖特征清单与可选临摹比对）。
     pub fn plan_calligraphy_strokes_json(&self, request_json: &str) -> String {
         use yanshi_ink_physics::hanzi_skeleton::{
-            compare_stroke_plan, hanzi_db_count, list_master_style_dnas, plan_calligraphy_strokes,
-            MaterialRig, PlanCalligraphyStrokesRequest, PlannedStrokePoint,
+            compare_stroke_plan, hanzi_db_count, list_master_style_dnas,
+            parse_attempted_strokes_flexible, plan_calligraphy_strokes, MaterialRigOverride,
+            PlanCalligraphyStrokesRequest,
         };
 
         let v: Value = match serde_json::from_str(request_json) {
@@ -503,10 +504,22 @@ impl WasmInkWorld {
         if text.trim().is_empty() {
             return json!({ "ok": false, "error": "text is required" }).to_string();
         }
-        let material_override: Option<MaterialRig> = v
-            .get("material_override")
-            .filter(|x| x.is_object())
-            .and_then(|x| serde_json::from_value(x.clone()).ok());
+        let material_override: Option<MaterialRigOverride> = if let Some(mo) =
+            v.get("material_override").filter(|x| !x.is_null())
+        {
+            match serde_json::from_value::<MaterialRigOverride>(mo.clone()) {
+                Ok(ov) => match ov.validate() {
+                    Ok(()) => Some(ov),
+                    Err(e) => return json!({ "ok": false, "error": e }).to_string(),
+                },
+                Err(e) => {
+                    return json!({ "ok": false, "error": format!("invalid material_override: {e}") })
+                        .to_string()
+                }
+            }
+        } else {
+            None
+        };
         let req = PlanCalligraphyStrokesRequest {
             text,
             script: v
@@ -587,14 +600,13 @@ impl WasmInkWorld {
         });
         if let Some(cmp_arr) = v.get("compare_strokes").and_then(Value::as_array) {
             if let Some(first_char) = plan.characters.first() {
-                let attempted: Vec<Vec<PlannedStrokePoint>> = cmp_arr
-                    .iter()
-                    .filter_map(|st| {
-                        serde_json::from_value::<Vec<PlannedStrokePoint>>(st.clone()).ok()
-                    })
-                    .collect();
-                out["comparison"] =
-                    json!(compare_stroke_plan(first_char, &attempted, &plan.master));
+                match parse_attempted_strokes_flexible(cmp_arr) {
+                    Ok(attempted) => {
+                        out["comparison"] =
+                            json!(compare_stroke_plan(first_char, &attempted, &plan.master));
+                    }
+                    Err(e) => return json!({ "ok": false, "error": e }).to_string(),
+                }
             }
         }
         if list_masters {
@@ -648,17 +660,17 @@ impl WasmInkWorld {
                     .to_string()
             }
         };
-        let attempted: Vec<Vec<PlannedStrokePoint>> = v
-            .get("attempted_strokes")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|st| {
-                        serde_json::from_value::<Vec<PlannedStrokePoint>>(st.clone()).ok()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let attempted: Vec<Vec<PlannedStrokePoint>> =
+            match v.get("attempted_strokes").and_then(Value::as_array) {
+                Some(arr) => {
+                    match yanshi_ink_physics::hanzi_skeleton::parse_attempted_strokes_flexible(arr)
+                    {
+                        Ok(a) => a,
+                        Err(e) => return json!({ "ok": false, "error": e }).to_string(),
+                    }
+                }
+                None => Vec::new(),
+            };
         let master = v.get("master").and_then(Value::as_str).unwrap_or("kaishu");
         let report = compare_stroke_plan(&reference, &attempted, master);
         json!({

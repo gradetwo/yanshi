@@ -4116,3 +4116,124 @@ fn v72_complete_scroll_colophon_seal_grid_and_blend() {
         json!("样本自提体")
     );
 }
+
+#[test]
+fn v721_all_10_masters_v4_physics_partial_override_compare_and_fan() {
+    let (mut ws, doc_id) = setup_doc(512, 512, json!({"r": 248, "g": 244, "b": 234, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "L_audit", "name": "AuditV721", "paper_type": "xuan_raw" }),
+    )
+    .expect("create layer");
+
+    // 1. P0-1 & P0-2: 遍历全部 10 套内置 MasterStyleDNA，验证零报错且全部走 V4 物理管线落墨
+    let list_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "plan_calligraphy_strokes",
+        &json!({ "list_masters": true }),
+    )
+    .expect("list_masters");
+    let masters = list_res["masters"].as_array().expect("masters array");
+    assert!(masters.len() >= 10);
+    for m in masters {
+        let mid = m["id"].as_str().unwrap();
+        let script = m["script"].as_str().unwrap();
+        let wres = call_tool(
+            &mut ws,
+            &doc_id,
+            "write_calligraphy",
+            &json!({
+                "layer_id": "L_audit",
+                "text": "永",
+                "script": script,
+                "master": mid,
+                "layout_mode": "single_char",
+                "char_size_px": 180.0,
+                "auto_dip": true,
+                "wait_for_render": false
+            }),
+        )
+        .unwrap_or_else(|e| panic!("master {mid} failed write_calligraphy: {e:?}"));
+        assert_eq!(wres["ok"], json!(true));
+        assert_eq!(wres["v4_physics_enabled"], json!(true));
+        assert!(
+            wres["total_ink_footprint_pixels"].as_u64().unwrap() > 100,
+            "master {mid} should deposit V4 ink pixels: {wres}"
+        );
+    }
+
+    // 2. P0-3: 局部 material_override 生效，非法笔刷返回明确报错
+    let partial_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "plan_calligraphy_strokes",
+        &json!({
+            "text": "永",
+            "master": "yanti",
+            "material_override": { "brush_name": "maobi-langhao", "water_load": 0.30 }
+        }),
+    )
+    .expect("partial material_override");
+    assert_eq!(
+        partial_res["plan"]["material"]["brush_name"],
+        json!("maobi-langhao")
+    );
+    assert_eq!(
+        partial_res["plan"]["material"]["paper_kind"],
+        json!("xuan_semi")
+    );
+
+    let bad_ov = call_tool(
+        &mut ws,
+        &doc_id,
+        "plan_calligraphy_strokes",
+        &json!({
+            "text": "永",
+            "master": "yanti",
+            "material_override": { "brush_name": "maobi-does-not-exist" }
+        }),
+    );
+    let bad_v = bad_ov.expect("tool envelope");
+    assert_eq!(
+        bad_v["ok"],
+        json!(false),
+        "unknown brush_name must fail validation: {bad_v}"
+    );
+    assert_eq!(bad_v["error_code"], json!("invalid_argument"));
+
+    // 3. P1-1: compare_strokes 兼容 [[x, y], ...] 坐标数组，原样回传 >= 90 分
+    let xy_strokes: Vec<Value> = partial_res["plan"]["characters"][0]["strokes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|st| {
+            Value::Array(
+                st["points"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| json!([p["x"], p["y"]]))
+                    .collect(),
+            )
+        })
+        .collect();
+    let cmp_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "plan_calligraphy_strokes",
+        &json!({
+            "text": "永",
+            "master": "yanti",
+            "compare_strokes": xy_strokes
+        }),
+    )
+    .expect("compare [[x,y]]");
+    assert!(
+        cmp_res["comparison"]["overall_score"].as_f64().unwrap() >= 90.0,
+        "expected >=90 score for exact [[x,y]] copy: {}",
+        cmp_res["comparison"]
+    );
+}

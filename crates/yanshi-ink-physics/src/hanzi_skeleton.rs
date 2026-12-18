@@ -12,7 +12,7 @@
 use std::io::Read;
 use std::sync::OnceLock;
 
-use crate::rhythm::CalligraphySealSlot;
+use crate::rhythm::{is_chinese_punctuation, CalligraphySealSlot};
 use flate2::read::ZlibDecoder;
 use serde::{Deserialize, Serialize};
 
@@ -330,6 +330,113 @@ pub struct MaterialRig {
     pub belly_ink: f32,
 }
 
+/// V7.2.1 局部材料覆写：所有字段均可选，仅覆盖用户显式传入的字段，其余保留名家 DNA 默认值。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialRigOverride {
+    #[serde(default)]
+    pub brush_name: Option<String>,
+    #[serde(default)]
+    pub paper_kind: Option<String>,
+    #[serde(default)]
+    pub ink_glue: Option<String>,
+    #[serde(default)]
+    pub water_load: Option<f32>,
+    #[serde(default)]
+    pub tip_ink: Option<f32>,
+    #[serde(default)]
+    pub belly_ink: Option<f32>,
+}
+
+/// 合法内置毛笔名称白名单（与 assets/brushes/maobi-*.myb 严格一致）。
+pub const CANONICAL_MAOBI_BRUSHES: &[&str] = &[
+    "maobi-yanghao-wash",
+    "maobi-langhao",
+    "maobi-jianhao",
+    "maobi-shufa",
+    "maobi-gouxian",
+    "maobi-kubi-feibai",
+    "maobi-sanfeng",
+    "maobi-paishua",
+    "maobi-baiyun-wash",
+];
+
+impl MaterialRigOverride {
+    /// 校验局部覆写参数是否合法（笔刷名、纸性、含水与墨量范围）。
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(ref b) = self.brush_name {
+            let norm = b.trim().trim_end_matches(".myb");
+            if norm.is_empty() || !CANONICAL_MAOBI_BRUSHES.contains(&norm) {
+                return Err(format!(
+                    "未知或不支持的毛笔名「{b}」，可用：{:?}",
+                    CANONICAL_MAOBI_BRUSHES
+                ));
+            }
+        }
+        if let Some(ref p) = self.paper_kind {
+            if !matches!(
+                p.trim().to_ascii_lowercase().as_str(),
+                "xuan_raw" | "xuan_semi" | "xuan_sized" | "silk_sized" | "antique_hemp"
+            ) {
+                return Err(format!(
+                    "未知 paper_kind「{p}」，可用：xuan_raw / xuan_semi / xuan_sized / silk_sized / antique_hemp"
+                ));
+            }
+        }
+        if let Some(w) = self.water_load {
+            if !(0.0..=1.0).contains(&w) {
+                return Err(format!("water_load 需在 0.0..=1.0 范围内，实际为 {w}"));
+            }
+        }
+        if let Some(t) = self.tip_ink {
+            if !(0.0..=1.0).contains(&t) {
+                return Err(format!("tip_ink 需在 0.0..=1.0 范围内，实际为 {t}"));
+            }
+        }
+        if let Some(b) = self.belly_ink {
+            if !(0.0..=1.0).contains(&b) {
+                return Err(format!("belly_ink 需在 0.0..=1.0 范围内，实际为 {b}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// 将局部覆写合并到基础 `MaterialRig` 上。
+    pub fn apply_to(&self, base: &MaterialRig) -> MaterialRig {
+        MaterialRig {
+            brush_name: self
+                .brush_name
+                .as_ref()
+                .map(|s| s.trim().trim_end_matches(".myb").to_string())
+                .unwrap_or_else(|| base.brush_name.clone()),
+            paper_kind: self
+                .paper_kind
+                .clone()
+                .unwrap_or_else(|| base.paper_kind.clone()),
+            ink_glue: self
+                .ink_glue
+                .clone()
+                .unwrap_or_else(|| base.ink_glue.clone()),
+            water_load: self.water_load.unwrap_or(base.water_load).clamp(0.0, 1.0),
+            tip_ink: self.tip_ink.unwrap_or(base.tip_ink).clamp(0.0, 1.0),
+            belly_ink: self.belly_ink.unwrap_or(base.belly_ink).clamp(0.0, 1.0),
+        }
+    }
+}
+
+impl From<MaterialRig> for MaterialRigOverride {
+    fn from(m: MaterialRig) -> Self {
+        Self {
+            brush_name: Some(m.brush_name),
+            paper_kind: Some(m.paper_kind),
+            ink_glue: Some(m.ink_glue),
+            water_load: Some(m.water_load),
+            tip_ink: Some(m.tip_ink),
+            belly_ink: Some(m.belly_ink),
+        }
+    }
+}
+
 /// 名家/书体风格完整 DNA 画像。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MasterStyleDNA {
@@ -473,7 +580,7 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
                 dip_interval_chars: 3,
             },
             default_material: MaterialRig {
-                brush_name: "maobi-langhao-line".into(),
+                brush_name: "maobi-langhao".into(),
                 paper_kind: "xuan_semi".into(),
                 ink_glue: "youyan".into(),
                 water_load: 0.40,
@@ -803,7 +910,7 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
                 dip_interval_chars: 5,
             },
             default_material: MaterialRig {
-                brush_name: "maobi-langhao-line".into(),
+                brush_name: "maobi-langhao".into(),
                 paper_kind: "xuan_raw".into(),
                 ink_glue: "songyan".into(),
                 water_load: 0.50,
@@ -1244,7 +1351,7 @@ pub struct PlanCalligraphyStrokesRequest {
     pub practice_mode: Option<String>,
     /// 独立材料覆写（仅改笔墨纸工具，不改名家个人习惯 DNA）
     #[serde(default)]
-    pub material_override: Option<MaterialRig>,
+    pub material_override: Option<MaterialRigOverride>,
     #[serde(default = "default_canvas_w")]
     pub canvas_w: f32,
     #[serde(default = "default_canvas_h")]
@@ -1867,7 +1974,8 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
     };
     let material = req
         .material_override
-        .clone()
+        .as_ref()
+        .map(|ov| ov.apply_to(&dna.default_material))
         .unwrap_or_else(|| dna.default_material.clone());
     let practice_mode = match req.practice_mode.as_deref() {
         Some("fast_momentum") | Some("fast") | Some("momentum") => "fast_momentum".to_string(),
@@ -1884,7 +1992,10 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
     let mut colophon_boxes: Vec<CalligraphyCharBox> = Vec::new();
     let mut seal_slots: Vec<CalligraphySealSlot> = Vec::new();
     let char_boxes: Vec<CalligraphyCharBox> = if layout_mode == "single_char" {
-        let first_ch = req.text.chars().find(|c| !c.is_whitespace());
+        let first_ch = req
+            .text
+            .chars()
+            .find(|c| !c.is_whitespace() && !is_chinese_punctuation(*c));
         if let Some(ch) = first_ch {
             let sz = req
                 .char_size_px
@@ -1911,33 +2022,45 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             Vec::new()
         }
     } else if layout_mode == "horizontal_ltr" {
-        let chars: Vec<char> = req.text.chars().filter(|c| !c.is_whitespace()).collect();
-        let n = chars.len().max(1);
+        let raw_chars: Vec<char> = req.text.chars().filter(|c| !c.is_whitespace()).collect();
+        let eff_units: f32 = raw_chars
+            .iter()
+            .map(|&c| if is_chinese_punctuation(c) { 0.35 } else { 1.0 })
+            .sum::<f32>()
+            .max(1.0);
         let margin = req.canvas_w * 0.08;
-        let auto_sz = ((req.canvas_w - margin * 2.0) / n as f32).min(req.canvas_h * 0.62);
+        let auto_sz = ((req.canvas_w - margin * 2.0) / eff_units).min(req.canvas_h * 0.62);
         let sz = req.char_size_px.unwrap_or(auto_sz).clamp(24.0, 512.0);
         let start_x = req.origin_x.unwrap_or(margin);
         let start_y = req.origin_y.unwrap_or((req.canvas_h - sz) * 0.5);
         let step_x = sz * 1.08;
-        chars
-            .into_iter()
-            .enumerate()
-            .map(|(i, ch)| CalligraphyCharBox {
+        let mut out_boxes = Vec::with_capacity(raw_chars.len());
+        let mut cursor_u = 0.0f32;
+        let mut char_i = 0usize;
+        for ch in raw_chars {
+            if is_chinese_punctuation(ch) {
+                cursor_u += 0.35;
+                continue;
+            }
+            out_boxes.push(CalligraphyCharBox {
                 char: ch.to_string(),
-                col: i,
+                col: char_i,
                 row: 0,
-                x: start_x + i as f32 * step_x,
+                x: start_x + cursor_u * step_x,
                 y: start_y,
                 w: sz,
                 h: sz,
                 scale: 1.0,
                 x_sway_px: 0.0,
                 zhuang_ku_phase: "rich_nong".into(),
-                dip_before: i % dna.composition.dip_interval_chars.max(1) as usize == 0,
+                dip_before: char_i % dna.composition.dip_interval_chars.max(1) as usize == 0,
                 angle_deg: 0.0,
-                group_id: i,
-            })
-            .collect()
+                group_id: char_i,
+            });
+            cursor_u += 1.0;
+            char_i += 1;
+        }
+        out_boxes
     } else {
         let cols: Vec<String> = req
             .text
@@ -2050,9 +2173,33 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         for (si, norm_pts) in morphed.iter().enumerate() {
             let kind = kinds[si];
             let is_primary = si == primary_idx;
+            let (rot_cos, rot_sin, box_cx, box_cy) = if cbox.angle_deg.abs() > 0.01 {
+                let r = cbox.angle_deg.to_radians();
+                (
+                    r.cos(),
+                    r.sin(),
+                    cbox.x + cbox.w * 0.5,
+                    cbox.y + cbox.h * 0.5,
+                )
+            } else {
+                (1.0f32, 0.0f32, 0.0f32, 0.0f32)
+            };
             let pts_px: Vec<[f32; 2]> = norm_pts
                 .iter()
-                .map(|p| [cbox.x + p[0] * cbox.w, cbox.y + p[1] * cbox.h])
+                .map(|p| {
+                    let gx = cbox.x + p[0] * cbox.w;
+                    let gy = cbox.y + p[1] * cbox.h;
+                    if cbox.angle_deg.abs() > 0.01 {
+                        let dx = gx - box_cx;
+                        let dy = gy - box_cy;
+                        [
+                            box_cx + dx * rot_cos - dy * rot_sin,
+                            box_cy + dx * rot_sin + dy * rot_cos,
+                        ]
+                    } else {
+                        [gx, gy]
+                    }
+                })
                 .collect();
 
             let stroke_start = cursor_time_ms;
@@ -2089,7 +2236,10 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
 
             let exit_style = match kind {
                 StrokeKind::Pie | StrokeKind::Ti => "chufeng".to_string(),
-                StrokeKind::Na if script == "lishu" || dna.brushwork.default_exit == "yanwei" => {
+                StrokeKind::Na | StrokeKind::Heng
+                    if is_primary
+                        && (script == "lishu" || dna.brushwork.default_exit == "yanwei") =>
+                {
                     "yanwei".to_string()
                 }
                 _ => dna.brushwork.default_exit.clone(),
@@ -2400,6 +2550,9 @@ pub fn compare_stroke_plan(
     let mut heng_count = 0usize;
     let mut press_signed_err_sum = 0.0f32;
     let mut dwell_ratio_sum = 0.0f32;
+    let mut reversed_count = 0usize;
+    let mut endpoint_pos_err_sum = 0.0f32;
+    let box_sz_pre = reference.box_rect[2].max(reference.box_rect[3]).max(1.0);
 
     let mut ref_cx = 0.0f32;
     let mut ref_cy = 0.0f32;
@@ -2419,11 +2572,43 @@ pub fn compare_stroke_plan(
         let a0 = &as_[0];
         let al = &as_[as_.len() - 1];
 
-        // 1. 起收笔力度与停顿偏差
-        let p_diff = (r0.pressure - a0.pressure).abs() + (rl.pressure - al.pressure).abs();
-        let d_diff =
-            ((r0.dwell_ms - a0.dwell_ms).abs() + (rl.dwell_ms - al.dwell_ms).abs()) / 120.0;
-        entry_exit_err += (p_diff * 0.65 + d_diff * 0.35).min(1.5);
+        // 0. 笔顺方向（倒插笔检测）与起止空间位置偏差
+        let rdx = rl.x - r0.x;
+        let rdy = rl.y - r0.y;
+        let rlen = (rdx * rdx + rdy * rdy).sqrt();
+        let adx = al.x - a0.x;
+        let ady = al.y - a0.y;
+        let alen = (adx * adx + ady * ady).sqrt();
+        let mut is_reversed = false;
+        if rlen > 4.0 && alen > 4.0 {
+            let dot = (rdx * adx + rdy * ady) / (rlen * alen);
+            if dot < -0.35 {
+                is_reversed = true;
+                reversed_count += 1;
+                diagnostics.push(format!(
+                    "第 {} 笔存在倒插笔/行笔方向相反（请核对起收笔方向与笔顺）",
+                    i + 1
+                ));
+            }
+        }
+        let d_start = ((r0.x - a0.x).powi(2) + (r0.y - a0.y).powi(2)).sqrt() / box_sz_pre;
+        let d_end = ((rl.x - al.x).powi(2) + (rl.y - al.y).powi(2)).sqrt() / box_sz_pre;
+        endpoint_pos_err_sum += (d_start + d_end) * 0.5;
+
+        // 判断本笔是否为纯 2D 坐标输入（未显式传压感/停顿遥测，使用 2D 默认合成值）
+        let is_2d_only =
+            (a0.speed_px_s - 220.0).abs() < 1e-3 && (al.speed_px_s - 220.0).abs() < 1e-3;
+        let dyn_w = if is_2d_only { 0.15 } else { 1.0 };
+
+        // 1. 起收笔力度、停顿与空间起止偏差（含倒插笔扣分）
+        let p_diff =
+            ((r0.pressure - a0.pressure).abs() + (rl.pressure - al.pressure).abs()) * dyn_w;
+        let d_diff = (((r0.dwell_ms - a0.dwell_ms).abs() + (rl.dwell_ms - al.dwell_ms).abs())
+            / 120.0)
+            * dyn_w;
+        let pos_pen = ((d_start + d_end) * 0.65).min(1.0);
+        let rev_pen = if is_reversed { 0.85 } else { 0.0 };
+        entry_exit_err += (p_diff * 0.58 + d_diff * 0.32 + pos_pen * 0.55 + rev_pen).min(1.6);
         press_signed_err_sum += (r0.pressure - a0.pressure) + (rl.pressure - al.pressure);
         dwell_ratio_sum += (r0.dwell_ms + rl.dwell_ms + 10.0) / (a0.dwell_ms + al.dwell_ms + 10.0);
 
@@ -2441,7 +2626,8 @@ pub fn compare_stroke_plan(
             .take(as_.len().saturating_sub(2))
             .map(|p| p.dwell_ms)
             .fold(0.0f32, f32::max);
-        corner_err += ((r_max_dwell - a_max_dwell).abs() / 80.0).min(1.5);
+        corner_err +=
+            (((r_max_dwell - a_max_dwell).abs() / 80.0) * dyn_w + pos_pen * 0.35).min(1.5);
 
         // 3. 横画扛肩角度对比
         if rs.kind == StrokeKind::Heng {
@@ -2486,10 +2672,14 @@ pub fn compare_stroke_plan(
         0.0
     };
     let stroke_balance_score = (100.0 * (1.0 - mean_heng_err / 18.0)).clamp(0.0, 100.0);
+    let rev_ratio = reversed_count as f32 / nf;
+    let endpoint_score_pen = ((endpoint_pos_err_sum / nf) * 35.0).min(30.0);
     let overall_score = (entry_exit_score * 0.30
         + corner_turn_score * 0.25
         + gravity_palace_score * 0.25
-        + stroke_balance_score * 0.20)
+        + stroke_balance_score * 0.20
+        - rev_ratio * 38.0
+        - endpoint_score_pen * 0.25)
         .clamp(0.0, 100.0);
 
     if entry_exit_score < 78.0 {
@@ -2835,4 +3025,164 @@ pub fn extract_master_dna(
         ),
     ];
     out
+}
+
+/// V7.2.1 兼容解析 `compare_strokes` 三种常见输入格式：
+/// 1. 坐标数组 `[[x, y], ...]` 或 `[[x, y, pressure], ...]`；
+/// 2. 局部对象 `[{"x": ..., "y": ..., "pressure"?: ..., "dwell_ms"?: ...}, ...]`；
+/// 3. 完整 `PlannedStrokePoint` 对象数组。
+///
+/// 缺失的 `pressure/z/time_ms/dwell_ms` 自动按弧长与默认起收曲线补齐。
+pub fn parse_attempted_strokes_flexible(
+    arr: &[serde_json::Value],
+) -> Result<Vec<Vec<PlannedStrokePoint>>, String> {
+    let mut out = Vec::with_capacity(arr.len());
+    for (si, st_val) in arr.iter().enumerate() {
+        let Some(pts_arr) = st_val.as_array() else {
+            return Err(format!(
+                r#"compare_strokes[{}] 必须是点数组（支持 [[x,y],...]、[{{"x":..,"y":..}},...] 或 PlannedStrokePoint 数组）"#,
+                si
+            ));
+        };
+        if pts_arr.len() < 2 {
+            continue;
+        }
+        let n = pts_arr.len();
+        let mut pts = Vec::with_capacity(n);
+        let mut cur_t = 0.0f32;
+        for (pi, item) in pts_arr.iter().enumerate() {
+            let u = pi as f32 / (n - 1).max(1) as f32;
+            let def_pressure = if pi == 0 || pi + 1 == n {
+                0.78
+            } else {
+                0.68 - 0.10 * (u * core::f32::consts::PI).sin()
+            };
+            let def_dwell = if pi == 0 {
+                28.0
+            } else if pi + 1 == n {
+                22.0
+            } else {
+                0.0
+            };
+            if let Ok(full) = serde_json::from_value::<PlannedStrokePoint>(item.clone()) {
+                pts.push(full);
+            } else if let Some(a) = item.as_array() {
+                if a.len() < 2 {
+                    continue;
+                }
+                let (Some(x), Some(y)) = (a[0].as_f64(), a[1].as_f64()) else {
+                    continue;
+                };
+                let pressure = a
+                    .get(2)
+                    .and_then(serde_json::Value::as_f64)
+                    .map(|v| v as f32)
+                    .unwrap_or(def_pressure)
+                    .clamp(0.0, 1.0);
+                let z = (1.0 - pressure).clamp(0.0, 1.0);
+                if let Some(prev) = pts.last() {
+                    let dist = ((x as f32 - prev.x).powi(2) + (y as f32 - prev.y).powi(2)).sqrt();
+                    cur_t += (dist / 0.22).max(4.0);
+                }
+                pts.push(PlannedStrokePoint {
+                    x: x as f32,
+                    y: y as f32,
+                    z,
+                    pressure,
+                    tilt_x: 0.0,
+                    tilt_y: 0.0,
+                    roll_deg: 0.0,
+                    speed_px_s: 220.0,
+                    dwell_ms: def_dwell,
+                    time_ms: cur_t,
+                });
+            } else if let Some(obj) = item.as_object() {
+                let (Some(x), Some(y)) = (
+                    obj.get("x").and_then(serde_json::Value::as_f64),
+                    obj.get("y").and_then(serde_json::Value::as_f64),
+                ) else {
+                    continue;
+                };
+                let pressure = obj
+                    .get("pressure")
+                    .or_else(|| obj.get("p"))
+                    .and_then(serde_json::Value::as_f64)
+                    .map(|v| v as f32)
+                    .unwrap_or(def_pressure)
+                    .clamp(0.0, 1.0);
+                let z = obj
+                    .get("z")
+                    .and_then(serde_json::Value::as_f64)
+                    .map(|v| v as f32)
+                    .unwrap_or_else(|| (1.0 - pressure).clamp(0.0, 1.0));
+                let dwell_ms = obj
+                    .get("dwell_ms")
+                    .and_then(serde_json::Value::as_f64)
+                    .map(|v| v as f32)
+                    .unwrap_or(def_dwell);
+                if let Some(prev) = pts.last() {
+                    let dist = ((x as f32 - prev.x).powi(2) + (y as f32 - prev.y).powi(2)).sqrt();
+                    cur_t += (dist / 0.22).max(4.0);
+                }
+                let time_ms = obj
+                    .get("time_ms")
+                    .and_then(serde_json::Value::as_f64)
+                    .map(|v| v as f32)
+                    .unwrap_or(cur_t);
+                pts.push(PlannedStrokePoint {
+                    x: x as f32,
+                    y: y as f32,
+                    z,
+                    pressure,
+                    tilt_x: obj
+                        .get("tilt_x")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(0.0) as f32,
+                    tilt_y: obj
+                        .get("tilt_y")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(0.0) as f32,
+                    roll_deg: obj
+                        .get("roll_deg")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(0.0) as f32,
+                    speed_px_s: obj
+                        .get("speed_px_s")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(220.0) as f32,
+                    dwell_ms,
+                    time_ms,
+                });
+            }
+        }
+        // 若为纯 2D 坐标输入（中段均无显式 dwell_ms），按几何折角自动补齐转折顿笔时长
+        if pts.len() >= 3 && pts[1..pts.len() - 1].iter().all(|pt| pt.dwell_ms <= 0.01) {
+            for k in 1..pts.len() - 1 {
+                let v1x = pts[k].x - pts[k - 1].x;
+                let v1y = pts[k].y - pts[k - 1].y;
+                let v2x = pts[k + 1].x - pts[k].x;
+                let v2y = pts[k + 1].y - pts[k].y;
+                let l1 = (v1x * v1x + v1y * v1y).sqrt();
+                let l2 = (v2x * v2x + v2y * v2y).sqrt();
+                if l1 > 1.0 && l2 > 1.0 {
+                    let cos_a = ((v1x * v2x + v1y * v2y) / (l1 * l2)).clamp(-1.0, 1.0);
+                    let turn_deg = cos_a.acos().to_degrees();
+                    if turn_deg > 35.0 {
+                        pts[k].dwell_ms = (turn_deg * 0.72).clamp(24.0, 72.0);
+                        pts[k].pressure = pts[k].pressure.max(0.84);
+                    }
+                }
+            }
+        }
+        if pts.len() >= 2 {
+            out.push(pts);
+        }
+    }
+    if out.is_empty() && !arr.is_empty() {
+        return Err(
+            r#"compare_strokes 未解析出有效笔画：每笔需至少包含 2 个点（格式 [[x,y],...] 或 [{"x":..,"y":..},...]）"#
+                .to_string(),
+        );
+    }
+    Ok(out)
 }

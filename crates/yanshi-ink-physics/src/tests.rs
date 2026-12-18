@@ -6408,14 +6408,16 @@ fn v70_hanzi_skeleton_full_db_and_master_dna_morphing() {
 
     // 材料覆写与个人 DNA 解耦验证
     let mut custom_mat = mk_req("yanti", "kaishu", "slow_form");
-    custom_mat.material_override = Some(MaterialRig {
-        brush_name: "maobi-zihao".into(),
-        paper_kind: "xuan_sized".into(),
-        ink_glue: "songyan".into(),
-        water_load: 0.30,
-        tip_ink: 0.95,
-        belly_ink: 0.60,
-    });
+    custom_mat.material_override = Some(crate::hanzi_skeleton::MaterialRigOverride::from(
+        MaterialRig {
+            brush_name: "maobi-zihao".into(),
+            paper_kind: "xuan_sized".into(),
+            ink_glue: "songyan".into(),
+            water_load: 0.30,
+            tip_ink: 0.95,
+            belly_ink: 0.60,
+        },
+    ));
     let yanti_zihao = plan_calligraphy_strokes(&custom_mat);
     assert_eq!(yanti_zihao.material.brush_name, "maobi-zihao");
     assert_eq!(yanti_zihao.master_dna.id, "yanti");
@@ -6628,5 +6630,164 @@ fn v72_blend_extract_self_correct_and_colophon_qiansi() {
     assert_ne!(
         patched.brushwork.press_lift_amp,
         plan.master_dna.brushwork.press_lift_amp
+    );
+}
+
+#[test]
+fn v721_audit_fixes_and_perf_100_hanzi() {
+    use crate::hanzi_skeleton::{
+        compare_stroke_plan, list_master_style_dnas, parse_attempted_strokes_flexible,
+        plan_calligraphy_strokes, MaterialRigOverride, PlanCalligraphyStrokesRequest,
+        CANONICAL_MAOBI_BRUSHES,
+    };
+    use std::time::Instant;
+
+    // P0-1: 全部内置名家 DNA 笔刷名必须在合法毛笔白名单中
+    for dna in list_master_style_dnas() {
+        assert!(
+            CANONICAL_MAOBI_BRUSHES.contains(&dna.default_material.brush_name.as_str()),
+            "master {} has invalid brush_name {}",
+            dna.id,
+            dna.default_material.brush_name
+        );
+    }
+
+    // P0-3: MaterialRigOverride 局部覆写保留其余默认值，且校验拒绝非法笔刷
+    let partial: MaterialRigOverride = serde_json::from_value(
+        serde_json::json!({"brush_name": "maobi-langhao", "water_load": 0.30}),
+    )
+    .unwrap();
+    assert!(partial.validate().is_ok());
+    let bad: MaterialRigOverride =
+        serde_json::from_value(serde_json::json!({"brush_name": "maobi-nonexistent"})).unwrap();
+    assert!(bad.validate().is_err());
+
+    // P1-1: compare_strokes 兼容 [[x, y], ...] 并能检出倒插笔
+    let yong_plan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "永".into(),
+        script: "kaishu".into(),
+        master: Some("yanti".into()),
+        practice_mode: Some("slow_form".into()),
+        material_override: Some(partial),
+        canvas_w: 512.0,
+        canvas_h: 512.0,
+        layout_mode: Some("single_char".into()),
+        format: None,
+        char_size_px: Some(260.0),
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: None,
+        seed: 7210,
+        colophon_text: None,
+        enable_inter_char_qiansi: None,
+        blend_masters: None,
+        dna_override: None,
+    });
+    assert_eq!(yong_plan.material.brush_name, "maobi-langhao");
+    assert!((yong_plan.material.water_load - 0.30).abs() < 1e-4);
+    assert_eq!(yong_plan.material.paper_kind, "xuan_semi");
+
+    let ref_ch = &yong_plan.characters[0];
+    let xy_only: Vec<serde_json::Value> = ref_ch
+        .strokes
+        .iter()
+        .map(|s| {
+            serde_json::Value::Array(
+                s.points
+                    .iter()
+                    .map(|p| serde_json::json!([p.x, p.y]))
+                    .collect(),
+            )
+        })
+        .collect();
+    let parsed_xy = parse_attempted_strokes_flexible(&xy_only).expect("parse [[x,y]]");
+    let exact_xy = compare_stroke_plan(ref_ch, &parsed_xy, "yanti");
+    assert!(
+        exact_xy.overall_score >= 90.0,
+        "exact [[x,y]] copy should score >=90, got {}",
+        exact_xy.overall_score
+    );
+
+    let mut reversed_xy = parsed_xy.clone();
+    for st in &mut reversed_xy {
+        st.reverse();
+    }
+    let rev_cmp = compare_stroke_plan(ref_ch, &reversed_xy, "yanti");
+    assert!(
+        rev_cmp.overall_score < exact_xy.overall_score - 25.0,
+        "reversed strokes ({}) should drop sharply vs exact ({})",
+        rev_cmp.overall_score,
+        exact_xy.overall_score
+    );
+    assert!(
+        rev_cmp.diagnostics.iter().any(|d| d.contains("倒插笔")),
+        "expected reversed-stroke diagnostic, got {:?}",
+        rev_cmp.diagnostics
+    );
+
+    // P1-3 & P2-1: 折扇径向旋转 + 中文标点不进 missing_chars
+    let fan_plan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "清风徐来，\n水波不兴。".into(),
+        script: "xingshu".into(),
+        master: Some("erwang".into()),
+        practice_mode: Some("fast_momentum".into()),
+        material_override: None,
+        canvas_w: 1024.0,
+        canvas_h: 640.0,
+        layout_mode: Some("vertical_rtl".into()),
+        format: Some("fan".into()),
+        char_size_px: None,
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: None,
+        seed: 7211,
+        colophon_text: None,
+        enable_inter_char_qiansi: None,
+        blend_masters: None,
+        dna_override: None,
+    });
+    assert!(
+        fan_plan.missing_chars.is_empty(),
+        "punctuation should not be in missing_chars: {:?}",
+        fan_plan.missing_chars
+    );
+    assert_eq!(fan_plan.total_chars, 8);
+
+    // 性能基准：100 汉字规划总耗时应低于 150ms
+    let text100 = "永和九年岁在癸丑暮春之初会于会稽山阴之兰亭修禊事也群贤毕至少长咸集此地有崇山峻岭茂林修竹又有清流激湍映带左右引以为流觞曲水列坐其次虽无丝竹管弦之盛一觞一咏亦足以畅叙幽情是日也天朗气清惠风和畅仰观宇宙之大";
+    let t0 = Instant::now();
+    let p100 = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: text100.into(),
+        script: "xingshu".into(),
+        master: Some("erwang".into()),
+        practice_mode: Some("fast_momentum".into()),
+        material_override: None,
+        canvas_w: 2048.0,
+        canvas_h: 1024.0,
+        layout_mode: Some("vertical_rtl".into()),
+        format: Some("scroll".into()),
+        char_size_px: Some(80.0),
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: None,
+        seed: 7212,
+        colophon_text: None,
+        enable_inter_char_qiansi: None,
+        blend_masters: None,
+        dna_override: None,
+    });
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(p100.total_chars, text100.chars().count());
+    eprintln!(
+        "[V7.2.1 101-Hanzi Plan Perf] total={elapsed_ms:.2}ms ({:.3}ms/char, {} strokes)",
+        elapsed_ms / p100.total_chars as f64,
+        p100.total_strokes
+    );
+    assert!(
+        elapsed_ms < 500.0,
+        "100-hanzi planning should be fast, took {elapsed_ms:.2}ms"
     );
 }

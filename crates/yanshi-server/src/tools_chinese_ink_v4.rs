@@ -1273,13 +1273,21 @@ fn execute_v4_physics_stroke_inner(
         speed_curve,
     };
 
+    let fast_batch = args
+        .get("fast_batch")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let (outcome, rgba, mem_bytes, resolved_pigment, wetness_window) =
         with_synced_world(ctx, |world| {
             if let Some(mt) = max_active_tiles_override {
                 world.max_active_fluid_tiles = mt;
             }
             let (outcome, rgba) = world.apply_stroke_with_delta(&req);
-            let mem = world.estimated_memory_bytes();
+            let mem = if fast_batch {
+                0
+            } else {
+                world.estimated_memory_bytes()
+            };
             let resolved = PigmentPhysicsSpec::resolve(
                 outcome
                     .reservoir_remaining
@@ -1287,7 +1295,11 @@ fn execute_v4_physics_stroke_inner(
                     .map(|r| r.pigment_id.as_str())
                     .unwrap_or(pigment_type),
             );
-            let wet_win = world.query_wetness_window(layer_id, outcome.dirty_rect);
+            let wet_win = if fast_batch {
+                None
+            } else {
+                Some(world.query_wetness_window(layer_id, outcome.dirty_rect))
+            };
             (outcome, rgba, mem, resolved, wet_win)
         });
 
@@ -2396,12 +2408,39 @@ fn parse_blend_masters(v: Option<&Value>) -> Option<Vec<(String, f32)>> {
     }
 }
 
-/// V7.0 / V7.2：全量 9,574 汉字 3D 书写骨架规划、名家风格 DNA（含融合/反向抽取/自我修正）与临摹比对只读工具（`plan_calligraphy_strokes`）。
+fn parse_material_override_strict(
+    args: &Value,
+) -> Result<Option<yanshi_ink_physics::hanzi_skeleton::MaterialRigOverride>> {
+    use yanshi_ink_physics::hanzi_skeleton::MaterialRigOverride;
+    let Some(v) = args.get("material_override") else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    if !v.is_object() {
+        return Err(YanshiError::new(
+            ErrorCode::InvalidArgument,
+            ErrorContext::detail("material_override 必须为对象（支持局部字段覆写）"),
+        ));
+    }
+    let ov: MaterialRigOverride = serde_json::from_value(v.clone()).map_err(|e| {
+        YanshiError::new(
+            ErrorCode::InvalidArgument,
+            ErrorContext::detail(format!("material_override 参数解析失败：{e}")),
+        )
+    })?;
+    ov.validate()
+        .map_err(|msg| YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(msg)))?;
+    Ok(Some(ov))
+}
+
+/// V7.0 / V7.2.1：全量 9,574 汉字 3D 书写骨架规划、名家风格 DNA（含融合/反向抽取/自我修正）与临摹比对只读工具（`plan_calligraphy_strokes`）。
 pub(super) fn read_plan_calligraphy_strokes(ctx: &ToolContext<'_>, args: &Value) -> Result<Value> {
     use yanshi_ink_physics::hanzi_skeleton::{
         apply_dna_delta, compare_stroke_plan, extract_master_dna, hanzi_db_count,
-        list_master_style_dnas, plan_calligraphy_strokes, MasterStyleDNA, MaterialRig,
-        PlanCalligraphyStrokesRequest, PlannedStrokePoint,
+        list_master_style_dnas, parse_attempted_strokes_flexible, plan_calligraphy_strokes,
+        MasterStyleDNA, PlanCalligraphyStrokesRequest, PlannedStrokePoint,
     };
 
     let list_masters = args
@@ -2430,13 +2469,7 @@ pub(super) fn read_plan_calligraphy_strokes(ctx: &ToolContext<'_>, args: &Value)
                 let strokes: Vec<Vec<PlannedStrokePoint>> = item
                     .get("strokes")
                     .and_then(Value::as_array)
-                    .map(|sa| {
-                        sa.iter()
-                            .filter_map(|st| {
-                                serde_json::from_value::<Vec<PlannedStrokePoint>>(st.clone()).ok()
-                            })
-                            .collect()
-                    })
+                    .and_then(|sa| parse_attempted_strokes_flexible(sa).ok())
                     .unwrap_or_default();
                 if !strokes.is_empty() {
                     samples.push((ch, strokes));
@@ -2491,10 +2524,7 @@ pub(super) fn read_plan_calligraphy_strokes(ctx: &ToolContext<'_>, args: &Value)
         .map(|v| v as f32)
         .unwrap_or(doc_h);
 
-    let material_override: Option<MaterialRig> = args
-        .get("material_override")
-        .filter(|v| v.is_object())
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let material_override = parse_material_override_strict(args)?;
     let dna_override: Option<MasterStyleDNA> = args
         .get("dna_override")
         .filter(|v| v.is_object())
@@ -2569,10 +2599,9 @@ pub(super) fn read_plan_calligraphy_strokes(ctx: &ToolContext<'_>, args: &Value)
 
     if let Some(cmp_arr) = args.get("compare_strokes").and_then(Value::as_array) {
         if let Some(first_char) = plan.characters.first() {
-            let attempted: Vec<Vec<PlannedStrokePoint>> = cmp_arr
-                .iter()
-                .filter_map(|st| serde_json::from_value::<Vec<PlannedStrokePoint>>(st.clone()).ok())
-                .collect();
+            let attempted = parse_attempted_strokes_flexible(cmp_arr).map_err(|msg| {
+                YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(msg))
+            })?;
             let report = compare_stroke_plan(first_char, &attempted, &plan.master);
             let patched_dna = apply_dna_delta(&plan.master_dna, &report.suggested_dna_delta);
             out["comparison"] = json!(report);
@@ -2588,12 +2617,12 @@ pub(super) fn read_plan_calligraphy_strokes(ctx: &ToolContext<'_>, args: &Value)
     Ok(out)
 }
 
-/// V7.1 / V7.2 一键闭环书法创作工具（`write_calligraphy`）：
-/// 自动完成“可选界格铺底 → 9,574字 IDS 部首结字 + 五体/名家/融合 DNA 拓扑 + 跨字行气牵丝 + 落款列规划 → 按涨润渴枯自动蘸墨 → 逐笔物理落墨 → 自动避让盖印”。
+/// V7.1 / V7.2.1 一键闭环书法创作工具（`write_calligraphy`）：
+/// 直通 V4–V6 水墨物理引擎（`bristle_physics: true` + 6-DoF `z` + 松烟/涨墨/宣纸纤维边），
+/// 自动完成“可选界格铺底 → 9,574字 IDS 部首结字 + 五体/名家/融合 DNA + 折扇径向倾侧 + 跨字牵丝 + 落款列 → 自动蘸墨 → 逐笔物理落墨 → 自动避让盖印”。
 pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     use yanshi_ink_physics::hanzi_skeleton::{
-        plan_calligraphy_strokes, MasterStyleDNA, MaterialRig, PlanCalligraphyStrokesRequest,
-        PlannedHanziChar,
+        plan_calligraphy_strokes, MasterStyleDNA, PlanCalligraphyStrokesRequest, PlannedHanziChar,
     };
 
     let layer_id = args
@@ -2635,10 +2664,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .map(|v| v as f32)
         .unwrap_or(doc_h);
 
-    let material_override: Option<MaterialRig> = args
-        .get("material_override")
-        .filter(|v| v.is_object())
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let material_override = parse_material_override_strict(args)?;
     let dna_override: Option<MasterStyleDNA> = args
         .get("dna_override")
         .filter(|v| v.is_object())
@@ -2660,6 +2686,10 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .filter(|s| !s.trim().is_empty())
         .map(ToOwned::to_owned);
     let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(7100);
+    let include_airborne = args
+        .get("include_airborne")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     let req = PlanCalligraphyStrokesRequest {
         text,
@@ -2699,7 +2729,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             .get("origin_y")
             .and_then(Value::as_f64)
             .map(|v| v as f32),
-        include_airborne: false,
+        include_airborne,
         sample_step_px: args
             .get("sample_step_px")
             .and_then(Value::as_f64)
@@ -2722,10 +2752,11 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .get("brush_slot")
         .and_then(Value::as_str)
         .unwrap_or("calligraphy_v7");
+    // V7.2.1 默认偏暖松烟墨 RGB(14, 12, 10)，彻底消除偏冷蓝感
     let color = args
         .get("color")
         .cloned()
-        .unwrap_or_else(|| json!([0.08, 0.08, 0.09, 1.0]));
+        .unwrap_or_else(|| json!([0.055, 0.047, 0.039, 1.0]));
     let wait_for_render = args
         .get("wait_for_render")
         .and_then(Value::as_bool)
@@ -2774,6 +2805,32 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
 
     let brush_name = plan.material.brush_name.clone();
     let paper_kind = plan.material.paper_kind.clone();
+    let ink_glue = plan.material.ink_glue.clone();
+    let pigment_type = match ink_glue.as_str() {
+        "youyan" => "oil_soot",
+        _ => "pine_soot",
+    };
+    let is_zhangmo = ink_glue.eq_ignore_ascii_case("zhangmo") || plan.master == "wangduo";
+    let crisp_tip_edge: f32 = match plan.master.as_str() {
+        "shoujin" => 0.92,
+        "outi" | "yanti" | "kaishu" => 0.86,
+        "wangduo" => 0.70,
+        "kuangcao" => 0.68,
+        _ => 0.80,
+    };
+    let fiber_edge_roughness: f32 = if is_zhangmo {
+        0.40
+    } else if plan.script == "kaishu" || plan.master == "shoujin" {
+        0.26
+    } else {
+        0.34
+    };
+    let evolve_steps: u64 = if is_zhangmo { 2 } else { 0 };
+    let aged_warmth: f32 = match paper_kind.as_str() {
+        "xuan_raw" | "antique_hemp" => 0.22,
+        "xuan_semi" => 0.16,
+        _ => 0.10,
+    };
     let water_load = plan.material.water_load;
     let tip_ink = plan.material.tip_ink;
     let belly_ink = plan.material.belly_ink;
@@ -2783,7 +2840,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     let mut render_char_seq =
         |chars: &[PlannedHanziChar], force_first_dip: bool, collect_summary: bool| -> Result<()> {
             for (idx, ch) in chars.iter().enumerate() {
-                // 跨字行气牵丝游丝（在蘸墨之前从上一字末锋顺势带出）
+                // 跨字行气牵丝游丝（直通 V4 物理管线 + 3D z）
                 if ch.qiansi_from_prev_char && ch.inter_char_qiansi.len() >= 2 {
                     let qpts: Vec<Value> = ch
                         .inter_char_qiansi
@@ -2792,6 +2849,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                             json!({
                                 "x": p.x,
                                 "y": p.y,
+                                "z": p.z,
                                 "pressure": p.pressure,
                                 "dwell_ms": p.dwell_ms,
                                 "time_ms": p.time_ms,
@@ -2810,25 +2868,39 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         "size": qsize,
                         "color": color,
                         "points": qpts,
+                        "bristle_physics": true,
+                        "use_reservoir": auto_dip,
+                        "brush_slot": brush_slot,
+                        "paper_type": paper_kind,
+                        "blend_mode": "ink_wet_merge",
+                        "wet_overlap_ceiling": 0.96,
+                        "ink_type": ink_glue,
+                        "pigment_type": pigment_type,
+                        "calligraphy": plan.master,
+                        "entry_style": "lufeng",
+                        "exit_style": "chufeng",
+                        "edge_mode": "zhongfeng",
+                        "corner_style": "round",
+                        "stroke_carryover": true,
+                        "qiansi_connect": true,
+                        "zhuang_ku_phase": ch.zhuang_ku_phase,
+                        "aged_warmth": aged_warmth,
+                        "fast_batch": true,
                         "wet_ink": {
                             "water": water_load * 0.85,
-                            "paper_type": paper_kind,
-                            "use_reservoir": auto_dip,
-                            "brush_slot": brush_slot,
-                            "entry_style": "lufeng",
-                            "exit_style": "chufeng",
-                            "edge_mode": "zhongfeng",
-                            "corner_style": "round",
-                            "stroke_carryover": true,
-                            "qiansi_connect": true,
-                            "zhuang_ku_phase": ch.zhuang_ku_phase
+                            "water_dilutes_ink": false,
+                            "crisp_tip_edge": crisp_tip_edge,
+                            "fiber_edge_roughness": fiber_edge_roughness,
+                            "evolve_steps": 0
                         },
                         "wait_for_render": false,
                         "preview": false
                     });
-                    let qres = super::tools_brush::write_brush_stroke(ctx, &q_args)?;
-                    total_ink_footprint_pixels +=
-                        qres["ink_footprint_pixels"].as_u64().unwrap_or(0);
+                    let qres = execute_v4_physics_stroke_inner(ctx, &q_args, auto_dip)?;
+                    total_ink_footprint_pixels += qres["v4_physics"]["ink_coverage_px"]
+                        .as_u64()
+                        .or_else(|| qres["ink_footprint_pixels"].as_u64())
+                        .unwrap_or(0);
                     inter_char_qiansi_written += 1;
                 }
 
@@ -2838,6 +2910,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         "tip_ink": tip_ink,
                         "belly_ink": belly_ink,
                         "water": water_load,
+                        "pigment_type": pigment_type,
                         "reshape_tip": reshape_tip
                     });
                     let _ = write_dip_ink(ctx, &dip_args)?;
@@ -2854,6 +2927,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                             json!({
                                 "x": p.x,
                                 "y": p.y,
+                                "z": p.z,
                                 "pressure": p.pressure,
                                 "dwell_ms": p.dwell_ms,
                                 "time_ms": p.time_ms,
@@ -2867,24 +2941,39 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         "size": st.brush_size_px,
                         "color": color,
                         "points": pts,
+                        "bristle_physics": true,
+                        "use_reservoir": auto_dip,
+                        "brush_slot": brush_slot,
+                        "paper_type": paper_kind,
+                        "blend_mode": "ink_wet_merge",
+                        "wet_overlap_ceiling": 0.96,
+                        "ink_type": ink_glue,
+                        "pigment_type": pigment_type,
+                        "calligraphy": plan.master,
+                        "entry_style": st.entry_style,
+                        "exit_style": st.exit_style,
+                        "edge_mode": st.edge_mode,
+                        "corner_style": st.corner_style,
+                        "stroke_carryover": true,
+                        "qiansi_connect": st.qiansi_from_prev,
+                        "zhuang_ku_phase": ch.zhuang_ku_phase,
+                        "aged_warmth": aged_warmth,
+                        "fast_batch": !is_last,
                         "wet_ink": {
                             "water": water_load,
-                            "paper_type": paper_kind,
-                            "use_reservoir": auto_dip,
-                            "brush_slot": brush_slot,
-                            "entry_style": st.entry_style,
-                            "exit_style": st.exit_style,
-                            "edge_mode": st.edge_mode,
-                            "corner_style": st.corner_style,
-                            "stroke_carryover": true,
-                            "qiansi_connect": st.qiansi_from_prev,
-                            "zhuang_ku_phase": ch.zhuang_ku_phase
+                            "water_dilutes_ink": false,
+                            "crisp_tip_edge": crisp_tip_edge,
+                            "fiber_edge_roughness": fiber_edge_roughness,
+                            "evolve_steps": evolve_steps
                         },
                         "wait_for_render": is_last && wait_for_render,
                         "preview": false
                     });
-                    let res = super::tools_brush::write_brush_stroke(ctx, &stroke_args)?;
-                    total_ink_footprint_pixels += res["ink_footprint_pixels"].as_u64().unwrap_or(0);
+                    let res = execute_v4_physics_stroke_inner(ctx, &stroke_args, auto_dip)?;
+                    total_ink_footprint_pixels += res["v4_physics"]["ink_coverage_px"]
+                        .as_u64()
+                        .or_else(|| res["ink_footprint_pixels"].as_u64())
+                        .unwrap_or(0);
                 }
 
                 if collect_summary {
@@ -2956,6 +3045,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         "practice_mode": plan.practice_mode,
         "style_brief": plan.style_brief,
         "material": plan.material,
+        "v4_physics_enabled": true,
         "total_chars": plan.total_chars,
         "colophon_chars_written": plan.colophon_characters.len(),
         "strokes_written": strokes_written,
