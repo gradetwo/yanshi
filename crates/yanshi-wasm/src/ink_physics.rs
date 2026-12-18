@@ -590,6 +590,13 @@ impl WasmInkWorld {
     }
 
     /// 推进所有图层干燥收水（`steps` 为演进步数，0 时直接彻底收干）。
+    /// V5.6：查询指定图层的轻量化物理引擎遥测统计（JSON）。
+    pub fn query_layer_stats_json(&self, layer_id: &str) -> String {
+        let stats = self.world.query_layer_stats(layer_id);
+        serde_json::to_string(&stats).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// 推进所有图层干燥。
     pub fn dry_all_layers(&mut self, steps: u32) {
         self.world.dry_all_layers(steps as usize);
     }

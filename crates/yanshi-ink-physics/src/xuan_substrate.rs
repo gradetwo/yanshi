@@ -1272,8 +1272,9 @@ pub fn generate_xuan_paper_rgba_with_base(
             let off = x * 4;
             if kind == XuanPaperKind::SilkWeave {
                 // 绢本：细密经纬丝织纹理（3px/4px 周期微幅交织 + 丝光自然起伏，保持零均值底色保真）
-                let warp = libm::sinf(xi as f32 * std::f32::consts::FRAC_PI_2) * 1.65;
-                let weft = libm::sinf(yi as f32 * std::f32::consts::FRAC_PI_2) * 1.45;
+                const SIN_Q: [f32; 4] = [0.0, 1.0, 0.0, -1.0];
+                let warp = SIN_Q[(xi & 3) as usize] * 1.65;
+                let weft = SIN_Q[(yi & 3) as usize] * 1.45;
                 let weave = ((warp + weft) * 0.55 + (grain - 0.5) * 2.2) + warm_patch * 0.5;
                 row_slice[off] = (base_r + weave).clamp(0.0, 255.0) as u8;
                 row_slice[off + 1] = (base_g + weave * 0.97 - g_bias * 0.4).clamp(0.0, 255.0) as u8;

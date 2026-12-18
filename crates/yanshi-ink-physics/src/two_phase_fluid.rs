@@ -166,22 +166,38 @@ impl InkFluidTile {
                 (old_m + add_mass).min(4.0)
             };
             let eff_add = (new_m - old_m).max(0.0);
-            let inv = 1.0 / new_m.max(1e-6);
             if eff_add > 1e-6 {
-                self.pigment_r[idx] = (self.pigment_r[idx] * old_m + r * eff_add) * inv;
-                self.pigment_g[idx] = (self.pigment_g[idx] * old_m + g * eff_add) * inv;
-                self.pigment_b[idx] = (self.pigment_b[idx] * old_m + b * eff_add) * inv;
-                let ng = (u8_to_f32(self.granulation[idx]) * old_m + granulation * eff_add) * inv;
-                let nd = (u8_to_f32(self.diffusivity[idx]) * old_m + diffusivity * eff_add) * inv;
-                let no =
-                    (u8_to_f32(self.opaque_weight[idx]) * old_m + opaque_weight * eff_add) * inv;
-                let ng_u8 = f32_to_u8(ng);
-                self.granulation[idx] = ng_u8;
-                if ng_u8 > self.max_granulation {
-                    self.max_granulation = ng_u8;
+                // V5.6 性能优化：首触像素（old_m <= 1e-6）直接写入，跳过除法与 6 通道加权混合
+                if old_m <= 1e-6 {
+                    self.pigment_r[idx] = r;
+                    self.pigment_g[idx] = g;
+                    self.pigment_b[idx] = b;
+                    let ng_u8 = f32_to_u8(granulation);
+                    self.granulation[idx] = ng_u8;
+                    if ng_u8 > self.max_granulation {
+                        self.max_granulation = ng_u8;
+                    }
+                    self.diffusivity[idx] = f32_to_u8(diffusivity);
+                    self.opaque_weight[idx] = f32_to_u8(opaque_weight);
+                } else {
+                    let inv = 1.0 / new_m.max(1e-6);
+                    self.pigment_r[idx] = (self.pigment_r[idx] * old_m + r * eff_add) * inv;
+                    self.pigment_g[idx] = (self.pigment_g[idx] * old_m + g * eff_add) * inv;
+                    self.pigment_b[idx] = (self.pigment_b[idx] * old_m + b * eff_add) * inv;
+                    let ng =
+                        (u8_to_f32(self.granulation[idx]) * old_m + granulation * eff_add) * inv;
+                    let nd =
+                        (u8_to_f32(self.diffusivity[idx]) * old_m + diffusivity * eff_add) * inv;
+                    let no = (u8_to_f32(self.opaque_weight[idx]) * old_m + opaque_weight * eff_add)
+                        * inv;
+                    let ng_u8 = f32_to_u8(ng);
+                    self.granulation[idx] = ng_u8;
+                    if ng_u8 > self.max_granulation {
+                        self.max_granulation = ng_u8;
+                    }
+                    self.diffusivity[idx] = f32_to_u8(nd);
+                    self.opaque_weight[idx] = f32_to_u8(no);
                 }
-                self.diffusivity[idx] = f32_to_u8(nd);
-                self.opaque_weight[idx] = f32_to_u8(no);
             }
             let wg_u8 = f32_to_u8(wet_gate);
             if wg_u8 > self.wet_gate_strength[idx] {
@@ -195,17 +211,14 @@ impl InkFluidTile {
         clamped
     }
 
-    /// 高速清零复用（避免子步间反复分配与拷贝 102KB 瓦片内存）。
+    /// 高速清零复用（V5.6：仅清零 water/pigment_mass 32KB 及按需清除活跃标志通道，省去 60KB 冗余 memset）。
     #[inline]
     pub fn reset_for_reuse(&mut self) {
         self.water.fill(0.0);
-        self.pigment_r.fill(0.0);
-        self.pigment_g.fill(0.0);
-        self.pigment_b.fill(0.0);
         self.pigment_mass.fill(0.0);
-        self.granulation.fill(46);
-        self.diffusivity.fill(158);
-        self.opaque_weight.fill(0);
+        if self.max_granulation > 90 {
+            self.granulation.fill(46);
+        }
         if self.max_barrier > 0 {
             self.edge_barrier.fill(0);
             self.max_barrier = 0;

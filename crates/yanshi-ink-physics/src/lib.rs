@@ -377,6 +377,17 @@ pub fn compute_delta_metrics_patch(
 /// V5.0 P0-1：默认单层活跃流体瓦片上限（256 tiles，覆盖 2K 画布多张巨幅泼墨块面，避免 64×64 休眠框）。
 pub const DEFAULT_MAX_ACTIVE_FLUID_TILES: usize = 256;
 
+/// V5.6：图层物理引擎轻量化遥测统计（适用于服务端诊断与 WASM 实时画布状态栏）。
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LayerInkStats {
+    pub active_fluid_tiles: usize,
+    pub fixture_tiles: usize,
+    pub alum_tiles: usize,
+    pub estimated_memory_bytes: usize,
+    pub mean_tile_peak_water: f32,
+    pub wet_tile_ratio: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct InkPhysicsWorld {
     pub doc_seed: u64,
@@ -459,34 +470,58 @@ impl InkPhysicsWorld {
         if sources.is_empty() {
             return self.query_wetness_window(layer_id, rect);
         }
+        // V5.6 性能优化：改为按 64×64 瓦片主序查询，将每像素 BTreeMap 查找降至每瓦片 1 次
+        let tx0 = clipped.x0.div_euclid(tile_field::TILE_SIZE as i32);
+        let tx1 = (clipped.x1 - 1).div_euclid(tile_field::TILE_SIZE as i32);
+        let ty0 = clipped.y0.div_euclid(tile_field::TILE_SIZE as i32);
+        let ty1 = (clipped.y1 - 1).div_euclid(tile_field::TILE_SIZE as i32);
         let mut sum_w = 0.0f64;
         let mut max_w = 0.0f32;
         let mut wet_px = 0u32;
         let mut semi_dry_px = 0u32;
         let mut dry_px = 0u32;
-        let mut sampled = 0usize;
-        for y in clipped.y0..clipped.y1 {
-            for x in clipped.x0..clipped.x1 {
-                let c = tile_field::TileCoord::from_pixel(x, y);
-                let idx = tile_field::TileCoord::local_index(x, y);
-                let mut w = 0.0f32;
+        let sampled = clipped.width() * clipped.height();
+        let mut tile_flu: Vec<&two_phase_fluid::InkFluidTile> = Vec::with_capacity(sources.len());
+
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                let c = tile_field::TileCoord::new(tx, ty);
+                let (ox, oy) = c.origin_px();
+                let lx0 = (clipped.x0 - ox).max(0) as usize;
+                let ly0 = (clipped.y0 - oy).max(0) as usize;
+                let lx1 = (clipped.x1 - ox).min(tile_field::TILE_SIZE as i32) as usize;
+                let ly1 = (clipped.y1 - oy).min(tile_field::TILE_SIZE as i32) as usize;
+                tile_flu.clear();
                 for l in &sources {
                     if let Some(ft) = l.fluid_tiles.get(c) {
-                        w = w.max(ft.water[idx]);
+                        tile_flu.push(ft);
                     }
                 }
-                sum_w += w as f64;
-                if w > max_w {
-                    max_w = w;
+                if tile_flu.is_empty() {
+                    dry_px = dry_px.saturating_add(((lx1 - lx0) * (ly1 - ly0)) as u32);
+                    continue;
                 }
-                if w >= 0.45 {
-                    wet_px += 1;
-                } else if w >= 0.14 {
-                    semi_dry_px += 1;
-                } else {
-                    dry_px += 1;
+                for ly in ly0..ly1 {
+                    let row = ly * tile_field::TILE_SIZE;
+                    for lx in lx0..lx1 {
+                        let idx = row + lx;
+                        let mut w = 0.0f32;
+                        for ft in &tile_flu {
+                            w = w.max(ft.water[idx]);
+                        }
+                        sum_w += f64::from(w);
+                        if w > max_w {
+                            max_w = w;
+                        }
+                        if w >= 0.45 {
+                            wet_px += 1;
+                        } else if w >= 0.14 {
+                            semi_dry_px += 1;
+                        } else {
+                            dry_px += 1;
+                        }
+                    }
                 }
-                sampled += 1;
             }
         }
         let mean_w = if sampled > 0 {
@@ -1465,6 +1500,42 @@ impl InkPhysicsWorld {
 
     pub fn total_active_fluid_tiles(&self) -> usize {
         self.layers.values().map(|l| l.fluid_tiles.len()).sum()
+    }
+
+    /// V5.6：查询指定图层的轻量化物理引擎遥测快照（活跃湿瓦片/固着瓦片/胶矾瓦片数、内存估算与平均含水率）。
+    pub fn query_layer_stats(&self, layer_id: &str) -> LayerInkStats {
+        let Some(layer) = self.layers.get(layer_id) else {
+            return LayerInkStats::default();
+        };
+        let active_fluid_tiles = layer.fluid_tiles.len();
+        let fixture_tiles = layer.fixture_tiles.len();
+        let alum_tiles = layer.alum_tiles.len();
+        let estimated_memory_bytes = layer.estimated_memory_bytes();
+        let mut sum_peak_w = 0.0f64;
+        for (_, ft) in layer.fluid_tiles.iter() {
+            sum_peak_w += f64::from(ft.max_water);
+        }
+        let mean_tile_peak_water = if active_fluid_tiles > 0 {
+            ((sum_peak_w / active_fluid_tiles as f64) as f32 * 1000.0).round() / 1000.0
+        } else {
+            0.0
+        };
+        let total_inked_tiles = active_fluid_tiles.max(fixture_tiles);
+        let wet_tile_ratio = if total_inked_tiles > 0 {
+            ((active_fluid_tiles as f32 / total_inked_tiles as f32).clamp(0.0, 1.0) * 1000.0)
+                .round()
+                / 1000.0
+        } else {
+            0.0
+        };
+        LayerInkStats {
+            active_fluid_tiles,
+            fixture_tiles,
+            alum_tiles,
+            estimated_memory_bytes,
+            mean_tile_peak_water,
+            wet_tile_ratio,
+        }
     }
 
     pub fn composite_active_fluid_onto_rgb24(

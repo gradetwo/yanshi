@@ -5446,3 +5446,60 @@ fn v55_wetness_semi_dry_eta_and_drying_convergence() {
         "进入 semi_dry_optimal 后预计等待秒数应归零"
     );
 }
+
+#[test]
+fn v56_layer_stats_and_coupled_tile_major_wetness() {
+    let mut world = InkPhysicsWorld::new(5601, 256, 256);
+    let empty_stats = world.query_layer_stats("missing");
+    assert_eq!(empty_stats.active_fluid_tiles, 0);
+    assert_eq!(empty_stats.estimated_memory_bytes, 0);
+
+    let pts = [
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 120.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 180.0,
+            y: 120.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+    ];
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "base_wash",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 30.0,
+        points: &pts,
+        fallback_tip_rgb: [30, 32, 36],
+        fallback_belly_rgb: [36, 38, 42],
+        fallback_tip_ink: 0.48,
+        fallback_belly_ink: 0.42,
+        fallback_water: 0.78,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 2,
+        ..Default::default()
+    });
+    let st = world.query_layer_stats("base_wash");
+    assert!(
+        st.active_fluid_tiles >= 2
+            && st.estimated_memory_bytes > 0
+            && st.mean_tile_peak_water > 0.4,
+        "V5.6 图层遥测应准确反映活跃湿瓦片与峰值含水量：{st:?}"
+    );
+
+    let roi = PixelRect {
+        x0: 50,
+        y0: 100,
+        x1: 170,
+        y1: 140,
+    };
+    let rep = world.query_wetness_window_coupled("top_ink", &["base_wash"], roi);
+    assert!(
+        rep.max_water > 0.45 && (rep.wet_px > 0 || rep.semi_dry_px > 0),
+        "V5.6 瓦片主序跨层湿度查询应能感知下层湿润区域：{rep:?}"
+    );
+}
