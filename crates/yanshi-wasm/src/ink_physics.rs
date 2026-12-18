@@ -9,6 +9,8 @@ use yanshi_ink_physics::bristle3d::{
     CornerStyle, CunCaConfig, CunCaLateralFade, CunCaStyle, EntryStyle, ExitStyle,
     InkLoadDirection, StrokeSamplePoint,
 };
+use yanshi_ink_physics::reservoir::BrushReservoirState;
+use yanshi_ink_physics::rhythm::CalligraphyPreset;
 use yanshi_ink_physics::tile_field::PixelRect;
 use yanshi_ink_physics::two_phase_fluid::AdvectionMode;
 use yanshi_ink_physics::xuan_substrate::{InkGlueKind, XuanPaperKind};
@@ -71,9 +73,14 @@ impl WasmInkWorld {
             }
         };
         let layer_id = v.get("layer_id").and_then(Value::as_str).unwrap_or("ink");
+        let callig_preset = v
+            .get("calligraphy")
+            .and_then(Value::as_str)
+            .map(CalligraphyPreset::for_style);
         let brush_name = v
             .get("brush")
             .and_then(Value::as_str)
+            .or_else(|| callig_preset.as_ref().map(|p| p.brush_name.as_str()))
             .unwrap_or("maobi-shufa");
         let size_px = v.get("size").and_then(Value::as_f64).unwrap_or(18.0) as f32;
         let pts_val = match v.get("points").and_then(Value::as_array) {
@@ -134,13 +141,17 @@ impl WasmInkWorld {
         let paper_kind = XuanPaperKind::parse(
             v.get("paper_type")
                 .and_then(Value::as_str)
+                .or_else(|| callig_preset.as_ref().map(|p| p.paper_type.as_str()))
                 .unwrap_or("xuan_raw"),
         );
         let ink_glue = InkGlueKind::parse(
             v.get("ink_glue")
                 .or_else(|| v.get("ink_type"))
-                .and_then(Value::as_str),
+                .and_then(Value::as_str)
+                .or_else(|| callig_preset.as_ref().map(|p| p.ink_glue.as_str())),
         );
+        let is_preview = v.get("preview").and_then(Value::as_bool).unwrap_or(false);
+        let default_evolve_steps: u64 = if is_preview { 1 } else { 2 };
 
         let req = InkStrokeRequest {
             layer_id,
@@ -166,10 +177,25 @@ impl WasmInkWorld {
             fallback_belly_ink: v.get("belly_ink").and_then(Value::as_f64).unwrap_or(0.82) as f32,
             fallback_water: v.get("water").and_then(Value::as_f64).unwrap_or(0.35) as f32,
             paper_kind,
-            evolve_steps: v.get("evolve_steps").and_then(Value::as_u64).unwrap_or(2) as usize,
-            entry_style: EntryStyle::parse(v.get("entry_style").and_then(Value::as_str)),
-            exit_style: ExitStyle::parse(v.get("exit_style").and_then(Value::as_str)),
-            corner_style: CornerStyle::parse(v.get("corner_style").and_then(Value::as_str)),
+            evolve_steps: v
+                .get("evolve_steps")
+                .and_then(Value::as_u64)
+                .unwrap_or(default_evolve_steps) as usize,
+            entry_style: EntryStyle::parse(
+                v.get("entry_style")
+                    .and_then(Value::as_str)
+                    .or_else(|| callig_preset.as_ref().map(|p| p.entry_style.as_str())),
+            ),
+            exit_style: ExitStyle::parse(
+                v.get("exit_style")
+                    .and_then(Value::as_str)
+                    .or_else(|| callig_preset.as_ref().map(|p| p.exit_style.as_str())),
+            ),
+            corner_style: CornerStyle::parse(
+                v.get("corner_style")
+                    .and_then(Value::as_str)
+                    .or_else(|| callig_preset.as_ref().map(|p| p.corner_style.as_str())),
+            ),
             entry_angle_deg: v
                 .get("entry_angle_deg")
                 .and_then(Value::as_f64)
@@ -181,7 +207,9 @@ impl WasmInkWorld {
             speed_dynamics: v
                 .get("speed_dynamics")
                 .and_then(Value::as_f64)
-                .unwrap_or(0.0) as f32,
+                .map(|x| x as f32)
+                .or_else(|| callig_preset.as_ref().map(|p| p.speed_dynamics))
+                .unwrap_or(0.0),
             root_color,
             ink_glue,
             ink_load_direction: InkLoadDirection::parse(
@@ -204,7 +232,9 @@ impl WasmInkWorld {
             centrifugal_splay: v
                 .get("centrifugal_splay")
                 .and_then(Value::as_f64)
-                .unwrap_or(0.0) as f32,
+                .map(|x| x as f32)
+                .or_else(|| callig_preset.as_ref().map(|p| p.centrifugal_splay))
+                .unwrap_or(0.0),
             gravity_angle_deg: v
                 .get("gravity_tilt")
                 .and_then(|g| g.get("angle_deg"))
@@ -251,26 +281,41 @@ impl WasmInkWorld {
                 .unwrap_or(0.0)
                 .clamp(0.0, 1.0) as f32,
             edge_mode: yanshi_ink_physics::bristle3d::EdgeMode::parse(
-                v.get("edge_mode").and_then(Value::as_str),
+                v.get("edge_mode")
+                    .and_then(Value::as_str)
+                    .or_else(|| callig_preset.as_ref().map(|p| p.edge_mode.as_str())),
             ),
             stroke_carryover: v
                 .get("stroke_carryover")
                 .and_then(Value::as_bool)
+                .or_else(|| callig_preset.as_ref().map(|p| p.stroke_carryover))
                 .unwrap_or(false),
             micro_reverse_hook: v
                 .get("micro_reverse_hook")
                 .and_then(Value::as_bool)
+                .or_else(|| callig_preset.as_ref().map(|p| p.micro_reverse_hook))
                 .unwrap_or(false),
             qiansi_connect: v
                 .get("qiansi_connect")
                 .and_then(Value::as_bool)
+                .or_else(|| callig_preset.as_ref().map(|p| p.qiansi_connect))
                 .unwrap_or(false),
             pressure_curve: v
                 .get("pressure_curve")
-                .and_then(|c| serde_json::from_value(c.clone()).ok()),
+                .and_then(|c| serde_json::from_value(c.clone()).ok())
+                .or_else(|| {
+                    callig_preset.as_ref().map(|p| {
+                        yanshi_ink_physics::bristle3d::StrokeCurve::Named(p.pressure_curve.clone())
+                    })
+                }),
             speed_curve: v
                 .get("speed_curve")
-                .and_then(|c| serde_json::from_value(c.clone()).ok()),
+                .and_then(|c| serde_json::from_value(c.clone()).ok())
+                .or_else(|| {
+                    callig_preset.as_ref().map(|p| {
+                        yanshi_ink_physics::bristle3d::StrokeCurve::Named(p.speed_curve.clone())
+                    })
+                }),
             ..Default::default()
         };
         if let Some(max_tiles) = v.get("max_active_fluid_tiles").and_then(Value::as_u64) {
@@ -300,6 +345,51 @@ impl WasmInkWorld {
     /// 取走上一笔产生的增量 RGBA 像素缓冲（移交所有权，零额外拷贝）。
     pub fn take_last_delta_rgba(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.last_delta_rgba)
+    }
+
+    /// V6.4 查询单个传统书法名家/书体预设（返回笔毫、纸性、墨胶、锋势、力度与速度曲线配方 JSON）。
+    pub fn calligraphy_preset_json(&self, style: &str) -> String {
+        let preset = CalligraphyPreset::for_style(style);
+        json!({ "ok": true, "preset": preset }).to_string()
+    }
+
+    /// V6.4 列出全部 9 套内置传统书法预设配方（供浏览器 PWA 书体选择器与实时预览直连）。
+    pub fn list_calligraphy_presets_json(&self) -> String {
+        const STYLES: [&str; 9] = [
+            "erwang",
+            "yanti",
+            "outi",
+            "shoujin",
+            "kuangcao",
+            "wangduo",
+            "lishu",
+            "zhuanshu",
+            "zheng_banqiao",
+        ];
+        let presets: Vec<CalligraphyPreset> = STYLES
+            .iter()
+            .map(|st| CalligraphyPreset::for_style(st))
+            .collect();
+        json!({ "ok": true, "presets": presets }).to_string()
+    }
+
+    /// V6.4 无损恢复浏览器端指定笔槽的完整蓄墨器状态（含跨笔锋势 `carryover` 与行笔里程），用于撤销/重做同源冷重放。
+    pub fn restore_reservoir_json(&mut self, brush_slot: &str, state_json: &str) -> String {
+        match serde_json::from_str::<BrushReservoirState>(state_json) {
+            Ok(state) => {
+                let rem = state.remaining_json();
+                self.world.restore_reservoir(brush_slot, state);
+                json!({
+                    "ok": true,
+                    "brush_slot": brush_slot,
+                    "reservoir_remaining": rem,
+                })
+                .to_string()
+            }
+            Err(e) => {
+                json!({ "ok": false, "error": format!("invalid reservoir state: {e}") }).to_string()
+            }
+        }
     }
 
     /// 查询图层指定区域的干湿度窗口诊断（JSON）。
@@ -954,5 +1044,74 @@ mod tests {
         .unwrap();
         assert_eq!(s_res["ok"], json!(true));
         assert!(!w.take_last_delta_rgba().is_empty());
+    }
+
+    #[test]
+    fn wasm_v64_calligraphy_presets_preview_and_reservoir_restore() {
+        let mut w = WasmInkWorld::new(6401, 256, 256);
+
+        // 1. 列出全部 9 套预设并查询单体预设
+        let list_val: Value = serde_json::from_str(&w.list_calligraphy_presets_json()).unwrap();
+        assert_eq!(list_val["ok"], json!(true));
+        assert_eq!(list_val["presets"].as_array().unwrap().len(), 9);
+
+        let wd_val: Value = serde_json::from_str(&w.calligraphy_preset_json("wangduo")).unwrap();
+        assert_eq!(wd_val["ok"], json!(true));
+        assert_eq!(wd_val["preset"]["ink_glue"], json!("zhangmo"));
+        assert_eq!(wd_val["preset"]["edge_mode"], json!("jiao_feng"));
+
+        // 2. 通过 calligraphy 快捷预设 + preview=true 快速实时预览 6-DoF 运笔
+        let p_res: Value = serde_json::from_str(&w.apply_stroke_json(
+            r##"{
+                "layer_id": "cal_preview",
+                "calligraphy": "lishu",
+                "preview": true,
+                "size": 16.0,
+                "points": [
+                    {"x": 24, "y": 96, "pressure": 0.72, "z": 0.22, "roll_deg": 0.0, "dwell_ms": 60},
+                    {"x": 160, "y": 96, "pressure": 0.80, "z": 0.16, "roll_deg": 18.0}
+                ]
+            }"##,
+        ))
+        .unwrap();
+        assert_eq!(p_res["ok"], json!(true));
+        assert!(!w.take_last_delta_rgba().is_empty());
+
+        // 3. 验证 restore_reservoir_json 完整恢复跨笔锋势 carryover 与累计里程
+        let snap = r##"{
+            "tip_ink": 0.62,
+            "belly_ink": 0.48,
+            "water_load": 0.35,
+            "tip_rgb": [14, 13, 12],
+            "belly_rgb": [18, 17, 16],
+            "pigment_id": "pine_soot",
+            "total_travel_px": 240.0,
+            "carryover": {
+                "last_end_pos": [160.0, 96.0],
+                "last_dir": [1.0, 0.0],
+                "tip_torsion": 0.35,
+                "splay_accum": 0.22,
+                "valid": true
+            }
+        }"##;
+        let r_val: Value =
+            serde_json::from_str(&w.restore_reservoir_json("slot_wasm", snap)).unwrap();
+        assert_eq!(r_val["ok"], json!(true));
+        assert!(
+            (r_val["reservoir_remaining"]["total_travel_px"]
+                .as_f64()
+                .unwrap()
+                - 240.0)
+                .abs()
+                < 1e-3
+        );
+        assert!(
+            (r_val["reservoir_remaining"]["splay_accum"]
+                .as_f64()
+                .unwrap()
+                - 0.22)
+                .abs()
+                < 1e-3
+        );
     }
 }
