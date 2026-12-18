@@ -468,7 +468,8 @@ impl LayerXuanState {
         canvas_h: u32,
     ) -> LayerPreStrokeSnapshot {
         let r = rect.clamp_to_canvas(canvas_w, canvas_h);
-        if r.is_empty() {
+        // V5.2 性能优化：空图层（首笔或未落墨）直接返回空快照，避免分配 4 份零缓冲
+        if r.is_empty() || (self.fixture_tiles.is_empty() && self.fluid_tiles.is_empty()) {
             return LayerPreStrokeSnapshot {
                 rect: PixelRect::empty(),
                 total_m: Vec::new(),

@@ -9,7 +9,6 @@ use crate::xuan_substrate::{
     sample_gold_fleck_repel, sample_micro_vein_fast, sample_paper_height_fast, FixtureTile,
     InkGlueKind, LayerXuanState, PaperSubstrateSpec, XuanPaperKind,
 };
-use std::collections::BTreeSet;
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -1132,9 +1131,16 @@ fn step_single_tile(
         row_wet_range[hy] = (wmin, wmax);
     }
 
-    // V4.5：每湿润像素预计算一次非线性渗透率 perm_i 并与守恒缩放合并为 perm_scale[idx]，保证质量守恒且零重复计算
+    // V4.5 & V5.2：每湿润像素预计算一次非线性渗透率 perm_i 并与守恒缩放合并为 perm_scale[idx]；跳过完全在 halo 窗外的行
+    let (hy_active_min, hy_active_max) = if let Some(r) = roi_taper_rect {
+        let lo = (r.y0 - oy).clamp(0, TILE_SIZE as i32) as usize;
+        let hi = ((r.y1 - oy + 1).clamp(0, HALO_W as i32 - 1)) as usize;
+        (lo, hi)
+    } else {
+        (0, HALO_W - 1)
+    };
     for (hy, &(wmin, wmax)) in row_wet_range.iter().enumerate() {
-        if wmin > wmax {
+        if wmin > wmax || hy < hy_active_min || hy > hy_active_max {
             continue;
         }
         let row = hy * HALO_W;
@@ -1717,6 +1723,16 @@ fn step_single_tile(
                                 } else {
                                     1.0
                                 };
+                                // V5.2 湿接湿沿宣纸强脉络定向交融（仅沿高导通主脉微增，保护羽状渗化不规则度）
+                                let wet_blend_boost = if wi > 0.20
+                                    && wj > 0.20
+                                    && vein > 1.08
+                                    && (conc_j - conc_i) > 0.18
+                                {
+                                    1.14
+                                } else {
+                                    1.0
+                                };
                                 let fick = ((conc_j - conc_i)
                                     * gamma_j
                                     * gate
@@ -1725,8 +1741,9 @@ fn step_single_tile(
                                     * b_trans
                                     * w_nb
                                     * dt
-                                    * 0.95)
-                                    .min(mj * (0.22 - 0.08 * pomo_sharp));
+                                    * 0.95
+                                    * wet_blend_boost)
+                                    .min(mj * (0.24 - 0.08 * pomo_sharp));
                                 jp_in_pair += fick;
                             }
                         }
@@ -1954,13 +1971,15 @@ pub fn step_layer_fluid_coupled(
     }
     let mut tile_pool: Vec<Box<InkFluidTile>> =
         FLUID_TILE_POOL.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+    // V5.2 性能优化：复用紧凑 Vec<TileCoord> 替代每子步 BTreeSet 节点堆分配
+    let mut coords_vec: Vec<TileCoord> = Vec::with_capacity(64);
     for _ in 0..substeps {
         if layer.fluid_tiles.is_empty() {
             break;
         }
         let wake_thresh = layer.spec.capillary_thresh + 0.005;
-        let mut work_coords: BTreeSet<TileCoord> = BTreeSet::new();
-        let try_wake = |set: &mut BTreeSet<TileCoord>, tx: i32, ty: i32| {
+        coords_vec.clear();
+        let try_wake = |vec: &mut Vec<TileCoord>, tx: i32, ty: i32| {
             if tx < 0 || ty < 0 || tx > max_tx || ty > max_ty {
                 return;
             }
@@ -1980,7 +1999,7 @@ pub fn step_layer_fluid_coupled(
                     return;
                 }
             }
-            set.insert(TileCoord::new(tx, ty));
+            vec.push(TileCoord::new(tx, ty));
         };
 
         for (coord, tile) in layer.fluid_tiles.iter() {
@@ -1989,42 +2008,43 @@ pub fn step_layer_fluid_coupled(
                     continue;
                 }
             }
-            work_coords.insert(coord);
+            coords_vec.push(coord);
             if tile.max_water > wake_thresh {
                 let (wl, wr, wt, wb) = tile.border_wet_flags(wake_thresh);
                 if wl && coord.tx > 0 {
-                    try_wake(&mut work_coords, coord.tx - 1, coord.ty);
+                    try_wake(&mut coords_vec, coord.tx - 1, coord.ty);
                 }
                 if wr && coord.tx < max_tx {
-                    try_wake(&mut work_coords, coord.tx + 1, coord.ty);
+                    try_wake(&mut coords_vec, coord.tx + 1, coord.ty);
                 }
                 if wt && coord.ty > 0 {
-                    try_wake(&mut work_coords, coord.tx, coord.ty - 1);
+                    try_wake(&mut coords_vec, coord.tx, coord.ty - 1);
                 }
                 if wb && coord.ty < max_ty {
-                    try_wake(&mut work_coords, coord.tx, coord.ty + 1);
+                    try_wake(&mut coords_vec, coord.tx, coord.ty + 1);
                 }
                 if wl && wt && coord.tx > 0 && coord.ty > 0 {
-                    try_wake(&mut work_coords, coord.tx - 1, coord.ty - 1);
+                    try_wake(&mut coords_vec, coord.tx - 1, coord.ty - 1);
                 }
                 if wr && wt && coord.tx < max_tx && coord.ty > 0 {
-                    try_wake(&mut work_coords, coord.tx + 1, coord.ty - 1);
+                    try_wake(&mut coords_vec, coord.tx + 1, coord.ty - 1);
                 }
                 if wl && wb && coord.tx > 0 && coord.ty < max_ty {
-                    try_wake(&mut work_coords, coord.tx - 1, coord.ty + 1);
+                    try_wake(&mut coords_vec, coord.tx - 1, coord.ty + 1);
                 }
                 if wr && wb && coord.tx < max_tx && coord.ty < max_ty {
-                    try_wake(&mut work_coords, coord.tx + 1, coord.ty + 1);
+                    try_wake(&mut coords_vec, coord.tx + 1, coord.ty + 1);
                 }
             }
         }
-        if work_coords.is_empty() {
+        if coords_vec.is_empty() {
             break;
         }
+        coords_vec.sort_unstable();
+        coords_vec.dedup();
 
         let spec = layer.spec;
         let seed = layer.seed;
-        let coords_vec: Vec<TileCoord> = work_coords.into_iter().collect();
         let missing_fibers: Vec<TileCoord> = coords_vec
             .iter()
             .copied()
@@ -2054,7 +2074,8 @@ pub fn step_layer_fluid_coupled(
         }
 
         let work_items: Vec<(TileCoord, Box<InkFluidTile>)> = coords_vec
-            .into_iter()
+            .iter()
+            .copied()
             .map(|c| {
                 let buf = if let Some(mut recycled) = tile_pool.pop() {
                     recycled.reset_for_reuse();

@@ -1731,7 +1731,16 @@ pub fn rasterize_stroke_buffer(
                     } else {
                         1.0
                     };
-                    let strand = groove_mask * (0.70 + 0.30 * paper_cut);
+                    // V5.2 飞白笔丝纵向连贯性：干笔快行时沿行笔方向保持丝缕轨迹连贯，避免散点化噪点
+                    let strand_coh = if is_dry_zone && dryness > 0.25 && !sym_wash {
+                        let track_phase = lat_n * (eff_tufts_f * 1.15)
+                            + libm::sinf(cur_travel * 0.035 + lat_n * 1.7) * 0.45;
+                        let track = 0.5 + 0.5 * libm::cosf(track_phase * core::f32::consts::PI);
+                        0.72 + 0.28 * track
+                    } else {
+                        1.0
+                    };
+                    let strand = groove_mask * (0.70 + 0.30 * paper_cut) * strand_coh;
                     // V4.8 P1-1 离心飞白内外非对称调制：内侧 30% 保持聚锋实墨，外侧 40% 按离心力渐进拉开丝缕飞白
                     let eff_groove_depth = if cent_drive > 0.12 {
                         let out_coord = lat_n * cent_out_sign;
@@ -1808,12 +1817,16 @@ pub fn rasterize_stroke_buffer(
                 let mut cun_ridge_boost = 1.0f32;
                 if cun_ca_enabled && cun_ca_fade != CunCaLateralFade::None {
                     if cun_fade_t < 0.28 {
-                        // 石棱实墨刀脊：重按入纸饱满实墨
-                        cov = (cov.max(0.0).powf(0.32) * 1.12).clamp(0.0, 1.0);
+                        // 石棱实墨刀脊：重按入纸饱满实墨（V5.2 用两次 sqrt 近似 x^0.32，消除像素内循环 powf）
+                        let c0 = cov.max(0.0);
+                        let c_sqrt = c0.sqrt();
+                        let c_pow = c_sqrt.sqrt() * (0.72 + 0.28 * c_sqrt);
+                        cov = (c_pow * 1.12).clamp(0.0, 1.0);
                         cun_ridge_boost = 1.75;
                     } else {
                         let u = ((cun_fade_t - 0.24) / 0.76).clamp(0.0, 1.0);
-                        let gentle_slope = (1.0 - u).powf(1.35);
+                        let om = 1.0 - u;
+                        let gentle_slope = om * om.sqrt().sqrt();
                         let dry_floor = 0.14 * (1.0 - 0.70 * u);
                         let env = (gentle_slope * 0.84 + dry_floor).clamp(0.04, 1.0);
                         let tail_drop = 1.0
