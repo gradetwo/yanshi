@@ -1287,7 +1287,7 @@ fn execute_v4_physics_stroke_inner(
                     .map(|r| r.pigment_id.as_str())
                     .unwrap_or(pigment_type),
             );
-            let wet_win = world.query_wetness_window(&layer_id, outcome.dirty_rect);
+            let wet_win = world.query_wetness_window(layer_id, outcome.dirty_rect);
             (outcome, rgba, mem, resolved, wet_win)
         });
 
@@ -2363,6 +2363,132 @@ pub(super) fn read_layout_calligraphy_sheet(ctx: &ToolContext<'_>, args: &Value)
             timelapse_duration_ms,
         );
         out["timelapse_schedule"] = json!(schedule);
+    }
+    Ok(out)
+}
+
+/// V7.0：全量 9,574 汉字 3D 书写骨架规划、名家风格 DNA 与临摹比对只读工具（`plan_calligraphy_strokes`）。
+pub(super) fn read_plan_calligraphy_strokes(ctx: &ToolContext<'_>, args: &Value) -> Result<Value> {
+    use yanshi_ink_physics::hanzi_skeleton::{
+        compare_stroke_plan, hanzi_db_count, list_master_style_dnas, plan_calligraphy_strokes,
+        MaterialRig, PlanCalligraphyStrokesRequest, PlannedStrokePoint,
+    };
+
+    let list_masters = args
+        .get("list_masters")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let text = args
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    if text.trim().is_empty() && list_masters {
+        return Ok(json!({
+            "ok": true,
+            "hanzi_db_count": hanzi_db_count(),
+            "masters": list_master_style_dnas(),
+        }));
+    }
+    if text.trim().is_empty() {
+        return Err(YanshiError::new(
+            ErrorCode::InvalidArgument,
+            ErrorContext::detail(
+                "plan_calligraphy_strokes 需要非空文本 text（或传 list_masters: true 查看内置名家 DNA）",
+            ),
+        ));
+    }
+
+    let (doc_w, doc_h) = ctx
+        .workspace
+        .document(&ctx.doc_id)
+        .map(|d| (d.state().width as f32, d.state().height as f32))
+        .unwrap_or((1024.0, 1024.0));
+    let canvas_w = args
+        .get("canvas_w")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(doc_w);
+    let canvas_h = args
+        .get("canvas_h")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(doc_h);
+
+    let material_override: Option<MaterialRig> = args
+        .get("material_override")
+        .filter(|v| v.is_object())
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+
+    let req = PlanCalligraphyStrokesRequest {
+        text,
+        script: args
+            .get("script")
+            .and_then(Value::as_str)
+            .unwrap_or("kaishu")
+            .to_string(),
+        master: args
+            .get("master")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        practice_mode: args
+            .get("practice_mode")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        material_override,
+        canvas_w,
+        canvas_h,
+        layout_mode: args
+            .get("layout_mode")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        format: args
+            .get("format")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        char_size_px: args
+            .get("char_size_px")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        origin_x: args
+            .get("origin_x")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        origin_y: args
+            .get("origin_y")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        include_airborne: args
+            .get("include_airborne")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        sample_step_px: args
+            .get("sample_step_px")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        seed: args.get("seed").and_then(Value::as_u64).unwrap_or(7000),
+    };
+
+    let plan = plan_calligraphy_strokes(&req);
+    let mut out = json!({
+        "ok": true,
+        "hanzi_db_count": hanzi_db_count(),
+        "plan": plan,
+    });
+
+    if let Some(cmp_arr) = args.get("compare_strokes").and_then(Value::as_array) {
+        if let Some(first_char) = plan.characters.first() {
+            let attempted: Vec<Vec<PlannedStrokePoint>> = cmp_arr
+                .iter()
+                .filter_map(|st| serde_json::from_value::<Vec<PlannedStrokePoint>>(st.clone()).ok())
+                .collect();
+            let report = compare_stroke_plan(first_char, &attempted, &plan.master);
+            out["comparison"] = json!(report);
+        }
+    }
+    if list_masters {
+        out["masters"] = json!(list_master_style_dnas());
     }
     Ok(out)
 }

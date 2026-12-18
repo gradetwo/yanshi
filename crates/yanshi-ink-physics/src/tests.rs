@@ -6325,3 +6325,120 @@ fn v66_calligraphy_dip_schedule_rhythm_by_style() {
     );
     assert!(sj.dip_schedule.iter().all(|d| d.reshape_tip));
 }
+
+#[test]
+fn v70_hanzi_skeleton_full_db_and_master_dna_morphing() {
+    use crate::hanzi_skeleton::{
+        compare_stroke_plan, hanzi_db_count, list_master_style_dnas, lookup_hanzi_medians,
+        plan_calligraphy_strokes, MaterialRig, PlanCalligraphyStrokesRequest,
+    };
+
+    assert!(
+        hanzi_db_count() >= 9500,
+        "expected full MakeMeAHanzi >=9500 chars, got {}",
+        hanzi_db_count()
+    );
+    for ch in "永和九年王铎兰亭鹤寿延年".chars() {
+        let m = lookup_hanzi_medians(ch).expect("character should exist in full hanzi db");
+        assert!(!m.is_empty(), "empty strokes for {ch}");
+    }
+    assert!(list_master_style_dnas().len() >= 10);
+
+    // 对比颜体（外拓、横细竖粗）vs 欧体（紧结、高扛肩）vs 王铎（涨墨行草）
+    let mk_req = |master: &str, script: &str, mode: &str| PlanCalligraphyStrokesRequest {
+        text: "永和九年".into(),
+        script: script.into(),
+        master: Some(master.into()),
+        practice_mode: Some(mode.into()),
+        material_override: None,
+        canvas_w: 1024.0,
+        canvas_h: 1024.0,
+        layout_mode: Some("vertical_rtl".into()),
+        format: Some("scroll".into()),
+        char_size_px: Some(160.0),
+        origin_x: None,
+        origin_y: None,
+        include_airborne: true,
+        sample_step_px: None,
+        seed: 7001,
+    };
+
+    let yanti_slow = plan_calligraphy_strokes(&mk_req("yanti", "kaishu", "slow_form"));
+    let yanti_fast = plan_calligraphy_strokes(&mk_req("yanti", "kaishu", "fast_momentum"));
+    let outi = plan_calligraphy_strokes(&mk_req("outi", "kaishu", "slow_form"));
+    let wangduo = plan_calligraphy_strokes(&mk_req("wangduo", "xingshu", "fast_momentum"));
+    let lishu = plan_calligraphy_strokes(&mk_req("lishu", "lishu", "slow_form"));
+    let zhuanshu = plan_calligraphy_strokes(&mk_req("zhuanshu", "zhuanshu", "slow_form"));
+
+    assert_eq!(yanti_slow.total_chars, 4);
+    assert!(yanti_slow.missing_chars.is_empty());
+    assert!(!yanti_slow.style_brief.is_empty());
+    // 慢临抓形耗时显著高于快临抓势
+    assert!(
+        yanti_slow.total_duration_ms > yanti_fast.total_duration_ms * 1.3,
+        "slow_form ({}) should be slower than fast_momentum ({})",
+        yanti_slow.total_duration_ms,
+        yanti_fast.total_duration_ms
+    );
+    // 欧体横画扛肩与高宽比显著高于颜体与隶书
+    assert!(
+        outi.master_dna.stroke_metrics.heng_tilt_deg
+            > yanti_slow.master_dna.stroke_metrics.heng_tilt_deg
+    );
+    assert!(outi.master_dna.structure.aspect_ratio > lishu.master_dna.structure.aspect_ratio);
+    assert!(
+        zhuanshu.master_dna.brushwork.press_lift_amp
+            < yanti_slow.master_dna.brushwork.press_lift_amp
+    );
+    // 王铎行草开启牵丝与高枯润对比
+    assert!(wangduo.characters[0]
+        .strokes
+        .iter()
+        .skip(1)
+        .any(|s| s.qiansi_from_prev));
+    // include_airborne 应生成 z > 0.35 && pressure == 0 的空中移位点
+    assert!(yanti_slow.characters[0].strokes[0]
+        .airborne_to_next
+        .iter()
+        .all(|p| p.pressure == 0.0 && p.z > 0.3));
+
+    // 材料覆写与个人 DNA 解耦验证
+    let mut custom_mat = mk_req("yanti", "kaishu", "slow_form");
+    custom_mat.material_override = Some(MaterialRig {
+        brush_name: "maobi-zihao".into(),
+        paper_kind: "xuan_sized".into(),
+        ink_glue: "songyan".into(),
+        water_load: 0.30,
+        tip_ink: 0.95,
+        belly_ink: 0.60,
+    });
+    let yanti_zihao = plan_calligraphy_strokes(&custom_mat);
+    assert_eq!(yanti_zihao.material.brush_name, "maobi-zihao");
+    assert_eq!(yanti_zihao.master_dna.id, "yanti");
+
+    // 临摹比对诊断：自身完美匹配得分应接近 100，篡改偏移后应下降并给出诊断
+    let ref_char = &yanti_slow.characters[0];
+    let exact: Vec<_> = ref_char.strokes.iter().map(|s| s.points.clone()).collect();
+    let perfect = compare_stroke_plan(ref_char, &exact, "yanti");
+    assert!(
+        perfect.overall_score >= 99.0,
+        "exact score={}",
+        perfect.overall_score
+    );
+
+    let mut drifted = exact.clone();
+    for s in &mut drifted {
+        for p in s {
+            p.x += 28.0;
+            p.pressure = 0.20;
+            p.dwell_ms = 0.0;
+        }
+    }
+    let poor = compare_stroke_plan(ref_char, &drifted, "yanti");
+    assert!(
+        poor.overall_score < 70.0,
+        "drifted score={}",
+        poor.overall_score
+    );
+    assert!(!poor.diagnostics.is_empty());
+}

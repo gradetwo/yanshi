@@ -261,6 +261,7 @@ fn sample_polyline_at_len(pts: &[(f64, f64)], target_len: f64) -> (f64, f64) {
     *pts.last().unwrap()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn blend_substroke_prefix_rgb24(
     pre: &[u8],
     post: &[u8],

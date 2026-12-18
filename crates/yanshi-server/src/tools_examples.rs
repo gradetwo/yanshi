@@ -483,4 +483,8 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
         "layout_calligraphy_sheet",
         r#"{"canvas_w":1200,"canvas_h":1600,"columns_text":["山高月小","水落石出"],"style":"erwang","seed":5000}"#,
     ),
+    (
+        "plan_calligraphy_strokes",
+        r#"{"text":"永和九年","script":"xingshu","master":"erwang","practice_mode":"fast_momentum","canvas_w":1024,"canvas_h":1024,"include_airborne":true}"#,
+    ),
 ];

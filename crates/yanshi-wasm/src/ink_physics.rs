@@ -470,6 +470,174 @@ impl WasmInkWorld {
         json!({ "ok": true, "telemetry": telemetry }).to_string()
     }
 
+    /// V7.0 全量 9,574 汉字 3D 骨架与名家风格轨迹规划（返回 6-DoF 运动轨迹、读帖特征清单与可选临摹比对）。
+    pub fn plan_calligraphy_strokes_json(&self, request_json: &str) -> String {
+        use yanshi_ink_physics::hanzi_skeleton::{
+            compare_stroke_plan, hanzi_db_count, list_master_style_dnas, plan_calligraphy_strokes,
+            MaterialRig, PlanCalligraphyStrokesRequest, PlannedStrokePoint,
+        };
+
+        let v: Value = match serde_json::from_str(request_json) {
+            Ok(val) => val,
+            Err(e) => {
+                return json!({ "ok": false, "error": format!("invalid json: {e}") }).to_string()
+            }
+        };
+        let list_masters = v
+            .get("list_masters")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let text = v
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if text.trim().is_empty() && list_masters {
+            return json!({
+                "ok": true,
+                "hanzi_db_count": hanzi_db_count(),
+                "masters": list_master_style_dnas(),
+            })
+            .to_string();
+        }
+        if text.trim().is_empty() {
+            return json!({ "ok": false, "error": "text is required" }).to_string();
+        }
+        let material_override: Option<MaterialRig> = v
+            .get("material_override")
+            .filter(|x| x.is_object())
+            .and_then(|x| serde_json::from_value(x.clone()).ok());
+        let req = PlanCalligraphyStrokesRequest {
+            text,
+            script: v
+                .get("script")
+                .and_then(Value::as_str)
+                .unwrap_or("kaishu")
+                .to_string(),
+            master: v
+                .get("master")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            practice_mode: v
+                .get("practice_mode")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            material_override,
+            canvas_w: v.get("canvas_w").and_then(Value::as_f64).unwrap_or(1024.0) as f32,
+            canvas_h: v.get("canvas_h").and_then(Value::as_f64).unwrap_or(1024.0) as f32,
+            layout_mode: v
+                .get("layout_mode")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            format: v
+                .get("format")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            char_size_px: v
+                .get("char_size_px")
+                .and_then(Value::as_f64)
+                .map(|x| x as f32),
+            origin_x: v.get("origin_x").and_then(Value::as_f64).map(|x| x as f32),
+            origin_y: v.get("origin_y").and_then(Value::as_f64).map(|x| x as f32),
+            include_airborne: v
+                .get("include_airborne")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            sample_step_px: v
+                .get("sample_step_px")
+                .and_then(Value::as_f64)
+                .map(|x| x as f32),
+            seed: v.get("seed").and_then(Value::as_u64).unwrap_or(7000),
+        };
+        let plan = plan_calligraphy_strokes(&req);
+        let mut out = json!({
+            "ok": true,
+            "hanzi_db_count": hanzi_db_count(),
+            "plan": plan,
+        });
+        if let Some(cmp_arr) = v.get("compare_strokes").and_then(Value::as_array) {
+            if let Some(first_char) = plan.characters.first() {
+                let attempted: Vec<Vec<PlannedStrokePoint>> = cmp_arr
+                    .iter()
+                    .filter_map(|st| {
+                        serde_json::from_value::<Vec<PlannedStrokePoint>>(st.clone()).ok()
+                    })
+                    .collect();
+                out["comparison"] =
+                    json!(compare_stroke_plan(first_char, &attempted, &plan.master));
+            }
+        }
+        if list_masters {
+            out["masters"] = json!(list_master_style_dnas());
+        }
+        out.to_string()
+    }
+
+    /// V7.0 查询内置名家风格 DNA 画像（传 `script="all"` 返回全部内置名家列表）。
+    pub fn master_style_dna_json(&self, script: &str, master: Option<String>) -> String {
+        use yanshi_ink_physics::hanzi_skeleton::{
+            hanzi_db_count, list_master_style_dnas, resolve_master_style_dna,
+        };
+
+        if script.eq_ignore_ascii_case("all") {
+            return json!({
+                "ok": true,
+                "hanzi_db_count": hanzi_db_count(),
+                "masters": list_master_style_dnas(),
+            })
+            .to_string();
+        }
+        let dna = resolve_master_style_dna(script, master.as_deref());
+        json!({
+            "ok": true,
+            "hanzi_db_count": hanzi_db_count(),
+            "master_dna": dna,
+        })
+        .to_string()
+    }
+
+    /// V7.0 临摹四维对比诊断：输入参考字与临摹轨迹数组，返回起收/转折/重心/横斜四维得分与修正建议。
+    pub fn compare_stroke_plan_json(&self, request_json: &str) -> String {
+        use yanshi_ink_physics::hanzi_skeleton::{
+            compare_stroke_plan, PlannedHanziChar, PlannedStrokePoint,
+        };
+
+        let v: Value = match serde_json::from_str(request_json) {
+            Ok(val) => val,
+            Err(e) => {
+                return json!({ "ok": false, "error": format!("invalid json: {e}") }).to_string()
+            }
+        };
+        let Some(ref_val) = v.get("reference") else {
+            return json!({ "ok": false, "error": "reference is required" }).to_string();
+        };
+        let reference: PlannedHanziChar = match serde_json::from_value(ref_val.clone()) {
+            Ok(r) => r,
+            Err(e) => {
+                return json!({ "ok": false, "error": format!("invalid reference: {e}") })
+                    .to_string()
+            }
+        };
+        let attempted: Vec<Vec<PlannedStrokePoint>> = v
+            .get("attempted_strokes")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|st| {
+                        serde_json::from_value::<Vec<PlannedStrokePoint>>(st.clone()).ok()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let master = v.get("master").and_then(Value::as_str).unwrap_or("kaishu");
+        let report = compare_stroke_plan(&reference, &attempted, master);
+        json!({
+            "ok": true,
+            "comparison": report,
+        })
+        .to_string()
+    }
+
     /// 查询图层指定区域的干湿度窗口诊断（JSON）。
     pub fn query_wetness_window_json(
         &self,
@@ -1220,5 +1388,50 @@ mod tests {
                 .unwrap()
                 > 0.4
         );
+    }
+
+    #[test]
+    fn v70_wasm_plan_calligraphy_strokes_and_compare() {
+        let w = WasmInkWorld::new(7001, 512, 512);
+        let dna_all: Value = serde_json::from_str(&w.master_style_dna_json("all", None)).unwrap();
+        assert_eq!(dna_all["ok"], json!(true));
+        assert!(dna_all["hanzi_db_count"].as_u64().unwrap() >= 9500);
+        assert!(dna_all["masters"].as_array().unwrap().len() >= 10);
+
+        let plan_str = w.plan_calligraphy_strokes_json(
+            &json!({
+                "text": "永和",
+                "script": "xingshu",
+                "master": "wangduo",
+                "practice_mode": "fast_momentum",
+                "canvas_w": 512,
+                "canvas_h": 512,
+                "include_airborne": true
+            })
+            .to_string(),
+        );
+        let pv: Value = serde_json::from_str(&plan_str).unwrap();
+        assert_eq!(pv["ok"], json!(true));
+        assert_eq!(pv["plan"]["total_chars"], json!(2));
+        assert_eq!(pv["plan"]["master"], json!("wangduo"));
+
+        let ref_char = &pv["plan"]["characters"][0];
+        let strokes: Vec<Value> = ref_char["strokes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|st| st["points"].clone())
+            .collect();
+        let cmp_str = w.compare_stroke_plan_json(
+            &json!({
+                "reference": ref_char,
+                "attempted_strokes": strokes,
+                "master": "wangduo"
+            })
+            .to_string(),
+        );
+        let cv: Value = serde_json::from_str(&cmp_str).unwrap();
+        assert_eq!(cv["ok"], json!(true));
+        assert!(cv["comparison"]["overall_score"].as_f64().unwrap() >= 99.0);
     }
 }

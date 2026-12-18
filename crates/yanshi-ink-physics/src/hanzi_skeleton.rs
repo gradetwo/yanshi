@@ -1,0 +1,2087 @@
+//! V7.0 全量汉字 3D 书写骨架规划、名家风格 DNA 与临摹比对引擎。
+//!
+//! 核心架构：
+//! 1. 内嵌 MakeMeAHanzi 全量 9,574 字紧凑二进制中轴骨架表（RDP 简化 + i8 差分编码 + zlib 压缩），
+//!    懒加载后按排序 Unicode 码点执行 O(log N) 零分配二分查找；
+//! 2. 严格解耦 **个人名家风格 DNA（`MasterStyleDNA`）** 与 **笔墨纸工具材料（`MaterialRig`）**：
+//!    气质取法（碑/帖、重心、中宫）+ 笔法习惯（起收、中侧锋、转折、标志性动作）+ 点画量化 + 结字规律 + 章法节奏；
+//! 3. 五体几何形变（楷/行/草/隶/篆）+ 名家 DNA 形变 + 6-DoF 3D 运动轨迹合成（`x, y, z, pressure, roll_deg, dwell_ms, time_ms`）；
+//! 4. 支持“慢临抓形（`slow_form`）”与“快临抓势（`fast_momentum`）”双模式、自动读帖特征清单（`style_brief`）
+//!    以及临摹四维对比诊断（`compare_stroke_plan`）。
+
+use std::io::Read;
+use std::sync::OnceLock;
+
+use flate2::read::ZlibDecoder;
+use serde::{Deserialize, Serialize};
+
+use crate::rhythm::{
+    layout_calligraphy_sheet, plan_calligraphy_dip_schedule, CalligraphyCharBox, CalligraphyPreset,
+    CalligraphySheetRequest,
+};
+
+const HANZI_DB_ZLIB: &[u8] = include_bytes!("../assets/hanzi_medians.bin.zlib");
+const HEADER_MAGIC: &[u8; 4] = b"YSHZ";
+
+struct HanziSkeletonDb {
+    raw: Vec<u8>,
+    count: usize,
+    cp_offset: usize,
+    off_offset: usize,
+    payload_offset: usize,
+}
+
+static HANZI_DB: OnceLock<HanziSkeletonDb> = OnceLock::new();
+
+fn db() -> &'static HanziSkeletonDb {
+    HANZI_DB.get_or_init(|| {
+        let mut decoder = ZlibDecoder::new(HANZI_DB_ZLIB);
+        let mut raw = Vec::with_capacity(1_200_000);
+        decoder
+            .read_to_end(&mut raw)
+            .expect("embedded hanzi_medians.bin.zlib must decompress cleanly");
+        assert!(
+            raw.len() >= 12 && &raw[0..4] == HEADER_MAGIC,
+            "invalid YSHZ header"
+        );
+        let version = u16::from_le_bytes([raw[4], raw[5]]);
+        assert_eq!(version, 2, "unsupported YSHZ version");
+        let count = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]) as usize;
+        let cp_offset = 12usize;
+        let off_offset = cp_offset + count * 4;
+        let payload_offset = off_offset + count * 4;
+        assert!(raw.len() >= payload_offset, "truncated YSHZ index");
+        HanziSkeletonDb {
+            raw,
+            count,
+            cp_offset,
+            off_offset,
+            payload_offset,
+        }
+    })
+}
+
+#[inline]
+fn read_u32_le(buf: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+}
+
+/// 返回内嵌汉字骨架库的总收录字数（全量 9,574 字）。
+pub fn hanzi_db_count() -> usize {
+    db().count
+}
+
+/// O(log N) 二分查找单个汉字的规范化中轴骨架（Y 轴向下，`[0.0..=1.0]` 归一化字框）。
+pub fn lookup_hanzi_medians(ch: char) -> Option<Vec<Vec<[f32; 2]>>> {
+    let d = db();
+    let target = ch as u32;
+    let mut lo = 0usize;
+    let mut hi = d.count;
+    let mut found = None;
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1);
+        let cp = read_u32_le(&d.raw, d.cp_offset + mid * 4);
+        if cp < target {
+            lo = mid + 1;
+        } else if cp > target {
+            hi = mid;
+        } else {
+            found = Some(mid);
+            break;
+        }
+    }
+    let idx = found?;
+    let rel_off = read_u32_le(&d.raw, d.off_offset + idx * 4) as usize;
+    let mut pos = d.payload_offset + rel_off;
+    if pos >= d.raw.len() {
+        return None;
+    }
+    let stroke_count = d.raw[pos] as usize;
+    pos += 1;
+    let mut strokes = Vec::with_capacity(stroke_count);
+    let inv255 = 1.0f32 / 255.0;
+    for _ in 0..stroke_count {
+        if pos >= d.raw.len() {
+            break;
+        }
+        let pt_count = d.raw[pos] as usize;
+        pos += 1;
+        if pt_count == 0 || pos + 2 > d.raw.len() {
+            break;
+        }
+        let mut pts = Vec::with_capacity(pt_count);
+        let mut cx = i32::from(d.raw[pos]);
+        let mut cy = i32::from(d.raw[pos + 1]);
+        pos += 2;
+        pts.push([cx as f32 * inv255, cy as f32 * inv255]);
+        for _ in 1..pt_count {
+            if pos + 2 > d.raw.len() {
+                break;
+            }
+            let dx = i32::from(d.raw[pos] as i8);
+            let dy = i32::from(d.raw[pos + 1] as i8);
+            pos += 2;
+            cx = (cx + dx).clamp(0, 255);
+            cy = (cy + dy).clamp(0, 255);
+            pts.push([cx as f32 * inv255, cy as f32 * inv255]);
+        }
+        strokes.push(pts);
+    }
+    Some(strokes)
+}
+
+/// 1. 取法与整体气质。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Temperament {
+    /// 碑帖倾向：`-1.0`（极帖圆润流美）.. `+1.0`（极碑方峻雄强）
+    pub bei_tie_bias: f32,
+    /// 字心重心纵坐标（`0.40` 偏高挺拔如欧/瘦金，`0.54` 稳沉厚重如颜/隶）
+    pub center_of_gravity_y: f32,
+    /// 整字欹侧倾角（度，正值右肩上扬）
+    pub axis_slant_deg: f32,
+    /// 中宫松紧：`-1.0`（极紧收如欧体）.. `+1.0`（极外拓宽博如颜体）
+    pub palace_tension: f32,
+    /// 整体气质关键词（如 `"雄强外拓"`、`"险峻紧结"`、`"流美自然"`）
+    pub vibe: String,
+}
+
+/// 2b. 标志性动作（最能辨识个人风格的高频固定写法）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SignatureMoves {
+    /// 横画起笔顿切/竹节强度 `0.0..=1.0`（瘦金体/欧体高）
+    pub heng_entry_hook: f32,
+    /// 捺画燕尾/波磔夸张度 `0.0..=1.0`（隶书/颜体高）
+    pub na_wave_exaggeration: f32,
+    /// 钩画挑出角度（度，默认 -135 左上挑）
+    pub gou_kick_angle_deg: f32,
+    /// 钩画大小比例（`0.6` 短峭 .. `1.3` 饱满）
+    pub gou_size_ratio: f32,
+    /// 撇画弧度（正值外弯舒展，负值直挺劲利）
+    pub pie_curvature: f32,
+    /// 点画形态：`round_thick` | `sharp_triangular` | `droplet` | `chisel`
+    pub dian_shape: String,
+}
+
+/// 2. 笔法习惯（起收、中侧锋、转折、节奏与标志性动作）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BrushworkHabits {
+    /// 默认起笔：`cangfeng`（藏锋逆入）| `lufeng`（露锋切入）
+    pub default_entry: String,
+    /// 默认收笔：`huifeng`（回锋）| `chufeng`（出锋）| `dunshou`（顿收）| `yanwei`（燕尾波挑）
+    pub default_exit: String,
+    /// 默认用锋：`zhongfeng`（中锋）| `cefeng`（侧锋）| `jiaofeng`（绞锋）
+    pub default_edge: String,
+    /// 转折风格：`square_chisel`（方折）| `round`（圆转）| `auto`
+    pub corner_style: String,
+    /// 提按幅度 `0.0..=1.0`
+    pub press_lift_amp: f32,
+    /// 行笔速度倍率（`0.6` 沉缓涩进 .. `1.7` 疾扫飞白）
+    pub tempo_scale: f32,
+    /// 起收与转折停顿倍率（`0.5` 轻快 .. `2.0` 重顿）
+    pub pause_emphasis: f32,
+    /// 连带牵丝倾向 `0.0..=1.0`
+    pub ligature_tendency: f32,
+    /// 枯润飞白对比 `0.0..=1.0`
+    pub dry_contrast: f32,
+    /// 标志性笔画动作
+    pub signature_moves: SignatureMoves,
+}
+
+/// 3. 点画形态量化参数。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StrokeMetrics {
+    /// 横画扛肩上扬角（度，如欧体 `+6.5°`，隶书 `-0.5°`）
+    pub heng_tilt_deg: f32,
+    /// 横画相对粗细倍率
+    pub heng_weight: f32,
+    /// 竖画相对粗细倍率（颜体横细竖粗典型特征）
+    pub shu_weight: f32,
+    /// 竖画微曲度（`+` 相向微弧如颜体，`-` 相背挺劲如欧体，`0` 垂直）
+    pub shu_bow_curvature: f32,
+    /// 主笔夸张伸展倍率（`1.0..=1.35`）
+    pub primary_stretch: f32,
+    /// 副笔简化收敛倍率（`0.75..=1.0`）
+    pub secondary_simplify: f32,
+    /// 笔画间距松紧偏移（`-0.18..=+0.18`）
+    pub stroke_gap_bias: f32,
+}
+
+/// 4. 结字规律。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StructureRules {
+    /// 字形高宽比（`>1.0` 瘦长如欧/瘦金，`<1.0` 扁方如隶书）
+    pub aspect_ratio: f32,
+    /// 左右结构左收右放度（`>0` 左紧右放）
+    pub lr_balance: f32,
+    /// 上下结构水平错位（王铎/郑板桥险绝奇趣）
+    pub tb_stagger_x: f32,
+    /// 横画等距程度 `0.0..=1.0`
+    pub spacing_evenness: f32,
+    /// 竖画平行度 `0.0..=1.0`
+    pub vertical_parallelism: f32,
+}
+
+/// 5. 章法与气息习惯。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CompositionHabits {
+    /// 轴线摆动幅度（相对字宽）
+    pub col_sway_amp: f32,
+    /// 字形大小错落幅度
+    pub char_scale_variance: f32,
+    /// 是否启用 2~3 字行草聚散字组
+    pub grouping_enabled: bool,
+    /// 典型一蘸续航字数
+    pub dip_interval_chars: u8,
+}
+
+/// 6. 独立工具材料配置（与名家 DNA 解耦：换笔/换纸只变材料效果，不改个人用笔习惯）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MaterialRig {
+    pub brush_name: String,
+    pub paper_kind: String,
+    pub ink_glue: String,
+    pub water_load: f32,
+    pub tip_ink: f32,
+    pub belly_ink: f32,
+}
+
+/// 名家/书体风格完整 DNA 画像。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MasterStyleDNA {
+    pub id: String,
+    pub display_name: String,
+    pub script: String,
+    pub temperament: Temperament,
+    pub brushwork: BrushworkHabits,
+    pub stroke_metrics: StrokeMetrics,
+    pub structure: StructureRules,
+    pub composition: CompositionHabits,
+    pub default_material: MaterialRig,
+    /// 读帖特征清单（临摹前抓住高频重复特征与标志性动作）
+    pub style_brief: Vec<String>,
+}
+
+/// 解析书体与名家 DNA（支持中英文别名；`master` 为空时按 `script` 返回规范基线）。
+pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterStyleDNA {
+    let key = master
+        .map(|m| m.trim().to_ascii_lowercase())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| script.trim().to_ascii_lowercase());
+
+    match key.as_str() {
+        "yanti" | "yan" | "yan_zhenqing" | "颜体" | "颜真卿" => MasterStyleDNA {
+            id: "yanti".into(),
+            display_name: "颜真卿（颜楷）".into(),
+            script: "kaishu".into(),
+            temperament: Temperament {
+                bei_tie_bias: 0.45,
+                center_of_gravity_y: 0.52,
+                axis_slant_deg: 0.8,
+                palace_tension: 0.72,
+                vibe: "雄强宽博、外拓厚重".into(),
+            },
+            brushwork: BrushworkHabits {
+                default_entry: "cangfeng".into(),
+                default_exit: "huifeng".into(),
+                default_edge: "zhongfeng".into(),
+                corner_style: "round".into(),
+                press_lift_amp: 0.78,
+                tempo_scale: 0.82,
+                pause_emphasis: 1.45,
+                ligature_tendency: 0.08,
+                dry_contrast: 0.18,
+                signature_moves: SignatureMoves {
+                    heng_entry_hook: 0.35,
+                    na_wave_exaggeration: 0.65,
+                    gou_kick_angle_deg: -130.0,
+                    gou_size_ratio: 1.15,
+                    pie_curvature: 0.25,
+                    dian_shape: "round_thick".into(),
+                },
+            },
+            stroke_metrics: StrokeMetrics {
+                heng_tilt_deg: 2.5,
+                heng_weight: 0.76,
+                shu_weight: 1.28,
+                shu_bow_curvature: 0.28,
+                primary_stretch: 1.10,
+                secondary_simplify: 0.94,
+                stroke_gap_bias: 0.06,
+            },
+            structure: StructureRules {
+                aspect_ratio: 0.98,
+                lr_balance: 0.08,
+                tb_stagger_x: 0.0,
+                spacing_evenness: 0.88,
+                vertical_parallelism: 0.72,
+            },
+            composition: CompositionHabits {
+                col_sway_amp: 0.03,
+                char_scale_variance: 0.05,
+                grouping_enabled: false,
+                dip_interval_chars: 4,
+            },
+            default_material: MaterialRig {
+                brush_name: "maobi-yanghao-wash".into(),
+                paper_kind: "xuan_semi".into(),
+                ink_glue: "youyan".into(),
+                water_load: 0.48,
+                tip_ink: 0.92,
+                belly_ink: 0.72,
+            },
+            style_brief: vec![
+                "取法：雄强外拓、中宫宽松，字形端方略宽".into(),
+                "笔法：藏锋逆入、中锋厚实、圆转篆籀意，横细竖粗反差显著".into(),
+                "结字：竖画相向微抱弧，蚕头燕尾式厚重捺脚，点画圆浑饱满".into(),
+            ],
+        },
+        "outi" | "ou" | "ouyang_xun" | "欧体" | "欧阳询" => MasterStyleDNA {
+            id: "outi".into(),
+            display_name: "欧阳询（欧楷）".into(),
+            script: "kaishu".into(),
+            temperament: Temperament {
+                bei_tie_bias: 0.78,
+                center_of_gravity_y: 0.43,
+                axis_slant_deg: 2.2,
+                palace_tension: -0.78,
+                vibe: "险峻紧结、森严瘦硬".into(),
+            },
+            brushwork: BrushworkHabits {
+                default_entry: "lufeng".into(),
+                default_exit: "dunshou".into(),
+                default_edge: "zhongfeng".into(),
+                corner_style: "square_chisel".into(),
+                press_lift_amp: 0.68,
+                tempo_scale: 0.92,
+                pause_emphasis: 1.35,
+                ligature_tendency: 0.06,
+                dry_contrast: 0.15,
+                signature_moves: SignatureMoves {
+                    heng_entry_hook: 0.62,
+                    na_wave_exaggeration: 0.48,
+                    gou_kick_angle_deg: -145.0,
+                    gou_size_ratio: 0.85,
+                    pie_curvature: -0.18,
+                    dian_shape: "sharp_triangular".into(),
+                },
+            },
+            stroke_metrics: StrokeMetrics {
+                heng_tilt_deg: 6.5,
+                heng_weight: 0.92,
+                shu_weight: 1.05,
+                shu_bow_curvature: -0.24,
+                primary_stretch: 1.24,
+                secondary_simplify: 0.86,
+                stroke_gap_bias: -0.10,
+            },
+            structure: StructureRules {
+                aspect_ratio: 1.18,
+                lr_balance: 0.16,
+                tb_stagger_x: 0.03,
+                spacing_evenness: 0.94,
+                vertical_parallelism: 0.90,
+            },
+            composition: CompositionHabits {
+                col_sway_amp: 0.02,
+                char_scale_variance: 0.04,
+                grouping_enabled: false,
+                dip_interval_chars: 3,
+            },
+            default_material: MaterialRig {
+                brush_name: "maobi-langhao-line".into(),
+                paper_kind: "xuan_semi".into(),
+                ink_glue: "youyan".into(),
+                water_load: 0.40,
+                tip_ink: 0.94,
+                belly_ink: 0.68,
+            },
+            style_brief: vec![
+                "取法：险绝紧结、重心偏高、字形修长（高宽比约 1.18）".into(),
+                "笔法：方笔切入、折笔棱角分明，竖画相背挺拔劲健".into(),
+                "结字：中宫极紧、横画显著右倾扛肩（+6.5°），主笔大胆伸展".into(),
+            ],
+        },
+        "shoujin" | "huizong" | "瘦金" | "瘦金体" | "赵佶" => MasterStyleDNA {
+            id: "shoujin".into(),
+            display_name: "赵佶（瘦金体）".into(),
+            script: "kaishu".into(),
+            temperament: Temperament {
+                bei_tie_bias: 0.35,
+                center_of_gravity_y: 0.42,
+                axis_slant_deg: 2.8,
+                palace_tension: -0.62,
+                vibe: "瘦劲犀利、铁画银钩".into(),
+            },
+            brushwork: BrushworkHabits {
+                default_entry: "lufeng".into(),
+                default_exit: "chufeng".into(),
+                default_edge: "cefeng".into(),
+                corner_style: "square_chisel".into(),
+                press_lift_amp: 0.92,
+                tempo_scale: 1.15,
+                pause_emphasis: 1.50,
+                ligature_tendency: 0.22,
+                dry_contrast: 0.12,
+                signature_moves: SignatureMoves {
+                    heng_entry_hook: 0.95,
+                    na_wave_exaggeration: 0.58,
+                    gou_kick_angle_deg: -152.0,
+                    gou_size_ratio: 0.72,
+                    pie_curvature: -0.25,
+                    dian_shape: "sharp_triangular".into(),
+                },
+            },
+            stroke_metrics: StrokeMetrics {
+                heng_tilt_deg: 6.2,
+                heng_weight: 0.58,
+                shu_weight: 0.66,
+                shu_bow_curvature: -0.10,
+                primary_stretch: 1.32,
+                secondary_simplify: 0.80,
+                stroke_gap_bias: -0.04,
+            },
+            structure: StructureRules {
+                aspect_ratio: 1.24,
+                lr_balance: 0.14,
+                tb_stagger_x: 0.04,
+                spacing_evenness: 0.86,
+                vertical_parallelism: 0.92,
+            },
+            composition: CompositionHabits {
+                col_sway_amp: 0.03,
+                char_scale_variance: 0.06,
+                grouping_enabled: false,
+                dip_interval_chars: 2,
+            },
+            default_material: MaterialRig {
+                brush_name: "maobi-shufa".into(),
+                paper_kind: "xuan_sized".into(),
+                ink_glue: "youyan".into(),
+                water_load: 0.34,
+                tip_ink: 0.96,
+                belly_ink: 0.64,
+            },
+            style_brief: vec![
+                "取法：瘦硬通神、高宽比约 1.24，字内留白朗阔而骨骼极细劲".into(),
+                "笔法：露锋锐入、竹节状重顿收笔与夸张提按反差（中段细如游丝）".into(),
+                "标志动作：横末重顿回压、撇如兰叶锋利出尖、转折先提后重顿".into(),
+            ],
+        },
+        "erwang" | "wang_xizhi" | "lanting" | "二王" | "王羲之" | "兰亭" => MasterStyleDNA {
+            id: "erwang".into(),
+            display_name: "二王（兰亭行书）".into(),
+            script: "xingshu".into(),
+            temperament: Temperament {
+                bei_tie_bias: -0.68,
+                center_of_gravity_y: 0.47,
+                axis_slant_deg: 3.5,
+                palace_tension: -0.15,
+                vibe: "流美中和、俊逸灵动".into(),
+            },
+            brushwork: BrushworkHabits {
+                default_entry: "lufeng".into(),
+                default_exit: "chufeng".into(),
+                default_edge: "cefeng".into(),
+                corner_style: "round".into(),
+                press_lift_amp: 0.72,
+                tempo_scale: 1.24,
+                pause_emphasis: 0.85,
+                ligature_tendency: 0.68,
+                dry_contrast: 0.32,
+                signature_moves: SignatureMoves {
+                    heng_entry_hook: 0.30,
+                    na_wave_exaggeration: 0.35,
+                    gou_kick_angle_deg: -138.0,
+                    gou_size_ratio: 0.95,
+                    pie_curvature: 0.32,
+                    dian_shape: "droplet".into(),
+                },
+            },
+            stroke_metrics: StrokeMetrics {
+                heng_tilt_deg: 5.2,
+                heng_weight: 0.88,
+                shu_weight: 1.02,
+                shu_bow_curvature: 0.14,
+                primary_stretch: 1.18,
+                secondary_simplify: 0.84,
+                stroke_gap_bias: -0.02,
+            },
+            structure: StructureRules {
+                aspect_ratio: 1.06,
+                lr_balance: 0.14,
+                tb_stagger_x: 0.06,
+                spacing_evenness: 0.68,
+                vertical_parallelism: 0.65,
+            },
+            composition: CompositionHabits {
+                col_sway_amp: 0.08,
+                char_scale_variance: 0.16,
+                grouping_enabled: true,
+                dip_interval_chars: 5,
+            },
+            default_material: MaterialRig {
+                brush_name: "maobi-jianhao".into(),
+                paper_kind: "xuan_semi".into(),
+                ink_glue: "youyan".into(),
+                water_load: 0.52,
+                tip_ink: 0.88,
+                belly_ink: 0.64,
+            },
+            style_brief: vec![
+                "取法：帖学正脉、不激不厉，字势微右倾呈流美欹侧之姿".into(),
+                "笔法：露锋顺入、中侧锋互用、圆转流利，上下笔意牵丝映带自然".into(),
+                "章法：字形大小错落、2~3 字聚散成组，行气绵延不断".into(),
+            ],
+        },
+        "wangduo" | "wang_duo" | "王铎" => MasterStyleDNA {
+            id: "wangduo".into(),
+            display_name: "王铎（涨墨行草）".into(),
+            script: "xingshu".into(),
+            temperament: Temperament {
+                bei_tie_bias: -0.20,
+                center_of_gravity_y: 0.48,
+                axis_slant_deg: 5.5,
+                palace_tension: 0.25,
+                vibe: "跌宕纵横、涨墨酣畅".into(),
+            },
+            brushwork: BrushworkHabits {
+                default_entry: "cangfeng".into(),
+                default_exit: "chufeng".into(),
+                default_edge: "jiaofeng".into(),
+                corner_style: "round".into(),
+                press_lift_amp: 0.88,
+                tempo_scale: 1.32,
+                pause_emphasis: 1.15,
+                ligature_tendency: 0.78,
+                dry_contrast: 0.86,
+                signature_moves: SignatureMoves {
+                    heng_entry_hook: 0.42,
+                    na_wave_exaggeration: 0.50,
+                    gou_kick_angle_deg: -128.0,
+                    gou_size_ratio: 1.10,
+                    pie_curvature: 0.42,
+                    dian_shape: "round_thick".into(),
+                },
+            },
+            stroke_metrics: StrokeMetrics {
+                heng_tilt_deg: 7.5,
+                heng_weight: 1.05,
+                shu_weight: 1.18,
+                shu_bow_curvature: 0.22,
+                primary_stretch: 1.28,
+                secondary_simplify: 0.78,
+                stroke_gap_bias: -0.06,
+            },
+            structure: StructureRules {
+                aspect_ratio: 1.12,
+                lr_balance: 0.20,
+                tb_stagger_x: 0.14,
+                spacing_evenness: 0.48,
+                vertical_parallelism: 0.45,
+            },
+            composition: CompositionHabits {
+                col_sway_amp: 0.16,
+                char_scale_variance: 0.26,
+                grouping_enabled: true,
+                dip_interval_chars: 7,
+            },
+            default_material: MaterialRig {
+                brush_name: "maobi-yanghao-wash".into(),
+                paper_kind: "xuan_raw".into(),
+                ink_glue: "zhangmo".into(),
+                water_load: 0.76,
+                tip_ink: 0.90,
+                belly_ink: 0.78,
+            },
+            style_brief: vec![
+                "取法：源自二王而纵横开阖，中轴左右剧烈摆动、上下错位取险".into(),
+                "笔法：绞锋裹毫、顿挫苍劲，一蘸写 6~7 字形成极强涨—润—渴—枯对比".into(),
+                "章法：连绵大字组与细劲游丝交替，疏密大开大合".into(),
+            ],
+        },
+        "kuangcao" | "huaisu" | "zhang_xu" | "狂草" | "怀素" | "张旭" => MasterStyleDNA {
+            id: "kuangcao".into(),
+            display_name: "怀素（狂草）".into(),
+            script: "caoshu".into(),
+            temperament: Temperament {
+                bei_tie_bias: -0.82,
+                center_of_gravity_y: 0.46,
+                axis_slant_deg: 6.8,
+                palace_tension: 0.38,
+                vibe: "狂逸奔放、骤雨旋风".into(),
+            },
+            brushwork: BrushworkHabits {
+                default_entry: "lufeng".into(),
+                default_exit: "chufeng".into(),
+                default_edge: "zhongfeng".into(),
+                corner_style: "round".into(),
+                press_lift_amp: 0.85,
+                tempo_scale: 1.62,
+                pause_emphasis: 0.62,
+                ligature_tendency: 0.94,
+                dry_contrast: 0.82,
+                signature_moves: SignatureMoves {
+                    heng_entry_hook: 0.15,
+                    na_wave_exaggeration: 0.25,
+                    gou_kick_angle_deg: -120.0,
+                    gou_size_ratio: 1.25,
+                    pie_curvature: 0.55,
+                    dian_shape: "droplet".into(),
+                },
+            },
+            stroke_metrics: StrokeMetrics {
+                heng_tilt_deg: 8.0,
+                heng_weight: 0.86,
+                shu_weight: 0.94,
+                shu_bow_curvature: 0.35,
+                primary_stretch: 1.35,
+                secondary_simplify: 0.68,
+                stroke_gap_bias: 0.08,
+            },
+            structure: StructureRules {
+                aspect_ratio: 1.08,
+                lr_balance: 0.18,
+                tb_stagger_x: 0.18,
+                spacing_evenness: 0.35,
+                vertical_parallelism: 0.32,
+            },
+            composition: CompositionHabits {
+                col_sway_amp: 0.20,
+                char_scale_variance: 0.32,
+                grouping_enabled: true,
+                dip_interval_chars: 8,
+            },
+            default_material: MaterialRig {
+                brush_name: "maobi-jianhao".into(),
+                paper_kind: "xuan_raw".into(),
+                ink_glue: "songyan".into(),
+                water_load: 0.62,
+                tip_ink: 0.88,
+                belly_ink: 0.66,
+            },
+            style_brief: vec![
+                "取法：使转如环、奔蛇走虺，以连绵草势破方整字框".into(),
+                "笔法：疾行中锋、大圆转无停滞，高频游丝牵丝与离心飞白".into(),
+                "结字：副笔大幅简省化弧，主笔纵逸穿插、大小急剧悬殊".into(),
+            ],
+        },
+        "zheng_banqiao" | "banqiao" | "郑板桥" | "六分半书" => MasterStyleDNA {
+            id: "zheng_banqiao".into(),
+            display_name: "郑板桥（六分半书）".into(),
+            script: "lishu".into(),
+            temperament: Temperament {
+                bei_tie_bias: 0.52,
+                center_of_gravity_y: 0.50,
+                axis_slant_deg: -3.2,
+                palace_tension: 0.40,
+                vibe: "奇倔雅逸、乱石铺街".into(),
+            },
+            brushwork: BrushworkHabits {
+                default_entry: "lufeng".into(),
+                default_exit: "yanwei".into(),
+                default_edge: "cefeng".into(),
+                corner_style: "square_chisel".into(),
+                press_lift_amp: 0.82,
+                tempo_scale: 1.05,
+                pause_emphasis: 1.10,
+                ligature_tendency: 0.32,
+                dry_contrast: 0.58,
+                signature_moves: SignatureMoves {
+                    heng_entry_hook: 0.50,
+                    na_wave_exaggeration: 0.82,
+                    gou_kick_angle_deg: -140.0,
+                    gou_size_ratio: 0.90,
+                    pie_curvature: 0.45,
+                    dian_shape: "chisel".into(),
+                },
+            },
+            stroke_metrics: StrokeMetrics {
+                heng_tilt_deg: -2.2,
+                heng_weight: 0.82,
+                shu_weight: 1.12,
+                shu_bow_curvature: -0.15,
+                primary_stretch: 1.30,
+                secondary_simplify: 0.82,
+                stroke_gap_bias: 0.05,
+            },
+            structure: StructureRules {
+                aspect_ratio: 0.88,
+                lr_balance: -0.14,
+                tb_stagger_x: 0.16,
+                spacing_evenness: 0.42,
+                vertical_parallelism: 0.48,
+            },
+            composition: CompositionHabits {
+                col_sway_amp: 0.15,
+                char_scale_variance: 0.28,
+                grouping_enabled: false,
+                dip_interval_chars: 5,
+            },
+            default_material: MaterialRig {
+                brush_name: "maobi-langhao-line".into(),
+                paper_kind: "xuan_raw".into(),
+                ink_glue: "songyan".into(),
+                water_load: 0.50,
+                tip_ink: 0.90,
+                belly_ink: 0.62,
+            },
+            style_brief: vec![
+                "取法：以画兰竹笔法入书，隶楷行参半、字形扁长交替如乱石铺街".into(),
+                "笔法：兰叶撇捺修长舒展，横画略向右下俯势带隶波".into(),
+                "结字：故意打破等距与对齐，左右上下错落取奇趣".into(),
+            ],
+        },
+        "lishu" | "隶书" => MasterStyleDNA {
+            id: "lishu".into(),
+            display_name: "汉隶（曹全/礼器基线）".into(),
+            script: "lishu".into(),
+            temperament: Temperament {
+                bei_tie_bias: 0.62,
+                center_of_gravity_y: 0.52,
+                axis_slant_deg: 0.0,
+                palace_tension: 0.55,
+                vibe: "古拙端雅、扁方舒展".into(),
+            },
+            brushwork: BrushworkHabits {
+                default_entry: "cangfeng".into(),
+                default_exit: "yanwei".into(),
+                default_edge: "zhongfeng".into(),
+                corner_style: "round".into(),
+                press_lift_amp: 0.72,
+                tempo_scale: 0.78,
+                pause_emphasis: 1.40,
+                ligature_tendency: 0.02,
+                dry_contrast: 0.22,
+                signature_moves: SignatureMoves {
+                    heng_entry_hook: 0.55,
+                    na_wave_exaggeration: 0.95,
+                    gou_kick_angle_deg: -135.0,
+                    gou_size_ratio: 0.70,
+                    pie_curvature: 0.35,
+                    dian_shape: "round_thick".into(),
+                },
+            },
+            stroke_metrics: StrokeMetrics {
+                heng_tilt_deg: -0.5,
+                heng_weight: 1.08,
+                shu_weight: 0.92,
+                shu_bow_curvature: 0.08,
+                primary_stretch: 1.28,
+                secondary_simplify: 0.92,
+                stroke_gap_bias: 0.04,
+            },
+            structure: StructureRules {
+                aspect_ratio: 0.76,
+                lr_balance: 0.05,
+                tb_stagger_x: 0.0,
+                spacing_evenness: 0.90,
+                vertical_parallelism: 0.85,
+            },
+            composition: CompositionHabits {
+                col_sway_amp: 0.02,
+                char_scale_variance: 0.05,
+                grouping_enabled: false,
+                dip_interval_chars: 4,
+            },
+            default_material: MaterialRig {
+                brush_name: "maobi-yanghao-wash".into(),
+                paper_kind: "xuan_semi".into(),
+                ink_glue: "songyan".into(),
+                water_load: 0.46,
+                tip_ink: 0.90,
+                belly_ink: 0.70,
+            },
+            style_brief: vec![
+                "取法：横向扁方（高宽比约 0.76），平正古雅、波磔分明".into(),
+                "笔法：逆锋起笔蚕头圆厚，主横/主捺一波三折燕尾上扬（雁不双飞）".into(),
+                "结字：横平竖直、布白匀称，折笔化方为圆".into(),
+            ],
+        },
+        "zhuanshu" | "篆书" => MasterStyleDNA {
+            id: "zhuanshu".into(),
+            display_name: "小篆（玉筋篆基线）".into(),
+            script: "zhuanshu".into(),
+            temperament: Temperament {
+                bei_tie_bias: 0.50,
+                center_of_gravity_y: 0.44,
+                axis_slant_deg: 0.0,
+                palace_tension: -0.10,
+                vibe: "古朴静穆、婉通匀净".into(),
+            },
+            brushwork: BrushworkHabits {
+                default_entry: "cangfeng".into(),
+                default_exit: "huifeng".into(),
+                default_edge: "zhongfeng".into(),
+                corner_style: "round".into(),
+                press_lift_amp: 0.14,
+                tempo_scale: 0.65,
+                pause_emphasis: 1.20,
+                ligature_tendency: 0.0,
+                dry_contrast: 0.10,
+                signature_moves: SignatureMoves {
+                    heng_entry_hook: 0.05,
+                    na_wave_exaggeration: 0.0,
+                    gou_kick_angle_deg: -135.0,
+                    gou_size_ratio: 0.35,
+                    pie_curvature: 0.30,
+                    dian_shape: "round_thick".into(),
+                },
+            },
+            stroke_metrics: StrokeMetrics {
+                heng_tilt_deg: 0.0,
+                heng_weight: 0.96,
+                shu_weight: 0.96,
+                shu_bow_curvature: 0.12,
+                primary_stretch: 1.04,
+                secondary_simplify: 0.98,
+                stroke_gap_bias: 0.02,
+            },
+            structure: StructureRules {
+                aspect_ratio: 1.32,
+                lr_balance: 0.0,
+                tb_stagger_x: 0.0,
+                spacing_evenness: 0.96,
+                vertical_parallelism: 0.95,
+            },
+            composition: CompositionHabits {
+                col_sway_amp: 0.01,
+                char_scale_variance: 0.02,
+                grouping_enabled: false,
+                dip_interval_chars: 4,
+            },
+            default_material: MaterialRig {
+                brush_name: "maobi-yanghao-wash".into(),
+                paper_kind: "xuan_semi".into(),
+                ink_glue: "songyan".into(),
+                water_load: 0.44,
+                tip_ink: 0.90,
+                belly_ink: 0.72,
+            },
+            style_brief: vec![
+                "取法：修长匀整（高宽比约 1.32）、上密下疏、左右对称静穆".into(),
+                "笔法：全程中锋匀速、藏头护尾、提按起伏极小，线质如玉筋".into(),
+                "转折：所有折角圆转无圭角，无波挑无出锋钩".into(),
+            ],
+        },
+        "xingshu" | "行书" => resolve_master_style_dna("xingshu", Some("erwang")),
+        "caoshu" | "草书" => resolve_master_style_dna("caoshu", Some("kuangcao")),
+        _ => MasterStyleDNA {
+            id: "kaishu".into(),
+            display_name: "标准楷书".into(),
+            script: "kaishu".into(),
+            temperament: Temperament {
+                bei_tie_bias: 0.20,
+                center_of_gravity_y: 0.48,
+                axis_slant_deg: 1.0,
+                palace_tension: 0.0,
+                vibe: "平正端庄、法度严谨".into(),
+            },
+            brushwork: BrushworkHabits {
+                default_entry: "cangfeng".into(),
+                default_exit: "huifeng".into(),
+                default_edge: "zhongfeng".into(),
+                corner_style: "square_chisel".into(),
+                press_lift_amp: 0.65,
+                tempo_scale: 0.90,
+                pause_emphasis: 1.25,
+                ligature_tendency: 0.05,
+                dry_contrast: 0.16,
+                signature_moves: SignatureMoves {
+                    heng_entry_hook: 0.40,
+                    na_wave_exaggeration: 0.50,
+                    gou_kick_angle_deg: -135.0,
+                    gou_size_ratio: 1.0,
+                    pie_curvature: 0.15,
+                    dian_shape: "droplet".into(),
+                },
+            },
+            stroke_metrics: StrokeMetrics {
+                heng_tilt_deg: 3.8,
+                heng_weight: 0.90,
+                shu_weight: 1.05,
+                shu_bow_curvature: 0.0,
+                primary_stretch: 1.12,
+                secondary_simplify: 0.92,
+                stroke_gap_bias: 0.0,
+            },
+            structure: StructureRules {
+                aspect_ratio: 1.04,
+                lr_balance: 0.08,
+                tb_stagger_x: 0.0,
+                spacing_evenness: 0.90,
+                vertical_parallelism: 0.88,
+            },
+            composition: CompositionHabits {
+                col_sway_amp: 0.02,
+                char_scale_variance: 0.04,
+                grouping_enabled: false,
+                dip_interval_chars: 4,
+            },
+            default_material: MaterialRig {
+                brush_name: "maobi-jianhao".into(),
+                paper_kind: "xuan_semi".into(),
+                ink_glue: "youyan".into(),
+                water_load: 0.46,
+                tip_ink: 0.92,
+                belly_ink: 0.68,
+            },
+            style_brief: vec![
+                "取法：平正端稳、重心居中，适合作为临摹与风格变换基准".into(),
+                "笔法：藏锋起笔、中锋行笔、顿笔折角、回锋收笔".into(),
+                "结字：横画微右上扛肩（+3.8°），主笔适度伸展".into(),
+            ],
+        },
+    }
+}
+
+/// 列出全部内置名家与五体基线 DNA 画像。
+pub fn list_master_style_dnas() -> Vec<MasterStyleDNA> {
+    [
+        ("kaishu", Some("yanti")),
+        ("kaishu", Some("outi")),
+        ("kaishu", Some("shoujin")),
+        ("xingshu", Some("erwang")),
+        ("xingshu", Some("wangduo")),
+        ("caoshu", Some("kuangcao")),
+        ("lishu", Some("zheng_banqiao")),
+        ("kaishu", None),
+        ("lishu", None),
+        ("zhuanshu", None),
+    ]
+    .into_iter()
+    .map(|(s, m)| resolve_master_style_dna(s, m))
+    .collect()
+}
+
+/// 笔画语义类型（自动从骨架折线几何识别）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrokeKind {
+    Heng,
+    Shu,
+    Pie,
+    Na,
+    Dian,
+    Ti,
+    Zhe,
+    Gou,
+    Wan,
+}
+
+impl StrokeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Heng => "heng",
+            Self::Shu => "shu",
+            Self::Pie => "pie",
+            Self::Na => "na",
+            Self::Dian => "dian",
+            Self::Ti => "ti",
+            Self::Zhe => "zhe",
+            Self::Gou => "gou",
+            Self::Wan => "wan",
+        }
+    }
+}
+
+/// 自动识别单条归一化骨架折线的笔画语义。
+pub fn classify_stroke(pts: &[[f32; 2]]) -> StrokeKind {
+    if pts.len() < 2 {
+        return StrokeKind::Dian;
+    }
+    let mut total_len = 0.0f32;
+    let mut sharp_turns = 0usize;
+    let mut last_turn_deg = 0.0f32;
+    let mut max_turn_deg = 0.0f32;
+    for i in 1..pts.len() {
+        let dx = pts[i][0] - pts[i - 1][0];
+        let dy = pts[i][1] - pts[i - 1][1];
+        total_len += (dx * dx + dy * dy).sqrt();
+    }
+    for i in 1..pts.len().saturating_sub(1) {
+        let ax = pts[i][0] - pts[i - 1][0];
+        let ay = pts[i][1] - pts[i - 1][1];
+        let bx = pts[i + 1][0] - pts[i][0];
+        let by = pts[i + 1][1] - pts[i][1];
+        let la = (ax * ax + ay * ay).sqrt();
+        let lb = (bx * bx + by * by).sqrt();
+        if la > 0.015 && lb > 0.015 {
+            let dot = ((ax * bx + ay * by) / (la * lb)).clamp(-1.0, 1.0);
+            let deg = dot.acos().to_degrees();
+            if deg > max_turn_deg {
+                max_turn_deg = deg;
+            }
+            if deg > 48.0 {
+                sharp_turns += 1;
+                last_turn_deg = deg;
+            }
+        }
+    }
+
+    let first = pts[0];
+    let last = pts[pts.len() - 1];
+    let dx = last[0] - first[0];
+    let dy = last[1] - first[1];
+    let chord = (dx * dx + dy * dy).sqrt();
+
+    if total_len < 0.16 {
+        return if dy < -0.02 && dx > 0.04 {
+            StrokeKind::Ti
+        } else {
+            StrokeKind::Dian
+        };
+    }
+
+    // 检查末尾短钩（如竖钩/横折钩）
+    if pts.len() >= 3 {
+        let tail_dx = pts[pts.len() - 1][0] - pts[pts.len() - 2][0];
+        let tail_dy = pts[pts.len() - 1][1] - pts[pts.len() - 2][1];
+        let tail_len = (tail_dx * tail_dx + tail_dy * tail_dy).sqrt();
+        if last_turn_deg > 75.0 && tail_len < total_len * 0.34 && tail_dy <= 0.04 {
+            if sharp_turns >= 2 {
+                return StrokeKind::Zhe;
+            }
+            return StrokeKind::Gou;
+        }
+    }
+
+    if sharp_turns >= 1 && max_turn_deg > 58.0 {
+        return if chord < total_len * 0.72 && dy > 0.15 {
+            StrokeKind::Wan
+        } else {
+            StrokeKind::Zhe
+        };
+    }
+
+    let angle_deg = dy.atan2(dx).to_degrees(); // Y-down: 0=右, 90=下, 135=左下, 45=右下, -30=右上
+    if (-38.0..=-8.0).contains(&angle_deg) && dx > 0.06 {
+        StrokeKind::Ti
+    } else if (-22.0..=22.0).contains(&angle_deg) && dx > 0.08 {
+        StrokeKind::Heng
+    } else if (68.0..=112.0).contains(&angle_deg) && dy > 0.08 {
+        StrokeKind::Shu
+    } else if (112.0..=168.0).contains(&angle_deg) {
+        StrokeKind::Pie
+    } else if (22.0..=68.0).contains(&angle_deg) {
+        StrokeKind::Na
+    } else if total_len < 0.24 {
+        StrokeKind::Dian
+    } else {
+        StrokeKind::Wan
+    }
+}
+
+/// 6-DoF 3D 毛笔运动轨迹采样点（可直接映射到 `brush_stroke` 渲染）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlannedStrokePoint {
+    pub x: f32,
+    pub y: f32,
+    /// 提按高度：`0.0` 笔腹重按贴纸，`0.2..0.6` 常规行笔，`1.0` 提笔离纸空中移位
+    pub z: f32,
+    /// 下压力度 `0.0..=1.0`（空中移位时为 `0.0`）
+    pub pressure: f32,
+    /// 笔杆倾角 X（`-1.0..=1.0`）
+    pub tilt_x: f32,
+    /// 笔杆倾角 Y（`-1.0..=1.0`）
+    pub tilt_y: f32,
+    /// 笔杆自转/转锋角（度）
+    pub roll_deg: f32,
+    /// 瞬时行笔速度（px/s）
+    pub speed_px_s: f32,
+    /// 该点顿笔/驻锋停顿时间（ms）
+    pub dwell_ms: f32,
+    /// 从整篇起笔算起的累计物理时间戳（ms）
+    pub time_ms: f32,
+}
+
+/// 单条规划笔画（含语义、笔法、3D 轨迹与可选空中移位）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlannedStroke {
+    pub stroke_index: usize,
+    pub kind: StrokeKind,
+    pub is_primary: bool,
+    pub entry_style: String,
+    pub exit_style: String,
+    pub edge_mode: String,
+    pub corner_style: String,
+    pub brush_size_px: f32,
+    pub qiansi_from_prev: bool,
+    pub duration_ms: f32,
+    pub recommended_pressure_curve: String,
+    pub recommended_speed_curve: String,
+    pub points: Vec<PlannedStrokePoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub airborne_to_next: Vec<PlannedStrokePoint>,
+}
+
+/// 单字规划结果。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlannedHanziChar {
+    pub char: String,
+    pub char_index: usize,
+    pub col: usize,
+    pub row: usize,
+    /// `[x, y, w, h]`（画布像素坐标）
+    pub box_rect: [f32; 4],
+    pub dip_before: bool,
+    pub zhuang_ku_phase: String,
+    pub stroke_count: usize,
+    pub strokes: Vec<PlannedStroke>,
+}
+
+/// 书法 3D 骨架规划请求。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PlanCalligraphyStrokesRequest {
+    pub text: String,
+    /// 书体：`kaishu` | `xingshu` | `caoshu` | `lishu` | `zhuanshu`
+    #[serde(default = "default_script")]
+    pub script: String,
+    /// 可选名家：`yanti` | `outi` | `erwang` | `shoujin` | `wangduo` | `kuangcao` | `zheng_banqiao`
+    #[serde(default)]
+    pub master: Option<String>,
+    /// 临摹模式：`slow_form`（慢临抓形）| `fast_momentum`（快临抓势）
+    #[serde(default)]
+    pub practice_mode: Option<String>,
+    /// 独立材料覆写（仅改笔墨纸工具，不改名家个人习惯 DNA）
+    #[serde(default)]
+    pub material_override: Option<MaterialRig>,
+    #[serde(default = "default_canvas_w")]
+    pub canvas_w: f32,
+    #[serde(default = "default_canvas_h")]
+    pub canvas_h: f32,
+    /// 排版方向：`vertical_rtl`（默认传统竖排自右向左）| `horizontal_ltr`（横排）| `single_char`（单字居中）
+    #[serde(default)]
+    pub layout_mode: Option<String>,
+    /// 传统形制：`scroll` | `doufang` | `hengpi` | `fan` | `album`
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub char_size_px: Option<f32>,
+    #[serde(default)]
+    pub origin_x: Option<f32>,
+    #[serde(default)]
+    pub origin_y: Option<f32>,
+    #[serde(default)]
+    pub include_airborne: bool,
+    #[serde(default)]
+    pub sample_step_px: Option<f32>,
+    #[serde(default = "default_seed")]
+    pub seed: u64,
+}
+
+fn default_script() -> String {
+    "kaishu".into()
+}
+fn default_canvas_w() -> f32 {
+    1024.0
+}
+fn default_canvas_h() -> f32 {
+    1024.0
+}
+fn default_seed() -> u64 {
+    42
+}
+
+/// 整段汉字 3D 骨架与轨迹规划结果。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CalligraphyStrokePlan {
+    pub script: String,
+    pub master: String,
+    pub practice_mode: String,
+    pub style_brief: Vec<String>,
+    pub master_dna: MasterStyleDNA,
+    pub material: MaterialRig,
+    pub total_chars: usize,
+    pub total_strokes: usize,
+    pub total_duration_ms: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_chars: Vec<String>,
+    pub characters: Vec<PlannedHanziChar>,
+}
+
+fn polyline_length(pts: &[[f32; 2]]) -> f32 {
+    let mut len = 0.0f32;
+    for i in 1..pts.len() {
+        let dx = pts[i][0] - pts[i - 1][0];
+        let dy = pts[i][1] - pts[i - 1][1];
+        len += (dx * dx + dy * dy).sqrt();
+    }
+    len
+}
+
+fn resample_polyline_2d(pts: &[[f32; 2]], step: f32) -> Vec<[f32; 2]> {
+    if pts.len() < 2 {
+        return pts.to_vec();
+    }
+    let total = polyline_length(pts);
+    if total < 1e-4 {
+        return vec![pts[0], pts[pts.len() - 1]];
+    }
+    let n_segs = ((total / step.max(1.0)).ceil() as usize).clamp(3, 64);
+    let seg_len = total / n_segs as f32;
+    let mut out = Vec::with_capacity(n_segs + 1);
+    out.push(pts[0]);
+
+    let mut cur_idx = 0usize;
+    let mut accum = 0.0f32;
+    for k in 1..n_segs {
+        let target = k as f32 * seg_len;
+        while cur_idx + 1 < pts.len() {
+            let a = pts[cur_idx];
+            let b = pts[cur_idx + 1];
+            let dl = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+            if accum + dl >= target || cur_idx + 2 == pts.len() {
+                let t = if dl > 1e-5 {
+                    ((target - accum) / dl).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+                break;
+            }
+            accum += dl;
+            cur_idx += 1;
+        }
+    }
+    out.push(pts[pts.len() - 1]);
+    out
+}
+
+/// 折角平滑（小篆圆转 / 行草使转）。
+fn chaikin_round(pts: &[[f32; 2]], iterations: usize) -> Vec<[f32; 2]> {
+    let mut cur = pts.to_vec();
+    for _ in 0..iterations {
+        if cur.len() < 3 {
+            break;
+        }
+        let mut next = Vec::with_capacity(cur.len() * 2);
+        next.push(cur[0]);
+        for i in 0..cur.len() - 1 {
+            let a = cur[i];
+            let b = cur[i + 1];
+            next.push([a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25]);
+            next.push([a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]);
+        }
+        next.push(cur[cur.len() - 1]);
+        cur = next;
+    }
+    cur
+}
+
+/// 按名家 DNA 与五体规律对单字所有归一化骨架做 2D 结字与点画形变。
+fn morph_character_strokes(
+    raw_strokes: &[Vec<[f32; 2]>],
+    kinds: &[StrokeKind],
+    primary_idx: usize,
+    dna: &MasterStyleDNA,
+    script: &str,
+) -> Vec<Vec<[f32; 2]>> {
+    let palace = dna.temperament.palace_tension.clamp(-1.0, 1.0);
+    let cg_shift_y = dna.temperament.center_of_gravity_y - 0.50;
+    let slant_rad = dna.temperament.axis_slant_deg.to_radians();
+    let tilt_rad = dna.stroke_metrics.heng_tilt_deg.to_radians();
+    let aspect = dna.structure.aspect_ratio.clamp(0.68, 1.42);
+    // 归一化字框内保持高宽比表现：aspect > 1 时略收窄 X，aspect < 1 时略压扁 Y
+    let (scale_x, scale_y) = if aspect >= 1.0 {
+        ((1.0 / aspect.sqrt()).clamp(0.76, 1.0), 1.0)
+    } else {
+        (1.0, aspect.sqrt().clamp(0.74, 1.0))
+    };
+
+    let mut out = Vec::with_capacity(raw_strokes.len());
+    for (si, stroke) in raw_strokes.iter().enumerate() {
+        let kind = kinds[si];
+        let is_primary = si == primary_idx;
+        let mut pts = stroke.clone();
+
+        // 1. 先做全字中宫松紧（palace_tension）、重心偏移、欹侧、高宽比、左右收放与上下错位
+        let mut cx = 0.0f32;
+        for p in &pts {
+            cx += p[0];
+        }
+        cx /= pts.len().max(1) as f32;
+
+        for p in &mut pts {
+            let mut dx = p[0] - 0.5;
+            let mut dy = p[1] - 0.5;
+            let r = (dx * dx + dy * dy).sqrt();
+            // 中宫紧收（palace < 0）向字心收敛，外拓（palace > 0）向外微撑
+            let radial = 1.0 + palace * 0.14 * (0.45 + r);
+            dx *= radial * scale_x;
+            dy *= radial * scale_y;
+            // 左右结构左收右放
+            if dx < 0.0 {
+                dx *= 1.0 - dna.structure.lr_balance * 0.35;
+            } else {
+                dx *= 1.0 + dna.structure.lr_balance * 0.28;
+            }
+            // 上下结构水平错位（王铎/郑板桥）
+            dx += dna.structure.tb_stagger_x * (dy * 1.4);
+            // 整字欹侧
+            let rx = dx * slant_rad.cos() - dy * slant_rad.sin() * 0.35;
+            let ry = dy + dx * (-slant_rad.sin() * 0.25);
+            p[0] = (0.5 + rx).clamp(0.03, 0.97);
+            p[1] = (0.5 + ry + cg_shift_y * 0.55).clamp(0.03, 0.97);
+        }
+
+        // 2. 点画特征形变：横扛肩、竖微弧、撇弧度、主笔夸张伸展、副笔简化收敛
+        let stretch = if is_primary {
+            dna.stroke_metrics.primary_stretch
+        } else {
+            dna.stroke_metrics.secondary_simplify
+        };
+        if (stretch - 1.0).abs() > 1e-3 && pts.len() >= 2 {
+            let mut scx = 0.0f32;
+            let mut scy = 0.0f32;
+            for p in &pts {
+                scx += p[0];
+                scy += p[1];
+            }
+            scx /= pts.len() as f32;
+            scy /= pts.len() as f32;
+            for p in &mut pts {
+                p[0] = (scx + (p[0] - scx) * stretch).clamp(0.02, 0.98);
+                p[1] = (scy + (p[1] - scy) * (1.0 + (stretch - 1.0) * 0.55)).clamp(0.02, 0.98);
+            }
+        }
+
+        match kind {
+            StrokeKind::Heng => {
+                // 横画扛肩（正角向右上扬，Y 减小）
+                let x0 = pts[0][0];
+                let y0 = pts[0][1];
+                let span = (pts[pts.len() - 1][0] - x0).max(0.05);
+                let denom = (pts.len() - 1).max(1) as f32;
+                for (i, p) in pts.iter_mut().enumerate() {
+                    let t = i as f32 / denom;
+                    let lift = (p[0] - x0) * (-tilt_rad.tan());
+                    let mut y = p[1] + lift;
+                    // 隶书主横“一波三折”燕尾波磔
+                    if script == "lishu" && is_primary {
+                        let wave = (t * core::f32::consts::PI).sin() * 0.022
+                            - ((t - 0.78).max(0.0) / 0.22).powi(2)
+                                * 0.038
+                                * dna.brushwork.signature_moves.na_wave_exaggeration;
+                        y += wave * (span / 0.6).clamp(0.5, 1.3);
+                    }
+                    let _ = y0;
+                    p[1] = y.clamp(0.02, 0.98);
+                }
+            }
+            StrokeKind::Shu => {
+                // 竖画相向（颜）或相背（欧）微弧
+                let side = if cx < 0.5 { -1.0f32 } else { 1.0f32 };
+                let bow = dna.stroke_metrics.shu_bow_curvature * 0.036;
+                let denom = (pts.len() - 1).max(1) as f32;
+                for (i, p) in pts.iter_mut().enumerate() {
+                    let t = i as f32 / denom;
+                    let arch = (t * core::f32::consts::PI).sin();
+                    p[0] = (p[0] + side * bow * arch).clamp(0.02, 0.98);
+                }
+            }
+            StrokeKind::Pie => {
+                let curv = dna.brushwork.signature_moves.pie_curvature * 0.035;
+                let denom = (pts.len() - 1).max(1) as f32;
+                for (i, p) in pts.iter_mut().enumerate() {
+                    let t = i as f32 / denom;
+                    let arch = (t * core::f32::consts::PI).sin();
+                    p[0] = (p[0] + curv * arch).clamp(0.02, 0.98);
+                }
+            }
+            StrokeKind::Na
+                if is_primary || dna.brushwork.signature_moves.na_wave_exaggeration > 0.5 =>
+            {
+                let wave_amp = dna.brushwork.signature_moves.na_wave_exaggeration * 0.032;
+                let last_i = pts.len() - 1;
+                pts[last_i][0] = (pts[last_i][0] + wave_amp * 0.9).clamp(0.02, 0.98);
+                pts[last_i][1] = (pts[last_i][1] - wave_amp * 0.45).clamp(0.02, 0.98);
+            }
+            _ => {}
+        }
+
+        // 3. 五体风格几何特化
+        if script == "zhuanshu" {
+            pts = chaikin_round(&pts, 2);
+        } else if script == "caoshu" {
+            pts = chaikin_round(&pts, 1);
+            // 草书副笔简省化弧
+            if !is_primary && pts.len() > 4 {
+                let mid = pts[pts.len() / 2];
+                pts = vec![pts[0], mid, pts[pts.len() - 1]];
+            }
+        } else if script == "xingshu" && pts.len() >= 3 {
+            pts = chaikin_round(&pts, 1);
+        }
+
+        out.push(pts);
+    }
+    out
+}
+
+/// 将 2D 像素折线提升为 6-DoF 3D 运动轨迹（包含起收顿按、转折停顿、提按力度、自转角与物理时间戳）。
+#[allow(clippy::too_many_arguments)]
+fn synthesize_3d_stroke(
+    pts_px: &[[f32; 2]],
+    kind: StrokeKind,
+    is_primary: bool,
+    dna: &MasterStyleDNA,
+    practice_mode: &str,
+    char_size_px: f32,
+    sample_step_px: f32,
+    start_time_ms: f32,
+) -> (Vec<PlannedStrokePoint>, f32) {
+    let dense = resample_polyline_2d(pts_px, sample_step_px);
+    let n = dense.len().max(2);
+    let is_slow_form = practice_mode == "slow_form";
+    let tempo = dna.brushwork.tempo_scale * if is_slow_form { 0.65 } else { 1.28 };
+    let pause_mul = dna.brushwork.pause_emphasis * if is_slow_form { 1.35 } else { 0.72 };
+    let amp = dna.brushwork.press_lift_amp;
+
+    // 基准行笔速度（px/s）
+    let base_speed = (char_size_px * 1.45 * tempo).clamp(45.0, 950.0);
+    let base_press = match kind {
+        StrokeKind::Heng => 0.56 * dna.stroke_metrics.heng_weight,
+        StrokeKind::Shu => 0.60 * dna.stroke_metrics.shu_weight,
+        StrokeKind::Dian => 0.72,
+        StrokeKind::Na => 0.64,
+        StrokeKind::Pie | StrokeKind::Ti => 0.52,
+        _ => 0.58,
+    }
+    .clamp(0.28, 0.92);
+
+    let mut out = Vec::with_capacity(n);
+    let mut t_ms = start_time_ms;
+    let is_cefeng = dna.brushwork.default_edge == "cefeng";
+    let is_jiaofeng = dna.brushwork.default_edge == "jiaofeng";
+
+    for i in 0..n {
+        let u = i as f32 / (n - 1) as f32;
+        let p = dense[i];
+
+        // 局部切线与转折角检测
+        let (tx, ty) = if i + 1 < n {
+            let dx = dense[i + 1][0] - p[0];
+            let dy = dense[i + 1][1] - p[1];
+            let l = (dx * dx + dy * dy).sqrt().max(1e-4);
+            (dx / l, dy / l)
+        } else {
+            let dx = p[0] - dense[i - 1][0];
+            let dy = p[1] - dense[i - 1][1];
+            let l = (dx * dx + dy * dy).sqrt().max(1e-4);
+            (dx / l, dy / l)
+        };
+
+        let mut corner_strength = 0.0f32;
+        if i > 0 && i + 1 < n {
+            let ax = p[0] - dense[i - 1][0];
+            let ay = p[1] - dense[i - 1][1];
+            let bx = dense[i + 1][0] - p[0];
+            let by = dense[i + 1][1] - p[1];
+            let la = (ax * ax + ay * ay).sqrt().max(1e-4);
+            let lb = (bx * bx + by * by).sqrt().max(1e-4);
+            let dot = ((ax * bx + ay * by) / (la * lb)).clamp(-1.0, 1.0);
+            let deg = dot.acos().to_degrees();
+            if deg > 28.0 {
+                corner_strength = ((deg - 28.0) / 72.0).clamp(0.0, 1.0);
+            }
+        }
+
+        // 按笔画语义与名家 DNA 调制压力包络
+        let mut pressure = base_press;
+        let mut dwell_ms = 0.0f32;
+        let speed_mul;
+
+        if i == 0 {
+            // 起笔：藏锋逆入顿按重、停顿久；露锋切入略轻快
+            let entry_boost = if dna.brushwork.default_entry == "cangfeng" {
+                0.24
+            } else {
+                0.10 + dna.brushwork.signature_moves.heng_entry_hook * 0.14
+            };
+            pressure = (base_press + entry_boost * amp).clamp(0.20, 1.0);
+            dwell_ms = (42.0 + 38.0 * dna.brushwork.signature_moves.heng_entry_hook) * pause_mul;
+            speed_mul = 0.35;
+        } else if i == n - 1 {
+            // 收笔：撇/提/出锋轻提收尖，顿收/回锋/燕尾重按驻锋
+            match kind {
+                StrokeKind::Pie | StrokeKind::Ti => {
+                    pressure = (base_press * 0.30).clamp(0.10, 0.35);
+                    speed_mul = 1.45;
+                    dwell_ms = 4.0 * pause_mul;
+                }
+                StrokeKind::Na => {
+                    pressure = (base_press
+                        + 0.26 * dna.brushwork.signature_moves.na_wave_exaggeration)
+                        .clamp(0.45, 1.0);
+                    speed_mul = 0.72;
+                    dwell_ms = 36.0 * pause_mul;
+                }
+                _ if dna.brushwork.default_exit == "chufeng" => {
+                    pressure = (base_press * 0.42).clamp(0.14, 0.50);
+                    speed_mul = 1.32;
+                    dwell_ms = 8.0 * pause_mul;
+                }
+                _ => {
+                    pressure = (base_press + 0.22 * amp).clamp(0.35, 1.0);
+                    speed_mul = 0.38;
+                    dwell_ms = 46.0 * pause_mul;
+                }
+            }
+        } else {
+            // 中段：瘦金/欧体中段略提细劲，捺画渐按，转折处提按顿挫
+            let mid_lift = (u * core::f32::consts::PI).sin();
+            if dna.id == "shoujin" {
+                pressure *= 1.0 - 0.38 * mid_lift;
+            } else if kind == StrokeKind::Na {
+                pressure *= 0.72 + 0.52 * u;
+            } else {
+                pressure *= 1.0 - 0.12 * amp * mid_lift;
+            }
+            if is_primary {
+                pressure = (pressure * 1.08).clamp(0.15, 1.0);
+            }
+            if corner_strength > 0.05 {
+                pressure = (pressure + 0.26 * corner_strength * amp).clamp(0.18, 1.0);
+                dwell_ms = (55.0 * corner_strength) * pause_mul;
+                speed_mul = (1.0 - 0.65 * corner_strength).clamp(0.28, 1.0);
+            } else {
+                speed_mul = 0.90 + 0.32 * mid_lift;
+            }
+        }
+
+        // 推进物理时间
+        if i > 0 {
+            let dist = ((p[0] - dense[i - 1][0]).powi(2) + (p[1] - dense[i - 1][1]).powi(2)).sqrt();
+            let seg_speed = (base_speed * speed_mul).max(20.0);
+            t_ms += (dist / seg_speed) * 1000.0;
+        }
+        t_ms += dwell_ms;
+
+        // Z 高度与压力反相关（0.0=最重贴纸，0.85=极轻提锋）
+        let z = (1.0 - pressure * 0.88).clamp(0.05, 0.92);
+        let tangent_deg = ty.atan2(tx).to_degrees();
+        let (tilt_x, tilt_y) = if is_cefeng {
+            (
+                (tx * 0.35 - ty * 0.28).clamp(-1.0, 1.0),
+                (ty * 0.35 + tx * 0.28).clamp(-1.0, 1.0),
+            )
+        } else {
+            ((tx * 0.14).clamp(-1.0, 1.0), (ty * 0.14).clamp(-1.0, 1.0))
+        };
+        let roll_deg = if is_jiaofeng {
+            (tangent_deg + u * 54.0) % 360.0
+        } else if corner_strength > 0.2 {
+            (tangent_deg + 35.0 * corner_strength) % 360.0
+        } else {
+            tangent_deg
+        };
+
+        out.push(PlannedStrokePoint {
+            x: (p[0] * 100.0).round() / 100.0,
+            y: (p[1] * 100.0).round() / 100.0,
+            z: (z * 1000.0).round() / 1000.0,
+            pressure: (pressure * 1000.0).round() / 1000.0,
+            tilt_x: (tilt_x * 1000.0).round() / 1000.0,
+            tilt_y: (tilt_y * 1000.0).round() / 1000.0,
+            roll_deg: (roll_deg * 10.0).round() / 10.0,
+            speed_px_s: (base_speed * speed_mul * 10.0).round() / 10.0,
+            dwell_ms: (dwell_ms * 10.0).round() / 10.0,
+            time_ms: (t_ms * 10.0).round() / 10.0,
+        });
+    }
+
+    (out, t_ms)
+}
+
+/// 生成相邻两笔之间的提笔空中移位轨迹（`z: 0.2 -> 1.0 -> 0.2`, `pressure = 0.0`）。
+fn synthesize_airborne_arc(
+    from: &PlannedStrokePoint,
+    to: &PlannedStrokePoint,
+    start_time_ms: f32,
+) -> (Vec<PlannedStrokePoint>, f32) {
+    let dx = to.x - from.x;
+    let dy = to.y - from.y;
+    let dist = (dx * dx + dy * dy).sqrt();
+    let travel_ms = (dist / 420.0 * 1000.0).clamp(35.0, 260.0);
+    let steps = 4usize;
+    let mut pts = Vec::with_capacity(steps);
+    for k in 1..=steps {
+        let u = k as f32 / (steps + 1) as f32;
+        let z = 0.35 + 0.65 * (u * core::f32::consts::PI).sin();
+        pts.push(PlannedStrokePoint {
+            x: ((from.x + dx * u) * 100.0).round() / 100.0,
+            y: ((from.y + dy * u) * 100.0).round() / 100.0,
+            z: (z * 1000.0).round() / 1000.0,
+            pressure: 0.0,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            roll_deg: from.roll_deg,
+            speed_px_s: 420.0,
+            dwell_ms: 0.0,
+            time_ms: ((start_time_ms + travel_ms * u) * 10.0).round() / 10.0,
+        });
+    }
+    (pts, start_time_ms + travel_ms)
+}
+
+/// 规划单字或整段汉字的 3D 书写骨架、笔画顺序、提按/速度曲线与名家风格轨迹。
+pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> CalligraphyStrokePlan {
+    let dna = resolve_master_style_dna(&req.script, req.master.as_deref());
+    let script = if req.script.trim().is_empty() {
+        dna.script.clone()
+    } else {
+        req.script.trim().to_ascii_lowercase()
+    };
+    let material = req
+        .material_override
+        .clone()
+        .unwrap_or_else(|| dna.default_material.clone());
+    let practice_mode = match req.practice_mode.as_deref() {
+        Some("fast_momentum") | Some("fast") | Some("momentum") => "fast_momentum".to_string(),
+        _ => "slow_form".to_string(),
+    };
+
+    let layout_mode = req
+        .layout_mode
+        .as_deref()
+        .unwrap_or("vertical_rtl")
+        .to_ascii_lowercase();
+
+    // 1. 构建每字章法位置框（复用 `layout_calligraphy_sheet` + `plan_calligraphy_dip_schedule`）
+    let char_boxes: Vec<CalligraphyCharBox> = if layout_mode == "single_char" {
+        let first_ch = req.text.chars().find(|c| !c.is_whitespace());
+        if let Some(ch) = first_ch {
+            let sz = req
+                .char_size_px
+                .unwrap_or_else(|| req.canvas_w.min(req.canvas_h) * 0.68)
+                .clamp(24.0, req.canvas_w.min(req.canvas_h));
+            let x = req.origin_x.unwrap_or((req.canvas_w - sz) * 0.5);
+            let y = req.origin_y.unwrap_or((req.canvas_h - sz) * 0.5);
+            vec![CalligraphyCharBox {
+                char: ch.to_string(),
+                col: 0,
+                row: 0,
+                x,
+                y,
+                w: sz,
+                h: sz,
+                scale: 1.0,
+                x_sway_px: 0.0,
+                zhuang_ku_phase: "rich_nong".into(),
+                dip_before: true,
+                angle_deg: 0.0,
+                group_id: 0,
+            }]
+        } else {
+            Vec::new()
+        }
+    } else if layout_mode == "horizontal_ltr" {
+        let chars: Vec<char> = req.text.chars().filter(|c| !c.is_whitespace()).collect();
+        let n = chars.len().max(1);
+        let margin = req.canvas_w * 0.08;
+        let auto_sz = ((req.canvas_w - margin * 2.0) / n as f32).min(req.canvas_h * 0.62);
+        let sz = req.char_size_px.unwrap_or(auto_sz).clamp(24.0, 512.0);
+        let start_x = req.origin_x.unwrap_or(margin);
+        let start_y = req.origin_y.unwrap_or((req.canvas_h - sz) * 0.5);
+        let step_x = sz * 1.08;
+        chars
+            .into_iter()
+            .enumerate()
+            .map(|(i, ch)| CalligraphyCharBox {
+                char: ch.to_string(),
+                col: i,
+                row: 0,
+                x: start_x + i as f32 * step_x,
+                y: start_y,
+                w: sz,
+                h: sz,
+                scale: 1.0,
+                x_sway_px: 0.0,
+                zhuang_ku_phase: "rich_nong".into(),
+                dip_before: i % dna.composition.dip_interval_chars.max(1) as usize == 0,
+                angle_deg: 0.0,
+                group_id: i,
+            })
+            .collect()
+    } else {
+        let cols: Vec<String> = req
+            .text
+            .split('\n')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let columns_text = if cols.is_empty() {
+            vec![req.text.trim().to_string()]
+        } else {
+            cols
+        };
+        let sheet = layout_calligraphy_sheet(&CalligraphySheetRequest {
+            canvas_w: req.canvas_w,
+            canvas_h: req.canvas_h,
+            columns_text,
+            style: dna.id.clone(),
+            margin: None,
+            seed: req.seed,
+            format: req.format.clone(),
+            colophon_text: None,
+            enable_grouping: dna.composition.grouping_enabled,
+        });
+        if let Some(sz_override) = req.char_size_px {
+            sheet
+                .chars
+                .into_iter()
+                .map(|mut b| {
+                    let cx = b.x + b.w * 0.5;
+                    let cy = b.y + b.h * 0.5;
+                    b.w = sz_override * b.scale;
+                    b.h = sz_override * b.scale;
+                    b.x = cx - b.w * 0.5;
+                    b.y = cy - b.h * 0.5;
+                    b
+                })
+                .collect()
+        } else {
+            sheet.chars
+        }
+    };
+
+    let preset = CalligraphyPreset::for_style(&dna.id);
+    let base_sz = char_boxes.first().map(|b| b.w.max(b.h)).unwrap_or(120.0);
+    let dip_plans = plan_calligraphy_dip_schedule(&char_boxes, &preset, base_sz, req.seed);
+
+    let mut missing_chars = Vec::new();
+    let mut planned_chars = Vec::with_capacity(char_boxes.len());
+    let mut total_strokes = 0usize;
+    let mut cursor_time_ms = 0.0f32;
+
+    for (ci, cbox) in char_boxes.iter().enumerate() {
+        let Some(ch) = cbox.char.chars().next() else {
+            continue;
+        };
+        let Some(raw_medians) = lookup_hanzi_medians(ch) else {
+            missing_chars.push(ch.to_string());
+            continue;
+        };
+
+        let kinds: Vec<StrokeKind> = raw_medians.iter().map(|s| classify_stroke(s)).collect();
+        // 识别主笔（优先最长捺/长横/主竖/弯钩）
+        let mut primary_idx = 0usize;
+        let mut best_score = -1.0f32;
+        for (si, s) in raw_medians.iter().enumerate() {
+            let base_l = polyline_length(s);
+            let bonus = match kinds[si] {
+                StrokeKind::Na | StrokeKind::Wan => 1.25,
+                StrokeKind::Heng | StrokeKind::Shu => 1.10,
+                _ => 0.90,
+            };
+            let sc = base_l * bonus;
+            if sc > best_score {
+                best_score = sc;
+                primary_idx = si;
+            }
+        }
+
+        let morphed = morph_character_strokes(&raw_medians, &kinds, primary_idx, &dna, &script);
+        let char_sz = cbox.w.max(cbox.h).max(24.0);
+        let step_px = req
+            .sample_step_px
+            .unwrap_or_else(|| (char_sz / 14.0).clamp(3.0, 18.0));
+        let base_brush_px = (char_sz * 0.088).clamp(3.5, 42.0);
+
+        let mut planned_strokes: Vec<PlannedStroke> = Vec::with_capacity(morphed.len());
+        for (si, norm_pts) in morphed.iter().enumerate() {
+            let kind = kinds[si];
+            let is_primary = si == primary_idx;
+            let pts_px: Vec<[f32; 2]> = norm_pts
+                .iter()
+                .map(|p| [cbox.x + p[0] * cbox.w, cbox.y + p[1] * cbox.h])
+                .collect();
+
+            let stroke_start = cursor_time_ms;
+            let (pts_3d, stroke_end) = synthesize_3d_stroke(
+                &pts_px,
+                kind,
+                is_primary,
+                &dna,
+                &practice_mode,
+                char_sz,
+                step_px,
+                stroke_start,
+            );
+            cursor_time_ms = stroke_end;
+
+            let weight_mul = match kind {
+                StrokeKind::Heng => dna.stroke_metrics.heng_weight,
+                StrokeKind::Shu => dna.stroke_metrics.shu_weight,
+                StrokeKind::Dian => 1.08,
+                _ => 1.0,
+            };
+            let brush_size_px =
+                ((base_brush_px * weight_mul * if is_primary { 1.12 } else { 0.96 }) * 10.0)
+                    .round()
+                    / 10.0;
+
+            let (p_curve, s_curve) = match kind {
+                StrokeKind::Heng => ("dun_ti_dun", "slow_fast_slow"),
+                StrokeKind::Pie | StrokeKind::Ti => ("heavy_to_light", "accelerate"),
+                StrokeKind::Na => ("light_to_heavy", "slow_heavy_end"),
+                _ if script == "zhuanshu" => ("flat", "steady"),
+                _ => ("dun_ti_dun", "slow_fast_slow"),
+            };
+
+            let exit_style = match kind {
+                StrokeKind::Pie | StrokeKind::Ti => "chufeng".to_string(),
+                StrokeKind::Na if script == "lishu" || dna.brushwork.default_exit == "yanwei" => {
+                    "yanwei".to_string()
+                }
+                _ => dna.brushwork.default_exit.clone(),
+            };
+
+            let qiansi_from_prev = si > 0 && dna.brushwork.ligature_tendency >= 0.55;
+
+            planned_strokes.push(PlannedStroke {
+                stroke_index: si,
+                kind,
+                is_primary,
+                entry_style: dna.brushwork.default_entry.clone(),
+                exit_style,
+                edge_mode: dna.brushwork.default_edge.clone(),
+                corner_style: dna.brushwork.corner_style.clone(),
+                brush_size_px,
+                qiansi_from_prev,
+                duration_ms: ((stroke_end - stroke_start) * 10.0).round() / 10.0,
+                recommended_pressure_curve: p_curve.into(),
+                recommended_speed_curve: s_curve.into(),
+                points: pts_3d,
+                airborne_to_next: Vec::new(),
+            });
+        }
+
+        if req.include_airborne && planned_strokes.len() >= 2 {
+            for si in 0..planned_strokes.len() - 1 {
+                let last_pt = planned_strokes[si].points.last().cloned();
+                let next_pt = planned_strokes[si + 1].points.first().cloned();
+                if let (Some(a), Some(b)) = (last_pt, next_pt) {
+                    let (arc, end_t) = synthesize_airborne_arc(&a, &b, a.time_ms);
+                    planned_strokes[si].airborne_to_next = arc;
+                    cursor_time_ms = cursor_time_ms.max(end_t);
+                }
+            }
+        }
+
+        let dip_info = dip_plans.get(ci);
+        total_strokes += planned_strokes.len();
+        planned_chars.push(PlannedHanziChar {
+            char: ch.to_string(),
+            char_index: ci,
+            col: cbox.col,
+            row: cbox.row,
+            box_rect: [
+                (cbox.x * 10.0).round() / 10.0,
+                (cbox.y * 10.0).round() / 10.0,
+                (cbox.w * 10.0).round() / 10.0,
+                (cbox.h * 10.0).round() / 10.0,
+            ],
+            dip_before: dip_info.map_or(cbox.dip_before, |d| d.dip_before),
+            zhuang_ku_phase: dip_info
+                .map(|d| d.phase.clone())
+                .unwrap_or_else(|| cbox.zhuang_ku_phase.clone()),
+            stroke_count: planned_strokes.len(),
+            strokes: planned_strokes,
+        });
+        // 字间自然换气停顿
+        cursor_time_ms += if practice_mode == "slow_form" {
+            240.0
+        } else {
+            110.0
+        };
+    }
+
+    CalligraphyStrokePlan {
+        script,
+        master: dna.id.clone(),
+        practice_mode,
+        style_brief: dna.style_brief.clone(),
+        master_dna: dna,
+        material,
+        total_chars: planned_chars.len(),
+        total_strokes,
+        total_duration_ms: (cursor_time_ms * 10.0).round() / 10.0,
+        missing_chars,
+        characters: planned_chars,
+    }
+}
+
+/// 临摹四维对比诊断结果（起收笔、转折顿挫、重心与中宫、点画疏密与扛肩）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImitationComparisonReport {
+    pub char: String,
+    pub master: String,
+    /// 起收笔力度与驻锋匹配度 `0..=100`
+    pub entry_exit_score: f32,
+    /// 转折顿挫与折角节奏匹配度 `0..=100`
+    pub corner_turn_score: f32,
+    /// 字心重心与中宫松紧匹配度 `0..=100`
+    pub gravity_palace_score: f32,
+    /// 横斜扛肩与点画比例匹配度 `0..=100`
+    pub stroke_balance_score: f32,
+    /// 综合临摹相似度 `0..=100`
+    pub overall_score: f32,
+    /// 可执行修正建议清单
+    pub diagnostics: Vec<String>,
+}
+
+/// 将 Agent 临摹轨迹与名家标准骨架计划对比，定位偏差属于起收笔、转折、重心还是疏密。
+pub fn compare_stroke_plan(
+    reference: &PlannedHanziChar,
+    attempted_strokes: &[Vec<PlannedStrokePoint>],
+    master_id: &str,
+) -> ImitationComparisonReport {
+    let mut diagnostics = Vec::new();
+    if reference.strokes.is_empty() || attempted_strokes.is_empty() {
+        return ImitationComparisonReport {
+            char: reference.char.clone(),
+            master: master_id.to_string(),
+            entry_exit_score: 0.0,
+            corner_turn_score: 0.0,
+            gravity_palace_score: 0.0,
+            stroke_balance_score: 0.0,
+            overall_score: 0.0,
+            diagnostics: vec!["缺少有效比对笔画".into()],
+        };
+    }
+
+    let n = reference.strokes.len().min(attempted_strokes.len());
+    if attempted_strokes.len() != reference.strokes.len() {
+        diagnostics.push(format!(
+            "笔画数不一致：临摹 {} 笔，标准 {} 笔",
+            attempted_strokes.len(),
+            reference.strokes.len()
+        ));
+    }
+
+    let mut entry_exit_err = 0.0f32;
+    let mut corner_err = 0.0f32;
+    let mut heng_tilt_err_sum = 0.0f32;
+    let mut heng_count = 0usize;
+
+    let mut ref_cx = 0.0f32;
+    let mut ref_cy = 0.0f32;
+    let mut ref_pts = 0usize;
+    let mut att_cx = 0.0f32;
+    let mut att_cy = 0.0f32;
+    let mut att_pts = 0usize;
+
+    for i in 0..n {
+        let rs = &reference.strokes[i];
+        let as_ = &attempted_strokes[i];
+        if rs.points.len() < 2 || as_.len() < 2 {
+            continue;
+        }
+        let r0 = &rs.points[0];
+        let rl = &rs.points[rs.points.len() - 1];
+        let a0 = &as_[0];
+        let al = &as_[as_.len() - 1];
+
+        // 1. 起收笔力度与停顿偏差
+        let p_diff = (r0.pressure - a0.pressure).abs() + (rl.pressure - al.pressure).abs();
+        let d_diff =
+            ((r0.dwell_ms - a0.dwell_ms).abs() + (rl.dwell_ms - al.dwell_ms).abs()) / 120.0;
+        entry_exit_err += (p_diff * 0.65 + d_diff * 0.35).min(1.5);
+
+        // 2. 转折/中段最大顿笔差异
+        let r_max_dwell = rs
+            .points
+            .iter()
+            .skip(1)
+            .take(rs.points.len().saturating_sub(2))
+            .map(|p| p.dwell_ms)
+            .fold(0.0f32, f32::max);
+        let a_max_dwell = as_
+            .iter()
+            .skip(1)
+            .take(as_.len().saturating_sub(2))
+            .map(|p| p.dwell_ms)
+            .fold(0.0f32, f32::max);
+        corner_err += ((r_max_dwell - a_max_dwell).abs() / 80.0).min(1.5);
+
+        // 3. 横画扛肩角度对比
+        if rs.kind == StrokeKind::Heng {
+            let r_ang = (rl.y - r0.y).atan2(rl.x - r0.x).to_degrees();
+            let a_ang = (al.y - a0.y).atan2(al.x - a0.x).to_degrees();
+            heng_tilt_err_sum += (r_ang - a_ang).abs();
+            heng_count += 1;
+        }
+
+        for p in &rs.points {
+            ref_cx += p.x;
+            ref_cy += p.y;
+            ref_pts += 1;
+        }
+        for p in as_ {
+            att_cx += p.x;
+            att_cy += p.y;
+            att_pts += 1;
+        }
+    }
+
+    let box_sz = reference.box_rect[2].max(reference.box_rect[3]).max(1.0);
+    let cg_err_norm = if ref_pts > 0 && att_pts > 0 {
+        ref_cx /= ref_pts as f32;
+        ref_cy /= ref_pts as f32;
+        att_cx /= att_pts as f32;
+        att_cy /= att_pts as f32;
+        ((ref_cx - att_cx).powi(2) + (ref_cy - att_cy).powi(2)).sqrt() / box_sz
+    } else {
+        1.0
+    };
+
+    let nf = n.max(1) as f32;
+    let entry_exit_score = (100.0 * (1.0 - (entry_exit_err / nf) * 0.85)).clamp(0.0, 100.0);
+    let corner_turn_score = (100.0 * (1.0 - (corner_err / nf) * 0.80)).clamp(0.0, 100.0);
+    let gravity_palace_score = (100.0 * (1.0 - cg_err_norm * 3.8)).clamp(0.0, 100.0);
+    let mean_heng_err = if heng_count > 0 {
+        heng_tilt_err_sum / heng_count as f32
+    } else {
+        0.0
+    };
+    let stroke_balance_score = (100.0 * (1.0 - mean_heng_err / 18.0)).clamp(0.0, 100.0);
+    let overall_score = (entry_exit_score * 0.30
+        + corner_turn_score * 0.25
+        + gravity_palace_score * 0.25
+        + stroke_balance_score * 0.20)
+        .clamp(0.0, 100.0);
+
+    if entry_exit_score < 78.0 {
+        diagnostics.push("起收笔偏差较大：请检查起笔藏/露锋按压力度与收笔驻锋停顿".into());
+    }
+    if corner_turn_score < 78.0 {
+        diagnostics.push("转折节奏不足：折角处建议强化提按顿挫与停顿时长".into());
+    }
+    if gravity_palace_score < 80.0 {
+        diagnostics.push(format!(
+            "字心重心偏移约 {:.1}%：请校准中宫松紧与整体重心位置",
+            cg_err_norm * 100.0
+        ));
+    }
+    if heng_count > 0 && mean_heng_err > 3.0 {
+        diagnostics.push(format!(
+            "横画扛肩倾角平均偏差 {:.1}°：请按该名家横斜规律微调",
+            mean_heng_err
+        ));
+    }
+    if diagnostics.is_empty() {
+        diagnostics.push("形神契合度良好：起收、转折、重心与横斜均符合目标名家特征".into());
+    }
+
+    ImitationComparisonReport {
+        char: reference.char.clone(),
+        master: master_id.to_string(),
+        entry_exit_score: (entry_exit_score * 10.0).round() / 10.0,
+        corner_turn_score: (corner_turn_score * 10.0).round() / 10.0,
+        gravity_palace_score: (gravity_palace_score * 10.0).round() / 10.0,
+        stroke_balance_score: (stroke_balance_score * 10.0).round() / 10.0,
+        overall_score: (overall_score * 10.0).round() / 10.0,
+        diagnostics,
+    }
+}

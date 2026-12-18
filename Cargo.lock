@@ -2952,6 +2952,7 @@ dependencies = [
 name = "yanshi-ink-physics"
 version = "0.3.2"
 dependencies = [
+ "flate2",
  "libm",
  "rayon",
  "serde",

@@ -2954,7 +2954,7 @@ fn v48_e2e_at1_timelapse_sync_and_at5_advance_drying() {
         "brush_stroke",
         &json!({
             "layer_id": "L_base",
-            "brush": "maobi-yanghao",
+            "brush": "maobi-yanghao-wash",
             "bristle_physics": true,
             "size": 40.0,
             "color": [0.15, 0.15, 0.17, 1.0],
@@ -3445,7 +3445,7 @@ fn v50_e2e_patina_layout_cun_ca_aged_warmth_and_shui_po_mo() {
             dip_count += 1;
         }
     }
-    assert!(max_sway >= 3.0 && max_sway <= 12.0, "max_sway={max_sway}");
+    assert!((3.0..=12.0).contains(&max_sway), "max_sway={max_sway}");
     assert!(dip_count >= 5, "dip_count={dip_count}");
 
     // 3. AT-1/AT-5b/AT-6/AT-7 MCP integration: brush_stroke + ink_wash_patch with V5.0 params
@@ -3859,4 +3859,106 @@ fn v63_atom_persistence_carryover_replay_and_timelapse_parity() {
         assert_eq!(tl["ok"], json!(true), "v63 timelapse failed: {tl}");
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+}
+
+#[test]
+fn v70_plan_calligraphy_strokes_and_render_hanzi() {
+    let (mut ws, doc_id) = setup_doc(512, 512, json!({"r": 248, "g": 244, "b": 234, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "ink", "name": "Ink", "paper_type": "xuan_semi" }),
+    )
+    .expect("create layer");
+
+    // 1. 规划“永”字颜体 3D 书写骨架
+    let planned = call_tool(
+        &mut ws,
+        &doc_id,
+        "plan_calligraphy_strokes",
+        &json!({
+            "text": "永",
+            "script": "kaishu",
+            "master": "yanti",
+            "practice_mode": "slow_form",
+            "layout_mode": "single_char",
+            "char_size_px": 260.0,
+            "include_airborne": true,
+            "list_masters": true
+        }),
+    )
+    .expect("plan_calligraphy_strokes");
+    assert_eq!(planned["ok"], json!(true));
+    assert!(planned["hanzi_db_count"].as_u64().unwrap() >= 9500);
+    assert!(planned["masters"].as_array().unwrap().len() >= 10);
+    assert_eq!(planned["plan"]["total_chars"], json!(1));
+    let strokes = planned["plan"]["characters"][0]["strokes"]
+        .as_array()
+        .expect("strokes array");
+    assert_eq!(strokes.len(), 5, "'永' should have 5 strokes");
+
+    // 2. 将规划生成的 6-DoF 轨迹直接送入 brush_stroke 落墨渲染
+    let mut total_ink_px = 0u64;
+    for st in strokes {
+        let pts: Vec<Value> = st["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                json!({
+                    "x": p["x"],
+                    "y": p["y"],
+                    "pressure": p["pressure"],
+                    "dwell_ms": p["dwell_ms"],
+                    "time_ms": p["time_ms"],
+                    "roll_deg": p["roll_deg"]
+                })
+            })
+            .collect();
+        let res = call_tool(
+            &mut ws,
+            &doc_id,
+            "brush_stroke",
+            &json!({
+                "layer_id": "ink",
+                "brush": "maobi-yanghao-wash",
+                "size": st["brush_size_px"],
+                "color": [0.08, 0.08, 0.09, 1.0],
+                "points": pts,
+                "wet_ink": { "water": 0.45, "paper_type": "xuan_semi" },
+                "wait_for_render": true
+            }),
+        )
+        .expect("brush_stroke from 3D hanzi plan");
+        total_ink_px += res["ink_footprint_pixels"].as_u64().unwrap_or(0);
+    }
+    assert!(
+        total_ink_px > 400,
+        "rendered '永' should deposit substantial ink pixels, got {total_ink_px}"
+    );
+
+    // 3. 验证 compare_strokes 临摹比对诊断
+    let raw_strokes: Vec<Value> = strokes.iter().map(|s| s["points"].clone()).collect();
+    let cmp = call_tool(
+        &mut ws,
+        &doc_id,
+        "plan_calligraphy_strokes",
+        &json!({
+            "text": "永",
+            "script": "kaishu",
+            "master": "yanti",
+            "practice_mode": "slow_form",
+            "layout_mode": "single_char",
+            "char_size_px": 260.0,
+            "compare_strokes": raw_strokes
+        }),
+    )
+    .expect("compare_strokes");
+    assert_eq!(cmp["ok"], json!(true));
+    assert!(
+        cmp["comparison"]["overall_score"].as_f64().unwrap_or(0.0) >= 99.0,
+        "exact self-comparison should score >= 99: {}",
+        cmp["comparison"]
+    );
 }
