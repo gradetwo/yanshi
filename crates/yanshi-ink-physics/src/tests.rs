@@ -1,3 +1,4 @@
+use crate::bristle3d::InkLoadDirection;
 use std::time::Instant;
 
 use crate::bristle3d::StrokeSamplePoint;
@@ -1239,8 +1240,6 @@ fn v4_3_item4_mineral_granulation_valley_contrast() {
 
 #[test]
 fn v4_3_item5_unified_bristle_lateral_ink_load_direction() {
-    use crate::bristle3d::InkLoadDirection;
-
     let mut world = InkPhysicsWorld::new(4305, 256, 128);
     let pts = line_points(40.0, 64.0, 216.0, 64.0, 0.90, 0.0, 0.0);
     world.apply_stroke(&InkStrokeRequest {
@@ -1265,7 +1264,7 @@ fn v4_3_item5_unified_bristle_lateral_ink_load_direction() {
         exit_style: Default::default(),
         splay_boost: 0.0,
         advection_mode: Default::default(),
-        ink_load_direction: InkLoadDirection::Left,
+        ink_load_direction: crate::bristle3d::InkLoadDirection::Left,
         ..Default::default()
     });
     world.dry_all_layers(30);
@@ -2046,7 +2045,6 @@ fn v4_5_at1_organic_fiber_bitten_edge_no_smooth_vector_cut() {
 #[test]
 fn v4_5_at2_and_at3_four_tier_water_permeability_dilution_and_multizone_edge() {
     use crate::adaptive_evolve_steps;
-    use crate::bristle3d::InkLoadDirection;
 
     // V4.5 AT-2：同一笔刷（maobi-yanghao-wash, width=28px）分别以 water = 0.15 / 0.45 / 0.72 / 0.92
     // 画 4 条平行笔触（自适应 evolve_steps），验证：
@@ -2611,5 +2609,284 @@ fn cal_v4_5_at4_hairline_ligature_zero_breaks_8_connected() {
     assert_eq!(
         components, 1,
         "1.3px 180px S 弯行草游丝牵丝必须保持 1 个完整 8-连通域（0 处断点），实测 {components}"
+    );
+}
+
+#[test]
+fn v4_6_direction1_torsion_realign_speed_dynamics_and_column_rhythm() {
+    use crate::reservoir::{BrushReservoirState, DipInkParams};
+    use crate::rhythm::CalligraphyColumnRhythm;
+
+    // 1. 运笔速度动力学：轻压疾扫（speed_dynamics=0.9）比无速度动力学拉出更明显飞白差异
+    let fast_pts = vec![
+        StrokeSamplePoint {
+            x: 24.0,
+            y: 64.0,
+            pressure: 0.28,
+            width: Some(14.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 224.0,
+            y: 64.0,
+            pressure: 0.25,
+            width: Some(14.0),
+            ..Default::default()
+        },
+    ];
+    let mut w_fast = InkPhysicsWorld::new(4601, 256, 128);
+    w_fast.apply_stroke(&InkStrokeRequest {
+        layer_id: "cal",
+        atom_seq: 1,
+        brush_name: "maobi-shufa",
+        size_px: 14.0,
+        points: &fast_pts,
+        fallback_water: 0.28,
+        evolve_steps: 0,
+        speed_dynamics: 0.90,
+        ..Default::default()
+    });
+    let mut w_plain = InkPhysicsWorld::new(4601, 256, 128);
+    w_plain.apply_stroke(&InkStrokeRequest {
+        layer_id: "cal",
+        atom_seq: 1,
+        brush_name: "maobi-shufa",
+        size_px: 14.0,
+        points: &fast_pts,
+        fallback_water: 0.28,
+        evolve_steps: 0,
+        speed_dynamics: 0.0,
+        ..Default::default()
+    });
+    let rgba_fast = render_layer_rgba(&w_fast, "cal", [248, 244, 236]);
+    let rgba_plain = render_layer_rgba(&w_plain, "cal", [248, 244, 236]);
+    let mean_luma = |rgba: &[u8]| -> f32 {
+        let mut s = 0.0f32;
+        let mut n = 0usize;
+        for y in 56..72usize {
+            for x in 60..196usize {
+                let o = (y * 256 + x) * 4;
+                s += 0.299 * rgba[o] as f32
+                    + 0.587 * rgba[o + 1] as f32
+                    + 0.114 * rgba[o + 2] as f32;
+                n += 1;
+            }
+        }
+        s / n.max(1) as f32
+    };
+    assert!(
+        mean_luma(&rgba_fast) > mean_luma(&rgba_plain) + 4.0,
+        "疾扫轻提开启 speed_dynamics 应比关闭时更显枯飞白透气：fast={:.1}, plain={:.1}",
+        mean_luma(&rgba_fast),
+        mean_luma(&rgba_plain)
+    );
+
+    // 2. 一蘸多字涨枯阶段：saturated_run -> rich_nong -> thirsty_ke -> dry_feibai
+    let mut res = BrushReservoirState::from_dip(&DipInkParams::default());
+    assert_eq!(res.zhuang_ku_phase(), "saturated_run");
+    for _ in 0..80 {
+        res.deplete_step(30.0, 22.0, 0.18);
+    }
+    assert_eq!(res.zhuang_ku_phase(), "dry_feibai");
+
+    // 3. 竖排行气节奏：草书摆幅应大于楷书
+    let sway_caoshu: f32 = (0..8)
+        .map(|i| {
+            CalligraphyColumnRhythm::sample(i, "kuangcao", 64.0, 42)
+                .x_sway_px
+                .abs()
+        })
+        .sum();
+    let sway_kaishu: f32 = (0..8)
+        .map(|i| {
+            CalligraphyColumnRhythm::sample(i, "kaishu", 64.0, 42)
+                .x_sway_px
+                .abs()
+        })
+        .sum();
+    assert!(
+        sway_caoshu > sway_kaishu * 2.5,
+        "狂草行气微摆({sway_caoshu:.2})应显著大于楷书({sway_kaishu:.2})"
+    );
+}
+
+#[test]
+fn v4_6_direction2_sumo_glue_separation_three_zone_color_and_gold_fleck_repel() {
+    use crate::xuan_substrate::{
+        generate_xuan_paper_rgba_with_base, sample_gold_fleck_repel, InkGlueKind, XuanPaperKind,
+    };
+
+    // 1. 宿墨（SuMo）vs 松烟（SongYan）：宿墨在相同高含水下清水外晕半径更大（胶烟分离）
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 128.0,
+            pressure: 0.75,
+            width: Some(16.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 216.0,
+            y: 128.0,
+            pressure: 0.75,
+            width: Some(16.0),
+            ..Default::default()
+        },
+    ];
+    let mut w_sumo = InkPhysicsWorld::new(4602, 256, 256);
+    w_sumo.apply_stroke(&InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 16.0,
+        points: &pts,
+        fallback_water: 0.80,
+        evolve_steps: 10,
+        ink_glue: InkGlueKind::SuMo,
+        ..Default::default()
+    });
+    let mut w_song = InkPhysicsWorld::new(4602, 256, 256);
+    w_song.apply_stroke(&InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 16.0,
+        points: &pts,
+        fallback_water: 0.80,
+        evolve_steps: 10,
+        ink_glue: InkGlueKind::SongYan,
+        ..Default::default()
+    });
+    let count_water_px = |w: &InkPhysicsWorld| -> usize {
+        let l = w.layer("ink").unwrap();
+        let mut c = 0usize;
+        for (_, ft) in l.fluid_tiles.iter() {
+            c += ft.water.iter().filter(|&&x| x > 0.03).count();
+        }
+        c
+    };
+    let sumo_w = count_water_px(&w_sumo);
+    let song_w = count_water_px(&w_song);
+    assert!(
+        sumo_w > song_w,
+        "宿墨脱胶水晕面积({sumo_w})应大于收敛型松烟({song_w})"
+    );
+
+    // 2. 三段蘸色（笔尖深红 -> 笔肚正绿 -> 笔根深蓝）
+    let mut w_tri = InkPhysicsWorld::new(4603, 256, 128);
+    w_tri.apply_stroke(&InkStrokeRequest {
+        layer_id: "tri",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 34.0,
+        points: &[
+            StrokeSamplePoint {
+                x: 40.0,
+                y: 64.0,
+                pressure: 0.80,
+                width: Some(34.0),
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 216.0,
+                y: 64.0,
+                pressure: 0.80,
+                width: Some(34.0),
+                ..Default::default()
+            },
+        ],
+        fallback_tip_rgb: [190, 20, 20],
+        fallback_belly_rgb: [30, 175, 40],
+        root_color: Some([25, 45, 200]),
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.85,
+        fallback_water: 0.30,
+        evolve_steps: 0,
+        ink_load_direction: crate::bristle3d::InkLoadDirection::Left,
+        asymmetric_feather: 0.35,
+        ..Default::default()
+    });
+    let rgba_tri = render_layer_rgba(&w_tri, "tri", [255, 255, 255]);
+    // 上侧（笔尖）红通道更强，下侧（笔根）蓝通道更强
+    let o_top = (52 * 256 + 128) * 4;
+    let o_bot = (76 * 256 + 128) * 4;
+    assert!(
+        rgba_tri[o_top] > rgba_tri[o_top + 2] + 20 && rgba_tri[o_bot + 2] > rgba_tri[o_bot] + 10,
+        "三段蘸色应呈现笔尖偏红({:?})至笔根偏蓝({:?})的跨笔过渡",
+        &rgba_tri[o_top..o_top + 3],
+        &rgba_tri[o_bot..o_bot + 3]
+    );
+
+    // 3. 绢本与洒金宣底材 + 金箔斥水留金
+    let silk = generate_xuan_paper_rgba_with_base(
+        128,
+        128,
+        XuanPaperKind::SilkWeave,
+        4604,
+        0.2,
+        [236, 224, 198],
+    );
+    let mean_r: f64 = silk.chunks_exact(4).map(|p| f64::from(p[0])).sum::<f64>() / (128.0 * 128.0);
+    assert!(
+        (mean_r - 236.0).abs() <= 2.5,
+        "绢本底色应忠实保真，mean_r={mean_r:.2}"
+    );
+
+    let mut fleck_hits = 0usize;
+    for y in 0..128i32 {
+        for x in 0..128i32 {
+            if sample_gold_fleck_repel(x, y, 4605) > 0.6 {
+                fleck_hits += 1;
+            }
+        }
+    }
+    assert!(
+        (25..4000).contains(&fleck_hits),
+        "洒金宣应有稀疏合理的斥水金箔分布，hits={fleck_hits}"
+    );
+}
+
+#[test]
+fn v4_6_direction3_wetness_window_lifecycle_saturated_semidry_dry() {
+    let mut world = InkPhysicsWorld::new(4606, 256, 256);
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 64.0,
+            y: 128.0,
+            pressure: 0.78,
+            width: Some(24.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 192.0,
+            y: 128.0,
+            pressure: 0.78,
+            width: Some(24.0),
+            ..Default::default()
+        },
+    ];
+    let out = world.apply_stroke(&InkStrokeRequest {
+        layer_id: "wash",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 24.0,
+        points: &pts,
+        fallback_water: 0.85,
+        evolve_steps: 1,
+        ..Default::default()
+    });
+    let r_wet = world.query_wetness_window("wash", out.dirty_rect);
+    assert!(
+        r_wet.phase == "saturated" || r_wet.phase == "wet",
+        "刚落饱水墨应处于 saturated/wet，实测 {:?}",
+        r_wet
+    );
+
+    world.dry_all_layers(0);
+    let r_dry = world.query_wetness_window("wash", out.dirty_rect);
+    assert_eq!(
+        r_dry.phase, "dry",
+        "彻底收干后干湿窗口必须为 dry，实测 {:?}",
+        r_dry
     );
 }

@@ -28,6 +28,10 @@ pub enum XuanPaperKind {
     PiPaper,
     /// 仿古旧宣：温润包浆与自然纤维丝，略柔于新生宣但保留清润渗化与零扫描杂点。
     XuanAged,
+    /// 绢本（V4.6）：细密经纬丝织纹理 + 沿经纬向各向异性细腻微渗，适合工笔、院体与宋画。
+    SilkWeave,
+    /// 洒金宣 / 粉蜡笺（V4.6）：生宣基底上散布斥水金箔片，行笔扫过金片自然露金留白。
+    GoldFleckXuan,
 }
 
 impl XuanPaperKind {
@@ -36,11 +40,85 @@ impl XuanPaperKind {
             "xuan_semi" | "semi" | "half_sized" | "半生熟" | "半熟宣" => Self::XuanSemi,
             "xuan_sized" | "sized" | "shuxuan" | "熟宣" | "矾宣" => Self::XuanSized,
             "pi_paper" | "pizhi" | "ma_zhi" | "皮纸" | "麻纸" => Self::PiPaper,
-            "xuan_aged" | "aged_xuan" | "antique_xuan" | "antique" | "antique_tea" | "仿古宣"
-            | "旧宣" => Self::XuanAged,
+            "xuan_aged" | "aged_xuan" | "antique_xuan" | "antique" | "antique_tea"
+            | "antique_hemp_laid" | "仿古宣" | "旧宣" => Self::XuanAged,
+            "silk_weave" | "silk" | "juanben" | "绢" | "绢本" | "生绢" | "熟绢" => {
+                Self::SilkWeave
+            }
+            "gold_fleck_xuan" | "sajin" | "sajin_xuan" | "waxed_xuan" | "洒金宣" | "粉蜡笺" => {
+                Self::GoldFleckXuan
+            }
             _ => Self::XuanRaw,
         }
     }
+}
+
+/// 墨胶与烟粒物理类型（V4.6）：控制胶—烟分离、干湿色差与积墨透底层次。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InkGlueKind {
+    #[default]
+    Default,
+    /// 松烟墨：偏冷青黑、微哑光、毛细渗透收敛、固着快。
+    SongYan,
+    /// 油烟墨：偏暖褐黑、墨韵清透、边缘柔润微晕。
+    YouYan,
+    /// 宿墨：隔夜脱胶，炭黑核心沉实不散而清冽水晕大幅外扩分离。
+    SuMo,
+    /// 积墨：干透后反复叠画仍保留底层透亮层次，避免死黑发腻。
+    JiMo,
+}
+
+impl InkGlueKind {
+    pub fn parse(s: Option<&str>) -> Self {
+        match s.unwrap_or("").trim().to_ascii_lowercase().as_str() {
+            "songyan" | "song_yan" | "pine_soot" | "松烟" | "松烟墨" => Self::SongYan,
+            "youyan" | "you_yan" | "oil_soot" | "油烟" | "油烟墨" => Self::YouYan,
+            "sumo" | "su_mo" | "aged_ink" | "overnight" | "宿墨" => Self::SuMo,
+            "jimo" | "ji_mo" | "layered_ink" | "积墨" => Self::JiMo,
+            _ => Self::Default,
+        }
+    }
+}
+
+/// 确定性洒金宣金箔斥水掩码（返回 `0.0..=1.0`，>0.5 为斥水金箔片中心，墨扫过自然露金留白）。
+#[inline]
+pub fn sample_gold_fleck_repel(x: i32, y: i32, seed: u64) -> f32 {
+    // 24x24 像素稀疏抖动晶格，每格约 16% 概率出现一片不规则金箔（直径 2.5~6.5px）
+    let cell = 24i32;
+    let cx = x.div_euclid(cell);
+    let cy = y.div_euclid(cell);
+    let h_pres = grid_hash_2d(cx, cy, seed ^ 0x601D_F1EC);
+    if h_pres < 0.84 {
+        return 0.0;
+    }
+    let jx = grid_hash_2d(cx, cy, seed ^ 0x1122_3344) * 16.0 + 4.0;
+    let jy = grid_hash_2d(cx, cy, seed ^ 0x5566_7788) * 16.0 + 4.0;
+    let lx = x.rem_euclid(cell) as f32 - jx;
+    let ly = y.rem_euclid(cell) as f32 - jy;
+    let ang = grid_hash_2d(cx, cy, seed ^ 0x99AA_BBCC) * std::f32::consts::TAU;
+    let (ca, sa) = (libm::cosf(ang), libm::sinf(ang));
+    let rx = lx * ca + ly * sa;
+    let ry = -lx * sa + ly * ca;
+    let half_w = 1.4 + grid_hash_2d(cx, cy, seed ^ 0xCCDD_EEFF) * 2.2;
+    let half_h = 1.1 + grid_hash_2d(cx, cy, seed ^ 0x7788_99AA) * 1.9;
+    // 方角微不规则金箔切边
+    let d = (rx.abs() / half_w).max(ry.abs() / half_h);
+    1.0 - smoothstep(0.72, 1.05, d)
+}
+
+/// 图层区域干湿度窗口诊断报告（V4.6：辅助判断破墨/撞水/撞粉“七八分干”黄金时机）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LayerWetnessReport {
+    pub mean_water: f32,
+    pub max_water: f32,
+    pub wet_px: u32,
+    pub semi_dry_px: u32,
+    pub dry_px: u32,
+    /// `"dry"` | `"semi_dry_optimal"` | `"wet"` | `"saturated"`
+    pub phase: String,
+    /// 中文创作时机建议
+    pub recommended_technique: String,
 }
 
 /// 宣纸微结构物理参数（按 tile 坐标确定性程序生成，零全图贴图内存开销）。
@@ -101,6 +179,22 @@ impl PaperSubstrateSpec {
                 absorb_rate: 0.15,
                 capillary_thresh: 0.018,
                 evap_rate: 0.0085,
+            },
+            XuanPaperKind::SilkWeave => Self {
+                paper_type: XuanPaperKind::SilkWeave,
+                fiber_anisotropy: 0.64,
+                roughness_amp: 0.34,
+                absorb_rate: 0.075,
+                capillary_thresh: 0.09,
+                evap_rate: 0.0095,
+            },
+            XuanPaperKind::GoldFleckXuan => Self {
+                paper_type: XuanPaperKind::GoldFleckXuan,
+                fiber_anisotropy: 0.54,
+                roughness_amp: 0.76,
+                absorb_rate: 0.17,
+                capillary_thresh: 0.014,
+                evap_rate: 0.0082,
             },
         }
     }
@@ -571,6 +665,109 @@ impl LayerXuanState {
         rgba
     }
 
+    /// V4.6：查询指定区域内的实时干湿度分布与“七八分干”破墨/撞水/撞粉窗口诊断。
+    pub fn query_wetness_window(
+        &self,
+        rect: PixelRect,
+        canvas_w: u32,
+        canvas_h: u32,
+    ) -> LayerWetnessReport {
+        let r = rect.clamp_to_canvas(canvas_w, canvas_h);
+        if r.is_empty() {
+            return LayerWetnessReport {
+                mean_water: 0.0,
+                max_water: 0.0,
+                wet_px: 0,
+                semi_dry_px: 0,
+                dry_px: 0,
+                phase: "dry".to_string(),
+                recommended_technique: "积墨/干皴/重勾（纸面已干透）".to_string(),
+            };
+        }
+        let tx0 = r.x0.div_euclid(TILE_SIZE as i32);
+        let tx1 = (r.x1 - 1).div_euclid(TILE_SIZE as i32);
+        let ty0 = r.y0.div_euclid(TILE_SIZE as i32);
+        let ty1 = (r.y1 - 1).div_euclid(TILE_SIZE as i32);
+
+        let mut sum_w = 0.0f64;
+        let mut max_w = 0.0f32;
+        let mut wet_px = 0u32;
+        let mut semi_dry_px = 0u32;
+        let mut dry_px = 0u32;
+        let mut inked_px = 0u32;
+
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                let coord = TileCoord::new(tx, ty);
+                let flu = self.fluid_tiles.get(coord);
+                let fix = self.fixture_tiles.get(coord);
+                if flu.is_none() && fix.is_none() {
+                    continue;
+                }
+                let (ox, oy) = coord.origin_px();
+                let lx0 = (r.x0 - ox).max(0) as usize;
+                let ly0 = (r.y0 - oy).max(0) as usize;
+                let lx1 = (r.x1 - ox).min(TILE_SIZE as i32) as usize;
+                let ly1 = (r.y1 - oy).min(TILE_SIZE as i32) as usize;
+                for ly in ly0..ly1 {
+                    let row = ly * TILE_SIZE;
+                    for lx in lx0..lx1 {
+                        let idx = row + lx;
+                        let w = flu.map_or(0.0, |f| f.water[idx]);
+                        let has_ink = fix.is_some_and(|ft| ft.mass_q[idx] > 0)
+                            || flu.is_some_and(|f| f.pigment_mass[idx] > 1e-4);
+                        if w > 0.01 {
+                            sum_w += f64::from(w);
+                            max_w = max_w.max(w);
+                            inked_px += 1;
+                            if w >= 0.48 {
+                                wet_px += 1;
+                            } else if w >= 0.14 {
+                                semi_dry_px += 1;
+                            } else {
+                                dry_px += 1;
+                            }
+                        } else if has_ink {
+                            dry_px += 1;
+                        }
+                    }
+                }
+            }
+        }
+        let mean_w = if inked_px > 0 {
+            (sum_w / f64::from(inked_px)) as f32
+        } else {
+            0.0
+        };
+        let (phase, rec) = if max_w >= 0.72 || (wet_px > semi_dry_px * 2 && mean_w >= 0.55) {
+            (
+                "saturated",
+                "泼墨/湿底自然融合（当前含水极饱，慎用精细线描）",
+            )
+        } else if semi_dry_px > 0 && (semi_dry_px >= wet_px || (0.14..=0.52).contains(&mean_w)) {
+            (
+                "semi_dry_optimal",
+                "破墨/撞水/撞粉黄金窗口（七八分干，渗而不糊）",
+            )
+        } else if wet_px > 0 {
+            (
+                "wet",
+                "湿破墨/淡墨衔接（可轻笔点染或稍候 2~4 步进入半干窗口）",
+            )
+        } else {
+            ("dry", "积墨/干皴/重勾（纸面已干透，叠墨不晕不浑）")
+        };
+        LayerWetnessReport {
+            mean_water: (mean_w * 1000.0).round() / 1000.0,
+            max_water: (max_w * 1000.0).round() / 1000.0,
+            wet_px,
+            semi_dry_px,
+            dry_px,
+            phase: phase.to_string(),
+            recommended_technique: rec.to_string(),
+        }
+    }
+
     /// 将指定区域内 `fixture_tiles + fluid_tiles` 以光学 `InkMultiply` / Kubelka-Munk 模型
     /// 合成到外部 RGBA8 画布缓冲区（`base_rgba` 提供底纸/已有图层像素，`out_rgba` 输出合成结果）。
     pub fn composite_rect_over_base(
@@ -590,8 +787,12 @@ impl LayerXuanState {
         let tx1 = (r.x1 - 1).div_euclid(TILE_SIZE as i32);
         let ty0 = r.y0.div_euclid(TILE_SIZE as i32);
         let ty1 = (r.y1 - 1).div_euclid(TILE_SIZE as i32);
+        let row_bytes = cw * 4;
 
-        for ty in ty0..=ty1 {
+        let render_tile_band = |ty: i32, band_y0: usize, band_out: &mut [u8]| {
+            let oy = ty * TILE_SIZE as i32;
+            let ly0 = (r.y0 - oy).max(0) as usize;
+            let ly1 = (r.y1 - oy).min(TILE_SIZE as i32) as usize;
             for tx in tx0..=tx1 {
                 let coord = TileCoord::new(tx, ty);
                 let fix = self.fixture_tiles.get(coord);
@@ -599,25 +800,25 @@ impl LayerXuanState {
                 if fix.is_none() && flu.is_none() {
                     continue;
                 }
-                let (ox, oy) = coord.origin_px();
+                let ox = tx * TILE_SIZE as i32;
                 let lx0 = (r.x0 - ox).max(0) as usize;
-                let ly0 = (r.y0 - oy).max(0) as usize;
                 let lx1 = (r.x1 - ox).min(TILE_SIZE as i32) as usize;
-                let ly1 = (r.y1 - oy).min(TILE_SIZE as i32) as usize;
 
                 for ly in ly0..ly1 {
                     let py = (oy + ly as i32) as usize;
                     let row_tile = ly * TILE_SIZE;
-                    let row_img = py * cw;
+                    let base_row = py * row_bytes;
+                    let out_row = (py - band_y0) * row_bytes;
                     for lx in lx0..lx1 {
                         let idx = row_tile + lx;
                         let px = (ox + lx as i32) as usize;
-                        let off = (row_img + px) * 4;
+                        let boff = base_row + px * 4;
+                        let ooff = out_row + px * 4;
 
-                        let mut dr = f32::from(base_rgba[off]) * (1.0 / 255.0);
-                        let mut dg = f32::from(base_rgba[off + 1]) * (1.0 / 255.0);
-                        let mut db = f32::from(base_rgba[off + 2]) * (1.0 / 255.0);
-                        let da = f32::from(base_rgba[off + 3]) * (1.0 / 255.0);
+                        let mut dr = f32::from(base_rgba[boff]) * (1.0 / 255.0);
+                        let mut dg = f32::from(base_rgba[boff + 1]) * (1.0 / 255.0);
+                        let mut db = f32::from(base_rgba[boff + 2]) * (1.0 / 255.0);
+                        let da = f32::from(base_rgba[boff + 3]) * (1.0 / 255.0);
 
                         if let Some(ft) = fix {
                             if ft.mass_q[idx] > 0 {
@@ -640,7 +841,13 @@ impl LayerXuanState {
                             let m = fl.pigment_mass[idx];
                             let w = fl.water[idx];
                             if m > 1e-4 {
-                                let a = ink_mass_to_alpha(m);
+                                // V4.6 干湿光学色差：湿墨表面水膜使折射率接近纸纤维，显色略沉 4~5%；干后自然返哑
+                                let wet_sheen = if w > 0.08 {
+                                    1.0 + (w * 0.06).min(0.05)
+                                } else {
+                                    1.0
+                                };
+                                let a = ink_mass_to_alpha(m * wet_sheen);
                                 (dr, dg, db) = blend_ink_optical(
                                     dr,
                                     dg,
@@ -659,13 +866,37 @@ impl LayerXuanState {
                             }
                         }
 
-                        out_rgba[off] = (dr.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                        out_rgba[off + 1] = (dg.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                        out_rgba[off + 2] = (db.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                        out_rgba[off + 3] = (da.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        band_out[ooff] = (dr.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        band_out[ooff + 1] = (dg.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        band_out[ooff + 2] = (db.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        band_out[ooff + 3] = (da.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                     }
                 }
             }
+        };
+
+        #[cfg(feature = "parallel")]
+        {
+            use rayon::prelude::*;
+            let band_rows = TILE_SIZE;
+            let band_bytes = band_rows * row_bytes;
+            if ty1 > ty0 && r.height() >= 128 && band_bytes > 0 {
+                let start_row = (ty0 as usize) * band_rows;
+                let end_row = (((ty1 + 1) as usize) * band_rows).min(canvas_h as usize);
+                let slice = &mut out_rgba[start_row * row_bytes..end_row * row_bytes];
+                slice
+                    .par_chunks_mut(band_bytes)
+                    .enumerate()
+                    .for_each(|(bi, band)| {
+                        let ty = ty0 + bi as i32;
+                        let band_y0 = start_row + bi * band_rows;
+                        render_tile_band(ty, band_y0, band);
+                    });
+                return;
+            }
+        }
+        for ty in ty0..=ty1 {
+            render_tile_band(ty, 0, out_rgba);
         }
     }
 
@@ -791,6 +1022,8 @@ pub fn generate_xuan_paper_rgba(
             (227.0 - patina * 18.0) as u8,
             (204.0 - patina * 24.0) as u8,
         ],
+        XuanPaperKind::SilkWeave => [236, 224, 198],
+        XuanPaperKind::GoldFleckXuan => [244, 236, 218],
     };
     generate_xuan_paper_rgba_with_base(w, h, kind, seed, aging_patina, base_rgb)
 }
@@ -841,12 +1074,39 @@ pub fn generate_xuan_paper_rgba_with_base(
             } else {
                 0.0
             };
-            let delta = strand + warm_patch + crease;
             let off = x * 4;
-            row_slice[off] = (base_r + delta).clamp(0.0, 255.0) as u8;
-            row_slice[off + 1] = (base_g + delta * 0.96 - g_bias).clamp(0.0, 255.0) as u8;
-            row_slice[off + 2] = (base_b + delta * 0.86 - b_bias).clamp(0.0, 255.0) as u8;
-            row_slice[off + 3] = 255;
+            if kind == XuanPaperKind::SilkWeave {
+                // 绢本：细密经纬丝织纹理（3px/4px 周期微幅交织 + 丝光自然起伏，保持零均值底色保真）
+                let warp = libm::sinf(xi as f32 * std::f32::consts::FRAC_PI_2) * 1.65;
+                let weft = libm::sinf(yi as f32 * std::f32::consts::FRAC_PI_2) * 1.45;
+                let weave = ((warp + weft) * 0.55 + (grain - 0.5) * 2.2) + warm_patch * 0.5;
+                row_slice[off] = (base_r + weave).clamp(0.0, 255.0) as u8;
+                row_slice[off + 1] = (base_g + weave * 0.97 - g_bias * 0.4).clamp(0.0, 255.0) as u8;
+                row_slice[off + 2] = (base_b + weave * 0.90 - b_bias * 0.4).clamp(0.0, 255.0) as u8;
+                row_slice[off + 3] = 255;
+            } else {
+                let delta = strand + warm_patch + crease;
+                let mut pr = (base_r + delta).clamp(0.0, 255.0);
+                let mut pg = (base_g + delta * 0.96 - g_bias).clamp(0.0, 255.0);
+                let mut pb = (base_b + delta * 0.86 - b_bias).clamp(0.0, 255.0);
+                if kind == XuanPaperKind::GoldFleckXuan {
+                    let gf = sample_gold_fleck_repel(xi, yi, seed);
+                    if gf > 0.05 {
+                        // 冷暖自然金箔光泽（约 RGB 218, 184, 96）
+                        let shimmer = (grain - 0.5) * 18.0;
+                        let gr = (218.0 + shimmer).clamp(0.0, 255.0);
+                        let gg = (184.0 + shimmer * 0.85).clamp(0.0, 255.0);
+                        let gb = (96.0 + shimmer * 0.55).clamp(0.0, 255.0);
+                        pr = pr * (1.0 - gf) + gr * gf;
+                        pg = pg * (1.0 - gf) + gg * gf;
+                        pb = pb * (1.0 - gf) + gb * gf;
+                    }
+                }
+                row_slice[off] = pr as u8;
+                row_slice[off + 1] = pg as u8;
+                row_slice[off + 2] = pb as u8;
+                row_slice[off + 3] = 255;
+            }
         }
     };
     #[cfg(feature = "parallel")]

@@ -2528,3 +2528,95 @@ fn cal_v4_5_antique_hemp_laid_paper_and_qie_feng_mcp_e2e() {
         "weibei + qie_feng + square_chisel 应落下饱满墨迹，实测 inked={inked}"
     );
 }
+
+#[test]
+fn v4_6_full_stack_master_presets_sumo_three_zone_silk_and_wetness_window_e2e() {
+    let (mut ws, doc_id) = setup_doc(256, 256, json!({"r": 236, "g": 224, "b": 198, "a": 255}));
+
+    // 1. 绢本与洒金宣纸基创建
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({
+            "layer_id": "L_silk",
+            "name": "宋画绢本",
+            "paper_substrate": "silk_weave",
+            "init_color": { "r": 236, "g": 224, "b": 198 }
+        }),
+    )
+    .expect("create L_silk");
+
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({
+            "layer_id": "L_ink",
+            "name": "V4.6墨层",
+            "paper_type": "gold_fleck_xuan"
+        }),
+    )
+    .expect("create L_ink");
+
+    // 2. 二王行书 + 宿墨 + 干湿窗口诊断回执
+    let resp = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_ink",
+            "brush": "maobi-shufa",
+            "size": 18.0,
+            "color": "#141210",
+            "bristle_physics": true,
+            "calligraphy": "erwang",
+            "ink_type": "sumo",
+            "paper_type": "gold_fleck_xuan",
+            "wet_ink": { "water": 0.65, "evolve_steps": 3 },
+            "points": [[40.0, 70.0, 0.75], [150.0, 72.0, 0.80], [148.0, 170.0, 0.65]]
+        }),
+    )
+    .expect("erwang sumo stroke");
+    assert!(
+        resp["v4_physics"]["wetness_window"]["phase"].is_string(),
+        "v4_physics 应返回实时 wetness_window 干湿度窗口诊断：{resp}"
+    );
+
+    // 3. 三段蘸色（笔尖胭脂 -> 笔肚曙红 -> 笔根淡黄）
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_ink",
+            "brush": "maobi-yanghao-wash",
+            "size": 28.0,
+            "color": "#a81c28",
+            "bristle_physics": true,
+            "ink_load": {
+                "tip_ink": 0.90,
+                "belly_ink": 0.72,
+                "belly_color": "#e05848",
+                "root_color": "#f2d688",
+                "direction": "left"
+            },
+            "wet_ink": { "water": 0.40, "evolve_steps": 2 },
+            "points": [[60.0, 210.0, 0.78], [200.0, 210.0, 0.76]]
+        }),
+    )
+    .expect("three-zone peony stroke");
+
+    let (_, _, rgba) = ws
+        .render_region_layer_rgba(
+            &doc_id,
+            yanshi_core::Bbox::new(0.0, 0.0, 256.0, 256.0),
+            "L_ink",
+        )
+        .expect("render L_ink");
+    let inked = rgba.chunks_exact(4).filter(|p| p[3] > 60).count();
+    assert!(
+        inked > 2500,
+        "V4.6 综合落笔应产出饱满像素，实测 inked={inked}"
+    );
+}

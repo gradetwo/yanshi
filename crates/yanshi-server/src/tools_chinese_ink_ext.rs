@@ -602,7 +602,7 @@ pub(super) fn generate_chinese_paper_substrate_rgba_with_base(
     let mode = substrate.trim().to_ascii_lowercase();
     let (paper_type, default_base_rgb): (&'static str, [f64; 3]) = match mode.as_str() {
         "xuan_raw_fiber" | "生宣皮纸" | "生宣" => ("xuan_raw", [248.0, 244.0, 232.0]),
-        "xuan_sized_silk" | "熟宣矾绢" | "矾绢" | "绢本" => {
+        "xuan_sized_silk" | "silk_weave" | "silk" | "熟宣矾绢" | "矾绢" | "绢本" => {
             ("xuan_sized", [241.0, 234.0, 218.0])
         }
         "antique_tea" | "仿古茶染" | "仿古宣" | "茶染纸" => {
@@ -612,6 +612,7 @@ pub(super) fn generate_chinese_paper_substrate_rgba_with_base(
             ("xuan_semi", [241.0, 217.0, 171.0])
         }
         "gold_fleck" | "洒金宣" | "洒金" => ("xuan_semi", [245.0, 237.0, 218.0]),
+        "gold_fleck_xuan" => ("gold_fleck_xuan", [245.0, 237.0, 218.0]),
         "cold_gold" | "冷金笺" => ("xuan_sized", [235.0, 224.0, 194.0]),
         other => {
             return Err(err_detail!(
@@ -626,7 +627,7 @@ pub(super) fn generate_chinese_paper_substrate_rgba_with_base(
     let mut rgba = vec![0u8; w * h * 4];
     let is_silk = matches!(
         mode.as_str(),
-        "xuan_sized_silk" | "熟宣矾绢" | "矾绢" | "绢本"
+        "xuan_sized_silk" | "silk_weave" | "silk" | "熟宣矾绢" | "矾绢" | "绢本"
     );
     let is_tea = matches!(
         mode.as_str(),
@@ -639,7 +640,7 @@ pub(super) fn generate_chinese_paper_substrate_rgba_with_base(
     let keep_exact_base = custom_base_rgb.is_some();
     let is_gold = matches!(
         mode.as_str(),
-        "gold_fleck" | "洒金宣" | "洒金" | "cold_gold" | "冷金笺"
+        "gold_fleck" | "gold_fleck_xuan" | "洒金宣" | "洒金" | "cold_gold" | "冷金笺"
     );
     let is_cold_gold = matches!(mode.as_str(), "cold_gold" | "冷金笺");
 

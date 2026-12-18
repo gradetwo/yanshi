@@ -81,3 +81,38 @@ pub fn human_rhythm_extra_frames(atom_kind: &str, payload: &Value, fps: u32) -> 
     }
     0
 }
+
+/// V4.6 书法行气与映带节奏助手：为竖排/行草多字提供自然轴线微摆、疏密字距与隐性牵丝提示。
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CalligraphyColumnRhythm {
+    /// 第 `char_idx` 字的水平行气微摆偏移（px）。
+    pub x_sway_px: f32,
+    /// 相对基准字距的疏密缩放因子（`0.84..=1.18`）。
+    pub spacing_scale: f32,
+    /// 相对基准字号的自然大小起伏（`0.90..=1.12`）。
+    pub size_scale: f32,
+}
+
+impl CalligraphyColumnRhythm {
+    /// 基于书体风格与字序确定性生成自然行气微摆与疏密起伏（告别死板等距网格）。
+    pub fn sample(char_idx: usize, style: &str, base_size_px: f32, seed: u64) -> Self {
+        let lower = style.trim().to_ascii_lowercase();
+        let (sway_amp, space_amp, size_amp) = match lower.as_str() {
+            "caoshu" | "kuangcao" => (0.14, 0.16, 0.12),
+            "xingshu" | "erwang" => (0.08, 0.11, 0.08),
+            "weibei" | "yanti" | "outi" | "kaishu" => (0.025, 0.04, 0.03),
+            _ => (0.04, 0.06, 0.04),
+        };
+        let t = char_idx as f32;
+        let phase = ((seed & 0xFFFF) as f32) * 0.001;
+        let sway_wave =
+            libm::sinf(t * 0.85 + phase) * 0.65 + libm::cosf(t * 1.63 + phase * 1.7) * 0.35;
+        let space_wave = libm::cosf(t * 1.12 + phase * 0.7);
+        let size_wave = libm::sinf(t * 1.37 + phase * 1.3);
+        Self {
+            x_sway_px: sway_wave * sway_amp * base_size_px,
+            spacing_scale: (1.0 + space_wave * space_amp).clamp(0.84, 1.18),
+            size_scale: (1.0 + size_wave * size_amp).clamp(0.88, 1.14),
+        }
+    }
+}

@@ -6,8 +6,8 @@ use crate::tile_field::{
     TILE_PIXELS, TILE_SIZE,
 };
 use crate::xuan_substrate::{
-    sample_micro_vein_fast, sample_paper_height_fast, FixtureTile, LayerXuanState,
-    PaperSubstrateSpec,
+    sample_gold_fleck_repel, sample_micro_vein_fast, sample_paper_height_fast, FixtureTile,
+    InkGlueKind, LayerXuanState, PaperSubstrateSpec, XuanPaperKind,
 };
 use std::collections::BTreeSet;
 
@@ -247,6 +247,8 @@ pub struct FluidStepParams {
     pub pomo_core_sharpness: f32,
     /// V4.5 湿碰湿回渗/水线（backrun）边界强度（0..1，默认 0.35）。
     pub backrun_strength: f32,
+    /// V4.6 墨胶与烟粒类型（松烟 / 油烟 / 宿墨 / 积墨）。
+    pub ink_glue: InkGlueKind,
 }
 
 impl Default for FluidStepParams {
@@ -258,6 +260,7 @@ impl Default for FluidStepParams {
             coffee_ring_strength: 0.18,
             pomo_core_sharpness: 0.0,
             backrun_strength: 0.35,
+            ink_glue: InkGlueKind::Default,
         }
     }
 }
@@ -379,7 +382,14 @@ pub fn deposit_stroke_to_layer_full(
                         continue;
                     }
                     let tidx = row_tile + lx;
-                    let resist = alum_tile.map_or(1.0, |at| (1.0 - at.get(tidx)).clamp(0.0, 1.0));
+                    let mut resist =
+                        alum_tile.map_or(1.0, |at| (1.0 - at.get(tidx)).clamp(0.0, 1.0));
+                    if layer.spec.paper_type == XuanPaperKind::GoldFleckXuan {
+                        let gf = sample_gold_fleck_repel(gx, gy, layer.seed);
+                        if gf > 0.05 {
+                            resist *= (1.0 - gf * 0.94).clamp(0.0, 1.0);
+                        }
+                    }
                     if resist <= 1e-4 {
                         continue;
                     }
@@ -928,7 +938,18 @@ fn step_single_tile(
     let dt = params.dt.clamp(0.05, 0.45);
     let aniso = spec.fiber_anisotropy.clamp(0.0, 1.0);
     let evap = spec.evap_rate * (dt * 4.0);
-    let absorb_base = spec.absorb_rate * (dt * 4.0);
+    let (glue_water_mul, glue_absorb_mul, glue_pigment_mul) = match params.ink_glue {
+        InkGlueKind::Default => (1.0f32, 1.0f32, 1.0f32),
+        // 松烟：收敛沉稳、固着快
+        InkGlueKind::SongYan => (0.78, 1.25, 0.85),
+        // 油烟：柔润轻晕
+        InkGlueKind::YouYan => (1.08, 0.94, 1.06),
+        // 宿墨：脱胶沉黑核心（炭粒滞留）+ 低粘清水外晕大幅分离扩散
+        InkGlueKind::SuMo => (1.38, 0.78, 0.28),
+        // 积墨：固着稳健、层层透底
+        InkGlueKind::JiMo => (0.90, 1.12, 0.85),
+    };
+    let absorb_base = spec.absorb_rate * (dt * 4.0) * glue_absorb_mul;
     let has_barrier = inp.has_barrier;
     let has_wet_gate = inp.has_wet_gate;
     let has_alum = inp.has_alum;
@@ -986,19 +1007,30 @@ fn step_single_tile(
             if wi <= tau_cap {
                 continue;
             }
-            let perm_i = nonlinear_capillary_perm(wi, inp.pigment_mass[idx], aniso);
+            let perm_i =
+                nonlinear_capillary_perm(wi, inp.pigment_mass[idx], aniso) * glue_water_mul;
             let cidx = cy + (hx >> 2).min(COARSE_W - 1);
             let knb = &k_nb_c[cidx];
             let mut sum_jw = 0.0f32;
             let wi_t = wi - tau_cap;
             if !has_alum && !has_barrier && hy > 0 && hy < HALO_W - 1 && hx > 0 && hx < HALO_W - 1 {
-                for (ni, &off) in NB8_OFF.iter().enumerate() {
-                    let nidx = (idx as isize + off) as usize;
-                    let diff = wi_t - inp.water[nidx];
-                    if diff > 0.0 {
-                        sum_jw += diff * knb[ni] * vein_halo[nidx];
-                    }
-                }
+                // V4.6 无分支 8 邻域展开：便于 LLVM 自动 SIMD 向量化
+                let d0 = (wi_t - inp.water[(idx as isize + NB8_OFF[0]) as usize]).max(0.0);
+                let d1 = (wi_t - inp.water[(idx as isize + NB8_OFF[1]) as usize]).max(0.0);
+                let d2 = (wi_t - inp.water[(idx as isize + NB8_OFF[2]) as usize]).max(0.0);
+                let d3 = (wi_t - inp.water[(idx as isize + NB8_OFF[3]) as usize]).max(0.0);
+                let d4 = (wi_t - inp.water[(idx as isize + NB8_OFF[4]) as usize]).max(0.0);
+                let d5 = (wi_t - inp.water[(idx as isize + NB8_OFF[5]) as usize]).max(0.0);
+                let d6 = (wi_t - inp.water[(idx as isize + NB8_OFF[6]) as usize]).max(0.0);
+                let d7 = (wi_t - inp.water[(idx as isize + NB8_OFF[7]) as usize]).max(0.0);
+                sum_jw = (d0 * knb[0] * vein_halo[(idx as isize + NB8_OFF[0]) as usize]
+                    + d1 * knb[1] * vein_halo[(idx as isize + NB8_OFF[1]) as usize]
+                    + d2 * knb[2] * vein_halo[(idx as isize + NB8_OFF[2]) as usize]
+                    + d3 * knb[3] * vein_halo[(idx as isize + NB8_OFF[3]) as usize])
+                    + (d4 * knb[4] * vein_halo[(idx as isize + NB8_OFF[4]) as usize]
+                        + d5 * knb[5] * vein_halo[(idx as isize + NB8_OFF[5]) as usize]
+                        + d6 * knb[6] * vein_halo[(idx as isize + NB8_OFF[6]) as usize]
+                        + d7 * knb[7] * vein_halo[(idx as isize + NB8_OFF[7]) as usize]);
                 sum_jw *= perm_i;
             } else {
                 let bar_i = inp.edge_barrier[idx];
@@ -1118,7 +1150,7 @@ fn step_single_tile(
             let vein_i = vein_halo[hidx];
             let gx = ox + lx as i32;
             let conc_i = if wi > 1e-4 { mi / (wi + 1e-4) } else { 0.0 };
-            let gamma_i = u8_to_f32(inp.diffusivity[hidx]);
+            let gamma_i = (u8_to_f32(inp.diffusivity[hidx]) * glue_pigment_mul).clamp(0.05, 1.0);
             let fine_carry_i =
                 smoothstep(0.35, 0.55, gamma_i) * (0.78 + 0.22 * smoothstep(0.15, 0.60, wi));
             let gran_i = u8_to_f32(inp.granulation[hidx]);
@@ -1181,7 +1213,8 @@ fn step_single_tile(
                         }
                         let mj = inp.pigment_mass[nidx];
                         if mj > 1e-5 {
-                            let gamma_j = u8_to_f32(inp.diffusivity[nidx]);
+                            let gamma_j = (u8_to_f32(inp.diffusivity[nidx]) * glue_pigment_mul)
+                                .clamp(0.05, 1.0);
                             let conc_j = mj / (wj + 1e-4);
                             let fine_carry_j = ((gamma_j - 0.35) * 5.0).clamp(0.0, 1.0)
                                 * (0.78 + 0.22 * ((wj - 0.15) * (1.0 / 0.45)).clamp(0.0, 1.0));
@@ -1281,7 +1314,8 @@ fn step_single_tile(
                     } else {
                         0.0
                     };
-                    let gamma_j = u8_to_f32(inp.diffusivity[nidx]);
+                    let gamma_j =
+                        (u8_to_f32(inp.diffusivity[nidx]) * glue_pigment_mul).clamp(0.05, 1.0);
                     let conc_j = if wj > 1e-4 { mj / (wj + 1e-4) } else { 0.0 };
 
                     if wj > wi + tau_cap && resist_i > 1e-4 {

@@ -1179,7 +1179,7 @@ fn replay_frames(
 fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, atom: &Atom) {
     use yanshi_ink_physics::bristle3d::{CornerStyle, EntryStyle, ExitStyle, InkLoadDirection};
     use yanshi_ink_physics::two_phase_fluid::AdvectionMode;
-    use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
+    use yanshi_ink_physics::xuan_substrate::{InkGlueKind, XuanPaperKind};
     use yanshi_ink_physics::InkStrokeRequest;
 
     match atom.kind {
@@ -1371,6 +1371,25 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .get("paper_bite")
                     .and_then(Value::as_f64)
                     .map(|v| v as f32),
+                speed_dynamics: meta
+                    .get("speed_dynamics")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
+                root_color: meta
+                    .get("root_color")
+                    .and_then(Value::as_array)
+                    .and_then(|a| {
+                        if a.len() == 3 {
+                            Some([
+                                a[0].as_u64()? as u8,
+                                a[1].as_u64()? as u8,
+                                a[2].as_u64()? as u8,
+                            ])
+                        } else {
+                            None
+                        }
+                    }),
+                ink_glue: InkGlueKind::parse(meta.get("ink_glue").and_then(Value::as_str)),
             };
             world.apply_stroke(&req);
         }

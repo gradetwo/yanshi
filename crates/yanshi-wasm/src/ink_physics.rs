@@ -1,0 +1,298 @@
+//! 浏览器端同源国画水墨与书法物理引擎绑定（V4.6）。
+//!
+//! 直接复用纯 Rust + `libm` 确定性 `yanshi-ink-physics` 内核（`default-features = false`，零线程依赖），
+//! 确保浏览器本地落笔与服务端渲染在每一像素上完全同源。
+
+use serde_json::{json, Value};
+use wasm_bindgen::prelude::*;
+use yanshi_ink_physics::bristle3d::{
+    CornerStyle, EntryStyle, ExitStyle, InkLoadDirection, StrokeSamplePoint,
+};
+use yanshi_ink_physics::tile_field::PixelRect;
+use yanshi_ink_physics::two_phase_fluid::AdvectionMode;
+use yanshi_ink_physics::xuan_substrate::{InkGlueKind, XuanPaperKind};
+use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
+
+fn parse_rgb_array(v: Option<&Value>, fallback: [u8; 3]) -> [u8; 3] {
+    let Some(val) = v else {
+        return fallback;
+    };
+    if let Some(arr) = val.as_array() {
+        if arr.len() >= 3 {
+            let r = arr[0].as_u64().unwrap_or(u64::from(fallback[0])).min(255) as u8;
+            let g = arr[1].as_u64().unwrap_or(u64::from(fallback[1])).min(255) as u8;
+            let b = arr[2].as_u64().unwrap_or(u64::from(fallback[2])).min(255) as u8;
+            return [r, g, b];
+        }
+    }
+    if let Some(s) = val.as_str() {
+        let hex = s.trim().trim_start_matches('#');
+        if hex.len() == 6 {
+            if let (Ok(r), Ok(g), Ok(b)) = (
+                u8::from_str_radix(&hex[0..2], 16),
+                u8::from_str_radix(&hex[2..4], 16),
+                u8::from_str_radix(&hex[4..6], 16),
+            ) {
+                return [r, g, b];
+            }
+        }
+    }
+    fallback
+}
+
+/// 浏览器端确定性水墨与书法物理世界句柄。
+#[wasm_bindgen]
+pub struct WasmInkWorld {
+    world: InkPhysicsWorld,
+    atom_seq: u64,
+    last_delta_rgba: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl WasmInkWorld {
+    /// 新建水墨物理世界（`doc_seed` 决定宣纸纤维与洒金分布，与服务端完全一致）。
+    #[wasm_bindgen(constructor)]
+    pub fn new(doc_seed: u64, width: u32, height: u32) -> Self {
+        Self {
+            world: InkPhysicsWorld::new(doc_seed, width.max(1), height.max(1)),
+            atom_seq: 0,
+            last_delta_rgba: Vec::new(),
+        }
+    }
+
+    /// 执行一笔同源 V4.6 水墨/书法物理落笔，返回 JSON 元数据（脏矩形、干湿窗口与蓄墨余量）；
+    /// 随后调用 [`Self::take_last_delta_rgba`] 获取增量 RGBA 像素缓冲。
+    pub fn apply_stroke_json(&mut self, request_json: &str) -> String {
+        let v: Value = match serde_json::from_str(request_json) {
+            Ok(val) => val,
+            Err(e) => {
+                return json!({ "ok": false, "error": format!("invalid json: {e}") }).to_string()
+            }
+        };
+        let layer_id = v.get("layer_id").and_then(Value::as_str).unwrap_or("ink");
+        let brush_name = v
+            .get("brush")
+            .and_then(Value::as_str)
+            .unwrap_or("maobi-shufa");
+        let size_px = v.get("size").and_then(Value::as_f64).unwrap_or(18.0) as f32;
+        let pts_val = match v.get("points").and_then(Value::as_array) {
+            Some(a) if a.len() >= 2 => a,
+            _ => {
+                return json!({ "ok": false, "error": "points requires at least 2 entries" })
+                    .to_string()
+            }
+        };
+        let mut points = Vec::with_capacity(pts_val.len());
+        for pt in pts_val {
+            if let Some(arr) = pt.as_array() {
+                if arr.len() >= 2 {
+                    let x = arr[0].as_f64().unwrap_or(0.0) as f32;
+                    let y = arr[1].as_f64().unwrap_or(0.0) as f32;
+                    let pressure = arr.get(2).and_then(Value::as_f64).unwrap_or(0.75) as f32;
+                    points.push(StrokeSamplePoint {
+                        x,
+                        y,
+                        pressure,
+                        ..Default::default()
+                    });
+                }
+            } else if let Some(obj) = pt.as_object() {
+                points.push(StrokeSamplePoint {
+                    x: obj.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    y: obj.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    pressure: obj.get("pressure").and_then(Value::as_f64).unwrap_or(0.75) as f32,
+                    width: obj.get("width").and_then(Value::as_f64).map(|w| w as f32),
+                    ..Default::default()
+                });
+            }
+        }
+        if points.len() < 2 {
+            return json!({ "ok": false, "error": "parsed fewer than 2 valid points" }).to_string();
+        }
+
+        self.atom_seq = self.atom_seq.wrapping_add(1);
+        let tip_rgb = parse_rgb_array(v.get("color").or_else(|| v.get("tip_rgb")), [18, 16, 14]);
+        let belly_rgb = parse_rgb_array(v.get("belly_rgb"), tip_rgb);
+        let root_color = v
+            .get("root_color")
+            .map(|rv| parse_rgb_array(Some(rv), belly_rgb));
+        let paper_kind = XuanPaperKind::parse(
+            v.get("paper_type")
+                .and_then(Value::as_str)
+                .unwrap_or("xuan_raw"),
+        );
+        let ink_glue = InkGlueKind::parse(
+            v.get("ink_glue")
+                .or_else(|| v.get("ink_type"))
+                .and_then(Value::as_str),
+        );
+
+        let req = InkStrokeRequest {
+            layer_id,
+            atom_seq: self.atom_seq,
+            brush_name,
+            size_px,
+            points: &points,
+            use_reservoir: v
+                .get("use_reservoir")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            brush_slot: v
+                .get("brush_slot")
+                .and_then(Value::as_str)
+                .unwrap_or("primary"),
+            pigment_type: v
+                .get("pigment_type")
+                .and_then(Value::as_str)
+                .unwrap_or("pine_soot"),
+            fallback_tip_rgb: tip_rgb,
+            fallback_belly_rgb: belly_rgb,
+            fallback_tip_ink: v.get("tip_ink").and_then(Value::as_f64).unwrap_or(0.92) as f32,
+            fallback_belly_ink: v.get("belly_ink").and_then(Value::as_f64).unwrap_or(0.82) as f32,
+            fallback_water: v.get("water").and_then(Value::as_f64).unwrap_or(0.35) as f32,
+            paper_kind,
+            evolve_steps: v.get("evolve_steps").and_then(Value::as_u64).unwrap_or(2) as usize,
+            entry_style: EntryStyle::parse(v.get("entry_style").and_then(Value::as_str)),
+            exit_style: ExitStyle::parse(v.get("exit_style").and_then(Value::as_str)),
+            corner_style: CornerStyle::parse(v.get("corner_style").and_then(Value::as_str)),
+            entry_angle_deg: v
+                .get("entry_angle_deg")
+                .and_then(Value::as_f64)
+                .unwrap_or(45.0) as f32,
+            paper_bite: v
+                .get("paper_bite")
+                .and_then(Value::as_f64)
+                .map(|x| x as f32),
+            speed_dynamics: v
+                .get("speed_dynamics")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32,
+            root_color,
+            ink_glue,
+            ink_load_direction: InkLoadDirection::parse(
+                v.get("ink_load_direction").and_then(Value::as_str),
+            ),
+            advection_mode: AdvectionMode::parse(v.get("advection_mode").and_then(Value::as_str)),
+            ..Default::default()
+        };
+
+        let (outcome, rgba) = self.world.apply_stroke_with_delta(&req);
+        let wetness = self
+            .world
+            .query_wetness_window(layer_id, outcome.dirty_rect);
+        self.last_delta_rgba = rgba;
+        json!({
+            "ok": true,
+            "dirty_rect": {
+                "x": outcome.dirty_rect.x0,
+                "y": outcome.dirty_rect.y0,
+                "w": outcome.dirty_rect.width(),
+                "h": outcome.dirty_rect.height(),
+            },
+            "active_fluid_tiles": outcome.active_fluid_tiles,
+            "wetness_window": wetness,
+            "reservoir_remaining": outcome.reservoir_remaining.as_ref().map(|r| r.remaining_json()),
+        })
+        .to_string()
+    }
+
+    /// 取走上一笔产生的增量 RGBA 像素缓冲（移交所有权，零额外拷贝）。
+    pub fn take_last_delta_rgba(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.last_delta_rgba)
+    }
+
+    /// 查询图层指定区域的干湿度窗口诊断（JSON）。
+    pub fn query_wetness_window_json(
+        &self,
+        layer_id: &str,
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+    ) -> String {
+        let rep = self
+            .world
+            .query_wetness_window(layer_id, PixelRect { x0, y0, x1, y1 });
+        serde_json::to_string(&rep).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// 推进所有图层干燥收水（`steps` 为演进步数，0 时直接彻底收干）。
+    pub fn dry_all_layers(&mut self, steps: u32) {
+        self.world.dry_all_layers(steps as usize);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wasm_ink_world_matches_native_physics_bit_for_bit() {
+        let mut wasm_w = WasmInkWorld::new(20260406, 128, 128);
+        let res: Value = serde_json::from_str(&wasm_w.apply_stroke_json(
+            r##"{
+                "layer_id": "cal",
+                "brush": "maobi-shufa",
+                "size": 16.0,
+                "color": "#141210",
+                "entry_style": "qie_feng",
+                "corner_style": "square_chisel",
+                "paper_bite": 0.4,
+                "speed_dynamics": 0.5,
+                "ink_glue": "sumo",
+                "evolve_steps": 3,
+                "water": 0.45,
+                "points": [[24, 32, 0.78], [96, 32, 0.80], [96, 100, 0.82]]
+            }"##,
+        ))
+        .unwrap();
+        assert_eq!(res["ok"], json!(true));
+        let wasm_rgba = wasm_w.take_last_delta_rgba();
+        assert!(!wasm_rgba.is_empty());
+
+        let mut native_w = InkPhysicsWorld::new(20260406, 128, 128);
+        let pts = vec![
+            StrokeSamplePoint {
+                x: 24.0,
+                y: 32.0,
+                pressure: 0.78,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 96.0,
+                y: 32.0,
+                pressure: 0.80,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 96.0,
+                y: 100.0,
+                pressure: 0.82,
+                ..Default::default()
+            },
+        ];
+        let (_, native_rgba) = native_w.apply_stroke_with_delta(&InkStrokeRequest {
+            layer_id: "cal",
+            atom_seq: 1,
+            brush_name: "maobi-shufa",
+            size_px: 16.0,
+            points: &pts,
+            fallback_tip_rgb: [20, 18, 16],
+            fallback_belly_rgb: [20, 18, 16],
+            fallback_tip_ink: 0.92,
+            fallback_belly_ink: 0.82,
+            fallback_water: 0.45,
+            evolve_steps: 3,
+            entry_style: EntryStyle::QieFeng,
+            corner_style: CornerStyle::SquareChisel,
+            paper_bite: Some(0.4),
+            speed_dynamics: 0.5,
+            ink_glue: InkGlueKind::SuMo,
+            ..Default::default()
+        });
+        assert_eq!(
+            wasm_rgba, native_rgba,
+            "WASM 与服务端水墨物理引擎必须逐字节一致"
+        );
+    }
+}

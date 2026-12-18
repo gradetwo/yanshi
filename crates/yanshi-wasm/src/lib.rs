@@ -4,6 +4,7 @@
 #![warn(missing_docs)]
 
 pub mod host_blob;
+pub mod ink_physics;
 pub mod kernel;
 
 mod brush;
@@ -11,6 +12,7 @@ use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 use yanshi_core::Bbox;
 
+pub use ink_physics::WasmInkWorld;
 pub use kernel::{
     ApplyReport, Kernel, KernelError, KernelStats, RenderResult, DEFAULT_MEMORY_LIMIT,
     WATERMARK_RATIO, WATERMARK_TARGET_RATIO,

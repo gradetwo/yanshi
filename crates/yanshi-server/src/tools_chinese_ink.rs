@@ -1217,7 +1217,8 @@ impl PaperType {
         match raw.trim().to_ascii_lowercase().as_str() {
             "xuan_raw" | "raw_xuan" | "生宣" => Ok(Self::XuanRaw),
             "xuan_semi" | "semi_xuan" | "半生熟" | "半熟宣" => Ok(Self::XuanSemi),
-            "xuan_sized" | "sized_xuan" | "熟宣" => Ok(Self::XuanSized),
+            "xuan_sized" | "sized_xuan" | "熟宣" | "silk_weave" | "silk" | "绢本" => Ok(Self::XuanSized),
+            "gold_fleck_xuan" | "pi_paper" | "xuan_aged" => Ok(Self::XuanSemi),
             other => Err(err_detail!(
                 InvalidArgument,
                 format!("未知 paper_type「{other}」⇒ 可用：xuan_raw（生宣）/ xuan_semi（半生熟）/ xuan_sized（熟宣）")

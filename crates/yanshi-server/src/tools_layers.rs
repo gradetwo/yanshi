@@ -82,9 +82,8 @@ pub(super) fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         metadata_map.insert("paper_substrate".to_owned(), json!(sub));
         if !metadata_map.contains_key("paper_type") {
             let auto_pt = match sub.trim().to_ascii_lowercase().as_str() {
-                "xuan_sized_silk" | "熟宣矾绢" | "矾绢" | "绢本" | "cold_gold" | "冷金笺" => {
-                    "xuan_sized"
-                }
+                "xuan_sized_silk" | "silk_weave" | "silk" | "熟宣矾绢" | "矾绢" | "绢本"
+                | "cold_gold" | "冷金笺" => "xuan_sized",
                 "antique_tea"
                 | "仿古茶染"
                 | "仿古宣"
@@ -95,6 +94,7 @@ pub(super) fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                 | "古麻纸"
                 | "帘纹纸"
                 | "gold_fleck"
+                | "gold_fleck_xuan"
                 | "洒金宣"
                 | "洒金" => "xuan_semi",
                 _ => "xuan_raw",

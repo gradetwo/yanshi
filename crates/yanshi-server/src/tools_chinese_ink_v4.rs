@@ -15,7 +15,7 @@ use yanshi_ink_physics::pigment_alum::PigmentPhysicsSpec;
 use yanshi_ink_physics::reservoir::{BrushReservoirState, DipInkParams};
 use yanshi_ink_physics::tile_field::PixelRect;
 use yanshi_ink_physics::two_phase_fluid::AdvectionMode;
-use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
+use yanshi_ink_physics::xuan_substrate::{InkGlueKind, XuanPaperKind};
 use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
 
 use super::*;
@@ -621,6 +621,46 @@ fn execute_v4_physics_stroke_inner(
                 0.0,
                 1.0,
             ),
+            Some("erwang" | "二王" | "二王行书") => (
+                EntryStyle::QieFeng,
+                ExitStyle::ChuFeng,
+                CornerStyle::Auto,
+                0.52,
+                0.76,
+                0.72,
+                0.48,
+                1.0,
+            ),
+            Some("yanti" | "颜体" | "颜真卿") => (
+                EntryStyle::CangFeng,
+                ExitStyle::ChuiLu,
+                CornerStyle::Round,
+                0.64,
+                0.82,
+                0.76,
+                0.08,
+                1.0,
+            ),
+            Some("outi" | "欧体" | "欧阳询") => (
+                EntryStyle::QieFeng,
+                ExitStyle::XuanZhen,
+                CornerStyle::SquareChisel,
+                0.76,
+                0.80,
+                0.86,
+                0.0,
+                1.0,
+            ),
+            Some("kuangcao" | "狂草" | "怀素") => (
+                EntryStyle::LuFeng,
+                ExitStyle::ChuFeng,
+                CornerStyle::Round,
+                0.38,
+                0.74,
+                0.54,
+                0.72,
+                1.0,
+            ),
             Some("xingshu" | "行书" | "caoshu" | "草书") => (
                 EntryStyle::LuFeng,
                 ExitStyle::ChuFeng,
@@ -800,6 +840,43 @@ fn execute_v4_physics_stroke_inner(
         .document(&ctx.doc_id)
         .map(|d| d.state().head_seq.saturating_add(1))
         .unwrap_or(1);
+    // V4.6 运笔速度动力学、三段蘸色笔根色与墨胶类型
+    let def_speed_dyn: f32 = match callig_preset.as_deref() {
+        Some("kuangcao" | "狂草" | "怀素") => 0.85,
+        Some("caoshu" | "草书" | "erwang" | "二王" | "二王行书") => 0.55,
+        Some("xingshu" | "行书") => 0.38,
+        Some("weibei" | "魏碑" | "outi" | "欧体" | "yanti" | "颜体") => 0.25,
+        _ => 0.0,
+    };
+    let speed_dynamics = args
+        .get("speed_ink")
+        .and_then(Value::as_f64)
+        .or_else(|| {
+            args.get("wet_ink")
+                .and_then(Value::as_object)
+                .and_then(|o| o.get("speed_dynamics"))
+                .and_then(Value::as_f64)
+        })
+        .map(|v| v as f32)
+        .unwrap_or(def_speed_dyn)
+        .clamp(0.0, 1.0);
+    let root_color: Option<[u8; 3]> = args
+        .get("ink_load")
+        .and_then(Value::as_object)
+        .and_then(|o| o.get("root_color"))
+        .or_else(|| {
+            args.get("color_gradient")
+                .and_then(Value::as_object)
+                .and_then(|o| o.get("root_color"))
+        })
+        .map(|v| parse_rgb_value(Some(v), fallback_belly_rgb));
+    let ink_glue = InkGlueKind::parse(args.get("ink_type").and_then(Value::as_str).or_else(|| {
+        args.get("wet_ink")
+            .and_then(Value::as_object)
+            .and_then(|o| o.get("ink_glue"))
+            .and_then(Value::as_str)
+    }));
+
     let req = InkStrokeRequest {
         layer_id,
         atom_seq,
@@ -838,20 +915,25 @@ fn execute_v4_physics_stroke_inner(
         entry_angle_deg,
         corner_style,
         paper_bite,
+        speed_dynamics,
+        root_color,
+        ink_glue,
     };
 
-    let (outcome, rgba, mem_bytes, resolved_pigment) = with_synced_world(ctx, |world| {
-        let (outcome, rgba) = world.apply_stroke_with_delta(&req);
-        let mem = world.estimated_memory_bytes();
-        let resolved = PigmentPhysicsSpec::resolve(
-            outcome
-                .reservoir_remaining
-                .as_ref()
-                .map(|r| r.pigment_id.as_str())
-                .unwrap_or(pigment_type),
-        );
-        (outcome, rgba, mem, resolved)
-    });
+    let (outcome, rgba, mem_bytes, resolved_pigment, wetness_window) =
+        with_synced_world(ctx, |world| {
+            let (outcome, rgba) = world.apply_stroke_with_delta(&req);
+            let mem = world.estimated_memory_bytes();
+            let resolved = PigmentPhysicsSpec::resolve(
+                outcome
+                    .reservoir_remaining
+                    .as_ref()
+                    .map(|r| r.pigment_id.as_str())
+                    .unwrap_or(pigment_type),
+            );
+            let wet_win = world.query_wetness_window(layer_id, outcome.dirty_rect);
+            (outcome, rgba, mem, resolved, wet_win)
+        });
 
     if outcome.dirty_rect.is_empty() || rgba.is_empty() {
         return Ok(json!({
@@ -966,6 +1048,15 @@ fn execute_v4_physics_stroke_inner(
             "water_dilutes_ink": water_dilutes_ink,
             "fiber_edge_roughness": fiber_edge_roughness,
             "backrun_strength": backrun_strength,
+            "speed_dynamics": speed_dynamics,
+            "root_color": root_color,
+            "ink_glue": match ink_glue {
+                InkGlueKind::SongYan => "songyan",
+                InkGlueKind::YouYan => "youyan",
+                InkGlueKind::SuMo => "sumo",
+                InkGlueKind::JiMo => "jimo",
+                InkGlueKind::Default => "default",
+            },
             "points": args.get("points").cloned().unwrap_or(Value::Null),
         }),
     );
@@ -982,6 +1073,7 @@ fn execute_v4_physics_stroke_inner(
                 "reclaimed_tiles": outcome.reclaimed_tiles,
                 "estimated_memory_bytes": mem_bytes,
                 "pigment_type": resolved_pigment.id,
+                "wetness_window": wetness_window,
             }),
         );
         if let Some(rem) = &outcome.reservoir_remaining {

@@ -144,6 +144,20 @@ impl BrushReservoirState {
         (eff_tip, eff_belly, eff_water)
     }
 
+    /// V4.6 一蘸多字“涨—润—渴—枯”阶段判定，辅助连续书写的蘸墨与枯飞白节奏。
+    pub fn zhuang_ku_phase(&self) -> &'static str {
+        let energy = self.tip_ink * 0.55 + self.water_load * 0.45;
+        if energy >= 0.72 {
+            "saturated_run"
+        } else if energy >= 0.46 {
+            "rich_nong"
+        } else if energy >= 0.24 {
+            "thirsty_ke"
+        } else {
+            "dry_feibai"
+        }
+    }
+
     /// 导出给 MCP `brush_stroke` 回执的简洁余量结构。
     pub fn remaining_json(&self) -> serde_json::Value {
         serde_json::json!({
@@ -152,6 +166,7 @@ impl BrushReservoirState {
             "water_load": (self.water_load * 1000.0).round() / 1000.0,
             "total_travel_px": (self.total_travel_px * 10.0).round() / 10.0,
             "pigment_type": self.pigment_id,
+            "zhuang_ku_phase": self.zhuang_ku_phase(),
         })
     }
 }

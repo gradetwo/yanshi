@@ -286,6 +286,10 @@ pub struct BristleRasterConfig {
     pub paper_bite: Option<f32>,
     /// Calligraphy V4.5：evolve_steps==0 且开启 ink_wet_merge 时收紧粗折外缘低 alpha 灰晕。
     pub trim_wet_merge_halo: bool,
+    /// V4.6 真实运笔速度动力学强度（0.0=关闭，0.3..1.0=慢行涩进屋漏痕 / 疾扫轻提自动枯飞白）。
+    pub speed_dynamics: f32,
+    /// V4.6 三段蘸色笔根色 RGB 0..1（配合笔尖 tip_rgb 与笔肚 belly_rgb 实现一笔三色渐变，如胭脂→曙红→清水）。
+    pub root_color: Option<[f32; 3]>,
 }
 
 #[inline]
@@ -675,13 +679,17 @@ pub fn rasterize_stroke_buffer(
             let decay = libm::expf(-step_len / (r_base * 1.35).max(3.5));
             st.corner_chisel *= decay;
         }
-        // 使转绞转微扭力（有符号拐角叉积，记录行草转腕微偏）
+        // V4.6 使转绞转与提笔调锋物理闭环：
+        // - 连续急转累积笔毫绞转扭力 tip_torsion；
+        // - 提笔轻按（p < 0.38）自动触发「提笔调锋」，扭力快速回正恢复中锋聚毫。
         let turn_cross = prev_seg_dir[0] * move_dir[1] - prev_seg_dir[1] * move_dir[0];
         if turn_cross.abs() > 0.08 {
-            st.tip_torsion = (st.tip_torsion * 0.6 + turn_cross * 0.45).clamp(-0.65, 0.65);
+            st.tip_torsion = (st.tip_torsion * 0.65 + turn_cross * 0.52).clamp(-0.85, 0.85);
         } else if step_len > 0.0 {
-            st.tip_torsion *= libm::expf(-step_len / (0.6 * l).max(3.0));
+            let realign_rate = if p < 0.38 { 0.22 } else { 0.65 };
+            st.tip_torsion *= libm::expf(-step_len / (realign_rate * l).max(2.2));
         }
+        let torsion_abs = st.tip_torsion.abs();
 
         if turn_cos < 0.819 {
             let turn_strength = ((0.819 - turn_cos) / 1.819).clamp(0.0, 1.0);
@@ -996,8 +1004,32 @@ pub fn rasterize_stroke_buffer(
             }
             return;
         }
-        let split_drive = st.split_factor.max(dryness * 0.90);
-        let do_split = !is_hairline && (tufts > 1 || is_dry_zone) && split_drive > 0.05;
+        // V4.6 运笔速度动力学（由压感轻重与转向曲率估算相对运笔速度：轻压直行=疾扫，重压折转=慢行涩进）
+        let speed_dyn = cfg.speed_dynamics.clamp(0.0, 1.0);
+        let fast_sweep = if speed_dyn > 1e-3 {
+            let straightness = turn_cos.clamp(0.0, 1.0);
+            ((1.0 - p) * 0.72 + straightness * 0.28).clamp(0.0, 1.0) * speed_dyn
+        } else {
+            0.0
+        };
+        let slow_soak = if speed_dyn > 1e-3 {
+            (p * 0.65 + (1.0 - turn_cos.clamp(0.0, 1.0)) * 0.35).clamp(0.0, 1.0) * speed_dyn
+        } else {
+            0.0
+        };
+        // 绞锋未调锋时（|tip_torsion| > 0.32）产生轻微偏锋散毫；疾扫轻提自动拉出枯飞白
+        let torsion_split =
+            ((torsion_abs - 0.32) * 0.55).clamp(0.0, 0.38) * (1.0 - heavy_split_suppress * 0.7);
+        let speed_split = smoothstep(0.45, 0.82, fast_sweep) * 0.62;
+        let split_drive = st
+            .split_factor
+            .max(dryness * 0.90)
+            .max(torsion_split)
+            .max(speed_split);
+        let eff_ink_density = eff_ink_density * (1.0 + slow_soak * 0.14 - fast_sweep * 0.22);
+        let do_split = !is_hairline
+            && (tufts > 1 || is_dry_zone || speed_split > 0.12 || torsion_split > 0.12)
+            && split_drive > 0.05;
         let eff_tufts = if tufts > 1 {
             tufts
         } else {
@@ -1247,9 +1279,30 @@ pub fn rasterize_stroke_buffer(
                 };
                 let color_mix = (lateral_mix * 0.72 + stroke_u * 0.28).clamp(0.0, 1.0);
                 let ink_grad = tip_ink + (eff_belly_ink - tip_ink) * lateral_mix;
-                let col_r = tip_rgb[0] + (belly_rgb[0] - tip_rgb[0]) * color_mix;
-                let col_g = tip_rgb[1] + (belly_rgb[1] - tip_rgb[1]) * color_mix;
-                let col_b = tip_rgb[2] + (belly_rgb[2] - tip_rgb[2]) * color_mix;
+                let (col_r, col_g, col_b) = if let Some(root_rgb) = cfg.root_color {
+                    // V4.6 三段蘸色：0.0..0.5 笔尖→笔肚，0.5..1.0 笔肚→笔根
+                    if color_mix <= 0.5 {
+                        let t = color_mix * 2.0;
+                        (
+                            tip_rgb[0] + (belly_rgb[0] - tip_rgb[0]) * t,
+                            tip_rgb[1] + (belly_rgb[1] - tip_rgb[1]) * t,
+                            tip_rgb[2] + (belly_rgb[2] - tip_rgb[2]) * t,
+                        )
+                    } else {
+                        let t = (color_mix - 0.5) * 2.0;
+                        (
+                            belly_rgb[0] + (root_rgb[0] - belly_rgb[0]) * t,
+                            belly_rgb[1] + (root_rgb[1] - belly_rgb[1]) * t,
+                            belly_rgb[2] + (root_rgb[2] - belly_rgb[2]) * t,
+                        )
+                    }
+                } else {
+                    (
+                        tip_rgb[0] + (belly_rgb[0] - tip_rgb[0]) * color_mix,
+                        tip_rgb[1] + (belly_rgb[1] - tip_rgb[1]) * color_mix,
+                        tip_rgb[2] + (belly_rgb[2] - tip_rgb[2]) * color_mix,
+                    )
+                };
 
                 let mass = cov * ink_grad * eff_ink_density;
                 let water_side = tip_w_lo + (belly_w_hi - tip_w_lo) * side_t;

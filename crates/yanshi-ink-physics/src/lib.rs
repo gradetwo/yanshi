@@ -31,7 +31,9 @@ use two_phase_fluid::{
     deposit_stroke_to_layer_full, dry_layer_completely, hibernate_excess_fluid_tiles,
     step_layer_fluid, step_layer_fluid_scoped, AdvectionMode, FluidStepParams,
 };
-use xuan_substrate::{LayerXuanState, PaperSubstrateSpec, XuanPaperKind};
+use xuan_substrate::{
+    InkGlueKind, LayerWetnessReport, LayerXuanState, PaperSubstrateSpec, XuanPaperKind,
+};
 
 /// 一次物理笔触提交的输入配置。
 #[derive(Clone, Debug)]
@@ -100,6 +102,12 @@ pub struct InkStrokeRequest<'a> {
     pub corner_style: CornerStyle,
     /// Calligraphy V4.5：书法纸墨咬合涩感（`None` 随纸性自动设定；`Some(0..=1)` 显式覆盖）。
     pub paper_bite: Option<f32>,
+    /// V4.6 运笔速度动力学强度 `0.0..=1.0`（慢行涩进屋漏痕 / 疾扫轻提自动飞白）。
+    pub speed_dynamics: f32,
+    /// V4.6 三段蘸色笔根色 RGB（`None` 时退化为笔尖/笔肚两段蘸墨）。
+    pub root_color: Option<[u8; 3]>,
+    /// V4.6 墨胶与烟粒物理类型（松烟 / 油烟 / 宿墨 / 积墨）。
+    pub ink_glue: InkGlueKind,
 }
 
 /// V4.5 根据含水量自适应映射默认双相毛细演化步数（当调用方未显式指定 `evolve_steps` 时生效）。
@@ -168,6 +176,9 @@ impl Default for InkStrokeRequest<'_> {
             entry_angle_deg: 45.0,
             corner_style: CornerStyle::Round,
             paper_bite: None,
+            speed_dynamics: 0.0,
+            root_color: None,
+            ink_glue: InkGlueKind::Default,
         }
     }
 }
@@ -213,6 +224,23 @@ impl InkPhysicsWorld {
         self.layers
             .entry(layer_id.to_string())
             .or_insert_with(|| LayerXuanState::new(PaperSubstrateSpec::from_kind(paper_kind), seed))
+    }
+
+    /// V4.6：查询图层指定区域的干湿度窗口诊断（判断破墨/撞水/撞粉“七八分干”时机）。
+    pub fn query_wetness_window(&self, layer_id: &str, rect: PixelRect) -> LayerWetnessReport {
+        if let Some(layer) = self.layers.get(layer_id) {
+            layer.query_wetness_window(rect, self.canvas_w, self.canvas_h)
+        } else {
+            LayerWetnessReport {
+                mean_water: 0.0,
+                max_water: 0.0,
+                wet_px: 0,
+                semi_dry_px: 0,
+                dry_px: 0,
+                phase: "dry".to_string(),
+                recommended_technique: "积墨/干皴/重勾（纸面尚未落水）".to_string(),
+            }
+        }
     }
 
     pub fn layer(&self, layer_id: &str) -> Option<&LayerXuanState> {
@@ -270,6 +298,7 @@ impl InkPhysicsWorld {
         }
         params.pomo_core_sharpness = req.pomo_core_sharpness.clamp(0.0, 1.0);
         params.backrun_strength = req.backrun_strength.clamp(0.0, 1.0);
+        params.ink_glue = req.ink_glue;
 
         let mut temp_res = if req.use_reservoir {
             self.reservoirs
@@ -331,6 +360,14 @@ impl InkPhysicsWorld {
             corner_style: req.corner_style,
             paper_bite: req.paper_bite,
             trim_wet_merge_halo: req.evolve_steps == 0 && req.wet_overlap_ceiling > 0.01,
+            speed_dynamics: req.speed_dynamics,
+            root_color: req.root_color.map(|c| {
+                [
+                    f32::from(c[0]) / 255.0,
+                    f32::from(c[1]) / 255.0,
+                    f32::from(c[2]) / 255.0,
+                ]
+            }),
         };
 
         let deposit_buf = rasterize_stroke_buffer(req.points, &raster_cfg, &mut temp_res);
@@ -397,6 +434,7 @@ impl InkPhysicsWorld {
         }
         params.pomo_core_sharpness = req.pomo_core_sharpness.clamp(0.0, 1.0);
         params.backrun_strength = req.backrun_strength.clamp(0.0, 1.0);
+        params.ink_glue = req.ink_glue;
 
         let mut temp_res = if req.use_reservoir {
             self.reservoirs
@@ -458,6 +496,14 @@ impl InkPhysicsWorld {
             corner_style: req.corner_style,
             paper_bite: req.paper_bite,
             trim_wet_merge_halo: req.evolve_steps == 0 && req.wet_overlap_ceiling > 0.01,
+            speed_dynamics: req.speed_dynamics,
+            root_color: req.root_color.map(|c| {
+                [
+                    f32::from(c[0]) / 255.0,
+                    f32::from(c[1]) / 255.0,
+                    f32::from(c[2]) / 255.0,
+                ]
+            }),
         };
 
         let deposit_buf = rasterize_stroke_buffer(req.points, &raster_cfg, &mut temp_res);
