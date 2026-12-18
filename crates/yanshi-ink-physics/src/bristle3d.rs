@@ -2515,10 +2515,13 @@ pub fn rasterize_stroke_buffer(
                     out.pigment_g[idx] = col_g;
                     out.pigment_b[idx] = col_b;
                 }
-                if effective_crisp_tip > 0.01 && tip_zone > 0.01 {
+                if effective_crisp_tip > 0.01 && tip_zone > 0.01 && dist > 0.70 {
                     let barrier = (effective_crisp_tip * (0.86 + 0.12 * (1.0 - side_t)) * tip_zone)
                         .clamp(0.0, 0.98);
                     out.set_edge_barrier(idx, barrier);
+                } else if out.has_edge_barrier && cov >= 0.98 && dist < 0.60 {
+                    // V8.0：后续印章深内芯覆盖前序印章边缘时清除内部残余屏障，杜绝涨墨鱼鳞圆斑
+                    out.edge_barrier[idx] = 0.0;
                 }
             }
         }
@@ -2572,10 +2575,21 @@ pub fn rasterize_stroke_buffer(
                 .or_else(|| b.width.map(|w| w * 0.5))
                 .unwrap_or(cfg.profile.belly_radius_px);
             let r_min = r_a.min(r_b);
+            let p_scale_a = (0.22 + 0.78 * a.pressure.clamp(0.05, 1.0))
+                * (1.0 - 0.62 * a.z.unwrap_or(0.28).clamp(0.0, 1.0)).clamp(0.18, 1.0);
+            let p_scale_b = (0.22 + 0.78 * b.pressure.clamp(0.05, 1.0))
+                * (1.0 - 0.62 * b.z.unwrap_or(0.28).clamp(0.0, 1.0)).clamp(0.18, 1.0);
+            let eff_r_min = (r_a * p_scale_a).min(r_b * p_scale_b).min(r_min);
             let dw_seg = (r_b - r_a).abs();
-            let mut ds = if r_min <= 1.35 {
-                // 需求 4：1-2px 游丝牵丝亚像素连续微步（≤0.32px）保证 0 断点
-                0.32
+            let is_calligraphy_stroke = cfg.crisp_tip_edge > 0.01
+                || cfg.entry_style != EntryStyle::default()
+                || cfg.exit_style != ExitStyle::default();
+            let mut ds = if eff_r_min <= 1.6 {
+                // V8.0：细锋出尾与游丝牵丝亚像素连续微步（≤0.30px），彻底消除撇/提末端点阵虚线
+                0.30
+            } else if is_calligraphy_stroke {
+                // V8.0：书法/涨墨大字高重叠平滑步进（≤1.05px），彻底消除鱼鳞状周期圆斑
+                (eff_r_min * 0.14).clamp(0.45, 1.05)
             } else if r_a < 3.0 {
                 (r_a * 0.14).clamp(0.35, 1.5)
             } else {

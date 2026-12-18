@@ -7656,3 +7656,157 @@ fn v751_smooth_dry_feibai_floor_restrained_qiansi_bold_qi_baishi_and_xingshu_all
         );
     }
 }
+
+#[test]
+fn v80_calligraphy_aesthetics_and_realism_forensics() {
+    use crate::hanzi_skeleton::{
+        plan_calligraphy_strokes, PlanCalligraphyStrokesRequest, StrokeKind,
+    };
+
+    // 1. 重字必变引擎：「之之之之」4 字骨架几何互不相同，彻底杜绝复制粘贴感
+    let rep = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "之之之之".into(),
+        script: "xingshu".into(),
+        master: Some("erwang".into()),
+        practice_mode: None,
+        material_override: None,
+        canvas_w: 800.0,
+        canvas_h: 1200.0,
+        layout_mode: Some("vertical_rtl".into()),
+        format: Some("scroll".into()),
+        char_size_px: Some(160.0),
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: None,
+        seed: 8001,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: Some(false),
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: Some(false),
+        dip_every_n_chars: None,
+    });
+    assert_eq!(rep.characters.len(), 4);
+    let sig = |c: &crate::hanzi_skeleton::PlannedHanziChar| -> Vec<(i32, i32)> {
+        let bx = c.box_rect[0];
+        let by = c.box_rect[1];
+        c.strokes
+            .iter()
+            .filter_map(|s| s.points.last())
+            .map(|p| (((p.x - bx) * 10.0) as i32, ((p.y - by) * 10.0) as i32))
+            .collect()
+    };
+    let s0 = sig(&rep.characters[0]);
+    let s1 = sig(&rep.characters[1]);
+    let s2 = sig(&rep.characters[2]);
+    let s3 = sig(&rep.characters[3]);
+    assert_ne!(s0, s1, "第 1 与第 2 个「之」不应完全复制粘贴");
+    assert_ne!(s1, s2, "第 2 与第 3 个「之」不应完全复制粘贴");
+    assert_ne!(s2, s3, "第 3 与第 4 个「之」不应完全复制粘贴");
+
+    // 2. 水滴/瓜子点（单峰无哑铃）+ 一波三折捺 + 弓弦张力戈钩
+    let closeup = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "永之我丰田".into(),
+        script: "kaishu".into(),
+        master: Some("yanti".into()),
+        practice_mode: None,
+        material_override: None,
+        canvas_w: 1600.0,
+        canvas_h: 900.0,
+        layout_mode: Some("horizontal".into()),
+        format: Some("album_leaf".into()),
+        char_size_px: Some(260.0),
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: Some(4.0),
+        seed: 8002,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: Some(false),
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: Some(false),
+        dip_every_n_chars: None,
+    });
+    let mut dian_ok = 0usize;
+    let mut na_ok = 0usize;
+    for ch in &closeup.characters {
+        for st in &ch.strokes {
+            if st.kind == StrokeKind::Dian && st.points.len() >= 4 {
+                assert_eq!(st.entry_style, "lufeng", "点画应轻切露锋入笔");
+                let p_start = st.points[0].pressure;
+                let p_peak = st.points.iter().map(|p| p.pressure).fold(0.0f32, f32::max);
+                assert!(
+                    p_peak > p_start + 0.25,
+                    "点画应呈单峰水滴状（起轻腹饱），start={p_start} peak={p_peak}"
+                );
+                dian_ok += 1;
+            }
+            if st.kind == StrokeKind::Na && st.points.len() >= 6 {
+                let p_start = st.points[0].pressure;
+                let p_end = st.points.last().unwrap().pressure;
+                let p_peak = st.points.iter().map(|p| p.pressure).fold(0.0f32, f32::max);
+                assert!(
+                    p_peak > p_start + 0.25 && p_peak > p_end + 0.25,
+                    "捺画应呈轻入→捺脚重顿峰→利落出锋，start={p_start} peak={p_peak} end={p_end}"
+                );
+                na_ok += 1;
+            }
+        }
+    }
+    assert!(dian_ok > 0 && na_ok > 0, "应验证到点画与捺画专属笔压曲线");
+
+    // 3. 王铎十四字长诗《枫桥夜泊》：跨字牵丝遇蘸墨必断、绝不出现“糖葫芦”全列串丝
+    let poem = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "月落乌啼霜满天江枫渔火对愁眠".into(),
+        script: "xingshu".into(),
+        master: Some("wangduo".into()),
+        practice_mode: None,
+        material_override: None,
+        canvas_w: 1000.0,
+        canvas_h: 1600.0,
+        layout_mode: Some("vertical_rtl".into()),
+        format: Some("scroll".into()),
+        char_size_px: Some(120.0),
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: None,
+        seed: 8003,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: None,
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
+    });
+    let mut streak = 0usize;
+    for ch in &poem.characters {
+        if ch.dip_before {
+            assert!(
+                !ch.qiansi_from_prev_char,
+                "蘸墨换气字「{}」绝不应带上一字跨字牵丝",
+                ch.char
+            );
+        }
+        if ch.qiansi_from_prev_char {
+            streak += 1;
+            assert!(streak <= 2, "自动模式跨字牵丝最多连续 2 字，杜绝糖葫芦串字");
+        } else {
+            streak = 0;
+        }
+    }
+}

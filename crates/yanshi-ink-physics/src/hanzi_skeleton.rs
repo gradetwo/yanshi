@@ -2439,31 +2439,57 @@ fn morph_character_strokes(
             }
         }
 
+        let total_hengs = kinds.iter().filter(|k| **k == StrokeKind::Heng).count();
         match kind {
             StrokeKind::Heng => {
-                // V7.3 隶书主横重采样至 7 点，确保“蚕头—雁腰—燕尾波磔”三折曲线完整呈现
-                if script == "lishu" && is_primary && pts.len() >= 2 && pts.len() < 7 {
-                    let total_l = polyline_length(&pts).max(0.05);
-                    pts = resample_polyline_2d(&pts, (total_l / 6.0).max(0.02));
-                    if pts.len() < 7 {
-                        let a = pts[0];
-                        let b = pts[pts.len() - 1];
-                        pts = (0..7)
-                            .map(|k| {
-                                let u = k as f32 / 6.0;
-                                [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]
-                            })
-                            .collect();
-                    }
+                // V8.0：确保横画至少 5 点（隶书主横 7 点），以便呈现俯仰微拱而非僵直印刷横杠
+                let target_pts = if script == "lishu" && is_primary {
+                    7
+                } else {
+                    5
+                };
+                if pts.len() >= 2 && pts.len() < target_pts {
+                    let a = pts[0];
+                    let b = pts[pts.len() - 1];
+                    pts = (0..target_pts)
+                        .map(|k| {
+                            let u = k as f32 / (target_pts - 1) as f32;
+                            [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]
+                        })
+                        .collect();
                 }
-                // 横画扛肩（正角向右上扬，Y 减小）
                 let x0 = pts[0][0];
+                let mean_y = pts.iter().map(|p| p[1]).sum::<f32>() / pts.len().max(1) as f32;
                 let span = (pts[pts.len() - 1][0] - x0).max(0.05);
                 let denom = (pts.len() - 1).max(1) as f32;
+                // 多横打破等距平行：上横微覆（中拱），中横略斜抗肩，底横微仰（中承）
+                let multi_tilt_mod = if total_hengs >= 2 && script != "zhuanshu" {
+                    if mean_y < 0.36 {
+                        1.18
+                    } else if mean_y > 0.64 {
+                        0.76
+                    } else {
+                        1.04
+                    }
+                } else {
+                    1.0
+                };
+                let fuyang_arch = if script == "zhuanshu" {
+                    0.0
+                } else if mean_y < 0.36 {
+                    // 覆势：中间略向上拱（Y 减小）
+                    -0.015 * (span / 0.55).clamp(0.5, 1.25)
+                } else if mean_y > 0.64 {
+                    // 仰势：中间略微下沉承托（Y 增大）
+                    0.016 * (span / 0.55).clamp(0.5, 1.25)
+                } else {
+                    -0.006 * (span / 0.55).clamp(0.5, 1.1)
+                };
                 for (i, p) in pts.iter_mut().enumerate() {
                     let t = i as f32 / denom;
-                    let lift = (p[0] - x0) * (-tilt_tan);
-                    let mut y = p[1] + lift;
+                    let lift = (p[0] - x0) * (-tilt_tan * multi_tilt_mod);
+                    let arch = (t * core::f32::consts::PI).sin() * fuyang_arch;
+                    let mut y = p[1] + lift + arch;
                     // 隶书主横“一波三折”蚕头下沉 + 中段微拱 + 燕尾上挑波磔
                     if script == "lishu" && is_primary {
                         let cantou = (1.0 - (t / 0.18).min(1.0)).powi(2) * 0.012;
@@ -2477,18 +2503,45 @@ fn morph_character_strokes(
                 }
             }
             StrokeKind::Shu => {
-                // 竖画相向（颜）或相背（欧）微弧
+                // V8.0：确保竖画至少 5 点，呈现向背弧势与“上宽下窄”内收结字（打破田/口/日呆板方框）
+                if pts.len() >= 2 && pts.len() < 5 {
+                    let a = pts[0];
+                    let b = pts[pts.len() - 1];
+                    pts = (0..5)
+                        .map(|k| {
+                            let u = k as f32 / 4.0;
+                            [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]
+                        })
+                        .collect();
+                }
                 let side = if cx < 0.5 { -1.0f32 } else { 1.0f32 };
-                let bow = dna.stroke_metrics.shu_bow_curvature * 0.036;
+                let bow = dna.stroke_metrics.shu_bow_curvature * 0.040;
+                let is_outer_vertical = (cx < 0.38 || cx > 0.62) && script != "zhuanshu";
+                let taper_inward = if is_outer_vertical {
+                    // 外框竖画下端向中轴微收 4–6%，呈现传统上宽下窄法度
+                    -side * 0.032
+                } else {
+                    0.0
+                };
                 let denom = (pts.len() - 1).max(1) as f32;
                 for (i, p) in pts.iter_mut().enumerate() {
                     let t = i as f32 / denom;
                     let arch = (t * core::f32::consts::PI).sin();
-                    p[0] = (p[0] + side * bow * arch).clamp(0.02, 0.98);
+                    p[0] = (p[0] + side * bow * arch + taper_inward * t).clamp(0.02, 0.98);
                 }
             }
             StrokeKind::Pie => {
-                let curv = dna.brushwork.signature_moves.pie_curvature * 0.035;
+                if pts.len() >= 2 && pts.len() < 5 {
+                    let a = pts[0];
+                    let b = pts[pts.len() - 1];
+                    pts = (0..5)
+                        .map(|k| {
+                            let u = k as f32 / 4.0;
+                            [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]
+                        })
+                        .collect();
+                }
+                let curv = dna.brushwork.signature_moves.pie_curvature * 0.038;
                 let denom = (pts.len() - 1).max(1) as f32;
                 for (i, p) in pts.iter_mut().enumerate() {
                     let t = i as f32 / denom;
@@ -2496,13 +2549,56 @@ fn morph_character_strokes(
                     p[0] = (p[0] + curv * arch).clamp(0.02, 0.98);
                 }
             }
-            StrokeKind::Na
-                if is_primary || dna.brushwork.signature_moves.na_wave_exaggeration > 0.5 =>
-            {
-                let wave_amp = dna.brushwork.signature_moves.na_wave_exaggeration * 0.032;
-                let last_i = pts.len() - 1;
-                pts[last_i][0] = (pts[last_i][0] + wave_amp * 0.9).clamp(0.02, 0.98);
-                pts[last_i][1] = (pts[last_i][1] - wave_amp * 0.45).clamp(0.02, 0.98);
+            StrokeKind::Na => {
+                // V8.0：捺画“一波三折”——轻入微俯 → 中腹蓄力下弧 → 捺脚顿按 → 水平利落撇出
+                if pts.len() >= 2 && pts.len() < 7 {
+                    let total_l = polyline_length(&pts).max(0.05);
+                    pts = resample_polyline_2d(&pts, (total_l / 6.0).max(0.02));
+                }
+                let wave_amp =
+                    (dna.brushwork.signature_moves.na_wave_exaggeration.max(0.45)) * 0.028;
+                let denom = (pts.len() - 1).max(1) as f32;
+                for (i, p) in pts.iter_mut().enumerate() {
+                    let t = i as f32 / denom;
+                    // 中腹轻微下沉蓄势（t=0.35..0.75），尾端水平微扬撇出（t>0.78）
+                    let belly_dip = (t * core::f32::consts::PI).sin() * wave_amp * 0.70;
+                    let tail_flick = if t > 0.76 {
+                        ((t - 0.76) / 0.24).powi(2) * wave_amp * 0.85
+                    } else {
+                        0.0
+                    };
+                    p[0] = (p[0] + tail_flick * 0.85).clamp(0.02, 0.98);
+                    p[1] = (p[1] + belly_dip - tail_flick * 0.55).clamp(0.02, 0.98);
+                }
+            }
+            StrokeKind::Gou | StrokeKind::Wan => {
+                // V8.0：戈钩/弯钩拉满弓弦般的外弧张力（消除僵直斜棍硬拐钩）
+                if pts.len() >= 2 {
+                    let total_l = polyline_length(&pts);
+                    if total_l > 0.28 {
+                        if pts.len() < 7 {
+                            pts = resample_polyline_2d(&pts, (total_l / 6.0).max(0.02));
+                        }
+                        let p0 = pts[0];
+                        let p_end = pts[pts.len() - 1];
+                        let dx = p_end[0] - p0[0];
+                        let dy = p_end[1] - p0[1];
+                        let chord = (dx * dx + dy * dy).sqrt().max(1e-4);
+                        // 向外左下方拉出弹性弓弦弧度（仅作用于主干 0..0.82，保留末尾出钩方向）
+                        let nx = -dy / chord;
+                        let ny = dx / chord;
+                        let bow_amp = (total_l * 0.068).clamp(0.018, 0.048);
+                        let denom = (pts.len() - 1).max(1) as f32;
+                        for (i, p) in pts.iter_mut().enumerate() {
+                            let t = i as f32 / denom;
+                            if t < 0.86 {
+                                let arc = ((t / 0.86) * core::f32::consts::PI).sin();
+                                p[0] = (p[0] + nx * bow_amp * arc).clamp(0.02, 0.98);
+                                p[1] = (p[1] + ny * bow_amp * arc).clamp(0.02, 0.98);
+                            }
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -2600,7 +2696,80 @@ fn synthesize_3d_stroke(
         let mut dwell_ms = 0.0f32;
         let speed_mul;
 
-        if i == 0 {
+        let total_stroke_px = polyline_length(&dense);
+        let is_short_dot = kind == StrokeKind::Dian || total_stroke_px < char_size_px * 0.19;
+        if is_short_dot {
+            // V8.0：点画专属单峰“水滴/瓜子”笔压曲线（尖入轻切 → 渐按成饱满圆腹 → 顺势回锋收圆），彻底消除“花生米/小哑铃”
+            if u < 0.25 {
+                let t = u / 0.25;
+                pressure = (base_press * (0.28 + 0.56 * t)).clamp(0.16, 0.72);
+                speed_mul = 1.15 - 0.35 * t;
+                dwell_ms = if i == 0 { 5.0 * pause_mul } else { 0.0 };
+            } else if u < 0.78 {
+                let t = (u - 0.25) / 0.53;
+                let swell = (t * core::f32::consts::FRAC_PI_2).sin();
+                pressure = (base_press * (0.84 + 0.34 * swell)).clamp(0.55, 0.98);
+                speed_mul = 0.75 - 0.32 * swell;
+                dwell_ms = if (u - 0.70).abs() < 0.12 {
+                    20.0 * pause_mul
+                } else {
+                    0.0
+                };
+            } else {
+                let t = (u - 0.78) / 0.22;
+                pressure = (base_press * (1.14 - 0.48 * t)).clamp(0.42, 0.92);
+                speed_mul = 0.52 + 0.35 * t;
+                dwell_ms = if i == n - 1 { 16.0 * pause_mul } else { 0.0 };
+            }
+        } else if kind == StrokeKind::Na {
+            // V8.0：捺画专属“一波三折”笔压曲线（轻入 → 中腹微弧渐按 → 饱满三角形捺脚重顿 → 水平利落撇出）
+            let wave_k = dna.brushwork.signature_moves.na_wave_exaggeration.max(0.55);
+            if u < 0.18 {
+                let t = u / 0.18;
+                pressure = (base_press * (0.34 + 0.32 * t)).clamp(0.18, 0.58);
+                speed_mul = 1.12 - 0.22 * t;
+                dwell_ms = if i == 0 { 10.0 * pause_mul } else { 0.0 };
+            } else if u < 0.72 {
+                let t = (u - 0.18) / 0.54;
+                pressure = (base_press * (0.66 + 0.44 * t * t.sqrt())).clamp(0.38, 0.92);
+                speed_mul = 0.94 - 0.26 * t;
+            } else if u < 0.85 {
+                // 捺脚蓄力重顿峰
+                let t = (u - 0.72) / 0.13;
+                let foot = (t * core::f32::consts::PI).sin();
+                pressure = (base_press * (1.10 + 0.28 * wave_k * foot)).clamp(0.76, 1.0);
+                speed_mul = 0.42;
+                dwell_ms = 28.0 * pause_mul * (0.4 + 0.6 * foot);
+            } else {
+                // 水平出锋利落撇出
+                let t = (u - 0.85) / 0.15;
+                pressure = (base_press * (1.06 * (1.0 - t) + 0.18 * t)).clamp(0.14, 0.92);
+                speed_mul = 0.85 + 0.80 * t;
+                dwell_ms = 0.0;
+            }
+        } else if matches!(kind, StrokeKind::Gou | StrokeKind::Wan) {
+            // V8.0：戈钩/弯钩弓弦张力曲线（劲挺入笔 → 中段微提拉弓 → 钩底蓄力重顿 → 弹性挑锋出钩）
+            if i == 0 {
+                pressure = (base_press + 0.18 * amp).clamp(0.45, 0.95);
+                dwell_ms = 34.0 * pause_mul;
+                speed_mul = 0.42;
+            } else if u < 0.78 {
+                let mid = (u / 0.78 * core::f32::consts::PI).sin();
+                pressure = (base_press * (0.94 - 0.22 * mid)).clamp(0.32, 0.88);
+                speed_mul = 0.88 + 0.26 * mid;
+            } else if u < 0.89 {
+                let t = (u - 0.78) / 0.11;
+                let hook_pause = (t * core::f32::consts::PI).sin();
+                pressure = (base_press * (1.06 + 0.22 * hook_pause)).clamp(0.68, 0.98);
+                speed_mul = 0.36;
+                dwell_ms = 34.0 * pause_mul * (0.4 + 0.6 * hook_pause);
+            } else {
+                let t = (u - 0.89) / 0.11;
+                pressure = (base_press * (0.98 * (1.0 - t) + 0.16 * t)).clamp(0.13, 0.88);
+                speed_mul = 1.15 + 0.60 * t;
+                dwell_ms = 0.0;
+            }
+        } else if i == 0 {
             // 起笔：藏锋逆入顿按重、停顿久；露锋切入略轻快
             let entry_boost = if dna.brushwork.default_entry == "cangfeng" {
                 0.24
@@ -2614,16 +2783,9 @@ fn synthesize_3d_stroke(
             // 收笔：撇/提/出锋轻提收尖，顿收/回锋/燕尾重按驻锋
             match kind {
                 StrokeKind::Pie | StrokeKind::Ti => {
-                    pressure = (base_press * 0.30).clamp(0.10, 0.35);
+                    pressure = (base_press * 0.28).clamp(0.12, 0.35);
                     speed_mul = 1.45;
                     dwell_ms = 4.0 * pause_mul;
-                }
-                StrokeKind::Na => {
-                    pressure = (base_press
-                        + 0.26 * dna.brushwork.signature_moves.na_wave_exaggeration)
-                        .clamp(0.45, 1.0);
-                    speed_mul = 0.72;
-                    dwell_ms = 36.0 * pause_mul;
                 }
                 _ if dna.brushwork.default_exit == "chufeng" => {
                     pressure = (base_press * 0.42).clamp(0.14, 0.50);
@@ -2637,12 +2799,10 @@ fn synthesize_3d_stroke(
                 }
             }
         } else {
-            // 中段：瘦金/欧体中段略提细劲，捺画渐按，转折处提按顿挫
+            // 中段：瘦金/欧体中段略提细劲，转折处提按顿挫
             let mid_lift = (u * core::f32::consts::PI).sin();
             if dna.id == "shoujin" {
                 pressure *= 1.0 - 0.38 * mid_lift;
-            } else if kind == StrokeKind::Na {
-                pressure *= 0.72 + 0.52 * u;
             } else {
                 pressure *= 1.0 - 0.12 * amp * mid_lift;
             }
@@ -3038,6 +3198,9 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
     let mut planned_chars: Vec<PlannedHanziChar> = Vec::with_capacity(char_boxes.len());
     let mut total_strokes = 0usize;
     let mut cursor_time_ms = 0.0f32;
+    let mut seen_char_counts: std::collections::HashMap<char, usize> =
+        std::collections::HashMap::new();
+    let mut consecutive_icq = 0usize;
 
     for (ci, cbox) in char_boxes.iter().enumerate() {
         let Some(ch) = cbox.char.chars().next() else {
@@ -3082,15 +3245,78 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             }
         }
 
-        let morphed = morph_character_strokes(
+        // V8.0 重字必变引擎：同一篇中重复出现的字（如「之之之之」「山山水水」）在体势、高宽、倾角、笔重与点捺形态上各具变化
+        let char_occ = {
+            let entry = seen_char_counts.entry(ch).or_insert(0);
+            let cur = *entry;
+            *entry += 1;
+            cur
+        };
+        let char_dna = if char_occ == 0 {
+            dna.clone()
+        } else {
+            let mut d = dna.clone();
+            let h = req
+                .seed
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .wrapping_add((ch as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9))
+                .wrapping_add((char_occ as u64).wrapping_mul(0x94D0_49BB_1331_11EB));
+            let u1 = ((h & 0xFFFF) as f32 / 65535.0) * 2.0 - 1.0; // -1..1
+            let u2 = (((h >> 16) & 0xFFFF) as f32 / 65535.0) * 2.0 - 1.0;
+            let u3 = (((h >> 32) & 0xFFFF) as f32 / 65535.0) * 2.0 - 1.0;
+            // 交替宽扁/修长体势 + 倾角微变 + 主笔收放变化
+            let shape_sign = if char_occ % 2 == 1 { 1.0f32 } else { -1.0f32 };
+            d.structure.aspect_ratio = (d.structure.aspect_ratio
+                * (1.0 + shape_sign * 0.08 + u1 * 0.04))
+                .clamp(0.68, 1.38);
+            d.temperament.axis_slant_deg =
+                (d.temperament.axis_slant_deg + shape_sign * 2.8 + u2 * 2.2).clamp(-12.0, 12.0);
+            d.stroke_metrics.heng_tilt_deg =
+                (d.stroke_metrics.heng_tilt_deg + u3 * 2.6).clamp(-3.0, 14.0);
+            d.stroke_metrics.primary_stretch = (d.stroke_metrics.primary_stretch
+                * (1.0 - shape_sign * 0.08 + u2 * 0.05))
+                .clamp(0.92, 1.48);
+            d.brushwork.signature_moves.na_wave_exaggeration =
+                (d.brushwork.signature_moves.na_wave_exaggeration * (1.0 + shape_sign * 0.22))
+                    .clamp(0.25, 1.55);
+            d.stroke_metrics.heng_weight =
+                (d.stroke_metrics.heng_weight * (1.0 + u1 * 0.07)).clamp(0.70, 1.38);
+            d.stroke_metrics.shu_weight =
+                (d.stroke_metrics.shu_weight * (1.0 - u1 * 0.06)).clamp(0.75, 1.42);
+            d
+        };
+
+        let mut morphed = morph_character_strokes(
             &raw_medians,
             &comp_slots,
             structure_kind,
             &kinds,
             primary_idx,
-            &dna,
+            &char_dna,
             &script,
         );
+        if char_occ > 0 {
+            // 对重字点画与收尾施加微幅位置/角度错落，杜绝复制粘贴感
+            let h = req
+                .seed
+                .wrapping_add((ch as u64) * 131 + (char_occ as u64) * 977);
+            for (si, st_pts) in morphed.iter_mut().enumerate() {
+                let sh = h
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(si as u64 * 1442695040888963407);
+                let jx = (((sh & 0xFF) as f32 / 255.0) - 0.5) * 0.048;
+                let jy = ((((sh >> 8) & 0xFF) as f32 / 255.0) - 0.5) * 0.044;
+                let scale_k = if kinds.get(si).copied() == Some(StrokeKind::Dian) {
+                    1.35
+                } else {
+                    0.75
+                };
+                for p in st_pts.iter_mut() {
+                    p[0] = (p[0] + jx * scale_k).clamp(0.03, 0.97);
+                    p[1] = (p[1] + jy * scale_k).clamp(0.03, 0.97);
+                }
+            }
+        }
         let char_sz = cbox.w.max(cbox.h).max(24.0);
         let step_px = req
             .sample_step_px
@@ -3137,7 +3363,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 &pts_px,
                 kind,
                 is_primary,
-                &dna,
+                &char_dna,
                 &practice_mode,
                 char_sz,
                 step_px,
@@ -3239,7 +3465,11 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 kind,
                 is_primary,
                 component_slot: comp_slots.get(si).copied().unwrap_or(255),
-                entry_style: dna.brushwork.default_entry.clone(),
+                entry_style: if kind == StrokeKind::Dian {
+                    "lufeng".to_string()
+                } else {
+                    char_dna.brushwork.default_entry.clone()
+                },
                 exit_style,
                 edge_mode: dna.brushwork.default_edge.clone(),
                 corner_style: dna.brushwork.corner_style.clone(),
@@ -3273,13 +3503,19 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             .map(|n| ci % n == 0);
         total_strokes += planned_strokes.len();
         // V7.3 跨字行气牵丝：默认仅在狂草/王铎（ligature_tendency >= 0.80）显式落墨，二王等行书默认“笔断意连”
+        let char_dip_before =
+            custom_dip_before.unwrap_or_else(|| dip_info.map_or(cbox.dip_before, |d| d.dip_before));
+        let explicit_icq = req.enable_inter_char_qiansi == Some(true);
         let enable_icq = req.enable_inter_char_qiansi.unwrap_or(
             dna.brushwork.ligature_tendency >= 0.80
                 || matches!(dna.id.as_str(), "kuangcao" | "wangduo"),
         );
         let mut qiansi_from_prev_char = false;
         let mut inter_char_qiansi = Vec::new();
-        if enable_icq {
+        // V8.0：蘸墨换气后必须断笔（不可能提笔蘸墨还拉丝）；自动模式最多连 2 字即自然喘气断笔，且仅在短距顺势下行时连带，杜绝“糖葫芦铁丝”
+        if char_dip_before && !explicit_icq {
+            consecutive_icq = 0;
+        } else if enable_icq && (explicit_icq || consecutive_icq < 2) {
             if let Some(prev_char) = planned_chars.last() {
                 if prev_char.col == cbox.col {
                     if let (Some(prev_end), Some(cur_start)) = (
@@ -3289,39 +3525,49 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                         let dx = cur_start.x - prev_end.x;
                         let dy = cur_start.y - prev_end.y;
                         let dist = (dx * dx + dy * dy).sqrt();
-                        let max_inter_dist = if req.enable_inter_char_qiansi == Some(true) {
-                            char_sz * 1.85
+                        let (max_inter_dist, max_dx, min_dy) = if explicit_icq {
+                            (char_sz * 1.85, char_sz * 1.50, -char_sz * 0.12)
+                        } else if dna.id == "kuangcao" {
+                            (char_sz * 1.08, char_sz * 0.56, 0.0)
                         } else {
-                            char_sz * 1.18
+                            (char_sz * 0.85, char_sz * 0.42, 0.0)
                         };
-                        if dist > 4.0 && dist < max_inter_dist && dy > -char_sz * 0.12 {
+                        if dist > 4.0 && dist < max_inter_dist && dy >= min_dy && dx.abs() <= max_dx
+                        {
                             qiansi_from_prev_char = true;
+                            consecutive_icq += 1;
                             let steps = 6usize;
-                            let sway_sign = if ci % 2 == 0 { 1.0f32 } else { -1.0f32 };
+                            let arc_dir = if dx >= 0.0 { 1.0f32 } else { -1.0f32 };
                             for k in 0..=steps {
                                 let u = k as f32 / steps as f32;
                                 let arc = (u * core::f32::consts::PI).sin();
-                                let lat = sway_sign * (0.055 * arc);
+                                let lat = arc_dir * (0.025 * arc);
                                 let px = prev_end.x + dx * u + dy * lat;
                                 let py = prev_end.y + dy * u - dx * lat;
                                 inter_char_qiansi.push(PlannedStrokePoint {
                                     x: (px * 100.0).round() / 100.0,
                                     y: (py * 100.0).round() / 100.0,
-                                    z: (0.88 + 0.08 * arc).clamp(0.84, 0.98),
-                                    pressure: (0.068 - 0.032 * arc).clamp(0.03, 0.075),
+                                    z: (0.90 + 0.07 * arc).clamp(0.86, 0.98),
+                                    pressure: (0.055 - 0.025 * arc).clamp(0.028, 0.060),
                                     tilt_x: 0.0,
                                     tilt_y: 0.0,
                                     roll_deg: prev_end.roll_deg,
-                                    speed_px_s: 420.0,
+                                    speed_px_s: 460.0,
                                     dwell_ms: 0.0,
-                                    time_ms: ((prev_end.time_ms + 26.0 * u) * 10.0).round() / 10.0,
+                                    time_ms: ((prev_end.time_ms + 24.0 * u) * 10.0).round() / 10.0,
                                     width_scale: None,
                                 });
                             }
+                        } else {
+                            consecutive_icq = 0;
                         }
                     }
+                } else {
+                    consecutive_icq = 0;
                 }
             }
+        } else {
+            consecutive_icq = 0;
         }
 
         planned_chars.push(PlannedHanziChar {

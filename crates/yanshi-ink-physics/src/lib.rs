@@ -181,29 +181,38 @@ fn apply_zhuang_ku_phase_override(
         || p.eq_ignore_ascii_case("run")
         || p.eq_ignore_ascii_case("moist")
     {
-        res.tip_ink = res.tip_ink.clamp(0.68f32.max(floor), 0.92);
-        res.belly_ink = res.belly_ink.clamp(0.58f32.max(belly_fl), 0.84);
-        res.water_load = res.water_load.clamp(0.42, 0.68);
+        let lo_tip = 0.78f32.max(floor);
+        let lo_belly = 0.68f32.max(belly_fl);
+        res.tip_ink = res.tip_ink.clamp(lo_tip, 0.94f32.max(lo_tip));
+        res.belly_ink = res.belly_ink.clamp(lo_belly, 0.86f32.max(lo_belly));
+        res.water_load = res.water_load.clamp(0.44, 0.66);
+    } else if p.eq_ignore_ascii_case("balanced_run") || p.eq_ignore_ascii_case("balanced") {
+        let lo_tip = 0.70f32.max(floor);
+        let lo_belly = 0.60f32.max(belly_fl);
+        res.tip_ink = res.tip_ink.clamp(lo_tip, 0.86f32.max(lo_tip));
+        res.belly_ink = res.belly_ink.clamp(lo_belly, 0.78f32.max(lo_belly));
+        res.water_load = res.water_load.clamp(0.30, 0.48);
     } else if p.eq_ignore_ascii_case("thirsty_ke")
         || p.eq_ignore_ascii_case("thirsty")
         || p.eq_ignore_ascii_case("ke")
         || p.eq_ignore_ascii_case("semi_dry")
     {
-        let lo_tip = 0.54f32.max(floor);
-        let lo_belly = 0.46f32.max(belly_fl);
+        let lo_tip = 0.60f32.max(floor);
+        let lo_belly = 0.52f32.max(belly_fl);
         res.tip_ink = res.tip_ink.clamp(lo_tip, 0.78f32.max(lo_tip));
         res.belly_ink = res.belly_ink.clamp(lo_belly, 0.70f32.max(lo_belly));
-        res.water_load = res.water_load.clamp(0.20, 0.38);
+        res.water_load = res.water_load.clamp(0.18, 0.30);
     } else if p.eq_ignore_ascii_case("dry_feibai")
         || p.eq_ignore_ascii_case("dry")
         || p.eq_ignore_ascii_case("ku")
         || p.eq_ignore_ascii_case("feibai")
     {
-        let lo_tip = 0.44f32.max(floor);
-        let lo_belly = 0.36f32.max(belly_fl);
-        res.tip_ink = res.tip_ink.clamp(lo_tip, 0.64f32.max(lo_tip));
-        res.belly_ink = res.belly_ink.clamp(lo_belly, 0.56f32.max(lo_belly));
-        res.water_load = res.water_load.clamp(0.10, 0.22);
+        // V8.0：枯笔靠低含水（0.10..0.20）拉出宣纸干擦飞白，墨色浓度托底 >= 0.52 形成连续“润→浓→中→燥→枯”呼吸感
+        let lo_tip = 0.52f32.max(floor);
+        let lo_belly = 0.44f32.max(belly_fl);
+        res.tip_ink = res.tip_ink.clamp(lo_tip, 0.68f32.max(lo_tip));
+        res.belly_ink = res.belly_ink.clamp(lo_belly, 0.60f32.max(lo_belly));
+        res.water_load = res.water_load.clamp(0.10, 0.20);
     }
 }
 
