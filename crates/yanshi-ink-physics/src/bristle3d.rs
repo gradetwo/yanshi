@@ -2026,12 +2026,49 @@ pub fn rasterize_stroke_buffer(
         let nx_l = nx_m * inv_lat;
         let ny_l = ny_m * inv_lat;
         let x0_rect = out.rect.x0;
+        // V6.5 热循环不变量外提：消除逐像素 smoothstep / 除法 / 重复常量运算
+        let reject_e2 = if use_squareness { 1.44 } else { max_e2_reject };
+        let torsion_k = if !sym_wash && !is_hairline && torsion_abs > 0.10 {
+            let t_sign = if st.tip_torsion >= 0.0 {
+                1.0f32
+            } else {
+                -1.0f32
+            };
+            t_sign * smoothstep(0.10, 0.52, torsion_abs)
+        } else {
+            0.0
+        };
+        let has_torsion = torsion_k != 0.0;
+        let (tilt_proj_x, tilt_proj_y) = if tilt_mag > 0.05 {
+            let inv_tm_lat = inv_lat / tilt_mag;
+            (pt.tilt_x * inv_tm_lat, pt.tilt_y * inv_tm_lat)
+        } else {
+            (0.0, 0.0)
+        };
+        let tip_floor_base = 0.055 + 0.12 * w_soft_curve;
+        let belly_spread_base = feather_slope * (0.55 + 0.85 * w_soft_curve);
+        let sym_wash_soft = (0.38 + 0.14 * w_soft_curve).clamp(0.35, 0.54);
+        let has_crisp_tip = effective_crisp_tip > 0.01;
+        let dry_edge_bite = water_load < 0.28 && !is_hairline;
+        let corner_chisel_active = st.corner_chisel > 0.18;
+        let r_shoulder = r_minor * 1.06;
 
         for py in by0..by1 {
             let dy = py as f32 + 0.5 - cy;
             let dy_u = dy * uy_m;
             let dy_v = dy * vy_p;
             let dy_n = dy * ny_l;
+            let dy_tilt = dy * tilt_proj_y;
+            let qie_y = if qiefeng_active {
+                (py as f32 + 0.5 - p0.y) * entry_cut_n[1] + 0.12 * r_base
+            } else {
+                0.0
+            };
+            let chisel_y = if corner_chisel_active {
+                (py as f32 + 0.5 - st.corner_chisel_pos[1]) * st.corner_chisel_outer[1]
+            } else {
+                0.0
+            };
             let row_off = (py - out.rect.y0) as usize * rw;
             for px in bx0..bx1 {
                 let idx = row_off + (px - x0_rect) as usize;
@@ -2044,34 +2081,34 @@ pub fn rasterize_stroke_buffer(
                 }
                 let dx = px as f32 + 0.5 - cx;
                 let u_n = dx * ux_m + dy_u;
+                let u2 = u_n * u_n;
+                if u2 >= reject_e2 || u_n.abs() >= 1.20 {
+                    continue;
+                }
                 let v_n = dx * vx_p + dy_v;
-
-                if u_n.abs() >= 1.20 || v_n.abs() >= 1.62 {
+                if v_n.abs() >= 1.62 {
                     continue;
                 }
 
                 let vs = if is_chisel || sym_wash {
                     v_n
                 } else {
-                    let v_scale = if u_n < 0.0 {
-                        1.0 / (1.0 + 0.45 * u_n).max(0.35)
+                    let denom = if u_n < 0.0 {
+                        (1.0 + 0.45 * u_n).max(0.35)
                     } else {
-                        1.0 / (1.0 + 0.15 * u_n)
+                        1.0 + 0.15 * u_n
                     };
-                    v_n * v_scale
+                    v_n / denom
                 };
 
-                let e2 = u_n * u_n + vs * vs;
-                if use_squareness {
-                    if e2 >= 1.44 {
-                        continue;
-                    }
-                } else if e2 >= max_e2_reject {
+                let vs2 = vs * vs;
+                let e2 = u2 + vs2;
+                if e2 >= reject_e2 {
                     continue;
                 }
 
                 let dist = if use_squareness {
-                    let e4 = (u_n * u_n) * (u_n * u_n) + (vs * vs) * (vs * vs);
+                    let e4 = u2 * u2 + vs2 * vs2;
                     let d2 = e2.sqrt();
                     let d4 = e4.sqrt().sqrt();
                     d2 + (d4 - d2) * (squareness * 0.72)
@@ -2096,9 +2133,7 @@ pub fn rasterize_stroke_buffer(
                     InkLoadDirection::Right => ((1.0 - lat_n) * 0.5).clamp(0.0, 1.0),
                     InkLoadDirection::Tilt => {
                         if tilt_mag > 0.05 {
-                            let inv_tm = 1.0 / tilt_mag;
-                            let proj =
-                                (dx * pt.tilt_x * inv_tm + dy * pt.tilt_y * inv_tm) * inv_lat;
+                            let proj = dx * tilt_proj_x + dy_tilt;
                             ((proj + 1.0) * 0.5).clamp(0.0, 1.0)
                         } else {
                             ((u_n + 1.0) * 0.5).clamp(0.0, 1.0)
@@ -2108,23 +2143,13 @@ pub fn rasterize_stroke_buffer(
                     InkLoadDirection::Bottom => ((-dy * inv_lat + 1.0) * 0.5).clamp(0.0, 1.0),
                 };
 
-                let tip_zone = if sym_wash {
+                let tip_zone = if sym_wash || !has_crisp_tip {
                     0.0
                 } else {
                     1.0 - smoothstep(0.18, 0.45, side_t)
                 };
-                // V5.0 P1-1：翻锋/绞锋动态立体墨脊与不对称压偏（大折转后按 torsion 符号一侧刀削、另一侧微毛糙，提笔 p<0.38 自动回正）
-                let torsion_asym = if !sym_wash && !is_hairline && torsion_abs > 0.10 {
-                    let t_sign = if st.tip_torsion >= 0.0 {
-                        1.0f32
-                    } else {
-                        -1.0f32
-                    };
-                    let t_str = smoothstep(0.10, 0.52, torsion_abs);
-                    lat_n * t_sign * t_str
-                } else {
-                    0.0
-                };
+                // V5.0 P1-1：翻锋/绞锋动态立体墨脊与不对称压偏（不变量已外提至 stamp 级）
+                let torsion_asym = lat_n * torsion_k;
                 // V4.5 & V4.9（性能优化）：外缘带 / 枯笔 / 皴擦复用单次 paper_h_opt，深内芯零采样开销
                 let in_edge_band = !is_hairline
                     && !sym_wash
@@ -2215,22 +2240,29 @@ pub fn rasterize_stroke_buffer(
                     }
                 }
 
-                // V4.5 需求 1 & 3 + V4.9 P0-2a：symmetric_wash 下呈中心饱满、两侧完全对称的柔和纯水膜
+                // V4.5 需求 1 & 3 + V4.9 P0-2a + V6.5 不变量外提：symmetric_wash 下呈中心饱满、两侧完全对称的柔和纯水膜
                 let base_edge_soft = if is_hairline {
                     0.22
                 } else if sym_wash {
-                    (0.38 + 0.14 * w_soft_curve).clamp(0.35, 0.54)
+                    sym_wash_soft
                 } else {
-                    let tip_floor = (0.055 + 0.12 * w_soft_curve)
-                        * (1.0 - 0.56 * effective_crisp_tip * tip_zone);
-                    let belly_spread = feather_slope
-                        * (0.55 + 0.85 * w_soft_curve)
-                        * (1.0 - 0.48 * effective_crisp_tip * tip_zone);
-                    let raw_soft = tip_floor + side_t * belly_spread;
-                    let torsion_soft_mul = (1.0 - 0.56 * torsion_asym.max(0.0)
-                        + 0.58 * (-torsion_asym).max(0.0))
-                    .clamp(0.32, 1.65);
-                    (raw_soft * torsion_soft_mul).clamp(0.024, 0.62)
+                    let raw_soft = if has_crisp_tip {
+                        let tip_floor =
+                            tip_floor_base * (1.0 - 0.56 * effective_crisp_tip * tip_zone);
+                        let belly_spread =
+                            belly_spread_base * (1.0 - 0.48 * effective_crisp_tip * tip_zone);
+                        tip_floor + side_t * belly_spread
+                    } else {
+                        tip_floor_base + side_t * belly_spread_base
+                    };
+                    if has_torsion {
+                        let torsion_soft_mul = (1.0 - 0.56 * torsion_asym.max(0.0)
+                            + 0.58 * (-torsion_asym).max(0.0))
+                        .clamp(0.32, 1.65);
+                        (raw_soft * torsion_soft_mul).clamp(0.024, 0.62)
+                    } else {
+                        raw_soft.clamp(0.024, 0.62)
+                    }
                 };
                 let soft_eff = base_edge_soft.max(0.028);
                 // 湿笔宽渐变围绕真实笔宽外扩半程，保持 1:1 FWHM 校准不内缩
@@ -2250,7 +2282,7 @@ pub fn rasterize_stroke_buffer(
                         lin_cov
                     };
                     // 干枯焦墨外缘纸峰咬齿（<0.28 水分时边缘呈干涩粗粝纸齿缺口）
-                    if water_load < 0.28 && !is_hairline {
+                    if dry_edge_bite {
                         let ph = paper_h_opt.unwrap_or(0.5);
                         let dry_bite = smoothstep(0.26, 0.68, ph + raw_cov * 0.45);
                         raw_cov * (0.35 + 0.65 * dry_bite)
@@ -2260,18 +2292,16 @@ pub fn rasterize_stroke_buffer(
                 };
                 if qiefeng_active {
                     // 45° 切锋直刃斜切面（带细微纸齿，杜绝起笔圆头火腿肠感）
-                    let n_dist = (px as f32 + 0.5 - p0.x) * entry_cut_n[0]
-                        + (py as f32 + 0.5 - p0.y) * entry_cut_n[1];
+                    let n_dist = (px as f32 + 0.5 - p0.x) * entry_cut_n[0] + qie_y;
                     let bite_jitter = paper_h_opt.map_or(0.0, |ph| (ph - 0.5) * 0.9);
-                    let blade_clip = smoothstep(-0.75, 0.75, n_dist + 0.12 * r_base + bite_jitter);
+                    let blade_clip = smoothstep(-0.75, 0.75, n_dist + bite_jitter);
                     cov *= blade_clip;
                 }
-                if st.corner_chisel > 0.18 {
+                if corner_chisel_active {
                     // 真方折 45° 外肩刀削面：切除圆球外鼓，保留锐利圭角肩峰
                     let proj_out = (px as f32 + 0.5 - st.corner_chisel_pos[0])
                         * st.corner_chisel_outer[0]
-                        + (py as f32 + 0.5 - st.corner_chisel_pos[1]) * st.corner_chisel_outer[1];
-                    let r_shoulder = r_minor * 1.06;
+                        + chisel_y;
                     let bite_jitter = paper_h_opt.map_or(0.0, |ph| (ph - 0.5) * 0.8);
                     let chisel_clip =
                         smoothstep(r_shoulder + 0.85, r_shoulder - 0.85, proj_out + bite_jitter);
@@ -2630,4 +2660,194 @@ pub fn rasterize_stroke_buffer(
     }
     let _ = step_counter;
     buf
+}
+
+/// V6.5 6-DoF 运笔物理遥测与毫性诊断摘要（微秒级无光栅化评估，用于实时笔锋 HUD 与飞白预判）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StrokeTelemetry {
+    /// 识别出的传统毛笔毫性分类
+    pub hair_kind: BrushHairKind,
+    /// 毫性回弹速度（0.1..1.0）
+    pub rebound_speed: f32,
+    /// 毫性蓄水容量倍率
+    pub water_capacity_mul: f32,
+    /// 笔锋锐度（0.2..1.0）
+    pub tip_sharpness: f32,
+    /// 有效轨迹采样点数
+    pub point_count: usize,
+    /// 轨迹总弧长（px）
+    pub arc_length_px: f32,
+    /// 平均压感（结合声明式 pressure_curve）
+    pub mean_pressure: f32,
+    /// 峰值压感
+    pub peak_pressure: f32,
+    /// 提按动态范围（peak - min）
+    pub pressure_dynamic_range: f32,
+    /// 是否包含有效递增时间戳
+    pub has_time_ms: bool,
+    /// 平均行笔速度（px/ms，若无时间戳则按隐含基准估算）
+    pub mean_speed_px_per_ms: f32,
+    /// 峰值行笔速度（px/ms）
+    pub peak_speed_px_per_ms: f32,
+    /// 平均 3D 提笔高度 z（0=重按贴纸，1=悬空离纸）
+    pub mean_z: f32,
+    /// 最低 3D 提笔高度 z
+    pub min_z: f32,
+    /// 悬空离纸点占比（z >= 0.995）
+    pub airborne_ratio: f32,
+    /// 捻管调锋累计最大笔杆旋转跨度（度）
+    pub max_roll_delta_deg: f32,
+    /// 驻笔蓄墨总停顿时长（ms）
+    pub total_dwell_ms: f32,
+    /// 预估飞白触发概率（0.0..=1.0，综合行笔速度、轻提压感与毫性散锋阈值）
+    pub estimated_feibai_risk: f32,
+}
+
+/// V6.5 计算一条 6-DoF 书法运笔轨迹的物理遥测摘要（零像素光栅化开销）。
+pub fn analyze_stroke_telemetry(
+    points: &[StrokeSamplePoint],
+    brush_name: &str,
+    size_px: f32,
+    pressure_curve: Option<&StrokeCurve>,
+    speed_curve: Option<&StrokeCurve>,
+) -> StrokeTelemetry {
+    let profile = BristleProfile::for_brush(brush_name, size_px);
+    if points.is_empty() {
+        return StrokeTelemetry {
+            hair_kind: profile.hair_kind,
+            rebound_speed: profile.rebound_speed,
+            water_capacity_mul: profile.water_capacity_mul,
+            tip_sharpness: profile.tip_sharpness,
+            point_count: 0,
+            arc_length_px: 0.0,
+            mean_pressure: 0.0,
+            peak_pressure: 0.0,
+            pressure_dynamic_range: 0.0,
+            has_time_ms: false,
+            mean_speed_px_per_ms: 0.0,
+            peak_speed_px_per_ms: 0.0,
+            mean_z: 1.0,
+            min_z: 1.0,
+            airborne_ratio: 0.0,
+            max_roll_delta_deg: 0.0,
+            total_dwell_ms: 0.0,
+            estimated_feibai_risk: 0.0,
+        };
+    }
+
+    let n = points.len();
+    let mut arc_len = 0.0f32;
+    let mut has_time = false;
+    let mut speed_sum = 0.0f32;
+    let mut speed_cnt = 0usize;
+    let mut peak_speed = 0.0f32;
+
+    for i in 1..n {
+        let dx = points[i].x - points[i - 1].x;
+        let dy = points[i].y - points[i - 1].y;
+        let seg = libm::sqrtf(dx * dx + dy * dy);
+        arc_len += seg;
+        let u = i as f32 / (n - 1).max(1) as f32;
+        let sc_mul = speed_curve.map_or(1.0, |c| c.sample(u));
+        if let (Some(t0), Some(t1)) = (points[i - 1].time_ms, points[i].time_ms) {
+            if t1 > t0 + 0.05 {
+                has_time = true;
+                let v = (seg / (t1 - t0)) * sc_mul;
+                speed_sum += v;
+                speed_cnt += 1;
+                if v > peak_speed {
+                    peak_speed = v;
+                }
+            }
+        } else {
+            // 无显式时间戳时以 16ms/段 基准结合 speed_curve 估算
+            let v = (seg / 16.0) * sc_mul;
+            speed_sum += v;
+            speed_cnt += 1;
+            if v > peak_speed {
+                peak_speed = v;
+            }
+        }
+    }
+
+    let mut p_sum = 0.0f32;
+    let mut p_min = 1.0f32;
+    let mut p_max = 0.0f32;
+    let mut z_sum = 0.0f32;
+    let mut z_min = 1.5f32;
+    let mut airborne = 0usize;
+    let mut roll_min = f32::INFINITY;
+    let mut roll_max = f32::NEG_INFINITY;
+    let mut total_dwell_ms = 0.0f32;
+
+    for (i, pt) in points.iter().enumerate() {
+        let u = if n > 1 {
+            i as f32 / (n - 1) as f32
+        } else {
+            0.0
+        };
+        let pc_mul = pressure_curve.map_or(1.0, |c| c.sample(u));
+        let eff_p = (pt.pressure.clamp(0.04, 1.0) * pc_mul).clamp(0.04, 1.0);
+        p_sum += eff_p;
+        p_min = p_min.min(eff_p);
+        p_max = p_max.max(eff_p);
+
+        let z_val = match pt.z {
+            Some(zv) => zv.clamp(0.0, 1.5),
+            None => (1.0 - libm::powf(eff_p, 0.85)).clamp(0.0, 1.0),
+        };
+        z_sum += z_val;
+        z_min = z_min.min(z_val);
+        if pt.z.is_some() && z_val >= 0.995 {
+            airborne += 1;
+        }
+        if let Some(r) = pt.roll_deg {
+            roll_min = roll_min.min(r);
+            roll_max = roll_max.max(r);
+        }
+        if let Some(ms) = pt.dwell_ms {
+            if ms > 0.0 {
+                total_dwell_ms += ms.min(2000.0);
+            }
+        }
+    }
+
+    let mean_p = p_sum / n as f32;
+    let mean_z = z_sum / n as f32;
+    let mean_speed = if speed_cnt > 0 {
+        speed_sum / speed_cnt as f32
+    } else {
+        0.0
+    };
+    let max_roll_delta_deg = if roll_min.is_finite() && roll_max.is_finite() {
+        (roll_max - roll_min).abs()
+    } else {
+        0.0
+    };
+    let speed_factor = smoothstep(0.45, 2.2, peak_speed.max(mean_speed));
+    let lift_factor = (1.0 - mean_p).clamp(0.0, 1.0);
+    let hair_dry_bias = (1.0 - profile.water_capacity_mul * 0.42).clamp(0.15, 0.90);
+    let estimated_feibai_risk =
+        (speed_factor * 0.55 + lift_factor * 0.30 + hair_dry_bias * 0.25 - 0.12).clamp(0.0, 1.0);
+
+    StrokeTelemetry {
+        hair_kind: profile.hair_kind,
+        rebound_speed: profile.rebound_speed,
+        water_capacity_mul: profile.water_capacity_mul,
+        tip_sharpness: profile.tip_sharpness,
+        point_count: n,
+        arc_length_px: arc_len,
+        mean_pressure: mean_p,
+        peak_pressure: p_max,
+        pressure_dynamic_range: (p_max - p_min).max(0.0),
+        has_time_ms: has_time,
+        mean_speed_px_per_ms: mean_speed,
+        peak_speed_px_per_ms: peak_speed,
+        mean_z,
+        min_z: z_min,
+        airborne_ratio: airborne as f32 / n as f32,
+        max_roll_delta_deg,
+        total_dwell_ms,
+        estimated_feibai_risk,
+    }
 }

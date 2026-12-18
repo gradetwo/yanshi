@@ -6,8 +6,8 @@
 use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 use yanshi_ink_physics::bristle3d::{
-    CornerStyle, CunCaConfig, CunCaLateralFade, CunCaStyle, EntryStyle, ExitStyle,
-    InkLoadDirection, StrokeSamplePoint,
+    analyze_stroke_telemetry, CornerStyle, CunCaConfig, CunCaLateralFade, CunCaStyle, EntryStyle,
+    ExitStyle, InkLoadDirection, StrokeCurve, StrokeSamplePoint,
 };
 use yanshi_ink_physics::reservoir::BrushReservoirState;
 use yanshi_ink_physics::rhythm::CalligraphyPreset;
@@ -390,6 +390,84 @@ impl WasmInkWorld {
                 json!({ "ok": false, "error": format!("invalid reservoir state: {e}") }).to_string()
             }
         }
+    }
+
+    /// V6.5 零光栅化评估 6-DoF 运笔物理遥测（返回毫性参数、提按动态范围、行笔速度、捻管跨度、驻笔时长与飞白预估，供 PWA 实时 HUD 显示）。
+    pub fn evaluate_stroke_telemetry_json(&self, request_json: &str) -> String {
+        let v: Value = match serde_json::from_str(request_json) {
+            Ok(val) => val,
+            Err(e) => {
+                return json!({ "ok": false, "error": format!("invalid json: {e}") }).to_string()
+            }
+        };
+        let callig_preset = v
+            .get("calligraphy")
+            .and_then(Value::as_str)
+            .map(CalligraphyPreset::for_style);
+        let brush_name = v
+            .get("brush")
+            .and_then(Value::as_str)
+            .or_else(|| callig_preset.as_ref().map(|p| p.brush_name.as_str()))
+            .unwrap_or("maobi-shufa");
+        let size_px = v.get("size").and_then(Value::as_f64).unwrap_or(18.0) as f32;
+        let Some(pts_val) = v.get("points").and_then(Value::as_array) else {
+            return json!({ "ok": false, "error": "points array is required" }).to_string();
+        };
+        let mut points = Vec::with_capacity(pts_val.len());
+        for pt in pts_val {
+            if let Some(arr) = pt.as_array() {
+                if arr.len() >= 2 {
+                    points.push(StrokeSamplePoint {
+                        x: arr[0].as_f64().unwrap_or(0.0) as f32,
+                        y: arr[1].as_f64().unwrap_or(0.0) as f32,
+                        pressure: arr.get(2).and_then(Value::as_f64).unwrap_or(0.75) as f32,
+                        ..Default::default()
+                    });
+                }
+            } else if let Some(obj) = pt.as_object() {
+                points.push(StrokeSamplePoint {
+                    x: obj.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    y: obj.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    pressure: obj.get("pressure").and_then(Value::as_f64).unwrap_or(0.75) as f32,
+                    time_ms: obj.get("time_ms").and_then(Value::as_f64).map(|x| x as f32),
+                    dwell_ms: obj
+                        .get("dwell_ms")
+                        .and_then(Value::as_f64)
+                        .map(|x| x as f32),
+                    z: obj.get("z").and_then(Value::as_f64).map(|x| x as f32),
+                    roll_deg: obj
+                        .get("roll_deg")
+                        .or_else(|| obj.get("roll"))
+                        .and_then(Value::as_f64)
+                        .map(|x| x as f32),
+                    ..Default::default()
+                });
+            }
+        }
+        let pressure_curve: Option<StrokeCurve> = v
+            .get("pressure_curve")
+            .and_then(|c| serde_json::from_value(c.clone()).ok())
+            .or_else(|| {
+                callig_preset
+                    .as_ref()
+                    .map(|p| StrokeCurve::Named(p.pressure_curve.clone()))
+            });
+        let speed_curve: Option<StrokeCurve> = v
+            .get("speed_curve")
+            .and_then(|c| serde_json::from_value(c.clone()).ok())
+            .or_else(|| {
+                callig_preset
+                    .as_ref()
+                    .map(|p| StrokeCurve::Named(p.speed_curve.clone()))
+            });
+        let telemetry = analyze_stroke_telemetry(
+            &points,
+            brush_name,
+            size_px,
+            pressure_curve.as_ref(),
+            speed_curve.as_ref(),
+        );
+        json!({ "ok": true, "telemetry": telemetry }).to_string()
     }
 
     /// 查询图层指定区域的干湿度窗口诊断（JSON）。
@@ -1112,6 +1190,35 @@ mod tests {
                 - 0.22)
                 .abs()
                 < 1e-3
+        );
+
+        // 4. V6.5 6-DoF 零光栅化遥测诊断（含紫毫识别、悬空占比、捻管跨度、驻笔时长与飞白预估）
+        let t_val: Value = serde_json::from_str(&w.evaluate_stroke_telemetry_json(
+            r##"{
+                "brush": "shufa_zihao",
+                "size": 14.0,
+                "pressure_curve": "press_lift_press",
+                "speed_curve": "fast_flick",
+                "points": [
+                    {"x": 20, "y": 40, "pressure": 0.85, "z": 0.15, "roll_deg": -10.0, "dwell_ms": 120.0, "time_ms": 0.0},
+                    {"x": 100, "y": 44, "pressure": 0.45, "z": 0.45, "roll_deg": 45.0, "time_ms": 40.0},
+                    {"x": 180, "y": 42, "pressure": 0.15, "z": 1.0, "roll_deg": 70.0, "time_ms": 65.0}
+                ]
+            }"##,
+        ))
+        .unwrap();
+        assert_eq!(t_val["ok"], json!(true));
+        assert_eq!(t_val["telemetry"]["hair_kind"], json!("zi_hao"));
+        assert_eq!(t_val["telemetry"]["has_time_ms"], json!(true));
+        assert!(t_val["telemetry"]["arc_length_px"].as_f64().unwrap() > 155.0);
+        assert!((t_val["telemetry"]["max_roll_delta_deg"].as_f64().unwrap() - 80.0).abs() < 1e-3);
+        assert!((t_val["telemetry"]["total_dwell_ms"].as_f64().unwrap() - 120.0).abs() < 1e-3);
+        assert!(t_val["telemetry"]["airborne_ratio"].as_f64().unwrap() > 0.3);
+        assert!(
+            t_val["telemetry"]["estimated_feibai_risk"]
+                .as_f64()
+                .unwrap()
+                > 0.4
         );
     }
 }
