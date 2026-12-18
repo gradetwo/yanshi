@@ -3108,6 +3108,22 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                 reference_snap_val = Some(json!(report));
             }
         }
+    } else if let Some(ref_img_path) = args.get("reference_image_path").and_then(Value::as_str) {
+        // V9.0 A6：支持直接传本地原帖图片路径，一步完成「真笔顺 + 原帖墨脊形神吸附」
+        if let Ok(bytes) = std::fs::read(ref_img_path) {
+            let decoded = yanshi_render::png::decode_png(&bytes)
+                .or_else(|| yanshi_render::decode_jpeg(&bytes));
+            if let Some((rw, rh, rgba_buf)) = decoded {
+                let report = yanshi_ink_physics::hanzi_skeleton::snap_plan_to_ink_ridge(
+                    &mut plan,
+                    &rgba_buf,
+                    rw,
+                    rh,
+                    reference_bbox,
+                );
+                reference_snap_val = Some(json!(report));
+            }
+        }
     }
     let auto_dip = args
         .get("auto_dip")
@@ -3416,13 +3432,31 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                     strokes_written += 1;
                     strokes_since_dip += 1;
                     let is_last = strokes_written == total_strokes_planned && !has_post_decor;
+                    // V9.0 A5：蘸墨首字视觉重音（墨气波峰）——每蘸首字微增 1.07x 丰腴度与微润水感
+                    let dip_anchor_boost = if ch.dip_before && collect_summary {
+                        1.07f32
+                    } else {
+                        1.0f32
+                    };
+                    let eff_brush_size =
+                        ((st.brush_size_px * dip_anchor_boost) * 10.0).round() / 10.0;
+                    let eff_water_load = if ch.dip_before && collect_summary {
+                        (water_load + 0.08).min(0.88)
+                    } else {
+                        water_load
+                    };
+                    let eff_evolve_steps = if ch.dip_before && collect_summary {
+                        evolve_steps.max(2)
+                    } else {
+                        evolve_steps
+                    };
                     let has_width_scale = st.points.iter().any(|p| p.width_scale.is_some());
                     let pts: Vec<Value> = st
                         .points
                         .iter()
                         .map(|p| {
                             if has_width_scale {
-                                let w = (st.brush_size_px * p.width_scale.unwrap_or(1.0)).max(1.0);
+                                let w = (eff_brush_size * p.width_scale.unwrap_or(1.0)).max(1.0);
                                 json!({
                                     "x": p.x,
                                     "y": p.y,
@@ -3459,7 +3493,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                     let mut stroke_args = json!({
                         "layer_id": layer_id,
                         "brush": brush_name,
-                        "size": st.brush_size_px,
+                        "size": eff_brush_size,
                         "color": color,
                         "points": pts,
                         "bristle_physics": true,
@@ -3484,11 +3518,11 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         "aged_warmth": aged_warmth,
                         "fast_batch": !is_last,
                         "wet_ink": {
-                            "water": water_load,
+                            "water": eff_water_load,
                             "water_dilutes_ink": false,
                             "crisp_tip_edge": crisp_tip_edge,
                             "fiber_edge_roughness": fiber_edge_roughness,
-                            "evolve_steps": evolve_steps
+                            "evolve_steps": eff_evolve_steps
                         },
                         "wait_for_render": is_last && wait_for_render,
                         "preview": false

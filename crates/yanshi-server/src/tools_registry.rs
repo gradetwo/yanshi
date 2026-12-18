@@ -19,8 +19,13 @@ const LAYER_ID: &[ParamSpec] = &[param!("layer_id", String, true, "图层 id")];
 
 const IMPORT_IMAGE_PARAMS: &[ParamSpec] = &[
     param!("layer_id", String, true, "目标图层"),
-    param!("bitmap", Object, true, "{blob_hash,size,mime_type}；**尺寸写在这里面**：{width,height}（不是顶层）"),
-    param!("region", Any, true, "放置区域 {x,y,w,h}"),
+    param!("bitmap", Object, false, "{blob_hash,size,mime_type}；**尺寸写在这里面**：{width,height}（与 path 二选一）"),
+    param!("region", Any, false, "放置区域 {x,y,w,h}（传 path 时可省略，默认按原图尺寸铺放）"),
+    param!("path", String, false, "V9.0 本地图片路径（PNG/JPEG），自动入库 blob 并解析宽高"),
+    param!("width", Number, false, "传 path 且省略 region 时的目标宽度（缺省取原图宽）"),
+    param!("height", Number, false, "传 path 且省略 region 时的目标高度（缺省取原图高）"),
+    param!("x", Number, false, "传 path 且省略 region 时的放置左上角 X（缺省 0）"),
+    param!("y", Number, false, "传 path 且省略 region 时的放置左上角 Y（缺省 0）"),
     param!("object_id", String, false, "对象 id（缺省自动生成）"),
     param!("medium", Object, false, "{id,version} 介质描述符：随这条原子一并记录（设计 11.1）"),
     param!("text_provenance", Object, false, "文本溯源对象 {text,font,size,font_size_svg,color_rgba,align,position,baseline,anchor,units_per_em,line_height_units,subset_blob,subset_format,fallback_reason}（设计 §2.3）"),
@@ -1223,6 +1228,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("target_box", Array, false, "V7.5 局部题款包围盒 [x, y, w, h]（在画幅指定留白区自动排版）"),
             param!("avoid_existing_ink", Boolean, false, "V7.5 自动避让画幅已有墨迹/主景（字画相让）"),
             param!("reference_layer_id", String, false, "V7.5 参考字帖图层 ID（启用 Prior-Guided 墨脊弹性对齐）"),
+            param!("reference_image_path", String, false, "V9.0 本地参考字帖图片路径（PNG/JPEG），一键完成真笔顺与原帖墨脊弹性对齐"),
             param!("reference_bbox", Array, false, "V7.5 参考字帖区域包围盒 [x, y, w, h]（可选）"),
             param!("enable_intra_char_qiansi", Boolean, false, "V7.5 是否启用行草字内连笔牵丝（默认随名家 DNA）"),
             param!("dip_every_n_chars", Integer, false, "V7.5 显式覆写每蘸墨写几字"),

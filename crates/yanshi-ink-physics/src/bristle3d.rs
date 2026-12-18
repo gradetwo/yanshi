@@ -2358,15 +2358,34 @@ pub fn rasterize_stroke_buffer(
                     } else {
                         1.0
                     };
-                    // V5.2 & V5.4 飞白笔丝纵向连贯性（零三角函数 Hermite 周期波，消除干笔逐像素 sinf/cosf）
+                    // V9.0 A5 飞白笔丝空间低频随机分叉扰动：打破等距平行梳齿纹，呈现自然苍茫撕裂的干丝飞白
                     let strand_coh = if is_dry_zone && dryness > 0.25 && !sym_wash {
-                        let wobble_u = (cur_travel * 0.0056 + lat_n * 0.27).fract().abs();
-                        let wobble = (1.0 - 2.0 * (2.0 * wobble_u - 1.0).abs()) * 0.45;
-                        let track_phase = lat_n * (eff_tufts_f * 1.15) + wobble;
+                        let seg_bucket = (cur_travel * 0.032) as u64;
+                        let h_fork = hash_to_unit_f32(splitmix64(
+                            cfg.paper_seed
+                                ^ (tuft_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                                ^ seg_bucket.wrapping_mul(0xBF58_476D_1CE4_E5B9),
+                        ));
+                        let h_next = hash_to_unit_f32(splitmix64(
+                            cfg.paper_seed
+                                ^ (tuft_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                                ^ seg_bucket
+                                    .wrapping_add(1)
+                                    .wrapping_mul(0xBF58_476D_1CE4_E5B9),
+                        ));
+                        let seg_f = (cur_travel * 0.032).fract();
+                        let seg_u = seg_f * seg_f * (3.0 - 2.0 * seg_f);
+                        let fork_rand = h_fork + (h_next - h_fork) * seg_u;
+                        let wobble_u = (cur_travel * 0.0056 + lat_n * 0.27 + fork_rand * 0.38)
+                            .fract()
+                            .abs();
+                        let wobble = (1.0 - 2.0 * (2.0 * wobble_u - 1.0).abs()) * 0.52;
+                        let track_phase =
+                            lat_n * (eff_tufts_f * (0.92 + 0.42 * fork_rand)) + wobble;
                         let f = (track_phase * 0.5).fract().abs();
                         let tri = 1.0 - (2.0 * f - 1.0).abs();
                         let track = tri * tri * (3.0 - 2.0 * tri);
-                        0.72 + 0.28 * track
+                        (0.58 + 0.42 * track) * (0.82 + 0.34 * fork_rand)
                     } else {
                         1.0
                     };
@@ -2396,18 +2415,16 @@ pub fn rasterize_stroke_buffer(
                     }
                 }
 
-                let lateral_base = if flat_belly_smooth && dist < 0.78 {
-                    // V4.8 P1-2：卧笔大笔肚水膜平滑——抑制内部周期条纹，仅保留轮廓外缘纤维咬边
+                // V9.0 A5：超大字号（size > 36px）涨墨湿笔笔腹径向平滑核，消除内部周期细波纹并保留外缘宣纸咬边
+                let wide_wet_core = (flat_belly_smooth && dist < 0.78)
+                    || (r_base > 18.0 && water_load > 0.62 && !sym_wash && dist < 0.74);
+                let lateral_base = if wide_wet_core {
                     0.50 + (side_t - 0.50) * 0.18
                 } else {
                     side_t * side_t * (3.0 - 2.0 * side_t)
                 };
                 let lateral_mix = if let Some(ph) = paper_h_opt {
-                    let j_amp = if flat_belly_smooth && dist < 0.78 {
-                        0.015
-                    } else {
-                        0.08
-                    };
+                    let j_amp = if wide_wet_core { 0.012 } else { 0.08 };
                     (lateral_base + (ph - 0.5) * j_amp).clamp(0.0, 1.0)
                 } else {
                     lateral_base

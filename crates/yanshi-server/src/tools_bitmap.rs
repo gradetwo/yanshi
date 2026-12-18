@@ -109,7 +109,42 @@ fn push_response_warning(object: &mut serde_json::Map<String, Value>, warning: S
 
 pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let layer_id = require_str(args, "layer_id")?;
-    let bitmap = require_object(args, "bitmap")?.clone();
+    // V9.0 A6：支持直接传本地图片 `path`（自动入库 blob、解析宽高并补全缺省 region），一键导入参考字帖/底图
+    let (bitmap, auto_dims): (Value, Option<(u32, u32)>) = if args.get("bitmap").is_none() {
+        if let Some(img_path) = optional_str(args, "path") {
+            let bytes = std::fs::read(&img_path).map_err(|e| {
+                crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("读取本地图片 `{img_path}` 失败: {e}")
+                )
+            })?;
+            let (iw, ih, mime) = if let Some((w, h, _)) = yanshi_render::png::decode_png(&bytes) {
+                (w, h, "image/png")
+            } else if let Some((w, h, _)) = yanshi_render::decode_jpeg(&bytes) {
+                (w, h, "image/jpeg")
+            } else {
+                return Err(crate::tools::err_detail!(
+                    InvalidArgument,
+                    format!("解码图片 `{img_path}` 失败（仅支持 PNG / JPEG）")
+                ));
+            };
+            let hash = ctx.workspace.put_blob(&bytes)?;
+            (
+                json!({
+                    "blob_hash": hash.to_string(),
+                    "size": bytes.len(),
+                    "mime_type": mime,
+                    "width": iw,
+                    "height": ih,
+                }),
+                Some((iw, ih)),
+            )
+        } else {
+            (require_object(args, "bitmap")?.clone(), None)
+        }
+    } else {
+        (require_object(args, "bitmap")?.clone(), None)
+    };
     const BITMAP_KEYS: [&str; 5] = ["blob_hash", "size", "mime_type", "width", "height"];
     if let Some(obj) = bitmap.as_object() {
         for key in obj.keys() {
@@ -125,7 +160,28 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     {
         return Err(crate::tools::err_detail!(InvalidArgument, "bitmap 缺 blob_hash（或为空）⇒ 导入的位图没有可解码的 blob，请先用 put_blob 把文件入库，再把返回的 blob_hash 填进 bitmap" .to_owned()));
     }
-    let region = parse_bbox(require_object(args, "region")?)?;
+    let region = if let Some(reg_val) = args.get("region") {
+        parse_bbox(reg_val)?
+    } else if let Some((iw, ih)) = auto_dims {
+        let rw = args
+            .get("width")
+            .and_then(Value::as_f64)
+            .unwrap_or(f64::from(iw));
+        let rh = args
+            .get("height")
+            .and_then(Value::as_f64)
+            .unwrap_or(f64::from(ih));
+        let rx = args.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+        let ry = args.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+        yanshi_core::Bbox {
+            x: rx,
+            y: ry,
+            w: rw.max(1.0),
+            h: rh.max(1.0),
+        }
+    } else {
+        parse_bbox(require_object(args, "region")?)?
+    };
     let object_id = optional_str(args, "object_id")
         .unwrap_or_else(|| format!("obj_{}", yanshi_core::Ulid::new().encode()));
     let mut blob_refs: Vec<Value> = vec![json!(bitmap

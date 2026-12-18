@@ -4494,3 +4494,99 @@ fn v75_avoid_existing_ink_reference_snap_airborne_timelapse_and_painting_masters
         let _ = std::fs::remove_file(&out_mp4);
     }
 }
+
+#[test]
+fn v90_import_image_path_and_reference_image_snap() {
+    let tmp_root = std::env::temp_dir().join(format!("yanshi_v90_ws_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_root);
+    let mut ws = Workspace::with_file_store(&tmp_root, DocumentSettings::default())
+        .expect("file store workspace")
+        .with_assets_dir(Some(assets_dir()));
+    let created = call_tool(
+        &mut ws,
+        "init",
+        "new_document",
+        &json!({
+            "width": 400,
+            "height": 400,
+            "background": {"r": 248, "g": 244, "b": 234, "a": 255},
+        }),
+    )
+    .expect("new_document");
+    assert_eq!(created["ok"], true, "new_document failed: {created}");
+    let doc_id = created["doc_id"]
+        .as_str()
+        .expect("new_document doc_id")
+        .to_owned();
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_ref", "name": "参考原帖层"}),
+    )
+    .expect("create L_ref");
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "L_ink", "name": "临摹墨层", "paper_type": "xuan_raw"}),
+    )
+    .expect("create L_ink");
+
+    // 生成一张临时 PNG 作为参考字帖（中央深墨十字，模拟原帖字迹）
+    let mut rgba = vec![0u8; 400 * 400 * 4];
+    for p in rgba.chunks_exact_mut(4) {
+        p.copy_from_slice(&[250, 246, 236, 255]);
+    }
+    for y in 160..240usize {
+        for x in 100..300usize {
+            let off = (y * 400 + x) * 4;
+            rgba[off..off + 4].copy_from_slice(&[18, 16, 14, 255]);
+        }
+    }
+    for y in 90..310usize {
+        for x in 175..225usize {
+            let off = (y * 400 + x) * 4;
+            rgba[off..off + 4].copy_from_slice(&[18, 16, 14, 255]);
+        }
+    }
+    let tmp_path = std::env::temp_dir().join("yanshi_v90_ref_rubbing_test.png");
+    yanshi_render::write_png_file(&tmp_path, 400, 400, &rgba).expect("save temp ref png");
+    let path_str = tmp_path.to_string_lossy().to_string();
+
+    // 1. A6: import_image 直接传 path（无需手动 put_blob / bitmap / region）
+    let imp = call_tool(
+        &mut ws,
+        &doc_id,
+        "import_image",
+        &json!({
+            "layer_id": "L_ref",
+            "path": path_str,
+        }),
+    )
+    .expect("import_image via path");
+    assert_eq!(imp["ok"], true, "import_image(path) 应成功导入: {imp}");
+
+    // 2. A6: write_calligraphy 直接传 reference_image_path 一步完成真笔顺 + 原帖墨脊吸附
+    let w = call_tool(
+        &mut ws,
+        &doc_id,
+        "write_calligraphy",
+        &json!({
+            "layer_id": "L_ink",
+            "text": "永",
+            "script": "xingshu",
+            "master": "erwang",
+            "reference_image_path": path_str,
+            "wait_for_render": false
+        }),
+    )
+    .expect("write_calligraphy with reference_image_path");
+    assert_eq!(w["ok"], true);
+    assert!(
+        w.get("reference_snap").is_some_and(|v| !v.is_null()),
+        "传 reference_image_path 应返回 reference_snap 吸附报告: {w}"
+    );
+    let _ = std::fs::remove_file(&tmp_path);
+    let _ = std::fs::remove_dir_all(&tmp_root);
+}

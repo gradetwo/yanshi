@@ -384,7 +384,7 @@ const P2_TOOL_SPECS = {
   ink_wash_patch: [1, [["layer_id","s",1],["polygon","a",1],["holes","a",0],["flow_axis_deg","n",0],["color","x",0],["ink_type","s",0],["pigment_type","s",0],["opacity","n",0],["ink_gradient","o",0],["wet_ink","o",0],["water","n",0],["paper_type","s",0],["blend_mode","s",0],["wet_overlap_ceiling","n",0],["gravity_tilt","o",0],["couple_layers","a",0],["couple_alum_layers","a",0],["couple_wetness_layers","a",0],["object_id","s",0],["preview","b",0],["aged_warmth","n",0],["max_active_fluid_tiles","i",0],["wait_for_render","b",0]]],
   layout_calligraphy_sheet: [0, [["canvas_w","n",0],["canvas_h","n",0],["columns_text","a",1],["style","s",0],["margin","n",0],["seed","i",0],["format","s",0],["colophon_text","s",0],["enable_grouping","b",0],["include_timelapse","b",0],["timelapse_duration_ms","i",0]]],
   plan_calligraphy_strokes: [0, [["text","s",0],["script","s",0],["master","s",0],["practice_mode","s",0],["material_override","o",0],["canvas_w","n",0],["canvas_h","n",0],["layout_mode","s",0],["format","s",0],["char_size_px","n",0],["origin_x","n",0],["origin_y","n",0],["include_airborne","b",0],["sample_step_px","n",0],["seed","i",0],["list_masters","b",0],["compare_strokes","a",0],["colophon_text","s",0],["colophon_script","s",0],["enable_inter_char_qiansi","b",0],["blend_masters","a",0],["dna_override","o",0],["extract_from_samples","a",0],["column_spacing_px","n",0],["row_spacing_px","n",0],["target_box","a",0],["enable_intra_char_qiansi","b",0],["dip_every_n_chars","i",0],["reference_layer_id","s",0],["reference_bbox","a",0]]],
-  write_calligraphy: [1, [["layer_id","s",1],["text","s",1],["script","s",0],["master","s",0],["practice_mode","s",0],["material_override","o",0],["canvas_w","n",0],["canvas_h","n",0],["layout_mode","s",0],["format","s",0],["char_size_px","n",0],["origin_x","n",0],["origin_y","n",0],["sample_step_px","n",0],["seed","i",0],["auto_dip","b",0],["brush_slot","s",0],["color","a",0],["wait_for_render","b",0],["include_plan","b",0],["colophon_text","s",0],["colophon_script","s",0],["enable_inter_char_qiansi","b",0],["blend_masters","a",0],["dna_override","o",0],["grid_style","s",0],["seal_text","s",0],["yinshou_seal_text","s",0],["zizhang_seal_text","s",0],["yajiao_seal_text","s",0],["punctuation_style","s",0],["include_airborne","b",0],["column_spacing_px","n",0],["row_spacing_px","n",0],["target_box","a",0],["avoid_existing_ink","b",0],["reference_layer_id","s",0],["reference_bbox","a",0],["enable_intra_char_qiansi","b",0],["dip_every_n_chars","i",0],["ink_floor","n",0],["reservoir_capacity","n",0],["depletion_scale","n",0]]],
+  write_calligraphy: [1, [["layer_id","s",1],["text","s",1],["script","s",0],["master","s",0],["practice_mode","s",0],["material_override","o",0],["canvas_w","n",0],["canvas_h","n",0],["layout_mode","s",0],["format","s",0],["char_size_px","n",0],["origin_x","n",0],["origin_y","n",0],["sample_step_px","n",0],["seed","i",0],["auto_dip","b",0],["brush_slot","s",0],["color","a",0],["wait_for_render","b",0],["include_plan","b",0],["colophon_text","s",0],["colophon_script","s",0],["enable_inter_char_qiansi","b",0],["blend_masters","a",0],["dna_override","o",0],["grid_style","s",0],["seal_text","s",0],["yinshou_seal_text","s",0],["zizhang_seal_text","s",0],["yajiao_seal_text","s",0],["punctuation_style","s",0],["include_airborne","b",0],["column_spacing_px","n",0],["row_spacing_px","n",0],["target_box","a",0],["avoid_existing_ink","b",0],["reference_layer_id","s",0],["reference_image_path","s",0],["reference_bbox","a",0],["enable_intra_char_qiansi","b",0],["dip_every_n_chars","i",0],["ink_floor","n",0],["reservoir_capacity","n",0],["depletion_scale","n",0]]],
   apply_curve_preset: [0, [["brush","s",1],["shape","s",1],["target","s",0]]],
   apply_preset: [1, [["preset_id","s",1],["layer_id","s",1],["strength","n",0],["knobs","o",0],["include_correction","b",0]]],
   apply_stash: [1, [["stash_id","s",1]]],
@@ -489,7 +489,7 @@ const P2_TOOL_SPECS = {
   hatch_region: [1, [["layer_id","s",1],["brush","s",1],["polygon","a",0],["region","x",0],["angle_deg","n",0],["cross_angle_deg","n",0],["spacing","n",0],["size","n",0],["color","x",0],["opacity","n",0],["pressure","n",0],["jitter","n",0],["wrist_arc","n",0],["depletion","n",0],["canvas_tooth_map","x",0],["brush_params","o",0],["max_strokes","i",0],["seed","i",0],["group_id","s",0],["label","s",0],["wait_for_render","b",0],["cunfa","s",0],["ink_load","o",0],["ink_tone","s",0],["wet_ink","x",0],["paper_type","s",0],["po_mo","s",0],["bristle_split","x",0]]],
   heal_stamp: [1, [["layer_id","s",1],["points","a",1],["source_offset","a",1],["size","n",0],["hardness","n",0],["opacity","n",0],["object_id","s",0],["z_index","i",0]]],
   import_asset: [0, [["kind","s",1],["name","s",1],["path","s",0],["blob","o",0],["overwrite","b",0],["data_base64","s",0]]],
-  import_image: [1, [["layer_id","s",1],["bitmap","o",1],["region","x",1],["object_id","s",0],["medium","o",0],["text_provenance","o",0]]],
+  import_image: [1, [["layer_id","s",1],["bitmap","o",0],["region","x",0],["path","s",0],["width","n",0],["height","n",0],["x","n",0],["y","n",0],["object_id","s",0],["medium","o",0],["text_provenance","o",0]]],
   import_project: [1, [["path","s",1],["doc_id","s",0],["missing_blob_policy","s",0]]],
   import_psd: [1, [["layer_id","s",1],["blob_hash","s",1],["object_id","s",0]]],
   import_psd_layers: [1, [["blob_hash","s",1],["name_prefix","s",0]]],
@@ -4211,10 +4211,14 @@ async function withKernel(doc, fn) {
       if (layerId === null) {
         return p2ToolFailure(400, "invalid_argument", "缺少必填参数 layer_id", null);
       }
+      const rawLocalPath = body.path ?? pl.path;
+      const localPath = typeof rawLocalPath === "string" ? rawLocalPath : null;
       if (typeof blobHash !== "string" || !blobHash) {
+        const msg = localPath
+          ? "浏览器离线模式无法直接读取本地路径 path，请先 POST /api/blob 存图或改用服务端 MCP"
+          : "import_image 需要 bitmap.blob_hash（先 POST /api/blob 存图再导入）";
         return json({ ok: false, error: "missing_blob_hash", error_code: "missing_blob_hash",
-                      reason: "import_image 需要 bitmap.blob_hash（先 POST /api/blob 存图再导入）",
-                      server: false }, 400);
+                      reason: msg, server: false }, 400);
       }
       const { getBlob } = await import("./store.js");
       const bytes = await getBlob(handle, blobHash);
@@ -6316,7 +6320,7 @@ async function withKernel(doc, fn) {
         args.dna_override, args.grid_style, args.seal_text, args.yinshou_seal_text,
         args.zizhang_seal_text, args.yajiao_seal_text, args.punctuation_style, args.include_airborne,
         args.column_spacing_px, args.row_spacing_px, args.target_box, args.avoid_existing_ink,
-        args.reference_layer_id, args.reference_bbox, args.enable_intra_char_qiansi,
+        args.reference_layer_id, args.reference_image_path, args.reference_bbox, args.enable_intra_char_qiansi,
         args.dip_every_n_chars, args.ink_floor, args.reservoir_capacity, args.depletion_scale,
       ];
       void _wc;

@@ -7561,9 +7561,10 @@ fn v751_smooth_dry_feibai_floor_restrained_qiansi_bold_qi_baishi_and_xingshu_all
             c.char
         );
         assert!(
-            c.strokes
+            c.strokes.iter().all(|s| s
+                .points
                 .iter()
-                .all(|s| s.points.iter().all(|p| p.width_scale.is_none())),
+                .all(|p| p.width_scale.is_none_or(|w| w > 0.25))),
             "关闭字内牵丝时「{}」不应出现合笔桥段",
             c.char
         );
@@ -7967,4 +7968,105 @@ fn v83_gou_primary_and_left_radical_na_avoidance() {
             );
         }
     }
+}
+
+#[test]
+fn v90_spirit_momentum_aesthetics_and_allograph_variants() {
+    use crate::hanzi_skeleton::{plan_calligraphy_strokes, PlanCalligraphyStrokesRequest};
+
+    // 1. A1 非线性毛笔铺毫粗细比 (>= 3:1) + 主副笔轻重拉大 + A2 大小错落与字群聚散 + A3 动态 S 轴
+    let req: PlanCalligraphyStrokesRequest = serde_json::from_value(serde_json::json!({
+        "text": "永和九年岁在癸丑暮春之初会于会稽山阴之兰亭修禊事也",
+        "script": "xingshu",
+        "master": "erwang",
+        "layout_mode": "vertical_rtl",
+        "canvas_w": 1200.0,
+        "canvas_h": 1600.0,
+        "seed": 9001
+    }))
+    .unwrap();
+    let plan = plan_calligraphy_strokes(&req);
+    assert_eq!(plan.characters.len(), 25, "《兰亭序》25 字应全部规划");
+
+    // 校验 A1：单笔内非线性铺毫 width_scale 动态比 >= 2.8x，且主笔显著粗于副笔
+    let mut max_w_ratio = 0.0f32;
+    let mut primary_sum = 0.0f32;
+    let mut primary_cnt = 0usize;
+    let mut secondary_sum = 0.0f32;
+    let mut secondary_cnt = 0usize;
+    for ch in &plan.characters {
+        for st in &ch.strokes {
+            if st.is_primary {
+                primary_sum += st.brush_size_px;
+                primary_cnt += 1;
+            } else {
+                secondary_sum += st.brush_size_px;
+                secondary_cnt += 1;
+            }
+            let ws: Vec<f32> = st.points.iter().filter_map(|p| p.width_scale).collect();
+            if ws.len() >= 4 {
+                let mn = ws.iter().copied().fold(f32::INFINITY, f32::min);
+                let mx = ws.iter().copied().fold(0.0f32, f32::max);
+                if mn > 0.25 {
+                    max_w_ratio = max_w_ratio.max(mx / mn);
+                }
+            }
+        }
+    }
+    assert!(
+        max_w_ratio >= 2.8,
+        "V9.0 A1 单笔内非线性铺毫粗细比应 >= 2.8:1，实得 {max_w_ratio:.2}"
+    );
+    let avg_pri = primary_sum / primary_cnt.max(1) as f32;
+    let avg_sec = secondary_sum / secondary_cnt.max(1) as f32;
+    assert!(
+        avg_pri > avg_sec * 1.45,
+        "V9.0 A1 主笔应显著粗于副笔（骨肉轻重对比）: pri={avg_pri:.2}, sec={avg_sec:.2}"
+    );
+
+    // 校验 A2：大小错落（繁字显著大于简字）
+    let min_box_w = plan
+        .characters
+        .iter()
+        .map(|c| c.box_rect[2])
+        .fold(f32::INFINITY, f32::min);
+    let max_box_w = plan
+        .characters
+        .iter()
+        .map(|c| c.box_rect[2])
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_box_w / min_box_w >= 1.25,
+        "V9.0 A2 简繁字大小错落比应 >= 1.25，实得 {:.2}",
+        max_box_w / min_box_w
+    );
+
+    // 校验 A3：动态 S 轴摆动（同列字心不再完全落于铅垂线）
+    let col0_xs: Vec<f32> = plan
+        .characters
+        .iter()
+        .filter(|c| c.col == 0)
+        .map(|c| c.box_rect[0] + c.box_rect[2] * 0.5)
+        .collect();
+    let x_min = col0_xs.iter().copied().fold(f32::INFINITY, f32::min);
+    let x_max = col0_xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        x_max - x_min > 4.0,
+        "V9.0 A3 同列字心应沿动态 S 轴自然摆动: span={:.2}",
+        x_max - x_min
+    );
+
+    // 校验 A4：高频重字「之」多变体（《兰亭序》中第 1、2 个「之」拓扑坐标不同）+ 狂草「永」为 3 笔分势不连成「山」
+    let zhi_v0 = crate::script_topology::lookup_xingshu_allograph_variant('之', 0).unwrap();
+    let zhi_v1 = crate::script_topology::lookup_xingshu_allograph_variant('之', 1).unwrap();
+    let zhi_v2 = crate::script_topology::lookup_xingshu_allograph_variant('之', 2).unwrap();
+    assert_ne!(zhi_v0, zhi_v1, "「之」变体 0/1 应不同");
+    assert_ne!(zhi_v1, zhi_v2, "「之」变体 1/2 应不同");
+
+    let yong_cao = crate::script_topology::lookup_cursive_allograph('永').unwrap();
+    assert_eq!(
+        yong_cao.len(),
+        3,
+        "V9.0 修正狂草「永」应为 3 笔分势呼应，不误连成「山」"
+    );
 }
