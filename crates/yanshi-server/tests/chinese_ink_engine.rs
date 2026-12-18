@@ -2763,3 +2763,155 @@ fn v4_6_1_ink_wet_merge_with_water_dilutes_ink_visible_on_warm_paper_and_no_dark
         "湿墨交叠处应受湿墨上限控制、避免双倍死黑点：single_a={single_a:.3}, cross_a={cross_a:.3}"
     );
 }
+
+#[test]
+fn v4_7_e2e_deep_antique_paper_wet_merge_query_wetness_column_rhythm_and_seal_oil_bleed() {
+    let (mut ws, doc_id) = setup_doc(256, 256, json!({"r": 212, "g": 202, "b": 185, "a": 255}));
+
+    // 1. 深古宣底纸 [212, 202, 185]（线性亮度 ~0.595）上用 ink_wet_merge + water_dilutes_ink=true 画淡湿墨
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({
+            "layer_id": "L_antique",
+            "name": "DeepAntiqueXuan",
+            "paper_substrate": "antique_hemp_laid",
+            "init_color": { "r": 212, "g": 202, "b": 185 }
+        }),
+    )
+    .expect("create L_antique");
+
+    let stroke_resp = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_antique",
+            "brush": "maobi-yanghao-wash",
+            "size": 32.0,
+            "color": "#383530",
+            "blend_mode": "ink_wet_merge",
+            "bristle_physics": true,
+            "depletion_scale": 0.4,
+            "reservoir_capacity": 3.0,
+            "zhuang_ku_phase": "rich_nong",
+            "column_rhythm": { "char_index": 2, "style": "erwang", "base_size_px": 48.0 },
+            "wet_ink": {
+                "water": 0.72,
+                "ink_density": 0.40,
+                "water_dilutes_ink": true,
+                "evolve_steps": 2
+            },
+            "points": [[40.0, 128.0, 0.76], [216.0, 128.0, 0.76]]
+        }),
+    )
+    .expect("wet merge diluted stroke on deep antique paper");
+    assert!(
+        stroke_resp["v4_physics"]["column_rhythm"]["spacing_scale"].is_number(),
+        "v4_physics 应回传 column_rhythm 诊断：{stroke_resp}"
+    );
+
+    let (_, _, antique_rgba) = ws
+        .render_region_layer_rgba(
+            &doc_id,
+            yanshi_core::Bbox::new(0.0, 0.0, 256.0, 256.0),
+            "L_antique",
+        )
+        .expect("render L_antique");
+    let bg_luma = (antique_rgba[(16 * 256 + 16) * 4] as f32) * 0.299
+        + (antique_rgba[(16 * 256 + 16) * 4 + 1] as f32) * 0.587
+        + (antique_rgba[(16 * 256 + 16) * 4 + 2] as f32) * 0.114;
+    let mut min_luma = 255.0f32;
+    for y in 112..144 {
+        for x in 60..196 {
+            let i = (y * 256 + x) * 4;
+            let l = (antique_rgba[i] as f32) * 0.299
+                + (antique_rgba[i + 1] as f32) * 0.587
+                + (antique_rgba[i + 2] as f32) * 0.114;
+            if l < min_luma {
+                min_luma = l;
+            }
+        }
+    }
+    assert!(
+        bg_luma - min_luma > 25.0,
+        "深古宣 [212,202,185] 上 ink_wet_merge + water_dilutes_ink=true 淡墨必须清晰显色：bg_luma={bg_luma:.1}, min_luma={min_luma:.1}"
+    );
+
+    // 2. 独立只读 query_wetness_window MCP 工具探测干湿度窗口（含跨层耦合）
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "L_upper", "name": "UpperPomo", "paper_substrate": "xuan_raw_fiber" }),
+    )
+    .expect("create L_upper");
+    let q_resp = call_tool(
+        &mut ws,
+        &doc_id,
+        "query_wetness_window",
+        &json!({
+            "layer_id": "L_upper",
+            "region": { "x": 60, "y": 108, "w": 130, "h": 40 },
+            "couple_layers": ["L_antique"]
+        }),
+    )
+    .expect("query_wetness_window coupled");
+    let q_phase = q_resp["wetness_window"]["phase"].as_str().unwrap_or("");
+    assert!(
+        q_phase == "saturated" || q_phase == "wet" || q_phase == "semi_dry_optimal",
+        "跨层探测 L_antique 刚落笔湿区应检测到真实湿润状态而非 dry：{q_resp}"
+    );
+
+    // 3. stamp_seal 朱砂印泥宣纸油边渗透对比（oil_bleed=0.5 vs 0.0）
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "L_seal_dry", "name": "SealDry" }),
+    )
+    .expect("create L_seal_dry");
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "L_seal_oil", "name": "SealOil" }),
+    )
+    .expect("create L_seal_oil");
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "stamp_seal",
+        &json!({ "layer_id": "L_seal_dry", "text": "偃师", "x": 128.0, "y": 128.0, "size": 56.0, "style": "zhuwen", "oil_bleed": 0.0, "seed": 77 }),
+    )
+    .expect("stamp_seal dry");
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "stamp_seal",
+        &json!({ "layer_id": "L_seal_oil", "text": "偃师", "x": 128.0, "y": 128.0, "size": 56.0, "style": "zhuwen", "oil_bleed": 0.6, "seed": 77 }),
+    )
+    .expect("stamp_seal oil");
+
+    let (_, _, dry_rgba) = ws
+        .render_region_layer_rgba(
+            &doc_id,
+            yanshi_core::Bbox::new(0.0, 0.0, 256.0, 256.0),
+            "L_seal_dry",
+        )
+        .expect("render L_seal_dry");
+    let (_, _, oil_rgba) = ws
+        .render_region_layer_rgba(
+            &doc_id,
+            yanshi_core::Bbox::new(0.0, 0.0, 256.0, 256.0),
+            "L_seal_oil",
+        )
+        .expect("render L_seal_oil");
+    let dry_px = dry_rgba.chunks_exact(4).filter(|p| p[3] > 8).count();
+    let oil_px = oil_rgba.chunks_exact(4).filter(|p| p[3] > 8).count();
+    assert!(
+        oil_px > dry_px + 120,
+        "开启 oil_bleed 后朱砂印泥应在宣纸纤维外缘渗出柔和油晕：dry_px={dry_px}, oil_px={oil_px}"
+    );
+}

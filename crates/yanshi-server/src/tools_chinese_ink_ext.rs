@@ -1442,9 +1442,83 @@ pub(super) fn write_stamp_seal(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
         }
     }
 
-    let x0 = (cx - hw).round() as i32;
-    let y0 = (cy - hh).round() as i32;
-    let blob = ctx.workspace.store().put(&rgba)?;
+    // V4.7：朱砂印泥在生宣纤维上的微油边毛细渗透（oil_bleed，默认 0.35，0.0 关闭）
+    let oil_bleed = args
+        .get("oil_bleed")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.35)
+        .clamp(0.0, 1.0);
+    let pad = if oil_bleed > 0.01 { 5usize } else { 0usize };
+    let out_w = w_px + pad * 2;
+    let out_h = h_px + pad * 2;
+    let final_rgba = if pad > 0 {
+        let mut out = vec![0u8; out_w * out_h * 4];
+        for y in 0..h_px {
+            for x in 0..w_px {
+                let src_off = (y * w_px + x) * 4;
+                let dst_off = ((y + pad) * out_w + (x + pad)) * 4;
+                out[dst_off..dst_off + 4].copy_from_slice(&rgba[src_off..src_off + 4]);
+            }
+        }
+        let oil_rgb = [
+            (f64::from(seal_rgb[0]) * 0.92 + 255.0 * 0.08).min(255.0) as u8,
+            (f64::from(seal_rgb[1]) * 0.55 + 150.0 * 0.45).min(255.0) as u8,
+            (f64::from(seal_rgb[2]) * 0.50 + 82.0 * 0.50).min(255.0) as u8,
+        ];
+        let max_r = (1.5 + oil_bleed * 3.2).ceil() as isize;
+        for y in 0..out_h {
+            for x in 0..out_w {
+                let dst_off = (y * out_w + x) * 4;
+                if out[dst_off + 3] > 20 {
+                    continue;
+                }
+                let mut best_infl = 0.0f64;
+                for dy in -max_r..=max_r {
+                    let sy = y as isize + dy - pad as isize;
+                    if sy < 0 || sy >= h_px as isize {
+                        continue;
+                    }
+                    for dx in -max_r..=max_r {
+                        let sx = x as isize + dx - pad as isize;
+                        if sx < 0 || sx >= w_px as isize {
+                            continue;
+                        }
+                        let sa =
+                            f64::from(rgba[(sy as usize * w_px + sx as usize) * 4 + 3]) / 255.0;
+                        if sa < 0.25 {
+                            continue;
+                        }
+                        let d = ((dx * dx + dy * dy) as f64).sqrt();
+                        let reach = 1.2 + oil_bleed * 3.0;
+                        if d <= reach {
+                            let infl = sa * (1.0 - d / (reach + 0.35)).powf(1.65);
+                            if infl > best_infl {
+                                best_infl = infl;
+                            }
+                        }
+                    }
+                }
+                if best_infl > 0.03 {
+                    let fiber =
+                        value_noise_2d((x as f64) * 0.35, (y as f64) * 0.55, seed ^ 0x51a7_c1a0);
+                    let oil_a = (best_infl * oil_bleed * (0.20 + 0.34 * fiber)).clamp(0.0, 0.38);
+                    if oil_a > 0.015 {
+                        out[dst_off] = oil_rgb[0];
+                        out[dst_off + 1] = oil_rgb[1];
+                        out[dst_off + 2] = oil_rgb[2];
+                        out[dst_off + 3] = (oil_a * 255.0).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+        out
+    } else {
+        rgba
+    };
+
+    let x0 = (cx - hw).round() as i32 - pad as i32;
+    let y0 = (cy - hh).round() as i32 - pad as i32;
+    let blob = ctx.workspace.store().put(&final_rgba)?;
     let import_args = json!({
         "source": {
             "kind": "stamp_seal",
@@ -1452,15 +1526,16 @@ pub(super) fn write_stamp_seal(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
             "style": if is_zhuwen { "zhuwen" } else { "baiwen" },
             "shape": shape,
             "carve_wear": carve_wear,
+            "oil_bleed": oil_bleed,
             "seed": seed,
         },
         "layer_id": layer_id,
         "bitmap": {
             "blob_hash": blob.to_string(),
-            "size": rgba.len(),
+            "size": final_rgba.len(),
             "mime_type": "image/x-yanshi-raw",
         },
-        "region": {"x": x0, "y": y0, "w": w_px, "h": h_px},
+        "region": {"x": x0, "y": y0, "w": out_w, "h": out_h},
         "preview": optional_bool(args, "preview").unwrap_or(false),
         "wait_for_render": optional_bool(args, "wait_for_render").unwrap_or(true),
     });

@@ -173,6 +173,15 @@ impl WasmInkWorld {
                 v.get("ink_load_direction").and_then(Value::as_str),
             ),
             advection_mode: AdvectionMode::parse(v.get("advection_mode").and_then(Value::as_str)),
+            depletion_scale: v
+                .get("depletion_scale")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0) as f32,
+            reservoir_capacity: v
+                .get("reservoir_capacity")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0) as f32,
+            zhuang_ku_phase: v.get("zhuang_ku_phase").and_then(Value::as_str),
             ..Default::default()
         };
 
@@ -214,6 +223,89 @@ impl WasmInkWorld {
             .world
             .query_wetness_window(layer_id, PixelRect { x0, y0, x1, y1 });
         serde_json::to_string(&rep).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// V4.7 跨层干湿度窗口查询（支持浏览器端与服务端一致的跨层破墨时机判断）。
+    pub fn query_wetness_window_coupled_json(
+        &self,
+        layer_id: &str,
+        couple_layers_json: &str,
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+    ) -> String {
+        let owned: Vec<String> = serde_json::from_str(couple_layers_json).unwrap_or_default();
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let rep =
+            self.world
+                .query_wetness_window_coupled(layer_id, &refs, PixelRect { x0, y0, x1, y1 });
+        serde_json::to_string(&rep).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// V4.7 浏览器端逐笔实时生长回放（对齐服务端 `substroke_progression`）：
+    /// 按弧长与速度曲线（`calligraphy` 起收慢中段疾 / `ease_in_out` / `linear`）截取 `0..=progress` 子轨迹并输出增量 RGBA。
+    pub fn apply_stroke_progressive_json(
+        &mut self,
+        req_json: &str,
+        progress: f32,
+        speed_curve: &str,
+    ) -> String {
+        let mut v: Value = match serde_json::from_str(req_json) {
+            Ok(val) => val,
+            Err(e) => return json!({ "ok": false, "error": e.to_string() }).to_string(),
+        };
+        let p = progress.clamp(0.0, 1.0);
+        let mapped_p = match speed_curve.trim().to_ascii_lowercase().as_str() {
+            "linear" => p,
+            "ease_in_out" => p * p * (3.0 - 2.0 * p),
+            _ => {
+                // calligraphy 速度曲线：起笔顿挫慢、中段行笔疾、收笔回锋慢
+                let s = p * p * (3.0 - 2.0 * p);
+                (s * 0.72 + p * 0.28).clamp(0.0, 1.0)
+            }
+        };
+        let Some(raw_pts) = v.get("points").and_then(Value::as_array) else {
+            return json!({ "ok": false, "error": "missing points" }).to_string();
+        };
+        let parsed: Vec<(f32, f32, f32)> = raw_pts
+            .iter()
+            .filter_map(|item| {
+                let arr = item.as_array()?;
+                let x = arr.first()?.as_f64()? as f32;
+                let y = arr.get(1)?.as_f64()? as f32;
+                let pr = arr.get(2).and_then(Value::as_f64).unwrap_or(0.75) as f32;
+                Some((x, y, pr))
+            })
+            .collect();
+        if parsed.len() < 2 {
+            return self.apply_stroke_json(req_json);
+        }
+        let mut cum = vec![0.0f32; parsed.len()];
+        for i in 1..parsed.len() {
+            let dx = parsed[i].0 - parsed[i - 1].0;
+            let dy = parsed[i].1 - parsed[i - 1].1;
+            cum[i] = cum[i - 1] + (dx * dx + dy * dy).sqrt();
+        }
+        let total_len = *cum.last().unwrap_or(&0.0);
+        let target_len = (total_len * mapped_p).max(1e-3);
+        let mut sliced: Vec<Value> = vec![json!([parsed[0].0, parsed[0].1, parsed[0].2])];
+        for i in 1..parsed.len() {
+            if cum[i] <= target_len {
+                sliced.push(json!([parsed[i].0, parsed[i].1, parsed[i].2]));
+            } else {
+                let seg = (cum[i] - cum[i - 1]).max(1e-5);
+                let t = ((target_len - cum[i - 1]) / seg).clamp(0.0, 1.0);
+                let nx = parsed[i - 1].0 + (parsed[i].0 - parsed[i - 1].0) * t;
+                let ny = parsed[i - 1].1 + (parsed[i].1 - parsed[i - 1].1) * t;
+                let np = parsed[i - 1].2 + (parsed[i].2 - parsed[i - 1].2) * t;
+                sliced.push(json!([nx, ny, np]));
+                break;
+            }
+        }
+        v["points"] = Value::Array(sliced);
+        let sliced_json = v.to_string();
+        self.apply_stroke_json(&sliced_json)
     }
 
     /// 推进所有图层干燥收水（`steps` 为演进步数，0 时直接彻底收干）。
@@ -293,6 +385,48 @@ mod tests {
         assert_eq!(
             wasm_rgba, native_rgba,
             "WASM 与服务端水墨物理引擎必须逐字节一致"
+        );
+    }
+
+    #[test]
+    fn wasm_progressive_substroke_grows_monotonically_with_calligraphy_curve() {
+        let stroke = r##"{
+            "layer_id": "cal",
+            "brush": "maobi-shufa",
+            "size": 14.0,
+            "color": "#141210",
+            "evolve_steps": 1,
+            "water": 0.35,
+            "points": [[16, 64, 0.78], [112, 64, 0.80]]
+        }"##;
+        let mut w_early = WasmInkWorld::new(4701, 128, 128);
+        let r1: Value = serde_json::from_str(&w_early.apply_stroke_progressive_json(
+            stroke,
+            0.35,
+            "calligraphy",
+        ))
+        .unwrap();
+        assert_eq!(r1["ok"], json!(true));
+        let inked_early = w_early
+            .take_last_delta_rgba()
+            .chunks_exact(4)
+            .filter(|p| p[3] > 30)
+            .count();
+
+        let mut w_full = WasmInkWorld::new(4701, 128, 128);
+        let r2: Value =
+            serde_json::from_str(&w_full.apply_stroke_progressive_json(stroke, 1.0, "calligraphy"))
+                .unwrap();
+        assert_eq!(r2["ok"], json!(true));
+        let inked_full = w_full
+            .take_last_delta_rgba()
+            .chunks_exact(4)
+            .filter(|p| p[3] > 30)
+            .count();
+
+        assert!(
+            inked_early > 80 && inked_full > inked_early * 2,
+            "WASM 逐笔生长回放应单调推进：early={inked_early}, full={inked_full}"
         );
     }
 }

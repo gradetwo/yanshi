@@ -470,4 +470,8 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
         "chinese_mount",
         r##"{"mode":"liding","border_color":"#EDE6D3","border_width":60}"##,
     ),
+    (
+        "query_wetness_window",
+        r#"{"layer_id":"L_ink","region":{"x":64,"y":64,"w":256,"h":256},"couple_layers":["L_base"]}"#,
+    ),
 ];

@@ -499,8 +499,8 @@ fn execute_v4_physics_stroke_inner(
         .get("brush_slot")
         .and_then(Value::as_str)
         .unwrap_or("primary");
-    let size_px = args.get("size").and_then(Value::as_f64).unwrap_or(24.0) as f32;
-    let points = parse_stroke_sample_points(args);
+    let mut size_px = args.get("size").and_then(Value::as_f64).unwrap_or(24.0) as f32;
+    let mut points = parse_stroke_sample_points(args);
     if points.is_empty() {
         return Err(YanshiError::new(
             ErrorCode::InvalidArgument,
@@ -877,6 +877,114 @@ fn execute_v4_physics_stroke_inner(
             .and_then(Value::as_str)
     }));
 
+    let wet_obj = args.get("wet_ink").and_then(Value::as_object);
+    // V4.7：行气列摇曳（CalligraphyColumnRhythm）、涨枯阶段（zhuang_ku_phase）、
+    // 大排刷蓄墨容量/耗墨倍率（reservoir_capacity / depletion_scale）与跨层物理耦合（couple_*_layers）
+    let column_rhythm_meta: Option<Value> =
+        args.get("column_rhythm")
+            .and_then(Value::as_object)
+            .map(|cr| {
+                let char_idx = cr.get("char_index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let style_str = cr
+                    .get("style")
+                    .and_then(Value::as_str)
+                    .or_else(|| args.get("calligraphy").and_then(Value::as_str))
+                    .unwrap_or("xingshu");
+                let base_sz = cr
+                    .get("base_size_px")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(size_px as f64 * 2.5) as f32;
+                let rseed = cr.get("seed").and_then(Value::as_u64).unwrap_or_else(|| {
+                    hash_doc_seed(&ctx.doc_id) ^ (atom_seq.wrapping_mul(0x9e37))
+                });
+                let r = yanshi_ink_physics::rhythm::CalligraphyColumnRhythm::sample(
+                    char_idx, style_str, base_sz, rseed,
+                );
+                let sway_scale = cr.get("sway_scale").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+                let dx = r.x_sway_px * sway_scale;
+                if dx.abs() > 1e-4 {
+                    for pt in &mut points {
+                        pt.x += dx;
+                    }
+                }
+                size_px = (size_px * r.size_scale).clamp(1.0, 512.0);
+                json!({
+                    "char_index": char_idx,
+                    "style": style_str,
+                    "x_sway_px": (dx * 100.0).round() / 100.0,
+                    "spacing_scale": (r.spacing_scale * 1000.0).round() / 1000.0,
+                    "size_scale": (r.size_scale * 1000.0).round() / 1000.0,
+                })
+            });
+
+    let zhuang_ku_owned: Option<String> = args
+        .get("zhuang_ku_phase")
+        .or_else(|| wet_obj.and_then(|o| o.get("zhuang_ku_phase")))
+        .and_then(|v| {
+            if let Some(s) = v.as_str() {
+                Some(s.to_string())
+            } else if let Some(n) = v.as_f64() {
+                let s = if n >= 0.72 {
+                    "saturated_run"
+                } else if n >= 0.46 {
+                    "rich_nong"
+                } else if n >= 0.24 {
+                    "thirsty_ke"
+                } else {
+                    "dry_feibai"
+                };
+                Some(s.to_string())
+            } else {
+                None
+            }
+        });
+
+    let depletion_scale = args
+        .get("depletion_scale")
+        .or_else(|| wet_obj.and_then(|o| o.get("depletion_scale")))
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0)
+        .clamp(0.0, 4.0) as f32;
+    let reservoir_capacity = args
+        .get("reservoir_capacity")
+        .or_else(|| wet_obj.and_then(|o| o.get("reservoir_capacity")))
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0)
+        .clamp(0.1, 10.0) as f32;
+
+    let parse_str_list = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut couple_alum_owned = parse_str_list(
+        args.get("couple_alum_layers")
+            .or_else(|| wet_obj.and_then(|o| o.get("couple_alum_layers"))),
+    );
+    let mut couple_wet_owned = parse_str_list(
+        args.get("couple_wetness_layers")
+            .or_else(|| wet_obj.and_then(|o| o.get("couple_wetness_layers"))),
+    );
+    let couple_both = parse_str_list(
+        args.get("couple_layers")
+            .or_else(|| wet_obj.and_then(|o| o.get("couple_layers"))),
+    );
+    for id in couple_both {
+        if !couple_alum_owned.contains(&id) {
+            couple_alum_owned.push(id.clone());
+        }
+        if !couple_wet_owned.contains(&id) {
+            couple_wet_owned.push(id);
+        }
+    }
+    let couple_alum_refs: Vec<&str> = couple_alum_owned.iter().map(String::as_str).collect();
+    let couple_wet_refs: Vec<&str> = couple_wet_owned.iter().map(String::as_str).collect();
+
     let req = InkStrokeRequest {
         layer_id,
         atom_seq,
@@ -918,6 +1026,11 @@ fn execute_v4_physics_stroke_inner(
         speed_dynamics,
         root_color,
         ink_glue,
+        depletion_scale,
+        reservoir_capacity,
+        zhuang_ku_phase: zhuang_ku_owned.as_deref(),
+        couple_alum_layers: &couple_alum_refs,
+        couple_wetness_layers: &couple_wet_refs,
     };
 
     let (outcome, rgba, mem_bytes, resolved_pigment, wetness_window) =
@@ -1071,12 +1184,16 @@ fn execute_v4_physics_stroke_inner(
         obj.insert(
             "v4_physics".to_string(),
             json!({
-                "active_fluid_tiles": outcome.active_fluid_tiles,
-                "reclaimed_tiles": outcome.reclaimed_tiles,
-                "estimated_memory_bytes": mem_bytes,
-                "pigment_type": resolved_pigment.id,
-                "wetness_window": wetness_window,
-            }),
+                    "active_fluid_tiles": outcome.active_fluid_tiles,
+                    "reclaimed_tiles": outcome.reclaimed_tiles,
+                    "estimated_memory_bytes": mem_bytes,
+                    "pigment_type": resolved_pigment.id,
+                    "wetness_window": wetness_window,
+            "column_rhythm": column_rhythm_meta,
+            "zhuang_ku_phase": zhuang_ku_owned,
+            "depletion_scale": depletion_scale,
+            "reservoir_capacity": reservoir_capacity,
+                }),
         );
         if let Some(rem) = &outcome.reservoir_remaining {
             obj.insert("reservoir_remaining".to_string(), rem.remaining_json());
@@ -1370,5 +1487,72 @@ pub(super) fn read_analyze_ink_structure(ctx: &mut ToolContext<'_>, args: &Value
             "recommended_po_mo": recommended_po_mo,
             "recommended_water_load": recommended_water_load,
         },
+    }))
+}
+
+/// V4.7 独立只读干湿度窗口探测工具：支持落笔前查询指定图层（及可选跨层耦合图层）区域的实时含水状态与破墨时机。
+pub(super) fn read_query_wetness_window(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let layer_id = require_str(args, "layer_id")?;
+    let (cw_u, ch_u) = ctx
+        .workspace
+        .document(&ctx.doc_id)
+        .map(|d| (d.state().width.max(1), d.state().height.max(1)))
+        .unwrap_or((1024, 1024));
+    let cw = cw_u as i32;
+    let ch = ch_u as i32;
+    let rect = if let Some(r) = args.get("region").and_then(Value::as_object) {
+        let x = r.get("x").and_then(Value::as_f64).unwrap_or(0.0).floor() as i32;
+        let y = r.get("y").and_then(Value::as_f64).unwrap_or(0.0).floor() as i32;
+        let w = r
+            .get("w")
+            .and_then(Value::as_f64)
+            .unwrap_or(cw as f64)
+            .ceil() as i32;
+        let h = r
+            .get("h")
+            .and_then(Value::as_f64)
+            .unwrap_or(ch as f64)
+            .ceil() as i32;
+        PixelRect {
+            x0: x.clamp(0, cw),
+            y0: y.clamp(0, ch),
+            x1: (x + w).clamp(0, cw),
+            y1: (y + h).clamp(0, ch),
+        }
+    } else {
+        PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: cw,
+            y1: ch,
+        }
+    };
+    let couple_owned: Vec<String> = args
+        .get("couple_layers")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let couple_refs: Vec<&str> = couple_owned.iter().map(String::as_str).collect();
+
+    let report = with_synced_world(ctx, |world| {
+        world.query_wetness_window_coupled(&layer_id, &couple_refs, rect)
+    });
+    let ready_for_pomo = report.phase == "semi_dry_optimal" || report.phase == "wet";
+    Ok(json!({
+        "layer_id": layer_id,
+        "region": {
+            "x": rect.x0,
+            "y": rect.y0,
+            "w": (rect.x1 - rect.x0).max(0),
+            "h": (rect.y1 - rect.y0).max(0),
+        },
+        "couple_layers": couple_owned,
+        "wetness_window": report,
+        "ready_for_pomo": ready_for_pomo,
     }))
 }

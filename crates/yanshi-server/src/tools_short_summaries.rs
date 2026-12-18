@@ -236,4 +236,5 @@ pub const TOOL_SHORT_SUMMARIES: &[(&str, &str)] = &[
     ("replay_jsonl", "从本地 JSONL 文件流式执行大批量工具调用，绕过 stdio 单行体积限制并按块释放缓存。"),
     ("hatch_region", "对多边形或矩形区域生成带手腕弧度、压感起伏与有机抖动的原生原子排线/交叉排线笔触组。"),
     ("reference_trace_region", "只读参考图分析：给定参考图与显式掩膜，返回中轴直径路径、逐点半径与分层中心线，不读写任何文档。"),
+    ("query_wetness_window", "独立只读探测图层及跨层干湿度窗口（semi_dry_optimal 破墨时机）。"),
 ];

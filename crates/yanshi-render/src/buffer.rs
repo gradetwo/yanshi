@@ -1479,7 +1479,12 @@ impl Buffer {
             let s_lum = (0.2126 * sr + 0.7152 * sg + 0.0722 * sb).clamp(0.0, 1.0);
             let d_p = d_lum.sqrt();
             let s_p = s_lum.sqrt();
-            let paper_ref = 0.86f32;
+            // 识别暖黄/古宣/茶染纸色（R >= B、低饱和且感知亮度 >= 0.70）：
+            // 如古宣 sRGB [212, 202, 185]（线性亮度 0.595，d_p ≈ 0.771）归一化后 d_ink ≈ 0.0，
+            // 防止淡/中墨水墨湿染在泛黄古纸上被吞成隐形；冷灰/白纸仍保持 0.86 基准。
+            let chroma = dr.max(dg).max(db) - dr.min(dg).min(db);
+            let is_warm_paper = dr >= db && chroma < 0.25 && d_p >= 0.70;
+            let paper_ref = if is_warm_paper { 0.76f32 } else { 0.86f32 };
             let d_ink = ((paper_ref - d_p) / paper_ref).clamp(0.0, 1.0);
             let s_ink = sa * (1.0 - s_p).max(0.12);
             // 当底面几乎是干净纸色（d_ink < 0.14）时直接按正常透明度显色；已有较深墨层时按湿墨上限融合

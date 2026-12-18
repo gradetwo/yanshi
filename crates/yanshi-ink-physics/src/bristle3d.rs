@@ -292,6 +292,10 @@ pub struct BristleRasterConfig {
     pub root_color: Option<[f32; 3]>,
     /// V4.6.1 非有状态蓄墨模式（`use_reservoir == false`）时启用自然呼吸保底，杜绝超长宽笔单笔中途归零断墨。
     pub stateless_stroke: bool,
+    /// V4.7 可调耗墨倍率（默认 1.0；< 1.0 如 0.2 适合大排刷/斗笔长距离扫地，0.0=不耗墨）。
+    pub depletion_scale: f32,
+    /// V4.7 笔肚蓄墨池容量倍率（默认 1.0；如 3.0 表示 3 倍大排刷高容量蓄墨池）。
+    pub reservoir_capacity: f32,
 }
 
 #[inline]
@@ -752,8 +756,10 @@ pub fn rasterize_stroke_buffer(
         st.flatten_ratio = 1.0 + (raw_flatten - 1.0) * entry_env * exit_att;
         st.twist_rad = libm::atan2f(move_dir[1], move_dir[0]);
 
+        let eff_drain_len = step_len
+            * (cfg.depletion_scale.clamp(0.0, 4.0) / cfg.reservoir_capacity.clamp(0.1, 10.0));
         let (mut tip_ink, mut belly_ink, mut water_load) =
-            res.deplete_step(step_len, w_contact * 2.0, cfg.paper.absorb_rate);
+            res.deplete_step(eff_drain_len, w_contact * 2.0, cfg.paper.absorb_rate);
         if cfg.stateless_stroke {
             // 非蓄墨状态机模式下，单笔宽长扫地（如 800~2000px）允许尾段自然微淡 25~35%，但严禁归零断墨
             let tip_floor = init_tip_ink * 0.75;

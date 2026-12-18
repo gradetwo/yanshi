@@ -3016,3 +3016,146 @@ fn v4_6_1_high_water_wide_overlap_has_no_64px_tile_seam() {
         );
     }
 }
+
+#[test]
+fn v4_7_reservoir_capacity_and_depletion_scale_keep_stateful_hake_alive() {
+    let w = 900u32;
+    let h = 192u32;
+    let mut world = InkPhysicsWorld::new(47101, w, h);
+    world.dip_ink(&DipInkParams {
+        brush_slot: "hake".to_string(),
+        tip_ink: 0.90,
+        belly_ink: 0.80,
+        water_load: 0.70,
+        ..Default::default()
+    });
+    let mut pts = Vec::new();
+    for i in 0..=40 {
+        pts.push(StrokeSamplePoint {
+            x: 40.0 + (i as f32) * 20.0,
+            y: 96.0,
+            pressure: 0.78,
+            width: Some(80.0),
+            ..Default::default()
+        });
+    }
+    let out = world.apply_stroke(&InkStrokeRequest {
+        layer_id: "hake_wash",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        brush_slot: "hake",
+        size_px: 80.0,
+        points: &pts,
+        use_reservoir: true,
+        depletion_scale: 0.35,
+        reservoir_capacity: 4.0,
+        evolve_steps: 1,
+        ..Default::default()
+    });
+    let rem = out
+        .reservoir_remaining
+        .expect("stateful reservoir remaining");
+    assert!(
+        rem.tip_ink > 0.35 && rem.belly_ink > 0.35,
+        "高容量大排刷（80px×800px，capacity=4.0, depletion=0.35）有状态单笔扫完后仍应保持充沛余墨，实测 tip={:.3}, belly={:.3}",
+        rem.tip_ink,
+        rem.belly_ink
+    );
+}
+
+#[test]
+fn v4_7_cross_layer_alum_resist_and_cross_layer_pomo_non_destructive() {
+    let w = 256u32;
+    let h = 256u32;
+    let mut world = InkPhysicsWorld::new(47102, w, h);
+    // 1. 底层 L_alum 涂胶矾留白矩形 (104..152, 96..160)
+    world.apply_alum_rect(
+        "L_alum",
+        crate::XuanPaperKind::XuanRaw,
+        PixelRect {
+            x0: 104,
+            y0: 96,
+            x1: 152,
+            y1: 160,
+        },
+        0.98,
+    );
+    // 2. 上层 L_wash 耦合 L_alum 的胶矾防渗层进行高含水渲染
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 72.0,
+            y: 128.0,
+            pressure: 0.82,
+            width: Some(42.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 184.0,
+            y: 128.0,
+            pressure: 0.82,
+            width: Some(42.0),
+            ..Default::default()
+        },
+    ];
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "L_wash",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 42.0,
+        points: &pts,
+        fallback_water: 0.85,
+        fallback_tip_ink: 0.75,
+        evolve_steps: 5,
+        couple_alum_layers: &["L_alum"],
+        ..Default::default()
+    });
+    // 3. 跨层干湿度查询：L_pomo 尚无笔触，但耦合 L_wash 应能感知到湿润窗口
+    let q = world.query_wetness_window_coupled(
+        "L_pomo",
+        &["L_wash"],
+        PixelRect {
+            x0: 64,
+            y0: 100,
+            x1: 100,
+            y1: 156,
+        },
+    );
+    assert!(
+        q.max_water > 0.15 && q.phase != "dry",
+        "跨层干湿度窗口查询应能感知下层 L_wash 的湿润度，实测 {:?}",
+        q
+    );
+    // 4. 在 L_pomo 上执行跨层破墨，验证 L_pomo 正常落墨且不修改 L_alum
+    let pomo_out = world.apply_stroke(&InkStrokeRequest {
+        layer_id: "L_pomo",
+        atom_seq: 2,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 24.0,
+        points: &[
+            StrokeSamplePoint {
+                x: 80.0,
+                y: 112.0,
+                pressure: 0.78,
+                width: Some(24.0),
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 80.0,
+                y: 144.0,
+                pressure: 0.78,
+                width: Some(24.0),
+                ..Default::default()
+            },
+        ],
+        fallback_water: 0.60,
+        fallback_tip_ink: 0.88,
+        evolve_steps: 3,
+        couple_wetness_layers: &["L_wash"],
+        ..Default::default()
+    });
+    assert!(!pomo_out.dirty_rect.is_empty());
+    assert!(
+        world.layer("L_alum").unwrap().fluid_tiles.is_empty(),
+        "跨层耦合必须是严格非破坏性的，不得污染源胶矾图层 L_alum"
+    );
+}

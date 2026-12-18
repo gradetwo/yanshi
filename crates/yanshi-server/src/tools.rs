@@ -40,7 +40,7 @@ pub(crate) use bail_invalid;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
-    /// 核心层：默认注册（154 个）。
+    /// 核心层：默认注册（155 个）。
     Core,
     /// 历史与检查点。
     History,
@@ -730,7 +730,7 @@ fn parse_non_negative(
 }
 
 impl ToolRegistry {
-    /// 核心层（默认注册，154 个）。
+    /// 核心层（默认注册，155 个）。
     pub fn core() -> Self {
         Self::with_profiles(&[Profile::Core])
     }
@@ -1746,6 +1746,7 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "dip_ink" => write_dip_ink(ctx, args),
         "apply_alum" => write_apply_alum(ctx, args),
         "analyze_ink_structure" => read_analyze_ink_structure(ctx, args),
+        "query_wetness_window" => read_query_wetness_window(ctx, args),
         "list_fonts" => read_list_fonts(ctx, args),
         "fill" => write_draw(ctx, args, AtomKind::Fill),
         "erase" => write_draw(ctx, args, AtomKind::Erase),

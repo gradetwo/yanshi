@@ -1390,6 +1390,7 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                         }
                     }),
                 ink_glue: InkGlueKind::parse(meta.get("ink_glue").and_then(Value::as_str)),
+                ..Default::default()
             };
             world.apply_stroke(&req);
         }

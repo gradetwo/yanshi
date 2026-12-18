@@ -18,7 +18,7 @@ pub mod xuan_substrate;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use bristle3d::{
     rasterize_stroke_buffer, BristleProfile, BristleRasterConfig, CornerStyle, EntryStyle,
@@ -29,7 +29,7 @@ use reservoir::{BrushReservoirState, DipInkParams};
 use tile_field::{splitmix64, PixelRect};
 use two_phase_fluid::{
     deposit_stroke_to_layer_full, dry_layer_completely, hibernate_excess_fluid_tiles,
-    step_layer_fluid, step_layer_fluid_scoped, AdvectionMode, FluidStepParams,
+    step_layer_fluid, step_layer_fluid_coupled, AdvectionMode, FluidStepParams,
 };
 use xuan_substrate::{
     InkGlueKind, LayerWetnessReport, LayerXuanState, PaperSubstrateSpec, XuanPaperKind,
@@ -108,6 +108,16 @@ pub struct InkStrokeRequest<'a> {
     pub root_color: Option<[u8; 3]>,
     /// V4.6 墨胶与烟粒物理类型（松烟 / 油烟 / 宿墨 / 积墨）。
     pub ink_glue: InkGlueKind,
+    /// V4.7 可调耗墨倍率（默认 1.0；< 1.0 如 0.2 适合大排刷/斗笔长距离扫地，0.0=不耗墨）。
+    pub depletion_scale: f32,
+    /// V4.7 蓄墨池容量倍率（默认 1.0；如 3.0 表示大排刷 3 倍蓄墨池容量）。
+    pub reservoir_capacity: f32,
+    /// V4.7 显式涨枯阶段覆写（`saturated_run` / `rich_nong` / `thirsty_ke` / `dry_feibai`）。
+    pub zhuang_ku_phase: Option<&'a str>,
+    /// V4.7 跨层胶矾留白耦合：只读感知这些图层的胶矾防渗掩码（不修改源图层）。
+    pub couple_alum_layers: &'a [&'a str],
+    /// V4.7 跨层破墨湿度耦合：只读感知这些图层的湿润区域，使上层破墨自然渗入下层湿域（不修改源图层）。
+    pub couple_wetness_layers: &'a [&'a str],
 }
 
 /// V4.5 根据含水量自适应映射默认双相毛细演化步数（当调用方未显式指定 `evolve_steps` 时生效）。
@@ -115,6 +125,33 @@ pub struct InkStrokeRequest<'a> {
 /// - 浓墨/重墨（water ≈ 0.45..0.55）→ 4..5 步（2-3.5px 细微纤维毛边）
 /// - 淡墨/润墨（water ≈ 0.72..0.82）→ 9..11 步（5-8.5px 不规则毛细微渗）
 /// - 清墨/饱水（water ≈ 0.92..1.00）→ 14..16 步（9-15px 雾状羽化水晕）
+fn apply_zhuang_ku_phase_override(res: &mut BrushReservoirState, phase: Option<&str>) {
+    let Some(p) = phase else { return };
+    match p.to_ascii_lowercase().as_str() {
+        "saturated_run" | "saturated" | "heavy" | "zhang" => {
+            res.tip_ink = (res.tip_ink * 1.15).clamp(0.75, 1.0);
+            res.belly_ink = (res.belly_ink * 1.10).clamp(0.65, 1.0);
+            res.water_load = (res.water_load * 1.25).clamp(0.68, 0.96);
+        }
+        "rich_nong" | "rich" | "run" => {
+            res.tip_ink = res.tip_ink.clamp(0.55, 0.88);
+            res.belly_ink = res.belly_ink.clamp(0.45, 0.78);
+            res.water_load = res.water_load.clamp(0.38, 0.65);
+        }
+        "thirsty_ke" | "thirsty" | "ke" => {
+            res.tip_ink = (res.tip_ink * 0.68).clamp(0.24, 0.52);
+            res.belly_ink = (res.belly_ink * 0.65).clamp(0.20, 0.48);
+            res.water_load = (res.water_load * 0.55).clamp(0.14, 0.34);
+        }
+        "dry_feibai" | "dry" | "ku" | "feibai" => {
+            res.tip_ink = (res.tip_ink * 0.45).clamp(0.12, 0.32);
+            res.belly_ink = (res.belly_ink * 0.40).clamp(0.08, 0.25);
+            res.water_load = (res.water_load * 0.30).clamp(0.04, 0.16);
+        }
+        _ => {}
+    }
+}
+
 pub fn adaptive_evolve_steps(water: f32, po_mo_wet_gate: bool) -> usize {
     let w = water.clamp(0.0, 1.0);
     let base = if w < 0.24 {
@@ -179,6 +216,11 @@ impl Default for InkStrokeRequest<'_> {
             speed_dynamics: 0.0,
             root_color: None,
             ink_glue: InkGlueKind::Default,
+            depletion_scale: 1.0,
+            reservoir_capacity: 1.0,
+            zhuang_ku_phase: None,
+            couple_alum_layers: &[],
+            couple_wetness_layers: &[],
         }
     }
 }
@@ -241,6 +283,168 @@ impl InkPhysicsWorld {
                 recommended_technique: "积墨/干皴/重勾（纸面尚未落水）".to_string(),
             }
         }
+    }
+
+    /// V4.7：跨层干湿度窗口查询（合并主图层与指定下层耦合图层的实时含水量，支持非破坏性跨层破墨前探测）。
+    pub fn query_wetness_window_coupled(
+        &self,
+        layer_id: &str,
+        couple_layers: &[&str],
+        rect: PixelRect,
+    ) -> LayerWetnessReport {
+        if couple_layers.is_empty() {
+            return self.query_wetness_window(layer_id, rect);
+        }
+        let clipped = rect.clamp_to_canvas(self.canvas_w, self.canvas_h);
+        if clipped.is_empty() {
+            return self.query_wetness_window(layer_id, rect);
+        }
+        let mut sources: Vec<&LayerXuanState> = Vec::new();
+        if let Some(l) = self.layers.get(layer_id) {
+            sources.push(l);
+        }
+        for &cid in couple_layers {
+            if cid != layer_id {
+                if let Some(l) = self.layers.get(cid) {
+                    sources.push(l);
+                }
+            }
+        }
+        if sources.is_empty() {
+            return self.query_wetness_window(layer_id, rect);
+        }
+        let mut sum_w = 0.0f64;
+        let mut max_w = 0.0f32;
+        let mut wet_px = 0u32;
+        let mut semi_dry_px = 0u32;
+        let mut dry_px = 0u32;
+        let mut sampled = 0usize;
+        for y in clipped.y0..clipped.y1 {
+            for x in clipped.x0..clipped.x1 {
+                let c = tile_field::TileCoord::from_pixel(x, y);
+                let idx = tile_field::TileCoord::local_index(x, y);
+                let mut w = 0.0f32;
+                for l in &sources {
+                    if let Some(ft) = l.fluid_tiles.get(c) {
+                        w = w.max(ft.water[idx]);
+                    }
+                }
+                sum_w += w as f64;
+                if w > max_w {
+                    max_w = w;
+                }
+                if w >= 0.45 {
+                    wet_px += 1;
+                } else if w >= 0.14 {
+                    semi_dry_px += 1;
+                } else {
+                    dry_px += 1;
+                }
+                sampled += 1;
+            }
+        }
+        let mean_w = if sampled > 0 {
+            (sum_w / sampled as f64) as f32
+        } else {
+            0.0
+        };
+        let (phase, rec) = if max_w < 0.06 {
+            ("dry", "积墨/干皴/重勾（纸面已干，适合清晰复叠不化散）")
+        } else if mean_w >= 0.48 || max_w >= 0.72 {
+            ("saturated", "撞水/撞粉/泼彩流淌（含水充沛，墨色剧烈交融）")
+        } else if semi_dry_px > 0 && (0.16..0.58).contains(&max_w) {
+            (
+                "semi_dry_optimal",
+                "破墨/宿墨冲撞最佳时机（七八分干黄金窗口：渗而不散、骨肉分明）",
+            )
+        } else {
+            ("wet", "湿破湿/淡墨晕染（纸面润泽，边缘柔和过渡）")
+        };
+        LayerWetnessReport {
+            mean_water: (mean_w * 1000.0).round() / 1000.0,
+            max_water: (max_w * 1000.0).round() / 1000.0,
+            wet_px,
+            semi_dry_px,
+            dry_px,
+            phase: phase.to_string(),
+            recommended_technique: rec.to_string(),
+        }
+    }
+
+    fn collect_coupled_alum(
+        &self,
+        target_layer: &str,
+        couple_alum_layers: &[&str],
+    ) -> Option<HashMap<tile_field::TileCoord, [u8; tile_field::TILE_PIXELS]>> {
+        if couple_alum_layers.is_empty() {
+            return None;
+        }
+        let mut merged: HashMap<tile_field::TileCoord, [u8; tile_field::TILE_PIXELS]> =
+            HashMap::new();
+        for &cid in couple_alum_layers {
+            if cid == target_layer {
+                continue;
+            }
+            if let Some(src_layer) = self.layers.get(cid) {
+                for (coord, at) in src_layer.alum_tiles.iter() {
+                    let entry = merged
+                        .entry(coord)
+                        .or_insert([0u8; tile_field::TILE_PIXELS]);
+                    for (dst, &v) in entry.iter_mut().zip(at.mask.iter()) {
+                        if v > *dst {
+                            *dst = v;
+                        }
+                    }
+                }
+            }
+        }
+        if merged.is_empty() {
+            None
+        } else {
+            Some(merged)
+        }
+    }
+
+    fn collect_coupled_wetness(
+        &self,
+        target_layer: &str,
+        couple_wetness_layers: &[&str],
+        roi: PixelRect,
+    ) -> Vec<(tile_field::TileCoord, [f32; tile_field::TILE_PIXELS])> {
+        if couple_wetness_layers.is_empty() || roi.is_empty() {
+            return Vec::new();
+        }
+        let ts = tile_field::TILE_SIZE as i32;
+        let tx0 = (roi.x0 - 32).div_euclid(ts);
+        let ty0 = (roi.y0 - 32).div_euclid(ts);
+        let tx1 = (roi.x1 + 32).div_euclid(ts);
+        let ty1 = (roi.y1 + 32).div_euclid(ts);
+        let mut merged: HashMap<tile_field::TileCoord, [f32; tile_field::TILE_PIXELS]> =
+            HashMap::new();
+        for &cid in couple_wetness_layers {
+            if cid == target_layer {
+                continue;
+            }
+            if let Some(src_layer) = self.layers.get(cid) {
+                for ty in ty0..=ty1 {
+                    for tx in tx0..=tx1 {
+                        let c = tile_field::TileCoord::new(tx, ty);
+                        if let Some(ft) = src_layer.fluid_tiles.get(c) {
+                            if ft.max_water > 0.05 {
+                                let entry =
+                                    merged.entry(c).or_insert([0.0f32; tile_field::TILE_PIXELS]);
+                                for (dst, &w) in entry.iter_mut().zip(ft.water.iter()) {
+                                    if w > *dst {
+                                        *dst = w;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        merged.into_iter().collect()
     }
 
     pub fn layer(&self, layer_id: &str) -> Option<&LayerXuanState> {
@@ -362,6 +566,8 @@ impl InkPhysicsWorld {
             trim_wet_merge_halo: req.evolve_steps == 0 && req.wet_overlap_ceiling > 0.01,
             speed_dynamics: req.speed_dynamics,
             stateless_stroke: !req.use_reservoir,
+            depletion_scale: req.depletion_scale,
+            reservoir_capacity: req.reservoir_capacity,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -371,12 +577,33 @@ impl InkPhysicsWorld {
             }),
         };
 
+        apply_zhuang_ku_phase_override(&mut temp_res, req.zhuang_ku_phase);
         let deposit_buf = rasterize_stroke_buffer(req.points, &raster_cfg, &mut temp_res);
+        let ext_alum = self.collect_coupled_alum(req.layer_id, req.couple_alum_layers);
+        let ext_wet =
+            self.collect_coupled_wetness(req.layer_id, req.couple_wetness_layers, deposit_buf.rect);
         let layer = self.ensure_layer(req.layer_id, req.paper_kind);
+        for (coord, wbuf) in &ext_wet {
+            let ft = layer
+                .fluid_tiles
+                .get_or_insert_with(*coord, two_phase_fluid::InkFluidTile::default);
+            let mut max_w = ft.max_water;
+            for (dst, &uw) in ft.water.iter_mut().zip(wbuf.iter()) {
+                let bridged = uw * 0.78;
+                if bridged > *dst {
+                    *dst = bridged;
+                }
+                if *dst > max_w {
+                    max_w = *dst;
+                }
+            }
+            ft.max_water = max_w;
+            ft.last_touched_seq = req.atom_seq;
+        }
         let dep_rect = deposit_stroke_to_layer_full(
             layer,
             &deposit_buf,
-            req.po_mo_wet_gate,
+            req.po_mo_wet_gate || !ext_wet.is_empty(),
             req.advection_mode,
             req.wet_overlap_ceiling,
         );
@@ -397,7 +624,15 @@ impl InkPhysicsWorld {
             }
         }
         let (step_rect, mut reclaimed) = if req.evolve_steps > 0 && !dep_rect.is_empty() {
-            step_layer_fluid_scoped(layer, cw, ch, req.evolve_steps, &params, Some(dep_rect))
+            step_layer_fluid_coupled(
+                layer,
+                cw,
+                ch,
+                req.evolve_steps,
+                &params,
+                Some(dep_rect),
+                ext_alum.as_ref(),
+            )
         } else {
             (PixelRect::empty(), 0)
         };
@@ -499,6 +734,8 @@ impl InkPhysicsWorld {
             trim_wet_merge_halo: req.evolve_steps == 0 && req.wet_overlap_ceiling > 0.01,
             speed_dynamics: req.speed_dynamics,
             stateless_stroke: !req.use_reservoir,
+            depletion_scale: req.depletion_scale,
+            reservoir_capacity: req.reservoir_capacity,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -508,6 +745,7 @@ impl InkPhysicsWorld {
             }),
         };
 
+        apply_zhuang_ku_phase_override(&mut temp_res, req.zhuang_ku_phase);
         let deposit_buf = rasterize_stroke_buffer(req.points, &raster_cfg, &mut temp_res);
         let snap_rect = if deposit_buf.rect.is_empty() {
             PixelRect::empty()
@@ -526,13 +764,33 @@ impl InkPhysicsWorld {
             }
             .clamp_to_canvas(cw, ch)
         };
+        let ext_alum = self.collect_coupled_alum(req.layer_id, req.couple_alum_layers);
+        let ext_wet =
+            self.collect_coupled_wetness(req.layer_id, req.couple_wetness_layers, snap_rect);
         let layer = self.ensure_layer(req.layer_id, req.paper_kind);
         let pre_snap = layer.snapshot_rect(snap_rect, cw, ch);
+        for (coord, wbuf) in &ext_wet {
+            let ft = layer
+                .fluid_tiles
+                .get_or_insert_with(*coord, two_phase_fluid::InkFluidTile::default);
+            let mut max_w = ft.max_water;
+            for (dst, &uw) in ft.water.iter_mut().zip(wbuf.iter()) {
+                let bridged = uw * 0.78;
+                if bridged > *dst {
+                    *dst = bridged;
+                }
+                if *dst > max_w {
+                    max_w = *dst;
+                }
+            }
+            ft.max_water = max_w;
+            ft.last_touched_seq = req.atom_seq;
+        }
 
         let dep_rect = deposit_stroke_to_layer_full(
             layer,
             &deposit_buf,
-            req.po_mo_wet_gate,
+            req.po_mo_wet_gate || !ext_wet.is_empty(),
             req.advection_mode,
             req.wet_overlap_ceiling,
         );
@@ -553,7 +811,15 @@ impl InkPhysicsWorld {
             }
         }
         let (step_rect, mut reclaimed) = if req.evolve_steps > 0 && !dep_rect.is_empty() {
-            step_layer_fluid_scoped(layer, cw, ch, req.evolve_steps, &params, Some(dep_rect))
+            step_layer_fluid_coupled(
+                layer,
+                cw,
+                ch,
+                req.evolve_steps,
+                &params,
+                Some(dep_rect),
+                ext_alum.as_ref(),
+            )
         } else {
             (PixelRect::empty(), 0)
         };

@@ -28,7 +28,7 @@ const IMPORT_IMAGE_PARAMS: &[ParamSpec] = &[
     param!("raw_options", Object, false, "仅当 bitmap 是 RAW 源（mime image/x-yanshi-rawsrc）时可用：展开参数 {wb: as_shot|auto（缺省 as_shot）, demosaic: malvar|bilinear（缺省 malvar）, pre_exposure_ev: -4..4（缺省 0，不 clamp、越界报错）, lens_correction: off|auto（缺省 off，D5 定版；auto = 文件自带校正逐项优先 + Lensfun 库匹配）, lens_override: string|null（手动点名镜头库中的镜头，查无此镜报错）, highlight_recovery: chroma|floor（缺省 chroma 真色度恢复，floor = 第三包保底机制）, tone: off|standard（缺省 standard，显影期基调曲线；off = 现行零调整链）, tone_strength: 0..1（缺省 1.0，越界报错、不 clamp；tone=off 时忽略）}；给到非 RAW blob 报错"),
 ];
 
-/// 核心层 154 个 + 扩展组中已实现的工具（10.2）。
+/// 核心层 155 个 + 扩展组中已实现的工具（10.2）。
 pub const ALL_TOOLS: &[ToolSpec] = &[
     tool!("get_document", Core, false, "读取文档元信息与统计（尺寸、head、图层/对象数、渲染水位、文档级缩略图）。**缩略图是一份缓存**：落后于 head 时会**当场重建**再返回 —— 所以「要一张最新的文档缩略图」就用它（`wait_for_render=true` 不承诺缩略图是新的，只承诺这一笔的渲染完成了）。回执另带提示字段（只加信息，不改读哪个文档）：`session_doc_id` = 本次读的会话当前文档（即 `doc_id`）；`documents` / `documents_count` = 与 `list_documents` 同口径的全部文档清单（doc_id、宽高、层数、存活对象数，含磁盘上未打开的文档）—— 续画前先核对这份清单，别只凭缺省文档画", &[param!("preview_size", Any, false, "缩略图档位 64/128/256 或 false 跳过（缺省 256）")]),
     tool!("set_anchor", Core, true, "**★ 在文档里钉死一个命名锚点 ★**（真机报告 2026-10-15：解决跨会话「错位」✓）。起稿阶段把关键点定死（left_eye／right_eye／nose_tip／mouth_left…✓），之后**每个新会话**（以及**重启之后** ✓）都用 `get_anchors` 读回**同一组坐标** ✓，**不许重新估算** ✗ —— 那正是草稿层与彩色层对不齐的根因 ✓（用户已实测：MCP 坐标系本身没有问题 ✓）。**锚点存在文档里** ⇒ 随原子日志持久化 ✓ ⇒ 清 `/tmp`、换 session、重启服务都**不丢** ✓。同名再设 = **覆盖** ✓（改主意时直接覆盖，不必先删 ✓）。", &[
@@ -146,7 +146,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("fill_with_background", Boolean, false, "建层时自动以文档底色（background）铺底（默认 false），避免空白透明层混色白边与溢色且不污染笔刷历史"),
             param!("init_color", Any, false, "建层初始铺底色（{r,g,b,a} / #RRGGBB / [r,g,b,a]），优先级高于 fill_with_background"),
             param!("paper_type", String, false, "宣纸纸性：xuan_raw（生宣强渗化）/ xuan_semi（半生熟）/ xuan_sized（熟宣工笔），供该层水墨笔触自动继承"),
-            param!("paper_substrate", String, false, "程序化中式书画纸底：xuan_raw_fiber（生宣皮纸）/ xuan_sized_silk（熟宣矾绢）/ antique_tea（仿古茶染）/ gold_fleck（洒金宣）/ cold_gold（冷金笺）；自动生成纹理底并联动 paper_type"),
+            param!("paper_substrate", String, false, "程序化中式书画纸底：xuan_raw_fiber（生宣皮纸）/ xuan_sized_silk（熟宣矾绢）/ silk_weave（宋画绢本双丝织纹）/ antique_tea（仿古茶染）/ antique_hemp_laid（古麻硬黄帘纹纸）/ gold_fleck 或 gold_fleck_xuan（洒金宣斥水金箔）/ cold_gold（冷金笺）；自动生成纹理底并联动 paper_type"),
             param!("seed", Integer, false, "程序化宣纸纹理随机种子（搭配 paper_substrate 使用，相同种子严格确定性复现纤维分布）"),
         ]),
     tool!("update_layer", Core, true, "修改图层属性（名称、可见性、不透明度、混合模式、锁定、蒙版）", &[
@@ -942,7 +942,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("depletion", Number, false, "单笔耗墨/蘸料衰减强度 0..1（缺省 0 关闭）：沿笔画弧长自然变淡并在笔尾引入枯笔飞白断裂"),
             param!("pickup_color", Any, false, "起笔蘸取目标图层已有底色混入笔锋：true（默认强度 0.35）或 0..1 浮点强度（缺省关闭）"),
             param!("canvas_tooth_map", Any, false, "纸纹/布纹高度图调制像素沉积：预设名（none/cold_press/hot_press/linen/xuan_paper/rough）或对象 {preset, strength, scale, seed}"),
-            param!("ink_load", Object, false, "单笔复合蘸墨模型（一笔分五色 / 笔尖浓、笔肚淡）：{tip_color, belly_color, lateral_blend?: 0..1, longitudinal_dry_shift?: 0..1, direction?: \"auto\"|\"left\"|\"right\"|\"tilt\"}"),
+            param!("ink_load", Object, false, "单笔复合蘸墨模型（一笔分五色 / 三段蘸色）：{tip_color, belly_color, root_color?, lateral_blend?: 0..1, longitudinal_dry_shift?: 0..1, direction?: \"auto\"|\"left\"|\"right\"|\"tilt\"}"),
             param!("color_gradient", Object, false, "ink_load 别名：单笔横向双色蘸墨与纵向耗墨过渡配置"),
             param!("ink_tone", String, false, "传统五墨快捷预设：jiao（焦墨）/ nong（浓墨）/ zhong（重墨）/ dan（淡墨）/ qing（清墨）"),
             param!("wet_ink", Any, false, "生宣湿墨渗化与水痕（V4.5 含水量统一驱动渗透率/咬边/梯度/浓淡）：布尔或 {water?: 0..1, evolve_steps?: 0..32, water_dilutes_ink?: bool|0..1, fiber_edge_roughness?: 0..1.5, backrun_strength?: 0..1, pomo_core_sharpness?: 0..1, edge_darkening?: 0..1, bleed_radius_px?: 0..32, fiber_anisotropy?: 0..1, po_mo?: \"auto\"|\"nong_po_dan\"|\"dan_po_nong\"|\"shui_po_mo\"|\"ji_mo\"}"),
@@ -950,9 +950,9 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("po_mo", String, false, "破墨/积墨模式：auto / nong_po_dan（浓破淡）/ dan_po_nong（淡破浓）/ shui_po_mo（水破墨）/ ji_mo（积墨）"),
             param!("dry_wetness", Boolean, false, "为 true 时先烘干该层湿度场再落笔（适合传统积墨干后叠画）"),
             param!("bristle_split", Any, false, "多股笔毛开叉飞白：布尔、0..1 强度或 {count?: 5..12, split?: 0..1, dry_threshold?: 0..1}"),
-            param!("calligraphy", String, false, "书法运笔起收笔动态：cangfeng（藏锋顿挫）/ lufeng（露锋出尖）/ huifeng（回锋）/ kaishu（楷书自动方折）/ weibei（魏碑45°切锋方折）/ xingshu（行书连笔游丝自动方折）/ lishu（隶书蚕头燕尾）/ zhuanshu（篆书玉箸铁线）/ standard"),
+            param!("calligraphy", String, false, "书法运笔起收笔动态：cangfeng（藏锋顿挫）/ lufeng（露锋出尖）/ huifeng（回锋）/ kaishu（楷书自动方折）/ weibei（魏碑45°切锋方折）/ erwang（二王行书）/ yanti（颜体宽博）/ outi（欧体险峻）/ kuangcao（狂草疾飞白）/ xingshu（行书连笔游丝自动方折）/ lishu（隶书蚕头燕尾）/ zhuanshu（篆书玉箸铁线）/ standard"),
             param!("ink_dip", Any, false, "会话级砚台蘸墨连续耗墨状态机：dip（重新蘸墨）/ continue（连笔自然由饱墨→润墨→渴笔→飞白）/ reset，或 {mode, strokes_per_dip?}"),
-            param!("ink_type", String, false, "墨品与颜料颗粒属性：songyan（松烟沉墨）/ youyan（油烟乌亮）/ mineral（矿物石色颗粒）/ plant（透明草色）"),
+            param!("ink_type", String, false, "墨品与颜料颗粒属性：songyan（松烟沉墨）/ youyan（油烟乌亮）/ sumo（宿墨脱胶水墨分离）/ jimo（积墨清透不浑）/ mineral（矿物石色颗粒）/ plant（透明草色）"),
             param!("water_brush", Boolean, false, "清水推染笔模式（true 时不带新色，温和推开/冲淡目标层已有湿墨与颜料，适合工笔分染与撞水）"),
             param!("turn_accent", Boolean, false, "路径转折动力学：在急转弯折笔处自动施加顿笔压感增幅"),
             param!("dab_profile", String, false, "非对称点厾/按笔足迹包络：round（默认）/ teardrop（水滴点厾：前尖后圆）/ almond（杏仁兰叶：两头尖中腹饱满）"),
@@ -979,6 +979,14 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("entry_angle_deg", Number, false, "书法 V4.5 切锋斜入（entry_style=qie_feng）与方折切面角度（度，默认 45°）"),
             param!("corner_style", String, false, "书法 V4.5 转折方圆风格：round（默认圆转）| square_chisel（45°刀切真方折外肩）| auto（楷/行书 >55° 折角自动方折）"),
             param!("paper_bite", Number, false, "书法 V4.5 纸墨咬合涩感 0..1（默认随纸性自动设定；即使在熟宣上也可独立赋予屋漏痕般微毛糙咬边）"),
+            param!("speed_dynamics", Number, false, "V4.6 运笔速度动力学强度 0..1（慢行涩进屋漏痕 / 疾扫轻提自动枯飞白）"),
+            param!("zhuang_ku_phase", Any, false, "V4.7 涨枯阶段显式覆写：saturated_run / rich_nong / thirsty_ke / dry_feibai 或 0..1 能量值"),
+            param!("column_rhythm", Object, false, "V4.7 行气列摇曳与字距节奏（CalligraphyColumnRhythm）：{char_index, style?, base_size_px?, sway_scale?, seed?}"),
+            param!("depletion_scale", Number, false, "V4.7 可调耗墨倍率（默认 1.0；如 0.2 适合大排刷长扫地，0.0=不耗墨）"),
+            param!("reservoir_capacity", Number, false, "V4.7 蓄墨池容量倍率（默认 1.0；如 3.0 适合大排刷/斗笔 80px×800px 湿染不断墨）"),
+            param!("couple_layers", Array, false, "V4.7 跨层物理耦合源图层 ID 列表（同时只读感知下层胶矾留白与湿润区域，支持非破坏性跨层破墨与工笔分染）"),
+            param!("couple_alum_layers", Array, false, "V4.7 跨层胶矾留白耦合源图层 ID 列表（仅只读感知下层胶矾防渗掩码）"),
+            param!("couple_wetness_layers", Array, false, "V4.7 跨层破墨湿度耦合源图层 ID 列表（仅只读感知下层含水量并桥接跨层破墨）"),
         ]),
     tool!("hatch_region", Core, true, "原生排线/交叉排线区域填充：对给定 polygon 或 region 沿主角度（及可选交叉角度）自动生成带手腕弧度、压感起伏与有机抖动的原子 brush_stroke 排线组，原生支持撤销/重做与延时摄影。", &[
             param!("layer_id", String, true, "目标图层"),
@@ -1038,6 +1046,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("shape", String, false, "印形：square（方印，缺省）/ oval（椭圆引首章）/ rect（长方闲章）"),
             param!("color", Any, false, "印泥颜色（缺省八宝印泥朱砂 #B8291E，支持国画色名）"),
             param!("carve_wear", Number, false, "金石残破刀味与宣纸吃色强度 0..1（缺省 0.32）"),
+            param!("oil_bleed", Number, false, "V4.7 朱砂印泥在宣纸纤维上的微油边毛细渗透强度 0..1（默认 0.35，0.0 关闭）"),
             param!("seed", Integer, false, "刻刀肌理随机种子"),
             param!("preview", Boolean, false, "是否返回缩略图"),
             param!("wait_for_render", Boolean, false, "是否同步等待渲染"),
@@ -1075,6 +1084,11 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("layer_id", String, false, "可选图层 id"),
             param!("path", String, false, "可选外部参考图路径（PNG/JPEG），无需导入画布即可直接分析"),
             param!("region", Object, false, "可选分析区域 {x, y, w, h}（缺省全图）"),
+        ]),
+    tool!("query_wetness_window", Core, false, "国画 V4.7 独立只读干湿度窗口探测：落笔破墨/撞水前实时查询指定图层（及可选跨层耦合图层）区域的含水均值、峰值与干湿阶段（saturated / wet / semi_dry_optimal / dry）及技法建议。", &[
+            param!("layer_id", String, true, "目标水墨图层 id"),
+            param!("region", Object, false, "可选探测区域 {x, y, w, h}（缺省全画布）"),
+            param!("couple_layers", Array, false, "可选跨层湿度耦合源图层 id 列表（合并查询下层湿度以辅助跨层破墨决策）"),
         ]),
     tool!("smart_fill", Core, true, "智能填充：一笔一笔画出带人味的排线填充，替代 fill_region 的塑料感。输入形状 + 主方向，自动生成平行排线（带方向抖动），每条线用 hand_tremor + pressure_shape 保证自然。三种模式：hatch（单向排线）、cross_hatch（交叉）、contour（沿轮廓收缩）。 **⇒ `cross_hatch` 的排线是**真的画出来了**（笔触分两组角度，实测 0° 与 140–150° 两个峰）；看不见排线通常不是几何问题，而是**笔刷的单笔 alpha 太低** ⇒ 多笔叠加后只剩平均色 ⇒ 要看见排线请用不透明笔（如 `100%_Opaque.myb`）或减少叠笔。", &[
             param!("shape", Object, true, "形状：{\"type\":\"rect\",\"x\":100,\"y\":100,\"w\":200,\"h\":150} 或 {\"type\":\"circle\",\"cx\":200,\"cy\":200,\"r\":80} 或 {\"type\":\"polygon\",\"points\":[[x,y],...]} 或 {\"type\":\"path\",\"d\":\"M…Z\"}（path 也可给 subpaths 数组；缺 type 但带 d/subpaths 时按 path 解析）；可选 \"holes\"（[[[x,y],...]] 或子形状数组）挖孔"),

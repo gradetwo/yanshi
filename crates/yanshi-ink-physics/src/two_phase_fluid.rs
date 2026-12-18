@@ -686,6 +686,7 @@ fn fill_tile_halo(
     coord: TileCoord,
     canvas_w: u32,
     canvas_h: u32,
+    ext_alum: Option<&std::collections::HashMap<TileCoord, [u8; TILE_PIXELS]>>,
 ) {
     let prev_barrier = inp.has_barrier;
     let prev_wet_gate = inp.has_wet_gate;
@@ -755,6 +756,19 @@ fn fill_tile_halo(
             inp.alum[dst..dst + TILE_SIZE].copy_from_slice(&at.mask[src..src + TILE_SIZE]);
         }
     }
+    if let Some(ext) = ext_alum.and_then(|m| m.get(&coord)) {
+        inp.has_alum = true;
+        for ly in 0..TILE_SIZE {
+            let src = ly * TILE_SIZE;
+            let dst = (ly + 1) * HALO_W + 1;
+            for lx in 0..TILE_SIZE {
+                let v = ext[src + lx];
+                if v > inp.alum[dst + lx] {
+                    inp.alum[dst + lx] = v;
+                }
+            }
+        }
+    }
 
     let copy_one =
         |inp: &mut TileHaloInput, hidx: usize, nc: TileCoord, tidx: usize, gx: i32, gy: i32| {
@@ -797,12 +811,13 @@ fn fill_tile_halo(
                 inp.wet_gate[hidx] = 0;
                 inp.edge_barrier[hidx] = 0;
             }
-            if let Some(at) = layer.alum_tiles.get(nc) {
-                let a = at.mask[tidx];
-                inp.alum[hidx] = a;
-                if a > 0 {
-                    inp.has_alum = true;
-                }
+            let mut a = layer.alum_tiles.get(nc).map_or(0u8, |at| at.mask[tidx]);
+            if let Some(ext) = ext_alum.and_then(|m| m.get(&nc)) {
+                a = a.max(ext[tidx]);
+            }
+            inp.alum[hidx] = a;
+            if a > 0 {
+                inp.has_alum = true;
             }
         };
 
@@ -1620,6 +1635,18 @@ pub fn step_layer_fluid_scoped(
     params: &FluidStepParams,
     roi: Option<PixelRect>,
 ) -> (PixelRect, usize) {
+    step_layer_fluid_coupled(layer, canvas_w, canvas_h, substeps, params, roi, None)
+}
+
+pub fn step_layer_fluid_coupled(
+    layer: &mut LayerXuanState,
+    canvas_w: u32,
+    canvas_h: u32,
+    substeps: usize,
+    params: &FluidStepParams,
+    roi: Option<PixelRect>,
+    ext_alum: Option<&std::collections::HashMap<TileCoord, [u8; TILE_PIXELS]>>,
+) -> (PixelRect, usize) {
     let mut dirty = PixelRect::empty();
     let mut reclaimed = 0usize;
     let max_tx = (canvas_w as i32 - 1).div_euclid(TILE_SIZE as i32);
@@ -1750,7 +1777,7 @@ pub fn step_layer_fluid_scoped(
                 PERM_SCALE_SCRATCH.with(|pcell| {
                     let mut inp = cell.borrow_mut();
                     let mut pscale = pcell.borrow_mut();
-                    fill_tile_halo(&mut inp, layer, c, canvas_w, canvas_h);
+                    fill_tile_halo(&mut inp, layer, c, canvas_w, canvas_h, ext_alum);
                     step_single_tile(
                         &inp,
                         &mut pscale,
