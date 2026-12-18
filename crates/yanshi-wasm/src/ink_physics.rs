@@ -221,6 +221,10 @@ impl WasmInkWorld {
                         if let Some(lf) = obj.get("lateral_fade").and_then(Value::as_str) {
                             p.lateral_fade = CunCaLateralFade::parse(Some(lf));
                         }
+                        if let Some(lfs) = obj.get("lateral_fade_strength").and_then(Value::as_f64)
+                        {
+                            p.lateral_fade_strength = (lfs as f32).clamp(0.0, 1.0);
+                        }
                         p
                     } else {
                         CunCaConfig::default()

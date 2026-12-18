@@ -137,6 +137,7 @@ pub(super) fn parse_cun_ca_value(v: Option<&Value>) -> CunCaConfig {
                 paper_skip: 0.55,
                 width_jitter: 0.65,
                 lateral_fade: CunCaLateralFade::None,
+                lateral_fade_strength: 0.75,
             }
         };
         if let Some(r) = obj.get("roughness").and_then(Value::as_f64) {
@@ -150,6 +151,9 @@ pub(super) fn parse_cun_ca_value(v: Option<&Value>) -> CunCaConfig {
         }
         if let Some(lf) = obj.get("lateral_fade").and_then(Value::as_str) {
             cfg.lateral_fade = CunCaLateralFade::parse(Some(lf));
+        }
+        if let Some(lfs) = obj.get("lateral_fade_strength").and_then(Value::as_f64) {
+            cfg.lateral_fade_strength = (lfs as f32).clamp(0.0, 1.0);
         }
         return cfg;
     }
@@ -1375,6 +1379,7 @@ fn execute_v4_physics_stroke_inner(
                     "paper_skip": cun_ca.paper_skip,
                     "width_jitter": cun_ca.width_jitter,
                     "lateral_fade": lf_str,
+                    "lateral_fade_strength": cun_ca.lateral_fade_strength,
                 }),
             );
         }

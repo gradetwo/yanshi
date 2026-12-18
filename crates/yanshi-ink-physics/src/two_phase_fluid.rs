@@ -1008,6 +1008,7 @@ fn nonlinear_capillary_perm(w: f32, m: f32, paper_aniso: f32) -> f32 {
     (nl * paper_scale).clamp(0.02, 32.0)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn step_single_tile(
     inp: &TileHaloInput,
     perm_scale: &mut [f32; HALO_LEN],
@@ -1016,8 +1017,24 @@ fn step_single_tile(
     spec: &PaperSubstrateSpec,
     seed: u64,
     params: &FluidStepParams,
+    roi_taper_rect: Option<PixelRect>,
+    canvas_w: u32,
+    canvas_h: u32,
 ) -> TileStepOutput {
     let (ox, oy) = inp.coord.origin_px();
+    // V5.0.1 P0-1：仅当瓦片贴近 +1-tile halo 的画布内边界时启用 8px 余弦平滑窗，内部瓦片零开销
+    const HALO_TAPER_PX: f32 = 8.0;
+    let taper_edges = roi_taper_rect.and_then(|r| {
+        let check_l = r.x0 > 0 && ox < r.x0 + 10;
+        let check_r = r.x1 < canvas_w as i32 && ox + TILE_SIZE as i32 > r.x1 - 10;
+        let check_t = r.y0 > 0 && oy < r.y0 + 10;
+        let check_b = r.y1 < canvas_h as i32 && oy + TILE_SIZE as i32 > r.y1 - 10;
+        if check_l || check_r || check_t || check_b {
+            Some((r, check_l, check_r, check_t, check_b))
+        } else {
+            None
+        }
+    });
     let tau_cap = spec.capillary_thresh;
     let dt = params.dt.clamp(0.05, 0.45);
     let aniso = spec.fiber_anisotropy.clamp(0.0, 1.0);
@@ -1673,30 +1690,64 @@ fn step_single_tile(
                 }
             }
 
-            let rem_m = (mi - out_m).max(0.0);
-            let total_m = rem_m + in_m;
-            if net_w <= 1e-5 && total_m <= 1e-5 {
+            // V5.0.1 P0-1：halo 外缘 8px 余弦平滑窗，将通量、蒸发与固着连续衰减至 0，杜绝 64×64 边界硬截断
+            let roi_w = if let Some((r, cl, cr, ct, cb)) = taper_edges {
+                let gx = ox + lx as i32;
+                let gy = oy + ly as i32;
+                let mut d = HALO_TAPER_PX;
+                if cl {
+                    d = d.min((gx - r.x0) as f32);
+                }
+                if cr {
+                    d = d.min((r.x1 - 1 - gx) as f32);
+                }
+                if ct {
+                    d = d.min((gy - r.y0) as f32);
+                }
+                if cb {
+                    d = d.min((r.y1 - 1 - gy) as f32);
+                }
+                if d < HALO_TAPER_PX {
+                    let t = (d / HALO_TAPER_PX).clamp(0.0, 1.0);
+                    0.5 * (1.0 - libm::cosf(core::f32::consts::PI * t))
+                } else {
+                    1.0
+                }
+            } else {
+                1.0
+            };
+
+            let eff_net_w = if roi_w < 0.9999 {
+                wi + (net_w - wi) * roi_w
+            } else {
+                net_w
+            };
+            let eff_out_m = out_m * roi_w;
+            let eff_in_m = in_m * roi_w;
+            let rem_m = (mi - eff_out_m).max(0.0);
+            let total_m = rem_m + eff_in_m;
+            if eff_net_w <= 1e-5 && total_m <= 1e-5 {
                 continue;
             }
 
             let (pr, pg, pb, gran, diff, opq, wg) = if total_m > 1e-6 {
                 let inv = 1.0 / total_m;
                 (
-                    (inp.pigment_r[hidx] * rem_m + in_r) * inv,
-                    (inp.pigment_g[hidx] * rem_m + in_g) * inv,
-                    (inp.pigment_b[hidx] * rem_m + in_b) * inv,
-                    (u8_to_f32(inp.granulation[hidx]) * rem_m + in_gran) * inv,
-                    (gamma_i * rem_m + in_diff) * inv,
-                    (u8_to_f32(inp.opaque_weight[hidx]) * rem_m + in_opq) * inv,
-                    wg_i.max(in_wg),
+                    (inp.pigment_r[hidx] * rem_m + in_r * roi_w) * inv,
+                    (inp.pigment_g[hidx] * rem_m + in_g * roi_w) * inv,
+                    (inp.pigment_b[hidx] * rem_m + in_b * roi_w) * inv,
+                    (u8_to_f32(inp.granulation[hidx]) * rem_m + in_gran * roi_w) * inv,
+                    (gamma_i * rem_m + in_diff * roi_w) * inv,
+                    (u8_to_f32(inp.opaque_weight[hidx]) * rem_m + in_opq * roi_w) * inv,
+                    if roi_w > 1e-3 { wg_i.max(in_wg) } else { wg_i },
                 )
             } else {
                 (0.0, 0.0, 0.0, 0.18, 0.62, 0.0, 0.0)
             };
 
-            let after_evap_w = (net_w - evap).clamp(0.0, 2.4);
+            let after_evap_w = (eff_net_w - evap * roi_w).clamp(0.0, 2.4);
             let mut surf_m = total_m;
-            if total_m > 1e-5 {
+            if total_m > 1e-5 && roi_w > 1e-4 {
                 let paper_h = if paper_h_halo.is_some() {
                     h_i
                 } else {
@@ -1721,10 +1772,10 @@ fn step_single_tile(
                 // 高含水时碳粒悬浮在自由水中，固着速率随水分降低（防止高水笔触前 3 步就被过早锁死在笔芯内）
                 let wet_suspend = 1.0 - 0.78 * smoothstep(0.16, 0.68, after_evap_w);
                 let absorb_frac = if after_evap_w < DRY_WATER_THRESHOLD {
-                    1.0
+                    roi_w
                 } else {
-                    (absorb_base * valley_boost * rim_boost * pomo_suspend * wet_suspend)
-                        .clamp(0.01, 0.85)
+                    (absorb_base * valley_boost * rim_boost * pomo_suspend * wet_suspend * roi_w)
+                        .clamp(0.0, 0.85)
                 };
                 let dm = total_m * absorb_frac;
                 surf_m = (total_m - dm).max(0.0);
@@ -1804,7 +1855,7 @@ pub fn step_layer_fluid_coupled(
     let max_tx = (canvas_w as i32 - 1).div_euclid(TILE_SIZE as i32);
     let max_ty = (canvas_h as i32 - 1).div_euclid(TILE_SIZE as i32);
     let roi_pad = (substeps as i32 + 4).min(24);
-    let roi_tiles = roi.map(|r| {
+    let inner_roi_tiles = roi.map(|r| {
         let tx0 = (r.x0 - roi_pad).div_euclid(TILE_SIZE as i32).max(0);
         let ty0 = (r.y0 - roi_pad).div_euclid(TILE_SIZE as i32).max(0);
         let tx1 = (r.x1 + roi_pad - 1)
@@ -1814,6 +1865,24 @@ pub fn step_layer_fluid_coupled(
             .div_euclid(TILE_SIZE as i32)
             .min(max_ty);
         (tx0, ty0, tx1, ty1)
+    });
+    // V5.0.1 P0-1：在本次操作 dirty_rect 基础上允许向湿邻域自动外扩 1-tile halo（+64px），不误触不相连的远端湿笔
+    let roi_tiles = inner_roi_tiles.map(|(tx0, ty0, tx1, ty1)| {
+        (
+            (tx0 - 1).max(0),
+            (ty0 - 1).max(0),
+            (tx1 + 1).min(max_tx),
+            (ty1 + 1).min(max_ty),
+        )
+    });
+    let roi_taper_rect = roi.map(|r| {
+        let halo_px = (roi_pad + 48).min(64);
+        PixelRect {
+            x0: (r.x0 - halo_px).max(0),
+            y0: (r.y0 - halo_px).max(0),
+            x1: (r.x1 + halo_px).min(canvas_w as i32),
+            y1: (r.y1 + halo_px).min(canvas_h as i32),
+        }
     });
 
     let k_dt = params.dt.clamp(0.05, 0.45) * 0.92;
@@ -1842,7 +1911,7 @@ pub fn step_layer_fluid_coupled(
         };
 
         for (coord, tile) in layer.fluid_tiles.iter() {
-            if let Some((tx0, ty0, tx1, ty1)) = roi_tiles {
+            if let Some((tx0, ty0, tx1, ty1)) = inner_roi_tiles {
                 if coord.tx < tx0 || coord.tx > tx1 || coord.ty < ty0 || coord.ty > ty1 {
                     continue;
                 }
@@ -1938,6 +2007,9 @@ pub fn step_layer_fluid_coupled(
                         &spec,
                         seed,
                         params,
+                        roi_taper_rect,
+                        canvas_w,
+                        canvas_h,
                     )
                 })
             })

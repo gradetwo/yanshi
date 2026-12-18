@@ -221,10 +221,11 @@ pub fn rasterize_wash_patch_buffer(
 
     let rough = req.fiber_edge_roughness.clamp(0.0, 1.5);
     let water = req.water.clamp(0.05, 1.0);
-    // V5.0 P0-2：4–6px 有机宣纸纤维调制软 SDF 羽化带宽，彻底消除外缘 2px 阶梯灰环
+    // V5.0.1 P0-2：4–6px 软 SDF 羽化 + 16–20px 宽缓水压肩部（避免高含水下外缘形成水压悬崖与亮白槽双环）
     let edge_soft = (4.2 + 2.4 * water).clamp(4.0, 6.8);
-    let edge_band = (edge_soft + 3.2 + 3.6 * rough).clamp(6.8, 16.0);
-    let pad = (edge_band + 2.0).ceil() as i32;
+    let water_shoulder = (edge_soft * 2.5).clamp(12.0, 16.0);
+    let edge_band = (water_shoulder + 2.0 + 2.0 * rough).clamp(14.0, 20.0);
+    let pad = (edge_soft + 4.0 + 3.6 * rough).ceil() as i32;
 
     let rect = PixelRect {
         x0: (libm::floorf(min_x) as i32 - pad).max(0),
@@ -381,9 +382,9 @@ pub fn rasterize_wash_patch_buffer(
                 }
             }
 
-            let cov = if min_d2 > band_sq {
+            let (cov, water_cov) = if min_d2 > band_sq {
                 if inside {
-                    1.0f32
+                    (1.0f32, 1.0f32)
                 } else {
                     continue;
                 }
@@ -399,15 +400,24 @@ pub fn rasterize_wash_patch_buffer(
                     let (ph, mv) = sample_paper_height_and_vein_fast(px, py, paper, paper_seed);
                     ((ph - 0.5) * 0.65 + (mv - 0.5) * 0.55) * bite_amp
                 };
-                // 沿 4–6px 软过渡带平滑调制宣纸纤维微扰，并用 C2 五次 smootherstep 消除 2px 阶梯灰环
-                let tail_damp = 1.0 - ((-signed_d).max(0.0) / edge_band).clamp(0.0, 1.0) * 0.45;
-                let eff_d = signed_d + jitter * tail_damp;
-                let t = ((eff_d + edge_soft * 0.55) / (edge_soft * 1.20)).clamp(0.0, 1.0);
+                // V5.0.1 P0-2：软羽化带 [-6px, +2px] 内平滑阻尼纤维微扰并用 C2 五次 smootherstep 同步衰减水墨
+                let tail_damp = (1.0 - ((-signed_d).max(0.0) / edge_band).clamp(0.0, 1.0) * 0.65)
+                    .clamp(0.25, 1.0);
+                let eff_d = signed_d + jitter * tail_damp * 0.72;
+                let t = ((eff_d + edge_soft * 0.60) / (edge_soft * 1.28)).clamp(0.0, 1.0);
                 let c = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
                 if c <= 1e-4 {
                     continue;
                 }
-                c
+                // V5.0.1 P0-2：外缘水膜采用更宽缓的肩部过渡，孔洞边缘保持干净紧致
+                let wc = if near_hole {
+                    c
+                } else {
+                    let wt = ((eff_d + edge_soft * 0.55) / (water_shoulder + edge_soft * 0.55))
+                        .clamp(0.0, 1.0);
+                    (wt * wt * (3.0 - 2.0 * wt)).min(c)
+                };
+                (c, wc)
             };
 
             let grad_mul = if let Some((gx, gy, pmin, inv_span, fd, td)) = grad_ctx {
@@ -419,7 +429,7 @@ pub fn rasterize_wash_patch_buffer(
 
             let idx = row_off + (px - rect.x0) as usize;
             buf.coverage[idx] = cov;
-            buf.water[idx] = cov * water;
+            buf.water[idx] = water_cov * water;
             buf.pigment_mass[idx] = cov * base_ink * grad_mul;
             buf.pigment_r[idx] = pr;
             buf.pigment_g[idx] = pg;

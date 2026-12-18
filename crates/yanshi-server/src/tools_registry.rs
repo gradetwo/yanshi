@@ -993,7 +993,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("nib_orientation", String, false, "V4.9 扁笔随切线自动转锋模式：auto | tangent | perpendicular（卧笔侧锋横扫，弯弧全程保持宽笔肚不收细）| fixed"),
             param!("nib_offset_deg", Number, false, "V4.9 叠加在切线或垂直轴上的可选扁笔偏角（度，默认 0）"),
             param!("symmetric_wash", Boolean, false, "V4.9 对称无暗脊水膜模式（默认 false；亦可写在 wet_ink.symmetric_wash 中）：消除笔锋单侧暗脊，多道卧笔并排零接缝"),
-            param!("cun_ca", Any, false, "V4.9/V5.0 山石枯笔侧锋皴擦原语：支持预设字符串（fu_pi 斧劈皴 / zhe_dai 折带皴 / pi_ma 披麻皴）或对象 { style, roughness, paper_skip, width_jitter, lateral_fade: none|left|right|both }"),
+            param!("cun_ca", Any, false, "V4.9/V5.0 山石枯笔侧锋皴擦原语：支持预设字符串（fu_pi 斧劈皴 / zhe_dai 折带皴 / pi_ma 披麻皴）或对象 { style, roughness, paper_skip, width_jitter, lateral_fade: none|left|right|both, lateral_fade_strength: 0..1 }"),
             param!("aged_warmth", Number, false, "V5.0 古墨淡边暖褐老旧感 0..1（默认 0.0，推荐松烟墨配 0.20..0.30，不偏暗）"),
             param!("max_active_fluid_tiles", Integer, false, "V5.0 流体场最大活跃 64×64 瓦片上限（默认 256，支持大尺幅多块面保护不回收当前脏区）"),
         ]),

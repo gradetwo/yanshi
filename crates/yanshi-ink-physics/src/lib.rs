@@ -936,10 +936,11 @@ impl InkPhysicsWorld {
         } else {
             let ts = tile_field::TILE_SIZE as i32;
             let pad = (req.evolve_steps as i32 + 4).min(24);
-            let tx0 = (deposit_buf.rect.x0 - pad).div_euclid(ts);
-            let ty0 = (deposit_buf.rect.y0 - pad).div_euclid(ts);
-            let tx1 = (deposit_buf.rect.x1 + pad - 1).div_euclid(ts);
-            let ty1 = (deposit_buf.rect.y1 + pad - 1).div_euclid(ts);
+            // V5.0.1 P0-1：同步包含 1-tile halo（+64px），确保演化后的 halo 瓦片完整回写无缝
+            let tx0 = ((deposit_buf.rect.x0 - pad).div_euclid(ts) - 1).max(0);
+            let ty0 = ((deposit_buf.rect.y0 - pad).div_euclid(ts) - 1).max(0);
+            let tx1 = (deposit_buf.rect.x1 + pad - 1).div_euclid(ts) + 1;
+            let ty1 = (deposit_buf.rect.y1 + pad - 1).div_euclid(ts) + 1;
             PixelRect {
                 x0: tx0 * ts,
                 y0: ty0 * ts,
@@ -1044,8 +1045,13 @@ impl InkPhysicsWorld {
     ) -> InkStrokeOutcome {
         let (cw, ch) = (self.canvas_w, self.canvas_h);
         let mut params = self.step_params;
+        // V5.0.1 P0-2：对 ink_wash_patch 外缘 coffee_ring_strength 乘以平滑阻尼因子，消除高含水外缘双环
+        let water_damp = (1.0 - ((req.water - 0.45) * 1.15).clamp(0.0, 0.72)).clamp(0.18, 1.0);
         if let Some(ed) = req.edge_darkening {
-            params.coffee_ring_strength = (ed * 3.0).clamp(0.0, 1.2);
+            params.coffee_ring_strength = (ed * 0.55 * water_damp).clamp(0.0, 0.28);
+        } else {
+            params.coffee_ring_strength =
+                (params.coffee_ring_strength * 0.22 * water_damp).clamp(0.0, 0.14);
         }
         params.backrun_strength = req.backrun_strength.clamp(0.0, 1.0);
         params.gravity_angle_deg = req.gravity_angle_deg;
@@ -1142,8 +1148,13 @@ impl InkPhysicsWorld {
     ) -> (InkStrokeOutcome, Vec<u8>) {
         let (cw, ch) = (self.canvas_w, self.canvas_h);
         let mut params = self.step_params;
+        // V5.0.1 P0-2：对 ink_wash_patch 外缘 coffee_ring_strength 乘以平滑阻尼因子，消除高含水外缘双环
+        let water_damp = (1.0 - ((req.water - 0.45) * 1.15).clamp(0.0, 0.72)).clamp(0.18, 1.0);
         if let Some(ed) = req.edge_darkening {
-            params.coffee_ring_strength = (ed * 3.0).clamp(0.0, 1.2);
+            params.coffee_ring_strength = (ed * 0.55 * water_damp).clamp(0.0, 0.28);
+        } else {
+            params.coffee_ring_strength =
+                (params.coffee_ring_strength * 0.22 * water_damp).clamp(0.0, 0.14);
         }
         params.backrun_strength = req.backrun_strength.clamp(0.0, 1.0);
         params.gravity_angle_deg = req.gravity_angle_deg;
@@ -1168,10 +1179,11 @@ impl InkPhysicsWorld {
         } else {
             let ts = tile_field::TILE_SIZE as i32;
             let pad = (req.evolve_steps as i32 + 4).min(24);
-            let tx0 = (deposit_buf.rect.x0 - pad).div_euclid(ts);
-            let ty0 = (deposit_buf.rect.y0 - pad).div_euclid(ts);
-            let tx1 = (deposit_buf.rect.x1 + pad - 1).div_euclid(ts);
-            let ty1 = (deposit_buf.rect.y1 + pad - 1).div_euclid(ts);
+            // V5.0.1 P0-1：同步包含 1-tile halo（+64px），确保演化后的 halo 瓦片完整回写无缝
+            let tx0 = ((deposit_buf.rect.x0 - pad).div_euclid(ts) - 1).max(0);
+            let ty0 = ((deposit_buf.rect.y0 - pad).div_euclid(ts) - 1).max(0);
+            let tx1 = (deposit_buf.rect.x1 + pad - 1).div_euclid(ts) + 1;
+            let ty1 = (deposit_buf.rect.y1 + pad - 1).div_euclid(ts) + 1;
             PixelRect {
                 x0: tx0 * ts,
                 y0: ty0 * ts,

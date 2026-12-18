@@ -351,7 +351,12 @@ impl CunCaLateralFade {
     }
 }
 
-#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[inline]
+fn default_lateral_fade_strength() -> f32 {
+    0.75
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CunCaConfig {
     pub style: CunCaStyle,
     /// 高频非周期法向搓擦震颤强度（0..1）。
@@ -361,7 +366,24 @@ pub struct CunCaConfig {
     /// 侧向笔腹不规则毛刺宽度抖动（0..1）。
     pub width_jitter: f32,
     /// V5.0 P1-4：横向由实入虚渐变方向（默认 None）。
+    #[serde(default)]
     pub lateral_fade: CunCaLateralFade,
+    /// V5.0.1 P1-1：横向衰减强度（0..1，默认 0.75；小块怪石推荐 0.55，大幅山坡斧劈皴推荐 0.95）。
+    #[serde(default = "default_lateral_fade_strength")]
+    pub lateral_fade_strength: f32,
+}
+
+impl Default for CunCaConfig {
+    fn default() -> Self {
+        Self {
+            style: CunCaStyle::None,
+            roughness: 0.0,
+            paper_skip: 0.0,
+            width_jitter: 0.0,
+            lateral_fade: CunCaLateralFade::None,
+            lateral_fade_strength: 0.75,
+        }
+    }
 }
 
 impl CunCaConfig {
@@ -374,6 +396,7 @@ impl CunCaConfig {
                 paper_skip: 0.62,
                 width_jitter: 0.80,
                 lateral_fade: CunCaLateralFade::None,
+                lateral_fade_strength: 0.75,
             },
             CunCaStyle::ZheDai => Self {
                 style,
@@ -381,6 +404,7 @@ impl CunCaConfig {
                 paper_skip: 0.66,
                 width_jitter: 0.64,
                 lateral_fade: CunCaLateralFade::None,
+                lateral_fade_strength: 0.75,
             },
             CunCaStyle::PiMa => Self {
                 style,
@@ -388,6 +412,7 @@ impl CunCaConfig {
                 paper_skip: 0.48,
                 width_jitter: 0.46,
                 lateral_fade: CunCaLateralFade::None,
+                lateral_fade_strength: 0.75,
             },
         }
     }
@@ -708,6 +733,7 @@ pub fn rasterize_stroke_buffer(
     let cun_ca_skip = cfg.cun_ca.paper_skip.clamp(0.0, 1.0);
     let cun_ca_wjit = cfg.cun_ca.width_jitter.clamp(0.0, 1.0);
     let cun_ca_fade = cfg.cun_ca.lateral_fade;
+    let cun_ca_fade_str = cfg.cun_ca.lateral_fade_strength.clamp(0.0, 1.0);
     let aged_warmth = cfg.aged_warmth.clamp(0.0, 1.0);
     let has_valid_time_ms = {
         let mut prev_t: Option<f32> = None;
@@ -1586,11 +1612,22 @@ pub fn rasterize_stroke_buffer(
                     let valley_n =
                         value_noise_2d(px as f32 * 0.26, py as f32 * 0.26, cfg.seed ^ 0x517C_C1B7);
                     let paper_crest = ph * 0.62 + valley_n * 0.38;
+                    // V5.0.1 P1-1：中段（25%..75%）保留苍茫干擦颗粒过渡带，渐隐尾端自然散为飞白入纸
                     let eff_skip = if cun_ca_fade != CunCaLateralFade::None {
-                        if cun_fade_t < 0.32 {
+                        if cun_fade_t < 0.28 {
                             0.0
+                        } else if cun_fade_t < 0.72 {
+                            let mid_u = (cun_fade_t - 0.28) / 0.44;
+                            (cun_skip_thresh
+                                * (0.44 + 0.42 * mid_u)
+                                * (0.65 + 0.35 * cun_ca_fade_str))
+                                .clamp(0.12, 0.56)
                         } else {
-                            (cun_skip_thresh * (0.48 + 0.98 * cun_fade_t)).clamp(0.08, 0.86)
+                            let tail_u = (cun_fade_t - 0.72) / 0.28;
+                            (cun_skip_thresh
+                                * (0.88 + 0.78 * tail_u)
+                                * (0.72 + 0.28 * cun_ca_fade_str))
+                                .clamp(0.42, 0.90)
                         }
                     } else {
                         cun_skip_thresh
@@ -1767,16 +1804,26 @@ pub fn rasterize_stroke_buffer(
                     )
                 };
 
-                // V5.0 P1-4：皴擦横向由实入虚渐变（左侧/实脊浓厚，渐隐侧柔和入纸）
+                // V5.0.1 P1-1：柔化横向衰减包络，避免中窄皴笔（18..28px）被压成双轨细线
                 let mut cun_ridge_boost = 1.0f32;
                 if cun_ca_enabled && cun_ca_fade != CunCaLateralFade::None {
-                    if cun_fade_t < 0.36 {
-                        // 石棱实墨刀脊：重按入纸饱满实墨，杜绝过早枯断
-                        cov = (cov.max(0.0).powf(0.28) * 1.15).clamp(0.0, 1.0);
-                        cun_ridge_boost = 1.95;
+                    if cun_fade_t < 0.28 {
+                        // 石棱实墨刀脊：重按入纸饱满实墨
+                        cov = (cov.max(0.0).powf(0.32) * 1.12).clamp(0.0, 1.0);
+                        cun_ridge_boost = 1.75;
                     } else {
-                        let fade_env = smoothstep(0.32, 0.94, cun_fade_t);
-                        cov *= (1.0 - 0.86 * fade_env).clamp(0.05, 1.0);
+                        let u = ((cun_fade_t - 0.24) / 0.76).clamp(0.0, 1.0);
+                        let gentle_slope = (1.0 - u).powf(1.35);
+                        let dry_floor = 0.14 * (1.0 - 0.70 * u);
+                        let env = (gentle_slope * 0.84 + dry_floor).clamp(0.04, 1.0);
+                        let tail_drop = 1.0
+                            - smoothstep(0.56, 0.96, cun_fade_t) * (0.48 + 0.36 * cun_ca_fade_str);
+                        let weight = ((1.0 - cun_ca_fade_str) + cun_ca_fade_str * env) * tail_drop;
+                        cov *= weight.clamp(0.04, 1.0);
+                        if cun_fade_t < 0.68 {
+                            // 中段保留干擦体量感
+                            cun_ridge_boost = 1.08;
+                        }
                     }
                 }
                 // V5.0 P1-1：翻锋立体墨脊（锐边侧微增墨脊浓度，增强晋人八面出锋立体感）

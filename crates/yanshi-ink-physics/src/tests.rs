@@ -4759,3 +4759,346 @@ fn v50_at7_shui_po_mo_bloom_and_outer_ring() {
         "AT-7 水破墨外圈 4-10px 应形成自然聚墨水痕环：center={center_after:.1}, ring={outer_ring:.1}, bg={far_bg:.1}"
     );
 }
+
+#[test]
+fn v501_at1_overlaid_wet_pomo_zero_64px_tile_seam() {
+    let mut world = InkPhysicsWorld::new(5011, 1024, 1536);
+    // 1. 360px 巨幅 ink_wash_patch(water=0.72)
+    let patch_poly = [
+        [332.0, 460.0],
+        [692.0, 460.0],
+        [692.0, 820.0],
+        [332.0, 820.0],
+    ];
+    let p_out = world.apply_wash_patch(&crate::wash_patch::InkWashPatchRequest {
+        layer_id: "lotus",
+        atom_seq: 1,
+        polygon: &patch_poly,
+        rgb: [28, 42, 34],
+        ink_amount: 0.56,
+        water: 0.72,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 4,
+        ..Default::default()
+    });
+    assert_eq!(p_out.reclaimed_tiles, 0);
+
+    // 2. 中心叠加 180px po_mo="nong_po_dan" 湿墨笔触（局部 dirty_rect 严格位于大块面内部，触发 +1-tile halo 余弦窗）
+    let pomo_pts = [
+        StrokeSamplePoint {
+            x: 439.0,
+            y: 659.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 529.0,
+            y: 659.0,
+            pressure: 0.88,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 619.0,
+            y: 659.0,
+            pressure: 0.82,
+            ..Default::default()
+        },
+    ];
+    let s1 = world.apply_stroke(&InkStrokeRequest {
+        layer_id: "lotus",
+        atom_seq: 2,
+        brush_name: "maobi-shuimo",
+        size_px: 44.0,
+        points: &pomo_pts,
+        fallback_tip_rgb: [18, 22, 20],
+        fallback_belly_rgb: [24, 30, 26],
+        fallback_tip_ink: 0.85,
+        fallback_belly_ink: 0.72,
+        fallback_water: 0.76,
+        paper_kind: XuanPaperKind::XuanRaw,
+        po_mo_wet_gate: true,
+        advection_mode: crate::two_phase_fluid::AdvectionMode::parse(Some("nong_po_dan")),
+        evolve_steps: 4,
+        ..Default::default()
+    });
+    assert_eq!(s1.reclaimed_tiles, 0);
+
+    // 3. 叠画多瓣红荷（与主荷叶及破墨区跨 64×64 边界交叠）
+    for (i, angle) in [-0.45f32, 0.0, 0.45].iter().enumerate() {
+        let dx = angle.cos() * 68.0;
+        let dy = angle.sin() * 68.0;
+        let petal_pts = [
+            StrokeSamplePoint {
+                x: 529.0 - dx,
+                y: 659.0 - dy,
+                pressure: 0.72,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 529.0 + dx,
+                y: 659.0 + dy,
+                pressure: 0.80,
+                ..Default::default()
+            },
+        ];
+        world.apply_stroke(&InkStrokeRequest {
+            layer_id: "lotus",
+            atom_seq: 3 + i as u64,
+            brush_name: "maobi-shuimo",
+            size_px: 34.0,
+            points: &petal_pts,
+            fallback_tip_rgb: [204, 46, 58],
+            fallback_belly_rgb: [224, 96, 108],
+            fallback_tip_ink: 0.78,
+            fallback_belly_ink: 0.62,
+            fallback_water: 0.72,
+            paper_kind: XuanPaperKind::XuanRaw,
+            evolve_steps: 4,
+            ..Default::default()
+        });
+    }
+
+    // 在整块面区域内检测所有 x % 64 == 0 与 y % 64 == 0 跨瓦片边界的列/行平均亮度阶跃
+    let roi = PixelRect {
+        x0: 350,
+        y0: 480,
+        x1: 674,
+        y1: 800,
+    };
+    let rgba = world
+        .layer("lotus")
+        .unwrap()
+        .render_rect_transparent_rgba(roi, 1024, 1536);
+    let rw = roi.width();
+    let rh = roi.height();
+    let lum_at = |lx: usize, ly: usize| -> f64 {
+        let o = (ly * rw + lx) * 4;
+        let a = f64::from(rgba[o + 3]) / 255.0;
+        let r = f64::from(rgba[o]) * a + 245.0 * (1.0 - a);
+        let g = f64::from(rgba[o + 1]) * a + 240.0 * (1.0 - a);
+        let b = f64::from(rgba[o + 2]) * a + 230.0 * (1.0 - a);
+        0.299 * r + 0.587 * g + 0.114 * b
+    };
+
+    let col_step = |lx: usize| -> f64 {
+        let mut sum_step = 0.0;
+        let mut cnt = 0usize;
+        for ly in 16..(rh - 16) {
+            let d_seam = lum_at(lx, ly) - lum_at(lx - 1, ly);
+            let d_ref = 0.5
+                * ((lum_at(lx - 1, ly) - lum_at(lx - 2, ly))
+                    + (lum_at(lx + 1, ly) - lum_at(lx, ly)));
+            sum_step += d_seam - d_ref;
+            cnt += 1;
+        }
+        (sum_step / cnt.max(1) as f64).abs()
+    };
+    let row_step = |ly: usize| -> f64 {
+        let mut sum_step = 0.0;
+        let mut cnt = 0usize;
+        for lx in 16..(rw - 16) {
+            let d_seam = lum_at(lx, ly) - lum_at(lx, ly - 1);
+            let d_ref = 0.5
+                * ((lum_at(lx, ly - 1) - lum_at(lx, ly - 2))
+                    + (lum_at(lx, ly + 1) - lum_at(lx, ly)));
+            sum_step += d_seam - d_ref;
+            cnt += 1;
+        }
+        (sum_step / cnt.max(1) as f64).abs()
+    };
+
+    // 测量每条 x % 64 == 0 与 y % 64 == 0 瓦片边界相对左右/上下相邻非边界行列的额外阶跃（剥离笔触自身弧边）
+    let mut max_seam_step = 0.0f64;
+    for gx in (roi.x0 + 3)..(roi.x1 - 3) {
+        if gx % 64 == 0 {
+            let lx = (gx - roi.x0) as usize;
+            let s0 = col_step(lx);
+            let nb = col_step(lx - 1).max(col_step(lx + 1));
+            max_seam_step = max_seam_step.max((s0 - nb).max(0.0));
+        }
+    }
+    for gy in (roi.y0 + 3)..(roi.y1 - 3) {
+        if gy % 64 == 0 {
+            let ly = (gy - roi.y0) as usize;
+            let s0 = row_step(ly);
+            let nb = row_step(ly - 1).max(row_step(ly + 1));
+            max_seam_step = max_seam_step.max((s0 - nb).max(0.0));
+        }
+    }
+    assert!(
+        max_seam_step < 0.8,
+        "AT-501-1 跨 64×64 瓦片边界最大亮度阶跃必须 < 0.8，实测 {max_seam_step:.4}"
+    );
+}
+
+#[test]
+fn v501_at2_wash_patch_high_water_no_double_ring() {
+    let mut world = InkPhysicsWorld::new(5012, 256, 256);
+    let poly = [[48.0, 48.0], [180.0, 48.0], [180.0, 208.0], [48.0, 208.0]];
+    world.apply_wash_patch(&crate::wash_patch::InkWashPatchRequest {
+        layer_id: "wash",
+        atom_seq: 1,
+        polygon: &poly,
+        rgb: [24, 34, 28],
+        ink_amount: 0.62,
+        water: 0.74,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 3,
+        ..Default::default()
+    });
+    let roi = PixelRect {
+        x0: 168,
+        y0: 96,
+        x1: 196,
+        y1: 160,
+    };
+    let rgba = world
+        .layer("wash")
+        .unwrap()
+        .render_rect_transparent_rgba(roi, 256, 256);
+    let rw = roi.width();
+    let rh = roi.height();
+    // 沿外缘法向采样（x = 172..192，覆盖内缘到纸面 20px），沿 y 平均以滤除宣纸单像素纤维微抖动
+    let mut profile = Vec::new();
+    for lx in 4..24 {
+        let mut sum_lum = 0.0f64;
+        for ly in 0..rh {
+            let o = (ly * rw + lx) * 4;
+            let a = f64::from(rgba[o + 3]) / 255.0;
+            let r = f64::from(rgba[o]) * a + 245.0 * (1.0 - a);
+            let g = f64::from(rgba[o + 1]) * a + 240.0 * (1.0 - a);
+            let b = f64::from(rgba[o + 2]) * a + 230.0 * (1.0 - a);
+            sum_lum += 0.299 * r + 0.587 * g + 0.114 * b;
+        }
+        profile.push(sum_lum / rh as f64);
+    }
+    // 检验单调柔和上升（无“深墨 → 亮白槽 → 灰外环 → 纸面”双峰反转）
+    let mut max_reversal = 0.0f64;
+    for w in profile.windows(2) {
+        if w[1] < w[0] {
+            max_reversal = max_reversal.max(w[0] - w[1]);
+        }
+    }
+    assert!(
+        profile.last().unwrap() - profile.first().unwrap() > 40.0,
+        "AT-501-2 外缘剖面应覆盖墨内至纸面过渡：{profile:?}"
+    );
+    let mut outer12_rev = 0.0f64;
+    for w in profile[4..16].windows(2) {
+        if w[1] < w[0] {
+            outer12_rev = outer12_rev.max(w[0] - w[1]);
+        }
+    }
+    assert!(
+        outer12_rev < 0.8 && max_reversal < 2.5,
+        "AT-501-2 外缘 12px 须单调柔和过渡（outer12_rev={outer12_rev:.3}, max_reversal={max_reversal:.3}），profile={profile:?}"
+    );
+}
+
+#[test]
+fn v501_at3_cun_ca_narrow_lateral_fade_mid_grain() {
+    let mut world = InkPhysicsWorld::new(5013, 160, 160);
+    // 自下而上运笔，使屏幕右侧（+x）严格对应行笔右侧（lateral_fade="right" 淡出侧）
+    let pts = [
+        StrokeSamplePoint {
+            x: 80.0,
+            y: 140.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 80.0,
+            y: 20.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+    ];
+    let mut cun = crate::bristle3d::CunCaConfig::from_style(crate::bristle3d::CunCaStyle::FuPi);
+    cun.lateral_fade = crate::bristle3d::CunCaLateralFade::Right;
+    cun.lateral_fade_strength = 0.75;
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "rock",
+        atom_seq: 1,
+        brush_name: "maobi-shanshui",
+        size_px: 24.0,
+        points: &pts,
+        fallback_tip_rgb: [22, 20, 18],
+        fallback_belly_rgb: [28, 26, 24],
+        fallback_tip_ink: 0.92,
+        fallback_belly_ink: 0.86,
+        fallback_water: 0.28,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 0,
+        cun_ca: cun,
+        ..Default::default()
+    });
+    let roi = PixelRect {
+        x0: 64,
+        y0: 36,
+        x1: 96,
+        y1: 124,
+    };
+    let rgba = world
+        .layer("rock")
+        .unwrap()
+        .render_rect_transparent_rgba(roi, 160, 160);
+    let rw = roi.width();
+    let rh = roi.height();
+    // 找到实际墨迹的左右边界 [min_lx, max_lx]
+    let mut min_lx = rw;
+    let mut max_lx = 0usize;
+    for ly in 0..rh {
+        for lx in 0..rw {
+            let a = f64::from(rgba[(ly * rw + lx) * 4 + 3]) / 255.0;
+            if a > 0.05 {
+                min_lx = min_lx.min(lx);
+                max_lx = max_lx.max(lx);
+            }
+        }
+    }
+    let span = (max_lx.saturating_sub(min_lx) + 1).max(4);
+    let q1 = min_lx + span / 4;
+    let q3 = min_lx + (span * 3) / 4;
+
+    let mut solid_sum = 0.0;
+    let mut solid_cnt = 0usize;
+    let mut mid_cov = 0usize;
+    let mut mid_cnt = 0usize;
+    let mut fade_sum = 0.0;
+    let mut fade_cnt = 0usize;
+    for ly in 0..rh {
+        for lx in min_lx..=max_lx {
+            let a = f64::from(rgba[(ly * rw + lx) * 4 + 3]) / 255.0;
+            if lx < q1 {
+                solid_sum += a;
+                solid_cnt += 1;
+            } else if lx < q3 {
+                if a > 0.08 {
+                    mid_cov += 1;
+                }
+                mid_cnt += 1;
+            } else {
+                fade_sum += a;
+                fade_cnt += 1;
+            }
+        }
+    }
+    let solid_mean = solid_sum / solid_cnt.max(1) as f64;
+    let mid_coverage = mid_cov as f64 / mid_cnt.max(1) as f64;
+    let fade_mean = fade_sum / fade_cnt.max(1) as f64;
+    eprintln!(
+        "[AT-501-3] size=24 span={span}px solid_mean={solid_mean:.3} mid_coverage={mid_coverage:.3} fade_mean={fade_mean:.3}"
+    );
+    assert!(
+        solid_mean > 0.62,
+        "AT-501-3 实墨侧平均墨度必须 > 0.62，实测 {solid_mean:.3}"
+    );
+    assert!(
+        mid_coverage >= 0.35,
+        "AT-501-3 中段(25%-75%)干擦颗粒覆盖率必须 >= 0.35，实测 {mid_coverage:.3}"
+    );
+    assert!(
+        fade_mean < 0.18,
+        "AT-501-3 淡出侧平均墨度必须 < 0.18，实测 {fade_mean:.3}"
+    );
+}
