@@ -181,6 +181,39 @@ pub fn sample_paper_height_fast(x: i32, y: i32, spec: &PaperSubstrateSpec, seed:
     (0.5 + (raw_h - 0.5) * (0.45 + 1.10 * amp)).clamp(0.0, 1.0)
 }
 
+/// V4.5 像素级高频宣纸微纤维脉络采样 `v(x, y) ∈ [0.0, 1.0]`（非正交旋转，零网格感）。
+/// 用于笔触边缘有机纤维咬边微扰动与双相毛细微渗丝缕导通率。
+#[inline]
+pub fn sample_micro_vein_fast(x: i32, y: i32, seed: u64) -> f32 {
+    let (u1, v1) = rot_23(x + 7, y - 5);
+    let (u2, v2) = rot_71(x - 11, y + 13);
+    let f1 = fast_grid_noise(u1, v1, 2, 0, seed ^ 0x6B2D_91F3);
+    let f2 = fast_grid_noise(u2, v2, 1, 2, seed ^ 0xC419_3E5A);
+    let fine = grid_hash_2d(x, y, seed ^ 0x9F11_2C7B);
+    (f1 * 0.45 + f2 * 0.40 + fine * 0.15).clamp(0.0, 1.0)
+}
+
+/// 融合单遍采样宣纸高度与高频微纤维脉络（复用非正交旋转坐标，热循环减少 ~65% 哈希开销）。
+#[inline]
+pub fn sample_paper_height_and_vein_fast(
+    x: i32,
+    y: i32,
+    spec: &PaperSubstrateSpec,
+    seed: u64,
+) -> (f32, f32) {
+    let (u1, v1) = rot_23(x, y);
+    let (u2, v2) = rot_71(x + 13, y - 19);
+    let f1 = fast_grid_noise(u1, v1, 3, 1, seed ^ 0xA1B2_C3D4);
+    let f2 = fast_grid_noise(u2, v2, 3, 1, seed ^ 0x5E6F_7081);
+    let raw_h = f1 * 0.54 + f2 * 0.46;
+    let amp = spec.roughness_amp.clamp(0.1, 1.0);
+    let paper_h = (0.5 + (raw_h - 0.5) * (0.45 + 1.10 * amp)).clamp(0.0, 1.0);
+    let fine1 = grid_hash_2d(u1 >> 1, v1, seed ^ 0x6B2D_91F3);
+    let fine2 = grid_hash_2d(u2, v2 >> 1, seed ^ 0xC419_3E5A);
+    let vein = (fine1 * 0.52 + fine2 * 0.48).clamp(0.0, 1.0);
+    (paper_h, vein)
+}
+
 /// 枯笔飞白真物理挂墨掩码（结合含水、压力与 3D 纸面微地形高度 `h`）。
 #[inline]
 pub fn dry_brush_grazing_mask(water: f32, pressure: f32, paper_h: f32, roughness_amp: f32) -> f32 {

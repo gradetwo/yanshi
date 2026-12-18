@@ -1350,6 +1350,18 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .get("pomo_core_sharpness")
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0) as f32,
+                water_dilutes_ink: meta
+                    .get("water_dilutes_ink")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.72) as f32,
+                fiber_edge_roughness: meta
+                    .get("fiber_edge_roughness")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0) as f32,
+                backrun_strength: meta
+                    .get("backrun_strength")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.35) as f32,
             };
             world.apply_stroke(&req);
         }

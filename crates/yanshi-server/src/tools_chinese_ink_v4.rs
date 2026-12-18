@@ -662,12 +662,13 @@ fn execute_v4_physics_stroke_inner(
         .and_then(|v| v.get("direction"))
         .and_then(Value::as_str);
     let ink_load_direction = InkLoadDirection::parse(ink_load_dir_str);
-    let default_evolve = if po_mo_wet_gate { 10 } else { 6 };
+    let default_evolve = yanshi_ink_physics::adaptive_evolve_steps(fallback_water, po_mo_wet_gate);
     let evolve_steps = args
         .get("wet_ink")
         .and_then(|v| v.get("evolve_steps"))
         .and_then(Value::as_u64)
-        .unwrap_or(default_evolve) as usize;
+        .map(|v| v as usize)
+        .unwrap_or(default_evolve);
     let crisp_tip_edge = args
         .get("wet_ink")
         .and_then(|v| v.get("crisp_tip_edge"))
@@ -725,6 +726,34 @@ fn execute_v4_physics_stroke_inner(
         .and_then(Value::as_f64)
         .unwrap_or(0.0)
         .clamp(0.0, 1.0) as f32;
+    let water_dilutes_ink = args
+        .get("wet_ink")
+        .and_then(|v| v.get("water_dilutes_ink"))
+        .map(|v| {
+            if let Some(b) = v.as_bool() {
+                if b {
+                    0.72
+                } else {
+                    0.0
+                }
+            } else {
+                v.as_f64().unwrap_or(0.72) as f32
+            }
+        })
+        .unwrap_or(0.72)
+        .clamp(0.0, 1.0);
+    let fiber_edge_roughness = args
+        .get("wet_ink")
+        .and_then(|v| v.get("fiber_edge_roughness"))
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.5) as f32;
+    let backrun_strength = args
+        .get("wet_ink")
+        .and_then(|v| v.get("backrun_strength"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.35)
+        .clamp(0.0, 1.0) as f32;
 
     let atom_seq = ctx
         .workspace
@@ -763,6 +792,9 @@ fn execute_v4_physics_stroke_inner(
         corner_angle_deg,
         edge_darkening,
         pomo_core_sharpness,
+        water_dilutes_ink,
+        fiber_edge_roughness,
+        backrun_strength,
     };
 
     let (outcome, rgba, mem_bytes, resolved_pigment) = with_synced_world(ctx, |world| {
@@ -878,6 +910,9 @@ fn execute_v4_physics_stroke_inner(
             "corner_angle_deg": corner_angle_deg,
             "edge_darkening": edge_darkening,
             "pomo_core_sharpness": pomo_core_sharpness,
+            "water_dilutes_ink": water_dilutes_ink,
+            "fiber_edge_roughness": fiber_edge_roughness,
+            "backrun_strength": backrun_strength,
             "points": args.get("points").cloned().unwrap_or(Value::Null),
         }),
     );

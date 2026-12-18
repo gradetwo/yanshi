@@ -88,6 +88,38 @@ pub struct InkStrokeRequest<'a> {
     pub edge_darkening: Option<f32>,
     /// V4.4 破墨核保形强度（来自 `wet_ink.pomo_core_sharpness`，0..1，默认 0.0）。
     pub pomo_core_sharpness: f32,
+    /// V4.5 含水量物理稀释墨色强度（`0.0..=1.0`，默认 `0.72`）。
+    pub water_dilutes_ink: f32,
+    /// V4.5 宣纸纤维有机咬边粗糙度（`0.0..=1.5`，默认 `1.0`）。
+    pub fiber_edge_roughness: f32,
+    /// V4.5 湿碰湿水线/回渗（backrun）强度（`0.0..=1.0`，默认 `0.35`）。
+    pub backrun_strength: f32,
+}
+
+/// V4.5 根据含水量自适应映射默认双相毛细演化步数（当调用方未显式指定 `evolve_steps` 时生效）。
+/// - 焦墨/枯笔（water < 0.25）→ 1 步（几乎不渗，同时省去 5× 流体计算）
+/// - 浓墨/重墨（water ≈ 0.45..0.55）→ 4..5 步（2-3.5px 细微纤维毛边）
+/// - 淡墨/润墨（water ≈ 0.72..0.82）→ 9..11 步（5-8.5px 不规则毛细微渗）
+/// - 清墨/饱水（water ≈ 0.92..1.00）→ 14..16 步（9-15px 雾状羽化水晕）
+pub fn adaptive_evolve_steps(water: f32, po_mo_wet_gate: bool) -> usize {
+    let w = water.clamp(0.0, 1.0);
+    let base = if w < 0.24 {
+        1
+    } else if w < 0.55 {
+        let t = (w - 0.24) / 0.31;
+        (2.0 + t * 4.0).round() as usize
+    } else if w < 0.82 {
+        let t = (w - 0.55) / 0.27;
+        (6.0 + t * 8.0).round() as usize
+    } else {
+        let t = (w - 0.82) / 0.18;
+        (14.0 + t * 10.0).round() as usize
+    };
+    if po_mo_wet_gate {
+        base.max(10)
+    } else {
+        base
+    }
 }
 
 impl Default for InkStrokeRequest<'_> {
@@ -124,6 +156,9 @@ impl Default for InkStrokeRequest<'_> {
             corner_angle_deg: 35.0,
             edge_darkening: None,
             pomo_core_sharpness: 0.0,
+            water_dilutes_ink: 0.72,
+            fiber_edge_roughness: 1.0,
+            backrun_strength: 0.35,
         }
     }
 }
@@ -225,6 +260,7 @@ impl InkPhysicsWorld {
             params.coffee_ring_strength = (ed * 3.0).clamp(0.0, 1.2);
         }
         params.pomo_core_sharpness = req.pomo_core_sharpness.clamp(0.0, 1.0);
+        params.backrun_strength = req.backrun_strength.clamp(0.0, 1.0);
 
         let mut temp_res = if req.use_reservoir {
             self.reservoirs
@@ -280,6 +316,8 @@ impl InkPhysicsWorld {
             corner_pivot_flare: req.corner_pivot_flare,
             spline_tension: req.spline_tension,
             corner_angle_deg: req.corner_angle_deg,
+            water_dilutes_ink: req.water_dilutes_ink,
+            fiber_edge_roughness: req.fiber_edge_roughness,
         };
 
         let deposit_buf = rasterize_stroke_buffer(req.points, &raster_cfg, &mut temp_res);
@@ -345,6 +383,7 @@ impl InkPhysicsWorld {
             params.coffee_ring_strength = (ed * 3.0).clamp(0.0, 1.2);
         }
         params.pomo_core_sharpness = req.pomo_core_sharpness.clamp(0.0, 1.0);
+        params.backrun_strength = req.backrun_strength.clamp(0.0, 1.0);
 
         let mut temp_res = if req.use_reservoir {
             self.reservoirs
@@ -400,6 +439,8 @@ impl InkPhysicsWorld {
             corner_pivot_flare: req.corner_pivot_flare,
             spline_tension: req.spline_tension,
             corner_angle_deg: req.corner_angle_deg,
+            water_dilutes_ink: req.water_dilutes_ink,
+            fiber_edge_roughness: req.fiber_edge_roughness,
         };
 
         let deposit_buf = rasterize_stroke_buffer(req.points, &raster_cfg, &mut temp_res);
@@ -407,10 +448,11 @@ impl InkPhysicsWorld {
             PixelRect::empty()
         } else {
             let ts = tile_field::TILE_SIZE as i32;
-            let tx0 = (deposit_buf.rect.x0 - 4).div_euclid(ts);
-            let ty0 = (deposit_buf.rect.y0 - 4).div_euclid(ts);
-            let tx1 = (deposit_buf.rect.x1 + 3).div_euclid(ts);
-            let ty1 = (deposit_buf.rect.y1 + 3).div_euclid(ts);
+            let pad = (req.evolve_steps as i32 + 4).min(24);
+            let tx0 = (deposit_buf.rect.x0 - pad).div_euclid(ts);
+            let ty0 = (deposit_buf.rect.y0 - pad).div_euclid(ts);
+            let tx1 = (deposit_buf.rect.x1 + pad - 1).div_euclid(ts);
+            let ty1 = (deposit_buf.rect.y1 + pad - 1).div_euclid(ts);
             PixelRect {
                 x0: tx0 * ts,
                 y0: ty0 * ts,

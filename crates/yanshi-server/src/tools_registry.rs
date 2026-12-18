@@ -945,7 +945,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("ink_load", Object, false, "单笔复合蘸墨模型（一笔分五色 / 笔尖浓、笔肚淡）：{tip_color, belly_color, lateral_blend?: 0..1, longitudinal_dry_shift?: 0..1, direction?: \"auto\"|\"left\"|\"right\"|\"tilt\"}"),
             param!("color_gradient", Object, false, "ink_load 别名：单笔横向双色蘸墨与纵向耗墨过渡配置"),
             param!("ink_tone", String, false, "传统五墨快捷预设：jiao（焦墨）/ nong（浓墨）/ zhong（重墨）/ dan（淡墨）/ qing（清墨）"),
-            param!("wet_ink", Any, false, "生宣湿墨渗化与水痕：布尔或 {water?: 0..1, bleed_radius_px?: 0..32, edge_darkening?: 0..1, fiber_anisotropy?: 0..1, po_mo?: \"auto\"|\"nong_po_dan\"|\"dan_po_nong\"|\"shui_po_mo\"|\"ji_mo\"}"),
+            param!("wet_ink", Any, false, "生宣湿墨渗化与水痕（V4.5 含水量统一驱动渗透率/咬边/梯度/浓淡）：布尔或 {water?: 0..1, evolve_steps?: 0..32, water_dilutes_ink?: bool|0..1, fiber_edge_roughness?: 0..1.5, backrun_strength?: 0..1, pomo_core_sharpness?: 0..1, edge_darkening?: 0..1, bleed_radius_px?: 0..32, fiber_anisotropy?: 0..1, po_mo?: \"auto\"|\"nong_po_dan\"|\"dan_po_nong\"|\"shui_po_mo\"|\"ji_mo\"}"),
             param!("paper_type", String, false, "单笔覆盖宣纸纸性：xuan_raw（生宣）/ xuan_semi（半生熟）/ xuan_sized（熟宣）"),
             param!("po_mo", String, false, "破墨/积墨模式：auto / nong_po_dan（浓破淡）/ dan_po_nong（淡破浓）/ shui_po_mo（水破墨）/ ji_mo（积墨）"),
             param!("dry_wetness", Boolean, false, "为 true 时先烘干该层湿度场再落笔（适合传统积墨干后叠画）"),

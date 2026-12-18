@@ -169,12 +169,42 @@ pub(super) fn write_create_layer(ctx: &mut ToolContext<'_>, args: &Value) -> Res
                             let b = u8::from_str_radix(&h[4..6], 16).ok()?;
                             return Some([f64::from(r), f64::from(g), f64::from(b)]);
                         }
+                    } else if let Some(obj) = v.as_object() {
+                        let r = obj.get("r").and_then(Value::as_f64)?;
+                        let g = obj.get("g").and_then(Value::as_f64)?;
+                        let b = obj.get("b").and_then(Value::as_f64)?;
+                        let scale = if r <= 1.0
+                            && g <= 1.0
+                            && b <= 1.0
+                            && (r > 0.0 || g > 0.0 || b > 0.0)
+                        {
+                            255.0
+                        } else {
+                            1.0
+                        };
+                        return Some([
+                            (r * scale).clamp(0.0, 255.0),
+                            (g * scale).clamp(0.0, 255.0),
+                            (b * scale).clamp(0.0, 255.0),
+                        ]);
                     } else if let Some(arr) = v.as_array() {
                         if arr.len() >= 3 {
+                            let r = arr[0].as_f64()?;
+                            let g = arr[1].as_f64()?;
+                            let b = arr[2].as_f64()?;
+                            let scale = if r <= 1.0
+                                && g <= 1.0
+                                && b <= 1.0
+                                && (r > 0.0 || g > 0.0 || b > 0.0)
+                            {
+                                255.0
+                            } else {
+                                1.0
+                            };
                             return Some([
-                                arr[0].as_f64()? * 255.0,
-                                arr[1].as_f64()? * 255.0,
-                                arr[2].as_f64()? * 255.0,
+                                (r * scale).clamp(0.0, 255.0),
+                                (g * scale).clamp(0.0, 255.0),
+                                (b * scale).clamp(0.0, 255.0),
                             ]);
                         }
                     }

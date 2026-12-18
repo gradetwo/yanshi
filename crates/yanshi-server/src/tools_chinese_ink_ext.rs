@@ -617,15 +617,8 @@ pub(super) fn generate_chinese_paper_substrate_rgba_with_base(
             ));
         }
     };
-    let base_rgb = if let Some(c) = custom_base_rgb {
-        [
-            default_base_rgb[0] * 0.28 + c[0] * 0.72,
-            default_base_rgb[1] * 0.28 + c[1] * 0.72,
-            default_base_rgb[2] * 0.28 + c[2] * 0.72,
-        ]
-    } else {
-        default_base_rgb
-    };
+    // V4.5 需求 4：用户显式指定 init_color 时以用户色为精确零均值基准，不向默认冷白预设拉偏（误差 ≤ ±2 灰阶）
+    let base_rgb = custom_base_rgb.unwrap_or(default_base_rgb);
 
     let mut rgba = vec![0u8; w * h * 4];
     let is_silk = matches!(

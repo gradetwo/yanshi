@@ -1959,3 +1959,292 @@ fn v4_4_calligraphy_cangfeng_huifeng_chufeng_and_pomo_core_sharpness() {
         "pomo_core_sharpness=0.90 should preserve sharper core contrast: sharp=({c_sharp},{contrast_sharp}) vs soft=({c_soft},{contrast_soft})"
     );
 }
+
+#[test]
+fn v4_5_at1_organic_fiber_bitten_edge_no_smooth_vector_cut() {
+    // V4.5 AT-1：关闭流体演化（evolve_steps=0），画一条 width=30px, water=0.65 的直线，
+    // 检测外缘轮廓半径沿笔触方向的起伏，验证存在 ≥1.5px 宣纸纤维咬边微起伏而非光滑几何直线。
+    let mut world = InkPhysicsWorld::new(4501, 256, 256);
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 128.0,
+            pressure: 0.75,
+            width: Some(30.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 216.0,
+            y: 128.0,
+            pressure: 0.75,
+            width: Some(30.0),
+            ..Default::default()
+        },
+    ];
+    let _ = world.apply_stroke(&InkStrokeRequest {
+        layer_id: "at1",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 30.0,
+        points: &pts,
+        fallback_tip_ink: 0.85,
+        fallback_belly_ink: 0.75,
+        fallback_water: 0.65,
+        paper_kind: XuanPaperKind::XuanRaw,
+        asymmetric_feather: 0.35,
+        evolve_steps: 0,
+        ..Default::default()
+    });
+    let full = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: 256,
+        y1: 256,
+    };
+    let white = vec![255u8; 256 * 256 * 4];
+    let mut rgba = white.clone();
+    world
+        .layer("at1")
+        .unwrap()
+        .composite_rect_over_base(full, 256, 256, &white, &mut rgba);
+
+    let mut top_edges = Vec::new();
+    let mut bot_edges = Vec::new();
+    for x in 70..186usize {
+        let mut t = None;
+        let mut b = None;
+        for y in 90..166usize {
+            let dark = 255u8.saturating_sub(rgba[(y * 256 + x) * 4]);
+            if dark >= 30 {
+                if t.is_none() {
+                    t = Some(y as f32);
+                }
+                b = Some(y as f32);
+            }
+        }
+        if let (Some(ty), Some(by)) = (t, b) {
+            top_edges.push(ty);
+            bot_edges.push(by);
+        }
+    }
+    assert!(top_edges.len() > 80);
+    let top_min = top_edges.iter().copied().fold(f32::INFINITY, f32::min);
+    let top_max = top_edges.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let bot_min = bot_edges.iter().copied().fold(f32::INFINITY, f32::min);
+    let bot_max = bot_edges.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let top_span = top_max - top_min;
+    let bot_span = bot_max - bot_min;
+    println!(
+        "[V4.5 AT-1] evolve=0 edge undulation: top_span={top_span:.1}px, bot_span={bot_span:.1}px"
+    );
+    assert!(
+        top_span >= 1.5 && bot_span >= 1.5,
+        "V4.5 AT-1: evolve_steps=0 外缘应呈现 ≥1.5px 宣纸纤维微起伏，实测 top_span={top_span}, bot_span={bot_span}"
+    );
+}
+
+#[test]
+fn v4_5_at2_and_at3_four_tier_water_permeability_dilution_and_multizone_edge() {
+    use crate::adaptive_evolve_steps;
+    use crate::bristle3d::InkLoadDirection;
+
+    // V4.5 AT-2：同一笔刷（maobi-yanghao-wash, width=28px）分别以 water = 0.15 / 0.45 / 0.72 / 0.92
+    // 画 4 条平行笔触（自适应 evolve_steps），验证：
+    // 1) 外缘渗出半宽严格单调递增
+    // 2) 墨色中心随含水量自然稀释变清透
+    let waters = [0.15f32, 0.45, 0.72, 0.92];
+    let mut bleed_deltas = Vec::new();
+    let mut center_darks = Vec::new();
+    let full = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: 256,
+        y1: 256,
+    };
+    let white = vec![255u8; 256 * 256 * 4];
+
+    for (idx, &w) in waters.iter().enumerate() {
+        let mut w0 = InkPhysicsWorld::new(4510 + idx as u64, 256, 256);
+        let pts = vec![
+            StrokeSamplePoint {
+                x: 48.0,
+                y: 128.0,
+                pressure: 0.72,
+                width: Some(28.0),
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 208.0,
+                y: 128.0,
+                pressure: 0.72,
+                width: Some(28.0),
+                ..Default::default()
+            },
+        ];
+        let _ = w0.apply_stroke(&InkStrokeRequest {
+            layer_id: "base",
+            atom_seq: 1,
+            brush_name: "maobi-yanghao-wash",
+            size_px: 28.0,
+            points: &pts,
+            fallback_tip_ink: 0.85,
+            fallback_belly_ink: 0.78,
+            fallback_water: w,
+            paper_kind: XuanPaperKind::XuanRaw,
+            asymmetric_feather: 0.35,
+            evolve_steps: 0,
+            ..Default::default()
+        });
+        let mut rgba0 = white.clone();
+        w0.layer("base")
+            .unwrap()
+            .composite_rect_over_base(full, 256, 256, &white, &mut rgba0);
+
+        let mut w1 = InkPhysicsWorld::new(4510 + idx as u64, 256, 256);
+        let steps = adaptive_evolve_steps(w, false);
+        let _ = w1.apply_stroke(&InkStrokeRequest {
+            layer_id: "evolved",
+            atom_seq: 1,
+            brush_name: "maobi-yanghao-wash",
+            size_px: 28.0,
+            points: &pts,
+            fallback_tip_ink: 0.85,
+            fallback_belly_ink: 0.78,
+            fallback_water: w,
+            paper_kind: XuanPaperKind::XuanRaw,
+            asymmetric_feather: 0.35,
+            evolve_steps: steps,
+            ..Default::default()
+        });
+        let mut rgba1 = white.clone();
+        w1.layer("evolved")
+            .unwrap()
+            .composite_rect_over_base(full, 256, 256, &white, &mut rgba1);
+
+        let measure_half_w = |rgba: &[u8]| -> (f32, f32) {
+            let mut sum_hw = 0.0f32;
+            let mut center_vals = Vec::with_capacity(96);
+            let mut cnt = 0usize;
+            for x in 80..176usize {
+                let mut ymin = 256usize;
+                let mut ymax = 0usize;
+                for y in 60..196usize {
+                    let dark = 255u8.saturating_sub(rgba[(y * 256 + x) * 4]);
+                    if dark >= 2 {
+                        ymin = ymin.min(y);
+                        ymax = ymax.max(y);
+                    }
+                }
+                if ymax > ymin {
+                    sum_hw += (ymax - ymin) as f32 * 0.5;
+                    let cd = 255u8.saturating_sub(rgba[(128 * 256 + x) * 4]);
+                    if cd > 10 {
+                        center_vals.push(cd);
+                    }
+                    cnt += 1;
+                }
+            }
+            center_vals.sort_unstable();
+            let p85 = if center_vals.is_empty() {
+                0.0
+            } else {
+                center_vals[(center_vals.len() * 85 / 100).min(center_vals.len() - 1)] as f32
+            };
+            (sum_hw / cnt.max(1) as f32, p85)
+        };
+        let (hw0, _) = measure_half_w(&rgba0);
+        let (hw1, cd1) = measure_half_w(&rgba1);
+        let delta = (hw1 - 14.0).max(0.0);
+        println!(
+            "[V4.5 AT-2] water={w:.2}, steps={steps:2}: hw0={hw0:.2}px -> hw1={hw1:.2}px (bleed=+{delta:.2}px), center_dark={cd1:.1}"
+        );
+        bleed_deltas.push(delta);
+        center_darks.push(cd1);
+    }
+
+    assert!(
+        bleed_deltas[0] <= 1.2
+            && bleed_deltas[1] > bleed_deltas[0] + 0.5
+            && bleed_deltas[2] > bleed_deltas[1] + 1.5
+            && bleed_deltas[3] > bleed_deltas[2] + 1.0,
+        "V4.5 AT-2: 4 档含水量渗出半宽必须严格单调递增，实测 bleed_deltas={bleed_deltas:?}"
+    );
+    assert!(
+        center_darks[0] > center_darks[2] + 18.0 && center_darks[2] > center_darks[3] + 15.0,
+        "V4.5 AT-3: 含水量升高应自然稀释墨色，实测 center_darks={center_darks:?}"
+    );
+
+    // V4.5 AT-3：water=0.78 + crisp_tip_edge=0.75 单笔非对称多阶渐变
+    let mut w3 = InkPhysicsWorld::new(4520, 256, 256);
+    let pts3 = vec![
+        StrokeSamplePoint {
+            x: 48.0,
+            y: 128.0,
+            pressure: 0.72,
+            width: Some(26.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 208.0,
+            y: 128.0,
+            pressure: 0.72,
+            width: Some(26.0),
+            ..Default::default()
+        },
+    ];
+    let _ = w3.apply_stroke(&InkStrokeRequest {
+        layer_id: "at3",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 26.0,
+        points: &pts3,
+        fallback_tip_ink: 0.88,
+        fallback_belly_ink: 0.55,
+        fallback_water: 0.78,
+        paper_kind: XuanPaperKind::XuanRaw,
+        asymmetric_feather: 0.78,
+        crisp_tip_edge: 0.75,
+        evolve_steps: adaptive_evolve_steps(0.78, false),
+        ink_load_direction: InkLoadDirection::Top,
+        ..Default::default()
+    });
+    let mut rgba3 = white.clone();
+    w3.layer("at3")
+        .unwrap()
+        .composite_rect_over_base(full, 256, 256, &white, &mut rgba3);
+    let mut peak = 0u8;
+    for y in 95..160usize {
+        peak = peak.max(255u8.saturating_sub(rgba3[(y * 256 + 128) * 4]));
+    }
+    let hi_t = (peak as f32 * 0.80) as u8;
+    let lo_t = (peak as f32 * 0.08).max(5.0) as u8;
+    let mut top_hi = 128usize;
+    let mut top_lo = 128usize;
+    for y in (70..=128usize).rev() {
+        let d = 255u8.saturating_sub(rgba3[(y * 256 + 128) * 4]);
+        if d >= hi_t {
+            top_hi = y;
+        }
+        if d >= lo_t {
+            top_lo = y;
+        }
+    }
+    let mut bot_hi = 128usize;
+    let mut bot_lo = 128usize;
+    for y in 128..190usize {
+        let d = 255u8.saturating_sub(rgba3[(y * 256 + 128) * 4]);
+        if d >= hi_t {
+            bot_hi = y;
+        }
+        if d >= lo_t {
+            bot_lo = y;
+        }
+    }
+    let tip_trans = top_hi.saturating_sub(top_lo);
+    let belly_trans = bot_lo.saturating_sub(bot_hi);
+    println!("[V4.5 AT-3] crisp=0.75, water=0.78: tip_trans={tip_trans}px, belly_trans={belly_trans}px (peak={peak})");
+    assert!(
+        belly_trans >= tip_trans + 3 && belly_trans >= 7,
+        "V4.5 AT-3: 笔肚侧渐变带({belly_trans}px)应显著宽于笔锋侧({tip_trans}px)"
+    );
+}

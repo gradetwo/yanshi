@@ -5,7 +5,10 @@ use crate::reservoir::BrushReservoirState;
 use crate::tile_field::{
     grid_hash_2d, hash_to_unit_f32, smoothstep, splitmix64, value_noise_2d, PixelRect,
 };
-use crate::xuan_substrate::{dry_brush_grazing_mask, sample_paper_height_fast, PaperSubstrateSpec};
+use crate::xuan_substrate::{
+    dry_brush_grazing_mask, sample_paper_height_and_vein_fast, sample_paper_height_fast,
+    PaperSubstrateSpec,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -233,6 +236,10 @@ pub struct BristleRasterConfig {
     pub corner_pivot_flare: f32,
     pub spline_tension: f32,
     pub corner_angle_deg: f32,
+    /// V4.5 含水量物理稀释墨色强度（0.0=关闭稀释，默认 0.72）。
+    pub water_dilutes_ink: f32,
+    /// V4.5 宣纸纤维有机咬边粗糙度（0.0=解析光滑边，默认 1.0）。
+    pub fiber_edge_roughness: f32,
 }
 
 #[inline]
@@ -653,7 +660,7 @@ pub fn rasterize_stroke_buffer(
             (pt.x + st.bend_vec[0] * 0.18, pt.y + st.bend_vec[1] * 0.18)
         };
 
-        let max_ext = (r_major.max(r_perp).max(wl_px.max(wr_px)) + 2.5).ceil() as i32;
+        let max_ext = (r_major.max(r_perp).max(wl_px.max(wr_px)) + 3.8).ceil() as i32;
         let bx0 = (libm::floorf(cx) as i32 - max_ext).max(out.rect.x0);
         let by0 = (libm::floorf(cy) as i32 - max_ext).max(out.rect.y0);
         let bx1 = (libm::ceilf(cx) as i32 + max_ext).min(out.rect.x1);
@@ -710,8 +717,35 @@ pub fn rasterize_stroke_buffer(
             .clamp(0.0, 1.0);
         let is_chisel = eff_nib_angle.is_some() || nib_ar_cfg < 0.99;
         let is_hairline = w_contact < 1.25;
-        let eff_ink_density = cfg.ink_density.clamp(0.05, 2.5) * dwell_ink_mul * callig_ink_boost;
-        let eff_water_load = (water_load * dwell_water_mul).min(1.35);
+        // V4.5 物理水稀释：低含水（<=0.35）保持焦墨/浓墨沉实；高含水（0.35..1.0）自然稀释呈润灰→空灵银灰
+        let dil_s = cfg.water_dilutes_ink.clamp(0.0, 1.0);
+        let water_dil = if dil_s > 1e-4 && water_load > 0.44 {
+            let t = ((water_load - 0.44) / 0.56).clamp(0.0, 1.0);
+            let lin = (1.0 - dil_s * 0.94 * t).clamp(0.12, 1.0);
+            // Beer-Lambert 光学浓度非线性校正：<=0.44 保持焦墨/浓墨沉实，0.55 保 1:1 笔宽，0.72 呈清透润灰，0.92 呈空灵银灰水雾
+            (lin * lin * (0.62 + 0.38 * lin)).clamp(0.12, 1.0)
+        } else {
+            1.0
+        };
+        // V4.5 折转顿笔自然微积墨/微渗水耦合（真实毛笔折转滞留物理）
+        let corner_pool = (st.corner_flare * 0.14).min(0.18);
+        let eff_ink_density = cfg.ink_density.clamp(0.05, 2.5)
+            * dwell_ink_mul
+            * callig_ink_boost
+            * water_dil
+            * (1.0 + corner_pool * 0.45);
+        // V4.5 3D 表面水膜蓄水量非线性定律：干笔(0.15)几乎无自由水，饱水笔(0.92)在宣纸表面形成充沛水膜驱动远距毛细渗化
+        let w_meniscus = if water_load <= 0.22 {
+            water_load * 0.50
+        } else {
+            let wt = ((water_load - 0.22) / 0.78).clamp(0.0, 1.0);
+            0.11 + wt * (0.65 + wt * 1.45)
+        };
+        let eff_water_load = (w_meniscus * dwell_water_mul * (1.0 + corner_pool)).min(2.20);
+        let fiber_edge_rough = cfg.fiber_edge_roughness.clamp(0.0, 1.5);
+        let w_soft_curve = smoothstep(0.16, 0.90, water_load);
+        let paper_rough_amp = 0.45 + 0.65 * cfg.paper.roughness_amp.clamp(0.15, 1.0);
+        let water_edge_amp = (0.55 + 0.75 * water_load) * paper_rough_amp * fiber_edge_rough;
         let is_dry_zone = !is_hairline && (water_load * 0.72 + p * 0.48 < 0.78);
         let dryness = if is_dry_zone {
             ((0.78 - (water_load * 0.72 + p * 0.48)) / 0.78).clamp(0.0, 1.0)
@@ -732,7 +766,18 @@ pub fn rasterize_stroke_buffer(
             0.0
         };
         let use_squareness = squareness > 0.15;
+        let feather_slope = 0.14 + 0.44 * feather;
         let edge_limit = if is_hairline { 1.04 } else { 1.00 };
+        let max_possible_soft = if is_hairline {
+            0.22
+        } else {
+            ((0.055 + 0.12 * w_soft_curve) + feather_slope * (0.55 + 0.85 * w_soft_curve))
+                .clamp(0.032, 0.56)
+        };
+        let max_eff_dist =
+            (edge_limit + (max_possible_soft - 0.10).max(0.0) * 0.48 + 0.165 * water_edge_amp)
+                .min(1.18);
+        let max_e2_reject = max_eff_dist * max_eff_dist;
         let max_mass_cap = tip_ink.max(belly_ink) * eff_ink_density;
         let (tip_w_lo, belly_w_hi) = if crisp_tip > 0.01 {
             (0.22 + 0.23 * (1.0 - crisp_tip), 1.05 + 0.22 * crisp_tip)
@@ -747,7 +792,6 @@ pub fn rasterize_stroke_buffer(
         let vy_p = vy * inv_perp;
         let nx_l = nx_m * inv_lat;
         let ny_l = ny_m * inv_lat;
-        let feather_slope = 0.14 + 0.44 * feather;
         let x0_rect = out.rect.x0;
 
         for py in by0..by1 {
@@ -769,7 +813,7 @@ pub fn rasterize_stroke_buffer(
                 let u_n = dx * ux_m + dy_u;
                 let v_n = dx * vx_p + dy_v;
 
-                if u_n.abs() >= 1.08 || v_n.abs() >= 1.50 {
+                if u_n.abs() >= 1.20 || v_n.abs() >= 1.62 {
                     continue;
                 }
 
@@ -786,10 +830,10 @@ pub fn rasterize_stroke_buffer(
 
                 let e2 = u_n * u_n + vs * vs;
                 if use_squareness {
-                    if e2 >= 1.12 {
+                    if e2 >= 1.44 {
                         continue;
                     }
-                } else if e2 >= 1.0816 {
+                } else if e2 >= max_e2_reject {
                     continue;
                 }
 
@@ -802,7 +846,7 @@ pub fn rasterize_stroke_buffer(
                     e2.sqrt()
                 };
 
-                if dist >= 1.04 {
+                if dist >= 1.18 {
                     continue;
                 }
 
@@ -832,18 +876,60 @@ pub fn rasterize_stroke_buffer(
                 };
 
                 let tip_zone = 1.0 - smoothstep(0.18, 0.45, side_t);
+                // V4.5 需求 1（性能优化）：仅对未完全覆盖的外缘带采样宣纸纤维咬边，内芯与已覆盖像素零采样开销
+                let in_edge_band = !is_hairline
+                    && dist > 0.68
+                    && water_edge_amp > 1e-4
+                    && out.coverage[idx] < 0.999;
+                let (paper_h_opt, eff_dist) = if in_edge_band {
+                    let (ph, mv) =
+                        sample_paper_height_and_vein_fast(px, py, &cfg.paper, cfg.paper_seed);
+                    let edge_noise = (ph - 0.5) * 0.18 + (mv - 0.5) * 0.14;
+                    let tip_damp = 1.0 - 0.45 * crisp_tip * tip_zone;
+                    (Some(ph), dist + edge_noise * water_edge_amp * tip_damp)
+                } else if is_dry_zone {
+                    (
+                        Some(sample_paper_height_fast(px, py, &cfg.paper, cfg.paper_seed)),
+                        dist,
+                    )
+                } else {
+                    (None, dist)
+                };
+                if eff_dist >= edge_limit + 0.22 {
+                    continue;
+                }
+
+                // V4.5 需求 1 & 3：边缘渐变软度随含水量非线性展开（干笔脆窄 0.05..0.10，湿笔柔和宽渐变 0.24..0.55）
                 let base_edge_soft = if is_hairline {
                     0.22
                 } else {
-                    let tip_floor = 0.07 - 0.045 * crisp_tip * tip_zone;
-                    tip_floor + side_t * feather_slope
+                    let tip_floor =
+                        (0.055 + 0.12 * w_soft_curve) * (1.0 - 0.56 * crisp_tip * tip_zone);
+                    let belly_spread = feather_slope
+                        * (0.55 + 0.85 * w_soft_curve)
+                        * (1.0 - 0.48 * crisp_tip * tip_zone);
+                    (tip_floor + side_t * belly_spread).clamp(0.032, 0.56)
                 };
-                let soft_eff = base_edge_soft.max(0.025);
-                let mut cov = if dist <= edge_limit - soft_eff {
+                let soft_eff = base_edge_soft.max(0.028);
+                // 湿笔宽渐变围绕真实笔宽外扩半程，保持 1:1 FWHM 校准不内缩
+                let eff_limit = if is_hairline {
+                    edge_limit
+                } else {
+                    edge_limit + (soft_eff - 0.10).max(0.0) * 0.48
+                };
+                let mut cov = if eff_dist <= eff_limit - soft_eff {
                     1.0
                 } else {
                     let dither = (grid_hash_2d(px, py, cfg.seed ^ 0xD174_E201) - 0.5) * 0.014;
-                    (((edge_limit - dist) / soft_eff) + dither).clamp(0.0, 1.0)
+                    let raw_cov = (((eff_limit - eff_dist) / soft_eff) + dither).clamp(0.0, 1.0);
+                    // 干枯焦墨外缘纸峰咬齿（<0.28 水分时边缘呈干涩粗粝纸齿缺口）
+                    if water_load < 0.28 && !is_hairline {
+                        let ph = paper_h_opt.unwrap_or(0.5);
+                        let dry_bite = smoothstep(0.26, 0.68, ph + raw_cov * 0.45);
+                        raw_cov * (0.35 + 0.65 * dry_bite)
+                    } else {
+                        raw_cov
+                    }
                 };
                 if cov <= 1e-4 {
                     continue;
@@ -865,7 +951,9 @@ pub fn rasterize_stroke_buffer(
                     let groove_mask = smoothstep(eff_tw + 0.12, (eff_tw - 0.12).max(0.0), local_f);
 
                     let paper_mask = if is_dry_zone {
-                        let paper_h = sample_paper_height_fast(px, py, &cfg.paper, cfg.paper_seed);
+                        let paper_h = paper_h_opt.unwrap_or_else(|| {
+                            sample_paper_height_fast(px, py, &cfg.paper, cfg.paper_seed)
+                        });
                         dry_brush_grazing_mask(water_load, p, paper_h, cfg.paper.roughness_amp)
                     } else {
                         1.0
@@ -888,7 +976,12 @@ pub fn rasterize_stroke_buffer(
                     }
                 }
 
-                let lateral_mix = side_t * side_t * (3.0 - 2.0 * side_t);
+                let lateral_base = side_t * side_t * (3.0 - 2.0 * side_t);
+                let lateral_mix = if let Some(ph) = paper_h_opt {
+                    (lateral_base + (ph - 0.5) * 0.08).clamp(0.0, 1.0)
+                } else {
+                    lateral_base
+                };
                 let color_mix = (lateral_mix * 0.72 + stroke_u * 0.28).clamp(0.0, 1.0);
                 let ink_grad = tip_ink + (belly_ink - tip_ink) * lateral_mix;
                 let col_r = tip_rgb[0] + (belly_rgb[0] - tip_rgb[0]) * color_mix;
@@ -897,7 +990,14 @@ pub fn rasterize_stroke_buffer(
 
                 let mass = cov * ink_grad * eff_ink_density;
                 let water_side = tip_w_lo + (belly_w_hi - tip_w_lo) * side_t;
-                let water = cov * eff_water_load * water_side;
+                // 真实毛笔在生宣上：水分润湿半月板比颜料覆盖更饱满，湿笔边缘保持足够水压驱动后续毛细渗化
+                let water_cov = if cov < 0.999 && water_load > 0.30 {
+                    let wet_t = ((water_load - 0.30) / 0.55).clamp(0.0, 1.0);
+                    cov + (cov.sqrt() - cov) * (0.65 * wet_t)
+                } else {
+                    cov
+                };
+                let water = water_cov * eff_water_load * water_side;
                 if cov > out.coverage[idx] {
                     out.coverage[idx] = cov;
                 }

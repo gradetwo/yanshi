@@ -2286,3 +2286,137 @@ fn v4_4_calligraphy_shufa_modes_and_pomo_sharpness() {
         "calligraphy kaishu + xingshu should deposit substantial ink, inked={inked}"
     );
 }
+
+#[test]
+fn v4_5_water_permeability_organic_edge_and_faithful_xuan_paper_color() {
+    let (mut ws, doc_id) = setup_doc(512, 320, json!({"r": 248, "g": 244, "b": 236, "a": 255}));
+
+    // 需求 4（AT-4）：xuan_raw_fiber + 对象形式 init_color {r:234, g:211, b:204} 必须忠实还原古宣纸色（误差 ≤ ±2 灰阶）
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({
+            "layer_id": "L_paper",
+            "name": "古宣底纸",
+            "paper_substrate": "xuan_raw_fiber",
+            "init_color": {"r": 234, "g": 211, "b": 204},
+            "seed": 4500
+        }),
+    )
+    .expect("create L_paper");
+
+    let (pw, ph, paper_rgba) = ws
+        .render_region_layer_rgba(
+            &doc_id,
+            yanshi_core::Bbox::new(16.0, 16.0, 200.0, 200.0),
+            "L_paper",
+        )
+        .expect("render L_paper");
+    let n = (pw * ph) as f64;
+    let mut sum_r = 0.0;
+    let mut sum_g = 0.0;
+    let mut sum_b = 0.0;
+    for px in paper_rgba.chunks_exact(4) {
+        sum_r += f64::from(px[0]);
+        sum_g += f64::from(px[1]);
+        sum_b += f64::from(px[2]);
+    }
+    let mr = sum_r / n;
+    let mg = sum_g / n;
+    let mb = sum_b / n;
+    assert!(
+        (mr - 234.0).abs() <= 2.0 && (mg - 211.0).abs() <= 2.0 && (mb - 204.0).abs() <= 2.0,
+        "V4.5 AT-4: xuan_raw_fiber + init_color {{234,211,204}} 均值误差应 ≤ ±2，实测 ({mr:.2}, {mg:.2}, {mb:.2})"
+    );
+
+    // 需求 1-3（AT-1/AT-2/AT-3）：通过 MCP brush_stroke 画 4 列不同含水量（0.15 / 0.45 / 0.72 / 0.92）
+    // 验证开箱自适应 evolve_steps 产生严格递增的渗透范围与自然稀释墨色
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({
+            "layer_id": "L_ink",
+            "name": "V4.5四档含水",
+            "paper_type": "xuan_raw"
+        }),
+    )
+    .expect("create L_ink");
+
+    let tiers = [(80.0, 0.15), (192.0, 0.45), (304.0, 0.72), (416.0, 0.92)];
+    for &(cx, water) in &tiers {
+        call_tool(
+            &mut ws,
+            &doc_id,
+            "brush_stroke",
+            &json!({
+                "layer_id": "L_ink",
+                "brush": "maobi-yanghao-wash",
+                "size": 28.0,
+                "color": "#161616",
+                "opacity": 0.78,
+                "bristle_physics": true,
+                "paper_type": "xuan_raw",
+                "wet_ink": {
+                    "water": water,
+                    "water_dilutes_ink": true,
+                    "fiber_edge_roughness": 1.0,
+                    "backrun_strength": 0.35
+                },
+                "points": [[cx, 50.0, 0.75], [cx, 270.0, 0.75]]
+            }),
+        )
+        .expect("tier stroke");
+    }
+
+    let (iw, _ih, ink_rgba) = ws
+        .render_region_layer_rgba(
+            &doc_id,
+            yanshi_core::Bbox::new(0.0, 0.0, 512.0, 320.0),
+            "L_ink",
+        )
+        .expect("render L_ink");
+
+    let mut spans = Vec::new();
+    let mut center_alphas = Vec::new();
+    for &(cx, _) in &tiers {
+        let x0 = (cx as usize).saturating_sub(42);
+        let x1 = (cx as usize + 42).min(iw as usize - 1);
+        let mut span_sum = 0.0f64;
+        let mut ca_vals = Vec::new();
+        for y in 90..230usize {
+            let mut xmin = x1;
+            let mut xmax = x0;
+            for x in x0..=x1 {
+                if ink_rgba[(y * iw as usize + x) * 4 + 3] >= 4 {
+                    xmin = xmin.min(x);
+                    xmax = xmax.max(x);
+                }
+            }
+            if xmax > xmin {
+                span_sum += (xmax - xmin) as f64;
+            }
+            let ca = ink_rgba[(y * iw as usize + cx as usize) * 4 + 3];
+            if ca > 10 {
+                ca_vals.push(ca);
+            }
+        }
+        ca_vals.sort_unstable();
+        let p85 = if ca_vals.is_empty() {
+            0.0
+        } else {
+            f64::from(ca_vals[(ca_vals.len() * 85 / 100).min(ca_vals.len() - 1)])
+        };
+        spans.push(span_sum / 140.0);
+        center_alphas.push(p85);
+    }
+    assert!(
+        spans[1] > spans[0] + 2.0 && spans[2] > spans[1] + 2.5 && spans[3] > spans[2] + 1.5,
+        "V4.5 E2E: 4 档含水量总宽度必须严格单调递增，实测 spans={spans:?}"
+    );
+    assert!(
+        center_alphas[0] > center_alphas[2] + 15.0 && center_alphas[2] > center_alphas[3] + 15.0,
+        "V4.5 E2E: 含水量升高应自然稀释中心墨色，实测 center_alphas={center_alphas:?}"
+    );
+}
