@@ -10453,3 +10453,38 @@ fn callig_fit_reduces_loss_and_renders_comparison_sheet() {
     let (cw, ch, cmp_rgba) = render_fit_comparison_sheet(&res);
     assert!(cw >= 256 && ch >= 64 && cmp_rgba.len() == (cw * ch * 4) as usize);
 }
+
+#[test]
+fn callig_fit_auto_inverts_dark_and_gray_stone_rubbings() {
+    use crate::callig_fit::preprocess_calligraphy_plate;
+
+    // 模拟灰底白字魏碑拓本（中位背景 RGB=98，字口 RGB=168）
+    let (w, h) = (64u32, 64u32);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for px in rgba.chunks_exact_mut(4) {
+        px[0] = 98;
+        px[1] = 98;
+        px[2] = 96;
+        px[3] = 255;
+    }
+    for y in 16..48 {
+        for x in 24..40 {
+            let o = ((y * w + x) * 4) as usize;
+            rgba[o] = 172;
+            rgba[o + 1] = 166;
+            rgba[o + 2] = 152;
+        }
+    }
+    let plate = preprocess_calligraphy_plate(&rgba, w, h);
+    assert!(plate.is_rubbing_inverted);
+    let center_ink = plate.ink_map[(32 * w + 32) as usize];
+    let corner_ink = plate.ink_map[(2 * w + 2) as usize];
+    assert!(
+        center_ink > 0.70,
+        "expected bright rubbing stroke to map to high ink, got {center_ink}"
+    );
+    assert!(
+        corner_ink < 0.05,
+        "expected dark rubbing stone to map to zero ink, got {corner_ink}"
+    );
+}

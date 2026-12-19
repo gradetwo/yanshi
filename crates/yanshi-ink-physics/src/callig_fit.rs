@@ -72,6 +72,8 @@ pub struct PreprocessedPlate {
     pub width: u32,
     pub height: u32,
     pub paper_rgb: [u8; 3],
+    /// 是否自动识别为黑底白字碑拓本并完成极性反相
+    pub is_rubbing_inverted: bool,
     /// 连续吸光度 `0.0`（纸白）..`1.0`（浓墨）
     pub ink_map: Vec<f32>,
     /// 剔除印章红后的干净灰度 RGBA（供 `snap_plan_to_ink_ridge` 和可视化对比使用）
@@ -159,6 +161,7 @@ pub struct FitPlateResult {
     pub work_size_px: u32,
     pub seal_pixels_removed: usize,
     pub paper_rgb: [u8; 3],
+    pub is_rubbing_inverted: bool,
     pub fitted_material: FittedMaterialParams,
     pub extracted_material_rig: MaterialRig,
     pub extracted_dna: MasterStyleDNA,
@@ -182,45 +185,77 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
             width,
             height,
             paper_rgb: [244, 238, 224],
+            is_rubbing_inverted: false,
             ink_map: Vec::new(),
             clean_rgba: Vec::new(),
             seal_pixels_removed: 0,
         };
     }
 
-    // 抽样估计纸底 RGB（取亮部 85% 分位数，抗泛黄古纸、浅色绫绢和少量折痕干扰）
+    // 抽样估计背景与前景亮度分布，自动区分「白底黑字墨迹本」与「黑底白字碑刻拓本」
     let stride = (n / 8192).max(1);
     let mut rs = Vec::with_capacity(n / stride + 1);
     let mut gs = Vec::with_capacity(n / stride + 1);
     let mut bs = Vec::with_capacity(n / stride + 1);
+    let mut lumas = Vec::with_capacity(n / stride + 1);
     for i in (0..n).step_by(stride) {
         let o = i * 4;
         let (r, g, b) = (rgba[o], rgba[o + 1], rgba[o + 2]);
-        // 排除明显红印像素
-        if !(r > g.saturating_add(30) && r > b.saturating_add(34) && r > 105) {
+        // 排除明显红印像素（兼顾浅宣与深黄古绢）
+        let is_red = r > g.saturating_add(22) && r > b.saturating_add(28) && r > 90;
+        if !is_red {
             rs.push(r);
             gs.push(g);
             bs.push(b);
+            lumas.push(0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32);
         }
     }
     rs.sort_unstable();
     gs.sort_unstable();
     bs.sort_unstable();
-    let pick_p85 = |v: &[u8], fb: u8| -> u8 {
+    lumas.sort_by(|a, b| a.total_cmp(b));
+    let pick_u8 = |v: &[u8], pct: usize, fb: u8| -> u8 {
         if v.is_empty() {
             fb
         } else {
-            v[((v.len() * 85) / 100).min(v.len() - 1)]
+            v[((v.len() * pct) / 100).min(v.len() - 1)]
         }
     };
-    let paper_rgb = [
-        pick_p85(&rs, 244).max(120),
-        pick_p85(&gs, 238).max(115),
-        pick_p85(&bs, 224).max(105),
-    ];
+    let pick_f32 = |v: &[f32], pct: usize, fb: f32| -> f32 {
+        if v.is_empty() {
+            fb
+        } else {
+            v[((v.len() * pct) / 100).min(v.len() - 1)]
+        }
+    };
+
+    let luma_p04 = pick_f32(&lumas, 4, 30.0);
+    let luma_p50 = pick_f32(&lumas, 50, 220.0);
+    let luma_p96 = pick_f32(&lumas, 96, 240.0);
+    let bright_tail = (luma_p96 - luma_p50).max(0.0);
+    let dark_tail = (luma_p50 - luma_p04).max(0.0);
+    // 黑/灰底白字碑拓本判定：背景中位偏暗（< 132）且亮部字口拉升显著大于暗部墨迹拉降
+    let is_rubbing_inverted =
+        luma_p50 < 132.0 && bright_tail >= 24.0 && bright_tail > dark_tail * 1.05;
+
+    let paper_rgb = if is_rubbing_inverted {
+        [
+            pick_u8(&rs, 50, 48),
+            pick_u8(&gs, 50, 48),
+            pick_u8(&bs, 50, 46),
+        ]
+    } else {
+        [
+            pick_u8(&rs, 85, 244).max(96),
+            pick_u8(&gs, 85, 238).max(88),
+            pick_u8(&bs, 85, 224).max(72),
+        ]
+    };
     let paper_luma =
         (0.299 * paper_rgb[0] as f32 + 0.587 * paper_rgb[1] as f32 + 0.114 * paper_rgb[2] as f32)
-            .max(60.0);
+            .max(24.0);
+    let rubbing_bg = pick_f32(&lumas, 58, luma_p50);
+    let rubbing_span = (luma_p96 - rubbing_bg).max(28.0);
 
     let mut ink_map = vec![0.0f32; n];
     let mut clean_rgba = vec![0u8; n * 4];
@@ -229,31 +264,42 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
     for (i, ink_slot) in ink_map.iter_mut().enumerate().take(n) {
         let o = i * 4;
         let (r, g, b, a) = (rgba[o], rgba[o + 1], rgba[o + 2], rgba[o + 3]);
-        // 识别朱砂/印泥红像素（常见古帖闲章/鉴藏印）并用纸底替换
-        let is_red_seal = r > g.saturating_add(28)
-            && r > b.saturating_add(32)
-            && r > 96
-            && (r as f32 - g.max(b) as f32) / (r as f32 + 1.0) > 0.22;
+        // 识别朱砂/印泥红像素（兼容泛黄纸底与深色绢本）并用纸底替换
+        let is_red_seal = r > g.saturating_add(20)
+            && r > b.saturating_add(26)
+            && r > 88
+            && (r as f32 - g.max(b) as f32) / (r as f32 + 1.0) > 0.16;
         if is_red_seal || a < 16 {
             if is_red_seal {
                 seal_pixels_removed += 1;
             }
             *ink_slot = 0.0;
-            clean_rgba[o] = paper_rgb[0];
-            clean_rgba[o + 1] = paper_rgb[1];
-            clean_rgba[o + 2] = paper_rgb[2];
+            clean_rgba[o] = 242;
+            clean_rgba[o + 1] = 237;
+            clean_rgba[o + 2] = 225;
             clean_rgba[o + 3] = 255;
         } else {
             let luma = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
-            // 连续吸光度：保留 0.03 以上浅灰水晕与飞白过渡，仅滤除纸纹底噪
-            let raw_abs = ((paper_luma - luma) / paper_luma).clamp(0.0, 1.0);
-            let abs_v = if raw_abs < 0.045 {
-                0.0
+            let abs_v = if is_rubbing_inverted {
+                // 碑刻拓本：亮字口转为连续墨度，滤除拓纸灰白石花底噪
+                let raw = ((luma - rubbing_bg) / rubbing_span).clamp(0.0, 1.0);
+                if raw < 0.16 {
+                    0.0
+                } else {
+                    ((raw - 0.16) / 0.84).clamp(0.0, 1.0)
+                }
             } else {
-                ((raw_abs - 0.045) / 0.955).clamp(0.0, 1.0)
+                // 墨迹本：连续吸光度，保留浅灰水晕与飞白过渡，仅滤除纸纹/绢纹底噪
+                let raw_abs = ((paper_luma - luma) / paper_luma).clamp(0.0, 1.0);
+                let floor = if paper_luma < 165.0 { 0.12 } else { 0.055 };
+                if raw_abs < floor {
+                    0.0
+                } else {
+                    ((raw_abs - floor) / (1.0 - floor)).clamp(0.0, 1.0)
+                }
             };
             *ink_slot = abs_v;
-            let gray = ((1.0 - abs_v) * paper_luma).clamp(0.0, 255.0) as u8;
+            let gray = ((1.0 - abs_v) * 242.0).clamp(0.0, 255.0) as u8;
             clean_rgba[o] = gray;
             clean_rgba[o + 1] = gray;
             clean_rgba[o + 2] = gray;
@@ -261,10 +307,42 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
         }
     }
 
+    // 碑刻拓本去孤立石花噪点（3x3 邻域内有效墨点 < 3 的孤立白点清零）
+    if is_rubbing_inverted && w >= 3 && h >= 3 {
+        let orig = ink_map.clone();
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                let idx = y * w + x;
+                if orig[idx] > 0.0 {
+                    let mut nbr = 0u32;
+                    for dy in -1isize..=1 {
+                        for dx in -1isize..=1 {
+                            if dx == 0 && dy == 0 {
+                                continue;
+                            }
+                            let ni = ((y as isize + dy) as usize) * w + (x as isize + dx) as usize;
+                            if orig[ni] > 0.14 {
+                                nbr += 1;
+                            }
+                        }
+                    }
+                    if nbr < 2 {
+                        ink_map[idx] = 0.0;
+                        let o = idx * 4;
+                        clean_rgba[o] = 242;
+                        clean_rgba[o + 1] = 237;
+                        clean_rgba[o + 2] = 225;
+                    }
+                }
+            }
+        }
+    }
+
     PreprocessedPlate {
         width,
         height,
         paper_rgb,
+        is_rubbing_inverted,
         ink_map,
         clean_rgba,
         seal_pixels_removed,
@@ -436,8 +514,24 @@ pub fn segment_plate_characters(
                 }
             }
         }
-        let raw_cols = find_1d_spans(&x_proj, 1.2, 6);
+        let max_x_proj = x_proj.iter().copied().fold(0.0f32, f32::max);
+        let x_thresh = (max_x_proj * 0.06).max(1.2);
+        let raw_cols = find_1d_spans(&x_proj, x_thresh, 6);
         let mut cols = merge_close_spans(&raw_cols, (w / 45).max(3));
+        // 过滤页边残印/纸影等极弱噪声列（总墨量 < 主列 22%）
+        let col_masses: Vec<f32> = cols
+            .iter()
+            .map(|&(cx0, cx1)| x_proj[cx0..cx1].iter().sum::<f32>())
+            .collect();
+        let max_col_mass = col_masses.iter().copied().fold(0.0f32, f32::max);
+        if max_col_mass > 0.0 {
+            cols = cols
+                .into_iter()
+                .zip(col_masses)
+                .filter(|&(_, m)| m >= max_col_mass * 0.22)
+                .map(|(c, _)| c)
+                .collect();
+        }
         cols.reverse(); // vertical_rtl: 右列优先
         for (ci, &(cx0, cx1)) in cols.iter().enumerate() {
             let mut y_proj = vec![0.0f32; h];
@@ -451,7 +545,9 @@ pub fn segment_plate_characters(
                 }
                 *yp = s;
             }
-            let raw_rows = find_1d_spans(&y_proj, 0.8, 4);
+            let max_y_proj = y_proj.iter().copied().fold(0.0f32, f32::max);
+            let y_thresh = (max_y_proj * 0.07).max(0.8);
+            let raw_rows = find_1d_spans(&y_proj, y_thresh, 4);
             let mut rows = merge_close_spans(&raw_rows, ((cx1 - cx0) / 8).max(2));
             if cols.len() == 1 && expected_chars > 0 && rows.len() > expected_chars {
                 rows = merge_spans_to_target(rows, expected_chars);
@@ -970,6 +1066,7 @@ pub fn fit_calligraphy_plate(
             work_size_px: work_size,
             seal_pixels_removed: plate.seal_pixels_removed,
             paper_rgb: plate.paper_rgb,
+            is_rubbing_inverted: plate.is_rubbing_inverted,
             extracted_material_rig: MaterialRig {
                 brush_name: def_mat.brush_name.clone(),
                 paper_kind: def_mat.paper_kind.clone(),
@@ -1316,6 +1413,7 @@ pub fn fit_calligraphy_plate(
         work_size_px: work_size,
         seal_pixels_removed: plate.seal_pixels_removed,
         paper_rgb: plate.paper_rgb,
+        is_rubbing_inverted: plate.is_rubbing_inverted,
         fitted_material: best_mat,
         extracted_material_rig,
         extracted_dna: dna,

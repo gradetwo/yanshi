@@ -392,8 +392,8 @@ fn main() {
         res.elapsed_ms
     );
     println!(
-        "预处理: 纸底 RGB={:?} | 自动剔除朱砂印章像素: {}",
-        res.paper_rgb, res.seal_pixels_removed
+        "预处理: 纸底 RGB={:?} | 碑拓反相={} | 自动剔除朱砂印章像素: {}",
+        res.paper_rgb, res.is_rubbing_inverted, res.seal_pixels_removed
     );
     println!(
         "拟合材料: brush={} | water_load={:.3} | size_scale={:.3} | dry_edge_crispness={:.3} | tip_ink={:.3}",
