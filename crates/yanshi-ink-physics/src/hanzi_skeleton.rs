@@ -3621,6 +3621,28 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             &char_dna,
             &script,
         );
+        // V11.0 名家四级拆解（L1 33细分笔型 + L2 40核心部首 + L3 视觉平衡/中宫收放/布白防堵死/重心锁）
+        let master_model = crate::master_grammar::resolve_master_model(&char_dna.id, &script);
+        let fine_kinds = crate::master_grammar::classify_fine_strokes(
+            &morphed,
+            &kinds,
+            &comp_slots,
+            structure_kind,
+            primary_idx,
+            &script,
+        );
+        let est_stroke_w_norm = 0.088f32;
+        let balance_report = crate::master_grammar::solve_character_visual_balance(
+            ch,
+            &mut morphed,
+            &fine_kinds,
+            &comp_slots,
+            structure_kind,
+            primary_idx,
+            &master_model,
+            &char_dna,
+            est_stroke_w_norm,
+        );
         if char_occ > 0 {
             // 对重字点画与收尾施加微幅位置/角度错落，杜绝复制粘贴感
             let h = req
@@ -3729,8 +3751,12 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             "erwang" | "mi_fu" | "huang_tingjian" => 1.06,
             _ => 1.0,
         };
-        let base_brush_px =
-            (char_sz * 0.094 * small_char_fullness * master_size_boost).clamp(4.2, 48.0);
+        let base_brush_px = (char_sz
+            * 0.094
+            * small_char_fullness
+            * master_size_boost
+            * balance_report.dense_width_scale)
+            .clamp(3.8, 48.0);
 
         let has_rot = cbox.angle_deg.abs() > 0.01;
         let (rot_cos, rot_sin, box_cx, box_cy) = if has_rot {
@@ -3772,11 +3798,20 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 && comp_slots.get(si).copied().unwrap_or(255) == 0
                 && kind == StrokeKind::Na
                 && !is_primary;
-            let is_fan_na = (is_left_radical_na || char_occ % 2 == 1)
+            let fine_k = fine_kinds
+                .get(si)
+                .copied()
+                .unwrap_or(crate::master_grammar::FineStrokeKind::HengShort);
+            let is_fan_na = (is_left_radical_na
+                || char_occ % 2 == 1
+                || fine_k == crate::master_grammar::FineStrokeKind::NaFan)
                 && kind == StrokeKind::Na
                 && script != "lishu";
             let is_xuanzhen =
-                is_xuanzhen_shu(norm_pts, kind, si, morphed.len(), is_primary, &script);
+                is_xuanzhen_shu(norm_pts, kind, si, morphed.len(), is_primary, &script)
+                    || (fine_k == crate::master_grammar::FineStrokeKind::ShuXuanzhen
+                        && script != "lishu"
+                        && script != "zhuanshu");
             let (pts_3d, stroke_end) = synthesize_3d_stroke(
                 &pts_px,
                 kind,
@@ -3828,7 +3863,8 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             } else {
                 0.84
             };
-            let brush_size_px = ((base_brush_px * weight_mul * role_mul) * 10.0).round() / 10.0;
+            let combined_mul = (weight_mul * role_mul).clamp(0.68, 1.46);
+            let brush_size_px = ((base_brush_px * combined_mul) * 10.0).round() / 10.0;
 
             let (p_curve, s_curve) = match kind {
                 StrokeKind::Heng => ("dun_ti_dun", "slow_fast_slow"),
@@ -5091,8 +5127,329 @@ pub struct ReferenceSnapReport {
     pub reference_bbox: Option<[f32; 4]>,
 }
 
-/// V7.5 P1-3：基于参考图层 RGBA 墨色能量场，将 3D 骨架控制点弹性吸附至真实字帖墨迹主脊，
-/// 保持 9,574 汉字库的规范笔顺，同时以拉普拉斯平滑保曲率并按局部墨宽微调压感。
+/// V11.0 基于 Otsu 自适应去背提取墨迹能量场（自动兼容白底黑字与黑底白字石刻碑帖）。
+pub fn extract_ink_energy_otsu(
+    rgba: &[u8],
+    img_w: u32,
+    img_h: u32,
+    stride: usize,
+) -> (usize, usize, Vec<f32>, bool) {
+    let w = img_w as usize;
+    let h = img_h as usize;
+    let gw = w.div_ceil(stride);
+    let gh = h.div_ceil(stride);
+    let mut raw_luma = vec![1.0f32; gw * gh];
+    let mut hist = [0u32; 256];
+    let mut valid_cnt = 0u64;
+    let mut edge_luma_sum = 0.0f64;
+    let mut edge_cnt = 0u64;
+
+    for gy in 0..gh {
+        let py = (gy * stride).min(h - 1);
+        let row_off = py * w * 4;
+        for gx in 0..gw {
+            let px = (gx * stride).min(w - 1);
+            let off = row_off + px * 4;
+            let a = rgba[off + 3] as f32 * (1.0 / 255.0);
+            let luma = if a > 0.03 {
+                let l = (0.299 * rgba[off] as f32
+                    + 0.587 * rgba[off + 1] as f32
+                    + 0.114 * rgba[off + 2] as f32)
+                    * (1.0 / 255.0);
+                // 透明底黑墨图等价为白底黑墨
+                1.0 - a * (1.0 - l)
+            } else {
+                1.0
+            };
+            raw_luma[gy * gw + gx] = luma;
+            let bin = (luma * 255.0).round().clamp(0.0, 255.0) as usize;
+            hist[bin] += 1;
+            valid_cnt += 1;
+            if gx == 0 || gy == 0 || gx + 1 == gw || gy + 1 == gh {
+                edge_luma_sum += luma as f64;
+                edge_cnt += 1;
+            }
+        }
+    }
+
+    // 检测是否为黑底白字拓片（四边均值偏暗 < 0.38）
+    let edge_mean = if edge_cnt > 0 {
+        (edge_luma_sum / edge_cnt as f64) as f32
+    } else {
+        1.0
+    };
+    let is_inverted_rubbing = edge_mean < 0.38;
+
+    // Otsu 类间方差最大化求自适应二值阈值
+    let total = valid_cnt.max(1) as f64;
+    let mut sum_all = 0.0f64;
+    for (i, &c) in hist.iter().enumerate() {
+        sum_all += (i as f64) * (c as f64);
+    }
+    let mut sum_b = 0.0f64;
+    let mut w_b = 0.0f64;
+    let mut max_var = -1.0f64;
+    let mut thresh_bin = 140usize;
+    for (i, &c) in hist.iter().enumerate() {
+        w_b += c as f64;
+        if w_b <= 0.0 {
+            continue;
+        }
+        let w_f = total - w_b;
+        if w_f <= 0.0 {
+            break;
+        }
+        sum_b += (i as f64) * (c as f64);
+        let m_b = sum_b / w_b;
+        let m_f = (sum_all - sum_b) / w_f;
+        let between = w_b * w_f * (m_b - m_f) * (m_b - m_f);
+        if between > max_var {
+            max_var = between;
+            thresh_bin = i;
+        }
+    }
+    let thresh = (thresh_bin as f32 / 255.0).clamp(0.18, 0.86);
+
+    let mut energy = vec![0.0f32; gw * gh];
+    for i in 0..raw_luma.len() {
+        let l = raw_luma[i];
+        let e = if is_inverted_rubbing {
+            if l > thresh {
+                ((l - thresh) / (1.0 - thresh).max(0.08)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        } else if l < thresh {
+            ((thresh - l) / thresh.max(0.08)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        energy[i] = e;
+    }
+    (gw, gh, energy, is_inverted_rubbing)
+}
+
+/// V11.0 2-pass Chamfer 欧氏距离变换（EDT）：计算每个墨迹像素到最近纸背景的半笔宽（单位：网格像素）。
+pub fn compute_ink_edt(energy: &[f32], gw: usize, gh: usize, ink_thresh: f32) -> Vec<f32> {
+    let inf = 1e6f32;
+    let mut dist = vec![0.0f32; gw * gh];
+    for i in 0..energy.len() {
+        dist[i] = if energy[i] >= ink_thresh { inf } else { 0.0 };
+    }
+    let diag = core::f32::consts::SQRT_2;
+    // Forward pass
+    for y in 0..gh {
+        let row = y * gw;
+        for x in 0..gw {
+            let mut d = dist[row + x];
+            if d == 0.0 {
+                continue;
+            }
+            if x > 0 {
+                d = d.min(dist[row + x - 1] + 1.0);
+            }
+            if y > 0 {
+                d = d.min(dist[row - gw + x] + 1.0);
+                if x > 0 {
+                    d = d.min(dist[row - gw + x - 1] + diag);
+                }
+                if x + 1 < gw {
+                    d = d.min(dist[row - gw + x + 1] + diag);
+                }
+            }
+            dist[row + x] = d;
+        }
+    }
+    // Backward pass
+    for y in (0..gh).rev() {
+        let row = y * gw;
+        for x in (0..gw).rev() {
+            let mut d = dist[row + x];
+            if d == 0.0 {
+                continue;
+            }
+            if x + 1 < gw {
+                d = d.min(dist[row + x + 1] + 1.0);
+            }
+            if y + 1 < gh {
+                d = d.min(dist[row + gw + x] + 1.0);
+                if x + 1 < gw {
+                    d = d.min(dist[row + gw + x + 1] + diag);
+                }
+                if x > 0 {
+                    d = d.min(dist[row + gw + x - 1] + diag);
+                }
+            }
+            dist[row + x] = d;
+        }
+    }
+    for v in &mut dist {
+        if *v >= inf * 0.5 {
+            *v = 0.0;
+        }
+    }
+    dist
+}
+
+/// V11.0 碑帖参考图自动切字框（支持多字竖排右起或横排投影切分），返回各字 `[x, y, w, h]`（原图像素坐标）。
+pub fn auto_segment_rubbing_boxes(
+    rgba: &[u8],
+    img_w: u32,
+    img_h: u32,
+    expected_chars: usize,
+    vertical_rtl: bool,
+) -> Vec<[f32; 4]> {
+    let w = img_w as usize;
+    let h = img_h as usize;
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 || expected_chars == 0 {
+        return Vec::new();
+    }
+    let stride = if w.max(h) > 1024 { 2usize } else { 1usize };
+    let (gw, gh, energy, _) = extract_ink_energy_otsu(rgba, img_w, img_h, stride);
+
+    let mut min_x = gw;
+    let mut max_x = 0usize;
+    let mut min_y = gh;
+    let mut max_y = 0usize;
+    let mut any = false;
+    for gy in 0..gh {
+        let row = gy * gw;
+        for gx in 0..gw {
+            if energy[row + gx] > 0.12 {
+                any = true;
+                min_x = min_x.min(gx);
+                max_x = max_x.max(gx);
+                min_y = min_y.min(gy);
+                max_y = max_y.max(gy);
+            }
+        }
+    }
+    if !any {
+        return Vec::new();
+    }
+
+    let s = stride as f32;
+    if expected_chars == 1 {
+        let bx = (min_x as f32 * s).max(0.0);
+        let by = (min_y as f32 * s).max(0.0);
+        let bw = ((max_x - min_x + 1) as f32 * s).max(8.0);
+        let bh = ((max_y - min_y + 1) as f32 * s).max(8.0);
+        return vec![[bx, by, bw, bh]];
+    }
+
+    // 按主投影轴（竖排按列后按行，横排按行后按列）切分空白谷底
+    let find_runs = |proj: &[f32], lo: usize, hi: usize| -> Vec<(usize, usize)> {
+        let peak = proj[lo..=hi].iter().copied().fold(0.0f32, f32::max);
+        let thr = (peak * 0.06).max(0.15);
+        let mut runs = Vec::new();
+        let mut cur: Option<usize> = None;
+        for (i, &val) in proj.iter().enumerate().take(hi + 1).skip(lo) {
+            if val > thr {
+                if cur.is_none() {
+                    cur = Some(i);
+                }
+            } else if let Some(st) = cur.take() {
+                if i > st + 1 {
+                    runs.push((st, i - 1));
+                }
+            }
+        }
+        if let Some(st) = cur {
+            if hi > st {
+                runs.push((st, hi));
+            }
+        }
+        runs
+    };
+
+    let mut boxes = Vec::new();
+    if vertical_rtl {
+        let mut col_proj = vec![0.0f32; gw];
+        for gy in min_y..=max_y {
+            let row = gy * gw;
+            for gx in min_x..=max_x {
+                col_proj[gx] += energy[row + gx];
+            }
+        }
+        let mut cols = find_runs(&col_proj, min_x, max_x);
+        cols.reverse(); // 竖排右起
+        for (cx0, cx1) in cols {
+            let mut row_proj = vec![0.0f32; gh];
+            for (gy, slot) in row_proj.iter_mut().enumerate().take(max_y + 1).skip(min_y) {
+                let row = gy * gw;
+                let mut acc = 0.0f32;
+                for gx in cx0..=cx1 {
+                    acc += energy[row + gx];
+                }
+                *slot = acc;
+            }
+            let rows = find_runs(&row_proj, min_y, max_y);
+            for (ry0, ry1) in rows {
+                boxes.push([
+                    cx0 as f32 * s,
+                    ry0 as f32 * s,
+                    ((cx1 - cx0 + 1) as f32 * s).max(8.0),
+                    ((ry1 - ry0 + 1) as f32 * s).max(8.0),
+                ]);
+            }
+        }
+    } else {
+        let mut row_proj = vec![0.0f32; gh];
+        for (gy, slot) in row_proj.iter_mut().enumerate().take(max_y + 1).skip(min_y) {
+            let row = gy * gw;
+            let mut acc = 0.0f32;
+            for gx in min_x..=max_x {
+                acc += energy[row + gx];
+            }
+            *slot = acc;
+        }
+        let rows = find_runs(&row_proj, min_y, max_y);
+        for (ry0, ry1) in rows {
+            let mut col_proj = vec![0.0f32; gw];
+            for gy in ry0..=ry1 {
+                let row = gy * gw;
+                for gx in min_x..=max_x {
+                    col_proj[gx] += energy[row + gx];
+                }
+            }
+            let cols = find_runs(&col_proj, min_x, max_x);
+            for (cx0, cx1) in cols {
+                boxes.push([
+                    cx0 as f32 * s,
+                    ry0 as f32 * s,
+                    ((cx1 - cx0 + 1) as f32 * s).max(8.0),
+                    ((ry1 - ry0 + 1) as f32 * s).max(8.0),
+                ]);
+            }
+        }
+    }
+
+    // 若切分出的字框数量与预期一致，直接返回；否则退化为总外框等分切分
+    if boxes.len() == expected_chars {
+        boxes
+    } else {
+        let bx = min_x as f32 * s;
+        let by = min_y as f32 * s;
+        let bw = ((max_x - min_x + 1) as f32 * s).max(8.0);
+        let bh = ((max_y - min_y + 1) as f32 * s).max(8.0);
+        let mut fallback = Vec::with_capacity(expected_chars);
+        if vertical_rtl {
+            let step = bh / expected_chars as f32;
+            for i in 0..expected_chars {
+                fallback.push([bx, by + i as f32 * step, bw, step.max(8.0)]);
+            }
+        } else {
+            let step = bw / expected_chars as f32;
+            for i in 0..expected_chars {
+                fallback.push([bx + i as f32 * step, by, step.max(8.0), bh]);
+            }
+        }
+        fallback
+    }
+}
+
+/// V11.0：基于参考图层/碑帖 RGBA Otsu 去背能量场 + 欧氏距离变换（EDT）真实笔宽采样，
+/// 将 3D 骨架控制点弹性吸附至真实字帖墨迹主脊，写入真实局部 `width_scale`，并保留规范笔顺与拉普拉斯曲率平滑。
 pub fn snap_plan_to_ink_ridge(
     plan: &mut CalligraphyStrokePlan,
     rgba: &[u8],
@@ -5112,27 +5469,9 @@ pub fn snap_plan_to_ink_ridge(
         };
     }
 
-    // 性能优化：大图采用 2x 步进采样能量场，零额外大图拷贝
     let stride = if w.max(h) > 1024 { 2usize } else { 1usize };
-    let gw = w.div_ceil(stride);
-    let gh = h.div_ceil(stride);
-    let mut energy = vec![0.0f32; gw * gh];
-    for gy in 0..gh {
-        let py = (gy * stride).min(h - 1);
-        let row_off = py * w * 4;
-        for gx in 0..gw {
-            let px = (gx * stride).min(w - 1);
-            let off = row_off + px * 4;
-            let a = rgba[off + 3] as f32 * (1.0 / 255.0);
-            if a > 0.03 {
-                let luma = (0.299 * rgba[off] as f32
-                    + 0.587 * rgba[off + 1] as f32
-                    + 0.114 * rgba[off + 2] as f32)
-                    * (1.0 / 255.0);
-                energy[gy * gw + gx] = (a * (1.0 - luma)).clamp(0.0, 1.0);
-            }
-        }
-    }
+    let (gw, gh, energy, _) = extract_ink_energy_otsu(rgba, img_w, img_h, stride);
+    let edt = compute_ink_edt(&energy, gw, gh, 0.14);
 
     let (bx0, by0, bx1, by1) = if let Some([rx, ry, rw, rh]) = reference_bbox {
         (rx, ry, rx + rw.max(1.0), ry + rh.max(1.0))
@@ -5157,8 +5496,8 @@ pub fn snap_plan_to_ink_ridge(
             if n == 0 {
                 continue;
             }
-            let search_r = (st.brush_size_px * 1.45).clamp(6.0, 22.0);
-            let search_gr = ((search_r / stride as f32).ceil() as isize).clamp(2, 16);
+            let search_r = (st.brush_size_px * 1.55).clamp(6.0, 26.0);
+            let search_gr = ((search_r / stride as f32).ceil() as isize).clamp(2, 18);
             let inv_2sigma2 = 1.0 / (2.0 * (search_r * 0.55).powi(2)).max(1.0);
 
             raw_xy.clear();
@@ -5175,6 +5514,7 @@ pub fn snap_plan_to_ink_ridge(
                 let mut w_sum = 0.0f32;
                 let mut wx = 0.0f32;
                 let mut wy = 0.0f32;
+                let mut edt_sum = 0.0f32;
                 let mut ink_hits = 0usize;
                 let mut sample_cnt = 0usize;
 
@@ -5202,25 +5542,36 @@ pub fn snap_plan_to_ink_ridge(
                         }
                         ink_hits += 1;
                         let g = (-d2 * inv_2sigma2).exp();
-                        let wt = e * g;
+                        // EDT 脊线加权：优先向真实笔画中轴（EDT 峰值）吸附
+                        let ed = edt[row_i + gx as usize];
+                        let wt = e * g * (1.0 + 0.35 * ed.min(12.0));
                         w_sum += wt;
                         wx += px * wt;
                         wy += py * wt;
+                        edt_sum += ed * wt;
                     }
                 }
 
                 if w_sum > 0.08 {
                     let tx = wx / w_sum;
                     let ty = wy / w_sum;
+                    let local_edt_px = (edt_sum / w_sum) * stride as f32;
                     let local_fill = (ink_hits as f32 / sample_cnt.max(1) as f32).clamp(0.0, 1.0);
-                    let conf = (w_sum / (w_sum + 0.65)).clamp(0.15, 0.96);
-                    let pull = 0.68 * conf;
+                    let conf = (w_sum / (w_sum + 0.65)).clamp(0.18, 0.96);
+                    let pull = 0.74 * conf;
                     let nx = pt.x + (tx - pt.x) * pull;
                     let ny = pt.y + (ty - pt.y) * pull;
                     let shift = ((nx - pt.x).powi(2) + (ny - pt.y).powi(2)).sqrt();
                     raw_xy.push([nx, ny]);
-                    // 按局部墨迹覆盖粗细微调压感（粗处重按、细处轻提）
-                    let p_mul = (0.86 + local_fill * 0.42).clamp(0.82, 1.18);
+                    // V11.0 欧氏距离变换（EDT）真实笔宽采样：将局部真实墨宽直接映射为 width_scale 与压感
+                    if local_edt_px > 0.5 && st.brush_size_px > 1.0 {
+                        let target_w_scale =
+                            ((local_edt_px * 2.0) / st.brush_size_px).clamp(0.42, 1.65);
+                        let cur_w = pt.width_scale.unwrap_or(1.0);
+                        pt.width_scale =
+                            Some((cur_w * 0.35 + target_w_scale * 0.65).clamp(0.38, 1.65));
+                    }
+                    let p_mul = (0.86 + local_fill * 0.42).clamp(0.82, 1.22);
                     pt.pressure = (pt.pressure * p_mul).clamp(0.08, 1.0);
                     snapped_points += 1;
                     shift_sum += shift;
@@ -5230,7 +5581,6 @@ pub fn snap_plan_to_ink_ridge(
                 }
             }
 
-            // 2-pass 拉普拉斯曲线平滑，保留端点头尾锚定，消除像素锯齿
             if n >= 3 {
                 smooth_xy.clear();
                 smooth_xy.extend_from_slice(&raw_xy);

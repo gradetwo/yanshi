@@ -9,6 +9,7 @@
 
 pub mod bristle3d;
 pub mod hanzi_skeleton;
+pub mod master_grammar;
 pub mod pigment_alum;
 pub mod reservoir;
 pub mod rhythm;
@@ -197,21 +198,22 @@ fn apply_zhuang_ku_phase_override(
         || p.eq_ignore_ascii_case("ke")
         || p.eq_ignore_ascii_case("semi_dry")
     {
-        let lo_tip = 0.60f32.max(floor);
-        let lo_belly = 0.52f32.max(belly_fl);
-        res.tip_ink = res.tip_ink.clamp(lo_tip, 0.78f32.max(lo_tip));
-        res.belly_ink = res.belly_ink.clamp(lo_belly, 0.70f32.max(lo_belly));
+        // V11.0 锐利黑白飞白：渴笔着墨丝缕保持沉黑（tip >= 0.76），靠低含水（0.18..0.30）形成燥润节奏
+        let lo_tip = 0.76f32.max(floor);
+        let lo_belly = 0.68f32.max(belly_fl);
+        res.tip_ink = res.tip_ink.clamp(lo_tip, 0.90f32.max(lo_tip));
+        res.belly_ink = res.belly_ink.clamp(lo_belly, 0.82f32.max(lo_belly));
         res.water_load = res.water_load.clamp(0.18, 0.30);
     } else if p.eq_ignore_ascii_case("dry_feibai")
         || p.eq_ignore_ascii_case("dry")
         || p.eq_ignore_ascii_case("ku")
         || p.eq_ignore_ascii_case("feibai")
     {
-        // V8.0：枯笔靠低含水（0.10..0.20）拉出宣纸干擦飞白，墨色浓度托底 >= 0.52 形成连续“润→浓→中→燥→枯”呼吸感
-        let lo_tip = 0.52f32.max(floor);
-        let lo_belly = 0.44f32.max(belly_fl);
-        res.tip_ink = res.tip_ink.clamp(lo_tip, 0.68f32.max(lo_tip));
-        res.belly_ink = res.belly_ink.clamp(lo_belly, 0.60f32.max(lo_belly));
+        // V11.0 废除“30% 脏灰铅笔线”假枯笔：着墨丝缕保持焦黑实墨（>= 0.78），由低含水（0.10..0.20）+ 纸峰咬合拉出纯净纸白丝缕
+        let lo_tip = 0.78f32.max(floor);
+        let lo_belly = 0.70f32.max(belly_fl);
+        res.tip_ink = res.tip_ink.clamp(lo_tip, 0.92f32.max(lo_tip));
+        res.belly_ink = res.belly_ink.clamp(lo_belly, 0.84f32.max(lo_belly));
         res.water_load = res.water_load.clamp(0.10, 0.20);
     }
 }

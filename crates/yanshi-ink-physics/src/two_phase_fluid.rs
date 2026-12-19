@@ -1455,7 +1455,10 @@ fn step_single_tile(
             }
             // V10.0 CFL 稳定上界：湿墨内部（8 邻域均已湿润 min_nb_w > 0.10 且非剧烈阶跃）强制按压差 0.45 封顶，
             // 无论是否开启 coffee_ring/backrun/gravity（这些效应仅作用于干湿前沿），彻底根除湿墨笔腹内部的指纹/迷宫式数值振荡
-            let is_ink_core = !has_wet_gate && !has_barrier && inp.pigment_mass[idx] > 0.22;
+            let is_ink_core = !has_wet_gate
+                && (!has_barrier || inp.edge_barrier[idx] <= 2)
+                && (inp.pigment_mass[idx] > 0.22
+                    || (params.gravity_strength <= 1e-4 && inp.pigment_mass[idx] > 0.06));
             let max_out = if min_nb_w > 0.10
                 && max_diff < wi * 0.55
                 && (is_ink_core

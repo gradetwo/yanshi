@@ -3109,11 +3109,42 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             }
         }
     } else if let Some(ref_img_path) = args.get("reference_image_path").and_then(Value::as_str) {
-        // V9.0 A6：支持直接传本地原帖图片路径，一步完成「真笔顺 + 原帖墨脊形神吸附」
+        // V11.0 1:1 碑帖对临闭环：Otsu 自动去背 -> 投影切字框（auto_segment_rubbing_boxes）-> 骨架重映射 -> 墨脊+EDT 真实笔宽采样
         if let Ok(bytes) = std::fs::read(ref_img_path) {
             let decoded = yanshi_render::png::decode_png(&bytes)
                 .or_else(|| yanshi_render::decode_jpeg(&bytes));
             if let Some((rw, rh, rgba_buf)) = decoded {
+                if reference_bbox.is_none() && !plan.characters.is_empty() {
+                    let vertical_rtl =
+                        req.layout_mode.as_deref().unwrap_or("vertical_rtl") != "horizontal_ltr";
+                    let seg_boxes = yanshi_ink_physics::hanzi_skeleton::auto_segment_rubbing_boxes(
+                        &rgba_buf,
+                        rw,
+                        rh,
+                        plan.characters.len(),
+                        vertical_rtl,
+                    );
+                    if seg_boxes.len() == plan.characters.len() {
+                        for (ch, &[tx, ty, tw, th]) in
+                            plan.characters.iter_mut().zip(seg_boxes.iter())
+                        {
+                            let [ox, oy, ow, oh] = ch.box_rect;
+                            if ow > 1.0 && oh > 1.0 {
+                                let sx = tw / ow;
+                                let sy = th / oh;
+                                for st in &mut ch.strokes {
+                                    st.brush_size_px =
+                                        (st.brush_size_px * ((sx + sy) * 0.5)).clamp(2.5, 64.0);
+                                    for pt in &mut st.points {
+                                        pt.x = tx + (pt.x - ox) * sx;
+                                        pt.y = ty + (pt.y - oy) * sy;
+                                    }
+                                }
+                                ch.box_rect = [tx, ty, tw, th];
+                            }
+                        }
+                    }
+                }
                 let report = yanshi_ink_physics::hanzi_skeleton::snap_plan_to_ink_ridge(
                     &mut plan,
                     &rgba_buf,

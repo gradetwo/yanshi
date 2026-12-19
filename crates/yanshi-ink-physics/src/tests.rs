@@ -8260,3 +8260,167 @@ fn v100_cfl_smooth_wet_ink_auto_column_wrap_and_sculpted_dian() {
         "湿墨演化后笔腹内部不应出现 CFL 棋盘/迷宫剧烈亮度跳变: max_adj_jump={max_adj_jump:.1}"
     );
 }
+
+#[test]
+fn v11_master_grammar_four_level_balance_edt_and_jet_black_feibai() {
+    use crate::hanzi_skeleton::{
+        auto_segment_rubbing_boxes, compute_ink_edt, extract_ink_energy_otsu, lookup_hanzi_record,
+        plan_calligraphy_strokes, PlanCalligraphyStrokesRequest,
+    };
+    use crate::master_grammar::{
+        classify_fine_strokes, compute_dense_char_width_scale, detect_character_radical,
+        resolve_master_model, solve_character_visual_balance, FineStrokeKind, PRIORITY_40_RADICALS,
+    };
+    use crate::script_topology::lookup_xingshu_allograph_variant;
+
+    // 1. L2 40 核心部首完整覆盖校验
+    assert_eq!(PRIORITY_40_RADICALS.len(), 40);
+    for ch in [
+        '江', '诗', '休', '枫', '打', '和', '明', '月', '墨', '玉', '好', '愁', '道', '寒', '落',
+        '笔', '序', '原', '行', '丝', '秋', '钟', '灯', '山', '碑', '眠', '田', '路', '贤', '风',
+        '欢', '故', '势', '对', '新', '我', '乌', '马', '渔', '霜',
+    ] {
+        assert!(
+            detect_character_radical(ch).is_some(),
+            "expected radical for {ch}"
+        );
+    }
+
+    // 2. L1 + L4 五大名家 + 五体通用美化器 + 雁不双飞
+    for (m, s) in [
+        ("erwang", "xingshu"),
+        ("yan_zhenqing", "kaishu"),
+        ("caoquan", "lishu"),
+        ("mi_fu", "xingshu"),
+        ("wangduo", "xingshu"),
+        ("generic", "zhuanshu"),
+        ("generic", "caoshu"),
+    ] {
+        let model = resolve_master_model(m, s);
+        assert_eq!(model.radical_grammar.rules.len(), 40);
+        assert!(model.balance.min_white_gap_ratio >= 0.45);
+    }
+
+    // 3. L3 繁字防糊黑缩笔 + 视觉重心锁 + 平行布白保护（丰/龍）
+    assert!(compute_dense_char_width_scale(16, 10) < 0.85);
+    assert_eq!(compute_dense_char_width_scale(6, 10), 1.0);
+    let rec = lookup_hanzi_record('丰').expect("丰");
+    let mut strokes = rec.strokes.clone();
+    let coarse: Vec<_> = strokes
+        .iter()
+        .map(|s| crate::hanzi_skeleton::classify_stroke(s))
+        .collect();
+    let fine = classify_fine_strokes(
+        &strokes,
+        &coarse,
+        &rec.comp_slots,
+        rec.structure_kind,
+        strokes.len() - 1,
+        "lishu",
+    );
+    let wave_cnt = fine
+        .iter()
+        .filter(|k| **k == FineStrokeKind::HengLishuWave)
+        .count();
+    assert!(
+        wave_cnt <= 1,
+        "隶书雁不双飞：至多一笔主波横，实测 {wave_cnt}"
+    );
+    let model = resolve_master_model("yan_zhenqing", "kaishu");
+    let dna = crate::hanzi_skeleton::resolve_master_style_dna("kaishu", Some("yan_zhenqing"));
+    let last_idx = strokes.len() - 1;
+    let rep = solve_character_visual_balance(
+        '丰',
+        &mut strokes,
+        &fine,
+        &rec.comp_slots,
+        rec.structure_kind,
+        last_idx,
+        &model,
+        &dna,
+        0.085,
+    );
+    assert!((rep.cog_x - 0.5).abs() < 0.14, "cog_x={}", rep.cog_x);
+
+    // 4. 13 个高频重字多异体覆盖校验
+    for ch in [
+        '之', '不', '以', '也', '为', '而', '于', '其', '年', '山', '水', '风', '月',
+    ] {
+        assert!(
+            lookup_xingshu_allograph_variant(ch, 1).is_some(),
+            "variant 1 for {ch}"
+        );
+        assert!(
+            lookup_xingshu_allograph_variant(ch, 2).is_some(),
+            "variant 2 for {ch}"
+        );
+    }
+
+    // 5. Otsu 去背 + EDT 距离变换 + 自动切字框校验
+    let (w, h) = (80u32, 160u32);
+    let mut rgba = vec![245u8; (w * h * 4) as usize];
+    for p in rgba.chunks_exact_mut(4) {
+        p[3] = 255;
+    }
+    // 绘制上下两个深墨方块模拟双字竖排拓片
+    for y in 15..55 {
+        for x in 20..60 {
+            let o = ((y * w + x) * 4) as usize;
+            rgba[o] = 16;
+            rgba[o + 1] = 14;
+            rgba[o + 2] = 12;
+        }
+    }
+    for y in 95..140 {
+        for x in 20..60 {
+            let o = ((y * w + x) * 4) as usize;
+            rgba[o] = 16;
+            rgba[o + 1] = 14;
+            rgba[o + 2] = 12;
+        }
+    }
+    let (gw, gh, energy, inv) = extract_ink_energy_otsu(&rgba, w, h, 1);
+    assert!(!inv);
+    let edt = compute_ink_edt(&energy, gw, gh, 0.14);
+    let center_edt = edt[35 * gw + 40];
+    assert!(
+        center_edt >= 14.0,
+        "center EDT should measure half-width ~20px, got {center_edt}"
+    );
+    let boxes = auto_segment_rubbing_boxes(&rgba, w, h, 2, true);
+    assert_eq!(boxes.len(), 2);
+    assert!(boxes[0][1] < boxes[1][1]);
+
+    // 6. 计划生成验证：繁字（龍）笔宽显著克制于简字（一）
+    let mut req_s: PlanCalligraphyStrokesRequest = serde_json::from_value(serde_json::json!({
+        "text": "一",
+        "master": "yan_zhenqing",
+        "script": "kaishu",
+        "char_size_px": 200.0
+    }))
+    .unwrap();
+    req_s.canvas_w = 512.0;
+    req_s.canvas_h = 512.0;
+    let p_simple = plan_calligraphy_strokes(&req_s);
+    let mut req_d: PlanCalligraphyStrokesRequest = serde_json::from_value(serde_json::json!({
+        "text": "龍",
+        "master": "yan_zhenqing",
+        "script": "kaishu",
+        "char_size_px": 200.0
+    }))
+    .unwrap();
+    req_d.canvas_w = 512.0;
+    req_d.canvas_h = 512.0;
+    let p_dense = plan_calligraphy_strokes(&req_d);
+    let w_simple = p_simple.characters[0].strokes[0].brush_size_px;
+    let w_dense = p_dense.characters[0]
+        .strokes
+        .iter()
+        .map(|s| s.brush_size_px)
+        .sum::<f32>()
+        / p_dense.characters[0].strokes.len() as f32;
+    assert!(
+        w_dense < w_simple,
+        "dense char width {w_dense} should be smaller than simple {w_simple}"
+    );
+}

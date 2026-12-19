@@ -4590,3 +4590,104 @@ fn v90_import_image_path_and_reference_image_snap() {
     let _ = std::fs::remove_file(&tmp_path);
     let _ = std::fs::remove_dir_all(&tmp_root);
 }
+
+#[test]
+fn v11_reference_image_auto_box_edt_copy_low_l1() {
+    let ref_path = std::env::temp_dir().join("yanshi_v11_e2e_ref.png");
+    let copy_path = std::env::temp_dir().join("yanshi_v11_e2e_copy.png");
+    let bg = json!({"r": 0.957, "g": 0.937, "b": 0.886, "a": 1.0});
+
+    // 1. 生成参考碑帖图（永和九年）
+    let (mut ws1, doc1) = setup_doc(360, 760, bg.clone());
+    let l1_res = call_tool(
+        &mut ws1,
+        &doc1,
+        "create_layer",
+        &json!({"name": "ink", "paper_type": "xuan_semi"}),
+    )
+    .unwrap();
+    let lid1 = l1_res["layer_id"].as_str().unwrap().to_string();
+    let w1 = call_tool(
+        &mut ws1,
+        &doc1,
+        "write_calligraphy",
+        &json!({
+            "layer_id": lid1,
+            "text": "永和九年",
+            "master": "erwang",
+            "script": "xingshu",
+            "layout_mode": "vertical_rtl",
+            "char_size_px": 148.0,
+            "auto_dip": false,
+            "seed": 303
+        }),
+    )
+    .unwrap();
+    assert_eq!(w1["ok"], true, "ref write failed: {w1}");
+    let exp1 = call_tool(
+        &mut ws1,
+        &doc1,
+        "export_png",
+        &json!({"path": ref_path.to_str().unwrap()}),
+    )
+    .unwrap();
+    assert_eq!(exp1["ok"], true);
+
+    // 2. 通过 reference_image_path 执行 1:1 自动切字框 + EDT 笔宽采样对临
+    let (mut ws2, doc2) = setup_doc(360, 760, bg);
+    let l2_res = call_tool(
+        &mut ws2,
+        &doc2,
+        "create_layer",
+        &json!({"name": "ink", "paper_type": "xuan_semi"}),
+    )
+    .unwrap();
+    let lid2 = l2_res["layer_id"].as_str().unwrap().to_string();
+    let w2 = call_tool(
+        &mut ws2,
+        &doc2,
+        "write_calligraphy",
+        &json!({
+            "layer_id": lid2,
+            "text": "永和九年",
+            "master": "erwang",
+            "script": "xingshu",
+            "layout_mode": "vertical_rtl",
+            "char_size_px": 148.0,
+            "reference_image_path": ref_path.to_str().unwrap(),
+            "auto_dip": false,
+            "seed": 303
+        }),
+    )
+    .unwrap();
+    assert_eq!(w2["ok"], true, "copy write failed: {w2}");
+    let exp2 = call_tool(
+        &mut ws2,
+        &doc2,
+        "export_png",
+        &json!({"path": copy_path.to_str().unwrap()}),
+    )
+    .unwrap();
+    assert_eq!(exp2["ok"], true);
+
+    let ba = std::fs::read(&ref_path).unwrap();
+    let bb = std::fs::read(&copy_path).unwrap();
+    let _ = std::fs::remove_file(&ref_path);
+    let _ = std::fs::remove_file(&copy_path);
+    let (wa, ha, ra) = yanshi_render::png::decode_png(&ba).unwrap();
+    let (wb, hb, rb) = yanshi_render::png::decode_png(&bb).unwrap();
+    assert_eq!((wa, ha), (wb, hb));
+    let pixels = (wa as usize) * (ha as usize);
+    let mut sum = 0u64;
+    for i in 0..pixels {
+        let o = i * 4;
+        sum += (ra[o] as i32 - rb[o] as i32).unsigned_abs() as u64;
+        sum += (ra[o + 1] as i32 - rb[o + 1] as i32).unsigned_abs() as u64;
+        sum += (ra[o + 2] as i32 - rb[o + 2] as i32).unsigned_abs() as u64;
+    }
+    let l1 = sum as f64 / (pixels as f64 * 3.0);
+    assert!(
+        l1 < 20.0,
+        "V11 1:1 reference_image_path copy L1 must be < 20.0, got {l1:.2}"
+    );
+}

@@ -1207,6 +1207,9 @@ pub fn rasterize_stroke_buffer(
     let cun_ca_fade = cfg.cun_ca.lateral_fade;
     let cun_ca_fade_str = cfg.cun_ca.lateral_fade_strength.clamp(0.0, 1.0);
     let aged_warmth = cfg.aged_warmth.clamp(0.0, 1.0);
+    let is_calligraphy_mode = cfg.crisp_tip_edge > 0.01
+        || cfg.entry_style != EntryStyle::Default
+        || cfg.exit_style != ExitStyle::Default;
     let has_valid_time_ms = {
         let mut prev_t: Option<f32> = None;
         let mut inc_count = 0usize;
@@ -1303,24 +1306,24 @@ pub fn rasterize_stroke_buffer(
                     0.26 + 0.74 * smoothstep(0.0, (0.45 * l).max(4.0), cur_travel)
                 }
                 EntryStyle::CangFeng => {
-                    // 藏锋逆入顿笔：起笔前 16% 形成圆厚方肩顿笔头并微聚墨量
-                    if stroke_u < 0.16 {
-                        let phase = (stroke_u / 0.16).clamp(0.0, 1.0);
+                    // V11.0 藏锋逆入顿笔：起笔前 15% 形成方润顿肩并微聚墨量，严控膨胀上限杜绝蒜头棒槌
+                    if stroke_u < 0.15 {
+                        let phase = (stroke_u / 0.15).clamp(0.0, 1.0);
                         let press = libm::sinf(phase * core::f32::consts::PI);
-                        callig_square_boost = callig_square_boost.max(0.42 * (1.0 - phase * 0.65));
-                        callig_ink_boost *= 1.0 + 0.12 * press;
-                        0.94 + 0.22 * press
+                        callig_square_boost = callig_square_boost.max(0.56 * (1.0 - phase * 0.60));
+                        callig_ink_boost *= 1.0 + 0.10 * press;
+                        0.92 + 0.11 * press
                     } else {
                         1.0
                     }
                 }
                 EntryStyle::QieFeng => {
-                    // Calligraphy V4.5：45° 切锋斜入（前 15% 扁平斜切刀口，10%~20% 顺滑转入中锋）
-                    if stroke_u < 0.16 {
-                        let phase = (stroke_u / 0.16).clamp(0.0, 1.0);
-                        callig_square_boost = callig_square_boost.max(0.72 * (1.0 - phase * 0.60));
-                        callig_ink_boost *= 1.0 + 0.10 * (1.0 - phase);
-                        0.96 + 0.10 * (1.0 - phase)
+                    // V11.0 刀切方笔入纸：0–14% 弧长生成 35°–48° 锐利斜切直刃棱角，严禁退化成圆头蒜包
+                    if stroke_u < 0.14 {
+                        let phase = (stroke_u / 0.14).clamp(0.0, 1.0);
+                        callig_square_boost = callig_square_boost.max(0.84 * (1.0 - phase * 0.55));
+                        callig_ink_boost *= 1.0 + 0.12 * (1.0 - phase);
+                        0.94 + 0.08 * (1.0 - phase)
                     } else {
                         1.0
                     }
@@ -1870,11 +1873,18 @@ pub fn rasterize_stroke_buffer(
                     water_edge_amp.max((0.48 + 1.15 * pb_c) * fiber_edge_rough.max(0.5));
             }
         }
-        let is_dry_zone =
-            !is_hairline && heavy_split_suppress < 0.75 && (water_load * 0.72 + p * 0.48 < 0.78);
+        let is_dry_zone = if is_calligraphy_mode && !cun_ca_enabled && splay_boost <= 0.30 {
+            !is_hairline && heavy_split_suppress < 0.75 && water_load < 0.34
+        } else {
+            !is_hairline && heavy_split_suppress < 0.75 && (water_load * 0.72 + p * 0.48 < 0.78)
+        };
         let dryness = if is_dry_zone {
-            (((0.78 - (water_load * 0.72 + p * 0.48)) / 0.78).clamp(0.0, 1.0))
-                * (1.0 - 0.92 * heavy_split_suppress)
+            if is_calligraphy_mode && !cun_ca_enabled && splay_boost <= 0.30 {
+                (((0.34 - water_load) / 0.28).clamp(0.0, 1.0)) * (1.0 - 0.70 * heavy_split_suppress)
+            } else {
+                (((0.78 - (water_load * 0.72 + p * 0.48)) / 0.78).clamp(0.0, 1.0))
+                    * (1.0 - 0.92 * heavy_split_suppress)
+            }
         } else {
             0.0
         };
@@ -1963,7 +1973,11 @@ pub fn rasterize_stroke_buffer(
         // V10.0 湿墨表面张力聚锋：饱墨湿笔（water_load > 0.44 且非干枯区/非主动散锋）自然聚合成温润乌亮的实墨，
         // 彻底消除湿笔内部出现指纹/迷宫状空心条纹，仅在干笔、高曲率枯扫或显式散锋时自然拉丝飞白
         let wet_cohesion = if !is_dry_zone && !cun_ca_enabled && splay_boost <= 0.30 {
-            smoothstep(0.44, 0.64, water_load)
+            if is_calligraphy_mode {
+                smoothstep(0.32, 0.48, water_load)
+            } else {
+                smoothstep(0.44, 0.64, water_load)
+            }
         } else {
             0.0
         };
@@ -2131,8 +2145,26 @@ pub fn rasterize_stroke_buffer(
                     continue;
                 }
 
-                let vs = if is_chisel || sym_wash {
+                // V11.0 聚锋水滴/斜切扁锋多边形截面（借鉴 Wong & Ip / MAI Painting Brush 水滴足迹与传统毛笔切锋几何）：
+                // 前端保持锐利聚锋尖角，侧边呈微弧刃面，仅笔腹圆润，根除起收顿笔的蒜头圆球感
+                let vs = if sym_wash {
                     v_n
+                } else if is_chisel {
+                    let denom = if u_n < -0.15 {
+                        (1.0 + 0.34 * (u_n + 0.15)).clamp(0.42, 1.0)
+                    } else {
+                        1.0 + 0.08 * u_n.max(0.0)
+                    };
+                    v_n / denom
+                } else if is_calligraphy_mode {
+                    let apex_taper = 0.72 + 0.20 * chufeng_elong;
+                    let apex_floor = (0.14 - 0.06 * chufeng_elong).max(0.08);
+                    let denom = if u_n < 0.0 {
+                        (1.0 + apex_taper * u_n).clamp(apex_floor, 1.0)
+                    } else {
+                        1.0 + 0.18 * u_n
+                    };
+                    v_n / denom
                 } else {
                     let denom = if u_n < 0.0 {
                         (1.0 + 0.45 * u_n).max(0.35)
@@ -2152,7 +2184,7 @@ pub fn rasterize_stroke_buffer(
                     let e4 = u2 * u2 + vs2 * vs2;
                     let d2 = e2.sqrt();
                     let d4 = e4.sqrt().sqrt();
-                    d2 + (d4 - d2) * (squareness * 0.72)
+                    d2 + (d4 - d2) * (squareness * 0.80)
                 } else {
                     e2.sqrt()
                 };
@@ -2332,20 +2364,20 @@ pub fn rasterize_stroke_buffer(
                     }
                 };
                 if qiefeng_active {
-                    // 45° 切锋直刃斜切面（带细微纸齿，杜绝起笔圆头火腿肠感）
+                    // V11.0 35°–48° 切锋直刃斜切面（锐利棱角 + 细微纸齿，根除起笔圆头）
                     let n_dist = (px as f32 + 0.5 - p0.x) * entry_cut_n[0] + qie_y;
-                    let bite_jitter = paper_h_opt.map_or(0.0, |ph| (ph - 0.5) * 0.9);
-                    let blade_clip = smoothstep(-0.75, 0.75, n_dist + bite_jitter);
+                    let bite_jitter = paper_h_opt.map_or(0.0, |ph| (ph - 0.5) * 0.65);
+                    let blade_clip = smoothstep(-0.55, 0.55, n_dist + bite_jitter);
                     cov *= blade_clip;
                 }
                 if corner_chisel_active {
-                    // 真方折 45° 外肩刀削面：切除圆球外鼓，保留锐利圭角肩峰
+                    // V11.0 真方折外肩刀削面：外侧斜切出锐利折肩，内侧保持干净直角
                     let proj_out = (px as f32 + 0.5 - st.corner_chisel_pos[0])
                         * st.corner_chisel_outer[0]
                         + chisel_y;
-                    let bite_jitter = paper_h_opt.map_or(0.0, |ph| (ph - 0.5) * 0.8);
+                    let bite_jitter = paper_h_opt.map_or(0.0, |ph| (ph - 0.5) * 0.60);
                     let chisel_clip =
-                        smoothstep(r_shoulder + 0.85, r_shoulder - 0.85, proj_out + bite_jitter);
+                        smoothstep(r_shoulder + 0.62, r_shoulder - 0.62, proj_out + bite_jitter);
                     cov *= chisel_clip;
                 }
                 if cov <= 1e-4 {
@@ -2408,7 +2440,12 @@ pub fn rasterize_stroke_buffer(
                     } else {
                         1.0
                     };
-                    let strand = groove_mask * (0.70 + 0.30 * paper_cut) * strand_coh;
+                    let strand = if is_calligraphy_mode && is_dry_zone && !cun_ca_enabled {
+                        // V11.0 宣纸非周期纸峰飞白：以纸纹起伏为主导、减弱等距平行耙子条纹，呈现真实苍润枯笔
+                        (0.38 + 0.62 * groove_mask) * (0.35 + 0.65 * paper_cut) * strand_coh
+                    } else {
+                        groove_mask * (0.70 + 0.30 * paper_cut) * strand_coh
+                    };
                     // V4.8 P1-1 离心飞白内外非对称调制：内侧 30% 保持聚锋实墨，外侧 40% 按离心力渐进拉开丝缕飞白
                     let eff_groove_depth = if cent_drive > 0.12 {
                         let out_coord = lat_n * cent_out_sign;
@@ -2423,9 +2460,19 @@ pub fn rasterize_stroke_buffer(
                         groove_depth
                     };
                     let kept = (1.0 - eff_groove_depth * (1.0 - strand)).clamp(0.0, 1.0);
-                    let cut_thresh = if w_contact < 4.2 { 0.22 } else { 0.34 };
-                    let sharp_kept = if eff_groove_depth > 0.36 && kept < cut_thresh {
-                        0.0
+                    let cut_thresh = if w_contact < 4.2 { 0.24 } else { 0.36 };
+                    // V11.0 锐利黑白飞白（借鉴 MoXi 干擦双值化思想）：
+                    // 低于阈值直接镂空露出纯净纸白，高于阈值拉满至沉黑实墨丝缕，彻底消除“脏海绵 / 灰铅笔排线”
+                    let sharp_kept = if eff_groove_depth > 0.34 {
+                        if kept < cut_thresh {
+                            0.0
+                        } else if is_dry_zone && !sym_wash && !cun_ca_enabled && is_calligraphy_mode
+                        {
+                            let hi = smoothstep(cut_thresh, (cut_thresh + 0.24).min(0.95), kept);
+                            (kept + (1.0 - kept) * hi * 0.78).clamp(0.0, 1.0)
+                        } else {
+                            kept
+                        }
                     } else {
                         kept
                     };
@@ -2435,11 +2482,19 @@ pub fn rasterize_stroke_buffer(
                     }
                 }
 
-                // V9.0 A5：超大字号（size > 36px）涨墨湿笔笔腹径向平滑核，消除内部周期细波纹并保留外缘宣纸咬边
+                // V11.0 真涨墨（zhangmo）双层分离内核：书法饱水实墨芯均匀沉黑（零内部空心灰纹与颗粒杂点），外缘平滑渗出毛细水晕
                 let wide_wet_core = (flat_belly_smooth && dist < 0.78)
+                    || (is_calligraphy_mode
+                        && water_load > 0.62
+                        && !sym_wash
+                        && !is_dry_zone
+                        && dist < 0.78)
                     || (r_base > 18.0 && water_load > 0.62 && !sym_wash && dist < 0.74);
+                if is_calligraphy_mode && wide_wet_core && r_base > 10.0 && !do_split {
+                    cov = cov.max(smoothstep(0.84, 0.56, dist));
+                }
                 let lateral_base = if wide_wet_core {
-                    0.50 + (side_t - 0.50) * 0.18
+                    0.50 + (side_t - 0.50) * 0.10
                 } else {
                     side_t * side_t * (3.0 - 2.0 * side_t)
                 };
@@ -2621,12 +2676,12 @@ pub fn rasterize_stroke_buffer(
             let is_calligraphy_stroke = cfg.crisp_tip_edge > 0.01
                 || cfg.entry_style != EntryStyle::default()
                 || cfg.exit_style != ExitStyle::default();
-            let mut ds = if eff_r_min <= 1.6 {
-                // V8.0：细锋出尾与游丝牵丝亚像素连续微步（≤0.30px），彻底消除撇/提末端点阵虚线
-                0.30
+            let mut ds = if eff_r_min <= 1.8 {
+                // V11.0：细锋出尾与游丝牵丝亚像素连续微步（≤0.24px），彻底消除撇/悬针/提末端点阵虚线
+                0.24
             } else if is_calligraphy_stroke {
-                // V8.0：书法/涨墨大字高重叠平滑步进（≤1.05px），彻底消除鱼鳞状周期圆斑
-                (eff_r_min * 0.14).clamp(0.45, 1.05)
+                // V11.0 连续扫掠包络：步距强制收紧至 <= 0.15 * radius（上限 0.72px），从几何根源消灭 320px 涨墨鱼鳞步进纹
+                (eff_r_min * 0.12).clamp(0.25, 0.72)
             } else if r_a < 3.0 {
                 (r_a * 0.14).clamp(0.35, 1.5)
             } else {
