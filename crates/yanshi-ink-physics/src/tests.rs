@@ -11057,3 +11057,119 @@ fn callig_fit_respects_canonical_stroke_count_order_and_direction() {
         }
     }
 }
+
+#[test]
+fn callig_fit_handles_weathered_broken_strokes_and_corner_specks() {
+    use crate::callig_fit::{fit_calligraphy_plate, FitCalligraphyConfig};
+    use crate::hanzi_skeleton::{plan_calligraphy_strokes, PlanCalligraphyStrokesRequest};
+
+    let w = 160usize;
+    let h = 160usize;
+    let plan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "清".into(),
+        script: "kaishu".into(),
+        master: Some("yanti".into()),
+        canvas_w: w as f32,
+        canvas_h: h as f32,
+        layout_mode: Some("single_char".into()),
+        char_size_px: Some(w as f32 * 0.72),
+        seed: 77,
+        ..Default::default()
+    });
+    let canonical_count = plan.characters[0].strokes.len();
+    let mut ink = vec![0.0f32; w * h];
+    for ch in &plan.characters {
+        for st in &ch.strokes {
+            let r = (st.brush_size_px * 0.45).max(1.8);
+            for pair in st.points.windows(2) {
+                let steps =
+                    ((pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y).ceil() as usize).max(1);
+                for s in 0..=steps {
+                    let t = s as f32 / steps as f32;
+                    let x = pair[0].x + (pair[1].x - pair[0].x) * t;
+                    let y = pair[0].y + (pair[1].y - pair[0].y) * t;
+                    let p = pair[0].pressure + (pair[1].pressure - pair[0].pressure) * t;
+                    let rad = r * (0.45 + 0.55 * p);
+                    let x0 = (x - rad - 1.0).floor().max(0.0) as usize;
+                    let x1 = (x + rad + 1.0).ceil().min((w - 1) as f32) as usize;
+                    let y0 = (y - rad - 1.0).floor().max(0.0) as usize;
+                    let y1 = (y + rad + 1.0).ceil().min((h - 1) as f32) as usize;
+                    for yy in y0..=y1 {
+                        for xx in x0..=x1 {
+                            let d = (xx as f32 - x).hypot(yy as f32 - y);
+                            let v = ((rad + 0.6 - d) / 1.2).clamp(0.0, 1.0);
+                            let idx = yy * w + xx;
+                            if v > ink[idx] {
+                                ink[idx] = v;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 在 2 根长主笔画中段挖去风化断口
+    let mut carved = 0usize;
+    for st in &plan.characters[0].strokes {
+        if st.points.len() >= 4 {
+            let p0 = &st.points[0];
+            let p1 = st.points.last().unwrap();
+            if (p1.x - p0.x).hypot(p1.y - p0.y) >= w as f32 * 0.25 {
+                let mid = &st.points[st.points.len() / 2];
+                let gr = 4.5f32;
+                let x0 = (mid.x - gr).floor().max(0.0) as usize;
+                let x1 = (mid.x + gr).ceil().min((w - 1) as f32) as usize;
+                let y0 = (mid.y - gr).floor().max(0.0) as usize;
+                let y1 = (mid.y + gr).ceil().min((h - 1) as f32) as usize;
+                for yy in y0..=y1 {
+                    for xx in x0..=x1 {
+                        if (xx as f32 - mid.x).hypot(yy as f32 - mid.y) <= gr {
+                            ink[yy * w + xx] = 0.0;
+                        }
+                    }
+                }
+                carved += 1;
+                if carved >= 2 {
+                    break;
+                }
+            }
+        }
+    }
+    // 在四角注入边角石花噪点
+    for &(nx, ny) in &[(10usize, 10usize), (w - 16, h - 16)] {
+        for dy in 0..5 {
+            for dx in 0..5 {
+                ink[(ny + dy) * w + (nx + dx)] = 0.85;
+            }
+        }
+    }
+    let mut rgba = vec![255u8; w * h * 4];
+    for i in 0..(w * h) {
+        let c = (242.0 * (1.0 - ink[i]) + 18.0 * ink[i]).clamp(0.0, 255.0) as u8;
+        rgba[i * 4] = c;
+        rgba[i * 4 + 1] = c;
+        rgba[i * 4 + 2] = c;
+        rgba[i * 4 + 3] = 255;
+    }
+
+    let cfg = FitCalligraphyConfig {
+        script: "kaishu".into(),
+        master_hint: Some("yanti".into()),
+        layout_mode: "single_char".into(),
+        work_size_px: 96,
+        ..Default::default()
+    };
+    let res = fit_calligraphy_plate(&rgba, w as u32, h as u32, "清", &cfg);
+    let fc = &res.characters[0];
+    assert!(
+        fc.strokes.len() <= canonical_count + 1,
+        "weathered kaishu stroke count {} must not exceed canonical {} + 1",
+        fc.strokes.len(),
+        canonical_count
+    );
+    assert!(
+        res.mean_final_iou >= 0.72,
+        "weathered kaishu with corner specks should retain high IoU, got {:.4}",
+        res.mean_final_iou
+    );
+}

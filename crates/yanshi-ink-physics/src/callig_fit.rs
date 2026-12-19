@@ -1575,8 +1575,25 @@ fn rasterize_stroke_surrogate(
     ink_density: f32,
     size: usize,
 ) -> StrokePatch {
+    let mut patch = StrokePatch::default();
+    rasterize_stroke_surrogate_into(st, size_scale, ink_density, size, &mut patch);
+    patch
+}
+
+fn rasterize_stroke_surrogate_into(
+    st: &PlannedStroke,
+    size_scale: f32,
+    ink_density: f32,
+    size: usize,
+    out: &mut StrokePatch,
+) {
+    out.x0 = 0;
+    out.y0 = 0;
+    out.x1 = 0;
+    out.y1 = 0;
+    out.vals.clear();
     if st.points.len() < 2 {
-        return StrokePatch::default();
+        return;
     }
     // 标定有效半径系数（与 InkPhysicsWorld 毛笔直径对齐）
     let base_w = (st.brush_size_px * size_scale).clamp(1.2, 64.0);
@@ -1606,12 +1623,17 @@ fn rasterize_stroke_surrogate(
     let x1 = (max_x.ceil() as isize).clamp(0, size as isize) as usize;
     let y1 = (max_y.ceil() as isize).clamp(0, size as isize) as usize;
     if x0 >= x1 || y0 >= y1 {
-        return StrokePatch::default();
+        return;
     }
 
     let pw = x1 - x0;
     let ph = y1 - y0;
-    let mut vals = vec![0.0f32; pw * ph];
+    out.x0 = x0;
+    out.y0 = y0;
+    out.x1 = x1;
+    out.y1 = y1;
+    out.vals.resize(pw * ph, 0.0f32);
+    let vals = &mut out.vals;
     let density = ink_density.clamp(0.45, 0.98);
 
     for seg in 0..st.points.len() - 1 {
@@ -1659,14 +1681,60 @@ fn rasterize_stroke_surrogate(
             }
         }
     }
+}
 
-    StrokePatch {
-        x0,
-        y0,
-        x1,
-        y1,
-        vals,
+/// 零画布重建的快速整字代理损失评估（复用外部 `canvas` 与 `patch_buf`，用于整体仿射/旋转搜索阶段）。
+fn eval_strokes_surrogate_loss_reuse(
+    field: &TargetField,
+    strokes: &[PlannedStroke],
+    size_scale: f32,
+    ink_density: f32,
+    canvas: &mut [f32],
+    patch_buf: &mut StrokePatch,
+) -> f32 {
+    let ws = field.size;
+    let n = ws * ws;
+    canvas[..n].fill(0.0);
+    for st in strokes {
+        rasterize_stroke_surrogate_into(st, size_scale, ink_density, ws, patch_buf);
+        if patch_buf.is_empty() {
+            continue;
+        }
+        let pw = patch_buf.x1 - patch_buf.x0;
+        for y in patch_buf.y0..patch_buf.y1 {
+            let drow = y * ws;
+            let srow = (y - patch_buf.y0) * pw;
+            for x in patch_buf.x0..patch_buf.x1 {
+                let v = patch_buf.vals[srow + (x - patch_buf.x0)];
+                if v > canvas[drow + x] {
+                    canvas[drow + x] = v;
+                }
+            }
+        }
     }
+    let mut l1 = 0.0f64;
+    let mut inter = 0.0f64;
+    let mut uni = 0.0f64;
+    let mut dpen = 0.0f64;
+    for i in 0..n {
+        let p = canvas[i];
+        let t = field.ink[i];
+        l1 += f64::from((p - t).abs());
+        let pm = ((p - 0.08) / 0.35).clamp(0.0, 1.0);
+        let tm = field.soft_mask[i];
+        inter += f64::from(pm.min(tm));
+        uni += f64::from(pm.max(tm));
+        dpen += f64::from(pm * field.out_dist[i]);
+    }
+    let inv_n = 1.0 / n as f64;
+    let l1_fine = (l1 * inv_n) as f32;
+    let soft_iou = if uni > 1e-3 {
+        (inter / uni) as f32
+    } else {
+        0.0
+    };
+    let dist_term = (dpen * inv_n) as f32;
+    l1_fine * 1.45 + (1.0 - soft_iou) * 0.62 + dist_term * 0.55
 }
 
 /// 增量代理画布：维护各笔画缓存，支持 O(AABB) 精确评估单笔更新后的全局复合损失。
@@ -2963,6 +3031,221 @@ fn reverse_stroke_direction(st: &mut PlannedStroke) {
     std::mem::swap(&mut st.entry_style, &mut st.exit_style);
 }
 
+/// 计算点 `(px, py)` 到折线 `pts` 的最近距离与归一化弧长参数 `t ∈ [0, 1]`。
+fn project_point_to_polyline(px: f32, py: f32, pts: &[PlannedStrokePoint]) -> (f32, f32) {
+    if pts.is_empty() {
+        return (f32::MAX, 0.0);
+    }
+    if pts.len() == 1 {
+        return ((px - pts[0].x).hypot(py - pts[0].y), 0.0);
+    }
+    let mut cum = Vec::with_capacity(pts.len());
+    cum.push(0.0f32);
+    for w in pts.windows(2) {
+        let seg = (w[1].x - w[0].x).hypot(w[1].y - w[0].y);
+        cum.push(cum.last().copied().unwrap_or(0.0) + seg);
+    }
+    let total_len = cum.last().copied().unwrap_or(0.0).max(1e-4);
+    let mut best_d2 = f32::MAX;
+    let mut best_s = 0.0f32;
+    for i in 0..pts.len() - 1 {
+        let ax = pts[i].x;
+        let ay = pts[i].y;
+        let vx = pts[i + 1].x - ax;
+        let vy = pts[i + 1].y - ay;
+        let l2 = vx * vx + vy * vy;
+        let u = if l2 > 1e-6 {
+            (((px - ax) * vx + (py - ay) * vy) / l2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let cx = ax + vx * u;
+        let cy = ay + vy * u;
+        let d2 = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_s = cum[i] + u * l2.sqrt();
+        }
+    }
+    (best_d2.sqrt(), (best_s / total_len).clamp(0.0, 1.0))
+}
+
+/// 合并两段归属同一先验笔画的前后断笔，并在缺口处平滑插值过渡点。
+fn merge_two_broken_segments(
+    first: &PlannedStroke,
+    second: &PlannedStroke,
+    prior: &PlannedStroke,
+) -> PlannedStroke {
+    let mut a = first.clone();
+    let mut b = second.clone();
+    // 统一将两段方向对齐到先验起止方向
+    if prior.points.len() >= 2 {
+        let p0 = &prior.points[0];
+        let p1 = prior.points.last().unwrap();
+        let pdx = p1.x - p0.x;
+        let pdy = p1.y - p0.y;
+        let plen = pdx.hypot(pdy).max(1e-4);
+        for st in [&mut a, &mut b] {
+            if st.points.len() >= 2 {
+                let s0 = &st.points[0];
+                let s1 = st.points.last().unwrap();
+                let sdx = s1.x - s0.x;
+                let sdy = s1.y - s0.y;
+                let slen = sdx.hypot(sdy).max(1e-4);
+                let cos_d = (sdx * pdx + sdy * pdy) / (slen * plen);
+                if cos_d < -0.25 {
+                    reverse_stroke_direction(st);
+                }
+            }
+        }
+    }
+    let a_end = a.points.last().cloned();
+    let b_start = b.points.first().cloned();
+    let mut merged_pts = a.points.clone();
+    if let (Some(ae), Some(bs)) = (a_end, b_start) {
+        let gap = (bs.x - ae.x).hypot(bs.y - ae.y);
+        if gap > 2.0 {
+            let n_bridge = ((gap / 4.5).round() as usize).clamp(1, 4);
+            for k in 1..=n_bridge {
+                let t = k as f32 / (n_bridge + 1) as f32;
+                let mut bp = ae.clone();
+                bp.x = ae.x + (bs.x - ae.x) * t;
+                bp.y = ae.y + (bs.y - ae.y) * t;
+                bp.pressure = (0.5 * (ae.pressure + bs.pressure) * 0.88).clamp(0.18, 0.95);
+                bp.width_scale = match (ae.width_scale, bs.width_scale) {
+                    (Some(wa), Some(wb)) => Some(wa + (wb - wa) * t),
+                    (Some(w), None) | (None, Some(w)) => Some(w),
+                    (None, None) => None,
+                };
+                bp.width_left = None;
+                bp.width_right = None;
+                merged_pts.push(bp);
+            }
+        }
+    }
+    merged_pts.extend(b.points);
+    let mut out = a;
+    out.brush_size_px = 0.5 * (out.brush_size_px + b.brush_size_px);
+    out.exit_style = b.exit_style;
+    out.points = merged_pts;
+    out
+}
+
+/// 先验引导断笔桥接：检测因碑刻风化/残缺被劈成多段、但共轨归属同一规范先验笔画的前后断段，
+/// 在不重叠且缺口合理时合并为连续单笔，避免断笔浪费名额或导致笔画数虚高。
+fn bridge_broken_strokes_by_prior(
+    strokes: &mut Vec<PlannedStroke>,
+    prior_strokes: &[PlannedStroke],
+    script: &str,
+    work_size: f32,
+) -> usize {
+    if script == "caoshu" || prior_strokes.is_empty() || strokes.len() < 2 {
+        return 0;
+    }
+    let dist_thresh = (work_size * 0.085).max(5.5);
+    let max_gap = (work_size * 0.26).max(16.0);
+    let mut merged_count = 0usize;
+
+    loop {
+        // 为当前每笔寻找强共轨先验归属: (prior_idx, t_min, t_max)
+        let mut assigned: Vec<Option<(usize, f32, f32)>> = vec![None; strokes.len()];
+        for (si, st) in strokes.iter().enumerate() {
+            let n = st.points.len();
+            if n < 2 {
+                continue;
+            }
+            let sa = &st.points[0];
+            let sm = &st.points[n / 2];
+            let sb = &st.points[n - 1];
+            let sdx = sb.x - sa.x;
+            let sdy = sb.y - sa.y;
+            let slen = sdx.hypot(sdy);
+            if slen < 2.5 {
+                continue;
+            }
+            let mut best: Option<(usize, f32, f32, f32)> = None;
+            for (pi, pst) in prior_strokes.iter().enumerate() {
+                if pst.points.len() < 2 {
+                    continue;
+                }
+                let pa = &pst.points[0];
+                let pb = pst.points.last().unwrap();
+                let pdx = pb.x - pa.x;
+                let pdy = pb.y - pa.y;
+                let plen = pdx.hypot(pdy);
+                if plen < 4.0 {
+                    continue;
+                }
+                let cos_abs = ((sdx * pdx + sdy * pdy) / (slen * plen)).abs();
+                if cos_abs < 0.78 {
+                    continue;
+                }
+                let (da, ta) = project_point_to_polyline(sa.x, sa.y, &pst.points);
+                let (dm, _tm) = project_point_to_polyline(sm.x, sm.y, &pst.points);
+                let (db, tb) = project_point_to_polyline(sb.x, sb.y, &pst.points);
+                let mean_d = (da + dm + db) / 3.0;
+                if mean_d <= dist_thresh && best.is_none_or(|(_, bd, _, _)| mean_d < bd) {
+                    best = Some((pi, mean_d, ta.min(tb), ta.max(tb)));
+                }
+            }
+            if let Some((pi, _, t0, t1)) = best {
+                assigned[si] = Some((pi, t0, t1));
+            }
+        }
+
+        // 查找同一 prior_idx 上最适合桥接的一对前后断段
+        let mut best_pair: Option<(usize, usize, usize, f32)> = None; // (first_si, second_si, pi, gap)
+        for i in 0..strokes.len() {
+            let Some((pi, a0, a1)) = assigned[i] else {
+                continue;
+            };
+            for (j, slot_j) in assigned.iter().enumerate().skip(i + 1) {
+                let Some((pj, b0, b1)) = *slot_j else {
+                    continue;
+                };
+                if pi != pj {
+                    continue;
+                }
+                let (first, second, f_end_t, s_start_t) = if a0 <= b0 {
+                    (i, j, a1, b0)
+                } else {
+                    (j, i, b1, a0)
+                };
+                // 前后区间基本不重叠（排除两条平行相邻笔画误并）
+                if s_start_t < f_end_t - 0.12 {
+                    continue;
+                }
+                // 计算真实端点最小间距
+                let p_f0 = &strokes[first].points[0];
+                let p_f1 = strokes[first].points.last().unwrap();
+                let p_s0 = &strokes[second].points[0];
+                let p_s1 = strokes[second].points.last().unwrap();
+                let gap = (p_f1.x - p_s0.x)
+                    .hypot(p_f1.y - p_s0.y)
+                    .min((p_f1.x - p_s1.x).hypot(p_f1.y - p_s1.y))
+                    .min((p_f0.x - p_s0.x).hypot(p_f0.y - p_s0.y))
+                    .min((p_f0.x - p_s1.x).hypot(p_f0.y - p_s1.y));
+                if gap <= max_gap && best_pair.is_none_or(|(_, _, _, bg)| gap < bg) {
+                    best_pair = Some((first, second, pi, gap));
+                }
+            }
+        }
+
+        if let Some((first, second, pi, _)) = best_pair {
+            let merged =
+                merge_two_broken_segments(&strokes[first], &strokes[second], &prior_strokes[pi]);
+            let keep = first.min(second);
+            let drop = first.max(second);
+            strokes[keep] = merged;
+            strokes.remove(drop);
+            merged_count += 1;
+        } else {
+            break;
+        }
+    }
+    merged_count
+}
+
 /// 利用标准骨架先验笔顺 + 汉字自然书写习惯（先上后下、先左后右；横左→右、竖上→下、撇捺下行）
 /// 校准拟合笔画的书写方向与先后笔顺，并重排 `stroke_index` 与连续单调 `time_ms`。
 fn canonicalize_stroke_order_and_direction(
@@ -4064,6 +4347,10 @@ fn real_physics_topk_polish(
                     score_shifted_1px(&patches[si], 0, -1),
                 )
             };
+            // 若 ±1px 两方向均显著差于当前基线，说明该轴向已处于局部极小谷底，直接跳过物理渲染
+            if s_pos.min(s_neg) > base_loss + 0.0025 {
+                continue;
+            }
             let dir = if s_pos <= s_neg { 1.0f32 } else { -1.0f32 };
             let (d0, d1) = if !is_y {
                 ((1.4 * dir, 0.0), (0.65 * dir, 0.0))
@@ -4292,17 +4579,92 @@ fn align_strokes_to_target_ink_bbox(
     if strokes.is_empty() || target_ink.len() < size * size || size < 8 {
         return;
     }
+    // 8-邻域连通域过滤：屏蔽碑刻边角石花/孤立小噪点，避免拉偏骨架先验包围盒对齐
+    let mut visited = vec![false; size * size];
+    let mut comps: Vec<(usize, usize, usize, usize, usize, f32, f32)> = Vec::new();
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut total_ink_px = 0usize;
+    let mut sum_x = 0.0f64;
+    let mut sum_y = 0.0f64;
+    for y in 0..size {
+        for x in 0..size {
+            let idx = y * size + x;
+            if target_ink[idx] <= 0.14 || visited[idx] {
+                continue;
+            }
+            visited[idx] = true;
+            stack.clear();
+            stack.push((x, y));
+            let (mut cx0, mut cy0, mut cx1, mut cy1) = (x, y, x, y);
+            let mut area = 0usize;
+            let mut csx = 0.0f32;
+            let mut csy = 0.0f32;
+            while let Some((qx, qy)) = stack.pop() {
+                area += 1;
+                csx += qx as f32;
+                csy += qy as f32;
+                cx0 = cx0.min(qx);
+                cy0 = cy0.min(qy);
+                cx1 = cx1.max(qx);
+                cy1 = cy1.max(qy);
+                let y_lo = qy.saturating_sub(1);
+                let y_hi = (qy + 1).min(size - 1);
+                let x_lo = qx.saturating_sub(1);
+                let x_hi = (qx + 1).min(size - 1);
+                for ny in y_lo..=y_hi {
+                    let row = ny * size;
+                    for nx in x_lo..=x_hi {
+                        let nidx = row + nx;
+                        if !visited[nidx] && target_ink[nidx] > 0.14 {
+                            visited[nidx] = true;
+                            stack.push((nx, ny));
+                        }
+                    }
+                }
+            }
+            total_ink_px += area;
+            sum_x += f64::from(csx);
+            sum_y += f64::from(csy);
+            comps.push((
+                area,
+                cx0,
+                cy0,
+                cx1,
+                cy1,
+                csx / area as f32,
+                csy / area as f32,
+            ));
+        }
+    }
     let mut tx0 = size as f32;
     let mut ty0 = size as f32;
     let mut tx1 = 0.0f32;
     let mut ty1 = 0.0f32;
-    for y in 0..size {
-        for x in 0..size {
-            if target_ink[y * size + x] > 0.14 {
-                tx0 = tx0.min(x as f32);
-                ty0 = ty0.min(y as f32);
-                tx1 = tx1.max(x as f32);
-                ty1 = ty1.max(y as f32);
+    if total_ink_px > 0 {
+        let gcx = (sum_x / total_ink_px as f64) as f32;
+        let gcy = (sum_y / total_ink_px as f64) as f32;
+        let small_thresh = (total_ink_px / 50).clamp(14, 36);
+        let border = (size / 20).max(4);
+        let far_dist = size as f32 * 0.34;
+        for &(area, cx0, cy0, cx1, cy1, mx, my) in &comps {
+            let near_border =
+                cx0 <= border || cy0 <= border || cx1 + border >= size || cy1 + border >= size;
+            let is_far_speck =
+                area <= small_thresh && (near_border || (mx - gcx).hypot(my - gcy) > far_dist);
+            if !is_far_speck {
+                tx0 = tx0.min(cx0 as f32);
+                ty0 = ty0.min(cy0 as f32);
+                tx1 = tx1.max(cx1 as f32);
+                ty1 = ty1.max(cy1 as f32);
+            }
+        }
+        // 若全部被过滤（极端小字），回退全量连通域
+        if tx1 <= tx0 + 4.0 || ty1 <= ty0 + 4.0 {
+            for &(_, cx0, cy0, cx1, cy1, _, _) in &comps {
+                tx0 = tx0.min(cx0 as f32);
+                ty0 = ty0.min(cy0 as f32);
+                tx1 = tx1.max(cx1 as f32);
+                ty1 = ty1.max(cy1 as f32);
             }
         }
     }
@@ -4507,20 +4869,31 @@ fn optimize_single_stroke_incremental(
     let ws = surr.field.size;
     surr.prepare_bg_excluding(si);
 
-    let try_cand = |cand: PlannedStroke,
-                    reg: f32,
-                    min_improve: f32,
-                    cur_st: &mut PlannedStroke,
-                    surr: &mut IncrementalSurrogate<'_>,
-                    iters: &mut usize|
+    let mut patch_scratch = StrokePatch::default();
+    let mut try_cand = |cand: PlannedStroke,
+                        reg: f32,
+                        min_improve: f32,
+                        cur_st: &mut PlannedStroke,
+                        surr: &mut IncrementalSurrogate<'_>,
+                        iters: &mut usize|
      -> bool {
-        let patch = rasterize_stroke_surrogate(&cand, surr.size_scale, surr.ink_density, ws);
+        rasterize_stroke_surrogate_into(
+            &cand,
+            surr.size_scale,
+            surr.ink_density,
+            ws,
+            &mut patch_scratch,
+        );
         let cur_l = surr.current_loss();
-        let (nl, l1, inter, uni, dpen) = surr.eval_patch_delta(si, &patch, reg);
+        let (nl, l1, inter, uni, dpen) = surr.eval_patch_delta(si, &patch_scratch, reg);
         *iters += 1;
         if nl + min_improve < cur_l {
             *cur_st = cand;
-            surr.commit_patch(si, patch, (l1, inter, uni, dpen));
+            std::mem::swap(&mut surr.patches[si], &mut patch_scratch);
+            surr.l1_sum = l1;
+            surr.inter_sum = inter;
+            surr.uni_sum = uni;
+            surr.dist_pen_sum = dpen;
             true
         } else {
             false
@@ -4810,6 +5183,13 @@ pub fn fit_calligraphy_plate(
                 ws,
                 trace_cap,
                 cfg.script == "caoshu",
+            );
+            // 截断前先做先验引导断笔桥接，避免碑刻风化断口浪费笔画名额
+            let _ = bridge_broken_strokes_by_prior(
+                &mut medial,
+                &prior_strokes,
+                &cfg.script,
+                work_size as f32,
             );
             if medial.len() > medial_cap {
                 medial.truncate(medial_cap);
@@ -5128,10 +5508,17 @@ pub fn fit_calligraphy_plate(
         let ink_density = (wc.stats.mean_ink * 1.12).clamp(0.35, 0.96);
         let mut iters = 0usize;
 
-        // 1) 单字整体仿射 + 微旋转对齐（tx, ty, sx, sy, rot_deg，带反向跳过）
-        let mut cur_surr =
-            IncrementalSurrogate::new(field, &cur_strokes, best_mat.size_scale, ink_density);
-        let mut cur_loss = cur_surr.current_loss();
+        // 1) 单字整体仿射 + 微旋转对齐（tx, ty, sx, sy, rot_deg，复用画布零堆分配评估）
+        let mut affine_canvas = vec![0.0f32; ws * ws];
+        let mut affine_patch = StrokePatch::default();
+        let mut cur_loss = eval_strokes_surrogate_loss_reuse(
+            field,
+            &cur_strokes,
+            best_mat.size_scale,
+            ink_density,
+            &mut affine_canvas,
+            &mut affine_patch,
+        );
         let (mut tx, mut ty, mut sx, mut sy, mut rot) = (0.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32);
         for &(st_t, st_s, st_r) in &[
             (6.0f32, 0.12f32, 6.0f32),
@@ -5163,9 +5550,14 @@ pub fn fit_calligraphy_plate(
                         nrot,
                         work_size as f32,
                     );
-                    let s_cand =
-                        IncrementalSurrogate::new(field, &cand, best_mat.size_scale, ink_density);
-                    let nl = s_cand.current_loss();
+                    let nl = eval_strokes_surrogate_loss_reuse(
+                        field,
+                        &cand,
+                        best_mat.size_scale,
+                        ink_density,
+                        &mut affine_canvas,
+                        &mut affine_patch,
+                    );
                     iters += 1;
                     if nl + 1.5e-4 < cur_loss {
                         tx += dtx * sign;
@@ -5174,7 +5566,6 @@ pub fn fit_calligraphy_plate(
                         sy = nsy;
                         rot = nrot;
                         cur_strokes = cand;
-                        cur_surr = s_cand;
                         cur_loss = nl;
                         if sign > 0.0 {
                             imp_pos = true;
@@ -5183,6 +5574,8 @@ pub fn fit_calligraphy_plate(
                 }
             }
         }
+        let mut cur_surr =
+            IncrementalSurrogate::new(field, &cur_strokes, best_mat.size_scale, ink_density);
 
         // 2) 逐笔增量全自由度精修（刚性平移 + 旋转 + 笔宽 + 端头延伸 + 7 节点样条）
         let passes = cfg.inner_passes.clamp(2, 5);
@@ -5240,9 +5633,34 @@ pub fn fit_calligraphy_plate(
                     extra_budget,
                     cfg.script == "caoshu",
                 );
+                // 计算当前主字形包围盒，过滤边角孤立石花噪点，避免补出虚假碎笔
+                let (mut gx0, mut gy0, mut gx1, mut gy1) = (ws as f32, ws as f32, 0.0f32, 0.0f32);
+                for st in &cur_strokes {
+                    for pt in &st.points {
+                        gx0 = gx0.min(pt.x);
+                        gy0 = gy0.min(pt.y);
+                        gx1 = gx1.max(pt.x);
+                        gy1 = gy1.max(pt.y);
+                    }
+                }
+                let margin_out = (work_size as f32 * 0.08).max(6.0);
                 for mut est in extra {
                     if cur_strokes.len() >= max_allowed_strokes {
                         break;
+                    }
+                    if est.points.len() >= 2 && gx1 > gx0 {
+                        let p0 = &est.points[0];
+                        let p1 = est.points.last().unwrap();
+                        let span = (p1.x - p0.x).hypot(p1.y - p0.y);
+                        let outside_all = est.points.iter().all(|pt| {
+                            pt.x < gx0 - margin_out
+                                || pt.x > gx1 + margin_out
+                                || pt.y < gy0 - margin_out
+                                || pt.y > gy1 + margin_out
+                        });
+                        if outside_all && span < work_size as f32 * 0.14 {
+                            continue;
+                        }
                     }
                     // 按当前 size_scale 反缩放以保持统一坐标系
                     est.brush_size_px =
@@ -5292,6 +5710,31 @@ pub fn fit_calligraphy_plate(
                 work_size as f32,
                 false,
             );
+        }
+
+        // 若残差补笔或中轴提取后仍存在归属同一先验的断笔，在零显著回退保护下桥接合并
+        if cfg.script != "caoshu" && !wc.prior_strokes.is_empty() && cur_strokes.len() >= 2 {
+            let mut bridged = cur_strokes.clone();
+            let merged_n = bridge_broken_strokes_by_prior(
+                &mut bridged,
+                &wc.prior_strokes,
+                &cfg.script,
+                work_size as f32,
+            );
+            if merged_n > 0 {
+                let before_l = cur_surr.current_loss();
+                let after_l = eval_strokes_surrogate_loss_reuse(
+                    field,
+                    &bridged,
+                    best_mat.size_scale,
+                    ink_density,
+                    &mut affine_canvas,
+                    &mut affine_patch,
+                );
+                if after_l <= before_l + 0.008 {
+                    cur_strokes = bridged;
+                }
+            }
         }
 
         // 依据先验笔顺与汉字自然书写习惯（先上后下、先左后右；横左→右、竖上→下）校准笔顺、运笔方向与单调时间戳
@@ -5811,4 +6254,76 @@ pub fn render_fit_comparison_sheet(res: &FitPlateResult) -> (u32, u32, Vec<u8>) 
     }
 
     (out_w as u32, out_h as u32, rgba)
+}
+
+#[cfg(test)]
+mod broken_bridge_tests {
+    use super::*;
+
+    fn mk_pt(x: f32, y: f32, t: f32) -> PlannedStrokePoint {
+        PlannedStrokePoint {
+            x,
+            y,
+            z: 0.0,
+            pressure: 0.72,
+            speed_px_s: 120.0,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            dwell_ms: 0.0,
+            time_ms: t,
+            roll_deg: 0.0,
+            width_scale: None,
+            width_left: None,
+            width_right: None,
+            nib_angle_deg: None,
+            nib_ar: None,
+            tilt_angle_deg: None,
+        }
+    }
+
+    fn mk_stroke(pts: Vec<PlannedStrokePoint>) -> PlannedStroke {
+        let mut st = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+            text: "一".into(),
+            script: "kaishu".into(),
+            canvas_w: 128.0,
+            canvas_h: 128.0,
+            layout_mode: Some("single_char".into()),
+            char_size_px: Some(92.0),
+            ..Default::default()
+        })
+        .characters[0]
+            .strokes[0]
+            .clone();
+        st.brush_size_px = 8.0;
+        st.points = pts;
+        st
+    }
+
+    #[test]
+    fn bridge_broken_strokes_merges_split_segments_on_same_prior() {
+        let prior = vec![mk_stroke(vec![
+            mk_pt(20.0, 64.0, 0.0),
+            mk_pt(64.0, 64.0, 20.0),
+            mk_pt(108.0, 64.0, 40.0),
+        ])];
+        // 模拟风化断口把一根横画劈成左右两段（右段还带反向）
+        let mut strokes = vec![
+            mk_stroke(vec![
+                mk_pt(22.0, 63.5, 0.0),
+                mk_pt(40.0, 64.2, 10.0),
+                mk_pt(54.0, 64.0, 20.0),
+            ]),
+            mk_stroke(vec![
+                mk_pt(106.0, 64.3, 30.0),
+                mk_pt(88.0, 63.8, 40.0),
+                mk_pt(70.0, 64.1, 50.0),
+            ]),
+        ];
+        let merged = bridge_broken_strokes_by_prior(&mut strokes, &prior, "kaishu", 128.0);
+        assert_eq!(merged, 1, "expected 1 broken-stroke merge");
+        assert_eq!(strokes.len(), 1, "two split halves should become 1 stroke");
+        let pts = &strokes[0].points;
+        assert!(pts.first().unwrap().x < 30.0);
+        assert!(pts.last().unwrap().x > 100.0);
+    }
 }
