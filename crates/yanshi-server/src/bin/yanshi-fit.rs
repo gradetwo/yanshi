@@ -433,8 +433,9 @@ fn main() {
     );
     for ch in &res.characters {
         println!(
-            "  字[{}] crop=({},{},{}x{}) | loss: {:.4} -> {:.4} -> {:.4} | IoU: {:.3} -> {:.3} | L1: {:.4} -> {:.4} | strokes={} | iters={}",
+            "  字[{}] ({}) crop=({},{},{}x{}) | loss: {:.4} -> {:.4} -> {:.4} | IoU: {:.3} -> {:.3} | L1: {:.4} -> {:.4} | strokes={} | iters={}",
             ch.ch,
+            ch.topology_source,
             ch.crop_box.x,
             ch.crop_box.y,
             ch.crop_box.w,

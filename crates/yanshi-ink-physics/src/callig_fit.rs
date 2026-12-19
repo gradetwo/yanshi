@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::bristle3d::{CornerStyle, EdgeMode, EntryStyle, ExitStyle, TipSide};
 use crate::hanzi_skeleton::{
-    plan_calligraphy_strokes, resolve_master_style_dna, snap_plan_to_ink_ridge, MasterStyleDNA,
-    MaterialRig, PlanCalligraphyStrokesRequest, PlannedStroke, StrokeKind,
+    plan_calligraphy_strokes, resolve_master_style_dna, snap_plan_to_ink_ridge, ConnectionStyle,
+    MasterStyleDNA, MaterialRig, PlanCalligraphyStrokesRequest, PlannedStroke, PlannedStrokePoint,
+    StrokeKind,
 };
 use crate::tile_field::PixelRect;
 use crate::xuan_substrate::XuanPaperKind;
@@ -135,6 +136,8 @@ pub struct FitLossMetrics {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FittedCharResult {
     pub ch: String,
+    /// 拓扑先验来源：`"skeleton_prior"`（标准汉字骨架）或 `"ink_medial_axis"`（墨迹中轴细化追踪，用于狂草/异体）
+    pub topology_source: String,
     pub crop_box: CharCropBox,
     pub target_stats: InkImageStats,
     pub warm_start_metrics: FitLossMetrics,
@@ -844,6 +847,358 @@ pub fn evaluate_fit_loss(
     }
 }
 
+/// 外环材料搜索专用损失：在骨架尚未逐笔精修前，优先用 Soft IoU + 墨迹覆盖率 + 均值墨浓解耦笔宽与墨色，
+/// 避免未对齐笔画在细尺度 L1 下把整帖笔宽压瘦、墨色压淡。
+fn evaluate_outer_material_loss(
+    pred: &[f32],
+    target: &[f32],
+    target_stats: InkImageStats,
+    size: usize,
+) -> f32 {
+    let m = evaluate_fit_loss(pred, target, target_stats, size, 0.0);
+    let pred_stats = compute_ink_image_stats(pred, size);
+    let cov_diff = (pred_stats.coverage_ratio - target_stats.coverage_ratio).abs();
+    let ink_diff = (pred_stats.mean_ink - target_stats.mean_ink).abs();
+    (1.0 - m.soft_iou) * 0.65
+        + cov_diff * 0.55
+        + ink_diff * 0.45
+        + m.l1_coarse * 0.65
+        + m.l1_fine * 0.45
+        + m.halo_diff * 0.08
+}
+
+/// Zhang-Suen 细化 + 局部距离变换（EDT）中轴笔画追踪：
+/// 面向狂草连笔（如怀素《苦笋帖》）及碑刻异体字，当标准骨架先验拓扑失配时，
+/// 直接从墨迹连续吸光度图提取 1px 中轴路径并将局部笔画半径反演为压感与笔宽曲线。
+fn extract_strokes_from_ink_skeleton(target_ink: &[f32], size: usize) -> Vec<PlannedStroke> {
+    let n = size * size;
+    if size < 16 || target_ink.len() < n {
+        return Vec::new();
+    }
+
+    let mut active_vals: Vec<f32> = target_ink.iter().copied().filter(|&v| v > 0.08).collect();
+    if active_vals.len() < 16 {
+        return Vec::new();
+    }
+    active_vals.sort_by(|a, b| a.total_cmp(b));
+    let p90 = active_vals[((active_vals.len() * 90) / 100).min(active_vals.len() - 1)];
+    let thresh = (p90 * 0.30).clamp(0.16, 0.42);
+
+    let mut mask = vec![0u8; n];
+    for (slot, &val) in mask.iter_mut().zip(target_ink.iter().take(n)) {
+        if val >= thresh {
+            *slot = 1;
+        }
+    }
+    let mut closed = mask.clone();
+    for y in 1..size - 1 {
+        for x in 1..size - 1 {
+            if mask[y * size + x] == 0 {
+                let mut hit = 0u8;
+                for dy in -1isize..=1 {
+                    for dx in -1isize..=1 {
+                        if mask[((y as isize + dy) as usize) * size + (x as isize + dx) as usize]
+                            != 0
+                        {
+                            hit += 1;
+                        }
+                    }
+                }
+                if hit >= 5 {
+                    closed[y * size + x] = 1;
+                }
+            }
+        }
+    }
+
+    let mut dist = vec![0.0f32; n];
+    for (d, &m) in dist.iter_mut().zip(closed.iter()) {
+        *d = if m != 0 { 999.0 } else { 0.0 };
+    }
+    for y in 1..size - 1 {
+        for x in 1..size - 1 {
+            let idx = y * size + x;
+            if dist[idx] > 0.0 {
+                let mut d = dist[idx];
+                d = d.min(dist[idx - 1] + 1.0);
+                d = d.min(dist[idx - size] + 1.0);
+                d = d.min(dist[idx - size - 1] + 1.414);
+                d = d.min(dist[idx - size + 1] + 1.414);
+                dist[idx] = d;
+            }
+        }
+    }
+    for y in (1..size - 1).rev() {
+        for x in (1..size - 1).rev() {
+            let idx = y * size + x;
+            if dist[idx] > 0.0 {
+                let mut d = dist[idx];
+                d = d.min(dist[idx + 1] + 1.0);
+                d = d.min(dist[idx + size] + 1.0);
+                d = d.min(dist[idx + size + 1] + 1.414);
+                d = d.min(dist[idx + size - 1] + 1.414);
+                dist[idx] = d.min(24.0);
+            }
+        }
+    }
+
+    let mut skel = closed;
+    let mut to_del = Vec::new();
+    for _iter in 0..36 {
+        let mut changed = false;
+        for step in 0..2 {
+            to_del.clear();
+            for y in 1..size - 1 {
+                for x in 1..size - 1 {
+                    let idx = y * size + x;
+                    if skel[idx] == 0 {
+                        continue;
+                    }
+                    let p2 = skel[(y - 1) * size + x];
+                    let p3 = skel[(y - 1) * size + x + 1];
+                    let p4 = skel[y * size + x + 1];
+                    let p5 = skel[(y + 1) * size + x + 1];
+                    let p6 = skel[(y + 1) * size + x];
+                    let p7 = skel[(y + 1) * size + x - 1];
+                    let p8 = skel[y * size + x - 1];
+                    let p9 = skel[(y - 1) * size + x - 1];
+                    let b = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9;
+                    if !(2..=6).contains(&b) {
+                        continue;
+                    }
+                    let ring = [p2, p3, p4, p5, p6, p7, p8, p9, p2];
+                    let mut a = 0u8;
+                    for k in 0..8 {
+                        if ring[k] == 0 && ring[k + 1] == 1 {
+                            a += 1;
+                        }
+                    }
+                    if a != 1 {
+                        continue;
+                    }
+                    let cond = if step == 0 {
+                        p2 * p4 * p6 == 0 && p4 * p6 * p8 == 0
+                    } else {
+                        p2 * p4 * p8 == 0 && p2 * p6 * p8 == 0
+                    };
+                    if cond {
+                        to_del.push(idx);
+                    }
+                }
+            }
+            if !to_del.is_empty() {
+                changed = true;
+                for &idx in &to_del {
+                    skel[idx] = 0;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let nbrs: [(isize, isize); 8] = [
+        (1, 0),
+        (1, 1),
+        (0, 1),
+        (-1, 1),
+        (-1, 0),
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+    ];
+    let degree = |x: usize, y: usize, grid: &[u8]| -> usize {
+        let mut d = 0usize;
+        for &(dx, dy) in &nbrs {
+            let nx = x as isize + dx;
+            let ny = y as isize + dy;
+            if nx >= 0
+                && ny >= 0
+                && (nx as usize) < size
+                && (ny as usize) < size
+                && grid[(ny as usize) * size + (nx as usize)] != 0
+            {
+                d += 1;
+            }
+        }
+        d
+    };
+
+    let mut endpoints = Vec::new();
+    let mut others = Vec::new();
+    for y in 1..size - 1 {
+        for x in 1..size - 1 {
+            if skel[y * size + x] != 0 {
+                if degree(x, y, &skel) == 1 {
+                    endpoints.push((x, y));
+                } else {
+                    others.push((x, y));
+                }
+            }
+        }
+    }
+    endpoints.sort_by_key(|&(x, y)| (y, x));
+    others.sort_by_key(|&(x, y)| (y, x));
+
+    let mut visited = vec![false; n];
+    let mut raw_paths: Vec<Vec<(f32, f32, f32)>> = Vec::new();
+
+    for &(sx, sy) in endpoints.iter().chain(others.iter()) {
+        if visited[sy * size + sx] {
+            continue;
+        }
+        let mut path: Vec<(f32, f32, f32)> = Vec::new();
+        let mut cx = sx;
+        let mut cy = sy;
+        let mut prev_dir: Option<(f32, f32)> = None;
+        loop {
+            let idx = cy * size + cx;
+            visited[idx] = true;
+            path.push((cx as f32 + 0.5, cy as f32 + 0.5, dist[idx].max(1.0)));
+
+            let mut best: Option<(usize, usize, f32)> = None;
+            for &(dx, dy) in &nbrs {
+                let nx = cx as isize + dx;
+                let ny = cy as isize + dy;
+                if nx < 0 || ny < 0 || (nx as usize) >= size || (ny as usize) >= size {
+                    continue;
+                }
+                let ux = nx as usize;
+                let uy = ny as usize;
+                let nidx = uy * size + ux;
+                if skel[nidx] == 0 || visited[nidx] {
+                    continue;
+                }
+                let len = ((dx * dx + dy * dy) as f32).sqrt();
+                let ux_d = dx as f32 / len;
+                let uy_d = dy as f32 / len;
+                let score = if let Some((px, py)) = prev_dir {
+                    px * ux_d + py * uy_d + dist[nidx] * 0.02
+                } else {
+                    dist[nidx] * 0.05
+                };
+                if best.is_none_or(|b| score > b.2) {
+                    best = Some((ux, uy, score));
+                }
+            }
+            if let Some((nx, ny, _)) = best {
+                let dx = nx as f32 - cx as f32;
+                let dy = ny as f32 - cy as f32;
+                let len = (dx * dx + dy * dy).sqrt().max(1e-4);
+                prev_dir = Some((dx / len, dy / len));
+                cx = nx;
+                cy = ny;
+            } else {
+                break;
+            }
+        }
+        if path.len() >= 4 {
+            raw_paths.push(path);
+        }
+    }
+
+    if raw_paths.is_empty() {
+        return Vec::new();
+    }
+
+    raw_paths.sort_by(|a, b| {
+        let sa: f32 = a.iter().map(|p| p.2).sum();
+        let sb: f32 = b.iter().map(|p| p.2).sum();
+        sb.total_cmp(&sa)
+    });
+    raw_paths.truncate(16);
+    raw_paths.sort_by(|a, b| {
+        let ay = a[0].1;
+        let by = b[0].1;
+        ((ay / 16.0).floor() as i32, a[0].0 as i32)
+            .cmp(&((by / 16.0).floor() as i32, b[0].0 as i32))
+    });
+
+    let mut strokes = Vec::with_capacity(raw_paths.len());
+    let mut time_ms = 0.0f32;
+    for (si, raw) in raw_paths.iter().enumerate() {
+        let mut sm = raw.clone();
+        for i in 1..raw.len() - 1 {
+            sm[i].0 = 0.25 * raw[i - 1].0 + 0.5 * raw[i].0 + 0.25 * raw[i + 1].0;
+            sm[i].1 = 0.25 * raw[i - 1].1 + 0.5 * raw[i].1 + 0.25 * raw[i + 1].1;
+            sm[i].2 = 0.25 * raw[i - 1].2 + 0.5 * raw[i].2 + 0.25 * raw[i + 1].2;
+        }
+        let target_pts = (sm.len() / 3).clamp(6, 22);
+        let mut widths: Vec<f32> = sm.iter().map(|p| p.2 * 2.1).collect();
+        widths.sort_by(|a, b| a.total_cmp(b));
+        let base_brush = widths[((widths.len() * 75) / 100).min(widths.len() - 1)].clamp(3.2, 26.0);
+
+        let mut pts = Vec::with_capacity(target_pts);
+        let start_t = time_ms;
+        for k in 0..target_pts {
+            let u = k as f32 / (target_pts - 1).max(1) as f32;
+            let fidx = u * (sm.len() - 1) as f32;
+            let i0 = (fidx.floor() as usize).min(sm.len() - 1);
+            let i1 = (i0 + 1).min(sm.len() - 1);
+            let frac = fidx - i0 as f32;
+            let x = sm[i0].0 * (1.0 - frac) + sm[i1].0 * frac;
+            let y = sm[i0].1 * (1.0 - frac) + sm[i1].1 * frac;
+            let r = sm[i0].2 * (1.0 - frac) + sm[i1].2 * frac;
+            let local_w = (r * 2.1).clamp(1.6, 36.0);
+            let pressure = (local_w / base_brush).clamp(0.22, 1.0);
+            let speed = (380.0 * (1.15 - pressure * 0.55)).clamp(90.0, 520.0);
+            let dwell = if k == 0 || k + 1 == target_pts {
+                35.0 * pressure
+            } else {
+                8.0 * pressure
+            };
+            if k > 0 {
+                let prev: &PlannedStrokePoint = &pts[k - 1];
+                let seg = ((x - prev.x).powi(2) + (y - prev.y).powi(2)).sqrt();
+                time_ms += (seg / speed) * 1000.0 + dwell;
+            }
+            let roll = if k > 0 {
+                let prev: &PlannedStrokePoint = &pts[k - 1];
+                ((y - prev.y).atan2(x - prev.x).to_degrees() * 0.25).clamp(-45.0, 45.0)
+            } else {
+                0.0
+            };
+            pts.push(PlannedStrokePoint {
+                x,
+                y,
+                z: (1.0 - pressure).clamp(0.05, 0.85),
+                pressure,
+                tilt_x: 0.0,
+                tilt_y: 0.0,
+                roll_deg: roll,
+                speed_px_s: speed,
+                dwell_ms: dwell,
+                time_ms,
+                width_scale: Some((local_w / base_brush).clamp(0.32, 1.48)),
+            });
+        }
+        let dur = (time_ms - start_t).max(20.0);
+        time_ms += 25.0;
+        strokes.push(PlannedStroke {
+            stroke_index: si,
+            kind: StrokeKind::Heng,
+            is_primary: si == 0,
+            component_slot: 255,
+            entry_style: "lufeng".into(),
+            exit_style: "chufeng".into(),
+            edge_mode: "mixed".into(),
+            corner_style: "round".into(),
+            brush_size_px: base_brush,
+            qiansi_from_prev: si > 0,
+            duration_ms: dur,
+            recommended_pressure_curve: "medial_axis_edt".into(),
+            recommended_speed_curve: "fluid_cursive".into(),
+            points: pts,
+            airborne_to_next: Vec::new(),
+            qiansi_bridge_from_prev: Vec::new(),
+            connection_style: ConnectionStyle::Flowing,
+            key_actions: Vec::new(),
+        });
+    }
+    strokes
+}
+
 /// 对单笔应用 5 节点平滑残差形变（`dx[5], dy[5], press_mul[5]`）。
 fn apply_stroke_knot_delta(
     base: &PlannedStroke,
@@ -1010,15 +1365,17 @@ pub fn fit_calligraphy_plate(
         }
     }
 
-    // 阶段 2：单字骨架先验 + EDT 墨脊热启动
+    // 阶段 2：单字骨架先验 + EDT 墨脊热启动（狂草或低重合异体自动择优切换至墨迹中轴追踪拓扑）
     struct WarmChar {
         ch: char,
+        topology_source: String,
         crop: CharCropBox,
         target_ink: Vec<f32>,
         stats: InkImageStats,
         strokes: Vec<PlannedStroke>,
     }
 
+    let probe_mat = FittedMaterialParams::default();
     let warm_chars: Vec<WarmChar> = chars
         .iter()
         .enumerate()
@@ -1045,10 +1402,35 @@ pub fn fit_calligraphy_plate(
                 .next()
                 .map(|c| c.strokes)
                 .unwrap_or_default();
-            // 根据目标墨迹包围盒与骨架包围盒做解析仿射对齐，消除书体宽高比与字框缩放偏差
             align_strokes_to_target_ink_bbox(&mut strokes, &target_ink, ws);
+            let mut topology_source = "skeleton_prior".to_string();
+
+            // 狂草书体或标准骨架初始重合度过低时，引入墨迹中轴细化追踪候选，双拓扑择优
+            let prior_ink =
+                render_strokes_to_ink_map(&strokes, &probe_mat, work_size, cfg.seed + idx as u64);
+            let prior_m = evaluate_fit_loss(&prior_ink, &target_ink, stats, ws, 0.0);
+            if cfg.script == "caoshu" || prior_m.soft_iou < 0.24 || strokes.is_empty() {
+                let medial = extract_strokes_from_ink_skeleton(&target_ink, ws);
+                if !medial.is_empty() {
+                    let med_ink = render_strokes_to_ink_map(
+                        &medial,
+                        &probe_mat,
+                        work_size,
+                        cfg.seed + idx as u64,
+                    );
+                    let med_m = evaluate_fit_loss(&med_ink, &target_ink, stats, ws, 0.0);
+                    if med_m.soft_iou > prior_m.soft_iou + 0.04
+                        || med_m.total_loss + 0.02 < prior_m.total_loss
+                    {
+                        strokes = medial;
+                        topology_source = "ink_medial_axis".to_string();
+                    }
+                }
+            }
+
             WarmChar {
                 ch,
+                topology_source,
                 crop,
                 target_ink,
                 stats,
@@ -1142,7 +1524,7 @@ pub fn fit_calligraphy_plate(
         for &si in &sample_indices {
             let wc = &warm_chars[si];
             let ink = render_strokes_to_ink_map(&wc.strokes, cand, work_size, cfg.seed + si as u64);
-            s += evaluate_fit_loss(&ink, &wc.target_ink, wc.stats, ws, 0.0).total_loss;
+            s += evaluate_outer_material_loss(&ink, &wc.target_ink, wc.stats, ws);
         }
         s / sample_indices.len().max(1) as f32
     };
@@ -1260,7 +1642,49 @@ pub fn fit_calligraphy_plate(
             }
         }
 
-        // 2) 逐笔 5 节点 B 样条残差精修（先整笔平动/力度，再起/中/收三关键节点）
+        // 1.5) 逐笔刚性平动 + 单笔笔宽倍率校准（优先把偏位偏旁如氵/口/月整体滑入墨脊，再做弯曲形变）
+        {
+            let n_st = cur_strokes.len();
+            for si in 0..n_st {
+                for &shift in &[7.0f32, 3.0f32] {
+                    for &(sdx, sdy) in
+                        &[(shift, 0.0f32), (-shift, 0.0), (0.0, shift), (0.0, -shift)]
+                    {
+                        let saved = cur_strokes[si].clone();
+                        for pt in &mut cur_strokes[si].points {
+                            pt.x = (pt.x + sdx).clamp(1.0, work_size as f32 - 2.0);
+                            pt.y = (pt.y + sdy).clamp(1.0, work_size as f32 - 2.0);
+                        }
+                        let ink =
+                            render_strokes_to_ink_map(&cur_strokes, &best_mat, work_size, seed);
+                        let m = evaluate_fit_loss(&ink, &wc.target_ink, wc.stats, ws, 0.0005);
+                        iters += 1;
+                        if m.total_loss + 2e-4 < cur_metrics.total_loss {
+                            cur_ink = ink;
+                            cur_metrics = m;
+                        } else {
+                            cur_strokes[si] = saved;
+                        }
+                    }
+                }
+                for &wmul in &[1.22f32, 0.82f32] {
+                    let saved = cur_strokes[si].clone();
+                    cur_strokes[si].brush_size_px =
+                        (cur_strokes[si].brush_size_px * wmul).clamp(1.4, 56.0);
+                    let ink = render_strokes_to_ink_map(&cur_strokes, &best_mat, work_size, seed);
+                    let m = evaluate_fit_loss(&ink, &wc.target_ink, wc.stats, ws, 0.0004);
+                    iters += 1;
+                    if m.total_loss + 2e-4 < cur_metrics.total_loss {
+                        cur_ink = ink;
+                        cur_metrics = m;
+                    } else {
+                        cur_strokes[si] = saved;
+                    }
+                }
+            }
+        }
+
+        // 2) 逐笔 5 节点 B 样条残差精修（先起/中/收三关键节点，后续细调 5 节点）
         let passes = cfg.inner_passes.clamp(1, 5);
         for pass in 0..passes {
             let decay = 0.52f32.powi(pass as i32);
@@ -1315,6 +1739,7 @@ pub fn fit_calligraphy_plate(
 
         FittedCharResult {
             ch: wc.ch.to_string(),
+            topology_source: wc.topology_source.clone(),
             crop_box: wc.crop,
             target_stats: wc.stats,
             warm_start_metrics: warm_metrics,
@@ -1339,6 +1764,56 @@ pub fn fit_calligraphy_plate(
     #[cfg(not(feature = "parallel"))]
     let fitted_chars: Vec<FittedCharResult> =
         warm_chars.iter().enumerate().map(fit_one_char).collect();
+
+    let mut fitted_chars = fitted_chars;
+
+    // 阶段 3c：对齐后材料复校（在已精准对齐的轨迹上微调 size_scale / tip_ink / water_load，进一步贴合真迹粗细与墨色）
+    let mut aligned_loss: f32 = fitted_chars
+        .iter()
+        .map(|c| c.final_metrics.total_loss)
+        .sum::<f32>()
+        / fitted_chars.len().max(1) as f32;
+    let eval_aligned_mat = |chars_ref: &[FittedCharResult],
+                            cand: &FittedMaterialParams|
+     -> (f32, Vec<(Vec<f32>, FitLossMetrics)>) {
+        let mut renders = Vec::with_capacity(chars_ref.len());
+        let mut s = 0.0f32;
+        for (idx, fc) in chars_ref.iter().enumerate() {
+            let ink =
+                render_strokes_to_ink_map(&fc.strokes, cand, work_size, cfg.seed + idx as u64);
+            let m = evaluate_fit_loss(&ink, &fc.target_work_ink, fc.target_stats, ws, 0.0);
+            s += m.total_loss;
+            renders.push((ink, m));
+        }
+        (s / chars_ref.len().max(1) as f32, renders)
+    };
+    let polish_deltas: &[(f32, f32, f32)] = &[
+        (0.14, 0.0, 0.0),
+        (-0.14, 0.0, 0.0),
+        (0.06, 0.0, 0.0),
+        (-0.06, 0.0, 0.0),
+        (0.0, 0.10, 0.0),
+        (0.0, -0.10, 0.0),
+        (0.0, 0.0, 0.10),
+        (0.0, 0.0, -0.10),
+    ];
+    for &(ds, dt, dw) in polish_deltas {
+        let mut cand = best_mat.clone();
+        cand.size_scale = (cand.size_scale + ds).clamp(0.45, 2.2);
+        cand.tip_ink = (cand.tip_ink + dt).clamp(0.35, 1.0);
+        cand.belly_ink = (cand.tip_ink * 0.80).clamp(0.25, 0.96);
+        cand.water_load = (cand.water_load + dw).clamp(0.08, 0.94);
+        let (l, renders) = eval_aligned_mat(&fitted_chars, &cand);
+        outer_evaluations += 1;
+        if l + 1e-4 < aligned_loss {
+            aligned_loss = l;
+            best_mat = cand;
+            for (fc, (ink, m)) in fitted_chars.iter_mut().zip(renders) {
+                fc.final_work_ink = ink;
+                fc.final_metrics = m;
+            }
+        }
+    }
 
     // 阶段 4：聚合提炼 MasterStyleDNA + MaterialRig
     let mut dna = resolve_master_style_dna(&cfg.script, cfg.master_hint.as_deref());

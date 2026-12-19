@@ -10488,3 +10488,53 @@ fn callig_fit_auto_inverts_dark_and_gray_stone_rubbings() {
         "expected dark rubbing stone to map to zero ink, got {corner_ink}"
     );
 }
+
+#[test]
+fn callig_fit_cursive_loop_activates_medial_axis_topology() {
+    use crate::callig_fit::{fit_calligraphy_plate, FitCalligraphyConfig};
+
+    // 合成一个类似怀素狂草「筍」的单笔大回环（与标准 12 笔楷书骨架拓扑完全不同）
+    let (w, h) = (96u32, 96u32);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for px in rgba.chunks_exact_mut(4) {
+        px[0] = 240;
+        px[1] = 232;
+        px[2] = 212;
+        px[3] = 255;
+    }
+    for deg in 0..320 {
+        let rad = (deg as f32).to_radians();
+        let cx = 48.0 + 24.0 * rad.cos();
+        let cy = 48.0 + 28.0 * rad.sin();
+        for dy in -3i32..=3 {
+            for dx in -3i32..=3 {
+                if dx * dx + dy * dy <= 9 {
+                    let x = (cx as i32 + dx).clamp(0, w as i32 - 1) as u32;
+                    let y = (cy as i32 + dy).clamp(0, h as i32 - 1) as u32;
+                    let o = ((y * w + x) * 4) as usize;
+                    rgba[o] = 22;
+                    rgba[o + 1] = 20;
+                    rgba[o + 2] = 18;
+                }
+            }
+        }
+    }
+
+    let cfg = FitCalligraphyConfig {
+        script: "caoshu".into(),
+        master_hint: None,
+        layout_mode: "single_char".into(),
+        script_variant: "traditional".into(),
+        work_size_px: 64,
+        inner_passes: 2,
+        seed: 7,
+    };
+    let res = fit_calligraphy_plate(&rgba, w, h, "筍", &cfg);
+    assert_eq!(res.characters.len(), 1);
+    assert_eq!(res.characters[0].topology_source, "ink_medial_axis");
+    assert!(
+        res.mean_final_iou > 0.55,
+        "expected medial-axis cursive loop soft_iou > 0.55, got {}",
+        res.mean_final_iou
+    );
+}
