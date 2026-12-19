@@ -2938,6 +2938,199 @@ fn median3_smooth(vals: &[f32]) -> Vec<f32> {
     out
 }
 
+/// 按书体特征计算基于标准字库先验笔画数的合理上限：
+/// - 规整书体（楷/隶/篆/魏碑）严格抑制破损/噪点导致的“多笔碎裂”（最多允许 +1 笔）；
+/// - 行书/草书天然存在连笔减笔，允许笔数低于先验，但同样约束上限防止过度碎片化。
+fn max_strokes_for_script(script: &str, prior_count: usize) -> usize {
+    if prior_count == 0 {
+        return 22;
+    }
+    match script {
+        "kaishu" | "lishu" | "zhuanshu" | "weibei" => (prior_count + 1).min(22),
+        "caoshu" => (prior_count + 1).clamp(8, 22),
+        _ => (prior_count + 2).min(22),
+    }
+}
+
+/// 反转单根笔画的运笔方向（同步对调左右非对称半宽与起收笔风格）。
+fn reverse_stroke_direction(st: &mut PlannedStroke) {
+    st.points.reverse();
+    for pt in &mut st.points {
+        std::mem::swap(&mut pt.width_left, &mut pt.width_right);
+        pt.tilt_x = -pt.tilt_x;
+        pt.tilt_y = -pt.tilt_y;
+    }
+    std::mem::swap(&mut st.entry_style, &mut st.exit_style);
+}
+
+/// 利用标准骨架先验笔顺 + 汉字自然书写习惯（先上后下、先左后右；横左→右、竖上→下、撇捺下行）
+/// 校准拟合笔画的书写方向与先后笔顺，并重排 `stroke_index` 与连续单调 `time_ms`。
+fn canonicalize_stroke_order_and_direction(
+    strokes: &mut [PlannedStroke],
+    prior_strokes: &[PlannedStroke],
+    script: &str,
+    work_size: f32,
+) {
+    if strokes.is_empty() {
+        return;
+    }
+    let is_caoshu = script == "caoshu";
+    let match_thresh = (work_size * 0.24).max(14.0);
+    let prior_n = prior_strokes.len();
+
+    type Pt2 = (f32, f32);
+    let stroke_endpoints_mid = |st: &PlannedStroke| -> Option<(Pt2, Pt2, Pt2)> {
+        let n = st.points.len();
+        if n < 2 {
+            return None;
+        }
+        let a = (st.points[0].x, st.points[0].y);
+        let b = (st.points[n - 1].x, st.points[n - 1].y);
+        let m = (st.points[n / 2].x, st.points[n / 2].y);
+        Some((a, m, b))
+    };
+
+    let mut any_flipped = false;
+    let mut sort_keys: Vec<(usize, f32, f32)> = Vec::with_capacity(strokes.len());
+    for (idx, st) in strokes.iter_mut().enumerate() {
+        let Some((sa, sm, sb)) = stroke_endpoints_mid(st) else {
+            sort_keys.push((idx, prior_n as f32 + idx as f32, 0.0));
+            continue;
+        };
+
+        let mut best_match: Option<(usize, f32, bool)> = None;
+        if !prior_strokes.is_empty() && !is_caoshu {
+            for (pi, pst) in prior_strokes.iter().enumerate() {
+                let Some((pa, pm, pb)) = stroke_endpoints_mid(pst) else {
+                    continue;
+                };
+                let d_mid = (sm.0 - pm.0).hypot(sm.1 - pm.1);
+                let d_fwd =
+                    (sa.0 - pa.0).hypot(sa.1 - pa.1) + (sb.0 - pb.0).hypot(sb.1 - pb.1) + d_mid;
+                let d_rev =
+                    (sa.0 - pb.0).hypot(sa.1 - pb.1) + (sb.0 - pa.0).hypot(sb.1 - pa.1) + d_mid;
+                let (d_best, rev) = if d_fwd <= d_rev {
+                    (d_fwd / 3.0, false)
+                } else {
+                    (d_rev / 3.0, true)
+                };
+                if best_match.is_none_or(|(_, bd, _)| d_best < bd) {
+                    best_match = Some((pi, d_best, rev));
+                }
+            }
+        }
+
+        // 运笔方向校正：非草书强匹配先验时对齐先验方向；未匹配笔画按自然书写习惯（横左→右、竖上→下、撇捺下行，保留左下→右上提笔）
+        let mut matched_prior: Option<usize> = None;
+        if let Some((pi, dist, rev)) = best_match {
+            if dist < match_thresh {
+                matched_prior = Some(pi);
+                if rev {
+                    let sdx = sb.0 - sa.0;
+                    let sdy = sb.1 - sa.1;
+                    let slen = sdx.hypot(sdy);
+                    if let Some((pa, _, pb)) = stroke_endpoints_mid(&prior_strokes[pi]) {
+                        let pdx = pb.0 - pa.0;
+                        let pdy = pb.1 - pa.1;
+                        let plen = pdx.hypot(pdy);
+                        if slen > 4.0 && plen > 4.0 {
+                            let cos_dir = (sdx * pdx + sdy * pdy) / (slen * plen);
+                            if cos_dir < -0.55 {
+                                reverse_stroke_direction(st);
+                                any_flipped = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if matched_prior.is_none() && !is_caoshu {
+            let dx = sb.0 - sa.0;
+            let dy = sb.1 - sa.1;
+            let need_reverse = if dx.abs() > dy.abs() * 1.4 {
+                dx < -2.0
+            } else if dy.abs() > dx.abs() * 1.4 {
+                dy < -2.0
+            } else {
+                let is_ti = dx > 2.0 && dy < -1.5 && dx > dy.abs() * 0.85;
+                !is_ti && dy < -2.0
+            };
+            if need_reverse {
+                reverse_stroke_direction(st);
+                any_flipped = true;
+            }
+        }
+
+        // 全局笔顺排序键（先验笔顺为主；无强匹配或草书中轴时按先上后下、先左后右书写习惯）
+        let (sa2, sm2, _) = stroke_endpoints_mid(st).unwrap_or((sa, sm, sb));
+        let spatial_norm =
+            ((sa2.1 * 1.20 + sa2.0 * 0.80) / (work_size * 2.0).max(1.0)).clamp(0.0, 1.0);
+        let (k1, k2) = if let Some(pi) = matched_prior {
+            let proj = if let Some((pa, _, pb)) = stroke_endpoints_mid(&prior_strokes[pi]) {
+                let pdx = pb.0 - pa.0;
+                let pdy = pb.1 - pa.1;
+                let plen = pdx.hypot(pdy).max(1.0);
+                ((sm2.0 - pa.0) * pdx + (sm2.1 - pa.1) * pdy) / plen
+            } else {
+                sa2.1 * 1.2 + sa2.0 * 0.8
+            };
+            (pi as f32, proj)
+        } else {
+            let k_spatial = if prior_n > 0 && !is_caoshu {
+                spatial_norm * (prior_n as f32)
+            } else {
+                sa2.1 * 1.20 + sa2.0 * 0.80
+            };
+            (k_spatial, sa2.0)
+        };
+        sort_keys.push((idx, k1, k2));
+    }
+
+    sort_keys.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)));
+    let order_changed = sort_keys
+        .iter()
+        .enumerate()
+        .any(|(new_i, &(old_i, _, _))| new_i != old_i);
+    if order_changed {
+        let ordered: Vec<PlannedStroke> = sort_keys
+            .into_iter()
+            .map(|(old_idx, _, _)| strokes[old_idx].clone())
+            .collect();
+        strokes.clone_from_slice(&ordered);
+    }
+
+    for (si, st) in strokes.iter_mut().enumerate() {
+        st.stroke_index = si;
+    }
+    if order_changed || any_flipped {
+        // 仅平移每笔起始时间偏移，保持笔内原有步间 dt 速度曲线不变（避免扰动物理枯润/飞白）
+        let mut cur_t = 0.0f32;
+        for st in strokes.iter_mut() {
+            if st.points.is_empty() {
+                continue;
+            }
+            let dts: Vec<f32> = (1..st.points.len())
+                .map(|j| {
+                    let raw = (st.points[j].time_ms - st.points[j - 1].time_ms).abs();
+                    if raw > 0.5 && raw < 250.0 {
+                        raw
+                    } else {
+                        let seg = (st.points[j].x - st.points[j - 1].x)
+                            .hypot(st.points[j].y - st.points[j - 1].y);
+                        (seg * 3.2).clamp(6.0, 28.0)
+                    }
+                })
+                .collect();
+            st.points[0].time_ms = cur_t;
+            for (j, dt) in dts.into_iter().enumerate() {
+                cur_t += dt;
+                st.points[j + 1].time_ms = cur_t;
+            }
+            cur_t += 36.0;
+        }
+    }
+}
+
 /// 9 射线自适应起收笔端帽扇（-72°..+72°）：
 /// - 若端头落在墨外（过冲），沿切线回缩至真迹过零点边界，消除粗笔尖角过冲；
 /// - 若前方仍有墨迹延伸（欠冲），沿中轴切线前探至边界，补齐针锋/出锋/燕尾；
@@ -4551,6 +4744,7 @@ pub fn fit_calligraphy_plate(
         field: TargetField,
         stats: InkImageStats,
         strokes: Vec<PlannedStroke>,
+        prior_strokes: Vec<PlannedStroke>,
     }
 
     let probe_mat = FittedMaterialParams::default();
@@ -4599,6 +4793,7 @@ pub fn fit_calligraphy_plate(
                 strokes = aligned;
             }
         }
+        let prior_strokes = strokes.clone();
         let mut topology_source = "skeleton_prior".to_string();
 
         // 使用极速代理光栅化完成双拓扑初筛，书体感知覆盖阈值（草书优先中轴，正书优先保留标准笔顺）
@@ -4607,8 +4802,18 @@ pub fn fit_calligraphy_plate(
         let prior_m = evaluate_fit_loss(&prior_ink, &target_ink, stats, ws, 0.0);
         let iou_margin = if cfg.script == "caoshu" { 0.04 } else { 0.22 };
         if cfg.script == "caoshu" || prior_m.soft_iou < 0.24 || strokes.is_empty() {
-            let medial =
-                extract_strokes_from_ink_skeleton(&target_ink, ws, 22, cfg.script == "caoshu");
+            let medial_cap = max_strokes_for_script(&cfg.script, prior_strokes.len());
+            // 先保留充足原始段供 purify_extracted_strokes 共线缝合，缝合完成后再按书体先验上限截断
+            let trace_cap = (medial_cap + 8).min(22);
+            let mut medial = extract_strokes_from_ink_skeleton(
+                &target_ink,
+                ws,
+                trace_cap,
+                cfg.script == "caoshu",
+            );
+            if medial.len() > medial_cap {
+                medial.truncate(medial_cap);
+            }
             if !medial.is_empty() {
                 let med_surr = IncrementalSurrogate::new(&field, &medial, 1.0, 0.88);
                 let med_ink = med_surr.compose_all();
@@ -4628,6 +4833,7 @@ pub fn fit_calligraphy_plate(
             field,
             stats,
             strokes,
+            prior_strokes,
         }
     };
 
@@ -5012,8 +5218,10 @@ pub fn fit_calligraphy_plate(
             }
         }
 
-        // 4) 残差补笔（Residual Ink Discovery）：自动发现漏画牵丝/点画/异体笔画并增量精修
-        if cur_strokes.len() < 22 {
+        // 4) 残差补笔（Residual Ink Discovery）：受书体感知先验笔画上限约束（规整书体防碎裂多笔，行草允许少笔连笔）
+        let prior_cnt = wc.prior_strokes.len();
+        let max_allowed_strokes = max_strokes_for_script(&cfg.script, prior_cnt);
+        if cur_strokes.len() < max_allowed_strokes {
             let cur_pred = cur_surr.compose_all();
             let mut residual = vec![0.0f32; ws * ws];
             let mut res_px = 0usize;
@@ -5025,9 +5233,17 @@ pub fn fit_calligraphy_plate(
                 }
             }
             if res_px >= 24 {
-                let extra =
-                    extract_strokes_from_ink_skeleton(&residual, ws, 5, cfg.script == "caoshu");
+                let extra_budget = (max_allowed_strokes - cur_strokes.len()).min(5);
+                let extra = extract_strokes_from_ink_skeleton(
+                    &residual,
+                    ws,
+                    extra_budget,
+                    cfg.script == "caoshu",
+                );
                 for mut est in extra {
+                    if cur_strokes.len() >= max_allowed_strokes {
+                        break;
+                    }
                     // 按当前 size_scale 反缩放以保持统一坐标系
                     est.brush_size_px =
                         (est.brush_size_px / best_mat.size_scale.max(0.45)).clamp(1.6, 22.0);
@@ -5041,7 +5257,14 @@ pub fn fit_calligraphy_plate(
                     let (nl, l1, inter, uni, dpen) =
                         cur_surr.eval_patch_delta(new_idx, &new_patch, 0.0);
                     iters += 1;
-                    if nl + 0.002 < base_l {
+                    // 已达到或超过标准先验笔数时提高接受门槛，避免破损/噪点衍生多余碎笔
+                    let min_gain =
+                        if prior_cnt > 0 && cfg.script != "caoshu" && new_idx >= prior_cnt {
+                            0.0045
+                        } else {
+                            0.002
+                        };
+                    if nl + min_gain < base_l {
                         cur_surr.commit_patch(new_idx, new_patch, (l1, inter, uni, dpen));
                         iters += optimize_single_stroke_incremental(
                             &mut cur_strokes,
@@ -5071,10 +5294,13 @@ pub fn fit_calligraphy_plate(
             );
         }
 
-        // 重编 stroke_index 并反演真实压感/速度/提按物理曲线
-        for (i, st) in cur_strokes.iter_mut().enumerate() {
-            st.stroke_index = i;
-        }
+        // 依据先验笔顺与汉字自然书写习惯（先上后下、先左后右；横左→右、竖上→下）校准笔顺、运笔方向与单调时间戳
+        canonicalize_stroke_order_and_direction(
+            &mut cur_strokes,
+            &wc.prior_strokes,
+            &cfg.script,
+            work_size as f32,
+        );
         refine_stroke_dynamics_from_target(&mut cur_strokes, &wc.target_ink, ws);
 
         // 将当前 size_scale 写回每笔 brush_size_px，确保导出 JSON 可直接 1:1 回放

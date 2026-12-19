@@ -10963,3 +10963,97 @@ fn callig_fit_brush_angle_telemetry_and_dna_feedback() {
         assert!((0.25..=1.0).contains(&ar), "invalid nib_ar {}", ar);
     }
 }
+
+#[test]
+fn callig_fit_respects_canonical_stroke_count_order_and_direction() {
+    use crate::callig_fit::{fit_calligraphy_plate, FitCalligraphyConfig};
+    use crate::hanzi_skeleton::{plan_calligraphy_strokes, PlanCalligraphyStrokesRequest};
+
+    let w = 160usize;
+    let h = 160usize;
+    let plan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "清".into(),
+        script: "kaishu".into(),
+        master: Some("yanti".into()),
+        canvas_w: w as f32,
+        canvas_h: h as f32,
+        layout_mode: Some("single_char".into()),
+        char_size_px: Some(w as f32 * 0.72),
+        ..PlanCalligraphyStrokesRequest::default()
+    });
+    let canonical_count = plan.characters[0].strokes.len();
+    let mut ink = vec![0.0f32; w * h];
+    for ch_p in &plan.characters {
+        for st in &ch_p.strokes {
+            for i in 1..st.points.len() {
+                let p0 = &st.points[i - 1];
+                let p1 = &st.points[i];
+                let steps = (((p1.x - p0.x).hypot(p1.y - p0.y) * 2.0).ceil() as usize).max(1);
+                for s in 0..=steps {
+                    let t = s as f32 / steps as f32;
+                    let x = p0.x + (p1.x - p0.x) * t;
+                    let y = p0.y + (p1.y - p0.y) * t;
+                    let rad = (2.6f32 + (p0.pressure + (p1.pressure - p0.pressure) * t) * 4.0)
+                        .clamp(1.8, 7.5);
+                    let x0 = (x - rad - 1.0).floor().max(0.0) as usize;
+                    let x1 = (x + rad + 1.0).ceil().min((w - 1) as f32) as usize;
+                    let y0 = (y - rad - 1.0).floor().max(0.0) as usize;
+                    let y1 = (y + rad + 1.0).ceil().min((h - 1) as f32) as usize;
+                    for yy in y0..=y1 {
+                        for xx in x0..=x1 {
+                            let d = (xx as f32 - x).hypot(yy as f32 - y);
+                            let v = ((rad + 0.6 - d) / 1.2).clamp(0.0, 1.0);
+                            let idx = yy * w + xx;
+                            if v > ink[idx] {
+                                ink[idx] = v;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 注入 3 处模拟石刻破损孤立噪点，验证规整楷书不会被诱导出多余碎笔
+    for &(nx, ny) in &[(22usize, 26usize), (136, 30), (134, 134)] {
+        for dy in 0..4 {
+            for dx in 0..4 {
+                ink[(ny + dy) * w + (nx + dx)] = 0.75;
+            }
+        }
+    }
+    let mut rgba = vec![255u8; w * h * 4];
+    for i in 0..(w * h) {
+        let c = (242.0 * (1.0 - ink[i]) + 18.0 * ink[i]).clamp(0.0, 255.0) as u8;
+        rgba[i * 4] = c;
+        rgba[i * 4 + 1] = c;
+        rgba[i * 4 + 2] = c;
+        rgba[i * 4 + 3] = 255;
+    }
+
+    let cfg = FitCalligraphyConfig {
+        script: "kaishu".into(),
+        master_hint: Some("yanti".into()),
+        layout_mode: "single_char".into(),
+        work_size_px: 96,
+        ..Default::default()
+    };
+    let res = fit_calligraphy_plate(&rgba, w as u32, h as u32, "清", &cfg);
+    let fc = &res.characters[0];
+    assert!(
+        fc.strokes.len() <= canonical_count + 1,
+        "regular kaishu stroke count {} must not exceed canonical {} + 1",
+        fc.strokes.len(),
+        canonical_count
+    );
+    // 验证 stroke_index 连续递增且每笔时间戳单调不降
+    for (idx, st) in fc.strokes.iter().enumerate() {
+        assert_eq!(st.stroke_index, idx);
+        for pair in st.points.windows(2) {
+            assert!(
+                pair[1].time_ms >= pair[0].time_ms,
+                "stroke {} time_ms must be monotonic",
+                idx
+            );
+        }
+    }
+}
