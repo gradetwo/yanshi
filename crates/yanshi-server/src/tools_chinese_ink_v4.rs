@@ -3555,11 +3555,20 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                     let eff_brush_size =
                         ((st.brush_size_px * dip_anchor_boost) * 10.0).round() / 10.0;
                     let eff_water_load = if ch.dip_before && collect_summary {
-                        (water_load + 0.08).min(0.88)
+                        let bump = if is_zhangmo || plan.master == "kuangcao" {
+                            0.08
+                        } else {
+                            0.04
+                        };
+                        (water_load + bump).min(0.88)
                     } else {
                         water_load
                     };
-                    let eff_evolve_steps = if ch.dip_before && collect_summary {
+                    // V12.5 仅涨墨/狂草在蘸墨首字启用 2 步湿晕演化；二王/苏轼/米芾/楷书保持利落清润锋芒，杜绝脏灰模糊边
+                    let eff_evolve_steps = if ch.dip_before
+                        && collect_summary
+                        && (is_zhangmo || plan.master == "kuangcao")
+                    {
                         evolve_steps.max(2)
                     } else {
                         evolve_steps

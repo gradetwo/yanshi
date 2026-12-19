@@ -3183,9 +3183,114 @@ pub fn apply_xingshu_topology(
         }
     }
 
+    // V12.5 势块 2：识别左侧「氵」（三点水，如 江/河/海/清/波/流/酒/游），行书保留首点、二三点融为灵动「竖挑连带」
+    let mut water_left_link = false;
+    if n >= 5 {
+        let s0 = &raw_strokes[0];
+        let s1 = &raw_strokes[1];
+        let s2 = &raw_strokes[2];
+        if !s0.is_empty() && !s1.is_empty() && !s2.is_empty() {
+            let avg_xy = |st: &[[f32; 2]]| -> (f32, f32) {
+                let n_p = st.len() as f32;
+                (
+                    st.iter().map(|p| p[0]).sum::<f32>() / n_p,
+                    st.iter().map(|p| p[1]).sum::<f32>() / n_p,
+                )
+            };
+            let (x0, y0) = avg_xy(s0);
+            let (x1, y1) = avg_xy(s1);
+            let (x2, y2) = avg_xy(s2);
+            let k0 = kinds.first().copied().unwrap_or(StrokeKind::Dian);
+            let k1 = kinds.get(1).copied().unwrap_or(StrokeKind::Dian);
+            let k2 = kinds.get(2).copied().unwrap_or(StrokeKind::Ti);
+            let all_left = x0 < 0.36 && x1 < 0.36 && x2 < 0.36;
+            let stacked = y0 < y1 && y1 < y2 && (y2 - y0) > 0.28;
+            let short_three = poly_len(s0) < 0.24 && poly_len(s1) < 0.24 && poly_len(s2) < 0.30;
+            let dot_kinds = matches!(k0, StrokeKind::Dian | StrokeKind::Na)
+                && matches!(k1, StrokeKind::Dian | StrokeKind::Na)
+                && matches!(k2, StrokeKind::Ti | StrokeKind::Dian | StrokeKind::Pie);
+            if all_left && stacked && short_three && dot_kinds {
+                water_left_link = true;
+            }
+        }
+    }
+
+    // V12.5 势块 3：识别「辶」（走之底）末笔平捺，赋予行书「一波三折」柔和弧度与沉稳捺脚
+    let mut zouzhidi_na_idx: Option<usize> = None;
+    if n >= 4 {
+        let last_i = n - 1;
+        let last_st = &raw_strokes[last_i];
+        let last_k = kinds.get(last_i).copied().unwrap_or(StrokeKind::Heng);
+        if last_k == StrokeKind::Na && last_st.len() >= 2 {
+            let avg_y = last_st.iter().map(|p| p[1]).sum::<f32>() / last_st.len() as f32;
+            let dx = last_st[last_st.len() - 1][0] - last_st[0][0];
+            if avg_y > 0.70 && dx > 0.40 && poly_len(last_st) > 0.44 {
+                zouzhidi_na_idx = Some(last_i);
+            }
+        }
+    }
+
     let mut i = 0usize;
 
     while i < n {
+        if water_left_link && i == 1 {
+            // 三点水第 2 点顺势带入第 3 笔提画，形成流畅「点挑连带」
+            let s1 = &raw_strokes[1];
+            let s2 = &raw_strokes[2];
+            let mut chain = s1.clone();
+            let prev_end = *chain.last().unwrap_or(&[0.2, 0.5]);
+            let next_start = s2[0];
+            let len_before = poly_len(&chain);
+            let mid = [
+                ((prev_end[0] + next_start[0]) * 0.5 - 0.015).clamp(0.03, 0.97),
+                ((prev_end[1] + next_start[1]) * 0.5).clamp(0.03, 0.97),
+            ];
+            chain.push(mid);
+            chain.push(next_start);
+            let len_after = poly_len(&chain);
+            if s2.len() > 1 {
+                chain.extend_from_slice(&s2[1..]);
+            }
+            let total_l = poly_len(&chain).max(1e-4);
+            let u0 = (len_before / total_l).clamp(0.05, 0.92);
+            let u1 = (len_after / total_l).clamp(u0 + 0.02, 0.96);
+            fused.push(chaikin_smooth(&chain, 1));
+            fused_slots.push(comp_slots.get(1).copied().unwrap_or(0));
+            fused_bridges.push(vec![[u0, u1]]);
+            any_fused = true;
+            i += 2;
+            continue;
+        }
+        if zouzhidi_na_idx == Some(i) {
+            // 走之底平捺重塑「轻入微昂 → 中腹微沉 → 捺脚稳驻平出」一波三折韵律
+            let st = &raw_strokes[i];
+            let p0 = st[0];
+            let p1 = st[st.len() - 1];
+            let dx = p1[0] - p0[0];
+            let dy = p1[1] - p0[1];
+            let sculpted = vec![
+                p0,
+                [
+                    (p0[0] + dx * 0.28).clamp(0.03, 0.97),
+                    (p0[1] + dy * 0.18 - 0.016).clamp(0.03, 0.97),
+                ],
+                [
+                    (p0[0] + dx * 0.58).clamp(0.03, 0.97),
+                    (p0[1] + dy * 0.62 + 0.018).clamp(0.03, 0.97),
+                ],
+                [
+                    (p0[0] + dx * 0.82).clamp(0.03, 0.97),
+                    (p0[1] + dy * 0.94 + 0.012).clamp(0.03, 0.97),
+                ],
+                p1,
+            ];
+            fused.push(sculpted);
+            fused_slots.push(comp_slots.get(i).copied().unwrap_or(0));
+            fused_bridges.push(Vec::new());
+            any_fused = true;
+            i += 1;
+            continue;
+        }
         if four_dots_tail_start == Some(i) {
             // 第一点独立稳住左势，后三点顺势连波成行书「灬」势块
             fused.push(raw_strokes[i].clone());

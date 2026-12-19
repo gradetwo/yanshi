@@ -2630,13 +2630,19 @@ fn morph_character_strokes(
                     let in_dx = pts[best_k][0] - pts[best_k - 1][0];
                     let out_dy = pts[best_k + 1][1] - pts[best_k][1];
                     if in_dx > 0.05 && out_dy > 0.05 {
-                        let lift = if dna.brushwork.corner_style == "square_chisel" {
-                            0.015
+                        if dna.id == "su_shi" {
+                            // V12.5 苏轼「塌肩圆转」：右肩外圆微沉，暗过而不生硬挑角
+                            pts[best_k][0] = (pts[best_k][0] + 0.006).clamp(0.02, 0.98);
+                            pts[best_k][1] = (pts[best_k][1] + 0.015).clamp(0.02, 0.98);
                         } else {
-                            0.009
-                        };
-                        pts[best_k][0] = (pts[best_k][0] + lift).clamp(0.02, 0.98);
-                        pts[best_k][1] = (pts[best_k][1] - lift * 0.85).clamp(0.02, 0.98);
+                            let lift = if dna.brushwork.corner_style == "square_chisel" {
+                                0.018
+                            } else {
+                                0.009
+                            };
+                            pts[best_k][0] = (pts[best_k][0] + lift).clamp(0.02, 0.98);
+                            pts[best_k][1] = (pts[best_k][1] - lift * 0.90).clamp(0.02, 0.98);
+                        }
                     }
                 }
             }
@@ -2654,7 +2660,10 @@ fn morph_character_strokes(
                 pts = vec![pts[0], mid, pts[pts.len() - 1]];
             }
         } else if script == "xingshu" && pts.len() >= 3 {
-            pts = chaikin_round(&pts, 1);
+            // V12.5 方折名家（二王/米芾等）保留「折」画清晰折肩棱角，避免被 Chaikin 削圆成软管
+            if !(kind == StrokeKind::Zhe && dna.brushwork.corner_style == "square_chisel") {
+                pts = chaikin_round(&pts, 1);
+            }
         }
 
         out.push(pts);
@@ -3552,28 +3561,65 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             if idxs.len() < 3 {
                 continue;
             }
+            // V12.5 光学字高自适应竖排紧贴（简字与邻字自然贴合、词组内紧外松，消除简字漂浮在空框中的割裂感）
+            let (small_s, big_s) = match dna.id.as_str() {
+                "wangduo" | "kuangcao" | "xu_wei" => (0.74f32, 1.24f32),
+                "su_shi" | "mi_fu" | "huang_tingjian" | "qi_baishi" => (0.78f32, 1.18f32),
+                "erwang" | "zhao_mengfu" | "zheng_banqiao" => (0.81f32, 1.15f32),
+                _ if is_expressive_layout => (0.82f32, 1.14f32),
+                _ => (0.90f32, 1.07f32),
+            };
+            let est_vis_h = |b: &CalligraphyCharBox| -> f32 {
+                let sc_cnt = b
+                    .char
+                    .chars()
+                    .next()
+                    .and_then(lookup_hanzi_record)
+                    .map(|r| r.strokes.len())
+                    .unwrap_or(7);
+                let ds = if sc_cnt <= 4 {
+                    small_s
+                } else if sc_cnt <= 6 {
+                    small_s * 0.5 + 0.5
+                } else if sc_cnt >= 10 {
+                    big_s
+                } else {
+                    1.0
+                };
+                (b.h * ds).clamp(b.h * 0.72, b.h * 1.22)
+            };
             let y_top = char_boxes[idxs[0]].y;
             let y_bot_limit =
                 char_boxes[*idxs.last().unwrap()].y + char_boxes[*idxs.last().unwrap()].h * 1.04;
-            let mut y_cursor = y_top;
-            for pos in 0..idxs.len() {
+            let mut prev_vis_h = est_vis_h(&char_boxes[idxs[0]]);
+            let mut prev_cy = char_boxes[idxs[0]].y + char_boxes[idxs[0]].h * 0.5;
+            for pos in 1..idxs.len() {
                 let idx = idxs[pos];
-                if pos == 0 {
-                    y_cursor = char_boxes[idx].y;
-                    continue;
-                }
                 let prev_idx = idxs[pos - 1];
-                let min_clear = char_boxes[prev_idx].h * 0.90;
-                let orig_step = (char_boxes[idx].y - char_boxes[prev_idx].y).max(min_clear);
-                let phrase_pos = pos % 4;
-                let step_mul = if phrase_pos == 0 {
-                    1.0 + group_breathe
+                let cur_vis_h = est_vis_h(&char_boxes[idx]);
+                let same_group = char_boxes[prev_idx].group_id == char_boxes[idx].group_id;
+                let avg_h = (prev_vis_h + cur_vis_h) * 0.5;
+                let optical_gap = if same_group {
+                    avg_h * (if is_expressive_layout { 0.14 } else { 0.18 })
                 } else {
-                    1.0 - group_tighten * 0.65
+                    avg_h * (if is_expressive_layout { 0.28 } else { 0.24 })
                 };
-                y_cursor += (orig_step * step_mul).max(char_boxes[prev_idx].h * 0.88);
+                let orig_cy_step = (char_boxes[idx].y + char_boxes[idx].h * 0.5) - prev_cy;
+                let target_step = (prev_vis_h * 0.5 + cur_vis_h * 0.5 + optical_gap)
+                    .max(avg_h * (1.0 - group_tighten));
+                let blended_step = if orig_cy_step > 0.0 {
+                    (target_step * 0.72 + orig_cy_step * 0.28)
+                        .max(prev_vis_h * 0.5 + cur_vis_h * 0.5 + avg_h * 0.12)
+                        .min(avg_h * (1.36 + group_breathe))
+                } else {
+                    target_step
+                };
+                let cur_cy = prev_cy + blended_step;
                 let max_y = (y_bot_limit - char_boxes[idx].h).max(y_top);
-                char_boxes[idx].y = y_cursor.clamp(y_top, max_y);
+                let new_y = (cur_cy - char_boxes[idx].h * 0.5).clamp(y_top, max_y);
+                char_boxes[idx].y = new_y;
+                prev_cy = new_y + char_boxes[idx].h * 0.5;
+                prev_vis_h = cur_vis_h;
             }
         }
     }

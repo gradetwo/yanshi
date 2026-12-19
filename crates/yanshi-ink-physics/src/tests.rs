@@ -9211,3 +9211,93 @@ fn v12_4_multi_vertical_restraint_four_dots_wave_repeated_stem_and_target_box() 
         zhu.strokes.len()
     );
 }
+
+#[test]
+fn v12_5_water_zouzhidi_radicals_corner_shoulder_and_optical_vertical_pack() {
+    // 1. 氵（三点水）行书二三点连挑 + 辶（走之底）平捺一波三折
+    let req_rad = crate::hanzi_skeleton::PlanCalligraphyStrokesRequest {
+        text: "江道".into(),
+        script: "xingshu".into(),
+        master: Some("erwang".into()),
+        practice_mode: None,
+        canvas_w: 600.0,
+        canvas_h: 300.0,
+        layout_mode: Some("horizontal_ltr".into()),
+        format: None,
+        char_size_px: Some(120.0),
+        origin_x: None,
+        origin_y: None,
+        sample_step_px: Some(4.0),
+        seed: 125,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: Some(false),
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: Some(true),
+        dip_every_n_chars: None,
+        include_airborne: false,
+        material_override: None,
+    };
+    let plan_rad = crate::hanzi_skeleton::plan_calligraphy_strokes(&req_rad);
+    assert_eq!(plan_rad.characters.len(), 2);
+    // 「江」原 6 笔，行书三点水 2、3 笔融合后 <= 5 笔
+    assert!(
+        plan_rad.characters[0].strokes.len() <= 5,
+        "V12.5 氵 running-script link should fuse dots 2-3 in '江' (<=5 strokes), got {}",
+        plan_rad.characters[0].strokes.len()
+    );
+    // 「道」末笔走之底平捺应保留为平滑长波（点数 >= 10）
+    let dao_last = plan_rad.characters[1].strokes.last().expect("dao last");
+    assert!(
+        dao_last.points.len() >= 10,
+        "V12.5 辶 wave na in '道' should have rich sculpted trajectory, got {} pts",
+        dao_last.points.len()
+    );
+
+    // 2. 光学竖排紧贴：繁简混排竖列无重叠且简字间距不虚浮
+    let req_v = crate::hanzi_skeleton::PlanCalligraphyStrokesRequest {
+        text: "月出于东山之上".into(),
+        script: "xingshu".into(),
+        master: Some("su_shi".into()),
+        practice_mode: None,
+        canvas_w: 800.0,
+        canvas_h: 1200.0,
+        layout_mode: Some("vertical_rtl".into()),
+        format: Some("scroll".into()),
+        char_size_px: Some(108.0),
+        origin_x: None,
+        origin_y: None,
+        sample_step_px: Some(4.0),
+        seed: 1082,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: Some(true),
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: Some(true),
+        dip_every_n_chars: None,
+        include_airborne: false,
+        material_override: None,
+    };
+    let plan_v = crate::hanzi_skeleton::plan_calligraphy_strokes(&req_v);
+    assert_eq!(plan_v.characters.len(), 7);
+    for w in plan_v.characters.windows(2) {
+        let cy0 = w[0].box_rect[1] + w[0].box_rect[3] * 0.5;
+        let cy1 = w[1].box_rect[1] + w[1].box_rect[3] * 0.5;
+        assert!(
+            cy1 > cy0 + 40.0,
+            "V12.5 optical vertical packing must remain strictly monotonic with breathing clearance: {} ({:.1}) -> {} ({:.1})",
+            w[0].char,
+            cy0,
+            w[1].char,
+            cy1
+        );
+    }
+}
