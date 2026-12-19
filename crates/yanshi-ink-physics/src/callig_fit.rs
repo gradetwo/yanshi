@@ -428,7 +428,7 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
                             }
                         }
                     }
-                    if nbr < 2 {
+                    if nbr < 3 {
                         ink_map[idx] = 0.0;
                         let o = idx * 4;
                         clean_rgba[o] = 242;
@@ -843,6 +843,12 @@ fn rescale_strokes(strokes: &[PlannedStroke], factor: f32) -> Vec<PlannedStroke>
             for pt in &mut s.points {
                 pt.x *= factor;
                 pt.y *= factor;
+                if let Some(wl) = pt.width_left.as_mut() {
+                    *wl *= factor;
+                }
+                if let Some(wr) = pt.width_right.as_mut() {
+                    *wr *= factor;
+                }
             }
             s
         })
@@ -936,8 +942,8 @@ fn render_strokes_to_ink_map_ex(
                 width: p
                     .width_scale
                     .map(|wscl| (st.brush_size_px * mat.size_scale * wscl).clamp(1.2, 64.0)),
-                width_left: None,
-                width_right: None,
+                width_left: p.width_left.map(|w| (w * mat.size_scale).clamp(0.5, 42.0)),
+                width_right: p.width_right.map(|w| (w * mat.size_scale).clamp(0.5, 42.0)),
                 nib_angle_deg: None,
                 dwell: (p.dwell_ms / 180.0).clamp(0.0, 1.0),
                 time_ms: Some(p.time_ms),
@@ -1543,10 +1549,41 @@ fn extract_strokes_from_ink_skeleton(
         (p90 * 0.28).clamp(0.14, 0.40)
     };
 
+    // Canny 式滞后双阈值：高阈值锚定主干，低阈值沿 8-邻域连通生长吸纳枯笔飞白与细弱牵丝
+    let t_low = if is_cursive || p90 < 0.56 {
+        (thresh * 0.45).clamp(0.055, 0.16)
+    } else {
+        (thresh * 0.58).clamp(0.08, 0.22)
+    };
     let mut mask = vec![0u8; n];
-    for (slot, &val) in mask.iter_mut().zip(target_ink.iter().take(n)) {
+    let mut hq = Vec::with_capacity(1024);
+    for (i, &val) in target_ink.iter().take(n).enumerate() {
         if val >= thresh {
-            *slot = 1;
+            mask[i] = 1;
+            hq.push(i);
+        }
+    }
+    let mut hhead = 0usize;
+    while hhead < hq.len() {
+        let idx = hq[hhead];
+        hhead += 1;
+        let cx = idx % size;
+        let cy = idx / size;
+        for dy in -1isize..=1 {
+            for dx in -1isize..=1 {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                let nx = cx as isize + dx;
+                let ny = cy as isize + dy;
+                if nx >= 0 && ny >= 0 && (nx as usize) < size && (ny as usize) < size {
+                    let nidx = (ny as usize) * size + (nx as usize);
+                    if mask[nidx] == 0 && target_ink[nidx] >= t_low {
+                        mask[nidx] = 1;
+                        hq.push(nidx);
+                    }
+                }
+            }
         }
     }
 
@@ -2077,6 +2114,8 @@ fn extract_strokes_from_ink_skeleton(
                 dwell_ms: dwell,
                 time_ms,
                 width_scale: Some((local_w / base_brush).clamp(0.28, 1.55)),
+                width_left: None,
+                width_right: None,
             });
         }
         let dur = (time_ms - start_t).max(20.0);
@@ -2248,6 +2287,251 @@ fn refine_stroke_dynamics_from_target(
             st.points[i].time_ms = t_ms;
         }
         st.duration_ms = t_ms.max(20.0);
+    }
+}
+
+/// 双线性采样连续墨韵图（供法线亚像素测宽使用）。
+#[inline]
+fn sample_ink_bilinear(ink: &[f32], size: usize, x: f32, y: f32) -> f32 {
+    if x < 0.0 || y < 0.0 || x >= (size - 1) as f32 || y >= (size - 1) as f32 {
+        return 0.0;
+    }
+    let x0 = x.floor() as usize;
+    let y0 = y.floor() as usize;
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let r0 = y0 * size;
+    let r1 = r0 + size;
+    let v00 = ink[r0 + x0];
+    let v10 = ink[r0 + x0 + 1];
+    let v01 = ink[r1 + x0];
+    let v11 = ink[r1 + x0 + 1];
+    (v00 * (1.0 - fx) + v10 * fx) * (1.0 - fy) + (v01 * (1.0 - fx) + v11 * fx) * fy
+}
+
+/// 1D 3 点中值滤波（剔除笔画交叉口射线穿透产生的单点尖峰）。
+fn median3_smooth(vals: &[f32]) -> Vec<f32> {
+    let n = vals.len();
+    if n < 3 {
+        return vals.to_vec();
+    }
+    let mut out = vals.to_vec();
+    for i in 1..n - 1 {
+        let mut t = [vals[i - 1], vals[i], vals[i + 1]];
+        t.sort_by(|a, b| a.total_cmp(b));
+        out[i] = t[1];
+    }
+    out
+}
+
+/// 法线方向亚像素解析测宽：沿每根笔画各采样点的左右法线直接扫描真迹墨迹边界，
+/// 精确写入 `width_left` / `width_right` 以亚像素级贴合侧锋、方折、蚕头燕尾等非对称轮廓。
+fn profile_stroke_asymmetric_widths(
+    strokes: &mut [PlannedStroke],
+    target_ink: &[f32],
+    size: usize,
+    mean_ink: f32,
+) {
+    if size < 16 || target_ink.len() < size * size {
+        return;
+    }
+    let edge_thresh = (mean_ink * 0.42).clamp(0.11, 0.34);
+
+    for st in strokes.iter_mut() {
+        let n = st.points.len();
+        if n < 2 {
+            continue;
+        }
+        let mut raw_wl = vec![0.0f32; n];
+        let mut raw_wr = vec![0.0f32; n];
+
+        for i in 0..n {
+            let p = &st.points[i];
+            let (tx, ty) = if i == 0 {
+                (st.points[1].x - p.x, st.points[1].y - p.y)
+            } else if i + 1 == n {
+                (p.x - st.points[i - 1].x, p.y - st.points[i - 1].y)
+            } else {
+                (
+                    st.points[i + 1].x - st.points[i - 1].x,
+                    st.points[i + 1].y - st.points[i - 1].y,
+                )
+            };
+            let tlen = (tx * tx + ty * ty).sqrt();
+            let base_r = {
+                let wscl = p.width_scale.unwrap_or(1.0);
+                (st.brush_size_px * wscl * 0.48).clamp(0.8, 16.0)
+            };
+            if tlen < 1e-3 {
+                raw_wl[i] = base_r;
+                raw_wr[i] = base_r;
+                continue;
+            }
+            let nx_m = -ty / tlen;
+            let ny_m = tx / tlen;
+            let max_scan = (base_r * 1.65).clamp(2.4, 15.0);
+
+            let scan_side = |dir_x: f32, dir_y: f32| -> f32 {
+                let c_ink = sample_ink_bilinear(target_ink, size, p.x, p.y);
+                if c_ink < edge_thresh * 0.45 {
+                    return (base_r * 0.72).max(0.65);
+                }
+                let step = 0.45f32;
+                let mut prev_v = c_ink;
+                let mut d = step;
+                while d <= max_scan {
+                    let v = sample_ink_bilinear(target_ink, size, p.x + dir_x * d, p.y + dir_y * d);
+                    if v < edge_thresh {
+                        let frac =
+                            ((prev_v - edge_thresh) / (prev_v - v).max(1e-4)).clamp(0.0, 1.0);
+                        return (d - step + frac * step).max(0.6);
+                    }
+                    prev_v = v;
+                    d += step;
+                }
+                (base_r * 1.12).min(max_scan)
+            };
+
+            raw_wr[i] = scan_side(nx_m, ny_m);
+            raw_wl[i] = scan_side(-nx_m, -ny_m);
+        }
+
+        let mut wl = median3_smooth(&raw_wl);
+        let mut wr = median3_smooth(&raw_wr);
+        if n >= 3 {
+            let wl_c = wl.clone();
+            let wr_c = wr.clone();
+            for i in 1..n - 1 {
+                wl[i] = 0.22 * wl_c[i - 1] + 0.56 * wl_c[i] + 0.22 * wl_c[i + 1];
+                wr[i] = 0.22 * wr_c[i - 1] + 0.56 * wr_c[i] + 0.22 * wr_c[i + 1];
+            }
+        }
+
+        // 补偿 bristle3d 边缘羽化半像素内缩，并根据实测首尾宽度自动判定顿笔/藏锋/出锋，避免把厚重蚕头或顿笔强行削尖
+        let mid_w = wl[n / 2] + wr[n / 2];
+        let start_w = wl[0] + wr[0];
+        let end_w = wl[n - 1] + wr[n - 1];
+        st.entry_style = if start_w >= mid_w * 0.58 {
+            "cangfeng".into()
+        } else {
+            "lufeng".into()
+        };
+        st.exit_style = if end_w >= mid_w * 0.55 {
+            "huifeng".into()
+        } else {
+            "chufeng".into()
+        };
+        for i in 0..n {
+            let l_v = ((wl[i] + 0.55) * 10.0).round() / 10.0;
+            let r_v = ((wr[i] + 0.55) * 10.0).round() / 10.0;
+            st.points[i].width_left = Some(l_v.clamp(0.6, 24.0));
+            st.points[i].width_right = Some(r_v.clamp(0.6, 24.0));
+        }
+    }
+}
+
+/// 真实物理引擎 Top-K 误差笔画微精修：直接以 `InkPhysicsWorld` 渲染反馈做单笔微移与左右半宽标定，
+/// 彻底消除代理光栅化器与 3D 物理笔毫之间最后的 1-2 px 边差。
+#[allow(clippy::too_many_arguments)]
+fn real_physics_topk_polish(
+    strokes: &mut [PlannedStroke],
+    target_ink: &[f32],
+    stats: InkImageStats,
+    unit_mat: &FittedMaterialParams,
+    work_size: u32,
+    seed: u64,
+    cur_ink: &mut Vec<f32>,
+    cur_metrics: &mut FitLossMetrics,
+    iters: &mut usize,
+) {
+    let ws = work_size as usize;
+    if strokes.is_empty() {
+        return;
+    }
+    let mut ranked: Vec<(usize, f32)> = strokes
+        .iter()
+        .enumerate()
+        .map(|(si, st)| {
+            let mut x0 = ws;
+            let mut y0 = ws;
+            let mut x1 = 0usize;
+            let mut y1 = 0usize;
+            let pad = (st.brush_size_px * 0.8 + 4.0) as usize;
+            for pt in &st.points {
+                let px = pt.x.clamp(0.0, (ws - 1) as f32) as usize;
+                let py = pt.y.clamp(0.0, (ws - 1) as f32) as usize;
+                x0 = x0.min(px.saturating_sub(pad));
+                y0 = y0.min(py.saturating_sub(pad));
+                x1 = x1.max((px + pad + 1).min(ws));
+                y1 = y1.max((py + pad + 1).min(ws));
+            }
+            let mut err = 0.0f32;
+            for y in y0..y1 {
+                let row = y * ws;
+                for x in x0..x1 {
+                    err += (cur_ink[row + x] - target_ink[row + x]).abs();
+                }
+            }
+            (si, err)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    ranked.truncate(8);
+
+    let max_c = work_size as f32 - 2.0;
+    for (si, _) in ranked {
+        for &(l_mul, r_mul) in &[(1.14f32, 1.0f32), (0.88, 1.0), (1.0, 1.14), (1.0, 0.88)] {
+            let saved = strokes[si].clone();
+            for pt in &mut strokes[si].points {
+                if let Some(wl) = pt.width_left.as_mut() {
+                    *wl = (*wl * l_mul).clamp(0.5, 24.0);
+                }
+                if let Some(wr) = pt.width_right.as_mut() {
+                    *wr = (*wr * r_mul).clamp(0.5, 24.0);
+                }
+            }
+            let c_ink = render_strokes_to_ink_map(strokes, unit_mat, work_size, seed);
+            let c_m = evaluate_fit_loss(&c_ink, target_ink, stats, ws, 0.0);
+            *iters += 1;
+            if c_m.total_loss + 2.5e-4 < cur_metrics.total_loss {
+                *cur_ink = c_ink;
+                *cur_metrics = c_m;
+            } else {
+                strokes[si] = saved;
+            }
+        }
+        for &at_end in &[false, true] {
+            for &ext in &[2.2f32, -1.8f32] {
+                let saved = strokes[si].clone();
+                strokes[si] = extend_stroke_end(&saved, at_end, ext, work_size as f32);
+                let c_ink = render_strokes_to_ink_map(strokes, unit_mat, work_size, seed);
+                let c_m = evaluate_fit_loss(&c_ink, target_ink, stats, ws, 0.0);
+                *iters += 1;
+                if c_m.total_loss + 2.5e-4 < cur_metrics.total_loss {
+                    *cur_ink = c_ink;
+                    *cur_metrics = c_m;
+                    break;
+                } else {
+                    strokes[si] = saved;
+                }
+            }
+        }
+        for &(sdx, sdy) in &[(1.4f32, 0.0f32), (-1.4, 0.0), (0.0, 1.4), (0.0, -1.4)] {
+            let saved = strokes[si].clone();
+            for pt in &mut strokes[si].points {
+                pt.x = (pt.x + sdx).clamp(1.0, max_c);
+                pt.y = (pt.y + sdy).clamp(1.0, max_c);
+            }
+            let c_ink = render_strokes_to_ink_map(strokes, unit_mat, work_size, seed);
+            let c_m = evaluate_fit_loss(&c_ink, target_ink, stats, ws, 0.0);
+            *iters += 1;
+            if c_m.total_loss + 2.5e-4 < cur_metrics.total_loss {
+                *cur_ink = c_ink;
+                *cur_metrics = c_m;
+            } else {
+                strokes[si] = saved;
+            }
+        }
     }
 }
 
@@ -3041,13 +3325,27 @@ pub fn fit_calligraphy_plate(
             st.brush_size_px = ((st.brush_size_px * best_mat.size_scale) * 10.0).round() / 10.0;
         }
 
-        // 真实物理渲染 + 单字笔宽微校准（消除代理光栅化与真实 3D 毛笔之间的最后 5-10% 宽度偏差）
+        // 真实物理渲染基线 + 法线亚像素非对称测宽择优 + 全局半宽校准 + Top-5 真实物理精修
         let unit_mat = FittedMaterialParams {
             size_scale: 1.0,
             ..best_mat.clone()
         };
         let mut final_ink = render_strokes_to_ink_map(&cur_strokes, &unit_mat, work_size, seed);
         let mut final_metrics = evaluate_fit_loss(&final_ink, &wc.target_ink, wc.stats, ws, 0.0);
+
+        // 尝试法线方向亚像素解析测宽（生成左右独立半宽 width_left / width_right），并与对称模式在真实物理引擎上择优
+        let mut asym_strokes = cur_strokes.clone();
+        profile_stroke_asymmetric_widths(&mut asym_strokes, &wc.target_ink, ws, wc.stats.mean_ink);
+        let asym_ink = render_strokes_to_ink_map(&asym_strokes, &unit_mat, work_size, seed);
+        let asym_m = evaluate_fit_loss(&asym_ink, &wc.target_ink, wc.stats, ws, 0.0);
+        iters += 1;
+        if asym_m.total_loss < final_metrics.total_loss + 0.004 {
+            cur_strokes = asym_strokes;
+            final_ink = asym_ink;
+            final_metrics = asym_m;
+        }
+
+        // 单字真实物理全局笔宽/半宽微校准
         for &(up, dn) in &[(1.14f32, 0.88f32), (1.06, 0.94)] {
             let mut improved = false;
             for &mul in &[up, dn] {
@@ -3057,9 +3355,18 @@ pub fn fit_calligraphy_plate(
                 let mut cand_st = cur_strokes.clone();
                 for st in &mut cand_st {
                     st.brush_size_px = ((st.brush_size_px * mul) * 10.0).round() / 10.0;
+                    for pt in &mut st.points {
+                        if let Some(wl) = pt.width_left.as_mut() {
+                            *wl = ((*wl * mul) * 10.0).round() / 10.0;
+                        }
+                        if let Some(wr) = pt.width_right.as_mut() {
+                            *wr = ((*wr * mul) * 10.0).round() / 10.0;
+                        }
+                    }
                 }
                 let c_ink = render_strokes_to_ink_map(&cand_st, &unit_mat, work_size, seed);
                 let c_m = evaluate_fit_loss(&c_ink, &wc.target_ink, wc.stats, ws, 0.0);
+                iters += 1;
                 if c_m.total_loss + 2e-4 < final_metrics.total_loss {
                     cur_strokes = cand_st;
                     final_ink = c_ink;
@@ -3068,6 +3375,19 @@ pub fn fit_calligraphy_plate(
                 }
             }
         }
+
+        // 真实物理引擎 Top-5 误差笔画局部精修（消除最后 1-2 px 边差）
+        real_physics_topk_polish(
+            &mut cur_strokes,
+            &wc.target_ink,
+            wc.stats,
+            &unit_mat,
+            work_size,
+            seed,
+            &mut final_ink,
+            &mut final_metrics,
+            &mut iters,
+        );
 
         FittedCharResult {
             ch: wc.ch.to_string(),
@@ -3170,6 +3490,14 @@ pub fn fit_calligraphy_plate(
         for fc in &mut fitted_chars {
             for st in &mut fc.strokes {
                 st.brush_size_px = ((st.brush_size_px * rel_mat.size_scale) * 10.0).round() / 10.0;
+                for pt in &mut st.points {
+                    if let Some(wl) = pt.width_left.as_mut() {
+                        *wl = ((*wl * rel_mat.size_scale) * 10.0).round() / 10.0;
+                    }
+                    if let Some(wr) = pt.width_right.as_mut() {
+                        *wr = ((*wr * rel_mat.size_scale) * 10.0).round() / 10.0;
+                    }
+                }
             }
         }
     }

@@ -2098,6 +2098,12 @@ pub struct PlannedStrokePoint {
     /// V7.5.1 可选单点笔宽倍率（合笔过渡段强制 <= 0.22x，常规笔画为 None）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width_scale: Option<f32>,
+    /// 可选单点左侧非对称半宽（像素，供逆向拟合侧锋贴边与 1:1 回放）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_left: Option<f32>,
+    /// 可选单点右侧非对称半宽（像素，供逆向拟合侧锋贴边与 1:1 回放）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_right: Option<f32>,
 }
 
 /// 单条规划笔画（含语义、笔法、3D 轨迹与可选空中移位）。
@@ -3230,6 +3236,8 @@ fn synthesize_3d_stroke(
             dwell_ms: (final_dwell_ms * 10.0).round() / 10.0,
             time_ms: (t_ms * 10.0).round() / 10.0,
             width_scale: width_scale.map(|w| (w * 1000.0).round() / 1000.0),
+            width_left: None,
+            width_right: None,
         });
     }
 
@@ -3263,6 +3271,8 @@ fn synthesize_airborne_arc(
             dwell_ms: 0.0,
             time_ms: ((start_time_ms + travel_ms * u) * 10.0).round() / 10.0,
             width_scale: None,
+            width_left: None,
+            width_right: None,
         });
     }
     (pts, start_time_ms + travel_ms)
@@ -4591,6 +4601,8 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                                 dwell_ms: 0.0,
                                 time_ms: ((prev_end.time_ms + 14.0 * u) * 10.0).round() / 10.0,
                                 width_scale: None,
+                                width_left: None,
+                                width_right: None,
                             });
                         }
                     }
@@ -4774,6 +4786,8 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                                     dwell_ms: 0.0,
                                     time_ms: ((prev_end.time_ms + 24.0 * u) * 10.0).round() / 10.0,
                                     width_scale: Some((0.13 - 0.055 * arc).clamp(0.065, 0.13)),
+                                    width_left: None,
+                                    width_right: None,
                                 });
                             }
                         } else {
@@ -5768,6 +5782,8 @@ pub fn parse_attempted_strokes_flexible(
                     dwell_ms: def_dwell,
                     time_ms: cur_t,
                     width_scale: None,
+                    width_left: None,
+                    width_right: None,
                 });
             } else if let Some(obj) = item.as_object() {
                 let (Some(x), Some(y)) = (
@@ -5827,6 +5843,14 @@ pub fn parse_attempted_strokes_flexible(
                     time_ms,
                     width_scale: obj
                         .get("width_scale")
+                        .and_then(serde_json::Value::as_f64)
+                        .map(|v| v as f32),
+                    width_left: obj
+                        .get("width_left")
+                        .and_then(serde_json::Value::as_f64)
+                        .map(|v| v as f32),
+                    width_right: obj
+                        .get("width_right")
                         .and_then(serde_json::Value::as_f64)
                         .map(|v| v as f32),
                 });
