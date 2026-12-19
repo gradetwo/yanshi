@@ -2557,8 +2557,23 @@ pub fn rasterize_stroke_buffer(
                 }
 
                 if do_split {
-                    let tuft_coord =
-                        ((lat_n + 1.0) * 0.5 * eff_tufts_f).clamp(0.0, eff_tufts_f - 0.001);
+                    // V12.1：显式主动散锋（马尾/鬃毛/狂扫 splay_boost >= 0.25）即使搭配 ChuFeng 出锋，也强制走连贯丝缕散锋而非硬切条码
+                    let xieyi_splay_active = !cun_ca_enabled && splay_boost >= 0.25;
+                    // V12.1：写意非书法毛笔及主动散锋使用沿笔向低频自然游移的毛束坐标，彻底消灭“等距平行吉他弦 / 铁轨排线”
+                    let xieyi_warp = if ((!is_calligraphy_mode && !cun_ca_enabled)
+                        || xieyi_splay_active)
+                        && cent_drive <= 0.12
+                    {
+                        let interior_fade = 1.0 - smoothstep(0.65, 0.96, lat_n.abs());
+                        (value_noise_2d(lat_n * 1.45, cur_travel * 0.009, cfg.seed ^ 0x4A91_23F7)
+                            - 0.5)
+                            * 0.52
+                            * interior_fade
+                    } else {
+                        0.0
+                    };
+                    let tuft_coord = (((lat_n + xieyi_warp) + 1.0) * 0.5 * eff_tufts_f)
+                        .clamp(0.0, eff_tufts_f - 0.001);
                     let tuft_idx = tuft_coord as usize;
                     let drift = if tufts > 1 { tuft_drift[tuft_idx] } else { 0.0 };
                     let base_tw = if tufts > 1 {
@@ -2612,9 +2627,20 @@ pub fn rasterize_stroke_buffer(
                     } else {
                         1.0
                     };
-                    let strand = if is_calligraphy_mode && is_dry_zone && !cun_ca_enabled {
+                    let strand = if xieyi_splay_active {
+                        // V12.1 主动散锋（马尾/鬃毛/狂扫）：保留连贯长丝缕，抑制像素级条码截断
+                        (0.22 + 0.78 * groove_mask) * (0.76 + 0.24 * paper_cut) * strand_coh
+                    } else if is_calligraphy_mode && is_dry_zone && !cun_ca_enabled {
                         // V11.0 宣纸非周期纸峰飞白：以纸纹起伏为主导、减弱等距平行耙子条纹，呈现真实苍润枯笔
                         (0.38 + 0.62 * groove_mask) * (0.35 + 0.65 * paper_cut) * strand_coh
+                    } else if !is_calligraphy_mode && !cun_ca_enabled && cent_drive <= 0.12 {
+                        // V12.1 写意狼毫/兼毫干擦骨线：笔芯聚墨饱满、外缘与纸峰自然干擦跳白，杜绝等距吉他弦
+                        let core_keep = (1.0 - smoothstep(0.18, 0.78, lat_n.abs()))
+                            * (0.38 + 0.62 * smoothstep(0.16, 0.42, water_load))
+                            * (1.0 - splay_boost * 2.2).clamp(0.0, 1.0);
+                        let raw_s =
+                            (0.46 + 0.54 * groove_mask) * (0.42 + 0.58 * paper_cut) * strand_coh;
+                        (raw_s + (1.0 - raw_s) * core_keep * 0.82).clamp(0.0, 1.0)
                     } else {
                         groove_mask * (0.70 + 0.30 * paper_cut) * strand_coh
                     };
@@ -2633,10 +2659,11 @@ pub fn rasterize_stroke_buffer(
                     };
                     let kept = (1.0 - eff_groove_depth * (1.0 - strand)).clamp(0.0, 1.0);
                     let cut_thresh = if w_contact < 4.2 { 0.24 } else { 0.36 };
-                    // V11.0 锐利黑白飞白（借鉴 MoXi 干擦双值化思想）：
-                    // 低于阈值直接镂空露出纯净纸白，高于阈值拉满至沉黑实墨丝缕，彻底消除“脏海绵 / 灰铅笔排线”
+                    // V11.0 锐利黑白飞白 / V12.1 写意散锋平滑丝缕（消除马尾像素断层与马腿等距轨道）
                     let sharp_kept = if eff_groove_depth > 0.34 {
-                        if kept < cut_thresh {
+                        if xieyi_splay_active {
+                            smoothstep(cut_thresh - 0.12, (cut_thresh + 0.16).min(0.95), kept)
+                        } else if kept < cut_thresh {
                             0.0
                         } else if is_dry_zone && !sym_wash && !cun_ca_enabled && is_calligraphy_mode
                         {

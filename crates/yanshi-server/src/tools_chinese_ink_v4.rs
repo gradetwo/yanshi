@@ -566,10 +566,22 @@ pub(super) fn try_execute_v4_physics_stroke(
         return Some(write_apply_alum(ctx, args));
     }
 
-    let bristle_physics = args
-        .get("bristle_physics")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let bristle_physics_explicit = args.get("bristle_physics").and_then(Value::as_bool);
+    let is_maobi = args
+        .get("brush")
+        .and_then(Value::as_str)
+        .is_some_and(|b| b.starts_with("maobi-"));
+    let has_v12_xieyi_param = is_maobi
+        && (args
+            .get("side_ink_gradient")
+            .and_then(Value::as_f64)
+            .is_some_and(|v| v > 1e-3)
+            || args.get("cun_ca").is_some_and(|v| {
+                !v.is_null()
+                    && v.as_str()
+                        .is_none_or(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+            }));
+    let bristle_physics = bristle_physics_explicit.unwrap_or(has_v12_xieyi_param);
     let use_reservoir = args
         .get("use_reservoir")
         .and_then(Value::as_bool)
@@ -889,11 +901,22 @@ fn execute_v4_physics_stroke_inner(
         .map(|v| v as f32)
         .unwrap_or(def_pivot)
         .clamp(0.0, 1.0);
+    let smooth_xieyi_default = if def_tension <= 1e-3
+        && args
+            .get("brush")
+            .and_then(Value::as_str)
+            .is_some_and(|b| b.starts_with("maobi-"))
+        && args.get("smooth").and_then(Value::as_bool).unwrap_or(false)
+    {
+        0.5
+    } else {
+        def_tension
+    };
     let spline_tension = args
         .get("spline_tension")
         .and_then(Value::as_f64)
         .map(|v| v as f32)
-        .unwrap_or(def_tension)
+        .unwrap_or(smooth_xieyi_default)
         .clamp(0.0, 1.0);
     let corner_angle_deg = args
         .get("corner_angle_deg")

@@ -4914,3 +4914,70 @@ fn v12_xieyi_side_gradient_cunca_and_light_pigment_glaze_e2e() {
         rgba[o + 2]
     );
 }
+
+#[test]
+fn v12_1_xieyi_auto_route_and_smooth_spline_e2e() {
+    // 验证 V12.1：
+    // 1) maobi-* 传入 side_ink_gradient 或 cun_ca 时，即使省略 bristle_physics: true 也自动路由至 V4 物理引擎；
+    // 2) maobi-* 传入 smooth: true 且省略 spline_tension 时，多点曲线平滑渲染且落墨有效。
+    let (mut ws, doc_id) = setup_doc(320, 220, json!({"r": 244, "g": 240, "b": 232, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "L_ink", "name": "L_ink" }),
+    )
+    .unwrap();
+
+    let r1 = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_ink",
+            "brush": "maobi-yanghao-wash",
+            "size": 36.0,
+            "opacity": 0.90,
+            "wet_ink": { "water": 0.65, "evolve_steps": 2 },
+            "side_ink_gradient": 0.85,
+            "tip_side": "left",
+            "smooth": true,
+            "points": [
+                { "x": 40, "y": 80, "pressure": 0.8 },
+                { "x": 160, "y": 55, "pressure": 0.9 },
+                { "x": 280, "y": 85, "pressure": 0.7 }
+            ]
+        }),
+    )
+    .unwrap();
+    assert_eq!(r1["ok"], true, "r1 failed: {r1}");
+    assert!(
+        r1["v4_physics"].is_object()
+            && r1["v4_physics"]["ink_coverage_px"].as_u64().unwrap_or(0) > 500,
+        "side_ink_gradient on maobi-* must auto-route to V4 physics without explicit bristle_physics flag: {r1}"
+    );
+
+    let r2 = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "L_ink",
+            "brush": "maobi-langhao",
+            "size": 28.0,
+            "opacity": 0.50,
+            "cun_ca": "fu_pi",
+            "points": [
+                { "x": 50, "y": 155, "pressure": 0.7 },
+                { "x": 260, "y": 155, "pressure": 0.6 }
+            ]
+        }),
+    )
+    .unwrap();
+    assert_eq!(r2["ok"], true, "r2 failed: {r2}");
+    assert!(
+        r2["v4_physics"].is_object()
+            && r2["v4_physics"]["ink_coverage_px"].as_u64().unwrap_or(0) > 200,
+        "cun_ca on maobi-* must auto-route to V4 physics without explicit bristle_physics flag: {r2}"
+    );
+}

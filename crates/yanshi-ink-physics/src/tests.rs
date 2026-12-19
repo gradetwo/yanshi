@@ -8915,3 +8915,91 @@ fn v12_xieyi_four_p0_upgrades_side_gradient_cunca_fraying_and_ceiling_glaze() {
         );
     }
 }
+
+#[test]
+fn v12_1_xieyi_bone_core_and_splay_chufeng_strands() {
+    use crate::bristle3d::ExitStyle;
+    // 验证 V12.1：
+    // 1) maobi-langhao 写意干擦骨线（水份 0.34）中心笔芯聚墨饱满，不出现空心等距吉他弦；
+    // 2) splay_boost=0.42 搭配 ExitStyle::ChuFeng 时呈现连贯散锋长丝缕，不出现像素级条码截断。
+    let luma_of = |rgba: &[u8], w: u32, x: u32, y: u32| -> f32 {
+        let o = ((y * w + x) * 4) as usize;
+        0.299 * f32::from(rgba[o]) + 0.587 * f32::from(rgba[o + 1]) + 0.114 * f32::from(rgba[o + 2])
+    };
+    let (w, h) = (320u32, 220u32);
+    let mut world = InkPhysicsWorld::new(12101, w, h);
+    let bone_pts = line_points(40.0, 65.0, 280.0, 65.0, 0.85, 0.25, 0.0);
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "v121",
+        atom_seq: 1,
+        brush_name: "maobi-langhao",
+        size_px: 20.0,
+        points: &bone_pts,
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.78,
+        fallback_water: 0.34,
+        evolve_steps: 1,
+        ..Default::default()
+    });
+    let tail_pts = line_points(40.0, 155.0, 285.0, 155.0, 0.75, 0.15, 0.0);
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "v121",
+        atom_seq: 2,
+        brush_name: "maobi-langhao",
+        size_px: 26.0,
+        points: &tail_pts,
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.75,
+        fallback_water: 0.36,
+        splay_boost: 0.42,
+        exit_style: ExitStyle::ChuFeng,
+        evolve_steps: 1,
+        ..Default::default()
+    });
+    let rgba = render_layer_rgba(&world, "v121", [244, 240, 232]);
+    // 1) 骨线中心 (y=65, x=110..210) 应保持实墨聚心，平均亮度明显深沉（< 95）
+    let mut core_sum = 0.0f32;
+    let mut core_cnt = 0u32;
+    for x in 110..210u32 {
+        core_sum += luma_of(&rgba, w, x, 65);
+        core_cnt += 1;
+    }
+    let core_mean = core_sum / core_cnt as f32;
+    assert!(
+        core_mean < 95.0,
+        "V12.1 maobi-langhao dry bone line center must keep solid ink core (< 95 luma), got {:.1}",
+        core_mean
+    );
+    // 2) splay_boost + ChuFeng 马尾段 (x=100..220) 应存在明显散锋丝缕（有深墨也有露白）且沿笔向连贯（低高频翻转率）
+    let mut dark_px = 0u32;
+    let mut white_px = 0u32;
+    let mut transitions = 0u32;
+    for y in 143..168u32 {
+        let mut prev_dark = luma_of(&rgba, w, 100, y) < 160.0;
+        for x in 101..220u32 {
+            let d = luma_of(&rgba, w, x, y) < 160.0;
+            if d {
+                dark_px += 1;
+            } else {
+                white_px += 1;
+            }
+            if d != prev_dark {
+                transitions += 1;
+                prev_dark = d;
+            }
+        }
+    }
+    let total = (dark_px + white_px).max(1) as f32;
+    let trans_rate = transitions as f32 / total;
+    assert!(
+        dark_px > 400 && white_px > 200,
+        "V12.1 splay+ChuFeng must produce both dark ink strands and visible paper gaps: dark={}, white={}",
+        dark_px,
+        white_px
+    );
+    assert!(
+        trans_rate < 0.14,
+        "V12.1 splay+ChuFeng strands must stay continuous along stroke (no barcode chop, trans_rate < 0.14), got {:.4}",
+        trans_rate
+    );
+}
