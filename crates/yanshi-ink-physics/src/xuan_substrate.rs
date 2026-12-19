@@ -1005,6 +1005,46 @@ impl LayerXuanState {
                 let lx0 = (r.x0 - ox).max(0) as usize;
                 let lx1 = (r.x1 - ox).min(TILE_SIZE as i32) as usize;
 
+                if let (Some(ft), None) = (fix, flu) {
+                    let span_bytes = (lx1 - lx0) * 4;
+                    let px0 = (ox + lx0 as i32) as usize;
+                    let mass_q = &ft.mass_q;
+                    for ly in ly0..ly1 {
+                        let py = (oy + ly as i32) as usize;
+                        let row_tile = ly * TILE_SIZE;
+                        let base_start = py * row_bytes + px0 * 4;
+                        let out_start = (py - band_y0) * row_bytes + px0 * 4;
+                        band_out[out_start..out_start + span_bytes]
+                            .copy_from_slice(&base_rgba[base_start..base_start + span_bytes]);
+                        let row_mass = &mass_q[row_tile + lx0..row_tile + lx1];
+                        for (rel_x, &mq) in row_mass.iter().enumerate() {
+                            if mq == 0 {
+                                continue;
+                            }
+                            let idx = row_tile + lx0 + rel_x;
+                            let ooff = out_start + rel_x * 4;
+                            let dr = f32::from(band_out[ooff]) * (1.0 / 255.0);
+                            let dg = f32::from(band_out[ooff + 1]) * (1.0 / 255.0);
+                            let db = f32::from(band_out[ooff + 2]) * (1.0 / 255.0);
+                            let a = ink_mass_to_alpha(ft.mass(idx));
+                            let (nr, ng, nb) = blend_ink_optical(
+                                dr,
+                                dg,
+                                db,
+                                ft.pigment_r_f32(idx),
+                                ft.pigment_g_f32(idx),
+                                ft.pigment_b_f32(idx),
+                                a,
+                                ft.opaque_f32(idx),
+                            );
+                            band_out[ooff] = (nr.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                            band_out[ooff + 1] = (ng.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                            band_out[ooff + 2] = (nb.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        }
+                    }
+                    continue;
+                }
+
                 for ly in ly0..ly1 {
                     let py = (oy + ly as i32) as usize;
                     let row_tile = ly * TILE_SIZE;

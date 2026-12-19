@@ -552,6 +552,8 @@ pub enum TipSide {
     Auto,
     Left,
     Right,
+    /// 双侧蘸浓、中腹留淡（一笔成型圆柱体竹竿/枝干光影）。
+    BothEdges,
 }
 
 impl TipSide {
@@ -559,6 +561,9 @@ impl TipSide {
         match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
             Some("left" | "l" | "左") => Self::Left,
             Some("right" | "r" | "右") => Self::Right,
+            Some("both_edges" | "double_edge" | "cylinder" | "双边浓" | "竹竿") => {
+                Self::BothEdges
+            }
             _ => Self::Auto,
         }
     }
@@ -806,6 +811,9 @@ pub struct BristleRasterConfig {
     pub tip_side: TipSide,
     /// 干湿边缘锐化与生宣纸纹截断强度（0.0..=1.0，默认 0.0；>0 时消除浓墨外缘灰雾晕并强化宣纸纤维咬边）。
     pub dry_edge_crispness: f32,
+    /// 单笔沿行笔方向的纵向三段调墨梯度（`-1.0..=1.0`，默认 `0.0`）：
+    /// `> 0` 为前浓后淡（`tip_dark_to_pale`，如齐白石虾头/大斧劈），`< 0` 为笔尖清水渐浓（`water_tip_to_dark`，如花瓣/兰叶）。
+    pub longitudinal_ink_gradient: f32,
 }
 
 #[inline]
@@ -1762,6 +1770,29 @@ pub fn rasterize_stroke_buffer(
             belly_ink = belly_ink.max(belly_floor);
             water_load = water_load.max(water_floor);
         }
+        let long_grad = cfg.longitudinal_ink_gradient.clamp(-1.0, 1.0);
+        if long_grad.abs() > 1e-3 {
+            let u_prog = stroke_u.clamp(0.0, 1.0);
+            if long_grad > 0.0 {
+                let g = long_grad;
+                let ink_mul = (1.0 + 0.14 * g * (1.0 - u_prog)
+                    - g * (0.64 * u_prog * u_prog + 0.24 * u_prog))
+                    .clamp(0.14, 1.18);
+                tip_ink = (tip_ink * ink_mul).clamp(0.04, 1.0);
+                belly_ink = (belly_ink * (ink_mul * 0.92)).clamp(0.02, 1.0);
+                if !cun_ca_enabled && water_load > 0.25 {
+                    water_load = (water_load * (0.86 + 0.22 * g * u_prog)).clamp(0.08, 1.0);
+                }
+            } else {
+                let g = -long_grad;
+                let ink_mul = (1.0 - g * 0.78 * (1.0 - u_prog) * (1.0 - 0.35 * u_prog)
+                    + 0.14 * g * u_prog)
+                    .clamp(0.16, 1.18);
+                tip_ink = (tip_ink * ink_mul).clamp(0.04, 1.0);
+                belly_ink = (belly_ink * ink_mul).clamp(0.02, 1.0);
+                water_load = (water_load * (1.0 + 0.20 * g * (1.0 - u_prog))).clamp(0.08, 1.0);
+            }
+        }
 
         // Calligraphy V4.5 需求 3：重按铺毫出墨物理（pressure > 0.65 或笔宽骤扩时挤墨增浓并抑制非预期散锋空心）
         let dw_rate = if st.prev_w_contact > 0.0 && step_len > 1e-3 {
@@ -1971,7 +2002,11 @@ pub fn rasterize_stroke_buffer(
         let is_chisel = eff_nib_angle.is_some() || nib_ar_cfg < 0.99 || qiefeng_blend > 0.25;
         let is_hairline = w_contact < 1.35;
         // V12.0 P0-1：侧锋卧笔「一笔分阴阳」强度与锋侧锁边联动
-        let side_grad = cfg.side_ink_gradient.clamp(0.0, 1.0);
+        let side_grad = if cfg.tip_side == TipSide::BothEdges {
+            cfg.side_ink_gradient.clamp(0.0, 1.0).max(0.72)
+        } else {
+            cfg.side_ink_gradient.clamp(0.0, 1.0)
+        };
         // V12.0 P0-4：赭石/花青/藤黄等透明植物/土矿罩染色保护（防止高含水羊毫浅染被 water_dil 过度稀释隐形）
         let is_chromatic_glaze = tip_ink <= 0.52
             && !cfg.pigment.is_opaque_mineral
@@ -2406,6 +2441,11 @@ pub fn rasterize_stroke_buffer(
                 let side_t = match cfg.tip_side {
                     TipSide::Left => ((lat_n + 1.0) * 0.5).clamp(0.0, 1.0),
                     TipSide::Right => ((1.0 - lat_n) * 0.5).clamp(0.0, 1.0),
+                    TipSide::BothEdges => {
+                        let edge_d = lat_n.abs();
+                        // 无 sqrt 快速幂近似（拟合 1 - x^1.5 误差 < 0.02），避免逐像素开方开销
+                        (1.0 - edge_d * (0.45 + 0.55 * edge_d)).clamp(0.0, 1.0)
+                    }
                     TipSide::Auto => match cfg.ink_load_direction {
                         InkLoadDirection::Auto => {
                             if has_asym || side_grad > 0.01 {

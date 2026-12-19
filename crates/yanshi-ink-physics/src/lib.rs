@@ -18,6 +18,7 @@ pub mod script_topology;
 pub mod tile_field;
 pub mod two_phase_fluid;
 pub mod wash_patch;
+pub mod xieyi_planner;
 pub mod xuan_substrate;
 
 #[cfg(test)]
@@ -34,8 +35,9 @@ use pigment_alum::{stamp_alum_rect, stamp_alum_stroke, PigmentPhysicsSpec};
 use reservoir::{BrushReservoirState, BrushTipCarryover, DipInkParams};
 use tile_field::{splitmix64, PixelRect};
 use two_phase_fluid::{
-    deposit_stroke_to_layer_tracked, dry_layer_completely, hibernate_excess_fluid_tiles_protected,
-    step_layer_fluid, step_layer_fluid_coupled, AdvectionMode, FluidStepParams,
+    deposit_stroke_to_layer_tracked, deposit_stroke_to_layer_with_repulsion, dry_layer_completely,
+    hibernate_excess_fluid_tiles_protected, step_layer_fluid, step_layer_fluid_coupled,
+    AdvectionMode, FluidStepParams,
 };
 use xuan_substrate::{
     InkGlueKind, LayerWetnessReport, LayerXuanState, PaperSubstrateSpec, XuanPaperKind,
@@ -161,6 +163,10 @@ pub struct InkStrokeRequest<'a> {
     pub dry_edge_crispness: f32,
     /// 画布级柔和炭黑呼吸底限（0.0..=0.45，默认 0.0；>0 或 ink_wet_merge 多遍叠墨时防止塌陷成死黑）。
     pub ink_floor_luma: f32,
+    /// 纵向墨色梯度（`-1.0..=1.0`：正值起笔浓→收笔淡，负值起笔清水→收笔浓）
+    pub longitudinal_ink_gradient: f32,
+    /// 水线排斥强度（`0.0..=1.0`：相邻湿笔水锋碰撞退让形成细窄透亮水线）
+    pub water_backrun_strength: f32,
 }
 
 /// V4.5 根据含水量自适应映射默认双相毛细演化步数（当调用方未显式指定 `evolve_steps` 时生效）。
@@ -315,6 +321,8 @@ impl Default for InkStrokeRequest<'_> {
             tip_side: TipSide::Auto,
             dry_edge_crispness: 0.0,
             ink_floor_luma: 0.0,
+            longitudinal_ink_gradient: 0.0,
+            water_backrun_strength: 0.0,
         }
     }
 }
@@ -859,6 +867,7 @@ impl InkPhysicsWorld {
             side_ink_gradient: req.side_ink_gradient,
             tip_side: req.tip_side,
             dry_edge_crispness: req.dry_edge_crispness,
+            longitudinal_ink_gradient: req.longitudinal_ink_gradient,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -941,7 +950,7 @@ impl InkPhysicsWorld {
             ft.max_water = max_w;
             ft.last_touched_seq = req.atom_seq;
         }
-        let (dep_rect, wet_merge_clamped_ratio) = deposit_stroke_to_layer_tracked(
+        let (dep_rect, wet_merge_clamped_ratio) = deposit_stroke_to_layer_with_repulsion(
             layer,
             &deposit_buf,
             req.po_mo_wet_gate || !ext_wet.is_empty(),
@@ -951,6 +960,7 @@ impl InkPhysicsWorld {
             } else {
                 req.wet_overlap_ceiling
             },
+            req.water_backrun_strength,
         );
         if !dep_rect.is_empty() {
             let tx0 = dep_rect.x0.div_euclid(tile_field::TILE_SIZE as i32);
@@ -1109,6 +1119,7 @@ impl InkPhysicsWorld {
             side_ink_gradient: req.side_ink_gradient,
             tip_side: req.tip_side,
             dry_edge_crispness: req.dry_edge_crispness,
+            longitudinal_ink_gradient: req.longitudinal_ink_gradient,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -1214,7 +1225,7 @@ impl InkPhysicsWorld {
             ft.last_touched_seq = req.atom_seq;
         }
 
-        let (dep_rect, wet_merge_clamped_ratio) = deposit_stroke_to_layer_tracked(
+        let (dep_rect, wet_merge_clamped_ratio) = deposit_stroke_to_layer_with_repulsion(
             layer,
             &deposit_buf,
             req.po_mo_wet_gate || !ext_wet.is_empty(),
@@ -1224,6 +1235,7 @@ impl InkPhysicsWorld {
             } else {
                 req.wet_overlap_ceiling
             },
+            req.water_backrun_strength,
         );
         if !dep_rect.is_empty() {
             let tx0 = dep_rect.x0.div_euclid(tile_field::TILE_SIZE as i32);

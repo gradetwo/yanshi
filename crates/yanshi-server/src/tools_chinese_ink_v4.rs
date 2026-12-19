@@ -626,6 +626,15 @@ pub(super) fn try_execute_v4_physics_stroke(
             || args
                 .get("ink_floor_luma")
                 .and_then(Value::as_f64)
+                .is_some_and(|v| v > 1e-3)
+            || args.get("longitudinal_ink_gradient").is_some_and(|v| {
+                v.as_f64().is_some_and(|n| n.abs() > 1e-3)
+                    || v.as_str()
+                        .is_some_and(|st| !st.is_empty() && !st.eq_ignore_ascii_case("none"))
+            })
+            || args
+                .get("water_backrun_strength")
+                .and_then(Value::as_f64)
                 .is_some_and(|v| v > 1e-3));
     let bristle_physics = bristle_physics_explicit.unwrap_or(has_v12_xieyi_param);
     let use_reservoir = args
@@ -1321,6 +1330,33 @@ fn execute_v4_physics_stroke_inner(
         .and_then(Value::as_f64)
         .unwrap_or(0.0)
         .clamp(0.0, 0.45) as f32;
+    let longitudinal_ink_gradient = args
+        .get("longitudinal_ink_gradient")
+        .or_else(|| {
+            args.get("ink_load")
+                .and_then(|v| v.get("longitudinal_ink_gradient"))
+        })
+        .or_else(|| wet_obj.and_then(|o| o.get("longitudinal_ink_gradient")))
+        .map(|v| {
+            if let Some(n) = v.as_f64() {
+                n.clamp(-1.0, 1.0) as f32
+            } else if let Some(st) = v.as_str() {
+                match st.trim().to_ascii_lowercase().as_str() {
+                    "tip_dark_to_pale" | "dark_to_pale" | "head_dark" => 0.78,
+                    "water_tip_to_dark" | "pale_to_dark" | "tail_dark" => -0.78,
+                    _ => 0.0,
+                }
+            } else {
+                0.0
+            }
+        })
+        .unwrap_or(0.0);
+    let water_backrun_strength = args
+        .get("water_backrun_strength")
+        .or_else(|| wet_obj.and_then(|o| o.get("water_backrun_strength")))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
 
     let req = InkStrokeRequest {
         layer_id,
@@ -1387,6 +1423,8 @@ fn execute_v4_physics_stroke_inner(
         tip_side,
         dry_edge_crispness,
         ink_floor_luma,
+        longitudinal_ink_gradient,
+        water_backrun_strength,
     };
 
     let fast_batch = args
@@ -2784,6 +2822,10 @@ pub(super) fn read_plan_calligraphy_strokes(
             .get("dip_every_n_chars")
             .and_then(Value::as_u64)
             .map(|v| v as usize),
+        script_variant: args
+            .get("script_variant")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
     };
 
     let mut plan = plan_calligraphy_strokes(&req);
@@ -2938,7 +2980,7 @@ fn apply_avoid_existing_ink(
     };
 
     let init_overlap = sample_overlap(0.0, 0.0);
-    if init_overlap <= 0.06 {
+    if init_overlap <= 0.035 {
         return json!({
             "applied": false,
             "shift_dx": 0.0,
@@ -2957,22 +2999,49 @@ fn apply_avoid_existing_ink(
     let mut best_dx = 0.0f32;
     let mut best_dy = 0.0f32;
     let mut best_score = init_overlap;
+    let norm_span = canvas_w.max(canvas_h).max(1.0);
 
-    let steps_x = 7isize;
-    let steps_y = 5isize;
-    for ix in 0..=steps_x {
-        let tx = ix as f32 / steps_x as f32;
-        let dx = dx_min + (dx_max - dx_min) * tx;
-        for iy in 0..=steps_y {
-            let ty = iy as f32 / steps_y as f32;
-            let dy = dy_min + (dy_max - dy_min) * ty;
+    for &step_px in &[18.0f32, 42.0, 76.0, 118.0] {
+        for &(sx, sy) in &[
+            (-1.0f32, 0.0f32),
+            (1.0, 0.0),
+            (0.0, -1.0),
+            (0.0, 1.0),
+            (-1.0, -1.0),
+            (1.0, -1.0),
+            (-1.0, 1.0),
+            (1.0, 1.0),
+        ] {
+            let dx = (sx * step_px).clamp(dx_min, dx_max);
+            let dy = (sy * step_px).clamp(dy_min, dy_max);
             let ov = sample_overlap(dx, dy);
-            let dist_pen = ((dx * dx + dy * dy).sqrt() / canvas_w.max(canvas_h).max(1.0)) * 0.04;
+            let dist_pen = ((dx * dx + dy * dy).sqrt() / norm_span) * 0.04;
             let sc = ov + dist_pen;
             if sc < best_score {
                 best_score = sc;
                 best_dx = dx;
                 best_dy = dy;
+            }
+        }
+    }
+
+    if best_score > 0.055 {
+        let steps_x = 7isize;
+        let steps_y = 5isize;
+        for ix in 0..=steps_x {
+            let tx = ix as f32 / steps_x as f32;
+            let dx = dx_min + (dx_max - dx_min) * tx;
+            for iy in 0..=steps_y {
+                let ty = iy as f32 / steps_y as f32;
+                let dy = dy_min + (dy_max - dy_min) * ty;
+                let ov = sample_overlap(dx, dy);
+                let dist_pen = ((dx * dx + dy * dy).sqrt() / norm_span) * 0.04;
+                let sc = ov + dist_pen;
+                if sc < best_score {
+                    best_score = sc;
+                    best_dx = dx;
+                    best_dy = dy;
+                }
             }
         }
     }
@@ -3209,6 +3278,10 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             .get("enable_intra_char_qiansi")
             .and_then(Value::as_bool),
         dip_every_n_chars,
+        script_variant: args
+            .get("script_variant")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
     };
 
     let mut plan = plan_calligraphy_strokes(&req);
@@ -3345,9 +3418,23 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .unwrap_or("calligraphy_v7");
     // V12.4 修复默认偏暖松烟墨：直接传 sRGB "#0E0C0A"（真 sRGB 14,12,10），避免浮点数组被按 linear 转 sRGB 变成灰褐 (68,63,58)
     let color = args
-        .get("color")
+        .get("ink_color")
+        .or_else(|| args.get("color"))
         .cloned()
         .unwrap_or_else(|| json!("#0E0C0A"));
+    let callig_opacity = args
+        .get("opacity")
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.05, 1.0))
+        .unwrap_or(1.0);
+    let callig_dry_edge_crispness = args
+        .get("dry_edge_crispness")
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.0, 1.0));
+    let callig_ink_floor_luma = args
+        .get("ink_floor_luma")
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.0, 0.45));
     let wait_for_render = args
         .get("wait_for_render")
         .and_then(Value::as_bool)
@@ -3429,10 +3516,15 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         "xuan_semi" => 0.16,
         _ => 0.10,
     };
-    let water_load = plan.material.water_load;
-    // V7.3 提升默认蓄墨量与笔画上限保护：确保一蘸写多字时保持“涨润渴枯”层次而不会第 3~5 字淡至不可见
-    let dip_tip_ink = (plan.material.tip_ink + 0.06).clamp(0.92, 1.0);
-    let dip_belly_ink = (plan.material.belly_ink + 0.26).clamp(0.86, 0.98);
+    let water_load = args
+        .get("water_load")
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.0, 1.0))
+        .unwrap_or(plan.material.water_load);
+    let dip_tip_ink =
+        ((plan.material.tip_ink + 0.06).clamp(0.92, 1.0) * callig_opacity).clamp(0.08, 1.0);
+    let dip_belly_ink =
+        ((plan.material.belly_ink + 0.26).clamp(0.86, 0.98) * callig_opacity).clamp(0.06, 0.98);
     // V7.5 P0-1 & P2-3：高续航蓄墨池（4.5 / 0.14）+ 书体墨底保护（楷隶篆 0.55 / 行草 0.38）
     let callig_reservoir_capacity = args
         .get("reservoir_capacity")
@@ -3717,6 +3809,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         "layer_id": layer_id,
                         "brush": brush_name,
                         "size": eff_brush_size,
+                        "opacity": callig_opacity,
                         "color": color,
                         "ink_load": { "tip_opacity": dip_tip_ink, "belly_opacity": dip_belly_ink },
                         "points": pts,
@@ -3746,7 +3839,9 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                             "water_dilutes_ink": false,
                             "crisp_tip_edge": crisp_tip_edge,
                             "fiber_edge_roughness": fiber_edge_roughness,
-                            "evolve_steps": eff_evolve_steps
+                            "evolve_steps": eff_evolve_steps,
+                            "dry_edge_crispness": callig_dry_edge_crispness.unwrap_or(0.0),
+                            "ink_floor_luma": callig_ink_floor_luma.unwrap_or(0.0)
                         },
                         "wait_for_render": is_last && wait_for_render,
                         "preview": false
@@ -4048,4 +4143,47 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         out["plan"] = json!(plan);
     }
     Ok(out)
+}
+
+/// 高层写意国画笔迹规划只读工具（`plan_xieyi_strokes`）：输出可直接送入 `brush_stroke` / `batch_ops` 的真实物理手绘笔迹序列。
+pub(super) fn read_plan_xieyi_strokes(_ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    use yanshi_ink_physics::xieyi_planner::{plan_xieyi_strokes, PlanXieyiStrokesRequest};
+
+    let subject = args
+        .get("subject")
+        .and_then(Value::as_str)
+        .unwrap_or("tree_branches")
+        .to_string();
+    let req = PlanXieyiStrokesRequest {
+        subject,
+        layer_id: args
+            .get("layer_id")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        bbox: parse_rect4(args.get("bbox")),
+        style: args
+            .get("style")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        density: args
+            .get("density")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        scale: args.get("scale").and_then(Value::as_f64).map(|v| v as f32),
+        ink_color: args
+            .get("ink_color")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        seed: args.get("seed").and_then(Value::as_u64),
+    };
+    let plan = plan_xieyi_strokes(&req);
+    Ok(json!({
+        "ok": true,
+        "subject": plan.subject,
+        "style": plan.style,
+        "bbox": plan.bbox,
+        "total_strokes": plan.total_strokes,
+        "stage_counts": plan.stage_counts,
+        "strokes": plan.strokes,
+    }))
 }

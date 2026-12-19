@@ -621,6 +621,10 @@ impl WasmInkWorld {
                 .get("dip_every_n_chars")
                 .and_then(Value::as_u64)
                 .map(|v| v as usize),
+            script_variant: v
+                .get("script_variant")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
         };
         let plan = plan_calligraphy_strokes(&req);
         let mut out = json!({

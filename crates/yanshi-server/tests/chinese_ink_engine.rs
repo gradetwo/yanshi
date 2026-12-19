@@ -5115,3 +5115,141 @@ fn v12_4_default_srgb_ink_color_and_horizontal_target_box_e2e() {
         p25
     );
 }
+
+#[test]
+fn xieyi_planner_calligraphy_tone_and_water_backrun_e2e() {
+    let (mut ws, doc_id) = setup_doc(768, 512, json!({"r": 244, "g": 239, "b": 226, "a": 255}));
+    let layer_id = call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "name": "ink_main", "paper_type": "xuan_raw" }),
+    )
+    .expect("create_layer")["layer_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 1) plan_xieyi_strokes("bamboo") + execute every planned brush_stroke
+    let bamboo = call_tool(
+        &mut ws,
+        &doc_id,
+        "plan_xieyi_strokes",
+        &json!({
+            "subject": "bamboo",
+            "layer_id": layer_id,
+            "bbox": [40, 40, 260, 440],
+            "style": "upright",
+            "density": 1.0,
+            "scale": 1.0,
+            "seed": 1301
+        }),
+    )
+    .expect("plan_xieyi_strokes bamboo");
+    assert_eq!(bamboo["ok"], true);
+    let bamboo_strokes = bamboo["strokes"].as_array().unwrap();
+    assert!(bamboo_strokes.len() >= 10);
+    for st in bamboo_strokes {
+        let mut a = st["brush_stroke_args"].clone();
+        a["wait_for_render"] = json!(false);
+        a["preview"] = json!(false);
+        let res = call_tool(&mut ws, &doc_id, "brush_stroke", &a).expect("bamboo stroke");
+        assert_eq!(res["ok"], true);
+    }
+
+    // 2) plan_xieyi_strokes("rock_fupi") on bottom-center
+    let rock = call_tool(
+        &mut ws,
+        &doc_id,
+        "plan_xieyi_strokes",
+        &json!({
+            "subject": "rock_fupi",
+            "layer_id": layer_id,
+            "bbox": [290, 220, 240, 250],
+            "density": 0.9,
+            "scale": 0.95,
+            "seed": 1302
+        }),
+    )
+    .expect("plan_xieyi_strokes rock");
+    for st in rock["strokes"].as_array().unwrap() {
+        let mut a = st["brush_stroke_args"].clone();
+        a["wait_for_render"] = json!(false);
+        a["preview"] = json!(false);
+        let res = call_tool(&mut ws, &doc_id, "brush_stroke", &a).expect("rock stroke");
+        assert_eq!(res["ok"], true);
+    }
+
+    // 3) plan_xieyi_strokes("shrimp") on top-center (tests longitudinal_ink_gradient + water_backrun_strength)
+    let shrimp = call_tool(
+        &mut ws,
+        &doc_id,
+        "plan_xieyi_strokes",
+        &json!({
+            "subject": "shrimp",
+            "layer_id": layer_id,
+            "bbox": [310, 40, 200, 170],
+            "scale": 0.9,
+            "seed": 1303
+        }),
+    )
+    .expect("plan_xieyi_strokes shrimp");
+    for st in shrimp["strokes"].as_array().unwrap() {
+        let mut a = st["brush_stroke_args"].clone();
+        a["wait_for_render"] = json!(false);
+        a["preview"] = json!(false);
+        let res = call_tool(&mut ws, &doc_id, "brush_stroke", &a).expect("shrimp stroke");
+        assert_eq!(res["ok"], true);
+    }
+
+    // 4) write_calligraphy with orthodox Traditional lock + warm grey ink_color/opacity/dry_edge_crispness/ink_floor_luma
+    let cal = call_tool(
+        &mut ws,
+        &doc_id,
+        "write_calligraphy",
+        &json!({
+            "layer_id": layer_id,
+            "text": "峯裏爲羣\n雲鶴題記",
+            "script": "xingshu",
+            "master": "erwang",
+            "script_variant": "traditional",
+            "layout_mode": "vertical_rtl",
+            "target_box": [560, 48, 170, 280],
+            "char_size_px": 26.0,
+            "ink_color": "#38342E",
+            "opacity": 0.78,
+            "water_load": 0.36,
+            "dry_edge_crispness": 0.65,
+            "ink_floor_luma": 0.12,
+            "avoid_existing_ink": true,
+            "wait_for_render": true
+        }),
+    )
+    .expect("write_calligraphy");
+    assert_eq!(cal["ok"], true);
+    assert!(cal["strokes_written"].as_u64().unwrap_or(0) >= 35);
+
+    let out_path = std::path::PathBuf::from("/tmp/yanshi_v13_verify.png");
+    let exp = call_tool(
+        &mut ws,
+        &doc_id,
+        "export_png",
+        &json!({ "path": out_path.to_str().unwrap() }),
+    )
+    .expect("export_png");
+    assert_eq!(exp["ok"], true);
+    let bytes = std::fs::read(&out_path).unwrap();
+    if std::env::var("YANSHI_KEEP_VERIFY_PNG").as_deref() != Ok("1") {
+        let _ = std::fs::remove_file(&out_path);
+    }
+    let (w, h, rgba) = yanshi_render::png::decode_png(&bytes).unwrap();
+    assert_eq!((w, h), (768, 512));
+    let non_bg = rgba
+        .chunks_exact(4)
+        .filter(|px| px[0] < 225 || px[1] < 220 || px[2] < 210)
+        .count();
+    assert!(
+        non_bg > 15_000,
+        "composite scene should have rich ink coverage, got {non_bg} px"
+    );
+}

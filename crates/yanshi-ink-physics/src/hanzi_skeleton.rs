@@ -134,8 +134,7 @@ pub struct HanziSkeletonRecord {
     pub comp_slots: Vec<u8>,
 }
 
-/// O(log N) 二分查找单个汉字的完整骨架与部首结构记录（Y 轴向下，`[0.0..=1.0]`）。
-pub fn lookup_hanzi_record(ch: char) -> Option<HanziSkeletonRecord> {
+fn lookup_hanzi_record_exact(ch: char) -> Option<HanziSkeletonRecord> {
     let d = db();
     let target = ch as u32;
     let mut lo = 0usize;
@@ -153,16 +152,7 @@ pub fn lookup_hanzi_record(ch: char) -> Option<HanziSkeletonRecord> {
             break;
         }
     }
-    let idx = match found {
-        Some(i) => i,
-        None => {
-            let fb = crate::script_topology::resolve_variant_char(ch);
-            if fb != ch {
-                return lookup_hanzi_record(fb);
-            }
-            return None;
-        }
-    };
+    let idx = found?;
     let rel_off = read_u32_le(&d.raw, d.off_offset + idx * 4) as usize;
     let mut pos = d.payload_offset + rel_off;
     if pos + 2 > d.raw.len() {
@@ -208,6 +198,55 @@ pub fn lookup_hanzi_record(ch: char) -> Option<HanziSkeletonRecord> {
         strokes,
         comp_slots,
     })
+}
+
+/// 按繁简锁定策略查找骨架记录：`script_variant` 支持 `"auto" | "traditional" | "simplified"`。
+pub fn lookup_hanzi_record_for_variant(
+    ch: char,
+    script_variant: &str,
+) -> Option<HanziSkeletonRecord> {
+    match script_variant {
+        "simplified" => {
+            let simp = crate::script_topology::resolve_variant_char(ch);
+            lookup_hanzi_record_exact(simp).or_else(|| lookup_hanzi_record(ch))
+        }
+        "traditional" => {
+            if let Some(rec) = lookup_hanzi_record_exact(ch) {
+                return Some(rec);
+            }
+            let ortho = crate::script_topology::resolve_orthodox_variant_char(ch);
+            if ortho != ch {
+                if let Some(rec) = lookup_hanzi_record_exact(ortho) {
+                    return Some(rec);
+                }
+            }
+            let fb = crate::script_topology::resolve_variant_char(ch);
+            if fb != ch && fb != ortho {
+                lookup_hanzi_record_exact(fb)
+            } else {
+                None
+            }
+        }
+        _ => lookup_hanzi_record(ch),
+    }
+}
+
+/// O(log N) 二分查找单个汉字的完整骨架与部首结构记录（Y 轴向下，`[0.0..=1.0]`）。
+pub fn lookup_hanzi_record(ch: char) -> Option<HanziSkeletonRecord> {
+    if let Some(rec) = lookup_hanzi_record_exact(ch) {
+        return Some(rec);
+    }
+    let ortho = crate::script_topology::resolve_orthodox_variant_char(ch);
+    if ortho != ch {
+        if let Some(rec) = lookup_hanzi_record_exact(ortho) {
+            return Some(rec);
+        }
+    }
+    let fb = crate::script_topology::resolve_variant_char(ch);
+    if fb != ch && fb != ortho {
+        return lookup_hanzi_record_exact(fb);
+    }
+    None
 }
 
 /// O(log N) 二分查找单个汉字的规范化中轴骨架（Y 轴向下，`[0.0..=1.0]` 归一化字框）。
@@ -2281,6 +2320,9 @@ pub struct PlanCalligraphyStrokesRequest {
     /// V7.5 P2-3：显式覆写每蘸墨写几字（None 时随书体自动节奏）
     #[serde(default)]
     pub dip_every_n_chars: Option<usize>,
+    /// 繁简一致性锁：`auto`（默认，繁体字自动保正体不混简）| `traditional`（强制正体繁体）| `simplified`（统一简体）
+    #[serde(default)]
+    pub script_variant: Option<String>,
 }
 
 fn default_script() -> String {
@@ -3990,7 +4032,14 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         let Some(ch) = cbox.char.chars().next() else {
             continue;
         };
-        let Some(rec) = lookup_hanzi_record(ch) else {
+        let script_variant_mode = req
+            .script_variant
+            .as_deref()
+            .unwrap_or("auto")
+            .trim()
+            .to_ascii_lowercase();
+        let lock_traditional = script_variant_mode != "simplified";
+        let Some(rec) = lookup_hanzi_record_for_variant(ch, &script_variant_mode) else {
             missing_chars.push(ch.to_string());
             continue;
         };
@@ -4009,14 +4058,20 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         let initial_kinds: Vec<StrokeKind> =
             rec.strokes.iter().map(|s| classify_stroke(s)).collect();
         let allow_fused_bridges = req.enable_intra_char_qiansi.unwrap_or(true);
-        let topo = crate::script_topology::apply_script_topology_with_occ(
-            ch,
+        let topo_ch = if script_variant_mode == "simplified" {
+            crate::script_topology::resolve_variant_char(ch)
+        } else {
+            crate::script_topology::resolve_orthodox_variant_char(ch)
+        };
+        let topo = crate::script_topology::apply_script_topology_with_variant(
+            topo_ch,
             &script,
             &rec.strokes,
             &rec.comp_slots,
             &initial_kinds,
             allow_fused_bridges,
             char_occ,
+            lock_traditional,
         );
         let raw_medians = topo.strokes;
         let comp_slots = topo.comp_slots;
@@ -4253,12 +4308,23 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             "erwang" | "mi_fu" | "huang_tingjian" => 1.06,
             _ => 1.0,
         };
+        // 小字号（<28px）动态下放笔宽下限（如 20px 字号允许 1.7px 细锋），避免被硬夹到 3.8px 导致密字糊成黑块
+        let min_brush_px = if char_sz < 28.0 {
+            (char_sz * 0.085).clamp(1.6, 3.8)
+        } else {
+            3.8
+        };
+        let eff_small_fullness = if char_sz < 28.0 && rec.strokes.len() >= 12 {
+            1.0
+        } else {
+            small_char_fullness
+        };
         let base_brush_px = (char_sz
             * 0.094
-            * small_char_fullness
+            * eff_small_fullness
             * master_size_boost
             * balance_report.dense_width_scale)
-            .clamp(3.8, 48.0);
+            .clamp(min_brush_px, 48.0);
 
         let has_rot = cbox.angle_deg.abs() > 0.01;
         let (rot_cos, rot_sin, box_cx, box_cy) = if has_rot {
@@ -4427,15 +4493,27 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             } else {
                 1.0
             };
-            let raw_mul = weight_mul * role_mul * stack_mul * density_mul;
+            let small_dense_mul: f32 = if char_sz < 28.0 && char_stroke_count >= 12 {
+                let small_t = ((28.0 - char_sz) / 14.0).clamp(0.0, 1.0);
+                let extra_thin =
+                    (0.14 + ((char_stroke_count - 12) as f32 * 0.016).min(0.14)) * small_t;
+                (1.0 - extra_thin).clamp(0.68, 1.0)
+            } else if char_sz < 24.0 && char_stroke_count >= 8 {
+                let small_t = ((24.0 - char_sz) / 10.0).clamp(0.0, 1.0);
+                (1.0 - 0.10 * small_t).clamp(0.84, 1.0)
+            } else {
+                1.0
+            };
+            let raw_mul = weight_mul * role_mul * stack_mul * density_mul * small_dense_mul;
+            let min_mul = if small_dense_mul < 0.98 { 0.48 } else { 0.58 };
             let combined_mul = if is_left_radical {
                 if kind == StrokeKind::Shu {
-                    raw_mul.clamp(0.58, 0.84)
+                    raw_mul.clamp(min_mul, 0.84)
                 } else {
-                    raw_mul.clamp(0.60, 0.94)
+                    raw_mul.clamp(min_mul, 0.94)
                 }
             } else {
-                raw_mul.clamp(0.64, 1.28)
+                raw_mul.clamp(min_mul.max(0.50), 1.28)
             };
             let brush_size_px = ((base_brush_px * combined_mul) * 10.0).round() / 10.0;
 
@@ -4812,19 +4890,33 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         let Some(ch) = cbox.char.chars().next() else {
             continue;
         };
-        let Some(rec) = lookup_hanzi_record(ch) else {
+        let script_variant_mode = req
+            .script_variant
+            .as_deref()
+            .unwrap_or("auto")
+            .trim()
+            .to_ascii_lowercase();
+        let lock_traditional = script_variant_mode != "simplified";
+        let Some(rec) = lookup_hanzi_record_for_variant(ch, &script_variant_mode) else {
             missing_chars.push(ch.to_string());
             continue;
         };
         let init_kinds: Vec<StrokeKind> = rec.strokes.iter().map(|s| classify_stroke(s)).collect();
         let allow_colo_bridges = req.enable_intra_char_qiansi.unwrap_or(true);
-        let topo = crate::script_topology::apply_script_topology(
-            ch,
+        let colo_topo_ch = if script_variant_mode == "simplified" {
+            crate::script_topology::resolve_variant_char(ch)
+        } else {
+            crate::script_topology::resolve_orthodox_variant_char(ch)
+        };
+        let topo = crate::script_topology::apply_script_topology_with_variant(
+            colo_topo_ch,
             &colo_script,
             &rec.strokes,
             &rec.comp_slots,
             &init_kinds,
             allow_colo_bridges,
+            0,
+            lock_traditional,
         );
         let kinds: Vec<StrokeKind> = topo.strokes.iter().map(|s| classify_stroke(s)).collect();
         let mut p_idx = 0usize;
@@ -4935,8 +5027,22 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 StrokeKind::Dian => (1.06 * c_avg_w.max(1.0)).min(1.26),
                 _ => c_avg_w,
             };
+            let c_stroke_cnt = rec.strokes.len().max(kinds.len());
+            let c_small_dense_mul: f32 = if csz < 28.0 && c_stroke_cnt >= 12 {
+                let small_t = ((28.0 - csz) / 14.0).clamp(0.0, 1.0);
+                let extra_thin = (0.14 + ((c_stroke_cnt - 12) as f32 * 0.016).min(0.14)) * small_t;
+                (1.0 - extra_thin).clamp(0.68, 1.0)
+            } else if csz < 24.0 && c_stroke_cnt >= 8 {
+                let small_t = ((24.0 - csz) / 10.0).clamp(0.0, 1.0);
+                (1.0 - 0.10 * small_t).clamp(0.84, 1.0)
+            } else {
+                1.0
+            };
             let c_brush_px =
-                ((cbrush * c_w_mul * if c_is_primary { 1.10 } else { 0.96 }) * 10.0).round() / 10.0;
+                ((cbrush * c_w_mul * c_small_dense_mul * if c_is_primary { 1.10 } else { 0.96 })
+                    * 10.0)
+                    .round()
+                    / 10.0;
             let (c_p_curve, c_s_curve) = match c_kind {
                 StrokeKind::Pie | StrokeKind::Ti => ("heavy_to_light", "accelerate"),
                 StrokeKind::Na => ("light_to_heavy", "slow_heavy_end"),

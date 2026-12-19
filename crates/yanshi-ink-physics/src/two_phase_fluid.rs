@@ -388,6 +388,27 @@ pub fn deposit_stroke_to_layer_tracked(
     mode: AdvectionMode,
     wet_overlap_ceiling: f32,
 ) -> (PixelRect, f32) {
+    deposit_stroke_to_layer_with_repulsion(
+        layer,
+        buf,
+        po_mo_wet_gate,
+        mode,
+        wet_overlap_ceiling,
+        0.0,
+    )
+}
+
+/// 沉积笔触/块面到流体层，支持生宣「水渍排斥边（water_backrun_strength）」：
+/// 当后笔落入前笔未干清水晕边缘时，在交界处形成自然透明水痕与微暗墨线而不糊成一团。
+pub fn deposit_stroke_to_layer_with_repulsion(
+    layer: &mut LayerXuanState,
+    buf: &StrokeDepositBuffer,
+    po_mo_wet_gate: bool,
+    mode: AdvectionMode,
+    wet_overlap_ceiling: f32,
+    water_backrun_strength: f32,
+) -> (PixelRect, f32) {
+    let w_repel = water_backrun_strength.clamp(0.0, 1.0);
     let r = buf.rect;
     if r.is_empty() {
         return (PixelRect::empty(), 0.0);
@@ -487,8 +508,22 @@ pub fn deposit_stroke_to_layer_tracked(
                         continue;
                     }
                     let fixed_m = fixed_tile.map_or(0.0, |ft| ft.mass(tidx));
-                    let add_m = m * resist;
+                    let mut add_m = m * resist;
                     let prev_m_before = fluid.pigment_mass[tidx];
+                    if w_repel > 1e-3 && add_m > 1e-5 {
+                        let prev_w_here = fluid.water[tidx];
+                        if prev_w_here > 0.06 && prev_w_here < 0.78 {
+                            let prev_conc = prev_m_before / (prev_w_here + 0.08);
+                            if prev_conc < 0.42 {
+                                let fringe_band = smoothstep(0.06, 0.22, prev_w_here)
+                                    * (1.0 - smoothstep(0.42, 0.78, prev_w_here));
+                                let repel_cut = (fringe_band * w_repel * 0.72).clamp(0.0, 0.78);
+                                add_m *= 1.0 - repel_cut;
+                            } else if prev_w_here > 0.18 && prev_w_here < 0.45 {
+                                add_m *= 1.0 + 0.14 * w_repel;
+                            }
+                        }
+                    }
                     let was_clamped = fluid.deposit_wet_v44(
                         tidx,
                         w * resist,
@@ -2060,13 +2095,15 @@ fn step_single_tile(
                                     * inv_l)
                                     .abs();
                                 let gate = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wj);
-                                let vein = xuan_fiber_vein(
+                                let vein_raw = xuan_fiber_vein(
                                     gx + dx as i32,
                                     gy + dy as i32,
                                     align_i,
                                     aniso,
                                     seed,
                                 );
+                                let aniso_fil = (0.76 + 0.36 * align_i * align_i).clamp(0.74, 1.12);
+                                let vein = vein_raw * aniso_fil;
                                 let core_damp = if pomo_sharp > 0.01 {
                                     let non_align = 1.0 - align_i * align_i;
                                     (1.0 - 0.62 * pomo_sharp * non_align)
@@ -2116,7 +2153,9 @@ fn step_single_tile(
                                     * inv_l)
                                     .abs();
                                 let gate = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wi);
-                                let vein = xuan_fiber_vein(gx, gy, align_j, aniso, seed);
+                                let vein_raw = xuan_fiber_vein(gx, gy, align_j, aniso, seed);
+                                let aniso_fil = (0.76 + 0.36 * align_j * align_j).clamp(0.74, 1.12);
+                                let vein = vein_raw * aniso_fil;
                                 let core_damp = if pomo_sharp > 0.01 {
                                     let non_align = 1.0 - align_j * align_j;
                                     (1.0 - 0.62 * pomo_sharp * non_align)

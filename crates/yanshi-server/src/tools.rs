@@ -1751,6 +1751,7 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "ink_wash_patch" => write_ink_wash_patch(ctx, args),
         "layout_calligraphy_sheet" => read_layout_calligraphy_sheet(ctx, args),
         "plan_calligraphy_strokes" => read_plan_calligraphy_strokes(ctx, args),
+        "plan_xieyi_strokes" => read_plan_xieyi_strokes(ctx, args),
         "write_calligraphy" => write_calligraphy(ctx, args),
         "list_fonts" => read_list_fonts(ctx, args),
         "fill" => write_draw(ctx, args, AtomKind::Fill),

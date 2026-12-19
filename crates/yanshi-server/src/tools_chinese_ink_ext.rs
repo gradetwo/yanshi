@@ -1698,6 +1698,7 @@ pub(super) fn write_stamp_seal(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                 target_box: None,
                 enable_intra_char_qiansi: Some(false),
                 dip_every_n_chars: None,
+                script_variant: None,
                 material_override: None,
             };
             let plan = yanshi_ink_physics::hanzi_skeleton::plan_calligraphy_strokes(&req);

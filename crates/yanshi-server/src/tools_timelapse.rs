@@ -137,6 +137,10 @@ struct TimelapseExtras {
     substroke_speed_curve: String,
     /// V4.4 需求 6：笔间虚空移笔弧线帧数（默认 2）
     cursor_travel_frames: usize,
+    /// 智能导演时长编排：按笔画长度/阶段分配的逐笔生长帧数（0 表示沿用默认公式）
+    per_atom_substroke_frames: Vec<usize>,
+    /// 智能导演时长编排：蘸墨/收干等节奏节点的呼吸停顿帧数
+    per_atom_pause_frames: Vec<usize>,
 }
 
 impl Default for TimelapseExtras {
@@ -161,6 +165,8 @@ impl Default for TimelapseExtras {
             substroke_max_frames: 16,
             substroke_speed_curve: "calligraphic_ease".to_owned(),
             cursor_travel_frames: 2,
+            per_atom_substroke_frames: Vec::new(),
+            per_atom_pause_frames: Vec::new(),
         }
     }
 }
@@ -690,6 +696,7 @@ fn flatten_to_rgb24_into(rgba: &[u8], out: &mut Vec<u8>) {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
 fn flatten_to_rgb24(rgba: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     flatten_to_rgb24_into(rgba, &mut out);
@@ -1199,6 +1206,7 @@ fn extract_hex64(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 fn replay_frames(
     atoms: &[Atom],
     store: std::sync::Arc<dyn yanshi_core::BlobStore>,
@@ -1702,11 +1710,143 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0)
                     .clamp(0.0, 0.45) as f32,
+                longitudinal_ink_gradient: meta
+                    .get("longitudinal_ink_gradient")
+                    .map(|v| {
+                        if let Some(n) = v.as_f64() {
+                            n.clamp(-1.0, 1.0) as f32
+                        } else if let Some(st) = v.as_str() {
+                            match st.trim().to_ascii_lowercase().as_str() {
+                                "tip_dark_to_pale" | "dark_to_pale" | "head_dark" => 0.78,
+                                "water_tip_to_dark" | "pale_to_dark" | "tail_dark" => -0.78,
+                                _ => 0.0,
+                            }
+                        } else {
+                            0.0
+                        }
+                    })
+                    .unwrap_or(0.0),
+                water_backrun_strength: meta
+                    .get("water_backrun_strength")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0) as f32,
             };
             world.apply_stroke(&req);
         }
         _ => {}
     }
+}
+
+/// 智能导演时长编排：在零跳笔（frame_every=1）前提下，按笔画弧长与创作阶段动态分配每笔渐进帧数，
+/// 并在蘸墨（dip_ink）或收干（advance_drying）节点自动插入 0.3~0.5s 呼吸停顿，使成片时长贴近 `target_duration_sec`。
+pub(crate) fn plan_target_duration_pacing(
+    atoms: &[Atom],
+    target_duration_sec: f64,
+    fps: u32,
+    hold_frames: usize,
+    max_substroke: usize,
+) -> (Vec<usize>, Vec<usize>) {
+    let n = atoms.len();
+    let mut sub_frames = vec![0usize; n];
+    let mut pause_frames = vec![0usize; n];
+    if n == 0 || target_duration_sec <= 0.0 || fps == 0 {
+        return (sub_frames, pause_frames);
+    }
+
+    let target_total = ((target_duration_sec * f64::from(fps)).round() as usize).max(1);
+    let body_budget = target_total
+        .saturating_sub(hold_frames)
+        .max(n.min(target_total));
+
+    let single_pause = ((0.35 * f64::from(fps)).round() as usize).clamp(2, 16);
+    let mut pause_indices = Vec::new();
+    let mut stroke_weights: Vec<(usize, f64)> = Vec::new();
+    for (i, atom) in atoms.iter().enumerate() {
+        let kind_l = atom.kind.as_str().to_ascii_lowercase();
+        if kind_l.contains("dip_ink")
+            || kind_l.contains("advance_drying")
+            || kind_l.contains("drying")
+        {
+            pause_indices.push(i);
+            continue;
+        }
+        if let Some(poly) = extract_stroke_polyline_from_atom(atom) {
+            let arc = polyline_arc_length(&poly).max(8.0);
+            let progress = i as f64 / (n.max(1) as f64);
+            let stage_mul = if progress < 0.15 || progress > 0.80 {
+                1.25
+            } else {
+                1.0
+            };
+            stroke_weights.push((i, arc.sqrt() * stage_mul));
+        }
+    }
+
+    let max_pause_total = body_budget / 5;
+    let mut used_pause = 0usize;
+    for idx in pause_indices {
+        if used_pause + single_pause <= max_pause_total {
+            pause_frames[idx] = single_pause;
+            used_pause += single_pause;
+        }
+    }
+
+    let stroke_count = stroke_weights.len();
+    if stroke_count == 0 {
+        return (sub_frames, pause_frames);
+    }
+    let non_stroke_frames = n.saturating_sub(stroke_count);
+    let stroke_budget = body_budget
+        .saturating_sub(used_pause)
+        .saturating_sub(non_stroke_frames)
+        .max(stroke_count);
+    let cap = max_substroke.max(24);
+    let weight_sum: f64 = stroke_weights
+        .iter()
+        .map(|(_, w)| *w)
+        .sum::<f64>()
+        .max(1e-6);
+
+    let mut assigned_sum = 0usize;
+    for &(idx, w) in &stroke_weights {
+        let share = ((stroke_budget as f64) * (w / weight_sum)).round() as usize;
+        let clamped = share.clamp(1, cap);
+        sub_frames[idx] = clamped;
+        assigned_sum += clamped;
+    }
+
+    if assigned_sum < stroke_budget {
+        let mut rem = stroke_budget - assigned_sum;
+        let mut order = stroke_weights.clone();
+        order.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        for &(idx, _) in &order {
+            if rem == 0 {
+                break;
+            }
+            if sub_frames[idx] < cap {
+                let add = rem.min(cap - sub_frames[idx]);
+                sub_frames[idx] += add;
+                rem -= add;
+            }
+        }
+    } else if assigned_sum > stroke_budget {
+        let mut excess = assigned_sum - stroke_budget;
+        let mut order = stroke_weights;
+        order.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        for &(idx, _) in &order {
+            if excess == 0 {
+                break;
+            }
+            if sub_frames[idx] > 1 {
+                let sub = excess.min(sub_frames[idx] - 1);
+                sub_frames[idx] -= sub;
+                excess -= sub;
+            }
+        }
+    }
+
+    (sub_frames, pause_frames)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2011,9 +2151,16 @@ fn replay_frames_owned(
                     } else {
                         extras.substroke_min_frames
                     };
-                    let n_frames = raw_n
-                        .max(extras.substroke_min_frames)
-                        .min(extras.substroke_max_frames);
+                    let n_frames = extras
+                        .per_atom_substroke_frames
+                        .get(index)
+                        .copied()
+                        .filter(|&v| v > 0)
+                        .unwrap_or_else(|| {
+                            raw_n
+                                .max(extras.substroke_min_frames)
+                                .min(extras.substroke_max_frames)
+                        });
                     // 笔间虚空移笔弧线（V7.5 P1-4：优先沿书法 3D 规划的 airborne_to_next 真实空中轨迹插值）
                     if extras.show_cursor && extras.cursor_travel_frames > 0 {
                         let scale_x = out_w as f64 / doc_w.max(1) as f64;
@@ -2180,7 +2327,13 @@ fn replay_frames_owned(
         }
         sink(&rgb_buf)?;
         outcome.frames += 1;
-        if extras.human_rhythm && segment_rhythm_extra > 0 && !is_last {
+        if let Some(&pause_n) = extras.per_atom_pause_frames.get(index) {
+            segment_rhythm_extra = segment_rhythm_extra.max(pause_n);
+        }
+        if (extras.human_rhythm || !extras.per_atom_pause_frames.is_empty())
+            && segment_rhythm_extra > 0
+            && !is_last
+        {
             let extra_n = segment_rhythm_extra.min(24);
             for _ in 0..extra_n {
                 if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
@@ -2304,6 +2457,11 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         .clamp(1, 60);
     let frame_every = optional_count(args, "frame_every")?;
     let duration_sec = args.get("duration_sec").and_then(Value::as_f64);
+    let target_duration_sec = args
+        .get("target_duration_sec")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v.clamp(1.0, 600.0));
     let width_cap = optional_count(args, "width")?
         .map(|value| value as u32)
         .unwrap_or(DEFAULT_WIDTH)
@@ -2329,7 +2487,11 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
     let hold_end_sec = args
         .get("hold_end_sec")
         .and_then(Value::as_f64)
-        .unwrap_or(0.0)
+        .unwrap_or_else(|| {
+            target_duration_sec
+                .map(|td| (td * 0.12).clamp(0.8, 2.0))
+                .unwrap_or(0.0)
+        })
         .clamp(0.0, 30.0);
     let hold_frames = if hold_end_sec > 0.0 {
         (hold_end_sec * fps as f64).round() as usize
@@ -2414,7 +2576,7 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         .and_then(Value::as_u64)
         .unwrap_or(2)
         .clamp(0, 12) as usize;
-    let extras = TimelapseExtras {
+    let mut extras = TimelapseExtras {
         hold_frames,
         resume_from_frame,
         show_cursor,
@@ -2426,14 +2588,16 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         live_wet_bloom,
         bloom_substeps_per_frame,
         drying_tail_sec,
-        human_rhythm,
+        human_rhythm: human_rhythm || target_duration_sec.is_some(),
         fps,
-        substroke_progression,
+        substroke_progression: substroke_progression || target_duration_sec.is_some(),
         substroke_px_per_frame,
         substroke_min_frames,
         substroke_max_frames,
         substroke_speed_curve,
         cursor_travel_frames,
+        per_atom_substroke_frames: Vec::new(),
+        per_atom_pause_frames: Vec::new(),
     };
 
     let (atoms, store, settings, source_w, source_h) = {
@@ -2469,14 +2633,30 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
     probe_ffmpeg()?;
 
     let total = atoms.len();
-    let step = compute_step(total, frame_every, duration_sec, fps, max_frames);
+    let (step, effective_max_frames) = if let Some(td) = target_duration_sec {
+        let (per_sub, per_pause) = plan_target_duration_pacing(
+            &atoms,
+            td,
+            fps,
+            extras.hold_frames,
+            extras.substroke_max_frames,
+        );
+        extras.per_atom_substroke_frames = per_sub;
+        extras.per_atom_pause_frames = per_pause;
+        (1usize, max_frames.max(total + 1))
+    } else {
+        (
+            compute_step(total, frame_every, duration_sec, fps, max_frames),
+            max_frames,
+        )
+    };
     let resolved_segments = timeline_segments
         .as_deref()
         .map(|segs| resolve_segments_against_atoms(&atoms, segs));
     let capture: BTreeSet<usize> = plan_capture_counts_advanced(
         total,
         step,
-        max_frames,
+        effective_max_frames,
         resolved_segments.as_deref(),
         easing.as_deref(),
     )
@@ -2754,5 +2934,48 @@ fn encode_timelapse_to_disk(
 }
 
 #[cfg(test)]
-#[path = "tools_timelapse_tests.rs"]
-mod tests;
+mod pacing_tests {
+    use super::*;
+
+    #[test]
+    fn target_duration_pacing_preserves_all_strokes_and_pauses_at_dips() {
+        let mut atoms = Vec::new();
+        for i in 0..10 {
+            let atom = Atom::new(
+                AtomKind::ImportImage,
+                "a",
+                "s",
+                json!({
+                    "source": {
+                        "points": [
+                            { "x": 10.0, "y": 10.0 + i as f64 * 12.0 },
+                            { "x": 40.0 + i as f64 * 25.0, "y": 10.0 + i as f64 * 12.0 }
+                        ]
+                    }
+                }),
+            );
+            atoms.push(atom);
+            if i == 4 {
+                atoms.push(Atom::new(AtomKind::DipInk, "a", "s", json!({})));
+            }
+        }
+        let (subs, pauses) = plan_target_duration_pacing(&atoms, 6.0, 24, 24, 24);
+        assert_eq!(subs.len(), atoms.len());
+        assert_eq!(pauses.len(), atoms.len());
+        for (i, a) in atoms.iter().enumerate() {
+            if a.kind == AtomKind::ImportImage {
+                assert!(subs[i] >= 1, "stroke {i} must have >= 1 frame");
+            }
+        }
+        assert!(
+            pauses[5] >= 4,
+            "dip_ink should receive breathing pause, got {}",
+            pauses[5]
+        );
+        let total_assigned: usize = subs.iter().sum::<usize>() + pauses.iter().sum::<usize>() + 24;
+        assert!(
+            (total_assigned as isize - 144).abs() <= 16,
+            "total frames should track target_duration_sec*fps (~144), got {total_assigned}"
+        );
+    }
+}

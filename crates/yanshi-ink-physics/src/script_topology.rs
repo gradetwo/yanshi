@@ -17,6 +17,42 @@ pub struct TopologyTransformResult {
     pub source: &'static str,
 }
 
+/// 古典异体字优先归一化至正体繁体（保留繁体笔数与结体，避免 `爲→为` 混简）。
+pub fn resolve_orthodox_variant_char(ch: char) -> char {
+    match ch {
+        '爲' => '為',
+        '羣' => '群',
+        '峯' => '峰',
+        '簑' => '蓑',
+        '牀' => '床',
+        '眞' => '真',
+        '劒' => '劍',
+        '溼' => '濕',
+        '隂' => '陰',
+        '襍' => '雜',
+        '嵗' => '歲',
+        '擧' => '舉',
+        '濶' => '闊',
+        '敎' => '教',
+        '敍' => '敘',
+        '麪' => '麵',
+        '衞' => '衛',
+        '閒' => '閑',
+        '衆' => '眾',
+        '巖' => '岩',
+        '谿' => '溪',
+        '菸' => '煙',
+        '裏' => '裡',
+        _ => ch,
+    }
+}
+
+/// 判断字符是否为区别于简体字形的繁体/异体繁体字符（如 `為/爲/書/畫/風/雲/龍`）。
+pub fn is_traditional_only_char(ch: char) -> bool {
+    let ortho = resolve_orthodox_variant_char(ch);
+    resolve_variant_char(ortho) != ortho
+}
+
 /// 古典题款常见繁简/异体映射表（用于异体字骨架回退与草书/小篆异体符号库统一命中）。
 pub fn resolve_variant_char(ch: char) -> char {
     match ch {
@@ -3614,7 +3650,32 @@ pub fn apply_script_topology_with_occ(
     allow_fused_bridges: bool,
     char_occ: usize,
 ) -> TopologyTransformResult {
-    if script == "xingshu" && char_occ > 0 {
+    apply_script_topology_with_variant(
+        ch,
+        script,
+        raw_strokes,
+        comp_slots,
+        kinds,
+        allow_fused_bridges,
+        char_occ,
+        false,
+    )
+}
+
+/// 支持繁简一致性锁定的书体拓扑入口：`lock_traditional == true` 时禁止繁体字符通过简化映射回退到简体行/草异体表。
+#[allow(clippy::too_many_arguments)]
+pub fn apply_script_topology_with_variant(
+    ch: char,
+    script: &str,
+    raw_strokes: &[Vec<[f32; 2]>],
+    comp_slots: &[u8],
+    kinds: &[StrokeKind],
+    allow_fused_bridges: bool,
+    char_occ: usize,
+    lock_traditional: bool,
+) -> TopologyTransformResult {
+    let skip_simplified_allograph = lock_traditional && is_traditional_only_char(ch);
+    if script == "xingshu" && char_occ > 0 && !skip_simplified_allograph {
         if let Some(allo) = lookup_xingshu_allograph_variant(ch, char_occ) {
             let n = allo.len();
             return TopologyTransformResult {
@@ -3626,19 +3687,30 @@ pub fn apply_script_topology_with_occ(
         }
     }
     if script == "xingshu" {
+        if skip_simplified_allograph {
+            // 锁定繁体时跳过简体行书异体表，保留繁体正体骨架并仅做同部首笔势融合
+            let mut topo =
+                apply_xingshu_topology(' ', raw_strokes, comp_slots, kinds, allow_fused_bridges);
+            if topo.source == "xingshu_allograph" {
+                topo.source = "canonical";
+            }
+            return topo;
+        }
         return apply_xingshu_topology(ch, raw_strokes, comp_slots, kinds, allow_fused_bridges);
     }
 
     if script == "caoshu" {
-        if let Some(allo) = lookup_cursive_allograph(ch) {
-            let slots = vec![0u8; allo.len()];
-            let bridges = vec![Vec::new(); allo.len()];
-            return TopologyTransformResult {
-                strokes: allo,
-                comp_slots: slots,
-                bridge_u_ranges: bridges,
-                source: "cursive_allograph",
-            };
+        if !skip_simplified_allograph {
+            if let Some(allo) = lookup_cursive_allograph(ch) {
+                let slots = vec![0u8; allo.len()];
+                let bridges = vec![Vec::new(); allo.len()];
+                return TopologyTransformResult {
+                    strokes: allo,
+                    comp_slots: slots,
+                    bridge_u_ranges: bridges,
+                    source: "cursive_allograph",
+                };
+            }
         }
         if !allow_fused_bridges {
             return TopologyTransformResult {

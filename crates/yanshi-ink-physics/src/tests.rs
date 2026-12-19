@@ -6371,6 +6371,7 @@ fn v70_hanzi_skeleton_full_db_and_master_dna_morphing() {
         target_box: None,
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
+        script_variant: None,
     };
 
     let yanti_slow = plan_calligraphy_strokes(&mk_req("yanti", "kaishu", "slow_form"));
@@ -6501,6 +6502,7 @@ fn v71_ids_radical_morphing_cursive_seal_allographs_and_skeleton_preview() {
         target_box: None,
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
+        script_variant: None,
     });
     assert_eq!(cao.characters[0].topology_source, "cursive_allograph");
     assert_eq!(
@@ -6544,6 +6546,7 @@ fn v71_ids_radical_morphing_cursive_seal_allographs_and_skeleton_preview() {
         target_box: None,
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
+        script_variant: None,
     });
     assert_eq!(zhuan.characters[0].topology_source, "seal_allograph");
     assert_eq!(zhuan.characters[1].topology_source, "seal_reconstructed");
@@ -6609,6 +6612,7 @@ fn v72_blend_extract_self_correct_and_colophon_qiansi() {
         target_box: None,
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
+        script_variant: None,
     });
     assert_eq!(plan.total_chars, 4);
     assert_eq!(plan.colophon_characters.len(), 4);
@@ -6713,6 +6717,7 @@ fn v721_audit_fixes_and_perf_100_hanzi() {
         target_box: None,
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
+        script_variant: None,
     });
     assert_eq!(yong_plan.material.brush_name, "maobi-langhao");
     assert!((yong_plan.material.water_load - 0.30).abs() < 1e-4);
@@ -6783,6 +6788,7 @@ fn v721_audit_fixes_and_perf_100_hanzi() {
         target_box: None,
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
+        script_variant: None,
     });
     assert!(
         fan_plan.missing_chars.is_empty(),
@@ -6820,6 +6826,7 @@ fn v721_audit_fixes_and_perf_100_hanzi() {
         target_box: None,
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
+        script_variant: None,
     });
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(p100.total_chars, text100.chars().count());
@@ -6896,6 +6903,7 @@ fn v73_14_masters_lishu_wave_qiansi_punctuation_and_fan_margin() {
         target_box: None,
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
+        script_variant: None,
     });
     let primary_heng = li_plan.characters[0]
         .strokes
@@ -6931,6 +6939,7 @@ fn v73_14_masters_lishu_wave_qiansi_punctuation_and_fan_margin() {
         target_box: None,
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
+        script_variant: None,
     };
     let erwang_plan = plan_calligraphy_strokes(&mk_req("xingshu", "erwang"));
     assert!(
@@ -7043,6 +7052,7 @@ fn v74_18_masters_colophon_auto_xingshu_and_short_intra_qiansi() {
         target_box: None,
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
+        script_variant: None,
     });
     assert_eq!(seal_plan.characters[0].topology_source, "seal_allograph");
     assert!(
@@ -7082,6 +7092,7 @@ fn v74_18_masters_colophon_auto_xingshu_and_short_intra_qiansi() {
         target_box: None,
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
+        script_variant: None,
     });
     for ch in &xing.characters {
         let sz = ch.box_rect[2].max(ch.box_rect[3]);
@@ -7237,6 +7248,7 @@ fn v75_ink_floor_xingshu_topology_vrtl_snap_21_masters_and_fan_center() {
         target_box: None,
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
+        script_variant: None,
     });
     assert_eq!(xing.characters[0].topology_source, "xingshu_allograph");
     assert!(
@@ -7298,6 +7310,7 @@ fn v75_ink_floor_xingshu_topology_vrtl_snap_21_masters_and_fan_center() {
         target_box: Some([80.0, 60.0, 260.0, 320.0]),
         enable_intra_char_qiansi: Some(false),
         dip_every_n_chars: Some(2),
+        script_variant: None,
     });
     for c in &boxed.characters {
         assert!(c.box_rect[0] >= 60.0 && c.box_rect[0] + c.box_rect[2] <= 360.0);
@@ -7375,6 +7388,7 @@ fn v75_ink_floor_xingshu_topology_vrtl_snap_21_masters_and_fan_center() {
         target_box: None,
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
+        script_variant: None,
     });
     let orig_y_mean: f32 = single.characters[0].strokes[0]
         .points
@@ -7493,6 +7507,7 @@ fn v751_smooth_dry_feibai_floor_restrained_qiansi_bold_qi_baishi_and_xingshu_all
         target_box: None,
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
+        script_variant: None,
     });
     for c in &erwang.characters {
         assert!(
@@ -7553,6 +7568,7 @@ fn v751_smooth_dry_feibai_floor_restrained_qiansi_bold_qi_baishi_and_xingshu_all
         target_box: None,
         enable_intra_char_qiansi: Some(false),
         dip_every_n_chars: None,
+        script_variant: None,
     });
     for c in &no_fuse.characters {
         assert_ne!(
@@ -7597,6 +7613,7 @@ fn v751_smooth_dry_feibai_floor_restrained_qiansi_bold_qi_baishi_and_xingshu_all
         target_box: None,
         enable_intra_char_qiansi: Some(true),
         dip_every_n_chars: None,
+        script_variant: None,
     });
     let mut bridge_pts_checked = 0usize;
     for c in &with_fuse.characters {
@@ -7646,6 +7663,7 @@ fn v751_smooth_dry_feibai_floor_restrained_qiansi_bold_qi_baishi_and_xingshu_all
         target_box: None,
         enable_intra_char_qiansi: Some(false),
         dip_every_n_chars: Some(2),
+        script_variant: None,
     });
     for (idx, c) in dip2.characters.iter().enumerate() {
         assert_eq!(c.dip_before, idx % 2 == 0);
@@ -7691,6 +7709,7 @@ fn v80_calligraphy_aesthetics_and_realism_forensics() {
         target_box: None,
         enable_intra_char_qiansi: Some(false),
         dip_every_n_chars: None,
+        script_variant: None,
     });
     assert_eq!(rep.characters.len(), 4);
     let sig = |c: &crate::hanzi_skeleton::PlannedHanziChar| -> Vec<(i32, i32)> {
@@ -7737,6 +7756,7 @@ fn v80_calligraphy_aesthetics_and_realism_forensics() {
         target_box: None,
         enable_intra_char_qiansi: Some(false),
         dip_every_n_chars: None,
+        script_variant: None,
     });
     let mut dian_ok = 0usize;
     let mut na_ok = 0usize;
@@ -7793,6 +7813,7 @@ fn v80_calligraphy_aesthetics_and_realism_forensics() {
         target_box: None,
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
+        script_variant: None,
     });
     let mut streak = 0usize;
     for ch in &poem.characters {
@@ -8103,6 +8124,7 @@ fn v100_cfl_smooth_wet_ink_auto_column_wrap_and_sculpted_dian() {
             target_box: None,
             enable_intra_char_qiansi: Some(true),
             dip_every_n_chars: None,
+            script_variant: None,
         });
     let max_col = plan.characters.iter().map(|c| c.col).max().unwrap_or(0);
     assert!(
@@ -8163,6 +8185,7 @@ fn v100_cfl_smooth_wet_ink_auto_column_wrap_and_sculpted_dian() {
             target_box: None,
             enable_intra_char_qiansi: Some(false),
             dip_every_n_chars: None,
+            script_variant: None,
         });
     let mut dian_checked = 0usize;
     for ch in &kai.characters {
@@ -9034,6 +9057,7 @@ fn v12_2_scroll_rhythm_gap_cap_and_curved_gossamer_qiansi() {
         target_box: None,
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
+        script_variant: None,
         material_override: None,
     };
     let plan = crate::hanzi_skeleton::plan_calligraphy_strokes(&req);
@@ -9109,6 +9133,7 @@ fn v12_3_sushi_flavor_density_balance_and_group_boundary_qiansi() {
         target_box: None,
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
+        script_variant: None,
         material_override: None,
     };
     let plan = crate::hanzi_skeleton::plan_calligraphy_strokes(&req);
@@ -9153,6 +9178,7 @@ fn v12_4_multi_vertical_restraint_four_dots_wave_repeated_stem_and_target_box() 
         target_box: Some([100.0, 360.0, 900.0, 180.0]),
         enable_intra_char_qiansi: Some(true),
         dip_every_n_chars: None,
+        script_variant: None,
         include_airborne: false,
         material_override: None,
     };
@@ -9239,6 +9265,7 @@ fn v12_5_water_zouzhidi_radicals_corner_shoulder_and_optical_vertical_pack() {
         target_box: None,
         enable_intra_char_qiansi: Some(true),
         dip_every_n_chars: None,
+        script_variant: None,
         include_airborne: false,
         material_override: None,
     };
@@ -9283,6 +9310,7 @@ fn v12_5_water_zouzhidi_radicals_corner_shoulder_and_optical_vertical_pack() {
         target_box: None,
         enable_intra_char_qiansi: Some(true),
         dip_every_n_chars: None,
+        script_variant: None,
         include_airborne: false,
         material_override: None,
     };
@@ -9344,6 +9372,7 @@ fn v12_6_curved_zhe_caoquan_yan_bu_shuang_fei_and_pigment_chroma() {
         target_box: None,
         enable_intra_char_qiansi: Some(false),
         dip_every_n_chars: None,
+        script_variant: None,
         include_airborne: false,
         material_override: None,
     };
@@ -9420,6 +9449,7 @@ fn v12_7_proportional_column_pack_no_bottom_collision_and_wide_side_grad_fillet(
         target_box: Some([1080.0, 50.0, 460.0, 1000.0]),
         enable_intra_char_qiansi: Some(true),
         dip_every_n_chars: None,
+        script_variant: None,
         include_airborne: false,
         material_override: None,
     };
@@ -9519,6 +9549,7 @@ fn dense_char_breathing_zigzag_restraint_and_blank_pixel_composite_parity() {
         target_box: None,
         enable_intra_char_qiansi: Some(false),
         dip_every_n_chars: None,
+        script_variant: None,
         include_airborne: false,
         material_override: None,
     };
@@ -9942,6 +9973,7 @@ fn ink_fluid_blot_settling_staining_water_cap_and_calligraphy_taxonomy() {
             target_box: None,
             enable_intra_char_qiansi: intra_qiansi,
             dip_every_n_chars: None,
+            script_variant: None,
             include_airborne: airborne,
             material_override: None,
         }
@@ -9974,4 +10006,306 @@ fn ink_fluid_blot_settling_staining_water_cap_and_calligraphy_taxonomy() {
         s.connection_style == ConnectionStyle::SilkThread
             || s.connection_style == ConnectionStyle::Flowing
     }));
+}
+
+#[test]
+fn v13_water_backrun_both_edges_longitudinal_traditional_and_xieyi_planner() {
+    use crate::bristle3d::TipSide;
+    use crate::hanzi_skeleton::{
+        lookup_hanzi_record_for_variant, plan_calligraphy_strokes, PlanCalligraphyStrokesRequest,
+    };
+    use crate::xieyi_planner::{plan_xieyi_strokes, PlanXieyiStrokesRequest};
+
+    // 1. P0-1: water_backrun_strength creates a lighter water-line at the seam of two adjacent wet strokes
+    let run_pair = |repulsion: f32| -> f32 {
+        let mut w = InkPhysicsWorld::new(1301, 256, 256);
+        let pts_a = vec![
+            StrokeSamplePoint {
+                x: 60.0,
+                y: 80.0,
+                pressure: 0.88,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 196.0,
+                y: 80.0,
+                pressure: 0.88,
+                ..Default::default()
+            },
+        ];
+        let pts_b = vec![
+            StrokeSamplePoint {
+                x: 60.0,
+                y: 112.0,
+                pressure: 0.88,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 196.0,
+                y: 112.0,
+                pressure: 0.88,
+                ..Default::default()
+            },
+        ];
+        for (seq, pts) in [(1u64, &pts_a), (2u64, &pts_b)] {
+            w.apply_stroke(&InkStrokeRequest {
+                layer_id: "ink",
+                atom_seq: seq,
+                brush_name: "maobi-yanghao",
+                size_px: 34.0,
+                points: pts,
+                fallback_tip_ink: 0.72,
+                fallback_belly_ink: 0.58,
+                fallback_water: 0.78,
+                evolve_steps: 4,
+                water_backrun_strength: repulsion,
+                ..InkStrokeRequest::default()
+            });
+        }
+        let mut base = vec![245u8; 256 * 256 * 4];
+        for px in base.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        let mut out = base.clone();
+        w.layers.get("ink").unwrap().composite_rect_over_base(
+            crate::tile_field::PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: 256,
+                y1: 256,
+            },
+            256,
+            256,
+            &base,
+            &mut out,
+        );
+        // Sample the seam band around y = 94..98, x = 90..166
+        let mut sum_luma = 0.0f64;
+        let mut cnt = 0u64;
+        for y in 94..=98 {
+            for x in 90..=166 {
+                let off = (y * 256 + x) * 4;
+                sum_luma += (out[off] as f64 + out[off + 1] as f64 + out[off + 2] as f64) / 3.0;
+                cnt += 1;
+            }
+        }
+        (sum_luma / cnt.max(1) as f64) as f32
+    };
+    let seam_no_rep = run_pair(0.0);
+    let seam_with_rep = run_pair(0.85);
+    assert!(
+        seam_with_rep > seam_no_rep + 1.5,
+        "water_backrun_strength should leave a cleaner/lighter water-line seam: with={seam_with_rep:.2} vs without={seam_no_rep:.2}"
+    );
+
+    // 2. P0-2a: TipSide::BothEdges produces darker edges than center along a single stroke
+    let mut w_be = InkPhysicsWorld::new(1302, 256, 256);
+    let be_pts = vec![
+        StrokeSamplePoint {
+            x: 48.0,
+            y: 128.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 208.0,
+            y: 128.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
+    ];
+    w_be.apply_stroke(&InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        size_px: 44.0,
+        points: &be_pts,
+        fallback_tip_ink: 0.92,
+        fallback_belly_ink: 0.45,
+        fallback_water: 0.45,
+        side_ink_gradient: 0.85,
+        tip_side: TipSide::BothEdges,
+        evolve_steps: 1,
+        ..InkStrokeRequest::default()
+    });
+    let mut base = vec![248u8; 256 * 256 * 4];
+    for px in base.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+    let mut out_be = base.clone();
+    w_be.layers.get("ink").unwrap().composite_rect_over_base(
+        crate::tile_field::PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 256,
+            y1: 256,
+        },
+        256,
+        256,
+        &base,
+        &mut out_be,
+    );
+    let sample_band = |buf: &[u8], y0: usize, y1: usize, x0: usize, x1: usize| -> f32 {
+        let mut sum = 0.0f64;
+        let mut n = 0u64;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let off = (y * 256 + x) * 4;
+                sum += (buf[off] as f64 + buf[off + 1] as f64 + buf[off + 2] as f64) / 3.0;
+                n += 1;
+            }
+        }
+        (sum / n.max(1) as f64) as f32
+    };
+    let center_luma = sample_band(&out_be, 125, 131, 90, 166);
+    let edge_luma =
+        (sample_band(&out_be, 111, 116, 90, 166) + sample_band(&out_be, 140, 145, 90, 166)) * 0.5;
+    assert!(
+        edge_luma < center_luma - 5.0,
+        "BothEdges should be darker on both outer edges than center: edge={edge_luma:.1} vs center={center_luma:.1}"
+    );
+
+    // 3. P0-2b: longitudinal_ink_gradient (+0.85 head dark -> tail pale vs -0.85 head pale -> tail dark)
+    let measure_ends = |grad: f32| -> (f32, f32) {
+        let mut w = InkPhysicsWorld::new(1303, 256, 256);
+        let pts = vec![
+            StrokeSamplePoint {
+                x: 36.0,
+                y: 128.0,
+                pressure: 0.85,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 220.0,
+                y: 128.0,
+                pressure: 0.85,
+                ..Default::default()
+            },
+        ];
+        w.apply_stroke(&InkStrokeRequest {
+            layer_id: "ink",
+            atom_seq: 1,
+            brush_name: "maobi-yanghao",
+            size_px: 28.0,
+            points: &pts,
+            fallback_tip_ink: 0.85,
+            fallback_belly_ink: 0.72,
+            fallback_water: 0.55,
+            longitudinal_ink_gradient: grad,
+            evolve_steps: 1,
+            ..InkStrokeRequest::default()
+        });
+        let mut out = base.clone();
+        w.layers.get("ink").unwrap().composite_rect_over_base(
+            crate::tile_field::PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: 256,
+                y1: 256,
+            },
+            256,
+            256,
+            &base,
+            &mut out,
+        );
+        (
+            sample_band(&out, 122, 134, 48, 84),
+            sample_band(&out, 122, 134, 172, 208),
+        )
+    };
+    let (head_pos, tail_pos) = measure_ends(0.85);
+    let (head_neg, tail_neg) = measure_ends(-0.85);
+    assert!(
+        head_pos + 12.0 < tail_pos,
+        "positive longitudinal_ink_gradient should make head darker than tail: head={head_pos:.1}, tail={tail_pos:.1}"
+    );
+    assert!(
+        tail_neg + 12.0 < head_neg,
+        "negative longitudinal_ink_gradient should make tail darker than head: head={head_neg:.1}, tail={tail_neg:.1}"
+    );
+
+    // 4. P0-3: Orthodox Traditional lock ('爲' -> '為' 9 strokes, NOT '为' 4 strokes) + small-size dense-char thinning
+    let wei_trad =
+        lookup_hanzi_record_for_variant('爲', "traditional").expect("爲 should resolve to 為");
+    let wei_simp =
+        lookup_hanzi_record_for_variant('爲', "simplified").expect("爲 should resolve to 为");
+    assert!(
+        wei_trad.strokes.len() >= 8 && wei_simp.strokes.len() <= 5,
+        "expected orthodox 為 (>=8 strokes) vs simplified 为 (<=5 strokes), got {} vs {}",
+        wei_trad.strokes.len(),
+        wei_simp.strokes.len()
+    );
+    let trad_plan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "峯裏爲羣".into(),
+        script: "xingshu".into(),
+        master: Some("erwang".into()),
+        script_variant: Some("traditional".into()),
+        canvas_w: 512.0,
+        canvas_h: 512.0,
+        char_size_px: Some(42.0),
+        ..PlanCalligraphyStrokesRequest::default()
+    });
+    assert_eq!(trad_plan.characters.len(), 4);
+    assert!(
+        trad_plan.characters[2].strokes.len() >= 7,
+        "爲 in traditional xingshu must keep orthodox Traditional skeleton, got {} strokes",
+        trad_plan.characters[2].strokes.len()
+    );
+    let small_dense = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "鶴".into(),
+        script: "kaishu".into(),
+        canvas_w: 512.0,
+        canvas_h: 512.0,
+        char_size_px: Some(20.0),
+        ..PlanCalligraphyStrokesRequest::default()
+    });
+    let large_dense = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "鶴".into(),
+        script: "kaishu".into(),
+        canvas_w: 512.0,
+        canvas_h: 512.0,
+        char_size_px: Some(48.0),
+        ..PlanCalligraphyStrokesRequest::default()
+    });
+    let avg_ratio = |plan: &crate::hanzi_skeleton::CalligraphyStrokePlan, sz: f32| -> f32 {
+        let s = &plan.characters[0].strokes;
+        s.iter().map(|st| st.brush_size_px).sum::<f32>() / (s.len().max(1) as f32 * sz)
+    };
+    assert!(
+        avg_ratio(&small_dense, 20.0) < avg_ratio(&large_dense, 48.0),
+        "small-size dense char should thin relative brush ratio to prevent clogging"
+    );
+
+    // 5. P1-1: plan_xieyi_strokes across all 7 subjects
+    for subj in [
+        "tree_branches",
+        "bamboo",
+        "rock_fupi",
+        "rock_zhedai",
+        "pine_cluster",
+        "orchid",
+        "shrimp",
+    ] {
+        let plan = plan_xieyi_strokes(&PlanXieyiStrokesRequest {
+            subject: subj.into(),
+            layer_id: Some("L_test".into()),
+            bbox: Some([100.0, 100.0, 400.0, 400.0]),
+            style: None,
+            density: Some(1.0),
+            scale: Some(1.0),
+            ink_color: None,
+            seed: Some(42),
+        });
+        assert!(
+            plan.total_strokes >= 5,
+            "subject {subj} should plan >= 5 strokes, got {}",
+            plan.total_strokes
+        );
+        assert!(plan.strokes.iter().all(|st| {
+            st.brush_stroke_args["layer_id"] == "L_test"
+                && st.brush_stroke_args["points"]
+                    .as_array()
+                    .is_some_and(|a| a.len() >= 2)
+        }));
+    }
 }

@@ -488,6 +488,10 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
         r#"{"text":"永和九年","script":"xingshu","master":"erwang","practice_mode":"fast_momentum","canvas_w":1024,"canvas_h":1024,"include_airborne":true}"#,
     ),
     (
+        "plan_xieyi_strokes",
+        r#"{"subject":"bamboo","layer_id":"L_ink","bbox":[180,120,640,760],"style":"upright","density":1.0,"scale":1.0,"seed":1300}"#,
+    ),
+    (
         "write_calligraphy",
         r#"{"layer_id":"L_ink","text":"永和九年","script":"xingshu","master":"wangduo","layout_mode":"vertical_rtl","auto_dip":true}"#,
     ),
