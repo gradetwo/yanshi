@@ -1648,6 +1648,63 @@ fn poly_len(pts: &[[f32; 2]]) -> f32 {
     s
 }
 
+/// 迭代式 Ramer-Douglas-Peucker 折线简化：剔除 Chaikin 平滑后冗余共线微顶点，
+/// 保持弧度与折角完整的同时减少下游样条重采样与笔毛光栅化开销。
+pub fn rdp_simplify_polyline(pts: &[[f32; 2]], eps: f32) -> Vec<[f32; 2]> {
+    let n = pts.len();
+    if n <= 3 || eps <= 0.0 {
+        return pts.to_vec();
+    }
+    let eps2 = eps * eps;
+    let mut keep = vec![false; n];
+    keep[0] = true;
+    keep[n - 1] = true;
+    let mut stack = Vec::with_capacity(32);
+    stack.push((0usize, n - 1));
+    while let Some((start, end)) = stack.pop() {
+        if end <= start + 1 {
+            continue;
+        }
+        let a = pts[start];
+        let b = pts[end];
+        let abx = b[0] - a[0];
+        let aby = b[1] - a[1];
+        let ab2 = abx * abx + aby * aby;
+        let mut best_idx = start;
+        let mut best_d2 = -1.0f32;
+        for (i, p) in pts.iter().enumerate().take(end).skip(start + 1) {
+            let apx = p[0] - a[0];
+            let apy = p[1] - a[1];
+            let d2 = if ab2 <= 1e-12 {
+                apx * apx + apy * apy
+            } else {
+                let t = ((apx * abx + apy * aby) / ab2).clamp(0.0, 1.0);
+                let cx = a[0] + abx * t;
+                let cy = a[1] + aby * t;
+                let dx = p[0] - cx;
+                let dy = p[1] - cy;
+                dx * dx + dy * dy
+            };
+            if d2 > best_d2 {
+                best_d2 = d2;
+                best_idx = i;
+            }
+        }
+        if best_d2 > eps2 {
+            keep[best_idx] = true;
+            stack.push((start, best_idx));
+            stack.push((best_idx, end));
+        }
+    }
+    let mut out = Vec::with_capacity(n);
+    for (i, &p) in pts.iter().enumerate() {
+        if keep[i] {
+            out.push(p);
+        }
+    }
+    out
+}
+
 fn chaikin_smooth(pts: &[[f32; 2]], iterations: usize) -> Vec<[f32; 2]> {
     let mut cur = pts.to_vec();
     for _ in 0..iterations {
@@ -1665,7 +1722,11 @@ fn chaikin_smooth(pts: &[[f32; 2]], iterations: usize) -> Vec<[f32; 2]> {
         next.push(cur[cur.len() - 1]);
         cur = next;
     }
-    cur
+    if cur.len() > 8 {
+        rdp_simplify_polyline(&cur, 0.0035)
+    } else {
+        cur
+    }
 }
 
 /// V7.5 P1-2：高频行书经典结体异体库（保留清晰可辨的楷意骨架，同时实现“点画连波、横折带锋、部首化简”的真行书拓扑）。

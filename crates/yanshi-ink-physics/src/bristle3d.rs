@@ -304,6 +304,8 @@ pub struct StrokeDepositBuffer {
     pub granulation: f32,
     pub diffusivity: f32,
     pub is_opaque_mineral: bool,
+    pub settling: f32,
+    pub staining: f32,
 }
 
 impl StrokeDepositBuffer {
@@ -323,6 +325,8 @@ impl StrokeDepositBuffer {
             granulation: pigment.granulation,
             diffusivity: pigment.diffusivity,
             is_opaque_mineral: pigment.is_opaque_mineral,
+            settling: pigment.settling,
+            staining: pigment.staining,
         }
     }
 
@@ -2311,6 +2315,9 @@ pub fn rasterize_stroke_buffer(
         let dry_edge_bite = water_load < 0.28 && !is_hairline;
         let corner_chisel_active = st.corner_chisel > 0.18;
         let r_shoulder = r_minor * 1.06;
+        let apex_taper = 0.72 + 0.20 * chufeng_elong;
+        let apex_floor = (0.14 - 0.06 * chufeng_elong).max(0.08);
+        let sq_blend = squareness * 0.80;
 
         for py in by0..by1 {
             let dy = py as f32 + 0.5 - cy;
@@ -2361,8 +2368,6 @@ pub fn rasterize_stroke_buffer(
                     };
                     v_n / denom
                 } else if is_calligraphy_mode {
-                    let apex_taper = 0.72 + 0.20 * chufeng_elong;
-                    let apex_floor = (0.14 - 0.06 * chufeng_elong).max(0.08);
                     let denom = if u_n < 0.0 {
                         (1.0 + apex_taper * u_n).clamp(apex_floor, 1.0)
                     } else {
@@ -2388,7 +2393,7 @@ pub fn rasterize_stroke_buffer(
                     let e4 = u2 * u2 + vs2 * vs2;
                     let d2 = e2.sqrt();
                     let d4 = e4.sqrt().sqrt();
-                    d2 + (d4 - d2) * (squareness * 0.80)
+                    d2 + (d4 - d2) * sq_blend
                 } else {
                     e2.sqrt()
                 };

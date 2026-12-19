@@ -2062,6 +2062,99 @@ pub struct PlannedStrokePoint {
 }
 
 /// 单条规划笔画（含语义、笔法、3D 轨迹与可选空中移位）。
+/// 笔画间四态连接关系（楷/隶/篆独立、行楷笔断意连、行草实笔牵丝、空中映带）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionStyle {
+    /// 笔笔独立，起收分明（楷/隶/篆）。
+    #[default]
+    Independent,
+    /// 笔断意连，顺势呼应（行楷/二王行书）。
+    Flowing,
+    /// 实笔牵丝游丝相连（行草/狂草/王铎）。
+    SilkThread,
+    /// 提笔凌空映带过渡（含显式空中轨迹）。
+    Airborne,
+}
+
+/// 正交核心笔法动作原语（顿/提/折/转/挫）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrushAction {
+    /// 顿：起笔/转折/收笔按笔蓄势。
+    PressPause,
+    /// 提：轻提过细或牵丝过渡。
+    Lift,
+    /// 折：方折切转。
+    SharpTurn,
+    /// 转：圆转使转。
+    RoundTurn,
+    /// 挫：顿后微挫调锋。
+    Twist,
+}
+
+fn resolve_connection_style(
+    script: &str,
+    ligature_tendency: f32,
+    has_silk_bridge: bool,
+    qiansi_from_prev: bool,
+) -> ConnectionStyle {
+    if has_silk_bridge {
+        ConnectionStyle::SilkThread
+    } else if qiansi_from_prev
+        || (matches!(script, "xingshu" | "caoshu") && ligature_tendency >= 0.35)
+    {
+        ConnectionStyle::Flowing
+    } else {
+        ConnectionStyle::Independent
+    }
+}
+
+fn infer_stroke_brush_actions(
+    kind: StrokeKind,
+    entry_style: &str,
+    exit_style: &str,
+    corner_style: &str,
+    connection: ConnectionStyle,
+) -> Vec<BrushAction> {
+    let mut actions = Vec::with_capacity(4);
+    if connection == ConnectionStyle::SilkThread {
+        actions.push(BrushAction::Lift);
+    } else if matches!(entry_style, "cangfeng" | "dunbi" | "cantou" | "fangbi") {
+        actions.push(BrushAction::PressPause);
+    }
+    match kind {
+        StrokeKind::Zhe | StrokeKind::Gou => {
+            if corner_style == "yuanzhuan" {
+                actions.push(BrushAction::RoundTurn);
+            } else {
+                actions.push(BrushAction::SharpTurn);
+                if corner_style == "fangzhe" {
+                    actions.push(BrushAction::Twist);
+                }
+            }
+        }
+        StrokeKind::Pie | StrokeKind::Ti => {
+            actions.push(BrushAction::Lift);
+        }
+        StrokeKind::Na => {
+            actions.push(BrushAction::PressPause);
+            actions.push(BrushAction::Lift);
+        }
+        _ => {}
+    }
+    if matches!(exit_style, "huifeng" | "dunshou")
+        && actions.last() != Some(&BrushAction::PressPause)
+    {
+        actions.push(BrushAction::PressPause);
+    } else if matches!(exit_style, "chufeng" | "yanwei")
+        && actions.last() != Some(&BrushAction::Lift)
+    {
+        actions.push(BrushAction::Lift);
+    }
+    actions
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlannedStroke {
     pub stroke_index: usize,
@@ -2085,6 +2178,12 @@ pub struct PlannedStroke {
     /// V7.3 字内连笔牵丝游丝轨迹（高连带倾向书体在相邻笔画间生成轻提细游丝）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub qiansi_bridge_from_prev: Vec<PlannedStrokePoint>,
+    /// 四态笔画连接关系（independent / flowing / silk_thread / airborne）。
+    #[serde(default)]
+    pub connection_style: ConnectionStyle,
+    /// 关键笔法动作序列（顿/提/折/转/挫）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_actions: Vec<BrushAction>,
 }
 
 /// 单字规划结果。
@@ -4420,21 +4519,35 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 }
             }
 
+            let resolved_entry = if kind == StrokeKind::Dian {
+                "lufeng".to_string()
+            } else if char_dna.brushwork.default_entry == "cantou"
+                && !(is_primary && matches!(kind, StrokeKind::Heng | StrokeKind::Na))
+            {
+                // 隶书蚕头仅施于主横/主捺，避免「口/日」短画鼓出大黑球
+                "cangfeng".to_string()
+            } else {
+                char_dna.brushwork.default_entry.clone()
+            };
+            let connection_style = resolve_connection_style(
+                &script,
+                dna.brushwork.ligature_tendency,
+                !qiansi_bridge_from_prev.is_empty(),
+                qiansi_from_prev,
+            );
+            let key_actions = infer_stroke_brush_actions(
+                kind,
+                &resolved_entry,
+                &exit_style,
+                &dna.brushwork.corner_style,
+                connection_style,
+            );
             planned_strokes.push(PlannedStroke {
                 stroke_index: si,
                 kind,
                 is_primary,
                 component_slot: comp_slots.get(si).copied().unwrap_or(255),
-                entry_style: if kind == StrokeKind::Dian {
-                    "lufeng".to_string()
-                } else if char_dna.brushwork.default_entry == "cantou"
-                    && !(is_primary && matches!(kind, StrokeKind::Heng | StrokeKind::Na))
-                {
-                    // V12.6 隶书蚕头仅施于主横/主捺，避免「口/日」短画鼓出大黑球
-                    "cangfeng".to_string()
-                } else {
-                    char_dna.brushwork.default_entry.clone()
-                },
+                entry_style: resolved_entry,
                 exit_style,
                 edge_mode: dna.brushwork.default_edge.clone(),
                 corner_style: dna.brushwork.corner_style.clone(),
@@ -4446,6 +4559,8 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 points: pts_3d,
                 airborne_to_next: Vec::new(),
                 qiansi_bridge_from_prev,
+                connection_style,
+                key_actions,
             });
         }
 
@@ -4456,6 +4571,9 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 if let (Some(a), Some(b)) = (last_pt, next_pt) {
                     let (arc, end_t) = synthesize_airborne_arc(&a, &b, a.time_ms);
                     planned_strokes[si].airborne_to_next = arc;
+                    if planned_strokes[si + 1].connection_style == ConnectionStyle::Independent {
+                        planned_strokes[si + 1].connection_style = ConnectionStyle::Airborne;
+                    }
                     cursor_time_ms = cursor_time_ms.max(end_t);
                 }
             }
@@ -4830,27 +4948,44 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 StrokeKind::Pie | StrokeKind::Ti => "chufeng".to_string(),
                 _ => colo_dna.brushwork.default_exit.clone(),
             };
+            let c_entry_style = if c_kind == StrokeKind::Dian {
+                "lufeng".to_string()
+            } else {
+                colo_dna.brushwork.default_entry.clone()
+            };
+            let c_qiansi = si > 0 && colo_dna.brushwork.ligature_tendency >= 0.65;
+            let c_conn = resolve_connection_style(
+                &colo_script,
+                colo_dna.brushwork.ligature_tendency,
+                false,
+                c_qiansi,
+            );
+            let c_actions = infer_stroke_brush_actions(
+                c_kind,
+                &c_entry_style,
+                &c_exit_style,
+                &colo_dna.brushwork.corner_style,
+                c_conn,
+            );
             cstrokes.push(PlannedStroke {
                 stroke_index: si,
                 kind: c_kind,
                 is_primary: c_is_primary,
                 component_slot: topo.comp_slots.get(si).copied().unwrap_or(255),
-                entry_style: if c_kind == StrokeKind::Dian {
-                    "lufeng".to_string()
-                } else {
-                    colo_dna.brushwork.default_entry.clone()
-                },
+                entry_style: c_entry_style,
                 exit_style: c_exit_style,
                 edge_mode: colo_dna.brushwork.default_edge.clone(),
                 corner_style: colo_dna.brushwork.corner_style.clone(),
                 brush_size_px: c_brush_px,
-                qiansi_from_prev: si > 0 && colo_dna.brushwork.ligature_tendency >= 0.65,
+                qiansi_from_prev: c_qiansi,
                 duration_ms: ((s1 - s0) * 10.0).round() / 10.0,
                 recommended_pressure_curve: c_p_curve.into(),
                 recommended_speed_curve: c_s_curve.into(),
                 points: pts_3d,
                 airborne_to_next: Vec::new(),
                 qiansi_bridge_from_prev: Vec::new(),
+                connection_style: c_conn,
+                key_actions: c_actions,
             });
         }
         total_strokes += cstrokes.len();

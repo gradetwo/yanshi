@@ -34,6 +34,8 @@ pub struct InkFluidTile {
     pub granulation: [u8; TILE_PIXELS],
     pub diffusivity: [u8; TILE_PIXELS],
     pub opaque_weight: [u8; TILE_PIXELS],
+    pub settling: [u8; TILE_PIXELS],
+    pub staining: [u8; TILE_PIXELS],
     pub wet_gate_strength: [u8; TILE_PIXELS],
     pub edge_barrier: [u8; TILE_PIXELS],
     pub max_water: f32,
@@ -54,6 +56,8 @@ impl Default for InkFluidTile {
             granulation: [46; TILE_PIXELS],
             diffusivity: [158; TILE_PIXELS],
             opaque_weight: [0; TILE_PIXELS],
+            settling: [92; TILE_PIXELS],
+            staining: [140; TILE_PIXELS],
             wet_gate_strength: [0; TILE_PIXELS],
             edge_barrier: [0; TILE_PIXELS],
             max_water: 0.0,
@@ -134,6 +138,18 @@ impl InkFluidTile {
             let merge_bonus = if ceil >= 0.95 { 0.02 } else { 0.08 };
             let merged_w = prev_w.max(add_water) + merge_bonus * prev_w.min(add_water);
             (add_w + (merged_w - add_w) * ceil).min(2.4)
+        } else if prev_w > 0.01 && add_water > 1e-5 {
+            // Soft MAX-blend water saturation cap above 0.95 prevents repeated wet strokes from flooding
+            let raw_sum = prev_w + add_water;
+            if raw_sum <= 0.95 {
+                raw_sum
+            } else {
+                let max_w = prev_w.max(add_water);
+                let min_w = prev_w.min(add_water);
+                let blend = ((raw_sum - 0.95) / 0.85).clamp(0.0, 1.0);
+                let soft_max = (max_w + 0.30 * min_w).min(1.85);
+                (raw_sum + (soft_max - raw_sum) * blend).min(1.85)
+            }
         } else {
             (prev_w + add_water).min(2.4)
         };
@@ -472,6 +488,7 @@ pub fn deposit_stroke_to_layer_tracked(
                     }
                     let fixed_m = fixed_tile.map_or(0.0, |ft| ft.mass(tidx));
                     let add_m = m * resist;
+                    let prev_m_before = fluid.pigment_mass[tidx];
                     let was_clamped = fluid.deposit_wet_v44(
                         tidx,
                         w * resist,
@@ -487,6 +504,24 @@ pub fn deposit_stroke_to_layer_tracked(
                         ceil,
                         fixed_m,
                     );
+                    if add_m > 1e-6 {
+                        let new_m_after = fluid.pigment_mass[tidx];
+                        let eff_add_p = (new_m_after - prev_m_before).max(0.0);
+                        if prev_m_before <= 1e-6 {
+                            fluid.settling[tidx] = f32_to_u8(buf.settling);
+                            fluid.staining[tidx] = f32_to_u8(buf.staining);
+                        } else if eff_add_p > 1e-6 {
+                            let inv_m = 1.0 / new_m_after.max(1e-6);
+                            let ns = (u8_to_f32(fluid.settling[tidx]) * prev_m_before
+                                + buf.settling * eff_add_p)
+                                * inv_m;
+                            let nst = (u8_to_f32(fluid.staining[tidx]) * prev_m_before
+                                + buf.staining * eff_add_p)
+                                * inv_m;
+                            fluid.settling[tidx] = f32_to_u8(ns);
+                            fluid.staining[tidx] = f32_to_u8(nst);
+                        }
+                    }
                     if add_m > 1e-4 {
                         deposited_ink_px += 1;
                         if was_clamped {
@@ -528,7 +563,7 @@ pub fn deposit_stroke_to_layer_tracked(
         } else {
             0.72f32
         };
-        let mut pushed: Vec<(i32, i32, f32, f32, f32, f32, f32)> = Vec::new();
+        let mut pushed: Vec<(f32, f32, f32, f32, f32, f32, f32)> = Vec::new();
         let rw_i = r.width() as i32;
         let rh_i = r.height() as i32;
         for by in 0..rh_i {
@@ -566,11 +601,12 @@ pub fn deposit_stroke_to_layer_tracked(
                     if let Some(fix_t) = layer.fixture_tiles.get_mut(tc) {
                         let fm = fix_t.mass(tidx);
                         if fm > 1e-4 {
-                            let loosened = fm * (cov * 0.56).clamp(0.0, 0.68);
+                            let (fr, fg, fb, fopq) = fix_t.color_and_opaque(tidx);
+                            let mineral_lift_mul = if fopq > 0.30 { 1.15 } else { 0.88 };
+                            let loosened = fm * (cov * 0.56 * mineral_lift_mul).clamp(0.0, 0.72);
                             if loosened > 1e-5 {
-                                let (fr, fg, fb, fopq) = fix_t.color_and_opaque(tidx);
-                                let nx = gx + (ux_p * ring_target_dist).round() as i32;
-                                let ny = gy + (uy_p * ring_target_dist).round() as i32;
+                                let nx = gx as f32 + ux_p * ring_target_dist;
+                                let ny = gy as f32 + uy_p * ring_target_dist;
                                 pushed.push((nx, ny, loosened * 1.18, fr, fg, fb, fopq));
                                 fix_t.scale_mass(tidx, ((fm - loosened) / fm).clamp(0.0, 1.0));
                             }
@@ -580,10 +616,15 @@ pub fn deposit_stroke_to_layer_tracked(
                 if let Some(ft) = layer.fluid_tiles.get_mut(tc) {
                     let cur_m = ft.pigment_mass[tidx];
                     if cur_m > 1e-4 && ft.water[tidx] > 0.04 {
-                        let moved = cur_m * (cov * push_frac).clamp(0.0, 0.92);
+                        let stain_resist = if mode == AdvectionMode::ZhuangShui {
+                            (1.0 - 0.55 * u8_to_f32(ft.staining[tidx])).clamp(0.45, 1.0)
+                        } else {
+                            1.0
+                        };
+                        let moved = cur_m * (cov * push_frac * stain_resist).clamp(0.0, 0.92);
                         if moved > 1e-5 {
-                            let nx = gx + (ux_p * ring_target_dist).round() as i32;
-                            let ny = gy + (uy_p * ring_target_dist).round() as i32;
+                            let nx = gx as f32 + ux_p * ring_target_dist;
+                            let ny = gy as f32 + uy_p * ring_target_dist;
                             let ring_boost = if mode == AdvectionMode::ZhuangShui {
                                 1.16
                             } else {
@@ -618,41 +659,61 @@ pub fn deposit_stroke_to_layer_tracked(
                 }
             }
         }
-        for (nx, ny, moved, pr, pg, pb, opq_p) in pushed {
-            let tc = TileCoord::new(
-                nx.div_euclid(TILE_SIZE as i32),
-                ny.div_euclid(TILE_SIZE as i32),
-            );
-            let lx = nx.rem_euclid(TILE_SIZE as i32) as usize;
-            let ly = ny.rem_euclid(TILE_SIZE as i32) as usize;
-            let tidx = ly * TILE_SIZE + lx;
-            let resist = layer
-                .alum_tiles
-                .get(tc)
-                .map_or(1.0, |at| (1.0 - at.get(tidx)).clamp(0.0, 1.0));
-            if resist <= 1e-4 {
-                continue;
+        // 双线性 2x2 平滑散射（消除撞水/撞粉点散射摩尔纹与棋盘噪点）
+        for (nxf, nyf, moved, pr, pg, pb, opq_p) in pushed {
+            let ix0 = nxf.floor() as i32;
+            let iy0 = nyf.floor() as i32;
+            let fx = (nxf - ix0 as f32).clamp(0.0, 1.0);
+            let fy = (nyf - iy0 as f32).clamp(0.0, 1.0);
+            let taps = [
+                (ix0, iy0, (1.0 - fx) * (1.0 - fy)),
+                (ix0 + 1, iy0, fx * (1.0 - fy)),
+                (ix0, iy0 + 1, (1.0 - fx) * fy),
+                (ix0 + 1, iy0 + 1, fx * fy),
+            ];
+            for (nx, ny, w_tap) in taps {
+                if w_tap <= 1e-4 {
+                    continue;
+                }
+                let tc = TileCoord::new(
+                    nx.div_euclid(TILE_SIZE as i32),
+                    ny.div_euclid(TILE_SIZE as i32),
+                );
+                let lx = nx.rem_euclid(TILE_SIZE as i32) as usize;
+                let ly = ny.rem_euclid(TILE_SIZE as i32) as usize;
+                let tidx = ly * TILE_SIZE + lx;
+                let resist = layer
+                    .alum_tiles
+                    .get(tc)
+                    .map_or(1.0, |at| (1.0 - at.get(tidx)).clamp(0.0, 1.0));
+                if resist <= 1e-4 {
+                    continue;
+                }
+                let ft = layer
+                    .fluid_tiles
+                    .get_or_insert_with(tc, InkFluidTile::default);
+                ft.deposit_wet(
+                    tidx,
+                    0.08 * w_tap * resist,
+                    moved * w_tap * resist,
+                    pr,
+                    pg,
+                    pb,
+                    0.28,
+                    0.62,
+                    opq_p,
+                    if mode == AdvectionMode::ZhuangFen {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                );
             }
-            let ft = layer
-                .fluid_tiles
-                .get_or_insert_with(tc, InkFluidTile::default);
-            ft.deposit_wet(
-                tidx,
-                0.08 * resist,
-                moved * resist,
-                pr,
-                pg,
-                pb,
-                0.28,
-                0.62,
-                opq_p,
-                1.0,
-            );
             out_rect = out_rect.union(PixelRect {
-                x0: nx - 1,
-                y0: ny - 1,
-                x1: nx + 2,
-                y1: ny + 2,
+                x0: ix0 - 1,
+                y0: iy0 - 1,
+                x1: ix0 + 3,
+                y1: iy0 + 3,
             });
         }
     }
@@ -677,6 +738,8 @@ struct TileHaloInput {
     granulation: [u8; HALO_LEN],
     diffusivity: [u8; HALO_LEN],
     opaque_weight: [u8; HALO_LEN],
+    settling: [u8; TILE_PIXELS],
+    staining: [u8; TILE_PIXELS],
     wet_gate: [u8; HALO_LEN],
     edge_barrier: [u8; HALO_LEN],
     alum: [u8; HALO_LEN],
@@ -779,6 +842,8 @@ impl TileHaloInput {
             granulation: [46; HALO_LEN],
             diffusivity: [158; HALO_LEN],
             opaque_weight: [0; HALO_LEN],
+            settling: [92; TILE_PIXELS],
+            staining: [140; TILE_PIXELS],
             wet_gate: [0; HALO_LEN],
             edge_barrier: [0; HALO_LEN],
             alum: [0; HALO_LEN],
@@ -847,6 +912,8 @@ fn fill_tile_halo(
             if !row_active {
                 inp.water[dst..dst + TILE_SIZE].fill(0.0);
                 inp.pigment_mass[dst..dst + TILE_SIZE].fill(0.0);
+                inp.settling[src..src + TILE_SIZE].fill(92);
+                inp.staining[src..src + TILE_SIZE].fill(140);
                 continue;
             }
             inp.water[dst..dst + TILE_SIZE].copy_from_slice(w_src);
@@ -863,6 +930,10 @@ fn fill_tile_halo(
                 .copy_from_slice(&center.diffusivity[src..src + TILE_SIZE]);
             inp.opaque_weight[dst..dst + TILE_SIZE]
                 .copy_from_slice(&center.opaque_weight[src..src + TILE_SIZE]);
+            inp.settling[src..src + TILE_SIZE]
+                .copy_from_slice(&center.settling[src..src + TILE_SIZE]);
+            inp.staining[src..src + TILE_SIZE]
+                .copy_from_slice(&center.staining[src..src + TILE_SIZE]);
             if center.max_wet_gate > 0 {
                 inp.wet_gate[dst..dst + TILE_SIZE]
                     .copy_from_slice(&center.wet_gate_strength[src..src + TILE_SIZE]);
@@ -874,9 +945,12 @@ fn fill_tile_halo(
         }
     } else {
         for ly in 0..TILE_SIZE {
+            let src = ly * TILE_SIZE;
             let dst = (ly + 1) * HALO_W + 1;
             inp.water[dst..dst + TILE_SIZE].fill(0.0);
             inp.pigment_mass[dst..dst + TILE_SIZE].fill(0.0);
+            inp.settling[src..src + TILE_SIZE].fill(92);
+            inp.staining[src..src + TILE_SIZE].fill(140);
         }
     }
     if let Some(at) = layer.alum_tiles.get(coord) {
@@ -1600,6 +1674,8 @@ fn step_single_tile(
                     }
                     out_fluid.diffusivity[tidx] = inp.diffusivity[hidx];
                     out_fluid.opaque_weight[tidx] = inp.opaque_weight[hidx];
+                    out_fluid.settling[tidx] = inp.settling[tidx];
+                    out_fluid.staining[tidx] = inp.staining[tidx];
                     let wg_u8 = inp.wet_gate[hidx];
                     out_fluid.wet_gate_strength[tidx] = wg_u8;
                     if wg_u8 > out_fluid.max_wet_gate {
@@ -1636,11 +1712,14 @@ fn step_single_tile(
             let scale_i = perm_scale[hidx];
             let vein_i = vein_halo[hidx];
             let gx = ox + lx as i32;
-            let conc_i = if wi > 1e-4 { mi / (wi + 1e-4) } else { 0.0 };
-            let gamma_i = (u8_to_f32(inp.diffusivity[hidx]) * glue_pigment_mul).clamp(0.05, 1.0);
-            let fine_carry_i =
-                smoothstep(0.35, 0.55, gamma_i) * (0.78 + 0.22 * smoothstep(0.15, 0.60, wi));
-            let gran_i = u8_to_f32(inp.granulation[hidx]);
+            let (conc_i, gamma_i, fine_carry_i, gran_i) = if mi > 1e-5 {
+                let c = if wi > 1e-4 { mi / (wi + 1e-4) } else { 0.0 };
+                let g = (u8_to_f32(inp.diffusivity[hidx]) * glue_pigment_mul).clamp(0.05, 1.0);
+                let fc = smoothstep(0.35, 0.55, g) * (0.78 + 0.22 * smoothstep(0.15, 0.60, wi));
+                (c, g, fc, u8_to_f32(inp.granulation[hidx]))
+            } else {
+                (0.0, 0.62, 0.0, 0.18)
+            };
             let wg_i = if has_wet_gate {
                 u8_to_f32(inp.wet_gate[hidx])
             } else {
@@ -2148,10 +2227,17 @@ fn step_single_tile(
                 };
                 let valley_depth = (1.0 - paper_h).clamp(0.0, 1.0);
                 let eff_gran_fix = if is_jimo { gran.max(0.58) } else { gran };
-                let valley_boost = if eff_gran_fix > 0.35 {
-                    (0.28 + eff_gran_fix * 5.8 * valley_depth * valley_depth).clamp(0.22, 6.2)
+                let settle_i = u8_to_f32(inp.settling[tidx]);
+                let settle_mul = if valley_depth > 0.22 {
+                    (0.76 + 0.72 * settle_i).clamp(0.72, 1.48)
                 } else {
-                    1.0 + eff_gran_fix * 2.2 * valley_depth
+                    (0.88 + 0.26 * settle_i).clamp(0.85, 1.15)
+                };
+                let valley_boost = if eff_gran_fix > 0.35 {
+                    ((0.28 + eff_gran_fix * 5.8 * valley_depth * valley_depth) * settle_mul)
+                        .clamp(0.22, 6.8)
+                } else {
+                    (1.0 + eff_gran_fix * 2.2 * valley_depth) * settle_mul
                 };
                 let rim_boost = (if (2..=6).contains(&dry_nb_count) {
                     1.0 + params.coffee_ring_strength * (dry_nb_count as f32 * 0.25)
@@ -2233,6 +2319,8 @@ fn step_single_tile(
                 }
                 out_fluid.diffusivity[tidx] = f32_to_u8(diff);
                 out_fluid.opaque_weight[tidx] = f32_to_u8(opq);
+                out_fluid.settling[tidx] = inp.settling[tidx];
+                out_fluid.staining[tidx] = inp.staining[tidx];
                 let wg_u8 = f32_to_u8(wg);
                 out_fluid.wet_gate_strength[tidx] = wg_u8;
                 if wg_u8 > out_fluid.max_wet_gate {
@@ -2588,12 +2676,13 @@ pub fn advance_drying_layer(
     let fix_frac = (1.0 - decay).clamp(0.05, 1.0);
 
     let coords: Vec<TileCoord> = layer.fluid_tiles.keys().collect();
+    let mut fix_list: Vec<(usize, f32, f32, f32, f32, f32)> = Vec::with_capacity(256);
     for coord in coords {
         let mut drop_tile = false;
+        fix_list.clear();
         if let Some(tile) = layer.fluid_tiles.get_mut(coord) {
             let mut new_max_w = 0.0f32;
             let mut has_any = false;
-            let mut fix_list: Vec<(usize, f32, f32, f32, f32, f32)> = Vec::new();
             for i in 0..TILE_PIXELS {
                 let w = tile.water[i];
                 let m = tile.pigment_mass[i];
@@ -2634,7 +2723,7 @@ pub fn advance_drying_layer(
                 let ft = layer
                     .fixture_tiles
                     .get_or_insert_with(coord, FixtureTile::default);
-                for (idx, dm, r, g, b, opq) in fix_list {
+                for &(idx, dm, r, g, b, opq) in &fix_list {
                     ft.deposit_fixed(idx, dm, r, g, b, opq);
                 }
                 dirty = dirty.union(PixelRect::from_tile(coord));
@@ -2669,6 +2758,65 @@ pub fn advance_drying_layer(
         }
     }
     (dirty.clamp_to_canvas(canvas_w, canvas_h), total_reclaimed)
+}
+
+/// 吸墨纸/宣纸吸浮水（Blot）：抽离纸面多余积水至可控半干窗口（`0.16..0.38`），
+/// 但**不将游离墨粒提前固着进 `fixture_tiles`**，保留可流动的半干墨膜以激发清晰可控的撞水回流（backrun / 水花）。
+pub fn blot_layer_water(
+    layer: &mut LayerXuanState,
+    canvas_w: u32,
+    canvas_h: u32,
+    blot_strength: f32,
+) -> (PixelRect, usize) {
+    let strength = blot_strength.clamp(0.0, 1.0);
+    if strength <= 1e-4 || layer.fluid_tiles.is_empty() {
+        return (PixelRect::empty(), 0);
+    }
+    let damp_floor = (0.36 - 0.20 * strength).clamp(0.16, 0.36);
+    let remove_frac = (0.72 + 0.26 * strength).clamp(0.0, 0.98);
+    let max_rem_excess = (0.28 * (1.0 - 0.65 * strength)).max(0.02);
+    let mut dirty = PixelRect::empty();
+    let mut touched_tiles = 0usize;
+
+    let coords: Vec<TileCoord> = layer.fluid_tiles.keys().collect();
+    for coord in coords {
+        if let Some(tile) = layer.fluid_tiles.get_mut(coord) {
+            if tile.max_water <= damp_floor {
+                continue;
+            }
+            let mut new_max_w = 0.0f32;
+            let mut modified = false;
+            for i in 0..TILE_PIXELS {
+                let w = tile.water[i];
+                if w > damp_floor {
+                    let excess = w - damp_floor;
+                    let rem_excess = (excess * (1.0 - remove_frac)).min(max_rem_excess);
+                    let nw = (damp_floor + rem_excess).max(damp_floor * 0.85);
+                    let removed_w = (w - nw).max(0.0);
+                    tile.water[i] = nw;
+                    // 仅随吸墨纸带走极微量表层浮色，不固着到 fixture_tiles
+                    let m = tile.pigment_mass[i];
+                    if m > 1e-5 {
+                        let stain = u8_to_f32(tile.staining[i]);
+                        let lift_frac = (removed_w * 0.08 * (1.0 - 0.55 * stain)).clamp(0.0, 0.14);
+                        tile.pigment_mass[i] = (m * (1.0 - lift_frac)).max(0.0);
+                    }
+                    if nw > new_max_w {
+                        new_max_w = nw;
+                    }
+                    modified = true;
+                } else if w > new_max_w {
+                    new_max_w = w;
+                }
+            }
+            if modified {
+                tile.max_water = new_max_w;
+                dirty = dirty.union(PixelRect::from_tile(coord));
+                touched_tiles += 1;
+            }
+        }
+    }
+    (dirty.clamp_to_canvas(canvas_w, canvas_h), touched_tiles)
 }
 
 pub fn dry_layer_completely(

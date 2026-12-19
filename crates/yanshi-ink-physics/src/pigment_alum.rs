@@ -18,6 +18,20 @@ pub struct PigmentPhysicsSpec {
     pub default_rgb: [u8; 3],
     /// 是否为半覆盖/不透明矿物粉质（如石青/石绿/蛤粉）。
     pub is_opaque_mineral: bool,
+    /// 颗粒谷底沉降速率 `0.0..=1.0`（重矿物 ~0.86，墨 ~0.35，植物透明色 ~0.12）。
+    #[serde(default = "default_settling")]
+    pub settling: f32,
+    /// 宣纸纤维染色附着力 `0.0..=1.0`（植物透明色 ~0.82 抗冲刷染色，重矿物 ~0.18 易被撞水推开）。
+    #[serde(default = "default_staining")]
+    pub staining: f32,
+}
+
+fn default_settling() -> f32 {
+    0.36
+}
+
+fn default_staining() -> f32 {
+    0.55
 }
 
 impl PigmentPhysicsSpec {
@@ -33,6 +47,8 @@ impl PigmentPhysicsSpec {
                 diffusivity: 0.62,
                 default_rgb: [18, 18, 20],
                 is_opaque_mineral: false,
+                settling: 0.36,
+                staining: 0.62,
             },
             "oil_soot" | "youyan" | "油烟" | "油烟墨" | "jiao_mo" | "焦墨" => Self {
                 id: "oil_soot".into(),
@@ -41,6 +57,8 @@ impl PigmentPhysicsSpec {
                 diffusivity: 0.60,
                 default_rgb: [12, 11, 10],
                 is_opaque_mineral: false,
+                settling: 0.34,
+                staining: 0.64,
             },
             "tea_ink" | "茶墨" => Self {
                 id: "tea_ink".into(),
@@ -49,6 +67,8 @@ impl PigmentPhysicsSpec {
                 diffusivity: 0.66,
                 default_rgb: [36, 30, 24],
                 is_opaque_mineral: false,
+                settling: 0.30,
+                staining: 0.66,
             },
             // ── 植物透明色 ──
             "hua_qing" | "indigo" | "花青" => Self {
@@ -58,6 +78,8 @@ impl PigmentPhysicsSpec {
                 diffusivity: 0.85,
                 default_rgb: [22, 64, 114],
                 is_opaque_mineral: false,
+                settling: 0.12,
+                staining: 0.85,
             },
             "teng_huang" | "gamboge" | "藤黄" => Self {
                 id: "teng_huang".into(),
@@ -66,6 +88,8 @@ impl PigmentPhysicsSpec {
                 diffusivity: 0.85,
                 default_rgb: [228, 184, 48],
                 is_opaque_mineral: false,
+                settling: 0.10,
+                staining: 0.78,
             },
             "yan_zhi" | "carmine" | "胭脂" => Self {
                 id: "yan_zhi".into(),
@@ -74,6 +98,8 @@ impl PigmentPhysicsSpec {
                 diffusivity: 0.84,
                 default_rgb: [158, 36, 56],
                 is_opaque_mineral: false,
+                settling: 0.12,
+                staining: 0.84,
             },
             "shu_hong" | "曙红" => Self {
                 id: "shu_hong".into(),
@@ -82,6 +108,8 @@ impl PigmentPhysicsSpec {
                 diffusivity: 0.82,
                 default_rgb: [198, 48, 62],
                 is_opaque_mineral: false,
+                settling: 0.14,
+                staining: 0.82,
             },
             // ── 重矿物质色（高 Granulation，在宣纸凹谷显著沉淀结粒）──
             "shi_qing" | "azurite" | "石青" | "头青" | "二青" | "三青" => Self {
@@ -91,6 +119,8 @@ impl PigmentPhysicsSpec {
                 diffusivity: 0.28,
                 default_rgb: [42, 86, 152],
                 is_opaque_mineral: true,
+                settling: 0.88,
+                staining: 0.18,
             },
             "shi_lv" | "malachite" | "石绿" | "头绿" | "二绿" | "三绿" => Self {
                 id: "shi_lv".into(),
@@ -99,6 +129,8 @@ impl PigmentPhysicsSpec {
                 diffusivity: 0.28,
                 default_rgb: [64, 138, 96],
                 is_opaque_mineral: true,
+                settling: 0.88,
+                staining: 0.18,
             },
             "zhu_sha" | "cinnabar" | "vermilion" | "朱砂" | "朱磦" => Self {
                 id: "zhu_sha".into(),
@@ -107,6 +139,8 @@ impl PigmentPhysicsSpec {
                 diffusivity: 0.29,
                 default_rgb: [196, 52, 34],
                 is_opaque_mineral: true,
+                settling: 0.86,
+                staining: 0.22,
             },
             "zhe_shi" | "ochre" | "burnt_sienna" | "赭石" => Self {
                 id: "zhe_shi".into(),
@@ -115,6 +149,8 @@ impl PigmentPhysicsSpec {
                 diffusivity: 0.34,
                 default_rgb: [162, 78, 38],
                 is_opaque_mineral: false,
+                settling: 0.78,
+                staining: 0.32,
             },
             // ── 蛤粉 / 撞粉白 ──
             "hu_fen" | "zhuang_fen" | "shell_white" | "titanium_white" | "胡粉" | "蛤粉"
@@ -125,6 +161,8 @@ impl PigmentPhysicsSpec {
                 diffusivity: 0.35,
                 default_rgb: [242, 239, 232],
                 is_opaque_mineral: true,
+                settling: 0.72,
+                staining: 0.15,
             },
             _ => Self {
                 id: "pine_soot".into(),
@@ -133,6 +171,8 @@ impl PigmentPhysicsSpec {
                 diffusivity: 0.62,
                 default_rgb: [18, 18, 20],
                 is_opaque_mineral: false,
+                settling: 0.36,
+                staining: 0.62,
             },
         }
     }

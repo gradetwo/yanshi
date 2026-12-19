@@ -1122,7 +1122,8 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     tool!("advance_drying", Core, true, "国画 V4.8 全画布/单层时间轴自然风干推进：按纸性蒸发系数推进活跃湿墨瓦片蒸发与微弱余渗，自动回收已干瓦片，返回更新后的 wetness_window 与 ready_for_pomo（约 18 秒可将 saturated 饱水区推进至 semi_dry_optimal 黄金破墨窗口）。", &[
             param!("layer_id", String, false, "目标水墨图层 id（当 all_layers=false 时必填）"),
             param!("all_layers", Boolean, false, "是否推进全画布所有图层风干（默认 false）"),
-            param!("seconds", Number, false, "自然风干推进秒数（0.5..300.0，默认 18.0）"),
+            param!("seconds", Number, false, "自然风干推进秒数（0.5..300.0；未设 blot_strength 时默认 18.0）"),
+            param!("blot_strength", Number, false, "可选宣纸吸浮水强度（0.0..1.0，>0 时抽离表面积水至可控半干窗口但不提前固着游离墨粒，便于激发清晰撞水回流/水花）"),
         ]),
     tool!("ink_wash_patch", Core, true, "国画 V4.9 原生写意泼墨大块面原语：按闭合多边形（支持任意 holes 留白孔洞）直接向双相毛细流体场注入水膜与墨量，内部零排线接缝、外缘呈宣纸纤维有机咬边，支持沿任意主轴的内部浓淡渐变（ink_gradient）、跨层胶矾/湿度耦合及延时沿 flow_axis_deg 渐进泼开，并返回 v4_physics 量化自检指标。", &[
             param!("layer_id", String, true, "目标水墨图层 id"),

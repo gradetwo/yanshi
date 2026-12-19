@@ -1566,6 +1566,110 @@ impl InkPhysicsWorld {
         (dirty.clamp_to_canvas(cw, ch), reclaimed)
     }
 
+    /// 吸墨纸/宣纸吸浮水（Blot）：抽离指定图层多余积水至可控半干窗口，不提前固着游离墨粒，便于激发清晰撞水回流。
+    pub fn blot_layer(
+        &mut self,
+        layer_id: &str,
+        blot_strength: f32,
+    ) -> (PixelRect, usize, LayerWetnessReport) {
+        let cw = self.canvas_w;
+        let ch = self.canvas_h;
+        if let Some(layer) = self.layers.get_mut(layer_id) {
+            let (dirty, touched) = two_phase_fluid::blot_layer_water(layer, cw, ch, blot_strength);
+            let full_rect = PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: cw as i32,
+                y1: ch as i32,
+            };
+            let report = layer.query_wetness_window(full_rect, cw, ch);
+            (dirty, touched, report)
+        } else {
+            (
+                PixelRect::empty(),
+                0,
+                LayerWetnessReport {
+                    mean_water: 0.0,
+                    max_water: 0.0,
+                    wet_px: 0,
+                    semi_dry_px: 0,
+                    dry_px: 0,
+                    phase: "dry".to_string(),
+                    recommended_technique: "积墨/干皴/重勾（纸面已干透，叠墨不晕不浑）".to_string(),
+                    estimated_semi_dry_seconds: 0.0,
+                },
+            )
+        }
+    }
+
+    /// 对全画布所有图层执行吸浮水（Blot），返回 `(dirty_rect, touched_tiles, aggregated_report)`。
+    pub fn blot_all_layers(
+        &mut self,
+        blot_strength: f32,
+    ) -> (PixelRect, usize, LayerWetnessReport) {
+        let cw = self.canvas_w;
+        let ch = self.canvas_h;
+        let mut dirty = PixelRect::empty();
+        let mut total_touched = 0usize;
+        let mut max_w = 0.0f32;
+        let mut sum_mean = 0.0f64;
+        let mut wet_px = 0u32;
+        let mut semi_dry_px = 0u32;
+        let mut dry_px = 0u32;
+        let mut active_layers = 0u32;
+        for layer in self.layers.values_mut() {
+            let (d, touched) = two_phase_fluid::blot_layer_water(layer, cw, ch, blot_strength);
+            dirty = dirty.union(d);
+            total_touched += touched;
+            let full_rect = PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: cw as i32,
+                y1: ch as i32,
+            };
+            let rep = layer.query_wetness_window(full_rect, cw, ch);
+            if rep.wet_px > 0 || rep.semi_dry_px > 0 || rep.dry_px > 0 {
+                max_w = max_w.max(rep.max_water);
+                sum_mean += f64::from(rep.mean_water);
+                wet_px = wet_px.saturating_add(rep.wet_px);
+                semi_dry_px = semi_dry_px.saturating_add(rep.semi_dry_px);
+                dry_px = dry_px.saturating_add(rep.dry_px);
+                active_layers += 1;
+            }
+        }
+        let mean_w = if active_layers > 0 {
+            (sum_mean / f64::from(active_layers)) as f32
+        } else {
+            0.0
+        };
+        let (phase, rec) = if max_w >= 0.72 || (wet_px > semi_dry_px * 2 && mean_w >= 0.55) {
+            (
+                "saturated",
+                "饱和极湿（泼墨/撞色/大面积水晕；若要精细破墨可提高 blot_strength 或继续风干）",
+            )
+        } else if mean_w >= 0.36 || wet_px > semi_dry_px {
+            ("wet", "湿润期（可浓破淡/淡破浓/撞水，羽状渗化活跃）")
+        } else if mean_w >= 0.12 || semi_dry_px > 0 {
+            (
+                "semi_dry_optimal",
+                "黄金半干破墨/撞水窗口（吸去浮水而游离墨未固着，撞水回流/水花最清晰）",
+            )
+        } else {
+            ("dry", "干透期（适合积墨、干皴、重勾与书法题款）")
+        };
+        let report = LayerWetnessReport {
+            mean_water: (mean_w * 1000.0).round() / 1000.0,
+            max_water: (max_w * 1000.0).round() / 1000.0,
+            wet_px,
+            semi_dry_px,
+            dry_px,
+            phase: phase.to_string(),
+            recommended_technique: rec.to_string(),
+            estimated_semi_dry_seconds: 0.0,
+        };
+        (dirty.clamp_to_canvas(cw, ch), total_touched, report)
+    }
+
     /// V4.8 P1-3：按秒推进指定图层的自然风干蒸发，返回 `(dirty_rect, reclaimed_tiles, LayerWetnessReport)`。
     pub fn advance_drying(
         &mut self,

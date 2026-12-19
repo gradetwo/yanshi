@@ -2040,26 +2040,59 @@ pub(super) fn write_advance_drying(ctx: &mut ToolContext<'_>, args: &Value) -> R
     if !all_layers && layer_id_opt.is_none() {
         let _ = require_str(args, "layer_id")?;
     }
-    let seconds = args
-        .get("seconds")
+    let blot_strength = args
+        .get("blot_strength")
         .and_then(Value::as_f64)
-        .unwrap_or(18.0)
-        .clamp(0.5, 300.0) as f32;
+        .map(|v| v.clamp(0.0, 1.0) as f32)
+        .unwrap_or(0.0);
+    let explicit_seconds = args.get("seconds").and_then(Value::as_f64);
+    let seconds = explicit_seconds
+        .unwrap_or(if blot_strength > 1e-4 { 0.0 } else { 18.0 })
+        .clamp(0.0, 300.0) as f32;
 
-    let (dirty_rect, reclaimed_tiles, report, active_tiles) = with_synced_world(ctx, |world| {
-        let (dirty, rec, rep) = if all_layers {
-            world.advance_drying_all(seconds)
-        } else {
-            world.advance_drying(layer_id_opt.unwrap_or("ink"), seconds)
-        };
-        (dirty, rec, rep, world.total_active_fluid_tiles())
-    });
+    let (dirty_rect, reclaimed_tiles, blotted_tiles, report, active_tiles) =
+        with_synced_world(ctx, |world| {
+            let mut dirty = PixelRect::empty();
+            let mut rec = 0usize;
+            let mut blotted = 0usize;
+            let mut rep = None;
+            if blot_strength > 1e-4 {
+                let (bd, bt, brep) = if all_layers {
+                    world.blot_all_layers(blot_strength)
+                } else {
+                    world.blot_layer(layer_id_opt.unwrap_or("ink"), blot_strength)
+                };
+                dirty = dirty.union(bd);
+                blotted = bt;
+                rep = Some(brep);
+            }
+            if seconds >= 0.5 || rep.is_none() {
+                let eff_sec = seconds.max(0.5);
+                let (dd, drec, drep) = if all_layers {
+                    world.advance_drying_all(eff_sec)
+                } else {
+                    world.advance_drying(layer_id_opt.unwrap_or("ink"), eff_sec)
+                };
+                dirty = dirty.union(dd);
+                rec = drec;
+                rep = Some(drep);
+            }
+            (
+                dirty,
+                rec,
+                blotted,
+                rep.unwrap(),
+                world.total_active_fluid_tiles(),
+            )
+        });
     let ready_for_pomo = report.phase == "semi_dry_optimal" || report.phase == "wet";
     Ok(json!({
         "ok": true,
         "all_layers": all_layers,
         "layer_id": layer_id_opt,
         "seconds": seconds,
+        "blot_strength": blot_strength,
+        "blotted_tiles": blotted_tiles,
         "reclaimed_tiles": reclaimed_tiles,
         "active_fluid_tiles": active_tiles,
         "dirty_region": {

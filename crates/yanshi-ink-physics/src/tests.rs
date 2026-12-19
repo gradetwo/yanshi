@@ -9700,3 +9700,278 @@ fn variant_fallback_multiline_velvet_floor_and_dry_core() {
         "4-pass ink_wet_merge with ink_floor_luma must keep velvet charcoal >= 26, got {min_r}"
     );
 }
+
+#[test]
+fn ink_fluid_blot_settling_staining_water_cap_and_calligraphy_taxonomy() {
+    use crate::hanzi_skeleton::{
+        plan_calligraphy_strokes, BrushAction, ConnectionStyle, PlanCalligraphyStrokesRequest,
+    };
+    use crate::pigment_alum::PigmentPhysicsSpec;
+    use crate::script_topology::rdp_simplify_polyline;
+    use crate::tile_field::{TileCoord, TILE_PIXELS};
+    use crate::two_phase_fluid::AdvectionMode;
+
+    // 1. Soft MAX-blend water saturation cap: 6 overlapping wet strokes must stay controlled (<= 1.85)
+    let mut cap_world = InkPhysicsWorld::new(13001, 256, 256);
+    let pts = line_points(40.0, 128.0, 216.0, 128.0, 0.82, 0.0, 0.0);
+    for seq in 1..=6u64 {
+        cap_world.apply_stroke(&InkStrokeRequest {
+            layer_id: "cap",
+            atom_seq: seq,
+            brush_name: "maobi-yanghao-wash",
+            size_px: 34.0,
+            points: &pts,
+            fallback_tip_ink: 0.55,
+            fallback_belly_ink: 0.45,
+            fallback_water: 0.78,
+            evolve_steps: 0,
+            ..InkStrokeRequest::default()
+        });
+    }
+    let cap_layer = cap_world.layers.get("cap").expect("cap layer exists");
+    let max_w_after_6 = cap_layer
+        .fluid_tiles
+        .iter()
+        .map(|(_, t)| t.max_water)
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_w_after_6 > 0.85 && max_w_after_6 <= 1.855,
+        "soft MAX-blend water cap should prevent 6-stroke flooding: max_w={max_w_after_6:.3}"
+    );
+
+    // 2. Blot (吸浮水): lowers saturated water into damp window WITHOUT fixing mobile pigment
+    let mut blot_world = InkPhysicsWorld::new(13002, 256, 256);
+    let wash_pts = line_points(48.0, 128.0, 208.0, 128.0, 0.88, 0.0, 0.0);
+    blot_world.apply_stroke(&InkStrokeRequest {
+        layer_id: "blot",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 58.0,
+        points: &wash_pts,
+        fallback_tip_ink: 0.65,
+        fallback_belly_ink: 0.55,
+        fallback_water: 0.92,
+        evolve_steps: 1,
+        ..InkStrokeRequest::default()
+    });
+    let (pre_fixed_mass, pre_mobile_mass, pre_max_w) = {
+        let l = blot_world.layers.get("blot").unwrap();
+        let fm: f32 = l
+            .fixture_tiles
+            .iter()
+            .map(|(_, ft)| (0..TILE_PIXELS).map(|i| ft.mass(i)).sum::<f32>())
+            .sum();
+        let mm: f32 = l
+            .fluid_tiles
+            .iter()
+            .map(|(_, ft)| ft.pigment_mass.iter().sum::<f32>())
+            .sum();
+        let mw = l
+            .fluid_tiles
+            .iter()
+            .map(|(_, ft)| ft.max_water)
+            .fold(0.0f32, f32::max);
+        (fm, mm, mw)
+    };
+    let (_, blotted_tiles, blot_rep) = blot_world.blot_layer("blot", 0.55);
+    let (post_fixed_mass, post_mobile_mass) = {
+        let l = blot_world.layers.get("blot").unwrap();
+        let fm: f32 = l
+            .fixture_tiles
+            .iter()
+            .map(|(_, ft)| (0..TILE_PIXELS).map(|i| ft.mass(i)).sum::<f32>())
+            .sum();
+        let mm: f32 = l
+            .fluid_tiles
+            .iter()
+            .map(|(_, ft)| ft.pigment_mass.iter().sum::<f32>())
+            .sum();
+        (fm, mm)
+    };
+    assert!(blotted_tiles > 0, "blot should touch saturated tiles");
+    assert!(
+        blot_rep.max_water < pre_max_w * 0.65 && blot_rep.max_water <= 0.45,
+        "blot should drop saturated water into damp window: pre={pre_max_w:.3}, post={:.3}",
+        blot_rep.max_water
+    );
+    assert!(
+        (post_fixed_mass - pre_fixed_mass).abs() < 1e-4,
+        "blot must NOT prematurely fix mobile pigment into fixture_tiles: pre={pre_fixed_mass:.3}, post={post_fixed_mass:.3}"
+    );
+    assert!(
+        post_mobile_mass > pre_mobile_mass * 0.85,
+        "blot should preserve >85% of mobile pigment for backrun: pre={pre_mobile_mass:.2}, post={post_mobile_mass:.2}"
+    );
+    // Apply zhuang_shui water drop onto the blotted damp wash
+    let drop_pts = line_points(124.0, 128.0, 132.0, 128.0, 0.90, 0.0, 0.0);
+    blot_world.apply_stroke(&InkStrokeRequest {
+        layer_id: "blot",
+        atom_seq: 2,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 26.0,
+        points: &drop_pts,
+        fallback_tip_ink: 0.0,
+        fallback_belly_ink: 0.0,
+        fallback_water: 0.95,
+        advection_mode: AdvectionMode::ZhuangShui,
+        evolve_steps: 4,
+        ..InkStrokeRequest::default()
+    });
+
+    // 3. Per-pigment settling & staining contrast (shi_qing mineral vs hua_qing plant dye)
+    let sq = PigmentPhysicsSpec::resolve("shi_qing");
+    let hq = PigmentPhysicsSpec::resolve("hua_qing");
+    assert!(sq.settling >= 0.85 && sq.staining <= 0.20);
+    assert!(hq.settling <= 0.15 && hq.staining >= 0.80);
+
+    let mut pig_world = InkPhysicsWorld::new(13003, 256, 256);
+    let left_pts = line_points(56.0, 64.0, 56.0, 192.0, 0.85, 0.0, 0.0);
+    let right_pts = line_points(184.0, 64.0, 184.0, 192.0, 0.85, 0.0, 0.0);
+    pig_world.apply_stroke(&InkStrokeRequest {
+        layer_id: "pig",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 48.0,
+        points: &left_pts,
+        pigment_type: "shi_qing",
+        fallback_tip_rgb: sq.default_rgb,
+        fallback_belly_rgb: sq.default_rgb,
+        fallback_tip_ink: 0.72,
+        fallback_belly_ink: 0.65,
+        fallback_water: 0.76,
+        evolve_steps: 2,
+        ..InkStrokeRequest::default()
+    });
+    pig_world.apply_stroke(&InkStrokeRequest {
+        layer_id: "pig",
+        atom_seq: 2,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 48.0,
+        points: &right_pts,
+        pigment_type: "hua_qing",
+        fallback_tip_rgb: hq.default_rgb,
+        fallback_belly_rgb: hq.default_rgb,
+        fallback_tip_ink: 0.72,
+        fallback_belly_ink: 0.65,
+        fallback_water: 0.76,
+        evolve_steps: 2,
+        ..InkStrokeRequest::default()
+    });
+    // Measure pre-drop center mass for both
+    let center_mass = |w: &InkPhysicsWorld, cx: i32, cy: i32| -> f32 {
+        let l = w.layers.get("pig").unwrap();
+        let mut s = 0.0f32;
+        for dy in -6..=6 {
+            for dx in -6..=6 {
+                let gx = cx + dx;
+                let gy = cy + dy;
+                let tc = TileCoord::new(gx.div_euclid(64), gy.div_euclid(64));
+                let idx = (gy.rem_euclid(64) as usize) * 64 + (gx.rem_euclid(64) as usize);
+                if let Some(ft) = l.fluid_tiles.get(tc) {
+                    s += ft.pigment_mass[idx];
+                }
+            }
+        }
+        s
+    };
+    let sq_pre = center_mass(&pig_world, 56, 128);
+    let hq_pre = center_mass(&pig_world, 184, 128);
+    // Drop identical zhuang_shui water on both centers
+    let drop_l = line_points(54.0, 128.0, 58.0, 128.0, 0.90, 0.0, 0.0);
+    let drop_r = line_points(182.0, 128.0, 186.0, 128.0, 0.90, 0.0, 0.0);
+    for (seq, dpts) in [(3u64, &drop_l), (4u64, &drop_r)] {
+        pig_world.apply_stroke(&InkStrokeRequest {
+            layer_id: "pig",
+            atom_seq: seq,
+            brush_name: "maobi-yanghao-wash",
+            size_px: 26.0,
+            points: dpts,
+            fallback_tip_ink: 0.0,
+            fallback_belly_ink: 0.0,
+            fallback_water: 0.92,
+            advection_mode: AdvectionMode::ZhuangShui,
+            evolve_steps: 2,
+            ..InkStrokeRequest::default()
+        });
+    }
+    let sq_retain = center_mass(&pig_world, 56, 128) / sq_pre.max(1e-4);
+    let hq_retain = center_mass(&pig_world, 184, 128) / hq_pre.max(1e-4);
+    assert!(
+        hq_retain > sq_retain + 0.05,
+        "high-staining hua_qing ({hq_retain:.3}) must resist zhuang_shui lift more than low-staining shi_qing ({sq_retain:.3})"
+    );
+
+    // 4. RDP polyline simplification reduces collinear vertices while keeping sharp corner
+    let mut dense_l = Vec::new();
+    for i in 0..=20 {
+        dense_l.push([i as f32 * 0.05, 0.1]);
+    }
+    for i in 1..=20 {
+        dense_l.push([1.0, 0.1 + i as f32 * 0.04]);
+    }
+    let simplified = rdp_simplify_polyline(&dense_l, 0.0035);
+    assert!(
+        simplified.len() == 3,
+        "L-shape with 41 collinear points should simplify to 3 exact corners, got {}",
+        simplified.len()
+    );
+
+    // 5. ConnectionStyle 4-state taxonomy & BrushAction annotations
+    let make_req = |script: &str, master: &str, airborne: bool, intra_qiansi: Option<bool>| {
+        PlanCalligraphyStrokesRequest {
+            text: "永和".into(),
+            script: script.into(),
+            master: Some(master.into()),
+            practice_mode: Some("expressive".into()),
+            canvas_w: 400.0,
+            canvas_h: 220.0,
+            layout_mode: Some("horizontal_ltr".into()),
+            format: None,
+            char_size_px: Some(120.0),
+            origin_x: Some(40.0),
+            origin_y: Some(40.0),
+            sample_step_px: Some(4.0),
+            seed: 13004,
+            colophon_text: None,
+            colophon_script: None,
+            enable_inter_char_qiansi: Some(false),
+            blend_masters: None,
+            dna_override: None,
+            column_spacing_px: None,
+            row_spacing_px: None,
+            target_box: None,
+            enable_intra_char_qiansi: intra_qiansi,
+            dip_every_n_chars: None,
+            include_airborne: airborne,
+            material_override: None,
+        }
+    };
+    let kai = plan_calligraphy_strokes(&make_req("kaishu", "yanti", false, Some(false)));
+    assert!(kai.characters[0]
+        .strokes
+        .iter()
+        .all(|s| s.connection_style == ConnectionStyle::Independent));
+    assert!(kai.characters[0]
+        .strokes
+        .iter()
+        .any(|s| s.key_actions.contains(&BrushAction::PressPause)));
+
+    let kai_air = plan_calligraphy_strokes(&make_req("kaishu", "yanti", true, Some(false)));
+    assert!(kai_air.characters[0]
+        .strokes
+        .iter()
+        .skip(1)
+        .any(|s| s.connection_style == ConnectionStyle::Airborne));
+
+    let xing = plan_calligraphy_strokes(&make_req("xingshu", "wang_xizhi", false, Some(false)));
+    assert!(xing.characters[0]
+        .strokes
+        .iter()
+        .any(|s| s.connection_style == ConnectionStyle::Flowing));
+
+    let cao = plan_calligraphy_strokes(&make_req("caoshu", "kuangcao", false, Some(true)));
+    assert!(cao.characters.iter().flat_map(|c| &c.strokes).any(|s| {
+        s.connection_style == ConnectionStyle::SilkThread
+            || s.connection_style == ConnectionStyle::Flowing
+    }));
+}

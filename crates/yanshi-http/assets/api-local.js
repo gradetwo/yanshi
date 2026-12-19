@@ -380,7 +380,7 @@ const P2_TOOL_SPECS = {
   apply_alum: [1, [["layer_id","s",1],["points","a",0],["region","o",0],["size","n",0],["radius","n",0],["strength","n",0],["paper_type","s",0]]],
   analyze_ink_structure: [0, [["doc_id","s",0],["layer_id","s",0],["path","s",0],["region","o",0]]],
   query_wetness_window: [0, [["layer_id","s",1],["region","o",0],["couple_layers","a",0]]],
-  advance_drying: [1, [["layer_id","s",0],["all_layers","b",0],["seconds","n",0]]],
+  advance_drying: [1, [["layer_id","s",0],["all_layers","b",0],["seconds","n",0],["blot_strength","n",0]]],
   ink_wash_patch: [1, [["layer_id","s",1],["polygon","a",1],["holes","a",0],["flow_axis_deg","n",0],["color","x",0],["ink_type","s",0],["pigment_type","s",0],["opacity","n",0],["ink_gradient","o",0],["wet_ink","o",0],["water","n",0],["paper_type","s",0],["blend_mode","s",0],["wet_overlap_ceiling","n",0],["gravity_tilt","o",0],["couple_layers","a",0],["couple_alum_layers","a",0],["couple_wetness_layers","a",0],["object_id","s",0],["preview","b",0],["aged_warmth","n",0],["max_active_fluid_tiles","i",0],["wait_for_render","b",0]]],
   layout_calligraphy_sheet: [0, [["canvas_w","n",0],["canvas_h","n",0],["columns_text","a",1],["style","s",0],["margin","n",0],["seed","i",0],["format","s",0],["colophon_text","s",0],["enable_grouping","b",0],["include_timelapse","b",0],["timelapse_duration_ms","i",0]]],
   plan_calligraphy_strokes: [0, [["text","s",0],["script","s",0],["master","s",0],["practice_mode","s",0],["material_override","o",0],["canvas_w","n",0],["canvas_h","n",0],["layout_mode","s",0],["format","s",0],["char_size_px","n",0],["origin_x","n",0],["origin_y","n",0],["include_airborne","b",0],["sample_step_px","n",0],["seed","i",0],["list_masters","b",0],["compare_strokes","a",0],["colophon_text","s",0],["colophon_script","s",0],["enable_inter_char_qiansi","b",0],["blend_masters","a",0],["dna_override","o",0],["extract_from_samples","a",0],["column_spacing_px","n",0],["row_spacing_px","n",0],["target_box","a",0],["enable_intra_char_qiansi","b",0],["dip_every_n_chars","i",0],["reference_layer_id","s",0],["reference_bbox","a",0]]],
@@ -6256,7 +6256,7 @@ async function withKernel(doc, fn) {
       return { ok: false, error_code: "unsupported_in_local_pwa", detail: "query_wetness_window 需连接服务端 V4 物理水墨引擎执行" };
     }
     if (path === "/api/tools/advance_drying") {
-      const _p = [args.layer_id, args.all_layers, args.seconds];
+      const _p = [args.layer_id, args.all_layers, args.seconds, args.blot_strength];
       void _p;
       return { ok: false, error_code: "unsupported_in_local_pwa", detail: "advance_drying 需连接服务端 V4 物理水墨引擎执行" };
     }
