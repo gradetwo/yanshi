@@ -634,7 +634,9 @@ fn default_radical_rules(master_id: &str, script: &str) -> Vec<RadicalRule> {
     };
     let narrow = match master_id {
         "yan_zhenqing" => 0.36,
-        "caoquan" => 0.40,
+        "cao_quan" | "caoquan" | "lishu" => 0.42,
+        "outi" | "ouyang_xun" => 0.31,
+        "liuti" | "liu_gongquan" => 0.33,
         "mi_fu" | "wangduo" => 0.30,
         _ => 0.33,
     };
@@ -808,7 +810,7 @@ pub fn resolve_master_model(master_id: &str, script: &str) -> MasterCalligraphyM
                 min_white_gap_ratio: 0.48,
                 target_cog_y: 0.48,
                 cog_lock_strength: 0.58,
-                dense_stroke_threshold: 10,
+                dense_stroke_threshold: 8,
             },
             0.90,
             1.04,
@@ -939,14 +941,276 @@ pub fn resolve_master_model(master_id: &str, script: &str) -> MasterCalligraphyM
                 min_white_gap_ratio: 0.50,
                 target_cog_y: 0.51,
                 cog_lock_strength: 0.72,
-                dense_stroke_threshold: 10,
+                dense_stroke_threshold: 8,
             },
             0.94,
             1.06,
             0.96,
         ),
+        // 2b. 欧阳询（欧楷·九成宫）：中宫极紧、瘦硬险峻、修长挺拔、高重心强扛肩
+        "outi" | "ouyang_xun" => (
+            MasterStrokeGrammar {
+                master_id: "outi".into(),
+                script: "kaishu".into(),
+                heng_long: StrokeGrammarSpec {
+                    width_profile: [0.92, 0.72, 0.98],
+                    arch_bow: 0.016,
+                    cant_bias_deg: 7.4,
+                    entry_angle_deg: 46.0,
+                    square_shoulder: 0.92,
+                    exit_taper: 0.14,
+                },
+                heng_short: StrokeGrammarSpec {
+                    width_profile: [0.88, 0.72, 0.94],
+                    arch_bow: 0.014,
+                    cant_bias_deg: 7.8,
+                    entry_angle_deg: 46.0,
+                    square_shoulder: 0.90,
+                    exit_taper: 0.14,
+                },
+                heng_wave: StrokeGrammarSpec {
+                    width_profile: [0.94, 0.74, 1.06],
+                    arch_bow: 0.012,
+                    cant_bias_deg: 7.0,
+                    entry_angle_deg: 46.0,
+                    square_shoulder: 0.90,
+                    exit_taper: 0.16,
+                },
+                shu_xuanzhen: StrokeGrammarSpec {
+                    width_profile: [1.02, 0.84, 0.12],
+                    arch_bow: 0.008,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 46.0,
+                    square_shoulder: 0.90,
+                    exit_taper: 0.96,
+                },
+                shu_chuilu: StrokeGrammarSpec {
+                    width_profile: [1.02, 0.86, 0.98],
+                    arch_bow: 0.008,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 46.0,
+                    square_shoulder: 0.88,
+                    exit_taper: 0.14,
+                },
+                shu_arc: StrokeGrammarSpec {
+                    width_profile: [1.00, 0.82, 0.94],
+                    arch_bow: -0.026,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 46.0,
+                    square_shoulder: 0.88,
+                    exit_taper: 0.20,
+                },
+                pie_oblique: StrokeGrammarSpec {
+                    width_profile: [0.98, 0.74, 0.10],
+                    arch_bow: 0.018,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 46.0,
+                    square_shoulder: 0.88,
+                    exit_taper: 0.95,
+                },
+                na_oblique: StrokeGrammarSpec {
+                    width_profile: [0.36, 0.82, 1.38],
+                    arch_bow: -0.020,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 44.0,
+                    square_shoulder: 0.84,
+                    exit_taper: 0.84,
+                },
+                na_flat: StrokeGrammarSpec {
+                    width_profile: [0.34, 0.80, 1.42],
+                    arch_bow: -0.022,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 44.0,
+                    square_shoulder: 0.84,
+                    exit_taper: 0.86,
+                },
+                na_fan: StrokeGrammarSpec {
+                    width_profile: [0.40, 0.88, 1.12],
+                    arch_bow: 0.010,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 45.0,
+                    square_shoulder: 0.82,
+                    exit_taper: 0.24,
+                },
+                dian: StrokeGrammarSpec {
+                    width_profile: [0.32, 0.96, 0.70],
+                    arch_bow: 0.008,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 46.0,
+                    square_shoulder: 0.84,
+                    exit_taper: 0.34,
+                },
+                zhe: StrokeGrammarSpec {
+                    width_profile: [0.94, 0.78, 1.06],
+                    arch_bow: 0.006,
+                    cant_bias_deg: 6.5,
+                    entry_angle_deg: 46.0,
+                    square_shoulder: 0.96,
+                    exit_taper: 0.14,
+                },
+                gou_ge: StrokeGrammarSpec {
+                    width_profile: [0.98, 0.80, 0.18],
+                    arch_bow: 0.028,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 46.0,
+                    square_shoulder: 0.90,
+                    exit_taper: 0.92,
+                },
+                ti: StrokeGrammarSpec {
+                    width_profile: [0.98, 0.68, 0.12],
+                    arch_bow: 0.006,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 46.0,
+                    square_shoulder: 0.88,
+                    exit_taper: 0.95,
+                },
+            },
+            BalanceConfig {
+                zhonggong_tighten: 0.135,
+                primary_extend: 0.15,
+                secondary_restraint: 0.09,
+                min_white_gap_ratio: 0.50,
+                target_cog_y: 0.44,
+                cog_lock_strength: 0.76,
+                dense_stroke_threshold: 8,
+            },
+            0.84,
+            1.02,
+            0.86,
+        ),
+        // 2c. 柳公权（柳楷·玄秘塔）：骨节分明、两头重顿中腰提瘦、方整清刚、长枪大戟
+        "liuti" | "liu_gongquan" => (
+            MasterStrokeGrammar {
+                master_id: "liuti".into(),
+                script: "kaishu".into(),
+                heng_long: StrokeGrammarSpec {
+                    width_profile: [1.16, 0.62, 1.24],
+                    arch_bow: 0.012,
+                    cant_bias_deg: 5.2,
+                    entry_angle_deg: 44.0,
+                    square_shoulder: 0.88,
+                    exit_taper: 0.10,
+                },
+                heng_short: StrokeGrammarSpec {
+                    width_profile: [1.10, 0.64, 1.18],
+                    arch_bow: 0.010,
+                    cant_bias_deg: 5.6,
+                    entry_angle_deg: 44.0,
+                    square_shoulder: 0.86,
+                    exit_taper: 0.12,
+                },
+                heng_wave: StrokeGrammarSpec {
+                    width_profile: [1.14, 0.64, 1.26],
+                    arch_bow: 0.010,
+                    cant_bias_deg: 5.0,
+                    entry_angle_deg: 44.0,
+                    square_shoulder: 0.88,
+                    exit_taper: 0.14,
+                },
+                shu_xuanzhen: StrokeGrammarSpec {
+                    width_profile: [1.22, 0.78, 0.14],
+                    arch_bow: 0.005,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 45.0,
+                    square_shoulder: 0.88,
+                    exit_taper: 0.94,
+                },
+                shu_chuilu: StrokeGrammarSpec {
+                    width_profile: [1.22, 0.78, 1.24],
+                    arch_bow: 0.006,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 45.0,
+                    square_shoulder: 0.88,
+                    exit_taper: 0.10,
+                },
+                shu_arc: StrokeGrammarSpec {
+                    width_profile: [1.18, 0.76, 1.16],
+                    arch_bow: -0.016,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 45.0,
+                    square_shoulder: 0.86,
+                    exit_taper: 0.16,
+                },
+                pie_oblique: StrokeGrammarSpec {
+                    width_profile: [1.16, 0.70, 0.12],
+                    arch_bow: 0.016,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 44.0,
+                    square_shoulder: 0.86,
+                    exit_taper: 0.94,
+                },
+                na_oblique: StrokeGrammarSpec {
+                    width_profile: [0.40, 0.84, 1.48],
+                    arch_bow: -0.022,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 43.0,
+                    square_shoulder: 0.82,
+                    exit_taper: 0.82,
+                },
+                na_flat: StrokeGrammarSpec {
+                    width_profile: [0.38, 0.82, 1.50],
+                    arch_bow: -0.024,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 43.0,
+                    square_shoulder: 0.82,
+                    exit_taper: 0.84,
+                },
+                na_fan: StrokeGrammarSpec {
+                    width_profile: [0.46, 0.96, 1.24],
+                    arch_bow: 0.010,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 44.0,
+                    square_shoulder: 0.82,
+                    exit_taper: 0.22,
+                },
+                dian: StrokeGrammarSpec {
+                    width_profile: [0.36, 1.08, 0.82],
+                    arch_bow: 0.008,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 44.0,
+                    square_shoulder: 0.82,
+                    exit_taper: 0.30,
+                },
+                zhe: StrokeGrammarSpec {
+                    width_profile: [1.16, 0.72, 1.26],
+                    arch_bow: 0.006,
+                    cant_bias_deg: 4.8,
+                    entry_angle_deg: 45.0,
+                    square_shoulder: 0.94,
+                    exit_taper: 0.12,
+                },
+                gou_ge: StrokeGrammarSpec {
+                    width_profile: [1.18, 0.76, 0.20],
+                    arch_bow: 0.024,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 45.0,
+                    square_shoulder: 0.88,
+                    exit_taper: 0.90,
+                },
+                ti: StrokeGrammarSpec {
+                    width_profile: [1.14, 0.66, 0.14],
+                    arch_bow: 0.006,
+                    cant_bias_deg: 0.0,
+                    entry_angle_deg: 45.0,
+                    square_shoulder: 0.86,
+                    exit_taper: 0.94,
+                },
+            },
+            BalanceConfig {
+                zhonggong_tighten: 0.115,
+                primary_extend: 0.16,
+                secondary_restraint: 0.08,
+                min_white_gap_ratio: 0.50,
+                target_cog_y: 0.49,
+                cog_lock_strength: 0.74,
+                dense_stroke_threshold: 8,
+            },
+            0.88,
+            1.04,
+            0.90,
+        ),
         // 3. 曹全碑（汉隶）：扁方秀逸、蚕头燕尾、雁不双飞、波磔舒展
-        "caoquan" | "lishu" => (
+        "cao_quan" | "caoquan" | "lishu" => (
             MasterStrokeGrammar {
                 master_id: "caoquan".into(),
                 script: "lishu".into(),
@@ -1070,7 +1334,7 @@ pub fn resolve_master_model(master_id: &str, script: &str) -> MasterCalligraphyM
                 min_white_gap_ratio: 0.50,
                 target_cog_y: 0.50,
                 cog_lock_strength: 0.76,
-                dense_stroke_threshold: 10,
+                dense_stroke_threshold: 8,
             },
             0.96,
             1.10,
@@ -1201,7 +1465,7 @@ pub fn resolve_master_model(master_id: &str, script: &str) -> MasterCalligraphyM
                 min_white_gap_ratio: 0.46,
                 target_cog_y: 0.47,
                 cog_lock_strength: 0.54,
-                dense_stroke_threshold: 10,
+                dense_stroke_threshold: 8,
             },
             0.86,
             1.02,
@@ -1332,7 +1596,7 @@ pub fn resolve_master_model(master_id: &str, script: &str) -> MasterCalligraphyM
                 min_white_gap_ratio: 0.46,
                 target_cog_y: 0.49,
                 cog_lock_strength: 0.50,
-                dense_stroke_threshold: 10,
+                dense_stroke_threshold: 8,
             },
             0.88,
             1.04,
@@ -1502,7 +1766,7 @@ pub fn resolve_master_model(master_id: &str, script: &str) -> MasterCalligraphyM
                     min_white_gap_ratio: 0.48,
                     target_cog_y: cog_y,
                     cog_lock_strength: 0.62,
-                    dense_stroke_threshold: 10,
+                    dense_stroke_threshold: 8,
                 },
                 0.91,
                 1.04,
@@ -1545,6 +1809,8 @@ pub struct VisualBalanceReport {
     pub min_parallel_gap: f32,
     pub adjusted_parallel_gaps: usize,
     pub dense_width_scale: f32,
+    /// V11.1：多横叠压防粘连缩笔系数（>=3 横 0.86x，>=4 横 0.78x），防止「年/春/暮」上方横画挤成黑团。
+    pub horiz_stack_scale: f32,
 }
 
 fn compute_visual_centroid(strokes: &[Vec<[f32; 2]>]) -> (f32, f32, f32) {
@@ -1610,6 +1876,7 @@ pub fn solve_character_visual_balance(
             min_parallel_gap: 1.0,
             adjusted_parallel_gaps: 0,
             dense_width_scale,
+            horiz_stack_scale: 1.0,
         };
     }
 
@@ -1725,41 +1992,60 @@ pub fn solve_character_visual_balance(
     let mut adjusted_parallel_gaps = 0usize;
     let mut min_parallel_gap = 1.0f32;
 
-    // 3a. 水平平行横画间距均分
-    let mut horiz_indices: Vec<(usize, f32, f32, f32)> = Vec::new();
-    for (si, st) in strokes.iter().enumerate() {
-        let fk = fine_kinds
-            .get(si)
-            .copied()
-            .unwrap_or(FineStrokeKind::HengShort);
-        if matches!(fk.to_coarse(), StrokeKind::Heng) && st.len() >= 2 {
-            let x0 = st.iter().map(|p| p[0]).fold(1.0f32, f32::min);
-            let x1 = st.iter().map(|p| p[0]).fold(0.0f32, f32::max);
-            let ym = st.iter().map(|p| p[1]).sum::<f32>() / st.len() as f32;
-            horiz_indices.push((si, ym, x0, x1));
+    // 3a. V11.1 水平平行横画两轮间距松弛 + 多横叠压缩笔（保护 年/春/暮/丰/言 等上方横画透气感）
+    let mut stacked_horiz_pairs = 0usize;
+    let h_pass_count = 2usize;
+    for pass in 0..h_pass_count {
+        let mut horiz_indices: Vec<(usize, f32, f32, f32)> = Vec::new();
+        for (si, st) in strokes.iter().enumerate() {
+            let fk = fine_kinds
+                .get(si)
+                .copied()
+                .unwrap_or(FineStrokeKind::HengShort);
+            if matches!(fk.to_coarse(), StrokeKind::Heng) && st.len() >= 2 {
+                let x0 = st.iter().map(|p| p[0]).fold(1.0f32, f32::min);
+                let x1 = st.iter().map(|p| p[0]).fold(0.0f32, f32::max);
+                let ym = st.iter().map(|p| p[1]).sum::<f32>() / st.len() as f32;
+                horiz_indices.push((si, ym, x0, x1));
+            }
         }
-    }
-    horiz_indices.sort_by(|a, b| a.1.total_cmp(&b.1));
-    for w in horiz_indices.windows(2) {
-        let (i0, y0, ax0, ax1) = w[0];
-        let (i1, y1, bx0, bx1) = w[1];
-        let x_overlap = (ax1.min(bx1) - ax0.max(bx0)).max(0.0);
-        let min_span = (ax1 - ax0).min(bx1 - bx0).max(0.05);
-        if x_overlap / min_span >= 0.35 {
-            let gap = (y1 - y0).abs();
-            min_parallel_gap = min_parallel_gap.min(gap);
-            if gap < min_gap_req {
-                let push = ((min_gap_req - gap) * 0.55).min(0.032);
-                for p in &mut strokes[i0] {
-                    p[1] = (p[1] - push).clamp(0.04, 0.96);
+        horiz_indices.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let h_min_gap = if horiz_indices.len() >= 3 {
+            (eff_stroke_w * 1.42).clamp(0.052, 0.135)
+        } else {
+            min_gap_req
+        };
+        for w in horiz_indices.windows(2) {
+            let (i0, y0, ax0, ax1) = w[0];
+            let (i1, y1, bx0, bx1) = w[1];
+            let x_overlap = (ax1.min(bx1) - ax0.max(bx0)).max(0.0);
+            let min_span = (ax1 - ax0).min(bx1 - bx0).max(0.05);
+            if x_overlap / min_span >= 0.32 {
+                if pass == 0 {
+                    stacked_horiz_pairs += 1;
                 }
-                for p in &mut strokes[i1] {
-                    p[1] = (p[1] + push).clamp(0.04, 0.96);
+                let gap = (y1 - y0).abs();
+                min_parallel_gap = min_parallel_gap.min(gap);
+                if gap < h_min_gap {
+                    let push = ((h_min_gap - gap) * 0.56).min(0.042);
+                    for p in &mut strokes[i0] {
+                        p[1] = (p[1] - push).clamp(0.04, 0.96);
+                    }
+                    for p in &mut strokes[i1] {
+                        p[1] = (p[1] + push).clamp(0.04, 0.96);
+                    }
+                    adjusted_parallel_gaps += 1;
                 }
-                adjusted_parallel_gaps += 1;
             }
         }
     }
+    let horiz_stack_scale = if stacked_horiz_pairs >= 3 {
+        0.78
+    } else if stacked_horiz_pairs >= 2 {
+        0.86
+    } else {
+        1.0
+    };
 
     // 3b. 垂直平行竖画间距均分
     let mut vert_indices: Vec<(usize, f32, f32, f32)> = Vec::new();
@@ -1820,5 +2106,6 @@ pub fn solve_character_visual_balance(
         min_parallel_gap,
         adjusted_parallel_gaps,
         dense_width_scale,
+        horiz_stack_scale,
     }
 }

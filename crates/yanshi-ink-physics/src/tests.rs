@@ -8424,3 +8424,133 @@ fn v11_master_grammar_four_level_balance_edt_and_jet_black_feibai() {
         "dense char width {w_dense} should be smaller than simple {w_simple}"
     );
 }
+
+#[test]
+fn v11_1_multi_col_rubbing_seg_left_radical_restraint_and_master_diff() {
+    use crate::hanzi_skeleton::{
+        auto_segment_rubbing_boxes_by_columns, plan_calligraphy_strokes,
+        PlanCalligraphyStrokesRequest, StrokeKind,
+    };
+    use crate::master_grammar::resolve_master_model;
+
+    // 1. 多列竖排碑帖切字：[3, 2] 双列（右列 3 字、左列 2 字）绝不拉扁成单列长条
+    let (w, h) = (400u32, 480u32);
+    let mut rgba = vec![245u8; (w * h * 4) as usize];
+    for px in rgba.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+    let paint_rect = |buf: &mut [u8], x0: u32, y0: u32, rw: u32, rh: u32| {
+        for y in y0..(y0 + rh).min(h) {
+            for x in x0..(x0 + rw).min(w) {
+                let idx = ((y * w + x) * 4) as usize;
+                buf[idx] = 20;
+                buf[idx + 1] = 20;
+                buf[idx + 2] = 20;
+            }
+        }
+    };
+    // 右列 3 字（x: 240..330）
+    paint_rect(&mut rgba, 240, 30, 90, 90);
+    paint_rect(&mut rgba, 240, 180, 90, 90);
+    paint_rect(&mut rgba, 240, 330, 90, 90);
+    // 左列 2 字（x: 60..150）
+    paint_rect(&mut rgba, 60, 40, 90, 90);
+    paint_rect(&mut rgba, 60, 210, 90, 90);
+
+    let boxes = auto_segment_rubbing_boxes_by_columns(&rgba, w, h, &[3, 2], true);
+    assert_eq!(boxes.len(), 5, "should segment exact 5 boxes for [3, 2]");
+    // 右列 3 字应在前，x > 200；左列 2 字在后，x < 180；且无任何字框被拉扁
+    for (i, &[bx, _by, bw, bh]) in boxes.iter().enumerate() {
+        let ratio = bw / bh.max(1.0);
+        assert!(
+            (0.65..=1.55).contains(&ratio),
+            "box {i} aspect ratio {ratio:.2} should stay near-square, got [{bx}, {bw}, {bh}]"
+        );
+        if i < 3 {
+            assert!(bx >= 220.0, "right col box {i} expected x >= 220, got {bx}");
+        } else {
+            assert!(bx <= 160.0, "left col box {i} expected x <= 160, got {bx}");
+        }
+    }
+
+    // 2. 颜楷「和」左偏旁禾木竖笔克制，不得比右部口笔画粗肿压垮
+    let mut req_he: PlanCalligraphyStrokesRequest = serde_json::from_value(serde_json::json!({
+        "text": "和",
+        "master": "yan_zhenqing",
+        "script": "kaishu",
+        "char_size_px": 180.0
+    }))
+    .unwrap();
+    req_he.canvas_w = 512.0;
+    req_he.canvas_h = 512.0;
+    let p_he = plan_calligraphy_strokes(&req_he);
+    let left_shu_max = p_he.characters[0]
+        .strokes
+        .iter()
+        .filter(|s| s.component_slot == 0 && s.kind == StrokeKind::Shu)
+        .map(|s| s.brush_size_px)
+        .fold(0.0f32, f32::max);
+    let right_avg = {
+        let rs: Vec<f32> = p_he.characters[0]
+            .strokes
+            .iter()
+            .filter(|s| s.component_slot == 1)
+            .map(|s| s.brush_size_px)
+            .collect();
+        rs.iter().sum::<f32>() / rs.len().max(1) as f32
+    };
+    assert!(
+        left_shu_max > 0.0 && left_shu_max <= right_avg * 1.42,
+        "yan_zhenqing 和 left radical Shu ({left_shu_max:.2}) should be restrained vs right 口 ({right_avg:.2})"
+    );
+
+    // 3. 欧楷 vs 柳楷 vs 曹全碑名家区分度
+    let m_ou = resolve_master_model("outi", "kaishu");
+    let m_liu = resolve_master_model("liuti", "kaishu");
+    let m_cao = resolve_master_model("cao_quan", "lishu");
+    assert_eq!(m_ou.master_id, "outi");
+    assert_eq!(m_liu.master_id, "liuti");
+    assert_eq!(m_cao.master_id, "caoquan");
+    assert!(
+        m_ou.balance.zhonggong_tighten > m_liu.balance.zhonggong_tighten
+            && m_ou.balance.target_cog_y < m_liu.balance.target_cog_y
+            && m_liu.stroke_grammar.heng_long.width_profile[0]
+                > m_ou.stroke_grammar.heng_long.width_profile[0],
+        "outi and liuti models should have distinct palace/CoG/bone-knuckle signatures"
+    );
+
+    // 曹全碑「永」在归一化高宽比上应明显扁于欧楷「永」
+    let bbox_wh_ratio = |master: &str, script: &str| -> f32 {
+        let mut r: PlanCalligraphyStrokesRequest = serde_json::from_value(serde_json::json!({
+            "text": "永",
+            "master": master,
+            "script": script,
+            "char_size_px": 180.0
+        }))
+        .unwrap();
+        r.canvas_w = 512.0;
+        r.canvas_h = 512.0;
+        let plan = plan_calligraphy_strokes(&r);
+        let (mut x0, mut y0, mut x1, mut y1) = (
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        );
+        for st in &plan.characters[0].strokes {
+            for p in &st.points {
+                x0 = x0.min(p.x);
+                y0 = y0.min(p.y);
+                x1 = x1.max(p.x);
+                y1 = y1.max(p.y);
+            }
+        }
+        (x1 - x0) / (y1 - y0).max(1.0)
+    };
+    let ratio_cao = bbox_wh_ratio("cao_quan", "lishu");
+    let ratio_ou = bbox_wh_ratio("ouyang_xun", "kaishu");
+    assert!(
+        ratio_cao > ratio_ou * 1.25,
+        "cao_quan 永 width/height ({ratio_cao:.2}) should be clearly wider/flatter than ouyang_xun ({ratio_ou:.2})"
+    );
+}

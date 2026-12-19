@@ -532,10 +532,10 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
             display_name: "欧阳询（欧楷）".into(),
             script: "kaishu".into(),
             temperament: Temperament {
-                bei_tie_bias: 0.78,
+                bei_tie_bias: 0.84,
                 center_of_gravity_y: 0.43,
-                axis_slant_deg: 2.2,
-                palace_tension: -0.78,
+                axis_slant_deg: 2.4,
+                palace_tension: -0.88,
                 vibe: "险峻紧结、森严瘦硬".into(),
             },
             brushwork: BrushworkHabits {
@@ -558,16 +558,16 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
                 },
             },
             stroke_metrics: StrokeMetrics {
-                heng_tilt_deg: 6.5,
-                heng_weight: 0.92,
-                shu_weight: 1.05,
-                shu_bow_curvature: -0.24,
-                primary_stretch: 1.24,
-                secondary_simplify: 0.86,
-                stroke_gap_bias: -0.10,
+                heng_tilt_deg: 7.4,
+                heng_weight: 0.78,
+                shu_weight: 0.96,
+                shu_bow_curvature: -0.32,
+                primary_stretch: 1.28,
+                secondary_simplify: 0.84,
+                stroke_gap_bias: -0.12,
             },
             structure: StructureRules {
-                aspect_ratio: 1.18,
+                aspect_ratio: 1.28,
                 lr_balance: 0.16,
                 tb_stagger_x: 0.03,
                 spacing_evenness: 0.94,
@@ -1062,10 +1062,10 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
             display_name: "柳公权（柳楷·玄秘塔）".into(),
             script: "kaishu".into(),
             temperament: Temperament {
-                bei_tie_bias: 0.72,
-                center_of_gravity_y: 0.44,
-                axis_slant_deg: 1.8,
-                palace_tension: -0.82,
+                bei_tie_bias: 0.74,
+                center_of_gravity_y: 0.49,
+                axis_slant_deg: 1.4,
+                palace_tension: -0.72,
                 vibe: "骨力遒劲、内紧外放、清健斩截".into(),
             },
             brushwork: BrushworkHabits {
@@ -1073,9 +1073,9 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
                 default_exit: "dunshou".into(),
                 default_edge: "zhongfeng".into(),
                 corner_style: "square_chisel".into(),
-                press_lift_amp: 0.84,
+                press_lift_amp: 0.92,
                 tempo_scale: 0.90,
-                pause_emphasis: 1.42,
+                pause_emphasis: 1.48,
                 ligature_tendency: 0.05,
                 dry_contrast: 0.16,
                 signature_moves: SignatureMoves {
@@ -1088,16 +1088,16 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
                 },
             },
             stroke_metrics: StrokeMetrics {
-                heng_tilt_deg: 5.8,
-                heng_weight: 0.74,
-                shu_weight: 1.12,
-                shu_bow_curvature: -0.18,
-                primary_stretch: 1.26,
+                heng_tilt_deg: 5.2,
+                heng_weight: 0.68,
+                shu_weight: 1.18,
+                shu_bow_curvature: -0.14,
+                primary_stretch: 1.30,
                 secondary_simplify: 0.84,
-                stroke_gap_bias: -0.08,
+                stroke_gap_bias: -0.06,
             },
             structure: StructureRules {
-                aspect_ratio: 1.12,
+                aspect_ratio: 1.02,
                 lr_balance: 0.14,
                 tb_stagger_x: 0.01,
                 spacing_evenness: 0.92,
@@ -1524,10 +1524,10 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
             display_name: "《曹全碑》（汉隶秀逸派）".into(),
             script: "lishu".into(),
             temperament: Temperament {
-                bei_tie_bias: 0.40,
+                bei_tie_bias: 0.42,
                 center_of_gravity_y: 0.50,
                 axis_slant_deg: 0.0,
-                palace_tension: 0.36,
+                palace_tension: 0.52,
                 vibe: "秀逸飘洒、圆润舒展、波磔飞扬".into(),
             },
             brushwork: BrushworkHabits {
@@ -1541,25 +1541,25 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
                 ligature_tendency: 0.04,
                 dry_contrast: 0.14,
                 signature_moves: SignatureMoves {
-                    heng_entry_hook: 0.45,
-                    na_wave_exaggeration: 1.25,
-                    gou_kick_angle_deg: -110.0,
-                    gou_size_ratio: 0.55,
-                    pie_curvature: 0.32,
+                    heng_entry_hook: 0.48,
+                    na_wave_exaggeration: 1.45,
+                    gou_kick_angle_deg: -102.0,
+                    gou_size_ratio: 0.35,
+                    pie_curvature: 0.38,
                     dian_shape: "round_thick".into(),
                 },
             },
             stroke_metrics: StrokeMetrics {
-                heng_tilt_deg: -0.4,
-                heng_weight: 0.94,
-                shu_weight: 0.88,
-                shu_bow_curvature: 0.10,
-                primary_stretch: 1.28,
-                secondary_simplify: 0.92,
-                stroke_gap_bias: 0.06,
+                heng_tilt_deg: -1.4,
+                heng_weight: 0.96,
+                shu_weight: 0.84,
+                shu_bow_curvature: 0.12,
+                primary_stretch: 1.34,
+                secondary_simplify: 0.90,
+                stroke_gap_bias: 0.08,
             },
             structure: StructureRules {
-                aspect_ratio: 0.74,
+                aspect_ratio: 0.64,
                 lr_balance: 0.06,
                 tb_stagger_x: 0.0,
                 spacing_evenness: 0.92,
@@ -2298,12 +2298,18 @@ fn morph_character_strokes(
     let slant_rad = dna.temperament.axis_slant_deg.to_radians();
     let (slant_sin, slant_cos) = slant_rad.sin_cos();
     let tilt_tan = dna.stroke_metrics.heng_tilt_deg.to_radians().tan();
-    let aspect = dna.structure.aspect_ratio.clamp(0.68, 1.42);
-    // 归一化字框内保持高宽比表现：aspect > 1 时略收窄 X，aspect < 1 时略压扁 Y
+    let aspect = dna.structure.aspect_ratio.clamp(0.58, 1.42);
+    // V11.1 归一化字框内保持高宽比表现：aspect > 1（欧楷瘦长）收窄 X 并微延 Y；aspect < 1（曹全碑汉隶扁方）横向舒展 X 并压扁 Y
     let (scale_x, scale_y) = if aspect >= 1.0 {
-        ((1.0 / aspect.sqrt()).clamp(0.76, 1.0), 1.0)
+        (
+            (1.0 / aspect.sqrt()).clamp(0.74, 1.0),
+            (aspect.powf(0.16)).clamp(1.0, 1.06),
+        )
     } else {
-        (1.0, aspect.sqrt().clamp(0.74, 1.0))
+        (
+            (1.0 / aspect.powf(0.32)).clamp(1.0, 1.16),
+            (aspect.powf(0.62)).clamp(0.66, 0.94),
+        )
     };
 
     let bb0 = component_bbox(raw_strokes, comp_slots, 0);
@@ -3557,12 +3563,37 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         let structure_kind = rec.structure_kind;
 
         let kinds: Vec<StrokeKind> = raw_medians.iter().map(|s| classify_stroke(s)).collect();
-        // V8.3 识别主笔（戈钩/竖弯钩/长捺优先舒展；隶书偏重波磔横捺，避免竖画误抢燕尾）
+        // V11.1 识别多折回绕连笔（如行草Z字连横），防止回绕长路径误抢主笔导致重按糊团
+        let is_zigzag_compound = |pts: &[[f32; 2]]| -> bool {
+            if pts.len() < 4 {
+                return false;
+            }
+            let mut x_reversals = 0usize;
+            let mut prev_dx = 0.0f32;
+            for w in pts.windows(2) {
+                let dx = w[1][0] - w[0][0];
+                if dx.abs() > 0.06 {
+                    if prev_dx != 0.0 && dx * prev_dx < 0.0 {
+                        x_reversals += 1;
+                    }
+                    prev_dx = dx;
+                }
+            }
+            if x_reversals < 2 {
+                return false;
+            }
+            let x0 = pts.iter().map(|p| p[0]).fold(1.0f32, f32::min);
+            let x1 = pts.iter().map(|p| p[0]).fold(0.0f32, f32::max);
+            let y0 = pts.iter().map(|p| p[1]).fold(1.0f32, f32::min);
+            let y1 = pts.iter().map(|p| p[1]).fold(0.0f32, f32::max);
+            (y1 - y0) < (x1 - x0) * 0.85
+        };
+        // V8.3 & V11.1 识别主笔（戈钩/竖弯钩/长捺优先舒展；左偏旁非捺钩竖画降权防压垮右部；多折连笔不抢主笔）
         let mut primary_idx = 0usize;
         let mut best_score = -1.0f32;
         for (si, s) in raw_medians.iter().enumerate() {
             let base_l = polyline_length(s);
-            let bonus = match kinds[si] {
+            let mut bonus = match kinds[si] {
                 StrokeKind::Na | StrokeKind::Wan => 1.26,
                 StrokeKind::Gou => 1.22,
                 StrokeKind::Heng if script == "lishu" => 1.28,
@@ -3570,6 +3601,15 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 StrokeKind::Heng | StrokeKind::Shu => 1.10,
                 _ => 0.90,
             };
+            if is_zigzag_compound(s) {
+                bonus *= 0.55;
+            }
+            if structure_kind == StructureKind::LeftRight
+                && comp_slots.get(si).copied().unwrap_or(255) == 0
+                && kinds[si] == StrokeKind::Shu
+            {
+                bonus *= 0.72;
+            }
             let sc = base_l * bonus;
             if sc > best_score {
                 best_score = sc;
@@ -3850,8 +3890,18 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                     | "xu_wei"
                     | "zheng_banqiao"
             );
+            let is_left_radical = structure_kind == StructureKind::LeftRight
+                && comp_slots.get(si).copied().unwrap_or(255) == 0;
             let role_mul = if script == "zhuanshu" {
                 1.0
+            } else if is_left_radical {
+                // V11.1 左偏旁让右克制：防止「和」等左右结构左旁（禾/木/亻）竖笔过肿压垮右部
+                let base_left = if is_primary { 0.92 } else { 0.74 };
+                if kind == StrokeKind::Shu {
+                    base_left * 0.86
+                } else {
+                    base_left
+                }
             } else if is_primary {
                 if is_expressive_master {
                     1.38
@@ -3863,7 +3913,23 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             } else {
                 0.84
             };
-            let combined_mul = (weight_mul * role_mul).clamp(0.68, 1.46);
+            let stack_mul = if kind == StrokeKind::Heng {
+                balance_report.horiz_stack_scale
+            } else if is_zigzag_compound(norm_pts) {
+                0.76
+            } else {
+                1.0
+            };
+            let raw_mul = weight_mul * role_mul * stack_mul;
+            let combined_mul = if is_left_radical {
+                if kind == StrokeKind::Shu {
+                    raw_mul.clamp(0.58, 0.84)
+                } else {
+                    raw_mul.clamp(0.60, 0.94)
+                }
+            } else {
+                raw_mul.clamp(0.64, 1.46)
+            };
             let brush_size_px = ((base_brush_px * combined_mul) * 10.0).round() / 10.0;
 
             let (p_curve, s_curve) = match kind {
@@ -5446,6 +5512,277 @@ pub fn auto_segment_rubbing_boxes(
         }
         fallback
     }
+}
+
+/// V11.1 按行列拓扑精确切分多列/多行碑帖参考图（如「二谢面\n静羲」对应 `col_counts = [3, 2]`）。
+/// 先沿主轴切出精确 `col_counts.len()` 列（合并字内偏旁微小缝隙，或在能量谷底劈开粘连列），
+/// 再对每列在各自墨迹紧致纵框内按 `col_counts[c]` 精确切出每个字的紧致字框，杜绝双列碑帖被压扁成单列长条。
+pub fn auto_segment_rubbing_boxes_by_columns(
+    rgba: &[u8],
+    img_w: u32,
+    img_h: u32,
+    col_counts: &[usize],
+    vertical_rtl: bool,
+) -> Vec<[f32; 4]> {
+    let total_chars: usize = col_counts.iter().sum();
+    let w = img_w as usize;
+    let h = img_h as usize;
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 || total_chars == 0 || col_counts.is_empty() {
+        return Vec::new();
+    }
+    if col_counts.len() == 1 {
+        return auto_segment_rubbing_boxes(rgba, img_w, img_h, total_chars, vertical_rtl);
+    }
+
+    let stride = if w.max(h) > 1024 { 2usize } else { 1usize };
+    let (gw, gh, energy, _) = extract_ink_energy_otsu(rgba, img_w, img_h, stride);
+
+    let mut min_x = gw;
+    let mut max_x = 0usize;
+    let mut min_y = gh;
+    let mut max_y = 0usize;
+    let mut any = false;
+    for gy in 0..gh {
+        let row = gy * gw;
+        for gx in 0..gw {
+            if energy[row + gx] > 0.12 {
+                any = true;
+                min_x = min_x.min(gx);
+                max_x = max_x.max(gx);
+                min_y = min_y.min(gy);
+                max_y = max_y.max(gy);
+            }
+        }
+    }
+    if !any {
+        return Vec::new();
+    }
+
+    let trim_bounds = |proj: &[f32], lo: usize, hi: usize| -> (usize, usize) {
+        if lo >= hi {
+            return (lo, hi);
+        }
+        let peak = proj[lo..=hi].iter().copied().fold(0.0f32, f32::max);
+        let thr = (peak * 0.05).max(0.10);
+        let mut a = lo;
+        while a < hi && proj[a] <= thr {
+            a += 1;
+        }
+        let mut b = hi;
+        while b > a && proj[b] <= thr {
+            b -= 1;
+        }
+        (a, b)
+    };
+
+    let partition_1d_to_k = |proj: &[f32], lo: usize, hi: usize, k: usize| -> Vec<(usize, usize)> {
+        if k == 0 || lo > hi {
+            return Vec::new();
+        }
+        if k == 1 {
+            return vec![trim_bounds(proj, lo, hi)];
+        }
+        let peak = proj[lo..=hi].iter().copied().fold(0.0f32, f32::max);
+        let thr = (peak * 0.06).max(0.15);
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut cur: Option<usize> = None;
+        for (i, &val) in proj.iter().enumerate().take(hi + 1).skip(lo) {
+            if val > thr {
+                if cur.is_none() {
+                    cur = Some(i);
+                }
+            } else if let Some(st) = cur.take() {
+                if i > st + 1 {
+                    runs.push((st, i - 1));
+                }
+            }
+        }
+        if let Some(st) = cur {
+            if hi > st {
+                runs.push((st, hi));
+            }
+        }
+
+        // 若切出的段多于 k，按相邻段间距最小原则贪心合并（合并左右偏旁或上下部首之间的细缝）
+        while runs.len() > k {
+            let mut best_idx = 0usize;
+            let mut best_gap = usize::MAX;
+            for i in 0..runs.len() - 1 {
+                let gap = runs[i + 1].0.saturating_sub(runs[i].1);
+                if gap < best_gap {
+                    best_gap = gap;
+                    best_idx = i;
+                }
+            }
+            let merged = (runs[best_idx].0, runs[best_idx + 1].1);
+            runs[best_idx] = merged;
+            runs.remove(best_idx + 1);
+        }
+
+        // 若切出的段少于 k，在最宽段的中部区间 [0.26..0.74] 找能量最小谷底劈开
+        while runs.len() < k {
+            let mut widest_idx = 0usize;
+            let mut widest_span = 0usize;
+            for (i, &(a, b)) in runs.iter().enumerate() {
+                let sp = b.saturating_sub(a);
+                if sp > widest_span {
+                    widest_span = sp;
+                    widest_idx = i;
+                }
+            }
+            if widest_span < 4 {
+                break;
+            }
+            let (a, b) = runs[widest_idx];
+            let s0 = a + ((b - a) as f32 * 0.26) as usize;
+            let s1 = (a + ((b - a) as f32 * 0.74) as usize)
+                .max(s0 + 1)
+                .min(b - 1);
+            let mut cut = (s0 + s1) / 2;
+            let mut best_e = f32::INFINITY;
+            for (idx, &val) in proj.iter().enumerate().take(s1 + 1).skip(s0) {
+                if val < best_e {
+                    best_e = val;
+                    cut = idx;
+                }
+            }
+            let left = trim_bounds(proj, a, cut.saturating_sub(1).max(a));
+            let right = trim_bounds(proj, (cut + 1).min(b), b);
+            runs[widest_idx] = left;
+            runs.insert(widest_idx + 1, right);
+        }
+
+        if runs.len() == k {
+            runs
+        } else {
+            let span = (hi - lo + 1) as f32;
+            let step = span / k as f32;
+            (0..k)
+                .map(|i| {
+                    let a = lo + (i as f32 * step) as usize;
+                    let b = (lo + ((i + 1) as f32 * step) as usize)
+                        .saturating_sub(1)
+                        .min(hi)
+                        .max(a);
+                    trim_bounds(proj, a, b)
+                })
+                .collect()
+        }
+    };
+
+    let s = stride as f32;
+    let mut boxes = Vec::with_capacity(total_chars);
+
+    if vertical_rtl {
+        let mut col_proj = vec![0.0f32; gw];
+        for gy in min_y..=max_y {
+            let row = gy * gw;
+            for gx in min_x..=max_x {
+                col_proj[gx] += energy[row + gx];
+            }
+        }
+        let mut cols = partition_1d_to_k(&col_proj, min_x, max_x, col_counts.len());
+        cols.reverse(); // 竖排右起：第 0 列在最右
+
+        for (ci, &(cx0, cx1)) in cols.iter().enumerate() {
+            let k = col_counts[ci];
+            if k == 0 {
+                continue;
+            }
+            let mut row_proj = vec![0.0f32; gh];
+            for (gy, slot) in row_proj.iter_mut().enumerate().take(max_y + 1).skip(min_y) {
+                let row = gy * gw;
+                let mut acc = 0.0f32;
+                for gx in cx0..=cx1 {
+                    acc += energy[row + gx];
+                }
+                *slot = acc;
+            }
+            let (c_min_y, c_max_y) = trim_bounds(&row_proj, min_y, max_y);
+            let rows = partition_1d_to_k(&row_proj, c_min_y, c_max_y, k);
+            for (ry0, ry1) in rows {
+                // 单字框内收紧 X 边界，贴合真实字宽
+                let mut tx0 = cx1;
+                let mut tx1 = cx0;
+                let mut found = false;
+                for gy in ry0..=ry1 {
+                    let row = gy * gw;
+                    for gx in cx0..=cx1 {
+                        if energy[row + gx] > 0.12 {
+                            found = true;
+                            tx0 = tx0.min(gx);
+                            tx1 = tx1.max(gx);
+                        }
+                    }
+                }
+                let (fx0, fx1) = if found && tx1 >= tx0 {
+                    (tx0, tx1)
+                } else {
+                    (cx0, cx1)
+                };
+                boxes.push([
+                    fx0 as f32 * s,
+                    ry0 as f32 * s,
+                    ((fx1 - fx0 + 1) as f32 * s).max(8.0),
+                    ((ry1 - ry0 + 1) as f32 * s).max(8.0),
+                ]);
+            }
+        }
+    } else {
+        let mut row_proj = vec![0.0f32; gh];
+        for (gy, slot) in row_proj.iter_mut().enumerate().take(max_y + 1).skip(min_y) {
+            let row = gy * gw;
+            let mut acc = 0.0f32;
+            for gx in min_x..=max_x {
+                acc += energy[row + gx];
+            }
+            *slot = acc;
+        }
+        let rows = partition_1d_to_k(&row_proj, min_y, max_y, col_counts.len());
+        for (ri, &(ry0, ry1)) in rows.iter().enumerate() {
+            let k = col_counts[ri];
+            if k == 0 {
+                continue;
+            }
+            let mut col_proj = vec![0.0f32; gw];
+            for gy in ry0..=ry1 {
+                let row = gy * gw;
+                for gx in min_x..=max_x {
+                    col_proj[gx] += energy[row + gx];
+                }
+            }
+            let (r_min_x, r_max_x) = trim_bounds(&col_proj, min_x, max_x);
+            let cols = partition_1d_to_k(&col_proj, r_min_x, r_max_x, k);
+            for (cx0, cx1) in cols {
+                let mut ty0 = ry1;
+                let mut ty1 = ry0;
+                let mut found = false;
+                for gy in ry0..=ry1 {
+                    let row = gy * gw;
+                    for gx in cx0..=cx1 {
+                        if energy[row + gx] > 0.12 {
+                            found = true;
+                            ty0 = ty0.min(gy);
+                            ty1 = ty1.max(gy);
+                        }
+                    }
+                }
+                let (fy0, fy1) = if found && ty1 >= ty0 {
+                    (ty0, ty1)
+                } else {
+                    (ry0, ry1)
+                };
+                boxes.push([
+                    cx0 as f32 * s,
+                    fy0 as f32 * s,
+                    ((cx1 - cx0 + 1) as f32 * s).max(8.0),
+                    ((fy1 - fy0 + 1) as f32 * s).max(8.0),
+                ]);
+            }
+        }
+    }
+
+    boxes
 }
 
 /// V11.0：基于参考图层/碑帖 RGBA Otsu 去背能量场 + 欧氏距离变换（EDT）真实笔宽采样，

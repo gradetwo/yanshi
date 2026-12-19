@@ -3117,30 +3117,67 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                 if reference_bbox.is_none() && !plan.characters.is_empty() {
                     let vertical_rtl =
                         req.layout_mode.as_deref().unwrap_or("vertical_rtl") != "horizontal_ltr";
-                    let seg_boxes = yanshi_ink_physics::hanzi_skeleton::auto_segment_rubbing_boxes(
-                        &rgba_buf,
-                        rw,
-                        rh,
-                        plan.characters.len(),
-                        vertical_rtl,
-                    );
+                    let max_col = plan.characters.iter().map(|c| c.col).max().unwrap_or(0);
+                    let mut col_counts = vec![0usize; max_col + 1];
+                    for ch in &plan.characters {
+                        col_counts[ch.col] += 1;
+                    }
+                    let seg_boxes =
+                        yanshi_ink_physics::hanzi_skeleton::auto_segment_rubbing_boxes_by_columns(
+                            &rgba_buf,
+                            rw,
+                            rh,
+                            &col_counts,
+                            vertical_rtl,
+                        );
                     if seg_boxes.len() == plan.characters.len() {
                         for (ch, &[tx, ty, tw, th]) in
                             plan.characters.iter_mut().zip(seg_boxes.iter())
                         {
-                            let [ox, oy, ow, oh] = ch.box_rect;
+                            let (mut sx0, mut sy0, mut sx1, mut sy1) = (
+                                f32::INFINITY,
+                                f32::INFINITY,
+                                f32::NEG_INFINITY,
+                                f32::NEG_INFINITY,
+                            );
+                            for st in &ch.strokes {
+                                for pt in &st.points {
+                                    sx0 = sx0.min(pt.x);
+                                    sy0 = sy0.min(pt.y);
+                                    sx1 = sx1.max(pt.x);
+                                    sy1 = sy1.max(pt.y);
+                                }
+                            }
+                            let [ox, oy, ow, oh] = if sx1 > sx0 + 4.0 && sy1 > sy0 + 4.0 {
+                                [sx0, sy0, sx1 - sx0, sy1 - sy0]
+                            } else {
+                                ch.box_rect
+                            };
                             if ow > 1.0 && oh > 1.0 {
-                                let sx = tw / ow;
-                                let sy = th / oh;
+                                // V11.1 纵横比防拉扁保护：限制 sx/sy 在 [0.62, 1.60]，围绕字框中心平滑缩放
+                                let mut sx = tw / ow;
+                                let mut sy = th / oh;
+                                if sy > 1e-4 {
+                                    let ratio = sx / sy;
+                                    if ratio > 1.60 {
+                                        sx = sy * 1.60;
+                                    } else if ratio < 0.62 {
+                                        sy = sx / 0.62;
+                                    }
+                                }
+                                let eff_tw = ow * sx;
+                                let eff_th = oh * sy;
+                                let eff_tx = tx + (tw - eff_tw) * 0.5;
+                                let eff_ty = ty + (th - eff_th) * 0.5;
                                 for st in &mut ch.strokes {
                                     st.brush_size_px =
                                         (st.brush_size_px * ((sx + sy) * 0.5)).clamp(2.5, 64.0);
                                     for pt in &mut st.points {
-                                        pt.x = tx + (pt.x - ox) * sx;
-                                        pt.y = ty + (pt.y - oy) * sy;
+                                        pt.x = eff_tx + (pt.x - ox) * sx;
+                                        pt.y = eff_ty + (pt.y - oy) * sy;
                                     }
                                 }
-                                ch.box_rect = [tx, ty, tw, th];
+                                ch.box_rect = [eff_tx, eff_ty, eff_tw, eff_th];
                             }
                         }
                     }

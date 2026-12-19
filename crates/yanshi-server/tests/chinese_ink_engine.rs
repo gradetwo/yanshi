@@ -4691,3 +4691,107 @@ fn v11_reference_image_auto_box_edt_copy_low_l1() {
         "V11 1:1 reference_image_path copy L1 must be < 20.0, got {l1:.2}"
     );
 }
+
+#[test]
+fn v11_1_two_column_rubbing_auto_segment_copy_low_l1() {
+    let (mut ws, doc_id) = setup_doc(640, 720, json!({"r": 246, "g": 241, "b": 230, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({"layer_id": "src_2col", "name": "src_2col"}),
+    )
+    .unwrap();
+    let r1 = call_tool(
+        &mut ws,
+        &doc_id,
+        "write_calligraphy",
+        &json!({
+            "layer_id": "src_2col",
+            "text": "二谢面\n静羲",
+            "master": "erwang",
+            "script": "xingshu",
+            "char_size_px": 165.0,
+            "layout_mode": "vertical_rtl",
+            "auto_dip": true,
+            "wait_for_render": true
+        }),
+    )
+    .unwrap();
+    assert_eq!(r1["ok"], true, "src 2-col write failed: {r1}");
+
+    let ref_path = std::env::temp_dir().join("v11_1_e2e_2col_ref.png");
+    let copy_path = std::env::temp_dir().join("v11_1_e2e_2col_copy.png");
+    let exp1 = call_tool(
+        &mut ws,
+        &doc_id,
+        "export_png",
+        &json!({"path": ref_path.to_string_lossy()}),
+    )
+    .unwrap();
+    assert_eq!(exp1["ok"], true);
+
+    let (mut ws2, doc_id2) = setup_doc(640, 720, json!({"r": 246, "g": 241, "b": 230, "a": 255}));
+    call_tool(
+        &mut ws2,
+        &doc_id2,
+        "create_layer",
+        &json!({"layer_id": "copy_2col", "name": "copy_2col"}),
+    )
+    .unwrap();
+    let r2 = call_tool(
+        &mut ws2,
+        &doc_id2,
+        "write_calligraphy",
+        &json!({
+            "layer_id": "copy_2col",
+            "text": "二谢面\n静羲",
+            "master": "erwang",
+            "script": "xingshu",
+            "char_size_px": 165.0,
+            "layout_mode": "vertical_rtl",
+            "reference_image_path": ref_path.to_string_lossy(),
+            "auto_dip": true,
+            "wait_for_render": true
+        }),
+    )
+    .unwrap();
+    assert_eq!(r2["ok"], true, "copy 2-col write failed: {r2}");
+    let conf = r2["reference_snap"]["alignment_confidence"]
+        .as_f64()
+        .unwrap_or(0.0);
+    assert!(
+        conf >= 0.80,
+        "2-column rubbing copy alignment_confidence should be >= 0.80, got {conf:.3}"
+    );
+
+    let exp2 = call_tool(
+        &mut ws2,
+        &doc_id2,
+        "export_png",
+        &json!({"path": copy_path.to_string_lossy()}),
+    )
+    .unwrap();
+    assert_eq!(exp2["ok"], true);
+
+    let ba = std::fs::read(&ref_path).unwrap();
+    let bb = std::fs::read(&copy_path).unwrap();
+    let _ = std::fs::remove_file(&ref_path);
+    let _ = std::fs::remove_file(&copy_path);
+    let (wa, ha, ra) = yanshi_render::png::decode_png(&ba).unwrap();
+    let (wb, hb, rb) = yanshi_render::png::decode_png(&bb).unwrap();
+    assert_eq!((wa, ha), (wb, hb));
+    let pixels = (wa as usize) * (ha as usize);
+    let mut sum = 0u64;
+    for i in 0..pixels {
+        let o = i * 4;
+        sum += (ra[o] as i32 - rb[o] as i32).unsigned_abs() as u64;
+        sum += (ra[o + 1] as i32 - rb[o + 1] as i32).unsigned_abs() as u64;
+        sum += (ra[o + 2] as i32 - rb[o + 2] as i32).unsigned_abs() as u64;
+    }
+    let l1 = sum as f64 / (pixels as f64 * 3.0);
+    assert!(
+        l1 < 15.0,
+        "V11.1 2-column rubbing 1:1 copy L1 must be < 15.0, got {l1:.2}"
+    );
+}
