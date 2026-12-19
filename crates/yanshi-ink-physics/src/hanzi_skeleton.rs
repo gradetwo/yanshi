@@ -1981,6 +1981,41 @@ pub fn classify_stroke(pts: &[[f32; 2]]) -> StrokeKind {
             StrokeKind::Zhe
         };
     }
+    // V12.6 圆弧转角「横折」识别（如 口/日/月/和/同 的圆角横折：寻找右上外凸折肩点，首肢向右、次肢向下、两肢夹角 > 55°），抗起收笔微挑干扰，杜绝误判为捺画触发隶书燕尾
+    if pts.len() >= 3 && chord > 1e-4 && total_len > chord * 1.12 {
+        let mut best_k = 0usize;
+        let mut best_bulge = 0.0f32;
+        for (k, p) in pts.iter().enumerate().take(pts.len() - 1).skip(1) {
+            // Y-down 坐标系中，叉积 (dx*(py-y0) - dy*(px-x0)) < 0 表示位于弦的右上方（横折外肩）
+            let cross = dx * (p[1] - first[1]) - dy * (p[0] - first[0]);
+            if cross < 0.0 {
+                let bulge = (-cross) / chord;
+                if bulge > best_bulge {
+                    best_bulge = bulge;
+                    best_k = k;
+                }
+            }
+        }
+        if best_k > 0 && best_bulge > 0.035 {
+            let l1x = pts[best_k][0] - first[0];
+            let l1y = pts[best_k][1] - first[1];
+            let l2x = last[0] - pts[best_k][0];
+            let l2y = last[1] - pts[best_k][1];
+            let len1 = (l1x * l1x + l1y * l1y).sqrt();
+            let len2 = (l2x * l2x + l2y * l2y).sqrt();
+            let is_start_horiz = l1x > 0.045 && l1y.abs() < l1x * 0.75;
+            let is_end_vert = l2y > 0.045 && l2x.abs() < l2y * 0.85;
+            if is_start_horiz && is_end_vert && len1 > 1e-4 && len2 > 1e-4 {
+                let turn_deg = ((l1x * l2x + l1y * l2y) / (len1 * len2))
+                    .clamp(-1.0, 1.0)
+                    .acos()
+                    .to_degrees();
+                if turn_deg > 55.0 {
+                    return StrokeKind::Zhe;
+                }
+            }
+        }
+    }
 
     let angle_deg = dy.atan2(dx).to_degrees(); // Y-down: 0=右, 90=下, 135=左下, 45=右下, -30=右上
     if (-38.0..=-8.0).contains(&angle_deg) && dx > 0.06 {
@@ -4100,6 +4135,8 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 {
                     "yanwei".to_string()
                 }
+                // V12.6 隶书「雁不双飞」法度：非主笔的口/折/短横禁止触发燕尾，改以圆润回锋收束
+                _ if char_dna.brushwork.default_exit == "yanwei" => "huifeng".to_string(),
                 _ => char_dna.brushwork.default_exit.clone(),
             };
 
@@ -4165,6 +4202,11 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 component_slot: comp_slots.get(si).copied().unwrap_or(255),
                 entry_style: if kind == StrokeKind::Dian {
                     "lufeng".to_string()
+                } else if char_dna.brushwork.default_entry == "cantou"
+                    && !(is_primary && matches!(kind, StrokeKind::Heng | StrokeKind::Na))
+                {
+                    // V12.6 隶书蚕头仅施于主横/主捺，避免「口/日」短画鼓出大黑球
+                    "cangfeng".to_string()
                 } else {
                     char_dna.brushwork.default_entry.clone()
                 },

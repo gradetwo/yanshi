@@ -9301,3 +9301,91 @@ fn v12_5_water_zouzhidi_radicals_corner_shoulder_and_optical_vertical_pack() {
         );
     }
 }
+
+#[test]
+fn v12_6_curved_zhe_caoquan_yan_bu_shuang_fei_and_pigment_chroma() {
+    use crate::hanzi_skeleton::{
+        classify_stroke, lookup_hanzi_medians, plan_calligraphy_strokes,
+        PlanCalligraphyStrokesRequest, StrokeKind,
+    };
+    use crate::pigment_alum::PigmentPhysicsSpec;
+
+    // 1. 「和」字第 6 笔（口部圆角横折）必须识别为 Zhe，而非 Na
+    let meds = lookup_hanzi_medians('和').expect("和 median exists");
+    let st6 = meds.get(6).expect("和 stroke 6 exists");
+    assert_eq!(
+        classify_stroke(st6),
+        StrokeKind::Zhe,
+        "curved 横折 in 和 (口) must classify as Zhe, not Na"
+    );
+
+    // 2. 曹全碑隶书「永和九年春」：严格执行「雁不双飞」，和字口部横折不得触发燕尾/蚕头
+    let req = PlanCalligraphyStrokesRequest {
+        text: "永和九年春".into(),
+        script: "lishu".into(),
+        master: Some("cao_quan".into()),
+        practice_mode: Some("strict".into()),
+        canvas_w: 1200.0,
+        canvas_h: 400.0,
+        layout_mode: Some("horizontal_ltr".into()),
+        format: None,
+        char_size_px: Some(180.0),
+        origin_x: Some(80.0),
+        origin_y: Some(100.0),
+        sample_step_px: Some(4.0),
+        seed: 1206,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: Some(false),
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: Some(false),
+        dip_every_n_chars: None,
+        include_airborne: false,
+        material_override: None,
+    };
+    let plan = plan_calligraphy_strokes(&req);
+    assert_eq!(plan.characters.len(), 5);
+    let he_char = &plan.characters[1];
+    assert_eq!(he_char.char, "和");
+    let he_st6 = &he_char.strokes[6];
+    assert_eq!(he_st6.kind, StrokeKind::Zhe);
+    assert_ne!(
+        he_st6.exit_style, "yanwei",
+        "cao_quan 和 口部横折 must not trigger yanwei"
+    );
+    assert_ne!(
+        he_st6.entry_style, "cantou",
+        "cao_quan 和 口部横折 must not trigger cantou"
+    );
+    for ch in &plan.characters {
+        let yanwei_cnt = ch
+            .strokes
+            .iter()
+            .filter(|s| s.exit_style == "yanwei")
+            .count();
+        assert!(
+            yanwei_cnt <= 1,
+            "cao_quan 「雁不双飞」 violated on {}: yanwei_cnt={}",
+            ch.char,
+            yanwei_cnt
+        );
+    }
+
+    // 3. 花青 / 赭石默认矿物色饱和度提升校验
+    let hua_qing = PigmentPhysicsSpec::resolve("hua_qing");
+    assert!(
+        hua_qing.default_rgb[2] >= 110 && hua_qing.default_rgb[0] <= 26,
+        "hua_qing default_rgb should have rich indigo-blue chroma: {:?}",
+        hua_qing.default_rgb
+    );
+    let zhe_shi = PigmentPhysicsSpec::resolve("zhe_shi");
+    assert!(
+        zhe_shi.default_rgb[0] >= 158 && zhe_shi.default_rgb[2] <= 44,
+        "zhe_shi default_rgb should have warm mineral burnt-sienna chroma: {:?}",
+        zhe_shi.default_rgb
+    );
+}

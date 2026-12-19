@@ -56,7 +56,7 @@ impl PigmentPhysicsSpec {
                 name_zh: "花青".into(),
                 granulation: 0.05,
                 diffusivity: 0.85,
-                default_rgb: [38, 66, 98],
+                default_rgb: [22, 64, 114],
                 is_opaque_mineral: false,
             },
             "teng_huang" | "gamboge" | "藤黄" => Self {
@@ -113,7 +113,7 @@ impl PigmentPhysicsSpec {
                 name_zh: "赭石".into(),
                 granulation: 0.72,
                 diffusivity: 0.34,
-                default_rgb: [148, 84, 54],
+                default_rgb: [162, 78, 38],
                 is_opaque_mineral: false,
             },
             // ── 蛤粉 / 撞粉白 ──

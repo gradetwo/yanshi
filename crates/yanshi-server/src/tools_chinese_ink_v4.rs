@@ -47,6 +47,42 @@ fn hash_doc_seed(doc_id: &str) -> u64 {
 }
 
 /// 扫描文档原子日志，提取当前未被撤销的 `DipInk` / `ApplyAlum` 活跃原子列表与指纹。
+fn active_v4_fingerprint(ctx: &ToolContext<'_>) -> u64 {
+    let Some(doc) = ctx.workspace.document(&ctx.doc_id) else {
+        return 0;
+    };
+    let atoms = doc.log().atoms();
+    let has_suppressors = atoms
+        .iter()
+        .any(|a| matches!(a.kind, AtomKind::Revert | AtomKind::Reapply));
+    let suppressed = if has_suppressors {
+        Some(yanshi_core::fold::compute_suppressed(atoms))
+    } else {
+        None
+    };
+    let mut fp = 0x9E37_79B9_7F4A_7C15u64;
+    for atom in atoms {
+        if suppressed.as_ref().is_some_and(|s| s.contains(&atom.id)) {
+            continue;
+        }
+        if matches!(atom.kind, AtomKind::DipInk | AtomKind::ApplyAlum) {
+            fp ^= atom.seq.wrapping_mul(0x517C_C1B7_2722_0A95);
+            fp = fp.rotate_left(13).wrapping_add(1);
+        } else if atom.kind == AtomKind::ImportImage
+            && atom
+                .payload
+                .get("source")
+                .and_then(|st| st.get("v4_physics_reservoir_slot"))
+                .and_then(Value::as_str)
+                .is_some()
+        {
+            fp ^= atom.seq.wrapping_mul(0x94D0_49BB_1331_11EB);
+            fp = fp.rotate_left(7).wrapping_add(3);
+        }
+    }
+    fp
+}
+
 fn active_v4_atoms(ctx: &ToolContext<'_>) -> (u64, Vec<(u64, AtomKind, Value)>) {
     let Some(doc) = ctx.workspace.document(&ctx.doc_id) else {
         return (0, Vec::new());
@@ -391,7 +427,8 @@ fn with_synced_world<F, R>(ctx: &ToolContext<'_>, f: F) -> R
 where
     F: FnOnce(&mut InkPhysicsWorld) -> R,
 {
-    let (fp, atoms) = active_v4_atoms(ctx);
+    // V12.6 性能优化：热路径零克隆计算指纹，仅在极少数缓存失效重建时才克隆历史原子 payload
+    let fp = active_v4_fingerprint(ctx);
     let (cw, ch) = ctx
         .workspace
         .document(&ctx.doc_id)
@@ -409,6 +446,7 @@ where
     };
 
     if needs_rebuild {
+        let (_fp2, atoms) = active_v4_atoms(ctx);
         let mut world = InkPhysicsWorld::new(hash_doc_seed(&ctx.doc_id), cw, ch);
         for (_seq, kind, payload) in &atoms {
             match kind {

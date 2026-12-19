@@ -1356,12 +1356,13 @@ pub fn rasterize_stroke_buffer(
                     }
                 }
                 EntryStyle::CanTou => {
-                    // V6.0 汉隶蚕头：起笔前 20% 逆锋重按成饱满圆润蚕首并蓄墨
+                    // V6.0 汉隶蚕头 + V12.6 短画防鼓包保护：仅长画充分蓄墨成蚕首，短画自动克制
                     if stroke_u < 0.20 {
+                        let len_gate = smoothstep(r_base * 2.2, r_base * 4.5, total_stroke_len);
                         let phase = (stroke_u / 0.20).clamp(0.0, 1.0);
-                        let bulb = libm::sinf(phase * core::f32::consts::PI);
-                        callig_ink_boost *= 1.0 + 0.16 * bulb;
-                        1.04 + 0.34 * bulb
+                        let bulb = libm::sinf(phase * core::f32::consts::PI) * len_gate;
+                        callig_ink_boost *= 1.0 + 0.14 * bulb;
+                        1.02 + 0.28 * bulb
                     } else {
                         1.0
                     }
@@ -2168,10 +2169,9 @@ pub fn rasterize_stroke_buffer(
             (0.45, 1.00)
         };
         let max_water_cap = eff_water_load * belly_w_hi;
-        let can_skip_saturated = eff_crisp_v12 <= 0.01
-            && !cun_ca_enabled
-            && side_grad <= 0.01
-            && xieyi_fray_drive <= 0.05;
+        // V12.6 性能优化：已完全饱和的内芯像素（cov>=0.9999 且 mass/water 均达上限）不受外缘 crisp/fray 影响，直接跳过
+        let can_skip_saturated =
+            !cun_ca_enabled && side_grad <= 0.01 && !is_dry_zone && eff_ink_density >= 0.45;
         let sym_ink_uniform = (tip_ink + eff_belly_ink) * 0.5;
         let cun_skip_thresh = if cun_ca_enabled && cun_ca_skip > 1e-3 {
             (0.22 + 0.36 * cun_ca_skip * (1.0 - 0.32 * water_load.clamp(0.0, 1.0)))
@@ -2449,8 +2449,8 @@ pub fn rasterize_stroke_buffer(
                             value_noise_2d(px_f * 0.34, py_f * 0.34, cfg.seed ^ 0x9E37_4A11),
                         ),
                         CunCaStyle::FuPi | CunCaStyle::None => (
-                            // 斧劈皴：块面粗粝石棱碎裂肌理
-                            value_noise_2d(px_f * 0.16, py_f * 0.16, cfg.seed ^ 0x517C_C1B7),
+                            // V12.6 斧劈皴：切向斜棱拉伸石面块理叠宣纸高频纸齿（消除均质椒盐噪点且保持渐隐侧通透飞白）
+                            value_noise_2d(tang_u * 0.16, norm_v * 0.24, cfg.seed ^ 0x517C_C1B7),
                             value_noise_2d(px_f * 0.36, py_f * 0.36, cfg.seed ^ 0x9E37_4A11),
                         ),
                     };
@@ -2909,12 +2909,16 @@ pub fn rasterize_stroke_buffer(
                 // V11.0：细锋出尾与游丝牵丝亚像素连续微步（≤0.24px），彻底消除撇/悬针/提末端点阵虚线
                 0.24
             } else if is_calligraphy_stroke {
-                // V11.0 连续扫掠包络：步距强制收紧至 <= 0.15 * radius（上限 0.72px），从几何根源消灭 320px 涨墨鱼鳞步进纹
-                (eff_r_min * 0.12).clamp(0.25, 0.72)
+                // V12.6 性能优化 + 连续扫掠包络：保持 <= 0.14 * radius（上限 1.35px），零鱼鳞纹且大字减少 ~45% 冗余盖章
+                (eff_r_min * 0.14).clamp(0.25, 1.35)
             } else if r_a < 3.0 {
                 (r_a * 0.14).clamp(0.35, 1.5)
-            } else {
+            } else if reservoir.water_load >= 0.70 || cfg.cun_ca.style != CunCaStyle::None {
+                // 高水泼墨羽状墨丝与皴擦肌理保持 3.2px 步距上限，确保边缘纤维精度
                 (r_a * 0.22).clamp(0.65, 3.2)
+            } else {
+                // V12.6 大笔写意渲染步距：保持 <= 0.22 * radius（上限 5.2px）
+                (r_a * 0.22).clamp(0.65, 5.2)
             };
             if is_perp_mode && nib_ar_cfg < 0.35 {
                 // V4.9 P0-1：卧笔扁平横扫沿薄边方向限步，防止大弯弧外侧出现锯齿缺口
@@ -2951,9 +2955,53 @@ pub fn rasterize_stroke_buffer(
                     (Some(t0), Some(t1)) if t1 > t0 + 1e-4 => (t1 - t0) / steps as f32,
                     _ => 16.0,
                 };
+                // V12.6 写意大笔侧锋折谷法向对称平滑过渡：在折点前后 r*1.2 距离内平滑旋腕，消除宽笔 side_ink_gradient 圆盘接缝
+                let eff_dir = if !is_calligraphy_stroke && cfg.side_ink_gradient > 0.01 {
+                    let blend_dist = (r_a.max(r_b) * 1.25).clamp(14.0, 96.0);
+                    let dist_from_start = s as f32 * sub_len;
+                    let dist_to_end = (steps - s) as f32 * sub_len;
+                    if dist_from_start < blend_dist && turn_cos > -0.3 {
+                        let u = 0.5 + 0.5 * (dist_from_start / blend_dist).clamp(0.0, 1.0);
+                        let bx = prev_dir[0] + (cur_dir[0] - prev_dir[0]) * u;
+                        let by = prev_dir[1] + (cur_dir[1] - prev_dir[1]) * u;
+                        let bl = (bx * bx + by * by).sqrt();
+                        if bl > 1e-4 {
+                            [bx / bl, by / bl]
+                        } else {
+                            cur_dir
+                        }
+                    } else if dist_to_end < blend_dist && seg_idx + 2 < points.len() {
+                        let c = points[seg_idx + 2];
+                        let ndx = c.x - b.x;
+                        let ndy = c.y - b.y;
+                        let nlen = (ndx * ndx + ndy * ndy).sqrt();
+                        if nlen > 1e-4 {
+                            let ndir = [ndx / nlen, ndy / nlen];
+                            if cur_dir[0] * ndir[0] + cur_dir[1] * ndir[1] > -0.3 {
+                                let u = 0.5 * (1.0 - (dist_to_end / blend_dist).clamp(0.0, 1.0));
+                                let bx = cur_dir[0] + (ndir[0] - cur_dir[0]) * u;
+                                let by = cur_dir[1] + (ndir[1] - cur_dir[1]) * u;
+                                let bl = (bx * bx + by * by).sqrt();
+                                if bl > 1e-4 {
+                                    [bx / bl, by / bl]
+                                } else {
+                                    cur_dir
+                                }
+                            } else {
+                                cur_dir
+                            }
+                        } else {
+                            cur_dir
+                        }
+                    } else {
+                        cur_dir
+                    }
+                } else {
+                    cur_dir
+                };
                 stamp_step(
                     pt,
-                    cur_dir,
+                    eff_dir,
                     pdir,
                     sub_len,
                     tc,
