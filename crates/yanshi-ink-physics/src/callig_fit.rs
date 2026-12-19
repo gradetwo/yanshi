@@ -2537,18 +2537,21 @@ fn snap_stroke_tips_9ray(
                 st.points[i0].x = (ox + tx * push).clamp(1.0, max_coord);
                 st.points[i0].y = (oy + ty * push).clamp(1.0, max_coord);
             }
+            let taper_cap = (bluntness / 0.62).clamp(0.42, 1.0);
             if is_start {
-                st.entry_style = if bluntness >= 0.62 {
-                    "cangfeng".into()
+                if bluntness >= 0.62 {
+                    st.entry_style = "cangfeng".into();
                 } else {
-                    "lufeng".into()
-                };
+                    st.entry_style = "lufeng".into();
+                    let ws0 = st.points[i0].width_scale.unwrap_or(1.0);
+                    st.points[i0].width_scale = Some(ws0.min(taper_cap));
+                }
+            } else if bluntness >= 0.60 {
+                st.exit_style = "huifeng".into();
             } else {
-                st.exit_style = if bluntness >= 0.60 {
-                    "huifeng".into()
-                } else {
-                    "chufeng".into()
-                };
+                st.exit_style = "chufeng".into();
+                let ws0 = st.points[i0].width_scale.unwrap_or(1.0);
+                st.points[i0].width_scale = Some(ws0.min(taper_cap));
             }
         }
     }
