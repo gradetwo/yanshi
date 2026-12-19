@@ -2444,6 +2444,323 @@ fn median3_smooth(vals: &[f32]) -> Vec<f32> {
     out
 }
 
+/// 9 射线自适应起收笔端帽扇（-72°..+72°）：
+/// - 若端头落在墨外（过冲），沿切线回缩至真迹过零点边界，消除粗笔尖角过冲；
+/// - 若前方仍有墨迹延伸（欠冲），沿中轴切线前探至边界，补齐针锋/出锋/燕尾；
+/// - 用外侧射线与中心射线之比（扇面钝度）精细判定 cangfeng/huifeng（圆钝/方切）与 lufeng/chufeng（尖锋）。
+fn snap_stroke_tips_9ray(
+    strokes: &mut [PlannedStroke],
+    target_ink: &[f32],
+    size: usize,
+    mean_ink: f32,
+) {
+    if size < 16 || target_ink.len() < size * size {
+        return;
+    }
+    const ANGLES_DEG: [f32; 9] = [-72.0, -54.0, -36.0, -18.0, 0.0, 18.0, 36.0, 54.0, 72.0];
+    let edge_thresh = (mean_ink * 0.40).clamp(0.10, 0.34);
+    let max_coord = (size as f32) - 2.0;
+
+    let cast_ray = |ox: f32, oy: f32, dx: f32, dy: f32, max_d: f32| -> f32 {
+        let c0 = sample_ink_bilinear(target_ink, size, ox, oy);
+        if c0 < edge_thresh {
+            return 0.0;
+        }
+        let step = 0.25f32;
+        let mut prev_v = c0;
+        let mut d = step;
+        while d <= max_d {
+            let v = sample_ink_bilinear(target_ink, size, ox + dx * d, oy + dy * d);
+            if v < edge_thresh {
+                let frac = ((prev_v - edge_thresh) / (prev_v - v).max(1e-4)).clamp(0.0, 1.0);
+                return (d - step + frac * step).max(0.0);
+            }
+            prev_v = v;
+            d += step;
+        }
+        max_d
+    };
+
+    for st in strokes.iter_mut() {
+        let n = st.points.len();
+        if n < 2 {
+            continue;
+        }
+        let max_probe = (st.brush_size_px * 0.85).clamp(2.5, 11.0);
+        for is_start in [true, false] {
+            let (i0, i1) = if is_start { (0, 1) } else { (n - 1, n - 2) };
+            let ox = st.points[i0].x;
+            let oy = st.points[i0].y;
+            let tx_raw = ox - st.points[i1].x;
+            let ty_raw = oy - st.points[i1].y;
+            let tlen = (tx_raw * tx_raw + ty_raw * ty_raw).sqrt();
+            if tlen < 0.75 {
+                continue;
+            }
+            let (tx, ty) = (tx_raw / tlen, ty_raw / tlen);
+            let cur_ink = sample_ink_bilinear(target_ink, size, ox, oy);
+            if cur_ink < edge_thresh * 0.85 {
+                // 过冲：沿反切线向内回缩到墨内
+                let max_ret = (tlen * 0.65).min(max_probe);
+                let mut d = 0.35f32;
+                while d <= max_ret {
+                    let nx = ox - tx * d;
+                    let ny = oy - ty * d;
+                    if sample_ink_bilinear(target_ink, size, nx, ny) >= edge_thresh {
+                        st.points[i0].x = nx.clamp(1.0, max_coord);
+                        st.points[i0].y = ny.clamp(1.0, max_coord);
+                        break;
+                    }
+                    d += 0.35;
+                }
+                continue;
+            }
+
+            let mut rays = [0.0f32; 9];
+            for (k, &deg) in ANGLES_DEG.iter().enumerate() {
+                let rad = deg.to_radians();
+                let (sn, cs) = rad.sin_cos();
+                let rx = tx * cs - ty * sn;
+                let ry = tx * sn + ty * cs;
+                rays[k] = cast_ray(ox, oy, rx, ry, max_probe);
+            }
+            let center_r = rays[4];
+            let outer_avg = (rays[0] + rays[1] + rays[7] + rays[8]) * 0.25;
+            let bluntness = if center_r > 0.25 {
+                outer_avg / center_r
+            } else {
+                1.0
+            };
+            // 若端头沿切线仍有明显尖锋延伸（且未撞进大块圆墨），轻推端头至过零点
+            if center_r > 0.5 && center_r < max_probe * 0.88 && bluntness < 0.72 {
+                let push = (center_r * 0.55).min(4.5);
+                st.points[i0].x = (ox + tx * push).clamp(1.0, max_coord);
+                st.points[i0].y = (oy + ty * push).clamp(1.0, max_coord);
+            }
+            if is_start {
+                st.entry_style = if bluntness >= 0.62 {
+                    "cangfeng".into()
+                } else {
+                    "lufeng".into()
+                };
+            } else {
+                st.exit_style = if bluntness >= 0.60 {
+                    "huifeng".into()
+                } else {
+                    "chufeng".into()
+                };
+            }
+        }
+    }
+}
+
+/// 跨留白墨迹测地最短路修复：对跨过空白纸面的线段在局部包围盒内运行墨量加权 Dijkstra，
+/// 将偶然的“跨白飞线”拉回真实墨迹脊线上（懒加载局部建图，开销极小）。
+fn repair_white_gap_bridges(
+    strokes: &mut [PlannedStroke],
+    target_ink: &[f32],
+    size: usize,
+    mean_ink: f32,
+) {
+    if size < 16 || target_ink.len() < size * size {
+        return;
+    }
+    let gap_thresh = (mean_ink * 0.22).clamp(0.06, 0.16);
+    let max_coord = (size as f32) - 2.0;
+
+    for st in strokes.iter_mut() {
+        if st.points.len() < 2 {
+            continue;
+        }
+        let mut changed = false;
+        let mut new_pts = Vec::with_capacity(st.points.len() + 2);
+        new_pts.push(st.points[0].clone());
+        for w in st.points.windows(2) {
+            let a = &w[0];
+            let b = &w[1];
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let seg_len = (dx * dx + dy * dy).sqrt();
+            if seg_len >= 5.0 {
+                let samples = (seg_len / 1.5).ceil().clamp(3.0, 24.0) as usize;
+                let mut blank_hits = 0usize;
+                for s in 1..samples {
+                    let t = s as f32 / samples as f32;
+                    let v = sample_ink_bilinear(target_ink, size, a.x + dx * t, a.y + dy * t);
+                    if v < gap_thresh {
+                        blank_hits += 1;
+                    }
+                }
+                if blank_hits * 3 >= samples {
+                    if let Some(mid) = local_geodesic_midpoint(
+                        target_ink,
+                        size,
+                        (a.x, a.y),
+                        (b.x, b.y),
+                        gap_thresh,
+                    ) {
+                        let mut mpt = a.clone();
+                        mpt.x = mid.0.clamp(1.0, max_coord);
+                        mpt.y = mid.1.clamp(1.0, max_coord);
+                        mpt.pressure = 0.5 * (a.pressure + b.pressure);
+                        mpt.time_ms = 0.5 * (a.time_ms + b.time_ms);
+                        new_pts.push(mpt);
+                        changed = true;
+                    }
+                }
+            }
+            new_pts.push(b.clone());
+        }
+        if changed && new_pts.len() <= 24 {
+            st.points = new_pts;
+        }
+    }
+}
+
+/// 在起止点局部裁剪框内运行墨量加权 Dijkstra，返回连接两端的墨脊中点（若优于直线穿白）。
+fn local_geodesic_midpoint(
+    target_ink: &[f32],
+    size: usize,
+    a: (f32, f32),
+    b: (f32, f32),
+    gap_thresh: f32,
+) -> Option<(f32, f32)> {
+    use std::cmp::Ordering;
+    use std::collections::BinaryHeap;
+
+    #[derive(Copy, Clone)]
+    struct Node {
+        cost: f32,
+        idx: usize,
+    }
+    impl Eq for Node {}
+    impl PartialEq for Node {
+        fn eq(&self, other: &Self) -> bool {
+            self.cost.to_bits() == other.cost.to_bits()
+        }
+    }
+    impl Ord for Node {
+        fn cmp(&self, other: &Self) -> Ordering {
+            other
+                .cost
+                .partial_cmp(&self.cost)
+                .unwrap_or(Ordering::Equal)
+        }
+    }
+    impl PartialOrd for Node {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    let pad = 12i32;
+    let x0 = (a.0.min(b.0).floor() as i32 - pad).max(0) as usize;
+    let y0 = (a.1.min(b.1).floor() as i32 - pad).max(0) as usize;
+    let x1 = (a.0.max(b.0).ceil() as i32 + pad).min(size as i32 - 1) as usize;
+    let y1 = (a.1.max(b.1).ceil() as i32 + pad).min(size as i32 - 1) as usize;
+    let cw = x1 - x0 + 1;
+    let ch = y1 - y0 + 1;
+    if cw < 3 || ch < 3 || cw * ch > 4096 {
+        return None;
+    }
+
+    let ax = (a.0.round() as i32).clamp(x0 as i32, x1 as i32) as usize - x0;
+    let ay = (a.1.round() as i32).clamp(y0 as i32, y1 as i32) as usize - y0;
+    let bx = (b.0.round() as i32).clamp(x0 as i32, x1 as i32) as usize - x0;
+    let by = (b.1.round() as i32).clamp(y0 as i32, y1 as i32) as usize - y0;
+    let start = ay * cw + ax;
+    let goal = by * cw + bx;
+    if start == goal {
+        return None;
+    }
+
+    let n = cw * ch;
+    let mut dist = vec![f32::INFINITY; n];
+    let mut prev = vec![usize::MAX; n];
+    let mut heap = BinaryHeap::new();
+    dist[start] = 0.0;
+    heap.push(Node {
+        cost: 0.0,
+        idx: start,
+    });
+
+    const DIRS: [(i32, i32, f32); 8] = [
+        (-1, 0, 1.0),
+        (1, 0, 1.0),
+        (0, -1, 1.0),
+        (0, 1, 1.0),
+        (-1, -1, 1.414),
+        (1, -1, 1.414),
+        (-1, 1, 1.414),
+        (1, 1, 1.414),
+    ];
+
+    while let Some(Node { cost, idx }) = heap.pop() {
+        if cost > dist[idx] {
+            continue;
+        }
+        if idx == goal {
+            break;
+        }
+        let cx = (idx % cw) as i32;
+        let cy = (idx / cw) as i32;
+        for &(dx, dy, step_len) in &DIRS {
+            let nx = cx + dx;
+            let ny = cy + dy;
+            if nx < 0 || ny < 0 || nx >= cw as i32 || ny >= ch as i32 {
+                continue;
+            }
+            let nidx = ny as usize * cw + nx as usize;
+            let ink_v = target_ink[(y0 + ny as usize) * size + (x0 + nx as usize)];
+            let penalty = if ink_v >= gap_thresh {
+                1.0 + (1.0 - ink_v.clamp(0.0, 1.0)) * 0.8
+            } else {
+                14.0
+            };
+            let nc = cost + step_len * penalty;
+            if nc < dist[nidx] {
+                dist[nidx] = nc;
+                prev[nidx] = idx;
+                heap.push(Node {
+                    cost: nc,
+                    idx: nidx,
+                });
+            }
+        }
+    }
+
+    if !dist[goal].is_finite() {
+        return None;
+    }
+    let mut path = Vec::new();
+    let mut cur = goal;
+    while cur != usize::MAX {
+        path.push(cur);
+        if cur == start {
+            break;
+        }
+        cur = prev[cur];
+    }
+    if path.len() < 4 {
+        return None;
+    }
+    // 检查测地路径中点确实落在墨上，且与直线中点有明显偏移
+    let mid_idx = path[path.len() / 2];
+    let mx = (x0 + mid_idx % cw) as f32;
+    let my = (y0 + mid_idx / cw) as f32;
+    if target_ink[my as usize * size + mx as usize] < gap_thresh {
+        return None;
+    }
+    let lx = 0.5 * (a.0 + b.0);
+    let ly = 0.5 * (a.1 + b.1);
+    let shift = ((mx - lx).powi(2) + (my - ly).powi(2)).sqrt();
+    if shift >= 1.5 {
+        Some((mx, my))
+    } else {
+        None
+    }
+}
+
 /// 法线方向亚像素解析测宽：沿每根笔画各采样点的左右法线直接扫描真迹墨迹边界，
 /// 精确写入 `width_left` / `width_right` 以亚像素级贴合侧锋、方折、蚕头燕尾等非对称轮廓。
 fn profile_stroke_asymmetric_widths(
@@ -3704,8 +4021,10 @@ pub fn fit_calligraphy_plate(
         let mut final_ink = render_strokes_to_ink_map(&cur_strokes, &unit_mat, work_size, seed);
         let mut final_metrics = evaluate_fit_loss(&final_ink, &wc.target_ink, wc.stats, ws, 0.0);
 
-        // 尝试法线方向亚像素解析测宽（生成左右独立半宽 width_left / width_right），并与对称模式在真实物理引擎上择优
+        // 尝试 CaliSkel 跨留白测地修复 + 9 射线自适应端帽扇 + 法线亚像素解析测宽，在真实物理引擎上择优接受
         let mut asym_strokes = cur_strokes.clone();
+        repair_white_gap_bridges(&mut asym_strokes, &wc.target_ink, ws, wc.stats.mean_ink);
+        snap_stroke_tips_9ray(&mut asym_strokes, &wc.target_ink, ws, wc.stats.mean_ink);
         profile_stroke_asymmetric_widths(&mut asym_strokes, &wc.target_ink, ws, wc.stats.mean_ink);
         let asym_ink = render_strokes_to_ink_map(&asym_strokes, &unit_mat, work_size, seed);
         let asym_m = evaluate_fit_loss(&asym_ink, &wc.target_ink, wc.stats, ws, 0.0);
