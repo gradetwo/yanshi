@@ -8628,3 +8628,290 @@ fn v11_2_scroll_seal_colophon_and_smooth_qiansi() {
         "expected at least one natural inter-char qiansi"
     );
 }
+
+#[test]
+fn v12_xieyi_four_p0_upgrades_side_gradient_cunca_fraying_and_ceiling_glaze() {
+    use crate::bristle3d::{CunCaConfig, CunCaStyle, TipSide};
+    use crate::pigment_alum::PigmentPhysicsSpec;
+
+    let luma_of = |rgba: &[u8], w: u32, x: u32, y: u32| -> f32 {
+        let i = ((y * w + x) * 4) as usize;
+        0.299 * f32::from(rgba[i]) + 0.587 * f32::from(rgba[i + 1]) + 0.114 * f32::from(rgba[i + 2])
+    };
+
+    // P0-1: Side-ink gradient ("一笔分阴阳") contrast >= 95 gray levels & TipSide Left vs Right flip
+    {
+        let (w, h) = (320u32, 220u32);
+        let mut world = InkPhysicsWorld::new(12010, w, h);
+        let pts_l = line_points(40.0, 75.0, 280.0, 75.0, 0.84, 0.0, 0.0);
+        world.apply_stroke(&InkStrokeRequest {
+            layer_id: "s1",
+            atom_seq: 1,
+            brush_name: "maobi-yanghao-wash",
+            size_px: 68.0,
+            points: &pts_l,
+            fallback_tip_ink: 0.94,
+            fallback_belly_ink: 0.12,
+            fallback_water: 0.72,
+            side_ink_gradient: 0.92,
+            tip_side: TipSide::Left,
+            evolve_steps: 4,
+            ..Default::default()
+        });
+        let pts_r = line_points(40.0, 155.0, 280.0, 155.0, 0.84, 0.0, 0.0);
+        world.apply_stroke(&InkStrokeRequest {
+            layer_id: "s1",
+            atom_seq: 2,
+            brush_name: "maobi-jianhao",
+            size_px: 60.0,
+            points: &pts_r,
+            fallback_tip_ink: 0.95,
+            fallback_belly_ink: 0.10,
+            fallback_water: 0.62,
+            side_ink_gradient: 0.95,
+            tip_side: TipSide::Right,
+            evolve_steps: 3,
+            ..Default::default()
+        });
+        let rgba = render_layer_rgba(&world, "s1", [244, 240, 232]);
+        let mut min_l = 255.0f32;
+        let mut max_inked_l = 0.0f32;
+        for y in 42..112u32 {
+            let l = luma_of(&rgba, w, 160, y);
+            if l < 236.0 {
+                min_l = min_l.min(l);
+                max_inked_l = max_inked_l.max(l);
+            }
+        }
+        let contrast = max_inked_l - min_l;
+        assert!(
+            contrast >= 95.0,
+            "V12 P0-1 side_ink_gradient contrast must be >= 95 gray levels, got {:.1}",
+            contrast
+        );
+        // Verify Left vs Right flips the darker edge
+        let top_left_l = luma_of(&rgba, w, 160, 52);
+        let bot_left_l = luma_of(&rgba, w, 160, 96);
+        assert!(
+            top_left_l + 60.0 < bot_left_l,
+            "TipSide::Left should be darker on upper edge: top={:.1}, bot={:.1}",
+            top_left_l,
+            bot_left_l
+        );
+        let top_right_l = luma_of(&rgba, w, 160, 134);
+        let bot_right_l = luma_of(&rgba, w, 160, 174);
+        assert!(
+            bot_right_l + 60.0 < top_right_l,
+            "TipSide::Right should be darker on lower edge: top={:.1}, bot={:.1}",
+            top_right_l,
+            bot_right_l
+        );
+    }
+
+    // P0-2: ZheDai cliff rock at low opacity (0.40..0.55) + thirsty_ke stays clearly visible mottled dry-gray with zero black blobs
+    {
+        let (w, h) = (260u32, 240u32);
+        let mut world = InkPhysicsWorld::new(12020, w, h);
+        for k in 0..8u64 {
+            let y0 = 42.0 + k as f32 * 20.0;
+            let pts = vec![
+                StrokeSamplePoint {
+                    x: 30.0,
+                    y: y0,
+                    pressure: 0.65,
+                    ..Default::default()
+                },
+                StrokeSamplePoint {
+                    x: 130.0,
+                    y: y0 - 4.0,
+                    pressure: 0.78,
+                    ..Default::default()
+                },
+                StrokeSamplePoint {
+                    x: 220.0,
+                    y: y0 + 6.0,
+                    pressure: 0.58,
+                    ..Default::default()
+                },
+            ];
+            let op = 0.40 + (k as f32 % 4.0) * 0.045;
+            world.apply_stroke(&InkStrokeRequest {
+                layer_id: "rock",
+                atom_seq: k + 1,
+                brush_name: "maobi-jianhao",
+                size_px: 34.0,
+                points: &pts,
+                fallback_tip_ink: op,
+                fallback_belly_ink: op * 0.45,
+                fallback_water: 0.24,
+                zhuang_ku_phase: Some("thirsty_ke"),
+                cun_ca: CunCaConfig::from_style(CunCaStyle::ZheDai),
+                wet_overlap_ceiling: 0.55,
+                evolve_steps: 1,
+                ..Default::default()
+            });
+        }
+        let rgba = render_layer_rgba(&world, "rock", [244, 240, 232]);
+        let mut inked = 0usize;
+        let mut luma_sum = 0.0f64;
+        let mut coal_black = 0usize;
+        for y in 30..210u32 {
+            for x in 30..225u32 {
+                let l = luma_of(&rgba, w, x, y);
+                if l < 232.0 {
+                    inked += 1;
+                    luma_sum += f64::from(l);
+                    if l < 32.0 {
+                        coal_black += 1;
+                    }
+                }
+            }
+        }
+        let mean_l = luma_sum / inked.max(1) as f64;
+        assert!(
+            inked >= 8000 && (75.0..=180.0).contains(&mean_l) && coal_black == 0,
+            "V12 P0-2 ZheDai cliff must be visible dry-gray with zero coal-black blobs: inked={}, mean_luma={:.1}, coal={}",
+            inked,
+            mean_l,
+            coal_black
+        );
+    }
+
+    // P0-3: Langhao bone-joint pressure-jump swell vs slender bone shaft
+    {
+        let (w, h) = (180u32, 280u32);
+        let mut world = InkPhysicsWorld::new(12030, w, h);
+        let leg = vec![
+            StrokeSamplePoint {
+                x: 90.0,
+                y: 30.0,
+                pressure: 0.92,
+                time_ms: Some(0.0),
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 90.0,
+                y: 110.0,
+                pressure: 0.28,
+                time_ms: Some(35.0),
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 90.0,
+                y: 185.0,
+                pressure: 0.94,
+                dwell: 0.65,
+                time_ms: Some(80.0),
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 90.0,
+                y: 250.0,
+                pressure: 0.26,
+                time_ms: Some(110.0),
+                ..Default::default()
+            },
+        ];
+        world.apply_stroke(&InkStrokeRequest {
+            layer_id: "leg",
+            atom_seq: 1,
+            brush_name: "maobi-langhao",
+            size_px: 28.0,
+            points: &leg,
+            fallback_tip_ink: 0.94,
+            fallback_belly_ink: 0.72,
+            fallback_water: 0.42,
+            speed_dynamics: 0.80,
+            evolve_steps: 1,
+            ..Default::default()
+        });
+        let rgba = render_layer_rgba(&world, "leg", [244, 240, 232]);
+        let row_inked = |y: u32| -> usize {
+            (20..160u32)
+                .filter(|&x| luma_of(&rgba, w, x, y) < 210.0)
+                .count()
+        };
+        let joint_w = row_inked(185);
+        let shaft_w = row_inked(110);
+        assert!(
+            joint_w > shaft_w + 6,
+            "V12 P0-3 langhao joint swell ({}) must be clearly wider than slender shaft ({})",
+            joint_w,
+            shaft_w
+        );
+    }
+
+    // P0-4: Breathable soft saturation ceiling (4x light-gray overlap never dead black) + zhe_shi/hua_qing/teng_huang light glaze visibility
+    {
+        let (w, h) = (360u32, 200u32);
+        let mut world = InkPhysicsWorld::new(12040, w, h);
+        for k in 0..4u64 {
+            let pts = line_points(30.0, 100.0, 140.0, 100.0, 0.82, 0.0, 0.0);
+            world.apply_stroke(&InkStrokeRequest {
+                layer_id: "p04",
+                atom_seq: k + 1,
+                brush_name: "maobi-yanghao-wash",
+                size_px: 48.0,
+                points: &pts,
+                fallback_tip_ink: 0.36,
+                fallback_belly_ink: 0.30,
+                fallback_water: 0.72,
+                wet_overlap_ceiling: 0.55,
+                evolve_steps: 3,
+                ..Default::default()
+            });
+        }
+        for (idx, pig) in ["zhe_shi", "hua_qing", "teng_huang"].iter().enumerate() {
+            let cx = 195.0 + idx as f32 * 55.0;
+            let rgb = PigmentPhysicsSpec::resolve(pig).default_rgb;
+            let pts = line_points(cx, 45.0, cx, 155.0, 0.85, 0.0, 0.0);
+            world.apply_stroke(&InkStrokeRequest {
+                layer_id: "p04",
+                atom_seq: 10 + idx as u64,
+                brush_name: "maobi-yanghao-wash",
+                size_px: 38.0,
+                points: &pts,
+                fallback_tip_rgb: rgb,
+                fallback_belly_rgb: rgb,
+                fallback_tip_ink: 0.35,
+                fallback_belly_ink: 0.30,
+                fallback_water: 0.76,
+                pigment_type: pig,
+                wet_overlap_ceiling: 0.55,
+                evolve_steps: 3,
+                ..Default::default()
+            });
+        }
+        let rgba = render_layer_rgba(&world, "p04", [244, 240, 232]);
+        let overlap_l = luma_of(&rgba, w, 85, 100);
+        assert!(
+            (95.0..=185.0).contains(&overlap_l),
+            "V12 P0-4 4x light-gray overlap with ceiling=0.55 must stay breathable mid-gray (not dead black), got luma={:.1}",
+            overlap_l
+        );
+        let zhe = ((100 * w + 195) * 4) as usize;
+        let hua = ((100 * w + 250) * 4) as usize;
+        let teng = ((100 * w + 305) * 4) as usize;
+        assert!(
+            rgba[zhe] > rgba[zhe + 2] + 18,
+            "zhe_shi light wash must show warm ochre chroma: rgb=({},{},{})",
+            rgba[zhe],
+            rgba[zhe + 1],
+            rgba[zhe + 2]
+        );
+        assert!(
+            rgba[hua + 2] > rgba[hua] + 4 && rgba[hua] < 215,
+            "hua_qing light wash must show cool indigo tint: rgb=({},{},{})",
+            rgba[hua],
+            rgba[hua + 1],
+            rgba[hua + 2]
+        );
+        assert!(
+            rgba[teng] > rgba[teng + 2] + 35 && rgba[teng + 1] > rgba[teng + 2] + 25,
+            "teng_huang light wash must show warm golden tint: rgb=({},{},{})",
+            rgba[teng],
+            rgba[teng + 1],
+            rgba[teng + 2]
+        );
+    }
+}

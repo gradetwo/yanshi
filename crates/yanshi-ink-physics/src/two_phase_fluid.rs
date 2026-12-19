@@ -150,13 +150,27 @@ impl InkFluidTile {
         }
         if add_mass > 1e-6 {
             let old_m = self.pigment_mass[idx];
-            let new_m = if ceil > 1e-3 && prev_w > 0.01 {
+            // V12.0 P0-4：透气天花板（Soft Saturation Ceiling）
+            // 湿墨或已固着淡墨层叠（ceil ∈ [0.35, 0.95)）按渐近余量增长，3–4 笔淡灰墨叠加保持清透积墨而不成死黑煤球
+            let new_m = if ceil > 1e-3 && (prev_w > 0.01 || fixed_mass > 1e-4) {
                 let total_old = old_m + fixed_mass;
-                let additive_total = (total_old + add_mass).min(4.0);
-                let overlap_bonus = if ceil >= 0.95 { 0.0 } else { 0.08 };
-                let merged_total =
-                    total_old.max(add_mass) + overlap_bonus * total_old.min(add_mass);
-                let target_total = additive_total + (merged_total - additive_total) * ceil;
+                let base_max = total_old.max(add_mass);
+                let target_total = if ceil >= 0.95 {
+                    base_max
+                } else if ceil >= 0.78 {
+                    let additive_total = (total_old + add_mass).min(4.0);
+                    let merged_total = base_max + 0.08 * total_old.min(add_mass);
+                    additive_total + (merged_total - additive_total) * ceil
+                } else {
+                    let breathable_cap = (1.35 - 0.85 * ceil).clamp(0.56, 1.25);
+                    if base_max >= breathable_cap {
+                        (base_max + 0.04 * (1.0 - ceil) * total_old.min(add_mass)).min(4.0)
+                    } else {
+                        let headroom = (breathable_cap - base_max).max(0.0);
+                        let step_frac = (headroom / breathable_cap.max(0.15)) * (1.0 - 0.52 * ceil);
+                        (base_max + total_old.min(add_mass) * step_frac).min(breathable_cap)
+                    }
+                };
                 let res_m = (target_total - fixed_mass).max(old_m).min(4.0);
                 if total_old > 1e-4 && res_m + 1e-4 < (old_m + add_mass).min(4.0) {
                     clamped = true;

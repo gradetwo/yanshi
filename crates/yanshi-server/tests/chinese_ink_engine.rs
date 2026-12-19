@@ -4795,3 +4795,122 @@ fn v11_1_two_column_rubbing_auto_segment_copy_low_l1() {
         "V11.1 2-column rubbing 1:1 copy L1 must be < 15.0, got {l1:.2}"
     );
 }
+
+#[test]
+fn v12_xieyi_side_gradient_cunca_and_light_pigment_glaze_e2e() {
+    let (mut ws, doc_id) = setup_doc(420, 300, json!({"r": 244, "g": 240, "b": 232, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "L_ink", "name": "L_ink" }),
+    )
+    .unwrap();
+    let layer_id = "L_ink";
+
+    // P0-1: brush_stroke with side_ink_gradient + tip_side
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": layer_id,
+            "bristle_physics": true,
+            "brush": "maobi-yanghao-wash",
+            "size": 64,
+            "opacity": 0.94,
+            "side_ink_gradient": 0.92,
+            "tip_side": "left",
+            "wet_ink": { "water": 0.72, "evolve_steps": 4 },
+            "points": [
+                { "x": 40, "y": 70, "pressure": 0.85 },
+                { "x": 380, "y": 70, "pressure": 0.85 }
+            ]
+        }),
+    )
+    .unwrap();
+
+    // P0-2: ZheDai cliff stroke at low opacity + thirsty_ke
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": layer_id,
+            "bristle_physics": true,
+            "brush": "maobi-jianhao",
+            "size": 34,
+            "opacity": 0.45,
+            "cun_ca": "zhe_dai",
+            "zhuang_ku_phase": "thirsty_ke",
+            "wet_overlap_ceiling": 0.55,
+            "wet_ink": { "water": 0.24, "evolve_steps": 1 },
+            "points": [
+                { "x": 40, "y": 165, "pressure": 0.70 },
+                { "x": 200, "y": 162, "pressure": 0.78 }
+            ]
+        }),
+    )
+    .unwrap();
+
+    // P0-4: zhe_shi light glaze without explicit color (uses PigmentPhysicsSpec default_rgb)
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": layer_id,
+            "bristle_physics": true,
+            "brush": "maobi-yanghao-wash",
+            "size": 48,
+            "opacity": 0.35,
+            "pigment_type": "zhe_shi",
+            "wet_overlap_ceiling": 0.55,
+            "wet_ink": { "water": 0.74, "evolve_steps": 3 },
+            "points": [
+                { "x": 280, "y": 140, "pressure": 0.85 },
+                { "x": 280, "y": 250, "pressure": 0.85 }
+            ]
+        }),
+    )
+    .unwrap();
+
+    let out_path = std::env::temp_dir().join("yanshi_v12_xieyi_e2e.png");
+    let exp = call_tool(
+        &mut ws,
+        &doc_id,
+        "export_png",
+        &json!({ "path": out_path.to_string_lossy() }),
+    )
+    .unwrap();
+    assert_eq!(exp["ok"], true);
+    let bytes = std::fs::read(&out_path).unwrap();
+    let _ = std::fs::remove_file(&out_path);
+    let (w, _h, rgba) = yanshi_render::png::decode_png(&bytes).unwrap();
+    let luma = |x: u32, y: u32| -> f32 {
+        let o = ((y * w + x) * 4) as usize;
+        0.299 * f32::from(rgba[o]) + 0.587 * f32::from(rgba[o + 1]) + 0.114 * f32::from(rgba[o + 2])
+    };
+    let mut min_l = 255.0f32;
+    let mut max_inked = 0.0f32;
+    for y in 36..108u32 {
+        let l = luma(210, y);
+        if l < 236.0 {
+            min_l = min_l.min(l);
+            max_inked = max_inked.max(l);
+        }
+    }
+    assert!(
+        max_inked - min_l >= 95.0,
+        "V12 E2E side_ink_gradient contrast must be >= 95, got {:.1}",
+        max_inked - min_l
+    );
+    let o = ((195 * w + 280) * 4) as usize;
+    assert!(
+        rgba[o] > rgba[o + 2] + 15,
+        "V12 E2E zhe_shi default_rgb glaze must render warm ochre: rgb=({},{},{})",
+        rgba[o],
+        rgba[o + 1],
+        rgba[o + 2]
+    );
+}

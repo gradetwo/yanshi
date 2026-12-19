@@ -1006,6 +1006,8 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("micro_reverse_hook", Boolean, false, "V6.0 藏锋/蚕头逆锋起笔与回锋微钩轨迹注入"),
             param!("qiansi_connect", Boolean, false, "V6.0 行草自动游丝牵丝（承接上一笔末端自动生成细劲弧线映带）"),
             param!("speed_curve", Any, false, "V6.0 整笔速度变化曲线（命名预设如 slow_fast_slow / fast_flick / hesitant_heavy 或控制点数组）"),
+            param!("side_ink_gradient", Number, false, "V12.0 侧锋卧笔「一笔分阴阳」横向浓淡调墨强度（0.0..1.0，锋侧沉黑利落→笔肚润灰→根侧清水羽化）"),
+            param!("tip_side", String, false, "V12.0 侧锋卧笔笔锋朝向：auto | left | right（决定浓墨锋侧与清水羽化根侧方位）"),
         ]),
     tool!("hatch_region", Core, true, "原生排线/交叉排线区域填充：对给定 polygon 或 region 沿主角度（及可选交叉角度）自动生成带手腕弧度、压感起伏与有机抖动的原子 brush_stroke 排线组，原生支持撤销/重做与延时摄影。", &[
             param!("layer_id", String, true, "目标图层"),

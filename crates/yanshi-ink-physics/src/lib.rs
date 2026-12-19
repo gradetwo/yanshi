@@ -8,6 +8,7 @@
 //! 5. `pigment_alum`：矿物质颜料凹谷沉降（Granulation）与胶矾留白阻流掩码。
 
 pub mod bristle3d;
+pub use bristle3d::TipSide;
 pub mod hanzi_skeleton;
 pub mod master_grammar;
 pub mod pigment_alum;
@@ -152,6 +153,10 @@ pub struct InkStrokeRequest<'a> {
     pub pressure_curve: Option<StrokeCurve>,
     /// V6.0 声明式整笔速度变化曲线（未显式提供 time_ms 时自动合成物理时间戳）。
     pub speed_curve: Option<StrokeCurve>,
+    /// V12.0 P0-1：侧锋卧笔「一笔分阴阳」横向浓淡渐变强度（0.0..=1.0，默认 0.0）。
+    pub side_ink_gradient: f32,
+    /// V12.0 P0-1：侧锋卧笔笔锋朝向（`Auto` / `Left` / `Right`）。
+    pub tip_side: TipSide,
 }
 
 /// V4.5 根据含水量自适应映射默认双相毛细演化步数（当调用方未显式指定 `evolve_steps` 时生效）。
@@ -302,6 +307,8 @@ impl Default for InkStrokeRequest<'_> {
             qiansi_connect: false,
             pressure_curve: None,
             speed_curve: None,
+            side_ink_gradient: 0.0,
+            tip_side: TipSide::Auto,
         }
     }
 }
@@ -843,6 +850,8 @@ impl InkPhysicsWorld {
             micro_reverse_hook: req.micro_reverse_hook,
             pressure_curve: req.pressure_curve.clone(),
             speed_curve: req.speed_curve.clone(),
+            side_ink_gradient: req.side_ink_gradient,
+            tip_side: req.tip_side,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -852,7 +861,16 @@ impl InkPhysicsWorld {
             }),
         };
 
+        let req_tip_cap = if !req.use_reservoir && req.cun_ca.is_enabled() {
+            Some(req.fallback_tip_ink.clamp(0.20, 1.0))
+        } else {
+            None
+        };
         apply_zhuang_ku_phase_override(&mut temp_res, req.zhuang_ku_phase, req.ink_floor);
+        if let Some(cap) = req_tip_cap {
+            temp_res.tip_ink = temp_res.tip_ink.min(cap);
+            temp_res.belly_ink = temp_res.belly_ink.min(cap * 0.75);
+        }
         let qiansi_owned: Vec<StrokeSamplePoint>;
         let stroke_points: &[StrokeSamplePoint] =
             if req.qiansi_connect && temp_res.carryover.valid && req.points.len() >= 2 {
@@ -1073,6 +1091,8 @@ impl InkPhysicsWorld {
             micro_reverse_hook: req.micro_reverse_hook,
             pressure_curve: req.pressure_curve.clone(),
             speed_curve: req.speed_curve.clone(),
+            side_ink_gradient: req.side_ink_gradient,
+            tip_side: req.tip_side,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,

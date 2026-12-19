@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use yanshi_core::{AtomKind, ErrorCode, ErrorContext, YanshiError};
 use yanshi_ink_physics::bristle3d::{
     CornerStyle, CunCaConfig, CunCaLateralFade, CunCaStyle, EntryStyle, ExitStyle,
-    InkLoadDirection, NibOrientation, StrokeSamplePoint,
+    InkLoadDirection, NibOrientation, StrokeSamplePoint, TipSide,
 };
 use yanshi_ink_physics::pigment_alum::PigmentPhysicsSpec;
 use yanshi_ink_physics::reservoir::{BrushReservoirState, DipInkParams};
@@ -621,11 +621,12 @@ fn execute_v4_physics_stroke_inner(
             .and_then(Value::as_str)
             .unwrap_or("xuan_raw"),
     );
+    let default_pigment_rgb = PigmentPhysicsSpec::resolve(pigment_type).default_rgb;
     let fallback_tip_rgb = parse_rgb_value(
         args.get("ink_load")
             .and_then(|v| v.get("tip_color"))
             .or_else(|| args.get("color")),
-        [14, 13, 12],
+        default_pigment_rgb,
     );
     let fallback_belly_rgb = parse_rgb_value(
         args.get("ink_load").and_then(|v| v.get("belly_color")),
@@ -1216,6 +1217,22 @@ fn execute_v4_physics_stroke_inner(
     };
     let pressure_curve = parse_curve("pressure_curve");
     let speed_curve = parse_curve("speed_curve");
+    let side_ink_gradient = args
+        .get("side_ink_gradient")
+        .or_else(|| {
+            args.get("ink_load")
+                .and_then(|v| v.get("side_ink_gradient"))
+        })
+        .or_else(|| wet_obj.and_then(|o| o.get("side_ink_gradient")))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
+    let tip_side = TipSide::parse(
+        args.get("tip_side")
+            .or_else(|| args.get("ink_load").and_then(|v| v.get("tip_side")))
+            .or_else(|| wet_obj.and_then(|o| o.get("tip_side")))
+            .and_then(Value::as_str),
+    );
 
     let req = InkStrokeRequest {
         layer_id,
@@ -1278,6 +1295,8 @@ fn execute_v4_physics_stroke_inner(
         qiansi_connect,
         pressure_curve,
         speed_curve,
+        side_ink_gradient,
+        tip_side,
     };
 
     let fast_batch = args

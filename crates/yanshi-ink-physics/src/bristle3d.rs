@@ -227,6 +227,8 @@ pub struct BristleState {
     pub tip_torsion: f32,
     /// V6.1 上一微步笔杆自转角（度，用于捻管调锋增量计算）
     pub prev_roll_deg: Option<f32>,
+    /// V12.0 P0-3：上一微步压感值（用于狼毫骨节压感骤变调制）
+    pub prev_pressure: Option<f32>,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -538,6 +540,26 @@ impl InkLoadDirection {
     }
 }
 
+/// V12.0 P0-1：侧锋卧笔「一笔分阴阳」笔锋朝向（决定浓墨锋侧与淡墨/清水根侧方位）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TipSide {
+    #[default]
+    Auto,
+    Left,
+    Right,
+}
+
+impl TipSide {
+    pub fn parse(s: Option<&str>) -> Self {
+        match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("left" | "l" | "左") => Self::Left,
+            Some("right" | "r" | "右") => Self::Right,
+            _ => Self::Auto,
+        }
+    }
+}
+
 /// V4.9 P0-1：扁笔笔锋随路径切线自动朝向模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -774,6 +796,10 @@ pub struct BristleRasterConfig {
     pub pressure_curve: Option<StrokeCurve>,
     /// V6.0 声明式整笔速度变化曲线（未显式提供 `time_ms` 时自动合成物理时间戳驱动疾徐飞白/屋漏痕）。
     pub speed_curve: Option<StrokeCurve>,
+    /// V12.0 P0-1：侧锋卧笔「一笔分阴阳」横向浓淡调墨强度（0.0..=1.0，默认 0.0）。
+    pub side_ink_gradient: f32,
+    /// V12.0 P0-1：侧锋笔锋朝向（`Auto` / `Left` / `Right`），决定浓墨锋侧与清水羽化根侧。
+    pub tip_side: TipSide,
 }
 
 #[inline]
@@ -1152,6 +1178,7 @@ pub fn rasterize_stroke_buffer(
             0.0
         },
         prev_roll_deg: p0.roll_deg,
+        prev_pressure: Some(p0.pressure),
     };
     let entry_rad = cfg.entry_angle_deg.clamp(5.0, 85.0).to_radians();
     let (entry_bcos, entry_bsin) = (libm::cosf(entry_rad), libm::sinf(entry_rad));
@@ -1517,12 +1544,32 @@ pub fn rasterize_stroke_buffer(
             * dwell_w_mul
             * pivot_w_mul;
 
-        let w_contact = if has_asym {
-            ((wl_px + wr_px) * 0.5).max(0.55)
-        } else if pt.width.is_some() {
-            (r_base * 1.02 * style_width_mul * dwell_w_mul * pivot_w_mul).max(0.55)
+        // V12.0 P0-3：狼毫写意骨节压感骤变调制（急按顿笔膨大蓄墨、急提行笔劲瘦干擦）
+        let prev_p = st.prev_pressure.unwrap_or(p);
+        let dp_rate = (p - prev_p) / step_len.max(1.0);
+        st.prev_pressure = Some(p);
+        let is_langhao_xieyi =
+            !is_calligraphy_mode && cfg.profile.stiffness >= 0.72 && pt.width.is_none();
+        let (joint_w_mul, joint_ink_mul) = if is_langhao_xieyi && dp_rate.abs() > 0.002 {
+            let rise = (dp_rate * 8.0).clamp(0.0, 1.0);
+            let drop = ((-dp_rate) * 8.0).clamp(0.0, 1.0);
+            let swell = rise * (0.16 + 0.18 * smoothstep(0.62, 0.92, p));
+            let lean = drop * (0.14 + 0.14 * smoothstep(0.48, 0.20, p));
+            (
+                (1.0 + swell - lean).clamp(0.76, 1.34),
+                (1.0 + swell * 0.45 - lean * 0.20).clamp(0.86, 1.20),
+            )
         } else {
-            (r_base * w_factor * 1.06 * style_width_mul * dwell_w_mul * pivot_w_mul).max(0.55)
+            (1.0, 1.0)
+        };
+
+        let w_contact = if has_asym {
+            ((wl_px + wr_px) * 0.5 * joint_w_mul).max(0.55)
+        } else if pt.width.is_some() {
+            (r_base * 1.02 * style_width_mul * dwell_w_mul * pivot_w_mul * joint_w_mul).max(0.55)
+        } else {
+            (r_base * w_factor * 1.06 * style_width_mul * dwell_w_mul * pivot_w_mul * joint_w_mul)
+                .max(0.55)
         };
 
         let tilt_scale = w_contact * (0.85 + 0.65 * (1.0 - stiff));
@@ -1820,20 +1867,39 @@ pub fn rasterize_stroke_buffer(
             .clamp(0.0, 1.0);
         let is_chisel = eff_nib_angle.is_some() || nib_ar_cfg < 0.99 || qiefeng_blend > 0.25;
         let is_hairline = w_contact < 1.35;
+        // V12.0 P0-1：侧锋卧笔「一笔分阴阳」强度与锋侧锁边联动
+        let side_grad = cfg.side_ink_gradient.clamp(0.0, 1.0);
+        // V12.0 P0-4：赭石/花青/藤黄等透明植物/土矿罩染色保护（防止高含水羊毫浅染被 water_dil 过度稀释隐形）
+        let is_chromatic_glaze = tip_ink <= 0.52
+            && !cfg.pigment.is_opaque_mineral
+            && (cfg.pigment.default_rgb[0].abs_diff(cfg.pigment.default_rgb[2]) > 22
+                || cfg.pigment.default_rgb[1].abs_diff(cfg.pigment.default_rgb[2]) > 22);
         // V4.5 物理水稀释：低含水（<=0.35）保持焦墨/浓墨沉实；高含水（0.35..1.0）自然稀释呈润灰→空灵银灰
         let dil_s = cfg.water_dilutes_ink.clamp(0.0, 1.0);
         let water_dil = if dil_s > 1e-4 && water_load > 0.44 {
             let t = ((water_load - 0.44) / 0.56).clamp(0.0, 1.0);
-            let lin = (1.0 - dil_s * 0.94 * t).clamp(0.12, 1.0);
+            let min_dil = if is_chromatic_glaze { 0.44 } else { 0.12 };
+            let lin = (1.0 - dil_s * 0.94 * t).clamp(min_dil, 1.0);
             // Beer-Lambert 光学浓度非线性校正：<=0.44 保持焦墨/浓墨沉实，0.55 保 1:1 笔宽，0.72 呈清透润灰，0.92 呈空灵银灰水雾
-            (lin * lin * (0.62 + 0.38 * lin)).clamp(0.12, 1.0)
+            (lin * lin * (0.62 + 0.38 * lin)).clamp(min_dil, 1.0)
+        } else {
+            1.0
+        };
+        // V12.0 P0-2：皴擦可见度保底解耦（防止低 opacity 0.35..0.60 + thirsty_ke 叠加乘算导致山石皴笔隐形）
+        let cun_vis_boost = if cun_ca_enabled && tip_ink < 0.46 {
+            (0.46 / tip_ink.max(0.26)).clamp(1.0, 1.32)
+        } else {
+            1.0
+        };
+        let glaze_vis_boost = if is_chromatic_glaze && water_load > 0.62 && tip_ink <= 0.48 {
+            1.22
         } else {
             1.0
         };
         // V4.5 折转顿笔自然微积墨/微渗水耦合 + Calligraphy V4.5 重按挤墨增强
-        // 若显式开启侧向蘸墨渐变（asymmetric_feather / 定向 ink_load_direction），保留一笔分浓淡的笔肚层次
+        // 若显式开启侧向蘸墨渐变（side_ink_gradient / asymmetric_feather / 定向 ink_load_direction），保留一笔分浓淡的笔肚层次
         let has_intentional_lateral_load =
-            cfg.ink_load_direction != InkLoadDirection::Auto || feather > 0.15;
+            side_grad > 0.01 || cfg.ink_load_direction != InkLoadDirection::Auto || feather > 0.15;
         let corner_pool = (st.corner_flare * 0.14).min(0.18);
         let eff_squeeze_boost = if has_intentional_lateral_load {
             1.0
@@ -1845,9 +1911,14 @@ pub fn rasterize_stroke_buffer(
             * callig_ink_boost
             * water_dil
             * eff_squeeze_boost
+            * joint_ink_mul
+            * cun_vis_boost
+            * glaze_vis_boost
             * (1.0 + corner_pool * 0.45);
-        // 重按铺毫时笔肚挤墨向笔尖浓墨靠拢，杜绝急转重按笔肚发灰空心
-        let eff_belly_ink = if has_intentional_lateral_load {
+        // 重按铺毫时笔肚挤墨向笔尖浓墨靠拢，杜绝急转重按笔肚发灰空心；皴擦模式下笔肚保底不隐形
+        let eff_belly_ink = if cun_ca_enabled && side_grad <= 0.01 {
+            belly_ink.max(tip_ink * 0.52)
+        } else if has_intentional_lateral_load {
             belly_ink
         } else {
             belly_ink + (tip_ink - belly_ink) * (0.72 * squeeze_drive)
@@ -2017,14 +2088,39 @@ pub fn rasterize_stroke_buffer(
                 .max(cent_drive * 0.92)
         };
         let eff_ink_density = eff_ink_density * (1.0 + slow_soak * 0.14 - fast_sweep * 0.22);
+        // V12.0 P0-2：折带皴/斧劈皴改由非周期宣纸多频纸齿跳墨驱动，彻底消灭等距平行“斑马条纹”
+        let cun_no_zebra =
+            cun_ca_enabled && matches!(cfg.cun_ca.style, CunCaStyle::ZheDai | CunCaStyle::FuPi);
         let do_split = !is_hairline
             && !flat_belly_smooth
+            && !cun_no_zebra
             && (tufts > 1
                 || is_dry_zone
                 || speed_split > 0.10
                 || torsion_split > 0.12
                 || cent_drive > 0.12)
             && split_drive > 0.05;
+        // V12.0 P0-3：大笔写意泼墨散锋撕裂边缘（size >= 24px 且非书法/非均匀平涂）
+        let xieyi_fray_drive = if !is_calligraphy_mode
+            && !sym_wash
+            && !is_hairline
+            && !cun_ca_enabled
+            && r_base >= 12.0
+            && water_load < 0.84
+        {
+            let base_drive = fast_sweep
+                .max(cent_curv * 0.90)
+                .max(splay_boost * 0.95)
+                .max(tilt_mag * 0.72);
+            let dry_big_organic = if water_load < 0.62 {
+                smoothstep(12.0, 20.0, r_base) * smoothstep(0.62, 0.30, water_load) * 0.55
+            } else {
+                0.0
+            };
+            base_drive.max(dry_big_organic).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let raw_eff_tufts = if tufts > 1 {
             tufts
         } else {
@@ -2055,18 +2151,27 @@ pub fn rasterize_stroke_buffer(
                 .min(1.18);
         let max_e2_reject = max_eff_dist * max_eff_dist;
         let max_mass_cap = tip_ink.max(eff_belly_ink) * eff_ink_density;
+        let eff_crisp_v12 = effective_crisp_tip.max(side_grad * 0.88);
         let (tip_w_lo, belly_w_hi) = if sym_wash {
             (0.88, 0.88)
-        } else if effective_crisp_tip > 0.01 {
+        } else if side_grad > 0.01 {
             (
-                0.22 + 0.23 * (1.0 - effective_crisp_tip),
-                1.05 + 0.22 * effective_crisp_tip,
+                (0.46 + 0.16 * (1.0 - side_grad)).clamp(0.44, 0.65),
+                (1.02 + 0.12 * side_grad).clamp(1.0, 1.16),
+            )
+        } else if eff_crisp_v12 > 0.01 {
+            (
+                0.22 + 0.23 * (1.0 - eff_crisp_v12),
+                1.05 + 0.22 * eff_crisp_v12,
             )
         } else {
             (0.45, 1.00)
         };
         let max_water_cap = eff_water_load * belly_w_hi;
-        let can_skip_saturated = effective_crisp_tip <= 0.01 && !cun_ca_enabled;
+        let can_skip_saturated = eff_crisp_v12 <= 0.01
+            && !cun_ca_enabled
+            && side_grad <= 0.01
+            && xieyi_fray_drive <= 0.05;
         let sym_ink_uniform = (tip_ink + eff_belly_ink) * 0.5;
         let cun_skip_thresh = if cun_ca_enabled && cun_ca_skip > 1e-3 {
             (0.22 + 0.36 * cun_ca_skip * (1.0 - 0.32 * water_load.clamp(0.0, 1.0)))
@@ -2103,7 +2208,8 @@ pub fn rasterize_stroke_buffer(
         let tip_floor_base = 0.055 + 0.12 * w_soft_curve;
         let belly_spread_base = feather_slope * (0.55 + 0.85 * w_soft_curve);
         let sym_wash_soft = (0.38 + 0.14 * w_soft_curve).clamp(0.35, 0.54);
-        let has_crisp_tip = effective_crisp_tip > 0.01;
+        let has_crisp_tip = eff_crisp_v12 > 0.01;
+        let effective_crisp_tip = eff_crisp_v12;
         let dry_edge_bite = water_load < 0.28 && !is_hairline;
         let corner_chisel_active = st.corner_chisel > 0.18;
         let r_shoulder = r_minor * 1.06;
@@ -2194,26 +2300,30 @@ pub fn rasterize_stroke_buffer(
                 }
 
                 let lat_n = (dx * nx_l + dy_n).clamp(-1.0, 1.0);
-                let side_t = match cfg.ink_load_direction {
-                    InkLoadDirection::Auto => {
-                        if has_asym {
-                            ((lat_n + 1.0) * 0.5).clamp(0.0, 1.0)
-                        } else {
-                            ((u_n + 1.0) * 0.5).clamp(0.0, 1.0)
+                let side_t = match cfg.tip_side {
+                    TipSide::Left => ((lat_n + 1.0) * 0.5).clamp(0.0, 1.0),
+                    TipSide::Right => ((1.0 - lat_n) * 0.5).clamp(0.0, 1.0),
+                    TipSide::Auto => match cfg.ink_load_direction {
+                        InkLoadDirection::Auto => {
+                            if has_asym || side_grad > 0.01 {
+                                ((lat_n + 1.0) * 0.5).clamp(0.0, 1.0)
+                            } else {
+                                ((u_n + 1.0) * 0.5).clamp(0.0, 1.0)
+                            }
                         }
-                    }
-                    InkLoadDirection::Left => ((lat_n + 1.0) * 0.5).clamp(0.0, 1.0),
-                    InkLoadDirection::Right => ((1.0 - lat_n) * 0.5).clamp(0.0, 1.0),
-                    InkLoadDirection::Tilt => {
-                        if tilt_mag > 0.05 {
-                            let proj = dx * tilt_proj_x + dy_tilt;
-                            ((proj + 1.0) * 0.5).clamp(0.0, 1.0)
-                        } else {
-                            ((u_n + 1.0) * 0.5).clamp(0.0, 1.0)
+                        InkLoadDirection::Left => ((lat_n + 1.0) * 0.5).clamp(0.0, 1.0),
+                        InkLoadDirection::Right => ((1.0 - lat_n) * 0.5).clamp(0.0, 1.0),
+                        InkLoadDirection::Tilt => {
+                            if tilt_mag > 0.05 {
+                                let proj = dx * tilt_proj_x + dy_tilt;
+                                ((proj + 1.0) * 0.5).clamp(0.0, 1.0)
+                            } else {
+                                ((u_n + 1.0) * 0.5).clamp(0.0, 1.0)
+                            }
                         }
-                    }
-                    InkLoadDirection::Top => ((dy * inv_lat + 1.0) * 0.5).clamp(0.0, 1.0),
-                    InkLoadDirection::Bottom => ((-dy * inv_lat + 1.0) * 0.5).clamp(0.0, 1.0),
+                        InkLoadDirection::Top => ((dy * inv_lat + 1.0) * 0.5).clamp(0.0, 1.0),
+                        InkLoadDirection::Bottom => ((-dy * inv_lat + 1.0) * 0.5).clamp(0.0, 1.0),
+                    },
                 };
 
                 let tip_zone = if sym_wash || !has_crisp_tip {
@@ -2227,9 +2337,13 @@ pub fn rasterize_stroke_buffer(
                 let in_edge_band = !is_hairline
                     && !sym_wash
                     && (dist > 0.68
-                        || (cun_ca_enabled && dist > 0.42)
+                        || (cun_ca_enabled && dist > 0.38)
+                        || (xieyi_fray_drive > 0.15 && dist > 0.72)
                         || (torsion_asym < -0.15 && dist > 0.58))
-                    && (water_edge_amp > 1e-4 || cun_ca_enabled || torsion_asym.abs() > 0.15)
+                    && (water_edge_amp > 1e-4
+                        || cun_ca_enabled
+                        || xieyi_fray_drive > 0.15
+                        || torsion_asym.abs() > 0.15)
                     && out.coverage[idx] < 0.999;
                 let (paper_h_opt, eff_dist) = if in_edge_band {
                     let (ph, mv) =
@@ -2242,21 +2356,55 @@ pub fn rasterize_stroke_buffer(
                             * water_edge_amp.max(0.45 * (-torsion_asym).max(0.0))
                             * tip_damp;
                     if cun_ca_enabled {
-                        // V4.9 P1-1：侧锋锯齿咬边（非周期高频纸齿 + 单侧笔腹毛刺）
+                        // V12.0 P0-2：生宣高低频纸齿不规则锯齿咬边（彻底打破圆润胶囊轮廓）
+                        let lf = value_noise_2d(
+                            px as f32 * 0.11,
+                            py as f32 * 0.11,
+                            cfg.seed ^ 0x3A2F_91D3,
+                        );
                         let hf = value_noise_2d(
-                            px as f32 * 0.34,
-                            py as f32 * 0.34,
+                            px as f32 * 0.38,
+                            py as f32 * 0.38,
                             cfg.seed ^ 0x6C8E_9CF5,
                         );
-                        edge_noise = (ph - 0.5) * 0.48 + (mv - 0.5) * 0.36 + (hf - 0.5) * 0.62;
-                        let side_bias = 0.65 + 0.70 * side_t;
+                        edge_noise = (ph - 0.5) * 0.46
+                            + (mv - 0.5) * 0.34
+                            + (lf - 0.5) * 0.52
+                            + (hf - 0.5) * 0.66;
+                        let side_bias = 0.72 + 0.68 * side_t;
                         let ridge_calm = match cun_ca_fade {
                             CunCaLateralFade::None => 1.0,
                             CunCaLateralFade::Right => smoothstep(-0.82, 0.12, lat_n),
                             CunCaLateralFade::Left => smoothstep(-0.82, 0.12, -lat_n),
                             CunCaLateralFade::Both => 0.30 + 0.70 * lat_n.abs(),
                         };
-                        ed += edge_noise * (0.28 + 0.55 * cun_ca_rough) * side_bias * ridge_calm;
+                        ed += edge_noise * (0.34 + 0.62 * cun_ca_rough) * side_bias * ridge_calm;
+                    } else if xieyi_fray_drive > 0.15 && dist > 0.72 {
+                        // V12.0 P0-3：大笔写意泼墨外缘散锋撕裂（外侧 15–22% 分裂为 3–6 根自然拉丝毛刺，保留锋侧利落）
+                        let fray_suppress = if side_grad > 0.25 {
+                            1.0 - 0.85 * tip_zone * side_grad
+                        } else {
+                            1.0
+                        };
+                        if fray_suppress > 0.10 {
+                            let outer_ring = smoothstep(0.72, 0.96, dist);
+                            let along_u = cur_travel * 0.016;
+                            let wisp_coord = lat_n * 3.8 + (ph - 0.5) * 1.4;
+                            let wisp_n1 =
+                                value_noise_2d(wisp_coord * 2.1, along_u, cfg.seed ^ 0x7A4D_19E3);
+                            let wisp_n2 = value_noise_2d(
+                                px as f32 * 0.22,
+                                py as f32 * 0.22,
+                                cfg.seed ^ 0x2F1B_8C49,
+                            );
+                            let wisp_jagged = (wisp_n1 - 0.46) * 0.58
+                                + (wisp_n2 - 0.50) * 0.44
+                                + (ph - 0.50) * 0.36;
+                            ed += wisp_jagged
+                                * (0.32 + 0.46 * xieyi_fray_drive)
+                                * outer_ring
+                                * fray_suppress;
+                        }
                     }
                     (Some(ph), ed)
                 } else if is_dry_zone || cun_ca_enabled {
@@ -2282,12 +2430,31 @@ pub fn rasterize_stroke_buffer(
                 } else {
                     0.0
                 };
-                // V4.9 P1-1 & V5.0 P1-4：纸峰咬合断续飞白（横向渐变侧跳墨更强、实墨脊侧更饱满）
+                // V12.0 P0-2：多频宣纸凹凸肌理随机跳墨（折带皴横擦石脉/披麻皴纤维长丝/斧劈皴块面碎裂，零平行斑马纹）
                 if cun_skip_thresh > 1e-3 {
                     let ph = paper_h_opt.unwrap_or(0.5);
-                    let valley_n =
-                        value_noise_2d(px as f32 * 0.26, py as f32 * 0.26, cfg.seed ^ 0x517C_C1B7);
-                    let paper_crest = ph * 0.62 + valley_n * 0.38;
+                    let px_f = px as f32;
+                    let py_f = py as f32;
+                    let tang_u = px_f * move_dir[0] + py_f * move_dir[1];
+                    let norm_v = -px_f * move_dir[1] + py_f * move_dir[0];
+                    let (strata_n, fine_n) = match cfg.cun_ca.style {
+                        CunCaStyle::ZheDai => (
+                            // 折带皴：沿运笔切向 2.4x 拉伸形成八大/倪瓒式横擦山石干涩纹理，叠高低频纸齿
+                            value_noise_2d(tang_u * 0.075, norm_v * 0.19, cfg.seed ^ 0x517C_C1B7),
+                            value_noise_2d(px_f * 0.38, py_f * 0.38, cfg.seed ^ 0x9E37_4A11),
+                        ),
+                        CunCaStyle::PiMa => (
+                            // 披麻皴：长麻丝纤维拉伸肌理
+                            value_noise_2d(tang_u * 0.055, norm_v * 0.28, cfg.seed ^ 0x517C_C1B7),
+                            value_noise_2d(px_f * 0.34, py_f * 0.34, cfg.seed ^ 0x9E37_4A11),
+                        ),
+                        CunCaStyle::FuPi | CunCaStyle::None => (
+                            // 斧劈皴：块面粗粝石棱碎裂肌理
+                            value_noise_2d(px_f * 0.16, py_f * 0.16, cfg.seed ^ 0x517C_C1B7),
+                            value_noise_2d(px_f * 0.36, py_f * 0.36, cfg.seed ^ 0x9E37_4A11),
+                        ),
+                    };
+                    let paper_crest = ph * 0.44 + strata_n * 0.34 + fine_n * 0.22;
                     // V5.0.1 P1-1：中段（25%..75%）保留苍茫干擦颗粒过渡带，渐隐尾端自然散为飞白入纸
                     let eff_skip = if cun_ca_fade != CunCaLateralFade::None {
                         if cun_fade_t < 0.28 {
@@ -2324,7 +2491,12 @@ pub fn rasterize_stroke_buffer(
                             tip_floor_base * (1.0 - 0.56 * effective_crisp_tip * tip_zone);
                         let belly_spread =
                             belly_spread_base * (1.0 - 0.48 * effective_crisp_tip * tip_zone);
-                        tip_floor + side_t * belly_spread
+                        let root_feather_mul = if side_grad > 0.01 {
+                            1.0 + 0.55 * side_grad * smoothstep(0.55, 0.96, side_t)
+                        } else {
+                            1.0
+                        };
+                        (tip_floor + side_t * belly_spread) * root_feather_mul
                     } else {
                         tip_floor_base + side_t * belly_spread_base
                     };
@@ -2482,24 +2654,34 @@ pub fn rasterize_stroke_buffer(
                     }
                 }
 
-                // V11.0 真涨墨（zhangmo）双层分离内核：书法饱水实墨芯均匀沉黑（零内部空心灰纹与颗粒杂点），外缘平滑渗出毛细水晕
-                let wide_wet_core = (flat_belly_smooth && dist < 0.78)
-                    || (is_calligraphy_mode
-                        && water_load > 0.62
-                        && !sym_wash
-                        && !is_dry_zone
-                        && dist < 0.78)
-                    || (r_base > 18.0 && water_load > 0.62 && !sym_wash && dist < 0.74);
+                // V11.0 真涨墨（zhangmo）双层分离内核：书法饱水实墨芯均匀沉黑；V12.0 开启 side_ink_gradient 时禁止拉平横向浓淡
+                let wide_wet_core = side_grad <= 0.01
+                    && ((flat_belly_smooth && dist < 0.78)
+                        || (is_calligraphy_mode
+                            && water_load > 0.62
+                            && !sym_wash
+                            && !is_dry_zone
+                            && dist < 0.78)
+                        || (r_base > 18.0 && water_load > 0.62 && !sym_wash && dist < 0.74));
                 if is_calligraphy_mode && wide_wet_core && r_base > 10.0 && !do_split {
                     cov = cov.max(smoothstep(0.84, 0.56, dist));
                 }
                 let lateral_base = if wide_wet_core {
                     0.50 + (side_t - 0.50) * 0.10
+                } else if side_grad > 0.01 {
+                    // V12.0 P0-1：三区平滑单调横向渐变曲线（锋侧浓黑→笔肚润灰→根侧淡墨清水，零断层台阶）
+                    side_t * (0.68 + 0.32 * side_t)
                 } else {
                     side_t * side_t * (3.0 - 2.0 * side_t)
                 };
                 let lateral_mix = if let Some(ph) = paper_h_opt {
-                    let j_amp = if wide_wet_core { 0.012 } else { 0.08 };
+                    let j_amp = if wide_wet_core {
+                        0.012
+                    } else if side_grad > 0.01 {
+                        0.035
+                    } else {
+                        0.08
+                    };
                     (lateral_base + (ph - 0.5) * j_amp).clamp(0.0, 1.0)
                 } else {
                     lateral_base
@@ -2507,6 +2689,19 @@ pub fn rasterize_stroke_buffer(
                 let color_mix = (lateral_mix * 0.72 + stroke_u * 0.28).clamp(0.0, 1.0);
                 let ink_grad = if sym_wash {
                     sym_ink_uniform
+                } else if side_grad > 0.01 {
+                    // V12.0 P0-1：真·一笔分阴阳（锋侧抵抗水稀释保持浓墨沉实，根侧平滑过渡至极淡清水）
+                    let tip_boost = (tip_ink * (1.0 + 0.24 * side_grad)).min(1.15);
+                    let tip_dil_restore = 1.0
+                        + ((1.0 / water_dil.max(0.24)) - 1.0)
+                            * side_grad
+                            * (1.0 - smoothstep(0.0, 0.85, side_t))
+                            * 0.72;
+                    let root_target =
+                        eff_belly_ink.min(tip_ink * (1.0 - 0.90 * side_grad).max(0.04));
+                    let root_ink = eff_belly_ink + (root_target - eff_belly_ink) * side_grad;
+                    ((tip_boost + (root_ink - tip_boost) * lateral_mix) * tip_dil_restore)
+                        .clamp(0.02, 1.45)
                 } else {
                     tip_ink + (eff_belly_ink - tip_ink) * lateral_mix
                 };
@@ -2607,12 +2802,19 @@ pub fn rasterize_stroke_buffer(
                     out.pigment_g[idx] = col_g;
                     out.pigment_b[idx] = col_b;
                 }
-                if effective_crisp_tip > 0.01 && tip_zone > 0.01 && dist > 0.70 {
+                let barrier_outer = if side_grad > 0.01 { 0.82 } else { 0.70 };
+                let barrier_clear = if side_grad > 0.01 { 0.80 } else { 0.60 };
+                let lateral_tip_only = side_grad <= 0.01 || side_t < 0.20;
+                if effective_crisp_tip > 0.01
+                    && tip_zone > 0.01
+                    && lateral_tip_only
+                    && dist > barrier_outer
+                {
                     let barrier = (effective_crisp_tip * (0.86 + 0.12 * (1.0 - side_t)) * tip_zone)
                         .clamp(0.0, 0.98);
                     out.set_edge_barrier(idx, barrier);
-                } else if out.has_edge_barrier && cov >= 0.98 && dist < 0.60 {
-                    // V8.0：后续印章深内芯覆盖前序印章边缘时清除内部残余屏障，杜绝涨墨鱼鳞圆斑
+                } else if out.has_edge_barrier && cov >= 0.92 && dist < barrier_clear {
+                    // V8.0/V12.0：后续印章内芯覆盖前序印章边缘时清除内部残余屏障，杜绝涨墨鱼鳞圆斑与侧锋内缝
                     out.edge_barrier[idx] = 0.0;
                 }
             }

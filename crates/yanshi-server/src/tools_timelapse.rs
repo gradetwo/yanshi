@@ -1684,6 +1684,14 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                 speed_curve: crate::tools::tools_chinese_ink_v4::parse_stroke_curve_value(
                     meta.get("speed_curve"),
                 ),
+                side_ink_gradient: meta
+                    .get("side_ink_gradient")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0) as f32,
+                tip_side: yanshi_ink_physics::TipSide::parse(
+                    meta.get("tip_side").and_then(Value::as_str),
+                ),
             };
             world.apply_stroke(&req);
         }
