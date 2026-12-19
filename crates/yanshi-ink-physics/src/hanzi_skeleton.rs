@@ -1287,8 +1287,8 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
             },
             stroke_metrics: StrokeMetrics {
                 heng_tilt_deg: 6.8,
-                heng_weight: 0.80,
-                shu_weight: 1.38,
+                heng_weight: 0.74,
+                shu_weight: 1.24,
                 shu_bow_curvature: 0.26,
                 primary_stretch: 1.18,
                 secondary_simplify: 0.88,
@@ -2708,8 +2708,9 @@ fn synthesize_3d_stroke(
     // 基准行笔速度（px/s）
     let base_speed = (char_size_px * 1.45 * tempo).clamp(45.0, 950.0);
     let base_press = match kind {
-        StrokeKind::Heng => 0.55 * dna.stroke_metrics.heng_weight,
-        StrokeKind::Shu => 0.59 * dna.stroke_metrics.shu_weight,
+        // V12.4：避免 heng_weight / shu_weight 在 base_press 与 brush_size_px 两处平方叠加导致粗竖肿成香肠
+        StrokeKind::Heng => 0.55 * (0.72 + 0.28 * dna.stroke_metrics.heng_weight),
+        StrokeKind::Shu => 0.58 * (0.72 + 0.28 * dna.stroke_metrics.shu_weight),
         StrokeKind::Dian => 0.54,
         StrokeKind::Na => 0.62,
         StrokeKind::Pie | StrokeKind::Ti => 0.50,
@@ -3127,12 +3128,17 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             .chars()
             .find(|c| !c.is_whitespace() && !is_chinese_punctuation(*c));
         if let Some(ch) = first_ch {
+            let (eff_w, eff_h, box_ox, box_oy) = if let Some([bx, by, bw, bh]) = req.target_box {
+                (bw.max(32.0), bh.max(32.0), bx, by)
+            } else {
+                (req.canvas_w, req.canvas_h, 0.0, 0.0)
+            };
             let sz = req
                 .char_size_px
-                .unwrap_or_else(|| req.canvas_w.min(req.canvas_h) * 0.68)
-                .clamp(24.0, req.canvas_w.min(req.canvas_h));
-            let x = req.origin_x.unwrap_or((req.canvas_w - sz) * 0.5);
-            let y = req.origin_y.unwrap_or((req.canvas_h - sz) * 0.5);
+                .unwrap_or_else(|| eff_w.min(eff_h) * 0.68)
+                .clamp(24.0, eff_w.min(eff_h));
+            let x = req.origin_x.unwrap_or(box_ox + (eff_w - sz) * 0.5);
+            let y = req.origin_y.unwrap_or(box_oy + (eff_h - sz) * 0.5);
             vec![CalligraphyCharBox {
                 char: ch.to_string(),
                 col: 0,
@@ -3158,11 +3164,30 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             .map(|&c| if is_chinese_punctuation(c) { 0.35 } else { 1.0 })
             .sum::<f32>()
             .max(1.0);
-        let margin = req.canvas_w * 0.08;
-        let auto_sz = ((req.canvas_w - margin * 2.0) / eff_units).min(req.canvas_h * 0.62);
-        let sz = req.char_size_px.unwrap_or(auto_sz).clamp(24.0, 512.0);
-        let start_x = req.origin_x.unwrap_or(margin);
-        let start_y = req.origin_y.unwrap_or((req.canvas_h - sz) * 0.5);
+        let (eff_w, eff_h, box_ox, box_oy) = if let Some([bx, by, bw, bh]) = req.target_box {
+            (bw.max(64.0), bh.max(48.0), bx, by)
+        } else {
+            (req.canvas_w, req.canvas_h, 0.0, 0.0)
+        };
+        let margin = if req.target_box.is_some() {
+            (eff_w.min(eff_h) * 0.04).clamp(4.0, 24.0)
+        } else {
+            eff_w * 0.08
+        };
+        let auto_sz = ((eff_w - margin * 2.0) / (eff_units * 1.08).max(1.0)).min(eff_h * 0.78);
+        let sz = req
+            .char_size_px
+            .map(|v| {
+                if req.target_box.is_some() {
+                    v.min(auto_sz * 1.15)
+                } else {
+                    v
+                }
+            })
+            .unwrap_or(auto_sz)
+            .clamp(24.0, 512.0);
+        let start_x = req.origin_x.unwrap_or(box_ox + margin);
+        let start_y = req.origin_y.unwrap_or(box_oy + (eff_h - sz) * 0.5);
         let step_x = sz * 1.08;
         let mut out_boxes: Vec<CalligraphyCharBox> = Vec::with_capacity(raw_chars.len());
         let mut cursor_u = 0.0f32;
@@ -3893,11 +3918,20 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 || fine_k == crate::master_grammar::FineStrokeKind::NaFan)
                 && kind == StrokeKind::Na
                 && script != "lishu";
-            let is_xuanzhen =
+            let base_xuanzhen =
                 is_xuanzhen_shu(norm_pts, kind, si, morphed.len(), is_primary, &script)
                     || (fine_k == crate::master_grammar::FineStrokeKind::ShuXuanzhen
                         && script != "lishu"
                         && script != "zhuanshu");
+            // V12.4 重字长竖收笔交替（如「年年」「中中」悬针与垂露/回锋互参，破除机械重复）
+            let is_xuanzhen = if base_xuanzhen
+                && char_occ % 2 == 1
+                && matches!(script.as_str(), "xingshu" | "caoshu")
+            {
+                false
+            } else {
+                base_xuanzhen
+            };
             let (pts_3d, stroke_end) = synthesize_3d_stroke(
                 &pts_px,
                 kind,
@@ -3950,21 +3984,34 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 }
             } else if is_primary {
                 if is_expressive_master {
-                    1.38
+                    1.22
                 } else {
-                    1.24
+                    1.18
                 }
             } else if is_expressive_master {
-                0.76
+                0.78
             } else {
-                0.84
+                0.85
+            };
+            // V12.4 多竖呼吸克制：当字内含 >=2 条竖画（如「徘/非/月/间/门/川/明」），适度收束竖笔防胀成黑香肠
+            let shu_count = kinds.iter().filter(|&&k| k == StrokeKind::Shu).count();
+            let vert_stack_mul = if kind == StrokeKind::Shu && script != "zhuanshu" {
+                if shu_count >= 3 {
+                    0.78
+                } else if shu_count == 2 {
+                    0.85
+                } else {
+                    1.0
+                }
+            } else {
+                1.0
             };
             let stack_mul = if kind == StrokeKind::Heng {
                 balance_report.horiz_stack_scale
             } else if is_zigzag_compound(norm_pts) {
                 0.76
             } else {
-                1.0
+                vert_stack_mul
             };
             // V12.3 密字减细/简字加粗灰度均衡：密字(>=15画)减细防糊死，简字(<=4画)微腴防瘦弱
             let char_stroke_count = fine_kinds.len();
@@ -3983,7 +4030,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                     raw_mul.clamp(0.60, 0.94)
                 }
             } else {
-                raw_mul.clamp(0.64, 1.46)
+                raw_mul.clamp(0.64, 1.28)
             };
             let brush_size_px = ((base_brush_px * combined_mul) * 10.0).round() / 10.0;
 

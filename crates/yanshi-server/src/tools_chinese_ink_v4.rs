@@ -3243,11 +3243,11 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .get("brush_slot")
         .and_then(Value::as_str)
         .unwrap_or("calligraphy_v7");
-    // V7.2.1 默认偏暖松烟墨 RGB(14, 12, 10)，彻底消除偏冷蓝感
+    // V12.4 修复默认偏暖松烟墨：直接传 sRGB "#0E0C0A"（真 sRGB 14,12,10），避免浮点数组被按 linear 转 sRGB 变成灰褐 (68,63,58)
     let color = args
         .get("color")
         .cloned()
-        .unwrap_or_else(|| json!([0.055, 0.047, 0.039, 1.0]));
+        .unwrap_or_else(|| json!("#0E0C0A"));
     let wait_for_render = args
         .get("wait_for_render")
         .and_then(Value::as_bool)

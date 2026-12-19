@@ -1731,6 +1731,42 @@ pub fn lookup_xingshu_allograph(ch: char) -> Option<Vec<Vec<[f32; 2]>>> {
                 [0.62, 0.70],
             ],
         ],
+        // 墨：上「黑」紧凑分明 + 四点底化波 + 下「土」宽博稳托（杜绝黑框肥肿）
+        '墨' => &[
+            &[[0.26, 0.14], [0.30, 0.36]],
+            &[[0.28, 0.15], [0.74, 0.12], [0.69, 0.35]],
+            &[[0.36, 0.24], [0.64, 0.22]],
+            &[[0.31, 0.35], [0.68, 0.33]],
+            &[[0.50, 0.14], [0.50, 0.54]],
+            &[[0.28, 0.45], [0.72, 0.42]],
+            &[[0.22, 0.55], [0.78, 0.52]],
+            &[[0.24, 0.62], [0.20, 0.69]],
+            &[
+                [0.38, 0.61],
+                [0.44, 0.67],
+                [0.58, 0.60],
+                [0.64, 0.66],
+                [0.78, 0.61],
+                [0.83, 0.68],
+            ],
+            &[[0.30, 0.77], [0.70, 0.74]],
+            &[[0.50, 0.69], [0.50, 0.89]],
+            &[[0.18, 0.90], [0.84, 0.86]],
+        ],
+        // 兴：行书头三点连势 + 长横舒展 + 底部两点呼应
+        '兴' => &[
+            &[[0.26, 0.22], [0.34, 0.36], [0.48, 0.20], [0.54, 0.36]],
+            &[[0.74, 0.18], [0.64, 0.40]],
+            &[[0.16, 0.56], [0.84, 0.50]],
+            &[[0.38, 0.66], [0.22, 0.84]],
+            &[[0.62, 0.66], [0.80, 0.84]],
+        ],
+        // 门：左点领起 + 左竖挺立 + 右横折钩圆转草化
+        '门' => &[
+            &[[0.28, 0.16], [0.36, 0.26]],
+            &[[0.24, 0.32], [0.24, 0.86]],
+            &[[0.44, 0.22], [0.78, 0.16], [0.76, 0.86], [0.62, 0.76]],
+        ],
         // 无：二横连带 + 撇 + 竖弯钩
         '无' => &[
             &[[0.26, 0.24], [0.72, 0.20], [0.20, 0.48], [0.80, 0.42]],
@@ -1784,27 +1820,6 @@ pub fn lookup_xingshu_allograph(ch: char) -> Option<Vec<Vec<[f32; 2]>>> {
             &[[0.50, 0.36], [0.50, 0.86], [0.40, 0.76]],
             &[[0.34, 0.62], [0.20, 0.78]],
             &[[0.64, 0.60], [0.80, 0.76]],
-        ],
-        // 墨：上部黑四点连波 + 下土流畅连笔
-        '墨' => &[
-            &[
-                [0.28, 0.16],
-                [0.72, 0.14],
-                [0.68, 0.40],
-                [0.32, 0.40],
-                [0.30, 0.18],
-            ],
-            &[[0.50, 0.18], [0.50, 0.54]],
-            &[[0.32, 0.48], [0.68, 0.46], [0.24, 0.56], [0.76, 0.54]],
-            &[[0.22, 0.64], [0.36, 0.68], [0.54, 0.64], [0.76, 0.68]],
-            &[
-                [0.30, 0.76],
-                [0.70, 0.74],
-                [0.50, 0.68],
-                [0.50, 0.86],
-                [0.20, 0.88],
-                [0.82, 0.86],
-            ],
         ],
         // 秋：禾旁流畅带火点捺
         '秋' => &[
@@ -3139,9 +3154,80 @@ pub fn apply_xingshu_topology(
     let mut fused_slots: Vec<u8> = Vec::with_capacity(n);
     let mut fused_bridges: Vec<Vec<[f32; 2]>> = Vec::with_capacity(n);
     let mut any_fused = false;
+
+    // V12.4 势块 1：识别末尾「灬」（四点底，如 煮/燕/照/然/热/墨/黑），在行书中将四点融为「一点带三波」连贯波势
+    let mut four_dots_tail_start: Option<usize> = None;
+    if n >= 5 {
+        let tail = &raw_strokes[n - 4..n];
+        let tail_kinds = &kinds[n - 4..n];
+        let all_short_bottom = tail.iter().enumerate().all(|(k, st)| {
+            if st.is_empty() {
+                return false;
+            }
+            let len = poly_len(st);
+            let avg_y: f32 = st.iter().map(|p| p[1]).sum::<f32>() / st.len() as f32;
+            let ok_kind = matches!(
+                tail_kinds.get(k).copied().unwrap_or(StrokeKind::Dian),
+                StrokeKind::Dian | StrokeKind::Pie | StrokeKind::Ti | StrokeKind::Na
+            );
+            ok_kind && len < 0.28 && avg_y > 0.66
+        });
+        if all_short_bottom {
+            let xs: Vec<f32> = tail
+                .iter()
+                .map(|st| st.iter().map(|p| p[0]).sum::<f32>() / st.len() as f32)
+                .collect();
+            if xs[0] < xs[1] && xs[1] < xs[2] && xs[2] < xs[3] && (xs[3] - xs[0]) > 0.30 {
+                four_dots_tail_start = Some(n - 4);
+            }
+        }
+    }
+
     let mut i = 0usize;
 
     while i < n {
+        if four_dots_tail_start == Some(i) {
+            // 第一点独立稳住左势，后三点顺势连波成行书「灬」势块
+            fused.push(raw_strokes[i].clone());
+            fused_slots.push(comp_slots.get(i).copied().unwrap_or(0));
+            fused_bridges.push(Vec::new());
+            let mut wave: Vec<[f32; 2]> = raw_strokes[i + 1].clone();
+            let mut w_bridges: Vec<[f32; 2]> = Vec::new();
+            for next_st in &raw_strokes[(i + 2)..(i + 4)] {
+                let prev_end = *wave.last().unwrap_or(&[0.5, 0.8]);
+                if next_st.is_empty() {
+                    continue;
+                }
+                let next_start = next_st[0];
+                let len_before = poly_len(&wave);
+                let mid = [
+                    ((prev_end[0] + next_start[0]) * 0.5).clamp(0.03, 0.97),
+                    ((prev_end[1] + next_start[1]) * 0.5 - 0.015).clamp(0.03, 0.97),
+                ];
+                wave.push(mid);
+                wave.push(next_start);
+                let len_after = poly_len(&wave);
+                w_bridges.push([len_before, len_after]);
+                if next_st.len() > 1 {
+                    wave.extend_from_slice(&next_st[1..]);
+                }
+            }
+            let total_wlen = poly_len(&wave).max(1e-4);
+            let u_ranges: Vec<[f32; 2]> = w_bridges
+                .into_iter()
+                .map(|[l0, l1]| {
+                    let u0 = (l0 / total_wlen).clamp(0.02, 0.96);
+                    let u1 = (l1 / total_wlen).clamp(u0 + 0.01, 0.98);
+                    [u0, u1]
+                })
+                .collect();
+            fused.push(chaikin_smooth(&wave, 1));
+            fused_slots.push(comp_slots.get(i + 1).copied().unwrap_or(0));
+            fused_bridges.push(u_ranges);
+            any_fused = true;
+            i += 4;
+            continue;
+        }
         let slot_i = comp_slots.get(i).copied().unwrap_or(0);
         let mut chain = raw_strokes[i].clone();
         let mut merged_count = 1usize;

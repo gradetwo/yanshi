@@ -5046,3 +5046,72 @@ fn v12_2_zhuanshu_carved_seal_traditional_chars_and_scroll_e2e() {
         "V12.2 carved Zhuanshu seal must fill both top and bottom cells richly: red={red_px}, top={top_carved}, bot={bot_carved}"
     );
 }
+
+#[test]
+fn v12_4_default_srgb_ink_color_and_horizontal_target_box_e2e() {
+    let (mut ws, doc_id) = setup_doc(512, 512, json!({"r": 246, "g": 240, "b": 226, "a": 255}));
+    let layer = call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "name": "callig_v124", "paper_type": "xuan_raw" }),
+    )
+    .expect("create_layer");
+    let lid = layer["layer_id"].as_str().unwrap().to_owned();
+
+    // auto_dip: false 下默认墨色应为真 sRGB 沉黑松烟墨 (#0E0C0A)，而非被 linear 误转的灰褐 (68,63,58)
+    let res = call_tool(
+        &mut ws,
+        &doc_id,
+        "write_calligraphy",
+        &json!({
+            "layer_id": lid,
+            "text": "墨",
+            "script": "xingshu",
+            "master": "wangduo",
+            "layout_mode": "single_char",
+            "target_box": [110.0, 120.0, 280.0, 280.0],
+            "char_size_px": 240.0,
+            "auto_dip": false,
+            "seed": 77
+        }),
+    )
+    .expect("write_calligraphy v12_4");
+    assert_eq!(res["ok"], true, "write_calligraphy failed: {res}");
+
+    let out_path = std::env::temp_dir().join("yanshi_v12_4_srgb_ink_e2e.png");
+    let exp = call_tool(
+        &mut ws,
+        &doc_id,
+        "export_png",
+        &json!({ "path": out_path.to_str().unwrap() }),
+    )
+    .expect("export_png");
+    assert_eq!(exp["ok"], true);
+    let bytes = std::fs::read(&out_path).unwrap();
+    let _ = std::fs::remove_file(&out_path);
+    let (w, h, rgba) = yanshi_render::png::decode_png(&bytes).unwrap();
+    let mut dark_lumas = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let o = ((y * w + x) * 4) as usize;
+            let (r, g, b) = (rgba[o] as f32, rgba[o + 1] as f32, rgba[o + 2] as f32);
+            let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+            if luma < 120.0 {
+                dark_lumas.push(luma);
+            }
+        }
+    }
+    assert!(
+        dark_lumas.len() > 2500,
+        "V12.4 macro '墨' should deposit substantial ink, got {} px",
+        dark_lumas.len()
+    );
+    dark_lumas.sort_by(|a, b| a.total_cmp(b));
+    let p25 = dark_lumas[dark_lumas.len() / 4];
+    assert!(
+        p25 < 34.0,
+        "V12.4 auto_dip=false default ink must be rich jet-black (p25 luma < 34), got {:.1}",
+        p25
+    );
+}

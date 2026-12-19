@@ -9125,3 +9125,89 @@ fn v12_3_sushi_flavor_density_balance_and_group_boundary_qiansi() {
         w_lu
     );
 }
+
+#[test]
+fn v12_4_multi_vertical_restraint_four_dots_wave_repeated_stem_and_target_box() {
+    // 1. 多竖呼吸克制 + 重字长竖收笔交替（年年）+ target_box 水平定位
+    let req = crate::hanzi_skeleton::PlanCalligraphyStrokesRequest {
+        text: "徘年年煮".into(),
+        script: "xingshu".into(),
+        master: Some("su_shi".into()),
+        practice_mode: None,
+        canvas_w: 1200.0,
+        canvas_h: 600.0,
+        layout_mode: Some("horizontal_ltr".into()),
+        format: None,
+        char_size_px: Some(110.0),
+        origin_x: None,
+        origin_y: None,
+        sample_step_px: Some(4.0),
+        seed: 124,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: Some(false),
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: Some([100.0, 360.0, 900.0, 180.0]),
+        enable_intra_char_qiansi: Some(true),
+        dip_every_n_chars: None,
+        include_airborne: false,
+        material_override: None,
+    };
+    let plan = crate::hanzi_skeleton::plan_calligraphy_strokes(&req);
+    assert_eq!(plan.characters.len(), 4);
+
+    // 1a. target_box 在 horizontal_ltr 下生效：字符中心纵坐标落在 [360, 540]
+    for ch in &plan.characters {
+        let cy = ch.box_rect[1] + ch.box_rect[3] * 0.5;
+        assert!(
+            (360.0..=540.0).contains(&cy),
+            "V12.4 horizontal_ltr target_box must place char '{}' inside y=[360,540], got cy={:.1}",
+            ch.char,
+            cy
+        );
+    }
+
+    // 1b. 「徘」含多条竖画，竖画粗细应受多竖呼吸克制（不得超过字号的 20%）
+    let pai = &plan.characters[0];
+    let max_shu_w = pai
+        .strokes
+        .iter()
+        .filter(|st| st.kind == crate::hanzi_skeleton::StrokeKind::Shu)
+        .map(|st| st.brush_size_px)
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_shu_w < 19.0,
+        "V12.4 multi-vertical restraint: '徘' max shu brush_size_px ({:.2}) must stay restrained (<19px)",
+        max_shu_w
+    );
+
+    // 1c. 重字「年年」末竖收笔交替（第 1 次 chufeng，第 2 次非 chufeng）
+    let nian1_shu = plan.characters[1]
+        .strokes
+        .iter()
+        .rev()
+        .find(|st| st.kind == crate::hanzi_skeleton::StrokeKind::Shu)
+        .expect("nian1 shu");
+    let nian2_shu = plan.characters[2]
+        .strokes
+        .iter()
+        .rev()
+        .find(|st| st.kind == crate::hanzi_skeleton::StrokeKind::Shu)
+        .expect("nian2 shu");
+    assert_eq!(nian1_shu.exit_style, "chufeng");
+    assert_ne!(
+        nian2_shu.exit_style, "chufeng",
+        "V12.4 repeated '年' should alternate vertical exit style"
+    );
+
+    // 1d. 「煮」四点底行书连波：apply_xingshu_topology 将 4 点底融为一点 + 三点连波（总笔数 < 原始 12 笔）
+    let zhu = &plan.characters[3];
+    assert!(
+        zhu.strokes.len() <= 10,
+        "V12.4 four-dots bottom wave fusion should reduce '煮' stroke count (<=10), got {}",
+        zhu.strokes.len()
+    );
+}
