@@ -177,6 +177,15 @@ pub struct FitPlateResult {
     pub outer_evaluations: usize,
     pub total_inner_iterations: usize,
     pub elapsed_ms: u64,
+    /// 拟合反推的主导毛笔刀口切角（度，0..180；无显著切锋时为 None）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fitted_nib_angle_deg: Option<f32>,
+    /// 拟合反推的平均笔锋扁平度（0.35..0.85；无显著切锋时为 None）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fitted_nib_ar: Option<f32>,
+    /// 拟合反推的侧锋倾倒笔画占比（0.0..1.0）
+    #[serde(default)]
+    pub side_brush_ratio: f32,
     pub characters: Vec<FittedCharResult>,
 }
 
@@ -1175,13 +1184,8 @@ fn render_single_stroke_patch(
     let ws = work_size as usize;
     world.layers.remove("fit");
     let paper_kind = XuanPaperKind::parse(&mat.paper_kind);
-    let evolve_steps = if mat.water_load < 0.42 {
-        0
-    } else if mat.water_load < 0.68 {
-        1
-    } else {
-        3
-    };
+    // 单笔局部物理精修以几何/切锋/宽窄形态为主，跳过慢速全瓦片流场演化（终校全图仍按完整 evolve_steps 验收）
+    let evolve_steps = 0usize;
     let pts: Vec<StrokeSamplePoint> = st
         .points
         .iter()
@@ -3071,6 +3075,87 @@ fn bend_stroke_midpoint_normal(
 /// 真实物理引擎单笔底图缓存精修（10x 提速）：
 /// 对误差最高的 Top-12 笔画，先缓存其余 N-1 根笔画的真实物理渲染底图，每次仅物理渲染当前 1 根笔画，
 /// 联合微调左右非对称半宽、端头延伸、中段弧度与亚像素平移，最后统一执行一次完整物理终渲。
+/// 基于 2×2 局部梯度结构张量（Structure Tensor）解析估计目标墨迹在指定控制点邻域的主边缘刀口切角（度，0..180）与各向异性相干度（0..1）。
+fn estimate_local_chisel_angle_deg(
+    target_ink: &[f32],
+    ws: usize,
+    pts: &[PlannedStrokePoint],
+    radius: i32,
+) -> Option<(f32, f32)> {
+    if ws < 5 || pts.is_empty() {
+        return None;
+    }
+    let mut j_xx = 0.0f64;
+    let mut j_yy = 0.0f64;
+    let mut j_xy = 0.0f64;
+    let mut weight_sum = 0.0f64;
+    let r2 = (radius * radius) as f64;
+    let max_i = (ws as i32) - 2;
+
+    for pt in pts {
+        let cx = pt.x.round() as i32;
+        let cy = pt.y.round() as i32;
+        let y0 = (cy - radius).max(1);
+        let y1 = (cy + radius).min(max_i);
+        let x0 = (cx - radius).max(1);
+        let x1 = (cx + radius).min(max_i);
+        for y in y0..=y1 {
+            let dy = (y - cy) as f64;
+            let row_u = (y as usize - 1) * ws;
+            let row_m = (y as usize) * ws;
+            let row_d = (y as usize + 1) * ws;
+            for x in x0..=x1 {
+                let dx = (x - cx) as f64;
+                let d2 = dx * dx + dy * dy;
+                if d2 > r2 {
+                    continue;
+                }
+                let xu = x as usize;
+                // 3×3 Sobel 梯度
+                let gx = (-target_ink[row_u + xu - 1] + target_ink[row_u + xu + 1]
+                    - 2.0 * target_ink[row_m + xu - 1]
+                    + 2.0 * target_ink[row_m + xu + 1]
+                    - target_ink[row_d + xu - 1]
+                    + target_ink[row_d + xu + 1]) as f64;
+                let gy = (-target_ink[row_u + xu - 1]
+                    - 2.0 * target_ink[row_u + xu]
+                    - target_ink[row_u + xu + 1]
+                    + target_ink[row_d + xu - 1]
+                    + 2.0 * target_ink[row_d + xu]
+                    + target_ink[row_d + xu + 1]) as f64;
+                let g2 = gx * gx + gy * gy;
+                if g2 < 1e-3 {
+                    continue;
+                }
+                let w = (-d2 / (r2 * 0.65).max(1.0)).exp();
+                j_xx += w * gx * gx;
+                j_yy += w * gy * gy;
+                j_xy += w * gx * gy;
+                weight_sum += w * g2;
+            }
+        }
+    }
+    if weight_sum < 0.05 {
+        return None;
+    }
+    let trace = j_xx + j_yy;
+    if trace < 1e-6 {
+        return None;
+    }
+    let diff = j_xx - j_yy;
+    let aniso = (diff * diff + 4.0 * j_xy * j_xy).sqrt();
+    let coherence = (aniso / trace).clamp(0.0, 1.0) as f32;
+    if coherence < 0.22 {
+        return None;
+    }
+    // 梯度主方向垂直于边缘切向，+90° 即为刀口切锋方向
+    let grad_rad = 0.5 * (2.0 * j_xy).atan2(diff);
+    let blade_deg = ((grad_rad + std::f64::consts::FRAC_PI_2)
+        .to_degrees()
+        .rem_euclid(180.0)) as f32;
+    Some((blade_deg, coherence))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn real_physics_topk_polish(
     strokes: &mut [PlannedStroke],
@@ -3308,12 +3393,31 @@ fn real_physics_topk_polish(
                 }
             }
         }
-        // 5) 毛笔刀口切角与扁平度（nib_ar / nib_angle_deg）+ 起收笔单端切锋零回退择优
+        // 5) 基于局部结构张量解析连续切角（0..180°）的毛笔刀口切锋 + 扁平度精调 + 笔杆侧倾 + 单端切锋零回退择优
         let mut whole_chisel_adopted = false;
-        for &(ar, ang) in &[(0.48f32, 45.0f32), (0.48, 135.0), (0.64, 35.0)] {
+        let mut adopted_ang = 45.0f32;
+        let mut body_angles: Vec<f32> = Vec::with_capacity(3);
+        if let Some((est_ang, _coh)) =
+            estimate_local_chisel_angle_deg(target_ink, ws, &strokes[si].points, 4)
+        {
+            body_angles.push(est_ang);
+            // 正交互补切角（处理横向/竖向边缘主梯度被笔身主导而端面与之近正交的情形）
+            body_angles.push((est_ang + 90.0).rem_euclid(180.0));
+        } else {
+            body_angles.push(45.0);
+            body_angles.push(135.0);
+        }
+        // 若解析角远离经典 45° 方笔角，补一个 45° 先验候选
+        if body_angles
+            .iter()
+            .all(|&a| ((a - 45.0).abs().min(180.0 - (a - 45.0).abs())) > 18.0)
+        {
+            body_angles.push(45.0);
+        }
+        for &ang in &body_angles {
             let mut cand = strokes[si].clone();
             for pt in &mut cand.points {
-                pt.nib_ar = Some(ar);
+                pt.nib_ar = Some(0.48);
                 pt.nib_angle_deg = Some(ang);
             }
             let (cl, cp) = eval_cand(&mut phys_world, &cand, &mut scratch_rgba);
@@ -3325,7 +3429,27 @@ fn real_physics_topk_polish(
                 base_loss = cl;
                 any_changed = true;
                 whole_chisel_adopted = true;
-                if gain > 2.5e-3 {
+                adopted_ang = ang;
+                if gain > 2.0e-3 {
+                    break;
+                }
+            }
+        }
+        // 仅对已采纳整笔切锋的笔画做 1D 扁平度精调（0.38 锐刀口 vs 0.64 柔扁锋）
+        if whole_chisel_adopted {
+            for &ar_try in &[0.38f32, 0.64f32] {
+                let mut cand = strokes[si].clone();
+                for pt in &mut cand.points {
+                    pt.nib_ar = Some(ar_try);
+                    pt.nib_angle_deg = Some(adopted_ang);
+                }
+                let (cl, cp) = eval_cand(&mut phys_world, &cand, &mut scratch_rgba);
+                *iters += 1;
+                if cl + 1.5e-4 < base_loss {
+                    strokes[si] = cand;
+                    patches[si] = cp;
+                    base_loss = cl;
+                    any_changed = true;
                     break;
                 }
             }
@@ -3358,30 +3482,30 @@ fn real_physics_topk_polish(
                 }
             }
         }
-        // 若整笔未采用固定切锋，再尝试起笔/收笔单端方折切锋（兼容行楷「方起圆收 / 藏锋起露锋收」）
+        // 5c) 若整笔未采用固定切锋，用端面梯度主方向直接反推起笔/收笔单端切锋（1 次/端，提速且连续角度）
         if !whole_chisel_adopted && strokes[si].points.len() >= 3 {
-            for &at_end in &[false, true] {
-                for &ang in &[45.0f32, 135.0f32] {
-                    let mut cand = strokes[si].clone();
-                    let n_pts = cand.points.len();
-                    let idxs: [usize; 2] = if at_end {
-                        [n_pts - 2, n_pts - 1]
-                    } else {
-                        [0, 1]
-                    };
-                    for idx in idxs {
-                        cand.points[idx].nib_ar = Some(0.45);
-                        cand.points[idx].nib_angle_deg = Some(ang);
-                    }
-                    let (cl, cp) = eval_cand(&mut phys_world, &cand, &mut scratch_rgba);
-                    *iters += 1;
-                    if cl + 1.5e-4 < base_loss {
-                        strokes[si] = cand;
-                        patches[si] = cp;
-                        base_loss = cl;
-                        any_changed = true;
-                        break;
-                    }
+            let n_pts = strokes[si].points.len();
+            for idxs in [[0usize, 1usize], [n_pts - 2, n_pts - 1]] {
+                let end_ang = estimate_local_chisel_angle_deg(
+                    target_ink,
+                    ws,
+                    &strokes[si].points[idxs[0]..=idxs[1]],
+                    4,
+                )
+                .map(|(a, _)| a)
+                .unwrap_or(45.0);
+                let mut cand = strokes[si].clone();
+                for idx in idxs {
+                    cand.points[idx].nib_ar = Some(0.44);
+                    cand.points[idx].nib_angle_deg = Some(end_ang);
+                }
+                let (cl, cp) = eval_cand(&mut phys_world, &cand, &mut scratch_rgba);
+                *iters += 1;
+                if cl + 1.5e-4 < base_loss {
+                    strokes[si] = cand;
+                    patches[si] = cp;
+                    base_loss = cl;
+                    any_changed = true;
                 }
             }
         }
@@ -3974,6 +4098,9 @@ pub fn fit_calligraphy_plate(
             outer_evaluations: 0,
             total_inner_iterations: 0,
             elapsed_ms: t0.elapsed().as_millis() as u64,
+            fitted_nib_angle_deg: None,
+            fitted_nib_ar: None,
+            side_brush_ratio: 0.0,
             characters: Vec::new(),
         };
     }
@@ -4055,10 +4182,20 @@ pub fn fit_calligraphy_plate(
     } else {
         [0.16, (max_water * 0.65).clamp(0.24, 0.48), max_water]
     };
+    let avg_cov: f32 = warm_chars
+        .iter()
+        .map(|c| c.stats.coverage_ratio)
+        .sum::<f32>()
+        / warm_chars.len() as f32;
+    let size_grid: [f32; 3] = if avg_cov < 0.11 {
+        [0.54f32, 0.74, 0.98]
+    } else {
+        [0.82f32, 1.02, 1.26]
+    };
     let mut outer_candidates: Vec<FittedMaterialParams> = Vec::new();
     for brush in ["maobi-langhao", "maobi-jianhao", "maobi-yanghao"] {
         for &water in &water_grid {
-            for &sz_scale in &[0.82f32, 1.02, 1.26] {
+            for &sz_scale in &size_grid {
                 outer_candidates.push(FittedMaterialParams {
                     brush_name: brush.into(),
                     paper_kind: "xuan_raw".into(),
@@ -4129,12 +4266,16 @@ pub fn fit_calligraphy_plate(
         .collect();
     outer_evaluations += scored_full.len();
 
-    let (mut best_outer_loss, mut best_mat) = scored_full
+    let (best_full_loss, full_best_mat) = scored_full
         .into_iter()
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .unwrap_or((f32::MAX, init_mat.clone()));
+    let mut best_mat = full_best_mat.clone();
 
-    // 粗尺度快速微调 water_load / size_scale（带反向跳过）
+    // 粗尺度快速微调 water_load / size_scale（同分辨率基线对齐 + 反向跳过）
+    let mut best_coarse_loss = eval_outer_coarse(&best_mat);
+    let mut coarse_changed = false;
+    outer_evaluations += 1;
     for &(step_w, step_s) in &[(0.12f32, 0.14f32), (0.05, 0.06)] {
         let mut imp_w = false;
         for &dw in &[step_w, -step_w] {
@@ -4145,9 +4286,10 @@ pub fn fit_calligraphy_plate(
             c.water_load = (c.water_load + dw).clamp(0.08, max_water);
             let l = eval_outer_coarse(&c);
             outer_evaluations += 1;
-            if l + 1e-4 < best_outer_loss {
-                best_outer_loss = l;
+            if l + 1e-4 < best_coarse_loss {
+                best_coarse_loss = l;
                 best_mat = c;
+                coarse_changed = true;
                 if dw > 0.0 {
                     imp_w = true;
                 }
@@ -4162,13 +4304,22 @@ pub fn fit_calligraphy_plate(
             c.size_scale = (c.size_scale + ds).clamp(0.45, 2.2);
             let l = eval_outer_coarse(&c);
             outer_evaluations += 1;
-            if l + 1e-4 < best_outer_loss {
-                best_outer_loss = l;
+            if l + 1e-4 < best_coarse_loss {
+                best_coarse_loss = l;
                 best_mat = c;
+                coarse_changed = true;
                 if ds > 0.0 {
                     imp_s = true;
                 }
             }
+        }
+    }
+    // 全分辨率零回退校验：若粗尺度微调在全分辨率下未带来净收益，则回退至全分辨率最优材料
+    if coarse_changed {
+        let refined_full_loss = eval_outer_full(&best_mat);
+        outer_evaluations += 1;
+        if refined_full_loss >= best_full_loss {
+            best_mat = full_best_mat;
         }
     }
 
@@ -4560,6 +4711,93 @@ pub fn fit_calligraphy_plate(
         dna.stroke_metrics.shu_weight = (avg_s / mean_w).clamp(0.65, 1.55);
     }
 
+    // 汇总拟合出的毛笔切角、扁平度与侧锋倾倒占比，回写至 MasterStyleDNA 与总报告
+    let mut total_fitted_strokes = 0usize;
+    let mut chisel_strokes = 0usize;
+    let mut entry_chisel_strokes = 0usize;
+    let mut side_tilt_strokes = 0usize;
+    let mut ang_sin2 = 0.0f64;
+    let mut ang_cos2 = 0.0f64;
+    let mut nib_ar_sum = 0.0f64;
+    let mut nib_ar_cnt = 0usize;
+    for fc in &fitted_chars {
+        for st in &fc.strokes {
+            total_fitted_strokes += 1;
+            let has_chisel = st
+                .points
+                .iter()
+                .any(|p| p.nib_ar.is_some_and(|a| a < 0.85) || p.nib_angle_deg.is_some());
+            if has_chisel {
+                chisel_strokes += 1;
+            }
+            if st
+                .points
+                .first()
+                .is_some_and(|p| p.nib_ar.is_some_and(|a| a < 0.70))
+            {
+                entry_chisel_strokes += 1;
+            }
+            if st.points.iter().any(|p| p.tilt_x.hypot(p.tilt_y) > 0.12) {
+                side_tilt_strokes += 1;
+            }
+            for pt in &st.points {
+                if let Some(ang) = pt.nib_angle_deg {
+                    let r2 = (ang as f64).to_radians() * 2.0;
+                    ang_sin2 += r2.sin();
+                    ang_cos2 += r2.cos();
+                }
+                if let Some(ar) = pt.nib_ar {
+                    if ar < 0.90 {
+                        nib_ar_sum += ar as f64;
+                        nib_ar_cnt += 1;
+                    }
+                }
+            }
+        }
+    }
+    let denom_st = total_fitted_strokes.max(1) as f32;
+    let chisel_ratio = chisel_strokes as f32 / denom_st;
+    let entry_chisel_ratio = entry_chisel_strokes as f32 / denom_st;
+    let side_brush_ratio = side_tilt_strokes as f32 / denom_st;
+    let fitted_nib_angle_deg = if (ang_sin2 * ang_sin2 + ang_cos2 * ang_cos2).sqrt() > 0.5 {
+        Some(
+            ((0.5 * ang_sin2.atan2(ang_cos2))
+                .to_degrees()
+                .rem_euclid(180.0)) as f32,
+        )
+    } else {
+        None
+    };
+    let fitted_nib_ar = if nib_ar_cnt > 0 {
+        Some((nib_ar_sum / nib_ar_cnt as f64) as f32)
+    } else {
+        None
+    };
+    if side_brush_ratio >= 0.35 {
+        dna.brushwork.default_edge = "cefeng".into();
+    }
+    if chisel_ratio >= 0.35 && fitted_nib_ar.is_some_and(|a| a < 0.62) {
+        dna.brushwork.corner_style = "square_chisel".into();
+        if entry_chisel_ratio >= 0.30 {
+            dna.brushwork.default_entry = "lufeng".into();
+        }
+    }
+    if let Some(ang) = fitted_nib_angle_deg {
+        let ar_val = fitted_nib_ar.unwrap_or(0.50);
+        dna.style_brief.push(format!(
+            "拟合笔锋主切角 {:.0}°（扁平度 {:.2}，方切占比 {:.0}%，侧锋占比 {:.0}%）",
+            ang,
+            ar_val,
+            chisel_ratio * 100.0,
+            side_brush_ratio * 100.0
+        ));
+    } else if side_brush_ratio >= 0.15 {
+        dna.style_brief.push(format!(
+            "拟合侧锋倾倒笔画占比 {:.0}%（以圆锋侧行为主）",
+            side_brush_ratio * 100.0
+        ));
+    }
+
     let extracted_material_rig = MaterialRig {
         brush_name: best_mat.brush_name.clone(),
         paper_kind: best_mat.paper_kind.clone(),
@@ -4613,6 +4851,9 @@ pub fn fit_calligraphy_plate(
         outer_evaluations,
         total_inner_iterations,
         elapsed_ms: t0.elapsed().as_millis() as u64,
+        fitted_nib_angle_deg,
+        fitted_nib_ar,
+        side_brush_ratio,
         characters: fitted_chars,
     }
 }

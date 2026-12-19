@@ -10880,3 +10880,86 @@ fn prd_xieyi_non_bamboo_curved_skeletons() {
         "rock cun strokes should set side_ink_min_ratio=0.28"
     );
 }
+
+#[test]
+fn callig_fit_brush_angle_telemetry_and_dna_feedback() {
+    use crate::callig_fit::{fit_calligraphy_plate, FitCalligraphyConfig};
+    use crate::hanzi_skeleton::{plan_calligraphy_strokes, PlanCalligraphyStrokesRequest};
+
+    let w = 160usize;
+    let h = 160usize;
+    let plan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "清".into(),
+        script: "kaishu".into(),
+        master: Some("yanti".into()),
+        canvas_w: w as f32,
+        canvas_h: h as f32,
+        layout_mode: Some("single_char".into()),
+        char_size_px: Some(w as f32 * 0.72),
+        ..PlanCalligraphyStrokesRequest::default()
+    });
+    let mut ink = vec![0.0f32; w * h];
+    for ch_p in &plan.characters {
+        for st in &ch_p.strokes {
+            for i in 1..st.points.len() {
+                let p0 = &st.points[i - 1];
+                let p1 = &st.points[i];
+                let steps = (((p1.x - p0.x).hypot(p1.y - p0.y) * 2.0).ceil() as usize).max(1);
+                for s in 0..=steps {
+                    let t = s as f32 / steps as f32;
+                    let x = p0.x + (p1.x - p0.x) * t;
+                    let y = p0.y + (p1.y - p0.y) * t;
+                    let rad = (2.4f32 + (p0.pressure + (p1.pressure - p0.pressure) * t) * 4.2)
+                        .clamp(1.8, 7.5);
+                    let x0 = (x - rad - 1.0).floor().max(0.0) as usize;
+                    let x1 = (x + rad + 1.0).ceil().min((w - 1) as f32) as usize;
+                    let y0 = (y - rad - 1.0).floor().max(0.0) as usize;
+                    let y1 = (y + rad + 1.0).ceil().min((h - 1) as f32) as usize;
+                    for yy in y0..=y1 {
+                        for xx in x0..=x1 {
+                            let d = (xx as f32 - x).hypot(yy as f32 - y);
+                            let v = ((rad + 0.6 - d) / 1.2).clamp(0.0, 1.0);
+                            let idx = yy * w + xx;
+                            if v > ink[idx] {
+                                ink[idx] = v;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut rgba = vec![255u8; w * h * 4];
+    for i in 0..(w * h) {
+        let c = (242.0 * (1.0 - ink[i]) + 18.0 * ink[i]).clamp(0.0, 255.0) as u8;
+        rgba[i * 4] = c;
+        rgba[i * 4 + 1] = c;
+        rgba[i * 4 + 2] = c;
+        rgba[i * 4 + 3] = 255;
+    }
+
+    let cfg = FitCalligraphyConfig {
+        script: "kaishu".into(),
+        master_hint: Some("yanti".into()),
+        layout_mode: "single_char".into(),
+        work_size_px: 96,
+        ..Default::default()
+    };
+    let res = fit_calligraphy_plate(&rgba, w as u32, h as u32, "清", &cfg);
+    assert!(
+        res.mean_final_iou > 0.72,
+        "expected strong IoU on synthetic plate, got {}",
+        res.mean_final_iou
+    );
+    assert!(
+        (0.0..=1.0).contains(&res.side_brush_ratio),
+        "side_brush_ratio must be in [0, 1], got {}",
+        res.side_brush_ratio
+    );
+    if let Some(ang) = res.fitted_nib_angle_deg {
+        assert!((0.0..180.0).contains(&ang), "invalid angle {}", ang);
+    }
+    if let Some(ar) = res.fitted_nib_ar {
+        assert!((0.25..=1.0).contains(&ar), "invalid nib_ar {}", ar);
+    }
+}
