@@ -252,6 +252,10 @@ pub struct StrokeSamplePoint {
     pub z: Option<f32>,
     /// V6.1 笔杆自转/捻管角（度，可选）：与 `(x, y, z, tilt_x, tilt_y)` 构成完整 6-DoF 毛笔姿态，驱动捻管调锋。
     pub roll_deg: Option<f32>,
+    /// 逐点扁平度短/长轴比（0.25..=1.0，可选）：支持一笔之内从侧锋卧扫平滑提按转为中锋锐线。
+    pub nib_ar: Option<f32>,
+    /// 逐点侧倾角（度，可选）：叠加在当前行笔方位角上，控制扁锋刀口朝向。
+    pub tilt_angle_deg: Option<f32>,
 }
 
 impl StrokeSamplePoint {
@@ -286,6 +290,8 @@ impl Default for StrokeSamplePoint {
             dwell_ms: None,
             z: None,
             roll_deg: None,
+            nib_ar: None,
+            tilt_angle_deg: None,
         }
     }
 }
@@ -807,6 +813,8 @@ pub struct BristleRasterConfig {
     pub speed_curve: Option<StrokeCurve>,
     /// V12.0 P0-1：侧锋卧笔「一笔分阴阳」横向浓淡调墨强度（0.0..=1.0，默认 0.0）。
     pub side_ink_gradient: f32,
+    /// 侧锋淡墨侧最低保底比例（0.0..=0.85，默认 0.28）：避免淡侧归零至纸白导致湿接笔触间出现白缝。
+    pub side_ink_min_ratio: f32,
     /// V12.0 P0-1：侧锋笔锋朝向（`Auto` / `Left` / `Right`），决定浓墨锋侧与清水羽化根侧。
     pub tip_side: TipSide,
     /// 干湿边缘锐化与生宣纸纹截断强度（0.0..=1.0，默认 0.0；>0 时消除浓墨外缘灰雾晕并强化宣纸纤维咬边）。
@@ -918,6 +926,8 @@ pub fn resample_elastic_spline(
                 dwell_ms: lerp_opt(a.dwell_ms, b.dwell_ms, t),
                 z: lerp_opt(a.z, b.z, t),
                 roll_deg: lerp_opt(a.roll_deg, b.roll_deg, t),
+                nib_ar: lerp_opt(a.nib_ar, b.nib_ar, t),
+                tilt_angle_deg: lerp_opt(a.tilt_angle_deg, b.tilt_angle_deg, t),
             });
         }
     }
@@ -1152,6 +1162,8 @@ pub fn rasterize_stroke_buffer(
                         dwell_ms: lerp_opt(cur.dwell_ms, prev.dwell_ms, u1),
                         z: lerp_opt(cur.z, prev.z, u1),
                         roll_deg: lerp_opt(cur.roll_deg, prev.roll_deg, u1),
+                        nib_ar: lerp_opt(cur.nib_ar, prev.nib_ar, u1),
+                        tilt_angle_deg: lerp_opt(cur.tilt_angle_deg, prev.tilt_angle_deg, u1),
                     };
                     let p_out = StrokeSamplePoint {
                         x: cur.x + v2x * u2,
@@ -1168,6 +1180,8 @@ pub fn rasterize_stroke_buffer(
                         dwell_ms: lerp_opt(cur.dwell_ms, next.dwell_ms, u2),
                         z: lerp_opt(cur.z, next.z, u2),
                         roll_deg: lerp_opt(cur.roll_deg, next.roll_deg, u2),
+                        nib_ar: lerp_opt(cur.nib_ar, next.nib_ar, u2),
+                        tilt_angle_deg: lerp_opt(cur.tilt_angle_deg, next.tilt_angle_deg, u2),
                     };
                     for k in 0..=6 {
                         let t = k as f32 / 6.0;
@@ -1190,6 +1204,8 @@ pub fn rasterize_stroke_buffer(
                             dwell_ms: lerp_opt(p_in.dwell_ms, p_out.dwell_ms, t),
                             z: lerp_opt(p_in.z, p_out.z, t),
                             roll_deg: lerp_opt(p_in.roll_deg, p_out.roll_deg, t),
+                            nib_ar: lerp_opt(p_in.nib_ar, p_out.nib_ar, t),
+                            tilt_angle_deg: lerp_opt(p_in.tilt_angle_deg, p_out.tilt_angle_deg, t),
                         });
                     }
                     continue;
@@ -1723,6 +1739,9 @@ pub fn rasterize_stroke_buffer(
             st.prev_roll_deg = Some(roll);
             twist += roll.to_radians();
         }
+        if let Some(ta) = pt.tilt_angle_deg {
+            twist += ta.to_radians();
+        }
         st.twist_rad = twist;
 
         let eff_drain_len = step_len
@@ -1880,8 +1899,9 @@ pub fn rasterize_stroke_buffer(
             (ux, uy)
         };
         let (vx, vy) = (-uy, ux);
-        let (mut r_major, r_perp) = if eff_nib_angle.is_some() || nib_ar_cfg < 0.99 {
-            let eff_ar = if nib_ar_cfg < 0.99 { nib_ar_cfg } else { 0.42 };
+        let eff_nib_ar = pt.nib_ar.map(|v| v.clamp(0.25, 1.0)).unwrap_or(nib_ar_cfg);
+        let (mut r_major, r_perp) = if eff_nib_angle.is_some() || eff_nib_ar < 0.99 {
+            let eff_ar = if eff_nib_ar < 0.99 { eff_nib_ar } else { 0.42 };
             let blade_r = w_contact.max(0.55);
             (blade_r, (blade_r * eff_ar).max(0.55))
         } else if qiefeng_blend > 0.05 {
@@ -1999,7 +2019,7 @@ pub fn rasterize_stroke_buffer(
             .max(callig_square_boost)
             .max(st.corner_chisel * 0.90)
             .clamp(0.0, 1.0);
-        let is_chisel = eff_nib_angle.is_some() || nib_ar_cfg < 0.99 || qiefeng_blend > 0.25;
+        let is_chisel = eff_nib_angle.is_some() || eff_nib_ar < 0.99 || qiefeng_blend > 0.25;
         let is_hairline = w_contact < 1.35;
         // V12.0 P0-1：侧锋卧笔「一笔分阴阳」强度与锋侧锁边联动
         let side_grad = if cfg.tip_side == TipSide::BothEdges {
@@ -2885,8 +2905,9 @@ pub fn rasterize_stroke_buffer(
                             * side_grad
                             * (1.0 - smoothstep(0.0, 0.85, side_t))
                             * 0.72;
+                    let min_ratio = cfg.side_ink_min_ratio.clamp(0.0, 0.85);
                     let root_target =
-                        eff_belly_ink.min(tip_ink * (1.0 - 0.90 * side_grad).max(0.04));
+                        eff_belly_ink.min(tip_ink * (1.0 - 0.90 * side_grad).max(min_ratio));
                     let root_ink = eff_belly_ink + (root_target - eff_belly_ink) * side_grad;
                     ((tip_boost + (root_ink - tip_boost) * lateral_mix) * tip_dil_restore)
                         .clamp(0.02, 1.45)
@@ -3113,6 +3134,8 @@ pub fn rasterize_stroke_buffer(
                     dwell_ms: lerp_opt(a.dwell_ms, b.dwell_ms, t),
                     z: lerp_opt(a.z, b.z, t),
                     roll_deg: lerp_opt(a.roll_deg, b.roll_deg, t),
+                    nib_ar: lerp_opt(a.nib_ar, b.nib_ar, t),
+                    tilt_angle_deg: lerp_opt(a.tilt_angle_deg, b.tilt_angle_deg, t),
                 };
                 let tc = if s == 0 { turn_cos } else { 1.0 };
                 let pdir = if s == 0 { prev_dir } else { cur_dir };

@@ -1118,8 +1118,11 @@ impl LayerXuanState {
                         if self.ink_floor_luma > 1e-4 {
                             let lum = 0.299 * dr + 0.587 * dg + 0.114 * db;
                             let chroma = dr.max(dg).max(db) - dr.min(dg).min(db);
-                            // 仅对中性深墨启用丝绒炭黑呼吸底限，叠加微弱宣纸纸峰微粒，避免多遍叠墨死黑无层次
-                            if chroma < 0.08 && lum < self.ink_floor_luma * 1.45 {
+                            // 图层级渐近软膝墨底限幅（asymptotic layer_ink_floor_luma）：多遍叠墨无限趋近 floor_eff，
+                            // 严格保持在 ink_floor_luma ± 0.02 内，同时用指数压缩保留干湿笔触层次与宣纸微粒。
+                            let floor_base = self.ink_floor_luma.clamp(0.0, 0.45);
+                            let knee = (floor_base + 0.16).min(0.95);
+                            if chroma < 0.08 && lum < knee {
                                 let grain = fast_grid_noise(
                                     px as i32,
                                     py as i32,
@@ -1127,14 +1130,18 @@ impl LayerXuanState {
                                     2,
                                     self.seed ^ 0x51A7_9C3B,
                                 );
-                                let floor_eff = self.ink_floor_luma * (0.94 + 0.16 * grain);
-                                let knee = floor_eff * 1.45;
-                                let lifted = if lum < knee {
-                                    let t = ((knee - lum) / knee.max(1e-4)).clamp(0.0, 1.0);
-                                    let smooth_t = t * t * (3.0 - 2.0 * t);
-                                    lum.max(floor_eff) * smooth_t + lum * (1.0 - smooth_t)
+                                let floor_eff =
+                                    (floor_base + (grain - 0.5) * 0.018).clamp(0.0, 0.92);
+                                let span = (knee - floor_eff).max(1e-4);
+                                let lifted = if lum <= floor_eff {
+                                    let depth = ((floor_eff - lum) / span).clamp(0.0, 6.0);
+                                    let residual = span * 0.12 * libm::expf(-depth * 2.2);
+                                    (floor_eff + residual).min(knee)
                                 } else {
-                                    lum
+                                    let u = ((knee - lum) / span).clamp(0.0, 1.0);
+                                    let soft = 1.0 - libm::expf(-u * 1.85);
+                                    let norm = 1.0 - libm::expf(-1.85);
+                                    knee - span * (soft / norm) * 0.88
                                 };
                                 let lift = (lifted - lum).max(0.0);
                                 dr = (dr + lift).min(1.0);

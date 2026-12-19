@@ -346,6 +346,16 @@ pub(super) fn parse_stroke_sample_points(args: &Value) -> Vec<StrokeSamplePoint>
                 .or_else(|| obj.get("roll"))
                 .and_then(Value::as_f64)
                 .map(|v| v as f32);
+            let nib_ar = obj
+                .get("nib_ar")
+                .or_else(|| obj.get("nib_aspect_ratio"))
+                .and_then(Value::as_f64)
+                .map(|v| (v as f32).clamp(0.25, 1.0));
+            let tilt_angle_deg = obj
+                .get("tilt_angle_deg")
+                .or_else(|| obj.get("tilt_angle"))
+                .and_then(Value::as_f64)
+                .map(|v| v as f32);
             out.push(StrokeSamplePoint {
                 x,
                 y,
@@ -361,6 +371,8 @@ pub(super) fn parse_stroke_sample_points(args: &Value) -> Vec<StrokeSamplePoint>
                 dwell_ms,
                 z,
                 roll_deg,
+                nib_ar,
+                tilt_angle_deg,
             });
         }
     }
@@ -1312,6 +1324,16 @@ fn execute_v4_physics_stroke_inner(
         .and_then(Value::as_f64)
         .unwrap_or(0.0)
         .clamp(0.0, 1.0) as f32;
+    let side_ink_min_ratio = args
+        .get("side_ink_min_ratio")
+        .or_else(|| {
+            args.get("ink_load")
+                .and_then(|v| v.get("side_ink_min_ratio"))
+        })
+        .or_else(|| wet_obj.and_then(|o| o.get("side_ink_min_ratio")))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.28)
+        .clamp(0.0, 0.85) as f32;
     let tip_side = TipSide::parse(
         args.get("tip_side")
             .or_else(|| args.get("ink_load").and_then(|v| v.get("tip_side")))
@@ -1420,6 +1442,7 @@ fn execute_v4_physics_stroke_inner(
         pressure_curve,
         speed_curve,
         side_ink_gradient,
+        side_ink_min_ratio,
         tip_side,
         dry_edge_crispness,
         ink_floor_luma,
@@ -3417,6 +3440,11 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .and_then(Value::as_str)
         .unwrap_or("calligraphy_v7");
     // V12.4 修复默认偏暖松烟墨：直接传 sRGB "#0E0C0A"（真 sRGB 14,12,10），避免浮点数组被按 linear 转 sRGB 变成灰褐 (68,63,58)
+    let explicit_ink_color = args
+        .get("ink_color")
+        .or_else(|| args.get("color"))
+        .is_some();
+    let explicit_opacity = args.get("opacity").is_some();
     let color = args
         .get("ink_color")
         .or_else(|| args.get("color"))
@@ -3521,10 +3549,22 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .and_then(Value::as_f64)
         .map(|v| (v as f32).clamp(0.0, 1.0))
         .unwrap_or(plan.material.water_load);
-    let dip_tip_ink =
-        ((plan.material.tip_ink + 0.06).clamp(0.92, 1.0) * callig_opacity).clamp(0.08, 1.0);
-    let dip_belly_ink =
-        ((plan.material.belly_ink + 0.26).clamp(0.86, 0.98) * callig_opacity).clamp(0.06, 0.98);
+    let has_explicit_ink_cap =
+        explicit_ink_color || explicit_opacity || callig_ink_floor_luma.is_some_and(|v| v > 1e-4);
+    let dip_tip_ink = if has_explicit_ink_cap {
+        (plan.material.tip_ink.clamp(0.35, 1.0) * callig_opacity)
+            .min(callig_opacity)
+            .clamp(0.05, 1.0)
+    } else {
+        ((plan.material.tip_ink + 0.06).clamp(0.92, 1.0) * callig_opacity).clamp(0.08, 1.0)
+    };
+    let dip_belly_ink = if has_explicit_ink_cap {
+        (plan.material.belly_ink.clamp(0.30, 0.98) * callig_opacity)
+            .min(callig_opacity)
+            .clamp(0.05, 0.98)
+    } else {
+        ((plan.material.belly_ink + 0.26).clamp(0.86, 0.98) * callig_opacity).clamp(0.06, 0.98)
+    };
     // V7.5 P0-1 & P2-3：高续航蓄墨池（4.5 / 0.14）+ 书体墨底保护（楷隶篆 0.55 / 行草 0.38）
     let callig_reservoir_capacity = args
         .get("reservoir_capacity")
@@ -3541,10 +3581,15 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .and_then(Value::as_f64)
         .map(|v| (v as f32).clamp(0.0, 0.85))
         .unwrap_or_else(|| {
-            if matches!(plan.script.as_str(), "kaishu" | "lishu" | "zhuanshu") {
+            let base = if matches!(plan.script.as_str(), "kaishu" | "lishu" | "zhuanshu") {
                 0.55
             } else {
                 0.38
+            };
+            if has_explicit_ink_cap {
+                (base * callig_opacity).min(callig_opacity)
+            } else {
+                base
             }
         });
     let dip_stroke_budget: usize = if let Some(n) = dip_every_n_chars.filter(|&v| v >= 1) {
@@ -3819,6 +3864,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         "reservoir_capacity": callig_reservoir_capacity,
                         "depletion_scale": callig_depletion_scale,
                         "ink_floor": callig_ink_floor,
+                        "ink_floor_luma": callig_ink_floor_luma.unwrap_or(0.0),
                         "paper_type": paper_kind,
                         "blend_mode": "ink_wet_merge",
                         "wet_overlap_ceiling": 0.96,

@@ -1007,6 +1007,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("qiansi_connect", Boolean, false, "V6.0 行草自动游丝牵丝（承接上一笔末端自动生成细劲弧线映带）"),
             param!("speed_curve", Any, false, "V6.0 整笔速度变化曲线（命名预设如 slow_fast_slow / fast_flick / hesitant_heavy 或控制点数组）"),
             param!("side_ink_gradient", Number, false, "V12.0 侧锋卧笔「一笔分阴阳」横向浓淡调墨强度（0.0..1.0，锋侧沉黑利落→笔肚润灰→根侧清水羽化）"),
+            param!("side_ink_min_ratio", Number, false, "侧锋淡墨侧最低保底比例（0.0..0.85，默认 0.28）：避免淡侧归零至纸白导致湿接笔触间出现白缝"),
             param!("tip_side", String, false, "侧锋卧笔笔锋朝向：auto | left | right | both_edges（both_edges 双边浓、中心淡，一笔成型立体竹竿/树干）"),
             param!("dry_edge_crispness", Number, false, "干湿边缘锐化与生宣纸纹截断强度（0.0..1.0，消除浓墨写意外缘数码灰雾晕并强化宣纸咬边）"),
             param!("ink_floor_luma", Number, false, "画布级柔和炭黑呼吸底限（0.0..0.45，如 0.11≈RGB 28；多遍叠墨时保留丝绒炭黑与宣纸微粒，防止塌陷为死黑）"),

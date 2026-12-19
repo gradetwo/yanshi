@@ -619,9 +619,11 @@ fn plan_orchid(
                 "dry_edge_crispness": 0.55,
                 "wet_ink": { "water": 0.44, "evolve_steps": 0 },
                 "points": [
-                    pt(root_x + rng.range(-6.0, 6.0), root_y, 0.80),
-                    pt(root_x + (reach_x - root_x) * 0.45, peak_y, 0.92),
-                    pt(reach_x, tip_y, 0.14)
+                    pt(root_x + rng.range(-6.0, 6.0), root_y, 0.72),
+                    pt(root_x + (reach_x - root_x) * 0.24, root_y + (peak_y - root_y) * 0.62, 0.90),
+                    pt(root_x + (reach_x - root_x) * 0.52, peak_y, 0.68),
+                    pt(root_x + (reach_x - root_x) * 0.78, peak_y + (tip_y - peak_y) * 0.42, 0.42),
+                    pt(reach_x, tip_y, 0.12)
                 ]
             }),
         );
@@ -671,12 +673,13 @@ fn plan_shrimp(
         );
     }
 
-    // 2) 虾身五节（相邻湿笔带 water_backrun_strength 自动留细透水线）
+    // 2) 虾身五节（保留 side_ink_gradient=0.22 立体透光与 side_ink_min_ratio=0.28 防白缝）
     for si in 0..5 {
         let t = si as f32 / 4.0;
         let sx = head_x + bw * (0.24 + t * 0.32);
         let sy = head_y + bh * (0.09 + t * 0.26 + t * t * 0.08);
         let sw = (body_w * (0.76 - t * 0.34)).max(8.0);
+        let seg_opacity = r1(0.76 - t * 0.12);
         push_stroke(
             out,
             "ran",
@@ -686,7 +689,9 @@ fn plan_shrimp(
                 "brush": "yanghao",
                 "size": r1(sw),
                 "color": "#343230",
-                "opacity": 0.72,
+                "opacity": seg_opacity,
+                "side_ink_gradient": 0.22,
+                "side_ink_min_ratio": 0.28,
                 "longitudinal_ink_gradient": 0.42,
                 "water_backrun_strength": 0.72,
                 "wet_ink": { "water": 0.62, "evolve_steps": 1 },

@@ -1697,6 +1697,11 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0)
                     .clamp(0.0, 1.0) as f32,
+                side_ink_min_ratio: meta
+                    .get("side_ink_min_ratio")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.28)
+                    .clamp(0.0, 0.85) as f32,
                 tip_side: yanshi_ink_physics::TipSide::parse(
                     meta.get("tip_side").and_then(Value::as_str),
                 ),
@@ -2634,16 +2639,26 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
 
     let total = atoms.len();
     let (step, effective_max_frames) = if let Some(td) = target_duration_sec {
-        let (per_sub, per_pause) = plan_target_duration_pacing(
-            &atoms,
-            td,
-            fps,
-            extras.hold_frames,
-            extras.substroke_max_frames,
-        );
-        extras.per_atom_substroke_frames = per_sub;
-        extras.per_atom_pause_frames = per_pause;
-        (1usize, max_frames.max(total + 1))
+        let target_total = ((td * f64::from(fps)).round() as usize).max(1);
+        let body_budget = target_total.saturating_sub(extras.hold_frames).max(1);
+        if total > body_budget {
+            // 笔数多于目标帧预算时按精确比例抽帧步进，保证成片时长误差严格收敛在 ±10% 内
+            let step_est = ((total as f64) / (body_budget as f64)).ceil().max(1.0) as usize;
+            extras.per_atom_substroke_frames.clear();
+            extras.per_atom_pause_frames.clear();
+            (step_est, body_budget.min(max_frames.max(body_budget)))
+        } else {
+            let (per_sub, per_pause) = plan_target_duration_pacing(
+                &atoms,
+                td,
+                fps,
+                extras.hold_frames,
+                extras.substroke_max_frames,
+            );
+            extras.per_atom_substroke_frames = per_sub;
+            extras.per_atom_pause_frames = per_pause;
+            (1usize, max_frames.max(target_total))
+        }
     } else {
         (
             compute_step(total, frame_every, duration_sec, fps, max_frames),

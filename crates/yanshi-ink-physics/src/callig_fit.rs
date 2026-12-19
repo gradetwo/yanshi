@@ -648,8 +648,26 @@ pub fn segment_plate_characters(
             let y_thresh = (max_y_proj * 0.07).max(0.8);
             let raw_rows = find_1d_spans(&y_proj, y_thresh, 4);
             let mut rows = merge_close_spans(&raw_rows, ((cx1 - cx0) / 8).max(2));
-            if cols.len() == 1 && expected_chars > 0 && rows.len() > expected_chars {
-                rows = merge_spans_to_target(rows, expected_chars);
+            if cols.len() == 1 && expected_chars > 0 {
+                if rows.len() > expected_chars {
+                    rows = merge_spans_to_target(rows, expected_chars);
+                }
+                let total_h: usize = rows.iter().map(|&(a, b)| b.saturating_sub(a)).sum();
+                let mean_h = if rows.is_empty() {
+                    0.0
+                } else {
+                    total_h as f32 / rows.len() as f32
+                };
+                let has_tiny_box = rows
+                    .iter()
+                    .any(|&(a, b)| (b.saturating_sub(a) as f32) < mean_h * 0.15);
+                let col_w = (cx1 - cx0).max(4);
+                let has_merged_box = rows
+                    .iter()
+                    .any(|&(a, b)| (b.saturating_sub(a) as f32) > col_w as f32 * 1.45);
+                if rows.len() != expected_chars || has_tiny_box || has_merged_box {
+                    rows = split_column_dp(&y_proj, gy0, gy1, expected_chars, col_w);
+                }
             }
             for (ri, &(ry0, ry1)) in rows.iter().enumerate() {
                 let mut lx0 = cx1;
@@ -674,6 +692,100 @@ pub fn segment_plate_characters(
         boxes.push(pad_box(gx0, gy0, gx1, gy1, 0, 0));
     }
     boxes
+}
+
+/// 纵列紧连字动态规划切分器：在列投影 `y_proj` 上寻找 `k` 段接近字宽正方纵横比且切缝墨量最低的分割点。
+fn split_column_dp(
+    y_proj: &[f32],
+    y0: usize,
+    y1: usize,
+    k: usize,
+    col_w: usize,
+) -> Vec<(usize, usize)> {
+    let span_h = y1.saturating_sub(y0);
+    if k == 0 || span_h == 0 {
+        return Vec::new();
+    }
+    if k == 1 || span_h < k * 4 {
+        let mut out = Vec::with_capacity(k);
+        for i in 0..k {
+            let a = y0 + (span_h * i) / k;
+            let b = y0 + (span_h * (i + 1)) / k;
+            if b > a {
+                out.push((a, b));
+            }
+        }
+        return out;
+    }
+
+    let max_ink = y_proj[y0..y1]
+        .iter()
+        .copied()
+        .fold(0.0f32, f32::max)
+        .max(1.0);
+    let ideal_h = (span_h as f32 / k as f32).max(col_w as f32 * 0.65);
+    let min_h = ((span_h as f32 / k as f32) * 0.55).round().max(4.0) as usize;
+    let max_h = ((span_h as f32 / k as f32) * 1.65)
+        .round()
+        .max(min_h as f32 + 2.0) as usize;
+
+    // dp[c][y] = 将 [y0..y) 切成 c 个字框的最小代价
+    let mut dp = vec![vec![f32::INFINITY; span_h + 1]; k + 1];
+    let mut prev = vec![vec![0usize; span_h + 1]; k + 1];
+    dp[0][0] = 0.0;
+
+    for c in 1..=k {
+        for cur in (c * min_h)..=span_h {
+            let lo = cur.saturating_sub(max_h).max((c - 1) * min_h);
+            let hi = cur.saturating_sub(min_h);
+            if lo > hi {
+                continue;
+            }
+            let cut_ink = if cur < span_h {
+                // 3px 平滑切缝墨量
+                let gy = y0 + cur;
+                let s0 = gy.saturating_sub(1);
+                let s1 = (gy + 2).min(y_proj.len());
+                let mut sum = 0.0f32;
+                let mut cnt = 0usize;
+                for &v in &y_proj[s0..s1] {
+                    sum += v;
+                    cnt += 1;
+                }
+                (sum / cnt.max(1) as f32) / max_ink
+            } else {
+                0.0
+            };
+            for st in lo..=hi {
+                let base = dp[c - 1][st];
+                if !base.is_finite() {
+                    continue;
+                }
+                let bh = (cur - st) as f32;
+                let ratio_err = (bh - ideal_h) / ideal_h;
+                let cost = base + cut_ink * 1.35 + ratio_err * ratio_err * 2.20;
+                if cost < dp[c][cur] {
+                    dp[c][cur] = cost;
+                    prev[c][cur] = st;
+                }
+            }
+        }
+    }
+
+    if !dp[k][span_h].is_finite() {
+        return (0..k)
+            .map(|i| (y0 + (span_h * i) / k, y0 + (span_h * (i + 1)) / k))
+            .collect();
+    }
+    let mut cuts = Vec::with_capacity(k);
+    let mut cur = span_h;
+    for c in (1..=k).rev() {
+        let st = prev[c][cur];
+        cuts.push((y0 + st, y0 + cur));
+        cur = st;
+    }
+    cuts.reverse();
+    cuts
 }
 
 /// 单字级连通域去噪：移除字框边界入侵的邻字残笔、碑拓孤立石花碎斑及极微小噪点（保留正常点画）。
@@ -950,6 +1062,8 @@ fn render_strokes_to_ink_map_ex(
                 dwell_ms: Some(p.dwell_ms),
                 z: None,
                 roll_deg: Some(p.roll_deg),
+                nib_ar: None,
+                tilt_angle_deg: None,
             })
             .collect();
         let req = InkStrokeRequest {

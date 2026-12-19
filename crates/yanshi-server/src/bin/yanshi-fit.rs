@@ -244,6 +244,8 @@ fn synthesize_ground_truth_plate(cli: &CliArgs) -> (u32, u32, Vec<u8>, FittedMat
                     dwell_ms: Some(p.dwell_ms),
                     z: None,
                     roll_deg: Some(p.roll_deg),
+                    nib_ar: None,
+                    tilt_angle_deg: None,
                 })
                 .collect();
             let sreq = InkStrokeRequest {

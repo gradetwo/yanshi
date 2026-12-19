@@ -10393,6 +10393,8 @@ fn callig_fit_reduces_loss_and_renders_comparison_sheet() {
                 dwell_ms: Some(p.dwell_ms),
                 z: None,
                 roll_deg: Some(p.roll_deg),
+                nib_ar: None,
+                tilt_angle_deg: None,
             })
             .collect();
         world.apply_stroke(&InkStrokeRequest {
@@ -10614,5 +10616,230 @@ fn callig_fit_local_illumination_normalization_and_border_intruder_denoise() {
         res.mean_final_iou > 0.78,
         "expected high Soft IoU > 0.78 on unevenly lit plate, got {}",
         res.mean_final_iou
+    );
+}
+
+#[test]
+fn prd_side_ink_min_ratio_prevents_white_gap_on_wet_segments() {
+    use crate::TipSide;
+    let luma_of = |rgba: &[u8], w: u32, x: u32, y: u32| -> f32 {
+        let i = ((y * w + x) * 4) as usize;
+        0.299 * rgba[i] as f32 + 0.587 * rgba[i + 1] as f32 + 0.114 * rgba[i + 2] as f32
+    };
+    let (w, h) = (260u32, 180u32);
+    let mut world = InkPhysicsWorld::new(13201, w, h);
+    let mut pts1 = line_points(50.0, 90.0, 150.0, 90.0, 0.85, 0.0, 0.0);
+    let mut pts2 = line_points(118.0, 90.0, 210.0, 90.0, 0.85, 0.0, 0.0);
+    for p in pts1.iter_mut().chain(pts2.iter_mut()) {
+        p.nib_ar = Some(0.65);
+    }
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "shrimp",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 52.0,
+        points: &pts1,
+        fallback_tip_ink: 0.78,
+        fallback_belly_ink: 0.78,
+        fallback_water: 0.68,
+        side_ink_gradient: 0.22,
+        side_ink_min_ratio: 0.28,
+        tip_side: TipSide::Left,
+        evolve_steps: 2,
+        ..Default::default()
+    });
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "shrimp",
+        atom_seq: 2,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 52.0,
+        points: &pts2,
+        fallback_tip_ink: 0.78,
+        fallback_belly_ink: 0.78,
+        fallback_water: 0.68,
+        side_ink_gradient: 0.22,
+        side_ink_min_ratio: 0.28,
+        tip_side: TipSide::Left,
+        evolve_steps: 2,
+        ..Default::default()
+    });
+    let rgba = render_layer_rgba(&world, "shrimp", [244, 240, 232]);
+    // 节间重叠区中线不应出现接近宣纸底色（>232）的白缝
+    let seam_luma = luma_of(&rgba, w, 134, 90);
+    assert!(
+        seam_luma < 200.0,
+        "wet shrimp segment seam should not crash to white paper, got luma={seam_luma:.1}"
+    );
+}
+
+#[test]
+fn prd_asymptotic_layer_ink_floor_luma_holds_under_6x_overlap() {
+    let luma_of = |rgba: &[u8], w: u32, x: u32, y: u32| -> f32 {
+        let i = ((y * w + x) * 4) as usize;
+        0.299 * rgba[i] as f32 + 0.587 * rgba[i + 1] as f32 + 0.114 * rgba[i + 2] as f32
+    };
+    let (w, h) = (180u32, 180u32);
+    let target_floor = 0.32f32;
+    let mut world = InkPhysicsWorld::new(13202, w, h);
+    let pts = line_points(30.0, 90.0, 150.0, 90.0, 0.90, 0.0, 0.0);
+    for seq in 1..=6u64 {
+        world.apply_stroke(&InkStrokeRequest {
+            layer_id: "stack",
+            atom_seq: seq,
+            brush_name: "maobi-jianhao",
+            size_px: 44.0,
+            points: &pts,
+            fallback_tip_ink: 0.65,
+            fallback_belly_ink: 0.65,
+            fallback_water: 0.50,
+            ink_floor_luma: target_floor,
+            evolve_steps: 1,
+            ..Default::default()
+        });
+    }
+    let rgba = render_layer_rgba(&world, "stack", [244, 240, 232]);
+    let mut min_luma_norm = 1.0f32;
+    for y in 75..105u32 {
+        for x in 60..120u32 {
+            let l = luma_of(&rgba, w, x, y) / 255.0;
+            min_luma_norm = min_luma_norm.min(l);
+        }
+    }
+    assert!(
+        min_luma_norm >= target_floor - 0.025,
+        "6x stacked ink should stay >= layer_ink_floor_luma - 0.02 ({:.3}), got {:.3}",
+        target_floor - 0.02,
+        min_luma_norm
+    );
+}
+
+#[test]
+fn prd_per_point_nib_ar_and_tilt_angle_render_cleanly() {
+    let (w, h) = (260u32, 180u32);
+    let mut world = InkPhysicsWorld::new(13203, w, h);
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 36.0,
+            y: 90.0,
+            pressure: 0.95,
+            nib_ar: Some(0.28),
+            tilt_angle_deg: Some(32.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 130.0,
+            y: 90.0,
+            pressure: 0.68,
+            nib_ar: Some(0.62),
+            tilt_angle_deg: Some(12.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 224.0,
+            y: 90.0,
+            pressure: 0.42,
+            nib_ar: Some(1.0),
+            tilt_angle_deg: Some(0.0),
+            ..Default::default()
+        },
+    ];
+    let outcome = world.apply_stroke(&InkStrokeRequest {
+        layer_id: "horse",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 56.0,
+        points: &pts,
+        fallback_tip_ink: 0.85,
+        fallback_belly_ink: 0.72,
+        fallback_water: 0.52,
+        evolve_steps: 1,
+        ..Default::default()
+    });
+    assert!(!outcome.dirty_rect.is_empty());
+}
+
+#[test]
+fn prd_vertical_tight_column_dp_splits_connected_chars() {
+    use crate::callig_fit::{preprocess_calligraphy_plate, segment_plate_characters};
+    let (w, h) = (64u32, 192u32);
+    let mut rgba = vec![248u8; (w * h * 4) as usize];
+    for p in rgba.chunks_exact_mut(4) {
+        p[3] = 255;
+    }
+    // 构造 4 字紧连纵列：第 1、2 字中间仅 1px 粘连桥接（模拟齐白石「三百石印」）
+    let spans = [(8usize, 44usize), (45, 86), (96, 134), (144, 182)];
+    for &(y0, y1) in &spans {
+        for y in y0..y1 {
+            for x in 14..50usize {
+                if (x + y) % 3 != 0 {
+                    let i = (y * w as usize + x) * 4;
+                    rgba[i] = 24;
+                    rgba[i + 1] = 22;
+                    rgba[i + 2] = 20;
+                }
+            }
+        }
+    }
+    // 在第 1 与 第 2 字间加 1px 垂直粘连笔锋
+    for y in 42..48usize {
+        let i = (y * w as usize + 32) * 4;
+        rgba[i] = 30;
+        rgba[i + 1] = 28;
+        rgba[i + 2] = 26;
+    }
+    let plate = preprocess_calligraphy_plate(&rgba, w, h);
+    let boxes = segment_plate_characters(&plate, "vertical_rtl", 4);
+    assert_eq!(boxes.len(), 4, "DP splitter must return exactly 4 boxes");
+    let mean_h: f32 = boxes.iter().map(|b| b.h as f32).sum::<f32>() / 4.0;
+    for b in &boxes {
+        assert!(
+            b.h as f32 >= mean_h * 0.45,
+            "no char box should collapse to tiny noise (h={}, mean_h={mean_h:.1})",
+            b.h
+        );
+    }
+}
+
+#[test]
+fn prd_xieyi_non_bamboo_curved_skeletons() {
+    use crate::xieyi_planner::{plan_xieyi_strokes, PlanXieyiStrokesRequest};
+    let orchid = plan_xieyi_strokes(&PlanXieyiStrokesRequest {
+        subject: "orchid".into(),
+        style: None,
+        bbox: None,
+        density: None,
+        scale: None,
+        seed: None,
+        ink_color: None,
+        layer_id: None,
+    });
+    assert!(
+        orchid.strokes.iter().any(|st| {
+            st.brush_stroke_args["points"]
+                .as_array()
+                .is_some_and(|arr| arr.len() >= 5)
+        }),
+        "orchid blades should use >= 5-point organic S-curve trajectories"
+    );
+    let shrimp = plan_xieyi_strokes(&PlanXieyiStrokesRequest {
+        subject: "shrimp".into(),
+        style: None,
+        bbox: None,
+        density: None,
+        scale: None,
+        seed: None,
+        ink_color: None,
+        layer_id: None,
+    });
+    assert!(
+        shrimp.strokes.iter().any(|st| {
+            st.brush_stroke_args["side_ink_gradient"]
+                .as_f64()
+                .is_some_and(|v| (v - 0.22).abs() < 0.01)
+                && st.brush_stroke_args["side_ink_min_ratio"]
+                    .as_f64()
+                    .is_some_and(|v| (v - 0.28).abs() < 0.01)
+        }),
+        "shrimp segments should keep side_ink_gradient=0.22 with side_ink_min_ratio=0.28"
     );
 }

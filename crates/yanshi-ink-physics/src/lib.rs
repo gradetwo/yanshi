@@ -158,6 +158,8 @@ pub struct InkStrokeRequest<'a> {
     pub speed_curve: Option<StrokeCurve>,
     /// V12.0 P0-1：侧锋卧笔「一笔分阴阳」横向浓淡渐变强度（0.0..=1.0，默认 0.0）。
     pub side_ink_gradient: f32,
+    /// 侧锋淡墨侧最低保底比例（0.0..=0.85，默认 0.28）：避免淡侧归零至纸白导致湿接笔触间出现白缝。
+    pub side_ink_min_ratio: f32,
     /// V12.0 P0-1：侧锋卧笔笔锋朝向（`Auto` / `Left` / `Right`）。
     pub tip_side: TipSide,
     /// 干湿边缘锐化与宣纸纤维咬边截断强度（0.0..=1.0，默认 0.0）。
@@ -319,6 +321,7 @@ impl Default for InkStrokeRequest<'_> {
             pressure_curve: None,
             speed_curve: None,
             side_ink_gradient: 0.0,
+            side_ink_min_ratio: 0.28,
             tip_side: TipSide::Auto,
             dry_edge_crispness: 0.0,
             ink_floor_luma: 0.0,
@@ -866,6 +869,7 @@ impl InkPhysicsWorld {
             pressure_curve: req.pressure_curve.clone(),
             speed_curve: req.speed_curve.clone(),
             side_ink_gradient: req.side_ink_gradient,
+            side_ink_min_ratio: req.side_ink_min_ratio,
             tip_side: req.tip_side,
             dry_edge_crispness: req.dry_edge_crispness,
             longitudinal_ink_gradient: req.longitudinal_ink_gradient,
@@ -1118,6 +1122,7 @@ impl InkPhysicsWorld {
             pressure_curve: req.pressure_curve.clone(),
             speed_curve: req.speed_curve.clone(),
             side_ink_gradient: req.side_ink_gradient,
+            side_ink_min_ratio: req.side_ink_min_ratio,
             tip_side: req.tip_side,
             dry_edge_crispness: req.dry_edge_crispness,
             longitudinal_ink_gradient: req.longitudinal_ink_gradient,
