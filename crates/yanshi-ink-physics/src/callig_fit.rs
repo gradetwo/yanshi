@@ -2897,14 +2897,30 @@ fn extend_stroke_end(
     if n < 2 {
         return st;
     }
+    // 检测端头急转弯（如竖钩/横折钩收尾）：若有急弯，只沿最末单段切线微调钩尖，避免把拐角拉直
+    let is_sharp_hook = if n >= 3 {
+        let (a0, a1, a2) = if at_end {
+            (&st.points[n - 3], &st.points[n - 2], &st.points[n - 1])
+        } else {
+            (&st.points[2], &st.points[1], &st.points[0])
+        };
+        let v1x = a1.x - a0.x;
+        let v1y = a1.y - a0.y;
+        let v2x = a2.x - a1.x;
+        let v2y = a2.y - a1.y;
+        let l1 = v1x.hypot(v1y);
+        let l2 = v2x.hypot(v2y);
+        l1 > 1.0 && l2 > 1.0 && ((v1x * v2x + v1y * v2y) / (l1 * l2)) < 0.35
+    } else {
+        false
+    };
+    let k = if is_sharp_hook { 1 } else { 2.min(n - 1) };
     let (tx, ty) = if at_end {
-        let k = 2.min(n - 1);
         (
             st.points[n - 1].x - st.points[n - 1 - k].x,
             st.points[n - 1].y - st.points[n - 1 - k].y,
         )
     } else {
-        let k = 2.min(n - 1);
         (
             st.points[0].x - st.points[k].x,
             st.points[0].y - st.points[k].y,
@@ -2916,13 +2932,14 @@ fn extend_stroke_end(
     }
     let ux = tx / len;
     let uy = ty / len;
-    // 平滑衰减作用到靠近端头的 35% 采样点
+    let span = if is_sharp_hook { 0.18f32 } else { 0.35f32 };
+    // 平滑衰减作用到靠近端头的局部采样点
     for (i, pt) in st.points.iter_mut().enumerate() {
         let u = i as f32 / (n - 1) as f32;
         let w = if at_end {
-            ((u - 0.65) / 0.35).clamp(0.0, 1.0)
+            ((u - (1.0 - span)) / span).clamp(0.0, 1.0)
         } else {
-            ((0.35 - u) / 0.35).clamp(0.0, 1.0)
+            ((span - u) / span).clamp(0.0, 1.0)
         };
         if w > 0.0 {
             let sw = w * w * (3.0 - 2.0 * w);
@@ -3468,10 +3485,23 @@ fn snap_stroke_tips_9ray(
                 continue;
             }
             let (tx, ty) = (tx_raw / tlen, ty_raw / tlen);
+            let is_hook_tip = !is_start && n >= 3 && tlen < 16.0 && {
+                let p_prev = &st.points[n - 3];
+                let p_mid = &st.points[n - 2];
+                let v1x = p_mid.x - p_prev.x;
+                let v1y = p_mid.y - p_prev.y;
+                let l1 = v1x.hypot(v1y);
+                l1 > 1.5 && ((v1x * tx_raw + v1y * ty_raw) / (l1 * tlen)) < 0.35
+            };
             let cur_ink = sample_ink_bilinear(target_ink, size, ox, oy);
-            if cur_ink < edge_thresh * 0.85 {
-                // 过冲：沿反切线向内回缩到墨内
-                let max_ret = (tlen * 0.65).min(max_probe);
+            let retract_thresh = if is_hook_tip {
+                edge_thresh * 0.42
+            } else {
+                edge_thresh * 0.85
+            };
+            if cur_ink < retract_thresh {
+                // 过冲：沿反切线向内回缩到墨内（细锋钩尖保守回缩，避免吃掉挑钩）
+                let max_ret = (tlen * if is_hook_tip { 0.30 } else { 0.65 }).min(max_probe);
                 let mut d = 0.35f32;
                 while d <= max_ret {
                     let nx = ox - tx * d;
@@ -3927,6 +3957,71 @@ fn bend_stroke_midpoint_normal(
     st
 }
 
+/// 沿局部切线法向对 `[center_u - half_span, center_u + half_span]` 区间做平滑余弦鼓包微调，
+/// 专用于横折钩/多折笔/大弧线的局部贴合（解决长折笔各段独立错位与弧线切弦内缩）。
+fn bend_stroke_local_normal(
+    base: &PlannedStroke,
+    center_u: f32,
+    half_span: f32,
+    offset_px: f32,
+    work_size: f32,
+) -> PlannedStroke {
+    let mut st = base.clone();
+    let n = st.points.len();
+    if n < 4 || half_span <= 1e-3 {
+        return st;
+    }
+    let max_c = work_size - 2.0;
+    let orig: Vec<(f32, f32)> = st.points.iter().map(|p| (p.x, p.y)).collect();
+    for i in 1..(n - 1) {
+        let u = i as f32 / (n - 1) as f32;
+        let dist = (u - center_u).abs();
+        if dist >= half_span {
+            continue;
+        }
+        let w = 0.5 * (1.0 + (std::f32::consts::PI * dist / half_span).cos());
+        let tx = orig[i + 1].0 - orig[i - 1].0;
+        let ty = orig[i + 1].1 - orig[i - 1].1;
+        let tlen = tx.hypot(ty);
+        if tlen < 0.5 {
+            continue;
+        }
+        let nx = -ty / tlen;
+        let ny = tx / tlen;
+        st.points[i].x = (orig[i].0 + nx * offset_px * w).clamp(1.0, max_c);
+        st.points[i].y = (orig[i].1 + ny * offset_px * w).clamp(1.0, max_c);
+    }
+    st
+}
+
+/// 收笔末端局部法向摆锋（仅作用于最末 22% 采样点），专用于校正挑钩、出锋、捺脚的末端偏角。
+fn swing_stroke_tail_normal(base: &PlannedStroke, offset_px: f32, work_size: f32) -> PlannedStroke {
+    let mut st = base.clone();
+    let n = st.points.len();
+    if n < 3 {
+        return st;
+    }
+    let tx = st.points[n - 1].x - st.points[n - 2].x;
+    let ty = st.points[n - 1].y - st.points[n - 2].y;
+    let tlen = tx.hypot(ty);
+    if tlen < 0.8 {
+        return st;
+    }
+    let nx = -ty / tlen;
+    let ny = tx / tlen;
+    let max_c = work_size - 2.0;
+    for (i, pt) in st.points.iter_mut().enumerate() {
+        let u = i as f32 / (n - 1) as f32;
+        if u > 0.78 {
+            let w = ((u - 0.78) / 0.22).clamp(0.0, 1.0);
+            let sw = w * w * (3.0 - 2.0 * w);
+            pt.x = (pt.x + nx * offset_px * sw).clamp(1.0, max_c);
+            pt.y = (pt.y + ny * offset_px * sw).clamp(1.0, max_c);
+        }
+    }
+    st
+}
+
 /// 真实物理引擎单笔底图缓存精修（10x 提速）：
 /// 对误差最高的 Top-12 笔画，先缓存其余 N-1 根笔画的真实物理渲染底图，每次仅物理渲染当前 1 根笔画，
 /// 联合微调左右非对称半宽、端头延伸、中段弧度与亚像素平移，最后统一执行一次完整物理终渲。
@@ -4257,7 +4352,7 @@ fn real_physics_topk_polish(
                 );
             }
         }
-        // 2) 首尾端头延伸/收缩
+        // 2) 首尾端头延伸/收缩（对急转弯钩尖额外允许大幅前探以补齐锐利挑钩）
         for &at_end in &[false, true] {
             let c0 = extend_stroke_end(&strokes[si], at_end, 2.2, work_size as f32);
             let c1 = extend_stroke_end(&strokes[si], at_end, -1.8, work_size as f32);
@@ -4270,8 +4365,45 @@ fn real_physics_topk_polish(
                 &mut any_changed,
                 iters,
             );
+            if at_end && strokes[si].points.len() >= 5 {
+                // 收笔末端法向摆锋（校正挑钩、捺脚、收锋角度）
+                let s0 = swing_stroke_tail_normal(&strokes[si], 3.2, work_size as f32);
+                let s1 = swing_stroke_tail_normal(&strokes[si], -3.2, work_size as f32);
+                try_pair(
+                    s0,
+                    s1,
+                    &mut strokes[si],
+                    &mut patches[si],
+                    &mut base_loss,
+                    &mut any_changed,
+                    iters,
+                );
+                let n = strokes[si].points.len();
+                let a0 = &strokes[si].points[n - 3];
+                let a1 = &strokes[si].points[n - 2];
+                let a2 = &strokes[si].points[n - 1];
+                let v1x = a1.x - a0.x;
+                let v1y = a1.y - a0.y;
+                let v2x = a2.x - a1.x;
+                let v2y = a2.y - a1.y;
+                let l1 = v1x.hypot(v1y);
+                let l2 = v2x.hypot(v2y);
+                if l1 > 1.0 && l2 > 1.0 && ((v1x * v2x + v1y * v2y) / (l1 * l2)) < 0.45 {
+                    let h0 = extend_stroke_end(&strokes[si], true, 4.5, work_size as f32);
+                    let h1 = extend_stroke_end(&strokes[si], true, 2.4, work_size as f32);
+                    try_pair(
+                        h0,
+                        h1,
+                        &mut strokes[si],
+                        &mut patches[si],
+                        &mut base_loss,
+                        &mut any_changed,
+                        iters,
+                    );
+                }
+            }
         }
-        // 3) 中段法线微弯（贴合弧度/一波三折）
+        // 3) 中段及长折笔/大弧线局部法线微弯（贴合弧度/横折钩竖段/多折笔）
         {
             let c0 = bend_stroke_midpoint_normal(&strokes[si], 1.6, work_size as f32);
             let c1 = bend_stroke_midpoint_normal(&strokes[si], -1.6, work_size as f32);
@@ -4284,6 +4416,28 @@ fn real_physics_topk_polish(
                 &mut any_changed,
                 iters,
             );
+            let arc_len: f32 = strokes[si]
+                .points
+                .windows(2)
+                .map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y))
+                .sum();
+            if arc_len >= 42.0 && strokes[si].points.len() >= 6 {
+                for &cu in &[0.26f32, 0.74f32] {
+                    let b0 =
+                        bend_stroke_local_normal(&strokes[si], cu, 0.28, 2.0, work_size as f32);
+                    let b1 =
+                        bend_stroke_local_normal(&strokes[si], cu, 0.28, -2.0, work_size as f32);
+                    try_pair(
+                        b0,
+                        b1,
+                        &mut strokes[si],
+                        &mut patches[si],
+                        &mut base_loss,
+                        &mut any_changed,
+                        iters,
+                    );
+                }
+            }
         }
         // 4) 亚像素平移：先用 O(AABB) ±1px 零开销位移预判下降方向，再单次并行精评 1.4px 与 0.65px 两档
         let score_shifted_1px = |patch: &PhysStrokePatch, dx: isize, dy: isize| -> f32 {
@@ -4444,10 +4598,45 @@ fn real_physics_topk_polish(
             })
             .collect();
         *iters += chisel_evals.len();
+        // 墨心镂空防护：若切锋候选在实心真迹墨区（target > 0.50）制造了明显的笔毫开叉露白，则拒绝
+        let core_hollow_regression = |old_p: &PhysStrokePatch, new_p: &PhysStrokePatch| -> bool {
+            if old_p.is_empty() || new_p.is_empty() {
+                return false;
+            }
+            let ox0 = old_p.x0.max(new_p.x0);
+            let oy0 = old_p.y0.max(new_p.y0);
+            let ox1 = old_p.x1.min(new_p.x1);
+            let oy1 = old_p.y1.min(new_p.y1);
+            if ox0 >= ox1 || oy0 >= oy1 {
+                return false;
+            }
+            let ow = old_p.x1 - old_p.x0;
+            let nw = new_p.x1 - new_p.x0;
+            let mut solid_cnt = 0usize;
+            let mut hollow_drop = 0.0f32;
+            for y in oy0..oy1 {
+                let trow = y * ws;
+                let orow = (y - old_p.y0) * ow;
+                let nrow = (y - new_p.y0) * nw;
+                for x in ox0..ox1 {
+                    if target_ink[trow + x] > 0.50 {
+                        let ov = old_p.data[orow + (x - old_p.x0)];
+                        let nv = new_p.data[nrow + (x - new_p.x0)];
+                        if ov > 0.45 {
+                            solid_cnt += 1;
+                            if ov - nv > 0.16 {
+                                hollow_drop += ov - nv;
+                            }
+                        }
+                    }
+                }
+            }
+            solid_cnt >= 16 && (hollow_drop / solid_cnt as f32) > 0.045
+        };
         if let Some((best_ang, best_comp, best_cand, best_cl, best_cp)) =
             chisel_evals.into_iter().min_by(|a, b| a.3.total_cmp(&b.3))
         {
-            if best_cl + 1.5e-4 < base_loss {
+            if best_cl + 1.5e-4 < base_loss && !core_hollow_regression(&patches[si], &best_cp) {
                 strokes[si] = best_cand;
                 patches[si] = best_cp;
                 base_loss = best_cl;
@@ -5413,38 +5602,36 @@ pub fn fit_calligraphy_plate(
         .collect();
     let mut outer_evaluations = scored_coarse.len();
     scored_coarse.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let top_cands: Vec<FittedMaterialParams> =
-        scored_coarse.into_iter().take(4).map(|(_, c)| c).collect();
+    let top_cands: Vec<(f32, FittedMaterialParams)> = scored_coarse.into_iter().take(4).collect();
 
-    type OuterFullEval = (f32, Vec<(usize, FitLossMetrics)>, FittedMaterialParams);
+    type OuterFullEval = (f32, f32, Vec<(usize, FitLossMetrics)>, FittedMaterialParams);
     #[cfg(feature = "parallel")]
     let scored_full: Vec<OuterFullEval> = top_cands
         .into_par_iter()
-        .map(|c| {
+        .map(|(coarse_l, c)| {
             let (l, cached) = eval_outer_full(&c);
-            (l, cached, c)
+            (l, coarse_l, cached, c)
         })
         .collect();
     #[cfg(not(feature = "parallel"))]
     let scored_full: Vec<OuterFullEval> = top_cands
         .into_iter()
-        .map(|c| {
+        .map(|(coarse_l, c)| {
             let (l, cached) = eval_outer_full(&c);
-            (l, cached, c)
+            (l, coarse_l, cached, c)
         })
         .collect();
     outer_evaluations += scored_full.len();
 
-    let (best_full_loss, mut best_post_mat_metrics, full_best_mat) = scored_full
-        .into_iter()
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .unwrap_or((f32::MAX, Vec::new(), init_mat.clone()));
+    let (best_full_loss, mut best_coarse_loss, mut best_post_mat_metrics, full_best_mat) =
+        scored_full
+            .into_iter()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap_or((f32::MAX, f32::MAX, Vec::new(), init_mat.clone()));
     let mut best_mat = full_best_mat.clone();
 
-    // 粗尺度快速微调 water_load / size_scale（同分辨率基线对齐 + parallel 并行评估双向步长）
-    let mut best_coarse_loss = eval_outer_coarse(&best_mat);
+    // 粗尺度快速微调 water_load / size_scale（复用已算粗尺度基线 + parallel 并行评估双向步长）
     let mut coarse_changed = false;
-    outer_evaluations += 1;
     for &(step_w, step_s) in &[(0.12f32, 0.14f32), (0.05, 0.06)] {
         let mut cw0 = best_mat.clone();
         cw0.water_load = (cw0.water_load + step_w).clamp(0.08, max_water);
@@ -5662,6 +5849,24 @@ pub fn fit_calligraphy_plate(
                             continue;
                         }
                     }
+                    // 同轨寄生重笔抑制：若候选残差笔 >= 65% 的采样点落在已有笔画墨带内，说明只是边缘偏移而非新笔画，直接跳过
+                    if !est.points.is_empty() && !cur_strokes.is_empty() {
+                        let mut covered_pts = 0usize;
+                        for pt in &est.points {
+                            let near_existing = cur_strokes.iter().any(|exist| {
+                                let (d, _) = project_point_to_polyline(pt.x, pt.y, &exist.points);
+                                let band = (exist.brush_size_px * best_mat.size_scale * 0.62)
+                                    .clamp(4.2, 12.0);
+                                d <= band
+                            });
+                            if near_existing {
+                                covered_pts += 1;
+                            }
+                        }
+                        if covered_pts * 100 >= est.points.len() * 65 {
+                            continue;
+                        }
+                    }
                     // 按当前 size_scale 反缩放以保持统一坐标系
                     est.brush_size_px =
                         (est.brush_size_px / best_mat.size_scale.max(0.45)).clamp(1.6, 22.0);
@@ -5767,23 +5972,29 @@ pub fn fit_calligraphy_plate(
         let asym_ink = render_strokes_to_ink_map(&asym_strokes, &unit_mat, work_size, seed);
         let asym_m = evaluate_fit_loss(&asym_ink, &wc.target_ink, wc.stats, ws, 0.0);
         iters += 1;
-        if asym_m.total_loss < final_metrics.total_loss + 0.004 {
+        if asym_m.total_loss < final_metrics.total_loss {
             cur_strokes = asym_strokes;
             final_ink = asym_ink;
             final_metrics = asym_m;
         }
 
-        // 单字真实物理全局笔宽/半宽微校准（快速模式初筛 + 仅当有改进时做一次全流场终验）
-        let mut fast_base_loss = evaluate_fit_loss(
-            &render_strokes_to_ink_map_ex(&cur_strokes, &unit_mat, work_size, seed, true),
-            &wc.target_ink,
-            wc.stats,
-            ws,
-            0.0,
-        )
-        .total_loss;
+        // 单字真实物理全局笔宽/半宽微校准（water_load < 0.42 时 fast 与 full 字节级等价，直接复用省去 2 次全字渲染）
+        let fast_is_exact = unit_mat.water_load < 0.42;
+        let mut fast_base_loss = if fast_is_exact {
+            final_metrics.total_loss
+        } else {
+            evaluate_fit_loss(
+                &render_strokes_to_ink_map_ex(&cur_strokes, &unit_mat, work_size, seed, true),
+                &wc.target_ink,
+                wc.stats,
+                ws,
+                0.0,
+            )
+            .total_loss
+        };
         let prev_strokes = cur_strokes.clone();
         let mut wcal_changed = false;
+        let mut wcal_best_ink: Option<(Vec<f32>, FitLossMetrics)> = None;
         let scale_strokes = |base: &[PlannedStroke], mul: f32| {
             let mut cand_st = base.to_vec();
             for st in &mut cand_st {
@@ -5804,24 +6015,31 @@ pub fn fit_calligraphy_plate(
             {
                 let c0 = scale_strokes(&cur_strokes, up);
                 let c1 = scale_strokes(&cur_strokes, dn);
-                let (l0, l1) = rayon::join(
+                let ((ink0, m0), (ink1, m1)) = rayon::join(
                     || {
                         let ink =
                             render_strokes_to_ink_map_ex(&c0, &unit_mat, work_size, seed, true);
-                        evaluate_fit_loss(&ink, &wc.target_ink, wc.stats, ws, 0.0).total_loss
+                        let m = evaluate_fit_loss(&ink, &wc.target_ink, wc.stats, ws, 0.0);
+                        (ink, m)
                     },
                     || {
                         let ink =
                             render_strokes_to_ink_map_ex(&c1, &unit_mat, work_size, seed, true);
-                        evaluate_fit_loss(&ink, &wc.target_ink, wc.stats, ws, 0.0).total_loss
+                        let m = evaluate_fit_loss(&ink, &wc.target_ink, wc.stats, ws, 0.0);
+                        (ink, m)
                     },
                 );
                 iters += 2;
-                let (bl, bc) = if l0 <= l1 { (l0, c0) } else { (l1, c1) };
-                if bl + 2e-4 < fast_base_loss {
+                let (bm, bi, bc) = if m0.total_loss <= m1.total_loss {
+                    (m0, ink0, c0)
+                } else {
+                    (m1, ink1, c1)
+                };
+                if bm.total_loss + 2e-4 < fast_base_loss {
                     cur_strokes = bc;
-                    fast_base_loss = bl;
+                    fast_base_loss = bm.total_loss;
                     wcal_changed = true;
+                    wcal_best_ink = Some((bi, bm));
                 }
             }
             #[cfg(not(feature = "parallel"))]
@@ -5836,14 +6054,24 @@ pub fn fit_calligraphy_plate(
                         cur_strokes = cand_st;
                         fast_base_loss = c_m.total_loss;
                         wcal_changed = true;
+                        wcal_best_ink = Some((c_ink, c_m));
                         break;
                     }
                 }
             }
         }
         if wcal_changed {
-            let full_ink = render_strokes_to_ink_map(&cur_strokes, &unit_mat, work_size, seed);
-            let full_m = evaluate_fit_loss(&full_ink, &wc.target_ink, wc.stats, ws, 0.0);
+            let (full_ink, full_m) = if fast_is_exact {
+                wcal_best_ink.unwrap_or_else(|| {
+                    let ink = render_strokes_to_ink_map(&cur_strokes, &unit_mat, work_size, seed);
+                    let m = evaluate_fit_loss(&ink, &wc.target_ink, wc.stats, ws, 0.0);
+                    (ink, m)
+                })
+            } else {
+                let ink = render_strokes_to_ink_map(&cur_strokes, &unit_mat, work_size, seed);
+                let m = evaluate_fit_loss(&ink, &wc.target_ink, wc.stats, ws, 0.0);
+                (ink, m)
+            };
             if full_m.total_loss + 1e-4 < final_metrics.total_loss {
                 final_ink = full_ink;
                 final_metrics = full_m;
@@ -5949,17 +6177,42 @@ pub fn fit_calligraphy_plate(
         cand.dry_edge_crispness = (cand.dry_edge_crispness + dc).clamp(0.0, 0.95);
         cand
     };
+    let mat_same = |a: &FittedMaterialParams, b: &FittedMaterialParams| -> bool {
+        (a.size_scale - b.size_scale).abs() < 1e-4
+            && (a.tip_ink - b.tip_ink).abs() < 1e-4
+            && (a.water_load - b.water_load).abs() < 1e-4
+            && (a.dry_edge_crispness - b.dry_edge_crispness).abs() < 1e-4
+    };
     for group in polish_groups {
         #[cfg(feature = "parallel")]
         if group.len() == 2 && fitted_chars.len() <= 2 {
             let c0 = make_cand(&rel_mat, group[0]);
             let c1 = make_cand(&rel_mat, group[1]);
-            let ((l0, r0), (l1, r1)) = rayon::join(
-                || eval_aligned_mat(&fitted_chars, &c0),
-                || eval_aligned_mat(&fitted_chars, &c1),
-            );
-            outer_evaluations += 2;
-            let (best_l, best_c, best_r) = if l0 <= l1 { (l0, c0, r0) } else { (l1, c1, r1) };
+            let s0 = mat_same(&rel_mat, &c0);
+            let s1 = mat_same(&rel_mat, &c1);
+            if s0 && s1 {
+                continue;
+            }
+            let (best_l, best_c, best_r) = if s0 {
+                outer_evaluations += 1;
+                let (l1, r1) = eval_aligned_mat(&fitted_chars, &c1);
+                (l1, c1, r1)
+            } else if s1 {
+                outer_evaluations += 1;
+                let (l0, r0) = eval_aligned_mat(&fitted_chars, &c0);
+                (l0, c0, r0)
+            } else {
+                outer_evaluations += 2;
+                let ((l0, r0), (l1, r1)) = rayon::join(
+                    || eval_aligned_mat(&fitted_chars, &c0),
+                    || eval_aligned_mat(&fitted_chars, &c1),
+                );
+                if l0 <= l1 {
+                    (l0, c0, r0)
+                } else {
+                    (l1, c1, r1)
+                }
+            };
             if best_l + 1e-4 < aligned_loss {
                 aligned_loss = best_l;
                 rel_mat = best_c;
@@ -5972,6 +6225,9 @@ pub fn fit_calligraphy_plate(
         }
         for &delta in group {
             let cand = make_cand(&rel_mat, delta);
+            if mat_same(&rel_mat, &cand) {
+                continue;
+            }
             let (l, renders) = eval_aligned_mat(&fitted_chars, &cand);
             outer_evaluations += 1;
             if l + 1e-4 < aligned_loss {
