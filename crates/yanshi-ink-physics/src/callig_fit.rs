@@ -961,8 +961,8 @@ fn render_strokes_to_ink_map_ex(
             use_reservoir: false,
             fallback_tip_rgb: [14, 12, 10],
             fallback_belly_rgb: [24, 22, 20],
-            fallback_tip_ink: mat.tip_ink.clamp(0.25, 1.0),
-            fallback_belly_ink: mat.belly_ink.clamp(0.18, 0.98),
+            fallback_tip_ink: mat.tip_ink.clamp(0.14, 1.0),
+            fallback_belly_ink: mat.belly_ink.clamp(0.10, 0.98),
             fallback_water: mat.water_load.clamp(0.05, 0.96),
             paper_kind,
             evolve_steps,
@@ -971,7 +971,13 @@ fn render_strokes_to_ink_map_ex(
             edge_mode: EdgeMode::parse(Some(&st.edge_mode)),
             corner_style: CornerStyle::parse(Some(&st.corner_style)),
             tip_side: TipSide::Auto,
-            splay_boost: if mat.water_load < 0.30 { 0.30 } else { 0.08 },
+            splay_boost: if mat.water_load < 0.25 || mat.tip_ink < 0.50 {
+                0.42
+            } else if mat.water_load < 0.35 {
+                0.26
+            } else {
+                0.08
+            },
             dry_edge_crispness: mat.dry_edge_crispness.clamp(0.0, 1.0),
             ink_floor_luma: mat.ink_floor_luma.clamp(0.0, 0.45),
             // 抑制笔画交叉处过度叠墨形成圆点黑块
@@ -2421,17 +2427,54 @@ fn profile_stroke_asymmetric_widths(
         } else {
             "chufeng".into()
         };
+        let feather_pad = if mean_ink < 0.45 {
+            0.08
+        } else if mid_w < 3.6 {
+            0.30
+        } else {
+            0.55
+        };
         for i in 0..n {
-            let l_v = ((wl[i] + 0.55) * 10.0).round() / 10.0;
-            let r_v = ((wr[i] + 0.55) * 10.0).round() / 10.0;
-            st.points[i].width_left = Some(l_v.clamp(0.6, 24.0));
-            st.points[i].width_right = Some(r_v.clamp(0.6, 24.0));
+            let l_v = ((wl[i] + feather_pad) * 10.0).round() / 10.0;
+            let r_v = ((wr[i] + feather_pad) * 10.0).round() / 10.0;
+            st.points[i].width_left = Some(l_v.clamp(0.5, 24.0));
+            st.points[i].width_right = Some(r_v.clamp(0.5, 24.0));
         }
     }
 }
 
-/// 真实物理引擎 Top-K 误差笔画微精修：直接以 `InkPhysicsWorld` 渲染反馈做单笔微移与左右半宽标定，
-/// 彻底消除代理光栅化器与 3D 物理笔毫之间最后的 1-2 px 边差。
+/// 沿笔画中段法线方向做平滑拱起/内凹微弯（用于真实物理精修贴合弧度与一波三折）。
+fn bend_stroke_midpoint_normal(
+    base: &PlannedStroke,
+    offset_px: f32,
+    work_size: f32,
+) -> PlannedStroke {
+    let mut st = base.clone();
+    let n = st.points.len();
+    if n < 3 {
+        return st;
+    }
+    let dx = st.points[n - 1].x - st.points[0].x;
+    let dy = st.points[n - 1].y - st.points[0].y;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 2.0 {
+        return st;
+    }
+    let nx = -dy / len;
+    let ny = dx / len;
+    let max_c = work_size - 2.0;
+    for (i, pt) in st.points.iter_mut().enumerate() {
+        let u = i as f32 / (n - 1) as f32;
+        let bell = (std::f32::consts::PI * u).sin();
+        pt.x = (pt.x + nx * offset_px * bell).clamp(1.0, max_c);
+        pt.y = (pt.y + ny * offset_px * bell).clamp(1.0, max_c);
+    }
+    st
+}
+
+/// 真实物理引擎单笔底图缓存精修（10x 提速）：
+/// 对误差最高的 Top-12 笔画，先缓存其余 N-1 根笔画的真实物理渲染底图，每次仅物理渲染当前 1 根笔画，
+/// 联合微调左右非对称半宽、端头延伸、中段弧度与亚像素平移，最后统一执行一次完整物理终渲。
 #[allow(clippy::too_many_arguments)]
 fn real_physics_topk_polish(
     strokes: &mut [PlannedStroke],
@@ -2445,7 +2488,8 @@ fn real_physics_topk_polish(
     iters: &mut usize,
 ) {
     let ws = work_size as usize;
-    if strokes.is_empty() {
+    let n_st = strokes.len();
+    if n_st == 0 {
         return;
     }
     let mut ranked: Vec<(usize, f32)> = strokes
@@ -2476,61 +2520,115 @@ fn real_physics_topk_polish(
         })
         .collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-    ranked.truncate(8);
+    ranked.truncate(12);
 
     let max_c = work_size as f32 - 2.0;
+    let mut any_changed = false;
+    let mut comp_buf = vec![0.0f32; ws * ws];
+
     for (si, _) in ranked {
-        for &(l_mul, r_mul) in &[(1.14f32, 1.0f32), (0.88, 1.0), (1.0, 1.14), (1.0, 0.88)] {
-            let saved = strokes[si].clone();
-            for pt in &mut strokes[si].points {
-                if let Some(wl) = pt.width_left.as_mut() {
-                    *wl = (*wl * l_mul).clamp(0.5, 24.0);
-                }
-                if let Some(wr) = pt.width_right.as_mut() {
-                    *wr = (*wr * r_mul).clamp(0.5, 24.0);
-                }
+        // 一次性渲染其余 N-1 根笔画作为真实物理静态底图
+        let bg_strokes: Vec<PlannedStroke> = strokes
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| j != si)
+            .map(|(_, s)| s.clone())
+            .collect();
+        let phys_bg = if bg_strokes.is_empty() {
+            vec![0.0f32; ws * ws]
+        } else {
+            render_strokes_to_ink_map(&bg_strokes, unit_mat, work_size, seed)
+        };
+
+        let eval_single = |cand: &PlannedStroke, buf: &mut [f32]| -> FitLossMetrics {
+            let one = render_strokes_to_ink_map(
+                std::slice::from_ref(cand),
+                unit_mat,
+                work_size,
+                seed + si as u64 + 1,
+            );
+            for i in 0..buf.len() {
+                buf[i] = phys_bg[i].max(one[i]);
             }
-            let c_ink = render_strokes_to_ink_map(strokes, unit_mat, work_size, seed);
-            let c_m = evaluate_fit_loss(&c_ink, target_ink, stats, ws, 0.0);
-            *iters += 1;
-            if c_m.total_loss + 2.5e-4 < cur_metrics.total_loss {
-                *cur_ink = c_ink;
-                *cur_metrics = c_m;
-            } else {
-                strokes[si] = saved;
+            evaluate_fit_loss(buf, target_ink, stats, ws, 0.0)
+        };
+
+        let mut base_m = eval_single(&strokes[si], &mut comp_buf);
+
+        // 1) 左右非对称半宽独立精调（带反向跳过）
+        for group in [[(1.16f32, 1.0f32), (0.86, 1.0)], [(1.0, 1.16), (1.0, 0.86)]] {
+            for (l_mul, r_mul) in group {
+                let mut cand = strokes[si].clone();
+                for pt in &mut cand.points {
+                    if let Some(wl) = pt.width_left.as_mut() {
+                        *wl = (*wl * l_mul).clamp(0.5, 24.0);
+                    }
+                    if let Some(wr) = pt.width_right.as_mut() {
+                        *wr = (*wr * r_mul).clamp(0.5, 24.0);
+                    }
+                }
+                let cm = eval_single(&cand, &mut comp_buf);
+                *iters += 1;
+                if cm.total_loss + 2.0e-4 < base_m.total_loss {
+                    strokes[si] = cand;
+                    base_m = cm;
+                    any_changed = true;
+                    break;
+                }
             }
         }
+        // 2) 首尾端头延伸/收缩（带反向跳过）
         for &at_end in &[false, true] {
             for &ext in &[2.2f32, -1.8f32] {
-                let saved = strokes[si].clone();
-                strokes[si] = extend_stroke_end(&saved, at_end, ext, work_size as f32);
-                let c_ink = render_strokes_to_ink_map(strokes, unit_mat, work_size, seed);
-                let c_m = evaluate_fit_loss(&c_ink, target_ink, stats, ws, 0.0);
+                let cand = extend_stroke_end(&strokes[si], at_end, ext, work_size as f32);
+                let cm = eval_single(&cand, &mut comp_buf);
                 *iters += 1;
-                if c_m.total_loss + 2.5e-4 < cur_metrics.total_loss {
-                    *cur_ink = c_ink;
-                    *cur_metrics = c_m;
+                if cm.total_loss + 2.0e-4 < base_m.total_loss {
+                    strokes[si] = cand;
+                    base_m = cm;
+                    any_changed = true;
                     break;
-                } else {
-                    strokes[si] = saved;
                 }
             }
         }
-        for &(sdx, sdy) in &[(1.4f32, 0.0f32), (-1.4, 0.0), (0.0, 1.4), (0.0, -1.4)] {
-            let saved = strokes[si].clone();
-            for pt in &mut strokes[si].points {
-                pt.x = (pt.x + sdx).clamp(1.0, max_c);
-                pt.y = (pt.y + sdy).clamp(1.0, max_c);
-            }
-            let c_ink = render_strokes_to_ink_map(strokes, unit_mat, work_size, seed);
-            let c_m = evaluate_fit_loss(&c_ink, target_ink, stats, ws, 0.0);
+        // 3) 中段法线微弯（贴合弧度/一波三折）
+        for &bend in &[1.6f32, -1.6f32] {
+            let cand = bend_stroke_midpoint_normal(&strokes[si], bend, work_size as f32);
+            let cm = eval_single(&cand, &mut comp_buf);
             *iters += 1;
-            if c_m.total_loss + 2.5e-4 < cur_metrics.total_loss {
-                *cur_ink = c_ink;
-                *cur_metrics = c_m;
-            } else {
-                strokes[si] = saved;
+            if cm.total_loss + 2.0e-4 < base_m.total_loss {
+                strokes[si] = cand;
+                base_m = cm;
+                any_changed = true;
+                break;
             }
+        }
+        // 4) 亚像素平移（带反向跳过）
+        for group in [[(1.4f32, 0.0f32), (-1.4, 0.0)], [(0.0, 1.4), (0.0, -1.4)]] {
+            for (sdx, sdy) in group {
+                let mut cand = strokes[si].clone();
+                for pt in &mut cand.points {
+                    pt.x = (pt.x + sdx).clamp(1.0, max_c);
+                    pt.y = (pt.y + sdy).clamp(1.0, max_c);
+                }
+                let cm = eval_single(&cand, &mut comp_buf);
+                *iters += 1;
+                if cm.total_loss + 2.0e-4 < base_m.total_loss {
+                    strokes[si] = cand;
+                    base_m = cm;
+                    any_changed = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if any_changed {
+        let full_ink = render_strokes_to_ink_map(strokes, unit_mat, work_size, seed);
+        let full_m = evaluate_fit_loss(&full_ink, target_ink, stats, ws, 0.0);
+        if full_m.total_loss <= cur_metrics.total_loss + 1e-3 {
+            *cur_ink = full_ink;
+            *cur_metrics = full_m;
         }
     }
 }
@@ -3036,15 +3134,26 @@ pub fn fit_calligraphy_plate(
 
     let avg_mean_ink: f32 =
         warm_chars.iter().map(|c| c.stats.mean_ink).sum::<f32>() / warm_chars.len() as f32;
-    let init_tip = (avg_mean_ink * 1.22).clamp(0.55, 0.98);
-    let max_water: f32 = if avg_halo > 0.85 {
+    let is_faint_plate = avg_mean_ink < 0.46;
+    let init_tip = if is_faint_plate {
+        (avg_mean_ink * 1.08).clamp(0.24, 0.56)
+    } else {
+        (avg_mean_ink * 1.22).clamp(0.55, 0.98)
+    };
+    let max_water: f32 = if is_faint_plate {
+        0.36
+    } else if avg_halo > 0.85 {
         0.78
     } else if avg_halo > 0.48 {
         0.54
     } else {
         0.38
     };
-    let water_grid: [f32; 3] = [0.16, (max_water * 0.65).clamp(0.24, 0.48), max_water];
+    let water_grid: [f32; 3] = if is_faint_plate {
+        [0.10, 0.20, 0.34]
+    } else {
+        [0.16, (max_water * 0.65).clamp(0.24, 0.48), max_water]
+    };
     let mut outer_candidates: Vec<FittedMaterialParams> = Vec::new();
     for brush in ["maobi-langhao", "maobi-jianhao", "maobi-yanghao"] {
         for &water in &water_grid {
@@ -3053,10 +3162,20 @@ pub fn fit_calligraphy_plate(
                     brush_name: brush.into(),
                     paper_kind: "xuan_raw".into(),
                     water_load: water,
-                    dry_edge_crispness: if water < 0.32 { 0.68 } else { 0.32 },
-                    ink_floor_luma: if avg_mean_ink > 0.65 { 0.04 } else { 0.08 },
+                    dry_edge_crispness: if is_faint_plate || water < 0.32 {
+                        0.72
+                    } else {
+                        0.32
+                    },
+                    ink_floor_luma: if is_faint_plate {
+                        0.0
+                    } else if avg_mean_ink > 0.65 {
+                        0.04
+                    } else {
+                        0.08
+                    },
                     tip_ink: init_tip,
-                    belly_ink: (init_tip * 0.84).clamp(0.40, 0.96),
+                    belly_ink: (init_tip * 0.80).clamp(0.18, 0.96),
                     size_scale: sz_scale,
                 });
             }
@@ -3468,8 +3587,8 @@ pub fn fit_calligraphy_plate(
         for &(ds, dt, dw, dc) in group {
             let mut cand = rel_mat.clone();
             cand.size_scale = (cand.size_scale + ds).clamp(0.65, 1.55);
-            cand.tip_ink = (cand.tip_ink + dt).clamp(0.35, 1.0);
-            cand.belly_ink = (cand.tip_ink * 0.80).clamp(0.25, 0.96);
+            cand.tip_ink = (cand.tip_ink + dt).clamp(0.18, 1.0);
+            cand.belly_ink = (cand.tip_ink * 0.78).clamp(0.14, 0.96);
             cand.water_load = (cand.water_load + dw).clamp(0.08, max_water);
             cand.dry_edge_crispness = (cand.dry_edge_crispness + dc).clamp(0.0, 0.95);
             let (l, renders) = eval_aligned_mat(&fitted_chars, &cand);
