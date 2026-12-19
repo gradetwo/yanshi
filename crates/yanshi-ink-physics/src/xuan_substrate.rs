@@ -474,6 +474,14 @@ impl LayerXuanState {
         }
     }
 
+    /// 清空全部墨迹瓦片但保留已预计算的宣纸纤维微地形缓存（供逆向拟合高频重渲复用）。
+    pub fn clear_ink_keep_fibers(&mut self) {
+        self.fluid_tiles.clear();
+        self.fixture_tiles.clear();
+        self.alum_tiles.clear();
+        self.ink_floor_luma = 0.0;
+    }
+
     pub fn estimated_memory_bytes(&self) -> usize {
         self.fluid_tiles.estimated_bytes()
             + self.fixture_tiles.estimated_bytes()
