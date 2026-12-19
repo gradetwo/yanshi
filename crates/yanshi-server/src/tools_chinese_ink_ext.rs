@@ -1538,29 +1538,267 @@ pub(super) fn write_stamp_seal(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
     let cell_h = inner_h / rows as f64;
     let glyph_size = (cell_w.min(cell_h) * 0.86).clamp(10.0, 128.0);
 
-    let mut glyph_buf = yanshi_render::buffer::Buffer::new(0, 0, w_px as u32, h_px as u32);
+    // V12.2-A：金石篆刻印字引擎——优先使用内置 9,574 字篆书骨架（含常用繁简映射），彻底消灭系统无衬线体与缺字问号「?」
+    fn seal_trad_to_simp(c: char) -> char {
+        match c {
+            '師' => '师',
+            '風' => '风',
+            '雲' => '云',
+            '書' => '书',
+            '畫' => '画',
+            '齋' => '斋',
+            '閣' => '阁',
+            '樓' => '楼',
+            '軒' => '轩',
+            '館' => '馆',
+            '長' => '长',
+            '壽' => '寿',
+            '萬' => '万',
+            '歲' => '岁',
+            '龍' => '龙',
+            '鳳' => '凤',
+            '蘭' => '兰',
+            '蓮' => '莲',
+            '東' => '东',
+            '華' => '华',
+            '國' => '国',
+            '學' => '学',
+            '藝' => '艺',
+            '園' => '园',
+            '廬' => '庐',
+            '漢' => '汉',
+            '晉' => '晋',
+            '齊' => '齐',
+            '張' => '张',
+            '趙' => '赵',
+            '陳' => '陈',
+            '劉' => '刘',
+            '黃' => '黄',
+            '吳' => '吴',
+            '鄭' => '郑',
+            '蘇' => '苏',
+            '陸' => '陆',
+            '葉' => '叶',
+            '馬' => '马',
+            '鳥' => '鸟',
+            '魚' => '鱼',
+            '無' => '无',
+            '為' => '为',
+            '樂' => '乐',
+            '氣' => '气',
+            '韻' => '韵',
+            '筆' => '笔',
+            '紙' => '纸',
+            '硯' => '砚',
+            '詩' => '诗',
+            '詞' => '词',
+            '賦' => '赋',
+            '記' => '记',
+            '銘' => '铭',
+            '鑒' => '鉴',
+            '賞' => '赏',
+            '寶' => '宝',
+            '覽' => '览',
+            '審' => '审',
+            '歸' => '归',
+            '來' => '来',
+            '去' => '去',
+            '門' => '门',
+            '間' => '间',
+            '開' => '开',
+            '關' => '关',
+            '聽' => '听',
+            '見' => '见',
+            '觀' => '观',
+            '靜' => '静',
+            '禪' => '禅',
+            '靈' => '灵',
+            '飛' => '飞',
+            '鳴' => '鸣',
+            '鶴' => '鹤',
+            '松' => '松',
+            '楓' => '枫',
+            '煙' => '烟',
+            '波' => '波',
+            '濤' => '涛',
+            '溪' => '溪',
+            '嶺' => '岭',
+            '嶽' => '岳',
+            '嶼' => '屿',
+            '陽' => '阳',
+            '陰' => '阴',
+            '晴' => '晴',
+            '曉' => '晓',
+            '夢' => '梦',
+            '懷' => '怀',
+            '傳' => '传',
+            '經' => '经',
+            '緯' => '纬',
+            '綠' => '绿',
+            '紅' => '红',
+            '藍' => '蓝',
+            '銀' => '银',
+            '鐵' => '铁',
+            '銅' => '铜',
+            _ => c,
+        }
+    }
+    let mut glyph_alpha = vec![0.0f32; w_px * h_px];
+    let mut fallback_buf: Option<yanshi_render::buffer::Buffer> = None;
     let full_cov = |_x: f64, _y: f64| 1.0_f32;
     for (idx, &ch) in chars.iter().enumerate() {
         let col = idx / rows;
         let row = idx % rows;
         // 印章同样右起左行、自上而下
         let draw_col = cols.saturating_sub(1).saturating_sub(col);
-        let gx = border + draw_col as f64 * cell_w + (cell_w - glyph_size) * 0.5;
-        let gy = border + row as f64 * cell_h + (cell_h - glyph_size) * 0.5;
-        let mut s = [0u8; 4];
-        let _ = yanshi_render::font::draw_text_sized(
-            &mut glyph_buf,
-            ch.encode_utf8(&mut s),
-            gx,
-            gy,
-            glyph_size,
-            [1.0, 1.0, 1.0, 1.0],
-            "left",
-            cell_w,
-            &full_cov,
-        );
+        let pad_x = cell_w * 0.10;
+        let pad_y = cell_h * 0.10;
+        let gx = border + draw_col as f64 * cell_w + pad_x;
+        let gy = border + row as f64 * cell_h + pad_y;
+        let gw = (cell_w - pad_x * 2.0).max(6.0);
+        let gh = (cell_h - pad_y * 2.0).max(6.0);
+
+        let resolved_ch = if yanshi_ink_physics::hanzi_skeleton::lookup_hanzi_record(ch).is_some() {
+            Some(ch)
+        } else {
+            let simp = seal_trad_to_simp(ch);
+            if simp != ch && yanshi_ink_physics::hanzi_skeleton::lookup_hanzi_record(simp).is_some()
+            {
+                Some(simp)
+            } else {
+                None
+            }
+        };
+
+        let mut drew_zhuanshu = false;
+        if let Some(zch) = resolved_ch {
+            let mut s = [0u8; 4];
+            let req = yanshi_ink_physics::hanzi_skeleton::PlanCalligraphyStrokesRequest {
+                text: zch.encode_utf8(&mut s).to_string(),
+                script: "zhuanshu".to_string(),
+                master: Some("zhuanshu".to_string()),
+                practice_mode: Some("slow_copy".to_string()),
+                canvas_w: 128.0,
+                canvas_h: 128.0,
+                format: None,
+                layout_mode: Some("horizontal_ltr".to_string()),
+                char_size_px: Some(100.0),
+                origin_x: Some(14.0),
+                origin_y: Some(14.0),
+                include_airborne: false,
+                sample_step_px: Some(2.5),
+                seed: seed ^ (idx as u64).wrapping_mul(0x9E37_79B9),
+                colophon_text: None,
+                colophon_script: None,
+                enable_inter_char_qiansi: Some(false),
+                blend_masters: None,
+                dna_override: None,
+                column_spacing_px: None,
+                row_spacing_px: None,
+                target_box: None,
+                enable_intra_char_qiansi: Some(false),
+                dip_every_n_chars: None,
+                material_override: None,
+            };
+            let plan = yanshi_ink_physics::hanzi_skeleton::plan_calligraphy_strokes(&req);
+            if let Some(pchar) = plan.characters.first() {
+                let mut min_x = f32::INFINITY;
+                let mut max_x = f32::NEG_INFINITY;
+                let mut min_y = f32::INFINITY;
+                let mut max_y = f32::NEG_INFINITY;
+                for st in &pchar.strokes {
+                    for pt in &st.points {
+                        min_x = min_x.min(pt.x);
+                        max_x = max_x.max(pt.x);
+                        min_y = min_y.min(pt.y);
+                        max_y = max_y.max(pt.y);
+                    }
+                }
+                if min_x.is_finite() && max_x > min_x + 1.0 && max_y > min_y + 1.0 {
+                    // 印章满格法（撑满印格四周，秦汉印典型方正饱满感）
+                    let span_x = (max_x - min_x).max(1.0) as f64;
+                    let span_y = (max_y - min_y).max(1.0) as f64;
+                    // 篆刻铁线统一粗细（白文略粗饱满、朱文略挺劲）
+                    let stroke_r =
+                        (gw.min(gh) * if is_zhuwen { 0.064 } else { 0.072 }).clamp(1.05, 4.2);
+                    let map_pt = |px: f32, py: f32| -> (f64, f64) {
+                        let nx = (px as f64 - min_x as f64) / span_x;
+                        let ny = (py as f64 - min_y as f64) / span_y;
+                        (
+                            gx + stroke_r + nx * (gw - stroke_r * 2.0).max(2.0),
+                            gy + stroke_r + ny * (gh - stroke_r * 2.0).max(2.0),
+                        )
+                    };
+                    for st in &pchar.strokes {
+                        for win in st.points.windows(2) {
+                            let (ax, ay) = map_pt(win[0].x, win[0].y);
+                            let (bx, by) = map_pt(win[1].x, win[1].y);
+                            let bx0 = (ax.min(bx) - stroke_r - 1.5).floor().max(0.0) as usize;
+                            let bx1 = (ax.max(bx) + stroke_r + 1.5)
+                                .ceil()
+                                .min((w_px.saturating_sub(1)) as f64)
+                                as usize;
+                            let by0 = (ay.min(by) - stroke_r - 1.5).floor().max(0.0) as usize;
+                            let by1 = (ay.max(by) + stroke_r + 1.5)
+                                .ceil()
+                                .min((h_px.saturating_sub(1)) as f64)
+                                as usize;
+                            let dx = bx - ax;
+                            let dy = by - ay;
+                            let len2 = (dx * dx + dy * dy).max(1e-6);
+                            for py in by0..=by1 {
+                                let fy = py as f64 + 0.5;
+                                for px in bx0..=bx1 {
+                                    let fx = px as f64 + 0.5;
+                                    let t =
+                                        (((fx - ax) * dx + (fy - ay) * dy) / len2).clamp(0.0, 1.0);
+                                    let dist =
+                                        ((fx - (ax + t * dx)).hypot(fy - (ay + t * dy))) as f32;
+                                    let cov =
+                                        ((stroke_r as f32 + 0.65 - dist) / 1.15).clamp(0.0, 1.0);
+                                    if cov > 0.0 {
+                                        let slot = &mut glyph_alpha[py * w_px + px];
+                                        if cov > *slot {
+                                            *slot = cov;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    drew_zhuanshu = true;
+                }
+            }
+        }
+        if !drew_zhuanshu {
+            let buf = fallback_buf.get_or_insert_with(|| {
+                yanshi_render::buffer::Buffer::new(0, 0, w_px as u32, h_px as u32)
+            });
+            let fx = border + draw_col as f64 * cell_w + (cell_w - glyph_size) * 0.5;
+            let fy = border + row as f64 * cell_h + (cell_h - glyph_size) * 0.5;
+            let mut s = [0u8; 4];
+            let _ = yanshi_render::font::draw_text_sized(
+                buf,
+                ch.encode_utf8(&mut s),
+                fx,
+                fy,
+                glyph_size,
+                [1.0, 1.0, 1.0, 1.0],
+                "left",
+                cell_w,
+                &full_cov,
+            );
+        }
     }
-    let glyph_rgba = glyph_buf.to_rgba8(None);
+    let fallback_rgba = fallback_buf.map(|b| b.to_rgba8(None));
+    let mut glyph_rgba = vec![0u8; w_px * h_px * 4];
+    for i in 0..(w_px * h_px) {
+        let fa = fallback_rgba
+            .as_ref()
+            .map_or(0.0, |fb| f32::from(fb[i * 4 + 3]) / 255.0);
+        let a = glyph_alpha[i].max(fa).clamp(0.0, 1.0);
+        glyph_rgba[i * 4 + 3] = (a * 255.0).round() as u8;
+    }
 
     // 2. 合成朱文 / 白文印面 + 金石残破边栏 + 宣纸印泥吃色肌理
     let mut rgba = vec![0u8; w_px * h_px * 4];

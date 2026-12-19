@@ -1260,46 +1260,46 @@ pub fn resolve_master_style_dna(script: &str, master: Option<&str>) -> MasterSty
             display_name: "苏轼（行书·寒食帖）".into(),
             script: "xingshu".into(),
             temperament: Temperament {
-                bei_tie_bias: -0.35,
-                center_of_gravity_y: 0.55,
-                axis_slant_deg: 3.6,
-                palace_tension: 0.52,
-                vibe: "丰腴跌宕、天真烂漫、左低右高".into(),
+                bei_tie_bias: -0.38,
+                center_of_gravity_y: 0.56,
+                axis_slant_deg: 5.2,
+                palace_tension: 0.48,
+                vibe: "扁欹腴拙、横轻竖重、左低右高、石压蛤蟆".into(),
             },
             brushwork: BrushworkHabits {
-                default_entry: "cangfeng".into(),
+                default_entry: "lufeng".into(),
                 default_exit: "huifeng".into(),
                 default_edge: "cefeng".into(),
                 corner_style: "round".into(),
-                press_lift_amp: 0.82,
-                tempo_scale: 1.05,
-                pause_emphasis: 1.15,
-                ligature_tendency: 0.62,
-                dry_contrast: 0.34,
+                press_lift_amp: 0.92,
+                tempo_scale: 1.04,
+                pause_emphasis: 1.18,
+                ligature_tendency: 0.60,
+                dry_contrast: 0.36,
                 signature_moves: SignatureMoves {
-                    heng_entry_hook: 0.28,
-                    na_wave_exaggeration: 0.62,
-                    gou_kick_angle_deg: -122.0,
-                    gou_size_ratio: 1.04,
-                    pie_curvature: 0.30,
+                    heng_entry_hook: 0.12,
+                    na_wave_exaggeration: 0.72,
+                    gou_kick_angle_deg: -118.0,
+                    gou_size_ratio: 0.58,
+                    pie_curvature: 0.28,
                     dian_shape: "round_thick".into(),
                 },
             },
             stroke_metrics: StrokeMetrics {
-                heng_tilt_deg: 6.2,
-                heng_weight: 1.02,
-                shu_weight: 1.24,
-                shu_bow_curvature: 0.24,
-                primary_stretch: 1.16,
-                secondary_simplify: 0.92,
-                stroke_gap_bias: 0.04,
+                heng_tilt_deg: 6.8,
+                heng_weight: 0.80,
+                shu_weight: 1.38,
+                shu_bow_curvature: 0.26,
+                primary_stretch: 1.18,
+                secondary_simplify: 0.88,
+                stroke_gap_bias: 0.05,
             },
             structure: StructureRules {
-                aspect_ratio: 0.84,
-                lr_balance: 0.16,
-                tb_stagger_x: 0.08,
+                aspect_ratio: 0.82,
+                lr_balance: 0.18,
+                tb_stagger_x: 0.09,
                 spacing_evenness: 0.68,
-                vertical_parallelism: 0.60,
+                vertical_parallelism: 0.58,
             },
             composition: CompositionHabits {
                 col_sway_amp: 0.18,
@@ -3564,6 +3564,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
     let mut seen_char_counts: std::collections::HashMap<char, usize> =
         std::collections::HashMap::new();
     let mut consecutive_icq = 0usize;
+    let mut prev_group_id: Option<usize> = None;
     // V9.0 A3 势线耦合器状态：记录上一字末笔出锋向量与中轴偏移（造险—破险动态行气）
     let mut prev_col_id: usize = usize::MAX;
     let mut prev_exit_dir: Option<[f32; 2]> = None;
@@ -3965,7 +3966,16 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             } else {
                 1.0
             };
-            let raw_mul = weight_mul * role_mul * stack_mul;
+            // V12.3 密字减细/简字加粗灰度均衡：密字(>=15画)减细防糊死，简字(<=4画)微腴防瘦弱
+            let char_stroke_count = fine_kinds.len();
+            let density_mul: f32 = if char_stroke_count >= 15 {
+                (1.0f32 - ((char_stroke_count - 14) as f32 * 0.025).min(0.20)).clamp(0.78, 1.0)
+            } else if char_stroke_count <= 4 {
+                (1.0f32 + (5 - char_stroke_count) as f32 * 0.042).clamp(1.0, 1.16)
+            } else {
+                1.0
+            };
+            let raw_mul = weight_mul * role_mul * stack_mul * density_mul;
             let combined_mul = if is_left_radical {
                 if kind == StrokeKind::Shu {
                     raw_mul.clamp(0.58, 0.84)
@@ -3986,8 +3996,10 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             };
 
             let exit_style = match kind {
-                StrokeKind::Na if is_fan_na => "huifeng".to_string(),
+                StrokeKind::Na if is_fan_na || char_dna.id == "su_shi" => "huifeng".to_string(),
                 StrokeKind::Shu if is_xuanzhen => "chufeng".to_string(),
+                // V12.3 苏轼撇画丰腴驻收（保留>=40%末宽，忌鼠尾甩尖）
+                StrokeKind::Pie if char_dna.id == "su_shi" => "huifeng".to_string(),
                 StrokeKind::Pie | StrokeKind::Ti => "chufeng".to_string(),
                 StrokeKind::Na | StrokeKind::Heng
                     if is_primary
@@ -4115,7 +4127,9 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             consecutive_icq = 0;
         } else if enable_icq && consecutive_icq < max_consec_icq {
             if let Some(prev_char) = planned_chars.last() {
-                if prev_char.col == cbox.col {
+                let prev_same_group = prev_group_id.is_none_or(|pg| pg == cbox.group_id);
+                let allow_cross_group = dna.id == "kuangcao";
+                if prev_char.col == cbox.col && (prev_same_group || allow_cross_group) {
                     if let (Some(prev_end), Some(cur_start)) = (
                         prev_char.strokes.last().and_then(|s| s.points.last()),
                         planned_strokes.first().and_then(|s| s.points.first()),
@@ -4124,7 +4138,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                         let dy = cur_start.y - prev_end.y;
                         let dist = (dx * dx + dy * dy).sqrt();
                         let (max_inter_dist, max_dx, min_dy) = if explicit_icq {
-                            (char_sz * 1.85, char_sz * 1.50, -char_sz * 0.12)
+                            (char_sz * 1.24, char_sz * 0.85, -char_sz * 0.12)
                         } else if dna.id == "kuangcao" {
                             (char_sz * 0.96, char_sz * 0.52, 0.0)
                         } else {
@@ -4160,9 +4174,12 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                             };
                             let out_dir = blend_dir(raw_out, chord);
                             let in_dir = blend_dir(raw_in, chord);
-                            let m_scale = dist * 0.36;
+                            let m_scale = dist * 0.42;
                             let m0 = [out_dir[0] * m_scale, out_dir[1] * m_scale];
                             let m1 = [in_dir[0] * m_scale, in_dir[1] * m_scale];
+                            // V12.2 腕势游丝微弧：增加自然手腕摆动 S 形柔弧，杜绝直尺铁丝感
+                            let perp = [-chord[1], chord[0]];
+                            let bow_sign = if dx >= 0.0 { 1.0f32 } else { -1.0f32 };
                             let steps = 6usize;
                             for k in 0..=steps {
                                 let u = k as f32 / steps as f32;
@@ -4172,15 +4189,19 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                                 let h10 = u3 - 2.0 * u2 + u;
                                 let h01 = -2.0 * u3 + 3.0 * u2;
                                 let h11 = u3 - u2;
+                                let arc = (u * core::f32::consts::PI).sin();
+                                let s_wave = (u * core::f32::consts::TAU).sin() * 0.5;
+                                let bow = (arc * 0.055 + s_wave * 0.032) * dist * bow_sign;
                                 let px = h00 * prev_end.x
                                     + h10 * m0[0]
                                     + h01 * cur_start.x
-                                    + h11 * m1[0];
+                                    + h11 * m1[0]
+                                    + perp[0] * bow;
                                 let py = h00 * prev_end.y
                                     + h10 * m0[1]
                                     + h01 * cur_start.y
-                                    + h11 * m1[1];
-                                let arc = (u * core::f32::consts::PI).sin();
+                                    + h11 * m1[1]
+                                    + perp[1] * bow;
                                 inter_char_qiansi.push(PlannedStrokePoint {
                                     x: (px * 100.0).round() / 100.0,
                                     y: (py * 100.0).round() / 100.0,
@@ -4225,6 +4246,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 None
             }
         });
+        prev_group_id = Some(cbox.group_id);
         planned_chars.push(PlannedHanziChar {
             char: ch.to_string(),
             char_index: ci,

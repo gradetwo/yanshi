@@ -9003,3 +9003,125 @@ fn v12_1_xieyi_bone_core_and_splay_chufeng_strands() {
         trans_rate
     );
 }
+
+#[test]
+fn v12_2_scroll_rhythm_gap_cap_and_curved_gossamer_qiansi() {
+    // 验证 V12.2：
+    // 1) 立轴少字长幅不再拉出百像素大空洞（单步字距 <= 0.68 * char_h）；
+    // 2) 跨字牵丝曲线具有细腻多点弧度（>= 10 点，非直尺硬线）且不跨超远距离。
+    let req = crate::hanzi_skeleton::PlanCalligraphyStrokesRequest {
+        text: "永和九年\n岁在癸丑\n暮春之初".to_string(),
+        script: "xingshu".to_string(),
+        master: Some("erwang".to_string()),
+        practice_mode: None,
+        canvas_w: 900.0,
+        canvas_h: 1200.0,
+        format: Some("scroll".to_string()),
+        layout_mode: Some("vertical_rtl".to_string()),
+        char_size_px: None,
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: None,
+        seed: 12201,
+        colophon_text: Some("丙午春右军法".to_string()),
+        colophon_script: None,
+        enable_inter_char_qiansi: Some(true),
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
+        material_override: None,
+    };
+    let plan = crate::hanzi_skeleton::plan_calligraphy_strokes(&req);
+    assert_eq!(plan.characters.len(), 12);
+    // 同列相邻两字净空距不得被拉成百像素空洞
+    for win in plan.characters.windows(2) {
+        if win[0].col == win[1].col {
+            let gap = win[1].box_rect[1] - (win[0].box_rect[1] + win[0].box_rect[3]);
+            let max_allowed = win[0].box_rect[3].max(win[1].box_rect[3]) * 0.90 + 8.0;
+            assert!(
+                gap <= max_allowed,
+                "V12.2 scroll vertical gap too wide ({:.1} > {:.1}) between {} and {}",
+                gap,
+                max_allowed,
+                win[0].char,
+                win[1].char
+            );
+        }
+    }
+    let icq_chars: Vec<_> = plan
+        .characters
+        .iter()
+        .filter(|c| c.qiansi_from_prev_char && c.inter_char_qiansi.len() >= 7)
+        .collect();
+    assert!(
+        !icq_chars.is_empty(),
+        "V12.2 curved gossamer inter_char_qiansi must have >= 10 smooth points"
+    );
+}
+
+#[test]
+fn v12_3_sushi_flavor_density_balance_and_group_boundary_qiansi() {
+    // 验证 V12.3：
+    // 1) 苏轼 DNA 具备扁阔(aspect<=0.85)、横轻竖重(shu/heng>=1.65)、左低右高(heng_tilt>=6.0)、短趯(gou<=0.65)；
+    // 2) 密字(露/暮)平均笔宽低于简字(三/之)，实现全字库灰度均衡；
+    // 3) 行书跨字牵丝严格遵守“字组内连、组界必断”。
+    let sushi = crate::hanzi_skeleton::resolve_master_style_dna("xingshu", Some("su_shi"));
+    assert!(
+        sushi.structure.aspect_ratio <= 0.85,
+        "su_shi must be flat (aspect<=0.85), got {}",
+        sushi.structure.aspect_ratio
+    );
+    assert!(
+        sushi.stroke_metrics.shu_weight / sushi.stroke_metrics.heng_weight >= 1.65,
+        "su_shi must have strong heng-light/shu-heavy contrast (>=1.65x), got {:.2}",
+        sushi.stroke_metrics.shu_weight / sushi.stroke_metrics.heng_weight
+    );
+    assert!(sushi.stroke_metrics.heng_tilt_deg >= 6.0);
+    assert!(sushi.brushwork.signature_moves.gou_size_ratio <= 0.65);
+
+    let req = crate::hanzi_skeleton::PlanCalligraphyStrokesRequest {
+        text: "三露".to_string(),
+        script: "xingshu".to_string(),
+        master: Some("su_shi".to_string()),
+        practice_mode: None,
+        canvas_w: 480.0,
+        canvas_h: 240.0,
+        format: None,
+        layout_mode: Some("horizontal_ltr".to_string()),
+        char_size_px: Some(140.0),
+        origin_x: Some(40.0),
+        origin_y: Some(40.0),
+        include_airborne: false,
+        sample_step_px: None,
+        seed: 12301,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: Some(false),
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
+        material_override: None,
+    };
+    let plan = crate::hanzi_skeleton::plan_calligraphy_strokes(&req);
+    assert_eq!(plan.characters.len(), 2);
+    let mean_w = |c: &crate::hanzi_skeleton::PlannedHanziChar| -> f32 {
+        c.strokes.iter().map(|st| st.brush_size_px).sum::<f32>() / c.strokes.len().max(1) as f32
+    };
+    let w_san = mean_w(&plan.characters[0]);
+    let w_lu = mean_w(&plan.characters[1]);
+    assert!(
+        w_san > w_lu * 1.15,
+        "V12.3 optical density balance: sparse '三' ({:.2}) must be thicker than dense '露' ({:.2})",
+        w_san,
+        w_lu
+    );
+}

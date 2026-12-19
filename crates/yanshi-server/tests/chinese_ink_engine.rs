@@ -4981,3 +4981,68 @@ fn v12_1_xieyi_auto_route_and_smooth_spline_e2e() {
         "cun_ca on maobi-* must auto-route to V4 physics without explicit bristle_physics flag: {r2}"
     );
 }
+
+#[test]
+fn v12_2_zhuanshu_carved_seal_traditional_chars_and_scroll_e2e() {
+    // 验证 V12.2：金石篆刻印章对繁体「偃師」（含繁简回退「師->师」）完整刻出白文篆字，无缺字问号，且上下两字均有充足镂空像素。
+    let (mut ws, doc_id) = setup_doc(240, 240, json!({"r": 244, "g": 238, "b": 224, "a": 255}));
+    call_tool(
+        &mut ws,
+        &doc_id,
+        "create_layer",
+        &json!({ "layer_id": "L_seal", "name": "L_seal" }),
+    )
+    .unwrap();
+    let res = call_tool(
+        &mut ws,
+        &doc_id,
+        "stamp_seal",
+        &json!({
+            "layer_id": "L_seal",
+            "text": "偃師",
+            "x": 120.0,
+            "y": 120.0,
+            "size": 120.0,
+            "style": "baiwen",
+            "oil_bleed": 0.0
+        }),
+    )
+    .unwrap();
+    assert_eq!(res["ok"], true, "stamp_seal failed: {res}");
+
+    let out_path = std::env::temp_dir().join("yanshi_v12_2_seal_e2e.png");
+    let exp = call_tool(
+        &mut ws,
+        &doc_id,
+        "export_png",
+        &json!({ "path": out_path.to_string_lossy() }),
+    )
+    .unwrap();
+    assert_eq!(exp["ok"], true);
+    let bytes = std::fs::read(&out_path).unwrap();
+    let _ = std::fs::remove_file(&out_path);
+    let (w, _h, rgba) = yanshi_render::png::decode_png(&bytes).unwrap();
+    // 统计印面上半（「偃」）与下半（「師」）的白色篆字笔画像素与朱砂底像素，确保两字均丰满刻出
+    let mut top_carved = 0u32;
+    let mut bot_carved = 0u32;
+    let mut red_px = 0u32;
+    for y in 72..168u32 {
+        for x in 72..168u32 {
+            let o = ((y * w + x) * 4) as usize;
+            let (r, g, b) = (rgba[o], rgba[o + 1], rgba[o + 2]);
+            if r > 150 && g < 110 && b < 110 {
+                red_px += 1;
+            } else if r > 195 && g > 185 && b > 170 {
+                if y < 120 {
+                    top_carved += 1;
+                } else {
+                    bot_carved += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        red_px > 2500 && top_carved > 250 && bot_carved > 250,
+        "V12.2 carved Zhuanshu seal must fill both top and bottom cells richly: red={red_px}, top={top_carved}, bot={bot_carved}"
+    );
+}

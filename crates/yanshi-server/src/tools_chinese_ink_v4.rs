@@ -3332,7 +3332,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     let water_load = plan.material.water_load;
     // V7.3 提升默认蓄墨量与笔画上限保护：确保一蘸写多字时保持“涨润渴枯”层次而不会第 3~5 字淡至不可见
     let dip_tip_ink = (plan.material.tip_ink + 0.06).clamp(0.92, 1.0);
-    let dip_belly_ink = (plan.material.belly_ink + 0.22).clamp(0.80, 0.96);
+    let dip_belly_ink = (plan.material.belly_ink + 0.26).clamp(0.86, 0.98);
     // V7.5 P0-1 & P2-3：高续航蓄墨池（4.5 / 0.14）+ 书体墨底保护（楷隶篆 0.55 / 行草 0.38）
     let callig_reservoir_capacity = args
         .get("reservoir_capacity")
@@ -3411,16 +3411,18 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                     let qsize = ch
                         .strokes
                         .first()
-                        .map(|s| (s.brush_size_px * 0.13).max(1.1))
-                        .unwrap_or(3.0);
+                        .map(|s| (s.brush_size_px * 0.10).clamp(0.95, 2.2))
+                        .unwrap_or(1.8);
                     let q_args = json!({
                         "layer_id": layer_id,
                         "brush": brush_name,
                         "size": qsize,
+                        "opacity": 0.34,
                         "color": qiansi_color,
+                        "ink_load": { "tip_opacity": 0.26, "belly_opacity": 0.16 },
                         "points": qpts,
                         "bristle_physics": true,
-                        "use_reservoir": auto_dip,
+                        "use_reservoir": false,
                         "brush_slot": brush_slot,
                         "reservoir_capacity": callig_reservoir_capacity,
                         "depletion_scale": callig_depletion_scale,
@@ -3450,7 +3452,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         "wait_for_render": false,
                         "preview": false
                     });
-                    let qres = execute_v4_physics_stroke_inner(ctx, &q_args, auto_dip)?;
+                    let qres = execute_v4_physics_stroke_inner(ctx, &q_args, false)?;
                     total_ink_footprint_pixels += qres["v4_physics"]["ink_coverage_px"]
                         .as_u64()
                         .or_else(|| qres["ink_footprint_pixels"].as_u64())
@@ -3497,11 +3499,13 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         let b_args = json!({
                             "layer_id": layer_id,
                             "brush": brush_name,
-                            "size": (st.brush_size_px * 0.14).max(1.1),
+                            "size": (st.brush_size_px * 0.11).clamp(1.0, 2.4),
+                            "opacity": 0.40,
                             "color": intra_qiansi_color,
+                            "ink_load": { "tip_opacity": 0.34, "belly_opacity": 0.22 },
                             "points": bpts,
                             "bristle_physics": true,
-                            "use_reservoir": auto_dip,
+                            "use_reservoir": false,
                             "brush_slot": brush_slot,
                             "reservoir_capacity": callig_reservoir_capacity,
                             "depletion_scale": callig_depletion_scale,
@@ -3531,7 +3535,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                             "wait_for_render": false,
                             "preview": false
                         });
-                        let bres = execute_v4_physics_stroke_inner(ctx, &b_args, auto_dip)?;
+                        let bres = execute_v4_physics_stroke_inner(ctx, &b_args, false)?;
                         total_ink_footprint_pixels += bres["v4_physics"]["ink_coverage_px"]
                             .as_u64()
                             .or_else(|| bres["ink_footprint_pixels"].as_u64())
@@ -3605,6 +3609,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         "brush": brush_name,
                         "size": eff_brush_size,
                         "color": color,
+                        "ink_load": { "tip_opacity": dip_tip_ink, "belly_opacity": dip_belly_ink },
                         "points": pts,
                         "bristle_physics": true,
                         "use_reservoir": auto_dip,

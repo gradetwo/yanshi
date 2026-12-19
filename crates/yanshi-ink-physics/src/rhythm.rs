@@ -960,7 +960,15 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             } else {
                 0.0
             };
-            let sc = (1.0 + raw_scale * scale_amp + cadence_bias).clamp(0.84, 1.16);
+            // V12.3 寒食帖式情绪递进曲线：苏轼/王铎/狂草多列长幅由首列收敛渐放至后列高潮
+            let crescendo =
+                if col_count >= 2 && matches!(style_norm, "su_shi" | "wangduo" | "kuangcao") {
+                    let prog = col_idx as f32 / (col_count - 1).max(1) as f32;
+                    -0.06 + 0.16 * prog
+                } else {
+                    0.0
+                };
+            let sc = (1.0 + raw_scale * scale_amp + cadence_bias + crescendo).clamp(0.84, 1.18);
             scales.push(sc);
             sways.push(raw_wave * sway_amp);
             global_idx += 1;
@@ -990,7 +998,7 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             }
         } else {
             for r in 0..n {
-                group_ids.push(r);
+                group_ids.push(if req.enable_grouping && n == 2 { 0 } else { r });
                 if r + 1 < n {
                     gap_weights.push(1.0f32);
                 }
@@ -1009,12 +1017,16 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             1.0
         };
         let extra_space = (usable_h - (sum_char_h * fit_mul + base_gaps_total)).max(0.0);
-        let mut cursor_y = margin
-            + if n > 1 {
-                (extra_space / (n as f32)) * 0.35
-            } else {
-                0.0
-            };
+        // V12.2 传统立轴“字距紧、行距宽、天头地脚留白”：限制单步字距上限，杜绝少字长轴拉出百像素大空洞
+        let mut capped_gaps_total = 0.0f32;
+        for &gw in &gap_weights {
+            let raw_g = min_gap * gw + (extra_space * 0.65) * (gw / sum_gap_w);
+            let max_g = (base_size * fit_mul * 0.44 * gw).max(min_gap * gw);
+            capped_gaps_total += raw_g.min(max_g);
+        }
+        let col_actual_h = sum_char_h * fit_mul + capped_gaps_total;
+        let top_air = (usable_h - col_actual_h).max(0.0) * 0.18;
+        let mut cursor_y = margin + top_air;
 
         for (r, &ch_char) in glyphs.iter().enumerate() {
             if is_chinese_punctuation(ch_char) {
@@ -1041,7 +1053,9 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
             let y = cursor_y.min((ch - margin - h).max(margin));
             let step_gap = if r < gap_weights.len() {
                 let gw = gap_weights[r];
-                min_gap * gw + (extra_space * 0.65) * (gw / sum_gap_w)
+                let raw_g = min_gap * gw + (extra_space * 0.65) * (gw / sum_gap_w);
+                let max_g = (base_size * fit_mul * 0.44 * gw).max(min_gap * gw);
+                raw_g.min(max_g)
             } else {
                 0.0
             };
