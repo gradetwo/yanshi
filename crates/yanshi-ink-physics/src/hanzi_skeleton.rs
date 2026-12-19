@@ -3413,32 +3413,77 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                     b.x = ((col_cx - w * 0.5) * 100.0).round() / 100.0;
                     b.y = ((top_y + (b.row as f32) * row_step) * 100.0).round() / 100.0;
                 }
-                // 将名章/字章紧贴末列正文下方落位（若末列底部空间不足则移至末列左侧落款区）
-                let last_col = col_count.saturating_sub(1);
-                if let Some(last_box) = chars_v
-                    .iter()
-                    .filter(|b| b.col == last_col)
-                    .max_by_key(|b| b.row)
-                {
-                    let seal_sz = (sz_override * 0.62).clamp(24.0, 56.0);
-                    let below_y = last_box.y + last_box.h + seal_sz * 0.85;
-                    let (sx, sy) = if below_y + seal_sz * 0.55 <= box_oy + eff_h - 16.0 {
-                        (last_box.x + last_box.w * 0.5, below_y)
-                    } else {
-                        (
-                            (last_box.x - col_step * 0.62).max(box_ox + seal_sz * 0.7),
-                            (last_box.y + last_box.h * 0.35).min(box_oy + eff_h - seal_sz * 0.8),
-                        )
-                    };
-                    for sl in &mut seal_slots {
-                        if sl.role == "mingzhang" {
-                            sl.center_x = sx;
-                            sl.center_y = sy;
-                            sl.size_px = seal_sz;
-                        } else if sl.role == "zizhang" {
-                            sl.center_x = sx;
-                            sl.center_y = (sy + seal_sz * 1.25).min(box_oy + eff_h - seal_sz * 0.6);
-                            sl.size_px = seal_sz;
+                // V11.2 传统卷轴落款与三印法度：引首章紧贴首列右上，落款列齐置末列之左，名章/字章正落于落款正下方
+                let seal_sz = (sz_override * 0.54).clamp(24.0, 52.0);
+                // 1) 引首章贴近首列第 1–2 字右侧
+                let yinshou_x =
+                    (first_col_cx + sz_override * 0.82).min(box_ox + eff_w - seal_sz * 0.75);
+                let yinshou_y = (top_y + sz_override * 0.48).max(box_oy + seal_sz * 0.75);
+                for sl in &mut seal_slots {
+                    if sl.role == "yinshou" {
+                        sl.center_x = yinshou_x;
+                        sl.center_y = yinshou_y;
+                        sl.size_px = (seal_sz * 0.92).clamp(22.0, 48.0);
+                    }
+                }
+                // 2) 若有落款，重排落款列紧邻末列之左，并将名章/字章正盖于落款最末字正下方
+                if !colophon_boxes.is_empty() {
+                    let c_sz = (sz_override * 0.52).clamp(18.0, 58.0);
+                    let c_cx =
+                        (first_col_cx - (col_count as f32) * col_step).max(box_ox + c_sz * 0.85);
+                    let c_top = top_y + sz_override * 0.72;
+                    let c_step = c_sz * 1.16;
+                    for (r, cb) in colophon_boxes.iter_mut().enumerate() {
+                        cb.w = (c_sz * 100.0).round() / 100.0;
+                        cb.h = (c_sz * 100.0).round() / 100.0;
+                        cb.x = ((c_cx - c_sz * 0.5) * 100.0).round() / 100.0;
+                        cb.y = ((c_top + (r as f32) * c_step) * 100.0).round() / 100.0;
+                    }
+                    if let Some(last_cb) = colophon_boxes.last() {
+                        let c_seal_sz = (c_sz * 0.94).clamp(22.0, 48.0);
+                        let sy = (last_cb.y + last_cb.h + c_seal_sz * 0.82)
+                            .min(box_oy + eff_h - c_seal_sz * 0.7);
+                        for sl in &mut seal_slots {
+                            if sl.role == "mingzhang" {
+                                sl.center_x = c_cx;
+                                sl.center_y = sy;
+                                sl.size_px = c_seal_sz;
+                            } else if sl.role == "zizhang" {
+                                sl.center_x = c_cx;
+                                sl.center_y =
+                                    (sy + c_seal_sz * 1.24).min(box_oy + eff_h - c_seal_sz * 0.6);
+                                sl.size_px = c_seal_sz;
+                            }
+                        }
+                    }
+                } else {
+                    let last_col = col_count.saturating_sub(1);
+                    if let Some(last_box) = chars_v
+                        .iter()
+                        .filter(|b| b.col == last_col)
+                        .max_by_key(|b| b.row)
+                    {
+                        let below_y = last_box.y + last_box.h + seal_sz * 0.85;
+                        let (sx, sy) = if below_y + seal_sz * 0.55 <= box_oy + eff_h - 16.0 {
+                            (last_box.x + last_box.w * 0.5, below_y)
+                        } else {
+                            (
+                                (last_box.x - col_step * 0.62).max(box_ox + seal_sz * 0.7),
+                                (last_box.y + last_box.h * 0.35)
+                                    .min(box_oy + eff_h - seal_sz * 0.8),
+                            )
+                        };
+                        for sl in &mut seal_slots {
+                            if sl.role == "mingzhang" {
+                                sl.center_x = sx;
+                                sl.center_y = sy;
+                                sl.size_px = seal_sz;
+                            } else if sl.role == "zizhang" {
+                                sl.center_x = sx;
+                                sl.center_y =
+                                    (sy + seal_sz * 1.25).min(box_oy + eff_h - seal_sz * 0.6);
+                                sl.size_px = seal_sz;
+                            }
                         }
                     }
                 }
@@ -3493,15 +3538,15 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                     continue;
                 }
                 let prev_idx = idxs[pos - 1];
-                let orig_step =
-                    (char_boxes[idx].y - char_boxes[prev_idx].y).max(char_boxes[prev_idx].h * 0.72);
+                let min_clear = char_boxes[prev_idx].h * 0.90;
+                let orig_step = (char_boxes[idx].y - char_boxes[prev_idx].y).max(min_clear);
                 let phrase_pos = pos % 4;
                 let step_mul = if phrase_pos == 0 {
                     1.0 + group_breathe
                 } else {
-                    1.0 - group_tighten
+                    1.0 - group_tighten * 0.65
                 };
-                y_cursor += orig_step * step_mul;
+                y_cursor += (orig_step * step_mul).max(char_boxes[prev_idx].h * 0.88);
                 let max_y = (y_bot_limit - char_boxes[idx].h).max(y_top);
                 char_boxes[idx].y = y_cursor.clamp(y_top, max_y);
             }
@@ -4081,18 +4126,18 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                         let (max_inter_dist, max_dx, min_dy) = if explicit_icq {
                             (char_sz * 1.85, char_sz * 1.50, -char_sz * 0.12)
                         } else if dna.id == "kuangcao" {
-                            (char_sz * 1.08, char_sz * 0.56, 0.0)
+                            (char_sz * 0.96, char_sz * 0.52, 0.0)
                         } else {
-                            (char_sz * 0.85, char_sz * 0.42, 0.0)
+                            (char_sz * 0.80, char_sz * 0.40, 0.0)
                         };
                         if dist > 4.0 && dist < max_inter_dist && dy >= min_dy && dx.abs() <= max_dx
                         {
                             qiansi_from_prev_char = true;
                             consecutive_icq += 1;
-                            // V9.0 A3：三次 Hermite 切向弧线跨字游丝（严格贴合前笔出锋切向与后笔入锋切向，中段抬笔虚化，绝无直线硬折）
-                            let out_dir =
-                                prev_exit_dir.unwrap_or([dx / dist.max(1e-4), dy / dist.max(1e-4)]);
-                            let in_dir = planned_strokes
+                            // V11.2 顺势游丝弧线：将切向与弦向柔顺混合，避免反折 Z 字铁丝硬角，中段虚化极细
+                            let chord = [dx / dist.max(1e-4), dy / dist.max(1e-4)];
+                            let raw_out = prev_exit_dir.unwrap_or(chord);
+                            let raw_in = planned_strokes
                                 .first()
                                 .and_then(|s| {
                                     if s.points.len() >= 2 {
@@ -4104,8 +4149,18 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                                         None
                                     }
                                 })
-                                .unwrap_or([dx / dist.max(1e-4), dy / dist.max(1e-4)]);
-                            let m_scale = dist * 0.58;
+                                .unwrap_or(chord);
+                            let blend_dir = |v: [f32; 2], c: [f32; 2]| -> [f32; 2] {
+                                let dot = v[0] * c[0] + v[1] * c[1];
+                                let w_c = if dot < 0.25 { 0.78 } else { 0.45 };
+                                let bx = v[0] * (1.0 - w_c) + c[0] * w_c;
+                                let by = v[1] * (1.0 - w_c) + c[1] * w_c;
+                                let bl = (bx * bx + by * by).sqrt().max(1e-4);
+                                [bx / bl, by / bl]
+                            };
+                            let out_dir = blend_dir(raw_out, chord);
+                            let in_dir = blend_dir(raw_in, chord);
+                            let m_scale = dist * 0.36;
                             let m0 = [out_dir[0] * m_scale, out_dir[1] * m_scale];
                             let m1 = [in_dir[0] * m_scale, in_dir[1] * m_scale];
                             let steps = 6usize;
@@ -4129,15 +4184,15 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                                 inter_char_qiansi.push(PlannedStrokePoint {
                                     x: (px * 100.0).round() / 100.0,
                                     y: (py * 100.0).round() / 100.0,
-                                    z: (0.90 + 0.07 * arc).clamp(0.86, 0.98),
-                                    pressure: (0.052 - 0.022 * arc).clamp(0.026, 0.056),
+                                    z: (0.91 + 0.06 * arc).clamp(0.88, 0.98),
+                                    pressure: (0.042 - 0.022 * arc).clamp(0.018, 0.044),
                                     tilt_x: 0.0,
                                     tilt_y: 0.0,
                                     roll_deg: prev_end.roll_deg,
-                                    speed_px_s: 480.0,
+                                    speed_px_s: 520.0,
                                     dwell_ms: 0.0,
                                     time_ms: ((prev_end.time_ms + 24.0 * u) * 10.0).round() / 10.0,
-                                    width_scale: Some((0.18 - 0.05 * arc).clamp(0.12, 0.18)),
+                                    width_scale: Some((0.13 - 0.055 * arc).clamp(0.065, 0.13)),
                                 });
                             }
                         } else {

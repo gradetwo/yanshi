@@ -8554,3 +8554,77 @@ fn v11_1_multi_col_rubbing_seg_left_radical_restraint_and_master_diff() {
         "cao_quan 永 width/height ({ratio_cao:.2}) should be clearly wider/flatter than ouyang_xun ({ratio_ou:.2})"
     );
 }
+
+#[test]
+fn v11_2_scroll_seal_colophon_and_smooth_qiansi() {
+    use crate::hanzi_skeleton::{plan_calligraphy_strokes, PlanCalligraphyStrokesRequest};
+
+    let req: PlanCalligraphyStrokesRequest = serde_json::from_value(serde_json::json!({
+        "text": "月落乌啼霜满天\n江枫渔火对愁眠",
+        "master": "wangduo",
+        "script": "xingshu",
+        "char_size_px": 112.0,
+        "canvas_w": 760.0,
+        "canvas_h": 1080.0,
+        "layout_mode": "vertical_rtl",
+        "format": "scroll",
+        "colophon_text": "丙午春王铎书",
+        "enable_inter_char_qiansi": true
+    }))
+    .unwrap();
+    let plan = plan_calligraphy_strokes(&req);
+    assert_eq!(plan.characters.len(), 14);
+    assert_eq!(plan.colophon_characters.len(), 6);
+
+    // 1. 名章正落于落款列正下方
+    let last_colophon = plan.colophon_characters.last().unwrap();
+    let colophon_cx = last_colophon.box_rect[0] + last_colophon.box_rect[2] * 0.5;
+    let colophon_bot = last_colophon.box_rect[1] + last_colophon.box_rect[3];
+    let ming = plan
+        .seal_slots
+        .iter()
+        .find(|sl| sl.role == "mingzhang")
+        .expect("mingzhang slot");
+    assert!(
+        (ming.center_x - colophon_cx).abs() <= 4.0 && ming.center_y > colophon_bot,
+        "mingzhang ({:.1}, {:.1}) should sit directly beneath colophon ({:.1}, bot {:.1})",
+        ming.center_x,
+        ming.center_y,
+        colophon_cx,
+        colophon_bot
+    );
+
+    // 2. 引首章紧贴首列右上
+    let first_ch = &plan.characters[0];
+    let first_cx = first_ch.box_rect[0] + first_ch.box_rect[2] * 0.5;
+    let yin = plan
+        .seal_slots
+        .iter()
+        .find(|sl| sl.role == "yinshou")
+        .expect("yinshou slot");
+    assert!(
+        yin.center_x > first_cx && (yin.center_x - first_cx) < 160.0,
+        "yinshou ({:.1}) should hug right side of first column ({:.1})",
+        yin.center_x,
+        first_cx
+    );
+
+    // 3. 跨字游丝保持极细虚化（width_scale <= 0.14），且无跨越大空隙的硬铁丝
+    let mut icq_count = 0usize;
+    for ch in &plan.characters {
+        if !ch.inter_char_qiansi.is_empty() {
+            icq_count += 1;
+            for pt in &ch.inter_char_qiansi {
+                assert!(
+                    pt.width_scale.unwrap_or(0.0) <= 0.14,
+                    "inter_char_qiansi should stay gossamer thin, got {:?}",
+                    pt.width_scale
+                );
+            }
+        }
+    }
+    assert!(
+        icq_count >= 1,
+        "expected at least one natural inter-char qiansi"
+    );
+}
