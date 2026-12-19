@@ -1049,21 +1049,21 @@ fn render_strokes_to_ink_map_ex(
                 x: p.x,
                 y: p.y,
                 pressure: p.pressure.clamp(0.05, 1.0),
-                tilt_x: 0.0,
-                tilt_y: 0.0,
+                tilt_x: p.tilt_x.clamp(-1.0, 1.0),
+                tilt_y: p.tilt_y.clamp(-1.0, 1.0),
                 width: p
                     .width_scale
                     .map(|wscl| (st.brush_size_px * mat.size_scale * wscl).clamp(1.2, 64.0)),
                 width_left: p.width_left.map(|w| (w * mat.size_scale).clamp(0.5, 42.0)),
                 width_right: p.width_right.map(|w| (w * mat.size_scale).clamp(0.5, 42.0)),
-                nib_angle_deg: None,
+                nib_angle_deg: p.nib_angle_deg,
                 dwell: (p.dwell_ms / 180.0).clamp(0.0, 1.0),
                 time_ms: Some(p.time_ms),
                 dwell_ms: Some(p.dwell_ms),
                 z: None,
                 roll_deg: Some(p.roll_deg),
-                nib_ar: None,
-                tilt_angle_deg: None,
+                nib_ar: p.nib_ar,
+                tilt_angle_deg: p.tilt_angle_deg,
             })
             .collect();
         let req = InkStrokeRequest {
@@ -1189,21 +1189,21 @@ fn render_single_stroke_patch(
             x: p.x,
             y: p.y,
             pressure: p.pressure.clamp(0.05, 1.0),
-            tilt_x: 0.0,
-            tilt_y: 0.0,
+            tilt_x: p.tilt_x.clamp(-1.0, 1.0),
+            tilt_y: p.tilt_y.clamp(-1.0, 1.0),
             width: p
                 .width_scale
                 .map(|wscl| (st.brush_size_px * mat.size_scale * wscl).clamp(1.2, 64.0)),
             width_left: p.width_left.map(|w| (w * mat.size_scale).clamp(0.5, 42.0)),
             width_right: p.width_right.map(|w| (w * mat.size_scale).clamp(0.5, 42.0)),
-            nib_angle_deg: None,
+            nib_angle_deg: p.nib_angle_deg,
             dwell: (p.dwell_ms / 180.0).clamp(0.0, 1.0),
             time_ms: Some(p.time_ms),
             dwell_ms: Some(p.dwell_ms),
             z: None,
             roll_deg: Some(p.roll_deg),
-            nib_ar: None,
-            tilt_angle_deg: None,
+            nib_ar: p.nib_ar,
+            tilt_angle_deg: p.tilt_angle_deg,
         })
         .collect();
     let req = InkStrokeRequest {
@@ -2375,6 +2375,9 @@ fn extract_strokes_from_ink_skeleton(
                 width_scale: Some((local_w / base_brush).clamp(0.28, 1.55)),
                 width_left: None,
                 width_right: None,
+                nib_angle_deg: None,
+                nib_ar: None,
+                tilt_angle_deg: None,
             });
         }
         let dur = (time_ms - start_t).max(20.0);
@@ -3305,6 +3308,83 @@ fn real_physics_topk_polish(
                 }
             }
         }
+        // 5) 毛笔刀口切角与扁平度（nib_ar / nib_angle_deg）+ 起收笔单端切锋零回退择优
+        let mut whole_chisel_adopted = false;
+        for &(ar, ang) in &[(0.48f32, 45.0f32), (0.48, 135.0), (0.64, 35.0)] {
+            let mut cand = strokes[si].clone();
+            for pt in &mut cand.points {
+                pt.nib_ar = Some(ar);
+                pt.nib_angle_deg = Some(ang);
+            }
+            let (cl, cp) = eval_cand(&mut phys_world, &cand, &mut scratch_rgba);
+            *iters += 1;
+            if cl + 1.5e-4 < base_loss {
+                let gain = base_loss - cl;
+                strokes[si] = cand;
+                patches[si] = cp;
+                base_loss = cl;
+                any_changed = true;
+                whole_chisel_adopted = true;
+                if gain > 2.5e-3 {
+                    break;
+                }
+            }
+        }
+        // 5b) 笔杆侧倾向量 (tilt_x, tilt_y) 沿笔画法向零回退择优（驱动真实侧锋笔毫弯折与枯润不对称）
+        if strokes[si].points.len() >= 2 {
+            let p0 = &strokes[si].points[0];
+            let p1 = strokes[si].points.last().unwrap();
+            let dx = p1.x - p0.x;
+            let dy = p1.y - p0.y;
+            let len = (dx * dx + dy * dy).sqrt();
+            if len > 2.0 {
+                let nx = -dy / len;
+                let ny = dx / len;
+                for &sign in &[1.0f32, -1.0f32] {
+                    let mut cand = strokes[si].clone();
+                    for pt in &mut cand.points {
+                        pt.tilt_x = (pt.tilt_x + nx * sign * 0.30).clamp(-0.65, 0.65);
+                        pt.tilt_y = (pt.tilt_y + ny * sign * 0.30).clamp(-0.65, 0.65);
+                    }
+                    let (cl, cp) = eval_cand(&mut phys_world, &cand, &mut scratch_rgba);
+                    *iters += 1;
+                    if cl + 1.5e-4 < base_loss {
+                        strokes[si] = cand;
+                        patches[si] = cp;
+                        base_loss = cl;
+                        any_changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        // 若整笔未采用固定切锋，再尝试起笔/收笔单端方折切锋（兼容行楷「方起圆收 / 藏锋起露锋收」）
+        if !whole_chisel_adopted && strokes[si].points.len() >= 3 {
+            for &at_end in &[false, true] {
+                for &ang in &[45.0f32, 135.0f32] {
+                    let mut cand = strokes[si].clone();
+                    let n_pts = cand.points.len();
+                    let idxs: [usize; 2] = if at_end {
+                        [n_pts - 2, n_pts - 1]
+                    } else {
+                        [0, 1]
+                    };
+                    for idx in idxs {
+                        cand.points[idx].nib_ar = Some(0.45);
+                        cand.points[idx].nib_angle_deg = Some(ang);
+                    }
+                    let (cl, cp) = eval_cand(&mut phys_world, &cand, &mut scratch_rgba);
+                    *iters += 1;
+                    if cl + 1.5e-4 < base_loss {
+                        strokes[si] = cand;
+                        patches[si] = cp;
+                        base_loss = cl;
+                        any_changed = true;
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     if any_changed {
@@ -3803,6 +3883,13 @@ pub fn fit_calligraphy_plate(
             .next()
             .map(|c| c.strokes)
             .unwrap_or_default();
+        // 热启动骨架的合成侧倾角可能与真迹方向相反，拟合起点先归零，由真实物理精修阶段按零回退法则择优反推
+        for st in &mut strokes {
+            for pt in &mut st.points {
+                pt.tilt_x = 0.0;
+                pt.tilt_y = 0.0;
+            }
+        }
         align_strokes_to_target_ink_bbox(&mut strokes, &target_ink, ws);
         let field = TargetField::new(&target_ink, ws);
         {

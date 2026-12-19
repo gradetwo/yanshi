@@ -2104,6 +2104,15 @@ pub struct PlannedStrokePoint {
     /// 可选单点右侧非对称半宽（像素，供逆向拟合侧锋贴边与 1:1 回放）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width_right: Option<f32>,
+    /// 可选单点扁锋刀口绝对切角（度，如唐楷/魏碑 45° 切锋入纸）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nib_angle_deg: Option<f32>,
+    /// 可选单点笔肚扁平度短/长轴比（0.25..=1.0，1.0 为圆锋，0.35..0.65 为侧锋/切锋刀口）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nib_ar: Option<f32>,
+    /// 可选单点相对行笔切线的侧倾/捻管偏角（度）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tilt_angle_deg: Option<f32>,
 }
 
 /// 单条规划笔画（含语义、笔法、3D 轨迹与可选空中移位）。
@@ -3238,6 +3247,9 @@ fn synthesize_3d_stroke(
             width_scale: width_scale.map(|w| (w * 1000.0).round() / 1000.0),
             width_left: None,
             width_right: None,
+            nib_angle_deg: None,
+            nib_ar: None,
+            tilt_angle_deg: None,
         });
     }
 
@@ -3273,6 +3285,9 @@ fn synthesize_airborne_arc(
             width_scale: None,
             width_left: None,
             width_right: None,
+            nib_angle_deg: None,
+            nib_ar: None,
+            tilt_angle_deg: None,
         });
     }
     (pts, start_time_ms + travel_ms)
@@ -4603,6 +4618,9 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                                 width_scale: None,
                                 width_left: None,
                                 width_right: None,
+                                nib_angle_deg: None,
+                                nib_ar: None,
+                                tilt_angle_deg: None,
                             });
                         }
                     }
@@ -4788,6 +4806,9 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                                     width_scale: Some((0.13 - 0.055 * arc).clamp(0.065, 0.13)),
                                     width_left: None,
                                     width_right: None,
+                                    nib_angle_deg: None,
+                                    nib_ar: None,
+                                    tilt_angle_deg: None,
                                 });
                             }
                         } else {
@@ -5784,6 +5805,9 @@ pub fn parse_attempted_strokes_flexible(
                     width_scale: None,
                     width_left: None,
                     width_right: None,
+                    nib_angle_deg: None,
+                    nib_ar: None,
+                    tilt_angle_deg: None,
                 });
             } else if let Some(obj) = item.as_object() {
                 let (Some(x), Some(y)) = (
@@ -5851,6 +5875,18 @@ pub fn parse_attempted_strokes_flexible(
                         .map(|v| v as f32),
                     width_right: obj
                         .get("width_right")
+                        .and_then(serde_json::Value::as_f64)
+                        .map(|v| v as f32),
+                    nib_angle_deg: obj
+                        .get("nib_angle_deg")
+                        .and_then(serde_json::Value::as_f64)
+                        .map(|v| v as f32),
+                    nib_ar: obj
+                        .get("nib_ar")
+                        .and_then(serde_json::Value::as_f64)
+                        .map(|v| v as f32),
+                    tilt_angle_deg: obj
+                        .get("tilt_angle_deg")
                         .and_then(serde_json::Value::as_f64)
                         .map(|v| v as f32),
                 });

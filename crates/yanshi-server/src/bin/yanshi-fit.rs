@@ -231,21 +231,25 @@ fn synthesize_ground_truth_plate(cli: &CliArgs) -> (u32, u32, Vec<u8>, FittedMat
                     x: ox + p.x,
                     y: oy + p.y,
                     pressure: p.pressure.clamp(0.05, 1.0),
-                    tilt_x: 0.0,
-                    tilt_y: 0.0,
+                    tilt_x: p.tilt_x.clamp(-1.0, 1.0),
+                    tilt_y: p.tilt_y.clamp(-1.0, 1.0),
                     width: p.width_scale.map(|wscl| {
                         (st.brush_size_px * cli.synth_size_scale * wscl).clamp(1.5, 80.0)
                     }),
-                    width_left: None,
-                    width_right: None,
-                    nib_angle_deg: None,
+                    width_left: p
+                        .width_left
+                        .map(|w| (w * cli.synth_size_scale).clamp(0.5, 42.0)),
+                    width_right: p
+                        .width_right
+                        .map(|w| (w * cli.synth_size_scale).clamp(0.5, 42.0)),
+                    nib_angle_deg: p.nib_angle_deg,
                     dwell: (p.dwell_ms / 180.0).clamp(0.0, 1.0),
                     time_ms: Some(p.time_ms),
                     dwell_ms: Some(p.dwell_ms),
                     z: None,
                     roll_deg: Some(p.roll_deg),
-                    nib_ar: None,
-                    tilt_angle_deg: None,
+                    nib_ar: p.nib_ar,
+                    tilt_angle_deg: p.tilt_angle_deg,
                 })
                 .collect();
             let sreq = InkStrokeRequest {
