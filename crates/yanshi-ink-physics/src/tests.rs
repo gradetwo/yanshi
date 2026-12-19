@@ -10842,4 +10842,41 @@ fn prd_xieyi_non_bamboo_curved_skeletons() {
         }),
         "shrimp segments should keep side_ink_gradient=0.22 with side_ink_min_ratio=0.28"
     );
+    let tree = plan_xieyi_strokes(&PlanXieyiStrokesRequest {
+        subject: "tree_branches".into(),
+        style: None,
+        bbox: None,
+        density: None,
+        scale: None,
+        seed: None,
+        ink_color: None,
+        layer_id: None,
+    });
+    assert!(
+        tree.strokes.iter().any(|st| {
+            st.role == "trunk"
+                && st.brush_stroke_args["points"]
+                    .as_array()
+                    .is_some_and(|arr| arr.len() >= 5)
+        }),
+        "tree trunk should use >= 5-point organic curved trajectory"
+    );
+    let rock = plan_xieyi_strokes(&PlanXieyiStrokesRequest {
+        subject: "rock_fupi".into(),
+        style: None,
+        bbox: None,
+        density: None,
+        scale: None,
+        seed: None,
+        ink_color: None,
+        layer_id: None,
+    });
+    assert!(
+        rock.strokes.iter().any(|st| {
+            st.brush_stroke_args["side_ink_min_ratio"]
+                .as_f64()
+                .is_some_and(|v| (v - 0.28).abs() < 0.01)
+        }),
+        "rock cun strokes should set side_ink_min_ratio=0.28"
+    );
 }

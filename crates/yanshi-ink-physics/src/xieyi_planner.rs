@@ -142,16 +142,18 @@ fn plan_tree_branches(
             "color": ink_color,
             "edge_mode": "zhongfeng",
             "side_ink_gradient": 0.52,
+            "side_ink_min_ratio": 0.28,
             "tip_side": "both_edges",
             "dry_edge_crispness": 0.65,
             "ink_floor_luma": 0.10,
             "corner_style": "fangzhe",
             "wet_ink": { "water": 0.34, "evolve_steps": 1 },
             "points": [
-                pt(base_x, base_y, 0.92),
-                pt(base_x + (mid_x - base_x) * 0.48 + rng.range(-5.0, 5.0), base_y - trunk_h * 0.28, 0.86),
-                pt(mid_x, mid_y, 0.78),
-                pt(top_x, top_y, 0.68)
+                pt(base_x, base_y, 0.94),
+                pt(base_x + (mid_x - base_x) * 0.36 + rng.range(-6.0, 6.0), base_y - trunk_h * 0.22, 0.86),
+                pt(mid_x + rng.range(-4.0, 4.0), mid_y, 0.76),
+                pt(mid_x + (top_x - mid_x) * 0.62 + rng.range(-5.0, 5.0), base_y - trunk_h * 0.78, 0.72),
+                pt(top_x, top_y, 0.64)
             ]
         }),
     );
@@ -453,9 +455,11 @@ fn plan_rock_cun(
             "dry_edge_crispness": 0.76,
             "wet_ink": { "water": 0.22, "evolve_steps": 0 },
             "points": [
-                pt(p_peak1.0, p_peak1.1, 0.74),
-                pt(p_ridge.0, p_ridge.1, 0.82),
-                pt(bx + bw * 0.46, by + bh * 0.82, 0.55)
+                pt(p_peak1.0, p_peak1.1, 0.72),
+                pt(p_peak1.0 + (p_ridge.0 - p_peak1.0) * 0.48 + rng.range(-4.0, 4.0), p_peak1.1 + (p_ridge.1 - p_peak1.1) * 0.52, 0.84),
+                pt(p_ridge.0, p_ridge.1, 0.78),
+                pt(p_ridge.0 + rng.range(-6.0, 4.0), by + bh * 0.66, 0.68),
+                pt(bx + bw * 0.46, by + bh * 0.82, 0.52)
             ]
         }),
     );
@@ -494,6 +498,7 @@ fn plan_rock_cun(
                 "opacity": rng.range(0.62, 0.86),
                 "edge_mode": "cefeng",
                 "side_ink_gradient": 0.78,
+                "side_ink_min_ratio": 0.28,
                 "tip_side": "left",
                 "longitudinal_ink_gradient": 0.58,
                 "cun_ca": if is_zhedai { "zhedai" } else { "fupi" },
