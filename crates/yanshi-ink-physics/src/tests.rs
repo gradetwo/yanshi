@@ -10538,3 +10538,81 @@ fn callig_fit_cursive_loop_activates_medial_axis_topology() {
         res.mean_final_iou
     );
 }
+
+#[test]
+fn callig_fit_local_illumination_normalization_and_border_intruder_denoise() {
+    use crate::callig_fit::{
+        fit_calligraphy_plate, preprocess_calligraphy_plate, FitCalligraphyConfig,
+    };
+
+    let (w, h) = (128u32, 128u32);
+    let mut rgba = vec![255u8; (w * h * 4) as usize];
+    // 构造明显左右不均光照 + 中央竖向纸折阴影的宣纸底
+    for y in 0..h {
+        for x in 0..w {
+            let grad = 242.0 - (x as f32 / w as f32) * 34.0;
+            let fold = if (x as i32 - 30).abs() <= 4 {
+                18.0
+            } else {
+                0.0
+            };
+            let bg = (grad - fold).clamp(160.0, 248.0) as u8;
+            let o = ((y * w + x) * 4) as usize;
+            rgba[o] = bg;
+            rgba[o + 1] = bg.saturating_sub(4);
+            rgba[o + 2] = bg.saturating_sub(10);
+            rgba[o + 3] = 255;
+        }
+    }
+    // 在中心画一个清晰的「十」字真迹
+    for y in 26..102 {
+        for x in 60..69 {
+            let o = ((y * w + x) * 4) as usize;
+            rgba[o] = 18;
+            rgba[o + 1] = 16;
+            rgba[o + 2] = 15;
+        }
+    }
+    for y in 58..67 {
+        for x in 26..102 {
+            let o = ((y * w + x) * 4) as usize;
+            rgba[o] = 18;
+            rgba[o + 1] = 16;
+            rgba[o + 2] = 15;
+        }
+    }
+    // 在最底边缘放入一个入侵的邻字顶笔黑块，验证去噪能将其剔除
+    for y in 122..128 {
+        for x in 54..74 {
+            let o = ((y * w + x) * 4) as usize;
+            rgba[o] = 20;
+            rgba[o + 1] = 18;
+            rgba[o + 2] = 16;
+        }
+    }
+
+    let plate = preprocess_calligraphy_plate(&rgba, w, h);
+    // 暗侧纸底空白处应被局部光照归一化压回接近 0
+    assert!(
+        plate.ink_map[(16 * w + 115) as usize] < 0.05,
+        "uneven dark-side paper should be normalized near zero, got {}",
+        plate.ink_map[(16 * w + 115) as usize]
+    );
+
+    let cfg = FitCalligraphyConfig {
+        script: "kaishu".into(),
+        master_hint: None,
+        layout_mode: "single_char".into(),
+        script_variant: "traditional".into(),
+        work_size_px: 128,
+        inner_passes: 2,
+        seed: 42,
+    };
+    let res = fit_calligraphy_plate(&rgba, w, h, "十", &cfg);
+    assert_eq!(res.characters.len(), 1);
+    assert!(
+        res.mean_final_iou > 0.78,
+        "expected high Soft IoU > 0.78 on unevenly lit plate, got {}",
+        res.mean_final_iou
+    );
+}
