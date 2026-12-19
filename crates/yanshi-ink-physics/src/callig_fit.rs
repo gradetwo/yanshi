@@ -2407,7 +2407,269 @@ fn extract_strokes_from_ink_skeleton(
             key_actions: Vec::new(),
         });
     }
+    purify_extracted_strokes(&mut strokes, target_ink, size);
     strokes
+}
+
+/// CaliSkel v6.6–v9.0 骨架净化管线：
+/// 1) 裁除起收笔 135°+ 骨架尾刺倒刺（micro_hooks）；
+/// 2) 交叉口切向连续断笔缝合（split_gap / y_junction_chains）；
+/// 3) 清除 ≥82% 落入更长主笔画丝带内的冗余子笔画（contained_dup）；
+/// 4) 锁角 Taubin 中轴去锯齿（保持转角 >42° 锐度）；
+/// 5) 自然运笔方向约束（横左→右、竖上→下、撇捺下行，翻转时同步对调左右半宽与时间戳）。
+fn purify_extracted_strokes(strokes: &mut Vec<PlannedStroke>, target_ink: &[f32], ws: usize) {
+    if strokes.is_empty() {
+        return;
+    }
+
+    // 1) 起收笔 135°+ 尾刺倒刺裁除
+    for st in strokes.iter_mut() {
+        let mut trimmed = true;
+        while trimmed && st.points.len() >= 4 {
+            trimmed = false;
+            // 首端尾刺检测
+            let p0 = &st.points[0];
+            let p1 = &st.points[1];
+            let p2 = &st.points[2];
+            let d01x = p1.x - p0.x;
+            let d01y = p1.y - p0.y;
+            let l01 = d01x.hypot(d01y);
+            let d12x = p2.x - p1.x;
+            let d12y = p2.y - p1.y;
+            let l12 = d12x.hypot(d12y);
+            if l01 < 7.5 && l01 > 1e-3 && l12 > 1e-3 {
+                let cos_a = (d01x * d12x + d01y * d12y) / (l01 * l12);
+                if cos_a < -0.707 {
+                    st.points.remove(0);
+                    trimmed = true;
+                    continue;
+                }
+            }
+            // 尾端尾刺检测
+            let n = st.points.len();
+            let q0 = &st.points[n - 3];
+            let q1 = &st.points[n - 2];
+            let q2 = &st.points[n - 1];
+            let e01x = q1.x - q0.x;
+            let e01y = q1.y - q0.y;
+            let le01 = e01x.hypot(e01y);
+            let e12x = q2.x - q1.x;
+            let e12y = q2.y - q1.y;
+            let le12 = e12x.hypot(e12y);
+            if le12 < 7.5 && le01 > 1e-3 && le12 > 1e-3 {
+                let cos_b = (e01x * e12x + e01y * e12y) / (le01 * le12);
+                if cos_b < -0.707 {
+                    st.points.pop();
+                    trimmed = true;
+                }
+            }
+        }
+    }
+
+    // 2) 交叉口切向连续断笔缝合（仅当两段端点距离 ≤ 6.5px、切向夹角 cos > 0.68 且中点有墨）
+    let mut merged = true;
+    while merged && strokes.len() >= 2 {
+        merged = false;
+        'outer: for i in 0..strokes.len() {
+            if strokes[i].points.len() < 2 {
+                continue;
+            }
+            let ni = strokes[i].points.len();
+            let a_end = &strokes[i].points[ni - 1];
+            let a_prev = &strokes[i].points[ni - 2];
+            let tax = a_end.x - a_prev.x;
+            let tay = a_end.y - a_prev.y;
+            let la = tax.hypot(tay);
+            if la < 1e-3 {
+                continue;
+            }
+            let (ux, uy) = (tax / la, tay / la);
+            for j in 0..strokes.len() {
+                if i == j || strokes[j].points.len() < 2 {
+                    continue;
+                }
+                let nj = strokes[j].points.len();
+                // 尝试 j 正向（首接尾）或反向（尾接尾）
+                for rev_j in [false, true] {
+                    let (b_start, b_next) = if !rev_j {
+                        (&strokes[j].points[0], &strokes[j].points[1])
+                    } else {
+                        (&strokes[j].points[nj - 1], &strokes[j].points[nj - 2])
+                    };
+                    let gap = (b_start.x - a_end.x).hypot(b_start.y - a_end.y);
+                    if gap > 6.5 {
+                        continue;
+                    }
+                    let tbx = b_next.x - b_start.x;
+                    let tby = b_next.y - b_start.y;
+                    let lb = tbx.hypot(tby);
+                    if lb < 1e-3 {
+                        continue;
+                    }
+                    let cos_t = ux * (tbx / lb) + uy * (tby / lb);
+                    if cos_t < 0.68 {
+                        continue;
+                    }
+                    let mx = ((a_end.x + b_start.x) * 0.5)
+                        .round()
+                        .clamp(0.0, (ws - 1) as f32) as usize;
+                    let my = ((a_end.y + b_start.y) * 0.5)
+                        .round()
+                        .clamp(0.0, (ws - 1) as f32) as usize;
+                    if target_ink[my * ws + mx] < 0.18 {
+                        continue;
+                    }
+                    let mut st_j = strokes.remove(j);
+                    let dst_idx = if j < i { i - 1 } else { i };
+                    if rev_j {
+                        st_j.points.reverse();
+                        for pt in &mut st_j.points {
+                            std::mem::swap(&mut pt.width_left, &mut pt.width_right);
+                        }
+                    }
+                    // 若端点几乎重合则去重一个点
+                    if gap < 1.2 && st_j.points.len() > 1 {
+                        strokes[dst_idx]
+                            .points
+                            .extend(st_j.points.into_iter().skip(1));
+                    } else {
+                        strokes[dst_idx].points.extend(st_j.points);
+                    }
+                    merged = true;
+                    break 'outer;
+                }
+            }
+        }
+    }
+
+    // 3) 清除被更长主笔画丝带完全包裹（≥82% 点落入主笔内部）的冗余子笔画
+    let arc_lens: Vec<f32> = strokes
+        .iter()
+        .map(|st| {
+            st.points
+                .windows(2)
+                .map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y))
+                .sum()
+        })
+        .collect();
+    let mut keep = vec![true; strokes.len()];
+    for i in 0..strokes.len() {
+        if strokes[i].points.len() < 2 {
+            keep[i] = false;
+            continue;
+        }
+        let mut inside_other = false;
+        for j in 0..strokes.len() {
+            if i == j || !keep[j] || arc_lens[j] < arc_lens[i] * 1.18 {
+                continue;
+            }
+            let r_j = (strokes[j].brush_size_px * 0.58).max(2.2);
+            let r_j2 = r_j * r_j;
+            let mut covered = 0usize;
+            for pt in &strokes[i].points {
+                if strokes[j].points.iter().any(|q| {
+                    let dx = pt.x - q.x;
+                    let dy = pt.y - q.y;
+                    dx * dx + dy * dy <= r_j2
+                }) {
+                    covered += 1;
+                }
+            }
+            if covered as f32 / strokes[i].points.len() as f32 >= 0.82 {
+                inside_other = true;
+                break;
+            }
+        }
+        if inside_other {
+            keep[i] = false;
+        }
+    }
+    let mut idx_k = 0usize;
+    strokes.retain(|_| {
+        let k = keep[idx_k];
+        idx_k += 1;
+        k
+    });
+
+    // 4) 锁角 Taubin 中轴去锯齿（保持 >42° 锐利转折不圆钝）
+    for st in strokes.iter_mut() {
+        let n = st.points.len();
+        if n < 4 {
+            continue;
+        }
+        let mut locked = vec![false; n];
+        locked[0] = true;
+        locked[n - 1] = true;
+        for i in 1..(n - 1) {
+            let v1x = st.points[i].x - st.points[i - 1].x;
+            let v1y = st.points[i].y - st.points[i - 1].y;
+            let v2x = st.points[i + 1].x - st.points[i].x;
+            let v2y = st.points[i + 1].y - st.points[i].y;
+            let l1 = v1x.hypot(v1y);
+            let l2 = v2x.hypot(v2y);
+            if l1 > 1e-3 && l2 > 1e-3 {
+                let cos_a = (v1x * v2x + v1y * v2y) / (l1 * l2);
+                if cos_a < 0.743 {
+                    // > 42° 折角锁死
+                    locked[i] = true;
+                }
+            }
+        }
+        let max_c = (ws as f32 - 2.0).max(2.0);
+        for _ in 0..2 {
+            for &factor in &[0.42f32, -0.44f32] {
+                let snap: Vec<(f32, f32)> = st.points.iter().map(|p| (p.x, p.y)).collect();
+                for i in 1..(n - 1) {
+                    if locked[i] {
+                        continue;
+                    }
+                    let mx = 0.5 * (snap[i - 1].0 + snap[i + 1].0);
+                    let my = 0.5 * (snap[i - 1].1 + snap[i + 1].1);
+                    st.points[i].x = (snap[i].0 + factor * (mx - snap[i].0)).clamp(1.0, max_c);
+                    st.points[i].y = (snap[i].1 + factor * (my - snap[i].1)).clamp(1.0, max_c);
+                }
+            }
+        }
+    }
+
+    // 5) 自然书写运笔方向约束（横左→右、竖上→下、撇捺下行）
+    let mut cur_t = 0.0f32;
+    for (si, st) in strokes.iter_mut().enumerate() {
+        st.stroke_index = si;
+        if st.points.len() >= 2 {
+            let p0 = &st.points[0];
+            let p1 = st.points.last().unwrap();
+            let dx = p1.x - p0.x;
+            let dy = p1.y - p0.y;
+            let reverse = if dx.abs() > dy.abs() * 1.4 {
+                dx < -1.5
+            } else if dy.abs() > dx.abs() * 1.4 {
+                dy < -1.5
+            } else {
+                // 斜笔（撇/捺）优先自上而下，保留明显左下→右上的提笔（dx > 0 && dy < 0 && |dx| > |dy|）
+                dy < -2.0 && dx <= 0.0
+            };
+            if reverse {
+                st.points.reverse();
+                for pt in &mut st.points {
+                    std::mem::swap(&mut pt.width_left, &mut pt.width_right);
+                }
+            }
+            // 重算单调递增时间戳
+            let start_t = cur_t;
+            for k in 0..st.points.len() {
+                if k > 0 {
+                    let prev = &st.points[k - 1];
+                    let seg = (st.points[k].x - prev.x).hypot(st.points[k].y - prev.y);
+                    let spd = st.points[k].speed_px_s.max(80.0);
+                    cur_t += (seg / spd) * 1000.0 + st.points[k].dwell_ms;
+                }
+                st.points[k].time_ms = cur_t;
+            }
+            st.duration_ms = (cur_t - start_t).max(20.0);
+            cur_t += 20.0;
+        }
+    }
 }
 
 /// 对单笔应用 7 节点光滑残差形变（`dx[7], dy[7], press_mul[7]`）。
@@ -3012,6 +3274,37 @@ fn profile_stroke_asymmetric_widths(
             }
         }
 
+        // CaliSkel v6.6+v8.0：交叉口半径防膨胀限幅（中段 ≤ 1.85×中位半宽，起收笔保留至 2.25× 以护住顿笔/蚕头燕尾）
+        // + 前后向 Lipschitz 相邻比值收敛（消除交叉口台阶突刺 r_jump）
+        if n >= 3 {
+            let mut all_r: Vec<f32> = Vec::with_capacity(n * 2);
+            for i in 0..n {
+                all_r.push(wl[i]);
+                all_r.push(wr[i]);
+            }
+            all_r.sort_by(|a, b| a.total_cmp(b));
+            let med_r = all_r[all_r.len() / 2].max(0.8);
+            let denom_u = (n - 1) as f32;
+            for i in 0..n {
+                let u = i as f32 / denom_u;
+                let cap = if u > 0.14 && u < 0.86 {
+                    (med_r * 1.85).max(1.5)
+                } else {
+                    (med_r * 2.25).max(1.8)
+                };
+                wl[i] = wl[i].min(cap);
+                wr[i] = wr[i].min(cap);
+            }
+            for i in 1..n {
+                wl[i] = wl[i].min(wl[i - 1] * 1.52);
+                wr[i] = wr[i].min(wr[i - 1] * 1.52);
+            }
+            for i in (0..(n - 1)).rev() {
+                wl[i] = wl[i].min(wl[i + 1] * 1.52);
+                wr[i] = wr[i].min(wr[i + 1] * 1.52);
+            }
+        }
+
         // 补偿 bristle3d 边缘羽化半像素内缩，并根据实测首尾宽度自动判定顿笔/藏锋/出锋，避免把厚重蚕头或顿笔强行削尖
         let mid_w = wl[n / 2] + wr[n / 2];
         let start_w = wl[0] + wr[0];
@@ -3201,7 +3494,9 @@ fn real_physics_topk_polish(
         })
         .collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-    ranked.truncate(12);
+    let max_err = ranked.first().map(|x| x.1).unwrap_or(0.0);
+    ranked.retain(|&(_, err)| err >= max_err * 0.12);
+    ranked.truncate(10);
 
     let max_c = work_size as f32 - 2.0;
     let mut any_changed = false;
