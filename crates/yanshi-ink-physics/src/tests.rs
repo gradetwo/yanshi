@@ -9389,3 +9389,103 @@ fn v12_6_curved_zhe_caoquan_yan_bu_shuang_fei_and_pigment_chroma() {
         zhe_shi.default_rgb
     );
 }
+
+#[test]
+fn v12_7_proportional_column_pack_no_bottom_collision_and_wide_side_grad_fillet() {
+    use crate::bristle3d::TipSide;
+    use crate::hanzi_skeleton::{plan_calligraphy_strokes, PlanCalligraphyStrokesRequest};
+
+    // 1. 苏轼长卷《寒食帖》整列等比防溢排布：列尾密笔字（如「容」「惜」）严禁上下重叠相撞
+    let req = PlanCalligraphyStrokesRequest {
+        text: "自我来黄州已过三寒食年年欲惜春春去不容惜".into(),
+        script: "xingshu".into(),
+        master: Some("su_shi".into()),
+        practice_mode: Some("expressive".into()),
+        canvas_w: 1600.0,
+        canvas_h: 1100.0,
+        layout_mode: Some("vertical_rtl".into()),
+        format: Some("scroll".into()),
+        char_size_px: Some(92.0),
+        origin_x: None,
+        origin_y: None,
+        sample_step_px: Some(4.0),
+        seed: 12071,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: Some(true),
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: Some([1080.0, 50.0, 460.0, 1000.0]),
+        enable_intra_char_qiansi: Some(true),
+        dip_every_n_chars: None,
+        include_airborne: false,
+        material_override: None,
+    };
+    let plan = plan_calligraphy_strokes(&req);
+    assert_eq!(plan.characters.len(), 20);
+    for w in plan.characters.windows(2) {
+        if w[0].col == w[1].col {
+            let gap_y = w[1].box_rect[1] - (w[0].box_rect[1] + w[0].box_rect[3] * 0.88);
+            assert!(
+                gap_y >= -1.0,
+                "V12.7 column bottom collision between {} (y={:.1}, h={:.1}) and {} (y={:.1})",
+                w[0].char,
+                w[0].box_rect[1],
+                w[0].box_rect[3],
+                w[1].char,
+                w[1].box_rect[1]
+            );
+        }
+    }
+
+    // 2. 宽笔侧锋（side_ink_gradient）尖锐 V 形折谷几何圆角过渡：渲染有效且谷底覆盖连贯
+    let mut world = InkPhysicsWorld::new(12077, 512, 320);
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 220.0,
+            pressure: 0.78,
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 180.0,
+            y: 90.0,
+            pressure: 0.84,
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 260.0,
+            y: 180.0,
+            pressure: 0.80,
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 440.0,
+            y: 90.0,
+            pressure: 0.78,
+            ..StrokeSamplePoint::default()
+        },
+    ];
+    let rep = world.apply_stroke(&InkStrokeRequest {
+        layer_id: "wash",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 90.0,
+        points: &pts,
+        fallback_tip_ink: 0.82,
+        fallback_belly_ink: 0.14,
+        fallback_water: 0.76,
+        side_ink_gradient: 0.85,
+        tip_side: TipSide::Left,
+        evolve_steps: 2,
+        ..InkStrokeRequest::default()
+    });
+    let dirty_area = rep.dirty_rect.width() * rep.dirty_rect.height();
+    assert!(
+        dirty_area > 40_000 && rep.active_fluid_tiles >= 4,
+        "wide side_ink_gradient valley stroke should cover broad smooth wash: area={dirty_area}, tiles={}",
+        rep.active_fluid_tiles
+    );
+}

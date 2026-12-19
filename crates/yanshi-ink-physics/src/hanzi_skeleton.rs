@@ -3626,8 +3626,12 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             let y_top = char_boxes[idxs[0]].y;
             let y_bot_limit =
                 char_boxes[*idxs.last().unwrap()].y + char_boxes[*idxs.last().unwrap()].h * 1.04;
+            // V12.7 整列等比防溢排布：先自由累计光学中心步距，若末字越界则按整列比例压缩，彻底杜绝列尾二字（如「容」「惜」）重叠相撞
             let mut prev_vis_h = est_vis_h(&char_boxes[idxs[0]]);
-            let mut prev_cy = char_boxes[idxs[0]].y + char_boxes[idxs[0]].h * 0.5;
+            let cy0 = char_boxes[idxs[0]].y + char_boxes[idxs[0]].h * 0.5;
+            let mut prev_cy = cy0;
+            let mut cy_list = Vec::with_capacity(idxs.len());
+            cy_list.push(cy0);
             for pos in 1..idxs.len() {
                 let idx = idxs[pos];
                 let prev_idx = idxs[pos - 1];
@@ -3650,11 +3654,28 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                     target_step
                 };
                 let cur_cy = prev_cy + blended_step;
-                let max_y = (y_bot_limit - char_boxes[idx].h).max(y_top);
-                let new_y = (cur_cy - char_boxes[idx].h * 0.5).clamp(y_top, max_y);
-                char_boxes[idx].y = new_y;
-                prev_cy = new_y + char_boxes[idx].h * 0.5;
+                cy_list.push(cur_cy);
+                prev_cy = cur_cy;
                 prev_vis_h = cur_vis_h;
+            }
+            let last_idx = *idxs.last().unwrap();
+            let last_cy = *cy_list.last().unwrap();
+            let last_bot = last_cy + char_boxes[last_idx].h * 0.5;
+            let avail_span = (y_bot_limit - char_boxes[last_idx].h * 0.5 - cy0).max(1.0);
+            let actual_span = (last_cy - cy0).max(1.0);
+            let scale = if last_bot > y_bot_limit {
+                (avail_span / actual_span).clamp(0.72, 1.0)
+            } else {
+                1.0
+            };
+            for (pos, &idx) in idxs.iter().enumerate().skip(1) {
+                let scaled_cy = cy0 + (cy_list[pos] - cy0) * scale;
+                let prev_idx = idxs[pos - 1];
+                let min_non_overlap_cy = char_boxes[prev_idx].y
+                    + char_boxes[prev_idx].h * 0.94
+                    + char_boxes[idx].h * 0.5;
+                let final_cy = scaled_cy.max(min_non_overlap_cy);
+                char_boxes[idx].y = (final_cy - char_boxes[idx].h * 0.5).max(y_top);
             }
         }
     }
@@ -4272,13 +4293,17 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                         let dx = cur_start.x - prev_end.x;
                         let dy = cur_start.y - prev_end.y;
                         let dist = (dx * dx + dy * dy).sqrt();
-                        let (max_inter_dist, max_dx, min_dy) = if explicit_icq {
-                            (char_sz * 1.24, char_sz * 0.85, -char_sz * 0.12)
-                        } else if dna.id == "kuangcao" {
-                            (char_sz * 0.96, char_sz * 0.52, 0.0)
-                        } else {
-                            (char_sz * 0.80, char_sz * 0.40, 0.0)
-                        };
+                        // V12.7 跨字游丝门控：行书显式开启时仍严禁跨整字横幅拉斜铁丝，仅顺势短距映带
+                        let (max_inter_dist, max_dx, min_dy) =
+                            if explicit_icq && matches!(dna.id.as_str(), "kuangcao" | "wangduo") {
+                                (char_sz * 1.15, char_sz * 0.72, -char_sz * 0.08)
+                            } else if explicit_icq {
+                                (char_sz * 1.05, char_sz * 0.62, -char_sz * 0.08)
+                            } else if dna.id == "kuangcao" {
+                                (char_sz * 0.96, char_sz * 0.52, 0.0)
+                            } else {
+                                (char_sz * 0.80, char_sz * 0.40, 0.0)
+                            };
                         if dist > 4.0 && dist < max_inter_dist && dy >= min_dy && dx.abs() <= max_dx
                         {
                             qiansi_from_prev_char = true;
@@ -4324,9 +4349,9 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                                 let h10 = u3 - 2.0 * u2 + u;
                                 let h01 = -2.0 * u3 + 3.0 * u2;
                                 let h11 = u3 - u2;
+                                // V12.7 单弧空中笔路投影：去除机械 S 弯，顺势轻弧入下一笔起锋
                                 let arc = (u * core::f32::consts::PI).sin();
-                                let s_wave = (u * core::f32::consts::TAU).sin() * 0.5;
-                                let bow = (arc * 0.055 + s_wave * 0.032) * dist * bow_sign;
+                                let bow = (arc * 0.045) * dist * bow_sign;
                                 let px = h00 * prev_end.x
                                     + h10 * m0[0]
                                     + h01 * cur_start.x

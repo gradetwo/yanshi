@@ -1094,6 +1094,102 @@ pub fn rasterize_stroke_buffer(
         points
     };
 
+    // V12.7 宽笔侧锋（side_ink_gradient）锐角折谷几何圆角过渡：将尖锐 V 形折点化为自然旋腕圆弧，从几何根源消除山谷圆盘接缝
+    let fillet_owned: Vec<StrokeSamplePoint>;
+    let is_callig_pre = cfg.crisp_tip_edge > 0.01
+        || cfg.entry_style != EntryStyle::Default
+        || cfg.exit_style != ExitStyle::Default;
+    let points = if !is_callig_pre
+        && cfg.side_ink_gradient > 0.01
+        && cfg.profile.belly_radius_px >= 14.0
+        && points.len() >= 3
+    {
+        let mut out_pts = Vec::with_capacity(points.len() * 3);
+        out_pts.push(points[0]);
+        let r_fillet_cap = (cfg.profile.belly_radius_px * 1.25).clamp(18.0, 90.0);
+        for i in 1..(points.len() - 1) {
+            let prev = points[i - 1];
+            let cur = points[i];
+            let next = points[i + 1];
+            let v1x = cur.x - prev.x;
+            let v1y = cur.y - prev.y;
+            let v2x = next.x - cur.x;
+            let v2y = next.y - cur.y;
+            let l1 = (v1x * v1x + v1y * v1y).sqrt();
+            let l2 = (v2x * v2x + v2y * v2y).sqrt();
+            if l1 > 8.0 && l2 > 8.0 {
+                let tcos = (v1x * v2x + v1y * v2y) / (l1 * l2);
+                if tcos < 0.88 {
+                    let fdist = (l1.min(l2) * 0.36).min(r_fillet_cap);
+                    let u1 = fdist / l1;
+                    let u2 = fdist / l2;
+                    let p_in = StrokeSamplePoint {
+                        x: cur.x - v1x * u1,
+                        y: cur.y - v1y * u1,
+                        pressure: cur.pressure + (prev.pressure - cur.pressure) * u1,
+                        tilt_x: cur.tilt_x + (prev.tilt_x - cur.tilt_x) * u1,
+                        tilt_y: cur.tilt_y + (prev.tilt_y - cur.tilt_y) * u1,
+                        width: lerp_opt(cur.width, prev.width, u1),
+                        width_left: lerp_opt(cur.width_left, prev.width_left, u1),
+                        width_right: lerp_opt(cur.width_right, prev.width_right, u1),
+                        nib_angle_deg: lerp_opt(cur.nib_angle_deg, prev.nib_angle_deg, u1),
+                        dwell: cur.dwell * (1.0 - u1) + prev.dwell * u1,
+                        time_ms: lerp_opt(cur.time_ms, prev.time_ms, u1),
+                        dwell_ms: lerp_opt(cur.dwell_ms, prev.dwell_ms, u1),
+                        z: lerp_opt(cur.z, prev.z, u1),
+                        roll_deg: lerp_opt(cur.roll_deg, prev.roll_deg, u1),
+                    };
+                    let p_out = StrokeSamplePoint {
+                        x: cur.x + v2x * u2,
+                        y: cur.y + v2y * u2,
+                        pressure: cur.pressure + (next.pressure - cur.pressure) * u2,
+                        tilt_x: cur.tilt_x + (next.tilt_x - cur.tilt_x) * u2,
+                        tilt_y: cur.tilt_y + (next.tilt_y - cur.tilt_y) * u2,
+                        width: lerp_opt(cur.width, next.width, u2),
+                        width_left: lerp_opt(cur.width_left, next.width_left, u2),
+                        width_right: lerp_opt(cur.width_right, next.width_right, u2),
+                        nib_angle_deg: lerp_opt(cur.nib_angle_deg, next.nib_angle_deg, u2),
+                        dwell: cur.dwell * (1.0 - u2) + next.dwell * u2,
+                        time_ms: lerp_opt(cur.time_ms, next.time_ms, u2),
+                        dwell_ms: lerp_opt(cur.dwell_ms, next.dwell_ms, u2),
+                        z: lerp_opt(cur.z, next.z, u2),
+                        roll_deg: lerp_opt(cur.roll_deg, next.roll_deg, u2),
+                    };
+                    for k in 0..=6 {
+                        let t = k as f32 / 6.0;
+                        let om = 1.0 - t;
+                        let w0 = om * om;
+                        let w1 = 2.0 * om * t;
+                        let w2 = t * t;
+                        out_pts.push(StrokeSamplePoint {
+                            x: w0 * p_in.x + w1 * cur.x + w2 * p_out.x,
+                            y: w0 * p_in.y + w1 * cur.y + w2 * p_out.y,
+                            pressure: w0 * p_in.pressure + w1 * cur.pressure + w2 * p_out.pressure,
+                            tilt_x: w0 * p_in.tilt_x + w1 * cur.tilt_x + w2 * p_out.tilt_x,
+                            tilt_y: w0 * p_in.tilt_y + w1 * cur.tilt_y + w2 * p_out.tilt_y,
+                            width: lerp_opt(p_in.width, p_out.width, t),
+                            width_left: lerp_opt(p_in.width_left, p_out.width_left, t),
+                            width_right: lerp_opt(p_in.width_right, p_out.width_right, t),
+                            nib_angle_deg: lerp_opt(p_in.nib_angle_deg, p_out.nib_angle_deg, t),
+                            dwell: w0 * p_in.dwell + w1 * cur.dwell + w2 * p_out.dwell,
+                            time_ms: lerp_opt(p_in.time_ms, p_out.time_ms, t),
+                            dwell_ms: lerp_opt(p_in.dwell_ms, p_out.dwell_ms, t),
+                            z: lerp_opt(p_in.z, p_out.z, t),
+                            roll_deg: lerp_opt(p_in.roll_deg, p_out.roll_deg, t),
+                        });
+                    }
+                    continue;
+                }
+            }
+            out_pts.push(cur);
+        }
+        out_pts.push(*points.last().unwrap());
+        fillet_owned = out_pts;
+        &fillet_owned
+    } else {
+        points
+    };
+
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
@@ -2913,12 +3009,16 @@ pub fn rasterize_stroke_buffer(
                 (eff_r_min * 0.14).clamp(0.25, 1.35)
             } else if r_a < 3.0 {
                 (r_a * 0.14).clamp(0.35, 1.5)
-            } else if reservoir.water_load >= 0.70 || cfg.cun_ca.style != CunCaStyle::None {
-                // 高水泼墨羽状墨丝与皴擦肌理保持 3.2px 步距上限，确保边缘纤维精度
+            } else if cfg.cun_ca.style != CunCaStyle::None
+                || (reservoir.water_load >= 0.70
+                    && cfg.side_ink_gradient <= 0.01
+                    && !cfg.symmetric_wash)
+            {
+                // 高水破墨羽状墨丝与皴擦肌理保持 3.2px 步距上限，确保边缘纤维精度
                 (r_a * 0.22).clamp(0.65, 3.2)
             } else {
-                // V12.6 大笔写意渲染步距：保持 <= 0.22 * radius（上限 5.2px）
-                (r_a * 0.22).clamp(0.65, 5.2)
+                // V12.7 大笔写意/侧锋/平涂渲染步距：保持 <= 0.22 * radius（上限 7.2px），大笔渲染提速近 2x
+                (r_a * 0.22).clamp(0.65, 7.2)
             };
             if is_perp_mode && nib_ar_cfg < 0.35 {
                 // V4.9 P0-1：卧笔扁平横扫沿薄边方向限步，防止大弯弧外侧出现锯齿缺口
