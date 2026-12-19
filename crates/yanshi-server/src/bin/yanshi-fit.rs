@@ -1,0 +1,479 @@
+//! `yanshi-fit`：真迹书法图片逆向运笔拟合 CLI（Analysis-by-Synthesis 实验与生产工具）。
+//!
+//! 用法示例：
+//! 1. 拟合真实真迹图片（PNG/JPEG）：
+//!    `yanshi-fit --image plate.png --text 永和九年 --script xingshu --layout vertical_rtl --out-json fit.json --out-compare compare.png`
+//! 2. 合成带泛黄古纸与朱砂印章的受控真值测试图并立刻验证逆向拟合恢复精度：
+//!    `yanshi-fit --synth-specimen /tmp/spec.png --text 永和九年 --script kaishu --synth-master shoujin --synth-brush maobi-langhao --synth-water 0.22 --synth-seal --out-json /tmp/fit.json --out-compare /tmp/cmp.png`
+
+use std::env;
+use std::fs;
+use std::path::Path;
+use std::process;
+
+use yanshi_ink_physics::bristle3d::{
+    CornerStyle, EdgeMode, EntryStyle, ExitStyle, StrokeSamplePoint, TipSide,
+};
+use yanshi_ink_physics::callig_fit::{
+    fit_calligraphy_plate, render_fit_comparison_sheet, FitCalligraphyConfig, FittedMaterialParams,
+};
+use yanshi_ink_physics::hanzi_skeleton::{plan_calligraphy_strokes, PlanCalligraphyStrokesRequest};
+use yanshi_ink_physics::tile_field::PixelRect;
+use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
+use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
+use yanshi_render::png::{decode_png, encode_png};
+
+struct CliArgs {
+    image_path: Option<String>,
+    synth_specimen_path: Option<String>,
+    text: String,
+    script: String,
+    layout: String,
+    master: Option<String>,
+    variant: String,
+    work_size: u32,
+    passes: usize,
+    seed: u64,
+    out_json: Option<String>,
+    out_compare: Option<String>,
+    // 受控合成真值参数
+    synth_master: Option<String>,
+    synth_brush: String,
+    synth_water: f32,
+    synth_size_scale: f32,
+    synth_crispness: f32,
+    synth_tip_ink: f32,
+    synth_seal: bool,
+}
+
+fn print_usage() {
+    eprintln!(
+        "yanshi-fit - 真迹图片逆向运笔拟合工具\n\
+         用法:\n\
+           yanshi-fit --image <png|jpg> --text <释文> [选项]\n\
+           yanshi-fit --synth-specimen <out.png> --text <释文> [合成选项] [拟合选项]\n\
+         \n\
+         拟合选项:\n\
+           --script <kaishu|xingshu|caoshu|lishu|zhuanshu>   书体（默认 xingshu）\n\
+           --layout <vertical_rtl|horizontal_ltr|single_char> 排版（默认 vertical_rtl）\n\
+           --master <name>                                   可选名家先验（留空则纯图像反演）\n\
+           --variant <auto|traditional|simplified>           繁简模式（默认 auto）\n\
+           --work-size <px>                                  拟合工作分辨率（默认 128）\n\
+           --passes <n>                                      内环逐笔迭代轮数（默认 3）\n\
+           --seed <u64>                                      随机种子（默认 2026）\n\
+           --out-json <path>                                 导出完整 6-DoF 轨迹与 DNA JSON\n\
+           --out-compare <path>                              导出 4 列视觉对比 PNG\n\
+         \n\
+         受控合成真值选项（配合 --synth-specimen）:\n\
+           --synth-master <name>                             合成真值名家风格（如 shoujin / wangduo）\n\
+           --synth-brush <maobi-langhao|maobi-jianhao|maobi-yanghao> 真值笔类\n\
+           --synth-water <0.05..0.95>                        真值含水量（默认 0.42）\n\
+           --synth-size-scale <0.6..1.5>                     真值笔粗倍率（默认 1.0）\n\
+           --synth-crispness <0.0..1.0>                      真值锁边锐度（默认 0.35）\n\
+           --synth-tip-ink <0.3..1.0>                        真值笔锋墨浓（默认 0.92）\n\
+           --synth-seal                                      在页边叠加朱砂印章测试自动剔除"
+    );
+}
+
+fn parse_args() -> CliArgs {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
+        print_usage();
+        process::exit(0);
+    }
+
+    let mut cli = CliArgs {
+        image_path: None,
+        synth_specimen_path: None,
+        text: String::new(),
+        script: "xingshu".into(),
+        layout: "vertical_rtl".into(),
+        master: None,
+        variant: "auto".into(),
+        work_size: 128,
+        passes: 3,
+        seed: 2026,
+        out_json: None,
+        out_compare: None,
+        synth_master: None,
+        synth_brush: "maobi-jianhao".into(),
+        synth_water: 0.42,
+        synth_size_scale: 1.0,
+        synth_crispness: 0.35,
+        synth_tip_ink: 0.92,
+        synth_seal: false,
+    };
+
+    let mut i = 0;
+    while i < args.len() {
+        let k = args[i].as_str();
+        let next = |idx: &mut usize| -> String {
+            *idx += 1;
+            args.get(*idx).cloned().unwrap_or_else(|| {
+                eprintln!("缺少参数值: {k}");
+                process::exit(2);
+            })
+        };
+        match k {
+            "--image" => cli.image_path = Some(next(&mut i)),
+            "--synth-specimen" => cli.synth_specimen_path = Some(next(&mut i)),
+            "--text" => cli.text = next(&mut i),
+            "--script" => cli.script = next(&mut i),
+            "--layout" => cli.layout = next(&mut i),
+            "--master" => cli.master = Some(next(&mut i)),
+            "--variant" => cli.variant = next(&mut i),
+            "--work-size" => cli.work_size = next(&mut i).parse().unwrap_or(128),
+            "--passes" => cli.passes = next(&mut i).parse().unwrap_or(3),
+            "--seed" => cli.seed = next(&mut i).parse().unwrap_or(2026),
+            "--out-json" => cli.out_json = Some(next(&mut i)),
+            "--out-compare" => cli.out_compare = Some(next(&mut i)),
+            "--synth-master" => cli.synth_master = Some(next(&mut i)),
+            "--synth-brush" => cli.synth_brush = next(&mut i),
+            "--synth-water" => cli.synth_water = next(&mut i).parse().unwrap_or(0.42),
+            "--synth-size-scale" => cli.synth_size_scale = next(&mut i).parse().unwrap_or(1.0),
+            "--synth-crispness" => cli.synth_crispness = next(&mut i).parse().unwrap_or(0.35),
+            "--synth-tip-ink" => cli.synth_tip_ink = next(&mut i).parse().unwrap_or(0.92),
+            "--synth-seal" => cli.synth_seal = true,
+            other => {
+                eprintln!("未知参数: {other}");
+                print_usage();
+                process::exit(2);
+            }
+        }
+        i += 1;
+    }
+
+    if cli.text.trim().is_empty() {
+        eprintln!("错误：必须提供 --text <释文>");
+        process::exit(2);
+    }
+    if cli.image_path.is_none() && cli.synth_specimen_path.is_none() {
+        eprintln!("错误：必须提供 --image <路径> 或 --synth-specimen <路径>");
+        process::exit(2);
+    }
+    cli
+}
+
+fn load_image_rgba(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
+    let bytes = fs::read(path).map_err(|e| format!("读取图像失败 {}: {e}", path.display()))?;
+    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        return decode_png(&bytes).ok_or_else(|| format!("PNG 解码失败: {}", path.display()));
+    }
+    let dyn_img = image::load_from_memory(&bytes)
+        .map_err(|e| format!("图像解码失败 {}: {e}", path.display()))?;
+    let rgba = dyn_img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    Ok((w, h, rgba.into_raw()))
+}
+
+/// 合成带泛黄宣纸底纹、真实物理渗化墨迹与可选朱砂印章的受控真值图，用于盲测逆向拟合器。
+fn synthesize_ground_truth_plate(cli: &CliArgs) -> (u32, u32, Vec<u8>, FittedMaterialParams) {
+    let chars: Vec<char> = cli.text.chars().filter(|c| !c.is_whitespace()).collect();
+    let n = chars.len().max(1);
+    let cell = 220u32;
+    let margin = 36u32;
+    let (w, h, is_vertical) = if cli.layout == "horizontal_ltr" {
+        (margin * 2 + cell * n as u32, margin * 2 + cell, false)
+    } else if cli.layout == "single_char" || n == 1 {
+        (margin * 2 + cell, margin * 2 + cell, true)
+    } else {
+        (margin * 2 + cell, margin * 2 + cell * n as u32, true)
+    };
+
+    let mut world = InkPhysicsWorld::new(0xF17_5EED, w, h);
+    let paper_kind = XuanPaperKind::parse("xuan_raw");
+    let evolve_steps = if cli.synth_water < 0.25 {
+        0
+    } else if cli.synth_water < 0.55 {
+        2
+    } else {
+        5
+    };
+
+    let mut atom_seq = 1u64;
+    for (idx, ch) in chars.iter().enumerate() {
+        let ox = if is_vertical {
+            margin as f32
+        } else {
+            margin as f32 + idx as f32 * cell as f32
+        };
+        let oy = if is_vertical {
+            margin as f32 + idx as f32 * cell as f32
+        } else {
+            margin as f32
+        };
+
+        let plan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+            text: ch.to_string(),
+            script: cli.script.clone(),
+            master: cli.synth_master.clone(),
+            canvas_w: cell as f32,
+            canvas_h: cell as f32,
+            layout_mode: Some("single_char".into()),
+            char_size_px: Some(cell as f32 * 0.74),
+            script_variant: Some(cli.variant.clone()),
+            seed: cli.seed.wrapping_add(idx as u64 * 131),
+            ..PlanCalligraphyStrokesRequest::default()
+        });
+
+        let Some(pchar) = plan.characters.into_iter().next() else {
+            continue;
+        };
+
+        for st in &pchar.strokes {
+            if st.points.len() < 2 {
+                continue;
+            }
+            let pts: Vec<StrokeSamplePoint> = st
+                .points
+                .iter()
+                .map(|p| StrokeSamplePoint {
+                    x: ox + p.x,
+                    y: oy + p.y,
+                    pressure: p.pressure.clamp(0.05, 1.0),
+                    tilt_x: 0.0,
+                    tilt_y: 0.0,
+                    width: p.width_scale.map(|wscl| {
+                        (st.brush_size_px * cli.synth_size_scale * wscl).clamp(1.5, 80.0)
+                    }),
+                    width_left: None,
+                    width_right: None,
+                    nib_angle_deg: None,
+                    dwell: (p.dwell_ms / 180.0).clamp(0.0, 1.0),
+                    time_ms: Some(p.time_ms),
+                    dwell_ms: Some(p.dwell_ms),
+                    z: None,
+                    roll_deg: Some(p.roll_deg),
+                })
+                .collect();
+            let sreq = InkStrokeRequest {
+                layer_id: "truth",
+                atom_seq,
+                brush_name: &cli.synth_brush,
+                size_px: (st.brush_size_px * cli.synth_size_scale).clamp(2.0, 80.0),
+                points: &pts,
+                use_reservoir: false,
+                fallback_tip_rgb: [14, 12, 10],
+                fallback_belly_rgb: [24, 22, 20],
+                fallback_tip_ink: cli.synth_tip_ink.clamp(0.3, 1.0),
+                fallback_belly_ink: (cli.synth_tip_ink * 0.80).clamp(0.2, 0.96),
+                fallback_water: cli.synth_water.clamp(0.05, 0.95),
+                paper_kind,
+                evolve_steps,
+                entry_style: EntryStyle::parse(Some(&st.entry_style)),
+                exit_style: ExitStyle::parse(Some(&st.exit_style)),
+                edge_mode: EdgeMode::parse(Some(&st.edge_mode)),
+                corner_style: CornerStyle::parse(Some(&st.corner_style)),
+                tip_side: TipSide::Auto,
+                dry_edge_crispness: cli.synth_crispness.clamp(0.0, 1.0),
+                ink_floor_luma: 0.08,
+                ..InkStrokeRequest::default()
+            };
+            world.apply_stroke(&sreq);
+            atom_seq += 1;
+        }
+    }
+
+    // 合成古纸底色（泛黄暖宣 + 轻微纤维噪点）
+    let mut base_rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let hash = ((x.wrapping_mul(374761393) ^ y.wrapping_mul(668265263))
+                .wrapping_mul(1274126177)
+                >> 24) as i32;
+            let jitter = (hash % 7) - 3;
+            let o = ((y * w + x) * 4) as usize;
+            base_rgba[o] = (239 + jitter).clamp(0, 255) as u8;
+            base_rgba[o + 1] = (229 + jitter).clamp(0, 255) as u8;
+            base_rgba[o + 2] = (206 + jitter).clamp(0, 255) as u8;
+            base_rgba[o + 3] = 255;
+        }
+    }
+
+    let mut rgba = base_rgba.clone();
+    if let Some(layer) = world.layer("truth") {
+        layer.composite_rect_over_base(
+            PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: w as i32,
+                y1: h as i32,
+            },
+            w,
+            h,
+            &base_rgba,
+            &mut rgba,
+        );
+    }
+
+    // 可选：在右上页边加盖一枚朱砂鉴藏印，验证预处理自动去红印能力
+    if cli.synth_seal && w >= 64 && h >= 64 {
+        let sx0 = (w - 52).max(4);
+        let sy0 = 14u32;
+        let sw = 36u32;
+        let sh = 36u32;
+        for y in sy0..(sy0 + sh).min(h) {
+            for x in sx0..(sx0 + sw).min(w) {
+                let border = x < sx0 + 3 || x >= sx0 + sw - 3 || y < sy0 + 3 || y >= sy0 + sh - 3;
+                let inner_pat =
+                    ((x - sx0) % 7 < 3 && (y - sy0) % 9 < 6) || ((x - sx0 + y - sy0) % 11 < 3);
+                if border || inner_pat {
+                    let o = ((y * w + x) * 4) as usize;
+                    rgba[o] = 198;
+                    rgba[o + 1] = 44;
+                    rgba[o + 2] = 36;
+                    rgba[o + 3] = 255;
+                }
+            }
+        }
+    }
+
+    let gt = FittedMaterialParams {
+        brush_name: cli.synth_brush.clone(),
+        paper_kind: "xuan_raw".into(),
+        water_load: cli.synth_water,
+        dry_edge_crispness: cli.synth_crispness,
+        ink_floor_luma: 0.08,
+        tip_ink: cli.synth_tip_ink,
+        belly_ink: (cli.synth_tip_ink * 0.80).clamp(0.2, 0.96),
+        size_scale: cli.synth_size_scale,
+    };
+
+    (w, h, rgba, gt)
+}
+
+fn main() {
+    let cli = parse_args();
+
+    let (w, h, rgba, ground_truth) = if let Some(ref synth_path) = cli.synth_specimen_path {
+        let (w, h, rgba, gt) = synthesize_ground_truth_plate(&cli);
+        if let Some(png) = encode_png(w, h, &rgba) {
+            if let Err(e) = fs::write(synth_path, png) {
+                eprintln!("写入合成真值图失败: {e}");
+                process::exit(1);
+            }
+            println!(
+                "[Synth] 已生成受控真值图 {} ({}x{}, brush={}, water={:.2}, size_scale={:.2}, seal={})",
+                synth_path, w, h, gt.brush_name, gt.water_load, gt.size_scale, cli.synth_seal
+            );
+        }
+        (w, h, rgba, Some(gt))
+    } else {
+        let p = cli.image_path.as_ref().unwrap();
+        match load_image_rgba(Path::new(p)) {
+            Ok((w, h, rgba)) => (w, h, rgba, None),
+            Err(e) => {
+                eprintln!("{e}");
+                process::exit(1);
+            }
+        }
+    };
+
+    let cfg = FitCalligraphyConfig {
+        script: cli.script.clone(),
+        master_hint: cli.master.clone(),
+        layout_mode: cli.layout.clone(),
+        script_variant: cli.variant.clone(),
+        work_size_px: cli.work_size,
+        inner_passes: cli.passes,
+        seed: cli.seed,
+    };
+
+    let res = fit_calligraphy_plate(&rgba, w, h, &cli.text, &cfg);
+
+    println!("================ Yanshi 逆向运笔拟合报告 ================");
+    println!(
+        "释文: {} | 书体: {} | 字数: {} | 工作分辨率: {}x{} | 耗时: {} ms",
+        res.text,
+        res.script,
+        res.characters.len(),
+        res.work_size_px,
+        res.work_size_px,
+        res.elapsed_ms
+    );
+    println!(
+        "预处理: 纸底 RGB={:?} | 自动剔除朱砂印章像素: {}",
+        res.paper_rgb, res.seal_pixels_removed
+    );
+    println!(
+        "拟合材料: brush={} | water_load={:.3} | size_scale={:.3} | dry_edge_crispness={:.3} | tip_ink={:.3}",
+        res.fitted_material.brush_name,
+        res.fitted_material.water_load,
+        res.fitted_material.size_scale,
+        res.fitted_material.dry_edge_crispness,
+        res.fitted_material.tip_ink
+    );
+    if let Some(gt) = &ground_truth {
+        println!(
+            "真值对照: brush={} ({}) | water_err={:+.3} | size_scale_err={:+.3} | tip_ink_err={:+.3}",
+            gt.brush_name,
+            if gt.brush_name == res.fitted_material.brush_name {
+                "MATCH"
+            } else {
+                "DIFF"
+            },
+            res.fitted_material.water_load - gt.water_load,
+            res.fitted_material.size_scale - gt.size_scale,
+            res.fitted_material.tip_ink - gt.tip_ink
+        );
+    }
+    println!(
+        "收敛指标: mean_loss {:.4} -> {:.4} (降幅 {:.1}%) | mean_soft_iou={:.4} | mean_l1={:.4} | outer_evals={} | inner_iters={}",
+        res.mean_initial_loss,
+        res.mean_final_loss,
+        if res.mean_initial_loss > 1e-6 {
+            (1.0 - res.mean_final_loss / res.mean_initial_loss) * 100.0
+        } else {
+            0.0
+        },
+        res.mean_final_iou,
+        res.mean_final_l1,
+        res.outer_evaluations,
+        res.total_inner_iterations
+    );
+    for ch in &res.characters {
+        println!(
+            "  字[{}] crop=({},{},{}x{}) | loss: {:.4} -> {:.4} -> {:.4} | IoU: {:.3} -> {:.3} | L1: {:.4} -> {:.4} | strokes={} | iters={}",
+            ch.ch,
+            ch.crop_box.x,
+            ch.crop_box.y,
+            ch.crop_box.w,
+            ch.crop_box.h,
+            ch.warm_start_metrics.total_loss,
+            ch.post_material_metrics.total_loss,
+            ch.final_metrics.total_loss,
+            ch.warm_start_metrics.soft_iou,
+            ch.final_metrics.soft_iou,
+            ch.warm_start_metrics.l1_fine,
+            ch.final_metrics.l1_fine,
+            ch.strokes.len(),
+            ch.iterations
+        );
+    }
+
+    if let Some(ref json_path) = cli.out_json {
+        match serde_json::to_string_pretty(&res) {
+            Ok(s) => {
+                if let Err(e) = fs::write(json_path, s) {
+                    eprintln!("写入 JSON 失败: {e}");
+                } else {
+                    println!("[Output] 6-DoF 轨迹 + DNA JSON 已保存: {json_path}");
+                }
+            }
+            Err(e) => eprintln!("序列化 JSON 失败: {e}"),
+        }
+    }
+
+    if let Some(ref cmp_path) = cli.out_compare {
+        let (cw, ch, cmp_rgba) = render_fit_comparison_sheet(&res);
+        if let Some(png) = encode_png(cw, ch, &cmp_rgba) {
+            if let Err(e) = fs::write(cmp_path, png) {
+                eprintln!("写入对比图失败: {e}");
+            } else {
+                println!(
+                    "[Output] 四列对比图 [原图|热启动|最终拟合|误差热力图] 已保存: {cmp_path} ({cw}x{ch})"
+                );
+            }
+        }
+    }
+}

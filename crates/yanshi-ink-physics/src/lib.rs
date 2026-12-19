@@ -8,6 +8,7 @@
 //! 5. `pigment_alum`：矿物质颜料凹谷沉降（Granulation）与胶矾留白阻流掩码。
 
 pub mod bristle3d;
+pub mod callig_fit;
 pub use bristle3d::TipSide;
 pub mod hanzi_skeleton;
 pub mod master_grammar;

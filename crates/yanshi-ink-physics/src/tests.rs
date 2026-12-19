@@ -10309,3 +10309,147 @@ fn v13_water_backrun_both_edges_longitudinal_traditional_and_xieyi_planner() {
         }));
     }
 }
+
+#[test]
+fn callig_fit_preprocess_removes_red_seal_and_segments_vertical_chars() {
+    use crate::callig_fit::{preprocess_calligraphy_plate, segment_plate_characters};
+
+    let (w, h) = (120u32, 240u32);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for px in rgba.chunks_exact_mut(4) {
+        px[0] = 240;
+        px[1] = 230;
+        px[2] = 208;
+        px[3] = 255;
+    }
+    // 两个竖排墨块
+    for &(y0, y1) in &[(28u32, 88u32), (144u32, 204u32)] {
+        for y in y0..y1 {
+            for x in 32..88 {
+                let o = ((y * w + x) * 4) as usize;
+                rgba[o] = 22;
+                rgba[o + 1] = 20;
+                rgba[o + 2] = 18;
+            }
+        }
+    }
+    // 右上角朱砂红印章
+    for y in 6..24 {
+        for x in 96..114 {
+            let o = ((y * w + x) * 4) as usize;
+            rgba[o] = 202;
+            rgba[o + 1] = 42;
+            rgba[o + 2] = 34;
+        }
+    }
+
+    let plate = preprocess_calligraphy_plate(&rgba, w, h);
+    assert!(plate.seal_pixels_removed >= 300);
+    assert!(plate.paper_rgb[0] >= 230 && plate.paper_rgb[2] <= 220);
+
+    let boxes = segment_plate_characters(&plate, "vertical_rtl", 2);
+    assert_eq!(boxes.len(), 2);
+    assert!(boxes[0].y < boxes[1].y);
+}
+
+#[test]
+fn callig_fit_reduces_loss_and_renders_comparison_sheet() {
+    use crate::callig_fit::{
+        fit_calligraphy_plate, render_fit_comparison_sheet, FitCalligraphyConfig,
+    };
+    use crate::hanzi_skeleton::{plan_calligraphy_strokes, PlanCalligraphyStrokesRequest};
+
+    let (w, h) = (140u32, 140u32);
+    let mut world = InkPhysicsWorld::new(909, w, h);
+    let plan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "山".into(),
+        script: "xingshu".into(),
+        master: Some("wangduo".into()),
+        canvas_w: w as f32,
+        canvas_h: h as f32,
+        layout_mode: Some("single_char".into()),
+        char_size_px: Some(w as f32 * 0.72),
+        seed: 77,
+        ..PlanCalligraphyStrokesRequest::default()
+    });
+    for st in &plan.characters[0].strokes {
+        let pts: Vec<StrokeSamplePoint> = st
+            .points
+            .iter()
+            .map(|p| StrokeSamplePoint {
+                x: p.x,
+                y: p.y,
+                pressure: p.pressure.clamp(0.05, 1.0),
+                tilt_x: 0.0,
+                tilt_y: 0.0,
+                width: p
+                    .width_scale
+                    .map(|ws| (st.brush_size_px * ws).clamp(1.5, 48.0)),
+                width_left: None,
+                width_right: None,
+                nib_angle_deg: None,
+                dwell: (p.dwell_ms / 180.0).clamp(0.0, 1.0),
+                time_ms: Some(p.time_ms),
+                dwell_ms: Some(p.dwell_ms),
+                z: None,
+                roll_deg: Some(p.roll_deg),
+            })
+            .collect();
+        world.apply_stroke(&InkStrokeRequest {
+            layer_id: "t",
+            atom_seq: 1,
+            brush_name: "maobi-yanghao",
+            size_px: st.brush_size_px.clamp(2.0, 48.0),
+            points: &pts,
+            use_reservoir: false,
+            fallback_tip_rgb: [14, 12, 10],
+            fallback_belly_rgb: [24, 22, 20],
+            fallback_tip_ink: 0.90,
+            fallback_belly_ink: 0.74,
+            fallback_water: 0.68,
+            evolve_steps: 4,
+            ..InkStrokeRequest::default()
+        });
+    }
+    let base = vec![240u8; (w * h * 4) as usize];
+    let mut rgba = base.clone();
+    if let Some(layer) = world.layer("t") {
+        layer.composite_rect_over_base(
+            PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: w as i32,
+                y1: h as i32,
+            },
+            w,
+            h,
+            &base,
+            &mut rgba,
+        );
+    }
+
+    let cfg = FitCalligraphyConfig {
+        script: "xingshu".into(),
+        master_hint: None,
+        layout_mode: "single_char".into(),
+        script_variant: "auto".into(),
+        work_size_px: 64,
+        inner_passes: 2,
+        seed: 42,
+    };
+    let res = fit_calligraphy_plate(&rgba, w, h, "山", &cfg);
+    assert_eq!(res.characters.len(), 1);
+    assert!(
+        res.mean_final_loss < res.mean_initial_loss,
+        "final loss ({}) should be lower than initial loss ({})",
+        res.mean_final_loss,
+        res.mean_initial_loss
+    );
+    assert!(
+        res.mean_final_iou > 0.55,
+        "expected soft_iou > 0.55, got {}",
+        res.mean_final_iou
+    );
+    let (cw, ch, cmp_rgba) = render_fit_comparison_sheet(&res);
+    assert!(cw >= 256 && ch >= 64 && cmp_rgba.len() == (cw * ch * 4) as usize);
+}
