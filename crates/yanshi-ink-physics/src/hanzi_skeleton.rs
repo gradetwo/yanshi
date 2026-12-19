@@ -2115,7 +2115,7 @@ pub struct PlannedHanziChar {
 }
 
 /// 书法 3D 骨架规划请求。
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Default, Clone, Debug, Serialize, Deserialize)]
 pub struct PlanCalligraphyStrokesRequest {
     pub text: String,
     /// 书体：`kaishu` | `xingshu` | `caoshu` | `lishu` | `zhuanshu`
@@ -3201,13 +3201,35 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         } else {
             Vec::new()
         }
-    } else if layout_mode == "horizontal_ltr" {
-        let raw_chars: Vec<char> = req.text.chars().filter(|c| !c.is_whitespace()).collect();
-        let eff_units: f32 = raw_chars
+    } else if matches!(
+        layout_mode.as_str(),
+        "horizontal_ltr" | "horizontal_rtl" | "horizontal"
+    ) {
+        let is_rtl = layout_mode == "horizontal_rtl";
+        let lines: Vec<Vec<char>> = req
+            .text
+            .split('\n')
+            .map(|line| {
+                line.chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect::<Vec<char>>()
+            })
+            .filter(|v| !v.is_empty())
+            .collect();
+        let lines = if lines.is_empty() {
+            vec![req.text.chars().filter(|c| !c.is_whitespace()).collect()]
+        } else {
+            lines
+        };
+        let num_lines = lines.len().max(1);
+        let max_line_units: f32 = lines
             .iter()
-            .map(|&c| if is_chinese_punctuation(c) { 0.35 } else { 1.0 })
-            .sum::<f32>()
-            .max(1.0);
+            .map(|line| {
+                line.iter()
+                    .map(|&c| if is_chinese_punctuation(c) { 0.35 } else { 1.0 })
+                    .sum::<f32>()
+            })
+            .fold(1.0f32, f32::max);
         let (eff_w, eff_h, box_ox, box_oy) = if let Some([bx, by, bw, bh]) = req.target_box {
             (bw.max(64.0), bh.max(48.0), bx, by)
         } else {
@@ -3218,7 +3240,16 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         } else {
             eff_w * 0.08
         };
-        let auto_sz = ((eff_w - margin * 2.0) / (eff_units * 1.08).max(1.0)).min(eff_h * 0.78);
+        let usable_w = (eff_w - margin * 2.0).max(32.0);
+        let usable_h = (eff_h - margin * 2.0).max(32.0);
+        let line_pitch_ratio = 1.26f32;
+        let max_sz_by_w = usable_w / (max_line_units * 1.08).max(1.0);
+        let max_sz_by_h = if num_lines == 1 {
+            eff_h * 0.78
+        } else {
+            usable_h / ((num_lines as f32 - 1.0) * line_pitch_ratio + 1.0)
+        };
+        let auto_sz = max_sz_by_w.min(max_sz_by_h);
         let sz = req
             .char_size_px
             .map(|v| {
@@ -3229,41 +3260,74 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 }
             })
             .unwrap_or(auto_sz)
-            .clamp(24.0, 512.0);
-        let start_x = req.origin_x.unwrap_or(box_ox + margin);
-        let start_y = req.origin_y.unwrap_or(box_oy + (eff_h - sz) * 0.5);
-        let step_x = sz * 1.08;
-        let mut out_boxes: Vec<CalligraphyCharBox> = Vec::with_capacity(raw_chars.len());
-        let mut cursor_u = 0.0f32;
-        let mut char_i = 0usize;
-        for ch in raw_chars {
-            if is_chinese_punctuation(ch) {
-                if let Some(prev) = out_boxes.last() {
-                    let px = (prev.x + prev.w * 0.96).min(req.canvas_w - 4.0);
-                    let py = (prev.y + prev.h * 0.94).min(req.canvas_h - 4.0);
-                    punctuation_dots
-                        .push([(px * 100.0).round() / 100.0, (py * 100.0).round() / 100.0]);
+            .clamp(20.0, 512.0);
+        let step_x = req.column_spacing_px.unwrap_or(sz * 1.08).max(sz * 0.85);
+        let row_step = req
+            .row_spacing_px
+            .unwrap_or(sz * line_pitch_ratio)
+            .max(sz * 1.05);
+        let total_block_h = sz + (num_lines.saturating_sub(1) as f32) * row_step;
+        let start_y = req
+            .origin_y
+            .unwrap_or(box_oy + ((eff_h - total_block_h) * 0.5).max(margin));
+        let total_raw: usize = lines.iter().map(|l| l.len()).sum();
+        let mut out_boxes: Vec<CalligraphyCharBox> = Vec::with_capacity(total_raw);
+        let mut global_i = 0usize;
+        for (line_idx, line_chars) in lines.iter().enumerate() {
+            let line_units: f32 = line_chars
+                .iter()
+                .map(|&c| if is_chinese_punctuation(c) { 0.35 } else { 1.0 })
+                .sum::<f32>()
+                .max(1.0);
+            let line_w = sz + (line_units - 1.0).max(0.0) * step_x;
+            let line_start_x = if is_rtl {
+                req.origin_x.unwrap_or(box_ox + eff_w - margin - sz)
+            } else {
+                req.origin_x
+                    .unwrap_or(box_ox + ((eff_w - line_w) * 0.5).max(margin))
+            };
+            let line_y = start_y + (line_idx as f32) * row_step;
+            let mut cursor_u = 0.0f32;
+            let mut col_i = 0usize;
+            for &ch in line_chars {
+                if is_chinese_punctuation(ch) {
+                    if let Some(prev) = out_boxes.last() {
+                        let px = if is_rtl {
+                            (prev.x - prev.w * 0.08).max(4.0)
+                        } else {
+                            (prev.x + prev.w * 0.96).min(req.canvas_w - 4.0)
+                        };
+                        let py = (prev.y + prev.h * 0.94).min(req.canvas_h - 4.0);
+                        punctuation_dots
+                            .push([(px * 100.0).round() / 100.0, (py * 100.0).round() / 100.0]);
+                    }
+                    cursor_u += 0.35;
+                    continue;
                 }
-                cursor_u += 0.35;
-                continue;
+                let x_pos = if is_rtl {
+                    line_start_x - cursor_u * step_x
+                } else {
+                    line_start_x + cursor_u * step_x
+                };
+                out_boxes.push(CalligraphyCharBox {
+                    char: ch.to_string(),
+                    col: col_i,
+                    row: line_idx,
+                    x: x_pos,
+                    y: line_y,
+                    w: sz,
+                    h: sz,
+                    scale: 1.0,
+                    x_sway_px: 0.0,
+                    zhuang_ku_phase: "rich_nong".into(),
+                    dip_before: global_i % dna.composition.dip_interval_chars.max(1) as usize == 0,
+                    angle_deg: 0.0,
+                    group_id: global_i,
+                });
+                cursor_u += 1.0;
+                col_i += 1;
+                global_i += 1;
             }
-            out_boxes.push(CalligraphyCharBox {
-                char: ch.to_string(),
-                col: char_i,
-                row: 0,
-                x: start_x + cursor_u * step_x,
-                y: start_y,
-                w: sz,
-                h: sz,
-                scale: 1.0,
-                x_sway_px: 0.0,
-                zhuang_ku_phase: "rich_nong".into(),
-                dip_before: char_i % dna.composition.dip_interval_chars.max(1) as usize == 0,
-                angle_deg: 0.0,
-                group_id: char_i,
-            });
-            cursor_u += 1.0;
-            char_i += 1;
         }
         out_boxes
     } else {
@@ -3321,6 +3385,129 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                     }
                 }
                 wrapped
+            } else if raw_columns_text.len() == 1 {
+                // 竖排宽盒自动折列：当无显式 \n 且单列字高被压扁至 box.width / 3 以下时，按框宽高比自动右→左折列（优先在标点后断列）
+                let chars: Vec<char> = raw_columns_text[0].chars().collect();
+                let non_punct_cnt = chars
+                    .iter()
+                    .filter(|&&c| !c.is_whitespace() && !is_chinese_punctuation(c))
+                    .count();
+                let eff_units: f32 = chars
+                    .iter()
+                    .filter(|&&c| !c.is_whitespace())
+                    .map(|&c| if is_chinese_punctuation(c) { 0.35 } else { 1.0 })
+                    .sum::<f32>()
+                    .max(1.0);
+                let usable_w = (eff_w - 2.0 * auto_margin).max(32.0);
+                let usable_h = (eff_h - 2.0 * auto_margin).max(32.0);
+                let est_single_sz = usable_h / (eff_units * 1.12).max(1.0);
+                if non_punct_cnt >= 6 && est_single_sz < (eff_w / 3.0) {
+                    let max_cols = (non_punct_cnt / 2).clamp(2, 12);
+                    let mut best_cols = 2usize;
+                    let mut best_sz = est_single_sz;
+                    for c_try in 2..=max_cols {
+                        let rows_est = (eff_units / c_try as f32).ceil().max(1.0);
+                        let sz_w = usable_w / ((c_try as f32) * 1.42);
+                        let sz_h = usable_h / (rows_est * 1.12);
+                        let cand_sz = sz_w.min(sz_h);
+                        if cand_sz > best_sz * 1.05 {
+                            best_sz = cand_sz;
+                            best_cols = c_try;
+                        }
+                    }
+                    // 若原文由 2..=max_cols 个标点分句构成且各句长度均衡，优先贴合自然诗句列数，避免末句被拆断
+                    let punct_clauses: Vec<String> = {
+                        let mut v = Vec::new();
+                        let mut buf = String::new();
+                        for &ch in &chars {
+                            buf.push(ch);
+                            if matches!(ch, '，' | '。' | '！' | '？' | '；') {
+                                let t = buf.trim().to_string();
+                                if !t.is_empty() {
+                                    v.push(t);
+                                }
+                                buf.clear();
+                            }
+                        }
+                        let rem = buf.trim().to_string();
+                        if !rem.is_empty() {
+                            v.push(rem);
+                        }
+                        v
+                    };
+                    if (2..=max_cols).contains(&punct_clauses.len()) {
+                        let max_cl = punct_clauses
+                            .iter()
+                            .map(|s| {
+                                s.chars()
+                                    .filter(|&c| !c.is_whitespace() && !is_chinese_punctuation(c))
+                                    .count()
+                            })
+                            .max()
+                            .unwrap_or(1);
+                        let min_cl = punct_clauses
+                            .iter()
+                            .map(|s| {
+                                s.chars()
+                                    .filter(|&c| !c.is_whitespace() && !is_chinese_punctuation(c))
+                                    .count()
+                            })
+                            .min()
+                            .unwrap_or(0);
+                        if min_cl >= 2 && max_cl <= min_cl * 2 + 1 {
+                            let c_cl = punct_clauses.len();
+                            let cl_sz = (usable_w / ((c_cl as f32) * 1.42))
+                                .min(usable_h / ((max_cl as f32 + 0.35) * 1.12));
+                            if cl_sz >= best_sz * 0.80 {
+                                best_cols = c_cl;
+                            }
+                        }
+                    }
+                    let mut wrapped = Vec::with_capacity(best_cols);
+                    let mut start = 0usize;
+                    let total_len = chars.len();
+                    for k in 0..best_cols {
+                        if start >= total_len {
+                            break;
+                        }
+                        if k + 1 == best_cols {
+                            let s: String = chars[start..].iter().collect();
+                            if !s.trim().is_empty() {
+                                wrapped.push(s);
+                            }
+                            break;
+                        }
+                        let rem_cols = best_cols - k;
+                        let rem_len = total_len - start;
+                        let target_end = (start + rem_len.div_ceil(rem_cols)).min(total_len);
+                        // 优先在目标切分点 ±2 字内的中文标点之后断列，保持诗句气口完整
+                        let lo = target_end.saturating_sub(2).max(start + 1);
+                        let hi = (target_end + 2).min(total_len.saturating_sub(1));
+                        let mut cut = target_end;
+                        let mut best_dist = usize::MAX;
+                        for cand in lo..=hi {
+                            if is_chinese_punctuation(chars[cand - 1]) {
+                                let d = cand.abs_diff(target_end);
+                                if d < best_dist {
+                                    best_dist = d;
+                                    cut = cand;
+                                }
+                            }
+                        }
+                        let s: String = chars[start..cut].iter().collect();
+                        if !s.trim().is_empty() {
+                            wrapped.push(s);
+                        }
+                        start = cut;
+                    }
+                    if wrapped.is_empty() {
+                        raw_columns_text
+                    } else {
+                        wrapped
+                    }
+                } else {
+                    raw_columns_text
+                }
             } else {
                 raw_columns_text
             }
@@ -3571,7 +3758,10 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
     let mut char_boxes = char_boxes;
     if script != "zhuanshu"
         && !is_fan
-        && !matches!(layout_mode.as_str(), "horizontal_ltr" | "horizontal")
+        && !matches!(
+            layout_mode.as_str(),
+            "horizontal_ltr" | "horizontal_rtl" | "horizontal"
+        )
         && char_boxes.len() >= 3
     {
         let is_expressive_layout = matches!(script.as_str(), "xingshu" | "caoshu");

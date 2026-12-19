@@ -1692,6 +1692,16 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                 tip_side: yanshi_ink_physics::TipSide::parse(
                     meta.get("tip_side").and_then(Value::as_str),
                 ),
+                dry_edge_crispness: meta
+                    .get("dry_edge_crispness")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0) as f32,
+                ink_floor_luma: meta
+                    .get("ink_floor_luma")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 0.45) as f32,
             };
             world.apply_stroke(&req);
         }

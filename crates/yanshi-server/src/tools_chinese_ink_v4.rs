@@ -618,7 +618,15 @@ pub(super) fn try_execute_v4_physics_stroke(
                 !v.is_null()
                     && v.as_str()
                         .is_none_or(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
-            }));
+            })
+            || args
+                .get("dry_edge_crispness")
+                .and_then(Value::as_f64)
+                .is_some_and(|v| v > 1e-3)
+            || args
+                .get("ink_floor_luma")
+                .and_then(Value::as_f64)
+                .is_some_and(|v| v > 1e-3));
     let bristle_physics = bristle_physics_explicit.unwrap_or(has_v12_xieyi_param);
     let use_reservoir = args
         .get("use_reservoir")
@@ -956,10 +964,17 @@ fn execute_v4_physics_stroke_inner(
         .map(|v| v as f32)
         .unwrap_or(smooth_xieyi_default)
         .clamp(0.0, 1.0);
+    // 当显式 smooth: true 且未指定 corner_angle_deg 时，放宽写意曲线折角保护阈值至 105°，避免中等折角被硬锁定
+    let smooth_flag = args.get("smooth").and_then(Value::as_bool).unwrap_or(false);
+    let default_corner_deg = if smooth_flag && spline_tension > 1e-3 {
+        105.0
+    } else {
+        35.0
+    };
     let corner_angle_deg = args
         .get("corner_angle_deg")
         .and_then(Value::as_f64)
-        .unwrap_or(35.0)
+        .unwrap_or(default_corner_deg)
         .clamp(5.0, 175.0) as f32;
     let edge_darkening = args
         .get("wet_ink")
@@ -1294,6 +1309,18 @@ fn execute_v4_physics_stroke_inner(
             .or_else(|| wet_obj.and_then(|o| o.get("tip_side")))
             .and_then(Value::as_str),
     );
+    let dry_edge_crispness = args
+        .get("dry_edge_crispness")
+        .or_else(|| wet_obj.and_then(|o| o.get("dry_edge_crispness")))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
+    let ink_floor_luma = args
+        .get("ink_floor_luma")
+        .or_else(|| wet_obj.and_then(|o| o.get("ink_floor_luma")))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 0.45) as f32;
 
     let req = InkStrokeRequest {
         layer_id,
@@ -1358,6 +1385,8 @@ fn execute_v4_physics_stroke_inner(
         speed_curve,
         side_ink_gradient,
         tip_side,
+        dry_edge_crispness,
+        ink_floor_luma,
     };
 
     let fast_batch = args
@@ -3972,6 +4001,12 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     }
     if let Some(ia) = ink_avoidance_val {
         out["ink_avoidance"] = ia;
+    }
+    if !plan.missing_chars.is_empty() {
+        out["warning"] = json!(format!(
+            "以下字符在骨架库中未收录，已跳过渲染：{}",
+            plan.missing_chars.join("、")
+        ));
     }
     if let Some(rs) = reference_snap_val {
         out["reference_snap"] = rs;

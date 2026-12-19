@@ -826,12 +826,12 @@ pub(super) fn generate_chinese_paper_substrate_rgba_full(
                     RowValueNoise::new(yf * 0.032, seed ^ 0x6120),
                 )
             });
-            let u1_y = yf * S23 * 0.032;
-            let v1_y = yf * C23 * 0.21;
-            let u2_y = yf * S71 * 0.045;
-            let v2_y = yf * C71 * 0.19;
-            let u3_y = yf * S37 * 0.28;
-            let v3_y = yf * C37 * 0.28;
+            let u1_y = yf * S23 * 0.078;
+            let v1_y = yf * C23 * 0.155;
+            let u2_y = yf * S71 * 0.088;
+            let v2_y = yf * C71 * 0.148;
+            let u3_y = yf * S37 * 0.26;
+            let v3_y = yf * C37 * 0.26;
             let tea_p_mul = 0.45 + patina_s * 1.55;
             let hemp_p_scale = 0.25 + patina_s * 2.15;
 
@@ -850,15 +850,15 @@ pub(super) fn generate_chinese_paper_substrate_rgba_full(
                     g += delta * 0.96;
                     b += delta * 0.88;
                 } else {
-                    // V4.4 需求 5：非正交各向同性生宣纤维场（23°/71° 旋转 + 37° 细帘），消除正交编织网格感与冷灰偏色。
+                    // 各向同性生宣短纤维交织场：压低单向长条斜纹权重并强化随机短纤维与柔和云状纸浆感，消除斜向瓦楞条纹
                     let fiber_1 =
-                        f1_n.sample(xf * (C23 * 0.032) + u1_y, -xf * (S23 * 0.21) + v1_y) - 0.5;
+                        f1_n.sample(xf * (C23 * 0.078) + u1_y, -xf * (S23 * 0.155) + v1_y) - 0.5;
                     let fiber_2 =
-                        f2_n.sample(xf * (C71 * 0.045) + u2_y, -xf * (S71 * 0.19) + v2_y) - 0.5;
+                        f2_n.sample(xf * (C71 * 0.088) + u2_y, -xf * (S71 * 0.148) + v2_y) - 0.5;
                     let grain =
-                        gr_n.sample(xf * (C37 * 0.28) + u3_y, -xf * (S37 * 0.28) + v3_y) - 0.5;
+                        gr_n.sample(xf * (C37 * 0.26) + u3_y, -xf * (S37 * 0.26) + v3_y) - 0.5;
                     let cloud = cloud_n.as_mut().unwrap().sample(xf * 0.011) - 0.5;
-                    let delta = fiber_1 * 7.5 + fiber_2 * 5.5 + grain * 3.5 + cloud * 4.0;
+                    let delta = fiber_1 * 2.6 + fiber_2 * 2.1 + grain * 3.8 + cloud * 3.2;
                     r += delta * 1.02;
                     g += delta * 0.97;
                     b += delta * 0.86;

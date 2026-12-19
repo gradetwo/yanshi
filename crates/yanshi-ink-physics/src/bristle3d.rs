@@ -800,6 +800,8 @@ pub struct BristleRasterConfig {
     pub side_ink_gradient: f32,
     /// V12.0 P0-1：侧锋笔锋朝向（`Auto` / `Left` / `Right`），决定浓墨锋侧与清水羽化根侧。
     pub tip_side: TipSide,
+    /// 干湿边缘锐化与生宣纸纹截断强度（0.0..=1.0，默认 0.0；>0 时消除浓墨外缘灰雾晕并强化宣纸纤维咬边）。
+    pub dry_edge_crispness: f32,
 }
 
 #[inline]
@@ -2605,7 +2607,8 @@ pub fn rasterize_stroke_buffer(
                         raw_soft.clamp(0.024, 0.62)
                     }
                 };
-                let soft_eff = base_edge_soft.max(0.028);
+                let dry_crisp = cfg.dry_edge_crispness.clamp(0.0, 1.0);
+                let soft_eff = (base_edge_soft * (1.0 - 0.72 * dry_crisp)).max(0.024);
                 // 湿笔宽渐变围绕真实笔宽外扩半程，保持 1:1 FWHM 校准不内缩
                 let eff_limit = if is_hairline || sym_wash {
                     edge_limit
@@ -2623,13 +2626,27 @@ pub fn rasterize_stroke_buffer(
                         lin_cov
                     };
                     // 干枯焦墨外缘纸峰咬齿（<0.28 水分时边缘呈干涩粗粝纸齿缺口）
-                    if dry_edge_bite {
+                    let mut out_cov = if dry_edge_bite {
                         let ph = paper_h_opt.unwrap_or(0.5);
                         let dry_bite = smoothstep(0.26, 0.68, ph + raw_cov * 0.45);
                         raw_cov * (0.35 + 0.65 * dry_bite)
                     } else {
                         raw_cov
+                    };
+                    // dry_edge_crispness：生宣纤维咬边截断，彻底消除重墨写意外缘数码灰雾晕
+                    if dry_crisp > 0.01 && !sym_wash {
+                        let ph = paper_h_opt.unwrap_or_else(|| {
+                            sample_paper_height_fast(px, py, &cfg.paper, cfg.paper_seed)
+                        });
+                        let cut_lo = 0.28 + 0.26 * dry_crisp;
+                        let cut_hi = (0.72 - 0.24 * dry_crisp).max(cut_lo + 0.06);
+                        let crisp_mask = smoothstep(cut_lo, cut_hi, out_cov * 0.76 + ph * 0.42);
+                        out_cov = out_cov + (crisp_mask - out_cov) * dry_crisp;
+                        if out_cov < 0.14 * dry_crisp {
+                            out_cov = 0.0;
+                        }
                     }
+                    out_cov
                 };
                 if qiefeng_active {
                     // V11.0 35°–48° 切锋直刃斜切面（锐利棱角 + 细微纸齿，根除起笔圆头）
@@ -2655,16 +2672,17 @@ pub fn rasterize_stroke_buffer(
                 if do_split {
                     // V12.1：显式主动散锋（马尾/鬃毛/狂扫 splay_boost >= 0.25）即使搭配 ChuFeng 出锋，也强制走连贯丝缕散锋而非硬切条码
                     let xieyi_splay_active = !cun_ca_enabled && splay_boost >= 0.25;
-                    // V12.1：写意非书法毛笔及主动散锋使用沿笔向低频自然游移的毛束坐标，彻底消灭“等距平行吉他弦 / 铁轨排线”
-                    let xieyi_warp = if ((!is_calligraphy_mode && !cun_ca_enabled)
-                        || xieyi_splay_active)
-                        && cent_drive <= 0.12
+                    // 写意非书法毛笔及主动散锋使用沿笔向低频自然游移的毛束坐标；与离心散锋解耦，按离心度平滑衰减而不硬截断
+                    let xieyi_warp = if (!is_calligraphy_mode && !cun_ca_enabled)
+                        || xieyi_splay_active
                     {
                         let interior_fade = 1.0 - smoothstep(0.65, 0.96, lat_n.abs());
+                        let cent_att = (1.0 - 0.5 * cent_drive).clamp(0.45, 1.0);
                         (value_noise_2d(lat_n * 1.45, cur_travel * 0.009, cfg.seed ^ 0x4A91_23F7)
                             - 0.5)
                             * 0.52
                             * interior_fade
+                            * cent_att
                     } else {
                         0.0
                     };
@@ -2730,13 +2748,15 @@ pub fn rasterize_stroke_buffer(
                         // V11.0 宣纸非周期纸峰飞白：以纸纹起伏为主导、减弱等距平行耙子条纹，呈现真实苍润枯笔
                         (0.38 + 0.62 * groove_mask) * (0.35 + 0.65 * paper_cut) * strand_coh
                     } else if !is_calligraphy_mode && !cun_ca_enabled && cent_drive <= 0.12 {
-                        // V12.1 写意狼毫/兼毫干擦骨线：笔芯聚墨饱满、外缘与纸峰自然干擦跳白，杜绝等距吉他弦
+                        // 写意狼毫/兼毫干擦骨线：提高极枯（water<=0.20, splay_boost==0）笔芯聚墨保底，外缘仍保持纸峰跳白
+                        let dry_core_floor = if splay_boost < 0.05 { 0.68 } else { 0.38 };
                         let core_keep = (1.0 - smoothstep(0.18, 0.78, lat_n.abs()))
-                            * (0.38 + 0.62 * smoothstep(0.16, 0.42, water_load))
+                            * (dry_core_floor
+                                + (1.0 - dry_core_floor) * smoothstep(0.14, 0.42, water_load))
                             * (1.0 - splay_boost * 2.2).clamp(0.0, 1.0);
                         let raw_s =
                             (0.46 + 0.54 * groove_mask) * (0.42 + 0.58 * paper_cut) * strand_coh;
-                        (raw_s + (1.0 - raw_s) * core_keep * 0.82).clamp(0.0, 1.0)
+                        (raw_s + (1.0 - raw_s) * core_keep * 0.88).clamp(0.0, 1.0)
                     } else {
                         groove_mask * (0.70 + 0.30 * paper_cut) * strand_coh
                     };

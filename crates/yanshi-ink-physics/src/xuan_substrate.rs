@@ -456,6 +456,8 @@ pub struct LayerXuanState {
     pub(crate) fiber_cache:
         std::collections::HashMap<TileCoord, Box<crate::two_phase_fluid::CoarseFiberField>>,
     pub(crate) fiber_cache_k_dt: f32,
+    /// 画布级柔和炭黑呼吸底限（0.0=关闭，>0 如 0.11≈RGB 28 时多层叠墨保留丝绒炭黑与宣纸微粒，不塌陷为死黑）。
+    pub ink_floor_luma: f32,
 }
 
 impl LayerXuanState {
@@ -468,6 +470,7 @@ impl LayerXuanState {
             alum_tiles: SparseTileGrid::new(),
             fiber_cache: std::collections::HashMap::new(),
             fiber_cache_k_dt: -1.0,
+            ink_floor_luma: 0.0,
         }
     }
 
@@ -1072,6 +1075,33 @@ impl LayerXuanState {
                             }
                         }
 
+                        if self.ink_floor_luma > 1e-4 {
+                            let lum = 0.299 * dr + 0.587 * dg + 0.114 * db;
+                            let chroma = dr.max(dg).max(db) - dr.min(dg).min(db);
+                            // 仅对中性深墨启用丝绒炭黑呼吸底限，叠加微弱宣纸纸峰微粒，避免多遍叠墨死黑无层次
+                            if chroma < 0.08 && lum < self.ink_floor_luma * 1.45 {
+                                let grain = fast_grid_noise(
+                                    px as i32,
+                                    py as i32,
+                                    2,
+                                    2,
+                                    self.seed ^ 0x51A7_9C3B,
+                                );
+                                let floor_eff = self.ink_floor_luma * (0.94 + 0.16 * grain);
+                                let knee = floor_eff * 1.45;
+                                let lifted = if lum < knee {
+                                    let t = ((knee - lum) / knee.max(1e-4)).clamp(0.0, 1.0);
+                                    let smooth_t = t * t * (3.0 - 2.0 * t);
+                                    lum.max(floor_eff) * smooth_t + lum * (1.0 - smooth_t)
+                                } else {
+                                    lum
+                                };
+                                let lift = (lifted - lum).max(0.0);
+                                dr = (dr + lift).min(1.0);
+                                dg = (dg + lift * 0.99).min(1.0);
+                                db = (db + lift * 0.96).min(1.0);
+                            }
+                        }
                         band_out[ooff] = (dr.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                         band_out[ooff + 1] = (dg.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                         band_out[ooff + 2] = (db.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
@@ -1273,11 +1303,12 @@ pub fn generate_xuan_paper_rgba_with_base(
             let (u1, v1) = rot_23(xi, yi);
             let (u2, v2) = rot_71(xi + 17, yi - 31);
             let (u3, v3) = rot_37(xi - 11, yi + 23);
-            let fiber_a = fast_grid_noise(u1, v1, 4, 1, seed ^ 0xA1B2_C3D4);
-            let fiber_b = fast_grid_noise(u2, v2, 4, 1, seed ^ 0x5E6F_7081);
+            let fiber_a = fast_grid_noise(u1, v1, 3, 2, seed ^ 0xA1B2_C3D4);
+            let fiber_b = fast_grid_noise(u2, v2, 2, 3, seed ^ 0x5E6F_7081);
             let grain = fast_grid_noise(u3, v3, 2, 2, seed ^ 0x9988_7766);
             let cloud = fast_grid_noise(u1 >> 1, v1 >> 1, 6, 5, seed ^ 0x1357_9BDF);
-            let strand = ((fiber_a * 0.44 + fiber_b * 0.36 + grain * 0.20) - 0.5) * fiber_amp;
+            let strand =
+                ((fiber_a * 0.28 + fiber_b * 0.24 + grain * 0.48) - 0.5) * (fiber_amp * 0.82);
             let warm_patch = (cloud - 0.5) * (8.5 * aged_boost);
             let crease = if do_crease {
                 let c_noise = fast_grid_noise(u2, v2, 7, 3, seed ^ 0x2468_ACE0);

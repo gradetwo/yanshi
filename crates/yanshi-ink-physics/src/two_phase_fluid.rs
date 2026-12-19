@@ -158,9 +158,14 @@ impl InkFluidTile {
                 let target_total = if ceil >= 0.95 {
                     base_max
                 } else if ceil >= 0.78 {
-                    let additive_total = (total_old + add_mass).min(4.0);
-                    let merged_total = base_max + 0.08 * total_old.min(add_mass);
-                    additive_total + (merged_total - additive_total) * ceil
+                    // 浓墨湿叠渐近天花板：避免 3-4 遍 ink_wet_merge (ceil=0.78~0.88) 累加至 4.0 塌陷成死黑柏油
+                    let velvet_cap =
+                        (1.55 - 0.35 * ((ceil - 0.78) / 0.17).clamp(0.0, 1.0)).max(base_max);
+                    let headroom = (velvet_cap - base_max).max(0.0);
+                    let step = total_old.min(add_mass)
+                        * (1.0 - 0.82 * ceil).clamp(0.04, 0.25)
+                        * (headroom / velvet_cap.max(0.25)).clamp(0.0, 1.0);
+                    (base_max + step).min(velvet_cap)
                 } else {
                     let breathable_cap = (1.35 - 0.85 * ceil).clamp(0.56, 1.25);
                     if base_max >= breathable_cap {

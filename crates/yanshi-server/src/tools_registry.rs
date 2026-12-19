@@ -981,7 +981,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("nib_angle_deg", Number, false, "国画 V4.4 独立笔锋绝对方位角（度，可与行笔切线解耦实现侧锋横扫）"),
             param!("wet_overlap_ceiling", Number, false, "国画 V4.4 同浓度湿墨交叉上限 0..1（配合 ink_wet_merge 防止书法/兰竹交叉处出现假性黑斑）"),
             param!("spline_tension", Number, false, "国画 V4.4 骨法弹力样条张力 0..1（缺省 0.5；自动对折线输入重采样为带弹性张力的顺滑弧线）"),
-            param!("corner_angle_deg", Number, false, "国画 V4.4 顿挫折角阈值（度，默认 35°；超过该夹角触发方折骨节顿笔与不平滑硬折）"),
+            param!("corner_angle_deg", Number, false, "顿挫折角保护阈值（度，默认 35°；显式传 smooth: true 且未指定本参数时自动放宽至 105° 以平滑写意折线）"),
             param!("entry_angle_deg", Number, false, "书法 V4.5 切锋斜入（entry_style=qie_feng）与方折切面角度（度，默认 45°）"),
             param!("corner_style", String, false, "书法 V4.5 转折方圆风格：round（默认圆转）| square_chisel（45°刀切真方折外肩）| auto（楷/行书 >55° 折角自动方折）"),
             param!("paper_bite", Number, false, "书法 V4.5 纸墨咬合涩感 0..1（默认随纸性自动设定；即使在熟宣上也可独立赋予屋漏痕般微毛糙咬边）"),
@@ -1008,6 +1008,8 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("speed_curve", Any, false, "V6.0 整笔速度变化曲线（命名预设如 slow_fast_slow / fast_flick / hesitant_heavy 或控制点数组）"),
             param!("side_ink_gradient", Number, false, "V12.0 侧锋卧笔「一笔分阴阳」横向浓淡调墨强度（0.0..1.0，锋侧沉黑利落→笔肚润灰→根侧清水羽化）"),
             param!("tip_side", String, false, "V12.0 侧锋卧笔笔锋朝向：auto | left | right（决定浓墨锋侧与清水羽化根侧方位）"),
+            param!("dry_edge_crispness", Number, false, "干湿边缘锐化与生宣纸纹截断强度（0.0..1.0，消除浓墨写意外缘数码灰雾晕并强化宣纸咬边）"),
+            param!("ink_floor_luma", Number, false, "画布级柔和炭黑呼吸底限（0.0..0.45，如 0.11≈RGB 28；多遍叠墨时保留丝绒炭黑与宣纸微粒，防止塌陷为死黑）"),
         ]),
     tool!("hatch_region", Core, true, "原生排线/交叉排线区域填充：对给定 polygon 或 region 沿主角度（及可选交叉角度）自动生成带手腕弧度、压感起伏与有机抖动的原子 brush_stroke 排线组，原生支持撤销/重做与延时摄影。", &[
             param!("layer_id", String, true, "目标图层"),

@@ -157,6 +157,10 @@ pub struct InkStrokeRequest<'a> {
     pub side_ink_gradient: f32,
     /// V12.0 P0-1：侧锋卧笔笔锋朝向（`Auto` / `Left` / `Right`）。
     pub tip_side: TipSide,
+    /// 干湿边缘锐化与宣纸纤维咬边截断强度（0.0..=1.0，默认 0.0）。
+    pub dry_edge_crispness: f32,
+    /// 画布级柔和炭黑呼吸底限（0.0..=0.45，默认 0.0；>0 或 ink_wet_merge 多遍叠墨时防止塌陷成死黑）。
+    pub ink_floor_luma: f32,
 }
 
 /// V4.5 根据含水量自适应映射默认双相毛细演化步数（当调用方未显式指定 `evolve_steps` 时生效）。
@@ -309,6 +313,8 @@ impl Default for InkStrokeRequest<'_> {
             speed_curve: None,
             side_ink_gradient: 0.0,
             tip_side: TipSide::Auto,
+            dry_edge_crispness: 0.0,
+            ink_floor_luma: 0.0,
         }
     }
 }
@@ -852,6 +858,7 @@ impl InkPhysicsWorld {
             speed_curve: req.speed_curve.clone(),
             side_ink_gradient: req.side_ink_gradient,
             tip_side: req.tip_side,
+            dry_edge_crispness: req.dry_edge_crispness,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -909,6 +916,14 @@ impl InkPhysicsWorld {
             self.collect_coupled_wetness(req.layer_id, req.couple_wetness_layers, deposit_buf.rect);
         let max_tiles = self.max_active_fluid_tiles;
         let layer = self.ensure_layer(req.layer_id, req.paper_kind);
+        if req.ink_floor_luma > 1e-4 {
+            layer.ink_floor_luma = layer
+                .ink_floor_luma
+                .max(req.ink_floor_luma.clamp(0.0, 0.45));
+        } else if req.wet_overlap_ceiling >= 0.70 && req.wet_overlap_ceiling < 0.95 {
+            // ink_wet_merge 多遍叠墨自动启用丝绒炭黑呼吸底限（≈RGB 27），避免塌陷成无纹理死黑柏油
+            layer.ink_floor_luma = layer.ink_floor_luma.max(0.105);
+        }
         for (coord, wbuf) in &ext_wet {
             let ft = layer
                 .fluid_tiles
@@ -1093,6 +1108,7 @@ impl InkPhysicsWorld {
             speed_curve: req.speed_curve.clone(),
             side_ink_gradient: req.side_ink_gradient,
             tip_side: req.tip_side,
+            dry_edge_crispness: req.dry_edge_crispness,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -1301,6 +1317,10 @@ impl InkPhysicsWorld {
             self.collect_coupled_wetness(req.layer_id, req.couple_wetness_layers, deposit_buf.rect);
         let max_tiles = self.max_active_fluid_tiles;
         let layer = self.ensure_layer(req.layer_id, req.paper_kind);
+        if req.wet_overlap_ceiling >= 0.70 && req.wet_overlap_ceiling < 0.95 {
+            // ink_wet_merge 多遍叠墨自动启用丝绒炭黑呼吸底限（≈RGB 27），避免塌陷成无纹理死黑柏油
+            layer.ink_floor_luma = layer.ink_floor_luma.max(0.105);
+        }
         for (coord, wbuf) in &ext_wet {
             let ft = layer
                 .fluid_tiles

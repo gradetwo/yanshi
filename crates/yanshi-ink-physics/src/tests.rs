@@ -9581,3 +9581,122 @@ fn dense_char_breathing_zigzag_restraint_and_blank_pixel_composite_parity() {
     let ink_off = (20 * 128 + 28) * 4;
     assert!(out[ink_off] < 120, "inked pixel should darken cleanly");
 }
+
+#[test]
+fn variant_fallback_multiline_velvet_floor_and_dry_core() {
+    use crate::hanzi_skeleton::{
+        lookup_hanzi_record, plan_calligraphy_strokes, PlanCalligraphyStrokesRequest,
+    };
+    use crate::xuan_substrate::generate_xuan_paper_rgba;
+
+    // P0-1: classical poetry variant fallback (簑/峯/裏/羣/牀/閒)
+    for ch in ['簑', '峯', '裏', '羣', '牀', '閒'] {
+        assert!(
+            lookup_hanzi_record(ch).is_some(),
+            "variant char '{ch}' must resolve via fallback table"
+        );
+    }
+
+    // P0-2a: horizontal_ltr explicit \n multiline layout
+    let h_plan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "孤舟簑笠翁\n峯裏羣牀閒".into(),
+        script: "xingshu".into(),
+        master: Some("su_shi".into()),
+        canvas_w: 1200.0,
+        canvas_h: 900.0,
+        layout_mode: Some("horizontal_ltr".into()),
+        target_box: Some([40.0, 40.0, 540.0, 380.0]),
+        ..Default::default()
+    });
+    assert!(
+        h_plan.missing_chars.is_empty(),
+        "variant chars must not be missing: {:?}",
+        h_plan.missing_chars
+    );
+    assert_eq!(h_plan.characters.len(), 10);
+    let row0_y = h_plan.characters[0].box_rect[1];
+    let row1_y = h_plan.characters[5].box_rect[1];
+    assert!(
+        row1_y > row0_y + 40.0,
+        "horizontal_ltr must honor \\n line break (row0_y={row0_y:.1}, row1_y={row1_y:.1})"
+    );
+
+    // P0-2b: vertical_rtl wide-box auto-wrap without \n (20-char poem -> 4 poetic columns)
+    let v_plan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+        text: "自我來黃州，已過三寒食。年年欲惜春，春去不容惜。".into(),
+        script: "xingshu".into(),
+        master: Some("su_shi".into()),
+        canvas_w: 1200.0,
+        canvas_h: 900.0,
+        layout_mode: Some("vertical_rtl".into()),
+        target_box: Some([620.0, 40.0, 540.0, 400.0]),
+        ..Default::default()
+    });
+    assert_eq!(v_plan.characters.len(), 20);
+    let mut cols: Vec<usize> = v_plan.characters.iter().map(|c| c.col).collect();
+    cols.sort_unstable();
+    cols.dedup();
+    assert_eq!(
+        cols.len(),
+        4,
+        "vertical_rtl wide box without \\n should auto-wrap 4-clause poem into 4 columns, got {:?}",
+        cols
+    );
+
+    // P0-3: 4-pass ink_wet_merge velvet charcoal floor (>= RGB 26, no dead tar black) + dry_edge_crispness
+    let mut world = InkPhysicsWorld::new(42, 256, 256);
+    for pass in 0..4 {
+        let dy = pass as f32 * 2.0;
+        let pts = line_points(40.0, 120.0 + dy, 210.0, 120.0 + dy, 0.90, 0.0, 0.0);
+        world.apply_stroke(&InkStrokeRequest {
+            layer_id: "L_velvet",
+            atom_seq: (pass + 1) as u64,
+            brush_name: "maobi-jianhao",
+            size_px: 44.0,
+            points: &pts,
+            fallback_tip_rgb: [22, 22, 22],
+            fallback_belly_rgb: [24, 24, 24],
+            fallback_tip_ink: 0.95,
+            fallback_belly_ink: 0.90,
+            fallback_water: 0.55,
+            paper_kind: XuanPaperKind::XuanRaw,
+            wet_overlap_ceiling: 0.82,
+            dry_edge_crispness: 0.85,
+            ink_floor_luma: 0.12,
+            evolve_steps: 0,
+            ..InkStrokeRequest::default()
+        });
+    }
+    let base = generate_xuan_paper_rgba(256, 256, XuanPaperKind::XuanRaw, 42, 0.25);
+    let mut out = base.clone();
+    world.layer("L_velvet").unwrap().composite_rect_over_base(
+        PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 256,
+            y1: 256,
+        },
+        256,
+        256,
+        &base,
+        &mut out,
+    );
+    let mut min_r = 255u8;
+    let mut dark_cnt = 0usize;
+    for y in 105..140 {
+        for x in 60..190 {
+            let r = out[(y * 256 + x) * 4];
+            if r < 120 {
+                dark_cnt += 1;
+                if r < min_r {
+                    min_r = r;
+                }
+            }
+        }
+    }
+    assert!(dark_cnt > 1000, "expected solid 4-pass ink coverage");
+    assert!(
+        min_r >= 26,
+        "4-pass ink_wet_merge with ink_floor_luma must keep velvet charcoal >= 26, got {min_r}"
+    );
+}
