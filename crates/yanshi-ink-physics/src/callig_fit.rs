@@ -255,7 +255,7 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
     for i in (0..n).step_by(stride) {
         let o = i * 4;
         let (r, g, b) = (rgba[o], rgba[o + 1], rgba[o + 2]);
-        let is_red = r > g.saturating_add(22) && r > b.saturating_add(28) && r > 90;
+        let is_red = r > g.saturating_add(32) && r > b.saturating_add(45) && r > 90;
         if !is_red {
             rs.push(r);
             gs.push(g);
@@ -2496,7 +2496,7 @@ fn profile_stroke_asymmetric_widths(
                 if c_ink < edge_thresh * 0.45 {
                     return (base_r * 0.72).max(0.65);
                 }
-                let step = 0.45f32;
+                let step = 0.25f32;
                 let mut prev_v = c_ink;
                 let mut d = step;
                 while d <= max_scan {
@@ -2519,11 +2519,30 @@ fn profile_stroke_asymmetric_widths(
         let mut wl = median3_smooth(&raw_wl);
         let mut wr = median3_smooth(&raw_wr);
         if n >= 3 {
+            // 保边双边半径滤波：仅在相邻半径差 < 1.8*(size/128) px 时平滑微抖动，保留顿笔/折肩/蚕头燕尾锋棱
+            let edge_gap = 1.8 * (size as f32 / 128.0).max(0.5);
             let wl_c = wl.clone();
             let wr_c = wr.clone();
             for i in 1..n - 1 {
-                wl[i] = 0.22 * wl_c[i - 1] + 0.56 * wl_c[i] + 0.22 * wl_c[i + 1];
-                wr[i] = 0.22 * wr_c[i - 1] + 0.56 * wr_c[i] + 0.22 * wr_c[i + 1];
+                let mut sum_l = wl_c[i] * 0.56;
+                let mut w_l = 0.56f32;
+                for &j in &[i - 1, i + 1] {
+                    if (wl_c[j] - wl_c[i]).abs() < edge_gap {
+                        sum_l += wl_c[j] * 0.22;
+                        w_l += 0.22;
+                    }
+                }
+                wl[i] = sum_l / w_l;
+
+                let mut sum_r = wr_c[i] * 0.56;
+                let mut w_r = 0.56f32;
+                for &j in &[i - 1, i + 1] {
+                    if (wr_c[j] - wr_c[i]).abs() < edge_gap {
+                        sum_r += wr_c[j] * 0.22;
+                        w_r += 0.22;
+                    }
+                }
+                wr[i] = sum_r / w_r;
             }
         }
 
@@ -2541,12 +2560,13 @@ fn profile_stroke_asymmetric_widths(
         } else {
             "chufeng".into()
         };
+        // 零偏置亚像素过零点：移除旧版 +0.30/+0.55 正偏置膨胀，避免细笔虚胖
         let feather_pad = if mean_ink < 0.45 {
-            0.08
+            0.02
         } else if mid_w < 3.6 {
-            0.30
+            0.0
         } else {
-            0.55
+            0.04
         };
         for i in 0..n {
             let l_v = ((wl[i] + feather_pad) * 10.0).round() / 10.0;
@@ -2808,6 +2828,123 @@ fn align_strokes_to_target_ink_bbox(
         for pt in &mut st.points {
             pt.x = (t_cx + (pt.x - s_cx) * scale_x).clamp(1.0, max_coord);
             pt.y = (t_cy + (pt.y - s_cy) * scale_y).clamp(1.0, max_coord);
+        }
+    }
+}
+
+/// 多尺度相干非刚性预对齐：沿 3 阶高斯速度场将偏离的偏旁/部件平滑拉入真迹墨迹盆地（保持笔画连通）。
+fn coherent_nonrigid_prealign(
+    strokes: &mut [PlannedStroke],
+    field: &TargetField,
+    target_ink: &[f32],
+    size: usize,
+) {
+    if strokes.is_empty() || size < 16 || target_ink.len() < size * size {
+        return;
+    }
+    let s_f = size as f32;
+    let max_coord = s_f - 2.0;
+    // 每笔最多取 5 个控制点作为位移源
+    let mut knots: Vec<[f32; 2]> = Vec::new();
+    for st in strokes.iter() {
+        let n = st.points.len();
+        if n == 0 {
+            continue;
+        }
+        let samples = n.min(5);
+        for k in 0..samples {
+            let idx = if samples == 1 {
+                0
+            } else {
+                (k * (n - 1)) / (samples - 1)
+            };
+            knots.push([st.points[idx].x, st.points[idx].y]);
+        }
+    }
+    if knots.len() < 4 {
+        return;
+    }
+    let scales = [
+        (s_f * 0.24, s_f * 0.14, 0.55f32),
+        (s_f * 0.13, s_f * 0.08, 0.45f32),
+        (s_f * 0.07, s_f * 0.05, 0.30f32),
+    ];
+    for &(sigma, search_r, damping) in &scales {
+        let inv_2s2 = 0.5 / (sigma * sigma).max(1.0);
+        let max_disp = sigma * 0.55;
+        let mut disp: Vec<[f32; 2]> = Vec::with_capacity(knots.len());
+        let sr_i = search_r.round().clamp(2.0, 22.0) as i32;
+        for &[kx, ky] in &knots {
+            let kxi = kx.round().clamp(0.0, (size - 1) as f32) as usize;
+            let kyi = ky.round().clamp(0.0, (size - 1) as f32) as usize;
+            let cur_dist = field.out_dist[kyi * size + kxi] * 24.0;
+            let cur_ink = sample_ink_bilinear(target_ink, size, kx, ky);
+            if cur_dist <= 0.4 && cur_ink >= 0.45 {
+                disp.push([0.0, 0.0]);
+                continue;
+            }
+            let cx = kx.round() as i32;
+            let cy = ky.round() as i32;
+            let mut best_score = cur_ink - cur_dist * 0.18;
+            let mut bx = kx;
+            let mut by = ky;
+            let step = (sr_i / 5).max(1);
+            let mut dy = -sr_i;
+            while dy <= sr_i {
+                let ny = cy + dy;
+                if ny >= 1 && ny < size as i32 - 1 {
+                    let mut dx = -sr_i;
+                    while dx <= sr_i {
+                        let nx = cx + dx;
+                        if nx >= 1 && nx < size as i32 - 1 {
+                            let d2 = (dx * dx + dy * dy) as f32;
+                            if d2 <= search_r * search_r {
+                                let ink_v = target_ink[ny as usize * size + nx as usize];
+                                if ink_v > 0.25 {
+                                    let score = ink_v - d2.sqrt() * 0.032;
+                                    if score > best_score {
+                                        best_score = score;
+                                        bx = nx as f32;
+                                        by = ny as f32;
+                                    }
+                                }
+                            }
+                        }
+                        dx += step;
+                    }
+                }
+                dy += step;
+            }
+            let ux = (bx - kx).clamp(-max_disp, max_disp);
+            let uy = (by - ky).clamp(-max_disp, max_disp);
+            disp.push([ux, uy]);
+        }
+        // 高斯相干核插值并平滑应用到所有节点与笔画点
+        let eval_v = |px: f32, py: f32| -> (f32, f32) {
+            let mut sx = 0.0f32;
+            let mut sy = 0.0f32;
+            let mut sw = 1e-4f32;
+            for (i, &[kx, ky]) in knots.iter().enumerate() {
+                let dx = px - kx;
+                let dy = py - ky;
+                let w = (-(dx * dx + dy * dy) * inv_2s2).exp();
+                sx += disp[i][0] * w;
+                sy += disp[i][1] * w;
+                sw += w;
+            }
+            ((sx / sw) * damping, (sy / sw) * damping)
+        };
+        for st in strokes.iter_mut() {
+            for p in &mut st.points {
+                let (vx, vy) = eval_v(p.x, p.y);
+                p.x = (p.x + vx).clamp(1.0, max_coord);
+                p.y = (p.y + vy).clamp(1.0, max_coord);
+            }
+        }
+        let knot_deltas: Vec<(f32, f32)> = knots.iter().map(|k| eval_v(k[0], k[1])).collect();
+        for (k, (vx, vy)) in knots.iter_mut().zip(knot_deltas) {
+            k[0] = (k[0] + vx).clamp(1.0, max_coord);
+            k[1] = (k[1] + vy).clamp(1.0, max_coord);
         }
     }
 }
@@ -3117,10 +3254,11 @@ pub fn fit_calligraphy_plate(
             .map(|c| c.strokes)
             .unwrap_or_default();
         align_strokes_to_target_ink_bbox(&mut strokes, &target_ink, ws);
+        let field = TargetField::new(&target_ink, ws);
+        coherent_nonrigid_prealign(&mut strokes, &field, &target_ink, ws);
         let mut topology_source = "skeleton_prior".to_string();
 
         // 使用极速代理光栅化完成双拓扑初筛，书体感知覆盖阈值（草书优先中轴，正书优先保留标准笔顺）
-        let field = TargetField::new(&target_ink, ws);
         let prior_surr = IncrementalSurrogate::new(&field, &strokes, 1.0, 0.88);
         let prior_ink = prior_surr.compose_all();
         let prior_m = evaluate_fit_loss(&prior_ink, &target_ink, stats, ws, 0.0);
