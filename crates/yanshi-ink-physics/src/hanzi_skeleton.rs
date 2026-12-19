@@ -4084,7 +4084,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 } else {
                     base_left
                 }
-            } else if is_primary {
+            } else if is_primary && !is_zigzag_compound(norm_pts) {
                 if is_expressive_master {
                     1.22
                 } else {
@@ -4108,17 +4108,31 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             } else {
                 1.0
             };
+            let horiz_count = kinds.iter().filter(|&&k| k == StrokeKind::Heng).count();
+            let horiz_breath_mul =
+                if kind == StrokeKind::Heng && !is_primary && script != "zhuanshu" {
+                    if horiz_count >= 4 {
+                        0.84
+                    } else if horiz_count == 3 {
+                        0.90
+                    } else {
+                        1.0
+                    }
+                } else {
+                    1.0
+                };
             let stack_mul = if kind == StrokeKind::Heng {
-                balance_report.horiz_stack_scale
+                balance_report.horiz_stack_scale * horiz_breath_mul
             } else if is_zigzag_compound(norm_pts) {
                 0.76
             } else {
                 vert_stack_mul
             };
-            // V12.3 密字减细/简字加粗灰度均衡：密字(>=15画)减细防糊死，简字(<=4画)微腴防瘦弱
-            let char_stroke_count = fine_kinds.len();
-            let density_mul: f32 = if char_stroke_count >= 15 {
-                (1.0f32 - ((char_stroke_count - 14) as f32 * 0.025).min(0.20)).clamp(0.78, 1.0)
+            // 密字减细/简字加粗灰度均衡：9画起平滑渐进收细保白缝（春/暮/寒/露/萧/瑟防糊团），简字(<=4画)微腴防瘦弱
+            // 以标准骨架笔画数与当前拓扑笔画数的较大值衡量字形密度，避免行草合笔字（如「春」9画合为4笔）被误判为简字反加粗
+            let char_stroke_count = rec.strokes.len().max(fine_kinds.len());
+            let density_mul: f32 = if char_stroke_count >= 9 {
+                (1.0f32 - ((char_stroke_count - 8) as f32 * 0.018).min(0.22)).clamp(0.78, 1.0)
             } else if char_stroke_count <= 4 {
                 (1.0f32 + (5 - char_stroke_count) as f32 * 0.042).clamp(1.0, 1.16)
             } else {

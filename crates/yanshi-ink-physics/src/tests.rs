@@ -9489,3 +9489,95 @@ fn v12_7_proportional_column_pack_no_bottom_collision_and_wide_side_grad_fillet(
         rep.active_fluid_tiles
     );
 }
+
+#[test]
+fn dense_char_breathing_zigzag_restraint_and_blank_pixel_composite_parity() {
+    use crate::hanzi_skeleton::{plan_calligraphy_strokes, PlanCalligraphyStrokesRequest};
+
+    // 1. 密笔多横字（春/暮/寒/露）与行草合笔字：以标准笔画数均衡灰度，复笔折绕（春下「日」）不得被主笔加粗撑糊
+    let req = PlanCalligraphyStrokesRequest {
+        text: "春暮寒露".into(),
+        script: "xingshu".into(),
+        master: Some("su_shi".into()),
+        practice_mode: Some("expressive".into()),
+        canvas_w: 900.0,
+        canvas_h: 260.0,
+        layout_mode: Some("horizontal_ltr".into()),
+        format: None,
+        char_size_px: Some(135.0),
+        origin_x: Some(40.0),
+        origin_y: Some(60.0),
+        sample_step_px: Some(4.0),
+        seed: 12081,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: Some(false),
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: Some(false),
+        dip_every_n_chars: None,
+        include_airborne: false,
+        material_override: None,
+    };
+    let plan = plan_calligraphy_strokes(&req);
+    assert_eq!(plan.characters.len(), 4);
+    let chun = &plan.characters[0];
+    let lu = &plan.characters[3];
+    let chun_max_sz = chun
+        .strokes
+        .iter()
+        .map(|s| s.brush_size_px)
+        .fold(0.0f32, f32::max);
+    let lu_avg_sz =
+        lu.strokes.iter().map(|s| s.brush_size_px).sum::<f32>() / lu.strokes.len().max(1) as f32;
+    assert!(
+        chun_max_sz <= 14.5,
+        "fused xingshu 春 should not be over-thickened as a sparse char: max_sz={chun_max_sz:.2}"
+    );
+    assert!(
+        lu_avg_sz < 10.5,
+        "dense 露 should be thinned for internal white-space clarity: avg_sz={lu_avg_sz:.2}"
+    );
+
+    // 2. composite_rect_over_base 空像素快路径：瓦片内无墨无水像素必须逐字节保持底纸 RGBA 不变
+    let mut world = InkPhysicsWorld::new(12082, 128, 128);
+    let pts = line_points(16.0, 20.0, 40.0, 20.0, 0.80, 0.0, 0.0);
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-langhao",
+        size_px: 10.0,
+        points: &pts,
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.80,
+        fallback_water: 0.45,
+        evolve_steps: 0,
+        ..InkStrokeRequest::default()
+    });
+    let mut base = vec![0u8; 128 * 128 * 4];
+    for px in base.chunks_exact_mut(4) {
+        px.copy_from_slice(&[243, 237, 226, 255]);
+    }
+    let mut out = vec![0u8; 128 * 128 * 4];
+    world.layer("ink").unwrap().composite_rect_over_base(
+        PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 128,
+            y1: 128,
+        },
+        128,
+        128,
+        &base,
+        &mut out,
+    );
+    // 同一 64x64 瓦片内的空白像素 (55, 55) 必须逐字节等于底纸
+    let off = (55 * 128 + 55) * 4;
+    assert_eq!(&out[off..off + 4], &[243, 237, 226, 255]);
+    // 笔画中心 (28, 20) 必须显著变暗
+    let ink_off = (20 * 128 + 28) * 4;
+    assert!(out[ink_off] < 120, "inked pixel should darken cleanly");
+}

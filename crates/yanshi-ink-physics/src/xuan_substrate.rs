@@ -1013,6 +1013,14 @@ impl LayerXuanState {
                         let boff = base_row + px * 4;
                         let ooff = out_row + px * 4;
 
+                        let has_fix = fix.is_some_and(|ft| ft.mass_q[idx] > 0);
+                        let has_flu = flu
+                            .is_some_and(|fl| fl.pigment_mass[idx] > 1e-4 || fl.water[idx] > 0.02);
+                        if !has_fix && !has_flu {
+                            band_out[ooff..ooff + 4].copy_from_slice(&base_rgba[boff..boff + 4]);
+                            continue;
+                        }
+
                         let mut dr = f32::from(base_rgba[boff]) * (1.0 / 255.0);
                         let mut dg = f32::from(base_rgba[boff + 1]) * (1.0 / 255.0);
                         let mut db = f32::from(base_rgba[boff + 2]) * (1.0 / 255.0);
@@ -1137,6 +1145,11 @@ impl LayerXuanState {
                     let row_out = py as usize * w;
                     for lx in lx0..lx1 {
                         let idx = row_tile + lx;
+                        let has_fix = fix.is_some_and(|ft| ft.mass_q[idx] > 0);
+                        let has_flu = flu.is_some_and(|fl| fl.pigment_mass[idx] > 1e-4);
+                        if !has_fix && !has_flu {
+                            continue;
+                        }
                         let px = ox + lx as i32 - r.x0;
                         let mut total_m = 0.0f32;
                         let (mut sr, mut sg, mut sb) = (0.0f32, 0.0f32, 0.0f32);
