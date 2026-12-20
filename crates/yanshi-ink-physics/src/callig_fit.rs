@@ -3918,6 +3918,7 @@ fn snap_stroke_tips_9ray(
     target_ink: &[f32],
     size: usize,
     mean_ink: f32,
+    script: &str,
 ) {
     if size < 16 || target_ink.len() < size * size {
         return;
@@ -4009,6 +4010,15 @@ fn snap_stroke_tips_9ray(
             } else {
                 1.0
             };
+            if script == "zhuanshu" {
+                // 小篆藏锋圆起、玉筋圆收：禁止尖锋前推与出锋削尖
+                if is_start {
+                    st.entry_style = "cangfeng".into();
+                } else {
+                    st.exit_style = "zhuan_round".into();
+                }
+                continue;
+            }
             // 若端头沿切线仍有明显尖锋延伸（且未撞进大块圆墨），轻推端头至过零点
             if center_r > 0.5 && center_r < max_probe * 0.88 && bluntness < 0.72 {
                 let push = (center_r * 0.55).min(4.5);
@@ -4249,6 +4259,7 @@ fn profile_stroke_asymmetric_widths(
     target_ink: &[f32],
     size: usize,
     mean_ink: f32,
+    script: &str,
 ) {
     if size < 16 || target_ink.len() < size * size {
         return;
@@ -4287,7 +4298,11 @@ fn profile_stroke_asymmetric_widths(
             }
             let nx_m = -ty / tlen;
             let ny_m = tx / tlen;
-            let max_scan = (base_r * 1.65).clamp(2.4, 15.0);
+            let max_scan = if script == "lishu" {
+                (base_r * 2.40).clamp(3.0, 22.0)
+            } else {
+                (base_r * 1.65).clamp(2.4, 15.0)
+            };
 
             let scan_side = |dir_x: f32, dir_y: f32| -> f32 {
                 let c_ink = sample_ink_bilinear(target_ink, size, p.x, p.y);
@@ -4357,7 +4372,9 @@ fn profile_stroke_asymmetric_widths(
             let denom_u = (n - 1) as f32;
             for i in 0..n {
                 let u = i as f32 / denom_u;
-                let cap = if u > 0.14 && u < 0.86 {
+                let cap = if script == "lishu" && (u <= 0.20 || u >= 0.65) {
+                    (med_r * 2.85).max(2.2)
+                } else if u > 0.14 && u < 0.86 {
                     (med_r * 1.85).max(1.5)
                 } else {
                     (med_r * 2.25).max(1.8)
@@ -4366,12 +4383,37 @@ fn profile_stroke_asymmetric_widths(
                 wr[i] = wr[i].min(cap);
             }
             for i in 1..n {
-                wl[i] = wl[i].min(wl[i - 1] * 1.52);
-                wr[i] = wr[i].min(wr[i - 1] * 1.52);
+                let u = i as f32 / denom_u;
+                let fwd_lim = if script == "lishu" && u >= 0.65 {
+                    1.85
+                } else {
+                    1.52
+                };
+                wl[i] = wl[i].min(wl[i - 1] * fwd_lim);
+                wr[i] = wr[i].min(wr[i - 1] * fwd_lim);
             }
             for i in (0..(n - 1)).rev() {
-                wl[i] = wl[i].min(wl[i + 1] * 1.52);
-                wr[i] = wr[i].min(wr[i + 1] * 1.52);
+                let u = i as f32 / denom_u;
+                // 汉隶雁尾收笔前段（u >= 0.65）允许厚腹后急收尖锋，防止末端细尖反向压扁雁尾笔腹
+                if script == "lishu" && i + 2 >= n && wl[i + 1] + wr[i + 1] < (wl[i] + wr[i]) * 0.78
+                {
+                    continue;
+                }
+                let bwd_lim = if script == "lishu" && u >= 0.65 {
+                    2.25
+                } else {
+                    1.52
+                };
+                wl[i] = wl[i].min(wl[i + 1] * bwd_lim);
+                wr[i] = wr[i].min(wr[i + 1] * bwd_lim);
+            }
+            if script == "zhuanshu" {
+                // 小篆玉筋圆起圆收：保护首尾端头半宽不塌缩为尖刺
+                let end_floor = (med_r * 0.68).max(1.1);
+                wl[0] = wl[0].max(end_floor);
+                wr[0] = wr[0].max(end_floor);
+                wl[n - 1] = wl[n - 1].max(end_floor);
+                wr[n - 1] = wr[n - 1].max(end_floor);
             }
         }
 
@@ -4379,16 +4421,31 @@ fn profile_stroke_asymmetric_widths(
         let mid_w = wl[n / 2] + wr[n / 2];
         let start_w = wl[0] + wr[0];
         let end_w = wl[n - 1] + wr[n - 1];
-        st.entry_style = if start_w >= mid_w * 0.58 {
-            "cangfeng".into()
+        if script == "zhuanshu" {
+            st.entry_style = "cangfeng".into();
+            st.exit_style = "zhuan_round".into();
         } else {
-            "lufeng".into()
-        };
-        st.exit_style = if end_w >= mid_w * 0.55 {
-            "huifeng".into()
-        } else {
-            "chufeng".into()
-        };
+            st.entry_style = if start_w >= mid_w * 0.58 {
+                "cangfeng".into()
+            } else {
+                "lufeng".into()
+            };
+            let lishu_flare = script == "lishu" && n >= 4 && {
+                let tail_start = (n * 3) / 5;
+                let tail_peak = (tail_start..n.saturating_sub(1))
+                    .map(|k| wl[k] + wr[k])
+                    .fold(0.0f32, f32::max);
+                tail_peak >= mid_w * 1.10
+            };
+            st.exit_style = if end_w >= mid_w * 0.55 {
+                "huifeng".into()
+            } else if lishu_flare {
+                // 汉隶雁尾波磔：实测非对称半宽已刻画尾腹膨大，用 default（u>0.82 轻收）替代 chufeng（u>0.70 过早削瘦）
+                "default".into()
+            } else {
+                "chufeng".into()
+            };
+        }
         // 笔宽自适应羽化补偿：细笔（<3.6px）零偏置避免虚胖，粗重楷隶/拓本按笔宽平滑补偿外晕
         let feather_pad = if mean_ink < 0.45 {
             0.02
@@ -4771,6 +4828,7 @@ fn real_physics_topk_polish(
     unit_mat: &FittedMaterialParams,
     work_size: u32,
     seed: u64,
+    script: &str,
     cur_ink: &mut Vec<f32>,
     cur_metrics: &mut FitLossMetrics,
     iters: &mut usize,
@@ -4809,8 +4867,8 @@ fn real_physics_topk_polish(
         .collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
     let max_err = ranked.first().map(|x| x.1).unwrap_or(0.0);
-    ranked.retain(|&(_, err)| err >= max_err * 0.12);
-    ranked.truncate(10);
+    ranked.retain(|&(_, err)| err >= max_err * 0.18);
+    ranked.truncate(7);
 
     let max_c = work_size as f32 - 2.0;
     let prev_strokes = strokes.to_vec();
@@ -4854,7 +4912,7 @@ fn real_physics_topk_polish(
         }
     };
 
-    for (si, _) in ranked {
+    for (rank_idx, (si, stroke_err)) in ranked.into_iter().enumerate() {
         // 用其余 N-1 个局部 patch 合成静态物理底图，并预计算全局 (bg_l1, bg_inter, bg_uni)
         phys_bg.fill(0.0);
         for (j, p) in patches.iter().enumerate() {
@@ -4971,12 +5029,17 @@ fn real_physics_topk_polish(
                 }
                 cand
             };
-            for group in [
-                [(1.16f32, 1.0f32), (0.86, 1.0)],
-                [(1.0, 1.16), (1.0, 0.86)],
-                [(1.07, 1.0), (0.93, 1.0)],
-                [(1.0, 1.07), (1.0, 0.93)],
-            ] {
+            let width_groups: &[[(f32, f32); 2]] = if rank_idx < 3 {
+                &[
+                    [(1.16f32, 1.0f32), (0.86, 1.0)],
+                    [(1.0, 1.16), (1.0, 0.86)],
+                    [(1.07, 1.0), (0.93, 1.0)],
+                    [(1.0, 1.07), (1.0, 0.93)],
+                ]
+            } else {
+                &[[(1.11f32, 1.0f32), (0.90, 1.0)], [(1.0, 1.11), (1.0, 0.90)]]
+            };
+            for &group in width_groups {
                 let c0 = make_width_cand(&strokes[si], group[0]);
                 let c1 = make_width_cand(&strokes[si], group[1]);
                 try_pair(
@@ -5035,7 +5098,9 @@ fn real_physics_topk_polish(
                     &mut any_changed,
                     iters,
                 );
-                if let Some(corner_idx) = find_tail_hook_corner(&strokes[si].points) {
+                if script == "zhuanshu" {
+                    // 小篆无挑钩出锋，跳过钩尖延伸与补钩
+                } else if let Some(corner_idx) = find_tail_hook_corner(&strokes[si].points) {
                     // 1) 钩尖延伸与自然出锋收细（解决挑钩过短或末端发钝）
                     let h0 =
                         extend_hook_tip_tapered(&strokes[si], 4.6, 0.0, 0.72, work_size as f32);
@@ -5251,7 +5316,7 @@ fn real_physics_topk_polish(
                 .windows(2)
                 .map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y))
                 .sum();
-            if arc_len >= 42.0 && strokes[si].points.len() >= 6 {
+            if rank_idx < 5 && arc_len >= 46.0 && strokes[si].points.len() >= 6 {
                 for &cu in &[0.26f32, 0.74f32] {
                     let b0 =
                         bend_stroke_local_normal(&strokes[si], cu, 0.28, 2.0, work_size as f32);
@@ -5386,9 +5451,13 @@ fn real_physics_topk_polish(
             );
         }
         // 5) 基于局部结构张量解析连续切角（0..180°）的毛笔刀口切锋 + 扁平度精调 + 笔杆侧倾 + 单端切锋零回退择优
+        // 小篆为中锋圆笔（无方切刀口），直接跳过切锋搜索；其余书体仅对主要误差笔画（前 4 笔或误差 >= 30%）执行切锋/侧倾精调
+        if script == "zhuanshu" || (rank_idx >= 4 && stroke_err < max_err * 0.30) {
+            continue;
+        }
         let mut whole_chisel_adopted = false;
         let mut adopted_ang = 45.0f32;
-        let mut body_angles: Vec<f32> = Vec::with_capacity(3);
+        let mut body_angles: Vec<f32> = Vec::with_capacity(2);
         if let Some((est_ang, _coh)) =
             estimate_local_chisel_angle_deg(target_ink, ws, &strokes[si].points, 4)
         {
@@ -5397,12 +5466,6 @@ fn real_physics_topk_polish(
         } else {
             body_angles.push(45.0);
             body_angles.push(135.0);
-        }
-        if body_angles
-            .iter()
-            .all(|&a| ((a - 45.0).abs().min(180.0 - (a - 45.0).abs())) > 18.0)
-        {
-            body_angles.push(45.0);
         }
         // 椭圆扁锋法向投影宽度补偿：避免启用 nib_ar 后笔画法向投影变细导致误拒
         let stroke_tangent_rad = if strokes[si].points.len() >= 2 {
@@ -6453,7 +6516,7 @@ pub fn fit_calligraphy_plate(
 
     // 阶段 3a：外环（64×64 极速初筛 27 组材料 -> Top-4 128×128 真实物理精评）
     let sample_indices: Vec<usize> = {
-        let max_reps = 4usize.min(warm_chars.len());
+        let max_reps = 3usize.min(warm_chars.len());
         (0..max_reps)
             .map(|k| (k * warm_chars.len()) / max_reps)
             .collect()
@@ -6568,7 +6631,7 @@ pub fn fit_calligraphy_plate(
         .collect();
     let mut outer_evaluations = scored_coarse.len();
     scored_coarse.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let top_cands: Vec<(f32, FittedMaterialParams)> = scored_coarse.into_iter().take(4).collect();
+    let top_cands: Vec<(f32, FittedMaterialParams)> = scored_coarse.into_iter().take(3).collect();
 
     type OuterFullEval = (f32, f32, Vec<(usize, FitLossMetrics)>, FittedMaterialParams);
     #[cfg(feature = "parallel")]
@@ -6598,7 +6661,8 @@ pub fn fit_calligraphy_plate(
 
     // 粗尺度快速微调 water_load / size_scale（复用已算粗尺度基线 + parallel 并行评估双向步长）
     let mut coarse_changed = false;
-    for &(step_w, step_s) in &[(0.12f32, 0.14f32), (0.05, 0.06)] {
+    {
+        let (step_w, step_s) = (0.09f32, 0.10f32);
         let mut cw0 = best_mat.clone();
         cw0.water_load = (cw0.water_load + step_w).clamp(0.08, max_water);
         let mut cw1 = best_mat.clone();
@@ -6626,7 +6690,6 @@ pub fn fit_calligraphy_plate(
         outer_evaluations += 2;
         let (bls, bcs) = if ls0 <= ls1 { (ls0, cs0) } else { (ls1, cs1) };
         if bls + 1e-4 < best_coarse_loss {
-            best_coarse_loss = bls;
             best_mat = bcs;
             coarse_changed = true;
         }
@@ -7012,8 +7075,20 @@ pub fn fit_calligraphy_plate(
         // 尝试 CaliSkel 跨留白测地修复 + 9 射线自适应端帽扇 + 法线亚像素解析测宽，在真实物理引擎上择优接受
         let mut asym_strokes = cur_strokes.clone();
         repair_white_gap_bridges(&mut asym_strokes, &wc.target_ink, ws, wc.stats.mean_ink);
-        snap_stroke_tips_9ray(&mut asym_strokes, &wc.target_ink, ws, wc.stats.mean_ink);
-        profile_stroke_asymmetric_widths(&mut asym_strokes, &wc.target_ink, ws, wc.stats.mean_ink);
+        snap_stroke_tips_9ray(
+            &mut asym_strokes,
+            &wc.target_ink,
+            ws,
+            wc.stats.mean_ink,
+            &cfg.script,
+        );
+        profile_stroke_asymmetric_widths(
+            &mut asym_strokes,
+            &wc.target_ink,
+            ws,
+            wc.stats.mean_ink,
+            &cfg.script,
+        );
         let asym_ink = render_strokes_to_ink_map(&asym_strokes, &unit_mat, work_size, seed);
         let asym_m = evaluate_fit_loss(&asym_ink, &wc.target_ink, wc.stats, ws, 0.0);
         iters += 1;
@@ -7055,7 +7130,12 @@ pub fn fit_calligraphy_plate(
             }
             cand_st
         };
-        for &(up, dn) in &[(1.14f32, 0.88f32), (1.06, 0.94)] {
+        let wcal_steps: &[(f32, f32)] = if asym_m.total_loss < final_metrics.total_loss + 1e-6 {
+            &[(1.08f32, 0.92f32)]
+        } else {
+            &[(1.14f32, 0.88f32), (1.06, 0.94)]
+        };
+        for &(up, dn) in wcal_steps {
             #[cfg(feature = "parallel")]
             {
                 let c0 = scale_strokes(&cur_strokes, up);
@@ -7133,6 +7213,7 @@ pub fn fit_calligraphy_plate(
             &unit_mat,
             work_size,
             seed,
+            &cfg.script,
             &mut final_ink,
             &mut final_metrics,
             &mut iters,
@@ -7167,10 +7248,10 @@ pub fn fit_calligraphy_plate(
         warm_chars.iter().enumerate().map(fit_one_char).collect();
 
     // 阶段 3c：真实物理引擎对齐后材料复校（多字帖仅抽样代表字搜索全局材料，收敛后再单次全帖渲染）
-    let polish_indices: Vec<usize> = if fitted_chars.len() <= 3 {
+    let polish_indices: Vec<usize> = if fitted_chars.len() <= 2 {
         (0..fitted_chars.len()).collect()
     } else {
-        vec![0, fitted_chars.len() / 2, fitted_chars.len() - 1]
+        vec![0, fitted_chars.len() - 1]
     };
     let use_subset_polish = polish_indices.len() < fitted_chars.len();
     let mut aligned_loss: f32 = polish_indices
@@ -7213,11 +7294,9 @@ pub fn fit_calligraphy_plate(
         size_scale: 1.0,
         ..best_mat.clone()
     };
-    let polish_groups: [&[(f32, f32, f32, f32)]; 5] = [
-        &[(0.10, 0.0, 0.0, 0.0), (-0.10, 0.0, 0.0, 0.0)],
-        &[(0.04, 0.0, 0.0, 0.0), (-0.04, 0.0, 0.0, 0.0)],
-        &[(0.0, 0.12, 0.0, 0.0), (0.0, -0.12, 0.0, 0.0)],
-        &[(0.0, 0.05, 0.0, 0.0), (0.0, -0.05, 0.0, 0.0)],
+    let polish_groups: [&[(f32, f32, f32, f32)]; 3] = [
+        &[(0.07, 0.0, 0.0, 0.0), (-0.07, 0.0, 0.0, 0.0)],
+        &[(0.0, 0.09, 0.0, 0.0), (0.0, -0.09, 0.0, 0.0)],
         &[(0.0, 0.0, 0.10, -0.10), (0.0, 0.0, -0.10, 0.10)],
     ];
     let make_cand = |base: &FittedMaterialParams, (ds, dt, dw, dc): (f32, f32, f32, f32)| {
@@ -7925,6 +8004,117 @@ mod broken_bridge_tests {
             (col0, col1),
             (5, 5),
             "deskewed scroll should yield 5 chars per column"
+        );
+    }
+
+    #[test]
+    fn zhuanshu_enforces_blunt_round_ends_and_lishu_preserves_yanwei_flare() {
+        let ws = 128usize;
+        // 1) 小篆：合成带尖细末梢噪声的横画，验证 snap_stroke_tips_9ray 与 profile_stroke_asymmetric_widths 强制藏锋圆收且端宽不塌缩
+        let mut zh_ink = vec![0.0f32; ws * ws];
+        for y in 58..=68 {
+            for x in 24..=100 {
+                let half_h = if x > 94 { 1.4f32 } else { 4.2f32 };
+                if (y as f32 - 63.0).abs() <= half_h {
+                    zh_ink[y * ws + x] = 0.90;
+                }
+            }
+        }
+        let mk_pts = |xs: &[f32]| -> Vec<PlannedStrokePoint> {
+            xs.iter()
+                .enumerate()
+                .map(|(i, &x)| PlannedStrokePoint {
+                    x,
+                    y: 63.0,
+                    z: 0.3,
+                    pressure: 0.72,
+                    tilt_x: 0.0,
+                    tilt_y: 0.0,
+                    roll_deg: 0.0,
+                    speed_px_s: 200.0,
+                    dwell_ms: 8.0,
+                    time_ms: i as f32 * 12.0,
+                    width_scale: Some(1.0),
+                    width_left: None,
+                    width_right: None,
+                    nib_angle_deg: None,
+                    nib_ar: None,
+                    tilt_angle_deg: None,
+                })
+                .collect()
+        };
+        let mk_stroke = |brush_size_px: f32, entry: &str, exit: &str, xs: &[f32]| PlannedStroke {
+            stroke_index: 0,
+            kind: StrokeKind::Heng,
+            is_primary: true,
+            component_slot: 255,
+            entry_style: entry.into(),
+            exit_style: exit.into(),
+            edge_mode: "zhongfeng".into(),
+            corner_style: "round".into(),
+            brush_size_px,
+            qiansi_from_prev: false,
+            duration_ms: 120.0,
+            recommended_pressure_curve: "test".into(),
+            recommended_speed_curve: "test".into(),
+            points: mk_pts(xs),
+            airborne_to_next: Vec::new(),
+            qiansi_bridge_from_prev: Vec::new(),
+            connection_style: ConnectionStyle::Airborne,
+            key_actions: Vec::new(),
+        };
+        let mut zh_strokes = vec![mk_stroke(
+            10.0,
+            "lufeng",
+            "chufeng",
+            &[26.0, 38.0, 50.0, 62.0, 74.0, 86.0, 96.0],
+        )];
+        snap_stroke_tips_9ray(&mut zh_strokes, &zh_ink, ws, 0.85, "zhuanshu");
+        profile_stroke_asymmetric_widths(&mut zh_strokes, &zh_ink, ws, 0.85, "zhuanshu");
+        assert_eq!(zh_strokes[0].entry_style, "cangfeng");
+        assert_eq!(zh_strokes[0].exit_style, "zhuan_round");
+        let end_pt = zh_strokes[0].points.last().unwrap();
+        assert!(
+            end_pt.width_left.unwrap_or(0.0) >= 2.5 && end_pt.width_right.unwrap_or(0.0) >= 2.5,
+            "zhuanshu end width should remain blunt, got wl={:?} wr={:?}",
+            end_pt.width_left,
+            end_pt.width_right
+        );
+
+        // 2) 汉隶：合成中腰细（±3px）、尾腹膨大（±7.6px，雁尾）后末端收尖（±1.2px）的波磔横画
+        let mut li_ink = vec![0.0f32; ws * ws];
+        for x in 20..=108 {
+            let half_h = if x < 80 {
+                3.0f32
+            } else if x <= 98 {
+                7.6f32
+            } else {
+                1.2f32
+            };
+            for y in 48..=78 {
+                if (y as f32 - 63.0).abs() <= half_h {
+                    li_ink[y * ws + x] = 0.90;
+                }
+            }
+        }
+        let mut li_strokes = vec![mk_stroke(
+            7.5,
+            "cangfeng",
+            "chufeng",
+            &[24.0, 36.0, 48.0, 60.0, 72.0, 84.0, 93.0, 103.0],
+        )];
+        profile_stroke_asymmetric_widths(&mut li_strokes, &li_ink, ws, 0.85, "lishu");
+        let mid_w = li_strokes[0].points[3].width_left.unwrap_or(0.0)
+            + li_strokes[0].points[3].width_right.unwrap_or(0.0);
+        let flare_w = li_strokes[0].points[6].width_left.unwrap_or(0.0)
+            + li_strokes[0].points[6].width_right.unwrap_or(0.0);
+        assert!(
+            flare_w > mid_w * 1.45,
+            "lishu yanwei belly should preserve wide flare (mid={mid_w:.2}, flare={flare_w:.2})"
+        );
+        assert_ne!(
+            li_strokes[0].exit_style, "chufeng",
+            "lishu flared tail must not use early-pinching chufeng exit style"
         );
     }
 }
