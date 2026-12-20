@@ -185,7 +185,7 @@ make help       # 全部目标
 
 ## 许可
 
-MIT，见 [LICENSE](LICENSE)。
+MITNC-1.0，见 [LICENSE](LICENSE)。
 
 
 ## 运维、MCP 客户端配置与排障
