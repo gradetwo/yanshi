@@ -1854,6 +1854,108 @@ pub(crate) fn plan_target_duration_pacing(
     (sub_frames, pause_frames)
 }
 
+/// 精确均匀抽帧：从 `1..=total_atoms` 中均匀采样恰好 `target_count` 个不重复帧位（必含末帧），
+/// 避免整数步长 `ceil(total/budget)` 在导演模式下出现高达 2x 的时长偏差。
+pub(crate) fn plan_exact_capture_counts(
+    total_atoms: usize,
+    target_count: usize,
+) -> BTreeSet<usize> {
+    let mut set = BTreeSet::new();
+    if total_atoms == 0 || target_count == 0 {
+        return set;
+    }
+    if target_count >= total_atoms {
+        return (1..=total_atoms).collect();
+    }
+    if target_count == 1 {
+        set.insert(total_atoms);
+        return set;
+    }
+    let denom = (target_count - 1) as f64;
+    let span = (total_atoms - 1) as f64;
+    for i in 0..target_count {
+        let pos = 1 + ((i as f64 / denom) * span).round() as usize;
+        set.insert(pos.clamp(1, total_atoms));
+    }
+    set.insert(total_atoms);
+    set
+}
+
+/// 导演模式（`target_duration_sec`）统一预算调度：
+/// 将 `hold_frames`、湿墨收干尾帧（`drying_tail_sec`）、虚空移笔帧（`cursor_travel_frames`）、
+/// 呼吸停顿帧与逐笔生长帧全部纳入 `target_duration_sec * fps` 总帧预算，
+/// 并关闭预算外的 `human_rhythm` 叠加及超预算时的 `substroke_progression` 回退，杜绝成片时长超标。
+fn configure_director_mode_schedule(
+    atoms: &[Atom],
+    target_duration_sec: f64,
+    fps: u32,
+    max_frames: usize,
+    extras: &mut TimelapseExtras,
+) -> (usize, usize, Option<BTreeSet<usize>>) {
+    let total = atoms.len();
+    let target_total = ((target_duration_sec * f64::from(fps)).round() as usize).max(1);
+    // 导演模式由 per_atom_pause_frames 统一预算停顿，关闭预算外 human_rhythm 随机叠加
+    extras.human_rhythm = false;
+
+    let tail_overhead = if extras.live_wet_bloom && extras.drying_tail_sec > 0.0 {
+        let raw_tail = ((extras.drying_tail_sec * fps.max(1) as f32).round() as usize).min(180);
+        let capped_tail = raw_tail.min(target_total / 4);
+        extras.drying_tail_sec = capped_tail as f32 / fps.max(1) as f32;
+        capped_tail + 1
+    } else if extras.live_wet_bloom {
+        1
+    } else {
+        0
+    };
+
+    let body_budget = target_total
+        .saturating_sub(extras.hold_frames)
+        .saturating_sub(tail_overhead)
+        .max(1);
+
+    if total > body_budget {
+        // 笔数超过正片帧预算：必须同步关闭逐笔渐进与移笔插帧，否则空 per_atom_substroke_frames
+        // 会回退到 raw_n（每帧多插 2~16 帧）导致导演模式严重超标。
+        extras.substroke_progression = false;
+        extras.cursor_travel_frames = 0;
+        extras.per_atom_substroke_frames.clear();
+        extras.per_atom_pause_frames.clear();
+        let exact = plan_exact_capture_counts(total, body_budget);
+        (
+            1usize,
+            body_budget.min(max_frames.max(body_budget)),
+            Some(exact),
+        )
+    } else {
+        extras.substroke_progression = true;
+        let stroke_atoms = atoms
+            .iter()
+            .filter(|a| extract_stroke_polyline_from_atom(a).is_some())
+            .count();
+        let travel_budget =
+            if extras.show_cursor && extras.cursor_travel_frames > 0 && stroke_atoms > 1 {
+                let transitions = stroke_atoms - 1;
+                let slack = body_budget.saturating_sub(total);
+                let max_travel = (slack / 2) / transitions;
+                extras.cursor_travel_frames = extras.cursor_travel_frames.min(max_travel);
+                transitions * extras.cursor_travel_frames
+            } else {
+                0
+            };
+        let overhead = extras.hold_frames + tail_overhead + travel_budget;
+        let (per_sub, per_pause) = plan_target_duration_pacing(
+            atoms,
+            target_duration_sec,
+            fps,
+            overhead,
+            extras.substroke_max_frames,
+        );
+        extras.per_atom_substroke_frames = per_sub;
+        extras.per_atom_pause_frames = per_pause;
+        (1usize, max_frames.max(target_total), None)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn replay_frames_owned(
     atoms: Vec<Atom>,
@@ -2156,16 +2258,18 @@ fn replay_frames_owned(
                     } else {
                         extras.substroke_min_frames
                     };
-                    let n_frames = extras
-                        .per_atom_substroke_frames
-                        .get(index)
-                        .copied()
-                        .filter(|&v| v > 0)
-                        .unwrap_or_else(|| {
-                            raw_n
-                                .max(extras.substroke_min_frames)
-                                .min(extras.substroke_max_frames)
-                        });
+                    let n_frames = if !extras.per_atom_substroke_frames.is_empty() {
+                        extras
+                            .per_atom_substroke_frames
+                            .get(index)
+                            .copied()
+                            .unwrap_or(1)
+                            .max(1)
+                    } else {
+                        raw_n
+                            .max(extras.substroke_min_frames)
+                            .min(extras.substroke_max_frames)
+                    };
                     // 笔间虚空移笔弧线（V7.5 P1-4：优先沿书法 3D 规划的 airborne_to_next 真实空中轨迹插值）
                     if extras.show_cursor && extras.cursor_travel_frames > 0 {
                         let scale_x = out_w as f64 / doc_w.max(1) as f64;
@@ -2593,7 +2697,11 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
         live_wet_bloom,
         bloom_substeps_per_frame,
         drying_tail_sec,
-        human_rhythm: human_rhythm || target_duration_sec.is_some(),
+        human_rhythm: if target_duration_sec.is_some() {
+            false
+        } else {
+            human_rhythm
+        },
         fps,
         substroke_progression: substroke_progression || target_duration_sec.is_some(),
         substroke_px_per_frame,
@@ -2638,45 +2746,44 @@ pub(super) fn write_export_timelapse(ctx: &mut ToolContext<'_>, args: &Value) ->
     probe_ffmpeg()?;
 
     let total = atoms.len();
-    let (step, effective_max_frames) = if let Some(td) = target_duration_sec {
-        let target_total = ((td * f64::from(fps)).round() as usize).max(1);
-        let body_budget = target_total.saturating_sub(extras.hold_frames).max(1);
-        if total > body_budget {
-            // 笔数多于目标帧预算时按精确比例抽帧步进，保证成片时长误差严格收敛在 ±10% 内
-            let step_est = ((total as f64) / (body_budget as f64)).ceil().max(1.0) as usize;
-            extras.per_atom_substroke_frames.clear();
-            extras.per_atom_pause_frames.clear();
-            (step_est, body_budget.min(max_frames.max(body_budget)))
-        } else {
-            let (per_sub, per_pause) = plan_target_duration_pacing(
-                &atoms,
-                td,
-                fps,
-                extras.hold_frames,
-                extras.substroke_max_frames,
-            );
-            extras.per_atom_substroke_frames = per_sub;
-            extras.per_atom_pause_frames = per_pause;
-            (1usize, max_frames.max(target_total))
-        }
+    let (step, effective_max_frames, director_exact_capture) = if let Some(td) = target_duration_sec
+    {
+        configure_director_mode_schedule(&atoms, td, fps, max_frames, &mut extras)
     } else {
         (
             compute_step(total, frame_every, duration_sec, fps, max_frames),
             max_frames,
+            None,
         )
     };
     let resolved_segments = timeline_segments
         .as_deref()
         .map(|segs| resolve_segments_against_atoms(&atoms, segs));
-    let capture: BTreeSet<usize> = plan_capture_counts_advanced(
-        total,
-        step,
-        effective_max_frames,
-        resolved_segments.as_deref(),
-        easing.as_deref(),
-    )
-    .into_iter()
-    .collect();
+    let capture: BTreeSet<usize> = if let Some(exact) = director_exact_capture {
+        if resolved_segments.is_none() && matches!(easing.as_deref(), None | Some("linear")) {
+            exact
+        } else {
+            plan_capture_counts_advanced(
+                total,
+                step,
+                effective_max_frames,
+                resolved_segments.as_deref(),
+                easing.as_deref(),
+            )
+            .into_iter()
+            .collect()
+        }
+    } else {
+        plan_capture_counts_advanced(
+            total,
+            step,
+            effective_max_frames,
+            resolved_segments.as_deref(),
+            easing.as_deref(),
+        )
+        .into_iter()
+        .collect()
+    };
     let (out_w, out_h) = output_size(source_w, source_h, width_cap);
 
     let job_id = {
@@ -2991,6 +3098,108 @@ mod pacing_tests {
         assert!(
             (total_assigned as isize - 144).abs() <= 16,
             "total frames should track target_duration_sec*fps (~144), got {total_assigned}"
+        );
+    }
+
+    #[test]
+    fn director_mode_caps_budget_when_atoms_exceed_target_frames() {
+        let mut atoms = Vec::new();
+        for i in 0..300 {
+            atoms.push(Atom::new(
+                AtomKind::ImportImage,
+                "a",
+                "s",
+                json!({
+                    "source": {
+                        "points": [
+                            { "x": 10.0, "y": (i % 100) as f64 * 4.0 },
+                            { "x": 180.0, "y": (i % 100) as f64 * 4.0 }
+                        ]
+                    }
+                }),
+            ));
+        }
+        let mut extras = TimelapseExtras {
+            hold_frames: 18,
+            show_cursor: true,
+            live_wet_bloom: true,
+            drying_tail_sec: 1.2,
+            human_rhythm: true,
+            fps: 24,
+            substroke_progression: true,
+            cursor_travel_frames: 2,
+            ..Default::default()
+        };
+        let (_step, _max_f, exact) =
+            configure_director_mode_schedule(&atoms, 5.0, 24, 600, &mut extras);
+        assert!(
+            !extras.substroke_progression,
+            "substroke_progression must be disabled when atoms exceed body_budget"
+        );
+        assert_eq!(extras.cursor_travel_frames, 0);
+        assert!(!extras.human_rhythm);
+        let cap = exact.expect("exact capture set expected when total > body_budget");
+        let tail_frames = ((extras.drying_tail_sec * 24.0).round() as usize) + 1;
+        let planned_total = cap.len() + tail_frames + extras.hold_frames;
+        assert!(
+            (114..=120).contains(&planned_total),
+            "director mode must track 5s*24fps=120 without overshoot, got {planned_total}"
+        );
+    }
+
+    #[test]
+    fn director_mode_accounts_for_cursor_travel_and_drying_tail_within_budget() {
+        let mut atoms = Vec::new();
+        for i in 0..40 {
+            atoms.push(Atom::new(
+                AtomKind::ImportImage,
+                "a",
+                "s",
+                json!({
+                    "source": {
+                        "points": [
+                            { "x": 20.0, "y": 20.0 + i as f64 * 6.0 },
+                            { "x": 160.0, "y": 20.0 + i as f64 * 6.0 }
+                        ]
+                    }
+                }),
+            ));
+            if i == 15 || i == 30 {
+                atoms.push(Atom::new(AtomKind::DipInk, "a", "s", json!({})));
+            }
+        }
+        let mut extras = TimelapseExtras {
+            hold_frames: 18,
+            show_cursor: true,
+            live_wet_bloom: true,
+            drying_tail_sec: 1.2,
+            human_rhythm: true,
+            fps: 24,
+            substroke_progression: true,
+            cursor_travel_frames: 2,
+            ..Default::default()
+        };
+        let (_step, _max_f, exact) =
+            configure_director_mode_schedule(&atoms, 6.0, 24, 600, &mut extras);
+        assert!(exact.is_none());
+        assert!(!extras.human_rhythm);
+        let stroke_frames: usize = extras.per_atom_substroke_frames.iter().sum();
+        let pause_frames: usize = extras.per_atom_pause_frames.iter().sum();
+        let non_stroke_frames = atoms
+            .iter()
+            .filter(|a| extract_stroke_polyline_from_atom(a).is_none())
+            .count();
+        let travel_frames = 39 * extras.cursor_travel_frames;
+        let tail_frames = ((extras.drying_tail_sec * 24.0).round() as usize) + 1;
+        let total_planned = stroke_frames
+            + non_stroke_frames
+            + pause_frames
+            + travel_frames
+            + tail_frames
+            + extras.hold_frames;
+        assert!(
+            (total_planned as isize - 144).abs() <= 6,
+            "total planned frames with cursor travel + drying tail must track 144, got {total_planned}"
         );
     }
 }

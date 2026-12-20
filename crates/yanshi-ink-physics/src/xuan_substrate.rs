@@ -642,6 +642,51 @@ impl LayerXuanState {
         }
     }
 
+    /// 图层级渐近软膝墨底限幅（asymptotic `ink_floor_luma`）：
+    /// 对低色度墨色（`chroma < 0.08`）施加带宣纸微粒的软膝抬升，使单遍与多遍叠墨均稳定在
+    /// `ink_floor_luma ± 0.02` 内而绝不塌陷为死黑，同时完全保留彩色颜料色相。
+    #[inline(always)]
+    fn apply_ink_floor_luma_rgb(
+        dr: f32,
+        dg: f32,
+        db: f32,
+        gx: i32,
+        gy: i32,
+        ink_floor_luma: f32,
+        seed: u64,
+    ) -> (f32, f32, f32) {
+        if ink_floor_luma <= 1e-4 {
+            return (dr, dg, db);
+        }
+        let lum = 0.299 * dr + 0.587 * dg + 0.114 * db;
+        let chroma = dr.max(dg).max(db) - dr.min(dg).min(db);
+        let floor_base = ink_floor_luma.clamp(0.0, 0.45);
+        let knee = (floor_base + 0.16).min(0.95);
+        if chroma < 0.08 && lum < knee {
+            let grain = fast_grid_noise(gx, gy, 2, 2, seed ^ 0x51A7_9C3B);
+            let floor_eff = (floor_base + (grain - 0.5) * 0.018).clamp(0.0, 0.92);
+            let span = (knee - floor_eff).max(1e-4);
+            let lifted = if lum <= floor_eff {
+                let depth = ((floor_eff - lum) / span).clamp(0.0, 6.0);
+                let residual = span * 0.12 * libm::expf(-depth * 2.2);
+                (floor_eff + residual).min(knee)
+            } else {
+                let u = ((knee - lum) / span).clamp(0.0, 1.0);
+                let soft = 1.0 - libm::expf(-u * 1.85);
+                let norm = 1.0 - libm::expf(-1.85);
+                knee - span * (soft / norm) * 0.88
+            };
+            let lift = (lifted - lum).max(0.0);
+            (
+                (dr + lift).min(1.0),
+                (dg + lift * 0.99).min(1.0),
+                (db + lift * 0.96).min(1.0),
+            )
+        } else {
+            (dr, dg, db)
+        }
+    }
+
     /// 导出相对 `snap` 的精确增量 Delta RGBA8（V4.4 需求 0 方案 A）。
     /// 未新增墨量的历史像素严格保持 RGBA=(0,0,0,0)，彻底杜绝脏矩形二次叠黑。
     pub fn render_rect_delta_rgba(
@@ -662,11 +707,18 @@ impl LayerXuanState {
         let has_snap = !sr.is_empty();
         let sw = sr.width();
 
+        let ink_floor_luma = self.ink_floor_luma;
+        let floor_seed = self.seed;
+
         #[inline(always)]
         #[allow(clippy::too_many_arguments)]
         fn write_delta_px(
             rgba: &mut [u8],
             off: usize,
+            gx: i32,
+            gy: i32,
+            ink_floor_luma: f32,
+            floor_seed: u64,
             new_m: f32,
             nr: f32,
             ng: f32,
@@ -698,9 +750,19 @@ impl LayerXuanState {
                 return;
             }
             let inv_dm = 1.0 / dm;
-            let dr = ((nr - old_r).max(0.0) * inv_dm).clamp(0.0, 1.0);
-            let dg = ((ng - old_g).max(0.0) * inv_dm).clamp(0.0, 1.0);
-            let db = ((nb - old_b).max(0.0) * inv_dm).clamp(0.0, 1.0);
+            let raw_r = ((nr - old_r).max(0.0) * inv_dm).clamp(0.0, 1.0);
+            let raw_g = ((ng - old_g).max(0.0) * inv_dm).clamp(0.0, 1.0);
+            let raw_b = ((nb - old_b).max(0.0) * inv_dm).clamp(0.0, 1.0);
+            // 与 render_rect_rgba 共享渐近软膝 ink_floor_luma，防止 Delta 路径旁路墨底限幅导致多遍叠墨塌陷为死黑
+            let (dr, dg, db) = LayerXuanState::apply_ink_floor_luma_rgb(
+                raw_r,
+                raw_g,
+                raw_b,
+                gx,
+                gy,
+                ink_floor_luma,
+                floor_seed,
+            );
             rgba[off] = (dr * 255.0 + 0.5) as u8;
             rgba[off + 1] = (dg * 255.0 + 0.5) as u8;
             rgba[off + 2] = (db * 255.0 + 0.5) as u8;
@@ -774,6 +836,10 @@ impl LayerXuanState {
                                     write_delta_px(
                                         &mut rgba,
                                         off,
+                                        gx,
+                                        gy,
+                                        ink_floor_luma,
+                                        floor_seed,
                                         new_m,
                                         nr,
                                         ng,
@@ -785,7 +851,20 @@ impl LayerXuanState {
                                     );
                                 } else {
                                     write_delta_px(
-                                        &mut rgba, off, new_m, nr, ng, nb, 0.0, 0.0, 0.0, 0.0,
+                                        &mut rgba,
+                                        off,
+                                        gx,
+                                        gy,
+                                        ink_floor_luma,
+                                        floor_seed,
+                                        new_m,
+                                        nr,
+                                        ng,
+                                        nb,
+                                        0.0,
+                                        0.0,
+                                        0.0,
+                                        0.0,
                                     );
                                 }
                             }
@@ -810,6 +889,10 @@ impl LayerXuanState {
                                     write_delta_px(
                                         &mut rgba,
                                         off,
+                                        gx,
+                                        gy,
+                                        ink_floor_luma,
+                                        floor_seed,
                                         new_m,
                                         nr,
                                         ng,
@@ -821,7 +904,20 @@ impl LayerXuanState {
                                     );
                                 } else {
                                     write_delta_px(
-                                        &mut rgba, off, new_m, nr, ng, nb, 0.0, 0.0, 0.0, 0.0,
+                                        &mut rgba,
+                                        off,
+                                        gx,
+                                        gy,
+                                        ink_floor_luma,
+                                        floor_seed,
+                                        new_m,
+                                        nr,
+                                        ng,
+                                        nb,
+                                        0.0,
+                                        0.0,
+                                        0.0,
+                                        0.0,
                                     );
                                 }
                             }
@@ -843,6 +939,10 @@ impl LayerXuanState {
                                     write_delta_px(
                                         &mut rgba,
                                         off,
+                                        gx,
+                                        gy,
+                                        ink_floor_luma,
+                                        floor_seed,
                                         new_m,
                                         nr,
                                         ng,
@@ -854,7 +954,20 @@ impl LayerXuanState {
                                     );
                                 } else {
                                     write_delta_px(
-                                        &mut rgba, off, new_m, nr, ng, nb, 0.0, 0.0, 0.0, 0.0,
+                                        &mut rgba,
+                                        off,
+                                        gx,
+                                        gy,
+                                        ink_floor_luma,
+                                        floor_seed,
+                                        new_m,
+                                        nr,
+                                        ng,
+                                        nb,
+                                        0.0,
+                                        0.0,
+                                        0.0,
+                                        0.0,
                                     );
                                 }
                             }
@@ -1123,40 +1236,15 @@ impl LayerXuanState {
                             }
                         }
 
-                        if self.ink_floor_luma > 1e-4 {
-                            let lum = 0.299 * dr + 0.587 * dg + 0.114 * db;
-                            let chroma = dr.max(dg).max(db) - dr.min(dg).min(db);
-                            // 图层级渐近软膝墨底限幅（asymptotic layer_ink_floor_luma）：多遍叠墨无限趋近 floor_eff，
-                            // 严格保持在 ink_floor_luma ± 0.02 内，同时用指数压缩保留干湿笔触层次与宣纸微粒。
-                            let floor_base = self.ink_floor_luma.clamp(0.0, 0.45);
-                            let knee = (floor_base + 0.16).min(0.95);
-                            if chroma < 0.08 && lum < knee {
-                                let grain = fast_grid_noise(
-                                    px as i32,
-                                    py as i32,
-                                    2,
-                                    2,
-                                    self.seed ^ 0x51A7_9C3B,
-                                );
-                                let floor_eff =
-                                    (floor_base + (grain - 0.5) * 0.018).clamp(0.0, 0.92);
-                                let span = (knee - floor_eff).max(1e-4);
-                                let lifted = if lum <= floor_eff {
-                                    let depth = ((floor_eff - lum) / span).clamp(0.0, 6.0);
-                                    let residual = span * 0.12 * libm::expf(-depth * 2.2);
-                                    (floor_eff + residual).min(knee)
-                                } else {
-                                    let u = ((knee - lum) / span).clamp(0.0, 1.0);
-                                    let soft = 1.0 - libm::expf(-u * 1.85);
-                                    let norm = 1.0 - libm::expf(-1.85);
-                                    knee - span * (soft / norm) * 0.88
-                                };
-                                let lift = (lifted - lum).max(0.0);
-                                dr = (dr + lift).min(1.0);
-                                dg = (dg + lift * 0.99).min(1.0);
-                                db = (db + lift * 0.96).min(1.0);
-                            }
-                        }
+                        (dr, dg, db) = Self::apply_ink_floor_luma_rgb(
+                            dr,
+                            dg,
+                            db,
+                            px as i32,
+                            py as i32,
+                            self.ink_floor_luma,
+                            self.seed,
+                        );
                         band_out[ooff] = (dr.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                         band_out[ooff + 1] = (dg.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                         band_out[ooff + 2] = (db.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;

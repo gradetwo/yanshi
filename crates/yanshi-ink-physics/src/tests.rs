@@ -11173,3 +11173,98 @@ fn callig_fit_handles_weathered_broken_strokes_and_corner_specks() {
         res.mean_final_iou
     );
 }
+
+#[test]
+fn delta_export_respects_ink_floor_luma_under_6x_overlap_and_preserves_color() {
+    let (w, h) = (180u32, 180u32);
+    let target_floor = 0.24f32;
+    let mut world = InkPhysicsWorld::new(13205, w, h);
+    let pts = line_points(30.0, 90.0, 150.0, 90.0, 0.92, 0.0, 0.0);
+
+    // 模拟服务端增量图层的标准 src-over 合成链路（使用 apply_stroke_delta / render_rect_delta_rgba）
+    let mut canvas = vec![244.0f32; (w * h * 3) as usize];
+    for seq in 1..=6u64 {
+        let (outcome, delta_rgba) = world.apply_stroke_with_delta(&InkStrokeRequest {
+            layer_id: "delta_floor",
+            atom_seq: seq,
+            brush_name: "maobi-jianhao",
+            size_px: 40.0,
+            points: &pts,
+            fallback_tip_ink: 0.92,
+            fallback_belly_ink: 0.92,
+            fallback_water: 0.25,
+            ink_floor_luma: target_floor,
+            evolve_steps: 1,
+            ..Default::default()
+        });
+        let r = outcome.dirty_rect;
+        let rw = r.width();
+        let rh = r.height();
+        for py in 0..rh {
+            for px in 0..rw {
+                let soff = (py * rw + px) * 4;
+                let a = f32::from(delta_rgba[soff + 3]) / 255.0;
+                if a <= 1e-4 {
+                    continue;
+                }
+                let gx = (r.x0 + px as i32) as usize;
+                let gy = (r.y0 + py as i32) as usize;
+                let doff = (gy * w as usize + gx) * 3;
+                for c in 0..3 {
+                    let src_c = f32::from(delta_rgba[soff + c]);
+                    canvas[doff + c] = src_c * a + canvas[doff + c] * (1.0 - a);
+                }
+            }
+        }
+    }
+
+    let mut min_lum = 1.0f32;
+    let mut dark_px = 0usize;
+    for y in 76..104usize {
+        for x in 55..125usize {
+            let off = (y * w as usize + x) * 3;
+            let lum =
+                (0.299 * canvas[off] + 0.587 * canvas[off + 1] + 0.114 * canvas[off + 2]) / 255.0;
+            if lum < 0.65 {
+                dark_px += 1;
+                min_lum = min_lum.min(lum);
+            }
+        }
+    }
+    assert!(dark_px > 200, "expected dense ink core, got {dark_px} px");
+    assert!(
+        min_lum >= target_floor - 0.025,
+        "6x delta src-over ink must respect ink_floor_luma >= {:.3}, got {:.3}",
+        target_floor - 0.025,
+        min_lum
+    );
+
+    // 彩色朱砂印泥（高色度）不应被 ink_floor_luma 漂白
+    let mut red_world = InkPhysicsWorld::new(13206, w, h);
+    let (_red_outcome, red_delta) = red_world.apply_stroke_with_delta(&InkStrokeRequest {
+        layer_id: "seal_red",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        size_px: 36.0,
+        points: &pts,
+        fallback_tip_rgb: [200, 26, 20],
+        fallback_belly_rgb: [200, 26, 20],
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.90,
+        fallback_water: 0.18,
+        ink_floor_luma: 0.24,
+        evolve_steps: 1,
+        ..Default::default()
+    });
+    let mut max_red_chroma = 0u8;
+    for px in red_delta.chunks_exact(4) {
+        if px[3] > 180 {
+            let ch = px[0].saturating_sub(px[1].min(px[2]));
+            max_red_chroma = max_red_chroma.max(ch);
+        }
+    }
+    assert!(
+        max_red_chroma >= 130,
+        "vermilion pigment chroma must remain intact under ink_floor_luma, got {max_red_chroma}"
+    );
+}

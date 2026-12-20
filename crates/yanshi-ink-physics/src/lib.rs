@@ -1212,6 +1212,13 @@ impl InkPhysicsWorld {
             self.collect_coupled_wetness(req.layer_id, req.couple_wetness_layers, snap_rect);
         let max_tiles = self.max_active_fluid_tiles;
         let layer = self.ensure_layer(req.layer_id, req.paper_kind);
+        if req.ink_floor_luma > 1e-4 {
+            layer.ink_floor_luma = layer
+                .ink_floor_luma
+                .max(req.ink_floor_luma.clamp(0.0, 0.45));
+        } else if req.wet_overlap_ceiling >= 0.70 && req.wet_overlap_ceiling < 0.95 {
+            layer.ink_floor_luma = layer.ink_floor_luma.max(0.105);
+        }
         let pre_snap = layer.snapshot_rect(snap_rect, cw, ch);
         for (coord, wbuf) in &ext_wet {
             let ft = layer
@@ -1480,6 +1487,9 @@ impl InkPhysicsWorld {
             self.collect_coupled_wetness(req.layer_id, req.couple_wetness_layers, snap_rect);
         let max_tiles = self.max_active_fluid_tiles;
         let layer = self.ensure_layer(req.layer_id, req.paper_kind);
+        if req.wet_overlap_ceiling >= 0.70 && req.wet_overlap_ceiling < 0.95 {
+            layer.ink_floor_luma = layer.ink_floor_luma.max(0.105);
+        }
         let pre_snap = layer.snapshot_rect(snap_rect, cw, ch);
         for (coord, wbuf) in &ext_wet {
             let ft = layer
