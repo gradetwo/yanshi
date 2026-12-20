@@ -12201,3 +12201,77 @@ fn test_exact_edt_zero_radial_error_and_subrect_composite_parity() {
         }
     }
 }
+
+#[test]
+fn test_dried_fixture_tile_preserves_ink_floor_luma_parity() {
+    let w = 128u32;
+    let h = 128u32;
+    let mut world = InkPhysicsWorld::new(2026, w, h);
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 24.0,
+            y: 64.0,
+            pressure: 0.95,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 104.0,
+            y: 64.0,
+            pressure: 0.95,
+            ..Default::default()
+        },
+    ];
+    for seq in 1..=6u64 {
+        world.apply_stroke(&InkStrokeRequest {
+            layer_id: "ink",
+            atom_seq: seq,
+            brush_name: "maobi-jianhao",
+            size_px: 26.0,
+            points: &pts,
+            fallback_tip_rgb: [6, 6, 6],
+            fallback_belly_rgb: [6, 6, 6],
+            fallback_tip_ink: 1.0,
+            fallback_belly_ink: 1.0,
+            fallback_water: 0.25,
+            ink_floor_luma: 0.16,
+            paper_kind: XuanPaperKind::XuanRaw,
+            evolve_steps: 2,
+            ..Default::default()
+        });
+    }
+    // 彻底干燥并回收湿润流体瓦片，强制走 (Some(ft), None) 干墨快速路径
+    world.dry_all_layers(120);
+    let layer = world.layer("ink").unwrap();
+    assert!(
+        layer.fluid_tiles.is_empty() && !layer.fixture_tiles.is_empty(),
+        "expected dried fixture-only tiles"
+    );
+    let base = vec![245u8; (w * h * 4) as usize];
+    let rect = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: w as i32,
+        y1: h as i32,
+    };
+    let mut full = base.clone();
+    layer.composite_rect_over_base(rect, w, h, &base, &mut full);
+    let mut sub = vec![0u8; (w * h * 4) as usize];
+    layer.composite_rect_into_subrect(rect, w, h, &base, &mut sub);
+    assert_eq!(
+        full, sub,
+        "dried fixture-only over_base and subrect must match bit-for-bit"
+    );
+
+    let mut min_luma = 255.0f32;
+    for px in full.chunks_exact(4) {
+        let luma = 0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32;
+        if luma < min_luma {
+            min_luma = luma;
+        }
+    }
+    // ink_floor_luma = 0.16 (~40.8/255), with ±0.009 grain => min_luma must stay >= 34.0
+    assert!(
+        min_luma >= 34.0,
+        "dried fixture-only tile crushed below ink_floor_luma: min_luma={min_luma:.2}"
+    );
+}

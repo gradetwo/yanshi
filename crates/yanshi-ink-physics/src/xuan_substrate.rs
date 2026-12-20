@@ -660,7 +660,7 @@ impl LayerXuanState {
     /// 对低色度墨色（`chroma < 0.08`）施加带宣纸微粒的软膝抬升，使单遍与多遍叠墨均稳定在
     /// `ink_floor_luma ± 0.02` 内而绝不塌陷为死黑，同时完全保留彩色颜料色相。
     #[inline(always)]
-    fn apply_ink_floor_luma_rgb(
+    pub(crate) fn apply_ink_floor_luma_rgb(
         dr: f32,
         dg: f32,
         db: f32,
@@ -1232,6 +1232,15 @@ impl LayerXuanState {
                                 a,
                                 ft.opaque_f32(idx),
                             );
+                            let (nr, ng, nb) = Self::apply_ink_floor_luma_rgb(
+                                nr,
+                                ng,
+                                nb,
+                                (px0 + rel_x) as i32,
+                                py as i32,
+                                self.ink_floor_luma,
+                                self.seed,
+                            );
                             band_out[ooff] = (nr.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                             band_out[ooff + 1] = (ng.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                             band_out[ooff + 2] = (nb.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
@@ -1386,7 +1395,7 @@ impl LayerXuanState {
         let ty0 = r.y0.div_euclid(TILE_SIZE as i32);
         let ty1 = (r.y1 - 1).div_euclid(TILE_SIZE as i32);
 
-        for ty in ty0..=ty1 {
+        let render_sub_band = |ty: i32, band_dy0: usize, band_out: &mut [u8]| {
             let oy = ty * TILE_SIZE as i32;
             let ly0 = (r.y0 - oy).max(0) as usize;
             let ly1 = (r.y1 - oy).min(TILE_SIZE as i32) as usize;
@@ -1404,7 +1413,7 @@ impl LayerXuanState {
                 if let (Some(ft), None) = (fix, flu) {
                     let mass_q = &ft.mass_q;
                     for ly in ly0..ly1 {
-                        let dy = (oy + ly as i32 - r.y0) as usize;
+                        let dy = (oy + ly as i32 - r.y0) as usize - band_dy0;
                         let row_tile = ly * TILE_SIZE;
                         let sub_row = dy * sub_row_bytes;
                         let dx0 = (ox + lx0 as i32 - r.x0) as usize;
@@ -1415,9 +1424,9 @@ impl LayerXuanState {
                             }
                             let idx = row_tile + lx0 + rel_x;
                             let ooff = sub_row + (dx0 + rel_x) * 4;
-                            let dr = f32::from(out_sub_rgba[ooff]) * (1.0 / 255.0);
-                            let dg = f32::from(out_sub_rgba[ooff + 1]) * (1.0 / 255.0);
-                            let db = f32::from(out_sub_rgba[ooff + 2]) * (1.0 / 255.0);
+                            let dr = f32::from(band_out[ooff]) * (1.0 / 255.0);
+                            let dg = f32::from(band_out[ooff + 1]) * (1.0 / 255.0);
+                            let db = f32::from(band_out[ooff + 2]) * (1.0 / 255.0);
                             let a = ink_mass_to_alpha(ft.mass(idx));
                             let (nr, ng, nb) = blend_ink_optical(
                                 dr,
@@ -1429,16 +1438,25 @@ impl LayerXuanState {
                                 a,
                                 ft.opaque_f32(idx),
                             );
-                            out_sub_rgba[ooff] = (nr.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                            out_sub_rgba[ooff + 1] = (ng.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                            out_sub_rgba[ooff + 2] = (nb.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                            let (nr, ng, nb) = Self::apply_ink_floor_luma_rgb(
+                                nr,
+                                ng,
+                                nb,
+                                ox + (lx0 + rel_x) as i32,
+                                oy + ly as i32,
+                                self.ink_floor_luma,
+                                self.seed,
+                            );
+                            band_out[ooff] = (nr.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                            band_out[ooff + 1] = (ng.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                            band_out[ooff + 2] = (nb.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                         }
                     }
                     continue;
                 }
 
                 for ly in ly0..ly1 {
-                    let dy = (oy + ly as i32 - r.y0) as usize;
+                    let dy = (oy + ly as i32 - r.y0) as usize - band_dy0;
                     let row_tile = ly * TILE_SIZE;
                     let sub_row = dy * sub_row_bytes;
                     for lx in lx0..lx1 {
@@ -1451,10 +1469,10 @@ impl LayerXuanState {
                         }
                         let dx = (ox + lx as i32 - r.x0) as usize;
                         let ooff = sub_row + dx * 4;
-                        let mut dr = f32::from(out_sub_rgba[ooff]) * (1.0 / 255.0);
-                        let mut dg = f32::from(out_sub_rgba[ooff + 1]) * (1.0 / 255.0);
-                        let mut db = f32::from(out_sub_rgba[ooff + 2]) * (1.0 / 255.0);
-                        let da = f32::from(out_sub_rgba[ooff + 3]) * (1.0 / 255.0);
+                        let mut dr = f32::from(band_out[ooff]) * (1.0 / 255.0);
+                        let mut dg = f32::from(band_out[ooff + 1]) * (1.0 / 255.0);
+                        let mut db = f32::from(band_out[ooff + 2]) * (1.0 / 255.0);
+                        let da = f32::from(band_out[ooff + 3]) * (1.0 / 255.0);
 
                         if let Some(ft) = fix {
                             if ft.mass_q[idx] > 0 {
@@ -1486,27 +1504,65 @@ impl LayerXuanState {
                                     dr,
                                     dg,
                                     db,
-                                    fl.pigment_r[idx],
-                                    fl.pigment_g[idx],
-                                    fl.pigment_b[idx],
+                                    fl.pigment_r[idx].clamp(0.0, 1.0),
+                                    fl.pigment_g[idx].clamp(0.0, 1.0),
+                                    fl.pigment_b[idx].clamp(0.0, 1.0),
                                     a,
                                     f32::from(fl.opaque_weight[idx]) * (1.0 / 255.0),
                                 );
                             } else if w > 0.02 {
-                                let damp = 1.0 - (w * 0.035).min(0.03);
-                                dr *= damp;
-                                dg *= damp;
-                                db *= damp * 0.995;
+                                let halo = (w * 0.045).min(0.045);
+                                dr *= 1.0 - halo;
+                                dg *= 1.0 - halo;
+                                db *= 1.0 - halo * 0.85;
                             }
                         }
 
-                        out_sub_rgba[ooff] = (dr.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                        out_sub_rgba[ooff + 1] = (dg.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                        out_sub_rgba[ooff + 2] = (db.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                        out_sub_rgba[ooff + 3] = (da.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        (dr, dg, db) = Self::apply_ink_floor_luma_rgb(
+                            dr,
+                            dg,
+                            db,
+                            ox + lx as i32,
+                            oy + ly as i32,
+                            self.ink_floor_luma,
+                            self.seed,
+                        );
+                        band_out[ooff] = (dr.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        band_out[ooff + 1] = (dg.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        band_out[ooff + 2] = (db.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        band_out[ooff + 3] = (da.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                     }
                 }
             }
+        };
+
+        #[cfg(feature = "parallel")]
+        {
+            if ty1 > ty0 && dh >= 128 && sub_row_bytes > 0 {
+                use rayon::prelude::*;
+                let mut bands: Vec<(i32, usize, &mut [u8])> =
+                    Vec::with_capacity((ty1 - ty0 + 1) as usize);
+                let mut rest = &mut out_sub_rgba[..dh * sub_row_bytes];
+                let mut cur_dy = 0usize;
+                for ty in ty0..=ty1 {
+                    let oy = ty * TILE_SIZE as i32;
+                    let ly0 = (r.y0 - oy).max(0) as usize;
+                    let ly1 = (r.y1 - oy).min(TILE_SIZE as i32) as usize;
+                    let rows = ly1.saturating_sub(ly0);
+                    let bytes = rows * sub_row_bytes;
+                    let (head, tail) = rest.split_at_mut(bytes);
+                    bands.push((ty, cur_dy, head));
+                    cur_dy += rows;
+                    rest = tail;
+                }
+                bands
+                    .into_par_iter()
+                    .for_each(|(ty, band_dy0, band_out)| render_sub_band(ty, band_dy0, band_out));
+                return;
+            }
+        }
+        for ty in ty0..=ty1 {
+            render_sub_band(ty, 0, out_sub_rgba);
         }
     }
 

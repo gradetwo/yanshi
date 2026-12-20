@@ -485,6 +485,97 @@ pub struct InkPhysicsWorld {
     reservoirs: BTreeMap<String, BrushReservoirState>,
 }
 
+/// 无瓦片、无画布分配的单笔直出光栅化（供 `callig_fit` 局部物理精修零开销调用，配置与 `apply_stroke` 完全同源）。
+pub(crate) fn rasterize_stroke_direct_buffer(
+    doc_seed: u64,
+    canvas_w: u32,
+    canvas_h: u32,
+    req: &InkStrokeRequest<'_>,
+) -> (crate::bristle3d::StrokeDepositBuffer, u64) {
+    let stroke_seed = splitmix64(doc_seed ^ req.atom_seq.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let eff_symmetric_wash =
+        req.symmetric_wash || (req.crisp_tip_edge <= 1e-4 && req.edge_darkening == Some(0.0));
+    let mut temp_res = BrushReservoirState {
+        tip_ink: req.fallback_tip_ink.clamp(0.0, 1.0),
+        belly_ink: req.fallback_belly_ink.clamp(0.0, 1.0),
+        water_load: req.fallback_water.clamp(0.0, 1.0),
+        tip_rgb: req.fallback_tip_rgb,
+        belly_rgb: req.fallback_belly_rgb,
+        pigment_id: req.pigment_type.to_string(),
+        total_travel_px: 0.0,
+        carryover: BrushTipCarryover::default(),
+    };
+    let pigment = PigmentPhysicsSpec::resolve(req.pigment_type);
+    let paper_spec = PaperSubstrateSpec::from_kind(req.paper_kind);
+    let paper_seed = splitmix64(doc_seed ^ hash_str(req.layer_id));
+    let raster_cfg = BristleRasterConfig {
+        profile: BristleProfile::for_brush(
+            req.brush_name,
+            if req.preserve_stroke_width && req.nib_aspect_ratio < 0.85 {
+                let ar = req.nib_aspect_ratio.clamp(0.25, 0.85);
+                req.size_px * (1.0 / (0.60 + 0.40 * ar)).clamp(1.0, 1.40)
+            } else {
+                req.size_px
+            },
+        ),
+        pigment,
+        paper: paper_spec,
+        seed: stroke_seed,
+        paper_seed,
+        canvas_w,
+        canvas_h,
+        ink_density: 1.18,
+        asymmetric_feather: req.asymmetric_feather,
+        entry_style: req.entry_style,
+        exit_style: req.exit_style,
+        splay_boost: req.splay_boost,
+        ink_load_direction: req.ink_load_direction,
+        crisp_tip_edge: req.crisp_tip_edge,
+        nib_aspect_ratio: req.nib_aspect_ratio,
+        preserve_stroke_width: req.preserve_stroke_width,
+        nib_angle_deg: req.nib_angle_deg,
+        corner_pivot_flare: req.corner_pivot_flare,
+        spline_tension: req.spline_tension,
+        corner_angle_deg: req.corner_angle_deg,
+        water_dilutes_ink: req.water_dilutes_ink,
+        fiber_edge_roughness: req.fiber_edge_roughness,
+        entry_angle_deg: req.entry_angle_deg,
+        corner_style: req.corner_style,
+        paper_bite: req.paper_bite,
+        trim_wet_merge_halo: req.evolve_steps == 0 && req.wet_overlap_ceiling > 0.01,
+        speed_dynamics: req.speed_dynamics,
+        stateless_stroke: true,
+        depletion_scale: req.depletion_scale,
+        reservoir_capacity: req.reservoir_capacity,
+        ink_floor: req.ink_floor,
+        centrifugal_splay: req.centrifugal_splay,
+        nib_orientation: req.nib_orientation,
+        nib_offset_deg: req.nib_offset_deg,
+        symmetric_wash: eff_symmetric_wash,
+        cun_ca: req.cun_ca,
+        aged_warmth: req.aged_warmth,
+        edge_mode: req.edge_mode,
+        stroke_carryover: req.stroke_carryover || req.qiansi_connect,
+        micro_reverse_hook: req.micro_reverse_hook,
+        pressure_curve: req.pressure_curve.clone(),
+        speed_curve: req.speed_curve.clone(),
+        side_ink_gradient: req.side_ink_gradient,
+        side_ink_min_ratio: req.side_ink_min_ratio,
+        tip_side: req.tip_side,
+        dry_edge_crispness: req.dry_edge_crispness,
+        longitudinal_ink_gradient: req.longitudinal_ink_gradient,
+        root_color: req.root_color.map(|c| {
+            [
+                f32::from(c[0]) / 255.0,
+                f32::from(c[1]) / 255.0,
+                f32::from(c[2]) / 255.0,
+            ]
+        }),
+    };
+    let buf = rasterize_stroke_buffer(req.points, &raster_cfg, &mut temp_res);
+    (buf, paper_seed)
+}
+
 impl InkPhysicsWorld {
     pub fn new(doc_seed: u64, canvas_w: u32, canvas_h: u32) -> Self {
         Self {

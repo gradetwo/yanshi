@@ -1920,10 +1920,7 @@ fn render_single_stroke_patch_tls(
     if st.points.len() < 2 {
         return PhysStrokePatch::empty();
     }
-    let ws = work_size as usize;
     let paper_kind = XuanPaperKind::parse(&mat.paper_kind);
-    // 单笔局部物理精修以几何/切锋/宽窄形态为主，跳过慢速全瓦片流场演化（终校全图仍按完整 evolve_steps 验收）
-    let evolve_steps = 0usize;
     let splay_boost = if mat.water_load < 0.20 || mat.tip_ink < 0.42 {
         0.28
     } else if mat.water_load < 0.28 {
@@ -1937,112 +1934,170 @@ fn render_single_stroke_patch_tls(
     let dry_crisp = mat.dry_edge_crispness.clamp(0.0, 1.0);
     let floor_luma = mat.ink_floor_luma.clamp(0.0, 0.45);
 
-    let mut scratch = FIT_RENDER_SCRATCH
-        .with(|cell| cell.borrow_mut().take())
-        .unwrap_or_else(|| FitRenderScratch::new(seed, work_size, paper_kind));
-    if scratch.seed != seed || scratch.work_size != work_size || scratch.paper_kind != paper_kind {
-        scratch.prepare(seed, work_size, paper_kind);
-    } else if let Some(layer) = scratch.world.layers.get_mut("fit") {
-        layer.clear_ink_keep_fibers();
+    thread_local! {
+        static DIRECT_PTS_BUF: std::cell::RefCell<Vec<StrokeSamplePoint>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
-    let patch = (|| {
-        scratch.pts_buf.clear();
-        scratch.pts_buf.extend(st.points.iter().map(|p| {
-            StrokeSamplePoint {
-                x: p.x,
-                y: p.y,
-                pressure: p.pressure.clamp(0.05, 1.0),
-                tilt_x: p.tilt_x.clamp(-1.0, 1.0),
-                tilt_y: p.tilt_y.clamp(-1.0, 1.0),
-                width: p
-                    .width_scale
-                    .map(|wscl| (st.brush_size_px * mat.size_scale * wscl).clamp(1.2, 64.0)),
-                width_left: p.width_left.map(|w| (w * mat.size_scale).clamp(0.5, 42.0)),
-                width_right: p.width_right.map(|w| (w * mat.size_scale).clamp(0.5, 42.0)),
-                nib_angle_deg: p.nib_angle_deg,
-                dwell: (p.dwell_ms / 180.0).clamp(0.0, 1.0),
-                time_ms: Some(p.time_ms),
-                dwell_ms: Some(p.dwell_ms),
-                z: None,
-                roll_deg: Some(p.roll_deg),
-                nib_ar: p.nib_ar,
-                tilt_angle_deg: p.tilt_angle_deg,
-            }
-        }));
-        let req = InkStrokeRequest {
-            layer_id: "fit",
-            atom_seq: 1,
-            brush_name: &mat.brush_name,
-            size_px: (st.brush_size_px * mat.size_scale).clamp(1.4, 64.0),
-            points: &scratch.pts_buf,
-            use_reservoir: false,
-            fallback_tip_rgb: [14, 12, 10],
-            fallback_belly_rgb: [24, 22, 20],
-            fallback_tip_ink: tip_ink,
-            fallback_belly_ink: belly_ink,
-            fallback_water: water,
-            paper_kind,
-            evolve_steps,
-            entry_style: EntryStyle::parse(Some(&st.entry_style)),
-            exit_style: ExitStyle::parse(Some(&st.exit_style)),
-            edge_mode: EdgeMode::parse(Some(&st.edge_mode)),
-            corner_style: CornerStyle::parse(Some(&st.corner_style)),
-            tip_side: TipSide::Auto,
-            splay_boost,
-            dry_edge_crispness: dry_crisp,
-            ink_floor_luma: floor_luma,
-            wet_overlap_ceiling: 0.94,
-            ..InkStrokeRequest::default()
-        };
-        let outcome = scratch.world.apply_stroke(&req);
-        let dr = outcome.dirty_rect.clamp_to_canvas(work_size, work_size);
-        if dr.is_empty() {
-            return PhysStrokePatch::empty();
+    let mut pts_buf = DIRECT_PTS_BUF.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+    pts_buf.clear();
+    pts_buf.extend(st.points.iter().map(|p| {
+        StrokeSamplePoint {
+            x: p.x,
+            y: p.y,
+            pressure: p.pressure.clamp(0.05, 1.0),
+            tilt_x: p.tilt_x.clamp(-1.0, 1.0),
+            tilt_y: p.tilt_y.clamp(-1.0, 1.0),
+            width: p
+                .width_scale
+                .map(|wscl| (st.brush_size_px * mat.size_scale * wscl).clamp(1.2, 64.0)),
+            width_left: p.width_left.map(|w| (w * mat.size_scale).clamp(0.5, 42.0)),
+            width_right: p.width_right.map(|w| (w * mat.size_scale).clamp(0.5, 42.0)),
+            nib_angle_deg: p.nib_angle_deg,
+            dwell: (p.dwell_ms / 180.0).clamp(0.0, 1.0),
+            time_ms: Some(p.time_ms),
+            dwell_ms: Some(p.dwell_ms),
+            z: None,
+            roll_deg: Some(p.roll_deg),
+            nib_ar: p.nib_ar,
+            tilt_angle_deg: p.tilt_angle_deg,
         }
-        let Some(layer) = scratch.world.layers.get("fit") else {
-            return PhysStrokePatch::empty();
-        };
-        layer.composite_rect_over_base(
-            dr,
-            work_size,
-            work_size,
-            &scratch.white_base,
-            &mut scratch.rgba_buf,
-        );
-        let x0 = dr.x0.max(0) as usize;
-        let y0 = dr.y0.max(0) as usize;
-        let x1 = (dr.x1.max(0) as usize).min(ws);
-        let y1 = (dr.y1.max(0) as usize).min(ws);
-        if x1 <= x0 || y1 <= y0 {
-            return PhysStrokePatch::empty();
-        }
-        let pw = x1 - x0;
-        let ph = y1 - y0;
-        let mut data = vec![0.0f32; pw * ph];
-        for ry in 0..ph {
-            let y = y0 + ry;
-            let row_rgba = (y * ws + x0) * 4;
-            let row_dst = ry * pw;
-            for rx in 0..pw {
-                let o = row_rgba + rx * 4;
-                let luma = 0.299 * scratch.rgba_buf[o] as f32
-                    + 0.587 * scratch.rgba_buf[o + 1] as f32
-                    + 0.114 * scratch.rgba_buf[o + 2] as f32;
-                data[row_dst + rx] = ((255.0 - luma) / 255.0).clamp(0.0, 1.0);
-            }
-        }
-        PhysStrokePatch {
-            x0,
-            y0,
-            x1,
-            y1,
-            data,
-        }
-    })();
-    FIT_RENDER_SCRATCH.with(|cell| {
-        *cell.borrow_mut() = Some(scratch);
+    }));
+    let req = InkStrokeRequest {
+        layer_id: "fit",
+        atom_seq: 1,
+        brush_name: &mat.brush_name,
+        size_px: (st.brush_size_px * mat.size_scale).clamp(1.4, 64.0),
+        points: &pts_buf,
+        use_reservoir: false,
+        fallback_tip_rgb: [14, 12, 10],
+        fallback_belly_rgb: [24, 22, 20],
+        fallback_tip_ink: tip_ink,
+        fallback_belly_ink: belly_ink,
+        fallback_water: water,
+        paper_kind,
+        evolve_steps: 0,
+        entry_style: EntryStyle::parse(Some(&st.entry_style)),
+        exit_style: ExitStyle::parse(Some(&st.exit_style)),
+        edge_mode: EdgeMode::parse(Some(&st.edge_mode)),
+        corner_style: CornerStyle::parse(Some(&st.corner_style)),
+        tip_side: TipSide::Auto,
+        splay_boost,
+        dry_edge_crispness: dry_crisp,
+        ink_floor_luma: floor_luma,
+        wet_overlap_ceiling: 0.94,
+        ..InkStrokeRequest::default()
+    };
+    let (buf, paper_seed) = crate::rasterize_stroke_direct_buffer(seed, work_size, work_size, &req);
+    DIRECT_PTS_BUF.with(|cell| {
+        *cell.borrow_mut() = pts_buf;
     });
-    patch
+    let dr = buf.rect.clamp_to_canvas(work_size, work_size);
+    if dr.is_empty() {
+        return PhysStrokePatch::empty();
+    }
+    let bw = buf.rect.width();
+    let cx0 = dr.x0.max(0) as usize;
+    let cy0 = dr.y0.max(0) as usize;
+    let cx1 = (dr.x1.max(0) as usize).min(work_size as usize);
+    let cy1 = (dr.y1.max(0) as usize).min(work_size as usize);
+    if cx1 <= cx0 || cy1 <= cy0 {
+        return PhysStrokePatch::empty();
+    }
+    // 计算实际非空像素的紧凑包围盒，避免 score_patch 遍历空 padding
+    let bx_base = (cx0 as i32 - buf.rect.x0) as usize;
+    let by_base = (cy0 as i32 - buf.rect.y0) as usize;
+    let cw_sub = cx1 - cx0;
+    let ch_sub = cy1 - cy0;
+    let mut tx0 = cw_sub;
+    let mut ty0 = ch_sub;
+    let mut tx1 = 0usize;
+    let mut ty1 = 0usize;
+    for ry in 0..ch_sub {
+        let brow = (by_base + ry) * bw + bx_base;
+        let ms = &buf.pigment_mass[brow..brow + cw_sub];
+        let ws_row = &buf.water[brow..brow + cw_sub];
+        let mut row_first = cw_sub;
+        let mut row_last = 0usize;
+        for rx in 0..cw_sub {
+            if ms[rx] > 1e-4 || ws_row[rx] > 0.02 {
+                if row_first == cw_sub {
+                    row_first = rx;
+                }
+                row_last = rx + 1;
+            }
+        }
+        if row_first < row_last {
+            if ty0 == ch_sub {
+                ty0 = ry;
+            }
+            ty1 = ry + 1;
+            tx0 = tx0.min(row_first);
+            tx1 = tx1.max(row_last);
+        }
+    }
+    if tx0 >= tx1 || ty0 >= ty1 {
+        return PhysStrokePatch::empty();
+    }
+    let x0 = cx0 + tx0;
+    let y0 = cy0 + ty0;
+    let x1 = cx0 + tx1;
+    let y1 = cy0 + ty1;
+    let pw = x1 - x0;
+    let ph = y1 - y0;
+    let mut data = vec![0.0f32; pw * ph];
+    let bx_off = bx_base + tx0;
+    let by_off = by_base + ty0;
+    for ry in 0..ph {
+        let py = (y0 + ry) as i32;
+        let brow = (by_off + ry) * bw + bx_off;
+        let drow = ry * pw;
+        for rx in 0..pw {
+            let bidx = brow + rx;
+            let raw_m = buf.pigment_mass[bidx];
+            let raw_w = buf.water[bidx];
+            if raw_m <= 1e-4 && raw_w <= 0.02 {
+                continue;
+            }
+            let m = raw_m.min(4.0);
+            let w = raw_w.min(2.4);
+            let (mut dr_c, mut dg_c, mut db_c) = if m > 1e-4 {
+                let wet_sheen = if w > 0.08 {
+                    1.0 + (w * 0.06).min(0.05)
+                } else {
+                    1.0
+                };
+                let a = crate::xuan_substrate::ink_mass_to_alpha(m * wet_sheen).clamp(0.0, 1.0);
+                let sr = buf.pigment_r[bidx].clamp(0.0, 1.0);
+                let sg = buf.pigment_g[bidx].clamp(0.0, 1.0);
+                let sb = buf.pigment_b[bidx].clamp(0.0, 1.0);
+                (1.0 - a + a * sr, 1.0 - a + a * sg, 1.0 - a + a * sb)
+            } else {
+                let halo = (w * 0.045).min(0.045);
+                (1.0 - halo, 1.0 - halo, 1.0 - halo * 0.85)
+            };
+            (dr_c, dg_c, db_c) = crate::xuan_substrate::LayerXuanState::apply_ink_floor_luma_rgb(
+                dr_c,
+                dg_c,
+                db_c,
+                (x0 + rx) as i32,
+                py,
+                floor_luma,
+                paper_seed,
+            );
+            let r8 = (dr_c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let g8 = (dg_c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let b8 = (db_c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let luma = 0.299 * r8 as f32 + 0.587 * g8 as f32 + 0.114 * b8 as f32;
+            data[drow + rx] = ((255.0 - luma) / 255.0).clamp(0.0, 1.0);
+        }
+    }
+    PhysStrokePatch {
+        x0,
+        y0,
+        x1,
+        y1,
+        data,
+    }
 }
 
 /// 复合拟合损失：细尺度灰度 L1 + 2×2 粗尺度 L1 + 轮廓 Soft IoU + 水晕边比 + 平滑正则。
