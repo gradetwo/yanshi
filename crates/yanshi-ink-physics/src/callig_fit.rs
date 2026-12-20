@@ -4088,6 +4088,185 @@ fn swing_stroke_tail_normal(base: &PlannedStroke, offset_px: f32, work_size: f32
     st
 }
 
+/// 检测笔画尾部（后 38% 区间）最锐利的挑钩转折点索引（cos < 0.52）。
+fn find_tail_hook_corner(pts: &[PlannedStrokePoint]) -> Option<usize> {
+    let n = pts.len();
+    if n < 4 {
+        return None;
+    }
+    let start = ((n as f32 * 0.58).floor() as usize).max(1);
+    let mut best: Option<(usize, f32)> = None;
+    for i in start..(n - 1) {
+        let v1x = pts[i].x - pts[i - 1].x;
+        let v1y = pts[i].y - pts[i - 1].y;
+        let v2x = pts[i + 1].x - pts[i].x;
+        let v2y = pts[i + 1].y - pts[i].y;
+        let l1 = v1x.hypot(v1y);
+        let l2 = v2x.hypot(v2y);
+        if l1 > 0.8 && l2 > 0.8 {
+            let cos_a = (v1x * v2x + v1y * v2y) / (l1 * l2);
+            if cos_a < 0.52 && best.is_none_or(|(_, bc)| cos_a < bc) {
+                best = Some((i, cos_a));
+            }
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+/// 钩尖局部压感精调：独立调节钩跟顿笔（`corner_idx` 邻域）与出锋钩尖（`corner_idx` 之后）的压感及笔宽。
+fn modulate_hook_pressure(
+    base: &PlannedStroke,
+    corner_idx: usize,
+    heel_mul: f32,
+    tip_mul: f32,
+) -> PlannedStroke {
+    let mut st = base.clone();
+    let n = st.points.len();
+    if n < 4 || corner_idx == 0 || corner_idx >= n - 1 {
+        return st;
+    }
+    let tail_len = (n - 1 - corner_idx).max(1) as f32;
+    for (i, pt) in st.points.iter_mut().enumerate() {
+        let mul = if i + 1 == corner_idx || i == corner_idx {
+            let w = if i == corner_idx { 1.0 } else { 0.55 };
+            1.0 + (heel_mul - 1.0) * w
+        } else if i > corner_idx {
+            let frac = (i - corner_idx) as f32 / tail_len;
+            1.0 + (tip_mul - 1.0) * frac
+        } else {
+            continue;
+        };
+        pt.pressure = (pt.pressure * mul).clamp(0.08, 1.0);
+        let w_mul = mul.sqrt();
+        if let Some(ws) = pt.width_scale.as_mut() {
+            *ws = (*ws * w_mul).clamp(0.18, 2.2);
+        } else if (w_mul - 1.0).abs() > 1e-3 {
+            pt.width_scale = Some(w_mul.clamp(0.18, 2.2));
+        }
+        if let Some(wl) = pt.width_left.as_mut() {
+            *wl = (*wl * w_mul).clamp(0.4, 24.0);
+        }
+        if let Some(wr) = pt.width_right.as_mut() {
+            *wr = (*wr * w_mul).clamp(0.4, 24.0);
+        }
+    }
+    st
+}
+
+/// 出锋挑钩延伸与微偏角校正：沿旋转后的钩尖切向延伸末端，并按 `tip_pressure_mul` 自然收细笔锋。
+fn extend_hook_tip_tapered(
+    base: &PlannedStroke,
+    extra_len: f32,
+    angle_deg: f32,
+    tip_pressure_mul: f32,
+    work_size: f32,
+) -> PlannedStroke {
+    let mut st = base.clone();
+    let n = st.points.len();
+    if n < 3 {
+        return st;
+    }
+    let tx = st.points[n - 1].x - st.points[n - 2].x;
+    let ty = st.points[n - 1].y - st.points[n - 2].y;
+    let tlen = tx.hypot(ty);
+    if tlen < 0.6 {
+        return st;
+    }
+    let ux = tx / tlen;
+    let uy = ty / tlen;
+    let (sa, ca) = angle_deg.to_radians().sin_cos();
+    let rx = ux * ca - uy * sa;
+    let ry = ux * sa + uy * ca;
+    let max_c = work_size - 2.0;
+    let last = &mut st.points[n - 1];
+    last.x = (last.x + rx * extra_len).clamp(1.0, max_c);
+    last.y = (last.y + ry * extra_len).clamp(1.0, max_c);
+    last.pressure = (last.pressure * tip_pressure_mul).clamp(0.08, 0.95);
+    let wm = tip_pressure_mul.sqrt();
+    if let Some(ws) = last.width_scale.as_mut() {
+        *ws = (*ws * wm).clamp(0.16, 2.0);
+    } else if (wm - 1.0).abs() > 1e-3 {
+        last.width_scale = Some(wm.clamp(0.16, 2.0));
+    }
+    st
+}
+
+/// 查找笔画中段（`u ∈ [0.15, 0.85]`）曲率最尖锐的连笔转折位置 `u_bend`（要求转角余弦 `< 0.88`）。
+fn find_peak_bend_u(pts: &[PlannedStrokePoint]) -> Option<f32> {
+    let n = pts.len();
+    if n < 5 {
+        return None;
+    }
+    let denom = (n - 1) as f32;
+    let mut best: Option<(f32, f32)> = None;
+    for i in 1..(n - 1) {
+        let u = i as f32 / denom;
+        if !(0.15..=0.85).contains(&u) {
+            continue;
+        }
+        let v1x = pts[i].x - pts[i - 1].x;
+        let v1y = pts[i].y - pts[i - 1].y;
+        let v2x = pts[i + 1].x - pts[i].x;
+        let v2y = pts[i + 1].y - pts[i].y;
+        let l1 = v1x.hypot(v1y);
+        let l2 = v2x.hypot(v2y);
+        if l1 > 0.8 && l2 > 0.8 {
+            let cos_a = (v1x * v2x + v1y * v2y) / (l1 * l2);
+            if cos_a < 0.88 && best.is_none_or(|(_, bc)| cos_a < bc) {
+                best = Some((u, cos_a));
+            }
+        }
+    }
+    best.map(|(u, _)| u)
+}
+
+/// 连笔转折处侧锋笔腹宽度与扁平度局部衰减/补偿：
+/// 在曲率峰值 `center_u ± half_span` 窗口内以升余弦平滑调制局部压感、笔腹宽度与 `nib_aspect_ratio`，
+/// 消除侧锋过弯时因笔毫切角旋转导致的外沿 1-2px 变薄缺墨或过宽溢墨。
+fn modulate_stroke_bend_belly(
+    base: &PlannedStroke,
+    center_u: f32,
+    half_span: f32,
+    width_mul: f32,
+    ar_mul: f32,
+) -> PlannedStroke {
+    let mut st = base.clone();
+    let n = st.points.len();
+    if n < 4 || half_span <= 1e-3 {
+        return st;
+    }
+    let denom = (n - 1) as f32;
+    for (i, pt) in st.points.iter_mut().enumerate() {
+        let u = i as f32 / denom;
+        let dist = (u - center_u).abs();
+        if dist >= half_span {
+            continue;
+        }
+        let w = 0.5 * (1.0 + (std::f32::consts::PI * dist / half_span).cos());
+        let wm = 1.0 + (width_mul - 1.0) * w;
+        pt.pressure = (pt.pressure * wm).clamp(0.10, 1.0);
+        let ws_m = wm.sqrt();
+        if let Some(ws) = pt.width_scale.as_mut() {
+            *ws = (*ws * ws_m).clamp(0.22, 2.2);
+        } else if (ws_m - 1.0).abs() > 1e-3 {
+            pt.width_scale = Some(ws_m.clamp(0.22, 2.2));
+        }
+        if let Some(wl) = pt.width_left.as_mut() {
+            *wl = (*wl * ws_m).clamp(0.45, 24.0);
+        }
+        if let Some(wr) = pt.width_right.as_mut() {
+            *wr = (*wr * ws_m).clamp(0.45, 24.0);
+        }
+        if (ar_mul - 1.0).abs() > 1e-3 {
+            if let Some(base_ar) = pt.nib_ar {
+                let target_ar = (base_ar * (1.0 + (ar_mul - 1.0) * w)).clamp(0.42, 1.0);
+                pt.nib_ar = Some(target_ar);
+            }
+        }
+    }
+    st
+}
+
 /// 真实物理引擎单笔底图缓存精修（10x 提速）：
 /// 对误差最高的 Top-12 笔画，先缓存其余 N-1 根笔画的真实物理渲染底图，每次仅物理渲染当前 1 根笔画，
 /// 联合微调左右非对称半宽、端头延伸、中段弧度与亚像素平移，最后统一执行一次完整物理终渲。
@@ -4444,19 +4623,12 @@ fn real_physics_topk_polish(
                     &mut any_changed,
                     iters,
                 );
-                let n = strokes[si].points.len();
-                let a0 = &strokes[si].points[n - 3];
-                let a1 = &strokes[si].points[n - 2];
-                let a2 = &strokes[si].points[n - 1];
-                let v1x = a1.x - a0.x;
-                let v1y = a1.y - a0.y;
-                let v2x = a2.x - a1.x;
-                let v2y = a2.y - a1.y;
-                let l1 = v1x.hypot(v1y);
-                let l2 = v2x.hypot(v2y);
-                if l1 > 1.0 && l2 > 1.0 && ((v1x * v2x + v1y * v2y) / (l1 * l2)) < 0.45 {
-                    let h0 = extend_stroke_end(&strokes[si], true, 4.5, work_size as f32);
-                    let h1 = extend_stroke_end(&strokes[si], true, 2.4, work_size as f32);
+                if let Some(corner_idx) = find_tail_hook_corner(&strokes[si].points) {
+                    // 1) 钩尖延伸与自然出锋收细（解决挑钩过短或末端发钝）
+                    let h0 =
+                        extend_hook_tip_tapered(&strokes[si], 4.6, 0.0, 0.72, work_size as f32);
+                    let h1 =
+                        extend_hook_tip_tapered(&strokes[si], 2.6, 0.0, 0.82, work_size as f32);
                     try_pair(
                         h0,
                         h1,
@@ -4466,6 +4638,94 @@ fn real_physics_topk_polish(
                         &mut any_changed,
                         iters,
                     );
+                    // 2) 挑钩出锋偏角微调（±14° 同步延伸，贴合行书/楷书斜向上挑钩）
+                    let a0 =
+                        extend_hook_tip_tapered(&strokes[si], 2.8, 14.0, 0.78, work_size as f32);
+                    let a1 =
+                        extend_hook_tip_tapered(&strokes[si], 2.8, -14.0, 0.78, work_size as f32);
+                    try_pair(
+                        a0,
+                        a1,
+                        &mut strokes[si],
+                        &mut patches[si],
+                        &mut base_loss,
+                        &mut any_changed,
+                        iters,
+                    );
+                    // 3) 钩跟顿笔压感与钩尖提锋压感独立精调
+                    let p0 = modulate_hook_pressure(&strokes[si], corner_idx, 1.26, 0.68);
+                    let p1 = modulate_hook_pressure(&strokes[si], corner_idx, 0.82, 1.32);
+                    try_pair(
+                        p0,
+                        p1,
+                        &mut strokes[si],
+                        &mut patches[si],
+                        &mut base_loss,
+                        &mut any_changed,
+                        iters,
+                    );
+                } else {
+                    // 若竖画末端因代理平滑丢失挑钩，检测末端左上方是否存在显著漏墨并尝试恢复收锋挑钩
+                    let n = strokes[si].points.len();
+                    let p_prev = &strokes[si].points[n - 2];
+                    let p_last = &strokes[si].points[n - 1];
+                    let dy_end = p_last.y - p_prev.y;
+                    let dx_end = p_last.x - p_prev.x;
+                    if dy_end > 1.8 && dy_end > dx_end.abs() * 1.3 {
+                        let lx = p_last.x.round() as i32;
+                        let ly = p_last.y.round() as i32;
+                        let mut miss_ul = 0.0f32;
+                        for oy in -5..=0 {
+                            for ox in -7..=-2 {
+                                let gx = lx + ox;
+                                let gy = ly + oy;
+                                if gx >= 0 && gx < ws as i32 && gy >= 0 && gy < ws as i32 {
+                                    let idx = gy as usize * ws + gx as usize;
+                                    let pred_v = phys_bg[idx].max(
+                                        if !patches[si].is_empty()
+                                            && gx >= patches[si].x0 as i32
+                                            && gx < patches[si].x1 as i32
+                                            && gy >= patches[si].y0 as i32
+                                            && gy < patches[si].y1 as i32
+                                        {
+                                            let pw = patches[si].x1 - patches[si].x0;
+                                            patches[si].data[(gy as usize - patches[si].y0) * pw
+                                                + (gx as usize - patches[si].x0)]
+                                        } else {
+                                            0.0
+                                        },
+                                    );
+                                    miss_ul += (target_ink[idx] - pred_v - 0.14).max(0.0);
+                                }
+                            }
+                        }
+                        if miss_ul > 1.6 {
+                            let make_hook = |base: &PlannedStroke, hx: f32, hy: f32| {
+                                let mut cand = base.clone();
+                                if let Some(last) = cand.points.last().cloned() {
+                                    let mut tip = last;
+                                    tip.x = (tip.x + hx).clamp(1.0, max_c);
+                                    tip.y = (tip.y + hy).clamp(1.0, max_c);
+                                    tip.pressure = (tip.pressure * 0.48).clamp(0.12, 0.55);
+                                    tip.width_scale = Some(0.55);
+                                    tip.time_ms += 18.0;
+                                    cand.points.push(tip);
+                                }
+                                cand
+                            };
+                            let h0 = make_hook(&strokes[si], -5.2, -2.4);
+                            let h1 = make_hook(&strokes[si], -3.6, -1.5);
+                            try_pair(
+                                h0,
+                                h1,
+                                &mut strokes[si],
+                                &mut patches[si],
+                                &mut base_loss,
+                                &mut any_changed,
+                                iters,
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -4496,6 +4756,38 @@ fn real_physics_topk_polish(
                     try_pair(
                         b0,
                         b1,
+                        &mut strokes[si],
+                        &mut patches[si],
+                        &mut base_loss,
+                        &mut any_changed,
+                        iters,
+                    );
+                }
+                // 连笔转折峰值处的法向外扩与侧锋笔腹宽度衰减/补偿
+                if let Some(u_bend) = find_peak_bend_u(&strokes[si].points) {
+                    let bn0 =
+                        bend_stroke_local_normal(&strokes[si], u_bend, 0.24, 1.8, work_size as f32);
+                    let bn1 = bend_stroke_local_normal(
+                        &strokes[si],
+                        u_bend,
+                        0.24,
+                        -1.8,
+                        work_size as f32,
+                    );
+                    try_pair(
+                        bn0,
+                        bn1,
+                        &mut strokes[si],
+                        &mut patches[si],
+                        &mut base_loss,
+                        &mut any_changed,
+                        iters,
+                    );
+                    let bw0 = modulate_stroke_bend_belly(&strokes[si], u_bend, 0.24, 1.24, 1.12);
+                    let bw1 = modulate_stroke_bend_belly(&strokes[si], u_bend, 0.24, 0.78, 0.84);
+                    try_pair(
+                        bw0,
+                        bw1,
                         &mut strokes[si],
                         &mut patches[si],
                         &mut base_loss,
