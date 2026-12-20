@@ -32,7 +32,7 @@ pub struct FitCalligraphyConfig {
     pub script: String,
     /// 可选初始名家风格先验
     pub master_hint: Option<String>,
-    /// 排版方向：`vertical_rtl`（默认）| `horizontal_ltr` | `single_char`
+    /// 排版方向：`vertical_rtl`（默认）| `horizontal_ltr` | `horizontal_rtl` | `single_char`
     pub layout_mode: String,
     /// 繁简锁定：`auto` | `traditional` | `simplified`
     pub script_variant: String,
@@ -522,7 +522,7 @@ fn merge_spans_to_target(
     spans
 }
 
-/// 阶段 1b：自动裁切整幅真迹中的每个单字包围盒（支持 `vertical_rtl` / `horizontal_ltr` / `single_char`）。
+/// 阶段 1b：自动裁切整幅真迹中的每个单字包围盒（支持 `vertical_rtl` / `horizontal_ltr` / `horizontal_rtl` / `single_char`）。
 pub fn segment_plate_characters(
     plate: &PreprocessedPlate,
     layout_mode: &str,
@@ -579,23 +579,98 @@ pub fn segment_plate_characters(
         return vec![pad_box(gx0, gy0, gx1, gy1, 0, 0)];
     }
 
+    struct LineBand {
+        a0: usize,
+        a1: usize,
+        proj: Vec<f32>,
+        ink0: usize,
+        ink1: usize,
+        spans: Vec<(usize, usize)>,
+        has_merged: bool,
+    }
+
+    let apportion_targets = |weights: &[f32], total_chars: usize| -> Vec<usize> {
+        let n = weights.len();
+        let mut targets = vec![0usize; n];
+        if total_chars == 0 || n == 0 {
+            return targets;
+        }
+        if n == 1 {
+            targets[0] = total_chars;
+            return targets;
+        }
+        if total_chars < n {
+            return targets;
+        }
+        let w_sum: f32 = weights.iter().sum::<f32>().max(1.0);
+        let mut fracs: Vec<(usize, f32)> = Vec::with_capacity(n);
+        for (i, &wt) in weights.iter().enumerate() {
+            let exact = (wt / w_sum) * total_chars as f32;
+            let base = (exact.floor() as usize).max(1);
+            targets[i] = base;
+            fracs.push((i, exact - exact.floor()));
+        }
+        let assigned: usize = targets.iter().sum();
+        if assigned < total_chars {
+            fracs.sort_by(|a, b| b.1.total_cmp(&a.1));
+            for &(i, _) in fracs.iter().take(total_chars - assigned) {
+                targets[i] += 1;
+            }
+        } else if assigned > total_chars {
+            fracs.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let mut excess = assigned - total_chars;
+            for &(i, _) in &fracs {
+                if excess == 0 {
+                    break;
+                }
+                if targets[i] > 1 {
+                    targets[i] -= 1;
+                    excess -= 1;
+                }
+            }
+        }
+        targets
+    };
+
     let mut boxes = Vec::new();
-    if layout_mode == "horizontal_ltr" {
+    if layout_mode == "horizontal_ltr" || layout_mode == "horizontal_rtl" {
+        let is_rtl = layout_mode == "horizontal_rtl";
         let mut y_proj = vec![0.0f32; h];
         for (y, yp) in y_proj.iter_mut().enumerate().take(gy1).skip(gy0) {
             let row = y * w;
-            let mut s = 0.0f32;
+            let mut sum = 0.0f32;
             for x in gx0..gx1 {
                 if plate.ink_map[row + x] > 0.10 {
-                    s += plate.ink_map[row + x];
+                    sum += plate.ink_map[row + x];
                 }
             }
-            *yp = s;
+            *yp = sum;
         }
-        let raw_rows = find_1d_spans(&y_proj, 1.2, 6);
-        let rows = merge_close_spans(&raw_rows, (h / 45).max(3));
-        for (ri, &(ry0, ry1)) in rows.iter().enumerate() {
+        let max_y_proj = y_proj.iter().copied().fold(0.0f32, f32::max);
+        let y_thresh = (max_y_proj * 0.025).clamp(1.2, 4.5);
+        let raw_rows = find_1d_spans(&y_proj, y_thresh, 6);
+        let mut rows = merge_close_spans(&raw_rows, (h / 45).max(3));
+        let row_masses: Vec<f32> = rows
+            .iter()
+            .map(|&(ry0, ry1)| y_proj[ry0..ry1].iter().sum::<f32>())
+            .collect();
+        let max_row_mass = row_masses.iter().copied().fold(0.0f32, f32::max);
+        if max_row_mass > 0.0 {
+            let min_mass = (max_row_mass * 0.035).max(18.0);
+            rows = rows
+                .into_iter()
+                .zip(row_masses)
+                .filter(|&((ry0, ry1), m)| m >= min_mass && ry1.saturating_sub(ry0) >= 6)
+                .map(|(r, _)| r)
+                .collect();
+        }
+
+        // 预先统计每行横向墨量投影、有效横跨 [rx0, rx1] 与自然切分结果
+        let mut row_data: Vec<LineBand> = Vec::with_capacity(rows.len());
+        for &(ry0, ry1) in &rows {
             let mut x_proj = vec![0.0f32; w];
+            let mut rx0 = gx1;
+            let mut rx1 = gx0;
             for y in ry0..ry1 {
                 let row = y * w;
                 for x in gx0..gx1 {
@@ -604,13 +679,109 @@ pub fn segment_plate_characters(
                     }
                 }
             }
-            let raw_cols = find_1d_spans(&x_proj, 0.8, 4);
-            let mut cols = merge_close_spans(&raw_cols, ((ry1 - ry0) / 8).max(2));
-            if rows.len() == 1 && expected_chars > 0 && cols.len() > expected_chars {
-                cols = merge_spans_to_target(cols, expected_chars);
+            for (x, &v) in x_proj.iter().enumerate().take(gx1).skip(gx0) {
+                if v > 0.4 {
+                    rx0 = rx0.min(x);
+                    rx1 = rx1.max(x + 1);
+                }
+            }
+            if rx0 >= rx1 {
+                rx0 = gx0;
+                rx1 = gx1;
+            }
+            let max_x_proj = x_proj.iter().copied().fold(0.0f32, f32::max);
+            let x_thresh = (max_x_proj * 0.07).max(0.8);
+            let raw_cols = find_1d_spans(&x_proj, x_thresh, 4);
+            let cols = merge_close_spans(&raw_cols, ((ry1 - ry0) / 8).max(2));
+            let row_h = (ry1 - ry0).max(4);
+            let has_merged = cols
+                .iter()
+                .any(|&(a, b)| (b.saturating_sub(a) as f32) > row_h as f32 * 1.45);
+            row_data.push(LineBand {
+                a0: ry0,
+                a1: ry1,
+                proj: x_proj,
+                ink0: rx0,
+                ink1: rx1,
+                spans: cols,
+                has_merged,
+            });
+        }
+
+        let natural_total: usize = row_data.iter().map(|r| r.spans.len()).sum();
+        let any_merged = row_data.iter().any(|r| r.has_merged);
+        let use_natural_counts =
+            expected_chars > 0 && natural_total == expected_chars && !any_merged;
+        let row_targets: Vec<usize> = if use_natural_counts {
+            row_data.iter().map(|r| r.spans.len()).collect()
+        } else {
+            let weights: Vec<f32> = row_data
+                .iter()
+                .map(|r| {
+                    r.ink1
+                        .saturating_sub(r.ink0)
+                        .max(r.a1.saturating_sub(r.a0))
+                        .max(1) as f32
+                })
+                .collect();
+            apportion_targets(&weights, expected_chars)
+        };
+
+        for (
+            ri,
+            LineBand {
+                a0: ry0,
+                a1: ry1,
+                proj: x_proj,
+                ink0: rx0,
+                ink1: rx1,
+                spans: mut cols,
+                ..
+            },
+        ) in row_data.into_iter().enumerate()
+        {
+            let target_k = row_targets.get(ri).copied().unwrap_or(0);
+            if target_k > 0 {
+                if cols.len() > target_k {
+                    cols = merge_spans_to_target(cols, target_k);
+                }
+                let total_w: usize = cols.iter().map(|&(a, b)| b.saturating_sub(a)).sum();
+                let mean_w = if cols.is_empty() {
+                    0.0
+                } else {
+                    total_w as f32 / cols.len() as f32
+                };
+                let row_h = (ry1 - ry0).max(4);
+                let has_tiny_box = cols.len() > 1
+                    && cols.iter().any(|&(a, b)| {
+                        let cw = b.saturating_sub(a) as f32;
+                        cw < mean_w * 0.25 || cw < row_h as f32 * 0.28
+                    });
+                let has_merged_box = cols
+                    .iter()
+                    .any(|&(a, b)| (b.saturating_sub(a) as f32) > row_h as f32 * 1.45);
+                if cols.len() != target_k || has_tiny_box || has_merged_box {
+                    cols = split_column_dp(&x_proj, rx0, rx1, target_k, row_h);
+                }
+            }
+            if is_rtl {
+                cols.reverse();
             }
             for (ci, &(cx0, cx1)) in cols.iter().enumerate() {
-                boxes.push(pad_box(cx0, ry0, cx1, ry1, ci, ri));
+                let mut ly0 = ry1;
+                let mut ly1 = ry0;
+                for y in ry0..ry1 {
+                    let row = y * w;
+                    for x in cx0..cx1 {
+                        if plate.ink_map[row + x] > 0.10 {
+                            ly0 = ly0.min(y);
+                            ly1 = ly1.max(y + 1);
+                        }
+                    }
+                }
+                if ly0 < ly1 {
+                    boxes.push(pad_box(cx0, ly0, cx1, ly1, ci, ri));
+                }
             }
         }
     } else {
@@ -624,7 +795,7 @@ pub fn segment_plate_characters(
             }
         }
         let max_x_proj = x_proj.iter().copied().fold(0.0f32, f32::max);
-        let x_thresh = (max_x_proj * 0.06).max(1.2);
+        let x_thresh = (max_x_proj * 0.025).clamp(1.2, 4.5);
         let raw_cols = find_1d_spans(&x_proj, x_thresh, 6);
         let mut cols = merge_close_spans(&raw_cols, (w / 45).max(3));
         let col_masses: Vec<f32> = cols
@@ -632,32 +803,40 @@ pub fn segment_plate_characters(
             .map(|&(cx0, cx1)| x_proj[cx0..cx1].iter().sum::<f32>())
             .collect();
         let max_col_mass = col_masses.iter().copied().fold(0.0f32, f32::max);
+        let max_col_w = cols
+            .iter()
+            .map(|&(cx0, cx1)| cx1.saturating_sub(cx0))
+            .max()
+            .unwrap_or(0);
         if max_col_mass > 0.0 {
+            // 保留单字落款/稀疏末列（如仅含“一”字），仅滤除微弱边角噪点
+            let min_mass = (max_col_mass * 0.035).max(18.0);
+            let min_w = ((max_col_w as f32 * 0.20).round() as usize).max(6);
             cols = cols
                 .into_iter()
                 .zip(col_masses)
-                .filter(|&(_, m)| m >= max_col_mass * 0.22)
+                .filter(|&((cx0, cx1), m)| m >= min_mass && cx1.saturating_sub(cx0) >= min_w)
                 .map(|(c, _)| c)
                 .collect();
         }
         cols.reverse();
-        // 预先统计每列纵向墨量投影与实际墨迹纵跨 [cy0, cy1]，支持多列竖排按列高配额驱动 DP 切字
-        let mut col_data: Vec<(usize, usize, Vec<f32>, usize, usize)> =
-            Vec::with_capacity(cols.len());
+
+        // 预先统计每列纵向墨量投影、有效纵跨 [cy0, cy1] 与自然切分结果
+        let mut col_data: Vec<LineBand> = Vec::with_capacity(cols.len());
         for &(cx0, cx1) in &cols {
             let mut y_proj = vec![0.0f32; h];
             let mut cy0 = gy1;
             let mut cy1 = gy0;
             for (y, yp) in y_proj.iter_mut().enumerate().take(gy1).skip(gy0) {
                 let row = y * w;
-                let mut s = 0.0f32;
+                let mut sum = 0.0f32;
                 for x in cx0..cx1 {
                     if plate.ink_map[row + x] > 0.10 {
-                        s += plate.ink_map[row + x];
+                        sum += plate.ink_map[row + x];
                     }
                 }
-                *yp = s;
-                if s > 0.4 {
+                *yp = sum;
+                if sum > 0.4 {
                     cy0 = cy0.min(y);
                     cy1 = cy1.max(y + 1);
                 }
@@ -666,55 +845,57 @@ pub fn segment_plate_characters(
                 cy0 = gy0;
                 cy1 = gy1;
             }
-            col_data.push((cx0, cx1, y_proj, cy0, cy1));
-        }
-
-        // 将 expected_chars 按各列有效高度比例分配到每一列（每列至少 1 字，余数按最大小数部分分配）
-        let mut col_targets = vec![0usize; col_data.len()];
-        if expected_chars > 0 && !col_data.is_empty() {
-            if col_data.len() == 1 {
-                col_targets[0] = expected_chars;
-            } else if expected_chars >= col_data.len() {
-                let weights: Vec<f32> = col_data
-                    .iter()
-                    .map(|&(_, _, _, cy0, cy1)| cy1.saturating_sub(cy0).max(1) as f32)
-                    .collect();
-                let w_sum: f32 = weights.iter().sum::<f32>().max(1.0);
-                let rem = expected_chars;
-                let mut fracs: Vec<(usize, f32)> = Vec::with_capacity(col_data.len());
-                for (ci, &wt) in weights.iter().enumerate() {
-                    let exact = (wt / w_sum) * expected_chars as f32;
-                    let base = (exact.floor() as usize).max(1);
-                    col_targets[ci] = base;
-                    fracs.push((ci, exact - exact.floor()));
-                }
-                let assigned: usize = col_targets.iter().sum();
-                if assigned < rem {
-                    fracs.sort_by(|a, b| b.1.total_cmp(&a.1));
-                    for &(ci, _) in fracs.iter().take(rem - assigned) {
-                        col_targets[ci] += 1;
-                    }
-                } else if assigned > rem {
-                    fracs.sort_by(|a, b| a.1.total_cmp(&b.1));
-                    let mut excess = assigned - rem;
-                    for &(ci, _) in &fracs {
-                        if excess == 0 {
-                            break;
-                        }
-                        if col_targets[ci] > 1 {
-                            col_targets[ci] -= 1;
-                            excess -= 1;
-                        }
-                    }
-                }
-            }
-        }
-
-        for (ci, (cx0, cx1, y_proj, cy0, cy1)) in col_data.into_iter().enumerate() {
             let max_y_proj = y_proj.iter().copied().fold(0.0f32, f32::max);
             let y_thresh = (max_y_proj * 0.07).max(0.8);
             let raw_rows = find_1d_spans(&y_proj, y_thresh, 4);
-            let mut rows = merge_close_spans(&raw_rows, ((cx1 - cx0) / 8).max(2));
+            let rows = merge_close_spans(&raw_rows, ((cx1 - cx0) / 8).max(2));
+            let col_w = (cx1 - cx0).max(4);
+            let has_merged = rows
+                .iter()
+                .any(|&(a, b)| (b.saturating_sub(a) as f32) > col_w as f32 * 1.45);
+            col_data.push(LineBand {
+                a0: cx0,
+                a1: cx1,
+                proj: y_proj,
+                ink0: cy0,
+                ink1: cy1,
+                spans: rows,
+                has_merged,
+            });
+        }
+
+        let natural_total: usize = col_data.iter().map(|c| c.spans.len()).sum();
+        let any_merged = col_data.iter().any(|c| c.has_merged);
+        let use_natural_counts =
+            expected_chars > 0 && natural_total == expected_chars && !any_merged;
+        let col_targets: Vec<usize> = if use_natural_counts {
+            col_data.iter().map(|c| c.spans.len()).collect()
+        } else {
+            let weights: Vec<f32> = col_data
+                .iter()
+                .map(|c| {
+                    c.ink1
+                        .saturating_sub(c.ink0)
+                        .max(c.a1.saturating_sub(c.a0))
+                        .max(1) as f32
+                })
+                .collect();
+            apportion_targets(&weights, expected_chars)
+        };
+
+        for (
+            ci,
+            LineBand {
+                a0: cx0,
+                a1: cx1,
+                proj: y_proj,
+                ink0: cy0,
+                ink1: cy1,
+                spans: mut rows,
+                ..
+            },
+        ) in col_data.into_iter().enumerate()
+        {
             let target_k = col_targets.get(ci).copied().unwrap_or(0);
             if target_k > 0 {
                 if rows.len() > target_k {
@@ -727,10 +908,11 @@ pub fn segment_plate_characters(
                     total_h as f32 / rows.len() as f32
                 };
                 let col_w = (cx1 - cx0).max(4);
-                let has_tiny_box = rows.iter().any(|&(a, b)| {
-                    let rh = b.saturating_sub(a) as f32;
-                    rh < mean_h * 0.25 || rh < col_w as f32 * 0.28
-                });
+                let has_tiny_box = rows.len() > 1
+                    && rows.iter().any(|&(a, b)| {
+                        let rh = b.saturating_sub(a) as f32;
+                        rh < mean_h * 0.25 || rh < col_w as f32 * 0.28
+                    });
                 let has_merged_box = rows
                     .iter()
                     .any(|&(a, b)| (b.saturating_sub(a) as f32) > col_w as f32 * 1.45);
@@ -5882,10 +6064,15 @@ pub fn fit_calligraphy_plate(
         crops.clear();
         let n = chars.len().max(1);
         for i in 0..n {
-            if cfg.layout_mode == "horizontal_ltr" {
+            if cfg.layout_mode == "horizontal_ltr" || cfg.layout_mode == "horizontal_rtl" {
                 let cw = (width / n as u32).max(8);
+                let idx = if cfg.layout_mode == "horizontal_rtl" {
+                    n - 1 - i
+                } else {
+                    i
+                };
                 crops.push(CharCropBox {
-                    x: (i as u32 * cw).min(width.saturating_sub(cw)),
+                    x: (idx as u32 * cw).min(width.saturating_sub(cw)),
                     y: 0,
                     w: cw,
                     h: height,
@@ -7338,5 +7525,98 @@ mod broken_bridge_tests {
         for b in &boxes {
             assert!(b.w < 150 && b.h < 150, "box over-expanded: {:?}", b);
         }
+    }
+
+    #[test]
+    fn horizontal_multi_row_ltr_and_rtl_dp_segmentation() {
+        let (w, h) = (360usize, 240usize);
+        let mut rgba = vec![240u8; w * h * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px[0] = 240;
+            px[1] = 234;
+            px[2] = 220;
+            px[3] = 255;
+        }
+        let stamp_box = |buf: &mut [u8], x0: usize, y0: usize, bw: usize, bh: usize| {
+            for y in y0..(y0 + bh).min(h) {
+                for x in x0..(x0 + bw).min(w) {
+                    let o = (y * w + x) * 4;
+                    buf[o] = 22;
+                    buf[o + 1] = 20;
+                    buf[o + 2] = 18;
+                }
+            }
+        };
+        stamp_box(&mut rgba, 40, 30, 60, 64);
+        stamp_box(&mut rgba, 145, 30, 60, 64);
+        stamp_box(&mut rgba, 205, 58, 45, 4);
+        stamp_box(&mut rgba, 250, 30, 60, 64);
+        stamp_box(&mut rgba, 40, 140, 60, 64);
+        stamp_box(&mut rgba, 145, 140, 60, 64);
+        stamp_box(&mut rgba, 250, 140, 60, 64);
+
+        let plate = preprocess_calligraphy_plate(&rgba, w as u32, h as u32);
+        let ltr = segment_plate_characters(&plate, "horizontal_ltr", 6);
+        assert_eq!(
+            ltr.len(),
+            6,
+            "2x3 bridged horizontal_ltr should split into 6 boxes"
+        );
+        assert!(ltr[0].x < ltr[1].x && ltr[1].x < ltr[2].x);
+        assert!(ltr[3].y > ltr[0].y && ltr[3].x < ltr[4].x && ltr[4].x < ltr[5].x);
+
+        let rtl = segment_plate_characters(&plate, "horizontal_rtl", 6);
+        assert_eq!(
+            rtl.len(),
+            6,
+            "2x3 bridged horizontal_rtl should split into 6 boxes"
+        );
+        assert!(rtl[0].x > rtl[1].x && rtl[1].x > rtl[2].x);
+        assert!(rtl[3].y > rtl[0].y && rtl[3].x > rtl[4].x && rtl[4].x > rtl[5].x);
+    }
+
+    #[test]
+    fn uneven_vertical_columns_preserve_single_stroke_colophon() {
+        let (w, h) = (360usize, 360usize);
+        let mut rgba = vec![240u8; w * h * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px[0] = 240;
+            px[1] = 234;
+            px[2] = 220;
+            px[3] = 255;
+        }
+        let stamp_box = |buf: &mut [u8], x0: usize, y0: usize, bw: usize, bh: usize| {
+            for y in y0..(y0 + bh).min(h) {
+                for x in x0..(x0 + bw).min(w) {
+                    let o = (y * w + x) * 4;
+                    buf[o] = 20;
+                    buf[o + 1] = 18;
+                    buf[o + 2] = 16;
+                }
+            }
+        };
+        stamp_box(&mut rgba, 260, 30, 60, 72);
+        stamp_box(&mut rgba, 260, 140, 60, 72);
+        stamp_box(&mut rgba, 260, 250, 60, 72);
+        stamp_box(&mut rgba, 150, 30, 60, 72);
+        stamp_box(&mut rgba, 150, 140, 60, 72);
+        stamp_box(&mut rgba, 40, 64, 62, 8);
+
+        let plate = preprocess_calligraphy_plate(&rgba, w as u32, h as u32);
+        let boxes = segment_plate_characters(&plate, "vertical_rtl", 6);
+        assert_eq!(
+            boxes.len(),
+            6,
+            "3-2-1 uneven vertical scroll must preserve single-stroke colophon"
+        );
+        assert_eq!(boxes[0].col, 0);
+        assert_eq!(boxes[2].col, 0);
+        assert_eq!(boxes[3].col, 1);
+        assert_eq!(boxes[4].col, 1);
+        assert_eq!(boxes[5].col, 2);
+        assert!(
+            boxes[5].x < 80,
+            "colophon '一' should be on the leftmost column"
+        );
     }
 }
