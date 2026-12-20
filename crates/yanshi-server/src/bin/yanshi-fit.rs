@@ -467,6 +467,15 @@ fn main() {
     }
 
     println!(
+        "反演DNA: 扛肩={:.1}° | 高宽比={:.2} | 横竖比={:.2}/{:.2} | 左右收放={:+.2} | 重心Y={:.2}",
+        res.extracted_dna.stroke_metrics.heng_tilt_deg,
+        res.extracted_dna.structure.aspect_ratio,
+        res.extracted_dna.stroke_metrics.heng_weight,
+        res.extracted_dna.stroke_metrics.shu_weight,
+        res.extracted_dna.structure.lr_balance,
+        res.extracted_dna.temperament.center_of_gravity_y
+    );
+    println!(
         "偏旁原型库: 收割 {} 个高置信度子字部件原型",
         res.harvested_radicals.len()
     );

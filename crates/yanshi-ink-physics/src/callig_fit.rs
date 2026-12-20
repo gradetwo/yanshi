@@ -7687,26 +7687,157 @@ pub fn fit_calligraphy_plate(
     best_mat.water_load = rel_mat.water_load;
     best_mat.dry_edge_crispness = rel_mat.dry_edge_crispness;
 
-    // 阶段 4：聚合提炼 MasterStyleDNA + MaterialRig
+    // 阶段 4：聚合提炼 MasterStyleDNA + MaterialRig（横竖粗细、扛肩倾角、相对高宽比、左右收放、视觉重心）
     let mut dna = resolve_master_style_dna(&cfg.script, cfg.master_hint.as_deref());
     dna.id = format!("fitted_{}", cfg.script);
     dna.display_name = format!("真迹逆向拟合 ({})", cfg.script);
+    let eff_width_of = |st: &PlannedStroke| -> f32 {
+        let mut s = 0.0f32;
+        let mut c = 0usize;
+        for pt in &st.points {
+            if let (Some(wl), Some(wr)) = (pt.width_left, pt.width_right) {
+                s += wl + wr;
+                c += 1;
+            }
+        }
+        if c > 0 {
+            (s / c as f32).max(1.0)
+        } else {
+            st.brush_size_px.max(1.0)
+        }
+    };
     let mut heng_w_sum = 0.0f32;
     let mut heng_cnt = 0usize;
     let mut shu_w_sum = 0.0f32;
     let mut shu_cnt = 0usize;
+    let mut heng_tilts: Vec<f32> = Vec::new();
+    let mut rel_aspects: Vec<f32> = Vec::new();
+    let mut lr_deltas: Vec<f32> = Vec::new();
+    let mut cg_ys: Vec<f32> = Vec::new();
+
     for fc in &fitted_chars {
+        let high_conf = fc.topology_source == "skeleton_prior" && fc.final_metrics.soft_iou >= 0.65;
+        let mut fx0 = f32::INFINITY;
+        let mut fy0 = f32::INFINITY;
+        let mut fx1 = f32::NEG_INFINITY;
+        let mut fy1 = f32::NEG_INFINITY;
+        let mut s0x0 = f32::INFINITY;
+        let mut s0x1 = f32::NEG_INFINITY;
+        let mut s1x0 = f32::INFINITY;
+        let mut s1x1 = f32::NEG_INFINITY;
+
         for st in &fc.strokes {
+            let ew = eff_width_of(st);
             match st.kind {
                 StrokeKind::Heng => {
-                    heng_w_sum += st.brush_size_px;
+                    heng_w_sum += ew;
                     heng_cnt += 1;
+                    if high_conf && st.points.len() >= 2 {
+                        let p0 = &st.points[0];
+                        let p1 = &st.points[st.points.len() - 1];
+                        let dx = p1.x - p0.x;
+                        let dy = p1.y - p0.y;
+                        if dx >= (ws as f32 * 0.11).max(7.0) {
+                            let deg = (-dy).atan2(dx).to_degrees().clamp(-8.0, 20.0);
+                            heng_tilts.push(deg);
+                        }
+                    }
                 }
                 StrokeKind::Shu => {
-                    shu_w_sum += st.brush_size_px;
+                    shu_w_sum += ew;
                     shu_cnt += 1;
                 }
                 _ => {}
+            }
+            for pt in &st.points {
+                fx0 = fx0.min(pt.x);
+                fy0 = fy0.min(pt.y);
+                fx1 = fx1.max(pt.x);
+                fy1 = fy1.max(pt.y);
+                if st.component_slot == 0 {
+                    s0x0 = s0x0.min(pt.x);
+                    s0x1 = s0x1.max(pt.x);
+                } else if st.component_slot == 1 {
+                    s1x0 = s1x0.min(pt.x);
+                    s1x1 = s1x1.max(pt.x);
+                }
+            }
+        }
+
+        // 相对高宽比（消除字形本身宽窄偏差）与左右结构收放比反推
+        if high_conf && fx1 > fx0 + 8.0 && fy1 > fy0 + 8.0 {
+            if let Some(ch) = fc.ch.chars().next() {
+                if let Some(rec) = lookup_hanzi_record(ch) {
+                    let mut cx0 = f32::INFINITY;
+                    let mut cy0 = f32::INFINITY;
+                    let mut cx1 = f32::NEG_INFINITY;
+                    let mut cy1 = f32::NEG_INFINITY;
+                    let mut c0x0 = f32::INFINITY;
+                    let mut c0x1 = f32::NEG_INFINITY;
+                    let mut c1x0 = f32::INFINITY;
+                    let mut c1x1 = f32::NEG_INFINITY;
+                    for (si, st) in rec.strokes.iter().enumerate() {
+                        let slot = rec.comp_slots.get(si).copied().unwrap_or(255);
+                        for p in st {
+                            cx0 = cx0.min(p[0]);
+                            cy0 = cy0.min(p[1]);
+                            cx1 = cx1.max(p[0]);
+                            cy1 = cy1.max(p[1]);
+                            if slot == 0 {
+                                c0x0 = c0x0.min(p[0]);
+                                c0x1 = c0x1.max(p[0]);
+                            } else if slot == 1 {
+                                c1x0 = c1x0.min(p[0]);
+                                c1x1 = c1x1.max(p[0]);
+                            }
+                        }
+                    }
+                    let cw = cx1 - cx0;
+                    let ch_h = cy1 - cy0;
+                    if cw > 0.25 && ch_h > 0.25 && fc.strokes.len() >= 4 {
+                        let fit_ar = (fy1 - fy0) / (fx1 - fx0).max(1.0);
+                        let can_ar = ch_h / cw;
+                        let rel_ar = (fit_ar / can_ar).clamp(0.62, 1.48);
+                        rel_aspects.push(rel_ar);
+                    }
+                    if rec.structure_kind == StructureKind::LeftRight
+                        && s0x1 > s0x0
+                        && s1x1 > s1x0
+                        && c0x1 > c0x0
+                        && c1x1 > c1x0
+                    {
+                        let fw0 = s0x1 - s0x0;
+                        let fw1 = s1x1 - s1x0;
+                        let cw0 = c0x1 - c0x0;
+                        let cw1 = c1x1 - c1x0;
+                        let fit_l = fw0 / (fw0 + fw1).max(1.0);
+                        let can_l = cw0 / (cw0 + cw1).max(1e-4);
+                        lr_deltas.push(can_l - fit_l);
+                    }
+                }
+            }
+        }
+
+        // 视觉墨量重心 Y
+        if fc.target_work_ink.len() == ws * ws {
+            let mut sum_ink = 0.0f32;
+            let mut sum_y = 0.0f32;
+            let mut iy0 = ws;
+            let mut iy1 = 0usize;
+            for y in 0..ws {
+                for x in 0..ws {
+                    let v = fc.target_work_ink[y * ws + x];
+                    if v > 0.15 {
+                        sum_ink += v;
+                        sum_y += v * y as f32;
+                        iy0 = iy0.min(y);
+                        iy1 = iy1.max(y);
+                    }
+                }
+            }
+            if sum_ink > 10.0 && iy1 > iy0 + 8 {
+                let cy = (sum_y / sum_ink - iy0 as f32) / (iy1 - iy0) as f32;
+                cg_ys.push(cy.clamp(0.32, 0.68));
             }
         }
     }
@@ -7717,6 +7848,40 @@ pub fn fit_calligraphy_plate(
         dna.stroke_metrics.heng_weight = (avg_h / mean_w).clamp(0.55, 1.45);
         dna.stroke_metrics.shu_weight = (avg_s / mean_w).clamp(0.65, 1.55);
     }
+    if heng_tilts.len() >= 2 {
+        heng_tilts.sort_by(|a, b| a.total_cmp(b));
+        let med_tilt = heng_tilts[heng_tilts.len() / 2];
+        dna.stroke_metrics.heng_tilt_deg =
+            (med_tilt * 0.80 + dna.stroke_metrics.heng_tilt_deg * 0.20).clamp(-4.0, 16.0);
+    }
+    if !rel_aspects.is_empty() {
+        rel_aspects.sort_by(|a, b| a.total_cmp(b));
+        let med_ar = rel_aspects[rel_aspects.len() / 2];
+        dna.structure.aspect_ratio =
+            (med_ar * 0.78 + dna.structure.aspect_ratio * 0.22).clamp(0.66, 1.38);
+    }
+    if !lr_deltas.is_empty() {
+        lr_deltas.sort_by(|a, b| a.total_cmp(b));
+        let med_lr = lr_deltas[lr_deltas.len() / 2];
+        dna.structure.lr_balance = (dna.structure.lr_balance * 0.35
+            + (med_lr * 2.5).clamp(-0.35, 0.45) * 0.65)
+            .clamp(-0.35, 0.45);
+    }
+    if !cg_ys.is_empty() {
+        cg_ys.sort_by(|a, b| a.total_cmp(b));
+        let med_cg = cg_ys[cg_ys.len() / 2];
+        dna.temperament.center_of_gravity_y =
+            (med_cg * 0.65 + dna.temperament.center_of_gravity_y * 0.35).clamp(0.38, 0.60);
+    }
+    dna.style_brief.push(format!(
+        "反演结字DNA：扛肩 {:.1}° | 高宽比 {:.2} | 横竖比 {:.2}/{:.2} | 左右收放 {:+.2} | 重心Y {:.2}",
+        dna.stroke_metrics.heng_tilt_deg,
+        dna.structure.aspect_ratio,
+        dna.stroke_metrics.heng_weight,
+        dna.stroke_metrics.shu_weight,
+        dna.structure.lr_balance,
+        dna.temperament.center_of_gravity_y
+    ));
 
     // 汇总拟合出的毛笔切角、扁平度与侧锋倾倒占比，回写至 MasterStyleDNA 与总报告
     let mut total_fitted_strokes = 0usize;
@@ -9117,6 +9282,129 @@ mod broken_bridge_tests {
         assert!(
             right_max_delta < 1.5,
             "right radical 马 in 妈 must not be hijacked by 子 from 好, right_max_delta={right_max_delta:.2}"
+        );
+    }
+
+    #[test]
+    fn stage4_blind_dna_inversion_recovers_shoujin_tilt_and_tall_aspect() {
+        // 用瘦金体渲染两字「河林」为真迹图，不传 master_hint 盲反演，验证能自动反推出显著扛肩角与瘦长高宽比
+        let cell = 96u32;
+        let w = cell * 2;
+        let h = cell;
+        let mut world = InkPhysicsWorld::new(77, w, h);
+        let mut atom_seq = 1u64;
+        for (idx, ch) in ['河', '林'].iter().enumerate() {
+            let plan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+                text: ch.to_string(),
+                script: "kaishu".into(),
+                master: Some("shoujin".into()),
+                canvas_w: cell as f32,
+                canvas_h: cell as f32,
+                layout_mode: Some("single_char".into()),
+                char_size_px: Some(cell as f32 * 0.78),
+                ..Default::default()
+            });
+            let ox = idx as f32 * cell as f32;
+            for st in &plan.characters[0].strokes {
+                if st.points.len() < 2 {
+                    continue;
+                }
+                let pts: Vec<StrokeSamplePoint> = st
+                    .points
+                    .iter()
+                    .map(|p| StrokeSamplePoint {
+                        x: ox + p.x,
+                        y: p.y,
+                        pressure: p.pressure.clamp(0.05, 1.0),
+                        tilt_x: 0.0,
+                        tilt_y: 0.0,
+                        width: None,
+                        width_left: None,
+                        width_right: None,
+                        nib_angle_deg: None,
+                        dwell: 0.2,
+                        time_ms: Some(p.time_ms),
+                        dwell_ms: Some(p.dwell_ms),
+                        z: None,
+                        roll_deg: Some(p.roll_deg),
+                        nib_ar: None,
+                        tilt_angle_deg: None,
+                    })
+                    .collect();
+                world.apply_stroke(&InkStrokeRequest {
+                    layer_id: "truth",
+                    atom_seq,
+                    brush_name: "maobi-langhao",
+                    size_px: st.brush_size_px.clamp(2.0, 40.0),
+                    points: &pts,
+                    use_reservoir: false,
+                    fallback_tip_rgb: [14, 12, 10],
+                    fallback_belly_rgb: [24, 22, 20],
+                    fallback_tip_ink: 0.92,
+                    fallback_belly_ink: 0.76,
+                    fallback_water: 0.26,
+                    paper_kind: XuanPaperKind::parse("xuan_raw"),
+                    evolve_steps: 1,
+                    entry_style: EntryStyle::parse(Some(&st.entry_style)),
+                    exit_style: ExitStyle::parse(Some(&st.exit_style)),
+                    edge_mode: EdgeMode::parse(Some(&st.edge_mode)),
+                    corner_style: CornerStyle::parse(Some(&st.corner_style)),
+                    tip_side: TipSide::Auto,
+                    dry_edge_crispness: 0.55,
+                    ink_floor_luma: 0.06,
+                    ..InkStrokeRequest::default()
+                });
+                atom_seq += 1;
+            }
+        }
+        let base_rgba = vec![242u8; (w * h * 4) as usize];
+        let mut rgba = base_rgba.clone();
+        if let Some(layer) = world.layer("truth") {
+            layer.composite_rect_over_base(
+                PixelRect {
+                    x0: 0,
+                    y0: 0,
+                    x1: w as i32,
+                    y1: h as i32,
+                },
+                w,
+                h,
+                &base_rgba,
+                &mut rgba,
+            );
+        }
+
+        let res = fit_calligraphy_plate(
+            &rgba,
+            w,
+            h,
+            "河林",
+            &FitCalligraphyConfig {
+                script: "kaishu".into(),
+                master_hint: None,
+                layout_mode: "horizontal_ltr".into(),
+                script_variant: "auto".into(),
+                work_size_px: 64,
+                inner_passes: 1,
+                seed: 77,
+            },
+        );
+        assert!(
+            res.extracted_dna.stroke_metrics.heng_tilt_deg >= 6.5,
+            "blind shoujin fit should recover steep heng_tilt_deg >= 6.5, got {:.2}",
+            res.extracted_dna.stroke_metrics.heng_tilt_deg
+        );
+        assert!(
+            res.extracted_dna.structure.aspect_ratio >= 1.05,
+            "blind shoujin fit should recover tall aspect_ratio >= 1.05, got {:.2}",
+            res.extracted_dna.structure.aspect_ratio
+        );
+        assert!(
+            res.extracted_dna
+                .style_brief
+                .iter()
+                .any(|s| s.contains("反演结字DNA")),
+            "style_brief should record inverted geometric DNA summary"
         );
     }
 }
