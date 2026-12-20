@@ -6806,11 +6806,34 @@ pub fn fit_calligraphy_plate(
 
     let avg_mean_ink: f32 =
         warm_chars.iter().map(|c| c.stats.mean_ink).sum::<f32>() / warm_chars.len() as f32;
-    let is_faint_plate = avg_mean_ink < 0.46;
+    // 用前景笔画核心墨度 p90 估计真实笔锋墨浓，避免瘦金/细楷等细笔画因 1px 边缘抗锯齿拉低均值导致 tip_ink 系统性偏淡
+    let avg_p90_ink: f32 = {
+        let mut p90_sum = 0.0f32;
+        let mut p90_cnt = 0usize;
+        for wc in &warm_chars {
+            let mut fg: Vec<f32> = wc
+                .target_ink
+                .iter()
+                .copied()
+                .filter(|&v| v > 0.12)
+                .collect();
+            if fg.len() >= 12 {
+                fg.sort_by(|a, b| a.total_cmp(b));
+                p90_sum += fg[(fg.len() * 9) / 10];
+                p90_cnt += 1;
+            }
+        }
+        if p90_cnt > 0 {
+            p90_sum / p90_cnt as f32
+        } else {
+            avg_mean_ink
+        }
+    };
+    let is_faint_plate = avg_p90_ink < 0.52;
     let init_tip = if is_faint_plate {
-        (avg_mean_ink * 1.08).clamp(0.24, 0.56)
+        (avg_p90_ink * 1.04).clamp(0.22, 0.58)
     } else {
-        (avg_mean_ink * 1.22).clamp(0.55, 0.98)
+        (avg_p90_ink * 1.06).clamp(0.58, 0.98)
     };
     let max_water: f32 = if is_faint_plate {
         0.36
@@ -7711,9 +7734,12 @@ pub fn fit_calligraphy_plate(
     let mut shu_w_sum = 0.0f32;
     let mut shu_cnt = 0usize;
     let mut heng_tilts: Vec<f32> = Vec::new();
+    let mut shu_slants: Vec<f32> = Vec::new();
     let mut rel_aspects: Vec<f32> = Vec::new();
+    let mut palace_deltas: Vec<f32> = Vec::new();
     let mut lr_deltas: Vec<f32> = Vec::new();
     let mut cg_ys: Vec<f32> = Vec::new();
+    let mut press_mods: Vec<f32> = Vec::new();
 
     for fc in &fitted_chars {
         let high_conf = fc.topology_source == "skeleton_prior" && fc.final_metrics.soft_iou >= 0.65;
@@ -7746,8 +7772,35 @@ pub fn fit_calligraphy_plate(
                 StrokeKind::Shu => {
                     shu_w_sum += ew;
                     shu_cnt += 1;
+                    if high_conf && st.points.len() >= 2 {
+                        let p0 = &st.points[0];
+                        let p1 = &st.points[st.points.len() - 1];
+                        let dx = p1.x - p0.x;
+                        let dy = p1.y - p0.y;
+                        if dy >= (ws as f32 * 0.22).max(14.0) {
+                            let deg = dx.atan2(dy).to_degrees().clamp(-12.0, 12.0);
+                            shu_slants.push(deg);
+                        }
+                    }
                 }
                 _ => {}
+            }
+            if high_conf && st.points.len() >= 5 {
+                let mut pw: Vec<f32> = st
+                    .points
+                    .iter()
+                    .filter_map(|pt| match (pt.width_left, pt.width_right) {
+                        (Some(wl), Some(wr)) => Some((wl + wr).max(0.5)),
+                        _ => None,
+                    })
+                    .collect();
+                if pw.len() >= 5 {
+                    pw.sort_by(|a, b| a.total_cmp(b));
+                    let p15 = pw[pw.len() / 6];
+                    let p50 = pw[pw.len() / 2].max(0.5);
+                    let p90 = pw[(pw.len() * 9) / 10];
+                    press_mods.push(((p90 - p15) / p50).clamp(0.0, 2.2));
+                }
             }
             for pt in &st.points {
                 fx0 = fx0.min(pt.x);
@@ -7799,6 +7852,35 @@ pub fn fit_calligraphy_plate(
                         let can_ar = ch_h / cw;
                         let rel_ar = (fit_ar / can_ar).clamp(0.62, 1.48);
                         rel_aspects.push(rel_ar);
+
+                        // 中宫收放反推：比较拟合笔画相对字心的归一化径向均距与标准骨架径向均距
+                        let fcx = (fx0 + fx1) * 0.5;
+                        let fcy = (fy0 + fy1) * 0.5;
+                        let fdiag = ((fx1 - fx0).hypot(fy1 - fy0)).max(1.0);
+                        let mut fr_sum = 0.0f32;
+                        let mut fr_cnt = 0usize;
+                        for st in &fc.strokes {
+                            for pt in &st.points {
+                                fr_sum += (pt.x - fcx).hypot(pt.y - fcy) / fdiag;
+                                fr_cnt += 1;
+                            }
+                        }
+                        let ccx = (cx0 + cx1) * 0.5;
+                        let ccy = (cy0 + cy1) * 0.5;
+                        let cdiag = cw.hypot(ch_h).max(1e-4);
+                        let mut cr_sum = 0.0f32;
+                        let mut cr_cnt = 0usize;
+                        for st in &rec.strokes {
+                            for p in st {
+                                cr_sum += (p[0] - ccx).hypot(p[1] - ccy) / cdiag;
+                                cr_cnt += 1;
+                            }
+                        }
+                        if fr_cnt >= 8 && cr_cnt >= 8 {
+                            let r_fit = fr_sum / fr_cnt as f32;
+                            let r_can = (cr_sum / cr_cnt as f32).max(0.05);
+                            palace_deltas.push(((r_fit - r_can) / r_can).clamp(-0.35, 0.35));
+                        }
                     }
                     if rec.structure_kind == StructureKind::LeftRight
                         && s0x1 > s0x0
@@ -7873,10 +7955,34 @@ pub fn fit_calligraphy_plate(
         dna.temperament.center_of_gravity_y =
             (med_cg * 0.65 + dna.temperament.center_of_gravity_y * 0.35).clamp(0.38, 0.60);
     }
+    if shu_slants.len() >= 2 {
+        shu_slants.sort_by(|a, b| a.total_cmp(b));
+        let med_slant = shu_slants[shu_slants.len() / 2];
+        dna.temperament.axis_slant_deg =
+            (med_slant * 0.65 + dna.temperament.axis_slant_deg * 0.35).clamp(-10.0, 10.0);
+    }
+    if !palace_deltas.is_empty() {
+        palace_deltas.sort_by(|a, b| a.total_cmp(b));
+        let med_pal = palace_deltas[palace_deltas.len() / 2];
+        dna.temperament.palace_tension = (dna.temperament.palace_tension * 0.40
+            + (med_pal * 3.2).clamp(-0.90, 0.90) * 0.60)
+            .clamp(-0.95, 0.95);
+    }
+    if press_mods.len() >= 3 {
+        press_mods.sort_by(|a, b| a.total_cmp(b));
+        let med_mod = press_mods[press_mods.len() / 2];
+        // 将实测笔宽起伏比 (0.15..1.20) 映射到提按幅度 (0.25..0.92)
+        let est_amp = (0.22 + med_mod * 0.58).clamp(0.25, 0.92);
+        dna.brushwork.press_lift_amp =
+            (est_amp * 0.65 + dna.brushwork.press_lift_amp * 0.35).clamp(0.22, 0.95);
+    }
     dna.style_brief.push(format!(
-        "反演结字DNA：扛肩 {:.1}° | 高宽比 {:.2} | 横竖比 {:.2}/{:.2} | 左右收放 {:+.2} | 重心Y {:.2}",
+        "反演结字DNA：扛肩 {:.1}° | 高宽比 {:.2} | 中宫 {:+.2} | 轴倾 {:+.1}° | 提按 {:.2} | 横竖比 {:.2}/{:.2} | 左右收放 {:+.2} | 重心Y {:.2}",
         dna.stroke_metrics.heng_tilt_deg,
         dna.structure.aspect_ratio,
+        dna.temperament.palace_tension,
+        dna.temperament.axis_slant_deg,
+        dna.brushwork.press_lift_amp,
         dna.stroke_metrics.heng_weight,
         dna.stroke_metrics.shu_weight,
         dna.structure.lr_balance,
@@ -8222,6 +8328,127 @@ pub fn merge_harvested_radicals(
             .then_with(|| a.source_char.cmp(&b.source_char))
     });
     merged
+}
+
+/// 多页/多幅同书家碑帖逆向分析聚合出的完整字体风格包（可直接驱动整篇未见新字生成）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MergedFontProfile {
+    pub script: String,
+    pub plate_count: usize,
+    pub total_chars: usize,
+    pub mean_soft_iou: f32,
+    pub dna: MasterStyleDNA,
+    pub material_rig: MaterialRig,
+    pub harvested_radicals: Vec<HarvestedRadicalPrototype>,
+}
+
+/// 将多幅同书家碑帖的 `FitPlateResult` 按 IoU×字数加权聚合为统一字体风格包，
+/// 连续结字/笔法/材料参数加权平均，离散笔法属性按权重投票，子字偏旁库自动去重择优合并。
+pub fn merge_fit_plate_results(plates: &[&FitPlateResult]) -> Option<MergedFontProfile> {
+    if plates.is_empty() {
+        return None;
+    }
+    let best_plate = *plates
+        .iter()
+        .max_by(|a, b| a.mean_final_iou.total_cmp(&b.mean_final_iou))?;
+    let mut dna = best_plate.extracted_dna.clone();
+    let mut rig = best_plate.extracted_material_rig.clone();
+
+    let mut w_total = 0.0f32;
+    let mut total_chars = 0usize;
+    let mut iou_sum = 0.0f32;
+    let mut heng_w = 0.0f32;
+    let mut shu_w = 0.0f32;
+    let mut heng_tilt = 0.0f32;
+    let mut aspect = 0.0f32;
+    let mut lr_bal = 0.0f32;
+    let mut palace = 0.0f32;
+    let mut slant = 0.0f32;
+    let mut cg_y = 0.0f32;
+    let mut press_amp = 0.0f32;
+    let mut water = 0.0f32;
+    let mut tip_ink = 0.0f32;
+    let mut belly_ink = 0.0f32;
+
+    let mut brush_votes: Vec<(String, f32)> = Vec::new();
+    let mut edge_votes: Vec<(String, f32)> = Vec::new();
+    let mut corner_votes: Vec<(String, f32)> = Vec::new();
+    let add_vote = |votes: &mut Vec<(String, f32)>, key: &str, w: f32| {
+        if let Some((_, acc)) = votes.iter_mut().find(|(k, _)| k == key) {
+            *acc += w;
+        } else {
+            votes.push((key.to_string(), w));
+        }
+    };
+
+    let mut rad_slices: Vec<&[HarvestedRadicalPrototype]> = Vec::with_capacity(plates.len());
+    for p in plates {
+        let n_c = p.characters.len().max(1);
+        let w = (n_c as f32) * p.mean_final_iou.clamp(0.20, 1.0);
+        w_total += w;
+        total_chars += p.characters.len();
+        iou_sum += p.mean_final_iou * n_c as f32;
+
+        heng_w += p.extracted_dna.stroke_metrics.heng_weight * w;
+        shu_w += p.extracted_dna.stroke_metrics.shu_weight * w;
+        heng_tilt += p.extracted_dna.stroke_metrics.heng_tilt_deg * w;
+        aspect += p.extracted_dna.structure.aspect_ratio * w;
+        lr_bal += p.extracted_dna.structure.lr_balance * w;
+        palace += p.extracted_dna.temperament.palace_tension * w;
+        slant += p.extracted_dna.temperament.axis_slant_deg * w;
+        cg_y += p.extracted_dna.temperament.center_of_gravity_y * w;
+        press_amp += p.extracted_dna.brushwork.press_lift_amp * w;
+
+        water += p.extracted_material_rig.water_load * w;
+        tip_ink += p.extracted_material_rig.tip_ink * w;
+        belly_ink += p.extracted_material_rig.belly_ink * w;
+
+        add_vote(&mut brush_votes, &p.extracted_material_rig.brush_name, w);
+        add_vote(&mut edge_votes, &p.extracted_dna.brushwork.default_edge, w);
+        add_vote(
+            &mut corner_votes,
+            &p.extracted_dna.brushwork.corner_style,
+            w,
+        );
+        rad_slices.push(&p.harvested_radicals);
+    }
+
+    let inv_w = 1.0 / w_total.max(1e-4);
+    dna.stroke_metrics.heng_weight = (heng_w * inv_w).clamp(0.55, 1.45);
+    dna.stroke_metrics.shu_weight = (shu_w * inv_w).clamp(0.65, 1.55);
+    dna.stroke_metrics.heng_tilt_deg = (heng_tilt * inv_w).clamp(-4.0, 16.0);
+    dna.structure.aspect_ratio = (aspect * inv_w).clamp(0.66, 1.38);
+    dna.structure.lr_balance = (lr_bal * inv_w).clamp(-0.35, 0.45);
+    dna.temperament.palace_tension = (palace * inv_w).clamp(-0.95, 0.95);
+    dna.temperament.axis_slant_deg = (slant * inv_w).clamp(-10.0, 10.0);
+    dna.temperament.center_of_gravity_y = (cg_y * inv_w).clamp(0.38, 0.60);
+    dna.brushwork.press_lift_amp = (press_amp * inv_w).clamp(0.22, 0.95);
+
+    if let Some((best_edge, _)) = edge_votes.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
+        dna.brushwork.default_edge = best_edge.clone();
+    }
+    if let Some((best_corner, _)) = corner_votes.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
+        dna.brushwork.corner_style = best_corner.clone();
+    }
+
+    rig.water_load = (water * inv_w).clamp(0.08, 0.92);
+    rig.tip_ink = (tip_ink * inv_w).clamp(0.18, 1.0);
+    rig.belly_ink = (belly_ink * inv_w).clamp(0.14, 0.96);
+    if let Some((best_brush, _)) = brush_votes.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
+        rig.brush_name = best_brush.clone();
+    }
+
+    let harvested_radicals = merge_harvested_radicals(&rad_slices);
+    let mean_soft_iou = iou_sum / total_chars.max(1) as f32;
+    Some(MergedFontProfile {
+        script: best_plate.script.clone(),
+        plate_count: plates.len(),
+        total_chars,
+        mean_soft_iou,
+        dna,
+        material_rig: rig,
+        harvested_radicals,
+    })
 }
 
 /// 生成四列视觉对比图 RGBA（每行一个字：`[真迹原图 | 骨架热启动 | 迭代拟合结果 | 像素误差热力图]`）。
@@ -9403,8 +9630,143 @@ mod broken_bridge_tests {
             res.extracted_dna
                 .style_brief
                 .iter()
-                .any(|s| s.contains("反演结字DNA")),
-            "style_brief should record inverted geometric DNA summary"
+                .any(|s| s.contains("反演结字DNA") && s.contains("中宫") && s.contains("提按")),
+            "style_brief should record full inverted geometric DNA summary"
+        );
+        assert!(
+            res.fitted_material.tip_ink >= 0.72,
+            "core-ink p90 estimation should keep thin dark shoujin tip_ink >= 0.72, got {:.3}",
+            res.fitted_material.tip_ink
+        );
+        assert!(
+            res.extracted_dna.brushwork.press_lift_amp > 0.0
+                && res.extracted_dna.brushwork.press_lift_amp <= 1.2,
+            "inverted press_lift_amp should be in valid range, got {:.2}",
+            res.extracted_dna.brushwork.press_lift_amp
+        );
+    }
+
+    #[test]
+    fn merge_fit_plate_results_aggregates_dna_material_and_radicals() {
+        assert!(merge_fit_plate_results(&[]).is_none());
+
+        let mut p1 = FitPlateResult {
+            text: "河林".into(),
+            script: "kaishu".into(),
+            work_size_px: 128,
+            seal_pixels_removed: 0,
+            paper_rgb: [242, 232, 210],
+            is_rubbing_inverted: false,
+            fitted_material: FittedMaterialParams::default(),
+            extracted_material_rig: MaterialRig {
+                brush_name: "maobi-langhao".into(),
+                water_load: 0.28,
+                tip_ink: 0.90,
+                belly_ink: 0.72,
+                paper_kind: "xuan_raw".into(),
+                ink_glue: "pine_soot".into(),
+            },
+            extracted_dna: resolve_master_style_dna("kaishu", Some("shoujin")),
+            mean_initial_loss: 0.35,
+            mean_final_loss: 0.14,
+            mean_final_iou: 0.85,
+            mean_final_l1: 0.02,
+            outer_evaluations: 20,
+            total_inner_iterations: 1000,
+            elapsed_ms: 400,
+            fitted_nib_angle_deg: None,
+            fitted_nib_ar: None,
+            side_brush_ratio: 0.0,
+            harvested_radicals: vec![HarvestedRadicalPrototype {
+                source_char: '河',
+                component_slot: 0,
+                structure_kind: StructureKind::LeftRight,
+                stroke_kinds: vec![StrokeKind::Dian, StrokeKind::Dian, StrokeKind::Ti],
+                strokes_norm: vec![
+                    vec![[0.2, 0.1], [0.5, 0.25]],
+                    vec![[0.15, 0.4], [0.45, 0.52]],
+                    vec![[0.2, 0.88], [0.6, 0.68]],
+                ],
+                entry_styles: vec!["lufeng".into(); 3],
+                exit_styles: vec!["chuilu".into(); 3],
+                mean_heng_tilt_deg: 12.0,
+                stroke_width_ratios: vec![0.9, 1.0, 1.1],
+                width_ratio: 1.0,
+                aspect_ratio: 2.8,
+                source_iou: 0.86,
+            }],
+            characters: Vec::new(),
+        };
+        p1.extracted_dna.stroke_metrics.heng_tilt_deg = 14.0;
+        p1.extracted_dna.structure.aspect_ratio = 1.30;
+        p1.extracted_dna.temperament.palace_tension = 0.20;
+        p1.extracted_dna.temperament.axis_slant_deg = 4.0;
+        p1.extracted_dna.brushwork.press_lift_amp = 0.70;
+        p1.extracted_dna.brushwork.default_edge = "zhefeng".into();
+
+        let mut p2 = p1.clone();
+        p2.text = "明好".into();
+        p2.mean_final_iou = 0.65;
+        p2.extracted_material_rig.brush_name = "maobi-jianhao".into();
+        p2.extracted_material_rig.water_load = 0.40;
+        p2.extracted_material_rig.tip_ink = 0.80;
+        p2.extracted_dna.stroke_metrics.heng_tilt_deg = 8.0;
+        p2.extracted_dna.structure.aspect_ratio = 1.10;
+        p2.extracted_dna.temperament.palace_tension = -0.10;
+        p2.extracted_dna.temperament.axis_slant_deg = 1.0;
+        p2.extracted_dna.brushwork.press_lift_amp = 0.50;
+        p2.extracted_dna.brushwork.default_edge = "zhongfeng".into();
+        p2.harvested_radicals = vec![HarvestedRadicalPrototype {
+            source_char: '林',
+            component_slot: 0,
+            structure_kind: StructureKind::LeftRight,
+            stroke_kinds: vec![
+                StrokeKind::Heng,
+                StrokeKind::Shu,
+                StrokeKind::Pie,
+                StrokeKind::Dian,
+            ],
+            strokes_norm: vec![
+                vec![[0.1, 0.3], [0.9, 0.22]],
+                vec![[0.5, 0.05], [0.5, 0.95]],
+                vec![[0.5, 0.3], [0.1, 0.78]],
+                vec![[0.5, 0.38], [0.85, 0.58]],
+            ],
+            entry_styles: vec!["lufeng".into(); 4],
+            exit_styles: vec!["chuilu".into(); 4],
+            mean_heng_tilt_deg: 15.0,
+            stroke_width_ratios: vec![0.9, 1.1, 1.0, 0.8],
+            width_ratio: 1.0,
+            aspect_ratio: 2.5,
+            source_iou: 0.82,
+        }];
+
+        let merged = merge_fit_plate_results(&[&p1, &p2]).expect("merged profile");
+        assert_eq!(merged.plate_count, 2);
+        assert_eq!(
+            merged.material_rig.brush_name, "maobi-langhao",
+            "higher-IoU plate should win weighted brush vote"
+        );
+        assert_eq!(
+            merged.dna.brushwork.default_edge, "zhefeng",
+            "higher-IoU plate should win weighted edge vote"
+        );
+        assert!(
+            merged.dna.stroke_metrics.heng_tilt_deg > 11.0
+                && merged.dna.stroke_metrics.heng_tilt_deg < 12.0,
+            "weighted heng_tilt_deg should lean toward higher-IoU plate, got {:.2}",
+            merged.dna.stroke_metrics.heng_tilt_deg
+        );
+        assert!(
+            merged.dna.temperament.palace_tension > 0.05
+                && merged.dna.temperament.palace_tension < 0.10,
+            "weighted palace_tension should be ~0.07, got {:.3}",
+            merged.dna.temperament.palace_tension
+        );
+        assert_eq!(
+            merged.harvested_radicals.len(),
+            2,
+            "distinct radicals from both plates should be merged"
         );
     }
 }
