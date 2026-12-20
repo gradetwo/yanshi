@@ -10,6 +10,12 @@ use crate::xuan_substrate::{
     PaperSubstrateSpec,
 };
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+
+thread_local! {
+    static BAND_PAPER_H: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+    static BAND_PAPER_V: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+}
 
 /// V6.0 传统毛笔毫性分类（决定刚度、回弹速度、蓄水容量与锋颖锐度）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1042,6 +1048,1115 @@ pub fn synthesize_qiansi_points(
     pts
 }
 
+struct StrokeBandCtx<'a> {
+    cfg: &'a BristleRasterConfig,
+    p0_x: f32,
+    p0_y: f32,
+    entry_cut_n: [f32; 2],
+    sym_wash: bool,
+    cun_ca_enabled: bool,
+    cun_ca_rough: f32,
+    cun_ca_fade: CunCaLateralFade,
+    cun_ca_fade_str: f32,
+    aged_warmth: f32,
+    is_calligraphy_mode: bool,
+    x0_rect: i32,
+    y0_rect: i32,
+    rw: usize,
+    do_post_bite: bool,
+    bite_amp: f32,
+}
+
+#[derive(Copy, Clone)]
+struct HairlineStamp {
+    hx0: i32,
+    hy0: i32,
+    hx1: i32,
+    hy1: i32,
+    cx: f32,
+    cy: f32,
+    outer_r: f32,
+    inner_r: f32,
+    h_ink: f32,
+    h_water: f32,
+    col_r: f32,
+    col_g: f32,
+    col_b: f32,
+}
+
+#[derive(Copy, Clone)]
+struct FullStamp {
+    bx0: i32,
+    by0: i32,
+    bx1: i32,
+    by1: i32,
+    cx: f32,
+    cy: f32,
+    ux_m: f32,
+    uy_m: f32,
+    vx_p: f32,
+    vy_p: f32,
+    nx_l: f32,
+    ny_l: f32,
+    inv_lat: f32,
+    tilt_proj_x: f32,
+    tilt_proj_y: f32,
+    tilt_mag: f32,
+    reject_e2: f32,
+    u_lim: f32,
+    sym_quad_a: f32,
+    can_skip_saturated: bool,
+    max_mass_cap: f32,
+    max_water_cap: f32,
+    is_chisel: bool,
+    use_squareness: bool,
+    sq_blend: f32,
+    apex_taper: f32,
+    apex_floor: f32,
+    has_asym: bool,
+    side_grad: f32,
+    has_crisp_tip: bool,
+    effective_crisp_tip: f32,
+    torsion_k: f32,
+    has_torsion: bool,
+    is_hairline: bool,
+    is_dry_zone: bool,
+    dry_edge_bite: bool,
+    water_edge_amp: f32,
+    xieyi_fray_drive: f32,
+    cur_travel: f32,
+    cun_skip_thresh: f32,
+    move_dir: [f32; 2],
+    water_load: f32,
+    eff_water_load: f32,
+    p: f32,
+    speed_split: f32,
+    dryness: f32,
+    tip_floor_base: f32,
+    belly_spread_base: f32,
+    sym_wash_soft: f32,
+    edge_limit: f32,
+    qiefeng_active: bool,
+    r_base: f32,
+    corner_chisel_active: bool,
+    corner_chisel_pos: [f32; 2],
+    corner_chisel_outer: [f32; 2],
+    r_shoulder: f32,
+    do_split: bool,
+    splay_boost: f32,
+    cent_drive: f32,
+    cent_out_sign: f32,
+    eff_tufts_f: f32,
+    tufts: usize,
+    tuft_drift: [f32; 8],
+    tuft_widths: [f32; 8],
+    split_drive: f32,
+    groove_depth: f32,
+    w_contact: f32,
+    flat_belly_smooth: bool,
+    stroke_u: f32,
+    tip_ink: f32,
+    eff_belly_ink: f32,
+    sym_ink_uniform: f32,
+    water_dil: f32,
+    eff_ink_density: f32,
+    pivot_pool_mul: f32,
+    tip_w_lo: f32,
+    belly_w_hi: f32,
+    tip_rgb: [f32; 3],
+    belly_rgb: [f32; 3],
+    warp_y_lut: [f32; 5],
+    strand_fork_mul: [f32; 8],
+    strand_wobble: [f32; 8],
+}
+
+#[derive(Copy, Clone)]
+#[allow(clippy::large_enum_variant)]
+enum PreparedStamp {
+    Hairline(HairlineStamp),
+    Full(FullStamp),
+}
+
+impl PreparedStamp {
+    #[inline]
+    fn y_bounds(&self) -> (i32, i32) {
+        match self {
+            PreparedStamp::Hairline(s) => (s.hy0, s.hy1),
+            PreparedStamp::Full(s) => (s.by0, s.by1),
+        }
+    }
+}
+
+struct BandSlices<'a> {
+    by_start: usize,
+    band_rows: usize,
+    coverage: &'a mut [f32],
+    pigment_mass: &'a mut [f32],
+    water: &'a mut [f32],
+    pigment_r: &'a mut [f32],
+    pigment_g: &'a mut [f32],
+    pigment_b: &'a mut [f32],
+    edge_barrier: Option<&'a mut [f32]>,
+}
+
+fn rasterize_stamps_band(
+    ctx: &StrokeBandCtx<'_>,
+    stamps: &[PreparedStamp],
+    mut band: BandSlices<'_>,
+) -> bool {
+    let rw = ctx.rw;
+    let band_y0 = ctx.y0_rect + band.by_start as i32;
+    let band_y1 = band_y0 + band.band_rows as i32;
+    let band_len = band.band_rows * rw;
+    let cfg = ctx.cfg;
+    let x0_rect = ctx.x0_rect;
+    let dry_crisp = cfg.dry_edge_crispness.clamp(0.0, 1.0);
+    let mut band_has_barrier = false;
+
+    BAND_PAPER_H.with(|h_cell| {
+        BAND_PAPER_V.with(|v_cell| {
+            let mut h_cache = h_cell.borrow_mut();
+            let mut v_cache = v_cell.borrow_mut();
+            if h_cache.len() < band_len {
+                h_cache.resize(band_len, -1.0);
+                v_cache.resize(band_len, -1.0);
+            }
+            let h_buf = &mut h_cache[..band_len];
+            let v_buf = &mut v_cache[..band_len];
+            h_buf.fill(-1.0);
+
+            for stamp in stamps {
+                let (sy0, sy1) = stamp.y_bounds();
+                if sy1 <= band_y0 || sy0 >= band_y1 {
+                    continue;
+                }
+                match stamp {
+                    PreparedStamp::Hairline(s) => {
+                        let y_lo = s.hy0.max(band_y0);
+                        let y_hi = s.hy1.min(band_y1);
+                        let outer_r2 = s.outer_r * s.outer_r;
+                        for py in y_lo..y_hi {
+                            let dy = py as f32 + 0.5 - s.cy;
+                            let rem2 = outer_r2 - dy * dy;
+                            if rem2 <= 0.0 {
+                                continue;
+                            }
+                            let span = rem2.sqrt();
+                            let px_lo = s.hx0.max(libm::floorf(s.cx - span - 0.5) as i32);
+                            let px_hi = s.hx1.min(libm::ceilf(s.cx + span - 0.5) as i32 + 1);
+                            let row_off = (py - band_y0) as usize * rw;
+                            for px in px_lo..px_hi {
+                                let dx = px as f32 + 0.5 - s.cx;
+                                let d2 = dx * dx + dy * dy;
+                                if d2 >= outer_r2 {
+                                    continue;
+                                }
+                                let d = d2.sqrt();
+                                let raw_cov = smoothstep(s.outer_r, s.inner_r, d);
+                                let cov = if d <= 0.72 {
+                                    raw_cov.max(0.72)
+                                } else {
+                                    raw_cov
+                                };
+                                if cov <= 1e-4 {
+                                    continue;
+                                }
+                                let idx = row_off + (px - x0_rect) as usize;
+                                let mass = cov * s.h_ink;
+                                let water = cov * s.h_water;
+                                if cov > band.coverage[idx] {
+                                    band.coverage[idx] = cov;
+                                }
+                                if water > band.water[idx] {
+                                    band.water[idx] = water;
+                                }
+                                if mass > band.pigment_mass[idx] {
+                                    band.pigment_mass[idx] = mass;
+                                    band.pigment_r[idx] = s.col_r;
+                                    band.pigment_g[idx] = s.col_g;
+                                    band.pigment_b[idx] = s.col_b;
+                                }
+                            }
+                        }
+                    }
+                    PreparedStamp::Full(s) => {
+                        let y_lo = s.by0.max(band_y0);
+                        let y_hi = s.by1.min(band_y1);
+                        let sym_wash = ctx.sym_wash;
+                        let cun_ca_enabled = ctx.cun_ca_enabled;
+                        let is_calligraphy_mode = ctx.is_calligraphy_mode;
+                        let side_grad = s.side_grad;
+                        let can_skip = s.can_skip_saturated && !band_has_barrier;
+
+                        for py in y_lo..y_hi {
+                            let dy = py as f32 + 0.5 - s.cy;
+                            let dy_u = dy * s.uy_m;
+                            let dy_v = dy * s.vy_p;
+
+                            let mut px_lo = s.bx0;
+                            let mut px_hi = s.bx1;
+                            if sym_wash && !s.use_squareness && s.sym_quad_a > 1e-12 {
+                                let b = s.ux_m * dy_u + s.vx_p * dy_v;
+                                let c = dy_u * dy_u + dy_v * dy_v - s.reject_e2;
+                                let disc = b * b - s.sym_quad_a * c;
+                                if disc <= 0.0 {
+                                    continue;
+                                }
+                                let sd = disc.sqrt();
+                                let inv_a = 1.0 / s.sym_quad_a;
+                                let dx_min = (-b - sd) * inv_a;
+                                let dx_max = (-b + sd) * inv_a;
+                                px_lo = px_lo.max(libm::floorf(s.cx + dx_min - 0.5) as i32);
+                                px_hi = px_hi.min(libm::ceilf(s.cx + dx_max - 0.5) as i32 + 1);
+                            } else {
+                                let mut dx_min = f32::NEG_INFINITY;
+                                let mut dx_max = f32::INFINITY;
+                                if s.ux_m.abs() > 1e-7 {
+                                    let inv = 1.0 / s.ux_m;
+                                    let a = (-s.u_lim - dy_u) * inv;
+                                    let b = (s.u_lim - dy_u) * inv;
+                                    dx_min = dx_min.max(a.min(b));
+                                    dx_max = dx_max.min(a.max(b));
+                                } else if dy_u.abs() >= s.u_lim {
+                                    continue;
+                                }
+                                if s.vx_p.abs() > 1e-7 {
+                                    let inv = 1.0 / s.vx_p;
+                                    let a = (-1.62 - dy_v) * inv;
+                                    let b = (1.62 - dy_v) * inv;
+                                    dx_min = dx_min.max(a.min(b));
+                                    dx_max = dx_max.min(a.max(b));
+                                } else if dy_v.abs() >= 1.62 {
+                                    continue;
+                                }
+                                if dx_min > dx_max {
+                                    continue;
+                                }
+                                if dx_min.is_finite() {
+                                    px_lo = px_lo.max(libm::floorf(s.cx + dx_min - 0.5) as i32);
+                                }
+                                if dx_max.is_finite() {
+                                    px_hi = px_hi.min(libm::ceilf(s.cx + dx_max - 0.5) as i32 + 1);
+                                }
+                            }
+                            if px_lo >= px_hi {
+                                continue;
+                            }
+
+                            let dy_n = dy * s.ny_l;
+                            let dy_tilt = dy * s.tilt_proj_y;
+                            let qie_y = if s.qiefeng_active {
+                                (py as f32 + 0.5 - ctx.p0_y) * ctx.entry_cut_n[1] + 0.12 * s.r_base
+                            } else {
+                                0.0
+                            };
+                            let chisel_y = if s.corner_chisel_active {
+                                (py as f32 + 0.5 - s.corner_chisel_pos[1])
+                                    * s.corner_chisel_outer[1]
+                            } else {
+                                0.0
+                            };
+                            let row_off = (py - band_y0) as usize * rw;
+
+                            for px in px_lo..px_hi {
+                                let idx = row_off + (px - x0_rect) as usize;
+                                if can_skip
+                                    && band.coverage[idx] >= 0.9999
+                                    && band.pigment_mass[idx] >= s.max_mass_cap
+                                    && band.water[idx] >= s.max_water_cap
+                                {
+                                    continue;
+                                }
+                                let dx = px as f32 + 0.5 - s.cx;
+                                let u_n = dx * s.ux_m + dy_u;
+                                let u2 = u_n * u_n;
+                                if u2 >= s.reject_e2 || u_n.abs() >= 1.20 {
+                                    continue;
+                                }
+                                let v_n = dx * s.vx_p + dy_v;
+                                if v_n.abs() >= 1.62 {
+                                    continue;
+                                }
+
+                                let vs = if sym_wash {
+                                    v_n
+                                } else if s.is_chisel {
+                                    let denom = if u_n < -0.15 {
+                                        (1.0 + 0.34 * (u_n + 0.15)).clamp(0.42, 1.0)
+                                    } else {
+                                        1.0 + 0.08 * u_n.max(0.0)
+                                    };
+                                    v_n / denom
+                                } else if is_calligraphy_mode {
+                                    let denom = if u_n < 0.0 {
+                                        (1.0 + s.apex_taper * u_n).clamp(s.apex_floor, 1.0)
+                                    } else {
+                                        1.0 + 0.18 * u_n
+                                    };
+                                    v_n / denom
+                                } else {
+                                    let denom = if u_n < 0.0 {
+                                        (1.0 + 0.45 * u_n).max(0.35)
+                                    } else {
+                                        1.0 + 0.15 * u_n
+                                    };
+                                    v_n / denom
+                                };
+
+                                let vs2 = vs * vs;
+                                let e2 = u2 + vs2;
+                                if e2 >= s.reject_e2 {
+                                    continue;
+                                }
+
+                                let dist = if s.use_squareness {
+                                    let e4 = u2 * u2 + vs2 * vs2;
+                                    let d2 = e2.sqrt();
+                                    let d4 = e4.sqrt().sqrt();
+                                    d2 + (d4 - d2) * s.sq_blend
+                                } else {
+                                    e2.sqrt()
+                                };
+
+                                if dist >= 1.18 {
+                                    continue;
+                                }
+
+                                let lat_n = (dx * s.nx_l + dy_n).clamp(-1.0, 1.0);
+                                let side_t = match cfg.tip_side {
+                                    TipSide::Left => ((lat_n + 1.0) * 0.5).clamp(0.0, 1.0),
+                                    TipSide::Right => ((1.0 - lat_n) * 0.5).clamp(0.0, 1.0),
+                                    TipSide::BothEdges => {
+                                        let edge_d = lat_n.abs();
+                                        (1.0 - edge_d * (0.45 + 0.55 * edge_d)).clamp(0.0, 1.0)
+                                    }
+                                    TipSide::Auto => match cfg.ink_load_direction {
+                                        InkLoadDirection::Auto => {
+                                            if s.has_asym || side_grad > 0.01 {
+                                                ((lat_n + 1.0) * 0.5).clamp(0.0, 1.0)
+                                            } else {
+                                                ((u_n + 1.0) * 0.5).clamp(0.0, 1.0)
+                                            }
+                                        }
+                                        InkLoadDirection::Left => {
+                                            ((lat_n + 1.0) * 0.5).clamp(0.0, 1.0)
+                                        }
+                                        InkLoadDirection::Right => {
+                                            ((1.0 - lat_n) * 0.5).clamp(0.0, 1.0)
+                                        }
+                                        InkLoadDirection::Tilt => {
+                                            if s.tilt_mag > 0.05 {
+                                                let proj = dx * s.tilt_proj_x + dy_tilt;
+                                                ((proj + 1.0) * 0.5).clamp(0.0, 1.0)
+                                            } else {
+                                                ((u_n + 1.0) * 0.5).clamp(0.0, 1.0)
+                                            }
+                                        }
+                                        InkLoadDirection::Top => {
+                                            ((dy * s.inv_lat + 1.0) * 0.5).clamp(0.0, 1.0)
+                                        }
+                                        InkLoadDirection::Bottom => {
+                                            ((-dy * s.inv_lat + 1.0) * 0.5).clamp(0.0, 1.0)
+                                        }
+                                    },
+                                };
+
+                                let tip_zone = if sym_wash || !s.has_crisp_tip {
+                                    0.0
+                                } else {
+                                    1.0 - smoothstep(0.18, 0.45, side_t)
+                                };
+                                let torsion_asym = lat_n * s.torsion_k;
+                                let in_edge_band = !s.is_hairline
+                                    && !sym_wash
+                                    && (dist > 0.68
+                                        || (cun_ca_enabled && dist > 0.38)
+                                        || (s.xieyi_fray_drive > 0.15 && dist > 0.72)
+                                        || (torsion_asym < -0.15 && dist > 0.58))
+                                    && (s.water_edge_amp > 1e-4
+                                        || cun_ca_enabled
+                                        || s.xieyi_fray_drive > 0.15
+                                        || torsion_asym.abs() > 0.15)
+                                    && band.coverage[idx] < 0.999;
+
+                                let (paper_h_opt, eff_dist) = if in_edge_band {
+                                    let (ph, mv) = if h_buf[idx] >= 0.0 {
+                                        (h_buf[idx], v_buf[idx])
+                                    } else {
+                                        let (h, v) = sample_paper_height_and_vein_fast(
+                                            px,
+                                            py,
+                                            &cfg.paper,
+                                            cfg.paper_seed,
+                                        );
+                                        h_buf[idx] = h;
+                                        v_buf[idx] = v;
+                                        (h, v)
+                                    };
+                                    let mut edge_noise = (ph - 0.5) * 0.18 + (mv - 0.5) * 0.14;
+                                    let tip_damp = (1.0 - 0.45 * s.effective_crisp_tip * tip_zone)
+                                        * (1.0 - 0.62 * torsion_asym.max(0.0)
+                                            + 0.85 * (-torsion_asym).max(0.0));
+                                    let mut ed = dist
+                                        + edge_noise
+                                            * s.water_edge_amp.max(0.45 * (-torsion_asym).max(0.0))
+                                            * tip_damp;
+                                    if cun_ca_enabled {
+                                        let lf = value_noise_2d(
+                                            px as f32 * 0.11,
+                                            py as f32 * 0.11,
+                                            cfg.seed ^ 0x3A2F_91D3,
+                                        );
+                                        let hf = value_noise_2d(
+                                            px as f32 * 0.38,
+                                            py as f32 * 0.38,
+                                            cfg.seed ^ 0x6C8E_9CF5,
+                                        );
+                                        edge_noise = (ph - 0.5) * 0.46
+                                            + (mv - 0.5) * 0.34
+                                            + (lf - 0.5) * 0.52
+                                            + (hf - 0.5) * 0.66;
+                                        let side_bias = 0.72 + 0.68 * side_t;
+                                        let ridge_calm = match ctx.cun_ca_fade {
+                                            CunCaLateralFade::None => 1.0,
+                                            CunCaLateralFade::Right => {
+                                                smoothstep(-0.82, 0.12, lat_n)
+                                            }
+                                            CunCaLateralFade::Left => {
+                                                smoothstep(-0.82, 0.12, -lat_n)
+                                            }
+                                            CunCaLateralFade::Both => 0.30 + 0.70 * lat_n.abs(),
+                                        };
+                                        ed += edge_noise
+                                            * (0.34 + 0.62 * ctx.cun_ca_rough)
+                                            * side_bias
+                                            * ridge_calm;
+                                    } else if s.xieyi_fray_drive > 0.15 && dist > 0.72 {
+                                        let fray_suppress = if side_grad > 0.25 {
+                                            1.0 - 0.85 * tip_zone * side_grad
+                                        } else {
+                                            1.0
+                                        };
+                                        if fray_suppress > 0.10 {
+                                            let outer_ring = smoothstep(0.72, 0.96, dist);
+                                            let along_u = s.cur_travel * 0.016;
+                                            let wisp_coord = lat_n * 3.8 + (ph - 0.5) * 1.4;
+                                            let wisp_n1 = value_noise_2d(
+                                                wisp_coord * 2.1,
+                                                along_u,
+                                                cfg.seed ^ 0x7A4D_19E3,
+                                            );
+                                            let wisp_n2 = value_noise_2d(
+                                                px as f32 * 0.22,
+                                                py as f32 * 0.22,
+                                                cfg.seed ^ 0x2F1B_8C49,
+                                            );
+                                            let wisp_jagged = (wisp_n1 - 0.46) * 0.58
+                                                + (wisp_n2 - 0.50) * 0.44
+                                                + (ph - 0.50) * 0.36;
+                                            ed += wisp_jagged
+                                                * (0.32 + 0.46 * s.xieyi_fray_drive)
+                                                * outer_ring
+                                                * fray_suppress;
+                                        }
+                                    }
+                                    (Some(ph), ed)
+                                } else if s.is_dry_zone || cun_ca_enabled {
+                                    let ph = if h_buf[idx] >= 0.0 {
+                                        h_buf[idx]
+                                    } else {
+                                        let (h, v) = sample_paper_height_and_vein_fast(
+                                            px,
+                                            py,
+                                            &cfg.paper,
+                                            cfg.paper_seed,
+                                        );
+                                        h_buf[idx] = h;
+                                        v_buf[idx] = v;
+                                        h
+                                    };
+                                    (Some(ph), dist)
+                                } else {
+                                    (None, dist)
+                                };
+                                if eff_dist >= s.edge_limit + 0.24 {
+                                    continue;
+                                }
+
+                                let cun_fade_t = if cun_ca_enabled {
+                                    match ctx.cun_ca_fade {
+                                        CunCaLateralFade::None => 0.0,
+                                        CunCaLateralFade::Right => {
+                                            ((lat_n + 1.0) * 0.5).clamp(0.0, 1.0)
+                                        }
+                                        CunCaLateralFade::Left => {
+                                            ((1.0 - lat_n) * 0.5).clamp(0.0, 1.0)
+                                        }
+                                        CunCaLateralFade::Both => lat_n.abs().clamp(0.0, 1.0),
+                                    }
+                                } else {
+                                    0.0
+                                };
+                                if s.cun_skip_thresh > 1e-3 {
+                                    let ph = paper_h_opt.unwrap_or(0.5);
+                                    let px_f = px as f32;
+                                    let py_f = py as f32;
+                                    let tang_u = px_f * s.move_dir[0] + py_f * s.move_dir[1];
+                                    let norm_v = -px_f * s.move_dir[1] + py_f * s.move_dir[0];
+                                    let (strata_n, fine_n) = match cfg.cun_ca.style {
+                                        CunCaStyle::ZheDai => (
+                                            value_noise_2d(
+                                                tang_u * 0.075,
+                                                norm_v * 0.19,
+                                                cfg.seed ^ 0x517C_C1B7,
+                                            ),
+                                            value_noise_2d(
+                                                px_f * 0.38,
+                                                py_f * 0.38,
+                                                cfg.seed ^ 0x9E37_4A11,
+                                            ),
+                                        ),
+                                        CunCaStyle::PiMa => (
+                                            value_noise_2d(
+                                                tang_u * 0.055,
+                                                norm_v * 0.28,
+                                                cfg.seed ^ 0x517C_C1B7,
+                                            ),
+                                            value_noise_2d(
+                                                px_f * 0.34,
+                                                py_f * 0.34,
+                                                cfg.seed ^ 0x9E37_4A11,
+                                            ),
+                                        ),
+                                        CunCaStyle::FuPi | CunCaStyle::None => (
+                                            value_noise_2d(
+                                                tang_u * 0.16,
+                                                norm_v * 0.24,
+                                                cfg.seed ^ 0x517C_C1B7,
+                                            ),
+                                            value_noise_2d(
+                                                px_f * 0.36,
+                                                py_f * 0.36,
+                                                cfg.seed ^ 0x9E37_4A11,
+                                            ),
+                                        ),
+                                    };
+                                    let paper_crest = ph * 0.44 + strata_n * 0.34 + fine_n * 0.22;
+                                    let eff_skip = if ctx.cun_ca_fade != CunCaLateralFade::None {
+                                        if cun_fade_t < 0.28 {
+                                            0.0
+                                        } else if cun_fade_t < 0.72 {
+                                            let mid_u = (cun_fade_t - 0.28) / 0.44;
+                                            (s.cun_skip_thresh
+                                                * (0.44 + 0.42 * mid_u)
+                                                * (0.65 + 0.35 * ctx.cun_ca_fade_str))
+                                                .clamp(0.12, 0.56)
+                                        } else {
+                                            let tail_u = (cun_fade_t - 0.72) / 0.28;
+                                            (s.cun_skip_thresh
+                                                * (0.88 + 0.78 * tail_u)
+                                                * (0.72 + 0.28 * ctx.cun_ca_fade_str))
+                                                .clamp(0.42, 0.90)
+                                        }
+                                    } else {
+                                        s.cun_skip_thresh
+                                    };
+                                    if paper_crest < eff_skip {
+                                        continue;
+                                    }
+                                }
+
+                                let base_edge_soft = if s.is_hairline {
+                                    0.22
+                                } else if sym_wash {
+                                    s.sym_wash_soft
+                                } else {
+                                    let raw_soft = if s.has_crisp_tip {
+                                        let tip_floor = s.tip_floor_base
+                                            * (1.0 - 0.56 * s.effective_crisp_tip * tip_zone);
+                                        let belly_spread = s.belly_spread_base
+                                            * (1.0 - 0.48 * s.effective_crisp_tip * tip_zone);
+                                        let root_feather_mul = if side_grad > 0.01 {
+                                            1.0 + 0.55 * side_grad * smoothstep(0.55, 0.96, side_t)
+                                        } else {
+                                            1.0
+                                        };
+                                        (tip_floor + side_t * belly_spread) * root_feather_mul
+                                    } else {
+                                        s.tip_floor_base + side_t * s.belly_spread_base
+                                    };
+                                    if s.has_torsion {
+                                        let torsion_soft_mul = (1.0 - 0.56 * torsion_asym.max(0.0)
+                                            + 0.58 * (-torsion_asym).max(0.0))
+                                        .clamp(0.32, 1.65);
+                                        (raw_soft * torsion_soft_mul).clamp(0.024, 0.62)
+                                    } else {
+                                        raw_soft.clamp(0.024, 0.62)
+                                    }
+                                };
+                                let soft_eff =
+                                    (base_edge_soft * (1.0 - 0.72 * dry_crisp)).max(0.024);
+                                let eff_limit = if s.is_hairline || sym_wash {
+                                    s.edge_limit
+                                } else {
+                                    s.edge_limit + (soft_eff - 0.10).max(0.0) * 0.48
+                                };
+                                let mut cov = if eff_dist <= eff_limit - soft_eff {
+                                    1.0
+                                } else {
+                                    let dither = (grid_hash_2d(px, py, cfg.seed ^ 0xD174_E201)
+                                        - 0.5)
+                                        * 0.014;
+                                    let lin_cov = (((eff_limit - eff_dist) / soft_eff) + dither)
+                                        .clamp(0.0, 1.0);
+                                    let raw_cov = if sym_wash {
+                                        lin_cov * lin_cov * (3.0 - 2.0 * lin_cov)
+                                    } else {
+                                        lin_cov
+                                    };
+                                    let mut out_cov = if s.dry_edge_bite {
+                                        let ph = paper_h_opt.unwrap_or(0.5);
+                                        let dry_bite = smoothstep(0.26, 0.68, ph + raw_cov * 0.45);
+                                        raw_cov * (0.35 + 0.65 * dry_bite)
+                                    } else {
+                                        raw_cov
+                                    };
+                                    if dry_crisp > 0.01 && !sym_wash {
+                                        let ph = paper_h_opt.unwrap_or_else(|| {
+                                            if h_buf[idx] >= 0.0 {
+                                                h_buf[idx]
+                                            } else {
+                                                let (h, v) = sample_paper_height_and_vein_fast(
+                                                    px,
+                                                    py,
+                                                    &cfg.paper,
+                                                    cfg.paper_seed,
+                                                );
+                                                h_buf[idx] = h;
+                                                v_buf[idx] = v;
+                                                h
+                                            }
+                                        });
+                                        let cut_lo = 0.28 + 0.26 * dry_crisp;
+                                        let cut_hi = (0.72 - 0.24 * dry_crisp).max(cut_lo + 0.06);
+                                        let crisp_mask =
+                                            smoothstep(cut_lo, cut_hi, out_cov * 0.76 + ph * 0.42);
+                                        out_cov = out_cov + (crisp_mask - out_cov) * dry_crisp;
+                                        if out_cov < 0.14 * dry_crisp {
+                                            out_cov = 0.0;
+                                        }
+                                    }
+                                    out_cov
+                                };
+                                if s.qiefeng_active {
+                                    let n_dist =
+                                        (px as f32 + 0.5 - ctx.p0_x) * ctx.entry_cut_n[0] + qie_y;
+                                    let bite_jitter =
+                                        paper_h_opt.map_or(0.0, |ph| (ph - 0.5) * 0.65);
+                                    let blade_clip = smoothstep(-0.55, 0.55, n_dist + bite_jitter);
+                                    cov *= blade_clip;
+                                }
+                                if s.corner_chisel_active {
+                                    let proj_out = (px as f32 + 0.5 - s.corner_chisel_pos[0])
+                                        * s.corner_chisel_outer[0]
+                                        + chisel_y;
+                                    let bite_jitter =
+                                        paper_h_opt.map_or(0.0, |ph| (ph - 0.5) * 0.60);
+                                    let chisel_clip = smoothstep(
+                                        s.r_shoulder + 0.62,
+                                        s.r_shoulder - 0.62,
+                                        proj_out + bite_jitter,
+                                    );
+                                    cov *= chisel_clip;
+                                }
+                                if cov <= 1e-4 {
+                                    continue;
+                                }
+
+                                if s.do_split {
+                                    let xieyi_splay_active =
+                                        !cun_ca_enabled && s.splay_boost >= 0.25;
+                                    let xieyi_warp = if (!is_calligraphy_mode && !cun_ca_enabled)
+                                        || xieyi_splay_active
+                                    {
+                                        let interior_fade =
+                                            1.0 - smoothstep(0.65, 0.96, lat_n.abs());
+                                        let cent_att = (1.0 - 0.5 * s.cent_drive).clamp(0.45, 1.0);
+                                        let wx = lat_n * 1.45;
+                                        let wix = libm::floorf(wx) as i32;
+                                        let wfx = wx - wix as f32;
+                                        let wux = wfx * wfx * (3.0 - 2.0 * wfx);
+                                        let wk = (wix + 2).clamp(0, 3) as usize;
+                                        let wn = s.warp_y_lut[wk]
+                                            + (s.warp_y_lut[wk + 1] - s.warp_y_lut[wk]) * wux;
+                                        (wn - 0.5) * 0.52 * interior_fade * cent_att
+                                    } else {
+                                        0.0
+                                    };
+                                    let tuft_coord =
+                                        (((lat_n + xieyi_warp) + 1.0) * 0.5 * s.eff_tufts_f)
+                                            .clamp(0.0, s.eff_tufts_f - 0.001);
+                                    let tuft_idx = tuft_coord as usize;
+                                    let drift = if s.tufts > 1 {
+                                        s.tuft_drift[tuft_idx]
+                                    } else {
+                                        0.0
+                                    };
+                                    let base_tw = if s.tufts > 1 {
+                                        s.tuft_widths[tuft_idx]
+                                    } else {
+                                        0.54
+                                    };
+                                    let eff_tw =
+                                        (base_tw * (1.0 - 0.42 * s.split_drive)).clamp(0.14, 0.76);
+                                    let local_f =
+                                        ((tuft_coord - tuft_idx as f32 - 0.5 + drift).abs() * 2.0)
+                                            .min(1.0);
+                                    let groove_mask = smoothstep(
+                                        eff_tw + 0.12,
+                                        (eff_tw - 0.12).max(0.0),
+                                        local_f,
+                                    );
+
+                                    let paper_mask = if s.is_dry_zone {
+                                        let paper_h = paper_h_opt.unwrap_or_else(|| {
+                                            if h_buf[idx] >= 0.0 {
+                                                h_buf[idx]
+                                            } else {
+                                                let (h, v) = sample_paper_height_and_vein_fast(
+                                                    px,
+                                                    py,
+                                                    &cfg.paper,
+                                                    cfg.paper_seed,
+                                                );
+                                                h_buf[idx] = h;
+                                                v_buf[idx] = v;
+                                                h
+                                            }
+                                        });
+                                        dry_brush_grazing_mask_with_speed(
+                                            s.water_load,
+                                            s.p,
+                                            s.speed_split,
+                                            paper_h,
+                                            cfg.paper.roughness_amp,
+                                        )
+                                    } else {
+                                        1.0
+                                    };
+                                    let paper_cut = if s.is_dry_zone {
+                                        smoothstep(0.16, 0.70, paper_mask)
+                                    } else {
+                                        1.0
+                                    };
+                                    let strand_coh =
+                                        if s.is_dry_zone && s.dryness > 0.25 && !sym_wash {
+                                            let ti = tuft_idx.min(7);
+                                            let track_phase = lat_n * (s.eff_tufts_f * 0.96)
+                                                + s.strand_wobble[ti];
+                                            let f = (track_phase * 0.5).fract().abs();
+                                            let tri = 1.0 - (2.0 * f - 1.0).abs();
+                                            let track = tri * tri * (3.0 - 2.0 * tri);
+                                            (0.64 + 0.36 * track) * s.strand_fork_mul[ti]
+                                        } else {
+                                            1.0
+                                        };
+                                    let strand = if xieyi_splay_active {
+                                        (0.22 + 0.78 * groove_mask)
+                                            * (0.76 + 0.24 * paper_cut)
+                                            * strand_coh
+                                    } else if is_calligraphy_mode
+                                        && s.is_dry_zone
+                                        && !cun_ca_enabled
+                                    {
+                                        (0.38 + 0.62 * groove_mask)
+                                            * (0.35 + 0.65 * paper_cut)
+                                            * strand_coh
+                                    } else if !is_calligraphy_mode
+                                        && !cun_ca_enabled
+                                        && s.cent_drive <= 0.12
+                                    {
+                                        let dry_core_floor =
+                                            if s.splay_boost < 0.05 { 0.68 } else { 0.38 };
+                                        let core_keep = (1.0 - smoothstep(0.18, 0.78, lat_n.abs()))
+                                            * (dry_core_floor
+                                                + (1.0 - dry_core_floor)
+                                                    * smoothstep(0.14, 0.42, s.water_load))
+                                            * (1.0 - s.splay_boost * 2.2).clamp(0.0, 1.0);
+                                        let raw_s = (0.46 + 0.54 * groove_mask)
+                                            * (0.42 + 0.58 * paper_cut)
+                                            * strand_coh;
+                                        (raw_s + (1.0 - raw_s) * core_keep * 0.88).clamp(0.0, 1.0)
+                                    } else {
+                                        groove_mask * (0.70 + 0.30 * paper_cut) * strand_coh
+                                    };
+                                    let eff_groove_depth = if s.cent_drive > 0.12 {
+                                        let out_coord = lat_n * s.cent_out_sign;
+                                        if out_coord < -0.15 {
+                                            s.groove_depth * 0.08
+                                        } else {
+                                            let outer_t = smoothstep(-0.15, 0.72, out_coord);
+                                            let cent_g = (0.35 + 0.65 * outer_t) * s.cent_drive;
+                                            s.groove_depth.max(cent_g) * (0.20 + 0.80 * outer_t)
+                                        }
+                                    } else {
+                                        s.groove_depth
+                                    };
+                                    let kept =
+                                        (1.0 - eff_groove_depth * (1.0 - strand)).clamp(0.0, 1.0);
+                                    let cut_thresh = if s.w_contact < 4.2 { 0.24 } else { 0.36 };
+                                    let sharp_kept = if eff_groove_depth > 0.34 {
+                                        if xieyi_splay_active {
+                                            smoothstep(
+                                                cut_thresh - 0.12,
+                                                (cut_thresh + 0.16).min(0.95),
+                                                kept,
+                                            )
+                                        } else if kept < cut_thresh {
+                                            0.0
+                                        } else if s.is_dry_zone
+                                            && !sym_wash
+                                            && !cun_ca_enabled
+                                            && is_calligraphy_mode
+                                        {
+                                            let hi = smoothstep(
+                                                cut_thresh,
+                                                (cut_thresh + 0.24).min(0.95),
+                                                kept,
+                                            );
+                                            (kept + (1.0 - kept) * hi * 0.78).clamp(0.0, 1.0)
+                                        } else {
+                                            kept
+                                        }
+                                    } else {
+                                        kept
+                                    };
+                                    cov *= sharp_kept;
+                                    if cov <= 1e-4 {
+                                        continue;
+                                    }
+                                }
+
+                                let wide_wet_core = side_grad <= 0.01
+                                    && ((s.flat_belly_smooth && dist < 0.78)
+                                        || (is_calligraphy_mode
+                                            && s.water_load > 0.62
+                                            && !sym_wash
+                                            && !s.is_dry_zone
+                                            && dist < 0.78)
+                                        || (s.r_base > 18.0
+                                            && s.water_load > 0.62
+                                            && !sym_wash
+                                            && dist < 0.74));
+                                if is_calligraphy_mode
+                                    && wide_wet_core
+                                    && s.r_base > 10.0
+                                    && !s.do_split
+                                {
+                                    cov = cov.max(smoothstep(0.84, 0.56, dist));
+                                }
+                                let lateral_base = if wide_wet_core {
+                                    0.50 + (side_t - 0.50) * 0.10
+                                } else if side_grad > 0.01 {
+                                    side_t * (0.68 + 0.32 * side_t)
+                                } else {
+                                    side_t * side_t * (3.0 - 2.0 * side_t)
+                                };
+                                let lateral_mix = if let Some(ph) = paper_h_opt {
+                                    let j_amp = if wide_wet_core {
+                                        0.012
+                                    } else if side_grad > 0.01 {
+                                        0.035
+                                    } else {
+                                        0.08
+                                    };
+                                    (lateral_base + (ph - 0.5) * j_amp).clamp(0.0, 1.0)
+                                } else {
+                                    lateral_base
+                                };
+                                let color_mix =
+                                    (lateral_mix * 0.72 + s.stroke_u * 0.28).clamp(0.0, 1.0);
+                                let ink_grad = if sym_wash {
+                                    s.sym_ink_uniform
+                                } else if side_grad > 0.01 {
+                                    let tip_boost =
+                                        (s.tip_ink * (1.0 + 0.24 * side_grad)).min(1.15);
+                                    let tip_dil_restore = 1.0
+                                        + ((1.0 / s.water_dil.max(0.24)) - 1.0)
+                                            * side_grad
+                                            * (1.0 - smoothstep(0.0, 0.85, side_t))
+                                            * 0.72;
+                                    let min_ratio = cfg.side_ink_min_ratio.clamp(0.0, 0.85);
+                                    let root_target = s
+                                        .eff_belly_ink
+                                        .min(s.tip_ink * (1.0 - 0.90 * side_grad).max(min_ratio));
+                                    let root_ink = s.eff_belly_ink
+                                        + (root_target - s.eff_belly_ink) * side_grad;
+                                    ((tip_boost + (root_ink - tip_boost) * lateral_mix)
+                                        * tip_dil_restore)
+                                        .clamp(0.02, 1.45)
+                                } else {
+                                    s.tip_ink + (s.eff_belly_ink - s.tip_ink) * lateral_mix
+                                };
+                                let (col_r, col_g, col_b) = if let Some(root_rgb) = cfg.root_color {
+                                    if color_mix <= 0.5 {
+                                        let t = color_mix * 2.0;
+                                        (
+                                            s.tip_rgb[0] + (s.belly_rgb[0] - s.tip_rgb[0]) * t,
+                                            s.tip_rgb[1] + (s.belly_rgb[1] - s.tip_rgb[1]) * t,
+                                            s.tip_rgb[2] + (s.belly_rgb[2] - s.tip_rgb[2]) * t,
+                                        )
+                                    } else {
+                                        let t = (color_mix - 0.5) * 2.0;
+                                        (
+                                            s.belly_rgb[0] + (root_rgb[0] - s.belly_rgb[0]) * t,
+                                            s.belly_rgb[1] + (root_rgb[1] - s.belly_rgb[1]) * t,
+                                            s.belly_rgb[2] + (root_rgb[2] - s.belly_rgb[2]) * t,
+                                        )
+                                    }
+                                } else {
+                                    (
+                                        s.tip_rgb[0] + (s.belly_rgb[0] - s.tip_rgb[0]) * color_mix,
+                                        s.tip_rgb[1] + (s.belly_rgb[1] - s.tip_rgb[1]) * color_mix,
+                                        s.tip_rgb[2] + (s.belly_rgb[2] - s.tip_rgb[2]) * color_mix,
+                                    )
+                                };
+
+                                let mut cun_ridge_boost = 1.0f32;
+                                if cun_ca_enabled && ctx.cun_ca_fade != CunCaLateralFade::None {
+                                    if cun_fade_t < 0.28 {
+                                        let c0 = cov.max(0.0);
+                                        let c_sqrt = c0.sqrt();
+                                        let c_pow = c_sqrt.sqrt() * (0.72 + 0.28 * c_sqrt);
+                                        cov = (c_pow * 1.12).clamp(0.0, 1.0);
+                                        cun_ridge_boost = 1.75;
+                                    } else {
+                                        let u = ((cun_fade_t - 0.24) / 0.76).clamp(0.0, 1.0);
+                                        let om = 1.0 - u;
+                                        let gentle_slope = om * om.sqrt().sqrt();
+                                        let dry_floor = 0.14 * (1.0 - 0.70 * u);
+                                        let env =
+                                            (gentle_slope * 0.84 + dry_floor).clamp(0.04, 1.0);
+                                        let tail_drop = 1.0
+                                            - smoothstep(0.56, 0.96, cun_fade_t)
+                                                * (0.48 + 0.36 * ctx.cun_ca_fade_str);
+                                        let weight = ((1.0 - ctx.cun_ca_fade_str)
+                                            + ctx.cun_ca_fade_str * env)
+                                            * tail_drop;
+                                        cov *= weight.clamp(0.04, 1.0);
+                                        if cun_fade_t < 0.68 {
+                                            cun_ridge_boost = 1.08;
+                                        }
+                                    }
+                                }
+                                let torsion_ridge_mul = 1.0 + 0.16 * torsion_asym.max(0.0);
+                                let mass = cov
+                                    * ink_grad
+                                    * s.eff_ink_density
+                                    * torsion_ridge_mul
+                                    * s.pivot_pool_mul
+                                    * cun_ridge_boost;
+                                let (col_r, col_g, col_b) = if ctx.aged_warmth > 1e-4 {
+                                    let light_w =
+                                        (1.0 - (mass * 0.85).clamp(0.0, 0.72)) * ctx.aged_warmth;
+                                    (
+                                        (col_r + 0.28 * light_w).clamp(0.0, 1.0),
+                                        (col_g + 0.10 * light_w).clamp(0.0, 1.0),
+                                        (col_b - 0.11 * light_w).clamp(0.0, 1.0),
+                                    )
+                                } else {
+                                    (col_r, col_g, col_b)
+                                };
+                                let water_side = s.tip_w_lo + (s.belly_w_hi - s.tip_w_lo) * side_t;
+                                let water_cov = if cov < 0.999 && s.water_load > 0.30 {
+                                    let wet_t = ((s.water_load - 0.30) / 0.55).clamp(0.0, 1.0);
+                                    cov + (cov.sqrt() - cov) * (0.65 * wet_t)
+                                } else {
+                                    cov
+                                };
+                                let water = water_cov * s.eff_water_load * water_side;
+                                if cov > band.coverage[idx] {
+                                    band.coverage[idx] = cov;
+                                }
+                                if water > band.water[idx] {
+                                    band.water[idx] = water;
+                                }
+                                if mass > band.pigment_mass[idx] {
+                                    band.pigment_mass[idx] = mass;
+                                    band.pigment_r[idx] = col_r;
+                                    band.pigment_g[idx] = col_g;
+                                    band.pigment_b[idx] = col_b;
+                                }
+                                let barrier_outer = if side_grad > 0.01 { 0.82 } else { 0.70 };
+                                let barrier_clear = if side_grad > 0.01 { 0.80 } else { 0.60 };
+                                let lateral_tip_only = side_grad <= 0.01 || side_t < 0.20;
+                                if s.effective_crisp_tip > 0.01
+                                    && tip_zone > 0.01
+                                    && lateral_tip_only
+                                    && dist > barrier_outer
+                                {
+                                    let barrier = (s.effective_crisp_tip
+                                        * (0.86 + 0.12 * (1.0 - side_t))
+                                        * tip_zone)
+                                        .clamp(0.0, 0.98);
+                                    if barrier > 1e-4 {
+                                        if let Some(eb) = band.edge_barrier.as_deref_mut() {
+                                            if barrier > eb[idx] {
+                                                eb[idx] = barrier;
+                                                band_has_barrier = true;
+                                            }
+                                        }
+                                    }
+                                } else if band_has_barrier && cov >= 0.92 && dist < barrier_clear {
+                                    if let Some(eb) = band.edge_barrier.as_deref_mut() {
+                                        eb[idx] = 0.0;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if ctx.do_post_bite {
+                let bite_amp = ctx.bite_amp;
+                let trim_halo = cfg.trim_wet_merge_halo;
+                for local_y in 0..band.band_rows {
+                    let py = band_y0 + local_y as i32;
+                    let row = local_y * rw;
+                    for bx in 0..rw {
+                        let idx = row + bx;
+                        let cov = band.coverage[idx];
+                        if cov > 1e-4 && cov < 0.92 {
+                            let ph = if h_buf[idx] >= 0.0 {
+                                h_buf[idx]
+                            } else {
+                                sample_paper_height_fast(
+                                    x0_rect + bx as i32,
+                                    py,
+                                    &cfg.paper,
+                                    cfg.paper_seed,
+                                )
+                            };
+                            if trim_halo && cov < 0.14 && ph < 0.56 {
+                                band.coverage[idx] = 0.0;
+                                band.pigment_mass[idx] = 0.0;
+                                band.water[idx] = 0.0;
+                                continue;
+                            }
+                            let mod_f =
+                                (1.0 + (ph - 0.5) * bite_amp * (1.0 - cov * 0.6)).clamp(0.70, 1.22);
+                            band.pigment_mass[idx] *= mod_f;
+                        }
+                    }
+                }
+            }
+        });
+    });
+
+    band_has_barrier
+}
+
 pub fn rasterize_stroke_buffer(
     raw_points: &[StrokeSamplePoint],
     cfg: &BristleRasterConfig,
@@ -1381,6 +2496,11 @@ pub fn rasterize_stroke_buffer(
         inc_count >= 1
     };
 
+    let mut prepared_stamps: Vec<PreparedStamp> =
+        Vec::with_capacity(points.len().saturating_mul(8));
+    let mut any_crisp_tip = false;
+    let buf_rect = buf.rect;
+
     let stamp_step = |pt: StrokeSamplePoint,
                       move_dir: [f32; 2],
                       prev_seg_dir: [f32; 2],
@@ -1391,7 +2511,8 @@ pub fn rasterize_stroke_buffer(
                       signed_turn: f32,
                       st: &mut BristleState,
                       res: &mut BrushReservoirState,
-                      out: &mut StrokeDepositBuffer| {
+                      stamps: &mut Vec<PreparedStamp>,
+                      any_crisp: &mut bool| {
         let p = pt.pressure.clamp(0.04, 1.0);
         let dwell = pt.effective_dwell().clamp(0.0, 1.25);
         let dwell_ms_extra = pt
@@ -1959,10 +3080,10 @@ pub fn rasterize_stroke_buffer(
         };
 
         let max_ext = (r_major.max(r_perp).max(wl_px.max(wr_px)) + 3.8).ceil() as i32;
-        let bx0 = (libm::floorf(cx) as i32 - max_ext).max(out.rect.x0);
-        let by0 = (libm::floorf(cy) as i32 - max_ext).max(out.rect.y0);
-        let bx1 = (libm::ceilf(cx) as i32 + max_ext).min(out.rect.x1);
-        let by1 = (libm::ceilf(cy) as i32 + max_ext).min(out.rect.y1);
+        let bx0 = (libm::floorf(cx) as i32 - max_ext).max(buf_rect.x0);
+        let by0 = (libm::floorf(cy) as i32 - max_ext).max(buf_rect.y0);
+        let bx1 = (libm::ceilf(cx) as i32 + max_ext).min(buf_rect.x1);
+        let by1 = (libm::ceilf(cy) as i32 + max_ext).min(buf_rect.y1);
         if bx0 >= bx1 || by0 >= by1 {
             return;
         }
@@ -2006,7 +3127,7 @@ pub fn rasterize_stroke_buffer(
         }
 
         let inv_lat = 1.0 / w_contact.max(0.55);
-        let rw = out.rect.width();
+
         let inv_major = 1.0 / r_major.max(0.5);
         let inv_perp = 1.0 / r_perp.max(0.5);
         let feather = match cfg.edge_mode {
@@ -2131,53 +3252,26 @@ pub fn rasterize_stroke_buffer(
         if is_hairline && !has_asym && !is_chisel {
             let r_hair = w_contact.max(0.62);
             let h_ext = (r_hair + 1.5).ceil() as i32;
-            let hx0 = (libm::floorf(cx) as i32 - h_ext).max(out.rect.x0);
-            let hy0 = (libm::floorf(cy) as i32 - h_ext).max(out.rect.y0);
-            let hx1 = (libm::ceilf(cx) as i32 + h_ext).min(out.rect.x1);
-            let hy1 = (libm::ceilf(cy) as i32 + h_ext).min(out.rect.y1);
-            let h_ink = tip_ink.max(eff_belly_ink) * eff_ink_density;
-            let h_water = eff_water_load * 0.55;
-            let col_r = tip_rgb[0];
-            let col_g = tip_rgb[1];
-            let col_b = tip_rgb[2];
-            let outer_r = r_hair + 0.62;
-            let inner_r = (r_hair - 0.42).max(0.0);
-            for py in hy0..hy1 {
-                let dy = py as f32 + 0.5 - cy;
-                let row_off = (py - out.rect.y0) as usize * rw;
-                for px in hx0..hx1 {
-                    let dx = px as f32 + 0.5 - cx;
-                    let d2 = dx * dx + dy * dy;
-                    if d2 >= outer_r * outer_r {
-                        continue;
-                    }
-                    let d = d2.sqrt();
-                    let raw_cov = smoothstep(outer_r, inner_r, d);
-                    // 中心线亚像素覆盖保底：防止 1.3px 游丝斜穿像素缝隙时断墨
-                    let cov = if d <= 0.72 {
-                        raw_cov.max(0.72)
-                    } else {
-                        raw_cov
-                    };
-                    if cov <= 1e-4 {
-                        continue;
-                    }
-                    let idx = row_off + (px - out.rect.x0) as usize;
-                    let mass = cov * h_ink;
-                    let water = cov * h_water;
-                    if cov > out.coverage[idx] {
-                        out.coverage[idx] = cov;
-                    }
-                    if water > out.water[idx] {
-                        out.water[idx] = water;
-                    }
-                    if mass > out.pigment_mass[idx] {
-                        out.pigment_mass[idx] = mass;
-                        out.pigment_r[idx] = col_r;
-                        out.pigment_g[idx] = col_g;
-                        out.pigment_b[idx] = col_b;
-                    }
-                }
+            let hx0 = (libm::floorf(cx) as i32 - h_ext).max(buf_rect.x0);
+            let hy0 = (libm::floorf(cy) as i32 - h_ext).max(buf_rect.y0);
+            let hx1 = (libm::ceilf(cx) as i32 + h_ext).min(buf_rect.x1);
+            let hy1 = (libm::ceilf(cy) as i32 + h_ext).min(buf_rect.y1);
+            if hx0 < hx1 && hy0 < hy1 {
+                stamps.push(PreparedStamp::Hairline(HairlineStamp {
+                    hx0,
+                    hy0,
+                    hx1,
+                    hy1,
+                    cx,
+                    cy,
+                    outer_r: r_hair + 0.62,
+                    inner_r: (r_hair - 0.42).max(0.0),
+                    h_ink: tip_ink.max(eff_belly_ink) * eff_ink_density,
+                    h_water: eff_water_load * 0.55,
+                    col_r: tip_rgb[0],
+                    col_g: tip_rgb[1],
+                    col_b: tip_rgb[2],
+                }));
             }
             return;
         }
@@ -2351,8 +3445,6 @@ pub fn rasterize_stroke_buffer(
         let vy_p = vy * inv_perp;
         let nx_l = nx_m * inv_lat;
         let ny_l = ny_m * inv_lat;
-        let x0_rect = out.rect.x0;
-        // V6.5 热循环不变量外提：消除逐像素 smoothstep / 除法 / 重复常量运算
         let reject_e2 = if use_squareness { 1.44 } else { max_e2_reject };
         let torsion_k = if !sym_wash && !is_hairline && torsion_abs > 0.10 {
             let t_sign = if st.tip_torsion >= 0.0 {
@@ -2376,678 +3468,161 @@ pub fn rasterize_stroke_buffer(
         let sym_wash_soft = (0.38 + 0.14 * w_soft_curve).clamp(0.35, 0.54);
         let has_crisp_tip = eff_crisp_v12 > 0.01;
         let effective_crisp_tip = eff_crisp_v12;
+        if has_crisp_tip {
+            *any_crisp = true;
+        }
         let dry_edge_bite = water_load < 0.28 && !is_hairline;
         let corner_chisel_active = st.corner_chisel > 0.18;
         let r_shoulder = r_minor * 1.06;
         let apex_taper = 0.72 + 0.20 * chufeng_elong;
         let apex_floor = (0.14 - 0.06 * chufeng_elong).max(0.08);
         let sq_blend = squareness * 0.80;
-
-        for py in by0..by1 {
-            let dy = py as f32 + 0.5 - cy;
-            let dy_u = dy * uy_m;
-            let dy_v = dy * vy_p;
-            let dy_n = dy * ny_l;
-            let dy_tilt = dy * tilt_proj_y;
-            let qie_y = if qiefeng_active {
-                (py as f32 + 0.5 - p0.y) * entry_cut_n[1] + 0.12 * r_base
-            } else {
-                0.0
-            };
-            let chisel_y = if corner_chisel_active {
-                (py as f32 + 0.5 - st.corner_chisel_pos[1]) * st.corner_chisel_outer[1]
-            } else {
-                0.0
-            };
-            let row_off = (py - out.rect.y0) as usize * rw;
-            for px in bx0..bx1 {
-                let idx = row_off + (px - x0_rect) as usize;
-                if can_skip_saturated
-                    && out.coverage[idx] >= 0.9999
-                    && out.pigment_mass[idx] >= max_mass_cap
-                    && out.water[idx] >= max_water_cap
-                {
-                    continue;
-                }
-                let dx = px as f32 + 0.5 - cx;
-                let u_n = dx * ux_m + dy_u;
-                let u2 = u_n * u_n;
-                if u2 >= reject_e2 || u_n.abs() >= 1.20 {
-                    continue;
-                }
-                let v_n = dx * vx_p + dy_v;
-                if v_n.abs() >= 1.62 {
-                    continue;
-                }
-
-                // V11.0 聚锋水滴/斜切扁锋多边形截面（借鉴 Wong & Ip / MAI Painting Brush 水滴足迹与传统毛笔切锋几何）：
-                // 前端保持锐利聚锋尖角，侧边呈微弧刃面，仅笔腹圆润，根除起收顿笔的蒜头圆球感
-                let vs = if sym_wash {
-                    v_n
-                } else if is_chisel {
-                    let denom = if u_n < -0.15 {
-                        (1.0 + 0.34 * (u_n + 0.15)).clamp(0.42, 1.0)
-                    } else {
-                        1.0 + 0.08 * u_n.max(0.0)
-                    };
-                    v_n / denom
-                } else if is_calligraphy_mode {
-                    let denom = if u_n < 0.0 {
-                        (1.0 + apex_taper * u_n).clamp(apex_floor, 1.0)
-                    } else {
-                        1.0 + 0.18 * u_n
-                    };
-                    v_n / denom
-                } else {
-                    let denom = if u_n < 0.0 {
-                        (1.0 + 0.45 * u_n).max(0.35)
-                    } else {
-                        1.0 + 0.15 * u_n
-                    };
-                    v_n / denom
-                };
-
-                let vs2 = vs * vs;
-                let e2 = u2 + vs2;
-                if e2 >= reject_e2 {
-                    continue;
-                }
-
-                let dist = if use_squareness {
-                    let e4 = u2 * u2 + vs2 * vs2;
-                    let d2 = e2.sqrt();
-                    let d4 = e4.sqrt().sqrt();
-                    d2 + (d4 - d2) * sq_blend
-                } else {
-                    e2.sqrt()
-                };
-
-                if dist >= 1.18 {
-                    continue;
-                }
-
-                let lat_n = (dx * nx_l + dy_n).clamp(-1.0, 1.0);
-                let side_t = match cfg.tip_side {
-                    TipSide::Left => ((lat_n + 1.0) * 0.5).clamp(0.0, 1.0),
-                    TipSide::Right => ((1.0 - lat_n) * 0.5).clamp(0.0, 1.0),
-                    TipSide::BothEdges => {
-                        let edge_d = lat_n.abs();
-                        // 无 sqrt 快速幂近似（拟合 1 - x^1.5 误差 < 0.02），避免逐像素开方开销
-                        (1.0 - edge_d * (0.45 + 0.55 * edge_d)).clamp(0.0, 1.0)
-                    }
-                    TipSide::Auto => match cfg.ink_load_direction {
-                        InkLoadDirection::Auto => {
-                            if has_asym || side_grad > 0.01 {
-                                ((lat_n + 1.0) * 0.5).clamp(0.0, 1.0)
-                            } else {
-                                ((u_n + 1.0) * 0.5).clamp(0.0, 1.0)
-                            }
-                        }
-                        InkLoadDirection::Left => ((lat_n + 1.0) * 0.5).clamp(0.0, 1.0),
-                        InkLoadDirection::Right => ((1.0 - lat_n) * 0.5).clamp(0.0, 1.0),
-                        InkLoadDirection::Tilt => {
-                            if tilt_mag > 0.05 {
-                                let proj = dx * tilt_proj_x + dy_tilt;
-                                ((proj + 1.0) * 0.5).clamp(0.0, 1.0)
-                            } else {
-                                ((u_n + 1.0) * 0.5).clamp(0.0, 1.0)
-                            }
-                        }
-                        InkLoadDirection::Top => ((dy * inv_lat + 1.0) * 0.5).clamp(0.0, 1.0),
-                        InkLoadDirection::Bottom => ((-dy * inv_lat + 1.0) * 0.5).clamp(0.0, 1.0),
-                    },
-                };
-
-                let tip_zone = if sym_wash || !has_crisp_tip {
-                    0.0
-                } else {
-                    1.0 - smoothstep(0.18, 0.45, side_t)
-                };
-                // V5.0 P1-1：翻锋/绞锋动态立体墨脊与不对称压偏（不变量已外提至 stamp 级）
-                let torsion_asym = lat_n * torsion_k;
-                // V4.5 & V4.9（性能优化）：外缘带 / 枯笔 / 皴擦复用单次 paper_h_opt，深内芯零采样开销
-                let in_edge_band = !is_hairline
-                    && !sym_wash
-                    && (dist > 0.68
-                        || (cun_ca_enabled && dist > 0.38)
-                        || (xieyi_fray_drive > 0.15 && dist > 0.72)
-                        || (torsion_asym < -0.15 && dist > 0.58))
-                    && (water_edge_amp > 1e-4
-                        || cun_ca_enabled
-                        || xieyi_fray_drive > 0.15
-                        || torsion_asym.abs() > 0.15)
-                    && out.coverage[idx] < 0.999;
-                let (paper_h_opt, eff_dist) = if in_edge_band {
-                    let (ph, mv) =
-                        sample_paper_height_and_vein_fast(px, py, &cfg.paper, cfg.paper_seed);
-                    let mut edge_noise = (ph - 0.5) * 0.18 + (mv - 0.5) * 0.14;
-                    let tip_damp = (1.0 - 0.45 * effective_crisp_tip * tip_zone)
-                        * (1.0 - 0.62 * torsion_asym.max(0.0) + 0.85 * (-torsion_asym).max(0.0));
-                    let mut ed = dist
-                        + edge_noise
-                            * water_edge_amp.max(0.45 * (-torsion_asym).max(0.0))
-                            * tip_damp;
-                    if cun_ca_enabled {
-                        // V12.0 P0-2：生宣高低频纸齿不规则锯齿咬边（彻底打破圆润胶囊轮廓）
-                        let lf = value_noise_2d(
-                            px as f32 * 0.11,
-                            py as f32 * 0.11,
-                            cfg.seed ^ 0x3A2F_91D3,
-                        );
-                        let hf = value_noise_2d(
-                            px as f32 * 0.38,
-                            py as f32 * 0.38,
-                            cfg.seed ^ 0x6C8E_9CF5,
-                        );
-                        edge_noise = (ph - 0.5) * 0.46
-                            + (mv - 0.5) * 0.34
-                            + (lf - 0.5) * 0.52
-                            + (hf - 0.5) * 0.66;
-                        let side_bias = 0.72 + 0.68 * side_t;
-                        let ridge_calm = match cun_ca_fade {
-                            CunCaLateralFade::None => 1.0,
-                            CunCaLateralFade::Right => smoothstep(-0.82, 0.12, lat_n),
-                            CunCaLateralFade::Left => smoothstep(-0.82, 0.12, -lat_n),
-                            CunCaLateralFade::Both => 0.30 + 0.70 * lat_n.abs(),
-                        };
-                        ed += edge_noise * (0.34 + 0.62 * cun_ca_rough) * side_bias * ridge_calm;
-                    } else if xieyi_fray_drive > 0.15 && dist > 0.72 {
-                        // V12.0 P0-3：大笔写意泼墨外缘散锋撕裂（外侧 15–22% 分裂为 3–6 根自然拉丝毛刺，保留锋侧利落）
-                        let fray_suppress = if side_grad > 0.25 {
-                            1.0 - 0.85 * tip_zone * side_grad
-                        } else {
-                            1.0
-                        };
-                        if fray_suppress > 0.10 {
-                            let outer_ring = smoothstep(0.72, 0.96, dist);
-                            let along_u = cur_travel * 0.016;
-                            let wisp_coord = lat_n * 3.8 + (ph - 0.5) * 1.4;
-                            let wisp_n1 =
-                                value_noise_2d(wisp_coord * 2.1, along_u, cfg.seed ^ 0x7A4D_19E3);
-                            let wisp_n2 = value_noise_2d(
-                                px as f32 * 0.22,
-                                py as f32 * 0.22,
-                                cfg.seed ^ 0x2F1B_8C49,
-                            );
-                            let wisp_jagged = (wisp_n1 - 0.46) * 0.58
-                                + (wisp_n2 - 0.50) * 0.44
-                                + (ph - 0.50) * 0.36;
-                            ed += wisp_jagged
-                                * (0.32 + 0.46 * xieyi_fray_drive)
-                                * outer_ring
-                                * fray_suppress;
-                        }
-                    }
-                    (Some(ph), ed)
-                } else if is_dry_zone || cun_ca_enabled {
-                    (
-                        Some(sample_paper_height_fast(px, py, &cfg.paper, cfg.paper_seed)),
-                        dist,
-                    )
-                } else {
-                    (None, dist)
-                };
-                if eff_dist >= edge_limit + 0.24 {
-                    continue;
-                }
-
-                // V5.0 P1-4：皴擦横向由实入虚渐变因子（0.0 = 刀脊实墨侧，1.0 = 枯笔渐隐侧）
-                let cun_fade_t = if cun_ca_enabled {
-                    match cun_ca_fade {
-                        CunCaLateralFade::None => 0.0,
-                        CunCaLateralFade::Right => ((lat_n + 1.0) * 0.5).clamp(0.0, 1.0),
-                        CunCaLateralFade::Left => ((1.0 - lat_n) * 0.5).clamp(0.0, 1.0),
-                        CunCaLateralFade::Both => lat_n.abs().clamp(0.0, 1.0),
-                    }
-                } else {
-                    0.0
-                };
-                // V12.0 P0-2：多频宣纸凹凸肌理随机跳墨（折带皴横擦石脉/披麻皴纤维长丝/斧劈皴块面碎裂，零平行斑马纹）
-                if cun_skip_thresh > 1e-3 {
-                    let ph = paper_h_opt.unwrap_or(0.5);
-                    let px_f = px as f32;
-                    let py_f = py as f32;
-                    let tang_u = px_f * move_dir[0] + py_f * move_dir[1];
-                    let norm_v = -px_f * move_dir[1] + py_f * move_dir[0];
-                    let (strata_n, fine_n) = match cfg.cun_ca.style {
-                        CunCaStyle::ZheDai => (
-                            // 折带皴：沿运笔切向 2.4x 拉伸形成八大/倪瓒式横擦山石干涩纹理，叠高低频纸齿
-                            value_noise_2d(tang_u * 0.075, norm_v * 0.19, cfg.seed ^ 0x517C_C1B7),
-                            value_noise_2d(px_f * 0.38, py_f * 0.38, cfg.seed ^ 0x9E37_4A11),
-                        ),
-                        CunCaStyle::PiMa => (
-                            // 披麻皴：长麻丝纤维拉伸肌理
-                            value_noise_2d(tang_u * 0.055, norm_v * 0.28, cfg.seed ^ 0x517C_C1B7),
-                            value_noise_2d(px_f * 0.34, py_f * 0.34, cfg.seed ^ 0x9E37_4A11),
-                        ),
-                        CunCaStyle::FuPi | CunCaStyle::None => (
-                            // V12.6 斧劈皴：切向斜棱拉伸石面块理叠宣纸高频纸齿（消除均质椒盐噪点且保持渐隐侧通透飞白）
-                            value_noise_2d(tang_u * 0.16, norm_v * 0.24, cfg.seed ^ 0x517C_C1B7),
-                            value_noise_2d(px_f * 0.36, py_f * 0.36, cfg.seed ^ 0x9E37_4A11),
-                        ),
-                    };
-                    let paper_crest = ph * 0.44 + strata_n * 0.34 + fine_n * 0.22;
-                    // V5.0.1 P1-1：中段（25%..75%）保留苍茫干擦颗粒过渡带，渐隐尾端自然散为飞白入纸
-                    let eff_skip = if cun_ca_fade != CunCaLateralFade::None {
-                        if cun_fade_t < 0.28 {
-                            0.0
-                        } else if cun_fade_t < 0.72 {
-                            let mid_u = (cun_fade_t - 0.28) / 0.44;
-                            (cun_skip_thresh
-                                * (0.44 + 0.42 * mid_u)
-                                * (0.65 + 0.35 * cun_ca_fade_str))
-                                .clamp(0.12, 0.56)
-                        } else {
-                            let tail_u = (cun_fade_t - 0.72) / 0.28;
-                            (cun_skip_thresh
-                                * (0.88 + 0.78 * tail_u)
-                                * (0.72 + 0.28 * cun_ca_fade_str))
-                                .clamp(0.42, 0.90)
-                        }
-                    } else {
-                        cun_skip_thresh
-                    };
-                    if paper_crest < eff_skip {
-                        continue;
-                    }
-                }
-
-                // V4.5 需求 1 & 3 + V4.9 P0-2a + V6.5 不变量外提：symmetric_wash 下呈中心饱满、两侧完全对称的柔和纯水膜
-                let base_edge_soft = if is_hairline {
-                    0.22
-                } else if sym_wash {
-                    sym_wash_soft
-                } else {
-                    let raw_soft = if has_crisp_tip {
-                        let tip_floor =
-                            tip_floor_base * (1.0 - 0.56 * effective_crisp_tip * tip_zone);
-                        let belly_spread =
-                            belly_spread_base * (1.0 - 0.48 * effective_crisp_tip * tip_zone);
-                        let root_feather_mul = if side_grad > 0.01 {
-                            1.0 + 0.55 * side_grad * smoothstep(0.55, 0.96, side_t)
-                        } else {
-                            1.0
-                        };
-                        (tip_floor + side_t * belly_spread) * root_feather_mul
-                    } else {
-                        tip_floor_base + side_t * belly_spread_base
-                    };
-                    if has_torsion {
-                        let torsion_soft_mul = (1.0 - 0.56 * torsion_asym.max(0.0)
-                            + 0.58 * (-torsion_asym).max(0.0))
-                        .clamp(0.32, 1.65);
-                        (raw_soft * torsion_soft_mul).clamp(0.024, 0.62)
-                    } else {
-                        raw_soft.clamp(0.024, 0.62)
-                    }
-                };
-                let dry_crisp = cfg.dry_edge_crispness.clamp(0.0, 1.0);
-                let soft_eff = (base_edge_soft * (1.0 - 0.72 * dry_crisp)).max(0.024);
-                // 湿笔宽渐变围绕真实笔宽外扩半程，保持 1:1 FWHM 校准不内缩
-                let eff_limit = if is_hairline || sym_wash {
-                    edge_limit
-                } else {
-                    edge_limit + (soft_eff - 0.10).max(0.0) * 0.48
-                };
-                let mut cov = if eff_dist <= eff_limit - soft_eff {
-                    1.0
-                } else {
-                    let dither = (grid_hash_2d(px, py, cfg.seed ^ 0xD174_E201) - 0.5) * 0.014;
-                    let lin_cov = (((eff_limit - eff_dist) / soft_eff) + dither).clamp(0.0, 1.0);
-                    let raw_cov = if sym_wash {
-                        lin_cov * lin_cov * (3.0 - 2.0 * lin_cov)
-                    } else {
-                        lin_cov
-                    };
-                    // 干枯焦墨外缘纸峰咬齿（<0.28 水分时边缘呈干涩粗粝纸齿缺口）
-                    let mut out_cov = if dry_edge_bite {
-                        let ph = paper_h_opt.unwrap_or(0.5);
-                        let dry_bite = smoothstep(0.26, 0.68, ph + raw_cov * 0.45);
-                        raw_cov * (0.35 + 0.65 * dry_bite)
-                    } else {
-                        raw_cov
-                    };
-                    // dry_edge_crispness：生宣纤维咬边截断，彻底消除重墨写意外缘数码灰雾晕
-                    if dry_crisp > 0.01 && !sym_wash {
-                        let ph = paper_h_opt.unwrap_or_else(|| {
-                            sample_paper_height_fast(px, py, &cfg.paper, cfg.paper_seed)
-                        });
-                        let cut_lo = 0.28 + 0.26 * dry_crisp;
-                        let cut_hi = (0.72 - 0.24 * dry_crisp).max(cut_lo + 0.06);
-                        let crisp_mask = smoothstep(cut_lo, cut_hi, out_cov * 0.76 + ph * 0.42);
-                        out_cov = out_cov + (crisp_mask - out_cov) * dry_crisp;
-                        if out_cov < 0.14 * dry_crisp {
-                            out_cov = 0.0;
-                        }
-                    }
-                    out_cov
-                };
-                if qiefeng_active {
-                    // V11.0 35°–48° 切锋直刃斜切面（锐利棱角 + 细微纸齿，根除起笔圆头）
-                    let n_dist = (px as f32 + 0.5 - p0.x) * entry_cut_n[0] + qie_y;
-                    let bite_jitter = paper_h_opt.map_or(0.0, |ph| (ph - 0.5) * 0.65);
-                    let blade_clip = smoothstep(-0.55, 0.55, n_dist + bite_jitter);
-                    cov *= blade_clip;
-                }
-                if corner_chisel_active {
-                    // V11.0 真方折外肩刀削面：外侧斜切出锐利折肩，内侧保持干净直角
-                    let proj_out = (px as f32 + 0.5 - st.corner_chisel_pos[0])
-                        * st.corner_chisel_outer[0]
-                        + chisel_y;
-                    let bite_jitter = paper_h_opt.map_or(0.0, |ph| (ph - 0.5) * 0.60);
-                    let chisel_clip =
-                        smoothstep(r_shoulder + 0.62, r_shoulder - 0.62, proj_out + bite_jitter);
-                    cov *= chisel_clip;
-                }
-                if cov <= 1e-4 {
-                    continue;
-                }
-
-                if do_split {
-                    // V12.1：显式主动散锋（马尾/鬃毛/狂扫 splay_boost >= 0.25）即使搭配 ChuFeng 出锋，也强制走连贯丝缕散锋而非硬切条码
-                    let xieyi_splay_active = !cun_ca_enabled && splay_boost >= 0.25;
-                    // 写意非书法毛笔及主动散锋使用沿笔向低频自然游移的毛束坐标；与离心散锋解耦，按离心度平滑衰减而不硬截断
-                    let xieyi_warp = if (!is_calligraphy_mode && !cun_ca_enabled)
-                        || xieyi_splay_active
-                    {
-                        let interior_fade = 1.0 - smoothstep(0.65, 0.96, lat_n.abs());
-                        let cent_att = (1.0 - 0.5 * cent_drive).clamp(0.45, 1.0);
-                        (value_noise_2d(lat_n * 1.45, cur_travel * 0.009, cfg.seed ^ 0x4A91_23F7)
-                            - 0.5)
-                            * 0.52
-                            * interior_fade
-                            * cent_att
-                    } else {
-                        0.0
-                    };
-                    let tuft_coord = (((lat_n + xieyi_warp) + 1.0) * 0.5 * eff_tufts_f)
-                        .clamp(0.0, eff_tufts_f - 0.001);
-                    let tuft_idx = tuft_coord as usize;
-                    let drift = if tufts > 1 { tuft_drift[tuft_idx] } else { 0.0 };
-                    let base_tw = if tufts > 1 {
-                        tuft_widths[tuft_idx]
-                    } else {
-                        0.54
-                    };
-                    let eff_tw = (base_tw * (1.0 - 0.42 * split_drive)).clamp(0.14, 0.76);
-                    let local_f =
-                        ((tuft_coord - tuft_idx as f32 - 0.5 + drift).abs() * 2.0).min(1.0);
-                    let groove_mask = smoothstep(eff_tw + 0.12, (eff_tw - 0.12).max(0.0), local_f);
-
-                    let paper_mask = if is_dry_zone {
-                        let paper_h = paper_h_opt.unwrap_or_else(|| {
-                            sample_paper_height_fast(px, py, &cfg.paper, cfg.paper_seed)
-                        });
-                        dry_brush_grazing_mask_with_speed(
-                            water_load,
-                            p,
-                            speed_split,
-                            paper_h,
-                            cfg.paper.roughness_amp,
-                        )
-                    } else {
-                        1.0
-                    };
-                    let paper_cut = if is_dry_zone {
-                        smoothstep(0.16, 0.70, paper_mask)
-                    } else {
-                        1.0
-                    };
-                    // V10.0 飞白纵向连贯丝缕：以低频沿笔向平滑演进的自然毛束分叉替代斜切虚线，呈现真狼毫/兼毫苍润飞白
-                    let strand_coh = if is_dry_zone && dryness > 0.25 && !sym_wash {
-                        let seg_bucket = (cur_travel * 0.012) as u64;
-                        let h_fork = hash_to_unit_f32(splitmix64(
-                            cfg.paper_seed
-                                ^ (tuft_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                                ^ seg_bucket.wrapping_mul(0xBF58_476D_1CE4_E5B9),
-                        ));
-                        let h_next = hash_to_unit_f32(splitmix64(
-                            cfg.paper_seed
-                                ^ (tuft_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                                ^ seg_bucket
-                                    .wrapping_add(1)
-                                    .wrapping_mul(0xBF58_476D_1CE4_E5B9),
-                        ));
-                        let seg_f = (cur_travel * 0.012).fract();
-                        let seg_u = seg_f * seg_f * (3.0 - 2.0 * seg_f);
-                        let fork_rand = h_fork + (h_next - h_fork) * seg_u;
-                        let wobble_u = (cur_travel * 0.0042 + fork_rand * 0.22).fract().abs();
-                        let wobble = (1.0 - 2.0 * (2.0 * wobble_u - 1.0).abs()) * 0.22;
-                        let track_phase = lat_n * (eff_tufts_f * 0.96) + wobble;
-                        let f = (track_phase * 0.5).fract().abs();
-                        let tri = 1.0 - (2.0 * f - 1.0).abs();
-                        let track = tri * tri * (3.0 - 2.0 * tri);
-                        (0.64 + 0.36 * track) * (0.86 + 0.24 * fork_rand)
-                    } else {
-                        1.0
-                    };
-                    let strand = if xieyi_splay_active {
-                        // V12.1 主动散锋（马尾/鬃毛/狂扫）：保留连贯长丝缕，抑制像素级条码截断
-                        (0.22 + 0.78 * groove_mask) * (0.76 + 0.24 * paper_cut) * strand_coh
-                    } else if is_calligraphy_mode && is_dry_zone && !cun_ca_enabled {
-                        // V11.0 宣纸非周期纸峰飞白：以纸纹起伏为主导、减弱等距平行耙子条纹，呈现真实苍润枯笔
-                        (0.38 + 0.62 * groove_mask) * (0.35 + 0.65 * paper_cut) * strand_coh
-                    } else if !is_calligraphy_mode && !cun_ca_enabled && cent_drive <= 0.12 {
-                        // 写意狼毫/兼毫干擦骨线：提高极枯（water<=0.20, splay_boost==0）笔芯聚墨保底，外缘仍保持纸峰跳白
-                        let dry_core_floor = if splay_boost < 0.05 { 0.68 } else { 0.38 };
-                        let core_keep = (1.0 - smoothstep(0.18, 0.78, lat_n.abs()))
-                            * (dry_core_floor
-                                + (1.0 - dry_core_floor) * smoothstep(0.14, 0.42, water_load))
-                            * (1.0 - splay_boost * 2.2).clamp(0.0, 1.0);
-                        let raw_s =
-                            (0.46 + 0.54 * groove_mask) * (0.42 + 0.58 * paper_cut) * strand_coh;
-                        (raw_s + (1.0 - raw_s) * core_keep * 0.88).clamp(0.0, 1.0)
-                    } else {
-                        groove_mask * (0.70 + 0.30 * paper_cut) * strand_coh
-                    };
-                    // V4.8 P1-1 离心飞白内外非对称调制：内侧 30% 保持聚锋实墨，外侧 40% 按离心力渐进拉开丝缕飞白
-                    let eff_groove_depth = if cent_drive > 0.12 {
-                        let out_coord = lat_n * cent_out_sign;
-                        if out_coord < -0.15 {
-                            groove_depth * 0.08
-                        } else {
-                            let outer_t = smoothstep(-0.15, 0.72, out_coord);
-                            let cent_g = (0.35 + 0.65 * outer_t) * cent_drive;
-                            groove_depth.max(cent_g) * (0.20 + 0.80 * outer_t)
-                        }
-                    } else {
-                        groove_depth
-                    };
-                    let kept = (1.0 - eff_groove_depth * (1.0 - strand)).clamp(0.0, 1.0);
-                    let cut_thresh = if w_contact < 4.2 { 0.24 } else { 0.36 };
-                    // V11.0 锐利黑白飞白 / V12.1 写意散锋平滑丝缕（消除马尾像素断层与马腿等距轨道）
-                    let sharp_kept = if eff_groove_depth > 0.34 {
-                        if xieyi_splay_active {
-                            smoothstep(cut_thresh - 0.12, (cut_thresh + 0.16).min(0.95), kept)
-                        } else if kept < cut_thresh {
-                            0.0
-                        } else if is_dry_zone && !sym_wash && !cun_ca_enabled && is_calligraphy_mode
-                        {
-                            let hi = smoothstep(cut_thresh, (cut_thresh + 0.24).min(0.95), kept);
-                            (kept + (1.0 - kept) * hi * 0.78).clamp(0.0, 1.0)
-                        } else {
-                            kept
-                        }
-                    } else {
-                        kept
-                    };
-                    cov *= sharp_kept;
-                    if cov <= 1e-4 {
-                        continue;
-                    }
-                }
-
-                // V11.0 真涨墨（zhangmo）双层分离内核：书法饱水实墨芯均匀沉黑；V12.0 开启 side_ink_gradient 时禁止拉平横向浓淡
-                let wide_wet_core = side_grad <= 0.01
-                    && ((flat_belly_smooth && dist < 0.78)
-                        || (is_calligraphy_mode
-                            && water_load > 0.62
-                            && !sym_wash
-                            && !is_dry_zone
-                            && dist < 0.78)
-                        || (r_base > 18.0 && water_load > 0.62 && !sym_wash && dist < 0.74));
-                if is_calligraphy_mode && wide_wet_core && r_base > 10.0 && !do_split {
-                    cov = cov.max(smoothstep(0.84, 0.56, dist));
-                }
-                let lateral_base = if wide_wet_core {
-                    0.50 + (side_t - 0.50) * 0.10
-                } else if side_grad > 0.01 {
-                    // V12.0 P0-1：三区平滑单调横向渐变曲线（锋侧浓黑→笔肚润灰→根侧淡墨清水，零断层台阶）
-                    side_t * (0.68 + 0.32 * side_t)
-                } else {
-                    side_t * side_t * (3.0 - 2.0 * side_t)
-                };
-                let lateral_mix = if let Some(ph) = paper_h_opt {
-                    let j_amp = if wide_wet_core {
-                        0.012
-                    } else if side_grad > 0.01 {
-                        0.035
-                    } else {
-                        0.08
-                    };
-                    (lateral_base + (ph - 0.5) * j_amp).clamp(0.0, 1.0)
-                } else {
-                    lateral_base
-                };
-                let color_mix = (lateral_mix * 0.72 + stroke_u * 0.28).clamp(0.0, 1.0);
-                let ink_grad = if sym_wash {
-                    sym_ink_uniform
-                } else if side_grad > 0.01 {
-                    // V12.0 P0-1：真·一笔分阴阳（锋侧抵抗水稀释保持浓墨沉实，根侧平滑过渡至极淡清水）
-                    let tip_boost = (tip_ink * (1.0 + 0.24 * side_grad)).min(1.15);
-                    let tip_dil_restore = 1.0
-                        + ((1.0 / water_dil.max(0.24)) - 1.0)
-                            * side_grad
-                            * (1.0 - smoothstep(0.0, 0.85, side_t))
-                            * 0.72;
-                    let min_ratio = cfg.side_ink_min_ratio.clamp(0.0, 0.85);
-                    let root_target =
-                        eff_belly_ink.min(tip_ink * (1.0 - 0.90 * side_grad).max(min_ratio));
-                    let root_ink = eff_belly_ink + (root_target - eff_belly_ink) * side_grad;
-                    ((tip_boost + (root_ink - tip_boost) * lateral_mix) * tip_dil_restore)
-                        .clamp(0.02, 1.45)
-                } else {
-                    tip_ink + (eff_belly_ink - tip_ink) * lateral_mix
-                };
-                let (col_r, col_g, col_b) = if let Some(root_rgb) = cfg.root_color {
-                    // V4.6 三段蘸色：0.0..0.5 笔尖→笔肚，0.5..1.0 笔肚→笔根
-                    if color_mix <= 0.5 {
-                        let t = color_mix * 2.0;
-                        (
-                            tip_rgb[0] + (belly_rgb[0] - tip_rgb[0]) * t,
-                            tip_rgb[1] + (belly_rgb[1] - tip_rgb[1]) * t,
-                            tip_rgb[2] + (belly_rgb[2] - tip_rgb[2]) * t,
-                        )
-                    } else {
-                        let t = (color_mix - 0.5) * 2.0;
-                        (
-                            belly_rgb[0] + (root_rgb[0] - belly_rgb[0]) * t,
-                            belly_rgb[1] + (root_rgb[1] - belly_rgb[1]) * t,
-                            belly_rgb[2] + (root_rgb[2] - belly_rgb[2]) * t,
-                        )
-                    }
-                } else {
-                    (
-                        tip_rgb[0] + (belly_rgb[0] - tip_rgb[0]) * color_mix,
-                        tip_rgb[1] + (belly_rgb[1] - tip_rgb[1]) * color_mix,
-                        tip_rgb[2] + (belly_rgb[2] - tip_rgb[2]) * color_mix,
-                    )
-                };
-
-                // V5.0.1 P1-1：柔化横向衰减包络，避免中窄皴笔（18..28px）被压成双轨细线
-                let mut cun_ridge_boost = 1.0f32;
-                if cun_ca_enabled && cun_ca_fade != CunCaLateralFade::None {
-                    if cun_fade_t < 0.28 {
-                        // 石棱实墨刀脊：重按入纸饱满实墨（V5.2 用两次 sqrt 近似 x^0.32，消除像素内循环 powf）
-                        let c0 = cov.max(0.0);
-                        let c_sqrt = c0.sqrt();
-                        let c_pow = c_sqrt.sqrt() * (0.72 + 0.28 * c_sqrt);
-                        cov = (c_pow * 1.12).clamp(0.0, 1.0);
-                        cun_ridge_boost = 1.75;
-                    } else {
-                        let u = ((cun_fade_t - 0.24) / 0.76).clamp(0.0, 1.0);
-                        let om = 1.0 - u;
-                        let gentle_slope = om * om.sqrt().sqrt();
-                        let dry_floor = 0.14 * (1.0 - 0.70 * u);
-                        let env = (gentle_slope * 0.84 + dry_floor).clamp(0.04, 1.0);
-                        let tail_drop = 1.0
-                            - smoothstep(0.56, 0.96, cun_fade_t) * (0.48 + 0.36 * cun_ca_fade_str);
-                        let weight = ((1.0 - cun_ca_fade_str) + cun_ca_fade_str * env) * tail_drop;
-                        cov *= weight.clamp(0.04, 1.0);
-                        if cun_fade_t < 0.68 {
-                            // 中段保留干擦体量感
-                            cun_ridge_boost = 1.08;
-                        }
-                    }
-                }
-                // V5.0 P1-1：翻锋立体墨脊 + V5.1 折笔顿挫蓄墨（急折顿笔处自然蓄积 8–12% 墨量，增强骨力）
-                let torsion_ridge_mul = 1.0 + 0.16 * torsion_asym.max(0.0);
-                let pivot_pool_mul = if !cun_ca_enabled && !sym_wash && turn_cos < 0.25 && p > 0.55
-                {
-                    1.0 + 0.12 * smoothstep(0.25, -0.45, turn_cos) * smoothstep(0.55, 0.90, p)
-                } else {
-                    1.0
-                };
-                let mass = cov
-                    * ink_grad
-                    * eff_ink_density
-                    * torsion_ridge_mul
-                    * pivot_pool_mul
-                    * cun_ridge_boost;
-                // V5.0 P1-3b：松烟老墨岁月暖褐氧化色温（淡墨边缘与半透明层呈现自然暖褐包浆）
-                let (col_r, col_g, col_b) = if aged_warmth > 1e-4 {
-                    let light_w = (1.0 - (mass * 0.85).clamp(0.0, 0.72)) * aged_warmth;
-                    (
-                        (col_r + 0.28 * light_w).clamp(0.0, 1.0),
-                        (col_g + 0.10 * light_w).clamp(0.0, 1.0),
-                        (col_b - 0.11 * light_w).clamp(0.0, 1.0),
-                    )
-                } else {
-                    (col_r, col_g, col_b)
-                };
-                let water_side = tip_w_lo + (belly_w_hi - tip_w_lo) * side_t;
-                // 真实毛笔在生宣上：水分润湿半月板比颜料覆盖更饱满，湿笔边缘保持足够水压驱动后续毛细渗化
-                let water_cov = if cov < 0.999 && water_load > 0.30 {
-                    let wet_t = ((water_load - 0.30) / 0.55).clamp(0.0, 1.0);
-                    cov + (cov.sqrt() - cov) * (0.65 * wet_t)
-                } else {
-                    cov
-                };
-                let water = water_cov * eff_water_load * water_side;
-                if cov > out.coverage[idx] {
-                    out.coverage[idx] = cov;
-                }
-                if water > out.water[idx] {
-                    out.water[idx] = water;
-                }
-                if mass > out.pigment_mass[idx] {
-                    out.pigment_mass[idx] = mass;
-                    out.pigment_r[idx] = col_r;
-                    out.pigment_g[idx] = col_g;
-                    out.pigment_b[idx] = col_b;
-                }
-                let barrier_outer = if side_grad > 0.01 { 0.82 } else { 0.70 };
-                let barrier_clear = if side_grad > 0.01 { 0.80 } else { 0.60 };
-                let lateral_tip_only = side_grad <= 0.01 || side_t < 0.20;
-                if effective_crisp_tip > 0.01
-                    && tip_zone > 0.01
-                    && lateral_tip_only
-                    && dist > barrier_outer
-                {
-                    let barrier = (effective_crisp_tip * (0.86 + 0.12 * (1.0 - side_t)) * tip_zone)
-                        .clamp(0.0, 0.98);
-                    out.set_edge_barrier(idx, barrier);
-                } else if out.has_edge_barrier && cov >= 0.92 && dist < barrier_clear {
-                    // V8.0/V12.0：后续印章内芯覆盖前序印章边缘时清除内部残余屏障，杜绝涨墨鱼鳞圆斑与侧锋内缝
-                    out.edge_barrier[idx] = 0.0;
-                }
+        let pivot_pool_mul = if !cun_ca_enabled && !sym_wash && turn_cos < 0.25 && p > 0.55 {
+            1.0 + 0.12 * smoothstep(0.25, -0.45, turn_cos) * smoothstep(0.55, 0.90, p)
+        } else {
+            1.0
+        };
+        let exact_max_mass_cap = max_mass_cap * (1.0 + 0.16 * torsion_k.abs()) * pivot_pool_mul;
+        let exact_can_skip = !cun_ca_enabled && side_grad <= 0.01 && !is_dry_zone && !has_crisp_tip;
+        let _ = can_skip_saturated;
+        let mut warp_y_lut = [0.5f32; 5];
+        if do_split
+            && ((!is_calligraphy_mode && !cun_ca_enabled)
+                || (!cun_ca_enabled && splay_boost >= 0.25))
+        {
+            let wy = cur_travel * 0.009;
+            let wiy = libm::floorf(wy) as i32;
+            let wfy = wy - wiy as f32;
+            let wuy = wfy * wfy * (3.0 - 2.0 * wfy);
+            let wseed = cfg.seed ^ 0x4A91_23F7;
+            for (k, slot) in warp_y_lut.iter_mut().enumerate() {
+                let ix = k as i32 - 2;
+                let v0 = grid_hash_2d(ix, wiy, wseed);
+                let v1 = grid_hash_2d(ix, wiy + 1, wseed);
+                *slot = v0 + (v1 - v0) * wuy;
             }
         }
+        let mut strand_fork_mul = [1.0f32; 8];
+        let mut strand_wobble = [0.0f32; 8];
+        if do_split && is_dry_zone && dryness > 0.25 && !sym_wash {
+            let seg_bucket = (cur_travel * 0.012) as u64;
+            let seg_f = (cur_travel * 0.012).fract();
+            let seg_u = seg_f * seg_f * (3.0 - 2.0 * seg_f);
+            let b0 = seg_bucket.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            let b1 = seg_bucket
+                .wrapping_add(1)
+                .wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            for ti in 0..8usize {
+                let tm = (ti as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                let h_fork = hash_to_unit_f32(splitmix64(cfg.paper_seed ^ tm ^ b0));
+                let h_next = hash_to_unit_f32(splitmix64(cfg.paper_seed ^ tm ^ b1));
+                let fork_rand = h_fork + (h_next - h_fork) * seg_u;
+                let wobble_u = (cur_travel * 0.0042 + fork_rand * 0.22).fract().abs();
+                strand_wobble[ti] = (1.0 - 2.0 * (2.0 * wobble_u - 1.0).abs()) * 0.22;
+                strand_fork_mul[ti] = 0.86 + 0.24 * fork_rand;
+            }
+        }
+
+        stamps.push(PreparedStamp::Full(FullStamp {
+            bx0,
+            by0,
+            bx1,
+            by1,
+            cx,
+            cy,
+            ux_m,
+            uy_m,
+            vx_p,
+            vy_p,
+            nx_l,
+            ny_l,
+            inv_lat,
+            tilt_proj_x,
+            tilt_proj_y,
+            tilt_mag,
+            reject_e2,
+            u_lim: reject_e2.sqrt().min(1.20),
+            sym_quad_a: ux_m * ux_m + vx_p * vx_p,
+            can_skip_saturated: exact_can_skip,
+            max_mass_cap: exact_max_mass_cap,
+            max_water_cap,
+            is_chisel,
+            use_squareness,
+            sq_blend,
+            apex_taper,
+            apex_floor,
+            has_asym,
+            side_grad,
+            has_crisp_tip,
+            effective_crisp_tip,
+            torsion_k,
+            has_torsion,
+            is_hairline,
+            is_dry_zone,
+            dry_edge_bite,
+            water_edge_amp,
+            xieyi_fray_drive,
+            cur_travel,
+            cun_skip_thresh,
+            move_dir,
+            water_load,
+            eff_water_load,
+            p,
+            speed_split,
+            dryness,
+            tip_floor_base,
+            belly_spread_base,
+            sym_wash_soft,
+            edge_limit,
+            qiefeng_active,
+            r_base,
+            corner_chisel_active,
+            corner_chisel_pos: st.corner_chisel_pos,
+            corner_chisel_outer: st.corner_chisel_outer,
+            r_shoulder,
+            do_split,
+            splay_boost,
+            cent_drive,
+            cent_out_sign,
+            eff_tufts_f,
+            tufts,
+            tuft_drift,
+            tuft_widths,
+            split_drive,
+            groove_depth,
+            w_contact,
+            flat_belly_smooth,
+            stroke_u,
+            tip_ink,
+            eff_belly_ink,
+            sym_ink_uniform,
+            water_dil,
+            eff_ink_density,
+            pivot_pool_mul,
+            tip_w_lo,
+            belly_w_hi,
+            tip_rgb,
+            belly_rgb,
+            warp_y_lut,
+            strand_fork_mul,
+            strand_wobble,
+        }));
     };
 
     if points.len() == 1 {
         stamp_step(
-            p0, init_dir, init_dir, 0.0, 1.0, 0.0, 16.0, 0.0, &mut state, reservoir, &mut buf,
+            p0,
+            init_dir,
+            init_dir,
+            0.0,
+            1.0,
+            0.0,
+            16.0,
+            0.0,
+            &mut state,
+            reservoir,
+            &mut prepared_stamps,
+            &mut any_crisp_tip,
         );
     } else {
         for seg_idx in 0..points.len() - 1 {
@@ -3213,7 +3788,8 @@ pub fn rasterize_stroke_buffer(
                     seg_signed_turn,
                     &mut state,
                     reservoir,
-                    &mut buf,
+                    &mut prepared_stamps,
+                    &mut any_crisp_tip,
                 );
                 travel_px += sub_len;
                 step_counter = step_counter.wrapping_add(1);
@@ -3222,35 +3798,117 @@ pub fn rasterize_stroke_buffer(
         }
         let last = *points.last().unwrap();
         stamp_step(
-            last, prev_dir, prev_dir, 0.0, 1.0, travel_px, 16.0, 0.0, &mut state, reservoir,
-            &mut buf,
+            last,
+            prev_dir,
+            prev_dir,
+            0.0,
+            1.0,
+            travel_px,
+            16.0,
+            0.0,
+            &mut state,
+            reservoir,
+            &mut prepared_stamps,
+            &mut any_crisp_tip,
         );
     }
 
     let rough = cfg.paper.roughness_amp.clamp(0.0, 0.5);
     let bite_opt = cfg.paper_bite.unwrap_or(0.0).clamp(0.0, 1.0);
-    if rough > 0.04 || bite_opt > 0.04 || cfg.trim_wet_merge_halo {
-        let rw = buf.rect.width();
-        let rh = buf.rect.height();
-        let bite_amp = (rough * 0.22).max(bite_opt * 0.34);
-        for by in 0..rh {
-            let py = buf.rect.y0 + by as i32;
-            let row = by * rw;
-            for bx in 0..rw {
-                let idx = row + bx;
-                let cov = buf.coverage[idx];
-                if cov > 1e-4 && cov < 0.92 {
-                    let px = buf.rect.x0 + bx as i32;
-                    let ph = sample_paper_height_fast(px, py, &cfg.paper, cfg.paper_seed);
-                    if cfg.trim_wet_merge_halo && cov < 0.14 && ph < 0.56 {
-                        buf.coverage[idx] = 0.0;
-                        buf.pigment_mass[idx] = 0.0;
-                        buf.water[idx] = 0.0;
-                        continue;
-                    }
-                    let mod_f = (1.0 + (ph - 0.5) * bite_amp * (1.0 - cov * 0.6)).clamp(0.70, 1.22);
-                    buf.pigment_mass[idx] *= mod_f;
+    let do_post_bite = rough > 0.04 || bite_opt > 0.04 || cfg.trim_wet_merge_halo;
+    let bite_amp = (rough * 0.22).max(bite_opt * 0.34);
+
+    let rw = buf.rect.width();
+    let rh = buf.rect.height();
+    if rw > 0 && rh > 0 && !prepared_stamps.is_empty() {
+        if any_crisp_tip {
+            buf.edge_barrier.resize(rw * rh, 0.0);
+        }
+        let ctx = StrokeBandCtx {
+            cfg,
+            p0_x: p0.x,
+            p0_y: p0.y,
+            entry_cut_n,
+            sym_wash,
+            cun_ca_enabled,
+            cun_ca_rough,
+            cun_ca_fade,
+            cun_ca_fade_str,
+            aged_warmth,
+            is_calligraphy_mode,
+            x0_rect: buf.rect.x0,
+            y0_rect: buf.rect.y0,
+            rw,
+            do_post_bite,
+            bite_amp,
+        };
+        const BAND_H: usize = 32;
+        let band_stride = BAND_H * rw;
+        let mut bands: Vec<BandSlices<'_>> = Vec::with_capacity(rh.div_ceil(BAND_H));
+        let mut cov_it = buf.coverage.chunks_mut(band_stride);
+        let mut mass_it = buf.pigment_mass.chunks_mut(band_stride);
+        let mut water_it = buf.water.chunks_mut(band_stride);
+        let mut r_it = buf.pigment_r.chunks_mut(band_stride);
+        let mut g_it = buf.pigment_g.chunks_mut(band_stride);
+        let mut b_it = buf.pigment_b.chunks_mut(band_stride);
+        let mut eb_it = if any_crisp_tip {
+            Some(buf.edge_barrier.chunks_mut(band_stride))
+        } else {
+            None
+        };
+        let mut by_start = 0usize;
+        while let (Some(cov), Some(mass), Some(water), Some(pr), Some(pg), Some(pb)) = (
+            cov_it.next(),
+            mass_it.next(),
+            water_it.next(),
+            r_it.next(),
+            g_it.next(),
+            b_it.next(),
+        ) {
+            let band_rows = cov.len() / rw;
+            let eb = eb_it.as_mut().and_then(|it| it.next());
+            bands.push(BandSlices {
+                by_start,
+                band_rows,
+                coverage: cov,
+                pigment_mass: mass,
+                water,
+                pigment_r: pr,
+                pigment_g: pg,
+                pigment_b: pb,
+                edge_barrier: eb,
+            });
+            by_start += band_rows;
+        }
+
+        let any_wrote_barrier = {
+            #[cfg(feature = "parallel")]
+            {
+                if bands.len() >= 2 && rw * rh >= 16_384 && prepared_stamps.len() >= 8 {
+                    use rayon::prelude::*;
+                    bands
+                        .into_par_iter()
+                        .map(|band| rasterize_stamps_band(&ctx, &prepared_stamps, band))
+                        .reduce(|| false, |a, b| a || b)
+                } else {
+                    bands.into_iter().fold(false, |acc, band| {
+                        acc | rasterize_stamps_band(&ctx, &prepared_stamps, band)
+                    })
                 }
+            }
+            #[cfg(not(feature = "parallel"))]
+            {
+                bands.into_iter().fold(false, |acc, band| {
+                    acc | rasterize_stamps_band(&ctx, &prepared_stamps, band)
+                })
+            }
+        };
+
+        if any_crisp_tip {
+            if any_wrote_barrier {
+                buf.has_edge_barrier = true;
+            } else {
+                buf.edge_barrier.clear();
             }
         }
     }
