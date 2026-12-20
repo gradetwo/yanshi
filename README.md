@@ -7,6 +7,8 @@
 
 # Yanshi 偃师
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
 [中文](README.zh-CN.md) | **English**
 
 **Yanshi is an AI-native headless painting engine: every edit is an atom appended to a log, and the picture is the fold of that log.**
@@ -143,14 +145,14 @@ make help       # every target
 ## Credits
 
 
-The project is MIT (see `LICENSE`), with two notable exceptions and additions.
+The project is MITNC-1.0 (see `LICENSE`), with two notable exceptions and additions.
 
 `assets/brushes` holds 200 brushes from **mypaint-brushes 2.0.2**, which is **CC0 1.0**; the upstream `COPYING` is kept
 there as `LICENSE-CC0.txt`.
 
 Paper and canvas grain assets are being sourced from CC0 providers rather than from MyPaint's own assets, whose
 GPL-2.0-or-later licence would have put a second licence in the tree; the earlier copy was removed for that reason,
-so everything shipped today is MIT or CC0.
+so everything shipped today is MITNC-1.0 or CC0.
 
 `assets/palettes` holds **Open Colors** (15 families, 132 colours), which is MIT, and is the palette set the
 project owner chose to replace MyPaint's own. sK1's public domain palettes are still to be located, since they are
@@ -216,4 +218,4 @@ Detailed operational documentation — release packaging, viewer controls, brush
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MITNC-1.0. See [LICENSE](LICENSE).
