@@ -382,22 +382,22 @@ pub fn rasterize_wash_patch_buffer(
                 }
             }
 
-            let (cov, water_cov) = if min_d2 > band_sq {
+            let (cov, water_cov, ph, mv) = if min_d2 > band_sq {
                 if inside {
-                    (1.0f32, 1.0f32)
+                    let (ph, mv) = sample_paper_height_and_vein_fast(px, py, paper, paper_seed);
+                    (1.0f32, 1.0f32, ph, mv)
                 } else {
                     continue;
                 }
             } else {
                 let d = min_d2.sqrt();
                 let signed_d = if inside { d } else { -d };
+                let (ph, mv) = sample_paper_height_and_vein_fast(px, py, paper, paper_seed);
                 let jitter = if near_hole {
                     // 孔洞边缘保持干净清晰但微带自然宣纸质感
-                    let (ph, _) = sample_paper_height_and_vein_fast(px, py, paper, paper_seed);
                     (ph - 0.5) * 1.1
                 } else {
                     // 外轮廓叠加真实宣纸纤维高度 + 导通率有机咬边（>= 2.5px 起伏）
-                    let (ph, mv) = sample_paper_height_and_vein_fast(px, py, paper, paper_seed);
                     ((ph - 0.5) * 0.65 + (mv - 0.5) * 0.55) * bite_amp
                 };
                 // V5.0.1 P0-2：软羽化带 [-6px, +2px] 内平滑阻尼纤维微扰并用 C2 五次 smootherstep 同步衰减水墨
@@ -417,7 +417,7 @@ pub fn rasterize_wash_patch_buffer(
                         .clamp(0.0, 1.0);
                     (wt * wt * (3.0 - 2.0 * wt)).min(c)
                 };
-                (c, wc)
+                (c, wc, ph, mv)
             };
 
             let grad_mul = if let Some((gx, gy, pmin, inv_span, fd, td)) = grad_ctx {
@@ -427,10 +427,28 @@ pub fn rasterize_wash_patch_buffer(
                 1.0
             };
 
+            // 宣纸凹谷积墨与矿物质颗粒沉降调制：仅在块面腹心按 cov^2 平滑启用，
+            // 消除内部平涂塑料感、体现矿物沉降质感，同时严守外缘羽化带单调无双环。
+            let valley_bias = (0.5 - ph) * 0.72 + (mv - 0.5) * 0.28;
+            let tex_amp = (0.06
+                + 0.14 * paper.roughness_amp.clamp(0.1, 1.0)
+                + 0.20 * pigment.granulation.clamp(0.0, 1.0))
+            .clamp(0.06, 0.34);
+            let interior_w = if min_d2 > band_sq {
+                1.0f32
+            } else if inside && !near_hole {
+                let d = min_d2.sqrt();
+                let u = ((d - 8.0) / (edge_band - 8.0).max(1.0)).clamp(0.0, 1.0);
+                u * u * (3.0 - 2.0 * u)
+            } else {
+                0.0f32
+            };
+            let fiber_mod = (1.0 + valley_bias * tex_amp * interior_w).clamp(0.82, 1.20);
+
             let idx = row_off + (px - rect.x0) as usize;
             buf.coverage[idx] = cov;
             buf.water[idx] = water_cov * water;
-            buf.pigment_mass[idx] = cov * base_ink * grad_mul;
+            buf.pigment_mass[idx] = cov * base_ink * grad_mul * fiber_mod;
             buf.pigment_r[idx] = pr;
             buf.pigment_g[idx] = pg;
             buf.pigment_b[idx] = pb;

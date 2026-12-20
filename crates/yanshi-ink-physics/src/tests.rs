@@ -11855,3 +11855,162 @@ fn test_velocity_coupled_feibai_and_cursive_seal_traditional_coverage() {
         assert!(!sts.is_empty());
     }
 }
+
+#[test]
+fn test_traditional_radical_grammar_parity_and_top_enclosure_balance() {
+    use crate::hanzi_skeleton::StructureKind;
+    use crate::master_grammar::{
+        detect_character_radical, resolve_master_model, solve_character_visual_balance,
+        FineStrokeKind,
+    };
+
+    // 1. Traditional / simplified radical detection parity across core radicals
+    let pairs = [
+        ('诗', '詩'),
+        ('语', '語'),
+        ('满', '滿'),
+        ('渔', '漁'),
+        ('枫', '楓'),
+        ('桥', '橋'),
+        ('树', '樹'),
+        ('兰', '蘭'),
+        ('莲', '蓮'),
+        ('笔', '筆'),
+        ('纸', '紙'),
+        ('红', '紅'),
+        ('铁', '鐵'),
+        ('钟', '鐘'),
+        ('烟', '煙'),
+        ('岭', '嶺'),
+        ('砚', '硯'),
+        ('远', '遠'),
+        ('怀', '懷'),
+        ('时', '時'),
+        ('听', '聽'),
+        ('画', '畫'),
+        ('迹', '跡'),
+        ('贤', '賢'),
+        ('风', '風'),
+        ('欢', '歡'),
+        ('数', '數'),
+        ('动', '動'),
+        ('对', '對'),
+        ('断', '斷'),
+        ('戏', '戲'),
+        ('鹤', '鶴'),
+        ('骏', '駿'),
+        ('鲜', '鮮'),
+        ('云', '雲'),
+    ];
+    for (s, t) in pairs {
+        let rs = detect_character_radical(s);
+        let rt = detect_character_radical(t);
+        assert!(rs.is_some(), "expected simplified '{s}' to match a radical");
+        assert_eq!(
+            rs, rt,
+            "traditional '{t}' must match same radical as simplified '{s}'"
+        );
+    }
+
+    // 2. TopBottom top_cover_scale and Enclosure enclosure_core_scale take effect
+    let model = resolve_master_model("ouyang_xun", "kaishu");
+    let dna = crate::hanzi_skeleton::resolve_master_style_dna("kaishu", Some("ouyang_xun"));
+
+    let mut tb_strokes = vec![
+        vec![[0.18, 0.22], [0.50, 0.22], [0.82, 0.22]],
+        vec![[0.28, 0.45], [0.50, 0.45], [0.72, 0.45]],
+    ];
+    let fine = vec![FineStrokeKind::HengLong, FineStrokeKind::HengShort];
+    let slots = vec![0u8, 1u8];
+    let report_tb = solve_character_visual_balance(
+        '蘭',
+        &mut tb_strokes,
+        &fine,
+        &slots,
+        StructureKind::TopBottom,
+        0,
+        &model,
+        &dna,
+        0.045,
+    );
+    assert!(report_tb.cog_x > 0.3 && report_tb.cog_x < 0.7);
+
+    let mut enc_strokes = vec![
+        vec![[0.14, 0.14], [0.86, 0.14], [0.86, 0.86]],
+        vec![[0.34, 0.40], [0.66, 0.40], [0.66, 0.70]],
+    ];
+    let report_enc = solve_character_visual_balance(
+        '廣',
+        &mut enc_strokes,
+        &fine,
+        &slots,
+        StructureKind::SurroundUpperLeft,
+        0,
+        &model,
+        &dna,
+        0.045,
+    );
+    assert!(report_enc.cog_y > 0.3 && report_enc.cog_y < 0.7);
+}
+
+#[test]
+fn test_wash_patch_xuan_fiber_granulation_and_organic_wet_rim() {
+    use crate::pigment_alum::PigmentPhysicsSpec;
+    use crate::wash_patch::{rasterize_wash_patch_buffer, InkWashPatchRequest};
+    use crate::xuan_substrate::{PaperSubstrateSpec, XuanPaperKind};
+
+    let poly = [
+        [24.0f32, 24.0],
+        [104.0, 24.0],
+        [104.0, 104.0],
+        [24.0, 104.0],
+    ];
+    let req = InkWashPatchRequest {
+        polygon: &poly,
+        holes: &[],
+        rgb: [36, 72, 128],
+        ink_amount: 0.65,
+        water: 0.78,
+        water_dilutes_ink: 0.35,
+        aged_warmth: 0.0,
+        fiber_edge_roughness: 0.75,
+        ink_gradient: None,
+        ..InkWashPatchRequest::default()
+    };
+    let paper = PaperSubstrateSpec::from_kind(XuanPaperKind::XuanRaw);
+    let mineral = PigmentPhysicsSpec::resolve("shi_qing");
+    let plant = PigmentPhysicsSpec::resolve("hua_qing");
+
+    let buf_min = rasterize_wash_patch_buffer(&req, mineral, &paper, 777, 128, 128);
+    let buf_plt = rasterize_wash_patch_buffer(&req, plant, &paper, 777, 128, 128);
+
+    let interior_stats = |buf: &crate::bristle3d::StrokeDepositBuffer| -> (f32, f32) {
+        let mut vals = Vec::new();
+        for y in 46..82 {
+            for x in 46..82 {
+                let lx = (x - buf.rect.x0) as usize;
+                let ly = (y - buf.rect.y0) as usize;
+                let idx = ly * buf.rect.width() + lx;
+                vals.push(buf.pigment_mass[idx]);
+            }
+        }
+        let mean = vals.iter().sum::<f32>() / vals.len() as f32;
+        let var = vals.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / vals.len() as f32;
+        (mean, var.sqrt())
+    };
+
+    let (mean_min, std_min) = interior_stats(&buf_min);
+    let (mean_plt, std_plt) = interior_stats(&buf_plt);
+    assert!(
+        std_plt > 0.002,
+        "wash interior should show subtle Xuan paper fiber texture, got std={std_plt:.5}"
+    );
+    assert!(
+        std_min > std_plt * 1.35,
+        "mineral pigment granulation std ({std_min:.5}) must exceed plant pigment ({std_plt:.5})"
+    );
+    assert!(
+        (mean_min - mean_plt).abs() < 0.03,
+        "mean ink mass should remain conserved between pigments ({mean_min:.4} vs {mean_plt:.4})"
+    );
+}
