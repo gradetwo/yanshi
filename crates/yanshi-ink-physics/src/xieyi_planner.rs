@@ -171,11 +171,11 @@ fn plan_tree_branches(
     let base_x = bx + bw * rng.range(0.42, 0.56);
     let base_y = by + bh * 0.94;
     let trunk_h = bh * 0.46;
-    let trunk_w = (bw.min(bh) * 0.058 * scale).clamp(9.0, 44.0);
+    let trunk_w = (bw.min(bh) * 0.088 * scale).clamp(14.0, 56.0);
 
     // 1) 主干：双边苍劲树皮轮廓（左实右虚、带节疤顿挫的 9 点折线）+ 内部干笔树皮皴擦，告别塑料圆管感
     let trunk_ang = -std::f32::consts::FRAC_PI_2 + rng.range(-0.14, 0.14);
-    let trunk_bend = rng.range(-0.26, 0.26);
+    let trunk_bend = rng.range(-0.36, 0.36);
     let (trunk_pts, trunk_spine) = build_organic_branch_pts(
         base_x, base_y, trunk_ang, trunk_h, trunk_bend, 8, 0.94, 0.58, rng,
     );
@@ -204,7 +204,7 @@ fn plan_tree_branches(
         let t = idx as f32 / (trunk_spine.len().saturating_sub(1).max(1)) as f32;
         let nx = -sang.sin();
         let ny = sang.cos();
-        let offset = trunk_w * (0.58 - 0.24 * t) + rng.range(-2.2, 2.2);
+        let offset = trunk_w * (0.70 - 0.34 * t) + rng.range(-2.4, 2.4);
         let p = (0.78 - 0.26 * t + if idx == 4 { 0.10 } else { 0.0 }).clamp(0.24, 0.90);
         right_pts.push(pt(sx + nx * offset, sy + ny * offset, p));
     }
@@ -246,7 +246,7 @@ fn plan_tree_branches(
                 "edge_mode": "cefeng",
                 "dry_edge_crispness": 0.86,
                 "ink_floor_luma": 0.13,
-                "wet_ink": { "water": 0.16, "evolve_steps": 0 },
+                "wet_ink": { "water": 0.18, "tip_ink": 0.48, "belly_ink": 0.28, "evolve_steps": 0 },
                 "points": bark_pts
             }),
         );
@@ -643,7 +643,7 @@ fn plan_rock_cun(
         ),
     ];
 
-    let line_w = (bw.min(bh) * 0.024 * scale).clamp(4.2, 15.0);
+    let line_w = (bw.min(bh) * 0.032 * scale).clamp(5.8, 18.0);
     let (left_pts, left_xy) = fractal_rock_polyline(&left_anchors, 3, 0.09, 0.72, rng);
     let (right_pts, right_xy) = fractal_rock_polyline(&right_anchors, 3, 0.08, 0.64, rng);
     let (ridge_pts, ridge_xy) = fractal_rock_polyline(&ridge_anchors, 3, 0.10, 0.70, rng);
@@ -742,14 +742,24 @@ fn plan_rock_cun(
                 pt(sx + hw * 0.88, sy + vh, 0.28),
             ]
         } else {
-            let dx = -bw * rng.range(0.12, 0.22);
-            let dy = bh * rng.range(0.16, 0.28);
+            let dx = -bw * rng.range(0.10, 0.18);
+            let dy = bh * rng.range(0.12, 0.22);
+            let clamp_x = |x: f32| x.clamp(bx + bw * 0.15, bx + bw * 0.85);
+            let clamp_y = |y: f32| y.clamp(by + bh * 0.22, by + bh * 0.80);
             vec![
-                pt(sx, sy, 0.94),
-                pt(sx + dx * 0.28, sy + dy * 0.26 + rng.range(-2.0, 2.0), 0.84),
-                pt(sx + dx * 0.58, sy + dy * 0.55 + rng.range(-3.0, 3.0), 0.66),
-                pt(sx + dx * 0.82, sy + dy * 0.80, 0.44),
-                pt(sx + dx, sy + dy, 0.24),
+                pt(clamp_x(sx), clamp_y(sy), 0.90),
+                pt(
+                    clamp_x(sx + dx * 0.28),
+                    clamp_y(sy + dy * 0.26 + rng.range(-2.0, 2.0)),
+                    0.80,
+                ),
+                pt(
+                    clamp_x(sx + dx * 0.58),
+                    clamp_y(sy + dy * 0.55 + rng.range(-2.5, 2.5)),
+                    0.62,
+                ),
+                pt(clamp_x(sx + dx * 0.82), clamp_y(sy + dy * 0.80), 0.42),
+                pt(clamp_x(sx + dx), clamp_y(sy + dy), 0.22),
             ]
         };
         push_stroke(
@@ -774,7 +784,7 @@ fn plan_rock_cun(
                 "cun_ca": if is_zhedai { "zhedai" } else { "fupi" },
                 "dry_edge_crispness": 0.66,
                 "ink_floor_luma": 0.12,
-                "wet_ink": { "water": 0.34, "evolve_steps": 1 },
+                "wet_ink": { "water": 0.36, "tip_ink": if on_left_face { 0.68 } else { 0.48 }, "belly_ink": if on_left_face { 0.44 } else { 0.30 }, "evolve_steps": 1 },
                 "points": pts
             }),
         );
@@ -799,7 +809,7 @@ fn plan_rock_cun(
                 "edge_mode": "cefeng",
                 "dry_edge_crispness": 0.88,
                 "ink_floor_luma": 0.14,
-                "wet_ink": { "water": 0.14, "evolve_steps": 0 },
+                "wet_ink": { "water": 0.16, "tip_ink": 0.42, "belly_ink": 0.24, "evolve_steps": 0 },
                 "points": [
                     pt(sx, sy, 0.56),
                     pt(sx - bw * 0.05, sy + bh * 0.08, 0.50),
@@ -841,7 +851,7 @@ fn plan_rock_cun(
                 "opacity": op,
                 "edge_mode": "cefeng",
                 "ink_floor_luma": 0.16,
-                "wet_ink": { "water": 0.66, "evolve_steps": 2 },
+                "wet_ink": { "water": 0.76, "tip_ink": op, "belly_ink": op * 0.72, "evolve_steps": 2 },
                 "points": [
                     pt(sx, sy, 0.72),
                     pt(sx + (ex - sx) * 0.35 + rng.range(-4.0, 4.0), sy + (ey - sy) * 0.35, 0.82),
@@ -1341,7 +1351,7 @@ pub fn plan_wash_strokes(req: &PlanWashStrokesRequest) -> WashStrokePlan {
         .brush_size_px
         .unwrap_or_else(|| (span_v * 0.28).clamp(24.0, 96.0))
         .clamp(14.0, 140.0);
-    let step_v = (brush_w * 0.56).max(10.0);
+    let step_v = (brush_w * 0.36).max(8.0);
     let to_world = |u: f32, v: f32| -> (f32, f32) { (cx + u * ca - v * sa, cy + u * sa + v * ca) };
 
     let mut strokes: Vec<PlannedXieyiStroke> = Vec::new();
@@ -1358,7 +1368,7 @@ pub fn plan_wash_strokes(req: &PlanWashStrokesRequest) -> WashStrokePlan {
         let intervals = poly_scanline_intervals(&local_poly, v);
         let reverse = bi % 2 == 1;
         for (u0_raw, u1_raw) in intervals {
-            let inset = (brush_w * 0.22).min((u1_raw - u0_raw) * 0.20);
+            let inset = (brush_w * 0.36).min((u1_raw - u0_raw) * 0.30);
             let (u_start, u_end) = if reverse {
                 (u1_raw - inset, u0_raw + inset)
             } else {
@@ -1401,7 +1411,7 @@ pub fn plan_wash_strokes(req: &PlanWashStrokesRequest) -> WashStrokePlan {
                     "side_ink_gradient": 0.42,
                     "side_ink_min_ratio": 0.36,
                     "ink_floor_luma": 0.14,
-                    "wet_ink": { "water": r1(water * 100.0) / 100.0, "evolve_steps": 2 },
+                    "wet_ink": { "water": r1(water * 100.0) / 100.0, "tip_ink": r1(op * 100.0) / 100.0, "belly_ink": r1(op * 78.0) / 100.0, "evolve_steps": 2 },
                     "points": pts
                 }),
             );
@@ -1434,7 +1444,7 @@ pub fn plan_wash_strokes(req: &PlanWashStrokesRequest) -> WashStrokePlan {
                     "opacity": 0.30,
                     "edge_mode": "cefeng",
                     "ink_floor_luma": 0.16,
-                    "wet_ink": { "water": (water + 0.08).min(0.90), "evolve_steps": 2 },
+                    "wet_ink": { "water": (water + 0.08).min(0.90), "tip_ink": 0.32, "belly_ink": 0.24, "evolve_steps": 2 },
                     "points": pts
                 }),
             );
@@ -1475,7 +1485,7 @@ pub fn plan_wash_strokes(req: &PlanWashStrokesRequest) -> WashStrokePlan {
                     "side_ink_min_ratio": 0.28,
                     "dry_edge_crispness": 0.62,
                     "ink_floor_luma": 0.11,
-                    "wet_ink": { "water": (water - 0.18).max(0.24), "evolve_steps": 1 },
+                    "wet_ink": { "water": (water - 0.18).max(0.24), "tip_ink": 0.78, "belly_ink": 0.52, "evolve_steps": 1 },
                     "points": pts
                 }),
             );

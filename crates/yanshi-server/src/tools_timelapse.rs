@@ -309,6 +309,54 @@ fn sample_polyline_at_len(pts: &[(f64, f64)], target_len: f64) -> (f64, f64) {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn restore_rgb24_rect(
+    src: &[u8],
+    dst: &mut [u8],
+    w: u32,
+    h: u32,
+    rect: (usize, usize, usize, usize),
+) {
+    let x0 = rect.0.min(w as usize);
+    let y0 = rect.1.min(h as usize);
+    let x1 = rect.2.min(w as usize);
+    let y1 = rect.3.min(h as usize);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let stride = w as usize * 3;
+    let row_bytes = (x1 - x0) * 3;
+    for y in y0..y1 {
+        let off = y * stride + x0 * 3;
+        dst[off..off + row_bytes].copy_from_slice(&src[off..off + row_bytes]);
+    }
+}
+
+fn cursor_overlay_dirty_rect(
+    w: u32,
+    h: u32,
+    pos: (f64, f64),
+    trail: &std::collections::VecDeque<(f64, f64)>,
+) -> (usize, usize, usize, usize) {
+    let mut min_x = pos.0;
+    let mut max_x = pos.0;
+    let mut min_y = pos.1;
+    let mut max_y = pos.1;
+    for &(tx, ty) in trail {
+        min_x = min_x.min(tx);
+        max_x = max_x.max(tx);
+        min_y = min_y.min(ty);
+        max_y = max_y.max(ty);
+    }
+    let pad = 64.0;
+    (
+        (min_x - pad).floor().max(0.0) as usize,
+        (min_y - pad).floor().max(0.0) as usize,
+        ((max_x + pad).ceil() as usize).min(w as usize),
+        ((max_y + pad).ceil() as usize).min(h as usize),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn blend_substroke_prefix_rgb24(
     pre: &[u8],
     post: &[u8],
@@ -320,9 +368,12 @@ fn blend_substroke_prefix_rgb24(
     pts: &[(f64, f64)],
     reveal_len: f64,
     total_len: f64,
+    full_copy_pre: bool,
     out: &mut [u8],
 ) {
-    out.copy_from_slice(pre);
+    if full_copy_pre {
+        out.copy_from_slice(pre);
+    }
     let sx = w as f64 / doc_w.max(1) as f64;
     let sy = h as f64 / doc_h.max(1) as f64;
     let (bx0, by0, bx1, by1) = match dirty_doc {
@@ -446,6 +497,10 @@ fn blend_substroke_prefix_rgb24(
                 out[i3] = (pre[i3] as f64 * inv + post[i3] as f64 * m).round() as u8;
                 out[i3 + 1] = (pre[i3 + 1] as f64 * inv + post[i3 + 1] as f64 * m).round() as u8;
                 out[i3 + 2] = (pre[i3 + 2] as f64 * inv + post[i3 + 2] as f64 * m).round() as u8;
+            } else if !full_copy_pre {
+                out[i3] = pre[i3];
+                out[i3 + 1] = pre[i3 + 1];
+                out[i3 + 2] = pre[i3 + 2];
             }
         }
     }
@@ -1821,8 +1876,38 @@ pub(crate) fn plan_target_duration_pacing(
         if let Some(poly) = extract_stroke_polyline_from_atom(atom) {
             let arc = polyline_arc_length(&poly).max(8.0);
             let progress = i as f64 / (n.max(1) as f64);
-            let stage_mul = if progress < 0.15 || progress > 0.80 {
-                1.25
+            let v4_stroke = atom
+                .payload
+                .get("object")
+                .and_then(|o| o.get("data"))
+                .and_then(|d| d.get("source"))
+                .and_then(|s| s.get("v4_physics_stroke"));
+            let stroke_size = v4_stroke
+                .and_then(|s| s.get("size"))
+                .and_then(|v| v.as_f64())
+                .or_else(|| {
+                    v4_stroke
+                        .and_then(|s| s.get("radius"))
+                        .and_then(|v| v.as_f64())
+                        .map(|r| r * 2.0)
+                })
+                .or_else(|| atom.payload.get("size").and_then(|v| v.as_f64()))
+                .unwrap_or(18.0);
+            let is_large_wash = stroke_size >= 28.0
+                || v4_stroke
+                    .and_then(|s| s.get("wet_ink"))
+                    .and_then(|w| w.get("water"))
+                    .and_then(|v| v.as_f64())
+                    .map(|w| w >= 0.65 && stroke_size >= 22.0)
+                    .unwrap_or(false);
+            let is_fine_finish = progress > 0.78 || (progress > 0.65 && stroke_size <= 14.0);
+            // 按创作阶段加权变速：起稿中速(1.05)、大面积铺底快扫(0.72)、中景常态(1.0)、点睛/题款慢放(1.45)
+            let stage_mul = if is_fine_finish {
+                1.45
+            } else if progress < 0.15 {
+                1.05
+            } else if is_large_wash {
+                0.72
             } else {
                 1.0
             };
@@ -2319,13 +2404,23 @@ fn replay_frames_owned(
                         if let Some(ref air_poly) = prev_airborne_poly {
                             let air_len = polyline_arc_length(air_poly);
                             if air_len * scale_x.max(scale_y) > 4.0 {
+                                substroke_rgb_buf.resize(pre_rgb.len(), 0);
+                                substroke_rgb_buf.copy_from_slice(pre_rgb);
+                                let mut prev_c_rect: Option<(usize, usize, usize, usize)> = None;
                                 for ti in 1..=extras.cursor_travel_frames {
+                                    if let Some(r) = prev_c_rect.take() {
+                                        restore_rgb24_rect(
+                                            pre_rgb,
+                                            &mut substroke_rgb_buf,
+                                            out_w,
+                                            out_h,
+                                            r,
+                                        );
+                                    }
                                     let u = ti as f64 / (extras.cursor_travel_frames + 1) as f64;
                                     let (tx, ty) = sample_polyline_at_len(air_poly, air_len * u);
                                     let mx = tx * scale_x;
                                     let my = ty * scale_y;
-                                    substroke_rgb_buf.resize(pre_rgb.len(), 0);
-                                    substroke_rgb_buf.copy_from_slice(pre_rgb);
                                     draw_cursor_overlay_ex(
                                         &mut substroke_rgb_buf,
                                         out_w,
@@ -2336,6 +2431,12 @@ fn replay_frames_owned(
                                         last_brush_hint.as_deref(),
                                         true,
                                     );
+                                    prev_c_rect = Some(cursor_overlay_dirty_rect(
+                                        out_w,
+                                        out_h,
+                                        (mx, my),
+                                        &cursor_trail,
+                                    ));
                                     sink(&substroke_rgb_buf)?;
                                     outcome.frames += 1;
                                 }
@@ -2345,14 +2446,24 @@ fn replay_frames_owned(
                             let (sx1, sy1) = (poly[0].0 * scale_x, poly[0].1 * scale_y);
                             let dist = ((sx1 - sx0).powi(2) + (sy1 - sy0).powi(2)).sqrt();
                             if dist > 8.0 {
+                                substroke_rgb_buf.resize(pre_rgb.len(), 0);
+                                substroke_rgb_buf.copy_from_slice(pre_rgb);
+                                let mut prev_c_rect: Option<(usize, usize, usize, usize)> = None;
                                 for ti in 1..=extras.cursor_travel_frames {
+                                    if let Some(r) = prev_c_rect.take() {
+                                        restore_rgb24_rect(
+                                            pre_rgb,
+                                            &mut substroke_rgb_buf,
+                                            out_w,
+                                            out_h,
+                                            r,
+                                        );
+                                    }
                                     let u = ti as f64 / (extras.cursor_travel_frames + 1) as f64;
                                     let lift =
                                         (u * std::f64::consts::PI).sin() * (dist * 0.08).min(24.0);
                                     let mx = sx0 + (sx1 - sx0) * u;
                                     let my = sy0 + (sy1 - sy0) * u - lift;
-                                    substroke_rgb_buf.resize(pre_rgb.len(), 0);
-                                    substroke_rgb_buf.copy_from_slice(pre_rgb);
                                     draw_cursor_overlay_ex(
                                         &mut substroke_rgb_buf,
                                         out_w,
@@ -2363,16 +2474,33 @@ fn replay_frames_owned(
                                         last_brush_hint.as_deref(),
                                         true,
                                     );
+                                    prev_c_rect = Some(cursor_overlay_dirty_rect(
+                                        out_w,
+                                        out_h,
+                                        (mx, my),
+                                        &cursor_trail,
+                                    ));
                                     sink(&substroke_rgb_buf)?;
                                     outcome.frames += 1;
                                 }
                             }
                         }
                     }
-                    // 渐进落笔生长帧（末帧交由后续完整 post 帧输出，确保与 export_png 0 像素误差）
+                    // 渐进落笔生长帧（脏矩形增量更新，避免 2K/4K 逐帧整画布拷贝）
                     if n_frames > 1 {
                         substroke_rgb_buf.resize(rgb_buf.len(), 0);
+                        substroke_rgb_buf.copy_from_slice(pre_rgb);
+                        let mut prev_c_rect: Option<(usize, usize, usize, usize)> = None;
                         for fi in 1..n_frames {
+                            if let Some(r) = prev_c_rect.take() {
+                                restore_rgb24_rect(
+                                    pre_rgb,
+                                    &mut substroke_rgb_buf,
+                                    out_w,
+                                    out_h,
+                                    r,
+                                );
+                            }
                             let u = fi as f64 / n_frames as f64;
                             let p = substroke_ease_progress(u, &extras.substroke_speed_curve);
                             let rev_len = total_len * p;
@@ -2387,6 +2515,7 @@ fn replay_frames_owned(
                                 poly,
                                 rev_len,
                                 total_len,
+                                false,
                                 &mut substroke_rgb_buf,
                             );
                             if extras.show_cursor {
@@ -2402,6 +2531,12 @@ fn replay_frames_owned(
                                     &extras.cursor_style,
                                     last_brush_hint.as_deref(),
                                 );
+                                prev_c_rect = Some(cursor_overlay_dirty_rect(
+                                    out_w,
+                                    out_h,
+                                    (sx, sy),
+                                    &cursor_trail,
+                                ));
                             }
                             sink(&substroke_rgb_buf)?;
                             outcome.frames += 1;

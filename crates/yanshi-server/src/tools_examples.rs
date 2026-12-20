@@ -495,4 +495,17 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
         "write_calligraphy",
         r#"{"layer_id":"L_ink","text":"永和九年","script":"xingshu","master":"wangduo","layout_mode":"vertical_rtl","auto_dip":true}"#,
     ),
+    (
+        "dip_ink",
+        r#"{"brush_slot":"default","water_load":0.55,"belly_ink":0.30,"tip_ink":0.85}"#,
+    ),
+    (
+        "apply_alum",
+        r#"{"layer_id":"L_ink","points":[[120,120],[220,140],[260,200]],"size":32,"strength":0.95}"#,
+    ),
+    ("analyze_ink_structure", r#"{"layer_id":"L_ink"}"#),
+    (
+        "plan_wash_strokes",
+        r#"{"layer_id":"L_ink","polygon":[[120,100],[340,120],[320,280],[110,260]],"ink_profile":"pomoh","water_load":0.72,"seed":42}"#,
+    ),
 ];

@@ -244,4 +244,7 @@ pub const TOOL_SHORT_SUMMARIES: &[(&str, &str)] = &[
     ("plan_wash_strokes", "纯笔触大块面写意铺墨规划器：将多边形区域规划为饱水卧扫+趁湿接笔+侧锋破墨的纯 brush_stroke 序列，过程视频零瞬现。"),
     ("plan_xieyi_strokes", "高层写意国画笔迹规划器：生成树枝/墨竹/斧劈折带石/松针/兰叶/写意虾的标准 brush_stroke 笔迹序列。"),
     ("write_calligraphy", "V7.1 一键闭环书法创作：自动完成 IDS 部首结字、草篆异体拓扑、按节奏蘸墨与逐笔 6-DoF 物理落墨。"),
+    ("dip_ink", "设定有状态毛笔笔肚清水、淡墨与笔尖浓墨，支持连续挥毫自然耗墨。"),
+    ("apply_alum", "在图层胶矾通道涂布防渗留白掩码，后续水墨泼洒自动绕流留白。"),
+    ("analyze_ink_structure", "只读分析原图或画布的宣纸底色、墨分五色占比与笔触方向场。"),
 ];
