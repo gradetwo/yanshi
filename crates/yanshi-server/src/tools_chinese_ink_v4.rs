@@ -3723,73 +3723,88 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         |chars: &[PlannedHanziChar], force_first_dip: bool, collect_summary: bool| -> Result<()> {
             let mut strokes_since_dip = 0usize;
             for (idx, ch) in chars.iter().enumerate() {
-                // V7.3 跨字行气牵丝游丝：压低不透明度 + 增枯润毛糙，杜绝“铁丝挂字”
+                // 跨字行气牵丝游丝：按空中提笔点（z >= 1.0）分段为“意连笔断”触纸游丝，杜绝铁丝挂字
                 if ch.qiansi_from_prev_char && ch.inter_char_qiansi.len() >= 2 {
-                    let qpts: Vec<Value> = ch
-                        .inter_char_qiansi
-                        .iter()
-                        .map(|p| {
-                            json!({
-                                "x": p.x,
-                                "y": p.y,
-                                "z": p.z,
-                                "pressure": p.pressure,
-                                "dwell_ms": p.dwell_ms,
-                                "time_ms": p.time_ms,
-                                "roll_deg": p.roll_deg
-                            })
-                        })
-                        .collect();
+                    let mut q_segments: Vec<Vec<Value>> = Vec::new();
+                    let mut cur_seg: Vec<Value> = Vec::new();
+                    for p in &ch.inter_char_qiansi {
+                        if p.z >= 1.0 {
+                            if cur_seg.len() >= 2 {
+                                q_segments.push(std::mem::take(&mut cur_seg));
+                            } else {
+                                cur_seg.clear();
+                            }
+                            continue;
+                        }
+                        cur_seg.push(json!({
+                            "x": p.x,
+                            "y": p.y,
+                            "z": p.z,
+                            "pressure": p.pressure,
+                            "dwell_ms": p.dwell_ms,
+                            "time_ms": p.time_ms,
+                            "roll_deg": p.roll_deg
+                        }));
+                    }
+                    if cur_seg.len() >= 2 {
+                        q_segments.push(cur_seg);
+                    }
                     let qsize = ch
                         .strokes
                         .first()
                         .map(|s| (s.brush_size_px * 0.10).clamp(0.95, 2.2))
                         .unwrap_or(1.8);
-                    let q_args = json!({
-                        "layer_id": layer_id,
-                        "brush": brush_name,
-                        "size": qsize,
-                        "opacity": 0.34,
-                        "color": qiansi_color,
-                        "ink_load": { "tip_opacity": 0.26, "belly_opacity": 0.16 },
-                        "points": qpts,
-                        "bristle_physics": true,
-                        "use_reservoir": false,
-                        "brush_slot": brush_slot,
-                        "reservoir_capacity": callig_reservoir_capacity,
-                        "depletion_scale": callig_depletion_scale,
-                        "ink_floor": 0.0,
-                        "paper_type": paper_kind,
-                        "blend_mode": "ink_wet_merge",
-                        "wet_overlap_ceiling": 0.96,
-                        "ink_type": ink_glue,
-                        "pigment_type": pigment_type,
-                        "calligraphy": plan.master,
-                        "entry_style": "lufeng",
-                        "exit_style": "chufeng",
-                        "edge_mode": "zhongfeng",
-                        "corner_style": "round",
-                        "stroke_carryover": true,
-                        "qiansi_connect": true,
-                        "zhuang_ku_phase": ch.zhuang_ku_phase,
-                        "aged_warmth": aged_warmth,
-                        "fast_batch": true,
-                        "wet_ink": {
-                            "water": water_load * 0.48,
-                            "water_dilutes_ink": false,
-                            "crisp_tip_edge": crisp_tip_edge,
-                            "fiber_edge_roughness": qiansi_roughness,
-                            "evolve_steps": 0
-                        },
-                        "wait_for_render": false,
-                        "preview": false
-                    });
-                    let qres = execute_v4_physics_stroke_inner(ctx, &q_args, false)?;
-                    total_ink_footprint_pixels += qres["v4_physics"]["ink_coverage_px"]
-                        .as_u64()
-                        .or_else(|| qres["ink_footprint_pixels"].as_u64())
-                        .unwrap_or(0);
-                    inter_char_qiansi_written += 1;
+                    let mut wrote_any_qseg = false;
+                    for qpts in q_segments {
+                        let q_args = json!({
+                            "layer_id": layer_id,
+                            "brush": brush_name,
+                            "size": qsize,
+                            "opacity": 0.34,
+                            "color": qiansi_color,
+                            "ink_load": { "tip_opacity": 0.26, "belly_opacity": 0.16 },
+                            "points": qpts,
+                            "bristle_physics": true,
+                            "use_reservoir": false,
+                            "brush_slot": brush_slot,
+                            "reservoir_capacity": callig_reservoir_capacity,
+                            "depletion_scale": callig_depletion_scale,
+                            "ink_floor": 0.0,
+                            "paper_type": paper_kind,
+                            "blend_mode": "ink_wet_merge",
+                            "wet_overlap_ceiling": 0.96,
+                            "ink_type": ink_glue,
+                            "pigment_type": pigment_type,
+                            "calligraphy": plan.master,
+                            "entry_style": "lufeng",
+                            "exit_style": "chufeng",
+                            "edge_mode": "zhongfeng",
+                            "corner_style": "round",
+                            "stroke_carryover": true,
+                            "qiansi_connect": true,
+                            "zhuang_ku_phase": ch.zhuang_ku_phase,
+                            "aged_warmth": aged_warmth,
+                            "fast_batch": true,
+                            "wet_ink": {
+                                "water": water_load * 0.48,
+                                "water_dilutes_ink": false,
+                                "crisp_tip_edge": crisp_tip_edge,
+                                "fiber_edge_roughness": qiansi_roughness,
+                                "evolve_steps": 0
+                            },
+                            "wait_for_render": false,
+                            "preview": false
+                        });
+                        let qres = execute_v4_physics_stroke_inner(ctx, &q_args, false)?;
+                        total_ink_footprint_pixels += qres["v4_physics"]["ink_coverage_px"]
+                            .as_u64()
+                            .or_else(|| qres["ink_footprint_pixels"].as_u64())
+                            .unwrap_or(0);
+                        wrote_any_qseg = true;
+                    }
+                    if wrote_any_qseg {
+                        inter_char_qiansi_written += 1;
+                    }
                 }
 
                 if auto_dip
@@ -3910,29 +3925,25 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         .points
                         .iter()
                         .map(|p| {
+                            let mut obj = serde_json::Map::with_capacity(11);
+                            obj.insert("x".into(), json!(p.x));
+                            obj.insert("y".into(), json!(p.y));
+                            obj.insert("z".into(), json!(p.z));
+                            obj.insert("pressure".into(), json!(p.pressure));
                             if has_width_scale {
                                 let w = (eff_brush_size * p.width_scale.unwrap_or(1.0)).max(1.0);
-                                json!({
-                                    "x": p.x,
-                                    "y": p.y,
-                                    "z": p.z,
-                                    "pressure": p.pressure,
-                                    "width": (w * 100.0).round() / 100.0,
-                                    "dwell_ms": p.dwell_ms,
-                                    "time_ms": p.time_ms,
-                                    "roll_deg": p.roll_deg
-                                })
-                            } else {
-                                json!({
-                                    "x": p.x,
-                                    "y": p.y,
-                                    "z": p.z,
-                                    "pressure": p.pressure,
-                                    "dwell_ms": p.dwell_ms,
-                                    "time_ms": p.time_ms,
-                                    "roll_deg": p.roll_deg
-                                })
+                                obj.insert("width".into(), json!((w * 100.0).round() / 100.0));
                             }
+                            obj.insert("dwell_ms".into(), json!(p.dwell_ms));
+                            obj.insert("time_ms".into(), json!(p.time_ms));
+                            obj.insert("roll_deg".into(), json!(p.roll_deg));
+                            if let Some(ang) = p.nib_angle_deg {
+                                obj.insert("nib_angle_deg".into(), json!(ang));
+                            }
+                            if let Some(ar) = p.nib_ar {
+                                obj.insert("nib_ar".into(), json!(ar));
+                            }
+                            Value::Object(obj)
                         })
                         .collect();
                     let airborne_json: Value = if st.airborne_to_next.len() >= 2 {

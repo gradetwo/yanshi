@@ -7253,6 +7253,7 @@ pub fn fit_calligraphy_plate(
     }
 
     // 阶段 3b：内环（各单字并行：增量 O(AABB) 代理光栅化 + EDT 势场 + 7 节点 + 剪枝 + 残差补笔）
+    let is_long_plate = warm_chars.len() >= 16;
     let fit_one_char = |(idx, wc): (usize, &WarmChar)| -> FittedCharResult {
         let seed = cfg.seed + idx as u64;
         let (warm_ink, warm_metrics) = warm_renders[idx].clone();
@@ -7341,7 +7342,11 @@ pub fn fit_calligraphy_plate(
             IncrementalSurrogate::new(field, &cur_strokes, best_mat.size_scale, ink_density);
 
         // 2) 逐笔增量全自由度精修（刚性平移 + 旋转 + 笔宽 + 端头延伸 + 7 节点样条）
-        let passes = cfg.inner_passes.clamp(2, 5);
+        let passes = if is_long_plate {
+            cfg.inner_passes.clamp(2, 2)
+        } else {
+            cfg.inner_passes.clamp(2, 5)
+        };
         let allow_large_jump = wc.topology_source != "skeleton_prior";
         for si in 0..cur_strokes.len() {
             iters += optimize_single_stroke_incremental(
@@ -7560,16 +7565,19 @@ pub fn fit_calligraphy_plate(
         }
 
         // 5) 联合二次精细回扫（全局笔画已到位且残差已补齐，再做一轮精细 7 节点微调消除接缝）
-        for si in 0..cur_strokes.len() {
-            iters += optimize_single_stroke_incremental(
-                &mut cur_strokes,
-                &mut cur_surr,
-                si,
-                1,
-                work_size as f32,
-                false,
-                false,
-            );
+        // 长帖（>=16字）在单字已高置信收敛（loss < 0.22）时跳过冗余二次全字回扫以大幅提升吞吐
+        if !is_long_plate || cur_surr.current_loss() >= 0.22 {
+            for si in 0..cur_strokes.len() {
+                iters += optimize_single_stroke_incremental(
+                    &mut cur_strokes,
+                    &mut cur_surr,
+                    si,
+                    1,
+                    work_size as f32,
+                    false,
+                    false,
+                );
+            }
         }
 
         // 若残差补笔或中轴提取后仍存在归属同一先验的断笔，在零显著回退保护下桥接合并

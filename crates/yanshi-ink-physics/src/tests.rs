@@ -11677,3 +11677,32 @@ fn freehand_xingshu_wangduo_allographs_same_char_variation_and_colophon_clearanc
         "colophon right {max_colo_right:.1} must clear main text left {min_main_x:.1}"
     );
 }
+
+#[test]
+fn test_traditional_and_poetry_xingshu_allograph_coverage() {
+    let required_chars = [
+        '風', '雲', '詩', '畫', '書', '蘭', '煙', '歲', '鶴', '為', '無', '氣', '長', '來', '飛',
+        '東', '靜', '會', '陰', '記', '寫', '烏', '楓', '對', '鐘', '聲', '遠', '歸', '閒', '見',
+        '題', '獨', '鳥', '時', '筆', '紙', '硯', '龍', '馬', '魚', '蝦', '河', '海', '地', '茶',
+        '溪', '峰', '舟', '橋',
+    ];
+    for ch in required_chars {
+        let strokes = crate::script_topology::lookup_xingshu_allograph(ch)
+            .unwrap_or_else(|| panic!("missing xingshu allograph for '{ch}'"));
+        assert!(!strokes.is_empty(), "empty strokes for '{ch}'");
+        for st in &strokes {
+            assert!(st.len() >= 2, "stroke too short in '{ch}'");
+            for pt in st {
+                assert!(
+                    (0.0..=1.0).contains(&pt[0]) && (0.0..=1.0).contains(&pt[1]),
+                    "out-of-range coord {:?} in '{ch}'",
+                    pt
+                );
+            }
+        }
+    }
+    assert!(crate::script_topology::lookup_xingshu_allograph_variant('風', 1).is_some());
+    assert!(crate::script_topology::lookup_xingshu_allograph_variant('風', 2).is_some());
+    assert!(crate::script_topology::lookup_xingshu_allograph_variant('為', 1).is_some());
+    assert!(crate::script_topology::lookup_xingshu_allograph_variant('為', 2).is_some());
+}
