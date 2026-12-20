@@ -4747,6 +4747,76 @@ fn real_physics_topk_polish(
                                 iters,
                             );
                         }
+                    } else if dy_end < -1.8 && (-dy_end) > dx_end.abs() * 0.75 {
+                        // 竖弯钩（乚）向上出锋末端补齐：探测末端正上方漏墨质心并渐细延伸
+                        let lx = p_last.x.round() as i32;
+                        let ly = p_last.y.round() as i32;
+                        let mut miss_up = 0.0f32;
+                        let mut sum_wx = 0.0f32;
+                        let mut sum_wy = 0.0f32;
+                        for oy in -9..=-1 {
+                            for ox in -3..=3 {
+                                let gx = lx + ox;
+                                let gy = ly + oy;
+                                if gx >= 0 && gx < ws as i32 && gy >= 0 && gy < ws as i32 {
+                                    let idx = gy as usize * ws + gx as usize;
+                                    let pred_v = phys_bg[idx].max(
+                                        if !patches[si].is_empty()
+                                            && gx >= patches[si].x0 as i32
+                                            && gx < patches[si].x1 as i32
+                                            && gy >= patches[si].y0 as i32
+                                            && gy < patches[si].y1 as i32
+                                        {
+                                            let pw = patches[si].x1 - patches[si].x0;
+                                            patches[si].data[(gy as usize - patches[si].y0) * pw
+                                                + (gx as usize - patches[si].x0)]
+                                        } else {
+                                            0.0
+                                        },
+                                    );
+                                    let m = (target_ink[idx] - pred_v - 0.12).max(0.0);
+                                    if m > 0.0 {
+                                        miss_up += m;
+                                        sum_wx += ox as f32 * m;
+                                        sum_wy += oy as f32 * m;
+                                    }
+                                }
+                            }
+                        }
+                        if miss_up > 0.28 {
+                            let cx = (sum_wx / miss_up).clamp(-3.0, 3.0);
+                            let cy = (sum_wy / miss_up).clamp(-8.5, -1.8);
+                            let make_up_hook = |base: &PlannedStroke, scale: f32| {
+                                let mut cand = base.clone();
+                                if let Some(last) = cand.points.last().cloned() {
+                                    let mut tip = last;
+                                    tip.x = (tip.x + cx * scale).clamp(1.0, max_c);
+                                    tip.y = (tip.y + cy * scale).clamp(1.0, max_c);
+                                    tip.pressure = (tip.pressure * 0.45).clamp(0.12, 0.52);
+                                    tip.width_scale = Some(0.50);
+                                    if let Some(wl) = tip.width_left.as_mut() {
+                                        *wl = (*wl * 0.55).clamp(0.5, 24.0);
+                                    }
+                                    if let Some(wr) = tip.width_right.as_mut() {
+                                        *wr = (*wr * 0.55).clamp(0.5, 24.0);
+                                    }
+                                    tip.time_ms += 16.0;
+                                    cand.points.push(tip);
+                                }
+                                cand
+                            };
+                            let h0 = make_up_hook(&strokes[si], 1.15);
+                            let h1 = make_up_hook(&strokes[si], 1.55);
+                            try_pair(
+                                h0,
+                                h1,
+                                &mut strokes[si],
+                                &mut patches[si],
+                                &mut base_loss,
+                                &mut any_changed,
+                                iters,
+                            );
+                        }
                     }
                 }
             }
@@ -5441,6 +5511,7 @@ fn optimize_single_stroke_incremental(
     passes: usize,
     work_size: f32,
     do_rigid: bool,
+    allow_large_jump: bool,
 ) -> usize {
     let mut iters = 0usize;
     let ws = surr.field.size;
@@ -5478,8 +5549,13 @@ fn optimize_single_stroke_incremental(
     };
 
     if do_rigid {
-        // 1) 刚性平移（大步滑入墨脊，带反向跳过）
-        for &shift in &[8.5f32, 3.8, 1.5] {
+        // 1) 刚性平移（大步滑入墨脊，先验拓扑限制最大单步以防跨缝跳到相邻平行横画）
+        let shifts: &[f32] = if allow_large_jump {
+            &[8.5f32, 3.8, 1.5]
+        } else {
+            &[3.8f32, 1.5]
+        };
+        for &shift in shifts {
             for axis in 0..2 {
                 let mut improved_pos = false;
                 for &sign in &[1.0f32, -1.0] {
@@ -6239,6 +6315,7 @@ pub fn fit_calligraphy_plate(
 
         // 2) 逐笔增量全自由度精修（刚性平移 + 旋转 + 笔宽 + 端头延伸 + 7 节点样条）
         let passes = cfg.inner_passes.clamp(2, 5);
+        let allow_large_jump = wc.topology_source != "skeleton_prior";
         for si in 0..cur_strokes.len() {
             iters += optimize_single_stroke_incremental(
                 &mut cur_strokes,
@@ -6247,6 +6324,7 @@ pub fn fit_calligraphy_plate(
                 passes,
                 work_size as f32,
                 true,
+                allow_large_jump,
             );
         }
 
@@ -6390,6 +6468,7 @@ pub fn fit_calligraphy_plate(
                             2,
                             work_size as f32,
                             false,
+                            false,
                         );
                     } else {
                         cur_strokes.pop();
@@ -6418,7 +6497,7 @@ pub fn fit_calligraphy_plate(
                     && is_reg
                     && prior_cnt > 0
                     && cur_strokes.len() > prior_cnt
-                    && nl <= cur_l + 0.0045
+                    && nl <= cur_l + 0.009
                     && !cur_strokes[si].points.is_empty()
                 {
                     let mut cov = 0usize;
@@ -6437,7 +6516,8 @@ pub fn fit_calligraphy_plate(
                             cov += 1;
                         }
                     }
-                    cov * 100 >= pts_n * 55
+                    (cov * 100 >= pts_n * 55 && nl <= cur_l + 0.0045)
+                        || (cov * 100 >= pts_n * 70 && nl <= cur_l + 0.009)
                 } else {
                     false
                 };
@@ -6460,6 +6540,7 @@ pub fn fit_calligraphy_plate(
                 si,
                 1,
                 work_size as f32,
+                false,
                 false,
             );
         }
