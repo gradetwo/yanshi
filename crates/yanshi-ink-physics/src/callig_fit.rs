@@ -2173,63 +2173,15 @@ impl TargetField {
     fn new(target_ink: &[f32], size: usize) -> Self {
         let n = size * size;
         let mut soft_mask = vec![0.0f32; n];
-        let mut dist = vec![24.0f32; n];
         for i in 0..n {
-            let t = target_ink[i];
-            soft_mask[i] = ((t - 0.08) / 0.35).clamp(0.0, 1.0);
-            if t >= 0.14 {
-                dist[i] = 0.0;
-            }
+            soft_mask[i] = ((target_ink[i] - 0.08) / 0.35).clamp(0.0, 1.0);
         }
-        // 两遍 Chamfer EDT（正向 + 反向）
-        for y in 0..size {
-            let row = y * size;
-            for x in 0..size {
-                let idx = row + x;
-                let mut d = dist[idx];
-                if d == 0.0 {
-                    continue;
-                }
-                if x > 0 {
-                    d = d.min(dist[idx - 1] + 1.0);
-                }
-                if y > 0 {
-                    d = d.min(dist[idx - size] + 1.0);
-                    if x > 0 {
-                        d = d.min(dist[idx - size - 1] + 1.414);
-                    }
-                    if x + 1 < size {
-                        d = d.min(dist[idx - size + 1] + 1.414);
-                    }
-                }
-                dist[idx] = d;
-            }
-        }
-        for y in (0..size).rev() {
-            let row = y * size;
-            for x in (0..size).rev() {
-                let idx = row + x;
-                let mut d = dist[idx];
-                if d == 0.0 {
-                    continue;
-                }
-                if x + 1 < size {
-                    d = d.min(dist[idx + 1] + 1.0);
-                }
-                if y + 1 < size {
-                    d = d.min(dist[idx + size] + 1.0);
-                    if x + 1 < size {
-                        d = d.min(dist[idx + size + 1] + 1.414);
-                    }
-                    if x > 0 {
-                        d = d.min(dist[idx + size - 1] + 1.414);
-                    }
-                }
-                dist[idx] = d.min(24.0);
-            }
-        }
+        // 精确 O(N) Felzenszwalb-Huttenlocher 欧氏距离场（零八边形各向异性误差）
+        let mut dist =
+            crate::tile_field::exact_edt_2d(size, size, Some(24.0), |i| target_ink[i] >= 0.14);
+        let inv_24 = 1.0f32 / 24.0;
         for d in &mut dist {
-            *d /= 24.0;
+            *d *= inv_24;
         }
         Self {
             size,
@@ -2274,8 +2226,16 @@ fn rasterize_stroke_surrogate_into(
     let mut max_x = 0.0f32;
     let mut max_y = 0.0f32;
 
-    let mut radii = Vec::with_capacity(st.points.len());
-    for pt in &st.points {
+    let n_pts = st.points.len();
+    let mut stack_radii = [0.0f32; 64];
+    let mut heap_radii: Vec<f32>;
+    let radii: &mut [f32] = if n_pts <= 64 {
+        &mut stack_radii[..n_pts]
+    } else {
+        heap_radii = vec![0.0f32; n_pts];
+        &mut heap_radii
+    };
+    for (i, pt) in st.points.iter().enumerate() {
         let p = pt.pressure.clamp(0.08, 1.0);
         let w = if let Some(wscl) = pt.width_scale {
             (base_w * wscl * (0.58 + 0.42 * p)).clamp(1.0, 56.0)
@@ -2283,11 +2243,12 @@ fn rasterize_stroke_surrogate_into(
             (base_w * (0.32 + 0.68 * p)).clamp(1.0, 56.0)
         };
         let r = (w * 0.43).max(0.60);
-        radii.push(r);
-        min_x = min_x.min(pt.x - r - 1.5);
-        min_y = min_y.min(pt.y - r - 1.5);
-        max_x = max_x.max(pt.x + r + 1.5);
-        max_y = max_y.max(pt.y + r + 1.5);
+        radii[i] = r;
+        let r_ext = r + 1.5;
+        min_x = min_x.min(pt.x - r_ext);
+        min_y = min_y.min(pt.y - r_ext);
+        max_x = max_x.max(pt.x + r_ext);
+        max_y = max_y.max(pt.y + r_ext);
     }
 
     let x0 = (min_x.floor() as isize).clamp(0, size as isize) as usize;
@@ -2330,9 +2291,14 @@ fn rasterize_stroke_surrogate_into(
         let inv_len2 = if v_len2 > 1e-6 { 1.0 / v_len2 } else { 0.0 };
 
         const INV_AA: f32 = 1.0 / 0.72;
+        let dr = r1 - r0;
+        let r0_pad = r0 + 0.75;
+        let vx_inv = vx * inv_len2;
+        let vy_inv = vy * inv_len2;
         for py in sy0..sy1 {
             let fy = py as f32 + 0.5;
             let dy0 = fy - p0.y;
+            let dy0_vy = dy0 * vy_inv;
             let row_slice = &mut vals[(py - y0) * pw..];
             for px in sx0..sx1 {
                 let slot = &mut row_slice[px - x0];
@@ -2341,11 +2307,11 @@ fn rasterize_stroke_surrogate_into(
                 }
                 let fx = px as f32 + 0.5;
                 let dx0 = fx - p0.x;
-                let t = ((dx0 * vx + dy0 * vy) * inv_len2).clamp(0.0, 1.0);
-                let cx = p0.x + vx * t;
-                let cy = p0.y + vy * t;
-                let d2 = (fx - cx) * (fx - cx) + (fy - cy) * (fy - cy);
-                let r_pad = r0 + (r1 - r0) * t + 0.75;
+                let t = (dx0 * vx_inv + dy0_vy).clamp(0.0, 1.0);
+                let ex = dx0 - vx * t;
+                let ey = dy0 - vy * t;
+                let d2 = ex * ex + ey * ey;
+                let r_pad = r0_pad + dr * t;
                 if d2 < r_pad * r_pad {
                     let r_inner = r_pad - INV_AA;
                     if r_inner > 0.0 && d2 <= r_inner * r_inner {
@@ -2623,10 +2589,11 @@ impl<'a> IncrementalSurrogate<'a> {
                 if (p_new - p_old).abs() < 1e-6 {
                     continue;
                 }
+                const INV_MASK: f32 = 1.0 / 0.35;
                 let t = self.field.ink[idx];
                 l1 += f64::from((p_new - t).abs() - (p_old - t).abs());
-                let pm_old = ((p_old - 0.08) / 0.35).clamp(0.0, 1.0);
-                let pm_new = ((p_new - 0.08) / 0.35).clamp(0.0, 1.0);
+                let pm_old = ((p_old - 0.08) * INV_MASK).clamp(0.0, 1.0);
+                let pm_new = ((p_new - 0.08) * INV_MASK).clamp(0.0, 1.0);
                 let tm = self.field.soft_mask[idx];
                 inter += f64::from(pm_new.min(tm) - pm_old.min(tm));
                 uni += f64::from(pm_new.max(tm) - pm_old.max(tm));
@@ -2778,37 +2745,8 @@ fn extract_strokes_from_ink_skeleton(
         }
     }
 
-    // 内部距离变换（EDT）估计每处局部笔画半径
-    let mut dist = vec![0.0f32; n];
-    for (d, &m) in dist.iter_mut().zip(closed.iter()) {
-        *d = if m != 0 { 999.0 } else { 0.0 };
-    }
-    for y in 1..size - 1 {
-        for x in 1..size - 1 {
-            let idx = y * size + x;
-            if dist[idx] > 0.0 {
-                let mut d = dist[idx];
-                d = d.min(dist[idx - 1] + 1.0);
-                d = d.min(dist[idx - size] + 1.0);
-                d = d.min(dist[idx - size - 1] + 1.414);
-                d = d.min(dist[idx - size + 1] + 1.414);
-                dist[idx] = d;
-            }
-        }
-    }
-    for y in (1..size - 1).rev() {
-        for x in (1..size - 1).rev() {
-            let idx = y * size + x;
-            if dist[idx] > 0.0 {
-                let mut d = dist[idx];
-                d = d.min(dist[idx + 1] + 1.0);
-                d = d.min(dist[idx + size] + 1.0);
-                d = d.min(dist[idx + size + 1] + 1.414);
-                d = d.min(dist[idx + size - 1] + 1.414);
-                dist[idx] = d.min(20.0);
-            }
-        }
-    }
+    // 精确 O(N) 内部欧氏距离变换（EDT）估计每处局部笔画半径
+    let dist = crate::tile_field::exact_edt_2d(size, size, Some(20.0), |i| closed[i] == 0);
 
     // Zhang-Suen 细化
     let mut skel = closed;
@@ -3542,6 +3480,7 @@ fn purify_extracted_strokes(strokes: &mut Vec<PlannedStroke>, target_ink: &[f32]
 }
 
 /// 对单笔应用 7 节点光滑残差形变（`dx[7], dy[7], press_mul[7]`）。
+#[allow(dead_code)]
 fn apply_stroke_knot7_delta(
     base: &PlannedStroke,
     dx: &[f32; 7],
@@ -3576,8 +3515,98 @@ fn apply_stroke_knot7_delta(
     st
 }
 
+/// 零分配 7 节点单点局部形变（复用外部 `out` 缓冲区，仅更新第 `k` 节点的局部支撑点）。
+fn apply_stroke_knot7_single_into(
+    base: &PlannedStroke,
+    k: usize,
+    dx_k: f32,
+    dy_k: f32,
+    pm_k: f32,
+    work_size: f32,
+    out: &mut PlannedStroke,
+) {
+    out.clone_from(base);
+    let n = out.points.len();
+    if n < 2 {
+        return;
+    }
+    let denom = (n - 1) as f32;
+    let kf = k as f32;
+    let i_min = (((kf - 1.0).max(0.0) / 6.0) * denom).floor() as usize;
+    let i_max = ((((kf + 1.0).min(6.0) / 6.0) * denom).ceil() as usize).min(n - 1);
+    let max_c = work_size - 2.0;
+    let has_xy = dx_k != 0.0 || dy_k != 0.0;
+    let has_pm = (pm_k - 1.0).abs() > 1e-6;
+    for (i, pt) in out
+        .points
+        .iter_mut()
+        .enumerate()
+        .take(i_max + 1)
+        .skip(i_min)
+    {
+        let u = (i as f32 / denom) * 6.0;
+        let dist = (u - kf).abs();
+        if dist < 1.0 {
+            let t = 1.0 - dist;
+            let w = t * t * (3.0 - 2.0 * t);
+            if has_xy {
+                pt.x = (pt.x + dx_k * w).clamp(1.0, max_c);
+                pt.y = (pt.y + dy_k * w).clamp(1.0, max_c);
+            }
+            if has_pm {
+                let p_m = 1.0 + (pm_k - 1.0) * w;
+                pt.pressure = (pt.pressure * p_m).clamp(0.10, 1.0);
+                let p_sqrt = p_m.sqrt();
+                if let Some(ws) = pt.width_scale.as_mut() {
+                    *ws = (*ws * p_sqrt).clamp(0.22, 2.2);
+                } else if (p_m - 1.0).abs() > 1e-4 {
+                    pt.width_scale = Some(p_sqrt.clamp(0.22, 2.2));
+                }
+            }
+        }
+    }
+}
+
+/// 零分配 11 节点单点局部形变（复用外部 `out` 缓冲区）。
+fn apply_stroke_knot11_single_into(
+    base: &PlannedStroke,
+    k: usize,
+    dx_k: f32,
+    dy_k: f32,
+    work_size: f32,
+    out: &mut PlannedStroke,
+) {
+    out.clone_from(base);
+    let n = out.points.len();
+    if n < 2 {
+        return;
+    }
+    let denom = (n - 1) as f32;
+    let kf = k as f32;
+    let i_min = (((kf - 1.0).max(0.0) / 10.0) * denom).floor() as usize;
+    let i_max = ((((kf + 1.0).min(10.0) / 10.0) * denom).ceil() as usize).min(n - 1);
+    let max_c = work_size - 2.0;
+    for (i, pt) in out
+        .points
+        .iter_mut()
+        .enumerate()
+        .take(i_max + 1)
+        .skip(i_min)
+    {
+        let u = (i as f32 / denom) * 10.0;
+        let dist = (u - kf).abs();
+        if dist < 1.0 {
+            let t = 1.0 - dist;
+            let w = t * t * (3.0 - 2.0 * t);
+            pt.x = (pt.x + dx_k * w).clamp(1.0, max_c);
+            pt.y = (pt.y + dy_k * w).clamp(1.0, max_c);
+        }
+    }
+}
+
 /// 11 节点单点局部精细样条形变：仅扰动第 `k` 个节点的局部支撑区 `[k-1, k+1]`，
 /// 专用于长折笔（横折竖钩/竖折折钩）与草书大弧线，使挑钩尖端、折角、弧顶可独立贴合。
+#[allow(dead_code)]
 fn apply_stroke_knot11_single(
     base: &PlannedStroke,
     k: usize,
@@ -6588,26 +6617,27 @@ fn optimize_single_stroke_incremental(
     surr.prepare_bg_excluding(si);
 
     let mut patch_scratch = StrokePatch::default();
-    let mut try_cand = |cand: PlannedStroke,
-                        reg: f32,
-                        min_improve: f32,
-                        cur_st: &mut PlannedStroke,
-                        surr: &mut IncrementalSurrogate<'_>,
-                        iters: &mut usize|
-     -> bool {
-        rasterize_stroke_surrogate_into(
-            &cand,
-            surr.size_scale,
-            surr.ink_density,
-            ws,
-            &mut patch_scratch,
-        );
+    let mut cand_scratch = cur_strokes[si].clone();
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn eval_and_commit_cand(
+        cand: &mut PlannedStroke,
+        reg: f32,
+        min_improve: f32,
+        cur_st: &mut PlannedStroke,
+        surr: &mut IncrementalSurrogate<'_>,
+        si: usize,
+        ws: usize,
+        patch_scratch: &mut StrokePatch,
+        iters: &mut usize,
+    ) -> bool {
+        rasterize_stroke_surrogate_into(cand, surr.size_scale, surr.ink_density, ws, patch_scratch);
         let cur_l = surr.current_loss();
-        let (nl, l1, inter, uni, dpen) = surr.eval_patch_delta(si, &patch_scratch, reg);
+        let (nl, l1, inter, uni, dpen) = surr.eval_patch_delta(si, patch_scratch, reg);
         *iters += 1;
         if nl + min_improve < cur_l {
-            *cur_st = cand;
-            std::mem::swap(&mut surr.patches[si], &mut patch_scratch);
+            std::mem::swap(cur_st, cand);
+            std::mem::swap(&mut surr.patches[si], patch_scratch);
             surr.l1_sum = l1;
             surr.inter_sum = inter;
             surr.uni_sum = uni;
@@ -6616,7 +6646,7 @@ fn optimize_single_stroke_incremental(
         } else {
             false
         }
-    };
+    }
 
     if do_rigid {
         // 1) 刚性平移（大步滑入墨脊，先验拓扑限制最大单步以防跨缝跳到相邻平行横画）
@@ -6642,8 +6672,17 @@ fn optimize_single_stroke_incremental(
                         pt.x = (pt.x + sdx).clamp(1.0, work_size - 2.0);
                         pt.y = (pt.y + sdy).clamp(1.0, work_size - 2.0);
                     }
-                    if try_cand(cand, 0.0002, 1.5e-4, &mut cur_strokes[si], surr, &mut iters)
-                        && sign > 0.0
+                    if eval_and_commit_cand(
+                        &mut cand,
+                        0.0002,
+                        1.5e-4,
+                        &mut cur_strokes[si],
+                        surr,
+                        si,
+                        ws,
+                        &mut patch_scratch,
+                        &mut iters,
+                    ) && sign > 0.0
                     {
                         improved_pos = true;
                     }
@@ -6657,9 +6696,19 @@ fn optimize_single_stroke_incremental(
                 if sign < 0.0 && improved_pos {
                     continue;
                 }
-                let cand = rotate_stroke_around_centroid(&cur_strokes[si], ang * sign, work_size);
-                if try_cand(cand, 0.0002, 1.5e-4, &mut cur_strokes[si], surr, &mut iters)
-                    && sign > 0.0
+                let mut cand =
+                    rotate_stroke_around_centroid(&cur_strokes[si], ang * sign, work_size);
+                if eval_and_commit_cand(
+                    &mut cand,
+                    0.0002,
+                    1.5e-4,
+                    &mut cur_strokes[si],
+                    surr,
+                    si,
+                    ws,
+                    &mut patch_scratch,
+                    &mut iters,
+                ) && sign > 0.0
                 {
                     improved_pos = true;
                 }
@@ -6669,22 +6718,28 @@ fn optimize_single_stroke_incremental(
         for &(up, dn) in &[(1.28f32, 0.78f32), (1.12, 0.89)] {
             let mut cand_up = cur_strokes[si].clone();
             cand_up.brush_size_px = (cand_up.brush_size_px * up).clamp(1.4, 52.0);
-            if !try_cand(
-                cand_up,
+            if !eval_and_commit_cand(
+                &mut cand_up,
                 0.0002,
                 1.5e-4,
                 &mut cur_strokes[si],
                 surr,
+                si,
+                ws,
+                &mut patch_scratch,
                 &mut iters,
             ) {
                 let mut cand_dn = cur_strokes[si].clone();
                 cand_dn.brush_size_px = (cand_dn.brush_size_px * dn).clamp(1.4, 52.0);
-                try_cand(
-                    cand_dn,
+                eval_and_commit_cand(
+                    &mut cand_dn,
                     0.0002,
                     1.5e-4,
                     &mut cur_strokes[si],
                     surr,
+                    si,
+                    ws,
+                    &mut patch_scratch,
                     &mut iters,
                 );
             }
@@ -6705,9 +6760,19 @@ fn optimize_single_stroke_incremental(
                 if sign < 0.0 && improved_pos {
                     continue;
                 }
-                let cand = extend_stroke_end(&cur_strokes[si], at_end, step_ext * sign, work_size);
-                if try_cand(cand, 0.0002, 1.2e-4, &mut cur_strokes[si], surr, &mut iters)
-                    && sign > 0.0
+                let mut cand =
+                    extend_stroke_end(&cur_strokes[si], at_end, step_ext * sign, work_size);
+                if eval_and_commit_cand(
+                    &mut cand,
+                    0.0002,
+                    1.2e-4,
+                    &mut cur_strokes[si],
+                    surr,
+                    si,
+                    ws,
+                    &mut patch_scratch,
+                    &mut iters,
+                ) && sign > 0.0
                 {
                     improved_pos = true;
                 }
@@ -6720,65 +6785,95 @@ fn optimize_single_stroke_incremental(
             &[0, 1, 2, 3, 4, 5, 6]
         };
         for &k in knots {
-            // X 轴（带反向跳过）
+            // X 轴（带反向跳过，零堆分配原地复用）
             let mut imp_x = false;
             for &sign in &[1.0f32, -1.0] {
                 if sign < 0.0 && imp_x {
                     continue;
                 }
-                let mut dx = [0.0f32; 7];
-                dx[k] = step_xy * sign;
-                let cand = apply_stroke_knot7_delta(
+                apply_stroke_knot7_single_into(
                     &cur_strokes[si],
-                    &dx,
-                    &[0.0; 7],
-                    &[1.0; 7],
+                    k,
+                    step_xy * sign,
+                    0.0,
+                    1.0,
                     work_size,
+                    &mut cand_scratch,
                 );
                 let reg = step_xy * 0.00025;
-                if try_cand(cand, reg, 1.0e-4, &mut cur_strokes[si], surr, &mut iters) && sign > 0.0
+                if eval_and_commit_cand(
+                    &mut cand_scratch,
+                    reg,
+                    1.0e-4,
+                    &mut cur_strokes[si],
+                    surr,
+                    si,
+                    ws,
+                    &mut patch_scratch,
+                    &mut iters,
+                ) && sign > 0.0
                 {
                     imp_x = true;
                 }
             }
-            // Y 轴（带反向跳过）
+            // Y 轴（带反向跳过，零堆分配原地复用）
             let mut imp_y = false;
             for &sign in &[1.0f32, -1.0] {
                 if sign < 0.0 && imp_y {
                     continue;
                 }
-                let mut dy = [0.0f32; 7];
-                dy[k] = step_xy * sign;
-                let cand = apply_stroke_knot7_delta(
+                apply_stroke_knot7_single_into(
                     &cur_strokes[si],
-                    &[0.0; 7],
-                    &dy,
-                    &[1.0; 7],
+                    k,
+                    0.0,
+                    step_xy * sign,
+                    1.0,
                     work_size,
+                    &mut cand_scratch,
                 );
                 let reg = step_xy * 0.00025;
-                if try_cand(cand, reg, 1.0e-4, &mut cur_strokes[si], surr, &mut iters) && sign > 0.0
+                if eval_and_commit_cand(
+                    &mut cand_scratch,
+                    reg,
+                    1.0e-4,
+                    &mut cur_strokes[si],
+                    surr,
+                    si,
+                    ws,
+                    &mut patch_scratch,
+                    &mut iters,
+                ) && sign > 0.0
                 {
                     imp_y = true;
                 }
             }
-            // 局部压感/粗细（带反向跳过）
+            // 局部压感/粗细（带反向跳过，零堆分配原地复用）
             let mut imp_p = false;
             for &pm_v in &[1.0 + step_p, (1.0 - step_p).max(0.50)] {
                 if pm_v < 1.0 && imp_p {
                     continue;
                 }
-                let mut pm = [1.0f32; 7];
-                pm[k] = pm_v;
-                let cand = apply_stroke_knot7_delta(
+                apply_stroke_knot7_single_into(
                     &cur_strokes[si],
-                    &[0.0; 7],
-                    &[0.0; 7],
-                    &pm,
+                    k,
+                    0.0,
+                    0.0,
+                    pm_v,
                     work_size,
+                    &mut cand_scratch,
                 );
                 let reg = (pm_v - 1.0).abs() * 0.0005;
-                if try_cand(cand, reg, 1.0e-4, &mut cur_strokes[si], surr, &mut iters) && pm_v > 1.0
+                if eval_and_commit_cand(
+                    &mut cand_scratch,
+                    reg,
+                    1.0e-4,
+                    &mut cur_strokes[si],
+                    surr,
+                    si,
+                    ws,
+                    &mut patch_scratch,
+                    &mut iters,
+                ) && pm_v > 1.0
                 {
                     imp_p = true;
                 }
@@ -6823,14 +6918,25 @@ fn optimize_single_stroke_incremental(
                             if sign < 0.0 && imp_x {
                                 continue;
                             }
-                            let cand = apply_stroke_knot11_single(
+                            apply_stroke_knot11_single_into(
                                 &cur_strokes[si],
                                 k,
                                 step_xy * sign,
                                 0.0,
                                 work_size,
+                                &mut cand_scratch,
                             );
-                            if try_cand(cand, reg, 9.0e-5, &mut cur_strokes[si], surr, &mut iters) {
+                            if eval_and_commit_cand(
+                                &mut cand_scratch,
+                                reg,
+                                9.0e-5,
+                                &mut cur_strokes[si],
+                                surr,
+                                si,
+                                ws,
+                                &mut patch_scratch,
+                                &mut iters,
+                            ) {
                                 moved = true;
                                 if sign > 0.0 {
                                     imp_x = true;
@@ -6842,14 +6948,25 @@ fn optimize_single_stroke_incremental(
                             if sign < 0.0 && imp_y {
                                 continue;
                             }
-                            let cand = apply_stroke_knot11_single(
+                            apply_stroke_knot11_single_into(
                                 &cur_strokes[si],
                                 k,
                                 0.0,
                                 step_xy * sign,
                                 work_size,
+                                &mut cand_scratch,
                             );
-                            if try_cand(cand, reg, 9.0e-5, &mut cur_strokes[si], surr, &mut iters) {
+                            if eval_and_commit_cand(
+                                &mut cand_scratch,
+                                reg,
+                                9.0e-5,
+                                &mut cur_strokes[si],
+                                surr,
+                                si,
+                                ws,
+                                &mut patch_scratch,
+                                &mut iters,
+                            ) {
                                 moved = true;
                                 if sign > 0.0 {
                                     imp_y = true;

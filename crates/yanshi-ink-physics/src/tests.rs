@@ -12087,3 +12087,117 @@ fn test_roadmap_8341e0d_wash_no_zebra_colophon_anchor_and_xieyi_primitives() {
         );
     }
 }
+
+#[test]
+fn test_exact_edt_zero_radial_error_and_subrect_composite_parity() {
+    use crate::hanzi_skeleton::compute_ink_edt;
+    use crate::tile_field::PixelRect;
+    use crate::xuan_substrate::{generate_xuan_paper_rgba, XuanPaperKind};
+
+    // 1. 验证精确 O(N) Felzenszwalb-Huttenlocher EDT 与真实欧氏距离误差 < 1e-5 px（根除 Chamfer 1.07px 误差）
+    let n = 64usize;
+    let mut energy = vec![0.0f32; n * n];
+    for y in 0..n {
+        for x in 0..n {
+            let dx = x as f32 - 32.0;
+            let dy = y as f32 - 32.0;
+            if dx * dx + dy * dy <= 18.0 * 18.0 {
+                energy[y * n + x] = 1.0;
+            }
+        }
+    }
+    let edt = compute_ink_edt(&energy, n, n, 0.5);
+    let mut max_err = 0.0f32;
+    for y in 0..n {
+        for x in 0..n {
+            if energy[y * n + x] >= 0.5 {
+                let mut best_d2 = f32::INFINITY;
+                for by in 0..n {
+                    for bx in 0..n {
+                        if energy[by * n + bx] < 0.5 {
+                            let d2 =
+                                (x as f32 - bx as f32).powi(2) + (y as f32 - by as f32).powi(2);
+                            if d2 < best_d2 {
+                                best_d2 = d2;
+                            }
+                        }
+                    }
+                }
+                max_err = max_err.max((edt[y * n + x] - best_d2.sqrt()).abs());
+            }
+        }
+    }
+    assert!(
+        max_err < 1e-5,
+        "exact EDT max radial error should be < 1e-5 px, got {max_err}"
+    );
+
+    // 2. 验证 composite_rect_into_subrect 与 composite_rect_over_base 逐字节完全一致
+    let w = 256u32;
+    let h = 256u32;
+    let mut world = InkPhysicsWorld::new(99, w, h);
+    world.ensure_layer("ink", XuanPaperKind::XuanRaw);
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 60.0,
+            y: 120.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 180.0,
+            y: 140.0,
+            pressure: 0.72,
+            ..Default::default()
+        },
+    ];
+    let outcome = world.apply_stroke(&InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        size_px: 20.0,
+        points: &pts,
+        use_reservoir: false,
+        fallback_tip_rgb: [18, 16, 14],
+        fallback_belly_rgb: [18, 16, 14],
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.65,
+        fallback_water: 0.55,
+        pigment_type: "pine_soot",
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 2,
+        ..Default::default()
+    });
+    let dr = outcome.dirty_rect.clamp_to_canvas(w, h);
+    assert!(!dr.is_empty());
+    let base = generate_xuan_paper_rgba(w, h, XuanPaperKind::XuanRaw, 99, 0.35);
+    let mut full = base.clone();
+    let layer = world.layer("ink").unwrap();
+    layer.composite_rect_over_base(
+        PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: w as i32,
+            y1: h as i32,
+        },
+        w,
+        h,
+        &base,
+        &mut full,
+    );
+    let mut sub = vec![0u8; dr.width() * dr.height() * 4];
+    layer.composite_rect_into_subrect(dr, w, h, &base, &mut sub);
+    for dy in 0..dr.height() {
+        let py = dr.y0 as usize + dy;
+        for dx in 0..dr.width() {
+            let px = dr.x0 as usize + dx;
+            let fo = (py * w as usize + px) * 4;
+            let so = (dy * dr.width() + dx) * 4;
+            assert_eq!(
+                &sub[so..so + 4],
+                &full[fo..fo + 4],
+                "subrect composite mismatch at ({px},{py})"
+            );
+        }
+    }
+}

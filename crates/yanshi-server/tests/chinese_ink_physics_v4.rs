@@ -346,3 +346,141 @@ fn v4_2_e2e_analyze_ink_structure_and_new_brush_params() {
         "dip_ink 人类节奏停顿应约 0.45s (>= 10 帧 @ 30fps)"
     );
 }
+
+#[test]
+fn evaluate_stroke_candidates_incremental_parity_and_speed() {
+    let (mut ws, doc_id) = setup_doc(1024, 1024);
+    // 生成一张 1024x1024 参考图（宣纸底 + 一笔标准目标横画）
+    let mut world = yanshi_ink_physics::InkPhysicsWorld::new(77, 1024, 1024);
+    world.ensure_layer(
+        "ref",
+        yanshi_ink_physics::xuan_substrate::XuanPaperKind::XuanRaw,
+    );
+    let target_pts = vec![
+        yanshi_ink_physics::bristle3d::StrokeSamplePoint {
+            x: 400.0,
+            y: 500.0,
+            pressure: 0.82,
+            ..Default::default()
+        },
+        yanshi_ink_physics::bristle3d::StrokeSamplePoint {
+            x: 520.0,
+            y: 500.0,
+            pressure: 0.78,
+            ..Default::default()
+        },
+        yanshi_ink_physics::bristle3d::StrokeSamplePoint {
+            x: 640.0,
+            y: 500.0,
+            pressure: 0.72,
+            ..Default::default()
+        },
+    ];
+    world.apply_stroke(&yanshi_ink_physics::InkStrokeRequest {
+        layer_id: "ref",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        size_px: 22.0,
+        points: &target_pts,
+        use_reservoir: false,
+        fallback_tip_rgb: [18, 16, 14],
+        fallback_belly_rgb: [18, 16, 14],
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.65,
+        fallback_water: 0.55,
+        pigment_type: "pine_soot",
+        paper_kind: yanshi_ink_physics::xuan_substrate::XuanPaperKind::XuanRaw,
+        evolve_steps: 2,
+        ..Default::default()
+    });
+    let base = yanshi_ink_physics::xuan_substrate::generate_xuan_paper_rgba(
+        1024,
+        1024,
+        yanshi_ink_physics::xuan_substrate::XuanPaperKind::XuanRaw,
+        77,
+        0.35,
+    );
+    let mut ref_rgba = base.clone();
+    world.layer("ref").unwrap().composite_rect_over_base(
+        yanshi_ink_physics::tile_field::PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 1024,
+            y1: 1024,
+        },
+        1024,
+        1024,
+        &base,
+        &mut ref_rgba,
+    );
+    let ref_path = std::env::temp_dir().join(format!("yanshi_eval_ref_{}.jpg", std::process::id()));
+    let rgb: Vec<u8> = ref_rgba
+        .chunks_exact(4)
+        .flat_map(|c| [c[0], c[1], c[2]])
+        .collect();
+    let img = image::RgbImage::from_raw(1024, 1024, rgb).unwrap();
+    img.save(&ref_path).unwrap();
+
+    // 构造 16 个候选笔触（其中索引 7 精确命中目标横画，其余偏位或偏细）
+    let mut cands = Vec::new();
+    for i in 0..16usize {
+        let dy = (i as f64 - 7.0) * 14.0;
+        cands.push(json!({
+            "brush": "maobi-jianhao",
+            "size": 22.0,
+            "opacity": 0.90,
+            "points": [
+                [400.0, 500.0 + dy, 0.82],
+                [520.0, 500.0 + dy, 0.78],
+                [640.0, 500.0 + dy, 0.72]
+            ]
+        }));
+    }
+    let t0 = std::time::Instant::now();
+    let res = call_tool(
+        &mut ws,
+        &doc_id,
+        "evaluate_stroke_candidates",
+        &json!({
+            "reference_image_path": ref_path.to_str().unwrap(),
+            "candidates": cands,
+            "paper_type": "xuan_raw"
+        }),
+    );
+    let dt_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(res["ok"], true, "evaluate_stroke_candidates failed: {res}");
+    let _ = std::fs::remove_file(&ref_path);
+    // 同步验证 PNG 参考图解码路径正常（此前 image 仅启用 jpeg 特性会导致 PNG 报错）
+    let png_path = std::env::temp_dir().join(format!("yanshi_eval_ref_{}.png", std::process::id()));
+    let png_bytes = yanshi_render::png::encode_png(1024, 1024, &ref_rgba).unwrap();
+    std::fs::write(&png_path, &png_bytes).unwrap();
+    let res_png = call_tool(
+        &mut ws,
+        &doc_id,
+        "evaluate_stroke_candidates",
+        &json!({
+            "reference_image_path": png_path.to_str().unwrap(),
+            "candidates": [cands[7].clone(), cands[0].clone()],
+            "paper_type": "xuan_raw"
+        }),
+    );
+    let _ = std::fs::remove_file(&png_path);
+    assert_eq!(
+        res_png["ok"], true,
+        "PNG evaluate_stroke_candidates failed: {res_png}"
+    );
+    assert_eq!(res_png["best_index"].as_u64(), Some(0));
+
+    assert_eq!(
+        res["best_index"].as_u64(),
+        Some(7),
+        "expected candidate 7 to win: {res}"
+    );
+    eprintln!(
+        "[BENCH] evaluate_stroke_candidates (1024x1024, 16 cands): total={:.2}ms | tool_elapsed={:.2}ms | base_loss={} | best_score={}",
+        dt_ms,
+        res["elapsed_ms"].as_f64().unwrap_or(0.0),
+        res["base_loss"],
+        res["best_score"]
+    );
+}

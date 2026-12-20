@@ -1354,6 +1354,162 @@ impl LayerXuanState {
     }
 
     /// 导出局部区域为独立透明前景 RGBA8（用于作为 `ImportImage` / `InkMultiply` 图元提交到渲染管线）。
+    /// 零整图拷贝的局部脏矩形合成：仅将 `rect` 区域合入紧凑的 `dw × dh × 4` 子缓冲（`out_sub_rgba`）。
+    /// 与 `composite_rect_over_base` 逐像素完全一致，但避免在沙盒评估中复制整张画布。
+    pub fn composite_rect_into_subrect(
+        &self,
+        rect: PixelRect,
+        canvas_w: u32,
+        canvas_h: u32,
+        base_rgba: &[u8],
+        out_sub_rgba: &mut [u8],
+    ) {
+        let r = rect.clamp_to_canvas(canvas_w, canvas_h);
+        if r.is_empty() {
+            return;
+        }
+        let cw = canvas_w as usize;
+        let dw = r.width();
+        let dh = r.height();
+        let sub_row_bytes = dw * 4;
+        let base_row_bytes = cw * 4;
+        // 先将底图子区域拷贝到紧凑子缓冲
+        for dy in 0..dh {
+            let py = r.y0 as usize + dy;
+            let src_off = py * base_row_bytes + r.x0 as usize * 4;
+            let dst_off = dy * sub_row_bytes;
+            out_sub_rgba[dst_off..dst_off + sub_row_bytes]
+                .copy_from_slice(&base_rgba[src_off..src_off + sub_row_bytes]);
+        }
+        let tx0 = r.x0.div_euclid(TILE_SIZE as i32);
+        let tx1 = (r.x1 - 1).div_euclid(TILE_SIZE as i32);
+        let ty0 = r.y0.div_euclid(TILE_SIZE as i32);
+        let ty1 = (r.y1 - 1).div_euclid(TILE_SIZE as i32);
+
+        for ty in ty0..=ty1 {
+            let oy = ty * TILE_SIZE as i32;
+            let ly0 = (r.y0 - oy).max(0) as usize;
+            let ly1 = (r.y1 - oy).min(TILE_SIZE as i32) as usize;
+            for tx in tx0..=tx1 {
+                let coord = TileCoord::new(tx, ty);
+                let fix = self.fixture_tiles.get(coord);
+                let flu = self.fluid_tiles.get(coord);
+                if fix.is_none() && flu.is_none() {
+                    continue;
+                }
+                let ox = tx * TILE_SIZE as i32;
+                let lx0 = (r.x0 - ox).max(0) as usize;
+                let lx1 = (r.x1 - ox).min(TILE_SIZE as i32) as usize;
+
+                if let (Some(ft), None) = (fix, flu) {
+                    let mass_q = &ft.mass_q;
+                    for ly in ly0..ly1 {
+                        let dy = (oy + ly as i32 - r.y0) as usize;
+                        let row_tile = ly * TILE_SIZE;
+                        let sub_row = dy * sub_row_bytes;
+                        let dx0 = (ox + lx0 as i32 - r.x0) as usize;
+                        let row_mass = &mass_q[row_tile + lx0..row_tile + lx1];
+                        for (rel_x, &mq) in row_mass.iter().enumerate() {
+                            if mq == 0 {
+                                continue;
+                            }
+                            let idx = row_tile + lx0 + rel_x;
+                            let ooff = sub_row + (dx0 + rel_x) * 4;
+                            let dr = f32::from(out_sub_rgba[ooff]) * (1.0 / 255.0);
+                            let dg = f32::from(out_sub_rgba[ooff + 1]) * (1.0 / 255.0);
+                            let db = f32::from(out_sub_rgba[ooff + 2]) * (1.0 / 255.0);
+                            let a = ink_mass_to_alpha(ft.mass(idx));
+                            let (nr, ng, nb) = blend_ink_optical(
+                                dr,
+                                dg,
+                                db,
+                                ft.pigment_r_f32(idx),
+                                ft.pigment_g_f32(idx),
+                                ft.pigment_b_f32(idx),
+                                a,
+                                ft.opaque_f32(idx),
+                            );
+                            out_sub_rgba[ooff] = (nr.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                            out_sub_rgba[ooff + 1] = (ng.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                            out_sub_rgba[ooff + 2] = (nb.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        }
+                    }
+                    continue;
+                }
+
+                for ly in ly0..ly1 {
+                    let dy = (oy + ly as i32 - r.y0) as usize;
+                    let row_tile = ly * TILE_SIZE;
+                    let sub_row = dy * sub_row_bytes;
+                    for lx in lx0..lx1 {
+                        let idx = row_tile + lx;
+                        let has_fix = fix.is_some_and(|ft| ft.mass_q[idx] > 0);
+                        let has_flu = flu
+                            .is_some_and(|fl| fl.pigment_mass[idx] > 1e-4 || fl.water[idx] > 0.02);
+                        if !has_fix && !has_flu {
+                            continue;
+                        }
+                        let dx = (ox + lx as i32 - r.x0) as usize;
+                        let ooff = sub_row + dx * 4;
+                        let mut dr = f32::from(out_sub_rgba[ooff]) * (1.0 / 255.0);
+                        let mut dg = f32::from(out_sub_rgba[ooff + 1]) * (1.0 / 255.0);
+                        let mut db = f32::from(out_sub_rgba[ooff + 2]) * (1.0 / 255.0);
+                        let da = f32::from(out_sub_rgba[ooff + 3]) * (1.0 / 255.0);
+
+                        if let Some(ft) = fix {
+                            if ft.mass_q[idx] > 0 {
+                                let a = ink_mass_to_alpha(ft.mass(idx));
+                                (dr, dg, db) = blend_ink_optical(
+                                    dr,
+                                    dg,
+                                    db,
+                                    ft.pigment_r_f32(idx),
+                                    ft.pigment_g_f32(idx),
+                                    ft.pigment_b_f32(idx),
+                                    a,
+                                    ft.opaque_f32(idx),
+                                );
+                            }
+                        }
+
+                        if let Some(fl) = flu {
+                            let m = fl.pigment_mass[idx];
+                            let w = fl.water[idx];
+                            if m > 1e-4 {
+                                let wet_sheen = if w > 0.08 {
+                                    1.0 + (w * 0.06).min(0.05)
+                                } else {
+                                    1.0
+                                };
+                                let a = ink_mass_to_alpha(m * wet_sheen);
+                                (dr, dg, db) = blend_ink_optical(
+                                    dr,
+                                    dg,
+                                    db,
+                                    fl.pigment_r[idx],
+                                    fl.pigment_g[idx],
+                                    fl.pigment_b[idx],
+                                    a,
+                                    f32::from(fl.opaque_weight[idx]) * (1.0 / 255.0),
+                                );
+                            } else if w > 0.02 {
+                                let damp = 1.0 - (w * 0.035).min(0.03);
+                                dr *= damp;
+                                dg *= damp;
+                                db *= damp * 0.995;
+                            }
+                        }
+
+                        out_sub_rgba[ooff] = (dr.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        out_sub_rgba[ooff + 1] = (dg.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        out_sub_rgba[ooff + 2] = (db.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        out_sub_rgba[ooff + 3] = (da.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn render_rect_transparent_rgba(
         &self,
         rect: PixelRect,

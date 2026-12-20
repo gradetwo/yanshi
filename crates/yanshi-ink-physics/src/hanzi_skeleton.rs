@@ -6788,66 +6788,15 @@ pub fn extract_ink_energy_otsu(
     (gw, gh, energy, is_inverted_rubbing)
 }
 
-/// V11.0 2-pass Chamfer 欧氏距离变换（EDT）：计算每个墨迹像素到最近纸背景的半笔宽（单位：网格像素）。
+/// 精确 O(W×H) Felzenszwalb-Huttenlocher 欧氏距离变换（EDT）：计算每个墨迹像素到最近纸背景的精确半笔宽（单位：网格像素）。
 pub fn compute_ink_edt(energy: &[f32], gw: usize, gh: usize, ink_thresh: f32) -> Vec<f32> {
-    let inf = 1e6f32;
-    let mut dist = vec![0.0f32; gw * gh];
-    for i in 0..energy.len() {
-        dist[i] = if energy[i] >= ink_thresh { inf } else { 0.0 };
+    let n = gw.saturating_mul(gh);
+    if n == 0 {
+        return Vec::new();
     }
-    let diag = core::f32::consts::SQRT_2;
-    // Forward pass
-    for y in 0..gh {
-        let row = y * gw;
-        for x in 0..gw {
-            let mut d = dist[row + x];
-            if d == 0.0 {
-                continue;
-            }
-            if x > 0 {
-                d = d.min(dist[row + x - 1] + 1.0);
-            }
-            if y > 0 {
-                d = d.min(dist[row - gw + x] + 1.0);
-                if x > 0 {
-                    d = d.min(dist[row - gw + x - 1] + diag);
-                }
-                if x + 1 < gw {
-                    d = d.min(dist[row - gw + x + 1] + diag);
-                }
-            }
-            dist[row + x] = d;
-        }
-    }
-    // Backward pass
-    for y in (0..gh).rev() {
-        let row = y * gw;
-        for x in (0..gw).rev() {
-            let mut d = dist[row + x];
-            if d == 0.0 {
-                continue;
-            }
-            if x + 1 < gw {
-                d = d.min(dist[row + x + 1] + 1.0);
-            }
-            if y + 1 < gh {
-                d = d.min(dist[row + gw + x] + 1.0);
-                if x + 1 < gw {
-                    d = d.min(dist[row + gw + x + 1] + diag);
-                }
-                if x > 0 {
-                    d = d.min(dist[row + gw + x - 1] + diag);
-                }
-            }
-            dist[row + x] = d;
-        }
-    }
-    for v in &mut dist {
-        if *v >= inf * 0.5 {
-            *v = 0.0;
-        }
-    }
-    dist
+    crate::tile_field::exact_edt_2d(gw, gh, None, |i| {
+        i >= energy.len() || energy[i] < ink_thresh
+    })
 }
 
 /// V11.0 碑帖参考图自动切字框（支持多字竖排右起或横排投影切分），返回各字 `[x, y, w, h]`（原图像素坐标）。

@@ -2034,11 +2034,18 @@ pub fn rasterize_stroke_buffer(
             && !cfg.pigment.is_opaque_mineral
             && (cfg.pigment.default_rgb[0].abs_diff(cfg.pigment.default_rgb[2]) > 22
                 || cfg.pigment.default_rgb[1].abs_diff(cfg.pigment.default_rgb[2]) > 22);
-        // V4.5 物理水稀释：低含水（<=0.35）保持焦墨/浓墨沉实；高含水（0.35..1.0）自然稀释呈润灰→空灵银灰
+        // V4.5 物理水稀释：低含水（<=0.35）保持焦墨/浓墨沉实；高含水（0.35..1.0）自然稀释呈润灰→空灵银灰；
+        // 重矿物质石色（石青/石绿/朱砂/胡粉，`is_opaque_mineral`）具有强覆盖颗粒，高含水湿画仍保留覆盖底线
         let dil_s = cfg.water_dilutes_ink.clamp(0.0, 1.0);
         let water_dil = if dil_s > 1e-4 && water_load > 0.44 {
             let t = ((water_load - 0.44) / 0.56).clamp(0.0, 1.0);
-            let min_dil = if is_chromatic_glaze { 0.44 } else { 0.12 };
+            let min_dil = if cfg.pigment.is_opaque_mineral {
+                0.58
+            } else if is_chromatic_glaze {
+                0.44
+            } else {
+                0.12
+            };
             let lin = (1.0 - dil_s * 0.94 * t).clamp(min_dil, 1.0);
             // Beer-Lambert 光学浓度非线性校正：<=0.44 保持焦墨/浓墨沉实，0.55 保 1:1 笔宽，0.72 呈清透润灰，0.92 呈空灵银灰水雾
             (lin * lin * (0.62 + 0.38 * lin)).clamp(min_dil, 1.0)

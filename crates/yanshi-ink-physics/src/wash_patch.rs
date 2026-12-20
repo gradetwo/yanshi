@@ -278,19 +278,34 @@ pub fn rasterize_wash_patch_buffer(
     let dil_factor = 1.0 - dil_str * (0.48 * water * water);
     let base_ink = (req.ink_amount.clamp(0.05, 1.0) * dil_factor * 1.12).clamp(0.04, 1.35);
 
-    let mut xs_outer: Vec<f32> = Vec::with_capacity(16);
-    let mut xs_hole: Vec<f32> = Vec::with_capacity(16);
-    let mut row_outer_edges: Vec<EdgeSeg> = Vec::with_capacity(16);
-    let mut row_hole_edges: Vec<EdgeSeg> = Vec::with_capacity(16);
-
     let band_sq = edge_band * edge_band;
     let bite_amp = 2.4 + 4.4 * rough;
+    let tex_amp = (0.06
+        + 0.14 * paper.roughness_amp.clamp(0.1, 1.0)
+        + 0.20 * pigment.granulation.clamp(0.0, 1.0))
+    .clamp(0.06, 0.34);
+    let inv_interior_span = 1.0 / (edge_band - 8.0).max(1.0);
+    let inv_edge_soft = 1.0 / (edge_soft * 1.28);
+    let inv_water_span = 1.0 / (water_shoulder + edge_soft * 0.55);
+    let inv_edge_band = 1.0 / edge_band;
 
-    for py in rect.y0..rect.y1 {
+    let process_row = |rel_y: usize,
+                       cov_row: &mut [f32],
+                       water_row: &mut [f32],
+                       mass_row: &mut [f32],
+                       r_row: &mut [f32],
+                       g_row: &mut [f32],
+                       b_row: &mut [f32],
+                       xs_outer: &mut Vec<f32>,
+                       xs_hole: &mut Vec<f32>,
+                       row_outer_edges: &mut Vec<EdgeSeg>,
+                       row_hole_edges: &mut Vec<EdgeSeg>,
+                       edge_x_spans: &mut Vec<(f32, f32)>,
+                       barriers: &mut Vec<usize>| {
+        let py = rect.y0 + rel_y as i32;
         let fy = py as f32 + 0.5;
-        let row_off = (py - rect.y0) as usize * rw;
 
-        // 筛选当前行 ±edge_band 范围内的有效边（极速裁剪）
+        // 1) 筛选当前行 ±edge_band 范围内的有效边（同时用于交点与距离裁剪）
         row_outer_edges.clear();
         for e in &outer_edges {
             if fy >= e.min_y - edge_band && fy <= e.max_y + edge_band {
@@ -298,7 +313,7 @@ pub fn rasterize_wash_patch_buffer(
             }
         }
         if row_outer_edges.is_empty() {
-            continue;
+            return;
         }
         row_hole_edges.clear();
         for e in &hole_edges {
@@ -307,9 +322,9 @@ pub fn rasterize_wash_patch_buffer(
             }
         }
 
-        // 计算扫描线交点（外轮廓 & 孔洞）
+        // 2) 仅从已筛选的活动边计算扫描线交点（外轮廓 & 孔洞）
         xs_outer.clear();
-        for e in &outer_edges {
+        for e in row_outer_edges.iter() {
             if (e.ay <= fy && e.by > fy) || (e.by <= fy && e.ay > fy) {
                 let t = (fy - e.ay) / (e.by - e.ay);
                 xs_outer.push(e.ax + t * (e.bx - e.ax));
@@ -318,7 +333,7 @@ pub fn rasterize_wash_patch_buffer(
         xs_outer.sort_unstable_by(|a, b| a.total_cmp(b));
 
         xs_hole.clear();
-        for e in &hole_edges {
+        for e in row_hole_edges.iter() {
             if (e.ay <= fy && e.by > fy) || (e.by <= fy && e.ay > fy) {
                 let t = (fy - e.ay) / (e.by - e.ay);
                 xs_hole.push(e.ax + t * (e.bx - e.ax));
@@ -326,10 +341,31 @@ pub fn rasterize_wash_patch_buffer(
         }
         xs_hole.sort_unstable_by(|a, b| a.total_cmp(b));
 
-        // 扫描行有效 X 区间
+        // 3) 预合并当前行所有活动边的 X 邻域区间，腹心安全段 O(1) 跳过全部边距离计算
+        edge_x_spans.clear();
+        for e in row_outer_edges.iter() {
+            edge_x_spans.push((e.min_x - edge_band, e.max_x + edge_band));
+        }
+        for e in row_hole_edges.iter() {
+            edge_x_spans.push((e.min_x - edge_band, e.max_x + edge_band));
+        }
+        edge_x_spans.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged_len = 0usize;
+        for i in 0..edge_x_spans.len() {
+            let (s0, s1) = edge_x_spans[i];
+            if merged_len > 0 && s0 <= edge_x_spans[merged_len - 1].1 {
+                edge_x_spans[merged_len - 1].1 = edge_x_spans[merged_len - 1].1.max(s1);
+            } else {
+                edge_x_spans[merged_len] = (s0, s1);
+                merged_len += 1;
+            }
+        }
+        edge_x_spans.truncate(merged_len);
+
+        // 4) 扫描行有效 X 区间
         let mut x_min_row = rect.x1;
         let mut x_max_row = rect.x0;
-        for e in &row_outer_edges {
+        for e in row_outer_edges.iter() {
             x_min_row = x_min_row.min((libm::floorf(e.min_x) as i32 - pad).max(rect.x0));
             x_max_row = x_max_row.max((libm::ceilf(e.max_x) as i32 + pad).min(rect.x1));
         }
@@ -338,11 +374,13 @@ pub fn rasterize_wash_patch_buffer(
             x_max_row = x_max_row.max((libm::ceilf(last_x) as i32 + pad).min(rect.x1));
         }
         if x_min_row >= x_max_row {
-            continue;
+            return;
         }
 
         let mut outer_idx = 0usize;
         let mut hole_idx = 0usize;
+        let mut span_idx = 0usize;
+        let row_base = rel_y * rw;
 
         for px in x_min_row..x_max_row {
             let fx = px as f32 + 0.5;
@@ -352,19 +390,43 @@ pub fn rasterize_wash_patch_buffer(
             while hole_idx < xs_hole.len() && xs_hole[hole_idx] < fx {
                 hole_idx += 1;
             }
-            let inside_outer = (outer_idx & 1) == 1;
+            while span_idx < edge_x_spans.len() && edge_x_spans[span_idx].1 < fx {
+                span_idx += 1;
+            }
             let inside_hole = (hole_idx & 1) == 1;
-            let inside = inside_outer && !inside_hole;
-
-            // 快速判断：若在孔洞内部，直接留白（严守孔洞留白 < 0.05）
             if inside_hole {
                 continue;
             }
+            let inside_outer = (outer_idx & 1) == 1;
+            let in_edge_x = span_idx < edge_x_spans.len() && fx >= edge_x_spans[span_idx].0;
 
-            // 查找是否靠近外轮廓或孔洞边缘（仅对靠近边缘的像素计算精确距离与宣纸纤维咬边）
+            if !in_edge_x {
+                if !inside_outer {
+                    continue;
+                }
+                // 腹心安全区快路径：零边距离计算、零 sqrt
+                let (ph, mv) = sample_paper_height_and_vein_fast(px, py, paper, paper_seed);
+                let grad_mul = if let Some((gx, gy, pmin, inv_span, fd, td)) = grad_ctx {
+                    let t = ((fx * gx + fy * gy - pmin) * inv_span).clamp(0.0, 1.0);
+                    fd + (td - fd) * t
+                } else {
+                    1.0
+                };
+                let valley_bias = (0.5 - ph) * 0.72 + (mv - 0.5) * 0.28;
+                let fiber_mod = (1.0 + valley_bias * tex_amp).clamp(0.82, 1.20);
+                let lx = (px - rect.x0) as usize;
+                cov_row[lx] = 1.0;
+                water_row[lx] = water;
+                mass_row[lx] = base_ink * grad_mul * fiber_mod;
+                r_row[lx] = pr;
+                g_row[lx] = pg;
+                b_row[lx] = pb;
+                continue;
+            }
+
             let mut min_d2 = band_sq + 1.0;
             let mut near_hole = false;
-            for e in &row_outer_edges {
+            for e in row_outer_edges.iter() {
                 if fx >= e.min_x - edge_band && fx <= e.max_x + edge_band {
                     let d2 = dist_sq_to_segment(fx, fy, e.ax, e.ay, e.bx, e.by);
                     if d2 < min_d2 {
@@ -372,7 +434,7 @@ pub fn rasterize_wash_patch_buffer(
                     }
                 }
             }
-            for e in &row_hole_edges {
+            for e in row_hole_edges.iter() {
                 if fx >= e.min_x - edge_band && fx <= e.max_x + edge_band {
                     let d2 = dist_sq_to_segment(fx, fy, e.ax, e.ay, e.bx, e.by);
                     if d2 < min_d2 {
@@ -382,42 +444,44 @@ pub fn rasterize_wash_patch_buffer(
                 }
             }
 
-            let (cov, water_cov, ph, mv) = if min_d2 > band_sq {
-                if inside {
+            let (cov, water_cov, ph, mv, interior_w) = if min_d2 > band_sq {
+                if inside_outer {
                     let (ph, mv) = sample_paper_height_and_vein_fast(px, py, paper, paper_seed);
-                    (1.0f32, 1.0f32, ph, mv)
+                    (1.0f32, 1.0f32, ph, mv, 1.0f32)
                 } else {
                     continue;
                 }
             } else {
                 let d = min_d2.sqrt();
-                let signed_d = if inside { d } else { -d };
+                let signed_d = if inside_outer { d } else { -d };
                 let (ph, mv) = sample_paper_height_and_vein_fast(px, py, paper, paper_seed);
                 let jitter = if near_hole {
-                    // 孔洞边缘保持干净清晰但微带自然宣纸质感
                     (ph - 0.5) * 1.1
                 } else {
-                    // 外轮廓叠加真实宣纸纤维高度 + 导通率有机咬边（>= 2.5px 起伏）
                     ((ph - 0.5) * 0.65 + (mv - 0.5) * 0.55) * bite_amp
                 };
-                // V5.0.1 P0-2：软羽化带 [-6px, +2px] 内平滑阻尼纤维微扰并用 C2 五次 smootherstep 同步衰减水墨
-                let tail_damp = (1.0 - ((-signed_d).max(0.0) / edge_band).clamp(0.0, 1.0) * 0.65)
+                let tail_damp = (1.0
+                    - ((-signed_d).max(0.0) * inv_edge_band).clamp(0.0, 1.0) * 0.65)
                     .clamp(0.25, 1.0);
                 let eff_d = signed_d + jitter * tail_damp * 0.72;
-                let t = ((eff_d + edge_soft * 0.60) / (edge_soft * 1.28)).clamp(0.0, 1.0);
+                let t = ((eff_d + edge_soft * 0.60) * inv_edge_soft).clamp(0.0, 1.0);
                 let c = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
                 if c <= 1e-4 {
                     continue;
                 }
-                // V5.0.1 P0-2：外缘水膜采用更宽缓的肩部过渡，孔洞边缘保持干净紧致
                 let wc = if near_hole {
                     c
                 } else {
-                    let wt = ((eff_d + edge_soft * 0.55) / (water_shoulder + edge_soft * 0.55))
-                        .clamp(0.0, 1.0);
+                    let wt = ((eff_d + edge_soft * 0.55) * inv_water_span).clamp(0.0, 1.0);
                     (wt * wt * (3.0 - 2.0 * wt)).min(c)
                 };
-                (c, wc, ph, mv)
+                let iw = if inside_outer && !near_hole {
+                    let u = ((d - 8.0) * inv_interior_span).clamp(0.0, 1.0);
+                    u * u * (3.0 - 2.0 * u)
+                } else {
+                    0.0f32
+                };
+                (c, wc, ph, mv, iw)
             };
 
             let grad_mul = if let Some((gx, gy, pmin, inv_span, fd, td)) = grad_ctx {
@@ -427,37 +491,124 @@ pub fn rasterize_wash_patch_buffer(
                 1.0
             };
 
-            // 宣纸凹谷积墨与矿物质颗粒沉降调制：仅在块面腹心按 cov^2 平滑启用，
-            // 消除内部平涂塑料感、体现矿物沉降质感，同时严守外缘羽化带单调无双环。
             let valley_bias = (0.5 - ph) * 0.72 + (mv - 0.5) * 0.28;
-            let tex_amp = (0.06
-                + 0.14 * paper.roughness_amp.clamp(0.1, 1.0)
-                + 0.20 * pigment.granulation.clamp(0.0, 1.0))
-            .clamp(0.06, 0.34);
-            let interior_w = if min_d2 > band_sq {
-                1.0f32
-            } else if inside && !near_hole {
-                let d = min_d2.sqrt();
-                let u = ((d - 8.0) / (edge_band - 8.0).max(1.0)).clamp(0.0, 1.0);
-                u * u * (3.0 - 2.0 * u)
-            } else {
-                0.0f32
-            };
             let fiber_mod = (1.0 + valley_bias * tex_amp * interior_w).clamp(0.82, 1.20);
 
-            let idx = row_off + (px - rect.x0) as usize;
-            buf.coverage[idx] = cov;
-            buf.water[idx] = water_cov * water;
-            buf.pigment_mass[idx] = cov * base_ink * grad_mul * fiber_mod;
-            buf.pigment_r[idx] = pr;
-            buf.pigment_g[idx] = pg;
-            buf.pigment_b[idx] = pb;
-            // 孔洞内沿设轻微防渗壁垒，确保毛细演化后留白孔洞平均墨度严守 < 0.05
+            let lx = (px - rect.x0) as usize;
+            cov_row[lx] = cov;
+            water_row[lx] = water_cov * water;
+            mass_row[lx] = cov * base_ink * grad_mul * fiber_mod;
+            r_row[lx] = pr;
+            g_row[lx] = pg;
+            b_row[lx] = pb;
             if near_hole && min_d2 <= 16.0 {
-                buf.set_edge_barrier(idx, 0.92);
+                barriers.push(row_base + lx);
             }
         }
-    }
+    };
 
+    let rh = rect.height();
+    #[cfg(feature = "parallel")]
+    let all_barriers: Vec<usize> = if rh >= 64 && rw > 0 {
+        use rayon::prelude::*;
+        buf.coverage
+            .par_chunks_mut(rw)
+            .zip(buf.water.par_chunks_mut(rw))
+            .zip(buf.pigment_mass.par_chunks_mut(rw))
+            .zip(buf.pigment_r.par_chunks_mut(rw))
+            .zip(buf.pigment_g.par_chunks_mut(rw))
+            .zip(buf.pigment_b.par_chunks_mut(rw))
+            .enumerate()
+            .map_init(
+                || {
+                    (
+                        Vec::with_capacity(16),
+                        Vec::with_capacity(16),
+                        Vec::with_capacity(16),
+                        Vec::with_capacity(16),
+                        Vec::with_capacity(16),
+                    )
+                },
+                |(xs_o, xs_h, row_o, row_h, spans),
+                 (rel_y, (((((cov_r, wat_r), mas_r), r_r), g_r), b_r))| {
+                    let mut local_barriers = Vec::new();
+                    process_row(
+                        rel_y,
+                        cov_r,
+                        wat_r,
+                        mas_r,
+                        r_r,
+                        g_r,
+                        b_r,
+                        xs_o,
+                        xs_h,
+                        row_o,
+                        row_h,
+                        spans,
+                        &mut local_barriers,
+                    );
+                    local_barriers
+                },
+            )
+            .flatten()
+            .collect()
+    } else {
+        let mut xs_o = Vec::with_capacity(16);
+        let mut xs_h = Vec::with_capacity(16);
+        let mut row_o = Vec::with_capacity(16);
+        let mut row_h = Vec::with_capacity(16);
+        let mut spans = Vec::with_capacity(16);
+        let mut barriers = Vec::new();
+        for rel_y in 0..rh {
+            let off = rel_y * rw;
+            process_row(
+                rel_y,
+                &mut buf.coverage[off..off + rw],
+                &mut buf.water[off..off + rw],
+                &mut buf.pigment_mass[off..off + rw],
+                &mut buf.pigment_r[off..off + rw],
+                &mut buf.pigment_g[off..off + rw],
+                &mut buf.pigment_b[off..off + rw],
+                &mut xs_o,
+                &mut xs_h,
+                &mut row_o,
+                &mut row_h,
+                &mut spans,
+                &mut barriers,
+            );
+        }
+        barriers
+    };
+    #[cfg(not(feature = "parallel"))]
+    let all_barriers: Vec<usize> = {
+        let mut xs_o = Vec::with_capacity(16);
+        let mut xs_h = Vec::with_capacity(16);
+        let mut row_o = Vec::with_capacity(16);
+        let mut row_h = Vec::with_capacity(16);
+        let mut spans = Vec::with_capacity(16);
+        let mut barriers = Vec::new();
+        for rel_y in 0..rh {
+            let off = rel_y * rw;
+            process_row(
+                rel_y,
+                &mut buf.coverage[off..off + rw],
+                &mut buf.water[off..off + rw],
+                &mut buf.pigment_mass[off..off + rw],
+                &mut buf.pigment_r[off..off + rw],
+                &mut buf.pigment_g[off..off + rw],
+                &mut buf.pigment_b[off..off + rw],
+                &mut xs_o,
+                &mut xs_h,
+                &mut row_o,
+                &mut row_h,
+                &mut spans,
+                &mut barriers,
+            );
+        }
+        barriers
+    };
+    for idx in all_barriers {
+        buf.set_edge_barrier(idx, 0.92);
+    }
     buf
 }
