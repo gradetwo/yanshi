@@ -4678,7 +4678,7 @@ fn real_physics_topk_polish(
                     }
                     let dy_end = p_last.y - strokes[si].points[back].y;
                     let dx_end = p_last.x - strokes[si].points[back].x;
-                    if dy_end > 2.2 && dy_end > dx_end.abs() * 1.15 {
+                    if dy_end > 1.8 && dy_end > dx_end.abs() * 0.75 {
                         let lx = p_last.x.round() as i32;
                         let ly = p_last.y.round() as i32;
                         let mut miss_ul = 0.0f32;
@@ -4713,7 +4713,7 @@ fn real_physics_topk_polish(
                                 }
                             }
                         }
-                        if miss_ul > 0.75 {
+                        if miss_ul > 0.55 {
                             let cx = (sum_wx / miss_ul).clamp(-9.0, -2.0);
                             let cy = (sum_wy / miss_ul).clamp(-6.5, 0.5);
                             let make_hook = |base: &PlannedStroke, scale: f32| {
@@ -4724,6 +4724,12 @@ fn real_physics_topk_polish(
                                     tip.y = (tip.y + cy * scale).clamp(1.0, max_c);
                                     tip.pressure = (tip.pressure * 0.45).clamp(0.12, 0.55);
                                     tip.width_scale = Some(0.52);
+                                    if let Some(wl) = tip.width_left.as_mut() {
+                                        *wl = (*wl * 0.55).clamp(0.5, 24.0);
+                                    }
+                                    if let Some(wr) = tip.width_right.as_mut() {
+                                        *wr = (*wr * 0.55).clamp(0.5, 24.0);
+                                    }
                                     tip.time_ms += 18.0;
                                     cand.points.push(tip);
                                 }
@@ -6268,6 +6274,7 @@ pub fn fit_calligraphy_plate(
         // 4) 残差补笔（Residual Ink Discovery）：受书体感知先验笔画上限约束（规整书体防碎裂多笔，行草允许少笔连笔）
         let prior_cnt = wc.prior_strokes.len();
         let max_allowed_strokes = max_strokes_for_script(&cfg.script, prior_cnt);
+        let mut added_residual = 0usize;
         if cur_strokes.len() < max_allowed_strokes {
             let cur_pred = cur_surr.compose_all();
             let mut residual = vec![0.0f32; ws * ws];
@@ -6374,6 +6381,7 @@ pub fn fit_calligraphy_plate(
                         0.002
                     };
                     if nl + min_gain < base_l {
+                        added_residual += 1;
                         cur_surr.commit_patch(new_idx, new_patch, (l1, inter, uni, dpen));
                         iters += optimize_single_stroke_incremental(
                             &mut cur_strokes,
@@ -6387,6 +6395,59 @@ pub fn fit_calligraphy_plate(
                         cur_strokes.pop();
                         cur_surr.patches.pop();
                     }
+                }
+            }
+        }
+
+        // 4b) 补笔后并轨冗余剪枝：若新补齐的完整笔画已覆盖原有错位/塌缩碎笔，则清理多余重笔以保持标准笔数
+        if added_residual > 0 && cur_strokes.len() > 2 {
+            let is_reg = matches!(
+                cfg.script.as_str(),
+                "kaishu" | "lishu" | "zhuanshu" | "weibei"
+            );
+            let empty_patch = StrokePatch::default();
+            let mut si = cur_strokes.len();
+            while si > 0 && cur_strokes.len() > 2 {
+                si -= 1;
+                cur_surr.prepare_bg_excluding(si);
+                let cur_l = cur_surr.current_loss();
+                let (nl, l1, inter, uni, dpen) = cur_surr.eval_patch_delta(si, &empty_patch, 0.0);
+                iters += 1;
+                let strictly_better = nl + 0.002 < cur_l;
+                let parasitic_over_prior = if !strictly_better
+                    && is_reg
+                    && prior_cnt > 0
+                    && cur_strokes.len() > prior_cnt
+                    && nl <= cur_l + 0.0045
+                    && !cur_strokes[si].points.is_empty()
+                {
+                    let mut cov = 0usize;
+                    let pts_n = cur_strokes[si].points.len();
+                    for pt in &cur_strokes[si].points {
+                        let covered = cur_strokes.iter().enumerate().any(|(sj, other)| {
+                            if sj == si || other.points.is_empty() {
+                                return false;
+                            }
+                            let (d, _) = project_point_to_polyline(pt.x, pt.y, &other.points);
+                            let band =
+                                (other.brush_size_px * best_mat.size_scale * 0.72).clamp(4.5, 13.0);
+                            d <= band
+                        });
+                        if covered {
+                            cov += 1;
+                        }
+                    }
+                    cov * 100 >= pts_n * 55
+                } else {
+                    false
+                };
+                if strictly_better || parasitic_over_prior {
+                    cur_strokes.remove(si);
+                    cur_surr.patches.remove(si);
+                    cur_surr.l1_sum = l1;
+                    cur_surr.inter_sum = inter;
+                    cur_surr.uni_sum = uni;
+                    cur_surr.dist_pen_sum = dpen;
                 }
             }
         }
