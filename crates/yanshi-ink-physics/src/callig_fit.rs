@@ -1093,12 +1093,12 @@ fn render_strokes_to_ink_map_ex(
     } else {
         3
     };
-    let splay_boost = if mat.water_load < 0.25 || mat.tip_ink < 0.50 {
-        0.42
-    } else if mat.water_load < 0.35 {
-        0.26
-    } else {
+    let splay_boost = if mat.water_load < 0.20 || mat.tip_ink < 0.42 {
+        0.28
+    } else if mat.water_load < 0.28 {
         0.08
+    } else {
+        0.02
     };
     let tip_ink = mat.tip_ink.clamp(0.14, 1.0);
     let belly_ink = mat.belly_ink.clamp(0.10, 0.98);
@@ -1243,12 +1243,12 @@ fn render_single_stroke_patch_tls(
     let paper_kind = XuanPaperKind::parse(&mat.paper_kind);
     // 单笔局部物理精修以几何/切锋/宽窄形态为主，跳过慢速全瓦片流场演化（终校全图仍按完整 evolve_steps 验收）
     let evolve_steps = 0usize;
-    let splay_boost = if mat.water_load < 0.25 || mat.tip_ink < 0.50 {
-        0.42
-    } else if mat.water_load < 0.35 {
-        0.26
-    } else {
+    let splay_boost = if mat.water_load < 0.20 || mat.tip_ink < 0.42 {
+        0.28
+    } else if mat.water_load < 0.28 {
         0.08
+    } else {
+        0.02
     };
     let tip_ink = mat.tip_ink.clamp(0.14, 1.0);
     let belly_ink = mat.belly_ink.clamp(0.10, 0.98);
@@ -2536,7 +2536,7 @@ fn extract_strokes_from_ink_skeleton(
             let r = sm[i0].2 * (1.0 - frac) + sm[i1].2 * frac;
             let local_w = (r * 1.92).clamp(1.5, 32.0);
             let pressure = (local_w / base_brush).clamp(0.20, 1.0);
-            let speed = (380.0 * (1.15 - pressure * 0.55)).clamp(90.0, 520.0);
+            let speed = (165.0 * (1.10 - pressure * 0.45)).clamp(65.0, 220.0);
             let dwell = if k == 0 || k + 1 == target_pts {
                 32.0 * pressure
             } else {
@@ -4665,18 +4665,27 @@ fn real_physics_topk_polish(
                         iters,
                     );
                 } else {
-                    // 若竖画末端因代理平滑丢失挑钩，检测末端左上方是否存在显著漏墨并尝试恢复收锋挑钩
+                    // 若竖画末端因代理平滑丢失挑钩，沿末端真实下行弦向检测左上方漏墨质心并数据驱动恢复挑钩
                     let n = strokes[si].points.len();
-                    let p_prev = &strokes[si].points[n - 2];
                     let p_last = &strokes[si].points[n - 1];
-                    let dy_end = p_last.y - p_prev.y;
-                    let dx_end = p_last.x - p_prev.x;
-                    if dy_end > 1.8 && dy_end > dx_end.abs() * 1.3 {
+                    let mut back = n - 2;
+                    while back > 0
+                        && (p_last.x - strokes[si].points[back].x)
+                            .hypot(p_last.y - strokes[si].points[back].y)
+                            < 4.0
+                    {
+                        back -= 1;
+                    }
+                    let dy_end = p_last.y - strokes[si].points[back].y;
+                    let dx_end = p_last.x - strokes[si].points[back].x;
+                    if dy_end > 2.2 && dy_end > dx_end.abs() * 1.15 {
                         let lx = p_last.x.round() as i32;
                         let ly = p_last.y.round() as i32;
                         let mut miss_ul = 0.0f32;
-                        for oy in -5..=0 {
-                            for ox in -7..=-2 {
+                        let mut sum_wx = 0.0f32;
+                        let mut sum_wy = 0.0f32;
+                        for oy in -7..=1 {
+                            for ox in -10..=-1 {
                                 let gx = lx + ox;
                                 let gy = ly + oy;
                                 if gx >= 0 && gx < ws as i32 && gy >= 0 && gy < ws as i32 {
@@ -4695,26 +4704,33 @@ fn real_physics_topk_polish(
                                             0.0
                                         },
                                     );
-                                    miss_ul += (target_ink[idx] - pred_v - 0.14).max(0.0);
+                                    let m = (target_ink[idx] - pred_v - 0.12).max(0.0);
+                                    if m > 0.0 {
+                                        miss_ul += m;
+                                        sum_wx += ox as f32 * m;
+                                        sum_wy += oy as f32 * m;
+                                    }
                                 }
                             }
                         }
-                        if miss_ul > 1.6 {
-                            let make_hook = |base: &PlannedStroke, hx: f32, hy: f32| {
+                        if miss_ul > 0.75 {
+                            let cx = (sum_wx / miss_ul).clamp(-9.0, -2.0);
+                            let cy = (sum_wy / miss_ul).clamp(-6.5, 0.5);
+                            let make_hook = |base: &PlannedStroke, scale: f32| {
                                 let mut cand = base.clone();
                                 if let Some(last) = cand.points.last().cloned() {
                                     let mut tip = last;
-                                    tip.x = (tip.x + hx).clamp(1.0, max_c);
-                                    tip.y = (tip.y + hy).clamp(1.0, max_c);
-                                    tip.pressure = (tip.pressure * 0.48).clamp(0.12, 0.55);
-                                    tip.width_scale = Some(0.55);
+                                    tip.x = (tip.x + cx * scale).clamp(1.0, max_c);
+                                    tip.y = (tip.y + cy * scale).clamp(1.0, max_c);
+                                    tip.pressure = (tip.pressure * 0.45).clamp(0.12, 0.55);
+                                    tip.width_scale = Some(0.52);
                                     tip.time_ms += 18.0;
                                     cand.points.push(tip);
                                 }
                                 cand
                             };
-                            let h0 = make_hook(&strokes[si], -5.2, -2.4);
-                            let h1 = make_hook(&strokes[si], -3.6, -1.5);
+                            let h0 = make_hook(&strokes[si], 1.15);
+                            let h1 = make_hook(&strokes[si], 1.55);
                             try_pair(
                                 h0,
                                 h1,
@@ -4989,7 +5005,7 @@ fn real_physics_topk_polish(
                     }
                 }
             }
-            solid_cnt >= 16 && (hollow_drop / solid_cnt as f32) > 0.045
+            solid_cnt >= 10 && (hollow_drop / solid_cnt as f32) > 0.032
         };
         if let Some((best_ang, best_comp, best_cand, best_cl, best_cp)) =
             chisel_evals.into_iter().min_by(|a, b| a.3.total_cmp(&b.3))
@@ -5025,15 +5041,23 @@ fn real_physics_topk_polish(
             };
             let c0 = make_ar_cand(0.38);
             let c1 = make_ar_cand(0.64);
-            try_pair(
-                c0,
-                c1,
-                &mut strokes[si],
-                &mut patches[si],
-                &mut base_loss,
-                &mut any_changed,
-                iters,
-            );
+            #[cfg(feature = "parallel")]
+            let ((l0, p0), (l1, p1)) = rayon::join(|| eval_cand(&c0), || eval_cand(&c1));
+            #[cfg(not(feature = "parallel"))]
+            let ((l0, p0), (l1, p1)) = (eval_cand(&c0), eval_cand(&c1));
+            *iters += 2;
+            let best_ar = [(l0, c0, p0), (l1, c1, p1)]
+                .into_iter()
+                .filter(|(_, _, cp)| !core_hollow_regression(&patches[si], cp))
+                .min_by(|x, y| x.0.total_cmp(&y.0));
+            if let Some((bl, bc, bp)) = best_ar {
+                if bl + 1.5e-4 < base_loss {
+                    strokes[si] = bc;
+                    patches[si] = bp;
+                    base_loss = bl;
+                    any_changed = true;
+                }
+            }
         }
         // 5b) 笔杆侧倾向量 (tilt_x, tilt_y) 沿笔画法向零回退择优（驱动真实侧锋笔毫弯折与枯润不对称）
         if strokes[si].points.len() >= 2 {
@@ -6323,13 +6347,32 @@ pub fn fit_calligraphy_plate(
                     let (nl, l1, inter, uni, dpen) =
                         cur_surr.eval_patch_delta(new_idx, &new_patch, 0.0);
                     iters += 1;
-                    // 已达到或超过标准先验笔数时提高接受门槛，避免破损/噪点衍生多余碎笔
-                    let min_gain =
-                        if prior_cnt > 0 && cfg.script != "caoshu" && new_idx >= prior_cnt {
-                            0.0045
+                    // 已达到或超过标准先验笔数时严格抑制短小碎笔（规整书体拒绝 < 14% 跨度的寄生补笔）
+                    let is_regular_at_prior = prior_cnt > 0
+                        && matches!(
+                            cfg.script.as_str(),
+                            "kaishu" | "lishu" | "zhuanshu" | "weibei"
+                        )
+                        && new_idx >= prior_cnt;
+                    let pts_ref = &cur_strokes[new_idx].points;
+                    let cand_span = if pts_ref.len() >= 2 {
+                        let p0 = &pts_ref[0];
+                        let p1 = pts_ref.last().unwrap();
+                        (p1.x - p0.x).hypot(p1.y - p0.y)
+                    } else {
+                        0.0
+                    };
+                    let min_gain = if is_regular_at_prior {
+                        if cand_span < work_size as f32 * 0.14 {
+                            1.0 // 拒绝规整书体超笔数短碎笔
                         } else {
-                            0.002
-                        };
+                            0.0085
+                        }
+                    } else if prior_cnt > 0 && cfg.script != "caoshu" && new_idx >= prior_cnt {
+                        0.0055
+                    } else {
+                        0.002
+                    };
                     if nl + min_gain < base_l {
                         cur_surr.commit_patch(new_idx, new_patch, (l1, inter, uni, dpen));
                         iters += optimize_single_stroke_incremental(
