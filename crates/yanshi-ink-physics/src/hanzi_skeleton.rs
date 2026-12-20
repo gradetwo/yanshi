@@ -2377,6 +2377,12 @@ pub struct PlanCalligraphyStrokesRequest {
     /// 从碑帖拟合中收割的子字偏旁原型（未见新字命中同槽位与笔顺签名时自动迁移真迹部件形态与起收笔势）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub harvested_radicals: Vec<HarvestedRadicalPrototype>,
+    /// 真迹/推演混排规整旋钮（0.0..=1.0，可选；增大时轻度规整极端轴倾与重心波动以适配现代排版）
+    #[serde(default)]
+    pub taming: Option<f32>,
+    /// 推演字有机律动旋钮（0.0..=1.0，可选；按字符确定性种子注入微错落重心与行气变化）
+    #[serde(default)]
+    pub rhythm: Option<f32>,
 }
 
 fn default_script() -> String {
@@ -2752,6 +2758,10 @@ fn apply_harvested_radicals(
         };
         let tw = (tx1 - tx0).max(0.04);
         let th = (ty1 - ty0).max(0.04);
+        // 顶层部件面积门禁（借鉴宣和瘦金 V28.1 depth==1 原则）：避免多层嵌套极小子部件被误嫁接挤压（如 恕/婆/想）
+        if tw * th < 0.035 && tw < 0.18 && th < 0.28 {
+            continue;
+        }
         let target_ar = (th / tw).clamp(0.20, 5.0);
         let target_kinds: Vec<StrokeKind> = slot_indices.iter().map(|&si| kinds[si]).collect();
         // 目标部件自身的局部归一化骨架（用于几何拓扑门禁，杜绝同笔顺签名异部件误配，如「子」劫持「马」）
@@ -4734,9 +4744,38 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             }
         }
 
-        // V8.0 & V9.0 重字必变引擎：同一篇中重复出现的字在异体拓扑、体势、高宽、倾角、笔重与点捺形态上各具变化
-        let char_dna: std::borrow::Cow<'_, MasterStyleDNA> = if char_occ == 0 {
+        // V8.0 & V9.0 重字必变引擎 + 真迹/推演混排双向校准（taming 规整重心轴倾 / rhythm 注入确定性有机律动）
+        let taming_val = req.taming.map(|v| v.clamp(0.0, 1.0)).unwrap_or(0.0);
+        let rhythm_val = req.rhythm.map(|v| v.clamp(0.0, 1.0)).unwrap_or(0.0);
+        let char_dna: std::borrow::Cow<'_, MasterStyleDNA> = if char_occ == 0
+            && taming_val <= 1e-4
+            && rhythm_val <= 1e-4
+        {
             std::borrow::Cow::Borrowed(&dna)
+        } else if char_occ == 0 {
+            let mut d = dna.clone();
+            if taming_val > 1e-4 {
+                d.temperament.axis_slant_deg *= 1.0 - 0.55 * taming_val;
+                d.temperament.center_of_gravity_y = d.temperament.center_of_gravity_y
+                    * (1.0 - 0.55 * taming_val)
+                    + 0.50 * (0.55 * taming_val);
+            }
+            if rhythm_val > 1e-4 {
+                let h = req
+                    .seed
+                    .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    .wrapping_add((ch as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9));
+                let u1 = ((h & 0xFFFF) as f32 / 65535.0) * 2.0 - 1.0;
+                let u2 = (((h >> 16) & 0xFFFF) as f32 / 65535.0) * 2.0 - 1.0;
+                let u3 = (((h >> 32) & 0xFFFF) as f32 / 65535.0) * 2.0 - 1.0;
+                d.structure.aspect_ratio =
+                    (d.structure.aspect_ratio * (1.0 + u1 * 0.055 * rhythm_val)).clamp(0.68, 1.38);
+                d.temperament.axis_slant_deg =
+                    (d.temperament.axis_slant_deg + u2 * 2.4 * rhythm_val).clamp(-10.0, 10.0);
+                d.temperament.center_of_gravity_y =
+                    (d.temperament.center_of_gravity_y + u3 * 0.025 * rhythm_val).clamp(0.38, 0.60);
+            }
+            std::borrow::Cow::Owned(d)
         } else {
             let mut d = dna.clone();
             let h = req
@@ -5101,10 +5140,13 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             // 密字减细/简字加粗灰度均衡：9画起平滑渐进收细保白缝（春/暮/寒/露/萧/瑟防糊团），简字(<=4画)微腴防瘦弱
             // 以标准骨架笔画数与当前拓扑笔画数的较大值衡量字形密度，避免行草合笔字（如「春」9画合为4笔）被误判为简字反加粗
             let char_stroke_count = rec.strokes.len().max(fine_kinds.len());
+            // 借鉴宣和瘦金 V28.1 & Mogu v21：密画（>=16画）继续平滑减细保内白至 0.74，三画以下极简高频字（之/上/下/三/公）骨力托举至 1.18
             let density_mul: f32 = if char_stroke_count >= 9 {
-                (1.0f32 - ((char_stroke_count - 8) as f32 * 0.018).min(0.22)).clamp(0.78, 1.0)
-            } else if char_stroke_count <= 4 {
-                (1.0f32 + (5 - char_stroke_count) as f32 * 0.042).clamp(1.0, 1.16)
+                (1.0f32 - ((char_stroke_count - 8) as f32 * 0.018).min(0.26)).clamp(0.74, 1.0)
+            } else if char_stroke_count <= 3 {
+                (1.0f32 + (5 - char_stroke_count) as f32 * 0.048).clamp(1.08, 1.18)
+            } else if char_stroke_count == 4 {
+                1.05
             } else {
                 1.0
             };
@@ -5145,11 +5187,22 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 * context_restraint_mul
                 * rad_weight_mul;
             let min_mul = if small_dense_mul < 0.98 { 0.48 } else { 0.58 };
+            // 高密度左偏旁（如 糹/釒/酉/魚/馬，左部 >=5 笔）保细锋瘦身，消除「醒/線/銀」左重右轻
+            let left_slot_strokes = if is_left_radical {
+                comp_slots.iter().filter(|&&s| s == 0).count()
+            } else {
+                0
+            };
+            let dense_left_slim = if is_left_radical && left_slot_strokes >= 5 {
+                0.88
+            } else {
+                1.0
+            };
             let combined_mul = if is_left_radical {
                 if kind == StrokeKind::Shu {
-                    raw_mul.clamp(min_mul, 0.84)
+                    (raw_mul * dense_left_slim).clamp(min_mul, 0.84)
                 } else {
-                    raw_mul.clamp(min_mul, 0.94)
+                    (raw_mul * dense_left_slim).clamp(min_mul, 0.92)
                 }
             } else {
                 raw_mul.clamp(min_mul.max(0.50), 1.28)

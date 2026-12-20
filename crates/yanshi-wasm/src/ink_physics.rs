@@ -630,6 +630,14 @@ impl WasmInkWorld {
                 .cloned()
                 .and_then(|val| serde_json::from_value(val).ok())
                 .unwrap_or_default(),
+            taming: v
+                .get("taming")
+                .and_then(Value::as_f64)
+                .map(|x| (x as f32).clamp(0.0, 1.0)),
+            rhythm: v
+                .get("rhythm")
+                .and_then(Value::as_f64)
+                .map(|x| (x as f32).clamp(0.0, 1.0)),
         };
         let plan = plan_calligraphy_strokes(&req);
         let mut out = json!({

@@ -721,6 +721,37 @@ fn strip_edge_painting_intruders(ink_map: &mut [f32], clean_rgba: &mut [u8], w: 
             }
         }
     }
+
+    // 3) 碑刻边缘游离细碎划痕净化（借鉴 Mogu v22：墨量占比 < 4.5% 且远离内部文字主体带中心）
+    if int_max_x > int_min_x && int_max_y > int_min_y {
+        let core_cx = 0.5 * (int_min_x + int_max_x) as f32;
+        let core_cy = 0.5 * (int_min_y + int_max_y) as f32;
+        let far_thresh = (w.min(h) as f32 * 0.36).max(28.0);
+        for c in &comps {
+            if c.touches_border || c.pixels.len() > 28 {
+                continue;
+            }
+            let area_ratio = c.pixels.len() as f32 / total_ink_px as f32;
+            if area_ratio >= 0.045 {
+                continue;
+            }
+            let ccx = 0.5 * (c.min_x + c.max_x) as f32;
+            let ccy = 0.5 * (c.min_y + c.max_y) as f32;
+            let dist = (ccx - core_cx).hypot(ccy - core_cy);
+            let outside_x = c.max_x + 6 < int_min_x || c.min_x > int_max_x + 6;
+            let outside_y = c.max_y + 6 < int_min_y || c.min_y > int_max_y + 6;
+            if (outside_x || outside_y) && dist > far_thresh {
+                for &px in &c.pixels {
+                    ink_map[px] = 0.0;
+                    let o = px * 4;
+                    clean_rgba[o] = 242;
+                    clean_rgba[o + 1] = 237;
+                    clean_rgba[o + 2] = 225;
+                    clean_rgba[o + 3] = 255;
+                }
+            }
+        }
+    }
 }
 
 /// 投影方差法自动纠偏：当整页翻拍/扫描存在明显倾斜（≥2.2° 且纠偏后行列投影能量提升 ≥18%）时，
@@ -4523,19 +4554,77 @@ fn harmonize_intra_char_widths(strokes: &mut [PlannedStroke]) {
     let mut sorted = stroke_meds.clone();
     sorted.sort_by(|a, b| a.total_cmp(b));
     let char_med = sorted[sorted.len() / 2].max(2.0);
-    let max_allowed = char_med * 2.15;
-    let target_cap = char_med * 1.92;
+    // 双向收敛（借鉴 Mogu v22）：抑制 >1.75× 的异常黑柱至 1.52×，同时托举非点画 <0.48× 的脆断细笔至 0.58×
+    let max_allowed = char_med * 1.75;
+    let target_cap = char_med * 1.52;
+    let min_allowed = char_med * 0.48;
+    let target_floor = char_med * 0.58;
     for (st, &sw) in strokes.iter_mut().zip(stroke_meds.iter()) {
-        if sw > max_allowed {
-            let scale = (target_cap / sw).clamp(0.55, 0.96);
+        let scale = if sw > max_allowed {
+            Some((target_cap / sw).clamp(0.55, 0.96))
+        } else if sw < min_allowed && sw > 0.5 && st.kind != StrokeKind::Dian {
+            Some((target_floor / sw).clamp(1.04, 1.45))
+        } else {
+            None
+        };
+        if let Some(sc) = scale {
             for pt in &mut st.points {
                 if let Some(wl) = pt.width_left.as_mut() {
-                    *wl = ((*wl * scale) * 10.0).round() / 10.0;
+                    *wl = ((*wl * sc) * 10.0).round() / 10.0;
                 }
                 if let Some(wr) = pt.width_right.as_mut() {
-                    *wr = ((*wr * scale) * 10.0).round() / 10.0;
+                    *wr = ((*wr * sc) * 10.0).round() / 10.0;
                 }
             }
+        }
+    }
+}
+
+/// 同字多横扛肩倾角协同（借鉴 Mogu v22）：
+/// 仅针对规整书体（楷/瘦金/隶）中的真实横画，将偏离同字中位扛肩角超过 7.5° 的横画绕中点柔和拉齐 72%，
+/// 行草保留自然笔势不做强制对齐。
+fn harmonize_intra_char_heng_tilts(strokes: &mut [PlannedStroke], script: &str) {
+    let (min_deg, max_deg) = match script {
+        "kaishu" | "shoujin" => (-2.0f32, 11.0f32),
+        "lishu" => (-4.0f32, 4.0f32),
+        _ => return,
+    };
+    let mut heng_angles: Vec<(usize, f32)> = Vec::new();
+    for (idx, st) in strokes.iter().enumerate() {
+        if st.kind != StrokeKind::Heng || st.points.len() < 2 {
+            continue;
+        }
+        let p0 = &st.points[0];
+        let p1 = &st.points[st.points.len() - 1];
+        let dx = p1.x - p0.x;
+        let dy = p1.y - p0.y;
+        if dx > 6.0 {
+            let deg = (-dy).atan2(dx).to_degrees();
+            heng_angles.push((idx, deg));
+        }
+    }
+    if heng_angles.len() < 2 {
+        return;
+    }
+    let mut sorted: Vec<f32> = heng_angles.iter().map(|&(_, a)| a).collect();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let med_deg = sorted[sorted.len() / 2].clamp(min_deg, max_deg);
+    for (idx, deg) in heng_angles {
+        let diff = deg - med_deg;
+        if diff.abs() <= 7.5 {
+            continue;
+        }
+        // 屏幕坐标 Y 向下，正扛肩（右高左低）对应逆时针旋转（负角度）
+        let delta_rad = (diff * 0.72).to_radians();
+        let (sin_a, cos_a) = delta_rad.sin_cos();
+        let pts = &mut strokes[idx].points;
+        let mx = 0.5 * (pts[0].x + pts[pts.len() - 1].x);
+        let my = 0.5 * (pts[0].y + pts[pts.len() - 1].y);
+        for pt in pts.iter_mut() {
+            let rx = pt.x - mx;
+            let ry = pt.y - my;
+            pt.x = mx + rx * cos_a - ry * sin_a;
+            pt.y = my + rx * sin_a + ry * cos_a;
         }
     }
 }
@@ -7660,6 +7749,7 @@ pub fn fit_calligraphy_plate(
             &cfg.script,
         );
         harmonize_intra_char_widths(&mut asym_strokes);
+        harmonize_intra_char_heng_tilts(&mut asym_strokes, &cfg.script);
         let asym_ink = render_strokes_to_ink_map(&asym_strokes, &unit_mat, work_size, seed);
         let asym_m = evaluate_fit_loss(&asym_ink, &wc.target_ink, wc.stats, ws, 0.0);
         iters += 1;
@@ -8221,23 +8311,27 @@ pub fn fit_calligraphy_plate(
             + (med_lr * 2.5).clamp(-0.35, 0.45) * 0.65)
             .clamp(-0.35, 0.45);
     }
+    // 经验贝叶斯小样本收缩权重（借鉴 Mogu OS）：样本少时向书风基座收缩防过拟合，样本充足时逼近真迹实测
+    let eb_n = fitted_chars.len() as f32;
+    let eb_w = (eb_n / (eb_n + 6.0)).clamp(0.42, 0.86);
     if !cg_ys.is_empty() {
         cg_ys.sort_by(|a, b| a.total_cmp(b));
         let med_cg = cg_ys[cg_ys.len() / 2];
         dna.temperament.center_of_gravity_y =
-            (med_cg * 0.65 + dna.temperament.center_of_gravity_y * 0.35).clamp(0.38, 0.60);
+            (med_cg * eb_w + dna.temperament.center_of_gravity_y * (1.0 - eb_w)).clamp(0.38, 0.60);
     }
     if shu_slants.len() >= 2 {
         shu_slants.sort_by(|a, b| a.total_cmp(b));
         let med_slant = shu_slants[shu_slants.len() / 2];
         dna.temperament.axis_slant_deg =
-            (med_slant * 0.65 + dna.temperament.axis_slant_deg * 0.35).clamp(-10.0, 10.0);
+            (med_slant * eb_w + dna.temperament.axis_slant_deg * (1.0 - eb_w)).clamp(-10.0, 10.0);
     }
     if !palace_deltas.is_empty() {
         palace_deltas.sort_by(|a, b| a.total_cmp(b));
         let med_pal = palace_deltas[palace_deltas.len() / 2];
-        dna.temperament.palace_tension = (dna.temperament.palace_tension * 0.40
-            + (med_pal * 3.2).clamp(-0.90, 0.90) * 0.60)
+        let pal_w = (eb_w * 0.92).clamp(0.38, 0.80);
+        dna.temperament.palace_tension = (dna.temperament.palace_tension * (1.0 - pal_w)
+            + (med_pal * 3.2).clamp(-0.90, 0.90) * pal_w)
             .clamp(-0.95, 0.95);
     }
     if press_mods.len() >= 3 {
@@ -8246,7 +8340,7 @@ pub fn fit_calligraphy_plate(
         // 将实测笔宽起伏比 (0.15..1.20) 映射到提按幅度 (0.25..0.92)
         let est_amp = (0.22 + med_mod * 0.58).clamp(0.25, 0.92);
         dna.brushwork.press_lift_amp =
-            (est_amp * 0.65 + dna.brushwork.press_lift_amp * 0.35).clamp(0.22, 0.95);
+            (est_amp * eb_w + dna.brushwork.press_lift_amp * (1.0 - eb_w)).clamp(0.22, 0.95);
     }
     dna.style_brief.push(format!(
         "反演结字DNA：扛肩 {:.1}° | 高宽比 {:.2} | 中宫 {:+.2} | 轴倾 {:+.1}° | 提按 {:.2} | 横竖比 {:.2}/{:.2} | 左右收放 {:+.2} | 重心Y {:.2}",
@@ -8422,14 +8516,19 @@ pub fn harvest_radical_prototypes(
             continue;
         }
         let mut cx0 = f32::INFINITY;
+        let mut cy0 = f32::INFINITY;
         let mut cx1 = f32::NEG_INFINITY;
+        let mut cy1 = f32::NEG_INFINITY;
         for st in &fc.strokes {
             for pt in &st.points {
                 cx0 = cx0.min(pt.x);
+                cy0 = cy0.min(pt.y);
                 cx1 = cx1.max(pt.x);
+                cy1 = cy1.max(pt.y);
             }
         }
         let char_w = (cx1 - cx0).max(1.0);
+        let char_h = (cy1 - cy0).max(1.0);
         // 计算该字有效笔宽中位数，用于归一化偏旁内各笔的相对轻重比例
         let eff_stroke_width = |st: &PlannedStroke| -> f32 {
             let mut sum = 0.0f32;
@@ -8486,6 +8585,14 @@ pub fn harvest_radical_prototypes(
             if rw < 4.0 || rh < 4.0 {
                 continue;
             }
+            // 顶层主部件面积门禁（借鉴宣和瘦金 V28.1 depth==1 原则）：过滤嵌套过小/挤压子部件，防止污染偏旁库
+            if (rw * rh) < (char_w * char_h) * 0.035 && rw < char_w * 0.18 && rh < char_h * 0.28 {
+                continue;
+            }
+            let is_dense_roof = structure_kind == StructureKind::TopBottom
+                && slot == 0
+                && group.len() >= 4
+                && (rh / rw.max(1.0)) < 0.38;
 
             let mut stroke_kinds = Vec::with_capacity(group.len());
             let mut strokes_norm = Vec::with_capacity(group.len());
@@ -8499,7 +8606,8 @@ pub fn harvest_radical_prototypes(
                 stroke_kinds.push(st.kind);
                 entry_styles.push(st.entry_style.clone());
                 exit_styles.push(st.exit_style.clone());
-                let w_ratio = (eff_stroke_width(st) / char_med_w).clamp(0.65, 1.55);
+                let max_wr = if is_dense_roof { 1.02 } else { 1.55 };
+                let w_ratio = (eff_stroke_width(st) / char_med_w).clamp(0.65, max_wr);
                 stroke_width_ratios.push((w_ratio * 1000.0).round() / 1000.0);
 
                 if st.kind == StrokeKind::Heng {
@@ -10039,6 +10147,115 @@ mod broken_bridge_tests {
             merged.harvested_radicals.len(),
             2,
             "distinct radicals from both plates should be merged"
+        );
+    }
+
+    #[test]
+    fn mogu_v22_bidirectional_width_and_formal_heng_tilt_harmonization_work() {
+        let mk_pt = |x: f32, y: f32, wl: f32, wr: f32| PlannedStrokePoint {
+            x,
+            y,
+            z: 0.3,
+            pressure: 0.72,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            roll_deg: 0.0,
+            speed_px_s: 200.0,
+            dwell_ms: 8.0,
+            time_ms: 10.0,
+            width_scale: Some(1.0),
+            width_left: Some(wl),
+            width_right: Some(wr),
+            nib_angle_deg: None,
+            nib_ar: None,
+            tilt_angle_deg: None,
+        };
+        let mk_st = |kind: StrokeKind, pts: Vec<PlannedStrokePoint>, bs: f32| PlannedStroke {
+            stroke_index: 0,
+            kind,
+            is_primary: false,
+            component_slot: 255,
+            entry_style: "cangfeng".into(),
+            exit_style: "huifeng".into(),
+            edge_mode: "zhongfeng".into(),
+            corner_style: "round".into(),
+            brush_size_px: bs,
+            qiansi_from_prev: false,
+            duration_ms: 100.0,
+            recommended_pressure_curve: "test".into(),
+            recommended_speed_curve: "test".into(),
+            points: pts,
+            airborne_to_next: Vec::new(),
+            qiansi_bridge_from_prev: Vec::new(),
+            connection_style: ConnectionStyle::Airborne,
+            key_actions: Vec::new(),
+        };
+
+        // 1) Bidirectional width harmony: 1 thick outlier (24px vs 10px med) + 1 thin outlier (3px vs 10px med)
+        let mut ws = vec![
+            mk_st(
+                StrokeKind::Heng,
+                vec![mk_pt(10.0, 20.0, 5.0, 5.0), mk_pt(90.0, 16.0, 5.0, 5.0)],
+                10.0,
+            ),
+            mk_st(
+                StrokeKind::Heng,
+                vec![mk_pt(10.0, 50.0, 5.0, 5.0), mk_pt(90.0, 46.0, 5.0, 5.0)],
+                10.0,
+            ),
+            mk_st(
+                StrokeKind::Shu,
+                vec![mk_pt(50.0, 10.0, 12.0, 12.0), mk_pt(50.0, 90.0, 12.0, 12.0)],
+                24.0,
+            ),
+            mk_st(
+                StrokeKind::Heng,
+                vec![mk_pt(10.0, 80.0, 1.5, 1.5), mk_pt(90.0, 76.0, 1.5, 1.5)],
+                3.0,
+            ),
+        ];
+        harmonize_intra_char_widths(&mut ws);
+        let w_thick = ws[2].points[0].width_left.unwrap() + ws[2].points[0].width_right.unwrap();
+        let w_thin = ws[3].points[0].width_left.unwrap() + ws[3].points[0].width_right.unwrap();
+        assert!(
+            w_thick < 16.0,
+            "thick outlier should converge <= 1.52x med, got {w_thick}"
+        );
+        assert!(
+            w_thin > 3.5,
+            "thin non-dot outlier should lift toward 0.58x med, got {w_thin}"
+        );
+
+        // 2) Formal kaishu multi-heng tilt harmonization pulls a -18 deg outlier toward median (~3 deg)
+        let mut hs = vec![
+            mk_st(
+                StrokeKind::Heng,
+                vec![mk_pt(20.0, 22.0, 4.0, 4.0), mk_pt(100.0, 18.0, 4.0, 4.0)],
+                8.0,
+            ),
+            mk_st(
+                StrokeKind::Heng,
+                vec![mk_pt(20.0, 52.0, 4.0, 4.0), mk_pt(100.0, 48.0, 4.0, 4.0)],
+                8.0,
+            ),
+            mk_st(
+                StrokeKind::Heng,
+                vec![mk_pt(20.0, 75.0, 4.0, 4.0), mk_pt(100.0, 101.0, 4.0, 4.0)],
+                8.0,
+            ),
+        ];
+        let mut hs_xingshu = hs.clone();
+        harmonize_intra_char_heng_tilts(&mut hs, "kaishu");
+        harmonize_intra_char_heng_tilts(&mut hs_xingshu, "xingshu");
+        let dy_kaishu = (hs[2].points[1].y - hs[2].points[0].y).abs();
+        let dy_xingshu = (hs_xingshu[2].points[1].y - hs_xingshu[2].points[0].y).abs();
+        assert!(
+            dy_kaishu < 12.0,
+            "kaishu outlier heng should align closer to median, dy={dy_kaishu}"
+        );
+        assert!(
+            (dy_xingshu - 26.0).abs() < 0.01,
+            "xingshu heng should remain untouched, dy={dy_xingshu}"
         );
     }
 }

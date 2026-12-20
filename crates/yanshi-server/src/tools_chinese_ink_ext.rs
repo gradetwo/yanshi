@@ -1701,6 +1701,8 @@ pub(super) fn write_stamp_seal(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                 script_variant: None,
                 material_override: None,
                 harvested_radicals: Vec::new(),
+                taming: None,
+                rhythm: None,
             };
             let plan = yanshi_ink_physics::hanzi_skeleton::plan_calligraphy_strokes(&req);
             if let Some(pchar) = plan.characters.first() {

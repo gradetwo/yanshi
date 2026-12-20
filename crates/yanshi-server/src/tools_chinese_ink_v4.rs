@@ -2860,6 +2860,14 @@ pub(super) fn read_plan_calligraphy_strokes(
             .cloned()
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default(),
+        taming: args
+            .get("taming")
+            .and_then(Value::as_f64)
+            .map(|v| (v as f32).clamp(0.0, 1.0)),
+        rhythm: args
+            .get("rhythm")
+            .and_then(Value::as_f64)
+            .map(|v| (v as f32).clamp(0.0, 1.0)),
     };
 
     let mut plan = plan_calligraphy_strokes(&req);
@@ -3400,6 +3408,14 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
         harvested_radicals: harvested_radicals_in,
+        taming: args
+            .get("taming")
+            .and_then(|v| v.as_f64())
+            .map(|v| (v as f32).clamp(0.0, 1.0)),
+        rhythm: args
+            .get("rhythm")
+            .and_then(|v| v.as_f64())
+            .map(|v| (v as f32).clamp(0.0, 1.0)),
     };
 
     let mut plan = plan_calligraphy_strokes(&req);
