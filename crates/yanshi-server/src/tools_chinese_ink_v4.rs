@@ -947,6 +947,10 @@ fn execute_v4_physics_stroke_inner(
         .map(|v| v as f32)
         .unwrap_or(def_nib_ar)
         .clamp(0.10, 1.0);
+    let preserve_stroke_width = args
+        .get("preserve_stroke_width")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let nib_angle_deg = args
         .get("nib_angle_deg")
         .and_then(Value::as_f64)
@@ -1405,6 +1409,7 @@ fn execute_v4_physics_stroke_inner(
         ink_load_direction,
         crisp_tip_edge,
         nib_aspect_ratio,
+        preserve_stroke_width,
         nib_angle_deg,
         wet_overlap_ceiling,
         corner_pivot_flare,
@@ -1621,6 +1626,7 @@ fn execute_v4_physics_stroke_inner(
         "advection_mode": args.get("advection_mode").and_then(Value::as_str).or(po_mo_str).unwrap_or("normal"),
         "crisp_tip_edge": crisp_tip_edge,
         "nib_aspect_ratio": nib_aspect_ratio,
+        "preserve_stroke_width": preserve_stroke_width,
         "nib_angle_deg": nib_angle_deg,
         "wet_overlap_ceiling": wet_overlap_ceiling,
         "corner_pivot_flare": corner_pivot_flare,
@@ -3175,11 +3181,94 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .map(|v| v as f32)
         .unwrap_or(doc_h);
 
-    let material_override = parse_material_override_strict(args)?;
-    let dna_override: Option<MasterStyleDNA> = args
+    let mut material_override = parse_material_override_strict(args)?;
+    let mut dna_override: Option<MasterStyleDNA> = args
         .get("dna_override")
         .filter(|v| v.is_object())
         .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let mut harvested_radicals_in: Vec<
+        yanshi_ink_physics::hanzi_skeleton::HarvestedRadicalPrototype,
+    > = args
+        .get("harvested_radicals")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let mut style_reference_fit_summary: Option<Value> = None;
+    if let Some(ref_img_path) = args
+        .get("style_reference_image_path")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        let ref_text = args
+            .get("style_reference_text")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&text);
+        let ref_layout = args
+            .get("style_reference_layout")
+            .and_then(Value::as_str)
+            .unwrap_or("vertical_rtl");
+        let ref_script = args
+            .get("script")
+            .and_then(Value::as_str)
+            .unwrap_or("kaishu");
+        let img = image::open(ref_img_path).map_err(|e| {
+            YanshiError::new(
+                ErrorCode::InvalidArgument,
+                ErrorContext::detail(format!("无法读取参考真迹图 {ref_img_path}: {e}")),
+            )
+        })?;
+        let rgba = img.to_rgba8();
+        let fit_res = yanshi_ink_physics::callig_fit::fit_calligraphy_plate(
+            rgba.as_raw(),
+            rgba.width(),
+            rgba.height(),
+            ref_text,
+            &yanshi_ink_physics::callig_fit::FitCalligraphyConfig {
+                script: ref_script.to_string(),
+                master_hint: args
+                    .get("master")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                layout_mode: ref_layout.to_string(),
+                script_variant: args
+                    .get("script_variant")
+                    .and_then(Value::as_str)
+                    .unwrap_or("auto")
+                    .to_string(),
+                work_size_px: 128,
+                inner_passes: 2,
+                seed: args.get("seed").and_then(Value::as_u64).unwrap_or(2026),
+            },
+        );
+        if dna_override.is_none() {
+            dna_override = Some(fit_res.extracted_dna.clone());
+        }
+        if material_override.is_none() {
+            material_override = Some(yanshi_ink_physics::hanzi_skeleton::MaterialRigOverride {
+                brush_name: Some(fit_res.extracted_material_rig.brush_name.clone()),
+                paper_kind: Some(fit_res.extracted_material_rig.paper_kind.clone()),
+                ink_glue: Some(fit_res.extracted_material_rig.ink_glue.clone()),
+                water_load: Some(fit_res.extracted_material_rig.water_load),
+                tip_ink: Some(fit_res.extracted_material_rig.tip_ink),
+                belly_ink: Some(fit_res.extracted_material_rig.belly_ink),
+            });
+        }
+        if !fit_res.harvested_radicals.is_empty() {
+            harvested_radicals_in = yanshi_ink_physics::callig_fit::merge_harvested_radicals(&[
+                &fit_res.harvested_radicals,
+                &harvested_radicals_in,
+            ]);
+        }
+        style_reference_fit_summary = Some(json!({
+            "reference_image_path": ref_img_path,
+            "reference_text": ref_text,
+            "mean_final_iou": (fit_res.mean_final_iou * 1000.0).round() / 1000.0,
+            "mean_final_loss": (fit_res.mean_final_loss * 1000.0).round() / 1000.0,
+            "harvested_radicals_count": fit_res.harvested_radicals.len(),
+            "elapsed_ms": fit_res.elapsed_ms,
+        }));
+    }
     let blend_masters = parse_blend_masters(args.get("blend_masters"));
     let colophon_text = args
         .get("colophon_text")
@@ -3310,11 +3399,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             .get("script_variant")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
-        harvested_radicals: args
-            .get("harvested_radicals")
-            .cloned()
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default(),
+        harvested_radicals: harvested_radicals_in,
     };
 
     let mut plan = plan_calligraphy_strokes(&req);
@@ -4186,6 +4271,9 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
     if let Some(ia) = ink_avoidance_val {
         out["ink_avoidance"] = ia;
     }
+    if let Some(srf) = style_reference_fit_summary {
+        out["style_reference_fit"] = srf;
+    }
     if !plan.missing_chars.is_empty() {
         out["warning"] = json!(format!(
             "以下字符在骨架库中未收录，已跳过渲染：{}",
@@ -4242,4 +4330,22 @@ pub(super) fn read_plan_xieyi_strokes(_ctx: &mut ToolContext<'_>, args: &Value) 
         "stage_counts": plan.stage_counts,
         "strokes": plan.strokes,
     }))
+}
+
+/// 纯笔触大块面写意铺墨规划工具（`plan_wash_strokes`）：输出 100% 纯 `brush_stroke` 铺墨序列，零整块瞬现。
+pub(super) fn read_plan_wash_strokes(_ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    use yanshi_ink_physics::xieyi_planner::{plan_wash_strokes, PlanWashStrokesRequest};
+    let req: PlanWashStrokesRequest = serde_json::from_value(args.clone()).map_err(|e| {
+        YanshiError::new(
+            ErrorCode::InvalidArgument,
+            ErrorContext::detail(format!("plan_wash_strokes 参数解析失败: {e}")),
+        )
+    })?;
+    let plan = plan_wash_strokes(&req);
+    serde_json::to_value(plan).map_err(|e| {
+        YanshiError::new(
+            ErrorCode::InvalidArgument,
+            ErrorContext::detail(format!("plan_wash_strokes 序列化失败: {e}")),
+        )
+    })
 }

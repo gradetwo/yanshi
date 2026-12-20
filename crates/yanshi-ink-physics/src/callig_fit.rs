@@ -456,6 +456,93 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
         }
     }
 
+    // [P1-3] 极淡古墨 / 银灰枯笔自适应对比度拉伸与阶梯降阈重试：
+    // 当前景检出占比 < 1.5% 时，阶梯下探 ΔL 阈值并做局部对比度拉伸，防止退化为无约束纯骨架先验
+    if !is_rubbing_inverted && w >= 24 && h >= 24 {
+        let fg_cnt = ink_map.iter().filter(|&&v| v > 0.12).count();
+        if (fg_cnt as f32) / (n as f32) < 0.015 {
+            let mut raw_drops = vec![0.0f32; n];
+            let mut pos_drops: Vec<f32> = Vec::new();
+            for i in 0..n {
+                if is_seal_mask[i] != 0 {
+                    continue;
+                }
+                let denom = local_bg[i].max(24.0);
+                let d = ((local_bg[i] - luma_full[i]) / denom).clamp(0.0, 1.0);
+                raw_drops[i] = d;
+                if d > 0.018 {
+                    pos_drops.push(d);
+                }
+            }
+            if pos_drops.len() >= 24 {
+                pos_drops.sort_by(|a, b| a.total_cmp(b));
+                let p98 = pos_drops[(pos_drops.len() * 98) / 100];
+                if p98 >= 0.045 {
+                    for &try_floor in &[0.042f32, 0.030, 0.020] {
+                        let span = (p98 - try_floor).max(0.035);
+                        let mut trial = vec![0.0f32; n];
+                        let mut trial_fg = 0usize;
+                        for i in 0..n {
+                            let d = raw_drops[i];
+                            if d > try_floor {
+                                let stretched = (((d - try_floor) / span).clamp(0.0, 1.0)) * 0.86;
+                                trial[i] = stretched;
+                                if stretched > 0.12 {
+                                    trial_fg += 1;
+                                }
+                            }
+                        }
+                        // 3x3 孤立噪点抑制，避免降阈放大纸纹噪点
+                        let mut cleaned = trial.clone();
+                        for y in 1..(h - 1) {
+                            let row = y * w;
+                            for x in 1..(w - 1) {
+                                let idx = row + x;
+                                if trial[idx] > 0.0 {
+                                    let mut nb = 0u32;
+                                    for dy in -1isize..=1 {
+                                        for dx in -1isize..=1 {
+                                            if dx == 0 && dy == 0 {
+                                                continue;
+                                            }
+                                            let ni = ((y as isize + dy) as usize) * w
+                                                + (x as isize + dx) as usize;
+                                            if trial[ni] > 0.10 {
+                                                nb += 1;
+                                            }
+                                        }
+                                    }
+                                    if nb < 2 {
+                                        cleaned[idx] = 0.0;
+                                    }
+                                }
+                            }
+                        }
+                        let cleaned_fg = cleaned.iter().filter(|&&v| v > 0.12).count();
+                        let ratio = cleaned_fg as f32 / n as f32;
+                        if (0.014..=0.38).contains(&ratio) || trial_fg > fg_cnt * 2 {
+                            ink_map = cleaned;
+                            for (i, &ink_v) in ink_map.iter().enumerate().take(n) {
+                                let o = i * 4;
+                                let gray = ((1.0 - ink_v) * 242.0).clamp(0.0, 255.0) as u8;
+                                clean_rgba[o] = gray;
+                                clean_rgba[o + 1] = gray;
+                                clean_rgba[o + 2] = gray;
+                                clean_rgba[o + 3] = 255;
+                            }
+                            if ratio >= 0.018 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // [P1-1 / Gap 4] 边缘画景干扰自动剥离（剔除裁剪框擦边带入的虾钳/马鬃/竹叶/石边等非文字大连通域）
+    strip_edge_painting_intruders(&mut ink_map, &mut clean_rgba, w, h);
+
     // 碑刻拓本去孤立石花噪点（3x3 邻域内有效墨点 < 2 的孤立白点清零）
     if is_rubbing_inverted && w >= 3 && h >= 3 {
         let orig = ink_map.clone();
@@ -497,6 +584,142 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
         ink_map,
         clean_rgba,
         seal_pixels_removed,
+    }
+}
+
+/// 边缘画景干扰自动剥离（与朱砂印章剔除平级）：
+/// 对触碰图像四边（距边 <= 2px）的墨迹连通域做面积占比、长细比与主轴离群度联合判定，
+/// 将擦边带入的虾钳、马鬃、枝条或石边掩膜清零，防止其误占字格或触发稠密大块 O(N*Area) 性能悬崖。
+fn strip_edge_painting_intruders(ink_map: &mut [f32], clean_rgba: &mut [u8], w: usize, h: usize) {
+    let n = w * h;
+    if w < 48 || h < 48 || ink_map.len() < n || clean_rgba.len() < n * 4 {
+        return;
+    }
+    let mut visited = vec![0u8; n];
+    struct CcInfo {
+        pixels: Vec<usize>,
+        min_x: usize,
+        max_x: usize,
+        min_y: usize,
+        max_y: usize,
+        touches_border: bool,
+    }
+    let mut comps: Vec<CcInfo> = Vec::new();
+    let mut total_ink_px = 0usize;
+    let mut queue: Vec<usize> = Vec::with_capacity(256);
+
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let idx = row + x;
+            if visited[idx] != 0 || ink_map[idx] <= 0.14 {
+                continue;
+            }
+            visited[idx] = 1;
+            queue.clear();
+            queue.push(idx);
+            let mut pixels = Vec::with_capacity(64);
+            let (mut min_x, mut max_x, mut min_y, mut max_y) = (x, x, y, y);
+            let mut touches_border = x <= 2 || x + 3 >= w || y <= 2 || y + 3 >= h;
+            let mut head = 0usize;
+            while head < queue.len() {
+                let cur = queue[head];
+                head += 1;
+                pixels.push(cur);
+                let cx = cur % w;
+                let cy = cur / w;
+                min_x = min_x.min(cx);
+                max_x = max_x.max(cx);
+                min_y = min_y.min(cy);
+                max_y = max_y.max(cy);
+                if cx <= 2 || cx + 3 >= w || cy <= 2 || cy + 3 >= h {
+                    touches_border = true;
+                }
+                let y0 = cy.saturating_sub(1);
+                let y1 = (cy + 1).min(h - 1);
+                let x0 = cx.saturating_sub(1);
+                let x1 = (cx + 1).min(w - 1);
+                for ny in y0..=y1 {
+                    let nrow = ny * w;
+                    for nx in x0..=x1 {
+                        let ni = nrow + nx;
+                        if visited[ni] == 0 && ink_map[ni] > 0.14 {
+                            visited[ni] = 1;
+                            queue.push(ni);
+                        }
+                    }
+                }
+            }
+            total_ink_px += pixels.len();
+            comps.push(CcInfo {
+                pixels,
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+                touches_border,
+            });
+        }
+    }
+    if comps.len() < 2 || total_ink_px < 40 {
+        return;
+    }
+
+    // 仅在存在足够内部文字笔画时，才剔除触边异常画景，防止单字紧贴裁剪框被误删
+    let interior_px: usize = comps
+        .iter()
+        .filter(|c| !c.touches_border)
+        .map(|c| c.pixels.len())
+        .sum();
+    if interior_px < 36 {
+        return;
+    }
+    let mut int_min_x = w;
+    let mut int_max_x = 0usize;
+    let mut int_min_y = h;
+    let mut int_max_y = 0usize;
+    for c in comps
+        .iter()
+        .filter(|c| !c.touches_border && c.pixels.len() >= 8)
+    {
+        int_min_x = int_min_x.min(c.min_x);
+        int_max_x = int_max_x.max(c.max_x);
+        int_min_y = int_min_y.min(c.min_y);
+        int_max_y = int_max_y.max(c.max_y);
+    }
+
+    for c in &comps {
+        if !c.touches_border {
+            continue;
+        }
+        let bw = (c.max_x - c.min_x + 1) as f32;
+        let bh = (c.max_y - c.min_y + 1) as f32;
+        let bbox_area = bw * bh;
+        let aspect = (bw / bh.max(1.0)).max(bh / bw.max(1.0));
+        let area_ratio = c.pixels.len() as f32 / total_ink_px as f32;
+        let fill = c.pixels.len() as f32 / bbox_area.max(1.0);
+
+        // 1) 大块稠密画景（如马鬃/浓墨石角）：触边且占整图面积 > 12% 与墨量 > 18%
+        let is_massive_blob = bbox_area > (n as f32) * 0.12 && area_ratio > 0.18 && fill > 0.32;
+        // 2) 细长擦边画景（如虾钳/竹枝/枯藤）：触边、极高长细比且偏离内部文字主体带
+        let outside_x =
+            int_max_x > int_min_x && (c.max_x + 4 < int_min_x || c.min_x > int_max_x + 4);
+        let outside_y =
+            int_max_y > int_min_y && (c.max_y + 4 < int_min_y || c.min_y > int_max_y + 4);
+        let is_margin_intruder = (outside_x || outside_y) && c.pixels.len() >= 18;
+        let is_long_edge_tendril =
+            aspect > 3.8 && bw.max(bh) > (w.min(h) as f32) * 0.34 && area_ratio > 0.04;
+
+        if is_massive_blob || is_margin_intruder || is_long_edge_tendril {
+            for &px in &c.pixels {
+                ink_map[px] = 0.0;
+                let o = px * 4;
+                clean_rgba[o] = 242;
+                clean_rgba[o + 1] = 237;
+                clean_rgba[o + 2] = 225;
+                clean_rgba[o + 3] = 255;
+            }
+        }
     }
 }
 
@@ -4093,7 +4316,10 @@ fn smooth_stroke_axial_tautness(strokes: &mut [PlannedStroke], script: &str, wor
                 } else {
                     cos1 < SUSTAINED_CORNER_COS
                 };
-                if cos1 < SHARP_CORNER_COS || (cos1 < SUSTAINED_CORNER_COS && is_sustained) {
+                // 末段 25% 放宽切角识别阈值，保护短促锐收锋（如王铎顿笔出锋）不被圆弧拉弯
+                let near_exit = i * 4 >= n * 3;
+                let corner_thr = if near_exit { 0.65 } else { SHARP_CORNER_COS };
+                if cos1 < corner_thr || (cos1 < SUSTAINED_CORNER_COS && is_sustained) {
                     splits.push(i);
                 }
             }
@@ -4110,7 +4336,8 @@ fn smooth_stroke_axial_tautness(strokes: &mut [PlannedStroke], script: &str, wor
             let cx = p_e.0 - p_s.0;
             let cy = p_e.1 - p_s.1;
             let chord = cx.hypot(cy);
-            if chord < 8.0 {
+            // 末段短促收锋（< 16% 格宽）直接保持原始锐利轨迹，不向内拉直或卷弯
+            if chord < 8.0 || (e == n - 1 && chord < work_size * 0.16) {
                 continue;
             }
             let mut arc = 0.0f32;
@@ -6807,19 +7034,40 @@ pub fn fit_calligraphy_plate(
     let avg_mean_ink: f32 =
         warm_chars.iter().map(|c| c.stats.mean_ink).sum::<f32>() / warm_chars.len() as f32;
     // 用前景笔画核心墨度 p90 估计真实笔锋墨浓，避免瘦金/细楷等细笔画因 1px 边缘抗锯齿拉低均值导致 tip_ink 系统性偏淡
+    // 优先在剔除 1px 抗锯齿过渡带的 4-邻域内部墨核上采样 P90（对应实拍图 P10 最暗核心墨度），
+    // 兼顾瘦金细笔与实拍古画浓墨重笔，避免抗锯齿与 JPEG 压缩把浓墨误判为浅灰
     let avg_p90_ink: f32 = {
         let mut p90_sum = 0.0f32;
         let mut p90_cnt = 0usize;
         for wc in &warm_chars {
-            let mut fg: Vec<f32> = wc
-                .target_ink
-                .iter()
-                .copied()
-                .filter(|&v| v > 0.12)
-                .collect();
-            if fg.len() >= 12 {
-                fg.sort_by(|a, b| a.total_cmp(b));
-                p90_sum += fg[(fg.len() * 9) / 10];
+            let mut core: Vec<f32> = Vec::new();
+            if ws >= 4 && wc.target_ink.len() >= ws * ws {
+                for y in 1..(ws - 1) {
+                    let row = y * ws;
+                    for x in 1..(ws - 1) {
+                        let v = wc.target_ink[row + x];
+                        if v > 0.18
+                            && wc.target_ink[row + x - 1] > 0.14
+                            && wc.target_ink[row + x + 1] > 0.14
+                            && wc.target_ink[row - ws + x] > 0.14
+                            && wc.target_ink[row + ws + x] > 0.14
+                        {
+                            core.push(v);
+                        }
+                    }
+                }
+            }
+            if core.len() < 12 {
+                core = wc
+                    .target_ink
+                    .iter()
+                    .copied()
+                    .filter(|&v| v > 0.12)
+                    .collect();
+            }
+            if core.len() >= 12 {
+                core.sort_by(|a, b| a.total_cmp(b));
+                p90_sum += core[(core.len() * 9) / 10];
                 p90_cnt += 1;
             }
         }
@@ -6832,11 +7080,16 @@ pub fn fit_calligraphy_plate(
     let is_faint_plate = avg_p90_ink < 0.52;
     let init_tip = if is_faint_plate {
         (avg_p90_ink * 1.04).clamp(0.22, 0.58)
+    } else if avg_p90_ink > 0.78 {
+        (avg_p90_ink * 1.09).clamp(0.84, 0.98)
     } else {
         (avg_p90_ink * 1.06).clamp(0.58, 0.98)
     };
     let max_water: f32 = if is_faint_plate {
         0.36
+    } else if avg_p90_ink > 0.80 && avg_halo < 0.72 {
+        // 浓墨重笔古画（如齐白石金石题款）限制高含水稀释，避免墨色发灰
+        0.44
     } else if avg_halo > 0.85 {
         0.78
     } else if avg_halo > 0.48 {
@@ -6856,6 +7109,8 @@ pub fn fit_calligraphy_plate(
         / warm_chars.len() as f32;
     let size_grid: [f32; 3] = if avg_cov < 0.11 {
         [0.54f32, 0.74, 0.98]
+    } else if avg_cov > 0.22 {
+        [0.88f32, 1.16, 1.48]
     } else {
         [0.82f32, 1.02, 1.26]
     };
@@ -6880,7 +7135,7 @@ pub fn fit_calligraphy_plate(
                         0.08
                     },
                     tip_ink: init_tip,
-                    belly_ink: (init_tip * 0.80).clamp(0.18, 0.96),
+                    belly_ink: (init_tip * 0.88).clamp(0.20, 0.96),
                     size_scale: sz_scale,
                 });
             }
@@ -7368,7 +7623,12 @@ pub fn fit_calligraphy_plate(
         let mut asym_strokes = cur_strokes.clone();
         smooth_stroke_axial_tautness(&mut asym_strokes, &cfg.script, work_size as f32);
         repair_white_gap_bridges(&mut asym_strokes, &wc.target_ink, ws, wc.stats.mean_ink);
-        if wc.topology_source == "skeleton_prior" {
+        let is_dense_blob = wc.stats.coverage_ratio > 0.40;
+        let is_long_plate = warm_chars.len() >= 16;
+        if wc.topology_source == "skeleton_prior"
+            && !is_dense_blob
+            && !(is_long_plate && final_metrics.soft_iou >= 0.80)
+        {
             seal_prior_junction_gaps(
                 &mut asym_strokes,
                 &wc.prior_strokes,
@@ -7433,7 +7693,9 @@ pub fn fit_calligraphy_plate(
             }
             cand_st
         };
-        let wcal_steps: &[(f32, f32)] = if asym_m.total_loss < final_metrics.total_loss + 1e-6 {
+        let wcal_steps: &[(f32, f32)] = if is_dense_blob {
+            &[]
+        } else if is_long_plate || asym_m.total_loss < final_metrics.total_loss + 1e-6 {
             &[(1.08f32, 0.92f32)]
         } else {
             &[(1.14f32, 0.88f32), (1.06, 0.94)]
@@ -7508,19 +7770,21 @@ pub fn fit_calligraphy_plate(
             }
         }
 
-        // 真实物理引擎 Top-5 误差笔画局部精修（消除最后 1-2 px 边差）
-        real_physics_topk_polish(
-            &mut cur_strokes,
-            &wc.target_ink,
-            wc.stats,
-            &unit_mat,
-            work_size,
-            seed,
-            &cfg.script,
-            &mut final_ink,
-            &mut final_metrics,
-            &mut iters,
-        );
+        // 真实物理引擎 Top-5 误差笔画局部精修（稠密画景误入或长题款已达高 IoU 时按需跳过，防止 O(N*Area) 耗时悬崖）
+        if !is_dense_blob && !(is_long_plate && final_metrics.soft_iou >= 0.78) {
+            real_physics_topk_polish(
+                &mut cur_strokes,
+                &wc.target_ink,
+                wc.stats,
+                &unit_mat,
+                work_size,
+                seed,
+                &cfg.script,
+                &mut final_ink,
+                &mut final_metrics,
+                &mut iters,
+            );
+        }
 
         FittedCharResult {
             ch: wc.ch.to_string(),

@@ -202,13 +202,13 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("data", Object, true, "{points,size,color,hardness,opacity,seed,smooth...}；points 支持 [[x,y]] 或 [[x,y,pressure]]（pressure 0..1，缺省 1.0）——按点给压力即可画出提按顿挫（内核早就支持，此前只是没写在这里）；**smooth: true** ⇒ 把这些点当 **Catmull-Rom 平滑样条的控制点**（曲线过它们、不拉走）⇒ 手写的折线不再有硬角，而日志里存的仍是**原始采样点**（平滑只在渲染时发生 ⇒ 可随时关掉）"),
             param!("object_id", String, false, "对象 id（缺省自动生成）"),
         ]),
-    tool!("fill_region", Core, true, "按形状填充一块区域（rect/ellipse/polygon/**path**；opacity 乘进颜色的 a，**对象／数组／`#rrggbb` 三种颜色写法都吃 `opacity`**）；texture 传对象即可用**位图纹理填充**（{type:\"bitmap\", blob_hash, source:{x,y,w,h}, width, height}，每像素按最近源像素取色、羽化只乘 alpha），或 {type:\"region\", source:{x,y,w,h}} **从文档当前画面就地取纹理**（先把源区域画好再指向它）。**要『整体压暗/提亮但保住对比度』请用图层混合模式**（不在这里）：建一层灰再 set_property(key=blend_mode, value=multiply) —— multiply 在 sRGB 空间做 new=old×k，均值和 std 同时按 k 缩；而 fill 的 opacity 是叠加式 new=old×(1−a)+c×a，std 会按 (1−a) 被压扁（第 833 轮，外部 §139）", &[
+    tool!("fill_region", Core, true, "按形状填充一块区域（rect/ellipse/polygon/**path**；opacity 乘进颜色的 a，**对象／数组／`#rrggbb` 三种颜色写法都吃 `opacity`**）；texture 传对象即可用**位图纹理填充**（{type:\"bitmap\", blob_hash, source:{x,y,w,h}, width, height}，每像素按最近源像素取色、羽化只乘 alpha），或 {type:\"region\", source:{x,y,w,h}} **从文档当前画面就地取纹理**（先把源区域画好再指向它）。**要『整体压暗/提亮但保住对比度』请用图层混合模式**（不在这里）：建一层灰再 set_property(key=blend_mode, value=multiply) —— multiply 在 sRGB 空间做 new=old×k，均值和 std 同时按 k 缩；而 fill 的 opacity 是叠加式 new=old×(1−a)+c×a，std 会按 (1−a) 被压扁", &[
             param!("layer_id", String, true, "目标图层"),
             param!("shape", Object, true, "{type: rect|ellipse|polygon|path, x,y,w,h | cx,cy,rx,ry | points | path 给 d（SVG 路径字符串）或 subpaths，可带 fill_rule: evenodd|nonzero（缺省 evenodd）；可选 feather = 羽化半径（像素，缺省 0 = 不羽化）}"),
             param!("feather", Number, false, "羽化半径（像素；也可写进 shape.feather；缺省 0 = 不羽化）；实际模糊在渲染侧做，文档里存的是这个参数"),
             param!("color", Any, false, "填充色 {r,g,b,a} 或 #rrggbb；**任一分量 > 1 即按字节**（0..255），否则按 0..1 的比例。**给了 `texture` 时可省略**（那时颜色全部来自源位图）"),
             param!("opacity", Number, false, "不透明度 0..1（乘进颜色的 a；缺省 1）"),
-            param!("texture", Any, false, "**纹理填充**（缺省 = 纯色；`\"smooth\"` 同缺省）⇒ 传对象：{\"type\":\"bitmap\", \"blob_hash\":\"<源位图哈希>\", \"source\":{x,y,w,h}（源矩形，文档坐标）, \"width\":…, \"height\":…（源位图像素尺寸）, \"mime_type\":\"image/x-yanshi-raw\"（可选）, \"min_distance\":25（也可写 min_distance_from_target；与目标的最小间距，缺省 0 = 不拦）, \"jitter\":0.3（**可选，0..1**：每个平铺块整体随机平移 ±jitter/2×源块边长 ⇒ **防「墙纸重复」**；缺省 0 = 原样平铺，逐字节等同旧行为）}。语义：**每个像素从源矩形按最近源像素取色**（**不是全图平均** —— 平均会让深处看不出纹理）；**羽化只乘 alpha**（颜色不被背景污染）；宽度/高度比源矩形大时**按模平铺**。**`type:\"region\"` 也已实现** ✓（第 2680 轮 ⇒ 第四轮把描述补上 ✓）：给 {\"type\":\"region\", \"source\":{x,y,w,h}} ⇒ 服务端把**文档当前合成**在那块矩形的像素**就地拍成 blob**（blob_hash/width/height 由服务端填 ✓），然后**完全走 bitmap 同一条路** ✓（`mode`/`patch`/`overlap`/`candidates`/`seam`/`brightness_match`/`jitter`/`min_distance` 都继承 ✓）⇒ **先把源那块画好再指向它**，不必自己导出位图 ✓"),
+            param!("texture", Any, false, "**纹理填充**（缺省 = 纯色；`\"smooth\"` 同缺省）⇒ 传对象：{\"type\":\"bitmap\", \"blob_hash\":\"<源位图哈希>\", \"source\":{x,y,w,h}（源矩形，文档坐标）, \"width\":…, \"height\":…（源位图像素尺寸）, \"mime_type\":\"image/x-yanshi-raw\"（可选）, \"min_distance\":25（也可写 min_distance_from_target；与目标的最小间距，缺省 0 = 不拦）, \"jitter\":0.3（**可选，0..1**：每个平铺块整体随机平移 ±jitter/2×源块边长 ⇒ **防「墙纸重复」**；缺省 0 = 原样平铺，逐字节等同旧行为）}。语义：**每个像素从源矩形按最近源像素取色**（**不是全图平均** —— 平均会让深处看不出纹理）；**羽化只乘 alpha**（颜色不被背景污染）；宽度/高度比源矩形大时**按模平铺**。**`type:\"region\"` 也已实现** ✓：给 {\"type\":\"region\", \"source\":{x,y,w,h}} ⇒ 服务端把**文档当前合成**在那块矩形的像素**就地拍成 blob**（blob_hash/width/height 由服务端填 ✓），然后**完全走 bitmap 同一条路** ✓（`mode`/`patch`/`overlap`/`candidates`/`seam`/`brightness_match`/`jitter`/`min_distance` 都继承 ✓）⇒ **先把源那块画好再指向它**，不必自己导出位图 ✓"),
         ]),
     tool!("draw_shape", Core, true, "绘制形状（矩形/椭圆/多边形/路径 path，可描边）：path 的 geometry 形如 {kind:\"path\", fill_rule:\"evenodd\"|\"nonzero\"（缺省 evenodd）, subpaths:[{start:[x,y], closed:bool, segments:[{op:\"L\",to:[x,y]} | {op:\"C\",c1:[x,y],c2:[x,y],to:[x,y]}]}]}，或用 d 给 SVG 路径字符串（支持 M/L/C/Q/H/V/Z 与小写相对命令，Q 自动转 C；与 subpaths 二选一，落库前统一转成 subpaths）；path 不给 color ⇒ 纯描边（开放路径），给 color ⇒ 填充（开放路径按隐式闭合填充、描边不封口）；非法 path 载荷带字段路径报错、不回退成多边形。回执带像素取证字段（painted_pixels、painted_pixels_clipped、ink_footprint_pixels、max_channel_delta、delta_regime，另有分布与 landed）：实际渲染时给实数；静默调用或 wait_for_render=false 时为 null 并附 evidence_note。", &[
             param!("label", String, false, "笔迹标签（部位名）⇒ 记进原子，供 list_atoms(label=…) 追查"),
@@ -346,11 +346,11 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("blob_hash", String, true, "已上传的 PSD 字节（blob 先行）"),
             param!("object_id", String, false, "新对象 id（缺省自动生成）"),
         ]),
-    tool!("import_psd_layers", Core, true, "★ 按图层树导入 PSD（第 253 轮）：每层建一个 yanshi 图层，组建成图层组", &[
+    tool!("import_psd_layers", Core, true, "★ 按图层树导入 PSD：每层建一个 yanshi 图层，组建成图层组", &[
             param!("blob_hash", String, true, "已上传的 PSD 字节（blob 先行）"),
             param!("name_prefix", String, false, "给导入的图层名加统一前缀（便于辨认/清理）"),
         ]),
-    tool!("export_psd_layers", Core, false, "★ 导出成分层 PSD（第 253 轮）：图层/组/不透明度/可见性/混合模式都带出去，含压平合成图", &[
+    tool!("export_psd_layers", Core, false, "★ 导出成分层 PSD：图层/组/不透明度/可见性/混合模式都带出去，含压平合成图", &[
             param!("filename", String, false, "建议的下载文件名（缺省 <doc>.psd）"),
             param!("output_path", String, false, "给了就把同一份 PSD 再落一份到该路径（导出目录或系统临时目录内，守卫同 export_png），响应多 path / mime_type / overwritten；不给只回 blob_hash + yanshi:// url（旧行为）"),
         ]),
@@ -623,7 +623,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
         ]),
     tool!("add_filter", Retouch, true, "新增滤镜图层对象：box_blur / gaussian_blur / brightness_contrast / saturation / invert", &[
             param!("layer_id", String, true, "目标图层"),
-            param!("filter_name", String, true, "滤镜名（见工具说明）。**`relief`（厚涂浮雕）的参数与实测范围**（第 254 轮修过一处设计缺陷后**重测** ✓）：`strength` **0.5–10** 都可用且**均值不漂**（实测漂移 ≤0.4/255 ✓），**越大只是浮雕越强**（对比 +0.0 ⇒ +2.2 ✓）—— **0.5 轻微／2 明显／5–10 强烈** ✓；`height_gain` 10–30 常见；`azimuth` 0–360（缺省 135）、`elevation` 1–89（缺省 45）✓；`height_source`（C 期新增）：`alpha`（缺省，旧行为，高度取 alpha，全不透明层无效）／`luminance`（高度取 RGB 亮度，全不透明层也有效果），非法值报错、不静默回落 ✓ ★需要额外参数的：`dehaze` 必须给 `air: [r,g,b]`（可用 `estimate_dehaze` 估计）✓；其余 13 个不需要 ✓。"),
+            param!("filter_name", String, true, "滤镜名（见工具说明）。**`relief`（厚涂浮雕）的参数与实测范围**：`strength` **0.5–10** 都可用且**均值不漂**（实测漂移 ≤0.4/255 ✓），**越大只是浮雕越强**（对比 +0.0 ⇒ +2.2 ✓）—— **0.5 轻微／2 明显／5–10 强烈** ✓；`height_gain` 10–30 常见；`azimuth` 0–360（缺省 135）、`elevation` 1–89（缺省 45）✓；`height_source`（C 期新增）：`alpha`（缺省，旧行为，高度取 alpha，全不透明层无效）／`luminance`（高度取 RGB 亮度，全不透明层也有效果），非法值报错、不静默回落 ✓ ★需要额外参数的：`dehaze` 必须给 `air: [r,g,b]`（可用 `estimate_dehaze` 估计）✓；其余 13 个不需要 ✓。"),
             param!("params", Object, false, "滤镜参数（按 `filter_name` 取；每个滤镜的键见工具说明）。\n**`brightness_contrast` 约定（期 3 A1 起，滤镜/调整两条路同一实现、同一约定）**：显示空间枢轴口径——先平移亮度、再绕显示中灰 0.5 缩放对比、按亮度比回写（色相不扭、HDR 不钳）。\n· `brightness`：**显示平移，恒等值 `0`**（`±0.5` ⇔ 中灰显示 ±0.25）\n· `contrast`：**绕枢轴缩放，恒等值 `1`**（`0` = 全图压平为显示中灰，**不再是全黑**）\n要**不变**请**省略参数**或写 `{brightness:0, contrast:1}`。\n**`saturation` 约定**：`amount` 是乘子，恒等值 `1`（`0` = 灰度，`>1` 增强）。"),
             param!("opacity", Number, false, "整体不透明度 0-1（缺省 1）"),
             param!("z_index", Integer, false, "层内 z 序（缺省放到同层最上方，作用于全部下方内容）"),
@@ -783,7 +783,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("color_space", String, false, "颜色解释空间（C1）：`srgb` ⇒ 0..1 浮点数组按 sRGB 字节解释（`v*255` 取整再解码）；`linear` ⇒ 浮点数组按线性直通（即使分量 > 1 也不按字节解释）；不传 ⇒ 现行量级切换（任一分量 > 1 即字节，否则线性）。作用于 `color` 与 `color_to`；对象式 / hex 恒为字节，不受本参数影响。回执 `applied.color_space` 回显实际生效的单位（`linear` / `srgb_bytes` / `hex`）"),
             param!("color_mixing", String, false, "颜色混合模式：rgb（**缺省**，sRGB 空间插值）/ linear（**线性光混色**，物理正确：红+蓝各 50% 比 rgb 亮 **35 级**）/ pigment（**光谱 K/S 混色**：黄+蓝混出绿而不是灰）；**三种都走 `mix_colors` 同一处实现** ✓"),
             param!("smooth", Boolean, false, "true ⇒ 控制点按 **Catmull-Rom** 重采样（与 brush_stroke / draw_stroke 同一条实现 ✓）⇒ 手写的折线不再有硬角；缺省 false ⇒ 与前完全一致"),
-            param!("symmetry", String, false, "★ 对称模式（第 253 轮）：none（缺省）/ vertical / horizontal ⇒ 一笔画两份（镜像那份与原笔像素相同，轴取画布中心线）"),
+            param!("symmetry", String, false, "★ 对称模式：none（缺省）/ vertical / horizontal ⇒ 一笔画两份（镜像那份与原笔像素相同，轴取画布中心线）"),
             param!("load", Number, false, "载墨 0..1（缺省 1；越画越少）"),
             param!("wetness", Number, false, "湿度 0..1（缺省 0.4）"),
             param!("texture", Number, false, "纹理强度 0..1（缺省 0 = 插件原本的笔痕；越大越平滑，油画大面积铺色时用得上）"),
@@ -925,7 +925,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("tremor", Number, false, "生理颤动 0..1（**缺省不给 => 点列一个都不动**）：叠一层**带限** 1D value noise（手腕 λ≈90px ＋ 震颤 λ≈28px，沿局部法向）—— 与仓库既有的白噪声抖动不同，它相邻点相关 => 像手而不是像砂纸"),
             param!("tremor_seed", Integer, false, "颤动噪声种子（缺省 0；同种子同波形 => 确定性）"),
             param!("glaze", Boolean, false, "罩染（缺省 false）：true => 单笔自动拆成多遍**微偏移薄涂**（古典油画的透明罩染；整笔透明度按遍数摊薄），适合皮肤/暗部的丝滑渐变"),
-            param!("glaze_passes", Integer, false, "罩染遍数 1..8（缺省 3；只在 `glaze: true` 时有意义）。**实测范围（第 254 轮）**：变暗随遍数增长、**8 遍即饱和**（8 与 12 逐像素**完全相同** ⇒ 再多没有意义）；常用 **2–3**（皮肤/暗部统一）／**5–8**（厚重罩染）✓"),
+            param!("glaze_passes", Integer, false, "罩染遍数 1..8（缺省 3；只在 `glaze: true` 时有意义）。**实测范围**：变暗随遍数增长、**8 遍即饱和**（8 与 12 逐像素**完全相同** ⇒ 再多没有意义）；常用 **2–3**（皮肤/暗部统一）／**5–8**（厚重罩染）✓"),
             param!("brush", String, true, "笔刷名（assets/brushes 或工作区缓存里的 .myb；可省 .myb）"),
             param!("points", Array, true, "[[x,y,pressure],…] 或 [[x,y,pressure,time_ms],…]：压力 0..1（可省，缺省 0.5）；第 4 项是可选的**毫秒时间戳** ⇒ 引擎用它算**真实速度**（吃速度的笔刷设置如 speed1_*／speed2_*／dabs_per_second 才有意义；不给 ⇒ 与以前逐字节相同）"),
             param!("size", Number, false, "覆盖笔刷自带半径（直径像素；不给就用 .myb 里的设置）"),
@@ -977,7 +977,8 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("splay_boost", Number, false, "国画 V4.2 主动散锋开叉增强 0..1（用于马鬃马尾、枯石干皴）"),
             param!("advection_mode", String, false, "国画 V4.2 跨笔双向平流模式：normal / zhuang_shui（撞水反冲水痕）/ zhuang_fen（撞粉蛤粉推墨）"),
             param!("crisp_tip_edge", Number, false, "国画 V4.4 笔锋锁边定向单侧晕染强度 0..1（0=对称晕化，0.85~0.95=笔锋侧刀削硬边、笔肚侧自然晕染）"),
-            param!("nib_aspect_ratio", Number, false, "国画 V4.4 侧锋扁笔短/长轴比 0.15..1.0（<1.0 时生成扁锋刀口/月牙甲片足迹）"),
+            param!("nib_aspect_ratio", Number, false, "侧锋扁笔短/长轴比 0.15..1.0（<1.0 生成扁锋刀口足迹）"),
+            param!("preserve_stroke_width", Boolean, false, "启用扁锋（nib_aspect_ratio<0.85）时自动补偿有效笔宽，并在急转折处平滑回弹至 0.85"),
             param!("nib_angle_deg", Number, false, "国画 V4.4 独立笔锋绝对方位角（度，可与行笔切线解耦实现侧锋横扫）"),
             param!("wet_overlap_ceiling", Number, false, "国画 V4.4 同浓度湿墨交叉上限 0..1（配合 ink_wet_merge 防止书法/兰竹交叉处出现假性黑斑）"),
             param!("spline_tension", Number, false, "国画 V4.4 骨法弹力样条张力 0..1（缺省 0.5；自动对折线输入重采样为带弹性张力的顺滑弧线）"),
@@ -1189,6 +1190,9 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("enable_inter_char_qiansi", Boolean, false, "V7.2 是否启用行草跨字行气牵丝映带（缺省随名家 DNA 自动决定）"),
             param!("blend_masters", Array, false, "V7.2 多名家风格加权融合数组（如 [[\"erwang\", 0.7], [\"yanti\", 0.3]]）"),
             param!("dna_override", Object, false, "V7.2 直接传入自定义或反向抽取的 MasterStyleDNA 覆写"),
+            param!("style_reference_image_path", String, false, "参考名家真迹/题款图片路径：自动反演风格 DNA、笔墨材质与偏旁原型并直接迁移至 text 未见新字"),
+            param!("style_reference_text", String, false, "参考真迹图片中的释文（可与待写新内容 text 不同）"),
+            param!("style_reference_layout", String, false, "参考真迹排版方向：vertical_rtl（默认）| horizontal_ltr | single_char"),
             param!("extract_from_samples", Array, false, "V7.2 反向风格抽取样本数组（[{char, strokes}]），返回可复用的 extracted_dna"),
             param!("column_spacing_px", Number, false, "V7.5 vertical_rtl 列间距（px，可选）"),
             param!("row_spacing_px", Number, false, "V7.5 vertical_rtl 行内字距（px，可选）"),
@@ -1198,6 +1202,17 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("reference_layer_id", String, false, "V7.5 参考字帖图层 ID（启用 Prior-Guided 墨脊弹性对齐）"),
             param!("reference_bbox", Array, false, "V7.5 参考字帖区域包围盒 [x, y, w, h]（可选）"),
             param!("script_variant", String, false, "繁简一致性锁：auto（默认，繁体正体不混简）| traditional（强制正体繁体）| simplified（统一简体）"),
+        ]),
+    tool!("plan_wash_strokes", Core, false, "纯笔触大块面写意铺墨规划器：输入目标多边形/包围盒与墨韵分布，自动生成大笔饱水卧扫铺底→趁湿接笔→侧锋破墨提骨的 100% brush_stroke 序列，过程视频零整块瞬现。", &[
+            param!("polygon", Array, false, "目标轮廓多边形顶点 [[x,y], ...]（至少 3 点；为空时回退至 bbox）"),
+            param!("bbox", Array, false, "兜底包围盒 [x, y, w, h]"),
+            param!("layer_id", String, false, "目标图层 ID（默认 ink）"),
+            param!("ink_color", String, false, "主墨色（默认 #23201D）"),
+            param!("ink_profile", String, false, "墨韵分布：flat | gradient_top_dark | gradient_edge_dark | pomo_radial"),
+            param!("axis_deg", Number, false, "铺扫主轴倾角（度；留空自动按多边形主轴计算）"),
+            param!("water_load", Number, false, "含水量 0.35..0.90（默认 0.68）"),
+            param!("brush_size_px", Number, false, "铺底笔径 px（留空自适应）"),
+            param!("seed", Integer, false, "随机种子"),
         ]),
     tool!("plan_xieyi_strokes", Core, false, "高层写意国画笔迹规划器：按传统写意构型法（树分四岐/鹿角/蟹爪、双边浓竹竿+竹节+个介字竹叶、三面体块斧劈/折带石、松针云盖、兰叶、齐白石浓淡三色虾）生成可直接送入 brush_stroke / batch_ops 的真实手绘笔迹序列，原生支持延时摄影。", &[
             param!("subject", String, true, "写意题材：tree_branches | bamboo | rock_fupi | rock_zhedai | pine_cluster | orchid | shrimp"),
@@ -1333,7 +1348,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("direction_guides", Array, false, "方向场引导点 [[x,y,angle_deg],...]，肌理走向顺应局部场"),
             param!("direction_from", String, false, "\"shape_contour\"/\"shape_normal\"/\"mask_gradient\"（见 smart_fill）；**三者都依赖选区（`clip_to_selection`）⇒ 无选区时会失败**"),
             param!("density", Number, false, "肌理密度 0-1，缺省 0.5"),
-            param!("neutral", Boolean, false, "为 true 时把肌理基色减半 ⇒ 上完肌理**画面均值基本不变**（第 1382 轮；缺省 false ⇒ 行为不变）"),
+            param!("neutral", Boolean, false, "为 true 时把肌理基色减半 ⇒ 上完肌理**画面均值基本不变**"),
             param!("size", Number, false, "肌理笔触大小，缺省 6"),
             param!("color", Array, false, "肌理基准色 [r,g,b] 0..1；缺省或 \"auto\" 时自动采样图层平均色"),
             param!("brush", String, false, "笔刷名，缺省 calligraphy"),
@@ -1360,8 +1375,8 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
     ToolSpec {
         name: "fit_background_field",
         profile: Profile::Core,
-        summary: "把**掩膜外**的像素拟合成**平滑多项式背景场**，并铺进**掩膜内**（一次落平，不出笔触）。\n\n**⇒ 什么时候用它** ✓：想要**平滑的底**（sky/墙/桌面），而不想要笔触或折痕 —— 多项式是**全局**的 ⇒ **结构上不可能有格点折痕** ✓；\n**⇒ 什么时候别用** ✗：背景有**高频细节**（树叶/织物）⇒ 多项式**不能表示** ⇒ 会糊 ⇒ 那种情况用 `smart_sample`（笔触）或直接 `import_image` ✓。\n**⇒ 与 `smart_sample` 的分工**：这个是**像素**、那个是**笔触** ⇒ **底用这个、上面再用笔触** ✓。\n**⇒ 返回** `residual_rms`（三通道拟合残差）⇒ **调用方据此判断 degree 够不够** ✓（残差大 ⇒ 加 degree 或换工具）\n\n\\n\\n**⇒ ⇒ ⇒ 怎么用 `residual_rms` 判 `degree` 够不够**（第 1465 轮；外部三张真实画的标定）✓：\
-它是**每通道均方根误差，单位就是灰度级 0-255** ⇒ **< 15 可用**、**> 25 说明背景不是多项式形状**（改用色带或笔触）⇒ 外部实测 `8.5`/`11`/`12` 三张都在 2~3 阶内解决 ✓ **⇒ 该阈值是经验值，不是定理** ✓\n\n**⇒ ⇒ ⇒ 返回里的**诊断字段**（第 1476 轮补齐说明）** ✓：`residual_rms`（绝对残差）｜`sample_std`（样本波动）｜`residual_ratio`（两者之比，**无量纲**）｜`clamped_pixels`（**过冲**被夹紧的通道数）｜`field_range`（填进去的实际灰度范围）｜`samples`（用了多少个采样点）｜`filled_pixels`（填了多少个像素）｜`mask_bbox`（掩膜的解析边界，**掩膜画歪时看它**）｜`placed`（落位那一步的完整响应）｜`field_uniform`（**是否单色**）｜`degree`（作为**阶数**报出）＋ `effective_sample_stride`/`effective_margin`（**生效值**，名字已说明）⇒ **每个都对应一类「看起来不对」的原因** ✓\n\n**⇒ ⇒ ⚠ 前提：掩膜外**必须有明暗变化**（第 1454 轮）** ✗：\\n若掩膜外的像素**本来就是单色**（空图层、或外面被纯色盖住）⇒ 拟合出来**必然是那个单色** ⇒ 看起来像**「什么都没画」** ✗（常见于白底文档）⇒ 这时返回里 `field_uniform` 为 `true` 且 `warnings` 会**明说** ✓\\n⇒ **所以**：**先用 `fill_region` 铺出有明暗的底，再用它** ✓；**纯色底请直接 `fill_region`**，不要用这个工具 ✓",
+        summary: "把**掩膜外**的像素拟合成**平滑多项式背景场**，并铺进**掩膜内**（一次落平，不出笔触）。\n\n**⇒ 什么时候用它** ✓：想要**平滑的底**（sky/墙/桌面），而不想要笔触或折痕 —— 多项式是**全局**的 ⇒ **结构上不可能有格点折痕** ✓；\n**⇒ 什么时候别用** ✗：背景有**高频细节**（树叶/织物）⇒ 多项式**不能表示** ⇒ 会糊 ⇒ 那种情况用 `smart_sample`（笔触）或直接 `import_image` ✓。\n**⇒ 与 `smart_sample` 的分工**：这个是**像素**、那个是**笔触** ⇒ **底用这个、上面再用笔触** ✓。\n**⇒ 返回** `residual_rms`（三通道拟合残差）⇒ **调用方据此判断 degree 够不够** ✓（残差大 ⇒ 加 degree 或换工具）\n\n\\n\\n**⇒ ⇒ ⇒ 怎么用 `residual_rms` 判 `degree` 够不够**✓：\
+它是**每通道均方根误差，单位就是灰度级 0-255** ⇒ **< 15 可用**、**> 25 说明背景不是多项式形状**（改用色带或笔触）⇒ 外部实测 `8.5`/`11`/`12` 三张都在 2~3 阶内解决 ✓ **⇒ 该阈值是经验值，不是定理** ✓\n\n**⇒ ⇒ ⇒ 返回里的**诊断字段**** ✓：`residual_rms`（绝对残差）｜`sample_std`（样本波动）｜`residual_ratio`（两者之比，**无量纲**）｜`clamped_pixels`（**过冲**被夹紧的通道数）｜`field_range`（填进去的实际灰度范围）｜`samples`（用了多少个采样点）｜`filled_pixels`（填了多少个像素）｜`mask_bbox`（掩膜的解析边界，**掩膜画歪时看它**）｜`placed`（落位那一步的完整响应）｜`field_uniform`（**是否单色**）｜`degree`（作为**阶数**报出）＋ `effective_sample_stride`/`effective_margin`（**生效值**，名字已说明）⇒ **每个都对应一类「看起来不对」的原因** ✓\n\n**⇒ ⇒ ⚠ 前提：掩膜外**必须有明暗变化**** ✗：\\n若掩膜外的像素**本来就是单色**（空图层、或外面被纯色盖住）⇒ 拟合出来**必然是那个单色** ⇒ 看起来像**「什么都没画」** ✗（常见于白底文档）⇒ 这时返回里 `field_uniform` 为 `true` 且 `warnings` 会**明说** ✓\\n⇒ **所以**：**先用 `fill_region` 铺出有明暗的底，再用它** ✓；**纯色底请直接 `fill_region`**，不要用这个工具 ✓",
         mutating: true,
         params: &[
             param!("layer_id", String, true, "目标图层 id"),
@@ -1508,7 +1523,7 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
     tool!("export_svg", Core, false, "把文档导出成 SVG 落盘：能转矢量的笔触转成可编辑路径（路线乙），转不动的（纹理/软边/调整等）按紧凑包围盒嵌 PNG 保 z 序；返回值逐项计数每笔去向", &[
             param!("path", String, true, "输出文件路径（含 .svg）。**只能写进导出目录**（缺省 ./exports，可用 YANSHI_EXPORT_DIR 改）\\n                 或系统临时目录 ✓；也可以给相对路径 ✓（与 export_png 同一沙箱规矩）"),
             param!("validate", Boolean, false, "true ⇒ 逐笔跑边缘容忍度量验收（E_interior ≤ 0.12 且 E_geom ≤ 0.15），不过线的笔自动回退位图并计入 validate_failed；缺省 false（快）"),
-            param!("flatten_opacity", Boolean, false, "true ⇒ 把半透明路径在**线性空间**压平到背景后 emit 不透明色 ⇒ 与 PNG 逐像素一致（代价：该路径不再保留可编辑的 α）；要求背景不透明，否则不生效（第 1409 轮）"),
+            param!("flatten_opacity", Boolean, false, "true ⇒ 把半透明路径在**线性空间**压平到背景后 emit 不透明色 ⇒ 与 PNG 逐像素一致（代价：该路径不再保留可编辑的 α）；要求背景不透明，否则不生效"),
         ]),
     tool!("export_book_pngs", Core, false, "把多个文档**按给定顺序**各导出一页 PNG（书册／连环画的一步出口；PDF 由它拼）", &[
             param!("doc_ids", Any, true, "页序：文档 id 的数组（**顺序就是页序** ✓）⇒ 按它逐页导出"),

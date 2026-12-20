@@ -108,6 +108,53 @@ fn push_stroke(
     });
 }
 
+/// 生成带自然颤笔与节疤顿挫的有机枝干折线（6..12 个采样点，彻底消除 3 点直木棍感）
+#[allow(clippy::too_many_arguments)]
+fn build_organic_branch_pts(
+    x0: f32,
+    y0: f32,
+    ang0: f32,
+    len: f32,
+    bend: f32,
+    segments: usize,
+    p_start: f32,
+    p_end: f32,
+    rng: &mut Rng64,
+) -> (Vec<Value>, Vec<(f32, f32, f32)>) {
+    let segs = segments.max(5);
+    let mut pts = Vec::with_capacity(segs + 1);
+    let mut spine = Vec::with_capacity(segs + 1);
+    let mut cx = x0;
+    let mut cy = y0;
+    let mut ang = ang0;
+    let step_len = len / segs as f32;
+    let knot_idx = (segs / 2).max(2);
+    pts.push(pt(cx, cy, p_start));
+    spine.push((cx, cy, ang));
+    for i in 1..=segs {
+        let t = i as f32 / segs as f32;
+        let kink = if i == knot_idx {
+            rng.range(-0.24, 0.24)
+        } else {
+            rng.range(-0.11, 0.11)
+        };
+        ang += bend / segs as f32 + kink;
+        let seg_l = step_len * rng.range(0.84, 1.18);
+        cx += ang.cos() * seg_l;
+        cy += ang.sin() * seg_l;
+        let base_p = p_start + (p_end - p_start) * t;
+        let knot_press = if i == knot_idx {
+            0.11
+        } else {
+            rng.range(-0.04, 0.04)
+        };
+        let pr = (base_p + knot_press).clamp(0.18, 0.98);
+        pts.push(pt(cx, cy, pr));
+        spine.push((cx, cy, ang));
+    }
+    (pts, spine)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn plan_tree_branches(
     bbox: [f32; 4],
@@ -123,14 +170,15 @@ fn plan_tree_branches(
     let is_xiezhao = style == "xiezhao";
     let base_x = bx + bw * rng.range(0.42, 0.56);
     let base_y = by + bh * 0.94;
-    let trunk_h = bh * 0.44;
-    let trunk_w = (bw.min(bh) * 0.055 * scale).clamp(8.0, 42.0);
+    let trunk_h = bh * 0.46;
+    let trunk_w = (bw.min(bh) * 0.058 * scale).clamp(9.0, 44.0);
 
-    // 1) 主干（苍劲微弯，树分四岐之根基，双边浓干笔）
-    let mid_x = base_x + bw * rng.range(-0.07, 0.07);
-    let mid_y = base_y - trunk_h * 0.52;
-    let top_x = mid_x + bw * rng.range(-0.06, 0.06);
-    let top_y = base_y - trunk_h;
+    // 1) 主干：双边苍劲树皮轮廓（左实右虚、带节疤顿挫的 9 点折线）+ 内部干笔树皮皴擦，告别塑料圆管感
+    let trunk_ang = -std::f32::consts::FRAC_PI_2 + rng.range(-0.14, 0.14);
+    let trunk_bend = rng.range(-0.26, 0.26);
+    let (trunk_pts, trunk_spine) = build_organic_branch_pts(
+        base_x, base_y, trunk_ang, trunk_h, trunk_bend, 8, 0.94, 0.58, rng,
+    );
     push_stroke(
         out,
         "gou",
@@ -138,27 +186,99 @@ fn plan_tree_branches(
         layer_id,
         json!({
             "brush": "langhao",
-            "size": r1(trunk_w),
+            "size": r1((trunk_w * 0.62).max(5.0)),
             "color": ink_color,
             "edge_mode": "zhongfeng",
-            "side_ink_gradient": 0.52,
-            "side_ink_min_ratio": 0.28,
-            "tip_side": "both_edges",
-            "dry_edge_crispness": 0.65,
+            "side_ink_gradient": 0.58,
+            "side_ink_min_ratio": 0.26,
+            "tip_side": "left",
+            "dry_edge_crispness": 0.76,
             "ink_floor_luma": 0.10,
             "corner_style": "fangzhe",
-            "wet_ink": { "water": 0.34, "evolve_steps": 1 },
-            "points": [
-                pt(base_x, base_y, 0.94),
-                pt(base_x + (mid_x - base_x) * 0.36 + rng.range(-6.0, 6.0), base_y - trunk_h * 0.22, 0.86),
-                pt(mid_x + rng.range(-4.0, 4.0), mid_y, 0.76),
-                pt(mid_x + (top_x - mid_x) * 0.62 + rng.range(-5.0, 5.0), base_y - trunk_h * 0.78, 0.72),
-                pt(top_x, top_y, 0.64)
-            ]
+            "wet_ink": { "water": 0.28, "evolve_steps": 1 },
+            "points": trunk_pts
         }),
     );
+    let mut right_pts = Vec::with_capacity(trunk_spine.len());
+    for (idx, &(sx, sy, sang)) in trunk_spine.iter().enumerate() {
+        let t = idx as f32 / (trunk_spine.len().saturating_sub(1).max(1)) as f32;
+        let nx = -sang.sin();
+        let ny = sang.cos();
+        let offset = trunk_w * (0.58 - 0.24 * t) + rng.range(-2.2, 2.2);
+        let p = (0.78 - 0.26 * t + if idx == 4 { 0.10 } else { 0.0 }).clamp(0.24, 0.90);
+        right_pts.push(pt(sx + nx * offset, sy + ny * offset, p));
+    }
+    push_stroke(
+        out,
+        "gou",
+        "trunk_right",
+        layer_id,
+        json!({
+            "brush": "langhao",
+            "size": r1((trunk_w * 0.44).max(3.8)),
+            "color": ink_color,
+            "opacity": 0.84,
+            "edge_mode": "cefeng",
+            "dry_edge_crispness": 0.82,
+            "ink_floor_luma": 0.11,
+            "wet_ink": { "water": 0.20, "evolve_steps": 0 },
+            "points": right_pts
+        }),
+    );
+    if trunk_spine.len() >= 6 {
+        let mut bark_pts = Vec::with_capacity(6);
+        for &(sx, sy, sang) in trunk_spine.iter().skip(1).take(6) {
+            let nx = -sang.sin();
+            let ny = sang.cos();
+            let off = trunk_w * rng.range(0.14, 0.36);
+            bark_pts.push(pt(sx + nx * off, sy + ny * off, rng.range(0.42, 0.68)));
+        }
+        push_stroke(
+            out,
+            "ca",
+            "trunk_bark",
+            layer_id,
+            json!({
+                "brush": "doubi",
+                "size": r1((trunk_w * 0.52).max(5.0)),
+                "color": "#34302C",
+                "opacity": 0.46,
+                "edge_mode": "cefeng",
+                "dry_edge_crispness": 0.86,
+                "ink_floor_luma": 0.13,
+                "wet_ink": { "water": 0.16, "evolve_steps": 0 },
+                "points": bark_pts
+            }),
+        );
+        for &ki in &[2usize, 5usize] {
+            if let Some(&(kx, ky, kang)) = trunk_spine.get(ki) {
+                let nx = -kang.sin();
+                let ny = kang.cos();
+                let off = trunk_w * 0.24;
+                push_stroke(
+                    out,
+                    "dian",
+                    "trunk_knot",
+                    layer_id,
+                    json!({
+                        "brush": "langhao",
+                        "size": r1((trunk_w * 0.34).max(3.5)),
+                        "color": ink_color,
+                        "dry_edge_crispness": 0.80,
+                        "ink_floor_luma": 0.09,
+                        "wet_ink": { "water": 0.22, "evolve_steps": 0 },
+                        "points": [
+                            pt(kx + nx * off - 3.0, ky + ny * off - 2.0, 0.88),
+                            pt(kx + nx * off + 3.0, ky + ny * off + 2.5, 0.72),
+                            pt(kx + nx * off + 1.0, ky + ny * off + 5.0, 0.45)
+                        ]
+                    }),
+                );
+            }
+        }
+    }
 
-    // 2) 递归分枝：主干出 3~4 大枝（左右前后错落，忌平行对称），大枝再生小枝
+    // 2) 递归分枝（树分四岐，每根枝条 6..8 个采样点，带肘节顿挫与枯笔飞白）
     let main_branch_count = (3.0 + density.clamp(0.4, 2.0)).round() as usize;
     struct BranchSeed {
         x: f32,
@@ -171,37 +291,48 @@ fn plan_tree_branches(
     let mut stack: Vec<BranchSeed> = Vec::new();
     for i in 0..main_branch_count {
         let side = if i % 2 == 0 { -1.0 } else { 1.0 };
-        let t = 0.55 + (i as f32 / main_branch_count.max(1) as f32) * 0.45;
-        let sx = base_x + (top_x - base_x) * t;
-        let sy = base_y + (top_y - base_y) * t;
+        let t_idx = ((trunk_spine.len() - 1) as f32
+            * (0.48 + (i as f32 / main_branch_count.max(1) as f32) * 0.50))
+            .round() as usize;
+        let (sx, sy, _) = trunk_spine[t_idx.min(trunk_spine.len() - 1)];
         let base_ang = if is_xiezhao {
             -std::f32::consts::FRAC_PI_2 + side * rng.range(0.55, 1.05)
         } else {
-            -std::f32::consts::FRAC_PI_2 + side * rng.range(0.32, 0.82)
+            -std::f32::consts::FRAC_PI_2 + side * rng.range(0.32, 0.84)
         };
         stack.push(BranchSeed {
             x: sx,
             y: sy,
             angle: base_ang,
-            len: bh * rng.range(0.20, 0.30),
-            width: trunk_w * rng.range(0.46, 0.62),
+            len: bh * rng.range(0.21, 0.31),
+            width: trunk_w * rng.range(0.36, 0.50),
             depth: 1,
         });
     }
 
     let max_depth: u8 = if density >= 1.2 { 3 } else { 2 };
     while let Some(br) = stack.pop() {
-        let mid_ang = br.angle + rng.range(-0.22, 0.22);
-        let end_ang = if is_xiezhao && br.depth >= 2 {
-            // 蟹爪枝末梢下弯勾回
-            mid_ang + if br.angle.cos() >= 0.0 { 0.45 } else { -0.45 }
+        let segs = if br.depth == 1 { 7 } else { 6 };
+        let bend = if is_xiezhao && br.depth >= 2 {
+            if br.angle.cos() >= 0.0 {
+                rng.range(0.55, 0.95)
+            } else {
+                rng.range(-0.95, -0.55)
+            }
         } else {
-            mid_ang + rng.range(-0.28, 0.28)
+            rng.range(-0.42, 0.42)
         };
-        let mx = br.x + mid_ang.cos() * br.len * 0.52;
-        let my = br.y + mid_ang.sin() * br.len * 0.52;
-        let ex = mx + end_ang.cos() * br.len * 0.50;
-        let ey = my + end_ang.sin() * br.len * 0.50;
+        let (b_pts, b_spine) = build_organic_branch_pts(
+            br.x,
+            br.y,
+            br.angle,
+            br.len,
+            bend,
+            segs,
+            0.84,
+            if br.depth >= 2 { 0.24 } else { 0.42 },
+            rng,
+        );
         let role = if br.depth == 1 { "branch" } else { "twig" };
         push_stroke(
             out,
@@ -210,33 +341,33 @@ fn plan_tree_branches(
             layer_id,
             json!({
                 "brush": "langhao",
-                "size": r1(br.width.max(2.6)),
+                "size": r1(br.width.max(2.4)),
                 "color": ink_color,
-                "edge_mode": "zhongfeng",
-                "dry_edge_crispness": if br.depth >= 2 { 0.78 } else { 0.65 },
+                "edge_mode": if br.depth == 1 { "zhongfeng" } else { "cefeng" },
+                "corner_style": "fangzhe",
+                "dry_edge_crispness": if br.depth >= 2 { 0.84 } else { 0.72 },
                 "ink_floor_luma": 0.10,
                 "exit_style": if br.depth >= 2 { "chufeng" } else { "huifeng" },
-                "wet_ink": { "water": (0.36 - f32::from(br.depth) * 0.06).max(0.16), "evolve_steps": 0 },
-                "points": [
-                    pt(br.x, br.y, 0.82),
-                    pt(mx, my, 0.62),
-                    pt(ex, ey, 0.34)
-                ]
+                "wet_ink": { "water": (0.30 - f32::from(br.depth) * 0.06).max(0.14), "evolve_steps": 0 },
+                "points": b_pts
             }),
         );
-        if br.depth < max_depth {
+        if br.depth < max_depth && b_spine.len() >= 4 {
             let children = 2usize;
             for c in 0..children {
                 let sgn = if c % 2 == 0 { -1.0 } else { 1.0 };
-                let anchor_t = if c == 0 { 0.55 } else { 0.88 };
-                let cx = br.x + (ex - br.x) * anchor_t;
-                let cy = br.y + (ey - br.y) * anchor_t;
+                let anchor_idx = if c == 0 {
+                    b_spine.len() / 2
+                } else {
+                    b_spine.len() - 2
+                };
+                let (cx, cy, cang) = b_spine[anchor_idx];
                 stack.push(BranchSeed {
                     x: cx,
                     y: cy,
-                    angle: end_ang + sgn * rng.range(0.35, 0.72),
+                    angle: cang + sgn * rng.range(0.38, 0.78),
                     len: br.len * rng.range(0.56, 0.74),
-                    width: (br.width * 0.58).max(2.2),
+                    width: (br.width * 0.58).max(2.1),
                     depth: br.depth + 1,
                 });
             }
@@ -395,6 +526,48 @@ fn plan_bamboo(
     }
 }
 
+/// 将粗略石块多边形骨架细分为带地质棱角与运笔顿挫的有机折线（消除 M 形直折铁丝框）
+fn fractal_rock_polyline(
+    anchors: &[(f32, f32)],
+    subs_per_seg: usize,
+    roughness: f32,
+    p_base: f32,
+    rng: &mut Rng64,
+) -> (Vec<Value>, Vec<(f32, f32)>) {
+    let mut pts_json = Vec::new();
+    let mut pts_xy = Vec::new();
+    let subs = subs_per_seg.max(2);
+    for seg in anchors.windows(2) {
+        let (x0, y0) = seg[0];
+        let (x1, y1) = seg[1];
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let len = dx.hypot(dy).max(1.0);
+        let nx = -dy / len;
+        let ny = dx / len;
+        let start_k = if pts_xy.is_empty() { 0 } else { 1 };
+        for k in start_k..=subs {
+            let t = k as f32 / subs as f32;
+            let env = (t * std::f32::consts::PI).sin();
+            let disp = if k == 0 || k == subs {
+                0.0
+            } else {
+                rng.range(-roughness, roughness) * len * env
+            };
+            let px = x0 + dx * t + nx * disp;
+            let py = y0 + dy * t + ny * disp;
+            let pr = if k == 0 || k == subs {
+                (p_base + 0.14).clamp(0.45, 0.94)
+            } else {
+                (p_base + rng.range(-0.14, 0.08)).clamp(0.32, 0.88)
+            };
+            pts_xy.push((px, py));
+            pts_json.push(pt(px, py, pr));
+        }
+    }
+    (pts_json, pts_xy)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn plan_rock_cun(
     bbox: [f32; 4],
@@ -407,19 +580,80 @@ fn plan_rock_cun(
     out: &mut Vec<PlannedXieyiStroke>,
 ) {
     let [bx, by, bw, bh] = bbox;
-    // 石分三面（顶亮、左暗皴、右灰面）
-    let p_left = (bx + bw * 0.10, by + bh * 0.76);
-    let p_peak1 = (bx + bw * 0.34, by + bh * 0.22);
-    let p_peak2 = (bx + bw * 0.66, by + bh * 0.18);
-    let p_right = (bx + bw * 0.90, by + bh * 0.70);
-    let p_ridge = (bx + bw * 0.52, by + bh * 0.48);
+    let left_anchors = [
+        (
+            bx + bw * rng.range(0.06, 0.11),
+            by + bh * rng.range(0.76, 0.83),
+        ),
+        (
+            bx + bw * rng.range(0.14, 0.21),
+            by + bh * rng.range(0.46, 0.54),
+        ),
+        (
+            bx + bw * rng.range(0.28, 0.36),
+            by + bh * rng.range(0.17, 0.23),
+        ),
+        (
+            bx + bw * rng.range(0.45, 0.52),
+            by + bh * rng.range(0.22, 0.28),
+        ),
+    ];
+    let right_anchors = [
+        left_anchors[3],
+        (
+            bx + bw * rng.range(0.62, 0.70),
+            by + bh * rng.range(0.26, 0.34),
+        ),
+        (
+            bx + bw * rng.range(0.80, 0.87),
+            by + bh * rng.range(0.46, 0.55),
+        ),
+        (
+            bx + bw * rng.range(0.88, 0.94),
+            by + bh * rng.range(0.72, 0.80),
+        ),
+    ];
+    let ridge_anchors = [
+        left_anchors[2],
+        (
+            bx + bw * rng.range(0.40, 0.48),
+            by + bh * rng.range(0.42, 0.50),
+        ),
+        (
+            bx + bw * rng.range(0.46, 0.55),
+            by + bh * rng.range(0.64, 0.72),
+        ),
+        (
+            bx + bw * rng.range(0.41, 0.49),
+            by + bh * rng.range(0.82, 0.88),
+        ),
+    ];
+    let base_anchors = [
+        (
+            bx + bw * rng.range(0.12, 0.18),
+            by + bh * rng.range(0.80, 0.86),
+        ),
+        (
+            bx + bw * rng.range(0.42, 0.52),
+            by + bh * rng.range(0.84, 0.90),
+        ),
+        (
+            bx + bw * rng.range(0.76, 0.86),
+            by + bh * rng.range(0.78, 0.84),
+        ),
+    ];
 
-    let line_w = (bw.min(bh) * 0.022 * scale).clamp(4.0, 14.0);
-    // 1) 勾：外轮廓与主石脊
+    let line_w = (bw.min(bh) * 0.024 * scale).clamp(4.2, 15.0);
+    let (left_pts, left_xy) = fractal_rock_polyline(&left_anchors, 3, 0.09, 0.72, rng);
+    let (right_pts, right_xy) = fractal_rock_polyline(&right_anchors, 3, 0.08, 0.64, rng);
+    let (ridge_pts, ridge_xy) = fractal_rock_polyline(&ridge_anchors, 3, 0.10, 0.70, rng);
+    let (base_pts, _) = fractal_rock_polyline(&base_anchors, 3, 0.07, 0.60, rng);
+
+    // 1) 勾：断续分笔勾勒主峰、副肩、主石脊与石脚
     push_stroke(
         out,
         "gou",
-        "contour",
+        "contour_left",
         layer_id,
         json!({
             "brush": "langhao",
@@ -427,114 +661,229 @@ fn plan_rock_cun(
             "color": ink_color,
             "edge_mode": "zhongfeng",
             "corner_style": "fangzhe",
-            "dry_edge_crispness": 0.78,
+            "dry_edge_crispness": 0.80,
             "ink_floor_luma": 0.11,
             "wet_ink": { "water": 0.24, "evolve_steps": 0 },
-            "points": [
-                pt(p_left.0, p_left.1, 0.82),
-                pt(bx + bw * 0.19, by + bh * 0.48, 0.68),
-                pt(p_peak1.0, p_peak1.1, 0.80),
-                pt(bx + bw * 0.49, by + bh * 0.27, 0.58),
-                pt(p_peak2.0, p_peak2.1, 0.78),
-                pt(bx + bw * 0.80, by + bh * 0.42, 0.66),
-                pt(p_right.0, p_right.1, 0.85)
-            ]
+            "points": left_pts
         }),
     );
     push_stroke(
         out,
         "gou",
-        "contour",
+        "contour_right",
         layer_id,
         json!({
             "brush": "langhao",
-            "size": r1(line_w * 0.88),
+            "size": r1(line_w * 0.86),
+            "color": ink_color,
+            "opacity": 0.88,
+            "edge_mode": "cefeng",
+            "corner_style": "fangzhe",
+            "dry_edge_crispness": 0.82,
+            "ink_floor_luma": 0.11,
+            "wet_ink": { "water": 0.20, "evolve_steps": 0 },
+            "points": right_pts
+        }),
+    );
+    push_stroke(
+        out,
+        "gou",
+        "contour_ridge",
+        layer_id,
+        json!({
+            "brush": "langhao",
+            "size": r1(line_w * 0.92),
             "color": ink_color,
             "edge_mode": "zhongfeng",
             "corner_style": "fangzhe",
-            "dry_edge_crispness": 0.76,
+            "dry_edge_crispness": 0.78,
+            "ink_floor_luma": 0.11,
             "wet_ink": { "water": 0.22, "evolve_steps": 0 },
-            "points": [
-                pt(p_peak1.0, p_peak1.1, 0.72),
-                pt(p_peak1.0 + (p_ridge.0 - p_peak1.0) * 0.48 + rng.range(-4.0, 4.0), p_peak1.1 + (p_ridge.1 - p_peak1.1) * 0.52, 0.84),
-                pt(p_ridge.0, p_ridge.1, 0.78),
-                pt(p_ridge.0 + rng.range(-6.0, 4.0), by + bh * 0.66, 0.68),
-                pt(bx + bw * 0.46, by + bh * 0.82, 0.52)
-            ]
+            "points": ridge_pts
+        }),
+    );
+    push_stroke(
+        out,
+        "gou",
+        "contour_base",
+        layer_id,
+        json!({
+            "brush": "langhao",
+            "size": r1(line_w * 0.80),
+            "color": ink_color,
+            "opacity": 0.76,
+            "edge_mode": "cefeng",
+            "dry_edge_crispness": 0.84,
+            "ink_floor_luma": 0.12,
+            "wet_ink": { "water": 0.18, "evolve_steps": 0 },
+            "points": base_pts
         }),
     );
 
-    // 2) 皴：侧锋大斧劈或折带皴（带横向一笔分阴阳 + 纵向浓淡渐变）
-    let cun_count = (6.0 * density.clamp(0.5, 2.0)).round() as usize;
-    let cun_w = (bw.min(bh) * 0.075 * scale).clamp(14.0, 56.0);
+    // 2) 皴：紧贴石脊与外轮廓切入的 5..6 点立体块面皴
+    let cun_count = (8.0 * density.clamp(0.5, 2.0)).round() as usize;
+    let cun_w = (bw.min(bh) * 0.072 * scale).clamp(13.0, 52.0);
     for i in 0..cun_count {
+        let on_left_face = i * 3 < cun_count * 2;
+        let src_curve = if on_left_face { &ridge_xy } else { &right_xy };
         let t = (i as f32 + 0.5) / cun_count.max(1) as f32;
-        let sx = bx + bw * (0.18 + t * 0.56);
-        let sy = by + bh * (0.28 + (t - 0.5).abs() * 0.25 + rng.range(-0.04, 0.04));
+        let idx = ((t * (src_curve.len().saturating_sub(1)) as f32).round() as usize)
+            .min(src_curve.len().saturating_sub(1));
+        let (sx, sy) = src_curve[idx];
         let pts = if is_zhedai {
-            // 折带皴：先横拖再折锋下刮
+            let hw = bw * rng.range(0.10, 0.18) * if on_left_face { -1.0 } else { -0.75 };
+            let vh = bh * rng.range(0.14, 0.24);
             vec![
-                pt(sx, sy, 0.85),
-                pt(sx + bw * 0.14, sy + rng.range(-4.0, 4.0), 0.78),
-                pt(sx + bw * 0.12, sy + bh * 0.22, 0.40),
+                pt(sx, sy, 0.88),
+                pt(sx + hw * 0.45, sy + rng.range(-2.5, 2.5), 0.82),
+                pt(sx + hw, sy + rng.range(-3.0, 3.0), 0.86),
+                pt(sx + hw * 0.96, sy + vh * 0.38, 0.68),
+                pt(sx + hw * 0.92, sy + vh * 0.74, 0.48),
+                pt(sx + hw * 0.88, sy + vh, 0.28),
             ]
         } else {
-            // 斧劈皴：顿笔切锋斜劈而下，起浓收枯
+            let dx = -bw * rng.range(0.12, 0.22);
+            let dy = bh * rng.range(0.16, 0.28);
             vec![
-                pt(sx, sy, 0.92),
-                pt(sx - bw * 0.06, sy + bh * 0.14, 0.70),
-                pt(sx - bw * 0.13, sy + bh * 0.28, 0.28),
+                pt(sx, sy, 0.94),
+                pt(sx + dx * 0.28, sy + dy * 0.26 + rng.range(-2.0, 2.0), 0.84),
+                pt(sx + dx * 0.58, sy + dy * 0.55 + rng.range(-3.0, 3.0), 0.66),
+                pt(sx + dx * 0.82, sy + dy * 0.80, 0.44),
+                pt(sx + dx, sy + dy, 0.24),
             ]
         };
         push_stroke(
             out,
             "cun",
-            "cun_face",
+            if on_left_face {
+                "cun_shadow"
+            } else {
+                "cun_mid"
+            },
             layer_id,
             json!({
                 "brush": "doubi",
-                "size": r1(cun_w * rng.range(0.78, 1.15)),
-                "color": "#2A2724",
-                "opacity": rng.range(0.62, 0.86),
+                "size": r1(cun_w * rng.range(0.75, 1.15)),
+                "color": if on_left_face { "#25221F" } else { "#3B3732" },
+                "opacity": if on_left_face { rng.range(0.66, 0.86) } else { rng.range(0.46, 0.64) },
                 "edge_mode": "cefeng",
                 "side_ink_gradient": 0.78,
                 "side_ink_min_ratio": 0.28,
                 "tip_side": "left",
                 "longitudinal_ink_gradient": 0.58,
                 "cun_ca": if is_zhedai { "zhedai" } else { "fupi" },
-                "dry_edge_crispness": 0.62,
+                "dry_edge_crispness": 0.66,
                 "ink_floor_luma": 0.12,
-                "wet_ink": { "water": 0.38, "evolve_steps": 1 },
+                "wet_ink": { "water": 0.34, "evolve_steps": 1 },
                 "points": pts
             }),
         );
     }
 
-    // 3) 点：石脊聚散苔点（浓焦墨提神）
-    let dot_count = (7.0 * density.clamp(0.5, 2.0)).round() as usize;
-    for i in 0..dot_count {
-        let u = rng.range(0.16, 0.82);
-        let dx = bx + bw * u;
-        let dy = by + bh * (0.20 + (u - 0.5).abs() * 0.45 + rng.range(-0.04, 0.06));
-        let dw = (line_w * rng.range(0.9, 1.55)).clamp(4.0, 16.0);
+    // 3) 擦：枯笔飞白干擦
+    let ca_count = (4.0 * density.clamp(0.5, 1.8)).round() as usize;
+    for i in 0..ca_count {
+        let frac = (i as f32 + 0.5) / ca_count.max(1) as f32;
+        let sx = bx + bw * (0.20 + frac * 0.48);
+        let sy = by + bh * (0.36 + rng.range(-0.04, 0.14));
         push_stroke(
             out,
-            "dian",
-            "moss_dot",
+            "ca",
+            "dry_rub",
             layer_id,
             json!({
-                "brush": "langhao",
-                "size": r1(dw),
-                "color": ink_color,
-                "dry_edge_crispness": 0.80,
-                "ink_floor_luma": 0.09,
-                "wet_ink": { "water": 0.22, "evolve_steps": 0 },
+                "brush": "doubi",
+                "size": r1(cun_w * 0.92),
+                "color": "#38342F",
+                "opacity": rng.range(0.32, 0.46),
+                "edge_mode": "cefeng",
+                "dry_edge_crispness": 0.88,
+                "ink_floor_luma": 0.14,
+                "wet_ink": { "water": 0.14, "evolve_steps": 0 },
                 "points": [
-                    pt(dx, dy, 0.90),
-                    pt(dx + if i % 2 == 0 { 4.0 } else { -4.0 }, dy + 3.0, 0.72)
+                    pt(sx, sy, 0.56),
+                    pt(sx - bw * 0.05, sy + bh * 0.08, 0.50),
+                    pt(sx - bw * 0.10, sy + bh * 0.16, 0.42),
+                    pt(sx - bw * 0.14, sy + bh * 0.24, 0.24)
                 ]
             }),
         );
+    }
+
+    // 4) 染：淡墨润染暗面与灰面（保留顶亮留白）
+    for pass in 0..2usize {
+        let (sx, sy, ex, ey, op) = if pass == 0 {
+            (
+                bx + bw * 0.44,
+                by + bh * 0.34,
+                bx + bw * 0.18,
+                by + bh * 0.74,
+                0.32f32,
+            )
+        } else {
+            (
+                bx + bw * 0.54,
+                by + bh * 0.42,
+                bx + bw * 0.80,
+                by + bh * 0.72,
+                0.24f32,
+            )
+        };
+        push_stroke(
+            out,
+            "ran",
+            "wash_tone",
+            layer_id,
+            json!({
+                "brush": "yanghao",
+                "size": r1((cun_w * 1.45).clamp(20.0, 82.0)),
+                "color": "#45413C",
+                "opacity": op,
+                "edge_mode": "cefeng",
+                "ink_floor_luma": 0.16,
+                "wet_ink": { "water": 0.66, "evolve_steps": 2 },
+                "points": [
+                    pt(sx, sy, 0.72),
+                    pt(sx + (ex - sx) * 0.35 + rng.range(-4.0, 4.0), sy + (ey - sy) * 0.35, 0.82),
+                    pt(sx + (ex - sx) * 0.70 + rng.range(-4.0, 4.0), sy + (ey - sy) * 0.70, 0.74),
+                    pt(ex, ey, 0.46)
+                ]
+            }),
+        );
+    }
+
+    // 5) 点：沿主峰与石脊聚散点苔
+    let cluster_count = (3.0 * density.clamp(0.5, 2.0)).round() as usize;
+    for c in 0..cluster_count {
+        let base_curve = if c % 2 == 0 { &left_xy } else { &ridge_xy };
+        let anchor_idx = ((rng.range(0.18, 0.82) * (base_curve.len().saturating_sub(1)) as f32)
+            .round() as usize)
+            .min(base_curve.len().saturating_sub(1));
+        let (cx, cy) = base_curve[anchor_idx];
+        let dots_in_cluster = 2 + (c % 2);
+        for d in 0..dots_in_cluster {
+            let dx = cx + rng.range(-line_w * 1.8, line_w * 1.8);
+            let dy = cy + rng.range(-line_w * 1.4, line_w * 1.4);
+            let dw = (line_w * rng.range(0.85, 1.55)).clamp(4.0, 16.0);
+            push_stroke(
+                out,
+                "dian",
+                "moss_dot",
+                layer_id,
+                json!({
+                    "brush": "langhao",
+                    "size": r1(dw),
+                    "color": ink_color,
+                    "dry_edge_crispness": 0.80,
+                    "ink_floor_luma": 0.09,
+                    "wet_ink": { "water": 0.22, "evolve_steps": 0 },
+                    "points": [
+                        pt(dx, dy, 0.90),
+                        pt(dx + if d % 2 == 0 { 4.2 } else { -3.8 }, dy + 2.8, 0.68)
+                    ]
+                }),
+            );
+        }
     }
 }
 
@@ -864,6 +1213,279 @@ pub fn plan_xieyi_strokes(req: &PlanXieyiStrokesRequest) -> XieyiStrokePlan {
         bbox,
         total_strokes: strokes.len(),
         stage_counts: json!({ "gou": gou, "cun": cun, "ran": ran, "dian": dian }),
+        strokes,
+    }
+}
+
+/// 纯笔触大块面写意铺墨规划请求（`plan_wash_strokes`）：
+/// 填补 `ink_wash_patch`（过程视频中整块瞬现）与手工排笔之间的空白，
+/// 输出 100% 纯 `brush_stroke` 序列（大笔饱水卧扫铺底 → 趁湿无白缝接笔 → 侧锋破墨提骨）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanWashStrokesRequest {
+    /// 目标轮廓多边形顶点 `[[x, y], ...]`（至少 3 点；为空时回退至 `bbox`）
+    #[serde(default)]
+    pub polygon: Vec<[f32; 2]>,
+    /// 兜底包围盒 `[x, y, w, h]`
+    #[serde(default)]
+    pub bbox: Option<[f32; 4]>,
+    /// 目标图层 ID（默认 `"ink"`）
+    #[serde(default)]
+    pub layer_id: Option<String>,
+    /// 主墨色（默认 `"#23201D"`）
+    #[serde(default)]
+    pub ink_color: Option<String>,
+    /// 墨韵分布：`flat` | `gradient_top_dark` | `gradient_edge_dark` | `pomo_radial`
+    #[serde(default)]
+    pub ink_profile: Option<String>,
+    /// 铺扫主轴倾角（度；留空则自动按多边形主轴计算）
+    #[serde(default)]
+    pub axis_deg: Option<f32>,
+    /// 含水量（0.35..0.90，默认 0.68）
+    #[serde(default)]
+    pub water_load: Option<f32>,
+    /// 基础铺底笔径（px；留空按目标短边自适应）
+    #[serde(default)]
+    pub brush_size_px: Option<f32>,
+    /// 随机种子
+    #[serde(default)]
+    pub seed: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WashStrokePlan {
+    pub ink_profile: String,
+    pub axis_deg: f32,
+    pub total_strokes: usize,
+    pub strokes: Vec<PlannedXieyiStroke>,
+}
+
+fn poly_scanline_intervals(poly: &[[f32; 2]], y: f32) -> Vec<(f32, f32)> {
+    let n = poly.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let mut xs = Vec::new();
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        if (a[1] <= y && b[1] > y) || (b[1] <= y && a[1] > y) {
+            let t = (y - a[1]) / (b[1] - a[1]);
+            xs.push(a[0] + t * (b[0] - a[0]));
+        }
+    }
+    xs.sort_by(|a, b| a.total_cmp(b));
+    let mut intervals = Vec::new();
+    for pair in xs.chunks_exact(2) {
+        if pair[1] > pair[0] + 2.0 {
+            intervals.push((pair[0], pair[1]));
+        }
+    }
+    intervals
+}
+
+/// 纯笔触大块面写意铺墨规划器（100% `brush_stroke` 序列，零整块瞬现，原生适配过程视频）。
+pub fn plan_wash_strokes(req: &PlanWashStrokesRequest) -> WashStrokePlan {
+    let mut rng = Rng64::new(req.seed.unwrap_or(202607));
+    let layer_id = req.layer_id.as_deref().unwrap_or("ink");
+    let ink_color = req.ink_color.as_deref().unwrap_or("#23201D");
+    let profile = req
+        .ink_profile
+        .as_deref()
+        .unwrap_or("gradient_top_dark")
+        .to_ascii_lowercase();
+    let water = req.water_load.unwrap_or(0.68).clamp(0.35, 0.90);
+
+    let poly: Vec<[f32; 2]> = if req.polygon.len() >= 3 {
+        req.polygon.clone()
+    } else {
+        let [x, y, w, h] = req.bbox.unwrap_or([120.0, 120.0, 320.0, 220.0]);
+        vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+    };
+
+    let cx = poly.iter().map(|p| p[0]).sum::<f32>() / poly.len() as f32;
+    let cy = poly.iter().map(|p| p[1]).sum::<f32>() / poly.len() as f32;
+    let axis_deg = if let Some(a) = req.axis_deg {
+        a
+    } else {
+        let (mut sxx, mut syy, mut sxy) = (0.0f32, 0.0f32, 0.0f32);
+        for p in &poly {
+            let dx = p[0] - cx;
+            let dy = p[1] - cy;
+            sxx += dx * dx;
+            syy += dy * dy;
+            sxy += dx * dy;
+        }
+        0.5 * (2.0 * sxy).atan2(sxx - syy).to_degrees()
+    };
+    let rad = axis_deg.to_radians();
+    let (ca, sa) = (rad.cos(), rad.sin());
+
+    let local_poly: Vec<[f32; 2]> = poly
+        .iter()
+        .map(|p| {
+            let dx = p[0] - cx;
+            let dy = p[1] - cy;
+            [dx * ca + dy * sa, -dx * sa + dy * ca]
+        })
+        .collect();
+    let (mut min_u, mut max_u, mut min_v, mut max_v) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for p in &local_poly {
+        min_u = min_u.min(p[0]);
+        max_u = max_u.max(p[0]);
+        min_v = min_v.min(p[1]);
+        max_v = max_v.max(p[1]);
+    }
+    let span_v = (max_v - min_v).max(16.0);
+    let _span_u = (max_u - min_u).max(16.0);
+    let brush_w = req
+        .brush_size_px
+        .unwrap_or_else(|| (span_v * 0.28).clamp(24.0, 96.0))
+        .clamp(14.0, 140.0);
+    let step_v = (brush_w * 0.56).max(10.0);
+    let to_world = |u: f32, v: f32| -> (f32, f32) { (cx + u * ca - v * sa, cy + u * sa + v * ca) };
+
+    let mut strokes: Vec<PlannedXieyiStroke> = Vec::new();
+
+    // 阶段 1：大笔饱水卧扫铺底（44% 叠合率，杜绝条带白缝）
+    let n_bands = ((span_v / step_v).ceil() as usize).clamp(1, 28);
+    let mut seam_vs = Vec::new();
+    for bi in 0..n_bands {
+        let v_frac = (bi as f32 + 0.5) / n_bands as f32;
+        let v = min_v + v_frac * span_v;
+        if bi + 1 < n_bands {
+            seam_vs.push(v + step_v * 0.5);
+        }
+        let intervals = poly_scanline_intervals(&local_poly, v);
+        let reverse = bi % 2 == 1;
+        for (u0_raw, u1_raw) in intervals {
+            let inset = (brush_w * 0.22).min((u1_raw - u0_raw) * 0.20);
+            let (u_start, u_end) = if reverse {
+                (u1_raw - inset, u0_raw + inset)
+            } else {
+                (u0_raw + inset, u1_raw - inset)
+            };
+            let op = match profile.as_str() {
+                "gradient_top_dark" => (0.76 - 0.42 * v_frac).clamp(0.28, 0.82),
+                "gradient_edge_dark" => {
+                    let edge_d = (v_frac - 0.5).abs() * 2.0;
+                    (0.38 + 0.40 * edge_d).clamp(0.32, 0.82)
+                }
+                "pomo_radial" => {
+                    let center_d = 1.0 - ((v_frac - 0.5).abs() * 2.0).min(1.0);
+                    (0.34 + 0.46 * center_d).clamp(0.30, 0.84)
+                }
+                _ => rng.range(0.46, 0.58),
+            };
+            let samples = 7usize;
+            let mut pts = Vec::with_capacity(samples);
+            for si in 0..samples {
+                let t = si as f32 / (samples - 1) as f32;
+                let u = u_start + (u_end - u_start) * t;
+                let wobble =
+                    (t * std::f32::consts::PI).sin() * rng.range(-brush_w * 0.08, brush_w * 0.08);
+                let (wx, wy) = to_world(u, v + wobble);
+                let pr = (0.68 + 0.22 * (t * std::f32::consts::PI).sin()).clamp(0.42, 0.92);
+                pts.push(pt(wx, wy, pr));
+            }
+            push_stroke(
+                &mut strokes,
+                "ran",
+                "base_lay",
+                layer_id,
+                json!({
+                    "brush": "yanghao",
+                    "size": r1(brush_w * rng.range(0.95, 1.08)),
+                    "color": ink_color,
+                    "opacity": r1(op * 100.0) / 100.0,
+                    "edge_mode": "cefeng",
+                    "side_ink_gradient": 0.42,
+                    "side_ink_min_ratio": 0.36,
+                    "ink_floor_luma": 0.14,
+                    "wet_ink": { "water": r1(water * 100.0) / 100.0, "evolve_steps": 2 },
+                    "points": pts
+                }),
+            );
+        }
+    }
+
+    // 阶段 2：趁湿接笔润化（沿相邻笔带接缝轻扫融边）
+    for (si, &sv) in seam_vs.iter().step_by(2).enumerate() {
+        let intervals = poly_scanline_intervals(&local_poly, sv);
+        for (u0, u1) in intervals {
+            if u1 - u0 < brush_w * 0.4 {
+                continue;
+            }
+            let (u_s, u_e) = if si % 2 == 0 { (u0, u1) } else { (u1, u0) };
+            let mut pts = Vec::with_capacity(5);
+            for k in 0..5 {
+                let t = k as f32 / 4.0;
+                let (wx, wy) = to_world(u_s + (u_e - u_s) * t, sv + rng.range(-2.0, 2.0));
+                pts.push(pt(wx, wy, 0.62));
+            }
+            push_stroke(
+                &mut strokes,
+                "ran",
+                "wet_merge",
+                layer_id,
+                json!({
+                    "brush": "yanghao",
+                    "size": r1(brush_w * 0.85),
+                    "color": ink_color,
+                    "opacity": 0.30,
+                    "edge_mode": "cefeng",
+                    "ink_floor_luma": 0.16,
+                    "wet_ink": { "water": (water + 0.08).min(0.90), "evolve_steps": 2 },
+                    "points": pts
+                }),
+            );
+        }
+    }
+
+    // 阶段 3：侧锋破墨提骨
+    let bone_vs: Vec<f32> = match profile.as_str() {
+        "gradient_top_dark" => vec![min_v + span_v * 0.22, min_v + span_v * 0.38],
+        "gradient_edge_dark" => vec![min_v + span_v * 0.16, min_v + span_v * 0.84],
+        "pomo_radial" => vec![min_v + span_v * 0.46, min_v + span_v * 0.56],
+        _ => vec![min_v + span_v * 0.35],
+    };
+    for &bv in &bone_vs {
+        if let Some(&(u0, u1)) = poly_scanline_intervals(&local_poly, bv).first() {
+            let span = (u1 - u0).max(8.0);
+            let mut pts = Vec::with_capacity(6);
+            for k in 0..6 {
+                let t = k as f32 / 5.0;
+                let u = u0 + span * (0.12 + 0.76 * t);
+                let v = bv + (t * std::f32::consts::PI).sin() * rng.range(-4.0, 4.0);
+                let (wx, wy) = to_world(u, v);
+                let pr = (0.86 - 0.36 * t).clamp(0.32, 0.90);
+                pts.push(pt(wx, wy, pr));
+            }
+            push_stroke(
+                &mut strokes,
+                "cun",
+                "bone_accent",
+                layer_id,
+                json!({
+                    "brush": "doubi",
+                    "size": r1((brush_w * 0.56).clamp(10.0, 56.0)),
+                    "color": ink_color,
+                    "opacity": 0.72,
+                    "edge_mode": "cefeng",
+                    "side_ink_gradient": 0.72,
+                    "side_ink_min_ratio": 0.28,
+                    "dry_edge_crispness": 0.62,
+                    "ink_floor_luma": 0.11,
+                    "wet_ink": { "water": (water - 0.18).max(0.24), "evolve_steps": 1 },
+                    "points": pts
+                }),
+            );
+        }
+    }
+
+    WashStrokePlan {
+        ink_profile: profile,
+        axis_deg: r1(axis_deg),
+        total_strokes: strokes.len(),
         strokes,
     }
 }

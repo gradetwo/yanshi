@@ -687,6 +687,49 @@ impl LayerXuanState {
         }
     }
 
+    /// 针对 `ink_multiply` 与 `src-over` 共享的渐近 Alpha 软膝封顶：
+    /// 对低色度墨色（`chroma < 0.08`）根据宣纸基准亮度与墨粉亮度计算最大允许不透明度 `a_cap`，
+    /// 将累计不透明度平滑封顶于 `a_cap` 以下，避免多笔 `ink_multiply` 叠乘绕过 `ink_floor_luma` 塌陷为死黑。
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn soft_cap_ink_alpha(
+        a: f32,
+        pr: f32,
+        pg: f32,
+        pb: f32,
+        gx: i32,
+        gy: i32,
+        ink_floor_luma: f32,
+        seed: u64,
+    ) -> (f32, f32) {
+        let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
+        let l_p = (0.299 * pr + 0.587 * pg + 0.114 * pb).clamp(0.0, 1.0);
+        let f = (1.0 - l_p).max(1e-3);
+        if ink_floor_luma <= 1e-4 || chroma >= 0.08 {
+            return (a.clamp(0.0, 1.0), f);
+        }
+        let grain = fast_grid_noise(gx, gy, 2, 2, seed ^ 0x51A7_9C3B);
+        let floor_base = ink_floor_luma.clamp(0.0, 0.45);
+        let floor_eff = (floor_base + (grain - 0.5) * 0.018).clamp(0.0, 0.90);
+        // 采用保守熟/生宣纸基准亮度 0.90，确保偏暖旧宣纸上多遍叠墨也不跌破 floor_eff
+        let l_paper = 0.90f32;
+        let a_cap = ((1.0 - floor_eff / l_paper) / f).clamp(0.0, 1.0);
+        if a_cap >= 0.999 {
+            return (a.clamp(0.0, 1.0), f);
+        }
+        let a_clamped = a.clamp(0.0, 1.0);
+        let knee_start = a_cap * 0.65;
+        let a_eff = if a_clamped <= knee_start {
+            a_clamped
+        } else {
+            let u = ((a_clamped - knee_start) / (1.0 - knee_start).max(1e-4)).clamp(0.0, 1.0);
+            let span = (a_cap - knee_start).max(0.0);
+            let norm = 1.0 - libm::expf(-2.6);
+            knee_start + span * ((1.0 - libm::expf(-u * 2.6)) / norm)
+        };
+        (a_eff.min(a_cap), f)
+    }
+
     /// 导出相对 `snap` 的精确增量 Delta RGBA8（V4.4 需求 0 方案 A）。
     /// 未新增墨量的历史像素严格保持 RGBA=(0,0,0,0)，彻底杜绝脏矩形二次叠黑。
     pub fn render_rect_delta_rgba(
@@ -732,40 +775,57 @@ impl LayerXuanState {
             if dm <= 1e-4 {
                 return;
             }
-            // 精确反向合成：使 (1 - a_old) * (1 - a_delta) = (1 - a_new)
-            let a_new = ink_mass_to_alpha(new_m);
-            let a_delta = if old_m <= 1e-5 {
-                a_new
-            } else {
-                let a_old = ink_mass_to_alpha(old_m);
-                if a_old < 1e-5 {
-                    a_new
-                } else if a_old >= 0.999 {
-                    0.0
-                } else {
-                    ((a_new - a_old) / (1.0 - a_old)).clamp(0.0, 1.0)
-                }
-            };
-            if a_delta <= 1e-4 {
-                return;
-            }
             let inv_dm = 1.0 / dm;
             let raw_r = ((nr - old_r).max(0.0) * inv_dm).clamp(0.0, 1.0);
             let raw_g = ((ng - old_g).max(0.0) * inv_dm).clamp(0.0, 1.0);
             let raw_b = ((nb - old_b).max(0.0) * inv_dm).clamp(0.0, 1.0);
-            // 与 render_rect_rgba 共享渐近软膝 ink_floor_luma，防止 Delta 路径旁路墨底限幅导致多遍叠墨塌陷为死黑
-            let (dr, dg, db) = LayerXuanState::apply_ink_floor_luma_rgb(
-                raw_r,
-                raw_g,
-                raw_b,
+            let inv_nm = 1.0 / new_m.max(1e-5);
+            let tot_r = (nr * inv_nm).clamp(0.0, 1.0);
+            let tot_g = (ng * inv_nm).clamp(0.0, 1.0);
+            let tot_b = (nb * inv_nm).clamp(0.0, 1.0);
+
+            // 对无彩色墨直接施加累计 Alpha 渐近软膝封顶，再按 ink_multiply 精确反解 a_delta：
+            // (1 - a_old_eff * f) * (1 - a_delta * f) = (1 - a_new_eff * f)
+            // 当累计墨量已触底时 a_delta 自动归零，无论多笔叠加多少次都不再塌陷为死黑。
+            let a_new_raw = ink_mass_to_alpha(new_m);
+            let (a_new_eff, f) = LayerXuanState::soft_cap_ink_alpha(
+                a_new_raw,
+                tot_r,
+                tot_g,
+                tot_b,
                 gx,
                 gy,
                 ink_floor_luma,
                 floor_seed,
             );
-            rgba[off] = (dr * 255.0 + 0.5) as u8;
-            rgba[off + 1] = (dg * 255.0 + 0.5) as u8;
-            rgba[off + 2] = (db * 255.0 + 0.5) as u8;
+            let a_delta = if old_m <= 1e-5 {
+                a_new_eff
+            } else {
+                let a_old_raw = ink_mass_to_alpha(old_m);
+                let (a_old_eff, _) = LayerXuanState::soft_cap_ink_alpha(
+                    a_old_raw,
+                    tot_r,
+                    tot_g,
+                    tot_b,
+                    gx,
+                    gy,
+                    ink_floor_luma,
+                    floor_seed,
+                );
+                if a_old_eff < 1e-5 {
+                    a_new_eff
+                } else if a_new_eff <= a_old_eff + 1e-5 || a_old_eff * f >= 0.999 {
+                    0.0
+                } else {
+                    ((a_new_eff - a_old_eff) / (1.0 - a_old_eff * f)).clamp(0.0, 1.0)
+                }
+            };
+            if a_delta <= 1e-4 {
+                return;
+            }
+            rgba[off] = (raw_r * 255.0 + 0.5) as u8;
+            rgba[off + 1] = (raw_g * 255.0 + 0.5) as u8;
+            rgba[off + 2] = (raw_b * 255.0 + 0.5) as u8;
             rgba[off + 3] = (a_delta * 255.0 + 0.5) as u8;
         }
 
@@ -1346,11 +1406,24 @@ impl LayerXuanState {
                         }
                         if total_m > 1e-4 {
                             let inv = 1.0 / total_m;
-                            let a = ink_mass_to_alpha(total_m);
+                            let pr = (sr * inv).clamp(0.0, 1.0);
+                            let pg = (sg * inv).clamp(0.0, 1.0);
+                            let pb = (sb * inv).clamp(0.0, 1.0);
+                            let a_raw = ink_mass_to_alpha(total_m);
+                            let (a, _) = Self::soft_cap_ink_alpha(
+                                a_raw,
+                                pr,
+                                pg,
+                                pb,
+                                ox + lx as i32,
+                                oy + ly as i32,
+                                self.ink_floor_luma,
+                                self.seed,
+                            );
                             let off = (row_out + px as usize) * 4;
-                            rgba[off] = ((sr * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                            rgba[off + 1] = ((sg * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                            rgba[off + 2] = ((sb * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                            rgba[off] = (pr * 255.0 + 0.5) as u8;
+                            rgba[off + 1] = (pg * 255.0 + 0.5) as u8;
+                            rgba[off + 2] = (pb * 255.0 + 0.5) as u8;
                             rgba[off + 3] = (a * 255.0 + 0.5) as u8;
                         }
                     }

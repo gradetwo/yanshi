@@ -761,6 +761,8 @@ pub struct BristleRasterConfig {
     pub ink_load_direction: InkLoadDirection,
     pub crisp_tip_edge: f32,
     pub nib_aspect_ratio: f32,
+    /// 扁锋自动笔宽补偿：按扁锋纵横比补偿主轴半径，并在急转折/出钩处向 0.85 平滑回弹
+    pub preserve_stroke_width: bool,
     pub nib_angle_deg: Option<f32>,
     pub corner_pivot_flare: f32,
     pub spline_tension: f32,

@@ -713,6 +713,30 @@ fn draw_cursor_overlay(
     cursor_style: &str,
     brush_hint: Option<&str>,
 ) {
+    draw_cursor_overlay_ex(
+        rgb,
+        width,
+        height,
+        cursor,
+        trail,
+        cursor_style,
+        brush_hint,
+        false,
+    );
+}
+
+/// 支持笔尖提按高度反馈的游标绘制：空中移笔（`is_hover=true`）虚化放大，落纸行笔（`is_hover=false`）实化微缩。
+#[allow(clippy::too_many_arguments)]
+fn draw_cursor_overlay_ex(
+    rgb: &mut [u8],
+    width: u32,
+    height: u32,
+    cursor: (f64, f64),
+    trail: &std::collections::VecDeque<(f64, f64)>,
+    cursor_style: &str,
+    brush_hint: Option<&str>,
+    is_hover: bool,
+) {
     let w = width as i32;
     let h = height as i32;
     if w <= 0 || h <= 0 {
@@ -768,7 +792,13 @@ fn draw_cursor_overlay(
     };
     let cx = cursor.0.round() as i32;
     let cy = cursor.1.round() as i32;
-    let radius = (width as f64 / 210.0).clamp(6.0, 13.0) as f32;
+    let base_radius = (width as f64 / 210.0).clamp(6.0, 13.0) as f32;
+    let radius = if is_hover {
+        base_radius * 1.28
+    } else {
+        base_radius * 0.94
+    };
+    let alpha_scale = if is_hover { 0.56f32 } else { 1.0f32 };
 
     if use_silhouette {
         let lowered = brush_hint.unwrap_or("").to_lowercase();
@@ -794,13 +824,21 @@ fn draw_cursor_overlay(
                 let ly = -dx as f32 * ty + dy as f32 * tx;
                 let norm = ((lx / rx).powi(2) + (ly / ry).powi(2)).sqrt();
                 if norm <= 0.85 {
-                    blend_px(rgb, cx + dx, cy + dy, 250, 248, 242, 0.24);
+                    blend_px(rgb, cx + dx, cy + dy, 250, 248, 242, 0.24 * alpha_scale);
                 } else if norm <= 1.05 {
                     let edge = (1.0 - (norm - 0.95).abs() / 0.12).clamp(0.0, 1.0);
-                    blend_px(rgb, cx + dx, cy + dy, 28, 28, 28, edge * 0.72);
+                    blend_px(rgb, cx + dx, cy + dy, 28, 28, 28, edge * 0.72 * alpha_scale);
                 } else if norm <= 1.22 {
                     let halo = (1.0 - (norm - 1.12).abs() / 0.12).clamp(0.0, 1.0);
-                    blend_px(rgb, cx + dx, cy + dy, 255, 255, 255, halo * 0.65);
+                    blend_px(
+                        rgb,
+                        cx + dx,
+                        cy + dy,
+                        255,
+                        255,
+                        255,
+                        halo * 0.65 * alpha_scale,
+                    );
                 }
             }
         }
@@ -810,10 +848,10 @@ fn draw_cursor_overlay(
             for dx in -r_ceil..=r_ceil {
                 let d = ((dx * dx + dy * dy) as f32).sqrt();
                 if (d - radius).abs() <= 1.2 {
-                    let w_a = (1.0 - (d - radius).abs() / 1.2) * 0.85;
+                    let w_a = (1.0 - (d - radius).abs() / 1.2) * 0.85 * alpha_scale;
                     blend_px(rgb, cx + dx, cy + dy, 255, 255, 255, w_a);
                 } else if (d - (radius - 1.5)).abs() <= 1.0 {
-                    let k_a = (1.0 - (d - (radius - 1.5)).abs()) * 0.75;
+                    let k_a = (1.0 - (d - (radius - 1.5)).abs()) * 0.75 * alpha_scale;
                     blend_px(rgb, cx + dx, cy + dy, 24, 24, 24, k_a);
                 } else if d <= 1.6 {
                     blend_px(rgb, cx + dx, cy + dy, 255, 255, 255, 0.75);
@@ -1565,6 +1603,10 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .get("nib_aspect_ratio")
                     .and_then(Value::as_f64)
                     .unwrap_or(1.0) as f32,
+                preserve_stroke_width: meta
+                    .get("preserve_stroke_width")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 nib_angle_deg: meta
                     .get("nib_angle_deg")
                     .and_then(Value::as_f64)
@@ -2284,7 +2326,7 @@ fn replay_frames_owned(
                                     let my = ty * scale_y;
                                     substroke_rgb_buf.resize(pre_rgb.len(), 0);
                                     substroke_rgb_buf.copy_from_slice(pre_rgb);
-                                    draw_cursor_overlay(
+                                    draw_cursor_overlay_ex(
                                         &mut substroke_rgb_buf,
                                         out_w,
                                         out_h,
@@ -2292,6 +2334,7 @@ fn replay_frames_owned(
                                         &cursor_trail,
                                         &extras.cursor_style,
                                         last_brush_hint.as_deref(),
+                                        true,
                                     );
                                     sink(&substroke_rgb_buf)?;
                                     outcome.frames += 1;
@@ -2310,7 +2353,7 @@ fn replay_frames_owned(
                                     let my = sy0 + (sy1 - sy0) * u - lift;
                                     substroke_rgb_buf.resize(pre_rgb.len(), 0);
                                     substroke_rgb_buf.copy_from_slice(pre_rgb);
-                                    draw_cursor_overlay(
+                                    draw_cursor_overlay_ex(
                                         &mut substroke_rgb_buf,
                                         out_w,
                                         out_h,
@@ -2318,6 +2361,7 @@ fn replay_frames_owned(
                                         &cursor_trail,
                                         &extras.cursor_style,
                                         last_brush_hint.as_deref(),
+                                        true,
                                     );
                                     sink(&substroke_rgb_buf)?;
                                     outcome.frames += 1;
@@ -2960,9 +3004,21 @@ fn encode_timelapse_to_disk(
     } else {
         tmp_path.to_path_buf()
     };
+    // 双缓冲异步编码流水线：帧渲染与 ffmpeg 编码并发执行，降低 2K/4K 导出阻塞耗时
     let mut sink = FfmpegSink::spawn(&ffmpeg_args(out_w, out_h, fps, crf, &encode_target))?;
-    let mut write_frame = |rgb: &[u8]| sink.write_frame(rgb);
-    let outcome = replay_frames_owned(
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
+    let encoder_handle = std::thread::spawn(move || -> Result<()> {
+        while let Ok(frame_rgb) = rx.recv() {
+            sink.write_frame(&frame_rgb)?;
+        }
+        sink.finish()
+    });
+    let mut write_frame = |rgb: &[u8]| -> Result<()> {
+        tx.send(rgb.to_vec()).map_err(|_| {
+            crate::tools::err_detail!(PreconditionFailed, "ffmpeg 异步编码通道提前关闭")
+        })
+    };
+    let replay_res = replay_frames_owned(
         atoms,
         store,
         settings,
@@ -2974,8 +3030,13 @@ fn encode_timelapse_to_disk(
         cancel,
         on_progress,
         &mut write_frame,
-    )?;
-    sink.finish()?;
+    );
+    drop(tx);
+    let encode_res = encoder_handle.join().map_err(|_| {
+        crate::tools::err_detail!(PreconditionFailed, "ffmpeg 异步编码线程异常退出")
+    })?;
+    let outcome = replay_res?;
+    encode_res?;
     if outcome.frames == 0 && !resuming_concat {
         return Err(crate::tools::err_detail!(
             PreconditionFailed,

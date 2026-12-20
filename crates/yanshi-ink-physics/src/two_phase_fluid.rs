@@ -2908,10 +2908,16 @@ pub fn hibernate_excess_fluid_tiles_protected(
     max_active: usize,
     protected_rect: Option<PixelRect>,
 ) -> usize {
-    if layer.fluid_tiles.len() <= max_active {
+    // 当活跃流体瓦片超过 64 且低于 max_active 时，也主动回收保护区外已干涸（max_water < 0.035）的非活跃瓦片以降低驻留内存
+    let dry_outside_mode = layer.fluid_tiles.len() <= max_active;
+    if dry_outside_mode && layer.fluid_tiles.len() <= 64 {
         return 0;
     }
-    let to_drop = layer.fluid_tiles.len() - max_active;
+    let to_drop = if dry_outside_mode {
+        layer.fluid_tiles.len()
+    } else {
+        layer.fluid_tiles.len() - max_active
+    };
     let prot_bounds = protected_rect.filter(|r| !r.is_empty()).map(|r| {
         let tx0 = r.x0.div_euclid(TILE_SIZE as i32) - 1;
         let tx1 = (r.x1 - 1).div_euclid(TILE_SIZE as i32) + 1;
@@ -2933,9 +2939,15 @@ pub fn hibernate_excess_fluid_tiles_protected(
             let dx = c.tx as f32 - cx;
             let dy = c.ty as f32 - cy;
             let dist2 = (dx * dx + dy * dy).round() as i64;
+            if dry_outside_mode && t.max_water >= 0.035 {
+                continue;
+            }
             let water_q = (t.max_water.clamp(0.0, 2.4) * 1000.0) as u32;
             ranked.push((water_q, -dist2, t.last_touched_seq, c));
         } else {
+            if dry_outside_mode && t.max_water >= 0.035 {
+                continue;
+            }
             let water_q = (t.max_water.clamp(0.0, 2.4) * 1000.0) as u32;
             ranked.push((water_q, 0, t.last_touched_seq, c));
         }

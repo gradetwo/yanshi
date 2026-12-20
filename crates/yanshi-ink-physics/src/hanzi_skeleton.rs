@@ -5691,6 +5691,12 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         });
     }
 
+    // [P1-2] 列级墨感与笔粗统一归一化：
+    // 当使用收割偏旁原型库与纯 DNA 合成字混排时，消除跨字笔粗、按压力度与倾角断层，使整列如一笔写就
+    if !req.harvested_radicals.is_empty() && planned_chars.len() >= 2 {
+        harmonize_column_radical_and_dna_chars(&mut planned_chars);
+    }
+
     CalligraphyStrokePlan {
         script,
         master: dna.id.clone(),
@@ -7231,5 +7237,82 @@ pub fn snap_plan_to_ink_ridge(
         mean_shift_px,
         alignment_confidence,
         reference_bbox,
+    }
+}
+
+/// 列级偏旁原型字与纯 DNA 合成字统一归一化：
+/// 保留每个字内部的主副笔轻重节奏，同时将跨字平均笔宽、按压力度与中轴偏斜向列中位数平滑收敛。
+fn harmonize_column_radical_and_dna_chars(chars: &mut [PlannedHanziChar]) {
+    let mut char_mean_w: Vec<f32> = Vec::with_capacity(chars.len());
+    let mut char_mean_p: Vec<f32> = Vec::with_capacity(chars.len());
+    for ch in chars.iter() {
+        if ch.strokes.is_empty() {
+            continue;
+        }
+        let mw = ch.strokes.iter().map(|s| s.brush_size_px).sum::<f32>() / ch.strokes.len() as f32;
+        let mut p_sum = 0.0f32;
+        let mut p_cnt = 0usize;
+        for st in &ch.strokes {
+            for pt in &st.points {
+                p_sum += pt.pressure;
+                p_cnt += 1;
+            }
+        }
+        if mw > 0.5 && p_cnt > 0 {
+            char_mean_w.push(mw);
+            char_mean_p.push(p_sum / p_cnt as f32);
+        }
+    }
+    if char_mean_w.len() < 2 {
+        return;
+    }
+    char_mean_w.sort_by(|a, b| a.total_cmp(b));
+    char_mean_p.sort_by(|a, b| a.total_cmp(b));
+    let col_med_w = char_mean_w[char_mean_w.len() / 2].max(1.0);
+    let col_med_p = char_mean_p[char_mean_p.len() / 2].clamp(0.15, 0.95);
+
+    for ch in chars.iter_mut() {
+        if ch.strokes.is_empty() {
+            continue;
+        }
+        let mw = ch.strokes.iter().map(|s| s.brush_size_px).sum::<f32>() / ch.strokes.len() as f32;
+        if mw <= 0.5 {
+            continue;
+        }
+        let target_w = (mw * 0.42 + col_med_w * 0.58).clamp(col_med_w * 0.88, col_med_w * 1.12);
+        let w_mul = (target_w / mw).clamp(0.84, 1.18);
+
+        let mut p_sum = 0.0f32;
+        let mut p_cnt = 0usize;
+        for st in &ch.strokes {
+            for pt in &st.points {
+                p_sum += pt.pressure;
+                p_cnt += 1;
+            }
+        }
+        let mp = if p_cnt > 0 {
+            p_sum / p_cnt as f32
+        } else {
+            col_med_p
+        };
+        let target_p = (mp * 0.45 + col_med_p * 0.55).clamp(col_med_p * 0.88, col_med_p * 1.12);
+        let p_mul = if mp > 1e-3 {
+            (target_p / mp).clamp(0.86, 1.16)
+        } else {
+            1.0
+        };
+
+        for st in &mut ch.strokes {
+            st.brush_size_px = ((st.brush_size_px * w_mul) * 10.0).round() / 10.0;
+            for pt in &mut st.points {
+                pt.pressure = (pt.pressure * p_mul).clamp(0.08, 1.0);
+                if let Some(wl) = pt.width_left.as_mut() {
+                    *wl = ((*wl * w_mul) * 10.0).round() / 10.0;
+                }
+                if let Some(wr) = pt.width_right.as_mut() {
+                    *wr = ((*wr * w_mul) * 10.0).round() / 10.0;
+                }
+            }
+        }
     }
 }

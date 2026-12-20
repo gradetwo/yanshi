@@ -11300,3 +11300,307 @@ fn delta_export_respects_ink_floor_luma_under_6x_overlap_and_preserves_color() {
         "vermilion pigment chroma must remain intact under ink_floor_luma, got {max_red_chroma}"
     );
 }
+
+#[test]
+fn delta_ink_multiply_overlap_1_2_4_8_respects_ink_floor_luma() {
+    let (w, h) = (180u32, 180u32);
+    let target_floor = 0.22f32;
+    let mut world = InkPhysicsWorld::new(202601, w, h);
+    let pts = line_points(30.0, 90.0, 150.0, 90.0, 0.94, 0.0, 0.0);
+
+    // 宣纸微暖底色 [241, 231, 208]，模拟服务端真实的 ink_multiply 增量叠加
+    let mut canvas = vec![0.0f32; (w * h * 3) as usize];
+    for p in 0..(w * h) as usize {
+        canvas[p * 3] = 241.0;
+        canvas[p * 3 + 1] = 231.0;
+        canvas[p * 3 + 2] = 208.0;
+    }
+
+    for seq in 1..=8u64 {
+        let (outcome, delta_rgba) = world.apply_stroke_with_delta(&InkStrokeRequest {
+            layer_id: "mul_floor",
+            atom_seq: seq,
+            brush_name: "maobi-jianhao",
+            size_px: 40.0,
+            points: &pts,
+            fallback_tip_ink: 0.95,
+            fallback_belly_ink: 0.95,
+            fallback_water: 0.22,
+            ink_floor_luma: target_floor,
+            evolve_steps: 1,
+            ..Default::default()
+        });
+        let r = outcome.dirty_rect;
+        let rw = r.width();
+        let rh = r.height();
+        for py in 0..rh {
+            for px in 0..rw {
+                let soff = (py * rw + px) * 4;
+                let a = f32::from(delta_rgba[soff + 3]) / 255.0;
+                if a <= 1e-4 {
+                    continue;
+                }
+                let gx = (r.x0 + px as i32) as usize;
+                let gy = (r.y0 + py as i32) as usize;
+                let doff = (gy * w as usize + gx) * 3;
+                for c in 0..3 {
+                    let src_c = f32::from(delta_rgba[soff + c]) / 255.0;
+                    let mult = 1.0 - a + a * src_c;
+                    canvas[doff + c] *= mult;
+                }
+            }
+        }
+
+        if matches!(seq, 1 | 2 | 4 | 8) {
+            let mut min_luma_255 = 255.0f32;
+            let mut dark_px = 0usize;
+            for y in 76..104usize {
+                for x in 55..125usize {
+                    let off = (y * w as usize + x) * 3;
+                    let luma =
+                        0.299 * canvas[off] + 0.587 * canvas[off + 1] + 0.114 * canvas[off + 2];
+                    if luma < 170.0 {
+                        dark_px += 1;
+                        min_luma_255 = min_luma_255.min(luma);
+                    }
+                }
+            }
+            assert!(
+                dark_px > 200,
+                "seq={seq}: expected dense ink core, got {dark_px} px"
+            );
+            assert!(
+                min_luma_255 >= 52.0,
+                "seq={seq}: ink_multiply overlap must stay >= Luma 52, got {min_luma_255:.2}"
+            );
+        }
+    }
+}
+
+#[test]
+fn xieyi_rock_five_stage_tree_organic_and_wash_strokes_plan_cleanly() {
+    use crate::xieyi_planner::{
+        plan_wash_strokes, plan_xieyi_strokes, PlanWashStrokesRequest, PlanXieyiStrokesRequest,
+    };
+    // 1) 斧劈石具备完整 勾-皴-擦-染-点 5 层笔序，且轮廓 >= 7 采样点告别 M 形直折线框
+    let rock = plan_xieyi_strokes(&PlanXieyiStrokesRequest {
+        subject: "rock_fupi".into(),
+        bbox: Some([40.0, 40.0, 320.0, 260.0]),
+        style: None,
+        density: Some(1.0),
+        scale: Some(1.0),
+        ink_color: None,
+        layer_id: Some("ink".into()),
+        seed: Some(901),
+    });
+    for stage in ["gou", "cun", "ca", "ran", "dian"] {
+        assert!(
+            rock.strokes.iter().any(|s| s.stage == stage),
+            "rock_fupi should include stage {stage}"
+        );
+    }
+    let contour_pts = rock
+        .strokes
+        .iter()
+        .find(|s| s.role == "contour_left")
+        .and_then(|s| s.brush_stroke_args.get("points"))
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    assert!(
+        contour_pts >= 8,
+        "rock contour should have >= 8 fractal organic points, got {contour_pts}"
+    );
+
+    // 2) 树枝主干双边+干擦+节疤，且每根分枝 >= 6 采样点告别 3 点直木棍
+    let tree = plan_xieyi_strokes(&PlanXieyiStrokesRequest {
+        subject: "tree_branches".into(),
+        bbox: Some([40.0, 40.0, 320.0, 320.0]),
+        style: Some("lujiao".into()),
+        density: Some(1.0),
+        scale: Some(1.0),
+        ink_color: None,
+        layer_id: Some("ink".into()),
+        seed: Some(902),
+    });
+    assert!(tree.strokes.iter().any(|s| s.role == "trunk_bark"));
+    assert!(tree.strokes.iter().any(|s| s.role == "trunk_knot"));
+    let min_branch_pts = tree
+        .strokes
+        .iter()
+        .filter(|s| s.role == "branch" || s.role == "twig")
+        .filter_map(|s| {
+            s.brush_stroke_args
+                .get("points")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+        })
+        .min()
+        .unwrap_or(0);
+    assert!(
+        min_branch_pts >= 6,
+        "organic tree branches/twigs should have >= 6 points, got {min_branch_pts}"
+    );
+
+    // 3) 纯笔触大块面写意铺墨规划器（plan_wash_strokes）输出 100% brush_stroke（铺底 + 湿接 + 破墨）
+    let wash = plan_wash_strokes(&PlanWashStrokesRequest {
+        polygon: vec![
+            [80.0, 120.0],
+            [360.0, 100.0],
+            [400.0, 280.0],
+            [110.0, 300.0],
+        ],
+        bbox: None,
+        layer_id: Some("ink".into()),
+        ink_color: Some("#201D1A".into()),
+        ink_profile: Some("gradient_top_dark".into()),
+        axis_deg: None,
+        water_load: Some(0.70),
+        brush_size_px: Some(44.0),
+        seed: Some(903),
+    });
+    assert!(wash.total_strokes >= 5);
+    assert!(wash
+        .strokes
+        .iter()
+        .all(|s| s.brush_stroke_args.get("points").is_some()));
+    assert!(wash.strokes.iter().any(|s| s.role == "base_lay"));
+    assert!(wash.strokes.iter().any(|s| s.role == "bone_accent"));
+}
+
+#[test]
+fn preserve_stroke_width_compensates_flat_nib_aspect_ratio() {
+    let (w, h) = (200u32, 160u32);
+    let pts = line_points(30.0, 80.0, 170.0, 80.0, 0.85, 0.0, 0.0);
+    let mut w_raw = InkPhysicsWorld::new(301, w, h);
+    let mut w_comp = InkPhysicsWorld::new(301, w, h);
+
+    w_raw.apply_stroke(&InkStrokeRequest {
+        layer_id: "l",
+        atom_seq: 1,
+        brush_name: "maobi-langhao",
+        size_px: 20.0,
+        points: &pts,
+        nib_aspect_ratio: 0.40,
+        preserve_stroke_width: false,
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.90,
+        fallback_water: 0.25,
+        evolve_steps: 0,
+        ..Default::default()
+    });
+    w_comp.apply_stroke(&InkStrokeRequest {
+        layer_id: "l",
+        atom_seq: 1,
+        brush_name: "maobi-langhao",
+        size_px: 20.0,
+        points: &pts,
+        nib_aspect_ratio: 0.40,
+        preserve_stroke_width: true,
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.90,
+        fallback_water: 0.25,
+        evolve_steps: 0,
+        ..Default::default()
+    });
+
+    let rect = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: w as i32,
+        y1: h as i32,
+    };
+    let rgba_raw = w_raw
+        .layer("l")
+        .unwrap()
+        .render_rect_transparent_rgba(rect, w, h);
+    let rgba_comp = w_comp
+        .layer("l")
+        .unwrap()
+        .render_rect_transparent_rgba(rect, w, h);
+    let px_raw = rgba_raw.chunks_exact(4).filter(|p| p[3] > 32).count();
+    let px_comp = rgba_comp.chunks_exact(4).filter(|p| p[3] > 32).count();
+    assert!(
+        px_comp > px_raw,
+        "preserve_stroke_width=true should compensate flat nib width: comp={px_comp} vs raw={px_raw}"
+    );
+}
+
+#[test]
+fn preprocess_strips_edge_painting_intruder_and_recovers_faint_colophon() {
+    use crate::callig_fit::preprocess_calligraphy_plate;
+    // 1) 边缘画景干扰（左上角擦边大块马鬃）应被剔除，内部文字保留
+    let (w, h) = (160usize, 160usize);
+    let mut rgba = vec![0u8; w * h * 4];
+    for p in rgba.chunks_exact_mut(4) {
+        p[0] = 240;
+        p[1] = 232;
+        p[2] = 214;
+        p[3] = 255;
+    }
+    // 内部字画（中心区域 60..120 x 50..130）
+    for y in 65..115 {
+        for x in 78..88 {
+            let o = (y * w + x) * 4;
+            rgba[o] = 24;
+            rgba[o + 1] = 22;
+            rgba[o + 2] = 20;
+        }
+    }
+    for y in 84..94 {
+        for x in 60..112 {
+            let o = (y * w + x) * 4;
+            rgba[o] = 24;
+            rgba[o + 1] = 22;
+            rgba[o + 2] = 20;
+        }
+    }
+    // 左上角擦边浓墨画景（0..54 x 0..64）
+    for y in 0..64 {
+        for x in 0..54 {
+            let o = (y * w + x) * 4;
+            rgba[o] = 18;
+            rgba[o + 1] = 18;
+            rgba[o + 2] = 18;
+        }
+    }
+    let prep = preprocess_calligraphy_plate(&rgba, w as u32, h as u32);
+    let ink = &prep.ink_map;
+    let intruder_ink: f32 = (0..50)
+        .flat_map(|y| (0..46).map(move |x| ink[y * w + x]))
+        .sum();
+    let char_ink: f32 = (65..115)
+        .flat_map(|y| (78..88).map(move |x| ink[y * w + x]))
+        .sum();
+    assert!(
+        intruder_ink < 5.0,
+        "border painting blob should be stripped, got sum={intruder_ink:.1}"
+    );
+    assert!(
+        char_ink > 200.0,
+        "interior calligraphy stroke should stay intact, got sum={char_ink:.1}"
+    );
+
+    // 2) 极淡银灰古墨题款（ΔL ≈ 15）应触发自适应对比度拉伸而非全零
+    let mut faint = vec![0u8; w * h * 4];
+    for p in faint.chunks_exact_mut(4) {
+        p[0] = 236;
+        p[1] = 230;
+        p[2] = 216;
+        p[3] = 255;
+    }
+    for y in 50..110 {
+        for x in 76..84 {
+            let o = (y * w + x) * 4;
+            faint[o] = 220;
+            faint[o + 1] = 214;
+            faint[o + 2] = 202;
+        }
+    }
+    let prep_faint = preprocess_calligraphy_plate(&faint, w as u32, h as u32);
+    let recovered = prep_faint.ink_map.iter().filter(|&&v| v > 0.12).count();
+    assert!(
+        recovered >= 200,
+        "faint silver-gray colophon should recover strokes via adaptive contrast stretch, got {recovered} px"
+    );
+}

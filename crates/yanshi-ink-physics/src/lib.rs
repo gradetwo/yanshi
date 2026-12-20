@@ -85,6 +85,8 @@ pub struct InkStrokeRequest<'a> {
     pub crisp_tip_edge: f32,
     /// V4.4 需求 2：侧锋扁笔纵横比 `0.25..=1.0`（默认 `1.0`）。
     pub nib_aspect_ratio: f32,
+    /// 启用扁锋（`nib_aspect_ratio < 0.85`）时自动按纵横比补偿有效笔宽，并在急转折处向 0.85 平滑回弹。
+    pub preserve_stroke_width: bool,
     /// V4.4 需求 2：笔触级独立笔锋方位角（度）。
     pub nib_angle_deg: Option<f32>,
     /// V4.4 需求 3：湿墨同浓度融合上限 `0.0..=1.0`（默认 `0.0`）。
@@ -284,6 +286,7 @@ impl Default for InkStrokeRequest<'_> {
             ink_load_direction: InkLoadDirection::Auto,
             crisp_tip_edge: 0.0,
             nib_aspect_ratio: 1.0,
+            preserve_stroke_width: false,
             nib_angle_deg: None,
             wet_overlap_ceiling: 0.0,
             corner_pivot_flare: 0.0,
@@ -827,7 +830,15 @@ impl InkPhysicsWorld {
             });
 
         let raster_cfg = BristleRasterConfig {
-            profile: BristleProfile::for_brush(req.brush_name, req.size_px),
+            profile: BristleProfile::for_brush(
+                req.brush_name,
+                if req.preserve_stroke_width && req.nib_aspect_ratio < 0.85 {
+                    let ar = req.nib_aspect_ratio.clamp(0.25, 0.85);
+                    req.size_px * (1.0 / (0.60 + 0.40 * ar)).clamp(1.0, 1.40)
+                } else {
+                    req.size_px
+                },
+            ),
             pigment,
             paper: paper_spec,
             seed: stroke_seed,
@@ -842,6 +853,7 @@ impl InkPhysicsWorld {
             ink_load_direction: req.ink_load_direction,
             crisp_tip_edge: req.crisp_tip_edge,
             nib_aspect_ratio: req.nib_aspect_ratio,
+            preserve_stroke_width: req.preserve_stroke_width,
             nib_angle_deg: req.nib_angle_deg,
             corner_pivot_flare: req.corner_pivot_flare,
             spline_tension: req.spline_tension,
@@ -1080,7 +1092,15 @@ impl InkPhysicsWorld {
             });
 
         let raster_cfg = BristleRasterConfig {
-            profile: BristleProfile::for_brush(req.brush_name, req.size_px),
+            profile: BristleProfile::for_brush(
+                req.brush_name,
+                if req.preserve_stroke_width && req.nib_aspect_ratio < 0.85 {
+                    let ar = req.nib_aspect_ratio.clamp(0.25, 0.85);
+                    req.size_px * (1.0 / (0.60 + 0.40 * ar)).clamp(1.0, 1.40)
+                } else {
+                    req.size_px
+                },
+            ),
             pigment,
             paper: paper_spec,
             seed: stroke_seed,
@@ -1095,6 +1115,7 @@ impl InkPhysicsWorld {
             ink_load_direction: req.ink_load_direction,
             crisp_tip_edge: req.crisp_tip_edge,
             nib_aspect_ratio: req.nib_aspect_ratio,
+            preserve_stroke_width: req.preserve_stroke_width,
             nib_angle_deg: req.nib_angle_deg,
             corner_pivot_flare: req.corner_pivot_flare,
             spline_tension: req.spline_tension,
