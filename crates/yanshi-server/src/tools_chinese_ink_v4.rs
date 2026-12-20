@@ -2849,6 +2849,11 @@ pub(super) fn read_plan_calligraphy_strokes(
             .get("script_variant")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
+        harvested_radicals: args
+            .get("harvested_radicals")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default(),
     };
 
     let mut plan = plan_calligraphy_strokes(&req);
@@ -3305,6 +3310,11 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             .get("script_variant")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
+        harvested_radicals: args
+            .get("harvested_radicals")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default(),
     };
 
     let mut plan = plan_calligraphy_strokes(&req);

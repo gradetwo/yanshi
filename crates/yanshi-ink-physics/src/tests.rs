@@ -6372,6 +6372,7 @@ fn v70_hanzi_skeleton_full_db_and_master_dna_morphing() {
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     };
 
     let yanti_slow = plan_calligraphy_strokes(&mk_req("yanti", "kaishu", "slow_form"));
@@ -6503,6 +6504,7 @@ fn v71_ids_radical_morphing_cursive_seal_allographs_and_skeleton_preview() {
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     assert_eq!(cao.characters[0].topology_source, "cursive_allograph");
     assert_eq!(
@@ -6547,6 +6549,7 @@ fn v71_ids_radical_morphing_cursive_seal_allographs_and_skeleton_preview() {
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     assert_eq!(zhuan.characters[0].topology_source, "seal_allograph");
     assert_eq!(zhuan.characters[1].topology_source, "seal_reconstructed");
@@ -6613,6 +6616,7 @@ fn v72_blend_extract_self_correct_and_colophon_qiansi() {
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     assert_eq!(plan.total_chars, 4);
     assert_eq!(plan.colophon_characters.len(), 4);
@@ -6718,6 +6722,7 @@ fn v721_audit_fixes_and_perf_100_hanzi() {
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     assert_eq!(yong_plan.material.brush_name, "maobi-langhao");
     assert!((yong_plan.material.water_load - 0.30).abs() < 1e-4);
@@ -6789,6 +6794,7 @@ fn v721_audit_fixes_and_perf_100_hanzi() {
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     assert!(
         fan_plan.missing_chars.is_empty(),
@@ -6827,6 +6833,7 @@ fn v721_audit_fixes_and_perf_100_hanzi() {
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(p100.total_chars, text100.chars().count());
@@ -6904,6 +6911,7 @@ fn v73_14_masters_lishu_wave_qiansi_punctuation_and_fan_margin() {
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     let primary_heng = li_plan.characters[0]
         .strokes
@@ -6940,6 +6948,7 @@ fn v73_14_masters_lishu_wave_qiansi_punctuation_and_fan_margin() {
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     };
     let erwang_plan = plan_calligraphy_strokes(&mk_req("xingshu", "erwang"));
     assert!(
@@ -7053,6 +7062,7 @@ fn v74_18_masters_colophon_auto_xingshu_and_short_intra_qiansi() {
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     assert_eq!(seal_plan.characters[0].topology_source, "seal_allograph");
     assert!(
@@ -7093,6 +7103,7 @@ fn v74_18_masters_colophon_auto_xingshu_and_short_intra_qiansi() {
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     for ch in &xing.characters {
         let sz = ch.box_rect[2].max(ch.box_rect[3]);
@@ -7249,6 +7260,7 @@ fn v75_ink_floor_xingshu_topology_vrtl_snap_21_masters_and_fan_center() {
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     assert_eq!(xing.characters[0].topology_source, "xingshu_allograph");
     assert!(
@@ -7311,6 +7323,7 @@ fn v75_ink_floor_xingshu_topology_vrtl_snap_21_masters_and_fan_center() {
         enable_intra_char_qiansi: Some(false),
         dip_every_n_chars: Some(2),
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     for c in &boxed.characters {
         assert!(c.box_rect[0] >= 60.0 && c.box_rect[0] + c.box_rect[2] <= 360.0);
@@ -7389,6 +7402,7 @@ fn v75_ink_floor_xingshu_topology_vrtl_snap_21_masters_and_fan_center() {
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     let orig_y_mean: f32 = single.characters[0].strokes[0]
         .points
@@ -7508,6 +7522,7 @@ fn v751_smooth_dry_feibai_floor_restrained_qiansi_bold_qi_baishi_and_xingshu_all
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     for c in &erwang.characters {
         assert!(
@@ -7569,6 +7584,7 @@ fn v751_smooth_dry_feibai_floor_restrained_qiansi_bold_qi_baishi_and_xingshu_all
         enable_intra_char_qiansi: Some(false),
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     for c in &no_fuse.characters {
         assert_ne!(
@@ -7614,6 +7630,7 @@ fn v751_smooth_dry_feibai_floor_restrained_qiansi_bold_qi_baishi_and_xingshu_all
         enable_intra_char_qiansi: Some(true),
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     let mut bridge_pts_checked = 0usize;
     for c in &with_fuse.characters {
@@ -7664,6 +7681,7 @@ fn v751_smooth_dry_feibai_floor_restrained_qiansi_bold_qi_baishi_and_xingshu_all
         enable_intra_char_qiansi: Some(false),
         dip_every_n_chars: Some(2),
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     for (idx, c) in dip2.characters.iter().enumerate() {
         assert_eq!(c.dip_before, idx % 2 == 0);
@@ -7710,6 +7728,7 @@ fn v80_calligraphy_aesthetics_and_realism_forensics() {
         enable_intra_char_qiansi: Some(false),
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     assert_eq!(rep.characters.len(), 4);
     let sig = |c: &crate::hanzi_skeleton::PlannedHanziChar| -> Vec<(i32, i32)> {
@@ -7757,6 +7776,7 @@ fn v80_calligraphy_aesthetics_and_realism_forensics() {
         enable_intra_char_qiansi: Some(false),
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     let mut dian_ok = 0usize;
     let mut na_ok = 0usize;
@@ -7814,6 +7834,7 @@ fn v80_calligraphy_aesthetics_and_realism_forensics() {
         enable_intra_char_qiansi: None,
         dip_every_n_chars: None,
         script_variant: None,
+        harvested_radicals: Vec::new(),
     });
     let mut streak = 0usize;
     for ch in &poem.characters {
@@ -8125,6 +8146,7 @@ fn v100_cfl_smooth_wet_ink_auto_column_wrap_and_sculpted_dian() {
             enable_intra_char_qiansi: Some(true),
             dip_every_n_chars: None,
             script_variant: None,
+            harvested_radicals: Vec::new(),
         });
     let max_col = plan.characters.iter().map(|c| c.col).max().unwrap_or(0);
     assert!(
@@ -8186,6 +8208,7 @@ fn v100_cfl_smooth_wet_ink_auto_column_wrap_and_sculpted_dian() {
             enable_intra_char_qiansi: Some(false),
             dip_every_n_chars: None,
             script_variant: None,
+            harvested_radicals: Vec::new(),
         });
     let mut dian_checked = 0usize;
     for ch in &kai.characters {
@@ -9059,6 +9082,7 @@ fn v12_2_scroll_rhythm_gap_cap_and_curved_gossamer_qiansi() {
         dip_every_n_chars: None,
         script_variant: None,
         material_override: None,
+        harvested_radicals: Vec::new(),
     };
     let plan = crate::hanzi_skeleton::plan_calligraphy_strokes(&req);
     assert_eq!(plan.characters.len(), 12);
@@ -9135,6 +9159,7 @@ fn v12_3_sushi_flavor_density_balance_and_group_boundary_qiansi() {
         dip_every_n_chars: None,
         script_variant: None,
         material_override: None,
+        harvested_radicals: Vec::new(),
     };
     let plan = crate::hanzi_skeleton::plan_calligraphy_strokes(&req);
     assert_eq!(plan.characters.len(), 2);
@@ -9181,6 +9206,7 @@ fn v12_4_multi_vertical_restraint_four_dots_wave_repeated_stem_and_target_box() 
         script_variant: None,
         include_airborne: false,
         material_override: None,
+        harvested_radicals: Vec::new(),
     };
     let plan = crate::hanzi_skeleton::plan_calligraphy_strokes(&req);
     assert_eq!(plan.characters.len(), 4);
@@ -9268,6 +9294,7 @@ fn v12_5_water_zouzhidi_radicals_corner_shoulder_and_optical_vertical_pack() {
         script_variant: None,
         include_airborne: false,
         material_override: None,
+        harvested_radicals: Vec::new(),
     };
     let plan_rad = crate::hanzi_skeleton::plan_calligraphy_strokes(&req_rad);
     assert_eq!(plan_rad.characters.len(), 2);
@@ -9313,6 +9340,7 @@ fn v12_5_water_zouzhidi_radicals_corner_shoulder_and_optical_vertical_pack() {
         script_variant: None,
         include_airborne: false,
         material_override: None,
+        harvested_radicals: Vec::new(),
     };
     let plan_v = crate::hanzi_skeleton::plan_calligraphy_strokes(&req_v);
     assert_eq!(plan_v.characters.len(), 7);
@@ -9375,6 +9403,7 @@ fn v12_6_curved_zhe_caoquan_yan_bu_shuang_fei_and_pigment_chroma() {
         script_variant: None,
         include_airborne: false,
         material_override: None,
+        harvested_radicals: Vec::new(),
     };
     let plan = plan_calligraphy_strokes(&req);
     assert_eq!(plan.characters.len(), 5);
@@ -9452,6 +9481,7 @@ fn v12_7_proportional_column_pack_no_bottom_collision_and_wide_side_grad_fillet(
         script_variant: None,
         include_airborne: false,
         material_override: None,
+        harvested_radicals: Vec::new(),
     };
     let plan = plan_calligraphy_strokes(&req);
     assert_eq!(plan.characters.len(), 20);
@@ -9552,6 +9582,7 @@ fn dense_char_breathing_zigzag_restraint_and_blank_pixel_composite_parity() {
         script_variant: None,
         include_airborne: false,
         material_override: None,
+        harvested_radicals: Vec::new(),
     };
     let plan = plan_calligraphy_strokes(&req);
     assert_eq!(plan.characters.len(), 4);
@@ -9976,6 +10007,7 @@ fn ink_fluid_blot_settling_staining_water_cap_and_calligraphy_taxonomy() {
             script_variant: None,
             include_airborne: airborne,
             material_override: None,
+            harvested_radicals: Vec::new(),
         }
     };
     let kai = plan_calligraphy_strokes(&make_req("kaishu", "yanti", false, Some(false)));

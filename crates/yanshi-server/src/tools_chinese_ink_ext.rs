@@ -1700,6 +1700,7 @@ pub(super) fn write_stamp_seal(ctx: &mut ToolContext<'_>, args: &Value) -> Resul
                 dip_every_n_chars: None,
                 script_variant: None,
                 material_override: None,
+                harvested_radicals: Vec::new(),
             };
             let plan = yanshi_ink_physics::hanzi_skeleton::plan_calligraphy_strokes(&req);
             if let Some(pchar) = plan.characters.first() {

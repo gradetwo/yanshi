@@ -625,6 +625,11 @@ impl WasmInkWorld {
                 .get("script_variant")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned),
+            harvested_radicals: v
+                .get("harvested_radicals")
+                .cloned()
+                .and_then(|val| serde_json::from_value(val).ok())
+                .unwrap_or_default(),
         };
         let plan = plan_calligraphy_strokes(&req);
         let mut out = json!({

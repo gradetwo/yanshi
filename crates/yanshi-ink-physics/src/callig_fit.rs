@@ -13,10 +13,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::bristle3d::{CornerStyle, EdgeMode, EntryStyle, ExitStyle, TipSide};
+pub use crate::hanzi_skeleton::HarvestedRadicalPrototype;
 use crate::hanzi_skeleton::{
-    plan_calligraphy_strokes, resolve_master_style_dna, snap_plan_to_ink_ridge, ConnectionStyle,
-    MasterStyleDNA, MaterialRig, PlanCalligraphyStrokesRequest, PlannedStroke, PlannedStrokePoint,
-    StrokeKind,
+    lookup_hanzi_record, plan_calligraphy_strokes, resolve_master_style_dna,
+    snap_plan_to_ink_ridge, ConnectionStyle, MasterStyleDNA, MaterialRig,
+    PlanCalligraphyStrokesRequest, PlannedStroke, PlannedStrokePoint, StrokeKind, StructureKind,
 };
 use crate::tile_field::PixelRect;
 use crate::xuan_substrate::XuanPaperKind;
@@ -186,6 +187,9 @@ pub struct FitPlateResult {
     /// 拟合反推的侧锋倾倒笔画占比（0.0..1.0）
     #[serde(default)]
     pub side_brush_ratio: f32,
+    /// 从高置信度拟合字中自动收割的子字偏旁原型库（可直接传入 `PlanCalligraphyStrokesRequest::harvested_radicals`）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harvested_radicals: Vec<HarvestedRadicalPrototype>,
     pub characters: Vec<FittedCharResult>,
 }
 
@@ -6740,6 +6744,7 @@ pub fn fit_calligraphy_plate(
             fitted_nib_angle_deg: None,
             fitted_nib_ar: None,
             side_brush_ratio: 0.0,
+            harvested_radicals: Vec::new(),
             characters: Vec::new(),
         };
     }
@@ -7835,6 +7840,7 @@ pub fn fit_calligraphy_plate(
         .sum::<f32>()
         / n_f;
     let total_inner_iterations = fitted_chars.iter().map(|c| c.iterations).sum();
+    let harvested_radicals = harvest_radical_prototypes(&fitted_chars);
 
     FitPlateResult {
         text: text.to_string(),
@@ -7856,8 +7862,145 @@ pub fn fit_calligraphy_plate(
         fitted_nib_angle_deg,
         fitted_nib_ar,
         side_brush_ratio,
+        harvested_radicals,
         characters: fitted_chars,
     }
+}
+
+/// 从高置信度拟合单字（`topology_source == "skeleton_prior"` 且 `soft_iou >= 0.72`）中
+/// 按 `component_slot < 3` 分组收割子字偏旁/部件原型，按 `(slot, structure_kind, stroke_kinds)` 去重择优。
+pub fn harvest_radical_prototypes(
+    fitted_chars: &[FittedCharResult],
+) -> Vec<HarvestedRadicalPrototype> {
+    let mut best_by_key: Vec<HarvestedRadicalPrototype> = Vec::new();
+
+    for fc in fitted_chars {
+        if fc.topology_source != "skeleton_prior" || fc.final_metrics.soft_iou < 0.72 {
+            continue;
+        }
+        let mut cx0 = f32::INFINITY;
+        let mut cx1 = f32::NEG_INFINITY;
+        for st in &fc.strokes {
+            for pt in &st.points {
+                cx0 = cx0.min(pt.x);
+                cx1 = cx1.max(pt.x);
+            }
+        }
+        let char_w = (cx1 - cx0).max(1.0);
+        let Some(ch) = fc.ch.chars().next() else {
+            continue;
+        };
+        let structure_kind = lookup_hanzi_record(ch)
+            .map(|r| r.structure_kind)
+            .unwrap_or(StructureKind::Atomic);
+
+        for slot in 0u8..3u8 {
+            let group: Vec<&PlannedStroke> = fc
+                .strokes
+                .iter()
+                .filter(|st| st.component_slot == slot && st.points.len() >= 2)
+                .collect();
+            if group.len() < 2 {
+                continue;
+            }
+            let mut rx0 = f32::INFINITY;
+            let mut ry0 = f32::INFINITY;
+            let mut rx1 = f32::NEG_INFINITY;
+            let mut ry1 = f32::NEG_INFINITY;
+            for st in &group {
+                for pt in &st.points {
+                    rx0 = rx0.min(pt.x);
+                    ry0 = ry0.min(pt.y);
+                    rx1 = rx1.max(pt.x);
+                    ry1 = ry1.max(pt.y);
+                }
+            }
+            let rw = rx1 - rx0;
+            let rh = ry1 - ry0;
+            if rw < 4.0 || rh < 4.0 {
+                continue;
+            }
+
+            let mut stroke_kinds = Vec::with_capacity(group.len());
+            let mut strokes_norm = Vec::with_capacity(group.len());
+            let mut entry_styles = Vec::with_capacity(group.len());
+            let mut exit_styles = Vec::with_capacity(group.len());
+            let mut tilt_sum = 0.0f32;
+            let mut tilt_cnt = 0usize;
+
+            for st in &group {
+                stroke_kinds.push(st.kind);
+                entry_styles.push(st.entry_style.clone());
+                exit_styles.push(st.exit_style.clone());
+
+                if st.kind == StrokeKind::Heng {
+                    let p0 = &st.points[0];
+                    let p1 = &st.points[st.points.len() - 1];
+                    let dx = p1.x - p0.x;
+                    let dy = p1.y - p0.y;
+                    if dx.abs() > 2.0 {
+                        let deg = (-dy).atan2(dx.abs()).to_degrees().clamp(-25.0, 25.0);
+                        tilt_sum += deg;
+                        tilt_cnt += 1;
+                    }
+                }
+
+                // 均匀下采样至最多 9 点并归一化到部件局部包围盒 [0, 1] x [0, 1]
+                let n_src = st.points.len();
+                let n_out = n_src.min(9);
+                let mut norm_pts = Vec::with_capacity(n_out);
+                for k in 0..n_out {
+                    let idx = if n_out <= 1 {
+                        0
+                    } else {
+                        ((k * (n_src - 1)) + (n_out - 1) / 2) / (n_out - 1)
+                    };
+                    let pt = &st.points[idx.min(n_src - 1)];
+                    norm_pts.push([
+                        ((pt.x - rx0) / rw).clamp(0.0, 1.0),
+                        ((pt.y - ry0) / rh).clamp(0.0, 1.0),
+                    ]);
+                }
+                strokes_norm.push(norm_pts);
+            }
+
+            let proto = HarvestedRadicalPrototype {
+                source_char: ch,
+                component_slot: slot,
+                structure_kind,
+                stroke_kinds,
+                strokes_norm,
+                entry_styles,
+                exit_styles,
+                mean_heng_tilt_deg: if tilt_cnt > 0 {
+                    ((tilt_sum / tilt_cnt as f32) * 100.0).round() / 100.0
+                } else {
+                    0.0
+                },
+                width_ratio: ((rw / char_w).clamp(0.10, 1.0) * 1000.0).round() / 1000.0,
+                source_iou: (fc.final_metrics.soft_iou * 10000.0).round() / 10000.0,
+            };
+
+            if let Some(existing) = best_by_key.iter_mut().find(|e| {
+                e.component_slot == proto.component_slot
+                    && e.structure_kind == proto.structure_kind
+                    && e.stroke_kinds == proto.stroke_kinds
+            }) {
+                if proto.source_iou > existing.source_iou {
+                    *existing = proto;
+                }
+            } else {
+                best_by_key.push(proto);
+            }
+        }
+    }
+
+    best_by_key.sort_by(|a, b| {
+        a.component_slot
+            .cmp(&b.component_slot)
+            .then_with(|| a.source_char.cmp(&b.source_char))
+    });
+    best_by_key
 }
 
 /// 生成四列视觉对比图 RGBA（每行一个字：`[真迹原图 | 骨架热启动 | 迭代拟合结果 | 像素误差热力图]`）。
@@ -8514,6 +8657,235 @@ mod broken_bridge_tests {
         assert!(
             capped < 12.5,
             "outlier bloated stroke width should be harmonized down, got {capped:.2}"
+        );
+    }
+
+    #[test]
+    fn context_restraint_and_box_sculpting_rules_work() {
+        let plan_one = |ch: &str, script: &str| {
+            plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+                text: ch.into(),
+                script: script.into(),
+                canvas_w: 128.0,
+                canvas_h: 128.0,
+                layout_mode: Some("single_char".into()),
+                char_size_px: Some(96.0),
+                ..Default::default()
+            })
+            .characters
+            .into_iter()
+            .next()
+            .unwrap()
+        };
+
+        // 1) 盖捺克制（金/合人字头捺画不滥用燕尾） vs 主捺保留（太/大）
+        for ch in ["金", "合"] {
+            let c = plan_one(ch, "lishu");
+            let na_strokes: Vec<_> = c
+                .strokes
+                .iter()
+                .filter(|s| s.kind == StrokeKind::Na)
+                .collect();
+            assert!(!na_strokes.is_empty(), "{ch} should contain Na stroke");
+            for st in na_strokes {
+                assert_ne!(
+                    st.exit_style, "yanwei",
+                    "roof-Na in {ch} should suppress yanwei exit"
+                );
+            }
+        }
+        // 主捺字（人/之/大/太）在隶书中保留主笔雁尾（不因盖捺克制被误伤）
+        let ren = plan_one("人", "lishu");
+        assert!(
+            ren.strokes
+                .iter()
+                .any(|s| s.kind == StrokeKind::Na && s.exit_style == "yanwei"),
+            "hero Na in 人 should preserve yanwei exit in lishu: {:?}",
+            ren.strokes
+                .iter()
+                .map(|s| (s.kind, s.is_primary, &s.exit_style))
+                .collect::<Vec<_>>()
+        );
+        // 金的底主横在隶书中保留唯一雁尾（雁不双飞），同时顶部盖捺被克制
+        let jin = plan_one("金", "lishu");
+        assert!(
+            jin.strokes
+                .iter()
+                .any(|s| s.kind == StrokeKind::Heng && s.exit_style == "yanwei"),
+            "primary bottom Heng in 金 should preserve yanwei exit in lishu"
+        );
+
+        // 2) 悬钩上横与框内横克制（可/日不出现蚕头鼓包或燕尾）
+        for ch in ["可", "日"] {
+            let c = plan_one(ch, "lishu");
+            let hengs: Vec<_> = c
+                .strokes
+                .iter()
+                .filter(|s| s.kind == StrokeKind::Heng)
+                .collect();
+            assert!(!hengs.is_empty());
+            for st in hengs {
+                assert_ne!(
+                    st.entry_style, "cantou",
+                    "restrained Heng in {ch} should suppress cantou entry"
+                );
+                assert_ne!(
+                    st.exit_style, "yanwei",
+                    "restrained Heng in {ch} should suppress yanwei exit"
+                );
+            }
+        }
+
+        // 3) 瘦长方框字（白/日）高宽比校准与右折壁倒梯形内收
+        for ch in ["白", "日"] {
+            let c = plan_one(ch, "kaishu");
+            let mut x0 = f32::INFINITY;
+            let mut x1 = f32::NEG_INFINITY;
+            let mut y0 = f32::INFINITY;
+            let mut y1 = f32::NEG_INFINITY;
+            for st in &c.strokes {
+                for pt in &st.points {
+                    x0 = x0.min(pt.x);
+                    x1 = x1.max(pt.x);
+                    y0 = y0.min(pt.y);
+                    y1 = y1.max(pt.y);
+                }
+            }
+            let ratio = (x1 - x0) / (y1 - y0).max(1.0);
+            assert!(
+                ratio < 0.80,
+                "narrow box char {ch} should stay slender in kaishu, got w/h={ratio:.3}"
+            );
+        }
+    }
+
+    #[test]
+    fn harvest_and_transfer_sub_character_radicals_to_unseen_chars() {
+        // 构造合成高置信度拟合字「明」（slot 0 = 日，slot 1 = 月），修改左旁日呈显著右上斜势，验证收割与向未见字「晴」迁移
+        let mut ming = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+            text: "明".into(),
+            script: "kaishu".into(),
+            canvas_w: 128.0,
+            canvas_h: 128.0,
+            layout_mode: Some("single_char".into()),
+            char_size_px: Some(92.0),
+            ..Default::default()
+        })
+        .characters
+        .into_iter()
+        .next()
+        .unwrap();
+
+        // 给左旁（slot 0 = 日）赋予鲜明真迹特征（向上偏移 + 自定义起收笔势）
+        for st in &mut ming.strokes {
+            if st.component_slot == 0 {
+                st.entry_style = "lufeng".into();
+                st.exit_style = "chufeng".into();
+                for pt in &mut st.points {
+                    // 在局部包围盒内拉出独特左低右高弧势
+                    pt.y -= (pt.x - 30.0) * 0.25;
+                }
+            }
+        }
+
+        let fc = FittedCharResult {
+            ch: "明".into(),
+            topology_source: "skeleton_prior".into(),
+            crop_box: CharCropBox {
+                x: 16,
+                y: 16,
+                w: 96,
+                h: 96,
+                col: 0,
+                row: 0,
+            },
+            target_stats: InkImageStats {
+                coverage_ratio: 0.25,
+                mean_ink: 0.65,
+                halo_to_core_ratio: 0.15,
+                feibai_ratio: 0.02,
+            },
+            warm_start_metrics: FitLossMetrics {
+                soft_iou: 0.80,
+                ..Default::default()
+            },
+            post_material_metrics: FitLossMetrics {
+                soft_iou: 0.82,
+                ..Default::default()
+            },
+            final_metrics: FitLossMetrics {
+                soft_iou: 0.89,
+                ..Default::default()
+            },
+            iterations: 10,
+            strokes: ming.strokes,
+            target_work_ink: Vec::new(),
+            warm_work_ink: Vec::new(),
+            final_work_ink: Vec::new(),
+        };
+
+        let harvested = harvest_radical_prototypes(&[fc]);
+        assert!(
+            harvested
+                .iter()
+                .any(|p| p.source_char == '明' && p.component_slot == 0),
+            "should harvest left radical (slot 0) from high-IoU fitted 明, got {harvested:?}"
+        );
+
+        let base_qing = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+            text: "晴".into(),
+            script: "kaishu".into(),
+            canvas_w: 128.0,
+            canvas_h: 128.0,
+            layout_mode: Some("single_char".into()),
+            char_size_px: Some(92.0),
+            ..Default::default()
+        })
+        .characters
+        .into_iter()
+        .next()
+        .unwrap();
+
+        let transferred_qing = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+            text: "晴".into(),
+            script: "kaishu".into(),
+            canvas_w: 128.0,
+            canvas_h: 128.0,
+            layout_mode: Some("single_char".into()),
+            char_size_px: Some(92.0),
+            harvested_radicals: harvested,
+            ..Default::default()
+        })
+        .characters
+        .into_iter()
+        .next()
+        .unwrap();
+
+        // 验证未见字「晴」的左旁（slot 0 = 日）几何确实发生迁移且继承起笔风格
+        let mut max_delta = 0.0f32;
+        let mut inherited_lufeng = false;
+        for (a, b) in base_qing
+            .strokes
+            .iter()
+            .zip(transferred_qing.strokes.iter())
+        {
+            if a.component_slot == 0 {
+                if b.entry_style == "lufeng" {
+                    inherited_lufeng = true;
+                }
+                for (pa, pb) in a.points.iter().zip(b.points.iter()) {
+                    let d = ((pa.x - pb.x).powi(2) + (pa.y - pb.y).powi(2)).sqrt();
+                    max_delta = max_delta.max(d);
+                }
+            }
+        }
+        assert!(
+            max_delta > 0.8,
+            "unseen char 晴 left radical should shift toward harvested 明 prototype, max_delta={max_delta:.3}"
+        );
+        assert!(
+            inherited_lufeng,
+            "unseen char 晴 left radical should inherit harvested lufeng entry style"
         );
     }
 }

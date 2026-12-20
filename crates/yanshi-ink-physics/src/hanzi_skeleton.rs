@@ -2267,6 +2267,36 @@ pub struct PlannedHanziChar {
     pub inter_char_qiansi: Vec<PlannedStrokePoint>,
 }
 
+/// 从高置信度碑帖拟合单字中收割的子字偏旁/部件原型（用于未见新字跨字迁移真迹笔势与局部结字）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HarvestedRadicalPrototype {
+    /// 来源汉字（如 `'河'`、`'明'`）
+    pub source_char: char,
+    /// 部件在原字中的 IDS 槽位（0=左/上/外, 1=右/下/内, 2=中/第三部）
+    pub component_slot: u8,
+    /// 原字的间架结构分类（用于优先匹配同构汉字）
+    pub structure_kind: StructureKind,
+    /// 该部件内按笔顺排列的笔画类型签名
+    pub stroke_kinds: Vec<StrokeKind>,
+    /// 归一化到该部件局部包围盒 `[0, 1] x [0, 1]` 的中心线折线
+    pub strokes_norm: Vec<Vec<[f32; 2]>>,
+    /// 该部件各笔画的起笔风格
+    #[serde(default)]
+    pub entry_styles: Vec<String>,
+    /// 该部件各笔画的收笔风格
+    #[serde(default)]
+    pub exit_styles: Vec<String>,
+    /// 该部件横画的平均扛肩倾角（度，正值为右上扬）
+    #[serde(default)]
+    pub mean_heng_tilt_deg: f32,
+    /// 该部件在原字中的水平宽度占比
+    #[serde(default)]
+    pub width_ratio: f32,
+    /// 来源单字拟合的 Soft IoU（用于多候选择优）
+    #[serde(default)]
+    pub source_iou: f32,
+}
+
 /// 书法 3D 骨架规划请求。
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 pub struct PlanCalligraphyStrokesRequest {
@@ -2338,6 +2368,9 @@ pub struct PlanCalligraphyStrokesRequest {
     /// 繁简一致性锁：`auto`（默认，繁体字自动保正体不混简）| `traditional`（强制正体繁体）| `simplified`（统一简体）
     #[serde(default)]
     pub script_variant: Option<String>,
+    /// 从碑帖拟合中收割的子字偏旁原型（未见新字命中同槽位与笔顺签名时自动迁移真迹部件形态与起收笔势）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harvested_radicals: Vec<HarvestedRadicalPrototype>,
 }
 
 fn default_script() -> String {
@@ -2475,7 +2508,294 @@ fn component_bbox(strokes: &[Vec<[f32; 2]>], comp_slots: &[u8], slot: u8) -> Opt
     }
 }
 
+/// 识别上部「人字头/禾字头盖捺」（如金/合/全/今/令/香/食/含/余）：
+/// 处于字框上半部且下方托举其他部件，应以利落斜盖收束，禁止滥用平拖燕尾或过度下沉捺腹。
+fn is_roof_na(
+    strokes: &[Vec<[f32; 2]>],
+    kinds: &[StrokeKind],
+    comp_slots: &[u8],
+    si: usize,
+) -> bool {
+    if kinds.get(si).copied() != Some(StrokeKind::Na) {
+        return false;
+    }
+    let Some(st) = strokes.get(si) else {
+        return false;
+    };
+    if st.len() < 2 {
+        return false;
+    }
+    let mut na_x0 = f32::INFINITY;
+    let mut na_x1 = f32::NEG_INFINITY;
+    let mut na_y0 = f32::INFINITY;
+    let mut na_y1 = f32::NEG_INFINITY;
+    for p in st {
+        na_x0 = na_x0.min(p[0]);
+        na_x1 = na_x1.max(p[0]);
+        na_y0 = na_y0.min(p[1]);
+        na_y1 = na_y1.max(p[1]);
+    }
+    // 顶部人字头/盖头起笔高、收笔位于中上部（区别于「春」的中部宽大主捺及「大/太/天/人/家」的下伸主捺）
+    if na_y0 >= 0.28 || na_y1 > 0.60 {
+        return false;
+    }
+    let my_slot = comp_slots.get(si).copied().unwrap_or(255);
+    let mut lower_cnt = 0usize;
+    let mut lower_diff_slot = false;
+    for (sj, other) in strokes.iter().enumerate() {
+        if sj == si || other.is_empty() {
+            continue;
+        }
+        let mut ox0 = f32::INFINITY;
+        let mut ox1 = f32::NEG_INFINITY;
+        let mut oy_max = f32::NEG_INFINITY;
+        let mut oy_sum = 0.0f32;
+        for p in other {
+            ox0 = ox0.min(p[0]);
+            ox1 = ox1.max(p[0]);
+            oy_max = oy_max.max(p[1]);
+            oy_sum += p[1];
+        }
+        let ocy = oy_sum / other.len() as f32;
+        let horiz_overlap = ox1 >= na_x0 - 0.30 && ox0 <= na_x1 + 0.12;
+        if horiz_overlap && ocy > na_y1 - 0.04 && oy_max > na_y1 + 0.14 {
+            lower_cnt += 1;
+            if my_slot == 0 && comp_slots.get(sj).copied().unwrap_or(255) != 0 {
+                lower_diff_slot = true;
+            }
+        }
+    }
+    lower_cnt >= 2 || (lower_cnt >= 1 && lower_diff_slot)
+}
+
+/// 识别需退让克制的横画：
+/// 1) 框内横（日/白/目/自/明/月/田/口内部或底封横）：两侧受左右竖壁约束，防蚕头燕尾鼓包堵白；
+/// 2) 悬钩上横（可/河/柯/何等顶横下方右侧紧接悬垂竖钩）：收束钝头防与下方竖钩起笔撞墨。
+fn is_restrained_heng(strokes: &[Vec<[f32; 2]>], kinds: &[StrokeKind], si: usize) -> bool {
+    if kinds.get(si).copied() != Some(StrokeKind::Heng) {
+        return false;
+    }
+    let Some(st) = strokes.get(si) else {
+        return false;
+    };
+    if st.len() < 2 {
+        return false;
+    }
+    let mut hx0 = f32::INFINITY;
+    let mut hx1 = f32::NEG_INFINITY;
+    let mut hy_sum = 0.0f32;
+    for p in st {
+        hx0 = hx0.min(p[0]);
+        hx1 = hx1.max(p[0]);
+        hy_sum += p[1];
+    }
+    let hy = hy_sum / st.len() as f32;
+    let hlen = (hx1 - hx0).max(0.01);
+
+    let mut has_left_wall = false;
+    let mut has_right_wall = false;
+    let mut wall_top_y = f32::INFINITY;
+    let mut has_hanging_hook_below = false;
+
+    for (sj, other) in strokes.iter().enumerate() {
+        if sj == si || other.len() < 2 {
+            continue;
+        }
+        let Some(&okind) = kinds.get(sj) else {
+            continue;
+        };
+        let mut ox0 = f32::INFINITY;
+        let mut ox1 = f32::NEG_INFINITY;
+        let mut oy0 = f32::INFINITY;
+        let mut oy1 = f32::NEG_INFINITY;
+        for p in other {
+            ox0 = ox0.min(p[0]);
+            ox1 = ox1.max(p[0]);
+            oy0 = oy0.min(p[1]);
+            oy1 = oy1.max(p[1]);
+        }
+        let ody = oy1 - oy0;
+
+        // 1) 左右竖壁判定（框内横）
+        if ody > 0.20 && hy >= oy0 - 0.05 && hy <= oy1 + 0.05 {
+            if matches!(okind, StrokeKind::Shu | StrokeKind::Pie) {
+                let mean_x = other.iter().map(|p| p[0]).sum::<f32>() / other.len() as f32;
+                if mean_x <= hx0 + 0.08 && mean_x >= hx0 - 0.14 {
+                    has_left_wall = true;
+                    wall_top_y = wall_top_y.min(oy0);
+                }
+                if mean_x >= hx1 - 0.08 && mean_x <= hx1 + 0.14 {
+                    has_right_wall = true;
+                    wall_top_y = wall_top_y.min(oy0);
+                }
+            } else if matches!(okind, StrokeKind::Zhe | StrokeKind::Gou) {
+                // 横折/横折钩的右侧下垂竖壁
+                if ox1 >= hx1 - 0.08 && ox1 <= hx1 + 0.14 && ox0 <= hx0 + 0.12 {
+                    has_right_wall = true;
+                    wall_top_y = wall_top_y.min(oy0);
+                }
+            }
+        }
+
+        // 2) 悬钩上横判定（可/河/柯/何：横画右半下方紧接悬垂竖钩）
+        if matches!(okind, StrokeKind::Gou | StrokeKind::Shu) && ody >= 0.36 {
+            let p0 = other[0];
+            let p_end = other[other.len() - 1];
+            let starts_under_right_half = p0[0] >= hx0 + hlen * 0.42
+                && p0[0] <= hx1 + 0.07
+                && p0[1] >= hy - 0.07
+                && p0[1] <= hy + 0.15;
+            let drops_far_below = oy1 >= hy + 0.36 && (p_end[1] - p0[1]) >= 0.30;
+            // 排除纯中轴「十/干/土」：要求竖钩起笔偏右（>= 横画中点以右）且为钩画，或竖画起笔位于横画下方不穿透上方
+            let is_hook_or_hanging =
+                okind == StrokeKind::Gou || (p0[1] >= hy - 0.03 && p0[0] >= hx0 + hlen * 0.56);
+            if starts_under_right_half && drops_far_below && is_hook_or_hanging {
+                has_hanging_hook_below = true;
+            }
+        }
+    }
+
+    let is_inner_box = has_left_wall && has_right_wall && hy > wall_top_y + 0.07;
+    is_inner_box || has_hanging_hook_below
+}
+
+/// 按固定点数对 2D 折线做弧长均匀重采样。
+fn resample_polyline_n_2d(pts: &[[f32; 2]], n: usize) -> Vec<[f32; 2]> {
+    if pts.len() <= 1 || n <= 1 {
+        return pts.to_vec();
+    }
+    let mut cum = Vec::with_capacity(pts.len());
+    cum.push(0.0f32);
+    let mut total = 0.0f32;
+    for i in 1..pts.len() {
+        let dx = pts[i][0] - pts[i - 1][0];
+        let dy = pts[i][1] - pts[i - 1][1];
+        total += (dx * dx + dy * dy).sqrt();
+        cum.push(total);
+    }
+    if total <= 1e-5 {
+        return vec![pts[0]; n];
+    }
+    let mut out = Vec::with_capacity(n);
+    let mut seg = 0usize;
+    for k in 0..n {
+        let target = total * (k as f32 / (n - 1) as f32);
+        while seg + 1 < cum.len() - 1 && cum[seg + 1] < target {
+            seg += 1;
+        }
+        let d0 = cum[seg];
+        let d1 = cum[seg + 1];
+        let t = if (d1 - d0) > 1e-6 {
+            ((target - d0) / (d1 - d0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let a = pts[seg];
+        let b = pts[seg + 1];
+        out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
+    out
+}
+
+/// 将碑帖拟合收割的子字偏旁原型迁移到当前未见新字的同槽位、同笔顺签名部件中。
+/// 返回每条笔画可选的 `(entry_style_override, exit_style_override)`。
+fn apply_harvested_radicals(
+    morphed: &mut [Vec<[f32; 2]>],
+    comp_slots: &[u8],
+    structure_kind: StructureKind,
+    kinds: &[StrokeKind],
+    prototypes: &[HarvestedRadicalPrototype],
+) -> Vec<(Option<String>, Option<String>)> {
+    let mut style_overrides: Vec<(Option<String>, Option<String>)> =
+        vec![(None, None); morphed.len()];
+    if prototypes.is_empty() || morphed.len() < 2 {
+        return style_overrides;
+    }
+
+    for slot in 0u8..3u8 {
+        let slot_indices: Vec<usize> = (0..morphed.len())
+            .filter(|&si| comp_slots.get(si).copied().unwrap_or(255) == slot)
+            .collect();
+        if slot_indices.len() < 2 {
+            continue;
+        }
+        let target_kinds: Vec<StrokeKind> = slot_indices.iter().map(|&si| kinds[si]).collect();
+
+        // 优先匹配同槽位 + 同结构 + 同笔顺签名，次选同槽位 + 同笔顺签名，按来源 IoU 择优
+        let best_proto = prototypes
+            .iter()
+            .filter(|p| {
+                p.component_slot == slot
+                    && p.stroke_kinds == target_kinds
+                    && p.strokes_norm.len() == slot_indices.len()
+            })
+            .max_by(|a, b| {
+                let a_same = a.structure_kind == structure_kind;
+                let b_same = b.structure_kind == structure_kind;
+                a_same
+                    .cmp(&b_same)
+                    .then_with(|| a.source_iou.total_cmp(&b.source_iou))
+            });
+
+        let Some(proto) = best_proto else {
+            continue;
+        };
+
+        let Some([tx0, ty0, tx1, ty1]) = component_bbox(morphed, comp_slots, slot) else {
+            continue;
+        };
+        let tw = (tx1 - tx0).max(0.04);
+        let th = (ty1 - ty0).max(0.04);
+        let blend_alpha = 0.68f32;
+
+        for (k, &si) in slot_indices.iter().enumerate() {
+            let p_norm = &proto.strokes_norm[k];
+            if p_norm.len() < 2 || morphed[si].len() < 2 {
+                continue;
+            }
+            let mapped: Vec<[f32; 2]> = p_norm
+                .iter()
+                .map(|p| {
+                    [
+                        (tx0 + p[0].clamp(0.0, 1.0) * tw).clamp(0.02, 0.98),
+                        (ty0 + p[1].clamp(0.0, 1.0) * th).clamp(0.02, 0.98),
+                    ]
+                })
+                .collect();
+            let n_pts = morphed[si].len().max(mapped.len()).clamp(3, 9);
+            let cur_rs = resample_polyline_n_2d(&morphed[si], n_pts);
+            let pro_rs = resample_polyline_n_2d(&mapped, n_pts);
+            let blended: Vec<[f32; 2]> = cur_rs
+                .iter()
+                .zip(pro_rs.iter())
+                .map(|(a, b)| {
+                    [
+                        (a[0] * (1.0 - blend_alpha) + b[0] * blend_alpha).clamp(0.02, 0.98),
+                        (a[1] * (1.0 - blend_alpha) + b[1] * blend_alpha).clamp(0.02, 0.98),
+                    ]
+                })
+                .collect();
+            morphed[si] = blended;
+
+            let ent = proto
+                .entry_styles
+                .get(k)
+                .filter(|s| !s.is_empty() && s.as_str() != "default")
+                .cloned();
+            let ext = proto
+                .exit_styles
+                .get(k)
+                .filter(|s| !s.is_empty() && s.as_str() != "default")
+                .cloned();
+            style_overrides[si] = (ent, ext);
+        }
+    }
+    style_overrides
+}
+
+#[allow(clippy::too_many_arguments)]
 fn morph_character_strokes(
+    ch: char,
     raw_strokes: &[Vec<[f32; 2]>],
     comp_slots: &[u8],
     structure_kind: StructureKind,
@@ -2748,19 +3068,20 @@ fn morph_character_strokes(
                 }
             }
             StrokeKind::Na => {
-                // V8.0：捺画“一波三折”——轻入微俯 → 中腹蓄力下弧 → 捺脚顿按 → 水平利落撇出
+                // 捺画形态：主捺一波三折（中腹蓄势+尾端撇出）；上部盖捺（人字头/禾字头）克制收束，防平拖燕尾
                 if pts.len() >= 2 && pts.len() < 7 {
                     let total_l = polyline_length(&pts).max(0.05);
                     pts = resample_polyline_2d(&pts, (total_l / 6.0).max(0.02));
                 }
+                let roof_na = is_roof_na(raw_strokes, kinds, comp_slots, si);
                 let wave_amp =
                     (dna.brushwork.signature_moves.na_wave_exaggeration.max(0.45)) * 0.028;
                 let denom = (pts.len() - 1).max(1) as f32;
                 for (i, p) in pts.iter_mut().enumerate() {
                     let t = i as f32 / denom;
-                    // 中腹轻微下沉蓄势（t=0.35..0.75），尾端水平微扬撇出（t>0.78）
-                    let belly_dip = (t * core::f32::consts::PI).sin() * wave_amp * 0.70;
-                    let tail_flick = if t > 0.76 {
+                    let belly_scale = if roof_na { 0.22 } else { 0.70 };
+                    let belly_dip = (t * core::f32::consts::PI).sin() * wave_amp * belly_scale;
+                    let tail_flick = if !roof_na && t > 0.76 {
                         ((t - 0.76) / 0.24).powi(2) * wave_amp * 0.85
                     } else {
                         0.0
@@ -2834,6 +3155,19 @@ fn morph_character_strokes(
                             pts[best_k][0] = (pts[best_k][0] + lift).clamp(0.02, 0.98);
                             pts[best_k][1] = (pts[best_k][1] - lift * 0.90).clamp(0.02, 0.98);
                         }
+                        // 倒梯形方框对称内收（上宽下窄）：右折竖壁向下行笔时向字心微收，与左竖壁相呼应
+                        let y_corner = pts[best_k][1];
+                        let x_corner = pts[best_k][0];
+                        let y_end = pts[pts.len() - 1][1];
+                        let x_end = pts[pts.len() - 1][0];
+                        let leg_dy = y_end - y_corner;
+                        let leg_dx = (x_end - x_corner).abs();
+                        if x_corner > 0.45 && leg_dy > 0.16 && leg_dx < leg_dy * 0.48 {
+                            for p in &mut pts[best_k + 1..] {
+                                let t = ((p[1] - y_corner) / leg_dy).clamp(0.0, 1.0);
+                                p[0] = (p[0] - 0.026 * t).clamp(0.02, 0.98);
+                            }
+                        }
                     }
                 }
             }
@@ -2858,6 +3192,33 @@ fn morph_character_strokes(
         }
 
         out.push(pts);
+    }
+    // 瘦长方框字（白/日/月/目/自/貝/贝/身）在非篆隶书体中校准高宽比，防印刷体过肥
+    if matches!(ch, '白' | '日' | '月' | '目' | '自' | '貝' | '贝' | '身')
+        && !matches!(script, "zhuanshu" | "lishu")
+    {
+        let mut x0 = f32::INFINITY;
+        let mut x1 = f32::NEG_INFINITY;
+        let mut y0 = f32::INFINITY;
+        let mut y1 = f32::NEG_INFINITY;
+        for st in &out {
+            for p in st {
+                x0 = x0.min(p[0]);
+                x1 = x1.max(p[0]);
+                y0 = y0.min(p[1]);
+                y1 = y1.max(p[1]);
+            }
+        }
+        let w = x1 - x0;
+        let h = y1 - y0;
+        if w > 0.54 && h > 0.48 {
+            let slim_x = (0.64 * h / w).clamp(0.80, 0.94);
+            for st in &mut out {
+                for p in st {
+                    p[0] = (0.5 + (p[0] - 0.5) * slim_x).clamp(0.03, 0.97);
+                }
+            }
+        }
     }
     out
 }
@@ -4195,6 +4556,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         };
 
         let mut morphed = morph_character_strokes(
+            ch,
             &raw_medians,
             &comp_slots,
             structure_kind,
@@ -4202,6 +4564,13 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             primary_idx,
             &char_dna,
             &script,
+        );
+        let radical_style_overrides = apply_harvested_radicals(
+            &mut morphed,
+            &comp_slots,
+            structure_kind,
+            &kinds,
+            &req.harvested_radicals,
         );
         // V11.0 名家四级拆解（L1 33细分笔型 + L2 40核心部首 + L3 视觉平衡/中宫收放/布白防堵死/重心锁）
         let master_model = crate::master_grammar::resolve_master_model(&char_dna.id, &script);
@@ -4529,7 +4898,21 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             } else {
                 1.0
             };
-            let raw_mul = weight_mul * role_mul * stack_mul * density_mul * small_dense_mul;
+            let roof_na = script != "zhuanshu" && is_roof_na(&morphed, &kinds, &comp_slots, si);
+            let restrained_heng = script != "zhuanshu" && is_restrained_heng(&morphed, &kinds, si);
+            let context_restraint_mul = if restrained_heng {
+                0.86
+            } else if roof_na {
+                0.90
+            } else {
+                1.0
+            };
+            let raw_mul = weight_mul
+                * role_mul
+                * stack_mul
+                * density_mul
+                * small_dense_mul
+                * context_restraint_mul;
             let min_mul = if small_dense_mul < 0.98 { 0.48 } else { 0.58 };
             let combined_mul = if is_left_radical {
                 if kind == StrokeKind::Shu {
@@ -4550,12 +4933,27 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 _ => ("dun_ti_dun", "slow_fast_slow"),
             };
 
-            let exit_style = match kind {
+            let (rad_entry_ovr, rad_exit_ovr) = radical_style_overrides
+                .get(si)
+                .cloned()
+                .unwrap_or((None, None));
+            let base_exit_style = match kind {
+                StrokeKind::Na if roof_na => {
+                    if script == "lishu"
+                        || char_dna.brushwork.default_exit == "yanwei"
+                        || char_dna.id == "su_shi"
+                    {
+                        "huifeng".to_string()
+                    } else {
+                        "chufeng".to_string()
+                    }
+                }
                 StrokeKind::Na if is_fan_na || char_dna.id == "su_shi" => "huifeng".to_string(),
                 StrokeKind::Shu if is_xuanzhen => "chufeng".to_string(),
                 // V12.3 苏轼撇画丰腴驻收（保留>=40%末宽，忌鼠尾甩尖）
                 StrokeKind::Pie if char_dna.id == "su_shi" => "huifeng".to_string(),
                 StrokeKind::Pie | StrokeKind::Ti => "chufeng".to_string(),
+                StrokeKind::Heng if restrained_heng => "huifeng".to_string(),
                 StrokeKind::Na | StrokeKind::Heng
                     if is_primary
                         && (script == "lishu" || char_dna.brushwork.default_exit == "yanwei") =>
@@ -4565,6 +4963,11 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 // V12.6 隶书「雁不双飞」法度：非主笔的口/折/短横禁止触发燕尾，改以圆润回锋收束
                 _ if char_dna.brushwork.default_exit == "yanwei" => "huifeng".to_string(),
                 _ => char_dna.brushwork.default_exit.clone(),
+            };
+            let exit_style = if !roof_na && !restrained_heng {
+                rad_exit_ovr.unwrap_or(base_exit_style)
+            } else {
+                base_exit_style
             };
 
             // V7.5.1 克制自然的字内牵丝：仅高连带狂草/王铎（>=0.80）或显式开启时才画极细短游丝；常规行书以“笔断意连”为主，绝不拉夸张飞线
@@ -4627,8 +5030,10 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 }
             }
 
-            let resolved_entry = if kind == StrokeKind::Dian {
+            let base_entry = if kind == StrokeKind::Dian {
                 "lufeng".to_string()
+            } else if restrained_heng && char_dna.brushwork.default_entry == "cantou" {
+                "cangfeng".to_string()
             } else if char_dna.brushwork.default_entry == "cantou"
                 && !(is_primary && matches!(kind, StrokeKind::Heng | StrokeKind::Na))
             {
@@ -4636,6 +5041,11 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 "cangfeng".to_string()
             } else {
                 char_dna.brushwork.default_entry.clone()
+            };
+            let resolved_entry = if !restrained_heng {
+                rad_entry_ovr.unwrap_or(base_entry)
+            } else {
+                base_entry
             };
             let connection_style = resolve_connection_style(
                 &script,
@@ -4970,6 +5380,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             cur
         };
         let mut morphed = morph_character_strokes(
+            ch,
             &topo.strokes,
             &topo.comp_slots,
             rec.structure_kind,
