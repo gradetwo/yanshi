@@ -348,7 +348,7 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
                 if luma <= rubbing_bg + rubbing_span * 0.36 {
                     bg_mask[i] = 1;
                 }
-            } else if luma >= paper_luma * 0.72 {
+            } else if luma >= (paper_luma * 0.48).max(78.0) {
                 bg_mask[i] = 1;
             }
         }
@@ -356,7 +356,7 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
 
     let bg_rad = (w.min(h) / 5).clamp(14, 44);
     let local_bg = if w >= 32 && h >= 32 {
-        compute_local_background_luma(
+        let coarse_bg = compute_local_background_luma(
             &luma_full,
             &bg_mask,
             w,
@@ -367,7 +367,41 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
             } else {
                 paper_luma
             },
-        )
+        );
+        if is_rubbing_inverted {
+            coarse_bg
+        } else {
+            // 二阶段平滑阴影/书缝折痕精校：把低梯度暗角与竖向折痕纳入细半径背景场，避免误判为墨列
+            let mut bg_mask_fine = vec![0u8; n];
+            let min_shadow_luma = (paper_luma * 0.42).max(70.0);
+            for y in 0..h {
+                let ym = y.saturating_sub(1);
+                let yp = (y + 1).min(h - 1);
+                let row = y * w;
+                for x in 0..w {
+                    let idx = row + x;
+                    if is_seal_mask[idx] != 0 {
+                        continue;
+                    }
+                    let luma = luma_full[idx];
+                    let cbg = coarse_bg[idx].max(24.0);
+                    let coarse_drop = (cbg - luma) / cbg;
+                    if coarse_drop < 0.08 {
+                        bg_mask_fine[idx] = 1;
+                    } else if coarse_drop < 0.36 && luma >= min_shadow_luma {
+                        let xm = x.saturating_sub(1);
+                        let xp = (x + 1).min(w - 1);
+                        let gx = (luma_full[row + xp] - luma_full[row + xm]).abs() * 0.5;
+                        let gy = (luma_full[yp * w + x] - luma_full[ym * w + x]).abs() * 0.5;
+                        if gx.max(gy) < 14.0 {
+                            bg_mask_fine[idx] = 1;
+                        }
+                    }
+                }
+            }
+            let bg_rad_fine = (bg_rad / 3).clamp(8, 12);
+            compute_local_background_luma(&luma_full, &bg_mask_fine, w, h, bg_rad_fine, paper_luma)
+        }
     } else {
         vec![
             if is_rubbing_inverted {
@@ -7617,6 +7651,60 @@ mod broken_bridge_tests {
         assert!(
             boxes[5].x < 80,
             "colophon '一' should be on the leftmost column"
+        );
+    }
+
+    #[test]
+    fn preprocess_suppresses_heavy_vignette_and_vertical_book_crease() {
+        let (w, h) = (320usize, 360usize);
+        let mut rgba = vec![255u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let nx = (x as f32 / w as f32 - 0.5) * 2.0;
+                let ny = (y as f32 / h as f32 - 0.5) * 2.0;
+                let vig = ((nx * nx + ny * ny) * 44.0).min(86.0);
+                let dx_fold = (x as f32 - 160.0) / 14.0;
+                let fold = 58.0 * (-dx_fold * dx_fold).exp();
+                let drop = vig + fold;
+                let o = (y * w + x) * 4;
+                rgba[o] = (238.0 - drop).clamp(90.0, 245.0) as u8;
+                rgba[o + 1] = (230.0 - drop).clamp(85.0, 240.0) as u8;
+                rgba[o + 2] = (212.0 - drop).clamp(76.0, 225.0) as u8;
+                rgba[o + 3] = 255;
+            }
+        }
+        let stamp = |buf: &mut [u8], x0: usize, y0: usize, bw: usize, bh: usize| {
+            for y in y0..(y0 + bh).min(h) {
+                for x in x0..(x0 + bw).min(w) {
+                    let o = (y * w + x) * 4;
+                    buf[o] = 18;
+                    buf[o + 1] = 16;
+                    buf[o + 2] = 14;
+                }
+            }
+        };
+        for &cy in &[40usize, 150, 260] {
+            stamp(&mut rgba, 215, cy, 56, 64);
+            stamp(&mut rgba, 48, cy, 56, 64);
+        }
+
+        let plate = preprocess_calligraphy_plate(&rgba, w as u32, h as u32);
+        // 书缝中心（x=160）与四角暗区不得产生假墨列
+        let mean_crease_ink: f32 =
+            (0..h).map(|y| plate.ink_map[y * w + 160]).sum::<f32>() / h as f32;
+        assert!(
+            mean_crease_ink < 0.08,
+            "vertical book-gutter fold crease leaked high mean ink: {mean_crease_ink:.4}"
+        );
+        let boxes = segment_plate_characters(&plate, "vertical_rtl", 6);
+        assert_eq!(
+            boxes.len(),
+            6,
+            "2x3 scroll with crease and vignette should yield 6 boxes"
+        );
+        assert!(
+            boxes.iter().all(|b| b.col <= 1),
+            "crease must not become a fake 3rd column"
         );
     }
 }
