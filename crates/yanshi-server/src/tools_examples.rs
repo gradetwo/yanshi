@@ -508,4 +508,12 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
         "plan_wash_strokes",
         r#"{"layer_id":"L_ink","polygon":[[120,100],[340,120],[320,280],[110,260]],"ink_profile":"pomoh","water_load":0.72,"seed":42}"#,
     ),
+    (
+        "plan_rock_cun",
+        r#"{"layer_id":"L_ink","bbox":[120,140,360,260],"style":"fupi","density":1.0,"seed":42}"#,
+    ),
+    (
+        "evaluate_stroke_candidates",
+        r#"{"reference_image_path":"ref.png","region":{"x":0,"y":0,"w":128,"h":128},"candidates":[{"brush":"maobi-jianhao","size":16,"points":[[20,60],[100,60]]}]}"#,
+    ),
 ];

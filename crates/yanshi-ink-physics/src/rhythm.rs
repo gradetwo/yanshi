@@ -1085,13 +1085,18 @@ pub fn layout_calligraphy_sheet(req: &CalligraphySheetRequest) -> CalligraphyShe
     let mut seal_anchor_x = colo_cx;
     let mut seal_anchor_y = ch - margin - base_size * 1.4;
     if has_colophon {
-        let c_size = (base_size * 0.58).clamp(12.0, 96.0);
-        let start_y = margin + usable_h * 0.22;
-        let max_colo_h = (ch - margin - start_y - c_size * 2.6).max(c_size * 1.5);
+        let c_size = (base_size * 0.58).clamp((base_size * 0.44).max(14.0), 96.0);
         let c_gap = (c_size * 0.16).max(2.0);
-        let needed = colophon_glyphs.len() as f32 * (c_size + c_gap);
-        let c_fit = if needed > max_colo_h {
-            (max_colo_h / needed).clamp(0.55, 1.0)
+        let raw_needed = colophon_glyphs.len() as f32 * (c_size + c_gap);
+        // 竖排立轴落款锚定在末列中下部黄金留白区（预留底部名章/字章空间）
+        let seal_reserve = c_size * 2.5;
+        let bottom_limit = (ch - margin - seal_reserve).max(margin + c_size * 1.5);
+        let desired_start = (bottom_limit - raw_needed).max(margin + usable_h * 0.34);
+        let start_y =
+            desired_start.min((ch - margin - seal_reserve - c_size).max(margin + usable_h * 0.22));
+        let max_colo_h = (bottom_limit - start_y).max(c_size * 1.5);
+        let c_fit = if raw_needed > max_colo_h {
+            (max_colo_h / raw_needed).clamp(0.76, 1.0)
         } else {
             1.0
         };

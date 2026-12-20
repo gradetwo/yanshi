@@ -1753,6 +1753,8 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "plan_calligraphy_strokes" => read_plan_calligraphy_strokes(ctx, args),
         "plan_xieyi_strokes" => read_plan_xieyi_strokes(ctx, args),
         "plan_wash_strokes" => read_plan_wash_strokes(ctx, args),
+        "plan_rock_cun" => read_plan_rock_cun(ctx, args),
+        "evaluate_stroke_candidates" => read_evaluate_stroke_candidates(ctx, args),
         "write_calligraphy" => write_calligraphy(ctx, args),
         "list_fonts" => read_list_fonts(ctx, args),
         "fill" => write_draw(ctx, args, AtomKind::Fill),

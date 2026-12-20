@@ -1179,6 +1179,36 @@ pub fn plan_xieyi_strokes(req: &PlanXieyiStrokesRequest) -> XieyiStrokePlan {
             &mut strokes,
         ),
         "shrimp" => plan_shrimp(bbox, scale, ink_color, layer_id, &mut strokes),
+        "foliage" => plan_foliage_primitive(
+            bbox,
+            density,
+            scale,
+            ink_color,
+            layer_id,
+            &mut rng,
+            &mut strokes,
+        ),
+        "plumage" => plan_plumage_primitive(
+            bbox,
+            density,
+            scale,
+            ink_color,
+            layer_id,
+            &mut rng,
+            &mut strokes,
+        ),
+        "shrimp_shell" => {
+            plan_shrimp_shell_primitive(bbox, scale, ink_color, layer_id, &mut strokes)
+        }
+        "beast_mass" => plan_beast_mass_primitive(
+            bbox,
+            density,
+            scale,
+            ink_color,
+            layer_id,
+            &mut rng,
+            &mut strokes,
+        ),
         _ => plan_tree_branches(
             bbox,
             &style,
@@ -1351,7 +1381,7 @@ pub fn plan_wash_strokes(req: &PlanWashStrokesRequest) -> WashStrokePlan {
         .brush_size_px
         .unwrap_or_else(|| (span_v * 0.28).clamp(24.0, 96.0))
         .clamp(14.0, 140.0);
-    let step_v = (brush_w * 0.36).max(8.0);
+    let step_v = (brush_w * 0.40).max(7.0);
     let to_world = |u: f32, v: f32| -> (f32, f32) { (cx + u * ca - v * sa, cy + u * sa + v * ca) };
 
     let mut strokes: Vec<PlannedXieyiStroke> = Vec::new();
@@ -1391,12 +1421,17 @@ pub fn plan_wash_strokes(req: &PlanWashStrokesRequest) -> WashStrokePlan {
             for si in 0..samples {
                 let t = si as f32 / (samples - 1) as f32;
                 let u = u_start + (u_end - u_start) * t;
+                let angle_jitter = rng.range(-0.04, 0.04) * (u - 0.5 * (u_start + u_end));
+                let stagger = rng.range(-brush_w * 0.06, brush_w * 0.06);
                 let wobble =
-                    (t * std::f32::consts::PI).sin() * rng.range(-brush_w * 0.08, brush_w * 0.08);
-                let (wx, wy) = to_world(u, v + wobble);
-                let pr = (0.68 + 0.22 * (t * std::f32::consts::PI).sin()).clamp(0.42, 0.92);
+                    (t * std::f32::consts::PI).sin() * rng.range(-brush_w * 0.06, brush_w * 0.06);
+                let (wx, wy) = to_world(u + stagger * 0.35, v + wobble + angle_jitter);
+                let pr = (0.72 + 0.18 * (t * std::f32::consts::PI).sin()).clamp(0.46, 0.92);
                 pts.push(pt(wx, wy, pr));
             }
+            let is_soft_wash = matches!(profile.as_str(), "flat" | "dan" | "gradient_top_dark");
+            let edge_crisp = if is_soft_wash { 0.10 } else { 0.14 };
+            let backrun_s = if is_soft_wash { 0.06 } else { 0.09 };
             push_stroke(
                 &mut strokes,
                 "ran",
@@ -1404,14 +1439,17 @@ pub fn plan_wash_strokes(req: &PlanWashStrokesRequest) -> WashStrokePlan {
                 layer_id,
                 json!({
                     "brush": "yanghao",
-                    "size": r1(brush_w * rng.range(0.95, 1.08)),
+                    "size": r1(brush_w * rng.range(1.06, 1.18)),
                     "color": ink_color,
                     "opacity": r1(op * 100.0) / 100.0,
                     "edge_mode": "cefeng",
-                    "side_ink_gradient": 0.42,
-                    "side_ink_min_ratio": 0.36,
+                    "symmetric_wash": true,
+                    "dry_edge_crispness": edge_crisp,
+                    "water_backrun_strength": backrun_s,
+                    "side_ink_gradient": 0.0,
+                    "side_ink_min_ratio": 0.86,
                     "ink_floor_luma": 0.14,
-                    "wet_ink": { "water": r1(water * 100.0) / 100.0, "tip_ink": r1(op * 100.0) / 100.0, "belly_ink": r1(op * 78.0) / 100.0, "evolve_steps": 2 },
+                    "wet_ink": { "water": r1(water * 100.0) / 100.0, "tip_ink": r1(op * 96.0) / 100.0, "belly_ink": r1(op * 90.0) / 100.0, "evolve_steps": 3 },
                     "points": pts
                 }),
             );
@@ -1439,12 +1477,15 @@ pub fn plan_wash_strokes(req: &PlanWashStrokesRequest) -> WashStrokePlan {
                 layer_id,
                 json!({
                     "brush": "yanghao",
-                    "size": r1(brush_w * 0.85),
+                    "size": r1(brush_w * 1.02),
                     "color": ink_color,
-                    "opacity": 0.30,
+                    "opacity": 0.26,
                     "edge_mode": "cefeng",
+                    "symmetric_wash": true,
+                    "dry_edge_crispness": 0.08,
+                    "water_backrun_strength": 0.05,
                     "ink_floor_luma": 0.16,
-                    "wet_ink": { "water": (water + 0.08).min(0.90), "tip_ink": 0.32, "belly_ink": 0.24, "evolve_steps": 2 },
+                    "wet_ink": { "water": (water + 0.10).min(0.92), "tip_ink": 0.28, "belly_ink": 0.24, "evolve_steps": 3 },
                     "points": pts
                 }),
             );
@@ -1497,5 +1538,271 @@ pub fn plan_wash_strokes(req: &PlanWashStrokesRequest) -> WashStrokePlan {
         axis_deg: r1(axis_deg),
         total_strokes: strokes.len(),
         strokes,
+    }
+}
+
+/// 写意花叶结构原语：顺叶脉侧锋聚散挥出 3–7 片带侧锋浓淡梯度的宽叶。
+fn plan_foliage_primitive(
+    bbox: [f32; 4],
+    density: f32,
+    scale: f32,
+    ink_color: &str,
+    layer_id: &str,
+    rng: &mut Rng64,
+    out: &mut Vec<PlannedXieyiStroke>,
+) {
+    let [bx, by, bw, bh] = bbox;
+    let cx = bx + bw * 0.5;
+    let cy = by + bh * 0.58;
+    let count = ((5.0 * density).round() as usize).clamp(3, 9);
+    for i in 0..count {
+        let fan_t = if count > 1 {
+            i as f32 / (count - 1) as f32 - 0.5
+        } else {
+            0.0
+        };
+        let ang = -std::f32::consts::FRAC_PI_2 + fan_t * 2.1 + rng.range(-0.14, 0.14);
+        let len = (bw.min(bh) * rng.range(0.36, 0.52)).max(24.0);
+        let mut pts = Vec::with_capacity(6);
+        for k in 0..6 {
+            let t = k as f32 / 5.0;
+            let curve = (t * std::f32::consts::PI).sin() * len * rng.range(-0.10, 0.10);
+            let x = cx + ang.cos() * len * t - ang.sin() * curve;
+            let y = cy + ang.sin() * len * t + ang.cos() * curve;
+            let pr = (0.28 + 0.68 * (t * std::f32::consts::PI).sin()).clamp(0.18, 0.96);
+            pts.push(pt(x, y, pr));
+        }
+        let op = if i % 2 == 0 { 0.72 } else { 0.44 };
+        push_stroke(
+            out,
+            "dian_ye",
+            "foliage_leaf",
+            layer_id,
+            json!({
+                "brush": "maobi-yanghao",
+                "size": r1((len * 0.28 * scale).clamp(12.0, 68.0)),
+                "color": ink_color,
+                "opacity": op,
+                "edge_mode": "cefeng",
+                "nib_aspect_ratio": 2.4,
+                "preserve_stroke_width": true,
+                "side_ink_gradient": 0.58,
+                "side_ink_min_ratio": 0.26,
+                "points": pts
+            }),
+        );
+    }
+}
+
+/// 写意翎毛结构原语：覆背弧羽 + 飞白尾翎，强调顿按出锋与锐利羽缘。
+fn plan_plumage_primitive(
+    bbox: [f32; 4],
+    density: f32,
+    scale: f32,
+    ink_color: &str,
+    layer_id: &str,
+    rng: &mut Rng64,
+    out: &mut Vec<PlannedXieyiStroke>,
+) {
+    let [bx, by, bw, bh] = bbox;
+    let x0 = bx + bw * 0.18;
+    let y0 = by + bh * 0.35;
+    let n = ((4.0 * density).round() as usize).clamp(3, 8);
+    for i in 0..n {
+        let t_off = i as f32 / n.max(1) as f32;
+        let len = (bw * rng.range(0.55, 0.78)).max(28.0);
+        let spread = (t_off - 0.5) * bh * 0.55;
+        let mut pts = Vec::with_capacity(6);
+        for k in 0..6 {
+            let t = k as f32 / 5.0;
+            let x = x0 + len * t;
+            let y = y0 + spread * t + (t * std::f32::consts::PI).sin() * bh * 0.08;
+            let pr = (0.88 - 0.62 * t).clamp(0.14, 0.92);
+            pts.push(pt(x, y, pr));
+        }
+        push_stroke(
+            out,
+            "ling_mao",
+            "plumage_feather",
+            layer_id,
+            json!({
+                "brush": "maobi-jianhao",
+                "size": r1((bh * 0.16 * scale).clamp(8.0, 44.0)),
+                "color": ink_color,
+                "opacity": r1((0.86 - 0.32 * t_off) * 100.0) / 100.0,
+                "edge_mode": "cefeng",
+                "nib_aspect_ratio": 2.2,
+                "preserve_stroke_width": true,
+                "dry_edge_crispness": 0.48,
+                "side_ink_gradient": 0.45,
+                "points": pts
+            }),
+        );
+    }
+}
+
+/// 齐白石式虾身甲壳节律原语：顺脊重按轻提五节水滴 + 钝头三瓣宽尾 + 三笔玻璃头甲。
+fn plan_shrimp_shell_primitive(
+    bbox: [f32; 4],
+    scale: f32,
+    ink_color: &str,
+    layer_id: &str,
+    out: &mut Vec<PlannedXieyiStroke>,
+) {
+    let [bx, by, bw, bh] = bbox;
+    let cy = by + bh * 0.52;
+    let seg_w = (bw * 0.14).max(12.0);
+    // 头甲三笔相抱
+    for (dy, op) in [(-0.08f32, 0.42), (0.0, 0.68), (0.08, 0.46)] {
+        let mut pts = Vec::new();
+        for k in 0..5 {
+            let t = k as f32 / 4.0;
+            pts.push(pt(
+                bx + bw * (0.14 + 0.24 * t),
+                cy + bh * dy + (t * std::f32::consts::PI).sin() * bh * 0.04,
+                0.55 + 0.32 * (t * std::f32::consts::PI).sin(),
+            ));
+        }
+        push_stroke(
+            out,
+            "jia_ke",
+            "shrimp_carapace",
+            layer_id,
+            json!({
+                "brush": "maobi-yanghao",
+                "size": r1((bh * 0.18 * scale).clamp(8.0, 42.0)),
+                "color": ink_color,
+                "opacity": op,
+                "edge_mode": "cefeng",
+                "nib_aspect_ratio": 2.6,
+                "preserve_stroke_width": true,
+                "side_ink_gradient": 0.52,
+                "points": pts
+            }),
+        );
+    }
+    // 五节水滴虾身
+    for si in 0..5usize {
+        let sx = bx + bw * (0.40 + si as f32 * 0.095);
+        let arch = ((si as f32 / 4.0) * std::f32::consts::PI).sin() * bh * -0.06;
+        let taper = 1.0 - si as f32 * 0.10;
+        let pts = vec![
+            pt(sx, cy + arch - bh * 0.09 * taper, 0.85),
+            pt(sx + seg_w * 0.45, cy + arch, 0.72),
+            pt(sx + seg_w * 0.25, cy + arch + bh * 0.10 * taper, 0.32),
+        ];
+        push_stroke(
+            out,
+            "jia_ke",
+            "shrimp_segment",
+            layer_id,
+            json!({
+                "brush": "maobi-jianhao",
+                "size": r1((seg_w * 0.72 * scale * taper).clamp(7.0, 38.0)),
+                "color": ink_color,
+                "opacity": 0.56,
+                "edge_mode": "cefeng",
+                "nib_aspect_ratio": 2.5,
+                "preserve_stroke_width": true,
+                "side_ink_gradient": 0.48,
+                "points": pts
+            }),
+        );
+    }
+    // 钝头三瓣宽尾
+    let tx = bx + bw * 0.86;
+    for ang in [-0.45f32, 0.0, 0.45] {
+        let len = (bw * 0.13).max(10.0);
+        let pts = vec![
+            pt(tx, cy, 0.46),
+            pt(tx + len * ang.cos(), cy + len * ang.sin(), 0.78),
+        ];
+        push_stroke(
+            out,
+            "jia_ke",
+            "shrimp_tail",
+            layer_id,
+            json!({
+                "brush": "maobi-jianhao",
+                "size": r1((bh * 0.10 * scale).clamp(6.0, 26.0)),
+                "color": ink_color,
+                "opacity": 0.78,
+                "edge_mode": "zhongfeng",
+                "points": pts
+            }),
+        );
+    }
+}
+
+/// 走兽大块面与飞白鬃尾原语（如徐悲鸿奔马胸腹块面 + 疾笔飞白鬃尾）。
+fn plan_beast_mass_primitive(
+    bbox: [f32; 4],
+    density: f32,
+    scale: f32,
+    ink_color: &str,
+    layer_id: &str,
+    rng: &mut Rng64,
+    out: &mut Vec<PlannedXieyiStroke>,
+) {
+    let [bx, by, bw, bh] = bbox;
+    // 1. 胸腹大块面侧锋铺扫（3 笔饱水浑厚体块）
+    for (y_frac, op) in [(0.38f32, 0.54), (0.48, 0.42), (0.58, 0.34)] {
+        let mut pts = Vec::with_capacity(6);
+        for k in 0..6 {
+            let t = k as f32 / 5.0;
+            let x = bx + bw * (0.22 + 0.54 * t);
+            let y =
+                by + bh * y_frac + (t * std::f32::consts::PI).sin() * bh * rng.range(-0.04, 0.04);
+            pts.push(pt(x, y, 0.74 + 0.16 * (t * std::f32::consts::PI).sin()));
+        }
+        push_stroke(
+            out,
+            "ti_kuai",
+            "beast_torso_mass",
+            layer_id,
+            json!({
+                "brush": "maobi-yanghao",
+                "size": r1((bh * 0.24 * scale).clamp(18.0, 92.0)),
+                "color": ink_color,
+                "opacity": op,
+                "edge_mode": "cefeng",
+                "symmetric_wash": true,
+                "dry_edge_crispness": 0.12,
+                "water_backrun_strength": 0.08,
+                "points": pts
+            }),
+        );
+    }
+    // 2. 飞白鬃尾（疾笔焦墨枯毫）
+    let mane_n = ((3.0 * density).round() as usize).clamp(2, 6);
+    for i in 0..mane_n {
+        let t0 = i as f32 / mane_n.max(1) as f32;
+        let sx = bx + bw * (0.72 + 0.04 * t0);
+        let sy = by + bh * (0.36 + 0.14 * t0);
+        let mut pts = Vec::with_capacity(5);
+        for k in 0..5 {
+            let t = k as f32 / 4.0;
+            pts.push(pt(
+                sx + bw * 0.22 * t,
+                sy - bh * 0.08 * t + (t * 2.5).sin() * bh * 0.05,
+                (0.82 - 0.56 * t).clamp(0.14, 0.85),
+            ));
+        }
+        push_stroke(
+            out,
+            "fei_bai",
+            "beast_mane_tail",
+            layer_id,
+            json!({
+                "brush": "maobi-jianhao",
+                "size": r1((bh * 0.08 * scale).clamp(6.0, 26.0)),
+                "color": ink_color,
+                "opacity": 0.90,
+                "edge_mode": "cefeng",
+                "dry_edge_crispness": 0.65,
+                "wet_ink": { "water": 0.28, "tip_ink": 0.92, "belly_ink": 0.45, "evolve_steps": 1 },
+                "points": pts
+            }),
+        );
     }
 }

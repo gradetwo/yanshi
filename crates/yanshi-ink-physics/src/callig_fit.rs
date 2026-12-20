@@ -706,7 +706,18 @@ fn strip_edge_painting_intruders(ink_map: &mut [f32], clean_rgba: &mut [u8], w: 
             int_max_x > int_min_x && (c.max_x + 4 < int_min_x || c.min_x > int_max_x + 4);
         let outside_y =
             int_max_y > int_min_y && (c.max_y + 4 < int_min_y || c.min_y > int_max_y + 4);
-        let is_margin_intruder = (outside_x || outside_y) && c.pixels.len() >= 18;
+        // 保护首末字外缘落于主体列带内的短横/点画（如齐白石题款首字「三」上方两横）
+        let overlaps_x_band =
+            int_max_x > int_min_x && c.max_x + 4 >= int_min_x && c.min_x <= int_max_x + 4;
+        let overlaps_y_band =
+            int_max_y > int_min_y && c.max_y + 4 >= int_min_y && c.min_y <= int_max_y + 4;
+        let likely_char_cap_stroke = ((outside_y && overlaps_x_band)
+            || (outside_x && overlaps_y_band))
+            && bw <= (int_max_x.saturating_sub(int_min_x) as f32).max(24.0) * 1.15
+            && area_ratio < 0.09
+            && aspect < 6.5;
+        let is_margin_intruder =
+            (outside_x || outside_y) && c.pixels.len() >= 18 && !likely_char_cap_stroke;
         let is_long_edge_tendril =
             aspect > 3.8 && bw.max(bh) > (w.min(h) as f32) * 0.34 && area_ratio > 0.04;
 

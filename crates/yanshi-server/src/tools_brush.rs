@@ -1175,10 +1175,11 @@ fn paint_and_commit_brush_segment(
         import_args["blend"] = json!("ink_wet_merge");
     }
     let value = write_import_image(ctx, &import_args)?;
-    if touched_wetness {
-        if let Some(seq) = value.get("seq").and_then(Value::as_u64) {
+    if let Some(seq) = value.get("seq").and_then(Value::as_u64) {
+        if touched_wetness {
             record_wetness_snapshot_for_seq(&ctx.doc_id, &layer_id, seq);
         }
+        stamp_ink_dip_seq(&ctx.doc_id, &layer_id, seq);
     }
 
     let (ink_footprint_pixels, ink_mass) =

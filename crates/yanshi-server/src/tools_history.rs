@@ -533,6 +533,7 @@ pub(super) fn write_undo_last(ctx: &mut ToolContext<'_>, args: &Value) -> Result
             .min()
             .unwrap_or(1);
         rollback_wetness_to_seq(&ctx.doc_id, min_undone_seq.saturating_sub(1));
+        rollback_ink_dip_to_seq(&ctx.doc_id, min_undone_seq.saturating_sub(1));
     }
     Ok(json!({
         "undone": undone,

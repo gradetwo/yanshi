@@ -2201,6 +2201,43 @@ pub fn solve_character_visual_balance(
         }
     }
 
+    // 3c. 四点底（灬）及底部高密度短点画最小横向间距保护，防止「墨/點/照/然」底点粘连
+    {
+        let mut bot_dots: Vec<(usize, f32)> = Vec::new();
+        for (si, st) in strokes.iter().enumerate() {
+            let fk = fine_kinds
+                .get(si)
+                .copied()
+                .unwrap_or(FineStrokeKind::HengShort);
+            if matches!(fk.to_coarse(), StrokeKind::Dian) && !st.is_empty() {
+                let xm = st.iter().map(|p| p[0]).sum::<f32>() / st.len() as f32;
+                let ym = st.iter().map(|p| p[1]).sum::<f32>() / st.len() as f32;
+                if ym >= 0.66 {
+                    bot_dots.push((si, xm));
+                }
+            }
+        }
+        if bot_dots.len() >= 3 {
+            bot_dots.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let min_dot_gap = (eff_stroke_w * 2.1).clamp(0.085, 0.165);
+            for w in bot_dots.windows(2) {
+                let (i0, x0) = w[0];
+                let (i1, x1) = w[1];
+                let gap = (x1 - x0).abs();
+                if gap < min_dot_gap {
+                    let push = ((min_dot_gap - gap) * 0.55).min(0.036);
+                    for p in &mut strokes[i0] {
+                        p[0] = (p[0] - push).clamp(0.05, 0.95);
+                    }
+                    for p in &mut strokes[i1] {
+                        p[0] = (p[0] + push).clamp(0.05, 0.95);
+                    }
+                    adjusted_parallel_gaps += 1;
+                }
+            }
+        }
+    }
+
     // 4. 实时视觉重心锁（Center-of-Gravity Lock）：防止过度偏倒散架，同时保留名家有意造险
     let (raw_cx, raw_cy, _) = compute_visual_centroid(strokes);
     let target_y = (model.balance.target_cog_y * 0.65 + dna.temperament.center_of_gravity_y * 0.35)

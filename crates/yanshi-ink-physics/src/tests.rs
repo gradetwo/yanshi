@@ -12014,3 +12014,76 @@ fn test_wash_patch_xuan_fiber_granulation_and_organic_wet_rim() {
         "mean ink mass should remain conserved between pigments ({mean_min:.4} vs {mean_plt:.4})"
     );
 }
+
+#[test]
+fn test_roadmap_8341e0d_wash_no_zebra_colophon_anchor_and_xieyi_primitives() {
+    use crate::rhythm::{layout_calligraphy_sheet, CalligraphySheetRequest};
+    use crate::xieyi_planner::{
+        plan_wash_strokes, plan_xieyi_strokes, PlanWashStrokesRequest, PlanXieyiStrokesRequest,
+    };
+
+    // 1. P0-2: plan_wash_strokes flat/dan uses symmetric_wash, low edge crispness & backrun
+    let wp = plan_wash_strokes(&PlanWashStrokesRequest {
+        polygon: vec![[80.0, 80.0], [320.0, 80.0], [320.0, 240.0], [80.0, 240.0]],
+        bbox: None,
+        layer_id: Some("wash".into()),
+        ink_color: Some("#2C2824".into()),
+        ink_profile: Some("dan".into()),
+        axis_deg: Some(10.0),
+        water_load: Some(0.72),
+        brush_size_px: Some(56.0),
+        seed: Some(9),
+    });
+    let base_strokes: Vec<_> = wp.strokes.iter().filter(|s| s.role == "base_lay").collect();
+    assert!(!base_strokes.is_empty());
+    for st in base_strokes {
+        let a = &st.brush_stroke_args;
+        assert_eq!(a["symmetric_wash"].as_bool(), Some(true));
+        assert!(a["dry_edge_crispness"].as_f64().unwrap_or(1.0) <= 0.15);
+        assert!(a["water_backrun_strength"].as_f64().unwrap_or(1.0) <= 0.10);
+    }
+
+    // 2. P1-2: Vertical scroll colophon size >= 0.42x and lower-middle anchor
+    let lay = layout_calligraphy_sheet(&CalligraphySheetRequest {
+        canvas_w: 800.0,
+        canvas_h: 1400.0,
+        columns_text: vec!["江山如畫".into(), "千古風流".into()],
+        style: "erwang".into(),
+        margin: None,
+        seed: 7,
+        format: Some("scroll".into()),
+        colophon_text: Some("汪大平".into()),
+        enable_grouping: true,
+    });
+    assert_eq!(lay.colophon_chars.len(), 3);
+    let main_sz = lay.chars.first().map(|c| c.w).unwrap_or(80.0);
+    let colo_sz = lay.colophon_chars[0].w;
+    assert!(
+        colo_sz >= main_sz * 0.42,
+        "colophon size {colo_sz} should be >= 0.42 * {main_sz}"
+    );
+    assert!(
+        lay.colophon_chars[0].y > 420.0,
+        "colophon top y={} should sit in lower-middle golden margin",
+        lay.colophon_chars[0].y
+    );
+
+    // 3. Gap 2: Expanded xieyi structural primitives
+    for subj in ["foliage", "plumage", "shrimp_shell", "beast_mass"] {
+        let plan = plan_xieyi_strokes(&PlanXieyiStrokesRequest {
+            subject: subj.into(),
+            layer_id: Some("ink".into()),
+            bbox: Some([100.0, 100.0, 320.0, 260.0]),
+            style: None,
+            density: Some(1.0),
+            scale: Some(1.0),
+            ink_color: Some("#1A1816".into()),
+            seed: Some(42),
+        });
+        assert!(
+            plan.total_strokes >= 3,
+            "primitive '{subj}' should emit >= 3 strokes, got {}",
+            plan.total_strokes
+        );
+    }
+}

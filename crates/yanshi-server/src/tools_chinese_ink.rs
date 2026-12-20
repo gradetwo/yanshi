@@ -2355,12 +2355,48 @@ pub(super) fn sample_wetness_patch(
 // 9. 会话级「砚台蘸墨」跨笔连续耗墨状态机（`ink_dip`）
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy, Debug)]
 struct InkDipState {
     remaining: f64,
     strokes_per_dip: f64,
+    last_seq: u64,
 }
 
-static INK_DIP_REGISTRY: OnceLock<Mutex<HashMap<(String, String), InkDipState>>> = OnceLock::new();
+#[derive(Default)]
+struct InkDipEntry {
+    current: Option<InkDipState>,
+    history: Vec<(u64, Option<InkDipState>)>,
+}
+
+static INK_DIP_REGISTRY: OnceLock<Mutex<HashMap<(String, String), InkDipEntry>>> = OnceLock::new();
+
+pub(super) fn rollback_ink_dip_to_seq(doc_id: &str, max_surviving_seq: u64) {
+    let Some(reg) = INK_DIP_REGISTRY.get() else {
+        return;
+    };
+    let Ok(mut guard) = reg.lock() else {
+        return;
+    };
+    for ((d, _), entry) in guard.iter_mut() {
+        if d != doc_id {
+            continue;
+        }
+        while let Some(&(seq, _)) = entry.history.last() {
+            if seq > max_surviving_seq {
+                let (_, prev) = entry.history.pop().unwrap();
+                entry.current = prev;
+            } else {
+                break;
+            }
+        }
+        if entry
+            .current
+            .is_some_and(|st| st.last_seq > max_surviving_seq)
+        {
+            entry.current = entry.history.last().and_then(|(_, st)| *st);
+        }
+    }
+}
 
 pub(super) fn resolve_ink_dip_depletion(
     doc_id: &str,
@@ -2373,12 +2409,18 @@ pub(super) fn resolve_ink_dip_depletion(
     let (mode, strokes_per_dip) = if let Some(s) = raw.as_str() {
         (s.trim().to_ascii_lowercase(), 5.0_f64)
     } else if let Some(obj) = raw.as_object() {
-        let m = obj
-            .get("mode")
-            .and_then(Value::as_str)
-            .unwrap_or("continue")
-            .trim()
-            .to_ascii_lowercase();
+        // Inline stateless dip spec `{tip_ink, belly_ink, water_load}` without `mode`
+        // must NOT silently mutate or drain the session-level ink_dip registry.
+        let has_inline_params = obj.contains_key("tip_ink")
+            || obj.contains_key("belly_ink")
+            || obj.contains_key("water_load");
+        let Some(m_raw) = obj.get("mode").and_then(Value::as_str) else {
+            if has_inline_params {
+                return Ok(None);
+            }
+            return Ok(None);
+        };
+        let m = m_raw.trim().to_ascii_lowercase();
         let spd = obj
             .get("strokes_per_dip")
             .and_then(Value::as_f64)
@@ -2397,28 +2439,34 @@ pub(super) fn resolve_ink_dip_depletion(
         return Ok(None);
     };
     let key = (doc_id.to_owned(), layer_id.to_owned());
+    let entry = guard.entry(key).or_default();
+    let prev = entry.current;
     match mode.as_str() {
         "reset" => {
-            guard.remove(&key);
+            entry.current = None;
+            entry.history.push((u64::MAX, prev));
             Ok(Some(0.0))
         }
         "dip" | "蘸墨" => {
-            guard.insert(
-                key,
-                InkDipState {
-                    remaining: 1.0,
-                    strokes_per_dip,
-                },
-            );
+            entry.current = Some(InkDipState {
+                remaining: 1.0,
+                strokes_per_dip,
+                last_seq: u64::MAX,
+            });
+            entry.history.push((u64::MAX, prev));
             Ok(Some(0.04))
         }
         "continue" | "连笔" => {
-            let st = guard.entry(key).or_insert(InkDipState {
+            let mut st = entry.current.unwrap_or(InkDipState {
                 remaining: 1.0,
                 strokes_per_dip,
+                last_seq: u64::MAX,
             });
             let dep = (1.0 - st.remaining).clamp(0.0, 0.92);
             st.remaining = (st.remaining - (1.0 / st.strokes_per_dip.max(2.0))).max(0.08);
+            st.last_seq = u64::MAX;
+            entry.current = Some(st);
+            entry.history.push((u64::MAX, prev));
             Ok(Some(dep))
         }
         other => Err(err_detail!(
@@ -2427,6 +2475,28 @@ pub(super) fn resolve_ink_dip_depletion(
                 "未知 ink_dip 模式「{other}」⇒ 可用：dip（重新蘸墨）/ continue（连续耗墨）/ reset"
             )
         )),
+    }
+}
+
+pub(super) fn stamp_ink_dip_seq(doc_id: &str, layer_id: &str, atom_seq: u64) {
+    let Some(reg) = INK_DIP_REGISTRY.get() else {
+        return;
+    };
+    let Ok(mut guard) = reg.lock() else {
+        return;
+    };
+    let key = (doc_id.to_owned(), layer_id.to_owned());
+    if let Some(entry) = guard.get_mut(&key) {
+        if let Some(st) = entry.current.as_mut() {
+            if st.last_seq == u64::MAX {
+                st.last_seq = atom_seq;
+            }
+        }
+        if let Some((seq, _)) = entry.history.last_mut() {
+            if *seq == u64::MAX {
+                *seq = atom_seq;
+            }
+        }
     }
 }
 
@@ -3349,4 +3419,49 @@ pub(super) fn reinforce_hairline_aa_rgba(
         }
     }
     added
+}
+
+#[cfg(test)]
+mod ink_dip_rollback_tests {
+    use super::*;
+
+    #[test]
+    fn inline_ink_dip_does_not_drain_and_undo_rolls_back_continue() {
+        let doc = "test_doc_p0_1_dip";
+        let layer = "L1";
+        let inline = serde_json::json!({
+            "ink_dip": { "tip_ink": 0.98, "belly_ink": 0.92, "water_load": 0.44 }
+        });
+        for _ in 0..5 {
+            assert_eq!(
+                resolve_ink_dip_depletion(doc, layer, &inline).unwrap(),
+                None
+            );
+        }
+
+        // Explicit continue advances depletion, then rollback_ink_dip_to_seq restores it
+        let cont = serde_json::json!({ "ink_dip": "continue" });
+        let d1 = resolve_ink_dip_depletion(doc, layer, &cont)
+            .unwrap()
+            .unwrap();
+        stamp_ink_dip_seq(doc, layer, 10);
+        let d2 = resolve_ink_dip_depletion(doc, layer, &cont)
+            .unwrap()
+            .unwrap();
+        stamp_ink_dip_seq(doc, layer, 11);
+        assert!(d2 > d1, "continue should drain ink: d1={d1}, d2={d2}");
+
+        rollback_ink_dip_to_seq(doc, 10);
+        let d3 = resolve_ink_dip_depletion(doc, layer, &cont)
+            .unwrap()
+            .unwrap();
+        stamp_ink_dip_seq(doc, layer, 12);
+        assert!(
+            (d3 - d2).abs() < 1e-6,
+            "after rollback to seq 10, next depletion ({d3}) should match d2 ({d2})"
+        );
+
+        let reset = serde_json::json!({ "ink_dip": "reset" });
+        let _ = resolve_ink_dip_depletion(doc, layer, &reset);
+    }
 }

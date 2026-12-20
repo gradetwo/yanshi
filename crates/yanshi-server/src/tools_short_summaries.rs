@@ -247,4 +247,6 @@ pub const TOOL_SHORT_SUMMARIES: &[(&str, &str)] = &[
     ("dip_ink", "设定有状态毛笔笔肚清水、淡墨与笔尖浓墨，支持连续挥毫自然耗墨。"),
     ("apply_alum", "在图层胶矾通道涂布防渗留白掩码，后续水墨泼洒自动绕流留白。"),
     ("analyze_ink_structure", "只读分析原图或画布的宣纸底色、墨分五色占比与笔触方向场。"),
+    ("plan_rock_cun", "山石斧劈/折带皴规划器，输出纯 brush_stroke 序列。"),
+    ("evaluate_stroke_candidates", "只读内存批量试画评估工具：零画布与蓄墨污染，支持多笔湿接联合打分。"),
 ];
