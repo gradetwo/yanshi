@@ -4253,6 +4253,9 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         "seal_slots": plan.seal_slots,
         "characters": char_summaries,
     });
+    if !plan.layout_warnings.is_empty() {
+        out["layout_warnings"] = json!(plan.layout_warnings);
+    }
     if let Some(g) = grid_applied {
         out["grid_applied"] = g;
     }

@@ -2416,6 +2416,9 @@ pub struct CalligraphyStrokePlan {
     /// V7.3 传统句读朱点/墨点落位坐标列表 `[[x, y], ...]`
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub punctuation_dots: Vec<[f32; 2]>,
+    /// 排版自检告警（如 target_box 吃紧自动缩字或落款防碰撞自动避让）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layout_warnings: Vec<String>,
 }
 
 fn polyline_length(pts: &[[f32; 2]]) -> f32 {
@@ -3036,23 +3039,34 @@ fn morph_character_strokes(
             let radial = 1.0 + palace * 0.14 * (0.45 + r);
             dx *= radial * scale_x;
             dy *= radial * scale_y;
-            // 左右结构左收右放
-            if dx < 0.0 {
-                dx *= 1.0 - dna.structure.lr_balance * 0.35;
-            } else {
-                dx *= 1.0 + dna.structure.lr_balance * 0.28;
+            // 左右结构左收右放：若已做过 IDS 部首级左右分配，禁止重复二次扩张导致右部「口/巴」肿胀垮塌
+            if !(has_ids_split && structure_kind == StructureKind::LeftRight) {
+                if dx < 0.0 {
+                    dx *= 1.0 - dna.structure.lr_balance * 0.24;
+                } else {
+                    dx *= 1.0 + dna.structure.lr_balance * 0.18;
+                }
             }
-            // 上下结构水平错位（王铎/郑板桥）
-            dx += dna.structure.tb_stagger_x * (dy * 1.4);
-            // 整字欹侧
-            let rx = dx * slant_cos - dy * slant_sin * 0.35;
-            let ry = dy + dx * (-slant_sin * 0.25);
+            // 少笔画字（<= 6 笔，如人/大/平/汪）收束错位与倾角，稳住重心不散架
+            let simple_guard = if raw_strokes.len() <= 6 {
+                0.45f32
+            } else {
+                0.82f32
+            };
+            dx += dna.structure.tb_stagger_x * (dy * 1.1 * simple_guard);
+            let rx = dx * slant_cos - dy * slant_sin * (0.30 * simple_guard);
+            let ry = dy + dx * (-slant_sin * (0.22 * simple_guard));
             p[0] = (0.5 + rx).clamp(0.03, 0.97);
             p[1] = (0.5 + ry + cg_shift_y * 0.55).clamp(0.03, 0.97);
         }
 
-        // 2. 点画特征形变：横扛肩、竖微弧、撇弧度、主笔夸张伸展、副笔简化收敛
-        let stretch = if is_primary {
+        // 2. 点画特征形变：封闭框笔（口/日/目等 >=4 点闭合回框）禁止主笔拉胀，适度中宫收紧防变歪D
+        let is_closed_box = pts.len() >= 4
+            && ((pts[0][0] - pts[pts.len() - 1][0]).hypot(pts[0][1] - pts[pts.len() - 1][1])
+                < 0.28);
+        let stretch = if is_closed_box {
+            0.92f32
+        } else if is_primary {
             dna.stroke_metrics.primary_stretch
         } else {
             dna.stroke_metrics.secondary_simplify
@@ -3581,42 +3595,61 @@ fn synthesize_3d_stroke(
             pressure = (base_press * (0.13 + 0.80 * taper)).clamp(0.11, 0.90);
             speed_mul = 0.96 + 0.76 * t;
             dwell_ms = 0.0;
-        } else if u < 0.13 {
-            // V8.2：平滑多点起笔顿按包络（藏锋逆入顿按重、露锋切入轻快，过渡自然无单点台阶）
-            let t = (u / 0.13).clamp(0.0, 1.0);
-            let env = (1.0 - t) * (1.0 - t);
-            let entry_boost = if dna.brushwork.default_entry == "cangfeng" {
-                0.24
+        } else if u < 0.14 {
+            // 切锋入笔包络：笔尖轻切纸面（u=0 轻落锋）→ 快速铺毫顿肩（u≈0.08 达峰）→ 顺势中锋行笔，杜绝圆秃头
+            let t = (u / 0.14).clamp(0.0, 1.0);
+            let is_cangfeng = dna.brushwork.default_entry == "cangfeng";
+            let entry_boost = if is_cangfeng {
+                0.22
             } else {
-                0.10 + dna.brushwork.signature_moves.heng_entry_hook * 0.14
+                0.14 + dna.brushwork.signature_moves.heng_entry_hook * 0.14
             };
-            pressure = (base_press + entry_boost * amp * env).clamp(0.20, 1.0);
+            if t < 0.42 {
+                let r = t / 0.42;
+                let start_ratio = if is_cangfeng { 0.62 } else { 0.44 };
+                pressure = (base_press * (start_ratio + (1.0 - start_ratio) * r)
+                    + entry_boost * amp * r)
+                    .clamp(0.18, 0.98);
+            } else {
+                let r = (t - 0.42) / 0.58;
+                pressure = (base_press + entry_boost * amp * (1.0 - r * 0.72)).clamp(0.22, 0.98);
+            }
             dwell_ms = if i == 0 {
-                (42.0 + 38.0 * dna.brushwork.signature_moves.heng_entry_hook) * pause_mul
+                (24.0 + 24.0 * dna.brushwork.signature_moves.heng_entry_hook) * pause_mul
+            } else if (t - 0.42).abs() < 0.22 {
+                (34.0 + 28.0 * dna.brushwork.signature_moves.heng_entry_hook) * pause_mul
             } else {
                 0.0
             };
-            speed_mul = 0.35 + 0.55 * t;
-        } else if u > 0.86 {
-            // V8.2：平滑多点收笔包络（出锋渐提收尖；垂露竖/横画回锋渐按驻收）
-            let t = ((u - 0.86) / 0.14).clamp(0.0, 1.0);
-            let env = t * t;
+            speed_mul = 0.38 + 0.52 * t;
+        } else if u > 0.85 {
+            // 收笔包络：出锋利落渐提收尖；回锋先蓄力微顿再轻提收圆，杜绝生硬黑疙瘩
+            let t = ((u - 0.85) / 0.15).clamp(0.0, 1.0);
             if dna.brushwork.default_exit == "chufeng" {
-                pressure = (base_press * (1.0 - 0.58 * env)).clamp(0.14, 0.88);
-                speed_mul = 0.95 + 0.42 * t;
-                dwell_ms = if i == n - 1 { 8.0 * pause_mul } else { 0.0 };
+                let taper = (1.0 - t).powf(1.35);
+                pressure = (base_press * (0.16 + 0.84 * taper)).clamp(0.12, 0.88);
+                speed_mul = 0.96 + 0.56 * t;
+                dwell_ms = if i == n - 1 { 6.0 * pause_mul } else { 0.0 };
+            } else if t < 0.60 {
+                let r = t / 0.60;
+                pressure = (base_press + 0.20 * amp * r).clamp(0.34, 0.98);
+                speed_mul = 0.82 - 0.44 * r;
+                dwell_ms = if r > 0.7 { 32.0 * pause_mul } else { 0.0 };
             } else {
-                pressure = (base_press + 0.22 * amp * env).clamp(0.35, 1.0);
-                speed_mul = 0.86 - 0.48 * t;
-                dwell_ms = if i == n - 1 { 46.0 * pause_mul } else { 0.0 };
+                let r = (t - 0.60) / 0.40;
+                pressure = (base_press * (1.12 - 0.44 * r)).clamp(0.30, 0.92);
+                speed_mul = 0.42 + 0.26 * r;
+                dwell_ms = if i == n - 1 { 42.0 * pause_mul } else { 0.0 };
             }
         } else {
-            // 中段：瘦金/欧体中段略提细劲，转折处提按顿挫
+            // 中段：行草/瘦金中段提锋劲行蓄势，形成「重入→轻提→渐按」真毛笔节律
             let mid_lift = (u * core::f32::consts::PI).sin();
             if dna.id == "shoujin" {
                 pressure *= 1.0 - 0.38 * mid_lift;
+            } else if matches!(dna.script.as_str(), "xingshu" | "caoshu") {
+                pressure *= 1.0 - 0.22 * amp * mid_lift;
             } else {
-                pressure *= 1.0 - 0.12 * amp * mid_lift;
+                pressure *= 1.0 - 0.14 * amp * mid_lift;
             }
             if is_primary {
                 pressure = (pressure * 1.08).clamp(0.15, 1.0);
@@ -3722,8 +3755,27 @@ fn synthesize_3d_stroke(
             width_scale: width_scale.map(|w| (w * 1000.0).round() / 1000.0),
             width_left: None,
             width_right: None,
-            nib_angle_deg: None,
-            nib_ar: None,
+            nib_angle_deg: if dna.script == "zhuanshu" || is_short_dot {
+                None
+            } else if u < 0.14 || corner_strength > 0.22 {
+                Some(42.0)
+            } else {
+                Some((tangent_deg + 42.0) % 180.0)
+            },
+            nib_ar: if dna.script == "zhuanshu" {
+                None
+            } else if is_short_dot {
+                Some(0.62)
+            } else if u < 0.14 {
+                let t = (u / 0.14).clamp(0.0, 1.0);
+                Some(((0.50 + 0.34 * t) * 100.0).round() / 100.0)
+            } else if corner_strength > 0.22 {
+                Some(((0.82 - 0.32 * corner_strength) * 100.0).round() / 100.0)
+            } else if u > 0.85 && dna.brushwork.default_exit == "chufeng" {
+                Some(0.56)
+            } else {
+                Some(0.84)
+            },
             tilt_angle_deg: None,
         });
     }
@@ -3807,6 +3859,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
     let mut colophon_boxes: Vec<CalligraphyCharBox> = Vec::new();
     let mut seal_slots: Vec<CalligraphySealSlot> = Vec::new();
     let mut punctuation_dots: Vec<[f32; 2]> = Vec::new();
+    let mut layout_warnings: Vec<String> = Vec::new();
     let char_boxes: Vec<CalligraphyCharBox> = if layout_mode == "single_char" {
         let first_ch = req
             .text
@@ -4297,9 +4350,38 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 } else {
                     ideal_row_step
                 };
+                // target_box + 落款防碰撞：为落款预留安全宽度，若自动拆列后总宽超出 target_box 则按比例自动缩字
+                let colophon_reserve = if !colophon_boxes.is_empty() {
+                    (sz_override * 0.52).clamp(18.0, 58.0) + col_step * 0.55
+                } else {
+                    0.0
+                };
+                let raw_total_w = (col_count.saturating_sub(1) as f32) * col_step
+                    + sz_override
+                    + colophon_reserve;
+                let usable_box_w = (eff_w - auto_margin * 1.4).max(64.0);
+                let (sz_override, col_step, row_step) = if req.target_box.is_some()
+                    && raw_total_w > usable_box_w
+                {
+                    let shrink = (usable_box_w / raw_total_w).clamp(0.45, 1.0);
+                    layout_warnings.push(format!(
+                        "target_box 宽度受限（{} 列含落款需 {:.0}px > 可用 {:.0}px），已自动按 {:.2}x 缩字避让",
+                        col_count, raw_total_w, usable_box_w, shrink
+                    ));
+                    (sz_override * shrink, col_step * shrink, row_step * shrink)
+                } else {
+                    (sz_override, col_step, row_step)
+                };
                 let total_cols_w = (col_count.saturating_sub(1) as f32) * col_step + sz_override;
                 let total_rows_h = (max_rows.saturating_sub(1) as f32) * row_step + sz_override;
-                let first_col_cx = box_ox + (eff_w + total_cols_w) * 0.5 - sz_override * 0.5;
+                let right_shift = if !colophon_boxes.is_empty() {
+                    colophon_reserve * 0.42
+                } else {
+                    0.0
+                };
+                let first_col_cx = (box_ox + (eff_w + total_cols_w) * 0.5 - sz_override * 0.5
+                    + right_shift)
+                    .min(box_ox + eff_w - auto_margin * 0.6 - sz_override * 0.5);
                 let top_y = box_oy + ((eff_h - total_rows_h) * 0.5).max(auto_margin * 0.7);
                 for b in &mut chars_v {
                     let w = sz_override * b.scale;
@@ -4325,9 +4407,21 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 }
                 // 2) 若有落款，重排落款列紧邻末列之左，并将名章/字章正盖于落款最末字正下方
                 if !colophon_boxes.is_empty() {
-                    let c_sz = (sz_override * 0.52).clamp(18.0, 58.0);
-                    let c_cx =
-                        (first_col_cx - (col_count as f32) * col_step).max(box_ox + c_sz * 0.85);
+                    let mut c_sz = (sz_override * 0.52).clamp(18.0, 58.0);
+                    let min_main_x = chars_v.iter().map(|b| b.x).fold(f32::INFINITY, f32::min);
+                    let ideal_c_cx = first_col_cx - (col_count as f32) * col_step;
+                    let mut c_cx = ideal_c_cx.max(box_ox + c_sz * 0.65);
+                    if min_main_x.is_finite() && c_cx + c_sz * 0.5 > min_main_x - 10.0 {
+                        let avail_left = (min_main_x - 12.0 - box_ox).max(18.0);
+                        if avail_left < c_sz {
+                            c_sz = avail_left.clamp(16.0, c_sz);
+                        }
+                        c_cx = (min_main_x - 12.0 - c_sz * 0.5).max(box_ox + c_sz * 0.5);
+                        layout_warnings.push(
+                            "检测到落款与正文末列间距过近，已自动微调落款字号与横向避让"
+                                .to_string(),
+                        );
+                    }
                     let c_top = top_y + sz_override * 0.72;
                     let c_step = c_sz * 1.16;
                     for (r, cb) in colophon_boxes.iter_mut().enumerate() {
@@ -4621,6 +4715,12 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             if is_zigzag_compound(s) {
                 bonus *= 0.55;
             }
+            if s.len() >= 4
+                && ((s[0][0] - s[s.len() - 1][0]).hypot(s[0][1] - s[s.len() - 1][1]) < 0.28)
+            {
+                // 封闭框（如「知」右部「口」）严禁抢占主笔导致膨胀失调
+                bonus *= 0.42;
+            }
             if structure_kind == StructureKind::LeftRight
                 && comp_slots.get(si).copied().unwrap_or(255) == 0
                 && kinds[si] == StrokeKind::Shu
@@ -4650,15 +4750,22 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             // 交替宽扁/修长体势 + 倾角微变 + 主笔收放变化
             let shape_sign = if char_occ % 2 == 1 { 1.0f32 } else { -1.0f32 };
             d.structure.aspect_ratio = (d.structure.aspect_ratio
-                * (1.0 + shape_sign * 0.08 + u1 * 0.04))
-                .clamp(0.68, 1.38);
+                * (1.0 + shape_sign * 0.12 + u1 * 0.05))
+                .clamp(0.66, 1.40);
             d.temperament.axis_slant_deg =
-                (d.temperament.axis_slant_deg + shape_sign * 2.8 + u2 * 2.2).clamp(-12.0, 12.0);
+                (d.temperament.axis_slant_deg + shape_sign * 3.6 + u2 * 2.4).clamp(-12.0, 12.0);
             d.stroke_metrics.heng_tilt_deg =
-                (d.stroke_metrics.heng_tilt_deg + u3 * 2.6).clamp(-3.0, 14.0);
+                (d.stroke_metrics.heng_tilt_deg + shape_sign * 2.0 + u3 * 2.6).clamp(-3.0, 14.0);
             d.stroke_metrics.primary_stretch = (d.stroke_metrics.primary_stretch
-                * (1.0 - shape_sign * 0.08 + u2 * 0.05))
-                .clamp(0.92, 1.48);
+                * (1.0 - shape_sign * 0.12 + u2 * 0.06))
+                .clamp(0.88, 1.50);
+            if char_occ % 2 == 1 {
+                d.brushwork.default_entry = if d.brushwork.default_entry == "cangfeng" {
+                    "lufeng".into()
+                } else {
+                    "cangfeng".into()
+                };
+            }
             d.brushwork.signature_moves.na_wave_exaggeration =
                 (d.brushwork.signature_moves.na_wave_exaggeration * (1.0 + shape_sign * 0.22))
                     .clamp(0.25, 1.55);
@@ -5255,24 +5362,28 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                         let dx = cur_start.x - prev_end.x;
                         let dy = cur_start.y - prev_end.y;
                         let dist = (dx * dx + dy * dy).sqrt();
-                        // V12.7 跨字游丝门控：行书显式开启时仍严禁跨整字横幅拉斜铁丝，仅顺势短距映带
+                        // 跨字游丝门控：仅顺势短距下行映带，且出锋切向须顺应弦向，严禁跨字硬拉几何铁丝
                         let (max_inter_dist, max_dx, min_dy) =
-                            if explicit_icq && matches!(dna.id.as_str(), "kuangcao" | "wangduo") {
-                                (char_sz * 1.15, char_sz * 0.72, -char_sz * 0.08)
+                            if explicit_icq && dna.id == "kuangcao" {
+                                (char_sz * 0.88, char_sz * 0.46, char_sz * 0.03)
                             } else if explicit_icq {
-                                (char_sz * 1.05, char_sz * 0.62, -char_sz * 0.08)
+                                (char_sz * 0.92, char_sz * 0.52, -char_sz * 0.04)
                             } else if dna.id == "kuangcao" {
-                                (char_sz * 0.96, char_sz * 0.52, 0.0)
+                                (char_sz * 0.76, char_sz * 0.40, char_sz * 0.04)
                             } else {
-                                (char_sz * 0.80, char_sz * 0.40, 0.0)
+                                (char_sz * 0.54, char_sz * 0.32, char_sz * 0.05)
                             };
-                        if dist > 4.0 && dist < max_inter_dist && dy >= min_dy && dx.abs() <= max_dx
+                        let chord = [dx / dist.max(1e-4), dy / dist.max(1e-4)];
+                        let raw_out = prev_exit_dir.unwrap_or(chord);
+                        let exit_align = raw_out[0] * chord[0] + raw_out[1] * chord[1];
+                        if dist > 6.0
+                            && dist < max_inter_dist
+                            && dy >= min_dy
+                            && dx.abs() <= max_dx
+                            && (exit_align > 0.22 || explicit_icq || dna.id == "kuangcao")
                         {
                             qiansi_from_prev_char = true;
                             consecutive_icq += 1;
-                            // V11.2 顺势游丝弧线：将切向与弦向柔顺混合，避免反折 Z 字铁丝硬角，中段虚化极细
-                            let chord = [dx / dist.max(1e-4), dy / dist.max(1e-4)];
-                            let raw_out = prev_exit_dir.unwrap_or(chord);
                             let raw_in = planned_strokes
                                 .first()
                                 .and_then(|s| {
@@ -5302,6 +5413,8 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                             // V12.2 腕势游丝微弧：增加自然手腕摆动 S 形柔弧，杜绝直尺铁丝感
                             let perp = [-chord[1], chord[0]];
                             let bow_sign = if dx >= 0.0 { 1.0f32 } else { -1.0f32 };
+                            // 距离 > 0.28 * char_sz 时中段自然空中虚断（z > 1.0 离纸），仅留出锋牵带与入锋映带
+                            let break_mid = dist > char_sz * 0.28 && dna.id != "kuangcao";
                             let steps = 6usize;
                             for k in 0..=steps {
                                 let u = k as f32 / steps as f32;
@@ -5311,9 +5424,8 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                                 let h10 = u3 - 2.0 * u2 + u;
                                 let h01 = -2.0 * u3 + 3.0 * u2;
                                 let h11 = u3 - u2;
-                                // V12.7 单弧空中笔路投影：去除机械 S 弯，顺势轻弧入下一笔起锋
                                 let arc = (u * core::f32::consts::PI).sin();
-                                let bow = (arc * 0.045) * dist * bow_sign;
+                                let bow = (arc * 0.105) * dist * bow_sign;
                                 let px = h00 * prev_end.x
                                     + h10 * m0[0]
                                     + h01 * cur_start.x
@@ -5324,18 +5436,27 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                                     + h01 * cur_start.y
                                     + h11 * m1[1]
                                     + perp[1] * bow;
+                                let (qz, qp, qw) = if break_mid && u > 0.30 && u < 0.70 {
+                                    (1.06f32, 0.0f32, 0.03f32)
+                                } else {
+                                    (
+                                        (0.92 + 0.07 * arc).clamp(0.90, 0.99),
+                                        (0.030 - 0.018 * arc).clamp(0.010, 0.032),
+                                        (0.090 - 0.045 * arc).clamp(0.042, 0.092),
+                                    )
+                                };
                                 inter_char_qiansi.push(PlannedStrokePoint {
                                     x: (px * 100.0).round() / 100.0,
                                     y: (py * 100.0).round() / 100.0,
-                                    z: (0.91 + 0.06 * arc).clamp(0.88, 0.98),
-                                    pressure: (0.042 - 0.022 * arc).clamp(0.018, 0.044),
+                                    z: qz,
+                                    pressure: qp,
                                     tilt_x: 0.0,
                                     tilt_y: 0.0,
                                     roll_deg: prev_end.roll_deg,
-                                    speed_px_s: 520.0,
+                                    speed_px_s: 580.0,
                                     dwell_ms: 0.0,
                                     time_ms: ((prev_end.time_ms + 24.0 * u) * 10.0).round() / 10.0,
-                                    width_scale: Some((0.13 - 0.055 * arc).clamp(0.065, 0.13)),
+                                    width_scale: Some(qw),
                                     width_left: None,
                                     width_right: None,
                                     nib_angle_deg: None,
@@ -5712,6 +5833,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         colophon_characters,
         seal_slots,
         punctuation_dots,
+        layout_warnings,
     }
 }
 
@@ -5846,12 +5968,49 @@ pub fn compare_stroke_plan(
             (a0.speed_px_s - 220.0).abs() < 1e-3 && (al.speed_px_s - 220.0).abs() < 1e-3;
         let dyn_w = if is_2d_only { 0.15 } else { 1.0 };
 
-        // 1. 起收笔力度、停顿与空间起止偏差（含倒插笔扣分）
-        let p_diff =
-            ((r0.pressure - a0.pressure).abs() + (rl.pressure - al.pressure).abs()) * dyn_w;
-        let d_diff = (((r0.dwell_ms - a0.dwell_ms).abs() + (rl.dwell_ms - al.dwell_ms).abs())
-            / 120.0)
+        // 1. 起收笔力度、停顿与空间起止偏差（取起笔切锋肩峰与收笔尾峰，适配真实切锋入笔包络）
+        let entry_k_r = (rs.points.len() / 5).clamp(1, rs.points.len());
+        let entry_k_a = (as_.len() / 5).clamp(1, as_.len());
+        let r_entry_p = rs.points[..entry_k_r]
+            .iter()
+            .map(|p| p.pressure)
+            .fold(r0.pressure, f32::max);
+        let a_entry_p = as_[..entry_k_a]
+            .iter()
+            .map(|p| p.pressure)
+            .fold(a0.pressure, f32::max);
+        let r_exit_p = rs.points[rs.points.len().saturating_sub(entry_k_r)..]
+            .iter()
+            .map(|p| p.pressure)
+            .fold(rl.pressure, f32::max);
+        let a_exit_p = as_[as_.len().saturating_sub(entry_k_a)..]
+            .iter()
+            .map(|p| p.pressure)
+            .fold(al.pressure, f32::max);
+        let r_mean_p =
+            rs.points.iter().map(|p| p.pressure).sum::<f32>() / rs.points.len().max(1) as f32;
+        let a_mean_p = as_.iter().map(|p| p.pressure).sum::<f32>() / as_.len().max(1) as f32;
+        let p_diff = ((r_entry_p - a_entry_p).abs()
+            + (r_exit_p - a_exit_p).abs()
+            + (r_mean_p - a_mean_p).abs() * 0.85)
             * dyn_w;
+        let r_entry_d = rs.points[..entry_k_r]
+            .iter()
+            .map(|p| p.dwell_ms)
+            .fold(r0.dwell_ms, f32::max);
+        let a_entry_d = as_[..entry_k_a]
+            .iter()
+            .map(|p| p.dwell_ms)
+            .fold(a0.dwell_ms, f32::max);
+        let r_exit_d = rs.points[rs.points.len().saturating_sub(entry_k_r)..]
+            .iter()
+            .map(|p| p.dwell_ms)
+            .fold(rl.dwell_ms, f32::max);
+        let a_exit_d = as_[as_.len().saturating_sub(entry_k_a)..]
+            .iter()
+            .map(|p| p.dwell_ms)
+            .fold(al.dwell_ms, f32::max);
+        let d_diff = (((r_entry_d - a_entry_d).abs() + (r_exit_d - a_exit_d).abs()) / 95.0) * dyn_w;
         let pos_pen = ((d_start + d_end) * 0.65).min(1.0);
         let rev_pen = if is_reversed { 0.85 } else { 0.0 };
         entry_exit_err += (p_diff * 0.58 + d_diff * 0.32 + pos_pen * 0.55 + rev_pen).min(1.6);

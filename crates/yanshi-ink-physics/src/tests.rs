@@ -11604,3 +11604,76 @@ fn preprocess_strips_edge_painting_intruder_and_recovers_faint_colophon() {
         "faint silver-gray colophon should recover strokes via adaptive contrast stretch, got {recovered} px"
     );
 }
+
+#[test]
+fn freehand_xingshu_wangduo_allographs_same_char_variation_and_colophon_clearance() {
+    use crate::hanzi_skeleton::{plan_calligraphy_strokes, PlanCalligraphyStrokesRequest};
+
+    let req = PlanCalligraphyStrokesRequest {
+        text: "減肥之路漫漫\n幾人知".into(),
+        script: "xingshu".into(),
+        master: Some("wangduo".into()),
+        practice_mode: Some("fast_momentum".into()),
+        canvas_w: 1100.0,
+        canvas_h: 1500.0,
+        layout_mode: Some("vertical_rtl".into()),
+        char_size_px: Some(214.0),
+        colophon_text: Some("汪大平".into()),
+        target_box: Some([80.0, 80.0, 940.0, 1340.0]),
+        enable_inter_char_qiansi: Some(true),
+        ..PlanCalligraphyStrokesRequest::default()
+    };
+    let plan = plan_calligraphy_strokes(&req);
+    assert_eq!(plan.characters.len(), 9);
+    assert_eq!(plan.colophon_characters.len(), 3);
+
+    // 1. All benchmark chars should resolve to running-script allograph topology
+    for ch in &plan.characters {
+        assert!(
+            ch.topology_source.contains("xingshu"),
+            "char {} should use xingshu allograph, got {}",
+            ch.char,
+            ch.topology_source
+        );
+    }
+
+    // 2. Two occurrences of 「漫」 must be genuinely distinct (同字异形)
+    let mans: Vec<_> = plan.characters.iter().filter(|c| c.char == "漫").collect();
+    assert_eq!(mans.len(), 2);
+    let last_pt_0 = mans[0].strokes.last().unwrap().points.last().unwrap();
+    let last_pt_1 = mans[1].strokes.last().unwrap().points.last().unwrap();
+    let rel_x0 = (last_pt_0.x - mans[0].box_rect[0]) / mans[0].box_rect[2].max(1.0);
+    let rel_x1 = (last_pt_1.x - mans[1].box_rect[0]) / mans[1].box_rect[2].max(1.0);
+    assert!(
+        (rel_x0 - rel_x1).abs() > 0.02 || mans[0].strokes.len() != mans[1].strokes.len(),
+        "repeated 「漫」 should differ structurally: rel_x0={rel_x0:.3}, rel_x1={rel_x1:.3}"
+    );
+
+    // 3. Oblique cut-entry nib_ar present on non-dot strokes
+    let has_cut_entry = plan.characters.iter().any(|c| {
+        c.strokes.iter().any(|s| {
+            s.points
+                .first()
+                .and_then(|pt| pt.nib_ar)
+                .map(|ar| ar < 0.65)
+                .unwrap_or(false)
+        })
+    });
+    assert!(has_cut_entry, "expected oblique cut-in entry nib_ar < 0.65");
+
+    // 4. Zero AABB overlap between colophon and main text
+    let min_main_x = plan
+        .characters
+        .iter()
+        .map(|c| c.box_rect[0])
+        .fold(f32::INFINITY, f32::min);
+    let max_colo_right = plan
+        .colophon_characters
+        .iter()
+        .map(|c| c.box_rect[0] + c.box_rect[2])
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        max_colo_right <= min_main_x - 6.0,
+        "colophon right {max_colo_right:.1} must clear main text left {min_main_x:.1}"
+    );
+}
