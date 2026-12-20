@@ -293,8 +293,8 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
 
     let luma_p04 = pick_f32(&lumas_sample, 4, 30.0);
     let luma_p50 = pick_f32(&lumas_sample, 50, 220.0);
-    let luma_p96 = pick_f32(&lumas_sample, 96, 240.0);
-    let bright_tail = (luma_p96 - luma_p50).max(0.0);
+    let luma_p99 = pick_f32(&lumas_sample, 99, 240.0);
+    let bright_tail = (luma_p99 - luma_p50).max(0.0);
     let dark_tail = (luma_p50 - luma_p04).max(0.0);
     let is_rubbing_inverted =
         luma_p50 < 132.0 && bright_tail >= 24.0 && bright_tail > dark_tail * 1.05;
@@ -316,7 +316,7 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
         (0.299 * paper_rgb[0] as f32 + 0.587 * paper_rgb[1] as f32 + 0.114 * paper_rgb[2] as f32)
             .max(24.0);
     let rubbing_bg = pick_f32(&lumas_sample, 58, luma_p50);
-    let rubbing_span = (luma_p96 - rubbing_bg).max(28.0);
+    let rubbing_span = (luma_p99 - rubbing_bg).max(36.0);
 
     // 预扫描亮度与红印掩码，并构建局部背景光照场
     let mut luma_full = vec![paper_luma; n];
@@ -345,7 +345,7 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
             let luma = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
             luma_full[i] = luma;
             if is_rubbing_inverted {
-                if luma <= rubbing_bg + rubbing_span * 0.26 {
+                if luma <= rubbing_bg + rubbing_span * 0.36 {
                     bg_mask[i] = 1;
                 }
             } else if luma >= paper_luma * 0.72 {
@@ -641,8 +641,13 @@ pub fn segment_plate_characters(
                 .collect();
         }
         cols.reverse();
-        for (ci, &(cx0, cx1)) in cols.iter().enumerate() {
+        // 预先统计每列纵向墨量投影与实际墨迹纵跨 [cy0, cy1]，支持多列竖排按列高配额驱动 DP 切字
+        let mut col_data: Vec<(usize, usize, Vec<f32>, usize, usize)> =
+            Vec::with_capacity(cols.len());
+        for &(cx0, cx1) in &cols {
             let mut y_proj = vec![0.0f32; h];
+            let mut cy0 = gy1;
+            let mut cy1 = gy0;
             for (y, yp) in y_proj.iter_mut().enumerate().take(gy1).skip(gy0) {
                 let row = y * w;
                 let mut s = 0.0f32;
@@ -652,14 +657,68 @@ pub fn segment_plate_characters(
                     }
                 }
                 *yp = s;
+                if s > 0.4 {
+                    cy0 = cy0.min(y);
+                    cy1 = cy1.max(y + 1);
+                }
             }
+            if cy0 >= cy1 {
+                cy0 = gy0;
+                cy1 = gy1;
+            }
+            col_data.push((cx0, cx1, y_proj, cy0, cy1));
+        }
+
+        // 将 expected_chars 按各列有效高度比例分配到每一列（每列至少 1 字，余数按最大小数部分分配）
+        let mut col_targets = vec![0usize; col_data.len()];
+        if expected_chars > 0 && !col_data.is_empty() {
+            if col_data.len() == 1 {
+                col_targets[0] = expected_chars;
+            } else if expected_chars >= col_data.len() {
+                let weights: Vec<f32> = col_data
+                    .iter()
+                    .map(|&(_, _, _, cy0, cy1)| cy1.saturating_sub(cy0).max(1) as f32)
+                    .collect();
+                let w_sum: f32 = weights.iter().sum::<f32>().max(1.0);
+                let rem = expected_chars;
+                let mut fracs: Vec<(usize, f32)> = Vec::with_capacity(col_data.len());
+                for (ci, &wt) in weights.iter().enumerate() {
+                    let exact = (wt / w_sum) * expected_chars as f32;
+                    let base = (exact.floor() as usize).max(1);
+                    col_targets[ci] = base;
+                    fracs.push((ci, exact - exact.floor()));
+                }
+                let assigned: usize = col_targets.iter().sum();
+                if assigned < rem {
+                    fracs.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    for &(ci, _) in fracs.iter().take(rem - assigned) {
+                        col_targets[ci] += 1;
+                    }
+                } else if assigned > rem {
+                    fracs.sort_by(|a, b| a.1.total_cmp(&b.1));
+                    let mut excess = assigned - rem;
+                    for &(ci, _) in &fracs {
+                        if excess == 0 {
+                            break;
+                        }
+                        if col_targets[ci] > 1 {
+                            col_targets[ci] -= 1;
+                            excess -= 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        for (ci, (cx0, cx1, y_proj, cy0, cy1)) in col_data.into_iter().enumerate() {
             let max_y_proj = y_proj.iter().copied().fold(0.0f32, f32::max);
             let y_thresh = (max_y_proj * 0.07).max(0.8);
             let raw_rows = find_1d_spans(&y_proj, y_thresh, 4);
             let mut rows = merge_close_spans(&raw_rows, ((cx1 - cx0) / 8).max(2));
-            if cols.len() == 1 && expected_chars > 0 {
-                if rows.len() > expected_chars {
-                    rows = merge_spans_to_target(rows, expected_chars);
+            let target_k = col_targets.get(ci).copied().unwrap_or(0);
+            if target_k > 0 {
+                if rows.len() > target_k {
+                    rows = merge_spans_to_target(rows, target_k);
                 }
                 let total_h: usize = rows.iter().map(|&(a, b)| b.saturating_sub(a)).sum();
                 let mean_h = if rows.is_empty() {
@@ -667,15 +726,16 @@ pub fn segment_plate_characters(
                 } else {
                     total_h as f32 / rows.len() as f32
                 };
-                let has_tiny_box = rows
-                    .iter()
-                    .any(|&(a, b)| (b.saturating_sub(a) as f32) < mean_h * 0.15);
                 let col_w = (cx1 - cx0).max(4);
+                let has_tiny_box = rows.iter().any(|&(a, b)| {
+                    let rh = b.saturating_sub(a) as f32;
+                    rh < mean_h * 0.25 || rh < col_w as f32 * 0.28
+                });
                 let has_merged_box = rows
                     .iter()
                     .any(|&(a, b)| (b.saturating_sub(a) as f32) > col_w as f32 * 1.45);
-                if rows.len() != expected_chars || has_tiny_box || has_merged_box {
-                    rows = split_column_dp(&y_proj, gy0, gy1, expected_chars, col_w);
+                if rows.len() != target_k || has_tiny_box || has_merged_box {
+                    rows = split_column_dp(&y_proj, cy0, cy1, target_k, col_w);
                 }
             }
             for (ri, &(ry0, ry1)) in rows.iter().enumerate() {
@@ -7209,5 +7269,74 @@ mod broken_bridge_tests {
         let pts = &strokes[0].points;
         assert!(pts.first().unwrap().x < 30.0);
         assert!(pts.last().unwrap().x > 100.0);
+    }
+
+    #[test]
+    fn multi_col_vertical_rubbing_segments_uneven_stone_cleanly() {
+        let (w, h) = (280usize, 280usize);
+        let mut rgba = vec![255u8; w * h * 4];
+        // Uneven dark stone gradient (30..74) with 2 columns x 2 bright carved blocks + bottom-left red seal
+        for y in 0..h {
+            for x in 0..w {
+                let off = (y * w + x) * 4;
+                let stone =
+                    (30.0 + (x as f32 / w as f32) * 26.0 + (y as f32 / h as f32) * 18.0) as u8;
+                rgba[off] = stone;
+                rgba[off + 1] = stone;
+                rgba[off + 2] = stone.saturating_sub(2);
+                rgba[off + 3] = 255;
+            }
+        }
+        // 4 sparse carved character strokes in 2 columns (right col: x=175..245, left col: x=45..115)
+        for &(bx, by) in &[(175usize, 35usize), (175, 160), (45, 35), (45, 160)] {
+            for dy in 0..76 {
+                for dx in 0..64 {
+                    if dy < 6 || (35..40).contains(&dy) || !(6..=57).contains(&dx) {
+                        let off = ((by + dy) * w + (bx + dx)) * 4;
+                        rgba[off] = 232;
+                        rgba[off + 1] = 232;
+                        rgba[off + 2] = 228;
+                    }
+                }
+            }
+        }
+        // Red seal in bottom-left margin
+        for y in 248..272 {
+            for x in 8..32 {
+                let off = (y * w + x) * 4;
+                rgba[off] = 200;
+                rgba[off + 1] = 32;
+                rgba[off + 2] = 28;
+            }
+        }
+        let plate = preprocess_calligraphy_plate(&rgba, w as u32, h as u32);
+        assert!(plate.is_rubbing_inverted);
+        assert!(plate.seal_pixels_removed >= 400);
+        // Bottom-right illuminated blank stone must not leak as false ink
+        let mut corner_ink = 0.0f32;
+        for y in 250..278 {
+            for x in 250..278 {
+                corner_ink += plate.ink_map[y * w + x];
+            }
+        }
+        assert!(
+            corner_ink / (28.0 * 28.0) < 0.02,
+            "illuminated dark stone corner leaked as ink: {}",
+            corner_ink / (28.0 * 28.0)
+        );
+        let boxes = segment_plate_characters(&plate, "vertical_rtl", 4);
+        assert_eq!(
+            boxes.len(),
+            4,
+            "expected 4 char boxes across 2 columns, got {:?}",
+            boxes
+        );
+        assert_eq!(boxes[0].col, 0);
+        assert_eq!(boxes[1].col, 0);
+        assert_eq!(boxes[2].col, 1);
+        assert_eq!(boxes[3].col, 1);
+        for b in &boxes {
+            assert!(b.w < 150 && b.h < 150, "box over-expanded: {:?}", b);
+        }
     }
 }
