@@ -7887,6 +7887,29 @@ pub fn harvest_radical_prototypes(
             }
         }
         let char_w = (cx1 - cx0).max(1.0);
+        // 计算该字有效笔宽中位数，用于归一化偏旁内各笔的相对轻重比例
+        let eff_stroke_width = |st: &PlannedStroke| -> f32 {
+            let mut sum = 0.0f32;
+            let mut cnt = 0usize;
+            for pt in &st.points {
+                if let (Some(wl), Some(wr)) = (pt.width_left, pt.width_right) {
+                    sum += wl + wr;
+                    cnt += 1;
+                }
+            }
+            if cnt > 0 {
+                (sum / cnt as f32).max(1.0)
+            } else {
+                st.brush_size_px.max(1.0)
+            }
+        };
+        let mut char_widths: Vec<f32> = fc.strokes.iter().map(eff_stroke_width).collect();
+        char_widths.sort_by(|a, b| a.total_cmp(b));
+        let char_med_w = if char_widths.is_empty() {
+            8.0
+        } else {
+            char_widths[char_widths.len() / 2].max(1.0)
+        };
         let Some(ch) = fc.ch.chars().next() else {
             continue;
         };
@@ -7925,6 +7948,7 @@ pub fn harvest_radical_prototypes(
             let mut strokes_norm = Vec::with_capacity(group.len());
             let mut entry_styles = Vec::with_capacity(group.len());
             let mut exit_styles = Vec::with_capacity(group.len());
+            let mut stroke_width_ratios = Vec::with_capacity(group.len());
             let mut tilt_sum = 0.0f32;
             let mut tilt_cnt = 0usize;
 
@@ -7932,6 +7956,8 @@ pub fn harvest_radical_prototypes(
                 stroke_kinds.push(st.kind);
                 entry_styles.push(st.entry_style.clone());
                 exit_styles.push(st.exit_style.clone());
+                let w_ratio = (eff_stroke_width(st) / char_med_w).clamp(0.65, 1.55);
+                stroke_width_ratios.push((w_ratio * 1000.0).round() / 1000.0);
 
                 if st.kind == StrokeKind::Heng {
                     let p0 = &st.points[0];
@@ -7972,6 +7998,8 @@ pub fn harvest_radical_prototypes(
                 strokes_norm,
                 entry_styles,
                 exit_styles,
+                stroke_width_ratios,
+                aspect_ratio: ((rh / rw.max(1.0)).clamp(0.20, 5.0) * 1000.0).round() / 1000.0,
                 mean_heng_tilt_deg: if tilt_cnt > 0 {
                     ((tilt_sum / tilt_cnt as f32) * 100.0).round() / 100.0
                 } else {
@@ -8001,6 +8029,34 @@ pub fn harvest_radical_prototypes(
             .then_with(|| a.source_char.cmp(&b.source_char))
     });
     best_by_key
+}
+
+/// 合并多幅同书家碑帖拟合收割的子字偏旁原型库，按 `(slot, structure_kind, stroke_kinds)` 保留最高 IoU 原型。
+pub fn merge_harvested_radicals(
+    libraries: &[&[HarvestedRadicalPrototype]],
+) -> Vec<HarvestedRadicalPrototype> {
+    let mut merged: Vec<HarvestedRadicalPrototype> = Vec::new();
+    for lib in libraries {
+        for proto in *lib {
+            if let Some(existing) = merged.iter_mut().find(|e| {
+                e.component_slot == proto.component_slot
+                    && e.structure_kind == proto.structure_kind
+                    && e.stroke_kinds == proto.stroke_kinds
+            }) {
+                if proto.source_iou > existing.source_iou {
+                    *existing = proto.clone();
+                }
+            } else {
+                merged.push(proto.clone());
+            }
+        }
+    }
+    merged.sort_by(|a, b| {
+        a.component_slot
+            .cmp(&b.component_slot)
+            .then_with(|| a.source_char.cmp(&b.source_char))
+    });
+    merged
 }
 
 /// 生成四列视觉对比图 RGBA（每行一个字：`[真迹原图 | 骨架热启动 | 迭代拟合结果 | 像素误差热力图]`）。
@@ -8886,6 +8942,181 @@ mod broken_bridge_tests {
         assert!(
             inherited_lufeng,
             "unseen char 晴 left radical should inherit harvested lufeng entry style"
+        );
+    }
+
+    #[test]
+    fn radical_weight_cadence_family_match_and_library_merge_work() {
+        // 1) 构造同族兼容偏旁原型（把左旁「日」的后两横标为 Dian/Ti，并赋予加粗相对笔宽 1.28）
+        let proto_low = HarvestedRadicalPrototype {
+            source_char: '明',
+            component_slot: 0,
+            structure_kind: StructureKind::LeftRight,
+            stroke_kinds: vec![
+                StrokeKind::Shu,
+                StrokeKind::Zhe,
+                StrokeKind::Dian,
+                StrokeKind::Ti,
+            ],
+            strokes_norm: vec![
+                vec![[0.10, 0.10], [0.10, 0.90]],
+                vec![[0.10, 0.10], [0.90, 0.10], [0.85, 0.90]],
+                vec![[0.15, 0.50], [0.82, 0.45]],
+                vec![[0.15, 0.88], [0.82, 0.85]],
+            ],
+            entry_styles: vec!["lufeng".into(); 4],
+            exit_styles: vec!["chufeng".into(); 4],
+            stroke_width_ratios: vec![1.28, 1.25, 0.82, 0.82],
+            aspect_ratio: 1.8,
+            mean_heng_tilt_deg: 6.0,
+            width_ratio: 0.34,
+            source_iou: 0.81,
+        };
+        let mut proto_high = proto_low.clone();
+        proto_high.source_char = '时';
+        proto_high.source_iou = 0.91;
+
+        // 2) 跨帖偏旁库合并应去重并保留更高 IoU 的「时」
+        let merged = merge_harvested_radicals(&[&[proto_low], &[proto_high]]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].source_char, '时');
+
+        // 3) 未见字「晴」应通过同族匹配命中并继承左竖加粗笔宽韵律
+        let base_qing = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+            text: "晴".into(),
+            script: "kaishu".into(),
+            canvas_w: 128.0,
+            canvas_h: 128.0,
+            layout_mode: Some("single_char".into()),
+            char_size_px: Some(92.0),
+            ..Default::default()
+        })
+        .characters
+        .into_iter()
+        .next()
+        .unwrap();
+
+        let transferred = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+            text: "晴".into(),
+            script: "kaishu".into(),
+            canvas_w: 128.0,
+            canvas_h: 128.0,
+            layout_mode: Some("single_char".into()),
+            char_size_px: Some(92.0),
+            harvested_radicals: merged,
+            ..Default::default()
+        })
+        .characters
+        .into_iter()
+        .next()
+        .unwrap();
+
+        let base_zhe_w = base_qing
+            .strokes
+            .iter()
+            .find(|s| s.component_slot == 0 && s.kind == StrokeKind::Zhe)
+            .unwrap()
+            .brush_size_px;
+        let trans_zhe_w = transferred
+            .strokes
+            .iter()
+            .find(|s| s.component_slot == 0 && s.kind == StrokeKind::Zhe)
+            .unwrap()
+            .brush_size_px;
+        assert!(
+            trans_zhe_w > base_zhe_w,
+            "transferred left radical Zhe should inherit heavier stroke weight cadence: base={base_zhe_w}, trans={trans_zhe_w}"
+        );
+
+        // 4) 几何拓扑门禁回归测试：「好」的右旁「子」绝不能劫持同笔顺签名的「妈」右旁「马」
+        let hao = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+            text: "好".into(),
+            script: "kaishu".into(),
+            canvas_w: 128.0,
+            canvas_h: 128.0,
+            layout_mode: Some("single_char".into()),
+            char_size_px: Some(92.0),
+            ..Default::default()
+        })
+        .characters
+        .into_iter()
+        .next()
+        .unwrap();
+        let fc_hao = FittedCharResult {
+            ch: "好".into(),
+            topology_source: "skeleton_prior".into(),
+            crop_box: CharCropBox {
+                x: 16,
+                y: 16,
+                w: 96,
+                h: 96,
+                col: 0,
+                row: 0,
+            },
+            target_stats: InkImageStats {
+                coverage_ratio: 0.22,
+                mean_ink: 0.65,
+                halo_to_core_ratio: 0.14,
+                feibai_ratio: 0.02,
+            },
+            warm_start_metrics: FitLossMetrics {
+                soft_iou: 0.80,
+                ..Default::default()
+            },
+            post_material_metrics: FitLossMetrics {
+                soft_iou: 0.82,
+                ..Default::default()
+            },
+            final_metrics: FitLossMetrics {
+                soft_iou: 0.88,
+                ..Default::default()
+            },
+            iterations: 8,
+            strokes: hao.strokes,
+            target_work_ink: Vec::new(),
+            warm_work_ink: Vec::new(),
+            final_work_ink: Vec::new(),
+        };
+        let hao_rads = harvest_radical_prototypes(&[fc_hao]);
+        let base_ma = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+            text: "妈".into(),
+            script: "kaishu".into(),
+            canvas_w: 128.0,
+            canvas_h: 128.0,
+            layout_mode: Some("single_char".into()),
+            char_size_px: Some(92.0),
+            ..Default::default()
+        })
+        .characters
+        .into_iter()
+        .next()
+        .unwrap();
+        let trans_ma = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+            text: "妈".into(),
+            script: "kaishu".into(),
+            canvas_w: 128.0,
+            canvas_h: 128.0,
+            layout_mode: Some("single_char".into()),
+            char_size_px: Some(92.0),
+            harvested_radicals: hao_rads,
+            ..Default::default()
+        })
+        .characters
+        .into_iter()
+        .next()
+        .unwrap();
+        let mut right_max_delta = 0.0f32;
+        for (a, b) in base_ma.strokes.iter().zip(trans_ma.strokes.iter()) {
+            if a.component_slot == 1 {
+                for (pa, pb) in a.points.iter().zip(b.points.iter()) {
+                    let d = ((pa.x - pb.x).powi(2) + (pa.y - pb.y).powi(2)).sqrt();
+                    right_max_delta = right_max_delta.max(d);
+                }
+            }
+        }
+        assert!(
+            right_max_delta < 1.5,
+            "right radical 马 in 妈 must not be hijacked by 子 from 好, right_max_delta={right_max_delta:.2}"
         );
     }
 }

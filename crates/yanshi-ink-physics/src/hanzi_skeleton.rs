@@ -2289,6 +2289,12 @@ pub struct HarvestedRadicalPrototype {
     /// 该部件横画的平均扛肩倾角（度，正值为右上扬）
     #[serde(default)]
     pub mean_heng_tilt_deg: f32,
+    /// 该部件各笔画相对于原字中位笔宽的粗细比例（用于迁移真迹轻重笔韵）
+    #[serde(default)]
+    pub stroke_width_ratios: Vec<f32>,
+    /// 该部件局部包围盒的高宽比（`rh / rw`，用于同族模糊匹配防错配）
+    #[serde(default)]
+    pub aspect_ratio: f32,
     /// 该部件在原字中的水平宽度占比
     #[serde(default)]
     pub width_ratio: f32,
@@ -2697,17 +2703,36 @@ fn resample_polyline_n_2d(pts: &[[f32; 2]], n: usize) -> Vec<[f32; 2]> {
     out
 }
 
-/// 将碑帖拟合收割的子字偏旁原型迁移到当前未见新字的同槽位、同笔顺签名部件中。
-/// 返回每条笔画可选的 `(entry_style_override, exit_style_override)`。
+/// 判定两条笔画类型是否同族兼容（允许偏旁小短画在横/提/点、竖/钩/弯之间平滑容错匹配）。
+fn stroke_kind_family_compatible(a: StrokeKind, b: StrokeKind) -> bool {
+    if a == b {
+        return true;
+    }
+    let is_short_h =
+        |k: StrokeKind| matches!(k, StrokeKind::Heng | StrokeKind::Ti | StrokeKind::Dian);
+    let is_vert = |k: StrokeKind| matches!(k, StrokeKind::Shu | StrokeKind::Gou | StrokeKind::Wan);
+    let is_bend = |k: StrokeKind| matches!(k, StrokeKind::Zhe | StrokeKind::Gou);
+    (is_short_h(a) && is_short_h(b)) || (is_vert(a) && is_vert(b)) || (is_bend(a) && is_bend(b))
+}
+
+#[derive(Clone, Debug, Default)]
+struct RadicalStrokeOverride {
+    entry: Option<String>,
+    exit: Option<String>,
+    width_ratio: Option<f32>,
+}
+
+/// 将碑帖拟合收割的子字偏旁原型迁移到当前未见新字的同槽位、同笔顺签名（或同族兼容）部件中。
+/// 返回每条笔画可选的起收笔势与相对笔宽覆写。
 fn apply_harvested_radicals(
     morphed: &mut [Vec<[f32; 2]>],
     comp_slots: &[u8],
     structure_kind: StructureKind,
     kinds: &[StrokeKind],
     prototypes: &[HarvestedRadicalPrototype],
-) -> Vec<(Option<String>, Option<String>)> {
-    let mut style_overrides: Vec<(Option<String>, Option<String>)> =
-        vec![(None, None); morphed.len()];
+) -> Vec<RadicalStrokeOverride> {
+    let mut style_overrides: Vec<RadicalStrokeOverride> =
+        vec![RadicalStrokeOverride::default(); morphed.len()];
     if prototypes.is_empty() || morphed.len() < 2 {
         return style_overrides;
     }
@@ -2719,34 +2744,114 @@ fn apply_harvested_radicals(
         if slot_indices.len() < 2 {
             continue;
         }
-        let target_kinds: Vec<StrokeKind> = slot_indices.iter().map(|&si| kinds[si]).collect();
-
-        // 优先匹配同槽位 + 同结构 + 同笔顺签名，次选同槽位 + 同笔顺签名，按来源 IoU 择优
-        let best_proto = prototypes
-            .iter()
-            .filter(|p| {
-                p.component_slot == slot
-                    && p.stroke_kinds == target_kinds
-                    && p.strokes_norm.len() == slot_indices.len()
-            })
-            .max_by(|a, b| {
-                let a_same = a.structure_kind == structure_kind;
-                let b_same = b.structure_kind == structure_kind;
-                a_same
-                    .cmp(&b_same)
-                    .then_with(|| a.source_iou.total_cmp(&b.source_iou))
-            });
-
-        let Some(proto) = best_proto else {
-            continue;
-        };
-
         let Some([tx0, ty0, tx1, ty1]) = component_bbox(morphed, comp_slots, slot) else {
             continue;
         };
         let tw = (tx1 - tx0).max(0.04);
         let th = (ty1 - ty0).max(0.04);
-        let blend_alpha = 0.68f32;
+        let target_ar = (th / tw).clamp(0.20, 5.0);
+        let target_kinds: Vec<StrokeKind> = slot_indices.iter().map(|&si| kinds[si]).collect();
+        // 目标部件自身的局部归一化骨架（用于几何拓扑门禁，杜绝同笔顺签名异部件误配，如「子」劫持「马」）
+        let target_norm: Vec<Vec<[f32; 2]>> = slot_indices
+            .iter()
+            .map(|&si| {
+                morphed[si]
+                    .iter()
+                    .map(|p| {
+                        [
+                            ((p[0] - tx0) / tw).clamp(0.0, 1.0),
+                            ((p[1] - ty0) / th).clamp(0.0, 1.0),
+                        ]
+                    })
+                    .collect()
+            })
+            .collect();
+
+        let geom_topology_matches = |proto_strokes: &[Vec<[f32; 2]>]| -> bool {
+            let mut sum_d = 0.0f32;
+            let mut max_d = 0.0f32;
+            let mut cnt = 0usize;
+            for (ps, ts) in proto_strokes.iter().zip(target_norm.iter()) {
+                if ps.len() < 2 || ts.len() < 2 {
+                    return false;
+                }
+                let pr = resample_polyline_n_2d(ps, 3);
+                let tr = resample_polyline_n_2d(ts, 3);
+                let (p0, pm, p1) = (pr[0], pr[1], pr[2]);
+                let (t0, tm, t1) = (tr[0], tr[1], tr[2]);
+                let d0 = ((p0[0] - t0[0]).powi(2) + (p0[1] - t0[1]).powi(2)).sqrt();
+                let dm = ((pm[0] - tm[0]).powi(2) + (pm[1] - tm[1]).powi(2)).sqrt();
+                let d1 = ((p1[0] - t1[0]).powi(2) + (p1[1] - t1[1]).powi(2)).sqrt();
+                let sd = (d0 + dm + d1) / 3.0;
+                sum_d += sd;
+                max_d = max_d.max(d0).max(dm).max(d1);
+                cnt += 1;
+                // 较长笔画需方向一致（防折向相反的异形部件误配）
+                let pdx = p1[0] - p0[0];
+                let pdy = p1[1] - p0[1];
+                let tdx = t1[0] - t0[0];
+                let tdy = t1[1] - t0[1];
+                let pl = (pdx * pdx + pdy * pdy).sqrt();
+                let tl = (tdx * tdx + tdy * tdy).sqrt();
+                if pl > 0.18 && tl > 0.18 {
+                    let cos_sim = (pdx * tdx + pdy * tdy) / (pl * tl);
+                    if cos_sim < 0.55 {
+                        return false;
+                    }
+                }
+            }
+            cnt > 0 && (sum_d / cnt as f32) <= 0.22 && max_d <= 0.36
+        };
+
+        // 分级择优：tier 3=同槽+同结构+精确笔顺，tier 2=同槽+精确笔顺，tier 1=同槽+同结构+同族兼容且高宽比相近
+        let best_proto = prototypes
+            .iter()
+            .filter_map(|p| {
+                if p.component_slot != slot
+                    || p.stroke_kinds.len() != target_kinds.len()
+                    || p.strokes_norm.len() != slot_indices.len()
+                    || !geom_topology_matches(&p.strokes_norm)
+                {
+                    return None;
+                }
+                let exact = p.stroke_kinds == target_kinds;
+                let same_struct = p.structure_kind == structure_kind;
+                let tier = if exact && same_struct {
+                    3u8
+                } else if exact {
+                    2u8
+                } else if same_struct
+                    && p.stroke_kinds
+                        .iter()
+                        .zip(target_kinds.iter())
+                        .all(|(&a, &b)| stroke_kind_family_compatible(a, b))
+                {
+                    let ar_ok = if p.aspect_ratio > 0.01 {
+                        let ratio = p.aspect_ratio / target_ar;
+                        (0.62..=1.60).contains(&ratio)
+                    } else {
+                        true
+                    };
+                    if ar_ok {
+                        1u8
+                    } else {
+                        return None;
+                    }
+                } else {
+                    return None;
+                };
+                Some((tier, p))
+            })
+            .max_by(|(ta, a), (tb, b)| {
+                ta.cmp(tb)
+                    .then_with(|| a.source_iou.total_cmp(&b.source_iou))
+            });
+
+        let Some((tier, proto)) = best_proto else {
+            continue;
+        };
+
+        let blend_alpha = if tier >= 2 { 0.68f32 } else { 0.52f32 };
 
         for (k, &si) in slot_indices.iter().enumerate() {
             let p_norm = &proto.strokes_norm[k];
@@ -2787,7 +2892,16 @@ fn apply_harvested_radicals(
                 .get(k)
                 .filter(|s| !s.is_empty() && s.as_str() != "default")
                 .cloned();
-            style_overrides[si] = (ent, ext);
+            let wr = proto
+                .stroke_width_ratios
+                .get(k)
+                .copied()
+                .filter(|&r| r.is_finite() && r > 0.2);
+            style_overrides[si] = RadicalStrokeOverride {
+                entry: ent,
+                exit: ext,
+                width_ratio: wr,
+            };
         }
     }
     style_overrides
@@ -4907,12 +5021,22 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             } else {
                 1.0
             };
+            let rad_ovr = radical_style_overrides.get(si).cloned().unwrap_or_default();
+            let rad_weight_mul = if !roof_na && !restrained_heng {
+                rad_ovr
+                    .width_ratio
+                    .map(|wr| 1.0 + (wr.clamp(0.75, 1.30) - 1.0) * 0.55)
+                    .unwrap_or(1.0)
+            } else {
+                1.0
+            };
             let raw_mul = weight_mul
                 * role_mul
                 * stack_mul
                 * density_mul
                 * small_dense_mul
-                * context_restraint_mul;
+                * context_restraint_mul
+                * rad_weight_mul;
             let min_mul = if small_dense_mul < 0.98 { 0.48 } else { 0.58 };
             let combined_mul = if is_left_radical {
                 if kind == StrokeKind::Shu {
@@ -4933,10 +5057,8 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 _ => ("dun_ti_dun", "slow_fast_slow"),
             };
 
-            let (rad_entry_ovr, rad_exit_ovr) = radical_style_overrides
-                .get(si)
-                .cloned()
-                .unwrap_or((None, None));
+            let rad_entry_ovr = rad_ovr.entry;
+            let rad_exit_ovr = rad_ovr.exit;
             let base_exit_style = match kind {
                 StrokeKind::Na if roof_na => {
                     if script == "lishu"

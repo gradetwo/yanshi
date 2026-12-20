@@ -36,6 +36,8 @@ struct CliArgs {
     seed: u64,
     out_json: Option<String>,
     out_compare: Option<String>,
+    synthesize_text: Option<String>,
+    out_synth: Option<String>,
     // 受控合成真值参数
     synth_master: Option<String>,
     synth_brush: String,
@@ -63,6 +65,8 @@ fn print_usage() {
            --seed <u64>                                      随机种子（默认 2026）\n\
            --out-json <path>                                 导出完整 6-DoF 轨迹与 DNA JSON\n\
            --out-compare <path>                              导出 4 列视觉对比 PNG\n\
+           --synthesize-text <未见新字>                       用反演 DNA + 收割偏旁即时生成未见新字\n\
+           --out-synth <path>                                导出未见新字宣纸物理渲染 PNG\n\
          \n\
          受控合成真值选项（配合 --synth-specimen）:\n\
            --synth-master <name>                             合成真值名家风格（如 shoujin / wangduo）\n\
@@ -95,6 +99,8 @@ fn parse_args() -> CliArgs {
         seed: 2026,
         out_json: None,
         out_compare: None,
+        synthesize_text: None,
+        out_synth: None,
         synth_master: None,
         synth_brush: "maobi-jianhao".into(),
         synth_water: 0.42,
@@ -127,6 +133,8 @@ fn parse_args() -> CliArgs {
             "--seed" => cli.seed = next(&mut i).parse().unwrap_or(2026),
             "--out-json" => cli.out_json = Some(next(&mut i)),
             "--out-compare" => cli.out_compare = Some(next(&mut i)),
+            "--synthesize-text" => cli.synthesize_text = Some(next(&mut i)),
+            "--out-synth" => cli.out_synth = Some(next(&mut i)),
             "--synth-master" => cli.synth_master = Some(next(&mut i)),
             "--synth-brush" => cli.synth_brush = next(&mut i),
             "--synth-water" => cli.synth_water = next(&mut i).parse().unwrap_or(0.42),
@@ -456,6 +464,166 @@ fn main() {
             ch.strokes.len(),
             ch.iterations
         );
+    }
+
+    println!(
+        "偏旁原型库: 收割 {} 个高置信度子字部件原型",
+        res.harvested_radicals.len()
+    );
+    for hr in &res.harvested_radicals {
+        println!(
+            "  - 来源[{}] slot={} struct={:?} strokes={} tilt={:.1}° ar={:.2} iou={:.3}",
+            hr.source_char,
+            hr.component_slot,
+            hr.structure_kind,
+            hr.stroke_kinds.len(),
+            hr.mean_heng_tilt_deg,
+            hr.aspect_ratio,
+            hr.source_iou
+        );
+    }
+
+    if let (Some(ref synth_text), Some(ref out_synth_path)) = (&cli.synthesize_text, &cli.out_synth)
+    {
+        let synth_chars: Vec<char> = synth_text.chars().filter(|c| !c.is_whitespace()).collect();
+        if !synth_chars.is_empty() {
+            let cell = 160u32;
+            let margin = 24u32;
+            let is_horiz = cli.layout.starts_with("horizontal");
+            let (sw, sh) = if is_horiz {
+                (
+                    margin * 2 + cell * synth_chars.len() as u32,
+                    margin * 2 + cell,
+                )
+            } else {
+                (
+                    margin * 2 + cell,
+                    margin * 2 + cell * synth_chars.len() as u32,
+                )
+            };
+            let paper_kind = XuanPaperKind::parse(&res.fitted_material.paper_kind);
+            let evolve_steps = if res.fitted_material.water_load >= 0.45 {
+                2
+            } else {
+                1
+            };
+            let mut world = InkPhysicsWorld::new(cli.seed.wrapping_add(0x51A7), sw, sh);
+            let mut atom_seq = 1u64;
+            for (idx, ch) in synth_chars.iter().enumerate() {
+                let (ox, oy) = if is_horiz {
+                    (margin as f32 + idx as f32 * cell as f32, margin as f32)
+                } else {
+                    (margin as f32, margin as f32 + idx as f32 * cell as f32)
+                };
+                let plan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+                    text: ch.to_string(),
+                    script: res.script.clone(),
+                    dna_override: Some(res.extracted_dna.clone()),
+                    harvested_radicals: res.harvested_radicals.clone(),
+                    canvas_w: cell as f32,
+                    canvas_h: cell as f32,
+                    layout_mode: Some("single_char".into()),
+                    char_size_px: Some(cell as f32 * 0.76),
+                    script_variant: Some(cli.variant.clone()),
+                    seed: cli.seed.wrapping_add(idx as u64 * 173),
+                    ..PlanCalligraphyStrokesRequest::default()
+                });
+                let Some(pchar) = plan.characters.into_iter().next() else {
+                    continue;
+                };
+                for st in &pchar.strokes {
+                    if st.points.len() < 2 {
+                        continue;
+                    }
+                    let pts: Vec<StrokeSamplePoint> = st
+                        .points
+                        .iter()
+                        .map(|p| StrokeSamplePoint {
+                            x: ox + p.x,
+                            y: oy + p.y,
+                            pressure: p.pressure.clamp(0.05, 1.0),
+                            tilt_x: p.tilt_x.clamp(-1.0, 1.0),
+                            tilt_y: p.tilt_y.clamp(-1.0, 1.0),
+                            width: p.width_scale.map(|wscl| {
+                                (st.brush_size_px * res.fitted_material.size_scale * wscl)
+                                    .clamp(1.5, 80.0)
+                            }),
+                            width_left: p
+                                .width_left
+                                .map(|w| (w * res.fitted_material.size_scale).clamp(0.5, 42.0)),
+                            width_right: p
+                                .width_right
+                                .map(|w| (w * res.fitted_material.size_scale).clamp(0.5, 42.0)),
+                            nib_angle_deg: p.nib_angle_deg.or(res.fitted_nib_angle_deg),
+                            dwell: (p.dwell_ms / 180.0).clamp(0.0, 1.0),
+                            time_ms: Some(p.time_ms),
+                            dwell_ms: Some(p.dwell_ms),
+                            z: None,
+                            roll_deg: Some(p.roll_deg),
+                            nib_ar: p.nib_ar.or(res.fitted_nib_ar),
+                            tilt_angle_deg: p.tilt_angle_deg,
+                        })
+                        .collect();
+                    let sreq = InkStrokeRequest {
+                        layer_id: "synth",
+                        atom_seq,
+                        brush_name: &res.fitted_material.brush_name,
+                        size_px: (st.brush_size_px * res.fitted_material.size_scale)
+                            .clamp(2.0, 80.0),
+                        points: &pts,
+                        use_reservoir: false,
+                        fallback_tip_rgb: [14, 12, 10],
+                        fallback_belly_rgb: [24, 22, 20],
+                        fallback_tip_ink: res.fitted_material.tip_ink.clamp(0.3, 1.0),
+                        fallback_belly_ink: res.fitted_material.belly_ink.clamp(0.2, 0.96),
+                        fallback_water: res.fitted_material.water_load.clamp(0.05, 0.95),
+                        paper_kind,
+                        evolve_steps,
+                        entry_style: EntryStyle::parse(Some(&st.entry_style)),
+                        exit_style: ExitStyle::parse(Some(&st.exit_style)),
+                        edge_mode: EdgeMode::parse(Some(&st.edge_mode)),
+                        corner_style: CornerStyle::parse(Some(&st.corner_style)),
+                        tip_side: TipSide::Auto,
+                        dry_edge_crispness: res.fitted_material.dry_edge_crispness.clamp(0.0, 1.0),
+                        ink_floor_luma: res.fitted_material.ink_floor_luma.clamp(0.02, 0.25),
+                        ..InkStrokeRequest::default()
+                    };
+                    world.apply_stroke(&sreq);
+                    atom_seq += 1;
+                }
+            }
+            let mut base_rgba = vec![0u8; (sw * sh * 4) as usize];
+            for px in base_rgba.chunks_exact_mut(4) {
+                px[0] = res.paper_rgb[0].max(210);
+                px[1] = res.paper_rgb[1].max(200);
+                px[2] = res.paper_rgb[2].max(180);
+                px[3] = 255;
+            }
+            let mut synth_rgba = base_rgba.clone();
+            if let Some(layer) = world.layer("synth") {
+                layer.composite_rect_over_base(
+                    PixelRect {
+                        x0: 0,
+                        y0: 0,
+                        x1: sw as i32,
+                        y1: sh as i32,
+                    },
+                    sw,
+                    sh,
+                    &base_rgba,
+                    &mut synth_rgba,
+                );
+            }
+            if let Some(png) = encode_png(sw, sh, &synth_rgba) {
+                if let Err(e) = fs::write(out_synth_path, png) {
+                    eprintln!("写入未见新字合成图失败: {e}");
+                } else {
+                    println!(
+                        "[Output] 未见新字迁移渲染图 ({synth_text}) 已保存: {out_synth_path} ({sw}x{sh})"
+                    );
+                }
+            }
+        }
     }
 
     if let Some(ref json_path) = cli.out_json {
