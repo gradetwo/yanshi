@@ -1474,15 +1474,6 @@ struct StrokePatch {
 
 impl StrokePatch {
     #[inline]
-    fn get(&self, x: usize, y: usize) -> f32 {
-        if x >= self.x0 && x < self.x1 && y >= self.y0 && y < self.y1 {
-            self.vals[(y - self.y0) * (self.x1 - self.x0) + (x - self.x0)]
-        } else {
-            0.0
-        }
-    }
-
-    #[inline]
     fn is_empty(&self) -> bool {
         self.x0 >= self.x1 || self.y0 >= self.y1
     }
@@ -1657,25 +1648,32 @@ fn rasterize_stroke_surrogate_into(
         let v_len2 = vx * vx + vy * vy;
         let inv_len2 = if v_len2 > 1e-6 { 1.0 / v_len2 } else { 0.0 };
 
+        const INV_AA: f32 = 1.0 / 0.72;
         for py in sy0..sy1 {
             let fy = py as f32 + 0.5;
             let dy0 = fy - p0.y;
-            let row_off = (py - y0) * pw;
+            let row_slice = &mut vals[(py - y0) * pw..];
             for px in sx0..sx1 {
+                let slot = &mut row_slice[px - x0];
+                if *slot >= density {
+                    continue;
+                }
                 let fx = px as f32 + 0.5;
                 let dx0 = fx - p0.x;
                 let t = ((dx0 * vx + dy0 * vy) * inv_len2).clamp(0.0, 1.0);
                 let cx = p0.x + vx * t;
                 let cy = p0.y + vy * t;
                 let d2 = (fx - cx) * (fx - cx) + (fy - cy) * (fy - cy);
-                let r = r0 + (r1 - r0) * t;
-                let r_pad = r + 0.75;
+                let r_pad = r0 + (r1 - r0) * t + 0.75;
                 if d2 < r_pad * r_pad {
-                    let d = d2.sqrt();
-                    let cov = ((r_pad - d) * 0.72).clamp(0.0, 1.0) * density;
-                    let slot = &mut vals[row_off + (px - x0)];
-                    if cov > *slot {
-                        *slot = cov;
+                    let r_inner = r_pad - INV_AA;
+                    if r_inner > 0.0 && d2 <= r_inner * r_inner {
+                        *slot = density;
+                    } else {
+                        let cov = ((r_pad - d2.sqrt()) * 0.72).clamp(0.0, 1.0) * density;
+                        if cov > *slot {
+                            *slot = cov;
+                        }
                     }
                 }
             }
@@ -1908,13 +1906,39 @@ impl<'a> IncrementalSurrogate<'a> {
         let mut uni = self.uni_sum;
         let mut dpen = self.dist_pen_sum;
 
+        let old_w = old_p.x1.saturating_sub(old_p.x0);
+        let new_w = cand_patch.x1.saturating_sub(cand_patch.x0);
         for y in y0..y1 {
             let row = y * self.field.size;
+            let old_in_y = y >= old_p.y0 && y < old_p.y1;
+            let new_in_y = y >= cand_patch.y0 && y < cand_patch.y1;
+            if !old_in_y && !new_in_y {
+                continue;
+            }
+            let old_row = if old_in_y { (y - old_p.y0) * old_w } else { 0 };
+            let new_row = if new_in_y {
+                (y - cand_patch.y0) * new_w
+            } else {
+                0
+            };
             for x in x0..x1 {
+                let v_old = if old_in_y && x >= old_p.x0 && x < old_p.x1 {
+                    old_p.vals[old_row + (x - old_p.x0)]
+                } else {
+                    0.0
+                };
+                let v_new = if new_in_y && x >= cand_patch.x0 && x < cand_patch.x1 {
+                    cand_patch.vals[new_row + (x - cand_patch.x0)]
+                } else {
+                    0.0
+                };
+                if (v_new - v_old).abs() < 1e-6 {
+                    continue;
+                }
                 let idx = row + x;
                 let b = self.bg[idx];
-                let p_old = b.max(old_p.get(x, y));
-                let p_new = b.max(cand_patch.get(x, y));
+                let p_old = b.max(v_old);
+                let p_new = b.max(v_new);
                 if (p_new - p_old).abs() < 1e-6 {
                     continue;
                 }
@@ -2471,13 +2495,23 @@ fn extract_strokes_from_ink_skeleton(
     let mut strokes = Vec::with_capacity(raw_paths.len());
     let mut time_ms = 0.0f32;
     for (si, raw) in raw_paths.iter().enumerate() {
+        // 无收缩 Taubin 平滑（lambda=+0.45 去像素台阶，mu=-0.46 反收缩补偿，防止草书大弧线切弦内缩）
         let mut sm = raw.clone();
-        for _ in 0..2 {
+        if sm.len() >= 3 {
             let prev = sm.clone();
             for i in 1..prev.len() - 1 {
-                sm[i].0 = 0.25 * prev[i - 1].0 + 0.5 * prev[i].0 + 0.25 * prev[i + 1].0;
-                sm[i].1 = 0.25 * prev[i - 1].1 + 0.5 * prev[i].1 + 0.25 * prev[i + 1].1;
+                let lx = 0.5 * (prev[i - 1].0 + prev[i + 1].0) - prev[i].0;
+                let ly = 0.5 * (prev[i - 1].1 + prev[i + 1].1) - prev[i].1;
+                sm[i].0 = prev[i].0 + 0.45 * lx;
+                sm[i].1 = prev[i].1 + 0.45 * ly;
                 sm[i].2 = 0.25 * prev[i - 1].2 + 0.5 * prev[i].2 + 0.25 * prev[i + 1].2;
+            }
+            let mid = sm.clone();
+            for i in 1..mid.len() - 1 {
+                let lx = 0.5 * (mid[i - 1].0 + mid[i + 1].0) - mid[i].0;
+                let ly = 0.5 * (mid[i - 1].1 + mid[i + 1].1) - mid[i].1;
+                sm[i].0 = (mid[i].0 - 0.46 * lx).clamp(1.0, size as f32 - 2.0);
+                sm[i].1 = (mid[i].1 - 0.46 * ly).clamp(1.0, size as f32 - 2.0);
             }
         }
         let target_pts = if sm.len() <= 4 {
@@ -2856,6 +2890,38 @@ fn apply_stroke_knot7_delta(
             *ws = (*ws * p_m.sqrt()).clamp(0.22, 2.2);
         } else if (p_m - 1.0).abs() > 1e-4 {
             pt.width_scale = Some(p_m.sqrt().clamp(0.22, 2.2));
+        }
+    }
+    st
+}
+
+/// 11 节点单点局部精细样条形变：仅扰动第 `k` 个节点的局部支撑区 `[k-1, k+1]`，
+/// 专用于长折笔（横折竖钩/竖折折钩）与草书大弧线，使挑钩尖端、折角、弧顶可独立贴合。
+fn apply_stroke_knot11_single(
+    base: &PlannedStroke,
+    k: usize,
+    dx_k: f32,
+    dy_k: f32,
+    work_size: f32,
+) -> PlannedStroke {
+    let mut st = base.clone();
+    let n = st.points.len();
+    if n < 2 {
+        return st;
+    }
+    let denom = (n - 1) as f32;
+    let kf = k as f32;
+    let i_min = (((kf - 1.0).max(0.0) / 10.0) * denom).floor() as usize;
+    let i_max = ((((kf + 1.0).min(10.0) / 10.0) * denom).ceil() as usize).min(n - 1);
+    let max_c = work_size - 2.0;
+    for (i, pt) in st.points.iter_mut().enumerate().take(i_max + 1).skip(i_min) {
+        let u = (i as f32 / denom) * 10.0;
+        let dist = (u - kf).abs();
+        if dist < 1.0 {
+            let t = 1.0 - dist;
+            let w = t * t * (3.0 - 2.0 * t);
+            pt.x = (pt.x + dx_k * w).clamp(1.0, max_c);
+            pt.y = (pt.y + dy_k * w).clamp(1.0, max_c);
         }
     }
     st
@@ -5247,6 +5313,91 @@ fn optimize_single_stroke_incremental(
                 if try_cand(cand, reg, 1.0e-4, &mut cur_strokes[si], surr, &mut iters) && pm_v > 1.0
                 {
                     imp_p = true;
+                }
+            }
+        }
+    }
+    // 5) 长折笔/大弧线自适应 11 节点局部精修（仅对弯曲/转折长笔启用 + 活跃节点二次聚焦，避免直笔无效评估）
+    if !do_rigid && cur_strokes[si].points.len() >= 9 {
+        let pts = &cur_strokes[si].points;
+        let arc_len: f32 = pts
+            .windows(2)
+            .map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y))
+            .sum();
+        if arc_len >= 62.0 {
+            let chord = (pts[pts.len() - 1].x - pts[0].x).hypot(pts[pts.len() - 1].y - pts[0].y);
+            let mut has_bend = chord < 1.0 || (arc_len / chord) >= 1.07;
+            if !has_bend {
+                for w in pts.windows(3) {
+                    let v0x = w[1].x - w[0].x;
+                    let v0y = w[1].y - w[0].y;
+                    let v1x = w[2].x - w[1].x;
+                    let v1y = w[2].y - w[1].y;
+                    let l0 = v0x.hypot(v0y);
+                    let l1 = v1x.hypot(v1y);
+                    if l0 > 1e-3 && l1 > 1e-3 && (v0x * v1x + v0y * v1y) / (l0 * l1) < 0.86 {
+                        has_bend = true;
+                        break;
+                    }
+                }
+            }
+            if has_bend {
+                let mut active = [false; 11];
+                for (pass_idx, &step_xy) in [2.5f32, 1.15f32].iter().enumerate() {
+                    let reg = step_xy * 0.0002;
+                    for k in 1..11usize {
+                        if pass_idx > 0 && !active[k] {
+                            continue;
+                        }
+                        let mut moved = false;
+                        let mut imp_x = false;
+                        for &sign in &[1.0f32, -1.0] {
+                            if sign < 0.0 && imp_x {
+                                continue;
+                            }
+                            let cand = apply_stroke_knot11_single(
+                                &cur_strokes[si],
+                                k,
+                                step_xy * sign,
+                                0.0,
+                                work_size,
+                            );
+                            if try_cand(cand, reg, 9.0e-5, &mut cur_strokes[si], surr, &mut iters) {
+                                moved = true;
+                                if sign > 0.0 {
+                                    imp_x = true;
+                                }
+                            }
+                        }
+                        let mut imp_y = false;
+                        for &sign in &[1.0f32, -1.0] {
+                            if sign < 0.0 && imp_y {
+                                continue;
+                            }
+                            let cand = apply_stroke_knot11_single(
+                                &cur_strokes[si],
+                                k,
+                                0.0,
+                                step_xy * sign,
+                                work_size,
+                            );
+                            if try_cand(cand, reg, 9.0e-5, &mut cur_strokes[si], surr, &mut iters) {
+                                moved = true;
+                                if sign > 0.0 {
+                                    imp_y = true;
+                                }
+                            }
+                        }
+                        if pass_idx == 0 && moved {
+                            active[k] = true;
+                            if k > 1 {
+                                active[k - 1] = true;
+                            }
+                            if k + 1 < 11 {
+                                active[k + 1] = true;
+                            }
+                        }
+                    }
                 }
             }
         }
