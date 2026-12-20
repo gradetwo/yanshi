@@ -4045,6 +4045,270 @@ fn snap_stroke_tips_9ray(
     }
 }
 
+/// 借鉴墨骨（Mogu）抗波浪单峰弓形先验：在真实折角（>= 42°）处拆分几何子臂，
+/// 将非折角主干的 S 型高频波浪平滑拉向零拐点单峰弓形 d(t) = 4at(1-t)，
+/// 完整保留扛肩倾角与单向覆仰弧度，按书体分层加权。
+fn smooth_stroke_axial_tautness(strokes: &mut [PlannedStroke], script: &str, work_size: f32) {
+    let alpha = match script {
+        "kaishu" | "weibei" | "lishu" => 0.58f32,
+        "zhuanshu" => 0.48f32,
+        "xingshu" => 0.22f32,
+        _ => return,
+    };
+    let max_c = (work_size - 2.0).max(2.0);
+    // 真实结构折角（横折/竖钩/撇点）需满足单步锐折 > 60°（cos < 0.50）或两步持续转向 > 45°（cos < 0.707），避免将 S 型微锯齿误判为折角
+    const SHARP_CORNER_COS: f32 = 0.50;
+    const SUSTAINED_CORNER_COS: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+    for st in strokes.iter_mut() {
+        let n = st.points.len();
+        if n < 5 {
+            continue;
+        }
+        let mut splits: Vec<usize> = Vec::with_capacity(6);
+        splits.push(0);
+        for i in 1..(n - 1) {
+            let v0x = st.points[i].x - st.points[i - 1].x;
+            let v0y = st.points[i].y - st.points[i - 1].y;
+            let v1x = st.points[i + 1].x - st.points[i].x;
+            let v1y = st.points[i + 1].y - st.points[i].y;
+            let l0 = v0x.hypot(v0y);
+            let l1 = v1x.hypot(v1y);
+            if l0 > 1.2 && l1 > 1.2 {
+                let cos1 = (v0x * v1x + v0y * v1y) / (l0 * l1);
+                let is_sustained = if i >= 2 && i + 2 < n {
+                    let b0x = st.points[i].x - st.points[i - 2].x;
+                    let b0y = st.points[i].y - st.points[i - 2].y;
+                    let b1x = st.points[i + 2].x - st.points[i].x;
+                    let b1y = st.points[i + 2].y - st.points[i].y;
+                    let bl0 = b0x.hypot(b0y);
+                    let bl1 = b1x.hypot(b1y);
+                    bl0 > 2.0
+                        && bl1 > 2.0
+                        && (b0x * b1x + b0y * b1y) / (bl0 * bl1) < SUSTAINED_CORNER_COS
+                } else {
+                    cos1 < SUSTAINED_CORNER_COS
+                };
+                if cos1 < SHARP_CORNER_COS || (cos1 < SUSTAINED_CORNER_COS && is_sustained) {
+                    splits.push(i);
+                }
+            }
+        }
+        splits.push(n - 1);
+
+        for win in splits.windows(2) {
+            let (s, e) = (win[0], win[1]);
+            if e < s + 3 {
+                continue;
+            }
+            let p_s = (st.points[s].x, st.points[s].y);
+            let p_e = (st.points[e].x, st.points[e].y);
+            let cx = p_e.0 - p_s.0;
+            let cy = p_e.1 - p_s.1;
+            let chord = cx.hypot(cy);
+            if chord < 8.0 {
+                continue;
+            }
+            let mut arc = 0.0f32;
+            for k in s..e {
+                arc += (st.points[k + 1].x - st.points[k].x)
+                    .hypot(st.points[k + 1].y - st.points[k].y);
+            }
+            if arc / chord > 1.26 {
+                continue;
+            }
+            let (ux, uy) = (cx / chord, cy / chord);
+            let (nx, ny) = (-uy, ux);
+
+            let mut num = 0.0f32;
+            let mut den = 0.0f32;
+            let mut min_d = 0.0f32;
+            let mut max_d = 0.0f32;
+            let mut proj_buf: Vec<(usize, f32, f32)> = Vec::with_capacity(e - s - 1);
+            for (k, pt) in st.points.iter().enumerate().take(e).skip(s + 1) {
+                let dx = pt.x - p_s.0;
+                let dy = pt.y - p_s.1;
+                let u = ((dx * ux + dy * uy) / chord).clamp(0.0, 1.0);
+                let d = dx * nx + dy * ny;
+                let b = 4.0 * u * (1.0 - u);
+                num += d * b;
+                den += b * b;
+                min_d = min_d.min(d);
+                max_d = max_d.max(d);
+                proj_buf.push((k, b, d));
+            }
+            if den < 1e-4 {
+                continue;
+            }
+            let a = (num / den).clamp(-chord * 0.18, chord * 0.18);
+            let has_s_wave = min_d < -0.40 && max_d > 0.40;
+            let rms = (proj_buf
+                .iter()
+                .map(|&(_, b, d)| {
+                    let r = d - a * b;
+                    r * r
+                })
+                .sum::<f32>()
+                / proj_buf.len().max(1) as f32)
+                .sqrt();
+            if !has_s_wave && rms < 0.35 {
+                continue;
+            }
+            for (k, b, d) in proj_buf {
+                let target_d = a * b;
+                let delta_d = (target_d - d) * alpha;
+                st.points[k].x = (st.points[k].x + nx * delta_d).clamp(1.0, max_c);
+                st.points[k].y = (st.points[k].y + ny * delta_d).clamp(1.0, max_c);
+            }
+        }
+    }
+}
+
+/// 借鉴墨骨（Mogu）T/L 交点封口吸附：若标准先验中某笔端点与邻笔相接（距离 <= 3.8px），
+/// 而拟合后端点沿切线短缺 1.2–5.5px 且目标墨迹在缝隙处连续有墨，则平滑吸附封口消除框体微断缝。
+fn seal_prior_junction_gaps(
+    strokes: &mut [PlannedStroke],
+    prior_strokes: &[PlannedStroke],
+    target_ink: &[f32],
+    size: usize,
+    mean_ink: f32,
+) {
+    let n_st = strokes.len();
+    if n_st < 2 || prior_strokes.len() != n_st || size < 16 || target_ink.len() < size * size {
+        return;
+    }
+    let bridge_thresh = (mean_ink * 0.34).clamp(0.09, 0.26);
+    let max_c = (size as f32) - 2.0;
+
+    let closest_pt_on_polyline =
+        |px: f32, py: f32, pts: &[PlannedStrokePoint]| -> (f32, f32, f32) {
+            let mut best_d2 = f32::MAX;
+            let mut best_q = (px, py);
+            for w in pts.windows(2) {
+                let vx = w[1].x - w[0].x;
+                let vy = w[1].y - w[0].y;
+                let len2 = vx * vx + vy * vy;
+                let t = if len2 > 1e-5 {
+                    (((px - w[0].x) * vx + (py - w[0].y) * vy) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let qx = w[0].x + vx * t;
+                let qy = w[0].y + vy * t;
+                let d2 = (px - qx) * (px - qx) + (py - qy) * (py - qy);
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    best_q = (qx, qy);
+                }
+            }
+            (best_d2.sqrt(), best_q.0, best_q.1)
+        };
+
+    for i in 0..n_st {
+        if strokes[i].points.len() < 3 || prior_strokes[i].points.len() < 2 {
+            continue;
+        }
+        for is_start in [true, false] {
+            let p_prior = if is_start {
+                &prior_strokes[i].points[0]
+            } else {
+                prior_strokes[i].points.last().unwrap()
+            };
+            let mut touch_j: Option<usize> = None;
+            let mut best_prior_d = 3.8f32;
+            for (j, pj) in prior_strokes.iter().enumerate() {
+                if j == i || pj.points.len() < 2 {
+                    continue;
+                }
+                let (d, _, _) = closest_pt_on_polyline(p_prior.x, p_prior.y, &pj.points);
+                if d < best_prior_d {
+                    best_prior_d = d;
+                    touch_j = Some(j);
+                }
+            }
+            let Some(j) = touch_j else {
+                continue;
+            };
+            if strokes[j].points.len() < 2 {
+                continue;
+            }
+            let ni = strokes[i].points.len();
+            let (i0, i1) = if is_start { (0, 1) } else { (ni - 1, ni - 2) };
+            let p0 = (strokes[i].points[i0].x, strokes[i].points[i0].y);
+            let p1 = (strokes[i].points[i1].x, strokes[i].points[i1].y);
+            let (gap, qx, qy) = closest_pt_on_polyline(p0.0, p0.1, &strokes[j].points);
+            if !(1.2..=5.5).contains(&gap) {
+                continue;
+            }
+            let tx = p0.0 - p1.0;
+            let ty = p0.1 - p1.1;
+            let tlen = tx.hypot(ty);
+            if tlen < 0.75 {
+                continue;
+            }
+            let gx = qx - p0.0;
+            let gy = qy - p0.1;
+            let align = (tx * gx + ty * gy) / (tlen * gap);
+            if align < 0.28 {
+                continue;
+            }
+            let ink1 = sample_ink_bilinear(target_ink, size, p0.0 + gx * 0.35, p0.1 + gy * 0.35);
+            let ink2 = sample_ink_bilinear(target_ink, size, p0.0 + gx * 0.70, p0.1 + gy * 0.70);
+            if ink1 < bridge_thresh || ink2 < bridge_thresh {
+                continue;
+            }
+            let sx = gx * 0.85;
+            let sy = gy * 0.85;
+            strokes[i].points[i0].x = (p0.0 + sx).clamp(1.0, max_c);
+            strokes[i].points[i0].y = (p0.1 + sy).clamp(1.0, max_c);
+            strokes[i].points[i1].x = (p1.0 + sx * 0.30).clamp(1.0, max_c);
+            strokes[i].points[i1].y = (p1.1 + sy * 0.30).clamp(1.0, max_c);
+        }
+    }
+}
+
+/// 借鉴墨骨（Mogu）字内跨笔墨宽协同：抑制交叉口膨胀导致的单笔异常黑柱（> 2.15× 字内中位笔宽）。
+fn harmonize_intra_char_widths(strokes: &mut [PlannedStroke]) {
+    if strokes.len() < 4 {
+        return;
+    }
+    let mut stroke_meds: Vec<f32> = Vec::with_capacity(strokes.len());
+    for st in strokes.iter() {
+        let mut ws_vals: Vec<f32> = st
+            .points
+            .iter()
+            .filter_map(|pt| match (pt.width_left, pt.width_right) {
+                (Some(wl), Some(wr)) => Some(wl + wr),
+                _ => None,
+            })
+            .collect();
+        if ws_vals.is_empty() {
+            stroke_meds.push(st.brush_size_px);
+        } else {
+            ws_vals.sort_by(|a, b| a.total_cmp(b));
+            stroke_meds.push(ws_vals[ws_vals.len() / 2]);
+        }
+    }
+    let mut sorted = stroke_meds.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let char_med = sorted[sorted.len() / 2].max(2.0);
+    let max_allowed = char_med * 2.15;
+    let target_cap = char_med * 1.92;
+    for (st, &sw) in strokes.iter_mut().zip(stroke_meds.iter()) {
+        if sw > max_allowed {
+            let scale = (target_cap / sw).clamp(0.55, 0.96);
+            for pt in &mut st.points {
+                if let Some(wl) = pt.width_left.as_mut() {
+                    *wl = ((*wl * scale) * 10.0).round() / 10.0;
+                }
+                if let Some(wr) = pt.width_right.as_mut() {
+                    *wr = ((*wr * scale) * 10.0).round() / 10.0;
+                }
+            }
+        }
+    }
+}
+
 /// 跨留白墨迹测地最短路修复：对跨过空白纸面的线段在局部包围盒内运行墨量加权 Dijkstra，
 /// 将偶然的“跨白飞线”拉回真实墨迹脊线上（懒加载局部建图，开销极小）。
 fn repair_white_gap_bridges(
@@ -7074,7 +7338,17 @@ pub fn fit_calligraphy_plate(
 
         // 尝试 CaliSkel 跨留白测地修复 + 9 射线自适应端帽扇 + 法线亚像素解析测宽，在真实物理引擎上择优接受
         let mut asym_strokes = cur_strokes.clone();
+        smooth_stroke_axial_tautness(&mut asym_strokes, &cfg.script, work_size as f32);
         repair_white_gap_bridges(&mut asym_strokes, &wc.target_ink, ws, wc.stats.mean_ink);
+        if wc.topology_source == "skeleton_prior" {
+            seal_prior_junction_gaps(
+                &mut asym_strokes,
+                &wc.prior_strokes,
+                &wc.target_ink,
+                ws,
+                wc.stats.mean_ink,
+            );
+        }
         snap_stroke_tips_9ray(
             &mut asym_strokes,
             &wc.target_ink,
@@ -7089,6 +7363,7 @@ pub fn fit_calligraphy_plate(
             wc.stats.mean_ink,
             &cfg.script,
         );
+        harmonize_intra_char_widths(&mut asym_strokes);
         let asym_ink = render_strokes_to_ink_map(&asym_strokes, &unit_mat, work_size, seed);
         let asym_m = evaluate_fit_loss(&asym_ink, &wc.target_ink, wc.stats, ws, 0.0);
         iters += 1;
@@ -8115,6 +8390,130 @@ mod broken_bridge_tests {
         assert_ne!(
             li_strokes[0].exit_style, "chufeng",
             "lishu flared tail must not use early-pinching chufeng exit style"
+        );
+    }
+
+    #[test]
+    fn axial_tautness_junction_sealing_and_width_harmony_priors_work() {
+        let mk_pt = |x: f32, y: f32, wl: Option<f32>, wr: Option<f32>| PlannedStrokePoint {
+            x,
+            y,
+            z: 0.3,
+            pressure: 0.72,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            roll_deg: 0.0,
+            speed_px_s: 200.0,
+            dwell_ms: 8.0,
+            time_ms: 10.0,
+            width_scale: Some(1.0),
+            width_left: wl,
+            width_right: wr,
+            nib_angle_deg: None,
+            nib_ar: None,
+            tilt_angle_deg: None,
+        };
+        let mk_st = |pts: Vec<PlannedStrokePoint>, bs: f32| PlannedStroke {
+            stroke_index: 0,
+            kind: StrokeKind::Heng,
+            is_primary: false,
+            component_slot: 255,
+            entry_style: "cangfeng".into(),
+            exit_style: "huifeng".into(),
+            edge_mode: "zhongfeng".into(),
+            corner_style: "round".into(),
+            brush_size_px: bs,
+            qiansi_from_prev: false,
+            duration_ms: 100.0,
+            recommended_pressure_curve: "test".into(),
+            recommended_speed_curve: "test".into(),
+            points: pts,
+            airborne_to_next: Vec::new(),
+            qiansi_bridge_from_prev: Vec::new(),
+            connection_style: ConnectionStyle::Airborne,
+            key_actions: Vec::new(),
+        };
+
+        // 1) 抗波浪单峰弓形：S 型扭动横画应显著衰减（RMS 下降），同时端点扛肩斜率保持不变
+        let mut wavy = vec![mk_st(
+            vec![
+                mk_pt(20.0, 64.0, None, None),
+                mk_pt(36.0, 60.0, None, None),
+                mk_pt(52.0, 66.0, None, None),
+                mk_pt(68.0, 58.0, None, None),
+                mk_pt(84.0, 64.0, None, None),
+                mk_pt(100.0, 60.0, None, None),
+            ],
+            8.0,
+        )];
+        let y0_before = wavy[0].points[0].y;
+        let y1_before = wavy[0].points[5].y;
+        smooth_stroke_axial_tautness(&mut wavy, "kaishu", 128.0);
+        assert_eq!(wavy[0].points[0].y, y0_before);
+        assert_eq!(wavy[0].points[5].y, y1_before);
+        // S 型中段 (index 2, 3) 应明显向连线收敛
+        assert!(
+            (wavy[0].points[2].y - 62.4).abs() < 2.2 && (wavy[0].points[3].y - 61.6).abs() < 2.2,
+            "S-wave interior should relax toward single-arc bow: {:?}",
+            wavy[0].points.iter().map(|p| p.y).collect::<Vec<_>>()
+        );
+
+        // 2) T/L 交点封口吸附：先验相接于 x=90，拟合底横短缺 3.5px 停在 x=86.5，且目标墨迹连续有墨
+        let ws = 128usize;
+        let mut box_ink = vec![0.0f32; ws * ws];
+        for y in 86..=94 {
+            for x in 36..=94 {
+                box_ink[y * ws + x] = 0.88;
+            }
+        }
+        let prior = vec![
+            mk_st(
+                vec![
+                    mk_pt(90.0, 40.0, None, None),
+                    mk_pt(90.0, 65.0, None, None),
+                    mk_pt(90.0, 90.0, None, None),
+                ],
+                8.0,
+            ),
+            mk_st(
+                vec![
+                    mk_pt(40.0, 90.0, None, None),
+                    mk_pt(65.0, 90.0, None, None),
+                    mk_pt(90.0, 90.0, None, None),
+                ],
+                8.0,
+            ),
+        ];
+        let mut fitted = vec![
+            prior[0].clone(),
+            mk_st(
+                vec![
+                    mk_pt(40.0, 90.0, None, None),
+                    mk_pt(65.0, 90.0, None, None),
+                    mk_pt(86.5, 90.0, None, None),
+                ],
+                8.0,
+            ),
+        ];
+        seal_prior_junction_gaps(&mut fitted, &prior, &box_ink, ws, 0.85);
+        assert!(
+            fitted[1].points.last().unwrap().x >= 89.2,
+            "T/L junction gap should seal toward x=90, got {}",
+            fitted[1].points.last().unwrap().x
+        );
+
+        // 3) 字内跨笔宽协同：3 根正常笔（总宽 6.0）+ 1 根膨胀黑柱（总宽 18.0）应被平滑压回
+        let mut harm = vec![
+            mk_st(vec![mk_pt(20.0, 20.0, Some(3.0), Some(3.0))], 6.0),
+            mk_st(vec![mk_pt(20.0, 40.0, Some(3.0), Some(3.0))], 6.0),
+            mk_st(vec![mk_pt(20.0, 60.0, Some(3.0), Some(3.0))], 6.0),
+            mk_st(vec![mk_pt(20.0, 80.0, Some(9.0), Some(9.0))], 18.0),
+        ];
+        harmonize_intra_char_widths(&mut harm);
+        let capped = harm[3].points[0].width_left.unwrap() + harm[3].points[0].width_right.unwrap();
+        assert!(
+            capped < 12.5,
+            "outlier bloated stroke width should be harmonized down, got {capped:.2}"
         );
     }
 }
