@@ -325,16 +325,30 @@ pub fn sample_paper_height_and_vein_fast(
     (paper_h, vein)
 }
 
-/// 枯笔飞白真物理挂墨掩码（结合含水、压力与 3D 纸面微地形高度 `h`）。
+/// 枯笔飞白真物理挂墨掩码（结合含水、压力、行笔速度与 3D 纸面微地形高度 `h`）。
+/// 疾笔高速扫过（`speed_split > 0`）会降低纸谷吃墨时间，自然透出苍劲「疾笔飞白」；缓行滞笔则保持饱满。
 #[inline]
-pub fn dry_brush_grazing_mask(water: f32, pressure: f32, paper_h: f32, roughness_amp: f32) -> f32 {
-    let wetness_supply = (water * 0.72 + pressure * 0.48).clamp(0.0, 1.2);
+pub fn dry_brush_grazing_mask_with_speed(
+    water: f32,
+    pressure: f32,
+    speed_split: f32,
+    paper_h: f32,
+    roughness_amp: f32,
+) -> f32 {
+    let speed_penalty = speed_split.clamp(0.0, 1.0) * 0.16;
+    let wetness_supply = (water * 0.72 + pressure * 0.48 - speed_penalty).clamp(0.0, 1.2);
     if wetness_supply >= 0.78 {
         return 1.0;
     }
     let dryness = ((0.78 - wetness_supply) / 0.78).clamp(0.0, 1.0);
     let cutoff = (0.18 + dryness * (0.48 + 0.24 * roughness_amp)).clamp(0.05, 0.86);
     smoothstep(cutoff - 0.12, cutoff + 0.12, paper_h)
+}
+
+/// 枯笔飞白真物理挂墨掩码（静态/默认速度入口）。
+#[inline]
+pub fn dry_brush_grazing_mask(water: f32, pressure: f32, paper_h: f32, roughness_amp: f32) -> f32 {
+    dry_brush_grazing_mask_with_speed(water, pressure, 0.0, paper_h, roughness_amp)
 }
 
 /// `FixtureTile::mass` 量化上限（`u16::MAX` 对应 `6.0`，精度 `9.15e-5`）。

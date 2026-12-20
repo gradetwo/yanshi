@@ -6,7 +6,7 @@ use crate::tile_field::{
     grid_hash_2d, hash_to_unit_f32, smoothstep, splitmix64, value_noise_2d, PixelRect,
 };
 use crate::xuan_substrate::{
-    dry_brush_grazing_mask, sample_paper_height_and_vein_fast, sample_paper_height_fast,
+    dry_brush_grazing_mask_with_speed, sample_paper_height_and_vein_fast, sample_paper_height_fast,
     PaperSubstrateSpec,
 };
 use serde::{Deserialize, Serialize};
@@ -2771,7 +2771,13 @@ pub fn rasterize_stroke_buffer(
                         let paper_h = paper_h_opt.unwrap_or_else(|| {
                             sample_paper_height_fast(px, py, &cfg.paper, cfg.paper_seed)
                         });
-                        dry_brush_grazing_mask(water_load, p, paper_h, cfg.paper.roughness_amp)
+                        dry_brush_grazing_mask_with_speed(
+                            water_load,
+                            p,
+                            speed_split,
+                            paper_h,
+                            cfg.paper.roughness_amp,
+                        )
                     } else {
                         1.0
                     };

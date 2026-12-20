@@ -1273,6 +1273,8 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("opacity", Number, false, "题款整段墨色不透明度（0.05..1.0，默认 1.0；题款融入水墨画时推荐 0.65..0.85）"),
             param!("water_load", Number, false, "题款含水量覆写（0.0..1.0，覆写名家默认含水量）"),
             param!("dry_edge_crispness", Number, false, "题款边缘锐化与宣纸咬边强度（0.0..1.0）"),
+            param!("taming", Number, false, "真迹/推演混排规整旋钮（0.0..1.0，轻度规整极端轴倾与重心波动）"),
+            param!("rhythm", Number, false, "推演字有机律动旋钮（0.0..1.0，按确定性种子注入微错落行气变化）"),
             param!("ink_floor_luma", Number, false, "题款炭黑明度底限（0.0..0.45，防止落墨死黑）"),
             param!("script_variant", String, false, "繁简一致性锁：auto（默认，繁体正体不混简）| traditional（强制正体繁体）| simplified（统一简体）"),
         ]),

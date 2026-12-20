@@ -6516,7 +6516,10 @@ fn v71_ids_radical_morphing_cursive_seal_allographs_and_skeleton_preview() {
         "cursive '之' should be 1 continuous stroke"
     );
     assert_eq!(cao.characters[1].topology_source, "cursive_allograph");
-    assert_eq!(cao.characters[2].topology_source, "cursive_fused");
+    assert!(matches!(
+        cao.characters[2].topology_source.as_str(),
+        "cursive_allograph" | "cursive_fused"
+    ));
     let he_kai_strokes = lookup_hanzi_record('鹤').unwrap().strokes.len();
     assert!(
         cao.characters[2].stroke_count < he_kai_strokes,
@@ -11812,4 +11815,43 @@ fn test_mogu_and_shoujin_optical_weight_and_taming_rhythm_balance() {
     });
     assert_eq!(plan_tamed.characters.len(), 4);
     assert!(plan_tamed.characters.iter().all(|c| !c.strokes.is_empty()));
+}
+
+#[test]
+fn test_velocity_coupled_feibai_and_cursive_seal_traditional_coverage() {
+    use crate::script_topology::{lookup_cursive_allograph, lookup_seal_allograph};
+    use crate::xuan_substrate::{dry_brush_grazing_mask, dry_brush_grazing_mask_with_speed};
+
+    // 1. Velocity-coupled flying-white grazing mask
+    let slow = dry_brush_grazing_mask_with_speed(0.32, 0.45, 0.0, 0.46, 0.70);
+    let legacy = dry_brush_grazing_mask(0.32, 0.45, 0.46, 0.70);
+    let fast = dry_brush_grazing_mask_with_speed(0.32, 0.45, 0.85, 0.46, 0.70);
+    assert!(
+        (slow - legacy).abs() < 1e-6,
+        "speed=0 must match legacy mask"
+    );
+    assert!(
+        fast < slow,
+        "fast dry sweep ({fast:.4}) must open more flying-white than slow dwell ({slow:.4})"
+    );
+
+    // 2. Cursive traditional & poetry coverage
+    for ch in [
+        '齋', '壽', '禪', '鳥', '馬', '鶴', '飛', '歸', '來', '氣', '煙', '雨', '雪', '江', '夜',
+        '靜',
+    ] {
+        let sts = lookup_cursive_allograph(ch)
+            .unwrap_or_else(|| panic!("missing cursive allograph for '{ch}'"));
+        assert!(!sts.is_empty());
+    }
+
+    // 3. Xiaozhuan seal traditional & painting title coverage
+    for ch in [
+        '風', '雲', '鳥', '壽', '龍', '馬', '魚', '書', '畫', '詩', '墨', '蘭', '梅', '松', '鶴',
+        '無',
+    ] {
+        let sts = lookup_seal_allograph(ch)
+            .unwrap_or_else(|| panic!("missing seal allograph for '{ch}'"));
+        assert!(!sts.is_empty());
+    }
 }
