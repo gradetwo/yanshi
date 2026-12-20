@@ -483,6 +483,8 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
         }
     }
 
+    deskew_plate_if_needed(&mut ink_map, &mut clean_rgba, w, h);
+
     PreprocessedPlate {
         width,
         height,
@@ -491,6 +493,140 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
         ink_map,
         clean_rgba,
         seal_pixels_removed,
+    }
+}
+
+/// 投影方差法自动纠偏：当整页翻拍/扫描存在明显倾斜（≥2.2° 且纠偏后行列投影能量提升 ≥18%）时，
+/// 对 `ink_map` 与 `clean_rgba` 执行双线性旋正，避免长卷多列因倾斜在 X 投影上互相叠合。
+fn deskew_plate_if_needed(ink_map: &mut [f32], clean_rgba: &mut [u8], w: usize, h: usize) {
+    if w < 120 || h < 120 || ink_map.len() < w * h || clean_rgba.len() < w * h * 4 {
+        return;
+    }
+    let step = (w.max(h) / 160).max(1);
+    let cx = (w as f32 - 1.0) * 0.5;
+    let cy = (h as f32 - 1.0) * 0.5;
+    let mut pts: Vec<(f32, f32, f32)> = Vec::with_capacity(2048);
+    let mut min_x = w;
+    let mut max_x = 0usize;
+    let mut min_y = h;
+    let mut max_y = 0usize;
+    for y in (0..h).step_by(step) {
+        let row = y * w;
+        for x in (0..w).step_by(step) {
+            let v = ink_map[row + x];
+            if v > 0.14 {
+                pts.push((x as f32 - cx, y as f32 - cy, v));
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if pts.len() < 120 || max_x.saturating_sub(min_x).max(max_y.saturating_sub(min_y)) < 96 {
+        return;
+    }
+
+    let diag = ((w * w + h * h) as f32).sqrt();
+    let bin_w = (diag / 180.0).max(2.0);
+    let n_bins = ((diag / bin_w).ceil() as usize + 4).max(16);
+    let half_bins = (n_bins / 2) as f32;
+    let mut hist_u = vec![0.0f32; n_bins];
+    let mut hist_v = vec![0.0f32; n_bins];
+
+    let mut score_angle = |deg: f32| -> f32 {
+        hist_u.fill(0.0);
+        hist_v.fill(0.0);
+        let rad = deg.to_radians();
+        let c = rad.cos();
+        let s = rad.sin();
+        let inv_bw = 1.0 / bin_w;
+        for &(dx, dy, v) in &pts {
+            let u = dx * c - dy * s;
+            let vv = dx * s + dy * c;
+            let bu = (u * inv_bw + half_bins).round() as isize;
+            let bv = (vv * inv_bw + half_bins).round() as isize;
+            if bu >= 0 && (bu as usize) < n_bins {
+                hist_u[bu as usize] += v;
+            }
+            if bv >= 0 && (bv as usize) < n_bins {
+                hist_v[bv as usize] += v;
+            }
+        }
+        let eu: f32 = hist_u.iter().map(|&x| x * x).sum();
+        let ev: f32 = hist_v.iter().map(|&x| x * x).sum();
+        eu + ev
+    };
+
+    let score_0 = score_angle(0.0).max(1e-6);
+    let mut best_deg = 0.0f32;
+    let mut best_score = score_0;
+    for k in -14..=14 {
+        let deg = k as f32;
+        let sc = score_angle(deg);
+        if sc > best_score {
+            best_score = sc;
+            best_deg = deg;
+        }
+    }
+    let coarse_deg = best_deg;
+    for k in -4..=4 {
+        let deg = coarse_deg + k as f32 * 0.25;
+        let sc = score_angle(deg);
+        if sc > best_score {
+            best_score = sc;
+            best_deg = deg;
+        }
+    }
+
+    if best_deg.abs() < 2.2 || best_score <= score_0 * 1.18 {
+        return;
+    }
+
+    let rad = best_deg.to_radians();
+    let c = rad.cos();
+    let s = rad.sin();
+    let src_ink = ink_map.to_vec();
+    let src_rgba = clean_rgba.to_vec();
+    for y in 0..h {
+        let ov = y as f32 - cy;
+        let row = y * w;
+        for x in 0..w {
+            let ou = x as f32 - cx;
+            let sx = ou * c + ov * s + cx;
+            let sy = -ou * s + ov * c + cy;
+            let idx = row + x;
+            let o = idx * 4;
+            if sx < 0.0 || sy < 0.0 || sx >= (w - 1) as f32 || sy >= (h - 1) as f32 {
+                ink_map[idx] = 0.0;
+                clean_rgba[o] = 242;
+                clean_rgba[o + 1] = 237;
+                clean_rgba[o + 2] = 225;
+                clean_rgba[o + 3] = 255;
+            } else {
+                let x0 = sx.floor() as usize;
+                let y0 = sy.floor() as usize;
+                let fx = sx - x0 as f32;
+                let fy = sy - y0 as f32;
+                let i00 = y0 * w + x0;
+                let i10 = i00 + 1;
+                let i01 = i00 + w;
+                let i11 = i01 + 1;
+                let v = (src_ink[i00] * (1.0 - fx) + src_ink[i10] * fx) * (1.0 - fy)
+                    + (src_ink[i01] * (1.0 - fx) + src_ink[i11] * fx) * fy;
+                ink_map[idx] = v.clamp(0.0, 1.0);
+                for ch in 0..3 {
+                    let c00 = src_rgba[i00 * 4 + ch] as f32;
+                    let c10 = src_rgba[i10 * 4 + ch] as f32;
+                    let c01 = src_rgba[i01 * 4 + ch] as f32;
+                    let c11 = src_rgba[i11 * 4 + ch] as f32;
+                    let cv = (c00 * (1.0 - fx) + c10 * fx) * (1.0 - fy)
+                        + (c01 * (1.0 - fx) + c11 * fx) * fy;
+                    clean_rgba[o + ch] = cv.round().clamp(0.0, 255.0) as u8;
+                }
+                clean_rgba[o + 3] = 255;
+            }
+        }
     }
 }
 
@@ -7030,20 +7166,27 @@ pub fn fit_calligraphy_plate(
     let mut fitted_chars: Vec<FittedCharResult> =
         warm_chars.iter().enumerate().map(fit_one_char).collect();
 
-    // 阶段 3c：真实物理引擎对齐后材料复校（size_scale / tip_ink / water_load / dry_edge_crispness）
-    let mut aligned_loss: f32 = fitted_chars
+    // 阶段 3c：真实物理引擎对齐后材料复校（多字帖仅抽样代表字搜索全局材料，收敛后再单次全帖渲染）
+    let polish_indices: Vec<usize> = if fitted_chars.len() <= 3 {
+        (0..fitted_chars.len()).collect()
+    } else {
+        vec![0, fitted_chars.len() / 2, fitted_chars.len() - 1]
+    };
+    let use_subset_polish = polish_indices.len() < fitted_chars.len();
+    let mut aligned_loss: f32 = polish_indices
         .iter()
-        .map(|c| c.final_metrics.total_loss)
+        .map(|&idx| fitted_chars[idx].final_metrics.total_loss)
         .sum::<f32>()
-        / fitted_chars.len().max(1) as f32;
-    let eval_aligned_mat = |chars_ref: &[FittedCharResult],
-                            cand: &FittedMaterialParams|
+        / polish_indices.len().max(1) as f32;
+    let eval_aligned_indices = |chars_ref: &[FittedCharResult],
+                                indices: &[usize],
+                                cand: &FittedMaterialParams|
      -> (f32, Vec<(Vec<f32>, FitLossMetrics)>) {
         #[cfg(feature = "parallel")]
-        let renders: Vec<(Vec<f32>, FitLossMetrics)> = chars_ref
+        let renders: Vec<(Vec<f32>, FitLossMetrics)> = indices
             .par_iter()
-            .enumerate()
-            .map(|(idx, fc)| {
+            .map(|&idx| {
+                let fc = &chars_ref[idx];
                 let ink =
                     render_strokes_to_ink_map(&fc.strokes, cand, work_size, cfg.seed + idx as u64);
                 let m = evaluate_fit_loss(&ink, &fc.target_work_ink, fc.target_stats, ws, 0.0);
@@ -7051,10 +7194,10 @@ pub fn fit_calligraphy_plate(
             })
             .collect();
         #[cfg(not(feature = "parallel"))]
-        let renders: Vec<(Vec<f32>, FitLossMetrics)> = chars_ref
+        let renders: Vec<(Vec<f32>, FitLossMetrics)> = indices
             .iter()
-            .enumerate()
-            .map(|(idx, fc)| {
+            .map(|&idx| {
+                let fc = &chars_ref[idx];
                 let ink =
                     render_strokes_to_ink_map(&fc.strokes, cand, work_size, cfg.seed + idx as u64);
                 let m = evaluate_fit_loss(&ink, &fc.target_work_ink, fc.target_stats, ws, 0.0);
@@ -7062,7 +7205,7 @@ pub fn fit_calligraphy_plate(
             })
             .collect();
         let s: f32 = renders.iter().map(|(_, m)| m.total_loss).sum();
-        (s / chars_ref.len().max(1) as f32, renders)
+        (s / indices.len().max(1) as f32, renders)
     };
 
     // 因为每笔 brush_size_px 已吸收初始 size_scale，这里相对 1.0 做微调
@@ -7092,9 +7235,10 @@ pub fn fit_calligraphy_plate(
             && (a.water_load - b.water_load).abs() < 1e-4
             && (a.dry_edge_crispness - b.dry_edge_crispness).abs() < 1e-4
     };
+    let mut polished_changed = false;
     for group in polish_groups {
         #[cfg(feature = "parallel")]
-        if group.len() == 2 && fitted_chars.len() <= 2 {
+        if group.len() == 2 && polish_indices.len() <= 2 {
             let c0 = make_cand(&rel_mat, group[0]);
             let c1 = make_cand(&rel_mat, group[1]);
             let s0 = mat_same(&rel_mat, &c0);
@@ -7104,17 +7248,17 @@ pub fn fit_calligraphy_plate(
             }
             let (best_l, best_c, best_r) = if s0 {
                 outer_evaluations += 1;
-                let (l1, r1) = eval_aligned_mat(&fitted_chars, &c1);
+                let (l1, r1) = eval_aligned_indices(&fitted_chars, &polish_indices, &c1);
                 (l1, c1, r1)
             } else if s1 {
                 outer_evaluations += 1;
-                let (l0, r0) = eval_aligned_mat(&fitted_chars, &c0);
+                let (l0, r0) = eval_aligned_indices(&fitted_chars, &polish_indices, &c0);
                 (l0, c0, r0)
             } else {
                 outer_evaluations += 2;
                 let ((l0, r0), (l1, r1)) = rayon::join(
-                    || eval_aligned_mat(&fitted_chars, &c0),
-                    || eval_aligned_mat(&fitted_chars, &c1),
+                    || eval_aligned_indices(&fitted_chars, &polish_indices, &c0),
+                    || eval_aligned_indices(&fitted_chars, &polish_indices, &c1),
                 );
                 if l0 <= l1 {
                     (l0, c0, r0)
@@ -7125,9 +7269,10 @@ pub fn fit_calligraphy_plate(
             if best_l + 1e-4 < aligned_loss {
                 aligned_loss = best_l;
                 rel_mat = best_c;
-                for (fc, (ink, m)) in fitted_chars.iter_mut().zip(best_r) {
-                    fc.final_work_ink = ink;
-                    fc.final_metrics = m;
+                polished_changed = true;
+                for (&idx, (ink, m)) in polish_indices.iter().zip(best_r) {
+                    fitted_chars[idx].final_work_ink = ink;
+                    fitted_chars[idx].final_metrics = m;
                 }
             }
             continue;
@@ -7137,17 +7282,28 @@ pub fn fit_calligraphy_plate(
             if mat_same(&rel_mat, &cand) {
                 continue;
             }
-            let (l, renders) = eval_aligned_mat(&fitted_chars, &cand);
+            let (l, renders) = eval_aligned_indices(&fitted_chars, &polish_indices, &cand);
             outer_evaluations += 1;
             if l + 1e-4 < aligned_loss {
                 aligned_loss = l;
                 rel_mat = cand;
-                for (fc, (ink, m)) in fitted_chars.iter_mut().zip(renders) {
-                    fc.final_work_ink = ink;
-                    fc.final_metrics = m;
+                polished_changed = true;
+                for (&idx, (ink, m)) in polish_indices.iter().zip(renders) {
+                    fitted_chars[idx].final_work_ink = ink;
+                    fitted_chars[idx].final_metrics = m;
                 }
                 break; // 反向跳过
             }
+        }
+    }
+    if use_subset_polish && polished_changed {
+        let rest_indices: Vec<usize> = (0..fitted_chars.len())
+            .filter(|i| !polish_indices.contains(i))
+            .collect();
+        let (_, renders) = eval_aligned_indices(&fitted_chars, &rest_indices, &rel_mat);
+        for (&idx, (ink, m)) in rest_indices.iter().zip(renders) {
+            fitted_chars[idx].final_work_ink = ink;
+            fitted_chars[idx].final_metrics = m;
         }
     }
     // 同步最终的微调笔宽到 strokes 与 best_mat
@@ -7705,6 +7861,70 @@ mod broken_bridge_tests {
         assert!(
             boxes.iter().all(|b| b.col <= 1),
             "crease must not become a fake 3rd column"
+        );
+    }
+
+    #[test]
+    fn deskew_recovers_ten_degree_tilted_two_column_scroll() {
+        let (w, h) = (300usize, 520usize);
+        let mut straight = vec![255u8; w * h * 4];
+        for px in straight.chunks_exact_mut(4) {
+            px[0] = 238;
+            px[1] = 232;
+            px[2] = 216;
+            px[3] = 255;
+        }
+        let stamp = |buf: &mut [u8], x0: usize, y0: usize, bw: usize, bh: usize| {
+            for y in y0..(y0 + bh).min(h) {
+                for x in x0..(x0 + bw).min(w) {
+                    let o = (y * w + x) * 4;
+                    buf[o] = 18;
+                    buf[o + 1] = 16;
+                    buf[o + 2] = 14;
+                }
+            }
+        };
+        for &cy in &[55usize, 145, 235, 325, 415] {
+            stamp(&mut straight, 172, cy, 50, 56);
+            stamp(&mut straight, 82, cy, 50, 56);
+        }
+        // 旋转 +10° 使两列在原图 X 投影上完全叠合
+        let rad = 10.0f32.to_radians();
+        let (c, sn) = (rad.cos(), rad.sin());
+        let (cx, cy) = ((w as f32 - 1.0) * 0.5, (h as f32 - 1.0) * 0.5);
+        let mut tilted = vec![255u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let dx = x as f32 - cx;
+                let dy = y as f32 - cy;
+                let sx = dx * c + dy * sn + cx;
+                let sy = -dx * sn + dy * c + cy;
+                let o = (y * w + x) * 4;
+                if sx < 0.0 || sy < 0.0 || sx >= (w - 1) as f32 || sy >= (h - 1) as f32 {
+                    tilted[o] = 238;
+                    tilted[o + 1] = 232;
+                    tilted[o + 2] = 216;
+                    tilted[o + 3] = 255;
+                } else {
+                    let si = (sy.round() as usize * w + sx.round() as usize) * 4;
+                    tilted[o..o + 4].copy_from_slice(&straight[si..si + 4]);
+                }
+            }
+        }
+
+        let plate = preprocess_calligraphy_plate(&tilted, w as u32, h as u32);
+        let boxes = segment_plate_characters(&plate, "vertical_rtl", 10);
+        assert_eq!(
+            boxes.len(),
+            10,
+            "10-deg tilted 2x5 scroll should deskew and segment into 10 boxes"
+        );
+        let col0 = boxes.iter().filter(|b| b.col == 0).count();
+        let col1 = boxes.iter().filter(|b| b.col == 1).count();
+        assert_eq!(
+            (col0, col1),
+            (5, 5),
+            "deskewed scroll should yield 5 chars per column"
         );
     }
 }
