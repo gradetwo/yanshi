@@ -1751,9 +1751,44 @@ impl FitRenderScratch {
     }
 }
 
+const FIT_RENDER_SCRATCH_POOL_CAP: usize = 8;
+
 std::thread_local! {
-    static FIT_RENDER_SCRATCH: std::cell::RefCell<Option<FitRenderScratch>> =
-        const { std::cell::RefCell::new(None) };
+    static FIT_RENDER_SCRATCH_POOL: std::cell::RefCell<Vec<FitRenderScratch>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn take_fit_render_scratch(
+    seed: u64,
+    work_size: u32,
+    paper_kind: XuanPaperKind,
+) -> FitRenderScratch {
+    let mut scratch = FIT_RENDER_SCRATCH_POOL
+        .with(|cell| {
+            let mut pool = cell.borrow_mut();
+            if let Some(pos) = pool.iter().position(|s| {
+                s.seed == seed && s.work_size == work_size && s.paper_kind == paper_kind
+            }) {
+                return Some(pool.swap_remove(pos));
+            }
+            if pool.len() >= FIT_RENDER_SCRATCH_POOL_CAP {
+                return Some(pool.remove(0));
+            }
+            None
+        })
+        .unwrap_or_else(|| FitRenderScratch::new(seed, work_size, paper_kind));
+    scratch.prepare(seed, work_size, paper_kind);
+    scratch
+}
+
+fn return_fit_render_scratch(scratch: FitRenderScratch) {
+    FIT_RENDER_SCRATCH_POOL.with(|cell| {
+        let mut pool = cell.borrow_mut();
+        if pool.len() >= FIT_RENDER_SCRATCH_POOL_CAP {
+            pool.remove(0);
+        }
+        pool.push(scratch);
+    });
 }
 
 /// 使用真实 `InkPhysicsWorld` 前向渲染单字候选轨迹，返回 `work_size × work_size` 连续墨韵图。
@@ -1787,10 +1822,7 @@ fn render_strokes_to_ink_map_ex(
     let dry_crisp = mat.dry_edge_crispness.clamp(0.0, 1.0);
     let floor_luma = mat.ink_floor_luma.clamp(0.0, 0.45);
 
-    let mut scratch = FIT_RENDER_SCRATCH
-        .with(|cell| cell.borrow_mut().take())
-        .unwrap_or_else(|| FitRenderScratch::new(seed, work_size, paper_kind));
-    scratch.prepare(seed, work_size, paper_kind);
+    let mut scratch = take_fit_render_scratch(seed, work_size, paper_kind);
 
     for (si, st) in strokes.iter().enumerate() {
         if st.points.len() < 2 {
@@ -1870,9 +1902,7 @@ fn render_strokes_to_ink_map_ex(
             + 0.114 * scratch.rgba_buf[o + 2] as f32;
         *slot = ((255.0 - luma) / 255.0).clamp(0.0, 1.0);
     }
-    FIT_RENDER_SCRATCH.with(|cell| {
-        *cell.borrow_mut() = Some(scratch);
-    });
+    return_fit_render_scratch(scratch);
     ink
 }
 
@@ -2101,20 +2131,29 @@ fn render_single_stroke_patch_tls(
 }
 
 /// 复合拟合损失：细尺度灰度 L1 + 2×2 粗尺度 L1 + 轮廓 Soft IoU + 水晕边比 + 平滑正则。
-pub fn evaluate_fit_loss(
+fn evaluate_fit_loss_with_stats(
     pred: &[f32],
     target: &[f32],
     target_stats: InkImageStats,
     size: usize,
     smooth_reg: f32,
-) -> FitLossMetrics {
+) -> (FitLossMetrics, InkImageStats) {
     let n = size * size;
     if pred.len() < n || target.len() < n || size < 4 {
-        return FitLossMetrics {
-            total_loss: 10.0,
-            ..Default::default()
-        };
+        return (
+            FitLossMetrics {
+                total_loss: 10.0,
+                ..Default::default()
+            },
+            InkImageStats {
+                coverage_ratio: 0.0,
+                mean_ink: 0.0,
+                halo_to_core_ratio: 0.0,
+                feibai_ratio: 0.0,
+            },
+        );
     }
+    let inv_035 = 1.0f32 / 0.35;
     let mut l1_sum = 0.0f64;
     let mut inter = 0.0f64;
     let mut uni = 0.0f64;
@@ -2122,8 +2161,8 @@ pub fn evaluate_fit_loss(
         let p = pred[i];
         let t = target[i];
         l1_sum += f64::from((p - t).abs());
-        let pm = ((p - 0.08) / 0.35).clamp(0.0, 1.0);
-        let tm = ((t - 0.08) / 0.35).clamp(0.0, 1.0);
+        let pm = ((p - 0.08) * inv_035).clamp(0.0, 1.0);
+        let tm = ((t - 0.08) * inv_035).clamp(0.0, 1.0);
         inter += f64::from(pm.min(tm));
         uni += f64::from(pm.max(tm));
     }
@@ -2165,14 +2204,46 @@ pub fn evaluate_fit_loss(
         + feibai_diff * 0.18
         + smooth_reg;
 
-    FitLossMetrics {
-        total_loss,
-        l1_fine,
-        l1_coarse,
-        soft_iou,
-        halo_diff,
-        smooth_reg,
-    }
+    (
+        FitLossMetrics {
+            total_loss,
+            l1_fine,
+            l1_coarse,
+            soft_iou,
+            halo_diff,
+            smooth_reg,
+        },
+        pred_stats,
+    )
+}
+
+pub fn evaluate_fit_loss(
+    pred: &[f32],
+    target: &[f32],
+    target_stats: InkImageStats,
+    size: usize,
+    smooth_reg: f32,
+) -> FitLossMetrics {
+    evaluate_fit_loss_with_stats(pred, target, target_stats, size, smooth_reg).0
+}
+
+/// 外环材料搜索专用损失（单次计算同时返回外环损失与 FitLossMetrics，消除重复全图统计）。
+fn evaluate_outer_material_loss_with_metrics(
+    pred: &[f32],
+    target: &[f32],
+    target_stats: InkImageStats,
+    size: usize,
+) -> (f32, FitLossMetrics) {
+    let (m, pred_stats) = evaluate_fit_loss_with_stats(pred, target, target_stats, size, 0.0);
+    let cov_diff = (pred_stats.coverage_ratio - target_stats.coverage_ratio).abs();
+    let ink_diff = (pred_stats.mean_ink - target_stats.mean_ink).abs();
+    let outer = (1.0 - m.soft_iou) * 0.65
+        + cov_diff * 0.55
+        + ink_diff * 0.45
+        + m.l1_coarse * 0.65
+        + m.l1_fine * 0.45
+        + m.halo_diff * 0.08;
+    (outer, m)
 }
 
 /// 外环材料搜索专用损失。
@@ -2182,16 +2253,7 @@ fn evaluate_outer_material_loss(
     target_stats: InkImageStats,
     size: usize,
 ) -> f32 {
-    let m = evaluate_fit_loss(pred, target, target_stats, size, 0.0);
-    let pred_stats = compute_ink_image_stats(pred, size);
-    let cov_diff = (pred_stats.coverage_ratio - target_stats.coverage_ratio).abs();
-    let ink_diff = (pred_stats.mean_ink - target_stats.mean_ink).abs();
-    (1.0 - m.soft_iou) * 0.65
-        + cov_diff * 0.55
-        + ink_diff * 0.45
-        + m.l1_coarse * 0.65
-        + m.l1_fine * 0.45
-        + m.halo_diff * 0.08
+    evaluate_outer_material_loss_with_metrics(pred, target, target_stats, size).0
 }
 
 // ============================================================================
@@ -5568,9 +5630,11 @@ fn real_physics_topk_polish(
         .collect();
 
     let mut phys_bg = vec![0.0f32; ws * ws];
+    let mut phys_bg_mask = vec![0.0f32; ws * ws];
+    let inv_035 = 1.0f32 / 0.35;
     let target_mask: Vec<f32> = target_ink
         .iter()
-        .map(|&t| ((t - 0.08) / 0.35).clamp(0.0, 1.0))
+        .map(|&t| ((t - 0.08) * inv_035).clamp(0.0, 1.0))
         .collect();
     let inv_n = 1.0 / (ws * ws) as f64;
 
@@ -5606,7 +5670,8 @@ fn real_physics_topk_polish(
             let p = phys_bg[i];
             let t = target_ink[i];
             bg_l1 += f64::from((p - t).abs());
-            let pm = ((p - 0.08) / 0.35).clamp(0.0, 1.0);
+            let pm = ((p - 0.08) * inv_035).clamp(0.0, 1.0);
+            phys_bg_mask[i] = pm;
             let tm = target_mask[i];
             bg_inter += f64::from(pm.min(tm));
             bg_uni += f64::from(pm.max(tm));
@@ -5628,8 +5693,8 @@ fn real_physics_topk_polish(
                         if pv > old_p {
                             let t = target_ink[idx];
                             l1 += f64::from((pv - t).abs() - (old_p - t).abs());
-                            let old_m = ((old_p - 0.08) / 0.35).clamp(0.0, 1.0);
-                            let new_m = ((pv - 0.08) / 0.35).clamp(0.0, 1.0);
+                            let old_m = phys_bg_mask[idx];
+                            let new_m = ((pv - 0.08) * inv_035).clamp(0.0, 1.0);
                             let tm = target_mask[idx];
                             inter += f64::from(new_m.min(tm) - old_m.min(tm));
                             uni += f64::from(new_m.max(tm) - old_m.max(tm));
@@ -7429,11 +7494,10 @@ pub fn fit_calligraphy_plate(
         for &si in &sample_indices {
             let wc = &warm_chars[si];
             let ink = render_strokes_to_ink_map(&wc.strokes, cand, work_size, cfg.seed + si as u64);
-            s += evaluate_outer_material_loss(&ink, &wc.target_ink, wc.stats, ws);
-            cached.push((
-                si,
-                evaluate_fit_loss(&ink, &wc.target_ink, wc.stats, ws, 0.0),
-            ));
+            let (outer_l, fit_m) =
+                evaluate_outer_material_loss_with_metrics(&ink, &wc.target_ink, wc.stats, ws);
+            s += outer_l;
+            cached.push((si, fit_m));
         }
         (s / sample_indices.len().max(1) as f32, cached)
     };
