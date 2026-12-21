@@ -791,7 +791,7 @@ pub(crate) struct CoarseFiberField {
     cos_c: [f32; COARSE_W * COARSE_W],
     sin_c: [f32; COARSE_W * COARSE_W],
     k_nb_c: [[f32; 8]; COARSE_W * COARSE_W],
-    paper_h_q: [u8; TILE_PIXELS],
+    paper_h_halo_q: [u8; HALO_LEN],
     /// V4.5 像素级各向异性微纤维导通率 Halo 缓存（已展开为 f32 ∈ [0.25, 1.85]，NB8_OFF 直接索引零坐标换算）。
     vein_halo: [f32; HALO_LEN],
 }
@@ -808,7 +808,7 @@ fn build_coarse_fiber_field(
         cos_c: [1.0f32; COARSE_W * COARSE_W],
         sin_c: [0.0f32; COARSE_W * COARSE_W],
         k_nb_c: [[0.0f32; 8]; COARSE_W * COARSE_W],
-        paper_h_q: [128u8; TILE_PIXELS],
+        paper_h_halo_q: [128u8; HALO_LEN],
         vein_halo: [1.0f32; HALO_LEN],
     });
     for cy in 0..COARSE_W {
@@ -840,14 +840,10 @@ fn build_coarse_fiber_field(
     for hy in 0..HALO_W {
         let gy = oy + hy as i32 - 1;
         let hrow = hy * HALO_W;
-        let is_inner_y = (1..=TILE_SIZE).contains(&hy);
-        let prow = if is_inner_y { (hy - 1) * TILE_SIZE } else { 0 };
         for hx in 0..HALO_W {
             let gx = ox + hx as i32 - 1;
             let h = sample_paper_height_fast(gx, gy, spec, seed);
-            if is_inner_y && (1..=TILE_SIZE).contains(&hx) {
-                field.paper_h_q[prow + (hx - 1)] = f32_to_u8(h);
-            }
+            field.paper_h_halo_q[hrow + hx] = f32_to_u8(h);
             let mv = sample_micro_vein_fast(gx, gy, seed);
             let raw_v = (mv * 0.72 + (1.0 - h) * 0.28).clamp(0.0, 1.0);
             let centered = (0.47 + (raw_v - 0.5) * (1.35 * vein_mod)).clamp(0.0, 1.0);
@@ -894,6 +890,7 @@ struct DiffLutEntry {
     gamma: f32,
     mob_mul: f32,
     fine_gamma: f32,
+    fine_gamma_smooth: f32,
     coarse_lo: f32,
     coarse_inv: f32,
 }
@@ -907,6 +904,7 @@ fn diff_lut_for_glue(kind: InkGlueKind) -> &'static [DiffLutEntry; 256] {
             gamma: 0.5,
             mob_mul: 0.875,
             fine_gamma: 0.75,
+            fine_gamma_smooth: 0.843_75,
             coarse_lo: 0.11,
             coarse_inv: 5.263_158,
         }; 256]; 6];
@@ -914,10 +912,12 @@ fn diff_lut_for_glue(kind: InkGlueKind) -> &'static [DiffLutEntry; 256] {
             for (d, slot) in out[gi].iter_mut().enumerate() {
                 let gamma = (u8_to_f32(d as u8) * gmul).clamp(0.05, 1.0);
                 let inv_g = 1.0 - gamma;
+                let fg = ((gamma - 0.35) * 5.0).clamp(0.0, 1.0);
                 *slot = DiffLutEntry {
                     gamma,
                     mob_mul: 0.55 + 0.65 * gamma,
-                    fine_gamma: ((gamma - 0.35) * 5.0).clamp(0.0, 1.0),
+                    fine_gamma: fg,
+                    fine_gamma_smooth: fg * fg * (3.0 - 2.0 * fg),
                     coarse_lo: 0.03 + inv_g * 0.16,
                     coarse_inv: 1.0 / (0.13 + inv_g * 0.12),
                 };
@@ -941,8 +941,6 @@ thread_local! {
         std::cell::RefCell::new(TileHaloInput::new_boxed());
     static PERM_SCALE_SCRATCH: std::cell::RefCell<Box<[(f32, f32); HALO_LEN]>> =
         std::cell::RefCell::new(Box::new([(1.0f32, 0.0f32); HALO_LEN]));
-    static PAPER_H_SCRATCH: std::cell::RefCell<Box<[f32; HALO_LEN]>> =
-        std::cell::RefCell::new(Box::new([0.5f32; HALO_LEN]));
     static FLUID_TILE_POOL: std::cell::RefCell<Vec<Box<InkFluidTile>>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -1406,7 +1404,6 @@ fn nonlinear_capillary_perm(w: f32, m: f32, paper_aniso: f32) -> f32 {
 fn step_single_tile(
     inp: &TileHaloInput,
     perm_scale: &mut [(f32, f32); HALO_LEN],
-    paper_h_scratch: &mut [f32; HALO_LEN],
     mut out_fluid: Box<InkFluidTile>,
     mut fixture: Option<Box<FixtureTile>>,
     fiber: &CoarseFiberField,
@@ -1661,16 +1658,8 @@ fn step_single_tile(
 
     let is_jimo = params.ink_glue == InkGlueKind::JiMo;
     let use_paper_h_halo = inp.has_mineral || is_jimo;
-    let paper_h_halo: Option<&[f32; HALO_LEN]> = if use_paper_h_halo {
-        for hy in hy_active_min..=hy_active_max {
-            let gy_h = oy + hy as i32 - 1;
-            let row = hy * HALO_W;
-            for hx in 0..HALO_W {
-                let gx_h = ox + hx as i32 - 1;
-                paper_h_scratch[row + hx] = sample_paper_height_fast(gx_h, gy_h, spec, seed);
-            }
-        }
-        Some(&*paper_h_scratch)
+    let paper_h_halo_q: Option<&[u8; HALO_LEN]> = if use_paper_h_halo {
+        Some(&fiber.paper_h_halo_q)
     } else {
         None
     };
@@ -1815,7 +1804,7 @@ fn step_single_tile(
                 0.0
             };
             let bar_i = inp.edge_barrier[hidx];
-            let h_i = paper_h_halo.as_ref().map_or(0.5, |hb| hb[hidx]);
+            let h_i = paper_h_halo_q.map_or(0.5, |hb| u8_to_f32(hb[hidx]));
 
             let mut net_w = wi;
             let mut out_m = 0.0f32;
@@ -1823,14 +1812,14 @@ fn step_single_tile(
             let mut in_r = 0.0f32;
             let mut in_g = 0.0f32;
             let mut in_b = 0.0f32;
-            let mut in_gran = 0.0f32;
+            let in_gran: f32;
             let mut in_diff = 0.0f32;
-            let mut in_opq = 0.0f32;
+            let in_opq: f32;
             let mut in_wg = 0.0f32;
             let mut dry_nb_count = 0u8;
             let mut backrun_hit = 0.0f32;
 
-            if !has_wet_gate && !has_barrier && !has_alum && paper_h_halo.is_none() {
+            if !has_wet_gate && !has_barrier && !has_alum && paper_h_halo_q.is_none() {
                 let wi_fine_ramp = ((wi - 0.003) * (1.0 / 0.027)).clamp(0.0, 1.0);
                 let fine_sieve_base = 0.38 + 0.62 * wi_fine_ramp;
                 let wi_plus_tau = wi + tau_cap;
@@ -1971,9 +1960,33 @@ fn step_single_tile(
                 in_gran = in_gran_u8 * (1.0 / 255.0);
                 in_opq = in_opq_u8 * (1.0 / 255.0);
             } else {
+                let cx_m1 = (hx - 1) >> 2;
+                let cx_0 = hx >> 2;
+                let cx_p1 = (hx + 1) >> 2;
+                let nb_cidx: [usize; 8] = [
+                    cy_row + cx_m1,
+                    cy_row + cx_p1,
+                    cy_m1_row + cx_0,
+                    cy_p1_row + cx_0,
+                    cy_m1_row + cx_m1,
+                    cy_m1_row + cx_p1,
+                    cy_p1_row + cx_m1,
+                    cy_p1_row + cx_p1,
+                ];
+                let wi_minus_tau = wi - tau_cap;
+                let wi_plus_tau = wi + tau_cap;
+                let di = &diff_lut[inp.diffusivity[hidx] as usize];
+                let wi_ft = ((wi - 0.003) * (1.0 / 0.027)).clamp(0.0, 1.0);
+                let wi_fine_sieve_base = 0.38 + 0.62 * (wi_ft * wi_ft * (3.0 - 2.0 * wi_ft));
+                let grav_s_i = if has_grav && wi > 0.35 {
+                    smoothstep(0.35, 0.62, wi)
+                } else {
+                    0.0
+                };
+                let can_backrun = backrun_s > 0.01 && wi > 0.05 && mi > 0.04;
+                let mut in_gran_u8 = 0.0f32;
+                let mut in_opq_u8 = 0.0f32;
                 for (ni, &(dx, dy, w_nb)) in NB8.iter().enumerate() {
-                    let nhx = (hx as isize + dx) as usize;
-                    let nhy = (hy as isize + dy) as usize;
                     let nidx = (hidx as isize + NB8_OFF[ni]) as usize;
                     let wj = inp.water[nidx];
                     if wj < 0.02 {
@@ -1985,23 +1998,27 @@ fn step_single_tile(
                     } else {
                         1.0
                     };
-                    let bar_j = inp.edge_barrier[nidx];
+                    let bar_j = if has_barrier {
+                        inp.edge_barrier[nidx]
+                    } else {
+                        0
+                    };
                     let mut jp_out_pair = 0.0f32;
                     let mut jp_in_pair = 0.0f32;
 
-                    if wi > wj + tau_cap && resist_j > 1e-4 {
+                    if wi_minus_tau > wj && resist_j > 1e-4 {
                         let b_trans = if has_barrier {
                             barrier_transmission(bar_i, bar_j, wj)
                         } else {
                             1.0
                         };
                         let vein_j = vein_halo[nidx];
-                        let g_mul = if has_grav && wi > 0.35 {
-                            1.0 + (grav_bias[ni] - 1.0) * smoothstep(0.35, 0.62, wi)
+                        let g_mul = if grav_s_i > 0.0 {
+                            1.0 + (grav_bias[ni] - 1.0) * grav_s_i
                         } else {
                             1.0
                         };
-                        let jw = (wi - wj - tau_cap)
+                        let jw = (wi_minus_tau - wj)
                             * knb_i[ni]
                             * vein_j
                             * resist_j
@@ -2016,13 +2033,11 @@ fn step_single_tile(
                             } else {
                                 1.0
                             };
-                            let fine_sieve =
-                                (0.38 + 0.62 * smoothstep(0.003, 0.030, wj)) * fine_carry_i;
-                            let coarse_sieve = smoothstep(
-                                0.03 + (1.0 - gamma_i) * 0.16,
-                                0.16 + (1.0 - gamma_i) * 0.28,
-                                wj,
-                            );
+                            let wj_ft = ((wj - 0.003) * (1.0 / 0.027)).clamp(0.0, 1.0);
+                            let fine_sieve = (0.38 + 0.62 * (wj_ft * wj_ft * (3.0 - 2.0 * wj_ft)))
+                                * fine_carry_i;
+                            let ct = ((wj - di.coarse_lo) * di.coarse_inv).clamp(0.0, 1.0);
+                            let coarse_sieve = ct * ct * (3.0 - 2.0 * ct);
                             let sieve = (coarse_sieve * 0.78 + fine_sieve).min(1.0);
                             let pomo_boost = if wg_i > 0.5 && wj > params.wet_gate_hi {
                                 let inv_l = if dx != 0 && dy != 0 {
@@ -2045,8 +2060,7 @@ fn step_single_tile(
                                 1.0
                             };
                             jp_out_pair +=
-                                (jw * conc_i * (0.55 + 0.65 * gamma_i) * gate * sieve * pomo_boost)
-                                    .min(mi * 0.35);
+                                (jw * mob_i_pre * gate * sieve * pomo_boost).min(mi * 0.35);
                         }
                     }
 
@@ -2059,21 +2073,20 @@ fn step_single_tile(
                     let d_j = &diff_lut[inp.diffusivity[nidx] as usize];
                     let gamma_j = d_j.gamma;
 
-                    if wj > wi + tau_cap && resist_i > 1e-4 {
+                    if wj > wi_plus_tau && resist_i > 1e-4 {
                         let b_trans = if has_barrier {
                             barrier_transmission(bar_j, bar_i, wi)
                         } else {
                             1.0
                         };
-                        let cidx_j =
-                            (nhy >> 2).min(COARSE_W - 1) * COARSE_W + (nhx >> 2).min(COARSE_W - 1);
+                        let cidx_j = nb_cidx[ni];
                         let g_mul = if has_grav && wj > 0.35 {
                             1.0 + (grav_bias[OPP_NB8[ni]] - 1.0) * smoothstep(0.35, 0.62, wj)
                         } else {
                             1.0
                         };
                         let (ps_j, conc_mob_j) = perm_scale[nidx];
-                        let jw = (wj - wi - tau_cap)
+                        let jw = (wj - wi_plus_tau)
                             * k_nb_c[cidx_j][OPP_NB8[ni]]
                             * vein_i
                             * resist_i
@@ -2081,7 +2094,7 @@ fn step_single_tile(
                             * ps_j
                             * g_mul;
                         net_w += jw;
-                        if backrun_s > 0.01 && wi > 0.05 && wj > wi + 0.16 && mi > 0.04 {
+                        if can_backrun && wj > wi + 0.16 {
                             backrun_hit = backrun_hit.max(((wj - wi - 0.16) * 2.4).min(1.0));
                         }
                         if mj > 1e-5 {
@@ -2091,15 +2104,12 @@ fn step_single_tile(
                             } else {
                                 1.0
                             };
-                            let fine_carry_j = smoothstep(0.35, 0.55, gamma_j)
-                                * (0.78 + 0.22 * smoothstep(0.15, 0.60, wj));
-                            let fine_sieve =
-                                (0.38 + 0.62 * smoothstep(0.003, 0.030, wi)) * fine_carry_j;
-                            let coarse_sieve = smoothstep(
-                                0.03 + (1.0 - gamma_j) * 0.16,
-                                0.16 + (1.0 - gamma_j) * 0.28,
-                                wi,
-                            );
+                            let wj_st = ((wj - 0.15) * (1.0 / 0.45)).clamp(0.0, 1.0);
+                            let fine_carry_j = d_j.fine_gamma_smooth
+                                * (0.78 + 0.22 * (wj_st * wj_st * (3.0 - 2.0 * wj_st)));
+                            let fine_sieve = wi_fine_sieve_base * fine_carry_j;
+                            let ct = ((wi - d_j.coarse_lo) * d_j.coarse_inv).clamp(0.0, 1.0);
+                            let coarse_sieve = ct * ct * (3.0 - 2.0 * ct);
                             let sieve = (coarse_sieve * 0.78 + fine_sieve).min(1.0);
                             let pomo_boost = if wg_j > 0.5 && wi > params.wet_gate_hi {
                                 let inv_l = if dx != 0 && dy != 0 {
@@ -2196,8 +2206,7 @@ fn step_single_tile(
                                 1.0
                             };
                             if b_trans > 1e-4 {
-                                let cidx_j = (nhy >> 2).min(COARSE_W - 1) * COARSE_W
-                                    + (nhx >> 2).min(COARSE_W - 1);
+                                let cidx_j = nb_cidx[ni];
                                 let inv_l = if dx != 0 && dy != 0 {
                                     0.707_106_77
                                 } else {
@@ -2244,9 +2253,9 @@ fn step_single_tile(
                         }
                     }
 
-                    if let Some(hb) = paper_h_halo {
+                    if let Some(hb) = paper_h_halo_q {
                         if wi > 0.03 && wj > 0.03 {
-                            let h_j = hb[nidx];
+                            let h_j = u8_to_f32(hb[nidx]);
                             let eff_gran_i = if is_jimo { gran_i.max(0.68) } else { gran_i };
                             let drift_k = if is_jimo { 1.45 } else { 0.95 };
                             let drift_cap = if is_jimo { 0.16 } else { 0.12 };
@@ -2273,12 +2282,14 @@ fn step_single_tile(
                         in_r += inp.pigment_r[nidx] * jp_in_pair;
                         in_g += inp.pigment_g[nidx] * jp_in_pair;
                         in_b += inp.pigment_b[nidx] * jp_in_pair;
-                        in_gran += u8_to_f32(inp.granulation[nidx]) * jp_in_pair;
+                        in_gran_u8 += inp.granulation[nidx] as f32 * jp_in_pair;
                         in_diff += gamma_j * jp_in_pair;
-                        in_opq += u8_to_f32(inp.opaque_weight[nidx]) * jp_in_pair;
+                        in_opq_u8 += inp.opaque_weight[nidx] as f32 * jp_in_pair;
                         in_wg = in_wg.max(wg_j);
                     }
                 }
+                in_gran = in_gran_u8 * (1.0 / 255.0);
+                in_opq = in_opq_u8 * (1.0 / 255.0);
             }
 
             // V5.1：roi_w 已由上方 1D LUT 查表给出
@@ -2314,10 +2325,10 @@ fn step_single_tile(
             let after_evap_w = (eff_net_w - evap * roi_w).clamp(0.0, 2.4);
             let mut surf_m = total_m;
             if total_m > 1e-5 && roi_w > 1e-4 {
-                let paper_h = if paper_h_halo.is_some() {
+                let paper_h = if paper_h_halo_q.is_some() {
                     h_i
                 } else {
-                    u8_to_f32(fiber.paper_h_q[tidx])
+                    u8_to_f32(fiber.paper_h_halo_q[hidx])
                 };
                 let valley_depth = (1.0 - paper_h).clamp(0.0, 1.0);
                 let eff_gran_fix = if is_jimo { gran.max(0.58) } else { gran };
@@ -2642,26 +2653,22 @@ pub fn step_layer_fluid_coupled(
             };
             HALO_SCRATCH.with(|cell| {
                 PERM_SCALE_SCRATCH.with(|pcell| {
-                    PAPER_H_SCRATCH.with(|hcell| {
-                        let mut inp = cell.borrow_mut();
-                        let mut pscale = pcell.borrow_mut();
-                        let mut hscratch = hcell.borrow_mut();
-                        fill_tile_halo(&mut inp, layer, c, canvas_w, canvas_h, ext_alum);
-                        step_single_tile(
-                            &inp,
-                            &mut pscale,
-                            &mut hscratch,
-                            out_buf,
-                            fixture_opt,
-                            &layer.fiber_cache[&c],
-                            &spec,
-                            seed,
-                            params,
-                            roi_taper_rect,
-                            canvas_w,
-                            canvas_h,
-                        )
-                    })
+                    let mut inp = cell.borrow_mut();
+                    let mut pscale = pcell.borrow_mut();
+                    fill_tile_halo(&mut inp, layer, c, canvas_w, canvas_h, ext_alum);
+                    step_single_tile(
+                        &inp,
+                        &mut pscale,
+                        out_buf,
+                        fixture_opt,
+                        &layer.fiber_cache[&c],
+                        &spec,
+                        seed,
+                        params,
+                        roi_taper_rect,
+                        canvas_w,
+                        canvas_h,
+                    )
                 })
             })
         };
