@@ -1234,14 +1234,17 @@ pub(crate) fn select_best_topology_hypothesis(
             topology_source: "skeleton_prior",
             strokes: prior_nonrigid.to_vec(),
         });
-        let pruned = prune_phantom_strokes(prior_nonrigid, target_ink, ws, 0.08);
-        if pruned.len() < prior_nonrigid.len() {
-            candidates.push(Candidate {
-                family: "H1",
-                name: "H1_pruned_prior",
-                topology_source: "skeleton_prior",
-                strokes: pruned,
-            });
+        // 正书（楷/隶/篆/魏碑）严格保护标准笔数 expected_strokes，避免误删有效笔画导致缺笔；仅行草允许删减省笔
+        if is_running || is_cursive {
+            let pruned = prune_phantom_strokes(prior_nonrigid, target_ink, ws, 0.08);
+            if pruned.len() < prior_nonrigid.len() {
+                candidates.push(Candidate {
+                    family: "H1",
+                    name: "H1_pruned_prior",
+                    topology_source: "skeleton_prior",
+                    strokes: pruned,
+                });
+            }
         }
         if is_running || is_cursive {
             let lig = build_ligature_merged_variant(prior_nonrigid, target_ink, ws);
@@ -1389,7 +1392,12 @@ pub(crate) fn select_best_topology_hypothesis(
             }
         }
 
-        let pruned_base = prune_phantom_strokes(&best_h1_strokes, target_ink, ws, 0.09);
+        let allow_formal_prune = is_running || is_cursive || best_h1_iou < 0.18;
+        let pruned_base = if allow_formal_prune {
+            prune_phantom_strokes(&best_h1_strokes, target_ink, ws, 0.09)
+        } else {
+            best_h1_strokes.clone()
+        };
         if pruned_base.len() < best_h1_strokes.len() {
             let p_surr = IncrementalSurrogate::new(field, &pruned_base, 1.0, 0.88);
             let p_ink = p_surr.compose_all();

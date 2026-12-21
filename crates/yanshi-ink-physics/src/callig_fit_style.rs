@@ -454,7 +454,15 @@ pub fn aggregate_plates_to_style_pack_with_options(
                     corner: BTreeMap::new(),
                     edge: BTreeMap::new(),
                 });
-                acc.width.push((st.width_profile.mean_width_em, w));
+                let kind_max_em = match st.kind.as_str() {
+                    "heng" => 38.0f32,
+                    "ti" => 36.0,
+                    "shu" => 44.0,
+                    "dian" => 48.0,
+                    _ => 46.0,
+                };
+                acc.width
+                    .push((st.width_profile.mean_width_em.clamp(8.0, kind_max_em), w));
                 let mut len = 0.0f32;
                 for win in st.centerline_em.windows(2) {
                     len += libm::hypotf(win[1][0] - win[0][0], win[1][1] - win[0][1]);
@@ -1326,6 +1334,7 @@ fn apply_geometric_style_transfer(
     }
     let span = work_size * 0.84;
     // 1) Per-stroke chord angle + width taper / thick-thin transfer.
+    let is_complex_glyph = strokes.len() >= 10;
     for st in strokes.iter_mut() {
         let kind_str = stroke_kind_str(st.kind);
         let Some(dist) = sp.stroke_kind_distributions.get(kind_str) else {
@@ -1342,7 +1351,11 @@ fn apply_geometric_style_transfer(
             while delta < -90.0 {
                 delta += 180.0;
             }
-            let rot = (delta * 0.22 * strength).clamp(-10.0, 10.0) * core::f32::consts::PI / 180.0;
+            let complex_damp = if is_complex_glyph { 0.48f32 } else { 1.0 };
+            let max_rot = if is_complex_glyph { 5.0f32 } else { 10.0 };
+            let rot = (delta * 0.22 * strength * complex_damp).clamp(-max_rot, max_rot)
+                * core::f32::consts::PI
+                / 180.0;
             if rot.abs() > 1e-4 {
                 let cx = st.points.iter().map(|p| p.x).sum::<f32>() / st.points.len() as f32;
                 let cy = st.points.iter().map(|p| p.y).sum::<f32>() / st.points.len() as f32;
@@ -1412,7 +1425,11 @@ fn apply_geometric_style_transfer(
         }
     }
     let complex_slot_count = groups.len();
-    let slot_stability = if complex_slot_count > 2 { 0.55 } else { 1.0 };
+    let slot_stability = if complex_slot_count > 2 || strokes.len() >= 10 {
+        0.45
+    } else {
+        1.0
+    };
     for (slot, idxs) in groups {
         let Some(dist) = sp.slot_distributions.get(&slot) else {
             continue;
@@ -1866,26 +1883,26 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
         (
             "tight_zhonggong",
             StyleCandidateParams {
-                scale_x: 0.94,
-                scale_y: 1.03,
+                scale_x: 0.90,
+                scale_y: 1.06,
                 width_mul: 1.06,
-                nib_angle_deg: 48.0,
-                nib_ar: 0.56,
-                arch_px: 1.2,
-                slant_deg: -3.8,
-                contrast: 0.20,
+                nib_angle_deg: 52.0,
+                nib_ar: 0.54,
+                arch_px: 1.8,
+                slant_deg: -5.5,
+                contrast: 0.22,
             },
         ),
         (
             "expansive_open",
             StyleCandidateParams {
-                scale_x: 1.05,
-                scale_y: 0.97,
+                scale_x: 1.08,
+                scale_y: 0.94,
                 width_mul: 0.94,
-                nib_angle_deg: 40.0,
-                nib_ar: 0.68,
-                arch_px: -0.8,
-                slant_deg: 4.5,
+                nib_angle_deg: 37.0,
+                nib_ar: 0.70,
+                arch_px: -1.4,
+                slant_deg: 6.2,
                 contrast: 0.12,
             },
         ),
@@ -2781,6 +2798,49 @@ mod tests {
         assert!(
             d_s1 <= d_base * 1.35 + 0.02,
             "style_strength=1.0 with size_scale=2.0 pack must not bloat 1.75x: d_s1={d_s1:.4}, d_base={d_base:.4}"
+        );
+    }
+
+    #[test]
+    fn regression_style_strength_zero_parity_and_no_bloat() {
+        let ink_ratio = |out: &StyleFitOutput| -> f32 {
+            let ink = &out.preview_inks[0].2;
+            let dark = ink.iter().filter(|&&v| v > 0.15).count();
+            dark as f32 / ink.len().max(1) as f32
+        };
+        let mut sp_val = style_pack_with_kind_and_slot();
+        sp_val["material"]["fitted_material"]["size_scale"] = serde_json::json!(1.85);
+        let sp: StylePackIr = serde_json::from_value(sp_val).expect("parse StylePackIr");
+
+        let mut req_base = StyleFitRequest {
+            text: "永".to_string(),
+            script: "kaishu".to_string(),
+            num_candidates: 2,
+            work_size_px: 128,
+            style_strength: 0.0,
+            seed: 42,
+            ..StyleFitRequest::default()
+        };
+        let out_nopack = style_fit(&req_base);
+        let r_nopack = ink_ratio(&out_nopack);
+
+        req_base.style_pack = Some(sp);
+        let out_s0 = style_fit(&req_base);
+        let r_s0 = ink_ratio(&out_s0);
+        println!("[V2-style_strength] nopack={r_nopack:.4}, s0={r_s0:.4}");
+        assert!(
+            (r_s0 - r_nopack).abs() <= 0.015,
+            "style_strength=0.0 must match no-pack baseline (nopack={r_nopack:.4}, s0={r_s0:.4})"
+        );
+
+        let mut req_s1 = req_base.clone();
+        req_s1.style_strength = 1.0;
+        let out_s1 = style_fit(&req_s1);
+        let r_s1 = ink_ratio(&out_s1);
+        println!("[V2-style_strength] s1={r_s1:.4}");
+        assert!(
+            r_s1 <= r_nopack * 1.45,
+            "style_strength=1.0 must not bloat ink > 1.45x baseline (nopack={r_nopack:.4}, s1={r_s1:.4})"
         );
     }
 }

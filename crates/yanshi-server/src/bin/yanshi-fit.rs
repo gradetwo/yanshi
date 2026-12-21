@@ -144,6 +144,7 @@ struct CliArgs {
     // style-fit
     style_pack_path: Option<String>,
     num_candidates: usize,
+    style_strength: Option<f32>,
     // harvest
     harvest_inputs: Vec<String>,
     harvest_in_dir: Option<String>,
@@ -262,7 +263,8 @@ fn print_capabilities_json() {
             "--plate-id": true,
             "--constraints": true,
             "--weight-map": true,
-            "--out-residual-dir": true
+            "--out-residual-dir": true,
+            "--style-strength": true
         },
         "subcommands": [
             "fit-plate", "fit-single", "refine", "style-fit",
@@ -340,6 +342,7 @@ fn parse_args() -> CliArgs {
         profile_path: None,
         style_pack_path: None,
         num_candidates: 3,
+        style_strength: None,
         harvest_inputs: Vec::new(),
         harvest_in_dir: None,
         harvest_out: None,
@@ -479,6 +482,11 @@ fn parse_args() -> CliArgs {
             "--style-pack" => cli.style_pack_path = Some(next(&mut i)),
             "--candidates" => {
                 cli.num_candidates = next(&mut i).parse().unwrap_or(3);
+            }
+            "--style-strength" => {
+                if let Ok(v) = next(&mut i).parse::<f32>() {
+                    cli.style_strength = Some(v.clamp(0.0, 1.5));
+                }
             }
             "--input" => cli.harvest_inputs.push(next(&mut i)),
             "--inputs" => {
@@ -1650,6 +1658,9 @@ fn run_style_fit(cli: &CliArgs) -> Result<(), String> {
     if !cli.text.is_empty() {
         req.text = cli.text.clone();
     }
+    if let Some(ss) = cli.style_strength {
+        req.style_strength = ss;
+    }
     if req.style_pack.is_none() {
         if let Some(ref sp_path) = cli.style_pack_path {
             let raw = fs::read_to_string(sp_path)
@@ -1995,6 +2006,7 @@ fn run_batch(cli: &CliArgs) -> Result<(), String> {
             profile_path: None,
             style_pack_path: None,
             num_candidates: cli.num_candidates,
+            style_strength: None,
             harvest_inputs: Vec::new(),
             harvest_in_dir: None,
             harvest_out: None,
@@ -2206,6 +2218,7 @@ fn run_benchmark(cli: &CliArgs) -> Result<(), String> {
             profile_path: None,
             style_pack_path: None,
             num_candidates: 3,
+            style_strength: None,
             harvest_inputs: Vec::new(),
             harvest_in_dir: None,
             harvest_out: None,
@@ -2393,6 +2406,7 @@ fn run_benchmark(cli: &CliArgs) -> Result<(), String> {
             profile_path: None,
             style_pack_path: None,
             num_candidates: 3,
+            style_strength: None,
             harvest_inputs: Vec::new(),
             harvest_in_dir: None,
             harvest_out: None,

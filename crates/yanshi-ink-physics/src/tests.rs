@@ -13599,6 +13599,7 @@ fn gap_d_fit_xieyi_region_strokes_corners_and_budget() {
         min_stroke_length_px: 14.0,
         ink_threshold: 0.18,
         layer_id: Some("xieyi".into()),
+        ..Default::default()
     };
     let res = fit_xieyi_region_strokes(&rgba, w, h, &req);
     assert!(
@@ -13623,5 +13624,108 @@ fn gap_d_fit_xieyi_region_strokes_corners_and_budget() {
     assert!(
         res.strokes.iter().any(|s| !s.corner_indices.is_empty()),
         "preserve_corners=true should retain L-corner"
+    );
+}
+
+#[test]
+fn regression_fit_xieyi_neg_space_multi_tone_and_thin_bones() {
+    use crate::xieyi_planner::{fit_xieyi_region_strokes, FitXieyiRegionRequest};
+
+    // Synthetic horse-chest + shrimp-antenna ROI (160x160):
+    // - Paper white [245, 242, 236]
+    // - Pale wash ("dan") body on left/top (x: 20..120, y: 20..120, luma ~155)
+    // - Dark/jiao ("jiao") frame around an interior white window (x: 52..78, y: 52..78 stays pure paper white!)
+    // - Thin-bone antenna filament (2px wide, y=138, x=20..140, dark ink)
+    let w = 160usize;
+    let h = 160usize;
+    let mut rgba = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let o = (y * w + x) * 4;
+            let (r, g, b) = if (52..78).contains(&x) && (52..78).contains(&y) {
+                // Protected interior white window!
+                (245u8, 242, 236)
+            } else if (36..94).contains(&x) && (36..94).contains(&y) {
+                // Jiao dark ink ring around the white window
+                (22u8, 20, 18)
+            } else if (20..120).contains(&x) && (20..120).contains(&y) {
+                // Dan pale wash surround
+                (165u8, 162, 156)
+            } else if (137..=139).contains(&y) && (20..140).contains(&x) {
+                // High-slenderness thin-bone filament (shrimp antenna)
+                (30u8, 28, 26)
+            } else {
+                (245u8, 242, 236)
+            };
+            rgba[o] = r;
+            rgba[o + 1] = g;
+            rgba[o + 2] = b;
+            rgba[o + 3] = 255;
+        }
+    }
+
+    let req = FitXieyiRegionRequest {
+        roi_bbox: [0, 0, w as u32, h as u32],
+        stroke_budget: 12,
+        preserve_corners: true,
+        min_stroke_length_px: 12.0,
+        ink_threshold: 0.16,
+        layer_id: Some("ink".to_string()),
+        ..Default::default()
+    };
+    let res = fit_xieyi_region_strokes(&rgba, w as u32, h as u32, &req);
+    assert!(
+        !res.strokes.is_empty() && res.strokes.len() <= 12,
+        "expected 1..=12 strokes, got {}",
+        res.strokes.len()
+    );
+
+    // X1: No stroke point or width disk may crush the center of the interior white window (65, 65)
+    for st in &res.strokes {
+        for (pt, &wid) in st.points.iter().zip(st.widths.iter()) {
+            let dx = pt[0] - 65.0;
+            let dy = pt[1] - 65.0;
+            let dist = (dx * dx + dy * dy).sqrt();
+            assert!(
+                dist > wid * 0.45 || dist > 6.0,
+                "X1 failed: stroke {} ({}) encroached interior white window center (65,65): pt=({:.1},{:.1}), w={:.1}, dist={:.1}",
+                st.stroke_index,
+                st.brush,
+                pt[0],
+                pt[1],
+                wid,
+                dist
+            );
+        }
+    }
+
+    // X2: Multi-tier ink tones extracted (at least one pale wash + one dark jiao/nong)
+    let has_pale = res
+        .strokes
+        .iter()
+        .any(|s| matches!(s.ink_tone.as_str(), "dan" | "zhong" | "qing"));
+    let has_dark = res
+        .strokes
+        .iter()
+        .any(|s| matches!(s.ink_tone.as_str(), "nong" | "jiao"));
+    assert!(
+        has_pale && has_dark,
+        "X2 failed: expected multi-tier tones (pale + dark), got tones={:?}",
+        res.strokes.iter().map(|s| &s.ink_tone).collect::<Vec<_>>()
+    );
+
+    // X3: Thin-bone channel separated using maobi-langhao on the y=138 antenna
+    let has_langhao_antenna = res.strokes.iter().any(|s| {
+        s.brush == "maobi-langhao"
+            && s.size_px <= 9.0
+            && s.points.iter().any(|p| (p[1] - 138.0).abs() <= 4.0)
+    });
+    assert!(
+        has_langhao_antenna,
+        "X3 failed: expected maobi-langhao thin-bone stroke on antenna y=138, got {:?}",
+        res.strokes
+            .iter()
+            .map(|s| (&s.brush, s.size_px, &s.ink_tone))
+            .collect::<Vec<_>>()
     );
 }

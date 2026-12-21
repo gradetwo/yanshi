@@ -1089,6 +1089,8 @@ struct StrokeBandCtx<'a> {
     rw: usize,
     do_post_bite: bool,
     bite_amp: f32,
+    init_water_load: f32,
+    low_paper_bite: bool,
 }
 
 #[derive(Copy, Clone)]
@@ -1170,6 +1172,7 @@ struct FullStamp {
     splay_boost: f32,
     cent_drive: f32,
     cent_out_sign: f32,
+    curve_k: f32,
     eff_tufts_f: f32,
     tufts: usize,
     tuft_drift: [f32; 8],
@@ -1319,11 +1322,11 @@ fn rasterize_stamps_band(
                         let is_calligraphy_mode = ctx.is_calligraphy_mode;
                         let side_grad = s.side_grad;
                         let can_skip = s.can_skip_saturated && !band_has_barrier;
-                        let eff_tw_mul = 1.0 - 0.42 * s.split_drive - 0.34 * s.channel_active;
-                        let groove_soft = 0.12 - 0.03 * s.channel_active;
-                        let ch_floor = 0.22 * (1.0 - s.channel_active);
-                        let ch_lo = (0.20 + 0.26 * s.channel_active).clamp(0.20, 0.48);
-                        let ch_hi = (ch_lo + 0.22).min(0.92);
+                        let eff_tw_mul = 1.0 - 0.42 * s.split_drive - 0.22 * s.channel_active;
+                        let groove_soft = 0.14 - 0.03 * s.channel_active;
+                        let ch_floor = 0.28 * (1.0 - s.channel_active * 0.85);
+                        let ch_lo = (0.16 + 0.22 * s.channel_active).clamp(0.16, 0.42);
+                        let ch_hi = (ch_lo + 0.30).min(0.94);
                         let ch_inv_span = 1.0 / (ch_hi - ch_lo).max(1e-6);
                         let ch_groove_floor = s.channel_active * 0.99;
                         let ch_water_att = 1.0 - 0.42 * s.channel_active;
@@ -1801,7 +1804,18 @@ fn rasterize_stamps_band(
                                 let eff_limit = if s.is_hairline || sym_wash {
                                     s.edge_limit
                                 } else {
-                                    s.edge_limit + (soft_eff - 0.10).max(0.0) * 0.48 + asym_ext
+                                    let min_wash_ext = if cfg.profile.hair_kind
+                                        == BrushHairKind::YangHao
+                                        && s.water_load < 0.32
+                                        && s.splay_boost <= 0.10
+                                    {
+                                        0.16
+                                    } else {
+                                        0.0
+                                    };
+                                    s.edge_limit
+                                        + ((soft_eff - 0.10).max(0.0) * 0.48).max(min_wash_ext)
+                                        + asym_ext
                                 };
                                 let mut cov = if eff_dist <= eff_limit - soft_eff {
                                     1.0
@@ -2009,7 +2023,16 @@ fn rasterize_stamps_band(
                                     } else {
                                         groove_mask * (0.70 + 0.30 * paper_cut) * strand_coh
                                     };
-                                    let eff_groove_depth = if s.cent_drive > 0.12 {
+                                    // 宽弧转弯内侧（凹侧）压制劈叉通道，消除旋转窄带自交产生的交叉网格伪影
+                                    let inner_bend_damp =
+                                        if s.channel_active > 0.05 && s.curve_k > 0.05 {
+                                            let out_coord = lat_n * s.cent_out_sign;
+                                            let inner_t = smoothstep(0.25, -0.55, out_coord);
+                                            1.0 - inner_t * s.curve_k * 0.88
+                                        } else {
+                                            1.0
+                                        };
+                                    let eff_groove_depth = (if s.cent_drive > 0.12 {
                                         let out_coord = lat_n * s.cent_out_sign;
                                         if out_coord < -0.15 {
                                             s.groove_depth * 0.08
@@ -2021,7 +2044,8 @@ fn rasterize_stamps_band(
                                     } else {
                                         s.groove_depth
                                     }
-                                    .max(ch_groove_floor);
+                                    .max(ch_groove_floor))
+                                        * inner_bend_damp;
                                     let kept =
                                         (1.0 - eff_groove_depth * (1.0 - strand)).clamp(0.0, 1.0);
                                     let cut_thresh = if s.w_contact < 4.2 { 0.24 } else { 0.36 };
@@ -2285,8 +2309,15 @@ fn rasterize_stamps_band(
                                 band.water[idx] = 0.0;
                                 continue;
                             }
-                            let mod_f =
-                                (1.0 + (ph - 0.5) * bite_amp * (1.0 - cov * 0.6)).clamp(0.70, 1.22);
+                            let core_damp = if !ctx.cun_ca_enabled
+                                && ctx.low_paper_bite
+                                && ctx.init_water_load >= 0.30
+                            {
+                                1.0 - smoothstep(0.32, 0.82, cov)
+                            } else {
+                                1.0 - cov * 0.6
+                            };
+                            let mod_f = (1.0 + (ph - 0.5) * bite_amp * core_damp).clamp(0.70, 1.22);
                             band.pigment_mass[idx] *= mod_f;
                         }
                     }
@@ -3201,12 +3232,18 @@ pub fn rasterize_stroke_buffer(
         } else {
             0.0
         };
-        let trans_w = cfg.split_transition_width.unwrap_or(0.22).clamp(0.05, 0.50);
-        let channel_env = if onset_t_pre > 0.01 {
-            smoothstep(onset_t_pre, (onset_t_pre + trans_w).min(0.98), stroke_u)
+        let trans_w = cfg.split_transition_width.unwrap_or(0.28).clamp(0.05, 0.75);
+        let raw_ch_env = if onset_t_pre > 0.01 {
+            smoothstep(
+                onset_t_pre,
+                (onset_t_pre + trans_w * 1.25).min(0.99),
+                stroke_u,
+            )
         } else {
-            smoothstep(0.04, (0.04 + trans_w).min(0.98), stroke_u)
+            smoothstep(0.04, (0.04 + trans_w * 1.25).min(0.99), stroke_u)
         };
+        let channel_env = raw_ch_env * (0.45 + 0.55 * raw_ch_env);
+        let curve_k = (signed_turn.abs() * 5.0).clamp(0.0, 1.0);
         let channel_active = (eff_channel_depth * channel_env).clamp(0.0, 1.0);
         if channel_active > 0.05
             && !is_perp_mode
@@ -3214,9 +3251,9 @@ pub fn rasterize_stroke_buffer(
             && eff_nib_ar >= 0.99
             && qiefeng_blend <= 0.05
         {
-            // 大笔深劈叉进入分叉区后将沿行笔方向接触足迹压薄为横扫笔带，防止 60px 圆盘前后重叠涂死白缝
-            let ribbon_mul = 1.0 - 0.72 * channel_active;
-            r_major = (r_major * ribbon_mul).max(3.6);
+            // 大笔深劈叉压薄为横扫笔带；转弯处适度放松压扁系数，防止凹侧自交网格伪影
+            let ribbon_mul = 1.0 - 0.56 * channel_active * (1.0 - 0.52 * curve_k);
+            r_major = (r_major * ribbon_mul).max(4.2);
         }
 
         // V4.9 P1-1：山石枯笔侧锋皴擦——高频非周期法向搓擦震颤 + 不规则侧向宽度毛刺
@@ -3328,10 +3365,11 @@ pub fn rasterize_stroke_buffer(
                         cfg.seed ^ 0x8F1B_BCDC,
                     );
                     let fan_walk = (n_fan - 0.5) * 0.85;
-                    (norm_i * 0.65 + fan_walk * 0.35)
+                    let arc_fan = 0.25 + 0.75 * stroke_u * stroke_u;
+                    (norm_i * 0.62 + fan_walk * 0.38)
                         * fan_spread
                         * channel_env
-                        * (0.45 + 0.55 * splay_boost.max(stroke_u))
+                        * (0.45 + 0.55 * splay_boost.max(arc_fan))
                 } else {
                     0.0
                 };
@@ -3427,14 +3465,21 @@ pub fn rasterize_stroke_buffer(
         };
         // V4.5 折转顿笔自然微积墨/微渗水耦合 + Calligraphy V4.5 重按挤墨增强
         // 若显式开启侧向蘸墨渐变（side_ink_gradient / asymmetric_feather / 定向 ink_load_direction），保留一笔分浓淡的笔肚层次
-        let has_intentional_lateral_load =
-            side_grad > 0.01 || cfg.ink_load_direction != InkLoadDirection::Auto || feather > 0.15;
+        let has_intentional_lateral_load = side_grad > 0.01
+            || cfg.ink_load_direction != InkLoadDirection::Auto
+            || (feather > 0.15 && !(tip_ink >= 0.88 && belly_ink >= 0.74 && water_load <= 0.55));
         let corner_pool = (st.corner_flare * 0.14).min(0.18);
         let eff_squeeze_boost = if has_intentional_lateral_load {
             1.0
         } else {
             squeeze_boost
         };
+        let dark_solid_boost =
+            if tip_ink >= 0.88 && belly_ink >= 0.74 && water_load <= 0.55 && !is_chromatic_glaze {
+                1.24
+            } else {
+                1.0
+            };
         let eff_ink_density = cfg.ink_density.clamp(0.05, 2.5)
             * dwell_ink_mul
             * callig_ink_boost
@@ -3443,6 +3488,7 @@ pub fn rasterize_stroke_buffer(
             * joint_ink_mul
             * cun_vis_boost
             * glaze_vis_boost
+            * dark_solid_boost
             * (1.0 + corner_pool * 0.45);
         // 重按铺毫时笔肚挤墨向笔尖浓墨靠拢，杜绝急转重按笔肚发灰空心；皴擦模式下笔肚保底不隐形
         let eff_belly_ink = if cun_ca_enabled && side_grad <= 0.01 {
@@ -3475,14 +3521,20 @@ pub fn rasterize_stroke_buffer(
                     water_edge_amp.max((0.48 + 1.15 * pb_c) * fiber_edge_rough.max(0.5));
             }
         }
+        let no_explicit_dry = splay_boost <= 0.08 && eff_channel_depth <= 0.05 && !cun_ca_enabled;
         let is_dry_zone = if is_calligraphy_mode && !cun_ca_enabled && splay_boost <= 0.30 {
             !is_hairline && heavy_split_suppress < 0.75 && water_load < 0.34
+        } else if no_explicit_dry && p >= 0.50 {
+            // 显式 dry_brush=0 且正常按压时，低含水(wet_ink=false, water=0.25)仍保持饱满笔腹，仅极干(<0.20)进入干擦
+            !is_hairline && heavy_split_suppress < 0.75 && water_load < 0.20
         } else {
             !is_hairline && heavy_split_suppress < 0.75 && (water_load * 0.72 + p * 0.48 < 0.78)
         };
         let dryness = if is_dry_zone {
             if is_calligraphy_mode && !cun_ca_enabled && splay_boost <= 0.30 {
                 (((0.34 - water_load) / 0.28).clamp(0.0, 1.0)) * (1.0 - 0.70 * heavy_split_suppress)
+            } else if no_explicit_dry && p >= 0.50 {
+                (((0.20 - water_load) / 0.16).clamp(0.0, 1.0)) * (1.0 - 0.92 * heavy_split_suppress)
             } else {
                 (((0.78 - (water_load * 0.72 + p * 0.48)) / 0.78).clamp(0.0, 1.0))
                     * (1.0 - 0.92 * heavy_split_suppress)
@@ -3624,7 +3676,7 @@ pub fn rasterize_stroke_buffer(
                 .max(cent_curv * 0.90)
                 .max(splay_boost * 0.95)
                 .max(tilt_mag * 0.72);
-            let dry_big_organic = if water_load < 0.50 {
+            let dry_big_organic = if water_load < 0.50 && !(no_explicit_dry && p >= 0.55) {
                 smoothstep(12.0, 20.0, r_base) * smoothstep(0.50, 0.26, water_load) * 0.55
             } else {
                 0.0
@@ -3730,7 +3782,11 @@ pub fn rasterize_stroke_buffer(
         if has_crisp_tip {
             *any_crisp = true;
         }
-        let dry_edge_bite = water_load < 0.28 && !is_hairline;
+        let dry_edge_bite = water_load < 0.28
+            && !is_hairline
+            && !(cfg.profile.hair_kind == BrushHairKind::YangHao
+                && splay_boost <= 0.10
+                && water_load >= 0.20);
         let corner_chisel_active = st.corner_chisel > 0.18;
         let r_shoulder = r_minor * 1.06;
         let apex_taper = 0.72 + 0.20 * chufeng_elong;
@@ -3849,6 +3905,7 @@ pub fn rasterize_stroke_buffer(
             splay_boost,
             cent_drive,
             cent_out_sign,
+            curve_k,
             eff_tufts_f,
             tufts,
             tuft_drift,
@@ -4134,7 +4191,17 @@ pub fn rasterize_stroke_buffer(
     } else {
         1.0
     };
+    let low_paper_bite = cfg.paper_bite.is_some_and(|v| v <= 0.08);
     let large_wet_belly_att = if !cun_ca_enabled
+        && cfg.splay_boost < 0.20
+        && low_paper_bite
+        && cfg.profile.belly_radius_px > 16.0
+        && init_water_load > 0.28
+    {
+        1.0 - 0.72
+            * smoothstep(0.28, 0.52, init_water_load)
+            * smoothstep(16.0, 36.0, cfg.profile.belly_radius_px)
+    } else if !cun_ca_enabled
         && cfg.splay_boost < 0.20
         && cfg.profile.belly_radius_px > 24.0
         && init_water_load > 0.52
@@ -4189,6 +4256,8 @@ pub fn rasterize_stroke_buffer(
             rw,
             do_post_bite,
             bite_amp,
+            init_water_load,
+            low_paper_bite,
         };
         const BAND_H: usize = 32;
         let band_stride = BAND_H * rw;

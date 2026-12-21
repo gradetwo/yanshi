@@ -1257,6 +1257,9 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("min_stroke_length_px", Number, false, "反碎块最小笔长（px，默认 12.0）"),
             param!("ink_threshold", Number, false, "相对局部纸白的墨色分割阈值（0.05..0.85，默认 0.18）"),
             param!("layer_id", String, false, "输出 brush_stroke 参数绑定的目标图层 ID"),
+            param!("tone_tiers", Array, false, "多墨阶分层提取序列（默认 [\"dan\", \"zhong\", \"nong\", \"jiao\"]，按浅→深顺序出笔）"),
+            param!("protect_negative_space", Boolean, false, "是否保护内部留白/负形窗口（鼻梁高光、胸口白窗、虾节透明缝等，默认 true）"),
+            param!("separate_thin_bones", Boolean, false, "是否分离细骨通道（maobi-langhao）与宽染通道（maobi-yanghao-wash/maobi-jianhao，默认 true）"),
         ]),
     tool!("plan_xieyi_strokes", Core, false, "高层写意国画笔迹规划器：按传统写意构型法（树分四岐/鹿角/蟹爪、双边浓竹竿+竹节+个介字竹叶、三面体块斧劈/折带石、松针云盖、兰叶、齐白石浓淡三色虾）生成可直接送入 brush_stroke / batch_ops 的真实手绘笔迹序列，原生支持延时摄影。", &[
             param!("subject", String, true, "写意题材：tree_branches | bamboo | rock_fupi | rock_zhedai | pine_cluster | orchid | shrimp | horse | foliage | plumage | shrimp_shell | beast_mass"),

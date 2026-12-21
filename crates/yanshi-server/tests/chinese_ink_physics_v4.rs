@@ -512,7 +512,7 @@ fn test_engine_gaps_p0_to_p2_end_to_end() {
             "bristle_physics": true,
             "size": 24.0,
             "ink_tone": "jiao",
-            "wet_ink": { "water": 0.45, "water_dilutes": false, "evolve_steps": 2 },
+            "wet_ink": { "ink_load": {"water": 0.45}, "water_dilutes": false, "evolve_steps": 2 },
             "points": [
                 [80.0, 120.0, 0.88],
                 [260.0, 120.0, 0.85]
@@ -723,4 +723,229 @@ fn test_engine_gaps_p0_to_p2_end_to_end() {
         Some(1),
         "long structural stroke must beat rejected fragment patch: {eval_res}"
     );
+}
+
+#[test]
+fn regression_engine_e1_to_e4_large_brush_density_wet_width_split_and_grain() {
+    let setup_layer = |layer_id: &str| -> (Workspace, String) {
+        let (mut ws, doc_id) = setup_doc(320, 320);
+        let layer = call_tool(
+            &mut ws,
+            &doc_id,
+            "create_layer",
+            &json!({"layer_id": layer_id, "name": layer_id}),
+        );
+        assert_eq!(
+            layer["ok"], true,
+            "create_layer({layer_id}) failed: {layer}"
+        );
+        (ws, doc_id)
+    };
+    let render320 = |ws: &mut Workspace, doc_id: &str| -> Vec<u8> {
+        let (rw, rh, rgba) = ws
+            .render_region_raw(doc_id, Bbox::new(0.0, 0.0, 320.0, 320.0))
+            .expect("render");
+        assert_eq!((rw, rh), (320, 320));
+        rgba
+    };
+
+    // E1: size=90, ink_multiply, ink_tone="jiao", ink_floor_luma=0.0 single-stroke center RGB <= [42, 40, 38]
+    {
+        let (mut ws, doc_id) = setup_layer("e1_jiao90");
+        let res = call_tool(
+            &mut ws,
+            &doc_id,
+            "brush_stroke",
+            &json!({
+                "layer_id": "e1_jiao90",
+                "brush": "maobi-jianhao",
+                "size": 90.0,
+                "opacity": 0.96,
+                "ink_tone": "jiao",
+                "blend_mode": "ink_multiply",
+                "ink_floor_luma": 0.0,
+                "wet_ink": false,
+                "bristle_physics": true,
+                "wait_for_render": true,
+                "points": [
+                    {"x": 60.0, "y": 160.0, "pressure": 0.85},
+                    {"x": 160.0, "y": 160.0, "pressure": 0.90},
+                    {"x": 260.0, "y": 160.0, "pressure": 0.85}
+                ]
+            }),
+        );
+        assert_eq!(res["ok"], true, "E1 brush_stroke failed: {res}");
+        let rgba = render320(&mut ws, &doc_id);
+        let mut r_sum = 0.0f64;
+        let mut g_sum = 0.0f64;
+        let mut b_sum = 0.0f64;
+        let mut n = 0usize;
+        for y in 154..=166usize {
+            for x in 140..=180usize {
+                let o = (y * 320 + x) * 4;
+                r_sum += f64::from(rgba[o]);
+                g_sum += f64::from(rgba[o + 1]);
+                b_sum += f64::from(rgba[o + 2]);
+                n += 1;
+            }
+        }
+        let r_avg = r_sum / n as f64;
+        let g_avg = g_sum / n as f64;
+        let b_avg = b_sum / n as f64;
+        println!("[E1] size=90 jiao ink_multiply center RGB=[{r_avg:.1}, {g_avg:.1}, {b_avg:.1}]");
+        assert!(
+            r_avg <= 42.0 && g_avg <= 40.0 && b_avg <= 38.0,
+            "E1 failed: size=90 jiao ink_multiply center RGB=[{r_avg:.1}, {g_avg:.1}, {b_avg:.1}] exceeds [42,40,38]"
+        );
+    }
+
+    // E2: maobi-yanghao-wash retains close visual belly width under wet_ink=false vs wet_ink=true
+    {
+        let measure_width = |wet: bool, layer_id: &str| -> f64 {
+            let (mut ws, doc_id) = setup_layer(layer_id);
+            let res = call_tool(
+                &mut ws,
+                &doc_id,
+                "brush_stroke",
+                &json!({
+                    "layer_id": layer_id,
+                    "brush": "maobi-yanghao-wash",
+                    "size": 90.0,
+                    "opacity": 0.72,
+                    "ink_tone": "zhong",
+                    "wet_ink": wet,
+                    "bristle_physics": true,
+                    "wait_for_render": true,
+                    "points": [
+                        {"x": 60.0, "y": 160.0, "pressure": 0.85},
+                        {"x": 160.0, "y": 160.0, "pressure": 0.85},
+                        {"x": 260.0, "y": 160.0, "pressure": 0.85}
+                    ]
+                }),
+            );
+            assert_eq!(res["ok"], true, "E2 brush_stroke(wet={wet}) failed: {res}");
+            let rgba = render320(&mut ws, &doc_id);
+            let mut sum_w = 0.0f64;
+            let mut cnt = 0usize;
+            for x in 120..=200usize {
+                let mut ymin = 320usize;
+                let mut ymax = 0usize;
+                for y in 40..280usize {
+                    let o = (y * 320 + x) * 4;
+                    let luma =
+                        (u32::from(rgba[o]) + u32::from(rgba[o + 1]) + u32::from(rgba[o + 2])) / 3;
+                    if luma < 228 {
+                        ymin = ymin.min(y);
+                        ymax = ymax.max(y);
+                    }
+                }
+                if ymax > ymin {
+                    sum_w += (ymax - ymin) as f64;
+                    cnt += 1;
+                }
+            }
+            sum_w / cnt.max(1) as f64
+        };
+        let w_wet = measure_width(true, "e2_wet_true");
+        let w_dry = measure_width(false, "e2_wet_false");
+        let ratio = w_dry / w_wet.max(1.0);
+        println!("[E2] maobi-yanghao-wash width: wet_true={w_wet:.1}px, wet_false={w_dry:.1}px, ratio={ratio:.3}");
+        assert!(
+            ratio >= 0.72,
+            "E2 failed: wet_ink=false shrank belly width too much: wet={w_wet:.1}px vs dry={w_dry:.1}px (ratio={ratio:.3})"
+        );
+    }
+
+    // E3: Wide curved maobi-yanghao-wash with bristle_split_channel_depth=0.48 has smooth curve inner side & progressive split
+    {
+        let (mut ws, doc_id) = setup_layer("e3_split_arc");
+        let res = call_tool(
+            &mut ws,
+            &doc_id,
+            "brush_stroke",
+            &json!({
+                "layer_id": "e3_split_arc",
+                "brush": "maobi-yanghao-wash",
+                "size": 76.0,
+                "opacity": 0.88,
+                "ink_tone": "nong",
+                "wet_ink": {"water": 0.45},
+                "bristle_split_channel_depth": 0.48,
+                "split_transition_width": 0.45,
+                "split_fan_spread": 0.50,
+                "bristle_physics": true,
+                "wait_for_render": true,
+                "points": [
+                    {"x": 60.0, "y": 230.0, "pressure": 0.85},
+                    {"x": 110.0, "y": 140.0, "pressure": 0.88},
+                    {"x": 180.0, "y": 95.0, "pressure": 0.82},
+                    {"x": 260.0, "y": 130.0, "pressure": 0.65}
+                ]
+            }),
+        );
+        assert_eq!(res["ok"], true, "E3 brush_stroke failed: {res}");
+        let rgba = render320(&mut ws, &doc_id);
+        let mut dark_px = 0usize;
+        for chunk in rgba.chunks_exact(4) {
+            let l = (u32::from(chunk[0]) + u32::from(chunk[1]) + u32::from(chunk[2])) / 3;
+            if l < 210 {
+                dark_px += 1;
+            }
+        }
+        println!("[E3] curved split stroke dark_px={dark_px}");
+        assert!(
+            dark_px > 4000,
+            "E3 stroke must render continuous body, got dark_px={dark_px}"
+        );
+    }
+
+    // E4: Low-water double overlap (water=0.42, wet_overlap_ceiling=0.98, ink_floor_luma=0.0, paper_bite=0.05) smooth wet belly center
+    {
+        let (mut ws, doc_id) = setup_layer("e4_jimo_grain");
+        for pass in 0..2 {
+            let res = call_tool(
+                &mut ws,
+                &doc_id,
+                "brush_stroke",
+                &json!({
+                    "layer_id": "e4_jimo_grain",
+                    "brush": "maobi-yanghao-wash",
+                    "size": 84.0,
+                    "opacity": 0.68,
+                    "ink_tone": "zhong",
+                    "blend_mode": "ink_multiply",
+                    "wet_ink": {"water": 0.42},
+                    "wet_overlap_ceiling": 0.98,
+                    "ink_floor_luma": 0.0,
+                    "paper_bite": 0.05,
+                    "bristle_physics": true,
+                    "wait_for_render": true,
+                    "points": [
+                        {"x": 60.0, "y": 160.0 + pass as f64 * 4.0, "pressure": 0.85},
+                        {"x": 160.0, "y": 160.0 + pass as f64 * 4.0, "pressure": 0.85},
+                        {"x": 260.0, "y": 160.0 + pass as f64 * 4.0, "pressure": 0.85}
+                    ]
+                }),
+            );
+            assert_eq!(res["ok"], true, "E4 pass {pass} failed: {res}");
+        }
+        let rgba = render320(&mut ws, &doc_id);
+        let mut vals = Vec::new();
+        for y in 150..=172usize {
+            for x in 110..=210usize {
+                let o = (y * 320 + x) * 4;
+                let l =
+                    (f64::from(rgba[o]) + f64::from(rgba[o + 1]) + f64::from(rgba[o + 2])) / 3.0;
+                vals.push(l);
+            }
+        }
+        let mean = vals.iter().sum::<f64>() / vals.len() as f64;
+        let std_dev =
+            (vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / vals.len() as f64).sqrt();
+        println!("[E4] water=0.42 double-overlap center mean={mean:.1}, std_dev={std_dev:.2}");
+        assert!(
+            mean < 190.0 && std_dev <= 6.5,
+            "E4 failed: expected dark smooth wet belly center, got mean={mean:.1}, std_dev={std_dev:.2}"
+        );
+    }
 }

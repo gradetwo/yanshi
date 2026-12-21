@@ -800,15 +800,18 @@ fn execute_v4_physics_stroke_inner(
     let tip_luma = 0.299 * f32::from(fallback_tip_rgb[0])
         + 0.587 * f32::from(fallback_tip_rgb[1])
         + 0.114 * f32::from(fallback_tip_rgb[2]);
-    let is_high_opacity_dark_wash = is_soft_wash_brush
-        && fallback_tip_ink >= 0.80
+    let is_high_opacity_dark_ink = fallback_tip_ink >= 0.80
         && tip_luma < 60.0
         && !matches!(
             ink_tone_norm.as_deref(),
             Some("dan" | "淡" | "淡墨" | "qing" | "清" | "清墨")
         );
-    let default_belly_ratio = if is_high_opacity_dark_wash {
-        0.82
+    let is_high_opacity_dark_wash = is_soft_wash_brush && is_high_opacity_dark_ink;
+    let is_jiao_tone = matches!(ink_tone_norm.as_deref(), Some("jiao" | "焦" | "焦墨"));
+    let default_belly_ratio = if is_jiao_tone {
+        0.94
+    } else if is_high_opacity_dark_ink {
+        0.86
     } else {
         0.45
     };
@@ -1217,7 +1220,7 @@ fn execute_v4_physics_stroke_inner(
                 .and_then(|v| v.get("transition_width"))
         })
         .and_then(Value::as_f64)
-        .map(|v| v.clamp(0.05, 0.50) as f32);
+        .map(|v| v.clamp(0.05, 0.75) as f32);
     let split_fan_spread = args
         .get("split_fan_spread")
         .or_else(|| args.get("wet_ink").and_then(|v| v.get("split_fan_spread")))
@@ -4750,6 +4753,24 @@ pub(super) fn read_fit_xieyi_region_strokes(
             .get("layer_id")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
+        tone_tiers: args
+            .get("tone_tiers")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_else(|| FitXieyiRegionRequest::default().tone_tiers),
+        protect_negative_space: args
+            .get("protect_negative_space")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        separate_thin_bones: args
+            .get("separate_thin_bones")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
     };
     let result = fit_xieyi_region_strokes(&ref_rgba, img_w, img_h, &req);
     Ok(json!({

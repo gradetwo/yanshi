@@ -2368,6 +2368,15 @@ fn plan_beast_mass_primitive(
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// 写意局部逆向拟合请求。
+fn default_tone_tiers_xieyi() -> Vec<String> {
+    vec![
+        "dan".to_string(),
+        "zhong".to_string(),
+        "nong".to_string(),
+        "jiao".to_string(),
+    ]
+}
+
 #[derive(Debug, Clone)]
 pub struct FitXieyiRegionRequest {
     /// 目标语义解剖区 `[x, y, w, h]`（像素坐标）。
@@ -2382,6 +2391,12 @@ pub struct FitXieyiRegionRequest {
     pub ink_threshold: f32,
     /// 目标图层 ID（仅用于输出可直接投喂 `brush_stroke` 的 `params`）。
     pub layer_id: Option<String>,
+    /// 多墨阶分层提取序列（默认 `["dan", "zhong", "nong", "jiao"]`，按浅→深顺序出笔）。
+    pub tone_tiers: Vec<String>,
+    /// 是否启用内部留白/负形窗口保护（默认 `true`，自动保护鼻梁高光、胸口白窗、虾节透明缝等）。
+    pub protect_negative_space: bool,
+    /// 是否分离细骨通道（`maobi-langhao`）与宽染通道（`maobi-yanghao-wash`/`maobi-jianhao`，默认 `true`）。
+    pub separate_thin_bones: bool,
 }
 
 impl Default for FitXieyiRegionRequest {
@@ -2393,6 +2408,9 @@ impl Default for FitXieyiRegionRequest {
             min_stroke_length_px: 12.0,
             ink_threshold: 0.18,
             layer_id: None,
+            tone_tiers: default_tone_tiers_xieyi(),
+            protect_negative_space: true,
+            separate_thin_bones: true,
         }
     }
 }
@@ -2497,10 +2515,11 @@ fn chamfer_edt_roi(mask: &[u8], rw: usize, rh: usize) -> Vec<f32> {
     dist
 }
 
-/// 沿指定点与法向双向测宽，遇到邻墨波谷/暗度重新抬升或白边立即截断以隔离邻墨串扰。
+/// 沿指定点与法向双向测宽，遇到邻墨波谷/暗度重新抬升、受保护留白负形窗或白边立即截断。
 #[allow(clippy::too_many_arguments)]
 fn measure_normal_isolated_width(
     ink: &[f32],
+    neg_mask: &[u8],
     rw: usize,
     rh: usize,
     px: f32,
@@ -2510,18 +2529,19 @@ fn measure_normal_isolated_width(
     max_half: f32,
     thresh: f32,
 ) -> (f32, f32, f32, f32) {
-    let sample_at = |x: f32, y: f32| -> f32 {
+    let sample_at = |x: f32, y: f32| -> (f32, bool) {
         let ix = x.round() as i32;
         let iy = y.round() as i32;
         if ix < 0 || iy < 0 || ix >= rw as i32 || iy >= rh as i32 {
-            0.0
+            (0.0, false)
         } else {
-            ink[iy as usize * rw + ix as usize]
+            let idx = iy as usize * rw + ix as usize;
+            (ink[idx], !neg_mask.is_empty() && neg_mask[idx] != 0)
         }
     };
     let max_steps = max_half.ceil().clamp(2.0, 96.0) as usize;
     let scan_side = |sign: f32| -> (f32, f32) {
-        let mut prev = sample_at(px, py);
+        let (mut prev, _) = sample_at(px, py);
         let mut last_valid = 0.0f32;
         let mut falloff_10 = 0.0f32;
         let mut falloff_90 = 0.0f32;
@@ -2533,7 +2553,11 @@ fn measure_normal_isolated_width(
         let mut valley_seen = false;
         for step in 1..=max_steps {
             let d = step as f32;
-            let v = sample_at(px + nx * sign * d, py + ny * sign * d);
+            let (v, is_neg) = sample_at(px + nx * sign * d, py + ny * sign * d);
+            if is_neg {
+                // 严禁跨入受保护内部白窗/留白缝隙
+                break;
+            }
             if !seen_hi && v <= hi {
                 falloff_90 = d;
                 seen_hi = true;
@@ -2566,9 +2590,213 @@ fn measure_normal_isolated_width(
     ((wl + wr + 1.0).max(1.5), wl, trans_l, trans_r)
 }
 
+/// 自动检测内部负形留白窗口（被墨包围的内部亮窗 + 夹在浓墨之间的窄亮缝/鼻梁高光/尾风裂隙）。
+fn detect_internal_negative_space(
+    luma: &[f32],
+    ink: &[f32],
+    rw: usize,
+    rh: usize,
+    paper_luma: f32,
+    thresh: f32,
+) -> (Vec<u8>, Vec<f32>, bool) {
+    let n = rw * rh;
+    let bright_thresh = paper_luma * 0.78;
+    let dark_thresh = thresh.max(0.22);
+    let mut bright = vec![0u8; n];
+    for i in 0..n {
+        if luma[i] >= bright_thresh {
+            bright[i] = 1;
+        }
+    }
+    // 1. 从 ROI 四边向内泛洪标记外部纸白，未被外部泛洪触达的亮像素即内部封闭留白窗
+    let mut exterior = vec![0u8; n];
+    let mut queue = std::collections::VecDeque::new();
+    for x in 0..rw {
+        for &y in &[0usize, rh - 1] {
+            let idx = y * rw + x;
+            if bright[idx] != 0 && exterior[idx] == 0 {
+                exterior[idx] = 1;
+                queue.push_back(idx);
+            }
+        }
+    }
+    for y in 0..rh {
+        for &x in &[0usize, rw - 1] {
+            let idx = y * rw + x;
+            if bright[idx] != 0 && exterior[idx] == 0 {
+                exterior[idx] = 1;
+                queue.push_back(idx);
+            }
+        }
+    }
+    while let Some(cur) = queue.pop_front() {
+        let cx = cur % rw;
+        let cy = cur / rw;
+        if cx > 0 {
+            let nb = cur - 1;
+            if bright[nb] != 0 && exterior[nb] == 0 {
+                exterior[nb] = 1;
+                queue.push_back(nb);
+            }
+        }
+        if cx + 1 < rw {
+            let nb = cur + 1;
+            if bright[nb] != 0 && exterior[nb] == 0 {
+                exterior[nb] = 1;
+                queue.push_back(nb);
+            }
+        }
+        if cy > 0 {
+            let nb = cur - rw;
+            if bright[nb] != 0 && exterior[nb] == 0 {
+                exterior[nb] = 1;
+                queue.push_back(nb);
+            }
+        }
+        if cy + 1 < rh {
+            let nb = cur + rw;
+            if bright[nb] != 0 && exterior[nb] == 0 {
+                exterior[nb] = 1;
+                queue.push_back(nb);
+            }
+        }
+    }
+
+    // 2. 合并内部封闭亮窗 + 被双侧深墨夹持的开放亮缝（如马鼻梁白条、马尾风缝、虾节透明缝）
+    let mut neg_mask = vec![0u8; n];
+    let mut neg_cnt = 0usize;
+    let probe_max = 14i32;
+    const AXES: [(i32, i32); 4] = [(1, 0), (0, 1), (1, 1), (1, -1)];
+    for y in 0..rh {
+        let row = y * rw;
+        for x in 0..rw {
+            let idx = row + x;
+            if bright[idx] == 0 {
+                continue;
+            }
+            if exterior[idx] == 0 {
+                neg_mask[idx] = 1;
+                neg_cnt += 1;
+                continue;
+            }
+            // 检查是否被两侧暗墨夹持形成负形亮沟
+            let mut pinched = false;
+            for &(ax, ay) in &AXES {
+                let mut hit_pos = false;
+                let mut hit_neg = false;
+                for d in 1..=probe_max {
+                    let px = x as i32 + ax * d;
+                    let py = y as i32 + ay * d;
+                    if px >= 0
+                        && py >= 0
+                        && px < rw as i32
+                        && py < rh as i32
+                        && ink[py as usize * rw + px as usize] >= dark_thresh
+                    {
+                        hit_pos = true;
+                        break;
+                    }
+                }
+                if !hit_pos {
+                    continue;
+                }
+                for d in 1..=probe_max {
+                    let px = x as i32 - ax * d;
+                    let py = y as i32 - ay * d;
+                    if px >= 0
+                        && py >= 0
+                        && px < rw as i32
+                        && py < rh as i32
+                        && ink[py as usize * rw + px as usize] >= dark_thresh
+                    {
+                        hit_neg = true;
+                        break;
+                    }
+                }
+                if hit_neg {
+                    pinched = true;
+                    break;
+                }
+            }
+            if pinched {
+                neg_mask[idx] = 1;
+                neg_cnt += 1;
+            }
+        }
+    }
+    if neg_cnt == 0 {
+        return (neg_mask, vec![999.0f32; n], false);
+    }
+    // 计算每个非留白像素到最近受保护留白窗的距离（复用 chamfer_edt_roi）
+    let mut non_neg = vec![1u8; n];
+    for i in 0..n {
+        if neg_mask[i] != 0 {
+            non_neg[i] = 0;
+        }
+    }
+    let neg_dist = chamfer_edt_roi(&non_neg, rw, rh);
+    (neg_mask, neg_dist, true)
+}
+
+#[derive(Clone, Copy)]
+struct ToneTierSpec {
+    name: &'static str,
+    ink_lo: f32,
+    ink_hi: f32,
+    default_opacity: f32,
+    hex_color: &'static str,
+    is_wash: bool,
+}
+
+fn resolve_tone_tier_spec(tier: &str, base_thresh: f32) -> Option<ToneTierSpec> {
+    match tier.trim().to_ascii_lowercase().as_str() {
+        "qing" | "清" | "清墨" => Some(ToneTierSpec {
+            name: "qing",
+            ink_lo: base_thresh,
+            ink_hi: 0.26,
+            default_opacity: 0.28,
+            hex_color: "#8E8B86",
+            is_wash: true,
+        }),
+        "dan" | "淡" | "淡墨" => Some(ToneTierSpec {
+            name: "dan",
+            ink_lo: base_thresh,
+            ink_hi: 0.44,
+            default_opacity: 0.44,
+            hex_color: "#605D58",
+            is_wash: true,
+        }),
+        "zhong" | "中" | "中墨" => Some(ToneTierSpec {
+            name: "zhong",
+            ink_lo: 0.36_f32.max(base_thresh),
+            ink_hi: 0.64,
+            default_opacity: 0.66,
+            hex_color: "#3A3835",
+            is_wash: true,
+        }),
+        "nong" | "浓" | "浓墨" => Some(ToneTierSpec {
+            name: "nong",
+            ink_lo: 0.56_f32.max(base_thresh),
+            ink_hi: 0.84,
+            default_opacity: 0.86,
+            hex_color: "#1F1D1B",
+            is_wash: false,
+        }),
+        "jiao" | "焦" | "焦墨" => Some(ToneTierSpec {
+            name: "jiao",
+            ink_lo: 0.76_f32.max(base_thresh),
+            ink_hi: 1.01,
+            default_opacity: 0.96,
+            hex_color: "#100F0E",
+            is_wash: false,
+        }),
+        _ => None,
+    }
+}
+
 /// 写意局部逆向拟合（`fit_xieyi_region_strokes`）：
-/// 从任意参考图像 ROI 中提取 `<= stroke_budget` 条带尖角保留、法向隔离变宽、
-/// 软硬边缘非对称度与分叉参数的写意长笔序列。
+/// 从任意参考图像 ROI 中提取 `<= stroke_budget` 条带内部留白保护、多墨阶分层、
+/// 细骨/宽染分通道、尖角保留与法向隔离变宽的写意长笔序列。
 pub fn fit_xieyi_region_strokes(
     reference_rgba: &[u8],
     width: u32,
@@ -2618,7 +2846,6 @@ pub fn fit_xieyi_region_strokes(
             let g = reference_rgba[p + 1] as f32 * (1.0 / 255.0);
             let b = reference_rgba[p + 2] as f32 * (1.0 / 255.0);
             let a = reference_rgba[p + 3] as f32 * (1.0 / 255.0);
-            // 透明背景按纸白合成
             let y = (0.299 * r + 0.587 * g + 0.114 * b) * a + (1.0 - a);
             luma.push(y);
         }
@@ -2651,331 +2878,609 @@ pub fn fit_xieyi_region_strokes(
         };
     }
 
-    let edt = chamfer_edt_roi(&mask, rw, rh);
-    let mut residual = mask.clone();
-    let mut strokes = Vec::with_capacity(budget);
+    // 1b. 内部负形/留白窗口保护（马鼻梁白条、胸口双白窗、尾风留白、虾节透明缝）
+    let (neg_mask, neg_dist, has_neg_space) = if req.protect_negative_space {
+        detect_internal_negative_space(&luma, &ink, rw, rh, paper_luma, thresh)
+    } else {
+        (Vec::new(), Vec::new(), false)
+    };
+
+    let edt_all = chamfer_edt_roi(&mask, rw, rh);
+    let mut global_residual = mask.clone();
     let layer_id = req.layer_id.as_deref().unwrap_or("main");
 
-    // 2. 迭代提取最多 `budget` 条长笔脊线
-    for _attempt in 0..(budget * 3) {
-        if strokes.len() >= budget {
-            break;
+    // 通用单通道脊线提取闭包：支持指定 trace_mask、seed_mask、预算、最小笔长、墨阶覆盖与细骨通道标记
+    #[allow(clippy::too_many_arguments)]
+    let extract_channel = |trace_mask: &[u8],
+                           seed_mask: &[u8],
+                           channel_edt: &[f32],
+                           channel_budget: usize,
+                           channel_min_len: f32,
+                           tier_override: Option<ToneTierSpec>,
+                           is_thin_bone_channel: bool,
+                           global_residual: &mut [u8],
+                           out_strokes: &mut Vec<FittedXieyiStroke>| {
+        if channel_budget == 0 {
+            return;
         }
-        // 寻找剩余墨区中最厚的脊线种子点
-        let mut best_idx = None;
-        let mut best_score = 0.0f32;
-        for i in 0..n {
-            if residual[i] == 0 {
-                continue;
-            }
-            let sc = edt[i] * (0.4 + 0.6 * ink[i]);
-            if sc > best_score {
-                best_score = sc;
-                best_idx = Some(i);
-            }
-        }
-        let Some(seed_idx) = best_idx else {
-            break;
-        };
-        let sx = (seed_idx % rw) as f32;
-        let sy = (seed_idx / rw) as f32;
-        let seed_r = edt[seed_idx].max(1.0);
+        let mut residual = seed_mask.to_vec();
+        let mut added = 0usize;
 
-        // 估计种子点局部主方向（预计算 8 方向单位向量，零三角函数开销）
-        const DIR8: [(f32, f32); 8] = [
-            (1.0, 0.0),
-            (0.923_879_5, 0.382_683_43),
-            (0.707_106_77, 0.707_106_77),
-            (0.382_683_43, 0.923_879_5),
-            (0.0, 1.0),
-            (-0.382_683_43, 0.923_879_5),
-            (-0.707_106_77, 0.707_106_77),
-            (-0.923_879_5, 0.382_683_43),
-        ];
-        let mut best_dir = (1.0f32, 0.0f32);
-        let mut best_dir_sc = -1.0f32;
-        let step_probe = seed_r.clamp(2.0, 8.0);
-        for &(dx, dy) in &DIR8 {
-            let mut sc = 0.0f32;
-            for sign in [-1.0f32, 1.0f32] {
-                let px = (sx + dx * sign * step_probe).round() as i32;
-                let py = (sy + dy * sign * step_probe).round() as i32;
-                if px >= 0 && py >= 0 && px < rw as i32 && py < rh as i32 {
-                    let idx = py as usize * rw + px as usize;
-                    sc += edt[idx] * (0.3 + 0.7 * ink[idx]);
-                }
+        for _attempt in 0..(channel_budget * 3) {
+            if added >= channel_budget {
+                break;
             }
-            if sc > best_dir_sc {
-                best_dir_sc = sc;
-                best_dir = (dx, dy);
-            }
-        }
-
-        // 双向沿脊线追踪（保持动量，允许锐利转折）
-        let trace_dir = |init_dx: f32, init_dy: f32| -> Vec<(f32, f32)> {
-            let mut pts = Vec::new();
-            let mut cx = sx;
-            let mut cy = sy;
-            let mut dx = init_dx;
-            let mut dy = init_dy;
-            let max_steps = (rw + rh) * 2;
-            let stride = (seed_r * 0.45).clamp(1.5, 4.0);
-            // 预计算 [-75°, +75°] 11 方向旋转表 (cos, sin, mom_bonus)，彻底消除热循环三角函数
-            const FAN11: [(f32, f32, f32); 11] = [
-                (0.258_819_04, -0.965_925_8, 0.792_469_3),
-                (0.5, -0.866_025_4, 0.86),
-                (0.707_106_77, -0.707_106_77, 0.917_989_9),
-                (0.866_025_4, -0.5, 0.962_487_1),
-                (0.965_925_8, -0.258_819_04, 0.990_459_2),
-                (1.0, 0.0, 1.0),
-                (0.965_925_8, 0.258_819_04, 0.990_459_2),
-                (0.866_025_4, 0.5, 0.962_487_1),
-                (0.707_106_77, 0.707_106_77, 0.917_989_9),
-                (0.5, 0.866_025_4, 0.86),
-                (0.258_819_04, 0.965_925_8, 0.792_469_3),
-            ];
-            for _ in 0..max_steps {
-                let mut best_next: Option<(f32, f32, f32, f32, f32)> = None;
-                for &(c, s_rot, mom_bonus) in &FAN11 {
-                    let ndx = dx * c - dy * s_rot;
-                    let ndy = dx * s_rot + dy * c;
-                    let nx = cx + ndx * stride;
-                    let ny = cy + ndy * stride;
-                    let ix = nx.round() as i32;
-                    let iy = ny.round() as i32;
-                    if ix < 0 || iy < 0 || ix >= rw as i32 || iy >= rh as i32 {
-                        continue;
-                    }
-                    let idx = iy as usize * rw + ix as usize;
-                    if mask[idx] == 0 {
-                        continue;
-                    }
-                    let res_bonus = if residual[idx] != 0 { 1.0 } else { 0.35 };
-                    let sc = (edt[idx] * 0.65 + ink[idx] * 2.5) * res_bonus * mom_bonus;
-                    if best_next.is_none_or(|b| sc > b.4) {
-                        best_next = Some((nx, ny, ndx, ndy, sc));
-                    }
+            let mut best_idx = None;
+            let mut best_score = 0.0f32;
+            for i in 0..n {
+                if residual[i] == 0 {
+                    continue;
                 }
-                let Some((nx, ny, ndx, ndy, _)) = best_next else {
-                    break;
-                };
-                if ((nx - cx) * (nx - cx) + (ny - cy) * (ny - cy)) < 0.25 {
-                    break;
-                }
-                pts.push((nx, ny));
-                cx = nx;
-                cy = ny;
-                // 保角动量：仅在温和转向时平滑
-                let dot = dx * ndx + dy * ndy;
-                if req.preserve_corners && dot < 0.78 {
-                    dx = ndx;
-                    dy = ndy;
+                let sc = if is_thin_bone_channel {
+                    (0.5 + ink[i]) * (4.0 - channel_edt[i].min(3.8)).max(0.5)
                 } else {
-                    let mx = dx * 0.45 + ndx * 0.55;
-                    let my = dy * 0.45 + ndy * 0.55;
-                    let ml = (mx * mx + my * my).sqrt().max(1e-4);
-                    dx = mx / ml;
-                    dy = my / ml;
+                    channel_edt[i] * (0.4 + 0.6 * ink[i])
+                };
+                if sc > best_score {
+                    best_score = sc;
+                    best_idx = Some(i);
                 }
             }
-            pts
-        };
+            let Some(seed_idx) = best_idx else {
+                break;
+            };
+            let sx = (seed_idx % rw) as f32;
+            let sy = (seed_idx / rw) as f32;
+            let seed_r = channel_edt[seed_idx].max(1.0);
 
-        let mut back = trace_dir(-best_dir.0, -best_dir.1);
-        back.reverse();
-        back.push((sx, sy));
-        let fwd = trace_dir(best_dir.0, best_dir.1);
-        back.extend(fwd);
+            const DIR8: [(f32, f32); 8] = [
+                (1.0, 0.0),
+                (0.923_879_5, 0.382_683_43),
+                (0.707_106_77, 0.707_106_77),
+                (0.382_683_43, 0.923_879_5),
+                (0.0, 1.0),
+                (-0.382_683_43, 0.923_879_5),
+                (-0.707_106_77, 0.707_106_77),
+                (-0.923_879_5, 0.382_683_43),
+            ];
+            let mut best_dir = (1.0f32, 0.0f32);
+            let mut best_dir_sc = -1.0f32;
+            let step_probe = if is_thin_bone_channel {
+                2.0
+            } else {
+                seed_r.clamp(2.0, 8.0)
+            };
+            for &(dx, dy) in &DIR8 {
+                let mut sc = 0.0f32;
+                for sign in [-1.0f32, 1.0f32] {
+                    let px = (sx + dx * sign * step_probe).round() as i32;
+                    let py = (sy + dy * sign * step_probe).round() as i32;
+                    if px >= 0 && py >= 0 && px < rw as i32 && py < rh as i32 {
+                        let idx = py as usize * rw + px as usize;
+                        if trace_mask[idx] != 0 {
+                            sc += channel_edt[idx] * (0.3 + 0.7 * ink[idx]);
+                        }
+                    }
+                }
+                if sc > best_dir_sc {
+                    best_dir_sc = sc;
+                    best_dir = (dx, dy);
+                }
+            }
 
-        // 抹除已覆盖像素的 residual（防止死循环）
-        for &(px, py) in &back {
-            let ix = px.round() as i32;
-            let iy = py.round() as i32;
-            if ix >= 0 && iy >= 0 && ix < rw as i32 && iy < rh as i32 {
-                let rad = edt[iy as usize * rw + ix as usize].ceil().clamp(1.0, 24.0) as i32;
-                let r2 = rad * rad;
-                let x_lo = (ix - rad).max(0);
-                let x_hi = (ix + rad).min(rw as i32 - 1);
-                let y_lo = (iy - rad).max(0);
-                let y_hi = (iy + rad).min(rh as i32 - 1);
-                for yy in y_lo..=y_hi {
-                    let dy = yy - iy;
-                    let row = yy as usize * rw;
-                    for xx in x_lo..=x_hi {
-                        let dx = xx - ix;
-                        if dx * dx + dy * dy <= r2 {
-                            residual[row + xx as usize] = 0;
+            let trace_dir = |init_dx: f32, init_dy: f32| -> Vec<(f32, f32)> {
+                let mut pts = Vec::new();
+                let mut cx = sx;
+                let mut cy = sy;
+                let mut dx = init_dx;
+                let mut dy = init_dy;
+                let max_steps = (rw + rh) * 2;
+                let stride = if is_thin_bone_channel {
+                    1.5
+                } else {
+                    (seed_r * 0.45).clamp(1.5, 4.0)
+                };
+                const FAN11: [(f32, f32, f32); 11] = [
+                    (0.258_819_04, -0.965_925_8, 0.792_469_3),
+                    (0.5, -0.866_025_4, 0.86),
+                    (0.707_106_77, -0.707_106_77, 0.917_989_9),
+                    (0.866_025_4, -0.5, 0.962_487_1),
+                    (0.965_925_8, -0.258_819_04, 0.990_459_2),
+                    (1.0, 0.0, 1.0),
+                    (0.965_925_8, 0.258_819_04, 0.990_459_2),
+                    (0.866_025_4, 0.5, 0.962_487_1),
+                    (0.707_106_77, 0.707_106_77, 0.917_989_9),
+                    (0.5, 0.866_025_4, 0.86),
+                    (0.258_819_04, 0.965_925_8, 0.792_469_3),
+                ];
+                for _ in 0..max_steps {
+                    let mut best_next: Option<(f32, f32, f32, f32, f32)> = None;
+                    for &(c, s_rot, mom_bonus) in &FAN11 {
+                        let ndx = dx * c - dy * s_rot;
+                        let ndy = dx * s_rot + dy * c;
+                        let nx = cx + ndx * stride;
+                        let ny = cy + ndy * stride;
+                        let ix = nx.round() as i32;
+                        let iy = ny.round() as i32;
+                        if ix < 0 || iy < 0 || ix >= rw as i32 || iy >= rh as i32 {
+                            continue;
+                        }
+                        let idx = iy as usize * rw + ix as usize;
+                        if trace_mask[idx] == 0 {
+                            continue;
+                        }
+                        // 负形保护：禁止跨过受保护留白窗（检查终点与中点）
+                        if has_neg_space {
+                            if neg_mask[idx] != 0 {
+                                continue;
+                            }
+                            let mx = ((cx + nx) * 0.5).round() as i32;
+                            let my = ((cy + ny) * 0.5).round() as i32;
+                            if mx >= 0
+                                && my >= 0
+                                && mx < rw as i32
+                                && my < rh as i32
+                                && neg_mask[my as usize * rw + mx as usize] != 0
+                            {
+                                continue;
+                            }
+                        }
+                        let res_bonus = if residual[idx] != 0 { 1.0 } else { 0.35 };
+                        let sc = (channel_edt[idx] * 0.65 + ink[idx] * 2.5) * res_bonus * mom_bonus;
+                        if best_next.is_none_or(|b| sc > b.4) {
+                            best_next = Some((nx, ny, ndx, ndy, sc));
+                        }
+                    }
+                    let Some((nx, ny, ndx, ndy, _)) = best_next else {
+                        break;
+                    };
+                    if ((nx - cx) * (nx - cx) + (ny - cy) * (ny - cy)) < 0.25 {
+                        break;
+                    }
+                    pts.push((nx, ny));
+                    cx = nx;
+                    cy = ny;
+                    let dot = dx * ndx + dy * ndy;
+                    if req.preserve_corners && dot < 0.78 {
+                        dx = ndx;
+                        dy = ndy;
+                    } else {
+                        let mx = dx * 0.45 + ndx * 0.55;
+                        let my = dy * 0.45 + ndy * 0.55;
+                        let ml = (mx * mx + my * my).sqrt().max(1e-4);
+                        dx = mx / ml;
+                        dy = my / ml;
+                    }
+                }
+                pts
+            };
+
+            let mut back = trace_dir(-best_dir.0, -best_dir.1);
+            back.reverse();
+            back.push((sx, sy));
+            let fwd = trace_dir(best_dir.0, best_dir.1);
+            back.extend(fwd);
+
+            // 抹除已覆盖像素的 residual（限制在负形安全距离内）
+            for &(px, py) in &back {
+                let ix = px.round() as i32;
+                let iy = py.round() as i32;
+                if ix >= 0 && iy >= 0 && ix < rw as i32 && iy < rh as i32 {
+                    let idx0 = iy as usize * rw + ix as usize;
+                    let mut rad_f = channel_edt[idx0].ceil().clamp(1.0, 24.0);
+                    if has_neg_space {
+                        rad_f = rad_f.min((neg_dist[idx0] - 0.5).max(1.0));
+                    }
+                    let rad = rad_f as i32;
+                    let r2 = rad * rad;
+                    let x_lo = (ix - rad).max(0);
+                    let x_hi = (ix + rad).min(rw as i32 - 1);
+                    let y_lo = (iy - rad).max(0);
+                    let y_hi = (iy + rad).min(rh as i32 - 1);
+                    for yy in y_lo..=y_hi {
+                        let dy = yy - iy;
+                        let row = yy as usize * rw;
+                        for xx in x_lo..=x_hi {
+                            let dx = xx - ix;
+                            if dx * dx + dy * dy <= r2 {
+                                let pidx = row + xx as usize;
+                                residual[pidx] = 0;
+                                global_residual[pidx] = 0;
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // 计算弧长
-        let mut arc_len = 0.0f32;
-        for w in back.windows(2) {
-            let dx = w[1].0 - w[0].0;
-            let dy = w[1].1 - w[0].1;
-            arc_len += (dx * dx + dy * dy).sqrt();
-        }
-        if arc_len < min_len || back.len() < 3 {
-            continue;
-        }
+            let mut arc_len = 0.0f32;
+            for w in back.windows(2) {
+                let dx = w[1].0 - w[0].0;
+                let dy = w[1].1 - w[0].1;
+                arc_len += (dx * dx + dy * dy).sqrt();
+            }
+            if arc_len < channel_min_len || back.len() < 3 {
+                continue;
+            }
 
-        // 3. 保角重采样（保持高密度 S 曲线与 >=28° 尖角，不退化为 3 点直线）
-        let mut kept: Vec<(f32, f32)> = Vec::with_capacity(back.len().min(28));
-        let mut corner_indices = Vec::new();
-        kept.push(back[0]);
-        let min_step_px = (arc_len / 20.0).clamp(3.0, 14.0);
-        let mut last_kept = back[0];
-        for i in 1..back.len() - 1 {
-            let p_prev = back[i - 1];
-            let p_cur = back[i];
-            let p_next = back[i + 1];
-            let v1x = p_cur.0 - p_prev.0;
-            let v1y = p_cur.1 - p_prev.1;
-            let v2x = p_next.0 - p_cur.0;
-            let v2y = p_next.1 - p_cur.1;
-            let l1 = (v1x * v1x + v1y * v1y).sqrt().max(1e-4);
-            let l2 = (v2x * v2x + v2y * v2y).sqrt().max(1e-4);
-            let cos_turn = ((v1x * v2x + v1y * v2y) / (l1 * l2)).clamp(-1.0, 1.0);
-            let is_corner = req.preserve_corners && cos_turn < 0.883; // ~28 deg
-            let d_last = ((p_cur.0 - last_kept.0).powi(2) + (p_cur.1 - last_kept.1).powi(2)).sqrt();
-            if is_corner || d_last >= min_step_px {
-                if is_corner {
-                    corner_indices.push(kept.len());
+            // 保角重采样
+            let mut kept: Vec<(f32, f32)> = Vec::with_capacity(back.len().min(28));
+            let mut corner_indices = Vec::new();
+            kept.push(back[0]);
+            let min_step_px = if is_thin_bone_channel {
+                (arc_len / 24.0).clamp(2.0, 10.0)
+            } else {
+                (arc_len / 20.0).clamp(3.0, 14.0)
+            };
+            let mut last_kept = back[0];
+            for i in 1..back.len() - 1 {
+                let p_prev = back[i - 1];
+                let p_cur = back[i];
+                let p_next = back[i + 1];
+                let v1x = p_cur.0 - p_prev.0;
+                let v1y = p_cur.1 - p_prev.1;
+                let v2x = p_next.0 - p_cur.0;
+                let v2y = p_next.1 - p_cur.1;
+                let l1 = (v1x * v1x + v1y * v1y).sqrt().max(1e-4);
+                let l2 = (v2x * v2x + v2y * v2y).sqrt().max(1e-4);
+                let cos_turn = ((v1x * v2x + v1y * v2y) / (l1 * l2)).clamp(-1.0, 1.0);
+                let is_corner = req.preserve_corners && cos_turn < 0.883;
+                let d_last =
+                    ((p_cur.0 - last_kept.0).powi(2) + (p_cur.1 - last_kept.1).powi(2)).sqrt();
+                if is_corner || d_last >= min_step_px {
+                    if is_corner {
+                        corner_indices.push(kept.len());
+                    }
+                    kept.push(p_cur);
+                    last_kept = p_cur;
                 }
-                kept.push(p_cur);
-                last_kept = p_cur;
+            }
+            kept.push(*back.last().unwrap());
+
+            // 逐点法向隔离测宽 + 负形留白窗安全半径钳制
+            let mut widths = Vec::with_capacity(kept.len());
+            let mut ink_vals = Vec::with_capacity(kept.len());
+            let mut trans_l_sum = 0.0f32;
+            let mut trans_r_sum = 0.0f32;
+            let mut grad_l_sum = 0.0f32;
+            let mut grad_r_sum = 0.0f32;
+            let local_thresh = tier_override.map_or(thresh, |t| t.ink_lo.max(thresh));
+            for i in 0..kept.len() {
+                let p_prev = kept[i.saturating_sub(1)];
+                let p_next = kept[(i + 1).min(kept.len() - 1)];
+                let tx = p_next.0 - p_prev.0;
+                let ty = p_next.1 - p_prev.1;
+                let tl = (tx * tx + ty * ty).sqrt().max(1e-4);
+                let nx = -ty / tl;
+                let ny = tx / tl;
+                let (px, py) = kept[i];
+                let ix = (px.round() as usize).min(rw - 1);
+                let iy = (py.round() as usize).min(rh - 1);
+                let pidx = iy * rw + ix;
+                let max_half = if is_thin_bone_channel {
+                    (channel_edt[pidx] * 2.2).clamp(2.0, 9.0)
+                } else {
+                    (channel_edt[pidx] * 3.0).clamp(4.0, 64.0)
+                };
+                let (mut w_iso, wl, tl_px, tr_px) = measure_normal_isolated_width(
+                    &ink,
+                    &neg_mask,
+                    rw,
+                    rh,
+                    px,
+                    py,
+                    nx,
+                    ny,
+                    max_half,
+                    local_thresh,
+                );
+                if has_neg_space {
+                    let safe_w = ((neg_dist[pidx] - 0.75).max(0.75) * 2.0).max(1.5);
+                    w_iso = w_iso.min(safe_w);
+                }
+                if is_thin_bone_channel {
+                    w_iso = w_iso.min(8.5);
+                }
+                widths.push(r1(w_iso));
+                ink_vals.push(ink[pidx]);
+                trans_l_sum += tl_px;
+                trans_r_sum += tr_px;
+                let probe = (wl * 0.65).max(1.5);
+                let lx = ((px + nx * probe).round() as i32).clamp(0, rw as i32 - 1) as usize;
+                let ly = ((py + ny * probe).round() as i32).clamp(0, rh as i32 - 1) as usize;
+                let rx = ((px - nx * probe).round() as i32).clamp(0, rw as i32 - 1) as usize;
+                let ry = ((py - ny * probe).round() as i32).clamp(0, rh as i32 - 1) as usize;
+                grad_l_sum += ink[ly * rw + lx];
+                grad_r_sum += ink[ry * rw + rx];
+            }
+
+            let max_w = widths.iter().copied().fold(1.5f32, f32::max);
+            let mean_ink = ink_vals.iter().copied().sum::<f32>() / ink_vals.len().max(1) as f32;
+            let tail_ink = *ink_vals.last().unwrap_or(&mean_ink);
+            let inv_n = 1.0 / kept.len().max(1) as f32;
+            let mean_tl = trans_l_sum * inv_n;
+            let mean_tr = trans_r_sum * inv_n;
+            let side_edge_asym =
+                ((mean_tr - mean_tl) / (mean_tr + mean_tl + 1e-4)).clamp(-1.0, 1.0);
+            let tip_side = if grad_l_sum >= grad_r_sum {
+                "left"
+            } else {
+                "right"
+            };
+            let side_ink_grad = ((grad_l_sum - grad_r_sum).abs()
+                / (grad_l_sum + grad_r_sum + 1e-4))
+                .clamp(0.0, 1.0);
+
+            let (ink_tone, eff_opacity, hex_color, is_wash_tier) = if let Some(ts) = tier_override {
+                let op = if ts.is_wash {
+                    (ts.default_opacity * 0.65 + mean_ink.min(ts.ink_hi) * 0.35).clamp(0.22, 0.72)
+                } else {
+                    (ts.default_opacity * 0.55 + mean_ink * 0.45).clamp(0.65, 0.98)
+                };
+                (ts.name, op, ts.hex_color, ts.is_wash)
+            } else if mean_ink >= 0.78 {
+                ("jiao", mean_ink.clamp(0.84, 0.98), "#100F0E", false)
+            } else if mean_ink >= 0.58 {
+                ("nong", mean_ink.clamp(0.68, 0.92), "#1F1D1B", false)
+            } else if mean_ink >= 0.36 {
+                ("zhong", mean_ink.clamp(0.45, 0.72), "#3A3835", true)
+            } else if mean_ink >= 0.20 {
+                ("dan", mean_ink.clamp(0.28, 0.52), "#605D58", true)
+            } else {
+                ("qing", mean_ink.clamp(0.20, 0.34), "#8E8B86", true)
+            };
+
+            let dry_brush = ((mean_ink - tail_ink).max(0.0) * 1.4).clamp(0.0, 0.75);
+            let bristle_split = if !is_thin_bone_channel && max_w >= 28.0 && dry_brush > 0.25 {
+                (0.45 + dry_brush * 0.55).clamp(0.0, 0.92)
+            } else {
+                0.0
+            };
+            let brush = if is_thin_bone_channel || max_w <= 8.5 {
+                "maobi-langhao"
+            } else if max_w >= 24.0 && is_wash_tier {
+                "maobi-yanghao-wash"
+            } else if max_w >= 44.0 {
+                "maobi-yanghao"
+            } else {
+                "maobi-jianhao"
+            };
+            let blend_mode = if is_wash_tier {
+                "ink_wet_merge"
+            } else {
+                "ink_multiply"
+            };
+            let points: Vec<[f32; 3]> = kept
+                .iter()
+                .zip(widths.iter())
+                .map(|(&(px, py), &w)| {
+                    [
+                        r1(x0 as f32 + px),
+                        r1(y0 as f32 + py),
+                        r2((w / max_w.max(1.0)).clamp(0.14, 1.0)),
+                    ]
+                })
+                .collect();
+            let params = json!({
+                "layer_id": layer_id,
+                "brush": brush,
+                "size": r1(max_w.clamp(2.0, 160.0)),
+                "ink_tone": ink_tone,
+                "color": hex_color,
+                "opacity": r2(eff_opacity),
+                "blend_mode": blend_mode,
+                "wet_ink": is_wash_tier,
+                "ink_floor_luma": if ink_tone == "jiao" { 0.0 } else { 0.04 },
+                "dry_brush": r2(dry_brush),
+                "tip_side": tip_side,
+                "side_ink_gradient": r2(side_ink_grad),
+                "side_edge_asymmetry": r2(side_edge_asym),
+                "bristle_split": r2(bristle_split),
+                "split_onset_t": 0.28,
+                "split_transition_width": 0.32,
+                "split_fan_spread": 0.28,
+                "backrun_rim_strength": if is_wash_tier { 0.38 } else { 0.0 },
+                "backrun_rim_width_px": 1.5,
+                "paper_bite": if is_wash_tier { 0.08 } else { 0.22 },
+                "points": points,
+                "widths": widths,
+            });
+            out_strokes.push(FittedXieyiStroke {
+                stroke_index: out_strokes.len(),
+                brush: brush.to_string(),
+                ink_tone: ink_tone.to_string(),
+                size_px: r1(max_w.clamp(2.0, 160.0)),
+                length_px: r1(arc_len),
+                points,
+                widths,
+                corner_indices,
+                side_ink_gradient: r2(side_ink_grad),
+                side_edge_asymmetry: r2(side_edge_asym),
+                tip_side: tip_side.to_string(),
+                dry_brush: r2(dry_brush),
+                bristle_split: r2(bristle_split),
+                split_onset_t: 0.28,
+                split_transition_width: 0.32,
+                split_fan_spread: 0.28,
+                backrun_rim_strength: if is_wash_tier { 0.38 } else { 0.0 },
+                params,
+            });
+            added += 1;
+        }
+    };
+
+    // 2. 细骨通道（maobi-langhao）分离：提取虾须/细腿/枯尾细丝等高长宽比细结构
+    let mut thin_strokes = Vec::new();
+    let mut thin_mask = vec![0u8; n];
+    let mut thin_px = 0usize;
+    if req.separate_thin_bones && budget >= 2 {
+        for y in 0..rh {
+            let row = y * rw;
+            for x in 0..rw {
+                let idx = row + x;
+                if mask[idx] == 0 || edt_all[idx] > 3.5 {
+                    continue;
+                }
+                // 排除紧贴粗墨腹边缘的 3px 过渡带，仅保留真正独立的细骨/须丝
+                let mut near_thick = false;
+                let y_lo = y.saturating_sub(3);
+                let y_hi = (y + 3).min(rh - 1);
+                let x_lo = x.saturating_sub(3);
+                let x_hi = (x + 3).min(rw - 1);
+                'chk: for yy in y_lo..=y_hi {
+                    let r = yy * rw;
+                    for xx in x_lo..=x_hi {
+                        if edt_all[r + xx] > 6.5 {
+                            near_thick = true;
+                            break 'chk;
+                        }
+                    }
+                }
+                if !near_thick {
+                    thin_mask[idx] = 1;
+                    thin_px += 1;
+                }
             }
         }
-        kept.push(*back.last().unwrap());
-
-        // 4. 逐点法向隔离测宽 + 边缘软硬非对称度 + 侧向墨色梯度估计
-        let mut widths = Vec::with_capacity(kept.len());
-        let mut ink_vals = Vec::with_capacity(kept.len());
-        let mut trans_l_sum = 0.0f32;
-        let mut trans_r_sum = 0.0f32;
-        let mut grad_l_sum = 0.0f32;
-        let mut grad_r_sum = 0.0f32;
-        for i in 0..kept.len() {
-            let p_prev = kept[i.saturating_sub(1)];
-            let p_next = kept[(i + 1).min(kept.len() - 1)];
-            let tx = p_next.0 - p_prev.0;
-            let ty = p_next.1 - p_prev.1;
-            let tl = (tx * tx + ty * ty).sqrt().max(1e-4);
-            let nx = -ty / tl;
-            let ny = tx / tl;
-            let (px, py) = kept[i];
-            let ix = (px.round() as usize).min(rw - 1);
-            let iy = (py.round() as usize).min(rh - 1);
-            let max_half = (edt[iy * rw + ix] * 3.0).clamp(4.0, 64.0);
-            let (w_iso, wl, tl_px, tr_px) =
-                measure_normal_isolated_width(&ink, rw, rh, px, py, nx, ny, max_half, thresh);
-            widths.push(r1(w_iso));
-            ink_vals.push(ink[iy * rw + ix]);
-            trans_l_sum += tl_px;
-            trans_r_sum += tr_px;
-            let probe = (wl * 0.65).max(1.5);
-            let lx = ((px + nx * probe).round() as i32).clamp(0, rw as i32 - 1) as usize;
-            let ly = ((py + ny * probe).round() as i32).clamp(0, rh as i32 - 1) as usize;
-            let rx = ((px - nx * probe).round() as i32).clamp(0, rw as i32 - 1) as usize;
-            let ry = ((py - ny * probe).round() as i32).clamp(0, rh as i32 - 1) as usize;
-            grad_l_sum += ink[ly * rw + lx];
-            grad_r_sum += ink[ry * rw + rx];
+        if thin_px >= 18 {
+            let thin_ratio = thin_px as f32 / total_ink_px.max(1) as f32;
+            let thin_budget = (((budget as f32 * thin_ratio * 1.4).round() as usize).max(1))
+                .min((budget / 3).max(1))
+                .min(4);
+            let thin_edt = chamfer_edt_roi(&thin_mask, rw, rh);
+            extract_channel(
+                &thin_mask,
+                &thin_mask,
+                &thin_edt,
+                thin_budget,
+                (min_len * 0.70).max(6.0),
+                None,
+                true,
+                &mut global_residual,
+                &mut thin_strokes,
+            );
         }
-
-        let max_w = widths.iter().copied().fold(1.5f32, f32::max);
-        let mean_ink = ink_vals.iter().copied().sum::<f32>() / ink_vals.len().max(1) as f32;
-        let tail_ink = *ink_vals.last().unwrap_or(&mean_ink);
-        let inv_n = 1.0 / kept.len().max(1) as f32;
-        let mean_tl = trans_l_sum * inv_n;
-        let mean_tr = trans_r_sum * inv_n;
-        let side_edge_asym = ((mean_tr - mean_tl) / (mean_tr + mean_tl + 1e-4)).clamp(-1.0, 1.0);
-        let tip_side = if grad_l_sum >= grad_r_sum {
-            "left"
-        } else {
-            "right"
-        };
-        let side_ink_grad =
-            ((grad_l_sum - grad_r_sum).abs() / (grad_l_sum + grad_r_sum + 1e-4)).clamp(0.0, 1.0);
-
-        let ink_tone = if mean_ink >= 0.78 {
-            "jiao"
-        } else if mean_ink >= 0.58 {
-            "nong"
-        } else if mean_ink >= 0.36 {
-            "zhong"
-        } else if mean_ink >= 0.20 {
-            "dan"
-        } else {
-            "qing"
-        };
-        let dry_brush = ((mean_ink - tail_ink).max(0.0) * 1.4).clamp(0.0, 0.75);
-        let bristle_split = if max_w >= 28.0 && dry_brush > 0.25 {
-            (0.45 + dry_brush * 0.55).clamp(0.0, 0.92)
-        } else {
-            0.0
-        };
-        let brush = if max_w >= 44.0 {
-            "maobi-yanghao"
-        } else {
-            "maobi-jianhao"
-        };
-        let points: Vec<[f32; 3]> = kept
-            .iter()
-            .zip(widths.iter())
-            .map(|(&(px, py), &w)| {
-                [
-                    r1(x0 as f32 + px),
-                    r1(y0 as f32 + py),
-                    r2((w / max_w.max(1.0)).clamp(0.14, 1.0)),
-                ]
-            })
-            .collect();
-        let params = json!({
-            "layer_id": layer_id,
-            "brush": brush,
-            "size": r1(max_w.clamp(2.0, 160.0)),
-            "ink_tone": ink_tone,
-            "opacity": r2(mean_ink.clamp(0.25, 0.96)),
-            "dry_brush": r2(dry_brush),
-            "tip_side": tip_side,
-            "side_ink_gradient": r2(side_ink_grad),
-            "side_edge_asymmetry": r2(side_edge_asym),
-            "bristle_split": r2(bristle_split),
-            "split_onset_t": 0.28,
-            "split_transition_width": 0.22,
-            "split_fan_spread": 0.18,
-            "backrun_rim_strength": if mean_ink < 0.52 { 0.45 } else { 0.0 },
-            "backrun_rim_width_px": 1.5,
-            "paper_bite": if mean_ink < 0.52 { 0.14 } else { 0.26 },
-            "points": points,
-            "widths": widths,
-        });
-        strokes.push(FittedXieyiStroke {
-            stroke_index: strokes.len(),
-            brush: brush.to_string(),
-            ink_tone: ink_tone.to_string(),
-            size_px: r1(max_w.clamp(2.0, 160.0)),
-            length_px: r1(arc_len),
-            points,
-            widths,
-            corner_indices,
-            side_ink_gradient: r2(side_ink_grad),
-            side_edge_asymmetry: r2(side_edge_asym),
-            tip_side: tip_side.to_string(),
-            dry_brush: r2(dry_brush),
-            bristle_split: r2(bristle_split),
-            split_onset_t: 0.28,
-            split_transition_width: 0.22,
-            split_fan_spread: 0.18,
-            backrun_rim_strength: if mean_ink < 0.52 { 0.45 } else { 0.0 },
-            params,
-        });
     }
 
-    let rem_ink_px = residual.iter().filter(|&&v| v != 0).count();
+    // 3. 多墨阶分层提取（按浅→深：dan -> zhong -> nong -> jiao）
+    let body_budget = budget.saturating_sub(thin_strokes.len());
+    let mut body_strokes = Vec::with_capacity(body_budget);
+    let tier_names: Vec<&str> = if req.tone_tiers.is_empty() {
+        vec!["dan", "zhong", "nong", "jiao"]
+    } else {
+        req.tone_tiers.iter().map(String::as_str).collect()
+    };
+    let mut active_tiers: Vec<(ToneTierSpec, usize)> = Vec::new();
+    let min_tier_px = (total_ink_px / 60).max(16);
+    for tname in &tier_names {
+        if let Some(spec) = resolve_tone_tier_spec(tname, thresh) {
+            let cnt = (0..n)
+                .filter(|&i| {
+                    mask[i] != 0
+                        && thin_mask[i] == 0
+                        && ink[i] >= spec.ink_lo
+                        && ink[i] < spec.ink_hi
+                })
+                .count();
+            if cnt >= min_tier_px {
+                active_tiers.push((spec, cnt));
+            }
+        }
+    }
+
+    if active_tiers.len() >= 2 && body_budget >= 2 {
+        let sum_cnt: usize = active_tiers.iter().map(|(_, c)| *c).sum::<usize>().max(1);
+        let mut allocs: Vec<usize> = vec![0; active_tiers.len()];
+        let mut used = 0usize;
+        // 优先确保每个活跃墨阶至少 1 笔（若预算充足）
+        if body_budget >= active_tiers.len() {
+            allocs.fill(1);
+            used = active_tiers.len();
+        }
+        let rem = body_budget.saturating_sub(used);
+        if rem > 0 {
+            for (i, (_, cnt)) in active_tiers.iter().enumerate() {
+                let extra = (rem * *cnt) / sum_cnt;
+                allocs[i] += extra;
+                used += extra;
+            }
+            // 将余数分给像素最多的墨阶
+            while used < body_budget {
+                let best_i = active_tiers
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|(i, (_, c))| (*c) / (allocs[*i] + 1))
+                    .map(|(i, _)| i)
+                    .unwrap_or(0);
+                allocs[best_i] += 1;
+                used += 1;
+            }
+        }
+
+        for ((spec, _), tier_budget) in active_tiers.into_iter().zip(allocs) {
+            if tier_budget == 0 {
+                continue;
+            }
+            let mut tier_trace = vec![0u8; n];
+            let mut tier_seed = vec![0u8; n];
+            for i in 0..n {
+                if mask[i] == 0 || thin_mask[i] != 0 {
+                    continue;
+                }
+                if ink[i] >= spec.ink_lo {
+                    // 浅/中墨打底允许覆盖深墨底层（画家先铺淡墨再压浓焦），深/焦墨严格限定于自身阈值之上
+                    tier_trace[i] = 1;
+                    if ink[i] < spec.ink_hi {
+                        tier_seed[i] = 1;
+                    }
+                }
+            }
+            let tier_edt = chamfer_edt_roi(&tier_trace, rw, rh);
+            extract_channel(
+                &tier_trace,
+                &tier_seed,
+                &tier_edt,
+                tier_budget,
+                min_len,
+                Some(spec),
+                false,
+                &mut global_residual,
+                &mut body_strokes,
+            );
+        }
+    } else if body_budget > 0 {
+        // 单一墨阶图像回退：使用全部剩余预算提取主体长笔
+        let mut body_mask = vec![0u8; n];
+        for i in 0..n {
+            if mask[i] != 0 && thin_mask[i] == 0 {
+                body_mask[i] = 1;
+            }
+        }
+        let body_edt = if thin_strokes.is_empty() {
+            edt_all.clone()
+        } else {
+            chamfer_edt_roi(&body_mask, rw, rh)
+        };
+        extract_channel(
+            &body_mask,
+            &body_mask,
+            &body_edt,
+            body_budget,
+            min_len,
+            None,
+            false,
+            &mut global_residual,
+            &mut body_strokes,
+        );
+    }
+
+    // 4. 合并并按绘画顺序重排索引（浅染 -> 中墨 -> 浓墨 -> 焦墨 -> 细骨提神）
+    let mut strokes = body_strokes;
+    strokes.extend(thin_strokes);
+    for (idx, st) in strokes.iter_mut().enumerate() {
+        st.stroke_index = idx;
+    }
+
+    let rem_ink_px = global_residual.iter().filter(|&&v| v != 0).count();
     let residual_coverage = (rem_ink_px as f32 / total_ink_px.max(1) as f32).clamp(0.0, 1.0);
     FitXieyiRegionResult {
         roi_bbox,

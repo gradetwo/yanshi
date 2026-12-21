@@ -682,17 +682,23 @@ pub(super) fn split_column_dp(
                 let ratio_err = h_ratio - 1.0;
                 let slot_ink = (y_prefix[cur] - y_prefix[st]).max(0.0);
                 let ink_ratio = slot_ink / avg_slot_ink;
-                // 极低墨量字槽惩罚（阻止孤立竖尾、虾须细线或噪点独占一格）
-                let tiny_ink_pen = if ink_ratio < 0.22 {
-                    let d = (0.22 - ink_ratio) / 0.22;
-                    d * d * 3.6
+                // 极低墨量或过矮字槽惩罚（阻止「印」长竖尾、虾须细线或噪点独占一格）
+                let tiny_ink_pen = if ink_ratio < 0.28 {
+                    let d = (0.28 - ink_ratio) / 0.28;
+                    d * d * 5.2
                 } else {
                     0.0
                 };
-                // 超高字槽陡峭惩罚（允许单高字 ≤ 1.55，陡峭惩罚「三+百」「八+十」双字合并）
-                let merge_height_pen = if h_ratio > 1.56 {
-                    let d = h_ratio - 1.56;
-                    d * d * 9.0
+                let short_tail_pen = if h_ratio < 0.42 && ink_ratio < 0.35 {
+                    let d = (0.42 - h_ratio) / 0.42;
+                    d * d * 4.5
+                } else {
+                    0.0
+                };
+                // 超高字槽陡峭惩罚（强化相对中位字高约束，严防「三+百」「八+十」双字合并）
+                let merge_height_pen = if h_ratio > 1.44 {
+                    let d = h_ratio - 1.44;
+                    d * d * 12.0
                 } else {
                     0.0
                 };
@@ -704,6 +710,7 @@ pub(super) fn split_column_dp(
                 let cost = base + cut_ink * 3.20 + ink_slice_pen - valley_bonus
                     + ratio_err * ratio_err * 1.45
                     + tiny_ink_pen
+                    + short_tail_pen
                     + merge_height_pen;
                 if cost < dp[c][cur] {
                     dp[c][cur] = cost;
