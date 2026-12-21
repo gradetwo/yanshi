@@ -50,6 +50,17 @@ pub struct StrokeKindDistribution {
     pub dominant_exit_style: String,
     pub dominant_corner_style: String,
     pub dominant_edge_mode: String,
+    /// Optional geometric style-transfer tokens harvested from authentic plates.
+    #[serde(default)]
+    pub chord_angle_deg: RobustStat,
+    #[serde(default)]
+    pub arc_chord_ratio: RobustStat,
+    #[serde(default)]
+    pub thick_thin_ratio: RobustStat,
+    #[serde(default)]
+    pub entry_width_ratio: RobustStat,
+    #[serde(default)]
+    pub exit_width_ratio: RobustStat,
 }
 
 /// 分部首槽位分布（0=左/上/外，1=右/下/内，2=第三部首）。
@@ -263,6 +274,11 @@ pub fn aggregate_plates_to_style_pack_with_options(
         length: Vec<(f32, f32)>,
         nib_angle: Vec<(f32, f32)>,
         nib_ar: Vec<(f32, f32)>,
+        chord: Vec<(f32, f32)>,
+        arc: Vec<(f32, f32)>,
+        thick_thin: Vec<(f32, f32)>,
+        entry_w: Vec<(f32, f32)>,
+        exit_w: Vec<(f32, f32)>,
         entry: BTreeMap<String, f32>,
         exit: BTreeMap<String, f32>,
         corner: BTreeMap<String, f32>,
@@ -427,6 +443,11 @@ pub fn aggregate_plates_to_style_pack_with_options(
                     length: Vec::new(),
                     nib_angle: Vec::new(),
                     nib_ar: Vec::new(),
+                    chord: Vec::new(),
+                    arc: Vec::new(),
+                    thick_thin: Vec::new(),
+                    entry_w: Vec::new(),
+                    exit_w: Vec::new(),
                     entry: BTreeMap::new(),
                     exit: BTreeMap::new(),
                     corner: BTreeMap::new(),
@@ -438,6 +459,28 @@ pub fn aggregate_plates_to_style_pack_with_options(
                     len += libm::hypotf(win[1][0] - win[0][0], win[1][1] - win[0][1]);
                 }
                 acc.length.push((len, w));
+                if st.centerline_em.len() >= 2 {
+                    let p0 = st.centerline_em[0];
+                    let pn = st.centerline_em[st.centerline_em.len() - 1];
+                    let dx = pn[0] - p0[0];
+                    let dy = pn[1] - p0[1];
+                    let chord = libm::hypotf(dx, dy).max(1.0);
+                    acc.chord.push(((dy / dx).atan() * 180.0 / core::f32::consts::PI, w));
+                    acc.arc.push(((len / chord).clamp(1.0, 2.5), w));
+                    let ws: Vec<f32> = if !st.widths_em.is_empty() {
+                        st.widths_em.clone()
+                    } else {
+                        vec![st.width_profile.mean_width_em.max(1.0)]
+                    };
+                    let mean_w = (ws.iter().sum::<f32>() / ws.len() as f32).max(1.0);
+                    acc.entry_w.push(((ws[0] / mean_w).clamp(0.3, 2.5), w));
+                    acc.exit_w.push(((ws[ws.len() - 1] / mean_w).clamp(0.3, 2.5), w));
+                    let mut sorted = ws.clone();
+                    sorted.sort_by(|a, b| a.total_cmp(b));
+                    let p10 = sorted[((sorted.len() as f32 * 0.1) as usize).min(sorted.len() - 1)].max(1.0);
+                    let p90 = sorted[((sorted.len() as f32 * 0.9) as usize).min(sorted.len() - 1)].max(1.0);
+                    acc.thick_thin.push(((p10 / p90).clamp(0.1, 1.5), w));
+                }
                 for k in &st.centerline.knots {
                     if let Some(ang) = k.nib_angle_deg {
                         acc.nib_angle.push((ang, w));
@@ -531,6 +574,11 @@ pub fn aggregate_plates_to_style_pack_with_options(
                 dominant_exit_style: dominant_weighted_label(&acc.exit, "huifeng"),
                 dominant_corner_style: dominant_weighted_label(&acc.corner, "yuanzhuan"),
                 dominant_edge_mode: dominant_weighted_label(&acc.edge, "zhongfeng"),
+                chord_angle_deg: compute_robust_stat(&acc.chord),
+                arc_chord_ratio: compute_robust_stat(&acc.arc),
+                thick_thin_ratio: compute_robust_stat(&acc.thick_thin),
+                entry_width_ratio: compute_robust_stat(&acc.entry_w),
+                exit_width_ratio: compute_robust_stat(&acc.exit_w),
             };
             (k, dist)
         })
@@ -852,12 +900,68 @@ fn parse_planned_stroke_kind(raw: &str, normalized_pts: &[[f32; 2]]) -> StrokeKi
     }
 }
 
-/// Convert mogu L1 skeleton_prior (`strokes[].centerline_mean_em/width_mean_em/kind/slot`) into
-/// yanshi `PlannedStroke`s on the style-fit single-char canvas. em coordinates are 0..1000.
-fn strokes_from_skeleton_prior(prior: &serde_json::Value, work_size: f32) -> Vec<PlannedStroke> {
-    let Some(items) = prior.get("strokes").and_then(|v| v.as_array()) else {
-        return Vec::new();
-    };
+fn json_slot_id(v: Option<&serde_json::Value>) -> u8 {
+    match v {
+        Some(serde_json::Value::Number(n)) => n.as_u64().unwrap_or(255).min(255) as u8,
+        Some(serde_json::Value::String(raw)) => {
+            let t = raw.trim().to_ascii_lowercase();
+            if let Ok(n) = t.parse::<u64>() {
+                return n.min(255) as u8;
+            }
+            match t.as_str() {
+                "left" | "top" | "outer" | "single" | "left_top" => 0,
+                "right" | "bottom" | "inner" | "right_bottom" => 1,
+                "third" | "middle" | "center" => 2,
+                _ => 255,
+            }
+        }
+        _ => 255,
+    }
+}
+
+fn parse_em_pair(p: &serde_json::Value) -> Option<[f32; 2]> {
+    if let Some(pair) = p.as_array() {
+        if pair.len() >= 2 {
+            let x = pair[0].as_f64()?;
+            let y = pair[1].as_f64()?;
+            if x.is_finite() && y.is_finite() {
+                return Some([x as f32, y as f32]);
+            }
+        }
+        return None;
+    }
+    if let Some(obj) = p.as_object() {
+        let x = obj.get("x_em").or_else(|| obj.get("x"))?.as_f64()?;
+        let y = obj.get("y_em").or_else(|| obj.get("y"))?.as_f64()?;
+        if x.is_finite() && y.is_finite() {
+            return Some([x as f32, y as f32]);
+        }
+    }
+    None
+}
+
+fn parse_em_scalar_arr(v: &serde_json::Value) -> Vec<f32> {
+    if let Some(arr) = v.as_array() {
+        return arr
+            .iter()
+            .filter_map(|x| {
+                x.as_f64()
+                    .or_else(|| x.get("median").and_then(|m| m.as_f64()))
+                    .map(|f| f as f32)
+            })
+            .collect();
+    }
+    if let Some(med) = v.get("median").and_then(|m| m.as_f64()) {
+        return vec![med as f32];
+    }
+    Vec::new()
+}
+
+fn build_planned_strokes_from_items(
+    items: &[serde_json::Value],
+    work_size: f32,
+    default_slot: u8,
+) -> Vec<PlannedStroke> {
     let margin = work_size * 0.08;
     let span = work_size * 0.84;
     let to_px = |x: f32, y: f32| -> (f32, f32) {
@@ -869,22 +973,14 @@ fn strokes_from_skeleton_prior(prior: &serde_json::Value, work_size: f32) -> Vec
     let mut out = Vec::new();
     for (si, item) in items.iter().enumerate() {
         let raw_arr = item
-            .get("centerline_mean_em")
+            .get("points_em")
+            .or_else(|| item.get("control_points_em"))
             .or_else(|| item.get("centerline_em"))
+            .or_else(|| item.get("centerline_mean_em"))
+            .or_else(|| item.get("centerline"))
             .and_then(|v| v.as_array());
         let Some(raw_arr) = raw_arr else { continue };
-        let mut pts_em: Vec<[f32; 2]> = Vec::new();
-        for p in raw_arr {
-            if let Some(pair) = p.as_array() {
-                if pair.len() >= 2 {
-                    if let (Some(x), Some(y)) = (pair[0].as_f64(), pair[1].as_f64()) {
-                        if x.is_finite() && y.is_finite() {
-                            pts_em.push([x as f32, y as f32]);
-                        }
-                    }
-                }
-            }
-        }
+        let pts_em: Vec<[f32; 2]> = raw_arr.iter().filter_map(parse_em_pair).collect();
         if pts_em.len() < 2 {
             continue;
         }
@@ -898,12 +994,34 @@ fn strokes_from_skeleton_prior(prior: &serde_json::Value, work_size: f32) -> Vec
                 })
             })
             .unwrap_or(24.0) as f32;
+        let scale_w = |w_em: f32| (w_em.max(0.5) / 1000.0 * span).clamp(0.75, work_size * 0.25);
         let width_px = (width_em.max(1.0) / 1000.0 * span).clamp(1.5, work_size * 0.25);
+        let n_pts = pts_em.len();
+        // Rich width profile: per-sample widths array takes precedence over scalar mean.
+        let w_arr: Vec<f32> = item
+            .get("widths_em")
+            .or_else(|| item.get("width_profile"))
+            .map(parse_em_scalar_arr)
+            .unwrap_or_default();
+        let left_arr: Vec<f32> = item.get("width_left_em").map(parse_em_scalar_arr).unwrap_or_default();
+        let right_arr: Vec<f32> = item.get("width_right_em").map(parse_em_scalar_arr).unwrap_or_default();
+        let sample = |arr: &[f32], i: usize| -> Option<f32> {
+            if arr.is_empty() {
+                None
+            } else if arr.len() == n_pts {
+                Some(arr[i])
+            } else if arr.len() == 1 {
+                Some(arr[0])
+            } else {
+                let pos = i as f32 / (n_pts - 1).max(1) as f32 * (arr.len() - 1) as f32;
+                let i0 = pos.floor() as usize;
+                let i1 = (i0 + 1).min(arr.len() - 1);
+                let frac = pos - i0 as f32;
+                Some(arr[i0] * (1.0 - frac) + arr[i1] * frac)
+            }
+        };
         let normalized: Vec<[f32; 2]> = pts_em.iter().map(|p| [p[0] / 1000.0, p[1] / 1000.0]).collect();
-        let kind_str = item
-            .get("kind")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        let kind_str = item.get("kind").and_then(|v| v.as_str()).unwrap_or("");
         let kind = if kind_str.is_empty() {
             crate::hanzi_skeleton::classify_stroke(&normalized)
         } else {
@@ -912,14 +1030,41 @@ fn strokes_from_skeleton_prior(prior: &serde_json::Value, work_size: f32) -> Vec
         let slot = item
             .get("slot")
             .or_else(|| item.get("component_slot"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(255)
-            .min(255) as u8;
+            .map(|v| json_slot_id(Some(v)))
+            .unwrap_or(default_slot);
+        let entry_style = item
+            .get("entry_style")
+            .and_then(|v| v.as_str())
+            .unwrap_or("round")
+            .to_string();
+        let exit_style = item
+            .get("exit_style")
+            .and_then(|v| v.as_str())
+            .unwrap_or("round")
+            .to_string();
+        let corner_style = item
+            .get("corner_style")
+            .and_then(|v| v.as_str())
+            .unwrap_or("round")
+            .to_string();
+        let edge_mode = item
+            .get("edge_mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("smooth")
+            .to_string();
         let points: Vec<PlannedStrokePoint> = pts_em
             .iter()
             .enumerate()
             .map(|(pi, p)| {
                 let (x, y) = to_px(p[0], p[1]);
+                let left_px = sample(&left_arr, pi)
+                    .map(scale_w)
+                    .or_else(|| sample(&w_arr, pi).map(|w| scale_w(w * 0.5)))
+                    .unwrap_or(width_px * 0.5);
+                let right_px = sample(&right_arr, pi)
+                    .map(scale_w)
+                    .or_else(|| sample(&w_arr, pi).map(|w| scale_w(w * 0.5)))
+                    .unwrap_or(width_px * 0.5);
                 PlannedStrokePoint {
                     x,
                     y,
@@ -932,8 +1077,8 @@ fn strokes_from_skeleton_prior(prior: &serde_json::Value, work_size: f32) -> Vec
                     dwell_ms: if pi == 0 || pi + 1 == pts_em.len() { 12.0 } else { 0.0 },
                     time_ms: pi as f32 * 20.0,
                     width_scale: None,
-                    width_left: Some(width_px * 0.5),
-                    width_right: Some(width_px * 0.5),
+                    width_left: Some(left_px.clamp(0.5, work_size * 0.2)),
+                    width_right: Some(right_px.clamp(0.5, work_size * 0.2)),
                     nib_angle_deg: None,
                     nib_ar: None,
                     tilt_angle_deg: None,
@@ -950,10 +1095,10 @@ fn strokes_from_skeleton_prior(prior: &serde_json::Value, work_size: f32) -> Vec
             kind,
             is_primary: true,
             component_slot: slot,
-            entry_style: "round".to_string(),
-            exit_style: "round".to_string(),
-            edge_mode: "smooth".to_string(),
-            corner_style: "round".to_string(),
+            entry_style,
+            exit_style,
+            edge_mode,
+            corner_style,
             brush_size_px: width_px,
             qiansi_from_prev: false,
             duration_ms,
@@ -967,6 +1112,35 @@ fn strokes_from_skeleton_prior(prior: &serde_json::Value, work_size: f32) -> Vec
         });
     }
     out
+}
+
+/// Convert mogu L1 skeleton_prior into `PlannedStroke`s, honoring rich centerline,
+/// width-profile, entry/exit and component-slot metadata (with legacy fallbacks).
+fn strokes_from_skeleton_prior(prior: &serde_json::Value, work_size: f32) -> Vec<PlannedStroke> {
+    let Some(items) = prior.get("strokes").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    build_planned_strokes_from_items(items, work_size, 255)
+}
+
+/// Geometry fallback when no skeleton_prior strokes exist: use the highest-scoring
+/// retrieval prototype's canonical strokes carried in `retrieval.prototypes[].geometry`.
+fn strokes_from_retrieval_geometry(retrieval: &serde_json::Value, work_size: f32) -> Vec<PlannedStroke> {
+    let Some(protos) = retrieval.get("prototypes").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    for proto in protos {
+        let Some(items) = proto.get("geometry").and_then(|g| g.get("strokes")).and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let slot = json_slot_id(proto.get("matched_slot"));
+        let default_slot = if slot == 255 { json_slot_id(proto.get("slot")) } else { slot };
+        let strokes = build_planned_strokes_from_items(items, work_size, default_slot);
+        if !strokes.is_empty() {
+            return strokes;
+        }
+    }
+    Vec::new()
 }
 
 fn apply_style_params(
@@ -1055,7 +1229,133 @@ fn apply_style_params(
             pt.nib_ar = Some(target_ar.clamp(0.30, 1.0));
         }
     }
+    if let Some(sp) = style_pack {
+        apply_geometric_style_transfer(&mut out, sp, work_size);
+    }
     out
+}
+
+/// Apply authentic-plate geometric tokens to candidate strokes:
+/// slot bbox aspect/width transfer, per-stroke chord rotation, and entry/exit width profiles.
+fn apply_geometric_style_transfer(strokes: &mut Vec<PlannedStroke>, sp: &StylePackIr, work_size: f32) {
+    let span = work_size * 0.84;
+    // 1) Per-stroke chord angle + width taper / thick-thin transfer.
+    for st in strokes.iter_mut() {
+        let kind_str = stroke_kind_str(st.kind);
+        let Some(dist) = sp.stroke_kind_distributions.get(kind_str) else {
+            continue;
+        };
+        if dist.chord_angle_deg.sample_count > 0 && st.points.len() >= 2 {
+            let p0 = &st.points[0];
+            let p1 = st.points.last().unwrap();
+            let cur_ang = (p1.y - p0.y).atan2(p1.x - p0.x) * 180.0 / core::f32::consts::PI;
+            let mut delta = dist.chord_angle_deg.median - cur_ang;
+            while delta > 90.0 {
+                delta -= 180.0;
+            }
+            while delta < -90.0 {
+                delta += 180.0;
+            }
+            let rot = (delta * 0.22).clamp(-8.0, 8.0) * core::f32::consts::PI / 180.0;
+            if rot.abs() > 1e-4 {
+                let cx = st.points.iter().map(|p| p.x).sum::<f32>() / st.points.len() as f32;
+                let cy = st.points.iter().map(|p| p.y).sum::<f32>() / st.points.len() as f32;
+                let (sin_r, cos_r) = rot.sin_cos();
+                for pt in st.points.iter_mut() {
+                    let dx = pt.x - cx;
+                    let dy = pt.y - cy;
+                    pt.x = (cx + dx * cos_r - dy * sin_r).clamp(2.0, work_size - 3.0);
+                    pt.y = (cy + dx * sin_r + dy * cos_r).clamp(2.0, work_size - 3.0);
+                }
+            }
+        }
+        if (dist.entry_width_ratio.sample_count > 0
+            || dist.exit_width_ratio.sample_count > 0
+            || dist.thick_thin_ratio.sample_count > 0)
+            && !st.points.is_empty()
+        {
+            let entry_mul = if dist.entry_width_ratio.sample_count > 0 {
+                dist.entry_width_ratio.median.clamp(0.55, 1.75)
+            } else {
+                1.0
+            };
+            let exit_mul = if dist.exit_width_ratio.sample_count > 0 {
+                dist.exit_width_ratio.median.clamp(0.55, 1.75)
+            } else {
+                1.0
+            };
+            let mid_mul = if dist.thick_thin_ratio.sample_count > 0 {
+                (1.0 / dist.thick_thin_ratio.median.clamp(0.35, 1.4)).clamp(0.65, 1.45)
+            } else {
+                1.0
+            };
+            let n = st.points.len();
+            for (i, pt) in st.points.iter_mut().enumerate() {
+                let t = if n > 1 { i as f32 / (n - 1) as f32 } else { 0.5 };
+                let profile = if t < 0.5 {
+                    entry_mul * (1.0 - t * 2.0) + mid_mul * (t * 2.0)
+                } else {
+                    mid_mul * (2.0 - t * 2.0) + exit_mul * (t * 2.0 - 1.0)
+                };
+                let base_half = pt
+                    .width_left
+                    .or(pt.width_right)
+                    .unwrap_or(st.brush_size_px * 0.5)
+                    .clamp(0.5, work_size * 0.12);
+                pt.width_left = Some((base_half * profile).clamp(0.5, work_size * 0.16));
+                pt.width_right = Some((base_half * profile).clamp(0.5, work_size * 0.16));
+            }
+        }
+    }
+
+    // 2) Component-slot bbox transfer (width_ratio / height_ratio in em-space proportions).
+    let mut groups: BTreeMap<u8, Vec<usize>> = BTreeMap::new();
+    for (i, st) in strokes.iter().enumerate() {
+        if st.component_slot != 255 {
+            groups.entry(st.component_slot).or_default().push(i);
+        }
+    }
+    for (slot, idxs) in groups {
+        let Some(dist) = sp.slot_distributions.get(&slot) else {
+            continue;
+        };
+        let mut x0 = f32::INFINITY;
+        let mut y0 = f32::INFINITY;
+        let mut x1 = f32::NEG_INFINITY;
+        let mut y1 = f32::NEG_INFINITY;
+        for &i in &idxs {
+            for pt in &strokes[i].points {
+                x0 = x0.min(pt.x);
+                y0 = y0.min(pt.y);
+                x1 = x1.max(pt.x);
+                y1 = y1.max(pt.y);
+            }
+        }
+        if !x0.is_finite() || !y0.is_finite() || x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let cur_w = (x1 - x0).max(1.0);
+        let cur_h = (y1 - y0).max(1.0);
+        let mut sx = 1.0f32;
+        let mut sy = 1.0f32;
+        if dist.width_ratio.sample_count > 0 && dist.width_ratio.median > 0.02 {
+            sx = ((dist.width_ratio.median * span) / cur_w).clamp(0.78, 1.25);
+        }
+        if dist.height_ratio.sample_count > 0 && dist.height_ratio.median > 0.02 {
+            sy = ((dist.height_ratio.median * span) / cur_h).clamp(0.78, 1.25);
+        }
+        if (sx - 1.0).abs() < 1e-3 && (sy - 1.0).abs() < 1e-3 {
+            continue;
+        }
+        let cx = 0.5 * (x0 + x1);
+        let cy = 0.5 * (y0 + y1);
+        for &i in &idxs {
+            for pt in strokes[i].points.iter_mut() {
+                pt.x = (cx + (pt.x - cx) * sx).clamp(2.0, work_size - 3.0);
+                pt.y = (cy + (pt.y - cy) * sy).clamp(2.0, work_size - 3.0);
+            }
+        }
+    }
 }
 
 fn evaluate_style_energy(
@@ -1546,6 +1846,15 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 base_strokes = prior_strokes;
             }
         }
+        // Fallback: compose from retrieved master radical prototype geometry when no L1 prior exists.
+        if base_strokes.is_empty() {
+            if let Some(ret) = req.retrieval.as_ref() {
+                let proto_strokes = strokes_from_retrieval_geometry(ret, ws_f);
+                if !proto_strokes.is_empty() {
+                    base_strokes = proto_strokes;
+                }
+            }
+        }
         if base_strokes.is_empty() {
             warnings.push(format!(
                 "character '{ch}' has no skeleton_prior strokes and is outside the built-in skeleton table; skipped"
@@ -1970,6 +2279,150 @@ mod tests {
         let out = style_fit(&req);
         let e = out.plate_ir.glyphs[0].style_candidate.as_ref().unwrap().energy;
         assert!((e.total - e.struct_e).abs() < 1e-4, "total={} struct={}", e.total, e.struct_e);
+    }
+
+    fn style_pack_with_kind_and_slot() -> serde_json::Value {
+        serde_json::json!({
+            "schema_version": "callig-style-pack/2.0",
+            "style_id": "yanti:kaishu",
+            "script": "kaishu",
+            "master": "yanti",
+            "source_plate_ids": ["p1"],
+            "total_glyphs": 12,
+            "accepted_glyphs": 12,
+            "n_eff": 9.0,
+            "zhonggong_ratio": {"median": 0.38, "mad": 0.04, "q10": 0.3, "q90": 0.45, "sample_count": 12, "rejected_outliers": 0, "n_eff": 9.0},
+            "aspect_ratio": {"median": 0.95, "mad": 0.05, "q10": 0.85, "q90": 1.05, "sample_count": 12, "rejected_outliers": 0, "n_eff": 9.0},
+            "ink_fill_ratio": {"median": 0.25, "mad": 0.03, "q10": 0.2, "q90": 0.32, "sample_count": 12, "rejected_outliers": 0, "n_eff": 9.0},
+            "bbox_area_ratio": {"median": 0.6, "mad": 0.05, "q10": 0.5, "q90": 0.7, "sample_count": 12, "rejected_outliers": 0, "n_eff": 9.0},
+            "material": {
+                "fitted_material": {
+                    "brush_name": "langhao", "paper_kind": "xuan_half",
+                    "water_load": 0.45, "dry_edge_crispness": 0.3,
+                    "ink_floor_luma": 0.0, "tip_ink": 0.88, "belly_ink": 0.72, "size_scale": 1.0
+                },
+                "fitted_nib_angle_deg": 44.0, "fitted_nib_ar": 0.6,
+                "side_brush_ratio": 0.0, "confidence": 0.8
+            },
+            "stroke_kind_distributions": {
+                "heng": {
+                    "kind": "heng",
+                    "width_em": {"median": 32.0, "mad": 4.0, "q10": 26.0, "q90": 38.0, "sample_count": 12, "rejected_outliers": 0, "n_eff": 9.0},
+                    "length_em": {"median": 0.0, "mad": 0.0, "q10": 0.0, "q90": 0.0, "sample_count": 0, "rejected_outliers": 0, "n_eff": 0.0},
+                    "nib_angle_deg": {"median": 44.0, "mad": 4.0, "q10": 38.0, "q90": 50.0, "sample_count": 12, "rejected_outliers": 0, "n_eff": 9.0},
+                    "nib_ar": {"median": 0.6, "mad": 0.05, "q10": 0.5, "q90": 0.7, "sample_count": 12, "rejected_outliers": 0, "n_eff": 9.0},
+                    "dominant_entry_style": "hidden_tip", "dominant_exit_style": "return_tip",
+                    "dominant_corner_style": "round", "dominant_edge_mode": "zhongfeng",
+                    "chord_angle_deg": {"median": -6.0, "mad": 2.0, "q10": -8.0, "q90": -4.0, "sample_count": 12, "rejected_outliers": 0, "n_eff": 9.0},
+                    "arc_chord_ratio": {"median": 1.02, "mad": 0.01, "q10": 1.01, "q90": 1.03, "sample_count": 12, "rejected_outliers": 0, "n_eff": 9.0},
+                    "thick_thin_ratio": {"median": 0.65, "mad": 0.05, "q10": 0.6, "q90": 0.7, "sample_count": 12, "rejected_outliers": 0, "n_eff": 9.0},
+                    "entry_width_ratio": {"median": 1.25, "mad": 0.05, "q10": 1.2, "q90": 1.3, "sample_count": 12, "rejected_outliers": 0, "n_eff": 9.0},
+                    "exit_width_ratio": {"median": 0.75, "mad": 0.05, "q10": 0.7, "q90": 0.8, "sample_count": 12, "rejected_outliers": 0, "n_eff": 9.0}
+                }
+            },
+            "slot_distributions": {
+                "0": {
+                    "slot": 0,
+                    "stroke_count": {"median": 2.0, "mad": 0.5, "q10": 1.0, "q90": 3.0, "sample_count": 10, "rejected_outliers": 0, "n_eff": 8.0},
+                    "width_ratio": {"median": 0.30, "mad": 0.02, "q10": 0.27, "q90": 0.33, "sample_count": 10, "rejected_outliers": 0, "n_eff": 8.0},
+                    "height_ratio": {"median": 0.55, "mad": 0.03, "q10": 0.5, "q90": 0.6, "sample_count": 10, "rejected_outliers": 0, "n_eff": 8.0},
+                    "center_x_em": {"median": 0.0, "mad": 0.0, "q10": 0.0, "q90": 0.0, "sample_count": 0, "rejected_outliers": 0, "n_eff": 0.0},
+                    "center_y_em": {"median": 0.0, "mad": 0.0, "q10": 0.0, "q90": 0.0, "sample_count": 0, "rejected_outliers": 0, "n_eff": 0.0}
+                }
+            },
+            "radical_prototypes": []
+        })
+    }
+
+    #[test]
+    fn style_fit_consumes_rich_skeleton_geometry_and_width_profile() {
+        let req: StyleFitRequest = serde_json::from_value(serde_json::json!({
+            "text": "永",
+            "script": "kaishu",
+            "num_candidates": 1,
+            "work_size_px": 128,
+            "skeleton_prior": {"strokes": [{
+                "index": 1, "kind": "heng", "slot": 0,
+                "entry_style": "hidden_tip", "exit_style": "tapered",
+                "width_mean_em": 30.0,
+                "centerline_em": [[150, 300], [500, 280], [850, 300]],
+                "widths_em": [20.0, 60.0, 15.0]
+            }]}
+        })).unwrap();
+        let out = style_fit(&req);
+        let st = &out.plate_ir.glyphs[0].strokes[0];
+        assert_eq!(st.entry_style, "hidden_tip");
+        assert_eq!(st.exit_style, "tapered");
+        assert_eq!(st.centerline_em.len(), 3);
+        assert!(st.widths_em.len() >= 3);
+        let w_max = st.widths_em.iter().cloned().fold(0.0f32, f32::max);
+        let w_min = st.widths_em.iter().cloned().fold(f32::INFINITY, f32::min);
+        assert!(w_max > w_min * 1.4, "width profile should not be uniform: {w_min}..{w_max}");
+    }
+
+    #[test]
+    fn style_fit_applies_slot_and_chord_style_transfer() {
+        let baseline: StyleFitRequest = serde_json::from_value(serde_json::json!({
+            "text": "永", "script": "kaishu", "num_candidates": 1, "work_size_px": 128,
+            "skeleton_prior": {"strokes": [
+                {"index": 1, "kind": "heng", "slot": 0, "width_mean_em": 30.0,
+                 "centerline_em": [[100, 200], [500, 200], [900, 200]]}
+            ]}
+        })).unwrap();
+        let styled: StyleFitRequest = serde_json::from_value(serde_json::json!({
+            "text": "永", "script": "kaishu", "num_candidates": 1, "work_size_px": 128,
+            "style_pack": style_pack_with_kind_and_slot(),
+            "skeleton_prior": {"strokes": [
+                {"index": 1, "kind": "heng", "slot": 0, "width_mean_em": 30.0,
+                 "centerline_em": [[100, 200], [500, 200], [900, 200]]}
+            ]}
+        })).unwrap();
+        let _ = style_fit(&baseline);
+        let _ = style_fit(&styled);
+        let prior = styled.skeleton_prior.as_ref().unwrap();
+        let sp = styled.style_pack.as_ref().unwrap();
+        let mut base = strokes_from_skeleton_prior(prior, 128.0);
+        let before_x0 = base[0].points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+        let before_x1 = base[0].points.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+        let before_dy = (base[0].points.last().unwrap().y - base[0].points[0].y).abs();
+        let before_w0 = base[0].points[0].width_left.unwrap_or(0.0);
+        let before_w1 = base[0].points.last().unwrap().width_left.unwrap_or(0.0);
+        apply_geometric_style_transfer(&mut base, sp, 128.0);
+        let after_x0 = base[0].points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+        let after_x1 = base[0].points.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+        let after_dy = (base[0].points.last().unwrap().y - base[0].points[0].y).abs();
+        assert!((after_x1 - after_x0) < (before_x1 - before_x0) * 0.85,
+            "slot width transfer should narrow component bbox");
+        assert!(after_dy > before_dy + 1.0, "chord angle transfer should tilt horizontal stroke");
+        let after_w0 = base[0].points[0].width_left.unwrap_or(0.0);
+        let after_w1 = base[0].points.last().unwrap().width_left.unwrap_or(0.0);
+        assert!(after_w0 > after_w1, "entry/exit width ratios should taper stroke: {after_w0} vs {after_w1}");
+        assert!((after_w0 - before_w0).abs() > 0.01 || (after_w1 - before_w1).abs() > 0.01);
+    }
+
+    #[test]
+    fn style_fit_falls_back_to_retrieval_prototype_geometry() {
+        let req: StyleFitRequest = serde_json::from_value(serde_json::json!({
+            "text": "𠀀",
+            "script": "kaishu",
+            "num_candidates": 1,
+            "work_size_px": 64,
+            "skeleton_prior": {"strokes": []},
+            "retrieval": {
+                "radical_available": true,
+                "prototypes": [{
+                    "component_id": "水", "slot": "left", "matched_slot": "left", "score": 0.9,
+                    "geometry": {"strokes": [{
+                        "kind": "dian", "component_slot": "left", "widths_em": [28.0, 34.0],
+                        "centerline_em": [[300, 300], [360, 380]]
+                    }]}
+                }]
+            }
+        })).unwrap();
+        let out = style_fit(&req);
+        assert_eq!(out.plate_ir.glyphs.len(), 1);
+        assert_eq!(out.plate_ir.glyphs[0].strokes.len(), 1);
+        assert_eq!(out.plate_ir.glyphs[0].strokes[0].component_slot, 0);
     }
 
 }
