@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gradetwo.github.io/yanshi/schemas/callig_ir_v2.schema.json",
+  "title": "callig-ir/2.0",
+  "description": "Shared canonical calligraphy reverse-fitting IR contract between yanshi-fit and mogu.",
+  "type": "object",
+  "required": ["ir_version", "kind", "producer", "source", "material", "plate_stats", "glyphs"],
+  "properties": {
+    "ir_version": { "type": "string", "const": "2.0" },
+    "kind": { "type": "string", "enum": ["plate_fit", "style_fit", "style_pack"] },
+    "producer": {
+      "type": "object",
+      "required": ["system", "version", "commit", "run_id", "seed", "config_hash", "created_at"],
+      "properties": {
+        "system": { "type": "string", "minLength": 1 },
+        "version": { "type": "string" },
+        "commit": { "type": "string" },
+        "run_id": { "type": "string" },
+        "seed": { "type": "integer", "minimum": 0 },
+        "config_hash": { "type": "string" },
+        "created_at": { "type": "string" }
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["plate_id", "width", "height", "script", "layout_mode", "provenance_grade"],
+      "properties": {
+        "plate_id": { "type": "string" },
+        "image_path": { "type": "string" },
+        "image_sha256": { "type": "string" },
+        "width": { "type": "integer", "minimum": 0 },
+        "height": { "type": "integer", "minimum": 0 },
+        "script": { "type": "string" },
+        "script_variant": { "type": "string" },
+        "layout_mode": { "type": "string" },
+        "master_id": { "type": ["string", "null"] },
+        "work_id": { "type": ["string", "null"] },
+        "provenance_grade": { "type": "string" },
+        "crop_manifest_id": { "type": ["string", "null"] }
+      }
+    },
+    "material": {
+      "type": "object",
+      "required": ["fitted_material", "side_brush_ratio", "confidence"],
+      "properties": {
+        "fitted_material": { "type": "object" },
+        "fitted_nib_angle_deg": { "type": ["number", "null"] },
+        "fitted_nib_ar": { "type": ["number", "null"] },
+        "side_brush_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "plate_stats": {
+      "type": "object",
+      "required": ["mean_final_loss", "mean_final_iou", "mean_final_l1", "outer_evaluations", "total_inner_iterations", "elapsed_ms"],
+      "properties": {
+        "mean_final_loss": { "type": "number" },
+        "mean_final_iou": { "type": "number", "minimum": 0, "maximum": 1 },
+        "mean_final_l1": { "type": "number", "minimum": 0 },
+        "outer_evaluations": { "type": "integer", "minimum": 0 },
+        "total_inner_iterations": { "type": "integer", "minimum": 0 },
+        "elapsed_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "glyphs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["glyph_id", "char", "script", "source_crop", "geometry", "strokes", "quality", "provenance"],
+        "properties": {
+          "glyph_id": { "type": "string", "minLength": 1 },
+          "char": { "type": "string", "minLength": 1 },
+          "geometry": {
+            "type": "object",
+            "required": ["em_size", "source_to_em", "em_bbox", "ink_bbox_em", "optical_centroid_em", "aspect_ratio"],
+            "properties": {
+              "em_size": { "type": "integer", "minimum": 1 },
+              "source_to_em": {
+                "type": "object",
+                "required": ["scale_x", "scale_y", "rotation_deg", "shear_x", "shear_y", "tx", "ty"]
+              }
+            }
+          },
+          "strokes": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["stroke_index", "kind", "centerline", "width_profile", "tips", "confidence"]
+            }
+          }
+        }
+      }
+    }
+  }
+}

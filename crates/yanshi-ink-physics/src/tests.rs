@@ -8749,7 +8749,7 @@ fn v12_xieyi_four_p0_upgrades_side_gradient_cunca_fraying_and_ceiling_glaze() {
             fallback_belly_ink: 0.12,
             fallback_water: 0.72,
             side_ink_gradient: 0.92,
-            tip_side: TipSide::Left,
+            tip_side: crate::TipSide::Left,
             evolve_steps: 4,
             ..Default::default()
         });
@@ -9511,7 +9511,6 @@ fn v12_6_curved_zhe_caoquan_yan_bu_shuang_fei_and_pigment_chroma() {
 
 #[test]
 fn v12_7_proportional_column_pack_no_bottom_collision_and_wide_side_grad_fillet() {
-    use crate::bristle3d::TipSide;
     use crate::hanzi_skeleton::{plan_calligraphy_strokes, PlanCalligraphyStrokesRequest};
 
     // 1. 苏轼长卷《寒食帖》整列等比防溢排布：列尾密笔字（如「容」「惜」）严禁上下重叠相撞
@@ -9601,7 +9600,7 @@ fn v12_7_proportional_column_pack_no_bottom_collision_and_wide_side_grad_fillet(
         fallback_belly_ink: 0.14,
         fallback_water: 0.76,
         side_ink_gradient: 0.85,
-        tip_side: TipSide::Left,
+        tip_side: crate::TipSide::Left,
         evolve_steps: 2,
         ..InkStrokeRequest::default()
     });
@@ -10721,7 +10720,6 @@ fn callig_fit_local_illumination_normalization_and_border_intruder_denoise() {
 
 #[test]
 fn prd_side_ink_min_ratio_prevents_white_gap_on_wet_segments() {
-    use crate::TipSide;
     let luma_of = |rgba: &[u8], w: u32, x: u32, y: u32| -> f32 {
         let i = ((y * w + x) * 4) as usize;
         0.299 * rgba[i] as f32 + 0.587 * rgba[i + 1] as f32 + 0.114 * rgba[i + 2] as f32
@@ -10744,7 +10742,7 @@ fn prd_side_ink_min_ratio_prevents_white_gap_on_wet_segments() {
         fallback_water: 0.68,
         side_ink_gradient: 0.22,
         side_ink_min_ratio: 0.28,
-        tip_side: TipSide::Left,
+        tip_side: crate::TipSide::Left,
         evolve_steps: 2,
         ..Default::default()
     });
@@ -10759,7 +10757,7 @@ fn prd_side_ink_min_ratio_prevents_white_gap_on_wet_segments() {
         fallback_water: 0.68,
         side_ink_gradient: 0.22,
         side_ink_min_ratio: 0.28,
-        tip_side: TipSide::Left,
+        tip_side: crate::TipSide::Left,
         evolve_steps: 2,
         ..Default::default()
     });
@@ -13283,5 +13281,344 @@ fn lesson_taming_and_rhythm_bidirectional_weight_homogenization() {
         base.characters[0].strokes.len(),
         tamed.characters[0].strokes.len(),
         "taming must preserve stroke topology count"
+    );
+}
+
+#[test]
+fn gap_a_progressive_split_transition_and_fan_spread() {
+    let w = 240u32;
+    let h = 160u32;
+    let mut pts = Vec::new();
+    for i in 0..24 {
+        let u = i as f32 / 23.0;
+        pts.push(StrokeSamplePoint {
+            x: 24.0 + u * 192.0,
+            y: 80.0 + libm::sinf(u * 2.4) * 14.0,
+            pressure: (0.85 - 0.30 * u).clamp(0.2, 0.9),
+            ..StrokeSamplePoint::default()
+        });
+    }
+    let render_with_fan = |fan: f32| -> Vec<u8> {
+        let mut world = InkPhysicsWorld::new(0x6A9A_0001, w, h);
+        let req = InkStrokeRequest {
+            layer_id: "gap_a",
+            atom_seq: 1,
+            brush_name: "maobi-jianhao",
+            size_px: 68.0,
+            points: &pts,
+            use_reservoir: false,
+            fallback_tip_rgb: [12, 12, 12],
+            fallback_belly_rgb: [22, 22, 22],
+            fallback_tip_ink: 0.92,
+            fallback_belly_ink: 0.78,
+            fallback_water: 0.28,
+            paper_kind: XuanPaperKind::parse("xuan_raw"),
+            evolve_steps: 0,
+            splay_boost: 0.88,
+            split_onset_t: Some(0.24),
+            split_cluster_variance: 0.86,
+            split_channel_depth: Some(0.92),
+            split_transition_width: Some(0.22),
+            split_fan_spread: fan,
+            ..InkStrokeRequest::default()
+        };
+        world.apply_stroke(&req);
+        let base = vec![245u8; (w * h * 4) as usize];
+        let mut out = base.clone();
+        world.layer("gap_a").unwrap().composite_rect_over_base(
+            PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: w as i32,
+                y1: h as i32,
+            },
+            w,
+            h,
+            &base,
+            &mut out,
+        );
+        out
+    };
+    let img_fan = render_with_fan(0.32);
+    let img_parallel = render_with_fan(0.0);
+
+    // 1. 起笔 0-25% 区域实墨饱满，后段 65-95% 区域有明显宣纸飞白露白
+    let avg_ink_col = |img: &[u8], x0: u32, x1: u32| -> f32 {
+        let mut s = 0.0f32;
+        let mut c = 0usize;
+        for y in 52..108 {
+            for x in x0..x1 {
+                let o = ((y * w + x) * 4) as usize;
+                s += (245.0 - img[o] as f32) / 245.0;
+                c += 1;
+            }
+        }
+        s / c.max(1) as f32
+    };
+    let head_ink = avg_ink_col(&img_fan, 34, 62);
+    let tail_ink = avg_ink_col(&img_fan, 150, 200);
+    assert!(head_ink > 0.30, "head_ink too low: {head_ink}");
+    assert!(
+        head_ink > tail_ink + 0.08,
+        "progressive split should thin tail ink: head={head_ink} tail={tail_ink}"
+    );
+
+    // 2. split_fan_spread=0.32 与 0.0 在后段存在显著非平行差异
+    let mut diff_px = 0usize;
+    for y in 40..120 {
+        for x in 135..210 {
+            let o = ((y * w + x) * 4) as usize;
+            if img_fan[o].abs_diff(img_parallel[o]) > 12 {
+                diff_px += 1;
+            }
+        }
+    }
+    assert!(
+        diff_px >= 80,
+        "split_fan_spread should visibly splay tail bristles (diff_px={diff_px})"
+    );
+}
+
+#[test]
+fn gap_b_decoupled_smooth_backrun_rim_and_pomo_core_protect() {
+    let w = 160u32;
+    let h = 120u32;
+    let pts = [
+        StrokeSamplePoint {
+            x: 32.0,
+            y: 60.0,
+            pressure: 0.78,
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 128.0,
+            y: 60.0,
+            pressure: 0.78,
+            ..StrokeSamplePoint::default()
+        },
+    ];
+    let render_rim = |rim_s: Option<f32>| -> Vec<u8> {
+        let mut world = InkPhysicsWorld::new(0x6A9B_0001, w, h);
+        let req = InkStrokeRequest {
+            layer_id: "gap_b",
+            atom_seq: 1,
+            brush_name: "maobi-yanghao",
+            size_px: 36.0,
+            points: &pts,
+            use_reservoir: false,
+            fallback_tip_rgb: [28, 28, 28],
+            fallback_belly_rgb: [36, 36, 36],
+            fallback_tip_ink: 0.42,
+            fallback_belly_ink: 0.36,
+            fallback_water: 0.66,
+            paper_kind: XuanPaperKind::parse("xuan_raw"),
+            paper_bite: Some(0.12),
+            backrun_rim_strength: rim_s,
+            backrun_rim_width_px: Some(1.6),
+            evolve_steps: 2,
+            ..InkStrokeRequest::default()
+        };
+        world.apply_stroke(&req);
+        let base = vec![245u8; (w * h * 4) as usize];
+        let mut out = base.clone();
+        world.layer("gap_b").unwrap().composite_rect_over_base(
+            PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: w as i32,
+                y1: h as i32,
+            },
+            w,
+            h,
+            &base,
+            &mut out,
+        );
+        out
+    };
+    let with_rim = render_rim(Some(0.85));
+    let no_rim = render_rim(None);
+    // 沿中心截面测得外沿 2px 水线带相对无水线对照明显更深，且内部保持平滑
+    let avg_row_dark = |img: &[u8], y: u32| -> f32 {
+        let mut s = 0.0f32;
+        for x in 55..105 {
+            let o = ((y * w + x) * 4) as usize;
+            s += 245.0 - img[o] as f32;
+        }
+        s / 50.0
+    };
+    let mut peak_rim_delta = 0.0f32;
+    for y in 40..54 {
+        let d_with = avg_row_dark(&with_rim, y);
+        let d_no = avg_row_dark(&no_rim, y);
+        if d_with > 10.0 {
+            peak_rim_delta = peak_rim_delta.max(d_with - d_no);
+        }
+    }
+    assert!(
+        peak_rim_delta > 3.0,
+        "backrun_rim_strength should visibly darken outer waterline rim: peak_rim_delta={peak_rim_delta:.2}"
+    );
+}
+
+#[test]
+fn gap_c_side_edge_asymmetry_hard_bone_vs_soft_belly() {
+    let w = 180u32;
+    let h = 140u32;
+    let pts = [
+        StrokeSamplePoint {
+            x: 28.0,
+            y: 70.0,
+            pressure: 0.82,
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 152.0,
+            y: 70.0,
+            pressure: 0.82,
+            ..StrokeSamplePoint::default()
+        },
+    ];
+    let mut world = InkPhysicsWorld::new(0x6A9C_0001, w, h);
+    let req = InkStrokeRequest {
+        layer_id: "gap_c",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        size_px: 42.0,
+        points: &pts,
+        use_reservoir: false,
+        fallback_tip_rgb: [14, 14, 14],
+        fallback_belly_rgb: [22, 22, 22],
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.75,
+        fallback_water: 0.42,
+        paper_kind: XuanPaperKind::parse("xuan_raw"),
+        tip_side: crate::TipSide::Left,
+        side_edge_asymmetry: 0.85,
+        evolve_steps: 0,
+        ..InkStrokeRequest::default()
+    };
+    world.apply_stroke(&req);
+    let base = vec![245u8; (w * h * 4) as usize];
+    let mut out = base.clone();
+    world.layer("gap_c").unwrap().composite_rect_over_base(
+        PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: w as i32,
+            y1: h as i32,
+        },
+        w,
+        h,
+        &base,
+        &mut out,
+    );
+
+    // 沿垂直截面 x=90 测量上侧（left）与下侧（right）的 10%-90% 灰度过渡带宽
+    let mut prof = vec![0.0f32; h as usize];
+    for (y, slot) in prof.iter_mut().enumerate() {
+        let mut s = 0.0f32;
+        for x in 76..104 {
+            let o = (y * w as usize + x) * 4;
+            s += (245.0 - out[o] as f32) / 245.0;
+        }
+        *slot = s / 28.0;
+    }
+    let peak = prof.iter().copied().fold(0.0f32, f32::max);
+    assert!(peak > 0.45, "stroke peak ink too weak: {peak}");
+    let measure_side = |dir: isize| -> f32 {
+        let mut d90 = 0.0f32;
+        let mut d10 = 0.0f32;
+        let mut got90 = false;
+        for step in 1..65isize {
+            let y = (70isize + dir * step).clamp(0, h as isize - 1) as usize;
+            let v = prof[y];
+            if !got90 && v <= peak * 0.85 {
+                d90 = step as f32;
+                got90 = true;
+            }
+            if v <= peak * 0.15 {
+                d10 = step as f32;
+                break;
+            }
+        }
+        (d10 - d90).max(0.5)
+    };
+    let trans_top = measure_side(-1);
+    let trans_bot = measure_side(1);
+    let (hard, soft) = if trans_top < trans_bot {
+        (trans_top, trans_bot)
+    } else {
+        (trans_bot, trans_top)
+    };
+    assert!(
+        soft >= hard * 1.5,
+        "side_edge_asymmetry=0.85 must produce asymmetric hard vs soft edge: hard={hard:.1}px soft={soft:.1}px"
+    );
+}
+
+#[test]
+fn gap_d_fit_xieyi_region_strokes_corners_and_budget() {
+    use crate::xieyi_planner::{fit_xieyi_region_strokes, FitXieyiRegionRequest};
+
+    let w = 128u32;
+    let h = 128u32;
+    let mut rgba = vec![245u8; (w * h * 4) as usize];
+    for px in rgba.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+    // 画一条带 90° 尖角的 L 形笔触（模拟马腿+方蹄）+ 一条独立平行笔触
+    let mut paint_disc = |cx: i32, cy: i32, r: i32, luma: u8| {
+        for y in (cy - r).max(0)..=(cy + r).min(h as i32 - 1) {
+            for x in (cx - r).max(0)..=(cx + r).min(w as i32 - 1) {
+                if (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r {
+                    let o = ((y as u32 * w + x as u32) * 4) as usize;
+                    rgba[o] = luma;
+                    rgba[o + 1] = luma;
+                    rgba[o + 2] = luma;
+                }
+            }
+        }
+    };
+    for y in 20..92 {
+        paint_disc(36, y, 6, 22);
+    }
+    for x in 36..96 {
+        paint_disc(x, 92, 6, 22);
+    }
+    for y in 24..72 {
+        paint_disc(84, y, 5, 65);
+    }
+
+    let req = FitXieyiRegionRequest {
+        roi_bbox: [8, 8, 112, 112],
+        stroke_budget: 4,
+        preserve_corners: true,
+        min_stroke_length_px: 14.0,
+        ink_threshold: 0.18,
+        layer_id: Some("xieyi".into()),
+    };
+    let res = fit_xieyi_region_strokes(&rgba, w, h, &req);
+    assert!(
+        !res.strokes.is_empty() && res.strokes.len() <= 4,
+        "stroke count should respect budget 1..=4, got {}",
+        res.strokes.len()
+    );
+    assert!(
+        res.residual_coverage < 0.35,
+        "residual_coverage too high: {}",
+        res.residual_coverage
+    );
+    for st in &res.strokes {
+        assert!(
+            st.points.len() >= 4,
+            "skeleton too sparse: {}",
+            st.points.len()
+        );
+        assert_eq!(st.points.len(), st.widths.len());
+        assert!(st.length_px >= 14.0);
+    }
+    assert!(
+        res.strokes.iter().any(|s| !s.corner_indices.is_empty()),
+        "preserve_corners=true should retain L-corner"
     );
 }

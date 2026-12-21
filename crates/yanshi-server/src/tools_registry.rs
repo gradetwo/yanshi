@@ -1020,6 +1020,11 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("split_cluster_variance", Number, false, "分叉毛束粗细方差（0..1，打破等距平行钉耙，呈主束宽+侧束细有机丝缕）"),
             param!("bristle_split_channel_depth", Number, false, "大笔深劈叉通道深度（0..1，size>=48px 且 bristle_split>=0.72 自动激活；>0 时中后段毛束间缝隙归零露出底层宣纸大白）"),
             param!("split_channel_depth", Number, false, "bristle_split_channel_depth 别名"),
+            param!("split_transition_width", Number, false, "大笔分叉渐进锥形过渡带宽（0.05..0.5，默认 0.22）"),
+            param!("split_fan_spread", Number, false, "大笔分叉后各子毛束非平行扇形发散幅度（0..1，默认 0.18）"),
+            param!("backrun_rim_strength", Number, false, "独立平滑水渍锐边（backrun rim）强度（0..1，与 paper_bite 解耦）"),
+            param!("backrun_rim_width_px", Number, false, "独立平滑水渍锐边带宽（px，0.5..4.0，默认 1.5）"),
+            param!("side_edge_asymmetry", Number, false, "单笔两侧边缘软硬非对称度（-1.0..1.0，默认 0.0，沿用 tip_side 约定；一侧刀切硬边、一侧宽柔虚散）"),
             param!("water_dilutes", Any, false, "wet_ink.water_dilutes_ink 的便捷顶层别名（bool 或 0..1）"),
         ]),
     tool!("hatch_region", Core, true, "原生排线/交叉排线区域填充：对给定 polygon 或 region 沿主角度（及可选交叉角度）自动生成带手腕弧度、压感起伏与有机抖动的原子 brush_stroke 排线组，原生支持撤销/重做与延时摄影。", &[
@@ -1243,6 +1248,15 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("reject_fragment_patches", Boolean, false, "反碎块补丁约束：拒绝非点笔的极短微碎补丁候选（默认 false）"),
             param!("min_stroke_length_px", Number, false, "最小有效笔触弧长 px（开启 reject_fragment_patches 时默认 28）"),
             param!("allow_dots", Boolean, false, "反碎块约束下是否豁免小点笔（如虾眼/苔点，默认 true）"),
+        ]),
+    tool!("fit_xieyi_region_strokes", Core, false, "写意绘画局部逆向拟合工具：对参考图语义解剖区（roi_bbox）在严格笔数上限（stroke_budget）内提取保角长笔骨架、法向隔离变宽 widths[]、边缘软硬非对称度与分叉参数，输出可直接投喂 brush_stroke / batch_ops 的长笔序列。", &[
+            param!("reference_image", String, true, "参考图路径（PNG/JPEG，也兼容 reference_image_path）"),
+            param!("roi_bbox", Array, false, "目标语义解剖区 [x, y, w, h]（像素，省略则拟合整图）"),
+            param!("stroke_budget", Integer, false, "严格长笔数上限（1..16，默认 6，严禁碎补丁）"),
+            param!("preserve_corners", Boolean, false, "是否保留尖角与折角（默认 true）"),
+            param!("min_stroke_length_px", Number, false, "反碎块最小笔长（px，默认 12.0）"),
+            param!("ink_threshold", Number, false, "相对局部纸白的墨色分割阈值（0.05..0.85，默认 0.18）"),
+            param!("layer_id", String, false, "输出 brush_stroke 参数绑定的目标图层 ID"),
         ]),
     tool!("plan_xieyi_strokes", Core, false, "高层写意国画笔迹规划器：按传统写意构型法（树分四岐/鹿角/蟹爪、双边浓竹竿+竹节+个介字竹叶、三面体块斧劈/折带石、松针云盖、兰叶、齐白石浓淡三色虾）生成可直接送入 brush_stroke / batch_ops 的真实手绘笔迹序列，原生支持延时摄影。", &[
             param!("subject", String, true, "写意题材：tree_branches | bamboo | rock_fupi | rock_zhedai | pine_cluster | orchid | shrimp | horse | foliage | plumage | shrimp_shell | beast_mass"),

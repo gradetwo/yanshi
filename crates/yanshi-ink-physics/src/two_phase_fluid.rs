@@ -313,6 +313,10 @@ pub struct FluidStepParams {
     pub pomo_feather_softness: f32,
     /// V4.5 湿碰湿回渗/水线（backrun）边界强度（0..1，默认 0.35）。
     pub backrun_strength: f32,
+    /// 独立平滑水渍锐边（backrun rim）强度（0..1，`None` 表示不启用额外平滑水渍沉淀）。
+    pub backrun_rim_strength: Option<f32>,
+    /// 独立平滑水渍锐边带宽（像素，0.5..4.0，`None` 默认 `1.5`）。
+    pub backrun_rim_width_px: Option<f32>,
     /// V4.6 墨胶与烟粒类型（松烟 / 油烟 / 宿墨 / 积墨）。
     pub ink_glue: InkGlueKind,
     /// V4.8 P1-3 画案微倾角流挂方向（度，0°=+X 右，90°=+Y 下）与重力强度（0.0..=1.0）。
@@ -331,6 +335,8 @@ impl Default for FluidStepParams {
             pomo_diffusion_radius_px: 0.0,
             pomo_feather_softness: 0.0,
             backrun_strength: 0.35,
+            backrun_rim_strength: None,
+            backrun_rim_width_px: None,
             ink_glue: InkGlueKind::Default,
             gravity_angle_deg: 90.0,
             gravity_strength: 0.0,
@@ -1517,6 +1523,10 @@ fn step_single_tile(
     let k_nb_c = &fiber.k_nb_c;
     let vein_halo = &fiber.vein_halo;
     let backrun_s = params.backrun_strength.clamp(0.0, 1.0);
+    let backrun_rim_s = params.backrun_rim_strength.unwrap_or(0.0).clamp(0.0, 1.0);
+    let backrun_rim_w = params.backrun_rim_width_px.unwrap_or(1.5).clamp(0.5, 4.0);
+    let backrun_rim_scale = (0.55 + 0.30 * (backrun_rim_w - 0.5) / 3.5).clamp(0.55, 0.90);
+    let pomo_core_protect = params.pomo_diffusion_radius_px > 0.0;
 
     // 每行精确记录湿润或有墨像素的列区间 [x_min, x_max]（空行用 (255, 0) 表示）
     let mut row_x_range = [(255u8, 0u8); HALO_W];
@@ -2210,11 +2220,19 @@ fn step_single_tile(
                                 let dc = conc_i - conc_j;
                                 let harmonic_w = (wi * wj) / (wi + wj + 1e-5);
                                 let max_no_overshoot = dc * harmonic_w * w_norm * 1.65;
+                                let dense_core_damp =
+                                    if pomo_core_protect && conc_i > 0.65 && mi > 0.50 {
+                                        let ct = ((conc_i - 0.65) * (1.0 / 0.35)).clamp(0.0, 1.0);
+                                        1.0 - 0.58 * (ct * ct * (3.0 - 2.0 * ct))
+                                    } else {
+                                        1.0
+                                    };
                                 let fick = (dc
                                     * wi.min(wj)
                                     * gamma_i
                                     * vein
                                     * core_damp
+                                    * dense_core_damp
                                     * b_trans
                                     * w_norm
                                     * fick_gain)
@@ -2376,13 +2394,21 @@ fn step_single_tile(
                     (1.0 + eff_gran_fix * 2.2 * valley_depth) * settle_mul
                 };
                 let eff_pomo_rim_damp = if wg > 0.5 { pomo_rim_damp_val } else { 1.0 };
+                let indep_rim = if backrun_rim_s > 0.01 && (1..=6).contains(&dry_nb_count) {
+                    let rt = (dry_nb_count as f32 * (1.0 / 5.0)).clamp(0.0, 1.0);
+                    let r_smooth = rt * rt * (3.0 - 2.0 * rt);
+                    1.0 + backrun_rim_s * 1.35 * backrun_rim_scale * r_smooth
+                } else {
+                    1.0
+                };
                 let rim_boost = (if (2..=6).contains(&dry_nb_count) {
                     1.0 + params.coffee_ring_strength
                         * eff_pomo_rim_damp
                         * (dry_nb_count as f32 * 0.25)
                 } else {
                     1.0
-                }) * (1.0 + backrun_hit * backrun_s * 0.55 * eff_pomo_rim_damp);
+                }) * (1.0 + backrun_hit * backrun_s * 0.55 * eff_pomo_rim_damp)
+                    * indep_rim;
                 // 连续平滑悬浮曲线，消除 wet_gate_hi 处阶跃固着导致的 1-2px 黑边胶囊轮廓环（零除法多项式）
                 let pomo_suspend = if wg > 0.5 {
                     let ps_t = ((after_evap_w - params.wet_gate_lo) * inv_pomo_suspend_span)

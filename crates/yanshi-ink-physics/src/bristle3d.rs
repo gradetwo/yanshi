@@ -842,6 +842,18 @@ pub struct BristleRasterConfig {
     /// 大笔深劈叉通道深度（0.0..=1.0，`None` 时在 `size>=48px` 且 `bristle_split>=0.72` 自动激活）：
     /// 在 `t > split_onset_t` 后将毛束间缝隙权重压至 `0.0` 露出宣纸大白，单笔甩出 3–5 股独立飞白毛束。
     pub split_channel_depth: Option<f32>,
+    /// 大笔分叉渐进锥形过渡带宽（0.05..=0.50，`None` 默认 `0.22`）：
+    /// 在 `[split_onset_t, split_onset_t + split_transition_width]` 区间平滑驱动通道深度与各子束收细。
+    pub split_transition_width: Option<f32>,
+    /// 大笔分叉后各子毛束随弧长非平行扇形发散幅度（0.0..=1.0，默认 `0.18`）。
+    pub split_fan_spread: f32,
+    /// 独立平滑水渍锐边（backrun rim）强度（0.0..=1.0，`None` 表示沿用默认流体边缘行为）。
+    pub backrun_rim_strength: Option<f32>,
+    /// 独立平滑水渍锐边带宽（像素，0.5..=4.0，`None` 默认 `1.5`）。
+    pub backrun_rim_width_px: Option<f32>,
+    /// 单笔两侧边缘软硬非对称度（`-1.0..=1.0`，默认 `0.0`，正负号沿用 `tip_side` 约定）：
+    /// 硬锋侧抑制羽化与噪点咬边（刀切骨边），虚散侧放大羽化带宽与干擦飞白衰减。
+    pub side_edge_asymmetry: f32,
 }
 
 #[inline]
@@ -1169,6 +1181,9 @@ struct FullStamp {
     split_drive: f32,
     groove_depth: f32,
     channel_active: f32,
+    side_edge_asym: f32,
+    backrun_rim_s: f32,
+    backrun_rim_band: f32,
     w_contact: f32,
     flat_belly_smooth: bool,
     stroke_u: f32,
@@ -1304,7 +1319,7 @@ fn rasterize_stamps_band(
                         let is_calligraphy_mode = ctx.is_calligraphy_mode;
                         let side_grad = s.side_grad;
                         let can_skip = s.can_skip_saturated && !band_has_barrier;
-                        let eff_tw_mul = 1.0 - 0.42 * s.split_drive - 0.28 * s.channel_active;
+                        let eff_tw_mul = 1.0 - 0.42 * s.split_drive - 0.34 * s.channel_active;
                         let groove_soft = 0.12 - 0.03 * s.channel_active;
                         let ch_floor = 0.22 * (1.0 - s.channel_active);
                         let ch_lo = (0.20 + 0.26 * s.channel_active).clamp(0.20, 0.48);
@@ -1312,6 +1327,18 @@ fn rasterize_stamps_band(
                         let ch_inv_span = 1.0 / (ch_hi - ch_lo).max(1e-6);
                         let ch_groove_floor = s.channel_active * 0.99;
                         let ch_water_att = 1.0 - 0.42 * s.channel_active;
+                        let side_edge_asym_abs = s.side_edge_asym.abs();
+                        let has_side_edge_asym = side_edge_asym_abs > 0.01;
+                        let side_edge_asym_pos = s.side_edge_asym >= 0.0;
+                        let rim_calm_mul = if s.backrun_rim_s > 0.01 {
+                            1.0 - 0.72 * s.backrun_rim_s
+                        } else {
+                            1.0
+                        };
+                        let has_backrun_rim = s.backrun_rim_s > 0.01 && !sym_wash;
+                        let rim_band = (s.backrun_rim_band * 1.85).clamp(0.06, 0.42);
+                        let inv_rim_span = 1.0 / (rim_band + 0.04).max(1e-4);
+                        let rim_boost_gain = s.backrun_rim_s * 1.15;
                         let wet_t_scale = ((s.water_load - 0.30) * (1.0 / 0.55)).clamp(0.0, 1.0)
                             * (1.0 - 0.82 * s.channel_active);
 
@@ -1524,11 +1551,28 @@ fn rasterize_stamps_band(
                                     let tip_damp = (1.0 - 0.45 * s.effective_crisp_tip * tip_zone)
                                         * (1.0 - 0.62 * torsion_asym.max(0.0)
                                             + 0.85 * (-torsion_asym).max(0.0));
+                                    let asym_noise_mul = if has_side_edge_asym {
+                                        let bone_t = if side_edge_asym_pos {
+                                            side_t
+                                        } else {
+                                            1.0 - side_t
+                                        };
+                                        let ht = ((bone_t - 0.18) * (1.0 / 0.37)).clamp(0.0, 1.0);
+                                        let hs = ht * ht * (3.0 - 2.0 * ht);
+                                        let st = ((bone_t - 0.48) * (1.0 / 0.44)).clamp(0.0, 1.0);
+                                        let ss = st * st * (3.0 - 2.0 * st);
+                                        (1.0 - 0.92 * side_edge_asym_abs * (1.0 - hs))
+                                            * (1.0 + 0.85 * side_edge_asym_abs * ss)
+                                    } else {
+                                        1.0
+                                    };
                                     let mut ed = dist
                                         + edge_noise
                                             * s.water_edge_amp.max(0.45 * (-torsion_asym).max(0.0))
                                             * tip_damp
-                                            * s.edge_calm_scale;
+                                            * s.edge_calm_scale
+                                            * asym_noise_mul
+                                            * rim_calm_mul;
                                     if cun_ca_enabled {
                                         let lf = value_noise_2d(
                                             px as f32 * 0.11,
@@ -1723,12 +1767,41 @@ fn rasterize_stamps_band(
                                         raw_soft.clamp(0.024, 0.62)
                                     }
                                 };
-                                let soft_eff =
-                                    (base_edge_soft * (1.0 - 0.72 * dry_crisp)).max(0.024);
+                                let (soft_eff, asym_ext) = if !s.is_hairline
+                                    && !sym_wash
+                                    && has_side_edge_asym
+                                {
+                                    let bone_t = if side_edge_asym_pos {
+                                        side_t
+                                    } else {
+                                        1.0 - side_t
+                                    };
+                                    let ht = ((bone_t - 0.18) * (1.0 / 0.30)).clamp(0.0, 1.0);
+                                    let hard_side = 1.0 - ht * ht * (3.0 - 2.0 * ht);
+                                    let st = ((bone_t - 0.45) * (1.0 / 0.45)).clamp(0.0, 1.0);
+                                    let soft_side = st * st * (3.0 - 2.0 * st);
+                                    let base_dc =
+                                        (base_edge_soft * (1.0 - 0.72 * dry_crisp)).max(0.024);
+                                    let hard_target = (0.018f32).min(base_dc);
+                                    let soft_target = (base_dc * (1.0 + 3.2 * side_edge_asym_abs)
+                                        + 0.34 * side_edge_asym_abs)
+                                        .clamp(0.024, 0.78);
+                                    let blended = base_dc
+                                        + (hard_target - base_dc)
+                                            * (hard_side * side_edge_asym_abs)
+                                        + (soft_target - base_dc)
+                                            * (soft_side * side_edge_asym_abs);
+                                    (
+                                        blended.clamp(0.018, 0.78),
+                                        0.12 * soft_side * side_edge_asym_abs,
+                                    )
+                                } else {
+                                    ((base_edge_soft * (1.0 - 0.72 * dry_crisp)).max(0.024), 0.0)
+                                };
                                 let eff_limit = if s.is_hairline || sym_wash {
                                     s.edge_limit
                                 } else {
-                                    s.edge_limit + (soft_eff - 0.10).max(0.0) * 0.48
+                                    s.edge_limit + (soft_eff - 0.10).max(0.0) * 0.48 + asym_ext
                                 };
                                 let mut cov = if eff_dist <= eff_limit - soft_eff {
                                     1.0
@@ -2047,6 +2120,24 @@ fn rasterize_stamps_band(
                                         .clamp(0.02, 1.45)
                                 } else {
                                     s.tip_ink + (s.eff_belly_ink - s.tip_ink) * lateral_mix
+                                };
+                                let ink_grad = if has_backrun_rim {
+                                    let rim_inner = (eff_limit - rim_band).max(0.0);
+                                    let rim_outer = eff_limit + 0.04;
+                                    if eff_dist > rim_inner && eff_dist <= rim_outer {
+                                        let rt =
+                                            ((eff_dist - rim_inner) * inv_rim_span).clamp(0.0, 1.0);
+                                        let tail_t = ((rt - 0.82) * (1.0 / 0.18)).clamp(0.0, 1.0);
+                                        let tail_s = tail_t * tail_t * (3.0 - 2.0 * tail_t);
+                                        let rim_env =
+                                            (rt * rt * (3.0 - 2.0 * rt)) * (1.0 - 0.20 * tail_s);
+                                        (ink_grad * (1.0 + rim_boost_gain * rim_env))
+                                            .clamp(0.02, 1.85)
+                                    } else {
+                                        ink_grad
+                                    }
+                                } else {
+                                    ink_grad
                                 };
                                 let (col_r, col_g, col_b) = if let Some(root_rgb) = cfg.root_color {
                                     if color_mix <= 0.5 {
@@ -3110,10 +3201,11 @@ pub fn rasterize_stroke_buffer(
         } else {
             0.0
         };
+        let trans_w = cfg.split_transition_width.unwrap_or(0.22).clamp(0.05, 0.50);
         let channel_env = if onset_t_pre > 0.01 {
-            smoothstep(onset_t_pre * 0.85, (onset_t_pre + 0.22).min(0.98), stroke_u)
+            smoothstep(onset_t_pre, (onset_t_pre + trans_w).min(0.98), stroke_u)
         } else {
-            smoothstep(0.04, 0.24, stroke_u)
+            smoothstep(0.04, (0.04 + trans_w).min(0.98), stroke_u)
         };
         let channel_active = (eff_channel_depth * channel_env).clamp(0.0, 1.0);
         if channel_active > 0.05
@@ -3227,7 +3319,23 @@ pub fn rasterize_stroke_buffer(
                     travel_slow * 0.75,
                     cfg.seed ^ 0x6073_9B25,
                 );
-                tuft_drift[ti] = (n_pos - 0.5) * drift_amp;
+                let fan_spread = cfg.split_fan_spread.clamp(0.0, 1.0);
+                let fan_bias = if tufts > 1 && channel_active > 0.01 {
+                    let norm_i = (ti as f32 / (tufts - 1) as f32) * 2.0 - 1.0;
+                    let n_fan = value_noise_2d(
+                        ti as f32 * 3.17 + 11.4,
+                        cur_travel * 0.0085,
+                        cfg.seed ^ 0x8F1B_BCDC,
+                    );
+                    let fan_walk = (n_fan - 0.5) * 0.85;
+                    (norm_i * 0.65 + fan_walk * 0.35)
+                        * fan_spread
+                        * channel_env
+                        * (0.45 + 0.55 * splay_boost.max(stroke_u))
+                } else {
+                    0.0
+                };
+                tuft_drift[ti] = (n_pos - 0.5) * drift_amp + fan_bias;
                 let h_tuft = hash_to_unit_f32(splitmix64(
                     cfg.seed ^ ((ti as u64).wrapping_mul(0x9E37_79B9)),
                 ));
@@ -3781,6 +3889,15 @@ pub fn rasterize_stroke_buffer(
             split_drive,
             groove_depth,
             channel_active,
+            side_edge_asym: match cfg.tip_side {
+                TipSide::Right => -cfg.side_edge_asymmetry.clamp(-1.0, 1.0),
+                TipSide::BothEdges => 0.0,
+                TipSide::Left | TipSide::Auto => cfg.side_edge_asymmetry.clamp(-1.0, 1.0),
+            },
+            backrun_rim_s: cfg.backrun_rim_strength.unwrap_or(0.0).clamp(0.0, 1.0),
+            backrun_rim_band: (cfg.backrun_rim_width_px.unwrap_or(1.5).clamp(0.5, 4.0)
+                / r_base.max(2.0))
+            .clamp(0.02, 0.36),
             w_contact,
             flat_belly_smooth,
             stroke_u,

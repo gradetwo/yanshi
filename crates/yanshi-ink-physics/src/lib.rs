@@ -9,6 +9,7 @@
 
 pub mod bristle3d;
 pub mod callig_fit;
+pub mod callig_fit_ir;
 pub use bristle3d::TipSide;
 pub mod hanzi_skeleton;
 pub mod master_grammar;
@@ -111,6 +112,16 @@ pub struct InkStrokeRequest<'a> {
     pub split_cluster_variance: f32,
     /// 大笔深劈叉通道深度（0..1，`None` 时 `size>=48px && splay_boost>=0.72` 自动启用）。
     pub split_channel_depth: Option<f32>,
+    /// 大笔分叉渐进锥形过渡带宽（0.05..=0.50，`None` 默认 `0.22`）。
+    pub split_transition_width: Option<f32>,
+    /// 大笔分叉后各子毛束非平行扇形发散幅度（0.0..=1.0，默认 `0.18`）。
+    pub split_fan_spread: f32,
+    /// 独立平滑水渍锐边（backrun rim）强度（0.0..=1.0，`None` 默认沿用流体默认行为）。
+    pub backrun_rim_strength: Option<f32>,
+    /// 独立平滑水渍锐边带宽（像素，0.5..=4.0，`None` 默认 `1.5`）。
+    pub backrun_rim_width_px: Option<f32>,
+    /// 单笔两侧边缘软硬非对称度（`-1.0..=1.0`，默认 `0.0`，正负号沿用 `tip_side` 约定）。
+    pub side_edge_asymmetry: f32,
     /// V4.5 含水量物理稀释墨色强度（`0.0..=1.0`，默认 `0.72`）。
     pub water_dilutes_ink: f32,
     /// V4.5 宣纸纤维有机咬边粗糙度（`0.0..=1.5`，默认 `1.0`）。
@@ -309,6 +320,11 @@ impl Default for InkStrokeRequest<'_> {
             split_onset_t: None,
             split_cluster_variance: 0.62,
             split_channel_depth: None,
+            split_transition_width: None,
+            split_fan_spread: 0.18,
+            backrun_rim_strength: None,
+            backrun_rim_width_px: None,
+            side_edge_asymmetry: 0.0,
             water_dilutes_ink: 0.72,
             fiber_edge_roughness: 1.0,
             backrun_strength: 0.35,
@@ -586,6 +602,11 @@ pub(crate) fn rasterize_stroke_direct_buffer(
         split_onset_t: req.split_onset_t,
         split_cluster_variance: req.split_cluster_variance,
         split_channel_depth: req.split_channel_depth,
+        split_transition_width: req.split_transition_width,
+        split_fan_spread: req.split_fan_spread,
+        backrun_rim_strength: req.backrun_rim_strength,
+        backrun_rim_width_px: req.backrun_rim_width_px,
+        side_edge_asymmetry: req.side_edge_asymmetry,
         root_color: req.root_color.map(|c| {
             [
                 f32::from(c[0]) / 255.0,
@@ -902,6 +923,8 @@ impl InkPhysicsWorld {
         }
         params.pomo_core_sharpness = req.pomo_core_sharpness.clamp(0.0, 1.0);
         params.pomo_diffusion_radius_px = req.pomo_diffusion_radius_px.clamp(0.0, 32.0);
+        params.backrun_rim_strength = req.backrun_rim_strength.map(|v| v.clamp(0.0, 1.0));
+        params.backrun_rim_width_px = req.backrun_rim_width_px.map(|v| v.clamp(0.5, 4.0));
         let eff_pomo_feather = if req.pomo_feather_softness > 1e-4 {
             req.pomo_feather_softness.clamp(0.0, 1.0)
         } else if req.po_mo_wet_gate {
@@ -1014,6 +1037,11 @@ impl InkPhysicsWorld {
             split_onset_t: req.split_onset_t,
             split_cluster_variance: req.split_cluster_variance,
             split_channel_depth: req.split_channel_depth,
+            split_transition_width: req.split_transition_width,
+            split_fan_spread: req.split_fan_spread,
+            backrun_rim_strength: req.backrun_rim_strength,
+            backrun_rim_width_px: req.backrun_rim_width_px,
+            side_edge_asymmetry: req.side_edge_asymmetry,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -1191,6 +1219,8 @@ impl InkPhysicsWorld {
         }
         params.pomo_core_sharpness = req.pomo_core_sharpness.clamp(0.0, 1.0);
         params.pomo_diffusion_radius_px = req.pomo_diffusion_radius_px.clamp(0.0, 32.0);
+        params.backrun_rim_strength = req.backrun_rim_strength.map(|v| v.clamp(0.0, 1.0));
+        params.backrun_rim_width_px = req.backrun_rim_width_px.map(|v| v.clamp(0.5, 4.0));
         let eff_pomo_feather = if req.pomo_feather_softness > 1e-4 {
             req.pomo_feather_softness.clamp(0.0, 1.0)
         } else if req.po_mo_wet_gate {
@@ -1303,6 +1333,11 @@ impl InkPhysicsWorld {
             split_onset_t: req.split_onset_t,
             split_cluster_variance: req.split_cluster_variance,
             split_channel_depth: req.split_channel_depth,
+            split_transition_width: req.split_transition_width,
+            split_fan_spread: req.split_fan_spread,
+            backrun_rim_strength: req.backrun_rim_strength,
+            backrun_rim_width_px: req.backrun_rim_width_px,
+            side_edge_asymmetry: req.side_edge_asymmetry,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,

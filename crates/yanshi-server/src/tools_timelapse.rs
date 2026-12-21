@@ -1934,6 +1934,28 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .or_else(|| meta.get("split_channel_depth"))
                     .and_then(Value::as_f64)
                     .map(|v| v.clamp(0.0, 1.0) as f32),
+                split_transition_width: meta
+                    .get("split_transition_width")
+                    .and_then(Value::as_f64)
+                    .map(|v| v.clamp(0.05, 0.50) as f32),
+                split_fan_spread: meta
+                    .get("split_fan_spread")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.18)
+                    .clamp(0.0, 1.0) as f32,
+                backrun_rim_strength: meta
+                    .get("backrun_rim_strength")
+                    .and_then(Value::as_f64)
+                    .map(|v| v.clamp(0.0, 1.0) as f32),
+                backrun_rim_width_px: meta
+                    .get("backrun_rim_width_px")
+                    .and_then(Value::as_f64)
+                    .map(|v| v.clamp(0.5, 4.0) as f32),
+                side_edge_asymmetry: meta
+                    .get("side_edge_asymmetry")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+                    .clamp(-1.0, 1.0) as f32,
                 water_dilutes_ink: meta
                     .get("water_dilutes_ink")
                     .or_else(|| meta.get("water_dilutes"))

@@ -17,6 +17,10 @@ use yanshi_ink_physics::bristle3d::{
 use yanshi_ink_physics::callig_fit::{
     fit_calligraphy_plate, render_fit_comparison_sheet, FitCalligraphyConfig, FittedMaterialParams,
 };
+use yanshi_ink_physics::callig_fit_ir::{
+    apply_agent_constraints, export_plate_ir, validate_plate_ir, AgentConstraints, IrExportMeta,
+    PlateIr,
+};
 use yanshi_ink_physics::hanzi_skeleton::{plan_calligraphy_strokes, PlanCalligraphyStrokesRequest};
 use yanshi_ink_physics::tile_field::PixelRect;
 use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
@@ -34,7 +38,12 @@ struct CliArgs {
     work_size: u32,
     passes: usize,
     seed: u64,
+    validate_only_ir: Option<String>,
     out_json: Option<String>,
+    out_ir: Option<String>,
+    validate_ir: bool,
+    constraints_path: Option<String>,
+    out_residual_dir: Option<String>,
     out_compare: Option<String>,
     synthesize_text: Option<String>,
     out_synth: Option<String>,
@@ -97,7 +106,12 @@ fn parse_args() -> CliArgs {
         work_size: 128,
         passes: 3,
         seed: 2026,
+        validate_only_ir: None,
         out_json: None,
+        out_ir: None,
+        validate_ir: false,
+        constraints_path: None,
+        out_residual_dir: None,
         out_compare: None,
         synthesize_text: None,
         out_synth: None,
@@ -111,6 +125,23 @@ fn parse_args() -> CliArgs {
     };
 
     let mut i = 0;
+    if let Some(first) = args.first().map(String::as_str) {
+        match first {
+            "fit-plate" => {
+                cli.work_size = 256;
+                i = 1;
+            }
+            "fit-single" => {
+                cli.work_size = 256;
+                cli.layout = "single_char".into();
+                i = 1;
+            }
+            "validate" => {
+                i = 1;
+            }
+            _ => {}
+        }
+    }
     while i < args.len() {
         let k = args[i].as_str();
         let next = |idx: &mut usize| -> String {
@@ -131,7 +162,13 @@ fn parse_args() -> CliArgs {
             "--work-size" => cli.work_size = next(&mut i).parse().unwrap_or(128),
             "--passes" => cli.passes = next(&mut i).parse().unwrap_or(3),
             "--seed" => cli.seed = next(&mut i).parse().unwrap_or(2026),
+            "--char" => cli.text = next(&mut i),
+            "--ir" => cli.validate_only_ir = Some(next(&mut i)),
             "--out-json" => cli.out_json = Some(next(&mut i)),
+            "--out-ir" => cli.out_ir = Some(next(&mut i)),
+            "--validate-ir" => cli.validate_ir = true,
+            "--constraints" => cli.constraints_path = Some(next(&mut i)),
+            "--out-residual-dir" => cli.out_residual_dir = Some(next(&mut i)),
             "--out-compare" => cli.out_compare = Some(next(&mut i)),
             "--synthesize-text" => cli.synthesize_text = Some(next(&mut i)),
             "--out-synth" => cli.out_synth = Some(next(&mut i)),
@@ -151,13 +188,15 @@ fn parse_args() -> CliArgs {
         i += 1;
     }
 
-    if cli.text.trim().is_empty() {
-        eprintln!("错误：必须提供 --text <释文>");
-        process::exit(2);
-    }
-    if cli.image_path.is_none() && cli.synth_specimen_path.is_none() {
-        eprintln!("错误：必须提供 --image <路径> 或 --synth-specimen <路径>");
-        process::exit(2);
+    if cli.validate_only_ir.is_none() {
+        if cli.text.trim().is_empty() {
+            eprintln!("错误：必须提供 --text <释文>");
+            process::exit(2);
+        }
+        if cli.image_path.is_none() && cli.synth_specimen_path.is_none() {
+            eprintln!("错误：必须提供 --image <路径> 或 --synth-specimen <路径>");
+            process::exit(2);
+        }
     }
     cli
 }
@@ -358,6 +397,32 @@ fn synthesize_ground_truth_plate(cli: &CliArgs) -> (u32, u32, Vec<u8>, FittedMat
 
 fn main() {
     let cli = parse_args();
+    if let Some(ref ir_path) = cli.validate_only_ir {
+        let raw = fs::read_to_string(ir_path).unwrap_or_else(|e| {
+            eprintln!("读取 IR 文件失败 {ir_path}: {e}");
+            process::exit(2);
+        });
+        let ir: PlateIr = serde_json::from_str(&raw).unwrap_or_else(|e| {
+            eprintln!("解析 callig-ir/2.0 JSON 失败: {e}");
+            process::exit(2);
+        });
+        match validate_plate_ir(&ir) {
+            Ok(()) => {
+                println!(
+                    "[OK] callig-ir/2.0 校验通过: {} ({} glyphs)",
+                    ir_path,
+                    ir.glyphs.len()
+                );
+                process::exit(0);
+            }
+            Err(errs) => {
+                for e in &errs {
+                    eprintln!("[IR ERROR] {e}");
+                }
+                process::exit(3);
+            }
+        }
+    }
 
     let (w, h, rgba, ground_truth) = if let Some(ref synth_path) = cli.synth_specimen_path {
         let (w, h, rgba, gt) = synthesize_ground_truth_plate(&cli);
@@ -393,7 +458,30 @@ fn main() {
         seed: cli.seed,
     };
 
-    let res = fit_calligraphy_plate(&rgba, w, h, &cli.text, &cfg);
+    let mut res = fit_calligraphy_plate(&rgba, w, h, &cli.text, &cfg);
+    if let Some(ref cpath) = cli.constraints_path {
+        let raw = fs::read_to_string(cpath).unwrap_or_else(|e| {
+            eprintln!("读取约束文件失败 {cpath}: {e}");
+            process::exit(2);
+        });
+        let constraints: AgentConstraints = serde_json::from_str(&raw).unwrap_or_else(|e| {
+            eprintln!("解析 agent_constraints.json 失败: {e}");
+            process::exit(2);
+        });
+        let work_per_em = res.work_size_px.max(1) as f32 / 1000.0;
+        for ch in &mut res.characters {
+            if constraints.glyph_id.is_empty() || constraints.glyph_id.contains(&ch.ch) {
+                let rep = apply_agent_constraints(&mut ch.strokes, &constraints, work_per_em);
+                println!(
+                    "[Constraints] 字[{}]: applied={} frozen={} conflicts={}",
+                    ch.ch,
+                    rep.applied_count,
+                    rep.frozen_strokes.len(),
+                    rep.constraint_conflicts.len()
+                );
+            }
+        }
+    }
 
     println!("================ Yanshi 逆向运笔拟合报告 ================");
     println!(
@@ -648,6 +736,62 @@ fn main() {
                 }
             }
             Err(e) => eprintln!("序列化 JSON 失败: {e}"),
+        }
+    }
+
+    if cli.out_ir.is_some() || cli.validate_ir || cli.out_residual_dir.is_some() {
+        let meta = IrExportMeta {
+            plate_id: cli
+                .image_path
+                .as_deref()
+                .or(cli.synth_specimen_path.as_deref())
+                .and_then(|s| Path::new(s).file_stem().and_then(|x| x.to_str()))
+                .unwrap_or("plate_0")
+                .to_string(),
+            image_path: cli
+                .image_path
+                .clone()
+                .or_else(|| cli.synth_specimen_path.clone())
+                .unwrap_or_default(),
+            image_width: w,
+            image_height: h,
+            layout_mode: cli.layout.clone(),
+            script_variant: cli.variant.clone(),
+            master_id: cli.master.clone(),
+            seed: cli.seed,
+            ..IrExportMeta::default()
+        };
+        let (ir, residuals) = export_plate_ir(&res, &meta);
+        if cli.validate_ir {
+            if let Err(errs) = validate_plate_ir(&ir) {
+                for e in &errs {
+                    eprintln!("[IR VALIDATION ERROR] {e}");
+                }
+                process::exit(3);
+            }
+            println!("[OK] callig-ir/2.0 自检通过 ({} glyphs)", ir.glyphs.len());
+        }
+        if let Some(ref ir_path) = cli.out_ir {
+            if let Ok(s) = serde_json::to_string_pretty(&ir) {
+                if let Err(e) = fs::write(ir_path, s) {
+                    eprintln!("写入 callig-ir/2.0 失败: {e}");
+                } else {
+                    println!("[Output] callig-ir/2.0 已保存: {ir_path}");
+                }
+            }
+        }
+        if let Some(ref rdir) = cli.out_residual_dir {
+            let _ = fs::create_dir_all(rdir);
+            for (idx, r) in residuals.iter().enumerate() {
+                let rpath = Path::new(rdir).join(format!("glyph_{idx}_residual.json"));
+                if let Ok(s) = serde_json::to_string_pretty(r) {
+                    let _ = fs::write(rpath, s);
+                }
+            }
+            println!(
+                "[Output] 残差热点包已保存: {rdir} ({} files)",
+                residuals.len()
+            );
         }
     }
 

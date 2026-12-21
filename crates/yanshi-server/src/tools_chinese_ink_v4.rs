@@ -1206,6 +1206,50 @@ fn execute_v4_physics_stroke_inner(
         })
         .and_then(Value::as_f64)
         .map(|v| v.clamp(0.0, 1.0) as f32);
+    let split_transition_width = args
+        .get("split_transition_width")
+        .or_else(|| {
+            args.get("wet_ink")
+                .and_then(|v| v.get("split_transition_width"))
+        })
+        .or_else(|| {
+            args.get("bristle_split")
+                .and_then(|v| v.get("transition_width"))
+        })
+        .and_then(Value::as_f64)
+        .map(|v| v.clamp(0.05, 0.50) as f32);
+    let split_fan_spread = args
+        .get("split_fan_spread")
+        .or_else(|| args.get("wet_ink").and_then(|v| v.get("split_fan_spread")))
+        .or_else(|| args.get("bristle_split").and_then(|v| v.get("fan_spread")))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.18)
+        .clamp(0.0, 1.0) as f32;
+    let backrun_rim_strength = args
+        .get("backrun_rim_strength")
+        .or_else(|| {
+            args.get("wet_ink")
+                .and_then(|v| v.get("backrun_rim_strength"))
+        })
+        .and_then(Value::as_f64)
+        .map(|v| v.clamp(0.0, 1.0) as f32);
+    let backrun_rim_width_px = args
+        .get("backrun_rim_width_px")
+        .or_else(|| {
+            args.get("wet_ink")
+                .and_then(|v| v.get("backrun_rim_width_px"))
+        })
+        .and_then(Value::as_f64)
+        .map(|v| v.clamp(0.5, 4.0) as f32);
+    let side_edge_asymmetry = args
+        .get("side_edge_asymmetry")
+        .or_else(|| {
+            args.get("wet_ink")
+                .and_then(|v| v.get("side_edge_asymmetry"))
+        })
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(-1.0, 1.0) as f32;
     let default_water_dilute = tone_dilute_opt.unwrap_or(if is_high_opacity_dark_wash {
         0.24
     } else {
@@ -1626,6 +1670,11 @@ fn execute_v4_physics_stroke_inner(
         split_onset_t,
         split_cluster_variance,
         split_channel_depth,
+        split_transition_width,
+        split_fan_spread,
+        backrun_rim_strength,
+        backrun_rim_width_px,
+        side_edge_asymmetry,
         water_dilutes_ink,
         fiber_edge_roughness,
         backrun_strength,
@@ -1874,6 +1923,14 @@ fn execute_v4_physics_stroke_inner(
             "bristle_split_channel_depth".into(),
             json!(split_channel_depth),
         );
+        m.insert(
+            "split_transition_width".into(),
+            json!(split_transition_width),
+        );
+        m.insert("split_fan_spread".into(), json!(split_fan_spread));
+        m.insert("backrun_rim_strength".into(), json!(backrun_rim_strength));
+        m.insert("backrun_rim_width_px".into(), json!(backrun_rim_width_px));
+        m.insert("side_edge_asymmetry".into(), json!(side_edge_asymmetry));
         m.insert("depletion_scale".into(), json!(depletion_scale));
         m.insert("reservoir_capacity".into(), json!(reservoir_capacity));
         if ink_floor > 0.0 {
@@ -4640,6 +4697,73 @@ pub(super) fn read_plan_rock_cun(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         obj.insert("subject".to_string(), json!(subj));
     }
     read_plan_xieyi_strokes(ctx, &forwarded)
+}
+
+/// 写意绘画局部逆向拟合工具（`fit_xieyi_region_strokes`）：
+/// 对参考图给定语义 ROI 提取保角长笔骨架、法向隔离变宽、边缘软硬非对称度与分叉参数。
+pub(super) fn read_fit_xieyi_region_strokes(
+    _ctx: &mut ToolContext<'_>,
+    args: &Value,
+) -> Result<Value> {
+    use yanshi_ink_physics::xieyi_planner::{fit_xieyi_region_strokes, FitXieyiRegionRequest};
+
+    let ref_path = args
+        .get("reference_image")
+        .or_else(|| args.get("reference_image_path"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            YanshiError::new(
+                ErrorCode::InvalidArgument,
+                ErrorContext::detail("fit_xieyi_region_strokes 缺少 reference_image"),
+            )
+        })?;
+    let (img_w, img_h, ref_rgba) = decode_reference_image_rgba(ref_path)?;
+    let roi_bbox = if let Some(r) = parse_rect4(args.get("roi_bbox")) {
+        [
+            r[0].max(0.0).round() as u32,
+            r[1].max(0.0).round() as u32,
+            r[2].max(0.0).round() as u32,
+            r[3].max(0.0).round() as u32,
+        ]
+    } else {
+        [0, 0, img_w, img_h]
+    };
+    let req = FitXieyiRegionRequest {
+        roi_bbox,
+        stroke_budget: args
+            .get("stroke_budget")
+            .and_then(Value::as_u64)
+            .unwrap_or(6) as usize,
+        preserve_corners: args
+            .get("preserve_corners")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        min_stroke_length_px: args
+            .get("min_stroke_length_px")
+            .and_then(Value::as_f64)
+            .unwrap_or(12.0) as f32,
+        ink_threshold: args
+            .get("ink_threshold")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.18) as f32,
+        layer_id: args
+            .get("layer_id")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+    };
+    let result = fit_xieyi_region_strokes(&ref_rgba, img_w, img_h, &req);
+    Ok(json!({
+        "ok": true,
+        "reference_image": ref_path,
+        "image_size": [img_w, img_h],
+        "roi_bbox": result.roi_bbox,
+        "stroke_budget": result.stroke_budget,
+        "preserve_corners": result.preserve_corners,
+        "paper_luma": result.paper_luma,
+        "residual_coverage": result.residual_coverage,
+        "stroke_count": result.strokes.len(),
+        "strokes": result.strokes,
+    }))
 }
 
 /// 统一解码 PNG / JPEG 参考图到 RGBA8（优先使用内置 `yanshi_render::png::decode_png`，回退 `image` JPEG 解码）。

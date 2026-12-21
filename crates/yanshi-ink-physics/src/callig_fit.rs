@@ -70,6 +70,83 @@ pub struct CharCropBox {
     pub row: usize,
 }
 
+/// 原图裁切框到等比居中工作画布的仿射映射（`callig-ir/2.0` 保比例几何基石）。
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct SourceToWorkAffine {
+    pub crop_x: f32,
+    pub crop_y: f32,
+    pub crop_w: f32,
+    pub crop_h: f32,
+    pub scale: f32,
+    pub pad_x: f32,
+    pub pad_y: f32,
+    pub scaled_w: f32,
+    pub scaled_h: f32,
+    pub work_size: u32,
+    pub aspect_source: f32,
+}
+
+impl Default for SourceToWorkAffine {
+    fn default() -> Self {
+        Self {
+            crop_x: 0.0,
+            crop_y: 0.0,
+            crop_w: 128.0,
+            crop_h: 128.0,
+            scale: 1.0,
+            pad_x: 0.0,
+            pad_y: 0.0,
+            scaled_w: 128.0,
+            scaled_h: 128.0,
+            work_size: 128,
+            aspect_source: 1.0,
+        }
+    }
+}
+
+impl SourceToWorkAffine {
+    pub fn from_crop(crop: CharCropBox, work_size: u32) -> Self {
+        let cw = (crop.w.max(1)) as f32;
+        let ch = (crop.h.max(1)) as f32;
+        let ws = work_size.max(1) as f32;
+        let scale = ws / cw.max(ch);
+        let scaled_w = (cw * scale).clamp(1.0, ws);
+        let scaled_h = (ch * scale).clamp(1.0, ws);
+        let pad_x = (ws - scaled_w) * 0.5;
+        let pad_y = (ws - scaled_h) * 0.5;
+        Self {
+            crop_x: crop.x as f32,
+            crop_y: crop.y as f32,
+            crop_w: cw,
+            crop_h: ch,
+            scale,
+            pad_x,
+            pad_y,
+            scaled_w,
+            scaled_h,
+            work_size,
+            aspect_source: cw / ch,
+        }
+    }
+
+    #[inline]
+    pub fn source_to_work(&self, sx: f32, sy: f32) -> (f32, f32) {
+        (
+            (sx - self.crop_x) * self.scale + self.pad_x,
+            (sy - self.crop_y) * self.scale + self.pad_y,
+        )
+    }
+
+    #[inline]
+    pub fn work_to_source(&self, wx: f32, wy: f32) -> (f32, f32) {
+        let inv_s = 1.0 / self.scale.max(1e-6);
+        (
+            (wx - self.pad_x) * inv_s + self.crop_x,
+            (wy - self.pad_y) * inv_s + self.crop_y,
+        )
+    }
+}
+
 /// 预处理后的连续墨韵图像（去纸底、局部光照归一化、去朱砂印章）。
 #[derive(Clone, Debug)]
 pub struct PreprocessedPlate {
@@ -142,6 +219,8 @@ pub struct FittedCharResult {
     /// 拓扑先验来源：`"skeleton_prior"`（标准汉字骨架）或 `"ink_medial_axis"`（墨迹中轴细化追踪，用于狂草/异体）
     pub topology_source: String,
     pub crop_box: CharCropBox,
+    #[serde(default)]
+    pub source_to_work: SourceToWorkAffine,
     pub target_stats: InkImageStats,
     pub warm_start_metrics: FitLossMetrics,
     pub post_material_metrics: FitLossMetrics,
@@ -1568,33 +1647,100 @@ fn denoise_char_ink(ink: &mut [f32], rgba: &mut [u8], size: usize, is_rubbing: b
     }
 }
 
-/// 将原图裁切框双线性缩放到工作分辨率（`work_size × work_size`），返回去噪后的连续墨韵图与干净 RGBA。
-fn crop_and_resample_ink(
+/// 将原图裁切框**等比保形**双线性缩放到居中工作画布（`work_size × work_size`），
+/// 四周留白以该裁切框的局部纸白均值填充，返回连续墨韵图、干净 RGBA 与精确 `SourceToWorkAffine`。
+pub fn crop_and_resample_ink_aspect_preserving(
     plate: &PreprocessedPlate,
     crop: CharCropBox,
     work_size: u32,
-) -> (Vec<f32>, Vec<u8>) {
-    let ws = work_size as usize;
-    let pw = plate.width as usize;
-    let ph = plate.height as usize;
-    let mut ink = vec![0.0f32; ws * ws];
+) -> (Vec<f32>, Vec<u8>, SourceToWorkAffine) {
+    let ws = work_size.max(1) as usize;
+    let pw = plate.width.max(1) as usize;
+    let ph = plate.height.max(1) as usize;
+    let affine = SourceToWorkAffine::from_crop(crop, work_size.max(1));
+
+    // 估计裁切框边缘局部纸白均值（ink 域下的最小底噪）
+    let cx0 = (crop.x as usize).min(pw - 1);
+    let cy0 = (crop.y as usize).min(ph - 1);
+    let cx1 = (crop.x as usize + crop.w.max(1) as usize).min(pw);
+    let cy1 = (crop.y as usize + crop.h.max(1) as usize).min(ph);
+    let mut border_sum = 0.0f32;
+    let mut border_cnt = 0usize;
+    for bx in cx0..cx1 {
+        let top_v = plate.ink_map[cy0 * pw + bx];
+        let bot_v = plate.ink_map[(cy1.saturating_sub(1)) * pw + bx];
+        if top_v < 0.20 {
+            border_sum += top_v;
+            border_cnt += 1;
+        }
+        if bot_v < 0.20 {
+            border_sum += bot_v;
+            border_cnt += 1;
+        }
+    }
+    for by in cy0..cy1 {
+        let l_v = plate.ink_map[by * pw + cx0];
+        let r_v = plate.ink_map[by * pw + cx1.saturating_sub(1)];
+        if l_v < 0.20 {
+            border_sum += l_v;
+            border_cnt += 1;
+        }
+        if r_v < 0.20 {
+            border_sum += r_v;
+            border_cnt += 1;
+        }
+    }
+    let pad_ink = if border_cnt > 0 {
+        (border_sum / border_cnt as f32).clamp(0.0, 0.06)
+    } else {
+        0.0
+    };
+    let pad_gray = ((1.0 - pad_ink) * 244.0).clamp(0.0, 255.0) as u8;
+
+    let mut ink = vec![pad_ink; ws * ws];
     let mut rgba = vec![255u8; ws * ws * 4];
-    for wy in 0..ws {
-        let sy = crop.y as f32 + ((wy as f32 + 0.5) / ws as f32) * crop.h as f32 - 0.5;
-        let y0 = (sy.floor() as isize).clamp(0, ph as isize - 1) as usize;
+    for px in rgba.chunks_exact_mut(4) {
+        px[0] = pad_gray;
+        px[1] = pad_gray;
+        px[2] = pad_gray;
+        px[3] = 255;
+    }
+
+    let inv_scale = 1.0 / affine.scale.max(1e-6);
+    let wy_start = (libm::floorf(affine.pad_y) as isize).clamp(0, ws as isize) as usize;
+    let wy_end =
+        (libm::ceilf(affine.pad_y + affine.scaled_h) as isize).clamp(0, ws as isize) as usize;
+    let wx_start = (libm::floorf(affine.pad_x) as isize).clamp(0, ws as isize) as usize;
+    let wx_end =
+        (libm::ceilf(affine.pad_x + affine.scaled_w) as isize).clamp(0, ws as isize) as usize;
+
+    for wy in wy_start..wy_end {
+        let local_y = (wy as f32 + 0.5 - affine.pad_y) * inv_scale;
+        if local_y < 0.0 || local_y > affine.crop_h {
+            continue;
+        }
+        let sy = affine.crop_y + local_y - 0.5;
+        let y0 = (libm::floorf(sy) as isize).clamp(0, ph as isize - 1) as usize;
         let y1 = (y0 + 1).min(ph - 1);
         let fy = (sy - y0 as f32).clamp(0.0, 1.0);
-        for wx in 0..ws {
-            let sx = crop.x as f32 + ((wx as f32 + 0.5) / ws as f32) * crop.w as f32 - 0.5;
-            let x0 = (sx.floor() as isize).clamp(0, pw as isize - 1) as usize;
+        let row0 = y0 * pw;
+        let row1 = y1 * pw;
+        let dst_row = wy * ws;
+        for wx in wx_start..wx_end {
+            let local_x = (wx as f32 + 0.5 - affine.pad_x) * inv_scale;
+            if local_x < 0.0 || local_x > affine.crop_w {
+                continue;
+            }
+            let sx = affine.crop_x + local_x - 0.5;
+            let x0 = (libm::floorf(sx) as isize).clamp(0, pw as isize - 1) as usize;
             let x1 = (x0 + 1).min(pw - 1);
             let fx = (sx - x0 as f32).clamp(0.0, 1.0);
-            let v00 = plate.ink_map[y0 * pw + x0];
-            let v10 = plate.ink_map[y0 * pw + x1];
-            let v01 = plate.ink_map[y1 * pw + x0];
-            let v11 = plate.ink_map[y1 * pw + x1];
+            let v00 = plate.ink_map[row0 + x0];
+            let v10 = plate.ink_map[row0 + x1];
+            let v01 = plate.ink_map[row1 + x0];
+            let v11 = plate.ink_map[row1 + x1];
             let v = (v00 * (1.0 - fx) + v10 * fx) * (1.0 - fy) + (v01 * (1.0 - fx) + v11 * fx) * fy;
-            let idx = wy * ws + wx;
+            let idx = dst_row + wx;
             ink[idx] = v;
             let g = ((1.0 - v) * 244.0).clamp(0.0, 255.0) as u8;
             let o = idx * 4;
@@ -1605,6 +1751,15 @@ fn crop_and_resample_ink(
         }
     }
     denoise_char_ink(&mut ink, &mut rgba, ws, plate.is_rubbing_inverted);
+    (ink, rgba, affine)
+}
+
+fn crop_and_resample_ink(
+    plate: &PreprocessedPlate,
+    crop: CharCropBox,
+    work_size: u32,
+) -> (Vec<f32>, Vec<u8>) {
+    let (ink, rgba, _) = crop_and_resample_ink_aspect_preserving(plate, crop, work_size);
     (ink, rgba)
 }
 
@@ -7119,7 +7274,7 @@ pub fn fit_calligraphy_plate(
     cfg: &FitCalligraphyConfig,
 ) -> FitPlateResult {
     let t0 = std::time::Instant::now();
-    let work_size = cfg.work_size_px.clamp(64, 256);
+    let work_size = cfg.work_size_px.clamp(64, 512);
     let ws = work_size as usize;
     let chars: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
 
@@ -8135,6 +8290,7 @@ pub fn fit_calligraphy_plate(
             ch: wc.ch.to_string(),
             topology_source: wc.topology_source.clone(),
             crop_box: wc.crop,
+            source_to_work: SourceToWorkAffine::from_crop(wc.crop, work_size),
             target_stats: wc.stats,
             warm_start_metrics: warm_metrics,
             post_material_metrics,
@@ -9874,6 +10030,7 @@ mod broken_bridge_tests {
                 col: 0,
                 row: 0,
             },
+            source_to_work: SourceToWorkAffine::default(),
             target_stats: InkImageStats {
                 coverage_ratio: 0.25,
                 mean_ink: 0.65,
@@ -10072,6 +10229,7 @@ mod broken_bridge_tests {
                 col: 0,
                 row: 0,
             },
+            source_to_work: SourceToWorkAffine::default(),
             target_stats: InkImageStats {
                 coverage_ratio: 0.22,
                 mean_ink: 0.65,
