@@ -1144,7 +1144,7 @@ fn plan_shrimp(
                 "wet_ink": { "water": 0.48, "evolve_steps": 1 },
                 "points": [
                     pt(tx0 + body_w * 0.18, ty0 + body_w * 0.10, 0.80),
-                    pt(tx0 + body_w * 0.18 + fan_len * ang.cos(), ty0 + body_w * 0.10 + fan_len * ang.sin(), 0.22)
+                    pt(tx0 + body_w * 0.18 + fan_len * libm::cosf(ang), ty0 + body_w * 0.10 + fan_len * libm::sinf(ang), 0.22)
                 ]
             }),
         );

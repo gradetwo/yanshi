@@ -288,6 +288,7 @@ pub fn rasterize_wash_patch_buffer(
     let inv_interior_span = 1.0 / (edge_band - 8.0).max(1.0);
     let inv_edge_soft = 1.0 / (edge_soft * 1.28);
     let inv_water_span = 1.0 / (water_shoulder + edge_soft * 0.55);
+    let zero_edge_dark = req.edge_darkening.is_some_and(|e| e <= 0.01);
     let inv_edge_band = 1.0 / edge_band;
 
     let process_row = |rel_y: usize,
@@ -475,7 +476,7 @@ pub fn rasterize_wash_patch_buffer(
                 } else {
                     let wt = ((eff_d + edge_soft * 0.55) * inv_water_span).clamp(0.0, 1.0);
                     let w_smooth = wt * wt * (3.0 - 2.0 * wt);
-                    if req.edge_darkening.is_some_and(|e| e <= 0.01) {
+                    if zero_edge_dark {
                         w_smooth.max(c * 0.44).min(c)
                     } else {
                         w_smooth.min(c)

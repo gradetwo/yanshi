@@ -1936,6 +1936,7 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .map(|v| v.clamp(0.0, 1.0) as f32),
                 water_dilutes_ink: meta
                     .get("water_dilutes_ink")
+                    .or_else(|| meta.get("water_dilutes"))
                     .and_then(Value::as_f64)
                     .unwrap_or(0.72) as f32,
                 fiber_edge_roughness: meta

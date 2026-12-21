@@ -2093,25 +2093,54 @@ pub fn solve_character_visual_balance(
                             | StructureKind::SurroundLeft
                             | StructureKind::SurroundLowerLeft
                     );
+                    // 若双侧封闭且内芯宽/高已超可用内腔，先温和缩进再施加方向性推离，避免双侧推力相互抵消
+                    let mut fit_sx = 1.0f32;
+                    let mut fit_sy = 1.0f32;
+                    let core_w = (c_max_x - c_min_x).max(1e-4);
+                    let core_h = (c_max_y - c_min_y).max(1e-4);
+                    if enclose_left && enclose_right {
+                        let avail_w = (f_max_x - f_min_x - 2.0 * min_gap).max(0.08);
+                        if core_w > avail_w {
+                            fit_sx = (avail_w / core_w).clamp(0.84, 1.0);
+                        }
+                    }
+                    if enclose_top && enclose_bottom {
+                        let avail_h = (f_max_y - f_min_y - 2.0 * min_gap).max(0.08);
+                        if core_h > avail_h {
+                            fit_sy = (avail_h / core_h).clamp(0.84, 1.0);
+                        }
+                    }
+                    let c_mid_x = 0.5 * (c_min_x + c_max_x);
+                    let c_mid_y = 0.5 * (c_min_y + c_max_y);
+                    let eff_min_x = c_mid_x + (c_min_x - c_mid_x) * fit_sx;
+                    let eff_max_x = c_mid_x + (c_max_x - c_mid_x) * fit_sx;
+                    let eff_min_y = c_mid_y + (c_min_y - c_mid_y) * fit_sy;
+                    let eff_max_y = c_mid_y + (c_max_y - c_mid_y) * fit_sy;
                     let max_nudge = 0.055f32;
-                    if enclose_left && c_min_x < f_min_x + min_gap {
-                        shift_x += ((f_min_x + min_gap) - c_min_x).min(max_nudge);
+                    if enclose_left && eff_min_x < f_min_x + min_gap {
+                        shift_x += ((f_min_x + min_gap) - eff_min_x).min(max_nudge);
                     }
-                    if enclose_right && c_max_x > f_max_x - min_gap {
-                        shift_x -= (c_max_x - (f_max_x - min_gap)).min(max_nudge);
+                    if enclose_right && eff_max_x > f_max_x - min_gap {
+                        shift_x -= (eff_max_x - (f_max_x - min_gap)).min(max_nudge);
                     }
-                    if enclose_top && c_min_y < f_min_y + min_gap {
-                        shift_y += ((f_min_y + min_gap) - c_min_y).min(max_nudge);
+                    if enclose_top && eff_min_y < f_min_y + min_gap {
+                        shift_y += ((f_min_y + min_gap) - eff_min_y).min(max_nudge);
                     }
-                    if enclose_bottom && c_max_y > f_max_y - min_gap {
-                        shift_y -= (c_max_y - (f_max_y - min_gap)).min(max_nudge);
+                    if enclose_bottom && eff_max_y > f_max_y - min_gap {
+                        shift_y -= (eff_max_y - (f_max_y - min_gap)).min(max_nudge);
                     }
-                    if shift_x.abs() > 1e-4 || shift_y.abs() > 1e-4 {
+                    if (fit_sx - 1.0).abs() > 1e-4
+                        || (fit_sy - 1.0).abs() > 1e-4
+                        || shift_x.abs() > 1e-4
+                        || shift_y.abs() > 1e-4
+                    {
                         for (si, st) in strokes.iter_mut().enumerate() {
                             if comp_slots.get(si).copied().unwrap_or(255) == 1 {
                                 for p in st.iter_mut() {
-                                    p[0] = (p[0] + shift_x).clamp(0.04, 0.96);
-                                    p[1] = (p[1] + shift_y).clamp(0.04, 0.96);
+                                    p[0] = (c_mid_x + (p[0] - c_mid_x) * fit_sx + shift_x)
+                                        .clamp(0.04, 0.96);
+                                    p[1] = (c_mid_y + (p[1] - c_mid_y) * fit_sy + shift_y)
+                                        .clamp(0.04, 0.96);
                                 }
                             }
                         }

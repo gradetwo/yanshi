@@ -2735,20 +2735,18 @@ struct RadicalStrokeOverride {
 /// 返回每条笔画可选的起收笔势与相对笔宽覆写。
 /// 判断书体是否属于行/草书系（需禁用跨结构偏旁迁移并收紧几何误差门禁）。
 pub(crate) fn is_running_or_cursive_script(script: &str) -> bool {
-    let s = script.trim().to_ascii_lowercase();
-    matches!(
-        s.as_str(),
-        "xing"
-            | "xingshu"
-            | "xingkai"
-            | "xingcao"
-            | "cao"
-            | "caoshu"
-            | "kuangcao"
-            | "running"
-            | "cursive"
-    ) || s.contains("行")
-        || s.contains("草")
+    let s = script.trim();
+    s.eq_ignore_ascii_case("xing")
+        || s.eq_ignore_ascii_case("xingshu")
+        || s.eq_ignore_ascii_case("xingkai")
+        || s.eq_ignore_ascii_case("xingcao")
+        || s.eq_ignore_ascii_case("cao")
+        || s.eq_ignore_ascii_case("caoshu")
+        || s.eq_ignore_ascii_case("kuangcao")
+        || s.eq_ignore_ascii_case("running")
+        || s.eq_ignore_ascii_case("cursive")
+        || s.contains('行')
+        || s.contains('草')
 }
 
 fn apply_harvested_radicals(
@@ -2764,6 +2762,7 @@ fn apply_harvested_radicals(
     if prototypes.is_empty() || morphed.len() < 2 {
         return style_overrides;
     }
+    let running_or_cursive = is_running_or_cursive_script(script);
 
     for slot in 0u8..3u8 {
         let slot_indices: Vec<usize> = (0..morphed.len())
@@ -2799,8 +2798,7 @@ fn apply_harvested_radicals(
             })
             .collect();
 
-        let running_or_cursive = is_running_or_cursive_script(script);
-        let geom_topology_matches = |proto_strokes: &[Vec<[f32; 2]>], exact_kinds: bool| -> bool {
+        let geom_topology_matches = |proto_strokes: &[Vec<[f32; 2]>]| -> bool {
             let mut sum_d = 0.0f32;
             let mut max_d = 0.0f32;
             let mut cnt = 0usize;
@@ -2833,11 +2831,7 @@ fn apply_harvested_radicals(
                     }
                 }
             }
-            // 按书体分级的几何误差门禁（墨骨实测校准）：
-            // 行草书严格 <= 0.22 (max <= 0.32)，正书（楷/隶/篆）精确笔顺 <= 0.34 (max <= 0.42)；
-            // 同族模糊匹配维持 <= 0.22 (max <= 0.36)，防止「子」劫持「马」。
-            // 行草书更严格 <= 0.19 (max <= 0.28)，正书维持 <= 0.22 (max <= 0.36) 以严防同笔顺异构部件误配（如「子」劫持「马」）
-            let _ = exact_kinds;
+            // 分书体几何误差门禁：行草严格 <= 0.19 (max <= 0.28)，正书 <= 0.22 (max <= 0.36) 严防同笔顺异构误配（如「子」劫持「马」）
             let (mean_limit, max_limit) = if running_or_cursive {
                 (0.19f32, 0.28f32)
             } else {
@@ -2865,7 +2859,7 @@ fn apply_harvested_radicals(
                 if running_or_cursive && !same_struct {
                     return None;
                 }
-                if !geom_topology_matches(&p.strokes_norm, exact) {
+                if !geom_topology_matches(&p.strokes_norm) {
                     return None;
                 }
                 let tier = if exact && same_struct {
@@ -4863,6 +4857,17 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                 (d.stroke_metrics.heng_weight * (1.0 + u1 * 0.07)).clamp(0.70, 1.38);
             d.stroke_metrics.shu_weight =
                 (d.stroke_metrics.shu_weight * (1.0 - u1 * 0.06)).clamp(0.75, 1.42);
+            if taming_val > 1e-4 {
+                let tf = 0.55 * taming_val;
+                d.temperament.axis_slant_deg *= 1.0 - tf;
+                d.temperament.center_of_gravity_y =
+                    d.temperament.center_of_gravity_y * (1.0 - tf) + 0.50 * tf;
+                let wf = 0.38 * taming_val;
+                d.stroke_metrics.heng_weight =
+                    (d.stroke_metrics.heng_weight * (1.0 - wf) + 1.0 * wf).clamp(0.62, 1.32);
+                d.stroke_metrics.shu_weight =
+                    (d.stroke_metrics.shu_weight * (1.0 - wf) + 1.0 * wf).clamp(0.62, 1.32);
+            }
             std::borrow::Cow::Owned(d)
         };
 

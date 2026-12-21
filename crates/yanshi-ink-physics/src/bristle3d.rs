@@ -1163,6 +1163,9 @@ struct FullStamp {
     tuft_drift: [f32; 8],
     tuft_widths: [f32; 8],
     tuft_edges: [f32; 9],
+    tuft_inv_spans: [f32; 8],
+    edge_calm_scale: f32,
+    fray_size_scale: f32,
     split_drive: f32,
     groove_depth: f32,
     channel_active: f32,
@@ -1301,6 +1304,16 @@ fn rasterize_stamps_band(
                         let is_calligraphy_mode = ctx.is_calligraphy_mode;
                         let side_grad = s.side_grad;
                         let can_skip = s.can_skip_saturated && !band_has_barrier;
+                        let eff_tw_mul = 1.0 - 0.42 * s.split_drive - 0.28 * s.channel_active;
+                        let groove_soft = 0.12 - 0.03 * s.channel_active;
+                        let ch_floor = 0.22 * (1.0 - s.channel_active);
+                        let ch_lo = (0.20 + 0.26 * s.channel_active).clamp(0.20, 0.48);
+                        let ch_hi = (ch_lo + 0.22).min(0.92);
+                        let ch_inv_span = 1.0 / (ch_hi - ch_lo).max(1e-6);
+                        let ch_groove_floor = s.channel_active * 0.99;
+                        let ch_water_att = 1.0 - 0.42 * s.channel_active;
+                        let wet_t_scale = ((s.water_load - 0.30) * (1.0 / 0.55)).clamp(0.0, 1.0)
+                            * (1.0 - 0.82 * s.channel_active);
 
                         for py in y_lo..y_hi {
                             let dy = py as f32 + 0.5 - s.cy;
@@ -1508,23 +1521,6 @@ fn rasterize_stamps_band(
                                         (h, v)
                                     };
                                     let mut edge_noise = (ph - 0.5) * 0.18 + (mv - 0.5) * 0.14;
-                                    // 大笔宽（size > 48px）边缘纸纹与画布物理像素尺度绑定，避免在归一化 dist 空间被放大为粗颗粒喷砂
-                                    let size_edge_scale = if s.r_base > 24.0 {
-                                        (24.0 / s.r_base).powf(0.65).clamp(0.28, 1.0)
-                                    } else {
-                                        1.0
-                                    };
-                                    let wet_belly_calm = if !cun_ca_enabled
-                                        && !s.is_dry_zone
-                                        && s.splay_boost < 0.20
-                                        && s.r_base > 24.0
-                                    {
-                                        1.0 - 0.48
-                                            * smoothstep(0.50, 0.72, s.water_load)
-                                            * smoothstep(24.0, 44.0, s.r_base)
-                                    } else {
-                                        1.0
-                                    };
                                     let tip_damp = (1.0 - 0.45 * s.effective_crisp_tip * tip_zone)
                                         * (1.0 - 0.62 * torsion_asym.max(0.0)
                                             + 0.85 * (-torsion_asym).max(0.0));
@@ -1532,8 +1528,7 @@ fn rasterize_stamps_band(
                                         + edge_noise
                                             * s.water_edge_amp.max(0.45 * (-torsion_asym).max(0.0))
                                             * tip_damp
-                                            * size_edge_scale
-                                            * wet_belly_calm;
+                                            * s.edge_calm_scale;
                                     if cun_ca_enabled {
                                         let lf = value_noise_2d(
                                             px as f32 * 0.11,
@@ -1587,17 +1582,11 @@ fn rasterize_stamps_band(
                                             let wisp_jagged = (wisp_n1 - 0.46) * 0.58
                                                 + (wisp_n2 - 0.50) * 0.44
                                                 + (ph - 0.50) * 0.36;
-                                            let fray_size_scale =
-                                                if s.r_base > 24.0 && s.splay_boost < 0.20 {
-                                                    size_edge_scale * wet_belly_calm
-                                                } else {
-                                                    1.0
-                                                };
                                             ed += wisp_jagged
                                                 * (0.32 + 0.46 * s.xieyi_fray_drive)
                                                 * outer_ring
                                                 * fray_suppress
-                                                * fray_size_scale;
+                                                * s.fray_size_scale;
                                         }
                                     }
                                     (Some(ph), ed)
@@ -1844,9 +1833,8 @@ fn rasterize_stamps_band(
                                             }
                                         }
                                         let e0 = s.tuft_edges[idx_found];
-                                        let e1 = s.tuft_edges[idx_found + 1];
-                                        let lu =
-                                            ((u_norm - e0) / (e1 - e0).max(1e-4)).clamp(0.0, 1.0);
+                                        let lu = ((u_norm - e0) * s.tuft_inv_spans[idx_found])
+                                            .clamp(0.0, 1.0);
                                         (idx_found, lu)
                                     } else {
                                         let tc = (u_norm * s.eff_tufts_f)
@@ -1864,11 +1852,8 @@ fn rasterize_stamps_band(
                                     } else {
                                         0.54
                                     };
-                                    let eff_tw = (base_tw
-                                        * (1.0 - 0.42 * s.split_drive - 0.28 * s.channel_active))
-                                        .clamp(0.12, 0.76);
+                                    let eff_tw = (base_tw * eff_tw_mul).clamp(0.12, 0.76);
                                     let local_f = ((local_u - 0.5 + drift).abs() * 2.0).min(1.0);
-                                    let groove_soft = 0.12 - 0.03 * s.channel_active;
                                     let groove_mask = smoothstep(
                                         eff_tw + groove_soft,
                                         (eff_tw - groove_soft).max(0.0),
@@ -1919,7 +1904,6 @@ fn rasterize_stamps_band(
                                             1.0
                                         };
                                     let strand = if s.channel_active > 0.05 {
-                                        let ch_floor = 0.22 * (1.0 - s.channel_active);
                                         (ch_floor + (1.0 - ch_floor) * groove_mask)
                                             * (0.76 + 0.24 * paper_cut)
                                             * strand_coh
@@ -1964,15 +1948,13 @@ fn rasterize_stamps_band(
                                     } else {
                                         s.groove_depth
                                     }
-                                    .max(s.channel_active * 0.99);
+                                    .max(ch_groove_floor);
                                     let kept =
                                         (1.0 - eff_groove_depth * (1.0 - strand)).clamp(0.0, 1.0);
                                     let cut_thresh = if s.w_contact < 4.2 { 0.24 } else { 0.36 };
                                     let sharp_kept = if s.channel_active > 0.15 {
-                                        let ch_lo =
-                                            (0.20 + 0.26 * s.channel_active).clamp(0.20, 0.48);
-                                        let ch_hi = (ch_lo + 0.22).min(0.92);
-                                        smoothstep(ch_lo, ch_hi, kept)
+                                        let kt = ((kept - ch_lo) * ch_inv_span).clamp(0.0, 1.0);
+                                        kt * kt * (3.0 - 2.0 * kt)
                                     } else if eff_groove_depth > 0.34 {
                                         if xieyi_splay_active {
                                             smoothstep(
@@ -2136,14 +2118,11 @@ fn rasterize_stamps_band(
                                     (col_r, col_g, col_b)
                                 };
                                 let water_side = s.tip_w_lo + (s.belly_w_hi - s.tip_w_lo) * side_t;
-                                let water_cov = if cov < 0.999 && s.water_load > 0.30 {
-                                    let wet_t = ((s.water_load - 0.30) / 0.55).clamp(0.0, 1.0)
-                                        * (1.0 - 0.82 * s.channel_active);
-                                    cov + (cov.sqrt() - cov) * (0.65 * wet_t)
+                                let water_cov = if cov < 0.999 && wet_t_scale > 0.0 {
+                                    cov + (cov.sqrt() - cov) * (0.65 * wet_t_scale)
                                 } else {
                                     cov
                                 };
-                                let ch_water_att = 1.0 - 0.42 * s.channel_active;
                                 let water =
                                     water_cov * s.eff_water_load * water_side * ch_water_att;
                                 if cov > band.coverage[idx] {
@@ -3225,6 +3204,7 @@ pub fn rasterize_stroke_buffer(
         let mut tuft_drift = [0.0f32; 8];
         let mut tuft_widths = [0.65f32; 8];
         let mut tuft_edges = [0.0f32; 9];
+        let mut tuft_inv_spans = [1.0f32; 8];
         let cluster_var = cfg.split_cluster_variance.clamp(0.0, 1.0);
         if tufts > 1 {
             let travel_slow = if eff_channel_depth > 0.20 {
@@ -3265,10 +3245,12 @@ pub fn rasterize_stroke_buffer(
             let mut acc = 0.0f32;
             tuft_edges[0] = 0.0;
             for ti in 0..tufts {
+                let prev = acc;
                 acc += weights[ti] * inv_w;
-                tuft_edges[ti + 1] = acc;
+                let edge_hi = if ti + 1 == tufts { 1.0 } else { acc };
+                tuft_edges[ti + 1] = edge_hi;
+                tuft_inv_spans[ti] = 1.0 / (edge_hi - prev).max(1e-4);
             }
-            tuft_edges[tufts] = 1.0;
         }
 
         let inv_lat = 1.0 / w_contact.max(0.55);
@@ -3554,14 +3536,7 @@ pub fn rasterize_stroke_buffer(
         } else {
             raw_eff_tufts as f32
         };
-        let onset_t = cfg
-            .split_onset_t
-            .unwrap_or(if cfg.profile.belly_radius_px >= 20.0 {
-                0.28
-            } else {
-                0.0
-            })
-            .clamp(0.0, 0.92);
+        let onset_t = onset_t_pre;
         let arc_split_env = if onset_t > 0.01 && !is_calligraphy_mode && !cun_ca_enabled {
             let raw_env = smoothstep(onset_t * 0.55, (onset_t + 0.40).min(0.98), stroke_u);
             let press_relief = smoothstep(0.92, 0.38, p) * 0.32 + speed_split * 0.32;
@@ -3771,6 +3746,38 @@ pub fn rasterize_stroke_buffer(
             tuft_drift,
             tuft_widths,
             tuft_edges,
+            tuft_inv_spans,
+            edge_calm_scale: {
+                let size_edge_scale = if r_base > 24.0 {
+                    libm::powf(24.0 / r_base, 0.65).clamp(0.28, 1.0)
+                } else {
+                    1.0
+                };
+                let wet_belly_calm =
+                    if !cun_ca_enabled && !is_dry_zone && splay_boost < 0.20 && r_base > 24.0 {
+                        1.0 - 0.48
+                            * smoothstep(0.50, 0.72, water_load)
+                            * smoothstep(24.0, 44.0, r_base)
+                    } else {
+                        1.0
+                    };
+                size_edge_scale * wet_belly_calm
+            },
+            fray_size_scale: {
+                if r_base > 24.0 && splay_boost < 0.20 {
+                    let size_edge_scale = libm::powf(24.0 / r_base, 0.65).clamp(0.28, 1.0);
+                    let wet_belly_calm = if !cun_ca_enabled && !is_dry_zone {
+                        1.0 - 0.48
+                            * smoothstep(0.50, 0.72, water_load)
+                            * smoothstep(24.0, 44.0, r_base)
+                    } else {
+                        1.0
+                    };
+                    size_edge_scale * wet_belly_calm
+                } else {
+                    1.0
+                }
+            },
             split_drive,
             groove_depth,
             channel_active,
