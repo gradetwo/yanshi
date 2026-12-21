@@ -19,8 +19,8 @@ use crate::callig_fit_ir::{
     MaterialIr, PlateIr, PlateStatsIr, StyleCandidateMeta, StyleEnergyBreakdown, CALLIG_IR_VERSION,
 };
 use crate::hanzi_skeleton::{
-    normalize_script_name, plan_calligraphy_strokes, resolve_master_style_dna,
-    ConnectionStyle, PlanCalligraphyStrokesRequest, PlannedStroke, PlannedStrokePoint, StrokeKind,
+    normalize_script_name, plan_calligraphy_strokes, resolve_master_style_dna, ConnectionStyle,
+    PlanCalligraphyStrokesRequest, PlannedStroke, PlannedStrokePoint, StrokeKind,
 };
 
 /// `StylePackIr` schema 版本。
@@ -415,7 +415,8 @@ pub fn aggregate_plates_to_style_pack_with_options(
                 let mut stroke_ink = 0.0f32;
                 if ks.len() >= 2 {
                     for win in ks.windows(2) {
-                        let len = libm::hypotf(win[1].x_em - win[0].x_em, win[1].y_em - win[0].y_em);
+                        let len =
+                            libm::hypotf(win[1].x_em - win[0].x_em, win[1].y_em - win[0].y_em);
                         let w0 = win[0].width_left_em + win[0].width_right_em;
                         let w1 = win[1].width_left_em + win[1].width_right_em;
                         stroke_ink += len * 0.5 * (w0 + w1);
@@ -465,7 +466,8 @@ pub fn aggregate_plates_to_style_pack_with_options(
                     let dx = pn[0] - p0[0];
                     let dy = pn[1] - p0[1];
                     let chord = libm::hypotf(dx, dy).max(1.0);
-                    acc.chord.push(((dy / dx).atan() * 180.0 / core::f32::consts::PI, w));
+                    acc.chord
+                        .push(((dy / dx).atan() * 180.0 / core::f32::consts::PI, w));
                     acc.arc.push(((len / chord).clamp(1.0, 2.5), w));
                     let ws: Vec<f32> = if !st.widths_em.is_empty() {
                         st.widths_em.clone()
@@ -474,11 +476,14 @@ pub fn aggregate_plates_to_style_pack_with_options(
                     };
                     let mean_w = (ws.iter().sum::<f32>() / ws.len() as f32).max(1.0);
                     acc.entry_w.push(((ws[0] / mean_w).clamp(0.3, 2.5), w));
-                    acc.exit_w.push(((ws[ws.len() - 1] / mean_w).clamp(0.3, 2.5), w));
+                    acc.exit_w
+                        .push(((ws[ws.len() - 1] / mean_w).clamp(0.3, 2.5), w));
                     let mut sorted = ws.clone();
                     sorted.sort_by(|a, b| a.total_cmp(b));
-                    let p10 = sorted[((sorted.len() as f32 * 0.1) as usize).min(sorted.len() - 1)].max(1.0);
-                    let p90 = sorted[((sorted.len() as f32 * 0.9) as usize).min(sorted.len() - 1)].max(1.0);
+                    let p10 = sorted[((sorted.len() as f32 * 0.1) as usize).min(sorted.len() - 1)]
+                        .max(1.0);
+                    let p90 = sorted[((sorted.len() as f32 * 0.9) as usize).min(sorted.len() - 1)]
+                        .max(1.0);
                     acc.thick_thin.push(((p10 / p90).clamp(0.1, 1.5), w));
                 }
                 for k in &st.centerline.knots {
@@ -839,7 +844,10 @@ impl Default for StyleEnergyWeights {
     }
 }
 
-fn parse_style_weights(raw: Option<&serde_json::Value>, radical_available: bool) -> StyleEnergyWeights {
+fn parse_style_weights(
+    raw: Option<&serde_json::Value>,
+    radical_available: bool,
+) -> StyleEnergyWeights {
     let mut w = StyleEnergyWeights::default();
     let mut any_explicit = false;
     if let Some(obj) = raw.and_then(|v| v.as_object()) {
@@ -988,9 +996,11 @@ fn build_planned_strokes_from_items(
             .get("width_mean_em")
             .and_then(|v| {
                 v.as_f64().or_else(|| {
-                    v.get("median")
-                        .and_then(|m| m.as_f64())
-                        .or_else(|| v.get("width_em").and_then(|m| m.get("median")).and_then(|m| m.as_f64()))
+                    v.get("median").and_then(|m| m.as_f64()).or_else(|| {
+                        v.get("width_em")
+                            .and_then(|m| m.get("median"))
+                            .and_then(|m| m.as_f64())
+                    })
                 })
             })
             .unwrap_or(24.0) as f32;
@@ -1003,8 +1013,14 @@ fn build_planned_strokes_from_items(
             .or_else(|| item.get("width_profile"))
             .map(parse_em_scalar_arr)
             .unwrap_or_default();
-        let left_arr: Vec<f32> = item.get("width_left_em").map(parse_em_scalar_arr).unwrap_or_default();
-        let right_arr: Vec<f32> = item.get("width_right_em").map(parse_em_scalar_arr).unwrap_or_default();
+        let left_arr: Vec<f32> = item
+            .get("width_left_em")
+            .map(parse_em_scalar_arr)
+            .unwrap_or_default();
+        let right_arr: Vec<f32> = item
+            .get("width_right_em")
+            .map(parse_em_scalar_arr)
+            .unwrap_or_default();
         let sample = |arr: &[f32], i: usize| -> Option<f32> {
             if arr.is_empty() {
                 None
@@ -1020,7 +1036,10 @@ fn build_planned_strokes_from_items(
                 Some(arr[i0] * (1.0 - frac) + arr[i1] * frac)
             }
         };
-        let normalized: Vec<[f32; 2]> = pts_em.iter().map(|p| [p[0] / 1000.0, p[1] / 1000.0]).collect();
+        let normalized: Vec<[f32; 2]> = pts_em
+            .iter()
+            .map(|p| [p[0] / 1000.0, p[1] / 1000.0])
+            .collect();
         let kind_str = item.get("kind").and_then(|v| v.as_str()).unwrap_or("");
         let kind = if kind_str.is_empty() {
             crate::hanzi_skeleton::classify_stroke(&normalized)
@@ -1074,7 +1093,11 @@ fn build_planned_strokes_from_items(
                     tilt_y: 0.0,
                     roll_deg: 0.0,
                     speed_px_s: 120.0,
-                    dwell_ms: if pi == 0 || pi + 1 == pts_em.len() { 12.0 } else { 0.0 },
+                    dwell_ms: if pi == 0 || pi + 1 == pts_em.len() {
+                        12.0
+                    } else {
+                        0.0
+                    },
                     time_ms: pi as f32 * 20.0,
                     width_scale: None,
                     width_left: Some(left_px.clamp(0.5, work_size * 0.2)),
@@ -1125,16 +1148,27 @@ fn strokes_from_skeleton_prior(prior: &serde_json::Value, work_size: f32) -> Vec
 
 /// Geometry fallback when no skeleton_prior strokes exist: use the highest-scoring
 /// retrieval prototype's canonical strokes carried in `retrieval.prototypes[].geometry`.
-fn strokes_from_retrieval_geometry(retrieval: &serde_json::Value, work_size: f32) -> Vec<PlannedStroke> {
+fn strokes_from_retrieval_geometry(
+    retrieval: &serde_json::Value,
+    work_size: f32,
+) -> Vec<PlannedStroke> {
     let Some(protos) = retrieval.get("prototypes").and_then(|v| v.as_array()) else {
         return Vec::new();
     };
     for proto in protos {
-        let Some(items) = proto.get("geometry").and_then(|g| g.get("strokes")).and_then(|v| v.as_array()) else {
+        let Some(items) = proto
+            .get("geometry")
+            .and_then(|g| g.get("strokes"))
+            .and_then(|v| v.as_array())
+        else {
             continue;
         };
         let slot = json_slot_id(proto.get("matched_slot"));
-        let default_slot = if slot == 255 { json_slot_id(proto.get("slot")) } else { slot };
+        let default_slot = if slot == 255 {
+            json_slot_id(proto.get("slot"))
+        } else {
+            slot
+        };
         let strokes = build_planned_strokes_from_items(items, work_size, default_slot);
         if !strokes.is_empty() {
             return strokes;
@@ -1237,7 +1271,11 @@ fn apply_style_params(
 
 /// Apply authentic-plate geometric tokens to candidate strokes:
 /// slot bbox aspect/width transfer, per-stroke chord rotation, and entry/exit width profiles.
-fn apply_geometric_style_transfer(strokes: &mut Vec<PlannedStroke>, sp: &StylePackIr, work_size: f32) {
+fn apply_geometric_style_transfer(
+    strokes: &mut Vec<PlannedStroke>,
+    sp: &StylePackIr,
+    work_size: f32,
+) {
     let span = work_size * 0.84;
     // 1) Per-stroke chord angle + width taper / thick-thin transfer.
     for st in strokes.iter_mut() {
@@ -1291,7 +1329,11 @@ fn apply_geometric_style_transfer(strokes: &mut Vec<PlannedStroke>, sp: &StylePa
             };
             let n = st.points.len();
             for (i, pt) in st.points.iter_mut().enumerate() {
-                let t = if n > 1 { i as f32 / (n - 1) as f32 } else { 0.5 };
+                let t = if n > 1 {
+                    i as f32 / (n - 1) as f32
+                } else {
+                    0.5
+                };
                 let profile = if t < 0.5 {
                     entry_mul * (1.0 - t * 2.0) + mid_mul * (t * 2.0)
                 } else {
@@ -1575,7 +1617,10 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
         .unwrap_or_else(|| (1.0 / dna.structure.aspect_ratio.max(0.5)).clamp(0.65, 1.35));
 
     let resolved_text = req.resolved_text().to_string();
-    let chars: Vec<char> = resolved_text.chars().filter(|c| !c.is_whitespace()).collect();
+    let chars: Vec<char> = resolved_text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
     let plate_id = format!(
         "style_fit_{}_{}",
         script,
@@ -1865,8 +1910,13 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
         let mut solved: Vec<(&str, Vec<PlannedStroke>, StyleEnergyBreakdown, f32, usize)> =
             Vec::with_capacity(num_cand);
         for &(init_name, mut params) in init_presets.iter().take(num_cand) {
-            let mut best_strokes =
-                apply_style_params(&base_strokes, params, ws_f, req.style_pack.as_ref(), token_priors);
+            let mut best_strokes = apply_style_params(
+                &base_strokes,
+                params,
+                ws_f,
+                req.style_pack.as_ref(),
+                token_priors,
+            );
             let mut best_e = evaluate_style_energy(
                 &base_strokes,
                 &best_strokes,
@@ -1896,8 +1946,13 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                     cand_p.width_mul = (cand_p.width_mul + dw * step_scale).clamp(0.72, 1.35);
                     cand_p.nib_angle_deg =
                         (cand_p.nib_angle_deg + da * step_scale).rem_euclid(180.0);
-                    let cand_st =
-                        apply_style_params(&base_strokes, cand_p, ws_f, req.style_pack.as_ref(), token_priors);
+                    let cand_st = apply_style_params(
+                        &base_strokes,
+                        cand_p,
+                        ws_f,
+                        req.style_pack.as_ref(),
+                        token_priors,
+                    );
                     let cand_e = evaluate_style_energy(
                         &base_strokes,
                         &cand_st,
@@ -2234,7 +2289,8 @@ mod tests {
             "seed": 7,
             "request_sha256": "deadbeef"
         }"#;
-        let req: StyleFitRequest = serde_json::from_str(mogu_json).expect("full mogu v1 request parses");
+        let req: StyleFitRequest =
+            serde_json::from_str(mogu_json).expect("full mogu v1 request parses");
         assert_eq!(req.resolved_text(), "永");
         assert_eq!(req.resolved_master().as_deref(), Some("yanti"));
         assert_eq!(req.request_sha256.as_deref(), Some("deadbeef"));
@@ -2259,7 +2315,8 @@ mod tests {
                      "centerline_mean_em": [[100, 300], [500, 300], [900, 300]]}
                 ]}
             }"#,
-        ).unwrap();
+        )
+        .unwrap();
         let out = style_fit(&req);
         assert_eq!(out.plate_ir.glyphs.len(), 1);
         assert_eq!(out.plate_ir.glyphs[0].strokes.len(), 1);
@@ -2277,8 +2334,17 @@ mod tests {
             }"#,
         ).unwrap();
         let out = style_fit(&req);
-        let e = out.plate_ir.glyphs[0].style_candidate.as_ref().unwrap().energy;
-        assert!((e.total - e.struct_e).abs() < 1e-4, "total={} struct={}", e.total, e.struct_e);
+        let e = out.plate_ir.glyphs[0]
+            .style_candidate
+            .as_ref()
+            .unwrap()
+            .energy;
+        assert!(
+            (e.total - e.struct_e).abs() < 1e-4,
+            "total={} struct={}",
+            e.total,
+            e.struct_e
+        );
     }
 
     fn style_pack_with_kind_and_slot() -> serde_json::Value {
@@ -2348,7 +2414,8 @@ mod tests {
                 "centerline_em": [[150, 300], [500, 280], [850, 300]],
                 "widths_em": [20.0, 60.0, 15.0]
             }]}
-        })).unwrap();
+        }))
+        .unwrap();
         let out = style_fit(&req);
         let st = &out.plate_ir.glyphs[0].strokes[0];
         assert_eq!(st.entry_style, "hidden_tip");
@@ -2357,7 +2424,10 @@ mod tests {
         assert!(st.widths_em.len() >= 3);
         let w_max = st.widths_em.iter().cloned().fold(0.0f32, f32::max);
         let w_min = st.widths_em.iter().cloned().fold(f32::INFINITY, f32::min);
-        assert!(w_max > w_min * 1.4, "width profile should not be uniform: {w_min}..{w_max}");
+        assert!(
+            w_max > w_min * 1.4,
+            "width profile should not be uniform: {w_min}..{w_max}"
+        );
     }
 
     #[test]
@@ -2368,7 +2438,8 @@ mod tests {
                 {"index": 1, "kind": "heng", "slot": 0, "width_mean_em": 30.0,
                  "centerline_em": [[100, 200], [500, 200], [900, 200]]}
             ]}
-        })).unwrap();
+        }))
+        .unwrap();
         let styled: StyleFitRequest = serde_json::from_value(serde_json::json!({
             "text": "永", "script": "kaishu", "num_candidates": 1, "work_size_px": 128,
             "style_pack": style_pack_with_kind_and_slot(),
@@ -2376,27 +2447,52 @@ mod tests {
                 {"index": 1, "kind": "heng", "slot": 0, "width_mean_em": 30.0,
                  "centerline_em": [[100, 200], [500, 200], [900, 200]]}
             ]}
-        })).unwrap();
+        }))
+        .unwrap();
         let _ = style_fit(&baseline);
         let _ = style_fit(&styled);
         let prior = styled.skeleton_prior.as_ref().unwrap();
         let sp = styled.style_pack.as_ref().unwrap();
         let mut base = strokes_from_skeleton_prior(prior, 128.0);
-        let before_x0 = base[0].points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
-        let before_x1 = base[0].points.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+        let before_x0 = base[0]
+            .points
+            .iter()
+            .map(|p| p.x)
+            .fold(f32::INFINITY, f32::min);
+        let before_x1 = base[0]
+            .points
+            .iter()
+            .map(|p| p.x)
+            .fold(f32::NEG_INFINITY, f32::max);
         let before_dy = (base[0].points.last().unwrap().y - base[0].points[0].y).abs();
         let before_w0 = base[0].points[0].width_left.unwrap_or(0.0);
         let before_w1 = base[0].points.last().unwrap().width_left.unwrap_or(0.0);
         apply_geometric_style_transfer(&mut base, sp, 128.0);
-        let after_x0 = base[0].points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
-        let after_x1 = base[0].points.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+        let after_x0 = base[0]
+            .points
+            .iter()
+            .map(|p| p.x)
+            .fold(f32::INFINITY, f32::min);
+        let after_x1 = base[0]
+            .points
+            .iter()
+            .map(|p| p.x)
+            .fold(f32::NEG_INFINITY, f32::max);
         let after_dy = (base[0].points.last().unwrap().y - base[0].points[0].y).abs();
-        assert!((after_x1 - after_x0) < (before_x1 - before_x0) * 0.85,
-            "slot width transfer should narrow component bbox");
-        assert!(after_dy > before_dy + 1.0, "chord angle transfer should tilt horizontal stroke");
+        assert!(
+            (after_x1 - after_x0) < (before_x1 - before_x0) * 0.85,
+            "slot width transfer should narrow component bbox"
+        );
+        assert!(
+            after_dy > before_dy + 1.0,
+            "chord angle transfer should tilt horizontal stroke"
+        );
         let after_w0 = base[0].points[0].width_left.unwrap_or(0.0);
         let after_w1 = base[0].points.last().unwrap().width_left.unwrap_or(0.0);
-        assert!(after_w0 > after_w1, "entry/exit width ratios should taper stroke: {after_w0} vs {after_w1}");
+        assert!(
+            after_w0 > after_w1,
+            "entry/exit width ratios should taper stroke: {after_w0} vs {after_w1}"
+        );
         assert!((after_w0 - before_w0).abs() > 0.01 || (after_w1 - before_w1).abs() > 0.01);
     }
 
@@ -2418,11 +2514,11 @@ mod tests {
                     }]}
                 }]
             }
-        })).unwrap();
+        }))
+        .unwrap();
         let out = style_fit(&req);
         assert_eq!(out.plate_ir.glyphs.len(), 1);
         assert_eq!(out.plate_ir.glyphs[0].strokes.len(), 1);
         assert_eq!(out.plate_ir.glyphs[0].strokes[0].component_slot, 0);
     }
-
 }

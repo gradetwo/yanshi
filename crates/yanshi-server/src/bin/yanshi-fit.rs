@@ -25,8 +25,8 @@ use yanshi_ink_physics::callig_fit::{
 };
 use yanshi_ink_physics::callig_fit_ir::{
     export_glyph_ir_and_residual, export_plate_ir, sha256_hex, validate_plate_ir, AgentConstraints,
-    CropManifest, FitTimingStats, IrExportMeta, MaterialIr, PlateIr, PlateStatsIr,
-    ResidualReport, CALLIG_IR_VERSION,
+    CropManifest, FitTimingStats, IrExportMeta, MaterialIr, PlateIr, PlateStatsIr, ResidualReport,
+    CALLIG_IR_VERSION,
 };
 use yanshi_ink_physics::callig_fit_refine::{
     crop_zoom_rgba, decode_fit_state_bytes, encode_fit_state_bytes, refine_glyph_roi,
@@ -928,7 +928,10 @@ fn apply_request_file_to_cli(cli: &mut CliArgs, req: &FitPlateRequestFile) {
         cli.constraints_path = req.constraints.clone();
     }
     if cli.weight_map_path.is_none() {
-        cli.weight_map_path = req.weight_map.clone().or_else(|| req.weight_map_path.clone());
+        cli.weight_map_path = req
+            .weight_map
+            .clone()
+            .or_else(|| req.weight_map_path.clone());
     }
 }
 
@@ -1575,15 +1578,12 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
         .map_err(|e| format!("创建残差目录失败 {}: {e}", residual_out_dir.display()))?;
     for (idx, rr) in &refine_residuals {
         let p = residual_out_dir.join(format!("glyph_{idx:03}_residual.json"));
-        let j = serde_json::to_string_pretty(rr)
-            .map_err(|e| format!("序列化残差失败: {e}"))?;
+        let j = serde_json::to_string_pretty(rr).map_err(|e| format!("序列化残差失败: {e}"))?;
         atomic_write_bytes(&p, j.as_bytes())?;
     }
 
-    let evidence_glyph_ids: Vec<String> = delta_entries
-        .iter()
-        .map(|e| e.glyph_id.clone())
-        .collect();
+    let evidence_glyph_ids: Vec<String> =
+        delta_entries.iter().map(|e| e.glyph_id.clone()).collect();
     let delta = DeltaReport {
         plate_id: state.plate_id.clone(),
         round_before,
