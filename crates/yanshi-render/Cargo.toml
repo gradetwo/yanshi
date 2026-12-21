@@ -1,5 +1,6 @@
 [package]
 name = "yanshi-render"
+publish = false
 description = "偃师 Yanshi 渲染计算内核层（D0 CPU 基线）与 CPU 合成后端"
 version.workspace = true
 edition.workspace = true

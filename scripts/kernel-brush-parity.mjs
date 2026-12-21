@@ -261,12 +261,14 @@ for (const brush of names) {
     const bottom = Math.ceil(Math.max(...ys) + half);
     return { x: left, y: top, w: right - left, h: bottom - top };
   })();
-  const covers = clientBox.x <= region.x && clientBox.y <= region.y
-    && clientBox.x + clientBox.w >= region.x + region.w
-    && clientBox.y + clientBox.h >= region.y + region.h;
+  // 服务端按散射/随机半径外扩包围盒（防瓦片裁切），区域只会比经典
+  // size/2+4 本地框大；要断的是服务端区域包住本地框，不是反过来。
+  const covers = region.x <= clientBox.x && region.y <= clientBox.y
+    && region.x + region.w >= clientBox.x + clientBox.w
+    && region.y + region.h >= clientBox.y + clientBox.h;
   if (!covers) {
     allEqual = false;
-    console.log(`      ✗ 本地框没包住服务端区域：本地 ${JSON.stringify(clientBox)} vs 服务端 ${JSON.stringify(region)}`);
+    console.log(`      ✗ 服务端区域没包住本地框：本地 ${JSON.stringify(clientBox)} vs 服务端 ${JSON.stringify(region)}`);
   }
   console.log(
     `  ${(brush + "/" + colourName).padEnd(22)} 区域 ${region.w}×${region.h}（期望 ${expected} 字节）｜` +

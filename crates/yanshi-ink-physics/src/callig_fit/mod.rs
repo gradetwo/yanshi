@@ -1564,7 +1564,8 @@ fn fit_calligraphy_plate_with_plate(
                 .crop
                 .w
                 .max(wc.crop.h)
-                .max(wc.source_to_work.crop_w.max(wc.source_to_work.crop_h) as u32) as f32;
+                .max(wc.source_to_work.crop_w.max(wc.source_to_work.crop_h) as u32)
+                as f32;
             let max_full_src = (src_span * 0.139).clamp(8.0, 26.0);
             let max_half_work = (max_full_src * 0.5 * wc.source_to_work.scale).max(1.2);
             let mut width_clamped = false;

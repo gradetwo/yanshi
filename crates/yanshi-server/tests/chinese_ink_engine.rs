@@ -7,6 +7,14 @@ use yanshi_core::Bbox;
 use yanshi_server::tools::{ToolContext, ToolRegistry};
 use yanshi_server::{DocumentSettings, Workspace};
 
+struct TempCleanup(std::path::PathBuf);
+impl Drop for TempCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 fn assets_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -3044,6 +3052,7 @@ fn v48_e2e_at1_timelapse_sync_and_at5_advance_drying() {
 
     // AT-1: export_png vs export_timelapse(live_wet_bloom=true) final frame L1 < 1.5 (when ffmpeg available)
     let tmp_dir = std::env::temp_dir().join(format!("yanshi_v48_at1_{}", std::process::id()));
+    let _cleanup_tmp_dir = TempCleanup(tmp_dir.clone());
     let _ = std::fs::create_dir_all(&tmp_dir);
     let png_path = tmp_dir.join("final.png");
     let mp4_path = tmp_dir.join("timelapse.mp4");
@@ -3274,6 +3283,7 @@ fn v49_e2e_at1_to_at5_mcp_and_timelapse() {
             .unwrap()
             .as_nanos()
     ));
+    let _cleanup_tmp_dir = TempCleanup(tmp_dir.clone());
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let png_path = tmp_dir.join("final.png");
     let mp4_path = tmp_dir.join("timelapse.mp4");
@@ -3840,6 +3850,7 @@ fn v63_atom_persistence_carryover_replay_and_timelapse_parity() {
         .is_ok_and(|o| o.status.success())
     {
         let tmp_dir = std::env::temp_dir().join("yanshi_v63_timelapse_test");
+        let _cleanup_tmp_dir = TempCleanup(tmp_dir.clone());
         let _ = std::fs::create_dir_all(&tmp_dir);
         let mp4_path = tmp_dir.join("v63.mp4");
         let tl = call_tool(
@@ -4474,6 +4485,7 @@ fn v75_avoid_existing_ink_reference_snap_airborne_timelapse_and_painting_masters
             "yanshi_v75_airborne_timelapse_{}.mp4",
             std::process::id()
         ));
+        let _cleanup_out_mp4 = TempCleanup(out_mp4.clone());
         let tl = call_tool(
             &mut ws,
             &doc_id,
@@ -4498,6 +4510,7 @@ fn v75_avoid_existing_ink_reference_snap_airborne_timelapse_and_painting_masters
 #[test]
 fn v90_import_image_path_and_reference_image_snap() {
     let tmp_root = std::env::temp_dir().join(format!("yanshi_v90_ws_{}", std::process::id()));
+    let _cleanup_tmp_root = TempCleanup(tmp_root.clone());
     let _ = std::fs::remove_dir_all(&tmp_root);
     let mut ws = Workspace::with_file_store(&tmp_root, DocumentSettings::default())
         .expect("file store workspace")
@@ -4551,6 +4564,7 @@ fn v90_import_image_path_and_reference_image_snap() {
         }
     }
     let tmp_path = std::env::temp_dir().join("yanshi_v90_ref_rubbing_test.png");
+    let _cleanup_tmp_path = TempCleanup(tmp_path.clone());
     yanshi_render::write_png_file(&tmp_path, 400, 400, &rgba).expect("save temp ref png");
     let path_str = tmp_path.to_string_lossy().to_string();
 
@@ -4594,7 +4608,9 @@ fn v90_import_image_path_and_reference_image_snap() {
 #[test]
 fn v11_reference_image_auto_box_edt_copy_low_l1() {
     let ref_path = std::env::temp_dir().join("yanshi_v11_e2e_ref.png");
+    let _cleanup_ref_path = TempCleanup(ref_path.clone());
     let copy_path = std::env::temp_dir().join("yanshi_v11_e2e_copy.png");
+    let _cleanup_copy_path = TempCleanup(copy_path.clone());
     let bg = json!({"r": 0.957, "g": 0.937, "b": 0.886, "a": 1.0});
 
     // 1. 生成参考碑帖图（永和九年）
@@ -4721,7 +4737,9 @@ fn v11_1_two_column_rubbing_auto_segment_copy_low_l1() {
     assert_eq!(r1["ok"], true, "src 2-col write failed: {r1}");
 
     let ref_path = std::env::temp_dir().join("v11_1_e2e_2col_ref.png");
+    let _cleanup_ref_path = TempCleanup(ref_path.clone());
     let copy_path = std::env::temp_dir().join("v11_1_e2e_2col_copy.png");
+    let _cleanup_copy_path = TempCleanup(copy_path.clone());
     let exp1 = call_tool(
         &mut ws,
         &doc_id,
@@ -4876,6 +4894,7 @@ fn v12_xieyi_side_gradient_cunca_and_light_pigment_glaze_e2e() {
     .unwrap();
 
     let out_path = std::env::temp_dir().join("yanshi_v12_xieyi_e2e.png");
+    let _cleanup_out_path = TempCleanup(out_path.clone());
     let exp = call_tool(
         &mut ws,
         &doc_id,
@@ -5011,6 +5030,7 @@ fn v12_2_zhuanshu_carved_seal_traditional_chars_and_scroll_e2e() {
     assert_eq!(res["ok"], true, "stamp_seal failed: {res}");
 
     let out_path = std::env::temp_dir().join("yanshi_v12_2_seal_e2e.png");
+    let _cleanup_out_path = TempCleanup(out_path.clone());
     let exp = call_tool(
         &mut ws,
         &doc_id,
@@ -5080,6 +5100,7 @@ fn v12_4_default_srgb_ink_color_and_horizontal_target_box_e2e() {
     assert_eq!(res["ok"], true, "write_calligraphy failed: {res}");
 
     let out_path = std::env::temp_dir().join("yanshi_v12_4_srgb_ink_e2e.png");
+    let _cleanup_out_path = TempCleanup(out_path.clone());
     let exp = call_tool(
         &mut ws,
         &doc_id,

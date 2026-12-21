@@ -3,7 +3,7 @@
 **这份文件是生成出来的**（`scripts/tool-examples-doc.mjs`）—— 内容取自运行中服务端的 `GET /api/tools`，
 所以它不会与实现漂移；`--check` 模式会在文档过期时失败。
 
-当前共 241 个工具带示例；**这些示例是否真能跑通，由 `scripts/tool-example-acceptance.mjs` 判定**（本文件只保证与工具目录一致）。
+当前共 248 个工具带示例；**这些示例是否真能跑通，由 `scripts/tool-example-acceptance.mjs` 判定**（本文件只保证与工具目录一致）。
 
 ## `abort_changeset`
 
@@ -56,6 +56,23 @@
 }
 ```
 
+## `advance_drying`
+
+```json
+{
+  "layer_id": "L_ink",
+  "seconds": 18
+}
+```
+
+## `analyze_ink_structure`
+
+```json
+{
+  "layer_id": "L_ink"
+}
+```
+
 ## `analyze_region`
 
 ```json
@@ -88,6 +105,30 @@
       }
     }
   ]
+}
+```
+
+## `apply_alum`
+
+```json
+{
+  "layer_id": "L_ink",
+  "points": [
+    [
+      120,
+      120
+    ],
+    [
+      220,
+      140
+    ],
+    [
+      260,
+      200
+    ]
+  ],
+  "size": 32,
+  "strength": 0.95
 }
 ```
 
@@ -248,6 +289,16 @@
 
 ```json
 {}
+```
+
+## `chinese_mount`
+
+```json
+{
+  "mode": "liding",
+  "border_color": "#EDE6D3",
+  "border_width": 60
+}
 ```
 
 ## `clear_reference`
@@ -558,6 +609,17 @@
 }
 ```
 
+## `dip_ink`
+
+```json
+{
+  "brush_slot": "default",
+  "water_load": 0.55,
+  "belly_ink": 0.3,
+  "tip_ink": 0.85
+}
+```
+
 ## `discard_stash`
 
 ```json
@@ -673,6 +735,36 @@
 
 ```json
 {}
+```
+
+## `evaluate_stroke_candidates`
+
+```json
+{
+  "reference_image_path": "ref.png",
+  "region": {
+    "x": 0,
+    "y": 0,
+    "w": 128,
+    "h": 128
+  },
+  "candidates": [
+    {
+      "brush": "maobi-jianhao",
+      "size": 16,
+      "points": [
+        [
+          20,
+          60
+        ],
+        [
+          100,
+          60
+        ]
+      ]
+    }
+  ]
+}
 ```
 
 ## `explain_tool`
@@ -792,6 +884,22 @@
 {
   "layer_id": "L1",
   "mask": {}
+}
+```
+
+## `fit_xieyi_region_strokes`
+
+```json
+{
+  "reference_image": "ref.png",
+  "roi_bbox": [
+    0,
+    0,
+    256,
+    256
+  ],
+  "stroke_budget": 6,
+  "layer_id": "L_ink"
 }
 ```
 
@@ -1147,6 +1255,35 @@
 }
 ```
 
+## `ink_wash_patch`
+
+```json
+{
+  "layer_id": "L_ink",
+  "polygon": [
+    [
+      120,
+      100
+    ],
+    [
+      320,
+      120
+    ],
+    [
+      300,
+      260
+    ],
+    [
+      110,
+      240
+    ]
+  ],
+  "wet_ink": {
+    "water": 0.68
+  }
+}
+```
+
 ## `inspect_region`
 
 ```json
@@ -1467,6 +1604,85 @@
 }
 ```
 
+## `plan_calligraphy_strokes`
+
+```json
+{
+  "text": "永和九年",
+  "script": "xingshu",
+  "master": "erwang",
+  "practice_mode": "fast_momentum",
+  "canvas_w": 1024,
+  "canvas_h": 1024,
+  "include_airborne": true
+}
+```
+
+## `plan_rock_cun`
+
+```json
+{
+  "layer_id": "L_ink",
+  "bbox": [
+    120,
+    140,
+    360,
+    260
+  ],
+  "style": "fupi",
+  "density": 1,
+  "seed": 42
+}
+```
+
+## `plan_wash_strokes`
+
+```json
+{
+  "layer_id": "L_ink",
+  "polygon": [
+    [
+      120,
+      100
+    ],
+    [
+      340,
+      120
+    ],
+    [
+      320,
+      280
+    ],
+    [
+      110,
+      260
+    ]
+  ],
+  "ink_profile": "pomoh",
+  "water_load": 0.72,
+  "seed": 42
+}
+```
+
+## `plan_xieyi_strokes`
+
+```json
+{
+  "subject": "bamboo",
+  "layer_id": "L_ink",
+  "bbox": [
+    180,
+    120,
+    640,
+    760
+  ],
+  "style": "upright",
+  "density": 1,
+  "scale": 1,
+  "seed": 1300
+}
+```
+
 ## `preview_canvas`
 
 ```json
@@ -1498,6 +1714,23 @@
 ```json
 {
   "path": "/tmp/red8.png"
+}
+```
+
+## `query_wetness_window`
+
+```json
+{
+  "layer_id": "L_ink",
+  "region": {
+    "x": 64,
+    "y": 64,
+    "w": 256,
+    "h": 256
+  },
+  "couple_layers": [
+    "L_base"
+  ]
 }
 ```
 
@@ -2159,6 +2392,19 @@
 }
 ```
 
+## `stamp_seal`
+
+```json
+{
+  "layer_id": "L1",
+  "text": "齐白石",
+  "x": 120,
+  "y": 120,
+  "size": 48,
+  "style": "zhuwen"
+}
+```
+
 ## `stroke_heatmap`
 
 ```json
@@ -2504,6 +2750,36 @@
 ```json
 {
   "path": "exports/demo.yanshi"
+}
+```
+
+## `wash_region`
+
+```json
+{
+  "layer_id": "L1",
+  "region": {
+    "x": 0,
+    "y": 0,
+    "w": 400,
+    "h": 300
+  },
+  "from_color": "huaqing",
+  "to_color": "tenghuang",
+  "cloud_reserve": true
+}
+```
+
+## `write_calligraphy`
+
+```json
+{
+  "layer_id": "L_ink",
+  "text": "永和九年",
+  "script": "xingshu",
+  "master": "wangduo",
+  "layout_mode": "vertical_rtl",
+  "auto_dip": true
 }
 ```
 

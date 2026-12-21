@@ -1,5 +1,6 @@
 [package]
 name = "yanshi-wasm"
+publish = false
 description = "偃师 Yanshi 计算内核的 WASM 绑定（浏览器端本地乐观渲染）"
 version.workspace = true
 edition.workspace = true

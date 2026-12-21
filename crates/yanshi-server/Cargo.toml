@@ -1,5 +1,6 @@
 [package]
 name = "yanshi-server"
+publish = false
 description = "偃师 Yanshi 无头服务端：文档服务、Job 协议、capability token、广播与工具层"
 version.workspace = true
 edition.workspace = true

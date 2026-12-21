@@ -16,10 +16,12 @@ function check(ok, label, detail) {
   if (!ok) failures.push(label + (detail ? "：" + detail : ""));
 }
 
+// 画布/笔宽取小：本判据断预览语义，不断性能；debug 构建下大笔触会吃满
+// 500ms wait budget 导致 preview 被预算降级，语义断言被性能噪声淹没。
 const doc = "preview-decouple-" + Date.now().toString(36);
 const created = await (await fetch(`${base}/api/documents`, {
   method: "POST", headers: { "content-type": "application/json" },
-  body: JSON.stringify({ doc_id: doc, width: 1024, height: 768 }),
+  body: JSON.stringify({ doc_id: doc, width: 512, height: 384 }),
 })).json();
 if (!created.token) {
   console.error("✗ 前置不成立：建不出 4K 文档 ⇒ " + JSON.stringify(created).slice(0, 160));
@@ -39,11 +41,11 @@ if (layer.ok !== true) {
 }
 
 const stroke = (index, extra) => {
-  const y = 300 + index * 40;
+  const y = 150 + index * 40;
   const args = {
-    layer_id: "L1", object_id: "s" + index, brush: "Clouds.myb", size: 180,
+    layer_id: "L1", object_id: "s" + index, brush: "Clouds.myb", size: 60,
     color: { r: 175, g: 148, b: 140, a: 180 }, smooth: true,
-    points: [[110, y, 0.45], [245, y + 40, 0.85], [410, y + 10, 0.9], [600, y + 60, 0.8], [790, y + 20, 0.35]],
+    points: [[55, y, 0.45], [122, y + 20, 0.85], [205, y + 5, 0.9], [300, y + 30, 0.8], [395, y + 10, 0.35]],
   };
   return Object.assign(args, extra || {});
 };

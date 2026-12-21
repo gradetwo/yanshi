@@ -9,6 +9,14 @@ use yanshi_core::Bbox;
 use yanshi_server::tools::{ToolContext, ToolRegistry};
 use yanshi_server::{DocumentSettings, Workspace};
 
+struct TempCleanup(std::path::PathBuf);
+impl Drop for TempCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 fn assets_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -415,6 +423,7 @@ fn evaluate_stroke_candidates_incremental_parity_and_speed() {
         &mut ref_rgba,
     );
     let ref_path = std::env::temp_dir().join(format!("yanshi_eval_ref_{}.jpg", std::process::id()));
+    let _cleanup_ref_path = TempCleanup(ref_path.clone());
     let rgb: Vec<u8> = ref_rgba
         .chunks_exact(4)
         .flat_map(|c| [c[0], c[1], c[2]])
@@ -453,6 +462,7 @@ fn evaluate_stroke_candidates_incremental_parity_and_speed() {
     let _ = std::fs::remove_file(&ref_path);
     // 同步验证 PNG 参考图解码路径正常（此前 image 仅启用 jpeg 特性会导致 PNG 报错）
     let png_path = std::env::temp_dir().join(format!("yanshi_eval_ref_{}.png", std::process::id()));
+    let _cleanup_png_path = TempCleanup(png_path.clone());
     let png_bytes = yanshi_render::png::encode_png(1024, 1024, &ref_rgba).unwrap();
     std::fs::write(&png_path, &png_bytes).unwrap();
     let res_png = call_tool(
@@ -657,6 +667,7 @@ fn test_engine_gaps_p0_to_p2_end_to_end() {
 
     // Gap 6b: evaluate_stroke_candidates anti-fragment-patch constraint + base_strokes refinement
     let ref_path = std::env::temp_dir().join(format!("yanshi_gap6_ref_{}.png", std::process::id()));
+    let _cleanup_ref_path = TempCleanup(ref_path.clone());
     let mut ref_rgba = vec![244u8; 256 * 256 * 4];
     for y in 118..138usize {
         for x in 48..208usize {

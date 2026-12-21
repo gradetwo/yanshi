@@ -475,8 +475,8 @@ pub fn segment_plate_characters(
             // 再把超高格按投影谷重新二分为两字（如「三+百」），避免只靠槽位惩罚在粘连处失效。
             if rows.len() == target_k && rows.len() >= 3 {
                 let col_w = (cx1 - cx0).max(4);
-                let mean_h = rows.iter().map(|&(a, b)| b - a).sum::<usize>() as f32
-                    / rows.len() as f32;
+                let mean_h =
+                    rows.iter().map(|&(a, b)| b - a).sum::<usize>() as f32 / rows.len() as f32;
                 let tiny_idx = rows
                     .iter()
                     .enumerate()
@@ -489,7 +489,9 @@ pub fn segment_plate_characters(
                     .enumerate()
                     .max_by_key(|(_, &(a, b))| b - a)
                     .map(|(i, &(a, b))| (i, b - a))
-                    .filter(|&(_, h)| (h as f32) > col_w as f32 * 1.38 && (h as f32) > mean_h * 1.25)
+                    .filter(|&(_, h)| {
+                        (h as f32) > col_w as f32 * 1.38 && (h as f32) > mean_h * 1.25
+                    })
                     .map(|(i, _)| i);
                 if let (Some(ti), Some(hi)) = (tiny_idx, tall_idx) {
                     if ti != hi {
@@ -504,7 +506,10 @@ pub fn segment_plate_characters(
                         if hi2 < rows.len() {
                             let (a, b) = rows[hi2];
                             let parts = split_column_dp(&y_proj, a, b, 2, col_w);
-                            if parts.len() == 2 && parts[0].0 <= parts[0].1 && parts[1].0 <= parts[1].1 {
+                            if parts.len() == 2
+                                && parts[0].0 <= parts[0].1
+                                && parts[1].0 <= parts[1].1
+                            {
                                 rows.splice(hi2..=hi2, parts);
                             }
                         }

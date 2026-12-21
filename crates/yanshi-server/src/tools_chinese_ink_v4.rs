@@ -2026,6 +2026,27 @@ fn execute_v4_physics_stroke_inner(
     Ok(resp)
 }
 
+/// Region argument in either `{x, y, w, h}` or `[x, y, w, h]` form.
+fn region_xywh(args: &Value) -> Option<(f64, f64, f64, f64)> {
+    let reg = args.get("region")?;
+    if let Some(a) = reg.as_array() {
+        if a.len() != 4 {
+            return None;
+        }
+        let v: Option<Vec<f64>> = a.iter().map(Value::as_f64).collect();
+        let v = v?;
+        return Some((v[0], v[1], v[2], v[3]));
+    }
+    let o = reg.as_object()?;
+    let get = |keys: &[&str]| keys.iter().find_map(|k| o.get(*k).and_then(Value::as_f64));
+    Some((
+        get(&["x"]).unwrap_or(0.0),
+        get(&["y"]).unwrap_or(0.0),
+        get(&["w", "width"]).unwrap_or(f64::MAX),
+        get(&["h", "height"]).unwrap_or(f64::MAX),
+    ))
+}
+
 /// ENH-6：原图/画布水墨结构分析辅助工具（`analyze_ink_structure`）。
 ///
 /// 输入当前文档区域或外部参考图路径，返回：
@@ -2070,21 +2091,11 @@ pub(super) fn read_analyze_ink_structure(ctx: &mut ToolContext<'_>, args: &Value
                     ErrorContext::detail("文档画布尺寸为空，无法分析水墨结构"),
                 ));
             }
-            let region = if let Some(reg) = args.get("region").and_then(Value::as_object) {
-                let rx = reg.get("x").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
-                let ry = reg.get("y").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
-                let rw = reg
-                    .get("w")
-                    .or_else(|| reg.get("width"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(cw as f64)
-                    .clamp(1.0, (cw as f64 - rx).max(1.0));
-                let rh = reg
-                    .get("h")
-                    .or_else(|| reg.get("height"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(ch as f64)
-                    .clamp(1.0, (ch as f64 - ry).max(1.0));
+            let region = if let Some((rx, ry, rw, rh)) = region_xywh(args) {
+                let rx = rx.max(0.0);
+                let ry = ry.max(0.0);
+                let rw = rw.min(cw as f64).clamp(1.0, (cw as f64 - rx).max(1.0));
+                let rh = rh.min(ch as f64).clamp(1.0, (ch as f64 - ry).max(1.0));
                 Bbox::new(rx, ry, rw, rh)
             } else {
                 Bbox::new(0.0, 0.0, cw as f64, ch as f64)
@@ -2094,23 +2105,11 @@ pub(super) fn read_analyze_ink_structure(ctx: &mut ToolContext<'_>, args: &Value
 
     // 若给出了外图 + region，按 region 裁剪
     let (rx0, ry0, rw, rh) = if args.get("path").is_some() {
-        if let Some(reg) = args.get("region").and_then(Value::as_object) {
-            let x0 = (reg.get("x").and_then(Value::as_f64).unwrap_or(0.0) as u32)
-                .min(img_w.saturating_sub(1));
-            let y0 = (reg.get("y").and_then(Value::as_f64).unwrap_or(0.0) as u32)
-                .min(img_h.saturating_sub(1));
-            let w = (reg
-                .get("w")
-                .or_else(|| reg.get("width"))
-                .and_then(Value::as_f64)
-                .unwrap_or(img_w as f64) as u32)
-                .clamp(1, img_w.saturating_sub(x0).max(1));
-            let h = (reg
-                .get("h")
-                .or_else(|| reg.get("height"))
-                .and_then(Value::as_f64)
-                .unwrap_or(img_h as f64) as u32)
-                .clamp(1, img_h.saturating_sub(y0).max(1));
+        if let Some((rx, ry, rw, rh)) = region_xywh(args) {
+            let x0 = (rx.max(0.0) as u32).min(img_w.saturating_sub(1));
+            let y0 = (ry.max(0.0) as u32).min(img_h.saturating_sub(1));
+            let w = (rw.min(img_w as f64) as u32).clamp(1, img_w.saturating_sub(x0).max(1));
+            let h = (rh.min(img_h as f64) as u32).clamp(1, img_h.saturating_sub(y0).max(1));
             (x0, y0, w, h)
         } else {
             (0, 0, img_w, img_h)

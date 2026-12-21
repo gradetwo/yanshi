@@ -23,6 +23,9 @@ allow = [
     "LGPL-2.1",
 ]
 confidence-threshold = 0.8
+# Workspace crates carry license-file (MITNC-1.0), which cargo-deny cannot
+# recognise as an SPDX expression; they are our own crates, not dependencies.
+private = { ignore = true }
 
 [bans]
 multiple-versions = "warn"

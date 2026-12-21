@@ -513,6 +513,10 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
         r#"{"layer_id":"L_ink","bbox":[120,140,360,260],"style":"fupi","density":1.0,"seed":42}"#,
     ),
     (
+        "fit_xieyi_region_strokes",
+        r#"{"reference_image":"ref.png","roi_bbox":[0,0,256,256],"stroke_budget":6,"layer_id":"L_ink"}"#,
+    ),
+    (
         "evaluate_stroke_candidates",
         r#"{"reference_image_path":"ref.png","region":{"x":0,"y":0,"w":128,"h":128},"candidates":[{"brush":"maobi-jianhao","size":16,"points":[[20,60],[100,60]]}]}"#,
     ),
