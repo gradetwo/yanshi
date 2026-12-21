@@ -420,6 +420,23 @@ pub struct StrokeIr {
     pub width_right_em: Vec<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub widths_em: Vec<f32>,
+    /// 逐笔估计墨色浓淡（0.0 淡墨 .. 1.0 浓焦墨）
+    #[serde(default = "default_stroke_opacity")]
+    pub opacity: f32,
+    /// 逐笔估计含水量/渗晕强度（0.0 干笔 .. 1.0 饱水涨墨）
+    #[serde(default = "default_stroke_water")]
+    pub water: f32,
+    /// 逐笔估计枯笔飞白度（0.0 饱满润墨 .. 1.0 强枯笔飞白）
+    #[serde(default)]
+    pub dry_brush: f32,
+}
+
+fn default_stroke_opacity() -> f32 {
+    0.90
+}
+
+fn default_stroke_water() -> f32 {
+    0.42
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1503,6 +1520,124 @@ fn sample_width_profile_by_arclength(knots: &[StrokeKnotIr]) -> WidthProfileIr {
     }
 }
 
+/// 基于目标墨韵图逐笔反演浓淡（`opacity`）、含水渗晕（`water`）与枯笔飞白（`dry_brush`），
+/// 使 `ir.json` 独立回放即可还原原图中的浓淡枯湿与淡墨渗晕层次。
+fn estimate_stroke_ink_material(
+    st: &PlannedStroke,
+    target_ink: &[f32],
+    ws: usize,
+    plate_mat: &FittedMaterialParams,
+) -> (f32, f32, f32) {
+    if ws < 8 || target_ink.len() < ws * ws || st.points.is_empty() {
+        return (
+            plate_mat.tip_ink.clamp(0.15, 1.0),
+            plate_mat.water_load.clamp(0.05, 0.95),
+            ((plate_mat.dry_edge_crispness - 0.25) / 0.70).clamp(0.0, 1.0),
+        );
+    }
+    let m = st.points.len();
+    let mut core_vals: Vec<f32> = Vec::with_capacity(m * 3);
+    let mut halo_px = 0usize;
+    let mut core_px = 0usize;
+    let mut dry_gap_px = 0usize;
+    let mut interior_px = 0usize;
+
+    for (pi, pt) in st.points.iter().enumerate() {
+        let p_prev = &st.points[pi.saturating_sub(1)];
+        let p_next = &st.points[(pi + 1).min(m - 1)];
+        let tx = p_next.x - p_prev.x;
+        let ty = p_next.y - p_prev.y;
+        let tl = tx.hypot(ty).max(1e-4);
+        let nx = -ty / tl;
+        let ny = tx / tl;
+
+        let half_w = match (pt.width_left, pt.width_right) {
+            (Some(wl), Some(wr)) => 0.5 * (wl + wr),
+            _ => st.brush_size_px * 0.5 * pt.pressure.clamp(0.15, 1.0),
+        }
+        .clamp(1.0, ws as f32 * 0.20);
+
+        let sample = |x: f32, y: f32| -> f32 {
+            let ix = (x.round() as isize).clamp(0, ws as isize - 1) as usize;
+            let iy = (y.round() as isize).clamp(0, ws as isize - 1) as usize;
+            target_ink[iy * ws + ix].clamp(0.0, 1.0)
+        };
+
+        let vc = sample(pt.x, pt.y);
+        if vc > 0.06 {
+            core_vals.push(vc);
+        }
+        interior_px += 1;
+        if vc < 0.22 {
+            let nb_l = sample(
+                pt.x - nx * (half_w * 0.55).max(1.0),
+                pt.y - ny * (half_w * 0.55).max(1.0),
+            );
+            let nb_r = sample(
+                pt.x + nx * (half_w * 0.55).max(1.0),
+                pt.y + ny * (half_w * 0.55).max(1.0),
+            );
+            if nb_l > 0.30 || nb_r > 0.30 {
+                dry_gap_px += 1;
+            }
+        }
+        if vc > 0.42 {
+            core_px += 1;
+        } else if (0.06..=0.38).contains(&vc) {
+            halo_px += 1;
+        }
+
+        for sign in [-1.0f32, 1.0f32] {
+            let inner = sample(
+                pt.x + nx * sign * (half_w * 0.45),
+                pt.y + ny * sign * (half_w * 0.45),
+            );
+            if inner > 0.08 {
+                core_vals.push(inner);
+            }
+            if inner > 0.42 {
+                core_px += 1;
+            }
+            for ring in [1.05f32, 1.40, 1.80] {
+                let d = (half_w * ring).max(half_w + 1.0);
+                let vf = sample(pt.x + nx * sign * d, pt.y + ny * sign * d);
+                if (0.06..=0.38).contains(&vf) {
+                    halo_px += 1;
+                }
+            }
+        }
+    }
+
+    let opacity = if !core_vals.is_empty() {
+        core_vals.sort_by(|a, b| a.total_cmp(b));
+        let p75 = core_vals[(core_vals.len() * 3) / 4];
+        p75.clamp(0.15, 1.0)
+    } else {
+        plate_mat.tip_ink.clamp(0.15, 1.0)
+    };
+
+    let local_halo_ratio = if core_px > 0 {
+        (halo_px as f32 / (core_px as f32 * 3.0)).clamp(0.0, 2.0)
+    } else if halo_px > 0 {
+        1.15
+    } else {
+        0.20
+    };
+    let est_water = (0.14 + local_halo_ratio * 0.55).clamp(0.08, 0.95);
+    let water = (0.70 * est_water + 0.30 * plate_mat.water_load).clamp(0.08, 0.95);
+
+    let gap_ratio = dry_gap_px as f32 / interior_px.max(1) as f32;
+    let var_term = if core_vals.len() >= 4 {
+        let lo = core_vals[core_vals.len() / 5];
+        let hi = core_vals[(core_vals.len() * 4) / 5];
+        ((hi - lo) - 0.18).max(0.0) * 1.15
+    } else {
+        0.0
+    };
+    let dry_brush = (gap_ratio * 1.35 + var_term * (1.0 - water * 0.45)).clamp(0.0, 1.0);
+    (opacity, water, dry_brush)
+}
+
 /// 将单字拟合结果转换为 `callig-ir/2.0` 的 `GlyphIr` + `ResidualReport`：
 /// - 严格按墨迹/笔画 ink bbox 等比缩放并居中至 em-square 88% 字面（`6.7` 节）；
 /// - `em_bbox` / `ink_bbox_em` 使用 `[x0, y0, x1, y1]`；
@@ -1729,6 +1864,12 @@ pub fn export_glyph_ir_and_residual(
             .collect();
 
         let base_conf = fc.final_metrics.soft_iou.clamp(0.0, 1.0);
+        let (stroke_opacity, stroke_water, stroke_dry_brush) = estimate_stroke_ink_material(
+            st,
+            &fc.target_work_ink,
+            work_size as usize,
+            &material.fitted_material,
+        );
         strokes_ir.push(StrokeIr {
             stroke_index: si,
             kind: stroke_kind_str(st.kind).into(),
@@ -1770,6 +1911,9 @@ pub fn export_glyph_ir_and_residual(
             width_left_em,
             width_right_em,
             widths_em,
+            opacity: stroke_opacity,
+            water: stroke_water,
+            dry_brush: stroke_dry_brush,
         });
     }
 
@@ -2068,6 +2212,15 @@ pub fn validate_plate_ir(ir: &PlateIr) -> Result<(), Vec<String>> {
             if st.centerline.knots.is_empty() {
                 errs.push(format!("glyph[{gi}].strokes[{si}]: empty knots"));
             }
+            if !(0.0..=1.0).contains(&st.opacity)
+                || !(0.0..=1.0).contains(&st.water)
+                || !(0.0..=1.0).contains(&st.dry_brush)
+            {
+                errs.push(format!(
+                    "glyph[{gi}].strokes[{si}]: ink/wetness params out of [0,1] (opacity={}, water={}, dry_brush={})",
+                    st.opacity, st.water, st.dry_brush
+                ));
+            }
             for (ki, k) in st.centerline.knots.iter().enumerate() {
                 if !k.x_em.is_finite()
                     || !k.y_em.is_finite()
@@ -2162,6 +2315,17 @@ pub fn replay_glyph_ir(
                 tilt_angle_deg: k.tilt_angle_deg,
             });
         }
+        let st_opacity = st.opacity.clamp(0.15, 1.0);
+        let st_water = st.water.clamp(0.05, 0.95);
+        let st_dry = st.dry_brush.clamp(0.0, 1.0);
+        let st_evolve = if st_water < 0.25 {
+            0
+        } else if st_water < 0.55 {
+            2
+        } else {
+            4
+        };
+        let _ = evolve_steps;
         let req = InkStrokeRequest {
             layer_id: "replay",
             atom_seq,
@@ -2171,17 +2335,19 @@ pub fn replay_glyph_ir(
             use_reservoir: false,
             fallback_tip_rgb: [14, 12, 10],
             fallback_belly_rgb: [24, 22, 20],
-            fallback_tip_ink: mat.tip_ink.clamp(0.2, 1.0),
-            fallback_belly_ink: mat.belly_ink.clamp(0.1, 1.0),
-            fallback_water: mat.water_load.clamp(0.05, 0.95),
+            fallback_tip_ink: st_opacity,
+            fallback_belly_ink: (st_opacity * 0.85).clamp(0.10, 0.98),
+            fallback_water: st_water,
             paper_kind,
-            evolve_steps,
+            evolve_steps: st_evolve,
             entry_style: EntryStyle::parse(Some(&st.entry_style)),
             exit_style: ExitStyle::parse(Some(&st.exit_style)),
             edge_mode: EdgeMode::parse(Some(&st.edge_mode)),
             corner_style: CornerStyle::parse(Some(&st.corner_style)),
             tip_side: TipSide::Auto,
-            dry_edge_crispness: mat.dry_edge_crispness.clamp(0.0, 1.0),
+            dry_edge_crispness: (0.20 + st_dry * 0.72)
+                .max(mat.dry_edge_crispness * 0.5)
+                .clamp(0.08, 0.98),
             ink_floor_luma: mat.ink_floor_luma.clamp(0.0, 0.5),
             ..InkStrokeRequest::default()
         };

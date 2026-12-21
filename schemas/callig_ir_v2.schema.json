@@ -3,101 +3,328 @@
   "$id": "https://yanshi.local/schemas/callig_ir_v2.schema.json",
   "title": "callig-ir/2.0 PlateIr",
   "type": "object",
-  "required": ["ir_version", "kind", "producer", "source", "material", "plate_stats", "glyphs"],
+  "required": [
+    "ir_version",
+    "kind",
+    "producer",
+    "source",
+    "material",
+    "plate_stats",
+    "glyphs"
+  ],
   "properties": {
-    "ir_version": { "enum": ["2.0", "callig-ir/2.0"] },
-    "kind": { "type": "string", "enum": ["plate_fit", "single_fit", "style_fit"] },
+    "ir_version": {
+      "enum": [
+        "2.0",
+        "callig-ir/2.0"
+      ]
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "plate_fit",
+        "single_fit",
+        "style_fit"
+      ]
+    },
     "producer": {
       "type": "object",
-      "required": ["system", "version", "commit", "run_id", "seed", "config_hash", "created_at"],
+      "required": [
+        "system",
+        "version",
+        "commit",
+        "run_id",
+        "seed",
+        "config_hash",
+        "created_at"
+      ],
       "properties": {
-        "system": { "type": "string" },
-        "version": { "type": "string" },
-        "commit": { "type": "string" },
-        "run_id": { "type": "string", "minLength": 1 },
-        "seed": { "type": "integer", "minimum": 0 },
-        "config_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
-        "created_at": { "type": "string", "minLength": 10 }
+        "system": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "config_hash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "created_at": {
+          "type": "string",
+          "minLength": 10
+        }
       }
     },
     "source": {
       "type": "object",
-      "required": ["plate_id", "image_path", "image_sha256", "width", "height", "script", "script_variant", "layout_mode", "provenance_grade"],
+      "required": [
+        "plate_id",
+        "image_path",
+        "image_sha256",
+        "width",
+        "height",
+        "script",
+        "script_variant",
+        "layout_mode",
+        "provenance_grade"
+      ],
       "properties": {
-        "plate_id": { "type": "string" },
-        "image_path": { "type": "string" },
-        "image_sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
-        "width": { "type": "integer", "minimum": 1 },
-        "height": { "type": "integer", "minimum": 1 },
-        "script": { "type": "string" },
-        "script_variant": { "type": "string" },
-        "layout_mode": { "type": "string" },
-        "master_id": { "type": ["string", "null"] },
-        "work_id": { "type": ["string", "null"] },
-        "provenance_grade": { "type": "string" },
-        "crop_manifest_id": { "type": ["string", "null"] }
+        "plate_id": {
+          "type": "string"
+        },
+        "image_path": {
+          "type": "string"
+        },
+        "image_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "script": {
+          "type": "string"
+        },
+        "script_variant": {
+          "type": "string"
+        },
+        "layout_mode": {
+          "type": "string"
+        },
+        "master_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "work_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provenance_grade": {
+          "type": "string"
+        },
+        "crop_manifest_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       }
     },
     "material": {
       "type": "object",
-      "required": ["fitted_material", "side_brush_ratio", "confidence"],
+      "required": [
+        "fitted_material",
+        "side_brush_ratio",
+        "confidence"
+      ],
       "properties": {
-        "fitted_material": { "type": "object" },
-        "fitted_nib_angle_deg": { "type": ["number", "null"] },
-        "fitted_nib_ar": { "type": ["number", "null"] },
-        "side_brush_ratio": { "type": "number" },
-        "confidence": { "type": "number" }
+        "fitted_material": {
+          "type": "object"
+        },
+        "fitted_nib_angle_deg": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "fitted_nib_ar": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "side_brush_ratio": {
+          "type": "number"
+        },
+        "confidence": {
+          "type": "number"
+        }
       }
     },
     "plate_stats": {
       "type": "object",
-      "required": ["mean_final_loss", "mean_final_iou", "mean_final_l1", "outer_evaluations", "total_inner_iterations", "elapsed_ms"]
+      "required": [
+        "mean_final_loss",
+        "mean_final_iou",
+        "mean_final_l1",
+        "outer_evaluations",
+        "total_inner_iterations",
+        "elapsed_ms"
+      ]
     },
     "timing": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "properties": {
-        "preprocess_ms": { "type": "integer", "minimum": 0 },
-        "segment_ms": { "type": "integer", "minimum": 0 },
-        "opt_ms": { "type": "integer", "minimum": 0 },
-        "refine_ms": { "type": "integer", "minimum": 0 },
-        "evidence_ms": { "type": "integer", "minimum": 0 },
-        "total_ms": { "type": "integer", "minimum": 0 }
+        "preprocess_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "segment_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "opt_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "refine_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "evidence_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
-    "warnings": { "type": "array", "items": { "type": "string" } },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "glyphs": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["glyph_id", "char", "variant", "script", "provenance_grade", "source_crop", "geometry", "strokes", "quality", "provenance"],
+        "required": [
+          "glyph_id",
+          "char",
+          "variant",
+          "script",
+          "provenance_grade",
+          "source_crop",
+          "geometry",
+          "strokes",
+          "quality",
+          "provenance"
+        ],
         "properties": {
-          "glyph_id": { "type": "string" },
-          "char": { "type": "string" },
-          "variant": { "type": "string" },
-          "script": { "type": "string" },
-          "master_id": { "type": ["string", "null"] },
-          "work_id": { "type": ["string", "null"] },
-          "provenance_grade": { "type": "string" },
+          "glyph_id": {
+            "type": "string"
+          },
+          "char": {
+            "type": "string"
+          },
+          "variant": {
+            "type": "string"
+          },
+          "script": {
+            "type": "string"
+          },
+          "master_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "work_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provenance_grade": {
+            "type": "string"
+          },
           "geometry": {
             "type": "object",
-            "required": ["em_size", "em_bbox", "ink_bbox_em", "centroid_em", "zhonggong_ratio", "source_to_em_affine"],
+            "required": [
+              "em_size",
+              "em_bbox",
+              "ink_bbox_em",
+              "centroid_em",
+              "zhonggong_ratio",
+              "source_to_em_affine"
+            ],
             "properties": {
-              "em_size": { "type": "number" },
-              "em_bbox": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "number" } },
-              "ink_bbox_em": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "number" } },
-              "centroid_em": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } },
-              "zhonggong_ratio": { "type": "number" },
+              "em_size": {
+                "type": "number"
+              },
+              "em_bbox": {
+                "type": "array",
+                "minItems": 4,
+                "maxItems": 4,
+                "items": {
+                  "type": "number"
+                }
+              },
+              "ink_bbox_em": {
+                "type": "array",
+                "minItems": 4,
+                "maxItems": 4,
+                "items": {
+                  "type": "number"
+                }
+              },
+              "centroid_em": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "type": "number"
+                }
+              },
+              "zhonggong_ratio": {
+                "type": "number"
+              },
               "source_to_em_affine": {
                 "type": "object",
-                "required": ["scale_x", "scale_y", "tx", "ty"],
+                "required": [
+                  "scale_x",
+                  "scale_y",
+                  "tx",
+                  "ty"
+                ],
                 "properties": {
-                  "scale_x": { "type": "number" },
-                  "scale_y": { "type": "number" },
-                  "shear_x": { "type": "number" },
-                  "shear_y": { "type": "number" },
-                  "tx": { "type": "number" },
-                  "ty": { "type": "number" },
-                  "rotation_deg": { "type": "number" }
+                  "scale_x": {
+                    "type": "number"
+                  },
+                  "scale_y": {
+                    "type": "number"
+                  },
+                  "shear_x": {
+                    "type": "number"
+                  },
+                  "shear_y": {
+                    "type": "number"
+                  },
+                  "tx": {
+                    "type": "number"
+                  },
+                  "ty": {
+                    "type": "number"
+                  },
+                  "rotation_deg": {
+                    "type": "number"
+                  }
                 }
               }
             }
@@ -106,50 +333,172 @@
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["stroke_id", "kind", "centerline", "width_profile", "tips", "centerline_em", "width_left_em", "width_right_em", "widths_em"],
+              "required": [
+                "stroke_id",
+                "kind",
+                "centerline",
+                "width_profile",
+                "tips",
+                "centerline_em",
+                "width_left_em",
+                "width_right_em",
+                "widths_em"
+              ],
               "properties": {
-                "stroke_id": { "type": "integer", "minimum": 0 },
-                "kind": { "type": "string" },
-                "component_slot": { "type": "integer", "minimum": 0 },
-                "centerline_em": { "type": "array", "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } } },
-                "width_left_em": { "type": "array", "items": { "type": "number" } },
-                "width_right_em": { "type": "array", "items": { "type": "number" } },
-                "widths_em": { "type": "array", "items": { "type": "number" } }
+                "stroke_id": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "component_slot": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "centerline_em": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 2,
+                    "items": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "width_left_em": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  }
+                },
+                "width_right_em": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  }
+                },
+                "widths_em": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  }
+                },
+                "opacity": {
+                  "type": "number",
+                  "minimum": 0.0,
+                  "maximum": 1.0
+                },
+                "water": {
+                  "type": "number",
+                  "minimum": 0.0,
+                  "maximum": 1.0
+                },
+                "dry_brush": {
+                  "type": "number",
+                  "minimum": 0.0,
+                  "maximum": 1.0
+                }
               }
             }
           },
           "quality": {
             "type": "object",
-            "required": ["accepted", "metrics", "flags"],
+            "required": [
+              "accepted",
+              "metrics",
+              "flags"
+            ],
             "properties": {
-              "accepted": { "type": ["boolean", "null"] },
+              "accepted": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
               "metrics": {
                 "type": "object",
-                "required": ["total_loss", "l1_fine", "l1_coarse", "soft_iou", "soft_dice", "edge_chamfer_em", "skeleton_dist_em", "width_rel_err", "endpoint_err_em", "halo_diff", "feibai_diff", "topology_ok"]
+                "required": [
+                  "total_loss",
+                  "l1_fine",
+                  "l1_coarse",
+                  "soft_iou",
+                  "soft_dice",
+                  "edge_chamfer_em",
+                  "skeleton_dist_em",
+                  "width_rel_err",
+                  "endpoint_err_em",
+                  "halo_diff",
+                  "feibai_diff",
+                  "topology_ok"
+                ]
               }
             }
           },
           "provenance": {
             "type": "object",
-            "required": ["fit_round", "render_replay_sha256", "identified", "ambiguous"],
+            "required": [
+              "fit_round",
+              "render_replay_sha256",
+              "identified",
+              "ambiguous"
+            ],
             "properties": {
-              "fit_round": { "type": "integer", "minimum": 0 },
-              "render_replay_sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
-              "identified": { "type": "array", "items": { "type": "string" } },
-              "ambiguous": { "type": "array", "items": { "type": "string" } }
+              "fit_round": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "render_replay_sha256": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "identified": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "ambiguous": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
             }
           },
           "style_candidate": {
-            "type": ["object", "null"],
+            "type": [
+              "object",
+              "null"
+            ],
             "properties": {
-              "candidate_id": { "type": "string" },
-              "initializer": { "type": "string" },
+              "candidate_id": {
+                "type": "string"
+              },
+              "initializer": {
+                "type": "string"
+              },
               "energy": {
                 "type": "object",
-                "required": ["struct_e", "layout", "stroke", "radical", "smooth", "total"]
+                "required": [
+                  "struct_e",
+                  "layout",
+                  "stroke",
+                  "radical",
+                  "smooth",
+                  "total"
+                ]
               },
-              "render_preview": { "type": ["string", "null"] },
-              "constraints_satisfied": { "type": "boolean" }
+              "render_preview": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "constraints_satisfied": {
+                "type": "boolean"
+              }
             }
           }
         }

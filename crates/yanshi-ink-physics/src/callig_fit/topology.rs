@@ -1073,6 +1073,56 @@ fn build_hybrid_residual_variant(
     Some(out)
 }
 
+/// 统计目标墨迹中的有效 8-连通块数量（用于检测行草高度省笔/绞转墨团）。
+fn count_significant_ink_components(ink: &[f32], ws: usize, thresh: f32) -> usize {
+    let n = ws * ws;
+    if ws < 8 || ink.len() < n {
+        return 0;
+    }
+    let min_area = (n / 400).max(8);
+    let mut visited = vec![false; n];
+    let mut queue = Vec::with_capacity(256);
+    let mut count = 0usize;
+    for sy in 0..ws {
+        for sx in 0..ws {
+            let sidx = sy * ws + sx;
+            if visited[sidx] || ink[sidx] < thresh {
+                continue;
+            }
+            visited[sidx] = true;
+            queue.clear();
+            queue.push((sx, sy));
+            let mut head = 0usize;
+            while head < queue.len() {
+                let (cx, cy) = queue[head];
+                head += 1;
+                for dy in -1isize..=1 {
+                    for dx in -1isize..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = cx as isize + dx;
+                        let ny = cy as isize + dy;
+                        if nx >= 0 && ny >= 0 && (nx as usize) < ws && (ny as usize) < ws {
+                            let ux = nx as usize;
+                            let uy = ny as usize;
+                            let nidx = uy * ws + ux;
+                            if !visited[nidx] && ink[nidx] >= thresh {
+                                visited[nidx] = true;
+                                queue.push((ux, uy));
+                            }
+                        }
+                    }
+                }
+            }
+            if queue.len() >= min_area {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
 /// H1 / H2 / H3 多假设拓扑选择器（候选数严格 ≤ 12）：
 /// - H1：标准先验（原始对齐、非刚性对齐、幻影剪枝、行草牵丝合并）
 /// - H2：纯中轴细化（原始、先验桥接、短毛刺精剪、高上限补全）
@@ -1092,6 +1142,25 @@ pub(crate) fn select_best_topology_hypothesis(
     let is_formal = !is_cursive && !is_running;
     let prior_ref_len = prior_nonrigid.len().max(prior_raw.len());
     let medial_cap = max_strokes_for_script(script, prior_ref_len);
+    // 检测行草高度省笔/绞转墨团：多笔汉字（≥5 笔）实际墨迹收拢为 ≤2 个连通墨团，或大量先验笔画无墨支撑
+    let ink_cc_count = if is_running || is_cursive {
+        count_significant_ink_components(target_ink, ws, 0.16)
+    } else {
+        0
+    };
+    let weak_prior_ratio = if !prior_nonrigid.is_empty() {
+        let weak = prior_nonrigid
+            .iter()
+            .filter(|s| mean_stroke_ink_support(s, target_ink, ws) < 0.16)
+            .count();
+        weak as f32 / prior_nonrigid.len() as f32
+    } else {
+        1.0
+    };
+    let is_abbreviated_cursive = (is_running || is_cursive)
+        && ((prior_ref_len >= 5 && ink_cc_count <= 2)
+            || (prior_ref_len >= 8 && ink_cc_count <= 3)
+            || weak_prior_ratio >= 0.35);
 
     struct Candidate {
         family: &'static str, // "H1" | "H2" | "H3"
@@ -1111,9 +1180,11 @@ pub(crate) fn select_best_topology_hypothesis(
             let family_bonus = match (family, is_formal, is_running, is_cursive) {
                 ("H1", true, _, _) => 0.20,
                 ("H3", true, _, _) => 0.08,
-                ("H1", _, true, _) => 0.04,
-                ("H3", _, true, _) => 0.035,
-                ("H2", _, _, true) => 0.035,
+                ("H1", _, true, _) if is_abbreviated_cursive => 0.0,
+                ("H2", _, true, _) if is_abbreviated_cursive => 0.05,
+                ("H1", _, true, _) => 0.025,
+                ("H3", _, true, _) => 0.03,
+                ("H2", _, _, true) => 0.045,
                 ("H3", _, _, true) => 0.02,
                 _ => 0.0,
             };
@@ -1198,14 +1269,15 @@ pub(crate) fn select_best_topology_hypothesis(
     }
 
     // --- H2 族：中轴细化骨架及其桥接/剪枝变体 ---
-    let need_h2 = is_cursive
-        || (is_running && best_h1_iou < 0.48)
-        || best_h1_iou < 0.24
-        || prior_nonrigid.is_empty();
+    let need_h2 = is_cursive || is_running || best_h1_iou < 0.24 || prior_nonrigid.is_empty();
     if need_h2 && evaluated < MAX_CANDIDATES {
         let trace_cap = (medial_cap + 8).min(24);
-        let medial_raw_full =
-            extract_strokes_from_ink_skeleton(target_ink, ws, trace_cap, is_cursive);
+        let medial_raw_full = extract_strokes_from_ink_skeleton(
+            target_ink,
+            ws,
+            trace_cap,
+            is_cursive || is_abbreviated_cursive,
+        );
         if !medial_raw_full.is_empty() {
             // H2a: 原始中轴截断
             let mut m_raw = medial_raw_full.clone();

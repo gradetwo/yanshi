@@ -3527,3 +3527,107 @@ pub(super) fn optimize_single_stroke_incremental(
     }
     iters
 }
+
+/// 直接法线截宽校准（针对复杂密字与瘦高字 `width_rel_err` 过高问题）：
+/// 沿每笔逐点法线向左右扫描 `target_ink >= 0.25` 边界，经 3 点中值滤波抑制交叉口尖峰，
+/// 同步回写 `width_left`、`width_right`、`brush_size_px` 与 `pressure`。
+pub(super) fn calibrate_stroke_normal_widths(
+    strokes: &mut [PlannedStroke],
+    target_ink: &[f32],
+    ws: usize,
+) {
+    if ws < 16 || target_ink.len() < ws * ws {
+        return;
+    }
+    let max_global_half = (ws as f32 * 0.14).clamp(4.0, 42.0);
+    for st in strokes.iter_mut() {
+        let m = st.points.len();
+        if m < 2 {
+            continue;
+        }
+        let max_scan = (st.brush_size_px * 1.45)
+            .ceil()
+            .clamp(3.0, max_global_half * 1.35) as usize;
+        let mut raw_l = vec![0.0f32; m];
+        let mut raw_r = vec![0.0f32; m];
+        for pi in 0..m {
+            let pt = &st.points[pi];
+            let p_prev = &st.points[pi.saturating_sub(1)];
+            let p_next = &st.points[(pi + 1).min(m - 1)];
+            let tx = p_next.x - p_prev.x;
+            let ty = p_next.y - p_prev.y;
+            let tl = tx.hypot(ty).max(1e-4);
+            let nx = -ty / tl;
+            let ny = tx / tl;
+
+            let cur_half = (st.brush_size_px * 0.5 * pt.pressure.clamp(0.15, 1.0)).max(0.6);
+            let cur_l = pt.width_left.unwrap_or(cur_half).max(0.5);
+            let cur_r = pt.width_right.unwrap_or(cur_half).max(0.5);
+
+            // 若当前点本身不在墨迹内，保留原宽
+            let cx = (pt.x.round() as isize).clamp(0, ws as isize - 1) as usize;
+            let cy = (pt.y.round() as isize).clamp(0, ws as isize - 1) as usize;
+            if target_ink[cy * ws + cx] < 0.20 {
+                raw_l[pi] = cur_l;
+                raw_r[pi] = cur_r;
+                continue;
+            }
+
+            let scan_side = |sign: f32| -> f32 {
+                let mut dist = 0.5f32;
+                for step in 1..=max_scan {
+                    let sx = (pt.x + nx * sign * step as f32).round() as isize;
+                    let sy = (pt.y + ny * sign * step as f32).round() as isize;
+                    if sx < 0 || sy < 0 || sx >= ws as isize || sy >= ws as isize {
+                        break;
+                    }
+                    if target_ink[sy as usize * ws + sx as usize] < 0.25 {
+                        break;
+                    }
+                    dist = step as f32 + 0.5;
+                }
+                dist
+            };
+            let ml = scan_side(-1.0).min(max_global_half);
+            let mr = scan_side(1.0).min(max_global_half);
+            // 抑制交叉口单侧爆冲：若单侧 > 另一侧 2.6 倍，截断至 2.2 倍
+            let capped_l = ml.min((mr * 2.2).max(cur_l * 1.45));
+            let capped_r = mr.min((ml * 2.2).max(cur_r * 1.45));
+            raw_l[pi] = capped_l;
+            raw_r[pi] = capped_r;
+        }
+
+        // 3 点中值滤波（平滑交叉口毛刺）
+        let mut sm_l = raw_l.clone();
+        let mut sm_r = raw_r.clone();
+        if m >= 3 {
+            for i in 1..(m - 1) {
+                let mut al = [raw_l[i - 1], raw_l[i], raw_l[i + 1]];
+                let mut ar = [raw_r[i - 1], raw_r[i], raw_r[i + 1]];
+                al.sort_by(|a, b| a.total_cmp(b));
+                ar.sort_by(|a, b| a.total_cmp(b));
+                sm_l[i] = al[1];
+                sm_r[i] = ar[1];
+            }
+        }
+
+        let mut max_w = 1.5f32;
+        for (pi, pt) in st.points.iter_mut().enumerate() {
+            let cur_half = (st.brush_size_px * 0.5 * pt.pressure.clamp(0.15, 1.0)).max(0.6);
+            let cur_l = pt.width_left.unwrap_or(cur_half).max(0.5);
+            let cur_r = pt.width_right.unwrap_or(cur_half).max(0.5);
+            let nl = (0.72 * sm_l[pi] + 0.28 * cur_l).clamp(0.5, max_global_half);
+            let nr = (0.72 * sm_r[pi] + 0.28 * cur_r).clamp(0.5, max_global_half);
+            pt.width_left = Some(nl);
+            pt.width_right = Some(nr);
+            max_w = max_w.max(nl + nr);
+        }
+        st.brush_size_px = max_w.clamp(1.8, (ws as f32 * 0.28).max(16.0));
+        let inv_bs = 1.0 / st.brush_size_px.max(1.0);
+        for pt in &mut st.points {
+            let w = pt.width_left.unwrap_or(1.0) + pt.width_right.unwrap_or(1.0);
+            pt.pressure = (w * inv_bs).clamp(0.15, 1.0);
+            pt.z = (1.0 - pt.pressure).clamp(0.05, 0.88);
+        }
+    }
+}

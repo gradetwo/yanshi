@@ -114,12 +114,20 @@ impl Default for SourceToWorkAffine {
 
 impl SourceToWorkAffine {
     pub fn from_crop(crop: CharCropBox, work_size: u32) -> Self {
+        Self::from_crop_with_margin(crop, work_size, 0.0)
+    }
+
+    /// 带可选四周安全留白比例（`margin_ratio` ∈ `[0.0, 0.20]`）的等比仿射映射。
+    /// 对像素级紧框裁切（如 `--crop-manifest` 中的瘦高字）启用 `0.08` 留白，防止触边去噪误删或笔锋截断。
+    pub fn from_crop_with_margin(crop: CharCropBox, work_size: u32, margin_ratio: f32) -> Self {
         let cw = (crop.w.max(1)) as f32;
         let ch = (crop.h.max(1)) as f32;
         let ws = work_size.max(1) as f32;
-        let scale = ws / cw.max(ch);
-        let scaled_w = (cw * scale).clamp(1.0, ws);
-        let scaled_h = (ch * scale).clamp(1.0, ws);
+        let m = margin_ratio.clamp(0.0, 0.20);
+        let usable = (ws * (1.0 - 2.0 * m)).max(1.0);
+        let scale = usable / cw.max(ch);
+        let scaled_w = (cw * scale).clamp(1.0, usable);
+        let scaled_h = (ch * scale).clamp(1.0, usable);
         let pad_x = (ws - scaled_w) * 0.5;
         let pad_y = (ws - scaled_h) * 0.5;
         Self {
@@ -351,11 +359,12 @@ pub fn fit_calligraphy_plate_with_manifest(
             let empty_constraints = crate::callig_fit_ir::AgentConstraints::default();
 
             let refine_hi = |(idx, mut fc): (usize, FittedCharResult)| -> FittedCharResult {
-                let (target_hi, _rgba_hi) = crop_and_resample_ink(&plate, fc.crop_box, work_size);
+                let (target_hi, _rgba_hi, affine_hi) =
+                    crop_and_resample_ink_aspect_preserving(&plate, fc.crop_box, work_size);
                 let stats_hi = compute_ink_image_stats(&target_hi, ws);
                 let upscaled_strokes = rescale_strokes(&fc.strokes, scale);
                 fc.strokes = upscaled_strokes;
-                fc.source_to_work = SourceToWorkAffine::from_crop(fc.crop_box, work_size);
+                fc.source_to_work = affine_hi;
                 fc.target_stats = stats_hi;
                 fc.target_work_ink = target_hi;
 
@@ -367,6 +376,26 @@ pub fn fit_calligraphy_plate_with_manifest(
                 fc.post_material_metrics = warm_hi_m;
                 fc.final_work_ink = warm_hi_ink;
                 fc.final_metrics = warm_hi_m;
+
+                // 高分辨率直接法线截宽校准（针对复杂密字与瘦高字收敛 width_rel_err，带零回退保护）
+                if !fc.strokes.is_empty() {
+                    let mut cal_strokes = fc.strokes.clone();
+                    calibrate_stroke_normal_widths(&mut cal_strokes, &fc.target_work_ink, ws);
+                    let unit_mat = FittedMaterialParams {
+                        size_scale: 1.0,
+                        ..mat.clone()
+                    };
+                    let cal_ink =
+                        render_strokes_to_ink_map(&cal_strokes, &unit_mat, work_size, seed);
+                    let cal_m = evaluate_fit_loss(&cal_ink, &fc.target_work_ink, stats_hi, ws, 0.0);
+                    if cal_m.total_loss <= fc.final_metrics.total_loss + 0.004
+                        && cal_m.soft_iou >= fc.final_metrics.soft_iou - 0.010
+                    {
+                        fc.strokes = cal_strokes;
+                        fc.final_work_ink = cal_ink;
+                        fc.final_metrics = cal_m;
+                    }
+                }
 
                 // 仅在有提升空间时执行高分辨率局部 ROI 精修（带严格零回退护栏）
                 if warm_hi_m.soft_iou < 0.96 && !fc.strokes.is_empty() {
@@ -516,6 +545,7 @@ fn fit_calligraphy_plate_with_plate(
         ch: char,
         topology_source: String,
         crop: CharCropBox,
+        source_to_work: SourceToWorkAffine,
         target_ink: Vec<f32>,
         field: TargetField,
         stats: InkImageStats,
@@ -526,7 +556,8 @@ fn fit_calligraphy_plate_with_plate(
     let probe_mat = FittedMaterialParams::default();
     let build_warm_char = |(idx, &ch): (usize, &char)| -> WarmChar {
         let crop = crops[idx.min(crops.len() - 1)];
-        let (target_ink, target_rgba) = crop_and_resample_ink(plate, crop, work_size);
+        let (target_ink, target_rgba, source_to_work) =
+            crop_and_resample_ink_aspect_preserving(plate, crop, work_size);
         let stats = compute_ink_image_stats(&target_ink, ws);
         let mut plan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
             text: ch.to_string(),
@@ -582,6 +613,7 @@ fn fit_calligraphy_plate_with_plate(
             ch,
             topology_source,
             crop,
+            source_to_work,
             target_ink,
             field,
             stats,
@@ -1240,7 +1272,11 @@ fn fit_calligraphy_plate_with_plate(
         }
 
         // 若残差补笔或中轴提取后仍存在归属同一先验的断笔，在零显著回退保护下桥接合并
-        if cfg.script != "caoshu" && !wc.prior_strokes.is_empty() && cur_strokes.len() >= 2 {
+        if cfg.script != "caoshu"
+            && wc.topology_source != "ink_medial_axis"
+            && !wc.prior_strokes.is_empty()
+            && cur_strokes.len() >= 2
+        {
             let mut bridged = cur_strokes.clone();
             let merged_n = bridge_broken_strokes_by_prior(
                 &mut bridged,
@@ -1318,6 +1354,7 @@ fn fit_calligraphy_plate_with_plate(
             wc.stats.mean_ink,
             &cfg.script,
         );
+        calibrate_stroke_normal_widths(&mut asym_strokes, &wc.target_ink, ws);
         harmonize_intra_char_widths(&mut asym_strokes);
         harmonize_intra_char_heng_tilts(&mut asym_strokes, &cfg.script);
         let asym_ink = render_strokes_to_ink_map(&asym_strokes, &unit_mat, work_size, seed);
@@ -1458,7 +1495,7 @@ fn fit_calligraphy_plate_with_plate(
             ch: wc.ch.to_string(),
             topology_source: wc.topology_source.clone(),
             crop_box: wc.crop,
-            source_to_work: SourceToWorkAffine::from_crop(wc.crop, work_size),
+            source_to_work: wc.source_to_work,
             target_stats: wc.stats,
             warm_start_metrics: warm_metrics,
             post_material_metrics,

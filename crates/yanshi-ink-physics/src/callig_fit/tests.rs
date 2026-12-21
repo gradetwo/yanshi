@@ -1595,4 +1595,276 @@ mod broken_bridge_tests {
         assert!((dt[16 * 32 + 20] - 4.0).abs() < 1e-5);
         assert!((dt[20 * 32 + 20] - 4.0 * core::f32::consts::SQRT_2).abs() < 1e-4);
     }
+
+    #[test]
+    fn regression_abbreviated_xingshu_prefers_fluid_medial_topology() {
+        let ws = 64usize;
+        // 模拟齐白石高度省笔/绞转的连笔墨团（单一紧凑连写曲线），而标准先验有 6 条分散直笔
+        let mut target_ink = vec![0.0f32; ws * ws];
+        for i in 0..80 {
+            let t = i as f32 / 79.0;
+            let x = 22.0 + 20.0 * (t * core::f32::consts::PI * 2.0).sin() * 0.7;
+            let y = 14.0 + 36.0 * t;
+            for dy in -3isize..=3 {
+                for dx in -3isize..=3 {
+                    if dx * dx + dy * dy <= 10 {
+                        let px = (x.round() as isize + dx).clamp(0, ws as isize - 1) as usize;
+                        let py = (y.round() as isize + dy).clamp(0, ws as isize - 1) as usize;
+                        target_ink[py * ws + px] = 0.88;
+                    }
+                }
+            }
+        }
+        let field = TargetField::new(&target_ink, ws);
+        let stats = compute_ink_image_stats(&target_ink, ws);
+        // 6 条偏离实际连笔墨团的标准字库先验
+        let prior = vec![
+            mk_stroke(vec![mk_pt(8.0, 10.0, 0.7), mk_pt(56.0, 10.0, 0.7)]),
+            mk_stroke(vec![mk_pt(10.0, 10.0, 0.7), mk_pt(10.0, 54.0, 0.7)]),
+            mk_stroke(vec![mk_pt(54.0, 10.0, 0.7), mk_pt(54.0, 54.0, 0.7)]),
+            mk_stroke(vec![mk_pt(12.0, 28.0, 0.7), mk_pt(52.0, 28.0, 0.7)]),
+            mk_stroke(vec![mk_pt(12.0, 44.0, 0.7), mk_pt(52.0, 44.0, 0.7)]),
+            mk_stroke(vec![mk_pt(10.0, 54.0, 0.7), mk_pt(54.0, 54.0, 0.7)]),
+        ];
+        let sel = select_best_topology_hypothesis(
+            &prior,
+            &prior,
+            &target_ink,
+            &field,
+            stats,
+            ws,
+            "xingshu",
+        );
+        assert_eq!(
+            sel.topology_source, "ink_medial_axis",
+            "abbreviated coiled xingshu should choose ink_medial_axis instead of rigid template, got {} ({})",
+            sel.topology_source, sel.winning_hypothesis
+        );
+    }
+
+    #[test]
+    fn regression_tight_tall_crop_preserves_strokes_and_width_calibration() {
+        // 模拟紧框瘦高字（w=60, h=140），顶底笔画紧贴裁切框 y=0..4 和 y=135..139
+        let pw = 60u32;
+        let ph = 140u32;
+        let mut ink_map = vec![0.0f32; (pw * ph) as usize];
+        // 顶部短横（紧贴 y=0..4）
+        for y in 0..5 {
+            for x in 18..42 {
+                ink_map[(y * pw + x) as usize] = 0.90;
+            }
+        }
+        // 中竖（宽 10px）
+        for y in 20..120 {
+            for x in 25..35 {
+                ink_map[(y * pw + x) as usize] = 0.92;
+            }
+        }
+        // 底部短横（紧贴 y=135..139）
+        for y in 135..140 {
+            for x in 16..44 {
+                ink_map[(y * pw + x) as usize] = 0.90;
+            }
+        }
+        let plate = PreprocessedPlate {
+            width: pw,
+            height: ph,
+            paper_rgb: [242, 236, 224],
+            is_rubbing_inverted: false,
+            ink_map,
+            clean_rgba: vec![244u8; (pw * ph * 4) as usize],
+            seal_pixels_removed: 0,
+        };
+        let crop = CharCropBox {
+            x: 0,
+            y: 0,
+            w: pw,
+            h: ph,
+            col: 0,
+            row: 0,
+        };
+        let ws = 256u32;
+        let (work_ink, _rgba, affine) = crop_and_resample_ink_aspect_preserving(&plate, crop, ws);
+        // 验证 8% 安全留白有效，顶底笔画未被 denoise_char_ink 误删
+        assert!(
+            affine.pad_y >= 18.0,
+            "tight crop must have >= 8% vertical safety pad, got {}",
+            affine.pad_y
+        );
+        let top_y = (affine.pad_y + 2.0 * affine.scale).round() as usize;
+        let bot_y = (affine.pad_y + 137.0 * affine.scale).round() as usize;
+        let mid_x = (ws / 2) as usize;
+        assert!(
+            work_ink[top_y * ws as usize + mid_x] > 0.5,
+            "top stroke of tight tall crop must NOT be erased by border denoise"
+        );
+        assert!(
+            work_ink[bot_y * ws as usize + mid_x] > 0.5,
+            "bottom stroke of tight tall crop must NOT be erased by border denoise"
+        );
+
+        // 验证直接法线截宽校准：初始宽度故意偏细 50%，校准后应贴近真实宽度（10 * affine.scale）
+        let expected_w = 10.0 * affine.scale;
+        let mut s = mk_stroke(vec![
+            mk_pt(mid_x as f32, affine.pad_y + 30.0 * affine.scale, 0.8),
+            mk_pt(mid_x as f32, affine.pad_y + 70.0 * affine.scale, 0.8),
+            mk_pt(mid_x as f32, affine.pad_y + 110.0 * affine.scale, 0.8),
+        ]);
+        s.brush_size_px = expected_w * 0.45;
+        let mut strokes = vec![s];
+        calibrate_stroke_normal_widths(&mut strokes, &work_ink, ws as usize);
+        let mid_pt = &strokes[0].points[1];
+        let cal_w = mid_pt.width_left.unwrap_or(0.0) + mid_pt.width_right.unwrap_or(0.0);
+        let rel_err = (cal_w - expected_w).abs() / expected_w;
+        assert!(
+            rel_err < 0.22,
+            "normal width calibration should converge within 22% rel_err, got cal_w={:.2} vs expected={:.2} (err={:.2})",
+            cal_w, expected_w, rel_err
+        );
+    }
+
+    #[test]
+    fn regression_vertical_column_cc_refinement_prevents_stroke_bleeding() {
+        // 模拟竖列：上方扁字「三」（y=14..46，字内横间 4px）+ 紧邻下方高字「百」（y=54..158，字间白谷 8px）
+        let w = 96u32;
+        let h = 180u32;
+        let mut ink_map = vec![0.0f32; (w * h) as usize];
+        // 上字「三」的三横（底横在 y=38..46）
+        for &(y0, y1, x0, x1) in &[(14, 21, 24, 72), (25, 32, 28, 68), (38, 46, 18, 78)] {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    ink_map[(y * w + x) as usize] = 0.88;
+                }
+            }
+        }
+        // 下字「百」（起笔横在 y=54..62，字内间隙 4px，主体方框在 y=66..158）
+        for y in 54..62 {
+            for x in 18..78 {
+                ink_map[(y * w + x) as usize] = 0.88;
+            }
+        }
+        for y in 66..158 {
+            for x in 24..34 {
+                ink_map[(y * w + x) as usize] = 0.88;
+            }
+            for x in 62..72 {
+                ink_map[(y * w + x) as usize] = 0.88;
+            }
+        }
+        for y in 148..158 {
+            for x in 24..72 {
+                ink_map[(y * w + x) as usize] = 0.88;
+            }
+        }
+        let plate = PreprocessedPlate {
+            width: w,
+            height: h,
+            paper_rgb: [242, 236, 224],
+            is_rubbing_inverted: false,
+            ink_map,
+            clean_rgba: vec![244u8; (w * h * 4) as usize],
+            seal_pixels_removed: 0,
+        };
+        let boxes = segment_plate_characters(&plate, "vertical_rtl", 2);
+        assert_eq!(boxes.len(), 2);
+        // 第 0 字（三）必须完整包住底横 (y<=46) 且不得串入第 1 字起笔 (y>=54)
+        let b0_bottom = boxes[0].y + boxes[0].h;
+        let b1_top = boxes[1].y;
+        assert!(
+            (46..=54).contains(&b0_bottom),
+            "top char bottom {} should keep 三's bottom heng without bleeding into 百 (y>=54)",
+            b0_bottom
+        );
+        assert!(
+            (46..=54).contains(&b1_top),
+            "bottom char top {} should keep 百's top stroke without bleeding into 三 (y<=46)",
+            b1_top
+        );
+    }
+
+    #[test]
+    fn regression_ir_exports_per_stroke_opacity_water_dry_brush() {
+        use crate::callig_fit_ir::{
+            export_glyph_ir_and_residual, replay_glyph_ir, IrExportMeta, MaterialIr,
+        };
+        let ws = 64usize;
+        let mut target = vec![0.0f32; ws * ws];
+        // 笔画 0：浓焦干笔（y=18..24，核心 0.92，无外缘水晕）
+        for y in 18..24 {
+            for x in 12..52 {
+                target[y * ws + x] = 0.92;
+            }
+        }
+        // 笔画 1：淡墨湿晕笔（y=42..46 核心 0.36，外缘 3px 淡晕 0.18）
+        for y in 39..50 {
+            for x in 12..52 {
+                target[y * ws + x] = if (42..46).contains(&y) { 0.36 } else { 0.18 };
+            }
+        }
+        let mut s0 = mk_stroke(vec![mk_pt(14.0, 21.0, 0.8), mk_pt(50.0, 21.0, 0.8)]);
+        s0.stroke_index = 0;
+        s0.brush_size_px = 6.0;
+        let mut s1 = mk_stroke(vec![mk_pt(14.0, 44.0, 0.8), mk_pt(50.0, 44.0, 0.8)]);
+        s1.stroke_index = 1;
+        s1.brush_size_px = 4.0;
+
+        let fc = FittedCharResult {
+            ch: "二".into(),
+            topology_source: "skeleton_prior".into(),
+            crop_box: CharCropBox {
+                x: 0,
+                y: 0,
+                w: 64,
+                h: 64,
+                col: 0,
+                row: 0,
+            },
+            source_to_work: SourceToWorkAffine::from_crop(
+                CharCropBox {
+                    x: 0,
+                    y: 0,
+                    w: 64,
+                    h: 64,
+                    col: 0,
+                    row: 0,
+                },
+                64,
+            ),
+            target_stats: compute_ink_image_stats(&target, ws),
+            warm_start_metrics: FitLossMetrics::default(),
+            post_material_metrics: FitLossMetrics::default(),
+            final_metrics: FitLossMetrics::default(),
+            iterations: 1,
+            strokes: vec![s0, s1],
+            target_work_ink: target.clone(),
+            warm_work_ink: target.clone(),
+            final_work_ink: target,
+        };
+        let mat_ir = MaterialIr {
+            fitted_material: FittedMaterialParams::default(),
+            fitted_nib_angle_deg: None,
+            fitted_nib_ar: None,
+            side_brush_ratio: 0.0,
+            confidence: 0.9,
+        };
+        let meta = IrExportMeta::default();
+        let (glyph_ir, _) = export_glyph_ir_and_residual(&fc, 0, "xingshu", 64, &mat_ir, &meta);
+        assert_eq!(glyph_ir.strokes.len(), 2);
+        let st0 = &glyph_ir.strokes[0];
+        let st1 = &glyph_ir.strokes[1];
+        assert!(
+            st0.opacity > st1.opacity + 0.30,
+            "dark stroke opacity ({:.3}) should clearly exceed faint stroke opacity ({:.3})",
+            st0.opacity,
+            st1.opacity
+        );
+        assert!(
+            st1.water > st0.water + 0.15,
+            "wet halo stroke water ({:.3}) should clearly exceed crisp dry stroke water ({:.3})",
+            st1.water,
+            st0.water
+        );
+        let replayed = replay_glyph_ir(&glyph_ir, &mat_ir, 64).expect("replay should succeed");
+        assert_eq!(replayed.len(), 64 * 64 * 4);
+    }
 }

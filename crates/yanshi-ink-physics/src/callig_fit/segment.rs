@@ -462,20 +462,51 @@ pub fn segment_plate_characters(
                     rows = split_column_dp(&y_proj, cy0, cy1, target_k, col_w);
                 }
             }
+            // 连通域感知切线微调：避免切穿独立笔画（如「石」起笔落入「白」、「三」底横落入「百」）
+            if rows.len() > 1 {
+                refine_vertical_cuts_by_cc(&plate.ink_map, w, h, (cx0, cx1), (cy0, cy1), &mut rows);
+            }
+            let num_rows = rows.len();
             for (ri, &(ry0, ry1)) in rows.iter().enumerate() {
                 let mut lx0 = cx1;
                 let mut lx1 = cx0;
+                let mut ly0 = ry1;
+                let mut ly1 = ry0;
                 for y in ry0..ry1 {
                     let row = y * w;
                     for x in cx0..cx1 {
                         if plate.ink_map[row + x] > 0.10 {
                             lx0 = lx0.min(x);
                             lx1 = lx1.max(x + 1);
+                            ly0 = ly0.min(y);
+                            ly1 = ly1.max(y + 1);
                         }
                     }
                 }
-                if lx0 < lx1 {
-                    boxes.push(pad_box(lx0, ry0, lx1, ry1, ci, ri));
+                if lx0 < lx1 && ly0 < ly1 {
+                    if num_rows > 1 {
+                        // 多字竖列裁切时严格限制 Y 向留白不越过相邻字切缝，彻底杜绝上下邻字残笔串入
+                        let bw = lx1.saturating_sub(lx0).max(4);
+                        let bh = ly1.saturating_sub(ly0).max(4);
+                        let pad_x = (bw.max(bh) as f32 * 0.12).round() as usize;
+                        let pad_y = (bh as f32 * 0.08).round() as usize;
+                        let min_y_bound = if ri > 0 { rows[ri - 1].1 } else { 0 };
+                        let max_y_bound = if ri + 1 < num_rows { rows[ri + 1].0 } else { h };
+                        let rx0 = lx0.saturating_sub(pad_x);
+                        let rx1 = (lx1 + pad_x).min(w);
+                        let cy_lo = ly0.saturating_sub(pad_y).max(min_y_bound);
+                        let cy_hi = (ly1 + pad_y).min(max_y_bound);
+                        boxes.push(CharCropBox {
+                            x: rx0 as u32,
+                            y: cy_lo as u32,
+                            w: rx1.saturating_sub(rx0).max(4) as u32,
+                            h: cy_hi.saturating_sub(cy_lo).max(4) as u32,
+                            col: ci,
+                            row: ri,
+                        });
+                    } else {
+                        boxes.push(pad_box(lx0, ly0, lx1, ly1, ci, ri));
+                    }
                 }
             }
         }
@@ -516,11 +547,37 @@ pub(super) fn split_column_dp(
         .copied()
         .fold(0.0f32, f32::max)
         .max(1.0);
-    let ideal_h = (span_h as f32 / k as f32).max(col_w as f32 * 0.65);
-    let min_h = ((span_h as f32 / k as f32) * 0.55).round().max(4.0) as usize;
-    let max_h = ((span_h as f32 / k as f32) * 1.65)
+    let ideal_h = (span_h as f32 / k as f32).max(col_w as f32 * 0.55);
+    let min_h = ((span_h as f32 / k as f32) * 0.38).round().max(4.0) as usize;
+    let max_h = ((span_h as f32 / k as f32) * 2.05)
         .round()
         .max(min_h as f32 + 2.0) as usize;
+
+    // 预计算每个纵向位置的连续白谷宽度（字间宽空白缝优先于字内窄横画间隙，避免把「百」顶横切进「三」）
+    let valley_thresh = max_ink * 0.03;
+    let mut valley_w = vec![0usize; span_h + 1];
+    let mut idx = 0usize;
+    while idx < span_h {
+        if y_proj[y0 + idx] <= valley_thresh {
+            let start = idx;
+            while idx < span_h && y_proj[y0 + idx] <= valley_thresh {
+                idx += 1;
+            }
+            let len = idx - start;
+            for v in valley_w.iter_mut().take(idx).skip(start) {
+                *v = len;
+            }
+        } else {
+            idx += 1;
+        }
+    }
+    let max_valley_w = valley_w
+        .iter()
+        .enumerate()
+        .filter(|&(pos, _)| pos >= min_h && pos + min_h <= span_h)
+        .map(|(_, &w)| w)
+        .max()
+        .unwrap_or(0);
 
     // dp[c][y] = 将 [y0..y) 切成 c 个字框的最小代价
     let mut dp = vec![vec![f32::INFINITY; span_h + 1]; k + 1];
@@ -549,6 +606,11 @@ pub(super) fn split_column_dp(
             } else {
                 0.0
             };
+            let valley_bonus = if cur < span_h && max_valley_w > 0 && valley_w[cur] > 0 {
+                (valley_w[cur] as f32 / max_valley_w as f32) * 1.15
+            } else {
+                0.0
+            };
             for st in lo..=hi {
                 let base = dp[c - 1][st];
                 if !base.is_finite() {
@@ -556,7 +618,13 @@ pub(super) fn split_column_dp(
                 }
                 let bh = (cur - st) as f32;
                 let ratio_err = (bh - ideal_h) / ideal_h;
-                let cost = base + cut_ink * 1.35 + ratio_err * ratio_err * 2.20;
+                let ink_slice_pen = if cut_ink > 0.08 {
+                    (cut_ink - 0.08) * 3.0
+                } else {
+                    0.0
+                };
+                let cost = base + cut_ink * 3.40 + ink_slice_pen - valley_bonus
+                    + ratio_err * ratio_err * 1.15;
                 if cost < dp[c][cur] {
                     dp[c][cur] = cost;
                     prev[c][cur] = st;
@@ -579,4 +647,132 @@ pub(super) fn split_column_dp(
     }
     cuts.reverse();
     cuts
+}
+
+/// 连通域感知竖列切线微调：若切线 `y_cut` 横穿非跨字长牵丝的普通笔画连通域，
+/// 按该连通域在切线上/下方的墨量归属将切线移至笔画边缘，防止「石」起笔切入「白」或「三」底横切入「百」。
+fn refine_vertical_cuts_by_cc(
+    ink_map: &[f32],
+    w: usize,
+    h: usize,
+    (cx0, cx1): (usize, usize),
+    (cy0, cy1): (usize, usize),
+    rows: &mut [(usize, usize)],
+) {
+    let bw = cx1.saturating_sub(cx0);
+    let bh = cy1.saturating_sub(cy0);
+    if rows.len() < 2 || bw < 4 || bh < 8 || w == 0 || h == 0 {
+        return;
+    }
+    let avg_char_h = (bh as f32 / rows.len() as f32).max(8.0);
+    let max_single_stroke_h = (avg_char_h * 0.78).max(6.0) as usize;
+    let min_char_h = (avg_char_h * 0.30).max(6.0) as usize;
+
+    struct StrokeCc {
+        min_y: usize,
+        max_y: usize,
+        ys_and_ink: Vec<(usize, f32)>,
+    }
+
+    let n = bw * bh;
+    let mut visited = vec![false; n];
+    let mut queue = Vec::with_capacity(128);
+    let mut ccs: Vec<StrokeCc> = Vec::new();
+    for ly in 0..bh {
+        let gy = cy0 + ly;
+        for lx in 0..bw {
+            let gx = cx0 + lx;
+            let li = ly * bw + lx;
+            if visited[li] || ink_map[gy * w + gx] <= 0.12 {
+                continue;
+            }
+            visited[li] = true;
+            queue.clear();
+            queue.push((lx, ly));
+            let mut head = 0usize;
+            let mut min_y = gy;
+            let mut max_y = gy;
+            let mut ys_and_ink = Vec::new();
+            while head < queue.len() {
+                let (ux, uy) = queue[head];
+                head += 1;
+                let ggy = cy0 + uy;
+                let ggx = cx0 + ux;
+                let v = ink_map[ggy * w + ggx];
+                min_y = min_y.min(ggy);
+                max_y = max_y.max(ggy);
+                ys_and_ink.push((ggy, v));
+                for dy in -1isize..=1 {
+                    for dx in -1isize..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = ux as isize + dx;
+                        let ny = uy as isize + dy;
+                        if nx >= 0 && ny >= 0 && (nx as usize) < bw && (ny as usize) < bh {
+                            let nux = nx as usize;
+                            let nuy = ny as usize;
+                            let nli = nuy * bw + nux;
+                            if !visited[nli] && ink_map[(cy0 + nuy) * w + (cx0 + nux)] > 0.12 {
+                                visited[nli] = true;
+                                queue.push((nux, nuy));
+                            }
+                        }
+                    }
+                }
+            }
+            if ys_and_ink.len() >= 6 {
+                ccs.push(StrokeCc {
+                    min_y,
+                    max_y,
+                    ys_and_ink,
+                });
+            }
+        }
+    }
+
+    for i in 0..(rows.len() - 1) {
+        let y_cut = rows[i].1;
+        let lo_bound = rows[i].0 + min_char_h;
+        let hi_bound = rows[i + 1].1.saturating_sub(min_char_h);
+        if lo_bound >= hi_bound {
+            continue;
+        }
+        // 查找被 y_cut 横穿的独立笔画连通域（高度小于单字 78%，排除跨字长牵丝）
+        let mut best_shift: Option<usize> = None;
+        let mut best_mass = 0.0f32;
+        for cc in &ccs {
+            if cc.min_y < y_cut && cc.max_y >= y_cut {
+                let span = cc.max_y.saturating_sub(cc.min_y) + 1;
+                if span > max_single_stroke_h {
+                    continue;
+                }
+                let mut above = 0.0f32;
+                let mut below = 0.0f32;
+                for &(gy, v) in &cc.ys_and_ink {
+                    if gy < y_cut {
+                        above += v;
+                    } else {
+                        below += v;
+                    }
+                }
+                let tot = above + below;
+                if tot > best_mass {
+                    let cand = if above >= below * 1.15 {
+                        (cc.max_y + 1).min(hi_bound)
+                    } else {
+                        cc.min_y.max(lo_bound)
+                    };
+                    if cand >= lo_bound && cand <= hi_bound {
+                        best_mass = tot;
+                        best_shift = Some(cand);
+                    }
+                }
+            }
+        }
+        if let Some(new_cut) = best_shift {
+            rows[i].1 = new_cut;
+            rows[i + 1].0 = new_cut;
+        }
+    }
 }

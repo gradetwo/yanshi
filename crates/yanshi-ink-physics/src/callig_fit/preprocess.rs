@@ -818,13 +818,45 @@ pub fn crop_and_resample_ink_aspect_preserving(
     let ws = work_size.max(1) as usize;
     let pw = plate.width.max(1) as usize;
     let ph = plate.height.max(1) as usize;
-    let affine = SourceToWorkAffine::from_crop(crop, work_size.max(1));
 
-    // 估计裁切框边缘局部纸白均值（ink 域下的最小底噪）
+    // 估计裁切框边缘局部纸白均值（ink 域下的最小底噪）并检测是否为贴墨紧框裁切
     let cx0 = (crop.x as usize).min(pw - 1);
     let cy0 = (crop.y as usize).min(ph - 1);
     let cx1 = (crop.x as usize + crop.w.max(1) as usize).min(pw);
     let cy1 = (crop.y as usize + crop.h.max(1) as usize).min(ph);
+    let mut top_ink_hit = false;
+    let mut bot_ink_hit = false;
+    let mut left_ink_hit = false;
+    let mut right_ink_hit = false;
+    let rim = 2usize;
+    for bx in cx0..cx1 {
+        for d in 0..rim {
+            if cy0 + d < cy1 && plate.ink_map[(cy0 + d) * pw + bx] > 0.25 {
+                top_ink_hit = true;
+            }
+            if cy1 > d && cy1 - 1 - d >= cy0 && plate.ink_map[(cy1 - 1 - d) * pw + bx] > 0.25 {
+                bot_ink_hit = true;
+            }
+        }
+    }
+    for by in cy0..cy1 {
+        for d in 0..rim {
+            if cx0 + d < cx1 && plate.ink_map[by * pw + (cx0 + d)] > 0.25 {
+                left_ink_hit = true;
+            }
+            if cx1 > d && cx1 - 1 - d >= cx0 && plate.ink_map[by * pw + (cx1 - 1 - d)] > 0.25 {
+                right_ink_hit = true;
+            }
+        }
+    }
+    // 仅当墨迹紧贴对边（如 --crop-manifest 精准紧框）时自动补足 8% 安全留白，
+    // 避免已带留白的裁切被二次缩小导致邻字边缘侵入块脱离外缘去噪带或低分辨率细笔画失真。
+    let is_tight_crop = (top_ink_hit && bot_ink_hit) || (left_ink_hit && right_ink_hit);
+    let affine = if is_tight_crop {
+        SourceToWorkAffine::from_crop_with_margin(crop, work_size.max(1), 0.08)
+    } else {
+        SourceToWorkAffine::from_crop(crop, work_size.max(1))
+    };
     let mut border_sum = 0.0f32;
     let mut border_cnt = 0usize;
     for bx in cx0..cx1 {
@@ -913,15 +945,6 @@ pub fn crop_and_resample_ink_aspect_preserving(
     }
     denoise_char_ink(&mut ink, &mut rgba, ws, plate.is_rubbing_inverted);
     (ink, rgba, affine)
-}
-
-pub(super) fn crop_and_resample_ink(
-    plate: &PreprocessedPlate,
-    crop: CharCropBox,
-    work_size: u32,
-) -> (Vec<f32>, Vec<u8>) {
-    let (ink, rgba, _) = crop_and_resample_ink_aspect_preserving(plate, crop, work_size);
-    (ink, rgba)
 }
 
 /// 将单字墨韵图与笔画轨迹缩放到指定分辨率（用于 64×64 粗筛）。
