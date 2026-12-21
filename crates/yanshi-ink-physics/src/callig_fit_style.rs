@@ -1321,6 +1321,9 @@ fn apply_geometric_style_transfer(
     strength: f32,
 ) {
     let strength = strength.clamp(0.0, 1.5);
+    if strength <= 1e-4 {
+        return;
+    }
     let span = work_size * 0.84;
     // 1) Per-stroke chord angle + width taper / thick-thin transfer.
     for st in strokes.iter_mut() {
@@ -1632,29 +1635,45 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
     let token_priors = req.token_priors.as_ref();
     let style_strength = req.style_strength.clamp(0.0, 1.5);
 
+    let base_mat = FittedMaterialParams {
+        paper_kind: "xuan_half".to_string(),
+        brush_name: "maobi-jianhao".to_string(),
+        size_scale: 1.0,
+        water_load: 0.45,
+        tip_ink: 0.88,
+        belly_ink: 0.72,
+        dry_edge_crispness: 0.35,
+        ink_floor_luma: 0.0,
+    };
+    let mat_blend = style_strength.clamp(0.0, 1.0);
     let mat = if let Some(ref sp) = req.style_pack {
-        let fm = &sp.material.fitted_material;
-        FittedMaterialParams {
-            paper_kind: fm.paper_kind.clone(),
-            brush_name: fm.brush_name.clone(),
-            size_scale: fm.size_scale.clamp(0.5, 2.2),
-            water_load: fm.water_load.clamp(0.15, 0.90),
-            tip_ink: fm.tip_ink.clamp(0.25, 1.0),
-            belly_ink: fm.belly_ink.clamp(0.20, 0.95),
-            dry_edge_crispness: fm.dry_edge_crispness.clamp(0.0, 1.0),
-            ink_floor_luma: 0.0,
+        if mat_blend <= 1e-4 {
+            base_mat
+        } else {
+            let fm = &sp.material.fitted_material;
+            // 笔画宽已在 apply_style_params 中由 stroke_kind_distributions.width_em 迁移；
+            // 此处仅对 size_scale 做有界微调（[0.88, 1.12]）并按 style_strength 线性混合，
+            // 避免将拟合阶段的材质倍率（常达 1.5..2.2）叠乘到未见字上导致 1.75× 膨胀与 strength 语义反转。
+            let target_size_scale = fm.size_scale.clamp(0.88, 1.12);
+            let target_water = fm.water_load.clamp(0.15, 0.90);
+            let target_tip = fm.tip_ink.clamp(0.25, 1.0);
+            let target_belly = fm.belly_ink.clamp(0.20, 0.95);
+            let target_crisp = fm.dry_edge_crispness.clamp(0.0, 1.0);
+            FittedMaterialParams {
+                paper_kind: fm.paper_kind.clone(),
+                brush_name: fm.brush_name.clone(),
+                size_scale: base_mat.size_scale
+                    + (target_size_scale - base_mat.size_scale) * mat_blend,
+                water_load: base_mat.water_load + (target_water - base_mat.water_load) * mat_blend,
+                tip_ink: base_mat.tip_ink + (target_tip - base_mat.tip_ink) * mat_blend,
+                belly_ink: base_mat.belly_ink + (target_belly - base_mat.belly_ink) * mat_blend,
+                dry_edge_crispness: base_mat.dry_edge_crispness
+                    + (target_crisp - base_mat.dry_edge_crispness) * mat_blend,
+                ink_floor_luma: 0.0,
+            }
         }
     } else {
-        FittedMaterialParams {
-            paper_kind: "xuan_half".to_string(),
-            brush_name: "maobi-jianhao".to_string(),
-            size_scale: 1.0,
-            water_load: 0.45,
-            tip_ink: 0.88,
-            belly_ink: 0.72,
-            dry_edge_crispness: 0.35,
-            ink_floor_luma: 0.0,
-        }
+        base_mat
     };
 
     let target_zg = req
@@ -1755,9 +1774,11 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
     }
 
     // 将 StylePackIr.radical_prototypes 转换为 HarvestedRadicalPrototype，真正参与候选骨架生成
+    // （style_strength == 0 时保持纯基线骨架，不注入风格包偏旁原型）
     let harvested_radicals: Vec<crate::hanzi_skeleton::HarvestedRadicalPrototype> = req
         .style_pack
         .as_ref()
+        .filter(|_| style_strength > 1e-4)
         .map(|sp| {
             sp.radical_prototypes
                 .iter()
@@ -2717,5 +2738,47 @@ mod tests {
         let m = &out.plate_ir.glyphs[0].quality.metrics;
         assert_eq!(m.expected_strokes, m.actual_strokes);
         assert!(m.topology_count_ok);
+    }
+
+    #[test]
+    fn style_fit_strength_zero_matches_baseline_and_bounds_high_size_scale_pack() {
+        let mut sp = style_pack_with_kind_and_slot();
+        sp["material"]["fitted_material"]["size_scale"] = serde_json::json!(2.0);
+        let base_req = serde_json::json!({
+            "text": "永",
+            "script": "kaishu",
+            "num_candidates": 1,
+            "work_size_px": 128,
+            "seed": 42,
+            "style_strength": 1.0
+        });
+        let out_no_pack =
+            style_fit(&serde_json::from_value::<StyleFitRequest>(base_req.clone()).unwrap());
+        let ink_density = |out: &StyleFitOutput| -> f32 {
+            let ink = &out.preview_inks[0].2;
+            ink.iter().filter(|&&v| v >= 0.25).count() as f32 / ink.len().max(1) as f32
+        };
+        let d_base = ink_density(&out_no_pack);
+
+        let mut req_s0 = base_req.clone();
+        req_s0["style_pack"] = sp.clone();
+        req_s0["style_strength"] = serde_json::json!(0.0);
+        let out_s0 = style_fit(&serde_json::from_value::<StyleFitRequest>(req_s0).unwrap());
+        let d_s0 = ink_density(&out_s0);
+
+        let mut req_s1 = base_req.clone();
+        req_s1["style_pack"] = sp;
+        req_s1["style_strength"] = serde_json::json!(1.0);
+        let out_s1 = style_fit(&serde_json::from_value::<StyleFitRequest>(req_s1).unwrap());
+        let d_s1 = ink_density(&out_s1);
+
+        assert!(
+            (d_s0 - d_base).abs() <= d_base * 0.15 + 0.01,
+            "style_strength=0.0 with high size_scale pack must match no-pack baseline: d_s0={d_s0:.4}, d_base={d_base:.4}"
+        );
+        assert!(
+            d_s1 <= d_base * 1.35 + 0.02,
+            "style_strength=1.0 with size_scale=2.0 pack must not bloat 1.75x: d_s1={d_s1:.4}, d_base={d_base:.4}"
+        );
     }
 }

@@ -2131,4 +2131,79 @@ mod broken_bridge_tests {
             "width_rel_err should drop significantly: before={werr_before:.3}, after={werr_after:.3}, bias_after={bias_after:.3}"
         );
     }
+
+    #[test]
+    fn systematic_width_bias_correction_trims_only_bloated_stroke_without_iou_regression() {
+        let ws = 64usize;
+        let mut target = vec![0.0f32; ws * ws];
+        // Stroke 0 (top): 6px thick bar (y in 14..20), fitted bloated to 12px
+        for y in 14..20 {
+            for x in 10..54 {
+                target[y * ws + x] = 0.92;
+            }
+        }
+        // Stroke 1 (bottom): 6px thick bar (y in 42..48), already accurate at 6px
+        for y in 42..48 {
+            for x in 10..54 {
+                target[y * ws + x] = 0.92;
+            }
+        }
+        let stats = compute_ink_image_stats(&target, ws);
+        let mk_bar = |y_mid: f32, half_w: f32| -> PlannedStroke {
+            let pts: Vec<PlannedStrokePoint> = (0..12)
+                .map(|i| {
+                    let t = i as f32 / 11.0;
+                    let mut pt = mk_pt(12.0 + 40.0 * t, y_mid, t * 120.0);
+                    pt.pressure = 0.9;
+                    pt.width_left = Some(half_w);
+                    pt.width_right = Some(half_w);
+                    pt
+                })
+                .collect();
+            let mut st = mk_stroke(pts);
+            st.brush_size_px = half_w * 2.0;
+            st
+        };
+        let mut strokes = vec![mk_bar(16.5, 6.0), mk_bar(44.5, 3.0)];
+        let unit_mat = FittedMaterialParams {
+            size_scale: 1.0,
+            ..FittedMaterialParams::default()
+        };
+        let mut ink = render_strokes_to_ink_map(&strokes, &unit_mat, ws as u32, 19);
+        let mut metrics = evaluate_fit_loss(&ink, &target, stats, ws, 0.0);
+        let iou_before = metrics.soft_iou;
+        let (werr_before, _) = estimate_width_bias(&strokes, &target, ws);
+        let exact_w_before = strokes[1].brush_size_px;
+
+        correct_systematic_width_bias(
+            &mut strokes,
+            &mut ink,
+            &mut metrics,
+            &target,
+            stats,
+            &unit_mat,
+            ws as u32,
+            19,
+        );
+        let (werr_after, _) = estimate_width_bias(&strokes, &target, ws);
+        assert!(
+            werr_after + 0.05 < werr_before,
+            "per-stroke width_rel_err should drop: before={werr_before:.3}, after={werr_after:.3}"
+        );
+        assert!(
+            metrics.soft_iou + 0.005 >= iou_before,
+            "soft_iou must not regress: before={iou_before:.3}, after={:.3}",
+            metrics.soft_iou
+        );
+        assert!(
+            (strokes[1].brush_size_px - exact_w_before).abs() < 1e-4,
+            "accurate stroke must not be shrunk: before={exact_w_before}, after={}",
+            strokes[1].brush_size_px
+        );
+        assert!(
+            strokes[0].brush_size_px < 11.5,
+            "bloated stroke should be trimmed: got {}",
+            strokes[0].brush_size_px
+        );
+    }
 }
