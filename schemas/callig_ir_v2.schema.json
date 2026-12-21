@@ -437,7 +437,65 @@
                   "halo_diff",
                   "feibai_diff",
                   "topology_ok"
-                ]
+                ],
+                "properties": {
+                  "total_loss": {
+                    "type": "number"
+                  },
+                  "l1_fine": {
+                    "type": "number"
+                  },
+                  "l1_coarse": {
+                    "type": "number"
+                  },
+                  "soft_iou": {
+                    "type": "number",
+                    "minimum": 0.0,
+                    "maximum": 1.0
+                  },
+                  "soft_dice": {
+                    "type": "number",
+                    "minimum": 0.0,
+                    "maximum": 1.0
+                  },
+                  "halo_diff": {
+                    "type": "number"
+                  },
+                  "feibai_diff": {
+                    "type": "number"
+                  },
+                  "edge_chamfer_em": {
+                    "type": "number"
+                  },
+                  "skeleton_dist_em": {
+                    "type": "number"
+                  },
+                  "width_rel_err": {
+                    "type": "number"
+                  },
+                  "endpoint_err_em": {
+                    "type": "number"
+                  },
+                  "expected_strokes": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "actual_strokes": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "topology_count_ok": {
+                    "type": "boolean"
+                  },
+                  "internal_white_ratio": {
+                    "type": "number",
+                    "minimum": 0.0,
+                    "maximum": 1.0
+                  },
+                  "topology_ok": {
+                    "type": "boolean"
+                  }
+                }
               },
               "confidence": {
                 "type": "number",

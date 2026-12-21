@@ -1214,6 +1214,31 @@ pub(super) fn compute_counter_clog_ratio(pred: &[f32], counter_mask: &[bool]) ->
     }
 }
 
+/// 计算墨迹图像内部封闭留白占“字形占用面积（墨迹 + 内部留白）”的比例（0.0..1.0）。
+/// 用于 `QualityMetricsIr::internal_white_ratio` 诊断“口/日/田/畫/幅”等闭口字是否糊死。
+pub fn compute_internal_white_ratio(ink: &[f32], ws: usize) -> f32 {
+    let n = ws * ws;
+    if ws < 8 || ink.len() < n {
+        return 0.0;
+    }
+    let (mask, _holes) = compute_internal_white_counter_mask(ink, ws);
+    let mut internal_white = 0usize;
+    let mut ink_px = 0usize;
+    for i in 0..n {
+        if mask[i] {
+            internal_white += 1;
+        } else if ink[i] >= 0.24 {
+            ink_px += 1;
+        }
+    }
+    let denom = internal_white + ink_px;
+    if denom == 0 {
+        0.0
+    } else {
+        (internal_white as f32 / denom as f32).clamp(0.0, 1.0)
+    }
+}
+
 /// 计算拟合墨迹与目标墨迹的总墨量比值（`pred_mass / target_mass`）。
 pub(super) fn compute_ink_mass_ratio(pred: &[f32], target: &[f32]) -> f32 {
     let n = pred.len().min(target.len());

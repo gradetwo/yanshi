@@ -2146,7 +2146,10 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 expected_strokes: actual_strokes_n,
                 actual_strokes: actual_strokes_n,
                 topology_count_ok: true,
-                internal_white_ratio: 0.0,
+                internal_white_ratio: crate::callig_fit::compute_internal_white_ratio(
+                    &render_ink,
+                    work_size as usize,
+                ),
                 topology_ok: !gir.strokes.is_empty(),
             };
             gir.quality.confidence = (1.0 / (1.0 + energy.total)).clamp(0.1, 0.95);

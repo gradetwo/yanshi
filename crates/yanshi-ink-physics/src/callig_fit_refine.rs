@@ -117,6 +117,8 @@ pub struct FitGlyphState {
     pub glyph_id: String,
     pub ch: String,
     pub topology_source: String,
+    #[serde(default)]
+    pub expected_strokes: usize,
     pub crop_box: CharCropBox,
     pub source_to_work: SourceToWorkAffine,
     pub strokes: Vec<PlannedStroke>,
@@ -2181,6 +2183,7 @@ mod tests {
                 glyph_id: "yanti/w0/永/0".into(),
                 ch: "永".into(),
                 topology_source: "prior".into(),
+                expected_strokes: 5,
                 crop_box: CharCropBox {
                     x: 0,
                     y: 0,

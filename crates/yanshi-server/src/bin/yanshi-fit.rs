@@ -822,6 +822,7 @@ fn build_fit_state(
                 glyph_id: gid,
                 ch: fc.ch.clone(),
                 topology_source: fc.topology_source.clone(),
+                expected_strokes: fc.expected_strokes,
                 crop_box: fc.crop_box,
                 source_to_work: fc.source_to_work,
                 strokes: fc.strokes.clone(),
@@ -1429,7 +1430,7 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
             || constraints.glyph_id == g.glyph_id
             || constraints.glyph_id == legacy_gid;
         let mut fc = FittedCharResult {
-            expected_strokes: 0,
+            expected_strokes: g.expected_strokes,
             ch: g.ch.clone(),
             topology_source: g.topology_source.clone(),
             crop_box: g.crop_box,

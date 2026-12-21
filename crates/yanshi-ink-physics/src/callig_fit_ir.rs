@@ -1454,7 +1454,7 @@ pub fn compute_extended_metrics_with_cache(
         expected_strokes: 0,
         actual_strokes: strokes.len(),
         topology_count_ok: true,
-        internal_white_ratio: 0.0,
+        internal_white_ratio: crate::callig_fit::compute_internal_white_ratio(pred_ink, work_size),
         topology_ok: !strokes.is_empty() && !has_degenerate,
     };
     (metrics, hotspots, stroke_errors)
@@ -1979,7 +1979,7 @@ pub fn export_glyph_ir_and_residual(
         expected_strokes: fc.expected_strokes,
         actual_strokes: fc.strokes.len(),
         topology_count_ok,
-        internal_white_ratio: 0.0,
+        internal_white_ratio: ext_metrics.internal_white_ratio,
         topology_ok: ext_metrics.topology_ok && topology_count_ok,
     };
 

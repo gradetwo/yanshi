@@ -3738,19 +3738,25 @@ pub(super) fn enforce_ink_mass_and_counter_guard(
     }
 }
 
-/// 估计当前笔画宽度相对目标墨迹法向宽度的平均相对误差与有符号膨胀比（pred/target 中位数）。
-/// 与 `callig_fit_ir::compute_extended_metrics` 的 width_rel_err 口径一致，用于导出前校正系统性笔画膨胀。
-pub(super) fn estimate_width_bias(
+#[derive(Clone, Copy, Debug)]
+struct WidthBiasSample {
+    target_w: f32,
+    tip_weight: f32,
+    brush_size_px: f32,
+    pressure: f32,
+    width_left: Option<f32>,
+    width_right: Option<f32>,
+}
+
+fn collect_width_bias_samples(
     strokes: &[PlannedStroke],
     target_ink: &[f32],
     ws: usize,
-) -> (f32, f32) {
+) -> Vec<WidthBiasSample> {
     if ws < 8 || target_ink.len() < ws * ws || strokes.is_empty() {
-        return (0.0, 1.0);
+        return Vec::new();
     }
-    let mut err_sum = 0.0f32;
-    let mut w_sum = 0.0f32;
-    let mut ratios: Vec<f32> = Vec::new();
+    let mut samples = Vec::new();
     for st in strokes {
         let m = st.points.len();
         if m < 2 {
@@ -3761,7 +3767,7 @@ pub(super) fn estimate_width_bias(
             let p_next = &st.points[(pi + 1).min(m - 1)];
             let tx = p_next.x - p_prev.x;
             let ty = p_next.y - p_prev.y;
-            let tl = (tx * tx + ty * ty).sqrt().max(1e-4);
+            let tl = libm::hypotf(tx, ty).max(1e-4);
             let nx = -ty / tl;
             let ny = tx / tl;
             let pred_w = match (pt.width_left, pt.width_right) {
@@ -3788,16 +3794,178 @@ pub(super) fn estimate_width_bias(
                     target_w += 1.0;
                 }
             }
-            let target_w = (target_w + 1.0).max(1.0);
-            let tip_weight = if pi == 0 || pi + 1 == m { 1.5 } else { 1.0 };
-            err_sum += tip_weight * ((pred_w - target_w).abs() / target_w).min(2.0);
-            w_sum += tip_weight;
-            ratios.push(pred_w / target_w);
+            samples.push(WidthBiasSample {
+                target_w: (target_w + 1.0).max(1.0),
+                tip_weight: if pi == 0 || pi + 1 == m { 1.5 } else { 1.0 },
+                brush_size_px: st.brush_size_px,
+                pressure: pt.pressure.clamp(0.15, 1.0),
+                width_left: pt.width_left,
+                width_right: pt.width_right,
+            });
         }
+    }
+    samples
+}
+
+fn eval_scaled_width_err(samples: &[WidthBiasSample], mul: f32) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let mut err_sum = 0.0f32;
+    let mut w_sum = 0.0f32;
+    for sm in samples {
+        let pred_w = match (sm.width_left, sm.width_right) {
+            (Some(wl), Some(wr)) => {
+                let swl = ((wl * mul).max(0.45) * 10.0).round() / 10.0;
+                let swr = ((wr * mul).max(0.45) * 10.0).round() / 10.0;
+                (swl + swr).max(1.0)
+            }
+            _ => {
+                let sbs = ((sm.brush_size_px * mul).max(1.4) * 10.0).round() / 10.0;
+                (sbs * sm.pressure).max(1.0)
+            }
+        };
+        err_sum += sm.tip_weight * ((pred_w - sm.target_w).abs() / sm.target_w).min(2.0);
+        w_sum += sm.tip_weight;
+    }
+    if w_sum <= 1e-6 {
+        0.0
+    } else {
+        err_sum / w_sum
+    }
+}
+
+/// 估计当前笔画宽度相对目标墨迹法向宽度的平均相对误差与有符号膨胀比（pred/target 中位数）。
+/// 与 `callig_fit_ir::compute_extended_metrics` 的 width_rel_err 口径一致，用于导出前校正系统性笔画膨胀。
+#[cfg(test)]
+pub(super) fn estimate_width_bias(
+    strokes: &[PlannedStroke],
+    target_ink: &[f32],
+    ws: usize,
+) -> (f32, f32) {
+    let samples = collect_width_bias_samples(strokes, target_ink, ws);
+    if samples.is_empty() {
+        return (0.0, 1.0);
+    }
+    let mut err_sum = 0.0f32;
+    let mut w_sum = 0.0f32;
+    let mut ratios: Vec<f32> = Vec::with_capacity(samples.len());
+    for sm in &samples {
+        let pred_w = match (sm.width_left, sm.width_right) {
+            (Some(wl), Some(wr)) => (wl + wr).max(1.0),
+            _ => (sm.brush_size_px * sm.pressure).max(1.0),
+        };
+        err_sum += sm.tip_weight * ((pred_w - sm.target_w).abs() / sm.target_w).min(2.0);
+        w_sum += sm.tip_weight;
+        ratios.push(pred_w / sm.target_w);
     }
     if w_sum <= 1e-6 || ratios.is_empty() {
         return (0.0, 1.0);
     }
     ratios.sort_by(|a, b| a.total_cmp(b));
     (err_sum / w_sum, ratios[ratios.len() / 2])
+}
+
+/// 导出前系统性笔画膨胀校正：
+/// 仅对目标法向截宽做一次预采样，按中位膨胀比构造 2-3 个定向收细系数并在 O(points)
+/// 预筛通过后才触发物理渲染；同时守护 soft_iou 与内部留白孔隙不恶化。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn correct_systematic_width_bias(
+    strokes: &mut Vec<PlannedStroke>,
+    final_ink: &mut Vec<f32>,
+    final_metrics: &mut FitLossMetrics,
+    target_ink: &[f32],
+    target_stats: InkImageStats,
+    unit_mat: &FittedMaterialParams,
+    work_size: u32,
+    seed: u64,
+) {
+    let ws = work_size as usize;
+    let samples = collect_width_bias_samples(strokes, target_ink, ws);
+    if samples.is_empty() {
+        return;
+    }
+    let mut err_sum = 0.0f32;
+    let mut w_sum = 0.0f32;
+    let mut ratios: Vec<f32> = Vec::with_capacity(samples.len());
+    for sm in &samples {
+        let pred_w = match (sm.width_left, sm.width_right) {
+            (Some(wl), Some(wr)) => (wl + wr).max(1.0),
+            _ => (sm.brush_size_px * sm.pressure).max(1.0),
+        };
+        err_sum += sm.tip_weight * ((pred_w - sm.target_w).abs() / sm.target_w).min(2.0);
+        w_sum += sm.tip_weight;
+        ratios.push(pred_w / sm.target_w);
+    }
+    if w_sum <= 1e-6 || ratios.is_empty() {
+        return;
+    }
+    ratios.sort_by(|a, b| a.total_cmp(b));
+    let base_werr = err_sum / w_sum;
+    let base_bias = ratios[ratios.len() / 2];
+    if base_bias <= 1.08 || base_werr <= 0.10 {
+        return;
+    }
+
+    let (cmask, holes) = compute_internal_white_counter_mask(target_ink, ws);
+    let base_clog = if holes > 0 {
+        compute_counter_clog_ratio(final_ink, &cmask)
+    } else {
+        0.0
+    };
+
+    let direct_mul = (1.0 / base_bias).clamp(0.70, 0.94);
+    let mid_mul = (0.5 * (1.0 + direct_mul)).clamp(0.72, 0.95);
+    let mut muls = Vec::with_capacity(3);
+    muls.push(mid_mul);
+    if (direct_mul - mid_mul).abs() > 0.025 {
+        muls.push(direct_mul);
+    }
+    if (0.85 - mid_mul).abs() > 0.04 && (0.85 - direct_mul).abs() > 0.04 {
+        muls.push(0.85f32);
+    }
+
+    let mut best_obj = final_metrics.total_loss + 0.32 * base_werr;
+    let mut best_bundle: Option<(Vec<PlannedStroke>, Vec<f32>, FitLossMetrics)> = None;
+
+    for mul in muls {
+        let cand_werr = eval_scaled_width_err(&samples, mul);
+        if cand_werr + 0.01 >= base_werr {
+            continue;
+        }
+        let mut cand = strokes.clone();
+        for st in &mut cand {
+            st.brush_size_px = ((st.brush_size_px * mul).max(1.4) * 10.0).round() / 10.0;
+            for pt in &mut st.points {
+                if let Some(wl) = pt.width_left.as_mut() {
+                    *wl = ((*wl * mul).max(0.45) * 10.0).round() / 10.0;
+                }
+                if let Some(wr) = pt.width_right.as_mut() {
+                    *wr = ((*wr * mul).max(0.45) * 10.0).round() / 10.0;
+                }
+            }
+        }
+        let cand_ink = render_strokes_to_ink_map(&cand, unit_mat, work_size, seed);
+        let cand_m = evaluate_fit_loss(&cand_ink, target_ink, target_stats, ws, 0.0);
+        if cand_m.soft_iou + 0.02 < final_metrics.soft_iou {
+            continue;
+        }
+        if holes > 0 {
+            let cand_clog = compute_counter_clog_ratio(&cand_ink, &cmask);
+            if cand_clog > base_clog + 0.03 {
+                continue;
+            }
+        }
+        let obj = cand_m.total_loss + 0.32 * cand_werr;
+        if obj + 1e-4 < best_obj {
+            best_obj = obj;
+            best_bundle = Some((cand, cand_ink, cand_m));
+        }
+    }
+
+    if let Some((cand, cand_ink, cand_m)) = best_bundle {
+        *strokes = cand;
+        *final_ink = cand_ink;
+        *final_metrics = cand_m;
+    }
 }

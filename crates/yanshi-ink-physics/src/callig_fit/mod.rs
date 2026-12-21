@@ -304,7 +304,7 @@ pub use harvest::{
     harvest_radical_prototypes, merge_fit_plate_results, merge_harvested_radicals,
     render_fit_comparison_sheet, MergedFontProfile,
 };
-pub use loss::{compute_ink_image_stats, evaluate_fit_loss};
+pub use loss::{compute_ink_image_stats, compute_internal_white_ratio, evaluate_fit_loss};
 pub(crate) use loss::{render_strokes_to_ink_map, render_strokes_to_ink_map_ex};
 pub use preprocess::{crop_and_resample_ink_aspect_preserving, preprocess_calligraphy_plate};
 pub use segment::segment_plate_characters;
@@ -437,6 +437,17 @@ pub fn fit_calligraphy_plate_with_manifest(
 
                 // 高分辨率导出前总墨量与留白孔隙守卫
                 enforce_ink_mass_and_counter_guard(
+                    &mut fc.strokes,
+                    &mut fc.final_work_ink,
+                    &mut fc.final_metrics,
+                    &fc.target_work_ink,
+                    stats_hi,
+                    &unit_mat,
+                    work_size,
+                    seed,
+                );
+                // 高分辨率系统性笔画膨胀校正
+                correct_systematic_width_bias(
                     &mut fc.strokes,
                     &mut fc.final_work_ink,
                     &mut fc.final_metrics,
@@ -1594,47 +1605,17 @@ fn fit_calligraphy_plate_with_plate(
             }
         }
 
-        // 系统性笔画膨胀校正：若中位 pred/target 法向宽比 > 1.08，尝试全局收细并在不显著牺牲
-        // IoU/拟合损失的前提下优先选择 width_rel_err 更低的解，避免膨胀令牌流入 harvest 风格包。
-        {
-            let (base_werr, base_bias) = estimate_width_bias(&cur_strokes, &wc.target_ink, ws);
-            if base_bias > 1.08 && base_werr > 0.10 {
-                let mut best_obj = final_metrics.total_loss + 0.32 * base_werr;
-                let mut best_bundle: Option<(Vec<PlannedStroke>, Vec<f32>, FitLossMetrics, f32)> =
-                    None;
-                for mul in [0.92f32, 0.85, 0.78, 0.70] {
-                    let mut cand = cur_strokes.clone();
-                    for st in &mut cand {
-                        st.brush_size_px =
-                            ((st.brush_size_px * mul).max(1.4) * 10.0).round() / 10.0;
-                        for pt in &mut st.points {
-                            if let Some(wl) = pt.width_left.as_mut() {
-                                *wl = ((*wl * mul).max(0.45) * 10.0).round() / 10.0;
-                            }
-                            if let Some(wr) = pt.width_right.as_mut() {
-                                *wr = ((*wr * mul).max(0.45) * 10.0).round() / 10.0;
-                            }
-                        }
-                    }
-                    let cand_ink = render_strokes_to_ink_map(&cand, &unit_mat, work_size, seed);
-                    let cand_m = evaluate_fit_loss(&cand_ink, &wc.target_ink, wc.stats, ws, 0.0);
-                    if cand_m.soft_iou + 0.02 < final_metrics.soft_iou {
-                        continue;
-                    }
-                    let (cand_werr, _) = estimate_width_bias(&cand, &wc.target_ink, ws);
-                    let obj = cand_m.total_loss + 0.32 * cand_werr;
-                    if obj + 1e-4 < best_obj && cand_werr + 0.01 < base_werr {
-                        best_obj = obj;
-                        best_bundle = Some((cand, cand_ink, cand_m, cand_werr));
-                    }
-                }
-                if let Some((cand, cand_ink, cand_m, _)) = best_bundle {
-                    cur_strokes = cand;
-                    final_ink = cand_ink;
-                    final_metrics = cand_m;
-                }
-            }
-        }
+        // 系统性笔画膨胀校正：若中位 pred/target 法向宽比 > 1.08，预采样法向目标宽度并定向收细
+        correct_systematic_width_bias(
+            &mut cur_strokes,
+            &mut final_ink,
+            &mut final_metrics,
+            &wc.target_ink,
+            wc.stats,
+            &unit_mat,
+            work_size,
+            seed,
+        );
 
         FittedCharResult {
             ch: wc.ch.to_string(),
