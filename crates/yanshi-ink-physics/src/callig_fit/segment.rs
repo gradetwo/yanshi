@@ -471,6 +471,46 @@ pub fn segment_plate_characters(
                     rows = split_column_dp(&clean_y_proj, cy0, cy1, target_k, col_w);
                 }
             }
+            // 若总格数正确但出现「一高格 + 一矮尾格」并存，先将矮尾格并回相邻字（如「印」长竖尾），
+            // 再把超高格按投影谷重新二分为两字（如「三+百」），避免只靠槽位惩罚在粘连处失效。
+            if rows.len() == target_k && rows.len() >= 3 {
+                let col_w = (cx1 - cx0).max(4);
+                let mean_h = rows.iter().map(|&(a, b)| b - a).sum::<usize>() as f32
+                    / rows.len() as f32;
+                let tiny_idx = rows
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, &(a, b))| b - a)
+                    .map(|(i, &(a, b))| (i, b - a))
+                    .filter(|&(_, h)| (h as f32) < mean_h * 0.34)
+                    .map(|(i, _)| i);
+                let tall_idx = rows
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|(_, &(a, b))| b - a)
+                    .map(|(i, &(a, b))| (i, b - a))
+                    .filter(|&(_, h)| (h as f32) > col_w as f32 * 1.38 && (h as f32) > mean_h * 1.25)
+                    .map(|(i, _)| i);
+                if let (Some(ti), Some(hi)) = (tiny_idx, tall_idx) {
+                    if ti != hi {
+                        let tiny = rows[ti];
+                        if ti > 0 {
+                            rows[ti - 1].1 = tiny.1;
+                        } else if ti + 1 < rows.len() {
+                            rows[ti + 1].0 = tiny.0;
+                        }
+                        rows.remove(ti);
+                        let hi2 = if hi > ti { hi - 1 } else { hi };
+                        if hi2 < rows.len() {
+                            let (a, b) = rows[hi2];
+                            let parts = split_column_dp(&y_proj, a, b, 2, col_w);
+                            if parts.len() == 2 && parts[0].0 <= parts[0].1 && parts[1].0 <= parts[1].1 {
+                                rows.splice(hi2..=hi2, parts);
+                            }
+                        }
+                    }
+                }
+            }
             // 连通域感知切线微调：避免切穿独立笔画（如「石」起笔落入「白」、「三」底横落入「百」）
             if rows.len() > 1 {
                 refine_vertical_cuts_by_cc(&plate.ink_map, w, h, (cx0, cx1), (cy0, cy1), &mut rows);

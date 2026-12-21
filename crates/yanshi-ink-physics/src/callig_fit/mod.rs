@@ -1555,6 +1555,41 @@ fn fit_calligraphy_plate_with_plate(
             seed,
         );
 
+        // 密集含封闭留白字（如「畫」「矣」）的硬性单笔最大宽度守卫：
+        // 原图短边尺度下限制单笔全宽 <= 13.9%（115px 宽原图约 16px），防止局部残差靠拉肥主笔吸收。
+        let (_counter_mask_guard, guard_holes) =
+            compute_internal_white_counter_mask(&wc.target_ink, ws);
+        if guard_holes > 0 && !cur_strokes.is_empty() {
+            let src_span = wc
+                .crop
+                .w
+                .max(wc.crop.h)
+                .max(wc.source_to_work.crop_w.max(wc.source_to_work.crop_h) as u32) as f32;
+            let max_full_src = (src_span * 0.139).clamp(8.0, 26.0);
+            let max_half_work = (max_full_src * 0.5 * wc.source_to_work.scale).max(1.2);
+            let mut width_clamped = false;
+            for st in &mut cur_strokes {
+                for pt in &mut st.points {
+                    let cur_half = st.brush_size_px * 0.5 * pt.pressure.clamp(0.15, 1.0);
+                    let wl = pt.width_left.unwrap_or(cur_half);
+                    let wr = pt.width_right.unwrap_or(cur_half);
+                    if wl > max_half_work || wr > max_half_work {
+                        width_clamped = true;
+                    }
+                    pt.width_left = Some(wl.min(max_half_work).max(0.5));
+                    pt.width_right = Some(wr.min(max_half_work).max(0.5));
+                }
+                if st.brush_size_px > max_half_work * 2.0 {
+                    st.brush_size_px = (max_half_work * 2.0).max(1.4);
+                    width_clamped = true;
+                }
+            }
+            if width_clamped {
+                final_ink = render_strokes_to_ink_map(&cur_strokes, &unit_mat, work_size, seed);
+                final_metrics = evaluate_fit_loss(&final_ink, &wc.target_ink, wc.stats, ws, 0.0);
+            }
+        }
+
         FittedCharResult {
             ch: wc.ch.to_string(),
             topology_source: wc.topology_source.clone(),

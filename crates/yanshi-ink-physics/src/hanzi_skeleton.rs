@@ -231,6 +231,11 @@ pub fn lookup_hanzi_record_for_variant(
     }
 }
 
+/// 判断内置骨架表是否精确收录某字（不经过繁简/异体回退）。
+pub fn has_exact_hanzi_record(ch: char) -> bool {
+    lookup_hanzi_record_exact(ch).is_some()
+}
+
 /// O(log N) 二分查找单个汉字的完整骨架与部首结构记录（Y 轴向下，`[0.0..=1.0]`）。
 pub fn lookup_hanzi_record(ch: char) -> Option<HanziSkeletonRecord> {
     if let Some(rec) = lookup_hanzi_record_exact(ch) {

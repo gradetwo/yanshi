@@ -1128,8 +1128,8 @@ pub(super) fn harmonize_intra_char_widths(strokes: &mut [PlannedStroke]) {
     // 双向收敛（借鉴 Mogu v22）：抑制 >1.75× 的异常黑柱至 1.52×，同时托举非点画 <0.48× 的脆断细笔至 0.58×
     let max_allowed = char_med * 1.75;
     let target_cap = char_med * 1.52;
-    let min_allowed = char_med * 0.48;
-    let target_floor = char_med * 0.58;
+    let min_allowed = char_med * 0.42;
+    let target_floor = char_med * 0.52;
     for (st, &sw) in strokes.iter_mut().zip(stroke_meds.iter()) {
         let scale = if sw > max_allowed {
             Some((target_cap / sw).clamp(0.55, 0.96))

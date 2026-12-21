@@ -545,8 +545,9 @@ pub(super) fn evaluate_fit_loss_with_stats(
     let total_loss = l1_fine * 1.15
         + l1_coarse * 0.85
         + (1.0 - soft_iou) * 0.42
-        + halo_diff * 0.08
-        + feibai_diff * 0.18
+        // 灰度软边/渗晕与飞白对总损失权重提高，避免只用实墨硬边覆盖淡虚轮廓。
+        + halo_diff * 0.30
+        + feibai_diff * 0.25
         + smooth_reg;
 
     (
@@ -587,7 +588,7 @@ pub(super) fn evaluate_outer_material_loss_with_metrics(
         + ink_diff * 0.45
         + m.l1_coarse * 0.65
         + m.l1_fine * 0.45
-        + m.halo_diff * 0.08;
+        + m.halo_diff * 0.30;
     (outer, m)
 }
 
