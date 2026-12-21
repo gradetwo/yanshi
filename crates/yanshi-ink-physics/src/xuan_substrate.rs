@@ -429,13 +429,21 @@ impl FixtureTile {
         if dm <= 1e-5 {
             return;
         }
-        let old_m = self.mass(idx);
-        let new_m = (old_m + dm).min(FIX_MASS_MAX);
-        let inv = 1.0 / new_m.max(1e-6);
-        let nr = (self.pigment_r_f32(idx) * old_m + r * dm) * inv;
-        let ng = (self.pigment_g_f32(idx) * old_m + g * dm) * inv;
-        let nb = (self.pigment_b_f32(idx) * old_m + b * dm) * inv;
-        let no = (self.opaque_f32(idx) * old_m + is_opaque * dm) * inv;
+        let old_q = self.mass_q[idx];
+        let (nr, ng, nb, no, new_m) = if old_q == 0 {
+            (r, g, b, is_opaque, dm.min(FIX_MASS_MAX))
+        } else {
+            let old_m = old_q as f32 * (1.0 / FIX_MASS_TO_U16);
+            let new_m = (old_m + dm).min(FIX_MASS_MAX);
+            let inv = 1.0 / new_m.max(1e-6);
+            (
+                (self.pigment_r_f32(idx) * old_m + r * dm) * inv,
+                (self.pigment_g_f32(idx) * old_m + g * dm) * inv,
+                (self.pigment_b_f32(idx) * old_m + b * dm) * inv,
+                (self.opaque_f32(idx) * old_m + is_opaque * dm) * inv,
+                new_m,
+            )
+        };
 
         self.pigment_r[idx] = (nr.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         self.pigment_g[idx] = (ng.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
