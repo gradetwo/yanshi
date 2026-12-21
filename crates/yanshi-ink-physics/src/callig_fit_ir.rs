@@ -521,6 +521,9 @@ pub struct GlyphQualityIr {
     pub identified: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ambiguous: Vec<String>,
+    /// 评估类型：真实真迹拟合为 `None`（默认 `"observed_fit"`），无目标图的 `style-fit` 为 `Some("target_free_prior")`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation_kind: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -600,9 +603,9 @@ pub struct AgentConstraints {
     pub round: u32,
     #[serde(default)]
     pub from_verdict_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "weight_map_path")]
     pub weight_map: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "stroke_constraints")]
     pub stroke_hints: Vec<StrokeHint>,
     #[serde(default)]
     pub topology_actions: Vec<TopologyAction>,
@@ -624,7 +627,7 @@ pub struct StrokeHint {
     pub ratio: Option<f32>,
     #[serde(default)]
     pub value: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "angle_delta_deg")]
     pub nib_angle_deg: Option<f32>,
     #[serde(default)]
     pub nib_ar: Option<f32>,
@@ -641,7 +644,7 @@ pub struct TopologyAction {
     pub other_stroke_id: Option<usize>,
     #[serde(default)]
     pub at_s: Option<f32>,
-    #[serde(default)]
+    #[serde(default, alias = "target_slot")]
     pub component_slot: Option<u8>,
     #[serde(default)]
     pub kind: Option<String>,
@@ -669,6 +672,10 @@ pub struct ConstraintConflict {
 pub struct ApplyConstraintsReport {
     pub applied_count: usize,
     pub topology_edits_applied: usize,
+    #[serde(default)]
+    pub topology_edits_rolled_back: usize,
+    #[serde(default)]
+    pub hard_veto_triggered: bool,
     pub frozen_strokes: Vec<usize>,
     pub affected_strokes: Vec<usize>,
     pub constraint_conflicts: Vec<ConstraintConflict>,
@@ -695,6 +702,8 @@ pub struct IrExportMeta {
     pub config_fingerprint: String,
     pub fit_round: u32,
     pub compute_real_replay_hash: bool,
+    /// IR 类型：`"plate_fit"` / `"single_fit"` / `"style_fit"`
+    pub kind: String,
 }
 
 impl Default for IrExportMeta {
@@ -718,6 +727,7 @@ impl Default for IrExportMeta {
             config_fingerprint: String::new(),
             fit_round: 0,
             compute_real_replay_hash: true,
+            kind: "plate_fit".into(),
         }
     }
 }
@@ -2030,12 +2040,95 @@ pub fn export_glyph_ir_and_residual(
             em_size,
             source_to_em,
             em_bbox,
-            ink_bbox_em: em_bbox,
+            ink_bbox_em: {
+                let mut ix0 = f32::INFINITY;
+                let mut iy0 = f32::INFINITY;
+                let mut ix1 = f32::NEG_INFINITY;
+                let mut iy1 = f32::NEG_INFINITY;
+                let ws_u = fc.source_to_work.work_size.max(1) as usize;
+                let ink_src = if fc.final_work_ink.len() == ws_u * ws_u {
+                    &fc.final_work_ink
+                } else {
+                    &fc.target_work_ink
+                };
+                for y in 0..ws_u {
+                    let row = y * ws_u;
+                    for x in 0..ws_u {
+                        if ink_src.get(row + x).copied().unwrap_or(0.0) > 0.12 {
+                            let (sx, sy) = fc
+                                .source_to_work
+                                .work_to_source(x as f32 + 0.5, y as f32 + 0.5);
+                            let (ex, ey) = source_to_em.apply(sx, sy);
+                            ix0 = ix0.min(ex);
+                            iy0 = iy0.min(ey);
+                            ix1 = ix1.max(ex);
+                            iy1 = iy1.max(ey);
+                        }
+                    }
+                }
+                if ix0.is_finite() && ix1 > ix0 && iy1 > iy0 {
+                    [ix0, iy0, ix1, iy1]
+                } else {
+                    em_bbox
+                }
+            },
             optical_centroid_em,
             aspect_ratio: aspect_em,
             zhonggong_ratio,
         },
-        structure: None,
+        structure: {
+            let mut slot_boxes: std::collections::BTreeMap<u8, [f32; 4]> =
+                std::collections::BTreeMap::new();
+            for st in &strokes_ir {
+                let entry = slot_boxes.entry(st.component_slot).or_insert([
+                    f32::INFINITY,
+                    f32::INFINITY,
+                    f32::NEG_INFINITY,
+                    f32::NEG_INFINITY,
+                ]);
+                for p in &st.centerline_em {
+                    entry[0] = entry[0].min(p[0]);
+                    entry[1] = entry[1].min(p[1]);
+                    entry[2] = entry[2].max(p[0]);
+                    entry[3] = entry[3].max(p[1]);
+                }
+            }
+            let gw = (em_bbox[2] - em_bbox[0]).max(1.0);
+            let gh = (em_bbox[3] - em_bbox[1]).max(1.0);
+            let component_slots: Vec<ComponentSlotIr> = slot_boxes
+                .into_iter()
+                .filter(|(_, b)| b[0].is_finite() && b[2] >= b[0] && b[3] >= b[1])
+                .map(|(slot, b)| ComponentSlotIr {
+                    slot,
+                    component: format!("slot_{slot}"),
+                    bbox_em: b,
+                    width_ratio: ((b[2] - b[0]).max(1.0) / gw).clamp(0.01, 1.5),
+                    height_ratio: ((b[3] - b[1]).max(1.0) / gh).clamp(0.01, 1.5),
+                })
+                .collect();
+            let (structure_kind, ids) = if component_slots.len() <= 1 {
+                ("single".to_string(), fc.ch.clone())
+            } else if component_slots.len() == 2 {
+                let b0 = component_slots[0].bbox_em;
+                let b1 = component_slots[1].bbox_em;
+                let c0x = 0.5 * (b0[0] + b0[2]);
+                let c0y = 0.5 * (b0[1] + b0[3]);
+                let c1x = 0.5 * (b1[0] + b1[2]);
+                let c1y = 0.5 * (b1[1] + b1[3]);
+                if (c1x - c0x).abs() >= (c1y - c0y).abs() {
+                    ("left_right".to_string(), format!("⿰{}", fc.ch))
+                } else {
+                    ("top_bottom".to_string(), format!("⿱{}", fc.ch))
+                }
+            } else {
+                ("multi_part".to_string(), fc.ch.clone())
+            };
+            Some(GlyphStructureIr {
+                ids,
+                structure_kind,
+                component_slots,
+            })
+        },
         strokes: strokes_ir,
         quality: GlyphQualityIr {
             metrics,
@@ -2045,6 +2138,7 @@ pub fn export_glyph_ir_and_residual(
             agent_review: None,
             identified,
             ambiguous,
+            evaluation_kind: None,
         },
         provenance: GlyphProvenanceIr {
             fit_run_id: meta.run_id.clone(),
@@ -2121,7 +2215,11 @@ pub fn export_plate_ir(
     let config_hash = sha256_hex(cfg_str.as_bytes());
     let plate = PlateIr {
         ir_version: CALLIG_IR_VERSION.into(),
-        kind: "plate_fit".into(),
+        kind: if meta.kind.is_empty() {
+            "plate_fit".into()
+        } else {
+            meta.kind.clone()
+        },
         producer: IrProducer {
             system: "yanshi-fit".into(),
             version: env!("CARGO_PKG_VERSION").into(),

@@ -22,6 +22,9 @@ use crate::hanzi_skeleton::{ConnectionStyle, PlannedStroke, PlannedStrokePoint};
 /// 当前 `fit_state.bin` 格式版本号。
 pub const FIT_STATE_VERSION: u32 = 2;
 
+/// 压缩 `fit_state.bin` 魔数头（后接 zlib-rs 压缩 JSON 负载；解码时自动兼容旧版明文 JSON）。
+pub const FIT_STATE_MAGIC: &[u8; 4] = b"YSFS";
+
 /// `fit_state.bin` 持久化状态（用于 `refine` 断点续修与可复现审计）。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FitState {
@@ -36,7 +39,76 @@ pub struct FitState {
     pub is_rubbing_inverted: bool,
     pub seal_pixels_removed: usize,
     pub material: FittedMaterialParams,
+    #[serde(default)]
+    pub image_path: String,
+    #[serde(default)]
+    pub image_sha256: String,
+    #[serde(default)]
+    pub image_width: u32,
+    #[serde(default)]
+    pub image_height: u32,
+    #[serde(default)]
+    pub layout_mode: String,
+    #[serde(default)]
+    pub script_variant: String,
+    #[serde(default)]
+    pub master_id: Option<String>,
+    #[serde(default)]
+    pub work_id: Option<String>,
+    #[serde(default)]
+    pub provenance_grade: String,
+    #[serde(default)]
+    pub crop_manifest_id: Option<String>,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub fitted_nib_angle_deg: Option<f32>,
+    #[serde(default)]
+    pub fitted_nib_ar: Option<f32>,
+    #[serde(default)]
+    pub side_brush_ratio: f32,
+    #[serde(default)]
+    pub material_confidence: f32,
     pub glyphs: Vec<FitGlyphState>,
+}
+
+/// 将 `FitState` 编码为带 `YSFS` 魔数头的 zlib 压缩二进制（显著缩减 `fit_state.bin` 磁盘体积）。
+pub fn encode_fit_state_bytes(state: &FitState) -> Result<Vec<u8>, String> {
+    use flate2::{write::ZlibEncoder, Compression};
+    use std::io::Write;
+    let json = serde_json::to_vec(state).map_err(|e| format!("序列化 FitState 失败: {e}"))?;
+    let mut enc = ZlibEncoder::new(Vec::with_capacity(json.len() / 6 + 16), Compression::fast());
+    enc.write_all(&json)
+        .map_err(|e| format!("压缩 FitState 失败: {e}"))?;
+    let compressed = enc
+        .finish()
+        .map_err(|e| format!("完成 FitState 压缩失败: {e}"))?;
+    let mut out = Vec::with_capacity(4 + compressed.len());
+    out.extend_from_slice(FIT_STATE_MAGIC);
+    out.extend_from_slice(&compressed);
+    Ok(out)
+}
+
+/// 解码 `fit_state.bin`（自动兼容 `YSFS` zlib 压缩格式与旧版明文 JSON，并严格校验 `state_version`）。
+pub fn decode_fit_state_bytes(bytes: &[u8]) -> Result<FitState, String> {
+    use flate2::read::ZlibDecoder;
+    use std::io::Read;
+    let state: FitState = if bytes.len() >= 4 && &bytes[..4] == FIT_STATE_MAGIC {
+        let mut dec = ZlibDecoder::new(&bytes[4..]);
+        let mut plain = Vec::new();
+        dec.read_to_end(&mut plain)
+            .map_err(|e| format!("解压 fit_state.bin 失败: {e}"))?;
+        serde_json::from_slice(&plain).map_err(|e| format!("解析解压后 FitState 失败: {e}"))?
+    } else {
+        serde_json::from_slice(bytes).map_err(|e| format!("解析明文 FitState 失败: {e}"))?
+    };
+    if state.state_version != FIT_STATE_VERSION {
+        return Err(format!(
+            "fit_state.bin 版本不兼容: state_version={}, 期望 {}",
+            state.state_version, FIT_STATE_VERSION
+        ));
+    }
+    Ok(state)
 }
 
 /// 单字持久化拟合状态。
@@ -455,6 +527,10 @@ pub fn apply_agent_constraints(
         ws_f / 1000.0
     };
 
+    report.hard_veto_triggered = !constraints.hard_veto.is_empty();
+    // 维护原始 stroke_id -> 当前下标映射，确保拓扑增删/拆分/合并/重排后 stroke_hints 与冻结列表仍精准命中原笔画
+    let mut uid_to_idx: Vec<Option<usize>> = (0..strokes.len()).map(Some).collect();
+
     // 1. 先收集所有 fix_stroke 冻结列表
     for hint in &constraints.stroke_hints {
         if hint.action == "fix_stroke" {
@@ -533,6 +609,16 @@ pub fn apply_agent_constraints(
 
                 strokes[sid] = first;
                 strokes.insert(sid + 1, second);
+                for cur in uid_to_idx.iter_mut().flatten() {
+                    if *cur > sid {
+                        *cur += 1;
+                    }
+                }
+                for f in &mut report.frozen_strokes {
+                    if *f > sid {
+                        *f += 1;
+                    }
+                }
                 reindex_strokes(strokes);
                 report.topology_edits_applied += 1;
                 report.applied_count += 1;
@@ -568,12 +654,28 @@ pub fn apply_agent_constraints(
                     });
                     continue;
                 }
-                let second = strokes[b].clone();
-                strokes[a].points.extend(second.points);
-                strokes[a].exit_style = second.exit_style;
-                strokes[a].duration_ms += second.duration_ms;
-                strokes.remove(b);
-                let kept = if b < a { a - 1 } else { a };
+                // 按笔顺合并（first < second），避免 b < a 时轨迹倒序拼接
+                let (first_idx, second_idx) = if a < b { (a, b) } else { (b, a) };
+                let second = strokes[second_idx].clone();
+                strokes[first_idx].points.extend(second.points);
+                strokes[first_idx].exit_style = second.exit_style;
+                strokes[first_idx].duration_ms += second.duration_ms;
+                strokes.remove(second_idx);
+                let kept = first_idx;
+                for slot in &mut uid_to_idx {
+                    if let Some(cur) = *slot {
+                        if cur == second_idx {
+                            *slot = Some(kept);
+                        } else if cur > second_idx {
+                            *slot = Some(cur - 1);
+                        }
+                    }
+                }
+                for f in &mut report.frozen_strokes {
+                    if *f > second_idx {
+                        *f -= 1;
+                    }
+                }
                 reindex_strokes(strokes);
                 report.topology_edits_applied += 1;
                 report.applied_count += 1;
@@ -632,31 +734,50 @@ pub fn apply_agent_constraints(
                         }
                     })
                     .collect();
-                let new_id = strokes.len();
-                strokes.push(PlannedStroke {
-                    stroke_index: new_id,
-                    kind: topo
-                        .kind
-                        .as_deref()
-                        .map(parse_stroke_kind)
-                        .unwrap_or(crate::hanzi_skeleton::StrokeKind::Heng),
-                    is_primary: false,
-                    component_slot: topo.component_slot.unwrap_or(0),
-                    entry_style: "cangfeng".to_string(),
-                    exit_style: "huifeng".to_string(),
-                    edge_mode: "zhongfeng".to_string(),
-                    corner_style: "yuanzhuan".to_string(),
-                    brush_size_px: default_size,
-                    qiansi_from_prev: false,
-                    duration_ms: pts.len() as f32 * 30.0,
-                    recommended_pressure_curve: "kai_steady".to_string(),
-                    recommended_speed_curve: "steady".to_string(),
-                    points: pts,
-                    airborne_to_next: Vec::new(),
-                    qiansi_bridge_from_prev: Vec::new(),
-                    connection_style: ConnectionStyle::Independent,
-                    key_actions: Vec::new(),
-                });
+                let insert_pos = topo
+                    .stroke_id
+                    .or_else(|| topo.order.as_ref().and_then(|o| o.first().copied()))
+                    .map(|p| p.min(strokes.len()))
+                    .unwrap_or(strokes.len());
+                let new_id = insert_pos;
+                strokes.insert(
+                    insert_pos,
+                    PlannedStroke {
+                        stroke_index: new_id,
+                        kind: topo
+                            .kind
+                            .as_deref()
+                            .map(parse_stroke_kind)
+                            .unwrap_or(crate::hanzi_skeleton::StrokeKind::Heng),
+                        is_primary: false,
+                        component_slot: topo.component_slot.unwrap_or(0),
+                        entry_style: "cangfeng".to_string(),
+                        exit_style: "huifeng".to_string(),
+                        edge_mode: "zhongfeng".to_string(),
+                        corner_style: "yuanzhuan".to_string(),
+                        brush_size_px: default_size,
+                        qiansi_from_prev: false,
+                        duration_ms: pts.len() as f32 * 30.0,
+                        recommended_pressure_curve: "kai_steady".to_string(),
+                        recommended_speed_curve: "steady".to_string(),
+                        points: pts,
+                        airborne_to_next: Vec::new(),
+                        qiansi_bridge_from_prev: Vec::new(),
+                        connection_style: ConnectionStyle::Independent,
+                        key_actions: Vec::new(),
+                    },
+                );
+                for cur in uid_to_idx.iter_mut().flatten() {
+                    if *cur >= insert_pos {
+                        *cur += 1;
+                    }
+                }
+                for f in &mut report.frozen_strokes {
+                    if *f >= insert_pos {
+                        *f += 1;
+                    }
+                }
+                reindex_strokes(strokes);
                 report.topology_edits_applied += 1;
                 report.applied_count += 1;
                 report.affected_strokes.push(new_id);
@@ -688,6 +809,20 @@ pub fn apply_agent_constraints(
                     continue;
                 }
                 strokes.remove(sid);
+                for slot in &mut uid_to_idx {
+                    if let Some(cur) = *slot {
+                        if cur == sid {
+                            *slot = None;
+                        } else if cur > sid {
+                            *slot = Some(cur - 1);
+                        }
+                    }
+                }
+                for f in &mut report.frozen_strokes {
+                    if *f > sid {
+                        *f -= 1;
+                    }
+                }
                 reindex_strokes(strokes);
                 report.topology_edits_applied += 1;
                 report.applied_count += 1;
@@ -719,9 +854,25 @@ pub fn apply_agent_constraints(
                     });
                     continue;
                 }
+                let mut old_to_new = vec![0usize; ord.len()];
+                for (new_i, &old_i) in ord.iter().enumerate() {
+                    old_to_new[old_i] = new_i;
+                }
                 let reordered: Vec<PlannedStroke> =
                     ord.iter().map(|&idx| strokes[idx].clone()).collect();
                 *strokes = reordered;
+                for slot in &mut uid_to_idx {
+                    if let Some(cur) = *slot {
+                        if cur < old_to_new.len() {
+                            *slot = Some(old_to_new[cur]);
+                        }
+                    }
+                }
+                for f in &mut report.frozen_strokes {
+                    if *f < old_to_new.len() {
+                        *f = old_to_new[*f];
+                    }
+                }
                 reindex_strokes(strokes);
                 report.topology_edits_applied += 1;
                 report.applied_count += 1;
@@ -781,6 +932,14 @@ pub fn apply_agent_constraints(
                     });
                     continue;
                 }
+                if report.frozen_strokes.contains(&sid) {
+                    report.constraint_conflicts.push(ConstraintConflict {
+                        stroke_id: Some(sid),
+                        action: topo.action.clone(),
+                        reason: "cannot move frozen stroke to another slot".to_string(),
+                    });
+                    continue;
+                }
                 strokes[sid].component_slot = slot;
                 report.topology_edits_applied += 1;
                 report.applied_count += 1;
@@ -798,12 +957,29 @@ pub fn apply_agent_constraints(
         }
     }
 
-    // 3. 执行笔画级 stroke_hints（兼容设计文档 6.9 与 mogu 全动作别名）
+    // 3. 执行笔画级 stroke_hints（兼容设计文档 6.9 与 mogu 全动作别名，并按 uid_to_idx 追踪拓扑编辑后的目标笔画）
     for hint in &constraints.stroke_hints {
         if hint.action == "fix_stroke" {
             continue;
         }
-        let sid = hint.stroke_id;
+        let sid = if hint.stroke_id < uid_to_idx.len() {
+            match uid_to_idx[hint.stroke_id] {
+                Some(mapped) => mapped,
+                None => {
+                    report.constraint_conflicts.push(ConstraintConflict {
+                        stroke_id: Some(hint.stroke_id),
+                        action: hint.action.clone(),
+                        reason: format!(
+                            "stroke_id {} was deleted by topology action",
+                            hint.stroke_id
+                        ),
+                    });
+                    continue;
+                }
+            }
+        } else {
+            hint.stroke_id
+        };
         if sid >= strokes.len() {
             report.constraint_conflicts.push(ConstraintConflict {
                 stroke_id: Some(sid),
@@ -840,23 +1016,27 @@ pub fn apply_agent_constraints(
                     .unwrap_or(28.0);
                 adjust_stroke_endpoint(st, true, -d_em * scale, ws_f);
             }
-            "extend_exit" => {
+            "extend_exit" | "extend" => {
                 let d_em = hint
                     .delta_em
                     .map(|d| libm::hypotf(d[0], d[1]))
                     .or_else(|| hint.ratio.map(|r| r.abs() * 40.0))
                     .unwrap_or(28.0);
-                adjust_stroke_endpoint(st, false, d_em * scale, ws_f);
+                let is_entry = hint.action == "extend"
+                    && matches!(hint.region.as_deref(), Some("entry" | "start" | "head"));
+                adjust_stroke_endpoint(st, is_entry, d_em * scale, ws_f);
             }
-            "shorten_exit" => {
+            "shorten_exit" | "shorten" => {
                 let d_em = hint
                     .delta_em
                     .map(|d| libm::hypotf(d[0], d[1]))
                     .or_else(|| hint.ratio.map(|r| r.abs() * 40.0))
                     .unwrap_or(28.0);
-                adjust_stroke_endpoint(st, false, -d_em * scale, ws_f);
+                let is_entry = hint.action == "shorten"
+                    && matches!(hint.region.as_deref(), Some("entry" | "start" | "head"));
+                adjust_stroke_endpoint(st, is_entry, -d_em * scale, ws_f);
             }
-            "shift_stroke" | "shift_anchor" => {
+            "shift_stroke" | "shift_anchor" | "shift" => {
                 let d = hint.delta_em.unwrap_or([0.0, 0.0]);
                 let dx = d[0] * scale;
                 let dy = d[1] * scale;
@@ -870,11 +1050,11 @@ pub fn apply_agent_constraints(
                     }
                 }
             }
-            "widen_stroke" => {
+            "widen_stroke" | "widen" => {
                 let ratio = hint.ratio.unwrap_or(1.18).max(1.02);
                 scale_stroke_width(st, ratio, hint.region.as_deref());
             }
-            "narrow_stroke" | "narrow" => {
+            "narrow_stroke" | "narrow" | "thin" => {
                 let r_in = hint.ratio.unwrap_or(0.84);
                 let ratio = if r_in > 1.0 { 1.0 / r_in } else { r_in };
                 scale_stroke_width(st, ratio.min(0.98), hint.region.as_deref());
@@ -941,7 +1121,7 @@ pub fn apply_agent_constraints(
                     }
                 }
             }
-            "adjust_arch" => {
+            "adjust_arch" | "curve" => {
                 let n = st.points.len();
                 if n >= 3 {
                     let dx = st.points[n - 1].x - st.points[0].x;
@@ -966,7 +1146,7 @@ pub fn apply_agent_constraints(
                     }
                 }
             }
-            "rotate_nib" | "adjust_nib" => {
+            "rotate_nib" | "adjust_nib" | "set_nib" => {
                 let acc = stroke_arc_lengths(&st.points);
                 let total = acc.last().copied().unwrap_or(1.0).max(1e-4);
                 for (i, p) in st.points.iter_mut().enumerate() {
@@ -1067,7 +1247,7 @@ fn weighted_roi_loss(
     weight_map: Option<&[f32]>,
 ) -> (f32, QualityMetricsIr) {
     let (m, _, _) =
-        compute_extended_metrics_with_cache(pred_ink, target_ink, strokes, cache, em_per_work_px);
+        compute_extended_metrics_with_cache(target_ink, pred_ink, strokes, cache, em_per_work_px);
     let Some(wm) = weight_map else {
         return (m.total_loss, m);
     };
@@ -1144,7 +1324,7 @@ pub fn refine_glyph_roi(
         0.5 * (ink_y0 + ink_y1) - 500.0 * em_to_work,
     ];
 
-    let report = apply_agent_constraints(
+    let mut report = apply_agent_constraints(
         &mut fc.strokes,
         constraints,
         work_size,
@@ -1313,15 +1493,17 @@ pub fn refine_glyph_roi(
         weight_map,
     );
 
-    let force_structural = report.topology_edits_applied > 0 || !constraints.hard_veto.is_empty();
     let mut rolled_back = false;
     let improved = final_loss + 1e-5 < baseline_loss;
 
-    if !improved && !force_structural && final_loss > baseline_loss + 0.002 {
-        // 严格回滚：避免约束/精修把原本拟合更好的结果拉差
+    if !improved {
+        // 严格单调回滚：只要最终损失未严格改善即回滚（hard_veto 仅作阻断/复核标记，绝不绕过回滚）
         fc.strokes = backup_strokes;
         fc.final_work_ink = backup_ink;
         after_metrics = before_metrics;
+        if report.topology_edits_applied > 0 {
+            report.topology_edits_rolled_back = report.topology_edits_applied;
+        }
         rolled_back = true;
     } else {
         fc.final_work_ink = final_full_ink;
@@ -1764,5 +1946,276 @@ mod tests {
         assert_eq!(d.len(), 64 * 64 * 4);
         assert_eq!(o.len(), 64 * 64 * 4);
         assert_eq!(z.len(), 96 * 96 * 4);
+    }
+
+    #[test]
+    fn regression_weighted_roi_loss_arg_order_and_strict_hard_veto_rollback() {
+        let ws = 64usize;
+        let mut target = vec![0.0f32; ws * ws];
+        let mut pred = vec![0.0f32; ws * ws];
+        for y in 20..28 {
+            for x in 12..52 {
+                target[y * ws + x] = 0.85;
+            }
+        }
+        for y in 36..44 {
+            for x in 12..52 {
+                pred[y * ws + x] = 0.85;
+            }
+        }
+        let st = vec![sample_stroke(0, 12.0, 24.0, 52.0, 24.0)];
+        let cache = TargetFieldCache::build(&target, ws);
+        let (_, m_roi) = weighted_roi_loss(&cache, &target, &pred, &st, 1000.0 / ws as f32, None);
+        let (m_ref, _, _) =
+            compute_extended_metrics_with_cache(&target, &pred, &st, &cache, 1000.0 / ws as f32);
+        // 参数顺序修复后 edge_chamfer_em 必须非零且与 compute_extended_metrics_with_cache 完全一致
+        assert!(
+            m_roi.edge_chamfer_em > 50.0,
+            "edge_chamfer_em={}",
+            m_roi.edge_chamfer_em
+        );
+        assert!((m_roi.edge_chamfer_em - m_ref.edge_chamfer_em).abs() < 1e-4);
+
+        // 即使带 hard_veto，使拟合变差的约束也必须严格回滚
+        let mat = FittedMaterialParams::default();
+        let good_ink = render_strokes_to_ink_map(&st, &mat, 64, 7);
+        let mut fc = FittedCharResult {
+            ch: "一".into(),
+            topology_source: "prior".into(),
+            crop_box: CharCropBox {
+                x: 0,
+                y: 0,
+                w: 64,
+                h: 64,
+                col: 0,
+                row: 0,
+            },
+            source_to_work: SourceToWorkAffine::from_crop(
+                CharCropBox {
+                    x: 0,
+                    y: 0,
+                    w: 64,
+                    h: 64,
+                    col: 0,
+                    row: 0,
+                },
+                64,
+            ),
+            target_stats: crate::callig_fit::compute_ink_image_stats(&good_ink, 64),
+            warm_start_metrics: FitLossMetrics::default(),
+            post_material_metrics: FitLossMetrics::default(),
+            final_metrics: FitLossMetrics::default(),
+            iterations: 1,
+            strokes: st.clone(),
+            target_work_ink: good_ink.clone(),
+            warm_work_ink: Vec::new(),
+            final_work_ink: good_ink,
+        };
+        let bad_constraints = AgentConstraints {
+            hard_veto: vec!["broken_structure".into()],
+            stroke_hints: vec![StrokeHint {
+                stroke_id: 0,
+                action: "shift".into(),
+                delta_em: Some([0.0, 300.0]),
+                region: None,
+                ratio: None,
+                value: None,
+                nib_angle_deg: None,
+                nib_ar: None,
+                max_steps: None,
+            }],
+            ..Default::default()
+        };
+        let out = refine_glyph_roi(&mut fc, &mat, 64, 7, &bad_constraints, None, 2);
+        assert!(
+            out.rolled_back,
+            "degrading constraints must strictly roll back even with hard_veto"
+        );
+        assert!(out.constraints_report.hard_veto_triggered);
+        assert!((fc.strokes[0].points[0].y - 24.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn regression_topology_remaps_hints_merge_order_mogu_aliases_and_state_compression() {
+        let mut strokes = vec![
+            sample_stroke(0, 10.0, 20.0, 50.0, 20.0),
+            sample_stroke(1, 10.0, 40.0, 50.0, 40.0),
+        ];
+        // split_stroke(0) 会把原 stroke 1 推到下标 2；后续针对原 stroke 1 的 widen/thin/curve/set_nib 必须命中下标 2
+        let c = AgentConstraints {
+            topology_actions: vec![TopologyAction {
+                action: "split_stroke".into(),
+                stroke_id: Some(0),
+                other_stroke_id: None,
+                at_s: Some(0.5),
+                component_slot: None,
+                kind: None,
+                approx_polyline_em: None,
+                order: None,
+            }],
+            stroke_hints: vec![
+                StrokeHint {
+                    stroke_id: 1,
+                    action: "widen".into(),
+                    delta_em: None,
+                    region: None,
+                    ratio: Some(1.25),
+                    value: None,
+                    nib_angle_deg: None,
+                    nib_ar: None,
+                    max_steps: None,
+                },
+                StrokeHint {
+                    stroke_id: 1,
+                    action: "thin".into(),
+                    delta_em: None,
+                    region: None,
+                    ratio: Some(0.90),
+                    value: None,
+                    nib_angle_deg: None,
+                    nib_ar: None,
+                    max_steps: None,
+                },
+                StrokeHint {
+                    stroke_id: 1,
+                    action: "curve".into(),
+                    delta_em: Some([0.0, 15.0]),
+                    region: None,
+                    ratio: None,
+                    value: None,
+                    nib_angle_deg: None,
+                    nib_ar: None,
+                    max_steps: None,
+                },
+                StrokeHint {
+                    stroke_id: 1,
+                    action: "set_nib".into(),
+                    delta_em: None,
+                    region: None,
+                    ratio: None,
+                    value: None,
+                    nib_angle_deg: Some(48.0),
+                    nib_ar: Some(0.60),
+                    max_steps: None,
+                },
+                StrokeHint {
+                    stroke_id: 1,
+                    action: "shorten".into(),
+                    delta_em: Some([10.0, 0.0]),
+                    region: Some("exit".into()),
+                    ratio: None,
+                    value: None,
+                    nib_angle_deg: None,
+                    nib_ar: None,
+                    max_steps: None,
+                },
+            ],
+            ..Default::default()
+        };
+        let rep = apply_agent_constraints(&mut strokes, &c, 64, 0.064, [0.0, 0.0]);
+        assert_eq!(strokes.len(), 3);
+        assert!(
+            rep.constraint_conflicts.is_empty(),
+            "all mogu aliases must succeed: {:?}",
+            rep.constraint_conflicts
+        );
+        // 确认被改到的是原 stroke 1（现位于 strokes[2]），而不是拆分出来的 strokes[1]
+        assert_eq!(strokes[1].points[0].nib_angle_deg, Some(45.0));
+        assert_eq!(strokes[2].points[0].nib_angle_deg, Some(48.0));
+
+        // 测试 merge_strokes(b, a) 当 a > b 时依然保持笔顺（先小下标后大下标）
+        let mut s_order = vec![
+            sample_stroke(0, 10.0, 10.0, 20.0, 10.0),
+            sample_stroke(1, 30.0, 10.0, 40.0, 10.0),
+        ];
+        let c_merge = AgentConstraints {
+            topology_actions: vec![TopologyAction {
+                action: "merge_strokes".into(),
+                stroke_id: Some(1),
+                other_stroke_id: Some(0),
+                at_s: None,
+                component_slot: None,
+                kind: None,
+                approx_polyline_em: None,
+                order: None,
+            }],
+            ..Default::default()
+        };
+        let _ = apply_agent_constraints(&mut s_order, &c_merge, 64, 0.064, [0.0, 0.0]);
+        assert_eq!(s_order.len(), 1);
+        assert!(s_order[0].points.first().unwrap().x < s_order[0].points.last().unwrap().x);
+
+        // 测试压缩 fit_state.bin 编解码与版本校验
+        let state = FitState {
+            state_version: FIT_STATE_VERSION,
+            plate_id: "p0".into(),
+            config_hash: "h".into(),
+            script: "kaishu".into(),
+            work_size_px: 64,
+            round: 0,
+            seed: 1,
+            paper_rgb: [244, 240, 232],
+            is_rubbing_inverted: false,
+            seal_pixels_removed: 0,
+            material: FittedMaterialParams::default(),
+            image_path: "test.png".into(),
+            image_sha256: "abc".into(),
+            image_width: 256,
+            image_height: 256,
+            layout_mode: "vertical_rtl".into(),
+            script_variant: "auto".into(),
+            master_id: Some("yanti".into()),
+            work_id: Some("w0".into()),
+            provenance_grade: "authentic".into(),
+            crop_manifest_id: None,
+            kind: "plate_fit".into(),
+            fitted_nib_angle_deg: Some(45.0),
+            fitted_nib_ar: Some(0.62),
+            side_brush_ratio: 0.15,
+            material_confidence: 0.88,
+            glyphs: vec![FitGlyphState {
+                glyph_id: "yanti/w0/永/0".into(),
+                ch: "永".into(),
+                topology_source: "prior".into(),
+                crop_box: CharCropBox {
+                    x: 0,
+                    y: 0,
+                    w: 64,
+                    h: 64,
+                    col: 0,
+                    row: 0,
+                },
+                source_to_work: SourceToWorkAffine::from_crop(
+                    CharCropBox {
+                        x: 0,
+                        y: 0,
+                        w: 64,
+                        h: 64,
+                        col: 0,
+                        row: 0,
+                    },
+                    64,
+                ),
+                strokes,
+                target_work_ink: vec![0.1f32; 64 * 64],
+                final_work_ink: vec![0.1f32; 64 * 64],
+                final_metrics: FitLossMetrics::default(),
+                iterations: 4,
+            }],
+        };
+        let raw_json = serde_json::to_vec(&state).unwrap();
+        let compressed = encode_fit_state_bytes(&state).unwrap();
+        assert!(
+            compressed.len() * 4 < raw_json.len(),
+            "zlib compression should shrink fit_state.bin >4x"
+        );
+        let decoded = decode_fit_state_bytes(&compressed).unwrap();
+        assert_eq!(decoded.image_path, "test.png");
+        assert_eq!(decoded.glyphs[0].glyph_id, "yanti/w0/永/0");
+
+        let mut bad_ver = state;
+        bad_ver.state_version = 999;
+        let bad_bytes = encode_fit_state_bytes(&bad_ver).unwrap();
+        assert!(decode_fit_state_bytes(&bad_bytes).is_err());
     }
 }

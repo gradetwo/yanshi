@@ -29,9 +29,9 @@ use yanshi_ink_physics::callig_fit_ir::{
     CALLIG_IR_VERSION,
 };
 use yanshi_ink_physics::callig_fit_refine::{
-    crop_zoom_rgba, refine_glyph_roi, render_diff_heatmap_rgba, render_gray_ink_rgba,
-    render_stroke_overlay_rgba, DeltaReport, FitGlyphState, FitState, GlyphDeltaEntry,
-    FIT_STATE_VERSION,
+    crop_zoom_rgba, decode_fit_state_bytes, encode_fit_state_bytes, refine_glyph_roi,
+    render_diff_heatmap_rgba, render_gray_ink_rgba, render_stroke_overlay_rgba, DeltaReport,
+    FitGlyphState, FitState, GlyphDeltaEntry, FIT_STATE_VERSION,
 };
 use yanshi_ink_physics::callig_fit_style::{
     aggregate_plates_to_style_pack, style_fit, StyleFitRequest, StylePackIr,
@@ -212,25 +212,72 @@ fn utc_now_iso8601() -> (String, u128) {
 }
 
 fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("创建目录失败 {}: {e}", parent.display()))?;
         }
     }
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_extension(format!(
-        "{}.tmp.{}",
+        "{}.tmp.{}.{}",
         path.extension().and_then(|s| s.to_str()).unwrap_or("bin"),
-        process::id()
+        process::id(),
+        seq
     ));
     fs::write(&tmp, bytes).map_err(|e| format!("写入临时文件失败 {}: {e}", tmp.display()))?;
     fs::rename(&tmp, path).map_err(|e| format!("原子落盘失败 {}: {e}", path.display()))
+}
+
+fn print_capabilities_json() {
+    let caps = serde_json::json!({
+        "name": "yanshi-fit",
+        "version": env!("CARGO_PKG_VERSION"),
+        "ir_version": CALLIG_IR_VERSION,
+        "fit_state_version": FIT_STATE_VERSION,
+        "fit_state_compression": "zlib-rs",
+        "subcommands": [
+            "fit-plate", "fit-single", "refine", "style-fit",
+            "harvest", "batch", "validate", "benchmark"
+        ],
+        "protocols": {
+            "style_fit_request": ["yanshi-native", "style-fit-request/1.0"],
+            "style_fit_output_layout": ["cand_NNN/{ir.json,render.png,energy.json}", "ir.json", "glyphs/NNN/render.png"],
+            "refine_cli": ["--state+--constraints", "--request"]
+        },
+        "stroke_hint_actions": [
+            "fix_stroke", "extend_entry", "shorten_entry", "extend_exit", "shorten_exit",
+            "extend", "shorten", "shift_stroke", "shift_anchor", "shift",
+            "widen_stroke", "widen", "narrow_stroke", "narrow", "thin",
+            "set_entry_style", "set_exit_style", "set_corner_style", "set_edge_mode",
+            "sharpen_corner", "adjust_corner", "adjust_arch", "curve",
+            "rotate_nib", "adjust_nib", "set_nib"
+        ],
+        "topology_actions": [
+            "split_stroke", "merge_strokes", "add_stroke", "delete_stroke",
+            "reorder_strokes", "reverse_stroke", "move_stroke_to_slot"
+        ]
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&caps).unwrap_or_default()
+    );
 }
 
 fn parse_args() -> CliArgs {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         print_usage();
+        process::exit(0);
+    }
+    if args.iter().any(|a| a == "-V" || a == "--version") {
+        println!("yanshi-fit {}", env!("CARGO_PKG_VERSION"));
+        process::exit(0);
+    }
+    if args.iter().any(|a| a == "--capabilities") {
+        print_capabilities_json();
         process::exit(0);
     }
 
@@ -728,10 +775,9 @@ fn write_glyph_evidence(
 }
 
 fn build_fit_state(
-    plate_id: &str,
+    plate_ir: &PlateIr,
+    meta: &IrExportMeta,
     config_hash: &str,
-    script: &str,
-    seed: u64,
     round: u32,
     res: &FitPlateResult,
 ) -> FitState {
@@ -739,33 +785,72 @@ fn build_fit_state(
         .characters
         .iter()
         .enumerate()
-        .map(|(i, fc)| FitGlyphState {
-            glyph_id: format!("{plate_id}_g{i:03}"),
-            ch: fc.ch.clone(),
-            topology_source: fc.topology_source.clone(),
-            crop_box: fc.crop_box,
-            source_to_work: fc.source_to_work,
-            strokes: fc.strokes.clone(),
-            target_work_ink: fc.target_work_ink.clone(),
-            final_work_ink: fc.final_work_ink.clone(),
-            final_metrics: fc.final_metrics,
-            iterations: fc.iterations,
+        .map(|(i, fc)| {
+            // 严格复用 IR 的 canonical glyph_id，杜绝 refine 按 glyph_id 匹配时静默跳过
+            let gid = plate_ir
+                .glyphs
+                .get(i)
+                .map(|g| g.glyph_id.clone())
+                .unwrap_or_else(|| format!("{}_g{i:03}", meta.plate_id));
+            FitGlyphState {
+                glyph_id: gid,
+                ch: fc.ch.clone(),
+                topology_source: fc.topology_source.clone(),
+                crop_box: fc.crop_box,
+                source_to_work: fc.source_to_work,
+                strokes: fc.strokes.clone(),
+                target_work_ink: fc.target_work_ink.clone(),
+                final_work_ink: fc.final_work_ink.clone(),
+                final_metrics: fc.final_metrics,
+                iterations: fc.iterations,
+            }
         })
         .collect();
     FitState {
         state_version: FIT_STATE_VERSION,
-        plate_id: plate_id.to_string(),
+        plate_id: meta.plate_id.clone(),
         config_hash: config_hash.to_string(),
-        script: script.to_string(),
+        script: res.script.clone(),
         work_size_px: res.work_size_px,
         round,
-        seed,
+        seed: meta.seed,
         paper_rgb: res.paper_rgb,
         is_rubbing_inverted: res.is_rubbing_inverted,
         seal_pixels_removed: res.seal_pixels_removed,
         material: res.fitted_material.clone(),
+        image_path: meta.image_path.clone(),
+        image_sha256: meta.image_sha256.clone(),
+        image_width: meta.image_width,
+        image_height: meta.image_height,
+        layout_mode: meta.layout_mode.clone(),
+        script_variant: meta.script_variant.clone(),
+        master_id: meta.master_id.clone(),
+        work_id: meta.work_id.clone(),
+        provenance_grade: meta.provenance_grade.clone(),
+        crop_manifest_id: meta.crop_manifest_id.clone(),
+        kind: plate_ir.kind.clone(),
+        fitted_nib_angle_deg: res.fitted_nib_angle_deg,
+        fitted_nib_ar: res.fitted_nib_ar,
+        side_brush_ratio: res.side_brush_ratio,
+        material_confidence: res.mean_final_iou.clamp(0.0, 1.0),
         glyphs,
     }
+}
+
+fn resolve_weight_map_path(wp: &str, base_file: Option<&str>) -> Option<PathBuf> {
+    let p = Path::new(wp);
+    if p.is_absolute() {
+        return p.exists().then(|| p.to_path_buf());
+    }
+    if let Some(bf) = base_file {
+        if let Some(parent) = Path::new(bf).parent() {
+            let rel = parent.join(p);
+            if rel.exists() {
+                return Some(rel);
+            }
+        }
+    }
+    p.exists().then(|| p.to_path_buf())
 }
 
 fn apply_request_file_to_cli(cli: &mut CliArgs, req: &FitPlateRequestFile) {
@@ -837,6 +922,15 @@ fn run_fit_plate(cli: &CliArgs) -> Result<(), String> {
     if cli.text.trim().is_empty() && crop_manifest.as_ref().is_none_or(|m| m.crops.is_empty()) {
         return Err("必须提供 --text <释文> 或非空 --crop-manifest".into());
     }
+    if cli.subcommand == Subcommand::FitSingle {
+        let non_ws_chars: usize = cli.text.chars().filter(|c| !c.is_whitespace()).count();
+        if non_ws_chars > 1 {
+            return Err(format!(
+                "fit-single 仅接受单个字符，但收到 {non_ws_chars} 个字符 ('{}')；多字请使用 fit-plate",
+                cli.text
+            ));
+        }
+    }
 
     let t_pre = Instant::now();
     let (w, h, rgba, img_sha256, img_path_str, ground_truth) =
@@ -874,26 +968,6 @@ fn run_fit_plate(cli: &CliArgs) -> Result<(), String> {
         fit_calligraphy_plate_with_manifest(&rgba, w, h, &cli.text, &cfg, crop_manifest.as_ref());
     let opt_ms = t_opt.elapsed().as_millis() as u64;
 
-    let t_ref = Instant::now();
-    if let Some(ref cpath) = cli.constraints_path {
-        let raw =
-            fs::read_to_string(cpath).map_err(|e| format!("读取 constraints 失败 {cpath}: {e}"))?;
-        let constraints: AgentConstraints = serde_json::from_str(&raw)
-            .map_err(|e| format!("解析 agent_constraints.json 失败: {e}"))?;
-        for (idx, fc) in res.characters.iter_mut().enumerate() {
-            let _out = refine_glyph_roi(
-                fc,
-                &res.fitted_material,
-                res.work_size_px,
-                cli.seed.wrapping_add(idx as u64 * 31),
-                &constraints,
-                None,
-                cli.max_local_steps,
-            );
-        }
-    }
-    let refine_ms = t_ref.elapsed().as_millis() as u64;
-
     let (created_at, now_ms) = utc_now_iso8601();
     let plate_id = cli.plate_id.clone().unwrap_or_else(|| {
         Path::new(&img_path_str)
@@ -915,6 +989,78 @@ fn run_fit_plate(cli: &CliArgs) -> Result<(), String> {
     );
     let config_hash = sha256_hex(cfg_fingerprint.as_bytes());
     let run_id = format!("run_{now_ms}_{}", cli.seed);
+    let ir_kind = if cli.subcommand == Subcommand::FitSingle {
+        "single_fit".to_string()
+    } else {
+        "plate_fit".to_string()
+    };
+
+    let t_ref = Instant::now();
+    let mut constraint_warnings: Vec<String> = Vec::new();
+    let mut fit_round = 0u32;
+    let mut hard_veto_indices: Vec<usize> = Vec::new();
+    if let Some(ref cpath) = cli.constraints_path {
+        let raw =
+            fs::read_to_string(cpath).map_err(|e| format!("读取 constraints 失败 {cpath}: {e}"))?;
+        let constraints: AgentConstraints = serde_json::from_str(&raw)
+            .map_err(|e| format!("解析 agent_constraints.json 失败: {e}"))?;
+        let wm_file = cli
+            .weight_map_path
+            .as_deref()
+            .or(constraints.weight_map.as_deref());
+        let weight_map = if let Some(wp) = wm_file {
+            let resolved = resolve_weight_map_path(wp, Some(cpath))
+                .ok_or_else(|| format!("weight_map 文件不存在: {wp}"))?;
+            Some(load_weight_map_grayscale(&resolved, res.work_size_px)?)
+        } else {
+            None
+        };
+        let master_slug = cli.master.as_deref().unwrap_or("unknown");
+        let work_slug = cli.work_id.as_deref().unwrap_or(&plate_id);
+        let mut matched_any = false;
+        for (idx, fc) in res.characters.iter_mut().enumerate() {
+            let canonical_gid = format!("{master_slug}/{work_slug}/{}/{idx}", fc.ch);
+            let target_match = constraints.glyph_id.is_empty()
+                || constraints.glyph_id == canonical_gid
+                || constraints.glyph_id == format!("{plate_id}_g{idx:03}");
+            if !target_match {
+                continue;
+            }
+            matched_any = true;
+            let out = refine_glyph_roi(
+                fc,
+                &res.fitted_material,
+                res.work_size_px,
+                cli.seed.wrapping_add(idx as u64 * 31),
+                &constraints,
+                weight_map.as_deref(),
+                cli.max_local_steps,
+            );
+            fit_round = 1;
+            if out.constraints_report.hard_veto_triggered {
+                hard_veto_indices.push(idx);
+                constraint_warnings.push(format!("glyph {canonical_gid}: hard_veto triggered"));
+            }
+            if out.rolled_back {
+                constraint_warnings.push(format!(
+                    "glyph {canonical_gid}: constraints rolled back (strict monotonic guard)"
+                ));
+            }
+            for c in &out.constraints_report.constraint_conflicts {
+                constraint_warnings.push(format!(
+                    "glyph {canonical_gid}: constraint conflict [{}]: {}",
+                    c.action, c.reason
+                ));
+            }
+        }
+        if !constraints.glyph_id.is_empty() && !matched_any {
+            constraint_warnings.push(format!(
+                "constraints.glyph_id '{}' matched 0 glyphs in plate",
+                constraints.glyph_id
+            ));
+        }
+    }
+    let refine_ms = t_ref.elapsed().as_millis() as u64;
 
     let meta = IrExportMeta {
         plate_id: plate_id.clone(),
@@ -935,12 +1081,28 @@ fn run_fit_plate(cli: &CliArgs) -> Result<(), String> {
             .to_string(),
         created_at,
         config_fingerprint: cfg_fingerprint,
-        fit_round: 0,
+        fit_round,
         compute_real_replay_hash: true,
+        kind: ir_kind,
     };
 
     let t_ev = Instant::now();
     let (mut plate_ir, residuals) = export_plate_ir(&res, &meta);
+    plate_ir.warnings.extend(constraint_warnings);
+    for idx in hard_veto_indices {
+        if let Some(g) = plate_ir.glyphs.get_mut(idx) {
+            g.quality.accepted = Some(false);
+        }
+    }
+
+    // 先校验再原子落盘，避免校验失败后残留损坏产物
+    if cli.validate_ir {
+        validate_plate_ir(&plate_ir)
+            .map_err(|errs| format!("callig-ir/2.0 校验失败: {}", errs.join("; ")))?;
+    }
+
+    let state = build_fit_state(&plate_ir, &meta, &config_hash, fit_round, &res);
+    let state_bytes = encode_fit_state_bytes(&state)?;
 
     if let Some(ref out_dir_str) = cli.out_dir {
         let out_dir = Path::new(out_dir_str);
@@ -960,10 +1122,6 @@ fn run_fit_plate(cli: &CliArgs) -> Result<(), String> {
         if let Some(png) = encode_png(cw, ch, &cmp_rgba) {
             atomic_write_bytes(&out_dir.join("plate_compare.png"), &png)?;
         }
-
-        let state = build_fit_state(&plate_id, &config_hash, &cli.script, cli.seed, 0, &res);
-        let state_bytes =
-            serde_json::to_vec(&state).map_err(|e| format!("序列化 fit_state.bin 失败: {e}"))?;
         atomic_write_bytes(&out_dir.join("fit_state.bin"), &state_bytes)?;
     }
     let evidence_ms = t_ev.elapsed().as_millis() as u64;
@@ -986,7 +1144,17 @@ fn run_fit_plate(cli: &CliArgs) -> Result<(), String> {
     if let Some(ref ir_path) = cli.out_ir {
         let ir_json = serde_json::to_string_pretty(&plate_ir)
             .map_err(|e| format!("序列化 out-ir 失败: {e}"))?;
-        atomic_write_bytes(Path::new(ir_path), ir_json.as_bytes())?;
+        let p = Path::new(ir_path);
+        atomic_write_bytes(p, ir_json.as_bytes())?;
+        // 即使未传 --out-dir，也在 --out-ir 同目录旁路写出 fit_state.bin，保障跨仓 refine 随时可用
+        if cli.out_dir.is_none() {
+            let sidecar_state = p
+                .parent()
+                .filter(|d| !d.as_os_str().is_empty())
+                .map(|d| d.join("fit_state.bin"))
+                .unwrap_or_else(|| PathBuf::from("fit_state.bin"));
+            atomic_write_bytes(&sidecar_state, &state_bytes)?;
+        }
     }
     if let Some(ref rdir) = cli.out_residual_dir {
         let dir = Path::new(rdir);
@@ -1012,11 +1180,6 @@ fn run_fit_plate(cli: &CliArgs) -> Result<(), String> {
         let pj = serde_json::to_string_pretty(&timing)
             .map_err(|e| format!("序列化 profile 失败: {e}"))?;
         atomic_write_bytes(Path::new(prof_path), pj.as_bytes())?;
-    }
-
-    if cli.validate_ir {
-        validate_plate_ir(&plate_ir)
-            .map_err(|errs| format!("callig-ir/2.0 校验失败: {}", errs.join("; ")))?;
     }
 
     if let Some(gt) = ground_truth {
@@ -1068,23 +1231,34 @@ fn load_weight_map_grayscale(path: &Path, work_size: u32) -> Result<Vec<f32>, St
 
 fn run_refine(cli: &CliArgs) -> Result<(), String> {
     let t0 = Instant::now();
-    let state_path = cli
-        .state_path
-        .as_deref()
-        .ok_or("refine 子命令必须提供 --state <fit_state.bin>")?;
+    // 兼容 --constraints 与 mogu v2_request 的 --request
     let cpath = cli
         .constraints_path
         .as_deref()
-        .ok_or("refine 子命令必须提供 --constraints <agent_constraints.json>")?;
+        .or(cli.request_path.as_deref())
+        .ok_or(
+            "refine 子命令必须提供 --constraints <agent_constraints.json> 或 --request <file>",
+        )?;
     let out_dir_str = cli
         .out_dir
         .as_deref()
         .ok_or("refine 子命令必须提供 --out-dir <dir>")?;
+    let auto_state = Path::new(cpath)
+        .parent()
+        .map(|d| d.join("fit_state.bin"))
+        .filter(|p| p.is_file());
+    let state_path_buf = cli
+        .state_path
+        .as_ref()
+        .map(PathBuf::from)
+        .or(auto_state)
+        .ok_or(
+            "refine 子命令必须提供 --state <fit_state.bin>（或在约束文件同目录存在 fit_state.bin）",
+        )?;
 
-    let state_bytes =
-        fs::read(state_path).map_err(|e| format!("读取 fit_state.bin 失败 {state_path}: {e}"))?;
-    let mut state: FitState = serde_json::from_slice(&state_bytes)
-        .map_err(|e| format!("解析 fit_state.bin 失败: {e}"))?;
+    let state_bytes = fs::read(&state_path_buf)
+        .map_err(|e| format!("读取 fit_state.bin 失败 {}: {e}", state_path_buf.display()))?;
+    let mut state = decode_fit_state_bytes(&state_bytes)?;
 
     let raw_c =
         fs::read_to_string(cpath).map_err(|e| format!("读取 constraints 失败 {cpath}: {e}"))?;
@@ -1096,17 +1270,25 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
         .as_deref()
         .or(constraints.weight_map.as_deref());
     let weight_map: Option<Vec<f32>> = if let Some(wp) = wm_file {
-        if Path::new(wp).exists() {
-            Some(load_weight_map_grayscale(
-                Path::new(wp),
-                state.work_size_px,
-            )?)
-        } else {
-            None
-        }
+        let resolved = resolve_weight_map_path(wp, Some(cpath))
+            .ok_or_else(|| format!("refine 指定的 weight_map 文件不存在: {wp}"))?;
+        Some(load_weight_map_grayscale(&resolved, state.work_size_px)?)
     } else {
         None
     };
+
+    if !constraints.glyph_id.is_empty()
+        && !state
+            .glyphs
+            .iter()
+            .any(|g| g.glyph_id == constraints.glyph_id)
+    {
+        let avail: Vec<&str> = state.glyphs.iter().map(|g| g.glyph_id.as_str()).collect();
+        return Err(format!(
+            "constraints.glyph_id '{}' 未匹配 fit_state 中的任何字（可用 glyph_id: {:?}）",
+            constraints.glyph_id, avail
+        ));
+    }
 
     let round_before = state.round;
     let round_after = round_before + 1;
@@ -1116,23 +1298,67 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
     let (created_at, now_ms) = utc_now_iso8601();
     let mat_ir = MaterialIr {
         fitted_material: state.material.clone(),
-        fitted_nib_angle_deg: None,
-        fitted_nib_ar: None,
-        side_brush_ratio: 0.0,
-        confidence: 0.80,
+        fitted_nib_angle_deg: state.fitted_nib_angle_deg,
+        fitted_nib_ar: state.fitted_nib_ar,
+        side_brush_ratio: state.side_brush_ratio,
+        confidence: if state.material_confidence > 0.0 {
+            state.material_confidence
+        } else {
+            0.80
+        },
+    };
+    let orig_image_path = if state.image_path.is_empty() {
+        format!("<refine:{}>", state_path_buf.display())
+    } else {
+        state.image_path.clone()
+    };
+    let orig_image_sha = if state.image_sha256.is_empty() {
+        sha256_hex(&state_bytes)
+    } else {
+        state.image_sha256.clone()
+    };
+    let orig_w = if state.image_width > 0 {
+        state.image_width
+    } else {
+        state.work_size_px
+    };
+    let orig_h = if state.image_height > 0 {
+        state.image_height
+    } else {
+        state.work_size_px
+    };
+    let orig_layout = if state.layout_mode.is_empty() {
+        "vertical_rtl".to_string()
+    } else {
+        state.layout_mode.clone()
+    };
+    let orig_variant = if state.script_variant.is_empty() {
+        state.script.clone()
+    } else {
+        state.script_variant.clone()
+    };
+    let orig_grade = if state.provenance_grade.is_empty() {
+        cli.provenance_grade.clone()
+    } else {
+        state.provenance_grade.clone()
+    };
+    let orig_kind = if state.kind.is_empty() {
+        "plate_fit".to_string()
+    } else {
+        state.kind.clone()
     };
     let export_meta = IrExportMeta {
         plate_id: state.plate_id.clone(),
-        image_path: format!("<refine:{state_path}>"),
-        image_sha256: sha256_hex(&state_bytes),
-        image_width: state.work_size_px,
-        image_height: state.work_size_px,
-        layout_mode: "single_char".to_string(),
-        script_variant: state.script.clone(),
-        master_id: cli.master.clone(),
-        work_id: cli.work_id.clone(),
-        provenance_grade: cli.provenance_grade.clone(),
-        crop_manifest_id: None,
+        image_path: orig_image_path,
+        image_sha256: orig_image_sha,
+        image_width: orig_w,
+        image_height: orig_h,
+        layout_mode: orig_layout.clone(),
+        script_variant: orig_variant.clone(),
+        master_id: state.master_id.clone().or_else(|| cli.master.clone()),
+        work_id: state.work_id.clone().or_else(|| cli.work_id.clone()),
+        provenance_grade: orig_grade.clone(),
+        crop_manifest_id: state.crop_manifest_id.clone(),
         seed: state.seed,
         run_id: format!("refine_{now_ms}_r{round_after}"),
         commit: option_env!("YANSHI_GIT_COMMIT")
@@ -1142,6 +1368,7 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
         config_fingerprint: state.config_hash.clone(),
         fit_round: round_after,
         compute_real_replay_hash: true,
+        kind: orig_kind.clone(),
     };
 
     let mut delta_entries = Vec::new();
@@ -1171,6 +1398,7 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
             final_work_ink: g.final_work_ink.clone(),
         };
 
+        let mut hard_veto = false;
         if target_match {
             let out = refine_glyph_roi(
                 &mut fc,
@@ -1187,6 +1415,7 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
             g.final_work_ink = fc.final_work_ink.clone();
             g.final_metrics = fc.final_metrics;
             g.iterations = fc.iterations;
+            hard_veto = out.constraints_report.hard_veto_triggered;
 
             delta_entries.push(GlyphDeltaEntry {
                 glyph_id: g.glyph_id.clone(),
@@ -1215,13 +1444,19 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
             &export_meta,
         );
         gir.glyph_id = g.glyph_id.clone();
-        write_glyph_evidence(
-            &out_dir.join("glyphs").join(format!("{idx:03}")),
-            &fc,
-            &rr,
-            state.work_size_px,
-            &cli.evidence_level,
-        )?;
+        if hard_veto {
+            gir.quality.accepted = Some(false);
+        }
+        // 仅对本轮实际精修的目标字写出证据图，避免未修改字产生冗余 PNG I/O
+        if target_match {
+            write_glyph_evidence(
+                &out_dir.join("glyphs").join(format!("{idx:03}")),
+                &fc,
+                &rr,
+                state.work_size_px,
+                &cli.evidence_level,
+            )?;
+        }
         sum_iou += gir.quality.metrics.soft_iou;
         sum_l1 += gir.quality.metrics.l1_fine;
         sum_loss += gir.quality.metrics.total_loss;
@@ -1234,7 +1469,7 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
 
     let plate_ir = PlateIr {
         ir_version: CALLIG_IR_VERSION.to_string(),
-        kind: "plate_fit".to_string(),
+        kind: orig_kind,
         producer: yanshi_ink_physics::callig_fit_ir::IrProducer {
             system: "yanshi-fit".to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -1248,15 +1483,15 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
             plate_id: state.plate_id.clone(),
             image_path: export_meta.image_path,
             image_sha256: export_meta.image_sha256,
-            width: state.work_size_px,
-            height: state.work_size_px,
+            width: orig_w,
+            height: orig_h,
             script: state.script.clone(),
-            script_variant: state.script.clone(),
-            layout_mode: "single_char".to_string(),
-            master_id: cli.master.clone(),
-            work_id: cli.work_id.clone(),
-            provenance_grade: cli.provenance_grade.clone(),
-            crop_manifest_id: None,
+            script_variant: orig_variant,
+            layout_mode: orig_layout,
+            master_id: export_meta.master_id,
+            work_id: export_meta.work_id,
+            provenance_grade: orig_grade,
+            crop_manifest_id: export_meta.crop_manifest_id,
         },
         material: mat_ir,
         plate_stats: PlateStatsIr {
@@ -1286,6 +1521,9 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
         glyphs: delta_entries,
     };
 
+    validate_plate_ir(&plate_ir)
+        .map_err(|errs| format!("refine 产物 IR 校验失败: {}", errs.join("; ")))?;
+
     atomic_write_bytes(
         &out_dir.join("ir.json"),
         serde_json::to_string_pretty(&plate_ir)
@@ -1294,7 +1532,7 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
     )?;
     atomic_write_bytes(
         &out_dir.join("fit_state.bin"),
-        &serde_json::to_vec(&state).map_err(|e| format!("序列化 fit_state.bin 失败: {e}"))?,
+        &encode_fit_state_bytes(&state)?,
     )?;
     atomic_write_bytes(
         &out_dir.join("delta.json"),
@@ -1317,6 +1555,9 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
 
 fn run_style_fit(cli: &CliArgs) -> Result<(), String> {
     let t0 = Instant::now();
+    if cli.out_dir.is_none() && cli.out_ir.is_none() {
+        return Err("style-fit 必须指定 --out-dir <dir> 或 --out-ir <ir.json>".into());
+    }
     let mut req = if let Some(ref rpath) = cli.request_path {
         let raw = fs::read_to_string(rpath)
             .map_err(|e| format!("读取 style-fit request 失败 {rpath}: {e}"))?;
@@ -1327,10 +1568,10 @@ fn run_style_fit(cli: &CliArgs) -> Result<(), String> {
             text: cli.text.clone(),
             script: cli.script.clone(),
             master: cli.master.clone(),
-            style_pack: None,
             num_candidates: cli.num_candidates,
             work_size_px: cli.work_size,
             seed: cli.seed,
+            ..StyleFitRequest::default()
         }
     };
     if !cli.text.is_empty() {
@@ -1346,7 +1587,7 @@ fn run_style_fit(cli: &CliArgs) -> Result<(), String> {
         }
     }
     if req.text.trim().is_empty() {
-        return Err("style-fit 必须指定 --text 或在 --request JSON 中提供 text".into());
+        return Err("style-fit 必须指定 --text 或在 --request JSON 中提供 text/char".into());
     }
 
     let mut out = style_fit(&req);
@@ -1354,6 +1595,15 @@ fn run_style_fit(cli: &CliArgs) -> Result<(), String> {
     out.plate_ir.producer.created_at = created_at;
     out.plate_ir.producer.run_id = format!("style_fit_{now_ms}_{}", req.seed);
     out.plate_ir.plate_stats.elapsed_ms = t0.elapsed().as_millis() as u64;
+
+    if out.plate_ir.glyphs.is_empty() {
+        return Err(format!(
+            "style-fit 未生成任何有效候选字形（warnings: {}）",
+            out.plate_ir.warnings.join("; ")
+        ));
+    }
+    validate_plate_ir(&out.plate_ir)
+        .map_err(|errs| format!("style-fit 产物 IR 校验失败: {}", errs.join("; ")))?;
 
     if let Some(ref out_dir_str) = cli.out_dir {
         let out_dir = Path::new(out_dir_str);
@@ -1364,17 +1614,49 @@ fn run_style_fit(cli: &CliArgs) -> Result<(), String> {
                 .map_err(|e| format!("序列化 style-fit ir.json 失败: {e}"))?
                 .as_bytes(),
         )?;
-        for (idx, (_gid, ws, ink)) in out.preview_inks.iter().enumerate() {
+        for (idx, (gir, (_gid, ws, ink))) in out
+            .plate_ir
+            .glyphs
+            .iter()
+            .zip(out.preview_inks.iter())
+            .enumerate()
+        {
+            let cand_dir = out_dir.join(format!("cand_{idx:03}"));
+            let mut single_ir = out.plate_ir.clone();
+            single_ir.glyphs = vec![gir.clone()];
+            atomic_write_bytes(
+                &cand_dir.join("ir.json"),
+                serde_json::to_string_pretty(&single_ir)
+                    .map_err(|e| format!("序列化候选 ir.json 失败: {e}"))?
+                    .as_bytes(),
+            )?;
+            if let Some(ref sc) = gir.style_candidate {
+                let energy_obj = serde_json::json!({
+                    "glyph_id": gir.glyph_id,
+                    "candidate_id": sc.candidate_id,
+                    "initializer": sc.initializer,
+                    "constraints_satisfied": sc.constraints_satisfied,
+                    "energy": sc.energy,
+                });
+                atomic_write_bytes(
+                    &cand_dir.join("energy.json"),
+                    serde_json::to_string_pretty(&energy_obj)
+                        .map_err(|e| format!("序列化 energy.json 失败: {e}"))?
+                        .as_bytes(),
+                )?;
+            }
             let rgba = render_gray_ink_rgba(ink, *ws);
             if let Some(png) = encode_png(*ws, *ws, &rgba) {
-                let p = out_dir
+                atomic_write_bytes(&cand_dir.join("render.png"), &png)?;
+                let legacy_p = out_dir
                     .join("glyphs")
                     .join(format!("{idx:03}"))
                     .join("render.png");
-                atomic_write_bytes(&p, &png)?;
+                atomic_write_bytes(&legacy_p, &png)?;
             }
         }
-    } else if let Some(ref ir_path) = cli.out_ir {
+    }
+    if let Some(ref ir_path) = cli.out_ir {
         atomic_write_bytes(
             Path::new(ir_path),
             serde_json::to_string_pretty(&out.plate_ir)
@@ -1392,37 +1674,86 @@ fn run_style_fit(cli: &CliArgs) -> Result<(), String> {
     Ok(())
 }
 
+fn collect_harvest_ir_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let rd =
+        fs::read_dir(dir).map_err(|e| format!("读取 harvest 目录失败 {}: {e}", dir.display()))?;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_harvest_ir_files(&p, out)?;
+        } else if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("json") {
+            let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if matches!(
+                fname,
+                "style_pack.json"
+                    | "energy.json"
+                    | "delta.json"
+                    | "residual.json"
+                    | "batch_summary.json"
+            ) || fname.ends_with("_residual.json")
+            {
+                continue;
+            }
+            out.push(p);
+        }
+    }
+    Ok(())
+}
+
 fn run_harvest(cli: &CliArgs) -> Result<(), String> {
     let mut paths: Vec<PathBuf> = cli.harvest_inputs.iter().map(PathBuf::from).collect();
     if let Some(ref dir) = cli.harvest_in_dir {
-        let rd = fs::read_dir(dir).map_err(|e| format!("读取 harvest 目录失败 {dir}: {e}"))?;
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("json") {
-                paths.push(p);
-            } else if p.is_dir() {
-                let sub = p.join("ir.json");
-                if sub.is_file() {
-                    paths.push(sub);
-                }
-            }
-        }
+        collect_harvest_ir_files(Path::new(dir), &mut paths)?;
     }
     paths.sort();
+    paths.dedup();
     if paths.is_empty() {
         return Err("harvest 需要至少一份 IR JSON（使用 --input / --inputs / --in-dir）".into());
     }
 
     let mut plates = Vec::with_capacity(paths.len());
+    let mut used_files = Vec::new();
+    let mut skipped_files = Vec::new();
     for p in &paths {
-        let raw =
-            fs::read_to_string(p).map_err(|e| format!("读取 IR 失败 {}: {e}", p.display()))?;
-        let ir: PlateIr = serde_json::from_str(&raw)
-            .map_err(|e| format!("解析 PlateIr 失败 {}: {e}", p.display()))?;
-        plates.push(ir);
+        let raw = match fs::read_to_string(p) {
+            Ok(r) => r,
+            Err(e) => {
+                skipped_files.push(format!("{}: read error ({e})", p.display()));
+                continue;
+            }
+        };
+        match serde_json::from_str::<PlateIr>(&raw) {
+            Ok(ir) if ir.ir_version == CALLIG_IR_VERSION => {
+                used_files.push(p.to_string_lossy().into_owned());
+                plates.push(ir);
+            }
+            Ok(ir) => {
+                skipped_files.push(format!(
+                    "{}: unsupported ir_version '{}'",
+                    p.display(),
+                    ir.ir_version
+                ));
+            }
+            Err(_) => {
+                skipped_files.push(format!("{}: not a PlateIr JSON", p.display()));
+            }
+        }
+    }
+    if plates.is_empty() {
+        return Err(format!(
+            "harvest 未找到任何有效 PlateIr（跳过 {} 个文件: {}）",
+            skipped_files.len(),
+            skipped_files.join("; ")
+        ));
     }
 
-    let sp = aggregate_plates_to_style_pack(&plates, &cli.style_id);
+    let mut sp = aggregate_plates_to_style_pack(&plates, &cli.style_id);
+    let (created_at, _) = utc_now_iso8601();
+    sp.created_at = Some(created_at);
+    sp.input_files = used_files;
+    for s in skipped_files {
+        sp.warnings.push(format!("skipped input: {s}"));
+    }
     let out_path = cli
         .harvest_out
         .clone()
@@ -1444,7 +1775,28 @@ fn run_harvest(cli: &CliArgs) -> Result<(), String> {
     Ok(())
 }
 
+fn is_safe_job_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.contains("..")
+        && !id.contains('/')
+        && !id.contains('\\')
+        && !id.starts_with('.')
+}
+
+fn is_valid_existing_ir(path: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(ir) = serde_json::from_str::<PlateIr>(&raw) else {
+        return false;
+    };
+    validate_plate_ir(&ir).is_ok()
+}
+
 fn run_batch(cli: &CliArgs) -> Result<(), String> {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
     let manifest_path = cli
         .manifest_path
         .as_deref()
@@ -1459,10 +1811,21 @@ fn run_batch(cli: &CliArgs) -> Result<(), String> {
         .map_err(|e| format!("读取 batch manifest 失败 {manifest_path}: {e}"))?;
     fs::create_dir_all(out_root).map_err(|e| format!("创建 out-root 失败 {out_root}: {e}"))?;
 
+    #[derive(serde::Serialize)]
+    struct BatchJobSummary {
+        job_id: String,
+        status: String,
+        elapsed_ms: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    }
+
     let mut total = 0usize;
     let mut skipped = 0usize;
-    let mut ok = 0usize;
     let mut failed = 0usize;
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut pending: Vec<(String, CliArgs)> = Vec::new();
+    let mut summaries: Vec<BatchJobSummary> = Vec::new();
 
     for (line_idx, line) in raw.lines().enumerate() {
         let trimmed = line.trim();
@@ -1473,8 +1836,15 @@ fn run_batch(cli: &CliArgs) -> Result<(), String> {
         let job: BatchJobLine = match serde_json::from_str(trimmed) {
             Ok(j) => j,
             Err(e) => {
-                eprintln!("[Batch ERROR] line {}: JSON 解析失败: {e}", line_idx + 1);
+                let err = format!("line {}: JSON 解析失败: {e}", line_idx + 1);
+                eprintln!("[Batch ERROR] {err}");
                 failed += 1;
+                summaries.push(BatchJobSummary {
+                    job_id: format!("line_{}", line_idx + 1),
+                    status: "failed".into(),
+                    elapsed_ms: 0,
+                    error: Some(err),
+                });
                 continue;
             }
         };
@@ -1483,9 +1853,39 @@ fn run_batch(cli: &CliArgs) -> Result<(), String> {
             .clone()
             .or_else(|| job.req.plate_id.clone())
             .unwrap_or_else(|| format!("job_{line_idx:04}"));
+        if !is_safe_job_id(&job_id) {
+            let err = format!("不安全的 job_id '{job_id}'（禁止路径穿越或空值）");
+            eprintln!("[Batch ERROR] {err}");
+            failed += 1;
+            summaries.push(BatchJobSummary {
+                job_id,
+                status: "failed".into(),
+                elapsed_ms: 0,
+                error: Some(err),
+            });
+            continue;
+        }
+        if !seen_ids.insert(job_id.clone()) {
+            let err = format!("重复的 job_id '{job_id}'");
+            eprintln!("[Batch ERROR] {err}");
+            failed += 1;
+            summaries.push(BatchJobSummary {
+                job_id,
+                status: "failed".into(),
+                elapsed_ms: 0,
+                error: Some(err),
+            });
+            continue;
+        }
         let job_out = Path::new(out_root).join(&job_id);
-        if cli.resume && job_out.join("ir.json").is_file() {
+        if cli.resume && is_valid_existing_ir(&job_out.join("ir.json")) {
             skipped += 1;
+            summaries.push(BatchJobSummary {
+                job_id,
+                status: "skipped".into(),
+                elapsed_ms: 0,
+                error: None,
+            });
             continue;
         }
 
@@ -1542,18 +1942,80 @@ fn run_batch(cli: &CliArgs) -> Result<(), String> {
             bench_work_sizes: Vec::new(),
         };
         apply_request_file_to_cli(&mut sub_cli, &job.req);
-        match run_fit_plate(&sub_cli) {
-            Ok(()) => ok += 1,
-            Err(e) => {
-                eprintln!("[Batch ERROR] job {job_id}: {e}");
-                failed += 1;
-            }
-        }
+        pending.push((job_id, sub_cli));
     }
 
-    println!("[Batch] total={total}, ok={ok}, skipped={skipped}, failed={failed}");
-    if failed > 0 && ok == 0 && skipped == 0 {
-        return Err(format!("batch 全部任务失败 ({failed}/{total})"));
+    let workers = cli.jobs.unwrap_or(1).clamp(1, pending.len().max(1));
+    let queue = Mutex::new(pending.into_iter());
+    let results: Mutex<Vec<BatchJobSummary>> = Mutex::new(Vec::new());
+
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| loop {
+                let next_job = {
+                    let mut q = queue.lock().unwrap();
+                    q.next()
+                };
+                let Some((job_id, sub_cli)) = next_job else {
+                    break;
+                };
+                let jt0 = Instant::now();
+                let res = run_fit_plate(&sub_cli);
+                let elapsed_ms = jt0.elapsed().as_millis() as u64;
+                let entry = match res {
+                    Ok(()) => BatchJobSummary {
+                        job_id,
+                        status: "ok".into(),
+                        elapsed_ms,
+                        error: None,
+                    },
+                    Err(e) => {
+                        eprintln!("[Batch ERROR] job {job_id}: {e}");
+                        BatchJobSummary {
+                            job_id,
+                            status: "failed".into(),
+                            elapsed_ms,
+                            error: Some(e),
+                        }
+                    }
+                };
+                results.lock().unwrap().push(entry);
+            });
+        }
+    });
+
+    let mut ok = 0usize;
+    for r in results.into_inner().unwrap() {
+        if r.status == "ok" {
+            ok += 1;
+        } else {
+            failed += 1;
+        }
+        summaries.push(r);
+    }
+
+    let summary_json = serde_json::json!({
+        "total": total,
+        "ok": ok,
+        "skipped": skipped,
+        "failed": failed,
+        "workers": workers,
+        "jobs": summaries,
+    });
+    atomic_write_bytes(
+        &Path::new(out_root).join("batch_summary.json"),
+        serde_json::to_string_pretty(&summary_json)
+            .map_err(|e| format!("序列化 batch_summary.json 失败: {e}"))?
+            .as_bytes(),
+    )?;
+
+    println!(
+        "[Batch] total={total}, ok={ok}, skipped={skipped}, failed={failed}, workers={workers}"
+    );
+    if failed > 0 {
+        return Err(format!(
+            "batch 有 {failed}/{total} 个任务失败（详见 batch_summary.json）"
+        ));
     }
     Ok(())
 }
@@ -1729,6 +2191,7 @@ fn run_benchmark(cli: &CliArgs) -> Result<(), String> {
                 config_fingerprint: sha256_hex(format!("{script}:{ws}:{}", cli.seed).as_bytes()),
                 fit_round: 0,
                 compute_real_replay_hash: false,
+                kind: "plate_fit".into(),
             };
             let (plate_ir, _residuals) = export_plate_ir(&fit_res, &meta);
             let validate_ok = validate_plate_ir(&plate_ir).is_ok();

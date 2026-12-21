@@ -90,10 +90,40 @@ pub struct StylePackIr {
     pub zhonggong_ratio: RobustStat,
     pub aspect_ratio: RobustStat,
     pub ink_fill_ratio: RobustStat,
+    /// 字形几何包围盒面积占 em² 的比例（与真实墨迹覆盖率语义区分）
+    #[serde(default)]
+    pub bbox_area_ratio: RobustStat,
     pub material: MaterialIr,
     pub stroke_kind_distributions: BTreeMap<String, StrokeKindDistribution>,
     pub slot_distributions: BTreeMap<u8, SlotDistribution>,
     pub radical_prototypes: Vec<RadicalPrototypeV2>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_files: Vec<String>,
+}
+
+/// `harvest` 聚合过滤与一致性选项。
+#[derive(Clone, Copy, Debug)]
+pub struct HarvestOptions {
+    /// 是否允许纳入 `style_fit` / `synthetic` 合成结果（默认 `false`，防止合成污染真迹风格包）
+    pub allow_synthetic: bool,
+    /// 当无 `accepted == Some(true)` 标注时是否允许纳入 `accepted == None` 的真迹（默认 `true`，但始终拒绝 `Some(false)`）
+    pub allow_unaccepted: bool,
+    /// 当多版 `master_id` 或 `script` 不一致时是否跳过不一致版（默认 `true`）
+    pub strict_consistency: bool,
+}
+
+impl Default for HarvestOptions {
+    fn default() -> Self {
+        Self {
+            allow_synthetic: false,
+            allow_unaccepted: true,
+            strict_consistency: true,
+        }
+    }
 }
 
 fn weighted_quantile_sorted(pairs: &[(f32, f32)], q: f32) -> f32 {
@@ -196,9 +226,19 @@ fn dominant_weighted_label(counts: &BTreeMap<String, f32>, fallback: &str) -> St
         .unwrap_or_else(|| fallback.to_string())
 }
 
-/// 将多份 `PlateIr` 稳健聚合为 `StylePackIr`（`harvest` 子命令核心实现）。
+/// 将多份 `PlateIr` 稳健聚合为 `StylePackIr`（默认拒绝 `style_fit`/`synthetic` 合成污染并检查书体/名家一致性）。
 pub fn aggregate_plates_to_style_pack(plates: &[PlateIr], style_id: &str) -> StylePackIr {
+    aggregate_plates_to_style_pack_with_options(plates, style_id, &HarvestOptions::default())
+}
+
+/// 带显式过滤选项的 `PlateIr` -> `StylePackIr` 聚合器。
+pub fn aggregate_plates_to_style_pack_with_options(
+    plates: &[PlateIr],
+    style_id: &str,
+    opts: &HarvestOptions,
+) -> StylePackIr {
     let mut source_plate_ids = Vec::with_capacity(plates.len());
+    let mut warnings: Vec<String> = Vec::new();
     let mut total_glyphs = 0usize;
     let mut accepted_glyphs = 0usize;
     let mut glyph_weights: Vec<f32> = Vec::new();
@@ -247,16 +287,59 @@ pub fn aggregate_plates_to_style_pack(plates: &[PlateIr], style_id: &str) -> Sty
     }
     let mut rad_buckets: BTreeMap<String, RadicalBucket> = BTreeMap::new();
 
-    let mut script = "kaishu".to_string();
+    let mut script: Option<String> = None;
     let mut master: Option<String> = None;
 
     for plate in plates {
-        source_plate_ids.push(plate.source.plate_id.clone());
-        if script == "kaishu" && !plate.source.script_variant.is_empty() {
-            script = plate.source.script_variant.clone();
+        let is_synth_plate = plate.kind == "style_fit"
+            || matches!(
+                plate.source.provenance_grade.as_str(),
+                "unseen_style_fit" | "synthetic" | "imitation"
+            );
+        if is_synth_plate && !opts.allow_synthetic {
+            warnings.push(format!(
+                "skipped synthetic/style_fit plate '{}' (kind={}, provenance_grade={})",
+                plate.source.plate_id, plate.kind, plate.source.provenance_grade
+            ));
+            continue;
         }
-        if master.is_none() {
-            master = plate.source.master_id.clone();
+        let plate_script = if !plate.source.script.is_empty() {
+            plate.source.script.clone()
+        } else if !plate.source.script_variant.is_empty() {
+            plate.source.script_variant.clone()
+        } else {
+            "kaishu".to_string()
+        };
+        if let Some(ref cur_script) = script {
+            if cur_script != &plate_script {
+                warnings.push(format!(
+                    "plate '{}' script '{}' mismatches baseline '{}'",
+                    plate.source.plate_id, plate_script, cur_script
+                ));
+                if opts.strict_consistency {
+                    continue;
+                }
+            }
+        } else {
+            script = Some(plate_script);
+        }
+        if let Some(ref pm) = plate.source.master_id {
+            if let Some(ref cur_m) = master {
+                if cur_m != pm {
+                    warnings.push(format!(
+                        "plate '{}' master '{}' mismatches baseline '{}'",
+                        plate.source.plate_id, pm, cur_m
+                    ));
+                    if opts.strict_consistency {
+                        continue;
+                    }
+                }
+            } else {
+                master = Some(pm.clone());
+            }
+        }
+        if !source_plate_ids.contains(&plate.source.plate_id) {
+            source_plate_ids.push(plate.source.plate_id.clone());
         }
         let plate_w = (plate.plate_stats.mean_final_iou.clamp(0.1, 1.0)
             * (plate.glyphs.len().max(1) as f32).sqrt())
@@ -280,7 +363,17 @@ pub fn aggregate_plates_to_style_pack(plates: &[PlateIr], style_id: &str) -> Sty
             if is_acc {
                 accepted_glyphs += 1;
             }
-            if has_any_accepted && g.quality.accepted == Some(false) {
+            if g.quality.accepted == Some(false) {
+                continue;
+            }
+            if !opts.allow_unaccepted && !is_acc {
+                continue;
+            }
+            if has_any_accepted && !is_acc {
+                continue;
+            }
+            if g.strokes.is_empty() {
+                warnings.push(format!("skipped empty-stroke glyph '{}'", g.glyph_id));
                 continue;
             }
             let w = (g.quality.metrics.soft_iou.clamp(0.08, 1.0)
@@ -467,10 +560,20 @@ pub fn aggregate_plates_to_style_pack(plates: &[PlateIr], style_id: &str) -> Sty
         confidence: (n_eff / (n_eff + 3.0)).clamp(0.0, 1.0),
     };
 
+    if glyph_weights.len() < 3 {
+        warnings.push(format!(
+            "low sample count ({} usable glyphs); style statistics may have low confidence",
+            glyph_weights.len()
+        ));
+    }
+    if radical_prototypes.is_empty() {
+        warnings.push("no radical_prototypes extracted from input plates".to_string());
+    }
+    let bbox_area_stat = compute_robust_stat(&fill_samples);
     StylePackIr {
         schema_version: STYLE_PACK_SCHEMA_VERSION.to_string(),
         style_id: style_id.to_string(),
-        script,
+        script: script.unwrap_or_else(|| "kaishu".to_string()),
         master,
         source_plate_ids,
         total_glyphs,
@@ -478,30 +581,71 @@ pub fn aggregate_plates_to_style_pack(plates: &[PlateIr], style_id: &str) -> Sty
         n_eff,
         zhonggong_ratio: compute_robust_stat(&zg_samples),
         aspect_ratio: compute_robust_stat(&ar_samples),
-        ink_fill_ratio: compute_robust_stat(&fill_samples),
+        ink_fill_ratio: bbox_area_stat.clone(),
+        bbox_area_ratio: bbox_area_stat,
         material,
         stroke_kind_distributions,
         slot_distributions,
         radical_prototypes,
+        warnings,
+        created_at: None,
+        input_files: Vec::new(),
     }
 }
 
-/// `style-fit` 未见新字风格迁移求解请求。
+/// `style-fit` 未见新字风格迁移求解请求（兼容 yanshi 原生格式与 mogu `style-fit-request/1.0`）。
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StyleFitRequest {
+    #[serde(default)]
+    pub schema_version: Option<String>,
+    #[serde(alias = "char")]
     pub text: String,
     #[serde(default = "default_style_script")]
     pub script: String,
-    #[serde(default)]
+    #[serde(default, alias = "master_id")]
     pub master: Option<String>,
     #[serde(default)]
+    pub variant: Option<String>,
+    #[serde(default)]
     pub style_pack: Option<StylePackIr>,
+    #[serde(default)]
+    pub weights: Option<serde_json::Value>,
+    #[serde(default)]
+    pub skeleton_prior: Option<serde_json::Value>,
+    #[serde(default)]
+    pub token_priors: Option<serde_json::Value>,
+    #[serde(default)]
+    pub material_bounds: Option<serde_json::Value>,
+    #[serde(default)]
+    pub retrieval: Option<serde_json::Value>,
     #[serde(default = "default_num_candidates")]
     pub num_candidates: usize,
     #[serde(default = "default_style_work_size")]
     pub work_size_px: u32,
     #[serde(default = "default_style_seed")]
     pub seed: u64,
+}
+
+impl Default for StyleFitRequest {
+    fn default() -> Self {
+        Self {
+            schema_version: None,
+            text: String::new(),
+            script: default_style_script(),
+            master: None,
+            variant: None,
+            style_pack: None,
+            weights: None,
+            skeleton_prior: None,
+            token_priors: None,
+            material_bounds: None,
+            retrieval: None,
+            num_candidates: default_num_candidates(),
+            work_size_px: default_style_work_size(),
+            seed: default_style_seed(),
+        }
+    }
 }
 
 fn default_style_script() -> String {
@@ -830,7 +974,117 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
         config_fingerprint: config_hash.clone(),
         fit_round: 0,
         compute_real_replay_hash: true,
+        kind: "style_fit".to_string(),
     };
+
+    // 融合 mogu `material_bounds`（若提供）
+    let mut mat = mat;
+    if let Some(ref mb) = req.material_bounds {
+        let extract_mid = |key: &str| -> Option<f32> {
+            let v = mb.get(key)?;
+            if let Some(n) = v.as_f64() {
+                return Some(n as f32);
+            }
+            if let Some(med) = v.get("median").and_then(|x| x.as_f64()) {
+                return Some(med as f32);
+            }
+            if let Some(arr) = v.as_array() {
+                if arr.len() == 2 {
+                    let a = arr[0].as_f64()?;
+                    let b = arr[1].as_f64()?;
+                    return Some(((a + b) * 0.5) as f32);
+                }
+            }
+            None
+        };
+        if let Some(v) = extract_mid("water_load") {
+            mat.water_load = v.clamp(0.05, 1.0);
+        }
+        if let Some(v) = extract_mid("size_scale") {
+            mat.size_scale = v.clamp(0.4, 2.0);
+        }
+        if let Some(v) = extract_mid("tip_ink") {
+            mat.tip_ink = v.clamp(0.1, 1.0);
+        }
+        if let Some(v) = extract_mid("belly_ink") {
+            mat.belly_ink = v.clamp(0.1, 1.0);
+        }
+        if let Some(v) = extract_mid("dry_edge_crispness") {
+            mat.dry_edge_crispness = v.clamp(0.0, 1.0);
+        }
+    }
+
+    // 将 StylePackIr.radical_prototypes 转换为 HarvestedRadicalPrototype，真正参与候选骨架生成
+    let harvested_radicals: Vec<crate::hanzi_skeleton::HarvestedRadicalPrototype> = req
+        .style_pack
+        .as_ref()
+        .map(|sp| {
+            sp.radical_prototypes
+                .iter()
+                .filter(|rp| !rp.canonical_centerlines_em.is_empty())
+                .map(|rp| {
+                    let mut x0 = f32::INFINITY;
+                    let mut y0 = f32::INFINITY;
+                    let mut x1 = f32::NEG_INFINITY;
+                    let mut y1 = f32::NEG_INFINITY;
+                    for cl in &rp.canonical_centerlines_em {
+                        for p in cl {
+                            x0 = x0.min(p[0]);
+                            y0 = y0.min(p[1]);
+                            x1 = x1.max(p[0]);
+                            y1 = y1.max(p[1]);
+                        }
+                    }
+                    let rw = (x1 - x0).max(1.0);
+                    let rh = (y1 - y0).max(1.0);
+                    let strokes_norm: Vec<Vec<[f32; 2]>> = rp
+                        .canonical_centerlines_em
+                        .iter()
+                        .map(|cl| {
+                            cl.iter()
+                                .map(|p| [(p[0] - x0) / rw, (p[1] - y0) / rh])
+                                .collect()
+                        })
+                        .collect();
+                    let med_w = rp
+                        .canonical_widths_em
+                        .iter()
+                        .copied()
+                        .fold(0.0f32, |a, b| a + b)
+                        / rp.canonical_widths_em.len().max(1) as f32;
+                    let stroke_width_ratios: Vec<f32> = rp
+                        .canonical_widths_em
+                        .iter()
+                        .map(|&w| {
+                            if med_w > 1e-3 {
+                                (w / med_w).clamp(0.4, 2.5)
+                            } else {
+                                1.0
+                            }
+                        })
+                        .collect();
+                    crate::hanzi_skeleton::HarvestedRadicalPrototype {
+                        source_char: '字',
+                        component_slot: rp.component_slot,
+                        structure_kind: crate::hanzi_skeleton::StructureKind::LeftRight,
+                        stroke_kinds: rp
+                            .stroke_kinds
+                            .iter()
+                            .map(|k| crate::callig_fit_ir::parse_stroke_kind(k))
+                            .collect(),
+                        strokes_norm,
+                        entry_styles: Vec::new(),
+                        exit_styles: Vec::new(),
+                        mean_heng_tilt_deg: 0.0,
+                        stroke_width_ratios,
+                        aspect_ratio: (rh / rw).clamp(0.25, 4.0),
+                        width_ratio: (rw / 1000.0).clamp(0.15, 0.85),
+                        source_iou: 0.85,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     let init_presets: [(&str, StyleCandidateParams); 6] = [
         (
@@ -903,6 +1157,8 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
 
     let mut glyphs = Vec::new();
     let mut preview_inks = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut total_eval_iters = 0usize;
 
     for (ci, ch) in chars.iter().enumerate() {
         let ch_str = ch.to_string();
@@ -932,8 +1188,8 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
             target_box: None,
             enable_intra_char_qiansi: None,
             dip_every_n_chars: None,
-            script_variant: None,
-            harvested_radicals: Vec::new(),
+            script_variant: req.variant.clone(),
+            harvested_radicals: harvested_radicals.clone(),
             taming: None,
             rhythm: None,
         };
@@ -943,8 +1199,14 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
             .first()
             .map(|c| c.strokes.clone())
             .unwrap_or_default();
+        if !plan.missing_chars.is_empty() || base_strokes.is_empty() {
+            warnings.push(format!(
+                "character '{ch}' is outside the built-in skeleton table (0 strokes); skipped"
+            ));
+            continue;
+        }
 
-        let mut solved: Vec<(&str, Vec<PlannedStroke>, StyleEnergyBreakdown)> =
+        let mut solved: Vec<(&str, Vec<PlannedStroke>, StyleEnergyBreakdown, f32, usize)> =
             Vec::with_capacity(num_cand);
         for &(init_name, mut params) in init_presets.iter().take(num_cand) {
             let mut best_strokes =
@@ -957,43 +1219,52 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 target_zg,
                 target_ar,
             );
-            for &(dsx, dsy, dw, da) in &[
-                (0.03, 0.0, 0.0, 0.0),
-                (-0.03, 0.0, 0.0, 0.0),
-                (0.0, 0.03, 0.0, 0.0),
-                (0.0, -0.03, 0.0, 0.0),
-                (0.0, 0.0, 0.06, 0.0),
-                (0.0, 0.0, -0.06, 0.0),
-                (0.0, 0.0, 0.0, 4.0),
-                (0.0, 0.0, 0.0, -4.0),
-            ] {
-                let mut cand_p = params;
-                cand_p.scale_x = (cand_p.scale_x + dsx).clamp(0.82, 1.18);
-                cand_p.scale_y = (cand_p.scale_y + dsy).clamp(0.82, 1.18);
-                cand_p.width_mul = (cand_p.width_mul + dw).clamp(0.72, 1.35);
-                cand_p.nib_angle_deg = (cand_p.nib_angle_deg + da).rem_euclid(180.0);
-                let cand_st =
-                    apply_style_params(&base_strokes, cand_p, ws_f, req.style_pack.as_ref());
-                let cand_e = evaluate_style_energy(
-                    &base_strokes,
-                    &cand_st,
-                    ws_f,
-                    req.style_pack.as_ref(),
-                    target_zg,
-                    target_ar,
-                );
-                if cand_e.total + 1e-4 < best_e.total {
-                    params = cand_p;
-                    best_e = cand_e;
-                    best_strokes = cand_st;
+            let init_total = best_e.total;
+            let mut eval_steps = 1usize;
+            // 两轮由粗到细坐标下降（1.0x -> 0.5x 步长）
+            for &step_scale in &[1.0f32, 0.5f32] {
+                for &(dsx, dsy, dw, da) in &[
+                    (0.03, 0.0, 0.0, 0.0),
+                    (-0.03, 0.0, 0.0, 0.0),
+                    (0.0, 0.03, 0.0, 0.0),
+                    (0.0, -0.03, 0.0, 0.0),
+                    (0.0, 0.0, 0.06, 0.0),
+                    (0.0, 0.0, -0.06, 0.0),
+                    (0.0, 0.0, 0.0, 4.0),
+                    (0.0, 0.0, 0.0, -4.0),
+                ] {
+                    let mut cand_p = params;
+                    cand_p.scale_x = (cand_p.scale_x + dsx * step_scale).clamp(0.82, 1.18);
+                    cand_p.scale_y = (cand_p.scale_y + dsy * step_scale).clamp(0.82, 1.18);
+                    cand_p.width_mul = (cand_p.width_mul + dw * step_scale).clamp(0.72, 1.35);
+                    cand_p.nib_angle_deg =
+                        (cand_p.nib_angle_deg + da * step_scale).rem_euclid(180.0);
+                    let cand_st =
+                        apply_style_params(&base_strokes, cand_p, ws_f, req.style_pack.as_ref());
+                    let cand_e = evaluate_style_energy(
+                        &base_strokes,
+                        &cand_st,
+                        ws_f,
+                        req.style_pack.as_ref(),
+                        target_zg,
+                        target_ar,
+                    );
+                    eval_steps += 1;
+                    if cand_e.total + 1e-4 < best_e.total {
+                        params = cand_p;
+                        best_e = cand_e;
+                        best_strokes = cand_st;
+                    }
                 }
             }
-            solved.push((init_name, best_strokes, best_e));
+            solved.push((init_name, best_strokes, best_e, init_total, eval_steps));
         }
 
         solved.sort_by(|a, b| a.2.total.total_cmp(&b.2.total));
 
-        for (rank, (init_name, strokes, energy)) in solved.into_iter().enumerate() {
+        for (rank, (init_name, strokes, energy, init_total, eval_steps)) in
+            solved.into_iter().enumerate()
+        {
             let cand_seed = req
                 .seed
                 .wrapping_add((ci as u64) * 1009 + (rank as u64) * 97);
@@ -1022,10 +1293,16 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                     work_size,
                 ),
                 target_stats: compute_ink_image_stats(&render_ink, work_size as usize),
-                warm_start_metrics: FitLossMetrics::default(),
+                warm_start_metrics: FitLossMetrics {
+                    total_loss: init_total,
+                    ..FitLossMetrics::default()
+                },
                 post_material_metrics: FitLossMetrics::default(),
-                final_metrics: FitLossMetrics::default(),
-                iterations: 8,
+                final_metrics: FitLossMetrics {
+                    total_loss: energy.total,
+                    ..FitLossMetrics::default()
+                },
+                iterations: eval_steps,
                 strokes,
                 target_work_ink: render_ink.clone(),
                 warm_work_ink: Vec::new(),
@@ -1036,7 +1313,7 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 fitted_nib_angle_deg: None,
                 fitted_nib_ar: None,
                 side_brush_ratio: 0.0,
-                confidence: 0.75,
+                confidence: (1.0 / (1.0 + energy.total)).clamp(0.1, 0.95),
             };
             let (mut gir, _res) = export_glyph_ir_and_residual(
                 &fc,
@@ -1048,11 +1325,34 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
             );
             gir.glyph_id = glyph_id.clone();
             gir.quality.accepted = None;
+            // 无真迹目标图：严禁输出 target==pred 自比虚高指标（soft_iou≈1.0），改标记 target_free_prior 并以风格能量度量
+            gir.quality.evaluation_kind = Some("target_free_prior".to_string());
+            gir.quality.metrics = crate::callig_fit_ir::QualityMetricsIr {
+                total_loss: energy.total,
+                l1_fine: 0.0,
+                l1_coarse: 0.0,
+                soft_iou: 0.0,
+                soft_dice: 0.0,
+                halo_diff: 0.0,
+                feibai_diff: 0.0,
+                edge_chamfer_em: 0.0,
+                skeleton_dist_em: 0.0,
+                width_rel_err: 0.0,
+                endpoint_err_em: 0.0,
+                topology_ok: !gir.strokes.is_empty(),
+            };
+            gir.quality.confidence = (1.0 / (1.0 + energy.total)).clamp(0.1, 0.95);
+            gir.provenance.warm_start_loss = init_total;
+            gir.provenance.final_loss = energy.total;
+            gir.provenance.iterations = eval_steps;
+            total_eval_iters += eval_steps;
+
+            let cand_idx = glyphs.len();
             gir.style_candidate = Some(StyleCandidateMeta {
                 candidate_id: format!("c{rank:02}"),
                 initializer: init_name.to_string(),
                 energy,
-                render_preview: Some(format!("glyphs/{}/render.png", ci * num_cand + rank)),
+                render_preview: Some(format!("cand_{cand_idx:03}/render.png")),
                 constraints_satisfied: energy.total < 1.2,
             });
             glyphs.push(gir);
@@ -1094,15 +1394,23 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
             confidence: 0.75,
         },
         plate_stats: PlateStatsIr {
-            mean_final_loss: 0.0,
+            mean_final_loss: if glyphs.is_empty() {
+                0.0
+            } else {
+                glyphs
+                    .iter()
+                    .map(|g| g.quality.metrics.total_loss)
+                    .sum::<f32>()
+                    / glyphs.len() as f32
+            },
             mean_final_iou: 0.0,
             mean_final_l1: 0.0,
             outer_evaluations: 0,
-            total_inner_iterations: glyphs.len() * 8,
+            total_inner_iterations: total_eval_iters,
             elapsed_ms: 0,
         },
         timing: None,
-        warnings: Vec::new(),
+        warnings,
         glyphs,
     };
 
@@ -1140,10 +1448,10 @@ mod tests {
             text: "永".to_string(),
             script: "kaishu".to_string(),
             master: Some("yanti".to_string()),
-            style_pack: None,
             num_candidates: 3,
             work_size_px: 64,
             seed: 42,
+            ..StyleFitRequest::default()
         };
         let out = style_fit(&req);
         assert_eq!(out.plate_ir.kind, "style_fit");
@@ -1152,6 +1460,12 @@ mod tests {
         let mut prev_e = -1.0f32;
         for g in &out.plate_ir.glyphs {
             assert_eq!(g.quality.accepted, None);
+            assert_eq!(
+                g.quality.evaluation_kind.as_deref(),
+                Some("target_free_prior")
+            );
+            // 严禁 target==pred 自比虚高 soft_iou=1.0
+            assert!(g.quality.metrics.soft_iou < 0.01);
             let meta = g.style_candidate.as_ref().expect("style_candidate present");
             assert!(meta.energy.total >= prev_e - 1e-5);
             prev_e = meta.energy.total;
@@ -1159,17 +1473,67 @@ mod tests {
     }
 
     #[test]
-    fn harvest_aggregates_style_pack_from_plates() {
+    fn style_fit_accepts_mogu_request_schema_and_rejects_unknown_fields() {
+        let mogu_json = r#"{
+            "schema_version": "style-fit-request/1.0",
+            "char": "永",
+            "script": "kaishu",
+            "master_id": "yanti",
+            "variant": "standard",
+            "weights": {"structure": 1.0},
+            "material_bounds": {"water_load": [0.3, 0.5], "size_scale": 1.05},
+            "num_candidates": 2,
+            "work_size_px": 64,
+            "seed": 7
+        }"#;
+        let req: StyleFitRequest = serde_json::from_str(mogu_json).expect("mogu request parses");
+        assert_eq!(req.text, "永");
+        assert_eq!(req.master.as_deref(), Some("yanti"));
+        let out = style_fit(&req);
+        assert_eq!(out.plate_ir.glyphs.len(), 2);
+        assert!((out.plate_ir.material.fitted_material.water_load - 0.4).abs() < 1e-3);
+
+        let bad_json = r#"{"text": "永", "unknown_typo_field": 123}"#;
+        assert!(serde_json::from_str::<StyleFitRequest>(bad_json).is_err());
+    }
+
+    #[test]
+    fn style_fit_skips_missing_chars_with_warning_instead_of_empty_strokes() {
+        let req = StyleFitRequest {
+            text: "𠀀".to_string(),
+            script: "kaishu".to_string(),
+            num_candidates: 2,
+            work_size_px: 64,
+            seed: 1,
+            ..StyleFitRequest::default()
+        };
+        let out = style_fit(&req);
+        assert!(out.plate_ir.glyphs.is_empty());
+        assert!(!out.plate_ir.warnings.is_empty());
+    }
+
+    #[test]
+    fn harvest_aggregates_authentic_plates_and_rejects_synthetic_style_fit() {
         let req = StyleFitRequest {
             text: "永大".to_string(),
             script: "kaishu".to_string(),
             master: Some("yanti".to_string()),
-            style_pack: None,
             num_candidates: 1,
             work_size_px: 64,
             seed: 99,
+            ..StyleFitRequest::default()
         };
-        let mut p1 = style_fit(&req).plate_ir;
+        let synth_plate = style_fit(&req).plate_ir;
+        // 默认 harvest 必须拒绝 kind=style_fit 合成结果
+        let rejected_sp =
+            aggregate_plates_to_style_pack(std::slice::from_ref(&synth_plate), "synth_check");
+        assert_eq!(rejected_sp.accepted_glyphs, 0);
+        assert!(!rejected_sp.warnings.is_empty());
+
+        // 模拟真实真迹 plate_fit + authentic 才纳入统计
+        let mut p1 = synth_plate;
+        p1.kind = "plate_fit".to_string();
+        p1.source.provenance_grade = "authentic".to_string();
         for g in &mut p1.glyphs {
             g.quality.accepted = Some(true);
             g.quality.metrics.soft_iou = 0.82;

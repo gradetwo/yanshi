@@ -4,18 +4,42 @@
   "title": "yanshi-fit / mogu unified agent_constraints v1",
   "type": "object",
   "properties": {
-    "schema_version": { "type": "string", "default": "agent-constraints/1.0" },
-    "glyph_id": { "type": "string" },
-    "round": { "type": "integer", "minimum": 0 },
-    "from_verdict_id": { "type": ["string", "null"] },
-    "weight_map": { "type": ["string", "null"] },
+    "schema_version": {
+      "type": "string",
+      "default": "agent-constraints/1.0"
+    },
+    "glyph_id": {
+      "type": "string"
+    },
+    "round": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "from_verdict_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "weight_map": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "stroke_hints": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["stroke_id", "action"],
+        "required": [
+          "stroke_id",
+          "action"
+        ],
         "properties": {
-          "stroke_id": { "type": "integer", "minimum": 0 },
+          "stroke_id": {
+            "type": "integer",
+            "minimum": 0
+          },
           "action": {
             "type": "string",
             "enum": [
@@ -24,11 +48,16 @@
               "shorten_entry",
               "extend_exit",
               "shorten_exit",
+              "extend",
+              "shorten",
               "shift_stroke",
               "shift_anchor",
+              "shift",
               "widen_stroke",
+              "widen",
               "narrow_stroke",
               "narrow",
+              "thin",
               "set_entry_style",
               "set_exit_style",
               "set_corner_style",
@@ -36,26 +65,87 @@
               "sharpen_corner",
               "adjust_corner",
               "adjust_arch",
+              "curve",
               "rotate_nib",
-              "adjust_nib"
+              "adjust_nib",
+              "set_nib"
             ]
           },
           "delta_em": {
-            "type": ["array", "null"],
+            "type": [
+              "array",
+              "null"
+            ],
             "minItems": 2,
             "maxItems": 2,
-            "items": { "type": "number" }
+            "items": {
+              "type": "number"
+            }
           },
           "region": {
-            "type": ["string", "null"],
-            "enum": ["all", "entry", "start", "head", "exit", "end", "tail", "mid", "middle", "body", "corner", "turn", null]
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "all",
+              "entry",
+              "start",
+              "head",
+              "exit",
+              "end",
+              "tail",
+              "mid",
+              "middle",
+              "body",
+              "corner",
+              "turn",
+              null
+            ]
           },
-          "ratio": { "type": ["number", "null"] },
-          "scale": { "type": ["number", "null"] },
-          "value": { "type": ["string", "null"] },
-          "nib_angle_deg": { "type": ["number", "null"] },
-          "nib_ar": { "type": ["number", "null"] },
-          "max_steps": { "type": ["integer", "null"], "minimum": 1 }
+          "ratio": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "scale": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nib_angle_deg": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "nib_ar": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "max_steps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "angle_delta_deg": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
         }
       }
     },
@@ -63,7 +153,9 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["action"],
+        "required": [
+          "action"
+        ],
         "properties": {
           "action": {
             "type": "string",
@@ -77,23 +169,73 @@
               "move_stroke_to_slot"
             ]
           },
-          "stroke_id": { "type": ["integer", "null"], "minimum": 0 },
-          "other_stroke_id": { "type": ["integer", "null"], "minimum": 0 },
-          "at_s": { "type": ["number", "null"], "minimum": 0.1, "maximum": 0.9 },
-          "component_slot": { "type": ["integer", "null"], "minimum": 0, "maximum": 255 },
-          "kind": { "type": ["string", "null"] },
+          "stroke_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "other_stroke_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "at_s": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0.1,
+            "maximum": 0.9
+          },
+          "component_slot": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 255
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "approx_polyline_em": {
-            "type": ["array", "null"],
+            "type": [
+              "array",
+              "null"
+            ],
             "items": {
               "type": "array",
               "minItems": 2,
               "maxItems": 2,
-              "items": { "type": "number" }
+              "items": {
+                "type": "number"
+              }
             }
           },
           "order": {
-            "type": ["array", "null"],
-            "items": { "type": "integer", "minimum": 0 }
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "target_slot": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 255
           }
         }
       }
@@ -102,21 +244,166 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["action"],
+        "required": [
+          "action"
+        ],
         "properties": {
-          "action": { "type": "string", "enum": ["shift_all", "translate_all", "widen_all", "narrow_all"] },
+          "action": {
+            "type": "string",
+            "enum": [
+              "shift_all",
+              "translate_all",
+              "widen_all",
+              "narrow_all"
+            ]
+          },
           "delta_em": {
-            "type": ["array", "null"],
+            "type": [
+              "array",
+              "null"
+            ],
             "minItems": 2,
             "maxItems": 2,
-            "items": { "type": "number" }
+            "items": {
+              "type": "number"
+            }
           }
         }
       }
     },
     "hard_veto": {
       "type": "array",
-      "items": { "type": "string" }
+      "items": {
+        "type": "string"
+      }
+    },
+    "weight_map_path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "stroke_constraints": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "stroke_id",
+          "action"
+        ],
+        "properties": {
+          "stroke_id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "fix_stroke",
+              "extend_entry",
+              "shorten_entry",
+              "extend_exit",
+              "shorten_exit",
+              "extend",
+              "shorten",
+              "shift_stroke",
+              "shift_anchor",
+              "shift",
+              "widen_stroke",
+              "widen",
+              "narrow_stroke",
+              "narrow",
+              "thin",
+              "set_entry_style",
+              "set_exit_style",
+              "set_corner_style",
+              "set_edge_mode",
+              "sharpen_corner",
+              "adjust_corner",
+              "adjust_arch",
+              "curve",
+              "rotate_nib",
+              "adjust_nib",
+              "set_nib"
+            ]
+          },
+          "delta_em": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "number"
+            }
+          },
+          "region": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "all",
+              "entry",
+              "start",
+              "head",
+              "exit",
+              "end",
+              "tail",
+              "mid",
+              "middle",
+              "body",
+              "corner",
+              "turn",
+              null
+            ]
+          },
+          "ratio": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "scale": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nib_angle_deg": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "nib_ar": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "max_steps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "angle_delta_deg": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        }
+      }
     }
   }
 }
