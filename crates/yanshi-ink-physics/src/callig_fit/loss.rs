@@ -1221,11 +1221,56 @@ pub fn compute_internal_white_ratio(ink: &[f32], ws: usize) -> f32 {
     if ws < 8 || ink.len() < n {
         return 0.0;
     }
-    let (mask, _holes) = compute_internal_white_counter_mask(ink, ws);
+    let (mut mask, holes) = compute_internal_white_counter_mask(ink, ws);
+    // 书法笔画搭接处常有 1–2px 透气细缝导致 4-连通泛洪漏入字肚（如「田」「國」）；
+    // 若严格封闭检出 0 个孔隙，则按分辨率自适应半径做闭运算（64px→r=1, 128px+→r=2）
+    // 密封搭接细缝后检测孔隙，再将孔隙掩码回膨并与原始非墨像素求交，避免漏检且实心糊死字仍为 0。
+    if holes == 0 {
+        let radius = (ws / 64).clamp(1, 2);
+        let mut sealed = vec![0.0f32; n];
+        for y in 0..ws {
+            let y0 = y.saturating_sub(radius);
+            let y1 = (y + radius).min(ws - 1);
+            for x in 0..ws {
+                let x0 = x.saturating_sub(radius);
+                let x1 = (x + radius).min(ws - 1);
+                let mut mx = 0.0f32;
+                for yy in y0..=y1 {
+                    let row = yy * ws;
+                    for xx in x0..=x1 {
+                        mx = mx.max(ink[row + xx]);
+                    }
+                }
+                sealed[y * ws + x] = mx;
+            }
+        }
+        let (sealed_mask, sealed_holes) = compute_internal_white_counter_mask(&sealed, ws);
+        if sealed_holes > 0 {
+            let mut restored = vec![false; n];
+            for y in 0..ws {
+                let y0 = y.saturating_sub(radius);
+                let y1 = (y + radius).min(ws - 1);
+                for x in 0..ws {
+                    if !sealed_mask[y * ws + x] {
+                        continue;
+                    }
+                    let x0 = x.saturating_sub(radius);
+                    let x1 = (x + radius).min(ws - 1);
+                    for yy in y0..=y1 {
+                        let row = yy * ws;
+                        for xx in x0..=x1 {
+                            restored[row + xx] = true;
+                        }
+                    }
+                }
+            }
+            mask = restored;
+        }
+    }
     let mut internal_white = 0usize;
     let mut ink_px = 0usize;
     for i in 0..n {
-        if mask[i] {
+        if mask[i] && ink[i] < 0.24 {
             internal_white += 1;
         } else if ink[i] >= 0.24 {
             ink_px += 1;

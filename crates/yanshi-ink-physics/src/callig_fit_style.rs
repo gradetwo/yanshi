@@ -1360,24 +1360,26 @@ fn apply_geometric_style_transfer(
             || dist.thick_thin_ratio.sample_count > 0)
             && !st.points.is_empty()
         {
-            let entry_mul = if dist.entry_width_ratio.sample_count > 0 {
-                dist.entry_width_ratio.median.clamp(0.55, 1.75)
+            let raw_entry = if dist.entry_width_ratio.sample_count > 0 {
+                dist.entry_width_ratio.median.clamp(0.70, 1.25)
             } else {
                 1.0
             };
-            let entry_mul = 1.0 + (entry_mul - 1.0) * strength;
-            let exit_mul = if dist.exit_width_ratio.sample_count > 0 {
-                dist.exit_width_ratio.median.clamp(0.55, 1.75)
+            let raw_exit = if dist.exit_width_ratio.sample_count > 0 {
+                dist.exit_width_ratio.median.clamp(0.70, 1.25)
             } else {
                 1.0
             };
-            let exit_mul = 1.0 + (exit_mul - 1.0) * strength;
-            let mid_mul = if dist.thick_thin_ratio.sample_count > 0 {
-                (1.0 / dist.thick_thin_ratio.median.clamp(0.35, 1.4)).clamp(0.65, 1.45)
+            let raw_mid = if dist.thick_thin_ratio.sample_count > 0 {
+                (1.0 / dist.thick_thin_ratio.median.clamp(0.65, 1.35)).clamp(0.75, 1.15)
             } else {
                 1.0
             };
-            let mid_mul = 1.0 + (mid_mul - 1.0) * strength;
+            // 归一化起/行/收剖面均值至 1.0，只迁移粗细节奏而不系统性放大整笔笔宽
+            let raw_mean = (0.25 * raw_entry + 0.50 * raw_mid + 0.25 * raw_exit).max(0.5);
+            let entry_mul = 1.0 + (raw_entry / raw_mean - 1.0) * strength.min(1.0);
+            let exit_mul = 1.0 + (raw_exit / raw_mean - 1.0) * strength.min(1.0);
+            let mid_mul = 1.0 + (raw_mid / raw_mean - 1.0) * strength.min(1.0);
             let n = st.points.len();
             for (i, pt) in st.points.iter_mut().enumerate() {
                 let t = if n > 1 {
@@ -1395,7 +1397,7 @@ fn apply_geometric_style_transfer(
                     .or(pt.width_right)
                     .unwrap_or(st.brush_size_px * 0.5)
                     .clamp(0.5, work_size * 0.12);
-                let capped = (st.brush_size_px * 0.5 * 1.15).clamp(0.6, work_size * 0.14);
+                let capped = (st.brush_size_px * 0.5 * 1.08).clamp(0.6, work_size * 0.12);
                 pt.width_left = Some((base_half * profile).clamp(0.5, capped));
                 pt.width_right = Some((base_half * profile).clamp(0.5, capped));
             }

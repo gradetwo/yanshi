@@ -2078,6 +2078,19 @@ mod broken_bridge_tests {
             r_solid < 1e-4,
             "expected solid blob internal_white_ratio == 0.0, got {r_solid:.3}"
         );
+
+        // Calligraphic brush joins often leave a 1px corner hairline gap in a closed
+        // counter (e.g. 田/國). Morphological closing should seal that 1px gap so
+        // internal_white_ratio still detects the open interior counter.
+        let mut hairline = hollow.clone();
+        for x in 12..18 {
+            hairline[17 * ws + x] = 0.0;
+        }
+        let r_hairline = compute_internal_white_ratio(&hairline, ws);
+        assert!(
+            r_hairline > 0.25 && r_hairline < 0.70,
+            "expected 1px hairline-gap square internal_white_ratio in (0.25, 0.70), got {r_hairline:.3}"
+        );
     }
 
     #[test]
