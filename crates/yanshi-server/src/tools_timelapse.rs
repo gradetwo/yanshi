@@ -1928,7 +1928,12 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                 split_cluster_variance: meta
                     .get("split_cluster_variance")
                     .and_then(Value::as_f64)
-                    .unwrap_or(0.0) as f32,
+                    .unwrap_or(0.62) as f32,
+                split_channel_depth: meta
+                    .get("bristle_split_channel_depth")
+                    .or_else(|| meta.get("split_channel_depth"))
+                    .and_then(Value::as_f64)
+                    .map(|v| v.clamp(0.0, 1.0) as f32),
                 water_dilutes_ink: meta
                     .get("water_dilutes_ink")
                     .and_then(Value::as_f64)

@@ -109,6 +109,8 @@ pub struct InkStrokeRequest<'a> {
     pub split_onset_t: Option<f32>,
     /// 分叉笔束宽窄方差（0..1，默认 0.62；消除大笔等距平行耙子齿）。
     pub split_cluster_variance: f32,
+    /// 大笔深劈叉通道深度（0..1，`None` 时 `size>=48px && splay_boost>=0.72` 自动启用）。
+    pub split_channel_depth: Option<f32>,
     /// V4.5 含水量物理稀释墨色强度（`0.0..=1.0`，默认 `0.72`）。
     pub water_dilutes_ink: f32,
     /// V4.5 宣纸纤维有机咬边粗糙度（`0.0..=1.5`，默认 `1.0`）。
@@ -306,6 +308,7 @@ impl Default for InkStrokeRequest<'_> {
             pomo_feather_softness: 0.0,
             split_onset_t: None,
             split_cluster_variance: 0.62,
+            split_channel_depth: None,
             water_dilutes_ink: 0.72,
             fiber_edge_roughness: 1.0,
             backrun_strength: 0.35,
@@ -582,6 +585,7 @@ pub(crate) fn rasterize_stroke_direct_buffer(
             * (1.0 - req.pomo_core_sharpness.clamp(0.0, 1.0)),
         split_onset_t: req.split_onset_t,
         split_cluster_variance: req.split_cluster_variance,
+        split_channel_depth: req.split_channel_depth,
         root_color: req.root_color.map(|c| {
             [
                 f32::from(c[0]) / 255.0,
@@ -892,6 +896,9 @@ impl InkPhysicsWorld {
             params.coffee_ring_strength = (ed * 3.0).clamp(0.0, 1.2);
         } else if eff_symmetric_wash {
             params.coffee_ring_strength = 0.0;
+        } else if req.po_mo_wet_gate && req.wet_overlap_ceiling > 0.5 {
+            // 大笔湿融叠加破墨且未显式开启 edge_darkening 时抑制咖啡环黑边，避免产生胶囊轮廓环
+            params.coffee_ring_strength *= 0.22;
         }
         params.pomo_core_sharpness = req.pomo_core_sharpness.clamp(0.0, 1.0);
         params.pomo_diffusion_radius_px = req.pomo_diffusion_radius_px.clamp(0.0, 32.0);
@@ -1006,6 +1013,7 @@ impl InkPhysicsWorld {
             pomo_feather_softness: eff_pomo_feather * (1.0 - params.pomo_core_sharpness),
             split_onset_t: req.split_onset_t,
             split_cluster_variance: req.split_cluster_variance,
+            split_channel_depth: req.split_channel_depth,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -1177,6 +1185,9 @@ impl InkPhysicsWorld {
             params.coffee_ring_strength = (ed * 3.0).clamp(0.0, 1.2);
         } else if eff_symmetric_wash {
             params.coffee_ring_strength = 0.0;
+        } else if req.po_mo_wet_gate && req.wet_overlap_ceiling > 0.5 {
+            // 大笔湿融叠加破墨且未显式开启 edge_darkening 时抑制咖啡环黑边，避免产生胶囊轮廓环
+            params.coffee_ring_strength *= 0.22;
         }
         params.pomo_core_sharpness = req.pomo_core_sharpness.clamp(0.0, 1.0);
         params.pomo_diffusion_radius_px = req.pomo_diffusion_radius_px.clamp(0.0, 32.0);
@@ -1291,6 +1302,7 @@ impl InkPhysicsWorld {
             pomo_feather_softness: eff_pomo_feather * (1.0 - params.pomo_core_sharpness),
             split_onset_t: req.split_onset_t,
             split_cluster_variance: req.split_cluster_variance,
+            split_channel_depth: req.split_channel_depth,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,

@@ -676,6 +676,21 @@ pub(super) fn try_execute_v4_physics_stroke(
                         .and_then(|v| v.get("split_cluster_variance"))
                 })
                 .and_then(Value::as_f64)
+                .is_some_and(|v| v > 1e-3)
+            || args
+                .get("bristle_split_channel_depth")
+                .or_else(|| args.get("split_channel_depth"))
+                .or_else(|| {
+                    args.get("wet_ink").and_then(|v| {
+                        v.get("bristle_split_channel_depth")
+                            .or_else(|| v.get("split_channel_depth"))
+                    })
+                })
+                .or_else(|| {
+                    args.get("bristle_split")
+                        .and_then(|v| v.get("channel_depth"))
+                })
+                .and_then(Value::as_f64)
                 .is_some_and(|v| v > 1e-3));
     let bristle_physics = bristle_physics_explicit.unwrap_or(has_v12_xieyi_param);
     let use_reservoir = args
@@ -806,14 +821,21 @@ fn execute_v4_physics_stroke_inner(
         })
         .unwrap_or(fallback_tip_ink as f64 * default_belly_ratio)
         as f32;
-    let fallback_water = inline_dip_obj
+    let explicit_water_opt = inline_dip_obj
         .and_then(|o| o.get("water_load").and_then(Value::as_f64))
         .or_else(|| {
-            args.get("wet_ink").and_then(|v| {
-                v.get("water")
-                    .and_then(Value::as_f64)
-                    .or_else(|| v.as_bool().map(|b| if b { 0.78 } else { 0.25 }))
-            })
+            args.get("wet_ink")
+                .and_then(|v| v.get("water").and_then(Value::as_f64))
+        });
+    let dry_brush_arg = args
+        .get("dry_brush")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
+    let raw_fallback_water = explicit_water_opt
+        .or_else(|| {
+            args.get("wet_ink")
+                .and_then(|v| v.as_bool().map(|b| if b { 0.78 } else { 0.25 }))
         })
         .or(tone_water_opt)
         .unwrap_or(if is_high_opacity_dark_wash {
@@ -821,6 +843,11 @@ fn execute_v4_physics_stroke_inner(
         } else {
             0.72
         }) as f32;
+    let fallback_water = if explicit_water_opt.is_none() && dry_brush_arg > 0.05 {
+        (raw_fallback_water * (1.0 - 0.55 * dry_brush_arg)).clamp(0.18, 0.92)
+    } else {
+        raw_fallback_water
+    };
     let asymmetric_feather = args
         .get("ink_load")
         .and_then(|v| v.get("asymmetric_feather"))
@@ -1007,11 +1034,34 @@ fn execute_v4_physics_stroke_inner(
     } else {
         def_exit
     };
-    let splay_boost = args
+    let bristle_split_strength: f32 = args
+        .get("bristle_split")
+        .filter(|v| !v.is_null())
+        .map(|v| {
+            if let Some(b) = v.as_bool() {
+                if b {
+                    0.72
+                } else {
+                    0.0
+                }
+            } else if let Some(n) = v.as_f64() {
+                n.clamp(0.0, 1.0) as f32
+            } else if let Some(obj) = v.as_object() {
+                obj.get("split")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.75)
+                    .clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            }
+        })
+        .unwrap_or(0.0);
+    let splay_boost = (args
         .get("splay_boost")
         .and_then(Value::as_f64)
         .unwrap_or(0.0)
-        .clamp(0.0, 1.0) as f32;
+        .clamp(0.0, 1.0) as f32)
+        .max(bristle_split_strength);
     let ink_load_dir_str = args
         .get("ink_load")
         .and_then(|v| v.get("direction"))
@@ -1139,8 +1189,23 @@ fn execute_v4_physics_stroke_inner(
                 .and_then(|v| v.get("cluster_variance"))
         })
         .and_then(Value::as_f64)
-        .unwrap_or(0.0)
+        .unwrap_or(0.62)
         .clamp(0.0, 1.0) as f32;
+    let split_channel_depth = args
+        .get("bristle_split_channel_depth")
+        .or_else(|| args.get("split_channel_depth"))
+        .or_else(|| {
+            args.get("wet_ink").and_then(|v| {
+                v.get("bristle_split_channel_depth")
+                    .or_else(|| v.get("split_channel_depth"))
+            })
+        })
+        .or_else(|| {
+            args.get("bristle_split")
+                .and_then(|v| v.get("channel_depth"))
+        })
+        .and_then(Value::as_f64)
+        .map(|v| v.clamp(0.0, 1.0) as f32);
     let default_water_dilute = tone_dilute_opt.unwrap_or(if is_high_opacity_dark_wash {
         0.24
     } else {
@@ -1560,6 +1625,7 @@ fn execute_v4_physics_stroke_inner(
         pomo_feather_softness,
         split_onset_t,
         split_cluster_variance,
+        split_channel_depth,
         water_dilutes_ink,
         fiber_edge_roughness,
         backrun_strength,
@@ -1803,6 +1869,10 @@ fn execute_v4_physics_stroke_inner(
         m.insert(
             "split_cluster_variance".into(),
             json!(split_cluster_variance),
+        );
+        m.insert(
+            "bristle_split_channel_depth".into(),
+            json!(split_channel_depth),
         );
         m.insert("depletion_scale".into(), json!(depletion_scale));
         m.insert("reservoir_capacity".into(), json!(reservoir_capacity));

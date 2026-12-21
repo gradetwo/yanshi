@@ -839,6 +839,9 @@ pub struct BristleRasterConfig {
     pub split_onset_t: Option<f32>,
     /// 分叉笔束宽窄方差（0.0..=1.0，默认 0.62）：打破等宽平行耙子齿，产生宽墨带与细飞白丝混杂的有机分叉。
     pub split_cluster_variance: f32,
+    /// 大笔深劈叉通道深度（0.0..=1.0，`None` 时在 `size>=48px` 且 `bristle_split>=0.72` 自动激活）：
+    /// 在 `t > split_onset_t` 后将毛束间缝隙权重压至 `0.0` 露出宣纸大白，单笔甩出 3–5 股独立飞白毛束。
+    pub split_channel_depth: Option<f32>,
 }
 
 #[inline]
@@ -1162,6 +1165,7 @@ struct FullStamp {
     tuft_edges: [f32; 9],
     split_drive: f32,
     groove_depth: f32,
+    channel_active: f32,
     w_contact: f32,
     flat_belly_smooth: bool,
     stroke_u: f32,
@@ -1504,13 +1508,32 @@ fn rasterize_stamps_band(
                                         (h, v)
                                     };
                                     let mut edge_noise = (ph - 0.5) * 0.18 + (mv - 0.5) * 0.14;
+                                    // 大笔宽（size > 48px）边缘纸纹与画布物理像素尺度绑定，避免在归一化 dist 空间被放大为粗颗粒喷砂
+                                    let size_edge_scale = if s.r_base > 24.0 {
+                                        (24.0 / s.r_base).powf(0.65).clamp(0.28, 1.0)
+                                    } else {
+                                        1.0
+                                    };
+                                    let wet_belly_calm = if !cun_ca_enabled
+                                        && !s.is_dry_zone
+                                        && s.splay_boost < 0.20
+                                        && s.r_base > 24.0
+                                    {
+                                        1.0 - 0.48
+                                            * smoothstep(0.50, 0.72, s.water_load)
+                                            * smoothstep(24.0, 44.0, s.r_base)
+                                    } else {
+                                        1.0
+                                    };
                                     let tip_damp = (1.0 - 0.45 * s.effective_crisp_tip * tip_zone)
                                         * (1.0 - 0.62 * torsion_asym.max(0.0)
                                             + 0.85 * (-torsion_asym).max(0.0));
                                     let mut ed = dist
                                         + edge_noise
                                             * s.water_edge_amp.max(0.45 * (-torsion_asym).max(0.0))
-                                            * tip_damp;
+                                            * tip_damp
+                                            * size_edge_scale
+                                            * wet_belly_calm;
                                     if cun_ca_enabled {
                                         let lf = value_noise_2d(
                                             px as f32 * 0.11,
@@ -1564,10 +1587,17 @@ fn rasterize_stamps_band(
                                             let wisp_jagged = (wisp_n1 - 0.46) * 0.58
                                                 + (wisp_n2 - 0.50) * 0.44
                                                 + (ph - 0.50) * 0.36;
+                                            let fray_size_scale =
+                                                if s.r_base > 24.0 && s.splay_boost < 0.20 {
+                                                    size_edge_scale * wet_belly_calm
+                                                } else {
+                                                    1.0
+                                                };
                                             ed += wisp_jagged
                                                 * (0.32 + 0.46 * s.xieyi_fray_drive)
                                                 * outer_ring
-                                                * fray_suppress;
+                                                * fray_suppress
+                                                * fray_size_scale;
                                         }
                                     }
                                     (Some(ph), ed)
@@ -1834,12 +1864,14 @@ fn rasterize_stamps_band(
                                     } else {
                                         0.54
                                     };
-                                    let eff_tw =
-                                        (base_tw * (1.0 - 0.42 * s.split_drive)).clamp(0.14, 0.76);
+                                    let eff_tw = (base_tw
+                                        * (1.0 - 0.42 * s.split_drive - 0.28 * s.channel_active))
+                                        .clamp(0.12, 0.76);
                                     let local_f = ((local_u - 0.5 + drift).abs() * 2.0).min(1.0);
+                                    let groove_soft = 0.12 - 0.03 * s.channel_active;
                                     let groove_mask = smoothstep(
-                                        eff_tw + 0.12,
-                                        (eff_tw - 0.12).max(0.0),
+                                        eff_tw + groove_soft,
+                                        (eff_tw - groove_soft).max(0.0),
                                         local_f,
                                     );
 
@@ -1886,7 +1918,12 @@ fn rasterize_stamps_band(
                                         } else {
                                             1.0
                                         };
-                                    let strand = if xieyi_splay_active {
+                                    let strand = if s.channel_active > 0.05 {
+                                        let ch_floor = 0.22 * (1.0 - s.channel_active);
+                                        (ch_floor + (1.0 - ch_floor) * groove_mask)
+                                            * (0.76 + 0.24 * paper_cut)
+                                            * strand_coh
+                                    } else if xieyi_splay_active {
                                         (0.22 + 0.78 * groove_mask)
                                             * (0.76 + 0.24 * paper_cut)
                                             * strand_coh
@@ -1926,11 +1963,17 @@ fn rasterize_stamps_band(
                                         }
                                     } else {
                                         s.groove_depth
-                                    };
+                                    }
+                                    .max(s.channel_active * 0.99);
                                     let kept =
                                         (1.0 - eff_groove_depth * (1.0 - strand)).clamp(0.0, 1.0);
                                     let cut_thresh = if s.w_contact < 4.2 { 0.24 } else { 0.36 };
-                                    let sharp_kept = if eff_groove_depth > 0.34 {
+                                    let sharp_kept = if s.channel_active > 0.15 {
+                                        let ch_lo =
+                                            (0.20 + 0.26 * s.channel_active).clamp(0.20, 0.48);
+                                        let ch_hi = (ch_lo + 0.22).min(0.92);
+                                        smoothstep(ch_lo, ch_hi, kept)
+                                    } else if eff_groove_depth > 0.34 {
                                         if xieyi_splay_active {
                                             smoothstep(
                                                 cut_thresh - 0.12,
@@ -2094,12 +2137,15 @@ fn rasterize_stamps_band(
                                 };
                                 let water_side = s.tip_w_lo + (s.belly_w_hi - s.tip_w_lo) * side_t;
                                 let water_cov = if cov < 0.999 && s.water_load > 0.30 {
-                                    let wet_t = ((s.water_load - 0.30) / 0.55).clamp(0.0, 1.0);
+                                    let wet_t = ((s.water_load - 0.30) / 0.55).clamp(0.0, 1.0)
+                                        * (1.0 - 0.82 * s.channel_active);
                                     cov + (cov.sqrt() - cov) * (0.65 * wet_t)
                                 } else {
                                     cov
                                 };
-                                let water = water_cov * s.eff_water_load * water_side;
+                                let ch_water_att = 1.0 - 0.42 * s.channel_active;
+                                let water =
+                                    water_cov * s.eff_water_load * water_side * ch_water_att;
                                 if cov > band.coverage[idx] {
                                     band.coverage[idx] = cov;
                                 }
@@ -3063,6 +3109,44 @@ pub fn rasterize_stroke_buffer(
         if chufeng_elong > 0.01 {
             r_major *= 1.0 + 0.22 * chufeng_elong;
         }
+        let onset_t_pre = cfg
+            .split_onset_t
+            .unwrap_or(if cfg.profile.belly_radius_px >= 20.0 {
+                0.28
+            } else {
+                0.0
+            })
+            .clamp(0.0, 0.92);
+        let eff_channel_depth = if !is_calligraphy_mode && !cun_ca_enabled && !sym_wash {
+            if let Some(d) = cfg.split_channel_depth {
+                d.clamp(0.0, 1.0)
+            } else if cfg.profile.belly_radius_px >= 24.0 && splay_boost >= 0.72 {
+                (smoothstep(0.70, 0.86, splay_boost)
+                    * smoothstep(20.0, 28.0, cfg.profile.belly_radius_px)
+                    * 0.92)
+                    .clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        let channel_env = if onset_t_pre > 0.01 {
+            smoothstep(onset_t_pre * 0.85, (onset_t_pre + 0.22).min(0.98), stroke_u)
+        } else {
+            smoothstep(0.04, 0.24, stroke_u)
+        };
+        let channel_active = (eff_channel_depth * channel_env).clamp(0.0, 1.0);
+        if channel_active > 0.05
+            && !is_perp_mode
+            && eff_nib_angle.is_none()
+            && eff_nib_ar >= 0.99
+            && qiefeng_blend <= 0.05
+        {
+            // 大笔深劈叉进入分叉区后将沿行笔方向接触足迹压薄为横扫笔带，防止 60px 圆盘前后重叠涂死白缝
+            let ribbon_mul = 1.0 - 0.72 * channel_active;
+            r_major = (r_major * ribbon_mul).max(3.6);
+        }
 
         // V4.9 P1-1：山石枯笔侧锋皴擦——高频非周期法向搓擦震颤 + 不规则侧向宽度毛刺
         let (cun_tremor_lat, cun_w_scale) = if cun_ca_enabled {
@@ -3124,10 +3208,17 @@ pub fn rasterize_stroke_buffer(
             res.belly_rgb[2] as f32 * (1.0 / 255.0),
         ];
 
-        let tufts = if w_contact >= 1.25 && (st.split_factor > 0.12 || splay_boost > 0.15) {
-            let base_t = cfg.profile.sub_tuft_count.clamp(3, 7);
-            let extra = if splay_boost > 0.35 { 1 } else { 0 };
-            (base_t + extra).min(8) as usize
+        let tufts = if w_contact >= 1.25
+            && (st.split_factor > 0.12 || splay_boost > 0.15 || eff_channel_depth > 0.15)
+        {
+            if eff_channel_depth > 0.20 && cfg.profile.belly_radius_px >= 20.0 {
+                // 大笔深劈叉聚为 4–5 股粗细有别的大毛束，确保束间能真正露出宽阔宣纸飞白通道
+                cfg.profile.sub_tuft_count.clamp(4, 5) as usize
+            } else {
+                let base_t = cfg.profile.sub_tuft_count.clamp(3, 7);
+                let extra = if splay_boost > 0.35 { 1 } else { 0 };
+                (base_t + extra).min(8) as usize
+            }
         } else {
             1
         };
@@ -3136,7 +3227,16 @@ pub fn rasterize_stroke_buffer(
         let mut tuft_edges = [0.0f32; 9];
         let cluster_var = cfg.split_cluster_variance.clamp(0.0, 1.0);
         if tufts > 1 {
-            let travel_slow = cur_travel * 0.011;
+            let travel_slow = if eff_channel_depth > 0.20 {
+                cur_travel * 0.0040
+            } else {
+                cur_travel * 0.011
+            };
+            let drift_amp = if eff_channel_depth > 0.20 {
+                0.14 + 0.08 * cluster_var
+            } else {
+                0.28 + 0.16 * cluster_var
+            };
             let mut weights = [1.0f32; 8];
             let mut w_sum = 0.0f32;
             for ti in 0..tufts {
@@ -3147,7 +3247,7 @@ pub fn rasterize_stroke_buffer(
                     travel_slow * 0.75,
                     cfg.seed ^ 0x6073_9B25,
                 );
-                tuft_drift[ti] = (n_pos - 0.5) * (0.28 + 0.16 * cluster_var);
+                tuft_drift[ti] = (n_pos - 0.5) * drift_amp;
                 let h_tuft = hash_to_unit_f32(splitmix64(
                     cfg.seed ^ ((ti as u64).wrapping_mul(0x9E37_79B9)),
                 ));
@@ -3357,7 +3457,11 @@ pub fn rasterize_stroke_buffer(
         };
         // V10.0 湿墨表面张力聚锋：饱墨湿笔（water_load > 0.44 且非干枯区/非主动散锋）自然聚合成温润乌亮的实墨，
         // 彻底消除湿笔内部出现指纹/迷宫状空心条纹，仅在干笔、高曲率枯扫或显式散锋时自然拉丝飞白
-        let wet_cohesion = if !is_dry_zone && !cun_ca_enabled && splay_boost <= 0.30 {
+        let wet_cohesion = if !is_dry_zone
+            && !cun_ca_enabled
+            && splay_boost <= 0.30
+            && eff_channel_depth <= 0.15
+        {
             if is_calligraphy_mode {
                 smoothstep(0.32, 0.48, water_load)
             } else {
@@ -3366,12 +3470,15 @@ pub fn rasterize_stroke_buffer(
         } else {
             0.0
         };
-        let heavy_no_hollow =
-            if p > 0.62 && splay_boost <= 0.30 && (!has_valid_time_ms || water_load > 0.44) {
-                smoothstep(0.62, 0.76, p)
-            } else {
-                0.0
-            };
+        let heavy_no_hollow = if p > 0.62
+            && splay_boost <= 0.30
+            && eff_channel_depth <= 0.15
+            && (!has_valid_time_ms || water_load > 0.44)
+        {
+            smoothstep(0.62, 0.76, p)
+        } else {
+            0.0
+        };
         let wet_keep = 1.0 - wet_cohesion * 0.94;
         let torsion_split = ((torsion_abs - 0.32) * 0.55).clamp(0.0, 0.38)
             * (1.0 - heavy_split_suppress * 0.7)
@@ -3400,6 +3507,7 @@ pub fn rasterize_stroke_buffer(
                 .max(torsion_split)
                 .max(speed_split)
                 .max(cent_drive * 0.92)
+                .max(channel_active * 0.96)
         };
         let eff_ink_density = eff_ink_density * (1.0 + slow_soak * 0.14 - fast_sweep * 0.22);
         // V12.0 P0-2：折带皴/斧劈皴改由非周期宣纸多频纸齿跳墨驱动，彻底消灭等距平行“斑马条纹”
@@ -3426,8 +3534,8 @@ pub fn rasterize_stroke_buffer(
                 .max(cent_curv * 0.90)
                 .max(splay_boost * 0.95)
                 .max(tilt_mag * 0.72);
-            let dry_big_organic = if water_load < 0.62 {
-                smoothstep(12.0, 20.0, r_base) * smoothstep(0.62, 0.30, water_load) * 0.55
+            let dry_big_organic = if water_load < 0.50 {
+                smoothstep(12.0, 20.0, r_base) * smoothstep(0.50, 0.26, water_load) * 0.55
             } else {
                 0.0
             };
@@ -3556,9 +3664,13 @@ pub fn rasterize_stroke_buffer(
         let mut warp_y_lut = [0.5f32; 5];
         if do_split
             && ((!is_calligraphy_mode && !cun_ca_enabled)
-                || (!cun_ca_enabled && splay_boost >= 0.25))
+                || (!cun_ca_enabled && (splay_boost >= 0.25 || channel_active > 0.05)))
         {
-            let wy = cur_travel * 0.009;
+            let wy = if eff_channel_depth > 0.20 {
+                cur_travel * 0.0040
+            } else {
+                cur_travel * 0.009
+            };
             let wiy = libm::floorf(wy) as i32;
             let wfy = wy - wiy as f32;
             let wuy = wfy * wfy * (3.0 - 2.0 * wfy);
@@ -3661,6 +3773,7 @@ pub fn rasterize_stroke_buffer(
             tuft_edges,
             split_drive,
             groove_depth,
+            channel_active,
             w_contact,
             flat_belly_smooth,
             stroke_u,
@@ -3763,6 +3876,11 @@ pub fn rasterize_stroke_buffer(
             {
                 // 高水破墨羽状墨丝与皴擦肌理保持 3.2px 步距上限，确保边缘纤维精度
                 (r_a * 0.22).clamp(0.65, 3.2)
+            } else if cfg.split_channel_depth.unwrap_or(0.0) > 0.10
+                || (cfg.profile.belly_radius_px >= 24.0 && cfg.splay_boost >= 0.72)
+            {
+                // 大笔深劈叉横扫笔带加密步距（<=2.6px），确保压薄笔带连续不断点且不涂死束间白缝
+                (r_a * 0.10).clamp(0.65, 2.6)
             } else {
                 // V12.7 大笔写意/侧锋/平涂渲染步距：保持 <= 0.22 * radius（上限 7.2px），大笔渲染提速近 2x
                 (r_a * 0.22).clamp(0.65, 7.2)
@@ -3892,7 +4010,18 @@ pub fn rasterize_stroke_buffer(
     } else {
         1.0
     };
-    let bite_amp = (rough * 0.22 * wet_bite_att).max(bite_opt * 0.34);
+    let large_wet_belly_att = if !cun_ca_enabled
+        && cfg.splay_boost < 0.20
+        && cfg.profile.belly_radius_px > 24.0
+        && init_water_load > 0.52
+    {
+        1.0 - 0.58
+            * smoothstep(0.52, 0.76, init_water_load)
+            * smoothstep(24.0, 48.0, cfg.profile.belly_radius_px)
+    } else {
+        1.0
+    };
+    let bite_amp = ((rough * 0.22 * wet_bite_att).max(bite_opt * 0.34)) * large_wet_belly_att;
     if !prepared_stamps.is_empty() {
         let mut dens_sum = 0.0f32;
         let mut dens_cnt = 0usize;

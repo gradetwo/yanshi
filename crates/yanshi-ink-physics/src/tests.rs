@@ -12736,3 +12736,267 @@ fn gap6_qi_baishi_29_stroke_shrimp_and_xu_beihong_horse_blueprints() {
     assert!(horse.stage_counts["cun"].as_u64().unwrap() >= 2);
     assert!(horse.stage_counts["dian"].as_u64().unwrap() >= 4);
 }
+
+#[test]
+fn gap7_large_brush_wet_wash_smooth_no_coarse_sponge_noise() {
+    let mut world = InkPhysicsWorld::new(7707, 512, 512);
+    let pts: Vec<StrokeSamplePoint> = (0..=16)
+        .map(|i| {
+            let t = i as f32 / 16.0;
+            StrokeSamplePoint {
+                x: 90.0 + 330.0 * t,
+                y: 256.0,
+                pressure: 0.88,
+                ..StrokeSamplePoint::default()
+            }
+        })
+        .collect();
+    let req = InkStrokeRequest {
+        layer_id: "l_gap7",
+        brush_name: "maobi-yanghao-wash",
+        paper_kind: XuanPaperKind::XuanRaw,
+        pigment_type: "pine_soot",
+        size_px: 112.0,
+        points: &pts,
+        fallback_tip_rgb: [24, 22, 20],
+        fallback_belly_rgb: [28, 26, 24],
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.78,
+        fallback_water: 0.64,
+        water_dilutes_ink: 0.24,
+        paper_bite: Some(0.20),
+        evolve_steps: 4,
+        ..InkStrokeRequest::default()
+    };
+    world.apply_stroke(&req);
+    let rgba = world.layer("l_gap7").unwrap().render_rect_transparent_rgba(
+        PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 512,
+            y1: 512,
+        },
+        512,
+        512,
+    );
+
+    // Inspect belly interior (y in 226..286, x in 140..370): should be lush, continuous, low grain roughness
+    let mut sum_diff = 0.0f32;
+    let mut count = 0usize;
+    let mut min_a = 255u8;
+    for y in 226..286 {
+        for x in 140..370 {
+            let i0 = (y * 512 + x) * 4;
+            let i1 = (y * 512 + x + 1) * 4;
+            let a0 = rgba[i0 + 3];
+            if a0 < min_a {
+                min_a = a0;
+            }
+            let l0 =
+                0.299 * rgba[i0] as f32 + 0.587 * rgba[i0 + 1] as f32 + 0.114 * rgba[i0 + 2] as f32;
+            let l1 =
+                0.299 * rgba[i1] as f32 + 0.587 * rgba[i1 + 1] as f32 + 0.114 * rgba[i1 + 2] as f32;
+            sum_diff += (l0 - l1).abs();
+            count += 1;
+        }
+    }
+    let mean_hf = sum_diff / count as f32;
+    assert!(
+        min_a >= 180,
+        "112px wet wash belly interior must remain solid without sponge pinholes, min_a={min_a}"
+    );
+    assert!(
+        mean_hf < 2.5,
+        "112px wet wash interior should be smooth (mean_hf < 2.5), got {mean_hf:.2}"
+    );
+}
+
+#[test]
+fn gap8_large_brush_wet_deep_split_channels_expose_xuan_white() {
+    // Test BOTH explicit split_channel_depth=Some(0.90) AND auto-activation (None with size>=48 & splay>=0.72)
+    for (label, depth_opt) in [("explicit", Some(0.90f32)), ("auto", None)] {
+        let mut world = InkPhysicsWorld::new(8808, 512, 256);
+        let pts: Vec<StrokeSamplePoint> = (0..=24)
+            .map(|i| {
+                let t = i as f32 / 24.0;
+                StrokeSamplePoint {
+                    x: 48.0 + 416.0 * t,
+                    y: 128.0 + (t * 2.2).sin() * 14.0,
+                    pressure: (0.94 - 0.30 * t).max(0.55),
+                    ..StrokeSamplePoint::default()
+                }
+            })
+            .collect();
+        let req = InkStrokeRequest {
+            layer_id: "l_gap8",
+            brush_name: "maobi-jianhao",
+            paper_kind: XuanPaperKind::XuanRaw,
+            pigment_type: "pine_soot",
+            size_px: 64.0,
+            points: &pts,
+            fallback_tip_rgb: [16, 15, 14],
+            fallback_belly_rgb: [22, 21, 20],
+            fallback_tip_ink: 0.94,
+            fallback_belly_ink: 0.80,
+            fallback_water: 0.56, // Wet ink enabled!
+            water_dilutes_ink: 0.18,
+            splay_boost: 0.82,
+            split_onset_t: Some(0.28),
+            split_cluster_variance: 0.80,
+            split_channel_depth: depth_opt,
+            evolve_steps: 5,
+            ..InkStrokeRequest::default()
+        };
+        world.apply_stroke(&req);
+        let rgba = world.layer("l_gap8").unwrap().render_rect_transparent_rgba(
+            PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: 512,
+                y1: 256,
+            },
+            512,
+            256,
+        );
+
+        // 1. Entry before split_onset_t (x=88): solid dense bundle across belly
+        let mut entry_solid = 0usize;
+        let mut entry_total = 0usize;
+        for y in 108..154 {
+            let a = rgba[(y * 512 + 88) * 4 + 3];
+            if a >= 150 {
+                entry_solid += 1;
+            }
+            entry_total += 1;
+        }
+        let entry_fill = entry_solid as f32 / entry_total as f32;
+        assert!(
+            entry_fill > 0.80,
+            "[{label}] entry before split_onset_t should stay solid (>0.80), got {entry_fill:.2}"
+        );
+
+        // 2. Mid-to-tail (x=310): must split through belly into >= 3 ink bundles separated by >= 2 true Xuan-white channels!
+        let mut bundles = 0usize;
+        let mut white_channels = 0usize;
+        let mut in_ink = false;
+        let mut seen_ink = false;
+        let mut gap_run = 0usize;
+        for y in 92..182 {
+            let a = rgba[(y * 512 + 310) * 4 + 3];
+            if a >= 120 {
+                if !in_ink {
+                    bundles += 1;
+                    if seen_ink && gap_run >= 2 {
+                        white_channels += 1;
+                    }
+                    in_ink = true;
+                    seen_ink = true;
+                    gap_run = 0;
+                }
+            } else if a <= 35 {
+                if in_ink {
+                    in_ink = false;
+                    gap_run = 1;
+                } else if seen_ink {
+                    gap_run += 1;
+                }
+            }
+        }
+        assert!(
+            bundles >= 3 && white_channels >= 2,
+            "[{label}] 64px wet bristle_split after split_onset_t must split belly into >=3 ink bundles with >=2 white channels, got bundles={bundles}, white_channels={white_channels}"
+        );
+    }
+}
+
+#[test]
+fn gap9_large_yanghao_wet_merge_pomo_no_black_capsule_ring() {
+    let mut world = InkPhysicsWorld::new(9909, 512, 320);
+    let pts: Vec<StrokeSamplePoint> = (0..=16)
+        .map(|i| {
+            let t = i as f32 / 16.0;
+            StrokeSamplePoint {
+                x: 100.0 + 312.0 * t,
+                y: 160.0,
+                pressure: 0.90,
+                ..StrokeSamplePoint::default()
+            }
+        })
+        .collect();
+    let req = InkStrokeRequest {
+        layer_id: "l_gap9",
+        brush_name: "maobi-yanghao-wash",
+        paper_kind: XuanPaperKind::XuanRaw,
+        pigment_type: "pine_soot",
+        size_px: 88.0,
+        points: &pts,
+        fallback_tip_rgb: [28, 26, 24],
+        fallback_belly_rgb: [34, 32, 30],
+        fallback_tip_ink: 0.82,
+        fallback_belly_ink: 0.72,
+        fallback_water: 0.62,
+        water_dilutes_ink: 0.24,
+        wet_overlap_ceiling: 0.95,
+        po_mo_wet_gate: true,
+        pomo_diffusion_radius_px: 14.0,
+        pomo_feather_softness: 0.72,
+        evolve_steps: 10,
+        ..InkStrokeRequest::default()
+    };
+    world.apply_stroke(&req);
+    let rgba = world.layer("l_gap9").unwrap().render_rect_transparent_rgba(
+        PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 512,
+            y1: 320,
+        },
+        512,
+        320,
+    );
+
+    let comp_luma = |x: usize, y: usize| -> f32 {
+        let idx = (y * 512 + x) * 4;
+        let a = rgba[idx + 3] as f32 / 255.0;
+        let r = rgba[idx] as f32 * a + 242.0 * (1.0 - a);
+        let g = rgba[idx + 1] as f32 * a + 236.0 * (1.0 - a);
+        let b = rgba[idx + 2] as f32 * a + 224.0 * (1.0 - a);
+        0.299 * r + 0.587 * g + 0.114 * b
+    };
+
+    // Average radial profile across x in 180..330 from center (y=160) outward (y=160..225)
+    let mut core_luma_sum = 0.0f32;
+    let mut core_cnt = 0usize;
+    let mut min_rim_luma = 255.0f32;
+    let mut hf_sum = 0.0f32;
+    let mut hf_cnt = 0usize;
+    for x in 180..330 {
+        for y in 148..172 {
+            core_luma_sum += comp_luma(x, y);
+            core_cnt += 1;
+            hf_sum += (comp_luma(x, y) - comp_luma(x + 1, y)).abs();
+            hf_cnt += 1;
+        }
+    }
+    let core_mean_luma = core_luma_sum / core_cnt as f32;
+    for y in 192..224 {
+        let mut row_l = 0.0f32;
+        for x in 180..330 {
+            row_l += comp_luma(x, y);
+        }
+        row_l /= 150.0;
+        if row_l < min_rim_luma {
+            min_rim_luma = row_l;
+        }
+    }
+    let interior_hf = hf_sum / hf_cnt as f32;
+
+    assert!(
+        min_rim_luma + 4.0 >= core_mean_luma,
+        "88px yanghao wet_merge + po_mo must not form a darker black capsule outline ring: core={core_mean_luma:.1}, min_rim={min_rim_luma:.1}"
+    );
+    assert!(
+        interior_hf < 2.8,
+        "88px yanghao wet_merge + po_mo interior must stay smooth without micro-dot stipple: interior_hf={interior_hf:.2}"
+    );
+}

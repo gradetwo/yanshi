@@ -1018,6 +1018,8 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("pomo_feather_softness", Number, false, "破墨湿区羽化柔和度（0..1，消除趁湿破墨锯齿剪纸硬边）"),
             param!("split_onset_t", Number, false, "大笔分叉起始弧长进度（0..1，起笔饱满实墨、中后段顺势裂锋飞白）"),
             param!("split_cluster_variance", Number, false, "分叉毛束粗细方差（0..1，打破等距平行钉耙，呈主束宽+侧束细有机丝缕）"),
+            param!("bristle_split_channel_depth", Number, false, "大笔深劈叉通道深度（0..1，size>=48px 且 bristle_split>=0.72 自动激活；>0 时中后段毛束间缝隙归零露出底层宣纸大白）"),
+            param!("split_channel_depth", Number, false, "bristle_split_channel_depth 别名"),
             param!("water_dilutes", Any, false, "wet_ink.water_dilutes_ink 的便捷顶层别名（bool 或 0..1）"),
         ]),
     tool!("hatch_region", Core, true, "原生排线/交叉排线区域填充：对给定 polygon 或 region 沿主角度（及可选交叉角度）自动生成带手腕弧度、压感起伏与有机抖动的原子 brush_stroke 排线组，原生支持撤销/重做与延时摄影。", &[

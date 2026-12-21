@@ -600,6 +600,42 @@ fn test_engine_gaps_p0_to_p2_end_to_end() {
         "Qi Baishi shrimp blueprint should have exact 29 strokes: {shrimp}"
     );
 
+    // Gap 8 & Appendix B: wet_ink + bristle_split + bristle_split_channel_depth end-to-end wiring
+    let split_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": layer_id,
+            "brush": "maobi-jianhao",
+            "size": 64.0,
+            "color": "#141210",
+            "opacity": 0.94,
+            "bristle_split": 0.82,
+            "dry_brush": 0.40,
+            "split_onset_t": 0.28,
+            "split_cluster_variance": 0.80,
+            "bristle_split_channel_depth": 0.90,
+            "wet_ink": { "enabled": true, "water": 0.56, "evolve_steps": 5 },
+            "points": [
+                [40.0, 360.0, 0.92],
+                [200.0, 366.0, 0.78],
+                [420.0, 372.0, 0.62]
+            ]
+        }),
+    );
+    assert_eq!(
+        split_res["ok"], true,
+        "wet_ink + bristle_split_channel_depth stroke failed: {split_res}"
+    );
+    assert!(
+        split_res["v4_physics"]["ink_coverage_px"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0,
+        "bristle_split_channel_depth should execute on V4 physics: {split_res}"
+    );
+
     let horse = call_tool(
         &mut ws,
         &doc_id,

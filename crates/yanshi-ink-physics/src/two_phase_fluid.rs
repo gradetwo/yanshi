@@ -1631,8 +1631,7 @@ fn step_single_tile(
             }
             // V10.0 CFL 稳定上界：湿墨内部（8 邻域均已湿润 min_nb_w > 0.10 且非剧烈阶跃）强制按压差 0.45 封顶，
             // 无论是否开启 coffee_ring/backrun/gravity（这些效应仅作用于干湿前沿），彻底根除湿墨笔腹内部的指纹/迷宫式数值振荡
-            let is_ink_core = !has_wet_gate
-                && (!has_barrier || inp.edge_barrier[idx] <= 2)
+            let is_ink_core = (!has_barrier || inp.edge_barrier[idx] <= 2)
                 && (inp.pigment_mass[idx] > 0.22
                     || (params.gravity_strength <= 1e-4 && inp.pigment_mass[idx] > 0.06));
             let max_out = if min_nb_w > 0.10
@@ -2065,7 +2064,9 @@ fn step_single_tile(
                                 let eff_f = (params.pomo_feather_softness.clamp(0.0, 1.0)
                                     * (1.0 - params.pomo_core_sharpness.clamp(0.0, 1.0)))
                                 .clamp(0.0, 1.0);
-                                (v_raw + (1.0 - v_raw) * (0.65 * eff_f)) * (1.65 + 0.35 * eff_f)
+                                (v_raw + (1.0 - v_raw) * (0.65 * eff_f))
+                                    * (1.65 + 0.35 * eff_f)
+                                    * (1.0 - 0.45 * params.pomo_core_sharpness.clamp(0.0, 1.0))
                             } else {
                                 1.0
                             };
@@ -2135,7 +2136,9 @@ fn step_single_tile(
                                 let eff_f = (params.pomo_feather_softness.clamp(0.0, 1.0)
                                     * (1.0 - params.pomo_core_sharpness.clamp(0.0, 1.0)))
                                 .clamp(0.0, 1.0);
-                                (v_raw + (1.0 - v_raw) * (0.65 * eff_f)) * (1.65 + 0.35 * eff_f)
+                                (v_raw + (1.0 - v_raw) * (0.65 * eff_f))
+                                    * (1.65 + 0.35 * eff_f)
+                                    * (1.0 - 0.45 * params.pomo_core_sharpness.clamp(0.0, 1.0))
                             } else {
                                 1.0
                             };
@@ -2210,6 +2213,9 @@ fn step_single_tile(
                                 let max_total_frac = (0.34 + 0.14 * eff_feather
                                     - 0.22 * pomo_sharp)
                                     .clamp(0.08, 0.48);
+                                let harmonic_w = (wi * wj) / (wi + wj + 1e-5);
+                                let max_no_overshoot =
+                                    (conc_i - conc_j) * harmonic_w * w_norm * 1.65;
                                 let fick = ((conc_i - conc_j)
                                     * wi.min(wj)
                                     * gamma_i
@@ -2220,7 +2226,8 @@ fn step_single_tile(
                                     * w_norm
                                     * (1.35 + 2.15 * eff_feather)
                                     * rad_boost.min(2.0))
-                                .min(mi * w_norm * max_total_frac);
+                                .min(mi * w_norm * max_total_frac)
+                                .min(max_no_overshoot);
                                 jp_out_pair += fick;
                             }
                         }
@@ -2277,6 +2284,9 @@ fn step_single_tile(
                                 let max_total_frac = (0.34 + 0.14 * eff_feather
                                     - 0.22 * pomo_sharp)
                                     .clamp(0.08, 0.48);
+                                let harmonic_w = (wi * wj) / (wi + wj + 1e-5);
+                                let max_no_overshoot =
+                                    (conc_j - conc_i) * harmonic_w * w_norm * 1.65;
                                 let fick = ((conc_j - conc_i)
                                     * wi.min(wj)
                                     * gamma_j
@@ -2288,7 +2298,8 @@ fn step_single_tile(
                                     * (1.35 + 2.15 * eff_feather)
                                     * rad_boost.min(2.0)
                                     * wet_blend_boost)
-                                    .min(mj * w_norm * max_total_frac);
+                                    .min(mj * w_norm * max_total_frac)
+                                    .min(max_no_overshoot);
                                 jp_in_pair += fick;
                             }
                         }
@@ -2385,13 +2396,25 @@ fn step_single_tile(
                 } else {
                     (1.0 + eff_gran_fix * 2.2 * valley_depth) * settle_mul
                 };
-                let rim_boost = (if (2..=6).contains(&dry_nb_count) {
-                    1.0 + params.coffee_ring_strength * (dry_nb_count as f32 * 0.25)
+                let eff_pomo_rim_damp = if wg > 0.5 {
+                    let ef = (params.pomo_feather_softness.clamp(0.0, 1.0)
+                        * (1.0 - params.pomo_core_sharpness.clamp(0.0, 1.0)))
+                    .clamp(0.0, 1.0);
+                    1.0 - 0.88 * ef
                 } else {
                     1.0
-                }) * (1.0 + backrun_hit * backrun_s * 0.55);
-                let pomo_suspend = if wg > 0.5 && after_evap_w > params.wet_gate_hi {
-                    0.52
+                };
+                let rim_boost = (if (2..=6).contains(&dry_nb_count) {
+                    1.0 + params.coffee_ring_strength
+                        * eff_pomo_rim_damp
+                        * (dry_nb_count as f32 * 0.25)
+                } else {
+                    1.0
+                }) * (1.0 + backrun_hit * backrun_s * 0.55 * eff_pomo_rim_damp);
+                // 连续平滑悬浮曲线，消除 wet_gate_hi 处阶跃固着导致的 1-2px 黑边胶囊轮廓环
+                let pomo_suspend = if wg > 0.5 {
+                    1.0 - 0.48
+                        * smoothstep(params.wet_gate_lo, params.wet_gate_hi + 0.16, after_evap_w)
                 } else {
                     1.0
                 };

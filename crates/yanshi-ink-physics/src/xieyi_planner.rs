@@ -1567,6 +1567,7 @@ fn plan_xu_beihong_horse(
             "splay_boost": 0.72,
             "split_onset_t": 0.24,
             "split_cluster_variance": 0.78,
+            "bristle_split_channel_depth": 0.84,
             "exit_style": "chufeng",
             "wet_ink": { "water": 0.22, "water_dilutes": false, "evolve_steps": 0 },
             "points": [
@@ -1592,6 +1593,7 @@ fn plan_xu_beihong_horse(
                 "splay_boost": 0.78,
                 "split_onset_t": 0.22,
                 "split_cluster_variance": 0.82,
+                "bristle_split_channel_depth": 0.88,
                 "exit_style": "chufeng",
                 "wet_ink": { "water": 0.20, "water_dilutes": false, "evolve_steps": 0 },
                 "points": [
