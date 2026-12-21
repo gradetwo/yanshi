@@ -2091,6 +2091,27 @@ mod broken_bridge_tests {
             r_hairline > 0.25 && r_hairline < 0.70,
             "expected 1px hairline-gap square internal_white_ratio in (0.25, 0.70), got {r_hairline:.3}"
         );
+
+        // At 256px work-size, the same ~1.5% em corner gap is 4px wide and must still be sealed.
+        let ws256 = 256usize;
+        let mut h256 = vec![0.0f32; ws256 * ws256];
+        for y in 48..208 {
+            for x in 48..208 {
+                if !(72..184).contains(&x) || !(72..184).contains(&y) {
+                    h256[y * ws256 + x] = 0.9;
+                }
+            }
+        }
+        for y in 68..72 {
+            for x in 48..72 {
+                h256[y * ws256 + x] = 0.0;
+            }
+        }
+        let r_h256 = compute_internal_white_ratio(&h256, ws256);
+        assert!(
+            r_h256 > 0.25 && r_h256 < 0.70,
+            "expected 256px 4px-gap square internal_white_ratio in (0.25, 0.70), got {r_h256:.3}"
+        );
     }
 
     #[test]

@@ -1222,45 +1222,63 @@ pub fn compute_internal_white_ratio(ink: &[f32], ws: usize) -> f32 {
         return 0.0;
     }
     let (mut mask, holes) = compute_internal_white_counter_mask(ink, ws);
-    // 书法笔画搭接处常有 1–2px 透气细缝导致 4-连通泛洪漏入字肚（如「田」「國」）；
-    // 若严格封闭检出 0 个孔隙，则按分辨率自适应半径做闭运算（64px→r=1, 128px+→r=2）
-    // 密封搭接细缝后检测孔隙，再将孔隙掩码回膨并与原始非墨像素求交，避免漏检且实心糊死字仍为 0。
+    // 书法笔画搭接处常有 ~1.5% 字框宽的透气细缝导致 4-连通泛洪漏入字肚（如「田」「國」）；
+    // 若严格封闭检出 0 个孔隙，则按分辨率等比半径（64→1, 128→2, 256→4）做可分离 1D-H + 1D-V 闭运算
+    // 密封搭接细缝后检测孔隙，再将孔隙掩码回膨并与原始非墨像素求交，兼顾 256px 高分一致性与 O(ws^2*r) 速度。
     if holes == 0 {
-        let radius = (ws / 64).clamp(1, 2);
-        let mut sealed = vec![0.0f32; n];
+        let radius = (ws / 64).clamp(1, 4);
+        let mut horiz = vec![0.0f32; n];
         for y in 0..ws {
-            let y0 = y.saturating_sub(radius);
-            let y1 = (y + radius).min(ws - 1);
+            let row = y * ws;
             for x in 0..ws {
                 let x0 = x.saturating_sub(radius);
                 let x1 = (x + radius).min(ws - 1);
                 let mut mx = 0.0f32;
-                for yy in y0..=y1 {
-                    let row = yy * ws;
-                    for xx in x0..=x1 {
-                        mx = mx.max(ink[row + xx]);
-                    }
+                for xx in x0..=x1 {
+                    mx = mx.max(ink[row + xx]);
                 }
-                sealed[y * ws + x] = mx;
+                horiz[row + x] = mx;
+            }
+        }
+        let mut sealed = vec![0.0f32; n];
+        for y in 0..ws {
+            let y0 = y.saturating_sub(radius);
+            let y1 = (y + radius).min(ws - 1);
+            let row = y * ws;
+            for x in 0..ws {
+                let mut mx = 0.0f32;
+                for yy in y0..=y1 {
+                    mx = mx.max(horiz[yy * ws + x]);
+                }
+                sealed[row + x] = mx;
             }
         }
         let (sealed_mask, sealed_holes) = compute_internal_white_counter_mask(&sealed, ws);
         if sealed_holes > 0 {
+            let mut hmask = vec![false; n];
+            for y in 0..ws {
+                let row = y * ws;
+                for x in 0..ws {
+                    if !sealed_mask[row + x] {
+                        continue;
+                    }
+                    let x0 = x.saturating_sub(radius);
+                    let x1 = (x + radius).min(ws - 1);
+                    for xx in x0..=x1 {
+                        hmask[row + xx] = true;
+                    }
+                }
+            }
             let mut restored = vec![false; n];
             for y in 0..ws {
                 let y0 = y.saturating_sub(radius);
                 let y1 = (y + radius).min(ws - 1);
                 for x in 0..ws {
-                    if !sealed_mask[y * ws + x] {
+                    if !hmask[y * ws + x] {
                         continue;
                     }
-                    let x0 = x.saturating_sub(radius);
-                    let x1 = (x + radius).min(ws - 1);
                     for yy in y0..=y1 {
-                        let row = yy * ws;
-                        for xx in x0..=x1 {
-                            restored[row + xx] = true;
-                        }
+                        restored[yy * ws + x] = true;
                     }
                 }
             }
