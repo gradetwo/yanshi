@@ -1272,7 +1272,7 @@ fn apply_style_params(
 /// Apply authentic-plate geometric tokens to candidate strokes:
 /// slot bbox aspect/width transfer, per-stroke chord rotation, and entry/exit width profiles.
 fn apply_geometric_style_transfer(
-    strokes: &mut Vec<PlannedStroke>,
+    strokes: &mut [PlannedStroke],
     sp: &StylePackIr,
     work_size: f32,
 ) {
