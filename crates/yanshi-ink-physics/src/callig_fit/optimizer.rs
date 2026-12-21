@@ -3528,9 +3528,10 @@ pub(super) fn optimize_single_stroke_incremental(
     iters
 }
 
-/// 直接法线截宽校准（针对复杂密字与瘦高字 `width_rel_err` 过高问题）：
-/// 沿每笔逐点法线向左右扫描 `target_ink >= 0.25` 边界，经 3 点中值滤波抑制交叉口尖峰，
-/// 同步回写 `width_left`、`width_right`、`brush_size_px` 与 `pressure`。
+/// 直接法线截宽校准（EDT 几何上限 + 核心墨迹阈值，防止单笔膨胀与字肚留白糊死）：
+/// 1. 在 `target_ink >= 0.38` 上计算前景欧氏距离变换（EDT），以局部 EDT 与全字中位 EDT 双重封顶单笔半宽；
+/// 2. 沿法线扫描核心墨迹边界（`target_ink >= 0.40`，避免将物理渲染自带渗晕二次计入笔宽）；
+/// 3. 限制单轮膨胀幅度（≤ 1.35×）与最大单笔宽度（≤ min(ws*0.17, 3.9*median_edt)）。
 pub(super) fn calibrate_stroke_normal_widths(
     strokes: &mut [PlannedStroke],
     target_ink: &[f32],
@@ -3539,15 +3540,25 @@ pub(super) fn calibrate_stroke_normal_widths(
     if ws < 16 || target_ink.len() < ws * ws {
         return;
     }
-    let max_global_half = (ws as f32 * 0.14).clamp(4.0, 42.0);
+    let edt = compute_foreground_edt(target_ink, ws, 0.38);
+    let mut fg_edts: Vec<f32> = edt.iter().copied().filter(|&d| d > 0.5).collect();
+    let median_edt = if fg_edts.is_empty() {
+        (ws as f32 * 0.04).max(2.0)
+    } else {
+        fg_edts.sort_by(|a, b| a.total_cmp(b));
+        fg_edts[fg_edts.len() / 2].max(1.2)
+    };
+    // 严格单笔半宽上限：相对于字框短边 ≤ 0.085（全宽 ≤ 0.17），且 ≤ 1.95 * median_edt
+    let max_global_half = (ws as f32 * 0.085)
+        .min((median_edt * 1.95).max(3.0))
+        .clamp(2.5, 20.0);
+
     for st in strokes.iter_mut() {
         let m = st.points.len();
         if m < 2 {
             continue;
         }
-        let max_scan = (st.brush_size_px * 1.45)
-            .ceil()
-            .clamp(3.0, max_global_half * 1.35) as usize;
+        let max_scan = (max_global_half * 1.15).ceil().clamp(3.0, 24.0) as usize;
         let mut raw_l = vec![0.0f32; m];
         let mut raw_r = vec![0.0f32; m];
         for pi in 0..m {
@@ -3564,14 +3575,23 @@ pub(super) fn calibrate_stroke_normal_widths(
             let cur_l = pt.width_left.unwrap_or(cur_half).max(0.5);
             let cur_r = pt.width_right.unwrap_or(cur_half).max(0.5);
 
-            // 若当前点本身不在墨迹内，保留原宽
             let cx = (pt.x.round() as isize).clamp(0, ws as isize - 1) as usize;
             let cy = (pt.y.round() as isize).clamp(0, ws as isize - 1) as usize;
-            if target_ink[cy * ws + cx] < 0.20 {
-                raw_l[pi] = cur_l;
-                raw_r[pi] = cur_r;
+            if target_ink[cy * ws + cx] < 0.28 {
+                raw_l[pi] = cur_l.min(max_global_half);
+                raw_r[pi] = cur_r.min(max_global_half);
                 continue;
             }
+            // 局部 EDT 上限：取 3x3 邻域最大 EDT * 1.18，杜绝法线穿过相邻笔画或交叉口爆冲
+            let mut local_edt = edt[cy * ws + cx];
+            for dy in -1isize..=1 {
+                for dx in -1isize..=1 {
+                    let ux = (cx as isize + dx).clamp(0, ws as isize - 1) as usize;
+                    let uy = (cy as isize + dy).clamp(0, ws as isize - 1) as usize;
+                    local_edt = local_edt.max(edt[uy * ws + ux]);
+                }
+            }
+            let local_cap = (local_edt * 1.18).max(1.2).min(max_global_half);
 
             let scan_side = |sign: f32| -> f32 {
                 let mut dist = 0.5f32;
@@ -3581,18 +3601,19 @@ pub(super) fn calibrate_stroke_normal_widths(
                     if sx < 0 || sy < 0 || sx >= ws as isize || sy >= ws as isize {
                         break;
                     }
-                    if target_ink[sy as usize * ws + sx as usize] < 0.25 {
+                    // 使用核心墨迹阈值 0.40，避免把渲染器自带的淡墨毛细边二次叠成笔宽
+                    if target_ink[sy as usize * ws + sx as usize] < 0.40 {
                         break;
                     }
-                    dist = step as f32 + 0.5;
+                    dist = step as f32 + 0.35;
                 }
                 dist
             };
-            let ml = scan_side(-1.0).min(max_global_half);
-            let mr = scan_side(1.0).min(max_global_half);
-            // 抑制交叉口单侧爆冲：若单侧 > 另一侧 2.6 倍，截断至 2.2 倍
-            let capped_l = ml.min((mr * 2.2).max(cur_l * 1.45));
-            let capped_r = mr.min((ml * 2.2).max(cur_r * 1.45));
+            let ml = scan_side(-1.0).min(local_cap);
+            let mr = scan_side(1.0).min(local_cap);
+            // 抑制交叉口单侧爆冲，同时以局部 EDT 几何上限 local_cap 严格封顶（防止糊死留白且允许过细初值收敛）
+            let capped_l = ml.min((mr * 2.0).max(cur_l * 1.35)).min(local_cap);
+            let capped_r = mr.min((ml * 2.0).max(cur_r * 1.35)).min(local_cap);
             raw_l[pi] = capped_l;
             raw_r[pi] = capped_r;
         }
@@ -3622,12 +3643,97 @@ pub(super) fn calibrate_stroke_normal_widths(
             pt.width_right = Some(nr);
             max_w = max_w.max(nl + nr);
         }
-        st.brush_size_px = max_w.clamp(1.8, (ws as f32 * 0.28).max(16.0));
+        st.brush_size_px = max_w.clamp(1.6, (2.0 * max_global_half).max(2.0));
         let inv_bs = 1.0 / st.brush_size_px.max(1.0);
         for pt in &mut st.points {
             let w = pt.width_left.unwrap_or(1.0) + pt.width_right.unwrap_or(1.0);
             pt.pressure = (w * inv_bs).clamp(0.15, 1.0);
             pt.z = (1.0 - pt.pressure).clamp(0.05, 0.88);
         }
+    }
+}
+
+/// 导出前总墨量比（`total_ink_mass_ratio`）与内部留白孔隙守卫：
+/// 若拟合总墨量偏离目标超过 ±13%，或内部封闭留白被糊死超过 22%，自动搜索全局宽幅缩放系数修正，
+/// 在不牺牲结构 IoU 的前提下将墨量拉回目标 `±15%` 内并恢复字肚留白。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn enforce_ink_mass_and_counter_guard(
+    strokes: &mut Vec<PlannedStroke>,
+    final_ink: &mut Vec<f32>,
+    final_metrics: &mut FitLossMetrics,
+    target_ink: &[f32],
+    target_stats: InkImageStats,
+    unit_mat: &FittedMaterialParams,
+    work_size: u32,
+    seed: u64,
+) {
+    let ws = work_size as usize;
+    if strokes.is_empty() || ws < 16 || target_ink.len() < ws * ws || final_ink.len() < ws * ws {
+        return;
+    }
+    let (counter_mask, internal_holes) = compute_internal_white_counter_mask(target_ink, ws);
+    let base_mass_ratio = compute_ink_mass_ratio(final_ink, target_ink);
+    let base_clog = if internal_holes > 0 {
+        compute_counter_clog_ratio(final_ink, &counter_mask)
+    } else {
+        0.0
+    };
+    let need_guard =
+        !(0.87..=1.13).contains(&base_mass_ratio) || (internal_holes > 0 && base_clog > 0.22);
+    if !need_guard {
+        return;
+    }
+
+    let obj_of = |m: FitLossMetrics, mass_r: f32, clog: f32| -> f32 {
+        let mass_excess = ((mass_r - 1.0).abs() - 0.08).max(0.0);
+        m.total_loss + 0.22 * clog + 0.18 * mass_excess
+    };
+    let mut best_obj = obj_of(*final_metrics, base_mass_ratio, base_clog);
+    let mut best_bundle: Option<(Vec<PlannedStroke>, Vec<f32>, FitLossMetrics)> = None;
+
+    let mut scales: Vec<f32> = Vec::with_capacity(5);
+    let target_s = libm::sqrtf(1.0 / base_mass_ratio.clamp(0.45, 2.5)).clamp(0.62, 1.22);
+    scales.push(target_s);
+    if base_mass_ratio > 1.10 || base_clog > 0.22 {
+        scales.extend_from_slice(&[0.88, 0.80, 0.72]);
+    } else if base_mass_ratio < 0.87 {
+        scales.extend_from_slice(&[1.08, 1.15]);
+    }
+
+    for mul in scales {
+        if (mul - 1.0).abs() < 0.025 {
+            continue;
+        }
+        let mut cand = strokes.clone();
+        for st in &mut cand {
+            st.brush_size_px = ((st.brush_size_px * mul).max(1.4) * 10.0).round() / 10.0;
+            for pt in &mut st.points {
+                if let Some(wl) = pt.width_left.as_mut() {
+                    *wl = ((*wl * mul).max(0.45) * 10.0).round() / 10.0;
+                }
+                if let Some(wr) = pt.width_right.as_mut() {
+                    *wr = ((*wr * mul).max(0.45) * 10.0).round() / 10.0;
+                }
+            }
+        }
+        let cand_ink = render_strokes_to_ink_map(&cand, unit_mat, work_size, seed);
+        let cand_m = evaluate_fit_loss(&cand_ink, target_ink, target_stats, ws, 0.0);
+        let cand_mass = compute_ink_mass_ratio(&cand_ink, target_ink);
+        let cand_clog = if internal_holes > 0 {
+            compute_counter_clog_ratio(&cand_ink, &counter_mask)
+        } else {
+            0.0
+        };
+        let cand_obj = obj_of(cand_m, cand_mass, cand_clog);
+        if cand_obj + 1e-4 < best_obj && cand_m.soft_iou >= final_metrics.soft_iou - 0.012 {
+            best_obj = cand_obj;
+            best_bundle = Some((cand, cand_ink, cand_m));
+        }
+    }
+
+    if let Some((b_st, b_ink, b_m)) = best_bundle {
+        *strokes = b_st;
+        *final_ink = b_ink;
+        *final_metrics = b_m;
     }
 }

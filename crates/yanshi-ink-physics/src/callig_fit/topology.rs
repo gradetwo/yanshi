@@ -1142,7 +1142,9 @@ pub(crate) fn select_best_topology_hypothesis(
     let is_formal = !is_cursive && !is_running;
     let prior_ref_len = prior_nonrigid.len().max(prior_raw.len());
     let medial_cap = max_strokes_for_script(script, prior_ref_len);
-    // 检测行草高度省笔/绞转墨团：多笔汉字（≥5 笔）实际墨迹收拢为 ≤2 个连通墨团，或大量先验笔画无墨支撑
+    // 检测目标字内部封闭留白孔隙（如「畫」「幅」「翁」「富」「百」「白」的字肚白格），
+    // 防止多格密字因笔画相连（ink_cc_count <= 2）被误判为高度省笔草书墨团而把笔数砍半、糊死留白。
+    let (counter_mask, internal_holes) = compute_internal_white_counter_mask(target_ink, ws);
     let ink_cc_count = if is_running || is_cursive {
         count_significant_ink_components(target_ink, ws, 0.16)
     } else {
@@ -1158,9 +1160,10 @@ pub(crate) fn select_best_topology_hypothesis(
         1.0
     };
     let is_abbreviated_cursive = (is_running || is_cursive)
-        && ((prior_ref_len >= 5 && ink_cc_count <= 2)
-            || (prior_ref_len >= 8 && ink_cc_count <= 3)
-            || weak_prior_ratio >= 0.35);
+        && internal_holes <= 1
+        && ((prior_ref_len >= 5 && ink_cc_count <= 2 && weak_prior_ratio >= 0.25)
+            || (prior_ref_len >= 8 && ink_cc_count <= 2 && weak_prior_ratio >= 0.20)
+            || weak_prior_ratio >= 0.42);
 
     struct Candidate {
         family: &'static str, // "H1" | "H2" | "H3"
@@ -1181,10 +1184,10 @@ pub(crate) fn select_best_topology_hypothesis(
                 ("H1", true, _, _) => 0.20,
                 ("H3", true, _, _) => 0.08,
                 ("H1", _, true, _) if is_abbreviated_cursive => 0.0,
-                ("H2", _, true, _) if is_abbreviated_cursive => 0.05,
+                ("H2", _, true, _) if is_abbreviated_cursive => 0.025,
                 ("H1", _, true, _) => 0.025,
                 ("H3", _, true, _) => 0.03,
-                ("H2", _, _, true) => 0.045,
+                ("H2", _, _, true) => 0.035,
                 ("H3", _, _, true) => 0.02,
                 _ => 0.0,
             };
@@ -1193,9 +1196,23 @@ pub(crate) fn select_best_topology_hypothesis(
                 .iter()
                 .filter(|s| mean_stroke_ink_support(s, target_ink, ws) < 0.07)
                 .count() as f32;
+            // 内部留白孔隙糊死惩罚 + 多孔密字笔数腰斩惩罚
+            let counter_clog = if internal_holes > 0 {
+                compute_counter_clog_ratio(&ink, &counter_mask)
+            } else {
+                0.0
+            };
+            let collapse_pen =
+                if internal_holes >= 2 && prior_ref_len >= 5 && strokes.len() * 2 < prior_ref_len {
+                    0.075
+                } else {
+                    0.0
+                };
             let score = m.soft_iou - 0.50 * m.l1_fine - 0.22 * m.l1_coarse + family_bonus
                 - 0.008 * excess_strokes
-                - 0.015 * phantom_cnt;
+                - 0.015 * phantom_cnt
+                - 0.24 * counter_clog
+                - collapse_pen;
             (score, m, ink)
         };
 

@@ -1867,4 +1867,182 @@ mod broken_bridge_tests {
         let replayed = replay_glyph_ir(&glyph_ir, &mat_ir, 64).expect("replay should succeed");
         assert_eq!(replayed.len(), 64 * 64 * 4);
     }
+
+    #[test]
+    fn regression_dense_counter_char_no_width_bloat_or_counter_clog() {
+        // 构造带清晰内部田字白格的密字「畫」样本，确认不会因行书省笔误判或法线测宽失控导致单笔膨胀糊死白孔
+        let ws = 128usize;
+        let mut target = vec![0.0f32; ws * ws];
+        // 外框与田字内部格线（线宽 6px，内部留出 4 个清晰白格）
+        let mut draw_rect = |x0: usize, y0: usize, x1: usize, y1: usize| {
+            for y in y0..y1.min(ws) {
+                for x in x0..x1.min(ws) {
+                    target[y * ws + x] = 0.92;
+                }
+            }
+        };
+        draw_rect(22, 16, 106, 23); // 顶横
+        draw_rect(22, 102, 106, 110); // 底横
+        draw_rect(26, 36, 102, 42); // 田顶
+        draw_rect(26, 60, 102, 66); // 田横
+        draw_rect(26, 84, 102, 90); // 田底
+        draw_rect(26, 36, 33, 90); // 田左
+        draw_rect(61, 16, 68, 90); // 中竖
+        draw_rect(95, 36, 102, 90); // 田右
+
+        let (cmask, holes) = compute_internal_white_counter_mask(&target, ws);
+        assert!(
+            holes >= 4,
+            "expected >= 4 internal white counters, got {holes}"
+        );
+
+        // 把目标图打包成白底黑字 RGBA 送入 fit_calligraphy_plate
+        let mut rgba = vec![245u8; ws * ws * 4];
+        for i in 0..(ws * ws) {
+            let v = ((1.0 - target[i]) * 245.0).clamp(10.0, 245.0) as u8;
+            rgba[i * 4] = v;
+            rgba[i * 4 + 1] = v;
+            rgba[i * 4 + 2] = v;
+            rgba[i * 4 + 3] = 255;
+        }
+        let cfg = FitCalligraphyConfig {
+            script: "xingshu".into(),
+            layout_mode: "single_char".into(),
+            work_size_px: 128,
+            seed: 42,
+            ..Default::default()
+        };
+        let res = fit_calligraphy_plate(&rgba, ws as u32, ws as u32, "畫", &cfg);
+        assert_eq!(res.characters.len(), 1);
+        let fc = &res.characters[0];
+        let max_bs = fc
+            .strokes
+            .iter()
+            .map(|s| s.brush_size_px)
+            .fold(0.0f32, f32::max);
+        let mass_r = compute_ink_mass_ratio(&fc.final_work_ink, &fc.target_work_ink);
+        let clog = compute_counter_clog_ratio(&fc.final_work_ink, &cmask);
+        assert!(
+            max_bs <= 24.0,
+            "single stroke brush_size_px bloated to {max_bs:.1} (should stay <= 24px on 128 grid)"
+        );
+        assert!(
+            (0.75..=1.22).contains(&mass_r),
+            "ink_mass_ratio {mass_r:.3} drifted outside [0.75, 1.22]"
+        );
+        assert!(
+            clog < 0.45,
+            "internal white counters clogged too heavily: clog={clog:.3}"
+        );
+    }
+
+    #[test]
+    fn regression_vertical_dp_filters_diagonal_whisker_and_prevents_double_merge() {
+        // 构造 100×520 竖列：5 个正常汉字块 + 第 3 与第 4 字之间一条斜穿画面的细虾须干扰线
+        let w = 100usize;
+        let h = 520usize;
+        let mut ink = vec![0.0f32; w * h];
+        let char_ys = [
+            (20usize, 82usize),
+            (105, 168),
+            (190, 252),
+            (315, 378),
+            (402, 466),
+        ];
+        for &(y0, y1) in &char_ys {
+            // 每个字画两横两竖组成正常笔宽（8px）方框
+            for y in y0..(y0 + 9) {
+                for x in 22..78 {
+                    ink[y * w + x] = 0.90;
+                }
+            }
+            for y in (y1 - 9)..y1 {
+                for x in 22..78 {
+                    ink[y * w + x] = 0.90;
+                }
+            }
+            for y in y0..y1 {
+                for x in 24..32 {
+                    ink[y * w + x] = 0.90;
+                }
+                for x in 68..76 {
+                    ink[y * w + x] = 0.90;
+                }
+            }
+        }
+        // 在 y=266..304 之间画一条 2px 细斜虾须线（穿过左边界到右半区）
+        for t in 0..38 {
+            let y = 266 + t;
+            let x = 2 + (t * 2).min(w - 4);
+            ink[y * w + x] = 0.65;
+            ink[y * w + (x + 1).min(w - 1)] = 0.65;
+        }
+        let plate = PreprocessedPlate {
+            width: w as u32,
+            height: h as u32,
+            ink_map: ink,
+            clean_rgba: vec![245u8; w * h * 4],
+            paper_rgb: [245, 242, 234],
+            is_rubbing_inverted: false,
+            seal_pixels_removed: 0,
+        };
+        let boxes = segment_plate_characters(&plate, "vertical_rtl", 5);
+        assert_eq!(boxes.len(), 5, "expected 5 segmented chars");
+        // 每个切出框的中心 y 应准确落入对应真实汉字范围，既未把虾须占格，也未把任意两字合并
+        for (i, (b, &(y0, y1))) in boxes.iter().zip(char_ys.iter()).enumerate() {
+            let cy = b.y as usize + b.h as usize / 2;
+            assert!(
+                cy + 12 >= y0 && cy <= y1 + 12,
+                "char {i} center y={cy} missed expected [{y0}, {y1}] (box={b:?})"
+            );
+            assert!(
+                (b.h as usize) < 115,
+                "char {i} box height {} looks double-merged (box={b:?})",
+                b.h
+            );
+        }
+    }
+
+    #[test]
+    fn regression_pyramid_256_does_not_double_apply_size_scale() {
+        // 构造简单「十」字在 work_size=256 下触发金字塔 refine_hi，验证不会二次叠加 size_scale 导致墨量暴涨
+        let s = 128usize;
+        let mut rgba = vec![245u8; s * s * 4];
+        for y in 18..110 {
+            for x in 59..69 {
+                let o = (y * s + x) * 4;
+                rgba[o] = 20;
+                rgba[o + 1] = 20;
+                rgba[o + 2] = 20;
+            }
+        }
+        for y in 58..68 {
+            for x in 20..108 {
+                let o = (y * s + x) * 4;
+                rgba[o] = 20;
+                rgba[o + 1] = 20;
+                rgba[o + 2] = 20;
+            }
+        }
+        let cfg = FitCalligraphyConfig {
+            script: "kaishu".into(),
+            layout_mode: "single_char".into(),
+            work_size_px: 256,
+            seed: 7,
+            ..Default::default()
+        };
+        let res = fit_calligraphy_plate(&rgba, s as u32, s as u32, "十", &cfg);
+        assert_eq!(res.characters.len(), 1);
+        let fc = &res.characters[0];
+        let mass_r = compute_ink_mass_ratio(&fc.final_work_ink, &fc.target_work_ink);
+        assert!(
+            (0.78..=1.22).contains(&mass_r),
+            "256px pyramid ink_mass_ratio={mass_r:.3} (double size_scale regression)"
+        );
+        assert!(
+            fc.final_metrics.soft_iou >= 0.72,
+            "256px pyramid soft_iou too low: {:.3}",
+            fc.final_metrics.soft_iou
+        );
+    }
 }

@@ -354,7 +354,11 @@ pub fn fit_calligraphy_plate_with_manifest(
         if !res.characters.is_empty() {
             let scale = work_size as f32 / res.work_size_px.max(1) as f32;
             let ws = work_size as usize;
-            let mat = res.fitted_material.clone();
+            // 每笔 brush_size_px 与半宽已在粗分辨率拟合末尾吸收 size_scale，高分辨率阶段严格使用 size_scale = 1.0，防止二次膨胀
+            let unit_mat = FittedMaterialParams {
+                size_scale: 1.0,
+                ..res.fitted_material.clone()
+            };
             let hi_steps = if work_size >= 512 { 4usize } else { 8usize };
             let empty_constraints = crate::callig_fit_ir::AgentConstraints::default();
 
@@ -369,7 +373,8 @@ pub fn fit_calligraphy_plate_with_manifest(
                 fc.target_work_ink = target_hi;
 
                 let seed = cfg.seed + idx as u64;
-                let warm_hi_ink = render_strokes_to_ink_map(&fc.strokes, &mat, work_size, seed);
+                let warm_hi_ink =
+                    render_strokes_to_ink_map(&fc.strokes, &unit_mat, work_size, seed);
                 let warm_hi_m =
                     evaluate_fit_loss(&warm_hi_ink, &fc.target_work_ink, stats_hi, ws, 0.0);
                 fc.warm_work_ink = warm_hi_ink.clone();
@@ -377,19 +382,28 @@ pub fn fit_calligraphy_plate_with_manifest(
                 fc.final_work_ink = warm_hi_ink;
                 fc.final_metrics = warm_hi_m;
 
-                // 高分辨率直接法线截宽校准（针对复杂密字与瘦高字收敛 width_rel_err，带零回退保护）
+                // 高分辨率 EDT 限宽法线截宽校准（严格零回退 + 留白孔隙守卫）
                 if !fc.strokes.is_empty() {
+                    let (cmask, holes) =
+                        compute_internal_white_counter_mask(&fc.target_work_ink, ws);
+                    let base_clog = if holes > 0 {
+                        compute_counter_clog_ratio(&fc.final_work_ink, &cmask)
+                    } else {
+                        0.0
+                    };
                     let mut cal_strokes = fc.strokes.clone();
                     calibrate_stroke_normal_widths(&mut cal_strokes, &fc.target_work_ink, ws);
-                    let unit_mat = FittedMaterialParams {
-                        size_scale: 1.0,
-                        ..mat.clone()
-                    };
                     let cal_ink =
                         render_strokes_to_ink_map(&cal_strokes, &unit_mat, work_size, seed);
                     let cal_m = evaluate_fit_loss(&cal_ink, &fc.target_work_ink, stats_hi, ws, 0.0);
-                    if cal_m.total_loss <= fc.final_metrics.total_loss + 0.004
-                        && cal_m.soft_iou >= fc.final_metrics.soft_iou - 0.010
+                    let cal_clog = if holes > 0 {
+                        compute_counter_clog_ratio(&cal_ink, &cmask)
+                    } else {
+                        0.0
+                    };
+                    if cal_m.total_loss + 1e-4 < fc.final_metrics.total_loss
+                        && cal_m.soft_iou >= fc.final_metrics.soft_iou - 0.002
+                        && cal_clog <= base_clog + 0.03
                     {
                         fc.strokes = cal_strokes;
                         fc.final_work_ink = cal_ink;
@@ -397,14 +411,14 @@ pub fn fit_calligraphy_plate_with_manifest(
                     }
                 }
 
-                // 仅在有提升空间时执行高分辨率局部 ROI 精修（带严格零回退护栏）
+                // 仅在有提升空间时执行高分辨率局部 ROI 精修（严格使用 unit_mat 且带零回退护栏）
                 if warm_hi_m.soft_iou < 0.96 && !fc.strokes.is_empty() {
                     let backup_strokes = fc.strokes.clone();
                     let backup_ink = fc.final_work_ink.clone();
                     let backup_m = fc.final_metrics;
                     let _out = crate::callig_fit_refine::refine_glyph_roi(
                         &mut fc,
-                        &mat,
+                        &unit_mat,
                         work_size,
                         seed,
                         &empty_constraints,
@@ -417,6 +431,18 @@ pub fn fit_calligraphy_plate_with_manifest(
                         fc.final_metrics = backup_m;
                     }
                 }
+
+                // 高分辨率导出前总墨量与留白孔隙守卫
+                enforce_ink_mass_and_counter_guard(
+                    &mut fc.strokes,
+                    &mut fc.final_work_ink,
+                    &mut fc.final_metrics,
+                    &fc.target_work_ink,
+                    stats_hi,
+                    &unit_mat,
+                    work_size,
+                    seed,
+                );
                 fc
             };
 
@@ -1354,7 +1380,6 @@ fn fit_calligraphy_plate_with_plate(
             wc.stats.mean_ink,
             &cfg.script,
         );
-        calibrate_stroke_normal_widths(&mut asym_strokes, &wc.target_ink, ws);
         harmonize_intra_char_widths(&mut asym_strokes);
         harmonize_intra_char_heng_tilts(&mut asym_strokes, &cfg.script);
         let asym_ink = render_strokes_to_ink_map(&asym_strokes, &unit_mat, work_size, seed);
@@ -1364,6 +1389,33 @@ fn fit_calligraphy_plate_with_plate(
             cur_strokes = asym_strokes;
             final_ink = asym_ink;
             final_metrics = asym_m;
+        }
+        // 单独评估 EDT 限宽法线截宽校准：严格零回退 + 留白孔隙不恶化才接受
+        if !cur_strokes.is_empty() {
+            let (cmask, holes) = compute_internal_white_counter_mask(&wc.target_ink, ws);
+            let base_clog = if holes > 0 {
+                compute_counter_clog_ratio(&final_ink, &cmask)
+            } else {
+                0.0
+            };
+            let mut cal_strokes = cur_strokes.clone();
+            calibrate_stroke_normal_widths(&mut cal_strokes, &wc.target_ink, ws);
+            let cal_ink = render_strokes_to_ink_map(&cal_strokes, &unit_mat, work_size, seed);
+            let cal_m = evaluate_fit_loss(&cal_ink, &wc.target_ink, wc.stats, ws, 0.0);
+            let cal_clog = if holes > 0 {
+                compute_counter_clog_ratio(&cal_ink, &cmask)
+            } else {
+                0.0
+            };
+            iters += 1;
+            if cal_m.total_loss + 1e-4 < final_metrics.total_loss
+                && cal_m.soft_iou >= final_metrics.soft_iou - 0.002
+                && cal_clog <= base_clog + 0.03
+            {
+                cur_strokes = cal_strokes;
+                final_ink = cal_ink;
+                final_metrics = cal_m;
+            }
         }
 
         // 单字真实物理全局笔宽/半宽微校准（water_load < 0.42 时 fast 与 full 字节级等价，直接复用省去 2 次全字渲染）
@@ -1490,6 +1542,18 @@ fn fit_calligraphy_plate_with_plate(
                 &mut iters,
             );
         }
+
+        // 导出前总墨量与字肚留白守卫（防止单笔膨胀导致总墨量偏离目标超过 ±15% 或糊死白格）
+        enforce_ink_mass_and_counter_guard(
+            &mut cur_strokes,
+            &mut final_ink,
+            &mut final_metrics,
+            &wc.target_ink,
+            wc.stats,
+            &unit_mat,
+            work_size,
+            seed,
+        );
 
         FittedCharResult {
             ch: wc.ch.to_string(),

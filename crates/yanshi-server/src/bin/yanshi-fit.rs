@@ -1027,9 +1027,13 @@ fn run_fit_plate(cli: &CliArgs) -> Result<(), String> {
                 continue;
             }
             matched_any = true;
+            let unit_mat = yanshi_ink_physics::callig_fit::FittedMaterialParams {
+                size_scale: 1.0,
+                ..res.fitted_material.clone()
+            };
             let out = refine_glyph_roi(
                 fc,
-                &res.fitted_material,
+                &unit_mat,
                 res.work_size_px,
                 cli.seed.wrapping_add(idx as u64 * 31),
                 &constraints,
@@ -1278,10 +1282,10 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
     };
 
     if !constraints.glyph_id.is_empty()
-        && !state
-            .glyphs
-            .iter()
-            .any(|g| g.glyph_id == constraints.glyph_id)
+        && !state.glyphs.iter().enumerate().any(|(i, g)| {
+            g.glyph_id == constraints.glyph_id
+                || format!("{}_g{:03}", state.plate_id, i) == constraints.glyph_id
+        })
     {
         let avail: Vec<&str> = state.glyphs.iter().map(|g| g.glyph_id.as_str()).collect();
         return Err(format!(
@@ -1378,7 +1382,10 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
     let mut sum_loss = 0.0f32;
 
     for (idx, g) in state.glyphs.iter_mut().enumerate() {
-        let target_match = constraints.glyph_id.is_empty() || constraints.glyph_id == g.glyph_id;
+        let legacy_gid = format!("{}_g{:03}", state.plate_id, idx);
+        let target_match = constraints.glyph_id.is_empty()
+            || constraints.glyph_id == g.glyph_id
+            || constraints.glyph_id == legacy_gid;
         let mut fc = FittedCharResult {
             ch: g.ch.clone(),
             topology_source: g.topology_source.clone(),
@@ -1400,9 +1407,13 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
 
         let mut hard_veto = false;
         if target_match {
+            let unit_mat = yanshi_ink_physics::callig_fit::FittedMaterialParams {
+                size_scale: 1.0,
+                ..state.material.clone()
+            };
             let out = refine_glyph_roi(
                 &mut fc,
-                &state.material,
+                &unit_mat,
                 state.work_size_px,
                 state
                     .seed

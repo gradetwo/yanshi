@@ -459,7 +459,16 @@ pub fn segment_plate_characters(
                     .iter()
                     .any(|&(a, b)| (b.saturating_sub(a) as f32) > col_w as f32 * 1.45);
                 if rows.len() != target_k || has_tiny_box || has_merged_box {
-                    rows = split_column_dp(&y_proj, cy0, cy1, target_k, col_w);
+                    let clean_y_proj = build_filtered_column_y_proj(
+                        &plate.ink_map,
+                        w,
+                        h,
+                        (cx0, cx1),
+                        (cy0, cy1),
+                        target_k,
+                        &y_proj,
+                    );
+                    rows = split_column_dp(&clean_y_proj, cy0, cy1, target_k, col_w);
                 }
             }
             // 连通域感知切线微调：避免切穿独立笔画（如「石」起笔落入「白」、「三」底横落入「百」）
@@ -548,10 +557,17 @@ pub(super) fn split_column_dp(
         .fold(0.0f32, f32::max)
         .max(1.0);
     let ideal_h = (span_h as f32 / k as f32).max(col_w as f32 * 0.55);
-    let min_h = ((span_h as f32 / k as f32) * 0.38).round().max(4.0) as usize;
-    let max_h = ((span_h as f32 / k as f32) * 2.05)
+    let min_h = ((span_h as f32 / k as f32) * 0.44).round().max(4.0) as usize;
+    let max_h = ((span_h as f32 / k as f32) * 1.72)
         .round()
         .max(min_h as f32 + 2.0) as usize;
+
+    // 预计算投影前缀和以 O(1) 获取候选字槽总墨量，用于惩罚“单竖尾/杂线占位”与“双字合并”
+    let mut y_prefix = vec![0.0f32; span_h + 1];
+    for idx in 0..span_h {
+        y_prefix[idx + 1] = y_prefix[idx] + y_proj[y0 + idx];
+    }
+    let avg_slot_ink = (y_prefix[span_h] / k as f32).max(1e-3);
 
     // 预计算每个纵向位置的连续白谷宽度（字间宽空白缝优先于字内窄横画间隙，避免把「百」顶横切进「三」）
     let valley_thresh = max_ink * 0.03;
@@ -607,7 +623,7 @@ pub(super) fn split_column_dp(
                 0.0
             };
             let valley_bonus = if cur < span_h && max_valley_w > 0 && valley_w[cur] > 0 {
-                (valley_w[cur] as f32 / max_valley_w as f32) * 1.15
+                (valley_w[cur] as f32 / max_valley_w as f32) * 0.95
             } else {
                 0.0
             };
@@ -617,14 +633,33 @@ pub(super) fn split_column_dp(
                     continue;
                 }
                 let bh = (cur - st) as f32;
-                let ratio_err = (bh - ideal_h) / ideal_h;
+                let h_ratio = bh / ideal_h;
+                let ratio_err = h_ratio - 1.0;
+                let slot_ink = (y_prefix[cur] - y_prefix[st]).max(0.0);
+                let ink_ratio = slot_ink / avg_slot_ink;
+                // 极低墨量字槽惩罚（阻止孤立竖尾、虾须细线或噪点独占一格）
+                let tiny_ink_pen = if ink_ratio < 0.22 {
+                    let d = (0.22 - ink_ratio) / 0.22;
+                    d * d * 3.6
+                } else {
+                    0.0
+                };
+                // 超高字槽陡峭惩罚（允许单高字 ≤ 1.55，陡峭惩罚「三+百」「八+十」双字合并）
+                let merge_height_pen = if h_ratio > 1.56 {
+                    let d = h_ratio - 1.56;
+                    d * d * 9.0
+                } else {
+                    0.0
+                };
                 let ink_slice_pen = if cut_ink > 0.08 {
                     (cut_ink - 0.08) * 3.0
                 } else {
                     0.0
                 };
-                let cost = base + cut_ink * 3.40 + ink_slice_pen - valley_bonus
-                    + ratio_err * ratio_err * 1.15;
+                let cost = base + cut_ink * 3.20 + ink_slice_pen - valley_bonus
+                    + ratio_err * ratio_err * 1.45
+                    + tiny_ink_pen
+                    + merge_height_pen;
                 if cost < dp[c][cur] {
                     dp[c][cur] = cost;
                     prev[c][cur] = st;
@@ -774,5 +809,151 @@ fn refine_vertical_cuts_by_cc(
             rows[i].1 = new_cut;
             rows[i + 1].0 = new_cut;
         }
+    }
+}
+
+/// 过滤竖列中细长弱连通干扰线（如斜穿题款列的虾须/画景细线），避免其占据独立字槽引发后续字错位合并。
+/// 仅滤除同时满足“平均线宽明显低于本列中位线宽、极低填充率、大长宽比/触边斜线且总墨量极小”的细弱连通域，
+/// 不会误伤正常笔宽的「一」「三」「十」等单横字。
+fn build_filtered_column_y_proj(
+    ink_map: &[f32],
+    w: usize,
+    h: usize,
+    (cx0, cx1): (usize, usize),
+    (cy0, cy1): (usize, usize),
+    target_k: usize,
+    fallback_proj: &[f32],
+) -> Vec<f32> {
+    let bw = cx1.saturating_sub(cx0);
+    let bh = cy1.saturating_sub(cy0);
+    if bw < 6 || bh < 16 || target_k < 2 || w == 0 || h == 0 || ink_map.len() < w * h {
+        return fallback_proj.to_vec();
+    }
+    struct ColCc {
+        pixels: Vec<(usize, usize, f32)>,
+        min_x: usize,
+        max_x: usize,
+        min_y: usize,
+        max_y: usize,
+        ink_sum: f32,
+        mean_thickness: f32,
+    }
+    let n = bw * bh;
+    let mut visited = vec![false; n];
+    let mut queue = Vec::with_capacity(128);
+    let mut ccs: Vec<ColCc> = Vec::new();
+    let mut total_ink = 0.0f32;
+    for ly in 0..bh {
+        let gy = cy0 + ly;
+        for lx in 0..bw {
+            let gx = cx0 + lx;
+            let li = ly * bw + lx;
+            if visited[li] || ink_map[gy * w + gx] <= 0.12 {
+                continue;
+            }
+            visited[li] = true;
+            queue.clear();
+            queue.push((lx, ly));
+            let mut head = 0usize;
+            let mut min_x = gx;
+            let mut max_x = gx;
+            let mut min_y = gy;
+            let mut max_y = gy;
+            let mut ink_sum = 0.0f32;
+            let mut pixels = Vec::new();
+            while head < queue.len() {
+                let (ux, uy) = queue[head];
+                head += 1;
+                let ggx = cx0 + ux;
+                let ggy = cy0 + uy;
+                let v = ink_map[ggy * w + ggx];
+                min_x = min_x.min(ggx);
+                max_x = max_x.max(ggx);
+                min_y = min_y.min(ggy);
+                max_y = max_y.max(ggy);
+                ink_sum += v;
+                pixels.push((ggx, ggy, v));
+                for dy in -1isize..=1 {
+                    for dx in -1isize..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = ux as isize + dx;
+                        let ny = uy as isize + dy;
+                        if nx >= 0 && ny >= 0 && (nx as usize) < bw && (ny as usize) < bh {
+                            let nux = nx as usize;
+                            let nuy = ny as usize;
+                            let nli = nuy * bw + nux;
+                            if !visited[nli] && ink_map[(cy0 + nuy) * w + (cx0 + nux)] > 0.12 {
+                                visited[nli] = true;
+                                queue.push((nux, nuy));
+                            }
+                        }
+                    }
+                }
+            }
+            let cw = (max_x - min_x + 1) as f32;
+            let ch = (max_y - min_y + 1) as f32;
+            let major = cw.hypot(ch).max(1.0);
+            let mean_thickness = pixels.len() as f32 / major;
+            total_ink += ink_sum;
+            ccs.push(ColCc {
+                pixels,
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+                ink_sum,
+                mean_thickness,
+            });
+        }
+    }
+    if ccs.len() <= 2 || total_ink <= 1e-3 {
+        return fallback_proj.to_vec();
+    }
+    let avg_char_ink = total_ink / target_k as f32;
+    let mut thicks: Vec<f32> = ccs
+        .iter()
+        .filter(|c| c.pixels.len() >= 18)
+        .map(|c| c.mean_thickness)
+        .collect();
+    if thicks.is_empty() {
+        return fallback_proj.to_vec();
+    }
+    thicks.sort_by(|a, b| a.total_cmp(b));
+    let median_thick = thicks[thicks.len() / 2].max(2.0);
+    let col_mid_x = (cx0 + cx1) as f32 * 0.5;
+
+    let mut clean_proj = fallback_proj.to_vec();
+    let mut removed_any = false;
+    for cc in &ccs {
+        let cw = (cc.max_x - cc.min_x + 1) as f32;
+        let ch = (cc.max_y - cc.min_y + 1) as f32;
+        let area_box = (cw * ch).max(1.0);
+        let fill = cc.pixels.len() as f32 / area_box;
+        let touches_lr = cc.min_x <= cx0 + 1 || cc.max_x + 2 >= cx1;
+        let cx_mid = (cc.min_x + cc.max_x) as f32 * 0.5;
+        let off_axis = (cx_mid - col_mid_x).abs() > bw as f32 * 0.24;
+        let is_diagonal_whisker = cw >= bw as f32 * 0.35
+            && ch >= bw as f32 * 0.25
+            && fill < 0.16
+            && cc.mean_thickness < (median_thick * 0.45).max(2.4);
+        let is_thin_edge_intruder = touches_lr
+            && off_axis
+            && cc.mean_thickness < (median_thick * 0.42).max(2.2)
+            && fill < 0.24;
+        if (is_diagonal_whisker || is_thin_edge_intruder) && cc.ink_sum < avg_char_ink * 0.28 {
+            for &(_, gy, v) in &cc.pixels {
+                if gy < clean_proj.len() {
+                    clean_proj[gy] = (clean_proj[gy] - v).max(0.0);
+                }
+            }
+            removed_any = true;
+        }
+    }
+    if removed_any {
+        clean_proj
+    } else {
+        fallback_proj.to_vec()
     }
 }

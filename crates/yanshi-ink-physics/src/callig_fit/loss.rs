@@ -1080,3 +1080,217 @@ impl<'a> IncrementalSurrogate<'a> {
         self.dist_pen_sum = sums.3;
     }
 }
+
+/// 检测目标墨迹中的封闭内部留白孔隙（如「田」「口」「日」「畫」「幅」「翁」「百」「白」的字肚留白）。
+/// 从四边边界对 `target < 0.24` 做 4-连通泛洪，未被触达的背景像素即为内部留白孔隙；同时返回面积 ≥ 4px 的独立孔隙个数。
+pub(super) fn compute_internal_white_counter_mask(target: &[f32], ws: usize) -> (Vec<bool>, usize) {
+    let n = ws * ws;
+    if ws < 8 || target.len() < n {
+        return (vec![false; n], 0);
+    }
+    let thresh = 0.24f32;
+    let mut exterior = vec![false; n];
+    let mut queue: Vec<usize> = Vec::with_capacity(ws * 4);
+    for x in 0..ws {
+        let top = x;
+        if target[top] < thresh && !exterior[top] {
+            exterior[top] = true;
+            queue.push(top);
+        }
+        let bot = (ws - 1) * ws + x;
+        if target[bot] < thresh && !exterior[bot] {
+            exterior[bot] = true;
+            queue.push(bot);
+        }
+    }
+    for y in 0..ws {
+        let left = y * ws;
+        if target[left] < thresh && !exterior[left] {
+            exterior[left] = true;
+            queue.push(left);
+        }
+        let right = y * ws + (ws - 1);
+        if target[right] < thresh && !exterior[right] {
+            exterior[right] = true;
+            queue.push(right);
+        }
+    }
+    let mut head = 0usize;
+    while head < queue.len() {
+        let idx = queue[head];
+        head += 1;
+        let x = idx % ws;
+        let y = idx / ws;
+        if x > 0 {
+            let ni = idx - 1;
+            if !exterior[ni] && target[ni] < thresh {
+                exterior[ni] = true;
+                queue.push(ni);
+            }
+        }
+        if x + 1 < ws {
+            let ni = idx + 1;
+            if !exterior[ni] && target[ni] < thresh {
+                exterior[ni] = true;
+                queue.push(ni);
+            }
+        }
+        if y > 0 {
+            let ni = idx - ws;
+            if !exterior[ni] && target[ni] < thresh {
+                exterior[ni] = true;
+                queue.push(ni);
+            }
+        }
+        if y + 1 < ws {
+            let ni = idx + ws;
+            if !exterior[ni] && target[ni] < thresh {
+                exterior[ni] = true;
+                queue.push(ni);
+            }
+        }
+    }
+    let mut mask = vec![false; n];
+    for i in 0..n {
+        if !exterior[i] && target[i] < thresh {
+            mask[i] = true;
+        }
+    }
+    // 统计有效独立内部留白孔隙数量（面积 >= 4px）
+    let mut visited = vec![false; n];
+    let mut hole_count = 0usize;
+    let min_hole_area = (n / 1600).max(4);
+    for i in 0..n {
+        if !mask[i] || visited[i] {
+            continue;
+        }
+        visited[i] = true;
+        queue.clear();
+        queue.push(i);
+        let mut h2 = 0usize;
+        while h2 < queue.len() {
+            let cur = queue[h2];
+            h2 += 1;
+            let cx = cur % ws;
+            let cy = cur / ws;
+            let nbrs = [
+                (cx > 0).then_some(cur.wrapping_sub(1)),
+                (cx + 1 < ws).then_some(cur + 1),
+                (cy > 0).then_some(cur.wrapping_sub(ws)),
+                (cy + 1 < ws).then_some(cur + ws),
+            ];
+            for ni in nbrs.into_iter().flatten() {
+                if mask[ni] && !visited[ni] {
+                    visited[ni] = true;
+                    queue.push(ni);
+                }
+            }
+        }
+        if queue.len() >= min_hole_area {
+            hole_count += 1;
+        }
+    }
+    (mask, hole_count)
+}
+
+/// 计算预测墨迹对目标内部留白孔隙的“糊死”比例（0.0 = 完全保留留白，1.0 = 全部涂黑）。
+pub(super) fn compute_counter_clog_ratio(pred: &[f32], counter_mask: &[bool]) -> f32 {
+    let n = pred.len().min(counter_mask.len());
+    let mut total = 0usize;
+    let mut clogged = 0.0f32;
+    for i in 0..n {
+        if counter_mask[i] {
+            total += 1;
+            if pred[i] > 0.28 {
+                clogged += ((pred[i] - 0.28) / 0.45).clamp(0.0, 1.0);
+            }
+        }
+    }
+    if total == 0 {
+        0.0
+    } else {
+        clogged / total as f32
+    }
+}
+
+/// 计算拟合墨迹与目标墨迹的总墨量比值（`pred_mass / target_mass`）。
+pub(super) fn compute_ink_mass_ratio(pred: &[f32], target: &[f32]) -> f32 {
+    let n = pred.len().min(target.len());
+    let mut p_sum = 0.0f64;
+    let mut t_sum = 0.0f64;
+    for i in 0..n {
+        if pred[i] > 0.15 {
+            p_sum += f64::from(pred[i]);
+        }
+        if target[i] > 0.15 {
+            t_sum += f64::from(target[i]);
+        }
+    }
+    if t_sum <= 1e-3 {
+        1.0
+    } else {
+        (p_sum / t_sum) as f32
+    }
+}
+
+/// 计算前景墨迹（`ink >= thresh`）到最近背景像素的近似欧氏距离变换（Chamfer 2-pass）。
+/// 用于给单笔局部半宽提供严格几何上限，防止交叉口或紧邻笔画法线测宽失控膨胀。
+pub(super) fn compute_foreground_edt(ink: &[f32], ws: usize, thresh: f32) -> Vec<f32> {
+    let n = ws * ws;
+    if ws < 2 || ink.len() < n {
+        return vec![0.0; n];
+    }
+    const INF: f32 = 1e6;
+    const DIAG: f32 = std::f32::consts::SQRT_2;
+    let mut dt = vec![0.0f32; n];
+    for i in 0..n {
+        dt[i] = if ink[i] >= thresh { INF } else { 0.0 };
+    }
+    for y in 0..ws {
+        let row = y * ws;
+        for x in 0..ws {
+            let mut v = dt[row + x];
+            if v == 0.0 {
+                continue;
+            }
+            if x > 0 {
+                v = v.min(dt[row + x - 1] + 1.0);
+            }
+            if y > 0 {
+                let prow = row - ws;
+                v = v.min(dt[prow + x] + 1.0);
+                if x > 0 {
+                    v = v.min(dt[prow + x - 1] + DIAG);
+                }
+                if x + 1 < ws {
+                    v = v.min(dt[prow + x + 1] + DIAG);
+                }
+            }
+            dt[row + x] = v;
+        }
+    }
+    for y in (0..ws).rev() {
+        let row = y * ws;
+        for x in (0..ws).rev() {
+            let mut v = dt[row + x];
+            if v == 0.0 {
+                continue;
+            }
+            if x + 1 < ws {
+                v = v.min(dt[row + x + 1] + 1.0);
+            }
+            if y + 1 < ws {
+                let nrow = row + ws;
+                v = v.min(dt[nrow + x] + 1.0);
+                if x > 0 {
+                    v = v.min(dt[nrow + x - 1] + DIAG);
+                }
+                if x + 1 < ws {
+                    v = v.min(dt[nrow + x + 1] + DIAG);
+                }
+            }
+            dt[row + x] = if v >= INF * 0.5 { 0.0 } else { v };
+        }
+    }
+    dt
+}
