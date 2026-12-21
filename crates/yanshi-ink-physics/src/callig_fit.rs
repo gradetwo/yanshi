@@ -1948,7 +1948,7 @@ fn return_fit_render_scratch(scratch: FitRenderScratch) {
 
 /// 使用真实 `InkPhysicsWorld` 前向渲染单字候选轨迹，返回 `work_size × work_size` 连续墨韵图。
 /// 复用线程局部宣纸纤维缓存与像素缓冲，保持 100% 确定性同时消除重复微地形计算与大内存分配。
-fn render_strokes_to_ink_map_ex(
+pub(crate) fn render_strokes_to_ink_map_ex(
     strokes: &[PlannedStroke],
     mat: &FittedMaterialParams,
     work_size: u32,
@@ -2061,7 +2061,7 @@ fn render_strokes_to_ink_map_ex(
     ink
 }
 
-fn render_strokes_to_ink_map(
+pub(crate) fn render_strokes_to_ink_map(
     strokes: &[PlannedStroke],
     mat: &FittedMaterialParams,
     work_size: u32,
@@ -7273,13 +7273,56 @@ pub fn fit_calligraphy_plate(
     text: &str,
     cfg: &FitCalligraphyConfig,
 ) -> FitPlateResult {
+    fit_calligraphy_plate_with_manifest(rgba, width, height, text, cfg, None)
+}
+
+/// 主入口（支持外部 `CropManifest` 精确单字裁切框输入，跳过自动切字以提高复杂碑帖鲁棒性）。
+pub fn fit_calligraphy_plate_with_manifest(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    text: &str,
+    cfg: &FitCalligraphyConfig,
+    crop_manifest: Option<&crate::callig_fit_ir::CropManifest>,
+) -> FitPlateResult {
     let t0 = std::time::Instant::now();
     let work_size = cfg.work_size_px.clamp(64, 512);
     let ws = work_size as usize;
-    let chars: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut chars: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if chars.is_empty() {
+        if let Some(cm) = crop_manifest {
+            for e in &cm.crops {
+                if let Some(ch) = e.ch.chars().find(|c| !c.is_whitespace()) {
+                    chars.push(ch);
+                }
+            }
+        }
+    }
 
     let plate = preprocess_calligraphy_plate(rgba, width, height);
-    let mut crops = segment_plate_characters(&plate, &cfg.layout_mode, chars.len());
+    let mut crops: Vec<CharCropBox> =
+        if let Some(cm) = crop_manifest.filter(|m| !m.crops.is_empty()) {
+            cm.crops
+                .iter()
+                .enumerate()
+                .map(|(idx, e)| {
+                    let x = e.x.min(width.saturating_sub(1));
+                    let y = e.y.min(height.saturating_sub(1));
+                    let w = e.w.max(4).min(width.saturating_sub(x).max(1));
+                    let h = e.h.max(4).min(height.saturating_sub(y).max(1));
+                    CharCropBox {
+                        x,
+                        y,
+                        w,
+                        h,
+                        col: e.col,
+                        row: if e.row == 0 { idx } else { e.row },
+                    }
+                })
+                .collect()
+        } else {
+            segment_plate_characters(&plate, &cfg.layout_mode, chars.len())
+        };
     if crops.len() < chars.len() {
         crops.clear();
         let n = chars.len().max(1);

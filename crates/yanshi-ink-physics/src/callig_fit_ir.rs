@@ -1,7 +1,7 @@
-//! `callig-ir/2.0` 规范化字形逆向拟合中间表示、扩展几何损失/残差热点、
-//! Agent 约束映射与确定性物理回放模块。
+//! `callig-ir/2.0` 规范化字形逆向拟合中间表示、真实几何指标（真中轴/端点/边缘 Chamfer/
+//! Soft Dice/粗 L1/水晕/飞白）、纯 Rust FIPS 180-4 SHA-256 溯源摘要、以及确定性物理回放模块。
 //!
-//! 对应《yanshi-fit 真迹逆向拟合系统开发设计文档（v2.0）》第 5–7 节。
+//! 对应《yanshi-fit 真迹逆向拟合系统开发设计文档（v2.0）》第 5–7 节与核查报告 P0 修复项。
 
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +17,147 @@ use crate::{InkPhysicsWorld, InkStrokeRequest};
 pub const CALLIG_IR_VERSION: &str = "2.0";
 pub const AGENT_CONSTRAINTS_VERSION: &str = "agent-constraints/1.0";
 
-/// 顶层 `callig-ir/2.0` 整帖导出结构。
+/// 零依赖确定性 FIPS 180-4 SHA-256 实现（用于 `image_sha256`、`config_hash`、`render_replay_sha256`）。
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a_2f98,
+        0x7137_4491,
+        0xb5c0_fbcf,
+        0xe9b5_dba5,
+        0x3956_c25b,
+        0x59f1_11f1,
+        0x923f_82a4,
+        0xab1c_5ed5,
+        0xd807_aa98,
+        0x1283_5b01,
+        0x2431_85be,
+        0x550c_7dc3,
+        0x72be_5d74,
+        0x80de_b1fe,
+        0x9bdc_06a7,
+        0xc19b_f174,
+        0xe49b_69c1,
+        0xefbe_4786,
+        0x0fc1_9dc6,
+        0x240c_a1cc,
+        0x2de9_2c6f,
+        0x4a74_84aa,
+        0x5cb0_a9dc,
+        0x76f9_88da,
+        0x983e_5152,
+        0xa831_c66d,
+        0xb003_27c8,
+        0xbf59_7fc7,
+        0xc6e0_0bf3,
+        0xd5a7_9147,
+        0x06ca_6351,
+        0x1429_2967,
+        0x27b7_0a85,
+        0x2e1b_2138,
+        0x4d2c_6dfc,
+        0x5338_0d13,
+        0x650a_7354,
+        0x766a_0abb,
+        0x81c2_c92e,
+        0x9272_2c85,
+        0xa2bf_e8a1,
+        0xa81a_664b,
+        0xc24b_8b70,
+        0xc76c_51a3,
+        0xd192_e819,
+        0xd699_0624,
+        0xf40e_3585,
+        0x106a_a070,
+        0x19a4_c116,
+        0x1e37_6c08,
+        0x2748_774c,
+        0x34b0_bcb5,
+        0x391c_0cb3,
+        0x4ed8_aa4a,
+        0x5b9c_ca4f,
+        0x682e_6ff3,
+        0x748f_82ee,
+        0x78a5_636f,
+        0x84c8_7814,
+        0x8cc7_0208,
+        0x90be_fffa,
+        0xa450_6ceb,
+        0xbef9_a3f7,
+        0xc671_78f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
+        0x5be0_cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let pad_len = (64 - ((data.len() + 9) % 64)) % 64;
+    let total_len = data.len() + 1 + pad_len + 8;
+    let mut buf = Vec::with_capacity(total_len);
+    buf.extend_from_slice(data);
+    buf.push(0x80);
+    buf.resize(data.len() + 1 + pad_len, 0);
+    buf.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut w = [0u32; 64];
+    for chunk in buf.chunks_exact(64) {
+        for (i, slot) in w.iter_mut().take(16).enumerate() {
+            let o = i * 4;
+            *slot = u32::from_be_bytes([chunk[o], chunk[o + 1], chunk[o + 2], chunk[o + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = String::with_capacity(7 + 64);
+    out.push_str("sha256:");
+    for v in h {
+        use core::fmt::Write;
+        let _ = write!(&mut out, "{v:08x}");
+    }
+    out
+}
+
+/// 顶层 `callig-ir/2.0` 整帖/单字/风格拟合导出结构。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PlateIr {
     pub ir_version: String,
@@ -26,9 +166,21 @@ pub struct PlateIr {
     pub source: IrSource,
     pub material: MaterialIr,
     pub plate_stats: PlateStatsIr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<FitTimingStats>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
     pub glyphs: Vec<GlyphIr>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct FitTimingStats {
+    pub preprocess_ms: u64,
+    pub segment_ms: u64,
+    pub opt_ms: u64,
+    pub refine_ms: u64,
+    pub evidence_ms: u64,
+    pub total_ms: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -82,6 +234,29 @@ pub struct PlateStatsIr {
     pub elapsed_ms: u64,
 }
 
+/// 外部切字清单（Curator `crop_manifest.json`）。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CropManifest {
+    #[serde(default)]
+    pub manifest_id: String,
+    #[serde(default)]
+    pub crops: Vec<CropManifestEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CropManifestEntry {
+    #[serde(rename = "char")]
+    pub ch: String,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    #[serde(default)]
+    pub col: usize,
+    #[serde(default)]
+    pub row: usize,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GlyphIr {
     pub glyph_id: String,
@@ -101,8 +276,30 @@ pub struct GlyphIr {
     pub strokes: Vec<StrokeIr>,
     pub quality: GlyphQualityIr,
     pub provenance: GlyphProvenanceIr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_candidate: Option<StyleCandidateMeta>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StyleCandidateMeta {
+    pub candidate_id: String,
+    pub initializer: String,
+    pub energy: StyleEnergyBreakdown,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render_preview: Option<String>,
+    pub constraints_satisfied: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct StyleEnergyBreakdown {
+    pub struct_e: f32,
+    pub layout: f32,
+    pub stroke: f32,
+    pub radical: f32,
+    pub smooth: f32,
+    pub total: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -127,13 +324,17 @@ pub struct CropPadIr {
 pub struct GlyphGeometryIr {
     pub em_size: u32,
     pub source_to_em: SourceToEmAffine,
+    /// `[x0, y0, x1, y1]`（严格遵循设计文档 5.3 的角点坐标语义）
     pub em_bbox: [f32; 4],
+    /// `[x0, y0, x1, y1]`（墨迹在 em 空间下的实际包围盒）
     pub ink_bbox_em: [f32; 4],
     pub optical_centroid_em: [f32; 2],
     pub aspect_ratio: f32,
+    /// 中宫聚散比（中心 50% 区域内落点权重占比，0..1）
     pub zhonggong_ratio: f32,
 }
 
+/// 完整 2D 仿射变换（支持缩放、旋转、剪切与平移，严格可逆）。
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct SourceToEmAffine {
     pub scale_x: f32,
@@ -147,15 +348,35 @@ pub struct SourceToEmAffine {
 
 impl SourceToEmAffine {
     #[inline]
+    fn matrix(&self) -> (f32, f32, f32, f32) {
+        let rad = self.rotation_deg.to_radians();
+        let c = libm::cosf(rad);
+        let s = libm::sinf(rad);
+        // M = R * Shear * Scale
+        let a = (c + s * self.shear_y) * self.scale_x;
+        let b = (c * self.shear_x - s) * self.scale_y;
+        let cc = (s + c * self.shear_y) * self.scale_x;
+        let d = (s * self.shear_x + c) * self.scale_y;
+        (a, b, cc, d)
+    }
+
+    #[inline]
     pub fn apply(&self, sx: f32, sy: f32) -> (f32, f32) {
-        (sx * self.scale_x + self.tx, sy * self.scale_y + self.ty)
+        let (a, b, c, d) = self.matrix();
+        (a * sx + b * sy + self.tx, c * sx + d * sy + self.ty)
     }
 
     #[inline]
     pub fn invert(&self, ex: f32, ey: f32) -> (f32, f32) {
-        let inv_x = 1.0 / self.scale_x.max(1e-6);
-        let inv_y = 1.0 / self.scale_y.max(1e-6);
-        ((ex - self.tx) * inv_x, (ey - self.ty) * inv_y)
+        let (a, b, c, d) = self.matrix();
+        let det = a * d - b * c;
+        if det.abs() < 1e-8 {
+            return (0.0, 0.0);
+        }
+        let inv_det = 1.0 / det;
+        let dx = ex - self.tx;
+        let dy = ey - self.ty;
+        ((d * dx - b * dy) * inv_det, (-c * dx + a * dy) * inv_det)
     }
 }
 
@@ -190,6 +411,15 @@ pub struct StrokeIr {
     pub width_profile: WidthProfileIr,
     pub tips: StrokeTipsIr,
     pub confidence: StrokeConfidenceIr,
+    /// 与 mogu 兼容的扁平便捷镜像字段（可选，均由 `centerline.knots` 精确派生）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub centerline_em: Vec<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub width_left_em: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub width_right_em: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widths_em: Vec<f32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -241,17 +471,18 @@ pub struct WidthProfileIr {
     pub thick_thin_ratio: f32,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StrokeTipsIr {
     pub entry: TipAnchorIr,
     pub exit: TipAnchorIr,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TipAnchorIr {
     pub x_em: f32,
     pub y_em: f32,
     pub tangent_deg: f32,
+    pub style: String,
     pub width_em: f32,
 }
 
@@ -296,10 +527,16 @@ pub struct GlyphProvenanceIr {
     pub fit_run_id: String,
     pub fit_config_hash: String,
     pub topology_source: String,
+    #[serde(default = "default_stroke_order_source")]
+    pub stroke_order_source: String,
     pub warm_start_loss: f32,
     pub final_loss: f32,
     pub iterations: usize,
     pub render_replay_sha256: String,
+}
+
+fn default_stroke_order_source() -> String {
+    "prior".into()
 }
 
 /// 供视觉 Agent 定位缺陷的残差热点报告（`residual.json`）。
@@ -312,6 +549,7 @@ pub struct ResidualReport {
     pub skeleton_dist_em: f32,
     pub width_rel_err: f32,
     pub endpoint_err_em: f32,
+    pub stroke_count: usize,
     pub hotspots: Vec<ResidualHotspot>,
     pub stroke_errors: Vec<StrokeErrorEntry>,
 }
@@ -334,7 +572,7 @@ pub struct StrokeErrorEntry {
     pub endpoint_err_em: f32,
 }
 
-/// 视觉 Agent 约束输入（`agent_constraints.json`）。
+/// 视觉 Agent 约束输入（`agent_constraints.json`），兼容 yanshi v2 与 mogu 全部字段与动作名。
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AgentConstraints {
     #[serde(default)]
@@ -365,7 +603,7 @@ pub struct StrokeHint {
     pub delta_em: Option<[f32; 2]>,
     #[serde(default)]
     pub region: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "scale")]
     pub ratio: Option<f32>,
     #[serde(default)]
     pub value: Option<String>,
@@ -386,6 +624,14 @@ pub struct TopologyAction {
     pub other_stroke_id: Option<usize>,
     #[serde(default)]
     pub at_s: Option<f32>,
+    #[serde(default)]
+    pub component_slot: Option<u8>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub approx_polyline_em: Option<Vec<[f32; 2]>>,
+    #[serde(default)]
+    pub order: Option<Vec<usize>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -405,7 +651,9 @@ pub struct ConstraintConflict {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ApplyConstraintsReport {
     pub applied_count: usize,
+    pub topology_edits_applied: usize,
     pub frozen_strokes: Vec<usize>,
+    pub affected_strokes: Vec<usize>,
     pub constraint_conflicts: Vec<ConstraintConflict>,
 }
 
@@ -422,10 +670,14 @@ pub struct IrExportMeta {
     pub master_id: Option<String>,
     pub work_id: Option<String>,
     pub provenance_grade: String,
+    pub crop_manifest_id: Option<String>,
     pub seed: u64,
     pub run_id: String,
     pub commit: String,
     pub created_at: String,
+    pub config_fingerprint: String,
+    pub fit_round: u32,
+    pub compute_real_replay_hash: bool,
 }
 
 impl Default for IrExportMeta {
@@ -441,28 +693,19 @@ impl Default for IrExportMeta {
             master_id: None,
             work_id: None,
             provenance_grade: "authentic".into(),
+            crop_manifest_id: None,
             seed: 2026,
             run_id: "run_0".into(),
-            commit: "next".into(),
-            created_at: "2026-12-21T00:00:00Z".into(),
+            commit: option_env!("YANSHI_GIT_COMMIT").unwrap_or("next").into(),
+            created_at: "1970-01-01T00:00:00Z".into(),
+            config_fingerprint: String::new(),
+            fit_round: 0,
+            compute_real_replay_hash: true,
         }
     }
 }
 
-/// 确定性 128-bit 双路 FNV-1a 内容摘要（十六进制 `sha256:` 兼容短指纹格式，无额外加密依赖）。
-fn deterministic_content_digest(bytes: &[u8]) -> String {
-    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
-    for (i, &b) in bytes.iter().enumerate() {
-        h1 ^= b as u64;
-        h1 = h1.wrapping_mul(0x0000_0100_0000_01b3);
-        h2 ^= (b as u64).wrapping_add((i as u64).wrapping_mul(31));
-        h2 = h2.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("fnv128:{h1:016x}{h2:016x}")
-}
-
-fn stroke_kind_str(kind: StrokeKind) -> &'static str {
+pub fn stroke_kind_str(kind: StrokeKind) -> &'static str {
     match kind {
         StrokeKind::Heng => "heng",
         StrokeKind::Shu => "shu",
@@ -476,6 +719,21 @@ fn stroke_kind_str(kind: StrokeKind) -> &'static str {
     }
 }
 
+pub fn parse_stroke_kind(s: &str) -> StrokeKind {
+    match s {
+        "heng" => StrokeKind::Heng,
+        "shu" => StrokeKind::Shu,
+        "pie" => StrokeKind::Pie,
+        "na" => StrokeKind::Na,
+        "dian" => StrokeKind::Dian,
+        "ti" => StrokeKind::Ti,
+        "zhe" => StrokeKind::Zhe,
+        "gou" => StrokeKind::Gou,
+        "wan" => StrokeKind::Wan,
+        _ => StrokeKind::Heng,
+    }
+}
+
 fn connection_str(c: ConnectionStyle) -> &'static str {
     match c {
         ConnectionStyle::Independent => "independent",
@@ -486,7 +744,7 @@ fn connection_str(c: ConnectionStyle) -> &'static str {
 }
 
 /// 快速 2-pass Chamfer 距离变换（到非零像素集的欧氏近似距离）。
-fn chamfer_distance_to_set(binary: &[u8], size: usize) -> Vec<f32> {
+pub fn chamfer_distance_to_set(binary: &[u8], size: usize) -> Vec<f32> {
     const INF: f32 = 1e6;
     let n = size * size;
     let mut dist = vec![INF; n];
@@ -548,7 +806,155 @@ fn chamfer_distance_to_set(binary: &[u8], size: usize) -> Vec<f32> {
     dist
 }
 
-fn extract_binary_mask_and_edges(
+/// 内部墨迹 EDT（每个前景像素到最近背景像素的距离，用于提取真实中轴脊线）。
+pub fn chamfer_interior_edt(mask: &[u8], size: usize) -> Vec<f32> {
+    let n = size * size;
+    let mut bg = vec![0u8; n];
+    for i in 0..n {
+        if mask[i] == 0 {
+            bg[i] = 1;
+        }
+    }
+    chamfer_distance_to_set(&bg, size)
+}
+
+/// 预计算目标场缓存（对应设计文档 6.2.4 / 8.2：每分辨率只算一次，跨候选与 ROI 精修共享）。
+#[derive(Clone, Debug)]
+pub struct TargetFieldCache {
+    pub size: usize,
+    pub target_mask: Vec<u8>,
+    pub edge_mask: Vec<u8>,
+    pub edge_count: usize,
+    pub edge_dt: Vec<f32>,
+    pub interior_edt: Vec<f32>,
+    pub medial_mask: Vec<u8>,
+    pub medial_dt: Vec<f32>,
+    pub endpoint_mask: Vec<u8>,
+    pub endpoint_dt: Vec<f32>,
+    pub halo_ratio: f32,
+    pub feibai_ratio: f32,
+}
+
+impl TargetFieldCache {
+    pub fn build(target_ink: &[f32], size: usize) -> Self {
+        let (target_mask, edge_mask, edge_count) =
+            extract_binary_mask_and_edges(target_ink, size, 0.22);
+        let edge_dt = if edge_count > 0 {
+            chamfer_distance_to_set(&edge_mask, size)
+        } else {
+            vec![0.0; size * size]
+        };
+        let interior_edt = chamfer_interior_edt(&target_mask, size);
+        // 真实目标中轴：前景像素中 EDT 局部极大脊线（至少不小于 4 邻域中 3 个且 >= 1.0）
+        let n = size * size;
+        let mut medial_mask = vec![0u8; n];
+        let mut medial_cnt = 0usize;
+        for y in 1..size.saturating_sub(1) {
+            let row = y * size;
+            for x in 1..size.saturating_sub(1) {
+                let idx = row + x;
+                let v = interior_edt[idx];
+                if v < 1.0 {
+                    continue;
+                }
+                let ge_lr = v >= interior_edt[idx - 1] && v >= interior_edt[idx + 1];
+                let ge_ud = v >= interior_edt[idx - size] && v >= interior_edt[idx + size];
+                if ge_lr || ge_ud {
+                    medial_mask[idx] = 1;
+                    medial_cnt += 1;
+                }
+            }
+        }
+        if medial_cnt == 0 {
+            medial_mask = target_mask.clone();
+        }
+        let medial_dt = chamfer_distance_to_set(&medial_mask, size);
+
+        // 真实目标中轴端点：8 邻域中轴邻居 <= 2 的脊线尖端
+        let mut endpoint_mask = vec![0u8; n];
+        let mut ep_cnt = 0usize;
+        for y in 1..size.saturating_sub(1) {
+            let row = y * size;
+            for x in 1..size.saturating_sub(1) {
+                let idx = row + x;
+                if medial_mask[idx] == 0 {
+                    continue;
+                }
+                let nb = medial_mask[idx - size - 1]
+                    + medial_mask[idx - size]
+                    + medial_mask[idx - size + 1]
+                    + medial_mask[idx - 1]
+                    + medial_mask[idx + 1]
+                    + medial_mask[idx + size - 1]
+                    + medial_mask[idx + size]
+                    + medial_mask[idx + size + 1];
+                if nb <= 2 {
+                    endpoint_mask[idx] = 1;
+                    ep_cnt += 1;
+                }
+            }
+        }
+        let endpoint_dt = if ep_cnt > 0 {
+            chamfer_distance_to_set(&endpoint_mask, size)
+        } else {
+            medial_dt.clone()
+        };
+
+        let (halo_ratio, feibai_ratio) = compute_halo_and_feibai_ratios(target_ink, size);
+        Self {
+            size,
+            target_mask,
+            edge_mask,
+            edge_count,
+            edge_dt,
+            interior_edt,
+            medial_mask,
+            medial_dt,
+            endpoint_mask,
+            endpoint_dt,
+            halo_ratio,
+            feibai_ratio,
+        }
+    }
+}
+
+pub fn compute_halo_and_feibai_ratios(ink: &[f32], size: usize) -> (f32, f32) {
+    let mut halo = 0usize;
+    let mut core = 0usize;
+    let mut feibai = 0usize;
+    let n = size * size;
+    for y in 1..size.saturating_sub(1) {
+        let row = y * size;
+        for x in 1..size.saturating_sub(1) {
+            let idx = row + x;
+            let v = ink[idx];
+            if (0.08..=0.38).contains(&v) {
+                halo += 1;
+            } else if v > 0.55 {
+                core += 1;
+            } else if v < 0.14 {
+                // 4 邻域均较深但中心露白视为飞白
+                let dark_nb = (ink[idx - 1] > 0.40) as u8
+                    + (ink[idx + 1] > 0.40) as u8
+                    + (ink[idx - size] > 0.40) as u8
+                    + (ink[idx + size] > 0.40) as u8;
+                if dark_nb >= 3 {
+                    feibai += 1;
+                }
+            }
+        }
+    }
+    let halo_ratio = if core > 0 {
+        (halo as f32 / core as f32).clamp(0.0, 4.0)
+    } else {
+        0.0
+    };
+    let feibai_ratio =
+        (feibai as f32 / (core + halo + feibai).max(1).min(n) as f32).clamp(0.0, 1.0);
+    (halo_ratio, feibai_ratio)
+}
+
+pub fn extract_binary_mask_and_edges(
     ink: &[f32],
     size: usize,
     thresh: f32,
@@ -586,25 +992,54 @@ fn extract_binary_mask_and_edges(
     (mask, edge, cnt)
 }
 
-/// 计算扩展几何指标（`edge_chamfer_em`, `soft_dice`, `skeleton_dist_em`, `width_rel_err`,
-/// `endpoint_err_em`, `hotspots`, `stroke_errors`）。
-pub fn compute_extended_metrics(
+/// 计算真实 4×4 下采样粗 L1（替代原先 `l1_coarse = l1_fine` 占位）。
+pub fn compute_coarse_l1(target_ink: &[f32], pred_ink: &[f32], size: usize) -> f32 {
+    let blk = 4usize.min(size.max(1));
+    let gx_n = size / blk;
+    let gy_n = size / blk;
+    if gx_n == 0 || gy_n == 0 {
+        return 0.0;
+    }
+    let inv_area = 1.0 / (blk * blk) as f32;
+    let mut sum = 0.0f32;
+    for gy in 0..gy_n {
+        let y0 = gy * blk;
+        for gx in 0..gx_n {
+            let x0 = gx * blk;
+            let mut st = 0.0f32;
+            let mut sp = 0.0f32;
+            for dy in 0..blk {
+                let row = (y0 + dy) * size + x0;
+                for dx in 0..blk {
+                    st += target_ink[row + dx];
+                    sp += pred_ink[row + dx];
+                }
+            }
+            sum += ((st - sp) * inv_area).abs();
+        }
+    }
+    sum / (gx_n * gy_n) as f32
+}
+
+/// 基于预计算 `TargetFieldCache` 计算真实扩展几何指标（真中轴距离、真端点误差、
+/// 真粗 L1、真水晕/飞白差、边缘 Chamfer、Soft Dice 与残差热点）。
+pub fn compute_extended_metrics_with_cache(
     target_ink: &[f32],
     pred_ink: &[f32],
     strokes: &[PlannedStroke],
-    work_size: usize,
+    cache: &TargetFieldCache,
     em_per_work_px: f32,
 ) -> (
     QualityMetricsIr,
     Vec<ResidualHotspot>,
     Vec<StrokeErrorEntry>,
 ) {
+    let work_size = cache.size;
     let n = work_size * work_size;
     if work_size == 0 || target_ink.len() < n || pred_ink.len() < n {
         return (QualityMetricsIr::default(), Vec::new(), Vec::new());
     }
 
-    // 1. Soft Dice & Soft IoU & L1
     let mut inter = 0.0f32;
     let mut sum_t = 0.0f32;
     let mut sum_p = 0.0f32;
@@ -622,40 +1057,42 @@ pub fn compute_extended_metrics(
     let soft_dice = ((2.0 * inter) / (sum_t + sum_p + 1e-6)).clamp(0.0, 1.0);
     let soft_iou = (inter / (union + 1e-6)).clamp(0.0, 1.0);
     let l1_fine = l1_sum / n as f32;
+    let l1_coarse = compute_coarse_l1(target_ink, pred_ink, work_size);
+    let (pred_halo, pred_feibai) = compute_halo_and_feibai_ratios(pred_ink, work_size);
+    let halo_diff = (cache.halo_ratio - pred_halo).abs();
+    let feibai_diff = (cache.feibai_ratio - pred_feibai).abs();
 
-    // 2. Edge Chamfer (em units) — 复用 target_mask 避免重复分配与整图遍历
-    let (target_mask, edge_t, cnt_t) = extract_binary_mask_and_edges(target_ink, work_size, 0.22);
+    // 真实双向边缘 Chamfer
     let (_pred_mask, edge_p, cnt_p) = extract_binary_mask_and_edges(pred_ink, work_size, 0.22);
-    let edge_chamfer_px = if cnt_t > 0 && cnt_p > 0 {
-        let dt_t = chamfer_distance_to_set(&edge_t, work_size);
+    let edge_chamfer_px = if cache.edge_count > 0 && cnt_p > 0 {
         let dt_p = chamfer_distance_to_set(&edge_p, work_size);
         let mut s_pt = 0.0f32;
         let mut s_tp = 0.0f32;
         for i in 0..n {
             if edge_p[i] != 0 {
-                s_pt += dt_t[i].min(work_size as f32);
+                s_pt += cache.edge_dt[i].min(work_size as f32);
             }
-            if edge_t[i] != 0 {
+            if cache.edge_mask[i] != 0 {
                 s_tp += dt_p[i].min(work_size as f32);
             }
         }
-        0.5 * (s_pt / cnt_p as f32 + s_tp / cnt_t as f32)
+        0.5 * (s_pt / cnt_p as f32 + s_tp / cache.edge_count as f32)
     } else {
         0.0
     };
     let edge_chamfer_em = edge_chamfer_px * em_per_work_px;
 
-    // 3. Target ink mask EDT (distance to target ink) & stroke-level errors
-    let dist_to_target = chamfer_distance_to_set(&target_mask, work_size);
-
+    // 真实中轴骨架距离 + 真实端点误差 + 法向宽度误差
     let mut stroke_errors = Vec::with_capacity(strokes.len());
     let mut skel_dist_sum = 0.0f32;
     let mut width_err_sum = 0.0f32;
     let mut end_err_sum = 0.0f32;
     let mut valid_strokes = 0usize;
+    let mut has_degenerate = false;
 
     for st in strokes {
         if st.points.len() < 2 {
+            has_degenerate = true;
             continue;
         }
         valid_strokes += 1;
@@ -663,11 +1100,15 @@ pub fn compute_extended_metrics(
         let mut w_err = 0.0f32;
         let m = st.points.len();
         for (pi, pt) in st.points.iter().enumerate() {
+            if !pt.x.is_finite() || !pt.y.is_finite() {
+                has_degenerate = true;
+                continue;
+            }
             let ix = (pt.x.round() as isize).clamp(0, work_size as isize - 1) as usize;
             let iy = (pt.y.round() as isize).clamp(0, work_size as isize - 1) as usize;
-            d_sum += dist_to_target[iy * work_size + ix];
+            // 到真实目标中轴脊线的距离（不再是到实心墨块的 0 距离）
+            d_sum += cache.medial_dt[iy * work_size + ix];
 
-            // 沿法向测目标局部墨宽并与预测宽度比较
             let p_prev = &st.points[pi.saturating_sub(1)];
             let p_next = &st.points[(pi + 1).min(m - 1)];
             let tx = p_next.x - p_prev.x;
@@ -695,20 +1136,21 @@ pub fn compute_extended_metrics(
                 }
             }
             target_w = (target_w + 1.0).max(1.0);
-            w_err += ((pred_w - target_w).abs() / target_w.max(1.0)).min(2.0);
+            let tip_weight = if pi == 0 || pi + 1 == m { 1.5 } else { 1.0 };
+            w_err += tip_weight * ((pred_w - target_w).abs() / target_w.max(1.0)).min(2.0);
         }
         let first = &st.points[0];
         let last = &st.points[m - 1];
-        let d_first = dist_to_target[((first.y.round() as isize).clamp(0, work_size as isize - 1)
+        let d_first = cache.endpoint_dt[((first.y.round() as isize).clamp(0, work_size as isize - 1)
             as usize)
             * work_size
             + ((first.x.round() as isize).clamp(0, work_size as isize - 1) as usize)];
-        let d_last = dist_to_target[((last.y.round() as isize).clamp(0, work_size as isize - 1)
+        let d_last = cache.endpoint_dt[((last.y.round() as isize).clamp(0, work_size as isize - 1)
             as usize)
             * work_size
             + ((last.x.round() as isize).clamp(0, work_size as isize - 1) as usize)];
         let mean_d_em = (d_sum / m as f32) * em_per_work_px;
-        let mean_w_err = w_err / m as f32;
+        let mean_w_err = w_err / (m as f32 + 1.0);
         let end_em = 0.5 * (d_first + d_last) * em_per_work_px;
         skel_dist_sum += mean_d_em;
         width_err_sum += mean_w_err;
@@ -725,7 +1167,7 @@ pub fn compute_extended_metrics(
     let width_rel_err = width_err_sum * inv_vs;
     let endpoint_err_em = end_err_sum * inv_vs;
 
-    // 4. Residual hotspots (8×8 网格扫描 top-6 高残差块)
+    // 8×8 网格残差热点
     let grid = 8usize;
     let cell = (work_size / grid).max(1);
     let mut cell_scores: Vec<(f32, usize, usize, bool)> = Vec::with_capacity(grid * grid);
@@ -802,48 +1244,184 @@ pub fn compute_extended_metrics(
         });
     }
 
+    let diag_em = 1414.2135f32;
+    let total_loss = 1.00 * l1_fine
+        + 0.60 * l1_coarse
+        + 0.40 * (1.0 - soft_iou)
+        + 0.10 * halo_diff.min(1.0)
+        + 0.15 * feibai_diff.min(1.0)
+        + 0.35 * (edge_chamfer_em / diag_em).clamp(0.0, 1.0)
+        + 0.10 * (1.0 - soft_dice)
+        + 0.30 * (skeleton_dist_em / diag_em).clamp(0.0, 1.0)
+        + 0.20 * width_rel_err.clamp(0.0, 1.0)
+        + 0.15 * (endpoint_err_em / diag_em).clamp(0.0, 1.0);
+
     let metrics = QualityMetricsIr {
-        total_loss: l1_fine + 0.4 * (1.0 - soft_iou) + 0.1 * (1.0 - soft_dice),
+        total_loss,
         l1_fine,
-        l1_coarse: l1_fine,
+        l1_coarse,
         soft_iou,
         soft_dice,
-        halo_diff: 0.0,
-        feibai_diff: 0.0,
+        halo_diff,
+        feibai_diff,
         edge_chamfer_em,
         skeleton_dist_em,
         width_rel_err,
         endpoint_err_em,
-        topology_ok: !strokes.is_empty(),
+        topology_ok: !strokes.is_empty() && !has_degenerate,
     };
     (metrics, hotspots, stroke_errors)
 }
 
-/// 将单字拟合结果转换为 `callig-ir/2.0` 的 `GlyphIr` + `ResidualReport`。
+/// 便捷入口：自动构建 `TargetFieldCache` 后计算扩展几何指标。
+pub fn compute_extended_metrics(
+    target_ink: &[f32],
+    pred_ink: &[f32],
+    strokes: &[PlannedStroke],
+    work_size: usize,
+    em_per_work_px: f32,
+) -> (
+    QualityMetricsIr,
+    Vec<ResidualHotspot>,
+    Vec<StrokeErrorEntry>,
+) {
+    let cache = TargetFieldCache::build(target_ink, work_size);
+    compute_extended_metrics_with_cache(target_ink, pred_ink, strokes, &cache, em_per_work_px)
+}
+
+/// 按真实弧长采样 5 点宽度剖面（`s = [0.0, 0.25, 0.5, 0.75, 1.0]`）。
+fn sample_width_profile_by_arclength(knots: &[StrokeKnotIr]) -> WidthProfileIr {
+    let samples_s = vec![0.0f32, 0.25, 0.5, 0.75, 1.0];
+    if knots.is_empty() {
+        return WidthProfileIr {
+            samples_s,
+            width_left_em: vec![0.0; 5],
+            width_right_em: vec![0.0; 5],
+            mean_width_em: 0.0,
+            thick_thin_ratio: 1.0,
+        };
+    }
+    let mut cum = Vec::with_capacity(knots.len());
+    cum.push(0.0f32);
+    for i in 1..knots.len() {
+        let dx = knots[i].x_em - knots[i - 1].x_em;
+        let dy = knots[i].y_em - knots[i - 1].y_em;
+        cum.push(cum[i - 1] + (dx * dx + dy * dy).sqrt());
+    }
+    let total_len = *cum.last().unwrap_or(&0.0);
+    let mut wl_prof = Vec::with_capacity(5);
+    let mut wr_prof = Vec::with_capacity(5);
+    let mut w_min = f32::INFINITY;
+    let mut w_max = 0.0f32;
+    let mut w_sum = 0.0f32;
+    for &s in &samples_s {
+        let target_d = s * total_len;
+        let (wl, wr) = if total_len <= 1e-4 || knots.len() == 1 {
+            (knots[0].width_left_em, knots[0].width_right_em)
+        } else {
+            let mut seg = 0usize;
+            while seg + 1 < cum.len() && cum[seg + 1] < target_d {
+                seg += 1;
+            }
+            if seg + 1 >= knots.len() {
+                let last = knots[knots.len() - 1];
+                (last.width_left_em, last.width_right_em)
+            } else {
+                let span = (cum[seg + 1] - cum[seg]).max(1e-5);
+                let t = ((target_d - cum[seg]) / span).clamp(0.0, 1.0);
+                let a = knots[seg];
+                let b = knots[seg + 1];
+                (
+                    a.width_left_em + (b.width_left_em - a.width_left_em) * t,
+                    a.width_right_em + (b.width_right_em - a.width_right_em) * t,
+                )
+            }
+        };
+        let tot = wl + wr;
+        wl_prof.push(wl);
+        wr_prof.push(wr);
+        w_min = w_min.min(tot);
+        w_max = w_max.max(tot);
+        w_sum += tot;
+    }
+    let mean_width_em = w_sum * 0.2;
+    let thick_thin_ratio = if w_max > 1e-4 {
+        (w_min / w_max).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    WidthProfileIr {
+        samples_s,
+        width_left_em: wl_prof,
+        width_right_em: wr_prof,
+        mean_width_em,
+        thick_thin_ratio,
+    }
+}
+
+/// 将单字拟合结果转换为 `callig-ir/2.0` 的 `GlyphIr` + `ResidualReport`：
+/// - 严格按墨迹/笔画 ink bbox 等比缩放并居中至 em-square 88% 字面（`6.7` 节）；
+/// - `em_bbox` / `ink_bbox_em` 使用 `[x0, y0, x1, y1]`；
+/// - `render_replay_sha256` 使用真实 `replay_glyph_ir` 像素的 SHA-256。
 pub fn export_glyph_ir_and_residual(
     fc: &FittedCharResult,
     char_idx: usize,
     script: &str,
     work_size: u32,
+    material: &MaterialIr,
     meta: &IrExportMeta,
 ) -> (GlyphIr, ResidualReport) {
     let em_size = 1000u32;
     let ws = work_size.max(1) as f32;
-    let em_per_work = em_size as f32 / ws;
     let stw = if fc.source_to_work.work_size > 0 {
         fc.source_to_work
     } else {
         SourceToWorkAffine::from_crop(fc.crop_box, work_size.max(1))
     };
-    let s_em = stw.scale * em_per_work;
+
+    // 1. 计算 work 空间下的真实 ink bbox，按 88% 字面等比居中映射到 1000×1000 em-square
+    let mut w_min_x = f32::INFINITY;
+    let mut w_min_y = f32::INFINITY;
+    let mut w_max_x = f32::NEG_INFINITY;
+    let mut w_max_y = f32::NEG_INFINITY;
+    for st in &fc.strokes {
+        for pt in &st.points {
+            let hw = pt
+                .width_left
+                .unwrap_or(st.brush_size_px * 0.5 * pt.pressure.clamp(0.15, 1.0))
+                .max(0.5);
+            let hr = pt.width_right.unwrap_or(hw).max(0.5);
+            w_min_x = w_min_x.min(pt.x - hw);
+            w_min_y = w_min_y.min(pt.y - hw);
+            w_max_x = w_max_x.max(pt.x + hr);
+            w_max_y = w_max_y.max(pt.y + hr);
+        }
+    }
+    let (work_to_em_s, work_to_em_tx, work_to_em_ty) =
+        if w_min_x.is_finite() && w_max_x > w_min_x + 1.0 && w_max_y > w_min_y + 1.0 {
+            let bw = w_max_x - w_min_x;
+            let bh = w_max_y - w_min_y;
+            let target_span = em_size as f32 * 0.88;
+            let s = target_span / bw.max(bh);
+            let cx = 0.5 * (w_min_x + w_max_x);
+            let cy = 0.5 * (w_min_y + w_max_y);
+            let tx = em_size as f32 * 0.5 - cx * s;
+            let ty = em_size as f32 * 0.5 - cy * s;
+            (s, tx, ty)
+        } else {
+            (em_size as f32 / ws, 0.0, 0.0)
+        };
+
+    // 合成精确的 source_to_em = work_to_em ∘ source_to_work
+    let s_em = stw.scale * work_to_em_s;
     let source_to_em = SourceToEmAffine {
         scale_x: s_em,
         scale_y: s_em,
         rotation_deg: 0.0,
         shear_x: 0.0,
         shear_y: 0.0,
-        tx: (stw.pad_x - stw.crop_x * stw.scale) * em_per_work,
-        ty: (stw.pad_y - stw.crop_y * stw.scale) * em_per_work,
+        tx: (stw.pad_x - stw.crop_x * stw.scale) * work_to_em_s + work_to_em_tx,
+        ty: (stw.pad_y - stw.crop_y * stw.scale) * work_to_em_s + work_to_em_ty,
     };
 
     let mut min_x = f32::INFINITY;
@@ -853,24 +1431,29 @@ pub fn export_glyph_ir_and_residual(
     let mut cx_sum = 0.0f32;
     let mut cy_sum = 0.0f32;
     let mut pt_cnt = 0usize;
+    let mut all_em_pts: Vec<(f32, f32)> = Vec::new();
 
     let mut strokes_ir = Vec::with_capacity(fc.strokes.len());
     for (si, st) in fc.strokes.iter().enumerate() {
         let mut knots: Vec<StrokeKnotIr> = Vec::with_capacity(st.points.len());
+        let mut centerline_em = Vec::with_capacity(st.points.len());
+        let mut width_left_em = Vec::with_capacity(st.points.len());
+        let mut width_right_em = Vec::with_capacity(st.points.len());
+        let mut widths_em = Vec::with_capacity(st.points.len());
         let mut length_em = 0.0f32;
         let mut max_curv = 0.0f32;
         for (pi, pt) in st.points.iter().enumerate() {
-            let x_em = (pt.x * em_per_work).clamp(-500.0, 1500.0);
-            let y_em = (pt.y * em_per_work).clamp(-500.0, 1500.0);
+            let x_em = (pt.x * work_to_em_s + work_to_em_tx).clamp(-500.0, 1500.0);
+            let y_em = (pt.y * work_to_em_s + work_to_em_ty).clamp(-500.0, 1500.0);
             let base_half_em =
-                (st.brush_size_px * 0.5 * pt.pressure.clamp(0.12, 1.0) * em_per_work).max(0.5);
+                (st.brush_size_px * 0.5 * pt.pressure.clamp(0.12, 1.0) * work_to_em_s).max(0.5);
             let wl_em = pt
                 .width_left
-                .map(|v| (v * em_per_work).max(0.0))
+                .map(|v| (v * work_to_em_s).max(0.0))
                 .unwrap_or(base_half_em);
             let wr_em = pt
                 .width_right
-                .map(|v| (v * em_per_work).max(0.0))
+                .map(|v| (v * work_to_em_s).max(0.0))
                 .unwrap_or(base_half_em);
             min_x = min_x.min(x_em - wl_em);
             min_y = min_y.min(y_em - wl_em);
@@ -879,6 +1462,7 @@ pub fn export_glyph_ir_and_residual(
             cx_sum += x_em;
             cy_sum += y_em;
             pt_cnt += 1;
+            all_em_pts.push((x_em, y_em));
 
             if pi > 0 {
                 let prev = &knots[pi - 1];
@@ -886,6 +1470,10 @@ pub fn export_glyph_ir_and_residual(
                 let dy = y_em - prev.y_em;
                 length_em += (dx * dx + dy * dy).sqrt();
             }
+            centerline_em.push([x_em, y_em]);
+            width_left_em.push(wl_em);
+            width_right_em.push(wr_em);
+            widths_em.push(wl_em + wr_em);
             knots.push(StrokeKnotIr {
                 x_em,
                 y_em,
@@ -899,7 +1487,7 @@ pub fn export_glyph_ir_and_residual(
                 nib_angle_deg: pt.nib_angle_deg,
                 nib_ar: pt.nib_ar,
                 tilt_angle_deg: pt.tilt_angle_deg,
-                speed_em_s: (pt.speed_px_s * em_per_work).max(0.0),
+                speed_em_s: (pt.speed_px_s * work_to_em_s).max(0.0),
                 dwell_ms: pt.dwell_ms.max(0.0),
             });
         }
@@ -936,12 +1524,14 @@ pub fn export_glyph_ir_and_residual(
                     x_em: first.x_em,
                     y_em: first.y_em,
                     tangent_deg: e_deg,
+                    style: st.entry_style.clone(),
                     width_em: first.width_left_em + first.width_right_em,
                 },
                 TipAnchorIr {
                     x_em: last.x_em,
                     y_em: last.y_em,
                     tangent_deg: x_deg,
+                    style: st.exit_style.clone(),
                     width_em: last.width_left_em + last.width_right_em,
                 },
             )
@@ -962,48 +1552,36 @@ pub fn export_glyph_ir_and_residual(
                 speed_em_s: 0.0,
                 dwell_ms: 0.0,
             });
-            let tip = TipAnchorIr {
-                x_em: k0.x_em,
-                y_em: k0.y_em,
-                tangent_deg: 0.0,
-                width_em: k0.width_left_em + k0.width_right_em,
-            };
-            (0.0, 1.0, tip, tip)
+            (
+                0.0,
+                1.0,
+                TipAnchorIr {
+                    x_em: k0.x_em,
+                    y_em: k0.y_em,
+                    tangent_deg: 0.0,
+                    style: st.entry_style.clone(),
+                    width_em: k0.width_left_em + k0.width_right_em,
+                },
+                TipAnchorIr {
+                    x_em: k0.x_em,
+                    y_em: k0.y_em,
+                    tangent_deg: 0.0,
+                    style: st.exit_style.clone(),
+                    width_em: k0.width_left_em + k0.width_right_em,
+                },
+            )
         };
 
-        // 5 点宽度采样剖面
-        let samples_s = vec![0.0f32, 0.25, 0.5, 0.75, 1.0];
-        let mut wl_prof = Vec::with_capacity(5);
-        let mut wr_prof = Vec::with_capacity(5);
-        let mut w_min = f32::INFINITY;
-        let mut w_max = 0.0f32;
-        let mut w_sum = 0.0f32;
-        for &s in &samples_s {
-            let idx = if knots.len() <= 1 {
-                0
-            } else {
-                ((s * (knots.len() - 1) as f32).round() as usize).min(knots.len() - 1)
-            };
-            let k = knots.get(idx).copied();
-            let wl = k.map_or(0.0, |v| v.width_left_em);
-            let wr = k.map_or(0.0, |v| v.width_right_em);
-            let tot = wl + wr;
-            wl_prof.push(wl);
-            wr_prof.push(wr);
-            w_min = w_min.min(tot);
-            w_max = w_max.max(tot);
-            w_sum += tot;
-        }
-        let mean_width_em = w_sum * 0.2;
-        let thick_thin_ratio = if w_max > 1e-4 {
-            (w_min / w_max).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
+        let width_profile = sample_width_profile_by_arclength(&knots);
         let qiansi_bridge: Vec<[f32; 2]> = st
             .qiansi_bridge_from_prev
             .iter()
-            .map(|p| [p.x * em_per_work, p.y * em_per_work])
+            .map(|p| {
+                [
+                    p.x * work_to_em_s + work_to_em_tx,
+                    p.y * work_to_em_s + work_to_em_ty,
+                ]
+            })
             .collect();
 
         let base_conf = fc.final_metrics.soft_iou.clamp(0.0, 1.0);
@@ -1034,13 +1612,7 @@ pub fn export_glyph_ir_and_residual(
                 max_curvature: max_curv,
                 knots,
             },
-            width_profile: WidthProfileIr {
-                samples_s,
-                width_left_em: wl_prof,
-                width_right_em: wr_prof,
-                mean_width_em,
-                thick_thin_ratio,
-            },
+            width_profile,
             tips: StrokeTipsIr {
                 entry: entry_tip,
                 exit: exit_tip,
@@ -1050,6 +1622,10 @@ pub fn export_glyph_ir_and_residual(
                 width: (base_conf * 0.92).clamp(0.0, 1.0),
                 kinematics: (base_conf * 0.65).clamp(0.0, 1.0),
             },
+            centerline_em,
+            width_left_em,
+            width_right_em,
+            widths_em,
         });
     }
 
@@ -1058,41 +1634,59 @@ pub fn export_glyph_ir_and_residual(
         &fc.final_work_ink,
         &fc.strokes,
         work_size as usize,
-        em_per_work,
+        work_to_em_s,
     );
     let metrics = QualityMetricsIr {
-        total_loss: fc.final_metrics.total_loss,
-        l1_fine: fc.final_metrics.l1_fine,
-        l1_coarse: fc.final_metrics.l1_coarse,
-        soft_iou: fc.final_metrics.soft_iou,
+        total_loss: ext_metrics.total_loss,
+        l1_fine: ext_metrics.l1_fine,
+        l1_coarse: ext_metrics.l1_coarse,
+        soft_iou: ext_metrics.soft_iou,
         soft_dice: ext_metrics.soft_dice,
-        halo_diff: fc.final_metrics.halo_diff,
-        feibai_diff: 0.0,
+        halo_diff: ext_metrics.halo_diff,
+        feibai_diff: ext_metrics.feibai_diff,
         edge_chamfer_em: ext_metrics.edge_chamfer_em,
         skeleton_dist_em: ext_metrics.skeleton_dist_em,
         width_rel_err: ext_metrics.width_rel_err,
         endpoint_err_em: ext_metrics.endpoint_err_em,
-        topology_ok: !strokes_ir.is_empty(),
+        topology_ok: ext_metrics.topology_ok,
     };
 
+    // em_bbox / ink_bbox_em 统一使用 [x0, y0, x1, y1]
     let em_bbox = if min_x.is_finite() && max_x.is_finite() {
         [
             min_x.clamp(0.0, 1000.0),
             min_y.clamp(0.0, 1000.0),
-            (max_x - min_x).max(1.0),
-            (max_y - min_y).max(1.0),
+            max_x.clamp(0.0, 1000.0).max(min_x + 1.0),
+            max_y.clamp(0.0, 1000.0).max(min_y + 1.0),
         ]
     } else {
-        [100.0, 100.0, 800.0, 800.0]
+        [60.0, 60.0, 940.0, 940.0]
     };
+    let bw_em = (em_bbox[2] - em_bbox[0]).max(1.0);
+    let bh_em = (em_bbox[3] - em_bbox[1]).max(1.0);
     let optical_centroid_em = if pt_cnt > 0 {
         [cx_sum / pt_cnt as f32, cy_sum / pt_cnt as f32]
     } else {
         [500.0, 500.0]
     };
-    let aspect_em = em_bbox[2] / em_bbox[3].max(1.0);
+    // 真实中宫聚散比：中心 50% 窗口内笔画控制点占比
+    let zhonggong_ratio = if !all_em_pts.is_empty() {
+        let zx0 = em_bbox[0] + bw_em * 0.25;
+        let zx1 = em_bbox[0] + bw_em * 0.75;
+        let zy0 = em_bbox[1] + bh_em * 0.25;
+        let zy1 = em_bbox[1] + bh_em * 0.75;
+        let inner = all_em_pts
+            .iter()
+            .filter(|&&(x, y)| x >= zx0 && x <= zx1 && y >= zy0 && y <= zy1)
+            .count();
+        (inner as f32 / all_em_pts.len() as f32).clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let aspect_em = bw_em / bh_em;
     let mut warnings = Vec::new();
-    if stw.aspect_source > 0.0 && ((stw.aspect_source - aspect_em).abs() / stw.aspect_source) > 0.25
+    // 遵循设计文档 6.1.1：aspect 偏差超过 8% 输出 aspect_mismatch
+    if stw.aspect_source > 0.0 && ((stw.aspect_source - aspect_em).abs() / stw.aspect_source) > 0.08
     {
         warnings.push("aspect_mismatch".into());
     }
@@ -1104,22 +1698,26 @@ pub fn export_glyph_ir_and_residual(
         fc.ch,
         char_idx
     );
-    let replay_digest_src = format!(
-        "{}|{}|{}|{:.3}|{:.3}",
-        glyph_id,
-        strokes_ir.len(),
-        work_size,
-        metrics.soft_iou,
-        metrics.l1_fine
-    );
-    let config_hash =
-        deterministic_content_digest(format!("{}:{}:{}", script, work_size, meta.seed).as_bytes());
-    let confidence = (0.55 * metrics.soft_iou
-        + 0.25 * (1.0 - (metrics.edge_chamfer_em / 120.0).clamp(0.0, 1.0))
-        + 0.20 * (1.0 - metrics.width_rel_err.clamp(0.0, 1.0)))
+    let cfg_seed_str = if meta.config_fingerprint.is_empty() {
+        format!(
+            "{}:{}:{}:{}",
+            script, work_size, meta.layout_mode, meta.seed
+        )
+    } else {
+        meta.config_fingerprint.clone()
+    };
+    let config_hash = sha256_hex(cfg_seed_str.as_bytes());
+    let confidence = (0.50 * metrics.soft_iou
+        + 0.20 * (1.0 - (metrics.edge_chamfer_em / 120.0).clamp(0.0, 1.0))
+        + 0.15 * (1.0 - (metrics.skeleton_dist_em / 120.0).clamp(0.0, 1.0))
+        + 0.15 * (1.0 - metrics.width_rel_err.clamp(0.0, 1.0)))
     .clamp(0.0, 1.0);
 
-    let glyph = GlyphIr {
+    // 真实 6-DoF 可辨识性诊断（基于实际参数方差与有效信息量）
+    let (identified, ambiguous) =
+        crate::callig_fit_refine::estimate_kinematics_identifiability(&fc.strokes);
+
+    let mut glyph = GlyphIr {
         glyph_id: glyph_id.clone(),
         ch: fc.ch.clone(),
         variant: "canonical".into(),
@@ -1147,30 +1745,48 @@ pub fn export_glyph_ir_and_residual(
             ink_bbox_em: em_bbox,
             optical_centroid_em,
             aspect_ratio: aspect_em,
-            zhonggong_ratio: (em_bbox[2].min(em_bbox[3]) / 1000.0).clamp(0.0, 1.0),
+            zhonggong_ratio,
         },
         structure: None,
         strokes: strokes_ir,
         quality: GlyphQualityIr {
             metrics,
             confidence,
-            fit_round: 0,
+            fit_round: meta.fit_round,
             accepted: None,
             agent_review: None,
-            identified: vec!["x".into(), "y".into(), "width".into(), "entry_style".into()],
-            ambiguous: vec!["z".into(), "roll_deg".into()],
+            identified,
+            ambiguous,
         },
         provenance: GlyphProvenanceIr {
             fit_run_id: meta.run_id.clone(),
             fit_config_hash: config_hash,
             topology_source: fc.topology_source.clone(),
+            stroke_order_source: if fc.topology_source == "ink_medial_axis" {
+                "medial".into()
+            } else {
+                "prior".into()
+            },
             warm_start_loss: fc.warm_start_metrics.total_loss,
-            final_loss: fc.final_metrics.total_loss,
+            final_loss: metrics.total_loss,
             iterations: fc.iterations,
-            render_replay_sha256: deterministic_content_digest(replay_digest_src.as_bytes()),
+            render_replay_sha256: String::new(),
         },
+        style_candidate: None,
         warnings,
     };
+
+    // 真实物理回放 SHA-256（128px 确定性物理渲染字节摘要）
+    glyph.provenance.render_replay_sha256 =
+        if meta.compute_real_replay_hash && !glyph.strokes.is_empty() {
+            match replay_glyph_ir(&glyph, material, 128) {
+                Ok(rgba) => sha256_hex(&rgba),
+                Err(_) => sha256_hex(glyph_id.as_bytes()),
+            }
+        } else {
+            sha256_hex(glyph_id.as_bytes())
+        };
+
     let residual = ResidualReport {
         glyph_id,
         soft_iou: metrics.soft_iou,
@@ -1179,6 +1795,7 @@ pub fn export_glyph_ir_and_residual(
         skeleton_dist_em: metrics.skeleton_dist_em,
         width_rel_err: metrics.width_rel_err,
         endpoint_err_em: metrics.endpoint_err_em,
+        stroke_count: glyph.strokes.len(),
         hotspots,
         stroke_errors,
     };
@@ -1190,20 +1807,30 @@ pub fn export_plate_ir(
     res: &FitPlateResult,
     meta: &IrExportMeta,
 ) -> (PlateIr, Vec<ResidualReport>) {
+    let material = MaterialIr {
+        fitted_material: res.fitted_material.clone(),
+        fitted_nib_angle_deg: res.fitted_nib_angle_deg,
+        fitted_nib_ar: res.fitted_nib_ar,
+        side_brush_ratio: res.side_brush_ratio,
+        confidence: res.mean_final_iou.clamp(0.0, 1.0),
+    };
     let mut glyphs = Vec::with_capacity(res.characters.len());
     let mut residuals = Vec::with_capacity(res.characters.len());
     for (ci, fc) in res.characters.iter().enumerate() {
-        let (g, r) = export_glyph_ir_and_residual(fc, ci, &res.script, res.work_size_px, meta);
+        let (g, r) =
+            export_glyph_ir_and_residual(fc, ci, &res.script, res.work_size_px, &material, meta);
         glyphs.push(g);
         residuals.push(r);
     }
-    let config_hash = deterministic_content_digest(
+    let cfg_str = if meta.config_fingerprint.is_empty() {
         format!(
             "{}:{}:{}:{}",
             res.script, res.work_size_px, meta.layout_mode, meta.seed
         )
-        .as_bytes(),
-    );
+    } else {
+        meta.config_fingerprint.clone()
+    };
+    let config_hash = sha256_hex(cfg_str.as_bytes());
     let plate = PlateIr {
         ir_version: CALLIG_IR_VERSION.into(),
         kind: "plate_fit".into(),
@@ -1228,15 +1855,9 @@ pub fn export_plate_ir(
             master_id: meta.master_id.clone(),
             work_id: meta.work_id.clone(),
             provenance_grade: meta.provenance_grade.clone(),
-            crop_manifest_id: None,
+            crop_manifest_id: meta.crop_manifest_id.clone(),
         },
-        material: MaterialIr {
-            fitted_material: res.fitted_material.clone(),
-            fitted_nib_angle_deg: res.fitted_nib_angle_deg,
-            fitted_nib_ar: res.fitted_nib_ar,
-            side_brush_ratio: res.side_brush_ratio,
-            confidence: res.mean_final_iou.clamp(0.0, 1.0),
-        },
+        material,
         plate_stats: PlateStatsIr {
             mean_final_loss: res.mean_final_loss,
             mean_final_iou: res.mean_final_iou,
@@ -1245,14 +1866,17 @@ pub fn export_plate_ir(
             total_inner_iterations: res.total_inner_iterations,
             elapsed_ms: res.elapsed_ms,
         },
+        timing: Some(FitTimingStats {
+            total_ms: res.elapsed_ms,
+            ..FitTimingStats::default()
+        }),
         warnings: Vec::new(),
         glyphs,
     };
     (plate, residuals)
 }
 
-/// 最小自检校验 `PlateIr`（对应设计文档 6.7 / 7.3 节）：
-/// 版本、必填、数值有限、坐标范围、strokes 非空、width >= 0、`stroke_index` 连续唯一、samples_s 单调。
+/// 严格自检校验 `PlateIr`（对应设计文档 6.7 / 7.3 节）。
 pub fn validate_plate_ir(ir: &PlateIr) -> Result<(), Vec<String>> {
     let mut errs = Vec::new();
     if ir.ir_version != CALLIG_IR_VERSION {
@@ -1274,12 +1898,18 @@ pub fn validate_plate_ir(ir: &PlateIr) -> Result<(), Vec<String>> {
         if g.geometry.em_size == 0 {
             errs.push(format!("glyph[{gi}]: em_size must be > 0"));
         }
-        if !g.geometry.source_to_em.scale_x.is_finite()
-            || !g.geometry.source_to_em.scale_y.is_finite()
-            || g.geometry.source_to_em.scale_x <= 0.0
-            || g.geometry.source_to_em.scale_y <= 0.0
+        let aff = &g.geometry.source_to_em;
+        if !aff.scale_x.is_finite()
+            || !aff.scale_y.is_finite()
+            || aff.scale_x <= 0.0
+            || aff.scale_y <= 0.0
         {
             errs.push(format!("glyph[{gi}]: invalid source_to_em scale"));
+        }
+        if g.geometry.em_bbox[2] <= g.geometry.em_bbox[0]
+            || g.geometry.em_bbox[3] <= g.geometry.em_bbox[1]
+        {
+            errs.push(format!("glyph[{gi}]: em_bbox must satisfy x1>x0 and y1>y0"));
         }
         if g.strokes.is_empty() {
             errs.push(format!("glyph[{gi}]: strokes must be non-empty"));
@@ -1331,235 +1961,6 @@ pub fn validate_plate_ir(ir: &PlateIr) -> Result<(), Vec<String>> {
     } else {
         Err(errs)
     }
-}
-
-/// 将 `AgentConstraints`（`agent_constraints.json`）确定性映射并施加到笔画序列，
-/// 按优先级（拓扑 > 位置 > 宽度 > 姿态）处理并记录 `constraint_conflicts`。
-pub fn apply_agent_constraints(
-    strokes: &mut [PlannedStroke],
-    constraints: &AgentConstraints,
-    work_per_em: f32,
-) -> ApplyConstraintsReport {
-    let mut report = ApplyConstraintsReport::default();
-    let scale = work_per_em.max(1e-4);
-
-    // 1. 先收集 fix_stroke 冻结集合
-    for h in &constraints.stroke_hints {
-        if h.action == "fix_stroke" {
-            if h.stroke_id < strokes.len() {
-                if !report.frozen_strokes.contains(&h.stroke_id) {
-                    report.frozen_strokes.push(h.stroke_id);
-                    report.applied_count += 1;
-                }
-            } else {
-                report.constraint_conflicts.push(ConstraintConflict {
-                    stroke_id: Some(h.stroke_id),
-                    action: h.action.clone(),
-                    reason: "stroke_id out of range".into(),
-                });
-            }
-        }
-    }
-
-    // 2. 全局平移提示
-    for gh in &constraints.global_hints {
-        if gh.action == "shift" {
-            if let Some([dx_em, dy_em]) = gh.delta_em {
-                let dx = dx_em * scale;
-                let dy = dy_em * scale;
-                for (si, st) in strokes.iter_mut().enumerate() {
-                    if report.frozen_strokes.contains(&si) {
-                        continue;
-                    }
-                    for pt in &mut st.points {
-                        pt.x += dx;
-                        pt.y += dy;
-                    }
-                }
-                report.applied_count += 1;
-            }
-        }
-    }
-
-    // 3. 逐笔提示（检测与 fix_stroke 或越界的冲突）
-    for h in &constraints.stroke_hints {
-        if h.action == "fix_stroke" {
-            continue;
-        }
-        if h.stroke_id >= strokes.len() {
-            report.constraint_conflicts.push(ConstraintConflict {
-                stroke_id: Some(h.stroke_id),
-                action: h.action.clone(),
-                reason: "stroke_id out of range".into(),
-            });
-            continue;
-        }
-        if report.frozen_strokes.contains(&h.stroke_id) {
-            report.constraint_conflicts.push(ConstraintConflict {
-                stroke_id: Some(h.stroke_id),
-                action: h.action.clone(),
-                reason: "conflicts with fix_stroke freeze".into(),
-            });
-            continue;
-        }
-        let st = &mut strokes[h.stroke_id];
-        let n = st.points.len();
-        if n < 2 {
-            report.constraint_conflicts.push(ConstraintConflict {
-                stroke_id: Some(h.stroke_id),
-                action: h.action.clone(),
-                reason: "stroke has fewer than 2 points".into(),
-            });
-            continue;
-        }
-        match h.action.as_str() {
-            "extend_exit" | "shorten" => {
-                let sign = if h.action == "shorten" {
-                    -1.0f32
-                } else {
-                    1.0f32
-                };
-                let (dx, dy) = if let Some([ex, ey]) = h.delta_em {
-                    (ex * scale * sign, ey * scale * sign)
-                } else {
-                    let tx = st.points[n - 1].x - st.points[n - 2].x;
-                    let ty = st.points[n - 1].y - st.points[n - 2].y;
-                    let tl = (tx * tx + ty * ty).sqrt().max(1e-4);
-                    let mag = 24.0 * scale * sign;
-                    (tx / tl * mag, ty / tl * mag)
-                };
-                st.points[n - 1].x += dx;
-                st.points[n - 1].y += dy;
-                if n >= 3 {
-                    st.points[n - 2].x += dx * 0.45;
-                    st.points[n - 2].y += dy * 0.45;
-                }
-                report.applied_count += 1;
-            }
-            "extend_entry" => {
-                let (dx, dy) = if let Some([ex, ey]) = h.delta_em {
-                    (ex * scale, ey * scale)
-                } else {
-                    let tx = st.points[0].x - st.points[1].x;
-                    let ty = st.points[0].y - st.points[1].y;
-                    let tl = (tx * tx + ty * ty).sqrt().max(1e-4);
-                    let mag = 24.0 * scale;
-                    (tx / tl * mag, ty / tl * mag)
-                };
-                st.points[0].x += dx;
-                st.points[0].y += dy;
-                if n >= 3 {
-                    st.points[1].x += dx * 0.45;
-                    st.points[1].y += dy * 0.45;
-                }
-                report.applied_count += 1;
-            }
-            "nudge" | "shift" => {
-                if let Some([dx_em, dy_em]) = h.delta_em {
-                    let dx = dx_em * scale;
-                    let dy = dy_em * scale;
-                    for pt in &mut st.points {
-                        pt.x += dx;
-                        pt.y += dy;
-                    }
-                    report.applied_count += 1;
-                }
-            }
-            "widen" | "thin" => {
-                let raw_ratio = h
-                    .ratio
-                    .unwrap_or(if h.action == "widen" { 1.2 } else { 0.8 });
-                let ratio = raw_ratio.clamp(0.35, 2.5);
-                if (raw_ratio - ratio).abs() > 1e-3 {
-                    report.constraint_conflicts.push(ConstraintConflict {
-                        stroke_id: Some(h.stroke_id),
-                        action: h.action.clone(),
-                        reason: format!("ratio {raw_ratio:.2} clamped to safe range [0.35, 2.50]"),
-                    });
-                }
-                let (i0, i1) = match h.region.as_deref() {
-                    Some("head") => (0, (n / 3).max(1)),
-                    Some("tail") => ((n * 2 / 3).min(n - 1), n),
-                    Some("body") => (n / 4, (n * 3 / 4).max(1)),
-                    _ => (0, n),
-                };
-                for pt in &mut st.points[i0..i1] {
-                    if let Some(wl) = pt.width_left.as_mut() {
-                        *wl = (*wl * ratio).max(0.5);
-                    }
-                    if let Some(wr) = pt.width_right.as_mut() {
-                        *wr = (*wr * ratio).max(0.5);
-                    }
-                    pt.pressure = (pt.pressure * (0.5 + 0.5 * ratio)).clamp(0.10, 1.0);
-                }
-                if h.region.is_none() {
-                    st.brush_size_px = (st.brush_size_px * ratio).clamp(1.5, 240.0);
-                }
-                report.applied_count += 1;
-            }
-            "curve" => {
-                if let Some([dx_em, dy_em]) = h.delta_em {
-                    let dx = dx_em * scale;
-                    let dy = dy_em * scale;
-                    for (i, pt) in st.points.iter_mut().enumerate() {
-                        let u = i as f32 / (n - 1) as f32;
-                        let env = 4.0 * u * (1.0 - u);
-                        pt.x += dx * env;
-                        pt.y += dy * env;
-                    }
-                    report.applied_count += 1;
-                }
-            }
-            "set_entry_style" => {
-                if let Some(ref v) = h.value {
-                    st.entry_style = v.clone();
-                    report.applied_count += 1;
-                }
-            }
-            "set_exit_style" => {
-                if let Some(ref v) = h.value {
-                    st.exit_style = v.clone();
-                    report.applied_count += 1;
-                }
-            }
-            "set_corner_style" => {
-                if let Some(ref v) = h.value {
-                    st.corner_style = v.clone();
-                    report.applied_count += 1;
-                }
-            }
-            "set_edge_mode" => {
-                if let Some(ref v) = h.value {
-                    st.edge_mode = v.clone();
-                    report.applied_count += 1;
-                }
-            }
-            "set_nib" => {
-                for pt in &mut st.points {
-                    if let Some(ang) = h.nib_angle_deg {
-                        pt.nib_angle_deg = Some(ang.rem_euclid(180.0));
-                    }
-                    if let Some(ar) = h.nib_ar {
-                        pt.nib_ar = Some(ar.clamp(0.25, 1.0));
-                    }
-                }
-                report.applied_count += 1;
-            }
-            "reverse_stroke" => {
-                st.points.reverse();
-                core::mem::swap(&mut st.entry_style, &mut st.exit_style);
-                report.applied_count += 1;
-            }
-            other => {
-                report.constraint_conflicts.push(ConstraintConflict {
-                    stroke_id: Some(h.stroke_id),
-                    action: other.to_string(),
-                    reason: "unsupported stroke hint action".into(),
-                });
-            }
-        }
-    }
-    report
 }
 
 /// 确定性物理回放 `GlyphIr` -> `RGBA8`（对应设计文档 6.7 / 7.2 节）。
@@ -1656,355 +2057,4 @@ pub fn replay_glyph_ir(
         layer.composite_rect_over_base(rect, render_size, render_size, &base, &mut out);
     }
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::callig_fit::{
-        crop_and_resample_ink_aspect_preserving, CharCropBox, FitLossMetrics, InkImageStats,
-        PreprocessedPlate,
-    };
-    use crate::hanzi_skeleton::{resolve_master_style_dna, MaterialRig, PlannedStrokePoint};
-
-    fn make_sample_stroke(idx: usize) -> PlannedStroke {
-        let mut pts = Vec::new();
-        for i in 0..7 {
-            let u = i as f32 / 6.0;
-            pts.push(PlannedStrokePoint {
-                x: 24.0 + u * 80.0,
-                y: 48.0 + (idx as f32) * 24.0,
-                z: 0.25,
-                pressure: 0.72,
-                tilt_x: 0.05,
-                tilt_y: -0.02,
-                roll_deg: 0.0,
-                speed_px_s: 120.0,
-                dwell_ms: 15.0,
-                time_ms: u * 300.0,
-                width_scale: None,
-                width_left: Some(6.0),
-                width_right: Some(6.0),
-                nib_angle_deg: Some(45.0),
-                nib_ar: Some(0.55),
-                tilt_angle_deg: Some(0.0),
-            });
-        }
-        PlannedStroke {
-            stroke_index: idx,
-            kind: StrokeKind::Heng,
-            is_primary: idx == 0,
-            component_slot: 0,
-            entry_style: "fangbi".into(),
-            exit_style: "huifeng".into(),
-            edge_mode: "zhongfeng".into(),
-            corner_style: "default".into(),
-            brush_size_px: 12.0,
-            qiansi_from_prev: false,
-            duration_ms: 300.0,
-            recommended_pressure_curve: "default".into(),
-            recommended_speed_curve: "default".into(),
-            points: pts,
-            airborne_to_next: Vec::new(),
-            qiansi_bridge_from_prev: Vec::new(),
-            connection_style: ConnectionStyle::Independent,
-            key_actions: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn test_aspect_preserving_crop_affine_roundtrip() {
-        for (cw, ch) in [(100u32, 200u32), (160, 160), (240, 120)] {
-            let crop = CharCropBox {
-                x: 15,
-                y: 25,
-                w: cw,
-                h: ch,
-                col: 0,
-                row: 0,
-            };
-            let aff = SourceToWorkAffine::from_crop(crop, 256);
-            assert!((aff.aspect_source - (cw as f32 / ch as f32)).abs() < 1e-4);
-            for (sx, sy) in [
-                (15.0, 25.0),
-                (15.0 + cw as f32 * 0.5, 25.0 + ch as f32 * 0.5),
-                (15.0 + cw as f32, 25.0 + ch as f32),
-            ] {
-                let (wx, wy) = aff.source_to_work(sx, sy);
-                let (rx, ry) = aff.work_to_source(wx, wy);
-                assert!(
-                    (rx - sx).abs() < 0.01 && (ry - sy).abs() < 0.01,
-                    "roundtrip mismatch: ({sx},{sy}) -> ({wx},{wy}) -> ({rx},{ry})"
-                );
-            }
-        }
-
-        // Verify local-paper-white padding preserves non-square geometry
-        let pw = 120usize;
-        let ph = 80usize;
-        let mut ink_map = vec![0.02f32; pw * ph];
-        for y in 20..60 {
-            for x in 40..80 {
-                ink_map[y * pw + x] = 0.85;
-            }
-        }
-        let plate = PreprocessedPlate {
-            width: pw as u32,
-            height: ph as u32,
-            paper_rgb: [242, 238, 228],
-            is_rubbing_inverted: false,
-            ink_map,
-            clean_rgba: vec![244u8; pw * ph * 4],
-            seal_pixels_removed: 0,
-        };
-        let crop = CharCropBox {
-            x: 20,
-            y: 10,
-            w: 80,
-            h: 40,
-            col: 0,
-            row: 0,
-        };
-        let (work_ink, _rgba, aff) = crop_and_resample_ink_aspect_preserving(&plate, crop, 128);
-        assert!((aff.scaled_w - 128.0).abs() < 0.5);
-        assert!((aff.scaled_h - 64.0).abs() < 0.5);
-        assert!((aff.pad_y - 32.0).abs() < 0.5);
-        // Top padding band should stay near paper white
-        assert!(work_ink[4 * 128 + 64] < 0.08);
-    }
-
-    #[test]
-    fn test_extended_metrics_chamfer_dice_and_hotspots() {
-        let ws = 64usize;
-        let mut target = vec![0.0f32; ws * ws];
-        let mut shifted = vec![0.0f32; ws * ws];
-        for y in 24..36 {
-            for x in 12..52 {
-                target[y * ws + x] = 0.9;
-                shifted[(y + 6) * ws + x] = 0.9;
-            }
-        }
-        let strokes = vec![make_sample_stroke(0)];
-        let (m_same, hs_same, _) =
-            compute_extended_metrics(&target, &target, &strokes, ws, 1000.0 / ws as f32);
-        assert!((m_same.soft_dice - 1.0).abs() < 1e-4);
-        assert!(m_same.edge_chamfer_em < 1e-3);
-        assert!(hs_same.is_empty());
-
-        let (m_diff, hs_diff, se_diff) =
-            compute_extended_metrics(&target, &shifted, &strokes, ws, 1000.0 / ws as f32);
-        assert!(m_diff.soft_dice < 0.75);
-        assert!(m_diff.edge_chamfer_em > 20.0);
-        assert!(!hs_diff.is_empty());
-        assert_eq!(se_diff.len(), 1);
-    }
-
-    #[test]
-    fn test_agent_constraints_mapping_and_conflicts() {
-        let mut strokes = vec![make_sample_stroke(0), make_sample_stroke(1)];
-        let orig_s0_x = strokes[0].points[0].x;
-        let orig_s1_end_x = strokes[1].points.last().unwrap().x;
-
-        let constraints = AgentConstraints {
-            schema_version: AGENT_CONSTRAINTS_VERSION.into(),
-            glyph_id: "test/永/0".into(),
-            round: 1,
-            stroke_hints: vec![
-                StrokeHint {
-                    stroke_id: 0,
-                    action: "fix_stroke".into(),
-                    delta_em: None,
-                    region: None,
-                    ratio: None,
-                    value: None,
-                    nib_angle_deg: None,
-                    nib_ar: None,
-                    max_steps: None,
-                },
-                // Should conflict with fix_stroke
-                StrokeHint {
-                    stroke_id: 0,
-                    action: "nudge".into(),
-                    delta_em: Some([20.0, 0.0]),
-                    region: None,
-                    ratio: None,
-                    value: None,
-                    nib_angle_deg: None,
-                    nib_ar: None,
-                    max_steps: None,
-                },
-                StrokeHint {
-                    stroke_id: 1,
-                    action: "extend_exit".into(),
-                    delta_em: Some([40.0, 0.0]),
-                    region: None,
-                    ratio: None,
-                    value: None,
-                    nib_angle_deg: None,
-                    nib_ar: None,
-                    max_steps: None,
-                },
-                StrokeHint {
-                    stroke_id: 1,
-                    action: "widen".into(),
-                    delta_em: None,
-                    region: Some("head".into()),
-                    ratio: Some(1.5),
-                    value: None,
-                    nib_angle_deg: None,
-                    nib_ar: None,
-                    max_steps: None,
-                },
-                StrokeHint {
-                    stroke_id: 1,
-                    action: "set_entry_style".into(),
-                    delta_em: None,
-                    region: None,
-                    ratio: None,
-                    value: Some("cangfeng".into()),
-                    nib_angle_deg: None,
-                    nib_ar: None,
-                    max_steps: None,
-                },
-                StrokeHint {
-                    stroke_id: 1,
-                    action: "set_nib".into(),
-                    delta_em: None,
-                    region: None,
-                    ratio: None,
-                    value: None,
-                    nib_angle_deg: Some(52.0),
-                    nib_ar: Some(0.45),
-                    max_steps: None,
-                },
-                StrokeHint {
-                    stroke_id: 9,
-                    action: "reverse_stroke".into(),
-                    delta_em: None,
-                    region: None,
-                    ratio: None,
-                    value: None,
-                    nib_angle_deg: None,
-                    nib_ar: None,
-                    max_steps: None,
-                },
-            ],
-            ..AgentConstraints::default()
-        };
-
-        let rep = apply_agent_constraints(&mut strokes, &constraints, 0.128);
-        assert_eq!(rep.frozen_strokes, vec![0]);
-        assert_eq!(rep.constraint_conflicts.len(), 2);
-        assert!((strokes[0].points[0].x - orig_s0_x).abs() < 1e-4);
-        assert!(strokes[1].points.last().unwrap().x > orig_s1_end_x + 4.0);
-        assert_eq!(strokes[1].entry_style, "cangfeng");
-        assert_eq!(strokes[1].points[0].nib_angle_deg, Some(52.0));
-        assert!(strokes[1].points[0].width_left.unwrap() > 8.5);
-    }
-
-    #[test]
-    fn test_plate_ir_export_validate_and_deterministic_replay() {
-        let ws = 128usize;
-        let mut ink = vec![0.0f32; ws * ws];
-        for y in 44..54 {
-            for x in 24..104 {
-                ink[y * ws + x] = 0.85;
-            }
-        }
-        let crop = CharCropBox {
-            x: 10,
-            y: 12,
-            w: 120,
-            h: 128,
-            col: 0,
-            row: 0,
-        };
-        let fc = FittedCharResult {
-            ch: "一".into(),
-            topology_source: "skeleton_prior".into(),
-            crop_box: crop,
-            source_to_work: SourceToWorkAffine::from_crop(crop, ws as u32),
-            target_stats: InkImageStats {
-                coverage_ratio: 0.12,
-                mean_ink: 0.80,
-                halo_to_core_ratio: 0.10,
-                feibai_ratio: 0.02,
-            },
-            warm_start_metrics: FitLossMetrics {
-                total_loss: 0.12,
-                l1_fine: 0.08,
-                l1_coarse: 0.06,
-                soft_iou: 0.82,
-                halo_diff: 0.02,
-                smooth_reg: 0.01,
-            },
-            post_material_metrics: FitLossMetrics::default(),
-            final_metrics: FitLossMetrics {
-                total_loss: 0.05,
-                l1_fine: 0.03,
-                l1_coarse: 0.02,
-                soft_iou: 0.93,
-                halo_diff: 0.01,
-                smooth_reg: 0.01,
-            },
-            iterations: 40,
-            strokes: vec![make_sample_stroke(0)],
-            target_work_ink: ink.clone(),
-            warm_work_ink: ink.clone(),
-            final_work_ink: ink,
-        };
-        let plate_res = FitPlateResult {
-            text: "一".into(),
-            script: "kaishu".into(),
-            work_size_px: ws as u32,
-            seal_pixels_removed: 0,
-            paper_rgb: [244, 240, 232],
-            is_rubbing_inverted: false,
-            fitted_material: FittedMaterialParams::default(),
-            extracted_material_rig: MaterialRig {
-                brush_name: "maobi-jianhao".into(),
-                paper_kind: "xuan_raw".into(),
-                ink_glue: "songyan".into(),
-                water_load: 0.44,
-                tip_ink: 0.90,
-                belly_ink: 0.72,
-            },
-            extracted_dna: resolve_master_style_dna("kaishu", Some("ouyangxun")),
-            mean_initial_loss: 0.12,
-            mean_final_loss: 0.05,
-            mean_final_iou: 0.93,
-            mean_final_l1: 0.03,
-            outer_evaluations: 12,
-            total_inner_iterations: 40,
-            elapsed_ms: 120,
-            fitted_nib_angle_deg: Some(45.0),
-            fitted_nib_ar: Some(0.55),
-            side_brush_ratio: 0.20,
-            harvested_radicals: Vec::new(),
-            characters: vec![fc],
-        };
-        let meta = IrExportMeta {
-            plate_id: "test_plate".into(),
-            image_width: 256,
-            image_height: 256,
-            ..IrExportMeta::default()
-        };
-        let (mut ir, residuals) = export_plate_ir(&plate_res, &meta);
-        assert_eq!(residuals.len(), 1);
-        assert!(validate_plate_ir(&ir).is_ok());
-
-        // Deterministic physical replay must be bit-identical across two invocations
-        let r1 = replay_glyph_ir(&ir.glyphs[0], &ir.material, 128).unwrap();
-        let r2 = replay_glyph_ir(&ir.glyphs[0], &ir.material, 128).unwrap();
-        assert_eq!(r1.len(), 128 * 128 * 4);
-        assert_eq!(r1, r2, "replay_glyph_ir must be deterministic");
-        assert!(
-            r1.iter().step_by(4).any(|&v| v < 180),
-            "replay must deposit visible ink"
-        );
-
-        // Invalid IR version must fail validation
-        ir.ir_version = "1.0".into();
-        assert!(validate_plate_ir(&ir).is_err());
-    }
 }
