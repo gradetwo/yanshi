@@ -1217,7 +1217,9 @@ fn fit_calligraphy_plate_with_plate(
                         if cand_span < work_size as f32 * 0.14 {
                             1.0 // 拒绝规整书体超笔数短碎笔
                         } else {
-                            0.0085
+                            // 规整书体已达标准先验笔数时，仅在缺失大主笔（loss 显著下降 >= 3.5%）才允许超笔数补笔，
+                            // 避免边缘微偏移滋生寄生重笔导致 topology_count_ok 误判失败。
+                            0.035
                         }
                     } else if prior_cnt > 0 && cfg.script != "caoshu" && new_idx >= prior_cnt {
                         0.0055
@@ -1244,8 +1246,11 @@ fn fit_calligraphy_plate_with_plate(
             }
         }
 
-        // 4b) 补笔后并轨冗余剪枝：若新补齐的完整笔画已覆盖原有错位/塌缩碎笔，则清理多余重笔以保持标准笔数
-        if added_residual > 0 && cur_strokes.len() > 2 {
+        // 4b) 并轨冗余剪枝：无论是阶段4补笔还是初始 H3 混合残差引入的超先验笔数，
+        // 若主优化收敛后多余笔画已被标准笔画覆盖，则清理多余重笔以恢复标准拓扑笔数。
+        if (added_residual > 0 || (prior_cnt > 0 && cur_strokes.len() > prior_cnt))
+            && cur_strokes.len() > 2
+        {
             let is_reg = matches!(
                 cfg.script.as_str(),
                 "kaishu" | "lishu" | "zhuanshu" | "weibei"
@@ -1263,7 +1268,7 @@ fn fit_calligraphy_plate_with_plate(
                     && is_reg
                     && prior_cnt > 0
                     && cur_strokes.len() > prior_cnt
-                    && nl <= cur_l + 0.009
+                    && nl <= cur_l + 0.018
                     && !cur_strokes[si].points.is_empty()
                 {
                     let mut cov = 0usize;
@@ -1282,8 +1287,8 @@ fn fit_calligraphy_plate_with_plate(
                             cov += 1;
                         }
                     }
-                    (cov * 100 >= pts_n * 55 && nl <= cur_l + 0.0045)
-                        || (cov * 100 >= pts_n * 70 && nl <= cur_l + 0.009)
+                    (cov * 100 >= pts_n * 45 && nl <= cur_l + 0.008)
+                        || (cov * 100 >= pts_n * 65 && nl <= cur_l + 0.018)
                 } else {
                     false
                 };
