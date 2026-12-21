@@ -226,6 +226,41 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
         ]
     };
 
+    // 自适应纸面噪声/暗角基底估计：抽样背景像素相对 local_bg 的正向亮度跌落，
+    // 洁净白纸时 bg_noise_p98 ≈ 0（保持 0.058 灵敏度）；泛黄噪点/暗角古纸时自动抬高去雾门槛（≤0.20），
+    // 防止暗角灰雾渗入 target_ink 拉低软 IoU 与墨色浓度估计。
+    let adaptive_floor = if is_rubbing_inverted {
+        0.16f32
+    } else {
+        let base_floor = if paper_luma < 165.0 {
+            0.115f32
+        } else {
+            0.058f32
+        };
+        let mut bg_drops = Vec::with_capacity(n / stride + 1);
+        let mut max_fg_drop = 0.0f32;
+        for i in (0..n).step_by(stride) {
+            if is_seal_mask[i] != 0 {
+                continue;
+            }
+            let lbg = local_bg[i].max(24.0);
+            let d = ((lbg - luma_full[i]) / lbg).clamp(0.0, 1.0);
+            if d > max_fg_drop {
+                max_fg_drop = d;
+            }
+            if d < 0.24 {
+                bg_drops.push(d);
+            }
+        }
+        if bg_drops.len() >= 64 && max_fg_drop >= 0.42 {
+            bg_drops.sort_by(|a, b| a.total_cmp(b));
+            let p98 = bg_drops[(bg_drops.len() * 98) / 100];
+            base_floor.max((p98 * 1.25).clamp(base_floor, 0.20))
+        } else {
+            base_floor
+        }
+    };
+
     let mut ink_map = vec![0.0f32; n];
     let mut clean_rgba = vec![0u8; n * 4];
     for i in 0..n {
@@ -249,7 +284,7 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
             } else {
                 let denom = lbg.max(24.0);
                 let raw_abs = ((lbg - luma) / denom).clamp(0.0, 1.0);
-                let floor = if paper_luma < 165.0 { 0.115 } else { 0.058 };
+                let floor = adaptive_floor;
                 if raw_abs < floor {
                     0.0
                 } else {
