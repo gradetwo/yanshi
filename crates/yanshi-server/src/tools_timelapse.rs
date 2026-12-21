@@ -356,6 +356,228 @@ fn cursor_overlay_dirty_rect(
     )
 }
 
+/// 预计算单笔脏矩形内发生变化像素到折线骨架的最近弧长，避免逐帧重复做 O(|dirty_px| × |segs|) 投影。
+struct SubstrokeArcCache {
+    changed: Vec<(usize, f64)>,
+    scale_len: f64,
+    feather: f64,
+}
+
+impl SubstrokeArcCache {
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        pre: &[u8],
+        post: &[u8],
+        w: u32,
+        h: u32,
+        dirty_doc: Option<Bbox>,
+        doc_w: u32,
+        doc_h: u32,
+        pts: &[(f64, f64)],
+        total_len: f64,
+    ) -> Self {
+        let sx = w as f64 / doc_w.max(1) as f64;
+        let sy = h as f64 / doc_h.max(1) as f64;
+        let (bx0, by0, bx1, by1) = match dirty_doc {
+            Some(b) => (
+                ((b.x * sx).floor() as i32 - 2).max(0) as usize,
+                ((b.y * sy).floor() as i32 - 2).max(0) as usize,
+                (((b.x + b.w) * sx).ceil() as i32 + 2).min(w as i32) as usize,
+                (((b.y + b.h) * sy).ceil() as i32 + 2).min(h as i32) as usize,
+            ),
+            None => (0, 0, w as usize, h as usize),
+        };
+        if bx1 <= bx0 || by1 <= by0 || pts.len() < 2 {
+            return Self {
+                changed: Vec::new(),
+                scale_len: 1.0,
+                feather: 18.0,
+            };
+        }
+
+        // 将 polyline 转换为输出分辨率并计算累计弧长
+        let mut cum = Vec::with_capacity(pts.len());
+        let mut spts: Vec<(f64, f64)> = Vec::with_capacity(pts.len());
+        let mut acc = 0.0;
+        for (i, &(x, y)) in pts.iter().enumerate() {
+            let px = x * sx;
+            let py = y * sy;
+            if i > 0 {
+                let (px0, py0) = spts[i - 1];
+                acc += ((px - px0).powi(2) + (py - py0).powi(2)).sqrt();
+            }
+            spts.push((px, py));
+            cum.push(acc);
+        }
+        let scale_len = if total_len > 1e-6 {
+            acc / total_len
+        } else {
+            1.0
+        };
+        let feather = 18.0_f64.max(acc * 0.08);
+
+        struct SegInfo {
+            x0: f64,
+            y0: f64,
+            vx: f64,
+            vy: f64,
+            inv_l2: f64,
+            c0: f64,
+            dc: f64,
+            min_x: f64,
+            max_x: f64,
+            min_y: f64,
+            max_y: f64,
+        }
+        let segs: Vec<SegInfo> = (0..spts.len() - 1)
+            .map(|k| {
+                let (x0, y0) = spts[k];
+                let (x1, y1) = spts[k + 1];
+                let vx = x1 - x0;
+                let vy = y1 - y0;
+                let l2 = vx * vx + vy * vy;
+                SegInfo {
+                    x0,
+                    y0,
+                    vx,
+                    vy,
+                    inv_l2: if l2 > 1e-6 { 1.0 / l2 } else { 0.0 },
+                    c0: cum[k],
+                    dc: cum[k + 1] - cum[k],
+                    min_x: x0.min(x1),
+                    max_x: x0.max(x1),
+                    min_y: y0.min(y1),
+                    max_y: y0.max(y1),
+                }
+            })
+            .collect();
+
+        let stride = w as usize * 3;
+        let mut seg_dy2 = vec![0.0_f64; segs.len()];
+        let mut changed = Vec::with_capacity(((bx1 - bx0) * (by1 - by0) / 4).min(65_536));
+        let mut hint_k: usize = 0;
+
+        for y in by0..by1 {
+            let fy = y as f64;
+            for (k, seg) in segs.iter().enumerate() {
+                let dy_box = if fy < seg.min_y {
+                    seg.min_y - fy
+                } else if fy > seg.max_y {
+                    fy - seg.max_y
+                } else {
+                    0.0
+                };
+                seg_dy2[k] = dy_box * dy_box;
+            }
+            for x in bx0..bx1 {
+                let i3 = y * stride + x * 3;
+                if pre[i3] == post[i3] && pre[i3 + 1] == post[i3 + 1] && pre[i3 + 2] == post[i3 + 2]
+                {
+                    continue;
+                }
+                let fx = x as f64;
+                // 先用上一像素的胜出段热启动 best_d2，令 AABB 下界立即剪掉绝大多数无关段，
+                // 并严格保留原顺序下最小索引打破平局的语义以保证 0-ULP 一致。
+                let hseg = &segs[hint_k];
+                let ht = (((fx - hseg.x0) * hseg.vx + (fy - hseg.y0) * hseg.vy) * hseg.inv_l2)
+                    .clamp(0.0, 1.0);
+                let hcx = hseg.x0 + hseg.vx * ht;
+                let hcy = hseg.y0 + hseg.vy * ht;
+                let mut best_d2 = (fx - hcx) * (fx - hcx) + (fy - hcy) * (fy - hcy);
+                let mut best_s = hseg.c0 + hseg.dc * ht;
+                let mut best_k = hint_k;
+
+                for (k, seg) in segs.iter().enumerate() {
+                    if k == hint_k {
+                        continue;
+                    }
+                    let dy2 = seg_dy2[k];
+                    if dy2 > best_d2 || (dy2 == best_d2 && k > best_k) {
+                        continue;
+                    }
+                    let dx_box = if fx < seg.min_x {
+                        seg.min_x - fx
+                    } else if fx > seg.max_x {
+                        fx - seg.max_x
+                    } else {
+                        0.0
+                    };
+                    let box_d2 = dx_box * dx_box + dy2;
+                    if box_d2 > best_d2 || (box_d2 == best_d2 && k > best_k) {
+                        continue;
+                    }
+                    let t = (((fx - seg.x0) * seg.vx + (fy - seg.y0) * seg.vy) * seg.inv_l2)
+                        .clamp(0.0, 1.0);
+                    let cx = seg.x0 + seg.vx * t;
+                    let cy = seg.y0 + seg.vy * t;
+                    let d2 = (fx - cx) * (fx - cx) + (fy - cy) * (fy - cy);
+                    if d2 < best_d2 || (d2 == best_d2 && k < best_k) {
+                        best_d2 = d2;
+                        best_s = seg.c0 + seg.dc * t;
+                        best_k = k;
+                    }
+                }
+                hint_k = best_k;
+                changed.push((i3, best_s));
+            }
+        }
+
+        Self {
+            changed,
+            scale_len,
+            feather,
+        }
+    }
+
+    fn apply_prefix(
+        &self,
+        pre: &[u8],
+        post: &[u8],
+        reveal_len: f64,
+        full_copy_pre: bool,
+        out: &mut [u8],
+    ) {
+        if full_copy_pre {
+            out.copy_from_slice(pre);
+        }
+        if self.changed.is_empty() {
+            return;
+        }
+        let rev_scaled = reveal_len * self.scale_len;
+        let rev_end = rev_scaled + self.feather;
+        let feather = self.feather;
+        for &(i3, best_s) in &self.changed {
+            if best_s <= rev_scaled {
+                out[i3] = post[i3];
+                out[i3 + 1] = post[i3 + 1];
+                out[i3 + 2] = post[i3 + 2];
+            } else if best_s >= rev_end {
+                if !full_copy_pre {
+                    out[i3] = pre[i3];
+                    out[i3 + 1] = pre[i3 + 1];
+                    out[i3 + 2] = pre[i3 + 2];
+                }
+            } else {
+                let e = (best_s - rev_scaled) / feather;
+                let m = 1.0 - e * e * (3.0 - 2.0 * e);
+                if m > 0.0 {
+                    let inv = 1.0 - m;
+                    out[i3] = (pre[i3] as f64 * inv + post[i3] as f64 * m).round() as u8;
+                    out[i3 + 1] =
+                        (pre[i3 + 1] as f64 * inv + post[i3 + 1] as f64 * m).round() as u8;
+                    out[i3 + 2] =
+                        (pre[i3 + 2] as f64 * inv + post[i3 + 2] as f64 * m).round() as u8;
+                } else if !full_copy_pre {
+                    out[i3] = pre[i3];
+                    out[i3 + 1] = pre[i3 + 1];
+                    out[i3 + 2] = pre[i3 + 2];
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn blend_substroke_prefix_rgb24(
     pre: &[u8],
@@ -730,22 +952,23 @@ fn resolve_segments_against_atoms(
 }
 
 fn flatten_to_rgb24_into(rgba: &[u8], out: &mut Vec<u8>) {
-    out.clear();
-    let needed = rgba.len() / 4 * 3;
-    if out.capacity() < needed {
-        out.reserve(needed - out.len());
-    }
-    for pixel in rgba.chunks_exact(4) {
+    let needed = (rgba.len() / 4) * 3;
+    out.resize(needed, 0);
+    for (dst, pixel) in out.chunks_exact_mut(3).zip(rgba.chunks_exact(4)) {
         let alpha = pixel[3] as u32;
         if alpha == 255 {
-            out.extend_from_slice(&pixel[..3]);
+            dst[0] = pixel[0];
+            dst[1] = pixel[1];
+            dst[2] = pixel[2];
         } else if alpha == 0 {
-            out.extend_from_slice(&[255, 255, 255]);
+            dst[0] = 255;
+            dst[1] = 255;
+            dst[2] = 255;
         } else {
-            for channel in &pixel[..3] {
-                let value = (*channel as u32 * alpha + 255 * (255 - alpha) + 127) / 255;
-                out.push(value as u8);
-            }
+            let bg = 255 * (255 - alpha) + 127;
+            dst[0] = ((pixel[0] as u32 * alpha + bg) / 255) as u8;
+            dst[1] = ((pixel[1] as u32 * alpha + bg) / 255) as u8;
+            dst[2] = ((pixel[2] as u32 * alpha + bg) / 255) as u8;
         }
     }
 }
@@ -2486,8 +2709,19 @@ fn replay_frames_owned(
                             }
                         }
                     }
-                    // 渐进落笔生长帧（脏矩形增量更新，避免 2K/4K 逐帧整画布拷贝）
+                    // 渐进落笔生长帧（单笔预计算弧长缓存 + 脏矩形增量更新，避免逐帧 O(|dirty_px| × |segs|) 投影与整画布拷贝）
                     if n_frames > 1 {
+                        let arc_cache = SubstrokeArcCache::build(
+                            pre_rgb,
+                            &rgb_buf,
+                            out_w,
+                            out_h,
+                            seg_dirty_for_sub,
+                            doc_w,
+                            doc_h,
+                            poly,
+                            total_len,
+                        );
                         substroke_rgb_buf.resize(rgb_buf.len(), 0);
                         substroke_rgb_buf.copy_from_slice(pre_rgb);
                         let mut prev_c_rect: Option<(usize, usize, usize, usize)> = None;
@@ -2504,17 +2738,10 @@ fn replay_frames_owned(
                             let u = fi as f64 / n_frames as f64;
                             let p = substroke_ease_progress(u, &extras.substroke_speed_curve);
                             let rev_len = total_len * p;
-                            blend_substroke_prefix_rgb24(
+                            arc_cache.apply_prefix(
                                 pre_rgb,
                                 &rgb_buf,
-                                out_w,
-                                out_h,
-                                seg_dirty_for_sub,
-                                doc_w,
-                                doc_h,
-                                poly,
                                 rev_len,
-                                total_len,
                                 false,
                                 &mut substroke_rgb_buf,
                             );
@@ -2546,7 +2773,15 @@ fn replay_frames_owned(
             }
         }
         if extras.substroke_progression {
-            prev_clean_rgb = Some(rgb_buf.clone());
+            match prev_clean_rgb.as_mut() {
+                Some(buf) => {
+                    buf.resize(rgb_buf.len(), 0);
+                    buf.copy_from_slice(&rgb_buf);
+                }
+                None => {
+                    prev_clean_rgb = Some(rgb_buf.clone());
+                }
+            }
         }
         let clean_last_rgb = if is_last
             && ((extras.hold_frames > 0 && extras.show_cursor) || extras.live_wet_bloom)
@@ -3397,5 +3632,102 @@ mod pacing_tests {
             (total_planned as isize - 144).abs() <= 6,
             "total planned frames with cursor travel + drying tail must track 144, got {total_planned}"
         );
+    }
+
+    #[test]
+    fn substroke_arc_cache_matches_reference_bit_for_bit() {
+        let w = 256u32;
+        let h = 256u32;
+        let pre = vec![240u8; (w * h * 3) as usize];
+        let mut post = pre.clone();
+        // 构造一条多段曲线，包含水平、斜线与回折（容易触发段间等距平局）
+        let pts: Vec<(f64, f64)> = (0..40)
+            .map(|i| {
+                let t = i as f64 / 39.0;
+                let x = 20.0 + t * 210.0;
+                let y = 128.0 + (t * std::f64::consts::PI * 3.0).sin() * 60.0;
+                (x, y)
+            })
+            .collect();
+        let total_len = polyline_arc_length(&pts);
+        for y in 40..220usize {
+            for x in 15..240usize {
+                if (x + y * 3) % 2 == 0 {
+                    let i3 = (y * w as usize + x) * 3;
+                    post[i3] = ((x * 7) & 0xff) as u8;
+                    post[i3 + 1] = ((y * 5) & 0xff) as u8;
+                    post[i3 + 2] = (((x ^ y) * 3) & 0xff) as u8;
+                }
+            }
+        }
+        let dirty = Some(Bbox::new(15.0, 40.0, 225.0, 180.0));
+        let cache = SubstrokeArcCache::build(&pre, &post, w, h, dirty, w, h, &pts, total_len);
+
+        // 1) full_copy_pre = true 多帧对比
+        for fi in 0..=12 {
+            let rev = total_len * (fi as f64 / 12.0);
+            let mut out_ref = vec![0u8; pre.len()];
+            let mut out_fast = vec![0u8; pre.len()];
+            blend_substroke_prefix_rgb24(
+                &pre,
+                &post,
+                w,
+                h,
+                dirty,
+                w,
+                h,
+                &pts,
+                rev,
+                total_len,
+                true,
+                &mut out_ref,
+            );
+            cache.apply_prefix(&pre, &post, rev, true, &mut out_fast);
+            assert_eq!(out_ref, out_fast, "mismatch on full_copy_pre=true fi={fi}");
+        }
+
+        // 2) full_copy_pre = false（模拟真实增量缓冲与光标恢复后的回写）
+        let mut out_ref = pre.clone();
+        let mut out_fast = pre.clone();
+        for fi in [1usize, 3, 6, 9, 4, 11] {
+            let rev = total_len * (fi as f64 / 12.0);
+            blend_substroke_prefix_rgb24(
+                &pre,
+                &post,
+                w,
+                h,
+                dirty,
+                w,
+                h,
+                &pts,
+                rev,
+                total_len,
+                false,
+                &mut out_ref,
+            );
+            cache.apply_prefix(&pre, &post, rev, false, &mut out_fast);
+            assert_eq!(out_ref, out_fast, "mismatch on full_copy_pre=false fi={fi}");
+        }
+    }
+
+    #[test]
+    fn flatten_to_rgb24_into_matches_exact_alpha_compositing() {
+        let mut rgba = Vec::with_capacity(256 * 4);
+        for a in 0..=255u8 {
+            rgba.extend_from_slice(&[a.wrapping_mul(3), a.wrapping_mul(5), a.wrapping_mul(7), a]);
+        }
+        let mut out = Vec::new();
+        flatten_to_rgb24_into(&rgba, &mut out);
+        assert_eq!(out.len(), 256 * 3);
+        for a in 0..=255usize {
+            let r = (a as u8).wrapping_mul(3) as u32;
+            let g = (a as u8).wrapping_mul(5) as u32;
+            let b = (a as u8).wrapping_mul(7) as u32;
+            let au = a as u32;
+            let exp_r = ((r * au + 255 * (255 - au) + 127) / 255) as u8;
+            let exp_g = ((g * au + 255 * (255 - au) + 127) / 255) as u8;
+            let exp_b = ((b * au + 255 * (255 - au) + 127) / 255) as u8;
+            assert_eq!(&out[a * 3..a * 3 + 3], &[exp_r, exp_g, exp_b], "alpha={a}");
+        }
     }
 }
