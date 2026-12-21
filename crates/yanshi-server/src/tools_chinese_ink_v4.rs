@@ -3530,6 +3530,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                 work_size_px: 128,
                 inner_passes: 2,
                 seed: args.get("seed").and_then(Value::as_u64).unwrap_or(2026),
+                enable_multires_pyramid: true,
             },
         );
         if dna_override.is_none() {

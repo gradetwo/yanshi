@@ -101,6 +101,7 @@ enum Subcommand {
     Harvest,
     Batch,
     Validate,
+    Benchmark,
 }
 
 struct CliArgs {
@@ -157,6 +158,8 @@ struct CliArgs {
     synth_crispness: f32,
     synth_tip_ink: f32,
     synth_seal: bool,
+    bench_scripts: Vec<String>,
+    bench_work_sizes: Vec<u32>,
 }
 
 fn print_usage() {
@@ -280,6 +283,8 @@ fn parse_args() -> CliArgs {
         synth_crispness: 0.35,
         synth_tip_ink: 0.92,
         synth_seal: false,
+        bench_scripts: vec!["kaishu".into(), "xingshu".into()],
+        bench_work_sizes: vec![128, 256],
     };
 
     let mut i = 0;
@@ -318,6 +323,11 @@ fn parse_args() -> CliArgs {
                 cli.subcommand = Subcommand::Validate;
                 i = 1;
             }
+            "benchmark" => {
+                cli.subcommand = Subcommand::Benchmark;
+                cli.text = "永和九年".into();
+                i = 1;
+            }
             _ => {}
         }
     }
@@ -337,6 +347,28 @@ fn parse_args() -> CliArgs {
             "--synth-specimen" => cli.synth_specimen_path = Some(next(&mut i)),
             "--text" => cli.text = next(&mut i),
             "--script" => cli.script = next(&mut i),
+            "--scripts" => {
+                let raw = next(&mut i);
+                let parsed: Vec<String> = raw
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !parsed.is_empty() {
+                    cli.bench_scripts = parsed;
+                }
+            }
+            "--work-sizes" => {
+                let raw = next(&mut i);
+                let parsed: Vec<u32> = raw
+                    .split(',')
+                    .filter_map(|s| s.trim().parse::<u32>().ok())
+                    .filter(|&v| (64..=512).contains(&v))
+                    .collect();
+                if !parsed.is_empty() {
+                    cli.bench_work_sizes = parsed;
+                }
+            }
             "--layout" => cli.layout = next(&mut i),
             "--master" => cli.master = Some(next(&mut i)),
             "--work-id" => cli.work_id = Some(next(&mut i)),
@@ -834,6 +866,7 @@ fn run_fit_plate(cli: &CliArgs) -> Result<(), String> {
         work_size_px: cli.work_size.clamp(64, 512),
         inner_passes: cli.passes.clamp(1, 8),
         seed: cli.seed,
+        enable_multires_pyramid: true,
     };
 
     let t_opt = Instant::now();
@@ -1505,6 +1538,8 @@ fn run_batch(cli: &CliArgs) -> Result<(), String> {
             synth_crispness: cli.synth_crispness,
             synth_tip_ink: cli.synth_tip_ink,
             synth_seal: false,
+            bench_scripts: Vec::new(),
+            bench_work_sizes: Vec::new(),
         };
         apply_request_file_to_cli(&mut sub_cli, &job.req);
         match run_fit_plate(&sub_cli) {
@@ -1551,6 +1586,341 @@ fn run_validate(cli: &CliArgs) -> Result<(), String> {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct BenchmarkCaseReport {
+    script: String,
+    work_size_px: u32,
+    multires_pyramid: bool,
+    glyph_count: usize,
+    elapsed_ms: u64,
+    ms_per_glyph: f64,
+    mean_iou: f32,
+    mean_l1: f32,
+    skeleton_dist_em: f32,
+    endpoint_err_em: f32,
+    water_err: f32,
+    size_scale_err: f32,
+    refine_ms_per_glyph: f64,
+    validate_ir_ok: bool,
+    topology_sources: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct BenchmarkSummaryReport {
+    text: String,
+    seed: u64,
+    cases: Vec<BenchmarkCaseReport>,
+    validate_pass_rate: f32,
+    pyramid_speedup_ratio: Option<f64>,
+    pyramid_iou_delta: Option<f32>,
+}
+
+fn run_benchmark(cli: &CliArgs) -> Result<(), String> {
+    let mut cases: Vec<BenchmarkCaseReport> = Vec::new();
+    let mut pass_cnt = 0usize;
+    let mut first_hi_case: Option<(String, u32, u64, f32)> = None;
+
+    println!(
+        "{:<10} {:>6} {:>7} {:>9} {:>7} {:>7} {:>8} {:>8} {:>7} {:>7} {:>6}",
+        "script",
+        "ws",
+        "pyramid",
+        "ms/glyph",
+        "IoU",
+        "L1",
+        "skel_em",
+        "end_em",
+        "w_err",
+        "ref_ms",
+        "IR_OK"
+    );
+
+    for script in &cli.bench_scripts {
+        let mut synth_cli = CliArgs {
+            subcommand: Subcommand::FitPlate,
+            request_path: None,
+            image_path: None,
+            synth_specimen_path: None,
+            text: cli.text.clone(),
+            script: script.clone(),
+            layout: "vertical_rtl".into(),
+            master: cli.master.clone(),
+            work_id: None,
+            plate_id: None,
+            provenance_grade: "synthetic_benchmark".into(),
+            variant: cli.variant.clone(),
+            work_size: 128,
+            passes: cli.passes,
+            seed: cli.seed,
+            jobs: cli.jobs,
+            crop_manifest_path: None,
+            evidence_level: "minimal".into(),
+            out_dir: None,
+            out_json: None,
+            out_ir: None,
+            validate_ir: false,
+            validate_only_ir: None,
+            state_path: None,
+            constraints_path: None,
+            weight_map_path: None,
+            max_local_steps: 8,
+            out_residual_dir: None,
+            out_compare: None,
+            profile_path: None,
+            style_pack_path: None,
+            num_candidates: 3,
+            harvest_inputs: Vec::new(),
+            harvest_in_dir: None,
+            harvest_out: None,
+            style_id: "bench".into(),
+            manifest_path: None,
+            out_root: None,
+            resume: false,
+            synthesize_text: None,
+            out_synth: None,
+            synth_master: None,
+            synth_brush: cli.synth_brush.clone(),
+            synth_water: cli.synth_water,
+            synth_size_scale: cli.synth_size_scale,
+            synth_crispness: cli.synth_crispness,
+            synth_tip_ink: cli.synth_tip_ink,
+            synth_seal: false,
+            bench_scripts: Vec::new(),
+            bench_work_sizes: Vec::new(),
+        };
+        let (w, h, rgba, gt_mat) = synthesize_ground_truth_plate(&synth_cli);
+        let img_sha = sha256_hex(&rgba);
+
+        for &ws in &cli.bench_work_sizes {
+            synth_cli.work_size = ws;
+            let cfg = FitCalligraphyConfig {
+                script: script.clone(),
+                master_hint: cli.master.clone(),
+                layout_mode: "vertical_rtl".into(),
+                script_variant: cli.variant.clone(),
+                work_size_px: ws,
+                inner_passes: cli.passes,
+                seed: cli.seed,
+                enable_multires_pyramid: true,
+            };
+            let t0 = Instant::now();
+            let mut fit_res =
+                fit_calligraphy_plate_with_manifest(&rgba, w, h, &cli.text, &cfg, None);
+            let elapsed_ms = t0.elapsed().as_millis() as u64;
+            let n_glyphs = fit_res.characters.len().max(1);
+            let ms_per_glyph = elapsed_ms as f64 / n_glyphs as f64;
+
+            let meta = IrExportMeta {
+                plate_id: format!("bench_{script}_{ws}"),
+                image_path: "synthetic://benchmark".into(),
+                image_sha256: img_sha.clone(),
+                image_width: w,
+                image_height: h,
+                layout_mode: "vertical_rtl".into(),
+                script_variant: cli.variant.clone(),
+                master_id: cli.master.clone(),
+                work_id: Some("benchmark".into()),
+                provenance_grade: "synthetic_benchmark".into(),
+                crop_manifest_id: None,
+                seed: cli.seed,
+                run_id: format!("bench_{script}_{ws}"),
+                commit: option_env!("YANSHI_GIT_COMMIT").unwrap_or("next").into(),
+                created_at: utc_now_iso8601().0,
+                config_fingerprint: sha256_hex(format!("{script}:{ws}:{}", cli.seed).as_bytes()),
+                fit_round: 0,
+                compute_real_replay_hash: false,
+            };
+            let (plate_ir, _residuals) = export_plate_ir(&fit_res, &meta);
+            let validate_ok = validate_plate_ir(&plate_ir).is_ok();
+            if validate_ok {
+                pass_cnt += 1;
+            }
+            let skel_em = if plate_ir.glyphs.is_empty() {
+                0.0
+            } else {
+                plate_ir
+                    .glyphs
+                    .iter()
+                    .map(|g| g.quality.metrics.skeleton_dist_em)
+                    .sum::<f32>()
+                    / plate_ir.glyphs.len() as f32
+            };
+            let end_em = if plate_ir.glyphs.is_empty() {
+                0.0
+            } else {
+                plate_ir
+                    .glyphs
+                    .iter()
+                    .map(|g| g.quality.metrics.endpoint_err_em)
+                    .sum::<f32>()
+                    / plate_ir.glyphs.len() as f32
+            };
+
+            // 单字 ROI 精修耗时基准
+            let t_ref = Instant::now();
+            if let Some(fc0) = fit_res.characters.first_mut() {
+                let _ = refine_glyph_roi(
+                    fc0,
+                    &fit_res.fitted_material,
+                    ws,
+                    cli.seed,
+                    &AgentConstraints::default(),
+                    None,
+                    6,
+                );
+            }
+            let refine_ms = t_ref.elapsed().as_secs_f64() * 1000.0;
+
+            let water_err = (fit_res.fitted_material.water_load - gt_mat.water_load).abs();
+            let size_scale_err = (fit_res.fitted_material.size_scale - gt_mat.size_scale).abs();
+            let topo_sources: Vec<String> = fit_res
+                .characters
+                .iter()
+                .map(|c| c.topology_source.clone())
+                .collect();
+
+            println!(
+                "{:<10} {:>6} {:>7} {:>9.1} {:>7.3} {:>7.4} {:>8.2} {:>8.2} {:>7.3} {:>7.1} {:>6}",
+                script,
+                ws,
+                if ws >= 256 { "128->hi" } else { "native" },
+                ms_per_glyph,
+                fit_res.mean_final_iou,
+                fit_res.mean_final_l1,
+                skel_em,
+                end_em,
+                water_err,
+                refine_ms,
+                if validate_ok { "PASS" } else { "FAIL" }
+            );
+
+            if ws >= 256 && first_hi_case.is_none() {
+                first_hi_case = Some((script.clone(), ws, elapsed_ms, fit_res.mean_final_iou));
+            }
+
+            cases.push(BenchmarkCaseReport {
+                script: script.clone(),
+                work_size_px: ws,
+                multires_pyramid: ws >= 256,
+                glyph_count: fit_res.characters.len(),
+                elapsed_ms,
+                ms_per_glyph,
+                mean_iou: fit_res.mean_final_iou,
+                mean_l1: fit_res.mean_final_l1,
+                skeleton_dist_em: skel_em,
+                endpoint_err_em: end_em,
+                water_err,
+                size_scale_err,
+                refine_ms_per_glyph: refine_ms,
+                validate_ir_ok: validate_ok,
+                topology_sources: topo_sources,
+            });
+        }
+    }
+
+    // 实测 128->hi 金字塔 vs 原生全分辨率加速比
+    let mut pyramid_speedup_ratio = None;
+    let mut pyramid_iou_delta = None;
+    if let Some((script, hi_ws, pyr_ms, pyr_iou)) = first_hi_case {
+        let synth_cli = CliArgs {
+            subcommand: Subcommand::FitPlate,
+            request_path: None,
+            image_path: None,
+            synth_specimen_path: None,
+            text: cli.text.clone(),
+            script: script.clone(),
+            layout: "vertical_rtl".into(),
+            master: cli.master.clone(),
+            work_id: None,
+            plate_id: None,
+            provenance_grade: "synthetic_benchmark".into(),
+            variant: cli.variant.clone(),
+            work_size: hi_ws,
+            passes: cli.passes,
+            seed: cli.seed,
+            jobs: cli.jobs,
+            crop_manifest_path: None,
+            evidence_level: "minimal".into(),
+            out_dir: None,
+            out_json: None,
+            out_ir: None,
+            validate_ir: false,
+            validate_only_ir: None,
+            state_path: None,
+            constraints_path: None,
+            weight_map_path: None,
+            max_local_steps: 8,
+            out_residual_dir: None,
+            out_compare: None,
+            profile_path: None,
+            style_pack_path: None,
+            num_candidates: 3,
+            harvest_inputs: Vec::new(),
+            harvest_in_dir: None,
+            harvest_out: None,
+            style_id: "bench".into(),
+            manifest_path: None,
+            out_root: None,
+            resume: false,
+            synthesize_text: None,
+            out_synth: None,
+            synth_master: None,
+            synth_brush: cli.synth_brush.clone(),
+            synth_water: cli.synth_water,
+            synth_size_scale: cli.synth_size_scale,
+            synth_crispness: cli.synth_crispness,
+            synth_tip_ink: cli.synth_tip_ink,
+            synth_seal: false,
+            bench_scripts: Vec::new(),
+            bench_work_sizes: Vec::new(),
+        };
+        let (w, h, rgba, _) = synthesize_ground_truth_plate(&synth_cli);
+        let native_cfg = FitCalligraphyConfig {
+            script: script.clone(),
+            master_hint: cli.master.clone(),
+            layout_mode: "vertical_rtl".into(),
+            script_variant: cli.variant.clone(),
+            work_size_px: hi_ws,
+            inner_passes: cli.passes,
+            seed: cli.seed,
+            enable_multires_pyramid: false,
+        };
+        let t_nat = Instant::now();
+        let nat_res =
+            fit_calligraphy_plate_with_manifest(&rgba, w, h, &cli.text, &native_cfg, None);
+        let nat_ms = t_nat.elapsed().as_millis() as u64;
+        let ratio = nat_ms.max(1) as f64 / pyr_ms.max(1) as f64;
+        let iou_delta = pyr_iou - nat_res.mean_final_iou;
+        pyramid_speedup_ratio = Some(ratio);
+        pyramid_iou_delta = Some(iou_delta);
+        println!(
+            "Pyramid ({script} 128->{hi_ws} vs native {hi_ws}): {pyr_ms}ms vs {nat_ms}ms => {ratio:.2}x speedup (IoU delta: {iou_delta:+.3})"
+        );
+    }
+
+    let validate_pass_rate = if cases.is_empty() {
+        1.0
+    } else {
+        pass_cnt as f32 / cases.len() as f32
+    };
+    let summary = BenchmarkSummaryReport {
+        text: cli.text.clone(),
+        seed: cli.seed,
+        cases,
+        validate_pass_rate,
+        pyramid_speedup_ratio,
+        pyramid_iou_delta,
+    };
+
+    if let Some(ref out_p) = cli.harvest_out.as_ref().or(cli.out_json.as_ref()) {
+        let json = serde_json::to_string_pretty(&summary)
+            .map_err(|e| format!("序列化 benchmark 报告失败: {e}"))?;
+        atomic_write_bytes(Path::new(out_p), json.as_bytes())?;
+        println!("Benchmark JSON 已写入: {out_p}");
+    }
+    Ok(())
+}
+
 fn main() {
     let mut cli = parse_args();
 
@@ -1589,6 +1959,7 @@ fn main() {
         Subcommand::Harvest => run_harvest(&cli),
         Subcommand::Batch => run_batch(&cli),
         Subcommand::Validate => run_validate(&cli),
+        Subcommand::Benchmark => run_benchmark(&cli),
     };
 
     if let Err(e) = res {

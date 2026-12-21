@@ -743,64 +743,112 @@ fn connection_str(c: ConnectionStyle) -> &'static str {
     }
 }
 
-/// 快速 2-pass Chamfer 距离变换（到非零像素集的欧氏近似距离）。
+/// 快速 2-pass Chamfer 距离变换（到非零像素集的欧氏近似距离，内域无边界分支）。
 pub fn chamfer_distance_to_set(binary: &[u8], size: usize) -> Vec<f32> {
     const INF: f32 = 1e6;
-    let n = size * size;
-    let mut dist = vec![INF; n];
-    for i in 0..n {
-        if binary[i] != 0 {
-            dist[i] = 0.0;
-        }
-    }
     const D1: f32 = 1.0;
     const D2: f32 = core::f32::consts::SQRT_2;
-    for y in 0..size {
-        let row = y * size;
-        for x in 0..size {
-            let idx = row + x;
-            let mut d = dist[idx];
-            if d == 0.0 {
-                continue;
-            }
-            if x > 0 {
-                d = d.min(dist[idx - 1] + D1);
-            }
-            if y > 0 {
-                let up = idx - size;
-                d = d.min(dist[up] + D1);
-                if x > 0 {
-                    d = d.min(dist[up - 1] + D2);
-                }
-                if x + 1 < size {
-                    d = d.min(dist[up + 1] + D2);
-                }
-            }
-            dist[idx] = d;
+    let n = size * size;
+    if size == 0 {
+        return Vec::new();
+    }
+    let mut dist = vec![INF; n];
+    for (d, &b) in dist.iter_mut().zip(binary.iter().take(n)) {
+        if b != 0 {
+            *d = 0.0;
         }
     }
-    for y in (0..size).rev() {
+    if size == 1 {
+        return dist;
+    }
+
+    // Forward pass: row 0
+    for x in 1..size {
+        let d = dist[x];
+        if d > 0.0 {
+            dist[x] = d.min(dist[x - 1] + D1);
+        }
+    }
+    // Forward pass: rows 1..size (interior x in 1..size-1 is branch-free)
+    for y in 1..size {
         let row = y * size;
-        for x in (0..size).rev() {
+        let up_row = row - size;
+        // x = 0
+        {
+            let d = dist[row];
+            if d > 0.0 {
+                dist[row] = d.min(dist[up_row] + D1).min(dist[up_row + 1] + D2);
+            }
+        }
+        // interior: 1..size-1
+        for x in 1..(size - 1) {
             let idx = row + x;
-            let mut d = dist[idx];
-            if d == 0.0 {
-                continue;
+            let d = dist[idx];
+            if d > 0.0 {
+                let up = up_row + x;
+                let m1 = (dist[idx - 1] + D1).min(dist[up] + D1);
+                let m2 = (dist[up - 1] + D2).min(dist[up + 1] + D2);
+                dist[idx] = d.min(m1.min(m2));
             }
-            if x + 1 < size {
-                d = d.min(dist[idx + 1] + D1);
+        }
+        // x = size - 1
+        {
+            let idx = row + size - 1;
+            let d = dist[idx];
+            if d > 0.0 {
+                let up = up_row + size - 1;
+                dist[idx] = d
+                    .min(dist[idx - 1] + D1)
+                    .min(dist[up] + D1)
+                    .min(dist[up - 1] + D2);
             }
-            if y + 1 < size {
-                let dn = idx + size;
-                d = d.min(dist[dn] + D1);
-                if x > 0 {
-                    d = d.min(dist[dn - 1] + D2);
-                }
-                if x + 1 < size {
-                    d = d.min(dist[dn + 1] + D2);
-                }
+        }
+    }
+
+    // Backward pass: last row
+    {
+        let row = (size - 1) * size;
+        for x in (0..(size - 1)).rev() {
+            let idx = row + x;
+            let d = dist[idx];
+            if d > 0.0 {
+                dist[idx] = d.min(dist[idx + 1] + D1);
             }
-            dist[idx] = d;
+        }
+    }
+    // Backward pass: rows (0..size-1).rev() (interior x in (1..size-1).rev() is branch-free)
+    for y in (0..(size - 1)).rev() {
+        let row = y * size;
+        let dn_row = row + size;
+        // x = size - 1
+        {
+            let idx = row + size - 1;
+            let d = dist[idx];
+            if d > 0.0 {
+                let dn = dn_row + size - 1;
+                dist[idx] = d.min(dist[dn] + D1).min(dist[dn - 1] + D2);
+            }
+        }
+        // interior: (1..size-1).rev()
+        for x in (1..(size - 1)).rev() {
+            let idx = row + x;
+            let d = dist[idx];
+            if d > 0.0 {
+                let dn = dn_row + x;
+                let m1 = (dist[idx + 1] + D1).min(dist[dn] + D1);
+                let m2 = (dist[dn - 1] + D2).min(dist[dn + 1] + D2);
+                dist[idx] = d.min(m1.min(m2));
+            }
+        }
+        // x = 0
+        {
+            let d = dist[row];
+            if d > 0.0 {
+                dist[row] = d
+                    .min(dist[row + 1] + D1)
+                    .min(dist[dn_row] + D1)
+                    .min(dist[dn_row + 1] + D2);
+            }
         }
     }
     dist
@@ -1040,30 +1088,126 @@ pub fn compute_extended_metrics_with_cache(
         return (QualityMetricsIr::default(), Vec::new(), Vec::new());
     }
 
+    // 单趟融合扫描：同步计算 L1、4×4 粗 L1、Soft-IoU/Dice、水晕/飞白率与二值掩码，降低内存带宽 ~3×
     let mut inter = 0.0f32;
     let mut sum_t = 0.0f32;
     let mut sum_p = 0.0f32;
     let mut union = 0.0f32;
     let mut l1_sum = 0.0f32;
-    for i in 0..n {
-        let t = target_ink[i].clamp(0.0, 1.0);
-        let p = pred_ink[i].clamp(0.0, 1.0);
-        inter += t.min(p);
-        union += t.max(p);
-        sum_t += t;
-        sum_p += p;
-        l1_sum += (t - p).abs();
+    let blk = 4usize.min(work_size.max(1));
+    let gx_n = work_size / blk;
+    let gy_n = work_size / blk;
+    let inv_blk_area = 1.0 / (blk * blk) as f32;
+    let mut coarse_diff_row = vec![0.0f32; gx_n];
+    let mut coarse_l1_sum = 0.0f32;
+    let mut halo_cnt = 0usize;
+    let mut core_cnt = 0usize;
+    let mut feibai_cnt = 0usize;
+    let mut pred_mask = vec![0u8; n];
+    let last_xy = work_size.saturating_sub(1);
+
+    for y in 0..work_size {
+        let row = y * work_size;
+        let in_gy = y < gy_n * blk;
+        let interior_y = y > 0 && y < last_xy;
+        for x in 0..work_size {
+            let idx = row + x;
+            let raw_t = target_ink[idx];
+            let raw_p = pred_ink[idx];
+            let t = raw_t.clamp(0.0, 1.0);
+            let p = raw_p.clamp(0.0, 1.0);
+            inter += t.min(p);
+            union += t.max(p);
+            sum_t += t;
+            sum_p += p;
+            l1_sum += (t - p).abs();
+            if raw_p >= 0.22 {
+                pred_mask[idx] = 1;
+            }
+            if in_gy {
+                let gx = x / blk;
+                if gx < gx_n {
+                    coarse_diff_row[gx] += raw_t - raw_p;
+                }
+            }
+            if interior_y && x > 0 && x < last_xy {
+                if (0.08..=0.38).contains(&raw_p) {
+                    halo_cnt += 1;
+                } else if raw_p > 0.55 {
+                    core_cnt += 1;
+                } else if raw_p < 0.14 {
+                    let dark_nb = (pred_ink[idx - 1] > 0.40) as u8
+                        + (pred_ink[idx + 1] > 0.40) as u8
+                        + (pred_ink[idx - work_size] > 0.40) as u8
+                        + (pred_ink[idx + work_size] > 0.40) as u8;
+                    if dark_nb >= 3 {
+                        feibai_cnt += 1;
+                    }
+                }
+            }
+        }
+        if in_gy && (y + 1) % blk == 0 {
+            for v in &mut coarse_diff_row {
+                coarse_l1_sum += (*v * inv_blk_area).abs();
+                *v = 0.0;
+            }
+        }
     }
     let soft_dice = ((2.0 * inter) / (sum_t + sum_p + 1e-6)).clamp(0.0, 1.0);
     let soft_iou = (inter / (union + 1e-6)).clamp(0.0, 1.0);
     let l1_fine = l1_sum / n as f32;
-    let l1_coarse = compute_coarse_l1(target_ink, pred_ink, work_size);
-    let (pred_halo, pred_feibai) = compute_halo_and_feibai_ratios(pred_ink, work_size);
+    let l1_coarse = if gx_n > 0 && gy_n > 0 {
+        coarse_l1_sum / (gx_n * gy_n) as f32
+    } else {
+        0.0
+    };
+    let pred_halo = if core_cnt > 0 {
+        (halo_cnt as f32 / core_cnt as f32).clamp(0.0, 4.0)
+    } else {
+        0.0
+    };
+    let pred_feibai = (feibai_cnt as f32 / (core_cnt + halo_cnt + feibai_cnt).max(1).min(n) as f32)
+        .clamp(0.0, 1.0);
     let halo_diff = (cache.halo_ratio - pred_halo).abs();
     let feibai_diff = (cache.feibai_ratio - pred_feibai).abs();
 
-    // 真实双向边缘 Chamfer
-    let (_pred_mask, edge_p, cnt_p) = extract_binary_mask_and_edges(pred_ink, work_size, 0.22);
+    // 真实双向边缘 Chamfer（复用融合趟生成的 pred_mask，内域无边界分支）
+    let mut edge_p = vec![0u8; n];
+    let mut cnt_p = 0usize;
+    for y in 0..work_size {
+        let row = y * work_size;
+        if y == 0 || y == last_xy {
+            for x in 0..work_size {
+                let idx = row + x;
+                if pred_mask[idx] != 0 {
+                    edge_p[idx] = 1;
+                    cnt_p += 1;
+                }
+            }
+        } else {
+            if pred_mask[row] != 0 {
+                edge_p[row] = 1;
+                cnt_p += 1;
+            }
+            for x in 1..last_xy {
+                let idx = row + x;
+                if pred_mask[idx] != 0
+                    && (pred_mask[idx - 1] == 0
+                        || pred_mask[idx + 1] == 0
+                        || pred_mask[idx - work_size] == 0
+                        || pred_mask[idx + work_size] == 0)
+                {
+                    edge_p[idx] = 1;
+                    cnt_p += 1;
+                }
+            }
+            let r_end = row + last_xy;
+            if pred_mask[r_end] != 0 {
+                edge_p[r_end] = 1;
+                cnt_p += 1;
+            }
+        }
+    }
     let edge_chamfer_px = if cache.edge_count > 0 && cnt_p > 0 {
         let dt_p = chamfer_distance_to_set(&edge_p, work_size);
         let mut s_pt = 0.0f32;

@@ -10537,6 +10537,7 @@ fn callig_fit_reduces_loss_and_renders_comparison_sheet() {
         work_size_px: 64,
         inner_passes: 2,
         seed: 42,
+        enable_multires_pyramid: true,
     };
     let res = fit_calligraphy_plate(&rgba, w, h, "山", &cfg);
     assert_eq!(res.characters.len(), 1);
@@ -10629,6 +10630,7 @@ fn callig_fit_cursive_loop_activates_medial_axis_topology() {
         work_size_px: 64,
         inner_passes: 2,
         seed: 7,
+        enable_multires_pyramid: true,
     };
     let res = fit_calligraphy_plate(&rgba, w, h, "筍", &cfg);
     assert_eq!(res.characters.len(), 1);
@@ -10708,6 +10710,7 @@ fn callig_fit_local_illumination_normalization_and_border_intruder_denoise() {
         work_size_px: 128,
         inner_passes: 2,
         seed: 42,
+        enable_multires_pyramid: true,
     };
     let res = fit_calligraphy_plate(&rgba, w, h, "十", &cfg);
     assert_eq!(res.characters.len(), 1);

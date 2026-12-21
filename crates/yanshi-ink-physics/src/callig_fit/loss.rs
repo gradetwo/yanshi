@@ -1,0 +1,1082 @@
+//! 渲染缓存、增量代理光栅化（IncrementalSurrogate）、目标场（TargetField）与拟合损失评估。
+
+use super::*;
+
+/// 统计单字连续墨韵图的物理特征（覆盖率、均值、水晕/核心比、内部飞白率）。
+pub fn compute_ink_image_stats(ink: &[f32], size: usize) -> InkImageStats {
+    if ink.is_empty() || size < 4 {
+        return InkImageStats {
+            coverage_ratio: 0.0,
+            mean_ink: 0.0,
+            halo_to_core_ratio: 0.0,
+            feibai_ratio: 0.0,
+        };
+    }
+    let mut active = 0usize;
+    let mut sum_ink = 0.0f64;
+    let mut halo_px = 0usize;
+    let mut core_px = 0usize;
+    let mut feibai_px = 0usize;
+
+    for y in 1..size - 1 {
+        let row = y * size;
+        for x in 1..size - 1 {
+            let v = ink[row + x];
+            if v > 0.08 {
+                active += 1;
+                sum_ink += f64::from(v);
+                if v < 0.38 {
+                    halo_px += 1;
+                } else if v > 0.55 {
+                    core_px += 1;
+                }
+            } else {
+                let n_dark = usize::from(ink[row + x - 1] > 0.35)
+                    + usize::from(ink[row + x + 1] > 0.35)
+                    + usize::from(ink[row - size + x] > 0.35)
+                    + usize::from(ink[row + size + x] > 0.35);
+                if n_dark >= 2 {
+                    feibai_px += 1;
+                }
+            }
+        }
+    }
+    let total = (size * size) as f32;
+    InkImageStats {
+        coverage_ratio: active as f32 / total,
+        mean_ink: if active > 0 {
+            (sum_ink / active as f64) as f32
+        } else {
+            0.0
+        },
+        halo_to_core_ratio: halo_px as f32 / (core_px.max(1) as f32),
+        feibai_ratio: feibai_px as f32 / (active.max(1) as f32),
+    }
+}
+
+pub(super) struct FitRenderScratch {
+    pub(super) seed: u64,
+    pub(super) work_size: u32,
+    pub(super) paper_kind: XuanPaperKind,
+    pub(super) world: InkPhysicsWorld,
+    pub(super) white_base: Vec<u8>,
+    pub(super) rgba_buf: Vec<u8>,
+    pub(super) pts_buf: Vec<StrokeSamplePoint>,
+}
+
+impl FitRenderScratch {
+    pub(super) fn new(seed: u64, work_size: u32, paper_kind: XuanPaperKind) -> Self {
+        let n_rgba = (work_size as usize) * (work_size as usize) * 4;
+        Self {
+            seed,
+            work_size,
+            paper_kind,
+            world: InkPhysicsWorld::new(seed, work_size, work_size),
+            white_base: vec![255u8; n_rgba],
+            rgba_buf: vec![255u8; n_rgba],
+            pts_buf: Vec::with_capacity(64),
+        }
+    }
+
+    pub(super) fn prepare(&mut self, seed: u64, work_size: u32, paper_kind: XuanPaperKind) {
+        let n_rgba = (work_size as usize) * (work_size as usize) * 4;
+        if self.seed != seed || self.work_size != work_size || self.paper_kind != paper_kind {
+            self.seed = seed;
+            self.work_size = work_size;
+            self.paper_kind = paper_kind;
+            self.world = InkPhysicsWorld::new(seed, work_size, work_size);
+            if self.white_base.len() != n_rgba {
+                self.white_base.resize(n_rgba, 255);
+                self.rgba_buf.resize(n_rgba, 255);
+            }
+        } else if let Some(layer) = self.world.layers.get_mut("fit") {
+            layer.clear_ink_keep_fibers();
+        }
+        self.rgba_buf.fill(255);
+    }
+}
+
+pub(super) const FIT_RENDER_SCRATCH_POOL_CAP: usize = 8;
+
+std::thread_local! {
+    static FIT_RENDER_SCRATCH_POOL: std::cell::RefCell<Vec<FitRenderScratch>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(super) fn take_fit_render_scratch(
+    seed: u64,
+    work_size: u32,
+    paper_kind: XuanPaperKind,
+) -> FitRenderScratch {
+    let mut scratch = FIT_RENDER_SCRATCH_POOL
+        .with(|cell| {
+            let mut pool = cell.borrow_mut();
+            if let Some(pos) = pool.iter().position(|s| {
+                s.seed == seed && s.work_size == work_size && s.paper_kind == paper_kind
+            }) {
+                return Some(pool.swap_remove(pos));
+            }
+            if pool.len() >= FIT_RENDER_SCRATCH_POOL_CAP {
+                return Some(pool.remove(0));
+            }
+            None
+        })
+        .unwrap_or_else(|| FitRenderScratch::new(seed, work_size, paper_kind));
+    scratch.prepare(seed, work_size, paper_kind);
+    scratch
+}
+
+pub(super) fn return_fit_render_scratch(scratch: FitRenderScratch) {
+    FIT_RENDER_SCRATCH_POOL.with(|cell| {
+        let mut pool = cell.borrow_mut();
+        if pool.len() >= FIT_RENDER_SCRATCH_POOL_CAP {
+            pool.remove(0);
+        }
+        pool.push(scratch);
+    });
+}
+
+/// 使用真实 `InkPhysicsWorld` 前向渲染单字候选轨迹，返回 `work_size × work_size` 连续墨韵图。
+/// 复用线程局部宣纸纤维缓存与像素缓冲，保持 100% 确定性同时消除重复微地形计算与大内存分配。
+pub(crate) fn render_strokes_to_ink_map_ex(
+    strokes: &[PlannedStroke],
+    mat: &FittedMaterialParams,
+    work_size: u32,
+    seed: u64,
+    fast_eval: bool,
+) -> Vec<f32> {
+    let ws = work_size as usize;
+    let paper_kind = XuanPaperKind::parse(&mat.paper_kind);
+    let evolve_steps = if fast_eval || mat.water_load < 0.42 {
+        0
+    } else if mat.water_load < 0.68 {
+        1
+    } else {
+        3
+    };
+    let splay_boost = if mat.water_load < 0.20 || mat.tip_ink < 0.42 {
+        0.28
+    } else if mat.water_load < 0.28 {
+        0.08
+    } else {
+        0.02
+    };
+    let tip_ink = mat.tip_ink.clamp(0.14, 1.0);
+    let belly_ink = mat.belly_ink.clamp(0.10, 0.98);
+    let water = mat.water_load.clamp(0.05, 0.96);
+    let dry_crisp = mat.dry_edge_crispness.clamp(0.0, 1.0);
+    let floor_luma = mat.ink_floor_luma.clamp(0.0, 0.45);
+
+    let mut scratch = take_fit_render_scratch(seed, work_size, paper_kind);
+
+    for (si, st) in strokes.iter().enumerate() {
+        if st.points.len() < 2 {
+            continue;
+        }
+        scratch.pts_buf.clear();
+        scratch.pts_buf.extend(st.points.iter().map(|p| {
+            StrokeSamplePoint {
+                x: p.x,
+                y: p.y,
+                pressure: p.pressure.clamp(0.05, 1.0),
+                tilt_x: p.tilt_x.clamp(-1.0, 1.0),
+                tilt_y: p.tilt_y.clamp(-1.0, 1.0),
+                width: p
+                    .width_scale
+                    .map(|wscl| (st.brush_size_px * mat.size_scale * wscl).clamp(1.2, 64.0)),
+                width_left: p.width_left.map(|w| (w * mat.size_scale).clamp(0.5, 42.0)),
+                width_right: p.width_right.map(|w| (w * mat.size_scale).clamp(0.5, 42.0)),
+                nib_angle_deg: p.nib_angle_deg,
+                dwell: (p.dwell_ms / 180.0).clamp(0.0, 1.0),
+                time_ms: Some(p.time_ms),
+                dwell_ms: Some(p.dwell_ms),
+                z: None,
+                roll_deg: Some(p.roll_deg),
+                nib_ar: p.nib_ar,
+                tilt_angle_deg: p.tilt_angle_deg,
+            }
+        }));
+        let req = InkStrokeRequest {
+            layer_id: "fit",
+            atom_seq: si as u64 + 1,
+            brush_name: &mat.brush_name,
+            size_px: (st.brush_size_px * mat.size_scale).clamp(1.4, 64.0),
+            points: &scratch.pts_buf,
+            use_reservoir: false,
+            fallback_tip_rgb: [14, 12, 10],
+            fallback_belly_rgb: [24, 22, 20],
+            fallback_tip_ink: tip_ink,
+            fallback_belly_ink: belly_ink,
+            fallback_water: water,
+            paper_kind,
+            evolve_steps,
+            entry_style: EntryStyle::parse(Some(&st.entry_style)),
+            exit_style: ExitStyle::parse(Some(&st.exit_style)),
+            edge_mode: EdgeMode::parse(Some(&st.edge_mode)),
+            corner_style: CornerStyle::parse(Some(&st.corner_style)),
+            tip_side: TipSide::Auto,
+            splay_boost,
+            dry_edge_crispness: dry_crisp,
+            ink_floor_luma: floor_luma,
+            // 抑制笔画交叉处过度叠墨形成圆点黑块
+            wet_overlap_ceiling: 0.94,
+            ..InkStrokeRequest::default()
+        };
+        scratch.world.apply_stroke(&req);
+    }
+
+    if let Some(layer) = scratch.world.layers.get("fit") {
+        layer.composite_rect_over_base(
+            PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: work_size as i32,
+                y1: work_size as i32,
+            },
+            work_size,
+            work_size,
+            &scratch.white_base,
+            &mut scratch.rgba_buf,
+        );
+    }
+    let mut ink = vec![0.0f32; ws * ws];
+    for (i, slot) in ink.iter_mut().enumerate() {
+        let o = i * 4;
+        let luma = 0.299 * scratch.rgba_buf[o] as f32
+            + 0.587 * scratch.rgba_buf[o + 1] as f32
+            + 0.114 * scratch.rgba_buf[o + 2] as f32;
+        *slot = ((255.0 - luma) / 255.0).clamp(0.0, 1.0);
+    }
+    return_fit_render_scratch(scratch);
+    ink
+}
+
+pub(crate) fn render_strokes_to_ink_map(
+    strokes: &[PlannedStroke],
+    mat: &FittedMaterialParams,
+    work_size: u32,
+    seed: u64,
+) -> Vec<f32> {
+    render_strokes_to_ink_map_ex(strokes, mat, work_size, seed, false)
+}
+
+#[derive(Clone)]
+pub(super) struct PhysStrokePatch {
+    pub(super) x0: usize,
+    pub(super) y0: usize,
+    pub(super) x1: usize,
+    pub(super) y1: usize,
+    pub(super) data: Vec<f32>,
+}
+
+impl PhysStrokePatch {
+    pub(super) fn empty() -> Self {
+        Self {
+            x0: 0,
+            y0: 0,
+            x1: 0,
+            y1: 0,
+            data: Vec::new(),
+        }
+    }
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.x1 <= self.x0 || self.y1 <= self.y0 || self.data.is_empty()
+    }
+}
+
+/// 仅对单根笔画的真实物理 `dirty_rect` 进行合成与亮度提取，复用线程局部宣纸纤维缓存与像素缓冲。
+pub(super) fn render_single_stroke_patch_tls(
+    st: &PlannedStroke,
+    mat: &FittedMaterialParams,
+    work_size: u32,
+    seed: u64,
+) -> PhysStrokePatch {
+    if st.points.len() < 2 {
+        return PhysStrokePatch::empty();
+    }
+    let paper_kind = XuanPaperKind::parse(&mat.paper_kind);
+    let splay_boost = if mat.water_load < 0.20 || mat.tip_ink < 0.42 {
+        0.28
+    } else if mat.water_load < 0.28 {
+        0.08
+    } else {
+        0.02
+    };
+    let tip_ink = mat.tip_ink.clamp(0.14, 1.0);
+    let belly_ink = mat.belly_ink.clamp(0.10, 0.98);
+    let water = mat.water_load.clamp(0.05, 0.96);
+    let dry_crisp = mat.dry_edge_crispness.clamp(0.0, 1.0);
+    let floor_luma = mat.ink_floor_luma.clamp(0.0, 0.45);
+
+    thread_local! {
+        static DIRECT_PTS_BUF: std::cell::RefCell<Vec<StrokeSamplePoint>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut pts_buf = DIRECT_PTS_BUF.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+    pts_buf.clear();
+    pts_buf.extend(st.points.iter().map(|p| {
+        StrokeSamplePoint {
+            x: p.x,
+            y: p.y,
+            pressure: p.pressure.clamp(0.05, 1.0),
+            tilt_x: p.tilt_x.clamp(-1.0, 1.0),
+            tilt_y: p.tilt_y.clamp(-1.0, 1.0),
+            width: p
+                .width_scale
+                .map(|wscl| (st.brush_size_px * mat.size_scale * wscl).clamp(1.2, 64.0)),
+            width_left: p.width_left.map(|w| (w * mat.size_scale).clamp(0.5, 42.0)),
+            width_right: p.width_right.map(|w| (w * mat.size_scale).clamp(0.5, 42.0)),
+            nib_angle_deg: p.nib_angle_deg,
+            dwell: (p.dwell_ms / 180.0).clamp(0.0, 1.0),
+            time_ms: Some(p.time_ms),
+            dwell_ms: Some(p.dwell_ms),
+            z: None,
+            roll_deg: Some(p.roll_deg),
+            nib_ar: p.nib_ar,
+            tilt_angle_deg: p.tilt_angle_deg,
+        }
+    }));
+    let req = InkStrokeRequest {
+        layer_id: "fit",
+        atom_seq: 1,
+        brush_name: &mat.brush_name,
+        size_px: (st.brush_size_px * mat.size_scale).clamp(1.4, 64.0),
+        points: &pts_buf,
+        use_reservoir: false,
+        fallback_tip_rgb: [14, 12, 10],
+        fallback_belly_rgb: [24, 22, 20],
+        fallback_tip_ink: tip_ink,
+        fallback_belly_ink: belly_ink,
+        fallback_water: water,
+        paper_kind,
+        evolve_steps: 0,
+        entry_style: EntryStyle::parse(Some(&st.entry_style)),
+        exit_style: ExitStyle::parse(Some(&st.exit_style)),
+        edge_mode: EdgeMode::parse(Some(&st.edge_mode)),
+        corner_style: CornerStyle::parse(Some(&st.corner_style)),
+        tip_side: TipSide::Auto,
+        splay_boost,
+        dry_edge_crispness: dry_crisp,
+        ink_floor_luma: floor_luma,
+        wet_overlap_ceiling: 0.94,
+        ..InkStrokeRequest::default()
+    };
+    let (buf, paper_seed) = crate::rasterize_stroke_direct_buffer(seed, work_size, work_size, &req);
+    DIRECT_PTS_BUF.with(|cell| {
+        *cell.borrow_mut() = pts_buf;
+    });
+    let dr = buf.rect.clamp_to_canvas(work_size, work_size);
+    if dr.is_empty() {
+        return PhysStrokePatch::empty();
+    }
+    let bw = buf.rect.width();
+    let cx0 = dr.x0.max(0) as usize;
+    let cy0 = dr.y0.max(0) as usize;
+    let cx1 = (dr.x1.max(0) as usize).min(work_size as usize);
+    let cy1 = (dr.y1.max(0) as usize).min(work_size as usize);
+    if cx1 <= cx0 || cy1 <= cy0 {
+        return PhysStrokePatch::empty();
+    }
+    // 计算实际非空像素的紧凑包围盒，避免 score_patch 遍历空 padding
+    let bx_base = (cx0 as i32 - buf.rect.x0) as usize;
+    let by_base = (cy0 as i32 - buf.rect.y0) as usize;
+    let cw_sub = cx1 - cx0;
+    let ch_sub = cy1 - cy0;
+    let mut tx0 = cw_sub;
+    let mut ty0 = ch_sub;
+    let mut tx1 = 0usize;
+    let mut ty1 = 0usize;
+    for ry in 0..ch_sub {
+        let brow = (by_base + ry) * bw + bx_base;
+        let ms = &buf.pigment_mass[brow..brow + cw_sub];
+        let ws_row = &buf.water[brow..brow + cw_sub];
+        let mut row_first = cw_sub;
+        let mut row_last = 0usize;
+        for rx in 0..cw_sub {
+            if ms[rx] > 1e-4 || ws_row[rx] > 0.02 {
+                if row_first == cw_sub {
+                    row_first = rx;
+                }
+                row_last = rx + 1;
+            }
+        }
+        if row_first < row_last {
+            if ty0 == ch_sub {
+                ty0 = ry;
+            }
+            ty1 = ry + 1;
+            tx0 = tx0.min(row_first);
+            tx1 = tx1.max(row_last);
+        }
+    }
+    if tx0 >= tx1 || ty0 >= ty1 {
+        return PhysStrokePatch::empty();
+    }
+    let x0 = cx0 + tx0;
+    let y0 = cy0 + ty0;
+    let x1 = cx0 + tx1;
+    let y1 = cy0 + ty1;
+    let pw = x1 - x0;
+    let ph = y1 - y0;
+    let mut data = vec![0.0f32; pw * ph];
+    let bx_off = bx_base + tx0;
+    let by_off = by_base + ty0;
+    for ry in 0..ph {
+        let py = (y0 + ry) as i32;
+        let brow = (by_off + ry) * bw + bx_off;
+        let drow = ry * pw;
+        for rx in 0..pw {
+            let bidx = brow + rx;
+            let raw_m = buf.pigment_mass[bidx];
+            let raw_w = buf.water[bidx];
+            if raw_m <= 1e-4 && raw_w <= 0.02 {
+                continue;
+            }
+            let m = raw_m.min(4.0);
+            let w = raw_w.min(2.4);
+            let (mut dr_c, mut dg_c, mut db_c) = if m > 1e-4 {
+                let wet_sheen = if w > 0.08 {
+                    1.0 + (w * 0.06).min(0.05)
+                } else {
+                    1.0
+                };
+                let a = crate::xuan_substrate::ink_mass_to_alpha(m * wet_sheen).clamp(0.0, 1.0);
+                let sr = buf.pigment_r[bidx].clamp(0.0, 1.0);
+                let sg = buf.pigment_g[bidx].clamp(0.0, 1.0);
+                let sb = buf.pigment_b[bidx].clamp(0.0, 1.0);
+                (1.0 - a + a * sr, 1.0 - a + a * sg, 1.0 - a + a * sb)
+            } else {
+                let halo = (w * 0.045).min(0.045);
+                (1.0 - halo, 1.0 - halo, 1.0 - halo * 0.85)
+            };
+            (dr_c, dg_c, db_c) = crate::xuan_substrate::LayerXuanState::apply_ink_floor_luma_rgb(
+                dr_c,
+                dg_c,
+                db_c,
+                (x0 + rx) as i32,
+                py,
+                floor_luma,
+                paper_seed,
+            );
+            let r8 = (dr_c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let g8 = (dg_c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let b8 = (db_c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let luma = 0.299 * r8 as f32 + 0.587 * g8 as f32 + 0.114 * b8 as f32;
+            data[drow + rx] = ((255.0 - luma) / 255.0).clamp(0.0, 1.0);
+        }
+    }
+    PhysStrokePatch {
+        x0,
+        y0,
+        x1,
+        y1,
+        data,
+    }
+}
+
+/// 复合拟合损失：细尺度灰度 L1 + 2×2 粗尺度 L1 + 轮廓 Soft IoU + 水晕边比 + 平滑正则。
+pub(super) fn evaluate_fit_loss_with_stats(
+    pred: &[f32],
+    target: &[f32],
+    target_stats: InkImageStats,
+    size: usize,
+    smooth_reg: f32,
+) -> (FitLossMetrics, InkImageStats) {
+    let n = size * size;
+    if pred.len() < n || target.len() < n || size < 4 {
+        return (
+            FitLossMetrics {
+                total_loss: 10.0,
+                ..Default::default()
+            },
+            InkImageStats {
+                coverage_ratio: 0.0,
+                mean_ink: 0.0,
+                halo_to_core_ratio: 0.0,
+                feibai_ratio: 0.0,
+            },
+        );
+    }
+    let inv_035 = 1.0f32 / 0.35;
+    let mut l1_sum = 0.0f64;
+    let mut inter = 0.0f64;
+    let mut uni = 0.0f64;
+    for i in 0..n {
+        let p = pred[i];
+        let t = target[i];
+        l1_sum += f64::from((p - t).abs());
+        let pm = ((p - 0.08) * inv_035).clamp(0.0, 1.0);
+        let tm = ((t - 0.08) * inv_035).clamp(0.0, 1.0);
+        inter += f64::from(pm.min(tm));
+        uni += f64::from(pm.max(tm));
+    }
+    let l1_fine = (l1_sum / n as f64) as f32;
+    let soft_iou = if uni > 1e-3 {
+        (inter / uni) as f32
+    } else {
+        0.0
+    };
+
+    let hs = size / 2;
+    let mut coarse_sum = 0.0f64;
+    for cy in 0..hs {
+        let r0 = (cy * 2) * size;
+        let r1 = r0 + size;
+        for cx in 0..hs {
+            let x0 = cx * 2;
+            let p_avg =
+                0.25 * (pred[r0 + x0] + pred[r0 + x0 + 1] + pred[r1 + x0] + pred[r1 + x0 + 1]);
+            let t_avg = 0.25
+                * (target[r0 + x0] + target[r0 + x0 + 1] + target[r1 + x0] + target[r1 + x0 + 1]);
+            coarse_sum += f64::from((p_avg - t_avg).abs());
+        }
+    }
+    let l1_coarse = (coarse_sum / (hs * hs).max(1) as f64) as f32;
+
+    let pred_stats = compute_ink_image_stats(pred, size);
+    let halo_diff = (pred_stats.halo_to_core_ratio - target_stats.halo_to_core_ratio)
+        .abs()
+        .min(2.0);
+    let feibai_diff = (pred_stats.feibai_ratio - target_stats.feibai_ratio)
+        .abs()
+        .min(1.0);
+
+    let total_loss = l1_fine * 1.15
+        + l1_coarse * 0.85
+        + (1.0 - soft_iou) * 0.42
+        + halo_diff * 0.08
+        + feibai_diff * 0.18
+        + smooth_reg;
+
+    (
+        FitLossMetrics {
+            total_loss,
+            l1_fine,
+            l1_coarse,
+            soft_iou,
+            halo_diff,
+            smooth_reg,
+        },
+        pred_stats,
+    )
+}
+
+pub fn evaluate_fit_loss(
+    pred: &[f32],
+    target: &[f32],
+    target_stats: InkImageStats,
+    size: usize,
+    smooth_reg: f32,
+) -> FitLossMetrics {
+    evaluate_fit_loss_with_stats(pred, target, target_stats, size, smooth_reg).0
+}
+
+/// 外环材料搜索专用损失（单次计算同时返回外环损失与 FitLossMetrics，消除重复全图统计）。
+pub(super) fn evaluate_outer_material_loss_with_metrics(
+    pred: &[f32],
+    target: &[f32],
+    target_stats: InkImageStats,
+    size: usize,
+) -> (f32, FitLossMetrics) {
+    let (m, pred_stats) = evaluate_fit_loss_with_stats(pred, target, target_stats, size, 0.0);
+    let cov_diff = (pred_stats.coverage_ratio - target_stats.coverage_ratio).abs();
+    let ink_diff = (pred_stats.mean_ink - target_stats.mean_ink).abs();
+    let outer = (1.0 - m.soft_iou) * 0.65
+        + cov_diff * 0.55
+        + ink_diff * 0.45
+        + m.l1_coarse * 0.65
+        + m.l1_fine * 0.45
+        + m.halo_diff * 0.08;
+    (outer, m)
+}
+
+/// 外环材料搜索专用损失。
+pub(super) fn evaluate_outer_material_loss(
+    pred: &[f32],
+    target: &[f32],
+    target_stats: InkImageStats,
+    size: usize,
+) -> f32 {
+    evaluate_outer_material_loss_with_metrics(pred, target, target_stats, size).0
+}
+
+// ============================================================================
+// 超快 O(AABB) 逐笔增量代理光栅化器 + 目标 EDT 距离势场（内环 100x+ 加速核心）
+// ============================================================================
+
+/// 单根笔画的紧凑包围盒渲染缓存（仅覆盖自身像素区域，通常几百字节）。
+#[derive(Clone, Default)]
+pub(super) struct StrokePatch {
+    pub(super) x0: usize,
+    pub(super) y0: usize,
+    pub(super) x1: usize,
+    pub(super) y1: usize,
+    pub(super) vals: Vec<f32>,
+}
+
+impl StrokePatch {
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.x0 >= self.x1 || self.y0 >= self.y1
+    }
+}
+
+/// 预计算的目标真迹势场（含 Soft Mask 与外部欧氏距离场 EDT，引导偏位笔画快速吸附墨脊）。
+pub(super) struct TargetField {
+    pub(super) size: usize,
+    pub(super) ink: Vec<f32>,
+    pub(super) soft_mask: Vec<f32>,
+    /// 非墨像素到最近真迹墨迹的归一化距离 [0, 1]（最大截断 24px）
+    pub(super) out_dist: Vec<f32>,
+}
+
+impl TargetField {
+    pub(super) fn new(target_ink: &[f32], size: usize) -> Self {
+        let n = size * size;
+        let mut soft_mask = vec![0.0f32; n];
+        for i in 0..n {
+            soft_mask[i] = ((target_ink[i] - 0.08) / 0.35).clamp(0.0, 1.0);
+        }
+        // 精确 O(N) Felzenszwalb-Huttenlocher 欧氏距离场（零八边形各向异性误差）
+        let mut dist =
+            crate::tile_field::exact_edt_2d(size, size, Some(24.0), |i| target_ink[i] >= 0.14);
+        let inv_24 = 1.0f32 / 24.0;
+        for d in &mut dist {
+            *d *= inv_24;
+        }
+        Self {
+            size,
+            ink: target_ink.to_vec(),
+            soft_mask,
+            out_dist: dist,
+        }
+    }
+}
+
+/// 将单根 `PlannedStroke` 超快光栅化为紧凑 AABB 胶囊补丁（与真实物理引擎笔宽精确标定）。
+pub(super) fn rasterize_stroke_surrogate(
+    st: &PlannedStroke,
+    size_scale: f32,
+    ink_density: f32,
+    size: usize,
+) -> StrokePatch {
+    let mut patch = StrokePatch::default();
+    rasterize_stroke_surrogate_into(st, size_scale, ink_density, size, &mut patch);
+    patch
+}
+
+pub(super) fn rasterize_stroke_surrogate_into(
+    st: &PlannedStroke,
+    size_scale: f32,
+    ink_density: f32,
+    size: usize,
+    out: &mut StrokePatch,
+) {
+    out.x0 = 0;
+    out.y0 = 0;
+    out.x1 = 0;
+    out.y1 = 0;
+    out.vals.clear();
+    if st.points.len() < 2 {
+        return;
+    }
+    // 标定有效半径系数（与 InkPhysicsWorld 毛笔直径对齐）
+    let base_w = (st.brush_size_px * size_scale).clamp(1.2, 64.0);
+    let mut min_x = size as f32;
+    let mut min_y = size as f32;
+    let mut max_x = 0.0f32;
+    let mut max_y = 0.0f32;
+
+    let n_pts = st.points.len();
+    let mut stack_radii = [0.0f32; 64];
+    let mut heap_radii: Vec<f32>;
+    let radii: &mut [f32] = if n_pts <= 64 {
+        &mut stack_radii[..n_pts]
+    } else {
+        heap_radii = vec![0.0f32; n_pts];
+        &mut heap_radii
+    };
+    for (i, pt) in st.points.iter().enumerate() {
+        let p = pt.pressure.clamp(0.08, 1.0);
+        let w = if let Some(wscl) = pt.width_scale {
+            (base_w * wscl * (0.58 + 0.42 * p)).clamp(1.0, 56.0)
+        } else {
+            (base_w * (0.32 + 0.68 * p)).clamp(1.0, 56.0)
+        };
+        let r = (w * 0.43).max(0.60);
+        radii[i] = r;
+        let r_ext = r + 1.5;
+        min_x = min_x.min(pt.x - r_ext);
+        min_y = min_y.min(pt.y - r_ext);
+        max_x = max_x.max(pt.x + r_ext);
+        max_y = max_y.max(pt.y + r_ext);
+    }
+
+    let x0 = (min_x.floor() as isize).clamp(0, size as isize) as usize;
+    let y0 = (min_y.floor() as isize).clamp(0, size as isize) as usize;
+    let x1 = (max_x.ceil() as isize).clamp(0, size as isize) as usize;
+    let y1 = (max_y.ceil() as isize).clamp(0, size as isize) as usize;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+
+    let pw = x1 - x0;
+    let ph = y1 - y0;
+    out.x0 = x0;
+    out.y0 = y0;
+    out.x1 = x1;
+    out.y1 = y1;
+    out.vals.resize(pw * ph, 0.0f32);
+    let vals = &mut out.vals;
+    let density = ink_density.clamp(0.45, 0.98);
+
+    for seg in 0..st.points.len() - 1 {
+        let p0 = &st.points[seg];
+        let p1 = &st.points[seg + 1];
+        let r0 = radii[seg];
+        let r1 = radii[seg + 1];
+        let r_max = r0.max(r1) + 1.1;
+
+        let sx0 =
+            ((p0.x.min(p1.x) - r_max).floor() as isize).clamp(x0 as isize, x1 as isize) as usize;
+        let sy0 =
+            ((p0.y.min(p1.y) - r_max).floor() as isize).clamp(y0 as isize, y1 as isize) as usize;
+        let sx1 =
+            ((p0.x.max(p1.x) + r_max).ceil() as isize).clamp(x0 as isize, x1 as isize) as usize;
+        let sy1 =
+            ((p0.y.max(p1.y) + r_max).ceil() as isize).clamp(y0 as isize, y1 as isize) as usize;
+
+        let vx = p1.x - p0.x;
+        let vy = p1.y - p0.y;
+        let v_len2 = vx * vx + vy * vy;
+        let inv_len2 = if v_len2 > 1e-6 { 1.0 / v_len2 } else { 0.0 };
+
+        const INV_AA: f32 = 1.0 / 0.72;
+        let dr = r1 - r0;
+        let r0_pad = r0 + 0.75;
+        let vx_inv = vx * inv_len2;
+        let vy_inv = vy * inv_len2;
+        for py in sy0..sy1 {
+            let fy = py as f32 + 0.5;
+            let dy0 = fy - p0.y;
+            let dy0_vy = dy0 * vy_inv;
+            let row_slice = &mut vals[(py - y0) * pw..];
+            for px in sx0..sx1 {
+                let slot = &mut row_slice[px - x0];
+                if *slot >= density {
+                    continue;
+                }
+                let fx = px as f32 + 0.5;
+                let dx0 = fx - p0.x;
+                let t = (dx0 * vx_inv + dy0_vy).clamp(0.0, 1.0);
+                let ex = dx0 - vx * t;
+                let ey = dy0 - vy * t;
+                let d2 = ex * ex + ey * ey;
+                let r_pad = r0_pad + dr * t;
+                if d2 < r_pad * r_pad {
+                    let r_inner = r_pad - INV_AA;
+                    if r_inner > 0.0 && d2 <= r_inner * r_inner {
+                        *slot = density;
+                    } else {
+                        let cov = ((r_pad - d2.sqrt()) * 0.72).clamp(0.0, 1.0) * density;
+                        if cov > *slot {
+                            *slot = cov;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 零画布重建的快速整字代理损失评估（复用外部 `canvas` 与 `patch_buf`，用于整体仿射/旋转搜索阶段）。
+pub(super) fn eval_strokes_surrogate_loss_reuse(
+    field: &TargetField,
+    strokes: &[PlannedStroke],
+    size_scale: f32,
+    ink_density: f32,
+    canvas: &mut [f32],
+    patch_buf: &mut StrokePatch,
+) -> f32 {
+    let ws = field.size;
+    let n = ws * ws;
+    canvas[..n].fill(0.0);
+    for st in strokes {
+        rasterize_stroke_surrogate_into(st, size_scale, ink_density, ws, patch_buf);
+        if patch_buf.is_empty() {
+            continue;
+        }
+        let pw = patch_buf.x1 - patch_buf.x0;
+        for y in patch_buf.y0..patch_buf.y1 {
+            let drow = y * ws;
+            let srow = (y - patch_buf.y0) * pw;
+            for x in patch_buf.x0..patch_buf.x1 {
+                let v = patch_buf.vals[srow + (x - patch_buf.x0)];
+                if v > canvas[drow + x] {
+                    canvas[drow + x] = v;
+                }
+            }
+        }
+    }
+    let mut l1 = 0.0f64;
+    let mut inter = 0.0f64;
+    let mut uni = 0.0f64;
+    let mut dpen = 0.0f64;
+    for i in 0..n {
+        let p = canvas[i];
+        let t = field.ink[i];
+        l1 += f64::from((p - t).abs());
+        let pm = ((p - 0.08) / 0.35).clamp(0.0, 1.0);
+        let tm = field.soft_mask[i];
+        inter += f64::from(pm.min(tm));
+        uni += f64::from(pm.max(tm));
+        dpen += f64::from(pm * field.out_dist[i]);
+    }
+    let inv_n = 1.0 / n as f64;
+    let l1_fine = (l1 * inv_n) as f32;
+    let soft_iou = if uni > 1e-3 {
+        (inter / uni) as f32
+    } else {
+        0.0
+    };
+    let dist_term = (dpen * inv_n) as f32;
+    l1_fine * 1.45 + (1.0 - soft_iou) * 0.62 + dist_term * 0.55
+}
+
+/// 增量代理画布：维护各笔画缓存，支持 O(AABB) 精确评估单笔更新后的全局复合损失。
+pub(super) struct IncrementalSurrogate<'a> {
+    pub(super) field: &'a TargetField,
+    pub(super) size_scale: f32,
+    pub(super) ink_density: f32,
+    pub(super) patches: Vec<StrokePatch>,
+    /// 除当前活动笔画之外的静态合成底图
+    pub(super) bg: Vec<f32>,
+    /// 当前完整画布的 4 个精确累加统计量
+    pub(super) l1_sum: f64,
+    pub(super) inter_sum: f64,
+    pub(super) uni_sum: f64,
+    pub(super) dist_pen_sum: f64,
+}
+
+impl<'a> IncrementalSurrogate<'a> {
+    pub(super) fn new(
+        field: &'a TargetField,
+        strokes: &[PlannedStroke],
+        size_scale: f32,
+        ink_density: f32,
+    ) -> Self {
+        let patches: Vec<StrokePatch> = strokes
+            .iter()
+            .map(|st| rasterize_stroke_surrogate(st, size_scale, ink_density, field.size))
+            .collect();
+        let n = field.size * field.size;
+        let mut s = Self {
+            field,
+            size_scale,
+            ink_density,
+            patches,
+            bg: vec![0.0f32; n],
+            l1_sum: 0.0,
+            inter_sum: 0.0,
+            uni_sum: 0.0,
+            dist_pen_sum: 0.0,
+        };
+        s.recompute_full_metrics();
+        s
+    }
+
+    pub(super) fn compose_all(&self) -> Vec<f32> {
+        let n = self.field.size * self.field.size;
+        let mut out = vec![0.0f32; n];
+        for p in &self.patches {
+            if p.is_empty() {
+                continue;
+            }
+            let pw = p.x1 - p.x0;
+            for y in p.y0..p.y1 {
+                let drow = y * self.field.size;
+                let srow = (y - p.y0) * pw;
+                for x in p.x0..p.x1 {
+                    let v = p.vals[srow + (x - p.x0)];
+                    if v > out[drow + x] {
+                        out[drow + x] = v;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn recompute_full_metrics(&mut self) {
+        let full = self.compose_all();
+        let n = self.field.size * self.field.size;
+        let mut l1 = 0.0f64;
+        let mut inter = 0.0f64;
+        let mut uni = 0.0f64;
+        let mut dpen = 0.0f64;
+        for i in 0..n {
+            let p = full[i];
+            let t = self.field.ink[i];
+            l1 += f64::from((p - t).abs());
+            let pm = ((p - 0.08) / 0.35).clamp(0.0, 1.0);
+            let tm = self.field.soft_mask[i];
+            inter += f64::from(pm.min(tm));
+            uni += f64::from(pm.max(tm));
+            dpen += f64::from(pm * self.field.out_dist[i]);
+        }
+        self.l1_sum = l1;
+        self.inter_sum = inter;
+        self.uni_sum = uni;
+        self.dist_pen_sum = dpen;
+    }
+
+    #[inline]
+    pub(super) fn loss_from_sums(&self, l1: f64, inter: f64, uni: f64, dpen: f64, reg: f32) -> f32 {
+        let inv_n = 1.0 / (self.field.size * self.field.size) as f64;
+        let l1_fine = (l1 * inv_n) as f32;
+        let soft_iou = if uni > 1e-3 {
+            (inter / uni) as f32
+        } else {
+            0.0
+        };
+        let dist_term = (dpen * inv_n) as f32;
+        l1_fine * 1.45 + (1.0 - soft_iou) * 0.62 + dist_term * 0.55 + reg
+    }
+
+    #[inline]
+    pub(super) fn current_loss(&self) -> f32 {
+        self.loss_from_sums(
+            self.l1_sum,
+            self.inter_sum,
+            self.uni_sum,
+            self.dist_pen_sum,
+            0.0,
+        )
+    }
+
+    /// 为优化第 `active_idx` 根笔画预合成其余 `N-1` 根笔画的静态底图。
+    pub(super) fn prepare_bg_excluding(&mut self, active_idx: usize) {
+        self.bg.fill(0.0);
+        for (i, p) in self.patches.iter().enumerate() {
+            if i == active_idx || p.is_empty() {
+                continue;
+            }
+            let pw = p.x1 - p.x0;
+            for y in p.y0..p.y1 {
+                let drow = y * self.field.size;
+                let srow = (y - p.y0) * pw;
+                for x in p.x0..p.x1 {
+                    let v = p.vals[srow + (x - p.x0)];
+                    if v > self.bg[drow + x] {
+                        self.bg[drow + x] = v;
+                    }
+                }
+            }
+        }
+    }
+
+    /// O(AABB) 精确评估将 `active_idx` 替换为 `cand_patch` 后的新全局损失与增量统计。
+    pub(super) fn eval_patch_delta(
+        &self,
+        active_idx: usize,
+        cand_patch: &StrokePatch,
+        reg: f32,
+    ) -> (f32, f64, f64, f64, f64) {
+        let old_p = &self.patches[active_idx];
+        let (x0, y0, x1, y1) = match (old_p.is_empty(), cand_patch.is_empty()) {
+            (true, true) => {
+                return (
+                    self.loss_from_sums(
+                        self.l1_sum,
+                        self.inter_sum,
+                        self.uni_sum,
+                        self.dist_pen_sum,
+                        reg,
+                    ),
+                    self.l1_sum,
+                    self.inter_sum,
+                    self.uni_sum,
+                    self.dist_pen_sum,
+                );
+            }
+            (true, false) => (cand_patch.x0, cand_patch.y0, cand_patch.x1, cand_patch.y1),
+            (false, true) => (old_p.x0, old_p.y0, old_p.x1, old_p.y1),
+            (false, false) => (
+                old_p.x0.min(cand_patch.x0),
+                old_p.y0.min(cand_patch.y0),
+                old_p.x1.max(cand_patch.x1),
+                old_p.y1.max(cand_patch.y1),
+            ),
+        };
+
+        let mut l1 = self.l1_sum;
+        let mut inter = self.inter_sum;
+        let mut uni = self.uni_sum;
+        let mut dpen = self.dist_pen_sum;
+
+        let old_w = old_p.x1.saturating_sub(old_p.x0);
+        let new_w = cand_patch.x1.saturating_sub(cand_patch.x0);
+        for y in y0..y1 {
+            let row = y * self.field.size;
+            let old_in_y = y >= old_p.y0 && y < old_p.y1;
+            let new_in_y = y >= cand_patch.y0 && y < cand_patch.y1;
+            if !old_in_y && !new_in_y {
+                continue;
+            }
+            let old_row = if old_in_y { (y - old_p.y0) * old_w } else { 0 };
+            let new_row = if new_in_y {
+                (y - cand_patch.y0) * new_w
+            } else {
+                0
+            };
+            for x in x0..x1 {
+                let v_old = if old_in_y && x >= old_p.x0 && x < old_p.x1 {
+                    old_p.vals[old_row + (x - old_p.x0)]
+                } else {
+                    0.0
+                };
+                let v_new = if new_in_y && x >= cand_patch.x0 && x < cand_patch.x1 {
+                    cand_patch.vals[new_row + (x - cand_patch.x0)]
+                } else {
+                    0.0
+                };
+                if (v_new - v_old).abs() < 1e-6 {
+                    continue;
+                }
+                let idx = row + x;
+                let b = self.bg[idx];
+                let p_old = b.max(v_old);
+                let p_new = b.max(v_new);
+                if (p_new - p_old).abs() < 1e-6 {
+                    continue;
+                }
+                const INV_MASK: f32 = 1.0 / 0.35;
+                let t = self.field.ink[idx];
+                l1 += f64::from((p_new - t).abs() - (p_old - t).abs());
+                let pm_old = ((p_old - 0.08) * INV_MASK).clamp(0.0, 1.0);
+                let pm_new = ((p_new - 0.08) * INV_MASK).clamp(0.0, 1.0);
+                let tm = self.field.soft_mask[idx];
+                inter += f64::from(pm_new.min(tm) - pm_old.min(tm));
+                uni += f64::from(pm_new.max(tm) - pm_old.max(tm));
+                dpen += f64::from((pm_new - pm_old) * self.field.out_dist[idx]);
+            }
+        }
+        let loss = self.loss_from_sums(l1, inter, uni, dpen, reg);
+        (loss, l1, inter, uni, dpen)
+    }
+
+    #[inline]
+    pub(super) fn commit_patch(
+        &mut self,
+        active_idx: usize,
+        patch: StrokePatch,
+        sums: (f64, f64, f64, f64),
+    ) {
+        self.patches[active_idx] = patch;
+        self.l1_sum = sums.0;
+        self.inter_sum = sums.1;
+        self.uni_sum = sums.2;
+        self.dist_pen_sum = sums.3;
+    }
+}

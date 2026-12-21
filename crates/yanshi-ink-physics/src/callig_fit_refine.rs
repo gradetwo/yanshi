@@ -1188,12 +1188,46 @@ pub fn refine_glyph_roi(
         (0.0, -shift_step),
     ];
 
-    // 局部坐标 + 笔宽 + 端点微调（严格单调接受）
+    // 局部坐标 + 笔宽微调（单笔背景缓存增量渲染 + 严格单调接受，每步仅光栅化 1 笔而非全字 N 笔）
     let mut step_used = 0usize;
+    let n_px = ws * ws;
+    let mut comp_buf = vec![0.0f32; n_px];
     for &sid in &target_sids {
         if step_used >= step_budget || sid >= fc.strokes.len() {
             break;
         }
+        let has_bg = fc.strokes.len() > 1;
+        let bg_ink = if has_bg {
+            let others: Vec<PlannedStroke> = fc
+                .strokes
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != sid)
+                .map(|(_, s)| s.clone())
+                .collect();
+            render_strokes_to_ink_map_ex(&others, mat, work_size, seed, true)
+        } else {
+            Vec::new()
+        };
+        let mut local_best_loss = if has_bg {
+            let cur_single =
+                render_strokes_to_ink_map_ex(&fc.strokes[sid..=sid], mat, work_size, seed, true);
+            for i in 0..n_px {
+                comp_buf[i] = bg_ink[i].max(cur_single[i]);
+            }
+            weighted_roi_loss(
+                &cache,
+                &fc.target_work_ink,
+                &comp_buf,
+                &fc.strokes,
+                1000.0 / ws as f32,
+                weight_map,
+            )
+            .0
+        } else {
+            best_loss
+        };
+
         // 1) 4 向平移探索
         for &(dx, dy) in &dirs {
             if step_used >= step_budget {
@@ -1204,20 +1238,29 @@ pub fn refine_glyph_roi(
                 p.x = (p.x + dx).clamp(0.0, ws_f - 1.0);
                 p.y = (p.y + dy).clamp(0.0, ws_f - 1.0);
             }
-            let cand_ink = render_strokes_to_ink_map_ex(&fc.strokes, mat, work_size, seed, true);
+            let single_ink =
+                render_strokes_to_ink_map_ex(&fc.strokes[sid..=sid], mat, work_size, seed, true);
+            if has_bg {
+                for i in 0..n_px {
+                    comp_buf[i] = bg_ink[i].max(single_ink[i]);
+                }
+            } else {
+                comp_buf.copy_from_slice(&single_ink);
+            }
             eval_count += 1;
             step_used += 1;
             let (cand_loss, _) = weighted_roi_loss(
                 &cache,
                 &fc.target_work_ink,
-                &cand_ink,
+                &comp_buf,
                 &fc.strokes,
                 1000.0 / ws as f32,
                 weight_map,
             );
-            if cand_loss + 1e-4 < best_loss {
+            if cand_loss + 1e-4 < local_best_loss {
+                local_best_loss = cand_loss;
                 best_loss = cand_loss;
-                best_ink = cand_ink;
+                best_ink.copy_from_slice(&comp_buf);
             } else {
                 fc.strokes[sid] = saved;
             }
@@ -1229,20 +1272,29 @@ pub fn refine_glyph_roi(
             }
             let saved = fc.strokes[sid].clone();
             scale_stroke_width(&mut fc.strokes[sid], wr, None);
-            let cand_ink = render_strokes_to_ink_map_ex(&fc.strokes, mat, work_size, seed, true);
+            let single_ink =
+                render_strokes_to_ink_map_ex(&fc.strokes[sid..=sid], mat, work_size, seed, true);
+            if has_bg {
+                for i in 0..n_px {
+                    comp_buf[i] = bg_ink[i].max(single_ink[i]);
+                }
+            } else {
+                comp_buf.copy_from_slice(&single_ink);
+            }
             eval_count += 1;
             step_used += 1;
             let (cand_loss, _) = weighted_roi_loss(
                 &cache,
                 &fc.target_work_ink,
-                &cand_ink,
+                &comp_buf,
                 &fc.strokes,
                 1000.0 / ws as f32,
                 weight_map,
             );
-            if cand_loss + 1e-4 < best_loss {
+            if cand_loss + 1e-4 < local_best_loss {
+                local_best_loss = cand_loss;
                 best_loss = cand_loss;
-                best_ink = cand_ink;
+                best_ink.copy_from_slice(&comp_buf);
             } else {
                 fc.strokes[sid] = saved;
             }
