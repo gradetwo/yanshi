@@ -2733,12 +2733,31 @@ struct RadicalStrokeOverride {
 
 /// 将碑帖拟合收割的子字偏旁原型迁移到当前未见新字的同槽位、同笔顺签名（或同族兼容）部件中。
 /// 返回每条笔画可选的起收笔势与相对笔宽覆写。
+/// 判断书体是否属于行/草书系（需禁用跨结构偏旁迁移并收紧几何误差门禁）。
+pub(crate) fn is_running_or_cursive_script(script: &str) -> bool {
+    let s = script.trim().to_ascii_lowercase();
+    matches!(
+        s.as_str(),
+        "xing"
+            | "xingshu"
+            | "xingkai"
+            | "xingcao"
+            | "cao"
+            | "caoshu"
+            | "kuangcao"
+            | "running"
+            | "cursive"
+    ) || s.contains("行")
+        || s.contains("草")
+}
+
 fn apply_harvested_radicals(
     morphed: &mut [Vec<[f32; 2]>],
     comp_slots: &[u8],
     structure_kind: StructureKind,
     kinds: &[StrokeKind],
     prototypes: &[HarvestedRadicalPrototype],
+    script: &str,
 ) -> Vec<RadicalStrokeOverride> {
     let mut style_overrides: Vec<RadicalStrokeOverride> =
         vec![RadicalStrokeOverride::default(); morphed.len()];
@@ -2780,7 +2799,8 @@ fn apply_harvested_radicals(
             })
             .collect();
 
-        let geom_topology_matches = |proto_strokes: &[Vec<[f32; 2]>]| -> bool {
+        let running_or_cursive = is_running_or_cursive_script(script);
+        let geom_topology_matches = |proto_strokes: &[Vec<[f32; 2]>], exact_kinds: bool| -> bool {
             let mut sum_d = 0.0f32;
             let mut max_d = 0.0f32;
             let mut cnt = 0usize;
@@ -2813,22 +2833,41 @@ fn apply_harvested_radicals(
                     }
                 }
             }
-            cnt > 0 && (sum_d / cnt as f32) <= 0.22 && max_d <= 0.36
+            // 按书体分级的几何误差门禁（墨骨实测校准）：
+            // 行草书严格 <= 0.22 (max <= 0.32)，正书（楷/隶/篆）精确笔顺 <= 0.34 (max <= 0.42)；
+            // 同族模糊匹配维持 <= 0.22 (max <= 0.36)，防止「子」劫持「马」。
+            // 行草书更严格 <= 0.19 (max <= 0.28)，正书维持 <= 0.22 (max <= 0.36) 以严防同笔顺异构部件误配（如「子」劫持「马」）
+            let _ = exact_kinds;
+            let (mean_limit, max_limit) = if running_or_cursive {
+                (0.19f32, 0.28f32)
+            } else {
+                (0.22f32, 0.36f32)
+            };
+            cnt > 0 && (sum_d / cnt as f32) <= mean_limit && max_d <= max_limit
         };
 
-        // 分级择优：tier 3=同槽+同结构+精确笔顺，tier 2=同槽+精确笔顺，tier 1=同槽+同结构+同族兼容且高宽比相近
+        // 分级择优：tier 3=同槽+同结构+精确笔顺，tier 2=同槽+跨结构+精确笔顺（行草禁用），tier 1=同槽+同结构+同族兼容且高宽比相近
         let best_proto = prototypes
             .iter()
             .filter_map(|p| {
-                if p.component_slot != slot
+                // 单笔部首禁止部件移植（防「天→夭」拉伸畸变），单笔一律走笔画原子/样式 DNA 合成
+                if p.stroke_kinds.len() < 2
+                    || p.strokes_norm.len() < 2
+                    || p.component_slot != slot
                     || p.stroke_kinds.len() != target_kinds.len()
                     || p.strokes_norm.len() != slot_indices.len()
-                    || !geom_topology_matches(&p.strokes_norm)
                 {
                     return None;
                 }
                 let exact = p.stroke_kinds == target_kinds;
                 let same_struct = p.structure_kind == structure_kind;
+                // 行草书禁用跨结构迁移（防连笔牵丝悬空钩刺或左右撞笔）
+                if running_or_cursive && !same_struct {
+                    return None;
+                }
+                if !geom_topology_matches(&p.strokes_norm, exact) {
+                    return None;
+                }
                 let tier = if exact && same_struct {
                     3u8
                 } else if exact {
@@ -4755,10 +4794,16 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
         } else if char_occ == 0 {
             let mut d = dna.clone();
             if taming_val > 1e-4 {
-                d.temperament.axis_slant_deg *= 1.0 - 0.55 * taming_val;
-                d.temperament.center_of_gravity_y = d.temperament.center_of_gravity_y
-                    * (1.0 - 0.55 * taming_val)
-                    + 0.50 * (0.55 * taming_val);
+                let tf = 0.55 * taming_val;
+                d.temperament.axis_slant_deg *= 1.0 - tf;
+                d.temperament.center_of_gravity_y =
+                    d.temperament.center_of_gravity_y * (1.0 - tf) + 0.50 * tf;
+                // 双向光学笔重同质化：温和收拢极端粗细差（不改折肩与笔锋构型，拒绝各向同性膨胀）
+                let wf = 0.38 * taming_val;
+                d.stroke_metrics.heng_weight =
+                    (d.stroke_metrics.heng_weight * (1.0 - wf) + 1.0 * wf).clamp(0.62, 1.32);
+                d.stroke_metrics.shu_weight =
+                    (d.stroke_metrics.shu_weight * (1.0 - wf) + 1.0 * wf).clamp(0.62, 1.32);
             }
             if rhythm_val > 1e-4 {
                 let h = req
@@ -4774,6 +4819,12 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                     (d.temperament.axis_slant_deg + u2 * 2.4 * rhythm_val).clamp(-10.0, 10.0);
                 d.temperament.center_of_gravity_y =
                     (d.temperament.center_of_gravity_y + u3 * 0.025 * rhythm_val).clamp(0.38, 0.60);
+                d.stroke_metrics.heng_weight = (d.stroke_metrics.heng_weight
+                    * (1.0 + u2 * 0.05 * rhythm_val))
+                    .clamp(0.56, 1.36);
+                d.stroke_metrics.shu_weight = (d.stroke_metrics.shu_weight
+                    * (1.0 - u3 * 0.05 * rhythm_val))
+                    .clamp(0.60, 1.40);
             }
             std::borrow::Cow::Owned(d)
         } else {
@@ -4831,6 +4882,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
             structure_kind,
             &kinds,
             &req.harvested_radicals,
+            &script,
         );
         // V11.0 名家四级拆解（L1 33细分笔型 + L2 40核心部首 + L3 视觉平衡/中宫收放/布白防堵死/重心锁）
         let master_model = crate::master_grammar::resolve_master_model(&char_dna.id, &script);

@@ -1999,30 +1999,120 @@ pub fn solve_character_visual_balance(
         | StructureKind::SurroundUpperLeft
         | StructureKind::SurroundUpperRight
         | StructureKind::SurroundLowerLeft => {
-            // 包围结构：应用名家内芯紧凑倍率（enclosure_core_scale），防止内芯顶撞外框
+            // 包围/半包围全 7 类 IDS 护栏：先按名家内芯倍率收束，再沿被包围侧施加方向性呼吸间隙防贴壁粘连
             let core_scale =
                 (1.0 + (model.radical_grammar.enclosure_core_scale - 1.0) * 0.38).clamp(0.88, 1.02);
-            if (core_scale - 1.0).abs() > 1e-3 {
-                let mut sum_x = 0.0f32;
-                let mut sum_y = 0.0f32;
-                let mut cnt = 0usize;
-                for (si, st) in strokes.iter().enumerate() {
-                    if comp_slots.get(si).copied().unwrap_or(255) == 1 {
-                        for p in st {
-                            sum_x += p[0];
-                            sum_y += p[1];
-                            cnt += 1;
-                        }
+            let mut f_min_x = 1.0f32;
+            let mut f_min_y = 1.0f32;
+            let mut f_max_x = 0.0f32;
+            let mut f_max_y = 0.0f32;
+            let mut has_frame = false;
+            let mut sum_x = 0.0f32;
+            let mut sum_y = 0.0f32;
+            let mut c_min_x = 1.0f32;
+            let mut c_min_y = 1.0f32;
+            let mut c_max_x = 0.0f32;
+            let mut c_max_y = 0.0f32;
+            let mut cnt = 0usize;
+            for (si, st) in strokes.iter().enumerate() {
+                let slot = comp_slots.get(si).copied().unwrap_or(255);
+                if slot == 0 {
+                    for p in st {
+                        f_min_x = f_min_x.min(p[0]);
+                        f_min_y = f_min_y.min(p[1]);
+                        f_max_x = f_max_x.max(p[0]);
+                        f_max_y = f_max_y.max(p[1]);
+                        has_frame = true;
+                    }
+                } else if slot == 1 {
+                    for p in st {
+                        sum_x += p[0];
+                        sum_y += p[1];
+                        c_min_x = c_min_x.min(p[0]);
+                        c_min_y = c_min_y.min(p[1]);
+                        c_max_x = c_max_x.max(p[0]);
+                        c_max_y = c_max_y.max(p[1]);
+                        cnt += 1;
                     }
                 }
-                if cnt > 0 {
+            }
+            if cnt > 0 {
+                if (core_scale - 1.0).abs() > 1e-3 {
                     let cx = sum_x / cnt as f32;
                     let cy = sum_y / cnt as f32;
+                    c_min_x = 1.0;
+                    c_min_y = 1.0;
+                    c_max_x = 0.0;
+                    c_max_y = 0.0;
                     for (si, st) in strokes.iter_mut().enumerate() {
                         if comp_slots.get(si).copied().unwrap_or(255) == 1 {
                             for p in st.iter_mut() {
                                 p[0] = (cx + (p[0] - cx) * core_scale).clamp(0.04, 0.96);
                                 p[1] = (cy + (p[1] - cy) * core_scale).clamp(0.04, 0.96);
+                                c_min_x = c_min_x.min(p[0]);
+                                c_min_y = c_min_y.min(p[1]);
+                                c_max_x = c_max_x.max(p[0]);
+                                c_max_y = c_max_y.max(p[1]);
+                            }
+                        }
+                    }
+                }
+                if has_frame {
+                    // 方向性呼吸间隙（覆盖 ⿴/⿵/⿶/⿷/⿸/⿹/⿺，仅推离封闭侧，保留开口侧舒展）
+                    let min_gap = (stroke_w_norm * 0.52).clamp(0.028, 0.055);
+                    let mut shift_x = 0.0f32;
+                    let mut shift_y = 0.0f32;
+                    let enclose_left = matches!(
+                        structure_kind,
+                        StructureKind::SurroundFull
+                            | StructureKind::SurroundAbove
+                            | StructureKind::SurroundBelow
+                            | StructureKind::SurroundLeft
+                            | StructureKind::SurroundUpperLeft
+                            | StructureKind::SurroundLowerLeft
+                    );
+                    let enclose_right = matches!(
+                        structure_kind,
+                        StructureKind::SurroundFull
+                            | StructureKind::SurroundAbove
+                            | StructureKind::SurroundBelow
+                            | StructureKind::SurroundUpperRight
+                    );
+                    let enclose_top = matches!(
+                        structure_kind,
+                        StructureKind::SurroundFull
+                            | StructureKind::SurroundAbove
+                            | StructureKind::SurroundLeft
+                            | StructureKind::SurroundUpperLeft
+                            | StructureKind::SurroundUpperRight
+                    );
+                    let enclose_bottom = matches!(
+                        structure_kind,
+                        StructureKind::SurroundFull
+                            | StructureKind::SurroundBelow
+                            | StructureKind::SurroundLeft
+                            | StructureKind::SurroundLowerLeft
+                    );
+                    let max_nudge = 0.055f32;
+                    if enclose_left && c_min_x < f_min_x + min_gap {
+                        shift_x += ((f_min_x + min_gap) - c_min_x).min(max_nudge);
+                    }
+                    if enclose_right && c_max_x > f_max_x - min_gap {
+                        shift_x -= (c_max_x - (f_max_x - min_gap)).min(max_nudge);
+                    }
+                    if enclose_top && c_min_y < f_min_y + min_gap {
+                        shift_y += ((f_min_y + min_gap) - c_min_y).min(max_nudge);
+                    }
+                    if enclose_bottom && c_max_y > f_max_y - min_gap {
+                        shift_y -= (c_max_y - (f_max_y - min_gap)).min(max_nudge);
+                    }
+                    if shift_x.abs() > 1e-4 || shift_y.abs() > 1e-4 {
+                        for (si, st) in strokes.iter_mut().enumerate() {
+                            if comp_slots.get(si).copied().unwrap_or(255) == 1 {
+                                for p in st.iter_mut() {
+                                    p[0] = (p[0] + shift_x).clamp(0.04, 0.96);
+                                    p[1] = (p[1] + shift_y).clamp(0.04, 0.96);
+                                }
                             }
                         }
                     }

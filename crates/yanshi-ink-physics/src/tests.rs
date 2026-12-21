@@ -13000,3 +13000,288 @@ fn gap9_large_yanghao_wet_merge_pomo_no_black_capsule_ring() {
         "88px yanghao wet_merge + po_mo interior must stay smooth without micro-dot stipple: interior_hf={interior_hf:.2}"
     );
 }
+
+#[test]
+fn lesson_script_tiered_radical_gating_and_one_stroke_guard() {
+    use crate::hanzi_skeleton::{
+        is_running_or_cursive_script, plan_calligraphy_strokes, HarvestedRadicalPrototype,
+        PlanCalligraphyStrokesRequest, StrokeKind, StructureKind,
+    };
+
+    assert!(is_running_or_cursive_script("xingshu"));
+    assert!(is_running_or_cursive_script("caoshu"));
+    assert!(is_running_or_cursive_script("行楷"));
+    assert!(!is_running_or_cursive_script("kaishu"));
+    assert!(!is_running_or_cursive_script("lishu"));
+
+    let make_req =
+        |script: &str, protos: Vec<HarvestedRadicalPrototype>| PlanCalligraphyStrokesRequest {
+            text: "晴".into(),
+            script: script.into(),
+            master: None,
+            practice_mode: None,
+            material_override: None,
+            canvas_w: 512.0,
+            canvas_h: 512.0,
+            layout_mode: Some("single_char".into()),
+            format: Some("doufang".into()),
+            char_size_px: Some(200.0),
+            origin_x: None,
+            origin_y: None,
+            include_airborne: false,
+            sample_step_px: None,
+            seed: 7,
+            colophon_text: None,
+            colophon_script: None,
+            enable_inter_char_qiansi: None,
+            blend_masters: None,
+            dna_override: None,
+            column_spacing_px: None,
+            row_spacing_px: None,
+            target_box: None,
+            enable_intra_char_qiansi: None,
+            dip_every_n_chars: None,
+            script_variant: None,
+            harvested_radicals: protos,
+            taming: None,
+            rhythm: None,
+        };
+
+    // 1. 单笔部首原型必须被防御性拦截（防止类似「天→夭」的拉伸畸变）
+    let one_stroke_proto = HarvestedRadicalPrototype {
+        source_char: '天',
+        component_slot: 0,
+        structure_kind: StructureKind::TopBottom,
+        stroke_kinds: vec![StrokeKind::Heng],
+        strokes_norm: vec![vec![[0.05, 0.15], [0.95, 0.90]]],
+        entry_styles: vec!["lufeng".into()],
+        exit_styles: vec!["chufeng".into()],
+        stroke_width_ratios: vec![1.0],
+        aspect_ratio: 0.4,
+        mean_heng_tilt_deg: 0.0,
+        width_ratio: 0.8,
+        source_iou: 0.92,
+    };
+
+    let base_kai = plan_calligraphy_strokes(&make_req("kaishu", vec![]));
+    let one_kai = plan_calligraphy_strokes(&make_req("kaishu", vec![one_stroke_proto]));
+    assert_eq!(
+        base_kai.characters[0].strokes.len(),
+        one_kai.characters[0].strokes.len()
+    );
+    let max_one_delta = base_kai.characters[0]
+        .strokes
+        .iter()
+        .zip(one_kai.characters[0].strokes.iter())
+        .flat_map(|(a, b)| a.points.iter().zip(b.points.iter()))
+        .map(|(p, q)| (p.x - q.x).hypot(p.y - q.y))
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_one_delta < 1e-3,
+        "one-stroke radical prototype must be rejected, got delta={max_one_delta:.4}"
+    );
+
+    // 2. 跨结构偏旁原型（TopBottom -> LeftRight）：行草书必须禁用，避免连笔牵丝悬空撞笔
+    let slot0_strokes: Vec<_> = base_kai.characters[0]
+        .strokes
+        .iter()
+        .filter(|s| s.component_slot == 0)
+        .collect();
+    assert!(slot0_strokes.len() >= 2);
+    let (mut x0, mut y0, mut x1, mut y1) = (
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    );
+    for st in &slot0_strokes {
+        for p in &st.points {
+            x0 = x0.min(p.x);
+            y0 = y0.min(p.y);
+            x1 = x1.max(p.x);
+            y1 = y1.max(p.y);
+        }
+    }
+    let rw = (x1 - x0).max(1.0);
+    let rh = (y1 - y0).max(1.0);
+    let cross_struct_proto = HarvestedRadicalPrototype {
+        source_char: '日',
+        component_slot: 0,
+        structure_kind: StructureKind::TopBottom, // deliberately mismatched from LeftRight 晴
+        stroke_kinds: slot0_strokes.iter().map(|s| s.kind).collect(),
+        strokes_norm: slot0_strokes
+            .iter()
+            .map(|s| {
+                s.points
+                    .iter()
+                    .map(|p| {
+                        [
+                            ((p.x - x0) / rw).clamp(0.0, 1.0),
+                            ((p.y - y0) / rh).clamp(0.0, 1.0),
+                        ]
+                    })
+                    .collect()
+            })
+            .collect(),
+        entry_styles: vec!["lufeng".into(); slot0_strokes.len()],
+        exit_styles: vec!["chufeng".into(); slot0_strokes.len()],
+        stroke_width_ratios: vec![1.15; slot0_strokes.len()],
+        aspect_ratio: (rh / rw).clamp(0.2, 5.0),
+        mean_heng_tilt_deg: 0.0,
+        width_ratio: 0.35,
+        source_iou: 0.90,
+    };
+
+    let base_xing = plan_calligraphy_strokes(&make_req("xingshu", vec![]));
+    let cross_xing = plan_calligraphy_strokes(&make_req("xingshu", vec![cross_struct_proto]));
+    let xing_delta = base_xing.characters[0]
+        .strokes
+        .iter()
+        .zip(cross_xing.characters[0].strokes.iter())
+        .flat_map(|(a, b)| a.points.iter().zip(b.points.iter()))
+        .map(|(p, q)| (p.x - q.x).hypot(p.y - q.y))
+        .fold(0.0f32, f32::max);
+    assert!(
+        xing_delta < 1e-3,
+        "running/cursive script must block cross-structure radical transfer, got delta={xing_delta:.4}"
+    );
+}
+
+#[test]
+fn lesson_seven_ids_directional_breathing_gaps() {
+    use crate::hanzi_skeleton::{resolve_master_style_dna, StrokeKind, StructureKind};
+    use crate::master_grammar::{
+        classify_fine_strokes, resolve_master_model, solve_character_visual_balance,
+    };
+
+    let dna = resolve_master_style_dna("kaishu", Some("outi"));
+    let model = resolve_master_model(&dna.id, "kaishu");
+
+    // 模拟 ⿸（SurroundUpperLeft，如「广/厂」）外框（slot 0）与贴墙内芯（slot 1）
+    let mut strokes = vec![
+        vec![[0.18, 0.14], [0.84, 0.14]], // outer top
+        vec![[0.18, 0.14], [0.16, 0.86]], // outer left
+        vec![[0.20, 0.16], [0.68, 0.16]], // inner core hugging top & left walls
+        vec![[0.20, 0.16], [0.20, 0.62]],
+    ];
+    let kinds = vec![
+        StrokeKind::Heng,
+        StrokeKind::Pie,
+        StrokeKind::Heng,
+        StrokeKind::Shu,
+    ];
+    let comp_slots = vec![0u8, 0u8, 1u8, 1u8];
+    let fine_kinds = classify_fine_strokes(
+        &strokes,
+        &kinds,
+        &comp_slots,
+        StructureKind::SurroundUpperLeft,
+        0,
+        "kaishu",
+    );
+
+    let _report = solve_character_visual_balance(
+        '厅',
+        &mut strokes,
+        &fine_kinds,
+        &comp_slots,
+        StructureKind::SurroundUpperLeft,
+        0,
+        &model,
+        &dna,
+        0.088,
+    );
+
+    let frame_min_x = strokes[0..2]
+        .iter()
+        .flatten()
+        .map(|p| p[0])
+        .fold(1.0f32, f32::min);
+    let frame_min_y = strokes[0..2]
+        .iter()
+        .flatten()
+        .map(|p| p[1])
+        .fold(1.0f32, f32::min);
+    let core_min_x = strokes[2..4]
+        .iter()
+        .flatten()
+        .map(|p| p[0])
+        .fold(1.0f32, f32::min);
+    let core_min_y = strokes[2..4]
+        .iter()
+        .flatten()
+        .map(|p| p[1])
+        .fold(1.0f32, f32::min);
+
+    assert!(
+        core_min_x >= frame_min_x + 0.035,
+        "SurroundUpperLeft inner core must maintain left breathing gap: core_x={core_min_x:.3}, frame_x={frame_min_x:.3}"
+    );
+    assert!(
+        core_min_y >= frame_min_y + 0.035,
+        "SurroundUpperLeft inner core must maintain top breathing gap: core_y={core_min_y:.3}, frame_y={frame_min_y:.3}"
+    );
+}
+
+#[test]
+fn lesson_taming_and_rhythm_bidirectional_weight_homogenization() {
+    use crate::hanzi_skeleton::{plan_calligraphy_strokes, PlanCalligraphyStrokesRequest};
+
+    let make_req = |taming: Option<f32>, rhythm: Option<f32>| PlanCalligraphyStrokesRequest {
+        text: "正".into(),
+        script: "kaishu".into(),
+        master: Some("shoujin".into()), // thin heng_weight=0.58, shu_weight=0.66
+        practice_mode: None,
+        material_override: None,
+        canvas_w: 512.0,
+        canvas_h: 512.0,
+        layout_mode: Some("single_char".into()),
+        format: Some("doufang".into()),
+        char_size_px: Some(200.0),
+        origin_x: None,
+        origin_y: None,
+        include_airborne: false,
+        sample_step_px: None,
+        seed: 19,
+        colophon_text: None,
+        colophon_script: None,
+        enable_inter_char_qiansi: None,
+        blend_masters: None,
+        dna_override: None,
+        column_spacing_px: None,
+        row_spacing_px: None,
+        target_box: None,
+        enable_intra_char_qiansi: None,
+        dip_every_n_chars: None,
+        script_variant: None,
+        harvested_radicals: vec![],
+        taming,
+        rhythm,
+    };
+
+    let mean_pressure = |plan: &crate::hanzi_skeleton::CalligraphyStrokePlan| -> f32 {
+        let mut s = 0.0f32;
+        let mut n = 0usize;
+        for st in &plan.characters[0].strokes {
+            for p in &st.points {
+                s += p.pressure;
+                n += 1;
+            }
+        }
+        s / n.max(1) as f32
+    };
+
+    let base = plan_calligraphy_strokes(&make_req(None, None));
+    let tamed = plan_calligraphy_strokes(&make_req(Some(1.0), None));
+    let base_p = mean_pressure(&base);
+    let tamed_p = mean_pressure(&tamed);
+    assert!(
+        tamed_p > base_p,
+        "taming on thin shoujin should gently harmonize optical stroke weight upward: base={base_p:.4}, tamed={tamed_p:.4}"
+    );
+    assert_eq!(
+        base.characters[0].strokes.len(),
+        tamed.characters[0].strokes.len(),
+        "taming must preserve stroke topology count"
+    );
+}
