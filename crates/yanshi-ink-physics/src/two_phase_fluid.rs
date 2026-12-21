@@ -307,6 +307,10 @@ pub struct FluidStepParams {
     pub coffee_ring_strength: f32,
     /// V4.4 破墨核保形强度（0..1）：抑制均匀高斯糊化、保留纤维毛刺渗化并严禁穿透笔锋锁边。
     pub pomo_core_sharpness: f32,
+    /// 破墨湿区毛细扩散半径（像素，0.0 表示自动默认；>0 按比例驱动湿区宽域晕散）。
+    pub pomo_diffusion_radius_px: f32,
+    /// 破墨湿区羽化柔和度（0..1，受 `1 - pomo_core_sharpness` 调制；消除趁湿破墨锯齿剪纸硬边）。
+    pub pomo_feather_softness: f32,
     /// V4.5 湿碰湿回渗/水线（backrun）边界强度（0..1，默认 0.35）。
     pub backrun_strength: f32,
     /// V4.6 墨胶与烟粒类型（松烟 / 油烟 / 宿墨 / 积墨）。
@@ -324,6 +328,8 @@ impl Default for FluidStepParams {
             wet_gate_hi: 0.20,
             coffee_ring_strength: 0.18,
             pomo_core_sharpness: 0.0,
+            pomo_diffusion_radius_px: 0.0,
+            pomo_feather_softness: 0.0,
             backrun_strength: 0.35,
             ink_glue: InkGlueKind::Default,
             gravity_angle_deg: 90.0,
@@ -2049,13 +2055,17 @@ fn step_single_tile(
                                     + dy as f32 * sin_c[cidx_i])
                                     * inv_l)
                                     .abs();
-                                xuan_fiber_vein(
+                                let v_raw = xuan_fiber_vein(
                                     gx + dx as i32,
                                     gy + dy as i32,
                                     align_i,
                                     aniso,
                                     seed,
-                                ) * 1.65
+                                );
+                                let eff_f = (params.pomo_feather_softness.clamp(0.0, 1.0)
+                                    * (1.0 - params.pomo_core_sharpness.clamp(0.0, 1.0)))
+                                .clamp(0.0, 1.0);
+                                (v_raw + (1.0 - v_raw) * (0.65 * eff_f)) * (1.65 + 0.35 * eff_f)
                             } else {
                                 1.0
                             };
@@ -2121,7 +2131,11 @@ fn step_single_tile(
                                     + (-dy) as f32 * sin_c[cidx_j])
                                     * inv_l)
                                     .abs();
-                                xuan_fiber_vein(gx, gy, align_j, aniso, seed) * 1.65
+                                let v_raw = xuan_fiber_vein(gx, gy, align_j, aniso, seed);
+                                let eff_f = (params.pomo_feather_softness.clamp(0.0, 1.0)
+                                    * (1.0 - params.pomo_core_sharpness.clamp(0.0, 1.0)))
+                                .clamp(0.0, 1.0);
+                                (v_raw + (1.0 - v_raw) * (0.65 * eff_f)) * (1.65 + 0.35 * eff_f)
                             } else {
                                 1.0
                             };
@@ -2133,12 +2147,25 @@ fn step_single_tile(
                     if has_wet_gate {
                         let conc_j = if wj > 1e-4 { mj / (wj + 1e-4) } else { 0.0 };
                         let pomo_sharp = params.pomo_core_sharpness.clamp(0.0, 1.0);
+                        let eff_feather = (params.pomo_feather_softness.clamp(0.0, 1.0)
+                            * (1.0 - pomo_sharp))
+                            .clamp(0.0, 1.0);
+                        let rad_boost = if params.pomo_diffusion_radius_px > 0.0 {
+                            (params.pomo_diffusion_radius_px / 8.0).clamp(0.5, 2.5)
+                        } else {
+                            1.0
+                        };
+                        let eff_wet_lo =
+                            (params.wet_gate_lo * (1.0 - 0.50 * eff_feather)).max(0.01);
+                        let eff_wet_hi =
+                            (params.wet_gate_hi * (1.0 - 0.45 * eff_feather)).max(0.06);
+                        let conc_eps = if eff_feather > 0.01 { 0.015 } else { 0.04 };
                         if wg_i > 0.5
                             && mi > 1e-4
-                            && wi > params.wet_gate_hi
-                            && wj > params.wet_gate_hi
+                            && wi > eff_wet_hi
+                            && wj > eff_wet_hi
                             && resist_j > 1e-4
-                            && conc_i > conc_j + 0.04
+                            && conc_i > conc_j + conc_eps
                         {
                             let b_trans = if has_barrier {
                                 if bar_j >= 200 || bar_i >= 200 {
@@ -2159,7 +2186,7 @@ fn step_single_tile(
                                     + dy as f32 * sin_c[cidx_i])
                                     * inv_l)
                                     .abs();
-                                let gate = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wj);
+                                let gate = smoothstep(eff_wet_lo, eff_wet_hi, wj);
                                 let vein_raw = xuan_fiber_vein(
                                     gx + dx as i32,
                                     gy + dy as i32,
@@ -2168,7 +2195,9 @@ fn step_single_tile(
                                     seed,
                                 );
                                 let aniso_fil = (0.76 + 0.36 * align_i * align_i).clamp(0.74, 1.12);
-                                let vein = vein_raw * aniso_fil;
+                                let vein_aniso = vein_raw * aniso_fil;
+                                // 湿区羽化柔和度：在高湿区平滑各向异性锯齿，让浓破淡/淡破浓呈柔润云雾毛细晕散
+                                let vein = vein_aniso + (1.0 - vein_aniso) * (0.72 * eff_feather);
                                 let core_damp = if pomo_sharp > 0.01 {
                                     let non_align = 1.0 - align_i * align_i;
                                     (1.0 - 0.62 * pomo_sharp * non_align)
@@ -2176,25 +2205,31 @@ fn step_single_tile(
                                 } else {
                                     1.0
                                 };
+                                // Strictly CFL-stable 8-neighbor Fickian flux (sum(w_nb)=6.2 => total outflow <= 0.44*mi, zero checkerboard oscillation)
+                                let w_norm = w_nb * (1.0 / 6.2);
+                                let max_total_frac = (0.34 + 0.14 * eff_feather
+                                    - 0.22 * pomo_sharp)
+                                    .clamp(0.08, 0.48);
                                 let fick = ((conc_i - conc_j)
+                                    * wi.min(wj)
                                     * gamma_i
                                     * gate
                                     * vein
                                     * core_damp
                                     * b_trans
-                                    * w_nb
-                                    * dt
-                                    * 0.95)
-                                    .min(mi * (0.22 - 0.08 * pomo_sharp));
+                                    * w_norm
+                                    * (1.35 + 2.15 * eff_feather)
+                                    * rad_boost.min(2.0))
+                                .min(mi * w_norm * max_total_frac);
                                 jp_out_pair += fick;
                             }
                         }
                         if wg_j > 0.5
                             && mj > 1e-4
-                            && wj > params.wet_gate_hi
-                            && wi > params.wet_gate_hi
+                            && wj > eff_wet_hi
+                            && wi > eff_wet_hi
                             && resist_i > 1e-4
-                            && conc_j > conc_i + 0.04
+                            && conc_j > conc_i + conc_eps
                         {
                             let b_trans = if has_barrier {
                                 if bar_i >= 200 || bar_j >= 200 {
@@ -2216,10 +2251,11 @@ fn step_single_tile(
                                     + (-dy) as f32 * sin_c[cidx_j])
                                     * inv_l)
                                     .abs();
-                                let gate = smoothstep(params.wet_gate_lo, params.wet_gate_hi, wi);
+                                let gate = smoothstep(eff_wet_lo, eff_wet_hi, wi);
                                 let vein_raw = xuan_fiber_vein(gx, gy, align_j, aniso, seed);
                                 let aniso_fil = (0.76 + 0.36 * align_j * align_j).clamp(0.74, 1.12);
-                                let vein = vein_raw * aniso_fil;
+                                let vein_aniso = vein_raw * aniso_fil;
+                                let vein = vein_aniso + (1.0 - vein_aniso) * (0.72 * eff_feather);
                                 let core_damp = if pomo_sharp > 0.01 {
                                     let non_align = 1.0 - align_j * align_j;
                                     (1.0 - 0.62 * pomo_sharp * non_align)
@@ -2237,17 +2273,22 @@ fn step_single_tile(
                                 } else {
                                     1.0
                                 };
+                                let w_norm = w_nb * (1.0 / 6.2);
+                                let max_total_frac = (0.34 + 0.14 * eff_feather
+                                    - 0.22 * pomo_sharp)
+                                    .clamp(0.08, 0.48);
                                 let fick = ((conc_j - conc_i)
+                                    * wi.min(wj)
                                     * gamma_j
                                     * gate
                                     * vein
                                     * core_damp
                                     * b_trans
-                                    * w_nb
-                                    * dt
-                                    * 0.95
+                                    * w_norm
+                                    * (1.35 + 2.15 * eff_feather)
+                                    * rad_boost.min(2.0)
                                     * wet_blend_boost)
-                                    .min(mj * (0.24 - 0.08 * pomo_sharp));
+                                    .min(mj * w_norm * max_total_frac);
                                 jp_in_pair += fick;
                             }
                         }
@@ -2257,7 +2298,7 @@ fn step_single_tile(
                         if wi > 0.03 && wj > 0.03 {
                             let h_j = u8_to_f32(hb[nidx]);
                             let eff_gran_i = if is_jimo { gran_i.max(0.68) } else { gran_i };
-                            let drift_k = if is_jimo { 1.45 } else { 0.95 };
+                            let drift_k = if is_jimo { 1.60 } else { 1.32 };
                             let drift_cap = if is_jimo { 0.16 } else { 0.12 };
                             if eff_gran_i > 0.35 && mi > 1e-4 && h_i > h_j + 0.02 && resist_j > 1e-4
                             {

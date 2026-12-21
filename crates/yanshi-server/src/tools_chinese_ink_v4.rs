@@ -647,6 +647,35 @@ pub(super) fn try_execute_v4_physics_stroke(
             || args
                 .get("water_backrun_strength")
                 .and_then(Value::as_f64)
+                .is_some_and(|v| v > 1e-3)
+            || args
+                .get("pomo_diffusion_radius_px")
+                .or_else(|| {
+                    args.get("wet_ink")
+                        .and_then(|v| v.get("pomo_diffusion_radius_px"))
+                })
+                .and_then(Value::as_f64)
+                .is_some_and(|v| v > 1e-3)
+            || args
+                .get("pomo_feather_softness")
+                .or_else(|| {
+                    args.get("wet_ink")
+                        .and_then(|v| v.get("pomo_feather_softness"))
+                })
+                .and_then(Value::as_f64)
+                .is_some_and(|v| v > 1e-3)
+            || args
+                .get("split_onset_t")
+                .or_else(|| args.get("wet_ink").and_then(|v| v.get("split_onset_t")))
+                .and_then(Value::as_f64)
+                .is_some()
+            || args
+                .get("split_cluster_variance")
+                .or_else(|| {
+                    args.get("wet_ink")
+                        .and_then(|v| v.get("split_cluster_variance"))
+                })
+                .and_then(Value::as_f64)
                 .is_some_and(|v| v > 1e-3));
     let bristle_physics = bristle_physics_explicit.unwrap_or(has_v12_xieyi_param);
     let use_reservoir = args
@@ -700,7 +729,34 @@ fn execute_v4_physics_stroke_inner(
             .and_then(Value::as_str)
             .unwrap_or("xuan_raw"),
     );
-    let default_pigment_rgb = PigmentPhysicsSpec::resolve(pigment_type).default_rgb;
+    let ink_tone_norm = args
+        .get("ink_tone")
+        .and_then(Value::as_str)
+        .map(|st| st.trim().to_ascii_lowercase());
+    let (tone_rgb_opt, tone_opacity_opt, tone_water_opt, tone_dilute_opt) =
+        match ink_tone_norm.as_deref() {
+            Some("jiao" | "焦" | "焦墨") => (
+                Some([10u8, 9, 8]),
+                Some(0.98f64),
+                Some(0.32f64),
+                Some(0.08f32),
+            ),
+            Some("nong" | "浓" | "浓墨") => {
+                (Some([20u8, 19, 18]), Some(0.90), Some(0.46), Some(0.22))
+            }
+            Some("zhong" | "重" | "重墨") => {
+                (Some([44u8, 42, 40]), Some(0.74), Some(0.58), Some(0.52))
+            }
+            Some("dan" | "淡" | "淡墨") => {
+                (Some([92u8, 90, 88]), Some(0.44), Some(0.74), Some(0.72))
+            }
+            Some("qing" | "清" | "清墨") => {
+                (Some([152u8, 149, 145]), Some(0.24), Some(0.84), Some(0.76))
+            }
+            _ => (None, None, None, None),
+        };
+    let default_pigment_rgb =
+        tone_rgb_opt.unwrap_or_else(|| PigmentPhysicsSpec::resolve(pigment_type).default_rgb);
     let fallback_tip_rgb = parse_rgb_value(
         args.get("ink_load")
             .and_then(|v| v.get("tip_color"))
@@ -720,7 +776,27 @@ fn execute_v4_physics_stroke_inner(
                 .and_then(Value::as_f64)
         })
         .or_else(|| args.get("opacity").and_then(Value::as_f64))
+        .or(tone_opacity_opt)
         .unwrap_or(0.90) as f32;
+    let brush_lower = brush_name.to_ascii_lowercase();
+    let is_soft_wash_brush = brush_lower.contains("yanghao")
+        || brush_lower.contains("baiyun")
+        || brush_lower.contains("wash");
+    let tip_luma = 0.299 * f32::from(fallback_tip_rgb[0])
+        + 0.587 * f32::from(fallback_tip_rgb[1])
+        + 0.114 * f32::from(fallback_tip_rgb[2]);
+    let is_high_opacity_dark_wash = is_soft_wash_brush
+        && fallback_tip_ink >= 0.80
+        && tip_luma < 60.0
+        && !matches!(
+            ink_tone_norm.as_deref(),
+            Some("dan" | "淡" | "淡墨" | "qing" | "清" | "清墨")
+        );
+    let default_belly_ratio = if is_high_opacity_dark_wash {
+        0.82
+    } else {
+        0.45
+    };
     let fallback_belly_ink = inline_dip_obj
         .and_then(|o| o.get("belly_ink").and_then(Value::as_f64))
         .or_else(|| {
@@ -728,7 +804,8 @@ fn execute_v4_physics_stroke_inner(
                 .and_then(|v| v.get("belly_opacity"))
                 .and_then(Value::as_f64)
         })
-        .unwrap_or(fallback_tip_ink as f64 * 0.45) as f32;
+        .unwrap_or(fallback_tip_ink as f64 * default_belly_ratio)
+        as f32;
     let fallback_water = inline_dip_obj
         .and_then(|o| o.get("water_load").and_then(Value::as_f64))
         .or_else(|| {
@@ -738,7 +815,12 @@ fn execute_v4_physics_stroke_inner(
                     .or_else(|| v.as_bool().map(|b| if b { 0.78 } else { 0.25 }))
             })
         })
-        .unwrap_or(0.72) as f32;
+        .or(tone_water_opt)
+        .unwrap_or(if is_high_opacity_dark_wash {
+            0.56
+        } else {
+            0.72
+        }) as f32;
     let asymmetric_feather = args
         .get("ink_load")
         .and_then(|v| v.get("asymmetric_feather"))
@@ -970,7 +1052,11 @@ fn execute_v4_physics_stroke_inner(
         .and_then(Value::as_f64)
         .map(|v| v as f32)
         .unwrap_or(if blend_mode_str == Some("ink_wet_merge") {
-            0.85
+            if is_high_opacity_dark_wash {
+                0.95
+            } else {
+                0.85
+            }
         } else {
             def_ceil
         })
@@ -1018,24 +1104,68 @@ fn execute_v4_physics_stroke_inner(
     let pomo_core_sharpness = args
         .get("wet_ink")
         .and_then(|v| v.get("pomo_core_sharpness"))
+        .or_else(|| args.get("pomo_core_sharpness"))
         .and_then(Value::as_f64)
         .unwrap_or(0.0)
         .clamp(0.0, 1.0) as f32;
+    let pomo_diffusion_radius_px = args
+        .get("wet_ink")
+        .and_then(|v| v.get("pomo_diffusion_radius_px"))
+        .or_else(|| args.get("pomo_diffusion_radius_px"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 32.0) as f32;
+    let pomo_feather_softness = args
+        .get("wet_ink")
+        .and_then(|v| v.get("pomo_feather_softness"))
+        .or_else(|| args.get("pomo_feather_softness"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
+    let split_onset_t = args
+        .get("split_onset_t")
+        .or_else(|| args.get("wet_ink").and_then(|v| v.get("split_onset_t")))
+        .or_else(|| args.get("bristle_split").and_then(|v| v.get("onset_t")))
+        .and_then(Value::as_f64)
+        .map(|v| v.clamp(0.0, 1.0) as f32);
+    let split_cluster_variance = args
+        .get("split_cluster_variance")
+        .or_else(|| {
+            args.get("wet_ink")
+                .and_then(|v| v.get("split_cluster_variance"))
+        })
+        .or_else(|| {
+            args.get("bristle_split")
+                .and_then(|v| v.get("cluster_variance"))
+        })
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
+    let default_water_dilute = tone_dilute_opt.unwrap_or(if is_high_opacity_dark_wash {
+        0.24
+    } else {
+        0.72
+    });
     let water_dilutes_ink = args
         .get("wet_ink")
-        .and_then(|v| v.get("water_dilutes_ink"))
+        .and_then(|v| {
+            v.get("water_dilutes_ink")
+                .or_else(|| v.get("water_dilutes"))
+        })
+        .or_else(|| args.get("water_dilutes_ink"))
+        .or_else(|| args.get("water_dilutes"))
         .map(|v| {
             if let Some(b) = v.as_bool() {
                 if b {
-                    0.72
+                    tone_dilute_opt.unwrap_or(0.72)
                 } else {
                     0.0
                 }
             } else {
-                v.as_f64().unwrap_or(0.72) as f32
+                v.as_f64().unwrap_or(f64::from(default_water_dilute)) as f32
             }
         })
-        .unwrap_or(0.72)
+        .unwrap_or(default_water_dilute)
         .clamp(0.0, 1.0);
     let fiber_edge_roughness = args
         .get("wet_ink")
@@ -1426,6 +1556,10 @@ fn execute_v4_physics_stroke_inner(
         corner_angle_deg,
         edge_darkening,
         pomo_core_sharpness,
+        pomo_diffusion_radius_px,
+        pomo_feather_softness,
+        split_onset_t,
+        split_cluster_variance,
         water_dilutes_ink,
         fiber_edge_roughness,
         backrun_strength,
@@ -1537,6 +1671,7 @@ fn execute_v4_physics_stroke_inner(
                 "mean_ink_darkness": 0.0,
                 "actual_bleed_px": 0.0,
                 "wet_merge_clamped_ratio": 0.0,
+                "effective_ink_density": 0.0,
             },
             "reservoir_remaining": outcome.reservoir_remaining.as_ref().map(BrushReservoirState::remaining_json),
         }));
@@ -1659,6 +1794,16 @@ fn execute_v4_physics_stroke_inner(
         "points": args.get("points").cloned().unwrap_or(Value::Null),
     });
     if let Some(m) = stroke_meta_val.as_object_mut() {
+        m.insert(
+            "pomo_diffusion_radius_px".into(),
+            json!(pomo_diffusion_radius_px),
+        );
+        m.insert("pomo_feather_softness".into(), json!(pomo_feather_softness));
+        m.insert("split_onset_t".into(), json!(split_onset_t));
+        m.insert(
+            "split_cluster_variance".into(),
+            json!(split_cluster_variance),
+        );
         m.insert("depletion_scale".into(), json!(depletion_scale));
         m.insert("reservoir_capacity".into(), json!(reservoir_capacity));
         if ink_floor > 0.0 {
@@ -1744,6 +1889,7 @@ fn execute_v4_physics_stroke_inner(
             "mean_ink_darkness": (delta_metrics.mean_ink_darkness * 1000.0).round() / 1000.0,
             "actual_bleed_px": (delta_metrics.actual_bleed_px * 100.0).round() / 100.0,
             "wet_merge_clamped_ratio": (delta_metrics.wet_merge_clamped_ratio * 1000.0).round() / 1000.0,
+            "effective_ink_density": (outcome.effective_ink_density * 1000.0).round() / 1000.0,
                 }),
         );
         if let Some(rem) = &outcome.reservoir_remaining {
@@ -2239,7 +2385,12 @@ pub(super) fn write_ink_wash_patch(ctx: &mut ToolContext<'_>, args: &Value) -> R
         .map(|v| v as usize)
         .unwrap_or(default_evolve);
     let water_dilutes_ink = wet_obj
-        .and_then(|o| o.get("water_dilutes_ink"))
+        .and_then(|o| {
+            o.get("water_dilutes_ink")
+                .or_else(|| o.get("water_dilutes"))
+        })
+        .or_else(|| args.get("water_dilutes_ink"))
+        .or_else(|| args.get("water_dilutes"))
         .map(|v| {
             if let Some(b) = v.as_bool() {
                 if b {
@@ -4354,6 +4505,22 @@ pub(super) fn read_plan_xieyi_strokes(_ctx: &mut ToolContext<'_>, args: &Value) 
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
         seed: args.get("seed").and_then(Value::as_u64),
+        head_pos: args.get("head_pos").and_then(|v| {
+            let arr = v.as_array()?;
+            if arr.len() >= 2 {
+                Some([arr[0].as_f64()? as f32, arr[1].as_f64()? as f32])
+            } else {
+                None
+            }
+        }),
+        spine_curve: args
+            .get("spine_curve")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        ink_tone_tier: args
+            .get("ink_tone_tier")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
     };
     let plan = plan_xieyi_strokes(&req);
     Ok(json!({
@@ -4540,12 +4707,172 @@ pub(super) fn read_evaluate_stroke_candidates(
             .and_then(Value::as_str)
             .unwrap_or("xuan_raw"),
     );
+    let reject_fragment_patches = args
+        .get("reject_fragment_patches")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let min_stroke_length_px = args
+        .get("min_stroke_length_px")
+        .and_then(Value::as_f64)
+        .unwrap_or(if reject_fragment_patches { 28.0 } else { 0.0 })
+        .clamp(0.0, 2000.0) as f32;
+    let allow_dots = args
+        .get("allow_dots")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let base_strokes: Vec<Value> = args
+        .get("base_strokes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
 
-    // 仅生成一次基础宣纸底图并预计算底图亮度、Sobel 梯度与精确 f64 基准总损失
+    // 仅生成一次基础宣纸底图（若有 base_strokes 先预渲染现有骨架底图），再预计算亮度、Sobel 梯度与精确 f64 基准总损失
     let doc_seed = hash_doc_seed(&ctx.doc_id);
-    let base_rgba: Vec<u8> = yanshi_ink_physics::xuan_substrate::generate_xuan_paper_rgba(
+    let mut base_rgba: Vec<u8> = yanshi_ink_physics::xuan_substrate::generate_xuan_paper_rgba(
         rw, rh, paper_kind, doc_seed, 0.35,
     );
+    let apply_eval_stroke =
+        |world: &mut InkPhysicsWorld, si: usize, st_val: &Value| -> (PixelRect, f32, f32, bool) {
+            let mut pts = parse_stroke_sample_points(st_val);
+            if pts.is_empty() {
+                return (PixelRect::empty(), 0.0, 0.0, false);
+            }
+            let mut arc_len = 0.0f32;
+            for w in pts.windows(2) {
+                let dx = w[1].x - w[0].x;
+                let dy = w[1].y - w[0].y;
+                arc_len += (dx * dx + dy * dy).sqrt();
+            }
+            for p in &mut pts {
+                p.x -= rx as f32;
+                p.y -= ry as f32;
+            }
+            let size_px = st_val.get("size").and_then(Value::as_f64).unwrap_or(18.0) as f32;
+            let brush_name = st_val
+                .get("brush")
+                .and_then(Value::as_str)
+                .unwrap_or("maobi-jianhao");
+            let pigment_type = st_val
+                .get("pigment_type")
+                .and_then(Value::as_str)
+                .unwrap_or("pine_soot");
+            let ink_tone_s = st_val
+                .get("ink_tone")
+                .and_then(Value::as_str)
+                .map(|t| t.trim().to_ascii_lowercase());
+            let (def_rgb, def_op, def_dil) = match ink_tone_s.as_deref() {
+                Some("jiao" | "焦" | "焦墨") => ([10u8, 9, 8], 0.98f64, 0.08f32),
+                Some("nong" | "浓" | "浓墨") => ([20u8, 19, 18], 0.90, 0.22),
+                Some("zhong" | "重" | "重墨") => ([44u8, 42, 40], 0.74, 0.52),
+                Some("dan" | "淡" | "淡墨") => ([92u8, 90, 88], 0.44, 0.72),
+                Some("qing" | "清" | "清墨") => ([152u8, 149, 145], 0.24, 0.76),
+                _ => ([18u8, 16, 14], 0.90, 0.72),
+            };
+            let tip_rgb = parse_rgb_value(st_val.get("color"), def_rgb);
+            let dip_o = st_val.get("ink_dip").and_then(Value::as_object);
+            let tip_ink = dip_o
+                .and_then(|o| o.get("tip_ink").and_then(Value::as_f64))
+                .or_else(|| st_val.get("opacity").and_then(Value::as_f64))
+                .unwrap_or(def_op) as f32;
+            let belly_ink = dip_o
+                .and_then(|o| o.get("belly_ink").and_then(Value::as_f64))
+                .unwrap_or(tip_ink as f64 * 0.60) as f32;
+            let water = dip_o
+                .and_then(|o| o.get("water_load").and_then(Value::as_f64))
+                .or_else(|| {
+                    st_val
+                        .get("wet_ink")
+                        .and_then(|w| w.get("water"))
+                        .and_then(Value::as_f64)
+                })
+                .unwrap_or(0.62) as f32;
+            let water_dilutes_ink = st_val
+                .get("wet_ink")
+                .and_then(|w| {
+                    w.get("water_dilutes_ink")
+                        .or_else(|| w.get("water_dilutes"))
+                })
+                .or_else(|| st_val.get("water_dilutes_ink"))
+                .or_else(|| st_val.get("water_dilutes"))
+                .map(|v| {
+                    if let Some(b) = v.as_bool() {
+                        if b {
+                            def_dil
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        v.as_f64().unwrap_or(f64::from(def_dil)) as f32
+                    }
+                })
+                .unwrap_or(def_dil)
+                .clamp(0.0, 1.0);
+            let nib_ar = st_val
+                .get("nib_aspect_ratio")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0) as f32;
+            let preserve_w = st_val
+                .get("preserve_stroke_width")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let side_grad = st_val
+                .get("side_ink_gradient")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32;
+            let dry_crisp = st_val
+                .get("dry_edge_crispness")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32;
+            let symmetric_wash = st_val
+                .get("symmetric_wash")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let is_explicit_dot = st_val
+                .get("is_dot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || (allow_dots && size_px <= 10.0 && arc_len <= 14.0);
+            let outcome = world.apply_stroke(&InkStrokeRequest {
+                layer_id: "eval",
+                atom_seq: (si + 1) as u64,
+                brush_name,
+                size_px,
+                points: &pts,
+                use_reservoir: false,
+                fallback_tip_rgb: tip_rgb,
+                fallback_belly_rgb: tip_rgb,
+                fallback_tip_ink: tip_ink,
+                fallback_belly_ink: belly_ink,
+                fallback_water: water,
+                water_dilutes_ink,
+                pigment_type,
+                paper_kind,
+                nib_aspect_ratio: nib_ar,
+                preserve_stroke_width: preserve_w,
+                side_ink_gradient: side_grad,
+                dry_edge_crispness: dry_crisp,
+                symmetric_wash,
+                evolve_steps: 2,
+                ..InkStrokeRequest::default()
+            });
+            (outcome.dirty_rect, arc_len, size_px, is_explicit_dot)
+        };
+    if !base_strokes.is_empty() {
+        let mut base_world = InkPhysicsWorld::new(doc_seed, rw, rh);
+        base_world.ensure_layer("eval", paper_kind);
+        let mut base_dr = PixelRect::empty();
+        for (si, st_val) in base_strokes.iter().enumerate() {
+            let (dr, _, _, _) = apply_eval_stroke(&mut base_world, si, st_val);
+            base_dr = base_dr.union(dr);
+        }
+        let bdr = base_dr.clamp_to_canvas(rw, rh);
+        if !bdr.is_empty() {
+            if let Some(layer) = base_world.layer("eval") {
+                let paper_copy = base_rgba.clone();
+                layer.composite_rect_over_base(bdr, rw, rh, &paper_copy, &mut base_rgba);
+            }
+        }
+    }
     let mut base_lum = vec![0.0f32; n_px];
     let mut base_l1_sum = 0.0f64;
     let mut base_hl_sum = 0.0f64;
@@ -4575,205 +4902,143 @@ pub(super) fn read_evaluate_stroke_candidates(
     let base_loss = base_l1 + highlight_weight * base_hl + edge_weight * base_edge;
 
     // 单候选 O(dirty_rect) 局部增量评估（复用水墨子缓冲，零整图克隆、零全图 Sobel）
-    let eval_one =
-        |ci: usize, cand: &Value, sub_rgba: &mut Vec<u8>, sub_lum: &mut Vec<f32>| -> Value {
-            let stroke_specs: Vec<&Value> =
-                if let Some(arr) = cand.get("strokes").and_then(Value::as_array) {
-                    arr.iter().collect()
-                } else {
-                    vec![cand]
-                };
-            let mut world = InkPhysicsWorld::new(doc_seed ^ (ci as u64 + 1), rw, rh);
-            world.ensure_layer("eval", paper_kind);
-            let mut valid_strokes = 0usize;
-            let mut dirty_rect = PixelRect::empty();
-            for (si, st_val) in stroke_specs.iter().enumerate() {
-                let mut pts = parse_stroke_sample_points(st_val);
-                if pts.is_empty() {
-                    continue;
+    let eval_one = |ci: usize,
+                    cand: &Value,
+                    sub_rgba: &mut Vec<u8>,
+                    sub_lum: &mut Vec<f32>|
+     -> Value {
+        let stroke_specs: Vec<&Value> =
+            if let Some(arr) = cand.get("strokes").and_then(Value::as_array) {
+                arr.iter().collect()
+            } else {
+                vec![cand]
+            };
+        let mut world = InkPhysicsWorld::new(doc_seed ^ (ci as u64 + 1), rw, rh);
+        world.ensure_layer("eval", paper_kind);
+        let mut valid_strokes = 0usize;
+        let mut dirty_rect = PixelRect::empty();
+        let mut fragment_patch_count = 0usize;
+        for (si, st_val) in stroke_specs.iter().enumerate() {
+            let (dr, arc_len, _size_px, is_dot) = apply_eval_stroke(&mut world, si, st_val);
+            if dr.is_empty() && arc_len <= 0.0 {
+                continue;
+            }
+            if min_stroke_length_px > 0.0 && !is_dot && arc_len < min_stroke_length_px {
+                fragment_patch_count += 1;
+            }
+            dirty_rect = dirty_rect.union(dr);
+            valid_strokes += 1;
+        }
+
+        let dr = dirty_rect.clamp_to_canvas(rw, rh);
+        let (l1, hl, edge_l) = if dr.is_empty() {
+            (base_l1, base_hl, base_edge)
+        } else if let Some(layer) = world.layer("eval") {
+            let dx0 = dr.x0 as usize;
+            let dy0 = dr.y0 as usize;
+            let dw = dr.width();
+            let dh = dr.height();
+            let sub_n = dw * dh;
+            sub_rgba.resize(sub_n * 4, 0);
+            sub_lum.resize(sub_n, 0.0);
+            layer.composite_rect_into_subrect(dr, rw, rh, &base_rgba, sub_rgba);
+
+            let mut l1_delta = 0.0f64;
+            let mut hl_delta = 0.0f64;
+            for ly in 0..dh {
+                let gy = dy0 + ly;
+                let g_row = gy * rw_u + dx0;
+                let s_row = ly * dw;
+                for lx in 0..dw {
+                    let s_idx = s_row + lx;
+                    let o = s_idx * 4;
+                    let cl = 0.299 * f32::from(sub_rgba[o])
+                        + 0.587 * f32::from(sub_rgba[o + 1])
+                        + 0.114 * f32::from(sub_rgba[o + 2]);
+                    sub_lum[s_idx] = cl;
+                    let g_idx = g_row + lx;
+                    let bl = base_lum[g_idx];
+                    if (cl - bl).abs() < 1e-6 {
+                        continue;
+                    }
+                    let rl = ref_lum[g_idx];
+                    let old_diff = f64::from((bl - rl).abs()) * INV_255;
+                    let new_diff = f64::from((cl - rl).abs()) * INV_255;
+                    l1_delta += new_diff - old_diff;
+                    if rl > 228.0 {
+                        let old_hl = if bl < rl - 6.0 { old_diff } else { 0.0 };
+                        let new_hl = if cl < rl - 6.0 { new_diff } else { 0.0 };
+                        hl_delta += new_hl - old_hl;
+                    }
                 }
-                for p in &mut pts {
-                    p.x -= rx as f32;
-                    p.y -= ry as f32;
-                }
-                let size_px = st_val.get("size").and_then(Value::as_f64).unwrap_or(18.0) as f32;
-                let brush_name = st_val
-                    .get("brush")
-                    .and_then(Value::as_str)
-                    .unwrap_or("maobi-jianhao");
-                let pigment_type = st_val
-                    .get("pigment_type")
-                    .and_then(Value::as_str)
-                    .unwrap_or("pine_soot");
-                let tip_rgb = parse_rgb_value(st_val.get("color"), [18, 16, 14]);
-                let dip_o = st_val.get("ink_dip").and_then(Value::as_object);
-                let tip_ink = dip_o
-                    .and_then(|o| o.get("tip_ink").and_then(Value::as_f64))
-                    .or_else(|| st_val.get("opacity").and_then(Value::as_f64))
-                    .unwrap_or(0.90) as f32;
-                let belly_ink = dip_o
-                    .and_then(|o| o.get("belly_ink").and_then(Value::as_f64))
-                    .unwrap_or(tip_ink as f64 * 0.60) as f32;
-                let water = dip_o
-                    .and_then(|o| o.get("water_load").and_then(Value::as_f64))
-                    .or_else(|| {
-                        st_val
-                            .get("wet_ink")
-                            .and_then(|w| w.get("water"))
-                            .and_then(Value::as_f64)
-                    })
-                    .unwrap_or(0.62) as f32;
-                let nib_ar = st_val
-                    .get("nib_aspect_ratio")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1.0) as f32;
-                let preserve_w = st_val
-                    .get("preserve_stroke_width")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let side_grad = st_val
-                    .get("side_ink_gradient")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0) as f32;
-                let dry_crisp = st_val
-                    .get("dry_edge_crispness")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0) as f32;
-                let symmetric_wash = st_val
-                    .get("symmetric_wash")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let outcome = world.apply_stroke(&InkStrokeRequest {
-                    layer_id: "eval",
-                    atom_seq: (si + 1) as u64,
-                    brush_name,
-                    size_px,
-                    points: &pts,
-                    use_reservoir: false,
-                    fallback_tip_rgb: tip_rgb,
-                    fallback_belly_rgb: tip_rgb,
-                    fallback_tip_ink: tip_ink,
-                    fallback_belly_ink: belly_ink,
-                    fallback_water: water,
-                    pigment_type,
-                    paper_kind,
-                    nib_aspect_ratio: nib_ar,
-                    preserve_stroke_width: preserve_w,
-                    side_ink_gradient: side_grad,
-                    dry_edge_crispness: dry_crisp,
-                    symmetric_wash,
-                    evolve_steps: 2,
-                    ..InkStrokeRequest::default()
-                });
-                dirty_rect = dirty_rect.union(outcome.dirty_rect);
-                valid_strokes += 1;
             }
 
-            let dr = dirty_rect.clamp_to_canvas(rw, rh);
-            let (l1, hl, edge_l) = if dr.is_empty() {
-                (base_l1, base_hl, base_edge)
-            } else if let Some(layer) = world.layer("eval") {
-                let dx0 = dr.x0 as usize;
-                let dy0 = dr.y0 as usize;
-                let dw = dr.width();
-                let dh = dr.height();
-                let sub_n = dw * dh;
-                sub_rgba.resize(sub_n * 4, 0);
-                sub_lum.resize(sub_n, 0.0);
-                layer.composite_rect_into_subrect(dr, rw, rh, &base_rgba, sub_rgba);
-
-                let mut l1_delta = 0.0f64;
-                let mut hl_delta = 0.0f64;
-                for ly in 0..dh {
-                    let gy = dy0 + ly;
-                    let g_row = gy * rw_u + dx0;
-                    let s_row = ly * dw;
-                    for lx in 0..dw {
-                        let s_idx = s_row + lx;
-                        let o = s_idx * 4;
-                        let cl = 0.299 * f32::from(sub_rgba[o])
-                            + 0.587 * f32::from(sub_rgba[o + 1])
-                            + 0.114 * f32::from(sub_rgba[o + 2]);
-                        sub_lum[s_idx] = cl;
-                        let g_idx = g_row + lx;
-                        let bl = base_lum[g_idx];
-                        if (cl - bl).abs() < 1e-6 {
-                            continue;
-                        }
-                        let rl = ref_lum[g_idx];
-                        let old_diff = f64::from((bl - rl).abs()) * INV_255;
-                        let new_diff = f64::from((cl - rl).abs()) * INV_255;
-                        l1_delta += new_diff - old_diff;
-                        if rl > 228.0 {
-                            let old_hl = if bl < rl - 6.0 { old_diff } else { 0.0 };
-                            let new_hl = if cl < rl - 6.0 { new_diff } else { 0.0 };
-                            hl_delta += new_hl - old_hl;
-                        }
+            // 仅对脏矩形外扩 1px 的 Sobel 3×3 支撑域计算精确梯度增量
+            let mut g_delta = 0.0f64;
+            if rw_u >= 3 && rh_u >= 3 {
+                let sy0 = dy0.saturating_sub(1).max(1);
+                let sy1 = (dy0 + dh + 1).min(rh_u - 1);
+                let sx0 = dx0.saturating_sub(1).max(1);
+                let sx1 = (dx0 + dw + 1).min(rw_u - 1);
+                let dx1 = dx0 + dw;
+                let dy1 = dy0 + dh;
+                let lum_at = |x: usize, y: usize| -> f32 {
+                    if x >= dx0 && x < dx1 && y >= dy0 && y < dy1 {
+                        sub_lum[(y - dy0) * dw + (x - dx0)]
+                    } else {
+                        base_lum[y * rw_u + x]
+                    }
+                };
+                for y in sy0..sy1 {
+                    let row = y * rw_u;
+                    for x in sx0..sx1 {
+                        let tl = lum_at(x - 1, y - 1);
+                        let tc = lum_at(x, y - 1);
+                        let tr = lum_at(x + 1, y - 1);
+                        let ml = lum_at(x - 1, y);
+                        let mr = lum_at(x + 1, y);
+                        let bl = lum_at(x - 1, y + 1);
+                        let bc = lum_at(x, y + 1);
+                        let br = lum_at(x + 1, y + 1);
+                        let gx = -tl + tr - 2.0 * ml + 2.0 * mr - bl + br;
+                        let gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br;
+                        let cand_g = (gx * gx + gy * gy).sqrt() * 0.25;
+                        let idx = row + x;
+                        let rg = ref_grad[idx];
+                        let old_g = f64::from((base_grad[idx] - rg).abs()) * INV_255;
+                        let new_g = f64::from((cand_g - rg).abs()) * INV_255;
+                        g_delta += new_g - old_g;
                     }
                 }
+            }
 
-                // 仅对脏矩形外扩 1px 的 Sobel 3×3 支撑域计算精确梯度增量
-                let mut g_delta = 0.0f64;
-                if rw_u >= 3 && rh_u >= 3 {
-                    let sy0 = dy0.saturating_sub(1).max(1);
-                    let sy1 = (dy0 + dh + 1).min(rh_u - 1);
-                    let sx0 = dx0.saturating_sub(1).max(1);
-                    let sx1 = (dx0 + dw + 1).min(rw_u - 1);
-                    let dx1 = dx0 + dw;
-                    let dy1 = dy0 + dh;
-                    let lum_at = |x: usize, y: usize| -> f32 {
-                        if x >= dx0 && x < dx1 && y >= dy0 && y < dy1 {
-                            sub_lum[(y - dy0) * dw + (x - dx0)]
-                        } else {
-                            base_lum[y * rw_u + x]
-                        }
-                    };
-                    for y in sy0..sy1 {
-                        let row = y * rw_u;
-                        for x in sx0..sx1 {
-                            let tl = lum_at(x - 1, y - 1);
-                            let tc = lum_at(x, y - 1);
-                            let tr = lum_at(x + 1, y - 1);
-                            let ml = lum_at(x - 1, y);
-                            let mr = lum_at(x + 1, y);
-                            let bl = lum_at(x - 1, y + 1);
-                            let bc = lum_at(x, y + 1);
-                            let br = lum_at(x + 1, y + 1);
-                            let gx = -tl + tr - 2.0 * ml + 2.0 * mr - bl + br;
-                            let gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br;
-                            let cand_g = (gx * gx + gy * gy).sqrt() * 0.25;
-                            let idx = row + x;
-                            let rg = ref_grad[idx];
-                            let old_g = f64::from((base_grad[idx] - rg).abs()) * INV_255;
-                            let new_g = f64::from((cand_g - rg).abs()) * INV_255;
-                            g_delta += new_g - old_g;
-                        }
-                    }
-                }
-
-                (
-                    ((base_l1_sum + l1_delta).max(0.0)) * inv_n,
-                    ((base_hl_sum + hl_delta).max(0.0)) * inv_n,
-                    ((base_g_sum + g_delta).max(0.0)) * inv_n,
-                )
-            } else {
-                (base_l1, base_hl, base_edge)
-            };
-
-            let total = l1
-                + highlight_weight * hl
-                + edge_weight * edge_l
-                + stroke_count_penalty * valid_strokes as f64;
-            json!({
-                "index": ci,
-                "score": (total * 10000.0).round() / 10000.0,
-                "l1_loss": (l1 * 10000.0).round() / 10000.0,
-                "highlight_penalty": (hl * 10000.0).round() / 10000.0,
-                "edge_loss": (edge_l * 10000.0).round() / 10000.0,
-                "stroke_count": valid_strokes,
-                "improved": total < base_loss,
-            })
+            (
+                ((base_l1_sum + l1_delta).max(0.0)) * inv_n,
+                ((base_hl_sum + hl_delta).max(0.0)) * inv_n,
+                ((base_g_sum + g_delta).max(0.0)) * inv_n,
+            )
+        } else {
+            (base_l1, base_hl, base_edge)
         };
+
+        let rejected = fragment_patch_count > 0;
+        let total = l1
+            + highlight_weight * hl
+            + edge_weight * edge_l
+            + stroke_count_penalty * valid_strokes as f64
+            + if rejected { 10.0 } else { 0.0 };
+        json!({
+            "index": ci,
+            "score": (total * 10000.0).round() / 10000.0,
+            "l1_loss": (l1 * 10000.0).round() / 10000.0,
+            "highlight_penalty": (hl * 10000.0).round() / 10000.0,
+            "edge_loss": (edge_l * 10000.0).round() / 10000.0,
+            "stroke_count": valid_strokes,
+            "improved": !rejected && total < base_loss,
+            "rejected": rejected,
+            "reject_reason": if rejected { Value::String("fragment_patch".into()) } else { Value::Null },
+        })
+    };
 
     let scores: Vec<Value> = if candidates.len() >= 4 {
         let workers = std::thread::available_parallelism()
@@ -4827,6 +5092,10 @@ pub(super) fn read_evaluate_stroke_candidates(
         }
     }
 
+    let rejected_count = scores
+        .iter()
+        .filter(|sc| sc.get("rejected").and_then(Value::as_bool).unwrap_or(false))
+        .count();
     Ok(json!({
         "ok": true,
         "region": { "x": rx, "y": ry, "w": rw, "h": rh },
@@ -4834,6 +5103,8 @@ pub(super) fn read_evaluate_stroke_candidates(
         "best_index": best_index,
         "best_score": (best_score * 10000.0).round() / 10000.0,
         "candidate_count": scores.len(),
+        "rejected_count": rejected_count,
+        "base_stroke_count": base_strokes.len(),
         "elapsed_ms": (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
         "scores": scores,
     }))

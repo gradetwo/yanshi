@@ -101,6 +101,14 @@ pub struct InkStrokeRequest<'a> {
     pub edge_darkening: Option<f32>,
     /// V4.4 破墨核保形强度（来自 `wet_ink.pomo_core_sharpness`，0..1，默认 0.0）。
     pub pomo_core_sharpness: f32,
+    /// 破墨湿区毛细扩散半径（像素，0.0 表示自动；>0 按比例拓展湿区晕散并提升最小演进步数）。
+    pub pomo_diffusion_radius_px: f32,
+    /// 破墨湿区羽化柔和度（0..1，0.0 且开启 `po_mo_wet_gate` 时自动取 0.55，受 `1 - pomo_core_sharpness` 调制）。
+    pub pomo_feather_softness: f32,
+    /// 大笔动态分叉起势弧长阈值（0..0.95，`None` 时大笔自动 0.28）。
+    pub split_onset_t: Option<f32>,
+    /// 分叉笔束宽窄方差（0..1，默认 0.62；消除大笔等距平行耙子齿）。
+    pub split_cluster_variance: f32,
     /// V4.5 含水量物理稀释墨色强度（`0.0..=1.0`，默认 `0.72`）。
     pub water_dilutes_ink: f32,
     /// V4.5 宣纸纤维有机咬边粗糙度（`0.0..=1.5`，默认 `1.0`）。
@@ -294,6 +302,10 @@ impl Default for InkStrokeRequest<'_> {
             corner_angle_deg: 35.0,
             edge_darkening: None,
             pomo_core_sharpness: 0.0,
+            pomo_diffusion_radius_px: 0.0,
+            pomo_feather_softness: 0.0,
+            split_onset_t: None,
+            split_cluster_variance: 0.62,
             water_dilutes_ink: 0.72,
             fiber_edge_roughness: 1.0,
             backrun_strength: 0.35,
@@ -343,6 +355,8 @@ pub struct InkStrokeOutcome {
     pub reservoir_remaining: Option<BrushReservoirState>,
     /// V4.9 P1-2：同浓度湿墨融合触发防叠黑钳位的像素占比（`0.0..=1.0`）。
     pub wet_merge_clamped_ratio: f32,
+    /// 本笔实际生效的平均有效墨密度（供诊断过度稀释或确认焦墨/浓墨深度）。
+    pub effective_ink_density: f32,
 }
 
 /// V4.9 P1-2：AI 自主迭代闭环单笔/块面量化回执（零额外堆分配，单遍扫描 `< 0.2ms`）。
@@ -564,6 +578,10 @@ pub(crate) fn rasterize_stroke_direct_buffer(
         tip_side: req.tip_side,
         dry_edge_crispness: req.dry_edge_crispness,
         longitudinal_ink_gradient: req.longitudinal_ink_gradient,
+        pomo_feather_softness: req.pomo_feather_softness.clamp(0.0, 1.0)
+            * (1.0 - req.pomo_core_sharpness.clamp(0.0, 1.0)),
+        split_onset_t: req.split_onset_t,
+        split_cluster_variance: req.split_cluster_variance,
         root_color: req.root_color.map(|c| {
             [
                 f32::from(c[0]) / 255.0,
@@ -876,6 +894,15 @@ impl InkPhysicsWorld {
             params.coffee_ring_strength = 0.0;
         }
         params.pomo_core_sharpness = req.pomo_core_sharpness.clamp(0.0, 1.0);
+        params.pomo_diffusion_radius_px = req.pomo_diffusion_radius_px.clamp(0.0, 32.0);
+        let eff_pomo_feather = if req.pomo_feather_softness > 1e-4 {
+            req.pomo_feather_softness.clamp(0.0, 1.0)
+        } else if req.po_mo_wet_gate {
+            0.55
+        } else {
+            0.0
+        };
+        params.pomo_feather_softness = eff_pomo_feather;
         params.backrun_strength = if eff_symmetric_wash {
             0.0
         } else {
@@ -976,6 +1003,9 @@ impl InkPhysicsWorld {
             tip_side: req.tip_side,
             dry_edge_crispness: req.dry_edge_crispness,
             longitudinal_ink_gradient: req.longitudinal_ink_gradient,
+            pomo_feather_softness: eff_pomo_feather * (1.0 - params.pomo_core_sharpness),
+            split_onset_t: req.split_onset_t,
+            split_cluster_variance: req.split_cluster_variance,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -1086,12 +1116,22 @@ impl InkPhysicsWorld {
                 }
             }
         }
-        let (step_rect, mut reclaimed) = if req.evolve_steps > 0 && !dep_rect.is_empty() {
+        let eff_evolve_steps = if req.evolve_steps > 0
+            && req.po_mo_wet_gate
+            && params.pomo_diffusion_radius_px > 0.0
+        {
+            req.evolve_steps
+                .max((params.pomo_diffusion_radius_px * 0.65).ceil() as usize)
+                .min(24)
+        } else {
+            req.evolve_steps
+        };
+        let (step_rect, mut reclaimed) = if eff_evolve_steps > 0 && !dep_rect.is_empty() {
             step_layer_fluid_coupled(
                 layer,
                 cw,
                 ch,
-                req.evolve_steps,
+                eff_evolve_steps,
                 &params,
                 Some(dep_rect),
                 ext_alum.as_ref(),
@@ -1117,6 +1157,7 @@ impl InkPhysicsWorld {
             reclaimed_tiles: reclaimed,
             reservoir_remaining: remaining,
             wet_merge_clamped_ratio,
+            effective_ink_density: deposit_buf.effective_ink_density,
         }
     }
 
@@ -1138,6 +1179,15 @@ impl InkPhysicsWorld {
             params.coffee_ring_strength = 0.0;
         }
         params.pomo_core_sharpness = req.pomo_core_sharpness.clamp(0.0, 1.0);
+        params.pomo_diffusion_radius_px = req.pomo_diffusion_radius_px.clamp(0.0, 32.0);
+        let eff_pomo_feather = if req.pomo_feather_softness > 1e-4 {
+            req.pomo_feather_softness.clamp(0.0, 1.0)
+        } else if req.po_mo_wet_gate {
+            0.55
+        } else {
+            0.0
+        };
+        params.pomo_feather_softness = eff_pomo_feather;
         params.backrun_strength = if eff_symmetric_wash {
             0.0
         } else {
@@ -1238,6 +1288,9 @@ impl InkPhysicsWorld {
             tip_side: req.tip_side,
             dry_edge_crispness: req.dry_edge_crispness,
             longitudinal_ink_gradient: req.longitudinal_ink_gradient,
+            pomo_feather_softness: eff_pomo_feather * (1.0 - params.pomo_core_sharpness),
+            split_onset_t: req.split_onset_t,
+            split_cluster_variance: req.split_cluster_variance,
             root_color: req.root_color.map(|c| {
                 [
                     f32::from(c[0]) / 255.0,
@@ -1378,12 +1431,22 @@ impl InkPhysicsWorld {
                 }
             }
         }
-        let (step_rect, mut reclaimed) = if req.evolve_steps > 0 && !dep_rect.is_empty() {
+        let eff_evolve_steps = if req.evolve_steps > 0
+            && req.po_mo_wet_gate
+            && params.pomo_diffusion_radius_px > 0.0
+        {
+            req.evolve_steps
+                .max((params.pomo_diffusion_radius_px * 0.65).ceil() as usize)
+                .min(24)
+        } else {
+            req.evolve_steps
+        };
+        let (step_rect, mut reclaimed) = if eff_evolve_steps > 0 && !dep_rect.is_empty() {
             step_layer_fluid_coupled(
                 layer,
                 cw,
                 ch,
-                req.evolve_steps,
+                eff_evolve_steps,
                 &params,
                 Some(dep_rect),
                 ext_alum.as_ref(),
@@ -1411,6 +1474,7 @@ impl InkPhysicsWorld {
                 reclaimed_tiles: reclaimed,
                 reservoir_remaining: remaining,
                 wet_merge_clamped_ratio,
+                effective_ink_density: deposit_buf.effective_ink_density,
             },
             delta_rgba,
         )
@@ -1520,6 +1584,7 @@ impl InkPhysicsWorld {
             reclaimed_tiles: reclaimed,
             reservoir_remaining: None,
             wet_merge_clamped_ratio,
+            effective_ink_density: req.ink_amount.clamp(0.05, 1.0),
         }
     }
 
@@ -1667,6 +1732,7 @@ impl InkPhysicsWorld {
                 reclaimed_tiles: reclaimed,
                 reservoir_remaining: None,
                 wet_merge_clamped_ratio,
+                effective_ink_density: req.ink_amount.clamp(0.05, 1.0),
             },
             delta_rgba,
         )

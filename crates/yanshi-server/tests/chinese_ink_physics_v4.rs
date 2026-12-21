@@ -166,6 +166,7 @@ fn v4_e2e_apply_alum_and_medium_channel_resist_blocking() {
         &json!({
             "layer_id": "ink",
             "brush": "maobi-jianhao",
+            "bristle_physics": true,
             "size": 24.0,
             "points": [[60.0, 200.0], [180.0, 200.0]],
             "medium_channel": "alum",
@@ -482,5 +483,197 @@ fn evaluate_stroke_candidates_incremental_parity_and_speed() {
         res["elapsed_ms"].as_f64().unwrap_or(0.0),
         res["base_loss"],
         res["best_score"]
+    );
+}
+
+#[test]
+fn test_engine_gaps_p0_to_p2_end_to_end() {
+    let (mut ws, doc_id) = setup_doc(512, 512);
+    let layer_id = "ink";
+
+    // Gap 2: wet_ink.water_dilutes alias + ink_tone="jiao" + effective_ink_density receipt
+    let jiao_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": layer_id,
+            "brush": "maobi-jianhao",
+            "bristle_physics": true,
+            "size": 24.0,
+            "ink_tone": "jiao",
+            "wet_ink": { "water": 0.45, "water_dilutes": false, "evolve_steps": 2 },
+            "points": [
+                [80.0, 120.0, 0.88],
+                [260.0, 120.0, 0.85]
+            ]
+        }),
+    );
+    assert_eq!(jiao_res["ok"], true, "jiao stroke failed: {jiao_res}");
+    let jiao_eff = jiao_res["v4_physics"]["effective_ink_density"]
+        .as_f64()
+        .unwrap_or(0.0);
+    assert!(
+        jiao_eff >= 0.85,
+        "jiao ink with water_dilutes=false should report high effective_ink_density >= 0.85, got {jiao_eff}: {jiao_res}"
+    );
+
+    // Gap 3: maobi-yanghao-wash high opacity dark ink reaches deep saturated wet ink
+    let wash_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": layer_id,
+            "brush": "maobi-yanghao-wash",
+            "bristle_physics": true,
+            "size": 52.0,
+            "color": "#181614",
+            "opacity": 0.92,
+            "blend_mode": "ink_wet_merge",
+            "points": [
+                [80.0, 260.0, 0.85],
+                [320.0, 260.0, 0.85]
+            ]
+        }),
+    );
+    assert_eq!(wash_res["ok"], true, "yanghao wash failed: {wash_res}");
+    let wash_eff = wash_res["v4_physics"]["effective_ink_density"]
+        .as_f64()
+        .unwrap_or(0.0);
+    assert!(
+        wash_eff >= 0.72,
+        "maobi-yanghao-wash opacity=0.92 should reach deep effective_ink_density >= 0.72, got {wash_eff}: {wash_res}"
+    );
+
+    // Gap 1 & 5: pomo_diffusion_radius_px / pomo_feather_softness + split_onset_t / split_cluster_variance wired
+    let pomo_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": layer_id,
+            "brush": "maobi-jianhao",
+            "size": 18.0,
+            "color": "#141210",
+            "opacity": 0.95,
+            "po_mo": "nong_po_dan",
+            "wet_ink": {
+                "water": 0.68,
+                "pomo_diffusion_radius_px": 12.0,
+                "pomo_feather_softness": 0.80,
+                "evolve_steps": 6
+            },
+            "split_onset_t": 0.45,
+            "split_cluster_variance": 0.70,
+            "points": [
+                [140.0, 260.0, 0.80],
+                [240.0, 260.0, 0.70]
+            ]
+        }),
+    );
+    assert_eq!(
+        pomo_res["ok"], true,
+        "pomo + split stroke failed: {pomo_res}"
+    );
+
+    // Gap 6a: plan_xieyi_strokes Qi Baishi 29-stroke shrimp (parameterized) + Xu Beihong horse
+    let shrimp = call_tool(
+        &mut ws,
+        &doc_id,
+        "plan_xieyi_strokes",
+        &json!({
+            "subject": "shrimp",
+            "layer_id": layer_id,
+            "bbox": [60.0, 80.0, 360.0, 340.0],
+            "head_pos": [210.0, 150.0],
+            "spine_curve": 0.35,
+            "ink_tone_tier": "nong",
+            "seed": 777
+        }),
+    );
+    assert_eq!(shrimp["ok"], true, "shrimp plan failed: {shrimp}");
+    assert_eq!(shrimp["subject"], "shrimp");
+    assert_eq!(
+        shrimp["total_strokes"].as_u64(),
+        Some(29),
+        "Qi Baishi shrimp blueprint should have exact 29 strokes: {shrimp}"
+    );
+
+    let horse = call_tool(
+        &mut ws,
+        &doc_id,
+        "plan_xieyi_strokes",
+        &json!({
+            "subject": "horse",
+            "layer_id": layer_id,
+            "bbox": [60.0, 80.0, 400.0, 340.0],
+            "spine_curve": 0.25,
+            "seed": 888
+        }),
+    );
+    assert_eq!(horse["ok"], true, "horse plan failed: {horse}");
+    assert_eq!(horse["subject"], "horse");
+    assert!(
+        horse["total_strokes"].as_u64().unwrap_or(0) >= 16,
+        "Xu Beihong horse blueprint should have >= 16 anatomical strokes: {horse}"
+    );
+
+    // Gap 6b: evaluate_stroke_candidates anti-fragment-patch constraint + base_strokes refinement
+    let ref_path = std::env::temp_dir().join(format!("yanshi_gap6_ref_{}.png", std::process::id()));
+    let mut ref_rgba = vec![244u8; 256 * 256 * 4];
+    for y in 118..138usize {
+        for x in 48..208usize {
+            let o = (y * 256 + x) * 4;
+            ref_rgba[o] = 28;
+            ref_rgba[o + 1] = 26;
+            ref_rgba[o + 2] = 24;
+            ref_rgba[o + 3] = 255;
+        }
+    }
+    let png_bytes = yanshi_render::png::encode_png(256, 256, &ref_rgba).unwrap();
+    std::fs::write(&ref_path, &png_bytes).unwrap();
+
+    let eval_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "evaluate_stroke_candidates",
+        &json!({
+            "reference_image_path": ref_path.to_str().unwrap(),
+            "reject_fragment_patches": true,
+            "min_stroke_length_px": 40.0,
+            "base_strokes": [{
+                "brush": "maobi-jianhao",
+                "size": 18.0,
+                "opacity": 0.50,
+                "points": [[48.0, 128.0, 0.75], [120.0, 128.0, 0.75]]
+            }],
+            "candidates": [
+                {
+                    "brush": "maobi-jianhao",
+                    "size": 20.0,
+                    "opacity": 0.90,
+                    "points": [[120.0, 128.0, 0.85], [134.0, 128.0, 0.85]]
+                },
+                {
+                    "brush": "maobi-jianhao",
+                    "size": 20.0,
+                    "opacity": 0.90,
+                    "points": [[116.0, 128.0, 0.85], [206.0, 128.0, 0.85]]
+                }
+            ]
+        }),
+    );
+    let _ = std::fs::remove_file(&ref_path);
+    assert_eq!(eval_res["ok"], true, "eval_res failed: {eval_res}");
+    assert_eq!(eval_res["base_stroke_count"].as_u64(), Some(1));
+    assert_eq!(eval_res["rejected_count"].as_u64(), Some(1));
+    assert_eq!(eval_res["scores"][0]["rejected"], true);
+    assert_eq!(eval_res["scores"][0]["reject_reason"], "fragment_patch");
+    assert_eq!(eval_res["scores"][1]["rejected"], false);
+    assert_eq!(
+        eval_res["best_index"].as_u64(),
+        Some(1),
+        "long structural stroke must beat rejected fragment patch: {eval_res}"
     );
 }

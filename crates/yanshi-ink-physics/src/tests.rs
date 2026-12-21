@@ -10394,6 +10394,7 @@ fn v13_water_backrun_both_edges_longitudinal_traditional_and_xieyi_planner() {
             scale: Some(1.0),
             ink_color: None,
             seed: Some(42),
+            ..Default::default()
         });
         assert!(
             plan.total_strokes >= 5,
@@ -10911,6 +10912,7 @@ fn prd_xieyi_non_bamboo_curved_skeletons() {
         seed: None,
         ink_color: None,
         layer_id: None,
+        ..Default::default()
     });
     assert!(
         orchid.strokes.iter().any(|st| {
@@ -10929,6 +10931,7 @@ fn prd_xieyi_non_bamboo_curved_skeletons() {
         seed: None,
         ink_color: None,
         layer_id: None,
+        ..Default::default()
     });
     assert!(
         shrimp.strokes.iter().any(|st| {
@@ -10950,6 +10953,7 @@ fn prd_xieyi_non_bamboo_curved_skeletons() {
         seed: None,
         ink_color: None,
         layer_id: None,
+        ..Default::default()
     });
     assert!(
         tree.strokes.iter().any(|st| {
@@ -10969,6 +10973,7 @@ fn prd_xieyi_non_bamboo_curved_skeletons() {
         seed: None,
         ink_color: None,
         layer_id: None,
+        ..Default::default()
     });
     assert!(
         rock.strokes.iter().any(|st| {
@@ -11459,6 +11464,7 @@ fn xieyi_rock_five_stage_tree_organic_and_wash_strokes_plan_cleanly() {
         ink_color: None,
         layer_id: Some("ink".into()),
         seed: Some(901),
+        ..Default::default()
     });
     for stage in ["gou", "cun", "ca", "ran", "dian"] {
         assert!(
@@ -11489,6 +11495,7 @@ fn xieyi_rock_five_stage_tree_organic_and_wash_strokes_plan_cleanly() {
         ink_color: None,
         layer_id: Some("ink".into()),
         seed: Some(902),
+        ..Default::default()
     });
     assert!(tree.strokes.iter().any(|s| s.role == "trunk_bark"));
     assert!(tree.strokes.iter().any(|s| s.role == "trunk_knot"));
@@ -12079,6 +12086,7 @@ fn test_roadmap_8341e0d_wash_no_zebra_colophon_anchor_and_xieyi_primitives() {
             scale: Some(1.0),
             ink_color: Some("#1A1816".into()),
             seed: Some(42),
+            ..Default::default()
         });
         assert!(
             plan.total_strokes >= 3,
@@ -12274,4 +12282,457 @@ fn test_dried_fixture_tile_preserves_ink_floor_luma_parity() {
         min_luma >= 34.0,
         "dried fixture-only tile crushed below ink_floor_luma: min_luma={min_luma:.2}"
     );
+}
+
+#[test]
+fn gap1_pomo_nong_po_dan_smooth_wet_capillary_feather() {
+    let run = |feather: f32, sharp: f32| -> (f32, usize) {
+        let mut world = InkPhysicsWorld::new(9101, 256, 256);
+        let base_pts = [
+            StrokeSamplePoint {
+                x: 48.0,
+                y: 128.0,
+                pressure: 0.85,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 208.0,
+                y: 128.0,
+                pressure: 0.85,
+                ..Default::default()
+            },
+        ];
+        world.apply_stroke(&InkStrokeRequest {
+            layer_id: "pomo_gap1",
+            atom_seq: 1,
+            brush_name: "maobi-yanghao-wash",
+            size_px: 72.0,
+            points: &base_pts,
+            fallback_tip_ink: 0.34,
+            fallback_belly_ink: 0.30,
+            fallback_water: 0.86,
+            paper_kind: XuanPaperKind::XuanRaw,
+            evolve_steps: 2,
+            ..Default::default()
+        });
+        let dark_pts = [
+            StrokeSamplePoint {
+                x: 112.0,
+                y: 128.0,
+                pressure: 0.80,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 144.0,
+                y: 128.0,
+                pressure: 0.80,
+                ..Default::default()
+            },
+        ];
+        world.apply_stroke(&InkStrokeRequest {
+            layer_id: "pomo_gap1",
+            atom_seq: 2,
+            brush_name: "maobi-jianhao",
+            size_px: 16.0,
+            points: &dark_pts,
+            fallback_tip_ink: 0.96,
+            fallback_belly_ink: 0.90,
+            fallback_water: 0.68,
+            water_dilutes_ink: 0.25,
+            po_mo_wet_gate: true,
+            pomo_core_sharpness: sharp,
+            pomo_diffusion_radius_px: 14.0,
+            pomo_feather_softness: feather,
+            paper_kind: XuanPaperKind::XuanRaw,
+            evolve_steps: 8,
+            ..Default::default()
+        });
+        let rgba = world
+            .layer("pomo_gap1")
+            .unwrap()
+            .render_rect_transparent_rgba(
+                PixelRect {
+                    x0: 0,
+                    y0: 0,
+                    x1: 256,
+                    y1: 256,
+                },
+                256,
+                256,
+            );
+        // Measure composited luma profile over Xuan paper (244) inside the wet wash (y=102..154, averaged over x=120..136)
+        let luma_at = |y: usize| -> f32 {
+            let mut sum = 0.0f32;
+            for x in 120..136usize {
+                let off = (y * 256 + x) * 4;
+                let a = rgba[off + 3] as f32 / 255.0;
+                let l = (0.299 * rgba[off] as f32
+                    + 0.587 * rgba[off + 1] as f32
+                    + 0.114 * rgba[off + 2] as f32)
+                    * a
+                    + 244.0 * (1.0 - a);
+                sum += l;
+            }
+            sum / 16.0
+        };
+        let wash_luma = (luma_at(104) + luma_at(152)) * 0.5;
+        let core_luma = (122..=134usize).map(luma_at).fold(255.0f32, f32::min);
+        let span = (wash_luma - core_luma).max(1.0);
+        let lo_l = core_luma + span * 0.20;
+        let hi_l = core_luma + span * 0.80;
+        let mut max_grad = 0.0f32;
+        let mut mid_band = 0usize;
+        for y in 104..152usize {
+            let l0 = luma_at(y);
+            let l1 = luma_at(y + 1);
+            max_grad = max_grad.max((l1 - l0).abs());
+            if l0 >= lo_l && l0 <= hi_l {
+                mid_band += 1;
+            }
+        }
+        (max_grad, mid_band)
+    };
+    let (grad_soft, band_soft) = run(0.85, 0.0);
+    let (grad_sharp, _band_sharp) = run(0.0, 0.90);
+    assert!(
+        grad_soft < grad_sharp,
+        "feathered po_mo should produce a smoother wet gradient than hard core: soft={grad_soft:.2} vs sharp={grad_sharp:.2}"
+    );
+    assert!(
+        band_soft >= 6,
+        "feathered po_mo should create a soft capillary transition band >= 6px, got {band_soft} (grad_soft={grad_soft:.2}, grad_sharp={grad_sharp:.2})"
+    );
+}
+
+#[test]
+fn gap2_jiao_ink_low_dilution_stays_jet_black_and_reports_effective_density() {
+    let mut world = InkPhysicsWorld::new(9201, 256, 256);
+    let pts = [
+        StrokeSamplePoint {
+            x: 64.0,
+            y: 128.0,
+            pressure: 0.88,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 192.0,
+            y: 128.0,
+            pressure: 0.88,
+            ..Default::default()
+        },
+    ];
+    let outcome = world.apply_stroke(&InkStrokeRequest {
+        layer_id: "jiao_gap2",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        size_px: 26.0,
+        points: &pts,
+        fallback_tip_rgb: [12, 10, 8],
+        fallback_belly_rgb: [12, 10, 8],
+        fallback_tip_ink: 0.98,
+        fallback_belly_ink: 0.90,
+        fallback_water: 0.48,
+        water_dilutes_ink: 0.08,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 2,
+        ..Default::default()
+    });
+    assert!(
+        outcome.effective_ink_density > 0.90,
+        "effective_ink_density should stay > 0.90 for jiao ink, got {}",
+        outcome.effective_ink_density
+    );
+    let full = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: 256,
+        y1: 256,
+    };
+    let white = vec![255u8; 256 * 256 * 4];
+    let mut rgba = white.clone();
+    world
+        .layer("jiao_gap2")
+        .unwrap()
+        .composite_rect_over_base(full, 256, 256, &white, &mut rgba);
+    let mut min_luma = 255.0f32;
+    for x in 80..176usize {
+        let o = (128 * 256 + x) * 4;
+        let luma = 0.299 * rgba[o] as f32 + 0.587 * rgba[o + 1] as f32 + 0.114 * rgba[o + 2] as f32;
+        min_luma = min_luma.min(luma);
+    }
+    assert!(
+        min_luma < 22.0,
+        "jiao ink at water_load=0.48 with low dilution must stay jet black (min_luma < 22), got {min_luma:.1}"
+    );
+}
+
+#[test]
+fn gap3_yanghao_wash_high_opacity_reaches_deep_wet_ink() {
+    let mut world = InkPhysicsWorld::new(9301, 256, 256);
+    let pts = [
+        StrokeSamplePoint {
+            x: 64.0,
+            y: 128.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 192.0,
+            y: 128.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+    ];
+    let outcome = world.apply_stroke(&InkStrokeRequest {
+        layer_id: "yanghao_gap3",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 40.0,
+        points: &pts,
+        fallback_tip_rgb: [24, 22, 20],
+        fallback_belly_rgb: [24, 22, 20],
+        fallback_tip_ink: 0.92,
+        fallback_belly_ink: 0.78,
+        fallback_water: 0.56,
+        water_dilutes_ink: 0.25,
+        wet_overlap_ceiling: 0.94,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 4,
+        ..Default::default()
+    });
+    assert!(outcome.effective_ink_density > 0.75);
+    let full = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: 256,
+        y1: 256,
+    };
+    let white = vec![255u8; 256 * 256 * 4];
+    let mut rgba = white.clone();
+    world
+        .layer("yanghao_gap3")
+        .unwrap()
+        .composite_rect_over_base(full, 256, 256, &white, &mut rgba);
+    let mut min_luma = 255.0f32;
+    for x in 80..176usize {
+        let o = (128 * 256 + x) * 4;
+        let luma = 0.299 * rgba[o] as f32 + 0.587 * rgba[o + 1] as f32 + 0.114 * rgba[o + 2] as f32;
+        min_luma = min_luma.min(luma);
+    }
+    assert!(
+        min_luma < 45.0,
+        "maobi-yanghao-wash with opacity=0.92 dark ink must reach deep wet ink (min_luma < 45), got {min_luma:.1}"
+    );
+}
+
+#[test]
+fn gap4_xuan_raw_aperiodic_no_diagonal_weave_under_wet_ochre() {
+    let spec = crate::PaperSubstrateSpec::from_kind(XuanPaperKind::XuanRaw);
+    let seed = 0x51A0_9401u64;
+    let n = 192usize;
+    let mut h = vec![0.0f32; n * n];
+    let mut mean = 0.0f64;
+    for y in 0..n {
+        for x in 0..n {
+            let v =
+                crate::xuan_substrate::sample_paper_height_fast(x as i32, y as i32, &spec, seed);
+            h[y * n + x] = v;
+            mean += f64::from(v);
+        }
+    }
+    mean /= (n * n) as f64;
+    let mut var = 0.0f64;
+    for &v in &h {
+        let d = f64::from(v) - mean;
+        var += d * d;
+    }
+    var /= (n * n) as f64;
+    // Check long-range autocorrelation at lag 16 and 24 along oblique 23°/71° directions:
+    // periodic weave would show strong positive correlation (>0.30); domain-warped aperiodic field stays near 0.
+    let autocorr = |dx: usize, dy: usize| -> f64 {
+        let mut s = 0.0f64;
+        let mut cnt = 0usize;
+        for y in 0..(n - dy) {
+            for x in 0..(n - dx) {
+                s += (f64::from(h[y * n + x]) - mean)
+                    * (f64::from(h[(y + dy) * n + (x + dx)]) - mean);
+                cnt += 1;
+            }
+        }
+        s / (cnt as f64 * var.max(1e-9))
+    };
+    let ac_23 = autocorr(15, 6).abs();
+    let ac_71 = autocorr(6, 15).abs();
+    assert!(
+        ac_23 < 0.22 && ac_71 < 0.22,
+        "aperiodic XuanRaw must not exhibit periodic diagonal weave: ac_23={ac_23:.3}, ac_71={ac_71:.3}"
+    );
+}
+
+#[test]
+fn gap5_large_brush_bristle_split_dynamic_onset_and_cluster_variance() {
+    let mut world = InkPhysicsWorld::new(9501, 512, 256);
+    let pts = [
+        StrokeSamplePoint {
+            x: 48.0,
+            y: 128.0,
+            pressure: 0.92,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 240.0,
+            y: 128.0,
+            pressure: 0.72,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 460.0,
+            y: 128.0,
+            pressure: 0.42,
+            ..Default::default()
+        },
+    ];
+    let _ = world.apply_stroke(&InkStrokeRequest {
+        layer_id: "split_gap5",
+        atom_seq: 1,
+        brush_name: "maobi-kubi-feibai",
+        size_px: 64.0,
+        points: &pts,
+        fallback_tip_ink: 0.95,
+        fallback_belly_ink: 0.86,
+        fallback_water: 0.24,
+        splay_boost: 0.75,
+        split_onset_t: Some(0.32),
+        split_cluster_variance: 0.80,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 0,
+        ..Default::default()
+    });
+    let rgba = world
+        .layer("split_gap5")
+        .unwrap()
+        .render_rect_transparent_rgba(
+            PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: 512,
+                y1: 256,
+            },
+            512,
+            256,
+        );
+    let col_stats = |x: usize| -> (f32, f32) {
+        let mut filled = 0usize;
+        let mut total = 0usize;
+        let mut diffs = 0.0f32;
+        for y in 104..152usize {
+            let a = rgba[(y * 512 + x) * 4 + 3];
+            let a_next = rgba[((y + 1) * 512 + x) * 4 + 3];
+            if a > 80 {
+                filled += 1;
+            }
+            diffs += (a as f32 - a_next as f32).abs();
+            total += 1;
+        }
+        (filled as f32 / total as f32, diffs / total as f32)
+    };
+    let (entry_fill, entry_rough) = col_stats(90);
+    let (tail_fill, tail_rough) = col_stats(410);
+    assert!(
+        entry_fill > 0.80,
+        "large brush entry before split_onset_t should be dense solid bundle (>0.80), got {entry_fill:.2}"
+    );
+    assert!(
+        tail_fill < entry_fill && tail_rough > entry_rough,
+        "tail after split_onset_t should tear into varied dry streaks: entry=({entry_fill:.2},{entry_rough:.1}) vs tail=({tail_fill:.2},{tail_rough:.1})"
+    );
+}
+
+#[test]
+fn gap6_qi_baishi_29_stroke_shrimp_and_xu_beihong_horse_blueprints() {
+    use crate::xieyi_planner::{plan_xieyi_strokes, PlanXieyiStrokesRequest};
+
+    let shrimp = plan_xieyi_strokes(&PlanXieyiStrokesRequest {
+        subject: "shrimp".into(),
+        head_pos: Some([300.0, 260.0]),
+        spine_curve: Some(0.45),
+        ink_tone_tier: Some("nong".into()),
+        ..Default::default()
+    });
+    assert_eq!(shrimp.subject, "shrimp");
+    assert_eq!(
+        shrimp.total_strokes, 29,
+        "Qi Baishi shrimp blueprint must contain exact 29 strokes, got {}",
+        shrimp.total_strokes
+    );
+    assert_eq!(
+        shrimp
+            .strokes
+            .iter()
+            .filter(|s| s.role == "shrimp_segment")
+            .count(),
+        5
+    );
+    assert_eq!(
+        shrimp
+            .strokes
+            .iter()
+            .filter(|s| s.role == "shrimp_eye")
+            .count(),
+        2
+    );
+    assert_eq!(
+        shrimp
+            .strokes
+            .iter()
+            .filter(|s| s.role == "shrimp_pleopod")
+            .count(),
+        5
+    );
+    assert_eq!(
+        shrimp
+            .strokes
+            .iter()
+            .filter(|s| s.role == "shrimp_pincer_claw")
+            .count(),
+        2
+    );
+    assert_eq!(
+        shrimp
+            .strokes
+            .iter()
+            .filter(|s| s.role == "antenna")
+            .count(),
+        4
+    );
+
+    let dan_shrimp = plan_xieyi_strokes(&PlanXieyiStrokesRequest {
+        subject: "qi_baishi_shrimp".into(),
+        ink_tone_tier: Some("dan".into()),
+        ..Default::default()
+    });
+    let nong_op = shrimp.strokes[0].brush_stroke_args["opacity"]
+        .as_f64()
+        .unwrap();
+    let dan_op = dan_shrimp.strokes[0].brush_stroke_args["opacity"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        nong_op > dan_op + 0.15,
+        "nong tier opacity ({nong_op}) should exceed dan ({dan_op})"
+    );
+
+    let horse = plan_xieyi_strokes(&PlanXieyiStrokesRequest {
+        subject: "horse".into(),
+        ..Default::default()
+    });
+    assert_eq!(horse.subject, "horse");
+    assert!(
+        horse.total_strokes >= 20,
+        "Xu Beihong horse blueprint should have >= 20 strokes"
+    );
+    assert!(horse.stage_counts["ran"].as_u64().unwrap() >= 4);
+    assert!(horse.stage_counts["gou"].as_u64().unwrap() >= 6);
+    assert!(horse.stage_counts["cun"].as_u64().unwrap() >= 2);
+    assert!(horse.stage_counts["dian"].as_u64().unwrap() >= 4);
 }

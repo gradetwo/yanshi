@@ -5,9 +5,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PlanXieyiStrokesRequest {
-    /// 题材：`tree_branches` | `bamboo` | `rock_fupi` | `rock_zhedai` | `pine_cluster` | `orchid` | `shrimp`
+    /// 题材：`tree_branches` | `bamboo` | `rock_fupi` | `rock_zhedai` | `pine_cluster` | `orchid` | `shrimp` | `horse`（徐悲鸿奔马）| `foliage` | `plumage` | `shrimp_shell` | `beast_mass`
     pub subject: String,
     /// 可选目标图层 ID（填入输出的每条 `brush_stroke_args.layer_id`）
     #[serde(default)]
@@ -15,7 +15,7 @@ pub struct PlanXieyiStrokesRequest {
     /// 目标绘制区域 `[x, y, w, h]`（默认 `[160, 140, 680, 720]`）
     #[serde(default)]
     pub bbox: Option<[f32; 4]>,
-    /// 可选风格子项（如树枝 `lujiao` 鹿角 / `xiezhao` 蟹爪 / `kushu` 枯树；竹 `wind` / `upright`）
+    /// 可选风格子项（如树枝 `lujiao` 鹿角 / `xiezhao` 蟹爪 / `kushu` 枯树；竹 `wind` / `upright`；虾 `qi_baishi`；马 `xu_beihong`）
     #[serde(default)]
     pub style: Option<String>,
     /// 笔迹密度 0.3..=2.0（默认 1.0）
@@ -30,6 +30,15 @@ pub struct PlanXieyiStrokesRequest {
     /// 确定性随机种子（默认 1300）
     #[serde(default)]
     pub seed: Option<u64>,
+    /// 大师解剖蓝图可选头部锚点 `[x, y]`（虾头/马首位置覆盖，默认按 `bbox` 自动推导）
+    #[serde(default)]
+    pub head_pos: Option<[f32; 2]>,
+    /// 大师解剖蓝图可选脊柱弯度 `-1.0..=1.0`（正值向下弓弯，负值向上弓弯，默认 0.35）
+    #[serde(default)]
+    pub spine_curve: Option<f32>,
+    /// 大师解剖蓝图可选墨色阶位：`nong`（浓墨前景）/ `zhong`（重墨中景）/ `dan`（淡墨远景）
+    #[serde(default)]
+    pub ink_tone_tier: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -994,118 +1003,645 @@ fn plan_orchid(
     }
 }
 
+fn ink_tier_factors(tier: Option<&str>) -> (f32, &'static str, &'static str) {
+    match tier.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("nong" | "浓" | "浓墨") => (1.08, "#181614", "#242220"),
+        Some("dan" | "淡" | "淡墨") => (0.68, "#4A4846", "#666460"),
+        _ => (0.88, "#262422", "#343230"),
+    }
+}
+
+/// 齐白石 29 笔写意虾解剖蓝图（参数化头位、脊柱曲率、墨色阶位）：
+/// 3 笔锥形收尖虾头壳 + 1 笔浓破淡虾脑 + 5 笔定角横按毛边玻璃虾身节 + 3 笔尾扇
+/// + 2 笔横点焦墨虾眼 + 2 笔眼柄 + 5 笔带刺泳足 + 4 笔断续竹节双大钳 + 4 笔长须 = 29 笔。
+#[allow(clippy::too_many_arguments)]
 fn plan_shrimp(
     bbox: [f32; 4],
     scale: f32,
     ink_color: &str,
     layer_id: &str,
+    head_pos: Option<[f32; 2]>,
+    spine_curve: Option<f32>,
+    ink_tone_tier: Option<&str>,
     out: &mut Vec<PlannedXieyiStroke>,
 ) {
     let [bx, by, bw, bh] = bbox;
-    let head_x = bx + bw * 0.34;
-    let head_y = by + bh * 0.36;
+    let [head_x, head_y] = head_pos.unwrap_or([bx + bw * 0.34, by + bh * 0.36]);
+    let curve = spine_curve.unwrap_or(0.35).clamp(-1.0, 1.0);
     let body_w = (bw.min(bh) * 0.085 * scale).clamp(16.0, 48.0);
+    let (tier_op, head_col, seg_col) = ink_tier_factors(ink_tone_tier);
 
-    // 1) 虾头三笔（齐白石浓淡三色 + 水线排斥防粘连）
-    for &(dy, w_mul, grad) in &[
-        (0.0f32, 1.0f32, 0.78f32),
-        (-0.42, 0.72, 0.62),
-        (0.42, 0.72, 0.62),
+    // 1) 锥形收尖虾头壳 3 笔（中脊宽 + 上下侧壳收尖，一笔分阴阳 + 前浓后淡）
+    for &(dy, w_mul, grad, op_base) in &[
+        (0.0f32, 1.00f32, 0.78f32, 0.78f32),
+        (-0.40, 0.70, 0.64, 0.70),
+        (0.40, 0.70, 0.64, 0.70),
     ] {
         let oy = head_y + body_w * dy;
+        let tip_y = head_y + body_w * dy * 0.45 + bh * 0.07 * curve;
         push_stroke(
             out,
             "ran",
             "shrimp_head",
             layer_id,
             json!({
-                "brush": "yanghao",
+                "brush": "maobi-yanghao-wash",
+                "bristle_physics": true,
                 "size": r1(body_w * w_mul),
-                "color": "#262422",
-                "opacity": 0.76,
+                "color": head_col,
+                "opacity": r1((op_base * tier_op).clamp(0.35, 0.94)),
                 "tip_side": "both_edges",
                 "side_ink_gradient": 0.55,
                 "longitudinal_ink_gradient": grad,
                 "water_backrun_strength": 0.68,
-                "wet_ink": { "water": 0.68, "evolve_steps": 2 },
+                "wet_ink": { "water": 0.66, "evolve_steps": 3 },
                 "points": [
-                    pt(head_x, oy, 0.90),
-                    pt(head_x + bw * 0.14, oy + bh * 0.04, 0.72),
-                    pt(head_x + bw * 0.24, oy + bh * 0.08, 0.42)
+                    pt(head_x, oy, 0.92),
+                    pt(head_x + bw * 0.13, (oy + tip_y) * 0.5, 0.74),
+                    pt(head_x + bw * 0.23, tip_y, 0.36)
                 ]
             }),
         );
     }
 
-    // 2) 虾身五节（保留 side_ink_gradient=0.22 立体透光与 side_ink_min_ratio=0.28 防白缝）
-    for si in 0..5 {
+    // 2) 趁湿浓破淡虾脑核 1 笔（柔和毛细羽化）
+    push_stroke(
+        out,
+        "ran",
+        "shrimp_head_core",
+        layer_id,
+        json!({
+            "brush": "maobi-jianhao",
+            "bristle_physics": true,
+            "size": r1((body_w * 0.44).clamp(7.0, 22.0)),
+            "color": ink_color,
+            "opacity": r1((0.88 * tier_op).clamp(0.55, 0.96)),
+            "po_mo": "nong_po_dan",
+            "wet_ink": {
+                "water": 0.58,
+                "evolve_steps": 6,
+                "pomo_diffusion_radius_px": 8.0,
+                "pomo_feather_softness": 0.68
+            },
+            "points": [
+                pt(head_x + bw * 0.05, head_y, 0.82),
+                pt(head_x + bw * 0.14, head_y + bh * 0.02 * curve, 0.56)
+            ]
+        }),
+    );
+
+    // 3) 弯月玻璃虾身 5 节（定角横按毛边，随脊柱曲率逐节收小）
+    let mut seg_centers = [[0.0f32; 2]; 5];
+    for (si, seg_slot) in seg_centers.iter_mut().enumerate() {
         let t = si as f32 / 4.0;
-        let sx = head_x + bw * (0.24 + t * 0.32);
-        let sy = head_y + bh * (0.09 + t * 0.26 + t * t * 0.08);
-        let sw = (body_w * (0.76 - t * 0.34)).max(8.0);
-        let seg_opacity = r1(0.76 - t * 0.12);
+        let sx = head_x + bw * (0.24 + t * 0.31);
+        let sy = head_y + bh * (0.07 * curve + t * (0.20 + 0.18 * curve) + t * t * 0.12 * curve);
+        *seg_slot = [sx, sy];
+        let sw = (body_w * (0.78 - t * 0.36)).max(8.0);
+        let seg_opacity = r1(((0.76 - t * 0.12) * tier_op).clamp(0.32, 0.90));
         push_stroke(
             out,
             "ran",
             "shrimp_segment",
             layer_id,
             json!({
-                "brush": "yanghao",
+                "brush": "maobi-yanghao-wash",
+                "bristle_physics": true,
                 "size": r1(sw),
-                "color": "#343230",
+                "color": seg_col,
                 "opacity": seg_opacity,
                 "side_ink_gradient": 0.22,
                 "side_ink_min_ratio": 0.28,
                 "longitudinal_ink_gradient": 0.42,
                 "water_backrun_strength": 0.72,
-                "wet_ink": { "water": 0.62, "evolve_steps": 1 },
+                "wet_ink": { "water": 0.62, "evolve_steps": 2 },
                 "points": [
-                    pt(sx, sy - sw * 0.42, 0.84),
-                    pt(sx + sw * 0.36, sy + sw * 0.42, 0.64)
+                    pt(sx - sw * 0.08, sy - sw * 0.44, 0.86),
+                    pt(sx + sw * 0.34, sy + sw * 0.44, 0.62)
                 ]
             }),
         );
     }
 
-    // 3) 浓墨虾眼 + 飘逸虾须
-    push_stroke(
-        out,
-        "dian",
-        "shrimp_eye",
-        layer_id,
-        json!({
-            "brush": "langhao",
-            "size": r1((body_w * 0.22).clamp(4.0, 10.0)),
-            "color": ink_color,
-            "dry_edge_crispness": 0.80,
-            "wet_ink": { "water": 0.20, "evolve_steps": 0 },
-            "points": [
-                pt(head_x - body_w * 0.18, head_y - body_w * 0.36, 0.92),
-                pt(head_x - body_w * 0.06, head_y - body_w * 0.30, 0.80)
-            ]
-        }),
-    );
+    // 4) 虾尾三叶尾扇 3 笔
+    let [tx0, ty0] = seg_centers[4];
+    for &ang_off in &[-0.42f32, 0.0, 0.42] {
+        let fan_len = body_w * 0.95;
+        let base_ang = 0.52 * curve + 0.25;
+        let ang = base_ang + ang_off;
+        push_stroke(
+            out,
+            "gou",
+            "shrimp_tail",
+            layer_id,
+            json!({
+                "brush": "maobi-jianhao",
+                "bristle_physics": true,
+                "size": r1((body_w * 0.26).clamp(5.0, 12.0)),
+                "color": seg_col,
+                "opacity": r1((0.74 * tier_op).clamp(0.36, 0.88)),
+                "exit_style": "chufeng",
+                "wet_ink": { "water": 0.48, "evolve_steps": 1 },
+                "points": [
+                    pt(tx0 + body_w * 0.18, ty0 + body_w * 0.10, 0.80),
+                    pt(tx0 + body_w * 0.18 + fan_len * ang.cos(), ty0 + body_w * 0.10 + fan_len * ang.sin(), 0.22)
+                ]
+            }),
+        );
+    }
+
+    // 5) 横点焦墨双虾眼 2 笔 + 细眼柄 2 笔
     for &sgn in &[-1.0f32, 1.0] {
+        let ex = head_x - body_w * 0.14;
+        let ey = head_y + sgn * body_w * 0.34;
+        push_stroke(
+            out,
+            "gou",
+            "shrimp_eye_stalk",
+            layer_id,
+            json!({
+                "brush": "maobi-gouxian",
+                "bristle_physics": true,
+                "size": r1((body_w * 0.08).clamp(2.0, 3.8)),
+                "color": ink_color,
+                "opacity": 0.84,
+                "wet_ink": { "water": 0.26, "evolve_steps": 0 },
+                "points": [
+                    pt(head_x + body_w * 0.02, head_y + sgn * body_w * 0.16, 0.65),
+                    pt(ex, ey, 0.45)
+                ]
+            }),
+        );
+        push_stroke(
+            out,
+            "dian",
+            "shrimp_eye",
+            layer_id,
+            json!({
+                "brush": "maobi-langhao",
+                "bristle_physics": true,
+                "size": r1((body_w * 0.22).clamp(4.5, 10.5)),
+                "color": "#0C0A08",
+                "ink_tone": "jiao",
+                "opacity": 0.98,
+                "dry_edge_crispness": 0.85,
+                "wet_ink": { "water": 0.18, "water_dilutes": false, "evolve_steps": 0 },
+                "points": [
+                    pt(ex - body_w * 0.10, ey, 0.94),
+                    pt(ex + body_w * 0.06, ey + sgn * body_w * 0.03, 0.82)
+                ]
+            }),
+        );
+    }
+
+    // 6) 腹下带刺泳足 5 笔（干练短撇出锋）
+    for (si, &[sx, sy]) in seg_centers.iter().enumerate() {
+        let leg_len = body_w * (0.72 - si as f32 * 0.08);
+        push_stroke(
+            out,
+            "gou",
+            "shrimp_pleopod",
+            layer_id,
+            json!({
+                "brush": "maobi-langhao",
+                "bristle_physics": true,
+                "size": r1((body_w * 0.10).clamp(2.2, 4.5)),
+                "color": ink_color,
+                "opacity": r1((0.78 * tier_op).clamp(0.45, 0.90)),
+                "exit_style": "chufeng",
+                "wet_ink": { "water": 0.28, "evolve_steps": 0 },
+                "points": [
+                    pt(sx + body_w * 0.08, sy + body_w * 0.30, 0.78),
+                    pt(sx - leg_len * 0.28, sy + body_w * 0.30 + leg_len * 0.85, 0.16)
+                ]
+            }),
+        );
+    }
+
+    // 7) 断续竹节双大钳 4 笔（左右各 2 段：上臂 + 断笔钳节，配转锋顿挫）
+    for &sgn in &[-1.0f32, 1.0] {
+        let ax0 = head_x + body_w * 0.04;
+        let ay0 = head_y + sgn * body_w * 0.22;
+        let elbow_x = head_x - bw * 0.14;
+        let elbow_y = head_y + sgn * (body_w * 0.56 + bh * 0.05);
+        let claw_x = elbow_x - bw * 0.18;
+        let claw_y = elbow_y + sgn * bh * 0.03;
+        push_stroke(
+            out,
+            "gou",
+            "shrimp_pincer_arm",
+            layer_id,
+            json!({
+                "brush": "maobi-langhao",
+                "bristle_physics": true,
+                "size": r1((body_w * 0.12).clamp(2.8, 5.5)),
+                "color": ink_color,
+                "opacity": r1((0.86 * tier_op).clamp(0.55, 0.94)),
+                "corner_pivot_flare": 0.65,
+                "wet_ink": { "water": 0.26, "evolve_steps": 0 },
+                "points": [
+                    pt(ax0, ay0, 0.76),
+                    pt(elbow_x + body_w * 0.12, elbow_y, 0.68)
+                ]
+            }),
+        );
+        push_stroke(
+            out,
+            "gou",
+            "shrimp_pincer_claw",
+            layer_id,
+            json!({
+                "brush": "maobi-langhao",
+                "bristle_physics": true,
+                "size": r1((body_w * 0.16).clamp(3.6, 7.2)),
+                "color": ink_color,
+                "ink_tone": "nong",
+                "opacity": r1((0.92 * tier_op).clamp(0.60, 0.96)),
+                "corner_pivot_flare": 0.72,
+                "exit_style": "chufeng",
+                "wet_ink": { "water": 0.24, "evolve_steps": 0 },
+                "points": [
+                    pt(elbow_x - body_w * 0.06, elbow_y, 0.88),
+                    pt((elbow_x + claw_x) * 0.5, (elbow_y + claw_y) * 0.5 - sgn * body_w * 0.08, 0.80),
+                    pt(claw_x, claw_y, 0.22)
+                ]
+            }),
+        );
+    }
+
+    // 8) 飘逸长短虾须 4 笔（2 条主长须 + 2 条副灵动短须，中锋出锋）
+    for &(sgn, reach_x, reach_y, w_mul) in &[
+        (-1.0f32, 0.34f32, -0.22f32, 0.085f32),
+        (1.0, 0.34, 0.26, 0.085),
+        (-1.0, 0.24, -0.10, 0.065),
+        (1.0, 0.24, 0.14, 0.065),
+    ] {
         push_stroke(
             out,
             "gou",
             "antenna",
             layer_id,
             json!({
-                "brush": "langhao",
-                "size": r1((body_w * 0.09).clamp(2.0, 4.5)),
+                "brush": "maobi-gouxian",
+                "bristle_physics": true,
+                "size": r1((body_w * w_mul).clamp(1.8, 4.2)),
                 "color": ink_color,
-                "opacity": 0.85,
+                "opacity": r1((0.84 * tier_op).clamp(0.50, 0.92)),
                 "exit_style": "chufeng",
-                "wet_ink": { "water": 0.34, "evolve_steps": 0 },
+                "spline_tension": 0.55,
+                "smooth": true,
+                "wet_ink": { "water": 0.30, "evolve_steps": 0 },
                 "points": [
-                    pt(head_x - body_w * 0.22, head_y + sgn * body_w * 0.18, 0.72),
-                    pt(head_x - bw * 0.16, head_y + sgn * bh * 0.12, 0.44),
-                    pt(head_x - bw * 0.28, head_y + sgn * bh * 0.24, 0.10)
+                    pt(head_x - body_w * 0.20, head_y + sgn * body_w * 0.14, 0.72),
+                    pt(head_x - bw * (reach_x * 0.52), head_y + bh * (reach_y * 0.45), 0.46),
+                    pt(head_x - bw * reach_x, head_y + bh * reach_y, 0.10)
                 ]
             }),
         );
     }
+}
+
+/// 徐悲鸿奔马写意解剖与骨法铺墨蓝图（先阔笔湿染胸腹臀块面 → 浓墨铁线立骨四蹄 → 大笔干扫飞白鬃尾 → 焦墨点睛提神）。
+#[allow(clippy::too_many_arguments)]
+fn plan_xu_beihong_horse(
+    bbox: [f32; 4],
+    scale: f32,
+    ink_color: &str,
+    layer_id: &str,
+    head_pos: Option<[f32; 2]>,
+    spine_curve: Option<f32>,
+    ink_tone_tier: Option<&str>,
+    out: &mut Vec<PlannedXieyiStroke>,
+) {
+    let [bx, by, bw, bh] = bbox;
+    let [hx, hy] = head_pos.unwrap_or([bx + bw * 0.22, by + bh * 0.24]);
+    let arch = spine_curve.unwrap_or(0.20).clamp(-1.0, 1.0);
+    let unit = (bw.min(bh) * 0.11 * scale).clamp(22.0, 72.0);
+    let (tier_op, wash_col, mid_col) = ink_tier_factors(ink_tone_tier);
+
+    let chest_x = hx + bw * 0.18;
+    let chest_y = hy + bh * 0.24;
+    let rump_x = hx + bw * 0.54;
+    let rump_y = hy + bh * (0.20 + 0.05 * arch);
+
+    // 1) 阔笔羊毫湿染躯干四块面（颈项、胸肌、腹背、后臀）
+    type HorseMassSpec = (&'static str, [f32; 2], [f32; 2], [f32; 2], f32, f32);
+    let body_masses: [HorseMassSpec; 4] = [
+        (
+            "horse_neck_mass",
+            [hx + bw * 0.05, hy + bh * 0.04],
+            [hx + bw * 0.12, hy + bh * 0.14],
+            [chest_x, chest_y],
+            unit * 0.92,
+            0.78,
+        ),
+        (
+            "horse_chest_mass",
+            [chest_x - bw * 0.04, chest_y - bh * 0.03],
+            [chest_x + bw * 0.04, chest_y + bh * 0.08],
+            [chest_x + bw * 0.14, chest_y + bh * 0.06],
+            unit * 1.15,
+            0.84,
+        ),
+        (
+            "horse_barrel_mass",
+            [chest_x + bw * 0.08, chest_y + bh * 0.02],
+            [
+                (chest_x + rump_x) * 0.5,
+                chest_y + bh * (0.04 + 0.05 * arch),
+            ],
+            [rump_x, rump_y + bh * 0.05],
+            unit * 1.10,
+            0.72,
+        ),
+        (
+            "horse_rump_mass",
+            [rump_x - bw * 0.06, rump_y - bh * 0.04],
+            [rump_x + bw * 0.04, rump_y + bh * 0.04],
+            [rump_x + bw * 0.02, rump_y + bh * 0.16],
+            unit * 1.22,
+            0.86,
+        ),
+    ];
+    for (role, p0, p1, p2, sz, op) in body_masses {
+        push_stroke(
+            out,
+            "ran",
+            role,
+            layer_id,
+            json!({
+                "brush": "maobi-yanghao-wash",
+                "bristle_physics": true,
+                "size": r1(sz),
+                "color": wash_col,
+                "opacity": r1((op * tier_op).clamp(0.45, 0.94)),
+                "blend_mode": "ink_wet_merge",
+                "side_ink_gradient": 0.42,
+                "side_ink_min_ratio": 0.30,
+                "wet_ink": { "water": 0.58, "evolve_steps": 3 },
+                "points": [pt(p0[0], p0[1], 0.86), pt(p1[0], p1[1], 0.92), pt(p2[0], p2[1], 0.62)]
+            }),
+        );
+    }
+
+    // 2) 趁湿浓破淡加强胸肌/臀部暗面骨肉转折（2 笔）
+    for &(role, x0, y0, x1, y1, sz) in &[
+        (
+            "horse_chest_shadow",
+            chest_x - bw * 0.02,
+            chest_y + bh * 0.05,
+            chest_x + bw * 0.08,
+            chest_y + bh * 0.11,
+            unit * 0.68,
+        ),
+        (
+            "horse_rump_shadow",
+            rump_x - bw * 0.02,
+            rump_y + bh * 0.03,
+            rump_x + bw * 0.05,
+            rump_y + bh * 0.14,
+            unit * 0.74,
+        ),
+    ] {
+        push_stroke(
+            out,
+            "ran",
+            role,
+            layer_id,
+            json!({
+                "brush": "maobi-jianhao",
+                "bristle_physics": true,
+                "size": r1(sz),
+                "color": ink_color,
+                "opacity": r1((0.88 * tier_op).clamp(0.60, 0.95)),
+                "po_mo": "nong_po_dan",
+                "wet_ink": {
+                    "water": 0.54,
+                    "evolve_steps": 6,
+                    "pomo_diffusion_radius_px": 10.0,
+                    "pomo_feather_softness": 0.66
+                },
+                "points": [pt(x0, y0, 0.85), pt(x1, y1, 0.60)]
+            }),
+        );
+    }
+
+    // 3) 马首轮廓 + 鼻梁颧骨 + 双耳（3 笔）
+    push_stroke(
+        out,
+        "gou",
+        "horse_head_profile",
+        layer_id,
+        json!({
+            "brush": "maobi-jianhao",
+            "bristle_physics": true,
+            "size": r1((unit * 0.36).clamp(8.0, 24.0)),
+            "color": ink_color,
+            "ink_tone": "nong",
+            "opacity": 0.92,
+            "corner_pivot_flare": 0.68,
+            "wet_ink": { "water": 0.34, "evolve_steps": 1 },
+            "points": [
+                pt(hx + bw * 0.05, hy - bh * 0.04, 0.84),
+                pt(hx - bw * 0.06, hy + bh * 0.09, 0.78),
+                pt(hx - bw * 0.03, hy + bh * 0.13, 0.90),
+                pt(hx + bw * 0.06, hy + bh * 0.07, 0.66)
+            ]
+        }),
+    );
+    for &ear_dx in &[-0.015f32, 0.025] {
+        push_stroke(
+            out,
+            "gou",
+            "horse_ear",
+            layer_id,
+            json!({
+                "brush": "maobi-langhao",
+                "bristle_physics": true,
+                "size": r1((unit * 0.16).clamp(4.0, 10.0)),
+                "color": ink_color,
+                "opacity": 0.90,
+                "exit_style": "chufeng",
+                "wet_ink": { "water": 0.25, "evolve_steps": 0 },
+                "points": [
+                    pt(hx + bw * (0.04 + ear_dx), hy - bh * 0.02, 0.82),
+                    pt(hx + bw * (0.05 + ear_dx * 1.4), hy - bh * 0.09, 0.18)
+                ]
+            }),
+        );
+    }
+
+    // 4) 奔腾四肢（骨节顿挫 + 焦墨四蹄 = 8 笔）
+    let legs: [(&str, [[f32; 2]; 3]); 4] = [
+        (
+            "horse_foreleg_front",
+            [
+                [chest_x - bw * 0.02, chest_y + bh * 0.08],
+                [chest_x - bw * 0.12, chest_y + bh * 0.24],
+                [chest_x - bw * 0.22, chest_y + bh * 0.32],
+            ],
+        ),
+        (
+            "horse_foreleg_back",
+            [
+                [chest_x + bw * 0.04, chest_y + bh * 0.10],
+                [chest_x + bw * 0.01, chest_y + bh * 0.28],
+                [chest_x - bw * 0.06, chest_y + bh * 0.44],
+            ],
+        ),
+        (
+            "horse_hindleg_front",
+            [
+                [rump_x - bw * 0.02, rump_y + bh * 0.14],
+                [rump_x - bw * 0.06, rump_y + bh * 0.31],
+                [rump_x - bw * 0.14, rump_y + bh * 0.46],
+            ],
+        ),
+        (
+            "horse_hindleg_back",
+            [
+                [rump_x + bw * 0.04, rump_y + bh * 0.14],
+                [rump_x + bw * 0.14, rump_y + bh * 0.30],
+                [rump_x + bw * 0.22, rump_y + bh * 0.44],
+            ],
+        ),
+    ];
+    for (role, pts) in legs {
+        push_stroke(
+            out,
+            "gou",
+            role,
+            layer_id,
+            json!({
+                "brush": "maobi-jianhao",
+                "bristle_physics": true,
+                "size": r1((unit * 0.26).clamp(6.0, 18.0)),
+                "color": mid_col,
+                "ink_tone": "nong",
+                "opacity": 0.92,
+                "corner_pivot_flare": 0.74,
+                "dry_edge_crispness": 0.55,
+                "wet_ink": { "water": 0.30, "evolve_steps": 0 },
+                "points": [
+                    pt(pts[0][0], pts[0][1], 0.90),
+                    pt(pts[1][0], pts[1][1], 0.68),
+                    pt(pts[2][0], pts[2][1], 0.52)
+                ]
+            }),
+        );
+        push_stroke(
+            out,
+            "dian",
+            "horse_hoof",
+            layer_id,
+            json!({
+                "brush": "maobi-langhao",
+                "bristle_physics": true,
+                "size": r1((unit * 0.22).clamp(5.0, 14.0)),
+                "color": "#0C0A08",
+                "ink_tone": "jiao",
+                "opacity": 0.98,
+                "dry_edge_crispness": 0.85,
+                "wet_ink": { "water": 0.18, "water_dilutes": false, "evolve_steps": 0 },
+                "points": [
+                    pt(pts[2][0] - unit * 0.08, pts[2][1], 0.95),
+                    pt(pts[2][0] + unit * 0.10, pts[2][1] + unit * 0.06, 0.85)
+                ]
+            }),
+        );
+    }
+
+    // 5) 大笔疾扫飞白鬃毛与长尾（3 笔，启用动态分叉起势与簇方差）
+    push_stroke(
+        out,
+        "cun",
+        "horse_mane",
+        layer_id,
+        json!({
+            "brush": "maobi-kubi-feibai",
+            "bristle_physics": true,
+            "size": r1((unit * 0.82).clamp(24.0, 64.0)),
+            "color": "#0E0C0A",
+            "ink_tone": "jiao",
+            "opacity": 0.96,
+            "splay_boost": 0.72,
+            "split_onset_t": 0.24,
+            "split_cluster_variance": 0.78,
+            "exit_style": "chufeng",
+            "wet_ink": { "water": 0.22, "water_dilutes": false, "evolve_steps": 0 },
+            "points": [
+                pt(hx + bw * 0.07, hy - bh * 0.01, 0.92),
+                pt(hx + bw * 0.16, hy + bh * 0.06, 0.76),
+                pt(hx + bw * 0.28, hy + bh * 0.09, 0.28)
+            ]
+        }),
+    );
+    for &(dy_tail, sz_mul) in &[(0.0f32, 0.95f32), (0.04, 0.65)] {
+        push_stroke(
+            out,
+            "cun",
+            "horse_tail",
+            layer_id,
+            json!({
+                "brush": "maobi-kubi-feibai",
+                "bristle_physics": true,
+                "size": r1((unit * sz_mul).clamp(26.0, 72.0)),
+                "color": "#0E0C0A",
+                "ink_tone": "jiao",
+                "opacity": 0.95,
+                "splay_boost": 0.78,
+                "split_onset_t": 0.22,
+                "split_cluster_variance": 0.82,
+                "exit_style": "chufeng",
+                "wet_ink": { "water": 0.20, "water_dilutes": false, "evolve_steps": 0 },
+                "points": [
+                    pt(rump_x + bw * 0.05, rump_y + bh * (0.02 + dy_tail), 0.94),
+                    pt(rump_x + bw * 0.18, rump_y + bh * (0.08 + dy_tail), 0.74),
+                    pt(rump_x + bw * 0.28, rump_y + bh * (0.24 + dy_tail), 0.20)
+                ]
+            }),
+        );
+    }
+
+    // 6) 焦墨点睛与鼻孔（2 笔）
+    push_stroke(
+        out,
+        "dian",
+        "horse_eye",
+        layer_id,
+        json!({
+            "brush": "maobi-langhao",
+            "bristle_physics": true,
+            "size": r1((unit * 0.14).clamp(3.5, 8.0)),
+            "color": "#0A0908",
+            "ink_tone": "jiao",
+            "opacity": 0.98,
+            "wet_ink": { "water": 0.16, "water_dilutes": false, "evolve_steps": 0 },
+            "points": [
+                pt(hx + bw * 0.01, hy + bh * 0.02, 0.92),
+                pt(hx + bw * 0.02, hy + bh * 0.025, 0.80)
+            ]
+        }),
+    );
+    push_stroke(
+        out,
+        "dian",
+        "horse_nostril",
+        layer_id,
+        json!({
+            "brush": "maobi-langhao",
+            "bristle_physics": true,
+            "size": r1((unit * 0.12).clamp(3.0, 7.0)),
+            "color": "#0A0908",
+            "ink_tone": "jiao",
+            "opacity": 0.94,
+            "wet_ink": { "water": 0.18, "water_dilutes": false, "evolve_steps": 0 },
+            "points": [
+                pt(hx - bw * 0.04, hy + bh * 0.10, 0.86),
+                pt(hx - bw * 0.035, hy + bh * 0.108, 0.72)
+            ]
+        }),
+    );
 }
 
 /// 生成高层写意国画笔迹规划（全部为标准 `brush_stroke` 参数，可直接送入 `batch_ops` 逐笔绘制与延时回放）。
@@ -1178,7 +1714,26 @@ pub fn plan_xieyi_strokes(req: &PlanXieyiStrokesRequest) -> XieyiStrokePlan {
             &mut rng,
             &mut strokes,
         ),
-        "shrimp" => plan_shrimp(bbox, scale, ink_color, layer_id, &mut strokes),
+        "shrimp" | "qi_baishi_shrimp" => plan_shrimp(
+            bbox,
+            scale,
+            ink_color,
+            layer_id,
+            req.head_pos,
+            req.spine_curve,
+            req.ink_tone_tier.as_deref(),
+            &mut strokes,
+        ),
+        "horse" | "xu_beihong_horse" | "galloping_horse" => plan_xu_beihong_horse(
+            bbox,
+            scale,
+            ink_color,
+            layer_id,
+            req.head_pos,
+            req.spine_curve,
+            req.ink_tone_tier.as_deref(),
+            &mut strokes,
+        ),
         "foliage" => plan_foliage_primitive(
             bbox,
             density,
@@ -1235,19 +1790,14 @@ pub fn plan_xieyi_strokes(req: &PlanXieyiStrokesRequest) -> XieyiStrokePlan {
     }
 
     XieyiStrokePlan {
-        subject: if matches!(
-            subject.as_str(),
-            "tree_branches"
-                | "bamboo"
-                | "rock_fupi"
-                | "rock_zhedai"
-                | "pine_cluster"
-                | "orchid"
-                | "shrimp"
-        ) {
-            subject
-        } else {
-            "tree_branches".to_string()
+        subject: match subject.as_str() {
+            "tree_branches" | "bamboo" | "rock_fupi" | "rock_zhedai" | "pine_cluster"
+            | "orchid" | "shrimp" | "foliage" | "plumage" | "shrimp_shell" | "beast_mass" => {
+                subject
+            }
+            "qi_baishi_shrimp" => "shrimp".to_string(),
+            "horse" | "xu_beihong_horse" | "galloping_horse" => "horse".to_string(),
+            _ => "tree_branches".to_string(),
         },
         style,
         bbox,

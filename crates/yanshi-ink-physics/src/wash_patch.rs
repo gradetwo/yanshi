@@ -279,11 +279,12 @@ pub fn rasterize_wash_patch_buffer(
     let base_ink = (req.ink_amount.clamp(0.05, 1.0) * dil_factor * 1.12).clamp(0.04, 1.35);
 
     let band_sq = edge_band * edge_band;
+    let wet_grain_att = 1.0 - (((water - 0.50) / 0.42).clamp(0.0, 1.0) * 0.58);
     let bite_amp = 2.4 + 4.4 * rough;
-    let tex_amp = (0.06
-        + 0.14 * paper.roughness_amp.clamp(0.1, 1.0)
+    let tex_amp = (0.04
+        + 0.14 * paper.roughness_amp.clamp(0.1, 1.0) * wet_grain_att
         + 0.20 * pigment.granulation.clamp(0.0, 1.0))
-    .clamp(0.06, 0.34);
+    .clamp(0.04, 0.34);
     let inv_interior_span = 1.0 / (edge_band - 8.0).max(1.0);
     let inv_edge_soft = 1.0 / (edge_soft * 1.28);
     let inv_water_span = 1.0 / (water_shoulder + edge_soft * 0.55);
@@ -473,7 +474,12 @@ pub fn rasterize_wash_patch_buffer(
                     c
                 } else {
                     let wt = ((eff_d + edge_soft * 0.55) * inv_water_span).clamp(0.0, 1.0);
-                    (wt * wt * (3.0 - 2.0 * wt)).min(c)
+                    let w_smooth = wt * wt * (3.0 - 2.0 * wt);
+                    if req.edge_darkening.is_some_and(|e| e <= 0.01) {
+                        w_smooth.max(c * 0.44).min(c)
+                    } else {
+                        w_smooth.min(c)
+                    }
                 };
                 let iw = if inside_outer && !near_hole {
                     let u = ((d - 8.0) * inv_interior_span).clamp(0.0, 1.0);

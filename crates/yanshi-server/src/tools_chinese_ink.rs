@@ -1732,43 +1732,32 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
                         local_rate *= (1.0 - core_preserve * 0.80 * core_w_ref[idx]).max(0.06);
                     }
                     if contain_wet {
-                        // V3 P0-3：干湿边界兜墨——湿区内部 2px 毛细纤维高速渗化（6–12px 羽化），遇干纸边界即刻刹停（泄漏 ≤ 2px）
-                        if wet_here < 0.05 && orig_ref[idx] == 0 {
+                        // V3 P0-3：干湿边界软门控兜墨——湿区内部毛细柔和羽化，边界按连续湿度斜坡衰减，消除锯齿剪纸硬边
+                        if wet_here < 0.02 && orig_ref[idx] == 0 {
                             dst_row[sx] = [0.0; 4];
                             continue;
                         }
-                        let wet_gate = (wet_here / 0.20).clamp(0.08, 1.0);
-                        let wx = (1.0 + aniso * 1.45 * (fiber - 0.38)).max(0.25);
-                        let wy = (1.0 - aniso * 0.55 * (fiber - 0.38)).max(0.25);
-                        // 2-hop 宣纸纤维毛细采样（仅当中间与远端均在湿区内时导通，绝不跨过干湿边界）
+                        let wet_t = ((wet_here - 0.02) / 0.18).clamp(0.0, 1.0);
+                        let wet_gate = (wet_t * wet_t * (3.0 - 2.0 * wet_t)).clamp(0.06, 1.0);
+                        let wx = (1.0 + aniso * 0.95 * (fiber - 0.42)).max(0.35);
+                        let wy = (1.0 - aniso * 0.40 * (fiber - 0.42)).max(0.35);
+                        // 2-hop 宣纸纤维毛细采样（按邻域湿度连续软门控，绝不跨过干湿边界）
                         let x_lt2 = sx.saturating_sub(2);
                         let x_rt2 = (sx + 2).min(rw - 1);
                         let y_up2 = sy.saturating_sub(2);
                         let y_dn2 = (sy + 2).min(rh - 1);
-                        let w_lt1 =
-                            if wet_ref[sy * rw + x_lt] >= 0.05 || orig_ref[sy * rw + x_lt] > 0 {
-                                wx
+                        let nb_gate = |nidx: usize| -> f32 {
+                            if orig_ref[nidx] > 0 {
+                                1.0
                             } else {
-                                0.0
-                            };
-                        let w_rt1 =
-                            if wet_ref[sy * rw + x_rt] >= 0.05 || orig_ref[sy * rw + x_rt] > 0 {
-                                wx
-                            } else {
-                                0.0
-                            };
-                        let w_up1 =
-                            if wet_ref[y_up * rw + sx] >= 0.05 || orig_ref[y_up * rw + sx] > 0 {
-                                wy
-                            } else {
-                                0.0
-                            };
-                        let w_dn1 =
-                            if wet_ref[y_dn * rw + sx] >= 0.05 || orig_ref[y_dn * rw + sx] > 0 {
-                                wy
-                            } else {
-                                0.0
-                            };
+                                let t = ((wet_ref[nidx] - 0.02) / 0.12).clamp(0.0, 1.0);
+                                t * t * (3.0 - 2.0 * t)
+                            }
+                        };
+                        let w_lt1 = wx * nb_gate(sy * rw + x_lt);
+                        let w_rt1 = wx * nb_gate(sy * rw + x_rt);
+                        let w_up1 = wy * nb_gate(y_up * rw + sx);
+                        let w_dn1 = wy * nb_gate(y_dn * rw + sx);
                         let hop2_w = 0.85 * wet_gate;
                         let w_lt2 = if w_lt1 > 0.0
                             && (wet_ref[sy * rw + x_lt2] >= 0.08 || orig_ref[sy * rw + x_lt2] > 0)

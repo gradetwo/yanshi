@@ -262,49 +262,62 @@ fn rot_37(x: i32, y: i32) -> (i32, i32) {
     ((x * 204 - y * 154) >> 8, (x * 154 + y * 204) >> 8)
 }
 
+/// 低频域扭曲（32px 尺度非周期有机弯曲），彻底消除固定 23°/71° 斜向编织网格感。
+#[inline]
+fn aperiodic_warp(x: i32, y: i32, seed: u64) -> (i32, i32) {
+    let wx = ((fast_grid_noise(x, y, 5, 5, seed ^ 0x3C6E_F372) - 0.5) * 22.0) as i32;
+    let wy = ((fast_grid_noise(x + 29, y - 47, 5, 5, seed ^ 0xBB67_AE85) - 0.5) * 22.0) as i32;
+    (x + wx, y + wy)
+}
+
 /// 确定性采样无网格各向同性宣纸 3D 微地形高度 `h(x, y) ∈ [0.0, 1.0]`（V4.4 需求 5）。
 ///
-/// 由两组非正交随机角度（23° 与 71°）的长纤维束与 37° 旋转纸浆微粒叠加而成，
-/// 彻底消除正交编织网格纹与周期性平铺感。
+/// 采用 32px 低频域扭曲 + 多频非周期纤维束 + 各向同性纸浆云纹叠加，
+/// 彻底消除正交或固定斜角编织网格纹与周期性平铺感。
 #[inline]
 pub fn sample_paper_height(x: i32, y: i32, spec: &PaperSubstrateSpec, seed: u64) -> f32 {
-    let (u1, v1) = rot_23(x, y);
-    let (u2, v2) = rot_71(x + 17, y - 31);
+    let (wx, wy) = aperiodic_warp(x, y, seed);
+    let (u1, v1) = rot_23(wx, wy);
+    let (u2, v2) = rot_71(wx + 13, wy - 19);
     let (u3, v3) = rot_37(x - 11, y + 23);
-    let f1 = fast_grid_noise(u1, v1, 3, 1, seed ^ 0xA1B2_C3D4);
-    let f2 = fast_grid_noise(u2, v2, 4, 1, seed ^ 0x5E6F_7081);
+    let f1 = fast_grid_noise(u1, v1, 3, 2, seed ^ 0xA1B2_C3D4);
+    let f2 = fast_grid_noise(u2, v2, 2, 3, seed ^ 0x5E6F_7081);
+    let cloud = fast_grid_noise(wx, wy, 4, 4, seed ^ 0x243F_6A88);
     let grain = fast_grid_noise(u3, v3, 1, 1, seed ^ 0x9988_7766);
 
-    let raw_h = f1 * 0.40 + f2 * 0.36 + grain * 0.24;
+    let raw_h = f1 * 0.38 + f2 * 0.34 + cloud * 0.20 + grain * 0.08;
     let amp = spec.roughness_amp.clamp(0.1, 1.0);
-    (0.5 + (raw_h - 0.5) * (0.45 + 1.15 * amp)).clamp(0.0, 1.0)
+    (0.5 + (raw_h - 0.5) * (0.48 + 1.15 * amp)).clamp(0.0, 1.0)
 }
 
-/// 极速单次纸纹采样（用于笔锋边缘咬纸纹与热循环，同样使用非正交旋转避免网格感）。
+/// 极速单次纸纹采样（域扭曲 + 温和各向异性纤维 + 纸浆云纹，与 `sample_paper_height` 峰谷对齐，零斜向编织网格感）。
 #[inline]
 pub fn sample_paper_height_fast(x: i32, y: i32, spec: &PaperSubstrateSpec, seed: u64) -> f32 {
-    let (u1, v1) = rot_23(x, y);
-    let (u2, v2) = rot_71(x + 13, y - 19);
-    let f1 = fast_grid_noise(u1, v1, 3, 1, seed ^ 0xA1B2_C3D4);
-    let f2 = fast_grid_noise(u2, v2, 3, 1, seed ^ 0x5E6F_7081);
-    let raw_h = f1 * 0.54 + f2 * 0.46;
+    let (wx, wy) = aperiodic_warp(x, y, seed);
+    let (u1, v1) = rot_23(wx, wy);
+    let (u2, v2) = rot_71(wx + 13, wy - 19);
+    let f1 = fast_grid_noise(u1, v1, 3, 2, seed ^ 0xA1B2_C3D4);
+    let f2 = fast_grid_noise(u2, v2, 2, 3, seed ^ 0x5E6F_7081);
+    let cloud = fast_grid_noise(wx, wy, 4, 4, seed ^ 0x243F_6A88);
+    let raw_h = f1 * 0.42 + f2 * 0.38 + cloud * 0.20;
     let amp = spec.roughness_amp.clamp(0.1, 1.0);
-    (0.5 + (raw_h - 0.5) * (0.45 + 1.10 * amp)).clamp(0.0, 1.0)
+    (0.5 + (raw_h - 0.5) * (0.48 + 1.15 * amp)).clamp(0.0, 1.0)
 }
 
-/// V4.5 像素级高频宣纸微纤维脉络采样 `v(x, y) ∈ [0.0, 1.0]`（非正交旋转，零网格感）。
+/// V4.5 像素级高频宣纸微纤维脉络采样 `v(x, y) ∈ [0.0, 1.0]`（域扭曲非正交旋转，零网格感）。
 /// 用于笔触边缘有机纤维咬边微扰动与双相毛细微渗丝缕导通率。
 #[inline]
 pub fn sample_micro_vein_fast(x: i32, y: i32, seed: u64) -> f32 {
-    let (u1, v1) = rot_23(x + 7, y - 5);
-    let (u2, v2) = rot_71(x - 11, y + 13);
-    let f1 = fast_grid_noise(u1, v1, 2, 0, seed ^ 0x6B2D_91F3);
+    let (wx, wy) = aperiodic_warp(x, y, seed ^ 0x1357_9BDF);
+    let (u1, v1) = rot_23(wx + 7, wy - 5);
+    let (u2, v2) = rot_71(wx - 11, wy + 13);
+    let f1 = fast_grid_noise(u1, v1, 2, 1, seed ^ 0x6B2D_91F3);
     let f2 = fast_grid_noise(u2, v2, 1, 2, seed ^ 0xC419_3E5A);
     let fine = grid_hash_2d(x, y, seed ^ 0x9F11_2C7B);
-    (f1 * 0.45 + f2 * 0.40 + fine * 0.15).clamp(0.0, 1.0)
+    (f1 * 0.42 + f2 * 0.38 + fine * 0.20).clamp(0.0, 1.0)
 }
 
-/// 融合单遍采样宣纸高度与高频微纤维脉络（复用非正交旋转坐标，热循环减少 ~65% 哈希开销）。
+/// 融合单遍采样宣纸高度与高频微纤维脉络（复用域扭曲旋转坐标，消除大面积低饱和湿染斜向网格）。
 #[inline]
 pub fn sample_paper_height_and_vein_fast(
     x: i32,
@@ -312,11 +325,13 @@ pub fn sample_paper_height_and_vein_fast(
     spec: &PaperSubstrateSpec,
     seed: u64,
 ) -> (f32, f32) {
-    let (u1, v1) = rot_23(x, y);
-    let (u2, v2) = rot_71(x + 13, y - 19);
-    let f1 = fast_grid_noise(u1, v1, 3, 1, seed ^ 0xA1B2_C3D4);
-    let f2 = fast_grid_noise(u2, v2, 3, 1, seed ^ 0x5E6F_7081);
-    let raw_h = f1 * 0.54 + f2 * 0.46;
+    let (wx, wy) = aperiodic_warp(x, y, seed);
+    let (u1, v1) = rot_23(wx, wy);
+    let (u2, v2) = rot_71(wx + 13, wy - 19);
+    let f1 = fast_grid_noise(u1, v1, 3, 2, seed ^ 0xA1B2_C3D4);
+    let f2 = fast_grid_noise(u2, v2, 2, 3, seed ^ 0x5E6F_7081);
+    let cloud = fast_grid_noise(wx, wy, 4, 4, seed ^ 0x243F_6A88);
+    let raw_h = f1 * 0.38 + f2 * 0.34 + cloud * 0.28;
     let amp = spec.roughness_amp.clamp(0.1, 1.0);
     let paper_h = (0.5 + (raw_h - 0.5) * (0.45 + 1.10 * amp)).clamp(0.0, 1.0);
     let fine1 = grid_hash_2d(u1 >> 1, v1, seed ^ 0x6B2D_91F3);

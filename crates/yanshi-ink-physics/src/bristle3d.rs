@@ -318,6 +318,8 @@ pub struct StrokeDepositBuffer {
     pub is_opaque_mineral: bool,
     pub settling: f32,
     pub staining: f32,
+    /// 本笔实际生效的平均有效墨密度（供 `brush_stroke` 诊断回执排查过度稀释）。
+    pub effective_ink_density: f32,
 }
 
 impl StrokeDepositBuffer {
@@ -339,6 +341,7 @@ impl StrokeDepositBuffer {
             is_opaque_mineral: pigment.is_opaque_mineral,
             settling: pigment.settling,
             staining: pigment.staining,
+            effective_ink_density: 0.0,
         }
     }
 
@@ -830,6 +833,12 @@ pub struct BristleRasterConfig {
     /// 单笔沿行笔方向的纵向三段调墨梯度（`-1.0..=1.0`，默认 `0.0`）：
     /// `> 0` 为前浓后淡（`tip_dark_to_pale`，如齐白石虾头/大斧劈），`< 0` 为笔尖清水渐浓（`water_tip_to_dark`，如花瓣/兰叶）。
     pub longitudinal_ink_gradient: f32,
+    /// 破墨湿区羽化柔和度（0.0..=1.0，默认 0.0）：>0 时在落墨阶段即柔和化外缘锯齿，配合流体毛细扩散消除剪纸硬边。
+    pub pomo_feather_softness: f32,
+    /// 大笔动态分叉起势弧长阈值（0.0..=0.95，`None` 时大笔自动 0.28、小笔 0.0）：入笔聚锋实墨，中后段随压感与弧长撕裂分叉。
+    pub split_onset_t: Option<f32>,
+    /// 分叉笔束宽窄方差（0.0..=1.0，默认 0.62）：打破等宽平行耙子齿，产生宽墨带与细飞白丝混杂的有机分叉。
+    pub split_cluster_variance: f32,
 }
 
 #[inline]
@@ -1150,6 +1159,7 @@ struct FullStamp {
     tufts: usize,
     tuft_drift: [f32; 8],
     tuft_widths: [f32; 8],
+    tuft_edges: [f32; 9],
     split_drive: f32,
     groove_depth: f32,
     w_contact: f32,
@@ -1793,10 +1803,27 @@ fn rasterize_stamps_band(
                                     } else {
                                         0.0
                                     };
-                                    let tuft_coord =
-                                        (((lat_n + xieyi_warp) + 1.0) * 0.5 * s.eff_tufts_f)
+                                    let u_norm =
+                                        (((lat_n + xieyi_warp) + 1.0) * 0.5).clamp(0.0, 0.9999);
+                                    let (tuft_idx, local_u) = if s.tufts > 1 {
+                                        let mut idx_found = s.tufts - 1;
+                                        for k in 0..s.tufts {
+                                            if u_norm < s.tuft_edges[k + 1] {
+                                                idx_found = k;
+                                                break;
+                                            }
+                                        }
+                                        let e0 = s.tuft_edges[idx_found];
+                                        let e1 = s.tuft_edges[idx_found + 1];
+                                        let lu =
+                                            ((u_norm - e0) / (e1 - e0).max(1e-4)).clamp(0.0, 1.0);
+                                        (idx_found, lu)
+                                    } else {
+                                        let tc = (u_norm * s.eff_tufts_f)
                                             .clamp(0.0, s.eff_tufts_f - 0.001);
-                                    let tuft_idx = tuft_coord as usize;
+                                        let ti = tc as usize;
+                                        (ti, tc - ti as f32)
+                                    };
                                     let drift = if s.tufts > 1 {
                                         s.tuft_drift[tuft_idx]
                                     } else {
@@ -1809,9 +1836,7 @@ fn rasterize_stamps_band(
                                     };
                                     let eff_tw =
                                         (base_tw * (1.0 - 0.42 * s.split_drive)).clamp(0.14, 0.76);
-                                    let local_f =
-                                        ((tuft_coord - tuft_idx as f32 - 0.5 + drift).abs() * 2.0)
-                                            .min(1.0);
+                                    let local_f = ((local_u - 0.5 + drift).abs() * 2.0).min(1.0);
                                     let groove_mask = smoothstep(
                                         eff_tw + 0.12,
                                         (eff_tw - 0.12).max(0.0),
@@ -3108,8 +3133,12 @@ pub fn rasterize_stroke_buffer(
         };
         let mut tuft_drift = [0.0f32; 8];
         let mut tuft_widths = [0.65f32; 8];
+        let mut tuft_edges = [0.0f32; 9];
+        let cluster_var = cfg.split_cluster_variance.clamp(0.0, 1.0);
         if tufts > 1 {
             let travel_slow = cur_travel * 0.011;
+            let mut weights = [1.0f32; 8];
+            let mut w_sum = 0.0f32;
             for ti in 0..tufts {
                 let n_pos =
                     value_noise_2d(ti as f32 * 1.73 + 0.5, travel_slow, cfg.seed ^ 0x41C6_4E6D);
@@ -3118,12 +3147,28 @@ pub fn rasterize_stroke_buffer(
                     travel_slow * 0.75,
                     cfg.seed ^ 0x6073_9B25,
                 );
-                tuft_drift[ti] = (n_pos - 0.5) * 0.32;
+                tuft_drift[ti] = (n_pos - 0.5) * (0.28 + 0.16 * cluster_var);
                 let h_tuft = hash_to_unit_f32(splitmix64(
                     cfg.seed ^ ((ti as u64).wrapping_mul(0x9E37_79B9)),
                 ));
-                tuft_widths[ti] = (0.38 + 0.34 * h_tuft + 0.22 * (n_w - 0.5)).clamp(0.24, 0.88);
+                let h_span = hash_to_unit_f32(splitmix64(
+                    cfg.seed ^ 0xD1B5_4A32 ^ ((ti as u64).wrapping_mul(0xBF58_476D)),
+                ));
+                // 宽窄不均的有机聚簇权重（消除等距平行耙子齿）：部分主簇宽 1.6x，部分细丝窄 0.38x
+                let raw_span = 0.36 + 1.32 * h_span * h_span + 0.35 * (n_w - 0.5);
+                let w_ti = (1.0 + (raw_span - 1.0) * cluster_var).clamp(0.32, 2.15);
+                weights[ti] = w_ti;
+                w_sum += w_ti;
+                tuft_widths[ti] = (0.30 + 0.44 * h_tuft + 0.24 * (n_w - 0.5)).clamp(0.18, 0.90);
             }
+            let inv_w = 1.0 / w_sum.max(1e-4);
+            let mut acc = 0.0f32;
+            tuft_edges[0] = 0.0;
+            for ti in 0..tufts {
+                acc += weights[ti] * inv_w;
+                tuft_edges[ti + 1] = acc;
+            }
+            tuft_edges[tufts] = 1.0;
         }
 
         let inv_lat = 1.0 / w_contact.max(0.55);
@@ -3160,16 +3205,22 @@ pub fn rasterize_stroke_buffer(
         let dil_s = cfg.water_dilutes_ink.clamp(0.0, 1.0);
         let water_dil = if dil_s > 1e-4 && water_load > 0.44 {
             let t = ((water_load - 0.44) / 0.56).clamp(0.0, 1.0);
-            let min_dil = if cfg.pigment.is_opaque_mineral {
-                0.58
-            } else if is_chromatic_glaze {
-                0.44
+            if dil_s <= 0.28 {
+                // 焦墨/浓墨及低稀释模式：缓和非线性衰减，防止中等含水（0.44..0.60）被误洗灰
+                let min_dil = if dil_s <= 0.12 { 0.80 } else { 0.62 };
+                (1.0 - dil_s * 0.65 * t * t).clamp(min_dil, 1.0)
             } else {
-                0.12
-            };
-            let lin = (1.0 - dil_s * 0.94 * t).clamp(min_dil, 1.0);
-            // Beer-Lambert 光学浓度非线性校正：<=0.44 保持焦墨/浓墨沉实，0.55 保 1:1 笔宽，0.72 呈清透润灰，0.92 呈空灵银灰水雾
-            (lin * lin * (0.62 + 0.38 * lin)).clamp(min_dil, 1.0)
+                let min_dil = if cfg.pigment.is_opaque_mineral {
+                    0.58
+                } else if is_chromatic_glaze {
+                    0.44
+                } else {
+                    0.12
+                };
+                let lin = (1.0 - dil_s * 0.94 * t).clamp(min_dil, 1.0);
+                // Beer-Lambert 光学浓度非线性校正：<=0.44 保持焦墨/浓墨沉实，0.55 保 1:1 笔宽，0.72 呈清透润灰，0.92 呈空灵银灰水雾
+                (lin * lin * (0.62 + 0.38 * lin)).clamp(min_dil, 1.0)
+            }
         } else {
             1.0
         };
@@ -3222,7 +3273,9 @@ pub fn rasterize_stroke_buffer(
         let fiber_edge_rough = cfg.fiber_edge_roughness.clamp(0.0, 1.5);
         let w_soft_curve = smoothstep(0.16, 0.90, water_load);
         let paper_rough_amp = 0.45 + 0.65 * cfg.paper.roughness_amp.clamp(0.15, 1.0);
-        let mut water_edge_amp = (0.55 + 0.75 * water_load) * paper_rough_amp * fiber_edge_rough;
+        let pomo_edge_damp = 1.0 - 0.55 * cfg.pomo_feather_softness.clamp(0.0, 1.0);
+        let mut water_edge_amp =
+            (0.55 + 0.75 * water_load) * paper_rough_amp * fiber_edge_rough * pomo_edge_damp;
         if let Some(pb) = cfg.paper_bite {
             let pb_c = pb.clamp(0.0, 1.0);
             if pb_c <= 1e-4 {
@@ -3393,8 +3446,23 @@ pub fn rasterize_stroke_buffer(
         } else {
             raw_eff_tufts as f32
         };
+        let onset_t = cfg
+            .split_onset_t
+            .unwrap_or(if cfg.profile.belly_radius_px >= 20.0 {
+                0.28
+            } else {
+                0.0
+            })
+            .clamp(0.0, 0.92);
+        let arc_split_env = if onset_t > 0.01 && !is_calligraphy_mode && !cun_ca_enabled {
+            let raw_env = smoothstep(onset_t * 0.55, (onset_t + 0.40).min(0.98), stroke_u);
+            let press_relief = smoothstep(0.92, 0.38, p) * 0.32 + speed_split * 0.32;
+            (raw_env + press_relief * smoothstep(0.08, onset_t.max(0.16), stroke_u)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let groove_depth = if do_split {
-            smoothstep(0.10, 0.55, split_drive)
+            smoothstep(0.10, 0.55, split_drive) * arc_split_env
         } else {
             0.0
         };
@@ -3518,8 +3586,10 @@ pub fn rasterize_stroke_buffer(
                 let h_next = hash_to_unit_f32(splitmix64(cfg.paper_seed ^ tm ^ b1));
                 let fork_rand = h_fork + (h_next - h_fork) * seg_u;
                 let wobble_u = (cur_travel * 0.0042 + fork_rand * 0.22).fract().abs();
-                strand_wobble[ti] = (1.0 - 2.0 * (2.0 * wobble_u - 1.0).abs()) * 0.22;
-                strand_fork_mul[ti] = 0.86 + 0.24 * fork_rand;
+                strand_wobble[ti] =
+                    (1.0 - 2.0 * (2.0 * wobble_u - 1.0).abs()) * (0.22 + 0.16 * cluster_var);
+                strand_fork_mul[ti] =
+                    (0.86 - 0.28 * cluster_var) + (0.24 + 0.44 * cluster_var) * fork_rand;
             }
         }
 
@@ -3588,6 +3658,7 @@ pub fn rasterize_stroke_buffer(
             tufts,
             tuft_drift,
             tuft_widths,
+            tuft_edges,
             split_drive,
             groove_depth,
             w_contact,
@@ -3816,7 +3887,31 @@ pub fn rasterize_stroke_buffer(
     let rough = cfg.paper.roughness_amp.clamp(0.0, 0.5);
     let bite_opt = cfg.paper_bite.unwrap_or(0.0).clamp(0.0, 1.0);
     let do_post_bite = rough > 0.04 || bite_opt > 0.04 || cfg.trim_wet_merge_halo;
-    let bite_amp = (rough * 0.22).max(bite_opt * 0.34);
+    let wet_bite_att = if !cun_ca_enabled && cfg.paper_bite.is_none() {
+        1.0 - smoothstep(0.52, 0.92, init_water_load) * 0.58
+    } else {
+        1.0
+    };
+    let bite_amp = (rough * 0.22 * wet_bite_att).max(bite_opt * 0.34);
+    if !prepared_stamps.is_empty() {
+        let mut dens_sum = 0.0f32;
+        let mut dens_cnt = 0usize;
+        for ps in &prepared_stamps {
+            match ps {
+                PreparedStamp::Full(s) => {
+                    dens_sum += s.eff_ink_density * s.tip_ink.max(s.eff_belly_ink);
+                    dens_cnt += 1;
+                }
+                PreparedStamp::Hairline(s) => {
+                    dens_sum += s.h_ink;
+                    dens_cnt += 1;
+                }
+            }
+        }
+        if dens_cnt > 0 {
+            buf.effective_ink_density = dens_sum / dens_cnt as f32;
+        }
+    }
 
     let rw = buf.rect.width();
     let rh = buf.rect.height();

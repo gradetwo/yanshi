@@ -1913,6 +1913,22 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .get("pomo_core_sharpness")
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0) as f32,
+                pomo_diffusion_radius_px: meta
+                    .get("pomo_diffusion_radius_px")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
+                pomo_feather_softness: meta
+                    .get("pomo_feather_softness")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
+                split_onset_t: meta
+                    .get("split_onset_t")
+                    .and_then(Value::as_f64)
+                    .map(|v| v.clamp(0.0, 1.0) as f32),
+                split_cluster_variance: meta
+                    .get("split_cluster_variance")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
                 water_dilutes_ink: meta
                     .get("water_dilutes_ink")
                     .and_then(Value::as_f64)
