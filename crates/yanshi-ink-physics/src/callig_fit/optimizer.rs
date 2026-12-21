@@ -3737,3 +3737,67 @@ pub(super) fn enforce_ink_mass_and_counter_guard(
         *final_metrics = b_m;
     }
 }
+
+/// 估计当前笔画宽度相对目标墨迹法向宽度的平均相对误差与有符号膨胀比（pred/target 中位数）。
+/// 与 `callig_fit_ir::compute_extended_metrics` 的 width_rel_err 口径一致，用于导出前校正系统性笔画膨胀。
+pub(super) fn estimate_width_bias(
+    strokes: &[PlannedStroke],
+    target_ink: &[f32],
+    ws: usize,
+) -> (f32, f32) {
+    if ws < 8 || target_ink.len() < ws * ws || strokes.is_empty() {
+        return (0.0, 1.0);
+    }
+    let mut err_sum = 0.0f32;
+    let mut w_sum = 0.0f32;
+    let mut ratios: Vec<f32> = Vec::new();
+    for st in strokes {
+        let m = st.points.len();
+        if m < 2 {
+            continue;
+        }
+        for (pi, pt) in st.points.iter().enumerate() {
+            let p_prev = &st.points[pi.saturating_sub(1)];
+            let p_next = &st.points[(pi + 1).min(m - 1)];
+            let tx = p_next.x - p_prev.x;
+            let ty = p_next.y - p_prev.y;
+            let tl = (tx * tx + ty * ty).sqrt().max(1e-4);
+            let nx = -ty / tl;
+            let ny = tx / tl;
+            let pred_w = match (pt.width_left, pt.width_right) {
+                (Some(wl), Some(wr)) => (wl + wr).max(1.0),
+                _ => (st.brush_size_px * pt.pressure.clamp(0.15, 1.0)).max(1.0),
+            };
+            let ix = (pt.x.round() as isize).clamp(0, ws as isize - 1) as usize;
+            let iy = (pt.y.round() as isize).clamp(0, ws as isize - 1) as usize;
+            if target_ink[iy * ws + ix] < 0.25 {
+                continue;
+            }
+            let max_scan = (pred_w * 1.5).ceil().clamp(2.0, 48.0) as usize;
+            let mut target_w = 0.0f32;
+            for sign in [-1.0f32, 1.0f32] {
+                for step in 1..=max_scan {
+                    let sx = (pt.x + nx * sign * step as f32).round() as isize;
+                    let sy = (pt.y + ny * sign * step as f32).round() as isize;
+                    if sx < 0 || sy < 0 || sx >= ws as isize || sy >= ws as isize {
+                        break;
+                    }
+                    if target_ink[sy as usize * ws + sx as usize] < 0.25 {
+                        break;
+                    }
+                    target_w += 1.0;
+                }
+            }
+            let target_w = (target_w + 1.0).max(1.0);
+            let tip_weight = if pi == 0 || pi + 1 == m { 1.5 } else { 1.0 };
+            err_sum += tip_weight * ((pred_w - target_w).abs() / target_w).min(2.0);
+            w_sum += tip_weight;
+            ratios.push(pred_w / target_w);
+        }
+    }
+    if w_sum <= 1e-6 || ratios.is_empty() {
+        return (0.0, 1.0);
+    }
+    ratios.sort_by(|a, b| a.total_cmp(b));
+    (err_sum / w_sum, ratios[ratios.len() / 2])
+}

@@ -714,6 +714,7 @@ mod broken_bridge_tests {
         }
 
         let fc = FittedCharResult {
+            expected_strokes: 0,
             ch: "明".into(),
             topology_source: "skeleton_prior".into(),
             crop_box: CharCropBox {
@@ -913,6 +914,7 @@ mod broken_bridge_tests {
         .next()
         .unwrap();
         let fc_hao = FittedCharResult {
+            expected_strokes: 0,
             ch: "好".into(),
             topology_source: "skeleton_prior".into(),
             crop_box: CharCropBox {
@@ -1809,6 +1811,7 @@ mod broken_bridge_tests {
         s1.brush_size_px = 4.0;
 
         let fc = FittedCharResult {
+            expected_strokes: 0,
             ch: "二".into(),
             topology_source: "skeleton_prior".into(),
             crop_box: CharCropBox {

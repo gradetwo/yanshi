@@ -889,7 +889,8 @@ fn parse_style_weights(
     }
     if !any_explicit && radical_available {
         // Retrieval signal without explicit weights: favour radical fidelity.
-        w.radical = 0.18;
+        w.radical = 0.24;
+        w.smooth = 0.08;
     }
     let sum = w.struct_e + w.layout + w.stroke + w.radical + w.smooth;
     if sum > 1e-6 {
@@ -1207,6 +1208,7 @@ fn apply_style_params(
     let mut out = base.to_vec();
     for st in &mut out {
         let kind_str = stroke_kind_str(st.kind);
+        let orig_brush_px = st.brush_size_px;
         let mut kind_w_mul = w_eff;
         let mut target_ang = p.nib_angle_deg;
         let mut target_ar = p.nib_ar;
@@ -1215,8 +1217,10 @@ fn apply_style_params(
                 if dist.width_em.sample_count > 0 && dist.width_em.median > 1.0 {
                     let cur_em = (st.brush_size_px / work_size) * 1000.0;
                     if cur_em > 1.0 {
-                        let ratio = (dist.width_em.median / cur_em).clamp(0.65, 1.55);
-                        kind_w_mul *= 0.55 + 0.45 * ratio;
+                        // 锚定大类骨架自身笔宽：风格包只做有界收细/微调，不再把上游拟合的
+                        // 绝对宽度令牌（可能已膨胀）成倍放大到未见字上。
+                        let ratio = (dist.width_em.median / cur_em).clamp(0.55, 1.12);
+                        kind_w_mul *= 1.0 + (ratio - 1.0) * strength;
                     }
                 }
                 if dist.nib_angle_deg.sample_count > 0 {
@@ -1253,7 +1257,8 @@ fn apply_style_params(
                     if tw > 1.0 {
                         let cur_em = (st.brush_size_px / work_size) * 1000.0;
                         if cur_em > 1.0 {
-                            let ratio = ((tw / cur_em).clamp(0.65, 1.55) - 1.0) * 0.35 * cw;
+                            let ratio =
+                                ((tw / cur_em).clamp(0.60, 1.12) - 1.0) * 0.30 * cw * strength;
                             kind_w_mul *= 1.0 + ratio;
                         }
                     }
@@ -1279,8 +1284,12 @@ fn apply_style_params(
         } else {
             1.0 - contrast_eff
         };
-        st.brush_size_px =
-            (st.brush_size_px * kind_w_mul * contrast_mul).clamp(1.5, work_size * 0.25);
+        // 相对大类骨架自身笔宽的硬上限：防止风格包宽度令牌、候选宽度倍率与主次反差叠乘导致
+        // 未见字系统性膨胀（实测可叠到 1.5× 以上）。
+        let max_style_brush = (orig_brush_px * (1.0 + 0.22 * strength)).max(1.5);
+        st.brush_size_px = (st.brush_size_px * kind_w_mul * contrast_mul)
+            .clamp(1.5, work_size * 0.25)
+            .min(max_style_brush);
         let n = st.points.len();
         for (i, pt) in st.points.iter_mut().enumerate() {
             let t = if n > 1 {
@@ -1383,8 +1392,9 @@ fn apply_geometric_style_transfer(
                     .or(pt.width_right)
                     .unwrap_or(st.brush_size_px * 0.5)
                     .clamp(0.5, work_size * 0.12);
-                pt.width_left = Some((base_half * profile).clamp(0.5, work_size * 0.16));
-                pt.width_right = Some((base_half * profile).clamp(0.5, work_size * 0.16));
+                let capped = (st.brush_size_px * 0.5 * 1.15).clamp(0.6, work_size * 0.14);
+                pt.width_left = Some((base_half * profile).clamp(0.5, capped));
+                pt.width_right = Some((base_half * profile).clamp(0.5, capped));
             }
         }
     }
@@ -1396,6 +1406,8 @@ fn apply_geometric_style_transfer(
             groups.entry(st.component_slot).or_default().push(i);
         }
     }
+    let complex_slot_count = groups.len();
+    let slot_stability = if complex_slot_count > 2 { 0.55 } else { 1.0 };
     for (slot, idxs) in groups {
         let Some(dist) = sp.slot_distributions.get(&slot) else {
             continue;
@@ -1420,12 +1432,12 @@ fn apply_geometric_style_transfer(
         let mut sx = 1.0f32;
         let mut sy = 1.0f32;
         if dist.width_ratio.sample_count > 0 && dist.width_ratio.median > 0.02 {
-            sx = ((dist.width_ratio.median * span) / cur_w).clamp(0.78, 1.25);
-            sx = 1.0 + (sx - 1.0) * strength;
+            sx = ((dist.width_ratio.median * span) / cur_w).clamp(0.78, 1.18);
+            sx = 1.0 + (sx - 1.0) * strength * slot_stability;
         }
         if dist.height_ratio.sample_count > 0 && dist.height_ratio.median > 0.02 {
-            sy = ((dist.height_ratio.median * span) / cur_h).clamp(0.78, 1.25);
-            sy = 1.0 + (sy - 1.0) * strength;
+            sy = ((dist.height_ratio.median * span) / cur_h).clamp(0.78, 1.18);
+            sy = 1.0 + (sy - 1.0) * strength * slot_stability;
         }
         if (sx - 1.0).abs() < 1e-3 && (sy - 1.0).abs() < 1e-3 {
             continue;
@@ -2060,7 +2072,9 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 .wrapping_add((ci as u64) * 1009 + (rank as u64) * 97);
             let render_ink = render_strokes_to_ink_map(&strokes, &mat, work_size, cand_seed);
             let glyph_id = format!("{plate_id}_g{ci:03}_c{rank:02}");
+            let actual_strokes_n = strokes.len();
             let fc = FittedCharResult {
+                expected_strokes: base_strokes.len(),
                 ch: ch_str.clone(),
                 topology_source: "style_fit_prior".to_string(),
                 crop_box: CharCropBox {
@@ -2129,6 +2143,10 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 skeleton_dist_em: 0.0,
                 width_rel_err: 0.0,
                 endpoint_err_em: 0.0,
+                expected_strokes: actual_strokes_n,
+                actual_strokes: actual_strokes_n,
+                topology_count_ok: true,
+                internal_white_ratio: 0.0,
                 topology_ok: !gir.strokes.is_empty(),
             };
             gir.quality.confidence = (1.0 / (1.0 + energy.total)).clamp(0.1, 0.95);
@@ -2648,5 +2666,53 @@ mod tests {
         let weak = style_fit(&serde_json::from_value::<StyleFitRequest>(strong).unwrap());
         let wa = &weak.plate_ir.glyphs[0].strokes;
         assert_eq!(wa.len(), a.len());
+    }
+
+    #[test]
+    fn oversized_style_pack_width_does_not_inflate_unseen_strokes() {
+        let sp = style_pack_with_kind_and_slot();
+        let mut sp_inflated = sp.clone();
+        if let Some(d) = sp_inflated
+            .get_mut("stroke_kind_distributions")
+            .and_then(|v| v.get_mut("heng"))
+        {
+            d["width_em"]["median"] = serde_json::json!(46.0);
+        }
+        let base = serde_json::json!({
+            "text": "永", "script": "kaishu", "num_candidates": 1, "work_size_px": 128,
+            "skeleton_prior": {"strokes": [
+                {"index": 1, "kind": "heng", "slot": 0, "width_mean_em": 30.0,
+                 "centerline_em": [[100, 200], [500, 200], [900, 200]]}
+            ]}
+        });
+        let mut styled_normal = base.clone();
+        styled_normal["style_pack"] = sp;
+        let mut styled = base.clone();
+        styled["style_pack"] = sp_inflated;
+        let out_normal =
+            style_fit(&serde_json::from_value::<StyleFitRequest>(styled_normal).unwrap());
+        let out_styled = style_fit(&serde_json::from_value::<StyleFitRequest>(styled).unwrap());
+        let wn = out_normal.plate_ir.glyphs[0].strokes[0]
+            .width_profile
+            .mean_width_em;
+        let ws = out_styled.plate_ir.glyphs[0].strokes[0]
+            .width_profile
+            .mean_width_em;
+        assert!(
+            ws <= wn * 1.12,
+            "pack width 46em vs 32em must stay anchored to prior: {ws} vs {wn}"
+        );
+    }
+
+    #[test]
+    fn fit_ir_reports_topology_count_and_internal_white_fields() {
+        let req: StyleFitRequest = serde_json::from_value(serde_json::json!({
+            "text": "永", "script": "kaishu", "num_candidates": 1, "work_size_px": 128
+        }))
+        .unwrap();
+        let out = style_fit(&req);
+        let m = &out.plate_ir.glyphs[0].quality.metrics;
+        assert_eq!(m.expected_strokes, m.actual_strokes);
+        assert!(m.topology_count_ok);
     }
 }

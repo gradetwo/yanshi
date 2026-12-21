@@ -402,27 +402,44 @@ fn unfilter_png(idat: &[u8], width: u32, height: u32, channels: usize) -> Option
     Some(raw)
 }
 
-/// 解码 PNG（8 位 RGB/RGBA），返回 (宽, 高, RGBA 字节)。
+/// 解码 PNG（8 位灰度/灰度+Alpha/RGB/RGBA），返回 (宽, 高, RGBA 字节)。
 pub fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let parsed = parse_png_chunks(bytes)?;
     if parsed.bit_depth != 8 || parsed.interlace != 0 {
         return None;
     }
     let channels = match parsed.color_type {
-        6 => 4usize,
+        0 => 1usize, // luminance (L PNG, e.g. scanned calligraphy plates)
+        4 => 2usize, // luminance + alpha
         2 => 3usize,
+        6 => 4usize,
         _ => return None,
     };
     let raw = unfilter_png(&parsed.idat, parsed.width, parsed.height, channels)?;
     if channels == 4 {
-        Some((parsed.width, parsed.height, raw))
-    } else {
-        let mut pixels = Vec::with_capacity(parsed.width as usize * parsed.height as usize * 4);
-        for chunk in raw.chunks_exact(3) {
-            pixels.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
-        }
-        Some((parsed.width, parsed.height, pixels))
+        return Some((parsed.width, parsed.height, raw));
     }
+    let px_count = parsed.width as usize * parsed.height as usize;
+    let mut pixels = Vec::with_capacity(px_count * 4);
+    match channels {
+        1 => {
+            for &g in &raw {
+                pixels.extend_from_slice(&[g, g, g, 255]);
+            }
+        }
+        2 => {
+            for chunk in raw.chunks_exact(2) {
+                pixels.extend_from_slice(&[chunk[0], chunk[0], chunk[0], chunk[1]]);
+            }
+        }
+        3 => {
+            for chunk in raw.chunks_exact(3) {
+                pixels.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
+            }
+        }
+        _ => unreachable!(),
+    }
+    Some((parsed.width, parsed.height, pixels))
 }
 
 /// 解码 8 位灰度 PNG（color type 0），返回 (宽, 高, 灰度字节)。

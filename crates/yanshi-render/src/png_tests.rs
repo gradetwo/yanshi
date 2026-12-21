@@ -556,3 +556,15 @@ mod png_bench {
         }
     }
 }
+
+#[test]
+fn decode_png_supports_8bit_grayscale_l_plates() {
+    let gray: Vec<u8> = (0..(4 * 3)).map(|i| (i * 17) as u8).collect();
+    let enc = encode_png_l8(4, 3, &gray).expect("encode l8");
+    let (w, h, rgba) = decode_png(&enc).expect("decode l8 as rgba");
+    assert_eq!((w, h), (4, 3));
+    assert_eq!(rgba.len(), 4 * 3 * 4);
+    for (i, &g) in gray.iter().enumerate() {
+        assert_eq!(&rgba[i * 4..i * 4 + 4], &[g, g, g, 255]);
+    }
+}

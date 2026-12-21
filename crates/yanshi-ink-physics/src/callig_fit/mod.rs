@@ -234,6 +234,9 @@ pub struct FittedCharResult {
     pub ch: String,
     /// 拓扑先验来源：`"skeleton_prior"`（标准汉字骨架）或 `"ink_medial_axis"`（墨迹中轴细化追踪，用于狂草/异体）
     pub topology_source: String,
+    /// 大类骨架先验的期望笔画数（0 表示未知，不触发笔画数校验）。
+    #[serde(default)]
+    pub expected_strokes: usize,
     pub crop_box: CharCropBox,
     #[serde(default)]
     pub source_to_work: SourceToWorkAffine,
@@ -1591,9 +1594,52 @@ fn fit_calligraphy_plate_with_plate(
             }
         }
 
+        // 系统性笔画膨胀校正：若中位 pred/target 法向宽比 > 1.08，尝试全局收细并在不显著牺牲
+        // IoU/拟合损失的前提下优先选择 width_rel_err 更低的解，避免膨胀令牌流入 harvest 风格包。
+        {
+            let (base_werr, base_bias) = estimate_width_bias(&cur_strokes, &wc.target_ink, ws);
+            if base_bias > 1.08 && base_werr > 0.10 {
+                let mut best_obj = final_metrics.total_loss + 0.32 * base_werr;
+                let mut best_bundle: Option<(Vec<PlannedStroke>, Vec<f32>, FitLossMetrics, f32)> =
+                    None;
+                for mul in [0.92f32, 0.85, 0.78, 0.70] {
+                    let mut cand = cur_strokes.clone();
+                    for st in &mut cand {
+                        st.brush_size_px =
+                            ((st.brush_size_px * mul).max(1.4) * 10.0).round() / 10.0;
+                        for pt in &mut st.points {
+                            if let Some(wl) = pt.width_left.as_mut() {
+                                *wl = ((*wl * mul).max(0.45) * 10.0).round() / 10.0;
+                            }
+                            if let Some(wr) = pt.width_right.as_mut() {
+                                *wr = ((*wr * mul).max(0.45) * 10.0).round() / 10.0;
+                            }
+                        }
+                    }
+                    let cand_ink = render_strokes_to_ink_map(&cand, &unit_mat, work_size, seed);
+                    let cand_m = evaluate_fit_loss(&cand_ink, &wc.target_ink, wc.stats, ws, 0.0);
+                    if cand_m.soft_iou + 0.02 < final_metrics.soft_iou {
+                        continue;
+                    }
+                    let (cand_werr, _) = estimate_width_bias(&cand, &wc.target_ink, ws);
+                    let obj = cand_m.total_loss + 0.32 * cand_werr;
+                    if obj + 1e-4 < best_obj && cand_werr + 0.01 < base_werr {
+                        best_obj = obj;
+                        best_bundle = Some((cand, cand_ink, cand_m, cand_werr));
+                    }
+                }
+                if let Some((cand, cand_ink, cand_m, _)) = best_bundle {
+                    cur_strokes = cand;
+                    final_ink = cand_ink;
+                    final_metrics = cand_m;
+                }
+            }
+        }
+
         FittedCharResult {
             ch: wc.ch.to_string(),
             topology_source: wc.topology_source.clone(),
+            expected_strokes: wc.prior_strokes.len(),
             crop_box: wc.crop,
             source_to_work: wc.source_to_work,
             target_stats: wc.stats,

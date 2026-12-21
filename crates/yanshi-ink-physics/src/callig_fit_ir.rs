@@ -539,7 +539,19 @@ pub struct QualityMetricsIr {
     pub skeleton_dist_em: f32,
     pub width_rel_err: f32,
     pub endpoint_err_em: f32,
+    #[serde(default)]
+    pub expected_strokes: usize,
+    #[serde(default)]
+    pub actual_strokes: usize,
+    #[serde(default = "default_true_flag")]
+    pub topology_count_ok: bool,
+    #[serde(default)]
+    pub internal_white_ratio: f32,
     pub topology_ok: bool,
+}
+
+fn default_true_flag() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1439,6 +1451,10 @@ pub fn compute_extended_metrics_with_cache(
         skeleton_dist_em,
         width_rel_err,
         endpoint_err_em,
+        expected_strokes: 0,
+        actual_strokes: strokes.len(),
+        topology_count_ok: true,
+        internal_white_ratio: 0.0,
         topology_ok: !strokes.is_empty() && !has_degenerate,
     };
     (metrics, hotspots, stroke_errors)
@@ -1934,6 +1950,20 @@ pub fn export_glyph_ir_and_residual(
         work_size as usize,
         work_to_em_s,
     );
+    // 笔画数拓扑一致性：楷/隶/篆/魏碑要求与骨架先验严格相等；行草允许少量合法连笔/合笔。
+    let sc_norm = script.trim().to_ascii_lowercase();
+    let strict_count = matches!(
+        sc_norm.as_str(),
+        "kaishu" | "lishu" | "zhuanshu" | "weibei" | "kai" | "li" | "zhuan"
+    );
+    let topology_count_ok = if fc.expected_strokes == 0 {
+        true
+    } else if strict_count {
+        fc.strokes.len() == fc.expected_strokes
+    } else {
+        let diff = fc.strokes.len().abs_diff(fc.expected_strokes);
+        diff <= (fc.expected_strokes / 7).max(1)
+    };
     let metrics = QualityMetricsIr {
         total_loss: ext_metrics.total_loss,
         l1_fine: ext_metrics.l1_fine,
@@ -1946,7 +1976,11 @@ pub fn export_glyph_ir_and_residual(
         skeleton_dist_em: ext_metrics.skeleton_dist_em,
         width_rel_err: ext_metrics.width_rel_err,
         endpoint_err_em: ext_metrics.endpoint_err_em,
-        topology_ok: ext_metrics.topology_ok,
+        expected_strokes: fc.expected_strokes,
+        actual_strokes: fc.strokes.len(),
+        topology_count_ok,
+        internal_white_ratio: 0.0,
+        topology_ok: ext_metrics.topology_ok && topology_count_ok,
     };
 
     // em_bbox / ink_bbox_em 统一使用 [x0, y0, x1, y1]

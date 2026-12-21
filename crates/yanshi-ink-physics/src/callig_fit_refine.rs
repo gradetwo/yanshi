@@ -1983,6 +1983,7 @@ mod tests {
         let mat = FittedMaterialParams::default();
         let good_ink = render_strokes_to_ink_map(&st, &mat, 64, 7);
         let mut fc = FittedCharResult {
+            expected_strokes: 0,
             ch: "一".into(),
             topology_source: "prior".into(),
             crop_box: CharCropBox {
