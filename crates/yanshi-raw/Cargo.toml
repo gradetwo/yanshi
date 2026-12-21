@@ -1,5 +1,6 @@
 [package]
 name = "yanshi-raw"
+publish = false
 description = "偃师 Yanshi 的 RAW 解码与展开层（rawler 适配 + 线性展开管线，feature 门控）"
 version.workspace = true
 edition.workspace = true

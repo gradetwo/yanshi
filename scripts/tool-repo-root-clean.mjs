@@ -12,7 +12,7 @@ const ALLOWED = new Set([
   "HANDOFF.md",
   "SECURITY.md", "Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain.toml", "deny.toml",
   "assets", "crates", "deploy", "docs", "scripts", "target",
-  "skills",
+  "skills", "schemas",
   "vendor",
     "package.json", "package-lock.json", "wrangler.toml", "worker", "web",
 ]);

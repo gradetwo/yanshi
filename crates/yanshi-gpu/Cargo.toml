@@ -1,5 +1,6 @@
 [package]
 name = "yanshi-gpu"
+publish = false
 description = "偃师 Yanshi 的可选 GPU 加速层（量化）"
 version.workspace = true
 edition.workspace = true

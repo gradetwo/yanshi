@@ -859,6 +859,7 @@ const I18N_EN_ATTR_PATTERNS = [
   [/^(.*)（点击选中 ✓）$/, (m) => m[1] + " (click to select ✓)"],
   [/^(.*) ⇒ 缩略图没发出来（`\/textures\/` 路由或资产目录有问题 ✓）$/,
     (m) => m[1] + " ⇒ the thumbnail never arrived (the /textures/ route or the asset directory is broken ✓)"],
+  [/^[\u3400-\u9fff]+ (.+)（点击取色 ✓）$/, (m) => m[1] + " (click to pick this colour ✓)"],
   [/^(.*)（点击取色 ✓）$/, (m) => m[1] + " (click to pick this colour ✓)"],
   [/^(.*) 预览$/, (m) => m[1] + " preview"],
   [/^离线时改动先写进浏览器本地队列，联网后按顺序补交；服务端上的这份文档若已变化则暂停补交（上限 (\d+) 条 \/ (\d+) MB）(。其他文档还有 (\d+) 条未补交)?$/,

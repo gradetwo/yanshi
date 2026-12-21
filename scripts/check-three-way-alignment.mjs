@@ -15,8 +15,8 @@ const ALIGN_DOC = "docs/three-way-alignment.md";
 const SPEC_BEGIN = "// <gen:tool-specs>";
 const SPEC_END = "// </gen:tool-specs>";
 
-const MISSING_CEILING = 61; // +4 server-only field-report tools (preview_canvas, inspect_region, replay_jsonl, hatch_region)
-const DEAD_PARAMS_CEILING = 52;
+const MISSING_CEILING = 65; // +4 server-only ink-planning tools (plan_wash_strokes, plan_rock_cun, evaluate_stroke_candidates, fit_xieyi_region_strokes)
+const DEAD_PARAMS_CEILING = 76; // +24 params of the 4 server-only ink-planning tools above (no local route)
 
 const failures = [];
 const check = (ok, label, detail) => {

@@ -153,6 +153,10 @@ const DEAD_PARAMS_CEILING = 52;
 | `transform_selection` | Structure | P | 排期：矢量选区可 JS；位图重采样仍需内核 |
 | `reference_trace_region` | Study | K | 不做：参考图分析；Study 组本身不进缺省 MCP |
 | `yanshi_help` | Core | G | 排期：生成器要先镜像 summary/doc/example（生成块目前只有参数名/类型/必填）；本地层已内嵌全部工具规格，暂不单设路由 |
+| `plan_wash_strokes` | Core | K | 不做：服务端水墨晕染规划，本地无等价内核 |
+| `plan_rock_cun` | Core | K | 不做：服务端皴法规划，本地无等价内核 |
+| `evaluate_stroke_candidates` | Core | K | 不做：服务端参考图候选评估，浏览器无本地文件路径 |
+| `fit_xieyi_region_strokes` | Core | K | 不做：服务端参考图逆向拟合，浏览器无本地文件路径 |
 
 **归因缩写**：
 - **K** = 必须内核渲染/像素/编解码（PWA 没有等价入口，或移植成本远大于收益）
