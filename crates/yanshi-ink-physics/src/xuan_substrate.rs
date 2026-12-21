@@ -563,7 +563,12 @@ impl LayerXuanState {
         let mut premul_g = vec![0.0f32; len];
         let mut premul_b = vec![0.0f32; len];
 
-        for ty in ty0..=ty1 {
+        let process_snap_band = |ty: i32,
+                                 band_gy0: i32,
+                                 bm: &mut [f32],
+                                 br: &mut [f32],
+                                 bg: &mut [f32],
+                                 bb: &mut [f32]| {
             for tx in tx0..=tx1 {
                 let coord = TileCoord::new(tx, ty);
                 let fix = self.fixture_tiles.get(coord);
@@ -580,7 +585,7 @@ impl LayerXuanState {
                 match (fix, flu) {
                     (Some(ft), Some(fl)) => {
                         for ly in ly0..ly1 {
-                            let py = (oy + ly as i32 - r.y0) as usize;
+                            let py = (oy + ly as i32 - band_gy0) as usize;
                             let row_tile = ly * TILE_SIZE;
                             let row_out = py * w;
                             for lx in lx0..lx1 {
@@ -603,17 +608,17 @@ impl LayerXuanState {
                                 }
                                 if m_sum > 1e-4 {
                                     let oidx = row_out + (ox + lx as i32 - r.x0) as usize;
-                                    total_m[oidx] = m_sum;
-                                    premul_r[oidx] = sr;
-                                    premul_g[oidx] = sg;
-                                    premul_b[oidx] = sb;
+                                    bm[oidx] = m_sum;
+                                    br[oidx] = sr;
+                                    bg[oidx] = sg;
+                                    bb[oidx] = sb;
                                 }
                             }
                         }
                     }
                     (Some(ft), None) => {
                         for ly in ly0..ly1 {
-                            let py = (oy + ly as i32 - r.y0) as usize;
+                            let py = (oy + ly as i32 - band_gy0) as usize;
                             let row_tile = ly * TILE_SIZE;
                             let row_out = py * w;
                             for lx in lx0..lx1 {
@@ -624,17 +629,17 @@ impl LayerXuanState {
                                 let m = ft.mass(tidx);
                                 if m > 1e-4 {
                                     let oidx = row_out + (ox + lx as i32 - r.x0) as usize;
-                                    total_m[oidx] = m;
-                                    premul_r[oidx] = ft.pigment_r_f32(tidx) * m;
-                                    premul_g[oidx] = ft.pigment_g_f32(tidx) * m;
-                                    premul_b[oidx] = ft.pigment_b_f32(tidx) * m;
+                                    bm[oidx] = m;
+                                    br[oidx] = ft.pigment_r_f32(tidx) * m;
+                                    bg[oidx] = ft.pigment_g_f32(tidx) * m;
+                                    bb[oidx] = ft.pigment_b_f32(tidx) * m;
                                 }
                             }
                         }
                     }
                     (None, Some(fl)) => {
                         for ly in ly0..ly1 {
-                            let py = (oy + ly as i32 - r.y0) as usize;
+                            let py = (oy + ly as i32 - band_gy0) as usize;
                             let row_tile = ly * TILE_SIZE;
                             let row_out = py * w;
                             for lx in lx0..lx1 {
@@ -642,16 +647,63 @@ impl LayerXuanState {
                                 let m = fl.pigment_mass[tidx];
                                 if m > 1e-4 {
                                     let oidx = row_out + (ox + lx as i32 - r.x0) as usize;
-                                    total_m[oidx] = m;
-                                    premul_r[oidx] = fl.pigment_r[tidx] * m;
-                                    premul_g[oidx] = fl.pigment_g[tidx] * m;
-                                    premul_b[oidx] = fl.pigment_b[tidx] * m;
+                                    bm[oidx] = m;
+                                    br[oidx] = fl.pigment_r[tidx] * m;
+                                    bg[oidx] = fl.pigment_g[tidx] * m;
+                                    bb[oidx] = fl.pigment_b[tidx] * m;
                                 }
                             }
                         }
                     }
                     (None, None) => {}
                 }
+            }
+        };
+
+        #[cfg(feature = "parallel")]
+        let use_par = len >= 16_384 && ty1 > ty0;
+        #[cfg(not(feature = "parallel"))]
+        let use_par = false;
+
+        if use_par {
+            #[cfg(feature = "parallel")]
+            {
+                use rayon::prelude::*;
+                let mut bands = Vec::with_capacity((ty1 - ty0 + 1) as usize);
+                let mut rem_m = total_m.as_mut_slice();
+                let mut rem_r = premul_r.as_mut_slice();
+                let mut rem_g = premul_g.as_mut_slice();
+                let mut rem_b = premul_b.as_mut_slice();
+                for ty in ty0..=ty1 {
+                    let band_gy0 = (ty * TILE_SIZE as i32).max(r.y0);
+                    let band_gy1 = ((ty + 1) * TILE_SIZE as i32).min(r.y1);
+                    let band_len = (band_gy1 - band_gy0).max(0) as usize * w;
+                    let (bm, nm) = rem_m.split_at_mut(band_len);
+                    let (br, nr) = rem_r.split_at_mut(band_len);
+                    let (bg, ng) = rem_g.split_at_mut(band_len);
+                    let (bb, nb) = rem_b.split_at_mut(band_len);
+                    rem_m = nm;
+                    rem_r = nr;
+                    rem_g = ng;
+                    rem_b = nb;
+                    bands.push((ty, band_gy0, bm, br, bg, bb));
+                }
+                bands
+                    .into_par_iter()
+                    .for_each(|(ty, band_gy0, bm, br, bg, bb)| {
+                        process_snap_band(ty, band_gy0, bm, br, bg, bb);
+                    });
+            }
+        } else {
+            for ty in ty0..=ty1 {
+                process_snap_band(
+                    ty,
+                    r.y0,
+                    &mut total_m,
+                    &mut premul_r,
+                    &mut premul_g,
+                    &mut premul_b,
+                );
             }
         }
 
@@ -713,6 +765,29 @@ impl LayerXuanState {
     /// 对低色度墨色（`chroma < 0.08`）根据宣纸基准亮度与墨粉亮度计算最大允许不透明度 `a_cap`，
     /// 将累计不透明度平滑封顶于 `a_cap` 以下，避免多笔 `ink_multiply` 叠乘绕过 `ink_floor_luma` 塌陷为死黑。
     #[inline(always)]
+    fn soft_knee_2_6_lut() -> &'static [f32; 1025] {
+        static LUT: OnceLock<[f32; 1025]> = OnceLock::new();
+        LUT.get_or_init(|| {
+            let mut tbl = [0.0f32; 1025];
+            let inv_norm = 1.0 / (1.0 - libm::expf(-2.6));
+            for (i, slot) in tbl.iter_mut().enumerate() {
+                let u = i as f32 * (1.0 / 1024.0);
+                *slot = (1.0 - libm::expf(-u * 2.6)) * inv_norm;
+            }
+            tbl
+        })
+    }
+
+    #[inline(always)]
+    fn soft_knee_2_6(u: f32) -> f32 {
+        let lut = Self::soft_knee_2_6_lut();
+        let x = u.clamp(0.0, 1.0) * 1024.0;
+        let idx = (x as usize).min(1023);
+        let frac = x - idx as f32;
+        lut[idx] + (lut[idx + 1] - lut[idx]) * frac
+    }
+
+    #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     fn soft_cap_ink_alpha(
         a: f32,
@@ -734,8 +809,7 @@ impl LayerXuanState {
         let floor_base = ink_floor_luma.clamp(0.0, 0.45);
         let floor_eff = (floor_base + (grain - 0.5) * 0.018).clamp(0.0, 0.90);
         // 采用保守熟/生宣纸基准亮度 0.90，确保偏暖旧宣纸上多遍叠墨也不跌破 floor_eff
-        let l_paper = 0.90f32;
-        let a_cap = ((1.0 - floor_eff / l_paper) / f).clamp(0.0, 1.0);
+        let a_cap = ((1.0 - floor_eff * (1.0 / 0.90f32)) / f).clamp(0.0, 1.0);
         if a_cap >= 0.999 {
             return (a.clamp(0.0, 1.0), f);
         }
@@ -746,10 +820,53 @@ impl LayerXuanState {
         } else {
             let u = ((a_clamped - knee_start) / (1.0 - knee_start).max(1e-4)).clamp(0.0, 1.0);
             let span = (a_cap - knee_start).max(0.0);
-            let norm = 1.0 - libm::expf(-2.6);
-            knee_start + span * ((1.0 - libm::expf(-u * 2.6)) / norm)
+            knee_start + span * Self::soft_knee_2_6(u)
         };
         (a_eff.min(a_cap), f)
+    }
+
+    /// 对同一像素的 `(a_new, a_old)` 一次性计算共享的 `chroma / l_p / fast_grid_noise / a_cap`，
+    /// 避免增量 Delta 导出在重叠像素上重复求值噪声与软膝参数。
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn soft_cap_ink_alpha_pair(
+        a_new: f32,
+        a_old: f32,
+        pr: f32,
+        pg: f32,
+        pb: f32,
+        gx: i32,
+        gy: i32,
+        ink_floor_luma: f32,
+        seed: u64,
+    ) -> (f32, f32, f32) {
+        let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
+        let l_p = (0.299 * pr + 0.587 * pg + 0.114 * pb).clamp(0.0, 1.0);
+        let f = (1.0 - l_p).max(1e-3);
+        if ink_floor_luma <= 1e-4 || chroma >= 0.08 {
+            return (a_new.clamp(0.0, 1.0), a_old.clamp(0.0, 1.0), f);
+        }
+        let grain = fast_grid_noise(gx, gy, 2, 2, seed ^ 0x51A7_9C3B);
+        let floor_base = ink_floor_luma.clamp(0.0, 0.45);
+        let floor_eff = (floor_base + (grain - 0.5) * 0.018).clamp(0.0, 0.90);
+        let a_cap = ((1.0 - floor_eff * (1.0 / 0.90f32)) / f).clamp(0.0, 1.0);
+        if a_cap >= 0.999 {
+            return (a_new.clamp(0.0, 1.0), a_old.clamp(0.0, 1.0), f);
+        }
+        let knee_start = a_cap * 0.65;
+        let inv_denom = 1.0 / (1.0 - knee_start).max(1e-4);
+        let span = (a_cap - knee_start).max(0.0);
+        let apply = |a: f32| -> f32 {
+            let ac = a.clamp(0.0, 1.0);
+            let eff = if ac <= knee_start {
+                ac
+            } else {
+                let u = ((ac - knee_start) * inv_denom).clamp(0.0, 1.0);
+                knee_start + span * Self::soft_knee_2_6(u)
+            };
+            eff.min(a_cap)
+        };
+        (apply(a_new), apply(a_old), f)
     }
 
     /// 导出相对 `snap` 的精确增量 Delta RGBA8（V4.4 需求 0 方案 A）。
@@ -810,21 +927,22 @@ impl LayerXuanState {
             // (1 - a_old_eff * f) * (1 - a_delta * f) = (1 - a_new_eff * f)
             // 当累计墨量已触底时 a_delta 自动归零，无论多笔叠加多少次都不再塌陷为死黑。
             let a_new_raw = ink_mass_to_alpha(new_m);
-            let (a_new_eff, f) = LayerXuanState::soft_cap_ink_alpha(
-                a_new_raw,
-                tot_r,
-                tot_g,
-                tot_b,
-                gx,
-                gy,
-                ink_floor_luma,
-                floor_seed,
-            );
             let a_delta = if old_m <= 1e-5 {
+                let (a_new_eff, _) = LayerXuanState::soft_cap_ink_alpha(
+                    a_new_raw,
+                    tot_r,
+                    tot_g,
+                    tot_b,
+                    gx,
+                    gy,
+                    ink_floor_luma,
+                    floor_seed,
+                );
                 a_new_eff
             } else {
                 let a_old_raw = ink_mass_to_alpha(old_m);
-                let (a_old_eff, _) = LayerXuanState::soft_cap_ink_alpha(
+                let (a_new_eff, a_old_eff, f) = LayerXuanState::soft_cap_ink_alpha_pair(
+                    a_new_raw,
                     a_old_raw,
                     tot_r,
                     tot_g,
@@ -856,7 +974,7 @@ impl LayerXuanState {
         let ty0 = r.y0.div_euclid(TILE_SIZE as i32);
         let ty1 = (r.y1 - 1).div_euclid(TILE_SIZE as i32);
 
-        for ty in ty0..=ty1 {
+        let process_delta_band = |ty: i32, band_gy0: i32, band_rgba: &mut [u8]| {
             for tx in tx0..=tx1 {
                 let coord = TileCoord::new(tx, ty);
                 let fix = self.fixture_tiles.get(coord);
@@ -875,10 +993,10 @@ impl LayerXuanState {
                     && oy + (ly1 as i32) > sr.y0
                     && oy + (ly0 as i32) < sr.y1;
 
-                // V5.3 性能优化：按 (fix, flu) 组合与是否命中快照外提分支，消除热循环内每像素判空
+                // 按 (fix, flu) 组合与是否命中快照外提分支，消除热循环内每像素判空
                 for ly in ly0..ly1 {
                     let gy = oy + ly as i32;
-                    let py = (gy - r.y0) as usize;
+                    let py = (gy - band_gy0) as usize;
                     let row_tile = ly * TILE_SIZE;
                     let row_out = py * w;
                     let in_snap_y = tile_hits_snap && gy >= sr.y0 && gy < sr.y1;
@@ -916,7 +1034,7 @@ impl LayerXuanState {
                                 if in_snap_y && gx >= sr.x0 && gx < sr.x1 {
                                     let sidx = snap_row + (gx - sr.x0) as usize;
                                     write_delta_px(
-                                        &mut rgba,
+                                        band_rgba,
                                         off,
                                         gx,
                                         gy,
@@ -933,7 +1051,7 @@ impl LayerXuanState {
                                     );
                                 } else {
                                     write_delta_px(
-                                        &mut rgba,
+                                        band_rgba,
                                         off,
                                         gx,
                                         gy,
@@ -969,7 +1087,7 @@ impl LayerXuanState {
                                 if in_snap_y && gx >= sr.x0 && gx < sr.x1 {
                                     let sidx = snap_row + (gx - sr.x0) as usize;
                                     write_delta_px(
-                                        &mut rgba,
+                                        band_rgba,
                                         off,
                                         gx,
                                         gy,
@@ -986,7 +1104,7 @@ impl LayerXuanState {
                                     );
                                 } else {
                                     write_delta_px(
-                                        &mut rgba,
+                                        band_rgba,
                                         off,
                                         gx,
                                         gy,
@@ -1019,7 +1137,7 @@ impl LayerXuanState {
                                 if in_snap_y && gx >= sr.x0 && gx < sr.x1 {
                                     let sidx = snap_row + (gx - sr.x0) as usize;
                                     write_delta_px(
-                                        &mut rgba,
+                                        band_rgba,
                                         off,
                                         gx,
                                         gy,
@@ -1036,7 +1154,7 @@ impl LayerXuanState {
                                     );
                                 } else {
                                     write_delta_px(
-                                        &mut rgba,
+                                        band_rgba,
                                         off,
                                         gx,
                                         gy,
@@ -1057,6 +1175,35 @@ impl LayerXuanState {
                         (None, None) => {}
                     }
                 }
+            }
+        };
+
+        #[cfg(feature = "parallel")]
+        let use_par = w * h >= 16_384 && ty1 > ty0;
+        #[cfg(not(feature = "parallel"))]
+        let use_par = false;
+
+        if use_par {
+            #[cfg(feature = "parallel")]
+            {
+                use rayon::prelude::*;
+                let mut bands = Vec::with_capacity((ty1 - ty0 + 1) as usize);
+                let mut rem = rgba.as_mut_slice();
+                for ty in ty0..=ty1 {
+                    let band_gy0 = (ty * TILE_SIZE as i32).max(r.y0);
+                    let band_gy1 = ((ty + 1) * TILE_SIZE as i32).min(r.y1);
+                    let band_bytes = (band_gy1 - band_gy0).max(0) as usize * w * 4;
+                    let (band_rgba, rest) = rem.split_at_mut(band_bytes);
+                    rem = rest;
+                    bands.push((ty, band_gy0, band_rgba));
+                }
+                bands.into_par_iter().for_each(|(ty, band_gy0, band_rgba)| {
+                    process_delta_band(ty, band_gy0, band_rgba);
+                });
+            }
+        } else {
+            for ty in ty0..=ty1 {
+                process_delta_band(ty, r.y0, &mut rgba);
             }
         }
         rgba
@@ -1875,4 +2022,72 @@ fn blend_ink_optical(
     let kb = db * (1.0 - km_hide) * (0.35 + 0.65 * sb) + sb * km_hide;
     let t = (0.25 + 0.75 * opq).clamp(0.0, 0.96);
     (mr + (kr - mr) * t, mg + (kg - mg) * t, mb + (kb - mb) * t)
+}
+
+#[cfg(test)]
+mod soft_knee_and_delta_tests {
+    use super::*;
+
+    #[test]
+    fn soft_knee_lut_and_pair_match_exact_formula() {
+        let inv_norm = 1.0 / (1.0 - libm::expf(-2.6));
+        let mut max_err = 0.0f32;
+        for i in 0..=2000 {
+            let u = i as f32 / 2000.0;
+            let exact = (1.0 - libm::expf(-u * 2.6)) * inv_norm;
+            let approx = LayerXuanState::soft_knee_2_6(u);
+            max_err = max_err.max((exact - approx).abs());
+        }
+        assert!(
+            max_err < 1e-5,
+            "soft_knee_2_6 1025-entry LUT max_err={max_err} exceeded 1e-5"
+        );
+
+        // 验证 pair 路径与单值 soft_cap_ink_alpha 完全一致
+        for &(floor_luma, rgb) in &[
+            (0.0f32, [0.08f32, 0.08, 0.08]),
+            (0.105, [0.08, 0.08, 0.09]),
+            (0.18, [0.12, 0.11, 0.10]),
+            (0.105, [0.80, 0.12, 0.10]), // 高色度颜料跳过墨底限幅
+        ] {
+            for i in 0..=20 {
+                let a_old = i as f32 * 0.04;
+                let a_new = (a_old + 0.18).min(1.0);
+                let (e_new, f_new) = LayerXuanState::soft_cap_ink_alpha(
+                    a_new,
+                    rgb[0],
+                    rgb[1],
+                    rgb[2],
+                    37,
+                    53,
+                    floor_luma,
+                    0x1234_5678,
+                );
+                let (e_old, _) = LayerXuanState::soft_cap_ink_alpha(
+                    a_old,
+                    rgb[0],
+                    rgb[1],
+                    rgb[2],
+                    37,
+                    53,
+                    floor_luma,
+                    0x1234_5678,
+                );
+                let (p_new, p_old, p_f) = LayerXuanState::soft_cap_ink_alpha_pair(
+                    a_new,
+                    a_old,
+                    rgb[0],
+                    rgb[1],
+                    rgb[2],
+                    37,
+                    53,
+                    floor_luma,
+                    0x1234_5678,
+                );
+                assert!((e_new - p_new).abs() <= 1e-6);
+                assert!((e_old - p_old).abs() <= 1e-6);
+                assert_eq!(f_new, p_f);
+            }
+        }
+    }
 }
