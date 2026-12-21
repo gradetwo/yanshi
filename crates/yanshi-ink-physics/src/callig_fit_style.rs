@@ -2131,6 +2131,9 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
             gir.quality.accepted = None;
             // 无真迹目标图：严禁输出 target==pred 自比虚高指标（soft_iou≈1.0），改标记 target_free_prior 并以风格能量度量
             gir.quality.evaluation_kind = Some("target_free_prior".to_string());
+            let topo_count_ok = gir.quality.metrics.topology_count_ok;
+            let white_ratio = gir.quality.metrics.internal_white_ratio;
+            let topo_ok = gir.quality.metrics.topology_ok;
             gir.quality.metrics = crate::callig_fit_ir::QualityMetricsIr {
                 total_loss: energy.total,
                 l1_fine: 0.0,
@@ -2143,14 +2146,11 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 skeleton_dist_em: 0.0,
                 width_rel_err: 0.0,
                 endpoint_err_em: 0.0,
-                expected_strokes: actual_strokes_n,
+                expected_strokes: base_strokes.len(),
                 actual_strokes: actual_strokes_n,
-                topology_count_ok: true,
-                internal_white_ratio: crate::callig_fit::compute_internal_white_ratio(
-                    &render_ink,
-                    work_size as usize,
-                ),
-                topology_ok: !gir.strokes.is_empty(),
+                topology_count_ok: topo_count_ok,
+                internal_white_ratio: white_ratio,
+                topology_ok: topo_ok,
             };
             gir.quality.confidence = (1.0 / (1.0 + energy.total)).clamp(0.1, 0.95);
             gir.provenance.warm_start_loss = init_total;

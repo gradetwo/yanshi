@@ -419,7 +419,7 @@ pub fn fit_calligraphy_plate_with_manifest(
                     let backup_strokes = fc.strokes.clone();
                     let backup_ink = fc.final_work_ink.clone();
                     let backup_m = fc.final_metrics;
-                    let _out = crate::callig_fit_refine::refine_glyph_roi(
+                    let out = crate::callig_fit_refine::refine_glyph_roi(
                         &mut fc,
                         &unit_mat,
                         work_size,
@@ -428,7 +428,10 @@ pub fn fit_calligraphy_plate_with_manifest(
                         None,
                         hi_steps,
                     );
-                    if fc.final_metrics.total_loss > backup_m.total_loss + 1e-4 {
+                    if out.improved
+                        && (fc.final_metrics.total_loss > backup_m.total_loss + 0.006
+                            || fc.final_metrics.soft_iou + 0.005 < backup_m.soft_iou)
+                    {
                         fc.strokes = backup_strokes;
                         fc.final_work_ink = backup_ink;
                         fc.final_metrics = backup_m;
@@ -1574,12 +1577,9 @@ fn fit_calligraphy_plate_with_plate(
         let (_counter_mask_guard, guard_holes) =
             compute_internal_white_counter_mask(&wc.target_ink, ws);
         if guard_holes > 0 && !cur_strokes.is_empty() {
-            let src_span = wc
-                .crop
-                .w
-                .max(wc.crop.h)
-                .max(wc.source_to_work.crop_w.max(wc.source_to_work.crop_h) as u32)
-                as f32;
+            let cw = wc.crop.w.max(wc.source_to_work.crop_w as u32);
+            let ch = wc.crop.h.max(wc.source_to_work.crop_h as u32);
+            let src_span = cw.min(ch).max(1) as f32;
             let max_full_src = (src_span * 0.139).clamp(8.0, 26.0);
             let max_half_work = (max_full_src * 0.5 * wc.source_to_work.scale).max(1.2);
             let mut width_clamped = false;

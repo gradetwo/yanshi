@@ -1513,14 +1513,14 @@ pub fn refine_glyph_roi(
     } else {
         fc.final_work_ink = final_full_ink;
         fc.iterations += eval_count;
-        fc.final_metrics = FitLossMetrics {
-            total_loss: after_metrics.total_loss,
-            l1_fine: after_metrics.l1_fine,
-            l1_coarse: after_metrics.l1_coarse,
-            soft_iou: after_metrics.soft_iou,
-            halo_diff: after_metrics.halo_diff,
-            smooth_reg: fc.final_metrics.smooth_reg,
-        };
+        // 严格保持 fc.final_metrics 与 evaluate_fit_loss 同口径，避免 256px+ 金字塔 refine_hi 因口径跳变误回滚
+        fc.final_metrics = crate::callig_fit::evaluate_fit_loss(
+            &fc.final_work_ink,
+            &fc.target_work_ink,
+            fc.target_stats,
+            ws,
+            fc.final_metrics.smooth_reg,
+        );
     }
 
     // 消除未使用的 best_ink 警告
@@ -2219,10 +2219,90 @@ mod tests {
         let decoded = decode_fit_state_bytes(&compressed).unwrap();
         assert_eq!(decoded.image_path, "test.png");
         assert_eq!(decoded.glyphs[0].glyph_id, "yanti/w0/永/0");
+        assert_eq!(decoded.glyphs[0].expected_strokes, 5);
 
         let mut bad_ver = state;
         bad_ver.state_version = 999;
         let bad_bytes = encode_fit_state_bytes(&bad_ver).unwrap();
         assert!(decode_fit_state_bytes(&bad_bytes).is_err());
+    }
+
+    #[test]
+    fn refine_glyph_roi_keeps_fit_loss_scale_parity() {
+        let ws = 64usize;
+        let mut target = vec![0.0f32; ws * ws];
+        for y in 28..36 {
+            for x in 10..54 {
+                target[y * ws + x] = 0.92;
+            }
+        }
+        let target_stats = crate::callig_fit::compute_ink_image_stats(&target, ws);
+        // 故意偏置一条横画 4px，让 refine_glyph_roi 通过局部平移获得改善
+        let mut strokes = vec![sample_stroke(0, 10.0, 27.0, 54.0, 27.0)];
+        strokes[0].brush_size_px = 7.5;
+        let mat = FittedMaterialParams {
+            size_scale: 1.0,
+            ..FittedMaterialParams::default()
+        };
+        let init_ink = render_strokes_to_ink_map(&strokes, &mat, ws as u32, 3);
+        let init_m =
+            crate::callig_fit::evaluate_fit_loss(&init_ink, &target, target_stats, ws, 0.0);
+        let crop = CharCropBox {
+            x: 0,
+            y: 0,
+            w: ws as u32,
+            h: ws as u32,
+            col: 0,
+            row: 0,
+        };
+        let mut fc = FittedCharResult {
+            ch: "一".into(),
+            topology_source: "prior".into(),
+            expected_strokes: 1,
+            crop_box: crop,
+            source_to_work: SourceToWorkAffine::from_crop(crop, ws as u32),
+            target_stats,
+            warm_start_metrics: init_m,
+            post_material_metrics: init_m,
+            final_metrics: init_m,
+            iterations: 1,
+            strokes,
+            target_work_ink: target.clone(),
+            warm_work_ink: Vec::new(),
+            final_work_ink: init_ink,
+        };
+        let out = refine_glyph_roi(
+            &mut fc,
+            &mat,
+            ws as u32,
+            3,
+            &AgentConstraints::default(),
+            None,
+            12,
+        );
+        assert!(
+            out.improved,
+            "offset stroke should improve under refine_glyph_roi"
+        );
+        let recomputed = crate::callig_fit::evaluate_fit_loss(
+            &fc.final_work_ink,
+            &target,
+            target_stats,
+            ws,
+            0.0,
+        );
+        assert!(
+            (fc.final_metrics.total_loss - recomputed.total_loss).abs() < 1e-5,
+            "fc.final_metrics.total_loss ({:.5}) must match evaluate_fit_loss ({:.5}), not QualityMetricsIr ({:.5})",
+            fc.final_metrics.total_loss,
+            recomputed.total_loss,
+            out.after_metrics.total_loss
+        );
+        assert!(
+            fc.final_metrics.total_loss < init_m.total_loss,
+            "improved refine should lower evaluate_fit_loss: init={:.4}, after={:.4}",
+            init_m.total_loss,
+            fc.final_metrics.total_loss
+        );
     }
 }

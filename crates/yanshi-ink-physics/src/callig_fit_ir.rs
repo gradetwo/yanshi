@@ -1943,13 +1943,39 @@ pub fn export_glyph_ir_and_residual(
         });
     }
 
-    let (ext_metrics, hotspots, stroke_errors) = compute_extended_metrics(
-        &fc.target_work_ink,
-        &fc.final_work_ink,
-        &fc.strokes,
-        work_size as usize,
-        work_to_em_s,
-    );
+    let (ext_metrics, hotspots, stroke_errors) = if fc.topology_source == "style_fit_prior" {
+        let has_degenerate = fc.strokes.iter().any(|st| st.points.len() < 2);
+        let m = QualityMetricsIr {
+            total_loss: fc.final_metrics.total_loss,
+            l1_fine: 0.0,
+            l1_coarse: 0.0,
+            soft_iou: 0.0,
+            soft_dice: 0.0,
+            halo_diff: 0.0,
+            feibai_diff: 0.0,
+            edge_chamfer_em: 0.0,
+            skeleton_dist_em: 0.0,
+            width_rel_err: 0.0,
+            endpoint_err_em: 0.0,
+            expected_strokes: fc.expected_strokes,
+            actual_strokes: fc.strokes.len(),
+            topology_count_ok: true,
+            internal_white_ratio: crate::callig_fit::compute_internal_white_ratio(
+                &fc.final_work_ink,
+                work_size as usize,
+            ),
+            topology_ok: !fc.strokes.is_empty() && !has_degenerate,
+        };
+        (m, Vec::new(), Vec::new())
+    } else {
+        compute_extended_metrics(
+            &fc.target_work_ink,
+            &fc.final_work_ink,
+            &fc.strokes,
+            work_size as usize,
+            work_to_em_s,
+        )
+    };
     // 笔画数拓扑一致性：楷/隶/篆/魏碑要求与骨架先验严格相等；行草允许少量合法连笔/合笔。
     let sc_norm = script.trim().to_ascii_lowercase();
     let strict_count = matches!(
