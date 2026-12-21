@@ -152,6 +152,9 @@ pub struct DeltaReport {
     pub round_before: u32,
     pub round_after: u32,
     pub glyphs: Vec<GlyphDeltaEntry>,
+    /// 本轮实际被精修（并写出证据）的 glyph_id 列表，便于下游按 id 校验证据完整性。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence_glyph_ids: Vec<String>,
 }
 
 /// 局部 ROI 重优化输出摘要。

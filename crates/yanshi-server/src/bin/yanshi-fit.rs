@@ -26,7 +26,7 @@ use yanshi_ink_physics::callig_fit::{
 use yanshi_ink_physics::callig_fit_ir::{
     export_glyph_ir_and_residual, export_plate_ir, sha256_hex, validate_plate_ir, AgentConstraints,
     CropManifest, FitTimingStats, IrExportMeta, MaterialIr, PlateIr, PlateStatsIr,
-    CALLIG_IR_VERSION,
+    ResidualReport, CALLIG_IR_VERSION,
 };
 use yanshi_ink_physics::callig_fit_refine::{
     crop_zoom_rgba, decode_fit_state_bytes, encode_fit_state_bytes, refine_glyph_roi,
@@ -36,7 +36,9 @@ use yanshi_ink_physics::callig_fit_refine::{
 use yanshi_ink_physics::callig_fit_style::{
     aggregate_plates_to_style_pack, style_fit, StyleFitRequest, StylePackIr,
 };
-use yanshi_ink_physics::hanzi_skeleton::{plan_calligraphy_strokes, PlanCalligraphyStrokesRequest};
+use yanshi_ink_physics::hanzi_skeleton::{
+    normalize_script_name, plan_calligraphy_strokes, PlanCalligraphyStrokesRequest,
+};
 use yanshi_ink_physics::tile_field::PixelRect;
 use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
 use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
@@ -82,6 +84,10 @@ struct FitPlateRequestFile {
     evidence_level: Option<String>,
     #[serde(default)]
     constraints: Option<String>,
+    #[serde(default)]
+    weight_map: Option<String>,
+    #[serde(default)]
+    weight_map_path: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -169,7 +175,8 @@ fn print_usage() {
            yanshi-fit fit-plate  --image <img|png> --text <释文> --out-dir <dir> [选项]\n\
            yanshi-fit fit-plate  --request <req.json> --out-dir <dir> [选项]\n\
            yanshi-fit fit-single --image <img|png> --text <单字> --out-dir <dir> [选项]\n\
-           yanshi-fit refine     --state <fit_state.bin> --constraints <agent_constraints.json> --out-dir <dir>\n\
+           yanshi-fit refine     --state <fit_state.bin> --constraints <agent_constraints.json> --out-dir <dir>\
+           yanshi-fit refine     --state <fit_state.bin> --request <agent_constraints.json> --out-dir <dir>\n\
            yanshi-fit style-fit  --request <style_req.json> --out-dir <dir>\n\
            yanshi-fit harvest    --input <ir1.json> [--input <ir2.json> ...] --out <style_pack.json> [--style-id <id>]\n\
            yanshi-fit batch      --manifest <jobs.jsonl> --out-root <dir> [--jobs N] [--resume]\n\
@@ -179,7 +186,9 @@ fn print_usage() {
            --layout <vertical_rtl|horizontal_ltr|horizontal_rtl|single_char>\n\
            --master <name>  --work-id <id>  --plate-id <id>  --provenance-grade <grade>\n\
            --work-size <64..512>  --passes <n>  --seed <u64>  --jobs <N>\n\
-           --crop-manifest <crop_manifest.json>  --evidence-level <standard|full|none>\n\
+           --crop-manifest <crop_manifest.json>  --constraints <constraints.json>  --weight-map <wm.png>\
+           --out-dir <dir>  --out-ir <ir.json>  --work-id <id>  --plate-id <id>\
+           --evidence-level <standard|full|none>\n\
            --profile <timing.json>  --validate-ir"
     );
 }
@@ -237,7 +246,24 @@ fn print_capabilities_json() {
         "version": env!("CARGO_PKG_VERSION"),
         "ir_version": CALLIG_IR_VERSION,
         "fit_state_version": FIT_STATE_VERSION,
-        "fit_state_compression": "zlib-rs",
+        "fit_state_compression": "flate2",
+        "fit_plate": true,
+        "fit_single": true,
+        "refine": true,
+        "style_fit": true,
+        "out_dir": true,
+        "weight_map": true,
+        "work_id": true,
+        "plate_id": true,
+        "options": {
+            "--out-dir": true,
+            "--out-ir": true,
+            "--work-id": true,
+            "--plate-id": true,
+            "--constraints": true,
+            "--weight-map": true,
+            "--out-residual-dir": true
+        },
         "subcommands": [
             "fit-plate", "fit-single", "refine", "style-fit",
             "harvest", "batch", "validate", "benchmark"
@@ -245,7 +271,7 @@ fn print_capabilities_json() {
         "protocols": {
             "style_fit_request": ["yanshi-native", "style-fit-request/1.0"],
             "style_fit_output_layout": ["cand_NNN/{ir.json,render.png,energy.json}", "ir.json", "glyphs/NNN/render.png"],
-            "refine_cli": ["--state+--constraints", "--request"]
+            "refine_cli": ["--state+--constraints (agent-constraints/1.0 JSON)", "--state+--request (agent-constraints/1.0 JSON)"]
         },
         "stroke_hint_actions": [
             "fix_stroke", "extend_entry", "shorten_entry", "extend_exit", "shorten_exit",
@@ -863,7 +889,7 @@ fn apply_request_file_to_cli(cli: &mut CliArgs, req: &FitPlateRequestFile) {
         }
     }
     if let Some(ref s) = req.script {
-        cli.script = s.clone();
+        cli.script = normalize_script_name(s);
     }
     if let Some(l) = req.layout.as_ref().or(req.layout_mode.as_ref()) {
         cli.layout = l.clone();
@@ -900,6 +926,9 @@ fn apply_request_file_to_cli(cli: &mut CliArgs, req: &FitPlateRequestFile) {
     }
     if cli.constraints_path.is_none() {
         cli.constraints_path = req.constraints.clone();
+    }
+    if cli.weight_map_path.is_none() {
+        cli.weight_map_path = req.weight_map.clone().or_else(|| req.weight_map_path.clone());
     }
 }
 
@@ -1263,10 +1292,19 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
     let state_bytes = fs::read(&state_path_buf)
         .map_err(|e| format!("读取 fit_state.bin 失败 {}: {e}", state_path_buf.display()))?;
     let mut state = decode_fit_state_bytes(&state_bytes)?;
+    state.script = normalize_script_name(&state.script);
 
     let raw_c =
         fs::read_to_string(cpath).map_err(|e| format!("读取 constraints 失败 {cpath}: {e}"))?;
-    let constraints: AgentConstraints = serde_json::from_str(&raw_c)
+    // 兼容两种输入：直接的 AgentConstraints JSON，或 {"constraints": {...}} / v2_request 包装。
+    let raw_value: serde_json::Value = serde_json::from_str(&raw_c)
+        .map_err(|e| format!("解析 agent_constraints.json 失败: {e}"))?;
+    let constraints_value = raw_value
+        .get("constraints")
+        .filter(|v| v.is_object())
+        .or_else(|| raw_value.get("agent_constraints").filter(|v| v.is_object()))
+        .unwrap_or(&raw_value);
+    let constraints: AgentConstraints = serde_json::from_value(constraints_value.clone())
         .map_err(|e| format!("解析 agent_constraints.json 失败: {e}"))?;
 
     let wm_file = cli
@@ -1377,6 +1415,7 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
 
     let mut delta_entries = Vec::new();
     let mut glyphs_ir = Vec::new();
+    let mut refine_residuals: Vec<(usize, ResidualReport)> = Vec::new();
     let mut sum_iou = 0.0f32;
     let mut sum_l1 = 0.0f32;
     let mut sum_loss = 0.0f32;
@@ -1467,6 +1506,7 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
                 state.work_size_px,
                 &cli.evidence_level,
             )?;
+            refine_residuals.push((idx, rr.clone()));
         }
         sum_iou += gir.quality.metrics.soft_iou;
         sum_l1 += gir.quality.metrics.l1_fine;
@@ -1525,11 +1565,31 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
         glyphs: glyphs_ir,
     };
 
+    // refine 兼容 mogu 的残差索引：始终写根级 residuals/（并尊重 --out-residual-dir）
+    let residual_out_dir = cli
+        .out_residual_dir
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| out_dir.join("residuals"));
+    fs::create_dir_all(&residual_out_dir)
+        .map_err(|e| format!("创建残差目录失败 {}: {e}", residual_out_dir.display()))?;
+    for (idx, rr) in &refine_residuals {
+        let p = residual_out_dir.join(format!("glyph_{idx:03}_residual.json"));
+        let j = serde_json::to_string_pretty(rr)
+            .map_err(|e| format!("序列化残差失败: {e}"))?;
+        atomic_write_bytes(&p, j.as_bytes())?;
+    }
+
+    let evidence_glyph_ids: Vec<String> = delta_entries
+        .iter()
+        .map(|e| e.glyph_id.clone())
+        .collect();
     let delta = DeltaReport {
         plate_id: state.plate_id.clone(),
         round_before,
         round_after,
         glyphs: delta_entries,
+        evidence_glyph_ids,
     };
 
     validate_plate_ir(&plate_ir)
@@ -1597,7 +1657,7 @@ fn run_style_fit(cli: &CliArgs) -> Result<(), String> {
             req.style_pack = Some(sp);
         }
     }
-    if req.text.trim().is_empty() {
+    if req.resolved_text().trim().is_empty() {
         return Err("style-fit 必须指定 --text 或在 --request JSON 中提供 text/char".into());
     }
 
@@ -1928,8 +1988,8 @@ fn run_batch(cli: &CliArgs) -> Result<(), String> {
             constraints_path: None,
             weight_map_path: None,
             max_local_steps: cli.max_local_steps,
-            out_residual_dir: None,
-            out_compare: None,
+            out_residual_dir: Some(job_out.join("residuals").to_string_lossy().into_owned()),
+            out_compare: Some(job_out.join("compare.json").to_string_lossy().into_owned()),
             profile_path: None,
             style_pack_path: None,
             num_candidates: cli.num_candidates,
@@ -2004,6 +2064,8 @@ fn run_batch(cli: &CliArgs) -> Result<(), String> {
         }
         summaries.push(r);
     }
+    // Deterministic summary order regardless of worker completion order.
+    summaries.sort_by(|a, b| a.job_id.cmp(&b.job_id));
 
     let summary_json = serde_json::json!({
         "total": total,
@@ -2397,6 +2459,8 @@ fn run_benchmark(cli: &CliArgs) -> Result<(), String> {
 
 fn main() {
     let mut cli = parse_args();
+    // 统一书体名（kai/running/cursive/clerical/seal -> kaishu/xingshu/caoshu/lishu/zhuanshu）
+    cli.script = normalize_script_name(&cli.script);
 
     // 全局并行度配置（若用户指定 --jobs N，设置 RAYON_NUM_THREADS）
     if let Some(j) = cli.jobs.filter(|&n| n >= 1) {

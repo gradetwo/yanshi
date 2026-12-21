@@ -1922,6 +1922,18 @@ pub fn list_master_style_dnas() -> Vec<MasterStyleDNA> {
 }
 
 /// 笔画语义类型（自动从骨架折线几何识别）。
+/// 将外部（mogu 短码 / 历史别名）书体名归一化为 yanshi 内部使用的全名。
+pub fn normalize_script_name(script: &str) -> String {
+    match script.trim().to_ascii_lowercase().as_str() {
+        "kai" | "kaishu" | "" => "kaishu".to_string(),
+        "xing" | "xingshu" | "running" => "xingshu".to_string(),
+        "cao" | "caoshu" | "cursive" => "caoshu".to_string(),
+        "li" | "lishu" | "clerical" => "lishu".to_string(),
+        "zhuan" | "zhuanshu" | "seal" => "zhuanshu".to_string(),
+        other => other.to_string(),
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StrokeKind {
