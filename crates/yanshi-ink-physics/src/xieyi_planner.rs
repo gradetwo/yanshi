@@ -2809,6 +2809,31 @@ fn default_floor_luma_for_tone(ink_tone: &str) -> f32 {
     }
 }
 
+/// 估计原画 ROI 内实际最浓墨的纸白归一化亮度底限：
+/// 仅在入墨遮罩内取亮度相对纸白比值（纸白=1.0），取 1% 分位以滤除孤立扫描噪点，
+/// 避免淡墨/旧纸/高调设色作品被固定 0.0 的焦墨底限强行压成死黑。
+fn estimate_observed_min_luma(luma: &[f32], mask: &[u8], inv_paper: f32) -> f32 {
+    let mut samples: Vec<f32> = (0..luma.len())
+        .filter(|&i| mask.get(i).copied().unwrap_or(0) != 0)
+        .map(|i| (luma[i] * inv_paper).clamp(0.0, 1.0))
+        .collect();
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let idx = (((samples.len() - 1) as f32) * 0.01).round() as usize;
+    let (_, v, _) = samples.select_nth_unstable_by(idx, |a, b| a.total_cmp(b));
+    *v
+}
+
+/// 将固定墨阶底限（0=纯黑..1=纸白）线性映射到原画真实亮度域：
+/// 焦墨 0.0 对齐原画真实最低亮度，纸白 1.0 保持不变，中间各墨阶按相对位置等比压缩，
+/// 从而保证任何墨阶都不会渲染得比原画实际最浓墨更黑。
+fn map_floor_luma_to_painting(base_floor: f32, observed_min_luma: f32) -> f32 {
+    let min_luma = observed_min_luma.clamp(0.0, 0.95);
+    let base = base_floor.clamp(0.0, 1.0);
+    (min_luma + (1.0 - min_luma) * base).clamp(0.0, 1.0)
+}
+
 fn resolve_tone_tier_spec(tier: &str, base_thresh: f32) -> Option<ToneTierSpec> {
     match tier.trim().to_ascii_lowercase().as_str() {
         "qing" | "清" | "清墨" => Some(ToneTierSpec {
@@ -3112,6 +3137,8 @@ pub fn fit_xieyi_region_strokes(
         };
     }
 
+    let observed_min_luma = estimate_observed_min_luma(&luma, &mask, inv_paper);
+
     // 1b. 内部负形/留白窗口保护（马鼻梁白条、胸口双白窗、尾风留白、虾节透明缝）
     let (neg_mask, neg_dist, has_neg_space) = if req.protect_negative_space {
         detect_internal_negative_space(&luma, &ink, rw, rh, paper_luma, thresh)
@@ -3143,26 +3170,37 @@ pub fn fit_xieyi_region_strokes(
         let mut residual = seed_mask.to_vec();
         let mut added = 0usize;
         let mut consecutive_rejects = 0usize;
+        // 种子评分只依赖静态 ink/EDT，提前按“分数降序、索引升序”排好一次，
+        // 后续每笔仅推进游标跳过已被 residual 抹除的像素，避免每笔 O(n) 全图重扫。
+        let mut seed_candidates: Vec<(f32, u32)> = Vec::new();
+        for i in 0..n {
+            if residual[i] == 0 {
+                continue;
+            }
+            let sc = if is_thin_bone_channel {
+                (0.5 + ink[i]) * (4.0 - channel_edt[i].min(3.8)).max(0.5)
+            } else {
+                channel_edt[i] * (0.4 + 0.6 * ink[i])
+            };
+            if sc > 0.0 {
+                seed_candidates.push((sc, i as u32));
+            }
+        }
+        seed_candidates.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let mut seed_cursor = 0usize;
 
         for _attempt in 0..(channel_budget * 3) {
             if added >= channel_budget {
                 break;
             }
             let mut best_idx = None;
-            let mut best_score = 0.0f32;
-            for i in 0..n {
-                if residual[i] == 0 {
-                    continue;
+            while seed_cursor < seed_candidates.len() {
+                let idx = seed_candidates[seed_cursor].1 as usize;
+                if residual[idx] != 0 {
+                    best_idx = Some(idx);
+                    break;
                 }
-                let sc = if is_thin_bone_channel {
-                    (0.5 + ink[i]) * (4.0 - channel_edt[i].min(3.8)).max(0.5)
-                } else {
-                    channel_edt[i] * (0.4 + 0.6 * ink[i])
-                };
-                if sc > best_score {
-                    best_score = sc;
-                    best_idx = Some(i);
-                }
+                seed_cursor += 1;
             }
             let Some(seed_idx) = best_idx else {
                 break;
@@ -3526,22 +3564,67 @@ pub fn fit_xieyi_region_strokes(
                 } else {
                     (ts.default_opacity * 0.58 + mean_ink * 0.42).clamp(0.68, 0.98)
                 };
-                (ts.name, op, ts.hex_color, ts.is_wash, ts.ink_floor_luma)
+                (
+                    ts.name,
+                    op,
+                    ts.hex_color,
+                    ts.is_wash,
+                    map_floor_luma_to_painting(ts.ink_floor_luma, observed_min_luma),
+                )
             } else if mean_ink >= 0.78 {
-                ("jiao", mean_ink.clamp(0.84, 0.98), "#100F0E", false, 0.0)
+                (
+                    "jiao",
+                    mean_ink.clamp(0.84, 0.98),
+                    "#100F0E",
+                    false,
+                    map_floor_luma_to_painting(
+                        default_floor_luma_for_tone("jiao"),
+                        observed_min_luma,
+                    ),
+                )
             } else if mean_ink >= 0.58 {
-                ("nong", mean_ink.clamp(0.68, 0.92), "#1F1D1B", false, 0.14)
+                (
+                    "nong",
+                    mean_ink.clamp(0.68, 0.92),
+                    "#1F1D1B",
+                    false,
+                    map_floor_luma_to_painting(
+                        default_floor_luma_for_tone("nong"),
+                        observed_min_luma,
+                    ),
+                )
             } else if mean_ink >= 0.36 {
-                ("zhong", mean_ink.clamp(0.40, 0.60), "#3F3D39", true, 0.34)
+                (
+                    "zhong",
+                    mean_ink.clamp(0.40, 0.60),
+                    "#3F3D39",
+                    true,
+                    map_floor_luma_to_painting(
+                        default_floor_luma_for_tone("zhong"),
+                        observed_min_luma,
+                    ),
+                )
             } else if mean_ink >= 0.20 {
-                ("dan", mean_ink.clamp(0.24, 0.40), "#6A6762", true, 0.54)
+                (
+                    "dan",
+                    mean_ink.clamp(0.24, 0.40),
+                    "#6A6762",
+                    true,
+                    map_floor_luma_to_painting(
+                        default_floor_luma_for_tone("dan"),
+                        observed_min_luma,
+                    ),
+                )
             } else {
                 (
                     "qing",
                     mean_ink.clamp(0.16, 0.30),
                     "#8E8B86",
                     true,
-                    default_floor_luma_for_tone("qing"),
+                    map_floor_luma_to_painting(
+                        default_floor_luma_for_tone("qing"),
+                        observed_min_luma,
+                    ),
                 )
             };
 
@@ -3983,13 +4066,14 @@ pub fn fit_xieyi_region_strokes(
         } else {
             chamfer_edt_roi(&body_mask, rw, rh)
         };
+        let single_tier_spec = active_tiers.first().map(|(spec, _)| *spec);
         extract_channel(
             &body_mask,
             &body_mask,
             &body_edt,
             body_budget,
             min_len,
-            None,
+            single_tier_spec,
             false,
             false,
             &mut global_residual,

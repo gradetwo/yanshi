@@ -13950,18 +13950,21 @@ fn regression_fit_xieyi_anti_bloat_tonal_hierarchy_and_whisper_pass() {
         .filter(|s| s.ink_tone == "zhong")
         .filter_map(|s| s.params["ink_floor_luma"].as_f64())
         .collect();
-    let nong_or_jiao_floors: Vec<f64> = res40
+    let nong_floors: Vec<f64> = res40
         .strokes
         .iter()
-        .filter(|s| s.ink_tone == "nong" || s.ink_tone == "jiao")
+        .filter(|s| s.ink_tone == "nong")
+        .filter_map(|s| s.params["ink_floor_luma"].as_f64())
+        .collect();
+    let jiao_floors: Vec<f64> = res40
+        .strokes
+        .iter()
+        .filter(|s| s.ink_tone == "jiao")
         .filter_map(|s| s.params["ink_floor_luma"].as_f64())
         .collect();
     assert!(!dan_floors.is_empty(), "expected dan wash strokes");
     assert!(!zhong_floors.is_empty(), "expected zhong mid-plane strokes");
-    assert!(
-        !nong_or_jiao_floors.is_empty(),
-        "expected nong/jiao core strokes"
-    );
+    assert!(!nong_floors.is_empty(), "expected nong core strokes");
     assert!(
         dan_floors.iter().all(|&f| f >= 0.48),
         "dan ink_floor_luma must stay luminous (>=0.48), got {dan_floors:?}"
@@ -13970,9 +13973,15 @@ fn regression_fit_xieyi_anti_bloat_tonal_hierarchy_and_whisper_pass() {
         zhong_floors.iter().all(|&f| (0.28..=0.40).contains(&f)),
         "zhong ink_floor_luma must sit in mid range (0.28..=0.40), got {zhong_floors:?}"
     );
+    // 墨阶下限按原画真实最低亮度（合成图最浓墨归一化亮度≈0.07）映射，
+    // 不再使用固定 0.14/0.0 硬编码：nong≈0.20，jiao≈0.07。
     assert!(
-        nong_or_jiao_floors.iter().all(|&f| f <= 0.16),
-        "nong/jiao core ink_floor_luma must stay dark (<=0.16), got {nong_or_jiao_floors:?}"
+        nong_floors.iter().all(|&f| (0.17..=0.24).contains(&f)),
+        "nong ink_floor_luma must be mapped into real painting tone range, got {nong_floors:?}"
+    );
+    assert!(
+        jiao_floors.iter().all(|&f| (0.05..=0.11).contains(&f)),
+        "jiao ink_floor_luma must align with observed darkest ink luma, got {jiao_floors:?}"
     );
 
     // P1-2: 验证右上角极淡飞白扫墨被独立 qing 通道捕获，且未降低主 ink_threshold
@@ -14067,5 +14076,55 @@ fn regression_fit_xieyi_anti_bloat_tonal_hierarchy_and_whisper_pass() {
     assert!(
         spill_16 < 0.015 && spill_40 < 0.015 && spill_65 < 0.015,
         "outer bloat spill onto blank paper must stay <1.5%: s16={spill_16:.4}, s40={spill_40:.4}, s65={spill_65:.4}"
+    );
+}
+
+#[test]
+fn regression_xieyi_floor_luma_maps_to_real_painting_min_and_respects_single_tier() {
+    use crate::xieyi_planner::{fit_xieyi_region_strokes, FitXieyiRegionRequest};
+    let (w, h) = (160usize, 120usize);
+    let mut rgba = vec![255u8; w * h * 4];
+    for px in rgba.chunks_exact_mut(4) {
+        px[0] = 235;
+        px[1] = 232;
+        px[2] = 226;
+        px[3] = 255;
+    }
+    // 浅墨横带：纸白 90 分位≈0.92，最浓墨归一化亮度≈0.78（ink≈0.22，落入 qing 墨阶）
+    for y in 45..75usize {
+        for x in 25..135usize {
+            let i = (y * w + x) * 4;
+            rgba[i] = 183;
+            rgba[i + 1] = 181;
+            rgba[i + 2] = 177;
+        }
+    }
+    let req = FitXieyiRegionRequest {
+        roi_bbox: [0, 0, w as u32, h as u32],
+        stroke_budget: 6,
+        preserve_corners: false,
+        min_stroke_length_px: 8.0,
+        ink_threshold: 0.12,
+        tone_tiers: vec!["qing".to_string()],
+        ..Default::default()
+    };
+    let res = fit_xieyi_region_strokes(&rgba, w as u32, h as u32, &req);
+    let qing_strokes: Vec<_> = res
+        .strokes
+        .iter()
+        .filter(|s| s.ink_tone == "qing")
+        .collect();
+    assert!(
+        !qing_strokes.is_empty(),
+        "explicit single tone_tier=qing must be honored instead of auto-classifying into dan"
+    );
+    let floors: Vec<f64> = qing_strokes
+        .iter()
+        .filter_map(|s| s.params["ink_floor_luma"].as_f64())
+        .collect();
+    // 原画真实最低亮度归一化≈0.78；qing 基准下限 0.72 映射后≈0.94（旧硬编码 0.72 会偏黑）。
+    assert!(
+        floors.iter().all(|&f| (0.88..=0.97).contains(&f)),
+        "qing ink_floor_luma must map to observed painting floor ~0.94, got {floors:?}"
     );
 }
