@@ -2489,12 +2489,25 @@ fn step_single_tile(
                                     } else {
                                         1.0
                                     };
+                                // 解耦外缘雾散与笔肚内部颗粒：仅在双侧均处湿肚内部时按生宣粗糙度抑制内部平滑，外缘保持满额羽化
+                                let interior_grain_protect = if pomo_core_protect
+                                    && spec.roughness_amp > 0.35
+                                    && wi > 0.20
+                                    && wj > 0.20
+                                    && mi > 0.10
+                                    && mj > 0.10
+                                {
+                                    (1.0 - 0.56 * spec.roughness_amp).clamp(0.32, 1.0)
+                                } else {
+                                    1.0
+                                };
                                 let fick = (dc
                                     * wi.min(wj)
                                     * gamma_i
                                     * vein
                                     * core_damp
                                     * dense_core_damp
+                                    * interior_grain_protect
                                     * b_trans
                                     * w_norm
                                     * fick_gain)
@@ -2548,11 +2561,23 @@ fn step_single_tile(
                                     };
                                 let harmonic_w = (wi * wj) / (wi + wj + 1e-5);
                                 let max_no_overshoot = dc * harmonic_w * w_norm * 1.65;
+                                let interior_grain_protect = if pomo_core_protect
+                                    && spec.roughness_amp > 0.35
+                                    && wi > 0.20
+                                    && wj > 0.20
+                                    && mi > 0.10
+                                    && mj > 0.10
+                                {
+                                    (1.0 - 0.56 * spec.roughness_amp).clamp(0.32, 1.0)
+                                } else {
+                                    1.0
+                                };
                                 let fick = (dc
                                     * wi.min(wj)
                                     * gamma_j
                                     * vein
                                     * core_damp
+                                    * interior_grain_protect
                                     * b_trans
                                     * w_norm
                                     * fick_gain
@@ -2653,7 +2678,12 @@ fn step_single_tile(
                     ((0.28 + eff_gran_fix * 5.8 * valley_depth * valley_depth) * settle_mul)
                         .clamp(0.22, 6.8)
                 } else {
-                    (1.0 + eff_gran_fix * 2.2 * valley_depth) * settle_mul
+                    let xuan_valley_extra = if pomo_core_protect && spec.roughness_amp > 0.40 {
+                        0.22 * spec.roughness_amp
+                    } else {
+                        0.0
+                    };
+                    (1.0 + (eff_gran_fix + xuan_valley_extra) * 2.2 * valley_depth) * settle_mul
                 };
                 let eff_pomo_rim_damp = if wg > 0.5 { pomo_rim_damp_val } else { 1.0 };
                 let indep_rim = if backrun_rim_s > 0.01 && (1..=6).contains(&dry_nb_count) {

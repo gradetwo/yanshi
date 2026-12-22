@@ -5443,13 +5443,20 @@ pub fn fit_delta_strokes(
                     }
                 }
                 let diag = ((c_max_x - c_min_x) as f32).hypot((c_max_y - c_min_y) as f32);
+                let mean_delta = mass_sum / pixels.len().max(1) as f32;
                 let is_elongated_thin = pixels.len() >= 10
                     && diag >= min_len * 0.72
                     && (pixels.len() as f32 / diag.max(1.0)) <= 6.5;
                 if (pixels.len() >= 14 || is_elongated_thin) && mass_sum > 0.0 {
-                    // 给细长新增笔画（虾须/步足/叶脉）适度长度加权，避免被大面积块面残余挤压
-                    let rank_score = if is_elongated_thin {
-                        mass_sum + diag * 0.35
+                    // 对比度显著性排序：高对比细长笔画（前步足/虾须/叶脉）优先于大面积低对比配准漂移残影
+                    let rank_score = if is_elongated_thin && diag >= 20.0 && mean_delta >= d_thresh * 1.25 {
+                        mass_sum * 3.5 + diag * mean_delta * 6.5
+                    } else if is_elongated_thin {
+                        mass_sum * 1.8 + diag * 0.85
+                    } else if mean_delta < d_thresh * 1.65 {
+                        // 轻微配准残差/光照浮灰（低 mean_delta 大块面）降权，防止抢占预算
+                        let haze_ratio = (mean_delta / (d_thresh * 1.65).max(1e-4)).clamp(0.18, 1.0);
+                        mass_sum * haze_ratio * haze_ratio
                     } else {
                         mass_sum
                     };
@@ -5699,20 +5706,61 @@ pub fn fit_delta_strokes(
         let peak_ink = ink_curve.iter().copied().fold(0.0f32, f32::max);
         let mean_ink = ink_curve.iter().sum::<f32>() / ink_curve.len().max(1) as f32;
         let tail_fade = (ink_curve[0] - ink_curve[curve_n - 1]).clamp(0.0, 1.0);
+        // 直接取 target_image 中心脊线中段（15%..85%）的 75% 分位真实墨浓度作为核心浓淡判据，
+        // 避免首尾淡晕或上一帧淡墨叠加拉低 opacity / ink_tone 导致重墨虾腹回放发灰
+        let mut core_ink_samples: Vec<f32> = ink_curve
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| {
+                let u = i as f32 / (curve_n.saturating_sub(1).max(1)) as f32;
+                (0.12..=0.88).contains(&u) || curve_n <= 4
+            })
+            .map(|(_, &v)| v)
+            .collect();
+        core_ink_samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let core_ink = if !core_ink_samples.is_empty() {
+            core_ink_samples[(core_ink_samples.len() * 75) / 100].max(mean_ink)
+        } else {
+            peak_ink
+        };
+        // 归一化纵向墨浓度曲线（峰值为 1.0），防止 ink_tone × opacity × ink_curve 三重乘法把实黑压成浅灰
+        let inv_peak_ink = if peak_ink > 0.12 { 1.0 / peak_ink } else { 1.0 };
+        let norm_ink_curve: Vec<f32> = ink_curve
+            .iter()
+            .map(|&v| r3((v * inv_peak_ink).clamp(0.08, 1.0)))
+            .collect();
 
-        // 采样真实主色 RGB（从剥离包络内最浓前 30% 像素采样）
+        // 优先从 target_image 中心脊线像素采样真实主色 RGB（再回退到剥离包络最浓像素），避免边缘混入纸白发灰
         let mut r_sum = 0.0f64;
         let mut g_sum = 0.0f64;
         let mut b_sum = 0.0f64;
         let mut col_cnt = 0usize;
-        let dark_cut = (peak_ink * 0.65).max(d_thresh);
+        let ridge_cut = (core_ink * 0.72).max(d_thresh);
+        for i in 0..curve_n {
+            let u = i as f32 / (curve_n - 1) as f32;
+            let (cx, cy, _, _, _) = sample_ridge_u(u);
+            let rx = (bx0 as f32 + cx).round().clamp(0.0, (rw - 1) as f32) as usize;
+            let ry = (by0 as f32 + cy).round().clamp(0.0, (rh - 1) as f32) as usize;
+            let ridx = ry * rw + rx;
+            if tgt_roi[ridx] >= ridge_cut {
+                let (tx, ty) = tf.map((rx0 + rx) as f32, (ry0 + ry) as f32);
+                let ix = (tx.round() as i32).clamp(0, w as i32 - 1) as usize;
+                let iy = (ty.round() as i32).clamp(0, h as i32 - 1) as usize;
+                let o = (iy * w + ix) * 4;
+                r_sum += f64::from(target_rgba[o]);
+                g_sum += f64::from(target_rgba[o + 1]);
+                b_sum += f64::from(target_rgba[o + 2]);
+                col_cnt += 1;
+            }
+        }
+        let dark_cut = (peak_ink * 0.72).max(d_thresh);
         let mut dry_white_px = 0usize;
         let mut footprint_px = 0usize;
         for &(lx, ly) in &best_pixels {
             let ridx = ly * rw + lx;
             let d = tgt_roi[ridx];
             footprint_px += 1;
-            if d >= dark_cut {
+            if col_cnt < 4 && d >= dark_cut {
                 let (tx, ty) = tf.map((rx0 + lx) as f32, (ry0 + ly) as f32);
                 let ix = (tx.round() as i32).clamp(0, w as i32 - 1) as usize;
                 let iy = (ty.round() as i32).clamp(0, h as i32 - 1) as usize;
@@ -5725,9 +5773,9 @@ pub fn fit_delta_strokes(
                 dry_white_px += 1;
             }
         }
-        let avg_r = if col_cnt > 0 { (r_sum / col_cnt as f64).round() as u8 } else { 24 };
-        let avg_g = if col_cnt > 0 { (g_sum / col_cnt as f64).round() as u8 } else { 23 };
-        let avg_b = if col_cnt > 0 { (b_sum / col_cnt as f64).round() as u8 } else { 22 };
+        let avg_r = if col_cnt > 0 { (r_sum / col_cnt as f64).round() as u8 } else { 20 };
+        let avg_g = if col_cnt > 0 { (g_sum / col_cnt as f64).round() as u8 } else { 19 };
+        let avg_b = if col_cnt > 0 { (b_sum / col_cnt as f64).round() as u8 } else { 18 };
         let color_hex = format!("#{avg_r:02X}{avg_g:02X}{avg_b:02X}");
         let max_ch = avg_r.max(avg_g).max(avg_b);
         let min_ch = avg_r.min(avg_g).min(avg_b);
@@ -5760,20 +5808,29 @@ pub fn fit_delta_strokes(
 
         let (brush, ink_tone, blend_mode, water_load, edge_soft, paper_bite, ink_floor_luma) =
             if p80_w <= 10.0 {
-                ("maobi-langhao", "nong", "ink_multiply", 0.30, 0.08, 0.20, 0.0)
+                let tone = if core_ink >= 0.70 { "jiao" } else { "nong" };
+                ("maobi-langhao", tone, "ink_multiply", 0.30, 0.08, 0.20, 0.0)
             } else if dry_brush >= 0.24 {
                 ("maobi-kubi", "nong", "ink_multiply", 0.18, 0.10, 0.36, 0.0)
-            } else if mean_ink < 0.42 && p80_w >= 20.0 {
+            } else if core_ink >= 0.70 {
+                let b = if p80_w >= 24.0 { "maobi-jianhao" } else { "maobi-langhao" };
+                (b, "jiao", "ink_multiply", 0.34, 0.22, 0.20, 0.0)
+            } else if core_ink >= 0.52 {
+                let b = if p80_w >= 24.0 { "maobi-jianhao" } else { "maobi-langhao" };
+                (b, "nong", "ink_multiply", 0.40, 0.28, 0.20, 0.0)
+            } else if core_ink < 0.34 && p80_w >= 20.0 {
                 ("maobi-yanghao-wash", "dan", "ink_wet_merge", 0.72, 0.65, 0.24, 0.16)
-            } else if mean_ink < 0.65 && p80_w >= 26.0 {
-                ("maobi-yanghao-wash", "zhong", "ink_wet_merge", 0.58, 0.45, 0.20, 0.06)
-            } else if p80_w >= 24.0 {
-                ("maobi-jianhao", "jiao", "ink_multiply", 0.36, 0.25, 0.20, 0.0)
             } else {
-                ("maobi-langhao", "jiao", "ink_multiply", 0.32, 0.15, 0.18, 0.0)
+                ("maobi-yanghao-wash", "zhong", "ink_wet_merge", 0.56, 0.42, 0.20, 0.04)
             };
 
-        let opacity = (peak_ink * 0.62 + mean_ink * 0.38).clamp(0.16, 0.96);
+        let opacity = if core_ink >= 0.72 {
+            (0.90 + (core_ink - 0.72) * 0.35).clamp(0.90, 0.98)
+        } else if core_ink >= 0.54 {
+            (0.80 + (core_ink - 0.54) * 0.55).clamp(0.80, 0.92)
+        } else {
+            (peak_ink * 0.55 + core_ink * 0.45).clamp(0.22, 0.84)
+        };
         let entry_style = if entry_taper_ratio <= 0.32 {
             "lu_feng"
         } else if entry_taper_ratio >= 0.75 {
@@ -5837,7 +5894,7 @@ pub fn fit_delta_strokes(
             "lift_fade_length": r2(lift_fade_length),
             "exit_feather_spread": r2(exit_feather_spread),
             "pigment_type": inferred_pigment,
-            "ink_curve": ink_curve,
+            "ink_curve": norm_ink_curve,
             "dry_brush": r2(dry_brush),
             "splay_boost": r2(splay_boost),
             "edge_soft": r2(edge_soft),

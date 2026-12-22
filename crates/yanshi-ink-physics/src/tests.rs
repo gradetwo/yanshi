@@ -15318,4 +15318,151 @@ fn regression_26ed34f_p0_p1_wide_blob_similarity_reg_edge_suppress_and_soft_bell
             "P0-1: params must never contain is_chromatic"
         );
     }
+
+    // P1-2b (08->09 真实场景): 4 根极细前步足 + 3 块大面积低对比配准浮灰（42x42px, delta≈0.13）同屏抢占 budget=5 时，4 根细足必须优先全部召回
+    let mut target_legs_haze = target_legs.clone();
+    for &(hx, hy) in &[(20usize, 18usize), (255usize, 150usize), (250usize, 18usize)] {
+        for y in hy..(hy + 42).min(lh) {
+            for x in hx..(hx + 42).min(lw) {
+                let o = (y * lw + x) * 4;
+                target_legs_haze[o] = 212;
+                target_legs_haze[o + 1] = 208;
+                target_legs_haze[o + 2] = 200;
+            }
+        }
+    }
+    let res_legs_haze = fit_delta_strokes(
+        &prev_legs,
+        &target_legs_haze,
+        lw as u32,
+        lh as u32,
+        &FitDeltaStrokesRequest {
+            stroke_budget: 5,
+            max_shift_px: 16,
+            delta_threshold: 0.10,
+            min_stroke_length_px: 8.0,
+            ..Default::default()
+        },
+    );
+    let thin_recalled = res_legs_haze.strokes.iter().filter(|s| s.size_px <= 6.5).count();
+    println!(
+        "[P1-2b legs+haze budget=5] total={} thin_recalled={} sizes={:?}",
+        res_legs_haze.strokes.len(),
+        thin_recalled,
+        res_legs_haze.strokes.iter().map(|s| s.size_px).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        thin_recalled, 4,
+        "P1-2b: all 4 crisp thin shrimp legs must beat broad faint drift haze under budget=5"
+    );
+
+    // P1-1 (04->05 真实场景): 上一帧留有淡墨尾晕，本帧叠加饱和重墨虾腹（核心 RGB=[18,17,16]），必须直出实黑 jiao/nong + ink_multiply + 高 opacity，且 params.ink_curve 峰值归一为 1.0
+    let (aw, ah) = (260usize, 180usize);
+    let mut prev_abd = vec![0u8; aw * ah * 4];
+    for p in prev_abd.chunks_exact_mut(4) {
+        p[0] = 244;
+        p[1] = 240;
+        p[2] = 232;
+        p[3] = 255;
+    }
+    // 上一帧淡墨尾晕覆盖虾腹区域
+    for y in 50..135 {
+        for x in 55..210 {
+            let o = (y * aw + x) * 4;
+            prev_abd[o] = 172;
+            prev_abd[o + 1] = 168;
+            prev_abd[o + 2] = 162;
+        }
+    }
+    let mut target_abd = prev_abd.clone();
+    // 本帧新增饱满浓墨虾腹（带两端柔和渐淡，模拟真实行笔）
+    for y in 66..118 {
+        for x in 72..192 {
+            let u = (x - 72) as f32 / 120.0;
+            let val: u8 = if (0.15..=0.85).contains(&u) { 18 } else { 95 };
+            let o = (y * aw + x) * 4;
+            target_abd[o] = val;
+            target_abd[o + 1] = val.saturating_sub(1);
+            target_abd[o + 2] = val.saturating_sub(2);
+        }
+    }
+    let res_abd = fit_delta_strokes(
+        &prev_abd,
+        &target_abd,
+        aw as u32,
+        ah as u32,
+        &FitDeltaStrokesRequest {
+            stroke_budget: 2,
+            max_shift_px: 16,
+            ..Default::default()
+        },
+    );
+    assert!(!res_abd.strokes.is_empty());
+    let s_abd = &res_abd.strokes[0];
+    let norm_peak = s_abd.params["ink_curve"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_f64())
+        .fold(0.0f64, f64::max);
+    println!(
+        "[P1-1 04->05 dark abdomen] brush={} tone={} blend={} opacity={:.2} color={} norm_curve_peak={:.3}",
+        s_abd.brush, s_abd.ink_tone, s_abd.blend_mode, s_abd.opacity, s_abd.color, norm_peak
+    );
+    assert!(
+        matches!(s_abd.ink_tone.as_str(), "jiao" | "nong"),
+        "P1-1: solid dark abdomen must output jiao/nong, got {}",
+        s_abd.ink_tone
+    );
+    assert_eq!(s_abd.blend_mode, "ink_multiply");
+    assert!(s_abd.opacity >= 0.88, "P1-1: opacity too pale ({})", s_abd.opacity);
+    assert!(norm_peak >= 0.99, "P1-1: params.ink_curve must be peak-normalized to 1.0 (got {norm_peak})");
+
+    // P2-1: 高 edge_soft=0.90 + pomo_diffusion_radius_px=6.5（6步湿扩散）后，生宣笔肚内部颗粒仍保持饱满起伏
+    let mut world_pomo = InkPhysicsWorld::new(888, 220, 140);
+    world_pomo.ensure_layer("ink", XuanPaperKind::XuanRaw);
+    world_pomo.apply_stroke(&InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 48.0,
+        points: &pts,
+        fallback_tip_rgb: [28, 27, 26],
+        fallback_belly_rgb: [28, 27, 26],
+        fallback_tip_ink: 0.56,
+        fallback_belly_ink: 0.48,
+        fallback_water: 0.65,
+        edge_soft: 0.90,
+        pomo_diffusion_radius_px: 6.5,
+        paper_bite: Some(0.10),
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 6,
+        ..InkStrokeRequest::default()
+    });
+    let mut canvas_p = paper_copy.clone();
+    world_pomo.layer("ink").unwrap().composite_rect_over_base(
+        PixelRect { x0: 0, y0: 0, x1: 220, y1: 140 },
+        220,
+        140,
+        &paper_copy,
+        &mut canvas_p,
+    );
+    let mut lums_p = Vec::new();
+    for y in 62..78 {
+        for x in 70..150 {
+            let o = (y * 220 + x) * 4;
+            lums_p.push(
+                0.299 * f32::from(canvas_p[o])
+                    + 0.587 * f32::from(canvas_p[o + 1])
+                    + 0.114 * f32::from(canvas_p[o + 2]),
+            );
+        }
+    }
+    let mean_p = lums_p.iter().sum::<f32>() / lums_p.len() as f32;
+    let std_p = (lums_p.iter().map(|&v| (v - mean_p).powi(2)).sum::<f32>() / lums_p.len() as f32).sqrt();
+    println!("[P2-1 pomo_diff=6.5 edge_soft=0.90 6-step belly grain] mean={mean_p:.1} std_dev={std_p:.2}");
+    assert!(
+        std_p >= 8.0,
+        "P2-1: belly granulation must survive 6-step pomo_diffusion=6.5 + edge_soft=0.90 (std_dev={std_p:.2})"
+    );
 }
