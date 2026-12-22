@@ -1163,9 +1163,13 @@ fn run_fit_plate(cli: &CliArgs) -> Result<(), String> {
             )?;
         }
 
-        let (cw, ch, cmp_rgba) = render_fit_comparison_sheet(&res);
-        if let Some(png) = encode_png(cw, ch, &cmp_rgba) {
-            atomic_write_bytes(&out_dir.join("plate_compare.png"), &png)?;
+        // --evidence-level none 用于批处理/生产拟合，跳过整版对比图合成以节省渲染与 PNG 编码开销；
+        // 单字 residual.json 与 fit_state.bin 仍保留，跨仓 refine / 视觉抽检不受影响。
+        if cli.evidence_level != "none" {
+            let (cw, ch, cmp_rgba) = render_fit_comparison_sheet(&res);
+            if let Some(png) = encode_png(cw, ch, &cmp_rgba) {
+                atomic_write_bytes(&out_dir.join("plate_compare.png"), &png)?;
+            }
         }
         atomic_write_bytes(&out_dir.join("fit_state.bin"), &state_bytes)?;
     }

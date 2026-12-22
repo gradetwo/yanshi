@@ -758,6 +758,39 @@ pub fn stroke_kind_str(kind: StrokeKind) -> &'static str {
     }
 }
 
+/// 脚本条件的手写动作拓扑先验门禁（概率性，不是硬规则）。
+///
+/// 书写动作中高层先验是稳定的：正书笔数严格；行书允许连笔合笔，草书允许更大幅度简省。
+/// 用 `log(actual/expected)` 的脚本条件正态先验建模“相对比例”，再按视觉拟合证据
+/// `soft_iou` 调整尺度（证据弱则收紧、证据强则放宽），|z|<=1.6 视为拓扑笔数可接受。
+pub(crate) fn topology_count_ok_for_script(
+    script: &str,
+    expected: usize,
+    actual: usize,
+    soft_iou: f32,
+) -> bool {
+    if expected == 0 {
+        return true;
+    }
+    let sc = script.trim().to_ascii_lowercase();
+    let strict_count = matches!(
+        sc.as_str(),
+        "kaishu" | "lishu" | "zhuanshu" | "weibei" | "kai" | "li" | "zhuan"
+    );
+    if strict_count {
+        return actual == expected;
+    }
+    let (mode_log_ratio, prior_sigma) = match sc.as_str() {
+        "xingshu" | "xing" | "running" => (0.0f32, 0.72f32),
+        "caoshu" | "cao" | "cursive" | "kuangcao" => (-0.15f32, 0.82f32),
+        _ => (0.0f32, 0.38f32),
+    };
+    let ratio = actual.max(1) as f32 / expected.max(1) as f32;
+    let sigma_eff = prior_sigma * (0.75 + 0.50 * soft_iou.clamp(0.0, 1.0));
+    let z = (ratio.ln() - mode_log_ratio).abs() / sigma_eff.max(0.05);
+    z <= 1.6
+}
+
 pub fn parse_stroke_kind(s: &str) -> StrokeKind {
     match s {
         "heng" => StrokeKind::Heng,
@@ -1976,20 +2009,15 @@ pub fn export_glyph_ir_and_residual(
             work_to_em_s,
         )
     };
-    // 笔画数拓扑一致性：楷/隶/篆/魏碑要求与骨架先验严格相等；行草允许少量合法连笔/合笔。
+    // 笔画数拓扑一致性：正书按先验严格要求；行草以“实际/先验笔数比”的对数分布为概率先验，
+    // 联合视觉拟合证据（soft_iou）计算后验 z 分数，避免把合法的连笔/合笔或草书简省误判成硬缺陷。
     let sc_norm = script.trim().to_ascii_lowercase();
-    let strict_count = matches!(
-        sc_norm.as_str(),
-        "kaishu" | "lishu" | "zhuanshu" | "weibei" | "kai" | "li" | "zhuan"
+    let topology_count_ok = topology_count_ok_for_script(
+        &sc_norm,
+        fc.expected_strokes,
+        fc.strokes.len(),
+        ext_metrics.soft_iou,
     );
-    let topology_count_ok = if fc.expected_strokes == 0 {
-        true
-    } else if strict_count {
-        fc.strokes.len() == fc.expected_strokes
-    } else {
-        let diff = fc.strokes.len().abs_diff(fc.expected_strokes);
-        diff <= (fc.expected_strokes / 7).max(1)
-    };
     let metrics = QualityMetricsIr {
         total_loss: ext_metrics.total_loss,
         l1_fine: ext_metrics.l1_fine,

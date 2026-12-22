@@ -14128,3 +14128,22 @@ fn regression_xieyi_floor_luma_maps_to_real_painting_min_and_respects_single_tie
         "qing ink_floor_luma must map to observed painting floor ~0.94, got {floors:?}"
     );
 }
+
+#[test]
+fn regression_topology_count_bayesian_script_prior_accepts_xingshu_ligatures() {
+    use crate::callig_fit_ir::topology_count_ok_for_script;
+    // 正书保持严格硬先验：笔数不等即不可接受。
+    assert!(topology_count_ok_for_script("kaishu", 4, 4, 0.8));
+    assert!(!topology_count_ok_for_script("kaishu", 4, 8, 0.9));
+    assert!(!topology_count_ok_for_script("lishu", 5, 6, 0.8));
+    // 行书合法合笔/连笔：13→7、4→8、5→10、6→11 在中等以上视觉证据下应通过。
+    assert!(topology_count_ok_for_script("xingshu", 13, 7, 0.78));
+    assert!(topology_count_ok_for_script("xingshu", 4, 8, 0.64));
+    assert!(topology_count_ok_for_script("xingshu", 5, 10, 0.62));
+    assert!(topology_count_ok_for_script("xingshu", 6, 11, 0.60));
+    // 严重过切且视觉证据弱（兰亭“九”2→7 IoU 0.47）应被概率门禁拒绝。
+    assert!(!topology_count_ok_for_script("xingshu", 2, 7, 0.47));
+    assert!(!topology_count_ok_for_script("caoshu", 2, 12, 0.35));
+    // 未知/非行草脚本使用更紧的先验，避免把异常切开当作合法变体。
+    assert!(!topology_count_ok_for_script("unknown", 2, 7, 0.80));
+}
