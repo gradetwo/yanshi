@@ -1007,6 +1007,7 @@ fn build_hybrid_residual_variant(
     target_ink: &[f32],
     ws: usize,
     max_total_strokes: usize,
+    suppress_parallel_overlap: bool,
 ) -> Option<Vec<PlannedStroke>> {
     let n = ws * ws;
     if base_strokes.is_empty()
@@ -1042,6 +1043,27 @@ fn build_hybrid_residual_variant(
         }
         if stroke_arc_length(&st) < min_len {
             continue;
+        }
+        if suppress_parallel_overlap && !st.points.is_empty() {
+            let min_band = (ws as f32 * 0.06).max(6.0);
+            let max_band = (ws as f32 * 0.14).max(16.0);
+            let mut near_cnt = 0usize;
+            for pt in &st.points {
+                let near_base = base_strokes.iter().any(|other| {
+                    if other.points.is_empty() {
+                        return false;
+                    }
+                    let (d, _) = super::optimizer::project_point_to_polyline(pt.x, pt.y, &other.points);
+                    let band = (other.brush_size_px * 1.15).clamp(min_band, max_band);
+                    d <= band
+                });
+                if near_base {
+                    near_cnt += 1;
+                }
+            }
+            if near_cnt * 100 >= st.points.len() * 60 {
+                continue;
+            }
         }
         if mean_stroke_ink_support(&st, &residual, ws) >= 0.22 {
             let mut st_typed = st;
@@ -1371,12 +1393,14 @@ pub(crate) fn select_best_topology_hypothesis(
         && evaluated < MAX_CANDIDATES
     {
         let hybrid_cap = medial_cap.min(24);
+        let suppress_h3_parallel = is_formal && prior_ref_len > 0 && best_h1_strokes.len() >= prior_ref_len;
         if let Some(h3_res) = build_hybrid_residual_variant(
             &best_h1_strokes,
             &best_h1_ink,
             target_ink,
             ws,
             hybrid_cap,
+            suppress_h3_parallel,
         ) {
             candidates.push(Candidate {
                 family: "H3",
@@ -1407,9 +1431,14 @@ pub(crate) fn select_best_topology_hypothesis(
         if pruned_base.len() < best_h1_strokes.len() {
             let p_surr = IncrementalSurrogate::new(field, &pruned_base, 1.0, 0.88);
             let p_ink = p_surr.compose_all();
-            if let Some(h3_pruned) =
-                build_hybrid_residual_variant(&pruned_base, &p_ink, target_ink, ws, hybrid_cap)
-            {
+            if let Some(h3_pruned) = build_hybrid_residual_variant(
+                &pruned_base,
+                &p_ink,
+                target_ink,
+                ws,
+                hybrid_cap,
+                false,
+            ) {
                 candidates.push(Candidate {
                     family: "H3",
                     name: "H3_hybrid_pruned_residual",

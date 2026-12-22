@@ -2240,4 +2240,48 @@ mod broken_bridge_tests {
             strokes[0].brush_size_px
         );
     }
+
+    #[test]
+    fn regression_formal_h3_suppresses_parallel_edge_sliver_duplicate_stroke() {
+        // 构造小篆「水」类三竖笔目标墨迹（中竖 + 左竖 + 右竖），但把先验右竖微偏 7px 制造平行边缘残差带。
+        // 正书在已达先验笔数时，H3 不应沿边缘残差带滋生第 4 条平行重笔导致 topology_count_ok=false。
+        let ws = 128usize;
+        let mut target = vec![0.0f32; ws * ws];
+        let bars = [(34usize, 43usize, 28usize, 98usize), (59, 69, 14, 114), (86, 96, 28, 98)];
+        for &(x0, x1, y0, y1) in &bars {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    target[y * ws + x] = 0.92;
+                }
+            }
+        }
+        let mk_v = |idx: usize, x: f32, y0: f32, y1: f32| {
+            let pts: Vec<_> = (0..9)
+                .map(|i| {
+                    let t = i as f32 / 8.0;
+                    mk_pt(x, y0 + (y1 - y0) * t, 0.72)
+                })
+                .collect();
+            let mut st = mk_stroke(pts);
+            st.stroke_index = idx;
+            st.kind = StrokeKind::Shu;
+            st.brush_size_px = 10.0;
+            st
+        };
+        let prior = vec![
+            mk_v(0, 64.0, 14.0, 114.0),
+            mk_v(1, 38.5, 28.0, 98.0),
+            mk_v(2, 84.0, 28.0, 98.0), // 故意相对目标右竖 (91.0) 左偏 7px 制造平行残差条
+        ];
+        let field = TargetField::new(&target, ws);
+        let stats = compute_ink_image_stats(&target, ws);
+        let sel = select_best_topology_hypothesis(&prior, &prior, &target, &field, stats, ws, "zhuanshu");
+        assert_eq!(
+            sel.strokes.len(),
+            prior.len(),
+            "zhuanshu formal glyph must not spawn parallel duplicate stroke from edge sliver (src={}, got={})",
+            sel.topology_source,
+            sel.strokes.len()
+        );
+    }
 }

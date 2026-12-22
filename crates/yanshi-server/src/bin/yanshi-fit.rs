@@ -176,7 +176,7 @@ fn print_usage() {
            yanshi-fit fit-plate  --image <img|png> --text <释文> --out-dir <dir> [选项]\n\
            yanshi-fit fit-plate  --request <req.json> --out-dir <dir> [选项]\n\
            yanshi-fit fit-single --image <img|png> --text <单字> --out-dir <dir> [选项]\n\
-           yanshi-fit refine     --state <fit_state.bin> --constraints <agent_constraints.json> --out-dir <dir>\
+           yanshi-fit refine     --state <fit_state.bin> --constraints <agent_constraints.json> --out-dir <dir>\n\
            yanshi-fit refine     --state <fit_state.bin> --request <agent_constraints.json> --out-dir <dir>\n\
            yanshi-fit style-fit  --request <style_req.json> --out-dir <dir>\n\
            yanshi-fit harvest    --input <ir1.json> [--input <ir2.json> ...] --out <style_pack.json> [--style-id <id>]\n\
@@ -187,8 +187,8 @@ fn print_usage() {
            --layout <vertical_rtl|horizontal_ltr|horizontal_rtl|single_char>\n\
            --master <name>  --work-id <id>  --plate-id <id>  --provenance-grade <grade>\n\
            --work-size <64..512>  --passes <n>  --seed <u64>  --jobs <N>\n\
-           --crop-manifest <crop_manifest.json>  --constraints <constraints.json>  --weight-map <wm.png>\
-           --out-dir <dir>  --out-ir <ir.json>  --work-id <id>  --plate-id <id>\
+           --crop-manifest <crop_manifest.json>  --constraints <constraints.json>  --weight-map <wm.png>\n\
+           --out-dir <dir>  --out-ir <ir.json>  --work-id <id>  --plate-id <id>\n\
            --evidence-level <standard|full|none>\n\
            --profile <timing.json>  --validate-ir"
     );
