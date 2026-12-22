@@ -14,6 +14,9 @@ use crate::callig_fit::{
     compute_ink_image_stats, render_strokes_to_ink_map, CharCropBox, FitLossMetrics,
     FittedCharResult, FittedMaterialParams, SourceToWorkAffine,
 };
+use crate::callig_fit_morph::{
+    apply_morphology_transfer, morphology_energy, MorphologyPrior,
+};
 use crate::callig_fit_ir::{
     export_glyph_ir_and_residual, sha256_hex, stroke_kind_str, IrExportMeta, IrProducer, IrSource,
     MaterialIr, PlateIr, PlateStatsIr, StyleCandidateMeta, StyleEnergyBreakdown, CALLIG_IR_VERSION,
@@ -740,6 +743,9 @@ pub struct StyleFitRequest {
     pub token_priors: Option<serde_json::Value>,
     #[serde(default)]
     pub material_bounds: Option<serde_json::Value>,
+    /// mogu Stage 2B/3 morphology prior (metrics/weights/tolerances/layout/material hints).
+    #[serde(default)]
+    pub morphology_prior: Option<serde_json::Value>,
     #[serde(default)]
     pub retrieval: Option<serde_json::Value>,
     #[serde(default = "default_num_candidates")]
@@ -792,6 +798,7 @@ impl Default for StyleFitRequest {
             skeleton_prior: None,
             token_priors: None,
             material_bounds: None,
+            morphology_prior: None,
             retrieval: None,
             num_candidates: default_num_candidates(),
             work_size_px: default_style_work_size(),
@@ -849,6 +856,7 @@ struct StyleEnergyWeights {
     stroke: f32,
     radical: f32,
     smooth: f32,
+    morphology: f32,
 }
 
 impl Default for StyleEnergyWeights {
@@ -859,6 +867,7 @@ impl Default for StyleEnergyWeights {
             stroke: 0.25,
             radical: 0.10,
             smooth: 0.10,
+            morphology: 0.0,
         }
     }
 }
@@ -866,6 +875,7 @@ impl Default for StyleEnergyWeights {
 fn parse_style_weights(
     raw: Option<&serde_json::Value>,
     radical_available: bool,
+    morphology_available: bool,
 ) -> StyleEnergyWeights {
     let mut w = StyleEnergyWeights::default();
     let mut any_explicit = false;
@@ -894,19 +904,29 @@ fn parse_style_weights(
             w.smooth = v.max(0.0);
             any_explicit = true;
         }
+        if let Some(v) = read(&["morphology", "morphology_e"]) {
+            w.morphology = v.max(0.0);
+            any_explicit = true;
+        }
     }
     if !any_explicit && radical_available {
         // Retrieval signal without explicit weights: favour radical fidelity.
         w.radical = 0.24;
         w.smooth = 0.08;
     }
-    let sum = w.struct_e + w.layout + w.stroke + w.radical + w.smooth;
+    if !morphology_available {
+        w.morphology = 0.0;
+    } else if w.morphology <= 1e-6 {
+        w.morphology = 0.12;
+    }
+    let sum = w.struct_e + w.layout + w.stroke + w.radical + w.smooth + w.morphology;
     if sum > 1e-6 {
         w.struct_e /= sum;
         w.layout /= sum;
         w.stroke /= sum;
         w.radical /= sum;
         w.smooth /= sum;
+        w.morphology /= sum;
         w
     } else {
         StyleEnergyWeights::default()
@@ -1509,6 +1529,7 @@ fn evaluate_style_energy(
     weights: &StyleEnergyWeights,
     target_zhonggong: f32,
     target_aspect: f32,
+    morphology_prior: Option<&MorphologyPrior>,
 ) -> StyleEnergyBreakdown {
     let inv_ws = 1.0 / work_size.max(1.0);
     let mut struct_sum = 0.0f32;
@@ -1692,17 +1713,20 @@ fn evaluate_style_energy(
         0.0
     };
 
+    let morphology = morphology_prior.map(|p| morphology_energy(p, cand, work_size));
     let total = weights.struct_e * struct_e
         + weights.layout * layout
         + weights.stroke * stroke
         + weights.radical * radical
-        + weights.smooth * smooth;
+        + weights.smooth * smooth
+        + weights.morphology * morphology.unwrap_or(0.0);
     StyleEnergyBreakdown {
         struct_e,
         layout,
         stroke,
         radical,
         smooth,
+        morphology,
         total,
     }
 }
@@ -1723,7 +1747,20 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
         .and_then(|r| r.get("radical_available"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let energy_weights = parse_style_weights(req.weights.as_ref(), radical_available);
+    let morphology = req
+        .morphology_prior
+        .as_ref()
+        .and_then(MorphologyPrior::from_json);
+    let energy_weights = parse_style_weights(
+        req.weights.as_ref(),
+        radical_available,
+        morphology.is_some(),
+    );
+    let morphology_transfer = if energy_weights.morphology > 1e-6 {
+        morphology.as_ref()
+    } else {
+        None
+    };
     let token_priors = req.token_priors.as_ref();
     let style_strength = req.style_strength.clamp(0.0, 1.5);
 
@@ -2134,6 +2171,9 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 token_priors,
                 style_strength,
             );
+            if let Some(mp) = morphology_transfer {
+                apply_morphology_transfer(&mut best_strokes, mp, ws_f, style_strength);
+            }
             let mut best_e = evaluate_style_energy(
                 &base_strokes,
                 &best_strokes,
@@ -2142,6 +2182,7 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 &energy_weights,
                 cand_target_zg,
                 cand_target_ar,
+                morphology.as_ref(),
             );
             let init_total = best_e.total;
             let mut eval_steps = 1usize;
@@ -2163,7 +2204,7 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                     cand_p.width_mul = (cand_p.width_mul + dw * step_scale).clamp(0.72, 1.35);
                     cand_p.nib_angle_deg =
                         (cand_p.nib_angle_deg + da * step_scale).rem_euclid(180.0);
-                    let cand_st = apply_style_params(
+                    let mut cand_st = apply_style_params(
                         &base_strokes,
                         cand_p,
                         ws_f,
@@ -2171,6 +2212,9 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                         token_priors,
                         style_strength,
                     );
+                    if let Some(mp) = morphology_transfer {
+                        apply_morphology_transfer(&mut cand_st, mp, ws_f, style_strength);
+                    }
                     let cand_e = evaluate_style_energy(
                         &base_strokes,
                         &cand_st,
@@ -2179,6 +2223,7 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                         &energy_weights,
                         cand_target_zg,
                         cand_target_ar,
+                        morphology.as_ref(),
                     );
                     eval_steps += 1;
                     if cand_e.total + 1e-4 < best_e.total {
@@ -2751,14 +2796,14 @@ mod tests {
         // A candidate within the observed q10..q90 width/nib interval incurs zero stroke penalty.
         let mut weights = StyleEnergyWeights::default();
         weights.struct_e = 0.0; weights.layout = 0.0; weights.stroke = 1.0; weights.radical = 0.0; weights.smooth = 0.0;
-        let inside = evaluate_style_energy(&base, &inside_s, 128.0, Some(&sp), &weights, 0.38, 1.0);
+        let inside = evaluate_style_energy(&base, &inside_s, 128.0, Some(&sp), &weights, 0.38, 1.0, None);
         assert!(inside.stroke <= 1e-4, "inside observed interval stroke energy should be zero, got {}", inside.stroke);
         let mut outside_s = inside_s.clone();
         for p in outside_s[0].points.iter_mut() {
             p.width_left = Some(120.0);
             p.width_right = Some(120.0);
         }
-        let outside = evaluate_style_energy(&base, &outside_s, 128.0, Some(&sp), &weights, 0.38, 1.0);
+        let outside = evaluate_style_energy(&base, &outside_s, 128.0, Some(&sp), &weights, 0.38, 1.0, None);
         assert!(outside.stroke > inside.stroke);
     }
 
@@ -2970,5 +3015,63 @@ mod tests {
             r_s1 <= r_nopack * 1.45,
             "style_strength=1.0 must not bloat ink > 1.45x baseline (nopack={r_nopack:.4}, s1={r_s1:.4})"
         );
+    }
+
+    #[test]
+    fn style_fit_consumes_morphology_prior_energy_and_transfer() {
+        let base = serde_json::json!({
+            "text": "永", "script": "kaishu", "num_candidates": 2,
+            "work_size_px": 128, "seed": 42, "style_strength": 1.0
+        });
+        let out_plain = style_fit(&serde_json::from_value::<StyleFitRequest>(base.clone()).unwrap());
+        assert!(out_plain.plate_ir.glyphs[0]
+            .style_candidate
+            .as_ref()
+            .unwrap()
+            .energy
+            .morphology
+            .is_none());
+
+        let mut with_prior = base;
+        with_prior["morphology_prior"] = serde_json::json!({
+            "schema_version": "morphology-prior/1.0",
+            "metrics": {
+                "entry_tip_ratio_mean": {"mean": 1.45, "var": 0.01, "n": 50, "tolerance": 0.20, "weight": 0.9},
+                "exit_tip_ratio_mean": {"mean": 0.55, "var": 0.01, "n": 50, "tolerance": 0.20, "weight": 0.9},
+                "pointed_tip_ratio": {"mean": 0.55, "tolerance": 0.20, "weight": 0.7},
+                "square_turn_ratio": {"mean": 0.75, "tolerance": 0.18, "weight": 0.9},
+                "ink_tone_mean": {"mean": 0.84, "tolerance": 0.2, "weight": 0.5}
+            },
+            "layout_hints": {"char_gap_ratio": 0.23}
+        });
+        let out_m = style_fit(&serde_json::from_value::<StyleFitRequest>(with_prior).unwrap());
+        let cand = out_m.plate_ir.glyphs[0].style_candidate.as_ref().unwrap();
+        let morph_e = cand.energy.morphology.expect("morphology energy must be reported");
+        assert!((0.0..=1.0).contains(&morph_e));
+        // weights are renormalized over 6 terms and morphology contributes to total.
+        let w = parse_style_weights(None, false, true);
+        assert!((w.morphology - 0.12 / 1.12).abs() < 1e-4);
+        let summed = w.struct_e * cand.energy.struct_e
+            + w.layout * cand.energy.layout
+            + w.stroke * cand.energy.stroke
+            + w.radical * cand.energy.radical
+            + w.smooth * cand.energy.smooth
+            + w.morphology * morph_e;
+        assert!((summed - cand.energy.total).abs() < 1e-4);
+        // explicit weights from mogu payload are honored.
+        let w_explicit = parse_style_weights(
+            Some(&serde_json::json!({
+                "radical": 0.4, "stroke": 0.3, "struct": 0.2,
+                "material": 0.1, "morphology": 0.2
+            })),
+            true,
+            true,
+        );
+        assert!((w_explicit.morphology - 0.2 / 1.45).abs() < 1e-4);
+        assert!(w_explicit.morphology > w_explicit.smooth);
+        // transfer changed the candidate width profile relative to the no-prior run.
+        let w_plain = out_plain.plate_ir.glyphs[0].strokes[0].width_profile.mean_width_em;
+        let w_prior = out_m.plate_ir.glyphs[0].strokes[0].width_profile.mean_width_em;
+        assert!((w_plain - w_prior).abs() > 1e-4, "prior must affect stroke geometry: {w_plain} vs {w_prior}");
     }
 }

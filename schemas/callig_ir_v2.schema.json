@@ -588,7 +588,15 @@
                   "radical",
                   "smooth",
                   "total"
-                ]
+                ],
+                "properties": {
+                  "morphology": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                }
               },
               "render_preview": {
                 "type": [

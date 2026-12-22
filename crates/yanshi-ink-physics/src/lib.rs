@@ -11,6 +11,7 @@ pub mod bristle3d;
 pub mod callig_fit;
 pub mod callig_fit_ir;
 pub mod callig_fit_refine;
+pub mod callig_fit_morph;
 pub mod callig_fit_style;
 pub use bristle3d::TipSide;
 pub mod hanzi_skeleton;

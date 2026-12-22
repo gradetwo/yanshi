@@ -299,6 +299,9 @@ pub struct StyleEnergyBreakdown {
     pub stroke: f32,
     pub radical: f32,
     pub smooth: f32,
+    /// Stage 2B morphlogy residual energy (present only when a morphology prior is supplied).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub morphology: Option<f32>,
     pub total: f32,
 }
 
