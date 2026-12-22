@@ -2359,6 +2359,61 @@ fn step_single_tile(
                                 }
                             }
                         }
+                        // 常规湿碰湿（未开启 po_mo_wet_gate）双湿墨交界自然菲克扩散：
+                        // 仅在双侧均含自由水且均含墨粒、且存在显著浓度差（如淡墨底接焦墨）时沿宣纸脉络双向交融，
+                        // 消除达西流反向锁死导致的几何硬弧叠缝，同时保持单笔清晰度与零清晕外溢。
+                        if wi > 0.14 && wj > 0.14 && mi > 0.002 {
+                            let mj = inp.pigment_mass[nidx];
+                            if mj > 0.002 {
+                                let conc_i = mi / (wi + 1e-4);
+                                let conc_j = mj / (wj + 1e-4);
+                                let w_norm = if ni < 4 {
+                                    1.0 / 6.2
+                                } else {
+                                    0.55 / 6.2
+                                };
+                                let harmonic_w = (wi * wj) / (wi + wj + 1e-5);
+                                if conc_i > 0.85 && conc_i > conc_j + 0.42 {
+                                    let dc = conc_i - conc_j;
+                                    let nt = ((dc - 0.42) * (1.0 / 0.50)).clamp(0.0, 1.0);
+                                    let nat_s = nt * nt * (3.0 - 2.0 * nt);
+                                    let vein_out = vein_halo[nidx];
+                                    let fick = (dc
+                                        * wi.min(wj)
+                                        * di.gamma
+                                        * vein_out
+                                        * nat_s
+                                        * w_norm
+                                        * 1.35)
+                                        .min(mi * w_norm * 0.65)
+                                        .min(dc * harmonic_w * w_norm * 1.65);
+                                    out_m += fick;
+                                } else if conc_j > 0.85 && conc_j > conc_i + 0.42 {
+                                    let dc = conc_j - conc_i;
+                                    let nt = ((dc - 0.42) * (1.0 / 0.50)).clamp(0.0, 1.0);
+                                    let nat_s = nt * nt * (3.0 - 2.0 * nt);
+                                    let d = &diff_lut[inp.diffusivity[nidx] as usize];
+                                    let fick = (dc
+                                        * wi.min(wj)
+                                        * d.gamma
+                                        * vein_i
+                                        * nat_s
+                                        * w_norm
+                                        * 1.35)
+                                        .min(mj * w_norm * 0.65)
+                                        .min(dc * harmonic_w * w_norm * 1.65);
+                                    if fick > 1e-6 {
+                                        in_m += fick;
+                                        in_r += inp.pigment_r[nidx] * fick;
+                                        in_g += inp.pigment_g[nidx] * fick;
+                                        in_b += inp.pigment_b[nidx] * fick;
+                                        in_gran_u8 += inp.granulation[nidx] as f32 * fick;
+                                        in_diff += d.gamma * fick;
+                                        in_opq_u8 += inp.opaque_weight[nidx] as f32 * fick;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 in_gran = in_gran_u8 * (1.0 / 255.0);
@@ -2540,14 +2595,19 @@ fn step_single_tile(
                         }
                     }
 
-                    if has_wet_gate
+                    let wet_gate_pair = has_wet_gate
                         && wi > eff_wet_hi
                         && wj > eff_wet_hi
-                        && (wg_i > 0.5 || wg_j > 0.5)
-                    {
+                        && (wg_i > 0.5 || wg_j > 0.5);
+                    let nat_wet_pair = !has_wet_gate && wi > 0.16 && wj > 0.16 && wi.max(wj) > 0.44 && mi > 0.03 && mj > 0.03;
+                    if wet_gate_pair || nat_wet_pair {
                         let conc_j = mj / (wj + 1e-4);
                         let w_norm = w_nb * (1.0 / 6.2);
-                        if wg_i > 0.5 && mi > 1e-4 && resist_j > 1e-4 && conc_i > conc_j + conc_eps
+                        let eff_conc_eps = if nat_wet_pair { 0.18 } else { conc_eps };
+                        if ((wet_gate_pair && wg_i > 0.5) || nat_wet_pair)
+                            && mi > 1e-4
+                            && resist_j > 1e-4
+                            && conc_i > conc_j + eff_conc_eps
                         {
                             let b_trans = if has_barrier {
                                 if bar_j >= 200 || bar_i >= 200 {
@@ -2623,6 +2683,12 @@ fn step_single_tile(
                                 } else {
                                     1.0
                                 };
+                                let nat_scale = if nat_wet_pair {
+                                    let nt = ((dc - 0.18) * (1.0 / 0.42)).clamp(0.0, 1.0);
+                                    (nt * nt * (3.0 - 2.0 * nt)) * 0.78
+                                } else {
+                                    1.0
+                                };
                                 let fick = (dc
                                     * wi.min(wj)
                                     * gamma_i
@@ -2631,6 +2697,7 @@ fn step_single_tile(
                                     * dense_core_damp
                                     * interior_grain_protect
                                     * wet_pomo_bloom
+                                    * nat_scale
                                     * b_trans
                                     * w_norm
                                     * fick_gain)
@@ -2638,10 +2705,10 @@ fn step_single_tile(
                                     .min(max_no_overshoot);
                                 jp_out_pair += fick;
                             }
-                        } else if wg_j > 0.5
+                        } else if ((wet_gate_pair && wg_j > 0.5) || nat_wet_pair)
                             && mj > 1e-4
                             && resist_i > 1e-4
-                            && conc_j > conc_i + conc_eps
+                            && conc_j > conc_i + eff_conc_eps
                         {
                             let b_trans = if has_barrier {
                                 if bar_i >= 200 || bar_j >= 200 {
@@ -2702,12 +2769,19 @@ fn step_single_tile(
                                 } else {
                                     1.0
                                 };
+                                let nat_scale = if nat_wet_pair {
+                                    let nt = ((dc - 0.18) * (1.0 / 0.42)).clamp(0.0, 1.0);
+                                    (nt * nt * (3.0 - 2.0 * nt)) * 0.78
+                                } else {
+                                    1.0
+                                };
                                 let fick = (dc
                                     * wi.min(wj)
                                     * gamma_j
                                     * vein
                                     * core_damp
                                     * interior_grain_protect
+                                    * nat_scale
                                     * b_trans
                                     * w_norm
                                     * fick_gain
@@ -2831,13 +2905,26 @@ fn step_single_tile(
                 } else {
                     1.0
                 };
+                // 淡墨自然晕染边缘抑制人工咖啡环/浅色圆环痕（显式水渍环 backrun_rim_s > 0.01 时不受影响）
+                let pale_ring_damp = if backrun_rim_s <= 0.01
+                    && spec.roughness_amp > 0.35
+                    && total_m < 0.45
+                    && after_evap_w > 0.22
+                    && total_m < after_evap_w * 0.85
+                {
+                        let pt = ((total_m - 0.06) * (1.0 / 0.39)).clamp(0.0, 1.0);
+                        pt * pt * (3.0 - 2.0 * pt)
+                    } else {
+                        1.0
+                    };
+                let eff_rim_damp = eff_pomo_rim_damp * pale_ring_damp;
                 let rim_boost = (if (2..=6).contains(&dry_nb_count) {
                     1.0 + params.coffee_ring_strength
-                        * eff_pomo_rim_damp
+                        * eff_rim_damp
                         * (dry_nb_count as f32 * 0.25)
                 } else {
                     1.0
-                }) * (1.0 + backrun_hit * backrun_s * 0.55 * eff_pomo_rim_damp)
+                }) * (1.0 + backrun_hit * backrun_s * 0.55 * eff_rim_damp)
                     * indep_rim;
                 // 连续平滑悬浮曲线，消除 wet_gate_hi 处阶跃固着导致的 1-2px 黑边胶囊轮廓环（零除法多项式）
                 let pomo_suspend = if wg > 0.5 {

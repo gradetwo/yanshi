@@ -432,7 +432,7 @@ pub fn fit_calligraphy_plate_with_manifest(
                         hi_steps,
                     );
                     if out.improved
-                        && (fc.final_metrics.total_loss > backup_m.total_loss + 0.006
+                        && (fc.final_metrics.total_loss > backup_m.total_loss + 1e-4
                             || fc.final_metrics.soft_iou + 0.005 < backup_m.soft_iou)
                     {
                         fc.strokes = backup_strokes;

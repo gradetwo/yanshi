@@ -15977,3 +15977,174 @@ fn regression_feibai_six_physics_defects_progressive_bend_whip_powder_dynamic_an
         assert!(mr > mb + 1.5 && sd >= 1.5, "Cross dark ink must show warm pine-soot sheen (R>B+1.5) & micro-fiber texture (std>=1.5): [{mr:.2},{mg:.2},{mb:.2}] sd={sd:.2}");
     }
 }
+
+#[test]
+fn regression_wet_on_wet_natural_seam_pale_ring_and_wild_feibai_roughness() {
+    let bg = [248u8, 244, 236];
+
+    // A: 常规湿碰湿（未显式开启 po_mo_wet_gate）淡墨底 + 焦墨切入：
+    //    1) 交界处自然菲克扩散形成柔润过渡带，不呈 1px 死硬弧缝；
+    //    2) 淡墨最左侧外缘无人工咖啡环/浅色圆环突起。
+    {
+        let mut world = InkPhysicsWorld::new(0xFA11, 260, 200);
+        let dan_pts = vec![
+            StrokeSamplePoint { x: 75.0, y: 100.0, pressure: 0.78, ..Default::default() },
+            StrokeSamplePoint { x: 145.0, y: 100.0, pressure: 0.80, ..Default::default() },
+        ];
+        let mut r_dan = InkStrokeRequest::default();
+        r_dan.layer_id = "wet_pair";
+        r_dan.brush_name = "maobi-yanghao-wash";
+        r_dan.paper_kind = XuanPaperKind::XuanRaw;
+        r_dan.points = &dan_pts;
+        r_dan.size_px = 68.0;
+        r_dan.fallback_tip_ink = 0.24;
+        r_dan.fallback_belly_ink = 0.20;
+        r_dan.fallback_water = 0.82;
+        r_dan.fallback_tip_rgb = [55, 53, 50];
+        r_dan.fallback_belly_rgb = [68, 66, 62];
+        r_dan.evolve_steps = 4;
+        r_dan.atom_seq = 1;
+        world.apply_stroke(&r_dan);
+
+        let jiao_pts = vec![
+            StrokeSamplePoint { x: 148.0, y: 55.0, pressure: 0.82, ..Default::default() },
+            StrokeSamplePoint { x: 132.0, y: 100.0, pressure: 0.86, ..Default::default() },
+            StrokeSamplePoint { x: 148.0, y: 145.0, pressure: 0.82, ..Default::default() },
+        ];
+        let mut r_jiao = InkStrokeRequest::default();
+        r_jiao.layer_id = "wet_pair";
+        r_jiao.brush_name = "maobi-jianhao";
+        r_jiao.paper_kind = XuanPaperKind::XuanRaw;
+        r_jiao.points = &jiao_pts;
+        r_jiao.size_px = 38.0;
+        r_jiao.fallback_tip_ink = 0.96;
+        r_jiao.fallback_belly_ink = 0.90;
+        r_jiao.fallback_water = 0.34;
+        r_jiao.fallback_tip_rgb = [14, 13, 12];
+        r_jiao.fallback_belly_rgb = [20, 19, 18];
+        r_jiao.evolve_steps = 10;
+        r_jiao.atom_seq = 2;
+        world.apply_stroke(&r_jiao);
+
+        let rgba = render_layer_rgba(&world, "wet_pair", bg);
+        let luma_at = |x: usize, y: usize| -> f64 {
+            let o = (y * 260 + x) * 4;
+            0.299 * rgba[o] as f64 + 0.587 * rgba[o + 1] as f64 + 0.114 * rgba[o + 2] as f64
+        };
+        // 沿 y=88..112 检查淡墨(x=95)到焦墨中心(x=132)之间的过渡带（中灰像素数与最大单步梯度）
+        let mut mid_band_px = 0usize;
+        let mut max_step_grad = 0.0f64;
+        for y in 88..112 {
+            for x in 95..132 {
+                let l0 = luma_at(x, y);
+                let l1 = luma_at(x + 1, y);
+                let g = (l0 - l1).abs();
+                if g > max_step_grad {
+                    max_step_grad = g;
+                }
+                if (65.0..=165.0).contains(&l0) {
+                    mid_band_px += 1;
+                }
+            }
+        }
+        // 检查淡墨最左侧外缘(x=20..75, y=92..108)：外缘亮度应平滑单调过渡至背景，不得出现比内部更暗的咖啡环深圈
+        let mut inner_dan_sum = 0.0;
+        let mut inner_dan_n = 0usize;
+        for y in 92..108 {
+            for x in 68..86 {
+                inner_dan_sum += luma_at(x, y);
+                inner_dan_n += 1;
+            }
+        }
+        let inner_dan_luma = inner_dan_sum / inner_dan_n.max(1) as f64;
+        let mut outer_min_luma = 255.0f64;
+        for y in 92..108 {
+            for x in 20..52 {
+                let l = luma_at(x, y);
+                if l < outer_min_luma {
+                    outer_min_luma = l;
+                }
+            }
+        }
+        eprintln!(
+            "[WetOnWet Natural] mid_band_px={mid_band_px} max_step_grad={max_step_grad:.1} inner_dan_luma={inner_dan_luma:.1} outer_min_luma={outer_min_luma:.1}"
+        );
+        assert!(
+            max_step_grad <= 120.0 && mid_band_px >= 38,
+            "Natural wet-on-wet dan+jiao must soften the arc seam via Fickian diffusion (max_step_grad={max_step_grad:.1}, mid_band_px={mid_band_px})"
+        );
+        assert!(
+            outer_min_luma >= inner_dan_luma - 14.0,
+            "Pale dan outer-left rim must not form a darker coffee-ring artifact: outer_min={outer_min_luma:.1} vs inner_mean={inner_dan_luma:.1}"
+        );
+    }
+
+    // B: 野性极干飞白 (0.90/0.55) 相比常规飞白 (0.65/0.35) 大幅拉开絮状枯白占比，
+    //    且急弯收尾呈炸锋散毫而非均质硬楔形；同时外侧分叉丝具备有机纸纹错落感。
+    {
+        let arc_pts = vec![
+            StrokeSamplePoint { x: 42.0, y: 210.0, pressure: 0.72, ..Default::default() },
+            StrokeSamplePoint { x: 64.0, y: 120.0, pressure: 0.62, ..Default::default() },
+            StrokeSamplePoint { x: 130.0, y: 58.0, pressure: 0.56, ..Default::default() },
+            StrokeSamplePoint { x: 214.0, y: 78.0, pressure: 0.48, ..Default::default() },
+            StrokeSamplePoint { x: 256.0, y: 158.0, pressure: 0.24, ..Default::default() },
+        ];
+        let run_arc = |dry_brush: f32, paper_bite: f32, water: f32| -> (f64, f64, f64, f64) {
+            let mut world = InkPhysicsWorld::new(0xFA22, 300, 260);
+            let mut req = InkStrokeRequest::default();
+            req.layer_id = "wild_arc";
+            req.brush_name = "maobi-kubi-feibai";
+            req.paper_kind = XuanPaperKind::XuanRaw;
+            req.points = &arc_pts;
+            req.size_px = 42.0;
+            req.fallback_tip_ink = 0.92;
+            req.fallback_belly_ink = 0.84;
+            req.fallback_water = water;
+            req.splay_boost = dry_brush;
+            req.paper_bite = Some(paper_bite);
+            req.evolve_steps = 1;
+            req.atom_seq = 1;
+            world.apply_stroke(&req);
+            let rgba = render_layer_rgba(&world, "wild_arc", bg);
+            let mut solid_ink = 0usize;
+            let mut powder_gray = 0usize;
+            let mut tail_vals = Vec::new();
+            for y in 20..240 {
+                for x in 20..285 {
+                    let o = (y * 300 + x) * 4;
+                    let luma = 0.299 * rgba[o] as f64 + 0.587 * rgba[o + 1] as f64 + 0.114 * rgba[o + 2] as f64;
+                    let dark = (244.0 - luma).max(0.0);
+                    if dark > 115.0 {
+                        solid_ink += 1;
+                    } else if dark > 12.0 {
+                        powder_gray += 1;
+                    }
+                    if (200..275).contains(&x) && (72..175).contains(&y) && dark > 3.0 {
+                        tail_vals.push(dark);
+                    }
+                }
+            }
+            let t_mean = tail_vals.iter().sum::<f64>() / tail_vals.len().max(1) as f64;
+            let t_std = (tail_vals.iter().map(|v| (v - t_mean).powi(2)).sum::<f64>()
+                / tail_vals.len().max(1) as f64)
+                .sqrt();
+            (solid_ink as f64, powder_gray as f64, t_std, tail_vals.len() as f64)
+        };
+        let (solid_65, gray_65, std_65, _) = run_arc(0.44, 0.35, 0.207);
+        let (solid_90, gray_90, std_90, tail_n90) = run_arc(0.66, 0.55, 0.102);
+        let dry_reduction = 1.0 - solid_90 / solid_65.max(1.0);
+        eprintln!(
+            "[WildFeibai] dry65=(solid={solid_65:.0}, gray={gray_65:.0}, tail_std={std_65:.1}) vs dry90=(solid={solid_90:.0}, gray={gray_90:.0}, tail_std={std_90:.1}, tail_px={tail_n90:.0}) reduction={:.1}%",
+            dry_reduction * 100.0
+        );
+        assert!(
+            dry_reduction >= 0.11 && gray_90 >= 650.0,
+            "Wild dry_brush=0.90/0.55 must tear open substantially more flocculent dry-white than 0.65/0.35 while keeping gray powder graze: reduction={:.1}%, gray_90={gray_90:.0}",
+            dry_reduction * 100.0
+        );
+        assert!(
+            std_90 >= 32.0 && tail_n90 >= 400.0,
+            "Sharp-bend dry tail must show rough splayed bristle variance rather than a solid wedge: std={std_90:.1}, tail_px={tail_n90:.0}"
+        );
+    }
+}
