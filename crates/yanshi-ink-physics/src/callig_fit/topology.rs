@@ -1363,7 +1363,13 @@ pub(crate) fn select_best_topology_hypothesis(
     }
 
     // --- H3 族：混合先验 + 残差墨迹中轴补笔 ---
-    if !best_h1_strokes.is_empty() && !best_h1_ink.is_empty() && evaluated < MAX_CANDIDATES {
+    // 正书单笔字（如「一」「乙」）不存在缺笔，跳过 H3 避免在单笔边缘并排叠出双轨重笔。
+    let skip_h3_single_formal = is_formal && prior_ref_len <= 1 && best_h1_iou >= 0.20;
+    if !skip_h3_single_formal
+        && !best_h1_strokes.is_empty()
+        && !best_h1_ink.is_empty()
+        && evaluated < MAX_CANDIDATES
+    {
         let hybrid_cap = medial_cap.min(24);
         if let Some(h3_res) = build_hybrid_residual_variant(
             &best_h1_strokes,

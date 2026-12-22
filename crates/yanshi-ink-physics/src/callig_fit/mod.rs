@@ -1247,9 +1247,10 @@ fn fit_calligraphy_plate_with_plate(
         }
 
         // 4b) 并轨冗余剪枝：无论是阶段4补笔还是初始 H3 混合残差引入的超先验笔数，
-        // 若主优化收敛后多余笔画已被标准笔画覆盖，则清理多余重笔以恢复标准拓扑笔数。
+        // 若主优化收敛后多余笔画已被标准笔画覆盖，则清理多余重笔以恢复标准拓扑笔数（兼容一/乙等单笔字）。
+        let min_keep_strokes = if prior_cnt > 0 { prior_cnt.min(2) } else { 2 };
         if (added_residual > 0 || (prior_cnt > 0 && cur_strokes.len() > prior_cnt))
-            && cur_strokes.len() > 2
+            && cur_strokes.len() > min_keep_strokes
         {
             let is_reg = matches!(
                 cfg.script.as_str(),
@@ -1257,7 +1258,7 @@ fn fit_calligraphy_plate_with_plate(
             );
             let empty_patch = StrokePatch::default();
             let mut si = cur_strokes.len();
-            while si > 0 && cur_strokes.len() > 2 {
+            while si > 0 && cur_strokes.len() > min_keep_strokes {
                 si -= 1;
                 cur_surr.prepare_bg_excluding(si);
                 let cur_l = cur_surr.current_loss();
