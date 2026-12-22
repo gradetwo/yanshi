@@ -2728,6 +2728,16 @@ pub fn rasterize_stroke_buffer(
         Vec::with_capacity(points.len().saturating_mul(8));
     let mut any_crisp_tip = false;
     let buf_rect = buf.rect;
+    let ink_curve_inv_peak = if cfg.ink_curve.len() >= 2 {
+        1.0 / cfg
+            .ink_curve
+            .iter()
+            .copied()
+            .fold(0.0f32, f32::max)
+            .max(0.25)
+    } else {
+        1.0
+    };
 
     let stamp_step = |pt: StrokeSamplePoint,
                       move_dir: [f32; 2],
@@ -3178,13 +3188,7 @@ pub fn rasterize_stroke_buffer(
             let c0 = cfg.ink_curve[idx0].clamp(0.02, 1.0);
             let c1 = cfg.ink_curve[idx1].clamp(0.02, 1.0);
             let curve_ink = (c0 + (c1 - c0) * frac_s).clamp(0.04, 1.0);
-            let peak_curve = cfg
-                .ink_curve
-                .iter()
-                .copied()
-                .fold(0.0f32, f32::max)
-                .max(0.25);
-            let rel_mul = (curve_ink / peak_curve).clamp(0.06, 1.0);
+            let rel_mul = (curve_ink * ink_curve_inv_peak).clamp(0.06, 1.0);
             tip_ink = (tip_ink * rel_mul).clamp(0.03, 1.0);
             belly_ink = (belly_ink * rel_mul).clamp(0.02, 1.0);
             if !cun_ca_enabled && water_load > 0.18 && rel_mul < 0.75 {

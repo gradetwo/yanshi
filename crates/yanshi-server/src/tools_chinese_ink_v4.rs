@@ -5245,6 +5245,74 @@ pub(super) fn read_evaluate_stroke_candidates(
                 .get("symmetric_wash")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let long_grad = st_val
+                .get("longitudinal_ink_gradient")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32;
+            let edge_soft = st_val
+                .get("edge_soft")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32;
+            let paper_bite = st_val
+                .get("paper_bite")
+                .and_then(Value::as_f64)
+                .map(|v| (v as f32).clamp(0.0, 1.0));
+            let eval_tip_taper = st_val
+                .get("tip_taper_ratio")
+                .and_then(Value::as_f64)
+                .map(|v| (v as f32).clamp(0.0, 1.0));
+            let eval_entry_taper = st_val
+                .get("entry_taper_ratio")
+                .and_then(Value::as_f64)
+                .map(|v| (v as f32).clamp(0.0, 1.0));
+            let eval_lift_fade = st_val
+                .get("lift_fade_length")
+                .and_then(Value::as_f64)
+                .map(|v| (v as f32).clamp(0.0, 0.85));
+            let eval_exit_feather = st_val
+                .get("exit_feather_spread")
+                .and_then(Value::as_f64)
+                .map(|v| (v as f32).clamp(0.5, 3.0));
+            let eval_wet_repel = st_val
+                .get("wet_repulsion")
+                .and_then(Value::as_f64)
+                .map(|v| (v as f32).clamp(0.0, 1.0))
+                .unwrap_or(0.0);
+            let eval_entry_style = match st_val.get("entry_style").and_then(Value::as_str) {
+                Some("cang_feng") => EntryStyle::CangFeng,
+                Some("lu_feng") => EntryStyle::LuFeng,
+                Some("qie_feng") => EntryStyle::QieFeng,
+                Some("can_tou") => EntryStyle::CanTou,
+                _ => EntryStyle::Default,
+            };
+            let eval_exit_style = match st_val.get("exit_style").and_then(Value::as_str) {
+                Some("hui_feng") => ExitStyle::HuiFeng,
+                Some("chu_feng") => ExitStyle::ChuFeng,
+                Some("xuan_zhen") => ExitStyle::XuanZhen,
+                Some("chui_lu") => ExitStyle::ChuiLu,
+                Some("yan_wei") => ExitStyle::YanWei,
+                Some("zhuan_round") => ExitStyle::ZhuanRound,
+                Some("mist_fade") => ExitStyle::MistFade,
+                _ => ExitStyle::Default,
+            };
+            let eval_ink_curve: Vec<f32> = if let Some(arr) =
+                st_val.get("ink_curve").and_then(Value::as_array)
+            {
+                arr.iter()
+                    .filter_map(|v| v.as_f64().map(|x| (x as f32).clamp(0.02, 1.0)))
+                    .collect()
+            } else if let Some(arr) = st_val.get("luma_curve").and_then(Value::as_array) {
+                arr.iter()
+                    .filter_map(|v| v.as_f64().map(|x| (1.0 - x as f32).clamp(0.02, 1.0)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let eval_floor_luma = st_val
+                .get("ink_floor_luma")
+                .and_then(Value::as_f64)
+                .map(|v| (v as f32).clamp(0.0, 0.92))
+                .unwrap_or(0.0);
             let is_explicit_dot = st_val
                 .get("is_dot")
                 .and_then(Value::as_bool)
@@ -5265,6 +5333,18 @@ pub(super) fn read_evaluate_stroke_candidates(
                 water_dilutes_ink,
                 pigment_type,
                 paper_kind,
+                entry_style: eval_entry_style,
+                exit_style: eval_exit_style,
+                edge_soft,
+                paper_bite,
+                tip_taper_ratio: eval_tip_taper,
+                entry_taper_ratio: eval_entry_taper,
+                lift_fade_length: eval_lift_fade,
+                exit_feather_spread: eval_exit_feather,
+                ink_curve: &eval_ink_curve,
+                wet_repulsion: eval_wet_repel,
+                longitudinal_ink_gradient: long_grad,
+                ink_floor_luma: eval_floor_luma,
                 nib_aspect_ratio: nib_ar,
                 preserve_stroke_width: preserve_w,
                 side_ink_gradient: side_grad,

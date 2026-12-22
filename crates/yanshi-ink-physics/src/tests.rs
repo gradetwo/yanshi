@@ -14806,3 +14806,165 @@ fn module4_five_cross_genre_micro_benchmarks() {
         "Bench 4 fine S-curve line must remain continuous with sharp entry/exit: hit_cols={hit_cols}/224"
     );
 }
+
+#[test]
+fn perf_tight_bbox_fit_delta_chromatic_pigment_and_track_a_parity() {
+    use crate::xieyi_planner::{
+        fit_delta_strokes, fit_xieyi_region_strokes, FitDeltaStrokesRequest, FitXieyiRegionRequest,
+    };
+
+    // 1. 亮色颜料（藤黄 #E6B81A 落在暖宣 #F4EFE6 上）：亮度差极小但色度差明显，验证感知差分反演
+    let (w, h) = (220usize, 140usize);
+    let mut prev = vec![0u8; w * h * 4];
+    for p in prev.chunks_exact_mut(4) {
+        p[0] = 244;
+        p[1] = 239;
+        p[2] = 230;
+        p[3] = 255;
+    }
+    let mut target = prev.clone();
+    for y in 52..88 {
+        for x in 28..192 {
+            let dy = (y as f32 - 70.0).abs() / 18.0;
+            if dy <= 1.0 {
+                let o = (y * w + x) * 4;
+                target[o] = 232;
+                target[o + 1] = 184;
+                target[o + 2] = 24;
+                target[o + 3] = 255;
+            }
+        }
+    }
+    let chroma_res = fit_delta_strokes(
+        &prev,
+        &target,
+        w as u32,
+        h as u32,
+        &FitDeltaStrokesRequest {
+            stroke_budget: 2,
+            max_shift_px: 6,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        chroma_res.strokes.len(),
+        1,
+        "bright gamboge yellow stroke must be segmented via chroma delta"
+    );
+    let cs = &chroma_res.strokes[0];
+    assert_eq!(cs.params["is_chromatic"], serde_json::json!(true));
+    assert_eq!(cs.params["pigment_type"], serde_json::json!("teng_huang"));
+
+    // 2. 1024x1024 大画布 + 刚体平移漂移 (dx=5, dy=-4) 性能基准（稀疏锚点配准 + 紧包围盒 EDT/BFS）
+    let (bw, bh) = (1024usize, 1024usize);
+    let mut prev_hi = vec![244u8; bw * bh * 4];
+    for p in prev_hi.chunks_exact_mut(4) {
+        p[0] = 244;
+        p[1] = 240;
+        p[2] = 232;
+        p[3] = 255;
+    }
+    // 已有锚点笔画
+    for y in 200..236 {
+        for x in 180..520 {
+            let o = (y * bw + x) * 4;
+            prev_hi[o] = 26;
+            prev_hi[o + 1] = 25;
+            prev_hi[o + 2] = 24;
+        }
+    }
+    let mut target_hi = vec![244u8; bw * bh * 4];
+    for p in target_hi.chunks_exact_mut(4) {
+        p[0] = 244;
+        p[1] = 240;
+        p[2] = 232;
+        p[3] = 255;
+    }
+    let (sdx, sdy) = (5i32, -4i32);
+    for y in 0..bh {
+        let ny = y as i32 + sdy;
+        if ny < 0 || ny >= bh as i32 {
+            continue;
+        }
+        for x in 0..bw {
+            let nx = x as i32 + sdx;
+            if nx < 0 || nx >= bw as i32 {
+                continue;
+            }
+            let so = (y * bw + x) * 4;
+            let doff = (ny as usize * bw + nx as usize) * 4;
+            target_hi[doff..doff + 4].copy_from_slice(&prev_hi[so..so + 4]);
+        }
+    }
+    // 在右下区域新增 1 笔带浓淡渐变的宽笔
+    for x in 540..840 {
+        let u = (x - 540) as f32 / 300.0;
+        let cy = 660.0 + (u * std::f32::consts::PI).sin() * 26.0;
+        let v = (24.0 + u * 135.0) as u8;
+        for dy in -16i32..=16 {
+            let py = (cy.round() as i32 + dy) as usize;
+            let o = (py * bw + x) * 4;
+            target_hi[o] = v;
+            target_hi[o + 1] = v;
+            target_hi[o + 2] = v;
+        }
+    }
+    let t0 = std::time::Instant::now();
+    let hi_res = fit_delta_strokes(
+        &prev_hi,
+        &target_hi,
+        bw as u32,
+        bh as u32,
+        &FitDeltaStrokesRequest {
+            stroke_budget: 2,
+            max_shift_px: 10,
+            ..Default::default()
+        },
+    );
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "[Perf 1024x1024 fit_delta_strokes] elapsed={elapsed_ms:.2}ms shift={:?} strokes={}",
+        hi_res.aligned_shift_px,
+        hi_res.strokes.len()
+    );
+    assert_eq!(hi_res.aligned_shift_px, [sdx, sdy]);
+    assert_eq!(hi_res.strokes.len(), 1);
+    assert!(
+        elapsed_ms < 220.0,
+        "1024x1024 fit_delta_strokes took {elapsed_ms:.2}ms (expected < 220ms)"
+    );
+
+    // 3. 轨道 A（fit_xieyi_region_strokes）同样输出统一笔锋形态与实测 ink_curve[]
+    let mut ta_img = vec![244u8; w * h * 4];
+    for p in ta_img.chunks_exact_mut(4) {
+        p[0] = 244;
+        p[1] = 240;
+        p[2] = 232;
+        p[3] = 255;
+    }
+    for x in 24..196 {
+        let u = (x - 24) as f32 / 172.0;
+        let v = (20.0 + u * 145.0) as u8;
+        for y in 54..86 {
+            let o = (y * w + x) * 4;
+            ta_img[o] = v;
+            ta_img[o + 1] = v;
+            ta_img[o + 2] = v;
+        }
+    }
+    let ta_res = fit_xieyi_region_strokes(
+        &ta_img,
+        w as u32,
+        h as u32,
+        &FitXieyiRegionRequest {
+            roi_bbox: [0, 0, w as u32, h as u32],
+            stroke_budget: 4,
+            ..Default::default()
+        },
+    );
+    assert!(!ta_res.strokes.is_empty());
+    let p0 = &ta_res.strokes[0].params;
+    assert!(p0.get("tip_taper_ratio").and_then(|v| v.as_f64()).is_some());
+    assert!(p0.get("entry_taper_ratio").and_then(|v| v.as_f64()).is_some());
+    assert!(p0.get("exit_style").and_then(|v| v.as_str()).is_some());
+}
