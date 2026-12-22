@@ -39,7 +39,7 @@ use pigment_alum::{stamp_alum_rect, stamp_alum_stroke, PigmentPhysicsSpec};
 use reservoir::{BrushReservoirState, BrushTipCarryover, DipInkParams};
 use tile_field::{splitmix64, PixelRect};
 use two_phase_fluid::{
-    deposit_stroke_to_layer_tracked, deposit_stroke_to_layer_with_repulsion, dry_layer_completely,
+    deposit_stroke_to_layer_tracked, deposit_stroke_to_layer_with_wet_physics, dry_layer_completely,
     hibernate_excess_fluid_tiles_protected, step_layer_fluid, step_layer_fluid_coupled,
     AdvectionMode, FluidStepParams,
 };
@@ -110,6 +110,18 @@ pub struct InkStrokeRequest<'a> {
     pub pomo_feather_softness: f32,
     /// 笔触边缘柔化度（0..1，扩大柔边羽化但不抹杀生宣纤维毛边）
     pub edge_soft: f32,
+    /// 连续笔尾收锋宽比 `0.0..=1.0`（`0.0`=尖锋出，`0.85..1.0`=宽笔平提；`None` 沿用 `exit_style`）。
+    pub tip_taper_ratio: Option<f32>,
+    /// 连续起笔宽比 `0.0..=1.0`（`None` 沿用 `entry_style`）。
+    pub entry_taper_ratio: Option<f32>,
+    /// 提笔淡出长度占全笔比例 `0.0..=0.75`。
+    pub lift_fade_length: Option<f32>,
+    /// 提笔瞬间毛细微散宽度 `0.0..=1.0`。
+    pub exit_feather_spread: Option<f32>,
+    /// 实测纵向墨浓度曲线（`u ∈ [0,1]` 均匀采样，空切片时沿用 `longitudinal_ink_gradient`）。
+    pub ink_curve: &'a [f32],
+    /// 画布级湿接水压排斥强度 `0.0..=1.0`（湿墨落入尚湿区时交界自然留出浅亮过渡带，干后叠墨零排斥）。
+    pub wet_repulsion: f32,
     /// 大笔动态分叉起势弧长阈值（0..0.95，`None` 时大笔自动 0.28）。
     pub split_onset_t: Option<f32>,
     /// 分叉笔束宽窄方差（0..1，默认 0.62；消除大笔等距平行耙子齿）。
@@ -322,6 +334,12 @@ impl Default for InkStrokeRequest<'_> {
             pomo_diffusion_radius_px: 0.0,
             pomo_feather_softness: 0.0,
             edge_soft: 0.0,
+            tip_taper_ratio: None,
+            entry_taper_ratio: None,
+            lift_fade_length: None,
+            exit_feather_spread: None,
+            ink_curve: &[],
+            wet_repulsion: 0.0,
             split_onset_t: None,
             split_cluster_variance: 0.62,
             split_channel_depth: None,
@@ -604,6 +622,11 @@ pub(crate) fn rasterize_stroke_direct_buffer(
         longitudinal_ink_gradient: req.longitudinal_ink_gradient,
         pomo_feather_softness: req.pomo_feather_softness.clamp(0.0, 1.0),
         edge_soft: req.edge_soft.clamp(0.0, 1.0) * (1.0 - req.pomo_core_sharpness.clamp(0.0, 1.0)),
+        tip_taper_ratio: req.tip_taper_ratio,
+        entry_taper_ratio: req.entry_taper_ratio,
+        lift_fade_length: req.lift_fade_length,
+        exit_feather_spread: req.exit_feather_spread,
+        ink_curve: req.ink_curve.to_vec(),
         split_onset_t: req.split_onset_t,
         split_cluster_variance: req.split_cluster_variance,
         split_channel_depth: req.split_channel_depth,
@@ -1040,6 +1063,11 @@ impl InkPhysicsWorld {
             longitudinal_ink_gradient: req.longitudinal_ink_gradient,
             pomo_feather_softness: eff_pomo_feather * (1.0 - params.pomo_core_sharpness),
             edge_soft: req.edge_soft.clamp(0.0, 1.0),
+            tip_taper_ratio: req.tip_taper_ratio,
+            entry_taper_ratio: req.entry_taper_ratio,
+            lift_fade_length: req.lift_fade_length,
+            exit_feather_spread: req.exit_feather_spread,
+            ink_curve: req.ink_curve.to_vec(),
             split_onset_t: req.split_onset_t,
             split_cluster_variance: req.split_cluster_variance,
             split_channel_depth: req.split_channel_depth,
@@ -1141,7 +1169,14 @@ impl InkPhysicsWorld {
             ft.max_water = max_w;
             ft.last_touched_seq = req.atom_seq;
         }
-        let (dep_rect, wet_merge_clamped_ratio) = deposit_stroke_to_layer_with_repulsion(
+        let eff_wet_repel = if req.wet_repulsion > 1e-3 {
+            req.wet_repulsion
+        } else if req.po_mo_wet_gate {
+            0.30
+        } else {
+            0.0
+        };
+        let (dep_rect, wet_merge_clamped_ratio) = deposit_stroke_to_layer_with_wet_physics(
             layer,
             &deposit_buf,
             req.po_mo_wet_gate || !ext_wet.is_empty(),
@@ -1152,6 +1187,7 @@ impl InkPhysicsWorld {
                 req.wet_overlap_ceiling
             },
             req.water_backrun_strength,
+            eff_wet_repel,
         );
         if !dep_rect.is_empty() {
             let tx0 = dep_rect.x0.div_euclid(tile_field::TILE_SIZE as i32);
@@ -1348,6 +1384,11 @@ impl InkPhysicsWorld {
             longitudinal_ink_gradient: req.longitudinal_ink_gradient,
             pomo_feather_softness: eff_pomo_feather * (1.0 - params.pomo_core_sharpness),
             edge_soft: req.edge_soft.clamp(0.0, 1.0),
+            tip_taper_ratio: req.tip_taper_ratio,
+            entry_taper_ratio: req.entry_taper_ratio,
+            lift_fade_length: req.lift_fade_length,
+            exit_feather_spread: req.exit_feather_spread,
+            ink_curve: req.ink_curve.to_vec(),
             split_onset_t: req.split_onset_t,
             split_cluster_variance: req.split_cluster_variance,
             split_channel_depth: req.split_channel_depth,
@@ -1477,7 +1518,14 @@ impl InkPhysicsWorld {
             ft.last_touched_seq = req.atom_seq;
         }
 
-        let (dep_rect, wet_merge_clamped_ratio) = deposit_stroke_to_layer_with_repulsion(
+        let eff_wet_repel = if req.wet_repulsion > 1e-3 {
+            req.wet_repulsion
+        } else if req.po_mo_wet_gate {
+            0.30
+        } else {
+            0.0
+        };
+        let (dep_rect, wet_merge_clamped_ratio) = deposit_stroke_to_layer_with_wet_physics(
             layer,
             &deposit_buf,
             req.po_mo_wet_gate || !ext_wet.is_empty(),
@@ -1488,6 +1536,7 @@ impl InkPhysicsWorld {
                 req.wet_overlap_ceiling
             },
             req.water_backrun_strength,
+            eff_wet_repel,
         );
         if !dep_rect.is_empty() {
             let tx0 = dep_rect.x0.div_euclid(tile_field::TILE_SIZE as i32);

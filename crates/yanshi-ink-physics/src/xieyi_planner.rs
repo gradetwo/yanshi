@@ -4117,3 +4117,792 @@ pub fn fit_xieyi_region_strokes(
         chromatic_strokes,
     }
 }
+
+
+// ============================================================================
+// 模块 3：双轨反演规划器（轨道 B：fit_delta_strokes）与通用笔触 IR
+// ============================================================================
+
+#[inline]
+fn r3(v: f32) -> f32 {
+    (v * 1000.0).round() / 1000.0
+}
+
+/// 跨题材通用笔触中间表示（书法、写意花鸟/动物/山水、水彩与教学延时共用同一反演与回放契约）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UniversalStrokeIR {
+    pub stroke_index: usize,
+    pub brush: String,
+    pub ink_tone: String,
+    pub color: String,
+    pub opacity: f32,
+    pub blend_mode: String,
+    pub ink_floor_luma: f32,
+    pub size_px: f32,
+    pub points: Vec<[f32; 2]>,
+    pub widths: Vec<f32>,
+    /// 实测沿弧长均匀采样的归一化亮度曲线 `0.0..=1.0`（0=纯黑，1=纸白）。
+    pub luma_curve: Vec<f32>,
+    /// 实测沿弧长均匀采样的归一化墨浓度曲线 `0.0..=1.0`（1=最浓，0=纸白），可直接投喂 `brush_stroke.ink_curve`。
+    pub ink_curve: Vec<f32>,
+    pub entry_style: String,
+    pub exit_style: String,
+    pub entry_taper_ratio: f32,
+    pub tip_taper_ratio: f32,
+    pub lift_fade_length: f32,
+    pub exit_feather_spread: f32,
+    pub dry_brush: f32,
+    pub splay_boost: f32,
+    pub edge_soft: f32,
+    pub paper_bite: f32,
+    pub water_load: f32,
+    pub area_px: usize,
+    /// 可直接投喂 `brush_stroke` / `batch_ops` 的完整参数对象。
+    pub params: serde_json::Value,
+}
+
+/// 轨道 B（单步增量反演 `fit_delta_strokes`）请求参数。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FitDeltaStrokesRequest {
+    /// 可选限定 ROI（为 `None` 时扫描全图）。
+    pub roi_bbox: Option<[u32; 4]>,
+    /// 目标图层 ID（仅用于输出可直接投喂 `brush_stroke` 的 `params`）。
+    pub layer_id: Option<String>,
+    /// 期望提取的真实新增笔画数上限（默认 `3`，范围 `1..=8`）。
+    pub stroke_budget: usize,
+    /// 刚体平移配准最大搜索像素偏移（默认 `12`，设为 `0` 跳过配准）。
+    pub max_shift_px: i32,
+    /// 新增墨迹差分判定阈值（归一化墨浓度 `0.0..=1.0`，默认 `0.10`）。
+    pub delta_threshold: f32,
+    /// 单笔最小弧长像素阈值（默认 `10.0`）。
+    pub min_stroke_length_px: f32,
+    /// 纵向曲线采样点数（默认 `12`，范围 `4..=32`）。
+    pub curve_samples: usize,
+}
+
+impl Default for FitDeltaStrokesRequest {
+    fn default() -> Self {
+        Self {
+            roi_bbox: None,
+            layer_id: None,
+            stroke_budget: 3,
+            max_shift_px: 12,
+            delta_threshold: 0.10,
+            min_stroke_length_px: 10.0,
+            curve_samples: 12,
+        }
+    }
+}
+
+/// 轨道 B（单步增量反演 `fit_delta_strokes`）输出。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FitDeltaStrokesResult {
+    pub roi_bbox: [u32; 4],
+    pub aligned_shift_px: [i32; 2],
+    pub alignment_confidence: f32,
+    pub delta_ink_px: usize,
+    pub paper_luma: f32,
+    pub strokes: Vec<UniversalStrokeIR>,
+}
+
+/// 粗到细刚体平移配准：消除分步教学拍照/扫描的轻微漂移，返回 `(dx, dy, confidence)`
+/// 满足 `target(x + dx, y + dy)` 与 `prev(x, y)` 对齐。
+fn register_translation_coarse_to_fine(
+    prev_dark: &[f32],
+    target_dark: &[f32],
+    w: usize,
+    h: usize,
+    max_shift: i32,
+) -> (i32, i32, f32) {
+    if max_shift <= 0 || w < 16 || h < 16 {
+        return (0, 0, 1.0);
+    }
+    let prev_energy: f64 = prev_dark.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+    if prev_energy < 25.0 {
+        // 首步（prev 为空白宣纸）无需配准
+        return (0, 0, 1.0);
+    }
+
+    let step_xy = (w.max(h) / 96).max(1);
+    let margin = (max_shift + 2) as usize;
+    if w <= margin * 2 + 4 || h <= margin * 2 + 4 {
+        return (0, 0, 1.0);
+    }
+
+    let eval_ncc = |dx: i32, dy: i32, stride: usize| -> f32 {
+        let mut dot = 0.0f64;
+        let mut e_p = 0.0f64;
+        let mut e_t = 0.0f64;
+        let mut y = margin;
+        while y < h - margin {
+            let ty = (y as i32 + dy) as usize;
+            let row_p = y * w;
+            let row_t = ty * w;
+            let mut x = margin;
+            while x < w - margin {
+                let tx = (x as i32 + dx) as usize;
+                let p = f64::from(prev_dark[row_p + x]);
+                let t = f64::from(target_dark[row_t + tx]);
+                // 仅在 prev 有墨处对齐现有结构，防止新增笔画干扰配准
+                if p > 0.05 {
+                    dot += p * t;
+                    e_p += p * p;
+                    e_t += t * t;
+                }
+                x += stride;
+            }
+            y += stride;
+        }
+        let denom = (e_p * e_t).sqrt();
+        if denom < 1e-6 {
+            0.0
+        } else {
+            (dot / denom) as f32
+        }
+    };
+
+    let mut best_dx = 0i32;
+    let mut best_dy = 0i32;
+    let mut best_score = eval_ncc(0, 0, step_xy.max(2));
+
+    // 粗搜索（步长 2px）
+    let mut dy = -max_shift;
+    while dy <= max_shift {
+        let mut dx = -max_shift;
+        while dx <= max_shift {
+            let s = eval_ncc(dx, dy, step_xy.max(2));
+            if s > best_score + 1e-4 {
+                best_score = s;
+                best_dx = dx;
+                best_dy = dy;
+            }
+            dx += 2;
+        }
+        dy += 2;
+    }
+
+    // 精搜索（步长 1px，3x3 邻域）
+    let (cdx, cdy) = (best_dx, best_dy);
+    best_score = eval_ncc(cdx, cdy, step_xy);
+    for ddy in -2..=2 {
+        for ddx in -2..=2 {
+            let ndx = (cdx + ddx).clamp(-max_shift, max_shift);
+            let ndy = (cdy + ddy).clamp(-max_shift, max_shift);
+            let s = eval_ncc(ndx, ndy, step_xy);
+            if s > best_score + 1e-5 {
+                best_score = s;
+                best_dx = ndx;
+                best_dy = ndy;
+            }
+        }
+    }
+    (best_dx, best_dy, best_score.clamp(0.0, 1.0))
+}
+
+/// 对单个连通笔画掩码提取测地最长中轴路径（两遍 BFS + EDT 脊线吸附），保证曲笔/S 形/宽瓣为单条完整骨架。
+fn trace_component_medial_path(
+    pixels: &[(usize, usize)],
+    comp_mask: &[u8],
+    edt: &[f32],
+    rw: usize,
+    rh: usize,
+) -> Vec<(usize, usize)> {
+    if pixels.is_empty() {
+        return Vec::new();
+    }
+    if pixels.len() <= 2 {
+        return pixels.to_vec();
+    }
+    let n = rw * rh;
+    let bfs_farthest = |start_idx: usize| -> (usize, Vec<usize>) {
+        let mut dist = vec![u32::MAX; n];
+        let mut parent = vec![usize::MAX; n];
+        let mut q = std::collections::VecDeque::new();
+        dist[start_idx] = 0;
+        q.push_back(start_idx);
+        let mut far_idx = start_idx;
+        let mut far_d = 0u32;
+        while let Some(u) = q.pop_front() {
+            let du = dist[u];
+            if du > far_d {
+                far_d = du;
+                far_idx = u;
+            }
+            let ux = (u % rw) as i32;
+            let uy = (u / rw) as i32;
+            for oy in -1i32..=1 {
+                for ox in -1i32..=1 {
+                    if ox == 0 && oy == 0 {
+                        continue;
+                    }
+                    let nx = ux + ox;
+                    let ny = uy + oy;
+                    if nx < 0 || ny < 0 || nx >= rw as i32 || ny >= rh as i32 {
+                        continue;
+                    }
+                    let ni = ny as usize * rw + nx as usize;
+                    if comp_mask[ni] == 0 || dist[ni] != u32::MAX {
+                        continue;
+                    }
+                    dist[ni] = du + 1;
+                    parent[ni] = u;
+                    q.push_back(ni);
+                }
+            }
+        }
+        (far_idx, parent)
+    };
+
+    let seed_px = pixels
+        .iter()
+        .copied()
+        .max_by(|a, b| {
+            edt[a.1 * rw + a.0]
+                .partial_cmp(&edt[b.1 * rw + b.0])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .unwrap_or(pixels[0]);
+    let seed_idx = seed_px.1 * rw + seed_px.0;
+    let (end_a, _) = bfs_farthest(seed_idx);
+    let (end_b, parent) = bfs_farthest(end_a);
+
+    let mut raw_path = Vec::new();
+    let mut cur = end_b;
+    while cur != usize::MAX {
+        raw_path.push((cur % rw, cur / rw));
+        if cur == end_a {
+            break;
+        }
+        cur = parent[cur];
+    }
+    raw_path.reverse();
+
+    // 将路径中段各点向局部 5x5 EDT 脊线峰值轻度吸附，避免贴着轮廓内壁走
+    let mut snapped = Vec::with_capacity(raw_path.len());
+    let len = raw_path.len();
+    for (i, &(px, py)) in raw_path.iter().enumerate() {
+        if i < 2 || i + 2 >= len {
+            snapped.push((px, py));
+            continue;
+        }
+        let mut bx = px;
+        let mut by = py;
+        let mut be = edt[py * rw + px];
+        for oy in -2i32..=2 {
+            for ox in -2i32..=2 {
+                let nx = px as i32 + ox;
+                let ny = py as i32 + oy;
+                if nx >= 0 && ny >= 0 && nx < rw as i32 && ny < rh as i32 {
+                    let ni = ny as usize * rw + nx as usize;
+                    if comp_mask[ni] != 0 && edt[ni] > be + 0.25 {
+                        be = edt[ni];
+                        bx = nx as usize;
+                        by = ny as usize;
+                    }
+                }
+            }
+        }
+        snapped.push((bx, by));
+    }
+    snapped
+}
+
+/// 轨道 B：单步增量反演工具 `fit_delta_strokes(prev, target, budget=1..3)`。
+/// 先做刚体平移配准消除拍照漂移，再提取新增墨迹中的 1..=budget 条真实单笔中轴、法向实测宽窄 `widths[]`、
+/// 实测纵向亮度/墨浓度曲线 `luma_curve[]` / `ink_curve[]` 与笔端形态参数。
+pub fn fit_delta_strokes(
+    prev_rgba: &[u8],
+    target_rgba: &[u8],
+    img_w: u32,
+    img_h: u32,
+    req: &FitDeltaStrokesRequest,
+) -> FitDeltaStrokesResult {
+    let w = img_w as usize;
+    let h = img_h as usize;
+    let budget = req.stroke_budget.clamp(1, 8);
+    let curve_n = req.curve_samples.clamp(4, 32);
+    let roi = req.roi_bbox.unwrap_or([0, 0, img_w, img_h]);
+    let rx0 = (roi[0] as usize).min(w);
+    let ry0 = (roi[1] as usize).min(h);
+    let rw = (roi[2] as usize).min(w.saturating_sub(rx0));
+    let rh = (roi[3] as usize).min(h.saturating_sub(ry0));
+    let clamped_roi = [rx0 as u32, ry0 as u32, rw as u32, rh as u32];
+
+    if w == 0
+        || h == 0
+        || rw == 0
+        || rh == 0
+        || prev_rgba.len() < w * h * 4
+        || target_rgba.len() < w * h * 4
+    {
+        return FitDeltaStrokesResult {
+            roi_bbox: clamped_roi,
+            aligned_shift_px: [0, 0],
+            alignment_confidence: 0.0,
+            delta_ink_px: 0,
+            paper_luma: 244.0,
+            strokes: Vec::new(),
+        };
+    }
+
+    // 1. 估算宣纸基底亮度（90% 分位）
+    let mut luma_samples = Vec::with_capacity((w * h / 16).max(64));
+    let mut target_luma_all = vec![244.0f32; w * h];
+    let mut prev_luma_all = vec![244.0f32; w * h];
+    for i in 0..(w * h) {
+        let o = i * 4;
+        let pl = 0.299 * f32::from(prev_rgba[o])
+            + 0.587 * f32::from(prev_rgba[o + 1])
+            + 0.114 * f32::from(prev_rgba[o + 2]);
+        let tl = 0.299 * f32::from(target_rgba[o])
+            + 0.587 * f32::from(target_rgba[o + 1])
+            + 0.114 * f32::from(target_rgba[o + 2]);
+        prev_luma_all[i] = pl;
+        target_luma_all[i] = tl;
+        if i % 16 == 0 {
+            luma_samples.push(tl);
+        }
+    }
+    luma_samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let paper_luma = luma_samples
+        .get((luma_samples.len() * 90) / 100)
+        .copied()
+        .unwrap_or(244.0)
+        .clamp(160.0, 255.0);
+    let inv_paper = 1.0 / paper_luma.max(32.0);
+
+    let prev_dark: Vec<f32> = prev_luma_all
+        .iter()
+        .map(|&l| ((paper_luma - l) * inv_paper).clamp(0.0, 1.0))
+        .collect();
+    let target_dark: Vec<f32> = target_luma_all
+        .iter()
+        .map(|&l| ((paper_luma - l) * inv_paper).clamp(0.0, 1.0))
+        .collect();
+
+    // 2. 刚体平移配准消除分步拍照漂移
+    let (dx, dy, align_conf) = register_translation_coarse_to_fine(
+        &prev_dark,
+        &target_dark,
+        w,
+        h,
+        req.max_shift_px.clamp(0, 32),
+    );
+
+    // 3. 在 ROI 内计算正向新增墨迹差分图
+    let d_thresh = req.delta_threshold.clamp(0.03, 0.55);
+    let rn = rw * rh;
+    let mut delta_ink = vec![0.0f32; rn];
+    let mut raw_mask = vec![0u8; rn];
+    for ly in 0..rh {
+        let gy = ry0 + ly;
+        let ty = gy as i32 + dy;
+        for lx in 0..rw {
+            let gx = rx0 + lx;
+            let tx = gx as i32 + dx;
+            if tx < 0 || ty < 0 || tx >= w as i32 || ty >= h as i32 {
+                continue;
+            }
+            let pidx = gy * w + gx;
+            let tidx = ty as usize * w + tx as usize;
+            let diff = (target_dark[tidx] - prev_dark[pidx]).max(0.0);
+            if diff >= d_thresh {
+                let ridx = ly * rw + lx;
+                delta_ink[ridx] = target_dark[tidx].max(diff);
+                raw_mask[ridx] = 1;
+            }
+        }
+    }
+
+    // 3x3 孤立噪点剔除
+    let mut mask = vec![0u8; rn];
+    let mut delta_ink_px = 0usize;
+    for ly in 0..rh {
+        for lx in 0..rw {
+            let idx = ly * rw + lx;
+            if raw_mask[idx] == 0 {
+                continue;
+            }
+            let mut nb = 0u8;
+            for oy in -1i32..=1 {
+                for ox in -1i32..=1 {
+                    if ox == 0 && oy == 0 {
+                        continue;
+                    }
+                    let nx = lx as i32 + ox;
+                    let ny = ly as i32 + oy;
+                    if nx >= 0 && ny >= 0 && nx < rw as i32 && ny < rh as i32 {
+                        nb += raw_mask[ny as usize * rw + nx as usize];
+                    }
+                }
+            }
+            if nb >= 2 {
+                mask[idx] = 1;
+                delta_ink_px += 1;
+            }
+        }
+    }
+
+    if delta_ink_px < 12 {
+        return FitDeltaStrokesResult {
+            roi_bbox: clamped_roi,
+            aligned_shift_px: [dx, dy],
+            alignment_confidence: r3(align_conf),
+            delta_ink_px,
+            paper_luma: r2(paper_luma),
+            strokes: Vec::new(),
+        };
+    }
+
+    // 4. 提取 8-连通新增笔画区域，按墨量积分排序取前 budget 条真实单笔
+    let mut visited = vec![0u8; rn];
+    let mut comps: Vec<(f32, Vec<(usize, usize)>)> = Vec::new();
+    let mut q = std::collections::VecDeque::new();
+    for ly in 0..rh {
+        for lx in 0..rw {
+            let start = ly * rw + lx;
+            if mask[start] == 0 || visited[start] != 0 {
+                continue;
+            }
+            visited[start] = 1;
+            q.push_back((lx, ly));
+            let mut pixels = Vec::new();
+            let mut mass_sum = 0.0f32;
+            while let Some((cx, cy)) = q.pop_front() {
+                let ci = cy * rw + cx;
+                pixels.push((cx, cy));
+                mass_sum += delta_ink[ci];
+                for oy in -1i32..=1 {
+                    for ox in -1i32..=1 {
+                        if ox == 0 && oy == 0 {
+                            continue;
+                        }
+                        let nx = cx as i32 + ox;
+                        let ny = cy as i32 + oy;
+                        if nx >= 0 && ny >= 0 && nx < rw as i32 && ny < rh as i32 {
+                            let ni = ny as usize * rw + nx as usize;
+                            if mask[ni] != 0 && visited[ni] == 0 {
+                                visited[ni] = 1;
+                                q.push_back((nx as usize, ny as usize));
+                            }
+                        }
+                    }
+                }
+            }
+            if pixels.len() >= 10 {
+                comps.push((mass_sum, pixels));
+            }
+        }
+    }
+    comps.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    comps.truncate(budget);
+
+    let min_len = req.min_stroke_length_px.max(4.0);
+    let mut strokes = Vec::with_capacity(comps.len());
+    let mut comp_mask = vec![0u8; rn];
+
+    for (_mass, pixels) in comps {
+        for &(px, py) in &pixels {
+            comp_mask[py * rw + px] = 1;
+        }
+        let edt = chamfer_edt_roi(&comp_mask, rw, rh);
+        let raw_path = trace_component_medial_path(&pixels, &comp_mask, &edt, rw, rh);
+
+        if raw_path.len() < 2 {
+            for &(px, py) in &pixels {
+                comp_mask[py * rw + px] = 0;
+            }
+            continue;
+        }
+
+        // 计算弧长并过滤过短噪斑
+        let mut cum_len = vec![0.0f32; raw_path.len()];
+        for i in 1..raw_path.len() {
+            let ddx = raw_path[i].0 as f32 - raw_path[i - 1].0 as f32;
+            let ddy = raw_path[i].1 as f32 - raw_path[i - 1].1 as f32;
+            cum_len[i] = cum_len[i - 1] + (ddx * ddx + ddy * ddy).sqrt();
+        }
+        let total_len = *cum_len.last().unwrap_or(&0.0);
+        if total_len < min_len {
+            for &(px, py) in &pixels {
+                comp_mask[py * rw + px] = 0;
+            }
+            continue;
+        }
+
+        let sample_raw_u = |u: f32| -> (f32, f32, f32) {
+            let target_s = u.clamp(0.0, 1.0) * total_len;
+            let mut seg = 0usize;
+            while seg + 1 < cum_len.len() && cum_len[seg + 1] < target_s {
+                seg += 1;
+            }
+            let next = (seg + 1).min(raw_path.len() - 1);
+            let span = (cum_len[next] - cum_len[seg]).max(1e-4);
+            let t = ((target_s - cum_len[seg]) / span).clamp(0.0, 1.0);
+            let x = raw_path[seg].0 as f32 + (raw_path[next].0 as f32 - raw_path[seg].0 as f32) * t;
+            let y = raw_path[seg].1 as f32 + (raw_path[next].1 as f32 - raw_path[seg].1 as f32) * t;
+            let ix = (x.round() as usize).min(rw - 1);
+            let iy = (y.round() as usize).min(rh - 1);
+            let w_px = (edt[iy * rw + ix] * 2.0).max(2.0);
+            (x, y, w_px)
+        };
+
+        // 两遍 BFS 测地端点落在外轮廓 1px 边缘上，内缩约半个端头半径使首尾落回真实笔心，避免外溢与假淡墨端噪
+        let head_probe_r = (sample_raw_u(0.10).2 * 0.5).max(1.0);
+        let tail_probe_r = (sample_raw_u(0.90).2 * 0.5).max(1.0);
+        let u_trim_start = ((head_probe_r * 0.72) / total_len.max(1.0)).clamp(0.015, 0.12);
+        let u_trim_end = ((tail_probe_r * 0.72) / total_len.max(1.0)).clamp(0.015, 0.12);
+        let u_span = (1.0 - u_trim_start - u_trim_end).max(0.25);
+        let sample_at_u = |u: f32| -> (f32, f32, f32) {
+            sample_raw_u(u_trim_start + u.clamp(0.0, 1.0) * u_span)
+        };
+
+        // 按弧长均匀重采样为 8..=18 个平滑控制点 + 实测法向宽度 + 实测纵向亮度/墨浓度曲线
+        let pt_count = ((total_len / 14.0).round() as usize).clamp(8, 18);
+        let mut pts = Vec::with_capacity(pt_count);
+        let mut widths = Vec::with_capacity(pt_count);
+        for i in 0..pt_count {
+            let u = i as f32 / (pt_count - 1) as f32;
+            let (lx, ly, w_px) = sample_at_u(u);
+            pts.push([rx0 as f32 + lx, ry0 as f32 + ly]);
+            widths.push(w_px);
+        }
+
+        // 轻度拉普拉斯平滑中轴点（保留首尾端精确位置）
+        if pts.len() >= 4 {
+            let orig = pts.clone();
+            for i in 1..(pts.len() - 1) {
+                pts[i][0] = orig[i - 1][0] * 0.22 + orig[i][0] * 0.56 + orig[i + 1][0] * 0.22;
+                pts[i][1] = orig[i - 1][1] * 0.22 + orig[i][1] * 0.56 + orig[i + 1][1] * 0.22;
+            }
+        }
+
+        // 沿中轴实测纵向亮度曲线 luma_curve[] 与墨浓度曲线 ink_curve[]（仅在笔画掩码核心内采样）
+        let mut luma_curve = Vec::with_capacity(curve_n);
+        let mut ink_curve = Vec::with_capacity(curve_n);
+        for i in 0..curve_n {
+            let u = i as f32 / (curve_n - 1) as f32;
+            let (lx, ly, w_px) = sample_at_u(u);
+            let rad = ((w_px * 0.26).round() as i32).clamp(1, 5);
+            let lcx = lx.round() as i32;
+            let lcy = ly.round() as i32;
+            let mut l_sum = 0.0f32;
+            let mut d_sum = 0.0f32;
+            let mut cnt = 0usize;
+            for oy in -rad..=rad {
+                for ox in -rad..=rad {
+                    let nlx = lcx + ox;
+                    let nly = lcy + oy;
+                    if nlx < 0 || nly < 0 || nlx >= rw as i32 || nly >= rh as i32 {
+                        continue;
+                    }
+                    if comp_mask[nly as usize * rw + nlx as usize] == 0 {
+                        continue;
+                    }
+                    let tx = rx0 as i32 + nlx + dx;
+                    let ty = ry0 as i32 + nly + dy;
+                    if tx >= 0 && ty >= 0 && tx < w as i32 && ty < h as i32 {
+                        let tidx = ty as usize * w + tx as usize;
+                        l_sum += target_luma_all[tidx] / 255.0;
+                        d_sum += target_dark[tidx];
+                        cnt += 1;
+                    }
+                }
+            }
+            let avg_l = if cnt > 0 { l_sum / cnt as f32 } else { 0.85 };
+            let avg_d = if cnt > 0 { d_sum / cnt as f32 } else { 0.15 };
+            luma_curve.push(r3(avg_l.clamp(0.0, 1.0)));
+            ink_curve.push(r3(avg_d.clamp(0.02, 1.0)));
+        }
+
+        // 清理临时掩码复用缓冲
+        for &(px, py) in &pixels {
+            comp_mask[py * rw + px] = 0;
+        }
+
+        // 若尾段明显比首段浓（实测运笔反方向），自动翻转以符合“落笔浓 -> 收笔淡”自然行笔方向
+        let head_ink = ink_curve[0..3.min(curve_n)].iter().sum::<f32>() / 3.0f32.min(curve_n as f32);
+        let tail_ink = ink_curve[curve_n.saturating_sub(3)..].iter().sum::<f32>()
+            / 3.0f32.min(curve_n as f32);
+        if tail_ink > head_ink + 0.14 {
+            pts.reverse();
+            widths.reverse();
+            luma_curve.reverse();
+            ink_curve.reverse();
+        }
+
+        // 统计主宽度、起收宽比、平均墨色与 RGB
+        let mut sorted_w = widths.clone();
+        sorted_w.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let p80_w = sorted_w[(sorted_w.len() * 80) / 100].max(2.0);
+        let head_w = widths[0];
+        let tail_w = widths[widths.len() - 1];
+        let entry_taper_ratio = (head_w / p80_w).clamp(0.08, 1.0);
+        let tip_taper_ratio = (tail_w / p80_w).clamp(0.08, 1.0);
+
+        let peak_ink = ink_curve.iter().copied().fold(0.0f32, f32::max);
+        let mean_ink = ink_curve.iter().sum::<f32>() / ink_curve.len().max(1) as f32;
+        let tail_fade = (ink_curve[0] - ink_curve[curve_n - 1]).clamp(0.0, 1.0);
+
+        // 采样真实主墨色（取最浓前 30% 像素均色）
+        let mut r_sum = 0.0f64;
+        let mut g_sum = 0.0f64;
+        let mut b_sum = 0.0f64;
+        let mut col_cnt = 0usize;
+        let dark_cut = (peak_ink * 0.65).max(d_thresh);
+        let mut dry_white_px = 0usize;
+        for &(lx, ly) in &pixels {
+            let tx = (rx0 + lx) as i32 + dx;
+            let ty = (ry0 + ly) as i32 + dy;
+            if tx < 0 || ty < 0 || tx >= w as i32 || ty >= h as i32 {
+                continue;
+            }
+            let tidx = ty as usize * w + tx as usize;
+            let d = target_dark[tidx];
+            if d >= dark_cut {
+                let o = tidx * 4;
+                r_sum += f64::from(target_rgba[o]);
+                g_sum += f64::from(target_rgba[o + 1]);
+                b_sum += f64::from(target_rgba[o + 2]);
+                col_cnt += 1;
+            } else if d < 0.22 {
+                dry_white_px += 1;
+            }
+        }
+        let avg_r = if col_cnt > 0 { (r_sum / col_cnt as f64).round() as u8 } else { 24 };
+        let avg_g = if col_cnt > 0 { (g_sum / col_cnt as f64).round() as u8 } else { 23 };
+        let avg_b = if col_cnt > 0 { (b_sum / col_cnt as f64).round() as u8 } else { 22 };
+        let color_hex = format!("#{avg_r:02X}{avg_g:02X}{avg_b:02X}");
+
+        let dry_ratio = (dry_white_px as f32 / pixels.len().max(1) as f32).clamp(0.0, 1.0);
+        let dry_brush = if dry_ratio > 0.22 {
+            ((dry_ratio - 0.18) * 1.4).clamp(0.10, 0.72)
+        } else {
+            0.0
+        };
+        let splay_boost = if dry_brush > 0.18 && p80_w >= 14.0 {
+            (dry_brush * 0.85).clamp(0.0, 0.65)
+        } else {
+            0.0
+        };
+
+        let (ink_tone, ink_floor_luma, opacity, blend_mode, water_load) = if peak_ink >= 0.82 {
+            ("jiao", 0.0f32, 0.96f32, "ink_multiply", 0.28f32)
+        } else if peak_ink >= 0.64 {
+            ("nong", 0.03f32, 0.88f32, "ink_multiply", 0.40f32)
+        } else if peak_ink >= 0.42 {
+            ("zhong", 0.12f32, 0.72f32, "ink_wet_merge", 0.56f32)
+        } else if peak_ink >= 0.22 {
+            ("dan", 0.24f32, 0.52f32, "ink_wet_merge", 0.68f32)
+        } else {
+            ("qing", 0.42f32, 0.34f32, "ink_wet_merge", 0.78f32)
+        };
+
+        let brush = if p80_w <= 9.0 {
+            "maobi-langhao"
+        } else if mean_ink < 0.55 || tail_fade > 0.25 {
+            "maobi-yanghao-wash"
+        } else {
+            "maobi-jianhao"
+        };
+
+        let entry_style = if entry_taper_ratio < 0.42 {
+            "lu_feng"
+        } else {
+            "cang_feng"
+        };
+        let (exit_style, lift_fade_length, exit_feather_spread) =
+            if tip_taper_ratio >= 0.55 && tail_fade >= 0.18 {
+                ("mist_fade", 0.36f32, 0.48f32)
+            } else if tip_taper_ratio < 0.38 {
+                ("chu_feng", 0.22f32, 0.12f32)
+            } else {
+                ("hui_feng", 0.12f32, 0.10f32)
+            };
+
+        let edge_soft = if matches!(ink_tone, "qing" | "dan" | "zhong") {
+            0.52f32
+        } else {
+            0.18f32
+        };
+        let paper_bite = if dry_brush > 0.12 { 0.28f32 } else { 0.14f32 };
+
+        let pts_json: Vec<serde_json::Value> = pts
+            .iter()
+            .zip(widths.iter())
+            .map(|(p, &w_px)| {
+                serde_json::json!({
+                    "x": r2(p[0]),
+                    "y": r2(p[1]),
+                    "width": r2(w_px),
+                    "pressure": r2((w_px / p80_w).clamp(0.25, 1.0))
+                })
+            })
+            .collect();
+
+        let mut params = serde_json::json!({
+            "brush": brush,
+            "size": r2(p80_w),
+            "ink_tone": ink_tone,
+            "color": color_hex,
+            "opacity": r2(opacity),
+            "blend_mode": blend_mode,
+            "ink_floor_luma": r2(ink_floor_luma),
+            "entry_style": entry_style,
+            "exit_style": exit_style,
+            "entry_taper_ratio": r2(entry_taper_ratio),
+            "tip_taper_ratio": r2(tip_taper_ratio),
+            "lift_fade_length": r2(lift_fade_length),
+            "exit_feather_spread": r2(exit_feather_spread),
+            "ink_curve": ink_curve,
+            "dry_brush": r2(dry_brush),
+            "splay_boost": r2(splay_boost),
+            "edge_soft": r2(edge_soft),
+            "paper_bite": r2(paper_bite),
+            "bristle_physics": true,
+            "points": pts_json,
+        });
+        if let Some(lid) = req.layer_id.as_deref() {
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert("layer_id".to_string(), serde_json::json!(lid));
+            }
+        }
+
+        strokes.push(UniversalStrokeIR {
+            stroke_index: strokes.len(),
+            brush: brush.to_string(),
+            ink_tone: ink_tone.to_string(),
+            color: color_hex,
+            opacity: r2(opacity),
+            blend_mode: blend_mode.to_string(),
+            ink_floor_luma: r2(ink_floor_luma),
+            size_px: r2(p80_w),
+            points: pts.into_iter().map(|p| [r2(p[0]), r2(p[1])]).collect(),
+            widths: widths.into_iter().map(r2).collect(),
+            luma_curve,
+            ink_curve,
+            entry_style: entry_style.to_string(),
+            exit_style: exit_style.to_string(),
+            entry_taper_ratio: r2(entry_taper_ratio),
+            tip_taper_ratio: r2(tip_taper_ratio),
+            lift_fade_length: r2(lift_fade_length),
+            exit_feather_spread: r2(exit_feather_spread),
+            dry_brush: r2(dry_brush),
+            splay_boost: r2(splay_boost),
+            edge_soft: r2(edge_soft),
+            paper_bite: r2(paper_bite),
+            water_load: r2(water_load),
+            area_px: pixels.len(),
+            params,
+        });
+    }
+
+    FitDeltaStrokesResult {
+        roi_bbox: clamped_roi,
+        aligned_shift_px: [dx, dy],
+        alignment_confidence: r3(align_conf),
+        delta_ink_px,
+        paper_luma: r2(paper_luma),
+        strokes,
+    }
+}

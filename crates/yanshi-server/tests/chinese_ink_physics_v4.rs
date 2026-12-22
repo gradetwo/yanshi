@@ -1203,3 +1203,153 @@ fn regression_jianhao_dark_ink_parity_and_mist_fade_gradient_e2e() {
         "Issue 1+2 E2E failed: profile={profile:?}, max_step={max_step:.1}, monotonic={monotonic}"
     );
 }
+
+
+#[test]
+fn module4_all_maobi_brushes_dark_ink_contract_and_fit_delta_e2e() {
+    // 统一笔刷契约：所有 maobi-* 在相同深色/高不透明/ink_multiply/ink_floor_luma=0 下严禁静默退化浅灰
+    let brushes = [
+        "maobi-jianhao",
+        "maobi-langhao",
+        "maobi-yanghao",
+        "maobi-yanghao-wash",
+        "maobi-shufa",
+        "maobi-baiyun-wash",
+        "maobi-kubi",
+        "maobi-gouxian",
+    ];
+    for brush in brushes {
+        let (mut ws, doc_id) = setup_doc(220, 140);
+        let res = call_tool(
+            &mut ws,
+            &doc_id,
+            "brush_stroke",
+            &json!({
+                "layer_id": "ink",
+                "brush": brush,
+                "size": 36.0,
+                "color": "#0E0D0C",
+                "opacity": 0.96,
+                "blend_mode": "ink_multiply",
+                "ink_floor_luma": 0.0,
+                "wait_for_render": true,
+                "points": [
+                    {"x": 36.0, "y": 70.0, "pressure": 0.92},
+                    {"x": 184.0, "y": 70.0, "pressure": 0.92}
+                ]
+            }),
+        );
+        assert_eq!(res["ok"], true, "contract stroke failed for {brush}: {res}");
+        let (_rw, _rh, rgba) = ws
+            .render_region_raw(&doc_id, Bbox::new(0.0, 0.0, 220.0, 140.0))
+            .expect("render");
+        let mut min_luma = 255.0f64;
+        for y in 66..=74usize {
+            for x in 70..=150usize {
+                let o = (y * 220 + x) * 4;
+                let l = (f64::from(rgba[o]) + f64::from(rgba[o + 1]) + f64::from(rgba[o + 2])) / 3.0;
+                if l < min_luma {
+                    min_luma = l;
+                }
+            }
+        }
+        println!("[Contract] {brush:20} core min_luma = {min_luma:.1}");
+        assert!(
+            min_luma < 45.0,
+            "Brush contract violated for {brush}: degraded to light gray (min_luma={min_luma:.1})"
+        );
+    }
+
+    // E2E: 通过 MCP 工具调用 fit_delta_strokes 验证两帧增量反演与通用笔触 IR 输出
+    let dir = std::env::temp_dir().join(format!("yanshi_fit_delta_e2e_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let prev_path = dir.join("prev.png");
+    let target_path = dir.join("target.png");
+
+    let (mut ws, doc_id) = setup_doc(240, 180);
+    let r1 = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "ink",
+            "brush": "maobi-jianhao",
+            "size": 24.0,
+            "ink_tone": "nong",
+            "color": "#141312",
+            "opacity": 0.92,
+            "blend_mode": "ink_multiply",
+            "ink_floor_luma": 0.0,
+            "wait_for_render": true,
+            "points": [
+                {"x": 36.0, "y": 50.0, "pressure": 0.90},
+                {"x": 204.0, "y": 50.0, "pressure": 0.90}
+            ]
+        }),
+    );
+    assert_eq!(r1["ok"], true);
+    let exp1 = call_tool(
+        &mut ws,
+        &doc_id,
+        "export_png",
+        &json!({ "path": prev_path.to_string_lossy() }),
+    );
+    assert_eq!(exp1["ok"], true, "export prev png failed: {exp1}");
+
+    let r2 = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "ink",
+            "brush": "maobi-yanghao-wash",
+            "size": 34.0,
+            "ink_tone": "jiao",
+            "color": "#101010",
+            "opacity": 0.94,
+            "blend_mode": "ink_multiply",
+            "longitudinal_ink_gradient": 0.72,
+            "exit_style": "mist_fade",
+            "ink_floor_luma": 0.0,
+            "wait_for_render": true,
+            "points": [
+                {"x": 42.0, "y": 115.0, "pressure": 0.92},
+                {"x": 122.0, "y": 135.0, "pressure": 0.88},
+                {"x": 202.0, "y": 118.0, "pressure": 0.85}
+            ]
+        }),
+    );
+    assert_eq!(r2["ok"], true);
+    let exp2 = call_tool(
+        &mut ws,
+        &doc_id,
+        "export_png",
+        &json!({ "path": target_path.to_string_lossy() }),
+    );
+    assert_eq!(exp2["ok"], true, "export target png failed: {exp2}");
+
+    let delta_res = call_tool(
+        &mut ws,
+        &doc_id,
+        "fit_delta_strokes",
+        &json!({
+            "prev_image": prev_path.to_string_lossy(),
+            "target_image": target_path.to_string_lossy(),
+            "layer_id": "ink",
+            "stroke_budget": 3
+        }),
+    );
+    assert_eq!(delta_res["ok"], true, "fit_delta_strokes failed: {delta_res}");
+    assert_eq!(delta_res["stroke_count"], 1, "expected 1 delta stroke: {delta_res}");
+    let st0 = &delta_res["strokes"][0];
+    assert_eq!(st0["luma_curve"].as_array().unwrap().len(), 12);
+    assert_eq!(st0["ink_curve"].as_array().unwrap().len(), 12);
+    println!(
+        "[DeltaE2E] brush={} exit={} tip_taper={} ink_curve_head={} tail={}",
+        st0["brush"],
+        st0["exit_style"],
+        st0["tip_taper_ratio"],
+        st0["ink_curve"][0],
+        st0["ink_curve"][11]
+    );
+}

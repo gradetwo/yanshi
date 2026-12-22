@@ -662,6 +662,13 @@ pub(super) fn try_execute_v4_physics_stroke(
                 .get("exit_style")
                 .and_then(Value::as_str)
                 .is_some_and(|st| !st.trim().is_empty())
+            || args.get("tip_taper_ratio").and_then(Value::as_f64).is_some()
+            || args.get("entry_taper_ratio").and_then(Value::as_f64).is_some()
+            || args.get("lift_fade_length").and_then(Value::as_f64).is_some()
+            || args.get("exit_feather_spread").and_then(Value::as_f64).is_some()
+            || args.get("ink_curve").and_then(Value::as_array).is_some_and(|a| a.len() >= 2)
+            || args.get("luma_curve").and_then(Value::as_array).is_some_and(|a| a.len() >= 2)
+            || args.get("wet_repulsion").and_then(Value::as_f64).is_some()
             || args
                 .get("wet_overlap_ceiling")
                 .and_then(Value::as_f64)
@@ -1222,6 +1229,41 @@ fn execute_v4_physics_stroke_inner(
         .and_then(Value::as_f64)
         .unwrap_or(0.0)
         .clamp(0.0, 1.0) as f32;
+    let tip_taper_ratio = args
+        .get("tip_taper_ratio")
+        .and_then(Value::as_f64)
+        .map(|v| v.clamp(0.0, 1.0) as f32);
+    let entry_taper_ratio = args
+        .get("entry_taper_ratio")
+        .and_then(Value::as_f64)
+        .map(|v| v.clamp(0.0, 1.0) as f32);
+    let lift_fade_length = args
+        .get("lift_fade_length")
+        .and_then(Value::as_f64)
+        .map(|v| v.clamp(0.0, 0.75) as f32);
+    let exit_feather_spread = args
+        .get("exit_feather_spread")
+        .and_then(Value::as_f64)
+        .map(|v| v.clamp(0.0, 1.0) as f32);
+    let ink_curve_vec: Vec<f32> = if let Some(arr) = args.get("ink_curve").and_then(Value::as_array) {
+        arr.iter()
+            .filter_map(Value::as_f64)
+            .map(|v| v.clamp(0.02, 1.0) as f32)
+            .collect()
+    } else if let Some(arr) = args.get("luma_curve").and_then(Value::as_array) {
+        arr.iter()
+            .filter_map(Value::as_f64)
+            .map(|v| (1.0 - v.clamp(0.0, 1.0)).clamp(0.02, 1.0) as f32)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let wet_repulsion = args
+        .get("wet_repulsion")
+        .or_else(|| args.get("wet_ink").and_then(|v| v.get("wet_repulsion")))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
     let split_onset_t = args
         .get("split_onset_t")
         .or_else(|| args.get("wet_ink").and_then(|v| v.get("split_onset_t")))
@@ -1724,6 +1766,12 @@ fn execute_v4_physics_stroke_inner(
         pomo_diffusion_radius_px,
         pomo_feather_softness,
         edge_soft,
+        tip_taper_ratio,
+        entry_taper_ratio,
+        lift_fade_length,
+        exit_feather_spread,
+        ink_curve: &ink_curve_vec,
+        wet_repulsion,
         split_onset_t,
         split_cluster_variance,
         split_channel_depth,
@@ -1968,6 +2016,12 @@ fn execute_v4_physics_stroke_inner(
         "points": args.get("points").cloned().unwrap_or(Value::Null),
     });
     if let Some(m) = stroke_meta_val.as_object_mut() {
+        m.insert("tip_taper_ratio".into(), json!(tip_taper_ratio));
+        m.insert("entry_taper_ratio".into(), json!(entry_taper_ratio));
+        m.insert("lift_fade_length".into(), json!(lift_fade_length));
+        m.insert("exit_feather_spread".into(), json!(exit_feather_spread));
+        m.insert("ink_curve".into(), json!(ink_curve_vec));
+        m.insert("wet_repulsion".into(), json!(wet_repulsion));
         m.insert(
             "pomo_diffusion_radius_px".into(),
             json!(pomo_diffusion_radius_px),
@@ -4844,6 +4898,97 @@ pub(super) fn read_fit_xieyi_region_strokes(
         "strokes": result.strokes,
     }))
 }
+
+/// 轨道 B：单步增量反演工具（`fit_delta_strokes`）：
+/// 对比两帧（`prev_image` 与 `target_image`），自动做刚体平移配准消除拍照漂移，
+/// 提取新增墨迹中的 1..=budget 条真实单笔中轴、实测宽度 `widths[]` 与纵向亮度/墨浓度曲线 `luma_curve[]` / `ink_curve[]`。
+pub(super) fn read_fit_delta_strokes(
+    _ctx: &mut ToolContext<'_>,
+    args: &Value,
+) -> Result<Value> {
+    use yanshi_ink_physics::xieyi_planner::{fit_delta_strokes, FitDeltaStrokesRequest};
+
+    let prev_path = args
+        .get("prev_image")
+        .or_else(|| args.get("prev_image_path"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            YanshiError::new(
+                ErrorCode::InvalidArgument,
+                ErrorContext::detail("fit_delta_strokes 缺少 prev_image"),
+            )
+        })?;
+    let target_path = args
+        .get("target_image")
+        .or_else(|| args.get("target_image_path"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            YanshiError::new(
+                ErrorCode::InvalidArgument,
+                ErrorContext::detail("fit_delta_strokes 缺少 target_image"),
+            )
+        })?;
+    let (pw, ph, prev_rgba) = decode_reference_image_rgba(prev_path)?;
+    let (tw, th, target_rgba) = decode_reference_image_rgba(target_path)?;
+    if pw != tw || ph != th {
+        return Err(YanshiError::new(
+            ErrorCode::InvalidArgument,
+            ErrorContext::detail(format!(
+                "fit_delta_strokes 要求 prev_image ({pw}x{ph}) 与 target_image ({tw}x{th}) 尺寸一致"
+            )),
+        ));
+    }
+    let roi_bbox = parse_rect4(args.get("roi_bbox")).map(|r| {
+        [
+            r[0].max(0.0).round() as u32,
+            r[1].max(0.0).round() as u32,
+            r[2].max(0.0).round() as u32,
+            r[3].max(0.0).round() as u32,
+        ]
+    });
+    let req = FitDeltaStrokesRequest {
+        roi_bbox,
+        layer_id: args
+            .get("layer_id")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        stroke_budget: args
+            .get("stroke_budget")
+            .and_then(Value::as_u64)
+            .unwrap_or(3) as usize,
+        max_shift_px: args
+            .get("max_shift_px")
+            .and_then(Value::as_i64)
+            .unwrap_or(12) as i32,
+        delta_threshold: args
+            .get("delta_threshold")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.10) as f32,
+        min_stroke_length_px: args
+            .get("min_stroke_length_px")
+            .and_then(Value::as_f64)
+            .unwrap_or(10.0) as f32,
+        curve_samples: args
+            .get("curve_samples")
+            .and_then(Value::as_u64)
+            .unwrap_or(12) as usize,
+    };
+    let result = fit_delta_strokes(&prev_rgba, &target_rgba, tw, th, &req);
+    Ok(json!({
+        "ok": true,
+        "prev_image": prev_path,
+        "target_image": target_path,
+        "image_size": [tw, th],
+        "roi_bbox": result.roi_bbox,
+        "aligned_shift_px": result.aligned_shift_px,
+        "alignment_confidence": result.alignment_confidence,
+        "delta_ink_px": result.delta_ink_px,
+        "paper_luma": result.paper_luma,
+        "stroke_count": result.strokes.len(),
+        "strokes": result.strokes,
+    }))
+}
+
 
 /// 统一解码 PNG / JPEG 参考图到 RGBA8（优先使用内置 `yanshi_render::png::decode_png`，回退 `image` JPEG 解码）。
 fn decode_reference_image_rgba(path: &str) -> Result<(u32, u32, Vec<u8>)> {

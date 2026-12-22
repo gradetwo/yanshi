@@ -842,6 +842,16 @@ pub struct BristleRasterConfig {
     pub pomo_feather_softness: f32,
     /// 笔触边缘柔化度（0..1，扩大柔边羽化但不抹杀宣纸纤维毛边）
     pub edge_soft: f32,
+    /// 连续笔尾收锋宽比 `0.0..=1.0`（`0.0`=尖锋出，`0.85..1.0`=宽笔平提；`None` 沿用 `exit_style`）。
+    pub tip_taper_ratio: Option<f32>,
+    /// 连续起笔宽比 `0.0..=1.0`（`0.0`=尖入，`0.85..1.0`=宽笔顿入/平落；`None` 沿用 `entry_style`）。
+    pub entry_taper_ratio: Option<f32>,
+    /// 提笔淡出段占全笔弧长比例 `0.0..=0.75`（`None` 时 `MistFade` 默认 `0.42`，其余模式默认不强制淡出）。
+    pub lift_fade_length: Option<f32>,
+    /// 提笔瞬间毛细微散羽化扩展 `0.0..=1.0`（与 `tip_taper_ratio` 正交，宽笔平提亦可雾散收尾）。
+    pub exit_feather_spread: Option<f32>,
+    /// 实测纵向墨浓度曲线（沿弧长 `u ∈ [0, 1]` 均匀采样，值域 `0.0..=1.0`，非空时替代单一标量 `longitudinal_ink_gradient`）。
+    pub ink_curve: Vec<f32>,
     /// 大笔动态分叉起势弧长阈值（0.0..=0.95，`None` 时大笔自动 0.28、小笔 0.0）：入笔聚锋实墨，中后段随压感与弧长撕裂分叉。
     pub split_onset_t: Option<f32>,
     /// 分叉笔束宽窄方差（0.0..=1.0，默认 0.62）：打破等宽平行耙子齿，产生宽墨带与细飞白丝混杂的有机分叉。
@@ -2794,8 +2804,18 @@ pub fn rasterize_stroke_buffer(
         let mut callig_square_boost = 0.0f32;
         let mut callig_ink_boost = 1.0f32;
         let mut chufeng_elong = 0.0f32;
+        let lift_len_cfg = cfg.lift_fade_length.map(|v| v.clamp(0.06, 0.75));
+        let exit_feather_cfg = cfg.exit_feather_spread.unwrap_or(0.0).clamp(0.0, 1.0);
         let style_width_mul = {
-            let em = match cfg.entry_style {
+            let em = if let Some(er) = cfg.entry_taper_ratio {
+                let er_c = er.clamp(0.06, 1.0);
+                let head = smoothstep(0.0, 0.22, stroke_u);
+                er_c + (1.0 - er_c) * head
+            } else if pt.width.is_some() {
+                // 调用方传入实测 widths[] 时，entry_style 不强行覆写起笔宽度
+                1.0
+            } else {
+                match cfg.entry_style {
                 EntryStyle::LuFeng => {
                     0.26 + 0.74 * smoothstep(0.0, (0.45 * l).max(4.0), cur_travel)
                 }
@@ -2843,8 +2863,18 @@ pub fn rasterize_stroke_buffer(
                         1.0
                     }
                 }
+                }
             };
-            let xm = match cfg.exit_style {
+            let xm = if let Some(tr) = cfg.tip_taper_ratio {
+                let tr_c = tr.clamp(0.06, 1.0);
+                let tail_start = (1.0 - lift_len_cfg.unwrap_or(0.32)).clamp(0.25, 0.94);
+                let tail = smoothstep(tail_start, 1.0, stroke_u);
+                1.0 - (1.0 - tr_c) * tail
+            } else if pt.width.is_some() {
+                // 调用方传入实测 widths[] 时，exit_style 不强行覆写末端宽度，仅调制提笔淡出与绒毛边缘
+                1.0
+            } else {
+                match cfg.exit_style {
                 ExitStyle::ChuFeng => {
                     let tail = smoothstep(0.70, 1.0, stroke_u);
                     chufeng_elong = tail;
@@ -2925,6 +2955,7 @@ pub fn rasterize_stroke_buffer(
                     } else {
                         1.0
                     }
+                }
                 }
             };
             let waist = if cfg.entry_style == EntryStyle::CangFeng
@@ -3136,7 +3167,31 @@ pub fn rasterize_stroke_buffer(
             water_load = water_load.max(water_floor);
         }
         let long_grad = cfg.longitudinal_ink_gradient.clamp(-1.0, 1.0);
-        if long_grad.abs() > 1e-3 {
+        if cfg.ink_curve.len() >= 2 {
+            // 实测纵向墨浓度曲线（来自 fit_delta_strokes 或手工关键帧）：支持“前浓-中淡-折转复浓-后烟”任意曲线
+            let n = cfg.ink_curve.len();
+            let pos = stroke_u.clamp(0.0, 1.0) * (n - 1) as f32;
+            let idx0 = (pos.floor() as usize).min(n - 1);
+            let idx1 = (idx0 + 1).min(n - 1);
+            let frac = (pos - idx0 as f32).clamp(0.0, 1.0);
+            let frac_s = frac * frac * (3.0 - 2.0 * frac);
+            let c0 = cfg.ink_curve[idx0].clamp(0.02, 1.0);
+            let c1 = cfg.ink_curve[idx1].clamp(0.02, 1.0);
+            let curve_ink = (c0 + (c1 - c0) * frac_s).clamp(0.04, 1.0);
+            let peak_curve = cfg
+                .ink_curve
+                .iter()
+                .copied()
+                .fold(0.0f32, f32::max)
+                .max(0.25);
+            let rel_mul = (curve_ink / peak_curve).clamp(0.06, 1.0);
+            tip_ink = (tip_ink * rel_mul).clamp(0.03, 1.0);
+            belly_ink = (belly_ink * rel_mul).clamp(0.02, 1.0);
+            if !cun_ca_enabled && water_load > 0.18 && rel_mul < 0.75 {
+                let pale_t = (1.0 - rel_mul).clamp(0.0, 1.0);
+                water_load = (water_load * (0.94 + 0.24 * pale_t)).clamp(0.08, 1.0);
+            }
+        } else if long_grad.abs() > 1e-3 {
             let u_prog = stroke_u.clamp(0.0, 1.0);
             if long_grad > 0.0 {
                 // 单调平滑衰减（无 >1.0 顶帽平台与硬台阶）：前黑 -> 中灰 -> 烟灰连续过渡
@@ -3156,17 +3211,33 @@ pub fn rasterize_stroke_buffer(
                 water_load = (water_load * (0.94 + 0.22 * g * u_rev)).clamp(0.08, 1.0);
             }
         }
-        let mist_tail = if cfg.exit_style == ExitStyle::MistFade {
-            smoothstep(0.58, 1.0, stroke_u)
+        let has_lift_fade = cfg.exit_style == ExitStyle::MistFade
+            || lift_len_cfg.is_some()
+            || exit_feather_cfg > 1e-3;
+        let mist_tail = if has_lift_fade {
+            let fade_len = lift_len_cfg.unwrap_or(if cfg.exit_style == ExitStyle::MistFade {
+                0.42
+            } else {
+                0.30
+            });
+            let tail_start = (1.0 - fade_len).clamp(0.25, 0.94);
+            smoothstep(tail_start, 1.0, stroke_u)
         } else {
             0.0
         };
-        if mist_tail > 1e-4 {
+        if mist_tail > 1e-4 && (cfg.exit_style == ExitStyle::MistFade || lift_len_cfg.is_some()) {
             // 宽笔尾生宣雾散淡出：墨量按平滑曲线衰减至烟灰，同时略提含水以助毛细雾化
-            let mist_ink_mul = (1.0 - 0.84 * mist_tail * mist_tail).clamp(0.10, 1.0);
+            let fade_strength = if cfg.exit_style == ExitStyle::MistFade {
+                0.84
+            } else {
+                0.76
+            };
+            let mist_ink_mul = (1.0 - fade_strength * mist_tail * mist_tail).clamp(0.08, 1.0);
             tip_ink = (tip_ink * mist_ink_mul).clamp(0.03, 1.0);
             belly_ink = (belly_ink * mist_ink_mul).clamp(0.02, 1.0);
-            water_load = water_load.max(0.56 * mist_tail).clamp(0.08, 1.0);
+            water_load = water_load
+                .max((0.50 + 0.22 * exit_feather_cfg) * mist_tail)
+                .clamp(0.08, 1.0);
         }
 
         // Calligraphy V4.5 需求 3：重按铺毫出墨物理（pressure > 0.65 或笔宽骤扩时挤墨增浓并抑制非预期散锋空心）
@@ -3572,10 +3643,11 @@ pub fn rasterize_stroke_buffer(
         let fiber_edge_rough = cfg.fiber_edge_roughness.clamp(0.0, 1.5);
         let w_soft_curve = smoothstep(0.16, 0.90, water_load);
         let paper_rough_amp = 0.45 + 0.65 * cfg.paper.roughness_amp.clamp(0.15, 1.0);
-        let pomo_edge_damp = if cfg.paper_bite.is_some_and(|v| v > 0.08) {
+        // 参数正交化：pomo_diffusion / edge_soft 不再抵消 paper_bite 宣纸纤维粗糙度
+        let pomo_edge_damp = if cfg.paper_bite.is_some_and(|v| v > 0.02) || cfg.edge_soft > 0.05 {
             1.0
         } else {
-            1.0 - 0.18 * cfg.pomo_feather_softness.clamp(0.0, 1.0)
+            1.0 - 0.12 * cfg.pomo_feather_softness.clamp(0.0, 1.0)
         };
         let mut water_edge_amp =
             (0.55 + 0.75 * water_load) * paper_rough_amp * fiber_edge_rough * pomo_edge_damp;
@@ -3842,7 +3914,7 @@ pub fn rasterize_stroke_buffer(
             (0.0, 0.0)
         };
         let edge_soft_c = cfg.edge_soft.clamp(0.0, 1.0);
-        let soft_extra = 0.22 * edge_soft_c + 0.28 * mist_tail;
+        let soft_extra = 0.22 * edge_soft_c + (0.28 + 0.36 * exit_feather_cfg) * mist_tail;
         let tip_floor_base = (0.055 + 0.12 * w_soft_curve + soft_extra * 0.85).clamp(0.05, 0.52);
         let belly_spread_base =
             (feather_slope * (0.55 + 0.85 * w_soft_curve) + soft_extra * 0.75).clamp(0.04, 0.60);

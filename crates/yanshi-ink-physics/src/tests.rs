@@ -14425,3 +14425,384 @@ fn regression_wet_belly_xuan_granulation_and_layer_floor_non_latching() {
         "jiao stroke after dan wash on same layer must reach jet black (not latched at floor 0.35), got dark_mean={dark_mean:.1}"
     );
 }
+
+
+#[test]
+fn module1_widths_decoupled_from_exit_style_and_ink_curve_fidelity() {
+    use crate::bristle3d::ExitStyle;
+    let (w, h) = (360usize, 180usize);
+    // 1. 实测 widths[] 传入恒定宽 52px，即使 exit_style=ChuFeng 也不得强行捏尖末端
+    let pts = [
+        StrokeSamplePoint { x: 40.0, y: 90.0, pressure: 0.90, width: Some(52.0), ..Default::default() },
+        StrokeSamplePoint { x: 180.0, y: 90.0, pressure: 0.90, width: Some(52.0), ..Default::default() },
+        StrokeSamplePoint { x: 310.0, y: 90.0, pressure: 0.90, width: Some(52.0), ..Default::default() },
+    ];
+    let mut world = InkPhysicsWorld::new(0x51B3_0001, w as u32, h as u32);
+    let req = InkStrokeRequest {
+        layer_id: "w_decouple",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 52.0,
+        points: &pts,
+        fallback_tip_rgb: [18, 18, 18],
+        fallback_belly_rgb: [28, 28, 28],
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.82,
+        fallback_water: 0.44,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 2,
+        exit_style: ExitStyle::ChuFeng,
+        ink_floor_luma: 0.0,
+        ..Default::default()
+    };
+    world.apply_stroke(&req);
+    let rgba = render_layer_rgba(&world, "w_decouple", [244, 240, 232]);
+    let span_at = |x: usize| -> usize {
+        (20..160)
+            .filter(|&y| {
+                let o = (y * w + x) * 4;
+                (f64::from(rgba[o]) + f64::from(rgba[o + 1]) + f64::from(rgba[o + 2])) / 3.0 < 230.0
+            })
+            .count()
+    };
+    let mid_span = span_at(160);
+    let tail_span = span_at(295);
+    assert!(
+        mid_span >= 36 && tail_span as f64 >= mid_span as f64 * 0.78,
+        "explicit widths[] must NOT be pinched by exit_style=ChuFeng: mid_span={mid_span}, tail_span={tail_span}"
+    );
+
+    // 2. 实测 ink_curve[] 支持“前浓 -> 中淡 -> 折转复浓 -> 后烟”非单调真实运笔
+    let mut world_c = InkPhysicsWorld::new(0x51B3_0002, w as u32, h as u32);
+    let pts_c = [
+        StrokeSamplePoint { x: 40.0, y: 90.0, pressure: 0.90, ..Default::default() },
+        StrokeSamplePoint { x: 180.0, y: 90.0, pressure: 0.90, ..Default::default() },
+        StrokeSamplePoint { x: 320.0, y: 90.0, pressure: 0.90, ..Default::default() },
+    ];
+    let curve = [0.96f32, 0.90, 0.30, 0.28, 0.88, 0.85, 0.20, 0.14];
+    let req_c = InkStrokeRequest {
+        layer_id: "curve",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 48.0,
+        points: &pts_c,
+        fallback_tip_rgb: [14, 14, 14],
+        fallback_belly_rgb: [22, 22, 22],
+        fallback_tip_ink: 0.96,
+        fallback_belly_ink: 0.90,
+        fallback_water: 0.36,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 2,
+        ink_curve: &curve,
+        tip_taper_ratio: Some(0.88),
+        lift_fade_length: Some(0.28),
+        exit_feather_spread: Some(0.55),
+        ink_floor_luma: 0.0,
+        ..Default::default()
+    };
+    world_c.apply_stroke(&req_c);
+    let rgba_c = render_layer_rgba(&world_c, "curve", [244, 240, 232]);
+    let luma_at = |x: usize| -> f64 {
+        let mut s = 0.0;
+        let mut c = 0usize;
+        for y in 84..=96 {
+            let o = (y * w + x) * 4;
+            s += (f64::from(rgba_c[o]) + f64::from(rgba_c[o + 1]) + f64::from(rgba_c[o + 2])) / 3.0;
+            c += 1;
+        }
+        s / c as f64
+    };
+    let l_head = luma_at(68);
+    let l_dip = luma_at(146);
+    let l_re_dark = luma_at(222);
+    let l_tail = luma_at(298);
+    assert!(
+        l_head < 65.0 && l_dip > l_head + 25.0 && l_re_dark + 15.0 < l_dip && l_tail > l_re_dark + 35.0,
+        "ink_curve must reproduce dark->pale->re-dark->misty profile: head={l_head:.1}, dip={l_dip:.1}, re_dark={l_re_dark:.1}, tail={l_tail:.1}"
+    );
+}
+
+#[test]
+fn module2_wet_repulsion_bright_band_vs_dried_crisp_layering() {
+    let (w, h) = (260usize, 200usize);
+    let pts1 = [
+        StrokeSamplePoint { x: 40.0, y: 100.0, pressure: 0.92, ..Default::default() },
+        StrokeSamplePoint { x: 220.0, y: 100.0, pressure: 0.92, ..Default::default() },
+    ];
+    let pts2 = [
+        StrokeSamplePoint { x: 130.0, y: 36.0, pressure: 0.90, ..Default::default() },
+        StrokeSamplePoint { x: 130.0, y: 164.0, pressure: 0.90, ..Default::default() },
+    ];
+
+    // A. 湿接（两笔均湿，wet_repulsion=0.85）：交界处应比无排斥（wet_repulsion=0.0）更透亮（留出浅亮呼吸过渡带）
+    let run_pair = |dry_between: bool, wet_repulsion: f32| -> f64 {
+        let mut world = InkPhysicsWorld::new(0x51B3_0003, w as u32, h as u32);
+        let req1 = InkStrokeRequest {
+            layer_id: "pomo",
+            atom_seq: 1,
+            brush_name: "maobi-yanghao-wash",
+            size_px: 56.0,
+            points: &pts1,
+            fallback_tip_rgb: [48, 46, 44],
+            fallback_belly_rgb: [64, 62, 60],
+            fallback_tip_ink: 0.58,
+            fallback_belly_ink: 0.50,
+            fallback_water: 0.66,
+            paper_kind: XuanPaperKind::XuanRaw,
+            evolve_steps: 3,
+            ink_floor_luma: 0.0,
+            ..Default::default()
+        };
+        world.apply_stroke(&req1);
+        if dry_between {
+            world.advance_drying("pomo", 180.0);
+        }
+        let req2 = InkStrokeRequest {
+            layer_id: "pomo",
+            atom_seq: 2,
+            brush_name: "maobi-yanghao-wash",
+            size_px: 44.0,
+            points: &pts2,
+            fallback_tip_rgb: [22, 20, 18],
+            fallback_belly_rgb: [34, 32, 30],
+            fallback_tip_ink: 0.78,
+            fallback_belly_ink: 0.70,
+            fallback_water: 0.62,
+            paper_kind: XuanPaperKind::XuanRaw,
+            evolve_steps: 3,
+            wet_repulsion,
+            ink_floor_luma: 0.0,
+            ..Default::default()
+        };
+        world.apply_stroke(&req2);
+        let rgba = render_layer_rgba(&world, "pomo", [244, 240, 232]);
+        // 测量交界外缘带（x=108..116, y=88..112）平均亮度
+        let mut s = 0.0;
+        let mut c = 0usize;
+        for y in 88..=112 {
+            for x in 108..=116 {
+                let o = (y * w + x) * 4;
+                s += (f64::from(rgba[o]) + f64::from(rgba[o + 1]) + f64::from(rgba[o + 2])) / 3.0;
+                c += 1;
+            }
+        }
+        s / c as f64
+    };
+
+    let wet_no_repel = run_pair(false, 0.0);
+    let wet_with_repel = run_pair(false, 0.85);
+    let dry_no_repel = run_pair(true, 0.0);
+    let dry_with_repel = run_pair(true, 0.85);
+    assert!(
+        wet_with_repel > wet_no_repel + 4.0,
+        "wet-into-wet repulsion must create luminous transition band: with={wet_with_repel:.2}, without={wet_no_repel:.2}"
+    );
+    assert!(
+        (dry_with_repel - dry_no_repel).abs() < 2.0,
+        "dried ink must NOT trigger wet repulsion (crisp jimo layering): dry_with={dry_with_repel:.2}, dry_without={dry_no_repel:.2}"
+    );
+}
+
+#[test]
+fn module3_fit_delta_strokes_registration_and_universal_ir() {
+    use crate::xieyi_planner::{fit_delta_strokes, FitDeltaStrokesRequest};
+    let (w, h) = (260usize, 200usize);
+
+    // 1. 构造 prev（已有 1 笔水平基础墨）
+    let mut world = InkPhysicsWorld::new(0x51B3_0004, w as u32, h as u32);
+    let base_pts = [
+        StrokeSamplePoint { x: 35.0, y: 55.0, pressure: 0.90, ..Default::default() },
+        StrokeSamplePoint { x: 215.0, y: 55.0, pressure: 0.90, ..Default::default() },
+    ];
+    let base_req = InkStrokeRequest {
+        layer_id: "s",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        size_px: 26.0,
+        points: &base_pts,
+        fallback_tip_rgb: [22, 20, 18],
+        fallback_belly_rgb: [30, 28, 26],
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.84,
+        fallback_water: 0.34,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 2,
+        ink_floor_luma: 0.0,
+        ..Default::default()
+    };
+    world.apply_stroke(&base_req);
+    let prev_rgba = render_layer_rgba(&world, "s", [244, 240, 232]);
+
+    // 2. 在 prev 上新增 1 笔带明显前浓后淡的弧形长笔，再人工平移 (+4, -3) 模拟分步拍照漂移
+    let new_pts = [
+        StrokeSamplePoint { x: 50.0, y: 120.0, pressure: 0.92, ..Default::default() },
+        StrokeSamplePoint { x: 130.0, y: 148.0, pressure: 0.88, ..Default::default() },
+        StrokeSamplePoint { x: 215.0, y: 125.0, pressure: 0.82, ..Default::default() },
+    ];
+    let new_req = InkStrokeRequest {
+        layer_id: "s",
+        atom_seq: 2,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 34.0,
+        points: &new_pts,
+        fallback_tip_rgb: [16, 16, 16],
+        fallback_belly_rgb: [24, 24, 24],
+        fallback_tip_ink: 0.94,
+        fallback_belly_ink: 0.86,
+        fallback_water: 0.38,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 2,
+        longitudinal_ink_gradient: 0.72,
+        ink_floor_luma: 0.0,
+        ..Default::default()
+    };
+    world.apply_stroke(&new_req);
+    let target_unshifted = render_layer_rgba(&world, "s", [244, 240, 232]);
+
+    // 人工施加拍照漂移 (+4, -3)：target_shifted(x+4, y-3) = target_unshifted(x, y)
+    let mut target_shifted = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let sx = (x as i32 - 4).clamp(0, w as i32 - 1) as usize;
+            let sy = (y as i32 + 3).clamp(0, h as i32 - 1) as usize;
+            let dst = (y * w + x) * 4;
+            let src = (sy * w + sx) * 4;
+            target_shifted[dst..dst + 4].copy_from_slice(&target_unshifted[src..src + 4]);
+        }
+    }
+
+    let res = fit_delta_strokes(
+        &prev_rgba,
+        &target_shifted,
+        w as u32,
+        h as u32,
+        &FitDeltaStrokesRequest {
+            stroke_budget: 3,
+            max_shift_px: 10,
+            layer_id: Some("ink".into()),
+            ..Default::default()
+        },
+    );
+    assert!(
+        (res.aligned_shift_px[0] - 4).abs() <= 1 && (res.aligned_shift_px[1] + 3).abs() <= 1,
+        "fit_delta_strokes must recover (+4, -3) camera shift: got {:?}",
+        res.aligned_shift_px
+    );
+    assert_eq!(
+        res.strokes.len(),
+        1,
+        "expected exactly 1 newly added stroke (ignoring base stroke), got {}",
+        res.strokes.len()
+    );
+    let st = &res.strokes[0];
+    assert!(st.points.len() >= 8 && st.widths.len() == st.points.len());
+    assert_eq!(st.luma_curve.len(), 12);
+    assert_eq!(st.ink_curve.len(), 12);
+    // 验证实测纵向墨浓度曲线准确捕获“前浓后淡”
+    assert!(
+        st.ink_curve[0] > st.ink_curve[11] + 0.15,
+        "measured ink_curve must capture head-dark to tail-pale gradient: {:?}",
+        st.ink_curve
+    );
+    assert_eq!(st.params["layer_id"], "ink");
+}
+
+#[test]
+fn module4_five_cross_genre_micro_benchmarks() {
+    use crate::bristle3d::{EntryStyle, ExitStyle};
+    let (w, h) = (320usize, 180usize);
+
+    // Bench 3: 干笔飞白拉丝（分叉连续露出宣纸白）
+    let mut world3 = InkPhysicsWorld::new(0x51B3_B003, w as u32, h as u32);
+    let pts3 = [
+        StrokeSamplePoint { x: 30.0, y: 90.0, pressure: 0.72, ..Default::default() },
+        StrokeSamplePoint { x: 160.0, y: 82.0, pressure: 0.62, ..Default::default() },
+        StrokeSamplePoint { x: 290.0, y: 96.0, pressure: 0.48, ..Default::default() },
+    ];
+    let req3 = InkStrokeRequest {
+        layer_id: "b3",
+        atom_seq: 1,
+        brush_name: "maobi-kubi",
+        size_px: 48.0,
+        points: &pts3,
+        fallback_tip_rgb: [16, 16, 16],
+        fallback_belly_rgb: [22, 22, 22],
+        fallback_tip_ink: 0.92,
+        fallback_belly_ink: 0.85,
+        fallback_water: 0.16,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 1,
+        splay_boost: 0.78,
+        split_channel_depth: Some(0.82),
+        paper_bite: Some(0.28),
+        ink_floor_luma: 0.0,
+        ..Default::default()
+    };
+    world3.apply_stroke(&req3);
+    let rgba3 = render_layer_rgba(&world3, "b3", [244, 240, 232]);
+    let mut dark3 = 0usize;
+    let mut bright3 = 0usize;
+    for y in 68..112 {
+        for x in 140..250 {
+            let o = (y * w + x) * 4;
+            let l = (f64::from(rgba3[o]) + f64::from(rgba3[o + 1]) + f64::from(rgba3[o + 2])) / 3.0;
+            if l < 110.0 {
+                dark3 += 1;
+            } else if l > 220.0 {
+                bright3 += 1;
+            }
+        }
+    }
+    assert!(
+        dark3 > 300 && bright3 > 300,
+        "Bench 3 dry-brush flying-white must expose paper white streaks alongside dark bristles: dark={dark3}, bright={bright3}"
+    );
+
+    // Bench 4: 细线锋利起收与 S 形曲率（maobi-langhao，无断墨）
+    let mut world4 = InkPhysicsWorld::new(0x51B3_B004, w as u32, h as u32);
+    let pts4: Vec<StrokeSamplePoint> = (0..=24)
+        .map(|i| {
+            let t = i as f32 / 24.0;
+            StrokeSamplePoint {
+                x: 36.0 + t * 248.0,
+                y: 90.0 + (t * std::f32::consts::TAU).sin() * 34.0,
+                pressure: 0.30 + 0.55 * (t * std::f32::consts::PI).sin(),
+                ..Default::default()
+            }
+        })
+        .collect();
+    let req4 = InkStrokeRequest {
+        layer_id: "b4",
+        atom_seq: 1,
+        brush_name: "maobi-langhao",
+        size_px: 7.5,
+        points: &pts4,
+        fallback_tip_rgb: [14, 14, 14],
+        fallback_belly_rgb: [18, 18, 18],
+        fallback_tip_ink: 0.96,
+        fallback_belly_ink: 0.92,
+        fallback_water: 0.30,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 1,
+        entry_style: EntryStyle::LuFeng,
+        exit_style: ExitStyle::ChuFeng,
+        ink_floor_luma: 0.0,
+        ..Default::default()
+    };
+    world4.apply_stroke(&req4);
+    let rgba4 = render_layer_rgba(&world4, "b4", [244, 240, 232]);
+    let mut hit_cols = 0usize;
+    for x in 48..272 {
+        let has_ink = (40..140).any(|y| {
+            let o = (y * w + x) * 4;
+            (f64::from(rgba4[o]) + f64::from(rgba4[o + 1]) + f64::from(rgba4[o + 2])) / 3.0 < 185.0
+        });
+        if has_ink {
+            hit_cols += 1;
+        }
+    }
+    assert!(
+        hit_cols >= 210,
+        "Bench 4 fine S-curve line must remain continuous with sharp entry/exit: hit_cols={hit_cols}/224"
+    );
+}

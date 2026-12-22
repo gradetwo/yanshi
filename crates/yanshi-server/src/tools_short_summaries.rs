@@ -243,6 +243,7 @@ pub const TOOL_SHORT_SUMMARIES: &[(&str, &str)] = &[
     ("plan_calligraphy_strokes", "V7.0 全量 9,574 汉字 3D 骨架与名家风格轨迹规划器：输出笔顺、6-DoF 力度/速度轨迹与临摹比对诊断。"),
     ("plan_wash_strokes", "纯笔触大块面写意铺墨规划器：将多边形区域规划为饱水卧扫+趁湿接笔+侧锋破墨的纯 brush_stroke 序列，过程视频零瞬现。"),
     ("fit_xieyi_region_strokes", "写意局部逆向拟合工具：从参考图 ROI 提取保角长笔骨架、法向隔离变宽与侧锋/分叉参数。"),
+    ("fit_delta_strokes", "单步增量反演工具：对比两帧自动配准提取 1–3 条真实新增单笔中轴、实测宽窄与纵向亮度曲线。"),
     ("plan_xieyi_strokes", "高层写意国画笔迹规划器：生成树枝/墨竹/斧劈折带石/松针/兰叶/写意虾的标准 brush_stroke 笔迹序列。"),
     ("write_calligraphy", "V7.1 一键闭环书法创作：自动完成 IDS 部首结字、草篆异体拓扑、按节奏蘸墨与逐笔 6-DoF 物理落墨。"),
     ("dip_ink", "设定有状态毛笔笔肚清水、淡墨与笔尖浓墨，支持连续挥毫自然耗墨。"),

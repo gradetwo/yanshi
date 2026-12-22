@@ -517,6 +517,10 @@ pub const TOOL_EXAMPLES: &[(&str, &str)] = &[
         r#"{"reference_image":"ref.png","roi_bbox":[0,0,256,256],"stroke_budget":6,"layer_id":"L_ink"}"#,
     ),
     (
+        "fit_delta_strokes",
+        r#"{"prev_image":"step1.png","target_image":"step2.png","stroke_budget":2,"max_shift_px":12,"layer_id":"L_ink"}"#,
+    ),
+    (
         "evaluate_stroke_candidates",
         r#"{"reference_image_path":"ref.png","region":{"x":0,"y":0,"w":128,"h":128},"candidates":[{"brush":"maobi-jianhao","size":16,"points":[[20,60],[100,60]]}]}"#,
     ),

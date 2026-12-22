@@ -420,7 +420,30 @@ pub fn deposit_stroke_to_layer_with_repulsion(
     wet_overlap_ceiling: f32,
     water_backrun_strength: f32,
 ) -> (PixelRect, f32) {
+    deposit_stroke_to_layer_with_wet_physics(
+        layer,
+        buf,
+        po_mo_wet_gate,
+        mode,
+        wet_overlap_ceiling,
+        water_backrun_strength,
+        0.0,
+    )
+}
+
+/// 湿墨交互沉积：支持画布级 wetness + pigment_density 双通道水压梯度排斥（湿接破墨浅亮过渡带，干后积墨保持干爽叠色）。
+#[allow(clippy::too_many_arguments)]
+pub fn deposit_stroke_to_layer_with_wet_physics(
+    layer: &mut LayerXuanState,
+    buf: &StrokeDepositBuffer,
+    po_mo_wet_gate: bool,
+    mode: AdvectionMode,
+    wet_overlap_ceiling: f32,
+    water_backrun_strength: f32,
+    wet_repulsion: f32,
+) -> (PixelRect, f32) {
     let w_repel = water_backrun_strength.clamp(0.0, 1.0);
+    let wet_repel = wet_repulsion.clamp(0.0, 1.0);
     let r = buf.rect;
     if r.is_empty() {
         return (PixelRect::empty(), 0.0);
@@ -522,9 +545,9 @@ pub fn deposit_stroke_to_layer_with_repulsion(
                     let fixed_m = fixed_tile.map_or(0.0, |ft| ft.mass(tidx));
                     let mut add_m = m * resist;
                     let prev_m_before = fluid.pigment_mass[tidx];
-                    if w_repel > 1e-3 && add_m > 1e-5 {
+                    if (w_repel > 1e-3 || wet_repel > 1e-3) && add_m > 1e-5 {
                         let prev_w_here = fluid.water[tidx];
-                        if prev_w_here > 0.06 && prev_w_here < 0.78 {
+                        if w_repel > 1e-3 && prev_w_here > 0.06 && prev_w_here < 0.78 {
                             let prev_conc = prev_m_before / (prev_w_here + 0.08);
                             if prev_conc < 0.42 {
                                 let fringe_band = smoothstep(0.06, 0.22, prev_w_here)
@@ -533,6 +556,22 @@ pub fn deposit_stroke_to_layer_with_repulsion(
                                 add_m *= 1.0 - repel_cut;
                             } else if prev_w_here > 0.18 && prev_w_here < 0.45 {
                                 add_m *= 1.0 + 0.14 * w_repel;
+                            }
+                        }
+                        // 画布级湿墨水压排斥：仅当旧墨尚湿（prev_w_here > 0.12）且处于两笔湿接交界带时生效；
+                        // 旧墨已干（prev_w_here <= 0.12）时零排斥，保持积墨/皴擦干爽叠色。
+                        if wet_repel > 1e-3 && prev_w_here > 0.12 && w > 0.10 {
+                            let cov_here = buf.coverage[bidx];
+                            let interface_band = smoothstep(0.06, 0.28, cov_here)
+                                * (1.0 - smoothstep(0.48, 0.82, cov_here));
+                            let wet_avail = smoothstep(0.12, 0.36, prev_w_here)
+                                * smoothstep(0.10, 0.32, w);
+                            if interface_band > 1e-3 && wet_avail > 1e-3 && prev_m_before > 1e-4 {
+                                let push_factor =
+                                    (interface_band * wet_avail * wet_repel * 0.62).clamp(0.0, 0.68);
+                                fluid.pigment_mass[tidx] =
+                                    (prev_m_before * (1.0 - push_factor * 0.65)).max(0.0);
+                                add_m *= 1.0 - push_factor * 0.55;
                             }
                         }
                     }

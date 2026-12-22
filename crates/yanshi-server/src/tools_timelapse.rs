@@ -1815,6 +1815,16 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
             let couple_alum_refs: Vec<&str> =
                 couple_alum_owned.iter().map(String::as_str).collect();
             let couple_wet_refs: Vec<&str> = couple_wet_owned.iter().map(String::as_str).collect();
+            let ink_curve_vec: Vec<f32> = meta
+                .get("ink_curve")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_f64)
+                        .map(|v| v.clamp(0.02, 1.0) as f32)
+                        .collect()
+                })
+                .unwrap_or_default();
             let req = InkStrokeRequest {
                 layer_id: meta
                     .get("layer_id")
@@ -1864,6 +1874,27 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                 entry_style: EntryStyle::parse(meta.get("entry_style").and_then(Value::as_str)),
                 exit_style: ExitStyle::parse(meta.get("exit_style").and_then(Value::as_str)),
                 edge_soft: meta.get("edge_soft").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                tip_taper_ratio: meta
+                    .get("tip_taper_ratio")
+                    .and_then(Value::as_f64)
+                    .map(|v| v.clamp(0.0, 1.0) as f32),
+                entry_taper_ratio: meta
+                    .get("entry_taper_ratio")
+                    .and_then(Value::as_f64)
+                    .map(|v| v.clamp(0.0, 1.0) as f32),
+                lift_fade_length: meta
+                    .get("lift_fade_length")
+                    .and_then(Value::as_f64)
+                    .map(|v| v.clamp(0.0, 0.75) as f32),
+                exit_feather_spread: meta
+                    .get("exit_feather_spread")
+                    .and_then(Value::as_f64)
+                    .map(|v| v.clamp(0.0, 1.0) as f32),
+                ink_curve: &ink_curve_vec,
+                wet_repulsion: meta
+                    .get("wet_repulsion")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
                 splay_boost: meta
                     .get("splay_boost")
                     .and_then(Value::as_f64)
