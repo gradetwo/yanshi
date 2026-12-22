@@ -1248,7 +1248,7 @@ fn fit_calligraphy_plate_with_plate(
 
         // 4b) 并轨冗余剪枝：无论是阶段4补笔还是初始 H3 混合残差引入的超先验笔数，
         // 若主优化收敛后多余笔画已被标准笔画覆盖，则清理多余重笔以恢复标准拓扑笔数（兼容一/乙等单笔字）。
-        let min_keep_strokes = if prior_cnt > 0 { prior_cnt.min(2) } else { 2 };
+        let min_keep_strokes = if prior_cnt > 0 { prior_cnt } else { 2 };
         if (added_residual > 0 || (prior_cnt > 0 && cur_strokes.len() > prior_cnt))
             && cur_strokes.len() > min_keep_strokes
         {

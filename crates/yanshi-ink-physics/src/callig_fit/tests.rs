@@ -2247,7 +2247,11 @@ mod broken_bridge_tests {
         // 正书在已达先验笔数时，H3 不应沿边缘残差带滋生第 4 条平行重笔导致 topology_count_ok=false。
         let ws = 128usize;
         let mut target = vec![0.0f32; ws * ws];
-        let bars = [(34usize, 43usize, 28usize, 98usize), (59, 69, 14, 114), (86, 96, 28, 98)];
+        let bars = [
+            (34usize, 43usize, 28usize, 98usize),
+            (59, 69, 14, 114),
+            (86, 96, 28, 98),
+        ];
         for &(x0, x1, y0, y1) in &bars {
             for y in y0..y1 {
                 for x in x0..x1 {
@@ -2275,13 +2279,114 @@ mod broken_bridge_tests {
         ];
         let field = TargetField::new(&target, ws);
         let stats = compute_ink_image_stats(&target, ws);
-        let sel = select_best_topology_hypothesis(&prior, &prior, &target, &field, stats, ws, "zhuanshu");
+        let sel =
+            select_best_topology_hypothesis(&prior, &prior, &target, &field, stats, ws, "zhuanshu");
         assert_eq!(
             sel.strokes.len(),
             prior.len(),
             "zhuanshu formal glyph must not spawn parallel duplicate stroke from edge sliver (src={}, got={})",
             sel.topology_source,
             sel.strokes.len()
+        );
+    }
+
+    #[test]
+    fn regression_pruning_never_drops_multi_stroke_char_below_prior() {
+        // 对「山」「三」「永」等多笔字，Step 4b 并轨冗余剪枝不得将笔数剪到低于先验笔数
+        for (ch, expected_min) in [('山', 3usize), ('三', 3usize), ('永', 5usize)] {
+            let ws = 128usize;
+            let plan = plan_calligraphy_strokes(&PlanCalligraphyStrokesRequest {
+                text: ch.to_string(),
+                script: "kaishu".into(),
+                master: Some("ouyang_xun".into()),
+                canvas_w: ws as f32,
+                canvas_h: ws as f32,
+                layout_mode: Some("single_char".into()),
+                char_size_px: Some(92.0),
+                seed: 42,
+                ..PlanCalligraphyStrokesRequest::default()
+            });
+            let prior_strokes = plan
+                .characters
+                .first()
+                .map(|c| c.strokes.clone())
+                .unwrap_or_default();
+            assert!(
+                prior_strokes.len() >= expected_min,
+                "char {} expected >= {} prior strokes, got {}",
+                ch,
+                expected_min,
+                prior_strokes.len()
+            );
+
+            let mat = FittedMaterialParams::default();
+            let ink = render_strokes_to_ink_map(&prior_strokes, &mat, ws as u32, 42);
+            let mut rgba = vec![245u8; ws * ws * 4];
+            for i in 0..(ws * ws) {
+                let v = ((1.0 - ink[i].clamp(0.0, 1.0)) * 242.0).round() as u8;
+                rgba[i * 4] = v;
+                rgba[i * 4 + 1] = v;
+                rgba[i * 4 + 2] = v;
+                rgba[i * 4 + 3] = 255;
+            }
+            let cfg = FitCalligraphyConfig {
+                script: "kaishu".into(),
+                master_hint: None,
+                layout_mode: "single_char".into(),
+                script_variant: "auto".into(),
+                work_size_px: 128,
+                inner_passes: 2,
+                seed: 42,
+                enable_multires_pyramid: false,
+            };
+            let res = fit_calligraphy_plate(&rgba, ws as u32, ws as u32, &ch.to_string(), &cfg);
+            let got = res.characters[0].strokes.len();
+            assert!(
+                got >= expected_min,
+                "char {} pruning must not drop strokes below prior_cnt {} (got {})",
+                ch,
+                expected_min,
+                got
+            );
+        }
+    }
+
+    #[test]
+    fn regression_internal_white_ratio_cache_parity_and_invalidation() {
+        let ws = 128usize;
+        let mut ring = vec![0.0f32; ws * ws];
+        for y in 24..104 {
+            for x in 24..104 {
+                if !(34..94).contains(&y) || !(34..94).contains(&x) {
+                    ring[y * ws + x] = 0.9;
+                }
+            }
+        }
+        // 在顶边开一条 2px 细缝，触发 O(ws^2) 闭运算路径
+        for y in 24..34 {
+            ring[y * ws + 63] = 0.0;
+            ring[y * ws + 64] = 0.0;
+        }
+        let r1 = compute_internal_white_ratio(&ring, ws);
+        let r2 = compute_internal_white_ratio(&ring, ws);
+        assert!((r1 - r2).abs() < 1e-6, "cached result must match exactly");
+        assert!(
+            r1 > 0.35,
+            "hairline-gap ring must still detect interior white, got {}",
+            r1
+        );
+
+        // 涂黑字肚后哈希变化必须失效缓存并返回接近 0
+        for y in 34..94 {
+            for x in 34..94 {
+                ring[y * ws + x] = 0.9;
+            }
+        }
+        let r_filled = compute_internal_white_ratio(&ring, ws);
+        assert!(
+            r_filled < 0.01,
+            "modified ink buffer must invalidate cache and return ~0, got {}",
+            r_filled
         );
     }
 }

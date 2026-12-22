@@ -1252,7 +1252,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
     tool!("fit_xieyi_region_strokes", Core, false, "写意绘画局部逆向拟合工具：对参考图语义解剖区（roi_bbox）在严格笔数上限（stroke_budget）内提取保角长笔骨架、法向隔离变宽 widths[]、边缘软硬非对称度与分叉参数，输出可直接投喂 brush_stroke / batch_ops 的长笔序列。", &[
             param!("reference_image", String, true, "参考图路径（PNG/JPEG，也兼容 reference_image_path）"),
             param!("roi_bbox", Array, false, "目标语义解剖区 [x, y, w, h]（像素，省略则拟合整图）"),
-            param!("stroke_budget", Integer, false, "严格长笔数上限（1..16，默认 6，严禁碎补丁）"),
+            param!("stroke_budget", Integer, false, "严格长笔数上限（1..128，默认 6，严禁碎补丁）"),
             param!("preserve_corners", Boolean, false, "是否保留尖角与折角（默认 true）"),
             param!("min_stroke_length_px", Number, false, "反碎块最小笔长（px，默认 12.0）"),
             param!("ink_threshold", Number, false, "相对局部纸白的墨色分割阈值（0.05..0.85，默认 0.18）"),

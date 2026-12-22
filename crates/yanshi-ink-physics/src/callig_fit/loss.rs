@@ -1214,6 +1214,212 @@ pub(super) fn compute_counter_clog_ratio(pred: &[f32], counter_mask: &[bool]) ->
     }
 }
 
+/// O(ws^2) 精确可分离二值膨胀（行前缀和 + 行主序纵向滑窗，复杂度与 radius 无关）。
+fn dilate_binary_separable(src: &[u8], ws: usize, radius: usize) -> Vec<u8> {
+    let n = ws * ws;
+    let mut horiz = vec![0u8; n];
+    let mut pref = vec![0u32; ws + 1];
+    for y in 0..ws {
+        let row = y * ws;
+        pref[0] = 0;
+        for x in 0..ws {
+            pref[x + 1] = pref[x] + u32::from(src[row + x] != 0);
+        }
+        for x in 0..ws {
+            let x0 = x.saturating_sub(radius);
+            let x1 = (x + radius).min(ws - 1);
+            if pref[x1 + 1] > pref[x0] {
+                horiz[row + x] = 1;
+            }
+        }
+    }
+    let mut dst = vec![0u8; n];
+    let mut col_cnt = vec![0u32; ws];
+    let init_hi = radius.min(ws - 1);
+    for y in 0..=init_hi {
+        let row = y * ws;
+        for x in 0..ws {
+            col_cnt[x] += u32::from(horiz[row + x]);
+        }
+    }
+    for y in 0..ws {
+        let row = y * ws;
+        for x in 0..ws {
+            if col_cnt[x] > 0 {
+                dst[row + x] = 1;
+            }
+        }
+        let add_y = y + radius + 1;
+        if add_y < ws {
+            let add_row = add_y * ws;
+            for x in 0..ws {
+                col_cnt[x] += u32::from(horiz[add_row + x]);
+            }
+        }
+        if y >= radius {
+            let sub_row = (y - radius) * ws;
+            for x in 0..ws {
+                col_cnt[x] -= u32::from(horiz[sub_row + x]);
+            }
+        }
+    }
+    dst
+}
+
+/// 在二值墨迹掩码 `is_ink`（1=墨，0=纸白）上检测封闭内部留白孔隙，返回 `(hole_mask, hole_count)`。
+fn compute_internal_white_counter_mask_binary(is_ink: &[u8], ws: usize) -> (Vec<u8>, usize) {
+    let n = ws * ws;
+    let mut exterior = vec![0u8; n];
+    let mut queue: Vec<usize> = Vec::with_capacity(ws * 4);
+    for x in 0..ws {
+        let top = x;
+        if is_ink[top] == 0 && exterior[top] == 0 {
+            exterior[top] = 1;
+            queue.push(top);
+        }
+        let bot = (ws - 1) * ws + x;
+        if is_ink[bot] == 0 && exterior[bot] == 0 {
+            exterior[bot] = 1;
+            queue.push(bot);
+        }
+    }
+    for y in 0..ws {
+        let left = y * ws;
+        if is_ink[left] == 0 && exterior[left] == 0 {
+            exterior[left] = 1;
+            queue.push(left);
+        }
+        let right = y * ws + (ws - 1);
+        if is_ink[right] == 0 && exterior[right] == 0 {
+            exterior[right] = 1;
+            queue.push(right);
+        }
+    }
+    let mut head = 0usize;
+    while head < queue.len() {
+        let idx = queue[head];
+        head += 1;
+        let x = idx % ws;
+        let y = idx / ws;
+        if x > 0 {
+            let ni = idx - 1;
+            if exterior[ni] == 0 && is_ink[ni] == 0 {
+                exterior[ni] = 1;
+                queue.push(ni);
+            }
+        }
+        if x + 1 < ws {
+            let ni = idx + 1;
+            if exterior[ni] == 0 && is_ink[ni] == 0 {
+                exterior[ni] = 1;
+                queue.push(ni);
+            }
+        }
+        if y > 0 {
+            let ni = idx - ws;
+            if exterior[ni] == 0 && is_ink[ni] == 0 {
+                exterior[ni] = 1;
+                queue.push(ni);
+            }
+        }
+        if y + 1 < ws {
+            let ni = idx + ws;
+            if exterior[ni] == 0 && is_ink[ni] == 0 {
+                exterior[ni] = 1;
+                queue.push(ni);
+            }
+        }
+    }
+    let mut mask = vec![0u8; n];
+    let mut has_any = false;
+    for i in 0..n {
+        if exterior[i] == 0 && is_ink[i] == 0 {
+            mask[i] = 1;
+            has_any = true;
+        }
+    }
+    if !has_any {
+        return (mask, 0);
+    }
+    let mut visited = vec![0u8; n];
+    let mut hole_count = 0usize;
+    let min_hole_area = (n / 1600).max(4);
+    for i in 0..n {
+        if mask[i] == 0 || visited[i] != 0 {
+            continue;
+        }
+        visited[i] = 1;
+        queue.clear();
+        queue.push(i);
+        let mut h2 = 0usize;
+        while h2 < queue.len() {
+            let cur = queue[h2];
+            h2 += 1;
+            let cx = cur % ws;
+            let cy = cur / ws;
+            if cx > 0 {
+                let ni = cur - 1;
+                if mask[ni] != 0 && visited[ni] == 0 {
+                    visited[ni] = 1;
+                    queue.push(ni);
+                }
+            }
+            if cx + 1 < ws {
+                let ni = cur + 1;
+                if mask[ni] != 0 && visited[ni] == 0 {
+                    visited[ni] = 1;
+                    queue.push(ni);
+                }
+            }
+            if cy > 0 {
+                let ni = cur - ws;
+                if mask[ni] != 0 && visited[ni] == 0 {
+                    visited[ni] = 1;
+                    queue.push(ni);
+                }
+            }
+            if cy + 1 < ws {
+                let ni = cur + ws;
+                if mask[ni] != 0 && visited[ni] == 0 {
+                    visited[ni] = 1;
+                    queue.push(ni);
+                }
+            }
+        }
+        if queue.len() >= min_hole_area {
+            hole_count += 1;
+        }
+    }
+    (mask, hole_count)
+}
+
+/// 线程局部直接映射缓存，避免批量 harvest / refine 对同一墨迹图重复运行闭运算与泛洪。
+#[derive(Clone, Copy)]
+struct InternalWhiteCacheSlot {
+    ws: usize,
+    ink_px: usize,
+    h1: u64,
+    h2: u64,
+    ratio: f32,
+}
+
+impl Default for InternalWhiteCacheSlot {
+    fn default() -> Self {
+        Self {
+            ws: 0,
+            ink_px: 0,
+            h1: 0,
+            h2: 0,
+            ratio: 0.0,
+        }
+    }
+}
+
+thread_local! {
+    static INTERNAL_WHITE_CACHE: std::cell::RefCell<[InternalWhiteCacheSlot; 64]> =
+        std::cell::RefCell::new([InternalWhiteCacheSlot::default(); 64]);
+}
+
 /// 计算墨迹图像内部封闭留白占“字形占用面积（墨迹 + 内部留白）”的比例（0.0..1.0）。
 /// 用于 `QualityMetricsIr::internal_white_ratio` 诊断“口/日/田/畫/幅”等闭口字是否糊死。
 pub fn compute_internal_white_ratio(ink: &[f32], ws: usize) -> f32 {
@@ -1221,85 +1427,104 @@ pub fn compute_internal_white_ratio(ink: &[f32], ws: usize) -> f32 {
     if ws < 8 || ink.len() < n {
         return 0.0;
     }
-    let (mut mask, holes) = compute_internal_white_counter_mask(ink, ws);
+    // 单遍构建二值墨迹掩码 + 包围盒 + 128-bit 内容哈希，供快速剪枝与线程局部缓存命中
+    let mut is_ink = vec![0u8; n];
+    let mut ink_px = 0usize;
+    let mut min_x = ws;
+    let mut max_x = 0usize;
+    let mut min_y = ws;
+    let mut max_y = 0usize;
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut word: u64 = 0;
+    let mut bit: u32 = 0;
+    for y in 0..ws {
+        let row = y * ws;
+        for x in 0..ws {
+            let idx = row + x;
+            if ink[idx] >= 0.24 {
+                is_ink[idx] = 1;
+                ink_px += 1;
+                if x < min_x {
+                    min_x = x;
+                }
+                if x > max_x {
+                    max_x = x;
+                }
+                if y < min_y {
+                    min_y = y;
+                }
+                if y > max_y {
+                    max_y = y;
+                }
+                word |= 1u64 << bit;
+            }
+            bit += 1;
+            if bit == 64 {
+                h1 = (h1 ^ word).wrapping_mul(0x0000_0100_0000_01b3);
+                h2 = (h2.rotate_left(17) ^ word).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                word = 0;
+                bit = 0;
+            }
+        }
+    }
+    if bit > 0 {
+        h1 = (h1 ^ word).wrapping_mul(0x0000_0100_0000_01b3);
+        h2 = (h2.rotate_left(17) ^ word).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    }
+
+    // 极简无字怀剪枝：墨像素过少或包围盒窄于 3x3 不可能围合内部孔隙
+    if ink_px < 12 || max_x.saturating_sub(min_x) < 2 || max_y.saturating_sub(min_y) < 2 {
+        return 0.0;
+    }
+
+    let slot_idx = ((h1 ^ h2) as usize) & 63;
+    let cached = INTERNAL_WHITE_CACHE.with(|c| {
+        let s = c.borrow()[slot_idx];
+        if s.ws == ws && s.ink_px == ink_px && s.h1 == h1 && s.h2 == h2 {
+            Some(s.ratio)
+        } else {
+            None
+        }
+    });
+    if let Some(r) = cached {
+        return r;
+    }
+
+    let (mut mask, holes) = compute_internal_white_counter_mask_binary(&is_ink, ws);
     // 书法笔画搭接处常有 ~1.5% 字框宽的透气细缝导致 4-连通泛洪漏入字肚（如「田」「國」）；
-    // 若严格封闭检出 0 个孔隙，则按分辨率等比半径（64→1, 128→2, 256→4）做可分离 1D-H + 1D-V 闭运算
-    // 密封搭接细缝后检测孔隙，再将孔隙掩码回膨并与原始非墨像素求交，兼顾 256px 高分一致性与 O(ws^2*r) 速度。
+    // 若严格封闭检出 0 个孔隙，则按分辨率等比半径（64→1, 128→2, 256→4）做 O(ws^2) 精确可分离二值闭运算
+    // 密封搭接细缝后检测孔隙，再将孔隙掩码回膨并与原始非墨像素求交。
     if holes == 0 {
         let radius = (ws / 64).clamp(1, 4);
-        let mut horiz = vec![0.0f32; n];
-        for y in 0..ws {
-            let row = y * ws;
-            for x in 0..ws {
-                let x0 = x.saturating_sub(radius);
-                let x1 = (x + radius).min(ws - 1);
-                let mut mx = 0.0f32;
-                for xx in x0..=x1 {
-                    mx = mx.max(ink[row + xx]);
-                }
-                horiz[row + x] = mx;
-            }
-        }
-        let mut sealed = vec![0.0f32; n];
-        for y in 0..ws {
-            let y0 = y.saturating_sub(radius);
-            let y1 = (y + radius).min(ws - 1);
-            let row = y * ws;
-            for x in 0..ws {
-                let mut mx = 0.0f32;
-                for yy in y0..=y1 {
-                    mx = mx.max(horiz[yy * ws + x]);
-                }
-                sealed[row + x] = mx;
-            }
-        }
-        let (sealed_mask, sealed_holes) = compute_internal_white_counter_mask(&sealed, ws);
+        let sealed = dilate_binary_separable(&is_ink, ws, radius);
+        let (sealed_mask, sealed_holes) = compute_internal_white_counter_mask_binary(&sealed, ws);
         if sealed_holes > 0 {
-            let mut hmask = vec![false; n];
-            for y in 0..ws {
-                let row = y * ws;
-                for x in 0..ws {
-                    if !sealed_mask[row + x] {
-                        continue;
-                    }
-                    let x0 = x.saturating_sub(radius);
-                    let x1 = (x + radius).min(ws - 1);
-                    for xx in x0..=x1 {
-                        hmask[row + xx] = true;
-                    }
-                }
-            }
-            let mut restored = vec![false; n];
-            for y in 0..ws {
-                let y0 = y.saturating_sub(radius);
-                let y1 = (y + radius).min(ws - 1);
-                for x in 0..ws {
-                    if !hmask[y * ws + x] {
-                        continue;
-                    }
-                    for yy in y0..=y1 {
-                        restored[yy * ws + x] = true;
-                    }
-                }
-            }
-            mask = restored;
+            mask = dilate_binary_separable(&sealed_mask, ws, radius);
         }
     }
     let mut internal_white = 0usize;
-    let mut ink_px = 0usize;
     for i in 0..n {
-        if mask[i] && ink[i] < 0.24 {
+        if mask[i] != 0 && is_ink[i] == 0 {
             internal_white += 1;
-        } else if ink[i] >= 0.24 {
-            ink_px += 1;
         }
     }
     let denom = internal_white + ink_px;
-    if denom == 0 {
+    let ratio = if denom == 0 {
         0.0
     } else {
         (internal_white as f32 / denom as f32).clamp(0.0, 1.0)
-    }
+    };
+    INTERNAL_WHITE_CACHE.with(|c| {
+        c.borrow_mut()[slot_idx] = InternalWhiteCacheSlot {
+            ws,
+            ink_px,
+            h1,
+            h2,
+            ratio,
+        };
+    });
+    ratio
 }
 
 /// 计算拟合墨迹与目标墨迹的总墨量比值（`pred_mass / target_mass`）。

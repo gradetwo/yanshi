@@ -2381,7 +2381,7 @@ fn default_tone_tiers_xieyi() -> Vec<String> {
 pub struct FitXieyiRegionRequest {
     /// 目标语义解剖区 `[x, y, w, h]`（像素坐标）。
     pub roi_bbox: [u32; 4],
-    /// 严格长笔数上限（`1..=16`，默认 `6`，严禁碎补丁）。
+    /// 严格长笔数上限（`1..=128`，默认 `6`，严禁碎补丁）。
     pub stroke_budget: usize,
     /// 是否保留尖角与折角（默认 `true`，禁止全局平滑抹杀尖角）。
     pub preserve_corners: bool,
@@ -2851,7 +2851,7 @@ pub fn fit_xieyi_region_strokes(
     height: u32,
     req: &FitXieyiRegionRequest,
 ) -> FitXieyiRegionResult {
-    let budget = req.stroke_budget.clamp(1, 16);
+    let budget = req.stroke_budget.clamp(1, 128);
     let min_len = req.min_stroke_length_px.clamp(4.0, 2000.0);
     let thresh = req.ink_threshold.clamp(0.05, 0.85);
     let iw = width as usize;
@@ -3519,7 +3519,7 @@ pub fn fit_xieyi_region_strokes(
             let thin_ratio = thin_px as f32 / total_ink_px.max(1) as f32;
             let thin_budget = (((budget as f32 * thin_ratio * 1.4).round() as usize).max(1))
                 .min((budget / 3).max(1))
-                .min(4);
+                .min(24);
             let thin_edt = chamfer_edt_roi(&thin_mask, rw, rh);
             extract_channel(
                 &thin_mask,
@@ -3626,6 +3626,35 @@ pub fn fit_xieyi_region_strokes(
             );
             let used_here = body_strokes.len().saturating_sub(before_len);
             rollover_budget = tier_budget.saturating_sub(used_here);
+        }
+        // 若全部活跃墨阶跑完仍有结转预算且存在明显未覆盖残差，用剩余预算做一次全局残差补全
+        if rollover_budget > 0 {
+            let mut rem_body_seed = vec![0u8; n];
+            let mut body_trace = vec![0u8; n];
+            let mut rem_body_px = 0usize;
+            for i in 0..n {
+                if mask[i] != 0 && thin_mask[i] == 0 {
+                    body_trace[i] = 1;
+                    if global_residual[i] != 0 {
+                        rem_body_seed[i] = 1;
+                        rem_body_px += 1;
+                    }
+                }
+            }
+            if rem_body_px >= 24 {
+                let rem_edt = chamfer_edt_roi(&body_trace, rw, rh);
+                extract_channel(
+                    &body_trace,
+                    &rem_body_seed,
+                    &rem_edt,
+                    rollover_budget,
+                    min_len,
+                    None,
+                    false,
+                    &mut global_residual,
+                    &mut body_strokes,
+                );
+            }
         }
     } else if body_budget > 0 {
         // 单一墨阶图像回退：使用全部剩余预算提取主体长笔

@@ -13819,3 +13819,66 @@ fn regression_fit_xieyi_chromatic_dry_brush_and_budget_rollover() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn regression_fit_xieyi_high_budget_exceeds_16_strokes() {
+    use crate::xieyi_planner::{fit_xieyi_region_strokes, FitXieyiRegionRequest};
+    let (w, h) = (360usize, 260usize);
+    let mut rgba = vec![245u8; w * h * 4];
+    for px in rgba.chunks_exact_mut(4) {
+        px[0] = 246;
+        px[1] = 242;
+        px[2] = 232;
+        px[3] = 255;
+    }
+    // 绘制 24 条分离的多墨阶笔触（淡/中/浓/焦各 6 条）+ 4 条细骨，验证 stroke_budget=40 不再死锁在 16 笔
+    let tones: [(u8, u8, u8); 4] = [
+        (175, 172, 165), // dan
+        (125, 122, 118), // zhong
+        (68, 66, 63),    // nong
+        (22, 20, 18),    // jiao
+    ];
+    for (row, &(r, g, b)) in tones.iter().enumerate() {
+        let y0 = 18 + row * 56;
+        for col in 0..6usize {
+            let x0 = 14 + col * 56;
+            for y in y0..(y0 + 18) {
+                for x in x0..(x0 + 42) {
+                    let i = (y * w + x) * 4;
+                    rgba[i] = r;
+                    rgba[i + 1] = g;
+                    rgba[i + 2] = b;
+                }
+            }
+        }
+    }
+    // 4 条独立细骨
+    for k in 0..4usize {
+        let y0 = 236 + k * 5;
+        for x in 20..330 {
+            let i = (y0 * w + x) * 4;
+            rgba[i] = 28;
+            rgba[i + 1] = 26;
+            rgba[i + 2] = 24;
+        }
+    }
+
+    let req = FitXieyiRegionRequest {
+        roi_bbox: [0, 0, w as u32, h as u32],
+        stroke_budget: 40,
+        preserve_corners: true,
+        min_stroke_length_px: 8.0,
+        ink_threshold: 0.14,
+        ..Default::default()
+    };
+    let res = fit_xieyi_region_strokes(&rgba, w as u32, h as u32, &req);
+    assert_eq!(
+        res.stroke_budget, 40,
+        "stroke_budget=40 must not be clamped to 16"
+    );
+    assert!(
+        res.strokes.len() > 16 && res.strokes.len() <= 40,
+        "high-budget xieyi fit must emit >16 strokes when region has 28 distinct bands, got {}",
+        res.strokes.len()
+    );
+}
