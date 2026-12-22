@@ -558,20 +558,107 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                                 add_m *= 1.0 + 0.14 * w_repel;
                             }
                         }
-                        // 画布级湿墨水压排斥：仅当旧墨尚湿（prev_w_here > 0.12）且处于两笔湿接交界带时生效；
-                        // 旧墨已干（prev_w_here <= 0.12）时零排斥，保持积墨/皴擦干爽叠色。
-                        if wet_repel > 1e-3 && prev_w_here > 0.12 && w > 0.10 {
+                        // 画布级湿墨双向水压排斥（水推留白 + 毛绒破墨晕边）：
+                        // 仅当旧墨尚湿（prev_w_here > 0.10）且处于两笔湿接交界带时生效；
+                        // 旧墨已干（prev_w_here <= 0.10）时零排斥，保持积墨/皴擦干爽叠色。
+                        if wet_repel > 1e-3 && prev_w_here > 0.10 && w > 0.08 {
                             let cov_here = buf.coverage[bidx];
-                            let interface_band = smoothstep(0.06, 0.28, cov_here)
-                                * (1.0 - smoothstep(0.48, 0.82, cov_here));
-                            let wet_avail = smoothstep(0.12, 0.36, prev_w_here)
-                                * smoothstep(0.10, 0.32, w);
+                            let interface_band = smoothstep(0.04, 0.24, cov_here)
+                                * (1.0 - smoothstep(0.42, 0.78, cov_here));
+                            let wet_avail = smoothstep(0.10, 0.34, prev_w_here)
+                                * smoothstep(0.08, 0.30, w);
                             if interface_band > 1e-3 && wet_avail > 1e-3 && prev_m_before > 1e-4 {
-                                let push_factor =
-                                    (interface_band * wet_avail * wet_repel * 0.62).clamp(0.0, 0.68);
-                                fluid.pigment_mass[tidx] =
-                                    (prev_m_before * (1.0 - push_factor * 0.65)).max(0.0);
-                                add_m *= 1.0 - push_factor * 0.55;
+                                let fiber_mod = 0.72
+                                    + 0.56
+                                        * crate::tile_field::grid_hash_2d(
+                                            gx.div_euclid(2),
+                                            gy.div_euclid(2),
+                                            layer.seed ^ 0x5B3A_91D7,
+                                        );
+                                let push_factor = (interface_band
+                                    * wet_avail
+                                    * wet_repel
+                                    * 0.76
+                                    * fiber_mod)
+                                    .clamp(0.0, 0.82);
+                                let pushed_old = prev_m_before * (push_factor * 0.70);
+                                fluid.pigment_mass[tidx] = (prev_m_before - pushed_old).max(0.0);
+                                add_m *= 1.0 - push_factor * 0.62;
+                                // 浅亮水线注水增压，驱动后续毛细扩散形成柔和破墨羽边
+                                fluid.water[tidx] =
+                                    (fluid.water[tidx] + 0.16 * push_factor).min(1.0);
+                                // 质量守恒外推：将被水推开的旧墨粉向低覆盖率湿邻域柔和堆积，形成毛绒破墨圈
+                                if pushed_old > 1e-4 {
+                                    let old_r = fluid.pigment_r[tidx];
+                                    let old_g = fluid.pigment_g[tidx];
+                                    let old_b = fluid.pigment_b[tidx];
+                                    let mut n_slots = [(0usize, 0.0f32); 4];
+                                    let mut n_cnt = 0usize;
+                                    let mut w_sum = 0.0f32;
+                                    for &(dx, dy) in &[(-2i32, 0), (2, 0), (0, -2), (0, 2)] {
+                                        let nlx = lx as i32 + dx;
+                                        let nly = ly as i32 + dy;
+                                        if nlx < 0
+                                            || nlx >= TILE_SIZE as i32
+                                            || nly < 0
+                                            || nly >= TILE_SIZE as i32
+                                        {
+                                            continue;
+                                        }
+                                        let ngx = gx + dx;
+                                        let ngy = gy + dy;
+                                        let ncov = if ngx >= r.x0
+                                            && ngx < r.x1
+                                            && ngy >= r.y0
+                                            && ngy < r.y1
+                                        {
+                                            buf.coverage[(ngy - r.y0) as usize * rw
+                                                + (ngx - r.x0) as usize]
+                                        } else {
+                                            0.0
+                                        };
+                                        if ncov + 0.04 < cov_here {
+                                            let ntidx = nly as usize * TILE_SIZE + nlx as usize;
+                                            if fluid.water[ntidx] > 0.06 {
+                                                let vein_w = 0.65
+                                                    + 0.70
+                                                        * crate::tile_field::grid_hash_2d(
+                                                            ngx.div_euclid(2),
+                                                            ngy.div_euclid(2),
+                                                            layer.seed ^ 0xA21C_77E3,
+                                                        );
+                                                let wt = (cov_here - ncov) * vein_w;
+                                                n_slots[n_cnt] = (ntidx, wt);
+                                                n_cnt += 1;
+                                                w_sum += wt;
+                                            }
+                                        }
+                                    }
+                                    if n_cnt > 0 && w_sum > 1e-5 {
+                                        let inv_ws = (pushed_old * 0.72) / w_sum;
+                                        for &(ntidx, wt) in &n_slots[..n_cnt] {
+                                            let dm_push = wt * inv_ws;
+                                            let nm_old = fluid.pigment_mass[ntidx];
+                                            let nm_new = nm_old + dm_push;
+                                            if nm_new > 1e-6 {
+                                                let inv_n = 1.0 / nm_new;
+                                                fluid.pigment_r[ntidx] = (fluid.pigment_r[ntidx]
+                                                    * nm_old
+                                                    + old_r * dm_push)
+                                                    * inv_n;
+                                                fluid.pigment_g[ntidx] = (fluid.pigment_g[ntidx]
+                                                    * nm_old
+                                                    + old_g * dm_push)
+                                                    * inv_n;
+                                                fluid.pigment_b[ntidx] = (fluid.pigment_b[ntidx]
+                                                    * nm_old
+                                                    + old_b * dm_push)
+                                                    * inv_n;
+                                            }
+                                            fluid.pigment_mass[ntidx] = nm_new;
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2492,12 +2579,18 @@ fn step_single_tile(
                                 // 解耦外缘雾散与笔肚内部颗粒：仅在双侧均处湿肚内部时按生宣粗糙度抑制内部平滑，外缘保持满额羽化
                                 let interior_grain_protect = if pomo_core_protect
                                     && spec.roughness_amp > 0.35
-                                    && wi > 0.20
-                                    && wj > 0.20
-                                    && mi > 0.10
-                                    && mj > 0.10
+                                    && wi > 0.18
+                                    && wj > 0.18
+                                    && mi > 0.08
+                                    && mj > 0.08
                                 {
-                                    (1.0 - 0.56 * spec.roughness_amp).clamp(0.32, 1.0)
+                                    (1.0 - 0.78 * spec.roughness_amp).clamp(0.14, 1.0)
+                                } else {
+                                    1.0
+                                };
+                                // 湿接破墨浓度差交界处沿宣纸脉络毛绒羽化增强
+                                let wet_pomo_bloom = if wi > 0.16 && wj > 0.16 && dc > 0.20 {
+                                    1.0 + 0.32 * (vein - 0.78).max(0.0)
                                 } else {
                                     1.0
                                 };
@@ -2508,6 +2601,7 @@ fn step_single_tile(
                                     * core_damp
                                     * dense_core_damp
                                     * interior_grain_protect
+                                    * wet_pomo_bloom
                                     * b_trans
                                     * w_norm
                                     * fick_gain)
@@ -2553,22 +2647,22 @@ fn step_single_tile(
                                 };
                                 // V5.2 湿接湿沿宣纸强脉络定向交融（仅沿高导通主脉微增，保护羽状渗化不规则度）
                                 let dc = conc_j - conc_i;
-                                let wet_blend_boost =
-                                    if wi > 0.20 && wj > 0.20 && vein > 1.08 && dc > 0.18 {
-                                        1.14
-                                    } else {
-                                        1.0
-                                    };
+                                let wet_blend_boost = if wi > 0.16 && wj > 0.16 && dc > 0.18 {
+                                    let fuzzy = 1.0 + 0.32 * (vein - 0.78).max(0.0);
+                                    if vein > 1.08 { fuzzy * 1.10 } else { fuzzy }
+                                } else {
+                                    1.0
+                                };
                                 let harmonic_w = (wi * wj) / (wi + wj + 1e-5);
                                 let max_no_overshoot = dc * harmonic_w * w_norm * 1.65;
                                 let interior_grain_protect = if pomo_core_protect
                                     && spec.roughness_amp > 0.35
-                                    && wi > 0.20
-                                    && wj > 0.20
-                                    && mi > 0.10
-                                    && mj > 0.10
+                                    && wi > 0.18
+                                    && wj > 0.18
+                                    && mi > 0.08
+                                    && mj > 0.08
                                 {
-                                    (1.0 - 0.56 * spec.roughness_amp).clamp(0.32, 1.0)
+                                    (1.0 - 0.78 * spec.roughness_amp).clamp(0.14, 1.0)
                                 } else {
                                     1.0
                                 };
@@ -2678,12 +2772,20 @@ fn step_single_tile(
                     ((0.28 + eff_gran_fix * 5.8 * valley_depth * valley_depth) * settle_mul)
                         .clamp(0.22, 6.8)
                 } else {
-                    let xuan_valley_extra = if pomo_core_protect && spec.roughness_amp > 0.40 {
-                        0.22 * spec.roughness_amp
+                    let xuan_valley_extra = if pomo_core_protect && spec.roughness_amp > 0.35 {
+                        0.32 * spec.roughness_amp
                     } else {
                         0.0
                     };
-                    (1.0 + (eff_gran_fix + xuan_valley_extra) * 2.2 * valley_depth) * settle_mul
+                    // 纤维峰顶略减固着、谷底强化沉降，多步扩散后笔肚仍保留花墨斑驳透亮感
+                    let crest_relief = if pomo_core_protect && spec.roughness_amp > 0.35 && paper_h > 0.60 {
+                        (1.0 - (paper_h - 0.60) * 0.72 * spec.roughness_amp).clamp(0.68, 1.0)
+                    } else {
+                        1.0
+                    };
+                    (1.0 + (eff_gran_fix + xuan_valley_extra) * 2.4 * valley_depth)
+                        * settle_mul
+                        * crest_relief
                 };
                 let eff_pomo_rim_damp = if wg > 0.5 { pomo_rim_damp_val } else { 1.0 };
                 let indep_rim = if backrun_rim_s > 0.01 && (1..=6).contains(&dry_nb_count) {

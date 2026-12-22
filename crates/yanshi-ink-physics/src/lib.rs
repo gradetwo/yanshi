@@ -1172,7 +1172,7 @@ impl InkPhysicsWorld {
         let eff_wet_repel = if req.wet_repulsion > 1e-3 {
             req.wet_repulsion
         } else if req.po_mo_wet_gate {
-            0.30
+            0.48
         } else {
             0.0
         };
@@ -1521,7 +1521,7 @@ impl InkPhysicsWorld {
         let eff_wet_repel = if req.wet_repulsion > 1e-3 {
             req.wet_repulsion
         } else if req.po_mo_wet_gate {
-            0.30
+            0.48
         } else {
             0.0
         };

@@ -1262,8 +1262,17 @@ fn execute_v4_physics_stroke_inner(
         .get("wet_repulsion")
         .or_else(|| args.get("wet_ink").and_then(|v| v.get("wet_repulsion")))
         .and_then(Value::as_f64)
-        .unwrap_or(0.0)
-        .clamp(0.0, 1.0) as f32;
+        .map(|v| v.clamp(0.0, 1.0) as f32)
+        .unwrap_or_else(|| {
+            if evolve_steps > 0
+                && !matches!(paper_kind, XuanPaperKind::XuanSized)
+                && raw_fallback_water >= 0.45
+            {
+                0.32
+            } else {
+                0.0
+            }
+        });
     let split_onset_t = args
         .get("split_onset_t")
         .or_else(|| args.get("wet_ink").and_then(|v| v.get("split_onset_t")))

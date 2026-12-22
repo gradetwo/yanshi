@@ -766,14 +766,62 @@ impl LayerXuanState {
                 knee - span * (soft / norm) * 0.88
             };
             let lift = (lifted - lum).max(0.0);
+            // 丝绒温润炭光：微暖宣纸炭韵（R > G > B）避免暗部发灰发闷
             (
-                (dr + lift).min(1.0),
-                (dg + lift * 0.99).min(1.0),
-                (db + lift * 0.96).min(1.0),
+                (dr + lift * 1.02).min(1.0),
+                (dg + lift * 0.98).min(1.0),
+                (db + lift * 0.92).min(1.0),
             )
         } else {
             (dr, dg, db)
         }
+    }
+
+    /// 重墨叠压“黑中有透、重而不浊”微光与宣纸纤维透亮调制：
+    /// 仅对低色度浓焦墨（`chroma < 0.08 && lum < 0.26 && total_mass > 0.65`）生效，
+    /// 1) 宣纸表层高纤维微脊透出极微弱暖纸底光（黑中有透）；
+    /// 2) 重墨厚叠（`total_mass > 1.15`）呈现松烟/油烟墨胶温润微暖炭光，破除暗部死闷平板感。
+    #[inline(always)]
+    pub(crate) fn apply_ink_luster_and_translucency_rgb(
+        dr: f32,
+        dg: f32,
+        db: f32,
+        gx: i32,
+        gy: i32,
+        total_mass: f32,
+        seed: u64,
+    ) -> (f32, f32, f32) {
+        if total_mass <= 0.65 {
+            return (dr, dg, db);
+        }
+        let lum = 0.299 * dr + 0.587 * dg + 0.114 * db;
+        let chroma = dr.max(dg).max(db) - dr.min(dg).min(db);
+        if chroma >= 0.08 || lum >= 0.26 {
+            return (dr, dg, db);
+        }
+        let dark_w = ((0.26 - lum) * (1.0 / 0.20)).clamp(0.0, 1.0);
+        // 1. 宣纸微纤维高脊透光（黑中有透）
+        let f_fine = fast_grid_noise(gx, gy, 2, 2, seed ^ 0x61C8_8647);
+        let f_mid = fast_grid_noise(gx, gy, 5, 5, seed ^ 0x9E37_79B9);
+        let paper_crest = ((f_fine * 0.62 + f_mid * 0.38 - 0.58) * (1.0 / 0.42)).clamp(0.0, 1.0);
+        let gleam = paper_crest * paper_crest * 0.020 * dark_w;
+        // 2. 重墨叠压温润微暖炭光（油烟/松烟胶质漫反射）
+        let sheen = if total_mass > 1.15 {
+            let over_t = ((total_mass - 1.15) * (1.0 / 1.65)).clamp(0.0, 1.0);
+            let over_s = over_t * over_t * (3.0 - 2.0 * over_t);
+            let macro_n = fast_grid_noise(gx, gy, 17, 17, seed ^ 0xC2B2_AE35);
+            over_s * (0.006 + 0.012 * macro_n) * dark_w
+        } else {
+            0.0
+        };
+        let add_r = gleam * 1.05 + sheen * 1.08;
+        let add_g = gleam * 0.98 + sheen * 0.96;
+        let add_b = gleam * 0.86 + sheen * 0.78;
+        (
+            (dr + add_r).min(1.0),
+            (dg + add_g).min(1.0),
+            (db + add_b).min(1.0),
+        )
     }
 
     /// 针对 `ink_multiply` 与 `src-over` 共享的渐近 Alpha 软膝封顶：
@@ -978,9 +1026,12 @@ impl LayerXuanState {
             if a_delta <= 1e-4 {
                 return;
             }
-            rgba[off] = (raw_r * 255.0 + 0.5) as u8;
-            rgba[off + 1] = (raw_g * 255.0 + 0.5) as u8;
-            rgba[off + 2] = (raw_b * 255.0 + 0.5) as u8;
+            let (out_r, out_g, out_b) = LayerXuanState::apply_ink_luster_and_translucency_rgb(
+                raw_r, raw_g, raw_b, gx, gy, new_m, floor_seed,
+            );
+            rgba[off] = (out_r * 255.0 + 0.5) as u8;
+            rgba[off + 1] = (out_g * 255.0 + 0.5) as u8;
+            rgba[off + 2] = (out_b * 255.0 + 0.5) as u8;
             rgba[off + 3] = (a_delta * 255.0 + 0.5) as u8;
         }
 
@@ -1489,6 +1540,17 @@ impl LayerXuanState {
                             }
                         }
 
+                        let tot_ink_m = fix.map_or(0.0, |ft| ft.mass(idx))
+                            + flu.map_or(0.0, |fl| fl.pigment_mass[idx]);
+                        (dr, dg, db) = Self::apply_ink_luster_and_translucency_rgb(
+                            dr,
+                            dg,
+                            db,
+                            px as i32,
+                            py as i32,
+                            tot_ink_m,
+                            self.seed,
+                        );
                         (dr, dg, db) = Self::apply_ink_floor_luma_rgb(
                             dr,
                             dg,
@@ -1688,6 +1750,17 @@ impl LayerXuanState {
                             }
                         }
 
+                        let tot_ink_m = fix.map_or(0.0, |ft| ft.mass(idx))
+                            + flu.map_or(0.0, |fl| fl.pigment_mass[idx]);
+                        (dr, dg, db) = Self::apply_ink_luster_and_translucency_rgb(
+                            dr,
+                            dg,
+                            db,
+                            ox + lx as i32,
+                            oy + ly as i32,
+                            tot_ink_m,
+                            self.seed,
+                        );
                         (dr, dg, db) = Self::apply_ink_floor_luma_rgb(
                             dr,
                             dg,

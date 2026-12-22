@@ -1220,6 +1220,8 @@ struct FullStamp {
     warp_y_lut: [f32; 5],
     strand_fork_mul: [f32; 8],
     strand_wobble: [f32; 8],
+    mist_tail: f32,
+    tuft_tail_alive: [f32; 8],
 }
 
 #[derive(Copy, Clone)]
@@ -1881,6 +1883,22 @@ fn rasterize_stamps_band(
                                     }
                                     out_cov
                                 };
+                                // 宽笔提笔雾散收尾：沿行笔前缘平滑雾化消散，消除圆钝半圆硬帽与碎齿
+                                if s.mist_tail > 0.04 {
+                                    let fwd_n = (((px as f32 + 0.5 - s.cx) * s.move_dir[0]
+                                        + (py as f32 + 0.5 - s.cy) * s.move_dir[1])
+                                        / s.r_base.max(1.0))
+                                        .clamp(-1.0, 1.5);
+                                    let mt2 = s.mist_tail * s.mist_tail;
+                                    let mist_noise = grid_hash_2d(
+                                        px.div_euclid(3),
+                                        py.div_euclid(3),
+                                        cfg.paper_seed ^ 0x71E2_3B45,
+                                    );
+                                    let fwd_fade = smoothstep(-0.35, 0.92, fwd_n + (mist_noise - 0.5) * 0.28);
+                                    let mist_cov_mul = (1.0 - 0.44 * mt2 * fwd_fade).clamp(0.14, 1.0);
+                                    cov *= mist_cov_mul;
+                                }
                                 if s.qiefeng_active {
                                     let n_dist =
                                         (px as f32 + 0.5 - ctx.p0_x) * ctx.entry_cut_n[0] + qie_y;
@@ -1956,7 +1974,8 @@ fn rasterize_stamps_band(
                                     } else {
                                         0.54
                                     };
-                                    let eff_tw = (base_tw * eff_tw_mul).clamp(0.12, 0.76);
+                                    let t_alive = s.tuft_tail_alive[tuft_idx.min(7)];
+                                    let eff_tw = (base_tw * eff_tw_mul * (0.28 + 0.72 * t_alive)).clamp(0.08, 0.76);
                                     let local_f = ((local_u - 0.5 + drift).abs() * 2.0).min(1.0);
                                     let groove_mask = smoothstep(
                                         eff_tw + groove_soft,
@@ -2003,9 +2022,9 @@ fn rasterize_stamps_band(
                                             let f = (track_phase * 0.5).fract().abs();
                                             let tri = 1.0 - (2.0 * f - 1.0).abs();
                                             let track = tri * tri * (3.0 - 2.0 * tri);
-                                            (0.64 + 0.36 * track) * s.strand_fork_mul[ti]
+                                            (0.64 + 0.36 * track) * s.strand_fork_mul[ti] * t_alive
                                         } else {
-                                            1.0
+                                            t_alive
                                         };
                                     let strand = if s.channel_active > 0.05 {
                                         (ch_floor + (1.0 - ch_floor) * groove_mask)
@@ -2384,7 +2403,7 @@ fn rasterize_stamps_band(
                                 cfg.paper_seed ^ 0x9E37_4C11,
                             );
                             if edge_soft_c >= 0.25 {
-                                // 高 edge_soft 下增加 9px 纤维团聚层与宣纸谷底碳粒沉降非线性拉深
+                                // 高 edge_soft 下增加 9px 纤维团聚层 + 15px 生宣水囊斑驳层（“花墨/碳粒沉降”与透亮水孔）
                                 let fx9 = gx as f32 * (1.0 / 9.0);
                                 let fy9 = py as f32 * (1.0 / 9.0);
                                 let ix9 = fx9.floor() as i32;
@@ -2398,17 +2417,40 @@ fn rasterize_stamps_band(
                                     grid_hash_2d(ix9 + 1, iy9 + 1, cfg.paper_seed ^ 0x4CF5_AD43);
                                 let cloud_n = (c00 + (c10 - c00) * tx9) * (1.0 - ty9)
                                     + (c01 + (c11 - c01) * tx9) * ty9;
+                                let fx15 = gx as f32 * (1.0 / 15.0);
+                                let fy15 = py as f32 * (1.0 / 15.0);
+                                let ix15 = fx15.floor() as i32;
+                                let iy15 = fy15.floor() as i32;
+                                let tx15 = fx15 - ix15 as f32;
+                                let ty15 = fy15 - iy15 as f32;
+                                let p00 = grid_hash_2d(ix15, iy15, cfg.paper_seed ^ 0x2F6E_2B19);
+                                let p10 = grid_hash_2d(ix15 + 1, iy15, cfg.paper_seed ^ 0x2F6E_2B19);
+                                let p01 = grid_hash_2d(ix15, iy15 + 1, cfg.paper_seed ^ 0x2F6E_2B19);
+                                let p11 =
+                                    grid_hash_2d(ix15 + 1, iy15 + 1, cfg.paper_seed ^ 0x2F6E_2B19);
+                                let pocket_n = (p00 + (p10 - p00) * tx15) * (1.0 - ty15)
+                                    + (p01 + (p11 - p01) * tx15) * ty15;
                                 let valley_settle =
-                                    ((0.46 - ph).max(0.0) * 1.35) - ((ph - 0.56).max(0.0) * 0.95);
-                                let mottle = (0.5 - ph) * 0.44
-                                    + valley_settle * 0.34
-                                    + (mid_n - 0.5) * 0.26
-                                    + (coarse_n - 0.5) * 0.24
-                                    + (cloud_n - 0.5) * 0.22;
-                                let gain = 2.10 + 0.85 * edge_soft_c;
+                                    ((0.46 - ph).max(0.0) * 1.55) - ((ph - 0.56).max(0.0) * 1.10);
+                                let water_pocket_relief =
+                                    ((pocket_n - 0.55).max(0.0) * 1.15) * (0.55 + 0.45 * ph);
+                                let mottle = (0.5 - ph) * 0.46
+                                    + valley_settle * 0.40
+                                    + (mid_n - 0.5) * 0.28
+                                    + (coarse_n - 0.5) * 0.26
+                                    + (cloud_n - 0.5) * 0.24
+                                    - water_pocket_relief * 0.36;
+                                let gain = 2.55 + 1.45 * edge_soft_c;
+                                let lo_clamp = if edge_soft_c >= 0.55 { 0.28 } else { 0.52 };
+                                let hi_clamp = if edge_soft_c >= 0.55 { 1.72 } else { 1.46 };
                                 let mod_f = (1.0 + mottle * belly_mottle_amp * gain * interior_w)
-                                    .clamp(0.52, 1.46);
+                                    .clamp(lo_clamp, hi_clamp);
                                 band.pigment_mass[idx] *= mod_f;
+                                // 双相水囊反相关蓄积：透亮微孔处略增含水以助碳粒向周边谷底沉降
+                                if edge_soft_c >= 0.50 && water_pocket_relief > 0.04 {
+                                    let w_boost = 1.0 + (water_pocket_relief * 0.24 * interior_w).min(0.22);
+                                    band.water[idx] = (band.water[idx] * w_boost).min(1.0);
+                                }
                             } else {
                                 let mottle = (0.5 - ph) * 0.54
                                     + (mid_n - 0.5) * 0.26
@@ -2995,9 +3037,9 @@ pub fn rasterize_stroke_buffer(
                     }
                 }
                 ExitStyle::MistFade => {
-                    // 写意宽笔雾散收尾：保留 >= 86% 宽尾，拒绝捏成尖叶
+                    // 写意宽笔雾散收尾：保留 >= 96% 宽尾，拒绝捏成尖叶或收拢感
                     let tail = smoothstep(0.58, 1.0, stroke_u);
-                    1.0 - 0.14 * tail
+                    1.0 - 0.04 * tail
                 }
                 ExitStyle::Default => {
                     if is_perp_mode {
@@ -3119,12 +3161,18 @@ pub fn rasterize_stroke_buffer(
             (1.0, 1.0)
         };
 
+        // 宽笔雾散收尾解耦尾端提笔降压：提笔时保持宽幅接触面不收尖，仅让墨量平滑雾散融纸
+        let eff_w_factor = if cfg.exit_style == ExitStyle::MistFade && stroke_u > 0.45 {
+            w_factor.max(0.84 + 0.06 * smoothstep(0.45, 0.90, stroke_u))
+        } else {
+            w_factor
+        };
         let w_contact = if has_asym {
             ((wl_px + wr_px) * 0.5 * joint_w_mul).max(0.55)
         } else if pt.width.is_some() {
             (r_base * 1.02 * style_width_mul * dwell_w_mul * pivot_w_mul * joint_w_mul).max(0.55)
         } else {
-            (r_base * w_factor * 1.06 * style_width_mul * dwell_w_mul * pivot_w_mul * joint_w_mul)
+            (r_base * eff_w_factor * 1.06 * style_width_mul * dwell_w_mul * pivot_w_mul * joint_w_mul)
                 .max(0.55)
         };
 
@@ -3257,32 +3305,54 @@ pub fn rasterize_stroke_buffer(
                 water_load = (water_load * (0.94 + 0.22 * g * u_rev)).clamp(0.08, 1.0);
             }
         }
+        let auto_yanghao_mist = cfg.exit_style == ExitStyle::Default
+            && lift_len_cfg.is_none()
+            && cfg.profile.hair_kind == BrushHairKind::YangHao
+            && cfg.profile.belly_radius_px >= 14.0
+            && cfg.edge_soft >= 0.45
+            && stroke_u > 0.72
+            && p < 0.48;
         let has_lift_fade = cfg.exit_style == ExitStyle::MistFade
             || lift_len_cfg.is_some()
-            || exit_feather_cfg > 1e-3;
+            || exit_feather_cfg > 1e-3
+            || auto_yanghao_mist;
         let mist_tail = if has_lift_fade {
             let fade_len = lift_len_cfg.unwrap_or(if cfg.exit_style == ExitStyle::MistFade {
-                0.42
+                0.48
+            } else if auto_yanghao_mist {
+                0.28
             } else {
                 0.30
             });
             let tail_start = (1.0 - fade_len).clamp(0.25, 0.94);
-            smoothstep(tail_start, 1.0, stroke_u)
+            let raw_mt = smoothstep(tail_start, 1.0, stroke_u);
+            if auto_yanghao_mist {
+                raw_mt * smoothstep(0.48, 0.18, p)
+            } else {
+                raw_mt
+            }
         } else {
             0.0
         };
-        if mist_tail > 1e-4 && (cfg.exit_style == ExitStyle::MistFade || lift_len_cfg.is_some()) {
-            // 宽笔尾生宣雾散淡出：墨量按平滑曲线衰减至烟灰，同时略提含水以助毛细雾化
+        if mist_tail > 1e-4
+            && (cfg.exit_style == ExitStyle::MistFade
+                || lift_len_cfg.is_some()
+                || auto_yanghao_mist)
+        {
+            // 宽笔尾生宣雾散淡出：墨量按平滑 S 曲线化作烟灰融纸，同时提高含水驱动毛细扩散
             let fade_strength = if cfg.exit_style == ExitStyle::MistFade {
-                0.84
+                0.93
+            } else if auto_yanghao_mist {
+                0.74
             } else {
-                0.76
+                0.82
             };
-            let mist_ink_mul = (1.0 - fade_strength * mist_tail * mist_tail).clamp(0.08, 1.0);
-            tip_ink = (tip_ink * mist_ink_mul).clamp(0.03, 1.0);
-            belly_ink = (belly_ink * mist_ink_mul).clamp(0.02, 1.0);
+            let mt_curve = mist_tail * (0.28 + 0.72 * mist_tail);
+            let mist_ink_mul = (1.0 - fade_strength * mt_curve).clamp(0.025, 1.0);
+            tip_ink = (tip_ink * mist_ink_mul).clamp(0.012, 1.0);
+            belly_ink = (belly_ink * mist_ink_mul).clamp(0.010, 1.0);
             water_load = water_load
-                .max((0.50 + 0.22 * exit_feather_cfg) * mist_tail)
+                .max((0.58 + 0.24 * exit_feather_cfg) * mist_tail)
                 .clamp(0.08, 1.0);
         }
 
@@ -3558,12 +3628,28 @@ pub fn rasterize_stroke_buffer(
                 let h_span = hash_to_unit_f32(splitmix64(
                     cfg.seed ^ 0xD1B5_4A32 ^ ((ti as u64).wrapping_mul(0xBF58_476D)),
                 ));
-                // 宽窄不均的有机聚簇权重（消除等距平行耙子齿）：部分主簇宽 1.6x，部分细丝窄 0.38x
-                let raw_span = 0.36 + 1.32 * h_span * h_span + 0.35 * (n_w - 0.5);
-                let w_ti = (1.0 + (raw_span - 1.0) * cluster_var).clamp(0.32, 2.15);
+                // 宽窄不均且随行笔耗水动态聚散的有机毛束权重（消除规律平行耙子齿）
+                let n_med = value_noise_2d(
+                    ti as f32 * 3.89 + 4.3,
+                    cur_travel * 0.021,
+                    cfg.seed ^ 0x3C6E_F372,
+                );
+                let dry_asym = (1.0 - water_load).clamp(0.0, 1.0);
+                let raw_span = 0.34
+                    + 1.36 * h_span * h_span
+                    + (0.32 + 0.26 * dry_asym) * (n_w - 0.5)
+                    + 0.22 * dry_asym * (n_med - 0.5);
+                let w_ti = (1.0 + (raw_span - 1.0) * cluster_var).clamp(0.28, 2.25);
                 weights[ti] = w_ti;
                 w_sum += w_ti;
-                tuft_widths[ti] = (0.30 + 0.44 * h_tuft + 0.24 * (n_w - 0.5)).clamp(0.18, 0.90);
+                // 湿润时毫束凝实偏宽，随耗水随机收细裂出粗细不一飞白束
+                let wet_coalesce = smoothstep(0.30, 0.68, water_load) * 0.14;
+                tuft_widths[ti] = (0.28
+                    + 0.44 * h_tuft
+                    + 0.24 * (n_w - 0.5)
+                    + 0.16 * dry_asym * (n_med - 0.5)
+                    + wet_coalesce)
+                    .clamp(0.14, 0.92);
             }
             let inv_w = 1.0 / w_sum.max(1e-4);
             let mut acc = 0.0f32;
@@ -4032,6 +4118,33 @@ pub fn rasterize_stroke_buffer(
             }
         }
 
+        // 末尾散毫虚收：长弧飞白/散毫尾段各子束按内外侧与随机错落提前提离，留 1–2 股主毫丝拖尾至末端
+        let mut tuft_tail_alive = [1.0f32; 8];
+        if do_split
+            && tufts > 1
+            && stroke_u > 0.62
+            && !sym_wash
+            && (is_dry_zone || splay_boost > 0.22 || channel_active > 0.12)
+        {
+            let tail_fade_drive =
+                (dryness.max(splay_boost * 0.85).max(channel_active * 0.75)).clamp(0.0, 1.0);
+            for ti in 0..tufts.min(8) {
+                let norm_pos = if tufts > 1 {
+                    ((ti as f32 / (tufts - 1) as f32) * 2.0 - 1.0).abs()
+                } else {
+                    0.0
+                };
+                let h_end = hash_to_unit_f32(splitmix64(
+                    cfg.seed ^ 0xA5A5_1F3B ^ ((ti as u64).wrapping_mul(0x94D0_49BB)),
+                ));
+                // 外侧细丝在 u≈0.72..0.88 率先虚化提离，中心主毫延续至 u≈0.96..1.04
+                let end_u = (0.98 - 0.22 * norm_pos + (h_end - 0.35) * 0.16).clamp(0.72, 1.04);
+                let fade_start = (end_u - 0.14).max(0.60);
+                let alive = 1.0 - smoothstep(fade_start, end_u, stroke_u);
+                tuft_tail_alive[ti] = (1.0 - tail_fade_drive * (1.0 - alive)).clamp(0.08, 1.0);
+            }
+        }
+
         stamps.push(PreparedStamp::Full(FullStamp {
             bx0,
             by0,
@@ -4159,6 +4272,8 @@ pub fn rasterize_stroke_buffer(
             warp_y_lut,
             strand_fork_mul,
             strand_wobble,
+            mist_tail,
+            tuft_tail_alive,
         }));
     };
 

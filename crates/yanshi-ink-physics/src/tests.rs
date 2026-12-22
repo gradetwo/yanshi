@@ -15466,3 +15466,306 @@ fn regression_26ed34f_p0_p1_wide_blob_similarity_reg_edge_suppress_and_soft_bell
         "P2-1: belly granulation must survive 6-step pomo_diffusion=6.5 + edge_soft=0.90 (std_dev={std_p:.2})"
     );
 }
+
+#[test]
+fn regression_five_xuan_ink_physics_upgrades_wet_push_mist_tail_huamo_splay_and_luster() {
+    use crate::bristle3d::ExitStyle;
+    let bg = [242u8, 236, 224];
+
+    // 1. 湿墨相接水推留白 + 毛绒破墨晕边（对比无排斥对照）
+    {
+        let mut world_wet = InkPhysicsWorld::new(0x5100, 256, 256);
+        let wash_pts = vec![
+            StrokeSamplePoint { x: 40.0, y: 128.0, pressure: 0.72, ..Default::default() },
+            StrokeSamplePoint { x: 216.0, y: 128.0, pressure: 0.72, ..Default::default() },
+        ];
+        let mut req_wash = InkStrokeRequest::default();
+        req_wash.layer_id = "wet_pair";
+        req_wash.brush_name = "maobi-yanghao-wash";
+        req_wash.paper_kind = XuanPaperKind::XuanRaw;
+        req_wash.points = &wash_pts;
+        req_wash.size_px = 58.0;
+        req_wash.fallback_tip_ink = 0.34;
+        req_wash.fallback_belly_ink = 0.28;
+        req_wash.fallback_water = 0.82;
+        req_wash.evolve_steps = 3;
+        req_wash.atom_seq = 1;
+        world_wet.apply_stroke(&req_wash);
+
+        let dark_pts = vec![
+            StrokeSamplePoint { x: 128.0, y: 50.0, pressure: 0.80, ..Default::default() },
+            StrokeSamplePoint { x: 128.0, y: 124.0, pressure: 0.80, ..Default::default() },
+        ];
+        let mut req_dark = InkStrokeRequest::default();
+        req_dark.layer_id = "wet_pair";
+        req_dark.brush_name = "maobi-jianhao";
+        req_dark.paper_kind = XuanPaperKind::XuanRaw;
+        req_dark.points = &dark_pts;
+        req_dark.size_px = 34.0;
+        req_dark.fallback_tip_ink = 0.90;
+        req_dark.fallback_belly_ink = 0.82;
+        req_dark.fallback_water = 0.76;
+        req_dark.po_mo_wet_gate = true;
+        req_dark.wet_repulsion = 0.85;
+        req_dark.evolve_steps = 4;
+        req_dark.atom_seq = 2;
+        world_wet.apply_stroke(&req_dark);
+
+        let rgba_wet = render_layer_rgba(&world_wet, "wet_pair", bg);
+        let mut world_no_repel = InkPhysicsWorld::new(0x5100, 256, 256);
+        world_no_repel.apply_stroke(&req_wash);
+        let mut req_dark_no = req_dark.clone();
+        req_dark_no.po_mo_wet_gate = false;
+        req_dark_no.wet_repulsion = 0.0;
+        world_no_repel.apply_stroke(&req_dark_no);
+        let rgba_no = render_layer_rgba(&world_no_repel, "wet_pair", bg);
+
+        let mut max_bright_diff = -999.0f64;
+        let mut min_dark_diff = 999.0f64;
+        for y in 115..152 {
+            let mut row_w = 0.0f64;
+            let mut row_n = 0.0f64;
+            for x in 118..138 {
+                let off = (y * 256 + x) * 4;
+                row_w += 0.299 * rgba_wet[off] as f64
+                    + 0.587 * rgba_wet[off + 1] as f64
+                    + 0.114 * rgba_wet[off + 2] as f64;
+                row_n += 0.299 * rgba_no[off] as f64
+                    + 0.587 * rgba_no[off + 1] as f64
+                    + 0.114 * rgba_no[off + 2] as f64;
+            }
+            let diff = (row_w - row_n) / 20.0;
+            max_bright_diff = max_bright_diff.max(diff);
+            min_dark_diff = min_dark_diff.min(diff);
+        }
+        eprintln!(
+            "[1: wet-push+pomo] max_bright_waterline_diff={max_bright_diff:+.2}, min_pomo_rim_diff={min_dark_diff:+.2}"
+        );
+        assert!(
+            max_bright_diff >= 3.5 && min_dark_diff <= -3.5,
+            "wet-on-wet must produce both a bright water-push line (+3.5) and a darker feathered pomo rim (-3.5): bright={max_bright_diff:+.2}, rim={min_dark_diff:+.2}"
+        );
+    }
+
+    // 2. 宽笔提笔收尾雾状淡灰弥散（提笔降压仍不收尖、宽尾均匀淡出）
+    {
+        let mut world = InkPhysicsWorld::new(0x5200, 320, 180);
+        let pts = vec![
+            StrokeSamplePoint { x: 40.0, y: 90.0, pressure: 0.78, ..Default::default() },
+            StrokeSamplePoint { x: 160.0, y: 90.0, pressure: 0.74, ..Default::default() },
+            StrokeSamplePoint { x: 270.0, y: 90.0, pressure: 0.35, ..Default::default() },
+        ];
+        let mut req = InkStrokeRequest::default();
+        req.layer_id = "mist_tail";
+        req.brush_name = "maobi-yanghao-wash";
+        req.paper_kind = XuanPaperKind::XuanRaw;
+        req.points = &pts;
+        req.size_px = 52.0;
+        req.fallback_tip_ink = 0.68;
+        req.fallback_belly_ink = 0.58;
+        req.fallback_water = 0.78;
+        req.edge_soft = 0.85;
+        req.exit_style = ExitStyle::MistFade;
+        req.exit_feather_spread = Some(0.85);
+        req.evolve_steps = 4;
+        req.atom_seq = 1;
+        world.apply_stroke(&req);
+        let rgba = render_layer_rgba(&world, "mist_tail", bg);
+
+        let col_stats = |x: usize| -> (usize, f64) {
+            let mut y0 = 180usize;
+            let mut y1 = 0usize;
+            let mut min_l = 255.0f64;
+            for y in 20..160 {
+                let off = (y * 320 + x) * 4;
+                let l = 0.299 * rgba[off] as f64
+                    + 0.587 * rgba[off + 1] as f64
+                    + 0.114 * rgba[off + 2] as f64;
+                if l < 234.5 {
+                    y0 = y0.min(y);
+                    y1 = y1.max(y);
+                }
+                if l < min_l {
+                    min_l = l;
+                }
+            }
+            (if y1 >= y0 { y1 - y0 + 1 } else { 0 }, min_l)
+        };
+        let (mid_span, mid_min_l) = col_stats(130);
+        let (tail_span, tail_min_l) = col_stats(248);
+        let (_, tip_end_min_l) = col_stats(272);
+        eprintln!(
+            "[2: mist_fade] mid_span={mid_span} mid_l={mid_min_l:.1} | tail_span={tail_span} tail_l={tail_min_l:.1} | tip_end_l={tip_end_min_l:.1}"
+        );
+        assert!(
+            tail_span * 100 >= mid_span * 72,
+            "MistFade tail must stay broad without pinching sharp even when lifting pressure: mid={mid_span}, tail={tail_span}"
+        );
+        assert!(
+            tail_min_l > mid_min_l + 28.0 && tip_end_min_l > tail_min_l + 6.0,
+            "MistFade tail must dissolve smoothly into vanishing smoke-gray: mid={mid_min_l:.1}, tail={tail_min_l:.1}, tip_end={tip_end_min_l:.1}"
+        );
+    }
+
+    // 3. 柔和边缘 + 生宣内部“花墨/碳粒沉降”肌理（edge_soft=0.92 + pomo_diffusion=6.5）
+    {
+        let mut world = InkPhysicsWorld::new(0x5300, 256, 256);
+        let pts = vec![
+            StrokeSamplePoint { x: 56.0, y: 128.0, pressure: 0.78, ..Default::default() },
+            StrokeSamplePoint { x: 200.0, y: 128.0, pressure: 0.78, ..Default::default() },
+        ];
+        let mut req = InkStrokeRequest::default();
+        req.layer_id = "huamo";
+        req.brush_name = "maobi-yanghao-wash";
+        req.paper_kind = XuanPaperKind::XuanRaw;
+        req.points = &pts;
+        req.size_px = 68.0;
+        req.fallback_tip_ink = 0.56;
+        req.fallback_belly_ink = 0.48;
+        req.fallback_water = 0.78;
+        req.edge_soft = 0.92;
+        req.pomo_diffusion_radius_px = 6.5;
+        req.po_mo_wet_gate = true;
+        req.evolve_steps = 6;
+        req.atom_seq = 1;
+        world.apply_stroke(&req);
+        let rgba = render_layer_rgba(&world, "huamo", bg);
+
+        let mut lumas = Vec::new();
+        for y in 110..146 {
+            for x in 86..170 {
+                let off = (y * 256 + x) * 4;
+                lumas.push(
+                    0.299 * rgba[off] as f64
+                        + 0.587 * rgba[off + 1] as f64
+                        + 0.114 * rgba[off + 2] as f64,
+                );
+            }
+        }
+        let mean = lumas.iter().sum::<f64>() / lumas.len() as f64;
+        let var = lumas.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / lumas.len() as f64;
+        let std_dev = var.sqrt();
+        eprintln!("[3: huamo edge_soft=0.92 + 6step] mean={mean:.1} std_dev={std_dev:.2}");
+        assert!(
+            std_dev >= 10.5,
+            "High edge_soft + 6-step pomo diffusion must preserve rich mottled huamo belly granulation (std_dev >= 10.5), got {std_dev:.2}"
+        );
+    }
+
+    // 4. 毫束聚散与“湿→飞白→散毫虚收”连续干湿演化
+    {
+        let mut world = InkPhysicsWorld::new(0x5400, 400, 180);
+        let pts = vec![
+            StrokeSamplePoint { x: 36.0, y: 90.0, pressure: 0.84, ..Default::default() },
+            StrokeSamplePoint { x: 150.0, y: 82.0, pressure: 0.68, ..Default::default() },
+            StrokeSamplePoint { x: 270.0, y: 94.0, pressure: 0.46, ..Default::default() },
+            StrokeSamplePoint { x: 364.0, y: 108.0, pressure: 0.24, ..Default::default() },
+        ];
+        let mut req = InkStrokeRequest::default();
+        req.layer_id = "splay_arc";
+        req.brush_name = "maobi-langhao";
+        req.paper_kind = XuanPaperKind::XuanRaw;
+        req.points = &pts;
+        req.size_px = 42.0;
+        req.fallback_tip_ink = 0.88;
+        req.fallback_belly_ink = 0.78;
+        req.fallback_water = 0.46;
+        req.splay_boost = 0.62;
+        req.split_onset_t = Some(0.32);
+        req.split_cluster_variance = 0.82;
+        req.split_channel_depth = Some(0.75);
+        req.depletion_scale = 2.4;
+        req.evolve_steps = 1;
+        req.atom_seq = 1;
+        world.apply_stroke(&req);
+        let rgba = render_layer_rgba(&world, "splay_arc", bg);
+
+        let dark_frac = |x0: usize, x1: usize| -> f64 {
+            let mut dark = 0usize;
+            let mut tot = 0usize;
+            for y in 66..126 {
+                for x in x0..x1 {
+                    let off = (y * 400 + x) * 4;
+                    let l = 0.299 * rgba[off] as f64
+                        + 0.587 * rgba[off + 1] as f64
+                        + 0.114 * rgba[off + 2] as f64;
+                    if l < 200.0 {
+                        dark += 1;
+                    }
+                    tot += 1;
+                }
+            }
+            dark as f64 / tot.max(1) as f64
+        };
+        let entry_cov = dark_frac(50, 100);
+        let mid_cov = dark_frac(190, 250);
+        let tail_cov = dark_frac(315, 362);
+        eprintln!(
+            "[4: wet->feibai->splay] entry_cov={entry_cov:.3} mid_cov={mid_cov:.3} tail_cov={tail_cov:.3}"
+        );
+        assert!(
+            entry_cov > mid_cov && mid_cov > tail_cov && tail_cov > 0.01,
+            "Long arc must evolve from cohesive wet entry -> feibai streaks -> wispy splayed tail: entry={entry_cov:.3}, mid={mid_cov:.3}, tail={tail_cov:.3}"
+        );
+    }
+
+    // 5. 重墨叠压“黑中有透、重而不浊”温润炭光
+    {
+        let mut world = InkPhysicsWorld::new(0x5500, 200, 200);
+        let pts = vec![
+            StrokeSamplePoint { x: 40.0, y: 100.0, pressure: 0.88, ..Default::default() },
+            StrokeSamplePoint { x: 160.0, y: 100.0, pressure: 0.88, ..Default::default() },
+        ];
+        for pass in 0..3u64 {
+            let mut req = InkStrokeRequest::default();
+            req.layer_id = "luster";
+            req.brush_name = "maobi-jianhao";
+            req.paper_kind = XuanPaperKind::XuanRaw;
+            req.points = &pts;
+            req.size_px = 64.0;
+            req.fallback_tip_ink = 0.96;
+            req.fallback_belly_ink = 0.92;
+            req.fallback_water = 0.55;
+            req.ink_floor_luma = 0.0;
+            req.fallback_tip_rgb = [12, 12, 12];
+            req.fallback_belly_rgb = [12, 12, 12];
+            req.evolve_steps = 1;
+            req.atom_seq = pass + 1;
+            world.apply_stroke(&req);
+        }
+        let rgba = render_layer_rgba(&world, "luster", bg);
+        let mut sum_r = 0.0f64;
+        let mut sum_g = 0.0f64;
+        let mut sum_b = 0.0f64;
+        let mut lumas = Vec::new();
+        for y in 84..116 {
+            for x in 64..136 {
+                let off = (y * 200 + x) * 4;
+                let r = rgba[off] as f64;
+                let g = rgba[off + 1] as f64;
+                let b = rgba[off + 2] as f64;
+                sum_r += r;
+                sum_g += g;
+                sum_b += b;
+                lumas.push(0.299 * r + 0.587 * g + 0.114 * b);
+            }
+        }
+        let n = lumas.len() as f64;
+        let mean_r = sum_r / n;
+        let mean_g = sum_g / n;
+        let mean_b = sum_b / n;
+        let mean_l = lumas.iter().sum::<f64>() / n;
+        let std_dev = (lumas.iter().map(|v| (v - mean_l).powi(2)).sum::<f64>() / n).sqrt();
+        eprintln!(
+            "[5: stacked jiao luster] mean_rgb=[{mean_r:.2}, {mean_g:.2}, {mean_b:.2}] std_dev={std_dev:.2}"
+        );
+        assert!(
+            mean_r <= 24.0 && mean_g <= 23.0 && mean_b <= 22.0,
+            "Stacked jiao ink must stay deeply black (<= 24), got [{mean_r:.2}, {mean_g:.2}, {mean_b:.2}]"
+        );
+        assert!(
+            mean_r > mean_b + 0.5 && std_dev >= 0.75,
+            "Stacked jiao ink must exhibit warm charcoal sheen (R>B) and micro-fiber translucency (std_dev>=0.75), got R={mean_r:.2}, B={mean_b:.2}, std_dev={std_dev:.2}"
+        );
+    }
+}
