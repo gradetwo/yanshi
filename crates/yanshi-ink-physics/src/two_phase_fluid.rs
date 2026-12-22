@@ -1412,6 +1412,23 @@ fn nonlinear_capillary_perm(w: f32, m: f32, paper_aniso: f32) -> f32 {
     (nl * paper_scale).clamp(0.02, 32.0)
 }
 
+#[inline]
+fn glue_physics_muls(kind: InkGlueKind) -> (f32, f32, f32) {
+    match kind {
+        InkGlueKind::Default => (1.0f32, 1.0f32, 1.0f32),
+        // 松烟：收敛沉稳、固着快
+        InkGlueKind::SongYan => (0.78, 1.25, 0.85),
+        // 油烟：柔润轻晕
+        InkGlueKind::YouYan => (1.08, 0.94, 1.06),
+        // 宿墨：脱胶沉黑核心（炭粒滞留）+ 低粘清水外晕大幅分离扩散
+        InkGlueKind::SuMo => (1.38, 0.78, 0.28),
+        // 积墨：固着稳健、层层透底
+        InkGlueKind::JiMo => (0.90, 1.12, 0.85),
+        // V6.0 涨墨：极高水分漫延 + 中低墨粒平流，留骨晕边
+        InkGlueKind::ZhangMo => (1.52, 0.68, 1.32),
+    }
+}
+
 /// 单瓦片 4 条 1px 边界的精确 8 邻域 `perm_scale` 缓存，保证相邻 64x64 瓦片在交界处
 /// 流出/流入通量严格守恒，彻底消除多笔湿墨叠染时的 64px 十字网格接缝。
 #[derive(Clone)]
@@ -1453,14 +1470,7 @@ fn compute_tile_border_perm(
         return out;
     }
     let aniso = spec.fiber_anisotropy.clamp(0.0, 1.0);
-    let (glue_water_mul, _, _) = match params.ink_glue {
-        InkGlueKind::Default => (1.0f32, 1.0f32, 1.0f32),
-        InkGlueKind::SongYan => (1.16, 1.18, 0.88),
-        InkGlueKind::YouYan => (0.94, 0.90, 1.06),
-        InkGlueKind::SuMo => (1.28, 0.56, 0.92),
-        InkGlueKind::JiMo => (0.68, 0.70, 1.48),
-        InkGlueKind::ZhangMo => (1.52, 0.68, 1.32),
-    };
+    let (glue_water_mul, _, _) = glue_physics_muls(params.ink_glue);
     let diff_lut = diff_lut_for_glue(params.ink_glue);
     let cw = canvas_w as i32;
     let ch = canvas_h as i32;
@@ -1685,25 +1695,14 @@ fn step_single_tile(
     let conc_eps = if eff_feather > 0.01 { 0.015 } else { 0.04 };
     let adv_pomo_blend = 0.65 * eff_feather;
     let adv_pomo_mul = (1.65 + 0.35 * eff_feather) * (1.0 - 0.45 * pomo_sharp);
-    let fick_vein_blend = 0.72 * eff_feather;
+    // 保留更多宣纸纤维脉络方向性（避免高 pomo_diffusion_radius_px 时把毛细绒边抹成光滑塑料剪纸）
+    let fick_vein_blend = 0.36 * eff_feather;
     let fick_max_total_frac = (0.34 + 0.14 * eff_feather - 0.22 * pomo_sharp).clamp(0.08, 0.48);
     let fick_gain = (1.35 + 2.15 * eff_feather) * rad_boost_capped;
     let pomo_rim_damp_val = 1.0 - 0.88 * eff_feather;
     let inv_wet_gate_span = 1.0 / (params.wet_gate_hi - params.wet_gate_lo).max(1e-6);
     let inv_pomo_suspend_span = 1.0 / (params.wet_gate_hi + 0.16 - params.wet_gate_lo).max(1e-6);
-    let (glue_water_mul, glue_absorb_mul, glue_pigment_mul) = match params.ink_glue {
-        InkGlueKind::Default => (1.0f32, 1.0f32, 1.0f32),
-        // 松烟：收敛沉稳、固着快
-        InkGlueKind::SongYan => (0.78, 1.25, 0.85),
-        // 油烟：柔润轻晕
-        InkGlueKind::YouYan => (1.08, 0.94, 1.06),
-        // 宿墨：脱胶沉黑核心（炭粒滞留）+ 低粘清水外晕大幅分离扩散
-        InkGlueKind::SuMo => (1.38, 0.78, 0.28),
-        // 积墨：固着稳健、层层透底
-        InkGlueKind::JiMo => (0.90, 1.12, 0.85),
-        // V6.0 涨墨：极高水分漫延 + 中低墨粒平流，留骨晕边
-        InkGlueKind::ZhangMo => (1.52, 0.68, 1.32),
-    };
+    let (glue_water_mul, glue_absorb_mul, glue_pigment_mul) = glue_physics_muls(params.ink_glue);
     let diff_lut = diff_lut_for_glue(params.ink_glue);
     let absorb_base = spec.absorb_rate * (dt * 4.0) * glue_absorb_mul;
     let has_barrier = inp.has_barrier;

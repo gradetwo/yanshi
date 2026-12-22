@@ -13965,24 +13965,39 @@ fn regression_fit_xieyi_anti_bloat_tonal_hierarchy_and_whisper_pass() {
     assert!(!dan_floors.is_empty(), "expected dan wash strokes");
     assert!(!zhong_floors.is_empty(), "expected zhong mid-plane strokes");
     assert!(!nong_floors.is_empty(), "expected nong core strokes");
+    // Issue 5 优化后：碳墨层释放足够暗部动态范围（不再把写意马匹/大墨块压成整体中灰），
+    // 同时保持 dan > zhong > nong >= jiao 的严格层次递增，且 jiao 直抵原画暗核。
     assert!(
-        dan_floors.iter().all(|&f| f >= 0.48),
-        "dan ink_floor_luma must stay luminous (>=0.48), got {dan_floors:?}"
+        dan_floors.iter().all(|&f| (0.22..=0.42).contains(&f)),
+        "dan ink_floor_luma must stay in light-wash range (0.22..=0.42), got {dan_floors:?}"
     );
     assert!(
-        zhong_floors.iter().all(|&f| (0.28..=0.40).contains(&f)),
-        "zhong ink_floor_luma must sit in mid range (0.28..=0.40), got {zhong_floors:?}"
-    );
-    // 墨阶下限按原画真实最低亮度（合成图最浓墨归一化亮度≈0.07）映射，
-    // 不再使用固定 0.14/0.0 硬编码：nong≈0.20，jiao≈0.07。
-    assert!(
-        nong_floors.iter().all(|&f| (0.17..=0.24).contains(&f)),
-        "nong ink_floor_luma must be mapped into real painting tone range, got {nong_floors:?}"
+        zhong_floors.iter().all(|&f| (0.10..=0.24).contains(&f)),
+        "zhong ink_floor_luma must sit in mid-ink range (0.10..=0.24), got {zhong_floors:?}"
     );
     assert!(
-        jiao_floors.iter().all(|&f| (0.05..=0.11).contains(&f)),
-        "jiao ink_floor_luma must align with observed darkest ink luma, got {jiao_floors:?}"
+        nong_floors.iter().all(|&f| (0.04..=0.14).contains(&f)),
+        "nong ink_floor_luma must reach deep dark tone range (0.04..=0.14), got {nong_floors:?}"
     );
+    assert!(
+        jiao_floors.iter().all(|&f| (0.0..=0.10).contains(&f)),
+        "jiao ink_floor_luma must align with observed darkest ink luma (<=0.10), got {jiao_floors:?}"
+    );
+    assert!(
+        dan_floors[0] > zhong_floors[0] && zhong_floors[0] > nong_floors[0],
+        "tonal floor hierarchy must stay strictly ordered: dan={:?} > zhong={:?} > nong={:?}",
+        dan_floors[0],
+        zhong_floors[0],
+        nong_floors[0]
+    );
+    if let Some(&jf) = jiao_floors.first() {
+        assert!(
+            nong_floors[0] >= jf,
+            "nong floor ({:.3}) must be >= jiao floor ({:.3})",
+            nong_floors[0],
+            jf
+        );
+    }
 
     // P1-2: 验证右上角极淡飞白扫墨被独立 qing 通道捕获，且未降低主 ink_threshold
     let whisper_hits: Vec<_> = res40
@@ -14122,10 +14137,10 @@ fn regression_xieyi_floor_luma_maps_to_real_painting_min_and_respects_single_tie
         .iter()
         .filter_map(|s| s.params["ink_floor_luma"].as_f64())
         .collect();
-    // 原画真实最低亮度归一化≈0.78；qing 基准下限 0.72 映射后≈0.94（旧硬编码 0.72 会偏黑）。
+    // 原画真实最低亮度归一化≈0.78；qing 基准下限 0.42 线性映射后≈0.87（保清墨通透且不过度偏黑）。
     assert!(
-        floors.iter().all(|&f| (0.88..=0.97).contains(&f)),
-        "qing ink_floor_luma must map to observed painting floor ~0.94, got {floors:?}"
+        floors.iter().all(|&f| (0.80..=0.95).contains(&f)),
+        "qing ink_floor_luma must map to observed light-painting floor (0.80..=0.95), got {floors:?}"
     );
 }
 
@@ -14146,4 +14161,267 @@ fn regression_topology_count_bayesian_script_prior_accepts_xingshu_ligatures() {
     assert!(!topology_count_ok_for_script("caoshu", 2, 12, 0.35));
     // 未知/非行草脚本使用更紧的先验，避免把异常切开当作合法变体。
     assert!(!topology_count_ok_for_script("unknown", 2, 7, 0.80));
+}
+
+#[test]
+fn regression_longitudinal_gradient_smooth_no_black_hat_step() {
+    let (w, h) = (360usize, 180usize);
+    let mut world = InkPhysicsWorld::new(0x4DE8_0001, w as u32, h as u32);
+    let pts = [
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 90.0,
+            pressure: 0.92,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 180.0,
+            y: 90.0,
+            pressure: 0.92,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 320.0,
+            y: 90.0,
+            pressure: 0.92,
+            ..Default::default()
+        },
+    ];
+    let req = InkStrokeRequest {
+        layer_id: "grad",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 56.0,
+        points: &pts,
+        fallback_tip_rgb: [12, 12, 12],
+        fallback_belly_rgb: [18, 18, 18],
+        fallback_tip_ink: 0.98,
+        fallback_belly_ink: 0.92,
+        fallback_water: 0.30,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 4,
+        longitudinal_ink_gradient: 0.78,
+        ink_floor_luma: 0.0,
+        ..Default::default()
+    };
+    world.apply_stroke(&req);
+    let rgba = render_layer_rgba(&world, "grad", [244, 240, 232]);
+
+    // Sample centerline luminance every 8px from x=64..296
+    let mut profile = Vec::new();
+    for x in (64..=296).step_by(8) {
+        let mut s = 0.0f64;
+        let mut c = 0usize;
+        for y in 84..=96 {
+            let o = (y * w + x) * 4;
+            s += (f64::from(rgba[o]) + f64::from(rgba[o + 1]) + f64::from(rgba[o + 2])) / 3.0;
+            c += 1;
+        }
+        profile.push(s / c as f64);
+    }
+    let start_luma = profile[0];
+    let end_luma = *profile.last().unwrap();
+    let max_step = profile
+        .windows(2)
+        .map(|w2| (w2[1] - w2[0]).abs())
+        .fold(0.0f64, f64::max);
+    assert!(
+        start_luma < 55.0 && end_luma > start_luma + 30.0,
+        "expected dark-to-misty longitudinal gradient, got start={start_luma:.1}, end={end_luma:.1}, profile={profile:?}"
+    );
+    assert!(
+        max_step < 24.0,
+        "longitudinal gradient must be smooth without hard black-hat step cutoff: max_step={max_step:.2}, profile={profile:?}"
+    );
+}
+
+#[test]
+fn regression_mist_fade_exit_preserves_width_and_soft_edge_keeps_fiber_bite() {
+    use crate::bristle3d::ExitStyle;
+    let (w, h) = (360usize, 180usize);
+    let mut world = InkPhysicsWorld::new(0x4DE8_0002, w as u32, h as u32);
+    let pts = [
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 90.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 180.0,
+            y: 90.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 310.0,
+            y: 90.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+    ];
+    let req = InkStrokeRequest {
+        layer_id: "mist",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 64.0,
+        points: &pts,
+        fallback_tip_rgb: [20, 20, 20],
+        fallback_belly_rgb: [36, 36, 36],
+        fallback_tip_ink: 0.88,
+        fallback_belly_ink: 0.78,
+        fallback_water: 0.56,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 4,
+        exit_style: ExitStyle::MistFade,
+        edge_soft: 0.90,
+        pomo_diffusion_radius_px: 6.5,
+        paper_bite: Some(0.18),
+        ink_floor_luma: 0.0,
+        ..Default::default()
+    };
+    world.apply_stroke(&req);
+    let rgba = render_layer_rgba(&world, "mist", [244, 240, 232]);
+
+    let col_ink_span = |x: usize| -> (usize, f64) {
+        let mut span = 0usize;
+        let mut min_l = 255.0f64;
+        for y in 20..160 {
+            let o = (y * w + x) * 4;
+            let l = (f64::from(rgba[o]) + f64::from(rgba[o + 1]) + f64::from(rgba[o + 2])) / 3.0;
+            if l < 236.0 {
+                span += 1;
+            }
+            if l < min_l {
+                min_l = l;
+            }
+        }
+        (span, min_l)
+    };
+    let (mid_span, mid_min_l) = col_ink_span(160);
+    let (tail_span, tail_min_l) = col_ink_span(282);
+    assert!(
+        mid_span >= 40 && tail_span as f64 >= mid_span as f64 * 0.70,
+        "MistFade must preserve wide brush silhouette at tail instead of pinching sharp: mid_span={mid_span}, tail_span={tail_span}"
+    );
+    assert!(
+        tail_min_l > mid_min_l + 18.0,
+        "MistFade tail must fade to misty pale gray: mid_min_l={mid_min_l:.1}, tail_min_l={tail_min_l:.1}"
+    );
+
+    // Check top edge boundary has organic fiber-bitten variation (not a flat smooth plastic line)
+    let mut top_edges = Vec::new();
+    for x in 90..240 {
+        if let Some(y_edge) = (15..90).find(|&y| {
+            let o = (y * w + x) * 4;
+            let l = (f64::from(rgba[o]) + f64::from(rgba[o + 1]) + f64::from(rgba[o + 2])) / 3.0;
+            l < 225.0
+        }) {
+            top_edges.push(y_edge as i32);
+        }
+    }
+    let min_e = *top_edges.iter().min().unwrap_or(&0);
+    let max_e = *top_edges.iter().max().unwrap_or(&0);
+    assert!(
+        max_e - min_e >= 2,
+        "edge_soft + pomo_diffusion + paper_bite must retain organic fiber roughness: top_edge range={}..{}",
+        min_e, max_e
+    );
+}
+
+#[test]
+fn regression_wet_belly_xuan_granulation_and_layer_floor_non_latching() {
+    let (w, h) = (260usize, 200usize);
+    let mut world = InkPhysicsWorld::new(0x4DE8_0003, w as u32, h as u32);
+    let pts = [
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 100.0,
+            pressure: 0.95,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 220.0,
+            y: 100.0,
+            pressure: 0.95,
+            ..Default::default()
+        },
+    ];
+    // 1. First apply a light dan wash with high ink_floor_luma=0.35 on layer "main"
+    let dan_req = InkStrokeRequest {
+        layer_id: "main",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 72.0,
+        points: &pts,
+        fallback_tip_rgb: [90, 88, 85],
+        fallback_belly_rgb: [110, 108, 105],
+        fallback_tip_ink: 0.36,
+        fallback_belly_ink: 0.30,
+        fallback_water: 0.62,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 4,
+        ink_floor_luma: 0.35,
+        wet_overlap_ceiling: 0.55,
+        ..Default::default()
+    };
+    world.apply_stroke(&dan_req);
+
+    // Check raw-xuan wet belly interior has subtle carbon/fiber granulation mottling (not flat airbrush)
+    let rgba_dan = render_layer_rgba(&world, "main", [244, 240, 232]);
+    let mut vals = Vec::new();
+    for y in 82..118 {
+        for x in 70..190 {
+            let o = (y * w + x) * 4;
+            let l =
+                (f64::from(rgba_dan[o]) + f64::from(rgba_dan[o + 1]) + f64::from(rgba_dan[o + 2]))
+                    / 3.0;
+            vals.push(l);
+        }
+    }
+    let mean = vals.iter().sum::<f64>() / vals.len() as f64;
+    let std_dev = (vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / vals.len() as f64).sqrt();
+    assert!(
+        std_dev >= 1.5,
+        "wet belly interior on raw xuan should exhibit natural fiber/granulation mottling, got std_dev={std_dev:.2}"
+    );
+
+    // 2. Now apply a jiao core stroke with ink_floor_luma=0.0 on the SAME layer "main"
+    // Regression for Issue 5: layer.ink_floor_luma must NOT remain latched at 0.35!
+    let jiao_req = InkStrokeRequest {
+        layer_id: "main",
+        atom_seq: 2,
+        brush_name: "maobi-jianhao",
+        size_px: 48.0,
+        points: &pts,
+        fallback_tip_rgb: [12, 12, 12],
+        fallback_belly_rgb: [16, 16, 16],
+        fallback_tip_ink: 0.96,
+        fallback_belly_ink: 0.90,
+        fallback_water: 0.25,
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 3,
+        ink_floor_luma: 0.0,
+        wet_overlap_ceiling: 0.0,
+        ..Default::default()
+    };
+    world.apply_stroke(&jiao_req);
+    let rgba_jiao = render_layer_rgba(&world, "main", [244, 240, 232]);
+    let mut dark_sum = 0.0f64;
+    let mut dark_cnt = 0usize;
+    for y in 94..=106 {
+        for x in 90..=170 {
+            let o = (y * w + x) * 4;
+            dark_sum += (f64::from(rgba_jiao[o])
+                + f64::from(rgba_jiao[o + 1])
+                + f64::from(rgba_jiao[o + 2]))
+                / 3.0;
+            dark_cnt += 1;
+        }
+    }
+    let dark_mean = dark_sum / dark_cnt as f64;
+    assert!(
+        dark_mean < 42.0,
+        "jiao stroke after dan wash on same layer must reach jet black (not latched at floor 0.35), got dark_mean={dark_mean:.1}"
+    );
 }

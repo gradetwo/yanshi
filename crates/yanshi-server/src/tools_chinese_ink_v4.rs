@@ -61,6 +61,13 @@ fn active_v4_fingerprint(ctx: &ToolContext<'_>) -> u64 {
         None
     };
     let mut fp = 0x9E37_79B9_7F4A_7C15u64;
+    // 混入文档根原子 ULID，彻底杜绝复用栈/堆地址的独立 Workspace 同 doc_id 串台复用脏物理世界
+    if let Some(root) = atoms.first() {
+        for b in root.id.as_bytes() {
+            fp ^= u64::from(*b).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            fp = fp.rotate_left(11).wrapping_add(0x94D0_49BB_1331_11EB);
+        }
+    }
     for atom in atoms {
         if suppressed.as_ref().is_some_and(|s| s.contains(&atom.id)) {
             continue;
@@ -90,6 +97,12 @@ fn active_v4_atoms(ctx: &ToolContext<'_>) -> (u64, Vec<(u64, AtomKind, Value)>) 
     let atoms = doc.log().atoms();
     let suppressed = yanshi_core::fold::compute_suppressed(atoms);
     let mut fp = 0x9E37_79B9_7F4A_7C15u64;
+    if let Some(root) = atoms.first() {
+        for b in root.id.as_bytes() {
+            fp ^= u64::from(*b).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            fp = fp.rotate_left(11).wrapping_add(0x94D0_49BB_1331_11EB);
+        }
+    }
     let mut out = Vec::new();
     for atom in atoms {
         if suppressed.contains(&atom.id) {
@@ -642,6 +655,14 @@ pub(super) fn try_execute_v4_physics_stroke(
                 .is_some_and(|st| !st.trim().is_empty())
             || args.get("paper_bite").and_then(Value::as_f64).is_some()
             || args
+                .get("edge_soft")
+                .and_then(Value::as_f64)
+                .is_some_and(|v| v > 1e-3)
+            || args
+                .get("exit_style")
+                .and_then(Value::as_str)
+                .is_some_and(|st| !st.trim().is_empty())
+            || args
                 .get("wet_overlap_ceiling")
                 .and_then(Value::as_f64)
                 .is_some()
@@ -861,6 +882,8 @@ fn execute_v4_physics_stroke_inner(
         .or(tone_water_opt)
         .unwrap_or(if is_high_opacity_dark_wash {
             0.56
+        } else if is_high_opacity_dark_ink {
+            0.36
         } else {
             0.72
         }) as f32;
@@ -1123,7 +1146,7 @@ fn execute_v4_physics_stroke_inner(
         .and_then(Value::as_f64)
         .map(|v| v as f32)
         .unwrap_or(if blend_mode_str == Some("ink_wet_merge") {
-            if is_high_opacity_dark_wash {
+            if is_high_opacity_dark_ink {
                 0.95
             } else {
                 0.85
@@ -1190,6 +1213,12 @@ fn execute_v4_physics_stroke_inner(
         .get("wet_ink")
         .and_then(|v| v.get("pomo_feather_softness"))
         .or_else(|| args.get("pomo_feather_softness"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
+    let edge_soft = args
+        .get("edge_soft")
+        .or_else(|| args.get("wet_ink").and_then(|v| v.get("edge_soft")))
         .and_then(Value::as_f64)
         .unwrap_or(0.0)
         .clamp(0.0, 1.0) as f32;
@@ -1271,8 +1300,14 @@ fn execute_v4_physics_stroke_inner(
         .and_then(Value::as_f64)
         .unwrap_or(0.0)
         .clamp(-1.0, 1.0) as f32;
-    let default_water_dilute = tone_dilute_opt.unwrap_or(if is_high_opacity_dark_wash {
-        0.24
+    // 对齐所有 maobi-* 笔型（含 maobi-jianhao / maobi-langhao 等）：
+    // 未显式传 ink_tone 但输入高不透明深墨（opacity>=0.80 且 color 亮度<60）时自动按深墨低稀释，不再静默洗灰
+    let default_water_dilute = tone_dilute_opt.unwrap_or(if is_high_opacity_dark_ink {
+        if tip_luma < 30.0 && fallback_tip_ink >= 0.88 {
+            0.10
+        } else {
+            0.22
+        }
     } else {
         0.72
     });
@@ -1688,6 +1723,7 @@ fn execute_v4_physics_stroke_inner(
         pomo_core_sharpness,
         pomo_diffusion_radius_px,
         pomo_feather_softness,
+        edge_soft,
         split_onset_t,
         split_cluster_variance,
         split_channel_depth,
@@ -1892,8 +1928,10 @@ fn execute_v4_physics_stroke_inner(
             ExitStyle::ChuiLu => "chui_lu",
             ExitStyle::YanWei => "yan_wei",
             ExitStyle::ZhuanRound => "zhuan_round",
+            ExitStyle::MistFade => "mist_fade",
             ExitStyle::Default => "default",
         },
+        "edge_soft": edge_soft,
         "entry_angle_deg": entry_angle_deg,
         "corner_style": match corner_style {
             CornerStyle::Round => "round",

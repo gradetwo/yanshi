@@ -1863,6 +1863,7 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                 evolve_steps: 1,
                 entry_style: EntryStyle::parse(meta.get("entry_style").and_then(Value::as_str)),
                 exit_style: ExitStyle::parse(meta.get("exit_style").and_then(Value::as_str)),
+                edge_soft: meta.get("edge_soft").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                 splay_boost: meta
                     .get("splay_boost")
                     .and_then(Value::as_f64)

@@ -108,6 +108,8 @@ pub struct InkStrokeRequest<'a> {
     pub pomo_diffusion_radius_px: f32,
     /// 破墨湿区羽化柔和度（0..1，0.0 且开启 `po_mo_wet_gate` 时自动取 0.55，受 `1 - pomo_core_sharpness` 调制）。
     pub pomo_feather_softness: f32,
+    /// 笔触边缘柔化度（0..1，扩大柔边羽化但不抹杀生宣纤维毛边）
+    pub edge_soft: f32,
     /// 大笔动态分叉起势弧长阈值（0..0.95，`None` 时大笔自动 0.28）。
     pub split_onset_t: Option<f32>,
     /// 分叉笔束宽窄方差（0..1，默认 0.62；消除大笔等距平行耙子齿）。
@@ -319,6 +321,7 @@ impl Default for InkStrokeRequest<'_> {
             pomo_core_sharpness: 0.0,
             pomo_diffusion_radius_px: 0.0,
             pomo_feather_softness: 0.0,
+            edge_soft: 0.0,
             split_onset_t: None,
             split_cluster_variance: 0.62,
             split_channel_depth: None,
@@ -599,8 +602,8 @@ pub(crate) fn rasterize_stroke_direct_buffer(
         tip_side: req.tip_side,
         dry_edge_crispness: req.dry_edge_crispness,
         longitudinal_ink_gradient: req.longitudinal_ink_gradient,
-        pomo_feather_softness: req.pomo_feather_softness.clamp(0.0, 1.0)
-            * (1.0 - req.pomo_core_sharpness.clamp(0.0, 1.0)),
+        pomo_feather_softness: req.pomo_feather_softness.clamp(0.0, 1.0),
+        edge_soft: req.edge_soft.clamp(0.0, 1.0) * (1.0 - req.pomo_core_sharpness.clamp(0.0, 1.0)),
         split_onset_t: req.split_onset_t,
         split_cluster_variance: req.split_cluster_variance,
         split_channel_depth: req.split_channel_depth,
@@ -1036,6 +1039,7 @@ impl InkPhysicsWorld {
             dry_edge_crispness: req.dry_edge_crispness,
             longitudinal_ink_gradient: req.longitudinal_ink_gradient,
             pomo_feather_softness: eff_pomo_feather * (1.0 - params.pomo_core_sharpness),
+            edge_soft: req.edge_soft.clamp(0.0, 1.0),
             split_onset_t: req.split_onset_t,
             split_cluster_variance: req.split_cluster_variance,
             split_channel_depth: req.split_channel_depth,
@@ -1102,12 +1106,23 @@ impl InkPhysicsWorld {
         let max_tiles = self.max_active_fluid_tiles;
         let layer = self.ensure_layer(req.layer_id, req.paper_kind);
         if req.ink_floor_luma > 1e-4 {
-            layer.ink_floor_luma = layer
-                .ink_floor_luma
-                .max(req.ink_floor_luma.clamp(0.0, 0.45));
+            let rf = req.ink_floor_luma.clamp(0.0, 0.45);
+            // 同层先铺淡墨再压浓/焦墨时允许更暗墨阶下调图层底限，避免首笔淡墨将整层永久锁死在浅灰
+            layer.ink_floor_luma = if layer.ink_floor_luma <= 1e-4 {
+                rf
+            } else {
+                layer.ink_floor_luma.min(rf)
+            };
         } else if req.wet_overlap_ceiling >= 0.70 && req.wet_overlap_ceiling < 0.95 {
             // ink_wet_merge 多遍叠墨自动启用丝绒炭黑呼吸底限（≈RGB 27），避免塌陷成无纹理死黑柏油
-            layer.ink_floor_luma = layer.ink_floor_luma.max(0.105);
+            layer.ink_floor_luma = if layer.ink_floor_luma <= 1e-4 {
+                0.105
+            } else {
+                layer.ink_floor_luma.min(0.105)
+            };
+        } else if req.fallback_tip_ink >= 0.78 && req.wet_overlap_ceiling < 0.50 {
+            // 显式焦墨/浓墨（ink_floor_luma=0）压黑时解除早期淡墨留下的高亮度底限
+            layer.ink_floor_luma = 0.0;
         }
         for (coord, wbuf) in &ext_wet {
             let ft = layer
@@ -1332,6 +1347,7 @@ impl InkPhysicsWorld {
             dry_edge_crispness: req.dry_edge_crispness,
             longitudinal_ink_gradient: req.longitudinal_ink_gradient,
             pomo_feather_softness: eff_pomo_feather * (1.0 - params.pomo_core_sharpness),
+            edge_soft: req.edge_soft.clamp(0.0, 1.0),
             split_onset_t: req.split_onset_t,
             split_cluster_variance: req.split_cluster_variance,
             split_channel_depth: req.split_channel_depth,
@@ -1427,11 +1443,20 @@ impl InkPhysicsWorld {
         let max_tiles = self.max_active_fluid_tiles;
         let layer = self.ensure_layer(req.layer_id, req.paper_kind);
         if req.ink_floor_luma > 1e-4 {
-            layer.ink_floor_luma = layer
-                .ink_floor_luma
-                .max(req.ink_floor_luma.clamp(0.0, 0.45));
+            let rf = req.ink_floor_luma.clamp(0.0, 0.45);
+            layer.ink_floor_luma = if layer.ink_floor_luma <= 1e-4 {
+                rf
+            } else {
+                layer.ink_floor_luma.min(rf)
+            };
         } else if req.wet_overlap_ceiling >= 0.70 && req.wet_overlap_ceiling < 0.95 {
-            layer.ink_floor_luma = layer.ink_floor_luma.max(0.105);
+            layer.ink_floor_luma = if layer.ink_floor_luma <= 1e-4 {
+                0.105
+            } else {
+                layer.ink_floor_luma.min(0.105)
+            };
+        } else if req.fallback_tip_ink >= 0.78 && req.wet_overlap_ceiling < 0.50 {
+            layer.ink_floor_luma = 0.0;
         }
         let pre_snap = layer.snapshot_rect(snap_rect, cw, ch);
         for (coord, wbuf) in &ext_wet {

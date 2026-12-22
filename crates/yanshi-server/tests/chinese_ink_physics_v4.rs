@@ -1094,3 +1094,112 @@ fn regression_large_multi_stroke_zero_64px_grid_seam() {
         "64px tile boundary seam detected! max_seam_x={max_seam_x:.2}, max_seam_y={max_seam_y:.2}"
     );
 }
+
+#[test]
+fn regression_jianhao_dark_ink_parity_and_mist_fade_gradient_e2e() {
+    // Issue 4: maobi-jianhao & maobi-langhao without ink_tone must reach deep black
+    // matching maobi-yanghao-wash, not light gray RGB [166.7, 159.3, 150.6].
+    for brush in ["maobi-jianhao", "maobi-langhao", "maobi-yanghao-wash"] {
+        let (mut ws, doc_id) = setup_doc(240, 160);
+        let res = call_tool(
+            &mut ws,
+            &doc_id,
+            "brush_stroke",
+            &json!({
+                "layer_id": "ink",
+                "brush": brush,
+                "size": 46.0,
+                "color": "#0E0D0C",
+                "opacity": 0.96,
+                "blend_mode": "ink_multiply",
+                "ink_floor_luma": 0.0,
+                "wait_for_render": true,
+                "points": [
+                    {"x": 40.0, "y": 80.0, "pressure": 0.92},
+                    {"x": 200.0, "y": 80.0, "pressure": 0.92}
+                ]
+            }),
+        );
+        assert_eq!(res["ok"], true, "{brush} stroke failed: {res}");
+        let (_rw, _rh, rgba) = ws
+            .render_region_raw(&doc_id, Bbox::new(0.0, 0.0, 240.0, 160.0))
+            .expect("render");
+        let mut s = 0.0f64;
+        let mut c = 0usize;
+        for y in 74..=86usize {
+            for x in 80..=160usize {
+                let o = (y * 240 + x) * 4;
+                s += (f64::from(rgba[o]) + f64::from(rgba[o + 1]) + f64::from(rgba[o + 2])) / 3.0;
+                c += 1;
+            }
+        }
+        let mean = s / c as f64;
+        println!("[Issue4] {brush} (no ink_tone) center mean luma = {mean:.1}");
+        assert!(
+            mean < 45.0,
+            "Issue 4 regression: {brush} without ink_tone degraded to light gray (mean={mean:.1})"
+        );
+    }
+
+    // Issue 1 + Issue 2 E2E: longitudinal_ink_gradient=0.78 + exit_style=mist_fade + edge_soft=0.90
+    let (mut ws, doc_id) = setup_doc(340, 180);
+    let res = call_tool(
+        &mut ws,
+        &doc_id,
+        "brush_stroke",
+        &json!({
+            "layer_id": "ink",
+            "brush": "maobi-yanghao-wash",
+            "size": 58.0,
+            "ink_tone": "jiao",
+            "color": "#0C0C0C",
+            "opacity": 0.94,
+            "blend_mode": "ink_multiply",
+            "longitudinal_ink_gradient": 0.78,
+            "exit_style": "mist_fade",
+            "edge_soft": 0.90,
+            "pomo_diffusion_radius_px": 6.5,
+            "paper_bite": 0.18,
+            "ink_floor_luma": 0.0,
+            "wait_for_render": true,
+            "points": [
+                {"x": 40.0, "y": 90.0, "pressure": 0.92},
+                {"x": 170.0, "y": 90.0, "pressure": 0.92},
+                {"x": 300.0, "y": 90.0, "pressure": 0.88}
+            ]
+        }),
+    );
+    assert_eq!(res["ok"], true, "mist_fade gradient stroke failed: {res}");
+    let (_rw, _rh, rgba) = ws
+        .render_region_raw(&doc_id, Bbox::new(0.0, 0.0, 340.0, 180.0))
+        .expect("render");
+    let mut profile = Vec::new();
+    for x in (64..=272).step_by(12) {
+        let mut s = 0.0f64;
+        let mut c = 0usize;
+        for y in 84..=96usize {
+            let o = (y * 340 + x) * 4;
+            s += (f64::from(rgba[o]) + f64::from(rgba[o + 1]) + f64::from(rgba[o + 2])) / 3.0;
+            c += 1;
+        }
+        profile.push(s / c as f64);
+    }
+    let max_step = profile
+        .windows(2)
+        .map(|w2| (w2[1] - w2[0]).abs())
+        .fold(0.0f64, f64::max);
+    println!(
+        "[Issue1+2 E2E] start={:.1}, end={:.1}, max_step={:.1}",
+        profile[0],
+        profile[profile.len() - 1],
+        max_step
+    );
+    let monotonic = profile.windows(2).all(|w2| w2[1] + 2.5 >= w2[0]);
+    assert!(
+        profile[0] < 55.0
+            && *profile.last().unwrap() > profile[0] + 100.0
+            && monotonic
+            && max_step < 36.0,
+        "Issue 1+2 E2E failed: profile={profile:?}, max_step={max_step:.1}, monotonic={monotonic}"
+    );
+}

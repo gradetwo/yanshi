@@ -973,7 +973,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("medium_channel", String, false, "V4 介质通道：ink（默认水墨）/ alum（向不可见胶矾阻流层涂布防渗留白掩码）"),
             param!("alum_strength", Number, false, "当 medium_channel=alum 时的胶矾防渗强度 0..1（默认 0.95）"),
             param!("entry_style", String, false, "书法/国画起笔语义：cang_feng（藏锋逆入圆厚）/ lu_feng（露锋尖入）/ qie_feng（45°切锋斜入刀削圭角，可配 entry_angle_deg）/ default"),
-            param!("exit_style", String, false, "书法/国画收笔语义：hui_feng（回锋收束）/ chu_feng（出锋甩尖）/ xuan_zhen（悬针渐收）/ chui_lu（垂露圆蓄）/ default"),
+            param!("exit_style", String, false, "书法/国画收笔语义：hui_feng（回锋收束）/ chu_feng（出锋甩尖）/ xuan_zhen（悬针渐收）/ chui_lu（垂露圆蓄）/ mist_fade（宽笔保宽雾状淡出收笔）/ default"),
             param!("splay_boost", Number, false, "国画 V4.2 主动散锋开叉增强 0..1（用于马鬃马尾、枯石干皴）"),
             param!("advection_mode", String, false, "国画 V4.2 跨笔双向平流模式：normal / zhuang_shui（撞水反冲水痕）/ zhuang_fen（撞粉蛤粉推墨）"),
             param!("crisp_tip_edge", Number, false, "国画 V4.4 笔锋锁边定向单侧晕染强度 0..1（0=对称晕化，0.85~0.95=笔锋侧刀削硬边、笔肚侧自然晕染）"),

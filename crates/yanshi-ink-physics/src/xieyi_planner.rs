@@ -2801,11 +2801,22 @@ struct ToneTierSpec {
 fn default_floor_luma_for_tone(ink_tone: &str) -> f32 {
     match ink_tone {
         "jiao" => 0.0,
-        "nong" => 0.14,
-        "zhong" => 0.34,
-        "dan" => 0.54,
-        "qing" => 0.72,
-        _ => 0.14,
+        "nong" => 0.03,
+        "zhong" => 0.12,
+        "dan" => 0.24,
+        "qing" => 0.42,
+        _ => 0.04,
+    }
+}
+
+fn sim_max_density_for_tone(ink_tone: &str) -> f32 {
+    match ink_tone {
+        "jiao" => 1.0,
+        "nong" => 0.86,
+        "zhong" => 0.66,
+        "dan" => 0.46,
+        "qing" => 0.28,
+        _ => 0.86,
     }
 }
 
@@ -2843,7 +2854,7 @@ fn resolve_tone_tier_spec(tier: &str, base_thresh: f32) -> Option<ToneTierSpec> 
             default_opacity: 0.24,
             hex_color: "#8E8B86",
             is_wash: true,
-            ink_floor_luma: 0.72,
+            ink_floor_luma: 0.42,
             width_shrink: 0.86,
         }),
         "dan" | "淡" | "淡墨" => Some(ToneTierSpec {
@@ -2853,7 +2864,7 @@ fn resolve_tone_tier_spec(tier: &str, base_thresh: f32) -> Option<ToneTierSpec> 
             default_opacity: 0.30,
             hex_color: "#6A6762",
             is_wash: true,
-            ink_floor_luma: 0.54,
+            ink_floor_luma: 0.24,
             width_shrink: 0.86,
         }),
         "zhong" | "中" | "中墨" => Some(ToneTierSpec {
@@ -2863,7 +2874,7 @@ fn resolve_tone_tier_spec(tier: &str, base_thresh: f32) -> Option<ToneTierSpec> 
             default_opacity: 0.50,
             hex_color: "#3F3D39",
             is_wash: true,
-            ink_floor_luma: 0.34,
+            ink_floor_luma: 0.12,
             width_shrink: 0.84,
         }),
         "nong" | "浓" | "浓墨" => Some(ToneTierSpec {
@@ -2873,7 +2884,7 @@ fn resolve_tone_tier_spec(tier: &str, base_thresh: f32) -> Option<ToneTierSpec> 
             default_opacity: 0.80,
             hex_color: "#1F1D1B",
             is_wash: false,
-            ink_floor_luma: 0.14,
+            ink_floor_luma: 0.03,
             width_shrink: 0.78,
         }),
         "jiao" | "焦" | "焦墨" => Some(ToneTierSpec {
@@ -3678,6 +3689,7 @@ pub fn fit_xieyi_region_strokes(
             let eff_wet_ink = !is_whisper_channel && is_wash_tier && dry_brush < 0.35;
 
             // 代理画布像素 L1 门控：拒绝会扩大外扩误差或过度压暗的冗余笔画
+            let sim_floor_luma = (1.0 - sim_max_density_for_tone(ink_tone)).max(ink_floor_luma);
             if !eval_and_commit_xieyi_surrogate_l1(
                 &kept,
                 &widths,
@@ -3686,7 +3698,7 @@ pub fn fit_xieyi_region_strokes(
                 &ink,
                 sim_ink,
                 eff_opacity,
-                ink_floor_luma,
+                sim_floor_luma,
                 is_wash_tier,
                 eff_wet_ink,
             ) {
@@ -3909,7 +3921,7 @@ pub fn fit_xieyi_region_strokes(
                 default_opacity: 0.24,
                 hex_color: "#8E8B86",
                 is_wash: true,
-                ink_floor_luma: 0.72,
+                ink_floor_luma: 0.42,
                 width_shrink: 0.86,
             };
             extract_channel(
