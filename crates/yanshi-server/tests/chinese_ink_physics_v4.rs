@@ -1344,8 +1344,28 @@ fn module4_all_maobi_brushes_dark_ink_contract_and_fit_delta_e2e() {
     let st0 = &delta_res["strokes"][0];
     assert_eq!(st0["luma_curve"].as_array().unwrap().len(), 12);
     assert_eq!(st0["ink_curve"].as_array().unwrap().len(), 12);
+    // P1-1: 验证顶层返回完整可逆配准矩阵与 pivot_xy
+    assert_eq!(delta_res["output_in_prev_frame"], true);
+    assert_eq!(delta_res["pivot_xy"].as_array().unwrap().len(), 2);
+    assert_eq!(delta_res["prev_to_target_matrix"].as_array().unwrap().len(), 6);
+    assert_eq!(delta_res["target_to_prev_matrix"].as_array().unwrap().len(), 6);
+
+    // P0-1: 零改参直接投喂 brush_stroke 回放（不 pop 任何字段，验证输出即回放契约）
+    assert!(
+        st0["params"].get("is_chromatic").is_none(),
+        "fit_delta_strokes params must not contain unknown key is_chromatic"
+    );
+    let replay_res = call_tool(&mut ws, &doc_id, "brush_stroke", &st0["params"]);
+    assert_eq!(
+        replay_res["ok"], true,
+        "P0-1: feeding fit_delta_strokes params directly to brush_stroke failed: {replay_res}"
+    );
+    assert!(
+        replay_res["v4_physics"]["ink_coverage_px"].as_u64().unwrap_or(0) > 100,
+        "P0-1: direct replay stroke must land ink on canvas: {replay_res}"
+    );
     println!(
-        "[DeltaE2E] brush={} exit={} tip_taper={} ink_curve_head={} tail={}",
+        "[DeltaE2E] brush={} exit={} tip_taper={} ink_curve_head={} tail={} replay_ok=true",
         st0["brush"],
         st0["exit_style"],
         st0["tip_taper_ratio"],

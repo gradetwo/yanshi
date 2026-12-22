@@ -1269,6 +1269,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("delta_threshold", Number, false, "新增墨迹差分阈值 0.03..0.55（默认 0.10）"),
             param!("min_stroke_length_px", Number, false, "单笔最小弧长像素阈值（默认 10.0）"),
             param!("curve_samples", Integer, false, "纵向亮度/墨浓度曲线采样点数 4..=32（默认 12）"),
+            param!("output_in_prev_frame", Boolean, false, "是否将输出笔画点集直接对齐到 prev_image 坐标系（默认 true；false 则输出到 target_image 坐标系）"),
         ]),
     tool!("fit_xieyi_region_strokes", Core, false, "写意绘画局部逆向拟合工具：对参考图语义解剖区（roi_bbox）在严格笔数上限（stroke_budget）内提取保角长笔骨架、法向隔离变宽 widths[]、边缘软硬非对称度与分叉参数，输出可直接投喂 brush_stroke / batch_ops 的长笔序列。", &[
             param!("reference_image", String, true, "参考图路径（PNG/JPEG，也兼容 reference_image_path）"),

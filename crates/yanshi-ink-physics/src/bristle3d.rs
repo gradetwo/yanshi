@@ -2317,10 +2317,12 @@ fn rasterize_stamps_band(
                     let base_m = (cfg.paper.roughness_amp * 0.24
                         + cfg.paper_bite.unwrap_or(0.06).clamp(0.0, 1.0) * 0.24)
                         .clamp(0.05, 0.26);
-                    // 大面积 edge_soft / pomo_diffusion 下保持生宣笔肚花墨颗粒独立于边缘雾散半径
-                    let soft_boost = 1.0 + 0.38 * edge_soft_c;
+                    // 大面积 edge_soft / pomo_diffusion 下显著增强生宣笔肚多尺度纤维与碳粒沉降起伏，使其独立于边缘雾散平滑核
+                    let soft_boost = 1.0 + 0.95 * edge_soft_c;
                     if ctx.low_paper_bite && edge_soft_c < 0.25 {
                         (base_m * 0.58).clamp(0.03, 0.22)
+                    } else if edge_soft_c >= 0.25 {
+                        (base_m * soft_boost).clamp(0.10, 0.52)
                     } else {
                         (base_m * soft_boost).clamp(0.05, 0.30)
                     }
@@ -2363,7 +2365,7 @@ fn rasterize_stamps_band(
                         }
                         // 生宣笔肚碳粒沉降与纤维斑驳：在 cov > 0.18 的内部区域平滑启用，避免高 edge_soft 下因 cov < 0.92 而丢失颗粒
                         if cov > 0.18 && belly_mottle_amp > 1e-4 {
-                            let interior_w = smoothstep(0.18, 0.62, cov);
+                            let interior_w = smoothstep(0.18, 0.58, cov);
                             let fx5 = gx as f32 * (1.0 / 5.0);
                             let fy5 = py as f32 * (1.0 / 5.0);
                             let ix5 = fx5.floor() as i32;
@@ -2381,11 +2383,40 @@ fn rasterize_stamps_band(
                                 py.div_euclid(2),
                                 cfg.paper_seed ^ 0x9E37_4C11,
                             );
-                            let mottle =
-                                (0.5 - ph) * 0.54 + (mid_n - 0.5) * 0.26 + (coarse_n - 0.5) * 0.20;
-                            let mod_f = (1.0 + mottle * belly_mottle_amp * 1.75 * interior_w)
-                                .clamp(0.72, 1.22);
-                            band.pigment_mass[idx] *= mod_f;
+                            if edge_soft_c >= 0.25 {
+                                // 高 edge_soft 下增加 9px 纤维团聚层与宣纸谷底碳粒沉降非线性拉深
+                                let fx9 = gx as f32 * (1.0 / 9.0);
+                                let fy9 = py as f32 * (1.0 / 9.0);
+                                let ix9 = fx9.floor() as i32;
+                                let iy9 = fy9.floor() as i32;
+                                let tx9 = fx9 - ix9 as f32;
+                                let ty9 = fy9 - iy9 as f32;
+                                let c00 = grid_hash_2d(ix9, iy9, cfg.paper_seed ^ 0x4CF5_AD43);
+                                let c10 = grid_hash_2d(ix9 + 1, iy9, cfg.paper_seed ^ 0x4CF5_AD43);
+                                let c01 = grid_hash_2d(ix9, iy9 + 1, cfg.paper_seed ^ 0x4CF5_AD43);
+                                let c11 =
+                                    grid_hash_2d(ix9 + 1, iy9 + 1, cfg.paper_seed ^ 0x4CF5_AD43);
+                                let cloud_n = (c00 + (c10 - c00) * tx9) * (1.0 - ty9)
+                                    + (c01 + (c11 - c01) * tx9) * ty9;
+                                let valley_settle =
+                                    ((0.46 - ph).max(0.0) * 1.35) - ((ph - 0.56).max(0.0) * 0.95);
+                                let mottle = (0.5 - ph) * 0.44
+                                    + valley_settle * 0.34
+                                    + (mid_n - 0.5) * 0.26
+                                    + (coarse_n - 0.5) * 0.24
+                                    + (cloud_n - 0.5) * 0.22;
+                                let gain = 2.10 + 0.85 * edge_soft_c;
+                                let mod_f = (1.0 + mottle * belly_mottle_amp * gain * interior_w)
+                                    .clamp(0.52, 1.46);
+                                band.pigment_mass[idx] *= mod_f;
+                            } else {
+                                let mottle = (0.5 - ph) * 0.54
+                                    + (mid_n - 0.5) * 0.26
+                                    + (coarse_n - 0.5) * 0.20;
+                                let mod_f = (1.0 + mottle * belly_mottle_amp * 1.75 * interior_w)
+                                    .clamp(0.72, 1.22);
+                                band.pigment_mass[idx] *= mod_f;
+                            }
                         }
                     }
                 }

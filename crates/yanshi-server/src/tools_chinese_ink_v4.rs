@@ -4984,6 +4984,10 @@ pub(super) fn read_fit_delta_strokes(
             .get("curve_samples")
             .and_then(Value::as_u64)
             .unwrap_or(12) as usize,
+        output_in_prev_frame: args
+            .get("output_in_prev_frame")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
     };
     let result = fit_delta_strokes(&prev_rgba, &target_rgba, tw, th, &req);
     Ok(json!({
@@ -4992,11 +4996,15 @@ pub(super) fn read_fit_delta_strokes(
         "target_image": target_path,
         "image_size": [tw, th],
         "roi_bbox": result.roi_bbox,
+        "output_in_prev_frame": result.output_in_prev_frame,
         "aligned_shift_px": result.aligned_shift_px,
         "dx": result.dx,
         "dy": result.dy,
         "angle_deg": result.angle_deg,
         "scale": result.scale,
+        "pivot_xy": result.pivot_xy,
+        "prev_to_target_matrix": result.prev_to_target_matrix,
+        "target_to_prev_matrix": result.target_to_prev_matrix,
         "alignment_score": result.alignment_score,
         "alignment_confidence": result.alignment_confidence,
         "delta_ink_px": result.delta_ink_px,

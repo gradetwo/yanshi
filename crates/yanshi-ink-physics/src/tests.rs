@@ -14852,7 +14852,11 @@ fn perf_tight_bbox_fit_delta_chromatic_pigment_and_track_a_parity() {
         "bright gamboge yellow stroke must be segmented via chroma delta"
     );
     let cs = &chroma_res.strokes[0];
-    assert_eq!(cs.params["is_chromatic"], serde_json::json!(true));
+    assert!(cs.is_chromatic, "top-level is_chromatic metadata must be true");
+    assert!(
+        cs.params.get("is_chromatic").is_none(),
+        "P0-1: brush_stroke params must NOT contain unknown key is_chromatic"
+    );
     assert_eq!(cs.params["pigment_type"], serde_json::json!("teng_huang"));
 
     // 2. 1024x1024 大画布 + 刚体平移漂移 (dx=5, dy=-4) 性能基准（稀疏锚点配准 + 紧包围盒 EDT/BFS）
@@ -15206,7 +15210,112 @@ fn regression_26ed34f_p0_p1_wide_blob_similarity_reg_edge_suppress_and_soft_bell
     let std_dev = var.sqrt();
     println!("[P1-2 high edge_soft=0.92 belly grain] mean={mean:.1} std_dev={std_dev:.2}");
     assert!(
-        std_dev >= 2.2,
-        "high edge_soft belly must retain organic raw-xuan granulation (std_dev={std_dev:.2})"
+        std_dev >= 7.0,
+        "P1-3: high edge_soft belly must retain rich raw-xuan fiber & carbon granulation (std_dev={std_dev:.2})"
     );
+
+    // P1-1: 验证可逆仿射矩阵 prev_to_target_matrix * target_to_prev_matrix == I，且 output_in_prev_frame 切换正确
+    let m_fwd = res_sim.prev_to_target_matrix;
+    let m_inv = res_sim.target_to_prev_matrix;
+    let (test_x, test_y) = (185.0f32, 142.0f32);
+    let tx = m_fwd[0] * test_x + m_fwd[1] * test_y + m_fwd[2];
+    let ty = m_fwd[3] * test_x + m_fwd[4] * test_y + m_fwd[5];
+    let rx = m_inv[0] * tx + m_inv[1] * ty + m_inv[2];
+    let ry = m_inv[3] * tx + m_inv[4] * ty + m_inv[5];
+    assert!(
+        (rx - test_x).abs() < 1e-2 && (ry - test_y).abs() < 1e-2,
+        "P1-1: target_to_prev_matrix must invert prev_to_target_matrix: ({rx}, {ry}) vs ({test_x}, {test_y})"
+    );
+    let res_sim_tgt = fit_delta_strokes(
+        &prev_sim,
+        &target_sim,
+        rw as u32,
+        rh as u32,
+        &FitDeltaStrokesRequest {
+            stroke_budget: 4,
+            max_shift_px: 64,
+            max_angle_deg: 6.0,
+            max_scale_delta: 0.06,
+            prev_edge_tolerance_px: 2,
+            output_in_prev_frame: false,
+            ..Default::default()
+        },
+    );
+    assert!(!res_sim_tgt.output_in_prev_frame);
+    assert_eq!(res_sim_tgt.strokes.len(), 1);
+    let p_prev = res_sim.strokes[0].points[0];
+    let p_tgt = res_sim_tgt.strokes[0].points[0];
+    let shift_dist = (p_tgt[0] - p_prev[0]).hypot(p_tgt[1] - p_prev[1]);
+    assert!(
+        shift_dist >= 35.0,
+        "P1-1: output_in_prev_frame=false must output coordinates in target frame (dist={shift_dist:.1})"
+    );
+
+    // P1-2: 4 根极细前步足（w=2px 斜线）在大块旧墨旁新增时必须全部召回
+    let (lw, lh) = (320usize, 240usize);
+    let mut prev_legs = vec![0u8; lw * lh * 4];
+    for p in prev_legs.chunks_exact_mut(4) {
+        p[0] = 244;
+        p[1] = 240;
+        p[2] = 232;
+        p[3] = 255;
+    }
+    // 旧墨：一块虾体
+    for y in 40..130 {
+        for x in 130..250 {
+            let o = (y * lw + x) * 4;
+            prev_legs[o] = 48;
+            prev_legs[o + 1] = 46;
+            prev_legs[o + 2] = 44;
+        }
+    }
+    let mut target_legs = prev_legs.clone();
+    // 新增：左下 4 根彼此平行分离的极细斜线前步足（约 2px 宽，长 55px）
+    for leg in 0..4usize {
+        let sx = 120.0 + leg as f32 * 14.0;
+        let sy = 112.0 + leg as f32 * 16.0;
+        for step in 0..56 {
+            let fx = sx - step as f32 * 0.85;
+            let fy = sy + step as f32 * 0.65;
+            for oy in 0..=1i32 {
+                for ox in 0..=1i32 {
+                    let ix = (fx.round() as i32 + ox).clamp(0, lw as i32 - 1) as usize;
+                    let iy = (fy.round() as i32 + oy).clamp(0, lh as i32 - 1) as usize;
+                    let o = (iy * lw + ix) * 4;
+                    target_legs[o] = 32;
+                    target_legs[o + 1] = 31;
+                    target_legs[o + 2] = 30;
+                }
+            }
+        }
+    }
+    let res_legs = fit_delta_strokes(
+        &prev_legs,
+        &target_legs,
+        lw as u32,
+        lh as u32,
+        &FitDeltaStrokesRequest {
+            stroke_budget: 6,
+            max_shift_px: 16,
+            min_stroke_length_px: 12.0,
+            ..Default::default()
+        },
+    );
+    println!(
+        "[P1-2 thin shrimp legs] recalled={} sizes={:?}",
+        res_legs.strokes.len(),
+        res_legs.strokes.iter().map(|s| s.size_px).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        res_legs.strokes.len(),
+        4,
+        "P1-2: all 4 ultra-thin 2px shrimp front legs must be recalled (got {})",
+        res_legs.strokes.len()
+    );
+    for s in &res_legs.strokes {
+        assert!(
+            s.params.get("is_chromatic").is_none(),
+            "P0-1: params must never contain is_chromatic"
+        );
+    }
 }

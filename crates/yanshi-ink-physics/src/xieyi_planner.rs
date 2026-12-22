@@ -4206,7 +4206,9 @@ pub struct UniversalStrokeIR {
     pub paper_bite: f32,
     pub water_load: f32,
     pub area_px: usize,
-    /// 可直接投喂 `brush_stroke` / `batch_ops` 的完整参数对象。
+    pub pigment_type: String,
+    pub is_chromatic: bool,
+    /// 可直接投喂 `brush_stroke` / `batch_ops` / `replay_jsonl` 的完整参数对象（仅含白名单参数）。
     pub params: serde_json::Value,
 }
 
@@ -4233,6 +4235,8 @@ pub struct FitDeltaStrokesRequest {
     pub min_stroke_length_px: f32,
     /// 纵向曲线采样点数（默认 `12`，范围 `4..=32`）。
     pub curve_samples: usize,
+    /// 是否将输出的笔画点集直接对齐到 `prev_image` 坐标系（默认 `true`）；设为 `false` 则输出到 `target_image` 坐标系。
+    pub output_in_prev_frame: bool,
 }
 
 impl Default for FitDeltaStrokesRequest {
@@ -4248,6 +4252,7 @@ impl Default for FitDeltaStrokesRequest {
             delta_threshold: 0.10,
             min_stroke_length_px: 10.0,
             curve_samples: 12,
+            output_in_prev_frame: true,
         }
     }
 }
@@ -4256,11 +4261,17 @@ impl Default for FitDeltaStrokesRequest {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FitDeltaStrokesResult {
     pub roi_bbox: [u32; 4],
+    pub output_in_prev_frame: bool,
     pub aligned_shift_px: [i32; 2],
     pub dx: f32,
     pub dy: f32,
     pub angle_deg: f32,
     pub scale: f32,
+    pub pivot_xy: [f32; 2],
+    /// 2x3 行主序仿射矩阵 `[a, b, tx, c, d, ty]`：将 `prev_image` 像素 `(x, y)` 映射到 `target_image`。
+    pub prev_to_target_matrix: [f32; 6],
+    /// 2x3 行主序仿射逆矩阵 `[a, b, tx, c, d, ty]`：将 `target_image` 像素 `(x, y)` 逆变换回 `prev_image`（支持多步链式累乘统一到首帧画布）。
+    pub target_to_prev_matrix: [f32; 6],
     pub alignment_score: f32,
     pub alignment_confidence: f32,
     pub delta_ink_px: usize,
@@ -4301,6 +4312,31 @@ impl SimilarityTransform {
         let tx = self.cx + self.scale * (self.cos_a * rx - self.sin_a * ry) + self.dx;
         let ty = self.cy + self.scale * (self.sin_a * rx + self.cos_a * ry) + self.dy;
         (tx, ty)
+    }
+
+    #[inline]
+    fn prev_to_target_matrix(&self) -> [f32; 6] {
+        let a = self.scale * self.cos_a;
+        let b = -self.scale * self.sin_a;
+        let c = self.scale * self.sin_a;
+        let d = self.scale * self.cos_a;
+        let tx = self.cx + self.dx - (a * self.cx + b * self.cy);
+        let ty = self.cy + self.dy - (c * self.cx + d * self.cy);
+        [a, b, tx, c, d, ty]
+    }
+
+    #[inline]
+    fn target_to_prev_matrix(&self) -> [f32; 6] {
+        let inv_s = 1.0 / self.scale.max(1e-4);
+        let a = inv_s * self.cos_a;
+        let b = inv_s * self.sin_a;
+        let c = -inv_s * self.sin_a;
+        let d = inv_s * self.cos_a;
+        let scx = self.cx + self.dx;
+        let scy = self.cy + self.dy;
+        let tx = self.cx - (a * scx + b * scy);
+        let ty = self.cy - (c * scx + d * scy);
+        [a, b, tx, c, d, ty]
     }
 }
 
@@ -5027,6 +5063,73 @@ fn measure_bilateral_width_in_mask(
     ray_w.min(edt_w * 1.28).max(edt_w * 0.85)
 }
 
+/// 细长笔画专项测地线追踪（针对 `w = 1.5..5px` 的虾须、前步足、兰草、叶脉等纤细线条）：
+/// 通过 8-邻域两趟 BFS 沿连通域真实像素求最长测地直径路径，彻底避免步进式脊线追踪跨出 1.5px 细斜线。
+fn trace_thin_component_geodesic(
+    comp_mask: &[u8],
+    edt: &[f32],
+    cw: usize,
+    ch: usize,
+    seed_x: usize,
+    seed_y: usize,
+) -> Vec<(f32, f32, f32)> {
+    let n = cw * ch;
+    let bfs_farthest = |sx: usize, sy: usize| -> (usize, usize, Vec<i32>) {
+        let mut parent = vec![-1i32; n];
+        let mut dist = vec![-1i32; n];
+        let mut q = std::collections::VecDeque::new();
+        let s_idx = sy * cw + sx;
+        dist[s_idx] = 0;
+        q.push_back((sx, sy));
+        let mut far_x = sx;
+        let mut far_y = sy;
+        let mut far_d = 0i32;
+        while let Some((cx, cy)) = q.pop_front() {
+            let ci = cy * cw + cx;
+            let cd = dist[ci];
+            if cd > far_d {
+                far_d = cd;
+                far_x = cx;
+                far_y = cy;
+            }
+            for oy in -1i32..=1 {
+                for ox in -1i32..=1 {
+                    if ox == 0 && oy == 0 {
+                        continue;
+                    }
+                    let nx = cx as i32 + ox;
+                    let ny = cy as i32 + oy;
+                    if nx >= 0 && ny >= 0 && nx < cw as i32 && ny < ch as i32 {
+                        let ni = ny as usize * cw + nx as usize;
+                        if comp_mask[ni] != 0 && dist[ni] < 0 {
+                            dist[ni] = cd + 1;
+                            parent[ni] = ci as i32;
+                            q.push_back((nx as usize, ny as usize));
+                        }
+                    }
+                }
+            }
+        }
+        (far_x, far_y, parent)
+    };
+
+    let (ux, uy, _) = bfs_farthest(seed_x, seed_y);
+    let (vx, vy, parent) = bfs_farthest(ux, uy);
+    let mut path = Vec::new();
+    let mut cur = (vy * cw + vx) as i32;
+    let mut guard = 0usize;
+    while cur >= 0 && guard <= n {
+        let cu = cur as usize;
+        let px = cu % cw;
+        let py = cu / cw;
+        path.push((px as f32, py as f32, edt[cu].max(0.85)));
+        cur = parent[cu];
+        guard += 1;
+    }
+    path.reverse();
+    path
+}
+
 /// 轨道 B：两帧单步增量反演规划器（`fit_delta_strokes`）。
 ///
 /// 针对有步骤对照的示范画（前一步 `prev_rgba` → 当前步 `target_rgba`），
@@ -5063,13 +5166,18 @@ pub fn fit_delta_strokes(
         || prev_rgba.len() < w * h * 4
         || target_rgba.len() < w * h * 4
     {
+        let id_mat = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
         return FitDeltaStrokesResult {
             roi_bbox: clamped_roi,
+            output_in_prev_frame: req.output_in_prev_frame,
             aligned_shift_px: [0, 0],
             dx: 0.0,
             dy: 0.0,
             angle_deg: 0.0,
             scale: 1.0,
+            pivot_xy: [w as f32 * 0.5, h as f32 * 0.5],
+            prev_to_target_matrix: id_mat,
+            target_to_prev_matrix: id_mat,
             alignment_score: 0.0,
             alignment_confidence: 0.0,
             delta_ink_px: 0,
@@ -5216,14 +5324,22 @@ pub fn fit_delta_strokes(
         }
     }
 
-    if delta_ink_px < 12 {
+    let prev_to_target_mat = tf.prev_to_target_matrix();
+    let target_to_prev_mat = tf.target_to_prev_matrix();
+    let pivot_xy = [r1(tf.cx), r1(tf.cy)];
+
+    if delta_ink_px < 10 {
         return FitDeltaStrokesResult {
             roi_bbox: clamped_roi,
+            output_in_prev_frame: req.output_in_prev_frame,
             aligned_shift_px: [dx.round() as i32, dy.round() as i32],
             dx: r2(dx),
             dy: r2(dy),
             angle_deg: r2(angle_deg),
             scale: r3(scale),
+            pivot_xy,
+            prev_to_target_matrix: prev_to_target_mat,
+            target_to_prev_matrix: target_to_prev_mat,
             alignment_score: r3(align_score),
             alignment_confidence: r3(align_score),
             delta_ink_px,
@@ -5232,14 +5348,34 @@ pub fn fit_delta_strokes(
         };
     }
 
-    // 4. 迭代式 EDT 脊线峰值追踪 + 宽笔包络剥离（支持单个大面积墨块按预算拆分为多笔真实宽笔）
+    // 4. 迭代式 EDT 脊线峰值追踪（宽笔）+ 测地线专项通道（细长笔画）+ 紧包围盒加速剥离
     let min_len = req.min_stroke_length_px.max(4.0);
     let mut strokes = Vec::with_capacity(budget);
     let mut work_mask = mask.clone();
-    let total_delta_mass: f32 = (0..rn)
-        .filter(|&i| mask[i] != 0)
-        .map(|i| delta_ink[i])
-        .sum();
+    let mut total_delta_mass = 0.0f32;
+    let mut active_x0 = rw;
+    let mut active_y0 = rh;
+    let mut active_x1 = 0usize;
+    let mut active_y1 = 0usize;
+    for ly in 0..rh {
+        let row = ly * rw;
+        for lx in 0..rw {
+            let idx = row + lx;
+            if mask[idx] != 0 {
+                total_delta_mass += delta_ink[idx];
+                if lx < active_x0 { active_x0 = lx; }
+                if ly < active_y0 { active_y0 = ly; }
+                if lx + 1 > active_x1 { active_x1 = lx + 1; }
+                if ly + 1 > active_y1 { active_y1 = ly + 1; }
+            }
+        }
+    }
+    if active_x0 >= active_x1 || active_y0 >= active_y1 {
+        active_x0 = 0;
+        active_y0 = 0;
+        active_x1 = rw;
+        active_y1 = rh;
+    }
     // 记录每个 ROI 像素已被画上的最大近似不透明度，用于大块淡墨壳内的重墨核二阶补笔
     let mut covered_ink = vec![0.0f32; rn];
     let mut visited = vec![0u8; rn];
@@ -5248,17 +5384,23 @@ pub fn fit_delta_strokes(
     type ExtractedDeltaStroke = (UniversalStrokeIR, Vec<(f32, f32, f32)>, f32);
     // 内部提取闭包：从给定掩码中按 EDT 脊线追踪一条完整笔画并返回 (IR, 覆盖半径序列)
     let extract_one_stroke = |active_mask: &[u8],
+                              covered_ink: &[f32],
                               prefer_dark_only: bool,
                               is_secondary_peel: bool,
                               visited: &mut [u8],
                               q: &mut std::collections::VecDeque<(usize, usize)>|
      -> Option<ExtractedDeltaStroke> {
-        visited.fill(0);
+        for ly in active_y0..active_y1 {
+            let row = ly * rw;
+            visited[row + active_x0..row + active_x1].fill(0);
+        }
+        let mut best_score = 0.0f32;
         let mut best_mass = 0.0f32;
         let mut best_pixels: Vec<(usize, usize)> = Vec::new();
-        for ly in 0..rh {
+        let mut best_bbox = (rw, rh, 0usize, 0usize);
+        for ly in active_y0..active_y1 {
             let row = ly * rw;
-            for lx in 0..rw {
+            for lx in active_x0..active_x1 {
                 let start = row + lx;
                 if active_mask[start] == 0 || visited[start] != 0 {
                     continue;
@@ -5267,10 +5409,18 @@ pub fn fit_delta_strokes(
                 q.push_back((lx, ly));
                 let mut pixels = Vec::new();
                 let mut mass_sum = 0.0f32;
+                let mut c_min_x = lx;
+                let mut c_min_y = ly;
+                let mut c_max_x = lx;
+                let mut c_max_y = ly;
                 while let Some((cx, cy)) = q.pop_front() {
                     let ci = cy * rw + cx;
                     pixels.push((cx, cy));
                     mass_sum += delta_ink[ci];
+                    if cx < c_min_x { c_min_x = cx; }
+                    if cy < c_min_y { c_min_y = cy; }
+                    if cx > c_max_x { c_max_x = cx; }
+                    if cy > c_max_y { c_max_y = cy; }
                     for oy in -1i32..=1 {
                         for ox in -1i32..=1 {
                             if ox == 0 && oy == 0 {
@@ -5278,7 +5428,11 @@ pub fn fit_delta_strokes(
                             }
                             let nx = cx as i32 + ox;
                             let ny = cy as i32 + oy;
-                            if nx >= 0 && ny >= 0 && nx < rw as i32 && ny < rh as i32 {
+                            if nx >= active_x0 as i32
+                                && ny >= active_y0 as i32
+                                && nx < active_x1 as i32
+                                && ny < active_y1 as i32
+                            {
                                 let ni = ny as usize * rw + nx as usize;
                                 if active_mask[ni] != 0 && visited[ni] == 0 {
                                     visited[ni] = 1;
@@ -5288,31 +5442,33 @@ pub fn fit_delta_strokes(
                         }
                     }
                 }
-                if pixels.len() >= 14 && mass_sum > best_mass {
-                    best_mass = mass_sum;
-                    best_pixels = pixels;
+                let diag = ((c_max_x - c_min_x) as f32).hypot((c_max_y - c_min_y) as f32);
+                let is_elongated_thin = pixels.len() >= 10
+                    && diag >= min_len * 0.72
+                    && (pixels.len() as f32 / diag.max(1.0)) <= 6.5;
+                if (pixels.len() >= 14 || is_elongated_thin) && mass_sum > 0.0 {
+                    // 给细长新增笔画（虾须/步足/叶脉）适度长度加权，避免被大面积块面残余挤压
+                    let rank_score = if is_elongated_thin {
+                        mass_sum + diag * 0.35
+                    } else {
+                        mass_sum
+                    };
+                    if rank_score > best_score {
+                        best_score = rank_score;
+                        best_mass = mass_sum;
+                        best_pixels = pixels;
+                        best_bbox = (c_min_x, c_min_y, c_max_x, c_max_y);
+                    }
                 }
             }
         }
         if best_pixels.is_empty() {
             return None;
         }
-        // 二次及以上剥离时过滤宽笔包络边缘残留的微小碎角（保留独立细长笔画）
-        if is_secondary_peel && best_mass < total_delta_mass * 0.035 && best_pixels.len() < 80 {
-            return None;
-        }
 
         // 紧包围盒裁剪（+2px 边距）
-        let mut min_px = rw;
-        let mut min_py = rh;
-        let mut max_px = 0usize;
-        let mut max_py = 0usize;
-        for &(px, py) in &best_pixels {
-            if px < min_px { min_px = px; }
-            if py < min_py { min_py = py; }
-            if px > max_px { max_px = px; }
-            if py > max_py { max_py = py; }
-        }
+        let (min_px, min_py, max_px, max_py) = best_bbox;
+        let bbox_diag = ((max_px - min_px) as f32).hypot((max_py - min_py) as f32);
         let bx0 = min_px.saturating_sub(2);
         let by0 = min_py.saturating_sub(2);
         let bx1 = (max_px + 3).min(rw);
@@ -5340,11 +5496,84 @@ pub fn fit_delta_strokes(
                 seed_y = cy;
             }
         }
-        if peak_r < 0.9 {
+        if peak_r < 0.85 {
             return None;
         }
 
-        let raw_ridge = trace_edt_ridge_centerline(&comp_mask, &edt, cw, ch, seed_x, seed_y);
+        let aspect_ratio = bbox_diag / (peak_r * 2.0).max(1.5);
+        let is_thin_filament =
+            peak_r <= 3.0 && bbox_diag >= min_len * 0.72 && aspect_ratio >= 2.8;
+
+        // 区分真正向空白宣纸伸出的细长新增笔画（虾须/步足/叶脉）与紧贴旧墨边缘的 1-2px 配准残影细带
+        if is_thin_filament && (dx.abs() > 0.5 || dy.abs() > 0.5 || angle_deg.abs() > 0.1 || (scale - 1.0).abs() > 0.002) {
+            let mut hug_cnt = 0usize;
+            for &(px, py) in &best_pixels {
+                let mut touches_prev = false;
+                'nb: for oy in -2i32..=2 {
+                    let ny = py as i32 + oy;
+                    if ny < 0 || ny >= rh as i32 {
+                        continue;
+                    }
+                    let row = ny as usize * rw;
+                    for ox in -2i32..=2 {
+                        let nx = px as i32 + ox;
+                        if nx >= 0 && nx < rw as i32 && prev_suppressed[row + nx as usize] > d_thresh * 0.85 {
+                            touches_prev = true;
+                            break 'nb;
+                        }
+                    }
+                }
+                if touches_prev {
+                    hug_cnt += 1;
+                }
+            }
+            if hug_cnt as f32 / best_pixels.len().max(1) as f32 > 0.72 {
+                return None;
+            }
+        }
+
+        // 二次及以上剥离时：若细长片段紧贴已剥离笔画（covered_ink）边缘，说明是宽笔剥离残留的 1-2px 边皮而非独立细线
+        if is_secondary_peel && is_thin_filament {
+            let mut cov_hug = 0usize;
+            for &(px, py) in &best_pixels {
+                let mut touches_cov = false;
+                'cnb: for oy in -2i32..=2 {
+                    let ny = py as i32 + oy;
+                    if ny < 0 || ny >= rh as i32 {
+                        continue;
+                    }
+                    let row = ny as usize * rw;
+                    for ox in -2i32..=2 {
+                        let nx = px as i32 + ox;
+                        if nx >= 0 && nx < rw as i32 && covered_ink[row + nx as usize] > 0.05 {
+                            touches_cov = true;
+                            break 'cnb;
+                        }
+                    }
+                }
+                if touches_cov {
+                    cov_hug += 1;
+                }
+            }
+            if cov_hug as f32 / best_pixels.len().max(1) as f32 > 0.65 {
+                return None;
+            }
+        }
+
+        // 二次及以上剥离时过滤宽笔包络边缘残留的紧凑碎角（豁免独立细长新增笔画如前步足/虾须/叶脉）
+        if is_secondary_peel
+            && !is_thin_filament
+            && best_mass < total_delta_mass * 0.035
+            && best_pixels.len() < 80
+        {
+            return None;
+        }
+
+        let raw_ridge = if is_thin_filament {
+            trace_thin_component_geodesic(&comp_mask, &edt, cw, ch, seed_x, seed_y)
+        } else {
+            trace_edt_ridge_centerline(&comp_mask, &edt, cw, ch, seed_x, seed_y)
+        };
         if raw_ridge.len() < 2 {
             return None;
         }
@@ -5356,7 +5585,12 @@ pub fn fit_delta_strokes(
             cum_len[i] = cum_len[i - 1] + (ddx * ddx + ddy * ddy).sqrt();
         }
         let total_len = *cum_len.last().unwrap_or(&0.0);
-        if total_len < min_len && peak_r < 3.5 {
+        let min_len_eff = if is_thin_filament {
+            min_len * 0.72
+        } else {
+            min_len
+        };
+        if total_len < min_len_eff && peak_r < 3.5 {
             return None;
         }
 
@@ -5560,22 +5794,37 @@ pub fn fit_delta_strokes(
                 ("default", 0.20, 1.0)
             };
 
-        let pts_json: Vec<serde_json::Value> = pts
+        // 若调用方要求输出到 target_image 坐标系，将 prev 坐标系点集与笔宽前向映射至 target_image
+        let out_scale = if req.output_in_prev_frame { 1.0 } else { tf.scale };
+        let out_pts: Vec<[f32; 2]> = if req.output_in_prev_frame {
+            pts
+        } else {
+            pts.into_iter()
+                .map(|p| {
+                    let (tx, ty) = tf.map(p[0], p[1]);
+                    [tx, ty]
+                })
+                .collect()
+        };
+        let out_widths: Vec<f32> = widths.into_iter().map(|w_px| (w_px * out_scale).max(1.2)).collect();
+        let out_p80_w = (p80_w * out_scale).max(1.5);
+
+        let pts_json: Vec<serde_json::Value> = out_pts
             .iter()
-            .zip(widths.iter())
+            .zip(out_widths.iter())
             .map(|(p, &w_px)| {
                 serde_json::json!({
                     "x": r1(p[0]),
                     "y": r1(p[1]),
                     "width": r1(w_px),
-                    "pressure": r2((w_px / p80_w).clamp(0.15, 1.0)),
+                    "pressure": r2((w_px / out_p80_w).clamp(0.15, 1.0)),
                 })
             })
             .collect();
 
         let mut params = serde_json::json!({
             "brush": brush,
-            "size": r2(p80_w),
+            "size": r2(out_p80_w),
             "ink_tone": ink_tone,
             "color": color_hex,
             "opacity": r2(opacity),
@@ -5588,7 +5837,6 @@ pub fn fit_delta_strokes(
             "lift_fade_length": r2(lift_fade_length),
             "exit_feather_spread": r2(exit_feather_spread),
             "pigment_type": inferred_pigment,
-            "is_chromatic": is_chromatic,
             "ink_curve": ink_curve,
             "dry_brush": r2(dry_brush),
             "splay_boost": r2(splay_boost),
@@ -5611,9 +5859,9 @@ pub fn fit_delta_strokes(
             opacity: r2(opacity),
             blend_mode: blend_mode.to_string(),
             ink_floor_luma: r2(ink_floor_luma),
-            size_px: r2(p80_w),
-            points: pts.into_iter().map(|p| [r1(p[0]), r1(p[1])]).collect(),
-            widths: widths.into_iter().map(r1).collect(),
+            size_px: r2(out_p80_w),
+            points: out_pts.into_iter().map(|p| [r1(p[0]), r1(p[1])]).collect(),
+            widths: out_widths.into_iter().map(r1).collect(),
             luma_curve,
             ink_curve,
             entry_style: entry_style.to_string(),
@@ -5628,6 +5876,8 @@ pub fn fit_delta_strokes(
             paper_bite: r2(paper_bite),
             water_load: r2(water_load),
             area_px: footprint_px,
+            pigment_type: inferred_pigment.to_string(),
+            is_chromatic,
             params,
         };
         Some((ir, peel_disks, opacity))
@@ -5636,7 +5886,7 @@ pub fn fit_delta_strokes(
     // 主循环：按 EDT 脊线逐笔剥离残差掩码，直到用足预算或残差覆盖完毕
     while strokes.len() < budget {
         let Some((mut ir, peel_disks, op)) =
-            extract_one_stroke(&work_mask, false, !strokes.is_empty(), &mut visited, &mut q)
+            extract_one_stroke(&work_mask, &covered_ink, false, !strokes.is_empty(), &mut visited, &mut q)
         else {
             break;
         };
@@ -5680,7 +5930,7 @@ pub fn fit_delta_strokes(
         if dark_core_px >= 40 {
             while strokes.len() < budget {
                 let Some((mut ir, peel_disks, _)) =
-                    extract_one_stroke(&dark_core_mask, true, false, &mut visited, &mut q)
+                    extract_one_stroke(&dark_core_mask, &covered_ink, true, false, &mut visited, &mut q)
                 else {
                     break;
                 };
@@ -5710,11 +5960,15 @@ pub fn fit_delta_strokes(
 
     FitDeltaStrokesResult {
         roi_bbox: clamped_roi,
+        output_in_prev_frame: req.output_in_prev_frame,
         aligned_shift_px: [dx.round() as i32, dy.round() as i32],
         dx: r2(dx),
         dy: r2(dy),
         angle_deg: r2(angle_deg),
         scale: r3(scale),
+        pivot_xy,
+        prev_to_target_matrix: prev_to_target_mat,
+        target_to_prev_matrix: target_to_prev_mat,
         alignment_score: r3(align_score),
         alignment_confidence: r3(align_score),
         delta_ink_px,
