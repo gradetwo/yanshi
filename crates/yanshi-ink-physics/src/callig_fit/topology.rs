@@ -603,7 +603,26 @@ pub(super) fn extract_strokes_from_ink_skeleton(
         });
     }
     purify_extracted_strokes(&mut strokes, target_ink, size);
+    // 中轴回退此前把所有笔画硬编码为 Heng，未收录字/行草回退会产出“全 heng + slot255”的退化 IR，
+    // 进而污染 L1/L2 笔画统计，并让 style-fit 把所有竖/撇/捺都按横画的几何令牌旋转。
+    // 净化完成后中心线已去噪、方向已规范化，按真实几何重新分类笔画语义。
+    let inv_size = 1.0 / (size.max(2) as f32);
+    for st in &mut strokes {
+        st.kind = classify_centerline_kind(&st.points, inv_size);
+    }
     strokes
+}
+
+/// 基于净化后中心线几何的确定性笔画类型分类（与内置骨架的 `classify_stroke` 共用规则）。
+fn classify_centerline_kind(points: &[PlannedStrokePoint], inv_size: f32) -> StrokeKind {
+    if points.len() < 2 {
+        return StrokeKind::Dian;
+    }
+    let norm: Vec<[f32; 2]> = points
+        .iter()
+        .map(|p| [p.x * inv_size, p.y * inv_size])
+        .collect();
+    crate::hanzi_skeleton::classify_stroke(&norm)
 }
 
 /// CaliSkel v6.6–v9.0 骨架净化管线：
@@ -1067,23 +1086,7 @@ fn build_hybrid_residual_variant(
         }
         if mean_stroke_ink_support(&st, &residual, ws) >= 0.22 {
             let mut st_typed = st;
-            if let (Some(a), Some(b)) = (st_typed.points.first(), st_typed.points.last()) {
-                let dx = b.x - a.x;
-                let dy = b.y - a.y;
-                let adx = dx.abs();
-                let ady = dy.abs();
-                st_typed.kind = if adx.hypot(ady) < (ws as f32 * 0.10).max(5.0) {
-                    StrokeKind::Dian
-                } else if adx >= ady * 1.4 {
-                    StrokeKind::Heng
-                } else if ady >= adx * 1.4 {
-                    StrokeKind::Shu
-                } else if dx < 0.0 && dy > 0.0 {
-                    StrokeKind::Pie
-                } else {
-                    StrokeKind::Na
-                };
-            }
+            st_typed.kind = classify_centerline_kind(&st_typed.points, 1.0 / ws.max(2) as f32);
             out.push(st_typed);
             added += 1;
         }
@@ -1469,5 +1472,37 @@ pub(crate) fn select_best_topology_hypothesis(
         winning_hypothesis: best_hyp,
         candidate_count: evaluated,
         winning_score: best_score,
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_pt(x: f32, y: f32) -> PlannedStrokePoint {
+        PlannedStrokePoint {
+            x, y, z: 0.4, pressure: 0.7, tilt_x: 0.0, tilt_y: 0.0, roll_deg: 0.0,
+            speed_px_s: 120.0, dwell_ms: 0.0, time_ms: 0.0, width_scale: Some(1.0),
+            width_left: None, width_right: None, nib_angle_deg: None, nib_ar: None,
+            tilt_angle_deg: None,
+        }
+    }
+
+    #[test]
+    fn medial_axis_kind_classification_not_degenerate() {
+        let horiz = vec![mk_pt(0.1, 0.2), mk_pt(0.5, 0.19), mk_pt(0.9, 0.18)];
+        let vert = vec![mk_pt(0.3, 0.1), mk_pt(0.3, 0.5), mk_pt(0.31, 0.9)];
+        let pie = vec![mk_pt(0.8, 0.1), mk_pt(0.5, 0.5), mk_pt(0.2, 0.9)];
+        let na = vec![mk_pt(0.2, 0.1), mk_pt(0.5, 0.5), mk_pt(0.8, 0.9)];
+        assert_eq!(classify_centerline_kind(&horiz, 1.0), StrokeKind::Heng);
+        assert_eq!(classify_centerline_kind(&vert, 1.0), StrokeKind::Shu);
+        assert_eq!(classify_centerline_kind(&pie, 1.0), StrokeKind::Pie);
+        assert_eq!(classify_centerline_kind(&na, 1.0), StrokeKind::Na);
+        let kinds = [horiz, vert, pie, na]
+            .iter()
+            .map(|pts| classify_centerline_kind(pts, 1.0))
+            .collect::<Vec<_>>();
+        assert!(kinds.iter().any(|k| *k != StrokeKind::Heng), "must not collapse all kinds to Heng");
     }
 }

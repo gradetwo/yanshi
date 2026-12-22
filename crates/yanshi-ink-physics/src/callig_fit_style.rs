@@ -1888,14 +1888,19 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                             y1 = y1.max(p[1]);
                         }
                     }
-                    let rw = (x1 - x0).max(1.0);
-                    let rh = (y1 - y0).max(1.0);
+                    let rw_raw = x1 - x0;
+                    let rh_raw = y1 - y0;
+                    // Degenerate single-axis components (e.g. a lone horizontal stroke) must map
+                    // to the slot center on that axis instead of collapsing onto the top/left edge.
+                    let norm_axis = |v: f32, lo: f32, span: f32| -> f32 {
+                        if span > 1e-3 { (v - lo) / span } else { 0.5 }
+                    };
                     let strokes_norm: Vec<Vec<[f32; 2]>> = rp
                         .canonical_centerlines_em
                         .iter()
                         .map(|cl| {
                             cl.iter()
-                                .map(|p| [(p[0] - x0) / rw, (p[1] - y0) / rh])
+                                .map(|p| [norm_axis(p[0], x0, rw_raw), norm_axis(p[1], y0, rh_raw)])
                                 .collect()
                         })
                         .collect();
@@ -1930,8 +1935,8 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                         exit_styles: Vec::new(),
                         mean_heng_tilt_deg: 0.0,
                         stroke_width_ratios,
-                        aspect_ratio: (rh / rw).clamp(0.25, 4.0),
-                        width_ratio: (rw / 1000.0).clamp(0.15, 0.85),
+                        aspect_ratio: (rh_raw.max(20.0) / rw_raw.max(20.0)).clamp(0.25, 4.0),
+                        width_ratio: (rw_raw.max(20.0) / 1000.0).clamp(0.05, 0.85),
                         source_iou: 0.85,
                     }
                 })

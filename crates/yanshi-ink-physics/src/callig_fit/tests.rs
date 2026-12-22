@@ -2242,6 +2242,68 @@ mod broken_bridge_tests {
     }
 
     #[test]
+    fn systematic_width_bias_correction_expands_thin_stroke() {
+        let ws = 64usize;
+        let mut target = vec![0.0f32; ws * ws];
+        for y in 26..38 {
+            for x in 10..54 {
+                target[y * ws + x] = 0.92;
+            }
+        }
+        let stats = compute_ink_image_stats(&target, ws);
+        let pts: Vec<PlannedStrokePoint> = (0..12)
+            .map(|i| {
+                let t = i as f32 / 11.0;
+                let mut pt = mk_pt(12.0 + 40.0 * t, 31.5, t * 120.0);
+                pt.pressure = 0.9;
+                pt.width_left = Some(2.0);
+                pt.width_right = Some(2.0);
+                pt
+            })
+            .collect();
+        let mut st = mk_stroke(pts);
+        st.brush_size_px = 4.0;
+        let mut strokes = vec![st];
+        let unit_mat = FittedMaterialParams {
+            size_scale: 1.0,
+            ..FittedMaterialParams::default()
+        };
+        let mut ink = render_strokes_to_ink_map(&strokes, &unit_mat, ws as u32, 23);
+        let mut metrics = evaluate_fit_loss(&ink, &target, stats, ws, 0.0);
+        let iou_before = metrics.soft_iou;
+        let (werr_before, bias_before) = estimate_width_bias(&strokes, &target, ws);
+        assert!(
+            bias_before < 0.85 && werr_before > 0.20,
+            "precondition failed: bias={bias_before:.3}, werr={werr_before:.3}"
+        );
+        let w_before = strokes[0].brush_size_px;
+        correct_systematic_width_bias(
+            &mut strokes,
+            &mut ink,
+            &mut metrics,
+            &target,
+            stats,
+            &unit_mat,
+            ws as u32,
+            23,
+        );
+        let (werr_after, bias_after) = estimate_width_bias(&strokes, &target, ws);
+        assert!(
+            strokes[0].brush_size_px > w_before + 0.3,
+            "thin stroke should be expanded: before={w_before:.2}, after={:.2}, bias_before={bias_before:.3}",
+            strokes[0].brush_size_px
+        );
+        assert!(
+            werr_after + 0.04 < werr_before,
+            "width_rel_err should drop for thin fit: before={werr_before:.3}, after={werr_after:.3}, bias_after={bias_after:.3}"
+        );
+        assert!(
+            metrics.soft_iou + 0.005 >= iou_before,
+            "soft_iou must not regress when expanding thin stroke"
+        );
+    }
+
+    #[test]
     fn regression_formal_h3_suppresses_parallel_edge_sliver_duplicate_stroke() {
         // 构造小篆「水」类三竖笔目标墨迹（中竖 + 左竖 + 右竖），但把先验右竖微偏 7px 制造平行边缘残差带。
         // 正书在已达先验笔数时，H3 不应沿边缘残差带滋生第 4 条平行重笔导致 topology_count_ok=false。

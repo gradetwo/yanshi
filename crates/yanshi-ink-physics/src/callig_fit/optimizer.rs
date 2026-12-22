@@ -3896,7 +3896,8 @@ pub(super) fn estimate_width_bias(
 
 /// 导出前逐笔系统性笔画膨胀校正：
 /// 1. 使用与导出 IR 完全一致的逐笔平均 `width_rel_err` 口径；
-/// 2. 仅对自身中位膨胀比 > 1.08 的过粗笔画做定向收细，绝不误伤原本准确或偏细的笔画；
+/// 2. 对自身中位膨胀比 > 1.08 的过粗笔画定向收细，对 < 0.80 的明显欠拟合（偏细）
+///    笔画定向加粗；接近准确（0.80..=1.08）的笔画绝不误伤；
 /// 3. 严格守护 `soft_iou`（允许回撤 <= 0.005）、`total_loss`（<= +0.005）与内部留白孔隙不恶化。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn correct_systematic_width_bias(
@@ -3929,7 +3930,7 @@ pub(super) fn correct_systematic_width_bias(
     }
 
     let mut stroke_biases = vec![1.0f32; n_strokes];
-    let mut any_bloated = false;
+    let mut any_biased = false;
     for si in 0..n_strokes {
         let rs = &mut per_stroke_ratios[si];
         if rs.is_empty() {
@@ -3938,11 +3939,14 @@ pub(super) fn correct_systematic_width_bias(
         rs.sort_by(|a, b| a.total_cmp(b));
         let med = rs[rs.len() / 2];
         stroke_biases[si] = med;
-        if med > 1.08 {
-            any_bloated = true;
+        // Bidirectional correction: trim clearly bloated strokes and lift clearly under-fit
+        // (thin) strokes.  Real plates frequently produce width_rel_err ~0.4 with thin fits;
+        // previous logic only ever shrank bloated strokes and could not recover this bias.
+        if med > 1.08 || med < 0.80 {
+            any_biased = true;
         }
     }
-    if !any_bloated {
+    if !any_biased {
         return;
     }
 
@@ -3969,6 +3973,9 @@ pub(super) fn correct_systematic_width_bias(
                 if bias > 1.08 {
                     let target_mul = (1.0 / bias).clamp(0.70, 0.94);
                     (1.0 + (target_mul - 1.0) * alpha).clamp(0.70, 0.97)
+                } else if bias < 0.80 {
+                    let target_mul = (1.0 / bias).clamp(1.08, 1.38);
+                    (1.0 + (target_mul - 1.0) * alpha).clamp(1.03, 1.38)
                 } else {
                     1.0
                 }
