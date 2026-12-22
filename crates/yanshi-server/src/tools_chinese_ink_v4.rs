@@ -894,8 +894,10 @@ fn execute_v4_physics_stroke_inner(
         } else {
             0.72
         }) as f32;
+    // 解锁 dry_brush 全动态范围（微枯 0.35 -> 焦枯 0.65 -> 散锋干擦 0.90），解除 0.18 顶死截断
     let fallback_water = if explicit_water_opt.is_none() && dry_brush_arg > 0.05 {
-        (raw_fallback_water * (1.0 - 0.55 * dry_brush_arg)).clamp(0.18, 0.92)
+        let dry_target = (0.48 - 0.42 * dry_brush_arg).clamp(0.06, 0.48);
+        raw_fallback_water.min(dry_target).clamp(0.06, 0.92)
     } else {
         raw_fallback_water
     };
@@ -1107,12 +1109,18 @@ fn execute_v4_physics_stroke_inner(
             }
         })
         .unwrap_or(0.0);
+    let dry_splay_floor = if dry_brush_arg > 0.15 {
+        ((dry_brush_arg - 0.15) * 0.88).clamp(0.0, 0.78)
+    } else {
+        0.0
+    };
     let splay_boost = (args
         .get("splay_boost")
         .and_then(Value::as_f64)
         .unwrap_or(0.0)
         .clamp(0.0, 1.0) as f32)
-        .max(bristle_split_strength);
+        .max(bristle_split_strength)
+        .max(dry_splay_floor);
     let ink_load_dir_str = args
         .get("ink_load")
         .and_then(|v| v.get("direction"))
@@ -5229,15 +5237,36 @@ pub(super) fn read_evaluate_stroke_candidates(
             let belly_ink = dip_o
                 .and_then(|o| o.get("belly_ink").and_then(Value::as_f64))
                 .unwrap_or(tip_ink as f64 * 0.60) as f32;
-            let water = dip_o
+            let eval_dry_brush = st_val
+                .get("dry_brush")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0) as f32;
+            let eval_explicit_water = dip_o
                 .and_then(|o| o.get("water_load").and_then(Value::as_f64))
                 .or_else(|| {
                     st_val
                         .get("wet_ink")
                         .and_then(|w| w.get("water"))
                         .and_then(Value::as_f64)
-                })
-                .unwrap_or(0.62) as f32;
+                });
+            let raw_eval_water = eval_explicit_water.unwrap_or(0.62) as f32;
+            let water = if eval_explicit_water.is_none() && eval_dry_brush > 0.05 {
+                let dry_target = (0.48 - 0.42 * eval_dry_brush).clamp(0.06, 0.48);
+                raw_eval_water.min(dry_target).clamp(0.06, 0.92)
+            } else {
+                raw_eval_water
+            };
+            let eval_splay_boost = (st_val
+                .get("splay_boost")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0) as f32)
+                .max(if eval_dry_brush > 0.15 {
+                    ((eval_dry_brush - 0.15) * 0.88).clamp(0.0, 0.78)
+                } else {
+                    0.0
+                });
             let water_dilutes_ink = st_val
                 .get("wet_ink")
                 .and_then(|w| {
@@ -5376,6 +5405,7 @@ pub(super) fn read_evaluate_stroke_candidates(
                 lift_fade_length: eval_lift_fade,
                 exit_feather_spread: eval_exit_feather,
                 ink_curve: &eval_ink_curve,
+                splay_boost: eval_splay_boost,
                 wet_repulsion: eval_wet_repel,
                 longitudinal_ink_gradient: long_grad,
                 ink_floor_luma: eval_floor_luma,

@@ -563,39 +563,55 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                         // 旧墨已干（prev_w_here <= 0.10）时零排斥，保持积墨/皴擦干爽叠色。
                         if wet_repel > 1e-3 && prev_w_here > 0.10 && w > 0.08 {
                             let cov_here = buf.coverage[bidx];
-                            let interface_band = smoothstep(0.04, 0.24, cov_here)
-                                * (1.0 - smoothstep(0.42, 0.78, cov_here));
+                            // 多尺度宣纸纤维扰动打破几何圆弧硬环，令水推留白随纤维脉络自然起伏羽化
+                            let coarse_n = crate::tile_field::grid_hash_2d(
+                                gx.div_euclid(6),
+                                gy.div_euclid(6),
+                                layer.seed ^ 0x3A7E_119D,
+                            );
+                            let mid_n = crate::tile_field::grid_hash_2d(
+                                gx.div_euclid(2),
+                                gy.div_euclid(2),
+                                layer.seed ^ 0x5B3A_91D7,
+                            );
+                            let fiber_warp = (coarse_n - 0.5) * 0.28 + (mid_n - 0.5) * 0.14;
+                            let cov_w = (cov_here + fiber_warp).clamp(0.0, 1.0);
+                            let interface_band = smoothstep(0.02, 0.36, cov_w)
+                                * (1.0 - smoothstep(0.32, 0.90, cov_w));
                             let wet_avail = smoothstep(0.10, 0.34, prev_w_here)
                                 * smoothstep(0.08, 0.30, w);
                             if interface_band > 1e-3 && wet_avail > 1e-3 && prev_m_before > 1e-4 {
-                                let fiber_mod = 0.72
-                                    + 0.56
-                                        * crate::tile_field::grid_hash_2d(
-                                            gx.div_euclid(2),
-                                            gy.div_euclid(2),
-                                            layer.seed ^ 0x5B3A_91D7,
-                                        );
+                                let fiber_mod = 0.58 + 0.54 * coarse_n + 0.30 * mid_n;
                                 let push_factor = (interface_band
                                     * wet_avail
                                     * wet_repel
-                                    * 0.76
+                                    * 0.62
                                     * fiber_mod)
-                                    .clamp(0.0, 0.82);
-                                let pushed_old = prev_m_before * (push_factor * 0.70);
+                                    .clamp(0.0, 0.68);
+                                let pushed_old = prev_m_before * (push_factor * 0.50);
                                 fluid.pigment_mass[tidx] = (prev_m_before - pushed_old).max(0.0);
-                                add_m *= 1.0 - push_factor * 0.62;
-                                // 浅亮水线注水增压，驱动后续毛细扩散形成柔和破墨羽边
+                                add_m *= 1.0 - push_factor * 0.42;
+                                // 柔和注水增压，驱动后续毛细扩散把湿接弧缝自然羽化为绒边
                                 fluid.water[tidx] =
-                                    (fluid.water[tidx] + 0.16 * push_factor).min(1.0);
-                                // 质量守恒外推：将被水推开的旧墨粉向低覆盖率湿邻域柔和堆积，形成毛绒破墨圈
+                                    (fluid.water[tidx] + 0.20 * push_factor).min(1.0);
+                                // 8 邻域质量守恒外推：消除 2px 十字台阶环，形成毛绒破墨圈
                                 if pushed_old > 1e-4 {
                                     let old_r = fluid.pigment_r[tidx];
                                     let old_g = fluid.pigment_g[tidx];
                                     let old_b = fluid.pigment_b[tidx];
-                                    let mut n_slots = [(0usize, 0.0f32); 4];
+                                    let mut n_slots = [(0usize, 0.0f32); 8];
                                     let mut n_cnt = 0usize;
                                     let mut w_sum = 0.0f32;
-                                    for &(dx, dy) in &[(-2i32, 0), (2, 0), (0, -2), (0, 2)] {
+                                    for &(dx, dy) in &[
+                                        (-1i32, 0),
+                                        (1, 0),
+                                        (0, -1),
+                                        (0, 1),
+                                        (-2, 0),
+                                        (2, 0),
+                                        (0, -2),
+                                        (0, 2),
+                                    ] {
                                         let nlx = lx as i32 + dx;
                                         let nly = ly as i32 + dy;
                                         if nlx < 0
@@ -617,17 +633,22 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                                         } else {
                                             0.0
                                         };
-                                        if ncov + 0.04 < cov_here {
+                                        if ncov + 0.03 < cov_here {
                                             let ntidx = nly as usize * TILE_SIZE + nlx as usize;
                                             if fluid.water[ntidx] > 0.06 {
-                                                let vein_w = 0.65
-                                                    + 0.70
+                                                let vein_w = 0.60
+                                                    + 0.78
                                                         * crate::tile_field::grid_hash_2d(
                                                             ngx.div_euclid(2),
                                                             ngy.div_euclid(2),
                                                             layer.seed ^ 0xA21C_77E3,
                                                         );
-                                                let wt = (cov_here - ncov) * vein_w;
+                                                let dist_w = if dx.abs() + dy.abs() == 1 {
+                                                    1.0
+                                                } else {
+                                                    0.62
+                                                };
+                                                let wt = (cov_here - ncov) * vein_w * dist_w;
                                                 n_slots[n_cnt] = (ntidx, wt);
                                                 n_cnt += 1;
                                                 w_sum += wt;
@@ -635,7 +656,7 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                                         }
                                     }
                                     if n_cnt > 0 && w_sum > 1e-5 {
-                                        let inv_ws = (pushed_old * 0.72) / w_sum;
+                                        let inv_ws = (pushed_old * 0.76) / w_sum;
                                         for &(ntidx, wt) in &n_slots[..n_cnt] {
                                             let dm_push = wt * inv_ws;
                                             let nm_old = fluid.pigment_mass[ntidx];
@@ -2584,13 +2605,21 @@ fn step_single_tile(
                                     && mi > 0.08
                                     && mj > 0.08
                                 {
-                                    (1.0 - 0.78 * spec.roughness_amp).clamp(0.14, 1.0)
+                                    let base_prot =
+                                        (1.0 - 0.78 * spec.roughness_amp).clamp(0.14, 1.0);
+                                    // 高浓度差湿碰湿交界（如淡墨接焦墨）放开局部扩散，柔化硬弧叠缝
+                                    if dc > 0.24 {
+                                        let seam_t = ((dc - 0.24) * 2.2).clamp(0.0, 1.0);
+                                        base_prot + (0.85 - base_prot) * seam_t
+                                    } else {
+                                        base_prot
+                                    }
                                 } else {
                                     1.0
                                 };
                                 // 湿接破墨浓度差交界处沿宣纸脉络毛绒羽化增强
-                                let wet_pomo_bloom = if wi > 0.16 && wj > 0.16 && dc > 0.20 {
-                                    1.0 + 0.32 * (vein - 0.78).max(0.0)
+                                let wet_pomo_bloom = if wi > 0.14 && wj > 0.14 && dc > 0.16 {
+                                    1.12 + 0.48 * (vein - 0.68).max(0.0)
                                 } else {
                                     1.0
                                 };
@@ -2647,9 +2676,9 @@ fn step_single_tile(
                                 };
                                 // V5.2 湿接湿沿宣纸强脉络定向交融（仅沿高导通主脉微增，保护羽状渗化不规则度）
                                 let dc = conc_j - conc_i;
-                                let wet_blend_boost = if wi > 0.16 && wj > 0.16 && dc > 0.18 {
-                                    let fuzzy = 1.0 + 0.32 * (vein - 0.78).max(0.0);
-                                    if vein > 1.08 { fuzzy * 1.10 } else { fuzzy }
+                                let wet_blend_boost = if wi > 0.14 && wj > 0.14 && dc > 0.16 {
+                                    let fuzzy = 1.12 + 0.48 * (vein - 0.68).max(0.0);
+                                    if vein > 1.06 { fuzzy * 1.12 } else { fuzzy }
                                 } else {
                                     1.0
                                 };
@@ -2662,7 +2691,14 @@ fn step_single_tile(
                                     && mi > 0.08
                                     && mj > 0.08
                                 {
-                                    (1.0 - 0.78 * spec.roughness_amp).clamp(0.14, 1.0)
+                                    let base_prot =
+                                        (1.0 - 0.78 * spec.roughness_amp).clamp(0.14, 1.0);
+                                    if dc > 0.24 {
+                                        let seam_t = ((dc - 0.24) * 2.2).clamp(0.0, 1.0);
+                                        base_prot + (0.85 - base_prot) * seam_t
+                                    } else {
+                                        base_prot
+                                    }
                                 } else {
                                     1.0
                                 };

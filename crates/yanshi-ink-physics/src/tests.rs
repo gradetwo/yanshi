@@ -15769,3 +15769,211 @@ fn regression_five_xuan_ink_physics_upgrades_wet_push_mist_tail_huamo_splay_and_
         );
     }
 }
+
+#[test]
+fn regression_feibai_six_physics_defects_progressive_bend_whip_powder_dynamic_and_luster() {
+    let bg = [244u8, 238, 226];
+
+    // 1 + 2 + 3: 毛泽东《西江月》实测折弯枯笔轨迹 (208,248)->(265,175)->(292,118)->(192,132)
+    // 验证：(1) 先实后枯（起笔实墨覆盖率 > 中后段飞白），(2) 拐点无三角白缝，(3) 急弯提锋尾段连续拉丝不断成孤点
+    {
+        let mut world = InkPhysicsWorld::new(0xFB01, 400, 320);
+        let pts = vec![
+            StrokeSamplePoint { x: 208.0, y: 248.0, pressure: 0.86, ..Default::default() },
+            StrokeSamplePoint { x: 265.0, y: 175.0, pressure: 0.78, ..Default::default() },
+            StrokeSamplePoint { x: 292.0, y: 118.0, pressure: 0.56, ..Default::default() },
+            StrokeSamplePoint { x: 192.0, y: 132.0, pressure: 0.28, ..Default::default() },
+        ];
+        let mut req = InkStrokeRequest::default();
+        req.layer_id = "kubi_bend";
+        req.brush_name = "maobi-kubi-feibai";
+        req.paper_kind = XuanPaperKind::XuanRaw;
+        req.points = &pts;
+        req.size_px = 34.0;
+        req.fallback_tip_ink = 0.94;
+        req.fallback_belly_ink = 0.86;
+        req.fallback_water = 0.20;
+        req.splay_boost = 0.44;
+        req.paper_bite = Some(0.35);
+        req.evolve_steps = 1;
+        req.atom_seq = 1;
+        world.apply_stroke(&req);
+        let rgba = render_layer_rgba(&world, "kubi_bend", bg);
+
+        let dark_frac = |cx: i32, cy: i32, rad: i32| -> f64 {
+            let mut dark = 0usize;
+            let mut tot = 0usize;
+            for y in (cy - rad).max(0)..=(cy + rad).min(319) {
+                for x in (cx - rad).max(0)..=(cx + rad).min(399) {
+                    let o = (y as usize * 400 + x as usize) * 4;
+                    let l = 0.299 * rgba[o] as f64 + 0.587 * rgba[o + 1] as f64 + 0.114 * rgba[o + 2] as f64;
+                    tot += 1;
+                    if l < 130.0 {
+                        dark += 1;
+                    }
+                }
+            }
+            dark as f64 / tot.max(1) as f64
+        };
+        let entry_dark = dark_frac(214, 240, 9);
+        let bend_dark = dark_frac(265, 175, 9);
+        let mid_late_dark = dark_frac(282, 140, 11);
+
+        // 统计尾段 (x in 196..278, y in 110..146) 4-连通有效像素与孤立小点比例（消除崩碎孤点）
+        let mut tail_ink_px = 0usize;
+        let mut tail_connected_px = 0usize;
+        for y in 112..146usize {
+            for x in 196..278usize {
+                let o = (y * 400 + x) * 4;
+                let l = 0.299 * rgba[o] as f64 + 0.587 * rgba[o + 1] as f64 + 0.114 * rgba[o + 2] as f64;
+                if l < 215.0 {
+                    tail_ink_px += 1;
+                    let mut nb = 0usize;
+                    for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
+                        let nx = (x as isize + dx) as usize;
+                        let ny = (y as isize + dy) as usize;
+                        let no = (ny * 400 + nx) * 4;
+                        let nl = 0.299 * rgba[no] as f64 + 0.587 * rgba[no + 1] as f64 + 0.114 * rgba[no + 2] as f64;
+                        if nl < 215.0 {
+                            nb += 1;
+                        }
+                    }
+                    if nb >= 2 {
+                        tail_connected_px += 1;
+                    }
+                }
+            }
+        }
+        let tail_conn_ratio = tail_connected_px as f64 / tail_ink_px.max(1) as f64;
+        eprintln!(
+            "[Feibai 1-3] entry_dark={entry_dark:.3} bend_dark={bend_dark:.3} mid_late_dark={mid_late_dark:.3} tail_ink={tail_ink_px} tail_conn={tail_conn_ratio:.3}"
+        );
+        assert!(
+            entry_dark >= 0.72 && entry_dark > mid_late_dark + 0.08,
+            "Feibai must start cohesive solid dark then crack open (先实后枯): entry={entry_dark:.3}, mid_late={mid_late_dark:.3}"
+        );
+        assert!(
+            bend_dark >= 0.45,
+            "Polyline bend (265,175) must not crack into a triangular white wedge: bend_dark={bend_dark:.3}"
+        );
+        assert!(
+            tail_ink_px >= 140 && tail_conn_ratio >= 0.78,
+            "Whipped bend tail must form continuous filaments rather than sparse isolated dots: ink={tail_ink_px}, conn={tail_conn_ratio:.3}"
+        );
+    }
+
+    // 4: 灰粉干擦过渡 + dry_brush=0.65/paper_bite=0.35 vs dry_brush=0.90/paper_bite=0.55 动态范围清晰拉开
+    {
+        let pts = vec![
+            StrokeSamplePoint { x: 40.0, y: 90.0, pressure: 0.76, ..Default::default() },
+            StrokeSamplePoint { x: 320.0, y: 90.0, pressure: 0.62, ..Default::default() },
+        ];
+        let run_dry = |water: f32, splay: f32, bite: f32| -> (f64, f64) {
+            let mut world = InkPhysicsWorld::new(0xFB04, 360, 180);
+            let mut req = InkStrokeRequest::default();
+            req.layer_id = "dry_dyn";
+            req.brush_name = "maobi-kubi-feibai";
+            req.paper_kind = XuanPaperKind::XuanRaw;
+            req.points = &pts;
+            req.size_px = 36.0;
+            req.fallback_tip_ink = 0.94;
+            req.fallback_belly_ink = 0.85;
+            req.fallback_water = water;
+            req.splay_boost = splay;
+            req.paper_bite = Some(bite);
+            req.evolve_steps = 1;
+            req.atom_seq = 1;
+            world.apply_stroke(&req);
+            let rgba = render_layer_rgba(&world, "dry_dyn", bg);
+            let mut white_open = 0usize;
+            let mut powder_gray = 0usize;
+            let mut tot = 0usize;
+            for y in 74..106usize {
+                for x in 120..290usize {
+                    let o = (y * 360 + x) * 4;
+                    let l = 0.299 * rgba[o] as f64 + 0.587 * rgba[o + 1] as f64 + 0.114 * rgba[o + 2] as f64;
+                    tot += 1;
+                    if l > 225.0 {
+                        white_open += 1;
+                    } else if l >= 110.0 {
+                        powder_gray += 1;
+                    }
+                }
+            }
+            (white_open as f64 / tot as f64, powder_gray as f64 / tot as f64)
+        };
+        // 对应 dry_brush=0.65 (water=0.207, splay=0.44, bite=0.35) vs dry_brush=0.90 (water=0.102, splay=0.66, bite=0.55)
+        let (open_65, gray_65) = run_dry(0.207, 0.44, 0.35);
+        let (open_90, gray_90) = run_dry(0.102, 0.66, 0.55);
+        eprintln!(
+            "[Feibai 4 dynamic+powder] dry65=(open={open_65:.3}, gray={gray_65:.3}) vs dry90=(open={open_90:.3}, gray={gray_90:.3})"
+        );
+        assert!(
+            gray_65 >= 0.05 && gray_90 >= 0.05,
+            "Feibai must preserve Xuan dry-powder gray transition (not binary black/white): gray65={gray_65:.3}, gray90={gray_90:.3}"
+        );
+        assert!(
+            open_90 > open_65 + 0.04,
+            "dry_brush=0.90/paper_bite=0.55 must open noticeably more flying-white than 0.65/0.35: open65={open_65:.3}, open90={open_90:.3}"
+        );
+    }
+
+    // 6: 浓墨+焦墨十字交叠暖黑松烟光泽与微纤维透亮层次（肉眼可辨 std_dev >= 1.5, R > B + 1.5, 仍保持深墨黑）
+    {
+        let mut world = InkPhysicsWorld::new(0xFB06, 200, 200);
+        let h_pts = vec![
+            StrokeSamplePoint { x: 30.0, y: 100.0, pressure: 0.85, ..Default::default() },
+            StrokeSamplePoint { x: 170.0, y: 100.0, pressure: 0.85, ..Default::default() },
+        ];
+        let v_pts = vec![
+            StrokeSamplePoint { x: 100.0, y: 30.0, pressure: 0.88, ..Default::default() },
+            StrokeSamplePoint { x: 100.0, y: 170.0, pressure: 0.88, ..Default::default() },
+        ];
+        let mut r1 = InkStrokeRequest::default();
+        r1.layer_id = "cross_dark";
+        r1.brush_name = "maobi-jianhao";
+        r1.paper_kind = XuanPaperKind::XuanRaw;
+        r1.points = &h_pts;
+        r1.size_px = 52.0;
+        r1.fallback_tip_ink = 0.88;
+        r1.fallback_belly_ink = 0.82;
+        r1.fallback_water = 0.50;
+        r1.fallback_tip_rgb = [18, 17, 16];
+        r1.fallback_belly_rgb = [20, 19, 18];
+        r1.evolve_steps = 2;
+        r1.atom_seq = 1;
+        world.apply_stroke(&r1);
+
+        let mut r2 = r1.clone();
+        r2.points = &v_pts;
+        r2.fallback_tip_ink = 0.96;
+        r2.fallback_belly_ink = 0.92;
+        r2.fallback_water = 0.42;
+        r2.fallback_tip_rgb = [10, 10, 10];
+        r2.fallback_belly_rgb = [12, 12, 12];
+        r2.atom_seq = 2;
+        world.apply_stroke(&r2);
+
+        let rgba = render_layer_rgba(&world, "cross_dark", bg);
+        let mut sr = 0.0;
+        let mut sg = 0.0;
+        let mut sb = 0.0;
+        let mut lumas = Vec::new();
+        for y in 86..114 {
+            for x in 86..114 {
+                let o = (y * 200 + x) * 4;
+                sr += rgba[o] as f64;
+                sg += rgba[o + 1] as f64;
+                sb += rgba[o + 2] as f64;
+                lumas.push(0.299 * rgba[o] as f64 + 0.587 * rgba[o + 1] as f64 + 0.114 * rgba[o + 2] as f64);
+            }
+        }
+        let n = lumas.len() as f64;
+        let (mr, mg, mb) = (sr / n, sg / n, sb / n);
+        let ml = lumas.iter().sum::<f64>() / n;
+        let sd = (lumas.iter().map(|v| (v - ml).powi(2)).sum::<f64>() / n).sqrt();
+        eprintln!("[Feibai 6 nong+jiao cross] mean_rgb=[{mr:.2}, {mg:.2}, {mb:.2}] std_dev={sd:.2}");
+        assert!(mr <= 24.0 && mg <= 23.0 && mb <= 22.0, "Cross dark ink must stay deep black: [{mr:.2}, {mg:.2}, {mb:.2}]");
+        assert!(mr > mb + 1.5 && sd >= 1.5, "Cross dark ink must show warm pine-soot sheen (R>B+1.5) & micro-fiber texture (std>=1.5): [{mr:.2},{mg:.2},{mb:.2}] sd={sd:.2}");
+    }
+}

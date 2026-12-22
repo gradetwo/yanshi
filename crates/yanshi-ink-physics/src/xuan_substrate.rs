@@ -800,27 +800,30 @@ impl LayerXuanState {
             return (dr, dg, db);
         }
         let dark_w = ((0.26 - lum) * (1.0 / 0.20)).clamp(0.0, 1.0);
-        // 1. 宣纸微纤维高脊透光（黑中有透）
+        let over_t = ((total_mass - 1.65) * (1.0 / 1.35)).clamp(0.0, 1.0);
+        let over_s = over_t * over_t * (3.0 - 2.0 * over_t);
+        // 1. 宣纸微纤维高脊透光与松烟细颗粒起伏（黑中有透、焦而不死）
         let f_fine = fast_grid_noise(gx, gy, 2, 2, seed ^ 0x61C8_8647);
         let f_mid = fast_grid_noise(gx, gy, 5, 5, seed ^ 0x9E37_79B9);
-        let paper_crest = ((f_fine * 0.62 + f_mid * 0.38 - 0.58) * (1.0 / 0.42)).clamp(0.0, 1.0);
-        let gleam = paper_crest * paper_crest * 0.020 * dark_w;
-        // 2. 重墨叠压温润微暖炭光（油烟/松烟胶质漫反射）
-        let sheen = if total_mass > 1.15 {
-            let over_t = ((total_mass - 1.15) * (1.0 / 1.65)).clamp(0.0, 1.0);
-            let over_s = over_t * over_t * (3.0 - 2.0 * over_t);
-            let macro_n = fast_grid_noise(gx, gy, 17, 17, seed ^ 0xC2B2_AE35);
-            over_s * (0.006 + 0.012 * macro_n) * dark_w
+        let crest_raw = ((f_fine * 0.56 + f_mid * 0.44 - 0.54) * (1.0 / 0.46)).clamp(0.0, 1.0);
+        let gleam = crest_raw * crest_raw * (0.030 + 0.026 * over_s) * dark_w;
+        let soot_grain = ((f_fine - 0.48) * (0.012 + 0.010 * over_s)
+            + (f_mid - 0.50) * (0.008 + 0.008 * over_s))
+            * dark_w;
+        // 2. 重墨叠压（total_mass > 1.65）松烟/油烟胶质温润暖黑光泽，单笔纵向渐变保持严格单调
+        let sheen = if total_mass > 1.65 {
+            let macro_n = fast_grid_noise(gx, gy, 15, 15, seed ^ 0xC2B2_AE35);
+            over_s * (0.016 + 0.026 * macro_n + 0.010 * f_mid) * dark_w
         } else {
             0.0
         };
-        let add_r = gleam * 1.05 + sheen * 1.08;
-        let add_g = gleam * 0.98 + sheen * 0.96;
-        let add_b = gleam * 0.86 + sheen * 0.78;
+        let add_r = (gleam * 1.08 + sheen * 1.22 + soot_grain * 1.05).max(-0.008);
+        let add_g = (gleam * 0.98 + sheen * 0.98 + soot_grain * 0.96).max(-0.008);
+        let add_b = (gleam * 0.84 + sheen * 0.72 + soot_grain * 0.84).max(-0.008);
         (
-            (dr + add_r).min(1.0),
-            (dg + add_g).min(1.0),
-            (db + add_b).min(1.0),
+            (dr + add_r).clamp(0.0, 1.0),
+            (dg + add_g).clamp(0.0, 1.0),
+            (db + add_b).clamp(0.0, 1.0),
         )
     }
 
