@@ -14968,3 +14968,245 @@ fn perf_tight_bbox_fit_delta_chromatic_pigment_and_track_a_parity() {
     assert!(p0.get("entry_taper_ratio").and_then(|v| v.as_f64()).is_some());
     assert!(p0.get("exit_style").and_then(|v| v.as_str()).is_some());
 }
+
+#[test]
+fn regression_26ed34f_p0_p1_wide_blob_similarity_reg_edge_suppress_and_soft_belly_grain() {
+    use crate::xieyi_planner::{fit_delta_strokes, FitDeltaStrokesRequest};
+
+    // P0-1: blank -> 大面积相连实心墨块（模拟齐白石虾头宽壳 + 相连重墨首节虾腹，budget=5）
+    // 必须输出多笔真实宽笔（而非 1 条极细 2px 轮廓线），且主笔宽度 >= 28px
+    let (w, h) = (320usize, 260usize);
+    let mut blank = vec![0u8; w * h * 4];
+    for p in blank.chunks_exact_mut(4) {
+        p[0] = 244;
+        p[1] = 240;
+        p[2] = 232;
+        p[3] = 255;
+    }
+    let mut step04 = blank.clone();
+    // 宽淡墨虾头壳（120x56 椭圆块）
+    for y in 40..130 {
+        for x in 50..210 {
+            let ex = (x as f32 - 130.0) / 72.0;
+            let ey = (y as f32 - 84.0) / 30.0;
+            if ex * ex + ey * ey <= 1.0 {
+                let o = (y * w + x) * 4;
+                step04[o] = 105;
+                step04[o + 1] = 102;
+                step04[o + 2] = 98;
+            }
+        }
+    }
+    // 相连的重墨第一节虾腹（向下弯折 44px 宽实心深墨）
+    for y in 95..205 {
+        for x in 140..255 {
+            let ex = (x as f32 - 196.0) / 48.0;
+            let ey = (y as f32 - 150.0) / 36.0;
+            if ex * ex + ey * ey <= 1.0 {
+                let o = (y * w + x) * 4;
+                step04[o] = 24;
+                step04[o + 1] = 23;
+                step04[o + 2] = 22;
+            }
+        }
+    }
+    let res_p01 = fit_delta_strokes(
+        &blank,
+        &step04,
+        w as u32,
+        h as u32,
+        &FitDeltaStrokesRequest {
+            stroke_budget: 5,
+            ..Default::default()
+        },
+    );
+    let max_size_p01 = res_p01
+        .strokes
+        .iter()
+        .map(|s| s.size_px)
+        .fold(0.0f32, f32::max);
+    println!(
+        "[P0-1 blank->step04] strokes={} max_size_px={:.1} sizes={:?}",
+        res_p01.strokes.len(),
+        max_size_p01,
+        res_p01.strokes.iter().map(|s| s.size_px).collect::<Vec<_>>()
+    );
+    assert!(
+        res_p01.strokes.len() >= 2,
+        "large touching ink mass with budget=5 must split into >=2 strokes, got {}",
+        res_p01.strokes.len()
+    );
+    assert!(
+        max_size_p01 >= 34.0,
+        "wide solid ink mass must yield wide strokes (size >= 34px), got {max_size_p01:.1}"
+    );
+
+    // P0-2 + P1-1: 大平移 (dx=44, dy=-32) + 旋转 (+3.2°) + 等比缩放 (1.03) 配准 + 旧墨边界 2px 膨胀抑制
+    let (rw, rh) = (400usize, 360usize);
+    let mut prev_sim = vec![0u8; rw * rh * 4];
+    for p in prev_sim.chunks_exact_mut(4) {
+        p[0] = 244;
+        p[1] = 240;
+        p[2] = 232;
+        p[3] = 255;
+    }
+    // 在 prev 画两条 L 形参照浓墨锚笔
+    for y in 110..136 {
+        for x in 90..240 {
+            let o = (y * rw + x) * 4;
+            prev_sim[o] = 22;
+            prev_sim[o + 1] = 21;
+            prev_sim[o + 2] = 20;
+        }
+    }
+    for y in 110..235 {
+        for x in 90..118 {
+            let o = (y * rw + x) * 4;
+            prev_sim[o] = 22;
+            prev_sim[o + 1] = 21;
+            prev_sim[o + 2] = 20;
+        }
+    }
+    // 施加相似变换 (dx=44, dy=-32, angle=3.2°, scale=1.03) 生成 target 并新增 1 条右下角宽笔
+    let (true_dx, true_dy, true_ang, true_sc) = (44.0f32, -32.0f32, 3.2f32, 1.03f32);
+    let rad = true_ang.to_radians();
+    let (ca, sa) = (rad.cos(), rad.sin());
+    let (cx, cy) = (rw as f32 * 0.5, rh as f32 * 0.5);
+    let mut target_sim = vec![0u8; rw * rh * 4];
+    for ty in 0..rh {
+        for tx in 0..rw {
+            // 逆映射回 prev 坐标：target = center + scale * R * (prev - center) + shift
+            let ux = (tx as f32 - cx - true_dx) / true_sc;
+            let uy = (ty as f32 - cy - true_dy) / true_sc;
+            let px = cx + ca * ux + sa * uy;
+            let py = cy - sa * ux + ca * uy;
+            let o = (ty * rw + tx) * 4;
+            if px >= 0.0 && py >= 0.0 && px < (rw - 1) as f32 && py < (rh - 1) as f32 {
+                let ix = px.round() as usize;
+                let iy = py.round() as usize;
+                let so = (iy * rw + ix) * 4;
+                target_sim[o..o + 4].copy_from_slice(&prev_sim[so..so + 4]);
+            } else {
+                target_sim[o] = 244;
+                target_sim[o + 1] = 240;
+                target_sim[o + 2] = 232;
+                target_sim[o + 3] = 255;
+            }
+        }
+    }
+    // 在 target 新增 1 条明显新笔
+    for y in 230..258 {
+        for x in 220..355 {
+            let o = (y * rw + x) * 4;
+            target_sim[o] = 30;
+            target_sim[o + 1] = 29;
+            target_sim[o + 2] = 28;
+        }
+    }
+    let res_sim = fit_delta_strokes(
+        &prev_sim,
+        &target_sim,
+        rw as u32,
+        rh as u32,
+        &FitDeltaStrokesRequest {
+            stroke_budget: 4,
+            max_shift_px: 64,
+            max_angle_deg: 6.0,
+            max_scale_delta: 0.06,
+            prev_edge_tolerance_px: 2,
+            ..Default::default()
+        },
+    );
+    println!(
+        "[P0-2+P1-1 similarity] dx={:.1} dy={:.1} angle={:.2} scale={:.3} score={:.3} strokes={}",
+        res_sim.dx, res_sim.dy, res_sim.angle_deg, res_sim.scale, res_sim.alignment_score, res_sim.strokes.len()
+    );
+    assert!(
+        (res_sim.dx - true_dx).abs() <= 3.0 && (res_sim.dy - true_dy).abs() <= 3.0,
+        "large shift registration missed: got ({}, {}), expected ({}, {})",
+        res_sim.dx,
+        res_sim.dy,
+        true_dx,
+        true_dy
+    );
+    assert!(
+        (res_sim.angle_deg - true_ang).abs() <= 1.2,
+        "rotation registration missed: got {}, expected {}",
+        res_sim.angle_deg,
+        true_ang
+    );
+    assert!(
+        res_sim.alignment_score >= 0.85,
+        "alignment_score should be high: {}",
+        res_sim.alignment_score
+    );
+    assert_eq!(
+        res_sim.strokes.len(),
+        1,
+        "prev_edge_tolerance_px must suppress old-ink ghost edge ribbons and keep only 1 new stroke"
+    );
+
+    // P1-2: 高 edge_soft=0.92 下笔肚内部仍保留自然生宣花墨颗粒（不能被压成光滑纯色块）
+    let mut world = InkPhysicsWorld::new(777, 220, 140);
+    world.ensure_layer("ink", XuanPaperKind::XuanRaw);
+    let pts: Vec<StrokeSamplePoint> = (0..12)
+        .map(|i| StrokeSamplePoint {
+            x: 34.0 + i as f32 * 14.0,
+            y: 70.0,
+            pressure: 0.90,
+            width: Some(46.0),
+            ..StrokeSamplePoint::default()
+        })
+        .collect();
+    world.apply_stroke(&InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-yanghao-wash",
+        size_px: 46.0,
+        points: &pts,
+        fallback_tip_rgb: [28, 27, 26],
+        fallback_belly_rgb: [28, 27, 26],
+        fallback_tip_ink: 0.56,
+        fallback_belly_ink: 0.48,
+        fallback_water: 0.62,
+        edge_soft: 0.92,
+        paper_bite: Some(0.08),
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 2,
+        ..InkStrokeRequest::default()
+    });
+    let mut canvas = vec![244u8; 220 * 140 * 4];
+    for p in canvas.chunks_exact_mut(4) {
+        p[0] = 244;
+        p[1] = 240;
+        p[2] = 232;
+        p[3] = 255;
+    }
+    let layer = world.layer("ink").unwrap();
+    let paper_copy = canvas.clone();
+    layer.composite_rect_over_base(
+        PixelRect { x0: 0, y0: 0, x1: 220, y1: 140 },
+        220,
+        140,
+        &paper_copy,
+        &mut canvas,
+    );
+    let mut lums = Vec::new();
+    for y in 62..78 {
+        for x in 70..150 {
+            let o = (y * 220 + x) * 4;
+            let l = 0.299 * f32::from(canvas[o])
+                + 0.587 * f32::from(canvas[o + 1])
+                + 0.114 * f32::from(canvas[o + 2]);
+            lums.push(l);
+        }
+    }
+    let mean = lums.iter().sum::<f32>() / lums.len() as f32;
+    let var = lums.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / lums.len() as f32;
+    let std_dev = var.sqrt();
+    println!("[P1-2 high edge_soft=0.92 belly grain] mean={mean:.1} std_dev={std_dev:.2}");
+    assert!(
+        std_dev >= 2.2,
+        "high edge_soft belly must retain organic raw-xuan granulation (std_dev={std_dev:.2})"
+    );
+}

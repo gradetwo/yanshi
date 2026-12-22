@@ -4959,7 +4959,19 @@ pub(super) fn read_fit_delta_strokes(
         max_shift_px: args
             .get("max_shift_px")
             .and_then(Value::as_i64)
-            .unwrap_or(12) as i32,
+            .unwrap_or(64) as i32,
+        max_angle_deg: args
+            .get("max_angle_deg")
+            .and_then(Value::as_f64)
+            .unwrap_or(6.0) as f32,
+        max_scale_delta: args
+            .get("max_scale_delta")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.06) as f32,
+        prev_edge_tolerance_px: args
+            .get("prev_edge_tolerance_px")
+            .and_then(Value::as_u64)
+            .unwrap_or(2) as u32,
         delta_threshold: args
             .get("delta_threshold")
             .and_then(Value::as_f64)
@@ -4981,6 +4993,11 @@ pub(super) fn read_fit_delta_strokes(
         "image_size": [tw, th],
         "roi_bbox": result.roi_bbox,
         "aligned_shift_px": result.aligned_shift_px,
+        "dx": result.dx,
+        "dy": result.dy,
+        "angle_deg": result.angle_deg,
+        "scale": result.scale,
+        "alignment_score": result.alignment_score,
         "alignment_confidence": result.alignment_confidence,
         "delta_ink_px": result.delta_ink_px,
         "paper_luma": result.paper_luma,

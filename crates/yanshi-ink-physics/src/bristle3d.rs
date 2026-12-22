@@ -2307,19 +2307,22 @@ fn rasterize_stamps_band(
                 let explicit_zero_bite = cfg.paper_bite.is_some_and(|v| v <= 1e-4);
                 let is_flat_belly_mode =
                     cfg.nib_aspect_ratio <= 0.22 && ctx.init_water_load >= 0.45;
+                let edge_soft_c = cfg.edge_soft.clamp(0.0, 1.0);
                 let belly_mottle_amp = if !ctx.is_calligraphy_mode
                     && !explicit_zero_bite
                     && !is_flat_belly_mode
                     && cfg.paper.roughness_amp > 0.08
-                    && ctx.init_water_load > 0.22
+                    && (ctx.init_water_load > 0.22 || edge_soft_c > 0.25)
                 {
                     let base_m = (cfg.paper.roughness_amp * 0.24
-                        + cfg.paper_bite.unwrap_or(0.06).clamp(0.0, 1.0) * 0.22)
-                        .clamp(0.04, 0.22);
-                    if ctx.low_paper_bite {
-                        base_m * 0.55
+                        + cfg.paper_bite.unwrap_or(0.06).clamp(0.0, 1.0) * 0.24)
+                        .clamp(0.05, 0.26);
+                    // 大面积 edge_soft / pomo_diffusion 下保持生宣笔肚花墨颗粒独立于边缘雾散半径
+                    let soft_boost = 1.0 + 0.38 * edge_soft_c;
+                    if ctx.low_paper_bite && edge_soft_c < 0.25 {
+                        (base_m * 0.58).clamp(0.03, 0.22)
                     } else {
-                        base_m
+                        (base_m * soft_boost).clamp(0.05, 0.30)
                     }
                 } else {
                     0.0
@@ -2330,13 +2333,16 @@ fn rasterize_stamps_band(
                     for bx in 0..rw {
                         let idx = row + bx;
                         let cov = band.coverage[idx];
-                        if cov > 1e-4 && cov < 0.92 {
-                            let gx = x0_rect + bx as i32;
-                            let ph = if h_buf[idx] >= 0.0 {
-                                h_buf[idx]
-                            } else {
-                                sample_paper_height_fast(gx, py, &cfg.paper, cfg.paper_seed)
-                            };
+                        if cov <= 1e-4 {
+                            continue;
+                        }
+                        let gx = x0_rect + bx as i32;
+                        let ph = if h_buf[idx] >= 0.0 {
+                            h_buf[idx]
+                        } else {
+                            sample_paper_height_fast(gx, py, &cfg.paper, cfg.paper_seed)
+                        };
+                        if cov < 0.92 {
                             if trim_halo && cov < 0.14 && ph < 0.56 {
                                 band.coverage[idx] = 0.0;
                                 band.pigment_mass[idx] = 0.0;
@@ -2346,6 +2352,7 @@ fn rasterize_stamps_band(
                             let core_damp = if !ctx.cun_ca_enabled
                                 && ctx.low_paper_bite
                                 && ctx.init_water_load >= 0.30
+                                && edge_soft_c < 0.25
                             {
                                 1.0 - smoothstep(0.32, 0.82, cov)
                             } else {
@@ -2353,27 +2360,31 @@ fn rasterize_stamps_band(
                             };
                             let mod_f = (1.0 + (ph - 0.5) * bite_amp * core_damp).clamp(0.68, 1.24);
                             band.pigment_mass[idx] *= mod_f;
-                        } else if cov >= 0.92 && belly_mottle_amp > 1e-4 {
-                            let gx = x0_rect + bx as i32;
-                            let ph = if h_buf[idx] >= 0.0 {
-                                h_buf[idx]
-                            } else {
-                                sample_paper_height_fast(gx, py, &cfg.paper, cfg.paper_seed)
-                            };
-                            // 多尺度宣纸纤维团簇（~7px 粗团簇 + 细纤维高低起伏）营造生宣碳粒沉降与黑里透白质感
-                            let coarse_n = grid_hash_2d(
-                                gx.div_euclid(7),
-                                py.div_euclid(7),
-                                cfg.paper_seed ^ 0x6B1D_3A95,
-                            );
+                        }
+                        // 生宣笔肚碳粒沉降与纤维斑驳：在 cov > 0.18 的内部区域平滑启用，避免高 edge_soft 下因 cov < 0.92 而丢失颗粒
+                        if cov > 0.18 && belly_mottle_amp > 1e-4 {
+                            let interior_w = smoothstep(0.18, 0.62, cov);
+                            let fx5 = gx as f32 * (1.0 / 5.0);
+                            let fy5 = py as f32 * (1.0 / 5.0);
+                            let ix5 = fx5.floor() as i32;
+                            let iy5 = fy5.floor() as i32;
+                            let tx5 = fx5 - ix5 as f32;
+                            let ty5 = fy5 - iy5 as f32;
+                            let s00 = grid_hash_2d(ix5, iy5, cfg.paper_seed ^ 0x6B1D_3A95);
+                            let s10 = grid_hash_2d(ix5 + 1, iy5, cfg.paper_seed ^ 0x6B1D_3A95);
+                            let s01 = grid_hash_2d(ix5, iy5 + 1, cfg.paper_seed ^ 0x6B1D_3A95);
+                            let s11 = grid_hash_2d(ix5 + 1, iy5 + 1, cfg.paper_seed ^ 0x6B1D_3A95);
+                            let coarse_n = (s00 + (s10 - s00) * tx5) * (1.0 - ty5)
+                                + (s01 + (s11 - s01) * tx5) * ty5;
                             let mid_n = grid_hash_2d(
-                                gx.div_euclid(3),
-                                py.div_euclid(3),
+                                gx.div_euclid(2),
+                                py.div_euclid(2),
                                 cfg.paper_seed ^ 0x9E37_4C11,
                             );
                             let mottle =
-                                (0.5 - ph) * 0.52 + (mid_n - 0.5) * 0.28 + (coarse_n - 0.5) * 0.20;
-                            let mod_f = (1.0 + mottle * belly_mottle_amp * 1.65).clamp(0.76, 1.18);
+                                (0.5 - ph) * 0.54 + (mid_n - 0.5) * 0.26 + (coarse_n - 0.5) * 0.20;
+                            let mod_f = (1.0 + mottle * belly_mottle_amp * 1.75 * interior_w)
+                                .clamp(0.72, 1.22);
                             band.pigment_mass[idx] *= mod_f;
                         }
                     }
