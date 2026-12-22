@@ -2150,15 +2150,17 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
         }
 
         let mut solved: Vec<(&str, Vec<PlannedStroke>, StyleEnergyBreakdown, f32, usize)> =
-            Vec::with_capacity(num_cand);
-        for &(init_name, mut params) in init_presets.iter().take(num_cand) {
+            Vec::with_capacity(init_presets.len());
+        // 所有预设都参与竞争，再按能量截取 num_candidates；避免 num_candidates<6 时
+        // 后几个预设永远不会被求值。
+        for &(init_name, mut params) in init_presets.iter() {
             // 为每个候选预设锚定差异化的目标中宫与高宽比偏置，防止坐标下降把所有候选拉回同一姿态极小点
             let (preset_zg_mul, preset_ar_mul) = match init_name {
                 "tight_zhonggong" => (0.86f32, 1.14f32),
                 "expansive_open" => (1.14f32, 0.88f32),
                 "slender_sharp" => (0.90f32, 1.18f32),
-                "bold_arch" => (1.08f32, 0.92f32),
-                "dynamic_slant" => (0.94f32, 1.06f32),
+                "bold_monumental" => (1.08f32, 0.92f32),
+                "flowing_arch" => (0.96f32, 1.04f32),
                 _ => (1.0f32, 1.0f32),
             };
             let cand_target_zg = (target_zg * preset_zg_mul).clamp(0.32, 0.92);
@@ -2239,7 +2241,7 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
         solved.sort_by(|a, b| a.2.total.total_cmp(&b.2.total));
 
         for (rank, (init_name, strokes, energy, init_total, eval_steps)) in
-            solved.into_iter().enumerate()
+            solved.into_iter().take(num_cand).enumerate()
         {
             let cand_seed = req
                 .seed
@@ -3073,5 +3075,75 @@ mod tests {
         let w_plain = out_plain.plate_ir.glyphs[0].strokes[0].width_profile.mean_width_em;
         let w_prior = out_m.plate_ir.glyphs[0].strokes[0].width_profile.mean_width_em;
         assert!((w_plain - w_prior).abs() > 1e-4, "prior must affect stroke geometry: {w_plain} vs {w_prior}");
+    }
+
+    #[test]
+    fn morphology_extended_proxy_set_matches_tolerance_variance_and_transfer() {
+        use crate::callig_fit_morph::{
+            apply_morphology_transfer, extract_morphology, morphology_energy, MorphologyPrior,
+        };
+        let items = serde_json::json!([
+            {"kind": "heng", "component_slot": 0,
+             "centerline_em": [[100, 100], [200, 110], [500, 100], [800, 105]],
+             "widths_em": [12, 18, 15, 12]},
+            {"kind": "shu", "component_slot": 0,
+             "centerline_em": [[500, 100], [505, 300], [500, 500], [495, 800]],
+             "widths_em": [12, 20, 18, 12]},
+            {"kind": "na", "component_slot": 1,
+             "centerline_em": [[500, 460], [650, 620], [780, 760], [880, 900]],
+             "widths_em": [14, 24, 20, 10]}
+        ]);
+        let strokes = build_planned_strokes_from_items(items.as_array().unwrap(), 128.0, 0);
+        let feats = extract_morphology(&strokes, 128.0);
+        for k in [
+            "transition_pair_count", "main_stroke_position", "main_stroke_y_norm",
+            "entry_angle_abs_mean_deg", "exit_angle_abs_mean_deg",
+            "curvature_deg_per_1000", "connected_pair_count", "ligature_length_mean",
+            "ligature_turn_angle_mean_deg", "turn_max_angle_mean_deg", "turn_mean_angle_deg",
+            "component_count", "component_area_entropy", "max_component_area_ratio",
+            "centroid_offset_x", "centroid_offset_y",
+        ] {
+            assert!(feats.contains_key(k), "missing extended morphology metric: {k}");
+        }
+
+        let cur_entry = feats["entry_tip_ratio_mean"];
+        let target = cur_entry + 0.25;
+        let mk = |var: f64| {
+            MorphologyPrior::from_json(&serde_json::json!({"metrics": {
+                "entry_tip_ratio_mean": {"mean": target, "var": var, "tolerance": 0.20, "weight": 0.9}
+            }})).unwrap()
+        };
+        let e_narrow = morphology_energy(&mk(0.0001), &strokes, 128.0);
+        let e_wide = morphology_energy(&mk(0.40), &strokes, 128.0);
+        assert!(e_wide < e_narrow, "wider variance must widen effective tolerance: {e_wide} vs {e_narrow}");
+
+        let move_prior = MorphologyPrior::from_json(&serde_json::json!({"metrics": {
+            "pressure_peak_index_mean": {"mean": 0.92, "var": 0.001, "tolerance": 0.15, "weight": 0.7},
+            "pressure_rise_ratio_mean": {"mean": 1.35, "var": 0.001, "tolerance": 0.20, "weight": 0.5},
+            "max_stroke_ratio": {"mean": 0.80, "var": 0.001, "tolerance": 0.06, "weight": 0.6}
+        }})).unwrap();
+        let mut moved = strokes.clone();
+        apply_morphology_transfer(&mut moved, &move_prior, 128.0, 1.0);
+        let after = extract_morphology(&moved, 128.0);
+        assert!(after["pressure_peak_index_mean"] > feats["pressure_peak_index_mean"]);
+        assert!(after["max_stroke_ratio"] > feats["max_stroke_ratio"]);
+    }
+
+    #[test]
+    fn style_fit_all_six_presets_compete_and_anchor_names_match() {
+        let req: StyleFitRequest = serde_json::from_value(serde_json::json!({
+            "text": "永", "script": "kaishu", "num_candidates": 6,
+            "work_size_px": 64, "seed": 7, "style_strength": 1.0
+        })).unwrap();
+        let out = style_fit(&req);
+        assert_eq!(out.plate_ir.glyphs.len(), 6);
+        let mut names: Vec<&str> = out.plate_ir.glyphs.iter()
+            .map(|g| g.style_candidate.as_ref().unwrap().initializer.as_str())
+            .collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 6);
+        assert!(names.contains(&"bold_monumental"));
+        assert!(names.contains(&"flowing_arch"));
     }
 }

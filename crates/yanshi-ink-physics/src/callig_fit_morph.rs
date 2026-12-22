@@ -17,8 +17,18 @@ use crate::hanzi_skeleton::PlannedStroke;
 #[derive(Clone, Copy, Debug)]
 pub struct MorphTarget {
     pub mean: f32,
+    pub var: f32,
     pub tolerance: f32,
     pub weight: f32,
+}
+
+impl MorphTarget {
+    /// Distribution-aware effective tolerance (matches mogu `effective_tolerance`).
+    pub fn effective_tolerance(&self) -> f32 {
+        let base = self.tolerance.max(1e-6);
+        let widen = 0.5 * self.var.max(0.0).sqrt();
+        (base + widen).min(base * 2.5).max(1e-6)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -49,7 +59,13 @@ impl MorphologyPrior {
                 .map(|x| x as f32)
                 .filter(|x| x.is_finite() && *x > 0.0)
                 .unwrap_or(1.0);
-            targets.insert(k.clone(), MorphTarget { mean, tolerance, weight });
+            let var = val
+                .get("var")
+                .and_then(|x| x.as_f64())
+                .map(|x| x as f32)
+                .filter(|x| x.is_finite() && *x >= 0.0)
+                .unwrap_or(0.0);
+            targets.insert(k.clone(), MorphTarget { mean, var, tolerance, weight });
         }
         if targets.is_empty() { None } else { Some(Self { targets }) }
     }
@@ -113,15 +129,42 @@ fn kind_class(kind: &str) -> Option<&'static str> {
     }
 }
 
+fn signed_ang_diff_deg(a: f32, b: f32) -> f32 {
+    (a - b + 180.0).rem_euclid(360.0) - 180.0
+}
+
+fn turn_angles_deg(pts: &[[f32; 2]]) -> Vec<f32> {
+    let mut out = Vec::new();
+    for w in pts.windows(3) {
+        let ax = w[1][0] - w[0][0];
+        let ay = w[1][1] - w[0][1];
+        let bx = w[2][0] - w[1][0];
+        let by = w[2][1] - w[1][1];
+        let la = ax.hypot(ay);
+        let lb = bx.hypot(by);
+        if la <= 1e-9 || lb <= 1e-9 {
+            continue;
+        }
+        let cos_t = ((ax * bx + ay * by) / (la * lb)).clamp(-1.0, 1.0);
+        out.push(cos_t.acos().to_degrees());
+    }
+    out
+}
+
 /// Geometric morphology proxies computed from planned stroke centerlines + per-point widths.
-/// Kept aligned with `mogu.compose.morphology_prior.extract_prototype_morphology`.
+/// Kept aligned with `mogu.compose.morphology_prior.extract_prototype_morphology` and
+/// Stage 2B (3-node connection graph, 40/1000 threshold, chord-relative entry/exit angles,
+/// polyline curvature, main-stroke location, component slot distribution, centroid offset).
 pub fn extract_morphology(strokes: &[PlannedStroke], work_size: f32) -> HashMap<&'static str, f32> {
     let mut out: HashMap<&'static str, f32> = HashMap::new();
     if strokes.is_empty() {
         return out;
     }
     let ws_scale = work_size.max(1.0);
+    let norm_span = ws_scale * 0.84;
+    let norm_unit = norm_span / 1000.0;
     let mut class_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut class_seq: Vec<&'static str> = Vec::new();
     let mut chords: Vec<f32> = Vec::new();
     let mut entry_ratios: Vec<f32> = Vec::new();
     let mut exit_ratios: Vec<f32> = Vec::new();
@@ -132,7 +175,13 @@ pub fn extract_morphology(strokes: &[PlannedStroke], work_size: f32) -> HashMap<
     let mut rises: Vec<f32> = Vec::new();
     let mut asyms: Vec<f32> = Vec::new();
     let mut angles: Vec<f32> = Vec::new();
-    let mut endpoints: Vec<([f32; 2], [f32; 2])> = Vec::new();
+    let mut entry_angles: Vec<f32> = Vec::new();
+    let mut exit_angles: Vec<f32> = Vec::new();
+    let mut curvatures: Vec<f32> = Vec::new();
+    let mut nodes: Vec<([f32; 2], [f32; 2], [f32; 2])> = Vec::new();
+    let mut stroke_ys: Vec<f32> = Vec::new();
+    let mut main_len = -1.0f32;
+    let mut main_idx = 0usize;
 
     // Per-slot bbox accumulation for component-area distribution.
     let mut slot_bbox: BTreeMap<u8, [f32; 4]> = BTreeMap::new();
@@ -151,6 +200,9 @@ pub fn extract_morphology(strokes: &[PlannedStroke], work_size: f32) -> HashMap<
             *class_counts.entry(cls).or_insert(0) += 1;
         }
         let pts: Vec<[f32; 2]> = st.points.iter().map(|p| [p.x, p.y]).collect();
+        if pts.len() < 2 {
+            continue;
+        }
         for p in &pts {
             all_x0 = all_x0.min(p[0]);
             all_y0 = all_y0.min(p[1]);
@@ -159,29 +211,60 @@ pub fn extract_morphology(strokes: &[PlannedStroke], work_size: f32) -> HashMap<
             all_cx += p[0];
             all_cy += p[1];
             all_n += 1;
-            if st.component_slot != 255 {
-                let e = slot_bbox
-                    .entry(st.component_slot)
-                    .or_insert([ws_scale, ws_scale, 0.0, 0.0]);
-                e[0] = e[0].min(p[0]);
-                e[1] = e[1].min(p[1]);
-                e[2] = e[2].max(p[0]);
-                e[3] = e[3].max(p[1]);
-                *slot_pts.entry(st.component_slot).or_insert(0) += 1;
-            }
+            let slot = if st.component_slot == 255 { 0 } else { st.component_slot };
+            let e = slot_bbox
+                .entry(slot)
+                .or_insert([ws_scale, ws_scale, 0.0, 0.0]);
+            e[0] = e[0].min(p[0]);
+            e[1] = e[1].min(p[1]);
+            e[2] = e[2].max(p[0]);
+            e[3] = e[3].max(p[1]);
+            *slot_pts.entry(slot).or_insert(0) += 1;
         }
-        if pts.len() < 2 {
-            continue;
+        if let Some(cls) = kind_class(kstr) {
+            class_seq.push(cls);
         }
         let dx = pts[pts.len() - 1][0] - pts[0][0];
         let dy = pts[pts.len() - 1][1] - pts[0][1];
-        let c = dx.hypot(dy) / ws_scale;
-        if c <= 1e-9 {
+        let c_raw = dx.hypot(dy);
+        if c_raw <= 1e-9 {
             continue;
         }
+        let c = c_raw / ws_scale;
         chords.push(c);
-        angles.push(angle_deg(dx, dy));
-        endpoints.push((pts[0], pts[pts.len() - 1]));
+        if c > main_len {
+            main_len = c;
+            main_idx = chords.len() - 1;
+        }
+        let ang = angle_deg(dx, dy);
+        angles.push(ang);
+        let mid = [(pts[0][0] + pts[pts.len() - 1][0]) * 0.5, (pts[0][1] + pts[pts.len() - 1][1]) * 0.5];
+        stroke_ys.push(mid[1] / ws_scale);
+        nodes.push((pts[0], mid, pts[pts.len() - 1]));
+
+        let chord_ang = dy.atan2(dx).to_degrees();
+        if pts.len() >= 3 {
+            let e_ang = (pts[1][1] - pts[0][1]).atan2(pts[1][0] - pts[0][0]).to_degrees();
+            let x_ang = (pts[pts.len() - 1][1] - pts[pts.len() - 2][1])
+                .atan2(pts[pts.len() - 1][0] - pts[pts.len() - 2][0])
+                .to_degrees();
+            entry_angles.push(signed_ang_diff_deg(e_ang, chord_ang).abs());
+            exit_angles.push(signed_ang_diff_deg(x_ang, chord_ang).abs());
+        } else {
+            entry_angles.push(0.0);
+            exit_angles.push(0.0);
+        }
+        let turns = turn_angles_deg(&pts);
+        let mut poly_len = 0.0f32;
+        for w in pts.windows(2) {
+            poly_len += (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+        }
+        let curv = if poly_len > 1e-9 {
+            turns.iter().sum::<f32>() / poly_len * norm_span
+        } else {
+            0.0
+        };
+        curvatures.push(curv);
 
         let fallback = st.brush_size_px.max(1e-4);
         let ws: Vec<f32> = st.points.iter().map(|p| point_width(p, fallback)).collect();
@@ -255,6 +338,10 @@ pub fn extract_morphology(strokes: &[PlannedStroke], work_size: f32) -> HashMap<
             0.0
         };
         out.insert("stroke_class_entropy", ent);
+        out.insert(
+            "transition_pair_count",
+            class_seq.len().saturating_sub(1) as f32,
+        );
         let mean_c = chords.iter().sum::<f32>() / total as f32;
         let var_c = chords.iter().map(|x| (x - mean_c).powi(2)).sum::<f32>() / total as f32;
         out.insert(
@@ -266,6 +353,29 @@ pub fn extract_morphology(strokes: &[PlannedStroke], work_size: f32) -> HashMap<
         out.insert(
             "max_stroke_ratio",
             if sum_c > 1e-9 { max_c / sum_c } else { 0.0 },
+        );
+        out.insert(
+            "main_stroke_position",
+            main_idx as f32 / total.saturating_sub(1).max(1) as f32,
+        );
+        if main_idx < stroke_ys.len() {
+            out.insert("main_stroke_y_norm", stroke_ys[main_idx]);
+        }
+    }
+    if !entry_angles.is_empty() {
+        out.insert(
+            "entry_angle_abs_mean_deg",
+            entry_angles.iter().sum::<f32>() / entry_angles.len() as f32,
+        );
+        out.insert(
+            "exit_angle_abs_mean_deg",
+            exit_angles.iter().sum::<f32>() / exit_angles.len() as f32,
+        );
+    }
+    if !curvatures.is_empty() {
+        out.insert(
+            "curvature_deg_per_1000",
+            curvatures.iter().sum::<f32>() / curvatures.len() as f32,
         );
     }
     if !entry_ratios.is_empty() {
@@ -284,25 +394,30 @@ pub fn extract_morphology(strokes: &[PlannedStroke], work_size: f32) -> HashMap<
         out.insert("pressure_asymmetry_mean", asyms.iter().sum::<f32>() / asyms.len() as f32);
     }
 
-    // Connected stroke-pair graph + junction-derived square / round turn ratio.
-    let thresh = ws_scale * 0.04;
-    let n = endpoints.len();
+    // Connected stroke-pair graph (entry/mid/exit nodes, threshold 40/1000 normalized units)
+    // and junction-derived turns.
+    let thresh = norm_unit * 40.0;
+    let n = nodes.len();
     let mut degrees = vec![0usize; n];
-    let mut turns: Vec<f32> = Vec::new();
+    let mut edge_dists: Vec<f32> = Vec::new();
+    let mut edge_turns_all: Vec<f32> = Vec::new();
+    let mut turns_ge20: Vec<f32> = Vec::new();
     for i in 0..n {
         for j in (i + 1)..n {
             let mut d = f32::MAX;
-            for a in [endpoints[i].0, endpoints[i].1] {
-                for b in [endpoints[j].0, endpoints[j].1] {
+            for a in [nodes[i].0, nodes[i].1, nodes[i].2] {
+                for b in [nodes[j].0, nodes[j].1, nodes[j].2] {
                     d = d.min((a[0] - b[0]).hypot(a[1] - b[1]));
                 }
             }
             if d <= thresh {
                 degrees[i] += 1;
                 degrees[j] += 1;
+                edge_dists.push(d / norm_unit.max(1e-6));
                 let t = abs_ang_diff_180(angles[i], angles[j]);
+                edge_turns_all.push(t);
                 if t >= 20.0 {
-                    turns.push(t);
+                    turns_ge20.push(t);
                 }
             }
         }
@@ -313,16 +428,30 @@ pub fn extract_morphology(strokes: &[PlannedStroke], work_size: f32) -> HashMap<
             "isolated_stroke_ratio",
             degrees.iter().filter(|d| **d == 0).count() as f32 / n as f32,
         );
+        out.insert("connected_pair_count", edge_dists.len() as f32);
+        out.insert("component_count", slot_bbox.len().max(1) as f32);
     }
-    if !turns.is_empty() {
+    if !edge_dists.is_empty() {
+        out.insert("ligature_length_mean", edge_dists.iter().sum::<f32>() / edge_dists.len() as f32);
+        out.insert(
+            "ligature_turn_angle_mean_deg",
+            edge_turns_all.iter().sum::<f32>() / edge_turns_all.len().max(1) as f32,
+        );
+    }
+    if !turns_ge20.is_empty() {
         out.insert(
             "square_turn_ratio",
-            turns.iter().filter(|t| **t >= 45.0).count() as f32 / turns.len() as f32,
+            turns_ge20.iter().filter(|t| **t >= 45.0).count() as f32 / turns_ge20.len() as f32,
         );
         out.insert(
             "round_turn_ratio",
-            turns.iter().filter(|t| **t < 45.0).count() as f32 / turns.len() as f32,
+            turns_ge20.iter().filter(|t| **t < 45.0).count() as f32 / turns_ge20.len() as f32,
         );
+        out.insert(
+            "turn_max_angle_mean_deg",
+            turns_ge20.iter().cloned().fold(0.0f32, f32::max),
+        );
+        out.insert("turn_mean_angle_deg", turns_ge20.iter().sum::<f32>() / turns_ge20.len() as f32);
     }
 
     // Component slot area distribution + global centroid offset.
@@ -370,7 +499,7 @@ pub fn morphology_energy(prior: &MorphologyPrior, cand: &[PlannedStroke], work_s
     let mut den = 0.0f32;
     for (k, t) in &prior.targets {
         if let Some(v) = feats.get(k.as_str()) {
-            let err = ((v - t.mean).abs() / t.tolerance.max(1e-6)).clamp(0.0, 1.0);
+            let err = ((v - t.mean).abs() / t.effective_tolerance()).clamp(0.0, 1.0);
             num += t.weight * err;
             den += t.weight;
         }
@@ -415,6 +544,16 @@ pub fn apply_morphology_transfer(
     let pointed_bias = target_p2
         .map(|t| ((t - feats.get("pointed_tip_ratio").copied().unwrap_or(0.0)) * 0.25).clamp(-0.18, 0.18))
         .unwrap_or(0.0);
+    // Pressure-rhythm transfer: shift the width peak toward the target peak index and
+    // scale the second/first-half pressure balance toward the target rise ratio.
+    let cur_peak = feats.get("pressure_peak_index_mean").copied().unwrap_or(0.5);
+    let peak_delta = get_t("pressure_peak_index_mean")
+        .map(|t| (t - cur_peak).clamp(-0.45, 0.45))
+        .unwrap_or(0.0);
+    let cur_rise = feats.get("pressure_rise_ratio_mean").copied().unwrap_or(1.0).max(0.2);
+    let rise_ratio = get_t("pressure_rise_ratio_mean")
+        .map(|t| (t / cur_rise).clamp(0.72, 1.38))
+        .unwrap_or(1.0);
     let max_w = (work_size * 0.35).max(1.0);
     for st in strokes.iter_mut() {
         let n = st.points.len();
@@ -431,6 +570,8 @@ pub fn apply_morphology_transfer(
                 + (entry_mul - 1.0) * strength * start_w
                 + (exit_mul - 1.0) * strength * end_w;
             factor *= 1.0 + asym_delta * strength * (u - 0.5) * 0.6;
+            factor *= 1.0 + peak_delta * strength * (u - 0.5) * 0.55;
+            factor *= 1.0 + (rise_ratio - 1.0) * strength * (u - 0.5) * 0.50;
             if u > 0.78 {
                 factor *= 1.0 - pointed_bias * strength * ((u - 0.78) / 0.22);
             }
@@ -445,6 +586,44 @@ pub fn apply_morphology_transfer(
         if n > 0 {
             let mean_w = scaled_sum / n as f32;
             st.brush_size_px = (mean_w * 0.5).clamp(0.4, max_w);
+        }
+    }
+
+    // Relative stroke-length transfer: gently extend/shrink the dominant stroke so the
+    // target max_stroke_ratio (主笔占比) is approached without breaking structure.
+    if let Some(target_max) = get_t("max_stroke_ratio") {
+        let after = extract_morphology(strokes, work_size);
+        let cur_max = after.get("max_stroke_ratio").copied().unwrap_or(target_max);
+        let delta = (target_max - cur_max).clamp(-0.12, 0.12);
+        if delta.abs() > 1e-3 {
+            let mut longest: Option<usize> = None;
+            let mut longest_len = -1.0f32;
+            for (si, st) in strokes.iter().enumerate() {
+                if st.points.len() < 2 {
+                    continue;
+                }
+                let a = &st.points[0];
+                let b = &st.points[st.points.len() - 1];
+                let l = (b.x - a.x).hypot(b.y - a.y);
+                if l > longest_len {
+                    longest_len = l;
+                    longest = Some(si);
+                }
+            }
+            if let Some(si) = longest {
+                let factor = 1.0 + (delta * 1.6 * strength).clamp(-0.16, 0.16);
+                let st = &mut strokes[si];
+                let n = st.points.len();
+                let (cx, cy) = {
+                    let a = &st.points[0];
+                    let b = &st.points[n - 1];
+                    ((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
+                };
+                for p in st.points.iter_mut() {
+                    p.x = (cx + (p.x - cx) * factor).clamp(0.0, work_size - 1.0);
+                    p.y = (cy + (p.y - cy) * factor).clamp(0.0, work_size - 1.0);
+                }
+            }
         }
     }
 }
