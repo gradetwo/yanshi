@@ -306,7 +306,10 @@ pub use harvest::{
 };
 pub use loss::{compute_ink_image_stats, compute_internal_white_ratio, evaluate_fit_loss};
 pub(crate) use loss::{render_strokes_to_ink_map, render_strokes_to_ink_map_ex};
-pub use preprocess::{crop_and_resample_ink_aspect_preserving, preprocess_calligraphy_plate};
+pub use preprocess::{
+    crop_and_resample_ink_aspect_preserving, preprocess_calligraphy_plate,
+    preprocess_calligraphy_plate_for_layout,
+};
 pub use segment::segment_plate_characters;
 
 use loss::*;
@@ -338,7 +341,7 @@ pub fn fit_calligraphy_plate_with_manifest(
 ) -> FitPlateResult {
     let t0 = std::time::Instant::now();
     let work_size = cfg.work_size_px.clamp(64, 512);
-    let plate = preprocess_calligraphy_plate(rgba, width, height);
+    let plate = preprocess_calligraphy_plate_for_layout(rgba, width, height, &cfg.layout_mode);
 
     if work_size >= 256 && cfg.enable_multires_pyramid {
         let coarse_cfg = FitCalligraphyConfig {

@@ -53,6 +53,25 @@ pub(super) fn compute_local_background_luma(
 
 /// 阶段 1：纸底色估计 + 2D 积分图局部光照/纸折归一化 + 朱砂印章剔除 + 连续墨韵吸光度图提取。
 pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> PreprocessedPlate {
+    preprocess_calligraphy_plate_impl(rgba, width, height, false)
+}
+
+/// 按排版模式预处理：单字紧框裁切本身没有画景干扰，跳过触边画景剥离，避免把贴边的真实笔画误删。
+pub fn preprocess_calligraphy_plate_for_layout(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    layout_mode: &str,
+) -> PreprocessedPlate {
+    preprocess_calligraphy_plate_impl(rgba, width, height, layout_mode == "single_char")
+}
+
+fn preprocess_calligraphy_plate_impl(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    single_char_mode: bool,
+) -> PreprocessedPlate {
     let w = width as usize;
     let h = height as usize;
     let n = w * h;
@@ -70,15 +89,41 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
 
     // 抽样估计背景与前景亮度分布，自动区分「白底黑字墨迹本」与「黑底白字碑刻拓本」
     let stride = (n / 8192).max(1);
-    let mut rs = Vec::with_capacity(n / stride + 1);
-    let mut gs = Vec::with_capacity(n / stride + 1);
-    let mut bs = Vec::with_capacity(n / stride + 1);
-    let mut lumas_sample = Vec::with_capacity(n / stride + 1);
+    let mut samples = Vec::with_capacity(n / stride + 1);
     for i in (0..n).step_by(stride) {
         let o = i * 4;
-        let (r, g, b) = (rgba[o], rgba[o + 1], rgba[o + 2]);
-        let is_red = r > g.saturating_add(32) && r > b.saturating_add(45) && r > 90;
-        if !is_red {
+        samples.push([rgba[o], rgba[o + 1], rgba[o + 2]]);
+    }
+    // 以全图抽样中位色估计纸色红度，朱印必须显著红于纸底，避免暖褐古纸被整片当成印章剔除
+    let mut cr: Vec<u8> = samples.iter().map(|s| s[0]).collect();
+    let mut cg: Vec<u8> = samples.iter().map(|s| s[1]).collect();
+    let mut cb: Vec<u8> = samples.iter().map(|s| s[2]).collect();
+    cr.sort_unstable();
+    cg.sort_unstable();
+    cb.sort_unstable();
+    let sample_median = |v: &[u8], fb: u8| -> u8 {
+        if v.is_empty() {
+            fb
+        } else {
+            v[(v.len() / 2).min(v.len() - 1)]
+        }
+    };
+    let mr = sample_median(&cr, 200) as f32;
+    let mg = sample_median(&cg, 180) as f32;
+    let mb = sample_median(&cb, 150) as f32;
+    let paper_red_ratio = (mr - mg.max(mb)) / (mr + 1.0);
+    let seal_red_threshold = (paper_red_ratio + 0.12).max(0.38);
+    let is_seal_red = |r: u8, g: u8, b: u8| -> bool {
+        let rf = f32::from(r);
+        let ratio = (rf - f32::from(g.max(b))) / (rf + 1.0);
+        r > 90 && r > g.saturating_add(26) && r > b.saturating_add(38) && ratio > seal_red_threshold
+    };
+    let mut rs = Vec::with_capacity(samples.len());
+    let mut gs = Vec::with_capacity(samples.len());
+    let mut bs = Vec::with_capacity(samples.len());
+    let mut lumas_sample = Vec::with_capacity(samples.len());
+    for &[r, g, b] in &samples {
+        if !is_seal_red(r, g, b) {
             rs.push(r);
             gs.push(g);
             bs.push(b);
@@ -140,10 +185,7 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
     for i in 0..n {
         let o = i * 4;
         let (r, g, b, a) = (rgba[o], rgba[o + 1], rgba[o + 2], rgba[o + 3]);
-        let is_red_seal = r > g.saturating_add(20)
-            && r > b.saturating_add(26)
-            && r > 88
-            && (r as f32 - g.max(b) as f32) / (r as f32 + 1.0) > 0.16;
+        let is_red_seal = is_seal_red(r, g, b);
         if is_red_seal || a < 16 {
             if is_red_seal {
                 seal_pixels_removed += 1;
@@ -384,8 +426,22 @@ pub fn preprocess_calligraphy_plate(rgba: &[u8], width: u32, height: u32) -> Pre
         }
     }
 
-    // [P1-1 / Gap 4] 边缘画景干扰自动剥离（剔除裁剪框擦边带入的虾钳/马鬃/竹叶/石边等非文字大连通域）
-    strip_edge_painting_intruders(&mut ink_map, &mut clean_rgba, w, h);
+    // [P1-1 / Gap 4] 边缘画景干扰自动剥离（剔除裁剪框擦边带入的虾钳/马鬃/竹叶/石边等非文字大连通域）。
+    // 单字模式仅在「墨迹紧框同时贴住 >=2 条画幅边」时跳过：此时贴边连通域就是字的顶横/底横/长撇；
+    // 若只贴一条边且内部另有字芯，则仍剥离游离入侵残笔（如裁剪带入的邻字顶笔）。
+    let skip_for_tight_single = if single_char_mode {
+        let hit = |v: f32| v > 0.14;
+        let top = (0..w).any(|x| hit(ink_map[x]));
+        let bottom = (0..w).any(|x| hit(ink_map[(h - 1) * w + x]));
+        let left = (0..h).any(|y| hit(ink_map[y * w]));
+        let right = (0..h).any(|y| hit(ink_map[y * w + w - 1]));
+        usize::from(top) + usize::from(bottom) + usize::from(left) + usize::from(right) >= 2
+    } else {
+        false
+    };
+    if !skip_for_tight_single {
+        strip_edge_painting_intruders(&mut ink_map, &mut clean_rgba, w, h);
+    }
 
     // 碑刻拓本去孤立石花噪点（3x3 邻域内有效墨点 < 2 的孤立白点清零）
     if is_rubbing_inverted && w >= 3 && h >= 3 {
@@ -863,30 +919,61 @@ pub fn crop_and_resample_ink_aspect_preserving(
     let mut bot_ink_hit = false;
     let mut left_ink_hit = false;
     let mut right_ink_hit = false;
+    let mut top_hits = 0usize;
+    let mut bot_hits = 0usize;
+    let mut left_hits = 0usize;
+    let mut right_hits = 0usize;
     let rim = 2usize;
     for bx in cx0..cx1 {
+        let mut top_one = false;
+        let mut bot_one = false;
         for d in 0..rim {
             if cy0 + d < cy1 && plate.ink_map[(cy0 + d) * pw + bx] > 0.25 {
-                top_ink_hit = true;
+                top_one = true;
             }
             if cy1 > d && cy1 - 1 - d >= cy0 && plate.ink_map[(cy1 - 1 - d) * pw + bx] > 0.25 {
-                bot_ink_hit = true;
+                bot_one = true;
             }
+        }
+        if top_one {
+            top_ink_hit = true;
+            top_hits += 1;
+        }
+        if bot_one {
+            bot_ink_hit = true;
+            bot_hits += 1;
         }
     }
     for by in cy0..cy1 {
+        let mut left_one = false;
+        let mut right_one = false;
         for d in 0..rim {
             if cx0 + d < cx1 && plate.ink_map[by * pw + (cx0 + d)] > 0.25 {
-                left_ink_hit = true;
+                left_one = true;
             }
             if cx1 > d && cx1 - 1 - d >= cx0 && plate.ink_map[by * pw + (cx1 - 1 - d)] > 0.25 {
-                right_ink_hit = true;
+                right_one = true;
             }
         }
+        if left_one {
+            left_ink_hit = true;
+            left_hits += 1;
+        }
+        if right_one {
+            right_ink_hit = true;
+            right_hits += 1;
+        }
     }
-    // 仅当墨迹紧贴对边（如 --crop-manifest 精准紧框）时自动补足 8% 安全留白，
-    // 避免已带留白的裁切被二次缩小导致邻字边缘侵入块脱离外缘去噪带或低分辨率细笔画失真。
-    let is_tight_crop = (top_ink_hit && bot_ink_hit) || (left_ink_hit && right_ink_hit);
+    // 对边同时触墨，或单边触墨覆盖该边 >=22%（真实贴边横/竖主笔）时补足 8% 安全留白；
+    // 避免把仅贴边的一小块游离邻字残笔误当成整字紧框而缩小主字。
+    let span_x = (cx1.saturating_sub(cx0)).max(1) as f32;
+    let span_y = (cy1.saturating_sub(cy0)).max(1) as f32;
+    let strong_single_edge = (top_hits as f32 / span_x) >= 0.22
+        || (bot_hits as f32 / span_x) >= 0.22
+        || (left_hits as f32 / span_y) >= 0.22
+        || (right_hits as f32 / span_y) >= 0.22;
+    let is_tight_crop =
+        (top_ink_hit && bot_ink_hit) || (left_ink_hit && right_ink_hit) || strong_single_edge;
     let affine = if is_tight_crop {
         SourceToWorkAffine::from_crop_with_margin(crop, work_size.max(1), 0.08)
     } else {

@@ -2337,12 +2337,37 @@ pub fn validate_plate_ir(ir: &PlateIr) -> Result<(), Vec<String>> {
     if !ir.plate_stats.mean_final_loss.is_finite() || !ir.plate_stats.mean_final_iou.is_finite() {
         errs.push("plate_stats contains non-finite values".into());
     }
+    if ir.glyphs.is_empty() {
+        errs.push("glyphs must be non-empty".into());
+    }
     for (gi, g) in ir.glyphs.iter().enumerate() {
         if g.glyph_id.is_empty() || g.ch.is_empty() {
             errs.push(format!("glyph[{gi}]: empty glyph_id or char"));
         }
         if g.geometry.em_size == 0 {
             errs.push(format!("glyph[{gi}]: em_size must be > 0"));
+        }
+        if g.source_crop.w == 0 || g.source_crop.h == 0 {
+            errs.push(format!(
+                "glyph[{gi}]: source_crop must have non-zero width/height"
+            ));
+        }
+        // 质量退化门禁：明显错切/空墨图不能仅凭 JSON 结构合法就通过 validate。
+        // 无目标图的 style-fit（target_free_prior）不做 soft_iou 门槛。
+        let is_target_free = g.quality.evaluation_kind.as_deref() == Some("target_free_prior");
+        if !is_target_free {
+            let m = &g.quality.metrics;
+            if !m.soft_iou.is_finite() || !m.total_loss.is_finite() {
+                errs.push(format!("glyph[{gi}]: non-finite soft_iou/total_loss"));
+            } else if m.soft_iou < 0.05 {
+                errs.push(format!(
+                    "glyph[{gi}] ({}): degenerate fit soft_iou={:.4} < 0.05 (likely crop/segmentation failure)",
+                    g.ch, m.soft_iou
+                ));
+            }
+            if m.actual_strokes == 0 {
+                errs.push(format!("glyph[{gi}] ({}): actual_strokes is 0", g.ch));
+            }
         }
         let aff = &g.geometry.source_to_em;
         if !aff.scale_x.is_finite()
@@ -2410,6 +2435,16 @@ pub fn validate_plate_ir(ir: &PlateIr) -> Result<(), Vec<String>> {
                 }
             }
         }
+    }
+    let has_observed_glyph = ir
+        .glyphs
+        .iter()
+        .any(|g| g.quality.evaluation_kind.as_deref() != Some("target_free_prior"));
+    if has_observed_glyph && ir.plate_stats.mean_final_iou < 0.10 {
+        errs.push(format!(
+            "plate_stats.mean_final_iou={:.4} < 0.10: plate fit is degenerate",
+            ir.plate_stats.mean_final_iou
+        ));
     }
     if errs.is_empty() {
         Ok(())

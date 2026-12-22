@@ -64,6 +64,126 @@ pub(super) fn merge_spans_to_target(
     spans
 }
 
+/// 估算某个候选列带内的自然纵向字数，用于在石花/纸纹噪声导致列投影无零值时挑选真实列分割。
+fn column_natural_rows(
+    ink_map: &[f32],
+    w: usize,
+    h: usize,
+    gy0: usize,
+    gy1: usize,
+    cx0: usize,
+    cx1: usize,
+) -> (usize, bool) {
+    if cx0 >= cx1 || gy0 >= gy1 {
+        return (0, false);
+    }
+    let mut y_proj = vec![0.0f32; h];
+    for y in gy0..gy1 {
+        let row = y * w;
+        let mut sum = 0.0f32;
+        for x in cx0..cx1 {
+            let v = ink_map[row + x];
+            if v > 0.10 {
+                sum += v;
+            }
+        }
+        y_proj[y] = sum;
+    }
+    let max_y_proj = y_proj.iter().copied().fold(0.0f32, f32::max);
+    let y_thresh = (max_y_proj * 0.07).max(0.8);
+    let raw_rows = find_1d_spans(&y_proj, y_thresh, 4);
+    let rows = merge_close_spans(&raw_rows, ((cx1 - cx0) / 8).max(2));
+    let col_w = (cx1 - cx0).max(4);
+    let has_merged = rows
+        .iter()
+        .any(|&(a, b)| (b.saturating_sub(a) as f32) > col_w as f32 * 1.45);
+    (rows.len(), has_merged)
+}
+
+/// 噪声拓片/深色纸本中列间隙往往没有绝对零墨量，普通固定阈值会把多列粘成一列。
+/// 在投影相对谷底/峰值的多个候选阈值上切列，并用「列内自然字数是否吻合期望总字数」挑选最优切法。
+fn adaptive_column_spans(
+    ink_map: &[f32],
+    w: usize,
+    h: usize,
+    gy0: usize,
+    gy1: usize,
+    expected_chars: usize,
+    raw: &[f32],
+    initial: Vec<(usize, usize)>,
+) -> Vec<(usize, usize)> {
+    if initial.is_empty() || w < 8 || expected_chars <= 1 {
+        return initial;
+    }
+    let mut sorted: Vec<f32> = raw.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let base = sorted[(sorted.len() / 10).min(sorted.len() - 1)];
+    let hi = sorted[(sorted.len() * 95 / 100).min(sorted.len() - 1)];
+    if hi - base < 8.0 {
+        return initial;
+    }
+    // 轻微平滑，避免单像素石花让投影尖刺把字列切碎
+    let mut smooth = vec![0.0f32; w];
+    for x in 0..w {
+        let x0 = x.saturating_sub(2);
+        let x1 = (x + 3).min(w);
+        smooth[x] = raw[x0..x1].iter().sum::<f32>() / (x1 - x0) as f32;
+    }
+    let merge_gap = (w / 45).max(3);
+    let filter_and_score = |mut spans: Vec<(usize, usize)>| -> (usize, Vec<(usize, usize)>) {
+        if spans.is_empty() {
+            return (usize::MAX, spans);
+        }
+        let masses: Vec<f32> = spans
+            .iter()
+            .map(|&(a, b)| raw[a..b].iter().sum::<f32>())
+            .collect();
+        let max_mass = masses.iter().copied().fold(0.0f32, f32::max);
+        let min_mass = (max_mass * 0.035).max(18.0);
+        let mut keep = Vec::with_capacity(spans.len());
+        for (sp, m) in spans.iter().copied().zip(masses) {
+            if sp.1.saturating_sub(sp.0) >= 6 && m >= min_mass {
+                keep.push(sp);
+            }
+        }
+        spans = keep;
+        if spans.is_empty() {
+            return (usize::MAX, spans);
+        }
+        let mut natural_total = 0usize;
+        let mut any_merged = false;
+        for &(a, b) in &spans {
+            let (n, merged) = column_natural_rows(ink_map, w, h, gy0, gy1, a, b);
+            natural_total += n;
+            any_merged |= merged;
+        }
+        let err = natural_total.abs_diff(expected_chars);
+        let cost =
+            err * 100 + usize::from(any_merged) * 30 + if err == 0 && !any_merged { 0 } else { 10 };
+        (cost, spans)
+    };
+
+    let (mut best_cost, mut best_spans) = filter_and_score(initial.clone());
+    for frac in [0.10f32, 0.16, 0.22, 0.28, 0.35, 0.42, 0.50] {
+        let th = base + (hi - base) * frac;
+        let cand_raw = find_1d_spans(&smooth, th, 6);
+        let cand = merge_close_spans(&cand_raw, merge_gap);
+        if cand.is_empty() || cand.len() > expected_chars {
+            continue;
+        }
+        let (cost, spans) = filter_and_score(cand);
+        if cost < best_cost || (cost == best_cost && spans.len() < best_spans.len()) {
+            best_cost = cost;
+            best_spans = spans;
+        }
+    }
+    if best_spans.is_empty() {
+        initial
+    } else {
+        best_spans
+    }
+}
+
 /// 阶段 1b：自动裁切整幅真迹中的每个单字包围盒（支持 `vertical_rtl` / `horizontal_ltr` / `horizontal_rtl` / `single_char`）。
 pub fn segment_plate_characters(
     plate: &PreprocessedPlate,
@@ -360,6 +480,19 @@ pub fn segment_plate_characters(
                 .filter(|&((cx0, cx1), m)| m >= min_mass && cx1.saturating_sub(cx0) >= min_w)
                 .map(|(c, _)| c)
                 .collect();
+        }
+        // 噪声拓片列投影通常没有真正零间隙，若初始投影把多列粘成一列，改用自适应谷底切列
+        if cols.len() <= 1 && expected_chars > 1 {
+            cols = adaptive_column_spans(
+                &plate.ink_map,
+                w,
+                h,
+                gy0,
+                gy1,
+                expected_chars,
+                &x_proj,
+                cols,
+            );
         }
         cols.reverse();
 

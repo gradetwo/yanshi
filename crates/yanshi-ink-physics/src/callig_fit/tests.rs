@@ -2390,3 +2390,148 @@ mod broken_bridge_tests {
         );
     }
 }
+
+mod real_scene_regression_tests {
+    use super::*;
+
+    fn fill_rgb(
+        buf: &mut [u8],
+        w: usize,
+        x0: usize,
+        y0: usize,
+        x1: usize,
+        y1: usize,
+        rgb: [u8; 3],
+    ) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let o = (y * w + x) * 4;
+                buf[o] = rgb[0];
+                buf[o + 1] = rgb[1];
+                buf[o + 2] = rgb[2];
+                buf[o + 3] = 255;
+            }
+        }
+    }
+
+    #[test]
+    fn warm_sepia_paper_is_not_treated_as_cinnabar_seal() {
+        let (w, h) = (180usize, 180usize);
+        let mut rgba = vec![0u8; w * h * 4];
+        fill_rgb(&mut rgba, w, 0, 0, w, h, [205, 165, 105]);
+        // 黑色“十”字墨迹
+        fill_rgb(&mut rgba, w, 80, 35, 100, 145, [22, 20, 18]);
+        fill_rgb(&mut rgba, w, 35, 80, 145, 100, [22, 20, 18]);
+        let plate = preprocess_calligraphy_plate(&rgba, w as u32, h as u32);
+        assert_eq!(
+            plate.seal_pixels_removed, 0,
+            "warm sepia paper must not be stripped as red seal, removed={}",
+            plate.seal_pixels_removed
+        );
+        assert!(
+            !plate.is_rubbing_inverted,
+            "warm paper must stay light-paper polarity"
+        );
+        let ink_px = plate.ink_map.iter().filter(|&&v| v > 0.25).count();
+        assert!(ink_px > 1200, "glyph ink should be preserved, got {ink_px}");
+    }
+
+    #[test]
+    fn single_char_layout_keeps_border_touching_strokes() {
+        let (w, h) = (160usize, 160usize);
+        let mut rgba = vec![0u8; w * h * 4];
+        // 深色拓本底 + 贴顶白横（触边主笔画）+ 内部独立白块
+        fill_rgb(&mut rgba, w, 0, 0, w, h, [40, 40, 40]);
+        fill_rgb(&mut rgba, w, 0, 0, w, 22, [235, 235, 230]);
+        fill_rgb(&mut rgba, w, 60, 65, 100, 105, [235, 235, 230]);
+        let plate_default = preprocess_calligraphy_plate(&rgba, w as u32, h as u32);
+        let plate_single =
+            preprocess_calligraphy_plate_for_layout(&rgba, w as u32, h as u32, "single_char");
+        let top_band_sum =
+            |p: &PreprocessedPlate| -> f32 { (0..22 * w).map(|i| p.ink_map[i]).sum() };
+        let kept_default = top_band_sum(&plate_default);
+        let kept_single = top_band_sum(&plate_single);
+        assert!(
+            kept_default < 20.0,
+            "plate mode should strip detached edge intruder, got {kept_default}"
+        );
+        assert!(
+            kept_single > 400.0,
+            "single-char mode must keep border-touching stroke, got {kept_single}"
+        );
+    }
+
+    #[test]
+    fn single_edge_tight_crop_gets_safety_margin() {
+        let (w, h) = (80usize, 80usize);
+        let mut ink = vec![0.0f32; w * h];
+        // 顶边触墨 + 字芯墨迹
+        for x in 20..60 {
+            ink[x] = 0.9; // y=0 top rim
+        }
+        for y in 25..55 {
+            for x in 25..55 {
+                ink[y * w + x] = 0.9;
+            }
+        }
+        let rgba = vec![255u8; w * h * 4];
+        let plate = PreprocessedPlate {
+            width: w as u32,
+            height: h as u32,
+            paper_rgb: [244, 238, 224],
+            is_rubbing_inverted: false,
+            ink_map: ink,
+            clean_rgba: rgba,
+            seal_pixels_removed: 0,
+        };
+        let crop = CharCropBox {
+            x: 0,
+            y: 0,
+            w: w as u32,
+            h: h as u32,
+            col: 0,
+            row: 0,
+        };
+        let (_t_ink, _t_rgba, affine) = crop_and_resample_ink_aspect_preserving(&plate, crop, 128);
+        assert!(
+            affine.pad_y > 5.0 && affine.pad_x > 5.0,
+            "a single touching edge must trigger 8% margin, pad=({}, {})",
+            affine.pad_x,
+            affine.pad_y
+        );
+    }
+
+    #[test]
+    fn noisy_rubbing_multicolumn_plate_splits_columns_without_blank_gaps() {
+        let (w, h) = (620usize, 620usize);
+        let mut ink = vec![0.12f32; w * h]; // 石花/纸纹底噪高于 0.10，列间隙无真正零值
+        for col_x in [30usize, 230, 430] {
+            for row_y in [40usize, 320] {
+                for y in row_y..row_y + 100 {
+                    for x in col_x..col_x + 100 {
+                        // 做十字形，避免整块填满
+                        if (x - col_x).abs_diff(50) < 12 || (y - row_y).abs_diff(50) < 12 {
+                            ink[y * w + x] = 0.85;
+                        }
+                    }
+                }
+            }
+        }
+        let plate = PreprocessedPlate {
+            width: w as u32,
+            height: h as u32,
+            paper_rgb: [48, 48, 46],
+            is_rubbing_inverted: true,
+            ink_map: ink,
+            clean_rgba: vec![255u8; w * h * 4],
+            seal_pixels_removed: 0,
+        };
+        let boxes = segment_plate_characters(&plate, "vertical_rtl", 6);
+        assert_eq!(boxes.len(), 6, "must split 3 noisy columns into 6 glyphs");
+        let max_w = boxes.iter().map(|b| b.w).max().unwrap_or(0);
+        assert!(
+            max_w < (w as u32) * 45 / 100,
+            "columns were merged into full-width crops, max_w={max_w}"
+        );
+    }
+}
