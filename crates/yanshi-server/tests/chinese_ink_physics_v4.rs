@@ -798,6 +798,69 @@ fn regression_engine_e1_to_e4_large_brush_density_wet_width_split_and_grain() {
             "E1 failed: size=90 jiao ink_multiply center RGB=[{r_avg:.1}, {g_avg:.1}, {b_avg:.1}] exceeds [42,40,38]"
         );
     }
+    // E1b: exact user repro WITHOUT bristle_physics: true on xuan_raw_fiber (ink_tone="jiao", ink_floor_luma=0.0, color="#0C0C0C", dry & wet)
+    for (tag, wet_val) in [
+        ("dry", json!(false)),
+        ("wet", json!({"enabled": true, "water": 0.45})),
+    ] {
+        let lid = format!("e1b_jiao90_{tag}");
+        let (mut ws, doc_id) = setup_doc(320, 320);
+        let cl = call_tool(
+            &mut ws,
+            &doc_id,
+            "create_layer",
+            &json!({
+                "layer_id": lid, "name": lid, "paper_substrate": "xuan_raw_fiber", "patina_strength": 0.0
+            }),
+        );
+        assert_eq!(cl["ok"], true, "E1b create_layer failed: {cl}");
+        let res = call_tool(
+            &mut ws,
+            &doc_id,
+            "brush_stroke",
+            &json!({
+                "layer_id": lid,
+                "brush": "maobi-jianhao",
+                "size": 90.0,
+                "color": "#0C0C0C",
+                "opacity": 0.98,
+                "paper_bite": 0.02,
+                "dry_brush": 0.0,
+                "ink_tone": "jiao",
+                "blend_mode": "ink_multiply",
+                "ink_floor_luma": 0.0,
+                "wet_ink": wet_val,
+                "wait_for_render": true,
+                "points": [
+                    {"x": 60.0, "y": 160.0, "pressure": 0.85},
+                    {"x": 160.0, "y": 160.0, "pressure": 0.85},
+                    {"x": 260.0, "y": 160.0, "pressure": 0.85}
+                ]
+            }),
+        );
+        assert_eq!(res["ok"], true, "E1b({tag}) brush_stroke failed: {res}");
+        assert!(
+            res.get("v4_physics").is_some(),
+            "E1b({tag}) must auto-route to V4 physics"
+        );
+        let rgba = render320(&mut ws, &doc_id);
+        let (mut rs, mut gs, mut bs, mut n) = (0.0, 0.0, 0.0, 0usize);
+        for y in 154..=166usize {
+            for x in 140..=180usize {
+                let o = (y * 320 + x) * 4;
+                rs += f64::from(rgba[o]);
+                gs += f64::from(rgba[o + 1]);
+                bs += f64::from(rgba[o + 2]);
+                n += 1;
+            }
+        }
+        let (ra, ga, ba) = (rs / n as f64, gs / n as f64, bs / n as f64);
+        println!("[E1b-{tag}] no-bristle_physics size=90 jiao ink_multiply center RGB=[{ra:.1}, {ga:.1}, {ba:.1}]");
+        assert!(
+            ra <= 35.0 && ga <= 35.0 && ba <= 35.0,
+            "E1b({tag}) failed: RGB=[{ra:.1}, {ga:.1}, {ba:.1}]"
+        );
+    }
 
     // E2: maobi-yanghao-wash retains close visual belly width under wet_ink=false vs wet_ink=true
     {

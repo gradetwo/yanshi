@@ -2421,6 +2421,10 @@ pub struct FittedXieyiStroke {
     pub stroke_index: usize,
     pub brush: String,
     pub ink_tone: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub is_chromatic: bool,
     pub size_px: f32,
     pub length_px: f32,
     /// 画布坐标密集曲率骨架 `[x, y, pressure]`。
@@ -2450,6 +2454,10 @@ pub struct FitXieyiRegionResult {
     pub strokes: Vec<FittedXieyiStroke>,
     pub residual_coverage: f32,
     pub paper_luma: f32,
+    #[serde(default)]
+    pub negative_space_px: usize,
+    #[serde(default)]
+    pub chromatic_strokes: usize,
 }
 
 /// 快速 2-pass Chamfer 距离变换（用于 ROI 内部中轴脊线与笔宽估计）。
@@ -2604,7 +2612,7 @@ fn detect_internal_negative_space(
     let dark_thresh = thresh.max(0.22);
     let mut bright = vec![0u8; n];
     for i in 0..n {
-        if luma[i] >= bright_thresh {
+        if luma[i] >= bright_thresh && ink[i] < thresh {
             bright[i] = 1;
         }
     }
@@ -2724,6 +2732,46 @@ fn detect_internal_negative_space(
             }
         }
     }
+    // 过滤枯笔/飞白产生的 1~2px 微小纸纹露白噪点（仅保留面积 >= 12px 的语义留白窗/亮缝）
+    if neg_cnt > 0 {
+        let mut vis = vec![0u8; n];
+        let mut q = std::collections::VecDeque::new();
+        let mut comp = Vec::new();
+        let mut kept_neg = 0usize;
+        for start in 0..n {
+            if neg_mask[start] == 0 || vis[start] != 0 {
+                continue;
+            }
+            comp.clear();
+            vis[start] = 1;
+            q.push_back(start);
+            while let Some(cur) = q.pop_front() {
+                comp.push(cur);
+                let cx = cur % rw;
+                let cy = cur / rw;
+                let nbs = [
+                    (cx > 0).then(|| cur - 1),
+                    (cx + 1 < rw).then(|| cur + 1),
+                    (cy > 0).then(|| cur - rw),
+                    (cy + 1 < rh).then(|| cur + rw),
+                ];
+                for nb in nbs.into_iter().flatten() {
+                    if neg_mask[nb] != 0 && vis[nb] == 0 {
+                        vis[nb] = 1;
+                        q.push_back(nb);
+                    }
+                }
+            }
+            if comp.len() < 12 {
+                for &c in &comp {
+                    neg_mask[c] = 0;
+                }
+            } else {
+                kept_neg += comp.len();
+            }
+        }
+        neg_cnt = kept_neg;
+    }
     if neg_cnt == 0 {
         return (neg_mask, vec![999.0f32; n], false);
     }
@@ -2816,6 +2864,8 @@ pub fn fit_xieyi_region_strokes(
             strokes: Vec::new(),
             residual_coverage: 0.0,
             paper_luma: 1.0,
+            negative_space_px: 0,
+            chromatic_strokes: 0,
         };
     }
 
@@ -2836,8 +2886,9 @@ pub fn fit_xieyi_region_strokes(
     let roi_bbox = [x0 as u32, y0 as u32, rw as u32, rh as u32];
     let n = rw * rh;
 
-    // 1. 采样亮度并估计局部纸白（90 分位亮度）
+    // 1. 采样亮度与 RGB，并估计局部纸白（90 分位亮度与纸底 RGB）
     let mut luma = Vec::with_capacity(n);
+    let mut roi_rgb = Vec::with_capacity(n);
     for ry in 0..rh {
         let row = (y0 + ry) * iw;
         for rx in 0..rw {
@@ -2846,8 +2897,12 @@ pub fn fit_xieyi_region_strokes(
             let g = reference_rgba[p + 1] as f32 * (1.0 / 255.0);
             let b = reference_rgba[p + 2] as f32 * (1.0 / 255.0);
             let a = reference_rgba[p + 3] as f32 * (1.0 / 255.0);
-            let y = (0.299 * r + 0.587 * g + 0.114 * b) * a + (1.0 - a);
+            let cr = r * a + (1.0 - a);
+            let cg = g * a + (1.0 - a);
+            let cb = b * a + (1.0 - a);
+            let y = 0.299 * cr + 0.587 * cg + 0.114 * cb;
             luma.push(y);
+            roi_rgb.push([cr, cg, cb]);
         }
     }
     let mut sorted = luma.clone();
@@ -2856,11 +2911,41 @@ pub fn fit_xieyi_region_strokes(
     let paper_luma = (*p90_val).clamp(0.45, 1.0);
     let inv_paper = 1.0 / paper_luma.max(1e-3);
 
+    // 估计纸底参考 RGB（取亮于 0.96*paper_luma 的像素均值）
+    let mut pr_sum = 0.0f32;
+    let mut pg_sum = 0.0f32;
+    let mut pb_sum = 0.0f32;
+    let mut p_cnt = 0usize;
+    let p_thr = paper_luma * 0.96;
+    for i in 0..n {
+        if luma[i] >= p_thr {
+            pr_sum += roi_rgb[i][0];
+            pg_sum += roi_rgb[i][1];
+            pb_sum += roi_rgb[i][2];
+            p_cnt += 1;
+        }
+    }
+    let (paper_r, paper_g, paper_b) = if p_cnt > 0 {
+        let inv = 1.0 / p_cnt as f32;
+        (pr_sum * inv, pg_sum * inv, pb_sum * inv)
+    } else {
+        (paper_luma, paper_luma, paper_luma)
+    };
+
     let mut ink = vec![0.0f32; n];
     let mut mask = vec![0u8; n];
     let mut total_ink_px = 0usize;
     for i in 0..n {
-        let d = ((paper_luma - luma[i]) * inv_paper).clamp(0.0, 1.0);
+        let luma_drop = ((paper_luma - luma[i]) * inv_paper).clamp(0.0, 1.0);
+        // 正交色度偏离：纯水墨灰度图上 dr==dg==db => chroma_dev==0，零偏移；设色图上可稳定捕捉朱砂/藤黄/花青等高明度色块
+        let dr = roi_rgb[i][0] - paper_r;
+        let dg = roi_rgb[i][1] - paper_g;
+        let db = roi_rgb[i][2] - paper_b;
+        let dm = (dr + dg + db) * (1.0 / 3.0);
+        let chroma_dev = (((dr - dm).powi(2) + (dg - dm).powi(2) + (db - dm).powi(2)).sqrt()
+            * 1.15)
+            .clamp(0.0, 1.0);
+        let d = luma_drop.max(chroma_dev).clamp(0.0, 1.0);
         ink[i] = d;
         if d >= thresh {
             mask[i] = 1;
@@ -2875,6 +2960,8 @@ pub fn fit_xieyi_region_strokes(
             strokes: Vec::new(),
             residual_coverage: 0.0,
             paper_luma,
+            negative_space_px: 0,
+            chromatic_strokes: 0,
         };
     }
 
@@ -3143,6 +3230,11 @@ pub fn fit_xieyi_region_strokes(
             let mut trans_r_sum = 0.0f32;
             let mut grad_l_sum = 0.0f32;
             let mut grad_r_sum = 0.0f32;
+            let mut inner_skip_hits = 0usize;
+            let mut inner_skip_total = 0usize;
+            let mut stroke_rs: Vec<f32> = Vec::with_capacity(kept.len());
+            let mut stroke_gs: Vec<f32> = Vec::with_capacity(kept.len());
+            let mut stroke_bs: Vec<f32> = Vec::with_capacity(kept.len());
             let local_thresh = tier_override.map_or(thresh, |t| t.ink_lo.max(thresh));
             for i in 0..kept.len() {
                 let p_prev = kept[i.saturating_sub(1)];
@@ -3191,6 +3283,46 @@ pub fn fit_xieyi_region_strokes(
                 let ry = ((py - ny * probe).round() as i32).clamp(0, rh as i32 - 1) as usize;
                 grad_l_sum += ink[ly * rw + lx];
                 grad_r_sum += ink[ry * rw + rx];
+                if ink[pidx] >= local_thresh * 0.75 {
+                    stroke_rs.push(roi_rgb[pidx][0]);
+                    stroke_gs.push(roi_rgb[pidx][1]);
+                    stroke_bs.push(roi_rgb[pidx][2]);
+                }
+                // 采样笔画内部横截面露白比例（同时捕捉微纸纹漏白与 1~3px 纵向飞白劈毫缝，不把笔画外纸白计入）
+                if w_iso >= 2.0 {
+                    let half_span = (w_iso * 0.85).clamp(7.0, 15.0).round() as i32;
+                    let mut first_ink: Option<i32> = None;
+                    let mut last_ink: Option<i32> = None;
+                    let mut prof = [0u8; 31];
+                    let mut prof_len = 0usize;
+                    for d in -half_span..=half_span {
+                        let sx =
+                            ((px + nx * d as f32).round() as i32).clamp(0, rw as i32 - 1) as usize;
+                        let sy =
+                            ((py + ny * d as f32).round() as i32).clamp(0, rh as i32 - 1) as usize;
+                        let is_ink = ink[sy * rw + sx] >= thresh * 0.85;
+                        if prof_len < prof.len() {
+                            prof[prof_len] = u8::from(is_ink);
+                            if is_ink {
+                                if first_ink.is_none() {
+                                    first_ink = Some(prof_len as i32);
+                                }
+                                last_ink = Some(prof_len as i32);
+                            }
+                            prof_len += 1;
+                        }
+                    }
+                    if let (Some(lo), Some(hi)) = (first_ink, last_ink) {
+                        if hi > lo + 1 {
+                            for &v in &prof[(lo as usize)..=(hi as usize)] {
+                                inner_skip_total += 1;
+                                if v == 0 {
+                                    inner_skip_hits += 1;
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             let max_w = widths.iter().copied().fold(1.5f32, f32::max);
@@ -3229,22 +3361,61 @@ pub fn fit_xieyi_region_strokes(
                 ("qing", mean_ink.clamp(0.20, 0.34), "#8E8B86", true)
             };
 
-            let dry_brush = ((mean_ink - tail_ink).max(0.0) * 1.4).clamp(0.0, 0.75);
-            let bristle_split = if !is_thin_bone_channel && max_w >= 28.0 && dry_brush > 0.25 {
-                (0.45 + dry_brush * 0.55).clamp(0.0, 0.92)
+            // 局部真实色彩判定：若笔画中位色相明显偏离无彩灰，则保留真实设色 #RRGGBB
+            let (final_hex_color, is_chromatic) = if !stroke_rs.is_empty() {
+                stroke_rs.sort_by(|a, b| a.total_cmp(b));
+                stroke_gs.sort_by(|a, b| a.total_cmp(b));
+                stroke_bs.sort_by(|a, b| a.total_cmp(b));
+                let mid = stroke_rs.len() / 2;
+                let mr = (stroke_rs[mid] * 255.0).round().clamp(0.0, 255.0) as u8;
+                let mg = (stroke_gs[mid] * 255.0).round().clamp(0.0, 255.0) as u8;
+                let mb = (stroke_bs[mid] * 255.0).round().clamp(0.0, 255.0) as u8;
+                let cmax = mr.max(mg).max(mb);
+                let cmin = mr.min(mg).min(mb);
+                let chroma = cmax - cmin;
+                let sat = if cmax > 0 {
+                    chroma as f32 / cmax as f32
+                } else {
+                    0.0
+                };
+                if chroma >= 20 && sat >= 0.14 {
+                    (format!("#{mr:02X}{mg:02X}{mb:02X}"), true)
+                } else {
+                    (hex_color.to_string(), false)
+                }
+            } else {
+                (hex_color.to_string(), false)
+            };
+
+            let fade_dry = (mean_ink - tail_ink).max(0.0) * 1.4;
+            let skip_ratio = if inner_skip_total > 0 {
+                inner_skip_hits as f32 / inner_skip_total as f32
             } else {
                 0.0
             };
+            let skip_dry = (skip_ratio - 0.05).max(0.0) * 2.9;
+            let dry_brush = fade_dry.max(skip_dry).clamp(0.0, 0.85);
+            let bristle_split = if max_w >= 4.0 && dry_brush > 0.22 {
+                (0.42 + dry_brush * 0.58).clamp(0.0, 0.92)
+            } else {
+                0.0
+            };
+            let split_channel_depth = if bristle_split > 0.0 {
+                (0.26 + dry_brush * 0.42).clamp(0.0, 0.62)
+            } else {
+                0.0
+            };
+            let eff_wet_ink = is_wash_tier && dry_brush < 0.35;
             let brush = if is_thin_bone_channel || max_w <= 8.5 {
                 "maobi-langhao"
-            } else if max_w >= 24.0 && is_wash_tier {
+            } else if max_w >= 24.0 && eff_wet_ink {
                 "maobi-yanghao-wash"
             } else if max_w >= 44.0 {
                 "maobi-yanghao"
             } else {
                 "maobi-jianhao"
             };
-            let blend_mode = if is_wash_tier {
+            let blend_mode = if eff_wet_ink {
                 "ink_wet_merge"
             } else {
                 "ink_multiply"
@@ -3265,22 +3436,23 @@ pub fn fit_xieyi_region_strokes(
                 "brush": brush,
                 "size": r1(max_w.clamp(2.0, 160.0)),
                 "ink_tone": ink_tone,
-                "color": hex_color,
+                "color": final_hex_color,
                 "opacity": r2(eff_opacity),
                 "blend_mode": blend_mode,
-                "wet_ink": is_wash_tier,
+                "wet_ink": eff_wet_ink,
                 "ink_floor_luma": if ink_tone == "jiao" { 0.0 } else { 0.04 },
                 "dry_brush": r2(dry_brush),
                 "tip_side": tip_side,
                 "side_ink_gradient": r2(side_ink_grad),
                 "side_edge_asymmetry": r2(side_edge_asym),
                 "bristle_split": r2(bristle_split),
+                "bristle_split_channel_depth": r2(split_channel_depth),
                 "split_onset_t": 0.28,
-                "split_transition_width": 0.32,
-                "split_fan_spread": 0.28,
-                "backrun_rim_strength": if is_wash_tier { 0.38 } else { 0.0 },
+                "split_transition_width": 0.42,
+                "split_fan_spread": 0.32,
+                "backrun_rim_strength": if eff_wet_ink { 0.38 } else { 0.0 },
                 "backrun_rim_width_px": 1.5,
-                "paper_bite": if is_wash_tier { 0.08 } else { 0.22 },
+                "paper_bite": if eff_wet_ink { 0.06 } else { 0.22 },
                 "points": points,
                 "widths": widths,
             });
@@ -3288,6 +3460,8 @@ pub fn fit_xieyi_region_strokes(
                 stroke_index: out_strokes.len(),
                 brush: brush.to_string(),
                 ink_tone: ink_tone.to_string(),
+                color: final_hex_color,
+                is_chromatic,
                 size_px: r1(max_w.clamp(2.0, 160.0)),
                 length_px: r1(arc_len),
                 points,
@@ -3416,7 +3590,10 @@ pub fn fit_xieyi_region_strokes(
             }
         }
 
-        for ((spec, _), tier_budget) in active_tiers.into_iter().zip(allocs) {
+        let mut rollover_budget = 0usize;
+        for ((spec, _), base_tier_budget) in active_tiers.into_iter().zip(allocs) {
+            let tier_budget = base_tier_budget + rollover_budget;
+            rollover_budget = 0;
             if tier_budget == 0 {
                 continue;
             }
@@ -3434,6 +3611,7 @@ pub fn fit_xieyi_region_strokes(
                     }
                 }
             }
+            let before_len = body_strokes.len();
             let tier_edt = chamfer_edt_roi(&tier_trace, rw, rh);
             extract_channel(
                 &tier_trace,
@@ -3446,6 +3624,8 @@ pub fn fit_xieyi_region_strokes(
                 &mut global_residual,
                 &mut body_strokes,
             );
+            let used_here = body_strokes.len().saturating_sub(before_len);
+            rollover_budget = tier_budget.saturating_sub(used_here);
         }
     } else if body_budget > 0 {
         // 单一墨阶图像回退：使用全部剩余预算提取主体长笔
@@ -3482,6 +3662,8 @@ pub fn fit_xieyi_region_strokes(
 
     let rem_ink_px = global_residual.iter().filter(|&&v| v != 0).count();
     let residual_coverage = (rem_ink_px as f32 / total_ink_px.max(1) as f32).clamp(0.0, 1.0);
+    let negative_space_px = neg_mask.iter().filter(|&&v| v != 0).count();
+    let chromatic_strokes = strokes.iter().filter(|s| s.is_chromatic).count();
     FitXieyiRegionResult {
         roi_bbox,
         stroke_budget: budget,
@@ -3489,5 +3671,7 @@ pub fn fit_xieyi_region_strokes(
         strokes,
         residual_coverage: r2(residual_coverage),
         paper_luma: r2(paper_luma),
+        negative_space_px,
+        chromatic_strokes,
     }
 }

@@ -1883,27 +1883,27 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
         (
             "tight_zhonggong",
             StyleCandidateParams {
-                scale_x: 0.90,
-                scale_y: 1.06,
-                width_mul: 1.06,
-                nib_angle_deg: 52.0,
-                nib_ar: 0.54,
-                arch_px: 1.8,
-                slant_deg: -5.5,
-                contrast: 0.22,
+                scale_x: 0.88,
+                scale_y: 1.09,
+                width_mul: 1.08,
+                nib_angle_deg: 54.0,
+                nib_ar: 0.52,
+                arch_px: 2.8,
+                slant_deg: -7.5,
+                contrast: 0.26,
             },
         ),
         (
             "expansive_open",
             StyleCandidateParams {
-                scale_x: 1.08,
-                scale_y: 0.94,
-                width_mul: 0.94,
-                nib_angle_deg: 37.0,
-                nib_ar: 0.70,
-                arch_px: -1.4,
-                slant_deg: 6.2,
-                contrast: 0.12,
+                scale_x: 1.11,
+                scale_y: 0.92,
+                width_mul: 0.92,
+                nib_angle_deg: 35.0,
+                nib_ar: 0.72,
+                arch_px: -2.4,
+                slant_deg: 7.5,
+                contrast: 0.10,
             },
         ),
         (
@@ -2037,6 +2037,17 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
         let mut solved: Vec<(&str, Vec<PlannedStroke>, StyleEnergyBreakdown, f32, usize)> =
             Vec::with_capacity(num_cand);
         for &(init_name, mut params) in init_presets.iter().take(num_cand) {
+            // 为每个候选预设锚定差异化的目标中宫与高宽比偏置，防止坐标下降把所有候选拉回同一姿态极小点
+            let (preset_zg_mul, preset_ar_mul) = match init_name {
+                "tight_zhonggong" => (0.86f32, 1.14f32),
+                "expansive_open" => (1.14f32, 0.88f32),
+                "slender_sharp" => (0.90f32, 1.18f32),
+                "bold_arch" => (1.08f32, 0.92f32),
+                "dynamic_slant" => (0.94f32, 1.06f32),
+                _ => (1.0f32, 1.0f32),
+            };
+            let cand_target_zg = (target_zg * preset_zg_mul).clamp(0.32, 0.92);
+            let cand_target_ar = (target_ar * preset_ar_mul).clamp(0.65, 1.65);
             let mut best_strokes = apply_style_params(
                 &base_strokes,
                 params,
@@ -2051,8 +2062,8 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 ws_f,
                 req.style_pack.as_ref(),
                 &energy_weights,
-                target_zg,
-                target_ar,
+                cand_target_zg,
+                cand_target_ar,
             );
             let init_total = best_e.total;
             let mut eval_steps = 1usize;
@@ -2088,8 +2099,8 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                         ws_f,
                         req.style_pack.as_ref(),
                         &energy_weights,
-                        target_zg,
-                        target_ar,
+                        cand_target_zg,
+                        cand_target_ar,
                     );
                     eval_steps += 1;
                     if cand_e.total + 1e-4 < best_e.total {

@@ -635,10 +635,28 @@ pub(super) fn try_execute_v4_physics_stroke(
                 .get("dry_edge_crispness")
                 .and_then(Value::as_f64)
                 .is_some_and(|v| v > 1e-3)
+            || args.get("ink_floor_luma").and_then(Value::as_f64).is_some()
             || args
-                .get("ink_floor_luma")
+                .get("ink_tone")
+                .and_then(Value::as_str)
+                .is_some_and(|st| !st.trim().is_empty())
+            || args.get("paper_bite").and_then(Value::as_f64).is_some()
+            || args
+                .get("wet_overlap_ceiling")
                 .and_then(Value::as_f64)
-                .is_some_and(|v| v > 1e-3)
+                .is_some()
+            || args
+                .get("split_transition_width")
+                .and_then(Value::as_f64)
+                .is_some()
+            || args
+                .get("split_fan_spread")
+                .and_then(Value::as_f64)
+                .is_some()
+            || args
+                .get("backrun_rim_strength")
+                .and_then(Value::as_f64)
+                .is_some()
             || args.get("longitudinal_ink_gradient").is_some_and(|v| {
                 v.as_f64().is_some_and(|n| n.abs() > 1e-3)
                     || v.as_str()
@@ -4782,6 +4800,8 @@ pub(super) fn read_fit_xieyi_region_strokes(
         "preserve_corners": result.preserve_corners,
         "paper_luma": result.paper_luma,
         "residual_coverage": result.residual_coverage,
+        "negative_space_px": result.negative_space_px,
+        "chromatic_strokes": result.chromatic_strokes,
         "stroke_count": result.strokes.len(),
         "strokes": result.strokes,
     }))

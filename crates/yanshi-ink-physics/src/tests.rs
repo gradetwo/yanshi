@@ -13729,3 +13729,93 @@ fn regression_fit_xieyi_neg_space_multi_tone_and_thin_bones() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn regression_fit_xieyi_chromatic_dry_brush_and_budget_rollover() {
+    use crate::xieyi_planner::{fit_xieyi_region_strokes, FitXieyiRegionRequest};
+
+    // 1. 设色写意：朱砂红花瓣 + 藤黄花蕊在暖宣纸上（高明度色块也必须被准确检出并保留真实 #RRGGBB）
+    let w = 160u32;
+    let h = 160u32;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for p in rgba.chunks_exact_mut(4) {
+        p[0] = 244;
+        p[1] = 239;
+        p[2] = 228;
+        p[3] = 255;
+    }
+    // 绘一条水平朱砂红写意瓣 (y=40..62, x=24..136)
+    for y in 40..62 {
+        for x in 24..136 {
+            let i = ((y * w + x) * 4) as usize;
+            rgba[i] = 216;
+            rgba[i + 1] = 62;
+            rgba[i + 2] = 44;
+        }
+    }
+    // 绘一条枯笔飞白浓墨枝干 (y=96..118, x=20..142)，内部带有规则飞白露纸缝
+    for y in 96..118 {
+        for x in 20..142 {
+            // 两条纵向 2px 飞白缝 + 轻微横向噪点跳过
+            let is_feibai = y == 103 || y == 104 || y == 110 || ((x + y * 3) % 7 == 0);
+            if !is_feibai {
+                let i = ((y * w + x) * 4) as usize;
+                rgba[i] = 26;
+                rgba[i + 1] = 24;
+                rgba[i + 2] = 22;
+            }
+        }
+    }
+
+    let req = FitXieyiRegionRequest {
+        roi_bbox: [0, 0, w, h],
+        stroke_budget: 6,
+        preserve_corners: true,
+        min_stroke_length_px: 14.0,
+        ink_threshold: 0.16,
+        layer_id: Some("xieyi".to_string()),
+        ..FitXieyiRegionRequest::default()
+    };
+    let res = fit_xieyi_region_strokes(&rgba, w, h, &req);
+    assert!(
+        res.strokes.len() >= 2,
+        "expected >= 2 strokes (chromatic petal + dry branch), got {}",
+        res.strokes.len()
+    );
+    assert!(
+        res.chromatic_strokes >= 1,
+        "expected >= 1 chromatic pigment stroke, got 0 (strokes={:?})",
+        res.strokes
+            .iter()
+            .map(|s| (&s.color, s.is_chromatic, &s.ink_tone))
+            .collect::<Vec<_>>()
+    );
+    let has_red = res.strokes.iter().any(|s| {
+        s.is_chromatic
+            && s.color.starts_with('#')
+            && u8::from_str_radix(&s.color[1..3], 16).unwrap_or(0) > 160
+            && u8::from_str_radix(&s.color[5..7], 16).unwrap_or(255) < 90
+    });
+    assert!(
+        has_red,
+        "chromatic vermilion petal must preserve warm red hex"
+    );
+
+    let has_dry = res.strokes.iter().any(|s| {
+        s.dry_brush >= 0.25
+            && s.bristle_split > 0.35
+            && s.params["wet_ink"].as_bool() == Some(false)
+            && s.params["bristle_split_channel_depth"]
+                .as_f64()
+                .unwrap_or(0.0)
+                > 0.2
+    });
+    assert!(
+        has_dry,
+        "feibai dry branch must trigger real dry_brush, bristle_split, and wet_ink=false: {:?}",
+        res.strokes
+            .iter()
+            .map(|s| (s.dry_brush, s.bristle_split, s.params["wet_ink"].clone()))
+            .collect::<Vec<_>>()
+    );
+}
