@@ -1295,9 +1295,22 @@ fn apply_style_params(
         // 相对大类骨架自身笔宽的硬上限：防止风格包宽度令牌、候选宽度倍率与主次反差叠乘导致
         // 未见字系统性膨胀（实测可叠到 1.5× 以上）。
         let max_style_brush = (orig_brush_px * (1.0 + 0.22 * strength)).max(1.5);
-        st.brush_size_px = (st.brush_size_px * kind_w_mul * contrast_mul)
+        let new_brush = (st.brush_size_px * kind_w_mul * contrast_mul)
             .clamp(1.5, work_size * 0.25)
             .min(max_style_brush);
+        // Independent width assignment: style width/contrast applies to the per-point width
+        // profile as well as the nominal brush size. Geometry scaling below never multiplies
+        // point widths, so slot bbox deformation cannot silently compress/stretch brush width.
+        let width_ratio = if orig_brush_px > 1e-3 { new_brush / orig_brush_px } else { 1.0 };
+        st.brush_size_px = new_brush;
+        for pt in st.points.iter_mut() {
+            if let Some(w) = pt.width_left {
+                pt.width_left = Some((w * width_ratio).clamp(0.5, work_size * 0.20));
+            }
+            if let Some(w) = pt.width_right {
+                pt.width_right = Some((w * width_ratio).clamp(0.5, work_size * 0.20));
+            }
+        }
         let n = st.points.len();
         for (i, pt) in st.points.iter_mut().enumerate() {
             let t = if n > 1 {
@@ -1464,6 +1477,19 @@ fn apply_geometric_style_transfer(
         if (sx - 1.0).abs() < 1e-3 && (sy - 1.0).abs() < 1e-3 {
             continue;
         }
+        // Near-rigid guard: preserve area and cap local anisotropy so component-slot layout
+        // transfer deforms bbox proportions without shearing individual stroke angles wildly.
+        let raw_sx = sx;
+        let raw_sy = sy;
+        let aniso = (raw_sx / raw_sy.max(1e-4)).clamp(0.82, 1.22);
+        let iso = (raw_sx * raw_sy).max(1e-4).sqrt();
+        let damp = 0.65;
+        let damped_sx = 1.0 + (iso * aniso.sqrt() - 1.0) * damp;
+        let damped_sy = 1.0 + (iso / aniso.sqrt() - 1.0) * damp;
+        // Blend tightly around the original slot transform: keeps measurable width/height
+        // transfer while avoiding full anisotropic affine distortion of local stroke topology.
+        let sx = 0.5 * raw_sx + 0.5 * damped_sx;
+        let sy = 0.5 * raw_sy + 0.5 * damped_sy;
         let cx = 0.5 * (x0 + x1);
         let cy = 0.5 * (y0 + y1);
         for &i in &idxs {
@@ -1537,20 +1563,67 @@ fn evaluate_style_energy(
         for st in cand {
             let k = stroke_kind_str(st.kind);
             if let Some(dist) = sp.stroke_kind_distributions.get(k) {
-                let w_em = st.brush_size_px * inv_ws * 1000.0;
+                // Measure the actual per-point total width profile (left+right half-widths),
+                // not only nominal brush_size; otherwise independent width mutations or
+                // geometric profile edits would be invisible to the stroke energy.
+                let mut point_widths: Vec<f32> = st
+                    .points
+                    .iter()
+                    .filter_map(|pt| match (pt.width_left, pt.width_right) {
+                        (Some(l), Some(r)) => Some(l + r),
+                        (Some(l), None) => Some(l * 2.0),
+                        (None, Some(r)) => Some(r * 2.0),
+                        (None, None) => None,
+                    })
+                    .collect();
+                let w_px = if point_widths.is_empty() {
+                    st.brush_size_px
+                } else {
+                    point_widths.sort_by(|a, b| a.total_cmp(b));
+                    point_widths[point_widths.len() / 2]
+                };
+                let w_em = w_px * inv_ws * 1000.0;
+                // Dead-zone distribution energy: natural variation inside the observed
+                // [q10, q90] interval is free; only departures beyond it are penalized.
+                let interval_gap = |value: f32, q10: f32, q90: f32, slack: f32| -> f32 {
+                    let (lo, hi) = if q10 <= q90 { (q10, q90) } else { (q90, q10) };
+                    let lo = lo - slack * 0.5;
+                    let hi = hi + slack * 0.5;
+                    if value < lo {
+                        lo - value
+                    } else if value > hi {
+                        value - hi
+                    } else {
+                        0.0
+                    }
+                };
                 if dist.width_em.sample_count > 0 {
                     let denom = (dist.width_em.mad * 1.4826).max(12.0);
-                    stroke_err += ((w_em - dist.width_em.median).abs() / denom).min(2.0) * 0.35;
+                    let gap = if dist.width_em.q90 > dist.width_em.q10 {
+                        interval_gap(w_em, dist.width_em.q10, dist.width_em.q90, denom * 0.25)
+                    } else {
+                        ((w_em - dist.width_em.median).abs() - denom * 0.35).max(0.0)
+                    };
+                    stroke_err += (gap / denom).min(2.0) * 0.35;
                 }
                 if dist.nib_angle_deg.sample_count > 0 {
                     if let Some(ang) = st.points.first().and_then(|p| p.nib_angle_deg) {
-                        let d_ang = (ang - dist.nib_angle_deg.median).abs().min(90.0);
-                        stroke_err += (d_ang / 45.0) * 0.25;
+                        let d_ang = if dist.nib_angle_deg.q90 > dist.nib_angle_deg.q10 {
+                            interval_gap(ang, dist.nib_angle_deg.q10, dist.nib_angle_deg.q90, 2.0)
+                        } else {
+                            ((ang - dist.nib_angle_deg.median).abs() - 3.0).max(0.0)
+                        };
+                        stroke_err += (d_ang.min(90.0) / 45.0) * 0.25;
                     }
                 }
                 if dist.nib_ar.sample_count > 0 {
                     if let Some(nar) = st.points.first().and_then(|p| p.nib_ar) {
-                        stroke_err += (nar - dist.nib_ar.median).abs() * 0.6;
+                        let d_ar = if dist.nib_ar.q90 > dist.nib_ar.q10 {
+                            interval_gap(nar, dist.nib_ar.q10, dist.nib_ar.q90, 0.03)
+                        } else {
+                            ((nar - dist.nib_ar.median).abs() - 0.02).max(0.0)
+                        };
+                        stroke_err += d_ar * 0.6;
                     }
                 }
                 stroke_n += 1;
@@ -2643,6 +2716,45 @@ mod tests {
             "entry/exit width ratios should taper stroke: {after_w0} vs {after_w1}"
         );
         assert!((after_w0 - before_w0).abs() > 0.01 || (after_w1 - before_w1).abs() > 0.01);
+    }
+
+    #[test]
+    fn style_fit_width_candidates_change_independent_of_geometry_and_deadzone_preserves_spread() {
+        let prior: serde_json::Value = serde_json::json!({"strokes": [
+            {"index": 1, "kind": "heng", "slot": 0, "width_mean_em": 30.0,
+             "centerline_em": [[100, 200], [500, 200], [900, 200]], "widths_em": [24.0, 30.0, 24.0]}
+        ]});
+        let base = strokes_from_skeleton_prior(&prior, 128.0);
+        let sp_json = style_pack_with_kind_and_slot();
+        let sp: StylePackIr = serde_json::from_value(sp_json).unwrap();
+        let mk_params = |wm: f32| StyleCandidateParams {
+            scale_x: 1.0, scale_y: 1.0, width_mul: wm, nib_angle_deg: 44.0,
+            nib_ar: 0.6, arch_px: 0.0, slant_deg: 0.0, contrast: 0.0,
+        };
+        let narrow_s = apply_style_params(&base, mk_params(0.80), 128.0, Some(&sp), None, 1.0);
+        let inside_s = apply_style_params(&base, mk_params(1.0), 128.0, Some(&sp), None, 1.0);
+        let wide_s = apply_style_params(&base, mk_params(1.20), 128.0, Some(&sp), None, 1.0);
+        // Geometry (centrelines) must be identical for pure width changes.
+        for (a, b) in narrow_s[0].points.iter().zip(wide_s[0].points.iter()) {
+            assert!((a.x - b.x).abs() < 1e-4 && (a.y - b.y).abs() < 1e-4);
+        }
+        assert!(wide_s[0].brush_size_px > narrow_s[0].brush_size_px * 1.05);
+        let nw = narrow_s[0].points[0].width_left.unwrap_or(0.0);
+        let ww = wide_s[0].points[0].width_left.unwrap_or(0.0);
+        assert!(ww > nw * 1.05, "per-point width should follow independent width multiplier: {nw} vs {ww}");
+
+        // A candidate within the observed q10..q90 width/nib interval incurs zero stroke penalty.
+        let mut weights = StyleEnergyWeights::default();
+        weights.struct_e = 0.0; weights.layout = 0.0; weights.stroke = 1.0; weights.radical = 0.0; weights.smooth = 0.0;
+        let inside = evaluate_style_energy(&base, &inside_s, 128.0, Some(&sp), &weights, 0.38, 1.0);
+        assert!(inside.stroke <= 1e-4, "inside observed interval stroke energy should be zero, got {}", inside.stroke);
+        let mut outside_s = inside_s.clone();
+        for p in outside_s[0].points.iter_mut() {
+            p.width_left = Some(120.0);
+            p.width_right = Some(120.0);
+        }
+        let outside = evaluate_style_energy(&base, &outside_s, 128.0, Some(&sp), &weights, 0.38, 1.0);
+        assert!(outside.stroke > inside.stroke);
     }
 
     #[test]
