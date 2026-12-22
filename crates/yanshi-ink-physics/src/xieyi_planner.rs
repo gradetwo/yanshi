@@ -2794,6 +2794,19 @@ struct ToneTierSpec {
     default_opacity: f32,
     hex_color: &'static str,
     is_wash: bool,
+    ink_floor_luma: f32,
+    width_shrink: f32,
+}
+
+fn default_floor_luma_for_tone(ink_tone: &str) -> f32 {
+    match ink_tone {
+        "jiao" => 0.0,
+        "nong" => 0.14,
+        "zhong" => 0.34,
+        "dan" => 0.54,
+        "qing" => 0.72,
+        _ => 0.14,
+    }
 }
 
 fn resolve_tone_tier_spec(tier: &str, base_thresh: f32) -> Option<ToneTierSpec> {
@@ -2802,33 +2815,41 @@ fn resolve_tone_tier_spec(tier: &str, base_thresh: f32) -> Option<ToneTierSpec> 
             name: "qing",
             ink_lo: base_thresh,
             ink_hi: 0.26,
-            default_opacity: 0.28,
+            default_opacity: 0.24,
             hex_color: "#8E8B86",
             is_wash: true,
+            ink_floor_luma: 0.72,
+            width_shrink: 0.86,
         }),
         "dan" | "淡" | "淡墨" => Some(ToneTierSpec {
             name: "dan",
             ink_lo: base_thresh,
             ink_hi: 0.44,
-            default_opacity: 0.44,
-            hex_color: "#605D58",
+            default_opacity: 0.30,
+            hex_color: "#6A6762",
             is_wash: true,
+            ink_floor_luma: 0.54,
+            width_shrink: 0.86,
         }),
         "zhong" | "中" | "中墨" => Some(ToneTierSpec {
             name: "zhong",
             ink_lo: 0.36_f32.max(base_thresh),
             ink_hi: 0.64,
-            default_opacity: 0.66,
-            hex_color: "#3A3835",
+            default_opacity: 0.50,
+            hex_color: "#3F3D39",
             is_wash: true,
+            ink_floor_luma: 0.34,
+            width_shrink: 0.84,
         }),
         "nong" | "浓" | "浓墨" => Some(ToneTierSpec {
             name: "nong",
             ink_lo: 0.56_f32.max(base_thresh),
             ink_hi: 0.84,
-            default_opacity: 0.86,
+            default_opacity: 0.80,
             hex_color: "#1F1D1B",
             is_wash: false,
+            ink_floor_luma: 0.14,
+            width_shrink: 0.78,
         }),
         "jiao" | "焦" | "焦墨" => Some(ToneTierSpec {
             name: "jiao",
@@ -2837,9 +2858,135 @@ fn resolve_tone_tier_spec(tier: &str, base_thresh: f32) -> Option<ToneTierSpec> 
             default_opacity: 0.96,
             hex_color: "#100F0E",
             is_wash: false,
+            ink_floor_luma: 0.0,
+            width_shrink: 0.72,
         }),
         _ => None,
     }
+}
+
+/// 轻量级光学代理画布 L1 门控：
+/// 在 ROI 局部包围盒内将候选笔画的胶囊覆盖光栅化到 `sim_ink`（含湿笔外扩羽化与墨阶下限 `ink_floor_luma`），
+/// 仅当该笔能真实降低像素 L1 误差（`delta_l1 < -1e-3`）时才提交到 `sim_ink` 并返回 `true`，
+/// 防止高预算下外扩发胖或反复叠加压糊导致 L1 反向恶化。
+#[allow(clippy::too_many_arguments)]
+fn eval_and_commit_xieyi_surrogate_l1(
+    kept: &[(f32, f32)],
+    widths: &[f32],
+    rw: usize,
+    rh: usize,
+    target_ink: &[f32],
+    sim_ink: &mut [f32],
+    eff_opacity: f32,
+    ink_floor_luma: f32,
+    is_wash: bool,
+    eff_wet_ink: bool,
+) -> bool {
+    if kept.len() < 2 || kept.len() != widths.len() || rw == 0 || rh == 0 {
+        return false;
+    }
+    let feather = if eff_wet_ink { 1.5f32 } else { 0.6f32 };
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for (&(px, py), &w) in kept.iter().zip(widths.iter()) {
+        let pad = (w * 0.5).max(0.75) + feather + 1.0;
+        min_x = min_x.min(px - pad);
+        min_y = min_y.min(py - pad);
+        max_x = max_x.max(px + pad);
+        max_y = max_y.max(py + pad);
+    }
+    let bx0 = (min_x.floor() as i32).clamp(0, rw as i32 - 1) as usize;
+    let by0 = (min_y.floor() as i32).clamp(0, rh as i32 - 1) as usize;
+    let bx1 = (max_x.ceil() as i32).clamp(0, rw as i32 - 1) as usize;
+    let by1 = (max_y.ceil() as i32).clamp(0, rh as i32 - 1) as usize;
+    if bx1 < bx0 || by1 < by0 {
+        return false;
+    }
+    let bw = bx1 - bx0 + 1;
+    let bh = by1 - by0 + 1;
+    let mut cov_buf = vec![0.0f32; bw * bh];
+
+    for i in 0..(kept.len() - 1) {
+        let (ax, ay) = kept[i];
+        let (bx, by) = kept[i + 1];
+        let ra = (widths[i] * 0.5).max(0.75);
+        let rb = (widths[i + 1] * 0.5).max(0.75);
+        let pad = ra.max(rb) + feather + 1.0;
+        let sx0 = ((ax.min(bx) - pad).floor() as i32).clamp(bx0 as i32, bx1 as i32) as usize;
+        let sy0 = ((ay.min(by) - pad).floor() as i32).clamp(by0 as i32, by1 as i32) as usize;
+        let sx1 = ((ax.max(bx) + pad).ceil() as i32).clamp(bx0 as i32, bx1 as i32) as usize;
+        let sy1 = ((ay.max(by) + pad).ceil() as i32).clamp(by0 as i32, by1 as i32) as usize;
+        let abx = bx - ax;
+        let aby = by - ay;
+        let ab_len2 = abx * abx + aby * aby;
+        for py in sy0..=sy1 {
+            let fy = py as f32;
+            let lrow = (py - by0) * bw;
+            for px in sx0..=sx1 {
+                let fx = px as f32;
+                let t = if ab_len2 > 1e-6 {
+                    (((fx - ax) * abx + (fy - ay) * aby) / ab_len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let cx = ax + abx * t;
+                let cy = ay + aby * t;
+                let rad = ra + (rb - ra) * t;
+                let dist = ((fx - cx) * (fx - cx) + (fy - cy) * (fy - cy)).sqrt();
+                if dist <= rad + feather {
+                    let c = if dist <= rad {
+                        1.0
+                    } else {
+                        (1.0 - (dist - rad) / feather).clamp(0.0, 1.0)
+                    };
+                    let lidx = lrow + (px - bx0);
+                    if c > cov_buf[lidx] {
+                        cov_buf[lidx] = c;
+                    }
+                }
+            }
+        }
+    }
+
+    let alpha = (eff_opacity * if is_wash { 0.72 } else { 0.90 }).clamp(0.08, 0.98);
+    let max_density = (1.0 - ink_floor_luma).clamp(0.18, 1.0);
+    let mut delta_l1 = 0.0f32;
+    for ly in 0..bh {
+        let grow = (by0 + ly) * rw;
+        let lrow = ly * bw;
+        for lx in 0..bw {
+            let c = cov_buf[lrow + lx];
+            if c <= 1e-3 {
+                continue;
+            }
+            let gidx = grow + (bx0 + lx);
+            let prev = sim_ink[gidx];
+            let next = (prev + (1.0 - prev) * c * alpha).min(max_density.max(prev));
+            let tgt = target_ink[gidx];
+            delta_l1 += (next - tgt).abs() - (prev - tgt).abs();
+        }
+    }
+
+    if delta_l1 >= -1e-3 {
+        return false;
+    }
+
+    for ly in 0..bh {
+        let grow = (by0 + ly) * rw;
+        let lrow = ly * bw;
+        for lx in 0..bw {
+            let c = cov_buf[lrow + lx];
+            if c <= 1e-3 {
+                continue;
+            }
+            let gidx = grow + (bx0 + lx);
+            let prev = sim_ink[gidx];
+            sim_ink[gidx] = (prev + (1.0 - prev) * c * alpha).min(max_density.max(prev));
+        }
+    }
+    true
 }
 
 /// 写意局部逆向拟合（`fit_xieyi_region_strokes`）：
@@ -2974,9 +3121,10 @@ pub fn fit_xieyi_region_strokes(
 
     let edt_all = chamfer_edt_roi(&mask, rw, rh);
     let mut global_residual = mask.clone();
+    let mut sim_ink = vec![0.0f32; n];
     let layer_id = req.layer_id.as_deref().unwrap_or("main");
 
-    // 通用单通道脊线提取闭包：支持指定 trace_mask、seed_mask、预算、最小笔长、墨阶覆盖与细骨通道标记
+    // 通用单通道脊线提取闭包：支持指定 trace_mask、seed_mask、预算、最小笔长、墨阶覆盖、细骨/极淡飞白通道与代理 L1 门控
     #[allow(clippy::too_many_arguments)]
     let extract_channel = |trace_mask: &[u8],
                            seed_mask: &[u8],
@@ -2985,13 +3133,16 @@ pub fn fit_xieyi_region_strokes(
                            channel_min_len: f32,
                            tier_override: Option<ToneTierSpec>,
                            is_thin_bone_channel: bool,
+                           is_whisper_channel: bool,
                            global_residual: &mut [u8],
+                           sim_ink: &mut [f32],
                            out_strokes: &mut Vec<FittedXieyiStroke>| {
         if channel_budget == 0 {
             return;
         }
         let mut residual = seed_mask.to_vec();
         let mut added = 0usize;
+        let mut consecutive_rejects = 0usize;
 
         for _attempt in 0..(channel_budget * 3) {
             if added >= channel_budget {
@@ -3148,13 +3299,21 @@ pub fn fit_xieyi_region_strokes(
             let fwd = trace_dir(best_dir.0, best_dir.1);
             back.extend(fwd);
 
-            // 抹除已覆盖像素的 residual（限制在负形安全距离内）
+            let width_shrink = if is_thin_bone_channel {
+                0.92
+            } else {
+                tier_override.map_or(0.84, |t| t.width_shrink)
+            };
+
+            // 先仅抹除当前通道的局部 residual（避免重复采同一种子）；global_residual 在通过 L1 门控后再扣减
             for &(px, py) in &back {
                 let ix = px.round() as i32;
                 let iy = py.round() as i32;
                 if ix >= 0 && iy >= 0 && ix < rw as i32 && iy < rh as i32 {
                     let idx0 = iy as usize * rw + ix as usize;
-                    let mut rad_f = channel_edt[idx0].ceil().clamp(1.0, 24.0);
+                    let mut rad_f = (channel_edt[idx0] * width_shrink.max(0.82))
+                        .ceil()
+                        .clamp(1.0, 24.0);
                     if has_neg_space {
                         rad_f = rad_f.min((neg_dist[idx0] - 0.5).max(1.0));
                     }
@@ -3170,9 +3329,7 @@ pub fn fit_xieyi_region_strokes(
                         for xx in x_lo..=x_hi {
                             let dx = xx - ix;
                             if dx * dx + dy * dy <= r2 {
-                                let pidx = row + xx as usize;
-                                residual[pidx] = 0;
-                                global_residual[pidx] = 0;
+                                residual[row + xx as usize] = 0;
                             }
                         }
                     }
@@ -3235,7 +3392,11 @@ pub fn fit_xieyi_region_strokes(
             let mut stroke_rs: Vec<f32> = Vec::with_capacity(kept.len());
             let mut stroke_gs: Vec<f32> = Vec::with_capacity(kept.len());
             let mut stroke_bs: Vec<f32> = Vec::with_capacity(kept.len());
-            let local_thresh = tier_override.map_or(thresh, |t| t.ink_lo.max(thresh));
+            let local_thresh = if is_whisper_channel {
+                tier_override.map_or(0.075, |t| t.ink_lo)
+            } else {
+                tier_override.map_or(thresh, |t| t.ink_lo.max(thresh))
+            };
             for i in 0..kept.len() {
                 let p_prev = kept[i.saturating_sub(1)];
                 let p_next = kept[(i + 1).min(kept.len() - 1)];
@@ -3249,9 +3410,9 @@ pub fn fit_xieyi_region_strokes(
                 let iy = (py.round() as usize).min(rh - 1);
                 let pidx = iy * rw + ix;
                 let max_half = if is_thin_bone_channel {
-                    (channel_edt[pidx] * 2.2).clamp(2.0, 9.0)
+                    (channel_edt[pidx] * 2.0).clamp(2.0, 9.0)
                 } else {
-                    (channel_edt[pidx] * 3.0).clamp(4.0, 64.0)
+                    (channel_edt[pidx] * 1.65).clamp(3.0, 48.0)
                 };
                 let (mut w_iso, wl, tl_px, tr_px) = measure_normal_isolated_width(
                     &ink,
@@ -3265,6 +3426,12 @@ pub fn fit_xieyi_region_strokes(
                     max_half,
                     local_thresh,
                 );
+                // 反外扩钳制：宽笔块面严格受限于当前中心到剪影边界的 2*EDT*shrink，消除外缘连续蓝边发胖；
+                // 极细飞白劈毫筋（channel_edt <= 3.0 且 w_iso <= 8.5）保留自然跨缝笔宽以免压灭 bristle_split
+                if channel_edt[pidx] > 3.0 || w_iso > 8.5 {
+                    let edt_diam_cap = (channel_edt[pidx] * 2.0 * width_shrink).max(4.0);
+                    w_iso = w_iso.min(edt_diam_cap);
+                }
                 if has_neg_space {
                     let safe_w = ((neg_dist[pidx] - 0.75).max(0.75) * 2.0).max(1.5);
                     w_iso = w_iso.min(safe_w);
@@ -3342,23 +3509,40 @@ pub fn fit_xieyi_region_strokes(
                 / (grad_l_sum + grad_r_sum + 1e-4))
                 .clamp(0.0, 1.0);
 
-            let (ink_tone, eff_opacity, hex_color, is_wash_tier) = if let Some(ts) = tier_override {
-                let op = if ts.is_wash {
-                    (ts.default_opacity * 0.65 + mean_ink.min(ts.ink_hi) * 0.35).clamp(0.22, 0.72)
+            let (ink_tone, eff_opacity, hex_color, is_wash_tier, ink_floor_luma) = if let Some(ts) =
+                tier_override
+            {
+                let op = if is_whisper_channel {
+                    (ts.default_opacity * 0.65 + mean_ink.min(ts.ink_hi) * 0.60).clamp(0.16, 0.32)
+                } else if ts.is_wash {
+                    let op_hi = if ts.name == "dan" {
+                        0.38
+                    } else if ts.name == "zhong" {
+                        0.58
+                    } else {
+                        0.32
+                    };
+                    (ts.default_opacity * 0.72 + mean_ink.min(ts.ink_hi) * 0.28).clamp(0.18, op_hi)
                 } else {
-                    (ts.default_opacity * 0.55 + mean_ink * 0.45).clamp(0.65, 0.98)
+                    (ts.default_opacity * 0.58 + mean_ink * 0.42).clamp(0.68, 0.98)
                 };
-                (ts.name, op, ts.hex_color, ts.is_wash)
+                (ts.name, op, ts.hex_color, ts.is_wash, ts.ink_floor_luma)
             } else if mean_ink >= 0.78 {
-                ("jiao", mean_ink.clamp(0.84, 0.98), "#100F0E", false)
+                ("jiao", mean_ink.clamp(0.84, 0.98), "#100F0E", false, 0.0)
             } else if mean_ink >= 0.58 {
-                ("nong", mean_ink.clamp(0.68, 0.92), "#1F1D1B", false)
+                ("nong", mean_ink.clamp(0.68, 0.92), "#1F1D1B", false, 0.14)
             } else if mean_ink >= 0.36 {
-                ("zhong", mean_ink.clamp(0.45, 0.72), "#3A3835", true)
+                ("zhong", mean_ink.clamp(0.40, 0.60), "#3F3D39", true, 0.34)
             } else if mean_ink >= 0.20 {
-                ("dan", mean_ink.clamp(0.28, 0.52), "#605D58", true)
+                ("dan", mean_ink.clamp(0.24, 0.40), "#6A6762", true, 0.54)
             } else {
-                ("qing", mean_ink.clamp(0.20, 0.34), "#8E8B86", true)
+                (
+                    "qing",
+                    mean_ink.clamp(0.16, 0.30),
+                    "#8E8B86",
+                    true,
+                    default_floor_luma_for_tone("qing"),
+                )
             };
 
             // 局部真实色彩判定：若笔画中位色相明显偏离无彩灰，则保留真实设色 #RRGGBB
@@ -3394,7 +3578,10 @@ pub fn fit_xieyi_region_strokes(
                 0.0
             };
             let skip_dry = (skip_ratio - 0.05).max(0.0) * 2.9;
-            let dry_brush = fade_dry.max(skip_dry).clamp(0.0, 0.85);
+            let mut dry_brush = fade_dry.max(skip_dry).clamp(0.0, 0.85);
+            if is_whisper_channel {
+                dry_brush = dry_brush.max(0.44);
+            }
             let bristle_split = if max_w >= 4.0 && dry_brush > 0.22 {
                 (0.42 + dry_brush * 0.58).clamp(0.0, 0.92)
             } else {
@@ -3405,7 +3592,62 @@ pub fn fit_xieyi_region_strokes(
             } else {
                 0.0
             };
-            let eff_wet_ink = is_wash_tier && dry_brush < 0.35;
+            let eff_wet_ink = !is_whisper_channel && is_wash_tier && dry_brush < 0.35;
+
+            // 代理画布像素 L1 门控：拒绝会扩大外扩误差或过度压暗的冗余笔画
+            if !eval_and_commit_xieyi_surrogate_l1(
+                &kept,
+                &widths,
+                rw,
+                rh,
+                &ink,
+                sim_ink,
+                eff_opacity,
+                ink_floor_luma,
+                is_wash_tier,
+                eff_wet_ink,
+            ) {
+                consecutive_rejects += 1;
+                if consecutive_rejects >= 8 {
+                    break;
+                }
+                continue;
+            }
+            consecutive_rejects = 0;
+
+            // 仅在笔画通过 L1 门控后扣减 global_residual
+            if !is_whisper_channel {
+                for &(px, py) in &back {
+                    let ix = px.round() as i32;
+                    let iy = py.round() as i32;
+                    if ix >= 0 && iy >= 0 && ix < rw as i32 && iy < rh as i32 {
+                        let idx0 = iy as usize * rw + ix as usize;
+                        let mut rad_f = (channel_edt[idx0] * width_shrink.max(0.82))
+                            .ceil()
+                            .clamp(1.0, 24.0);
+                        if has_neg_space {
+                            rad_f = rad_f.min((neg_dist[idx0] - 0.5).max(1.0));
+                        }
+                        let rad = rad_f as i32;
+                        let r2 = rad * rad;
+                        let x_lo = (ix - rad).max(0);
+                        let x_hi = (ix + rad).min(rw as i32 - 1);
+                        let y_lo = (iy - rad).max(0);
+                        let y_hi = (iy + rad).min(rh as i32 - 1);
+                        for yy in y_lo..=y_hi {
+                            let dy = yy - iy;
+                            let row = yy as usize * rw;
+                            for xx in x_lo..=x_hi {
+                                let dx = xx - ix;
+                                if dx * dx + dy * dy <= r2 {
+                                    global_residual[row + xx as usize] = 0;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             let brush = if is_thin_bone_channel || max_w <= 8.5 {
                 "maobi-langhao"
             } else if max_w >= 24.0 && eff_wet_ink {
@@ -3440,7 +3682,7 @@ pub fn fit_xieyi_region_strokes(
                 "opacity": r2(eff_opacity),
                 "blend_mode": blend_mode,
                 "wet_ink": eff_wet_ink,
-                "ink_floor_luma": if ink_tone == "jiao" { 0.0 } else { 0.04 },
+                "ink_floor_luma": r2(ink_floor_luma),
                 "dry_brush": r2(dry_brush),
                 "tip_side": tip_side,
                 "side_ink_gradient": r2(side_ink_grad),
@@ -3529,14 +3771,82 @@ pub fn fit_xieyi_region_strokes(
                 (min_len * 0.70).max(6.0),
                 None,
                 true,
+                false,
                 &mut global_residual,
+                &mut sim_ink,
                 &mut thin_strokes,
             );
         }
     }
 
+    // 2b. 独立低密度极淡飞白扫墨通道（0.075 <= ink < thresh 且远离主墨块 >= 3px，避免降阈值撑胖底稿）
+    let mut whisper_strokes = Vec::new();
+    let rem_after_thin = budget.saturating_sub(thin_strokes.len());
+    if rem_after_thin >= 4 && thresh > 0.085 {
+        let mut whisper_mask = vec![0u8; n];
+        let mut whisper_px = 0usize;
+        for y in 0..rh {
+            let row = y * rw;
+            for x in 0..rw {
+                let idx = row + x;
+                let v = ink[idx];
+                if mask[idx] != 0 || v < 0.075 || v >= thresh {
+                    continue;
+                }
+                if has_neg_space && neg_mask[idx] != 0 {
+                    continue;
+                }
+                let mut near_main = false;
+                let y_lo = y.saturating_sub(3);
+                let y_hi = (y + 3).min(rh - 1);
+                let x_lo = x.saturating_sub(3);
+                let x_hi = (x + 3).min(rw - 1);
+                'wchk: for yy in y_lo..=y_hi {
+                    let r = yy * rw;
+                    for xx in x_lo..=x_hi {
+                        if mask[r + xx] != 0 {
+                            near_main = true;
+                            break 'wchk;
+                        }
+                    }
+                }
+                if !near_main {
+                    whisper_mask[idx] = 1;
+                    whisper_px += 1;
+                }
+            }
+        }
+        if whisper_px >= 24 {
+            let whisper_budget = ((budget / 8).clamp(1, 6)).min(rem_after_thin / 3).max(1);
+            let whisper_edt = chamfer_edt_roi(&whisper_mask, rw, rh);
+            let whisper_spec = ToneTierSpec {
+                name: "qing",
+                ink_lo: 0.075,
+                ink_hi: thresh,
+                default_opacity: 0.24,
+                hex_color: "#8E8B86",
+                is_wash: true,
+                ink_floor_luma: 0.72,
+                width_shrink: 0.86,
+            };
+            extract_channel(
+                &whisper_mask,
+                &whisper_mask,
+                &whisper_edt,
+                whisper_budget,
+                (min_len * 0.75).max(8.0),
+                Some(whisper_spec),
+                false,
+                true,
+                &mut global_residual,
+                &mut sim_ink,
+                &mut whisper_strokes,
+            );
+        }
+    }
+
     // 3. 多墨阶分层提取（按浅→深：dan -> zhong -> nong -> jiao）
-    let body_budget = budget.saturating_sub(thin_strokes.len());
+    let body_budget = budget.saturating_sub(thin_strokes.len() + whisper_strokes.len());
     let mut body_strokes = Vec::with_capacity(body_budget);
     let tier_names: Vec<&str> = if req.tone_tiers.is_empty() {
         vec!["dan", "zhong", "nong", "jiao"]
@@ -3621,7 +3931,9 @@ pub fn fit_xieyi_region_strokes(
                 min_len,
                 Some(spec),
                 false,
+                false,
                 &mut global_residual,
+                &mut sim_ink,
                 &mut body_strokes,
             );
             let used_here = body_strokes.len().saturating_sub(before_len);
@@ -3651,7 +3963,9 @@ pub fn fit_xieyi_region_strokes(
                     min_len,
                     None,
                     false,
+                    false,
                     &mut global_residual,
+                    &mut sim_ink,
                     &mut body_strokes,
                 );
             }
@@ -3677,13 +3991,16 @@ pub fn fit_xieyi_region_strokes(
             min_len,
             None,
             false,
+            false,
             &mut global_residual,
+            &mut sim_ink,
             &mut body_strokes,
         );
     }
 
-    // 4. 合并并按绘画顺序重排索引（浅染 -> 中墨 -> 浓墨 -> 焦墨 -> 细骨提神）
-    let mut strokes = body_strokes;
+    // 4. 合并并按绘画顺序重排索引（极淡飞白 -> 浅染 -> 中墨 -> 浓墨 -> 焦墨 -> 细骨提神）
+    let mut strokes = whisper_strokes;
+    strokes.extend(body_strokes);
     strokes.extend(thin_strokes);
     for (idx, st) in strokes.iter_mut().enumerate() {
         st.stroke_index = idx;

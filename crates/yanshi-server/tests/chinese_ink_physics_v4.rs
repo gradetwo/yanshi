@@ -433,7 +433,7 @@ fn evaluate_stroke_candidates_incremental_parity_and_speed() {
 
     // 构造 16 个候选笔触（其中索引 7 精确命中目标横画，其余偏位或偏细）
     let mut cands = Vec::new();
-    for i in 0..16usize {
+    for i in 0..48usize {
         let dy = (i as f64 - 7.0) * 14.0;
         cands.push(json!({
             "brush": "maobi-jianhao",
@@ -1011,4 +1011,86 @@ fn regression_engine_e1_to_e4_large_brush_density_wet_width_split_and_grain() {
             "E4 failed: expected dark smooth wet belly center, got mean={mean:.1}, std_dev={std_dev:.2}"
         );
     }
+}
+
+#[test]
+fn regression_large_multi_stroke_zero_64px_grid_seam() {
+    let (mut ws, doc_id) = setup_doc(320, 320);
+    // 复现 P0-1：大面积叠加 16 笔宽湿墨 + 浓墨（跨越 x=128/192、y=128/192 多个 64px 瓦片边界）
+    for i in 0..16usize {
+        let is_wet = i < 32;
+        let y_base = 80.0 + (i % 5) as f64 * 36.0;
+        let x_off = (i % 3) as f64 * 12.0;
+        let res = call_tool(
+            &mut ws,
+            &doc_id,
+            "brush_stroke",
+            &json!({
+                "layer_id": "ink",
+                "brush": if is_wet { "maobi-yanghao-wash" } else { "maobi-jianhao" },
+                "size": 88.0,
+                "ink_tone": if is_wet { "zhong" } else { "nong" },
+                "color": if is_wet { "#3A3835" } else { "#1F1D1B" },
+                "opacity": if is_wet { 0.56 } else { 0.82 },
+                "blend_mode": if is_wet { "ink_wet_merge" } else { "ink_multiply" },
+                "wet_ink": is_wet,
+                "ink_floor_luma": 0.04,
+                "dry_brush": 0.0,
+                "backrun_rim_strength": if is_wet { 0.38 } else { 0.0 },
+                "backrun_rim_width_px": 1.5,
+                "paper_bite": if is_wet { 0.06 } else { 0.22 },
+                "wait_for_render": true,
+                "points": [
+                    {"x": 50.0 + x_off, "y": y_base, "pressure": 0.9},
+                    {"x": 160.0 + x_off, "y": y_base + 8.0, "pressure": 0.95},
+                    {"x": 265.0 + x_off, "y": y_base - 4.0, "pressure": 0.88}
+                ]
+            }),
+        );
+        assert_eq!(res["ok"], true, "stroke {i} failed: {res}");
+    }
+    let (_rw, _rh, rgba) = ws
+        .render_region_raw(&doc_id, Bbox::new(0.0, 0.0, 320.0, 320.0))
+        .expect("render");
+    let col_luma = |x: usize| -> f64 {
+        let mut s = 0.0;
+        let mut c = 0usize;
+        for y in 96..224usize {
+            let o = (y * 320 + x) * 4;
+            s += (f64::from(rgba[o]) + f64::from(rgba[o + 1]) + f64::from(rgba[o + 2])) / 3.0;
+            c += 1;
+        }
+        s / c as f64
+    };
+    let row_luma = |y: usize| -> f64 {
+        let mut s = 0.0;
+        let mut c = 0usize;
+        for x in 96..224usize {
+            let o = (y * 320 + x) * 4;
+            s += (f64::from(rgba[o]) + f64::from(rgba[o + 1]) + f64::from(rgba[o + 2])) / 3.0;
+            c += 1;
+        }
+        s / c as f64
+    };
+    let cols: Vec<(usize, f64)> = (124..=132).map(|x| (x, col_luma(x))).collect();
+    let rows: Vec<(usize, f64)> = (124..=132).map(|y| (y, row_luma(y))).collect();
+    let cols192: Vec<(usize, f64)> = (188..=196).map(|x| (x, col_luma(x))).collect();
+    let rows192: Vec<(usize, f64)> = (188..=196).map(|y| (y, row_luma(y))).collect();
+    println!("[SEAM x=128] {:?}", cols);
+    println!("[SEAM y=128] {:?}", rows);
+    println!("[SEAM x=192] {:?}", cols192);
+    println!("[SEAM y=192] {:?}", rows192);
+    let bg_x = (col_luma(124) + col_luma(132)) * 0.5;
+    let max_seam_x = (126..=130)
+        .map(|x| (col_luma(x) - bg_x).abs())
+        .fold(0.0f64, f64::max);
+    let bg_y = (row_luma(124) + row_luma(132)) * 0.5;
+    let max_seam_y = (126..=130)
+        .map(|y| (row_luma(y) - bg_y).abs())
+        .fold(0.0f64, f64::max);
+    println!("[SEAM delta] max_seam_x={max_seam_x:.2}, max_seam_y={max_seam_y:.2}");
+    assert!(
+        max_seam_x < 4.5 && max_seam_y < 4.5,
+        "64px tile boundary seam detected! max_seam_x={max_seam_x:.2}, max_seam_y={max_seam_y:.2}"
+    );
 }

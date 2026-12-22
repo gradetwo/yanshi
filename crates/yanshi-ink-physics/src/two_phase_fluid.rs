@@ -1412,6 +1412,196 @@ fn nonlinear_capillary_perm(w: f32, m: f32, paper_aniso: f32) -> f32 {
     (nl * paper_scale).clamp(0.02, 32.0)
 }
 
+/// 单瓦片 4 条 1px 边界的精确 8 邻域 `perm_scale` 缓存，保证相邻 64x64 瓦片在交界处
+/// 流出/流入通量严格守恒，彻底消除多笔湿墨叠染时的 64px 十字网格接缝。
+#[derive(Clone)]
+struct TileBorderPerm {
+    top: [(f32, f32); TILE_SIZE],
+    bot: [(f32, f32); TILE_SIZE],
+    left: [(f32, f32); TILE_SIZE],
+    right: [(f32, f32); TILE_SIZE],
+}
+
+impl Default for TileBorderPerm {
+    fn default() -> Self {
+        Self {
+            top: [(0.0, 0.0); TILE_SIZE],
+            bot: [(0.0, 0.0); TILE_SIZE],
+            left: [(0.0, 0.0); TILE_SIZE],
+            right: [(0.0, 0.0); TILE_SIZE],
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_tile_border_perm(
+    layer: &LayerXuanState,
+    coord: TileCoord,
+    fiber: &CoarseFiberField,
+    spec: &PaperSubstrateSpec,
+    params: &FluidStepParams,
+    canvas_w: u32,
+    canvas_h: u32,
+    ext_alum: Option<&std::collections::HashMap<TileCoord, [u8; TILE_PIXELS]>>,
+) -> TileBorderPerm {
+    let mut out = TileBorderPerm::default();
+    let Some(center) = layer.fluid_tiles.get(coord) else {
+        return out;
+    };
+    let tau_cap = spec.capillary_thresh;
+    if center.max_water <= tau_cap {
+        return out;
+    }
+    let aniso = spec.fiber_anisotropy.clamp(0.0, 1.0);
+    let (glue_water_mul, _, _) = match params.ink_glue {
+        InkGlueKind::Default => (1.0f32, 1.0f32, 1.0f32),
+        InkGlueKind::SongYan => (1.16, 1.18, 0.88),
+        InkGlueKind::YouYan => (0.94, 0.90, 1.06),
+        InkGlueKind::SuMo => (1.28, 0.56, 0.92),
+        InkGlueKind::JiMo => (0.68, 0.70, 1.48),
+        InkGlueKind::ZhangMo => (1.52, 0.68, 1.32),
+    };
+    let diff_lut = diff_lut_for_glue(params.ink_glue);
+    let cw = canvas_w as i32;
+    let ch = canvas_h as i32;
+    let (ox, oy) = coord.origin_px();
+
+    // 预取 3x3 邻域瓦片（idx = (dy+1)*3 + (dx+1)）
+    let mut nb_ft: [Option<&InkFluidTile>; 9] = [None; 9];
+    let mut nb_at: [Option<&crate::pigment_alum::AlumTile>; 9] = [None; 9];
+    let mut nb_ext: [Option<&[u8; TILE_PIXELS]>; 9] = [None; 9];
+    for dy in -1..=1i32 {
+        for dx in -1..=1i32 {
+            let slot = ((dy + 1) * 3 + (dx + 1)) as usize;
+            let tc = TileCoord::new(coord.tx + dx, coord.ty + dy);
+            nb_ft[slot] = layer.fluid_tiles.get(tc);
+            nb_at[slot] = layer.alum_tiles.get(tc);
+            nb_ext[slot] = ext_alum.and_then(|m| m.get(&tc));
+        }
+    }
+
+    let sample_nb = |nx: i32, ny: i32| -> (f32, u8, u8) {
+        let gx = ox + nx;
+        let gy = oy + ny;
+        if gx < 0 || gy < 0 || gx >= cw || gy >= ch {
+            return (0.0, 255, 0);
+        }
+        let tdx = if nx < 0 {
+            -1
+        } else if nx >= TILE_SIZE as i32 {
+            1
+        } else {
+            0
+        };
+        let tdy = if ny < 0 {
+            -1
+        } else if ny >= TILE_SIZE as i32 {
+            1
+        } else {
+            0
+        };
+        let lx = (nx - tdx * TILE_SIZE as i32) as usize;
+        let ly = (ny - tdy * TILE_SIZE as i32) as usize;
+        let tidx = ly * TILE_SIZE + lx;
+        let slot = ((tdy + 1) * 3 + (tdx + 1)) as usize;
+        let (w, bar) = if let Some(ft) = nb_ft[slot] {
+            (ft.water[tidx], ft.edge_barrier[tidx])
+        } else {
+            (0.0, 0)
+        };
+        let a_loc = nb_at[slot].map_or(0, |at| at.mask[tidx]);
+        let a_ext = nb_ext[slot].map_or(0, |ex| ex[tidx]);
+        (w, a_loc.max(a_ext), bar)
+    };
+
+    let eval_border_px = |lx: usize, ly: usize| -> (f32, f32) {
+        let tidx = ly * TILE_SIZE + lx;
+        let wi = center.water[tidx];
+        if wi <= tau_cap {
+            return (0.0, 0.0);
+        }
+        let hx = lx + 1;
+        let hy = ly + 1;
+        let cidx = (hy >> 2) * COARSE_W + (hx >> 2);
+        let knb = &fiber.k_nb_c[cidx];
+        let perm_i =
+            nonlinear_capillary_perm(wi, center.pigment_mass[tidx], aniso) * glue_water_mul;
+        let wi_t = wi - tau_cap;
+        let bar_i = center.edge_barrier[tidx];
+        let mut sum_jw = 0.0f32;
+        let mut max_diff = 0.0f32;
+        let mut min_nb_w = wi;
+        for (ni, &(dx, dy, _)) in NB8.iter().enumerate() {
+            let nx = lx as i32 + dx as i32;
+            let ny = ly as i32 + dy as i32;
+            let (wj, alum_j, bar_j) = sample_nb(nx, ny);
+            if wj < min_nb_w {
+                min_nb_w = wj;
+            }
+            let diff = wi_t - wj;
+            if diff <= 0.0 {
+                continue;
+            }
+            let resist = 1.0 - u8_to_f32(alum_j);
+            if resist <= 1e-4 {
+                continue;
+            }
+            let b_trans = if bar_i > 0 || bar_j > 0 {
+                barrier_transmission(bar_i, bar_j, wj)
+            } else {
+                1.0
+            };
+            if diff > max_diff {
+                max_diff = diff;
+            }
+            let hnidx = (hy as isize + dy) as usize * HALO_W + (hx as isize + dx) as usize;
+            let vn = fiber.vein_halo[hnidx];
+            sum_jw += diff * knb[ni] * vn * resist * b_trans;
+        }
+        sum_jw *= perm_i;
+        let mi = center.pigment_mass[tidx];
+        let is_ink_core =
+            (bar_i <= 2) && (mi > 0.22 || (params.gravity_strength <= 1e-4 && mi > 0.06));
+        let max_out = if min_nb_w > 0.10
+            && max_diff < wi * 0.55
+            && (is_ink_core
+                || (params.coffee_ring_strength <= 1e-4
+                    && params.backrun_strength <= 1e-4
+                    && params.gravity_strength <= 1e-4))
+        {
+            (wi * 0.48).min(max_diff * 0.45)
+        } else {
+            wi * 0.48
+        };
+        let scale = if sum_jw > max_out && sum_jw > 1e-6 {
+            max_out / sum_jw
+        } else {
+            1.0
+        };
+        let conc_mob = if mi > 1e-5 {
+            let d = &diff_lut[center.diffusivity[tidx] as usize];
+            (mi / (wi + 1e-4)) * d.mob_mul
+        } else {
+            0.0
+        };
+        (perm_i * scale, conc_mob)
+    };
+
+    for lx in 0..TILE_SIZE {
+        out.top[lx] = eval_border_px(lx, 0);
+        out.bot[lx] = eval_border_px(lx, TILE_SIZE - 1);
+    }
+    out.left[0] = out.top[0];
+    out.left[TILE_SIZE - 1] = out.bot[0];
+    out.right[0] = out.top[TILE_SIZE - 1];
+    out.right[TILE_SIZE - 1] = out.bot[TILE_SIZE - 1];
+    for ly in 1..(TILE_SIZE - 1) {
+        out.left[ly] = eval_border_px(0, ly);
+        out.right[ly] = eval_border_px(TILE_SIZE - 1, ly);
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn step_single_tile(
     inp: &TileHaloInput,
@@ -1423,6 +1613,7 @@ fn step_single_tile(
     seed: u64,
     params: &FluidStepParams,
     roi_taper_rect: Option<PixelRect>,
+    border_perms: &std::collections::HashMap<TileCoord, TileBorderPerm>,
     canvas_w: u32,
     canvas_h: u32,
 ) -> TileStepOutput {
@@ -1688,6 +1879,39 @@ fn step_single_tile(
             };
             perm_scale[idx] = (perm_i * scale, conc_mob);
         }
+    }
+
+    // 用相邻瓦片的精确 8 邻域边界 perm_scale 覆写 1px 光环，保证跨 64px 瓦片边界通量严格守恒
+    let c_tx = inp.coord.tx;
+    let c_ty = inp.coord.ty;
+    if let Some(np) = border_perms.get(&TileCoord::new(c_tx, c_ty - 1)) {
+        perm_scale[1..=TILE_SIZE].copy_from_slice(&np.bot);
+    }
+    if let Some(sp) = border_perms.get(&TileCoord::new(c_tx, c_ty + 1)) {
+        let base = (HALO_W - 1) * HALO_W + 1;
+        perm_scale[base..base + TILE_SIZE].copy_from_slice(&sp.top);
+    }
+    if let Some(wp) = border_perms.get(&TileCoord::new(c_tx - 1, c_ty)) {
+        for ly in 0..TILE_SIZE {
+            perm_scale[(ly + 1) * HALO_W] = wp.right[ly];
+        }
+    }
+    if let Some(ep) = border_perms.get(&TileCoord::new(c_tx + 1, c_ty)) {
+        for ly in 0..TILE_SIZE {
+            perm_scale[(ly + 1) * HALO_W + (HALO_W - 1)] = ep.left[ly];
+        }
+    }
+    if let Some(nwp) = border_perms.get(&TileCoord::new(c_tx - 1, c_ty - 1)) {
+        perm_scale[0] = nwp.bot[TILE_SIZE - 1];
+    }
+    if let Some(nep) = border_perms.get(&TileCoord::new(c_tx + 1, c_ty - 1)) {
+        perm_scale[HALO_W - 1] = nep.bot[0];
+    }
+    if let Some(swp) = border_perms.get(&TileCoord::new(c_tx - 1, c_ty + 1)) {
+        perm_scale[(HALO_W - 1) * HALO_W] = swp.top[TILE_SIZE - 1];
+    }
+    if let Some(sep) = border_perms.get(&TileCoord::new(c_tx + 1, c_ty + 1)) {
+        perm_scale[HALO_W * HALO_W - 1] = sep.top[0];
     }
 
     let is_jimo = params.ink_glue == InkGlueKind::JiMo;
@@ -2692,6 +2916,114 @@ pub fn step_layer_fluid_coupled(
             }
         }
 
+        // 预计算活跃瓦片（及相邻湿瓦片）的 1px 边界精确 8 邻域 perm_scale
+        let mut perm_coords = coords_vec.clone();
+        for &c in &coords_vec {
+            for dy in -1..=1i32 {
+                for dx in -1..=1i32 {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let nc = TileCoord::new(c.tx + dx, c.ty + dy);
+                    if layer
+                        .fluid_tiles
+                        .get(nc)
+                        .is_some_and(|t| t.max_water > spec.capillary_thresh)
+                    {
+                        perm_coords.push(nc);
+                    }
+                }
+            }
+        }
+        perm_coords.sort_unstable();
+        perm_coords.dedup();
+        for &nc in &perm_coords {
+            layer
+                .fiber_cache
+                .entry(nc)
+                .or_insert_with(|| build_coarse_fiber_field(nc, &spec, k_dt, seed));
+        }
+        #[cfg(feature = "parallel")]
+        let border_perms: std::collections::HashMap<TileCoord, TileBorderPerm> =
+            if perm_coords.len() >= 4 {
+                perm_coords
+                    .par_iter()
+                    .filter(|&&c| {
+                        layer
+                            .fluid_tiles
+                            .get(c)
+                            .is_some_and(|t| t.max_water > spec.capillary_thresh)
+                    })
+                    .map(|&c| {
+                        (
+                            c,
+                            compute_tile_border_perm(
+                                layer,
+                                c,
+                                &layer.fiber_cache[&c],
+                                &spec,
+                                params,
+                                canvas_w,
+                                canvas_h,
+                                ext_alum,
+                            ),
+                        )
+                    })
+                    .collect()
+            } else {
+                perm_coords
+                    .iter()
+                    .copied()
+                    .filter(|&c| {
+                        layer
+                            .fluid_tiles
+                            .get(c)
+                            .is_some_and(|t| t.max_water > spec.capillary_thresh)
+                    })
+                    .map(|c| {
+                        (
+                            c,
+                            compute_tile_border_perm(
+                                layer,
+                                c,
+                                &layer.fiber_cache[&c],
+                                &spec,
+                                params,
+                                canvas_w,
+                                canvas_h,
+                                ext_alum,
+                            ),
+                        )
+                    })
+                    .collect()
+            };
+        #[cfg(not(feature = "parallel"))]
+        let border_perms: std::collections::HashMap<TileCoord, TileBorderPerm> = perm_coords
+            .iter()
+            .copied()
+            .filter(|&c| {
+                layer
+                    .fluid_tiles
+                    .get(c)
+                    .is_some_and(|t| t.max_water > spec.capillary_thresh)
+            })
+            .map(|c| {
+                (
+                    c,
+                    compute_tile_border_perm(
+                        layer,
+                        c,
+                        &layer.fiber_cache[&c],
+                        &spec,
+                        params,
+                        canvas_w,
+                        canvas_h,
+                        ext_alum,
+                    ),
+                )
+            })
+            .collect();
+
         type TileWorkItem = (
             TileCoord,
             Option<Box<InkFluidTile>>,
@@ -2729,6 +3061,7 @@ pub fn step_layer_fluid_coupled(
                         seed,
                         params,
                         roi_taper_rect,
+                        &border_perms,
                         canvas_w,
                         canvas_h,
                     )
