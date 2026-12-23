@@ -1402,9 +1402,10 @@ fn rasterize_stamps_band(
                         let tail_shatter_active = !sym_wash
                             && !cun_ca_enabled
                             && tip_width_gate > 0.02
-                            && s.stroke_u > 0.72
-                            && ((s.is_dry_zone && (s.splay_boost > 0.16 || s.water_load < 0.34 || s.dryness > 0.35))
-                                || (s.stroke_u > 0.78 && s.p < 0.38));
+                            && s.stroke_u > 0.74
+                            && ((s.is_dry_zone
+                                && (s.splay_boost > 0.30 || s.water_load < 0.24))
+                                || (s.curve_k > 0.16 && s.p < 0.42 && s.water_load < 0.32));
                         let tail_shatter_tu = if tail_shatter_active {
                             smoothstep(0.72, 0.96, s.stroke_u)
                         } else {
@@ -2363,8 +2364,10 @@ fn rasterize_stamps_band(
                                         1.0
                                     };
                                     // 外侧干丝挂断（outer_break_direct）同样直接门控覆盖率，避免被 eff_groove_depth < 1.0 稀释回连续细灰线
-                                    let outer_snap_gate = if outer_break_direct < 0.99 {
-                                        (0.35 + 0.65 * outer_break_direct).clamp(0.0, 1.0)
+                                    let outer_snap_gate = if outer_break_direct < 0.99
+                                        && (s.water_load < 0.28 || s.splay_boost > 0.28)
+                                    {
+                                        (0.38 + 0.62 * outer_break_direct).clamp(0.0, 1.0)
                                     } else {
                                         1.0
                                     };
@@ -4594,22 +4597,29 @@ pub fn rasterize_stroke_buffer(
 
         // 末尾散毫虚收：各毛束按弹性与内外侧异步先后离纸，彻底消除急弯末端的平直斜切硬楔面
         let mut tuft_tail_alive = [1.0f32; 8];
+        let sharp_bend_lift = (turn_cos < 0.30 || st.corner_chisel > 0.12 || curve_k > 0.16)
+            && stroke_u > 0.70
+            && p < 0.48;
+        let genuine_dry_tail = is_dry_zone && (splay_boost > 0.28 || water_load < 0.24 || is_kubi_brush);
         if do_split
             && tufts > 1
             && w_contact > 2.4
-            && stroke_u > 0.58
+            && stroke_u > 0.62
             && !sym_wash
-            && (is_dry_zone || splay_boost > 0.14 || channel_active > 0.12 || (stroke_u > 0.72 && p < 0.45))
+            && (genuine_dry_tail || channel_active > 0.18 || sharp_bend_lift)
         {
-            let lift_drive = smoothstep(0.54, 0.16, p) * smoothstep(0.66, 0.95, stroke_u);
-            let dry_tail_boost = if is_dry_zone {
-                (0.45 + 0.55 * dryness) * smoothstep(0.64, 0.92, stroke_u)
+            let lift_drive = if sharp_bend_lift || !is_calligraphy_mode {
+                smoothstep(0.52, 0.16, p) * smoothstep(0.70, 0.96, stroke_u)
             } else {
                 0.0
             };
-            let tail_fade_drive = dryness
-                .max(dry_tail_boost)
-                .max(splay_boost * 0.92)
+            let dry_tail_boost = if genuine_dry_tail {
+                (0.40 + 0.60 * dryness) * smoothstep(0.68, 0.94, stroke_u)
+            } else {
+                0.0
+            };
+            let tail_fade_drive = dry_tail_boost
+                .max(if genuine_dry_tail { splay_boost * 0.90 } else { 0.0 })
                 .max(channel_active * 0.78)
                 .max(lift_drive * 0.96)
                 .clamp(0.0, 1.0);
