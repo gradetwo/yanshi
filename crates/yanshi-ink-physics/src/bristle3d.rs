@@ -1399,14 +1399,14 @@ fn rasterize_stamps_band(
                             0.36 + 0.05 * wild_dry
                         };
                         let inv_cut_thresh = 1.0 / cut_thresh.max(0.1);
-                        let tail_shatter_active = s.is_dry_zone
-                            && !is_calligraphy_mode
-                            && !sym_wash
+                        let tail_shatter_active = !sym_wash
                             && !cun_ca_enabled
-                            && s.stroke_u > 0.66
-                            && (s.splay_boost > 0.35 || s.water_load < 0.20);
+                            && tip_width_gate > 0.02
+                            && s.stroke_u > 0.72
+                            && ((s.is_dry_zone && (s.splay_boost > 0.16 || s.water_load < 0.34 || s.dryness > 0.35))
+                                || (s.stroke_u > 0.78 && s.p < 0.38));
                         let tail_shatter_tu = if tail_shatter_active {
-                            smoothstep(0.66, 0.94, s.stroke_u)
+                            smoothstep(0.72, 0.96, s.stroke_u)
                         } else {
                             0.0
                         };
@@ -2047,7 +2047,27 @@ fn rasterize_stamps_band(
                                     } else {
                                         0.0
                                     };
-                                    let u_norm = (((lat_n + xieyi_warp + outer_world_warp) + 1.0)
+                                    // 提笔收锋末段：毛束随离纸进度微微散开微曲，打破斜直短条的刚性平行边缘
+                                    let tail_wander = if tail_shatter_active {
+                                        let tw_x = (px as f32 * 0.11).floor() as i32;
+                                        let tw_y = (py as f32 * 0.11).floor() as i32;
+                                        let tw_fx = px as f32 * 0.11 - tw_x as f32;
+                                        let tw_fy = py as f32 * 0.11 - tw_y as f32;
+                                        let tw_ux = tw_fx * tw_fx * (3.0 - 2.0 * tw_fx);
+                                        let tw_uy = tw_fy * tw_fy * (3.0 - 2.0 * tw_fy);
+                                        let tw_s = cfg.paper_seed ^ 0x6D2B_79F5;
+                                        let n00 = grid_hash_2d(tw_x, tw_y, tw_s);
+                                        let n10 = grid_hash_2d(tw_x + 1, tw_y, tw_s);
+                                        let n01 = grid_hash_2d(tw_x, tw_y + 1, tw_s);
+                                        let n11 = grid_hash_2d(tw_x + 1, tw_y + 1, tw_s);
+                                        let tw_n = (n00 + (n10 - n00) * tw_ux) * (1.0 - tw_uy)
+                                            + (n01 + (n11 - n01) * tw_ux) * tw_uy;
+                                        (tw_n - 0.5) * 0.34 * tail_shatter_tu * (0.45 + 0.55 * lat_n.abs())
+                                    } else {
+                                        0.0
+                                    };
+                                    let u_norm = (((lat_n + xieyi_warp + outer_world_warp + tail_wander)
+                                        + 1.0)
                                         * 0.5)
                                         .clamp(0.0, 0.9999);
                                     let (tuft_idx, local_u) = if s.tufts > 1 {
@@ -2230,7 +2250,7 @@ fn rasterize_stamps_band(
                                     } else {
                                         1.0
                                     };
-                                    let eff_groove_depth = (if s.cent_drive > 0.12 {
+                                    let base_groove_depth = (if s.cent_drive > 0.12 {
                                         let out_coord = lat_n * s.cent_out_sign;
                                         let inner_keep_g = 0.08 + 0.62 * wild_dry;
                                         if out_coord < -0.15 {
@@ -2248,6 +2268,13 @@ fn rasterize_stamps_band(
                                     .max(ch_groove_floor))
                                         * inner_bend_damp
                                         * side_asym_damp;
+                                    // 收锋离纸段打开毛束间飞白裂隙，令残留长毫根根分明而不粘连成斜直灰条
+                                    let tail_gap_open = if tail_shatter_active || t_alive < 0.995 {
+                                        ((1.0 - t_alive) * 0.88).max(tail_shatter_tu * 0.56)
+                                    } else {
+                                        0.0
+                                    };
+                                    let eff_groove_depth = base_groove_depth.max(tail_gap_open).clamp(0.0, 1.0);
                                     let kept =
                                         (1.0 - eff_groove_depth * (1.0 - strand)).clamp(0.0, 1.0);
                                     let sharp_kept = if s.channel_active > 0.15 {
@@ -2326,7 +2353,13 @@ fn rasterize_stamps_band(
                                     } else {
                                         1.0
                                     };
-                                    cov *= sharp_kept * tail_shatter;
+                                    // 已离纸毛束（t_alive -> 0）直接脱触归零，保留最长 1-2 股主毫自然尖尾，消除直边斜切短条
+                                    let tuft_lift_gate = if t_alive < 0.998 {
+                                        t_alive.clamp(0.0, 1.0)
+                                    } else {
+                                        1.0
+                                    };
+                                    cov *= sharp_kept * tail_shatter * tuft_lift_gate;
                                     if cov <= 1e-4 {
                                         continue;
                                     }
@@ -4530,19 +4563,37 @@ pub fn rasterize_stroke_buffer(
         let mut tuft_tail_alive = [1.0f32; 8];
         if do_split
             && tufts > 1
+            && w_contact > 2.4
             && stroke_u > 0.58
             && !sym_wash
-            && (is_dry_zone || splay_boost > 0.18 || channel_active > 0.12 || (stroke_u > 0.74 && p < 0.45))
+            && (is_dry_zone || splay_boost > 0.14 || channel_active > 0.12 || (stroke_u > 0.72 && p < 0.45))
         {
-            let lift_drive = smoothstep(0.50, 0.16, p) * smoothstep(0.70, 0.96, stroke_u);
+            let lift_drive = smoothstep(0.54, 0.16, p) * smoothstep(0.66, 0.95, stroke_u);
+            let dry_tail_boost = if is_dry_zone {
+                (0.45 + 0.55 * dryness) * smoothstep(0.64, 0.92, stroke_u)
+            } else {
+                0.0
+            };
             let tail_fade_drive = dryness
-                .max(splay_boost * 0.88)
-                .max(channel_active * 0.75)
-                .max(lift_drive * 0.92)
+                .max(dry_tail_boost)
+                .max(splay_boost * 0.92)
+                .max(channel_active * 0.78)
+                .max(lift_drive * 0.96)
                 .clamp(0.0, 1.0);
-            for (ti, alive_slot) in tuft_tail_alive.iter_mut().enumerate().take(tufts.min(8)) {
-                let norm_pos = if tufts > 1 {
-                    ((ti as f32 / (tufts - 1) as f32) * 2.0 - 1.0).abs()
+            let n_tufts = tufts.min(8);
+            let spine_ti = n_tufts / 2;
+            let alt_spine_ti = if n_tufts >= 4 {
+                if (cfg.seed & 1) == 0 {
+                    spine_ti.saturating_sub(1)
+                } else {
+                    (spine_ti + 1).min(n_tufts - 1)
+                }
+            } else {
+                spine_ti
+            };
+            for (ti, alive_slot) in tuft_tail_alive.iter_mut().enumerate().take(n_tufts) {
+                let norm_pos = if n_tufts > 1 {
+                    ((ti as f32 / (n_tufts - 1) as f32) * 2.0 - 1.0).abs()
                 } else {
                     0.0
                 };
@@ -4554,19 +4605,25 @@ pub fn rasterize_stroke_buffer(
                 } else {
                     lift_drive * 0.65
                 };
-                // 仅 1-2 股最长主毫拖尾至 0.99，其余毛束在 0.64..0.93 错落离纸并归零虚化
-                let end_u = (0.995
-                    - (0.24 + 0.14 * wild_tail) * norm_pos
-                    + (h_end - 0.48) * (0.18 + 0.14 * wild_tail))
-                .clamp(0.62, 1.00);
-                let fade_start = (end_u - (0.18 + 0.08 * wild_tail)).max(0.54);
+                // 保证 1-2 股最长主毫拖尾至 0.96..1.00，其余毛束按内外侧与弹性在 0.68..0.92 错落离纸并归零虚化
+                let end_u = if ti == spine_ti {
+                    (0.995 + 0.01 * h_end).min(1.01)
+                } else if ti == alt_spine_ti {
+                    (0.935 + 0.045 * h_end).clamp(0.92, 0.99)
+                } else {
+                    (0.935
+                        - (0.18 + 0.10 * wild_tail) * norm_pos
+                        + (h_end - 0.48) * (0.14 + 0.08 * wild_tail))
+                    .clamp(0.68, 0.94)
+                };
+                let fade_start = (end_u - (0.15 + 0.07 * wild_tail)).max(0.60);
                 let alive = if stroke_u <= fade_start {
                     1.0
                 } else if stroke_u >= end_u {
                     0.0
                 } else {
                     let t_fade = ((stroke_u - fade_start) / (end_u - fade_start).max(0.04)).clamp(0.0, 1.0);
-                    (1.0 - t_fade) * (1.0 - t_fade) * (1.0 + 0.45 * (1.0 - t_fade)).min(1.0)
+                    (1.0 - t_fade) * (1.0 - t_fade) * (1.0 + 0.40 * (1.0 - t_fade)).min(1.0)
                 };
                 *alive_slot = (1.0 - tail_fade_drive * (1.0 - alive)).clamp(0.0, 1.0);
             }
