@@ -934,10 +934,13 @@ pub fn chamfer_distance_to_set(binary: &[u8], size: usize) -> Vec<f32> {
 /// 内部墨迹 EDT（每个前景像素到最近背景像素的距离，用于提取真实中轴脊线）。
 pub fn chamfer_interior_edt(mask: &[u8], size: usize) -> Vec<f32> {
     let n = size * size;
+    if size == 0 || mask.len() < n {
+        return vec![0.0; n];
+    }
     let mut bg = vec![0u8; n];
-    for i in 0..n {
-        if mask[i] == 0 {
-            bg[i] = 1;
+    for (dst, &m) in bg.iter_mut().zip(mask.iter().take(n)) {
+        if m == 0 {
+            *dst = 1;
         }
     }
     chamfer_distance_to_set(&bg, size)

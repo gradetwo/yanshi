@@ -1089,6 +1089,35 @@ pub(super) fn compute_internal_white_counter_mask(target: &[f32], ws: usize) -> 
     if ws < 8 || target.len() < n {
         return (vec![false; n], 0);
     }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ (ws as u64);
+    for &v in &target[..n] {
+        h ^= v.to_bits() as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    thread_local! {
+        static COUNTER_MASK_CACHE: std::cell::RefCell<Option<(usize, u64, Vec<bool>, usize)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    if let Some(hit) = COUNTER_MASK_CACHE.with(|c| {
+        let borrow = c.borrow();
+        if let Some((cws, ch, ref cmask, choles)) = *borrow {
+            if cws == ws && ch == h {
+                return Some((cmask.clone(), choles));
+            }
+        }
+        None
+    }) {
+        return hit;
+    }
+    let res = compute_internal_white_counter_mask_uncached(target, ws);
+    COUNTER_MASK_CACHE.with(|c| {
+        *c.borrow_mut() = Some((ws, h, res.0.clone(), res.1));
+    });
+    res
+}
+
+fn compute_internal_white_counter_mask_uncached(target: &[f32], ws: usize) -> (Vec<bool>, usize) {
+    let n = ws * ws;
     let thresh = 0.24f32;
     let mut exterior = vec![false; n];
     let mut queue: Vec<usize> = Vec::with_capacity(ws * 4);

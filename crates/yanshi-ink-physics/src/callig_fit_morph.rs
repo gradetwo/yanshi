@@ -584,8 +584,9 @@ pub fn apply_morphology_transfer(
             scaled_sum += w_l + w_r;
         }
         if n > 0 {
+            // scaled_sum accumulates full widths (w_l + w_r), so mean_w is already full brush width.
             let mean_w = scaled_sum / n as f32;
-            st.brush_size_px = (mean_w * 0.5).clamp(0.4, max_w);
+            st.brush_size_px = mean_w.clamp(0.4, max_w);
         }
     }
 

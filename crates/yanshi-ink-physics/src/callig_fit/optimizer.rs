@@ -3545,8 +3545,9 @@ pub(super) fn calibrate_stroke_normal_widths(
     let median_edt = if fg_edts.is_empty() {
         (ws as f32 * 0.04).max(2.0)
     } else {
-        fg_edts.sort_by(|a, b| a.total_cmp(b));
-        fg_edts[fg_edts.len() / 2].max(1.2)
+        let mid = fg_edts.len() / 2;
+        let (_, med, _) = fg_edts.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+        med.max(1.2)
     };
     // 严格单笔半宽上限：相对于字框短边 ≤ 0.085（全宽 ≤ 0.17），且 ≤ 1.95 * median_edt
     let max_global_half = (ws as f32 * 0.085)

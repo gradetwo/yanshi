@@ -349,6 +349,9 @@ pub(super) fn extract_strokes_from_ink_skeleton(
     // 共线断笔缝合：将交叉口处被打断的共线片段重新连成连续长笔画
     let end_tangent = |p: &[(f32, f32, f32)], at_end: bool| -> (f32, f32) {
         let len = p.len();
+        if len < 2 {
+            return (1.0, 0.0);
+        }
         let k = 4.min(len - 1);
         let (dx, dy) = if at_end {
             (
@@ -486,17 +489,19 @@ pub(super) fn extract_strokes_from_ink_skeleton(
         }
     }
 
-    raw_paths.sort_by(|a, b| {
-        let sa: f32 = a.iter().map(|p| p.2).sum();
-        let sb: f32 = b.iter().map(|p| p.2).sum();
-        sb.total_cmp(&sa)
-    });
-    raw_paths.truncate(max_strokes);
+    let mut scored: Vec<(f32, Vec<(f32, f32, f32)>)> = raw_paths
+        .into_iter()
+        .map(|p| (p.iter().map(|q| q.2).sum::<f32>(), p))
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.truncate(max_strokes);
+    let row_band = (size as f32 * 0.125).max(8.0);
+    let mut raw_paths: Vec<Vec<(f32, f32, f32)>> = scored.into_iter().map(|(_, p)| p).collect();
     raw_paths.sort_by(|a, b| {
         let ay = a[0].1;
         let by = b[0].1;
-        ((ay / 16.0).floor() as i32, a[0].0 as i32)
-            .cmp(&((by / 16.0).floor() as i32, b[0].0 as i32))
+        ((ay / row_band).floor() as i32, a[0].0 as i32)
+            .cmp(&((by / row_band).floor() as i32, b[0].0 as i32))
     });
 
     let mut strokes = Vec::with_capacity(raw_paths.len());

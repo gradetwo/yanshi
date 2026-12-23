@@ -1410,39 +1410,60 @@ pub fn refine_glyph_roi(
         (0.0, -shift_step),
     ];
 
-    // 局部坐标 + 笔宽微调（单笔背景缓存增量渲染 + 严格单调接受，每步仅光栅化 1 笔而非全字 N 笔）
+    // 局部坐标 + 笔宽微调（预渲染逐笔墨图缓存，O(N) 一次光栅化替代 K*(N-1) 次全字重渲染）
     let mut step_used = 0usize;
     let n_px = ws * ws;
     let mut comp_buf = vec![0.0f32; n_px];
+    let mut bg_ink = vec![0.0f32; n_px];
+    let mut per_stroke_inks: Vec<Vec<f32>> = if fc.strokes.len() > 1 && !target_sids.is_empty() {
+        (0..fc.strokes.len())
+            .map(|i| render_strokes_to_ink_map_ex(&fc.strokes[i..=i], mat, work_size, seed, true))
+            .collect()
+    } else {
+        Vec::new()
+    };
     for &sid in &target_sids {
         if step_used >= step_budget || sid >= fc.strokes.len() {
             break;
         }
         let has_bg = fc.strokes.len() > 1;
-        let bg_ink = if has_bg {
-            let others: Vec<PlannedStroke> = fc
-                .strokes
-                .iter()
-                .enumerate()
-                .filter(|&(i, _)| i != sid)
-                .map(|(_, s)| s.clone())
-                .collect();
-            render_strokes_to_ink_map_ex(&others, mat, work_size, seed, true)
-        } else {
-            Vec::new()
-        };
+        if has_bg {
+            bg_ink.fill(0.0);
+            for (j, s_ink) in per_stroke_inks.iter().enumerate() {
+                if j == sid {
+                    continue;
+                }
+                for i in 0..n_px {
+                    if s_ink[i] > bg_ink[i] {
+                        bg_ink[i] = s_ink[i];
+                    }
+                }
+            }
+        }
         let mut local_best_loss = {
-            let cur_single =
-                render_strokes_to_ink_map_ex(&fc.strokes[sid..=sid], mat, work_size, seed, true);
+            let cur_single = if has_bg {
+                &per_stroke_inks[sid]
+            } else {
+                per_stroke_inks.clear();
+                per_stroke_inks.push(render_strokes_to_ink_map_ex(
+                    &fc.strokes[sid..=sid],
+                    mat,
+                    work_size,
+                    seed,
+                    true,
+                ));
+                &per_stroke_inks[0]
+            };
             if has_bg {
                 for i in 0..n_px {
                     comp_buf[i] = bg_ink[i].max(cur_single[i]);
                 }
             } else {
-                comp_buf.copy_from_slice(&cur_single);
+                comp_buf.copy_from_slice(cur_single);
             }
             fast_weighted_roi_loss(&fc.target_work_ink, &comp_buf, weight_map)
         };
+        let stroke_start_loss = local_best_loss;
 
         // 1) 4 向平移探索
         for &(dx, dy) in &dirs {
@@ -1496,6 +1517,10 @@ pub fn refine_glyph_roi(
             } else {
                 fc.strokes[sid] = saved;
             }
+        }
+        if has_bg && local_best_loss + 1e-5 < stroke_start_loss && sid < per_stroke_inks.len() {
+            per_stroke_inks[sid] =
+                render_strokes_to_ink_map_ex(&fc.strokes[sid..=sid], mat, work_size, seed, true);
         }
     }
 
@@ -2375,5 +2400,30 @@ mod tests {
         assert!(rep.applied_count >= 1);
         let ang = strokes[0].points[0].nib_angle_deg.expect("nib_angle_deg should be set");
         assert!((ang - 60.0).abs() < 1e-4, "expected 60.0, got {ang}");
+    }
+
+    #[test]
+    fn chamfer_interior_edt_handles_truncated_mask_without_panic() {
+        let out = crate::callig_fit_ir::chamfer_interior_edt(&[1u8; 4], 8);
+        assert_eq!(out.len(), 64);
+        assert!(out.iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn morphology_transfer_identity_preserves_brush_size_px() {
+        let mut strokes = vec![sample_stroke(0, 10.0, 20.0, 54.0, 20.0)];
+        for pt in &mut strokes[0].points {
+            pt.width_left = None;
+            pt.width_right = None;
+        }
+        let orig_brush = strokes[0].brush_size_px;
+        let prior = crate::callig_fit_morph::MorphologyPrior::default();
+        crate::callig_fit_morph::apply_morphology_transfer(&mut strokes, &prior, 128.0, 1.0);
+        assert!(
+            (strokes[0].brush_size_px - orig_brush).abs() < 1e-3,
+            "identity morphology transfer must not halve brush_size_px: got {} vs {}",
+            strokes[0].brush_size_px,
+            orig_brush
+        );
     }
 }

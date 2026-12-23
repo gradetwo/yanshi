@@ -1591,6 +1591,7 @@ fn fit_calligraphy_plate_with_plate(
             let src_span = cw.min(ch).max(1) as f32;
             let max_full_src = (src_span * 0.139).clamp(8.0, 26.0);
             let max_half_work = (max_full_src * 0.5 * wc.source_to_work.scale).max(1.2);
+            let saved_strokes = cur_strokes.clone();
             let mut width_clamped = false;
             for st in &mut cur_strokes {
                 for pt in &mut st.points {
@@ -1609,8 +1610,17 @@ fn fit_calligraphy_plate_with_plate(
                 }
             }
             if width_clamped {
-                final_ink = render_strokes_to_ink_map(&cur_strokes, &unit_mat, work_size, seed);
-                final_metrics = evaluate_fit_loss(&final_ink, &wc.target_ink, wc.stats, ws, 0.0);
+                let cand_ink = render_strokes_to_ink_map(&cur_strokes, &unit_mat, work_size, seed);
+                let cand_metrics = evaluate_fit_loss(&cand_ink, &wc.target_ink, wc.stats, ws, 0.0);
+                // 仅在未引发严重拟合退化时接受硬钳制，否则回滚
+                if cand_metrics.total_loss <= final_metrics.total_loss + 0.08
+                    && cand_metrics.soft_iou + 0.05 >= final_metrics.soft_iou
+                {
+                    final_ink = cand_ink;
+                    final_metrics = cand_metrics;
+                } else {
+                    cur_strokes = saved_strokes;
+                }
             }
         }
 

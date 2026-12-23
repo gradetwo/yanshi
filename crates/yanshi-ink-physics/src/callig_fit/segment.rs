@@ -119,7 +119,9 @@ fn adaptive_column_spans(
     sorted.sort_by(|a, b| a.total_cmp(b));
     let base = sorted[(sorted.len() / 10).min(sorted.len() - 1)];
     let hi = sorted[(sorted.len() * 95 / 100).min(sorted.len() - 1)];
-    if hi - base < 8.0 {
+    let col_h_f = gy1.saturating_sub(gy0).max(1) as f32;
+    let min_contrast = (col_h_f * 0.04).clamp(3.0, 8.0);
+    if hi - base < min_contrast {
         return initial;
     }
     // 轻微平滑，避免单像素石花让投影尖刺把字列切碎
@@ -139,7 +141,7 @@ fn adaptive_column_spans(
             .map(|&(a, b)| raw[a..b].iter().sum::<f32>())
             .collect();
         let max_mass = masses.iter().copied().fold(0.0f32, f32::max);
-        let min_mass = (max_mass * 0.035).max(18.0);
+        let min_mass = (max_mass * 0.035).max((col_h_f * 0.08).clamp(6.0, 18.0));
         let mut keep = Vec::with_capacity(spans.len());
         for (sp, m) in spans.iter().copied().zip(masses) {
             if sp.1.saturating_sub(sp.0) >= 6 && m >= min_mass {

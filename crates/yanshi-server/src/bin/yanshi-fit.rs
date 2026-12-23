@@ -238,7 +238,11 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
         seq
     ));
     fs::write(&tmp, bytes).map_err(|e| format!("写入临时文件失败 {}: {e}", tmp.display()))?;
-    fs::rename(&tmp, path).map_err(|e| format!("原子落盘失败 {}: {e}", path.display()))
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("原子落盘失败 {}: {e}", path.display()));
+    }
+    Ok(())
 }
 
 fn print_capabilities_json() {
@@ -264,7 +268,20 @@ fn print_capabilities_json() {
             "--constraints": true,
             "--weight-map": true,
             "--out-residual-dir": true,
-            "--style-strength": true
+            "--style-strength": true,
+            "--jobs": true,
+            "--resume": true,
+            "--manifest": true,
+            "--out-root": true,
+            "--request": true,
+            "--state": true,
+            "--work-size": true,
+            "--passes": true,
+            "--seed": true,
+            "--evidence-level": true,
+            "--candidates": true,
+            "--max-steps": true,
+            "--synthesize-text": true
         },
         "subcommands": [
             "fit-plate", "fit-single", "refine", "style-fit",
@@ -2572,9 +2589,17 @@ fn main() {
     // 统一书体名（kai/running/cursive/clerical/seal -> kaishu/xingshu/caoshu/lishu/zhuanshu）
     cli.script = normalize_script_name(&cli.script);
 
-    // 全局并行度配置（若用户指定 --jobs N，设置 RAYON_NUM_THREADS）
+    // 全局并行度配置（batch 模式已启动多 OS 工作线程，预算 Rayon 线程避免 N×N 过载）
     if let Some(j) = cli.jobs.filter(|&n| n >= 1) {
-        env::set_var("RAYON_NUM_THREADS", j.to_string());
+        if cli.subcommand == Subcommand::Batch && j > 1 {
+            let avail = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(j);
+            let rayon_budget = (avail / j).max(1);
+            env::set_var("RAYON_NUM_THREADS", rayon_budget.to_string());
+        } else {
+            env::set_var("RAYON_NUM_THREADS", j.to_string());
+        }
     }
 
     // 兼容 legacy 直接传入 `--ir <path>`
