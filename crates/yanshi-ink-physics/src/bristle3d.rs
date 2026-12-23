@@ -2157,7 +2157,7 @@ fn rasterize_stamps_band(
                                     } else {
                                         1.0
                                     };
-                                    let strand_coh =
+                                    let (strand_coh, outer_break_direct) =
                                         if s.is_dry_zone && s.dryness > 0.25 && !sym_wash {
                                             let ti = tuft_idx.min(7);
                                             let track_phase = lat_n * (s.eff_tufts_f * 0.96)
@@ -2187,12 +2187,15 @@ fn rasterize_stamps_band(
                                             } else {
                                                 1.0
                                             };
-                                            (0.64 + 0.36 * track)
-                                                * s.strand_fork_mul[ti]
-                                                * t_alive
-                                                * outer_break
+                                            (
+                                                (0.64 + 0.36 * track)
+                                                    * s.strand_fork_mul[ti]
+                                                    * t_alive
+                                                    * outer_break,
+                                                outer_break,
+                                            )
                                         } else {
-                                            t_alive
+                                            (t_alive, 1.0)
                                         };
                                     let strand = if s.channel_active > 0.05 {
                                         (ch_floor + (1.0 - ch_floor) * groove_mask)
@@ -2359,7 +2362,13 @@ fn rasterize_stamps_band(
                                     } else {
                                         1.0
                                     };
-                                    cov *= sharp_kept * tail_shatter * tuft_lift_gate;
+                                    // 外侧干丝挂断（outer_break_direct）同样直接门控覆盖率，避免被 eff_groove_depth < 1.0 稀释回连续细灰线
+                                    let outer_snap_gate = if outer_break_direct < 0.99 {
+                                        (0.35 + 0.65 * outer_break_direct).clamp(0.0, 1.0)
+                                    } else {
+                                        1.0
+                                    };
+                                    cov *= sharp_kept * tail_shatter * tuft_lift_gate * outer_snap_gate;
                                     if cov <= 1e-4 {
                                         continue;
                                     }
@@ -2648,11 +2657,21 @@ fn rasterize_stamps_band(
                             let s11 = grid_hash_2d(ix5 + 1, iy5 + 1, cfg.paper_seed ^ 0x6B1D_3A95);
                             let coarse_n = (s00 + (s10 - s00) * tx5) * (1.0 - ty5)
                                 + (s01 + (s11 - s01) * tx5) * ty5;
-                            let mid_n = grid_hash_2d(
-                                gx.div_euclid(2),
-                                py.div_euclid(2),
-                                cfg.paper_seed ^ 0x9E37_4C11,
-                            );
+                            let mid_n = {
+                                let fxm = gx as f32 * 0.42;
+                                let fym = py as f32 * 0.42;
+                                let ixm = fxm.floor() as i32;
+                                let iym = fym.floor() as i32;
+                                let txm = fxm - ixm as f32;
+                                let tym = fym - iym as f32;
+                                let sm = cfg.paper_seed ^ 0x9E37_4C11;
+                                let m00 = grid_hash_2d(ixm, iym, sm);
+                                let m10 = grid_hash_2d(ixm + 1, iym, sm);
+                                let m01 = grid_hash_2d(ixm, iym + 1, sm);
+                                let m11 = grid_hash_2d(ixm + 1, iym + 1, sm);
+                                (m00 + (m10 - m00) * txm) * (1.0 - tym)
+                                    + (m01 + (m11 - m01) * txm) * tym
+                            };
                             if edge_soft_c >= 0.25 {
                                 // 高 edge_soft 下增加 9px 纤维团聚层 + 15px 生宣水囊斑驳层（“花墨/碳粒沉降”与透亮水孔）
                                 let fx9 = gx as f32 * (1.0 / 9.0);
@@ -2725,11 +2744,21 @@ fn rasterize_stamps_band(
                             .clamp(0.0, 0.88);
                             if dry_drive > 0.02 {
                                 // 高频生宣纤维纸牙 + 笔毫覆盖度耦合（沿实际丝缕谷脊拉开干擦灰粉与实黑飞白，避免各向同性散点）
-                                let fine_n = grid_hash_2d(
-                                    gx.div_euclid(2),
-                                    py.div_euclid(2),
-                                    cfg.paper_seed ^ 0xA14E_93C5,
-                                );
+                                let fine_n = {
+                                    let fxf = gx as f32 * 0.42;
+                                    let fyf = py as f32 * 0.42;
+                                    let ixf = fxf.floor() as i32;
+                                    let iyf = fyf.floor() as i32;
+                                    let txf = fxf - ixf as f32;
+                                    let tyf = fyf - iyf as f32;
+                                    let sf = cfg.paper_seed ^ 0xA14E_93C5;
+                                    let q00 = grid_hash_2d(ixf, iyf, sf);
+                                    let q10 = grid_hash_2d(ixf + 1, iyf, sf);
+                                    let q01 = grid_hash_2d(ixf, iyf + 1, sf);
+                                    let q11 = grid_hash_2d(ixf + 1, iyf + 1, sf);
+                                    (q00 + (q10 - q00) * txf) * (1.0 - tyf)
+                                        + (q01 + (q11 - q01) * txf) * tyf
+                                };
                                 let fx5 = gx as f32 * 0.20;
                                 let fy5 = py as f32 * 0.20;
                                 let ix5 = fx5.floor() as i32;
@@ -3392,11 +3421,15 @@ pub fn rasterize_stroke_buffer(
             st.tip_pos[0] -= lag_x * pull;
             st.tip_pos[1] -= lag_y * pull;
         }
-        let suppress_auto_chisel = cfg.corner_style == CornerStyle::Auto
+        let dry_tail_exit = stroke_u > 0.72
+            && p < 0.45
+            && (res.water_load < 0.28 || cfg.splay_boost > 0.22);
+        let suppress_auto_chisel = (cfg.corner_style == CornerStyle::Auto
             && ((stroke_u > 0.68 && p < 0.58)
                 || cfg.profile.hair_kind == BrushHairKind::KuBi
                 || cfg.splay_boost > 0.22
-                || res.water_load < 0.28);
+                || res.water_load < 0.28))
+            || (cfg.corner_style == CornerStyle::SquareChisel && dry_tail_exit);
         let chisel_thresh = if suppress_auto_chisel {
             -2.0
         } else {
