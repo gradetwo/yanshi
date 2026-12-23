@@ -4586,18 +4586,16 @@ fn register_similarity_coarse_to_fine(
     );
 
     for &ang in &coarse_angles {
+        // 旋转三角函数外提至角度层，避免内层 (dx, dy) 网格重复计算 cos/sin
+        let base_tf = SimilarityTransform::from_params(cw, ch, 0.0, 0.0, ang, 1.0);
         let mut dy = -c_max_shift;
         while dy <= c_max_shift {
             let mut dx = -c_max_shift;
             while dx <= c_max_shift {
-                let s = eval_sim(
-                    &c_anchors,
-                    c_ep,
-                    &tgt_c,
-                    cw,
-                    ch,
-                    SimilarityTransform::from_params(cw, ch, dx as f32, dy as f32, ang, 1.0),
-                );
+                let mut tf_cur = base_tf;
+                tf_cur.dx = dx as f32;
+                tf_cur.dy = dy as f32;
+                let s = eval_sim(&c_anchors, c_ep, &tgt_c, cw, ch, tf_cur);
                 if s > best_cscore + 1e-4 {
                     best_cscore = s;
                     best_cdx = dx as f32;
@@ -5186,55 +5184,70 @@ pub fn fit_delta_strokes(
         };
     }
 
-    // 1. 估算宣纸基底亮度与基底 RGB（90% 分位），同时支持水墨与亮色颜料（藤黄/朱膘/石绿/花青）感知差分
-    let mut luma_samples = Vec::with_capacity((w * h / 16).max(64));
-    let mut target_luma_all = vec![244.0f32; w * h];
-    let mut prev_luma_all = vec![244.0f32; w * h];
-    for i in 0..(w * h) {
-        let o = i * 4;
-        let pl = 0.299 * f32::from(prev_rgba[o])
-            + 0.587 * f32::from(prev_rgba[o + 1])
-            + 0.114 * f32::from(prev_rgba[o + 2]);
+    // 1. 估算宣纸基底亮度与基底 RGB（90% 分位，O(N) select_nth 替代全排序），单次融合扫描计算亮度与感知暗度图
+    let total_px = w * h;
+    let mut luma_samples = Vec::with_capacity((total_px / 16).max(64));
+    let mut idx_s = 0usize;
+    while idx_s < total_px {
+        let o = idx_s * 4;
         let tl = 0.299 * f32::from(target_rgba[o])
             + 0.587 * f32::from(target_rgba[o + 1])
             + 0.114 * f32::from(target_rgba[o + 2]);
-        prev_luma_all[i] = pl;
-        target_luma_all[i] = tl;
-        if i % 16 == 0 {
-            luma_samples.push((tl, target_rgba[o], target_rgba[o + 1], target_rgba[o + 2]));
-        }
+        luma_samples.push((tl, target_rgba[o], target_rgba[o + 1], target_rgba[o + 2]));
+        idx_s += 16;
     }
-    luma_samples.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    let (paper_luma, paper_r, paper_g, paper_b) = luma_samples
-        .get((luma_samples.len() * 90) / 100)
-        .copied()
-        .map(|(l, r, g, b)| (l.clamp(160.0, 255.0), f32::from(r), f32::from(g), f32::from(b)))
-        .unwrap_or((244.0, 244.0, 240.0, 232.0));
+    let (paper_luma, paper_r, paper_g, paper_b) = if !luma_samples.is_empty() {
+        let k = ((luma_samples.len() * 90) / 100).min(luma_samples.len() - 1);
+        let (_, &mut (l, r, g, b), _) = luma_samples
+            .select_nth_unstable_by(k, |a, b| a.0.total_cmp(&b.0));
+        (l.clamp(160.0, 255.0), f32::from(r), f32::from(g), f32::from(b))
+    } else {
+        (244.0, 244.0, 240.0, 232.0)
+    };
     let inv_paper = 1.0 / paper_luma.max(32.0);
     const INV_CHROMA_NORM: f32 = 1.0 / 320.0;
+    const CHROMA_SCALE: f32 = 0.78 * INV_CHROMA_NORM;
+    const CHROMA_SCALE_SQ: f32 = CHROMA_SCALE * CHROMA_SCALE;
 
-    let mut prev_dark = vec![0.0f32; w * h];
-    let mut target_dark = vec![0.0f32; w * h];
+    let mut target_luma_all = vec![244.0f32; total_px];
+    let mut prev_dark = vec![0.0f32; total_px];
+    let mut target_dark = vec![0.0f32; total_px];
     let mut prev_ink_energy = 0.0f64;
-    for i in 0..(w * h) {
+    for i in 0..total_px {
         let o = i * 4;
-        let p_luma_d = ((paper_luma - prev_luma_all[i]) * inv_paper).clamp(0.0, 1.0);
-        let p_dr = f32::from(prev_rgba[o]) - paper_r;
-        let p_dg = f32::from(prev_rgba[o + 1]) - paper_g;
-        let p_db = f32::from(prev_rgba[o + 2]) - paper_b;
-        let p_chroma_d =
-            ((p_dr * p_dr + p_dg * p_dg + p_db * p_db).sqrt() * INV_CHROMA_NORM).clamp(0.0, 1.0);
-        let pd = p_luma_d.max(p_chroma_d * 0.78);
+        let pr = f32::from(prev_rgba[o]);
+        let pg = f32::from(prev_rgba[o + 1]);
+        let pb = f32::from(prev_rgba[o + 2]);
+        let pl = 0.299 * pr + 0.587 * pg + 0.114 * pb;
+        let p_luma_d = ((paper_luma - pl) * inv_paper).clamp(0.0, 1.0);
+        let p_dr = pr - paper_r;
+        let p_dg = pg - paper_g;
+        let p_db = pb - paper_b;
+        let p_d2 = p_dr * p_dr + p_dg * p_dg + p_db * p_db;
+        // 精确平方阈值跳过 ~85% 纸底像素的 sqrt()，数值与原式完全等价
+        let pd = if p_d2 * CHROMA_SCALE_SQ > p_luma_d * p_luma_d {
+            (p_d2.sqrt() * INV_CHROMA_NORM).clamp(0.0, 1.0) * 0.78
+        } else {
+            p_luma_d
+        };
         prev_dark[i] = pd;
         prev_ink_energy += f64::from(pd) * f64::from(pd);
 
-        let t_luma_d = ((paper_luma - target_luma_all[i]) * inv_paper).clamp(0.0, 1.0);
-        let t_dr = f32::from(target_rgba[o]) - paper_r;
-        let t_dg = f32::from(target_rgba[o + 1]) - paper_g;
-        let t_db = f32::from(target_rgba[o + 2]) - paper_b;
-        let t_chroma_d =
-            ((t_dr * t_dr + t_dg * t_dg + t_db * t_db).sqrt() * INV_CHROMA_NORM).clamp(0.0, 1.0);
-        target_dark[i] = t_luma_d.max(t_chroma_d * 0.78);
+        let tr = f32::from(target_rgba[o]);
+        let tg = f32::from(target_rgba[o + 1]);
+        let tb = f32::from(target_rgba[o + 2]);
+        let tl = 0.299 * tr + 0.587 * tg + 0.114 * tb;
+        target_luma_all[i] = tl;
+        let t_luma_d = ((paper_luma - tl) * inv_paper).clamp(0.0, 1.0);
+        let t_dr = tr - paper_r;
+        let t_dg = tg - paper_g;
+        let t_db = tb - paper_b;
+        let t_d2 = t_dr * t_dr + t_dg * t_dg + t_db * t_db;
+        target_dark[i] = if t_d2 * CHROMA_SCALE_SQ > t_luma_d * t_luma_d {
+            (t_d2.sqrt() * INV_CHROMA_NORM).clamp(0.0, 1.0) * 0.78
+        } else {
+            t_luma_d
+        };
     }
 
     // 2. 两阶段相似变换配准（平移 + 旋转 + 等比缩放）

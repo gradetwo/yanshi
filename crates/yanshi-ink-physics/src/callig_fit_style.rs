@@ -1521,6 +1521,7 @@ fn apply_geometric_style_transfer(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_style_energy(
     base: &[PlannedStroke],
     cand: &[PlannedStroke],

@@ -78,16 +78,15 @@ fn column_natural_rows(
         return (0, false);
     }
     let mut y_proj = vec![0.0f32; h];
-    for y in gy0..gy1 {
+    for (y, proj_slot) in y_proj.iter_mut().enumerate().take(gy1).skip(gy0) {
         let row = y * w;
         let mut sum = 0.0f32;
-        for x in cx0..cx1 {
-            let v = ink_map[row + x];
+        for &v in &ink_map[row + cx0..row + cx1] {
             if v > 0.10 {
                 sum += v;
             }
         }
-        y_proj[y] = sum;
+        *proj_slot = sum;
     }
     let max_y_proj = y_proj.iter().copied().fold(0.0f32, f32::max);
     let y_thresh = (max_y_proj * 0.07).max(0.8);
@@ -102,6 +101,7 @@ fn column_natural_rows(
 
 /// 噪声拓片/深色纸本中列间隙往往没有绝对零墨量，普通固定阈值会把多列粘成一列。
 /// 在投影相对谷底/峰值的多个候选阈值上切列，并用「列内自然字数是否吻合期望总字数」挑选最优切法。
+#[allow(clippy::too_many_arguments)]
 fn adaptive_column_spans(
     ink_map: &[f32],
     w: usize,
@@ -124,10 +124,10 @@ fn adaptive_column_spans(
     }
     // 轻微平滑，避免单像素石花让投影尖刺把字列切碎
     let mut smooth = vec![0.0f32; w];
-    for x in 0..w {
+    for (x, sm_slot) in smooth.iter_mut().enumerate().take(w) {
         let x0 = x.saturating_sub(2);
         let x1 = (x + 3).min(w);
-        smooth[x] = raw[x0..x1].iter().sum::<f32>() / (x1 - x0) as f32;
+        *sm_slot = raw[x0..x1].iter().sum::<f32>() / (x1 - x0) as f32;
     }
     let merge_gap = (w / 45).max(3);
     let filter_and_score = |mut spans: Vec<(usize, usize)>| -> (usize, Vec<(usize, usize)>) {

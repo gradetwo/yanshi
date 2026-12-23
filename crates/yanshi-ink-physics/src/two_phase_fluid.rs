@@ -578,11 +578,18 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                             let n11 = crate::tile_field::grid_hash_2d(ix5 + 1, iy5 + 1, layer.seed ^ 0x3A7E_119D);
                             let coarse_n = (n00 + (n10 - n00) * tx5) * (1.0 - ty5)
                                 + (n01 + (n11 - n01) * tx5) * ty5;
-                            let mid_n = crate::tile_field::grid_hash_2d(
-                                gx.div_euclid(2),
-                                gy.div_euclid(2),
-                                layer.seed ^ 0x5B3A_91D7,
-                            );
+                            let fx3 = gx as f32 * (1.0 / 3.0);
+                            let fy3 = gy as f32 * (1.0 / 3.0);
+                            let ix3 = fx3.floor() as i32;
+                            let iy3 = fy3.floor() as i32;
+                            let tx3 = fx3 - ix3 as f32;
+                            let ty3 = fy3 - iy3 as f32;
+                            let m00 = crate::tile_field::grid_hash_2d(ix3, iy3, layer.seed ^ 0x5B3A_91D7);
+                            let m10 = crate::tile_field::grid_hash_2d(ix3 + 1, iy3, layer.seed ^ 0x5B3A_91D7);
+                            let m01 = crate::tile_field::grid_hash_2d(ix3, iy3 + 1, layer.seed ^ 0x5B3A_91D7);
+                            let m11 = crate::tile_field::grid_hash_2d(ix3 + 1, iy3 + 1, layer.seed ^ 0x5B3A_91D7);
+                            let mid_n = (m00 + (m10 - m00) * tx3) * (1.0 - ty3)
+                                + (m01 + (m11 - m01) * tx3) * ty3;
                             let fiber_w = (coarse_n - 0.5) * 0.30 + (mid_n - 0.5) * 0.14;
                             let edge_t = 1.0 - smoothstep(0.06, 0.99, (cov_here + fiber_w).clamp(0.0, 1.0));
                             let feather_cut = (edge_t * wet_s * 0.84).clamp(0.0, 0.86);
