@@ -1445,7 +1445,8 @@ impl LayerXuanState {
                             let dr = f32::from(band_out[ooff]) * (1.0 / 255.0);
                             let dg = f32::from(band_out[ooff + 1]) * (1.0 / 255.0);
                             let db = f32::from(band_out[ooff + 2]) * (1.0 / 255.0);
-                            let a = ink_mass_to_alpha(ft.mass(idx));
+                            let m = ft.mass(idx);
+                            let a = ink_mass_to_alpha(m);
                             let (nr, ng, nb) = blend_ink_optical(
                                 dr,
                                 dg,
@@ -1456,12 +1457,17 @@ impl LayerXuanState {
                                 a,
                                 ft.opaque_f32(idx),
                             );
+                            let gx = (px0 + rel_x) as i32;
+                            let gy = py as i32;
+                            let (nr, ng, nb) = Self::apply_ink_luster_and_translucency_rgb(
+                                nr, ng, nb, gx, gy, m, self.seed,
+                            );
                             let (nr, ng, nb) = Self::apply_ink_floor_luma_rgb(
                                 nr,
                                 ng,
                                 nb,
-                                (px0 + rel_x) as i32,
-                                py as i32,
+                                gx,
+                                gy,
                                 self.ink_floor_luma,
                                 self.seed,
                             );
@@ -1662,7 +1668,8 @@ impl LayerXuanState {
                             let dr = f32::from(band_out[ooff]) * (1.0 / 255.0);
                             let dg = f32::from(band_out[ooff + 1]) * (1.0 / 255.0);
                             let db = f32::from(band_out[ooff + 2]) * (1.0 / 255.0);
-                            let a = ink_mass_to_alpha(ft.mass(idx));
+                            let m = ft.mass(idx);
+                            let a = ink_mass_to_alpha(m);
                             let (nr, ng, nb) = blend_ink_optical(
                                 dr,
                                 dg,
@@ -1673,12 +1680,17 @@ impl LayerXuanState {
                                 a,
                                 ft.opaque_f32(idx),
                             );
+                            let gx = ox + (lx0 + rel_x) as i32;
+                            let gy = oy + ly as i32;
+                            let (nr, ng, nb) = Self::apply_ink_luster_and_translucency_rgb(
+                                nr, ng, nb, gx, gy, m, self.seed,
+                            );
                             let (nr, ng, nb) = Self::apply_ink_floor_luma_rgb(
                                 nr,
                                 ng,
                                 nb,
-                                ox + (lx0 + rel_x) as i32,
-                                oy + ly as i32,
+                                gx,
+                                gy,
                                 self.ink_floor_luma,
                                 self.seed,
                             );
