@@ -990,6 +990,14 @@ fn fit_calligraphy_plate_with_plate(
         }
     }
 
+    // 阶段 3a+：整版蘸墨衰减锯齿校准（剥离单页涨墨/枯笔波动对固有骨架压感的污染）
+    let plate_ink_dip_muls: Vec<f32> = if warm_chars.len() >= 3 {
+        let maps: Vec<Vec<f32>> = warm_chars.iter().map(|wc| wc.target_ink.clone()).collect();
+        estimate_plate_ink_dip_multipliers(&maps)
+    } else {
+        vec![1.0f32; warm_chars.len()]
+    };
+
     // 阶段 3b：内环（各单字并行：增量 O(AABB) 代理光栅化 + EDT 势场 + 7 节点 + 剪枝 + 残差补笔）
     let is_long_plate = warm_chars.len() >= 16;
     let fit_one_char = |(idx, wc): (usize, &WarmChar)| -> FittedCharResult {
@@ -1007,7 +1015,26 @@ fn fit_calligraphy_plate_with_plate(
             });
 
         let field = &wc.field;
-        let ink_density = (wc.stats.mean_ink * 1.12).clamp(0.35, 0.96);
+        let dip_mul = plate_ink_dip_muls.get(idx).copied().unwrap_or(1.0).clamp(0.75, 1.25);
+        let char_mat = FittedMaterialParams {
+            tip_ink: (best_mat.tip_ink * dip_mul).clamp(0.18, 0.99),
+            belly_ink: (best_mat.belly_ink * dip_mul).clamp(0.15, 0.98),
+            ..best_mat.clone()
+        };
+        let ink_density = (wc.stats.mean_ink * 1.12 * dip_mul).clamp(0.32, 0.98);
+        // 折笔重节点运动学算子检测（对复合折笔识别曲率极大值点并微调顿压峰值）
+        for st in &mut cur_strokes {
+            if st.points.len() >= 5 {
+                let corners = detect_compound_stroke_corners(st, 35.0);
+                for c in corners {
+                    let k = ((c.s_norm * (st.points.len().saturating_sub(1)) as f32).round() as usize)
+                        .min(st.points.len().saturating_sub(1));
+                    let p_boost = (1.0 + 0.12 * c.press_dz.clamp(0.0, 1.0)).clamp(1.0, 1.14);
+                    st.points[k].pressure = (st.points[k].pressure * p_boost).clamp(0.08, 1.0);
+                }
+            }
+        }
+        let _ = &char_mat;
         let mut iters = 0usize;
 
         // 1) 单字整体仿射 + 微旋转对齐（tx, ty, sx, sy, rot_deg，复用画布零堆分配评估）

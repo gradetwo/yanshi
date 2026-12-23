@@ -1813,6 +1813,85 @@ pub fn compute_whitespace_energy(strokes: &[PlannedStroke], work_size: f32) -> f
 }
 
 /// Phase 1: 部件穿插避让坐标搜索优化（平移各部首槽位使凸出笔画嵌入相邻留白同时零碰撞）。
+
+/// Phase 2 拉格朗日/Gauss-Seidel 拓扑搭接投影锁（保持 L0 原始 T/L/X 笔画搭接关系，防止封口裂开或穿底）。
+fn apply_gauss_seidel_topology_lock(
+    base_strokes: &[PlannedStroke],
+    strokes: &mut [PlannedStroke],
+    ws_f: f32,
+) {
+    let n = base_strokes.len().min(strokes.len());
+    if n < 2 {
+        return;
+    }
+    let tol = (ws_f * 0.045).max(3.5);
+    let tol2 = tol * tol;
+    // Collect endpoint-to-point attachments present in base_strokes: (stroke_i, pt_idx_i, stroke_j, pt_idx_j, base_dx, base_dy)
+    let mut locks: Vec<(usize, usize, usize, usize, f32, f32)> = Vec::new();
+    for i in 0..n {
+        let bi = &base_strokes[i].points;
+        if bi.len() < 2 || strokes[i].points.len() != bi.len() {
+            continue;
+        }
+        for &ei in &[0usize, bi.len() - 1] {
+            let p = &bi[ei];
+            let mut best: Option<(usize, usize, f32)> = None;
+            for j in 0..n {
+                if i == j {
+                    continue;
+                }
+                let bj = &base_strokes[j].points;
+                if bj.len() < 2 || strokes[j].points.len() != bj.len() {
+                    continue;
+                }
+                for (kj, q) in bj.iter().enumerate() {
+                    let dx = p.x - q.x;
+                    let dy = p.y - q.y;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 <= tol2 {
+                        if best.map_or(true, |(_, _, bd2)| d2 < bd2) {
+                            best = Some((j, kj, d2));
+                        }
+                    }
+                }
+            }
+            if let Some((j, kj, _)) = best {
+                let q = &base_strokes[j].points[kj];
+                locks.push((i, ei, j, kj, p.x - q.x, p.y - q.y));
+            }
+        }
+    }
+    if locks.is_empty() {
+        return;
+    }
+    for _iter in 0..4 {
+        for &(i, ei, j, kj, bdx, bdy) in &locks {
+            let qx = strokes[j].points[kj].x;
+            let qy = strokes[j].points[kj].y;
+            let target_x = qx + bdx;
+            let target_y = qy + bdy;
+            let cur_x = strokes[i].points[ei].x;
+            let cur_y = strokes[i].points[ei].y;
+            let ex = (target_x - cur_x).clamp(-tol * 1.5, tol * 1.5);
+            let ey = (target_y - cur_y).clamp(-tol * 1.5, tol * 1.5);
+            // Smooth falloff along the first/last 3 points of stroke i so the endpoint locks cleanly without kinking
+            let len_i = strokes[i].points.len();
+            for k in 0..len_i {
+                let dist_idx = if ei == 0 { k } else { len_i - 1 - k };
+                if dist_idx <= 2 {
+                    let w = match dist_idx {
+                        0 => 0.55f32,
+                        1 => 0.25f32,
+                        _ => 0.10f32,
+                    };
+                    strokes[i].points[k].x = (strokes[i].points[k].x + ex * w).clamp(0.0, ws_f);
+                    strokes[i].points[k].y = (strokes[i].points[k].y + ey * w).clamp(0.0, ws_f);
+                }
+            }
+        }
+    }
+}
+
 fn optimize_component_interlock(
     strokes: &mut [PlannedStroke],
     work_size: f32,
@@ -2730,6 +2809,7 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 }
                 let gap_px = (ws_f * (0.045 + 0.04 * (1.0 - cand_target_zg.clamp(0.3, 0.9)))).max(2.0);
                 optimize_component_interlock(&mut best_strokes, ws_f, gap_px);
+                apply_gauss_seidel_topology_lock(&base_strokes, &mut best_strokes, ws_f);
             }
             let mut best_e = evaluate_style_energy(
                 &base_strokes,
