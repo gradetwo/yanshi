@@ -600,6 +600,29 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                             fluid.water[tidx] = (fluid.water[tidx] + cap_water).min(1.0);
                         }
                     }
+                    // 积墨法（干叠重墨）：当浓/焦墨叠落于已固着重墨区时，按生宣纤维微起伏保留透气微光，避免多层重墨压死发闷
+                    if !po_mo_wet_gate
+                        && prev_w_pre <= 0.08
+                        && fixed_m > 0.48
+                        && add_m > 0.35
+                        && w <= 0.48
+                    {
+                        let crest_c = crate::tile_field::grid_hash_2d(
+                            gx.div_euclid(4),
+                            gy.div_euclid(4),
+                            layer.seed ^ 0x6D2B_79F5,
+                        );
+                        let crest_f = crate::tile_field::grid_hash_2d(
+                            gx.div_euclid(2),
+                            gy.div_euclid(2),
+                            layer.seed ^ 0x9E37_79B9,
+                        );
+                        let breath_n = crest_c * 0.62 + crest_f * 0.38;
+                        let stack_s = smoothstep(0.48, 1.15, fixed_m);
+                        // 纸峰略减滞留以透出底层墨光，纸谷略增沉降以拉出黑中层次（0.84..1.05）
+                        let jimo_mul = 1.0 + stack_s * ((0.52 - breath_n) * 0.30).clamp(-0.16, 0.06);
+                        add_m *= jimo_mul;
+                    }
                     if (w_repel > 1e-3 || wet_repel > 1e-3) && add_m > 1e-5 {
                         let prev_w_here = fluid.water[tidx];
                         if w_repel > 1e-3 && prev_w_here > 0.06 && prev_w_here < 0.78 {
@@ -3166,6 +3189,8 @@ pub fn step_layer_fluid_coupled(
     let mut coords_vec: Vec<TileCoord> = Vec::with_capacity(64);
     let mut missing_fibers: Vec<TileCoord> = Vec::with_capacity(32);
     let mut perm_coords: Vec<TileCoord> = Vec::with_capacity(96);
+    let mut border_perms: std::collections::HashMap<TileCoord, TileBorderPerm> =
+        std::collections::HashMap::with_capacity(64);
     for _ in 0..substeps {
         if layer.fluid_tiles.is_empty() {
             break;
@@ -3296,43 +3321,24 @@ pub fn step_layer_fluid_coupled(
                 .entry(nc)
                 .or_insert_with(|| build_coarse_fiber_field(nc, &spec, k_dt, seed));
         }
+        // 仅对 1px 边界真正含水的瓦片计算边界 perm_scale（内部湿润未达边界的瓦片边界通量恒为 0），并复用 HashMap 桶
+        border_perms.clear();
+        let has_wet_border = |c: TileCoord| -> bool {
+            layer.fluid_tiles.get(c).is_some_and(|t| {
+                if t.max_water <= spec.capillary_thresh {
+                    return false;
+                }
+                let (wl, wr, wt, wb) = t.border_wet_flags(spec.capillary_thresh);
+                wl || wr || wt || wb
+            })
+        };
         #[cfg(feature = "parallel")]
-        let border_perms: std::collections::HashMap<TileCoord, TileBorderPerm> =
+        {
             if perm_coords.len() >= 4 {
-                perm_coords
+                let computed: Vec<(TileCoord, TileBorderPerm)> = perm_coords
                     .par_iter()
-                    .filter(|&&c| {
-                        layer
-                            .fluid_tiles
-                            .get(c)
-                            .is_some_and(|t| t.max_water > spec.capillary_thresh)
-                    })
-                    .map(|&c| {
-                        (
-                            c,
-                            compute_tile_border_perm(
-                                layer,
-                                c,
-                                &layer.fiber_cache[&c],
-                                &spec,
-                                params,
-                                canvas_w,
-                                canvas_h,
-                                ext_alum,
-                            ),
-                        )
-                    })
-                    .collect()
-            } else {
-                perm_coords
-                    .iter()
                     .copied()
-                    .filter(|&c| {
-                        layer
-                            .fluid_tiles
-                            .get(c)
-                            .is_some_and(|t| t.max_water > spec.capillary_thresh)
-                    })
+                    .filter(|&c| has_wet_border(c))
                     .map(|c| {
                         (
                             c,
@@ -3348,34 +3354,48 @@ pub fn step_layer_fluid_coupled(
                             ),
                         )
                     })
-                    .collect()
-            };
+                    .collect();
+                border_perms.extend(computed);
+            } else {
+                for &c in &perm_coords {
+                    if has_wet_border(c) {
+                        border_perms.insert(
+                            c,
+                            compute_tile_border_perm(
+                                layer,
+                                c,
+                                &layer.fiber_cache[&c],
+                                &spec,
+                                params,
+                                canvas_w,
+                                canvas_h,
+                                ext_alum,
+                            ),
+                        );
+                    }
+                }
+            }
+        }
         #[cfg(not(feature = "parallel"))]
-        let border_perms: std::collections::HashMap<TileCoord, TileBorderPerm> = perm_coords
-            .iter()
-            .copied()
-            .filter(|&c| {
-                layer
-                    .fluid_tiles
-                    .get(c)
-                    .is_some_and(|t| t.max_water > spec.capillary_thresh)
-            })
-            .map(|c| {
-                (
-                    c,
-                    compute_tile_border_perm(
-                        layer,
+        {
+            for &c in &perm_coords {
+                if has_wet_border(c) {
+                    border_perms.insert(
                         c,
-                        &layer.fiber_cache[&c],
-                        &spec,
-                        params,
-                        canvas_w,
-                        canvas_h,
-                        ext_alum,
-                    ),
-                )
-            })
-            .collect();
+                        compute_tile_border_perm(
+                            layer,
+                            c,
+                            &layer.fiber_cache[&c],
+                            &spec,
+                            params,
+                            canvas_w,
+                            canvas_h,
+                            ext_alum,
+                        ),
+                    );
+                }
+            }
+        }
 
         type TileWorkItem = (
             TileCoord,

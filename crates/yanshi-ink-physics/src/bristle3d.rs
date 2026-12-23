@@ -1435,6 +1435,22 @@ fn rasterize_stamps_band(
                                 0.0
                             };
                             let row_off = (py - band_y0) as usize * rw;
+                            // 行不变量外提：将双线性噪声的 py 网格坐标提至 px 内循环外，减少每像素浮点除法与 floorf
+                            let (iy13, ty13, inv_ty13, iy4, ty4, inv_ty4, iy6, ty6, inv_ty6) =
+                                if s.do_split && s.is_dry_zone && !sym_wash {
+                                    let fy13 = py as f32 * (1.0 / 13.0);
+                                    let i13 = fy13.floor() as i32;
+                                    let t13 = fy13 - i13 as f32;
+                                    let fy4 = py as f32 * 0.22;
+                                    let i4 = fy4.floor() as i32;
+                                    let t4 = fy4 - i4 as f32;
+                                    let fy6 = py as f32 * (1.0 / 6.0);
+                                    let i6 = fy6.floor() as i32;
+                                    let t6 = fy6 - i6 as f32;
+                                    (i13, t13, 1.0 - t13, i4, t4, 1.0 - t4, i6, t6, 1.0 - t6)
+                                } else {
+                                    (0, 0.0, 1.0, 0, 0.0, 1.0, 0, 0.0, 1.0)
+                                };
 
                             for px in px_lo..px_hi {
                                 let idx = row_off + (px - x0_rect) as usize;
@@ -1961,28 +1977,22 @@ fn rasterize_stamps_band(
                                     {
                                         let ow_t = smoothstep(0.28, 0.84, lat_n.abs());
                                         let fx13 = px as f32 * (1.0 / 13.0);
-                                        let fy13 = py as f32 * (1.0 / 13.0);
                                         let ix13 = fx13.floor() as i32;
-                                        let iy13 = fy13.floor() as i32;
                                         let tx13 = fx13 - ix13 as f32;
-                                        let ty13 = fy13 - iy13 as f32;
                                         let a00 = grid_hash_2d(ix13, iy13, cfg.paper_seed ^ 0x2B91_7E43);
                                         let a10 = grid_hash_2d(ix13 + 1, iy13, cfg.paper_seed ^ 0x2B91_7E43);
                                         let a01 = grid_hash_2d(ix13, iy13 + 1, cfg.paper_seed ^ 0x2B91_7E43);
                                         let a11 = grid_hash_2d(ix13 + 1, iy13 + 1, cfg.paper_seed ^ 0x2B91_7E43);
-                                        let bundle_n = (a00 + (a10 - a00) * tx13) * (1.0 - ty13)
+                                        let bundle_n = (a00 + (a10 - a00) * tx13) * inv_ty13
                                             + (a01 + (a11 - a01) * tx13) * ty13;
                                         let fx4 = px as f32 * 0.22;
-                                        let fy4 = py as f32 * 0.22;
                                         let ix4 = fx4.floor() as i32;
-                                        let iy4 = fy4.floor() as i32;
                                         let tx4 = fx4 - ix4 as f32;
-                                        let ty4 = fy4 - iy4 as f32;
                                         let b00 = grid_hash_2d(ix4, iy4, cfg.paper_seed ^ 0x8F4C_1A29);
                                         let b10 = grid_hash_2d(ix4 + 1, iy4, cfg.paper_seed ^ 0x8F4C_1A29);
                                         let b01 = grid_hash_2d(ix4, iy4 + 1, cfg.paper_seed ^ 0x8F4C_1A29);
                                         let b11 = grid_hash_2d(ix4 + 1, iy4 + 1, cfg.paper_seed ^ 0x8F4C_1A29);
-                                        let snag_n = (b00 + (b10 - b00) * tx4) * (1.0 - ty4)
+                                        let snag_n = (b00 + (b10 - b00) * tx4) * inv_ty4
                                             + (b01 + (b11 - b01) * tx4) * ty4;
                                         ((bundle_n - 0.5) * 0.68 + (snag_n - 0.5) * 0.34)
                                             * ow_t
@@ -2094,16 +2104,13 @@ fn rasterize_stamps_band(
                                             let outer_break = if lat_n.abs() > 0.36 && tip_width_gate > 0.02 {
                                                 let ob_t = smoothstep(0.36, 0.88, lat_n.abs()) * tip_width_gate;
                                                 let fx6 = px as f32 * (1.0 / 6.0);
-                                                let fy6 = py as f32 * (1.0 / 6.0);
                                                 let ix6 = fx6.floor() as i32;
-                                                let iy6 = fy6.floor() as i32;
                                                 let tx6 = fx6 - ix6 as f32;
-                                                let ty6 = fy6 - iy6 as f32;
                                                 let g00 = grid_hash_2d(ix6, iy6, cfg.paper_seed ^ 0x5E7A_3319);
                                                 let g10 = grid_hash_2d(ix6 + 1, iy6, cfg.paper_seed ^ 0x5E7A_3319);
                                                 let g01 = grid_hash_2d(ix6, iy6 + 1, cfg.paper_seed ^ 0x5E7A_3319);
                                                 let g11 = grid_hash_2d(ix6 + 1, iy6 + 1, cfg.paper_seed ^ 0x5E7A_3319);
-                                                let gap_n = (g00 + (g10 - g00) * tx6) * (1.0 - ty6)
+                                                let gap_n = (g00 + (g10 - g00) * tx6) * inv_ty6
                                                     + (g01 + (g11 - g01) * tx6) * ty6;
                                                 let wisp = smoothstep(
                                                     0.28 + 0.28 * s.dryness,
