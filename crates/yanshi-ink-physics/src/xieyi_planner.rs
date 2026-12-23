@@ -4392,6 +4392,45 @@ fn dilate_separable_max(src: &[f32], rw: usize, rh: usize, radius: usize) -> Vec
     }
     let mut tmp = vec![0.0f32; rw * rh];
     let mut out = vec![0.0f32; rw * rh];
+    // 小半径（1..=4px）全行主序 SIMD 友好快路径：避免列主序跨步缓存未命中与 VecDeque 堆队列开销
+    if radius <= 4 {
+        for y in 0..rh {
+            let s_row = &src[y * rw..(y + 1) * rw];
+            let t_row = &mut tmp[y * rw..(y + 1) * rw];
+            t_row.copy_from_slice(s_row);
+            for d in 1..=radius {
+                if d < rw {
+                    for x in d..rw {
+                        let v = s_row[x - d];
+                        if v > t_row[x] {
+                            t_row[x] = v;
+                        }
+                    }
+                    for x in 0..(rw - d) {
+                        let v = s_row[x + d];
+                        if v > t_row[x] {
+                            t_row[x] = v;
+                        }
+                    }
+                }
+            }
+        }
+        for y in 0..rh {
+            let y_lo = y.saturating_sub(radius);
+            let y_hi = (y + radius).min(rh - 1);
+            let o_row = &mut out[y * rw..(y + 1) * rw];
+            o_row.copy_from_slice(&tmp[y_lo * rw..(y_lo + 1) * rw]);
+            for yy in (y_lo + 1)..=y_hi {
+                let t_row = &tmp[yy * rw..(yy + 1) * rw];
+                for (o, &v) in o_row.iter_mut().zip(t_row.iter()) {
+                    if v > *o {
+                        *o = v;
+                    }
+                }
+            }
+        }
+        return out;
+    }
     let mut deque: std::collections::VecDeque<usize> = std::collections::VecDeque::with_capacity(radius * 2 + 2);
 
     // 水平滑动最大
@@ -5212,54 +5251,107 @@ pub fn fit_delta_strokes(
     let mut target_luma_all = vec![244.0f32; total_px];
     let mut prev_dark = vec![0.0f32; total_px];
     let mut target_dark = vec![0.0f32; total_px];
-    let mut prev_ink_energy = 0.0f64;
-    for i in 0..total_px {
-        let o = i * 4;
-        let pr = f32::from(prev_rgba[o]);
-        let pg = f32::from(prev_rgba[o + 1]);
-        let pb = f32::from(prev_rgba[o + 2]);
-        let pl = 0.299 * pr + 0.587 * pg + 0.114 * pb;
-        let p_luma_d = ((paper_luma - pl) * inv_paper).clamp(0.0, 1.0);
-        let p_dr = pr - paper_r;
-        let p_dg = pg - paper_g;
-        let p_db = pb - paper_b;
-        let p_d2 = p_dr * p_dr + p_dg * p_dg + p_db * p_db;
-        // 精确平方阈值跳过 ~85% 纸底像素的 sqrt()，数值与原式完全等价
-        let pd = if p_d2 * CHROMA_SCALE_SQ > p_luma_d * p_luma_d {
-            (p_d2.sqrt() * INV_CHROMA_NORM).clamp(0.0, 1.0) * 0.78
-        } else {
-            p_luma_d
-        };
-        prev_dark[i] = pd;
-        prev_ink_energy += f64::from(pd) * f64::from(pd);
+    let fill_chunk = |p_rgba: &[u8],
+                      t_rgba: &[u8],
+                      p_out: &mut [f32],
+                      t_out: &mut [f32],
+                      tl_out: &mut [f32]|
+     -> f64 {
+        let mut energy = 0.0f64;
+        for (i, ((pd_s, td_s), tl_s)) in p_out
+            .iter_mut()
+            .zip(t_out.iter_mut())
+            .zip(tl_out.iter_mut())
+            .enumerate()
+        {
+            let o = i * 4;
+            let pr = f32::from(p_rgba[o]);
+            let pg = f32::from(p_rgba[o + 1]);
+            let pb = f32::from(p_rgba[o + 2]);
+            let pl = 0.299 * pr + 0.587 * pg + 0.114 * pb;
+            let p_luma_d = ((paper_luma - pl) * inv_paper).clamp(0.0, 1.0);
+            let p_dr = pr - paper_r;
+            let p_dg = pg - paper_g;
+            let p_db = pb - paper_b;
+            let p_d2 = p_dr * p_dr + p_dg * p_dg + p_db * p_db;
+            let pd = if p_d2 * CHROMA_SCALE_SQ > p_luma_d * p_luma_d {
+                (p_d2.sqrt() * INV_CHROMA_NORM).clamp(0.0, 1.0) * 0.78
+            } else {
+                p_luma_d
+            };
+            *pd_s = pd;
+            energy += f64::from(pd) * f64::from(pd);
 
-        let tr = f32::from(target_rgba[o]);
-        let tg = f32::from(target_rgba[o + 1]);
-        let tb = f32::from(target_rgba[o + 2]);
-        let tl = 0.299 * tr + 0.587 * tg + 0.114 * tb;
-        target_luma_all[i] = tl;
-        let t_luma_d = ((paper_luma - tl) * inv_paper).clamp(0.0, 1.0);
-        let t_dr = tr - paper_r;
-        let t_dg = tg - paper_g;
-        let t_db = tb - paper_b;
-        let t_d2 = t_dr * t_dr + t_dg * t_dg + t_db * t_db;
-        target_dark[i] = if t_d2 * CHROMA_SCALE_SQ > t_luma_d * t_luma_d {
-            (t_d2.sqrt() * INV_CHROMA_NORM).clamp(0.0, 1.0) * 0.78
-        } else {
-            t_luma_d
-        };
-    }
+            let tr = f32::from(t_rgba[o]);
+            let tg = f32::from(t_rgba[o + 1]);
+            let tb = f32::from(t_rgba[o + 2]);
+            let tl = 0.299 * tr + 0.587 * tg + 0.114 * tb;
+            *tl_s = tl;
+            let t_luma_d = ((paper_luma - tl) * inv_paper).clamp(0.0, 1.0);
+            let t_dr = tr - paper_r;
+            let t_dg = tg - paper_g;
+            let t_db = tb - paper_b;
+            let t_d2 = t_dr * t_dr + t_dg * t_dg + t_db * t_db;
+            *td_s = if t_d2 * CHROMA_SCALE_SQ > t_luma_d * t_luma_d {
+                (t_d2.sqrt() * INV_CHROMA_NORM).clamp(0.0, 1.0) * 0.78
+            } else {
+                t_luma_d
+            };
+        }
+        energy
+    };
+    let prev_ink_energy: f64 = {
+        #[cfg(feature = "parallel")]
+        {
+            if total_px >= 65_536 {
+                use rayon::prelude::*;
+                const CHUNK_PX: usize = 16_384;
+                prev_dark
+                    .par_chunks_mut(CHUNK_PX)
+                    .zip(target_dark.par_chunks_mut(CHUNK_PX))
+                    .zip(target_luma_all.par_chunks_mut(CHUNK_PX))
+                    .zip(prev_rgba.par_chunks(CHUNK_PX * 4))
+                    .zip(target_rgba.par_chunks(CHUNK_PX * 4))
+                    .map(|((((p_out, t_out), tl_out), p_rgba), t_rgba)| {
+                        fill_chunk(p_rgba, t_rgba, p_out, t_out, tl_out)
+                    })
+                    .sum()
+            } else {
+                fill_chunk(
+                    prev_rgba,
+                    target_rgba,
+                    &mut prev_dark,
+                    &mut target_dark,
+                    &mut target_luma_all,
+                )
+            }
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            fill_chunk(
+                prev_rgba,
+                target_rgba,
+                &mut prev_dark,
+                &mut target_dark,
+                &mut target_luma_all,
+            )
+        }
+    };
 
     // 2. 两阶段相似变换配准（平移 + 旋转 + 等比缩放）
-    let (dx, dy, angle_deg, scale, align_score) = register_similarity_coarse_to_fine(
-        &prev_dark,
-        &target_dark,
-        w,
-        h,
-        req.max_shift_px,
-        req.max_angle_deg,
-        req.max_scale_delta,
-    );
+    let (dx, dy, angle_deg, scale, align_score) = if prev_ink_energy < 25.0 {
+        (0.0, 0.0, 0.0, 1.0, 1.0)
+    } else {
+        register_similarity_coarse_to_fine(
+            &prev_dark,
+            &target_dark,
+            w,
+            h,
+            req.max_shift_px,
+            req.max_angle_deg,
+            req.max_scale_delta,
+        )
+    };
     let tf = SimilarityTransform::from_params(w, h, dx, dy, angle_deg, scale);
 
     // 3. 在 ROI 内对齐 prev 与 target，并对旧墨做 2-3px 形态学膨胀抑制以消除边界错位描边伪影

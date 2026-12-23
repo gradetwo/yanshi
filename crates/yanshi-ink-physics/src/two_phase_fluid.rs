@@ -3164,6 +3164,8 @@ pub fn step_layer_fluid_coupled(
         FLUID_TILE_POOL.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
     // V5.2 性能优化：复用紧凑 Vec<TileCoord> 替代每子步 BTreeSet 节点堆分配
     let mut coords_vec: Vec<TileCoord> = Vec::with_capacity(64);
+    let mut missing_fibers: Vec<TileCoord> = Vec::with_capacity(32);
+    let mut perm_coords: Vec<TileCoord> = Vec::with_capacity(96);
     for _ in 0..substeps {
         if layer.fluid_tiles.is_empty() {
             break;
@@ -3236,11 +3238,13 @@ pub fn step_layer_fluid_coupled(
 
         let spec = layer.spec;
         let seed = layer.seed;
-        let missing_fibers: Vec<TileCoord> = coords_vec
-            .iter()
-            .copied()
-            .filter(|c| !layer.fiber_cache.contains_key(c))
-            .collect();
+        missing_fibers.clear();
+        missing_fibers.extend(
+            coords_vec
+                .iter()
+                .copied()
+                .filter(|c| !layer.fiber_cache.contains_key(c)),
+        );
         if !missing_fibers.is_empty() {
             #[cfg(feature = "parallel")]
             let built: Vec<(TileCoord, Box<CoarseFiberField>)> = if missing_fibers.len() >= 4 {
@@ -3265,7 +3269,8 @@ pub fn step_layer_fluid_coupled(
         }
 
         // 预计算活跃瓦片（及相邻湿瓦片）的 1px 边界精确 8 邻域 perm_scale
-        let mut perm_coords = coords_vec.clone();
+        perm_coords.clear();
+        perm_coords.extend_from_slice(&coords_vec);
         for &c in &coords_vec {
             for dy in -1..=1i32 {
                 for dx in -1..=1i32 {
