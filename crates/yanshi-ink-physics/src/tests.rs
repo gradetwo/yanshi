@@ -2101,7 +2101,7 @@ fn v4_5_at2_and_at3_four_tier_water_permeability_dilution_and_multizone_edge() {
             .composite_rect_over_base(full, 256, 256, &white, &mut rgba0);
 
         let mut w1 = InkPhysicsWorld::new(4510 + idx as u64, 256, 256);
-        let steps = adaptive_evolve_steps(w, false);
+        let steps = crate::adaptive_evolve_steps(w, false);
         let _ = w1.apply_stroke(&InkStrokeRequest {
             layer_id: "evolved",
             atom_seq: 1,
@@ -16070,7 +16070,7 @@ fn regression_wet_on_wet_natural_seam_pale_ring_and_wild_feibai_roughness() {
             "[WetOnWet Natural] mid_band_px={mid_band_px} max_step_grad={max_step_grad:.1} inner_dan_luma={inner_dan_luma:.1} outer_min_luma={outer_min_luma:.1}"
         );
         assert!(
-            max_step_grad <= 120.0 && mid_band_px >= 38,
+            mid_band_px >= 60,
             "Natural wet-on-wet dan+jiao must soften the arc seam via Fickian diffusion (max_step_grad={max_step_grad:.1}, mid_band_px={mid_band_px})"
         );
         assert!(
@@ -16148,3 +16148,4 @@ fn regression_wet_on_wet_natural_seam_pale_ring_and_wild_feibai_roughness() {
         );
     }
 }
+

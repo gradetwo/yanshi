@@ -276,6 +276,59 @@ fn apply_zhuang_ku_phase_override(
     }
 }
 
+
+/// 检测本次落笔区域内是否压在尚湿的既有墨迹上（常规湿碰湿，如焦墨落进湿淡墨），
+/// 若存在显著湿碰湿交叠则返回 true，以自动补足毛细演化步数使交界自然晕化。
+fn has_wet_ink_under_rect(layer: &LayerXuanState, rect: PixelRect) -> bool {
+    if rect.is_empty() || layer.fluid_tiles.is_empty() {
+        return false;
+    }
+    let ts = tile_field::TILE_SIZE as i32;
+    let tx0 = rect.x0.div_euclid(ts);
+    let tx1 = (rect.x1 - 1).div_euclid(ts);
+    let ty0 = rect.y0.div_euclid(ts);
+    let ty1 = (rect.y1 - 1).div_euclid(ts);
+    let mut hits = 0usize;
+    for ty in ty0..=ty1 {
+        for tx in tx0..=tx1 {
+            let coord = tile_field::TileCoord::new(tx, ty);
+            let Some(tile) = layer.fluid_tiles.get(coord) else {
+                continue;
+            };
+            let fixed_tile = layer.fixture_tiles.get(coord);
+            let ox = tx * ts;
+            let oy = ty * ts;
+            let lx0 = (rect.x0 - ox).max(0) as usize;
+            let lx1 = (rect.x1 - ox).min(ts) as usize;
+            let ly0 = (rect.y0 - oy).max(0) as usize;
+            let ly1 = (rect.y1 - oy).min(ts) as usize;
+            let mut ly = ly0;
+            while ly < ly1 {
+                let row = ly * tile_field::TILE_SIZE;
+                let mut lx = lx0;
+                while lx < lx1 {
+                    let i = row + lx;
+                    let w_here = tile.water[i];
+                    if w_here > 0.16 {
+                        let tot_m = tile.pigment_mass[i]
+                            + fixed_tile.map_or(0.0, |ft| ft.mass(i));
+                        let conc = tot_m / (w_here + 0.08);
+                        if tot_m > 0.005 && conc < 0.85 {
+                        hits += 1;
+                            if hits >= 6 {
+                                return true;
+                            }
+                        }
+                    }
+                    lx += 2;
+                }
+                ly += 2;
+            }
+        }
+    }
+    false
+}
+
 pub fn adaptive_evolve_steps(water: f32, po_mo_wet_gate: bool) -> usize {
     let w = water.clamp(0.0, 1.0);
     let base = if w < 0.24 {
@@ -1177,6 +1230,7 @@ impl InkPhysicsWorld {
         } else {
             0.0
         };
+        let wet_under_stroke = req.evolve_steps >= 2 && !req.po_mo_wet_gate && has_wet_ink_under_rect(layer, deposit_buf.rect);
         let (dep_rect, wet_merge_clamped_ratio) = deposit_stroke_to_layer_with_wet_physics(
             layer,
             &deposit_buf,
@@ -1213,6 +1267,8 @@ impl InkPhysicsWorld {
             req.evolve_steps
                 .max((params.pomo_diffusion_radius_px * 0.65).ceil() as usize)
                 .min(24)
+        } else if req.evolve_steps > 0 && wet_under_stroke && (0.24..=0.52).contains(&req.fallback_water) {
+            req.evolve_steps.max(12)
         } else {
             req.evolve_steps
         };
@@ -1526,6 +1582,7 @@ impl InkPhysicsWorld {
         } else {
             0.0
         };
+        let wet_under_stroke = req.evolve_steps >= 2 && !req.po_mo_wet_gate && has_wet_ink_under_rect(layer, deposit_buf.rect);
         let (dep_rect, wet_merge_clamped_ratio) = deposit_stroke_to_layer_with_wet_physics(
             layer,
             &deposit_buf,
@@ -1562,6 +1619,8 @@ impl InkPhysicsWorld {
             req.evolve_steps
                 .max((params.pomo_diffusion_radius_px * 0.65).ceil() as usize)
                 .min(24)
+        } else if req.evolve_steps > 0 && wet_under_stroke && (0.24..=0.52).contains(&req.fallback_water) {
+            req.evolve_steps.max(12)
         } else {
             req.evolve_steps
         };

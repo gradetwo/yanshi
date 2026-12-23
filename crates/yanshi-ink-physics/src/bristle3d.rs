@@ -1953,8 +1953,32 @@ fn rasterize_stamps_band(
                                     } else {
                                         0.0
                                     };
-                                    let u_norm =
-                                        (((lat_n + xieyi_warp) + 1.0) * 0.5).clamp(0.0, 0.9999);
+                                    // 世界空间生宣纤维扰动：打散外侧分叉细丝的等距平行轨道，令丝缕随纸纹错落偏摆
+                                    let outer_world_warp = if s.is_dry_zone
+                                        && !sym_wash
+                                        && (!is_calligraphy_mode || s.splay_boost > 0.22)
+                                        && lat_n.abs() > 0.32
+                                    {
+                                        let ow_t = smoothstep(0.32, 0.86, lat_n.abs());
+                                        let n_c = grid_hash_2d(
+                                            px.div_euclid(7),
+                                            py.div_euclid(7),
+                                            cfg.paper_seed ^ 0x2B91_7E43,
+                                        );
+                                        let n_m = grid_hash_2d(
+                                            px.div_euclid(3),
+                                            py.div_euclid(3),
+                                            cfg.paper_seed ^ 0x8F4C_1A29,
+                                        );
+                                        ((n_c - 0.5) * 0.44 + (n_m - 0.5) * 0.24)
+                                            * ow_t
+                                            * (0.65 + 0.85 * s.eff_paper_roughness)
+                                    } else {
+                                        0.0
+                                    };
+                                    let u_norm = (((lat_n + xieyi_warp + outer_world_warp) + 1.0)
+                                        * 0.5)
+                                        .clamp(0.0, 0.9999);
                                     let (tuft_idx, local_u) = if s.tufts > 1 {
                                         let mut idx_found = s.tufts - 1;
                                         for k in 0..s.tufts {
@@ -2050,7 +2074,27 @@ fn rasterize_stamps_band(
                                             let f = (track_phase * 0.5).fract().abs();
                                             let tri = 1.0 - (2.0 * f - 1.0).abs();
                                             let track = tri * tri * (3.0 - 2.0 * tri);
-                                            (0.64 + 0.36 * track) * s.strand_fork_mul[ti] * t_alive
+                                            // 外侧细丝按生宣纸纹随机断续起毛，消除整齐平行铁丝感
+                                            let outer_break = if lat_n.abs() > 0.44 {
+                                                let ob_t = smoothstep(0.44, 0.92, lat_n.abs());
+                                                let gap_n = grid_hash_2d(
+                                                    px.div_euclid(5),
+                                                    py.div_euclid(5),
+                                                    cfg.paper_seed ^ 0x5E7A_3319,
+                                                );
+                                                let wisp = smoothstep(
+                                                    0.24 + 0.26 * s.dryness,
+                                                    0.78,
+                                                    paper_h_split * 0.62 + gap_n * 0.52,
+                                                );
+                                                1.0 - ob_t * (1.0 - wisp) * (0.58 + 0.24 * s.dryness)
+                                            } else {
+                                                1.0
+                                            };
+                                            (0.64 + 0.36 * track)
+                                                * s.strand_fork_mul[ti]
+                                                * t_alive
+                                                * outer_break
                                         } else {
                                             t_alive
                                         };
@@ -2148,7 +2192,11 @@ fn rasterize_stamps_band(
                                         * side_asym_damp;
                                     let kept =
                                         (1.0 - eff_groove_depth * (1.0 - strand)).clamp(0.0, 1.0);
-                                    let cut_thresh = if s.w_contact < 4.2 { 0.24 } else { 0.36 };
+                                    let cut_thresh = if s.w_contact < 4.2 {
+                                        0.24
+                                    } else {
+                                        0.36 + 0.05 * wild_dry
+                                    };
                                     let sharp_kept = if s.channel_active > 0.15 {
                                         let kt = ((kept - ch_lo) * ch_inv_span).clamp(0.0, 1.0);
                                         kt * kt * (3.0 - 2.0 * kt)
@@ -2160,11 +2208,11 @@ fn rasterize_stamps_band(
                                                 (cut_thresh + 0.16).min(0.95),
                                                 kept,
                                             );
-                                            if s.is_dry_zone && cov > 0.16 && core < 0.26 && paper_h_split > 0.60 {
-                                                let crest = smoothstep(0.60, 0.90, paper_h_split);
+                                            if s.is_dry_zone && cov > 0.14 && core < 0.34 && paper_h_split > 0.52 {
+                                                let crest = smoothstep(0.52, 0.88, paper_h_split);
                                                 let powder = crest
-                                                    * (kept / cut_thresh.max(0.1)).clamp(0.15, 1.0)
-                                                    * (0.24 + 0.16 * s.eff_paper_roughness);
+                                                    * (kept / cut_thresh.max(0.1)).clamp(0.20, 1.0)
+                                                    * (0.28 + 0.22 * s.eff_paper_roughness + 0.12 * wild_dry);
                                                 core.max(powder)
                                             } else {
                                                 core
@@ -2196,23 +2244,50 @@ fn rasterize_stamps_band(
                                     } else {
                                         kept
                                     };
-                                    cov *= sharp_kept;
+                                    // 极干笔锋末段/急弯枯尾按宣纸峰谷直接撕碎外轮廓，消除硬楔形齐边收尾
+                                    let tail_shatter = if s.is_dry_zone
+                                        && !is_calligraphy_mode
+                                        && !sym_wash
+                                        && !cun_ca_enabled
+                                        && s.stroke_u > 0.66
+                                        && (s.splay_boost > 0.35 || s.water_load < 0.20)
+                                    {
+                                        let tu = smoothstep(0.66, 0.94, s.stroke_u);
+                                        let n_t = grid_hash_2d(
+                                            px.div_euclid(2),
+                                            py.div_euclid(2),
+                                            cfg.paper_seed ^ 0xA91C_4F23,
+                                        );
+                                        let crest = smoothstep(
+                                            0.34 + 0.26 * tu,
+                                            0.82,
+                                            paper_h_split * 0.68 + n_t * 0.38,
+                                        );
+                                        1.0 - tu * (1.0 - crest) * (0.68 + 0.28 * s.dryness)
+                                    } else {
+                                        1.0
+                                    };
+                                    cov *= sharp_kept * tail_shatter;
                                     if cov <= 1e-4 {
                                         continue;
                                     }
                                 }
 
-                                let wide_wet_core = side_grad <= 0.01
-                                    && ((s.flat_belly_smooth && dist < 0.78)
+                                let wide_wet_eligible = side_grad <= 0.01
+                                    && (s.flat_belly_smooth
                                         || (is_calligraphy_mode
                                             && s.water_load > 0.62
                                             && !sym_wash
-                                            && !s.is_dry_zone
-                                            && dist < 0.78)
+                                            && !s.is_dry_zone)
                                         || (s.r_base > 18.0
                                             && s.water_load > 0.62
-                                            && !sym_wash
-                                            && dist < 0.74));
+                                            && !sym_wash));
+                                let wide_wet_blend = if wide_wet_eligible {
+                                    smoothstep(0.94, 0.42, dist)
+                                } else {
+                                    0.0
+                                };
+                                let wide_wet_core = wide_wet_blend > 0.5;
                                 if is_calligraphy_mode
                                     && wide_wet_core
                                     && s.r_base > 10.0
@@ -2220,8 +2295,10 @@ fn rasterize_stamps_band(
                                 {
                                     cov = cov.max(smoothstep(0.84, 0.56, dist));
                                 }
-                                let lateral_base = if wide_wet_core {
-                                    0.50 + (side_t - 0.50) * 0.10
+                                let lateral_base = if wide_wet_blend > 1e-4 {
+                                    let smooth_lat = side_t * side_t * (3.0 - 2.0 * side_t);
+                                    let flat_lat = 0.50 + (side_t - 0.50) * 0.10;
+                                    smooth_lat + (flat_lat - smooth_lat) * wide_wet_blend
                                 } else if side_grad > 0.01 {
                                     side_t * (0.68 + 0.32 * side_t)
                                 } else {
@@ -3525,7 +3602,7 @@ pub fn rasterize_stroke_buffer(
         };
         let (vx, vy) = (-uy, ux);
         let eff_nib_ar = pt.nib_ar.map(|v| v.clamp(0.25, 1.0)).unwrap_or(nib_ar_cfg);
-        let (mut r_major, r_perp) = if eff_nib_angle.is_some() || eff_nib_ar < 0.99 {
+        let (mut r_major, mut r_perp) = if eff_nib_angle.is_some() || eff_nib_ar < 0.99 {
             let eff_ar = if eff_nib_ar < 0.99 { eff_nib_ar } else { 0.42 };
             let blade_r = w_contact.max(0.55);
             (blade_r, (blade_r * eff_ar).max(0.55))
@@ -3555,15 +3632,24 @@ pub fn rasterize_stroke_buffer(
         };
         if tail_whip > 0.001 {
             r_major *= 1.0 + 0.42 * tail_whip;
+            if is_kubi_brush || splay_boost > 0.35 || water_load < 0.20 {
+                // 枯尾急弯保持散毫张幅（由纸纹撕碎而非压扁成硬楔尖）
+                r_perp *= 1.0 + 0.46 * tail_whip * (0.5 + 0.5 * splay_boost);
+            }
         }
         let onset_t_pre = cfg
             .split_onset_t
             .unwrap_or(if cfg.profile.belly_radius_px >= 20.0 {
                 0.28
             } else if is_kubi_brush || splay_boost > 0.18 {
-                // 枯笔落笔前半程笔腹尚含余墨聚拢成实，随行笔耗墨渐进裂丝（先实后枯）
-                (0.14 + 0.14 * (water_load / 0.36).clamp(0.0, 1.0) * (1.0 - splay_boost * 0.35))
-                    .clamp(0.10, 0.28)
+                // 常规枯笔先实后枯；极干枯笔（water_load 极低 + 高 splay_boost）起笔即已干涩，快速裂出枯粉飞白
+                let wild_early = (smoothstep(0.50, 0.70, splay_boost)
+                    * smoothstep(0.18, 0.09, water_load))
+                .clamp(0.0, 1.0);
+                let base_on = (0.14
+                    + 0.14 * (water_load / 0.36).clamp(0.0, 1.0) * (1.0 - splay_boost * 0.35))
+                .clamp(0.10, 0.28);
+                base_on * (1.0 - 0.80 * wild_early)
             } else {
                 0.0
             })
@@ -4122,18 +4208,27 @@ pub fn rasterize_stroke_buffer(
             1.0
         };
         let arc_split_env = if onset_t > 0.01 && !cun_ca_enabled {
-            let ramp_lo = (onset_t * 0.45).max(0.03);
-            let ramp_hi = (onset_t + 0.34).min(0.94);
+            let wild_early = if is_kubi_brush || splay_boost > 0.48 {
+                (smoothstep(0.48, 0.68, splay_boost) * smoothstep(0.18, 0.09, water_load))
+                    .clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let ramp_lo = (onset_t * 0.45).max(0.02);
+            let ramp_hi = (onset_t + (0.34 - 0.20 * wild_early)).min(0.94);
             let raw_env = smoothstep(ramp_lo, ramp_hi, stroke_u);
             let press_relief =
                 smoothstep(0.90, 0.34, p) * 0.30 + speed_split * 0.34 + cent_drive * 0.72;
-            let entry_floor = if is_kubi_brush && splay_boost >= 0.75 {
+            let entry_floor = if wild_early > 0.25 {
+                0.18 + 0.34 * wild_early
+            } else if is_kubi_brush && splay_boost >= 0.75 {
                 0.18
             } else {
                 0.04
             };
-            let env = (raw_env * (0.55 + 0.45 * deplete_prog)
-                + press_relief * smoothstep(0.05, onset_t.max(0.12), stroke_u))
+            let prog_mix = (0.55 + 0.35 * wild_early) + (0.45 - 0.35 * wild_early) * deplete_prog;
+            let env = (raw_env * prog_mix
+                + press_relief * smoothstep(0.04, onset_t.max(0.08), stroke_u))
             .clamp(entry_floor, 1.0);
             if is_calligraphy_mode && !is_kubi_brush && splay_boost <= 0.25 {
                 // 普通湿书法笔仅在低含水枯段渐进开叉

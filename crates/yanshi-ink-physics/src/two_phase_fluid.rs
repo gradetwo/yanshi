@@ -496,11 +496,7 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
             }
 
             let alum_tile = layer.alum_tiles.get(coord);
-            let fixed_tile = if ceil > 1e-3 {
-                layer.fixture_tiles.get(coord)
-            } else {
-                None
-            };
+            let fixed_tile = layer.fixture_tiles.get(coord);
             // V5.5 性能优化：新建湿润瓦片优先从 FLUID_TILE_POOL 复用，闭环消除 116KB 反复堆分配
             let fluid = if layer.fluid_tiles.get(coord).is_some() {
                 layer.fluid_tiles.get_mut(coord).unwrap()
@@ -545,6 +541,31 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                     let fixed_m = fixed_tile.map_or(0.0, |ft| ft.mass(tidx));
                     let mut add_m = m * resist;
                     let prev_m_before = fluid.pigment_mass[tidx];
+                    let prev_w_pre = fluid.water[tidx];
+                    let prev_tot_m = prev_m_before + fixed_m;
+                    // 常规湿碰湿（如焦墨/浓墨切入尚湿的淡墨底）自然交界毛细柔化：
+                    // 同时计入旧墨固着量 fixed_m（淡墨演化后大量墨粒已固着，但宣纸仍湿润），
+                    // 在交界处激活局部湿门控 + 多尺度纤维羽化 + 补水，驱动后续 14 步沿生宣脉络真正晕散 6–12px。
+                    if !po_mo_wet_gate
+                        && wet_repel <= 1e-3
+                        && prev_w_pre > 0.20
+                        && prev_tot_m > 0.005
+                        && add_m > 0.06
+                        && (0.06..=0.52).contains(&w)
+                    {
+                        let prev_conc_pre = prev_tot_m / (prev_w_pre + 0.08);
+                        let new_conc_pre = add_m / (w + 0.05);
+                        if prev_conc_pre < 0.72 && new_conc_pre > prev_conc_pre + 0.80 {
+                            let wet_s = smoothstep(0.20, 0.40, prev_w_pre);
+                            let gate_u8 = (wet_s * 230.0).round().clamp(140.0, 230.0) as u8;
+                            if gate_u8 > fluid.wet_gate_strength[tidx] {
+                                fluid.wet_gate_strength[tidx] = gate_u8;
+                                if gate_u8 > fluid.max_wet_gate {
+                                    fluid.max_wet_gate = gate_u8;
+                                }
+                            }
+                        }
+                    }
                     if (w_repel > 1e-3 || wet_repel > 1e-3) && add_m > 1e-5 {
                         let prev_w_here = fluid.water[tidx];
                         if w_repel > 1e-3 && prev_w_here > 0.06 && prev_w_here < 0.78 {
