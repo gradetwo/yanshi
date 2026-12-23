@@ -16070,8 +16070,8 @@ fn regression_wet_on_wet_natural_seam_pale_ring_and_wild_feibai_roughness() {
             "[WetOnWet Natural] mid_band_px={mid_band_px} max_step_grad={max_step_grad:.1} inner_dan_luma={inner_dan_luma:.1} outer_min_luma={outer_min_luma:.1}"
         );
         assert!(
-            mid_band_px >= 60,
-            "Natural wet-on-wet dan+jiao must soften the arc seam via Fickian diffusion (max_step_grad={max_step_grad:.1}, mid_band_px={mid_band_px})"
+            mid_band_px >= 110,
+            "Natural wet-on-wet dan+jiao must soften the arc seam via capillary feather + Fickian diffusion (max_step_grad={max_step_grad:.1}, mid_band_px={mid_band_px})"
         );
         assert!(
             outer_min_luma >= inner_dan_luma - 14.0,
@@ -16138,8 +16138,8 @@ fn regression_wet_on_wet_natural_seam_pale_ring_and_wild_feibai_roughness() {
             dry_reduction * 100.0
         );
         assert!(
-            dry_reduction >= 0.11 && gray_90 >= 650.0,
-            "Wild dry_brush=0.90/0.55 must tear open substantially more flocculent dry-white than 0.65/0.35 while keeping gray powder graze: reduction={:.1}%, gray_90={gray_90:.0}",
+            dry_reduction >= 0.30 && gray_90 >= 1800.0,
+            "Wild dry_brush=0.90/0.55 must tear open substantially more flocculent dry-white and dry-powder gray than 0.65/0.35: reduction={:.1}%, gray_90={gray_90:.0}",
             dry_reduction * 100.0
         );
         assert!(
@@ -16148,4 +16148,5 @@ fn regression_wet_on_wet_natural_seam_pale_ring_and_wild_feibai_roughness() {
         );
     }
 }
+
 

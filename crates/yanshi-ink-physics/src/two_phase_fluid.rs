@@ -548,22 +548,49 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                     // 在交界处激活局部湿门控 + 多尺度纤维羽化 + 补水，驱动后续 14 步沿生宣脉络真正晕散 6–12px。
                     if !po_mo_wet_gate
                         && wet_repel <= 1e-3
-                        && prev_w_pre > 0.20
+                        && prev_w_pre > 0.16
                         && prev_tot_m > 0.005
                         && add_m > 0.06
                         && (0.06..=0.52).contains(&w)
                     {
                         let prev_conc_pre = prev_tot_m / (prev_w_pre + 0.08);
                         let new_conc_pre = add_m / (w + 0.05);
-                        if prev_conc_pre < 0.72 && new_conc_pre > prev_conc_pre + 0.80 {
-                            let wet_s = smoothstep(0.20, 0.40, prev_w_pre);
-                            let gate_u8 = (wet_s * 230.0).round().clamp(140.0, 230.0) as u8;
+                        if prev_conc_pre < 0.72 && new_conc_pre > prev_conc_pre + 0.75 {
+                            let wet_s = smoothstep(0.16, 0.38, prev_w_pre);
+                            let gate_u8 = (wet_s * 248.0).round().clamp(165.0, 248.0) as u8;
                             if gate_u8 > fluid.wet_gate_strength[tidx] {
                                 fluid.wet_gate_strength[tidx] = gate_u8;
                                 if gate_u8 > fluid.max_wet_gate {
                                     fluid.max_wet_gate = gate_u8;
                                 }
                             }
+                            // 湿底重墨交界毛细羽化与补水推墨：打碎焦墨压入湿淡墨时的生硬几何弧边
+                            let cov_here = buf.coverage[bidx];
+                            let fx5 = gx as f32 * 0.20;
+                            let fy5 = gy as f32 * 0.20;
+                            let ix5 = fx5.floor() as i32;
+                            let iy5 = fy5.floor() as i32;
+                            let tx5 = fx5 - ix5 as f32;
+                            let ty5 = fy5 - iy5 as f32;
+                            let n00 = crate::tile_field::grid_hash_2d(ix5, iy5, layer.seed ^ 0x3A7E_119D);
+                            let n10 = crate::tile_field::grid_hash_2d(ix5 + 1, iy5, layer.seed ^ 0x3A7E_119D);
+                            let n01 = crate::tile_field::grid_hash_2d(ix5, iy5 + 1, layer.seed ^ 0x3A7E_119D);
+                            let n11 = crate::tile_field::grid_hash_2d(ix5 + 1, iy5 + 1, layer.seed ^ 0x3A7E_119D);
+                            let coarse_n = (n00 + (n10 - n00) * tx5) * (1.0 - ty5)
+                                + (n01 + (n11 - n01) * tx5) * ty5;
+                            let mid_n = crate::tile_field::grid_hash_2d(
+                                gx.div_euclid(2),
+                                gy.div_euclid(2),
+                                layer.seed ^ 0x5B3A_91D7,
+                            );
+                            let fiber_w = (coarse_n - 0.5) * 0.30 + (mid_n - 0.5) * 0.14;
+                            let edge_t = 1.0 - smoothstep(0.06, 0.99, (cov_here + fiber_w).clamp(0.0, 1.0));
+                            let feather_cut = (edge_t * wet_s * 0.84).clamp(0.0, 0.86);
+                            // 湿底上的焦墨因含水相通而整体毛细化开（轻微稀释+边缘深度羽化+补水），消除叠贴硬弧边
+                            let core_melt = (0.18 * wet_s * (0.75 + 0.45 * coarse_n)).clamp(0.0, 0.28);
+                            add_m *= (1.0 - feather_cut) * (1.0 - core_melt);
+                            let cap_water = (0.28 + 0.24 * edge_t) * wet_s;
+                            fluid.water[tidx] = (fluid.water[tidx] + cap_water).min(1.0);
                         }
                     }
                     if (w_repel > 1e-3 || wet_repel > 1e-3) && add_m > 1e-5 {

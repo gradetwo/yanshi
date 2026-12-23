@@ -1953,26 +1953,40 @@ fn rasterize_stamps_band(
                                     } else {
                                         0.0
                                     };
-                                    // 世界空间生宣纤维扰动：打散外侧分叉细丝的等距平行轨道，令丝缕随纸纹错落偏摆
+                                    // 世界空间毛细聚散扰动（双频双线性插值）：令弧顶外侧飞白细丝偶有两两粘连、弹开与纸纤挂扯，消除机械平行排线
                                     let outer_world_warp = if s.is_dry_zone
                                         && !sym_wash
-                                        && (!is_calligraphy_mode || s.splay_boost > 0.22)
-                                        && lat_n.abs() > 0.32
+                                        && (!is_calligraphy_mode || s.splay_boost > 0.20)
+                                        && lat_n.abs() > 0.28
                                     {
-                                        let ow_t = smoothstep(0.32, 0.86, lat_n.abs());
-                                        let n_c = grid_hash_2d(
-                                            px.div_euclid(7),
-                                            py.div_euclid(7),
-                                            cfg.paper_seed ^ 0x2B91_7E43,
-                                        );
-                                        let n_m = grid_hash_2d(
-                                            px.div_euclid(3),
-                                            py.div_euclid(3),
-                                            cfg.paper_seed ^ 0x8F4C_1A29,
-                                        );
-                                        ((n_c - 0.5) * 0.44 + (n_m - 0.5) * 0.24)
+                                        let ow_t = smoothstep(0.28, 0.84, lat_n.abs());
+                                        let fx13 = px as f32 * (1.0 / 13.0);
+                                        let fy13 = py as f32 * (1.0 / 13.0);
+                                        let ix13 = fx13.floor() as i32;
+                                        let iy13 = fy13.floor() as i32;
+                                        let tx13 = fx13 - ix13 as f32;
+                                        let ty13 = fy13 - iy13 as f32;
+                                        let a00 = grid_hash_2d(ix13, iy13, cfg.paper_seed ^ 0x2B91_7E43);
+                                        let a10 = grid_hash_2d(ix13 + 1, iy13, cfg.paper_seed ^ 0x2B91_7E43);
+                                        let a01 = grid_hash_2d(ix13, iy13 + 1, cfg.paper_seed ^ 0x2B91_7E43);
+                                        let a11 = grid_hash_2d(ix13 + 1, iy13 + 1, cfg.paper_seed ^ 0x2B91_7E43);
+                                        let bundle_n = (a00 + (a10 - a00) * tx13) * (1.0 - ty13)
+                                            + (a01 + (a11 - a01) * tx13) * ty13;
+                                        let fx4 = px as f32 * 0.22;
+                                        let fy4 = py as f32 * 0.22;
+                                        let ix4 = fx4.floor() as i32;
+                                        let iy4 = fy4.floor() as i32;
+                                        let tx4 = fx4 - ix4 as f32;
+                                        let ty4 = fy4 - iy4 as f32;
+                                        let b00 = grid_hash_2d(ix4, iy4, cfg.paper_seed ^ 0x8F4C_1A29);
+                                        let b10 = grid_hash_2d(ix4 + 1, iy4, cfg.paper_seed ^ 0x8F4C_1A29);
+                                        let b01 = grid_hash_2d(ix4, iy4 + 1, cfg.paper_seed ^ 0x8F4C_1A29);
+                                        let b11 = grid_hash_2d(ix4 + 1, iy4 + 1, cfg.paper_seed ^ 0x8F4C_1A29);
+                                        let snag_n = (b00 + (b10 - b00) * tx4) * (1.0 - ty4)
+                                            + (b01 + (b11 - b01) * tx4) * ty4;
+                                        ((bundle_n - 0.5) * 0.68 + (snag_n - 0.5) * 0.34)
                                             * ow_t
-                                            * (0.65 + 0.85 * s.eff_paper_roughness)
+                                            * (0.72 + 0.85 * s.eff_paper_roughness)
                                     } else {
                                         0.0
                                     };
@@ -2074,20 +2088,27 @@ fn rasterize_stamps_band(
                                             let f = (track_phase * 0.5).fract().abs();
                                             let tri = 1.0 - (2.0 * f - 1.0).abs();
                                             let track = tri * tri * (3.0 - 2.0 * tri);
-                                            // 外侧细丝按生宣纸纹随机断续起毛，消除整齐平行铁丝感
-                                            let outer_break = if lat_n.abs() > 0.44 {
-                                                let ob_t = smoothstep(0.44, 0.92, lat_n.abs());
-                                                let gap_n = grid_hash_2d(
-                                                    px.div_euclid(5),
-                                                    py.div_euclid(5),
-                                                    cfg.paper_seed ^ 0x5E7A_3319,
-                                                );
+                                            // 外侧细丝按生宣纸纹与局部纤维凸点随机挂断起毛，消除整齐平行铁丝感
+                                            let outer_break = if lat_n.abs() > 0.36 {
+                                                let ob_t = smoothstep(0.36, 0.88, lat_n.abs());
+                                                let fx6 = px as f32 * (1.0 / 6.0);
+                                                let fy6 = py as f32 * (1.0 / 6.0);
+                                                let ix6 = fx6.floor() as i32;
+                                                let iy6 = fy6.floor() as i32;
+                                                let tx6 = fx6 - ix6 as f32;
+                                                let ty6 = fy6 - iy6 as f32;
+                                                let g00 = grid_hash_2d(ix6, iy6, cfg.paper_seed ^ 0x5E7A_3319);
+                                                let g10 = grid_hash_2d(ix6 + 1, iy6, cfg.paper_seed ^ 0x5E7A_3319);
+                                                let g01 = grid_hash_2d(ix6, iy6 + 1, cfg.paper_seed ^ 0x5E7A_3319);
+                                                let g11 = grid_hash_2d(ix6 + 1, iy6 + 1, cfg.paper_seed ^ 0x5E7A_3319);
+                                                let gap_n = (g00 + (g10 - g00) * tx6) * (1.0 - ty6)
+                                                    + (g01 + (g11 - g01) * tx6) * ty6;
                                                 let wisp = smoothstep(
-                                                    0.24 + 0.26 * s.dryness,
-                                                    0.78,
-                                                    paper_h_split * 0.62 + gap_n * 0.52,
+                                                    0.28 + 0.28 * s.dryness,
+                                                    0.76,
+                                                    paper_h_split * 0.56 + gap_n * 0.54,
                                                 );
-                                                1.0 - ob_t * (1.0 - wisp) * (0.58 + 0.24 * s.dryness)
+                                                1.0 - ob_t * (1.0 - wisp) * (0.72 + 0.24 * s.dryness)
                                             } else {
                                                 1.0
                                             };
@@ -2617,6 +2638,63 @@ fn rasterize_stamps_band(
                                 let mod_f = (1.0 + mottle * belly_mottle_amp * 1.75 * interior_w)
                                     .clamp(0.72, 1.22);
                                 band.pigment_mass[idx] *= mod_f;
+                            }
+                        }
+                        // 高干枯度枯笔后处理生宣纸牙干擦灰粉层：在所有盖章 max 累积完成后一次性按宣纸凹凸截断/留灰，
+                        // 避免密集盖章把前半程与弯腹的枯白和干擦灰粉重新填死成纯黑
+                        if !explicit_zero_bite
+                            && ctx.init_water_load <= 0.20
+                            && (cfg.splay_boost >= 0.48 || cfg.profile.hair_kind == BrushHairKind::KuBi)
+                            && cfg.paper_bite.unwrap_or(0.0) >= 0.28
+                        {
+                            let bite_v = cfg.paper_bite.unwrap_or(0.0).clamp(0.0, 1.0);
+                            let dry_drive = (smoothstep(0.20, 0.08, ctx.init_water_load)
+                                * smoothstep(0.32, 0.54, bite_v)
+                                * smoothstep(0.45, 0.66, cfg.splay_boost.max(bite_v)))
+                            .clamp(0.0, 0.88);
+                            if dry_drive > 0.02 {
+                                // 高频生宣纤维纸牙 + 3px 细微颗粒（避免大块云斑洗灰，保留硬朗黑丝与干擦灰粉高反差）
+                                let fine_n = grid_hash_2d(
+                                    gx.div_euclid(2),
+                                    py.div_euclid(2),
+                                    cfg.paper_seed ^ 0xA14E_93C5,
+                                );
+                                let fx5 = gx as f32 * 0.20;
+                                let fy5 = py as f32 * 0.20;
+                                let ix5 = fx5.floor() as i32;
+                                let iy5 = fy5.floor() as i32;
+                                let tx5 = fx5 - ix5 as f32;
+                                let ty5 = fy5 - iy5 as f32;
+                                let f00 = grid_hash_2d(ix5, iy5, cfg.paper_seed ^ 0x5C3D_88E1);
+                                let f10 = grid_hash_2d(ix5 + 1, iy5, cfg.paper_seed ^ 0x5C3D_88E1);
+                                let f01 = grid_hash_2d(ix5, iy5 + 1, cfg.paper_seed ^ 0x5C3D_88E1);
+                                let f11 = grid_hash_2d(ix5 + 1, iy5 + 1, cfg.paper_seed ^ 0x5C3D_88E1);
+                                let fiber_n = (f00 + (f10 - f00) * tx5) * (1.0 - ty5)
+                                    + (f01 + (f11 - f01) * tx5) * ty5;
+                                let tooth = ph * 0.64 + fine_n * 0.20 + fiber_n * 0.16;
+                                // 重按核心保住刚劲焦黑丝脊，半坡与宽腹拉开絮状枯白 + 炭灰粉擦痕
+                                let core_keep = smoothstep(0.72, 1.0, cov);
+                                let cut_lo = 0.24 + 0.16 * dry_drive - 0.08 * core_keep;
+                                let cut_hi = cut_lo + 0.20;
+                                let graze_mul = if tooth < cut_lo {
+                                    // 宣纸深谷：悬空透白
+                                    let t0 = (tooth / cut_lo.max(0.05)).clamp(0.0, 1.0);
+                                    (t0 * t0 * 0.12).clamp(0.0, 0.12)
+                                } else if tooth < cut_hi {
+                                    // 宣纸半坡：细腻炭灰粉擦痕（0.16..0.46）
+                                    let tm = ((tooth - cut_lo) / (cut_hi - cut_lo).max(0.05)).clamp(0.0, 1.0);
+                                    0.16 + 0.30 * tm
+                                } else {
+                                    // 纤维凸峰：挂住实黑焦墨丝脊（0.82..1.05）
+                                    let th = ((tooth - cut_hi) / (1.0 - cut_hi).max(0.08)).clamp(0.0, 1.0);
+                                    0.82 + 0.23 * smoothstep(0.0, 0.35, th)
+                                };
+                                let eff_mul = 1.0 - dry_drive * (1.0 - graze_mul);
+                                band.pigment_mass[idx] *= eff_mul;
+                                if eff_mul < 0.16 {
+                                    band.coverage[idx] *= (eff_mul / 0.16).clamp(0.0, 1.0);
+                                    band.water[idx] *= eff_mul;
+                                }
                             }
                         }
                     }
@@ -3239,10 +3317,19 @@ pub fn rasterize_stroke_buffer(
             st.tip_pos[0] -= lag_x * pull;
             st.tip_pos[1] -= lag_y * pull;
         }
-        let chisel_thresh = match cfg.corner_style {
-            CornerStyle::SquareChisel => 0.766, // > 40°
-            CornerStyle::Auto => 0.5736,        // > 55°
-            CornerStyle::Round | CornerStyle::ZhuanUniform => -2.0,
+        let suppress_auto_chisel = cfg.corner_style == CornerStyle::Auto
+            && ((stroke_u > 0.68 && p < 0.58)
+                || cfg.profile.hair_kind == BrushHairKind::KuBi
+                || cfg.splay_boost > 0.22
+                || res.water_load < 0.28);
+        let chisel_thresh = if suppress_auto_chisel {
+            -2.0
+        } else {
+            match cfg.corner_style {
+                CornerStyle::SquareChisel => 0.766, // > 40°
+                CornerStyle::Auto => 0.5736,        // > 55°
+                CornerStyle::Round | CornerStyle::ZhuanUniform => -2.0,
+            }
         };
         if turn_cos < chisel_thresh {
             let ox_raw = prev_seg_dir[0] - move_dir[0];
@@ -3254,7 +3341,12 @@ pub fn rasterize_stroke_buffer(
             st.corner_chisel_pos = [pt.x, pt.y];
             st.corner_chisel = 1.0;
         } else if step_len > 0.0 && st.corner_chisel > 1e-4 {
-            let decay = libm::expf(-step_len / (r_base * 1.35).max(3.5));
+            let decay_scale = if suppress_auto_chisel || (stroke_u > 0.72 && p < 0.52) {
+                0.38
+            } else {
+                1.35
+            };
+            let decay = libm::expf(-step_len / (r_base * decay_scale).max(2.5));
             st.corner_chisel *= decay;
         }
         // V4.6 使转绞转与提笔调锋物理闭环：
@@ -3631,10 +3723,12 @@ pub fn rasterize_stroke_buffer(
             0.0
         };
         if tail_whip > 0.001 {
-            r_major *= 1.0 + 0.42 * tail_whip;
+            // 末段提笔离纸时平滑收敛主轴伸长，避免在急弯终点拉出刚性斜切楔条
+            let lift_taper = 1.0 - 0.62 * smoothstep(0.82, 0.99, stroke_u);
+            r_major *= 1.0 + 0.34 * tail_whip * lift_taper;
             if is_kubi_brush || splay_boost > 0.35 || water_load < 0.20 {
-                // 枯尾急弯保持散毫张幅（由纸纹撕碎而非压扁成硬楔尖）
-                r_perp *= 1.0 + 0.46 * tail_whip * (0.5 + 0.5 * splay_boost);
+                // 枯尾急弯保持适度散毫张幅，末段随逐束提离自然收细
+                r_perp *= 1.0 + 0.38 * tail_whip * (0.5 + 0.5 * splay_boost) * (0.45 + 0.55 * lift_taper);
             }
         }
         let onset_t_pre = cfg
@@ -4390,16 +4484,20 @@ pub fn rasterize_stroke_buffer(
             }
         }
 
-        // 末尾散毫虚收：长弧飞白/散毫尾段各子束按内外侧与随机错落提前提离，留 1–2 股主毫丝拖尾至末端
+        // 末尾散毫虚收：各毛束按弹性与内外侧异步先后离纸，彻底消除急弯末端的平直斜切硬楔面
         let mut tuft_tail_alive = [1.0f32; 8];
         if do_split
             && tufts > 1
-            && stroke_u > 0.62
+            && stroke_u > 0.58
             && !sym_wash
-            && (is_dry_zone || splay_boost > 0.22 || channel_active > 0.12)
+            && (is_dry_zone || splay_boost > 0.18 || channel_active > 0.12 || (stroke_u > 0.74 && p < 0.45))
         {
-            let tail_fade_drive =
-                (dryness.max(splay_boost * 0.85).max(channel_active * 0.75)).clamp(0.0, 1.0);
+            let lift_drive = smoothstep(0.50, 0.16, p) * smoothstep(0.70, 0.96, stroke_u);
+            let tail_fade_drive = dryness
+                .max(splay_boost * 0.88)
+                .max(channel_active * 0.75)
+                .max(lift_drive * 0.92)
+                .clamp(0.0, 1.0);
             for ti in 0..tufts.min(8) {
                 let norm_pos = if tufts > 1 {
                     ((ti as f32 / (tufts - 1) as f32) * 2.0 - 1.0).abs()
@@ -4409,20 +4507,26 @@ pub fn rasterize_stroke_buffer(
                 let h_end = hash_to_unit_f32(splitmix64(
                     cfg.seed ^ 0xA5A5_1F3B ^ ((ti as u64).wrapping_mul(0x94D0_49BB)),
                 ));
-                // 外侧细丝按随机错落提前提离，枯尾/急弯进一步拉开分叉长短差，消除硬楔形齐切收尾
-                let wild_tail = if is_kubi_brush || splay_boost > 0.22 || !is_calligraphy_mode || water_load < 0.24 { tail_whip.max((splay_boost - 0.45).max(0.0) * 1.4).clamp(0.0, 1.0) } else { 0.0 };
-                let end_u = (1.00
+                let wild_tail = if is_kubi_brush || splay_boost > 0.20 || !is_calligraphy_mode || water_load < 0.28 {
+                    tail_whip.max((splay_boost - 0.40).max(0.0) * 1.4).max(lift_drive).clamp(0.0, 1.0)
+                } else {
+                    lift_drive * 0.65
+                };
+                // 仅 1-2 股最长主毫拖尾至 0.99，其余毛束在 0.64..0.93 错落离纸并归零虚化
+                let end_u = (0.995
                     - (0.24 + 0.14 * wild_tail) * norm_pos
-                    + (h_end - 0.38) * (0.16 + 0.16 * wild_tail))
-                .clamp(0.60, 1.08);
-                let fade_start = (end_u - (0.20 + 0.06 * wild_tail)).max(0.54);
+                    + (h_end - 0.48) * (0.18 + 0.14 * wild_tail))
+                .clamp(0.62, 1.00);
+                let fade_start = (end_u - (0.18 + 0.08 * wild_tail)).max(0.54);
                 let alive = if stroke_u <= fade_start {
                     1.0
+                } else if stroke_u >= end_u {
+                    0.0
                 } else {
-                    let over = ((stroke_u - fade_start) / (end_u - fade_start).max(0.06)).max(0.0);
-                    libm::expf(-over * over * 2.15)
+                    let t_fade = ((stroke_u - fade_start) / (end_u - fade_start).max(0.04)).clamp(0.0, 1.0);
+                    (1.0 - t_fade) * (1.0 - t_fade) * (1.0 + 0.45 * (1.0 - t_fade)).min(1.0)
                 };
-                tuft_tail_alive[ti] = (1.0 - tail_fade_drive * (1.0 - alive)).clamp(0.06, 1.0);
+                tuft_tail_alive[ti] = (1.0 - tail_fade_drive * (1.0 - alive)).clamp(0.0, 1.0);
             }
         }
 

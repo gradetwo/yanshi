@@ -1268,7 +1268,7 @@ impl InkPhysicsWorld {
                 .max((params.pomo_diffusion_radius_px * 0.65).ceil() as usize)
                 .min(24)
         } else if req.evolve_steps > 0 && wet_under_stroke && (0.24..=0.52).contains(&req.fallback_water) {
-            req.evolve_steps.max(12)
+            req.evolve_steps.max(20)
         } else {
             req.evolve_steps
         };
@@ -1620,7 +1620,7 @@ impl InkPhysicsWorld {
                 .max((params.pomo_diffusion_radius_px * 0.65).ceil() as usize)
                 .min(24)
         } else if req.evolve_steps > 0 && wet_under_stroke && (0.24..=0.52).contains(&req.fallback_water) {
-            req.evolve_steps.max(12)
+            req.evolve_steps.max(20)
         } else {
             req.evolve_steps
         };
