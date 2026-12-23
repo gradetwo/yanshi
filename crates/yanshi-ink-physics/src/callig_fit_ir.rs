@@ -299,9 +299,15 @@ pub struct StyleEnergyBreakdown {
     pub stroke: f32,
     pub radical: f32,
     pub smooth: f32,
-    /// Stage 2B morphlogy residual energy (present only when a morphology prior is supplied).
+    /// Stage 2B morphology residual energy (present only when a morphology prior is supplied).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub morphology: Option<f32>,
+    /// SDF component interlocking energy (penalizes collision & dead rectangular gaps).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interlock: Option<f32>,
+    /// Internal whitespace uniformity & anti-choking energy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whitespace: Option<f32>,
     pub total: f32,
 }
 
@@ -397,6 +403,16 @@ pub struct ComponentSlotIr {
     pub bbox_em: [f32; 4],
     pub width_ratio: f32,
     pub height_ratio: f32,
+}
+
+/// 复合折笔（横折/竖折/竖弯钩等）4 参数物理微动作算子（提-顿-折-行）。
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct CornerPivotMicroAction {
+    pub s_norm: f32,
+    pub lift_dz: f32,
+    pub press_dz: f32,
+    pub brush_azimuth_delta_deg: f32,
+    pub dwell_s: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

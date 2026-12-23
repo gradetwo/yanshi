@@ -4032,3 +4032,56 @@ pub(super) fn correct_systematic_width_bias(
         *final_metrics = cand_m;
     }
 }
+
+
+/// 检测复合笔画（`zhe` / `gou` / `wan`）的曲率极大值折点并提取 4 参数折笔物理微动作算子（提-顿-折-行）。
+pub fn detect_compound_stroke_corners(
+    stroke: &crate::hanzi_skeleton::PlannedStroke,
+    min_turn_deg: f32,
+) -> Vec<crate::callig_fit_ir::CornerPivotMicroAction> {
+    let pts = &stroke.points;
+    let n = pts.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let mut cum = vec![0.0f32; n];
+    for i in 1..n {
+        cum[i] = cum[i - 1] + libm::hypotf(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    }
+    let total = cum[n - 1];
+    if total < 6.0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for i in 1..(n - 1) {
+        let ax = pts[i].x - pts[i - 1].x;
+        let ay = pts[i].y - pts[i - 1].y;
+        let bx = pts[i + 1].x - pts[i].x;
+        let by = pts[i + 1].y - pts[i].y;
+        let la = libm::hypotf(ax, ay);
+        let lb = libm::hypotf(bx, by);
+        if la < 1e-3 || lb < 1e-3 {
+            continue;
+        }
+        let cos_a = ((ax * bx + ay * by) / (la * lb)).clamp(-1.0, 1.0);
+        let turn_deg = cos_a.acos().to_degrees();
+        let s_norm = cum[i] / total;
+        if turn_deg >= min_turn_deg && (0.10..=0.90).contains(&s_norm) {
+            let p_prev = pts[i - 1].pressure;
+            let p_cur = pts[i].pressure;
+            let lift_dz = (p_prev - p_cur).max(0.0).min(0.35);
+            let press_dz = (p_cur - p_prev * 0.85).max(0.05).min(0.45);
+            let cross = ax * by - ay * bx;
+            let az_delta = if cross >= 0.0 { turn_deg * 0.6 } else { -turn_deg * 0.6 };
+            let dwell_s = (0.015 + (turn_deg / 180.0) * 0.045).clamp(0.015, 0.08);
+            out.push(crate::callig_fit_ir::CornerPivotMicroAction {
+                s_norm,
+                lift_dz,
+                press_dz,
+                brush_azimuth_delta_deg: az_delta,
+                dwell_s,
+            });
+        }
+    }
+    out
+}

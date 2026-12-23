@@ -90,6 +90,66 @@ pub struct RadicalPrototypeV2 {
     pub canonical_widths_em: Vec<f32>,
 }
 
+/// 角色条件化笔画分布（`(stroke_kind, structural_role)`：`primary` / `frame` / `secondary`）。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct StrokeRoleDistribution {
+    pub kind: String,
+    pub role: String,
+    #[serde(default)]
+    pub width_em: RobustStat,
+    #[serde(default)]
+    pub width_ratio: RobustStat,
+    #[serde(default)]
+    pub overhang_ratio: RobustStat,
+    #[serde(default)]
+    pub chord_angle_deg: RobustStat,
+    #[serde(default)]
+    pub length_em: RobustStat,
+}
+
+/// 6-DoF 笔法器官原型（在局部 Frenet-Serret 弧长标架下描述起笔/转折/收笔几何与左右半宽比）。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct OrganPrototypeIr {
+    pub organ_class: String,
+    pub stroke_kind: String,
+    pub style_label: String,
+    #[serde(default)]
+    pub delta_uv: Vec<[f32; 2]>,
+    #[serde(default)]
+    pub width_left_ratio: Vec<f32>,
+    #[serde(default)]
+    pub width_right_ratio: Vec<f32>,
+    #[serde(default)]
+    pub nib_angle_deg: f32,
+    #[serde(default)]
+    pub sample_count: usize,
+}
+
+/// 8-DoF 全局字势投影笼（四角点归一化偏移 + 上紧下松/左敛右舒/全局倾角）。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PostureCageIr {
+    #[serde(default)]
+    pub tl: [f32; 2],
+    #[serde(default)]
+    pub tr: [f32; 2],
+    #[serde(default)]
+    pub br: [f32; 2],
+    #[serde(default)]
+    pub bl: [f32; 2],
+    #[serde(default = "default_one_f32")]
+    pub top_bottom_ratio: f32,
+    #[serde(default = "default_one_f32")]
+    pub left_right_taper: f32,
+    #[serde(default)]
+    pub global_tilt_deg: f32,
+    #[serde(default)]
+    pub sample_count: usize,
+}
+
+fn default_one_f32() -> f32 {
+    1.0
+}
+
 /// 多版真迹聚合后的风格包（`style_pack.json`）。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StylePackIr {
@@ -111,6 +171,14 @@ pub struct StylePackIr {
     pub stroke_kind_distributions: BTreeMap<String, StrokeKindDistribution>,
     pub slot_distributions: BTreeMap<u8, SlotDistribution>,
     pub radical_prototypes: Vec<RadicalPrototypeV2>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stroke_role_distributions: BTreeMap<String, StrokeRoleDistribution>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub organ_prototypes: Vec<OrganPrototypeIr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arch_bowing_coeff: Option<RobustStat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posture_cage: Option<PostureCageIr>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -708,6 +776,10 @@ pub fn aggregate_plates_to_style_pack_with_options(
         stroke_kind_distributions,
         slot_distributions,
         radical_prototypes,
+        stroke_role_distributions: BTreeMap::new(),
+        organ_prototypes: Vec::new(),
+        arch_bowing_coeff: None,
+        posture_cage: None,
         warnings,
         created_at: None,
         input_files: Vec::new(),
@@ -860,6 +932,8 @@ struct StyleEnergyWeights {
     radical: f32,
     smooth: f32,
     morphology: f32,
+    interlock: f32,
+    whitespace: f32,
 }
 
 impl Default for StyleEnergyWeights {
@@ -871,6 +945,8 @@ impl Default for StyleEnergyWeights {
             radical: 0.10,
             smooth: 0.10,
             morphology: 0.0,
+            interlock: 0.0,
+            whitespace: 0.0,
         }
     }
 }
@@ -909,6 +985,14 @@ fn parse_style_weights(
         }
         if let Some(v) = read(&["morphology", "morphology_e"]) {
             w.morphology = v.max(0.0);
+            any_explicit = true;
+        }
+        if let Some(v) = read(&["interlock", "interlock_e"]) {
+            w.interlock = v.max(0.0);
+            any_explicit = true;
+        }
+        if let Some(v) = read(&["whitespace", "whitespace_e"]) {
+            w.whitespace = v.max(0.0);
             any_explicit = true;
         }
     }
@@ -1525,6 +1609,453 @@ fn apply_geometric_style_transfer(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// 计算多部件之间的 SDF 最小净距穿插避让能量 `E_interlock`（防撞笔 + 消除死板矩形白缝）。
+pub fn compute_interlock_energy(
+    strokes: &[PlannedStroke],
+    work_size: f32,
+    target_gap_px: f32,
+) -> f32 {
+    let mut slots: BTreeMap<u8, Vec<&PlannedStroke>> = BTreeMap::new();
+    for st in strokes {
+        if st.points.len() >= 2 && st.component_slot < 250 {
+            slots.entry(st.component_slot).or_default().push(st);
+        }
+    }
+    if slots.len() < 2 {
+        return 0.0;
+    }
+    let slot_keys: Vec<u8> = slots.keys().copied().collect();
+    let d_safe = (work_size * 0.018).max(1.2);
+    let d_gap = target_gap_px.max(d_safe * 1.5);
+    let inv_norm = 1.0 / (work_size * 0.08).max(4.0);
+    let mut energy = 0.0f32;
+    let mut pairs = 0usize;
+
+    for i in 0..slot_keys.len() {
+        for j in (i + 1)..slot_keys.len() {
+            let group_a = &slots[&slot_keys[i]];
+            let group_b = &slots[&slot_keys[j]];
+            let mut min_clearance = f32::INFINITY;
+            for sa in group_a {
+                let ra = sa.brush_size_px * 0.42;
+                for pa in &sa.points {
+                    for sb in group_b {
+                        let rb = sb.brush_size_px * 0.42;
+                        for pb in &sb.points {
+                            let d = libm::hypotf(pa.x - pb.x, pa.y - pb.y) - (ra + rb);
+                            if d < min_clearance {
+                                min_clearance = d;
+                            }
+                        }
+                    }
+                }
+            }
+            if min_clearance.is_finite() {
+                let collide = (d_safe - min_clearance).max(0.0) * inv_norm;
+                let gap_excess = (min_clearance - d_gap).max(0.0) * inv_norm;
+                energy += 2.5 * collide * collide + 0.6 * gap_excess * gap_excess;
+                pairs += 1;
+            }
+        }
+    }
+    if pairs > 0 {
+        (energy / pairs as f32).clamp(0.0, 2.0)
+    } else {
+        0.0
+    }
+}
+
+/// 计算“计白当黑”内部留白匀称能量 `E_whitespace`（64x64 栅格背景 EDT 最大内切圆方差 + 防糊孔惩罚）。
+pub fn compute_whitespace_energy(strokes: &[PlannedStroke], work_size: f32) -> f32 {
+    let g = 64usize;
+    let gf = g as f32;
+    let scale = gf / work_size.max(1.0);
+    let mut fg = vec![false; g * g];
+    let mut min_gx = g;
+    let mut max_gx = 0usize;
+    let mut min_gy = g;
+    let mut max_gy = 0usize;
+
+    for st in strokes {
+        if st.points.is_empty() {
+            continue;
+        }
+        let rad = (st.brush_size_px * 0.45 * scale).clamp(0.8, 6.0);
+        let r_ceil = rad.ceil() as isize;
+        let r2 = rad * rad;
+        for pt in &st.points {
+            let cx = (pt.x * scale).round() as isize;
+            let cy = (pt.y * scale).round() as isize;
+            for dy in -r_ceil..=r_ceil {
+                let yy = cy + dy;
+                if yy < 0 || yy >= g as isize {
+                    continue;
+                }
+                for dx in -r_ceil..=r_ceil {
+                    let xx = cx + dx;
+                    if xx < 0 || xx >= g as isize {
+                        continue;
+                    }
+                    if (dx * dx + dy * dy) as f32 <= r2 {
+                        let ux = xx as usize;
+                        let uy = yy as usize;
+                        fg[uy * g + ux] = true;
+                        min_gx = min_gx.min(ux);
+                        max_gx = max_gx.max(ux);
+                        min_gy = min_gy.min(uy);
+                        max_gy = max_gy.max(uy);
+                    }
+                }
+            }
+        }
+    }
+    if max_gx <= min_gx + 4 || max_gy <= min_gy + 4 {
+        return 0.0;
+    }
+
+    // 2-pass Chamfer EDT on background pixels inside bbox
+    let inf = 1e6f32;
+    let mut edt = vec![inf; g * g];
+    for y in 0..g {
+        for x in 0..g {
+            if fg[y * g + x] {
+                edt[y * g + x] = 0.0;
+            }
+        }
+    }
+    for y in 0..g {
+        for x in 0..g {
+            let idx = y * g + x;
+            let mut d = edt[idx];
+            if x > 0 {
+                d = d.min(edt[idx - 1] + 1.0);
+            }
+            if y > 0 {
+                d = d.min(edt[idx - g] + 1.0);
+                if x > 0 {
+                    d = d.min(edt[idx - g - 1] + 1.414);
+                }
+                if x + 1 < g {
+                    d = d.min(edt[idx - g + 1] + 1.414);
+                }
+            }
+            edt[idx] = d;
+        }
+    }
+    for y in (0..g).rev() {
+        for x in (0..g).rev() {
+            let idx = y * g + x;
+            let mut d = edt[idx];
+            if x + 1 < g {
+                d = d.min(edt[idx + 1] + 1.0);
+            }
+            if y + 1 < g {
+                d = d.min(edt[idx + g] + 1.0);
+                if x > 0 {
+                    d = d.min(edt[idx + g - 1] + 1.414);
+                }
+                if x + 1 < g {
+                    d = d.min(edt[idx + g + 1] + 1.414);
+                }
+            }
+            edt[idx] = d;
+        }
+    }
+
+    // Extract interior local maxima empty-circle radii
+    let mut radii: Vec<f32> = Vec::new();
+    let x_lo = (min_gx + 2).min(g - 2);
+    let x_hi = max_gx.saturating_sub(2).max(x_lo);
+    let y_lo = (min_gy + 2).min(g - 2);
+    let y_hi = max_gy.saturating_sub(2).max(y_lo);
+    for y in y_lo..=y_hi {
+        for x in x_lo..=x_hi {
+            let v = edt[y * g + x];
+            if v < 1.0 || v > 20.0 {
+                continue;
+            }
+            let mut is_max = true;
+            'nbr: for dy in -1isize..=1 {
+                for dx in -1isize..=1 {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let nv = edt[(y as isize + dy) as usize * g + (x as isize + dx) as usize];
+                    if nv > v + 1e-4 {
+                        is_max = false;
+                        break 'nbr;
+                    }
+                }
+            }
+            if is_max {
+                radii.push(v);
+            }
+        }
+    }
+    if radii.len() < 2 {
+        return 0.0;
+    }
+    let n = radii.len() as f32;
+    let mean = radii.iter().sum::<f32>() / n;
+    let var = radii.iter().map(|&r| (r - mean) * (r - mean)).sum::<f32>() / n;
+    let cv = var.sqrt() / (mean + 1e-4);
+    let target_cv = 0.35f32;
+    let r_min = 1.6f32;
+    let choke: f32 = radii
+        .iter()
+        .map(|&r| {
+            let deficit = (r_min - r).max(0.0);
+            deficit * deficit
+        })
+        .sum::<f32>()
+        / n;
+    ((cv - target_cv).powi(2) + 0.8 * choke).clamp(0.0, 2.0)
+}
+
+/// Phase 1: 部件穿插避让坐标搜索优化（平移各部首槽位使凸出笔画嵌入相邻留白同时零碰撞）。
+fn optimize_component_interlock(
+    strokes: &mut [PlannedStroke],
+    work_size: f32,
+    target_gap_px: f32,
+) {
+    let mut slot_set: Vec<u8> = strokes
+        .iter()
+        .filter(|s| s.component_slot < 250 && s.points.len() >= 2)
+        .map(|s| s.component_slot)
+        .collect();
+    slot_set.sort_unstable();
+    slot_set.dedup();
+    if slot_set.len() < 2 {
+        return;
+    }
+    let mut best_e = compute_interlock_energy(strokes, work_size, target_gap_px);
+    if best_e < 1e-3 {
+        return;
+    }
+    let step = (work_size * 0.025).clamp(1.5, 6.0);
+    for &s_step in &[step, step * 0.5] {
+        for &slot in &slot_set {
+            for &(dx, dy) in &[(s_step, 0.0), (-s_step, 0.0), (0.0, s_step), (0.0, -s_step)] {
+                let mut trial: Vec<PlannedStroke> = strokes.to_vec();
+                for st in &mut trial {
+                    if st.component_slot == slot {
+                        for pt in &mut st.points {
+                            pt.x = (pt.x + dx).clamp(2.0, work_size - 2.0);
+                            pt.y = (pt.y + dy).clamp(2.0, work_size - 2.0);
+                        }
+                    }
+                }
+                let e = compute_interlock_energy(&trial, work_size, target_gap_px);
+                if e + 1e-4 < best_e {
+                    best_e = e;
+                    strokes.clone_from_slice(&trial);
+                }
+            }
+        }
+    }
+}
+
+/// Phase 2 & 3: 融合角色条件分布、内擫/外拓曲率、8-DoF 全局字势笼与 6-DoF 笔法器官 Frenet 标架嫁接。
+pub fn apply_role_posture_and_organs(
+    strokes: &mut [PlannedStroke],
+    work_size: f32,
+    style_pack: &StylePackIr,
+    style_strength: f32,
+) {
+    let alpha = style_strength.clamp(0.0, 1.0);
+    if alpha <= 1e-4 || strokes.is_empty() {
+        return;
+    }
+
+    // 1. Compute glyph bbox
+    let mut gx0 = work_size;
+    let mut gy0 = work_size;
+    let mut gx1 = 0.0f32;
+    let mut gy1 = 0.0f32;
+    for st in strokes.iter() {
+        for pt in &st.points {
+            gx0 = gx0.min(pt.x);
+            gy0 = gy0.min(pt.y);
+            gx1 = gx1.max(pt.x);
+            gy1 = gy1.max(pt.y);
+        }
+    }
+    let gw = (gx1 - gx0).max(4.0);
+    let gh = (gy1 - gy0).max(4.0);
+    let g_mid_x = 0.5 * (gx0 + gx1);
+
+    // 2. Role-conditioned overhang & width ratio
+    if !style_pack.stroke_role_distributions.is_empty() {
+        for st in strokes.iter_mut() {
+            if st.points.len() < 2 {
+                continue;
+            }
+            let kind = stroke_kind_str(st.kind);
+            let p0 = st.points.first().unwrap();
+            let p1 = st.points.last().unwrap();
+            let dx = p1.x - p0.x;
+            let dy = p1.y - p0.y;
+            let chord = libm::hypotf(dx, dy);
+            if chord < 4.0 {
+                continue;
+            }
+            let role = if (kind == "heng" || kind == "na") && dx.abs() / gw >= 0.70 {
+                "primary"
+            } else if (kind == "shu" || kind == "pie" || kind == "gou") && dy.abs() / gh >= 0.70 {
+                "primary"
+            } else {
+                "secondary"
+            };
+            let key = format!("{kind}:{role}");
+            if let Some(rd) = style_pack.stroke_role_distributions.get(&key) {
+                if rd.overhang_ratio.sample_count >= 2 && role == "primary" {
+                    let span_ref = if dx.abs() >= dy.abs() { gw } else { gh };
+                    let cur_oh = chord / span_ref.max(4.0);
+                    let target_oh = rd.overhang_ratio.median.clamp(0.55, 1.15);
+                    if cur_oh > 0.1 {
+                        let scale = (1.0 + (target_oh / cur_oh - 1.0) * 0.35 * alpha).clamp(0.88, 1.15);
+                        let cx = 0.5 * (p0.x + p1.x);
+                        let cy = 0.5 * (p0.y + p1.y);
+                        for pt in &mut st.points {
+                            pt.x = (cx + (pt.x - cx) * scale).clamp(2.0, work_size - 2.0);
+                            pt.y = (cy + (pt.y - cy) * scale).clamp(2.0, work_size - 2.0);
+                        }
+                    }
+                }
+                if rd.width_ratio.sample_count >= 2 {
+                    let w_mul = (1.0 + (rd.width_ratio.median.clamp(0.65, 1.45) - 1.0) * 0.30 * alpha)
+                        .clamp(0.82, 1.22);
+                    st.brush_size_px = (st.brush_size_px * w_mul).clamp(0.4, work_size * 0.12);
+                }
+            }
+        }
+    }
+
+    // 3. Arch bowing (内擫 < 0 vs 外拓 > 0) on left/right vertical frame pillars
+    if let Some(ref bow_stat) = style_pack.arch_bowing_coeff {
+        if bow_stat.sample_count >= 2 && bow_stat.median.abs() > 0.005 {
+            let bow = bow_stat.median.clamp(-0.15, 0.15) * 0.65 * alpha;
+            for st in strokes.iter_mut() {
+                if stroke_kind_str(st.kind) != "shu" || st.points.len() < 3 {
+                    continue;
+                }
+                let dy = st.points.last().unwrap().y - st.points.first().unwrap().y;
+                if dy < gh * 0.30 {
+                    continue;
+                }
+                let mean_x = st.points.iter().map(|p| p.x).sum::<f32>() / st.points.len() as f32;
+                let offset_norm = (mean_x - g_mid_x) / (0.5 * gw);
+                if offset_norm.abs() < 0.25 {
+                    continue;
+                }
+                let sign = if offset_norm > 0.0 { 1.0 } else { -1.0 };
+                let n = st.points.len();
+                for (i, pt) in st.points.iter_mut().enumerate() {
+                    let t = i as f32 / (n - 1).max(1) as f32;
+                    let arch = (std::f32::consts::PI * t).sin();
+                    pt.x = (pt.x + sign * bow * dy * arch).clamp(2.0, work_size - 2.0);
+                }
+            }
+        }
+    }
+
+    // 4. 8-DoF Global Posture Cage bilinear warp
+    if let Some(ref cage) = style_pack.posture_cage {
+        if cage.sample_count >= 2 {
+            let s = 0.55 * alpha;
+            let tl = [cage.tl[0].clamp(-0.15, 0.15) * s, cage.tl[1].clamp(-0.15, 0.15) * s];
+            let tr = [cage.tr[0].clamp(-0.15, 0.15) * s, cage.tr[1].clamp(-0.15, 0.15) * s];
+            let br = [cage.br[0].clamp(-0.15, 0.15) * s, cage.br[1].clamp(-0.15, 0.15) * s];
+            let bl = [cage.bl[0].clamp(-0.15, 0.15) * s, cage.bl[1].clamp(-0.15, 0.15) * s];
+            for st in strokes.iter_mut() {
+                for pt in &mut st.points {
+                    let u = ((pt.x - gx0) / gw).clamp(0.0, 1.0);
+                    let v = ((pt.y - gy0) / gh).clamp(0.0, 1.0);
+                    let du = (1.0 - u) * (1.0 - v) * tl[0]
+                        + u * (1.0 - v) * tr[0]
+                        + u * v * br[0]
+                        + (1.0 - u) * v * bl[0];
+                    let dv = (1.0 - u) * (1.0 - v) * tl[1]
+                        + u * (1.0 - v) * tr[1]
+                        + u * v * br[1]
+                        + (1.0 - u) * v * bl[1];
+                    pt.x = (pt.x + du * gw).clamp(2.0, work_size - 2.0);
+                    pt.y = (pt.y + dv * gh).clamp(2.0, work_size - 2.0);
+                }
+            }
+        }
+    }
+
+    // 5. 6-DoF Calligraphic Organ grafting in local Frenet frame (Hermite C1 smooth blend)
+    if !style_pack.organ_prototypes.is_empty() {
+        for st in strokes.iter_mut() {
+            let n = st.points.len();
+            if n < 3 {
+                continue;
+            }
+            let kind = stroke_kind_str(st.kind);
+            let entry_org = style_pack
+                .organ_prototypes
+                .iter()
+                .find(|o| o.organ_class == "entry" && o.stroke_kind == kind && !o.width_left_ratio.is_empty());
+            let exit_org = style_pack
+                .organ_prototypes
+                .iter()
+                .find(|o| o.organ_class == "exit" && o.stroke_kind == kind && !o.width_left_ratio.is_empty());
+            if entry_org.is_none() && exit_org.is_none() {
+                continue;
+            }
+            let base_half = (st.brush_size_px * 0.5).max(0.4);
+            let blend_w = 0.50 * alpha;
+            for (i, pt) in st.points.iter_mut().enumerate() {
+                let s = i as f32 / (n - 1) as f32;
+                let mut l_mul = 1.0f32;
+                let mut r_mul = 1.0f32;
+                if let Some(org) = entry_org {
+                    if s <= 0.22 {
+                        let u = (s / 0.22).clamp(0.0, 1.0);
+                        // Hermite C1 fade-out h00(u) = 2u^3 - 3u^2 + 1
+                        let fade = (2.0 * u * u * u - 3.0 * u * u + 1.0) * blend_w;
+                        let oi = ((u * (org.width_left_ratio.len() - 1) as f32).round() as usize)
+                            .min(org.width_left_ratio.len() - 1);
+                        let ol = org.width_left_ratio[oi].clamp(0.35, 2.0);
+                        let or_v = org
+                            .width_right_ratio
+                            .get(oi)
+                            .copied()
+                            .unwrap_or(ol)
+                            .clamp(0.35, 2.0);
+                        l_mul *= 1.0 + (ol - 1.0) * fade;
+                        r_mul *= 1.0 + (or_v - 1.0) * fade;
+                    }
+                }
+                if let Some(org) = exit_org {
+                    if s >= 0.78 {
+                        let u = ((s - 0.78) / 0.22).clamp(0.0, 1.0);
+                        // Hermite C1 fade-in h01(u) = -2u^3 + 3u^2
+                        let fade = (-2.0 * u * u * u + 3.0 * u * u) * blend_w;
+                        let oi = ((u * (org.width_left_ratio.len() - 1) as f32).round() as usize)
+                            .min(org.width_left_ratio.len() - 1);
+                        let ol = org.width_left_ratio[oi].clamp(0.35, 2.0);
+                        let or_v = org
+                            .width_right_ratio
+                            .get(oi)
+                            .copied()
+                            .unwrap_or(ol)
+                            .clamp(0.35, 2.0);
+                        l_mul *= 1.0 + (ol - 1.0) * fade;
+                        r_mul *= 1.0 + (or_v - 1.0) * fade;
+                    }
+                }
+                let wl = pt.width_left.unwrap_or(base_half);
+                let wr = pt.width_right.unwrap_or(base_half);
+                pt.width_left = Some((wl * l_mul).clamp(0.2, work_size * 0.12));
+                pt.width_right = Some((wr * r_mul).clamp(0.2, work_size * 0.12));
+            }
+        }
+    }
+}
+
 fn evaluate_style_energy(
     base: &[PlannedStroke],
     cand: &[PlannedStroke],
@@ -1724,6 +2255,10 @@ fn evaluate_style_energy(
         + weights.radical * radical
         + weights.smooth * smooth
         + weights.morphology * morphology.unwrap_or(0.0);
+    let target_gap_px = (work_size * (0.045 + 0.04 * (1.0 - target_zhonggong.clamp(0.3, 0.9)))).max(2.0);
+    let interlock_val = compute_interlock_energy(cand, work_size, target_gap_px);
+    let whitespace_val = compute_whitespace_energy(cand, work_size);
+    let total = total + weights.interlock * interlock_val + weights.whitespace * whitespace_val;
     StyleEnergyBreakdown {
         struct_e,
         layout,
@@ -1731,6 +2266,8 @@ fn evaluate_style_energy(
         radical,
         smooth,
         morphology,
+        interlock: Some(interlock_val),
+        whitespace: Some(whitespace_val),
         total,
     }
 }
@@ -2186,6 +2723,13 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 for st in &mut best_strokes {
                     st.brush_size_px = st.brush_size_px.clamp(0.4, max_style_brush);
                 }
+            }
+            if style_strength > 1e-4 {
+                if let Some(sp) = req.style_pack.as_ref() {
+                    apply_role_posture_and_organs(&mut best_strokes, ws_f, sp, style_strength);
+                }
+                let gap_px = (ws_f * (0.045 + 0.04 * (1.0 - cand_target_zg.clamp(0.3, 0.9)))).max(2.0);
+                optimize_component_interlock(&mut best_strokes, ws_f, gap_px);
             }
             let mut best_e = evaluate_style_energy(
                 &base_strokes,
@@ -3160,5 +3704,115 @@ mod tests {
         assert_eq!(names.len(), 6);
         assert!(names.contains(&"bold_monumental"));
         assert!(names.contains(&"flowing_arch"));
+    }
+
+    #[test]
+    fn p0_interlock_whitespace_organs_and_posture_cage_work() {
+        let mk_prior = |x0_a: f32, x1_a: f32, x0_b: f32, x1_b: f32| {
+            serde_json::json!({
+                "strokes": [
+                    {
+                        "index": 1,
+                        "kind": "heng",
+                        "slot": 0,
+                        "width_mean_em": 46.0,
+                        "centerline_mean_em": [[x0_a, 500.0], [(x0_a + x1_a) * 0.5, 500.0], [x1_a, 500.0]]
+                    },
+                    {
+                        "index": 2,
+                        "kind": "heng",
+                        "slot": 1,
+                        "width_mean_em": 46.0,
+                        "centerline_mean_em": [[x0_b, 500.0], [(x0_b + x1_b) * 0.5, 500.0], [x1_b, 500.0]]
+                    }
+                ]
+            })
+        };
+        let overlapping = strokes_from_skeleton_prior(&mk_prior(160.0, 500.0, 480.0, 840.0), 128.0);
+        let separated = strokes_from_skeleton_prior(&mk_prior(120.0, 390.0, 520.0, 860.0), 128.0);
+        let e_overlap = compute_interlock_energy(&overlapping, 128.0, 6.0);
+        let e_sep = compute_interlock_energy(&separated, 128.0, 6.0);
+        assert!(e_overlap > e_sep, "overlapping={e_overlap} should exceed separated={e_sep}");
+
+        let ws_e = compute_whitespace_energy(&separated, 128.0);
+        assert!(ws_e.is_finite() && ws_e >= 0.0);
+
+        let sp = StylePackIr {
+            schema_version: STYLE_PACK_SCHEMA_VERSION.to_string(),
+            style_id: "test".to_string(),
+            script: "kaishu".to_string(),
+            master: Some("m".to_string()),
+            source_plate_ids: vec![],
+            total_glyphs: 5,
+            accepted_glyphs: 5,
+            n_eff: 5.0,
+            zhonggong_ratio: RobustStat::default(),
+            aspect_ratio: RobustStat::default(),
+            ink_fill_ratio: RobustStat::default(),
+            bbox_area_ratio: RobustStat::default(),
+            material: MaterialIr {
+                fitted_material: FittedMaterialParams::default(),
+                fitted_nib_angle_deg: None,
+                fitted_nib_ar: None,
+                side_brush_ratio: 0.0,
+                confidence: 0.9,
+            },
+            stroke_kind_distributions: BTreeMap::new(),
+            slot_distributions: BTreeMap::new(),
+            radical_prototypes: vec![],
+            stroke_role_distributions: BTreeMap::new(),
+            organ_prototypes: vec![OrganPrototypeIr {
+                organ_class: "entry".to_string(),
+                stroke_kind: "heng".to_string(),
+                style_label: "square".to_string(),
+                delta_uv: vec![[0.0, 0.0], [1.0, 0.0]],
+                width_left_ratio: vec![1.6, 1.3, 1.1, 1.0, 1.0, 1.0],
+                width_right_ratio: vec![1.5, 1.2, 1.1, 1.0, 1.0, 1.0],
+                nib_angle_deg: 45.0,
+                sample_count: 5,
+            }],
+            arch_bowing_coeff: None,
+            posture_cage: Some(PostureCageIr {
+                tl: [0.05, 0.0],
+                tr: [-0.05, -0.04],
+                br: [0.0, 0.0],
+                bl: [0.0, 0.0],
+                top_bottom_ratio: 0.9,
+                left_right_taper: 1.04,
+                global_tilt_deg: -2.5,
+                sample_count: 5,
+            }),
+            warnings: vec![],
+            created_at: None,
+            input_files: vec![],
+        };
+        let mut strokes = separated.clone();
+        let w0_before = strokes[0].points[0].width_left.unwrap_or(strokes[0].brush_size_px * 0.5);
+        apply_role_posture_and_organs(&mut strokes, 128.0, &sp, 1.0);
+        assert!(strokes[0].points[0].width_left.unwrap() > w0_before);
+    }
+
+    #[test]
+    fn p1_ink_dip_sawtooth_and_corner_pivot_work() {
+        let dark = vec![0.85f32; 64];
+        let mid = vec![0.55f32; 64];
+        let dry = vec![0.30f32; 64];
+        let mults = crate::callig_fit::estimate_plate_ink_dip_multipliers(&[dark.clone(), mid, dry, dark]);
+        assert_eq!(mults.len(), 4);
+        assert!(mults[0] > mults[2], "fresh dip should exceed dry glyph: {:?}", mults);
+        assert!(mults[3] > mults[2], "redip should rebound: {:?}", mults);
+
+        let zhe_prior = serde_json::json!({
+            "strokes": [{
+                "index": 1,
+                "kind": "zhe",
+                "slot": 0,
+                "width_mean_em": 45.0,
+                "centerline_mean_em": [[160.0, 220.0], [740.0, 220.0], [740.0, 800.0]]
+            }]
+        });
+        let zhe_strokes = strokes_from_skeleton_prior(&zhe_prior, 128.0);
+        let corners = crate::callig_fit::detect_compound_stroke_corners(&zhe_strokes[0], 45.0);
+        assert!(!corners.is_empty(), "expected at least one sharp corner in zhe");
     }
 }

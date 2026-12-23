@@ -294,6 +294,7 @@ pub struct FitPlateResult {
 mod harvest;
 mod loss;
 mod optimizer;
+pub use optimizer::detect_compound_stroke_corners;
 mod preprocess;
 mod segment;
 #[cfg(test)]
@@ -2256,4 +2257,57 @@ fn fit_calligraphy_plate_with_plate(
         harvested_radicals,
         characters: fitted_chars,
     }
+}
+
+
+/// 整版蘸墨衰减锯齿模型（Piecewise Exponential Sawtooth）：
+/// 按阅读顺序统计每字平均墨迹深度、局部脊宽代理与飞白空隙率，检测蘸墨跳变点，
+/// 返回每字局部含墨倍率 `eta_k in [0.75, 1.25]`，剥离单页涨墨/枯笔波动对固有骨架压感的污染。
+pub fn estimate_plate_ink_dip_multipliers(glyph_ink_maps: &[Vec<f32>]) -> Vec<f32> {
+    let m = glyph_ink_maps.len();
+    if m == 0 {
+        return Vec::new();
+    }
+    if m < 3 {
+        return vec![1.0; m];
+    }
+    let mut depths = Vec::with_capacity(m);
+    let mut flying_white = Vec::with_capacity(m);
+    for ink in glyph_ink_maps {
+        let mut fg_sum = 0.0f32;
+        let mut fg_cnt = 0usize;
+        let mut mid_cnt = 0usize;
+        for &v in ink {
+            if v > 0.12 {
+                fg_sum += v;
+                fg_cnt += 1;
+                if v < 0.55 {
+                    mid_cnt += 1;
+                }
+            }
+        }
+        let d = if fg_cnt > 0 { fg_sum / fg_cnt as f32 } else { 0.5 };
+        let fw = if fg_cnt > 0 { mid_cnt as f32 / fg_cnt as f32 } else { 0.0 };
+        depths.push(d);
+        flying_white.push(fw);
+    }
+    let mut sorted_d = depths.clone();
+    sorted_d.sort_by(|a, b| a.total_cmp(b));
+    let med_d = sorted_d[m / 2].max(0.15);
+
+    // Detect ink-dip changepoints where depth jumps up and flying-white drops
+    let mut seg_start = 0usize;
+    let mut mults = vec![1.0f32; m];
+    for k in 0..m {
+        if k > 0 && (depths[k] - depths[k - 1] > 0.08 && flying_white[k] < flying_white[k - 1]) {
+            seg_start = k;
+        }
+        let steps_since_dip = (k - seg_start) as f32;
+        let decay_prior = (-0.055 * steps_since_dip).exp();
+        let obs_ratio = (depths[k] / med_d).clamp(0.75, 1.25);
+        // Blend observed depth ratio with piecewise exponential sawtooth decay
+        let eta = (0.65 * obs_ratio + 0.35 * (1.08 * decay_prior).clamp(0.78, 1.20)).clamp(0.75, 1.25);
+        mults[k] = eta;
+    }
+    mults
 }
