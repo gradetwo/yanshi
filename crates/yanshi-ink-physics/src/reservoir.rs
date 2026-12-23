@@ -154,29 +154,69 @@ impl BrushReservoirState {
 
         // 归一化纸面吸墨强度（生宣 0.18 -> ~1.0，熟宣 0.03 -> ~0.35）
         let absorb_factor = (0.25 + paper_absorb_rate * 4.2).clamp(0.25, 1.5);
-        // V4.6.1 修复：大号宽笔（斗笔/大羊毫）笔肚蓄墨容积随笔径增大，单位行笔距离耗墨不应线性飙升 2.5x，
-        // 改用平方根亚线性缩放（0.45..1.20），避免 60~120px 宽长笔在 350px 处中途断墨。
+        // 大号宽笔（斗笔/大羊毫）笔肚蓄墨容积随笔径增大，使用平方根亚线性缩放（0.45..1.20）
         let area_factor = (contact_width_px / 16.0).max(0.01).sqrt().clamp(0.45, 1.20);
-        let base_drain = step_px * 0.00020 * absorb_factor * area_factor;
+        // 颜料悬浮黏度调制：重矿物颗粒挂纸更快（~1.16x），植物透明色流动性更强（~0.92x）
+        let pigment_drain_mul = match self.pigment_id.as_str() {
+            "shi_qing" | "tou_qing" | "er_qing" | "shi_lv" | "tou_lv" | "er_lv"
+            | "zhu_sha" | "hu_fen" | "zhe_shi" => 1.15,
+            "hua_qing" | "teng_huang" | "yan_zhi" | "shu_hong" => 0.92,
+            _ => 1.0,
+        };
+        let base_drain = step_px * 0.00020 * absorb_factor * area_factor * pigment_drain_mul;
 
-        // 1. 笔尖消耗最快（~1.6x）
+        // 1. 笔尖消耗最快（~1.65x）
         self.tip_ink = (self.tip_ink - base_drain * 1.65).max(0.0);
         // 2. 水分次之（~0.95x）
         self.water_load = (self.water_load - base_drain * 0.95).max(0.0);
         // 3. 笔肚淡墨最慢（~0.55x）
         self.belly_ink = (self.belly_ink - base_drain * 0.55).max(0.0);
 
-        // 4. 笔肚清水向笔尖微弱毛细回流稀释：当笔肚仍有水分时，把笔尖浓度拉向笔肚
-        if self.water_load > 0.05 && self.tip_ink > self.belly_ink {
-            let dilute = (base_drain * 0.45 * self.water_load).min(0.15);
-            self.tip_ink += (self.belly_ink - self.tip_ink) * dilute;
+        // 4. 双向毛细均衡：
+        //    - 笔尖浓、笔肚淡时，笔肚清水向笔尖毛细稀释；
+        //    - 笔尖耗竭而笔肚仍有余墨余水时，笔腹向笔尖微弱续墨（笔腹补墨）
+        if self.water_load > 0.05 {
+            if self.tip_ink > self.belly_ink {
+                let dilute = (base_drain * 0.45 * self.water_load).min(0.15);
+                self.tip_ink += (self.belly_ink - self.tip_ink) * dilute;
+            } else if self.water_load > 0.14 && self.belly_ink > self.tip_ink + 0.02 {
+                let replenish = (base_drain * 0.28 * self.water_load).min(0.08);
+                self.tip_ink += (self.belly_ink - self.tip_ink) * replenish;
+            }
         }
+
+        let prev_tick = (self.total_travel_px * 0.08) as u32;
         self.total_travel_px += step_px;
-        // V6.0 渴墨/枯笔阶段笔毫逐渐散锋累积，直到重新蘸墨掭笔理锋（reshape_tip=true）才聚拢
+        let next_tick = (self.total_travel_px * 0.08) as u32;
+
+        // 5. 一笔双色/三色毛细混色：高含水行笔时，笔肚底色沿笔毫缓慢向笔尖洇融
+        if self.tip_rgb != self.belly_rgb && self.water_load > 0.14 && next_tick > prev_tick {
+            let ticks = (next_tick - prev_tick).min(16) as i32;
+            let step_rate = (0.018 * absorb_factor * self.water_load).clamp(0.002, 0.06);
+            let blend = (1.0 - (1.0 - step_rate).powi(ticks)).clamp(0.0, 0.22);
+            for ch in 0..3 {
+                let t_c = self.tip_rgb[ch] as i32;
+                let b_c = self.belly_rgb[ch] as i32;
+                let diff = b_c - t_c;
+                if diff != 0 {
+                    let mut delta = (diff as f32 * blend).round() as i32;
+                    if delta == 0 && diff.abs() >= 10 && self.water_load > 0.28 {
+                        delta = diff.signum();
+                    }
+                    self.tip_rgb[ch] = (t_c + delta).clamp(0, 255) as u8;
+                }
+            }
+        }
+
+        // 6. 散锋动态演化：渴墨/枯笔阶段笔毫散锋累积；饱水行笔时毛细表面张力促使散锋局部自然聚拢
         if self.water_load < 0.34 {
             let dry_rate = ((0.34 - self.water_load) / 0.34).clamp(0.0, 1.0);
             self.carryover.splay_accum =
                 (self.carryover.splay_accum + step_px * 0.00055 * dry_rate).clamp(0.0, 0.85);
+        } else if self.water_load > 0.58 && self.carryover.splay_accum > 0.0 {
+            let wet_cohesion = ((self.water_load - 0.58) / 0.42).clamp(0.0, 1.0);
+            self.carryover.splay_accum =
+                (self.carryover.splay_accum - step_px * 0.00028 * wet_cohesion).max(0.0);
         }
 
         (eff_tip, eff_belly, eff_water)

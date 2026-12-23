@@ -16149,4 +16149,175 @@ fn regression_wet_on_wet_natural_seam_pale_ring_and_wild_feibai_roughness() {
     }
 }
 
+#[test]
+fn reservoir_dual_color_wicking_wet_realignment_and_pigment_drain() {
+    use crate::reservoir::{BrushReservoirState, DipInkParams};
 
+    // 1. 双色蘸墨湿润行笔：笔尖色应缓慢向笔肚底色毛细洇融
+    let mut dual = BrushReservoirState::from_dip(&DipInkParams {
+        tip_ink: 0.90,
+        belly_ink: 0.45,
+        water_load: 0.85,
+        tip_rgb: [158, 36, 56],    // 胭脂
+        belly_rgb: [228, 184, 48], // 藤黄
+        pigment_type: "yan_zhi".into(),
+        ..DipInkParams::default()
+    });
+    dual.carryover.splay_accum = 0.50;
+    for _ in 0..80 {
+        dual.deplete_step(6.0, 20.0, 0.18);
+    }
+    assert!(
+        dual.tip_rgb[0] > 158 && dual.tip_rgb[1] > 36,
+        "Dual-color wet wicking should drift tip_rgb toward belly_rgb, got {:?}",
+        dual.tip_rgb
+    );
+    assert!(
+        dual.carryover.splay_accum < 0.50,
+        "Wet stroke surface tension should partially realign splay_accum, got {}",
+        dual.carryover.splay_accum
+    );
+
+    // 2. 重矿物（石青）耗墨应略快于高流动植物色（花青）
+    let mut mineral = BrushReservoirState::from_dip(&DipInkParams {
+        tip_ink: 0.90,
+        belly_ink: 0.60,
+        water_load: 0.70,
+        pigment_type: "shi_qing".into(),
+        ..DipInkParams::default()
+    });
+    let mut botanical = BrushReservoirState::from_dip(&DipInkParams {
+        tip_ink: 0.90,
+        belly_ink: 0.60,
+        water_load: 0.70,
+        pigment_type: "hua_qing".into(),
+        ..DipInkParams::default()
+    });
+    for _ in 0..60 {
+        mineral.deplete_step(5.0, 18.0, 0.18);
+        botanical.deplete_step(5.0, 18.0, 0.18);
+    }
+    assert!(
+        mineral.tip_ink < botanical.tip_ink,
+        "Heavy mineral pigment should drain faster than fluid botanical dye: mineral={} vs botanical={}",
+        mineral.tip_ink,
+        botanical.tip_ink
+    );
+}
+
+#[test]
+fn pigment_mineral_particle_tiers_and_organic_alum_edges() {
+    use crate::pigment_alum::{stamp_alum_stroke, AlumTile, PigmentPhysicsSpec};
+    use crate::tile_field::{SparseTileGrid, TileCoord, TILE_SIZE};
+
+    let tou = PigmentPhysicsSpec::resolve("头青");
+    let er = PigmentPhysicsSpec::resolve("二青");
+    let san = PigmentPhysicsSpec::resolve("三青");
+    assert!(tou.granulation > er.granulation && er.granulation > san.granulation);
+    assert!(tou.diffusivity < er.diffusivity && er.diffusivity < san.diffusivity);
+    assert!(tou.settling > san.settling);
+
+    let zhu_sha = PigmentPhysicsSpec::resolve("朱砂");
+    let zhu_biao = PigmentPhysicsSpec::resolve("朱磦");
+    assert!(zhu_sha.granulation > zhu_biao.granulation);
+    assert!(zhu_sha.diffusivity < zhu_biao.diffusivity);
+
+    let zhe_mo = PigmentPhysicsSpec::resolve("赭墨");
+    let hqm = PigmentPhysicsSpec::resolve("花青墨");
+    assert_eq!(zhe_mo.id, "zhe_mo");
+    assert_eq!(hqm.id, "hua_qing_mo");
+
+    // 胶矾边界应保持内部满值且外缘沿宣纸纤维呈自然非等值起伏
+    let mut grid: SparseTileGrid<AlumTile> = SparseTileGrid::new();
+    let r = 12.0f32;
+    stamp_alum_stroke(&mut grid, &[(32.0, 32.0)], r, 1.0, 64, 64);
+    let tile = grid.get(TileCoord::new(0, 0)).expect("alum tile");
+    assert_eq!(tile.mask[32 * TILE_SIZE + 32], 255);
+    let rim_samples: Vec<u8> = (0..16)
+        .map(|k| {
+            let ang = k as f32 * (core::f32::consts::TAU / 16.0);
+            let x = (32.0 + r * libm::cosf(ang)).round() as usize;
+            let y = (32.0 + r * libm::sinf(ang)).round() as usize;
+            tile.mask[y * TILE_SIZE + x]
+        })
+        .collect();
+    let min_v = *rim_samples.iter().min().unwrap();
+    let max_v = *rim_samples.iter().max().unwrap();
+    assert!(
+        max_v > min_v,
+        "Organic Xuan-fiber alum edge should vary around circumference, got {:?}",
+        rim_samples
+    );
+}
+
+#[test]
+fn advance_drying_layer_valley_granulation_and_transparent_optical_parity() {
+    use crate::tile_field::{PixelRect, TileCoord, TILE_SIZE};
+    use crate::two_phase_fluid::{advance_drying_layer, FluidStepParams, InkFluidTile};
+    use crate::xuan_substrate::{LayerXuanState, PaperSubstrateSpec, XuanPaperKind};
+
+    let mut layer =
+        LayerXuanState::new(PaperSubstrateSpec::from_kind(XuanPaperKind::XuanRaw), 42);
+    let coord = TileCoord::new(0, 0);
+    let mut ft = Box::new(InkFluidTile::default());
+    for i in 0..(TILE_SIZE * TILE_SIZE) {
+        ft.water[i] = 0.65;
+        ft.pigment_mass[i] = 0.80;
+        ft.pigment_r[i] = 42.0 / 255.0;
+        ft.pigment_g[i] = 86.0 / 255.0;
+        ft.pigment_b[i] = 152.0 / 255.0;
+        ft.granulation[i] = 220;
+        ft.opaque_weight[i] = 210;
+        ft.diffusivity[i] = 72;
+    }
+    ft.max_water = 0.65;
+    layer.fluid_tiles.insert(coord, *ft);
+
+    let params = FluidStepParams::default();
+    let (dirty, _) = advance_drying_layer(&mut layer, 64, 64, &params, 8.0);
+    assert!(!dirty.is_empty());
+
+    let fix = layer.fixture_tiles.get(coord).expect("fixture tile populated");
+    let fiber = layer.fiber_cache.get(&coord).expect("fiber cache populated");
+    let mut valley_sum = 0.0f64;
+    let mut valley_n = 0usize;
+    let mut crest_sum = 0.0f64;
+    let mut crest_n = 0usize;
+    for ly in 0..TILE_SIZE {
+        for lx in 0..TILE_SIZE {
+            let ph = fiber.paper_h_at(lx, ly);
+            let m = fix.mass(ly * TILE_SIZE + lx) as f64;
+            if ph < 0.35 {
+                valley_sum += m;
+                valley_n += 1;
+            } else if ph > 0.65 {
+                crest_sum += m;
+                crest_n += 1;
+            }
+        }
+    }
+    assert!(valley_n > 20 && crest_n > 20);
+    let valley_avg = valley_sum / valley_n as f64;
+    let crest_avg = crest_sum / crest_n as f64;
+    assert!(
+        valley_avg > crest_avg * 1.08,
+        "Natural drying should settle more mineral pigment into Xuan paper valleys than crests: valley={valley_avg:.4} vs crest={crest_avg:.4}"
+    );
+
+    // 透明图层渲染应输出完整 RGBA 并保持湿区微暗光学一致性
+    let rgba = layer.render_rect_transparent_rgba(
+        PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 64,
+            y1: 64,
+        },
+        64,
+        64,
+    );
+    assert_eq!(rgba.len(), 64 * 64 * 4);
+    assert!(
+        rgba[3] > 100,
+        "Rendered transparent layer alpha should be non-trivial"
+    );
+}

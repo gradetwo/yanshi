@@ -415,10 +415,19 @@ pub fn rasterize_wash_patch_buffer(
                     1.0
                 };
                 let valley_bias = (0.5 - ph) * 0.72 + (mv - 0.5) * 0.28;
-                let fiber_mod = (1.0 + valley_bias * tex_amp).clamp(0.82, 1.20);
+                let cloud_n = xuan_wash_cloud_noise(px, py, paper_seed) - 0.5;
+                let cloud_amp = if zero_edge_dark {
+                    (tex_amp * 0.14).min(0.032)
+                } else {
+                    (tex_amp * 0.40).clamp(0.025, 0.095)
+                };
+                let fiber_mod =
+                    (1.0 + valley_bias * tex_amp + cloud_n * cloud_amp * 2.0).clamp(0.80, 1.22);
+                let water_mod =
+                    (1.0 + cloud_n * (cloud_amp * 1.45)).clamp(0.90, 1.10);
                 let lx = (px - rect.x0) as usize;
                 cov_row[lx] = 1.0;
-                water_row[lx] = water;
+                water_row[lx] = (water * water_mod).clamp(0.0, 1.0);
                 mass_row[lx] = base_ink * grad_mul * fiber_mod;
                 r_row[lx] = pr;
                 g_row[lx] = pg;
@@ -499,11 +508,23 @@ pub fn rasterize_wash_patch_buffer(
             };
 
             let valley_bias = (0.5 - ph) * 0.72 + (mv - 0.5) * 0.28;
-            let fiber_mod = (1.0 + valley_bias * tex_amp * interior_w).clamp(0.82, 1.20);
+            let cloud_n = if interior_w > 0.02 {
+                xuan_wash_cloud_noise(px, py, paper_seed) - 0.5
+            } else {
+                0.0
+            };
+            let cloud_amp = if zero_edge_dark {
+                (tex_amp * 0.14).min(0.032)
+            } else {
+                (tex_amp * 0.40).clamp(0.025, 0.095)
+            };
+            let fiber_mod = (1.0 + (valley_bias * tex_amp + cloud_n * cloud_amp * 2.0) * interior_w)
+                .clamp(0.80, 1.22);
+            let water_mod = (1.0 + cloud_n * (cloud_amp * 1.45) * interior_w).clamp(0.90, 1.10);
 
             let lx = (px - rect.x0) as usize;
             cov_row[lx] = cov;
-            water_row[lx] = water_cov * water;
+            water_row[lx] = (water_cov * water * water_mod).clamp(0.0, 1.0);
             mass_row[lx] = cov * base_ink * grad_mul * fiber_mod;
             r_row[lx] = pr;
             g_row[lx] = pg;
@@ -618,4 +639,34 @@ pub fn rasterize_wash_patch_buffer(
         buf.set_edge_barrier(idx, 0.92);
     }
     buf
+}
+
+/// 生宣多尺度水气云团（花墨）低频平滑噪声：18px 双线性插值，零三角/指数开销。
+#[inline]
+fn xuan_wash_cloud_noise(px: i32, py: i32, seed: u64) -> f32 {
+    let sx = px as f32 * (1.0 / 18.0);
+    let sy = py as f32 * (1.0 / 18.0);
+    let ix = libm::floorf(sx) as i32;
+    let iy = libm::floorf(sy) as i32;
+    let fx = sx - ix as f32;
+    let fy = sy - iy as f32;
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uy = fy * fy * (3.0 - 2.0 * fy);
+    let s32 = (seed as u32) ^ ((seed >> 32) as u32) ^ 0x51A7_C0DE;
+    let h = |x: i32, y: i32| -> f32 {
+        let mut v = (x as u32).wrapping_mul(0x9E37_79B9)
+            ^ (y as u32).wrapping_mul(0x85EB_CA6B)
+            ^ s32;
+        v ^= v >> 15;
+        v = v.wrapping_mul(0x2C1B_3C6D);
+        v ^= v >> 12;
+        (v & 0xFFFF) as f32 * (1.0 / 65535.0)
+    };
+    let n00 = h(ix, iy);
+    let n10 = h(ix + 1, iy);
+    let n01 = h(ix, iy + 1);
+    let n11 = h(ix + 1, iy + 1);
+    let nx0 = n00 + (n10 - n00) * ux;
+    let nx1 = n01 + (n11 - n01) * ux;
+    nx0 + (nx1 - nx0) * uy
 }

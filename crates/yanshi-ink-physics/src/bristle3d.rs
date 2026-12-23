@@ -2297,13 +2297,26 @@ fn rasterize_stamps_band(
                                     } else {
                                         kept
                                     };
-                                    // 极干笔锋末段/急弯枯尾按宣纸峰谷直接撕碎外轮廓，消除硬楔形齐边收尾
+                                    // 极干笔锋末段/急弯枯尾按宣纸峰谷平滑双线性撕碎外轮廓，消除 2x2 像素块感与硬楔形齐边收尾
                                     let tail_shatter = if tail_shatter_active {
-                                        let n_t = grid_hash_2d(
-                                            px.div_euclid(2),
-                                            py.div_euclid(2),
-                                            cfg.paper_seed ^ 0xA91C_4F23,
-                                        );
+                                        let n_t = {
+                                            let sx = px as f32 * 0.42;
+                                            let sy = py as f32 * 0.42;
+                                            let ix = libm::floorf(sx) as i32;
+                                            let iy = libm::floorf(sy) as i32;
+                                            let fx = sx - ix as f32;
+                                            let fy = sy - iy as f32;
+                                            let ux = fx * fx * (3.0 - 2.0 * fx);
+                                            let uy = fy * fy * (3.0 - 2.0 * fy);
+                                            let s_t = cfg.paper_seed ^ 0xA91C_4F23;
+                                            let n00 = grid_hash_2d(ix, iy, s_t);
+                                            let n10 = grid_hash_2d(ix + 1, iy, s_t);
+                                            let n01 = grid_hash_2d(ix, iy + 1, s_t);
+                                            let n11 = grid_hash_2d(ix + 1, iy + 1, s_t);
+                                            let nx0 = n00 + (n10 - n00) * ux;
+                                            let nx1 = n01 + (n11 - n01) * ux;
+                                            nx0 + (nx1 - nx0) * uy
+                                        };
                                         let crest = smoothstep(
                                             0.34 + 0.26 * tail_shatter_tu,
                                             0.82,

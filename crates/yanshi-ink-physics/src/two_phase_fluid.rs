@@ -1051,6 +1051,14 @@ pub(crate) struct CoarseFiberField {
     vein_halo: [f32; HALO_LEN],
 }
 
+impl CoarseFiberField {
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn paper_h_at(&self, lx: usize, ly: usize) -> f32 {
+        u8_to_f32(self.paper_h_halo_q[(ly + 1) * HALO_W + (lx + 1)])
+    }
+}
+
 fn build_coarse_fiber_field(
     coord: TileCoord,
     spec: &PaperSubstrateSpec,
@@ -1604,6 +1612,9 @@ fn fill_tile_halo(
     }
 }
 
+const INV_NB_LEN: [f32; 8] = [
+    1.0, 1.0, 1.0, 1.0, 0.707_106_77, 0.707_106_77, 0.707_106_77, 0.707_106_77,
+];
 const NB8: [(isize, isize, f32); 8] = [
     (-1, 0, 1.0),
     (1, 0, 1.0),
@@ -2608,11 +2619,7 @@ fn step_single_tile(
                             let coarse_sieve = ct * ct * (3.0 - 2.0 * ct);
                             let sieve = (coarse_sieve * 0.78 + fine_sieve).min(1.0);
                             let pomo_boost = if wg_i > 0.5 && wj > params.wet_gate_hi {
-                                let inv_l = if dx != 0 && dy != 0 {
-                                    0.707_106_77
-                                } else {
-                                    1.0
-                                };
+                                let inv_l = INV_NB_LEN[ni];
                                 let align_i = ((dx as f32 * cos_c[cidx_i]
                                     + dy as f32 * sin_c[cidx_i])
                                     * inv_l)
@@ -2683,11 +2690,7 @@ fn step_single_tile(
                             let coarse_sieve = ct * ct * (3.0 - 2.0 * ct);
                             let sieve = (coarse_sieve * 0.78 + fine_sieve).min(1.0);
                             let pomo_boost = if wg_j > 0.5 && wi > params.wet_gate_hi {
-                                let inv_l = if dx != 0 && dy != 0 {
-                                    0.707_106_77
-                                } else {
-                                    1.0
-                                };
+                                let inv_l = INV_NB_LEN[ni];
                                 let align_j = (((-dx) as f32 * cos_c[cidx_j]
                                     + (-dy) as f32 * sin_c[cidx_j])
                                     * inv_l)
@@ -2707,7 +2710,9 @@ fn step_single_tile(
                         && wj > eff_wet_hi
                         && (wg_i > 0.5 || wg_j > 0.5);
                     let nat_wet_pair = !has_wet_gate && wi > 0.16 && wj > 0.16 && wi.max(wj) > 0.44 && mi > 0.03 && mj > 0.03;
-                    if wet_gate_pair || nat_wet_pair {
+                    if (wet_gate_pair || nat_wet_pair)
+                        && ((mi > 1e-4 && resist_j > 1e-4) || (mj > 1e-4 && resist_i > 1e-4))
+                    {
                         let conc_j = mj / (wj + 1e-4);
                         let w_norm = w_nb * (1.0 / 6.2);
                         let eff_conc_eps = if nat_wet_pair { 0.18 } else { conc_eps };
@@ -2828,11 +2833,7 @@ fn step_single_tile(
                             };
                             if b_trans > 1e-4 {
                                 let cidx_j = nb_cidx[ni];
-                                let inv_l = if dx != 0 && dy != 0 {
-                                    0.707_106_77
-                                } else {
-                                    1.0
-                                };
+                                let inv_l = INV_NB_LEN[ni];
                                 let align_j = (((-dx) as f32 * cos_c[cidx_j]
                                     + (-dy) as f32 * sin_c[cidx_j])
                                     * inv_l)
@@ -3576,46 +3577,86 @@ pub fn advance_drying_layer(
     let fix_frac = (1.0 - decay).clamp(0.05, 1.0);
 
     let coords: Vec<TileCoord> = layer.fluid_tiles.keys().collect();
+    // 复用宣纸纸面高度缓存，在自然晾干蒸发阶段驱动矿物质谷底沉淀结粒与干湿边缘锚定
+    let k_dt_dry = if layer.fiber_cache_k_dt > 0.0 { layer.fiber_cache_k_dt } else { params.dt.clamp(0.05, 0.45) * 0.92 };
+    for &c in &coords {
+        if !layer.fiber_cache.contains_key(&c) {
+            layer.fiber_cache.insert(
+                c,
+                build_coarse_fiber_field(c, &layer.spec, k_dt_dry, layer.seed),
+            );
+        }
+    }
+
     let mut fix_list: Vec<(usize, f32, f32, f32, f32, f32)> = Vec::with_capacity(256);
     for coord in coords {
         let mut drop_tile = false;
         fix_list.clear();
+        let paper_h_q = layer
+            .fiber_cache
+            .get(&coord)
+            .map(|f| &f.paper_h_halo_q);
         if let Some(tile) = layer.fluid_tiles.get_mut(coord) {
             let mut new_max_w = 0.0f32;
             let mut has_any = false;
-            for i in 0..TILE_PIXELS {
-                let w = tile.water[i];
-                let m = tile.pigment_mass[i];
-                if w <= 1e-5 && m <= 1e-5 {
-                    continue;
-                }
-                let nw = w * decay;
-                let dm = if nw < DRY_WATER_THRESHOLD {
-                    m
-                } else {
-                    m * (fix_frac * 0.55)
-                };
-                if dm > 1e-6 {
-                    fix_list.push((
-                        i,
-                        dm,
-                        tile.pigment_r[i],
-                        tile.pigment_g[i],
-                        tile.pigment_b[i],
-                        u8_to_f32(tile.opaque_weight[i]),
-                    ));
-                }
-                let rem_m = (m - dm).max(0.0);
-                if nw < DRY_WATER_THRESHOLD {
-                    tile.water[i] = 0.0;
-                    tile.pigment_mass[i] = 0.0;
-                } else {
-                    tile.water[i] = nw;
-                    tile.pigment_mass[i] = rem_m;
-                    if nw > new_max_w {
-                        new_max_w = nw;
+            for ly in 0..TILE_SIZE {
+                let row_tile = ly * TILE_SIZE;
+                let row_halo = (ly + 1) * HALO_W + 1;
+                for lx in 0..TILE_SIZE {
+                    let i = row_tile + lx;
+                    let w = tile.water[i];
+                    let m = tile.pigment_mass[i];
+                    if w <= 1e-5 && m <= 1e-5 {
+                        continue;
                     }
-                    has_any = true;
+                    let nw = w * decay;
+                    let dm = if nw < DRY_WATER_THRESHOLD {
+                        m
+                    } else {
+                        let gran = u8_to_f32(tile.granulation[i]);
+                        let opq = u8_to_f32(tile.opaque_weight[i]);
+                        let settling_w = (gran * 0.65 + opq * 0.35).clamp(0.0, 1.0);
+                        let valley_mul = if let Some(hq) = paper_h_q {
+                            if settling_w > 0.12 {
+                                let ph = u8_to_f32(hq[row_halo + lx]);
+                                let valley = 1.0 - ph;
+                                (1.0 + (valley - 0.5) * 0.72 * settling_w).clamp(0.62, 1.42)
+                            } else {
+                                1.0
+                            }
+                        } else {
+                            1.0
+                        };
+                        // 临近干涸的薄水边缘加速固色（微弱毛细收边效应）
+                        let rim_mul = if nw < DRY_WATER_THRESHOLD * 3.5 {
+                            1.14
+                        } else {
+                            1.0
+                        };
+                        (m * (fix_frac * 0.55 * valley_mul * rim_mul)).min(m)
+                    };
+                    if dm > 1e-6 {
+                        fix_list.push((
+                            i,
+                            dm,
+                            tile.pigment_r[i],
+                            tile.pigment_g[i],
+                            tile.pigment_b[i],
+                            u8_to_f32(tile.opaque_weight[i]),
+                        ));
+                    }
+                    let rem_m = (m - dm).max(0.0);
+                    if nw < DRY_WATER_THRESHOLD {
+                        tile.water[i] = 0.0;
+                        tile.pigment_mass[i] = 0.0;
+                    } else {
+                        tile.water[i] = nw;
+                        tile.pigment_mass[i] = rem_m;
+                        if nw > new_max_w {
+                            new_max_w = nw;
+                        }
+                        has_any = true;
+                    }
                 }
             }
             tile.max_water = new_max_w;
@@ -3652,6 +3693,12 @@ pub fn advance_drying_layer(
                         );
                     }
                 }
+                FLUID_TILE_POOL.with(|cell| {
+                    let mut pool = cell.borrow_mut();
+                    if pool.len() < 64 {
+                        pool.push(tile);
+                    }
+                });
                 dirty = dirty.union(PixelRect::from_tile(coord));
                 total_reclaimed += 1;
             }
@@ -3752,6 +3799,12 @@ pub fn dry_layer_completely(
                     );
                 }
             }
+            FLUID_TILE_POOL.with(|cell| {
+                let mut pool = cell.borrow_mut();
+                if pool.len() < 64 {
+                    pool.push(tile);
+                }
+            });
             dirty = dirty.union(PixelRect::from_tile(coord));
             total_reclaimed += 1;
         }

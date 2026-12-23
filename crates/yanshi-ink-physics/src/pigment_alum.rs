@@ -111,8 +111,8 @@ impl PigmentPhysicsSpec {
                 settling: 0.14,
                 staining: 0.82,
             },
-            // ── 重矿物质色（高 Granulation，在宣纸凹谷显著沉淀结粒）──
-            "shi_qing" | "azurite" | "石青" | "头青" | "二青" | "三青" => Self {
+            // ── 重矿物质色（按传统头/二/三青绿粗细颗粒分级，在宣纸凹谷显著沉淀结粒）──
+            "shi_qing" | "azurite" | "石青" => Self {
                 id: "shi_qing".into(),
                 name_zh: "石青".into(),
                 granulation: 0.78,
@@ -122,7 +122,37 @@ impl PigmentPhysicsSpec {
                 settling: 0.88,
                 staining: 0.18,
             },
-            "shi_lv" | "malachite" | "石绿" | "头绿" | "二绿" | "三绿" => Self {
+            "tou_qing" | "头青" => Self {
+                id: "tou_qing".into(),
+                name_zh: "头青".into(),
+                granulation: 0.88,
+                diffusivity: 0.22,
+                default_rgb: [28, 62, 134],
+                is_opaque_mineral: true,
+                settling: 0.94,
+                staining: 0.15,
+            },
+            "er_qing" | "二青" => Self {
+                id: "er_qing".into(),
+                name_zh: "二青".into(),
+                granulation: 0.76,
+                diffusivity: 0.29,
+                default_rgb: [46, 94, 162],
+                is_opaque_mineral: true,
+                settling: 0.86,
+                staining: 0.19,
+            },
+            "san_qing" | "三青" => Self {
+                id: "san_qing".into(),
+                name_zh: "三青".into(),
+                granulation: 0.60,
+                diffusivity: 0.38,
+                default_rgb: [88, 136, 190],
+                is_opaque_mineral: true,
+                settling: 0.72,
+                staining: 0.24,
+            },
+            "shi_lv" | "malachite" | "石绿" => Self {
                 id: "shi_lv".into(),
                 name_zh: "石绿".into(),
                 granulation: 0.78,
@@ -132,7 +162,37 @@ impl PigmentPhysicsSpec {
                 settling: 0.88,
                 staining: 0.18,
             },
-            "zhu_sha" | "cinnabar" | "vermilion" | "朱砂" | "朱磦" => Self {
+            "tou_lv" | "头绿" => Self {
+                id: "tou_lv".into(),
+                name_zh: "头绿".into(),
+                granulation: 0.88,
+                diffusivity: 0.22,
+                default_rgb: [42, 114, 74],
+                is_opaque_mineral: true,
+                settling: 0.94,
+                staining: 0.15,
+            },
+            "er_lv" | "二绿" => Self {
+                id: "er_lv".into(),
+                name_zh: "二绿".into(),
+                granulation: 0.76,
+                diffusivity: 0.29,
+                default_rgb: [68, 144, 102],
+                is_opaque_mineral: true,
+                settling: 0.86,
+                staining: 0.19,
+            },
+            "san_lv" | "三绿" => Self {
+                id: "san_lv".into(),
+                name_zh: "三绿".into(),
+                granulation: 0.60,
+                diffusivity: 0.38,
+                default_rgb: [108, 174, 132],
+                is_opaque_mineral: true,
+                settling: 0.72,
+                staining: 0.24,
+            },
+            "zhu_sha" | "cinnabar" | "vermilion" | "朱砂" => Self {
                 id: "zhu_sha".into(),
                 name_zh: "朱砂".into(),
                 granulation: 0.76,
@@ -141,6 +201,36 @@ impl PigmentPhysicsSpec {
                 is_opaque_mineral: true,
                 settling: 0.86,
                 staining: 0.22,
+            },
+            "zhu_biao" | "朱磦" => Self {
+                id: "zhu_biao".into(),
+                name_zh: "朱磦".into(),
+                granulation: 0.52,
+                diffusivity: 0.44,
+                default_rgb: [214, 82, 46],
+                is_opaque_mineral: true,
+                settling: 0.62,
+                staining: 0.30,
+            },
+            "zhe_mo" | "dai_zhe" | "赭墨" | "黛赭" => Self {
+                id: "zhe_mo".into(),
+                name_zh: "赭墨".into(),
+                granulation: 0.34,
+                diffusivity: 0.54,
+                default_rgb: [72, 46, 34],
+                is_opaque_mineral: false,
+                settling: 0.48,
+                staining: 0.56,
+            },
+            "hua_qing_mo" | "花青墨" => Self {
+                id: "hua_qing_mo".into(),
+                name_zh: "花青墨".into(),
+                granulation: 0.14,
+                diffusivity: 0.72,
+                default_rgb: [20, 36, 54],
+                is_opaque_mineral: false,
+                settling: 0.24,
+                staining: 0.74,
             },
             "zhe_shi" | "ochre" | "burnt_sienna" | "赭石" => Self {
                 id: "zhe_shi".into(),
@@ -263,10 +353,13 @@ pub fn stamp_alum_stroke(
             return;
         }
         dirty = dirty.union(PixelRect { x0, y0, x1, y1 });
+        // 胶矾边界引入微弱宣纸纤维扰动，避免形成僵硬的几何圆规边缘
+        let fiber_jitter_amp = (r * 0.12).clamp(0.35, 1.15);
         let r_inner = (r - 0.75).max(0.0);
         let r_outer = r + 0.75;
         let inv_aa = 1.0 / (r_outer - r_inner).max(1e-4);
-        let r_outer_sq = r_outer * r_outer;
+        let r_bound = r_outer + fiber_jitter_amp;
+        let r_outer_sq = r_bound * r_bound;
 
         let tx0 = x0.div_euclid(TILE_SIZE as i32);
         let tx1 = (x1 - 1).div_euclid(TILE_SIZE as i32);
@@ -296,10 +389,19 @@ pub fn stamp_alum_stroke(
                             continue;
                         }
                         let d = d_sq.sqrt();
-                        let cov = if d <= r_inner {
+                        let cov = if d <= (r_inner - fiber_jitter_amp).max(0.0) {
                             1.0
                         } else {
-                            (1.0 - (d - r_inner) * inv_aa).clamp(0.0, 1.0)
+                            let gx = ox + lx as i32;
+                            let gy = oy + ly as i32;
+                            let jitter =
+                                (alum_fiber_noise(gx, gy) - 0.5) * 2.0 * fiber_jitter_amp;
+                            let eff_d = d + jitter;
+                            if eff_d <= r_inner {
+                                1.0
+                            } else {
+                                (1.0 - (eff_d - r_inner) * inv_aa).clamp(0.0, 1.0)
+                            }
                         };
                         let v = (cov * f32::from(s_u8)).round() as u8;
                         tile.max_write(row_off + lx, v);
@@ -368,4 +470,32 @@ pub fn stamp_alum_rect(
         }
     }
     r
+}
+
+#[inline]
+fn alum_fiber_noise(gx: i32, gy: i32) -> f32 {
+    let sx = gx as f32 * 0.31;
+    let sy = gy as f32 * 0.31;
+    let ix = libm::floorf(sx) as i32;
+    let iy = libm::floorf(sy) as i32;
+    let fx = sx - ix as f32;
+    let fy = sy - iy as f32;
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uy = fy * fy * (3.0 - 2.0 * fy);
+    let h = |x: i32, y: i32| -> f32 {
+        let mut v = (x as u32).wrapping_mul(0x9E37_79B9)
+            ^ (y as u32).wrapping_mul(0x85EB_CA6B)
+            ^ 0xA10E_5EED;
+        v ^= v >> 15;
+        v = v.wrapping_mul(0x2C1B_3C6D);
+        v ^= v >> 12;
+        (v & 0xFFFF) as f32 * (1.0 / 65535.0)
+    };
+    let n00 = h(ix, iy);
+    let n10 = h(ix + 1, iy);
+    let n01 = h(ix, iy + 1);
+    let n11 = h(ix + 1, iy + 1);
+    let nx0 = n00 + (n10 - n00) * ux;
+    let nx1 = n01 + (n11 - n01) * ux;
+    nx0 + (nx1 - nx0) * uy
 }

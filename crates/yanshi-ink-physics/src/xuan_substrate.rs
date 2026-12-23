@@ -1839,10 +1839,12 @@ impl LayerXuanState {
         let mut rgba = vec![0u8; w * h * 4];
         let tx0 = r.x0.div_euclid(TILE_SIZE as i32);
         let tx1 = (r.x1 - 1).div_euclid(TILE_SIZE as i32);
-        let ty0 = r.y0.div_euclid(TILE_SIZE as i32);
-        let ty1 = (r.y1 - 1).div_euclid(TILE_SIZE as i32);
 
-        for ty in ty0..=ty1 {
+        let render_row = |py_rel: usize, row_rgba: &mut [u8]| {
+            let gy = r.y0 + py_rel as i32;
+            let ty = gy.div_euclid(TILE_SIZE as i32);
+            let ly = gy.rem_euclid(TILE_SIZE as i32) as usize;
+            let row_tile = ly * TILE_SIZE;
             for tx in tx0..=tx1 {
                 let coord = TileCoord::new(tx, ty);
                 let fix = self.fixture_tiles.get(coord);
@@ -1850,68 +1852,101 @@ impl LayerXuanState {
                 if fix.is_none() && flu.is_none() {
                     continue;
                 }
-                let (ox, oy) = coord.origin_px();
+                let (ox, _oy) = coord.origin_px();
                 let lx0 = (r.x0 - ox).max(0) as usize;
-                let ly0 = (r.y0 - oy).max(0) as usize;
                 let lx1 = (r.x1 - ox).min(TILE_SIZE as i32) as usize;
-                let ly1 = (r.y1 - oy).min(TILE_SIZE as i32) as usize;
-
-                for ly in ly0..ly1 {
-                    let py = oy + ly as i32 - r.y0;
-                    let row_tile = ly * TILE_SIZE;
-                    let row_out = py as usize * w;
-                    for lx in lx0..lx1 {
-                        let idx = row_tile + lx;
-                        let has_fix = fix.is_some_and(|ft| ft.mass_q[idx] > 0);
-                        let has_flu = flu.is_some_and(|fl| fl.pigment_mass[idx] > 1e-4);
-                        if !has_fix && !has_flu {
-                            continue;
+                for lx in lx0..lx1 {
+                    let idx = row_tile + lx;
+                    let has_fix = fix.is_some_and(|ft| ft.mass_q[idx] > 0);
+                    let has_flu = flu.is_some_and(|fl| fl.pigment_mass[idx] > 1e-4);
+                    if !has_fix && !has_flu {
+                        continue;
+                    }
+                    let mut total_m = 0.0f32;
+                    let (mut sr, mut sg, mut sb) = (0.0f32, 0.0f32, 0.0f32);
+                    let mut water_val = 0.0f32;
+                    if let Some(ft) = fix {
+                        if ft.mass_q[idx] > 0 {
+                            let m = ft.mass(idx);
+                            total_m += m;
+                            sr += ft.pigment_r_f32(idx) * m;
+                            sg += ft.pigment_g_f32(idx) * m;
+                            sb += ft.pigment_b_f32(idx) * m;
                         }
-                        let px = ox + lx as i32 - r.x0;
-                        let mut total_m = 0.0f32;
-                        let (mut sr, mut sg, mut sb) = (0.0f32, 0.0f32, 0.0f32);
-                        if let Some(ft) = fix {
-                            if ft.mass_q[idx] > 0 {
-                                let m = ft.mass(idx);
-                                total_m += m;
-                                sr += ft.pigment_r_f32(idx) * m;
-                                sg += ft.pigment_g_f32(idx) * m;
-                                sb += ft.pigment_b_f32(idx) * m;
-                            }
+                    }
+                    if let Some(fl) = flu {
+                        water_val = fl.water[idx];
+                        let m = fl.pigment_mass[idx];
+                        if m > 1e-4 {
+                            total_m += m;
+                            sr += fl.pigment_r[idx] * m;
+                            sg += fl.pigment_g[idx] * m;
+                            sb += fl.pigment_b[idx] * m;
                         }
-                        if let Some(fl) = flu {
-                            let m = fl.pigment_mass[idx];
-                            if m > 1e-4 {
-                                total_m += m;
-                                sr += fl.pigment_r[idx] * m;
-                                sg += fl.pigment_g[idx] * m;
-                                sb += fl.pigment_b[idx] * m;
-                            }
-                        }
-                        if total_m > 1e-4 {
-                            let inv = 1.0 / total_m;
-                            let pr = (sr * inv).clamp(0.0, 1.0);
-                            let pg = (sg * inv).clamp(0.0, 1.0);
-                            let pb = (sb * inv).clamp(0.0, 1.0);
-                            let a_raw = ink_mass_to_alpha(total_m);
-                            let (a, _) = Self::soft_cap_ink_alpha(
-                                a_raw,
+                    }
+                    if total_m > 1e-4 {
+                        let inv = 1.0 / total_m;
+                        let pr = (sr * inv).clamp(0.0, 1.0);
+                        let pg = (sg * inv).clamp(0.0, 1.0);
+                        let pb = (sb * inv).clamp(0.0, 1.0);
+                        let a_raw = ink_mass_to_alpha(total_m);
+                        let gx = ox + lx as i32;
+                        let (a, _) = Self::soft_cap_ink_alpha(
+                            a_raw,
+                            pr,
+                            pg,
+                            pb,
+                            gx,
+                            gy,
+                            self.ink_floor_luma,
+                            self.seed,
+                        );
+                        // 与主合成路径对齐：补全透明图层的墨韵微光泽与湿润微暗光学一致性
+                        let (mut out_r, mut out_g, mut out_b) =
+                            Self::apply_ink_luster_and_translucency_rgb(
                                 pr,
                                 pg,
                                 pb,
-                                ox + lx as i32,
-                                oy + ly as i32,
-                                self.ink_floor_luma,
+                                gx,
+                                gy,
+                                total_m,
                                 self.seed,
                             );
-                            let off = (row_out + px as usize) * 4;
-                            rgba[off] = (pr * 255.0 + 0.5) as u8;
-                            rgba[off + 1] = (pg * 255.0 + 0.5) as u8;
-                            rgba[off + 2] = (pb * 255.0 + 0.5) as u8;
-                            rgba[off + 3] = (a * 255.0 + 0.5) as u8;
+                        if water_val > 0.04 {
+                            let wet_sheen = (water_val * 0.045).min(0.04);
+                            let dim = 1.0 - wet_sheen;
+                            out_r *= dim;
+                            out_g *= dim;
+                            out_b *= dim;
                         }
+                        let px_rel = (gx - r.x0) as usize;
+                        let off = px_rel * 4;
+                        row_rgba[off] = (out_r * 255.0 + 0.5) as u8;
+                        row_rgba[off + 1] = (out_g * 255.0 + 0.5) as u8;
+                        row_rgba[off + 2] = (out_b * 255.0 + 0.5) as u8;
+                        row_rgba[off + 3] = (a * 255.0 + 0.5) as u8;
                     }
                 }
+            }
+        };
+
+        #[cfg(feature = "parallel")]
+        {
+            if w * h >= 65_536 {
+                use rayon::prelude::*;
+                rgba.par_chunks_exact_mut(w * 4)
+                    .enumerate()
+                    .for_each(|(py_rel, row_rgba)| render_row(py_rel, row_rgba));
+            } else {
+                for (py_rel, row_rgba) in rgba.chunks_exact_mut(w * 4).enumerate() {
+                    render_row(py_rel, row_rgba);
+                }
+            }
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            for (py_rel, row_rgba) in rgba.chunks_exact_mut(w * 4).enumerate() {
+                render_row(py_rel, row_rgba);
             }
         }
         rgba
@@ -2120,9 +2155,18 @@ fn blend_ink_optical(
     }
     let opq = opaque_weight.clamp(0.0, 1.0);
     let km_hide = (1.0 - libm::expf(-a * (1.15 + 2.45 * opq))).clamp(0.0, 0.94);
-    let kr = dr * (1.0 - km_hide) * (0.35 + 0.65 * sr) + sr * km_hide;
-    let kg = dg * (1.0 - km_hide) * (0.35 + 0.65 * sg) + sg * km_hide;
-    let kb = db * (1.0 - km_hide) * (0.35 + 0.65 * sb) + sb * km_hide;
+    // 重矿物厚涂微粉质漫反射抬亮（模拟石青/石绿/蛤粉晶体微粒在宣纸表面的哑光散射）
+    let chalk_lift = if a > 0.55 && opq > 0.35 {
+        ((a - 0.55) * (1.0 / 0.45) * (opq - 0.35) * (1.0 / 0.65) * 0.032).clamp(0.0, 0.032)
+    } else {
+        0.0
+    };
+    let s_r = (sr + (1.0 - sr) * chalk_lift).clamp(0.0, 1.0);
+    let s_g = (sg + (1.0 - sg) * chalk_lift).clamp(0.0, 1.0);
+    let s_b = (sb + (1.0 - sb) * chalk_lift).clamp(0.0, 1.0);
+    let kr = dr * (1.0 - km_hide) * (0.35 + 0.65 * s_r) + s_r * km_hide;
+    let kg = dg * (1.0 - km_hide) * (0.35 + 0.65 * s_g) + s_g * km_hide;
+    let kb = db * (1.0 - km_hide) * (0.35 + 0.65 * s_b) + s_b * km_hide;
     let t = (0.25 + 0.75 * opq).clamp(0.0, 0.96);
     (mr + (kr - mr) * t, mg + (kg - mg) * t, mb + (kb - mb) * t)
 }
