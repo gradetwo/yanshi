@@ -641,17 +641,31 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                         // 旧墨已干（prev_w_here <= 0.10）时零排斥，保持积墨/皴擦干爽叠色。
                         if wet_repel > 1e-3 && prev_w_here > 0.10 && w > 0.08 {
                             let cov_here = buf.coverage[bidx];
-                            // 多尺度宣纸纤维扰动打破几何圆弧硬环，令水推留白随纤维脉络自然起伏羽化
-                            let coarse_n = crate::tile_field::grid_hash_2d(
-                                gx.div_euclid(6),
-                                gy.div_euclid(6),
-                                layer.seed ^ 0x3A7E_119D,
-                            );
-                            let mid_n = crate::tile_field::grid_hash_2d(
-                                gx.div_euclid(2),
-                                gy.div_euclid(2),
-                                layer.seed ^ 0x5B3A_91D7,
-                            );
+                            // 多尺度平滑双线性宣纸纤维扰动：打破几何圆弧与方块台阶，令水推留白随纤维脉络自然起伏羽化
+                            let fx5 = gx as f32 * 0.20;
+                            let fy5 = gy as f32 * 0.20;
+                            let ix5 = fx5.floor() as i32;
+                            let iy5 = fy5.floor() as i32;
+                            let tx5 = fx5 - ix5 as f32;
+                            let ty5 = fy5 - iy5 as f32;
+                            let c00 = crate::tile_field::grid_hash_2d(ix5, iy5, layer.seed ^ 0x3A7E_119D);
+                            let c10 = crate::tile_field::grid_hash_2d(ix5 + 1, iy5, layer.seed ^ 0x3A7E_119D);
+                            let c01 = crate::tile_field::grid_hash_2d(ix5, iy5 + 1, layer.seed ^ 0x3A7E_119D);
+                            let c11 = crate::tile_field::grid_hash_2d(ix5 + 1, iy5 + 1, layer.seed ^ 0x3A7E_119D);
+                            let coarse_n = (c00 + (c10 - c00) * tx5) * (1.0 - ty5)
+                                + (c01 + (c11 - c01) * tx5) * ty5;
+                            let fx3 = gx as f32 * (1.0 / 3.0);
+                            let fy3 = gy as f32 * (1.0 / 3.0);
+                            let ix3 = fx3.floor() as i32;
+                            let iy3 = fy3.floor() as i32;
+                            let tx3 = fx3 - ix3 as f32;
+                            let ty3 = fy3 - iy3 as f32;
+                            let m00 = crate::tile_field::grid_hash_2d(ix3, iy3, layer.seed ^ 0x5B3A_91D7);
+                            let m10 = crate::tile_field::grid_hash_2d(ix3 + 1, iy3, layer.seed ^ 0x5B3A_91D7);
+                            let m01 = crate::tile_field::grid_hash_2d(ix3, iy3 + 1, layer.seed ^ 0x5B3A_91D7);
+                            let m11 = crate::tile_field::grid_hash_2d(ix3 + 1, iy3 + 1, layer.seed ^ 0x5B3A_91D7);
+                            let mid_n = (m00 + (m10 - m00) * tx3) * (1.0 - ty3)
+                                + (m01 + (m11 - m01) * tx3) * ty3;
                             let fiber_warp = (coarse_n - 0.5) * 0.28 + (mid_n - 0.5) * 0.14;
                             let cov_w = (cov_here + fiber_warp).clamp(0.0, 1.0);
                             let interface_band = smoothstep(0.02, 0.36, cov_w)
@@ -666,29 +680,38 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                                     * 0.62
                                     * fiber_mod)
                                     .clamp(0.0, 0.68);
-                                let pushed_old = prev_m_before * (push_factor * 0.50);
+                                // 颜料染色附着力调制：重矿物（低 staining）易被撞水推开形成外晕，植物透明色（高 staining）更耐冲刷
+                                let stain_resist =
+                                    (1.22 - 0.52 * u8_to_f32(fluid.staining[tidx])).clamp(0.70, 1.15);
+                                let pushed_old =
+                                    (prev_m_before * (push_factor * 0.50 * stain_resist))
+                                        .min(prev_m_before * 0.62);
                                 fluid.pigment_mass[tidx] = (prev_m_before - pushed_old).max(0.0);
                                 add_m *= 1.0 - push_factor * 0.42;
                                 // 柔和注水增压，驱动后续毛细扩散把湿接弧缝自然羽化为绒边
                                 fluid.water[tidx] =
                                     (fluid.water[tidx] + 0.20 * push_factor).min(1.0);
-                                // 8 邻域质量守恒外推：消除 2px 十字台阶环，形成毛绒破墨圈
+                                // 12 邻域各向同性质量守恒外推（含对角邻域）：消除十字轴向偏置，形成毛绒破墨圈
                                 if pushed_old > 1e-4 {
                                     let old_r = fluid.pigment_r[tidx];
                                     let old_g = fluid.pigment_g[tidx];
                                     let old_b = fluid.pigment_b[tidx];
-                                    let mut n_slots = [(0usize, 0.0f32); 8];
+                                    let mut n_slots = [(0usize, 0.0f32); 12];
                                     let mut n_cnt = 0usize;
                                     let mut w_sum = 0.0f32;
-                                    for &(dx, dy) in &[
-                                        (-1i32, 0),
-                                        (1, 0),
-                                        (0, -1),
-                                        (0, 1),
-                                        (-2, 0),
-                                        (2, 0),
-                                        (0, -2),
-                                        (0, 2),
+                                    for &(dx, dy, dist_w) in &[
+                                        (-1i32, 0, 1.0f32),
+                                        (1, 0, 1.0),
+                                        (0, -1, 1.0),
+                                        (0, 1, 1.0),
+                                        (-1, -1, 0.72),
+                                        (1, -1, 0.72),
+                                        (-1, 1, 0.72),
+                                        (1, 1, 0.72),
+                                        (-2, 0, 0.55),
+                                        (2, 0, 0.55),
+                                        (0, -2, 0.55),
+                                        (0, 2, 0.55),
                                     ] {
                                         let nlx = lx as i32 + dx;
                                         let nly = ly as i32 + dy;
@@ -721,11 +744,6 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                                                             ngy.div_euclid(2),
                                                             layer.seed ^ 0xA21C_77E3,
                                                         );
-                                                let dist_w = if dx.abs() + dy.abs() == 1 {
-                                                    1.0
-                                                } else {
-                                                    0.62
-                                                };
                                                 let wt = (cov_here - ncov) * vein_w * dist_w;
                                                 n_slots[n_cnt] = (ntidx, wt);
                                                 n_cnt += 1;
@@ -1927,7 +1945,7 @@ fn step_single_tile(
     let pomo_rim_damp_val = 1.0 - 0.88 * eff_feather;
     let inv_wet_gate_span = 1.0 / (params.wet_gate_hi - params.wet_gate_lo).max(1e-6);
     let inv_pomo_suspend_span = 1.0 / (params.wet_gate_hi + 0.16 - params.wet_gate_lo).max(1e-6);
-    let (glue_water_mul, glue_absorb_mul, glue_pigment_mul) = glue_physics_muls(params.ink_glue);
+    let (glue_water_mul, glue_absorb_mul, _) = glue_physics_muls(params.ink_glue);
     let diff_lut = diff_lut_for_glue(params.ink_glue);
     let absorb_base = spec.absorb_rate * (dt * 4.0) * glue_absorb_mul;
     let has_barrier = inp.has_barrier;
@@ -2272,11 +2290,13 @@ fn step_single_tile(
             let (scale_i, mob_i_pre) = perm_scale[hidx];
             let vein_i = vein_halo[hidx];
             let gx = ox + lx as i32;
+            let di = &diff_lut[inp.diffusivity[hidx] as usize];
             let (conc_i, gamma_i, fine_carry_i, gran_i) = if mi > 1e-5 {
                 let c = if wi > 1e-4 { mi / (wi + 1e-4) } else { 0.0 };
-                let g = (u8_to_f32(inp.diffusivity[hidx]) * glue_pigment_mul).clamp(0.05, 1.0);
-                let fc = smoothstep(0.35, 0.55, g) * (0.78 + 0.22 * smoothstep(0.15, 0.60, wi));
-                (c, g, fc, u8_to_f32(inp.granulation[hidx]))
+                let wi_st = ((wi - 0.15) * (1.0 / 0.45)).clamp(0.0, 1.0);
+                let fc =
+                    di.fine_gamma_smooth * (0.78 + 0.22 * (wi_st * wi_st * (3.0 - 2.0 * wi_st)));
+                (c, di.gamma, fc, u8_to_f32(inp.granulation[hidx]))
             } else {
                 (0.0, 0.62, 0.0, 0.18)
             };
@@ -2365,7 +2385,6 @@ fn step_single_tile(
                         }
                     }
                 } else {
-                    let di = &diff_lut[inp.diffusivity[hidx] as usize];
                     let coarse_lo_i = di.coarse_lo;
                     let coarse_inv_i = di.coarse_inv;
                     let mob_i = mob_i_pre;
@@ -2376,6 +2395,10 @@ fn step_single_tile(
                         0.0
                     };
                     let can_backrun = backrun_s > 0.01 && wi > 0.05 && mi > 0.04;
+                    let can_nat_fick = wi > 0.14 && mi > 0.002;
+                    let nat_out_gate = conc_i > 0.85;
+                    let nat_out_thresh = conc_i - 0.42;
+                    let nat_in_thresh = (conc_i + 0.42).max(0.85);
                     for (ni, &off) in NB8_OFF.iter().enumerate() {
                         let nidx = (hidx as isize + off) as usize;
                         let wj = inp.water[nidx];
@@ -2440,18 +2463,18 @@ fn step_single_tile(
                         // 常规湿碰湿（未开启 po_mo_wet_gate）双湿墨交界自然菲克扩散：
                         // 仅在双侧均含自由水且均含墨粒、且存在显著浓度差（如淡墨底接焦墨）时沿宣纸脉络双向交融，
                         // 消除达西流反向锁死导致的几何硬弧叠缝，同时保持单笔清晰度与零清晕外溢。
-                        if wi > 0.14 && wj > 0.14 && mi > 0.002 {
+                        if can_nat_fick && wj > 0.14 {
                             let mj = inp.pigment_mass[nidx];
                             if mj > 0.002 {
-                                let conc_i = mi / (wi + 1e-4);
-                                let conc_j = mj / (wj + 1e-4);
-                                let w_norm = if ni < 4 {
-                                    1.0 / 6.2
-                                } else {
-                                    0.55 / 6.2
-                                };
-                                let harmonic_w = (wi * wj) / (wi + wj + 1e-5);
-                                if conc_i > 0.85 && conc_i > conc_j + 0.42 {
+                                let wj_eps = wj + 1e-4;
+                                if nat_out_gate && mj < nat_out_thresh * wj_eps {
+                                    let conc_j = mj / wj_eps;
+                                    let w_norm = if ni < 4 {
+                                        1.0 / 6.2
+                                    } else {
+                                        0.55 / 6.2
+                                    };
+                                    let harmonic_w = (wi * wj) / (wi + wj + 1e-5);
                                     let dc = conc_i - conc_j;
                                     let nt = ((dc - 0.42) * (1.0 / 0.50)).clamp(0.0, 1.0);
                                     let nat_s = nt * nt * (3.0 - 2.0 * nt);
@@ -2466,7 +2489,14 @@ fn step_single_tile(
                                         .min(mi * w_norm * 0.65)
                                         .min(dc * harmonic_w * w_norm * 1.65);
                                     out_m += fick;
-                                } else if conc_j > 0.85 && conc_j > conc_i + 0.42 {
+                                } else if mj > nat_in_thresh * wj_eps {
+                                    let conc_j = mj / wj_eps;
+                                    let w_norm = if ni < 4 {
+                                        1.0 / 6.2
+                                    } else {
+                                        0.55 / 6.2
+                                    };
+                                    let harmonic_w = (wi * wj) / (wi + wj + 1e-5);
                                     let dc = conc_j - conc_i;
                                     let nt = ((dc - 0.42) * (1.0 / 0.50)).clamp(0.0, 1.0);
                                     let nat_s = nt * nt * (3.0 - 2.0 * nt);
@@ -2512,7 +2542,6 @@ fn step_single_tile(
                 ];
                 let wi_minus_tau = wi - tau_cap;
                 let wi_plus_tau = wi + tau_cap;
-                let di = &diff_lut[inp.diffusivity[hidx] as usize];
                 let wi_ft = ((wi - 0.003) * (1.0 / 0.027)).clamp(0.0, 1.0);
                 let wi_fine_sieve_base = 0.38 + 0.62 * (wi_ft * wi_ft * (3.0 - 2.0 * wi_ft));
                 let grav_s_i = if has_grav && wi > 0.35 {
@@ -2926,16 +2955,28 @@ fn step_single_tile(
             }
 
             let (pr, pg, pb, gran, diff, opq, wg) = if total_m > 1e-6 {
-                let inv = 1.0 / total_m;
-                (
-                    (inp.pigment_r[hidx] * rem_m + in_r * roi_w) * inv,
-                    (inp.pigment_g[hidx] * rem_m + in_g * roi_w) * inv,
-                    (inp.pigment_b[hidx] * rem_m + in_b * roi_w) * inv,
-                    (u8_to_f32(inp.granulation[hidx]) * rem_m + in_gran * roi_w) * inv,
-                    (gamma_i * rem_m + in_diff * roi_w) * inv,
-                    (u8_to_f32(inp.opaque_weight[hidx]) * rem_m + in_opq * roi_w) * inv,
-                    if roi_w > 1e-3 { wg_i.max(in_wg) } else { wg_i },
-                )
+                if eff_in_m == 0.0 {
+                    (
+                        inp.pigment_r[hidx],
+                        inp.pigment_g[hidx],
+                        inp.pigment_b[hidx],
+                        gran_i,
+                        gamma_i,
+                        u8_to_f32(inp.opaque_weight[hidx]),
+                        wg_i,
+                    )
+                } else {
+                    let inv = 1.0 / total_m;
+                    (
+                        (inp.pigment_r[hidx] * rem_m + in_r * roi_w) * inv,
+                        (inp.pigment_g[hidx] * rem_m + in_g * roi_w) * inv,
+                        (inp.pigment_b[hidx] * rem_m + in_b * roi_w) * inv,
+                        (gran_i * rem_m + in_gran * roi_w) * inv,
+                        (gamma_i * rem_m + in_diff * roi_w) * inv,
+                        (u8_to_f32(inp.opaque_weight[hidx]) * rem_m + in_opq * roi_w) * inv,
+                        if roi_w > 1e-3 { wg_i.max(in_wg) } else { wg_i },
+                    )
+                }
             } else {
                 (0.0, 0.0, 0.0, 0.18, 0.62, 0.0, 0.0)
             };
