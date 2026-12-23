@@ -476,9 +476,12 @@ pub fn aggregate_plates_to_style_pack_with_options(
                     let pn = st.centerline_em[st.centerline_em.len() - 1];
                     let dx = pn[0] - p0[0];
                     let dy = pn[1] - p0[1];
-                    let chord = libm::hypotf(dx, dy).max(1.0);
-                    acc.chord
-                        .push(((dy / dx).atan() * 180.0 / core::f32::consts::PI, w));
+                    let raw_chord = libm::hypotf(dx, dy);
+                    if raw_chord >= 1e-3 {
+                        acc.chord
+                            .push((libm::atan2f(dy, dx).to_degrees(), w));
+                    }
+                    let chord = raw_chord.max(1.0);
                     acc.arc.push(((len / chord).clamp(1.0, 2.5), w));
                     let ws: Vec<f32> = if !st.widths_em.is_empty() {
                         st.widths_em.clone()
@@ -1734,6 +1737,7 @@ fn evaluate_style_energy(
 
 /// 对未见新字执行多起点 5 项能量风格迁移求解，返回标准 `PlateIr`（`kind: "style_fit"`, `accepted: null`）与预览墨图。
 pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
+    let t_style_fit_start = std::time::Instant::now();
     let work_size = req.work_size_px.clamp(64, 512);
     let ws_f = work_size as f32;
     let num_cand = req.num_candidates.clamp(1, 6);
@@ -1866,9 +1870,10 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
         kind: "style_fit".to_string(),
     };
 
-    // 融合 mogu `material_bounds`（若提供）
+    // 融合 mogu `material_bounds`（仅在 style_strength > 0 时生效，保证 style_strength == 0 为严格恒等基线）
     let mut mat = mat;
-    if let Some(ref mb) = req.material_bounds {
+    if style_strength > 1e-4 {
+        if let Some(ref mb) = req.material_bounds {
         let extract_mid = |key: &str| -> Option<f32> {
             let v = mb.get(key)?;
             if let Some(n) = v.as_f64() {
@@ -1900,6 +1905,7 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
         }
         if let Some(v) = extract_mid("dry_edge_crispness") {
             mat.dry_edge_crispness = v.clamp(0.0, 1.0);
+        }
         }
     }
 
@@ -2176,6 +2182,10 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
             );
             if let Some(mp) = morphology_transfer {
                 apply_morphology_transfer(&mut best_strokes, mp, ws_f, style_strength);
+                let max_style_brush = (ws_f * 0.085).clamp(4.0, 32.0);
+                for st in &mut best_strokes {
+                    st.brush_size_px = st.brush_size_px.clamp(0.4, max_style_brush);
+                }
             }
             let mut best_e = evaluate_style_energy(
                 &base_strokes,
@@ -2217,6 +2227,10 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                     );
                     if let Some(mp) = morphology_transfer {
                         apply_morphology_transfer(&mut cand_st, mp, ws_f, style_strength);
+                        let max_style_brush = (ws_f * 0.085).clamp(4.0, 32.0);
+                        for st in &mut cand_st {
+                            st.brush_size_px = st.brush_size_px.clamp(0.4, max_style_brush);
+                        }
                     }
                     let cand_e = evaluate_style_energy(
                         &base_strokes,
@@ -2395,7 +2409,7 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
             mean_final_l1: 0.0,
             outer_evaluations: 0,
             total_inner_iterations: total_eval_iters,
-            elapsed_ms: 0,
+            elapsed_ms: t_style_fit_start.elapsed().as_millis() as u64,
         },
         timing: None,
         warnings,

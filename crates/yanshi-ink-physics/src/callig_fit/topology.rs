@@ -734,7 +734,7 @@ pub(super) fn purify_extracted_strokes(
                     let my = ((a_end.y + b_start.y) * 0.5)
                         .round()
                         .clamp(0.0, (ws - 1) as f32) as usize;
-                    if target_ink[my * ws + mx] < 0.18 {
+                    if target_ink.get(my * ws + mx).copied().unwrap_or(0.0) < 0.18 {
                         continue;
                     }
                     let mut st_j = strokes.remove(j);

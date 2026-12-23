@@ -436,14 +436,23 @@ fn parse_args() -> CliArgs {
             }
             "--work-sizes" => {
                 let raw = next(&mut i);
-                let parsed: Vec<u32> = raw
-                    .split(',')
-                    .filter_map(|s| s.trim().parse::<u32>().ok())
-                    .filter(|&v| (64..=512).contains(&v))
-                    .collect();
-                if !parsed.is_empty() {
-                    cli.bench_work_sizes = parsed;
+                let mut parsed = Vec::new();
+                for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    let v: u32 = part.parse().unwrap_or_else(|_| {
+                        eprintln!("无效的 --work-sizes 数值: {part}");
+                        process::exit(2);
+                    });
+                    if !(64..=512).contains(&v) {
+                        eprintln!("--work-sizes 数值超出范围 [64, 512]: {v}");
+                        process::exit(2);
+                    }
+                    parsed.push(v);
                 }
+                if parsed.is_empty() {
+                    eprintln!("--work-sizes 不能为空");
+                    process::exit(2);
+                }
+                cli.bench_work_sizes = parsed;
             }
             "--layout" => cli.layout = next(&mut i),
             "--master" => cli.master = Some(next(&mut i)),
@@ -452,16 +461,33 @@ fn parse_args() -> CliArgs {
             "--provenance-grade" => cli.provenance_grade = next(&mut i),
             "--variant" => cli.variant = next(&mut i),
             "--work-size" => {
-                cli.work_size = next(&mut i).parse().unwrap_or(128);
+                let raw = next(&mut i);
+                cli.work_size = raw.parse().unwrap_or_else(|_| {
+                    eprintln!("无效的 --work-size 数值: {raw}");
+                    process::exit(2);
+                });
             }
             "--passes" => {
-                cli.passes = next(&mut i).parse().unwrap_or(3);
+                let raw = next(&mut i);
+                cli.passes = raw.parse().unwrap_or_else(|_| {
+                    eprintln!("无效的 --passes 数值: {raw}");
+                    process::exit(2);
+                });
             }
             "--seed" => {
-                cli.seed = next(&mut i).parse().unwrap_or(2026);
+                let raw = next(&mut i);
+                cli.seed = raw.parse().unwrap_or_else(|_| {
+                    eprintln!("无效的 --seed 数值: {raw}");
+                    process::exit(2);
+                });
             }
             "--jobs" => {
-                cli.jobs = next(&mut i).parse().ok();
+                let raw = next(&mut i);
+                let v: usize = raw.parse().unwrap_or_else(|_| {
+                    eprintln!("无效的 --jobs 数值: {raw}");
+                    process::exit(2);
+                });
+                cli.jobs = Some(v);
             }
             "--crop-manifest" => cli.crop_manifest_path = Some(next(&mut i)),
             "--evidence-level" => cli.evidence_level = next(&mut i),
@@ -474,19 +500,34 @@ fn parse_args() -> CliArgs {
             "--constraints" => cli.constraints_path = Some(next(&mut i)),
             "--weight-map" => cli.weight_map_path = Some(next(&mut i)),
             "--max-steps" => {
-                cli.max_local_steps = next(&mut i).parse().unwrap_or(12);
+                let raw = next(&mut i);
+                cli.max_local_steps = raw.parse().unwrap_or_else(|_| {
+                    eprintln!("无效的 --max-steps 数值: {raw}");
+                    process::exit(2);
+                });
             }
             "--out-residual-dir" => cli.out_residual_dir = Some(next(&mut i)),
             "--out-compare" => cli.out_compare = Some(next(&mut i)),
             "--profile" => cli.profile_path = Some(next(&mut i)),
             "--style-pack" => cli.style_pack_path = Some(next(&mut i)),
             "--candidates" => {
-                cli.num_candidates = next(&mut i).parse().unwrap_or(3);
+                let raw = next(&mut i);
+                cli.num_candidates = raw.parse().unwrap_or_else(|_| {
+                    eprintln!("无效的 --candidates 数值: {raw}");
+                    process::exit(2);
+                });
             }
             "--style-strength" => {
-                if let Ok(v) = next(&mut i).parse::<f32>() {
-                    cli.style_strength = Some(v.clamp(0.0, 1.5));
+                let raw = next(&mut i);
+                let v: f32 = raw.parse().unwrap_or_else(|_| {
+                    eprintln!("无效的 --style-strength 数值: {raw}");
+                    process::exit(2);
+                });
+                if !v.is_finite() {
+                    eprintln!("--style-strength 必须为有限数值: {raw}");
+                    process::exit(2);
                 }
+                cli.style_strength = Some(v.clamp(0.0, 1.5));
             }
             "--input" => cli.harvest_inputs.push(next(&mut i)),
             "--inputs" => {
@@ -507,10 +548,34 @@ fn parse_args() -> CliArgs {
             "--out-synth" => cli.out_synth = Some(next(&mut i)),
             "--synth-master" => cli.synth_master = Some(next(&mut i)),
             "--synth-brush" => cli.synth_brush = next(&mut i),
-            "--synth-water" => cli.synth_water = next(&mut i).parse().unwrap_or(0.42),
-            "--synth-size-scale" => cli.synth_size_scale = next(&mut i).parse().unwrap_or(1.0),
-            "--synth-crispness" => cli.synth_crispness = next(&mut i).parse().unwrap_or(0.35),
-            "--synth-tip-ink" => cli.synth_tip_ink = next(&mut i).parse().unwrap_or(0.92),
+            "--synth-water" => {
+                let raw = next(&mut i);
+                cli.synth_water = raw.parse().unwrap_or_else(|_| {
+                    eprintln!("无效的 --synth-water 数值: {raw}");
+                    process::exit(2);
+                });
+            }
+            "--synth-size-scale" => {
+                let raw = next(&mut i);
+                cli.synth_size_scale = raw.parse().unwrap_or_else(|_| {
+                    eprintln!("无效的 --synth-size-scale 数值: {raw}");
+                    process::exit(2);
+                });
+            }
+            "--synth-crispness" => {
+                let raw = next(&mut i);
+                cli.synth_crispness = raw.parse().unwrap_or_else(|_| {
+                    eprintln!("无效的 --synth-crispness 数值: {raw}");
+                    process::exit(2);
+                });
+            }
+            "--synth-tip-ink" => {
+                let raw = next(&mut i);
+                cli.synth_tip_ink = raw.parse().unwrap_or_else(|_| {
+                    eprintln!("无效的 --synth-tip-ink 数值: {raw}");
+                    process::exit(2);
+                });
+            }
             "--synth-seal" => cli.synth_seal = true,
             other => {
                 if cli.subcommand == Subcommand::Validate
@@ -1146,8 +1211,7 @@ fn run_fit_plate(cli: &CliArgs) -> Result<(), String> {
             .map_err(|errs| format!("callig-ir/2.0 校验失败: {}", errs.join("; ")))?;
     }
 
-    let state = build_fit_state(&plate_ir, &meta, &config_hash, fit_round, &res);
-    let state_bytes = encode_fit_state_bytes(&state)?;
+    let mut cached_compare_png: Option<Vec<u8>> = None;
 
     if let Some(ref out_dir_str) = cli.out_dir {
         let out_dir = Path::new(out_dir_str);
@@ -1167,11 +1231,11 @@ fn run_fit_plate(cli: &CliArgs) -> Result<(), String> {
         // 单字 residual.json 与 fit_state.bin 仍保留，跨仓 refine / 视觉抽检不受影响。
         if cli.evidence_level != "none" {
             let (cw, ch, cmp_rgba) = render_fit_comparison_sheet(&res);
-            if let Some(png) = encode_png(cw, ch, &cmp_rgba) {
-                atomic_write_bytes(&out_dir.join("plate_compare.png"), &png)?;
+            cached_compare_png = encode_png(cw, ch, &cmp_rgba);
+            if let Some(ref png) = cached_compare_png {
+                atomic_write_bytes(&out_dir.join("plate_compare.png"), png)?;
             }
         }
-        atomic_write_bytes(&out_dir.join("fit_state.bin"), &state_bytes)?;
     }
     let evidence_ms = t_ev.elapsed().as_millis() as u64;
 
@@ -1185,14 +1249,28 @@ fn run_fit_plate(cli: &CliArgs) -> Result<(), String> {
     };
     plate_ir.timing = Some(timing);
 
+    let state = build_fit_state(&plate_ir, &meta, &config_hash, fit_round, &res);
+    let state_bytes = encode_fit_state_bytes(&state)?;
     if let Some(ref out_dir_str) = cli.out_dir {
-        let ir_json = serde_json::to_string_pretty(&plate_ir)
-            .map_err(|e| format!("序列化 ir.json 失败: {e}"))?;
-        atomic_write_bytes(&Path::new(out_dir_str).join("ir.json"), ir_json.as_bytes())?;
+        let out_dir = Path::new(out_dir_str);
+        atomic_write_bytes(&out_dir.join("fit_state.bin"), &state_bytes)?;
+    }
+
+    let cached_ir_json = if cli.out_dir.is_some() || cli.out_ir.is_some() {
+        Some(
+            serde_json::to_string_pretty(&plate_ir)
+                .map_err(|e| format!("序列化 PlateIr JSON 失败: {e}"))?,
+        )
+    } else {
+        None
+    };
+    if let Some(ref out_dir_str) = cli.out_dir {
+        if let Some(ref ir_json) = cached_ir_json {
+            atomic_write_bytes(&Path::new(out_dir_str).join("ir.json"), ir_json.as_bytes())?;
+        }
     }
     if let Some(ref ir_path) = cli.out_ir {
-        let ir_json = serde_json::to_string_pretty(&plate_ir)
-            .map_err(|e| format!("序列化 out-ir 失败: {e}"))?;
+        let ir_json = cached_ir_json.as_deref().unwrap_or("");
         let p = Path::new(ir_path);
         atomic_write_bytes(p, ir_json.as_bytes())?;
         // 即使未传 --out-dir，也在 --out-ir 同目录旁路写出 fit_state.bin，保障跨仓 refine 随时可用
@@ -1220,9 +1298,12 @@ fn run_fit_plate(cli: &CliArgs) -> Result<(), String> {
         atomic_write_bytes(Path::new(json_path), j.as_bytes())?;
     }
     if let Some(ref cmp_path) = cli.out_compare {
-        let (cw, ch, cmp_rgba) = render_fit_comparison_sheet(&res);
-        if let Some(png) = encode_png(cw, ch, &cmp_rgba) {
-            atomic_write_bytes(Path::new(cmp_path), &png)?;
+        if cached_compare_png.is_none() {
+            let (cw, ch, cmp_rgba) = render_fit_comparison_sheet(&res);
+            cached_compare_png = encode_png(cw, ch, &cmp_rgba);
+        }
+        if let Some(ref png) = cached_compare_png {
+            atomic_write_bytes(Path::new(cmp_path), png)?;
         }
     }
     if let Some(ref prof_path) = cli.profile_path {
@@ -1702,6 +1783,8 @@ fn run_style_fit(cli: &CliArgs) -> Result<(), String> {
                 .map_err(|e| format!("序列化 style-fit ir.json 失败: {e}"))?
                 .as_bytes(),
         )?;
+        let mut header_ir = out.plate_ir.clone();
+        header_ir.glyphs.clear();
         for (idx, (gir, (_gid, ws, ink))) in out
             .plate_ir
             .glyphs
@@ -1710,8 +1793,8 @@ fn run_style_fit(cli: &CliArgs) -> Result<(), String> {
             .enumerate()
         {
             let cand_dir = out_dir.join(format!("cand_{idx:03}"));
-            let mut single_ir = out.plate_ir.clone();
-            single_ir.glyphs = vec![gir.clone()];
+            let mut single_ir = header_ir.clone();
+            single_ir.glyphs.push(gir.clone());
             atomic_write_bytes(
                 &cand_dir.join("ir.json"),
                 serde_json::to_string_pretty(&single_ir)
@@ -1811,7 +1894,7 @@ fn run_harvest(cli: &CliArgs) -> Result<(), String> {
             }
         };
         match serde_json::from_str::<PlateIr>(&raw) {
-            Ok(ir) if ir.ir_version == CALLIG_IR_VERSION => {
+            Ok(ir) if ir.ir_version == CALLIG_IR_VERSION || ir.ir_version == "callig-ir/2.0" => {
                 used_files.push(p.to_string_lossy().into_owned());
                 plates.push(ir);
             }
@@ -1822,8 +1905,8 @@ fn run_harvest(cli: &CliArgs) -> Result<(), String> {
                     ir.ir_version
                 ));
             }
-            Err(_) => {
-                skipped_files.push(format!("{}: not a PlateIr JSON", p.display()));
+            Err(e) => {
+                skipped_files.push(format!("{}: invalid PlateIr JSON ({e})", p.display()));
             }
         }
     }
@@ -2006,7 +2089,7 @@ fn run_batch(cli: &CliArgs) -> Result<(), String> {
             weight_map_path: None,
             max_local_steps: cli.max_local_steps,
             out_residual_dir: Some(job_out.join("residuals").to_string_lossy().into_owned()),
-            out_compare: Some(job_out.join("compare.json").to_string_lossy().into_owned()),
+            out_compare: if cli.evidence_level == "none" { None } else { Some(job_out.join("compare.png").to_string_lossy().into_owned()) },
             profile_path: None,
             style_pack_path: None,
             num_candidates: cli.num_candidates,
@@ -2042,14 +2125,19 @@ fn run_batch(cli: &CliArgs) -> Result<(), String> {
         for _ in 0..workers {
             s.spawn(|| loop {
                 let next_job = {
-                    let mut q = queue.lock().unwrap();
+                    let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
                     q.next()
                 };
                 let Some((job_id, sub_cli)) = next_job else {
                     break;
                 };
                 let jt0 = Instant::now();
-                let res = run_fit_plate(&sub_cli);
+                let res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_fit_plate(&sub_cli)
+                })) {
+                    Ok(r) => r,
+                    Err(_) => Err("worker panicked during fit-plate".to_string()),
+                };
                 let elapsed_ms = jt0.elapsed().as_millis() as u64;
                 let entry = match res {
                     Ok(()) => BatchJobSummary {
@@ -2068,13 +2156,13 @@ fn run_batch(cli: &CliArgs) -> Result<(), String> {
                         }
                     }
                 };
-                results.lock().unwrap().push(entry);
+                results.lock().unwrap_or_else(|e| e.into_inner()).push(entry);
             });
         }
     });
 
     let mut ok = 0usize;
-    for r in results.into_inner().unwrap() {
+    for r in results.into_inner().unwrap_or_else(|e| e.into_inner()) {
         if r.status == "ok" {
             ok += 1;
         } else {
@@ -2314,9 +2402,11 @@ fn run_benchmark(cli: &CliArgs) -> Result<(), String> {
             // 单字 ROI 精修耗时基准
             let t_ref = Instant::now();
             if let Some(fc0) = fit_res.characters.first_mut() {
+                let mut unit_mat = fit_res.fitted_material.clone();
+                unit_mat.size_scale = 1.0;
                 let _ = refine_glyph_roi(
                     fc0,
-                    &fit_res.fitted_material,
+                    &unit_mat,
                     ws,
                     cli.seed,
                     &AgentConstraints::default(),

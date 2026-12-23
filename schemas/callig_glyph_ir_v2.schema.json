@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mogu.local/schemas/callig_ir_v2.schema.json",
+  "title": "CalligIR 2.0",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "glyph_id",
+    "char",
+    "script",
+    "em_size",
+    "source_to_em",
+    "strokes",
+    "provenance"
+  ],
+  "properties": {
+    "schema_version": { "const": "callig-ir/2.0" },
+    "glyph_id": { "type": "string", "minLength": 3 },
+    "char": { "type": "string", "minLength": 1, "maxLength": 4 },
+    "script": {
+      "type": "string",
+      "enum": ["kai", "kaishu", "running", "xingshu", "clerical", "lishu", "seal", "zhuanshu", "cursive", "caoshu"]
+    },
+    "variant": { "type": "string" },
+    "em_size": { "const": 1000 },
+    "source_to_em": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 3,
+      "items": {
+        "type": "array",
+        "minItems": 3,
+        "maxItems": 3,
+        "items": { "type": "number" }
+      }
+    },
+    "material": {
+      "type": "object",
+      "properties": {
+        "brush_name": { "type": "string" },
+        "water_load": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "dry_edge_crispness": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "tip_ink": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "size_scale": { "type": "number", "exclusiveMinimum": 0.0 }
+      }
+    },
+    "strokes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["stroke_index", "kind", "centerline_em", "widths_em"],
+        "properties": {
+          "stroke_index": { "type": "integer", "minimum": 0 },
+          "kind": { "type": "string", "minLength": 1 },
+          "component_slot": { "type": ["string", "integer"] },
+          "component_id": { "type": "string" },
+          "centerline_em": {
+            "type": "array",
+            "minItems": 2,
+            "items": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": { "type": "number" }
+            }
+          },
+          "widths_em": {
+            "type": "array",
+            "minItems": 2,
+            "items": { "type": "number", "minimum": 0.0 }
+          },
+          "width_left_em": {
+            "type": "array",
+            "items": { "type": "number", "minimum": 0.0 }
+          },
+          "width_right_em": {
+            "type": "array",
+            "items": { "type": "number", "minimum": 0.0 }
+          },
+          "entry_style": { "type": "string" },
+          "exit_style": { "type": "string" },
+          "corner_style": { "type": "string" },
+          "edge_mode": { "type": "string" },
+          "nib_angle_deg": { "type": "number" },
+          "nib_ar": { "type": "number", "minimum": 0.25, "maximum": 1.0 },
+          "tilt_roll": { "type": "number" },
+          "identified": {
+            "type": "object",
+            "additionalProperties": { "type": "boolean" }
+          },
+          "merged_from": {
+            "type": "array",
+            "items": { "type": "integer" }
+          },
+          "centerline_bezier": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["p0", "c1", "c2", "p1"],
+              "properties": {
+                "p0": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } },
+                "c1": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } },
+                "c2": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } },
+                "p1": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } }
+              }
+            }
+          },
+          "curve_fit": { "type": "object" },
+          "turn_points_em": {
+            "type": "array",
+            "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } }
+          }
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "plate_id": { "type": "string" },
+        "image_sha256": { "type": "string" },
+        "crop_sha256": { "type": "string" },
+        "crop_box": { "type": "object" }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["master_id", "work_id", "provenance_grade"],
+      "properties": {
+        "master_id": { "type": "string", "minLength": 1 },
+        "work_id": { "type": "string", "minLength": 1 },
+        "provenance_grade": {
+          "type": "string",
+          "enum": ["authentic", "tracing_copy", "later_copy", "imitation_A", "synthetic"]
+        },
+        "generated_from": { "type": "string" },
+        "yanshi_version": { "type": "string" },
+        "ingest_run_id": { "type": "string" },
+        "skeleton_version": { "type": "string" },
+        "style_pack_version": { "type": "string" },
+        "used_imitation": { "type": "boolean" },
+        "license": { "type": "string" }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "soft_iou": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "edge_chamfer_em": { "type": "number", "minimum": 0.0 },
+        "skeleton_dist_em": { "type": "number", "minimum": 0.0 },
+        "width_rel_err": { "type": "number", "minimum": 0.0 },
+        "kinematics_stability": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+      }
+    },
+    "quality": {
+      "type": "object",
+      "properties": {
+        "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "accepted": { "type": ["boolean", "null"] },
+        "agent_review": { "type": ["object", "null"] }
+      }
+    }
+  }
+}

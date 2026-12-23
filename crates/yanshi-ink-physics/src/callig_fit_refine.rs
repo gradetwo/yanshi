@@ -589,10 +589,19 @@ pub fn apply_agent_constraints(
                 let at_s = topo.at_s.unwrap_or(0.5).clamp(0.15, 0.85);
                 let orig = strokes[sid].clone();
                 let acc = stroke_arc_lengths(&orig.points);
-                let total = acc.last().copied().unwrap_or(1.0).max(1e-4);
+                let total = acc.last().copied().unwrap_or(0.0);
+                if total < 1e-4 {
+                    report.constraint_conflicts.push(ConstraintConflict {
+                        stroke_id: Some(sid),
+                        action: topo.action.clone(),
+                        reason: "zero-length degenerate stroke cannot be split".to_string(),
+                    });
+                    continue;
+                }
                 let target_s = total * at_s;
+                let max_k = orig.points.len().saturating_sub(2);
                 let mut k = 0usize;
-                while k + 1 < orig.points.len() && acc[k + 1] < target_s {
+                while k < max_k && acc[k + 1] < target_s {
                     k += 1;
                 }
                 let seg = (acc[k + 1] - acc[k]).max(1e-4);
@@ -1005,41 +1014,38 @@ pub fn apply_agent_constraints(
         let st = &mut strokes[sid];
         let mut applied = true;
         match hint.action.as_str() {
-            "extend_entry" => {
-                let d_em = hint
-                    .delta_em
-                    .map(|d| libm::hypotf(d[0], d[1]))
-                    .or_else(|| hint.ratio.map(|r| r.abs() * 40.0))
-                    .unwrap_or(28.0);
-                adjust_stroke_endpoint(st, true, d_em * scale, ws_f);
-            }
-            "shorten_entry" => {
-                let d_em = hint
-                    .delta_em
-                    .map(|d| libm::hypotf(d[0], d[1]))
-                    .or_else(|| hint.ratio.map(|r| r.abs() * 40.0))
-                    .unwrap_or(28.0);
-                adjust_stroke_endpoint(st, true, -d_em * scale, ws_f);
-            }
-            "extend_exit" | "extend" => {
-                let d_em = hint
-                    .delta_em
-                    .map(|d| libm::hypotf(d[0], d[1]))
-                    .or_else(|| hint.ratio.map(|r| r.abs() * 40.0))
-                    .unwrap_or(28.0);
-                let is_entry = hint.action == "extend"
-                    && matches!(hint.region.as_deref(), Some("entry" | "start" | "head"));
-                adjust_stroke_endpoint(st, is_entry, d_em * scale, ws_f);
-            }
-            "shorten_exit" | "shorten" => {
-                let d_em = hint
-                    .delta_em
-                    .map(|d| libm::hypotf(d[0], d[1]))
-                    .or_else(|| hint.ratio.map(|r| r.abs() * 40.0))
-                    .unwrap_or(28.0);
-                let is_entry = hint.action == "shorten"
-                    && matches!(hint.region.as_deref(), Some("entry" | "start" | "head"));
-                adjust_stroke_endpoint(st, is_entry, -d_em * scale, ws_f);
+            "extend_entry" | "shorten_entry" | "extend_exit" | "extend" | "shorten_exit" | "shorten" => {
+                let is_entry = matches!(hint.action.as_str(), "extend_entry" | "shorten_entry")
+                    || (matches!(hint.action.as_str(), "extend" | "shorten")
+                        && matches!(hint.region.as_deref(), Some("entry" | "start" | "head")));
+                let is_shorten = matches!(hint.action.as_str(), "shorten_entry" | "shorten_exit" | "shorten");
+                let signed_d_em = if let Some(d) = hint.delta_em {
+                    // Project delta_em onto outward endpoint tangent to preserve sign & direction.
+                    let mag = libm::hypotf(d[0], d[1]);
+                    if st.points.len() >= 2 && mag > 1e-4 {
+                        let (tx, ty) = if is_entry {
+                            (st.points[0].x - st.points[1].x, st.points[0].y - st.points[1].y)
+                        } else {
+                            let n = st.points.len();
+                            (st.points[n - 1].x - st.points[n - 2].x, st.points[n - 1].y - st.points[n - 2].y)
+                        };
+                        let tlen = libm::hypotf(tx, ty);
+                        if tlen > 1e-4 {
+                            let proj = (d[0] * tx + d[1] * ty) / tlen;
+                            if proj.abs() > 1e-3 {
+                                if is_shorten && proj > 0.0 { -proj } else { proj }
+                            } else if is_shorten { -mag } else { mag }
+                        } else if is_shorten { -mag } else { mag }
+                    } else if is_shorten { -mag } else { mag }
+                } else if let Some(r) = hint.ratio {
+                    let mag = r.abs() * 40.0;
+                    if is_shorten || r < 0.0 { -mag } else { mag }
+                } else if is_shorten {
+                    -28.0
+                } else {
+                    28.0
+                };
+                adjust_stroke_endpoint(st, is_entry, signed_d_em * scale, ws_f);
             }
             "shift_stroke" | "shift_anchor" | "shift" => {
                 let d = hint.delta_em.unwrap_or([0.0, 0.0]);
@@ -1159,6 +1165,10 @@ pub fn apply_agent_constraints(
                         if let Some(ang) = hint.nib_angle_deg {
                             p.nib_angle_deg = Some(ang.rem_euclid(180.0));
                         }
+                        if let Some(delta) = hint.angle_delta_deg {
+                            let cur = p.nib_angle_deg.unwrap_or(45.0);
+                            p.nib_angle_deg = Some((cur + delta).rem_euclid(180.0));
+                        }
                         if let Some(ar) = hint.nib_ar {
                             p.nib_ar = Some(ar.clamp(0.25, 1.0));
                         }
@@ -1276,6 +1286,43 @@ fn weighted_roi_loss(
     (loss, m)
 }
 
+/// 轻量级内层搜索损失（O(N) 单遍 L1 + Soft-IoU + 可选权重图，避免内层循环重复全图 EDT 与 BFS）。
+fn fast_weighted_roi_loss(target_ink: &[f32], pred_ink: &[f32], weight_map: Option<&[f32]>) -> f32 {
+    let n = target_ink.len().min(pred_ink.len());
+    if n == 0 {
+        return 1.0;
+    }
+    let mut l1_sum = 0.0f64;
+    let mut inter = 0.0f64;
+    let mut union = 0.0f64;
+    let mut w_l1_num = 0.0f64;
+    let mut w_den = 0.0f64;
+    let use_wm = weight_map.map_or(false, |wm| wm.len() >= n);
+    let wm_slice = weight_map.unwrap_or(&[]);
+    for i in 0..n {
+        let t = target_ink[i].clamp(0.0, 1.0) as f64;
+        let p = pred_ink[i].clamp(0.0, 1.0) as f64;
+        let diff = (t - p).abs();
+        l1_sum += diff;
+        inter += t.min(p);
+        union += t.max(p);
+        if use_wm {
+            let w = wm_slice[i].clamp(0.1, 8.0) as f64;
+            w_l1_num += w * diff;
+            w_den += w;
+        }
+    }
+    let l1 = (l1_sum / n as f64) as f32;
+    let soft_iou = if union > 1e-6 { (inter / union) as f32 } else { 1.0 };
+    let base = 0.55 * (1.0 - soft_iou) + 0.45 * l1;
+    if use_wm && w_den > 1e-6 {
+        let wl1 = (w_l1_num / w_den) as f32;
+        base + 0.65 * (wl1 - l1).max(-0.15)
+    } else {
+        base
+    }
+}
+
 /// 对单字执行 Agent 约束 + 局部 ROI 物理精修（带严格单调回滚保护与 `fix_stroke` 冻结）。
 pub fn refine_glyph_roi(
     fc: &mut FittedCharResult,
@@ -1338,16 +1385,6 @@ pub fn refine_glyph_roi(
     );
 
     let mut eval_count = 0usize;
-    let mut best_ink = render_strokes_to_ink_map_ex(&fc.strokes, mat, work_size, seed, true);
-    eval_count += 1;
-    let (mut best_loss, _) = weighted_roi_loss(
-        &cache,
-        &fc.target_work_ink,
-        &best_ink,
-        &fc.strokes,
-        1000.0 / ws as f32,
-        weight_map,
-    );
 
     // 确定局部精修目标笔画（优先受约束影响的未冻结笔画；若无则按全部未冻结笔画）
     let target_sids: Vec<usize> = if !report.affected_strokes.is_empty() {
@@ -1394,23 +1431,17 @@ pub fn refine_glyph_roi(
         } else {
             Vec::new()
         };
-        let mut local_best_loss = if has_bg {
+        let mut local_best_loss = {
             let cur_single =
                 render_strokes_to_ink_map_ex(&fc.strokes[sid..=sid], mat, work_size, seed, true);
-            for i in 0..n_px {
-                comp_buf[i] = bg_ink[i].max(cur_single[i]);
+            if has_bg {
+                for i in 0..n_px {
+                    comp_buf[i] = bg_ink[i].max(cur_single[i]);
+                }
+            } else {
+                comp_buf.copy_from_slice(&cur_single);
             }
-            weighted_roi_loss(
-                &cache,
-                &fc.target_work_ink,
-                &comp_buf,
-                &fc.strokes,
-                1000.0 / ws as f32,
-                weight_map,
-            )
-            .0
-        } else {
-            best_loss
+            fast_weighted_roi_loss(&fc.target_work_ink, &comp_buf, weight_map)
         };
 
         // 1) 4 向平移探索
@@ -1434,18 +1465,9 @@ pub fn refine_glyph_roi(
             }
             eval_count += 1;
             step_used += 1;
-            let (cand_loss, _) = weighted_roi_loss(
-                &cache,
-                &fc.target_work_ink,
-                &comp_buf,
-                &fc.strokes,
-                1000.0 / ws as f32,
-                weight_map,
-            );
+            let cand_loss = fast_weighted_roi_loss(&fc.target_work_ink, &comp_buf, weight_map);
             if cand_loss + 1e-4 < local_best_loss {
                 local_best_loss = cand_loss;
-                best_loss = cand_loss;
-                best_ink.copy_from_slice(&comp_buf);
             } else {
                 fc.strokes[sid] = saved;
             }
@@ -1468,18 +1490,9 @@ pub fn refine_glyph_roi(
             }
             eval_count += 1;
             step_used += 1;
-            let (cand_loss, _) = weighted_roi_loss(
-                &cache,
-                &fc.target_work_ink,
-                &comp_buf,
-                &fc.strokes,
-                1000.0 / ws as f32,
-                weight_map,
-            );
+            let cand_loss = fast_weighted_roi_loss(&fc.target_work_ink, &comp_buf, weight_map);
             if cand_loss + 1e-4 < local_best_loss {
                 local_best_loss = cand_loss;
-                best_loss = cand_loss;
-                best_ink.copy_from_slice(&comp_buf);
             } else {
                 fc.strokes[sid] = saved;
             }
@@ -1523,8 +1536,6 @@ pub fn refine_glyph_roi(
         );
     }
 
-    // 消除未使用的 best_ink 警告
-    let _ = best_ink;
 
     RefineGlyphOutput {
         before_metrics,
@@ -1861,6 +1872,7 @@ mod tests {
                     ratio: None,
                     value: None,
                     nib_angle_deg: None,
+                    angle_delta_deg: None,
                     nib_ar: None,
                     max_steps: None,
                 },
@@ -1872,6 +1884,7 @@ mod tests {
                     ratio: Some(1.3),
                     value: None,
                     nib_angle_deg: None,
+                    angle_delta_deg: None,
                     nib_ar: None,
                     max_steps: None,
                 },
@@ -1883,6 +1896,7 @@ mod tests {
                     ratio: None,
                     value: None,
                     nib_angle_deg: None,
+                    angle_delta_deg: None,
                     nib_ar: None,
                     max_steps: None,
                 },
@@ -1894,6 +1908,7 @@ mod tests {
                     ratio: Some(1.2),
                     value: None,
                     nib_angle_deg: None,
+                    angle_delta_deg: None,
                     nib_ar: None,
                     max_steps: None,
                 },
@@ -1905,6 +1920,7 @@ mod tests {
                     ratio: None,
                     value: None,
                     nib_angle_deg: None,
+                    angle_delta_deg: None,
                     nib_ar: None,
                     max_steps: None,
                 },
@@ -1916,6 +1932,7 @@ mod tests {
                     ratio: None,
                     value: None,
                     nib_angle_deg: Some(52.0),
+                    angle_delta_deg: None,
                     nib_ar: Some(0.55),
                     max_steps: None,
                 },
@@ -2027,6 +2044,7 @@ mod tests {
                 ratio: None,
                 value: None,
                 nib_angle_deg: None,
+                angle_delta_deg: None,
                 nib_ar: None,
                 max_steps: None,
             }],
@@ -2068,6 +2086,7 @@ mod tests {
                     ratio: Some(1.25),
                     value: None,
                     nib_angle_deg: None,
+                    angle_delta_deg: None,
                     nib_ar: None,
                     max_steps: None,
                 },
@@ -2079,6 +2098,7 @@ mod tests {
                     ratio: Some(0.90),
                     value: None,
                     nib_angle_deg: None,
+                    angle_delta_deg: None,
                     nib_ar: None,
                     max_steps: None,
                 },
@@ -2090,6 +2110,7 @@ mod tests {
                     ratio: None,
                     value: None,
                     nib_angle_deg: None,
+                    angle_delta_deg: None,
                     nib_ar: None,
                     max_steps: None,
                 },
@@ -2101,6 +2122,7 @@ mod tests {
                     ratio: None,
                     value: None,
                     nib_angle_deg: Some(48.0),
+                    angle_delta_deg: None,
                     nib_ar: Some(0.60),
                     max_steps: None,
                 },
@@ -2112,6 +2134,7 @@ mod tests {
                     ratio: None,
                     value: None,
                     nib_angle_deg: None,
+                    angle_delta_deg: None,
                     nib_ar: None,
                     max_steps: None,
                 },
@@ -2304,5 +2327,53 @@ mod tests {
             init_m.total_loss,
             fc.final_metrics.total_loss
         );
+    }
+
+    #[test]
+    fn split_stroke_zero_length_does_not_panic() {
+        let mut strokes = vec![sample_stroke(0, 32.0, 32.0, 32.0, 32.0)];
+        let c = AgentConstraints {
+            topology_actions: vec![TopologyAction {
+                action: "split_stroke".into(),
+                stroke_id: Some(0),
+                other_stroke_id: None,
+                at_s: Some(0.5),
+                component_slot: None,
+                kind: None,
+                approx_polyline_em: None,
+                order: None,
+            }],
+            ..Default::default()
+        };
+        let _ = apply_agent_constraints(&mut strokes, &c, 64, 0.064, [0.0, 0.0]);
+        assert!(!strokes.is_empty());
+    }
+
+    #[test]
+    fn angle_delta_deg_applies_relative_offset() {
+        let mut s0 = sample_stroke(0, 10.0, 20.0, 50.0, 20.0);
+        for pt in &mut s0.points {
+            pt.nib_angle_deg = Some(45.0);
+        }
+        let mut strokes = vec![s0];
+        let c = AgentConstraints {
+            stroke_hints: vec![StrokeHint {
+                stroke_id: 0,
+                action: "rotate_nib".into(),
+                delta_em: None,
+                region: None,
+                ratio: None,
+                value: None,
+                nib_angle_deg: None,
+                angle_delta_deg: Some(15.0),
+                nib_ar: None,
+                max_steps: None,
+            }],
+            ..Default::default()
+        };
+        let rep = apply_agent_constraints(&mut strokes, &c, 64, 0.064, [0.0, 0.0]);
+        assert!(rep.applied_count >= 1);
+        let ang = strokes[0].points[0].nib_angle_deg.expect("nib_angle_deg should be set");
+        assert!((ang - 60.0).abs() < 1e-4, "expected 60.0, got {ang}");
     }
 }

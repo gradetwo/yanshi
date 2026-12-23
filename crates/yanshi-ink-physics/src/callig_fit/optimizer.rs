@@ -3205,13 +3205,13 @@ pub(super) fn optimize_single_stroke_incremental(
                     } else {
                         (0.0, shift * sign)
                     };
-                    let mut cand = cur_strokes[si].clone();
-                    for pt in &mut cand.points {
+                    cand_scratch.clone_from(&cur_strokes[si]);
+                    for pt in &mut cand_scratch.points {
                         pt.x = (pt.x + sdx).clamp(1.0, work_size - 2.0);
                         pt.y = (pt.y + sdy).clamp(1.0, work_size - 2.0);
                     }
                     if eval_and_commit_cand(
-                        &mut cand,
+                        &mut cand_scratch,
                         0.0002,
                         1.5e-4,
                         &mut cur_strokes[si],
@@ -3254,10 +3254,10 @@ pub(super) fn optimize_single_stroke_incremental(
         }
         // 3) 单笔基础笔宽倍率
         for &(up, dn) in &[(1.28f32, 0.78f32), (1.12, 0.89)] {
-            let mut cand_up = cur_strokes[si].clone();
-            cand_up.brush_size_px = (cand_up.brush_size_px * up).clamp(1.4, 52.0);
+            cand_scratch.clone_from(&cur_strokes[si]);
+            cand_scratch.brush_size_px = (cand_scratch.brush_size_px * up).clamp(1.4, 52.0);
             if !eval_and_commit_cand(
-                &mut cand_up,
+                &mut cand_scratch,
                 0.0002,
                 1.5e-4,
                 &mut cur_strokes[si],
@@ -3267,10 +3267,10 @@ pub(super) fn optimize_single_stroke_incremental(
                 &mut patch_scratch,
                 &mut iters,
             ) {
-                let mut cand_dn = cur_strokes[si].clone();
-                cand_dn.brush_size_px = (cand_dn.brush_size_px * dn).clamp(1.4, 52.0);
+                cand_scratch.clone_from(&cur_strokes[si]);
+                cand_scratch.brush_size_px = (cand_scratch.brush_size_px * dn).clamp(1.4, 52.0);
                 eval_and_commit_cand(
-                    &mut cand_dn,
+                    &mut cand_scratch,
                     0.0002,
                     1.5e-4,
                     &mut cur_strokes[si],

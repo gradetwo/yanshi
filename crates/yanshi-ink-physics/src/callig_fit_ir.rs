@@ -415,13 +415,13 @@ pub struct StrokeIr {
     pub tips: StrokeTipsIr,
     pub confidence: StrokeConfidenceIr,
     /// 与 mogu 兼容的扁平便捷镜像字段（可选，均由 `centerline.knots` 精确派生）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub centerline_em: Vec<[f32; 2]>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub width_left_em: Vec<f32>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub width_right_em: Vec<f32>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub widths_em: Vec<f32>,
     /// 逐笔估计墨色浓淡（0.0 淡墨 .. 1.0 浓焦墨）
     #[serde(default = "default_stroke_opacity")]
@@ -642,8 +642,10 @@ pub struct StrokeHint {
     pub ratio: Option<f32>,
     #[serde(default)]
     pub value: Option<String>,
-    #[serde(default, alias = "angle_delta_deg")]
+    #[serde(default)]
     pub nib_angle_deg: Option<f32>,
+    #[serde(default)]
+    pub angle_delta_deg: Option<f32>,
     #[serde(default)]
     pub nib_ar: Option<f32>,
     #[serde(default)]
@@ -2041,13 +2043,12 @@ pub fn export_glyph_ir_and_residual(
     };
 
     // em_bbox / ink_bbox_em 统一使用 [x0, y0, x1, y1]
-    let em_bbox = if min_x.is_finite() && max_x.is_finite() {
-        [
-            min_x.clamp(0.0, 1000.0),
-            min_y.clamp(0.0, 1000.0),
-            max_x.clamp(0.0, 1000.0).max(min_x + 1.0),
-            max_y.clamp(0.0, 1000.0).max(min_y + 1.0),
-        ]
+    let em_bbox = if min_x.is_finite() && max_x.is_finite() && min_y.is_finite() && max_y.is_finite() {
+        let x0 = min_x.clamp(0.0, 999.0);
+        let y0 = min_y.clamp(0.0, 999.0);
+        let x1 = max_x.clamp(0.0, 1000.0).max(x0 + 1.0).min(1000.0);
+        let y1 = max_y.clamp(0.0, 1000.0).max(y0 + 1.0).min(1000.0);
+        [x0, y0, x1, y1]
     } else {
         [60.0, 60.0, 940.0, 940.0]
     };
@@ -2408,7 +2409,9 @@ pub fn validate_plate_ir(ir: &PlateIr) -> Result<(), Vec<String>> {
         {
             errs.push(format!("glyph[{gi}]: invalid source_to_em scale"));
         }
-        if g.geometry.em_bbox[2] <= g.geometry.em_bbox[0]
+        if !g.geometry.em_bbox.iter().all(|v| v.is_finite()) {
+            errs.push(format!("glyph[{gi}]: em_bbox contains non-finite values"));
+        } else if g.geometry.em_bbox[2] <= g.geometry.em_bbox[0]
             || g.geometry.em_bbox[3] <= g.geometry.em_bbox[1]
         {
             errs.push(format!("glyph[{gi}]: em_bbox must satisfy x1>x0 and y1>y0"));
@@ -2425,6 +2428,19 @@ pub fn validate_plate_ir(ir: &PlateIr) -> Result<(), Vec<String>> {
             }
             if st.centerline.knots.is_empty() {
                 errs.push(format!("glyph[{gi}].strokes[{si}]: empty knots"));
+            }
+            let n_knots = st.centerline.knots.len();
+            for (field, len) in [
+                ("centerline_em", st.centerline_em.len()),
+                ("width_left_em", st.width_left_em.len()),
+                ("width_right_em", st.width_right_em.len()),
+                ("widths_em", st.widths_em.len()),
+            ] {
+                if len != 0 && len != n_knots {
+                    errs.push(format!(
+                        "glyph[{gi}].strokes[{si}].{field}: length {len} != knots.len() {n_knots}"
+                    ));
+                }
             }
             if !(0.0..=1.0).contains(&st.opacity)
                 || !(0.0..=1.0).contains(&st.water)
@@ -2501,13 +2517,6 @@ pub fn replay_glyph_ir(
     let mat = &material.fitted_material;
     let paper_kind = XuanPaperKind::parse(&mat.paper_kind);
     let mut world = InkPhysicsWorld::new(0xC411_1612, render_size, render_size);
-    let evolve_steps = if mat.water_load < 0.25 {
-        0
-    } else if mat.water_load < 0.55 {
-        2
-    } else {
-        4
-    };
 
     let mut atom_seq = 1u64;
     for st in &glyph.strokes {
@@ -2517,8 +2526,9 @@ pub fn replay_glyph_ir(
         let mut pts = Vec::with_capacity(st.centerline.knots.len());
         let mut max_w_px = 2.0f32;
         for k in &st.centerline.knots {
-            let wl_px = (k.width_left_em * px_per_em * mat.size_scale).clamp(0.5, 160.0);
-            let wr_px = (k.width_right_em * px_per_em * mat.size_scale).clamp(0.5, 160.0);
+            // width_left_em / width_right_em already include fitted size_scale at export time.
+            let wl_px = (k.width_left_em * px_per_em).clamp(0.5, 160.0);
+            let wr_px = (k.width_right_em * px_per_em).clamp(0.5, 160.0);
             max_w_px = max_w_px.max(wl_px + wr_px);
             pts.push(StrokeSamplePoint {
                 x: k.x_em * px_per_em,
@@ -2549,7 +2559,6 @@ pub fn replay_glyph_ir(
         } else {
             4
         };
-        let _ = evolve_steps;
         let req = InkStrokeRequest {
             layer_id: "replay",
             atom_seq,

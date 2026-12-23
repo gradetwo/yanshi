@@ -638,7 +638,16 @@ pub fn segment_plate_characters(
                         let hi2 = if hi > ti { hi - 1 } else { hi };
                         if hi2 < rows.len() {
                             let (a, b) = rows[hi2];
-                            let parts = split_column_dp(&y_proj, a, b, 2, col_w);
+                            let local_y_proj = build_filtered_column_y_proj(
+                                &plate.ink_map,
+                                w,
+                                h,
+                                (cx0, cx1),
+                                (a, b),
+                                2,
+                                &y_proj,
+                            );
+                            let parts = split_column_dp(&local_y_proj, a, b, 2, col_w);
                             if parts.len() == 2
                                 && parts[0].0 <= parts[0].1
                                 && parts[1].0 <= parts[1].1

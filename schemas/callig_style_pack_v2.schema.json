@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://yanshi.local/schemas/callig_style_pack_v2.schema.json",
+  "title": "Yanshi Callig StylePack IR 2.0",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "style_id",
+    "script",
+    "master",
+    "total_glyphs",
+    "accepted_glyphs",
+    "n_eff",
+    "material",
+    "stroke_kind_distributions",
+    "slot_distributions",
+    "radical_prototypes"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "callig-style-pack/2.0"
+    },
+    "style_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "script": {
+      "type": "string"
+    },
+    "master": {
+      "type": "string"
+    },
+    "source_plate_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "total_glyphs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "accepted_glyphs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "n_eff": {
+      "type": "number",
+      "minimum": 0.0
+    },
+    "zhonggong_ratio": {
+      "type": "object"
+    },
+    "aspect_ratio": {
+      "type": "object"
+    },
+    "ink_fill_ratio": {
+      "type": "object"
+    },
+    "bbox_area_ratio": {
+      "type": "object"
+    },
+    "material": {
+      "type": "object"
+    },
+    "stroke_kind_distributions": {
+      "type": "object"
+    },
+    "slot_distributions": {
+      "type": "object"
+    },
+    "radical_prototypes": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "created_at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "input_files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
