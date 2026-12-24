@@ -19,6 +19,8 @@ const SHADER_SEPARABLE_BLUR: &str = include_str!("shaders/separable_blur.wgsl");
 const SHADER_BLUR_MIX: &str = include_str!("shaders/blur_mix.wgsl");
 const SHADER_COLOR_GRADE: &str = include_str!("shaders/color_grade.wgsl");
 const SHADER_COLOR_LUT_1D: &str = include_str!("shaders/color_lut_1d.wgsl");
+const SHADER_COLOR_RANGES: &str = include_str!("shaders/color_ranges.wgsl");
+const SHADER_PIXELATE: &str = include_str!("shaders/pixelate.wgsl");
 const SHADER_CHAIN_QUANTIZE_RGBA8: &str = include_str!("shaders/chain_quantize_rgba8.wgsl");
 
 static MOTION_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -299,6 +301,48 @@ pub enum SpatialFilterOp {
         /// 混合不透明度（`0.0..=1.0`）。
         opacity: f32,
     },
+    /// 8 色档 HSL 调整（显示空间色相分档插值，显存就地执行）。
+    HslRanges {
+        /// 全局色相归一化偏移（`-1.0..=1.0`）。
+        hue_shift: f32,
+        /// 全局饱和度倍率（`0.0..=8.0`）。
+        saturation: f32,
+        /// 全局明度偏移（`-1.0..=1.0`）。
+        lightness: f32,
+        /// 8 色档已钳制偏移 `[hue_turn, sat_delta, light_delta]`。
+        ranges: [[f32; 3]; 8],
+        /// 混合不透明度（`0.0..=1.0`）。
+        opacity: f32,
+    },
+    /// 8 色档黑白转换（RGB 灰度 + 显示空间色相分档权重缩放 + 可选着色，显存就地执行）。
+    BlackAndWhiteRanges {
+        /// RGB 灰度权重。
+        weights: [f32; 3],
+        /// 可选着色增益。
+        tint: Option<[f32; 3]>,
+        /// 混合强度（`0.0..=1.0`）。
+        amount: f32,
+        /// 8 色档已钳制权重（`0.0..=2.0`）。
+        ranges: [f32; 8],
+        /// 图层混合不透明度（`0.0..=1.0`）。
+        opacity: f32,
+    },
+    /// 9 色类可选颜色（ProPhoto 显示空间相对 CMYK 调制，显存就地执行）。
+    SelectiveColor {
+        /// 9 色类 `[c, m, y, k]` 偏移量。
+        ranges: [[f32; 4]; 9],
+        /// 非零色类位掩码（bit `0..8`）。
+        active_mask: u32,
+        /// 混合不透明度（`0.0..=1.0`）。
+        opacity: f32,
+    },
+    /// 像素化 / 马赛克（每块工作组共享内存归约求均值，显存就地执行）。
+    Pixelate {
+        /// 块边长（像素，`2..=128`）。
+        block_size: u32,
+        /// 混合不透明度（`0.0..=1.0`）。
+        opacity: f32,
+    },
     /// 可分离方框模糊（`passes` 趟 H+V ping-pong，边缘按 clamp 复制）。
     BoxBlur {
         /// 模糊半径（像素，建议 `1..=64`）。
@@ -362,6 +406,8 @@ pub struct SpatialBlurGpu {
     blur_mix_pipeline: wgpu::ComputePipeline,
     color_grade_pipeline: wgpu::ComputePipeline,
     color_lut_1d_pipeline: wgpu::ComputePipeline,
+    color_ranges_pipeline: wgpu::ComputePipeline,
+    pixelate_pipeline: wgpu::ComputePipeline,
     chain_quantize_rgba8_pipeline: wgpu::ComputePipeline,
     buffer_pool: std::sync::Mutex<Vec<(u64, u32, wgpu::Buffer)>>,
     readback_pool: std::sync::Mutex<Option<(u64, wgpu::Buffer)>>,
@@ -449,6 +495,8 @@ impl SpatialBlurGpu {
         let blur_mix_pipeline = make_pipeline("blur-mix-pipeline", SHADER_BLUR_MIX);
         let color_grade_pipeline = make_pipeline("color-grade-pipeline", SHADER_COLOR_GRADE);
         let color_lut_1d_pipeline = make_pipeline("color-lut-1d-pipeline", SHADER_COLOR_LUT_1D);
+        let color_ranges_pipeline = make_pipeline("color-ranges-pipeline", SHADER_COLOR_RANGES);
+        let pixelate_pipeline = make_pipeline("pixelate-pipeline", SHADER_PIXELATE);
         let chain_quantize_rgba8_pipeline =
             make_pipeline("chain-quantize-rgba8-pipeline", SHADER_CHAIN_QUANTIZE_RGBA8);
 
@@ -469,6 +517,8 @@ impl SpatialBlurGpu {
             blur_mix_pipeline,
             color_grade_pipeline,
             color_lut_1d_pipeline,
+            color_ranges_pipeline,
+            pixelate_pipeline,
             chain_quantize_rgba8_pipeline,
             buffer_pool: std::sync::Mutex::new(Vec::new()),
             readback_pool: std::sync::Mutex::new(None),
@@ -1460,6 +1510,172 @@ impl SpatialBlurGpu {
                 executed += 1;
                 continue;
             }
+            let color_ranges_u: Option<[u8; 192]> = match *op {
+                SpatialFilterOp::HslRanges {
+                    hue_shift,
+                    saturation,
+                    lightness,
+                    ranges,
+                    opacity,
+                } => {
+                    let op_c = opacity.clamp(0.0, 1.0);
+                    let sat = saturation.clamp(0.0, 8.0);
+                    let lig = lightness.clamp(-1.0, 1.0);
+                    let global_id = hue_shift == 0.0 && sat == 1.0 && lig == 0.0;
+                    if op_c <= 0.0
+                        || (global_id && ranges.iter().all(|r| r[0] == 0.0 && r[1] == 0.0 && r[2] == 0.0))
+                    {
+                        continue;
+                    }
+                    let mut u = [0u8; 192];
+                    u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
+                    u[4..8].copy_from_slice(&0u32.to_le_bytes());
+                    u[12..16].copy_from_slice(&op_c.to_le_bytes());
+                    u[16..20].copy_from_slice(&hue_shift.to_le_bytes());
+                    u[20..24].copy_from_slice(&sat.to_le_bytes());
+                    u[24..28].copy_from_slice(&lig.to_le_bytes());
+                    u[28..32].copy_from_slice(&(if global_id { 1.0f32 } else { 0.0f32 }).to_le_bytes());
+                    for (i, r) in ranges.iter().enumerate() {
+                        let base = 48 + i * 16;
+                        u[base..base + 4].copy_from_slice(&r[0].to_le_bytes());
+                        u[base + 4..base + 8].copy_from_slice(&r[1].to_le_bytes());
+                        u[base + 8..base + 12].copy_from_slice(&r[2].to_le_bytes());
+                    }
+                    Some(u)
+                }
+                SpatialFilterOp::BlackAndWhiteRanges {
+                    weights,
+                    tint,
+                    amount,
+                    ranges,
+                    opacity,
+                } => {
+                    let op_c = opacity.clamp(0.0, 1.0);
+                    let amt = amount.clamp(0.0, 1.0);
+                    if op_c <= 0.0 || amt <= 0.0 {
+                        continue;
+                    }
+                    let (t, has_t) = match tint {
+                        Some(v) => (v, 1.0f32),
+                        None => ([1.0, 1.0, 1.0], 0.0f32),
+                    };
+                    let mut u = [0u8; 192];
+                    u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
+                    u[4..8].copy_from_slice(&1u32.to_le_bytes());
+                    u[12..16].copy_from_slice(&op_c.to_le_bytes());
+                    u[16..20].copy_from_slice(&weights[0].to_le_bytes());
+                    u[20..24].copy_from_slice(&weights[1].to_le_bytes());
+                    u[24..28].copy_from_slice(&weights[2].to_le_bytes());
+                    u[28..32].copy_from_slice(&amt.to_le_bytes());
+                    u[32..36].copy_from_slice(&t[0].to_le_bytes());
+                    u[36..40].copy_from_slice(&t[1].to_le_bytes());
+                    u[40..44].copy_from_slice(&t[2].to_le_bytes());
+                    u[44..48].copy_from_slice(&has_t.to_le_bytes());
+                    for (i, &w_band) in ranges.iter().enumerate() {
+                        let off = 48 + i * 4;
+                        u[off..off + 4].copy_from_slice(&w_band.clamp(0.0, 2.0).to_le_bytes());
+                    }
+                    Some(u)
+                }
+                SpatialFilterOp::SelectiveColor {
+                    ranges,
+                    active_mask,
+                    opacity,
+                } => {
+                    let op_c = opacity.clamp(0.0, 1.0);
+                    if op_c <= 0.0 || active_mask == 0 {
+                        continue;
+                    }
+                    let mut u = [0u8; 192];
+                    u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
+                    u[4..8].copy_from_slice(&2u32.to_le_bytes());
+                    u[8..12].copy_from_slice(&active_mask.to_le_bytes());
+                    u[12..16].copy_from_slice(&op_c.to_le_bytes());
+                    for (i, r) in ranges.iter().enumerate() {
+                        let base = 48 + i * 16;
+                        for (j, &val) in r.iter().enumerate() {
+                            u[base + j * 4..base + (j + 1) * 4].copy_from_slice(&val.to_le_bytes());
+                        }
+                    }
+                    Some(u)
+                }
+                _ => None,
+            };
+            if let Some(u) = color_ranges_u {
+                let total_px_u32 = width.saturating_mul(height);
+                let u_buf = self.acquire_buffer("spatial-chain-ranges-u", 192, u_usage);
+                self.queue.write_buffer(&u_buf, 0, &u);
+                let cur_in_place = if src_is_a { &buf_a } else { &buf_b };
+                let bg_layout = self.color_ranges_pipeline.get_bind_group_layout(0);
+                let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("spatial-chain-ranges-bg"),
+                    layout: &bg_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: u_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: cur_in_place.as_entire_binding(),
+                        },
+                    ],
+                });
+                {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("spatial-chain-ranges-pass"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(&self.color_ranges_pipeline);
+                    pass.set_bind_group(0, &bg, &[]);
+                    pass.dispatch_workgroups(total_px_u32.div_ceil(256), 1, 1);
+                }
+                u_bufs.push(u_buf);
+                executed += 1;
+                continue;
+            }
+            if let SpatialFilterOp::Pixelate { block_size, opacity } = *op {
+                let op_c = opacity.clamp(0.0, 1.0);
+                if op_c <= 0.0 {
+                    continue;
+                }
+                let block = block_size.clamp(2, 128);
+                let mut u = [0u8; 16];
+                u[0..4].copy_from_slice(&width.to_le_bytes());
+                u[4..8].copy_from_slice(&height.to_le_bytes());
+                u[8..12].copy_from_slice(&block.to_le_bytes());
+                u[12..16].copy_from_slice(&op_c.to_le_bytes());
+                let u_buf = self.acquire_buffer("spatial-chain-pixelate-u", 16, u_usage);
+                self.queue.write_buffer(&u_buf, 0, &u);
+                let cur_in_place = if src_is_a { &buf_a } else { &buf_b };
+                let bg_layout = self.pixelate_pipeline.get_bind_group_layout(0);
+                let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("spatial-chain-pixelate-bg"),
+                    layout: &bg_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: u_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: cur_in_place.as_entire_binding(),
+                        },
+                    ],
+                });
+                {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("spatial-chain-pixelate-pass"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(&self.pixelate_pipeline);
+                    pass.set_bind_group(0, &bg, &[]);
+                    pass.dispatch_workgroups(width.div_ceil(block), height.div_ceil(block), 1);
+                }
+                u_bufs.push(u_buf);
+                executed += 1;
+                continue;
+            }
             let lut_1d_spec: Option<(u32, &[f32], f32)> = match *op {
                 SpatialFilterOp::CurvesLut {
                     channel,
@@ -2216,7 +2432,11 @@ impl SpatialBlurGpu {
                 | SpatialFilterOp::ShadowsHighlights { .. }
                 | SpatialFilterOp::Hsl { .. }
                 | SpatialFilterOp::CurvesLut { .. }
-                | SpatialFilterOp::GradientMapLut { .. } => unreachable!(),
+                | SpatialFilterOp::GradientMapLut { .. }
+                | SpatialFilterOp::HslRanges { .. }
+                | SpatialFilterOp::BlackAndWhiteRanges { .. }
+                | SpatialFilterOp::SelectiveColor { .. }
+                | SpatialFilterOp::Pixelate { .. } => unreachable!(),
             };
 
             let u_buf = self.acquire_buffer("spatial-chain-u", u_bytes.len() as u64, u_usage);

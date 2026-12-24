@@ -905,6 +905,7 @@ pub(crate) fn extract_gpu_chain_op(
                 | FilterKind::Saturation
                 | FilterKind::Invert
                 | FilterKind::Threshold
+                | FilterKind::Pixelate
         )
     {
         return None;
@@ -1063,6 +1064,18 @@ pub(crate) fn extract_gpu_chain_op(
         FilterKind::Threshold => {
             let level = params.get("level").and_then(Value::as_f64).unwrap_or(0.5) as f32;
             Some(SpatialFilterOp::Threshold { level, opacity })
+        }
+        FilterKind::Pixelate => {
+            let block_size = (params
+                .get("block_size")
+                .or_else(|| params.get("size"))
+                .and_then(Value::as_u64)
+                .unwrap_or(8) as u32)
+                .clamp(2, 128);
+            Some(SpatialFilterOp::Pixelate {
+                block_size,
+                opacity,
+            })
         }
         FilterKind::Sharpen => {
             let amount = (params.get("amount").and_then(Value::as_f64).unwrap_or(0.5) as f32)
@@ -1320,18 +1333,24 @@ pub(crate) fn extract_gpu_adjustment_chain_op(
             })
         }
         AdjustmentKind::BlackAndWhite => {
-            if bw_ranges(params).is_some() {
-                return None;
-            }
             let tint =
                 fixed_floats(params.get("tint"), 3).map(|values| [values[0], values[1], values[2]]);
             let amount = params.get("amount").and_then(Value::as_f64).unwrap_or(1.0) as f32;
-            Some(SpatialFilterOp::BlackAndWhite {
-                weights: bw_weights(params),
-                tint,
-                amount,
-                opacity,
-            })
+            match bw_ranges(params) {
+                None => Some(SpatialFilterOp::BlackAndWhite {
+                    weights: bw_weights(params),
+                    tint,
+                    amount,
+                    opacity,
+                }),
+                Some(ranges) => Some(SpatialFilterOp::BlackAndWhiteRanges {
+                    weights: bw_weights(params),
+                    tint,
+                    amount,
+                    ranges: std::array::from_fn(|i| ranges[i].clamp(0.0, 2.0)),
+                    opacity,
+                }),
+            }
         }
         AdjustmentKind::ShadowsHighlights => {
             let shadows = params
@@ -1349,9 +1368,6 @@ pub(crate) fn extract_gpu_adjustment_chain_op(
             })
         }
         AdjustmentKind::Hsl => {
-            if params.get("ranges").and_then(Value::as_object).is_some() {
-                return None;
-            }
             let hue = params.get("hue").and_then(Value::as_f64).unwrap_or(0.0) as f32;
             let saturation = params
                 .get("saturation")
@@ -1361,10 +1377,55 @@ pub(crate) fn extract_gpu_adjustment_chain_op(
                 .get("lightness")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0) as f32;
-            Some(SpatialFilterOp::Hsl {
-                hue_shift: hue.clamp(-360.0, 360.0) / 360.0,
-                saturation,
-                lightness,
+            let hue_shift = hue.clamp(-360.0, 360.0) / 360.0;
+            match params.get("ranges").and_then(Value::as_object) {
+                None => Some(SpatialFilterOp::Hsl {
+                    hue_shift,
+                    saturation,
+                    lightness,
+                    opacity,
+                }),
+                Some(ranges_obj) => {
+                    let mut clamped = [[0.0f32; 3]; 8];
+                    for (index, name) in HSL_RANGE_NAMES.iter().enumerate() {
+                        if let Some(range) = ranges_obj.get(*name).and_then(Value::as_object) {
+                            let rh = range.get("hue").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                            let rs = range
+                                .get("saturation")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0) as f32;
+                            let rl = range
+                                .get("lightness")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0) as f32;
+                            clamped[index] = [
+                                rh.clamp(-180.0, 180.0) * (1.0 / 360.0),
+                                rs.clamp(-100.0, 100.0) * 0.01,
+                                rl.clamp(-100.0, 100.0) * 0.01,
+                            ];
+                        }
+                    }
+                    Some(SpatialFilterOp::HslRanges {
+                        hue_shift,
+                        saturation,
+                        lightness,
+                        ranges: clamped,
+                        opacity,
+                    })
+                }
+            }
+        }
+        AdjustmentKind::SelectiveColor => {
+            let ranges = selective_ranges(params);
+            let mut active_mask = 0u32;
+            for (i, range) in ranges.iter().enumerate() {
+                if *range != [0.0; 4] {
+                    active_mask |= 1u32 << i;
+                }
+            }
+            Some(SpatialFilterOp::SelectiveColor {
+                ranges,
+                active_mask,
                 opacity,
             })
         }
@@ -1767,6 +1828,90 @@ mod relief_gpu_tests {
         assert!(
             max_diff < 5e-4,
             "9-stage GPU Curves(RGB/R/L/H/S)+HSL+B&W+ShadowsHighlights+GradientMap 链 vs CPU 偏差过大: {max_diff}"
+        );
+    }
+
+    #[test]
+    fn ranges_and_pixelate_gpu_matches_cpu() {
+        let gpu = match yanshi_gpu::spatial_blur::SpatialBlurGpu::new_with_options(true) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("无 GPU/软件 Vulkan 适配器，跳过 ranges/pixelate 对比测试: {e}");
+                return;
+            }
+        };
+        let (w, h) = (35u32, 27u32);
+        let mut cpu_buf = Buffer::new(0, 0, w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let px = cpu_buf.pixels_mut();
+                let a = if (x + y) % 13 == 0 {
+                    0.0
+                } else if (x * 5 + y) % 4 == 0 {
+                    1.0
+                } else {
+                    0.3 + 0.65 * (x as f32 / w as f32)
+                };
+                px[idx] = (0.06 + 0.86 * (x as f32 / w as f32)) * a;
+                px[idx + 1] = (0.09 + 0.81 * (y as f32 / h as f32)) * a;
+                px[idx + 2] = (0.12 + 0.76 * ((x + y) as f32 / (w + h) as f32)) * a;
+                px[idx + 3] = a;
+            }
+        }
+        let mut gpu_buf = cpu_buf.clone();
+        let canvas = (w as f64, h as f64);
+        let mut ops = Vec::new();
+
+        let p_hsl = serde_json::json!({
+            "hue": 12.0,
+            "saturation": 1.1,
+            "lightness": 0.02,
+            "ranges": {
+                "reds": {"hue": 18.0, "saturation": 25.0, "lightness": -5.0},
+                "greens": {"hue": -22.0, "saturation": -15.0, "lightness": 8.0},
+                "blues": {"hue": 10.0, "saturation": 30.0, "lightness": -10.0}
+            }
+        });
+        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "hsl", &p_hsl, 0.85, canvas).unwrap());
+        assert!(apply_adjustment(&mut cpu_buf, "hsl", &p_hsl, 0.85, canvas));
+
+        let p_sel = serde_json::json!({
+            "adjust": {
+                "reds": {"cyan": -0.25, "magenta": 0.15, "yellow": 0.2, "black": -0.1},
+                "yellows": {"cyan": 0.1, "yellow": -0.2},
+                "neutrals": {"cyan": 0.05, "black": 0.08},
+                "whites": {"black": -0.12}
+            }
+        });
+        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "selective_color", &p_sel, 0.8, canvas).unwrap());
+        assert!(apply_adjustment(&mut cpu_buf, "selective_color", &p_sel, 0.8, canvas));
+
+        let p_bw = serde_json::json!({
+            "weights": [0.25, 0.65, 0.10],
+            "tint": [1.04, 0.96, 0.88],
+            "amount": 0.6,
+            "ranges": {"reds": 1.4, "oranges": 1.2, "blues": 0.6, "magentas": 1.3}
+        });
+        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "black_and_white", &p_bw, 0.75, canvas).unwrap());
+        assert!(apply_adjustment(&mut cpu_buf, "black_and_white", &p_bw, 0.75, canvas));
+
+        let p_pix = serde_json::json!({"block_size": 6});
+        ops.push(extract_gpu_chain_op(&gpu_buf, "pixelate", &p_pix, 0.7, canvas).unwrap());
+        assert!(apply_filter(&mut cpu_buf, "pixelate", &p_pix, 0.7, canvas));
+
+        gpu.apply_filter_chain(gpu_buf.pixels_mut(), w, h, &ops)
+            .expect("GPU ranges/pixelate chain failed");
+
+        let max_diff = cpu_buf
+            .pixels()
+            .iter()
+            .zip(gpu_buf.pixels().iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_diff < 5e-4,
+            "4-stage GPU HslRanges+SelectiveColor+BwRanges+Pixelate 链 vs CPU 偏差过大: {max_diff}"
         );
     }
 }
