@@ -428,7 +428,67 @@ use filter_color::{
     SHADOWS_HIGHLIGHTS_MAGENTA_M0, SRGB_TO_PROPHOTO,
 };
 
-/// 动感模糊：沿给定角度按 `samples` 个采样点平均（预乘空间平均，边界按 clamp 复制）。
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+fn spatial_blur_gpu_cache() -> &'static std::sync::OnceLock<Option<yanshi_gpu::spatial_blur::SpatialBlurGpu>>
+{
+    static CACHE: std::sync::OnceLock<Option<yanshi_gpu::spatial_blur::SpatialBlurGpu>> =
+        std::sync::OnceLock::new();
+    &CACHE
+}
+
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+fn try_motion_blur_gpu(buffer: &mut Buffer, distance: f32, dx: f32, dy: f32, samples: u32) -> bool {
+    let pixel_count = (buffer.width() as usize).saturating_mul(buffer.height() as usize);
+    let gpu = spatial_blur_gpu_cache()
+        .get_or_init(|| yanshi_gpu::spatial_blur::SpatialBlurGpu::new().ok())
+        .as_ref();
+    let Some(gpu) = gpu else {
+        return false;
+    };
+    let min_px = if yanshi_gpu::spectral::allow_software_from_env() {
+        1
+    } else {
+        yanshi_gpu::spatial_blur::spatial_blur_min_pixels(gpu.device_class())
+    };
+    if pixel_count < min_px {
+        return false;
+    }
+    let (w, h) = (buffer.width(), buffer.height());
+    gpu.apply_motion_blur(buffer.pixels_mut(), w, h, distance, dx, dy, samples)
+        .is_ok()
+}
+
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+fn try_radial_blur_gpu(
+    buffer: &mut Buffer,
+    cx: f32,
+    cy: f32,
+    samples: u32,
+    step_t: f32,
+    inv_n: f32,
+) -> bool {
+    let pixel_count = (buffer.width() as usize).saturating_mul(buffer.height() as usize);
+    let gpu = spatial_blur_gpu_cache()
+        .get_or_init(|| yanshi_gpu::spatial_blur::SpatialBlurGpu::new().ok())
+        .as_ref();
+    let Some(gpu) = gpu else {
+        return false;
+    };
+    let min_px = if yanshi_gpu::spectral::allow_software_from_env() {
+        1
+    } else {
+        yanshi_gpu::spatial_blur::spatial_blur_min_pixels(gpu.device_class())
+    };
+    if pixel_count < min_px {
+        return false;
+    }
+    let (w, h) = (buffer.width(), buffer.height());
+    gpu.apply_radial_blur(buffer.pixels_mut(), w, h, cx, cy, samples, step_t, inv_n)
+        .is_ok()
+}
+
+/// 动感模糊：沿给定角度按 `samples` 个采样点平均（预乘空间平均，边界按 clamp 复制）；
+/// 启用 `gpu` feature 且存在硬件 GPU 且像素量达标时自动走 WebGPU Compute Shader，否则无缝回退 CPU SIMD 多线程管线。
 pub fn motion_blur(buffer: &mut Buffer, angle_degrees: f32, distance: f32, samples: u32) {
     let distance = distance.clamp(0.0, MAX_MOTION_DISTANCE);
     let samples = samples.clamp(2, 64);
@@ -437,6 +497,12 @@ pub fn motion_blur(buffer: &mut Buffer, angle_degrees: f32, distance: f32, sampl
         return;
     }
     if nonzero_row_span(buffer.pixels(), w * 4, h).is_none() {
+        return;
+    }
+    let radians = angle_degrees.to_radians();
+    let (dx, dy) = (libm::cosf(radians), libm::sinf(radians));
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+    if try_motion_blur_gpu(buffer, distance, dx, dy, samples) {
         return;
     }
     thread_local! {
@@ -457,8 +523,6 @@ pub fn motion_blur(buffer: &mut Buffer, angle_degrees: f32, distance: f32, sampl
     }
     let source_guard = MotionBlurScratchGuard(source_buf);
     let source: &[f32] = &source_guard.0;
-    let radians = angle_degrees.to_radians();
-    let (dx, dy) = (libm::cosf(radians), libm::sinf(radians));
     let offsets: Vec<(f32, f32, i64, usize, usize)> = (0..samples)
         .map(|i| {
             let t = (i as f32 / (samples - 1) as f32 - 0.5) * distance;
@@ -918,12 +982,22 @@ pub fn edge_detect(buffer: &mut Buffer, strength: f32) {
     });
 }
 
-/// 径向缩放模糊（FG-07）：沿画布中心射线方向均匀采样平均。
+/// 径向缩放模糊（FG-07）：沿画布中心射线方向均匀采样平均；
+/// 启用 `gpu` feature 且存在硬件 GPU 且像素量达标时自动走 WebGPU Compute Shader，否则无缝回退 CPU SIMD 多线程管线。
 pub fn radial_blur(buffer: &mut Buffer, strength: f32, samples: u32, canvas: (f64, f64)) {
     let strength = strength.clamp(0.0, 1.0);
     let samples = samples.clamp(2, 32) as usize;
     let (w, h) = (buffer.width() as usize, buffer.height() as usize);
     if w == 0 || h == 0 || strength <= 0.0 {
+        return;
+    }
+    let origin = buffer.bbox();
+    let cx = (canvas.0 * 0.5 - origin.x) as f32;
+    let cy = (canvas.1 * 0.5 - origin.y) as f32;
+    let inv_n = 1.0 / samples as f32;
+    let step_t = inv_n * strength;
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+    if try_radial_blur_gpu(buffer, cx, cy, samples as u32, step_t, inv_n) {
         return;
     }
     thread_local! {
@@ -944,11 +1018,6 @@ pub fn radial_blur(buffer: &mut Buffer, strength: f32, samples: u32, canvas: (f6
     }
     let src_guard = RadialBlurScratchGuard(src_buf);
     let src: &[f32] = &src_guard.0;
-    let origin = buffer.bbox();
-    let cx = (canvas.0 * 0.5 - origin.x) as f32;
-    let cy = (canvas.1 * 0.5 - origin.y) as f32;
-    let inv_n = 1.0 / samples as f32;
-    let step_t = inv_n * strength;
     let row_len = w * 4;
     parallel_row_bands(buffer.pixels_mut(), w, h, |y0, band| {
         for (ry, row) in band.chunks_exact_mut(row_len).enumerate() {
@@ -1589,3 +1658,112 @@ pub fn display_byte_to_linear(byte: u8) -> f32 {
 #[cfg(test)]
 #[path = "filter_tests.rs"]
 mod filter_tests;
+
+#[cfg(all(test, feature = "gpu", not(target_arch = "wasm32")))]
+mod spatial_blur_gpu_tests {
+    use super::*;
+
+    fn make_pattern_buffer(w: u32, h: u32) -> Buffer {
+        let mut buf = Buffer::new(0, 0, w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let a = if (x + y) % 7 == 0 { 0.5 } else { 1.0 };
+                let r = ((x * 13 + y * 5) % 256) as f32 / 255.0 * a;
+                let g = ((x * 7 + y * 19) % 256) as f32 / 255.0 * a;
+                let b = ((x * 23 + y * 11) % 256) as f32 / 255.0 * a;
+                buf.pixels_mut()[idx] = r;
+                buf.pixels_mut()[idx + 1] = g;
+                buf.pixels_mut()[idx + 2] = b;
+                buf.pixels_mut()[idx + 3] = a;
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn motion_blur_gpu_matches_cpu_simd_path() {
+        let gpu = match yanshi_gpu::spatial_blur::SpatialBlurGpu::new_with_options(true) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("无 GPU/软件 Vulkan 适配器，跳过 motion_blur GPU 一致性测试: {e}");
+                return;
+            }
+        };
+        let (w, h) = (64u32, 48u32);
+        let mut buf_cpu = make_pattern_buffer(w, h);
+        let mut buf_gpu = buf_cpu.clone();
+
+        let angle = 37.0f32;
+        let distance = 11.5f32;
+        let samples = 17u32;
+        motion_blur(&mut buf_cpu, angle, distance, samples);
+
+        let rad = angle.to_radians();
+        gpu.apply_motion_blur(
+            buf_gpu.pixels_mut(),
+            w,
+            h,
+            distance,
+            libm::cosf(rad),
+            libm::sinf(rad),
+            samples,
+        )
+        .expect("GPU motion_blur failed");
+
+        let max_err = buf_cpu
+            .pixels()
+            .iter()
+            .zip(buf_gpu.pixels().iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_err < 1e-5,
+            "motion_blur GPU vs CPU SIMD mismatch: max_err={max_err}"
+        );
+    }
+
+    #[test]
+    fn radial_blur_gpu_matches_cpu_simd_path() {
+        let gpu = match yanshi_gpu::spatial_blur::SpatialBlurGpu::new_with_options(true) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("无 GPU/软件 Vulkan 适配器，跳过 radial_blur GPU 一致性测试: {e}");
+                return;
+            }
+        };
+        let (w, h) = (64u32, 48u32);
+        let mut buf_cpu = make_pattern_buffer(w, h);
+        let mut buf_gpu = buf_cpu.clone();
+
+        let strength = 0.45f32;
+        let samples = 14u32;
+        let canvas = (w as f64, h as f64);
+        radial_blur(&mut buf_cpu, strength, samples, canvas);
+
+        let inv_n = 1.0 / samples as f32;
+        let step_t = inv_n * strength;
+        gpu.apply_radial_blur(
+            buf_gpu.pixels_mut(),
+            w,
+            h,
+            w as f32 * 0.5,
+            h as f32 * 0.5,
+            samples,
+            step_t,
+            inv_n,
+        )
+        .expect("GPU radial_blur failed");
+
+        let max_err = buf_cpu
+            .pixels()
+            .iter()
+            .zip(buf_gpu.pixels().iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_err < 1e-5,
+            "radial_blur GPU vs CPU SIMD mismatch: max_err={max_err}"
+        );
+    }
+}

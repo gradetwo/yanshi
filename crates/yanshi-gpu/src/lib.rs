@@ -5,6 +5,7 @@
 use std::time::Instant;
 
 pub mod color_lut;
+pub mod spatial_blur;
 pub mod spectral;
 
 /// **★ 分块 ＋ 批量**的 GPU 量化 ✗ ★**（**∴ 只**这一条对外接口 ✓）。
