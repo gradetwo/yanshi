@@ -982,6 +982,156 @@ impl SpectralGpuEngine {
         res
     }
 
+
+    /// 2b. 创建显存驻留 PME 流体演进会话（一次上传，跨多批次连续推进，按需回读）。
+    pub fn begin_pme_session(
+        &self,
+        base_uniforms: FluidStepUniformsGpu,
+        metas: &[TileMetaGpu],
+        slot_specs: &[SlotSpecGpu],
+        substrates: &[u32],
+        fluid_in: &[FluidPingGpu],
+        state_io: &[PixelStateIoGpu],
+    ) -> Result<PmeResidentSession<'_>, String> {
+        let tile_count = metas.len();
+        if tile_count == 0 {
+            return Err("pme_empty_tiles".to_owned());
+        }
+        let total_px = tile_count * 4096;
+        if fluid_in.len() != total_px
+            || state_io.len() != total_px
+            || slot_specs.len() != tile_count * 4
+        {
+            return Err("pme_input_length_mismatch".to_owned());
+        }
+
+        let rw_usage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_SRC
+            | wgpu::BufferUsages::COPY_DST;
+
+        let mut u = base_uniforms;
+        u.active_tile_count = tile_count as u32;
+        u.color_pass_id = 0;
+        let u_buf = self.create_buffer_with_bytes(
+            "pme-session-u",
+            &u.to_le_bytes(),
+            wgpu::BufferUsages::UNIFORM,
+        );
+        let meta_buf = self.upload_buffer_with(
+            "pme-session-metas",
+            wgpu::BufferUsages::STORAGE,
+            tile_count * 32,
+            |buf| {
+                for m in metas {
+                    m.push_le_bytes(buf);
+                }
+            },
+        );
+        let spec_buf = self.upload_buffer_with(
+            "pme-session-specs",
+            wgpu::BufferUsages::STORAGE,
+            slot_specs.len() * 32,
+            |buf| {
+                for s in slot_specs {
+                    s.push_le_bytes(buf);
+                }
+            },
+        );
+        let sub_buf = self.upload_buffer_with(
+            "pme-session-subs",
+            wgpu::BufferUsages::STORAGE,
+            substrates.len().max(1) * 4,
+            |buf| {
+                if substrates.is_empty() {
+                    buf.resize(16, 0);
+                } else {
+                    for &v in substrates {
+                        buf.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+            },
+        );
+        let fluid_byte_len = total_px * 32;
+        let fluid_a = self.upload_buffer_with(
+            "pme-session-fluid-a",
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            fluid_byte_len,
+            |buf| {
+                for p in fluid_in {
+                    p.push_le_bytes(buf);
+                }
+            },
+        );
+        let fluid_b = self.acquire_buffer("pme-session-fluid-b", fluid_byte_len as u64, rw_usage);
+        let state_buf = self.upload_buffer_with(
+            "pme-session-state",
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            total_px * 32,
+            |buf| {
+                for s in state_io {
+                    s.push_le_bytes(buf);
+                }
+            },
+        );
+
+        let bg_layout = self.pme_pipeline.get_bind_group_layout(0);
+        let make_bg = |in_buf: &wgpu::Buffer, out_buf: &wgpu::Buffer| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("pme-session-bg"),
+                layout: &bg_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: u_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: meta_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: spec_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: sub_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: in_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: out_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: state_buf.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        let bg_a_to_b = make_bg(&fluid_a, &fluid_b);
+        let bg_b_to_a = make_bg(&fluid_b, &fluid_a);
+
+        Ok(PmeResidentSession {
+            engine: self,
+            tile_count,
+            total_px,
+            u_buf: Some(u_buf),
+            meta_buf: Some(meta_buf),
+            spec_buf: Some(spec_buf),
+            sub_buf: Some(sub_buf),
+            fluid_a: Some(fluid_a),
+            fluid_b: Some(fluid_b),
+            state_buf: Some(state_buf),
+            bg_a_to_b,
+            bg_b_to_a,
+            read_from_a: true,
+            total_steps: 0,
+        })
+    }
+
     /// 3. 8 波段 Kubelka-Munk + Saunderson 渲染或透明增量 RGBA8 导出。
     pub fn render_km8(
         &self,
@@ -1359,6 +1509,164 @@ impl SpectralGpuEngine {
     }
 }
 
+
+/// 显存驻留 PME 双相流体演进会话（跨多批次演进免去重复上传/回读）。
+///
+/// 适用场景：连续交互式渗流推演、动态调节蒸发/时间步参数的分阶段模拟。
+/// 会话销毁时自动将全部显存缓冲归还至 [`SpectralGpuEngine`] 缓冲池。
+pub struct PmeResidentSession<'a> {
+    engine: &'a SpectralGpuEngine,
+    tile_count: usize,
+    total_px: usize,
+    u_buf: Option<wgpu::Buffer>,
+    meta_buf: Option<wgpu::Buffer>,
+    spec_buf: Option<wgpu::Buffer>,
+    sub_buf: Option<wgpu::Buffer>,
+    fluid_a: Option<wgpu::Buffer>,
+    fluid_b: Option<wgpu::Buffer>,
+    state_buf: Option<wgpu::Buffer>,
+    bg_a_to_b: wgpu::BindGroup,
+    bg_b_to_a: wgpu::BindGroup,
+    read_from_a: bool,
+    total_steps: usize,
+}
+
+impl<'a> PmeResidentSession<'a> {
+    /// 当前会话托管的活跃湿瓦片数。
+    #[must_use]
+    pub fn tile_count(&self) -> usize {
+        self.tile_count
+    }
+
+    /// 累计已在显存中推进的 PME 流体步数。
+    #[must_use]
+    pub fn total_steps(&self) -> usize {
+        self.total_steps
+    }
+
+    /// 在显存中继续推进 `steps` 步 PME 双相流体演进（零 CPU 回读）。
+    ///
+    /// 可选传入 `uniforms_override` 以在批次间动态更新物理参数（如时间步 `dt_s` 或蒸发开关）。
+    pub fn step(
+        &mut self,
+        steps: usize,
+        uniforms_override: Option<FluidStepUniformsGpu>,
+    ) -> Result<(), String> {
+        if steps == 0 {
+            return Ok(());
+        }
+        if let Some(mut u) = uniforms_override {
+            u.active_tile_count = self.tile_count as u32;
+            u.color_pass_id = 0;
+            if let Some(ref u_buf) = self.u_buf {
+                self.engine
+                    .queue
+                    .write_buffer(u_buf, 0, &u.to_le_bytes());
+            }
+        }
+        let mut enc = self
+            .engine
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("pme-session-step-enc"),
+            });
+        for _ in 0..steps {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("pme-session-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.engine.pme_pipeline);
+            if self.read_from_a {
+                pass.set_bind_group(0, &self.bg_a_to_b, &[]);
+            } else {
+                pass.set_bind_group(0, &self.bg_b_to_a, &[]);
+            }
+            pass.dispatch_workgroups(8, 8, self.tile_count as u32);
+            self.read_from_a = !self.read_from_a;
+        }
+        self.engine.queue.submit(Some(enc.finish()));
+        self.total_steps += steps;
+        Ok(())
+    }
+
+    /// 将当前显存中的最新流体场与固着颜料状态合并回读到 CPU（会话仍可继续推进）。
+    pub fn readback(&self) -> Result<(Vec<FluidPingGpu>, Vec<PixelStateIoGpu>), String> {
+        let final_fluid_buf = if self.read_from_a {
+            self.fluid_a.as_ref()
+        } else {
+            self.fluid_b.as_ref()
+        }
+        .ok_or_else(|| "pme_session_buffer_missing".to_owned())?;
+        let state_buf = self
+            .state_buf
+            .as_ref()
+            .ok_or_else(|| "pme_session_state_missing".to_owned())?;
+
+        let half_bytes = self.total_px * 32;
+        let total_bytes = half_bytes * 2;
+        let copy_len = total_bytes as u64;
+        let staging = self.engine.acquire_staging(copy_len);
+        let mut enc = self
+            .engine
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("pme-session-readback-enc"),
+            });
+        enc.copy_buffer_to_buffer(final_fluid_buf, 0, &staging, 0, half_bytes as u64);
+        enc.copy_buffer_to_buffer(state_buf, 0, &staging, half_bytes as u64, half_bytes as u64);
+
+        self.engine
+            .submit_and_readback_with(enc, staging, total_bytes, copy_len, |raw| {
+                let (fluid_raw, state_raw) = raw.split_at(half_bytes);
+                let mut fluid_out = Vec::with_capacity(self.total_px);
+                for c in fluid_raw.chunks_exact(32) {
+                    fluid_out.push(FluidPingGpu::from_le_chunk(c));
+                }
+                let mut state_out = Vec::with_capacity(self.total_px);
+                for c in state_raw.chunks_exact(32) {
+                    state_out.push(PixelStateIoGpu::from_le_chunk(c));
+                }
+                (fluid_out, state_out)
+            })
+    }
+
+    /// 回读最终流体与固着状态并结束会话，立即归还全部显存缓冲。
+    pub fn finish(self) -> Result<(Vec<FluidPingGpu>, Vec<PixelStateIoGpu>), String> {
+        self.readback()
+    }
+}
+
+impl Drop for PmeResidentSession<'_> {
+    fn drop(&mut self) {
+        let u_usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+        let s_usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        let rw_usage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_SRC
+            | wgpu::BufferUsages::COPY_DST;
+        if let Some(b) = self.u_buf.take() {
+            self.engine.release_buffer(b, u_usage);
+        }
+        if let Some(b) = self.meta_buf.take() {
+            self.engine.release_buffer(b, s_usage);
+        }
+        if let Some(b) = self.spec_buf.take() {
+            self.engine.release_buffer(b, s_usage);
+        }
+        if let Some(b) = self.sub_buf.take() {
+            self.engine.release_buffer(b, s_usage);
+        }
+        if let Some(b) = self.fluid_a.take() {
+            self.engine.release_buffer(b, rw_usage);
+        }
+        if let Some(b) = self.fluid_b.take() {
+            self.engine.release_buffer(b, rw_usage);
+        }
+        if let Some(b) = self.state_buf.take() {
+            self.engine.release_buffer(b, rw_usage);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1516,5 +1824,114 @@ mod tests {
         assert_eq!(out_lo.len(), 4096);
         assert_eq!(out_hi.len(), 4096);
         assert!(out_lo[0][0] < 0.30, "固化重墨反射率应明显下降");
+    }
+
+    #[test]
+    fn pme_resident_session_matches_oneshot_bit_identically() {
+        let engine = match SpectralGpuEngine::new_with_options(true) {
+            Ok(e) => e,
+            Err(_) => return,
+        };
+        let sub_out = engine
+            .bake_substrate_tiles(
+                SubstrateBakeParamsGpu {
+                    dx_mm: 0.25,
+                    screen_pitch_mm: 0.35,
+                    anisotropy_ratio: 1.4,
+                    is_silk_weave: 1,
+                    tile_count: 1,
+                    fiber_count: 0,
+                },
+                &[TileOriginGpu {
+                    tx: 0,
+                    ty: 0,
+                    fiber_start: 0,
+                    fiber_len: 0,
+                }],
+                &[],
+            )
+            .expect("bake_substrate_tiles 失败");
+
+        let mut fluid_in = vec![FluidPingGpu::default(); 4096];
+        fluid_in[32 * 64 + 32].water = [0.25, 0.0, 0.0, 0.6];
+        fluid_in[32 * 64 + 32].cmob = [0.8, 0.0, 0.0, 0.0];
+        let state_in = vec![PixelStateIoGpu::default(); 4096];
+        let mut specs = [SlotSpecGpu::default(); 4];
+        specs[0] = SlotSpecGpu {
+            active: 1,
+            mobility_surf: 0.9,
+            mobility_pore: 0.4,
+            settling_rate_s: 0.8,
+            valley_affinity: 0.3,
+            staining_affinity: 0.5,
+            tau_crit_pa: 0.4,
+        };
+        let metas = [TileMetaGpu {
+            color: 0,
+            n_w: NONE_TILE,
+            n_e: NONE_TILE,
+            n_n: NONE_TILE,
+            n_s: NONE_TILE,
+            sub_idx: 0,
+            sleeping: 0,
+        }];
+        let u = FluidStepUniformsGpu {
+            dt_s: 0.02,
+            dx_mm: 0.25,
+            inv_dx: 4.0,
+            inv_dx2: 16.0,
+            g_eff: 120.0,
+            nu_drag_0: 0.08,
+            h_cap_max_mm: 0.16,
+            d0_cap_mm2_s: 2.2,
+            pme_exponent_m: 2.4,
+            evap_base_mm_s: 0.002,
+            evap_rim_boost: 0.006,
+            hyst_kappa: 1.2,
+            active_tile_count: 1,
+            color_pass_id: 0,
+            sim_mode_flags: 0,
+            k_vert_mm_s: 1.8,
+        };
+
+        let (ref_fluid, ref_state) = engine
+            .step_pme_fluid(u, 12, &metas, &specs, &sub_out, &fluid_in, &state_in)
+            .expect("oneshot step_pme_fluid");
+
+        let mut sess = engine
+            .begin_pme_session(u, &metas, &specs, &sub_out, &fluid_in, &state_in)
+            .expect("begin_pme_session");
+        assert_eq!(sess.tile_count(), 1);
+        sess.step(5, None).expect("session step 5");
+        sess.step(7, None).expect("session step 7");
+        assert_eq!(sess.total_steps(), 12);
+        let (sess_fluid, sess_state) = sess.finish().expect("session finish");
+
+        assert_eq!(ref_fluid.len(), sess_fluid.len());
+        assert_eq!(ref_state.len(), sess_state.len());
+        for i in 0..ref_fluid.len() {
+            for k in 0..4 {
+                assert_eq!(
+                    ref_fluid[i].water[k].to_bits(),
+                    sess_fluid[i].water[k].to_bits(),
+                    "water mismatch at px={i} ch={k}"
+                );
+                assert_eq!(
+                    ref_fluid[i].cmob[k].to_bits(),
+                    sess_fluid[i].cmob[k].to_bits(),
+                    "cmob mismatch at px={i} ch={k}"
+                );
+                assert_eq!(
+                    ref_state[i].cpin[k].to_bits(),
+                    sess_state[i].cpin[k].to_bits(),
+                    "cpin mismatch at px={i} ch={k}"
+                );
+                assert_eq!(
+                    ref_state[i].aux[k].to_bits(),
+                    sess_state[i].aux[k].to_bits(),
+                    "aux mismatch at px={i} ch={k}"
+                );
+            }
+        }
     }
 }

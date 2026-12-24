@@ -728,7 +728,7 @@ impl SpectralInkWorld {
                     nbs.iter()
                         .all(|&(in_b, nc)| !in_b || self.fluids.contains_key(&nc))
                 });
-                let max_batch = if all_active_neighbors_present { 32 } else { 8 };
+                let max_batch = if all_active_neighbors_present { 128 } else { 8 };
                 let chunk = remaining.min(max_batch);
                 if let Some(backend) = gpu_backend::try_step_pme_fluid_gpu(
                     self.backend_preference,

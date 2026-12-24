@@ -115,6 +115,18 @@ fn main() {
                 t1.elapsed().as_secs_f64() * 1e3
             );
 
+            let t1b = Instant::now();
+            let mut sess = eng
+                .begin_pme_session(u, &metas, &specs, &subs, &fluid_in, &state_io)
+                .expect("begin_pme_session");
+            sess.step(6, None).expect("session step 1");
+            sess.step(6, None).expect("session step 2");
+            let _ = sess.finish().expect("session finish");
+            println!(
+                "  2b. pme_resident_session ({tile_count} tiles × 2×6 steps, 1 upload + 1 readback): {:.2} ms",
+                t1b.elapsed().as_secs_f64() * 1e3
+            );
+
             let (rw, rh) = (512u32, 512u32);
             let r_px = (rw * rh) as usize;
             let opt = KmSlotOpticsGpu {
