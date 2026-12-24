@@ -1017,8 +1017,10 @@ impl InkPhysicsWorld {
             0.0
         } else if req.fallback_water < 0.32 || req.splay_boost > 0.35 {
             1.0
-        } else if req_bite > 0.05 {
-            req_bite.clamp(0.0, 1.2)
+        } else if req.fallback_water < 0.48 && req_bite > 0.05 {
+            // 仅干/半干笔触发纤维咬纸跳墨；高含水湿画（water >= 0.48）由连续液膜桥接微谷，不留白孔
+            let dry_t = ((0.48 - req.fallback_water) / 0.16).clamp(0.0, 1.0);
+            (req_bite * dry_t).clamp(0.0, 1.2)
         } else {
             0.0
         };
@@ -1040,7 +1042,7 @@ impl InkPhysicsWorld {
             (1.30 + total_arc_mm / 100.0).clamp(1.30, 3.80)
         };
         let pigment_spec = spectral_engine::TileSlotSpec::from_pigment_name(req.pigment_type);
-        let mut temp_res = spectral_engine::GridReservoirState::from_legacy_gradients_calibrated(
+        let mut temp_res = spectral_engine::GridReservoirState::from_legacy_gradients_calibrated_ex(
             belly_mm,
             stroke_cap_mul,
             req.fallback_water,
@@ -1050,7 +1052,9 @@ impl InkPhysicsWorld {
             req.fallback_tip_ink,
             req.fallback_belly_ink,
             req.side_ink_gradient,
+            req.side_ink_min_ratio,
             req.longitudinal_ink_gradient,
+            req.water_dilutes_ink,
         );
 
         let use_persistent = req.use_reservoir && self.spectral_reservoirs.contains_key(req.brush_slot);
@@ -1105,6 +1109,7 @@ impl InkPhysicsWorld {
             };
 
             let res_ref = persistent_res.as_mut().unwrap_or(&mut temp_res);
+            res_ref.water_dilutes_ink = req.water_dilutes_ink.clamp(0.0, 1.0);
             let widths_opt = if any_explicit_width && req.preserve_stroke_width {
                 Some(target_widths_mm.as_slice())
             } else {

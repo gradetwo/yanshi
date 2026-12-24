@@ -21,6 +21,8 @@ pub struct GridReservoirState {
     pub pigment_mass: [[[f32; NODES_PER_TUFT]; NUM_TUFTS]; MAX_BRUSH_PIGMENTS],
     /// 向笔尖递增的毛细吸力基势。
     pub suction_potential_base: [f32; NODES_PER_TUFT],
+    /// 湿水稀释与纸→笔反向沾染强度（`0.0` 禁止反向吸墨/剪切刮白，`0..=1` 柔和拖色/水破墨）。
+    pub water_dilutes_ink: f32,
 }
 
 #[inline(always)]
@@ -84,6 +86,7 @@ impl GridReservoirState {
             max_capacity_mm3: max_cap,
             pigment_mass: [[[0.0; NODES_PER_TUFT]; NUM_TUFTS]; MAX_BRUSH_PIGMENTS],
             suction_potential_base: suction,
+            water_dilutes_ink: 0.72,
         }
     }
 
@@ -219,7 +222,40 @@ impl GridReservoirState {
         side_grad: f32,
         long_grad: f32,
     ) -> Self {
+        Self::from_legacy_gradients_calibrated_ex(
+            belly_radius_mm,
+            water_capacity_mul,
+            water_load,
+            pigment,
+            tip_rgb,
+            belly_rgb,
+            tip_ink,
+            belly_ink,
+            side_grad,
+            0.28,
+            long_grad,
+            0.72,
+        )
+    }
+
+    /// 完整版蓄墨池标定：同时接入 `side_ink_min_ratio`（防止侧锋淡侧过低留下白缝）与 `water_dilutes_ink`。
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_legacy_gradients_calibrated_ex(
+        belly_radius_mm: f32,
+        water_capacity_mul: f32,
+        water_load: f32,
+        pigment: TileSlotSpec,
+        tip_rgb: [u8; 3],
+        belly_rgb: [u8; 3],
+        tip_ink: f32,
+        belly_ink: f32,
+        side_grad: f32,
+        side_min_ratio: f32,
+        long_grad: f32,
+        water_dilutes_ink: f32,
+    ) -> Self {
         let mut r = Self::new(belly_radius_mm, water_capacity_mul);
+        r.water_dilutes_ink = water_dilutes_ink.clamp(0.0, 1.0);
         let slot = r.ensure_brush_pigment(pigment);
         let sat = water_load.clamp(0.08, 1.0);
 
@@ -249,7 +285,7 @@ impl GridReservoirState {
                 let tau = -libm::logf(t_target);
                 let deep_excess = ((darkness - 0.50).max(0.0)) / 0.50;
                 let deep_boost = 1.0 + 7.5 * libm::powf(deep_excess, 2.1);
-                (tau * deep_boost / (2.0 * k_avg * 0.18)).clamp(0.03, 20.0)
+                (tau * deep_boost / (2.0 * k_avg * 0.21)).clamp(0.03, 20.0)
             } else {
                 // 彩色颜料按不透明度非线性反算（避免藤黄/石青高明度色被误稀释）
                 let t_target = (1.0 - 0.88 * op).clamp(0.05, 0.96);
@@ -262,13 +298,14 @@ impl GridReservoirState {
         let conc_belly = target_conc(belly_ink, belly_luma_lin);
 
         let sg = side_grad.clamp(0.0, 1.0);
+        let side_floor = side_min_ratio.clamp(0.08, 0.85);
         for k in 0..NUM_TUFTS {
             let side_mul = if k == 0 {
-                1.0 - 0.35 * sg
+                (1.0 - 0.35 * sg).max(side_floor)
             } else {
                 let ang = ((k - 1) as f32) * (core::f32::consts::TAU / 8.0);
                 let s = 0.5 * (1.0 + libm::cosf(ang));
-                (1.0 + 0.18 * sg * s - sg * (1.0 - s) * 0.84).max(0.10)
+                (1.0 + 0.18 * sg * s - sg * (1.0 - s) * 0.84).max(side_floor)
             };
             for j in 0..NODES_PER_TUFT {
                 let u = (j as f32) / ((NODES_PER_TUFT - 1) as f32);
@@ -427,18 +464,26 @@ impl GridReservoirState {
         let psi_paper =
             36.0 * paper_h_surf_mm - 1.95 * pow_one_minus_1p3(paper_theta_cap);
 
+        let dil = self.water_dilutes_ink.clamp(0.0, 1.0);
         let paper_w_vol = paper_h_surf_mm * contact_area_mm2;
         let g_bp = 0.58;
         let raw_jw = g_bp * contact_area_mm2 * (psi_brush - psi_paper) * dt_s;
         let max_drain = 0.16 * w_b;
-        let jw = raw_jw
-            .clamp(-0.35 * paper_w_vol, max_drain)
+        // 接触角滞后与纸纤维毛细锁水：正常行笔单向释水为主，禁止后落细笔像干海绵抽空底层湿墨；
+        // water_dilutes_ink == 0 时完全禁止纸→笔反向回吸。
+        let (eff_raw_jw, max_rev_w) = if dil <= 0.01 {
+            (raw_jw.max(0.0), 0.0)
+        } else {
+            let adj = if raw_jw < 0.0 { raw_jw * (0.10 * dil) } else { raw_jw };
+            (adj, 0.03 * dil * paper_w_vol)
+        };
+        let jw = eff_raw_jw
+            .clamp(-max_rev_w, max_drain)
             .clamp(-(cap_b - w_b).max(0.0), max_drain);
 
         self.water_mm3[tuft_k][node_j] = (w_b - jw).max(0.0);
 
         let mut delta_paper_c = [0.0f32; MAX_BRUSH_PIGMENTS];
-        let k_pickup = 0.018;
         let wet_pick = paper_h_surf_mm / (paper_h_surf_mm + 0.012);
 
         for p in 0..MAX_BRUSH_PIGMENTS {
@@ -455,15 +500,26 @@ impl GridReservoirState {
             } else {
                 jw * conc_p
             };
-            // 剪切搅动沾染项：正表示纸→笔回吸，故从 delta_paper_c 中减去
-            let shear_pickup = k_pickup
-                * slip_speed_mm_s
-                * contact_area_mm2
-                * wet_pick
-                * (conc_p - conc_b)
-                * dt_s;
-            let raw_dc = adv_c - shear_pickup;
-            let dc = raw_dc.clamp(-0.45 * mp, 0.45 * mb);
+            // 仅在允许湿稀释且纸面浓度显著高于笔尖时允许微量剪切拖色，绝不沿笔道刮出白裂纹
+            let dc = if dil <= 0.01 {
+                adv_c.clamp(0.0, 0.45 * mb)
+            } else {
+                let is_clear_water = conc_b <= 1e-4;
+                let k_pickup = if is_clear_water { 0.004 * dil } else { 0.002 * dil };
+                let conc_diff = if is_clear_water {
+                    conc_p
+                } else {
+                    (conc_p - 1.5 * conc_b).max(0.0)
+                };
+                let shear_pickup =
+                    k_pickup * slip_speed_mm_s * contact_area_mm2 * wet_pick * conc_diff * dt_s;
+                let max_rev_c = if is_clear_water {
+                    0.035 * dil * mp
+                } else {
+                    0.012 * dil * mp
+                };
+                (adv_c - shear_pickup).clamp(-max_rev_c, 0.45 * mb)
+            };
             self.pigment_mass[p][tuft_k][node_j] = (mb - dc).max(0.0);
             delta_paper_c[p] = dc;
         }
@@ -500,6 +556,7 @@ impl GridReservoirState {
         let psi_brush = -self.suction_potential_base[node_j] * p14 + 0.65 * normal_force.max(0.0);
         let psi_paper = 36.0 * paper_h_surf_mm - 1.95 * p13;
 
+        let dil = self.water_dilutes_ink.clamp(0.0, 1.0);
         let g_bp = 0.58;
         let k_eq = 36.0 * g_bp * cov_sum * dt_s;
         let raw_jw = (px_area_mm2 * (1.0 / 36.0))
@@ -507,18 +564,23 @@ impl GridReservoirState {
             * (1.0 - exp_neg_fast_lut(exp_lut, k_eq));
         let paper_w_vol = paper_h_surf_mm * px_area_mm2 * cov_sum.min(1.0);
         let max_drain = (1.0 - exp_neg_fast_lut(exp_lut, 0.16 * cov_sum.max(1.0))) * w_b;
-        let jw = raw_jw
-            .clamp(-0.35 * paper_w_vol, max_drain)
+        let (eff_raw_jw, max_rev_w) = if dil <= 0.01 {
+            (raw_jw.max(0.0), 0.0)
+        } else {
+            let adj = if raw_jw < 0.0 { raw_jw * (0.10 * dil) } else { raw_jw };
+            (adj, 0.03 * dil * paper_w_vol)
+        };
+        let jw = eff_raw_jw
+            .clamp(-max_rev_w, max_drain)
             .clamp(-(cap_b - w_b).max(0.0), max_drain);
 
         self.water_mm3[tuft_k][node_j] = (w_b - jw).max(0.0);
 
         let mut delta_paper_c = [0.0f32; MAX_BRUSH_PIGMENTS];
-        let k_pickup = 0.018;
         let wet_pick = paper_h_surf_mm / (paper_h_surf_mm + 0.012);
         let inv_wb = 1.0 / (w_b + 1e-6);
         let inv_pw = 1.0 / (paper_w_vol + 1e-6);
-        let shear_coef = k_pickup * slip_speed_mm_s * px_area_mm2 * cov_sum.min(2.5) * wet_pick * dt_s;
+        let shear_base = slip_speed_mm_s * px_area_mm2 * cov_sum.min(2.5) * wet_pick * dt_s;
 
         for &p in active_bps {
             let mb = self.pigment_mass[p][tuft_k][node_j];
@@ -526,9 +588,24 @@ impl GridReservoirState {
             let conc_b = mb * inv_wb;
             let conc_p = mp * inv_pw;
             let adv_c = if jw >= 0.0 { jw * conc_b } else { jw * conc_p };
-            let shear_pickup = shear_coef * (conc_p - conc_b);
-            let raw_dc = adv_c - shear_pickup;
-            let dc = raw_dc.clamp(-0.45 * mp, 0.45 * mb);
+            let dc = if dil <= 0.01 {
+                adv_c.clamp(0.0, 0.45 * mb)
+            } else {
+                let is_clear_water = conc_b <= 1e-4;
+                let k_pickup = if is_clear_water { 0.004 * dil } else { 0.002 * dil };
+                let conc_diff = if is_clear_water {
+                    conc_p
+                } else {
+                    (conc_p - 1.5 * conc_b).max(0.0)
+                };
+                let shear_pickup = k_pickup * shear_base * conc_diff;
+                let max_rev_c = if is_clear_water {
+                    0.035 * dil * mp
+                } else {
+                    0.012 * dil * mp
+                };
+                (adv_c - shear_pickup).clamp(-max_rev_c, 0.45 * mb)
+            };
             self.pigment_mass[p][tuft_k][node_j] = (mb - dc).max(0.0);
             delta_paper_c[p] = dc;
         }

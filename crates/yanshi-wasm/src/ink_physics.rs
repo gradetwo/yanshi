@@ -1387,6 +1387,34 @@ impl WasmInkWorld {
             .get("paper_bite")
             .and_then(Value::as_f64)
             .map(|b| (b as f32).clamp(0.0, 1.5));
+        let water_dilutes_ink = {
+            let raw = v
+                .get("wet_ink")
+                .and_then(Value::as_object)
+                .and_then(|o| o.get("water_dilutes_ink").or_else(|| o.get("water_dilutes")))
+                .or_else(|| v.get("water_dilutes_ink"))
+                .or_else(|| v.get("water_dilutes"));
+            match raw {
+                Some(Value::Bool(b)) => if *b { 0.72 } else { 0.0 },
+                Some(Value::Number(n)) => (n.as_f64().unwrap_or(0.72) as f32).clamp(0.0, 1.0),
+                _ => 0.72,
+            }
+        };
+        let side_ink_gradient = v
+            .get("side_ink_gradient")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0) as f32;
+        let side_ink_min_ratio = v
+            .get("side_ink_min_ratio")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.28)
+            .clamp(0.05, 0.85) as f32;
+        let longitudinal_ink_gradient = v
+            .get("longitudinal_ink_gradient")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(-1.0, 1.0) as f32;
         let parse_rgb = |key: &str, default: [u8; 3]| -> [u8; 3] {
             v.get(key)
                 .and_then(Value::as_array)
@@ -1454,6 +1482,10 @@ impl WasmInkWorld {
             splay_boost,
             preserve_stroke_width,
             paper_bite,
+            water_dilutes_ink,
+            side_ink_gradient,
+            side_ink_min_ratio,
+            longitudinal_ink_gradient,
             ..InkStrokeRequest::default()
         };
         let (outcome, rgba) = self.world.apply_stroke_spectral(&req);

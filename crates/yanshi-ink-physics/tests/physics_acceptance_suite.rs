@@ -1342,3 +1342,113 @@ fn acceptance_14_tile_seam_pressure_taper_and_speckle_free() {
         "sized Xuan solid calligraphy stem must have zero interior white pinholes, got {pinholes}"
     );
 }
+
+/// 验收 15：湿浓墨块面内无指纹/木纹状白网纹 + 后落较干中墨细笔叠穿湿浓墨无白色锯齿裂纹（water_dilutes=0 与 0.72 双场景）。
+#[test]
+fn acceptance_15_wet_overlay_no_white_vein_or_fingerprint() {
+    use yanshi_ink_physics::bristle3d::{EntryStyle, ExitStyle, StrokeSamplePoint};
+    use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
+    for &dilutes in &[0.0f32, 0.72f32] {
+        let mut world = InkPhysicsWorld::new(42, 256, 256);
+        world.set_canvas_width_mm(120.0);
+
+        // 1. 湿浓墨短粗弧（复现齐白石虾腹节参数：water=0.68, paper_bite=0.14, side_ink_gradient=0.72）
+        let body_pts = vec![
+            StrokeSamplePoint { x: 80.0, y: 125.0, pressure: 0.48, ..Default::default() },
+            StrokeSamplePoint { x: 92.0, y: 122.0, pressure: 0.72, ..Default::default() },
+            StrokeSamplePoint { x: 105.0, y: 121.0, pressure: 0.94, ..Default::default() },
+            StrokeSamplePoint { x: 118.0, y: 123.5, pressure: 0.62, ..Default::default() },
+            StrokeSamplePoint { x: 128.0, y: 128.0, pressure: 0.30, ..Default::default() },
+        ];
+        let body_req = InkStrokeRequest {
+            layer_id: "shrimp",
+            brush_name: "maobi-zhongfeng",
+            size_px: 48.0,
+            points: &body_pts,
+            pigment_type: "pine_soot",
+            paper_kind: XuanPaperKind::XuanRaw,
+            fallback_tip_rgb: [25, 22, 19],
+            fallback_belly_rgb: [25, 22, 19],
+            fallback_tip_ink: 0.90,
+            fallback_belly_ink: 0.90,
+            fallback_water: 0.68,
+            evolve_steps: 4,
+            paper_bite: Some(0.14),
+            side_ink_gradient: 0.72,
+            side_ink_min_ratio: 0.26,
+            water_dilutes_ink: dilutes,
+            entry_style: EntryStyle::CangFeng,
+            exit_style: ExitStyle::ChuFeng,
+            ..Default::default()
+        };
+        let _ = world.apply_stroke_spectral(&body_req);
+
+        // 2. 紧接落较干中墨细笔（复现虾游足起笔埋在湿腹节内部）
+        let foot_pts = vec![
+            StrokeSamplePoint { x: 115.0, y: 124.0, pressure: 0.65, ..Default::default() },
+            StrokeSamplePoint { x: 125.0, y: 128.0, pressure: 0.50, ..Default::default() },
+            StrokeSamplePoint { x: 136.0, y: 133.0, pressure: 0.32, ..Default::default() },
+            StrokeSamplePoint { x: 146.0, y: 136.0, pressure: 0.12, ..Default::default() },
+        ];
+        let foot_req = InkStrokeRequest {
+            layer_id: "shrimp",
+            brush_name: "maobi-jianhao",
+            size_px: 5.8,
+            points: &foot_pts,
+            pigment_type: "pine_soot",
+            paper_kind: XuanPaperKind::XuanRaw,
+            fallback_tip_rgb: [43, 40, 37],
+            fallback_belly_rgb: [43, 40, 37],
+            fallback_tip_ink: 0.82,
+            fallback_belly_ink: 0.82,
+            fallback_water: 0.52,
+            evolve_steps: 2,
+            paper_bite: Some(0.14),
+            water_dilutes_ink: dilutes,
+            entry_style: EntryStyle::CangFeng,
+            exit_style: ExitStyle::ChuFeng,
+            ..Default::default()
+        };
+        let _ = world.apply_stroke_spectral(&foot_req);
+
+        let sw = world.ensure_spectral_layer("shrimp", XuanPaperKind::XuanRaw);
+        let rgba = sw.render_rect_srgb_rgba8(85, 110, 140, 140);
+        let rw = 55usize;
+
+        // 核验 A：腹节主体内部温润连续，无指纹状白网纹
+        let mut body_lumas = Vec::new();
+        for py in 116..=128u32 {
+            for px in 95..=114u32 {
+                let o = ((py - 110) as usize * rw + (px - 85) as usize) * 4;
+                let luma = 0.2126 * rgba[o] as f32
+                    + 0.7152 * rgba[o + 1] as f32
+                    + 0.0722 * rgba[o + 2] as f32;
+                body_lumas.push(luma);
+            }
+        }
+        body_lumas.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let p10 = body_lumas[body_lumas.len() / 10];
+        let p90 = body_lumas[body_lumas.len() * 9 / 10];
+        let bmax = *body_lumas.last().unwrap();
+        assert!(
+            (p90 - p10) <= 12.0 && bmax <= 48.0,
+            "dilutes={dilutes}: wet dark body must be velvet-smooth with no fingerprint white veins, got p10={p10:.1} p90={p90:.1} max={bmax:.1}"
+        );
+
+        // 核验 B：游足起笔埋入湿腹节内部区域（x=114..122, y=122..127）不得被刮出白裂纹
+        let mut cross_max = 0.0f32;
+        for py in 122..=127u32 {
+            for px in 114..=121u32 {
+                let o = ((py - 110) as usize * rw + (px - 85) as usize) * 4;
+                let luma = 0.2126 * rgba[o] as f32
+                    + 0.7152 * rgba[o + 1] as f32
+                    + 0.0722 * rgba[o + 2] as f32;
+                cross_max = cross_max.max(luma);
+            }
+        }
+        assert!(
+            cross_max <= 65.0,
+            "dilutes={dilutes}: drier fine stroke crossing wet dark ink must not carve white crack, got cross_max={cross_max:.1}"
+        );
+    }
+}

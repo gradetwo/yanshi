@@ -1191,12 +1191,14 @@ fn step_one_tile_inplace_with_scratch(
                     tile.u_y[ti] = 0.0;
                     continue;
                 }
+                // 表面张力在水膜厚于纤维微起伏时自动拉平液面，仅在极薄水缘保留生宣纤维有机导流
+                let topo_scale = 0.0022 / (1.0 + 35.0 * h);
                 let dh_dx = 0.5 * inv_dx
-                    * ((s.h_surf[hi + 1] + 0.006 * s.height[hi + 1])
-                        - (s.h_surf[hi - 1] + 0.006 * s.height[hi - 1]));
+                    * ((s.h_surf[hi + 1] + topo_scale * s.height[hi + 1])
+                        - (s.h_surf[hi - 1] + topo_scale * s.height[hi - 1]));
                 let dh_dy = 0.5 * inv_dx
-                    * ((s.h_surf[hi + HALO_STRIDE] + 0.006 * s.height[hi + HALO_STRIDE])
-                        - (s.h_surf[hi - HALO_STRIDE] + 0.006 * s.height[hi - HALO_STRIDE]));
+                    * ((s.h_surf[hi + HALO_STRIDE] + topo_scale * s.height[hi + HALO_STRIDE])
+                        - (s.h_surf[hi - HALO_STRIDE] + topo_scale * s.height[hi - HALO_STRIDE]));
                 let drag = dt * u.nu_drag_0 * (1.0 + 1.5 * s.clog[hi]) / (h * h + H_EPS * H_EPS);
                 let inv_denom = 1.0 / (1.0 + drag);
                 let ux = ((s.u_x[hi] - dt * u.g_eff * dh_dx) * inv_denom).clamp(-max_v, max_v);
@@ -1952,8 +1954,11 @@ fn step_one_tile_inplace_with_scratch(
 
                 // 纸谷析粒指数沉降（湿水膜尚厚时延缓沉降并抑制过度干炭颗粒感，让破墨自然化开）
                 if mob > 1e-8 {
-                    let wet_suspend = 1.0 / (1.0 + 4.0 * h_cur);
-                    let valley_amp = spec.valley_affinity * (0.28 + 0.72 * wet_suspend);
+                    let wet_suspend = 1.0 / (1.0 + 6.0 * h_cur);
+                    let dense_smooth = 1.0 / (1.0 + 2.2 * (mob + pin));
+                    let valley_amp = spec.valley_affinity
+                        * (0.20 + 0.80 * wet_suspend)
+                        * (0.18 + 0.82 * dense_smooth);
                     let valley_boost = 1.0 + valley_amp * (1.0 - s.height[hi]);
                     let sigma_eff =
                         spec.settling_rate_s * valley_boost * wet_suspend / (1.0 + speed * 0.08);

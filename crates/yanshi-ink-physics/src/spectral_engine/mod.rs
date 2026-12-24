@@ -362,7 +362,7 @@ impl SpectralInkWorld {
                 }
             }
             let dry_bite_active = any_dry_node;
-            let bite_scale = bristle.dry_fiber_bite.clamp(0.25, 1.35);
+            let bite_scale = bristle.dry_fiber_bite.clamp(0.0, 1.35);
 
             let mut active_bps = [0usize; MAX_BRUSH_PIGMENTS];
             let mut active_bp_len = 0usize;
@@ -446,7 +446,7 @@ impl SpectralInkWorld {
                                 let tuft_bias = if k == 0 { -0.04 } else { (k as f32 * 0.09) % 0.08 };
                                 let skip_thresh =
                                     ((0.28 + 0.14 * dry_fac + speed_fac + tuft_bias) * bite_scale)
-                                        .clamp(0.24, 0.49);
+                                        .clamp(0.0, 0.49);
                                 if paper_h_micro < skip_thresh {
                                     continue;
                                 }
@@ -873,14 +873,21 @@ impl SpectralInkWorld {
                         }
 
                         let o = (ry * w + (px - x0) as usize) * 4;
-                        if opaque_mineral_mode || dr > 0.01 || dg > 0.01 || db > 0.01 {
-                            // 不透明矿物色 / 提亮覆盖：Porter-Duff SourceOver 反解
-                            let mass_alpha = if wet_mass > 1e-6 {
-                                1.0 - exp_neg_fast_lut(exp_lut, wet_mass * 2.2)
+                        let brightening = dr > 0.025 || dg > 0.025 || db > 0.025;
+                        if opaque_mineral_mode || brightening {
+                            // 不透明矿物色 / 显著提亮覆盖：Porter-Duff SourceOver 反解；
+                            // 透明墨笔仅在真实显著提亮（如水破墨冲淡）时以最小提亮 alpha 写回，避免微弱湿光波动产生覆盖斑块
+                            let alpha = if opaque_mineral_mode {
+                                let mass_alpha = if wet_mass > 1e-6 {
+                                    1.0 - exp_neg_fast_lut(exp_lut, wet_mass * 2.2)
+                                } else {
+                                    0.0
+                                };
+                                mass_alpha.max(max_abs_diff * 1.45).clamp(0.0, 1.0)
                             } else {
-                                0.0
+                                let old_min = old_lin[0].min(old_lin[1]).min(old_lin[2]);
+                                (max_abs_diff / (1.0 - old_min).max(0.05)).clamp(0.0, 1.0)
                             };
-                            let alpha = mass_alpha.max(max_abs_diff * 1.45).clamp(0.0, 1.0);
                             if alpha < 0.004 {
                                 continue;
                             }
