@@ -1,0 +1,572 @@
+//! 低自由度 9×6 多簇耦合 XPBD 3D 毛笔弹性动力学、Stick-Slip 急折翻锋、
+//! 毛细液桥滞后飞白状态机与解析扫描带光栅化（蓝图问题 1）。
+
+use crate::bristle3d::{BristleProfile, BrushHairKind};
+use crate::spectral_engine::km8::{CanvasPhysicalSpec, SimMode};
+
+pub const NUM_TUFTS: usize = 9; // 0: 中锋命毫, 1..9: 环向披毫/副毫
+pub const NODES_PER_TUFT: usize = 6; // 0..2 笔根锚定, 2..6 自由弹性节点
+pub const NUM_BRIDGES: usize = 16; // 8 条辐射邻接 + 8 条环向邻接
+
+/// 16 条固定拓扑邻接边（中心命毫连 8 束副毫 + 8 束副毫环向首尾相连）。
+pub const DEFAULT_BRIDGE_PAIRS: [(u8, u8); NUM_BRIDGES] = [
+    (0, 1),
+    (0, 2),
+    (0, 3),
+    (0, 4),
+    (0, 5),
+    (0, 6),
+    (0, 7),
+    (0, 8),
+    (1, 2),
+    (2, 3),
+    (3, 4),
+    (4, 5),
+    (5, 6),
+    (6, 7),
+    (7, 8),
+    (8, 1),
+];
+
+/// 单帧 6-DoF 笔管控制输入（全部使用真实毫米与弧度物理单位）。
+#[derive(Clone, Copy, Debug)]
+pub struct BrushHandlePoseMm {
+    pub root_x_mm: f32,
+    pub root_y_mm: f32,
+    /// 笔根箍口距纸面高度 [mm]（压笔越小，触纸节点越多）。
+    pub root_z_mm: f32,
+    /// 笔管倾角 X/Y（弧度）。
+    pub tilt_x_rad: f32,
+    pub tilt_y_rad: f32,
+    /// 捻管自转角（弧度）。
+    pub roll_rad: f32,
+    /// 归一化按压力 `0..=1`。
+    pub pressure: f32,
+    /// 本步时间间隔 [s]。
+    pub dt_s: f32,
+}
+
+/// 9×6 多簇耦合 XPBD 弹性笔毫状态机（64B 对齐，常驻 L1 缓存）。
+#[repr(C, align(64))]
+#[derive(Clone, Debug)]
+pub struct MultiTuftBristleState {
+    pub pos_x: [[f32; NODES_PER_TUFT]; NUM_TUFTS],
+    pub pos_y: [[f32; NODES_PER_TUFT]; NUM_TUFTS],
+    pub pos_z: [[f32; NODES_PER_TUFT]; NUM_TUFTS],
+    pub vel_x: [[f32; NODES_PER_TUFT]; NUM_TUFTS],
+    pub vel_y: [[f32; NODES_PER_TUFT]; NUM_TUFTS],
+    pub vel_z: [[f32; NODES_PER_TUFT]; NUM_TUFTS],
+
+    pub anchor_x: [[f32; NODES_PER_TUFT]; NUM_TUFTS],
+    pub anchor_y: [[f32; NODES_PER_TUFT]; NUM_TUFTS],
+    pub normal_force: [[f32; NODES_PER_TUFT]; NUM_TUFTS],
+    pub is_sticking: [[u8; NODES_PER_TUFT]; NUM_TUFTS],
+
+    /// 液桥断裂-重聚滞后状态机（1.0 = 聚锋液膜连接，0.0 = 断裂独立飞白）。
+    pub bridge_state: [f32; NUM_BRIDGES],
+    pub bridge_pairs: [(u8, u8); NUM_BRIDGES],
+
+    pub segment_len_mm: f32,
+    pub base_radius_mm: [f32; NUM_TUFTS],
+    pub dry_ei_mn_mm2: [f32; NODES_PER_TUFT],
+    pub wet_softening_beta: f32,
+    pub mu_static: f32,
+    pub mu_dynamic: f32,
+    pub twist_stiffness: f32,
+}
+
+impl MultiTuftBristleState {
+    /// 从现有 `BristleProfile` + 物理尺度构造 9×6 多簇弹性笔毫。
+    pub fn from_profile(
+        profile: &BristleProfile,
+        canvas: CanvasPhysicalSpec,
+        initial_pose: BrushHandlePoseMm,
+    ) -> Self {
+        let belly_mm = canvas.px_to_mm(profile.belly_radius_px).clamp(0.4, 30.0);
+        let total_len_mm = canvas.px_to_mm(profile.length_px).clamp(4.0, 65.0);
+        let seg_len = total_len_mm / ((NODES_PER_TUFT - 1) as f32);
+
+        let (wet_beta, mu_s, mu_d) = match profile.hair_kind {
+            BrushHairKind::YangHao => (0.55, 0.72, 0.42),
+            BrushHairKind::LangHao => (0.18, 0.58, 0.34),
+            BrushHairKind::JianHao => (0.34, 0.65, 0.38),
+            _ => (0.12, 0.52, 0.30),
+        };
+
+        let mut base_radius_mm = [0.0f32; NUM_TUFTS];
+        base_radius_mm[0] = belly_mm * 0.46;
+        for k in 1..NUM_TUFTS {
+            base_radius_mm[k] = belly_mm * 0.28;
+        }
+
+        // 沿弧长幂律收缩的抗弯刚度 EI_j
+        let mut dry_ei = [0.0f32; NODES_PER_TUFT];
+        let base_ei = (18.0 + 95.0 * profile.stiffness.clamp(0.05, 1.0)) * (belly_mm / 3.0);
+        for j in 0..NODES_PER_TUFT {
+            let u = (j as f32) / ((NODES_PER_TUFT - 1) as f32);
+            let taper = (1.0 - 0.82 * libm::powf(u, 1.35)).max(0.08);
+            dry_ei[j] = base_ei * taper * taper * taper;
+        }
+
+        let mut st = Self {
+            pos_x: [[0.0; NODES_PER_TUFT]; NUM_TUFTS],
+            pos_y: [[0.0; NODES_PER_TUFT]; NUM_TUFTS],
+            pos_z: [[0.0; NODES_PER_TUFT]; NUM_TUFTS],
+            vel_x: [[0.0; NODES_PER_TUFT]; NUM_TUFTS],
+            vel_y: [[0.0; NODES_PER_TUFT]; NUM_TUFTS],
+            vel_z: [[0.0; NODES_PER_TUFT]; NUM_TUFTS],
+            anchor_x: [[0.0; NODES_PER_TUFT]; NUM_TUFTS],
+            anchor_y: [[0.0; NODES_PER_TUFT]; NUM_TUFTS],
+            normal_force: [[0.0; NODES_PER_TUFT]; NUM_TUFTS],
+            is_sticking: [[0; NODES_PER_TUFT]; NUM_TUFTS],
+            bridge_state: [1.0; NUM_BRIDGES],
+            bridge_pairs: DEFAULT_BRIDGE_PAIRS,
+            segment_len_mm: seg_len,
+            base_radius_mm,
+            dry_ei_mn_mm2: dry_ei,
+            wet_softening_beta: wet_beta,
+            mu_static: mu_s,
+            mu_dynamic: mu_d,
+            twist_stiffness: 0.45 + 0.55 * profile.rebound_speed.clamp(0.1, 1.0),
+        };
+        st.reset_to_pose(initial_pose);
+        st
+    }
+
+    /// 沿 6-DoF 笔管姿态初始化 54 个 3D 节点。
+    pub fn reset_to_pose(&mut self, pose: BrushHandlePoseMm) {
+        let (dx, dy, dz) = handle_axis_dir(pose.tilt_x_rad, pose.tilt_y_rad);
+        let (rx, ry, bx, by) = handle_ring_basis(pose.roll_rad);
+        let ring_r = self.base_radius_mm[0] * 1.15;
+
+        for k in 0..NUM_TUFTS {
+            let (ox, oy) = if k == 0 {
+                (0.0, 0.0)
+            } else {
+                let ang = ((k - 1) as f32) * (core::f32::consts::TAU / 8.0);
+                let ca = libm::cosf(ang);
+                let sa = libm::sinf(ang);
+                (
+                    ring_r * (ca * rx + sa * bx),
+                    ring_r * (ca * ry + sa * by),
+                )
+            };
+            for j in 0..NODES_PER_TUFT {
+                let s = (j as f32) * self.segment_len_mm;
+                let cone = 1.0 - 0.72 * ((j as f32) / ((NODES_PER_TUFT - 1) as f32));
+                self.pos_x[k][j] = pose.root_x_mm + ox * cone + dx * s;
+                self.pos_y[k][j] = pose.root_y_mm + oy * cone + dy * s;
+                self.pos_z[k][j] = (pose.root_z_mm + dz * s).max(0.0);
+                self.anchor_x[k][j] = self.pos_x[k][j];
+                self.anchor_y[k][j] = self.pos_y[k][j];
+                self.vel_x[k][j] = 0.0;
+                self.vel_y[k][j] = 0.0;
+                self.vel_z[k][j] = 0.0;
+                self.normal_force[k][j] = 0.0;
+                self.is_sticking[k][j] = 0;
+            }
+        }
+    }
+
+    /// 推进一帧 XPBD 多簇弹性动力学（自适应 4..24 子步防隧穿）。
+    ///
+    /// `tuft_saturation[k][j]` 为各节点含水饱和度 $S_{k,j} \in [0, 1]$（驱动湿润软化与毛细液桥断裂）。
+    pub fn step_xpbd(
+        &mut self,
+        pose: BrushHandlePoseMm,
+        tuft_saturation: &[[f32; NODES_PER_TUFT]; NUM_TUFTS],
+        sim_mode: SimMode,
+    ) {
+        let prev_rx = self.pos_x[0][0];
+        let prev_ry = self.pos_y[0][0];
+        let move_dist = ((pose.root_x_mm - prev_rx).powi(2) + (pose.root_y_mm - prev_ry).powi(2))
+            .sqrt();
+        let n_sub = ((move_dist / (0.5 * self.segment_len_mm).max(0.25)).ceil() as usize)
+            .clamp(4, 24);
+        let dt_sub = (pose.dt_s.max(1e-4)) / (n_sub as f32);
+
+        let (dir_x, dir_y, dir_z) = handle_axis_dir(pose.tilt_x_rad, pose.tilt_y_rad);
+        let (rx, ry, bx, by) = handle_ring_basis(pose.roll_rad);
+        let ring_r = self.base_radius_mm[0] * 1.15;
+
+        for sub in 0..n_sub {
+            let frac = ((sub + 1) as f32) / (n_sub as f32);
+            let cur_rx = prev_rx + (pose.root_x_mm - prev_rx) * frac;
+            let cur_ry = prev_ry + (pose.root_y_mm - prev_ry) * frac;
+            let cur_rz = pose.root_z_mm;
+
+            let old_x = self.pos_x;
+            let old_y = self.pos_y;
+            let old_z = self.pos_z;
+
+            // 1. 刚体更新笔根 j=0, 1；自由节点 j=2..M 惯性阻尼预测
+            let damp = 1.0 - (14.0 * dt_sub).clamp(0.02, 0.35);
+            for k in 0..NUM_TUFTS {
+                let (ox, oy) = if k == 0 {
+                    (0.0, 0.0)
+                } else {
+                    let ang = ((k - 1) as f32) * (core::f32::consts::TAU / 8.0);
+                    let ca = libm::cosf(ang);
+                    let sa = libm::sinf(ang);
+                    (ring_r * (ca * rx + sa * bx), ring_r * (ca * ry + sa * by))
+                };
+                self.pos_x[k][0] = cur_rx + ox;
+                self.pos_y[k][0] = cur_ry + oy;
+                self.pos_z[k][0] = cur_rz;
+
+                let cone1 = 1.0 - 0.72 / ((NODES_PER_TUFT - 1) as f32);
+                self.pos_x[k][1] = cur_rx + ox * cone1 + dir_x * self.segment_len_mm;
+                self.pos_y[k][1] = cur_ry + oy * cone1 + dir_y * self.segment_len_mm;
+                self.pos_z[k][1] = (cur_rz + dir_z * self.segment_len_mm).max(0.05);
+
+                for j in 2..NODES_PER_TUFT {
+                    self.pos_x[k][j] += dt_sub * damp * self.vel_x[k][j];
+                    self.pos_y[k][j] += dt_sub * damp * self.vel_y[k][j];
+                    self.pos_z[k][j] += dt_sub * damp * self.vel_z[k][j];
+                }
+            }
+
+            // 2. 子束间液桥毛细内聚力 + 防穿透排斥
+            for b in 0..NUM_BRIDGES {
+                let (ka, kb) = (self.bridge_pairs[b].0 as usize, self.bridge_pairs[b].1 as usize);
+                let bs = self.bridge_state[b];
+                for j in 2..NODES_PER_TUFT {
+                    let s_avg = 0.5 * (tuft_saturation[ka][j] + tuft_saturation[kb][j]);
+                    let taper = 1.0 - 0.65 * ((j as f32) / ((NODES_PER_TUFT - 1) as f32));
+                    let r_sum = (self.base_radius_mm[ka] + self.base_radius_mm[kb]) * taper;
+                    let dx = self.pos_x[kb][j] - self.pos_x[ka][j];
+                    let dy = self.pos_y[kb][j] - self.pos_y[ka][j];
+                    let dist = (dx * dx + dy * dy).sqrt().max(1e-5);
+                    let nx = dx / dist;
+                    let ny = dy / dist;
+
+                    if dist < r_sum * 0.65 {
+                        // 毫毛防穿透排斥（重按时自然向外铺毫）
+                        let push = 0.25 * (r_sum * 0.65 - dist);
+                        self.pos_x[ka][j] -= nx * push;
+                        self.pos_y[ka][j] -= ny * push;
+                        self.pos_x[kb][j] += nx * push;
+                        self.pos_y[kb][j] += ny * push;
+                    } else if bs > 0.01 && s_avg > 0.05 {
+                        // 聚锋毛细液桥内聚力
+                        let gap = (dist - r_sum * 0.85).max(0.0);
+                        let pull = (0.14 * bs * s_avg / (1.0 + gap / (r_sum.max(0.2)))).min(0.35 * gap);
+                        self.pos_x[ka][j] += nx * pull;
+                        self.pos_y[ka][j] += ny * pull;
+                        self.pos_x[kb][j] -= nx * pull;
+                        self.pos_y[kb][j] -= ny * pull;
+                    }
+                }
+            }
+
+            // 3. 弯曲柔度恢复 + 不可伸长距离约束投影
+            for k in 0..NUM_TUFTS {
+                // 分级抗弯刚度向自然延伸方向回弹
+                for j in 2..NODES_PER_TUFT {
+                    let s_wet = tuft_saturation[k][j].clamp(0.0, 1.0);
+                    let ei_eff = self.dry_ei_mn_mm2[j] * (1.0 - self.wet_softening_beta * s_wet);
+                    let bend_k = (ei_eff * dt_sub * dt_sub / (self.segment_len_mm.powi(2) + 1.0))
+                        .clamp(0.02, 0.55);
+                    let target_x = 2.0 * self.pos_x[k][j - 1] - self.pos_x[k][j - 2];
+                    let target_y = 2.0 * self.pos_y[k][j - 1] - self.pos_y[k][j - 2];
+                    let target_z = 2.0 * self.pos_z[k][j - 1] - self.pos_z[k][j - 2];
+                    self.pos_x[k][j] += bend_k * (target_x - self.pos_x[k][j]);
+                    self.pos_y[k][j] += bend_k * (target_y - self.pos_y[k][j]);
+                    self.pos_z[k][j] += bend_k * (target_z - self.pos_z[k][j]);
+                }
+
+                // 不可伸长段长投影（2 次前向扫掠）
+                for _ in 0..2 {
+                    for j in 1..NODES_PER_TUFT {
+                        let dx = self.pos_x[k][j] - self.pos_x[k][j - 1];
+                        let dy = self.pos_y[k][j] - self.pos_y[k][j - 1];
+                        let dz = self.pos_z[k][j] - self.pos_z[k][j - 1];
+                        let len = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-6);
+                        let corr = (len - self.segment_len_mm) / len;
+                        if j >= 2 {
+                            self.pos_x[k][j] -= dx * corr;
+                            self.pos_y[k][j] -= dy * corr;
+                            self.pos_z[k][j] -= dz * corr;
+                        }
+                    }
+                }
+            }
+
+            // 4. 纸面单边接触 z >= 0 与库仑 Stick-Slip（或 FitSmoothOracle 光滑 Dahl 蠕变）
+            let kt = 12.0;
+            for k in 0..NUM_TUFTS {
+                for j in 2..NODES_PER_TUFT {
+                    if self.pos_z[k][j] <= 0.0 {
+                        let pen = -self.pos_z[k][j];
+                        self.pos_z[k][j] = 0.0;
+                        let fn_mn = (pen * 8.0 + pose.pressure * 4.5).max(0.05);
+                        self.normal_force[k][j] = fn_mn;
+
+                        let s_wet = tuft_saturation[k][j].clamp(0.0, 1.0);
+                        // 水分润滑微降摩擦系数
+                        let mu_s = self.mu_static * (1.0 - 0.25 * s_wet);
+                        let mu_d = self.mu_dynamic * (1.0 - 0.25 * s_wet);
+
+                        let ex = self.pos_x[k][j] - self.anchor_x[k][j];
+                        let ey = self.pos_y[k][j] - self.anchor_y[k][j];
+                        let e_len = (ex * ex + ey * ey).sqrt();
+                        let f_tan = kt * e_len;
+
+                        match sim_mode {
+                            SimMode::InteractiveExact => {
+                                if f_tan <= mu_s * fn_mn {
+                                    // Stick 态：锚点锁死，笔尖弹性滞留（急折蓄势）
+                                    self.is_sticking[k][j] = 1;
+                                    let hold = 0.68;
+                                    self.pos_x[k][j] = self.anchor_x[k][j] + ex * (1.0 - hold);
+                                    self.pos_y[k][j] = self.anchor_y[k][j] + ey * (1.0 - hold);
+                                } else {
+                                    // Slip & Rebound 态：突破静摩擦，动摩擦滑移并释放弹性势能
+                                    self.is_sticking[k][j] = 0;
+                                    let max_e = (mu_d * fn_mn) / kt;
+                                    if e_len > 1e-6 {
+                                        let slip = (e_len - max_e).max(0.0) / e_len;
+                                        self.anchor_x[k][j] += ex * slip;
+                                        self.anchor_y[k][j] += ey * slip;
+                                    }
+                                }
+                            }
+                            SimMode::FitSmoothOracle => {
+                                // C∞ 光滑弹塑性 Dahl 蠕变模型（消除折角非光滑阶跃）
+                                let f_lim = mu_s * fn_mn + 1e-4;
+                                let ratio = libm::tanhf(f_tan / f_lim);
+                                let hold = 0.65 * (1.0 - ratio);
+                                self.pos_x[k][j] = self.anchor_x[k][j] + ex * (1.0 - hold);
+                                self.pos_y[k][j] = self.anchor_y[k][j] + ey * (1.0 - hold);
+                                self.anchor_x[k][j] += ex * ratio * 0.55;
+                                self.anchor_y[k][j] += ey * ratio * 0.55;
+                                self.is_sticking[k][j] = if ratio < 0.5 { 1 } else { 0 };
+                            }
+                        }
+                    } else {
+                        self.normal_force[k][j] = 0.0;
+                        self.is_sticking[k][j] = 0;
+                        self.anchor_x[k][j] = self.pos_x[k][j];
+                        self.anchor_y[k][j] = self.pos_y[k][j];
+                    }
+                }
+            }
+
+            // 5. 速度更新与毛细液桥断裂-重聚滞后状态机
+            let inv_dt = 1.0 / dt_sub;
+            for k in 0..NUM_TUFTS {
+                for j in 2..NODES_PER_TUFT {
+                    self.vel_x[k][j] = (self.pos_x[k][j] - old_x[k][j]) * inv_dt;
+                    self.vel_y[k][j] = (self.pos_y[k][j] - old_y[k][j]) * inv_dt;
+                    self.vel_z[k][j] = (self.pos_z[k][j] - old_z[k][j]) * inv_dt;
+                }
+            }
+
+            let tip = NODES_PER_TUFT - 1;
+            for b in 0..NUM_BRIDGES {
+                let (ka, kb) = (self.bridge_pairs[b].0 as usize, self.bridge_pairs[b].1 as usize);
+                let s_bar = 0.5 * (tuft_saturation[ka][tip] + tuft_saturation[kb][tip]);
+                let r_bar = 0.5 * (self.base_radius_mm[ka] + self.base_radius_mm[kb]);
+                let dx = self.pos_x[ka][tip] - self.pos_x[kb][tip];
+                let dy = self.pos_y[ka][tip] - self.pos_y[kb][tip];
+                let d_kl = (dx * dx + dy * dy).sqrt() - (self.base_radius_mm[ka] + self.base_radius_mm[kb]) * 0.35;
+                let v_cbrt = libm::cbrtf((s_bar.max(0.0) * r_bar * r_bar * r_bar).max(1e-7));
+                let d_rupture = 0.08 + 1.55 * v_cbrt;
+                let d_form = 0.38 * 1.55 * v_cbrt;
+
+                match sim_mode {
+                    SimMode::InteractiveExact => {
+                        if self.bridge_state[b] >= 0.5 {
+                            if d_kl > d_rupture || s_bar < 0.16 {
+                                self.bridge_state[b] = 0.0;
+                            }
+                        } else if d_kl < d_form && s_bar > 0.38 {
+                            self.bridge_state[b] = 1.0;
+                        }
+                    }
+                    SimMode::FitSmoothOracle => {
+                        let bs = self.bridge_state[b];
+                        let d_crit = d_form + (d_rupture - d_form) * bs;
+                        let target = 0.5 * (1.0 + libm::tanhf((d_crit - d_kl) / 0.18));
+                        let tau_bridge = 0.015;
+                        self.bridge_state[b] =
+                            (bs + (dt_sub / tau_bridge).min(1.0) * (target - bs)).clamp(0.0, 1.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn handle_axis_dir(tilt_x: f32, tilt_y: f32) -> (f32, f32, f32) {
+    let tx = tilt_x.clamp(-1.35, 1.35);
+    let ty = tilt_y.clamp(-1.35, 1.35);
+    let sx = libm::sinf(tx);
+    let sy = libm::sinf(ty);
+    let sz = -((1.0 - (sx * sx + sy * sy).min(0.96)).sqrt());
+    let inv = 1.0 / (sx * sx + sy * sy + sz * sz).sqrt();
+    (sx * inv, sy * inv, sz * inv)
+}
+
+#[inline]
+fn handle_ring_basis(roll_rad: f32) -> (f32, f32, f32, f32) {
+    let c = libm::cosf(roll_rad);
+    let s = libm::sinf(roll_rad);
+    (c, s, -s, c)
+}
+
+/// 单条扫描带采样片元（由解析 Swept Ribbon 光栅化生成，供双向蓄墨池沉积使用）。
+#[derive(Clone, Copy, Debug)]
+pub struct RibbonPixelSample {
+    pub px: i32,
+    pub py: i32,
+    pub tuft_idx: u8,
+    pub node_idx: u8,
+    /// 像素盒滤波覆盖率 $\alpha_k \in (0, 1]$（支持亚像素游丝连续通量）。
+    pub coverage: f32,
+    /// 归一化扫描参数 $\tau \in [0, 1]$。
+    pub tau: f32,
+}
+
+/// 解析扫描带光栅化（Swept Ribbon Analytic Integration，替代印章叠加）：
+/// - 对每束触纸节点沿 $t_n \to t_{n+1}$ 线段做精确盒滤波距离积分；
+/// - 亚像素细丝（$2 w_k < \Delta x$，最低至 $0.035\text{ mm}$）不断线且严格按线宽缩放通量；
+/// - 相邻液桥完整（`bridge_state >= 0.5`）时自动填充束间液膜连接网带，断裂时留出连续飞白空隙。
+pub fn rasterize_swept_ribbons(
+    prev: &MultiTuftBristleState,
+    curr: &MultiTuftBristleState,
+    canvas: CanvasPhysicalSpec,
+    canvas_w: i32,
+    canvas_h: i32,
+    out: &mut Vec<RibbonPixelSample>,
+) {
+    out.clear();
+    let dx = canvas.dx_mm();
+
+    // 1. 各独立触纸子束扫描带
+    for k in 0..NUM_TUFTS {
+        for j in 2..NODES_PER_TUFT {
+            if curr.normal_force[k][j] <= 0.0 && prev.normal_force[k][j] <= 0.0 {
+                continue;
+            }
+            let x0 = prev.pos_x[k][j];
+            let y0 = prev.pos_y[k][j];
+            let x1 = curr.pos_x[k][j];
+            let y1 = curr.pos_y[k][j];
+            let taper = 1.0 - 0.72 * ((j as f32) / ((NODES_PER_TUFT - 1) as f32));
+            let w0 = (prev.base_radius_mm[k] * taper * (1.0 + 0.14 * prev.normal_force[k][j].min(4.0)))
+                .max(0.0175);
+            let w1 = (curr.base_radius_mm[k] * taper * (1.0 + 0.14 * curr.normal_force[k][j].min(4.0)))
+                .max(0.0175);
+            emit_analytic_capsule(
+                x0,
+                y0,
+                w0,
+                x1,
+                y1,
+                w1,
+                k as u8,
+                j as u8,
+                dx,
+                canvas_w,
+                canvas_h,
+                out,
+            );
+        }
+    }
+
+    // 2. 液桥完整（bridge_state >= 0.5）的相邻束之间填充液膜连接网带；断裂处留白成连续飞白
+    let tip = NODES_PER_TUFT - 1;
+    for b in 0..NUM_BRIDGES {
+        let bs = curr.bridge_state[b];
+        if bs < 0.35 {
+            continue;
+        }
+        let (ka, kb) = (curr.bridge_pairs[b].0 as usize, curr.bridge_pairs[b].1 as usize);
+        if curr.normal_force[ka][tip] <= 0.0 || curr.normal_force[kb][tip] <= 0.0 {
+            continue;
+        }
+        let mx0 = 0.5 * (prev.pos_x[ka][tip] + prev.pos_x[kb][tip]);
+        let my0 = 0.5 * (prev.pos_y[ka][tip] + prev.pos_y[kb][tip]);
+        let mx1 = 0.5 * (curr.pos_x[ka][tip] + curr.pos_x[kb][tip]);
+        let my1 = 0.5 * (curr.pos_y[ka][tip] + curr.pos_y[kb][tip]);
+        let span0 = ((prev.pos_x[ka][tip] - prev.pos_x[kb][tip]).powi(2)
+            + (prev.pos_y[ka][tip] - prev.pos_y[kb][tip]).powi(2))
+        .sqrt();
+        let span1 = ((curr.pos_x[ka][tip] - curr.pos_x[kb][tip]).powi(2)
+            + (curr.pos_y[ka][tip] - curr.pos_y[kb][tip]).powi(2))
+        .sqrt();
+        let w0 = (0.42 * span0 * bs).max(0.02);
+        let w1 = (0.42 * span1 * bs).max(0.02);
+        emit_analytic_capsule(
+            mx0,
+            my0,
+            w0,
+            mx1,
+            my1,
+            w1,
+            ka as u8,
+            tip as u8,
+            dx,
+            canvas_w,
+            canvas_h,
+            out,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_analytic_capsule(
+    x0: f32,
+    y0: f32,
+    w0: f32,
+    x1: f32,
+    y1: f32,
+    w1: f32,
+    tuft_idx: u8,
+    node_idx: u8,
+    dx_mm: f32,
+    canvas_w: i32,
+    canvas_h: i32,
+    out: &mut Vec<RibbonPixelSample>,
+) {
+    let max_w = w0.max(w1) + dx_mm;
+    let min_x = (((x0.min(x1) - max_w) / dx_mm).floor() as i32).clamp(0, canvas_w - 1);
+    let max_x = (((x0.max(x1) + max_w) / dx_mm).ceil() as i32).clamp(0, canvas_w - 1);
+    let min_y = (((y0.min(y1) - max_w) / dx_mm).floor() as i32).clamp(0, canvas_h - 1);
+    let max_y = (((y0.max(y1) + max_w) / dx_mm).ceil() as i32).clamp(0, canvas_h - 1);
+
+    let vx = x1 - x0;
+    let vy = y1 - y0;
+    let len2 = vx * vx + vy * vy;
+
+    for py in min_y..=max_y {
+        let cy = (py as f32 + 0.5) * dx_mm;
+        for px in min_x..=max_x {
+            let cx = (px as f32 + 0.5) * dx_mm;
+            let tau = if len2 > 1e-8 {
+                (((cx - x0) * vx + (cy - y0) * vy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let qx = x0 + vx * tau;
+            let qy = y0 + vy * tau;
+            let d_perp = ((cx - qx) * (cx - qx) + (cy - qy) * (cy - qy)).sqrt();
+            let w_tau = w0 + (w1 - w0) * tau;
+            let edge_cov = ((w_tau + 0.5 * dx_mm - d_perp) / dx_mm).clamp(0.0, 1.0);
+            let subpixel_scale = (2.0 * w_tau / dx_mm).min(1.0);
+            let cov = edge_cov * subpixel_scale;
+            if cov > 1e-4 {
+                out.push(RibbonPixelSample {
+                    px,
+                    py,
+                    tuft_idx,
+                    node_idx,
+                    coverage: cov,
+                    tau,
+                });
+            }
+        }
+    }
+}

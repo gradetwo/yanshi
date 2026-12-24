@@ -24,6 +24,7 @@ pub mod tile_field;
 pub mod two_phase_fluid;
 pub mod wash_patch;
 pub mod xieyi_planner;
+pub mod spectral_engine;
 pub mod xuan_substrate;
 
 #[cfg(test)]
