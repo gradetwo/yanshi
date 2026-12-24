@@ -280,6 +280,10 @@ fn main() {
                             samples: 16,
                         },
                         SpatialFilterOp::EdgeDetect { strength: 1.5 },
+                        SpatialFilterOp::ColorLut {
+                            size: 17,
+                            table: vec![0.5f32; 17 * 17 * 17 * 3],
+                        },
                         SpatialFilterOp::Relief {
                             is_alpha_height: false,
                             half_gain: 1.5,
@@ -299,7 +303,7 @@ fn main() {
                 )
                 .expect("apply_filter_chain");
             println!(
-                "[Chain]  13. 4-stage fused VRAM chain (motion->edge->relief->vignette, {fw}×{fh}): {:.2} ms",
+                "[Chain]  13. 5-stage fused VRAM chain (motion->edge->lut3d->relief->vignette, {fw}×{fh}): {:.2} ms",
                 t.elapsed().as_secs_f64() * 1e3
             );
         }

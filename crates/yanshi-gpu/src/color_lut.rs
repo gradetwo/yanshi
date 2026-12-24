@@ -12,6 +12,10 @@ const SHADER_COLOR_LUT_3D: &str = include_str!("shaders/color_lut_3d.wgsl");
 static COLOR_LUT_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static COLOR_LUT_LAST_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+pub(crate) fn record_color_lut_chain_hit() {
+    COLOR_LUT_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// 读取 3D Color LUT GPU 管线累计命中次数与最近一次执行耗时（微秒）。
 #[must_use]
 pub fn color_lut_gpu_stats() -> (u64, u64) {

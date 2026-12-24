@@ -1012,6 +1012,50 @@ pub(crate) fn extract_gpu_chain_op(
     }
 }
 
+
+/// 若该调整对象（满不透明度）支持在共享 GPU 上做显存直连滤镜链融合（目前支持 `color_lut`），
+/// 则提取其 `SpatialFilterOp`。
+#[cfg(feature = "gpu")]
+pub(crate) fn extract_gpu_adjustment_chain_op(
+    buffer: &Buffer,
+    kind_name: &str,
+    params: &Value,
+    opacity: f32,
+) -> Option<yanshi_gpu::spatial_blur::SpatialFilterOp> {
+    if (opacity - 1.0).abs() >= f32::EPSILON {
+        return None;
+    }
+    if buffer.width() == 0 || buffer.height() == 0 {
+        return None;
+    }
+    if !matches!(AdjustmentKind::from_name(kind_name)?, AdjustmentKind::ColorLut) {
+        return None;
+    }
+    let size = params.get("size").and_then(Value::as_u64).unwrap_or(0) as u32;
+    if !(2..=65).contains(&size) {
+        return None;
+    }
+    let table: Vec<f32> = params
+        .get("table")
+        .and_then(Value::as_array)
+        .map(|array| {
+            array
+                .iter()
+                .filter_map(Value::as_f64)
+                .map(|number| number as f32)
+                .collect()
+        })
+        .unwrap_or_default();
+    let expected = (size as usize)
+        .checked_mul(size as usize)
+        .and_then(|n| n.checked_mul(size as usize))
+        .and_then(|n| n.checked_mul(3))?;
+    if table.len() != expected {
+        return None;
+    }
+    Some(yanshi_gpu::spatial_blur::SpatialFilterOp::ColorLut { size, table })
+}
+
 /// 尝试在共享 `SpatialBlurGpu` 上以单次上传 + 单次提交 + 单次回读执行连续滤镜链；
 /// 无硬件 GPU 或画布像素低于阈值时返回 `false`，由调用方无缝回退到逐滤镜 CPU/GPU 路径。
 #[cfg(feature = "gpu")]
@@ -1111,20 +1155,42 @@ mod relief_gpu_tests {
         }
         let mut gpu_buf = cpu_buf.clone();
         let canvas = (80.0f64, 64.0f64);
-        let chain_specs = [
-            ("motion_blur", serde_json::json!({"angle": 25.0, "distance": 6.0, "samples": 10})),
-            ("edge_detect", serde_json::json!({"strength": 1.1})),
-            ("relief", serde_json::json!({"azimuth": 40.0, "elevation": 35.0, "strength": 0.9, "height_gain": 2.0, "height_source": "luminance"})),
-            ("vignette", serde_json::json!({"strength": 0.65, "radius": 0.3, "softness": 0.5})),
-        ];
-        let mut ops = Vec::new();
-        for (name, params) in &chain_specs {
-            ops.push(
-                extract_gpu_chain_op(&gpu_buf, name, params, 1.0, canvas)
-                    .expect("op should extract"),
-            );
-            assert!(apply_filter(&mut cpu_buf, name, params, 1.0, canvas));
+        // 构造 5³ 非恒等暖色 3D LUT 表用于混合 Filter + Adjustment 链融合测试
+        let lut_size = 5usize;
+        let mut lut_table = Vec::with_capacity(lut_size * lut_size * lut_size * 3);
+        for b in 0..lut_size {
+            for g in 0..lut_size {
+                for r in 0..lut_size {
+                    let rf = r as f32 / (lut_size - 1) as f32;
+                    let gf = g as f32 / (lut_size - 1) as f32;
+                    let bf = b as f32 / (lut_size - 1) as f32;
+                    lut_table.push((rf * 1.08).min(1.0));
+                    lut_table.push((gf * 0.96).min(1.0));
+                    lut_table.push((bf * 0.88).min(1.0));
+                }
+            }
         }
+        let lut_params = serde_json::json!({"size": lut_size, "table": lut_table});
+
+        let mut ops = Vec::new();
+        let f1 = serde_json::json!({"angle": 25.0, "distance": 6.0, "samples": 10});
+        ops.push(extract_gpu_chain_op(&gpu_buf, "motion_blur", &f1, 1.0, canvas).unwrap());
+        assert!(apply_filter(&mut cpu_buf, "motion_blur", &f1, 1.0, canvas));
+
+        let f2 = serde_json::json!({"strength": 1.1});
+        ops.push(extract_gpu_chain_op(&gpu_buf, "edge_detect", &f2, 1.0, canvas).unwrap());
+        assert!(apply_filter(&mut cpu_buf, "edge_detect", &f2, 1.0, canvas));
+
+        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "color_lut", &lut_params, 1.0).unwrap());
+        assert!(apply_adjustment(&mut cpu_buf, "color_lut", &lut_params, 1.0, canvas));
+
+        let f3 = serde_json::json!({"azimuth": 40.0, "elevation": 35.0, "strength": 0.9, "height_gain": 2.0, "height_source": "luminance"});
+        ops.push(extract_gpu_chain_op(&gpu_buf, "relief", &f3, 1.0, canvas).unwrap());
+        assert!(apply_filter(&mut cpu_buf, "relief", &f3, 1.0, canvas));
+
+        let f4 = serde_json::json!({"strength": 0.65, "radius": 0.3, "softness": 0.5});
+        ops.push(extract_gpu_chain_op(&gpu_buf, "vignette", &f4, 1.0, canvas).unwrap());
+        assert!(apply_filter(&mut cpu_buf, "vignette", &f4, 1.0, canvas));
         gpu.apply_filter_chain(gpu_buf.pixels_mut(), w, h, &ops)
             .expect("GPU filter chain failed");
 

@@ -13,6 +13,7 @@ const SHADER_EDGE_DETECT: &str = include_str!("shaders/edge_detect.wgsl");
 const SHADER_GEO_WARP: &str = include_str!("shaders/geo_warp.wgsl");
 const SHADER_RELIEF: &str = include_str!("shaders/relief.wgsl");
 const SHADER_VIGNETTE: &str = include_str!("shaders/vignette.wgsl");
+const SHADER_COLOR_LUT: &str = include_str!("shaders/color_lut_3d.wgsl");
 
 static MOTION_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static RADIAL_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -136,6 +137,13 @@ pub enum SpatialFilterOp {
         /// 衰减强度。
         strength: f32,
     },
+    /// 3D 颜色查找表（三线性插值，显存就地执行，零中间回读）。
+    ColorLut {
+        /// LUT 边长（2..=65）。
+        size: u32,
+        /// 展平的 RGB LUT 表（长度为 `size^3 * 3`）。
+        table: Vec<f32>,
+    },
 }
 
 /// 空间多采样模糊 GPU 加速最小像素阈值（按适配器等级区分）。
@@ -158,6 +166,7 @@ pub struct SpatialBlurGpu {
     geo_warp_pipeline: wgpu::ComputePipeline,
     relief_pipeline: wgpu::ComputePipeline,
     vignette_pipeline: wgpu::ComputePipeline,
+    color_lut_pipeline: wgpu::ComputePipeline,
     buffer_pool: std::sync::Mutex<Vec<(u64, u32, wgpu::Buffer)>>,
     readback_pool: std::sync::Mutex<Option<(u64, wgpu::Buffer)>>,
     upload_scratch: std::sync::Mutex<Vec<u8>>,
@@ -211,6 +220,7 @@ impl SpatialBlurGpu {
         let geo_warp_pipeline = make_pipeline("geo-warp-pipeline", SHADER_GEO_WARP);
         let relief_pipeline = make_pipeline("relief-pipeline", SHADER_RELIEF);
         let vignette_pipeline = make_pipeline("vignette-pipeline", SHADER_VIGNETTE);
+        let color_lut_pipeline = make_pipeline("chain-color-lut-pipeline", SHADER_COLOR_LUT);
 
         Ok(Self {
             device,
@@ -221,6 +231,7 @@ impl SpatialBlurGpu {
             geo_warp_pipeline,
             relief_pipeline,
             vignette_pipeline,
+            color_lut_pipeline,
             buffer_pool: std::sync::Mutex::new(Vec::new()),
             readback_pool: std::sync::Mutex::new(None),
             upload_scratch: std::sync::Mutex::new(Vec::new()),
@@ -681,7 +692,9 @@ impl SpatialBlurGpu {
         }
         let buf_b = self.acquire_buffer("spatial-chain-b", byte_len as u64, pp_usage);
 
+        let s_usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         let mut u_bufs: Vec<wgpu::Buffer> = Vec::with_capacity(ops.len());
+        let mut extra_s_bufs: Vec<wgpu::Buffer> = Vec::new();
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -693,6 +706,80 @@ impl SpatialBlurGpu {
         let mut executed = 0u64;
 
         for op in ops {
+            if let SpatialFilterOp::ColorLut { size, ref table } = *op {
+                let expected_lut = (size as usize)
+                    .checked_mul(size as usize)
+                    .and_then(|n| n.checked_mul(size as usize))
+                    .and_then(|n| n.checked_mul(3));
+                if !(2..=65).contains(&size) || expected_lut != Some(table.len()) {
+                    continue;
+                }
+                let total_px_u32 = width.saturating_mul(height);
+                let y_stride = size * 3;
+                let z_stride = size * size * 3;
+                let mut u = [0u8; 16];
+                u[0..4].copy_from_slice(&total_px_u32.to_le_bytes());
+                u[4..8].copy_from_slice(&size.to_le_bytes());
+                u[8..12].copy_from_slice(&y_stride.to_le_bytes());
+                u[12..16].copy_from_slice(&z_stride.to_le_bytes());
+                let u_buf = self.acquire_buffer("spatial-chain-lut-u", 16, u_usage);
+                self.queue.write_buffer(&u_buf, 0, &u);
+
+                let lut_byte_len = table.len() * 4;
+                let mut lut_bytes = self
+                    .upload_scratch
+                    .lock()
+                    .map(|mut g| std::mem::take(&mut *g))
+                    .unwrap_or_default();
+                lut_bytes.clear();
+                if lut_bytes.capacity() < lut_byte_len {
+                    lut_bytes.reserve(lut_byte_len - lut_bytes.len());
+                }
+                for &f in table {
+                    lut_bytes.extend_from_slice(&f.to_le_bytes());
+                }
+                let lut_buf = self.upload_bytes("spatial-chain-lut-table", &lut_bytes, s_usage);
+                if lut_bytes.capacity() <= 64 * 1024 * 1024 {
+                    if let Ok(mut g) = self.upload_scratch.lock() {
+                        *g = lut_bytes;
+                    }
+                }
+
+                let cur_in_place = if src_is_a { &buf_a } else { &buf_b };
+                let bg_layout = self.color_lut_pipeline.get_bind_group_layout(0);
+                let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("spatial-chain-lut-bg"),
+                    layout: &bg_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: u_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: lut_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: cur_in_place.as_entire_binding(),
+                        },
+                    ],
+                });
+                {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("spatial-chain-lut-pass"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(&self.color_lut_pipeline);
+                    pass.set_bind_group(0, &bg, &[]);
+                    pass.dispatch_workgroups(total_px_u32.div_ceil(256), 1, 1);
+                }
+                u_bufs.push(u_buf);
+                extra_s_bufs.push(lut_buf);
+                crate::color_lut::record_color_lut_chain_hit();
+                executed += 1;
+                continue;
+            }
             let (pipeline, u_bytes): (&wgpu::ComputePipeline, Vec<u8>) = match *op {
                 SpatialFilterOp::MotionBlur {
                     distance,
@@ -827,6 +914,7 @@ impl SpatialBlurGpu {
                     VIGNETTE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     (&self.vignette_pipeline, u.to_vec())
                 }
+                SpatialFilterOp::ColorLut { .. } => unreachable!(),
             };
 
             let u_buf = self.acquire_buffer("spatial-chain-u", u_bytes.len() as u64, u_usage);
@@ -886,6 +974,9 @@ impl SpatialBlurGpu {
         });
         for u_buf in u_bufs {
             self.release_buffer(u_buf, u_usage);
+        }
+        for s_buf in extra_s_bufs {
+            self.release_buffer(s_buf, s_usage);
         }
         self.release_buffer(buf_a, pp_usage);
         self.release_buffer(buf_b, pp_usage);

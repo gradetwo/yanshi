@@ -218,7 +218,10 @@ impl Renderer {
                 .as_ref()
                 .expect("batch prep_entry_arc populated every active candidate");
             #[cfg(feature = "gpu")]
-            if matches!(entry.primitive, Primitive::Filter { .. }) {
+            if matches!(
+                entry.primitive,
+                Primitive::Filter { .. } | Primitive::Adjustment { .. }
+            ) {
                 let canvas_dims = (state.width as f64, state.height as f64);
                 let mut chain_ops = Vec::new();
                 let mut end_idx = obj_idx;
@@ -227,27 +230,37 @@ impl Renderer {
                     let cand_entry = resolved_entries[end_idx]
                         .as_ref()
                         .expect("batch prep_entry_arc populated every active candidate");
-                    if let Primitive::Filter {
-                        ref name,
-                        ref params,
-                    } = cand_entry.primitive
-                    {
-                        let cand_opac = cand_obj
-                            .data
-                            .get("opacity")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(1.0) as f32;
-                        if let Some(op) = crate::filter::extract_gpu_chain_op(
+                    let cand_opac = cand_obj
+                        .data
+                        .get("opacity")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(1.0) as f32;
+                    let maybe_op = match cand_entry.primitive {
+                        Primitive::Filter {
+                            ref name,
+                            ref params,
+                        } => crate::filter::extract_gpu_chain_op(
                             layer_buffer,
                             name,
                             params,
                             cand_opac,
                             canvas_dims,
-                        ) {
-                            chain_ops.push(op);
-                            end_idx += 1;
-                            continue;
-                        }
+                        ),
+                        Primitive::Adjustment {
+                            ref kind,
+                            ref params,
+                        } => crate::filter::extract_gpu_adjustment_chain_op(
+                            layer_buffer,
+                            kind,
+                            params,
+                            cand_opac,
+                        ),
+                        _ => None,
+                    };
+                    if let Some(op) = maybe_op {
+                        chain_ops.push(op);
+                        end_idx += 1;
+                        continue;
                     }
                     break;
                 }

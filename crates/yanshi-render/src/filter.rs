@@ -1727,7 +1727,7 @@ mod name_whitelist_tests {
 mod filter_dispatch;
 use filter_dispatch::quad_param;
 #[cfg(feature = "gpu")]
-pub(crate) use filter_dispatch::{extract_gpu_chain_op, try_apply_filter_chain_gpu};
+pub(crate) use filter_dispatch::{extract_gpu_adjustment_chain_op, extract_gpu_chain_op, try_apply_filter_chain_gpu};
 pub use filter_dispatch::{
     apply_adjustment, apply_filter, calibrate_primaries_matrix, relief, relief_with_height_source,
     HeightSource,
