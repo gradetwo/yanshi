@@ -637,39 +637,39 @@ impl SpectralGpuEngine {
         buf
     }
 
-    fn readback_buffer(&self, src: &wgpu::Buffer, byte_len: usize) -> Result<Vec<u8>, String> {
-        if byte_len == 0 {
-            return Ok(Vec::new());
+    fn acquire_staging(&self, copy_len: u64) -> wgpu::Buffer {
+        let mut slot = self.readback_pool.lock().ok();
+        let reused = slot
+            .as_mut()
+            .and_then(|opt| opt.take())
+            .filter(|(cap, _)| *cap >= copy_len);
+        match reused {
+            Some((_, b)) => b,
+            None => self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("spectral-readback"),
+                size: copy_len.next_power_of_two().max(4096),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }),
         }
-        let t0 = std::time::Instant::now();
-        let copy_len = ((byte_len + 3) & !3) as u64;
-        let staging = {
-            let mut slot = self.readback_pool.lock().ok();
-            let reused = slot
-                .as_mut()
-                .and_then(|opt| opt.take())
-                .filter(|(cap, _)| *cap >= copy_len);
-            match reused {
-                Some((_, b)) => b,
-                None => self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("spectral-readback"),
-                    size: copy_len.next_power_of_two().max(4096),
-                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                    mapped_at_creation: false,
-                }),
-            }
-        };
+    }
 
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("spectral-readback-copy"),
-            });
-        enc.copy_buffer_to_buffer(src, 0, &staging, 0, copy_len);
+    fn submit_and_readback_with<T, F: FnOnce(&[u8]) -> T>(
+        &self,
+        enc: wgpu::CommandEncoder,
+        staging: wgpu::Buffer,
+        byte_len: usize,
+        copy_len: u64,
+        decode: F,
+    ) -> Result<T, String> {
         let t_sub = std::time::Instant::now();
         self.queue.submit(Some(enc.finish()));
-        SPEC_SUBMIT_NS.store(t_sub.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        SPEC_SUBMIT_NS.store(
+            t_sub.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
 
+        let t0 = std::time::Instant::now();
         let slice = staging.slice(..copy_len);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |res| {
@@ -679,11 +679,10 @@ impl SpectralGpuEngine {
         let result = match rx.recv_timeout(std::time::Duration::from_secs(30)) {
             Ok(Ok(())) => {
                 let data = slice.get_mapped_range();
-                let mut out = Vec::with_capacity(byte_len);
-                out.extend_from_slice(&data[..byte_len]);
+                let val = decode(&data[..byte_len]);
                 drop(data);
                 staging.unmap();
-                Ok(out)
+                Ok(val)
             }
             Ok(Err(e)) => Err(format!("gpu_map_error:{e:?}")),
             Err(e) => Err(format!("gpu_readback_timeout:{e:?}")),
@@ -693,7 +692,10 @@ impl SpectralGpuEngine {
                 *slot = Some((staging.size(), staging));
             }
         }
-        SPEC_READBACK_NS.store(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        SPEC_READBACK_NS.store(
+            t0.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         SPEC_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         result
     }
@@ -779,19 +781,22 @@ impl SpectralGpuEngine {
             pass.set_bind_group(0, &bg, &[]);
             pass.dispatch_workgroups(8, 8, tile_count);
         }
-        self.queue.submit(Some(enc.finish()));
+        let copy_len = ((out_bytes_len + 3) & !3) as u64;
+        let staging = self.acquire_staging(copy_len);
+        enc.copy_buffer_to_buffer(&out_buf, 0, &staging, 0, copy_len);
 
-        let raw = self.readback_buffer(&out_buf, out_bytes_len);
+        let res = self.submit_and_readback_with(enc, staging, out_bytes_len, copy_len, |raw| {
+            let mut out = Vec::with_capacity(out_u32_len);
+            for c in raw.chunks_exact(4) {
+                out.push(u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+            }
+            out
+        });
         self.release_buffer(u_buf, u_usage);
         self.release_buffer(origin_buf, s_usage);
         self.release_buffer(fiber_buf, s_usage);
         self.release_buffer(out_buf, out_usage);
-        let raw = raw?;
-        let mut out = Vec::with_capacity(out_u32_len);
-        for c in raw.chunks_exact(4) {
-            out.push(u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
-        }
-        Ok(out)
+        res
     }
 
     /// 2. 4 色确定性 PME 双相流体多步 GPU 驻留演进（单次提交 `steps * 4` 个色阶 pass，零中间回读）。
@@ -934,11 +939,27 @@ impl SpectralGpuEngine {
             pass.dispatch_workgroups(8, 8, tile_count as u32);
             read_from_a = !read_from_a;
         }
-        self.queue.submit(Some(enc.finish()));
-
         let final_fluid_buf = if read_from_a { &fluid_a } else { &fluid_b };
-        let fluid_raw = self.readback_buffer(final_fluid_buf, total_px * 32);
-        let state_raw = self.readback_buffer(&state_buf, total_px * 32);
+        let half_bytes = total_px * 32;
+        let total_bytes = half_bytes * 2;
+        let copy_len = total_bytes as u64;
+        let staging = self.acquire_staging(copy_len);
+        // 单次提交合并多步 Compute + 双输出回读拷贝，消除 2 次多余 queue.submit 与第 2 次 poll 等待
+        enc.copy_buffer_to_buffer(final_fluid_buf, 0, &staging, 0, half_bytes as u64);
+        enc.copy_buffer_to_buffer(&state_buf, 0, &staging, half_bytes as u64, half_bytes as u64);
+
+        let res = self.submit_and_readback_with(enc, staging, total_bytes, copy_len, |raw| {
+            let (fluid_raw, state_raw) = raw.split_at(half_bytes);
+            let mut fluid_out = Vec::with_capacity(total_px);
+            for c in fluid_raw.chunks_exact(32) {
+                fluid_out.push(FluidPingGpu::from_le_chunk(c));
+            }
+            let mut state_out = Vec::with_capacity(total_px);
+            for c in state_raw.chunks_exact(32) {
+                state_out.push(PixelStateIoGpu::from_le_chunk(c));
+            }
+            (fluid_out, state_out)
+        });
         self.release_buffer(u_buf, u_usage);
         self.release_buffer(meta_buf, s_usage);
         self.release_buffer(spec_buf, s_usage);
@@ -946,18 +967,7 @@ impl SpectralGpuEngine {
         self.release_buffer(fluid_a, rw_usage);
         self.release_buffer(fluid_b, rw_usage);
         self.release_buffer(state_buf, rw_usage);
-        let fluid_raw = fluid_raw?;
-        let state_raw = state_raw?;
-
-        let mut fluid_out = Vec::with_capacity(total_px);
-        for c in fluid_raw.chunks_exact(32) {
-            fluid_out.push(FluidPingGpu::from_le_chunk(c));
-        }
-        let mut state_out = Vec::with_capacity(total_px);
-        for c in state_raw.chunks_exact(32) {
-            state_out.push(PixelStateIoGpu::from_le_chunk(c));
-        }
-        Ok((fluid_out, state_out))
+        res
     }
 
     /// 3. 8 波段 Kubelka-Munk + Saunderson 渲染或透明增量 RGBA8 导出。
@@ -1046,9 +1056,13 @@ impl SpectralGpuEngine {
             pass.set_bind_group(0, &bg, &[]);
             pass.dispatch_workgroups(wg_x, wg_y, 1);
         }
-        self.queue.submit(Some(enc.finish()));
+        let copy_len = ((out_bytes_len + 3) & !3) as u64;
+        let staging = self.acquire_staging(copy_len);
+        enc.copy_buffer_to_buffer(&out_buf, 0, &staging, 0, copy_len);
 
-        let res = self.readback_buffer(&out_buf, out_bytes_len);
+        let res = self.submit_and_readback_with(enc, staging, out_bytes_len, copy_len, |raw| {
+            raw.to_vec()
+        });
         self.release_buffer(u_buf, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         self.release_buffer(opt_buf, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
         self.release_buffer(px_buf, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
@@ -1149,23 +1163,25 @@ impl SpectralGpuEngine {
             pass.set_bind_group(0, &bg, &[]);
             pass.dispatch_workgroups(wg_x, wg_y, 1);
         }
-        self.queue.submit(Some(enc.finish()));
+        let copy_len = ((out_bytes_len + 3) & !3) as u64;
+        let staging = self.acquire_staging(copy_len);
+        enc.copy_buffer_to_buffer(&out_buf, 0, &staging, 0, copy_len);
 
-        let raw = self.readback_buffer(&out_buf, out_bytes_len);
+        let res = self.submit_and_readback_with(enc, staging, out_bytes_len, copy_len, |raw| {
+            let mut out = Vec::with_capacity(total_px);
+            for c in raw.chunks_exact(16) {
+                let f = |i: usize| {
+                    f32::from_le_bytes([c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3]])
+                };
+                out.push([f(0), f(1), f(2)]);
+            }
+            out
+        });
         self.release_buffer(u_buf, u_usage);
         self.release_buffer(opt_buf, s_usage);
         self.release_buffer(px_buf, s_usage);
         self.release_buffer(out_buf, out_usage);
-
-        let raw = raw?;
-        let mut out = Vec::with_capacity(total_px);
-        for c in raw.chunks_exact(16) {
-            let f = |i: usize| {
-                f32::from_le_bytes([c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3]])
-            };
-            out.push([f(0), f(1), f(2)]);
-        }
-        Ok(out)
+        res
     }
 
     /// 4. 批量固着层 8 波段 Kubelka-Munk 烘焙（`dry_all_to_fixture`）。
@@ -1285,10 +1301,28 @@ impl SpectralGpuEngine {
             pass.set_bind_group(0, &bg, &[]);
             pass.dispatch_workgroups(8, 8, params.tile_count);
         }
-        self.queue.submit(Some(enc.finish()));
+        let half_bytes = total_px * 16;
+        let total_bytes = half_bytes * 2;
+        let copy_len = total_bytes as u64;
+        let staging = self.acquire_staging(copy_len);
+        // 单次提交合并固着烘焙与 lo/hi 双通道回读拷贝
+        enc.copy_buffer_to_buffer(&lo_buf, 0, &staging, 0, half_bytes as u64);
+        enc.copy_buffer_to_buffer(&hi_buf, 0, &staging, half_bytes as u64, half_bytes as u64);
 
-        let lo_raw = self.readback_buffer(&lo_buf, total_px * 16);
-        let hi_raw = self.readback_buffer(&hi_buf, total_px * 16);
+        let res = self.submit_and_readback_with(enc, staging, total_bytes, copy_len, |raw| {
+            let (lo_raw, hi_raw) = raw.split_at(half_bytes);
+            let unpack_vec4s = |slice: &[u8]| {
+                let mut out = Vec::with_capacity(total_px);
+                for c in slice.chunks_exact(16) {
+                    let f = |i: usize| {
+                        f32::from_le_bytes([c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3]])
+                    };
+                    out.push([f(0), f(1), f(2), f(3)]);
+                }
+                out
+            };
+            (unpack_vec4s(lo_raw), unpack_vec4s(hi_raw))
+        });
         self.release_buffer(u_buf, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         self.release_buffer(opt_buf, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
         self.release_buffer(masses_buf, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
@@ -1301,19 +1335,7 @@ impl SpectralGpuEngine {
             hi_buf,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
         );
-        let lo_raw = lo_raw?;
-        let hi_raw = hi_raw?;
-        let unpack_vec4s = |raw: &[u8]| {
-            let mut out = Vec::with_capacity(total_px);
-            for c in raw.chunks_exact(16) {
-                let f = |i: usize| {
-                    f32::from_le_bytes([c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3]])
-                };
-                out.push([f(0), f(1), f(2), f(3)]);
-            }
-            out
-        };
-        Ok((unpack_vec4s(&lo_raw), unpack_vec4s(&hi_raw)))
+        res
     }
 }
 

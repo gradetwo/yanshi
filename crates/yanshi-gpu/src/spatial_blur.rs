@@ -53,6 +53,7 @@ pub struct SpatialBlurGpu {
     geo_warp_pipeline: wgpu::ComputePipeline,
     buffer_pool: std::sync::Mutex<Vec<(u64, u32, wgpu::Buffer)>>,
     readback_pool: std::sync::Mutex<Option<(u64, wgpu::Buffer)>>,
+    upload_scratch: std::sync::Mutex<Vec<u8>>,
     adapter_note: String,
     device_class: DeviceClass,
 }
@@ -143,6 +144,7 @@ impl SpatialBlurGpu {
             geo_warp_pipeline,
             buffer_pool: std::sync::Mutex::new(Vec::new()),
             readback_pool: std::sync::Mutex::new(None),
+            upload_scratch: std::sync::Mutex::new(Vec::new()),
             adapter_note,
             device_class,
         })
@@ -211,36 +213,30 @@ impl SpatialBlurGpu {
         buf
     }
 
-    fn readback_buffer(&self, src: &wgpu::Buffer, byte_len: usize) -> Result<Vec<u8>, String> {
-        if byte_len == 0 {
-            return Ok(Vec::new());
+    fn acquire_staging(&self, copy_len: u64) -> wgpu::Buffer {
+        let mut slot = self.readback_pool.lock().ok();
+        let reused = slot
+            .as_mut()
+            .and_then(|opt| opt.take())
+            .filter(|(cap, _)| *cap >= copy_len);
+        match reused {
+            Some((_, b)) => b,
+            None => self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("spatial-blur-readback"),
+                size: copy_len.next_power_of_two().max(4096),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }),
         }
-        let copy_len = ((byte_len + 3) & !3) as u64;
-        let staging = {
-            let mut slot = self.readback_pool.lock().ok();
-            let reused = slot
-                .as_mut()
-                .and_then(|opt| opt.take())
-                .filter(|(cap, _)| *cap >= copy_len);
-            match reused {
-                Some((_, b)) => b,
-                None => self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("spatial-blur-readback"),
-                    size: copy_len.next_power_of_two().max(4096),
-                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                    mapped_at_creation: false,
-                }),
-            }
-        };
+    }
 
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("spatial-blur-readback-enc"),
-            });
-        enc.copy_buffer_to_buffer(src, 0, &staging, 0, copy_len);
-        self.queue.submit(Some(enc.finish()));
-
+    fn finish_readback_with<T, F: FnOnce(&[u8]) -> T>(
+        &self,
+        staging: wgpu::Buffer,
+        byte_len: usize,
+        copy_len: u64,
+        decode: F,
+    ) -> Result<T, String> {
         let slice = staging.slice(..copy_len);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |res| {
@@ -250,11 +246,10 @@ impl SpatialBlurGpu {
         let res = match rx.recv_timeout(std::time::Duration::from_secs(30)) {
             Ok(Ok(())) => {
                 let data = slice.get_mapped_range();
-                let mut out = Vec::with_capacity(byte_len);
-                out.extend_from_slice(&data[..byte_len]);
+                let val = decode(&data[..byte_len]);
                 drop(data);
                 staging.unmap();
-                Ok(out)
+                Ok(val)
             }
             Ok(Err(e)) => Err(format!("gpu_map_error:{e:?}")),
             Err(e) => Err(format!("gpu_readback_timeout:{e:?}")),
@@ -294,12 +289,26 @@ impl SpatialBlurGpu {
 
         let u_buf = self.upload_bytes("sb-u", uniform_bytes, wgpu::BufferUsages::UNIFORM);
 
-        let mut src_bytes = Vec::with_capacity(byte_len);
+        let mut src_bytes = self
+            .upload_scratch
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        src_bytes.clear();
+        src_bytes.reserve(byte_len);
         for &v in pixels.iter() {
             src_bytes.extend_from_slice(&v.to_le_bytes());
         }
         let src_buf = self.upload_bytes("sb-src", &src_bytes, wgpu::BufferUsages::STORAGE);
+        if src_bytes.capacity() <= 64 * 1024 * 1024 {
+            src_bytes.clear();
+            if let Ok(mut g) = self.upload_scratch.lock() {
+                *g = src_bytes;
+            }
+        }
         let dst_buf = self.acquire_buffer("sb-dst", byte_len as u64, out_usage);
+        let copy_len = ((byte_len + 3) & !3) as u64;
+        let staging = self.acquire_staging(copy_len);
 
         let bg_layout = pipeline.get_bind_group_layout(0);
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -337,17 +346,19 @@ impl SpatialBlurGpu {
             pass.set_bind_group(0, &bg, &[]);
             pass.dispatch_workgroups(wg_x, wg_y, 1);
         }
+        // 单次提交合并 Compute 与回读拷贝，消除第二次 queue.submit 与中间 Vec<u8> 分配
+        enc.copy_buffer_to_buffer(&dst_buf, 0, &staging, 0, copy_len);
         self.queue.submit(Some(enc.finish()));
 
-        let raw = self.readback_buffer(&dst_buf, byte_len);
+        let res = self.finish_readback_with(staging, byte_len, copy_len, |raw| {
+            for (dst, c) in pixels.iter_mut().zip(raw.chunks_exact(4)) {
+                *dst = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+            }
+        });
         self.release_buffer(u_buf, u_usage);
         self.release_buffer(src_buf, s_usage);
         self.release_buffer(dst_buf, out_usage);
-
-        let raw = raw?;
-        for (dst, c) in pixels.iter_mut().zip(raw.chunks_exact(4)) {
-            *dst = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-        }
+        res?;
         SPATIAL_LAST_US.store(t0.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }

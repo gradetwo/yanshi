@@ -42,6 +42,7 @@ pub struct ColorLutGpu {
     pipeline: wgpu::ComputePipeline,
     buffer_pool: std::sync::Mutex<Vec<(u64, u32, wgpu::Buffer)>>,
     readback_pool: std::sync::Mutex<Option<(u64, wgpu::Buffer)>>,
+    upload_scratch: std::sync::Mutex<Vec<u8>>,
     adapter_note: String,
     device_class: DeviceClass,
 }
@@ -122,6 +123,7 @@ impl ColorLutGpu {
             pipeline,
             buffer_pool: std::sync::Mutex::new(Vec::new()),
             readback_pool: std::sync::Mutex::new(None),
+            upload_scratch: std::sync::Mutex::new(Vec::new()),
             adapter_note,
             device_class,
         })
@@ -190,36 +192,30 @@ impl ColorLutGpu {
         buf
     }
 
-    fn readback_buffer(&self, src: &wgpu::Buffer, byte_len: usize) -> Result<Vec<u8>, String> {
-        if byte_len == 0 {
-            return Ok(Vec::new());
+    fn acquire_staging(&self, copy_len: u64) -> wgpu::Buffer {
+        let mut slot = self.readback_pool.lock().ok();
+        let reused = slot
+            .as_mut()
+            .and_then(|opt| opt.take())
+            .filter(|(cap, _)| *cap >= copy_len);
+        match reused {
+            Some((_, b)) => b,
+            None => self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("color-lut-readback"),
+                size: copy_len.next_power_of_two().max(4096),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }),
         }
-        let copy_len = ((byte_len + 3) & !3) as u64;
-        let staging = {
-            let mut slot = self.readback_pool.lock().ok();
-            let reused = slot
-                .as_mut()
-                .and_then(|opt| opt.take())
-                .filter(|(cap, _)| *cap >= copy_len);
-            match reused {
-                Some((_, b)) => b,
-                None => self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("color-lut-readback"),
-                    size: copy_len.next_power_of_two().max(4096),
-                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                    mapped_at_creation: false,
-                }),
-            }
-        };
+    }
 
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("color-lut-readback-enc"),
-            });
-        enc.copy_buffer_to_buffer(src, 0, &staging, 0, copy_len);
-        self.queue.submit(Some(enc.finish()));
-
+    fn finish_readback_with<T, F: FnOnce(&[u8]) -> T>(
+        &self,
+        staging: wgpu::Buffer,
+        byte_len: usize,
+        copy_len: u64,
+        decode: F,
+    ) -> Result<T, String> {
         let slice = staging.slice(..copy_len);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |res| {
@@ -229,11 +225,10 @@ impl ColorLutGpu {
         let res = match rx.recv_timeout(std::time::Duration::from_secs(30)) {
             Ok(Ok(())) => {
                 let data = slice.get_mapped_range();
-                let mut out = Vec::with_capacity(byte_len);
-                out.extend_from_slice(&data[..byte_len]);
+                let val = decode(&data[..byte_len]);
                 drop(data);
                 staging.unmap();
-                Ok(out)
+                Ok(val)
             }
             Ok(Err(e)) => Err(format!("gpu_map_error:{e:?}")),
             Err(e) => Err(format!("gpu_readback_timeout:{e:?}")),
@@ -281,11 +276,18 @@ impl ColorLutGpu {
         let z_stride = size * size * 3;
         let bg_layout = self.pipeline.get_bind_group_layout(0);
 
+        let mut chunk_bytes = self
+            .upload_scratch
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
         let mut offset_px = 0usize;
-        let mut chunk_bytes = Vec::new();
+        let mut result: Result<(), String> = Ok(());
         while offset_px < total_px {
             let chunk_px = (total_px - offset_px).min(MAX_CHUNK_PIXELS);
             let slice = &mut pixels[offset_px * 4..(offset_px + chunk_px) * 4];
+            let byte_len = slice.len() * 4;
+            let copy_len = ((byte_len + 3) & !3) as u64;
 
             let mut u_bytes = [0u8; 16];
             u_bytes[0..4].copy_from_slice(&(chunk_px as u32).to_le_bytes());
@@ -295,7 +297,7 @@ impl ColorLutGpu {
             let u_buf = self.upload_bytes("color-lut-u", &u_bytes, wgpu::BufferUsages::UNIFORM);
 
             chunk_bytes.clear();
-            chunk_bytes.reserve(slice.len() * 4);
+            chunk_bytes.reserve(byte_len);
             for &v in slice.iter() {
                 chunk_bytes.extend_from_slice(&v.to_le_bytes());
             }
@@ -304,6 +306,7 @@ impl ColorLutGpu {
                 &chunk_bytes,
                 wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             );
+            let staging = self.acquire_staging(copy_len);
 
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("color-lut-bg"),
@@ -339,26 +342,33 @@ impl ColorLutGpu {
                 pass.set_bind_group(0, &bg, &[]);
                 pass.dispatch_workgroups(wg_x, 1, 1);
             }
+            // 单次提交合并 Compute 与回读拷贝，消除第二次 queue.submit 驱动开销
+            enc.copy_buffer_to_buffer(&px_buf, 0, &staging, 0, copy_len);
             self.queue.submit(Some(enc.finish()));
 
-            let readback = self.readback_buffer(&px_buf, slice.len() * 4);
+            let read_res = self.finish_readback_with(staging, byte_len, copy_len, |raw| {
+                for (dst, c) in slice.iter_mut().zip(raw.chunks_exact(4)) {
+                    *dst = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                }
+            });
             self.release_buffer(u_buf, u_usage);
             self.release_buffer(px_buf, rw_usage);
 
-            let raw = match readback {
-                Ok(b) => b,
-                Err(e) => {
-                    self.release_buffer(lut_buf, s_usage);
-                    return Err(e);
-                }
-            };
-            for (dst, c) in slice.iter_mut().zip(raw.chunks_exact(4)) {
-                *dst = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+            if let Err(e) = read_res {
+                result = Err(e);
+                break;
             }
             offset_px += chunk_px;
         }
-
+        if chunk_bytes.capacity() <= 64 * 1024 * 1024 {
+            chunk_bytes.clear();
+            if let Ok(mut g) = self.upload_scratch.lock() {
+                *g = chunk_bytes;
+            }
+        }
         self.release_buffer(lut_buf, s_usage);
+        result?;
+
         COLOR_LUT_LAST_US.store(t0.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
         COLOR_LUT_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
