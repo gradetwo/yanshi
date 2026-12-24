@@ -3726,7 +3726,7 @@ pub fn rasterize_stroke_buffer(
 
         let max_bend =
             ((l - z) * (0.45 + 0.55 * (1.0 - stiff)) * (0.5 + 0.5 * cfg.profile.friction))
-                .clamp(0.5, l * 0.85);
+                .clamp(0.5, (l * 0.85).max(0.5));
         st.root_pos = [pt.x, pt.y, z];
         let lag_x = st.tip_pos[0] - pt.x;
         let lag_y = st.tip_pos[1] - pt.y;
@@ -4951,9 +4951,10 @@ pub fn rasterize_stroke_buffer(
             && r_minor > r_entry_init * 1.25
             && cur_travel < r_major * 2.4
         {
-            let max_r_back = (cur_travel * 0.42 + r_entry_init * 0.55)
-                .clamp(r_entry_init.max(1.2), r_major);
-            (r_major / max_r_back).clamp(1.0, 4.5)
+            let hi = r_major.max(0.1);
+            let lo = r_entry_init.max(1.2).min(hi);
+            let max_r_back = (cur_travel * 0.42 + r_entry_init * 0.55).clamp(lo, hi);
+            (hi / max_r_back).clamp(1.0, 4.5)
         } else {
             1.0
         };

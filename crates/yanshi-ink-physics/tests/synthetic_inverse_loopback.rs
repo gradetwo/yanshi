@@ -456,3 +456,44 @@ fn benchmark_suite_a_multi_char_crossing_and_counter_cpu_budget() {
         );
     }
 }
+
+#[test]
+fn subpixel_hairline_rapid_widening_does_not_panic_on_back_r_clamp() {
+    let mut world = InkPhysicsWorld::new(42, 64, 64);
+    // 复现《西江月·井冈山》fit-plate 中 r_major < 1.2 且短程铺毫触发 max_r_back clamp panic 的路径
+    let pts = vec![
+        StrokeSamplePoint {
+            x: 16.0,
+            y: 32.0,
+            pressure: 0.12,
+            width: Some(0.45),
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 17.2,
+            y: 32.0,
+            pressure: 0.40,
+            width: Some(1.50),
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 18.5,
+            y: 32.0,
+            pressure: 0.45,
+            width: Some(1.53),
+            ..StrokeSamplePoint::default()
+        },
+    ];
+    let req = InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-langhao",
+        size_px: 2.0,
+        points: &pts,
+        preserve_stroke_width: true,
+        evolve_steps: 1,
+        ..InkStrokeRequest::default()
+    };
+    let out = world.apply_stroke(&req);
+    assert!(out.dirty_rect.x1 > out.dirty_rect.x0 && out.dirty_rect.y1 > out.dirty_rect.y0);
+}
