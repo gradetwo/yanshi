@@ -11,7 +11,9 @@ pub mod xpbd_bristle;
 use std::collections::BTreeMap;
 
 pub use fiber_tensor::{analytic_fiber_kernel, bake_substrate_tile, gold_fleck_mask_mm, SubstrateTile};
+use fiber_tensor::{exp_neg_fast_lut, exp_neg_lut};
 pub use grid_reservoir::{GridReservoirState, MAX_BRUSH_PIGMENTS};
+use grid_reservoir::{pow_one_minus_1p3_lut, pow_one_minus_1p4_lut};
 pub use km8::{
     paper_observed_linear_srgb,
     km_layer_over_8band, km_layer_over_8band_subpixel, linear_srgb_to_cielab, linear_to_srgb_u8,
@@ -28,8 +30,9 @@ pub use smooth_oracle::{
     SurrogateStrokeParams,
 };
 pub use xpbd_bristle::{
-    rasterize_swept_ribbons, BrushHandlePoseMm, MultiTuftBristleState, RibbonPixelSample,
-    DEFAULT_BRIDGE_PAIRS, NODES_PER_TUFT, NUM_BRIDGES, NUM_TUFTS,
+    rasterize_swept_ribbons, rasterize_swept_ribbons_dedup, BrushHandlePoseMm,
+    MultiTuftBristleState, RibbonPixelSample, RibbonRasterScratch, DEFAULT_BRIDGE_PAIRS,
+    NODES_PER_TUFT, NUM_BRIDGES, NUM_TUFTS,
 };
 
 use crate::tile_field::TileCoord;
@@ -289,7 +292,10 @@ impl SpectralInkWorld {
         let dx = self.canvas.dx_mm();
         let px_area_mm2 = dx * dx;
         let inv_px_area = 1.0 / px_area_mm2.max(1e-9);
-        let mut samples: Vec<RibbonPixelSample> = Vec::with_capacity(4096);
+        let mut samples: Vec<RibbonPixelSample> = Vec::with_capacity(1024);
+        let mut raster_scratch = RibbonRasterScratch::default();
+        let lut13 = pow_one_minus_1p3_lut();
+        let lut14 = pow_one_minus_1p4_lut();
 
         // 单步最大允许物理位移：保证即使直接传入 2 点稀疏长线段也不会发生超音速跳变
         let max_step_mm = (bristle.base_radius_mm[0] * 0.75).clamp(0.30, 1.40);
@@ -305,6 +311,7 @@ impl SpectralInkWorld {
                                 reservoir: &mut GridReservoirState,
                                 target_pose: BrushHandlePoseMm,
                                 target_w_mm: f32,
+                                raster_scratch: &mut RibbonRasterScratch,
                                 samples: &mut Vec<RibbonPixelSample>| {
             if target_w_mm > 0.0 {
                 bristle.active_width_scale = (target_w_mm / natural_diam_mm).clamp(0.10, 2.5);
@@ -316,12 +323,13 @@ impl SpectralInkWorld {
             bristle.step_xpbd(target_pose, &sat, world.sim_mode);
             reservoir.step_internal_capillary(bristle, target_pose.dt_s);
 
-            rasterize_swept_ribbons(
+            rasterize_swept_ribbons_dedup(
                 &prev,
                 bristle,
                 world.canvas,
                 world.width_px as i32,
                 world.height_px as i32,
+                raster_scratch,
                 samples,
             );
 
@@ -340,9 +348,21 @@ impl SpectralInkWorld {
                 world.paper_kind,
                 XuanPaperKind::XuanSized | XuanPaperKind::SilkWeave | XuanPaperKind::GoldFleckXuan
             );
-            let dry_bite_active = !sized_surface && bristle.dry_fiber_bite > 0.02;
-            let bite_scale = bristle.dry_fiber_bite.clamp(0.25, 1.35);
             let low_cohesion = bristle.wet_cohesion_boost < 0.90;
+            let dry_sat_thresh = if low_cohesion { 0.50 } else { 0.32 };
+            let mut any_dry_node = false;
+            if !sized_surface && bristle.dry_fiber_bite > 0.02 {
+                'chk_dry: for kk in 0..xpbd_bristle::NUM_TUFTS {
+                    for jj in 2..xpbd_bristle::NODES_PER_TUFT {
+                        if sat[kk][jj] < dry_sat_thresh {
+                            any_dry_node = true;
+                            break 'chk_dry;
+                        }
+                    }
+                }
+            }
+            let dry_bite_active = any_dry_node;
+            let bite_scale = bristle.dry_fiber_bite.clamp(0.25, 1.35);
 
             let mut active_bps = [0usize; MAX_BRUSH_PIGMENTS];
             let mut active_bp_len = 0usize;
@@ -360,8 +380,8 @@ impl SpectralInkWorld {
 
             while idx < n_samples {
                 let s0 = samples[idx];
-                let tx = s0.px.div_euclid(TILE_SIZE as i32);
-                let ty = s0.py.div_euclid(TILE_SIZE as i32);
+                let tx = s0.px >> 6;
+                let ty = s0.py >> 6;
                 let coord = TileCoord { tx, ty };
 
                 if slot_cache_coord != Some(coord) {
@@ -397,16 +417,14 @@ impl SpectralInkWorld {
 
                 while idx < n_samples {
                     let s = samples[idx];
-                    if s.px.div_euclid(TILE_SIZE as i32) != tx
-                        || s.py.div_euclid(TILE_SIZE as i32) != ty
-                    {
+                    if (s.px >> 6) != tx || (s.py >> 6) != ty {
                         break;
                     }
                     idx += 1;
 
-                    let lx = s.px.rem_euclid(TILE_SIZE as i32) as usize;
-                    let ly = s.py.rem_euclid(TILE_SIZE as i32) as usize;
-                    let ti = ly * TILE_SIZE + lx;
+                    let lx = (s.px & 63) as usize;
+                    let ly = (s.py & 63) as usize;
+                    let ti = (ly << 6) | lx;
 
                     let k = s.tuft_idx as usize;
                     let j = s.node_idx as usize;
@@ -436,7 +454,6 @@ impl SpectralInkWorld {
                         }
                     }
 
-                    let contact_area = px_area_mm2 * s.coverage;
                     let mut paper_mob_for_brush = [0.0f32; MAX_BRUSH_PIGMENTS];
                     for &bp in &active_bps[..active_bp_len] {
                         let ts = tile_slot_map[bp];
@@ -445,16 +462,20 @@ impl SpectralInkWorld {
                         }
                     }
 
-                    let (jw_mm3, dc_by_brush) = reservoir.exchange_with_paper_cell(
+                    let (jw_mm3, dc_by_brush) = reservoir.exchange_with_paper_cell_dedup(
                         k,
                         j,
                         fn_mn,
                         slip_v,
-                        contact_area,
+                        px_area_mm2,
+                        s.coverage,
                         paper_h,
                         paper_th,
                         &paper_mob_for_brush,
+                        &active_bps[..active_bp_len],
                         step_dt,
+                        lut13,
+                        lut14,
                     );
 
                     tile.h_surf[ti] = (paper_h + jw_mm3 * inv_px_area).max(0.0);
@@ -479,7 +500,7 @@ impl SpectralInkWorld {
         bristle.reset_to_pose(poses[0]);
         let mut settle_pose = poses[0];
         settle_pose.dt_s = settle_pose.dt_s.clamp(0.004, 0.02);
-        deposit_step(self, bristle, reservoir, settle_pose, w0_mm, &mut samples);
+        deposit_step(self, bristle, reservoir, settle_pose, w0_mm, &mut raster_scratch, &mut samples);
 
         let mut prev_pose = poses[0];
         let mut prev_w = w0_mm;
@@ -507,7 +528,7 @@ impl SpectralInkWorld {
                     pressure: prev_pose.pressure + (pose.pressure - prev_pose.pressure) * t,
                     dt_s: sub_dt,
                 };
-                deposit_step(self, bristle, reservoir, interp, interp_w, &mut samples);
+                deposit_step(self, bristle, reservoir, interp, interp_w, &mut raster_scratch, &mut samples);
             }
             prev_pose = pose;
             prev_w = cur_w;
@@ -530,38 +551,61 @@ impl SpectralInkWorld {
             evaporation_enabled,
         );
         for _ in 0..steps {
-            // 预烘焙当前所有活跃瓦片及其 4 邻域的 16 KB 纤维张量瓦片
-            let active_coords: Vec<TileCoord> = self
-                .fluids
-                .iter()
-                .filter(|(_, t)| !t.sleeping)
-                .map(|(&c, _)| c)
-                .collect();
-            for c in active_coords {
-                self.ensure_substrate_tile(c);
+            // 并行预烘焙当前所有活跃瓦片及其 4 邻域中尚未缓存的 16 KB 纤维张量瓦片
+            let mut missing_subs: Vec<TileCoord> = Vec::new();
+            for (&c, t) in self.fluids.iter() {
+                if t.sleeping {
+                    continue;
+                }
+                if !self.substrates.contains_key(&c) {
+                    missing_subs.push(c);
+                }
                 if c.tx + 1 < max_tx {
-                    self.ensure_substrate_tile(TileCoord {
-                        tx: c.tx + 1,
-                        ty: c.ty,
-                    });
+                    let n = TileCoord { tx: c.tx + 1, ty: c.ty };
+                    if !self.substrates.contains_key(&n) {
+                        missing_subs.push(n);
+                    }
                 }
                 if c.tx > 0 {
-                    self.ensure_substrate_tile(TileCoord {
-                        tx: c.tx - 1,
-                        ty: c.ty,
-                    });
+                    let n = TileCoord { tx: c.tx - 1, ty: c.ty };
+                    if !self.substrates.contains_key(&n) {
+                        missing_subs.push(n);
+                    }
                 }
                 if c.ty + 1 < max_ty {
-                    self.ensure_substrate_tile(TileCoord {
-                        tx: c.tx,
-                        ty: c.ty + 1,
-                    });
+                    let n = TileCoord { tx: c.tx, ty: c.ty + 1 };
+                    if !self.substrates.contains_key(&n) {
+                        missing_subs.push(n);
+                    }
                 }
                 if c.ty > 0 {
-                    self.ensure_substrate_tile(TileCoord {
-                        tx: c.tx,
-                        ty: c.ty - 1,
-                    });
+                    let n = TileCoord { tx: c.tx, ty: c.ty - 1 };
+                    if !self.substrates.contains_key(&n) {
+                        missing_subs.push(n);
+                    }
+                }
+            }
+            if !missing_subs.is_empty() {
+                missing_subs.sort_unstable_by_key(|c| (c.ty, c.tx));
+                missing_subs.dedup();
+                let seed = self.doc_seed;
+                let canvas = self.canvas;
+                let paper_spec = self.paper_spec;
+                #[cfg(feature = "parallel")]
+                let baked: Vec<(TileCoord, Box<SubstrateTile>)> = {
+                    use rayon::prelude::*;
+                    missing_subs
+                        .par_iter()
+                        .map(|&c| (c, bake_substrate_tile(seed, c.tx, c.ty, canvas, paper_spec)))
+                        .collect()
+                };
+                #[cfg(not(feature = "parallel"))]
+                let baked: Vec<(TileCoord, Box<SubstrateTile>)> = missing_subs
+                    .iter()
+                    .map(|&c| (c, bake_substrate_tile(seed, c.tx, c.ty, canvas, paper_spec)))
+                    .collect();
+                for (c, tile) in baked {
+                    self.substrates.insert(c, tile);
                 }
             }
 
@@ -763,14 +807,15 @@ impl SpectralInkWorld {
             1.0 / paper_lin[2].max(1e-4),
         ];
 
-        let tx0 = (x0 as i32).div_euclid(TILE_SIZE as i32);
-        let tx1 = ((x1 - 1) as i32).div_euclid(TILE_SIZE as i32);
-        let ty0 = (y0 as i32).div_euclid(TILE_SIZE as i32);
-        let ty1 = ((y1 - 1) as i32).div_euclid(TILE_SIZE as i32);
+        let exp_lut = exp_neg_lut();
+        let tx0 = (x0 as i32) >> 6;
+        let tx1 = ((x1 - 1) as i32) >> 6;
+        let ty0 = (y0 as i32) >> 6;
+        let ty1 = ((y1 - 1) as i32) >> 6;
 
         for ty in ty0..=ty1 {
-            let tile_y0 = (ty * TILE_SIZE as i32).max(y0 as i32) as u32;
-            let tile_y1 = ((ty + 1) * TILE_SIZE as i32).min(y1 as i32) as u32;
+            let tile_y0 = (ty << 6).max(y0 as i32) as u32;
+            let tile_y1 = ((ty + 1) << 6).min(y1 as i32) as u32;
             for tx in tx0..=tx1 {
                 let coord = TileCoord { tx, ty };
                 let fix = self.fixtures.get(&coord).map(Box::as_ref);
@@ -778,16 +823,43 @@ impl SpectralInkWorld {
                 if fix.is_none() && ft.is_none() {
                     continue;
                 }
-                let tile_x0 = (tx * TILE_SIZE as i32).max(x0 as i32) as u32;
-                let tile_x1 = ((tx + 1) * TILE_SIZE as i32).min(x1 as i32) as u32;
+                let mut active_slots = [0usize; MAX_TILE_SLOTS];
+                let mut n_active_slots = 0usize;
+                if let Some(fluid) = ft {
+                    for k in 0..MAX_TILE_SLOTS {
+                        if fluid.slots[k].is_active() {
+                            active_slots[n_active_slots] = k;
+                            n_active_slots += 1;
+                        }
+                    }
+                }
+                let tile_x0 = (tx << 6).max(x0 as i32) as u32;
+                let tile_x1 = ((tx + 1) << 6).min(x1 as i32) as u32;
                 for py in tile_y0..tile_y1 {
-                    let ly = (py as i32 - ty * TILE_SIZE as i32) as usize;
+                    let ly = (py as i32 - (ty << 6)) as usize;
                     let ry = (py - y0) as usize;
+                    let row_ti = ly << 6;
                     for px in tile_x0..tile_x1 {
-                        let lx = (px as i32 - tx * TILE_SIZE as i32) as usize;
-                        let ti = ly * TILE_SIZE + lx;
-                        let (new_lin, wet_mass) =
-                            self.eval_tile_pixel_linear_srgb(fix, ft, ti, paper_lin);
+                        let lx = (px as i32 - (tx << 6)) as usize;
+                        let ti = row_ti | lx;
+                        // 空白像素零光学计算快路径（避免在未着墨像素上执行 8 波段 KM + Saunderson）
+                        let (new_lin, wet_mass) = if fix.is_none() {
+                            if let Some(fluid) = ft {
+                                let mut m_sum = 0.0f32;
+                                for &k in &active_slots[..n_active_slots] {
+                                    m_sum += fluid.c_mobile[k][ti] + fluid.c_pinned[k][ti];
+                                }
+                                if m_sum <= 1e-7 && fluid.h_surf[ti] <= 1e-6 && fluid.theta_cap[ti] <= 1e-6 {
+                                    (paper_lin, 0.0)
+                                } else {
+                                    self.eval_tile_pixel_linear_srgb(fix, ft, ti, paper_lin)
+                                }
+                            } else {
+                                (paper_lin, 0.0)
+                            }
+                        } else {
+                            self.eval_tile_pixel_linear_srgb(fix, ft, ti, paper_lin)
+                        };
                         let old_lin = pre
                             .and_then(|s| s.get(px, py))
                             .unwrap_or(paper_lin);
@@ -804,7 +876,7 @@ impl SpectralInkWorld {
                         if opaque_mineral_mode || dr > 0.01 || dg > 0.01 || db > 0.01 {
                             // 不透明矿物色 / 提亮覆盖：Porter-Duff SourceOver 反解
                             let mass_alpha = if wet_mass > 1e-6 {
-                                1.0 - libm::expf(-wet_mass * 2.2)
+                                1.0 - exp_neg_fast_lut(exp_lut, wet_mass * 2.2)
                             } else {
                                 0.0
                             };

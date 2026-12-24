@@ -29,28 +29,34 @@ const D_DIAG_MIN: f32 = 0.2;
 const D_DIAG_MAX: f32 = 4.0;
 const D_XY_MAX: f32 = 1.5;
 
-/// 确定性快速 `exp(-x)` 查找表（覆盖 `x in [0, 10]`，跨 native/wasm32 逐位一致）。
+const EXP_LUT_N: usize = 512;
+const EXP_LUT_MAX: f32 = 10.0;
+const EXP_LUT_SCALE: f32 = (EXP_LUT_N as f32) / EXP_LUT_MAX;
+
+/// 获取确定性 `exp(-x)` 查找表引用（在热循环外调用一次，零内环原子检查）。
 #[inline(always)]
-fn exp_neg_fast(x: f32) -> f32 {
-    const N: usize = 512;
-    const X_MAX: f32 = 10.0;
-    const SCALE: f32 = (N as f32) / X_MAX;
-    static LUT: OnceLock<[f32; N + 1]> = OnceLock::new();
-    let lut = LUT.get_or_init(|| {
-        let mut table = [0.0f32; N + 1];
-        let step = X_MAX / (N as f32);
+pub(crate) fn exp_neg_lut() -> &'static [f32; EXP_LUT_N + 1] {
+    static LUT: OnceLock<[f32; EXP_LUT_N + 1]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut table = [0.0f32; EXP_LUT_N + 1];
+        let step = EXP_LUT_MAX / (EXP_LUT_N as f32);
         for (i, slot) in table.iter_mut().enumerate() {
             *slot = libm::expf(-(i as f32) * step);
         }
         table
-    });
+    })
+}
+
+/// 确定性快速 `exp(-x)`（覆盖 `x in [0, 10]`，跨 native/wasm32 逐位一致）。
+#[inline(always)]
+pub(crate) fn exp_neg_fast_lut(lut: &[f32; EXP_LUT_N + 1], x: f32) -> f32 {
     if x <= 0.0 {
         return 1.0;
     }
-    if x >= X_MAX {
+    if x >= EXP_LUT_MAX {
         return 0.0;
     }
-    let pos = x * SCALE;
+    let pos = x * EXP_LUT_SCALE;
     let idx = pos as usize;
     let frac = pos - idx as f32;
     let a = lut[idx];
@@ -194,7 +200,7 @@ pub fn bake_substrate_tile(
         return tile;
     }
 
-    // 宣纸/皮纸：在 2.5 mm 宏网格上按纤维紧包围盒反向散射累加（避免每像素遍历全量纤维）
+    // 宣纸/皮纸：在 2.5 mm 宏网格上按每根纤维的逐扫描线精确区段散射累加
     const MACRO_CELL_MM: f32 = 2.5;
     const FIBERS_PER_CELL: usize = 4;
     let x0_mm = (tile_x0_px as f32) * dx_mm;
@@ -214,6 +220,7 @@ pub fn bake_substrate_tile(
     let mut d_xy_acc = [0.0f32; TILE_PIXELS];
     let mut fiber_sum_acc = [0.0f32; TILE_PIXELS];
 
+    let exp_lut = exp_neg_lut();
     let chi_scale = 0.42 * paper.anisotropy_ratio;
     let sigma_px = 0.45 * dx_mm;
     let sigma_px2 = sigma_px * sigma_px;
@@ -270,21 +277,56 @@ pub fn bake_substrate_tile(
                 let w_xy = w_mul * tx_f * ty_f;
 
                 let rx_start = x0_mm + (lx0 as f32 + 0.5) * dx_mm - fx;
+                let d_along = dx_mm * tx_f;
+                let d_perp_step = -dx_mm * ty_f;
+                let inv_d_along = if d_along.abs() > 1e-6 { 1.0 / d_along } else { 0.0 };
+                let inv_d_perp = if d_perp_step.abs() > 1e-6 { 1.0 / d_perp_step } else { 0.0 };
+                let span_x = (lx1 - lx0) as f32;
+
                 for ly in ly0..=ly1 {
                     let ry = y0_mm + (ly as f32 + 0.5) * dx_mm - fy;
-                    let row_base = ly * TILE_SIZE;
-                    let mut along = rx_start * tx_f + ry * ty_f;
-                    let mut base_perp = -rx_start * ty_f + ry * tx_f;
-                    let d_along = dx_mm * tx_f;
-                    let d_perp_step = -dx_mm * ty_f;
+                    let along0 = rx_start * tx_f + ry * ty_f;
+                    let base_perp0 = -rx_start * ty_f + ry * tx_f;
 
-                    for lx in lx0..=lx1 {
+                    // 逐扫描线精确一维线性不等式裁剪：将斜向纤维 AABB 迭代量缩减 5x–8x
+                    let mut t_lo = 0.0f32;
+                    let mut t_hi = span_x;
+                    if inv_d_along != 0.0 {
+                        let a0 = (-half_len - along0) * inv_d_along;
+                        let a1 = (half_len - along0) * inv_d_along;
+                        t_lo = t_lo.max(a0.min(a1));
+                        t_hi = t_hi.min(a0.max(a1));
+                    } else if along0.abs() >= half_len {
+                        continue;
+                    }
+                    if inv_d_perp != 0.0 {
+                        let p0 = (-max_perp - base_perp0) * inv_d_perp;
+                        let p1 = (max_perp - base_perp0) * inv_d_perp;
+                        t_lo = t_lo.max(p0.min(p1));
+                        t_hi = t_hi.min(p0.max(p1));
+                    } else if base_perp0.abs() > max_perp {
+                        continue;
+                    }
+                    if t_lo > t_hi {
+                        continue;
+                    }
+
+                    let off0 = (t_lo.floor().max(0.0) as usize).min(lx1 - lx0);
+                    let off1 = (t_hi.ceil().max(0.0) as usize).min(lx1 - lx0);
+                    let slx0 = lx0 + off0;
+                    let slx1 = lx0 + off1;
+
+                    let row_base = ly * TILE_SIZE;
+                    let mut along = along0 + d_along * (off0 as f32);
+                    let mut base_perp = base_perp0 + d_perp_step * (off0 as f32);
+
+                    for lx in slx0..=slx1 {
                         let xi = along * inv_half_len;
                         let xi_abs = xi.abs();
                         if xi_abs < 1.0 {
                             let perp = base_perp - bend * (1.0 - xi * xi);
                             if perp.abs() <= cutoff {
-                                let g = exp_neg_fast(perp * perp * inv_var);
+                                let g = exp_neg_fast_lut(exp_lut, perp * perp * inv_var);
                                 let end_fade = if xi_abs <= 0.75 {
                                     1.0
                                 } else {
@@ -328,7 +370,7 @@ pub fn bake_substrate_tile(
             let d_xy = d_xy_acc[idx].clamp(-xy_lim, xy_lim);
 
             // 纤维脊部高、纤维间微谷低（驱动析粒沉降与飞白挂纸）
-            let h = (base_h + 0.52 * (1.0 - exp_neg_fast(0.9 * fiber_sum_acc[idx])))
+            let h = (base_h + 0.52 * (1.0 - exp_neg_fast_lut(exp_lut, 0.9 * fiber_sum_acc[idx])))
                 .clamp(0.0, 1.0);
 
             tile.d_xx_u8[idx] = ((d_xx - D_DIAG_MIN) * INV_DIAG_SPAN + 0.5) as u8;

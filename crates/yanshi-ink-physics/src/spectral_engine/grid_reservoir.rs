@@ -1,5 +1,6 @@
 //! 2D 径向/轴向 9×6 多色蓄墨网格（“一笔蘸三色”）与笔—纸双向毛细传输（蓝图问题 6）。
 
+use crate::spectral_engine::fiber_tensor::{exp_neg_fast_lut, exp_neg_lut};
 use crate::spectral_engine::km8::TileSlotSpec;
 use crate::spectral_engine::xpbd_bristle::{
     MultiTuftBristleState, NODES_PER_TUFT, NUM_BRIDGES, NUM_TUFTS,
@@ -23,33 +24,41 @@ pub struct GridReservoirState {
 }
 
 #[inline(always)]
-fn pow_one_minus_1p3(x: f32) -> f32 {
+pub(crate) fn pow_one_minus_1p3_lut() -> &'static [f32; 513] {
     static LUT: std::sync::OnceLock<[f32; 513]> = std::sync::OnceLock::new();
-    let lut = LUT.get_or_init(|| {
+    LUT.get_or_init(|| {
         let mut t = [0.0f32; 513];
         for (i, slot) in t.iter_mut().enumerate() {
             let u = 1.0 - (i as f32) * (1.0 / 512.0);
             *slot = libm::powf(u.max(0.0), 1.3);
         }
         t
-    });
-    let idx = (x.clamp(0.0, 1.0) * 512.0 + 0.5) as usize;
-    lut[idx.min(512)]
+    })
 }
 
 #[inline(always)]
-fn pow_one_minus_1p4(x: f32) -> f32 {
+pub(crate) fn pow_one_minus_1p4_lut() -> &'static [f32; 513] {
     static LUT: std::sync::OnceLock<[f32; 513]> = std::sync::OnceLock::new();
-    let lut = LUT.get_or_init(|| {
+    LUT.get_or_init(|| {
         let mut t = [0.0f32; 513];
         for (i, slot) in t.iter_mut().enumerate() {
             let u = 1.0 - (i as f32) * (1.0 / 512.0);
             *slot = libm::powf(u.max(0.0), 1.4);
         }
         t
-    });
+    })
+}
+
+#[inline(always)]
+fn pow_one_minus_1p3(x: f32) -> f32 {
     let idx = (x.clamp(0.0, 1.0) * 512.0 + 0.5) as usize;
-    lut[idx.min(512)]
+    pow_one_minus_1p3_lut()[idx.min(512)]
+}
+
+#[inline(always)]
+fn pow_one_minus_1p4(x: f32) -> f32 {
+    let idx = (x.clamp(0.0, 1.0) * 512.0 + 0.5) as usize;
+    pow_one_minus_1p4_lut()[idx.min(512)]
 }
 
 impl GridReservoirState {
@@ -453,6 +462,71 @@ impl GridReservoirState {
                 * wet_pick
                 * (conc_p - conc_b)
                 * dt_s;
+            let raw_dc = adv_c - shear_pickup;
+            let dc = raw_dc.clamp(-0.45 * mp, 0.45 * mb);
+            self.pigment_mass[p][tuft_k][node_j] = (mb - dc).max(0.0);
+            delta_paper_c[p] = dc;
+        }
+
+        (jw, delta_paper_c)
+    }
+
+    /// 去重合并多胶囊后的单像素精确指数毛细平衡交换（1 次调用等效 N 次重叠接触，零过冲、严格守恒）。
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    pub fn exchange_with_paper_cell_dedup(
+        &mut self,
+        tuft_k: usize,
+        node_j: usize,
+        normal_force: f32,
+        slip_speed_mm_s: f32,
+        px_area_mm2: f32,
+        cov_sum: f32,
+        paper_h_surf_mm: f32,
+        paper_theta_cap: f32,
+        paper_mobile_mass_by_brush_slot: &[f32; MAX_BRUSH_PIGMENTS],
+        active_bps: &[usize],
+        dt_s: f32,
+        lut13: &[f32; 513],
+        lut14: &[f32; 513],
+    ) -> (f32, [f32; MAX_BRUSH_PIGMENTS]) {
+        let w_b = self.water_mm3[tuft_k][node_j];
+        let cap_b = self.max_capacity_mm3[tuft_k][node_j].max(1e-6);
+        let sat_b = (w_b / cap_b).clamp(0.0, 1.0);
+        let exp_lut = exp_neg_lut();
+
+        let p14 = lut14[((sat_b * 512.0 + 0.5) as usize).min(512)];
+        let p13 = lut13[((paper_theta_cap.clamp(0.0, 1.0) * 512.0 + 0.5) as usize).min(512)];
+        let psi_brush = -self.suction_potential_base[node_j] * p14 + 0.65 * normal_force.max(0.0);
+        let psi_paper = 36.0 * paper_h_surf_mm - 1.95 * p13;
+
+        let g_bp = 0.58;
+        let k_eq = 36.0 * g_bp * cov_sum * dt_s;
+        let raw_jw = (px_area_mm2 * (1.0 / 36.0))
+            * (psi_brush - psi_paper)
+            * (1.0 - exp_neg_fast_lut(exp_lut, k_eq));
+        let paper_w_vol = paper_h_surf_mm * px_area_mm2 * cov_sum.min(1.0);
+        let max_drain = (1.0 - exp_neg_fast_lut(exp_lut, 0.16 * cov_sum.max(1.0))) * w_b;
+        let jw = raw_jw
+            .clamp(-0.35 * paper_w_vol, max_drain)
+            .clamp(-(cap_b - w_b).max(0.0), max_drain);
+
+        self.water_mm3[tuft_k][node_j] = (w_b - jw).max(0.0);
+
+        let mut delta_paper_c = [0.0f32; MAX_BRUSH_PIGMENTS];
+        let k_pickup = 0.018;
+        let wet_pick = paper_h_surf_mm / (paper_h_surf_mm + 0.012);
+        let inv_wb = 1.0 / (w_b + 1e-6);
+        let inv_pw = 1.0 / (paper_w_vol + 1e-6);
+        let shear_coef = k_pickup * slip_speed_mm_s * px_area_mm2 * cov_sum.min(2.5) * wet_pick * dt_s;
+
+        for &p in active_bps {
+            let mb = self.pigment_mass[p][tuft_k][node_j];
+            let mp = paper_mobile_mass_by_brush_slot[p];
+            let conc_b = mb * inv_wb;
+            let conc_p = mp * inv_pw;
+            let adv_c = if jw >= 0.0 { jw * conc_b } else { jw * conc_p };
+            let shear_pickup = shear_coef * (conc_p - conc_b);
             let raw_dc = adv_c - shear_pickup;
             let dc = raw_dc.clamp(-0.45 * mp, 0.45 * mb);
             self.pigment_mass[p][tuft_k][node_j] = (mb - dc).max(0.0);

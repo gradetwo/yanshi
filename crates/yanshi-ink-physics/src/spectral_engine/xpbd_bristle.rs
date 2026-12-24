@@ -635,31 +635,41 @@ fn emit_analytic_capsule(
     canvas_h: i32,
     out: &mut Vec<RibbonPixelSample>,
 ) {
+    let inv_dx = 1.0 / dx_mm;
+    let half_dx = 0.5 * dx_mm;
     let max_w = w0.max(w1) + dx_mm;
-    let min_x = (((x0.min(x1) - max_w) / dx_mm).floor() as i32).clamp(0, canvas_w - 1);
-    let max_x = (((x0.max(x1) + max_w) / dx_mm).ceil() as i32).clamp(0, canvas_w - 1);
-    let min_y = (((y0.min(y1) - max_w) / dx_mm).floor() as i32).clamp(0, canvas_h - 1);
-    let max_y = (((y0.max(y1) + max_w) / dx_mm).ceil() as i32).clamp(0, canvas_h - 1);
+    let min_x = (((x0.min(x1) - max_w) * inv_dx).floor() as i32).clamp(0, canvas_w - 1);
+    let max_x = (((x0.max(x1) + max_w) * inv_dx).ceil() as i32).clamp(0, canvas_w - 1);
+    let min_y = (((y0.min(y1) - max_w) * inv_dx).floor() as i32).clamp(0, canvas_h - 1);
+    let max_y = (((y0.max(y1) + max_w) * inv_dx).ceil() as i32).clamp(0, canvas_h - 1);
 
     let vx = x1 - x0;
     let vy = y1 - y0;
     let len2 = vx * vx + vy * vy;
+    let inv_len2 = if len2 > 1e-8 { 1.0 / len2 } else { 0.0 };
+    let dw = w1 - w0;
 
     for py in min_y..=max_y {
         let cy = (py as f32 + 0.5) * dx_mm;
+        let dy0 = cy - y0;
+        let dy0_vy = dy0 * vy;
         for px in min_x..=max_x {
             let cx = (px as f32 + 0.5) * dx_mm;
-            let tau = if len2 > 1e-8 {
-                (((cx - x0) * vx + (cy - y0) * vy) / len2).clamp(0.0, 1.0)
+            let tau = if inv_len2 > 0.0 {
+                (((cx - x0) * vx + dy0_vy) * inv_len2).clamp(0.0, 1.0)
             } else {
                 0.5
             };
             let qx = x0 + vx * tau;
             let qy = y0 + vy * tau;
-            let d_perp = ((cx - qx) * (cx - qx) + (cy - qy) * (cy - qy)).sqrt();
-            let w_tau = w0 + (w1 - w0) * tau;
-            let edge_cov = ((w_tau + 0.5 * dx_mm - d_perp) / dx_mm).clamp(0.0, 1.0);
-            let subpixel_scale = (2.0 * w_tau / dx_mm).min(1.0);
+            let d_perp2 = (cx - qx) * (cx - qx) + (cy - qy) * (cy - qy);
+            let w_tau = w0 + dw * tau;
+            let r = w_tau + half_dx;
+            if d_perp2 >= r * r {
+                continue;
+            }
+            let edge_cov = ((r - d_perp2.sqrt()) * inv_dx).clamp(0.0, 1.0);
+            let subpixel_scale = (2.0 * w_tau * inv_dx).min(1.0);
             let cov = edge_cov * subpixel_scale;
             if cov > 1e-4 {
                 out.push(RibbonPixelSample {
@@ -670,6 +680,276 @@ fn emit_analytic_capsule(
                     coverage: cov,
                     tau,
                 });
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct RibbonCell {
+    gen: u32,
+    cov_sum: f32,
+    best_cov: f32,
+    best_tau: f32,
+    tuft_idx: u8,
+    node_idx: u8,
+}
+
+/// 跨子步复用的 L1 去重光栅化暂存网格（消除多束/液桥 ~10x 重复沉积与万级瓦片切换抖动）。
+#[derive(Default)]
+pub struct RibbonRasterScratch {
+    cells: Vec<RibbonCell>,
+    cur_gen: u32,
+}
+
+/// 去重且按 64×64 瓦片主序输出的解析扫描带光栅化：
+/// - 将单子步内 9 束 + 16 液桥重叠胶囊合并为每像素唯一一次沉积采样（累积 `coverage = cov_sum`）；
+/// - 瓦片内像素按 64×64 块连续排列，瓦片切换次数由万级降至约十次。
+pub fn rasterize_swept_ribbons_dedup(
+    prev: &MultiTuftBristleState,
+    curr: &MultiTuftBristleState,
+    canvas: CanvasPhysicalSpec,
+    canvas_w: i32,
+    canvas_h: i32,
+    scratch: &mut RibbonRasterScratch,
+    out: &mut Vec<RibbonPixelSample>,
+) {
+    out.clear();
+    if canvas_w <= 0 || canvas_h <= 0 {
+        return;
+    }
+    let dx = canvas.dx_mm();
+    let inv_dx = 1.0 / dx;
+    let half_dx = 0.5 * dx;
+
+    #[derive(Clone, Copy)]
+    struct Cap {
+        x0: f32,
+        y0: f32,
+        w0: f32,
+        x1: f32,
+        y1: f32,
+        w1: f32,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+        tuft_idx: u8,
+        node_idx: u8,
+    }
+
+    let mut caps = [Cap {
+        x0: 0.0,
+        y0: 0.0,
+        w0: 0.0,
+        x1: 0.0,
+        y1: 0.0,
+        w1: 0.0,
+        min_x: 0,
+        max_x: -1,
+        min_y: 0,
+        max_y: -1,
+        tuft_idx: 0,
+        node_idx: 0,
+    }; (NUM_TUFTS + NUM_BRIDGES) * (NODES_PER_TUFT - 2)];
+    let mut n_caps = 0usize;
+
+    let mut bb_x0 = canvas_w;
+    let mut bb_x1 = -1i32;
+    let mut bb_y0 = canvas_h;
+    let mut bb_y1 = -1i32;
+
+    let mut push_cap = |x0: f32, y0: f32, w0: f32, x1: f32, y1: f32, w1: f32, tuft_idx: u8, node_idx: u8| {
+        let max_w = w0.max(w1) + dx;
+        let min_x = (((x0.min(x1) - max_w) * inv_dx).floor() as i32).clamp(0, canvas_w - 1);
+        let max_x = (((x0.max(x1) + max_w) * inv_dx).ceil() as i32).clamp(0, canvas_w - 1);
+        let min_y = (((y0.min(y1) - max_w) * inv_dx).floor() as i32).clamp(0, canvas_h - 1);
+        let max_y = (((y0.max(y1) + max_w) * inv_dx).ceil() as i32).clamp(0, canvas_h - 1);
+        if min_x > max_x || min_y > max_y {
+            return;
+        }
+        bb_x0 = bb_x0.min(min_x);
+        bb_x1 = bb_x1.max(max_x);
+        bb_y0 = bb_y0.min(min_y);
+        bb_y1 = bb_y1.max(max_y);
+        caps[n_caps] = Cap {
+            x0,
+            y0,
+            w0,
+            x1,
+            y1,
+            w1,
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+            tuft_idx,
+            node_idx,
+        };
+        n_caps += 1;
+    };
+
+    let ws0 = prev.active_width_scale.clamp(0.10, 2.5);
+    let ws1 = curr.active_width_scale.clamp(0.10, 2.5);
+
+    for k in 0..NUM_TUFTS {
+        for j in 2..NODES_PER_TUFT {
+            if curr.normal_force[k][j] <= 0.0 && prev.normal_force[k][j] <= 0.0 {
+                continue;
+            }
+            let taper = 1.0 - 0.68 * ((j as f32) / ((NODES_PER_TUFT - 1) as f32));
+            let w0 = (prev.base_radius_mm[k] * ws0 * taper * (1.0 + 0.15 * prev.normal_force[k][j].min(4.0)))
+                .max(0.0175);
+            let w1 = (curr.base_radius_mm[k] * ws1 * taper * (1.0 + 0.15 * curr.normal_force[k][j].min(4.0)))
+                .max(0.0175);
+            push_cap(
+                prev.pos_x[k][j],
+                prev.pos_y[k][j],
+                w0,
+                curr.pos_x[k][j],
+                curr.pos_y[k][j],
+                w1,
+                k as u8,
+                j as u8,
+            );
+        }
+    }
+
+    for j in 2..NODES_PER_TUFT {
+        for b in 0..NUM_BRIDGES {
+            let bs = curr.bridge_state[b];
+            if bs < 0.45 {
+                continue;
+            }
+            let (ka, kb) = (curr.bridge_pairs[b].0 as usize, curr.bridge_pairs[b].1 as usize);
+            if (curr.normal_force[ka][j] <= 0.0 && prev.normal_force[ka][j] <= 0.0)
+                || (curr.normal_force[kb][j] <= 0.0 && prev.normal_force[kb][j] <= 0.0)
+            {
+                continue;
+            }
+            let mx0 = 0.5 * (prev.pos_x[ka][j] + prev.pos_x[kb][j]);
+            let my0 = 0.5 * (prev.pos_y[ka][j] + prev.pos_y[kb][j]);
+            let mx1 = 0.5 * (curr.pos_x[ka][j] + curr.pos_x[kb][j]);
+            let my1 = 0.5 * (curr.pos_y[ka][j] + curr.pos_y[kb][j]);
+            let d0x = prev.pos_x[ka][j] - prev.pos_x[kb][j];
+            let d0y = prev.pos_y[ka][j] - prev.pos_y[kb][j];
+            let d1x = curr.pos_x[ka][j] - curr.pos_x[kb][j];
+            let d1y = curr.pos_y[ka][j] - curr.pos_y[kb][j];
+            let w0 = (0.68 * (d0x * d0x + d0y * d0y).sqrt() * bs).max(0.02);
+            let w1 = (0.68 * (d1x * d1x + d1y * d1y).sqrt() * bs).max(0.02);
+            push_cap(mx0, my0, w0, mx1, my1, w1, ka as u8, j as u8);
+        }
+    }
+
+    if n_caps == 0 || bb_x0 > bb_x1 || bb_y0 > bb_y1 {
+        return;
+    }
+
+    let bw = (bb_x1 - bb_x0 + 1) as usize;
+    let bh = (bb_y1 - bb_y0 + 1) as usize;
+    let area = bw * bh;
+    scratch.cur_gen = scratch.cur_gen.wrapping_add(1);
+    if scratch.cur_gen == 0 {
+        scratch.cells.fill(RibbonCell::default());
+        scratch.cur_gen = 1;
+    }
+    if scratch.cells.len() < area {
+        scratch.cells.resize(area, RibbonCell::default());
+    }
+    let gen = scratch.cur_gen;
+    let cells = &mut scratch.cells[..area];
+
+    for c in &caps[..n_caps] {
+        let vx = c.x1 - c.x0;
+        let vy = c.y1 - c.y0;
+        let len2 = vx * vx + vy * vy;
+        let inv_len2 = if len2 > 1e-8 { 1.0 / len2 } else { 0.0 };
+        let dw = c.w1 - c.w0;
+        let cx_start = (c.min_x as f32 + 0.5) * dx;
+        let d_dot_x = dx * vx * inv_len2;
+        let dot_x0 = (cx_start - c.x0) * vx * inv_len2;
+        let has_seg = inv_len2 > 0.0;
+
+        for py in c.min_y..=c.max_y {
+            let cy = (py as f32 + 0.5) * dx;
+            let dot_y = (cy - c.y0) * vy * inv_len2;
+            let row = ((py - bb_y0) as usize) * bw;
+            let mut cx = cx_start;
+            let mut dot = dot_x0 + dot_y;
+            for px in c.min_x..=c.max_x {
+                let tau = if has_seg { dot.clamp(0.0, 1.0) } else { 0.5 };
+                let dx_q = cx - (c.x0 + vx * tau);
+                let dy_q = cy - (c.y0 + vy * tau);
+                let d_perp2 = dx_q * dx_q + dy_q * dy_q;
+                let w_tau = c.w0 + dw * tau;
+                let r = w_tau + half_dx;
+                if d_perp2 >= r * r {
+                    cx += dx;
+                    dot += d_dot_x;
+                    continue;
+                }
+                let r_inner = w_tau - half_dx;
+                let cov = if r_inner > 0.0 && d_perp2 <= r_inner * r_inner {
+                    1.0
+                } else {
+                    let edge_cov = ((r - d_perp2.sqrt()) * inv_dx).clamp(0.0, 1.0);
+                    let subpixel_scale = (2.0 * w_tau * inv_dx).min(1.0);
+                    edge_cov * subpixel_scale
+                };
+                cx += dx;
+                dot += d_dot_x;
+                if cov > 1e-4 {
+                    let cell = &mut cells[row + (px - bb_x0) as usize];
+                    if cell.gen != gen {
+                        cell.gen = gen;
+                        cell.cov_sum = cov;
+                        cell.best_cov = cov;
+                        cell.best_tau = tau;
+                        cell.tuft_idx = c.tuft_idx;
+                        cell.node_idx = c.node_idx;
+                    } else {
+                        cell.cov_sum += cov;
+                        // 笔尖节点优先（保证三色调墨笔尖色不被笔腰覆盖），同节点取覆盖率更大者
+                        if cov > cell.best_cov * 1.05
+                            || (cov >= cell.best_cov * 0.95 && c.node_idx > cell.node_idx)
+                        {
+                            cell.best_cov = cov;
+                            cell.best_tau = tau;
+                            cell.tuft_idx = c.tuft_idx;
+                            cell.node_idx = c.node_idx;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 按 64×64 瓦片主序输出去重采样，最大化缓存命中与单次瓦片借用
+    let tx0 = bb_x0 >> 6;
+    let tx1 = bb_x1 >> 6;
+    let ty0 = bb_y0 >> 6;
+    let ty1 = bb_y1 >> 6;
+    for ty in ty0..=ty1 {
+        let py_lo = (ty << 6).max(bb_y0);
+        let py_hi = ((ty << 6) + 63).min(bb_y1);
+        for tx in tx0..=tx1 {
+            let px_lo = (tx << 6).max(bb_x0);
+            let px_hi = ((tx << 6) + 63).min(bb_x1);
+            for py in py_lo..=py_hi {
+                let row = ((py - bb_y0) as usize) * bw;
+                for px in px_lo..=px_hi {
+                    let cell = cells[row + (px - bb_x0) as usize];
+                    if cell.gen == gen {
+                        out.push(RibbonPixelSample {
+                            px,
+                            py,
+                            tuft_idx: cell.tuft_idx,
+                            node_idx: cell.node_idx,
+                            coverage: cell.cov_sum,
+                            tau: cell.best_tau,
+                        });
+                    }
+                }
             }
         }
     }

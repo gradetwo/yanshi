@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-use crate::spectral_engine::fiber_tensor::SubstrateTile;
+use crate::spectral_engine::fiber_tensor::{exp_neg_fast_lut, exp_neg_lut, SubstrateTile};
 use crate::spectral_engine::km8::{
     CanvasPhysicalSpec, PaperPhysicalSpec, SimMode, SpectralFixtureTile, TileSlotSpec,
     KM_BANDS, TILE_PIXELS, TILE_SIZE,
@@ -410,6 +410,15 @@ pub struct TileSimdScratch {
     // 16x16 粗网格（2 级瓦片多重网格 V-Cycle 加速长距离水势传导）
     pub coarse_theta: [f32; 16 * 16],
     pub coarse_rhs: [f32; 16 * 16],
+    // 复用的边界面通量与导水系数缓冲（避免每瓦片步进在栈上清零 ~133 KB）
+    pub fx_h: [f32; (TILE_SIZE + 1) * TILE_SIZE],
+    pub fy_h: [f32; TILE_SIZE * (TILE_SIZE + 1)],
+    pub ax_face: [f32; (TILE_SIZE + 1) * TILE_SIZE],
+    pub ay_face: [f32; TILE_SIZE * (TILE_SIZE + 1)],
+    pub fx_th: [f32; (TILE_SIZE + 1) * TILE_SIZE],
+    pub fy_th: [f32; TILE_SIZE * (TILE_SIZE + 1)],
+    pub fx_c: [f32; (TILE_SIZE + 1) * TILE_SIZE],
+    pub fy_c: [f32; TILE_SIZE * (TILE_SIZE + 1)],
 }
 
 impl TileSimdScratch {
@@ -432,6 +441,14 @@ impl TileSimdScratch {
             c_mob: [0.0; HALO_BUF_LEN],
             coarse_theta: [0.0; 16 * 16],
             coarse_rhs: [0.0; 16 * 16],
+            fx_h: [0.0; (TILE_SIZE + 1) * TILE_SIZE],
+            fy_h: [0.0; TILE_SIZE * (TILE_SIZE + 1)],
+            ax_face: [0.0; (TILE_SIZE + 1) * TILE_SIZE],
+            ay_face: [0.0; TILE_SIZE * (TILE_SIZE + 1)],
+            fx_th: [0.0; (TILE_SIZE + 1) * TILE_SIZE],
+            fy_th: [0.0; TILE_SIZE * (TILE_SIZE + 1)],
+            fx_c: [0.0; (TILE_SIZE + 1) * TILE_SIZE],
+            fy_c: [0.0; TILE_SIZE * (TILE_SIZE + 1)],
         })
     }
 }
@@ -460,16 +477,20 @@ pub fn tile_color_id(coord: TileCoord) -> usize {
 }
 
 #[inline(always)]
-fn pow_one_minus_1p35(x: f32) -> f32 {
+fn pow_one_minus_1p35_lut() -> &'static [f32; 513] {
     static LUT: std::sync::OnceLock<[f32; 513]> = std::sync::OnceLock::new();
-    let lut = LUT.get_or_init(|| {
+    LUT.get_or_init(|| {
         let mut t = [0.0f32; 513];
         for (i, slot) in t.iter_mut().enumerate() {
             let u = 1.0 - (i as f32) * (1.0 / 512.0);
             *slot = libm::powf(u.max(0.0), 1.35);
         }
         t
-    });
+    })
+}
+
+#[inline(always)]
+fn pow_one_minus_1p35_fast(lut: &[f32; 513], x: f32) -> f32 {
     let idx = (x.clamp(0.0, 1.0) * 512.0 + 0.5) as usize;
     lut[idx.min(512)]
 }
@@ -516,7 +537,6 @@ fn minmod(a: f32, b: f32) -> f32 {
 #[derive(Clone)]
 struct TileStepResult {
     coord: TileCoord,
-    next_tile: Box<SpectralFluidTile>,
     /// 向东/西/南/北四个相邻瓦片溢出的边界面水量与颜料量（用于在规范序归约阶段加到邻居瓦片，确保跨界严格守恒）。
     spill_east_h: [f32; TILE_SIZE],
     spill_west_h: [f32; TILE_SIZE],
@@ -675,28 +695,43 @@ pub fn step_spectral_fluid_world_with_fixtures(
         u_pass.color_pass_id = color as u32;
         u_pass.active_tile_count = coords.len() as u32;
 
-        // 并发只读计算本色所有瓦片的下一帧状态与跨界通量
+        // 将本色瓦片移出以实现零分配原地并发更新（其余 3 色留在 tiles 中只读共享，无邻接竞态）
+        let mut color_tiles: Vec<(TileCoord, Box<SpectralFluidTile>)> = Vec::with_capacity(coords.len());
+        for &coord in coords {
+            if let Some(t) = tiles.remove(&coord) {
+                color_tiles.push((coord, t));
+            }
+        }
+        let neighbor_tiles: &BTreeMap<TileCoord, Box<SpectralFluidTile>> = &*tiles;
+
         let results: Vec<TileStepResult> = {
             #[cfg(feature = "parallel")]
             {
-                coords
-                    .par_iter()
-                    .map(|&coord| step_one_tile_readonly(coord, tiles, substrates, u_pass))
+                color_tiles
+                    .par_iter_mut()
+                    .map(|(coord, tile)| {
+                        step_one_tile_inplace(*coord, tile, neighbor_tiles, substrates, u_pass)
+                    })
                     .collect()
             }
             #[cfg(not(feature = "parallel"))]
             {
-                coords
-                    .iter()
-                    .map(|&coord| step_one_tile_readonly(coord, tiles, substrates, u_pass))
+                color_tiles
+                    .iter_mut()
+                    .map(|(coord, tile)| {
+                        step_one_tile_inplace(*coord, tile, neighbor_tiles, substrates, u_pass)
+                    })
                     .collect()
             }
         };
 
-        // 按 Morton 规范序将本色瓦片写回，并将跨界净通量严格守恒地叠加到对应邻居瓦片
+        for (coord, tile) in color_tiles {
+            tiles.insert(coord, tile);
+        }
+
+        // 按 Morton 规范序将跨界净通量严格守恒地叠加到对应邻居瓦片
         for res in results {
             let coord = res.coord;
-            tiles.insert(coord, res.next_tile);
 
             // East neighbor (tx + 1, ty) receives spill_east_* at lx = 0
             if coord.tx + 1 < max_tx {
@@ -911,27 +946,27 @@ std::thread_local! {
 }
 
 /// 在 `68x68` Halo L1 Scratchpad 上执行单个 64×64 瓦片的完整半隐式浅水 + 退化 PME + 4 槽色谱分离步进。
-fn step_one_tile_readonly(
+fn step_one_tile_inplace(
     coord: TileCoord,
+    tile: &mut SpectralFluidTile,
     tiles: &BTreeMap<TileCoord, Box<SpectralFluidTile>>,
     substrates: &BTreeMap<TileCoord, Box<SubstrateTile>>,
     u: FluidStepUniforms,
 ) -> TileStepResult {
     PME_TILE_SCRATCH.with(|cell| {
         let mut s_guard = cell.borrow_mut();
-        step_one_tile_readonly_with_scratch(coord, tiles, substrates, u, &mut s_guard)
+        step_one_tile_inplace_with_scratch(coord, tile, tiles, substrates, u, &mut s_guard)
     })
 }
 
-fn step_one_tile_readonly_with_scratch(
+fn step_one_tile_inplace_with_scratch(
     coord: TileCoord,
+    tile: &mut SpectralFluidTile,
     tiles: &BTreeMap<TileCoord, Box<SpectralFluidTile>>,
     substrates: &BTreeMap<TileCoord, Box<SubstrateTile>>,
     u: FluidStepUniforms,
     s: &mut TileSimdScratch,
 ) -> TileStepResult {
-    let cur = &tiles[&coord];
-    let mut next = cur.clone();
 
     // 1. Gather 64x64 主区 + 2px Halo 到 L1 Scratchpad
     let sample_fluid = |tx: i32, ty: i32| -> Option<&SpectralFluidTile> {
@@ -951,69 +986,165 @@ fn step_one_tile_readonly_with_scratch(
     let sub_n = sample_sub(coord.tx, coord.ty - 1);
     let sub_s = sample_sub(coord.tx, coord.ty + 1);
 
-    for gy in 0..HALO_DIM {
-        let ly = gy as i32 - HALO_PAD as i32;
-        for gx in 0..HALO_DIM {
-            let lx = gx as i32 - HALO_PAD as i32;
-            let hi = gy * HALO_STRIDE + gx;
-
-            let (ft_opt, st_opt, ix, iy) = if lx >= 0
-                && lx < TILE_SIZE as i32
-                && ly >= 0
-                && ly < TILE_SIZE as i32
-            {
-                (Some(cur.as_ref()), sub_c, lx as usize, ly as usize)
-            } else if lx < 0 && ly >= 0 && ly < TILE_SIZE as i32 {
-                (n_w, sub_w, (TILE_SIZE as i32 + lx) as usize, ly as usize)
-            } else if lx >= TILE_SIZE as i32 && ly >= 0 && ly < TILE_SIZE as i32 {
-                (n_e, sub_e, (lx - TILE_SIZE as i32) as usize, ly as usize)
-            } else if ly < 0 && lx >= 0 && lx < TILE_SIZE as i32 {
-                (n_n, sub_n, lx as usize, (TILE_SIZE as i32 + ly) as usize)
-            } else if ly >= TILE_SIZE as i32 && lx >= 0 && lx < TILE_SIZE as i32 {
-                (n_s, sub_s, lx as usize, (ly - TILE_SIZE as i32) as usize)
-            } else {
-                // 对角 Halo：Neumann 零梯度外推
-                let clx = lx.clamp(0, TILE_SIZE as i32 - 1) as usize;
-                let cly = ly.clamp(0, TILE_SIZE as i32 - 1) as usize;
-                (Some(cur.as_ref()), sub_c, clx, cly)
-            };
-
-            let ti = iy * TILE_SIZE + ix;
-            if let Some(ft) = ft_opt {
-                s.h_surf[hi] = ft.h_surf[ti];
-                s.theta[hi] = ft.theta_cap[ti];
-                s.theta_tilde[hi] =
-                    (ft.theta_cap[ti] - u.hyst_kappa * ft.theta_hist_at(ti)).max(0.0);
-                s.u_x[hi] = ft.u_x[ti];
-                s.u_y[hi] = ft.u_y[ti];
-                s.clog[hi] = ft.clog_at(ti);
-            } else {
-                // 边界外零通量 Neumann
-                let clx = lx.clamp(0, TILE_SIZE as i32 - 1) as usize;
-                let cly = ly.clamp(0, TILE_SIZE as i32 - 1) as usize;
-                let cti = cly * TILE_SIZE + clx;
-                s.h_surf[hi] = cur.h_surf[cti];
-                s.theta[hi] = cur.theta_cap[cti];
-                s.theta_tilde[hi] =
-                    (cur.theta_cap[cti] - u.hyst_kappa * cur.theta_hist_at(cti)).max(0.0);
-                s.u_x[hi] = 0.0;
-                s.u_y[hi] = 0.0;
-                s.clog[hi] = cur.clog_at(cti);
-            }
-            if let Some(st) = st_opt {
+    let mut any_h_surf = false;
+    let mut any_theta = false;
+    let mut wet_y0 = TILE_SIZE;
+    let mut wet_y1 = 0usize;
+    // 无分支主区 64x64 快速收集
+    if let Some(st) = sub_c {
+        for ly in 0..TILE_SIZE {
+            let hi_row = (ly + HALO_PAD) * HALO_STRIDE + HALO_PAD;
+            let ti_row = ly * TILE_SIZE;
+            for lx in 0..TILE_SIZE {
+                let hi = hi_row + lx;
+                let ti = ti_row + lx;
+                let h = tile.h_surf[ti];
+                let th = tile.theta_cap[ti];
+                if h > 1e-8 {
+                    any_h_surf = true;
+                    if ly < wet_y0 { wet_y0 = ly; }
+                    if ly > wet_y1 { wet_y1 = ly; }
+                }
+                if th > 1e-7 {
+                    any_theta = true;
+                    if ly < wet_y0 { wet_y0 = ly; }
+                    if ly > wet_y1 { wet_y1 = ly; }
+                } else if tile.active_mask[ti] != 0 {
+                    if ly < wet_y0 { wet_y0 = ly; }
+                    if ly > wet_y1 { wet_y1 = ly; }
+                }
+                s.h_surf[hi] = h;
+                s.theta[hi] = th;
+                s.theta_tilde[hi] = (th - u.hyst_kappa * tile.theta_hist_at(ti)).max(0.0);
+                s.u_x[hi] = tile.u_x[ti];
+                s.u_y[hi] = tile.u_y[ti];
+                s.clog[hi] = tile.clog_at(ti);
                 s.d_xx[hi] = st.d_xx(ti);
                 s.d_yy[hi] = st.d_yy(ti);
                 s.d_xy[hi] = st.d_xy(ti);
                 s.height[hi] = st.height(ti);
-            } else {
+            }
+        }
+    } else {
+        for ly in 0..TILE_SIZE {
+            let hi_row = (ly + HALO_PAD) * HALO_STRIDE + HALO_PAD;
+            let ti_row = ly * TILE_SIZE;
+            for lx in 0..TILE_SIZE {
+                let hi = hi_row + lx;
+                let ti = ti_row + lx;
+                let h = tile.h_surf[ti];
+                let th = tile.theta_cap[ti];
+                if h > 1e-8 {
+                    any_h_surf = true;
+                    if ly < wet_y0 { wet_y0 = ly; }
+                    if ly > wet_y1 { wet_y1 = ly; }
+                }
+                if th > 1e-7 {
+                    any_theta = true;
+                    if ly < wet_y0 { wet_y0 = ly; }
+                    if ly > wet_y1 { wet_y1 = ly; }
+                } else if tile.active_mask[ti] != 0 {
+                    if ly < wet_y0 { wet_y0 = ly; }
+                    if ly > wet_y1 { wet_y1 = ly; }
+                }
+                s.h_surf[hi] = h;
+                s.theta[hi] = th;
+                s.theta_tilde[hi] = (th - u.hyst_kappa * tile.theta_hist_at(ti)).max(0.0);
+                s.u_x[hi] = tile.u_x[ti];
+                s.u_y[hi] = tile.u_y[ti];
+                s.clog[hi] = tile.clog_at(ti);
                 s.d_xx[hi] = 1.0;
                 s.d_yy[hi] = 1.0;
                 s.d_xy[hi] = 0.0;
                 s.height[hi] = 0.5;
             }
-            if lx < 0 || lx >= TILE_SIZE as i32 || ly < 0 || ly >= TILE_SIZE as i32 {
-                s.rhs[hi] = 0.0;
+        }
+    }
+
+    // 仅填充 2px 外圈 Halo 边带与四角（总计 528 像素）
+    let tile_ref: &SpectralFluidTile = &*tile;
+    let mut fill_halo_px = |gx: usize, gy: usize| {
+        let lx = gx as i32 - HALO_PAD as i32;
+        let ly = gy as i32 - HALO_PAD as i32;
+        let hi = gy * HALO_STRIDE + gx;
+        let (ft_opt, st_opt, ix, iy) = if lx < 0 && ly >= 0 && ly < TILE_SIZE as i32 {
+            (n_w, sub_w, (TILE_SIZE as i32 + lx) as usize, ly as usize)
+        } else if lx >= TILE_SIZE as i32 && ly >= 0 && ly < TILE_SIZE as i32 {
+            (n_e, sub_e, (lx - TILE_SIZE as i32) as usize, ly as usize)
+        } else if ly < 0 && lx >= 0 && lx < TILE_SIZE as i32 {
+            (n_n, sub_n, lx as usize, (TILE_SIZE as i32 + ly) as usize)
+        } else if ly >= TILE_SIZE as i32 && lx >= 0 && lx < TILE_SIZE as i32 {
+            (n_s, sub_s, lx as usize, (ly - TILE_SIZE as i32) as usize)
+        } else {
+            let clx = lx.clamp(0, TILE_SIZE as i32 - 1) as usize;
+            let cly = ly.clamp(0, TILE_SIZE as i32 - 1) as usize;
+            (Some(tile_ref), sub_c, clx, cly)
+        };
+        let ti = iy * TILE_SIZE + ix;
+        if let Some(ft) = ft_opt {
+            let h = ft.h_surf[ti];
+            let th = ft.theta_cap[ti];
+            if h > 1e-8 || th > 1e-7 {
+                if h > 1e-8 { any_h_surf = true; }
+                if th > 1e-7 { any_theta = true; }
+                let cly = ly.clamp(0, TILE_SIZE as i32 - 1) as usize;
+                if cly < wet_y0 { wet_y0 = cly; }
+                if cly > wet_y1 { wet_y1 = cly; }
             }
+            s.h_surf[hi] = h;
+            s.theta[hi] = th;
+            s.theta_tilde[hi] = (th - u.hyst_kappa * ft.theta_hist_at(ti)).max(0.0);
+            s.u_x[hi] = ft.u_x[ti];
+            s.u_y[hi] = ft.u_y[ti];
+            s.clog[hi] = ft.clog_at(ti);
+        } else {
+            let clx = lx.clamp(0, TILE_SIZE as i32 - 1) as usize;
+            let cly = ly.clamp(0, TILE_SIZE as i32 - 1) as usize;
+            let cti = cly * TILE_SIZE + clx;
+            let h = tile_ref.h_surf[cti];
+            if h > 1e-8 {
+                any_h_surf = true;
+            }
+            let th = tile_ref.theta_cap[cti];
+            if th > 1e-7 {
+                any_theta = true;
+            }
+            s.h_surf[hi] = h;
+            s.theta[hi] = th;
+            s.theta_tilde[hi] = (th - u.hyst_kappa * tile_ref.theta_hist_at(cti)).max(0.0);
+            s.u_x[hi] = 0.0;
+            s.u_y[hi] = 0.0;
+            s.clog[hi] = tile_ref.clog_at(cti);
+        }
+        if let Some(st) = st_opt {
+            s.d_xx[hi] = st.d_xx(ti);
+            s.d_yy[hi] = st.d_yy(ti);
+            s.d_xy[hi] = st.d_xy(ti);
+            s.height[hi] = st.height(ti);
+        } else {
+            s.d_xx[hi] = 1.0;
+            s.d_yy[hi] = 1.0;
+            s.d_xy[hi] = 0.0;
+            s.height[hi] = 0.5;
+        }
+        s.rhs[hi] = 0.0;
+    };
+    for gy in 0..HALO_PAD {
+        for gx in 0..HALO_DIM {
+            fill_halo_px(gx, gy);
+        }
+    }
+    for gy in (TILE_SIZE + HALO_PAD)..HALO_DIM {
+        for gx in 0..HALO_DIM {
+            fill_halo_px(gx, gy);
+        }
+    }
+    for gy in HALO_PAD..(TILE_SIZE + HALO_PAD) {
+        for gx in 0..HALO_PAD {
+            fill_halo_px(gx, gy);
+        }
+        for gx in (TILE_SIZE + HALO_PAD)..HALO_DIM {
+            fill_halo_px(gx, gy);
         }
     }
 
@@ -1024,231 +1155,251 @@ fn step_one_tile_readonly_with_scratch(
     let smooth = u.is_smooth_oracle();
     const H_EPS: f32 = 0.004;
 
-    // 2. 表层自由浅水动量隐式阻尼更新（无条件稳定，绝不因薄水膜刚性爆炸）
-    for ly in 0..TILE_SIZE {
-        let gy = ly + HALO_PAD;
-        for lx in 0..TILE_SIZE {
-            let gx = lx + HALO_PAD;
-            let hi = gy * HALO_STRIDE + gx;
-            let ti = ly * TILE_SIZE + lx;
-            let h = s.h_surf[hi];
-            if h < 1e-6 {
-                next.u_x[ti] = 0.0;
-                next.u_y[ti] = 0.0;
-                continue;
-            }
-            let dh_dx = 0.5 * inv_dx
-                * ((s.h_surf[hi + 1] + 0.006 * s.height[hi + 1])
-                    - (s.h_surf[hi - 1] + 0.006 * s.height[hi - 1]));
-            let dh_dy = 0.5 * inv_dx
-                * ((s.h_surf[hi + HALO_STRIDE] + 0.006 * s.height[hi + HALO_STRIDE])
-                    - (s.h_surf[hi - HALO_STRIDE] + 0.006 * s.height[hi - HALO_STRIDE]));
-            let drag = dt * u.nu_drag_0 * (1.0 + 1.5 * s.clog[hi]) / (h * h + H_EPS * H_EPS);
-            let inv_denom = 1.0 / (1.0 + drag);
-            // 限速保护确保单步平流 Courant <= 0.45
-            let max_v = 0.45 * u.dx_mm / dt.max(1e-5);
-            let ux = ((s.u_x[hi] - dt * u.g_eff * dh_dx) * inv_denom).clamp(-max_v, max_v);
-            let uy = ((s.u_y[hi] - dt * u.g_eff * dh_dy) * inv_denom).clamp(-max_v, max_v);
-            next.u_x[ti] = ux;
-            next.u_y[ti] = uy;
-            s.u_x[hi] = ux;
-            s.u_y[hi] = uy;
-        }
-    }
-
-    // 3. 保正上风有限体积法更新表层水深 h_surf（仅通过界面通量更新，严格守恒）
+    let pow_lut = pow_one_minus_1p35_lut();
+    let exp_lut = exp_neg_lut();
     let mut spill_east_h = [0.0f32; TILE_SIZE];
     let mut spill_west_h = [0.0f32; TILE_SIZE];
     let mut spill_south_h = [0.0f32; TILE_SIZE];
     let mut spill_north_h = [0.0f32; TILE_SIZE];
+    let (ay0, ay1) = if smooth {
+        (0usize, TILE_SIZE - 1)
+    } else if wet_y0 <= wet_y1 {
+        (wet_y0.saturating_sub(1), (wet_y1 + 1).min(TILE_SIZE - 1))
+    } else {
+        (TILE_SIZE, 0usize)
+    };
 
-    // 内部 + 边界表层水通量
-    let mut fx_h = [0.0f32; (TILE_SIZE + 1) * TILE_SIZE];
-    let mut fy_h = [0.0f32; TILE_SIZE * (TILE_SIZE + 1)];
-
-    for ly in 0..TILE_SIZE {
-        let gy = ly + HALO_PAD;
-        for lx in 0..=TILE_SIZE {
-            let gx = lx + HALO_PAD;
-            let hi_r = gy * HALO_STRIDE + gx;
-            let hi_l = hi_r - 1;
-            if s.h_surf[hi_l] <= 1e-8 && s.h_surf[hi_r] <= 1e-8 {
-                fx_h[ly * (TILE_SIZE + 1) + lx] = 0.0;
-                continue;
+    if any_h_surf {
+        let fx_lo = ay0 * (TILE_SIZE + 1);
+        let fx_hi = (ay1 + 1) * (TILE_SIZE + 1);
+        let fy_lo = ay0 * TILE_SIZE;
+        let fy_hi = (ay1 + 2) * TILE_SIZE;
+        s.fx_h[fx_lo..fx_hi].fill(0.0);
+        s.fy_h[fy_lo..fy_hi].fill(0.0);
+        let max_v = 0.45 * u.dx_mm / dt.max(1e-5);
+        // 2. 表层自由浅水动量隐式阻尼更新（无条件稳定，绝不因薄水膜刚性爆炸）
+        for ly in ay0..=ay1 {
+            let gy = ly + HALO_PAD;
+            let hi_row = gy * HALO_STRIDE + HALO_PAD;
+            let ti_row = ly * TILE_SIZE;
+            for lx in 0..TILE_SIZE {
+                let hi = hi_row + lx;
+                let ti = ti_row + lx;
+                let h = s.h_surf[hi];
+                if h < 1e-6 {
+                    tile.u_x[ti] = 0.0;
+                    tile.u_y[ti] = 0.0;
+                    continue;
+                }
+                let dh_dx = 0.5 * inv_dx
+                    * ((s.h_surf[hi + 1] + 0.006 * s.height[hi + 1])
+                        - (s.h_surf[hi - 1] + 0.006 * s.height[hi - 1]));
+                let dh_dy = 0.5 * inv_dx
+                    * ((s.h_surf[hi + HALO_STRIDE] + 0.006 * s.height[hi + HALO_STRIDE])
+                        - (s.h_surf[hi - HALO_STRIDE] + 0.006 * s.height[hi - HALO_STRIDE]));
+                let drag = dt * u.nu_drag_0 * (1.0 + 1.5 * s.clog[hi]) / (h * h + H_EPS * H_EPS);
+                let inv_denom = 1.0 / (1.0 + drag);
+                let ux = ((s.u_x[hi] - dt * u.g_eff * dh_dx) * inv_denom).clamp(-max_v, max_v);
+                let uy = ((s.u_y[hi] - dt * u.g_eff * dh_dy) * inv_denom).clamp(-max_v, max_v);
+                tile.u_x[ti] = ux;
+                tile.u_y[ti] = uy;
+                s.u_x[hi] = ux;
+                s.u_y[hi] = uy;
             }
-            let u_face = 0.5 * (s.u_x[hi_l] + s.u_x[hi_r]);
-            let h_up = if u_face >= 0.0 {
-                s.h_surf[hi_l]
-            } else {
-                s.h_surf[hi_r]
-            };
-            // 仅在本瓦片主动流出时向邻居记账，确保双向边界面零重复/零丢失
-            let mut flux = u_face * h_up * dt * inv_dx;
-            if flux > 0.0 {
-                flux = flux.min(0.45 * s.h_surf[hi_l]);
-            } else {
-                flux = -(-flux).min(0.45 * s.h_surf[hi_r]);
-            }
-            if lx == 0 && n_w.is_none() {
-                flux = 0.0;
-            }
-            if lx == TILE_SIZE && n_e.is_none() {
-                flux = 0.0;
-            }
-            fx_h[ly * (TILE_SIZE + 1) + lx] = flux;
         }
-    }
-    for ly in 0..=TILE_SIZE {
-        let gy = ly + HALO_PAD;
-        for lx in 0..TILE_SIZE {
-            let gx = lx + HALO_PAD;
-            let hi_d = gy * HALO_STRIDE + gx;
-            let hi_u = hi_d - HALO_STRIDE;
-            if s.h_surf[hi_u] <= 1e-8 && s.h_surf[hi_d] <= 1e-8 {
-                fy_h[ly * TILE_SIZE + lx] = 0.0;
-                continue;
-            }
-            let v_face = 0.5 * (s.u_y[hi_u] + s.u_y[hi_d]);
-            let h_up = if v_face >= 0.0 {
-                s.h_surf[hi_u]
-            } else {
-                s.h_surf[hi_d]
-            };
-            let mut flux = v_face * h_up * dt * inv_dx;
-            if flux > 0.0 {
-                flux = flux.min(0.45 * s.h_surf[hi_u]);
-            } else {
-                flux = -(-flux).min(0.45 * s.h_surf[hi_d]);
-            }
-            if ly == 0 && n_n.is_none() {
-                flux = 0.0;
-            }
-            if ly == TILE_SIZE && n_s.is_none() {
-                flux = 0.0;
-            }
-            fy_h[ly * TILE_SIZE + lx] = flux;
-        }
-    }
 
-    for ly in 0..TILE_SIZE {
-        for lx in 0..TILE_SIZE {
-            let ti = ly * TILE_SIZE + lx;
-            let f_w = fx_h[ly * (TILE_SIZE + 1) + lx];
-            let f_e = fx_h[ly * (TILE_SIZE + 1) + lx + 1];
-            let f_n = fy_h[ly * TILE_SIZE + lx];
-            let f_s = fy_h[(ly + 1) * TILE_SIZE + lx];
-            // 仅扣除本瓦片内部通量与本瓦片主动流出通量（流入将在邻居更新时经 spill 写入，避免双算）
-            let net_x = (if lx == 0 { f_w.min(0.0) } else { f_w })
-                - (if lx == TILE_SIZE - 1 { f_e.max(0.0) } else { f_e });
-            let net_y = (if ly == 0 { f_n.min(0.0) } else { f_n })
-                - (if ly == TILE_SIZE - 1 { f_s.max(0.0) } else { f_s });
-            next.h_surf[ti] = (cur.h_surf[ti] + net_x + net_y).max(0.0);
+        // 3. 保正上风有限体积法更新表层水深 h_surf（仅通过界面通量更新，严格守恒）
+        for ly in ay0..=ay1 {
+            let gy = ly + HALO_PAD;
+            for lx in 0..=TILE_SIZE {
+                let gx = lx + HALO_PAD;
+                let hi_r = gy * HALO_STRIDE + gx;
+                let hi_l = hi_r - 1;
+                if s.h_surf[hi_l] <= 1e-8 && s.h_surf[hi_r] <= 1e-8 {
+                    continue;
+                }
+                let u_face = 0.5 * (s.u_x[hi_l] + s.u_x[hi_r]);
+                let h_up = if u_face >= 0.0 { s.h_surf[hi_l] } else { s.h_surf[hi_r] };
+                let mut flux = u_face * h_up * dt * inv_dx;
+                if flux > 0.0 {
+                    flux = flux.min(0.45 * s.h_surf[hi_l]);
+                } else {
+                    flux = -(-flux).min(0.45 * s.h_surf[hi_r]);
+                }
+                if (lx == 0 && n_w.is_none()) || (lx == TILE_SIZE && n_e.is_none()) {
+                    flux = 0.0;
+                }
+                s.fx_h[ly * (TILE_SIZE + 1) + lx] = flux;
+            }
         }
-        spill_west_h[ly] = (-fx_h[ly * (TILE_SIZE + 1)]).max(0.0);
-        spill_east_h[ly] = fx_h[ly * (TILE_SIZE + 1) + TILE_SIZE].max(0.0);
-    }
-    for lx in 0..TILE_SIZE {
-        spill_north_h[lx] = (-fy_h[lx]).max(0.0);
-        spill_south_h[lx] = fy_h[TILE_SIZE * TILE_SIZE + lx].max(0.0);
-    }
+        for ly in ay0..=(ay1 + 1) {
+            let gy = ly + HALO_PAD;
+            for lx in 0..TILE_SIZE {
+                let gx = lx + HALO_PAD;
+                let hi_d = gy * HALO_STRIDE + gx;
+                let hi_u = hi_d - HALO_STRIDE;
+                if s.h_surf[hi_u] <= 1e-8 && s.h_surf[hi_d] <= 1e-8 {
+                    continue;
+                }
+                let v_face = 0.5 * (s.u_y[hi_u] + s.u_y[hi_d]);
+                let h_up = if v_face >= 0.0 { s.h_surf[hi_u] } else { s.h_surf[hi_d] };
+                let mut flux = v_face * h_up * dt * inv_dx;
+                if flux > 0.0 {
+                    flux = flux.min(0.45 * s.h_surf[hi_u]);
+                } else {
+                    flux = -(-flux).min(0.45 * s.h_surf[hi_d]);
+                }
+                if (ly == 0 && n_n.is_none()) || (ly == TILE_SIZE && n_s.is_none()) {
+                    flux = 0.0;
+                }
+                s.fy_h[ly * TILE_SIZE + lx] = flux;
+            }
+        }
 
-    // 4. 垂向毛细下渗 I(h_s, theta, clog) 与表层蒸发（严格水量守恒：h_surf 减少量 = H_c * theta 增加量）
-    for ly in 0..TILE_SIZE {
-        let gy = ly + HALO_PAD;
+        if ay0 > 0 {
+            let hi_row = (ay0 - 1 + HALO_PAD) * HALO_STRIDE + HALO_PAD;
+            s.rhs[hi_row..(hi_row + TILE_SIZE)].fill(0.0);
+            s.theta_next[hi_row..(hi_row + TILE_SIZE)].fill(0.0);
+        }
+        if ay1 + 1 < TILE_SIZE {
+            let hi_row = (ay1 + 1 + HALO_PAD) * HALO_STRIDE + HALO_PAD;
+            s.rhs[hi_row..(hi_row + TILE_SIZE)].fill(0.0);
+            s.theta_next[hi_row..(hi_row + TILE_SIZE)].fill(0.0);
+        }
+        let inv_hc = 1.0 / hc;
+        let evap_dt = u.evap_base_mm_s * 1.4 * dt;
+        for ly in ay0..=ay1 {
+            let hi_row = (ly + HALO_PAD) * HALO_STRIDE + HALO_PAD;
+            let ti_row = ly * TILE_SIZE;
+            let fx_row = ly * (TILE_SIZE + 1);
+            let fy_row = ly * TILE_SIZE;
+            for lx in 0..TILE_SIZE {
+                let hi = hi_row + lx;
+                let ti = ti_row + lx;
+                let f_w = s.fx_h[fx_row + lx];
+                let f_e = s.fx_h[fx_row + lx + 1];
+                let f_n = s.fy_h[fy_row + lx];
+                let f_s = s.fy_h[fy_row + TILE_SIZE + lx];
+                let net_x = (if lx == 0 { f_w.min(0.0) } else { f_w })
+                    - (if lx == TILE_SIZE - 1 { f_e.max(0.0) } else { f_e });
+                let net_y = (if ly == 0 { f_n.min(0.0) } else { f_n })
+                    - (if ly == TILE_SIZE - 1 { f_s.max(0.0) } else { f_s });
+                let h = (s.h_surf[hi] + net_x + net_y).max(0.0);
+                let th = s.theta[hi];
+                let open = (1.0 - s.clog[hi]).max(0.0);
+                let room_mm = ((1.0 - th).max(0.0)) * hc;
+                let infil = if h > 1e-7 && room_mm > 1e-7 {
+                    let rate = u.k_vert_mm_s
+                        * open
+                        * (h / (h + 0.012))
+                        * pow_one_minus_1p35_fast(pow_lut, th);
+                    (rate * dt).min(h).min(room_mm)
+                } else {
+                    0.0
+                };
+                let evap_s = evap_dt.min((h - infil).max(0.0));
+                tile.h_surf[ti] = (h - infil - evap_s).max(0.0);
+                let th_after_infil = th + infil * inv_hc;
+                s.rhs[hi] = th_after_infil;
+                s.theta_next[hi] = th_after_infil;
+            }
+            spill_west_h[ly] = (-s.fx_h[fx_row]).max(0.0);
+            spill_east_h[ly] = s.fx_h[fx_row + TILE_SIZE].max(0.0);
+        }
         for lx in 0..TILE_SIZE {
-            let gx = lx + HALO_PAD;
-            let hi = gy * HALO_STRIDE + gx;
-            let ti = ly * TILE_SIZE + lx;
-            let h = next.h_surf[ti];
-            let th = s.theta[hi];
-            let open = (1.0 - s.clog[hi]).max(0.0);
-            let room_mm = ((1.0 - th).max(0.0)) * hc;
-            let infil = if h > 1e-7 && room_mm > 1e-7 {
-                let rate = u.k_vert_mm_s
-                    * open
-                    * (h / (h + 0.012))
-                    * pow_one_minus_1p35(th);
-                (rate * dt).min(h).min(room_mm)
-            } else {
-                0.0
-            };
-            let evap_s = (u.evap_base_mm_s * 1.4 * dt).min((h - infil).max(0.0));
-            next.h_surf[ti] = (h - infil - evap_s).max(0.0);
-            let th_after_infil = th + infil / hc;
-            s.rhs[hi] = th_after_infil;
-            s.theta_next[hi] = th_after_infil;
+            spill_north_h[lx] = if ay0 == 0 { (-s.fy_h[lx]).max(0.0) } else { 0.0 };
+            spill_south_h[lx] = if ay1 == TILE_SIZE - 1 { s.fy_h[TILE_SIZE * TILE_SIZE + lx].max(0.0) } else { 0.0 };
+        }
+    } else {
+        tile.u_x.fill(0.0);
+        tile.u_y.fill(0.0);
+        for ly in 0..TILE_SIZE {
+            let hi_row = (ly + HALO_PAD) * HALO_STRIDE + HALO_PAD;
+            for lx in 0..TILE_SIZE {
+                let hi = hi_row + lx;
+                let th = s.theta[hi];
+                s.rhs[hi] = th;
+                s.theta_next[hi] = th;
+            }
         }
     }
 
     // 5. 纸内孔隙退化 PME 半隐式 M-矩阵求解（2 级瓦片多重网格 64x64 <-> 16x16）
     // 预计算各边界面冻结非线性导水系数 A_x, A_y >= 0
-    let mut ax_face = [0.0f32; (TILE_SIZE + 1) * TILE_SIZE];
-    let mut ay_face = [0.0f32; TILE_SIZE * (TILE_SIZE + 1)];
     let diff_scale = u.d0_cap_mm2_s * dt * inv_dx2;
+    let mut any_face_active = false;
 
-    for ly in 0..TILE_SIZE {
-        let gy = ly + HALO_PAD;
-        for lx in 0..=TILE_SIZE {
-            let gx = lx + HALO_PAD;
-            let hi_r = gy * HALO_STRIDE + gx;
-            let hi_l = hi_r - 1;
-            let th_avg = 0.5 * (s.theta[hi_l] + s.theta[hi_r]);
-            if !smooth && th_avg <= 1e-7 {
-                ax_face[ly * (TILE_SIZE + 1) + lx] = 0.0;
-                continue;
+    if diff_scale > 0.0 && (any_theta || smooth) && ay0 <= ay1 {
+        let ax_lo = ay0 * (TILE_SIZE + 1);
+        let ax_hi = (ay1 + 1) * (TILE_SIZE + 1);
+        let ay_lo = ay0 * TILE_SIZE;
+        let ay_hi = (ay1 + 2) * TILE_SIZE;
+        s.ax_face[ax_lo..ax_hi].fill(0.0);
+        s.ay_face[ay_lo..ay_hi].fill(0.0);
+        for ly in ay0..=ay1 {
+            let gy = ly + HALO_PAD;
+            for lx in 0..=TILE_SIZE {
+                let gx = lx + HALO_PAD;
+                let hi_r = gy * HALO_STRIDE + gx;
+                let hi_l = hi_r - 1;
+                let th_avg = 0.5 * (s.theta[hi_l] + s.theta[hi_r]);
+                if !smooth && th_avg <= 1e-7 {
+                    continue;
+                }
+                if (lx == 0 && n_w.is_none()) || (lx == TILE_SIZE && n_e.is_none()) {
+                    continue;
+                }
+                let mob = pme_mobility(th_avg, u.pme_exponent_m, smooth);
+                let open = 1.0 - 0.5 * (s.clog[hi_l] + s.clog[hi_r]);
+                let dxx = 0.5 * (s.d_xx[hi_l] + s.d_xx[hi_r]);
+                let a = (diff_scale * open.max(0.0) * mob * dxx).max(0.0);
+                if a > 0.0 {
+                    s.ax_face[ly * (TILE_SIZE + 1) + lx] = a;
+                    any_face_active = true;
+                }
             }
-            let mob = pme_mobility(th_avg, u.pme_exponent_m, smooth);
-            let open = 1.0 - 0.5 * (s.clog[hi_l] + s.clog[hi_r]);
-            let dxx = 0.5 * (s.d_xx[hi_l] + s.d_xx[hi_r]);
-            let mut a = (diff_scale * open.max(0.0) * mob * dxx).max(0.0);
-            if lx == 0 && n_w.is_none() {
-                a = 0.0;
-            }
-            if lx == TILE_SIZE && n_e.is_none() {
-                a = 0.0;
-            }
-            ax_face[ly * (TILE_SIZE + 1) + lx] = a;
         }
-    }
-    for ly in 0..=TILE_SIZE {
-        let gy = ly + HALO_PAD;
-        for lx in 0..TILE_SIZE {
-            let gx = lx + HALO_PAD;
-            let hi_d = gy * HALO_STRIDE + gx;
-            let hi_u = hi_d - HALO_STRIDE;
-            let th_avg = 0.5 * (s.theta[hi_u] + s.theta[hi_d]);
-            if !smooth && th_avg <= 1e-7 {
-                ay_face[ly * TILE_SIZE + lx] = 0.0;
-                continue;
+        for ly in ay0..=(ay1 + 1) {
+            let gy = ly + HALO_PAD;
+            for lx in 0..TILE_SIZE {
+                let gx = lx + HALO_PAD;
+                let hi_d = gy * HALO_STRIDE + gx;
+                let hi_u = hi_d - HALO_STRIDE;
+                let th_avg = 0.5 * (s.theta[hi_u] + s.theta[hi_d]);
+                if !smooth && th_avg <= 1e-7 {
+                    continue;
+                }
+                if (ly == 0 && n_n.is_none()) || (ly == TILE_SIZE && n_s.is_none()) {
+                    continue;
+                }
+                let mob = pme_mobility(th_avg, u.pme_exponent_m, smooth);
+                let open = 1.0 - 0.5 * (s.clog[hi_u] + s.clog[hi_d]);
+                let dyy = 0.5 * (s.d_yy[hi_u] + s.d_yy[hi_d]);
+                let a = (diff_scale * open.max(0.0) * mob * dyy).max(0.0);
+                if a > 0.0 {
+                    s.ay_face[ly * TILE_SIZE + lx] = a;
+                    any_face_active = true;
+                }
             }
-            let mob = pme_mobility(th_avg, u.pme_exponent_m, smooth);
-            let open = 1.0 - 0.5 * (s.clog[hi_u] + s.clog[hi_d]);
-            let dyy = 0.5 * (s.d_yy[hi_u] + s.d_yy[hi_d]);
-            let mut a = (diff_scale * open.max(0.0) * mob * dyy).max(0.0);
-            if ly == 0 && n_n.is_none() {
-                a = 0.0;
-            }
-            if ly == TILE_SIZE && n_s.is_none() {
-                a = 0.0;
-            }
-            ay_face[ly * TILE_SIZE + lx] = a;
         }
     }
 
     // 5a. 细网格前光滑（2 次红黑 Gauss-Seidel，M-矩阵严格对角占优）
     let smooth_fine = |s: &mut TileSimdScratch| {
         for parity in 0..2 {
-            for ly in 0..TILE_SIZE {
+            for ly in ay0..=ay1 {
                 let gy = ly + HALO_PAD;
                 let lx_start = (ly + parity) & 1;
                 let mut lx = lx_start;
+                let ax_row = ly * (TILE_SIZE + 1);
+                let ay_row = ly * TILE_SIZE;
                 while lx < TILE_SIZE {
                     let gx = lx + HALO_PAD;
                     let hi = gy * HALO_STRIDE + gx;
-                    let aw = ax_face[ly * (TILE_SIZE + 1) + lx];
-                    let ae = ax_face[ly * (TILE_SIZE + 1) + lx + 1];
-                    let an = ay_face[ly * TILE_SIZE + lx];
-                    let as_ = ay_face[(ly + 1) * TILE_SIZE + lx];
+                    let aw = s.ax_face[ax_row + lx];
+                    let ae = s.ax_face[ax_row + lx + 1];
+                    let an = s.ay_face[ay_row + lx];
+                    let as_ = s.ay_face[ay_row + TILE_SIZE + lx];
                     let a_sum = aw + ae + an + as_;
                     if a_sum == 0.0 {
                         s.theta_next[hi] = s.rhs[hi].max(0.0);
@@ -1267,37 +1418,57 @@ fn step_one_tile_readonly_with_scratch(
         }
     };
 
-    // 拷贝 Halo 到 theta_next
-    for gy in 0..HALO_DIM {
+    // 始终拷贝 Halo 到 theta_next，避免 !any_face_active 时 Deegan 蒸发读到线程局部旧残值
+    for gy in 0..HALO_PAD {
         for gx in 0..HALO_DIM {
-            if gy < HALO_PAD
-                || gy >= TILE_SIZE + HALO_PAD
-                || gx < HALO_PAD
-                || gx >= TILE_SIZE + HALO_PAD
-            {
-                let hi = gy * HALO_STRIDE + gx;
-                s.theta_next[hi] = s.theta[hi];
-            }
+            let hi = gy * HALO_STRIDE + gx;
+            s.theta_next[hi] = s.theta[hi];
         }
     }
+    for gy in (TILE_SIZE + HALO_PAD)..HALO_DIM {
+        for gx in 0..HALO_DIM {
+            let hi = gy * HALO_STRIDE + gx;
+            s.theta_next[hi] = s.theta[hi];
+        }
+    }
+    for gy in HALO_PAD..(TILE_SIZE + HALO_PAD) {
+        for gx in 0..HALO_PAD {
+            let hi = gy * HALO_STRIDE + gx;
+            s.theta_next[hi] = s.theta[hi];
+        }
+        for gx in (TILE_SIZE + HALO_PAD)..HALO_DIM {
+            let hi = gy * HALO_STRIDE + gx;
+            s.theta_next[hi] = s.theta[hi];
+        }
+    }
+    if any_face_active {
     smooth_fine(s);
     smooth_fine(s);
 
     // 5b. 2 级瓦片多重网格粗网格修正（16×16 粗网格，4 次松弛打通长距离水势）
-    for cy in 0..16 {
+    let cy0 = ay0 >> 2;
+    let cy1 = ay1 >> 2;
+    s.coarse_rhs.fill(0.0);
+    s.coarse_theta.fill(0.0);
+    for cy in cy0..=cy1 {
         for cx in 0..16 {
             let mut sum_r = 0.0f32;
             for dy in 0..4 {
-                let gy = cy * 4 + dy + HALO_PAD;
+                let ly = cy * 4 + dy;
+                if ly < ay0 || ly > ay1 {
+                    continue;
+                }
+                let gy = ly + HALO_PAD;
+                let ax_row = ly * (TILE_SIZE + 1);
+                let ay_row = ly * TILE_SIZE;
                 for dx in 0..4 {
-                    let gx = cx * 4 + dx + HALO_PAD;
-                    let hi = gy * HALO_STRIDE + gx;
-                    let ly = cy * 4 + dy;
                     let lx = cx * 4 + dx;
-                    let aw = ax_face[ly * (TILE_SIZE + 1) + lx];
-                    let ae = ax_face[ly * (TILE_SIZE + 1) + lx + 1];
-                    let an = ay_face[ly * TILE_SIZE + lx];
-                    let as_ = ay_face[(ly + 1) * TILE_SIZE + lx];
+                    let gx = lx + HALO_PAD;
+                    let hi = gy * HALO_STRIDE + gx;
+                    let aw = s.ax_face[ax_row + lx];
+                    let ae = s.ax_face[ax_row + lx + 1];
+                    let an = s.ay_face[ay_row + lx];
+                    let as_ = s.ay_face[ay_row + TILE_SIZE + lx];
                     let res = s.rhs[hi]
                         - ((1.0 + aw + ae + an + as_) * s.theta_next[hi]
                             - aw * s.theta_next[hi - 1]
@@ -1346,7 +1517,11 @@ fn step_one_tile_readonly_with_scratch(
                 continue;
             }
             for dy in 0..4 {
-                let gy = cy * 4 + dy + HALO_PAD;
+                let ly = cy * 4 + dy;
+                if ly < ay0 || ly > ay1 {
+                    continue;
+                }
+                let gy = ly + HALO_PAD;
                 for dx in 0..4 {
                     let gx = cx * 4 + dx + HALO_PAD;
                     let hi = gy * HALO_STRIDE + gx;
@@ -1358,6 +1533,7 @@ fn step_one_tile_readonly_with_scratch(
     // 后光滑
     smooth_fine(s);
     smooth_fine(s);
+    }
 
     // 6. 用收敛后的 theta_next 计算严格守恒的孔隙边界面通量（含滞后与 D_xy 斜率限制）
     let mut spill_east_theta = [0.0f32; TILE_SIZE];
@@ -1365,66 +1541,86 @@ fn step_one_tile_readonly_with_scratch(
     let mut spill_south_theta = [0.0f32; TILE_SIZE];
     let mut spill_north_theta = [0.0f32; TILE_SIZE];
 
-    let mut fx_th = [0.0f32; (TILE_SIZE + 1) * TILE_SIZE];
-    let mut fy_th = [0.0f32; TILE_SIZE * (TILE_SIZE + 1)];
-
-    for ly in 0..TILE_SIZE {
-        let gy = ly + HALO_PAD;
-        for lx in 0..=TILE_SIZE {
-            let gx = lx + HALO_PAD;
-            let hi_r = gy * HALO_STRIDE + gx;
-            let hi_l = hi_r - 1;
-            let a = ax_face[ly * (TILE_SIZE + 1) + lx];
-            // 交叉项 D_xy 用 Minmod 限制器防止非物理振荡
-            let dxy = 0.5 * (s.d_xy[hi_l] + s.d_xy[hi_r]);
-            let pot_l = (s.theta_next[hi_l] - u.hyst_kappa * (s.theta[hi_l] - s.theta_tilde[hi_l]).max(0.0)).max(0.0);
-            let pot_r = (s.theta_next[hi_r] - u.hyst_kappa * (s.theta[hi_r] - s.theta_tilde[hi_r]).max(0.0)).max(0.0);
-            let dth_dy_l = 0.5 * (s.theta_next[hi_l + HALO_STRIDE] - s.theta_next[hi_l - HALO_STRIDE]);
-            let dth_dy_r = 0.5 * (s.theta_next[hi_r + HALO_STRIDE] - s.theta_next[hi_r - HALO_STRIDE]);
-            let dth_dy = minmod(dth_dy_l, dth_dy_r);
-            let mut flux = a * ((pot_l - pot_r) - 0.35 * dxy * dth_dy);
-            // 保正限流：单步流出不超过源格可用含水量的 45%
-            if flux > 0.0 {
-                flux = flux.min(0.45 * s.rhs[hi_l]);
-            } else {
-                flux = -(-flux).min(0.45 * s.rhs[hi_r]);
+    if any_face_active {
+        let fx_lo = ay0 * (TILE_SIZE + 1);
+        let fx_hi = (ay1 + 1) * (TILE_SIZE + 1);
+        let fy_lo = ay0 * TILE_SIZE;
+        let fy_hi = (ay1 + 2) * TILE_SIZE;
+        s.fx_th[fx_lo..fx_hi].fill(0.0);
+        s.fy_th[fy_lo..fy_hi].fill(0.0);
+        for ly in ay0..=ay1 {
+            let gy = ly + HALO_PAD;
+            let fx_row = ly * (TILE_SIZE + 1);
+            for lx in 0..=TILE_SIZE {
+                let a = s.ax_face[fx_row + lx];
+                if a == 0.0 {
+                    continue;
+                }
+                let gx = lx + HALO_PAD;
+                let hi_r = gy * HALO_STRIDE + gx;
+                let hi_l = hi_r - 1;
+                let dxy = 0.5 * (s.d_xy[hi_l] + s.d_xy[hi_r]);
+                let pot_l = (s.theta_next[hi_l] - u.hyst_kappa * (s.theta[hi_l] - s.theta_tilde[hi_l]).max(0.0)).max(0.0);
+                let pot_r = (s.theta_next[hi_r] - u.hyst_kappa * (s.theta[hi_r] - s.theta_tilde[hi_r]).max(0.0)).max(0.0);
+                let dth_dy_l = 0.5 * (s.theta_next[hi_l + HALO_STRIDE] - s.theta_next[hi_l - HALO_STRIDE]);
+                let dth_dy_r = 0.5 * (s.theta_next[hi_r + HALO_STRIDE] - s.theta_next[hi_r - HALO_STRIDE]);
+                let dth_dy = minmod(dth_dy_l, dth_dy_r);
+                let mut flux = a * ((pot_l - pot_r) - 0.35 * dxy * dth_dy);
+                if flux > 0.0 {
+                    flux = flux.min(0.45 * s.rhs[hi_l]);
+                } else {
+                    flux = -(-flux).min(0.45 * s.rhs[hi_r]);
+                }
+                s.fx_th[fx_row + lx] = flux;
             }
-            fx_th[ly * (TILE_SIZE + 1) + lx] = flux;
+        }
+        for ly in ay0..=(ay1 + 1) {
+            let gy = ly + HALO_PAD;
+            let fy_row = ly * TILE_SIZE;
+            for lx in 0..TILE_SIZE {
+                let a = s.ay_face[fy_row + lx];
+                if a == 0.0 {
+                    continue;
+                }
+                let gx = lx + HALO_PAD;
+                let hi_d = gy * HALO_STRIDE + gx;
+                let hi_u = hi_d - HALO_STRIDE;
+                let dxy = 0.5 * (s.d_xy[hi_u] + s.d_xy[hi_d]);
+                let pot_u = (s.theta_next[hi_u] - u.hyst_kappa * (s.theta[hi_u] - s.theta_tilde[hi_u]).max(0.0)).max(0.0);
+                let pot_d = (s.theta_next[hi_d] - u.hyst_kappa * (s.theta[hi_d] - s.theta_tilde[hi_d]).max(0.0)).max(0.0);
+                let dth_dx_u = 0.5 * (s.theta_next[hi_u + 1] - s.theta_next[hi_u - 1]);
+                let dth_dx_d = 0.5 * (s.theta_next[hi_d + 1] - s.theta_next[hi_d - 1]);
+                let dth_dx = minmod(dth_dx_u, dth_dx_d);
+                let mut flux = a * ((pot_u - pot_d) - 0.35 * dxy * dth_dx);
+                if flux > 0.0 {
+                    flux = flux.min(0.45 * s.rhs[hi_u]);
+                } else {
+                    flux = -(-flux).min(0.45 * s.rhs[hi_d]);
+                }
+                s.fy_th[fy_row + lx] = flux;
+            }
         }
     }
-    for ly in 0..=TILE_SIZE {
-        let gy = ly + HALO_PAD;
-        for lx in 0..TILE_SIZE {
-            let gx = lx + HALO_PAD;
-            let hi_d = gy * HALO_STRIDE + gx;
-            let hi_u = hi_d - HALO_STRIDE;
-            let a = ay_face[ly * TILE_SIZE + lx];
-            let dxy = 0.5 * (s.d_xy[hi_u] + s.d_xy[hi_d]);
-            let pot_u = (s.theta_next[hi_u] - u.hyst_kappa * (s.theta[hi_u] - s.theta_tilde[hi_u]).max(0.0)).max(0.0);
-            let pot_d = (s.theta_next[hi_d] - u.hyst_kappa * (s.theta[hi_d] - s.theta_tilde[hi_d]).max(0.0)).max(0.0);
-            let dth_dx_u = 0.5 * (s.theta_next[hi_u + 1] - s.theta_next[hi_u - 1]);
-            let dth_dx_d = 0.5 * (s.theta_next[hi_d + 1] - s.theta_next[hi_d - 1]);
-            let dth_dx = minmod(dth_dx_u, dth_dx_d);
-            let mut flux = a * ((pot_u - pot_d) - 0.35 * dxy * dth_dx);
-            if flux > 0.0 {
-                flux = flux.min(0.45 * s.rhs[hi_u]);
-            } else {
-                flux = -(-flux).min(0.45 * s.rhs[hi_d]);
-            }
-            fy_th[ly * TILE_SIZE + lx] = flux;
-        }
-    }
 
-    for ly in 0..TILE_SIZE {
+    if ay0 <= ay1 {
+    for ly in ay0..=ay1 {
         let gy = ly + HALO_PAD;
+        let fx_row = ly * (TILE_SIZE + 1);
+        let fy_row = ly * TILE_SIZE;
         for lx in 0..TILE_SIZE {
             let gx = lx + HALO_PAD;
             let hi = gy * HALO_STRIDE + gx;
-            let ti = ly * TILE_SIZE + lx;
-            let f_w = fx_th[ly * (TILE_SIZE + 1) + lx];
-            let f_e = fx_th[ly * (TILE_SIZE + 1) + lx + 1];
-            let f_n = fy_th[ly * TILE_SIZE + lx];
-            let f_s = fy_th[(ly + 1) * TILE_SIZE + lx];
+            let ti = fy_row + lx;
+            let (f_w, f_e, f_n, f_s) = if any_face_active {
+                (
+                    s.fx_th[fx_row + lx],
+                    s.fx_th[fx_row + lx + 1],
+                    s.fy_th[fy_row + lx],
+                    s.fy_th[fy_row + TILE_SIZE + lx],
+                )
+            } else {
+                (0.0, 0.0, 0.0, 0.0)
+            };
             let net_x = (if lx == 0 { f_w.min(0.0) } else { f_w })
                 - (if lx == TILE_SIZE - 1 { f_e.max(0.0) } else { f_e });
             let net_y = (if ly == 0 { f_n.min(0.0) } else { f_n })
@@ -1446,25 +1642,36 @@ fn step_one_tile_readonly_with_scratch(
                 th_new = (th_new - evap_mm / hc).max(0.0);
             }
 
-            next.theta_cap[ti] = th_new;
+            tile.theta_cap[ti] = th_new;
             let hist_u16 = (th_new.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
-            if hist_u16 > next.theta_max_hist[ti] {
-                next.theta_max_hist[ti] = hist_u16;
+            if hist_u16 > tile.theta_max_hist[ti] {
+                tile.theta_max_hist[ti] = hist_u16;
             }
-            if next.h_surf[ti] + hc * th_new > 1e-5 {
+            if tile.h_surf[ti] + hc * th_new > 1e-5 {
                 let age_inc = (dt * 100.0).round().max(1.0) as u16;
-                next.wet_age_ds[ti] = next.wet_age_ds[ti].saturating_add(age_inc);
-                next.active_mask[ti] = 1;
+                tile.wet_age_ds[ti] = tile.wet_age_ds[ti].saturating_add(age_inc);
+                tile.active_mask[ti] = 1;
             } else {
-                next.active_mask[ti] = 0;
+                tile.active_mask[ti] = 0;
             }
         }
-        spill_west_theta[ly] = (-fx_th[ly * (TILE_SIZE + 1)]).max(0.0);
-        spill_east_theta[ly] = fx_th[ly * (TILE_SIZE + 1) + TILE_SIZE].max(0.0);
+        if any_face_active {
+            spill_west_theta[ly] = (-s.fx_th[fx_row]).max(0.0);
+            spill_east_theta[ly] = s.fx_th[fx_row + TILE_SIZE].max(0.0);
+        }
     }
-    for lx in 0..TILE_SIZE {
-        spill_north_theta[lx] = (-fy_th[lx]).max(0.0);
-        spill_south_theta[lx] = fy_th[TILE_SIZE * TILE_SIZE + lx].max(0.0);
+    if any_face_active {
+        if ay0 == 0 {
+            for lx in 0..TILE_SIZE {
+                spill_north_theta[lx] = (-s.fy_th[lx]).max(0.0);
+            }
+        }
+        if ay1 == TILE_SIZE - 1 {
+            for lx in 0..TILE_SIZE {
+                spill_south_theta[lx] = s.fy_th[TILE_SIZE * TILE_SIZE + lx].max(0.0);
+            }
+        }
+    }
     }
 
     // 7. 4 槽尺寸选择性色谱分离输运 + 纸谷析粒沉降 + 清水冲墨再悬浮（严格质量守恒）
@@ -1474,10 +1681,10 @@ fn step_one_tile_readonly_with_scratch(
     let mut spill_north_c = [[0.0f32; TILE_SIZE]; MAX_TILE_SLOTS];
 
     for k in 0..MAX_TILE_SLOTS {
-        if !cur.slots[k].is_active() {
+        if !tile.slots[k].is_active() {
             continue;
         }
-        let spec = cur.slots[k];
+        let spec = tile.slots[k];
         // Gather 槽 k 悬浮相到 L1 Scratchpad（按 pigment_id 匹配邻居同颜料槽）
         let find_neighbor_slot = |nt: Option<&SpectralFluidTile>| -> Option<usize> {
             let nt = nt?;
@@ -1489,63 +1696,103 @@ fn step_one_tile_readonly_with_scratch(
         let nn_k = find_neighbor_slot(n_n);
         let ns_k = find_neighbor_slot(n_s);
 
-        for gy in 0..HALO_DIM {
-            let ly = gy as i32 - HALO_PAD as i32;
-            for gx in 0..HALO_DIM {
-                let lx = gx as i32 - HALO_PAD as i32;
-                let hi = gy * HALO_STRIDE + gx;
-                s.c_mob[hi] = if lx >= 0
-                    && lx < TILE_SIZE as i32
-                    && ly >= 0
-                    && ly < TILE_SIZE as i32
-                {
-                    cur.c_mobile[k][ly as usize * TILE_SIZE + lx as usize]
-                } else if lx < 0 && ly >= 0 && ly < TILE_SIZE as i32 {
-                    match (n_w, nw_k) {
-                        (Some(ft), Some(nk)) => {
-                            ft.c_mobile[nk][ly as usize * TILE_SIZE + (TILE_SIZE as i32 + lx) as usize]
-                        }
-                        _ => 0.0,
+        s.c_mob.fill(0.0);
+        let mut c_y0 = TILE_SIZE;
+        let mut c_y1 = 0usize;
+        for ly in 0..TILE_SIZE {
+            let hi_row = (ly + HALO_PAD) * HALO_STRIDE + HALO_PAD;
+            let ti_row = ly * TILE_SIZE;
+            let src_row = &tile.c_mobile[k][ti_row..(ti_row + TILE_SIZE)];
+            s.c_mob[hi_row..(hi_row + TILE_SIZE)].copy_from_slice(src_row);
+            for &v in src_row {
+                if v > 0.0 {
+                    if ly < c_y0 { c_y0 = ly; }
+                    if ly > c_y1 { c_y1 = ly; }
+                    break;
+                }
+            }
+        }
+        if let (Some(ft), Some(nk)) = (n_w, nw_k) {
+            for ly in 0..TILE_SIZE {
+                let hi_row = (ly + HALO_PAD) * HALO_STRIDE;
+                let ti_row = ly * TILE_SIZE + (TILE_SIZE - HALO_PAD);
+                for d in 0..HALO_PAD {
+                    let v = ft.c_mobile[nk][ti_row + d];
+                    s.c_mob[hi_row + d] = v;
+                    if v > 0.0 {
+                        if ly < c_y0 { c_y0 = ly; }
+                        if ly > c_y1 { c_y1 = ly; }
                     }
-                } else if lx >= TILE_SIZE as i32 && ly >= 0 && ly < TILE_SIZE as i32 {
-                    match (n_e, ne_k) {
-                        (Some(ft), Some(nk)) => {
-                            ft.c_mobile[nk][ly as usize * TILE_SIZE + (lx - TILE_SIZE as i32) as usize]
-                        }
-                        _ => 0.0,
+                }
+            }
+        }
+        if let (Some(ft), Some(nk)) = (n_e, ne_k) {
+            for ly in 0..TILE_SIZE {
+                let hi_row = (ly + HALO_PAD) * HALO_STRIDE + HALO_PAD + TILE_SIZE;
+                let ti_row = ly * TILE_SIZE;
+                for d in 0..HALO_PAD {
+                    let v = ft.c_mobile[nk][ti_row + d];
+                    s.c_mob[hi_row + d] = v;
+                    if v > 0.0 {
+                        if ly < c_y0 { c_y0 = ly; }
+                        if ly > c_y1 { c_y1 = ly; }
                     }
-                } else if ly < 0 && lx >= 0 && lx < TILE_SIZE as i32 {
-                    match (n_n, nn_k) {
-                        (Some(ft), Some(nk)) => {
-                            ft.c_mobile[nk][(TILE_SIZE as i32 + ly) as usize * TILE_SIZE + lx as usize]
-                        }
-                        _ => 0.0,
+                }
+            }
+        }
+        if let (Some(ft), Some(nk)) = (n_n, nn_k) {
+            for d in 0..HALO_PAD {
+                let hi_row = d * HALO_STRIDE + HALO_PAD;
+                let ti_row = (TILE_SIZE - HALO_PAD + d) * TILE_SIZE;
+                let src_row = &ft.c_mobile[nk][ti_row..(ti_row + TILE_SIZE)];
+                s.c_mob[hi_row..(hi_row + TILE_SIZE)].copy_from_slice(src_row);
+                for &v in src_row {
+                    if v > 0.0 {
+                        c_y0 = 0;
+                        break;
                     }
-                } else if ly >= TILE_SIZE as i32 && lx >= 0 && lx < TILE_SIZE as i32 {
-                    match (n_s, ns_k) {
-                        (Some(ft), Some(nk)) => {
-                            ft.c_mobile[nk][(ly - TILE_SIZE as i32) as usize * TILE_SIZE + lx as usize]
-                        }
-                        _ => 0.0,
+                }
+            }
+        }
+        if let (Some(ft), Some(nk)) = (n_s, ns_k) {
+            for d in 0..HALO_PAD {
+                let hi_row = (HALO_PAD + TILE_SIZE + d) * HALO_STRIDE + HALO_PAD;
+                let ti_row = d * TILE_SIZE;
+                let src_row = &ft.c_mobile[nk][ti_row..(ti_row + TILE_SIZE)];
+                s.c_mob[hi_row..(hi_row + TILE_SIZE)].copy_from_slice(src_row);
+                for &v in src_row {
+                    if v > 0.0 {
+                        if c_y0 == TILE_SIZE { c_y0 = TILE_SIZE - 1; }
+                        c_y1 = TILE_SIZE - 1;
+                        break;
                     }
-                } else {
-                    0.0
-                };
+                }
             }
         }
 
-        // 用与水层完全同源的边界面水通量驱动颜料传输（杜绝干地飞墨 + 实现孔喉筛分色谱分离）
-        let mut fx_c = [0.0f32; (TILE_SIZE + 1) * TILE_SIZE];
-        let mut fy_c = [0.0f32; TILE_SIZE * (TILE_SIZE + 1)];
+        let any_c_mob = c_y0 <= c_y1;
+        let (cy_lo, cy_hi) = if any_c_mob {
+            (c_y0.saturating_sub(1), (c_y1 + 1).min(TILE_SIZE - 1))
+        } else {
+            (TILE_SIZE, 0usize)
+        };
 
-        for ly in 0..TILE_SIZE {
+        // 用与水层完全同源的边界面水通量驱动颜料传输（杜绝干地飞墨 + 实现孔喉筛分色谱分离）
+        if any_c_mob {
+        s.fx_c[(cy_lo * (TILE_SIZE + 1))..((cy_hi + 1) * (TILE_SIZE + 1))].fill(0.0);
+        s.fy_c[(cy_lo * TILE_SIZE)..((cy_hi + 2) * TILE_SIZE)].fill(0.0);
+
+        for ly in cy_lo..=cy_hi {
             let gy = ly + HALO_PAD;
             for lx in 0..=TILE_SIZE {
                 let gx = lx + HALO_PAD;
                 let hi_r = gy * HALO_STRIDE + gx;
                 let hi_l = hi_r - 1;
-                let fh = fx_h[ly * (TILE_SIZE + 1) + lx];
-                let fth = fx_th[ly * (TILE_SIZE + 1) + lx];
+                if s.c_mob[hi_l] == 0.0 && s.c_mob[hi_r] == 0.0 {
+                    continue;
+                }
+                let fh = if any_h_surf && ly >= ay0 && ly <= ay1 { s.fx_h[ly * (TILE_SIZE + 1) + lx] } else { 0.0 };
+                let fth = if any_face_active && ly >= ay0 && ly <= ay1 { s.fx_th[ly * (TILE_SIZE + 1) + lx] } else { 0.0 };
 
                 let w_l = s.h_surf[hi_l] + hc * s.theta[hi_l];
                 let w_r = s.h_surf[hi_r] + hc * s.theta[hi_r];
@@ -1588,17 +1835,20 @@ fn step_one_tile_readonly_with_scratch(
                 if lx == TILE_SIZE && n_e.is_none() {
                     fc = 0.0;
                 }
-                fx_c[ly * (TILE_SIZE + 1) + lx] = fc;
+                s.fx_c[ly * (TILE_SIZE + 1) + lx] = fc;
             }
         }
-        for ly in 0..=TILE_SIZE {
+        for ly in cy_lo..=(cy_hi + 1) {
             let gy = ly + HALO_PAD;
             for lx in 0..TILE_SIZE {
                 let gx = lx + HALO_PAD;
                 let hi_d = gy * HALO_STRIDE + gx;
                 let hi_u = hi_d - HALO_STRIDE;
-                let fh = fy_h[ly * TILE_SIZE + lx];
-                let fth = fy_th[ly * TILE_SIZE + lx];
+                if s.c_mob[hi_u] == 0.0 && s.c_mob[hi_d] == 0.0 {
+                    continue;
+                }
+                let fh = if any_h_surf && ly >= ay0 && ly <= ay1 + 1 { s.fy_h[ly * TILE_SIZE + lx] } else { 0.0 };
+                let fth = if any_face_active && ly >= ay0 && ly <= ay1 + 1 { s.fy_th[ly * TILE_SIZE + lx] } else { 0.0 };
 
                 let w_u = s.h_surf[hi_u] + hc * s.theta[hi_u];
                 let w_d = s.h_surf[hi_d] + hc * s.theta[hi_d];
@@ -1638,39 +1888,67 @@ fn step_one_tile_readonly_with_scratch(
                 if ly == TILE_SIZE && n_s.is_none() {
                     fc = 0.0;
                 }
-                fy_c[ly * TILE_SIZE + lx] = fc;
+                s.fy_c[ly * TILE_SIZE + lx] = fc;
             }
         }
 
-        // 悬浮相更新 + 纸谷析粒指数沉降 + 清水冲墨剪切再悬浮
-        for ly in 0..TILE_SIZE {
+        }
+
+        // 悬浮相更新 + 纸谷析粒指数沉降 + 清水冲墨剪切再悬浮（仅遍历含流动颜料或含水行）
+        let upd_y0 = if any_c_mob && ay0 <= ay1 {
+            cy_lo.min(ay0)
+        } else if any_c_mob {
+            cy_lo
+        } else {
+            ay0
+        };
+        let upd_y1 = if any_c_mob && ay0 <= ay1 {
+            cy_hi.max(ay1)
+        } else if any_c_mob {
+            cy_hi
+        } else {
+            ay1
+        };
+        if upd_y0 <= upd_y1 {
+        for ly in upd_y0..=upd_y1 {
             let gy = ly + HALO_PAD;
+            let in_c = any_c_mob && ly >= cy_lo && ly <= cy_hi;
+            let fx_row = ly * (TILE_SIZE + 1);
+            let fy_row = ly * TILE_SIZE;
             for lx in 0..TILE_SIZE {
                 let gx = lx + HALO_PAD;
                 let hi = gy * HALO_STRIDE + gx;
-                let ti = ly * TILE_SIZE + lx;
-                let f_w = fx_c[ly * (TILE_SIZE + 1) + lx];
-                let f_e = fx_c[ly * (TILE_SIZE + 1) + lx + 1];
-                let f_n = fy_c[ly * TILE_SIZE + lx];
-                let f_s = fy_c[(ly + 1) * TILE_SIZE + lx];
+                let ti = fy_row + lx;
+                let (f_w, f_e, f_n, f_s) = if in_c {
+                    (
+                        s.fx_c[fx_row + lx],
+                        s.fx_c[fx_row + lx + 1],
+                        s.fy_c[fy_row + lx],
+                        s.fy_c[fy_row + TILE_SIZE + lx],
+                    )
+                } else {
+                    (0.0, 0.0, 0.0, 0.0)
+                };
                 let net_x = (if lx == 0 { f_w.min(0.0) } else { f_w })
                     - (if lx == TILE_SIZE - 1 { f_e.max(0.0) } else { f_e });
                 let net_y = (if ly == 0 { f_n.min(0.0) } else { f_n })
                     - (if ly == TILE_SIZE - 1 { f_s.max(0.0) } else { f_s });
 
-                let mut mob = (cur.c_mobile[k][ti] + net_x + net_y).max(0.0);
-                let mut pin = cur.c_pinned[k][ti];
+                let mut mob = (s.c_mob[hi] + net_x + net_y).max(0.0);
+                let mut pin = tile.c_pinned[k][ti];
                 if mob <= 1e-8 && pin <= 1e-8 {
-                    next.c_mobile[k][ti] = mob;
-                    next.c_pinned[k][ti] = pin;
+                    tile.c_mobile[k][ti] = mob;
+                    tile.c_pinned[k][ti] = pin;
                     continue;
                 }
 
-                let surf_speed = (next.u_x[ti] * next.u_x[ti] + next.u_y[ti] * next.u_y[ti]).sqrt();
-                let cap_speed = (s.vcap_x[hi] * s.vcap_x[hi] + s.vcap_y[hi] * s.vcap_y[hi]).sqrt();
+                let u2 = tile.u_x[ti] * tile.u_x[ti] + tile.u_y[ti] * tile.u_y[ti];
+                let v2 = if ly >= ay0 && ly <= ay1 { s.vcap_x[hi] * s.vcap_x[hi] + s.vcap_y[hi] * s.vcap_y[hi] } else { 0.0 };
+                let surf_speed = if u2 > 0.0 { u2.sqrt() } else { 0.0 };
+                let cap_speed = if v2 > 0.0 { v2.sqrt() } else { 0.0 };
                 let speed = surf_speed + 0.85 * cap_speed;
-                let h_cur = next.h_surf[ti];
-                let th_cur = next.theta_cap[ti];
+                let h_cur = tile.h_surf[ti];
+                let th_cur = tile.theta_cap[ti];
 
                 // 纸谷析粒指数沉降（湿水膜尚厚时延缓沉降并抑制过度干炭颗粒感，让破墨自然化开）
                 if mob > 1e-8 {
@@ -1679,7 +1957,7 @@ fn step_one_tile_readonly_with_scratch(
                     let valley_boost = 1.0 + valley_amp * (1.0 - s.height[hi]);
                     let sigma_eff =
                         spec.settling_rate_s * valley_boost * wet_suspend / (1.0 + speed * 0.08);
-                    let settle_amt = mob * (1.0 - libm::expf(-sigma_eff * dt));
+                    let settle_amt = mob * (1.0 - exp_neg_fast_lut(exp_lut, sigma_eff * dt));
                     mob -= settle_amt;
                     pin += settle_amt;
                 }
@@ -1689,43 +1967,53 @@ fn step_one_tile_readonly_with_scratch(
                     let h_eff = (h_cur + 0.4 * hc * th_cur).max(0.008);
                     let tau_shear = 0.045 * speed / (h_eff + 0.015);
                     if tau_shear > spec.tau_crit_pa {
-                        let age_s = (next.wet_age_ds[ti] as f32) * 0.01;
-                        let gel_decay = libm::expf(-age_s / 8.0);
+                        let age_s = (tile.wet_age_ds[ti] as f32) * 0.01;
+                        let gel_decay = exp_neg_fast_lut(exp_lut, age_s * 0.125);
                         let ero_rate = 3.5
                             * (1.0 - spec.staining_affinity)
                             * gel_decay
                             * (tau_shear - spec.tau_crit_pa);
-                        let resusp_amt = pin * (1.0 - libm::expf(-ero_rate * dt));
+                        let resusp_amt = pin * (1.0 - exp_neg_fast_lut(exp_lut, ero_rate * dt));
                         pin -= resusp_amt;
                         mob += resusp_amt;
                     }
                 }
 
-                next.c_mobile[k][ti] = mob;
-                next.c_pinned[k][ti] = pin;
+                tile.c_mobile[k][ti] = mob;
+                tile.c_pinned[k][ti] = pin;
             }
-            spill_west_c[k][ly] = (-fx_c[ly * (TILE_SIZE + 1)]).max(0.0);
-            spill_east_c[k][ly] = fx_c[ly * (TILE_SIZE + 1) + TILE_SIZE].max(0.0);
+            if in_c {
+                spill_west_c[k][ly] = (-s.fx_c[fx_row]).max(0.0);
+                spill_east_c[k][ly] = s.fx_c[fx_row + TILE_SIZE].max(0.0);
+            }
         }
-        for lx in 0..TILE_SIZE {
-            spill_north_c[k][lx] = (-fy_c[lx]).max(0.0);
-            spill_south_c[k][lx] = fy_c[TILE_SIZE * TILE_SIZE + lx].max(0.0);
+        }
+        if any_c_mob {
+            if cy_lo == 0 {
+                for lx in 0..TILE_SIZE {
+                    spill_north_c[k][lx] = (-s.fy_c[lx]).max(0.0);
+                }
+            }
+            if cy_hi == TILE_SIZE - 1 {
+                for lx in 0..TILE_SIZE {
+                    spill_south_c[k][lx] = s.fy_c[TILE_SIZE * TILE_SIZE + lx].max(0.0);
+                }
+            }
         }
     }
 
     // 检查瓦片是否已完全干透可休眠
     let mut max_w = 0.0f32;
     for i in 0..TILE_PIXELS {
-        let w = next.h_surf[i] + hc * next.theta_cap[i];
+        let w = tile.h_surf[i] + hc * tile.theta_cap[i];
         if w > max_w {
             max_w = w;
         }
     }
-    next.sleeping = max_w < 1e-6;
+    tile.sleeping = max_w < 1e-6;
 
     TileStepResult {
         coord,
-        next_tile: next,
         spill_east_h,
         spill_west_h,
         spill_south_h,
@@ -1738,6 +2026,6 @@ fn step_one_tile_readonly_with_scratch(
         spill_west_c,
         spill_south_c,
         spill_north_c,
-        slots_snapshot: cur.slots,
+        slots_snapshot: tile.slots,
     }
 }
