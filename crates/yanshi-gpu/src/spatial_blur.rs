@@ -16,6 +16,7 @@ const SHADER_VIGNETTE: &str = include_str!("shaders/vignette.wgsl");
 const SHADER_COLOR_LUT: &str = include_str!("shaders/color_lut_3d.wgsl");
 const SHADER_COLOR_ADJUST: &str = include_str!("shaders/color_adjust.wgsl");
 const SHADER_SEPARABLE_BLUR: &str = include_str!("shaders/separable_blur.wgsl");
+const SHADER_BLUR_MIX: &str = include_str!("shaders/blur_mix.wgsl");
 
 static MOTION_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static RADIAL_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -210,6 +211,27 @@ pub enum SpatialFilterOp {
         /// 高斯标准差（像素，建议 `> 0.0` 且 `<= 64.0`）。
         sigma: f32,
     },
+    /// 锐化（非锐化掩模：`src + amount * (src - box_blur(src, radius, 1))`）。
+    Sharpen {
+        /// 锐化强度（`0.0..=5.0`）。
+        amount: f32,
+        /// 模糊半径（`1..=8`）。
+        radius: u32,
+    },
+    /// 高通滤镜（`0.5 + (src - box_blur(src, radius, 2))`）。
+    HighPass {
+        /// 模糊半径（`1..=32`）。
+        radius: u32,
+    },
+    /// 辉光（高光提取 -> 2 趟方框模糊 -> 加性合成）。
+    Glow {
+        /// 亮度阈值（`0.0..=1.0`）。
+        threshold: f32,
+        /// 模糊半径（`1..=64`）。
+        radius: u32,
+        /// 叠加强度（`0.0..=4.0`）。
+        intensity: f32,
+    },
 }
 
 /// 空间多采样模糊 GPU 加速最小像素阈值（按适配器等级区分）。
@@ -235,6 +257,9 @@ pub struct SpatialBlurGpu {
     color_lut_pipeline: wgpu::ComputePipeline,
     color_adjust_pipeline: wgpu::ComputePipeline,
     separable_blur_pipeline: wgpu::ComputePipeline,
+    separable_blur_h_tiled_pipeline: wgpu::ComputePipeline,
+    separable_blur_v_tiled_pipeline: wgpu::ComputePipeline,
+    blur_mix_pipeline: wgpu::ComputePipeline,
     buffer_pool: std::sync::Mutex<Vec<(u64, u32, wgpu::Buffer)>>,
     readback_pool: std::sync::Mutex<Option<(u64, wgpu::Buffer)>>,
     upload_scratch: std::sync::Mutex<Vec<u8>>,
@@ -290,7 +315,26 @@ impl SpatialBlurGpu {
         let vignette_pipeline = make_pipeline("vignette-pipeline", SHADER_VIGNETTE);
         let color_lut_pipeline = make_pipeline("chain-color-lut-pipeline", SHADER_COLOR_LUT);
         let color_adjust_pipeline = make_pipeline("chain-color-adjust-pipeline", SHADER_COLOR_ADJUST);
-        let separable_blur_pipeline = make_pipeline("separable-blur-pipeline", SHADER_SEPARABLE_BLUR);
+        let sep_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("separable-blur-shader"),
+            source: wgpu::ShaderSource::Wgsl(SHADER_SEPARABLE_BLUR.into()),
+        });
+        let make_sep_entry = |label: &str, entry: &str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: None,
+                module: &sep_shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let separable_blur_pipeline = make_sep_entry("separable-blur-pipeline", "main");
+        let separable_blur_h_tiled_pipeline =
+            make_sep_entry("separable-blur-h-tiled-pipeline", "main_h_tiled");
+        let separable_blur_v_tiled_pipeline =
+            make_sep_entry("separable-blur-v-tiled-pipeline", "main_v_tiled");
+        let blur_mix_pipeline = make_pipeline("blur-mix-pipeline", SHADER_BLUR_MIX);
 
         Ok(Self {
             device,
@@ -304,6 +348,9 @@ impl SpatialBlurGpu {
             color_lut_pipeline,
             color_adjust_pipeline,
             separable_blur_pipeline,
+            separable_blur_h_tiled_pipeline,
+            separable_blur_v_tiled_pipeline,
+            blur_mix_pipeline,
             buffer_pool: std::sync::Mutex::new(Vec::new()),
             readback_pool: std::sync::Mutex::new(None),
             upload_scratch: std::sync::Mutex::new(Vec::new()),
@@ -743,6 +790,74 @@ impl SpatialBlurGpu {
         self.apply_filter_chain(pixels, width, height, &[SpatialFilterOp::GaussianBlur { sigma }])
     }
 
+    /// 在 GPU 上执行锐化（非锐化掩模，单次上传 + 单次提交 + 单次回读）。
+    pub fn apply_sharpen(
+        &self,
+        pixels: &mut [f32],
+        width: u32,
+        height: u32,
+        amount: f32,
+        radius: u32,
+    ) -> Result<(), String> {
+        let amt = amount.clamp(0.0, 5.0);
+        if amt <= 0.0 {
+            return Ok(());
+        }
+        self.apply_filter_chain(
+            pixels,
+            width,
+            height,
+            &[SpatialFilterOp::Sharpen {
+                amount: amt,
+                radius: radius.clamp(1, 8),
+            }],
+        )
+    }
+
+    /// 在 GPU 上执行高通滤镜（单次上传 + 单次提交 + 单次回读）。
+    pub fn apply_high_pass(
+        &self,
+        pixels: &mut [f32],
+        width: u32,
+        height: u32,
+        radius: u32,
+    ) -> Result<(), String> {
+        self.apply_filter_chain(
+            pixels,
+            width,
+            height,
+            &[SpatialFilterOp::HighPass {
+                radius: radius.clamp(1, 32),
+            }],
+        )
+    }
+
+    /// 在 GPU 上执行辉光滤镜（高光提取 + 2 趟方框模糊 + 加性合成，单次提交）。
+    pub fn apply_glow(
+        &self,
+        pixels: &mut [f32],
+        width: u32,
+        height: u32,
+        threshold: f32,
+        radius: u32,
+        intensity: f32,
+    ) -> Result<(), String> {
+        let int_c = intensity.clamp(0.0, 4.0);
+        if int_c <= 0.0 {
+            return Ok(());
+        }
+        self.apply_filter_chain(
+            pixels,
+            width,
+            height,
+            &[SpatialFilterOp::Glow {
+                threshold: threshold.clamp(0.0, 1.0),
+                radius: radius.clamp(1, 64),
+                intensity: int_c,
+            }],
+        )
+    }
+
     /// 在单一 `CommandEncoder` 与单次 `queue.submit` 内按 ping-pong 显存直连执行多段空间滤镜，
     /// 全程仅上传一次、回读一次，消除滤镜间的全部 CPU↔GPU 往返与同步停顿。
     pub fn apply_filter_chain(
@@ -797,6 +912,7 @@ impl SpatialBlurGpu {
             }
         }
         let buf_b = self.acquire_buffer("spatial-chain-b", byte_len as u64, pp_usage);
+        let mut buf_c: Option<wgpu::Buffer> = None;
 
         let s_usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         let mut u_bufs: Vec<wgpu::Buffer> = Vec::with_capacity(ops.len());
@@ -1055,15 +1171,39 @@ impl SpatialBlurGpu {
                 let u_v_buf = self.acquire_buffer("spatial-chain-box-v-u", 32, u_usage);
                 self.queue.write_buffer(&u_v_buf, 0, &u_v);
                 let dummy_k = self.upload_bytes("spatial-chain-box-k", &1.0f32.to_le_bytes(), s_usage);
-                let bg_layout = self.separable_blur_pipeline.get_bind_group_layout(0);
+                let use_tiled = radius <= 32;
+                let pipe_h = if use_tiled {
+                    &self.separable_blur_h_tiled_pipeline
+                } else {
+                    &self.separable_blur_pipeline
+                };
+                let pipe_v = if use_tiled {
+                    &self.separable_blur_v_tiled_pipeline
+                } else {
+                    &self.separable_blur_pipeline
+                };
+                let (h_wg_x, h_wg_y) = if use_tiled {
+                    (width.div_ceil(256), height)
+                } else {
+                    (wg_x, wg_y)
+                };
+                let (v_wg_x, v_wg_y) = if use_tiled {
+                    (width.div_ceil(8), height.div_ceil(32))
+                } else {
+                    (wg_x, wg_y)
+                };
 
                 for _ in 0..passes {
-                    for u_dir in [&u_h_buf, &u_v_buf] {
+                    for (u_dir, pipe, dx, dy) in [
+                        (&u_h_buf, pipe_h, h_wg_x, h_wg_y),
+                        (&u_v_buf, pipe_v, v_wg_x, v_wg_y),
+                    ] {
                         let (cur_src, cur_dst) = if src_is_a {
                             (&buf_a, &buf_b)
                         } else {
                             (&buf_b, &buf_a)
                         };
+                        let bg_layout = pipe.get_bind_group_layout(0);
                         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                             label: Some("spatial-chain-box-bg"),
                             layout: &bg_layout,
@@ -1091,9 +1231,9 @@ impl SpatialBlurGpu {
                                 label: Some("spatial-chain-box-pass"),
                                 timestamp_writes: None,
                             });
-                            pass.set_pipeline(&self.separable_blur_pipeline);
+                            pass.set_pipeline(pipe);
                             pass.set_bind_group(0, &bg, &[]);
-                            pass.dispatch_workgroups(wg_x, wg_y, 1);
+                            pass.dispatch_workgroups(dx, dy, 1);
                         }
                         src_is_a = !src_is_a;
                     }
@@ -1140,14 +1280,38 @@ impl SpatialBlurGpu {
                 self.queue.write_buffer(&u_h_buf, 0, &u_h);
                 let u_v_buf = self.acquire_buffer("spatial-chain-gauss-v-u", 32, u_usage);
                 self.queue.write_buffer(&u_v_buf, 0, &u_v);
-                let bg_layout = self.separable_blur_pipeline.get_bind_group_layout(0);
+                let use_tiled = radius <= 32;
+                let pipe_h = if use_tiled {
+                    &self.separable_blur_h_tiled_pipeline
+                } else {
+                    &self.separable_blur_pipeline
+                };
+                let pipe_v = if use_tiled {
+                    &self.separable_blur_v_tiled_pipeline
+                } else {
+                    &self.separable_blur_pipeline
+                };
+                let (h_wg_x, h_wg_y) = if use_tiled {
+                    (width.div_ceil(256), height)
+                } else {
+                    (wg_x, wg_y)
+                };
+                let (v_wg_x, v_wg_y) = if use_tiled {
+                    (width.div_ceil(8), height.div_ceil(32))
+                } else {
+                    (wg_x, wg_y)
+                };
 
-                for u_dir in [&u_h_buf, &u_v_buf] {
+                for (u_dir, pipe, dx, dy) in [
+                    (&u_h_buf, pipe_h, h_wg_x, h_wg_y),
+                    (&u_v_buf, pipe_v, v_wg_x, v_wg_y),
+                ] {
                     let (cur_src, cur_dst) = if src_is_a {
                         (&buf_a, &buf_b)
                     } else {
                         (&buf_b, &buf_a)
                     };
+                    let bg_layout = pipe.get_bind_group_layout(0);
                     let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("spatial-chain-gauss-bg"),
                         layout: &bg_layout,
@@ -1175,15 +1339,264 @@ impl SpatialBlurGpu {
                             label: Some("spatial-chain-gauss-pass"),
                             timestamp_writes: None,
                         });
-                        pass.set_pipeline(&self.separable_blur_pipeline);
+                        pass.set_pipeline(pipe);
                         pass.set_bind_group(0, &bg, &[]);
-                        pass.dispatch_workgroups(wg_x, wg_y, 1);
+                        pass.dispatch_workgroups(dx, dy, 1);
                     }
                     src_is_a = !src_is_a;
                 }
                 u_bufs.push(u_h_buf);
                 u_bufs.push(u_v_buf);
                 extra_s_bufs.push(k_buf);
+                executed += 1;
+                continue;
+            }
+            if matches!(
+                *op,
+                SpatialFilterOp::Sharpen { .. }
+                    | SpatialFilterOp::HighPass { .. }
+                    | SpatialFilterOp::Glow { .. }
+            ) {
+                let aux = buf_c.get_or_insert_with(|| {
+                    self.acquire_buffer("spatial-chain-c", byte_len as u64, pp_usage)
+                });
+                let (cur_orig, cur_other) = if src_is_a {
+                    (&buf_a, &buf_b)
+                } else {
+                    (&buf_b, &buf_a)
+                };
+                let total_px_u32 = width.saturating_mul(height);
+                let mix_wg = total_px_u32.div_ceil(256);
+                let mix_layout = self.blur_mix_pipeline.get_bind_group_layout(0);
+
+                let (radius, passes, mix_op_kind, mix_p0, glow_thr) = match *op {
+                    SpatialFilterOp::Sharpen { amount, radius } => {
+                        let amt = amount.clamp(0.0, 5.0);
+                        if amt <= 0.0 {
+                            continue;
+                        }
+                        (radius.clamp(1, 8), 1u32, 0u32, amt, None)
+                    }
+                    SpatialFilterOp::HighPass { radius } => {
+                        (radius.clamp(1, 32), 2u32, 1u32, 0.0f32, None)
+                    }
+                    SpatialFilterOp::Glow {
+                        threshold,
+                        radius,
+                        intensity,
+                    } => {
+                        let int_c = intensity.clamp(0.0, 4.0);
+                        if int_c <= 0.0 {
+                            continue;
+                        }
+                        (
+                            radius.clamp(1, 64),
+                            2u32,
+                            3u32,
+                            int_c,
+                            Some(threshold.clamp(0.0, 1.0)),
+                        )
+                    }
+                    _ => unreachable!(),
+                };
+
+                // 若为 Glow，先从 cur_orig 提取高光到 aux
+                if let Some(thr) = glow_thr {
+                    let mut u_ext = [0u8; 32];
+                    u_ext[0..4].copy_from_slice(&total_px_u32.to_le_bytes());
+                    u_ext[4..8].copy_from_slice(&2u32.to_le_bytes());
+                    u_ext[16..20].copy_from_slice(&thr.to_le_bytes());
+                    let u_ext_buf = self.acquire_buffer("spatial-chain-glow-ext-u", 32, u_usage);
+                    self.queue.write_buffer(&u_ext_buf, 0, &u_ext);
+                    let bg_ext = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("spatial-chain-glow-ext-bg"),
+                        layout: &mix_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: u_ext_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: cur_orig.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: cur_orig.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: aux.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    {
+                        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("spatial-chain-glow-ext-pass"),
+                            timestamp_writes: None,
+                        });
+                        pass.set_pipeline(&self.blur_mix_pipeline);
+                        pass.set_bind_group(0, &bg_ext, &[]);
+                        pass.dispatch_workgroups(mix_wg, 1, 1);
+                    }
+                    u_bufs.push(u_ext_buf);
+                }
+
+                // 执行 passes 趟 BoxBlur，结果落盘到 aux，保持 cur_orig 完整无损
+                let inv_window = 1.0f32 / (radius * 2 + 1) as f32;
+                let mut u_h = [0u8; 32];
+                u_h[0..4].copy_from_slice(&width.to_le_bytes());
+                u_h[4..8].copy_from_slice(&height.to_le_bytes());
+                u_h[8..12].copy_from_slice(&radius.to_le_bytes());
+                u_h[12..16].copy_from_slice(&0u32.to_le_bytes());
+                u_h[16..20].copy_from_slice(&inv_window.to_le_bytes());
+                let mut u_v = u_h;
+                u_v[12..16].copy_from_slice(&1u32.to_le_bytes());
+
+                let u_h_buf = self.acquire_buffer("spatial-chain-comp-box-h-u", 32, u_usage);
+                self.queue.write_buffer(&u_h_buf, 0, &u_h);
+                let u_v_buf = self.acquire_buffer("spatial-chain-comp-box-v-u", 32, u_usage);
+                self.queue.write_buffer(&u_v_buf, 0, &u_v);
+                let dummy_k =
+                    self.upload_bytes("spatial-chain-comp-box-k", &1.0f32.to_le_bytes(), s_usage);
+
+                let use_tiled = radius <= 32;
+                let pipe_h = if use_tiled {
+                    &self.separable_blur_h_tiled_pipeline
+                } else {
+                    &self.separable_blur_pipeline
+                };
+                let pipe_v = if use_tiled {
+                    &self.separable_blur_v_tiled_pipeline
+                } else {
+                    &self.separable_blur_pipeline
+                };
+                let (h_wg_x, h_wg_y) = if use_tiled {
+                    (width.div_ceil(256), height)
+                } else {
+                    (wg_x, wg_y)
+                };
+                let (v_wg_x, v_wg_y) = if use_tiled {
+                    (width.div_ceil(8), height.div_ceil(32))
+                } else {
+                    (wg_x, wg_y)
+                };
+
+                for p_idx in 0..passes {
+                    let h_src = if p_idx == 0 && glow_thr.is_none() {
+                        cur_orig
+                    } else {
+                        &*aux
+                    };
+                    // H: h_src -> cur_other
+                    let bg_h = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("spatial-chain-comp-h-bg"),
+                        layout: &pipe_h.get_bind_group_layout(0),
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: u_h_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: h_src.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: cur_other.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: dummy_k.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    {
+                        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("spatial-chain-comp-h-pass"),
+                            timestamp_writes: None,
+                        });
+                        pass.set_pipeline(pipe_h);
+                        pass.set_bind_group(0, &bg_h, &[]);
+                        pass.dispatch_workgroups(h_wg_x, h_wg_y, 1);
+                    }
+                    // V: cur_other -> aux
+                    let bg_v = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("spatial-chain-comp-v-bg"),
+                        layout: &pipe_v.get_bind_group_layout(0),
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: u_v_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: cur_other.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: aux.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: dummy_k.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    {
+                        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("spatial-chain-comp-v-pass"),
+                            timestamp_writes: None,
+                        });
+                        pass.set_pipeline(pipe_v);
+                        pass.set_bind_group(0, &bg_v, &[]);
+                        pass.dispatch_workgroups(v_wg_x, v_wg_y, 1);
+                    }
+                }
+                u_bufs.push(u_h_buf);
+                u_bufs.push(u_v_buf);
+                extra_s_bufs.push(dummy_k);
+
+                // 混合 cur_orig 与 aux -> cur_other
+                let mut u_mix = [0u8; 32];
+                u_mix[0..4].copy_from_slice(&total_px_u32.to_le_bytes());
+                u_mix[4..8].copy_from_slice(&mix_op_kind.to_le_bytes());
+                u_mix[16..20].copy_from_slice(&mix_p0.to_le_bytes());
+                let u_mix_buf = self.acquire_buffer("spatial-chain-comp-mix-u", 32, u_usage);
+                self.queue.write_buffer(&u_mix_buf, 0, &u_mix);
+                let bg_mix = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("spatial-chain-comp-mix-bg"),
+                    layout: &mix_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: u_mix_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: cur_orig.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: aux.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: cur_other.as_entire_binding(),
+                        },
+                    ],
+                });
+                {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("spatial-chain-comp-mix-pass"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(&self.blur_mix_pipeline);
+                    pass.set_bind_group(0, &bg_mix, &[]);
+                    pass.dispatch_workgroups(mix_wg, 1, 1);
+                }
+                u_bufs.push(u_mix_buf);
+                src_is_a = !src_is_a;
                 executed += 1;
                 continue;
             }
@@ -1332,7 +1745,10 @@ impl SpatialBlurGpu {
                 | SpatialFilterOp::Posterize { .. }
                 | SpatialFilterOp::Threshold { .. }
                 | SpatialFilterOp::BoxBlur { .. }
-                | SpatialFilterOp::GaussianBlur { .. } => unreachable!(),
+                | SpatialFilterOp::GaussianBlur { .. }
+                | SpatialFilterOp::Sharpen { .. }
+                | SpatialFilterOp::HighPass { .. }
+                | SpatialFilterOp::Glow { .. } => unreachable!(),
             };
 
             let u_buf = self.acquire_buffer("spatial-chain-u", u_bytes.len() as u64, u_usage);
@@ -1378,6 +1794,9 @@ impl SpatialBlurGpu {
         if executed == 0 {
             self.release_buffer(buf_a, pp_usage);
             self.release_buffer(buf_b, pp_usage);
+            if let Some(c) = buf_c {
+                self.release_buffer(c, pp_usage);
+            }
             return Ok(());
         }
 
@@ -1398,6 +1817,9 @@ impl SpatialBlurGpu {
         }
         self.release_buffer(buf_a, pp_usage);
         self.release_buffer(buf_b, pp_usage);
+        if let Some(c) = buf_c {
+            self.release_buffer(c, pp_usage);
+        }
         res?;
         if ops.len() >= 2 {
             CHAIN_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

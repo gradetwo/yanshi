@@ -1051,6 +1051,37 @@ pub(crate) fn extract_gpu_chain_op(
             let level = params.get("level").and_then(Value::as_f64).unwrap_or(0.5) as f32;
             Some(SpatialFilterOp::Threshold { level })
         }
+        FilterKind::Sharpen => {
+            let amount = (params.get("amount").and_then(Value::as_f64).unwrap_or(0.5) as f32)
+                .clamp(0.0, 5.0);
+            let radius = (params.get("radius").and_then(Value::as_u64).unwrap_or(1) as u32)
+                .clamp(1, 8);
+            Some(SpatialFilterOp::Sharpen { amount, radius })
+        }
+        FilterKind::HighPass => {
+            let radius = (params.get("radius").and_then(Value::as_u64).unwrap_or(3) as u32)
+                .clamp(1, 32);
+            Some(SpatialFilterOp::HighPass { radius })
+        }
+        FilterKind::Glow => {
+            let threshold = (params
+                .get("threshold")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.75) as f32)
+                .clamp(0.0, 1.0);
+            let radius = (params.get("radius").and_then(Value::as_u64).unwrap_or(6) as u32)
+                .clamp(1, 64);
+            let intensity = (params
+                .get("intensity")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.8) as f32)
+                .clamp(0.0, 4.0);
+            Some(SpatialFilterOp::Glow {
+                threshold,
+                radius,
+                intensity,
+            })
+        }
         _ => None,
     }
 }
@@ -1327,6 +1358,18 @@ mod relief_gpu_tests {
         ops.push(extract_gpu_chain_op(&gpu_buf, "invert", &f_inv, 1.0, canvas).unwrap());
         assert!(apply_filter(&mut cpu_buf, "invert", &f_inv, 1.0, canvas));
 
+        let f_sharp = serde_json::json!({"amount": 0.85, "radius": 2});
+        ops.push(extract_gpu_chain_op(&gpu_buf, "sharpen", &f_sharp, 1.0, canvas).unwrap());
+        assert!(apply_filter(&mut cpu_buf, "sharpen", &f_sharp, 1.0, canvas));
+
+        let f_glow = serde_json::json!({"threshold": 0.35, "radius": 3, "intensity": 0.6});
+        ops.push(extract_gpu_chain_op(&gpu_buf, "glow", &f_glow, 1.0, canvas).unwrap());
+        assert!(apply_filter(&mut cpu_buf, "glow", &f_glow, 1.0, canvas));
+
+        let f_hp = serde_json::json!({"radius": 2});
+        ops.push(extract_gpu_chain_op(&gpu_buf, "high_pass", &f_hp, 1.0, canvas).unwrap());
+        assert!(apply_filter(&mut cpu_buf, "high_pass", &f_hp, 1.0, canvas));
+
         let f4 = serde_json::json!({"strength": 0.65, "radius": 0.3, "softness": 0.5});
         ops.push(extract_gpu_chain_op(&gpu_buf, "vignette", &f4, 1.0, canvas).unwrap());
         assert!(apply_filter(&mut cpu_buf, "vignette", &f4, 1.0, canvas));
@@ -1341,7 +1384,7 @@ mod relief_gpu_tests {
             .fold(0.0f32, f32::max);
         assert!(
             max_diff < 5e-4,
-            "14-stage GPU 滤镜+可分离模糊+色彩调整链 vs CPU 顺序执行偏差过大: {max_diff}"
+            "17-stage GPU 滤镜+共享内存模糊+锐化辉光高通+色彩调整链 vs CPU 顺序执行偏差过大: {max_diff}"
         );
     }
 

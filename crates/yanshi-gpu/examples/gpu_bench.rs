@@ -330,6 +330,9 @@ fn main() {
                             ly: 0.7,
                             strength: 1.0,
                         },
+                        SpatialFilterOp::Sharpen { amount: 0.8, radius: 2 },
+                        SpatialFilterOp::Glow { threshold: 0.5, radius: 4, intensity: 0.7 },
+                        SpatialFilterOp::HighPass { radius: 3 },
                         SpatialFilterOp::Invert,
                         SpatialFilterOp::Vignette {
                             origin_minus_cx: -512.0,
@@ -343,7 +346,7 @@ fn main() {
                 )
                 .expect("apply_filter_chain");
             println!(
-                "[Chain]  15. 14-stage fused VRAM chain (box->gauss->motion->edge->lut3d->exp->bc->sat->vib->wb->lvl->relief->inv->vignette, {fw}×{fh}): {:.2} ms",
+                "[Chain]  15. 17-stage fused VRAM chain (box->gauss->motion->edge->lut3d->exp->bc->sat->vib->wb->lvl->relief->sharp->glow->hp->inv->vignette, {fw}×{fh}): {:.2} ms",
                 t.elapsed().as_secs_f64() * 1e3
             );
         }

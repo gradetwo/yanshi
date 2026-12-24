@@ -620,6 +620,19 @@ pub fn sharpen(buffer: &mut Buffer, amount: f32, radius: u32) {
     if amount <= 0.0 || w == 0 || h == 0 {
         return;
     }
+    #[cfg(feature = "gpu")]
+    if let Some(gpu) = spatial_blur_gpu_cache()
+        .get_or_init(|| yanshi_gpu::spatial_blur::SpatialBlurGpu::new().ok())
+    {
+        let (bw, bh) = (buffer.width(), buffer.height());
+        if w.saturating_mul(h) >= yanshi_gpu::spatial_blur::spatial_blur_min_pixels(gpu.device_class())
+            && gpu
+                .apply_sharpen(buffer.pixels_mut(), bw, bh, amount, radius.clamp(1, 8))
+                .is_ok()
+        {
+            return;
+        }
+    }
     if nonzero_row_span(buffer.pixels(), w * 4, h).is_none() {
         return;
     }
@@ -701,6 +714,27 @@ pub fn glow(buffer: &mut Buffer, threshold: f32, radius: u32, intensity: f32) {
     let intensity = intensity.clamp(0.0, 4.0);
     if intensity <= 0.0 {
         return;
+    }
+    #[cfg(feature = "gpu")]
+    if let Some(gpu) = spatial_blur_gpu_cache()
+        .get_or_init(|| yanshi_gpu::spatial_blur::SpatialBlurGpu::new().ok())
+    {
+        let (bw, bh) = (buffer.width(), buffer.height());
+        if (bw as usize).saturating_mul(bh as usize)
+            >= yanshi_gpu::spatial_blur::spatial_blur_min_pixels(gpu.device_class())
+            && gpu
+                .apply_glow(
+                    buffer.pixels_mut(),
+                    bw,
+                    bh,
+                    threshold,
+                    radius.clamp(1, 64),
+                    intensity,
+                )
+                .is_ok()
+        {
+            return;
+        }
     }
     thread_local! {
         static GLOW_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -840,6 +874,19 @@ pub fn high_pass(buffer: &mut Buffer, radius: u32) {
     let (w, h) = (buffer.width() as usize, buffer.height() as usize);
     if w == 0 || h == 0 {
         return;
+    }
+    #[cfg(feature = "gpu")]
+    if let Some(gpu) = spatial_blur_gpu_cache()
+        .get_or_init(|| yanshi_gpu::spatial_blur::SpatialBlurGpu::new().ok())
+    {
+        let (bw, bh) = (buffer.width(), buffer.height());
+        if w.saturating_mul(h) >= yanshi_gpu::spatial_blur::spatial_blur_min_pixels(gpu.device_class())
+            && gpu
+                .apply_high_pass(buffer.pixels_mut(), bw, bh, radius.clamp(1, 32))
+                .is_ok()
+        {
+            return;
+        }
     }
     thread_local! {
         static HIGH_PASS_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
