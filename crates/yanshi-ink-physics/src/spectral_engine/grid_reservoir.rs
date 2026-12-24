@@ -24,8 +24,9 @@ pub struct GridReservoirState {
 
 impl GridReservoirState {
     pub fn new(belly_radius_mm: f32, water_capacity_mul: f32) -> Self {
-        let base_vol = (0.58 * belly_radius_mm * belly_radius_mm * water_capacity_mul.clamp(0.4, 2.5))
-            .max(0.05);
+        // 真实毛笔圆锥笔腹容积标定（含水腔室覆盖 300-500mm 常规单笔不断墨）
+        let base_vol = (2.60 * belly_radius_mm * belly_radius_mm * water_capacity_mul.clamp(0.4, 4.0))
+            .max(0.18);
         let mut max_cap = [[0.0f32; NODES_PER_TUFT]; NUM_TUFTS];
         let mut suction = [0.0f32; NODES_PER_TUFT];
         for j in 0..NODES_PER_TUFT {
@@ -140,7 +141,7 @@ impl GridReservoirState {
     }
 
     /// 向后兼容转换：将旧 `InkStrokeRequest` 的 `side_ink_gradient` 与 `longitudinal_ink_gradient`
-    /// 自动编译为 2D 腔室装填分布。
+    /// 自动编译为 2D 腔室装填分布（默认按纯黑墨色反求 Beer-Lambert 浓度）。
     pub fn from_legacy_gradients(
         belly_radius_mm: f32,
         water_load: f32,
@@ -150,9 +151,75 @@ impl GridReservoirState {
         side_grad: f32,
         long_grad: f32,
     ) -> Self {
-        let mut r = Self::new(belly_radius_mm, 1.0);
+        Self::from_legacy_gradients_calibrated(
+            belly_radius_mm,
+            1.0,
+            water_load,
+            pigment,
+            [0, 0, 0],
+            [0, 0, 0],
+            tip_ink,
+            belly_ink,
+            side_grad,
+            long_grad,
+        )
+    }
+
+    /// 结合颜料自身 K-M 吸收强度与目标 RGB/不透明度，按 Beer-Lambert 非线性反算真实质量浓度，
+    /// 保证五墨（清/淡/中/浓/焦）与淡赭石/花青/藤黄等矿物植物色层次分明。
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_legacy_gradients_calibrated(
+        belly_radius_mm: f32,
+        water_capacity_mul: f32,
+        water_load: f32,
+        pigment: TileSlotSpec,
+        tip_rgb: [u8; 3],
+        belly_rgb: [u8; 3],
+        tip_ink: f32,
+        belly_ink: f32,
+        side_grad: f32,
+        long_grad: f32,
+    ) -> Self {
+        let mut r = Self::new(belly_radius_mm, water_capacity_mul);
         let slot = r.ensure_brush_pigment(pigment);
         let sat = water_load.clamp(0.08, 1.0);
+
+        let k_avg = (pigment.k_spec.iter().sum::<f32>()
+            / (crate::spectral_engine::km8::KM_BANDS as f32))
+            .max(0.35);
+        // 炭墨类（油烟/松烟/宿墨/宿墨淡晕）由 RGB 明度 + opacity 共同决定五墨浓淡
+        let is_carbon_ink = matches!(pigment.pigment_id, 1 | 2 | 3 | 12);
+        let rgb_to_lin_luma = |rgb: [u8; 3]| -> f32 {
+            let rl = crate::spectral_engine::km8::srgb_u8_to_linear(rgb[0]);
+            let gl = crate::spectral_engine::km8::srgb_u8_to_linear(rgb[1]);
+            let bl = crate::spectral_engine::km8::srgb_u8_to_linear(rgb[2]);
+            (0.2126 * rl + 0.7152 * gl + 0.0722 * bl).clamp(0.0, 1.0)
+        };
+        let tip_luma_lin = rgb_to_lin_luma(tip_rgb);
+        let belly_luma_lin = rgb_to_lin_luma(belly_rgb);
+
+        let target_conc = |ink_op: f32, luma_lin: f32| -> f32 {
+            let op = ink_op.clamp(0.0, 1.0);
+            if op <= 1e-4 {
+                return 0.0;
+            }
+            if is_carbon_ink {
+                // 目标单笔透射率 T = 1 - op * (1 - luma_lin)
+                let t_target = (1.0 - op * (1.0 - luma_lin)).clamp(0.015, 0.97);
+                let tau = -libm::logf(t_target);
+                // 纸面等效沉积水膜厚度 ~0.078mm，R/R_paper ≈ exp(-2 * k_avg * conc * h_eff)
+                (tau / (2.0 * k_avg * 0.20)).clamp(0.03, 5.5)
+            } else {
+                // 彩色颜料按不透明度非线性反算（避免藤黄/石青高明度色被误稀释）
+                let t_target = (1.0 - 0.88 * op).clamp(0.05, 0.96);
+                let tau = -libm::logf(t_target);
+                (tau / (2.0 * k_avg * 0.16)).clamp(0.04, 4.8)
+            }
+        };
+
+        let conc_tip = target_conc(tip_ink, tip_luma_lin);
+        let conc_belly = target_conc(belly_ink, belly_luma_lin);
+
         for k in 0..NUM_TUFTS {
             let side_mul = if k == 0 {
                 1.0 - 0.25 * side_grad.clamp(0.0, 1.0)
@@ -163,11 +230,10 @@ impl GridReservoirState {
             };
             for j in 0..NODES_PER_TUFT {
                 let u = (j as f32) / ((NODES_PER_TUFT - 1) as f32);
-                let base_ink = belly_ink + (tip_ink - belly_ink) * u;
-                let long_mul = (1.0 + long_grad.clamp(-1.0, 1.0) * (u - 0.5)).clamp(0.15, 1.85);
+                let base_conc = conc_belly + (conc_tip - conc_belly) * u;
+                let long_mul = (1.0 + long_grad.clamp(-1.0, 1.0) * (u - 0.5)).clamp(0.20, 1.85);
                 r.water_mm3[k][j] = r.max_capacity_mm3[k][j] * sat;
-                // 标定到经典五墨（dan/zhong/nong/jiao）光学浓淡尺度
-                let conc_cal = 2.4 * (base_ink * side_mul * long_mul).max(0.0);
+                let conc_cal = (base_conc * side_mul * long_mul).max(0.0);
                 r.pigment_mass[slot][k][j] = r.water_mm3[k][j] * conc_cal;
             }
         }
@@ -200,7 +266,7 @@ impl GridReservoirState {
         }
 
         // 1. 轴向补墨（笔肚 -> 笔腰 -> 笔尖）
-        let g_axial = 0.95;
+        let g_axial = 3.80;
         for k in 0..NUM_TUFTS {
             for j in 0..(NODES_PER_TUFT - 1) {
                 let dpsi = psi[k][j] - psi[k][j + 1];
@@ -309,15 +375,17 @@ impl GridReservoirState {
         let psi_brush = -self.suction_potential_base[node_j]
             * libm::powf((1.0 - sat_b).max(0.0), 1.4)
             + 0.65 * normal_force.max(0.0);
+        // 纸面水膜平衡反压：已润湿至 ~0.075mm 水膜的像素自动趋近毛细平衡，防止子步加密/多束重叠重复抽空笔尖
         let psi_paper =
-            2.2 * paper_h_surf_mm - 1.95 * libm::powf(1.0 - paper_theta_cap.clamp(0.0, 1.0), 1.3);
+            36.0 * paper_h_surf_mm - 1.95 * libm::powf(1.0 - paper_theta_cap.clamp(0.0, 1.0), 1.3);
 
         let paper_w_vol = paper_h_surf_mm * contact_area_mm2;
-        let g_bp = 1.45;
+        let g_bp = 0.58;
         let raw_jw = g_bp * contact_area_mm2 * (psi_brush - psi_paper) * dt_s;
+        let max_drain = 0.16 * w_b;
         let jw = raw_jw
-            .clamp(-0.45 * paper_w_vol, 0.45 * w_b)
-            .clamp(-(cap_b - w_b).max(0.0), 0.45 * w_b);
+            .clamp(-0.35 * paper_w_vol, max_drain)
+            .clamp(-(cap_b - w_b).max(0.0), max_drain);
 
         self.water_mm3[tuft_k][node_j] = (w_b - jw).max(0.0);
 

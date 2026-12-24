@@ -182,8 +182,15 @@ impl MultiTuftBristleState {
     ) {
         let prev_rx = self.pos_x[0][0];
         let prev_ry = self.pos_y[0][0];
-        let move_dist = ((pose.root_x_mm - prev_rx).powi(2) + (pose.root_y_mm - prev_ry).powi(2))
-            .sqrt();
+        let move_dx = pose.root_x_mm - prev_rx;
+        let move_dy = pose.root_y_mm - prev_ry;
+        let move_dist = (move_dx * move_dx + move_dy * move_dy).sqrt();
+        let (tan_x, tan_y) = if move_dist > 1e-4 {
+            (move_dx / move_dist, move_dy / move_dist)
+        } else {
+            (0.0, 0.0)
+        };
+        let handle_speed_mm_s = move_dist / pose.dt_s.max(1e-3);
         let n_sub = ((move_dist / (0.5 * self.segment_len_mm).max(0.25)).ceil() as usize)
             .clamp(4, 24);
         let dt_sub = (pose.dt_s.max(1e-4)) / (n_sub as f32);
@@ -318,8 +325,16 @@ impl MultiTuftBristleState {
 
                         let s_wet = tuft_saturation[k][j].clamp(0.0, 1.0);
                         // 水分润滑微降摩擦系数
-                        let mu_s = self.mu_static * (1.0 - 0.25 * s_wet);
+                        let mu_s_raw = self.mu_static * (1.0 - 0.25 * s_wet);
                         let mu_d = self.mu_dynamic * (1.0 - 0.25 * s_wet);
+                        // 高速干笔拖曳时抑制静/动摩擦剧烈跳变，避免飞白毛束产生正弦波浪抖动
+                        let fast_dry_blend = if handle_speed_mm_s > 35.0 || s_wet < 0.42 {
+                            ((handle_speed_mm_s - 25.0) / 80.0).clamp(0.0, 0.85)
+                                .max(if s_wet < 0.42 { 0.70 } else { 0.0 })
+                        } else {
+                            0.0
+                        };
+                        let mu_s = mu_s_raw * (1.0 - fast_dry_blend) + mu_d * fast_dry_blend;
 
                         let ex = self.pos_x[k][j] - self.anchor_x[k][j];
                         let ey = self.pos_y[k][j] - self.anchor_y[k][j];
@@ -366,13 +381,44 @@ impl MultiTuftBristleState {
                 }
             }
 
-            // 5. 速度更新与毛细液桥断裂-重聚滞后状态机
+            // 5. 速度更新 + 各向异性侧向阻尼（抑制干笔飞白侧向欠阻尼正弦扭动，保持紧绷直丝）
             let inv_dt = 1.0 / dt_sub;
+            let has_tangent = move_dist > 0.02;
             for k in 0..NUM_TUFTS {
                 for j in 2..NODES_PER_TUFT {
-                    self.vel_x[k][j] = (self.pos_x[k][j] - old_x[k][j]) * inv_dt;
-                    self.vel_y[k][j] = (self.pos_y[k][j] - old_y[k][j]) * inv_dt;
-                    self.vel_z[k][j] = (self.pos_z[k][j] - old_z[k][j]) * inv_dt;
+                    let mut vx = (self.pos_x[k][j] - old_x[k][j]) * inv_dt;
+                    let mut vy = (self.pos_y[k][j] - old_y[k][j]) * inv_dt;
+                    let vz = (self.pos_z[k][j] - old_z[k][j]) * inv_dt;
+                    if has_tangent && self.normal_force[k][j] > 0.0 {
+                        let s_wet = tuft_saturation[k][j].clamp(0.0, 1.0);
+                        // 沿切线保留顺滑拖拽，垂直于行笔方向强阻尼消除波浪面条纹
+                        let v_tan = vx * tan_x + vy * tan_y;
+                        let v_lat = -vx * tan_y + vy * tan_x;
+                        let lat_keep = if s_wet < 0.45 || handle_speed_mm_s > 60.0 {
+                            0.12
+                        } else {
+                            0.42
+                        };
+                        let v_lat_d = v_lat * lat_keep;
+                        vx = v_tan * tan_x - v_lat_d * tan_y;
+                        vy = v_tan * tan_y + v_lat_d * tan_x;
+
+                        // 干笔/高速拖曳时给触纸毛束施加切向纤维张紧约束，使分叉子束沿笔道顺直展开
+                        if s_wet < 0.50 || handle_speed_mm_s > 65.0 {
+                            let cone = 1.0 - 0.55 * ((j as f32) / ((NODES_PER_TUFT - 1) as f32));
+                            let expected_lat = -ring_ox[k] * cone * tan_y + ring_oy[k] * cone * tan_x;
+                            let rel_x = self.pos_x[k][j] - cur_rx;
+                            let rel_y = self.pos_y[k][j] - cur_ry;
+                            let cur_lat = -rel_x * tan_y + rel_y * tan_x;
+                            let lat_err = cur_lat - expected_lat;
+                            let taut_k = if s_wet < 0.40 { 0.28 } else { 0.14 };
+                            self.pos_x[k][j] += tan_y * lat_err * taut_k;
+                            self.pos_y[k][j] -= tan_x * lat_err * taut_k;
+                        }
+                    }
+                    self.vel_x[k][j] = vx;
+                    self.vel_y[k][j] = vy;
+                    self.vel_z[k][j] = vz;
                 }
             }
 

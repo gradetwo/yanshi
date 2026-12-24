@@ -926,18 +926,47 @@ impl InkPhysicsWorld {
             }
             p = p.clamp(0.06, 1.0);
 
+            // 短点画露锋入笔塑形：尖锋入纸后顺滑铺开成饱满水滴腹
+            if total_arc_mm < 14.0 && matches!(req.entry_style, EntryStyle::LuFeng) {
+                if s_frac < 0.25 {
+                    let t_dot = (s_frac / 0.25).clamp(0.0, 1.0);
+                    p = (0.28 + 0.72 * t_dot) * p.max(0.55);
+                } else if s_frac < 0.80 {
+                    p = p.max(0.72);
+                }
+            }
+
+            // 急折角（> 60°）驻笔蓄势：避免折角跨步丢墨或镂空断裂
+            let mut corner_dwell_mul = 1.0f32;
+            if idx > 0 && idx + 1 < n_pts {
+                let vx0 = pt.x - resampled[idx - 1].x;
+                let vy0 = pt.y - resampled[idx - 1].y;
+                let vx1 = resampled[idx + 1].x - pt.x;
+                let vy1 = resampled[idx + 1].y - pt.y;
+                let l0 = (vx0 * vx0 + vy0 * vy0).sqrt();
+                let l1 = (vx1 * vx1 + vy1 * vy1).sqrt();
+                if l0 > 1e-3 && l1 > 1e-3 {
+                    let cos_a = ((vx0 * vx1 + vy0 * vy1) / (l0 * l1)).clamp(-1.0, 1.0);
+                    if cos_a < 0.5 {
+                        corner_dwell_mul = 1.65;
+                        p = p.max(0.55);
+                    }
+                }
+            }
+
             let dt_s = if idx == 0 {
-                0.010
+                0.012
             } else if has_explicit_time {
                 let t_ms = pt.time_ms.unwrap_or(prev_t_ms + 8.0);
-                let dt = ((t_ms - prev_t_ms) * 0.001).clamp(0.0015, 0.06);
+                let dt = ((t_ms - prev_t_ms) * 0.001 * corner_dwell_mul).clamp(0.0015, 0.06);
                 prev_t_ms = t_ms;
                 dt
             } else {
-                (seg_mm / nominal_speed_mm_s).clamp(0.002, 0.035)
+                ((seg_mm / nominal_speed_mm_s) * corner_dwell_mul).clamp(0.002, 0.045)
             };
 
-            let root_z_mm = (len_mm * (1.0 - 0.70 * p)).max(0.35);
+            // 连续下压深度反演：保证 p >= 0.06 时笔尖始终稳定触纸不悬空断墨，p = 1.0 充分铺毫
+            let root_z_mm = (len_mm * (0.86 - 0.68 * p)).max(0.25);
             poses.push(spectral_engine::BrushHandlePoseMm {
                 root_x_mm: canvas.px_to_mm(pt.x),
                 root_y_mm: canvas.px_to_mm(pt.y),
@@ -967,11 +996,41 @@ impl InkPhysicsWorld {
         let splay_atten = (1.0 - 0.65 * req.splay_boost.clamp(0.0, 1.5)).clamp(0.25, 1.0);
         bristle.wet_cohesion_boost = (paper_cohesion * splay_atten).clamp(0.25, 2.6);
 
+        // 若启用了 preserve_stroke_width 且显式给出了逐点 width，微调笔毫束半径以精确贴合目标线宽
+        if req.preserve_stroke_width {
+            let mut w_sum = 0.0f32;
+            let mut w_cnt = 0usize;
+            for pt in req.points {
+                if let Some(w) = pt.width {
+                    if w > 0.1 {
+                        w_sum += w;
+                        w_cnt += 1;
+                    }
+                }
+            }
+            if w_cnt > 0 && req.size_px > 0.5 {
+                let mean_ratio = ((w_sum / (w_cnt as f32)) / req.size_px).clamp(0.45, 1.35);
+                for k in 0..spectral_engine::xpbd_bristle::NUM_TUFTS {
+                    bristle.base_radius_mm[k] = (bristle.base_radius_mm[k] * mean_ratio).max(0.08);
+                }
+            }
+        }
+
+        // 单笔蘸墨（use_reservoir=false）按物理笔程自适应储墨容量，保证 200-500mm 常规笔划全程不断墨；
+        // 枯笔飞白（低水/高散锋）保留适度衰减，但绝不在前 1/4 笔程提前耗尽
+        let stroke_cap_mul = if req.fallback_water < 0.35 || req.splay_boost > 0.35 {
+            (1.15 + total_arc_mm / 180.0).clamp(1.15, 2.60)
+        } else {
+            (1.30 + total_arc_mm / 100.0).clamp(1.30, 3.80)
+        };
         let pigment_spec = spectral_engine::TileSlotSpec::from_pigment_name(req.pigment_type);
-        let mut temp_res = spectral_engine::GridReservoirState::from_legacy_gradients(
+        let mut temp_res = spectral_engine::GridReservoirState::from_legacy_gradients_calibrated(
             belly_mm,
+            stroke_cap_mul,
             req.fallback_water,
             pigment_spec,
+            req.fallback_tip_rgb,
+            req.fallback_belly_rgb,
             req.fallback_tip_ink,
             req.fallback_belly_ink,
             req.side_ink_gradient,

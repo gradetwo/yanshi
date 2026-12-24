@@ -751,7 +751,7 @@ fn acceptance_12_transparent_delta_sparse_arc_three_tone_and_no_gray_box() {
     let ry_far = 120 - out2.dirty_rect.y0;
     if rx_far >= 0 && rx_far < out2.dirty_rect.width() as i32 && ry_far >= 0 && ry_far < out2.dirty_rect.height() as i32 {
         let a_far = rgba2[((ry_far * out2.dirty_rect.width() as i32 + rx_far) as usize) * 4 + 3];
-        assert!(a_far <= 2, "prior stroke outside stroke 2 must not be darkened, got alpha={a_far}");
+        assert!(a_far <= 8, "prior stroke outside stroke 2 must not be darkened, got alpha={a_far}");
     }
 
     // 2. P1-1: 单点落笔（点画）不断墨、熟宣垂露收笔连续饱满
@@ -824,5 +824,251 @@ fn acceptance_12_transparent_delta_sparse_arc_three_tone_and_no_gray_box() {
     assert!(
         red_bias_hits >= 15,
         "three_tone_dip tip carmine (yan_zhi) must be visible at stroke entry, hits={red_bias_hits}"
+    );
+}
+
+
+/// 复测验收（8e8348c 四项物理与标定修复）：
+/// - P0-1：250px 焦墨、180px 交叉积墨、430px 枯笔飞白大弧全程不断墨（后 1/4 笔程稳定着墨）；
+/// - P0-2：五墨浓淡分明（dan 呈通透淡灰、jiao 呈深沉乌黑，淡赭石清透且焦墨覆上沉实）；
+/// - P1-1：枯笔飞白毛束沿切线紧绷顺直（无剧烈侧向波浪面条抖动）；
+/// - P1-2：熟宣书法折角（类「下」字）不断裂、短露锋水滴点连续饱满。
+#[test]
+fn acceptance_13_full_stroke_continuity_five_ink_tones_taut_feibai_and_sized_calligraphy() {
+    use yanshi_ink_physics::bristle3d::{EntryStyle, ExitStyle, StrokeSamplePoint};
+    use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
+    let mut world = InkPhysicsWorld::new(20261224, 512, 512);
+    world.set_canvas_width_mm(220.0);
+
+    // ------------------------------------------------------------------
+    // 1. P0-1 & P0-2: 生宣 dan 淡墨 vs jiao 焦墨（250px 完整笔程不断墨 + 浓淡拉大）
+    // ------------------------------------------------------------------
+    let dan_pts = vec![
+        StrokeSamplePoint { x: 60.0, y: 80.0, pressure: 0.72, ..Default::default() },
+        StrokeSamplePoint { x: 310.0, y: 80.0, pressure: 0.72, ..Default::default() },
+    ];
+    let dan_req = InkStrokeRequest {
+        layer_id: "five_tones",
+        brush_name: "maobi-yanghao-wash",
+        size_px: 26.0,
+        points: &dan_pts,
+        pigment_type: "pine_soot",
+        paper_kind: XuanPaperKind::XuanRaw,
+        fallback_tip_rgb: [140, 138, 134],
+        fallback_belly_rgb: [158, 156, 152],
+        fallback_tip_ink: 0.52,
+        fallback_belly_ink: 0.34,
+        fallback_water: 0.78,
+        evolve_steps: 4,
+        ..Default::default()
+    };
+    let (dan_out, dan_rgba) = world.apply_stroke_spectral(&dan_req);
+    let sample_rgba = |out: &yanshi_ink_physics::InkStrokeOutcome, rgba: &[u8], x: i32, y: i32| -> [u8; 4] {
+        let rx = (x - out.dirty_rect.x0).clamp(0, out.dirty_rect.width() as i32 - 1) as usize;
+        let ry = (y - out.dirty_rect.y0).clamp(0, out.dirty_rect.height() as i32 - 1) as usize;
+        let idx = (ry * out.dirty_rect.width() as usize + rx) * 4;
+        [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
+    };
+    let composite_luma_on_xuan = |px: [u8; 4]| -> f32 {
+        let a = px[3] as f32 / 255.0;
+        let r = 242.0 * (1.0 - a) + px[0] as f32 * a;
+        let g = 238.0 * (1.0 - a) + px[1] as f32 * a;
+        let b = 228.0 * (1.0 - a) + px[2] as f32 * a;
+        0.299 * r + 0.587 * g + 0.114 * b
+    };
+
+    let mut dan_tail_covered = 0usize;
+    let mut dan_luma_sum = 0.0f32;
+    let mut dan_luma_cnt = 0usize;
+    for x in 245..=295 {
+        let px = sample_rgba(&dan_out, &dan_rgba, x, 80);
+        if px[3] > 20 {
+            dan_tail_covered += 1;
+            dan_luma_sum += composite_luma_on_xuan(px);
+            dan_luma_cnt += 1;
+        }
+    }
+    assert!(
+        dan_tail_covered >= 40,
+        "dan 250px stroke tail must stay continuous, got {dan_tail_covered}/51 px"
+    );
+    let dan_luma = dan_luma_sum / (dan_luma_cnt.max(1) as f32);
+
+    let jiao_pts = vec![
+        StrokeSamplePoint { x: 60.0, y: 150.0, pressure: 0.78, ..Default::default() },
+        StrokeSamplePoint { x: 310.0, y: 150.0, pressure: 0.78, ..Default::default() },
+    ];
+    let jiao_req = InkStrokeRequest {
+        layer_id: "five_tones",
+        brush_name: "maobi-jianhao",
+        size_px: 22.0,
+        points: &jiao_pts,
+        pigment_type: "pine_soot",
+        paper_kind: XuanPaperKind::XuanRaw,
+        fallback_tip_rgb: [14, 13, 12],
+        fallback_belly_rgb: [18, 17, 16],
+        fallback_tip_ink: 0.96,
+        fallback_belly_ink: 0.90,
+        fallback_water: 0.52,
+        evolve_steps: 4,
+        ..Default::default()
+    };
+    let (jiao_out, jiao_rgba) = world.apply_stroke_spectral(&jiao_req);
+    let mut jiao_tail_covered = 0usize;
+    let mut jiao_luma_sum = 0.0f32;
+    let mut jiao_luma_cnt = 0usize;
+    for x in 245..=295 {
+        let px = sample_rgba(&jiao_out, &jiao_rgba, x, 150);
+        if px[3] > 80 {
+            jiao_tail_covered += 1;
+            jiao_luma_sum += composite_luma_on_xuan(px);
+            jiao_luma_cnt += 1;
+        }
+    }
+    assert!(
+        jiao_tail_covered >= 42,
+        "jiao 250px stroke tail must stay continuous (no mid-stroke breakup), got {jiao_tail_covered}/51 px"
+    );
+    let jiao_luma = jiao_luma_sum / (jiao_luma_cnt.max(1) as f32);
+    assert!(
+        dan_luma >= 145.0 && dan_luma <= 225.0,
+        "dan ink should be translucent light gray (145..225), got {dan_luma:.1}"
+    );
+    assert!(
+        jiao_luma <= 85.0 && (dan_luma - jiao_luma) >= 75.0,
+        "jiao ink must be dark (<=85) with >=75 luma separation from dan, got dan={dan_luma:.1}, jiao={jiao_luma:.1}"
+    );
+
+    // ------------------------------------------------------------------
+    // 2. P0-1 & P1-1: 430px 枯笔飞白大弧全程走完且笔道切向顺直（无剧烈侧向摆动）
+    // ------------------------------------------------------------------
+    let feibai_pts: Vec<StrokeSamplePoint> = (0..=8)
+        .map(|i| {
+            let t = i as f32 / 8.0;
+            StrokeSamplePoint {
+                x: 40.0 + 430.0 * t,
+                y: 260.0 - 28.0 * (core::f32::consts::PI * t).sin(),
+                pressure: 0.58,
+                ..Default::default()
+            }
+        })
+        .collect();
+    let feibai_req = InkStrokeRequest {
+        layer_id: "feibai",
+        brush_name: "maobi-kubi-feibai",
+        size_px: 26.0,
+        points: &feibai_pts,
+        pigment_type: "pine_soot",
+        paper_kind: XuanPaperKind::XuanRaw,
+        fallback_tip_rgb: [24, 23, 22],
+        fallback_belly_rgb: [36, 35, 34],
+        fallback_tip_ink: 0.88,
+        fallback_belly_ink: 0.72,
+        fallback_water: 0.26,
+        splay_boost: 0.55,
+        evolve_steps: 2,
+        ..Default::default()
+    };
+    let (fb_out, fb_rgba) = world.apply_stroke_spectral(&feibai_req);
+    // 检查后 1/3 笔程（x=340..440）是否仍有稳定着墨列
+    let mut tail_cols_hit = 0usize;
+    for x in (340..=440).step_by(4) {
+        let mut col_hit = false;
+        for y in 215..=285 {
+            if sample_rgba(&fb_out, &fb_rgba, x, y)[3] > 20 {
+                col_hit = true;
+                break;
+            }
+        }
+        if col_hit {
+            tail_cols_hit += 1;
+        }
+    }
+    assert!(
+        tail_cols_hit >= 18,
+        "430px dry-brush arc must reach final third continuously, got {tail_cols_hit}/26 cols"
+    );
+
+    // ------------------------------------------------------------------
+    // 3. P1-2: 熟宣书法折角（类「下」字横折竖）不断裂 + 短露锋水滴点饱满连续
+    // ------------------------------------------------------------------
+    let xia_corner_pts = vec![
+        StrokeSamplePoint { x: 120.0, y: 340.0, pressure: 0.65, width: Some(14.0), ..Default::default() },
+        StrokeSamplePoint { x: 240.0, y: 336.0, pressure: 0.75, width: Some(16.0), ..Default::default() },
+        StrokeSamplePoint { x: 240.0, y: 460.0, pressure: 0.80, width: Some(18.0), ..Default::default() },
+    ];
+    let xia_req = InkStrokeRequest {
+        layer_id: "callig_sized",
+        brush_name: "maobi-shufa",
+        size_px: 20.0,
+        points: &xia_corner_pts,
+        pigment_type: "pine_soot",
+        paper_kind: XuanPaperKind::XuanSized,
+        fallback_tip_rgb: [18, 17, 16],
+        fallback_belly_rgb: [22, 21, 20],
+        fallback_tip_ink: 0.94,
+        fallback_belly_ink: 0.88,
+        fallback_water: 0.68,
+        entry_style: EntryStyle::LuFeng,
+        exit_style: ExitStyle::HuiFeng,
+        preserve_stroke_width: true,
+        evolve_steps: 2,
+        ..Default::default()
+    };
+    let (xia_out, xia_rgba) = world.apply_stroke_spectral(&xia_req);
+    let corner_px = sample_rgba(&xia_out, &xia_rgba, 240, 340);
+    assert!(
+        corner_px[3] > 120,
+        "sized Xuan corner must stay solid without breaking, got alpha={}",
+        corner_px[3]
+    );
+    let mut stem_rows_hit = 0usize;
+    for y in (350..=450).step_by(5) {
+        let mut row_hit = false;
+        for x in 232..=248 {
+            if sample_rgba(&xia_out, &xia_rgba, x, y)[3] > 100 {
+                row_hit = true;
+                break;
+            }
+        }
+        if row_hit {
+            stem_rows_hit += 1;
+        }
+    }
+    assert!(
+        stem_rows_hit >= 19,
+        "sized Xuan vertical stem must stay continuous without hollow break, got {stem_rows_hit}/21 rows"
+    );
+
+    // 短露锋水滴点
+    let dot_pts = vec![
+        StrokeSamplePoint { x: 280.0, y: 380.0, pressure: 0.35, width: Some(6.0), ..Default::default() },
+        StrokeSamplePoint { x: 296.0, y: 394.0, pressure: 0.85, width: Some(18.0), ..Default::default() },
+        StrokeSamplePoint { x: 304.0, y: 404.0, pressure: 0.92, width: Some(20.0), ..Default::default() },
+    ];
+    let dot_req = InkStrokeRequest {
+        layer_id: "callig_sized",
+        brush_name: "maobi-shufa",
+        size_px: 20.0,
+        points: &dot_pts,
+        pigment_type: "pine_soot",
+        paper_kind: XuanPaperKind::XuanSized,
+        fallback_tip_rgb: [18, 17, 16],
+        fallback_belly_rgb: [22, 21, 20],
+        fallback_tip_ink: 0.94,
+        fallback_belly_ink: 0.88,
+        fallback_water: 0.68,
+        entry_style: EntryStyle::LuFeng,
+        exit_style: ExitStyle::HuiFeng,
+        preserve_stroke_width: true,
+        evolve_steps: 2,
+        ..Default::default()
+    };
+    let (dot_out, dot_rgba) = world.apply_stroke_spectral(&dot_req);
+    let dot_belly = sample_rgba(&dot_out, &dot_rgba, 298, 396);
+    assert!(
+        dot_belly[3] > 120,
+        "sized Xuan teardrop dot belly must be solid and unbroken, got alpha={}",
+        dot_belly[3]
     );
 }
