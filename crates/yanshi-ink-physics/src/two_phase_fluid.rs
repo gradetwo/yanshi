@@ -130,6 +130,43 @@ impl InkFluidTile {
         wet_overlap_ceiling: f32,
         fixed_mass: f32,
     ) -> bool {
+        self.deposit_wet_v44_with_fixed_luma(
+            idx,
+            add_water,
+            add_mass,
+            r,
+            g,
+            b,
+            granulation,
+            diffusivity,
+            opaque_weight,
+            wet_gate,
+            edge_barrier,
+            wet_overlap_ceiling,
+            fixed_mass,
+            0.0,
+        )
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn deposit_wet_v44_with_fixed_luma(
+        &mut self,
+        idx: usize,
+        add_water: f32,
+        add_mass: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        granulation: f32,
+        diffusivity: f32,
+        opaque_weight: f32,
+        wet_gate: f32,
+        edge_barrier: f32,
+        wet_overlap_ceiling: f32,
+        fixed_mass: f32,
+        fixed_luma: f32,
+    ) -> bool {
         let prev_w = self.water[idx];
         let mut clamped = false;
         let ceil = wet_overlap_ceiling.clamp(0.0, 1.0);
@@ -166,10 +203,37 @@ impl InkFluidTile {
         }
         if add_mass > 1e-6 {
             let old_m = self.pigment_mass[idx];
+            let new_luma = 0.299 * r + 0.587 * g + 0.114 * b;
+            let old_fluid_luma = if old_m > 1e-5 {
+                0.299 * self.pigment_r[idx]
+                    + 0.587 * self.pigment_g[idx]
+                    + 0.114 * self.pigment_b[idx]
+            } else {
+                new_luma
+            };
+            // 同层浅色/矿物底色（如赭石地）或淡湿墨底上落重碳黑墨时，碳黑具有强光学覆盖优势，
+            // 不被底层不同色相/高明度的已固着底色扣除沉积量，避免跨入赭石边界瞬间被冲成浅灰。
+            let dark_over_light_fixed = if fixed_mass > 1e-4 {
+                smoothstep(0.08, 0.26, fixed_luma - new_luma) * smoothstep(0.26, 0.12, new_luma)
+            } else {
+                0.0
+            };
+            let dark_over_pale_wash = if old_m > 1e-5 || fixed_mass > 1e-4 {
+                let pale_base = old_m + fixed_mass;
+                let new_conc = add_mass / (add_water + 0.08);
+                let concentrated_ink =
+                    smoothstep(0.85, 1.55, new_conc) * smoothstep(0.45, 0.85, add_mass);
+                let heavier_ink = smoothstep(1.35, 2.50, add_mass / pale_base.max(0.08));
+                concentrated_ink * heavier_ink * smoothstep(0.28, 0.14, new_luma)
+            } else {
+                0.0
+            };
+            let dark_dom = dark_over_light_fixed.max(dark_over_pale_wash * 0.85);
             // V12.0 P0-4：透气天花板（Soft Saturation Ceiling）
             // 湿墨或已固着淡墨层叠（ceil ∈ [0.35, 0.95)）按渐近余量增长，3–4 笔淡灰墨叠加保持清透积墨而不成死黑煤球
             let new_m = if ceil > 1e-3 && (prev_w > 0.01 || fixed_mass > 1e-4) {
-                let total_old = old_m + fixed_mass;
+                let eff_fixed = fixed_mass * (1.0 - 0.92 * dark_over_light_fixed);
+                let total_old = old_m + eff_fixed;
                 let base_max = total_old.max(add_mass);
                 let target_total = if ceil >= 0.95 {
                     base_max
@@ -192,7 +256,14 @@ impl InkFluidTile {
                         (base_max + total_old.min(add_mass) * step_frac).min(breathable_cap)
                     }
                 };
-                let res_m = (target_total - fixed_mass).max(old_m).min(4.0);
+                let mut res_m = (target_total - eff_fixed).max(old_m).min(4.0);
+                // 浓焦墨压入浅色/淡湿底时，保证至少沉积足量重墨核心而不被天花板提前截断发灰
+                if dark_dom > 0.05 {
+                    let dark_floor = (add_mass * (0.86 + 0.14 * dark_dom)).min(4.0);
+                    if res_m < dark_floor {
+                        res_m = dark_floor;
+                    }
+                }
                 if total_old > 1e-4 && res_m + 1e-4 < (old_m + add_mass).min(4.0) {
                     clamped = true;
                 }
@@ -216,9 +287,14 @@ impl InkFluidTile {
                     self.opaque_weight[idx] = f32_to_u8(opaque_weight);
                 } else {
                     let inv = 1.0 / new_m.max(1e-6);
-                    self.pigment_r[idx] = (self.pigment_r[idx] * old_m + r * eff_add) * inv;
-                    self.pigment_g[idx] = (self.pigment_g[idx] * old_m + g * eff_add) * inv;
-                    self.pigment_b[idx] = (self.pigment_b[idx] * old_m + b * eff_add) * inv;
+                    // 碳黑颜料光学着色力高于土矿/淡墨底，混色时按明度差赋予合理着色权重
+                    let tint_dom = smoothstep(0.10, 0.30, old_fluid_luma - new_luma)
+                        * smoothstep(0.24, 0.10, new_luma);
+                    let col_w_new = eff_add * (1.0 + 2.4 * tint_dom);
+                    let col_inv = 1.0 / (old_m + col_w_new).max(1e-6);
+                    self.pigment_r[idx] = (self.pigment_r[idx] * old_m + r * col_w_new) * col_inv;
+                    self.pigment_g[idx] = (self.pigment_g[idx] * old_m + g * col_w_new) * col_inv;
+                    self.pigment_b[idx] = (self.pigment_b[idx] * old_m + b * col_w_new) * col_inv;
                     let ng =
                         (u8_to_f32(self.granulation[idx]) * old_m + granulation * eff_add) * inv;
                     let nd =
@@ -546,26 +622,30 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                     // 常规湿碰湿（如焦墨/浓墨切入尚湿的淡墨底）自然交界毛细柔化：
                     // 同时计入旧墨固着量 fixed_m（淡墨演化后大量墨粒已固着，但宣纸仍湿润），
                     // 在交界处激活局部湿门控 + 多尺度纤维羽化 + 补水，驱动后续 14 步沿生宣脉络真正晕散 6–12px。
+                    let mut wet_pomo_diff_boost = 0.0f32;
                     if !po_mo_wet_gate
                         && wet_repel <= 1e-3
-                        && prev_w_pre > 0.16
+                        && prev_w_pre > 0.12
                         && prev_tot_m > 0.005
-                        && add_m > 0.06
-                        && (0.06..=0.52).contains(&w)
+                        && add_m > 0.015
+                        && w <= 0.62
                     {
                         let prev_conc_pre = prev_tot_m / (prev_w_pre + 0.08);
                         let new_conc_pre = add_m / (w + 0.05);
-                        if prev_conc_pre < 0.72 && new_conc_pre > prev_conc_pre + 0.75 {
-                            let wet_s = smoothstep(0.16, 0.38, prev_w_pre);
-                            let gate_u8 = (wet_s * 248.0).round().clamp(165.0, 248.0) as u8;
+                        if prev_conc_pre < 0.72 && new_conc_pre > prev_conc_pre + 0.55 {
+                            let wet_s = smoothstep(0.12, 0.34, prev_w_pre);
+                            let gate_u8 = (wet_s * 250.0).round().clamp(175.0, 250.0) as u8;
                             if gate_u8 > fluid.wet_gate_strength[tidx] {
                                 fluid.wet_gate_strength[tidx] = gate_u8;
                                 if gate_u8 > fluid.max_wet_gate {
                                     fluid.max_wet_gate = gate_u8;
                                 }
                             }
-                            // 湿底重墨交界毛细羽化与补水推墨：打碎焦墨压入湿淡墨时的生硬几何弧边
+                            // 湿底重墨交界毛细羽化与补水推墨：
+                            // 1) 保护重墨核心（cov >= 0.78）维持乌黑沉实，不被淡湿底冲灰；
+                            // 2) 强化外缘全宽带（含低 w 外圈）的纤维毛细羽化与补水，彻底化解焦墨切入淡湿底的弧形叠边。
                             let cov_here = buf.coverage[bidx];
+                            let core_solid = smoothstep(0.80, 0.98, cov_here);
                             let fx5 = gx as f32 * 0.20;
                             let fy5 = gy as f32 * 0.20;
                             let ix5 = fx5.floor() as i32;
@@ -590,14 +670,19 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                             let m11 = crate::tile_field::grid_hash_2d(ix3 + 1, iy3 + 1, layer.seed ^ 0x5B3A_91D7);
                             let mid_n = (m00 + (m10 - m00) * tx3) * (1.0 - ty3)
                                 + (m01 + (m11 - m01) * tx3) * ty3;
-                            let fiber_w = (coarse_n - 0.5) * 0.30 + (mid_n - 0.5) * 0.14;
-                            let edge_t = 1.0 - smoothstep(0.06, 0.99, (cov_here + fiber_w).clamp(0.0, 1.0));
-                            let feather_cut = (edge_t * wet_s * 0.84).clamp(0.0, 0.86);
-                            // 湿底上的焦墨因含水相通而整体毛细化开（轻微稀释+边缘深度羽化+补水），消除叠贴硬弧边
-                            let core_melt = (0.18 * wet_s * (0.75 + 0.45 * coarse_n)).clamp(0.0, 0.28);
+                            let fiber_w =
+                                ((coarse_n - 0.5) * 0.34 + (mid_n - 0.5) * 0.16) * (1.0 - core_solid);
+                            let edge_t =
+                                1.0 - smoothstep(0.05, 0.96, (cov_here + fiber_w).clamp(0.0, 1.0));
+                            let feather_cut = (edge_t * wet_s * 0.62).clamp(0.0, 0.68);
+                            let core_melt =
+                                (0.04 * wet_s * (1.0 - core_solid) * (0.75 + 0.45 * coarse_n))
+                                    .clamp(0.0, 0.08);
                             add_m *= (1.0 - feather_cut) * (1.0 - core_melt);
-                            let cap_water = (0.28 + 0.24 * edge_t) * wet_s;
+                            // 核心向边缘递减补水，形成由焦墨向湿淡底外推的水势梯度，避免外圈高水反向挤压出硬边
+                            let cap_water = (0.42 - 0.18 * edge_t) * wet_s;
                             fluid.water[tidx] = (fluid.water[tidx] + cap_water).min(1.0);
+                            wet_pomo_diff_boost = 0.42 * wet_s;
                         }
                     }
                     // 积墨法（干叠重墨）：当浓/焦墨叠落于已固着重墨区时，按生宣纤维微起伏保留透气微光，避免多层重墨压死发闷
@@ -779,7 +864,16 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                             }
                         }
                     }
-                    let was_clamped = fluid.deposit_wet_v44(
+                    let fixed_luma = fixed_tile.map_or(0.0, |ft| {
+                        if ft.mass_q[tidx] > 0 {
+                            0.299 * ft.pigment_r_f32(tidx)
+                                + 0.587 * ft.pigment_g_f32(tidx)
+                                + 0.114 * ft.pigment_b_f32(tidx)
+                        } else {
+                            0.0
+                        }
+                    });
+                    let was_clamped = fluid.deposit_wet_v44_with_fixed_luma(
                         tidx,
                         w * resist,
                         add_m,
@@ -787,12 +881,13 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                         buf.pigment_g[bidx],
                         buf.pigment_b[bidx],
                         buf.granulation,
-                        buf.diffusivity,
+                        (buf.diffusivity + wet_pomo_diff_boost).min(0.95),
                         opq,
                         wg,
                         eb,
                         ceil,
                         fixed_m,
+                        fixed_luma,
                     );
                     if add_m > 1e-6 {
                         let new_m_after = fluid.pigment_mass[tidx];
@@ -2709,7 +2804,7 @@ fn step_single_tile(
                         && wi > eff_wet_hi
                         && wj > eff_wet_hi
                         && (wg_i > 0.5 || wg_j > 0.5);
-                    let nat_wet_pair = !has_wet_gate && wi > 0.16 && wj > 0.16 && wi.max(wj) > 0.44 && mi > 0.03 && mj > 0.03;
+                    let nat_wet_pair = !wet_gate_pair && wi > 0.16 && wj > 0.16 && wi.max(wj) > 0.44 && mi.max(mj) > 0.03;
                     if (wet_gate_pair || nat_wet_pair)
                         && ((mi > 1e-4 && resist_j > 1e-4) || (mj > 1e-4 && resist_i > 1e-4))
                     {

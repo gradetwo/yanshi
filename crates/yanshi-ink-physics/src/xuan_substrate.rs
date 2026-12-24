@@ -451,10 +451,24 @@ impl FixtureTile {
             let old_m = old_q as f32 * (1.0 / FIX_MASS_TO_U16);
             let new_m = (old_m + dm).min(FIX_MASS_MAX);
             let inv = 1.0 / new_m.max(1e-6);
+            let old_r = self.pigment_r_f32(idx);
+            let old_g = self.pigment_g_f32(idx);
+            let old_b = self.pigment_b_f32(idx);
+            let old_luma = 0.299 * old_r + 0.587 * old_g + 0.114 * old_b;
+            let new_luma = 0.299 * r + 0.587 * g + 0.114 * b;
+            // 重碳黑（低明度）固着在较浅矿物/赭石底色上时，光学吸收着色力显著占优
+            let dark_dom = if new_luma < 0.24 && old_luma > new_luma + 0.12 {
+                ((old_luma - new_luma - 0.12) / 0.22).clamp(0.0, 1.0)
+                    * ((0.24 - new_luma) / 0.16).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let w_new = dm * (1.0 + 3.0 * dark_dom);
+            let col_inv = 1.0 / (old_m + w_new).max(1e-6);
             (
-                (self.pigment_r_f32(idx) * old_m + r * dm) * inv,
-                (self.pigment_g_f32(idx) * old_m + g * dm) * inv,
-                (self.pigment_b_f32(idx) * old_m + b * dm) * inv,
+                (old_r * old_m + r * w_new) * col_inv,
+                (old_g * old_m + g * w_new) * col_inv,
+                (old_b * old_m + b * w_new) * col_inv,
                 (self.opaque_f32(idx) * old_m + is_opaque * dm) * inv,
                 new_m,
             )

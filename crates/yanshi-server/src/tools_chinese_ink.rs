@@ -3045,6 +3045,7 @@ pub(super) fn stamp_stroke_max_alpha(
             Some((px, py, pp)) => {
                 let distance = ((x - px).powi(2) + (y - py).powi(2)).sqrt();
                 let divisions = ((distance / 2.0).ceil() as usize).clamp(1, 4096);
+                let sub_dist = distance / divisions.max(1) as f64;
                 for step in 1..=divisions {
                     let t = step as f64 / divisions as f64;
                     let tf = t as f32;
@@ -3071,7 +3072,8 @@ pub(super) fn stamp_stroke_max_alpha(
                         if distribute {
                             segment_seconds / divisions.max(1) as f64
                         } else {
-                            STEP_SECONDS
+                            // 按物理弧长等比例推进步时，避免高密折线采样放大 dtime 导致湿墨提前枯竭
+                            (STEP_SECONDS * (sub_dist / 2.0)).max(1e-4)
                         },
                     );
                     steps += 1;

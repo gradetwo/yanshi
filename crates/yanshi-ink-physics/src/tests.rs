@@ -16321,3 +16321,436 @@ fn advance_drying_layer_valley_granulation_and_transparent_optical_parity() {
         "Rendered transparent layer alpha should be non-trivial"
     );
 }
+
+#[test]
+fn p0_1_zero_bite_saturated_edge_smoothness_on_sized_xuan() {
+    let mut world = InkPhysicsWorld::new(0x7101, 240, 140);
+    let pts = vec![
+        StrokeSamplePoint { x: 30.0, y: 70.0, pressure: 0.85, ..Default::default() },
+        StrokeSamplePoint { x: 210.0, y: 70.0, pressure: 0.85, ..Default::default() },
+    ];
+    let mut req = InkStrokeRequest::default();
+    req.layer_id = "L_smooth";
+    req.brush_name = "maobi-jianhao";
+    req.paper_kind = XuanPaperKind::XuanSized;
+    req.points = &pts;
+    req.size_px = 28.0;
+    req.fallback_tip_ink = 0.95;
+    req.fallback_belly_ink = 0.92;
+    req.fallback_water = 0.34;
+    req.paper_bite = Some(0.0);
+    req.splay_boost = 0.0;
+    req.evolve_steps = 1;
+    req.atom_seq = 1;
+    world.apply_stroke(&req);
+
+    let bg = [245u8, 240, 230];
+    let rgba = render_layer_rgba(&world, "L_smooth", bg);
+    // 沿中段 x=60..180 测量上边界半高位置 y_edge(x)，要求平滑无锯齿缺口
+    let mut edge_ys = Vec::new();
+    for x in 60..180usize {
+        let mut first_dark = None;
+        for y in 30..70usize {
+            let off = (y * 240 + x) * 4;
+            let l = 0.299 * rgba[off] as f32
+                + 0.587 * rgba[off + 1] as f32
+                + 0.114 * rgba[off + 2] as f32;
+            if l < 130.0 {
+                first_dark = Some(y as f32);
+                break;
+            }
+        }
+        edge_ys.push(first_dark.expect("stroke should cover middle span"));
+    }
+    let mean_y = edge_ys.iter().sum::<f32>() / edge_ys.len() as f32;
+    let var_y = edge_ys
+        .iter()
+        .map(|&y| (y - mean_y).powi(2))
+        .sum::<f32>()
+        / edge_ys.len() as f32;
+    let std_y = var_y.sqrt();
+    let max_step = edge_ys
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        std_y < 0.85 && max_step <= 2.0,
+        "paper_bite=0 saturated stroke on sized Xuan must have smooth meniscus edge: std_y={std_y:.3}, max_step={max_step:.2}"
+    );
+}
+
+#[test]
+fn p0_2_wet_ink_depletion_sampling_density_invariant() {
+    let build_pts = |n: usize| -> Vec<StrokeSamplePoint> {
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / (n - 1) as f32;
+                let x = 24.0 + t * 260.0;
+                let y = 70.0 + (t * std::f32::consts::PI).sin() * 24.0;
+                StrokeSamplePoint {
+                    x,
+                    y,
+                    pressure: 0.78,
+                    ..Default::default()
+                }
+            })
+            .collect()
+    };
+    let run = |n: usize| -> (f64, f64) {
+        let mut world = InkPhysicsWorld::new(0x7102, 320, 140);
+        let pts = build_pts(n);
+        let mut req = InkStrokeRequest::default();
+        req.layer_id = "L_dep";
+        req.brush_name = "maobi-jianhao";
+        req.paper_kind = XuanPaperKind::XuanRaw;
+        req.points = &pts;
+        req.size_px = 20.0;
+        req.fallback_tip_ink = 0.90;
+        req.fallback_belly_ink = 0.85;
+        req.fallback_water = 0.26;
+        req.depletion_scale = 1.6;
+        req.evolve_steps = 1;
+        req.atom_seq = 1;
+        world.apply_stroke(&req);
+        let bg = [245u8, 240, 230];
+        let rgba = render_layer_rgba(&world, "L_dep", bg);
+        let region_darkness = |x0: usize, x1: usize| -> f64 {
+            let mut sum = 0.0f64;
+            let mut cnt = 0usize;
+            for y in 40..115usize {
+                for x in x0..x1 {
+                    let off = (y * 320 + x) * 4;
+                    let l = 0.299 * rgba[off] as f64
+                        + 0.587 * rgba[off + 1] as f64
+                        + 0.114 * rgba[off + 2] as f64;
+                    if l < 210.0 {
+                        sum += 245.0 - l;
+                        cnt += 1;
+                    }
+                }
+            }
+            sum / cnt.max(1) as f64
+        };
+        (region_darkness(120, 180), region_darkness(220, 275))
+    };
+
+    let (mid_sparse, tail_sparse) = run(8);
+    let (mid_dense, tail_dense) = run(32);
+    let mid_diff = (mid_sparse - mid_dense).abs() / mid_sparse.max(1.0);
+    let tail_diff = (tail_sparse - tail_dense).abs() / tail_sparse.max(1.0);
+    assert!(
+        mid_diff < 0.08 && tail_diff < 0.08,
+        "4x densified polyline must match sparse polyline depletion: mid=({mid_sparse:.2} vs {mid_dense:.2}, diff={:.1}%), tail=({tail_sparse:.2} vs {tail_dense:.2}, diff={:.1}%)",
+        mid_diff * 100.0,
+        tail_diff * 100.0
+    );
+}
+
+#[test]
+fn p0_3_dark_ink_preserves_blackness_over_blotted_zhe_shi_and_wet_wash() {
+    let bg = [245u8, 240, 230];
+
+    // (a) 同层赭石底色吸水(advance_drying)后叠加重焦墨，焦墨跨界不发灰
+    {
+        let mut world = InkPhysicsWorld::new(0x7103, 240, 160);
+        let ground_pts = vec![
+            StrokeSamplePoint { x: 120.0, y: 80.0, pressure: 0.90, ..Default::default() },
+            StrokeSamplePoint { x: 210.0, y: 80.0, pressure: 0.90, ..Default::default() },
+        ];
+        let mut g_req = InkStrokeRequest::default();
+        g_req.layer_id = "L_same";
+        g_req.brush_name = "maobi-yanghao-wash";
+        g_req.paper_kind = XuanPaperKind::XuanRaw;
+        g_req.points = &ground_pts;
+        g_req.size_px = 70.0;
+        g_req.fallback_tip_ink = 0.65;
+        g_req.fallback_belly_ink = 0.58;
+        g_req.fallback_water = 0.62;
+        g_req.fallback_tip_rgb = [162, 78, 38];
+        g_req.fallback_belly_rgb = [162, 78, 38];
+        g_req.evolve_steps = 4;
+        g_req.atom_seq = 1;
+        world.apply_stroke(&g_req);
+        world.advance_drying("L_same", 8.0);
+
+        let ink_pts = vec![
+            StrokeSamplePoint { x: 30.0, y: 80.0, pressure: 0.88, ..Default::default() },
+            StrokeSamplePoint { x: 205.0, y: 80.0, pressure: 0.88, ..Default::default() },
+        ];
+        let mut i_req = InkStrokeRequest::default();
+        i_req.layer_id = "L_same";
+        i_req.brush_name = "maobi-jianhao";
+        i_req.paper_kind = XuanPaperKind::XuanRaw;
+        i_req.points = &ink_pts;
+        i_req.size_px = 22.0;
+        i_req.fallback_tip_ink = 0.96;
+        i_req.fallback_belly_ink = 0.92;
+        i_req.fallback_water = 0.24;
+        i_req.fallback_tip_rgb = [12, 12, 12];
+        i_req.fallback_belly_rgb = [12, 12, 12];
+        i_req.evolve_steps = 2;
+        i_req.atom_seq = 2;
+        world.apply_stroke(&i_req);
+
+        let rgba = render_layer_rgba(&world, "L_same", bg);
+        let core_luma = |x0: usize, x1: usize| -> f64 {
+            let mut sum = 0.0f64;
+            let mut cnt = 0usize;
+            for y in 76..84usize {
+                for x in x0..x1 {
+                    let off = (y * 240 + x) * 4;
+                    sum += 0.299 * rgba[off] as f64
+                        + 0.587 * rgba[off + 1] as f64
+                        + 0.114 * rgba[off + 2] as f64;
+                    cnt += 1;
+                }
+            }
+            sum / cnt.max(1) as f64
+        };
+        let blank_l = core_luma(45, 75);
+        let ochre_l = core_luma(145, 185);
+        assert!(
+            ochre_l < 48.0 && (ochre_l - blank_l).abs() < 18.0,
+            "Heavy black ink over blotted zhe_shi must remain jet black: blank_l={blank_l:.2}, ochre_l={ochre_l:.2}"
+        );
+    }
+
+    // (b) 湿淡墨渲染底上落焦墨，焦墨核心保持乌黑沉实不被冲成中灰
+    {
+        let mut world = InkPhysicsWorld::new(0x7104, 240, 160);
+        let wash_pts = vec![
+            StrokeSamplePoint { x: 110.0, y: 80.0, pressure: 0.85, ..Default::default() },
+            StrokeSamplePoint { x: 205.0, y: 80.0, pressure: 0.85, ..Default::default() },
+        ];
+        let mut w_req = InkStrokeRequest::default();
+        w_req.layer_id = "L_wet";
+        w_req.brush_name = "maobi-yanghao-wash";
+        w_req.paper_kind = XuanPaperKind::XuanRaw;
+        w_req.points = &wash_pts;
+        w_req.size_px = 70.0;
+        w_req.fallback_tip_ink = 0.30;
+        w_req.fallback_belly_ink = 0.22;
+        w_req.fallback_water = 0.72;
+        w_req.evolve_steps = 2;
+        w_req.atom_seq = 1;
+        world.apply_stroke(&w_req);
+
+        let ink_pts = vec![
+            StrokeSamplePoint { x: 30.0, y: 80.0, pressure: 0.88, ..Default::default() },
+            StrokeSamplePoint { x: 200.0, y: 80.0, pressure: 0.88, ..Default::default() },
+        ];
+        let mut i_req = InkStrokeRequest::default();
+        i_req.layer_id = "L_wet";
+        i_req.brush_name = "maobi-jianhao";
+        i_req.paper_kind = XuanPaperKind::XuanRaw;
+        i_req.points = &ink_pts;
+        i_req.size_px = 24.0;
+        i_req.fallback_tip_ink = 0.96;
+        i_req.fallback_belly_ink = 0.92;
+        i_req.fallback_water = 0.24;
+        i_req.evolve_steps = 3;
+        i_req.atom_seq = 2;
+        world.apply_stroke(&i_req);
+
+        let rgba = render_layer_rgba(&world, "L_wet", bg);
+        let mut sum = 0.0f64;
+        let mut cnt = 0usize;
+        for y in 76..84usize {
+            for x in 135..175usize {
+                let off = (y * 240 + x) * 4;
+                sum += 0.299 * rgba[off] as f64
+                    + 0.587 * rgba[off + 1] as f64
+                    + 0.114 * rgba[off + 2] as f64;
+                cnt += 1;
+            }
+        }
+        let wet_core_l = sum / cnt.max(1) as f64;
+        assert!(
+            wet_core_l < 58.0,
+            "Heavy black ink core over wet pale wash must stay deep black, got luma={wet_core_l:.2}"
+        );
+    }
+}
+
+#[test]
+fn p1_4_huifeng_with_widths_stays_rounded_and_bends_stay_plump() {
+    let mut world = InkPhysicsWorld::new(0x7105, 160, 220);
+    let pts = vec![
+        StrokeSamplePoint { x: 80.0, y: 30.0, pressure: 0.85, width: Some(24.0), ..Default::default() },
+        StrokeSamplePoint { x: 80.0, y: 100.0, pressure: 0.85, width: Some(24.0), ..Default::default() },
+        StrokeSamplePoint { x: 80.0, y: 170.0, pressure: 0.85, width: Some(24.0), ..Default::default() },
+    ];
+    let mut req = InkStrokeRequest::default();
+    req.layer_id = "L_hui";
+    req.brush_name = "maobi-jianhao";
+    req.paper_kind = XuanPaperKind::XuanSized;
+    req.points = &pts;
+    req.size_px = 24.0;
+    req.preserve_stroke_width = true;
+    req.exit_style = crate::ExitStyle::HuiFeng;
+    req.fallback_tip_ink = 0.95;
+    req.fallback_belly_ink = 0.92;
+    req.fallback_water = 0.34;
+    req.paper_bite = Some(0.0);
+    req.evolve_steps = 1;
+    req.atom_seq = 1;
+    world.apply_stroke(&req);
+
+    let bg = [245u8, 240, 230];
+    let rgba = render_layer_rgba(&world, "L_hui", bg);
+    let row_width = |y: usize| -> usize {
+        (0..160usize)
+            .filter(|&x| {
+                let off = (y * 160 + x) * 4;
+                let l = 0.299 * rgba[off] as f32
+                    + 0.587 * rgba[off + 1] as f32
+                    + 0.114 * rgba[off + 2] as f32;
+                l < 140.0
+            })
+            .count()
+    };
+    let mid_w = row_width(100);
+    let bottom_dark_y = (150..215usize)
+        .rev()
+        .find(|&y| row_width(y) >= 3)
+        .expect("stem should have dark bottom");
+    // 距最底端 4px 处应保持饱满圆润垂露宽度，不得被捏成尖锐 V 形矛头
+    let near_end_w = row_width(bottom_dark_y.saturating_sub(4));
+    assert!(
+        mid_w >= 18 && near_end_w as f32 >= mid_w as f32 * 0.55,
+        "HuiFeng with widths[] must stay rounded rather than V-pinched: mid_w={mid_w}, near_end_w={near_end_w}, bottom_y={bottom_dark_y}"
+    );
+}
+
+#[test]
+fn p1_5_wet_on_wet_dan_jiao_smooth_rim_diffusion() {
+    let run_case = |dry_first: bool| -> (f64, usize, f64) {
+        let mut world = InkPhysicsWorld::new(0x7106, 220, 160);
+        let wash_pts = vec![
+            StrokeSamplePoint { x: 40.0, y: 80.0, pressure: 0.85, ..Default::default() },
+            StrokeSamplePoint { x: 180.0, y: 80.0, pressure: 0.85, ..Default::default() },
+        ];
+        let mut w_req = InkStrokeRequest::default();
+        w_req.layer_id = "L_pomo";
+        w_req.brush_name = "maobi-yanghao-wash";
+        w_req.paper_kind = XuanPaperKind::XuanRaw;
+        w_req.points = &wash_pts;
+        w_req.size_px = 86.0;
+        w_req.fallback_tip_ink = 0.28;
+        w_req.fallback_belly_ink = 0.22;
+        w_req.fallback_water = 0.78;
+        w_req.evolve_steps = 2;
+        w_req.atom_seq = 1;
+        world.apply_stroke(&w_req);
+        if dry_first {
+            world.advance_drying("L_pomo", 12.0);
+        }
+
+        let jiao_pts = vec![
+            StrokeSamplePoint { x: 75.0, y: 80.0, pressure: 0.85, ..Default::default() },
+            StrokeSamplePoint { x: 145.0, y: 80.0, pressure: 0.85, ..Default::default() },
+        ];
+        let mut j_req = InkStrokeRequest::default();
+        j_req.layer_id = "L_pomo";
+        j_req.brush_name = "maobi-jianhao";
+        j_req.paper_kind = XuanPaperKind::XuanRaw;
+        j_req.points = &jiao_pts;
+        j_req.size_px = 30.0;
+        j_req.fallback_tip_ink = 0.96;
+        j_req.fallback_belly_ink = 0.90;
+        j_req.fallback_water = 0.34;
+        j_req.evolve_steps = 10;
+        j_req.atom_seq = 2;
+        world.apply_stroke(&j_req);
+
+        let bg = [245u8, 240, 230];
+        let rgba = render_layer_rgba(&world, "L_pomo", bg);
+        let mut prof = Vec::new();
+        for y in 35..=80usize {
+            let mut s = 0.0f64;
+            for x in 95..125usize {
+                let off = (y * 220 + x) * 4;
+                s += 0.299 * rgba[off] as f64
+                    + 0.587 * rgba[off + 1] as f64
+                    + 0.114 * rgba[off + 2] as f64;
+            }
+            prof.push(s / 30.0);
+        }
+        let ramp_px = prof.iter().filter(|&&l| l > 10.0 && l < 195.0).count();
+        let max_step = prof
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f64, f64::max);
+        (*prof.last().unwrap(), ramp_px, max_step)
+    };
+    let (wet_core_l, wet_ramp_px, wet_max_step) = run_case(false);
+    assert!(
+        wet_core_l < 45.0 && wet_ramp_px >= 6 && wet_max_step < 50.0,
+        "Wet-on-wet dan+jiao must form a smooth multi-pixel capillary feathering ramp with deep black core: core_l={wet_core_l:.2}, ramp_px={wet_ramp_px}, max_step={wet_max_step:.2}"
+    );
+}
+
+#[test]
+fn p1_6_dry_brush_powder_graze_and_high_speed_fine_wisps() {
+    let mut world = InkPhysicsWorld::new(0x7107, 360, 140);
+    let pts = vec![
+        StrokeSamplePoint { x: 30.0, y: 70.0, pressure: 0.85, ..Default::default() },
+        StrokeSamplePoint { x: 140.0, y: 72.0, pressure: 0.65, ..Default::default() },
+        StrokeSamplePoint { x: 245.0, y: 78.0, pressure: 0.40, ..Default::default() },
+        StrokeSamplePoint { x: 330.0, y: 88.0, pressure: 0.22, ..Default::default() },
+    ];
+    let mut req = InkStrokeRequest::default();
+    req.layer_id = "L_dry";
+    req.brush_name = "maobi-kubi-feibai";
+    req.paper_kind = XuanPaperKind::XuanRaw;
+    req.points = &pts;
+    req.size_px = 42.0;
+    req.fallback_tip_ink = 0.90;
+    req.fallback_belly_ink = 0.78;
+    req.fallback_water = 0.16;
+    req.splay_boost = 0.60;
+    req.split_onset_t = Some(0.25);
+    req.split_channel_depth = Some(0.75);
+    req.evolve_steps = 1;
+    req.atom_seq = 1;
+    world.apply_stroke(&req);
+
+    let bg = [245u8, 240, 230];
+    let rgba = render_layer_rgba(&world, "L_dry", bg);
+    // 中段飞白区应同时包含实墨丝、纸面留白与枯粉擦纸灰阶像素
+    let mut powder_px = 0usize;
+    let mut white_gap_px = 0usize;
+    let mut dark_px = 0usize;
+    for y in 52..92usize {
+        for x in 120..235usize {
+            let off = (y * 360 + x) * 4;
+            let l = 0.299 * rgba[off] as f32
+                + 0.587 * rgba[off + 1] as f32
+                + 0.114 * rgba[off + 2] as f32;
+            if l < 90.0 {
+                dark_px += 1;
+            } else if l < 228.0 {
+                powder_px += 1;
+            } else {
+                white_gap_px += 1;
+            }
+        }
+    }
+    // 尾段高速甩尾区应保留极细游丝像素
+    let mut tail_wisp_px = 0usize;
+    for y in 62..108usize {
+        for x in 270..325usize {
+            let off = (y * 360 + x) * 4;
+            let l = 0.299 * rgba[off] as f32
+                + 0.587 * rgba[off + 1] as f32
+                + 0.114 * rgba[off + 2] as f32;
+            if l < 215.0 {
+                tail_wisp_px += 1;
+            }
+        }
+    }
+    assert!(
+        dark_px > 120 && white_gap_px > 120 && powder_px > 180 && tail_wisp_px > 25,
+        "Dry brush should exhibit rich powder graze + fine tail wisps: dark={dark_px}, gap={white_gap_px}, powder={powder_px}, tail_wisps={tail_wisp_px}"
+    );
+}
