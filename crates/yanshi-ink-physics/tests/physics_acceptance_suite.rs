@@ -935,8 +935,8 @@ fn acceptance_13_full_stroke_continuity_five_ink_tones_taut_feibai_and_sized_cal
         "dan ink should be translucent light gray (145..225), got {dan_luma:.1}"
     );
     assert!(
-        jiao_luma <= 85.0 && (dan_luma - jiao_luma) >= 75.0,
-        "jiao ink must be dark (<=85) with >=75 luma separation from dan, got dan={dan_luma:.1}, jiao={jiao_luma:.1}"
+        jiao_luma <= 32.0 && (dan_luma - jiao_luma) >= 120.0,
+        "jiao ink must be jet black (<=32) with >=120 luma separation from dan, got dan={dan_luma:.1}, jiao={jiao_luma:.1}"
     );
 
     // ------------------------------------------------------------------
@@ -1070,5 +1070,178 @@ fn acceptance_13_full_stroke_continuity_five_ink_tones_taut_feibai_and_sized_cal
         dot_belly[3] > 120,
         "sized Xuan teardrop dot belly must be solid and unbroken, got alpha={}",
         dot_belly[3]
+    );
+}
+
+
+#[test]
+fn acceptance_14_tile_seam_pressure_taper_and_speckle_free() {
+    use yanshi_ink_physics::bristle3d::{
+        BristleProfile, EntryStyle, ExitStyle, StrokeSamplePoint,
+    };
+    use yanshi_ink_physics::spectral_engine::{
+        BrushHandlePoseMm, GridReservoirState, MultiTuftBristleState, SpectralInkWorld,
+        TileSlotSpec,
+    };
+    use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
+    use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
+
+    // ------------------------------------------------------------------
+    // 1. 跨 64px 瓦片边界第 5 色无损烘焙：消除瓦片边界色相突变接缝
+    // ------------------------------------------------------------------
+    let mut sw = SpectralInkWorld::new(2026, 192, 192, 60.0, XuanPaperKind::XuanRaw);
+    let dx = sw.canvas.dx_mm();
+    // 在瓦片 (1, 0) [x=64..127, y=0..63] 内预先填入 4 种不同颜料占满全部 4 槽（远离中心 x=96）
+    let p1 = TileSlotSpec::from_pigment_name("hua_qing");
+    let p2 = TileSlotSpec::from_pigment_name("teng_huang");
+    let p3 = TileSlotSpec::from_pigment_name("zhe_shi");
+    let p4 = TileSlotSpec::from_pigment_name("yan_zhi");
+    sw.deposit_droplet_mm(74.0 * dx, 18.0 * dx, 2.0, 0.05, &[(p1, 0.35)]);
+    sw.deposit_droplet_mm(74.0 * dx, 36.0 * dx, 2.0, 0.05, &[(p2, 0.35)]);
+    sw.deposit_droplet_mm(118.0 * dx, 18.0 * dx, 2.0, 0.05, &[(p3, 0.40)]);
+    sw.deposit_droplet_mm(118.0 * dx, 36.0 * dx, 2.0, 0.05, &[(p4, 0.35)]);
+
+    // 用第 5 种颜料（松烟墨）沿 x=96 垂直穿过 y=64 瓦片边界，从满槽瓦片 (1,0) 进入空瓦片 (1,1)
+    let stem_spec = TileSlotSpec::from_pigment_name("pine_soot");
+    let prof = BristleProfile::for_brush("maobi-zhongfeng", 14.0);
+    let mut bristle = MultiTuftBristleState::from_profile(
+        &prof,
+        sw.canvas,
+        BrushHandlePoseMm {
+            root_x_mm: 96.0 * dx,
+            root_y_mm: 24.0 * dx,
+            root_z_mm: 1.2,
+            tilt_x_rad: 0.0,
+            tilt_y_rad: 0.0,
+            roll_rad: 0.0,
+            pressure: 0.70,
+            dt_s: 0.015,
+        },
+    );
+    let touch_z = (bristle.segment_len_mm * 5.0 * 0.35).max(0.25);
+    let mut res = GridReservoirState::from_legacy_gradients_calibrated(
+        2.6,
+        2.0,
+        0.55,
+        stem_spec,
+        [20, 20, 20],
+        [24, 24, 24],
+        0.90,
+        0.85,
+        0.0,
+        0.0,
+    );
+    let stem_poses: Vec<BrushHandlePoseMm> = (0..=16)
+        .map(|i| {
+            let t = i as f32 / 16.0;
+            BrushHandlePoseMm {
+                root_x_mm: 96.0 * dx,
+                root_y_mm: (24.0 + 80.0 * t) * dx,
+                root_z_mm: touch_z,
+                tilt_x_rad: 0.0,
+                tilt_y_rad: 0.0,
+                roll_rad: 0.0,
+                pressure: 0.70,
+                dt_s: 0.015,
+            }
+        })
+        .collect();
+    sw.apply_xpbd_stroke(&mut bristle, &mut res, &stem_poses, 4, 0.015, true);
+
+    let lab_above = sw.sample_pixel_cielab(96, 61);
+    let lab_below = sw.sample_pixel_cielab(96, 66);
+    let da = (lab_above[1] - lab_below[1]).abs();
+    let db = (lab_above[2] - lab_below[2]).abs();
+    assert!(
+        lab_above[0] < 65.0 && lab_below[0] < 65.0,
+        "stem across y=64 tile boundary must stay dark ink on both sides: above={lab_above:?}, below={lab_below:?}"
+    );
+    assert!(
+        da < 4.5 && db < 4.5,
+        "no tile-boundary color jump allowed across y=64: above={lab_above:?}, below={lab_below:?}, da={da:.2}, db={db:.2}"
+    );
+
+    // ------------------------------------------------------------------
+    // 2. 压感驱动笔宽收尖（无显式 pt.width，0.25 -> 0.95 -> 0.25 须自然收尖铺腹）
+    // ------------------------------------------------------------------
+    let mut world = InkPhysicsWorld::new(2026, 512, 512);
+    world.set_canvas_width_mm(150.0);
+    let petal_pts: Vec<StrokeSamplePoint> = (0..=16)
+        .map(|i| {
+            let t = i as f32 / 16.0;
+            let p = 0.25 + 0.70 * (core::f32::consts::PI * t).sin();
+            StrokeSamplePoint {
+                x: 60.0 + 320.0 * t,
+                y: 160.0,
+                pressure: p,
+                ..Default::default()
+            }
+        })
+        .collect();
+    let petal_req = InkStrokeRequest {
+        layer_id: "petal_taper",
+        brush_name: "maobi-zhongfeng",
+        size_px: 48.0,
+        points: &petal_pts,
+        pigment_type: "yan_zhi",
+        paper_kind: XuanPaperKind::XuanRaw,
+        fallback_tip_rgb: [196, 64, 92],
+        fallback_belly_rgb: [238, 178, 190],
+        fallback_tip_ink: 0.78,
+        fallback_belly_ink: 0.45,
+        fallback_water: 0.72,
+        entry_style: EntryStyle::LuFeng,
+        exit_style: ExitStyle::ChuFeng,
+        evolve_steps: 2,
+        ..Default::default()
+    };
+    let (p_out, p_rgba) = world.apply_stroke_spectral(&petal_req);
+
+    let measure_col_height = |x: i32| -> usize {
+        let mut h = 0usize;
+        for y in 90..=230 {
+            if x >= p_out.dirty_rect.x0
+                && x < p_out.dirty_rect.x1
+                && y >= p_out.dirty_rect.y0
+                && y < p_out.dirty_rect.y1
+            {
+                let rx = (x - p_out.dirty_rect.x0) as usize;
+                let ry = (y - p_out.dirty_rect.y0) as usize;
+                let rw = p_out.dirty_rect.width() as usize;
+                let a = p_rgba[(ry * rw + rx) * 4 + 3];
+                if a > 30 {
+                    h += 1;
+                }
+            }
+        }
+        h
+    };
+    let h_start = measure_col_height(76);
+    let h_belly = measure_col_height(220);
+    let h_end = measure_col_height(364);
+    assert!(
+        h_belly >= 24 && (h_belly as f32) >= 1.75 * (h_start.max(1) as f32) && (h_belly as f32) >= 1.75 * (h_end.max(1) as f32),
+        "pressure 0.25->0.95->0.25 must taper tips vs belly: start={h_start}px, belly={h_belly}px, end={h_end}px"
+    );
+
+    // ------------------------------------------------------------------
+    // 3. 湿笔曲线边缘无游离脱离飞溅杂点
+    // ------------------------------------------------------------------
+    let mut stray_px = 0usize;
+    for y in p_out.dirty_rect.y0..p_out.dirty_rect.y1 {
+        if (y - 160).abs() > 44 {
+            for x in p_out.dirty_rect.x0..p_out.dirty_rect.x1 {
+                let rx = (x - p_out.dirty_rect.x0) as usize;
+                let ry = (y - p_out.dirty_rect.y0) as usize;
+                let rw = p_out.dirty_rect.width() as usize;
+                if p_rgba[(ry * rw + rx) * 4 + 3] > 25 {
+                    stray_px += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        stray_px, 0,
+        "wet tapered stroke must not spawn stray detached dots outside envelope, got {stray_px} px"
     );
 }

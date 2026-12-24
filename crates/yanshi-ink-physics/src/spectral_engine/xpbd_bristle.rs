@@ -75,6 +75,8 @@ pub struct MultiTuftBristleState {
     pub twist_stiffness: f32,
     /// 湿润聚锋毛细内聚倍率（熟宣/楷行书法调高可消除收笔梳齿，干笔飞白/散锋调低）。
     pub wet_cohesion_boost: f32,
+    /// 当前子步动态线宽缩放倍率（由 `target_width_mm` 实时驱动，1.0 = 笔毫自然铺毫直径）。
+    pub active_width_scale: f32,
 }
 
 impl MultiTuftBristleState {
@@ -96,9 +98,9 @@ impl MultiTuftBristleState {
         };
 
         let mut base_radius_mm = [0.0f32; NUM_TUFTS];
-        base_radius_mm[0] = belly_mm * 0.46;
+        base_radius_mm[0] = belly_mm * 0.56;
         for k in 1..NUM_TUFTS {
-            base_radius_mm[k] = belly_mm * 0.28;
+            base_radius_mm[k] = belly_mm * 0.36;
         }
 
         // 沿弧长幂律收缩的抗弯刚度 EI_j
@@ -131,6 +133,7 @@ impl MultiTuftBristleState {
             mu_dynamic: mu_d,
             twist_stiffness: 0.45 + 0.55 * profile.rebound_speed.clamp(0.1, 1.0),
             wet_cohesion_boost: 1.0,
+            active_width_scale: 1.0,
         };
         st.reset_to_pose(initial_pose);
         st
@@ -140,7 +143,7 @@ impl MultiTuftBristleState {
     pub fn reset_to_pose(&mut self, pose: BrushHandlePoseMm) {
         let (dx, dy, dz) = handle_axis_dir(pose.tilt_x_rad, pose.tilt_y_rad);
         let (rx, ry, bx, by) = handle_ring_basis(pose.roll_rad);
-        let ring_r = self.base_radius_mm[0] * 1.15;
+        let ring_r = self.base_radius_mm[0] * 1.22 * self.active_width_scale.clamp(0.10, 2.5);
 
         for k in 0..NUM_TUFTS {
             let (ox, oy) = if k == 0 {
@@ -197,7 +200,7 @@ impl MultiTuftBristleState {
 
         let (dir_x, dir_y, dir_z) = handle_axis_dir(pose.tilt_x_rad, pose.tilt_y_rad);
         let (rx, ry, bx, by) = handle_ring_basis(pose.roll_rad);
-        let ring_r = self.base_radius_mm[0] * 1.15;
+        let ring_r = self.base_radius_mm[0] * 1.22 * self.active_width_scale.clamp(0.10, 2.5);
         let mut ring_ox = [0.0f32; NUM_TUFTS];
         let mut ring_oy = [0.0f32; NUM_TUFTS];
         for k in 1..NUM_TUFTS {
@@ -246,7 +249,8 @@ impl MultiTuftBristleState {
                 for j in 2..NODES_PER_TUFT {
                     let s_avg = 0.5 * (tuft_saturation[ka][j] + tuft_saturation[kb][j]);
                     let taper = 1.0 - 0.65 * ((j as f32) / ((NODES_PER_TUFT - 1) as f32));
-                    let r_sum = (self.base_radius_mm[ka] + self.base_radius_mm[kb]) * taper;
+                    let ws = self.active_width_scale.clamp(0.10, 2.5);
+                    let r_sum = (self.base_radius_mm[ka] + self.base_radius_mm[kb]) * ws * taper;
                     let dx = self.pos_x[kb][j] - self.pos_x[ka][j];
                     let dy = self.pos_y[kb][j] - self.pos_y[ka][j];
                     let dist = (dx * dx + dy * dy).sqrt().max(1e-5);
@@ -327,14 +331,17 @@ impl MultiTuftBristleState {
                         // 水分润滑微降摩擦系数
                         let mu_s_raw = self.mu_static * (1.0 - 0.25 * s_wet);
                         let mu_d = self.mu_dynamic * (1.0 - 0.25 * s_wet);
-                        // 高速干笔拖曳时抑制静/动摩擦剧烈跳变，避免飞白毛束产生正弦波浪抖动
+                        // 高速干笔与饱水湿笔均平滑静/动摩擦过渡：
+                        // 干笔防飞白波浪抖动，湿笔（s_wet >= 0.35）水膜润滑消除三色调墨花瓣内局部粘滞粉红斑点
                         let fast_dry_blend = if handle_speed_mm_s > 35.0 || s_wet < 0.42 {
                             ((handle_speed_mm_s - 25.0) / 80.0).clamp(0.0, 0.85)
                                 .max(if s_wet < 0.42 { 0.70 } else { 0.0 })
                         } else {
                             0.0
                         };
-                        let mu_s = mu_s_raw * (1.0 - fast_dry_blend) + mu_d * fast_dry_blend;
+                        let wet_lube = ((s_wet - 0.35) / 0.45).clamp(0.0, 1.0);
+                        let mu_blend = fast_dry_blend.max(0.85 * wet_lube);
+                        let mu_s = mu_s_raw * (1.0 - mu_blend) + mu_d * mu_blend;
 
                         let ex = self.pos_x[k][j] - self.anchor_x[k][j];
                         let ey = self.pos_y[k][j] - self.anchor_y[k][j];
@@ -344,9 +351,9 @@ impl MultiTuftBristleState {
                         match sim_mode {
                             SimMode::InteractiveExact => {
                                 if f_tan <= mu_s * fn_mn {
-                                    // Stick 态：锚点锁死，笔尖弹性滞留（急折蓄势）
+                                    // Stick 态：干/半干急折蓄势；饱水态按水膜润滑弱化锁死防止点状积色
                                     self.is_sticking[k][j] = 1;
-                                    let hold = 0.68;
+                                    let hold = 0.68 * (1.0 - 0.85 * wet_lube);
                                     self.pos_x[k][j] = self.anchor_x[k][j] + ex * (1.0 - hold);
                                     self.pos_y[k][j] = self.anchor_y[k][j] + ey * (1.0 - hold);
                                 } else {
@@ -377,6 +384,33 @@ impl MultiTuftBristleState {
                         self.is_sticking[k][j] = 0;
                         self.anchor_x[k][j] = self.pos_x[k][j];
                         self.anchor_y[k][j] = self.pos_y[k][j];
+                    }
+                }
+            }
+
+            // 4.5 外圈子毛束径向牵引约束：防止外圈子束在转向或排斥中脱离笔腹形成边缘游离飞溅杂点
+            for k in 1..NUM_TUFTS {
+                for j in 2..NODES_PER_TUFT {
+                    let s_wet = tuft_saturation[k][j].clamp(0.0, 1.0);
+                    let cone = 1.0 - 0.55 * ((j as f32) / ((NODES_PER_TUFT - 1) as f32));
+                    let max_spread = (ring_r * cone * (1.30 + 0.40 * (1.0 - s_wet))).max(0.12);
+                    let cx = self.pos_x[0][j];
+                    let cy = self.pos_y[0][j];
+                    let rx = self.pos_x[k][j] - cx;
+                    let ry = self.pos_y[k][j] - cy;
+                    let d = (rx * rx + ry * ry).sqrt();
+                    if d > max_spread {
+                        let scale = max_spread / d;
+                        self.pos_x[k][j] = cx + rx * scale;
+                        self.pos_y[k][j] = cy + ry * scale;
+                    }
+                    let ax = self.anchor_x[k][j] - cx;
+                    let ay = self.anchor_y[k][j] - cy;
+                    let ad = (ax * ax + ay * ay).sqrt();
+                    if ad > max_spread {
+                        let scale = max_spread / ad;
+                        self.anchor_x[k][j] = cx + ax * scale;
+                        self.anchor_y[k][j] = cy + ay * scale;
                     }
                 }
             }
@@ -436,11 +470,12 @@ impl MultiTuftBristleState {
 
                 match sim_mode {
                     SimMode::InteractiveExact => {
+                        let dry_rupt_s = if cohesion_boost < 0.90 { 0.42 } else { 0.28 };
                         if self.bridge_state[b] >= 0.5 {
-                            if d_kl > d_rupture || s_bar < 0.16 {
+                            if d_kl > d_rupture || s_bar < dry_rupt_s {
                                 self.bridge_state[b] = 0.0;
                             }
-                        } else if d_kl < d_form && s_bar > 0.38 {
+                        } else if d_kl < d_form && s_bar > (dry_rupt_s + 0.22) {
                             self.bridge_state[b] = 1.0;
                         }
                     }
@@ -514,10 +549,12 @@ pub fn rasterize_swept_ribbons(
             let y0 = prev.pos_y[k][j];
             let x1 = curr.pos_x[k][j];
             let y1 = curr.pos_y[k][j];
-            let taper = 1.0 - 0.72 * ((j as f32) / ((NODES_PER_TUFT - 1) as f32));
-            let w0 = (prev.base_radius_mm[k] * taper * (1.0 + 0.14 * prev.normal_force[k][j].min(4.0)))
+            let taper = 1.0 - 0.68 * ((j as f32) / ((NODES_PER_TUFT - 1) as f32));
+            let ws0 = prev.active_width_scale.clamp(0.10, 2.5);
+            let ws1 = curr.active_width_scale.clamp(0.10, 2.5);
+            let w0 = (prev.base_radius_mm[k] * ws0 * taper * (1.0 + 0.15 * prev.normal_force[k][j].min(4.0)))
                 .max(0.0175);
-            let w1 = (curr.base_radius_mm[k] * taper * (1.0 + 0.14 * curr.normal_force[k][j].min(4.0)))
+            let w1 = (curr.base_radius_mm[k] * ws1 * taper * (1.0 + 0.15 * curr.normal_force[k][j].min(4.0)))
                 .max(0.0175);
             emit_analytic_capsule(
                 x0,
@@ -536,12 +573,12 @@ pub fn rasterize_swept_ribbons(
         }
     }
 
-    // 2. 液桥完整（bridge_state >= 0.35）的相邻束之间在笔锋两节（j=4,5）填充液膜连接网带，
-    // 消除饱墨收笔与短点处平齐梳齿；断裂处留白保持连续飞白。
-    for j in (NODES_PER_TUFT - 2)..NODES_PER_TUFT {
+    // 2. 液桥完整（bridge_state >= 0.45）的相邻束之间在全触纸段（j=2..6）填充连续液膜，
+    // 彻底消除湿润笔腹内部的 9 束平行轨道条纹与收笔梳齿；干笔液桥断裂处自然留白成飞白。
+    for j in 2..NODES_PER_TUFT {
         for b in 0..NUM_BRIDGES {
             let bs = curr.bridge_state[b];
-            if bs < 0.35 {
+            if bs < 0.45 {
                 continue;
             }
             let (ka, kb) = (curr.bridge_pairs[b].0 as usize, curr.bridge_pairs[b].1 as usize);
@@ -560,8 +597,8 @@ pub fn rasterize_swept_ribbons(
             let span1 = ((curr.pos_x[ka][j] - curr.pos_x[kb][j]).powi(2)
                 + (curr.pos_y[ka][j] - curr.pos_y[kb][j]).powi(2))
             .sqrt();
-            let w0 = (0.52 * span0 * bs).max(0.02);
-            let w1 = (0.52 * span1 * bs).max(0.02);
+            let w0 = (0.68 * span0 * bs).max(0.02);
+            let w1 = (0.68 * span1 * bs).max(0.02);
             emit_analytic_capsule(
                 mx0,
                 my0,

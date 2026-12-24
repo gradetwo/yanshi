@@ -200,7 +200,20 @@ impl SpectralFluidTile {
         sum
     }
 
+    /// 快速判定引入 `pigment_id` 时是否会触发 4 槽溢出（用于在需要时按需懒加载 68 KB FixtureTile）。
+    #[inline]
+    pub fn needs_slot_eviction(&self, pigment_id: u16) -> bool {
+        for k in 0..MAX_TILE_SLOTS {
+            if !self.slots[k].is_active() || self.slots[k].pigment_id == pigment_id {
+                return false;
+            }
+        }
+        true
+    }
+
     /// 为新颜料分配或无损投影槽位（蓝图 §3.2 最小误差两级归并策略）。
+    /// 当传入 `Some(fixture)` 且 4 槽已满时，优先将悬浮质量最小的旧槽精确烘焙到 68 KB `SpectralFixtureTile`
+    /// 再分配纯净新槽，彻底避免修改已有槽光谱导致跨瓦片边界颜色突变（Tile Seam Color Jump）。
     pub fn ensure_pigment_slot(
         &mut self,
         incoming: TileSlotSpec,
@@ -221,28 +234,53 @@ impl SpectralFluidTile {
                 return k;
             }
         }
-        // 3. 第 5 种颜料溢出：先检查是否有悬浮质量几乎归零的槽可烘焙进 FixtureTile 腾空
+        // 3. 第 5 种颜料溢出：有 FixtureTile 时将悬浮质量最小的槽无损烘焙进干底并腾出纯净新槽
+        if let Some(fix) = fixture.as_deref_mut() {
+            let mut evict_k = 0usize;
+            let mut best_mob = f32::INFINITY;
+            let mut best_tot = f32::INFINITY;
+            for k in 0..MAX_TILE_SLOTS {
+                let mut mob_sum = 0.0f32;
+                let mut pin_sum = 0.0f32;
+                for i in 0..TILE_PIXELS {
+                    mob_sum += self.c_mobile[k][i];
+                    pin_sum += self.c_pinned[k][i];
+                }
+                let tot_sum = mob_sum + pin_sum;
+                if mob_sum < best_mob - 1e-6 || ((mob_sum - best_mob).abs() <= 1e-6 && tot_sum < best_tot) {
+                    best_mob = mob_sum;
+                    best_tot = tot_sum;
+                    evict_k = k;
+                }
+            }
+            let spec = self.slots[evict_k];
+            for i in 0..TILE_PIXELS {
+                let m = self.c_pinned[evict_k][i] + self.c_mobile[evict_k][i];
+                if m > 1e-7 {
+                    let mut k_l = [0.0f32; KM_BANDS];
+                    let mut s_l = [0.0f32; KM_BANDS];
+                    for b in 0..KM_BANDS {
+                        k_l[b] = m * spec.k_spec[b];
+                        s_l[b] = m * spec.s_spec[b];
+                    }
+                    fix.bake_pixel_layer(i, k_l, s_l, 1.0, (m * spec.glue_fraction).min(0.6));
+                }
+            }
+            self.c_mobile[evict_k].fill(0.0);
+            self.c_pinned[evict_k].fill(0.0);
+            self.slots[evict_k] = incoming;
+            self.slots[evict_k].active = 1;
+            return evict_k;
+        }
+        // 4. 无 FixtureTile 回退（仅直接单元测试）：空槽复用，否则最小传输距离 K-M 合并
         for k in 0..MAX_TILE_SLOTS {
             let mut mob_sum = 0.0f32;
+            let mut pin_sum = 0.0f32;
             for i in 0..TILE_PIXELS {
                 mob_sum += self.c_mobile[k][i];
+                pin_sum += self.c_pinned[k][i];
             }
-            if mob_sum < 1e-5 {
-                if let Some(fix) = fixture.as_deref_mut() {
-                    let spec = self.slots[k];
-                    for i in 0..TILE_PIXELS {
-                        let m = self.c_pinned[k][i] + self.c_mobile[k][i];
-                        if m > 1e-6 {
-                            let mut k_l = [0.0f32; KM_BANDS];
-                            let mut s_l = [0.0f32; KM_BANDS];
-                            for b in 0..KM_BANDS {
-                                k_l[b] = m * spec.k_spec[b];
-                                s_l[b] = m * spec.s_spec[b];
-                            }
-                            fix.bake_pixel_layer(i, k_l, s_l, 1.0, (m * spec.glue_fraction).min(0.6));
-                        }
-                    }
-                }
+            if mob_sum < 1e-5 && pin_sum < 1e-6 {
                 self.c_mobile[k].fill(0.0);
                 self.c_pinned[k].fill(0.0);
                 self.slots[k] = incoming;
@@ -250,7 +288,6 @@ impl SpectralFluidTile {
                 return k;
             }
         }
-        // 4. 全部 4 槽均活跃：寻找传输动力学距离最小的目标槽执行 K-M 线性光谱无损合并
         let mut best_k = 0usize;
         let mut best_dist = f32::INFINITY;
         for k in 0..MAX_TILE_SLOTS {
@@ -464,6 +501,19 @@ pub fn step_spectral_fluid_world(
     max_tx: i32,
     max_ty: i32,
 ) {
+    step_spectral_fluid_world_with_fixtures(tiles, substrates, None, uniforms, paper, max_tx, max_ty);
+}
+
+/// 带固着瓦片引用的 4 色确定性并行双相 PME 步进：跨瓦片第 5 色溢出时无损烘焙到 `fixtures`，杜绝瓦片边界色差接缝。
+pub fn step_spectral_fluid_world_with_fixtures(
+    tiles: &mut BTreeMap<TileCoord, Box<SpectralFluidTile>>,
+    substrates: &BTreeMap<TileCoord, Box<SubstrateTile>>,
+    mut fixtures: Option<&mut BTreeMap<TileCoord, Box<SpectralFixtureTile>>>,
+    uniforms: FluidStepUniforms,
+    paper: PaperPhysicalSpec,
+    max_tx: i32,
+    max_ty: i32,
+) {
     // 1. 预处理：确定性唤醒可能需要接收跨界通量的相邻空瓦片
     let mut to_wake: Vec<TileCoord> = Vec::new();
     for (&coord, tile) in tiles.iter() {
@@ -591,7 +641,10 @@ pub fn step_spectral_fluid_world(
                 };
                 if let Some(nt) = tiles.get_mut(&n) {
                     apply_border_spill(
+                        n,
                         nt,
+                        fixtures.as_deref_mut(),
+                        paper,
                         &res.spill_east_h,
                         &res.spill_east_theta,
                         &res.spill_east_c,
@@ -608,7 +661,10 @@ pub fn step_spectral_fluid_world(
                 };
                 if let Some(nt) = tiles.get_mut(&n) {
                     apply_border_spill(
+                        n,
                         nt,
+                        fixtures.as_deref_mut(),
+                        paper,
                         &res.spill_west_h,
                         &res.spill_west_theta,
                         &res.spill_west_c,
@@ -625,7 +681,10 @@ pub fn step_spectral_fluid_world(
                 };
                 if let Some(nt) = tiles.get_mut(&n) {
                     apply_border_spill(
+                        n,
                         nt,
+                        fixtures.as_deref_mut(),
+                        paper,
                         &res.spill_south_h,
                         &res.spill_south_theta,
                         &res.spill_south_c,
@@ -642,7 +701,10 @@ pub fn step_spectral_fluid_world(
                 };
                 if let Some(nt) = tiles.get_mut(&n) {
                     apply_border_spill(
+                        n,
                         nt,
+                        fixtures.as_deref_mut(),
+                        paper,
                         &res.spill_north_h,
                         &res.spill_north_theta,
                         &res.spill_north_c,
@@ -663,8 +725,12 @@ enum BorderSide {
     South,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_border_spill(
+    neighbor_coord: TileCoord,
     neighbor: &mut SpectralFluidTile,
+    mut fixtures: Option<&mut BTreeMap<TileCoord, Box<SpectralFixtureTile>>>,
+    paper: PaperPhysicalSpec,
     spill_h: &[f32; TILE_SIZE],
     spill_theta: &[f32; TILE_SIZE],
     spill_c: &[[f32; TILE_SIZE]; MAX_TILE_SLOTS],
@@ -692,7 +758,16 @@ fn apply_border_spill(
             tot += spill_c[k][j].abs();
         }
         if tot > 1e-12 {
-            slot_map[k] = neighbor.ensure_pigment_slot(src_slots[k], tot, None);
+            let fix_opt = if neighbor.needs_slot_eviction(src_slots[k].pigment_id) {
+                fixtures.as_deref_mut().map(|fm| {
+                    fm.entry(neighbor_coord)
+                        .or_insert_with(|| SpectralFixtureTile::new_from_paper(paper.base_spectrum))
+                        .as_mut()
+                })
+            } else {
+                None
+            };
+            slot_map[k] = neighbor.ensure_pigment_slot(src_slots[k], tot, fix_opt);
         }
     }
     for j in 0..TILE_SIZE {

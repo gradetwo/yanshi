@@ -308,7 +308,7 @@ impl TileSlotSpec {
             },
             "pine_soot" | "song_yan" | "songyan" => Self {
                 k_spec: [3.8, 3.9, 4.0, 4.1, 4.2, 4.4, 4.5, 4.6],
-                s_spec: [0.14, 0.14, 0.13, 0.13, 0.12, 0.12, 0.12, 0.12],
+                s_spec: [0.065, 0.065, 0.060, 0.060, 0.055, 0.055, 0.055, 0.055],
                 pore_pass_alpha: 0.34,
                 surf_mobility: 0.85,
                 diffusivity_mm2_s: 0.16,

@@ -204,11 +204,13 @@ impl GridReservoirState {
                 return 0.0;
             }
             if is_carbon_ink {
-                // 目标单笔透射率 T = 1 - op * (1 - luma_lin)
-                let t_target = (1.0 - op * (1.0 - luma_lin)).clamp(0.015, 0.97);
+                // 非线性五墨标定曲线：dan(darkness~0.39) 保持通透淡灰，nong/jiao(darkness>=0.85) 陡升至深沉乌黑(luma<25)
+                let darkness = (op * (1.0 - luma_lin)).clamp(0.0, 1.0);
+                let t_target = (1.0 - darkness).clamp(0.003, 0.98);
                 let tau = -libm::logf(t_target);
-                // 纸面等效沉积水膜厚度 ~0.078mm，R/R_paper ≈ exp(-2 * k_avg * conc * h_eff)
-                (tau / (2.0 * k_avg * 0.20)).clamp(0.03, 5.5)
+                let deep_excess = ((darkness - 0.50).max(0.0)) / 0.50;
+                let deep_boost = 1.0 + 7.5 * libm::powf(deep_excess, 2.1);
+                (tau * deep_boost / (2.0 * k_avg * 0.18)).clamp(0.03, 20.0)
             } else {
                 // 彩色颜料按不透明度非线性反算（避免藤黄/石青高明度色被误稀释）
                 let t_target = (1.0 - 0.88 * op).clamp(0.05, 0.96);

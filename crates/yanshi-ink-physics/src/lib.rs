@@ -856,6 +856,8 @@ impl InkPhysicsWorld {
         };
 
         let mut poses = Vec::with_capacity(resampled.len());
+        let mut target_widths_mm = Vec::with_capacity(resampled.len());
+        let mut any_explicit_width = false;
         let mut prev_t_ms = resampled[0].time_ms.unwrap_or(0.0);
         let mut accum_arc_mm = 0.0f32;
         let mut min_x = self.canvas_w as i32;
@@ -903,7 +905,7 @@ impl InkPhysicsWorld {
                 let t_in = (s_frac / 0.12).clamp(0.0, 1.0);
                 match req.entry_style {
                     EntryStyle::LuFeng => {
-                        p *= 0.45 + 0.55 * t_in;
+                        p *= 0.25 + 0.75 * t_in;
                     }
                     EntryStyle::CangFeng | EntryStyle::CanTou => {
                         p = (p * (0.88 + 0.12 * t_in)).min(1.0);
@@ -915,7 +917,7 @@ impl InkPhysicsWorld {
                 let t_out = ((1.0 - s_frac) / 0.15).clamp(0.0, 1.0);
                 match req.exit_style {
                     ExitStyle::ChuFeng | ExitStyle::XuanZhen | ExitStyle::MistFade => {
-                        p *= 0.25 + 0.75 * t_out;
+                        p *= 0.16 + 0.84 * t_out;
                     }
                     ExitStyle::HuiFeng | ExitStyle::ChuiLu => {
                         // 回锋/垂露：轻提收圆但不突然断墨，避免平齐梳齿
@@ -967,6 +969,17 @@ impl InkPhysicsWorld {
 
             // 连续下压深度反演：保证 p >= 0.06 时笔尖始终稳定触纸不悬空断墨，p = 1.0 充分铺毫
             let root_z_mm = (len_mm * (0.86 - 0.68 * p)).max(0.25);
+            let w_mm = if let Some(w_px) = pt.width {
+                if w_px > 0.1 {
+                    any_explicit_width = true;
+                    canvas.px_to_mm(w_px)
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            target_widths_mm.push(w_mm);
             poses.push(spectral_engine::BrushHandlePoseMm {
                 root_x_mm: canvas.px_to_mm(pt.x),
                 root_y_mm: canvas.px_to_mm(pt.y),
@@ -996,22 +1009,11 @@ impl InkPhysicsWorld {
         let splay_atten = (1.0 - 0.65 * req.splay_boost.clamp(0.0, 1.5)).clamp(0.25, 1.0);
         bristle.wet_cohesion_boost = (paper_cohesion * splay_atten).clamp(0.25, 2.6);
 
-        // 若启用了 preserve_stroke_width 且显式给出了逐点 width，微调笔毫束半径以精确贴合目标线宽
-        if req.preserve_stroke_width {
-            let mut w_sum = 0.0f32;
-            let mut w_cnt = 0usize;
-            for pt in req.points {
-                if let Some(w) = pt.width {
-                    if w > 0.1 {
-                        w_sum += w;
-                        w_cnt += 1;
-                    }
-                }
-            }
-            if w_cnt > 0 && req.size_px > 0.5 {
-                let mean_ratio = ((w_sum / (w_cnt as f32)) / req.size_px).clamp(0.45, 1.35);
-                for k in 0..spectral_engine::xpbd_bristle::NUM_TUFTS {
-                    bristle.base_radius_mm[k] = (bristle.base_radius_mm[k] * mean_ratio).max(0.08);
+        // 枯笔/散锋飞白：预先撕裂外环液桥，使干笔从起笔就自然分束呈现纤维飞白而非均匀灰带
+        if req.fallback_water < 0.35 || req.splay_boost > 0.35 {
+            for b in 0..spectral_engine::xpbd_bristle::NUM_BRIDGES {
+                if b >= 8 || (b % 2 == 1) {
+                    bristle.bridge_state[b] = 0.0;
                 }
             }
         }
@@ -1089,10 +1091,16 @@ impl InkPhysicsWorld {
             };
 
             let res_ref = persistent_res.as_mut().unwrap_or(&mut temp_res);
-            sw.apply_xpbd_stroke(
+            let widths_opt = if any_explicit_width && req.preserve_stroke_width {
+                Some(target_widths_mm.as_slice())
+            } else {
+                None
+            };
+            sw.apply_xpbd_stroke_with_widths(
                 &mut bristle,
                 res_ref,
                 &poses,
+                widths_opt,
                 req.evolve_steps.min(40),
                 0.015,
                 true,

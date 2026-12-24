@@ -20,8 +20,8 @@ pub use km8::{
     EMPTY_PIGMENT_ID, KM_BANDS, KM_WAVELENGTHS_NM, MERGED_PIGMENT_ID, TILE_PIXELS, TILE_SIZE,
 };
 pub use pme_fluid::{
-    morton_code_u32, step_spectral_fluid_world, tile_color_id, FluidStepUniforms,
-    SpectralFluidTile, TileSimdScratch, MAX_TILE_SLOTS,
+    morton_code_u32, step_spectral_fluid_world, step_spectral_fluid_world_with_fixtures,
+    tile_color_id, FluidStepUniforms, SpectralFluidTile, TileSimdScratch, MAX_TILE_SLOTS,
 };
 pub use smooth_oracle::{
     barenblatt_seepage_radius_mm, eval_surrogate_pixel_with_jacobian, SurrogatePixelGrad,
@@ -157,6 +157,27 @@ impl SpectralInkWorld {
             .as_mut()
     }
 
+    /// 在指定瓦片中为颜料分配槽位：4 槽满时按需懒加载 68 KB `SpectralFixtureTile` 无损烘焙旧槽，
+    /// 彻底杜绝跨瓦片边界第 5 色溢出引发的色差突变。
+    #[inline]
+    pub fn ensure_pigment_slot_in_tile(
+        &mut self,
+        coord: TileCoord,
+        spec: TileSlotSpec,
+        mass_hint: f32,
+    ) -> usize {
+        let needs_evict = self.ensure_fluid_tile(coord).needs_slot_eviction(spec.pigment_id);
+        if needs_evict {
+            let _ = self.ensure_fixture_tile(coord);
+            let tile = self.fluids.get_mut(&coord).unwrap().as_mut();
+            let fix = self.fixtures.get_mut(&coord).unwrap().as_mut();
+            tile.ensure_pigment_slot(spec, mass_hint, Some(fix))
+        } else {
+            let tile = self.fluids.get_mut(&coord).unwrap().as_mut();
+            tile.ensure_pigment_slot(spec, mass_hint, None)
+        }
+    }
+
     /// 在物理坐标 `(cx_mm, cy_mm)` 滴入水墨/多颜料圆滴（可用于泼墨、撞水、色谱分离及基准验证）。
     pub fn deposit_droplet_mm(
         &mut self,
@@ -189,14 +210,18 @@ impl SpectralInkWorld {
                 let ly = py.rem_euclid(TILE_SIZE as i32) as usize;
                 let ti = ly * TILE_SIZE + lx;
 
-                let tile = self.ensure_fluid_tile(coord);
-                tile.sleeping = false;
-                tile.h_surf[ti] += h_surf_mm * w_prof;
-                tile.active_mask[ti] = 1;
+                {
+                    let tile = self.ensure_fluid_tile(coord);
+                    tile.sleeping = false;
+                    tile.h_surf[ti] += h_surf_mm * w_prof;
+                    tile.active_mask[ti] = 1;
+                }
                 for &(spec, mass) in pigments {
                     if mass > 0.0 {
-                        let slot = tile.ensure_pigment_slot(spec, mass * w_prof, None);
-                        tile.c_mobile[slot][ti] += mass * w_prof;
+                        let slot = self.ensure_pigment_slot_in_tile(coord, spec, mass * w_prof);
+                        if let Some(tile) = self.fluids.get_mut(&coord) {
+                            tile.c_mobile[slot][ti] += mass * w_prof;
+                        }
                     }
                 }
             }
@@ -214,9 +239,33 @@ impl SpectralInkWorld {
         fluid_dt_s: f32,
         evaporation_enabled: bool,
     ) {
+        self.apply_xpbd_stroke_with_widths(
+            bristle,
+            reservoir,
+            poses,
+            None,
+            evolve_steps,
+            fluid_dt_s,
+            evaporation_enabled,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_xpbd_stroke_with_widths(
+        &mut self,
+        bristle: &mut MultiTuftBristleState,
+        reservoir: &mut GridReservoirState,
+        poses: &[BrushHandlePoseMm],
+        target_widths_mm: Option<&[f32]>,
+        evolve_steps: usize,
+        fluid_dt_s: f32,
+        evaporation_enabled: bool,
+    ) {
         if poses.is_empty() {
             return;
         }
+        let natural_diam_mm = (2.0 * (bristle.base_radius_mm[0] * 1.22 + bristle.base_radius_mm[1] * 0.52))
+            .max(0.2);
         let dx = self.canvas.dx_mm();
         let px_area_mm2 = dx * dx;
         let inv_px_area = 1.0 / px_area_mm2.max(1e-9);
@@ -225,14 +274,23 @@ impl SpectralInkWorld {
         // 单步最大允许物理位移：保证即使直接传入 2 点稀疏长线段也不会发生超音速跳变
         let max_step_mm = (bristle.base_radius_mm[0] * 0.75).clamp(0.30, 1.40);
 
-        bristle.reset_to_pose(poses[0]);
+        // 压感驱动笔宽缩放曲线：pressure 0.25..0.35 收出尖瓣/尖梢，0.92 饱满铺腹（无显式 width 时生效）
+        let pressure_to_width_scale = |p: f32| -> f32 {
+            (0.12 + 1.02 * libm::powf(p.clamp(0.05, 1.0), 1.35)).clamp(0.12, 1.18)
+        };
 
         // 1. 起笔落锋驻停：让笔尖在 poses[0] 真实触纸建立法向接触力（修复单点漏画与三色调墨起笔笔尖色丢失）
         let deposit_step = |world: &mut Self,
                                 bristle: &mut MultiTuftBristleState,
                                 reservoir: &mut GridReservoirState,
                                 target_pose: BrushHandlePoseMm,
+                                target_w_mm: f32,
                                 samples: &mut Vec<RibbonPixelSample>| {
+            if target_w_mm > 0.0 {
+                bristle.active_width_scale = (target_w_mm / natural_diam_mm).clamp(0.10, 2.5);
+            } else {
+                bristle.active_width_scale = pressure_to_width_scale(target_pose.pressure);
+            }
             let prev = bristle.clone();
             let sat = reservoir.saturation_grid();
             bristle.step_xpbd(target_pose, &sat, world.sim_mode);
@@ -273,23 +331,38 @@ impl SpectralInkWorld {
                 let j = s.node_idx as usize;
                 let slip_v = slip_v_grid[k][j];
                 let fn_mn = bristle.normal_force[k][j];
+
+                // 枯笔飞白宣纸纤维咬纸断口：低含水或高速掠纸时，笔毫仅擦过纤维高脊，凹谷直接留纯白宣纸
+                let node_sat = sat[k][j];
+                if node_sat < 0.42 || (bristle.wet_cohesion_boost < 0.90 && node_sat < 0.52) {
+                    let sub_tile = world.ensure_substrate_tile(coord);
+                    let paper_h_micro = sub_tile.height(ti);
+                    let dry_fac = ((0.46 - node_sat) / 0.34).clamp(0.0, 1.0);
+                    let speed_fac = ((slip_v - 35.0) / 220.0).clamp(0.0, 0.10);
+                    let tuft_bias = if k == 0 { -0.04 } else { (k as f32 * 0.09) % 0.08 };
+                    // 匹配 fiber_tensor 宣纸高度分布（谷底 0.20..0.44，纤维脊 0.45..0.72）
+                    let skip_thresh = (0.28 + 0.14 * dry_fac + speed_fac + tuft_bias).clamp(0.26, 0.49);
+                    if paper_h_micro < skip_thresh {
+                        continue;
+                    }
+                }
                 let contact_area = px_area_mm2 * s.coverage;
 
-                let tile = world.ensure_fluid_tile(coord);
-                tile.sleeping = false;
                 if cached_coord != Some(coord) {
                     cached_slot_map = [usize::MAX; MAX_BRUSH_PIGMENTS];
                     for bp in 0..MAX_BRUSH_PIGMENTS {
                         if reservoir.brush_pigments[bp].is_active() {
-                            cached_slot_map[bp] = tile.ensure_pigment_slot(
+                            cached_slot_map[bp] = world.ensure_pigment_slot_in_tile(
+                                coord,
                                 reservoir.brush_pigments[bp],
                                 0.05,
-                                None,
                             );
                         }
                     }
                     cached_coord = Some(coord);
                 }
+                let tile = world.ensure_fluid_tile(coord);
+                tile.sleeping = false;
                 let tile_slot_map = cached_slot_map;
                 let mut paper_mob_for_brush = [0.0f32; MAX_BRUSH_PIGMENTS];
                 for bp in 0..MAX_BRUSH_PIGMENTS {
@@ -325,12 +398,21 @@ impl SpectralInkWorld {
             }
         };
 
+        let w0_mm = target_widths_mm.and_then(|ws| ws.first().copied()).unwrap_or(0.0);
+        if w0_mm > 0.0 {
+            bristle.active_width_scale = (w0_mm / natural_diam_mm).clamp(0.10, 2.5);
+        } else {
+            bristle.active_width_scale = pressure_to_width_scale(poses[0].pressure);
+        }
+        bristle.reset_to_pose(poses[0]);
         let mut settle_pose = poses[0];
         settle_pose.dt_s = settle_pose.dt_s.clamp(0.004, 0.02);
-        deposit_step(self, bristle, reservoir, settle_pose, &mut samples);
+        deposit_step(self, bristle, reservoir, settle_pose, w0_mm, &mut samples);
 
         let mut prev_pose = poses[0];
-        for &pose in poses.iter().skip(1) {
+        let mut prev_w = w0_mm;
+        for (pi, &pose) in poses.iter().enumerate().skip(1) {
+            let cur_w = target_widths_mm.and_then(|ws| ws.get(pi).copied()).unwrap_or(0.0);
             let ddx = pose.root_x_mm - prev_pose.root_x_mm;
             let ddy = pose.root_y_mm - prev_pose.root_y_mm;
             let dist = (ddx * ddx + ddy * ddy).sqrt();
@@ -338,6 +420,11 @@ impl SpectralInkWorld {
             let sub_dt = (pose.dt_s.max(1e-3)) / (sub_steps as f32);
             for si in 1..=sub_steps {
                 let t = (si as f32) / (sub_steps as f32);
+                let interp_w = if prev_w > 0.0 && cur_w > 0.0 {
+                    prev_w + (cur_w - prev_w) * t
+                } else {
+                    cur_w
+                };
                 let interp = BrushHandlePoseMm {
                     root_x_mm: prev_pose.root_x_mm + ddx * t,
                     root_y_mm: prev_pose.root_y_mm + ddy * t,
@@ -348,9 +435,10 @@ impl SpectralInkWorld {
                     pressure: prev_pose.pressure + (pose.pressure - prev_pose.pressure) * t,
                     dt_s: sub_dt,
                 };
-                deposit_step(self, bristle, reservoir, interp, &mut samples);
+                deposit_step(self, bristle, reservoir, interp, interp_w, &mut samples);
             }
             prev_pose = pose;
+            prev_w = cur_w;
         }
 
         if evolve_steps > 0 {
@@ -405,9 +493,10 @@ impl SpectralInkWorld {
                 }
             }
 
-            step_spectral_fluid_world(
+            step_spectral_fluid_world_with_fixtures(
                 &mut self.fluids,
                 &self.substrates,
+                Some(&mut self.fixtures),
                 uniforms,
                 self.paper_spec,
                 max_tx,
