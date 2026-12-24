@@ -9,6 +9,8 @@ use crate::{block_on, supports_sync_init, DeviceClass};
 
 const SHADER_MOTION_BLUR: &str = include_str!("shaders/motion_blur.wgsl");
 const SHADER_RADIAL_BLUR: &str = include_str!("shaders/radial_blur.wgsl");
+const SHADER_EDGE_DETECT: &str = include_str!("shaders/edge_detect.wgsl");
+const SHADER_GEO_WARP: &str = include_str!("shaders/geo_warp.wgsl");
 
 /// 空间多采样模糊 GPU 加速最小像素阈值（按适配器等级区分）。
 #[must_use]
@@ -26,6 +28,8 @@ pub struct SpatialBlurGpu {
     queue: wgpu::Queue,
     motion_pipeline: wgpu::ComputePipeline,
     radial_pipeline: wgpu::ComputePipeline,
+    edge_pipeline: wgpu::ComputePipeline,
+    geo_warp_pipeline: wgpu::ComputePipeline,
     buffer_pool: std::sync::Mutex<Vec<(u64, u32, wgpu::Buffer)>>,
     readback_pool: std::sync::Mutex<Option<(u64, wgpu::Buffer)>>,
     adapter_note: String,
@@ -106,12 +110,16 @@ impl SpatialBlurGpu {
 
         let motion_pipeline = make_pipeline("motion-blur-pipeline", SHADER_MOTION_BLUR);
         let radial_pipeline = make_pipeline("radial-blur-pipeline", SHADER_RADIAL_BLUR);
+        let edge_pipeline = make_pipeline("edge-detect-pipeline", SHADER_EDGE_DETECT);
+        let geo_warp_pipeline = make_pipeline("geo-warp-pipeline", SHADER_GEO_WARP);
 
         Ok(Self {
             device,
             queue,
             motion_pipeline,
             radial_pipeline,
+            edge_pipeline,
+            geo_warp_pipeline,
             buffer_pool: std::sync::Mutex::new(Vec::new()),
             readback_pool: std::sync::Mutex::new(None),
             adapter_note,
@@ -241,7 +249,7 @@ impl SpatialBlurGpu {
     fn dispatch_2d(
         &self,
         pipeline: &wgpu::ComputePipeline,
-        uniform_bytes: &[u8; 32],
+        uniform_bytes: &[u8],
         pixels: &mut [f32],
         width: u32,
         height: u32,
@@ -373,6 +381,67 @@ impl SpatialBlurGpu {
         u[28..32].copy_from_slice(&inv_n.to_le_bytes());
         self.dispatch_2d(&self.radial_pipeline, &u, pixels, width, height)
     }
+
+    /// 原地对预乘 RGBA `f32` 图像执行 3×3 Sobel 边缘检测。
+    pub fn apply_edge_detect(
+        &self,
+        pixels: &mut [f32],
+        width: u32,
+        height: u32,
+        strength: f32,
+    ) -> Result<(), String> {
+        if width < 2 || height < 2 || strength <= 0.0 {
+            return Ok(());
+        }
+        let mut u = [0u8; 16];
+        u[0..4].copy_from_slice(&width.to_le_bytes());
+        u[4..8].copy_from_slice(&height.to_le_bytes());
+        u[8..12].copy_from_slice(&strength.to_le_bytes());
+        self.dispatch_2d(&self.edge_pipeline, &u, pixels, width, height)
+    }
+
+    /// 原地对预乘 RGBA `f32` 图像执行统一几何逆映射（镜头畸变/色差/暗角 + 透视单应性 + 16-tap Catmull-Rom）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_geo_warp(
+        &self,
+        pixels: &mut [f32],
+        width: u32,
+        height: u32,
+        hom: Option<[f32; 8]>,
+        k1: f32,
+        k2: f32,
+        tca_r: f32,
+        tca_b: f32,
+        v1: f32,
+        v2: f32,
+        scale: f32,
+        wf: f32,
+        hf: f32,
+        fox: f32,
+        foy: f32,
+    ) -> Result<(), String> {
+        let mut u = [0u8; 96];
+        u[0..4].copy_from_slice(&width.to_le_bytes());
+        u[4..8].copy_from_slice(&height.to_le_bytes());
+        let (has_hom, h) = match hom {
+            Some(arr) => (1u32, arr),
+            None => (0u32, [0.0f32; 8]),
+        };
+        u[8..12].copy_from_slice(&has_hom.to_le_bytes());
+        let inv_scale = 1.0 / scale;
+        let floats: [f32; 20] = [
+            h[0], h[1], h[2], h[3],
+            h[4], h[5], h[6], h[7],
+            k1, k2, tca_r, tca_b,
+            v1, v2, scale, inv_scale,
+            wf, hf, fox, foy,
+        ];
+        for (i, v) in floats.iter().enumerate() {
+            let off = 16 + i * 4;
+            u[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        self.dispatch_2d(&self.geo_warp_pipeline, &u, pixels, width, height)
+    }
 }
 
 #[cfg(test)]
@@ -404,9 +473,35 @@ mod tests {
             .expect("GPU motion_blur failed");
         assert!(m_px.iter().all(|v| v.is_finite()));
 
-        let mut r_px = px;
+        let mut r_px = px.clone();
         gpu.apply_radial_blur(&mut r_px, w, h, 16.0, 12.0, 10, 0.04, 0.1)
             .expect("GPU radial_blur failed");
         assert!(r_px.iter().all(|v| v.is_finite()));
+
+        let mut e_px = px.clone();
+        gpu.apply_edge_detect(&mut e_px, w, h, 1.5)
+            .expect("GPU edge_detect failed");
+        assert!(e_px.iter().all(|v| v.is_finite()));
+
+        let mut g_px = px;
+        gpu.apply_geo_warp(
+            &mut g_px,
+            w,
+            h,
+            None,
+            -0.12,
+            0.03,
+            1.005,
+            0.995,
+            0.1,
+            0.05,
+            1.0,
+            w as f32,
+            h as f32,
+            0.0,
+            0.0,
+        )
+        .expect("GPU geo_warp failed");
+        assert!(g_px.iter().all(|v| v.is_finite()));
     }
 }

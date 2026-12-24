@@ -429,7 +429,7 @@ use filter_color::{
 };
 
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
-fn spatial_blur_gpu_cache() -> &'static std::sync::OnceLock<Option<yanshi_gpu::spatial_blur::SpatialBlurGpu>>
+pub(crate) fn spatial_blur_gpu_cache() -> &'static std::sync::OnceLock<Option<yanshi_gpu::spatial_blur::SpatialBlurGpu>>
 {
     static CACHE: std::sync::OnceLock<Option<yanshi_gpu::spatial_blur::SpatialBlurGpu>> =
         std::sync::OnceLock::new();
@@ -865,11 +865,38 @@ pub fn high_pass(buffer: &mut Buffer, radius: u32) {
     HIGH_PASS_SCRATCH.with(|cell| *cell.borrow_mut() = blurred.into_pixels());
 }
 
-/// 边缘检测（FG-07）：3×3 Sobel 亮度梯度幅值。
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+fn try_edge_detect_gpu(buffer: &mut Buffer, strength: f32) -> bool {
+    let pixel_count = (buffer.width() as usize).saturating_mul(buffer.height() as usize);
+    let gpu = spatial_blur_gpu_cache()
+        .get_or_init(|| yanshi_gpu::spatial_blur::SpatialBlurGpu::new().ok())
+        .as_ref();
+    let Some(gpu) = gpu else {
+        return false;
+    };
+    let min_px = if yanshi_gpu::spectral::allow_software_from_env() {
+        1
+    } else {
+        yanshi_gpu::spatial_blur::spatial_blur_min_pixels(gpu.device_class())
+    };
+    if pixel_count < min_px {
+        return false;
+    }
+    let (w, h) = (buffer.width(), buffer.height());
+    gpu.apply_edge_detect(buffer.pixels_mut(), w, h, strength)
+        .is_ok()
+}
+
+/// 边缘检测（FG-07）：3×3 Sobel 亮度梯度幅值；
+/// 启用 `gpu` feature 且存在硬件 GPU 且像素量达标时自动走 WebGPU Compute Shader，否则无缝回退 CPU SIMD 多线程管线。
 pub fn edge_detect(buffer: &mut Buffer, strength: f32) {
     let strength = strength.clamp(0.0, 8.0);
     let (w, h) = (buffer.width() as usize, buffer.height() as usize);
     if w < 2 || h < 2 || strength <= 0.0 {
+        return;
+    }
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+    if try_edge_detect_gpu(buffer, strength) {
         return;
     }
     thread_local! {
@@ -1764,6 +1791,35 @@ mod spatial_blur_gpu_tests {
         assert!(
             max_err < 1e-5,
             "radial_blur GPU vs CPU SIMD mismatch: max_err={max_err}"
+        );
+    }
+
+    #[test]
+    fn edge_detect_gpu_matches_cpu_simd_path() {
+        let gpu = match yanshi_gpu::spatial_blur::SpatialBlurGpu::new_with_options(true) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("无 GPU/软件 Vulkan 适配器，跳过 edge_detect GPU 一致性测试: {e}");
+                return;
+            }
+        };
+        let (w, h) = (64u32, 48u32);
+        let mut buf_cpu = make_pattern_buffer(w, h);
+        let mut buf_gpu = buf_cpu.clone();
+
+        edge_detect(&mut buf_cpu, 2.2);
+        gpu.apply_edge_detect(buf_gpu.pixels_mut(), w, h, 2.2)
+            .expect("GPU edge_detect failed");
+
+        let max_err = buf_cpu
+            .pixels()
+            .iter()
+            .zip(buf_gpu.pixels().iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_err < 1e-5,
+            "edge_detect GPU vs CPU SIMD mismatch: max_err={max_err}"
         );
     }
 }

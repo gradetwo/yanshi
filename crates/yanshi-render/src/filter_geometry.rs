@@ -335,6 +335,43 @@ pub(super) fn merged_geo_warp(
     let (fox, foy) = (bbox.x as f32, bbox.y as f32);
     let (wu, hu) = (w as usize, h as usize);
     let hom_arr = hom.map(|h| [h.a, h.b, h.c, h.d, h.e, h.f, h.g, h.h]);
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+    {
+        let pixel_count = wu.saturating_mul(hu);
+        let gpu = super::spatial_blur_gpu_cache()
+            .get_or_init(|| yanshi_gpu::spatial_blur::SpatialBlurGpu::new().ok())
+            .as_ref();
+        if let Some(gpu) = gpu {
+            let min_px = if yanshi_gpu::spectral::allow_software_from_env() {
+                1
+            } else {
+                yanshi_gpu::spatial_blur::spatial_blur_min_pixels(gpu.device_class())
+            };
+            if pixel_count >= min_px
+                && gpu
+                    .apply_geo_warp(
+                        buffer.pixels_mut(),
+                        w,
+                        h,
+                        hom_arr,
+                        lens.k1,
+                        lens.k2,
+                        lens.tca_r,
+                        lens.tca_b,
+                        v1,
+                        v2,
+                        scale,
+                        frame.0,
+                        frame.1,
+                        fox,
+                        foy,
+                    )
+                    .is_ok()
+            {
+                return;
+            }
+        }
+    }
     parallel_row_bands(buffer.pixels_mut(), wu, hu, |y0, band| {
         crate::simd::merged_geo_warp_band(
             band, src_pixels, wu, hu, y0, hom_arr, lens.k1, lens.k2, lens.tca_r, lens.tca_b, v1,
@@ -433,4 +470,112 @@ pub(super) fn geo_displacement_bound(
         (ca * ca + cb * cb).sqrt()
     };
     (bound + cell + 1.0).ceil() as u32
+}
+
+#[cfg(all(test, feature = "gpu", not(target_arch = "wasm32")))]
+mod geo_warp_gpu_tests {
+    use super::*;
+
+    fn make_pattern(w: u32, h: u32) -> Buffer {
+        let mut buf = Buffer::new(0, 0, w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let a = if (x + y) % 9 == 0 { 0.75 } else { 1.0 };
+                buf.pixels_mut()[idx] = ((x * 11 + y * 3) % 256) as f32 / 255.0 * a;
+                buf.pixels_mut()[idx + 1] = ((x * 5 + y * 17) % 256) as f32 / 255.0 * a;
+                buf.pixels_mut()[idx + 2] = ((x * 19 + y * 7) % 256) as f32 / 255.0 * a;
+                buf.pixels_mut()[idx + 3] = a;
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn lens_correction_and_perspective_warp_gpu_match_cpu_simd() {
+        let gpu = match yanshi_gpu::spatial_blur::SpatialBlurGpu::new_with_options(true) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("无 GPU/软件 Vulkan 适配器，跳过 geo_warp GPU 一致性测试: {e}");
+                return;
+            }
+        };
+        let (w, h) = (64u32, 48u32);
+        let canvas = (w as f64, h as f64);
+
+        // 1. 镜头校正（畸变 + 色差 + 暗角）
+        let mut lens_cpu = make_pattern(w, h);
+        let mut lens_gpu = lens_cpu.clone();
+        lens_correction(&mut lens_cpu, -0.15, 0.04, 1.01, 0.99, 0.25, false, canvas);
+        let v1 = 2.0 * 0.25f32;
+        let v2 = 0.5 * 0.25f32;
+        gpu.apply_geo_warp(
+            lens_gpu.pixels_mut(),
+            w,
+            h,
+            None,
+            -0.15,
+            0.04,
+            1.01,
+            0.99,
+            v1,
+            v2,
+            1.0,
+            w as f32,
+            h as f32,
+            0.0,
+            0.0,
+        )
+        .expect("GPU lens_correction failed");
+        let err_lens = lens_cpu
+            .pixels()
+            .iter()
+            .zip(lens_gpu.pixels().iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            err_lens < 1e-4,
+            "lens_correction GPU vs CPU SIMD mismatch: max_err={err_lens}"
+        );
+
+        // 2. 透视变形（单应性 + 畸变）
+        let quad = [
+            [4.0, 2.0],
+            [w as f32 - 6.0, 5.0],
+            [w as f32 - 3.0, h as f32 - 4.0],
+            [2.0, h as f32 - 6.0],
+        ];
+        let mut persp_cpu = make_pattern(w, h);
+        let mut persp_gpu = persp_cpu.clone();
+        assert!(perspective_warp(&mut persp_cpu, quad, 0.08, -0.02, false, canvas));
+        let hom = unit_square_to_quad(quad).expect("valid quad");
+        gpu.apply_geo_warp(
+            persp_gpu.pixels_mut(),
+            w,
+            h,
+            Some([hom.a, hom.b, hom.c, hom.d, hom.e, hom.f, hom.g, hom.h]),
+            0.08,
+            -0.02,
+            1.0,
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+            w as f32,
+            h as f32,
+            0.0,
+            0.0,
+        )
+        .expect("GPU perspective_warp failed");
+        let err_persp = persp_cpu
+            .pixels()
+            .iter()
+            .zip(persp_gpu.pixels().iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            err_persp < 1e-4,
+            "perspective_warp GPU vs CPU SIMD mismatch: max_err={err_persp}"
+        );
+    }
 }
