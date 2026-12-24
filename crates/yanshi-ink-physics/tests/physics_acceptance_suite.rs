@@ -1452,3 +1452,169 @@ fn acceptance_15_wet_overlay_no_white_vein_or_fingerprint() {
         );
     }
 }
+
+
+/// 验收项 16：WebGPU / wgpu 四条 Compute Shader 管线与自动 CPU 回退全面验证：
+/// 1. 自动 CPU 回退：`Auto`（无硬件 GPU 时）与 `ForceCpu` 均零报错稳定执行于 CPU；
+/// 2. 开启 `--features gpu` 且存在 Vulkan/Lavapipe 或硬件 GPU 时，四条管线（基底纤维烘焙、
+///    4 色多步 PME 流体、8 波段 KM + Saunderson 渲染/透明增量导出、固着层烘焙）均与 CPU 高度一致。
+#[test]
+fn acceptance_16_gpu_compute_pipeline_parity_and_cpu_fallback() {
+    use yanshi_ink_physics::spectral_engine::{
+        ActiveComputeBackend, ComputeBackendPreference, SpectralInkWorld, TileSlotSpec,
+    };
+    use yanshi_ink_physics::tile_field::TileCoord;
+    use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
+
+    // 1. 验证 Auto 与 ForceCpu 自动回退（无硬件 GPU 时必须无缝走 CPU 且物理结果完整）
+    let mut w_auto = SpectralInkWorld::new(20261224, 256, 256, 120.0, XuanPaperKind::XuanRaw);
+    w_auto.set_backend_preference(ComputeBackendPreference::Auto);
+    w_auto.prebake_substrates_for_rect(0, 0, 256, 256);
+    assert_eq!(w_auto.substrates.len(), 16);
+    let ink = TileSlotSpec::from_pigment_name("pine_soot");
+    w_auto.deposit_droplet_mm(60.0, 60.0, 12.0, 0.20, &[(ink, 0.75)]);
+    w_auto.step_fluid(8, 0.02, false);
+    let rgba_auto = w_auto.render_rect_srgb_rgba8(0, 0, 256, 256);
+    assert_eq!(rgba_auto.len(), 256 * 256 * 4);
+    let st_auto = w_auto.compute_status();
+    if !st_auto.is_hardware_accelerated {
+        assert_eq!(
+            st_auto.last_backend,
+            ActiveComputeBackend::Cpu,
+            "无硬件 GPU 且未显式开启软件 GPU 时，Auto 必须自动回退 CPU，实际：{st_auto:?}"
+        );
+    }
+
+    // 2. 构建纯 CPU 基准世界（覆盖生宣基底烘焙、多步 PME 演进、KM8 sRGB/透明增量导出与固着层烘焙）
+    let mut w_cpu = SpectralInkWorld::new(20261224, 256, 256, 120.0, XuanPaperKind::XuanRaw);
+    w_cpu.set_backend_preference(ComputeBackendPreference::ForceCpu);
+    w_cpu.prebake_substrates_for_rect(0, 0, 256, 256);
+    assert_eq!(w_cpu.compute_status().last_backend, ActiveComputeBackend::Cpu);
+
+    let mut w_gpu = SpectralInkWorld::new(20261224, 256, 256, 120.0, XuanPaperKind::XuanRaw);
+    w_gpu.set_backend_preference(ComputeBackendPreference::ForceGpu {
+        allow_software: true,
+    });
+    w_gpu.prebake_substrates_for_rect(0, 0, 256, 256);
+
+    let gpu_status = w_gpu.compute_status();
+    if !gpu_status.gpu_available {
+        eprintln!(
+            "当前环境未启用 gpu feature 或无任何 GPU/软件 Vulkan 适配器（{}），自动回退 CPU 验证已通过",
+            gpu_status.adapter_note
+        );
+        assert_eq!(gpu_status.last_backend, ActiveComputeBackend::Cpu);
+        return;
+    }
+
+    assert_ne!(
+        gpu_status.last_backend,
+        ActiveComputeBackend::Cpu,
+        "ForceGpu 模式下基底烘焙应命中 GPU 管线"
+    );
+
+    // 2a. 基底纤维张量烘焙逐像素一致性（生宣纤维网）
+    let mut max_sub_diff = 0i32;
+    for ty in 0..4 {
+        for tx in 0..4 {
+            let c = TileCoord { tx, ty };
+            let a = &w_cpu.substrates[&c];
+            let b = &w_gpu.substrates[&c];
+            for i in 0..4096 {
+                max_sub_diff = max_sub_diff
+                    .max((a.d_xx_u8[i] as i32 - b.d_xx_u8[i] as i32).abs())
+                    .max((a.d_yy_u8[i] as i32 - b.d_yy_u8[i] as i32).abs())
+                    .max((a.d_xy_i8[i] as i32 - b.d_xy_i8[i] as i32).abs())
+                    .max((a.height_u8[i] as i32 - b.height_u8[i] as i32).abs());
+            }
+        }
+    }
+    assert!(
+        max_sub_diff <= 2,
+        "GPU 与 CPU 生宣基底烘焙最大量化差应 <= 2 LSB，实际 {max_sub_diff}"
+    );
+
+    // 2b. 4 色多步 PME 流体演进质量守恒与状态一致性
+    let pre_cpu = w_cpu.snapshot_rect_linear_srgb(0, 0, 256, 256);
+    let pre_gpu = w_gpu.snapshot_rect_linear_srgb(0, 0, 256, 256);
+
+    w_cpu.deposit_droplet_mm(60.0, 60.0, 14.0, 0.22, &[(ink, 0.85)]);
+    w_gpu.deposit_droplet_mm(60.0, 60.0, 14.0, 0.22, &[(ink, 0.85)]);
+    let water0 = w_gpu.total_water_volume_mm3();
+    let mass0 = w_gpu.total_wet_pigment_mass();
+
+    w_cpu.step_fluid(10, 0.02, false);
+    w_gpu.step_fluid(10, 0.02, false);
+    assert_ne!(
+        w_gpu.compute_status().last_backend,
+        ActiveComputeBackend::Cpu,
+        "ForceGpu 模式下 PME 流体应命中 GPU 管线"
+    );
+
+    let water_gpu = w_gpu.total_water_volume_mm3();
+    let mass_gpu = w_gpu.total_wet_pigment_mass();
+    let water_rel_err = ((water_gpu - water0) / water0.max(1e-9)).abs();
+    let mass_rel_err = ((mass_gpu - mass0) / mass0.max(1e-9)).abs();
+    assert!(
+        water_rel_err < 0.03,
+        "GPU PME 无蒸发水量应守恒（<3%），实际相对误差 {:.4}",
+        water_rel_err
+    );
+    assert!(
+        mass_rel_err < 0.03,
+        "GPU PME 颜料总质量应守恒（<3%），实际相对误差 {:.4}",
+        mass_rel_err
+    );
+
+    // 2c. 8 波段 KM + Saunderson 渲染（不透明 sRGB & 透明增量 RGBA8）对同一世界逐像素比对
+    let mut w_same_cpu = w_gpu.clone();
+    w_same_cpu.set_backend_preference(ComputeBackendPreference::ForceCpu);
+
+    let srgb_cpu = w_same_cpu.render_rect_srgb_rgba8(0, 0, 256, 256);
+    let srgb_gpu = w_gpu.render_rect_srgb_rgba8(0, 0, 256, 256);
+    assert_ne!(w_gpu.compute_status().last_backend, ActiveComputeBackend::Cpu);
+    let max_srgb_diff = srgb_cpu
+        .iter()
+        .zip(srgb_gpu.iter())
+        .map(|(&a, &b)| (a as i32 - b as i32).abs())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_srgb_diff <= 2,
+        "GPU 与 CPU KM8 sRGB 渲染最大通道差应 <= 2，实际 {max_srgb_diff}"
+    );
+
+    let delta_cpu = w_same_cpu.render_rect_transparent_delta_rgba8(0, 0, 256, 256, Some(&pre_cpu), false);
+    let delta_gpu = w_gpu.render_rect_transparent_delta_rgba8(0, 0, 256, 256, Some(&pre_gpu), false);
+    let max_delta_diff = delta_cpu
+        .iter()
+        .zip(delta_gpu.iter())
+        .map(|(&a, &b)| (a as i32 - b as i32).abs())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_delta_diff <= 2,
+        "GPU 与 CPU 透明增量导出最大通道差应 <= 2，实际 {max_delta_diff}"
+    );
+
+    // 2d. 干透固着层批量烘焙（dry_all_to_fixture）逐像素光谱比对
+    w_same_cpu.dry_all_to_fixture(3.2);
+    w_gpu.dry_all_to_fixture(3.2);
+    assert_ne!(w_gpu.compute_status().last_backend, ActiveComputeBackend::Cpu);
+    assert!(w_gpu.fluids.is_empty());
+    let mut max_spec_diff = 0.0f32;
+    for (c, f_cpu) in &w_same_cpu.fixtures {
+        let f_gpu = &w_gpu.fixtures[c];
+        for i in 0..4096 {
+            let sa = f_cpu.read_pixel_spectrum(i);
+            let sb = f_gpu.read_pixel_spectrum(i);
+            for b in 0..8 {
+                max_spec_diff = max_spec_diff.max((sa[b] - sb[b]).abs());
+            }
+        }
+    }
+    assert!(
+        max_spec_diff <= 0.01,
+        "GPU 与 CPU 固着层 8 波段光谱烘焙最大反射率差应 <= 0.01，实际 {max_spec_diff}"
+    );
+}

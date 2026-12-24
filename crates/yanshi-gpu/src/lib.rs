@@ -4,6 +4,8 @@
 
 use std::time::Instant;
 
+pub mod spectral;
+
 /// **★ 分块 ＋ 批量**的 GPU 量化 ✗ ★**（**∴ 只**这一条对外接口 ✓）。
 pub struct Quantizer {
     device: wgpu::Device,
@@ -644,7 +646,7 @@ impl Quantizer {
     }
 }
 
-fn block_on<T, F: std::future::Future<Output = Result<T, String>>>(fut: F) -> Result<T, String> {
+pub(crate) fn block_on<T, F: std::future::Future<Output = Result<T, String>>>(fut: F) -> Result<T, String> {
     use std::task::{Context, Poll};
     let waker = std::task::Waker::noop();
     let mut cx = Context::from_waker(waker);

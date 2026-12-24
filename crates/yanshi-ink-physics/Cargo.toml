@@ -10,6 +10,7 @@ description = "稀疏 64x64 瓦片确定性国画水墨物理引擎（3D 笔毫 
 [features]
 default = ["parallel"]
 parallel = ["dep:rayon"]
+gpu = ["dep:yanshi-gpu"]
 
 [dependencies]
 flate2.workspace = true
@@ -17,3 +18,4 @@ libm.workspace = true
 rayon = { version = "1.10", optional = true }
 serde.workspace = true
 serde_json.workspace = true
+yanshi-gpu = { path = "../yanshi-gpu", version = "0.3.2", optional = true }

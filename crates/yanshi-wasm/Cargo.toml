@@ -35,6 +35,7 @@ default = []
 # **∴ 只**委托**渲染层**的 `gpu`**✗（**∴ 不在本 crate 里**重复一份 ✓）
 gpu = [
     "yanshi-render/gpu",
+    "yanshi-ink-physics/gpu",
     "dep:yanshi-gpu",
     # **∴ 异步导出的展开**要它**✗（**第 480 轮实测 ✓）
     "dep:wasm-bindgen-futures",

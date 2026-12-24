@@ -178,6 +178,30 @@ impl SpectralFluidTile {
     }
 
     /// 瓦片内总水量 [mm]（各像素 `h_surf + H_c * theta_cap` 之和）。
+    /// 检测瓦片 2 像素外圈是否有活跃水分（用于 GPU 多步驻留前按需预分配邻接流体瓦片）。
+    pub fn border_is_wet(&self) -> bool {
+        if self.sleeping {
+            return false;
+        }
+        for x in 0..TILE_SIZE {
+            for y in [0usize, 1, TILE_SIZE - 2, TILE_SIZE - 1] {
+                let i = y * TILE_SIZE + x;
+                if self.h_surf[i] > 1e-5 || self.theta_cap[i] > 1e-4 {
+                    return true;
+                }
+            }
+        }
+        for y in 2..(TILE_SIZE - 2) {
+            for x in [0usize, 1, TILE_SIZE - 2, TILE_SIZE - 1] {
+                let i = y * TILE_SIZE + x;
+                if self.h_surf[i] > 1e-5 || self.theta_cap[i] > 1e-4 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn total_water_depth_sum(&self, h_cap_max_mm: f32) -> f64 {
         let mut sum = 0.0f64;
         for i in 0..TILE_PIXELS {

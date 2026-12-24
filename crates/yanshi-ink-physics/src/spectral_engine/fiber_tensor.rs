@@ -382,3 +382,138 @@ pub fn bake_substrate_tile(
 
     tile
 }
+
+
+/// GPU 基底烘焙所需的预计算纤维段参数（与 `bake_substrate_tile` 逐位同源）。
+#[derive(Debug, Clone, Copy)]
+pub struct PrecomputedFiberParam {
+    pub fx: f32,
+    pub fy: f32,
+    pub tx_f: f32,
+    pub ty_f: f32,
+    pub inv_half_len: f32,
+    pub bend: f32,
+    pub cutoff: f32,
+    pub inv_var: f32,
+    pub w_xx: f32,
+    pub w_yy: f32,
+    pub w_xy: f32,
+    pub norm_str: f32,
+}
+
+impl SubstrateTile {
+    /// 将 16 KB 基底瓦片打包为 4096 个 `u32`（`d_xx | (d_yy<<8) | (d_xy<<16) | (height<<24)`），供 GPU 读取。
+    pub fn write_packed_u32_into(&self, dst: &mut Vec<u32>) {
+        dst.reserve(TILE_PIXELS);
+        for i in 0..TILE_PIXELS {
+            let xx = self.d_xx_u8[i] as u32;
+            let yy = (self.d_yy_u8[i] as u32) << 8;
+            let xy = ((self.d_xy_i8[i] as u8) as u32) << 16;
+            let h = (self.height_u8[i] as u32) << 24;
+            dst.push(xx | yy | xy | h);
+        }
+    }
+
+    /// 从 GPU 烘焙输出的 4096 个打包 `u32` 还原 `SubstrateTile`（16 KB）。
+    pub fn from_packed_u32_slice(packed: &[u32]) -> Box<Self> {
+        let mut tile = Box::new(Self {
+            d_xx_u8: [0u8; TILE_PIXELS],
+            d_yy_u8: [0u8; TILE_PIXELS],
+            d_xy_i8: [0i8; TILE_PIXELS],
+            height_u8: [0u8; TILE_PIXELS],
+        });
+        for (i, &v) in packed.iter().take(TILE_PIXELS).enumerate() {
+            tile.d_xx_u8[i] = (v & 0xFF) as u8;
+            tile.d_yy_u8[i] = ((v >> 8) & 0xFF) as u8;
+            tile.d_xy_i8[i] = ((v >> 16) & 0xFF) as u8 as i8;
+            tile.height_u8[i] = ((v >> 24) & 0xFF) as u8;
+        }
+        tile
+    }
+}
+
+/// 收集覆盖 `(tx, ty)` 瓦片的全部宣纸纤维参数（供 GPU 批量烘焙，零重复随机哈希逻辑）。
+pub fn collect_tile_fibers(
+    seed: u64,
+    tx: i32,
+    ty: i32,
+    canvas: CanvasPhysicalSpec,
+    paper: PaperPhysicalSpec,
+    out: &mut Vec<PrecomputedFiberParam>,
+) {
+    if paper.is_silk_weave {
+        return;
+    }
+    const MACRO_CELL_MM: f32 = 2.5;
+    const FIBERS_PER_CELL: usize = 4;
+    let dx_mm = canvas.dx_mm();
+    let tile_x0_px = tx * (TILE_SIZE as i32);
+    let tile_y0_px = ty * (TILE_SIZE as i32);
+    let x0_mm = (tile_x0_px as f32) * dx_mm;
+    let y0_mm = (tile_y0_px as f32) * dx_mm;
+    let x1_mm = ((tile_x0_px + TILE_SIZE as i32) as f32) * dx_mm;
+    let y1_mm = ((tile_y0_px + TILE_SIZE as i32) as f32) * dx_mm;
+
+    let pad_cells = (((paper.fiber_len_mm * 0.5) / MACRO_CELL_MM).ceil() as i64).clamp(1, 3);
+    let gx0 = libm::floorf(x0_mm / MACRO_CELL_MM) as i64 - pad_cells;
+    let gx1 = libm::floorf(x1_mm / MACRO_CELL_MM) as i64 + pad_cells;
+    let gy0 = libm::floorf(y0_mm / MACRO_CELL_MM) as i64 - pad_cells;
+    let gy1 = libm::floorf(y1_mm / MACRO_CELL_MM) as i64 + pad_cells;
+
+    let chi_scale = 0.42 * paper.anisotropy_ratio;
+    let sigma_px = 0.45 * dx_mm;
+    let sigma_px2 = sigma_px * sigma_px;
+
+    for cy in gy0..=gy1 {
+        for cx in gx0..=gx1 {
+            for k in 0..FIBERS_PER_CELL {
+                let base = (k as u64) * 8;
+                let fx = (cx as f32 + hash_u01(seed, cx, cy, base)) * MACRO_CELL_MM;
+                let fy = (cy as f32 + hash_u01(seed, cx, cy, base + 1)) * MACRO_CELL_MM;
+                let u1 = hash_u01(seed, cx, cy, base + 2);
+                let u2 = hash_u01(seed, cx, cy, base + 3);
+                let raw_ang = (u1 - 0.5) * core::f32::consts::PI;
+                let phi = raw_ang * (0.65 + 0.35 * u2);
+                let len = paper.fiber_len_mm * (0.65 + 0.70 * hash_u01(seed, cx, cy, base + 4));
+                let half_w = paper.fiber_half_width_mm
+                    * (0.75 + 0.55 * hash_u01(seed, cx, cy, base + 5));
+                let bend = (hash_u01(seed, cx, cy, base + 6) - 0.5) * 0.32;
+                let strength = 0.65 + 0.70 * hash_u01(seed, cx, cy, base + 7);
+
+                let tx_f = libm::cosf(phi);
+                let ty_f = libm::sinf(phi);
+                let half_len = 0.5 * len;
+                let cutoff = 3.0 * (half_w + sigma_px);
+                let max_perp = cutoff + bend.abs();
+                let ext_x = tx_f.abs() * half_len + ty_f.abs() * max_perp;
+                let ext_y = ty_f.abs() * half_len + tx_f.abs() * max_perp;
+
+                if fx + ext_x < x0_mm || fx - ext_x > x1_mm || fy + ext_y < y0_mm || fy - ext_y > y1_mm
+                {
+                    continue;
+                }
+
+                let inv_half_len = 1.0 / half_len;
+                let var = half_w * half_w + sigma_px2;
+                let inv_var = 1.0 / var;
+                let norm = half_w / var.sqrt();
+                let norm_str = norm * strength;
+                let w_mul = chi_scale * norm_str;
+                out.push(PrecomputedFiberParam {
+                    fx,
+                    fy,
+                    tx_f,
+                    ty_f,
+                    inv_half_len,
+                    bend,
+                    cutoff,
+                    inv_var,
+                    w_xx: w_mul * tx_f * tx_f,
+                    w_yy: w_mul * ty_f * ty_f,
+                    w_xy: w_mul * tx_f * ty_f,
+                    norm_str,
+                });
+            }
+        }
+    }
+}

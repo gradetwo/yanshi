@@ -2,6 +2,7 @@
 //! 4 槽双相浅水/退化 PME 求解器 + 9×6 XPBD 多簇笔毫 + 2D 双向蓄墨池 + 4 色确定性并行）。
 
 pub mod fiber_tensor;
+pub mod gpu_backend;
 pub mod grid_reservoir;
 pub mod km8;
 pub mod pme_fluid;
@@ -11,6 +12,7 @@ pub mod xpbd_bristle;
 use std::collections::BTreeMap;
 
 pub use fiber_tensor::{analytic_fiber_kernel, bake_substrate_tile, gold_fleck_mask_mm, SubstrateTile};
+pub use gpu_backend::{ActiveComputeBackend, ComputeBackendPreference, SpectralComputeStatus};
 use fiber_tensor::{exp_neg_fast_lut, exp_neg_lut};
 pub use grid_reservoir::{GridReservoirState, MAX_BRUSH_PIGMENTS};
 use grid_reservoir::{pow_one_minus_1p3_lut, pow_one_minus_1p4_lut};
@@ -38,6 +40,41 @@ pub use xpbd_bristle::{
 use crate::tile_field::TileCoord;
 use crate::xuan_substrate::XuanPaperKind;
 
+/// 线程安全且可 Clone 的最近一次执行后端追踪器（支持 `&self` 渲染方法无锁记录）。
+#[derive(Debug)]
+struct BackendTracker(std::sync::atomic::AtomicU8);
+
+impl Clone for BackendTracker {
+    fn clone(&self) -> Self {
+        Self(std::sync::atomic::AtomicU8::new(
+            self.0.load(std::sync::atomic::Ordering::Relaxed),
+        ))
+    }
+}
+
+impl BackendTracker {
+    fn new(v: ActiveComputeBackend) -> Self {
+        Self(std::sync::atomic::AtomicU8::new(Self::encode(v)))
+    }
+    fn encode(v: ActiveComputeBackend) -> u8 {
+        match v {
+            ActiveComputeBackend::Cpu => 0,
+            ActiveComputeBackend::GpuHardware => 1,
+            ActiveComputeBackend::GpuSoftware => 2,
+        }
+    }
+    fn set(&self, v: ActiveComputeBackend) {
+        self.0.store(Self::encode(v), std::sync::atomic::Ordering::Relaxed);
+    }
+    fn get(&self) -> ActiveComputeBackend {
+        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => ActiveComputeBackend::GpuHardware,
+            2 => ActiveComputeBackend::GpuSoftware,
+            _ => ActiveComputeBackend::Cpu,
+        }
+    }
+}
+
 /// 第一性原理多图层水墨物理世界（DPI 无关毫米-秒制、68 KB 干底 + 220.6 KB 湿瓦片 + 16 KB 纤维张量）。
 #[derive(Clone)]
 pub struct SpectralInkWorld {
@@ -51,6 +88,8 @@ pub struct SpectralInkWorld {
     pub fixtures: BTreeMap<TileCoord, Box<SpectralFixtureTile>>,
     pub fluids: BTreeMap<TileCoord, Box<SpectralFluidTile>>,
     pub substrates: BTreeMap<TileCoord, Box<SubstrateTile>>,
+    pub backend_preference: ComputeBackendPreference,
+    last_backend: BackendTracker,
 }
 
 impl SpectralInkWorld {
@@ -74,6 +113,8 @@ impl SpectralInkWorld {
             fixtures: BTreeMap::new(),
             fluids: BTreeMap::new(),
             substrates: BTreeMap::new(),
+            backend_preference: ComputeBackendPreference::Auto,
+            last_backend: BackendTracker::new(ActiveComputeBackend::Cpu),
         }
     }
 
@@ -85,6 +126,89 @@ impl SpectralInkWorld {
     #[inline]
     pub fn max_ty(&self) -> i32 {
         ((self.height_px as usize + TILE_SIZE - 1) / TILE_SIZE) as i32
+    }
+
+
+    /// 设置计算后端偏好（默认 `Auto`：有硬件 GPU 自动加速，无 GPU 自动回退 CPU）。
+    pub fn set_backend_preference(&mut self, pref: ComputeBackendPreference) {
+        self.backend_preference = pref;
+    }
+
+    /// 查询当前计算后端状态（含是否编译 GPU、硬件 GPU 可用性、适配器信息与最近执行后端）。
+    pub fn compute_status(&self) -> SpectralComputeStatus {
+        gpu_backend::query_status(self.backend_preference, self.last_backend.get())
+    }
+
+    /// 批量烘焙缺失的 16 KB 基底纤维张量瓦片（GPU 优先，失败或无 GPU 自动回退 Rayon CPU）。
+    pub fn bake_missing_substrates(&mut self, coords: &[TileCoord]) {
+        if coords.is_empty() {
+            return;
+        }
+        let mut missing: Vec<TileCoord> = coords
+            .iter()
+            .copied()
+            .filter(|c| !self.substrates.contains_key(c))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        missing.sort_unstable_by_key(|c| (c.ty, c.tx));
+        missing.dedup();
+
+        if let Some((baked, backend)) = gpu_backend::try_bake_substrates_gpu(
+            self.backend_preference,
+            self.doc_seed,
+            &missing,
+            self.canvas,
+            self.paper_spec,
+        ) {
+            self.last_backend.set(backend);
+            for (c, tile) in baked {
+                self.substrates.insert(c, tile);
+            }
+            return;
+        }
+
+        self.last_backend.set(ActiveComputeBackend::Cpu);
+        let seed = self.doc_seed;
+        let canvas = self.canvas;
+        let paper_spec = self.paper_spec;
+        #[cfg(feature = "parallel")]
+        let baked: Vec<(TileCoord, Box<SubstrateTile>)> = {
+            use rayon::prelude::*;
+            missing
+                .par_iter()
+                .map(|&c| (c, bake_substrate_tile(seed, c.tx, c.ty, canvas, paper_spec)))
+                .collect()
+        };
+        #[cfg(not(feature = "parallel"))]
+        let baked: Vec<(TileCoord, Box<SubstrateTile>)> = missing
+            .iter()
+            .map(|&c| (c, bake_substrate_tile(seed, c.tx, c.ty, canvas, paper_spec)))
+            .collect();
+        for (c, tile) in baked {
+            self.substrates.insert(c, tile);
+        }
+    }
+
+    /// 预烘焙指定矩形区域内的全部 16 KB 基底瓦片（批量 GPU / Rayon 并行）。
+    pub fn prebake_substrates_for_rect(&mut self, x0: u32, y0: u32, x1: u32, y1: u32) {
+        let x1 = x1.min(self.width_px);
+        let y1 = y1.min(self.height_px);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let tx0 = (x0 as i32).div_euclid(TILE_SIZE as i32);
+        let tx1 = ((x1 - 1) as i32).div_euclid(TILE_SIZE as i32);
+        let ty0 = (y0 as i32).div_euclid(TILE_SIZE as i32);
+        let ty1 = ((y1 - 1) as i32).div_euclid(TILE_SIZE as i32);
+        let mut coords = Vec::with_capacity(((tx1 - tx0 + 1) * (ty1 - ty0 + 1)) as usize);
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                coords.push(TileCoord { tx, ty });
+            }
+        }
+        self.bake_missing_substrates(&coords);
     }
 
     /// 懒加载 16 KB 宣纸长纤维导水张量瓦片。
@@ -539,8 +663,11 @@ impl SpectralInkWorld {
         }
     }
 
-    /// 推进 `steps` 步 4 色确定性并行双相 PME 渗流。
+    /// 推进 `steps` 步 4 色确定性并行双相 PME 渗流（GPU 驻留多步优先，无 GPU 或跨槽位冲突自动回退 Rayon CPU）。
     pub fn step_fluid(&mut self, steps: usize, dt_s: f32, evaporation_enabled: bool) {
+        if steps == 0 || self.fluids.is_empty() {
+            return;
+        }
         let max_tx = self.max_tx();
         let max_ty = self.max_ty();
         let uniforms = FluidStepUniforms::from_specs(
@@ -550,65 +677,59 @@ impl SpectralInkWorld {
             self.sim_mode,
             evaporation_enabled,
         );
-        for _ in 0..steps {
-            // 并行预烘焙当前所有活跃瓦片及其 4 邻域中尚未缓存的 16 KB 纤维张量瓦片
-            let mut missing_subs: Vec<TileCoord> = Vec::new();
+
+        let mut remaining = steps;
+        while remaining > 0 {
+            // 收集活跃瓦片及 4 邻域所需基底并批量烘焙（GPU 优先 / Rayon CPU 回退）
+            let mut needed_subs: Vec<TileCoord> = Vec::new();
+            let mut border_spawns: Vec<(TileCoord, [TileSlotSpec; MAX_TILE_SLOTS])> = Vec::new();
             for (&c, t) in self.fluids.iter() {
                 if t.sleeping {
                     continue;
                 }
-                if !self.substrates.contains_key(&c) {
-                    missing_subs.push(c);
-                }
-                if c.tx + 1 < max_tx {
-                    let n = TileCoord { tx: c.tx + 1, ty: c.ty };
-                    if !self.substrates.contains_key(&n) {
-                        missing_subs.push(n);
-                    }
-                }
-                if c.tx > 0 {
-                    let n = TileCoord { tx: c.tx - 1, ty: c.ty };
-                    if !self.substrates.contains_key(&n) {
-                        missing_subs.push(n);
-                    }
-                }
-                if c.ty + 1 < max_ty {
-                    let n = TileCoord { tx: c.tx, ty: c.ty + 1 };
-                    if !self.substrates.contains_key(&n) {
-                        missing_subs.push(n);
-                    }
-                }
-                if c.ty > 0 {
-                    let n = TileCoord { tx: c.tx, ty: c.ty - 1 };
-                    if !self.substrates.contains_key(&n) {
-                        missing_subs.push(n);
+                needed_subs.push(c);
+                let neighbors = [
+                    (c.tx + 1 < max_tx, TileCoord { tx: c.tx + 1, ty: c.ty }),
+                    (c.tx > 0, TileCoord { tx: c.tx - 1, ty: c.ty }),
+                    (c.ty + 1 < max_ty, TileCoord { tx: c.tx, ty: c.ty + 1 }),
+                    (c.ty > 0, TileCoord { tx: c.tx, ty: c.ty - 1 }),
+                ];
+                for (in_bounds, n) in neighbors {
+                    if in_bounds {
+                        needed_subs.push(n);
+                        if !self.fluids.contains_key(&n) && t.border_is_wet() {
+                            border_spawns.push((n, t.slots));
+                        }
                     }
                 }
             }
-            if !missing_subs.is_empty() {
-                missing_subs.sort_unstable_by_key(|c| (c.ty, c.tx));
-                missing_subs.dedup();
-                let seed = self.doc_seed;
-                let canvas = self.canvas;
-                let paper_spec = self.paper_spec;
-                #[cfg(feature = "parallel")]
-                let baked: Vec<(TileCoord, Box<SubstrateTile>)> = {
-                    use rayon::prelude::*;
-                    missing_subs
-                        .par_iter()
-                        .map(|&c| (c, bake_substrate_tile(seed, c.tx, c.ty, canvas, paper_spec)))
-                        .collect()
-                };
-                #[cfg(not(feature = "parallel"))]
-                let baked: Vec<(TileCoord, Box<SubstrateTile>)> = missing_subs
-                    .iter()
-                    .map(|&c| (c, bake_substrate_tile(seed, c.tx, c.ty, canvas, paper_spec)))
-                    .collect();
-                for (c, tile) in baked {
-                    self.substrates.insert(c, tile);
+            self.bake_missing_substrates(&needed_subs);
+
+            // 若走 GPU 路径，先按槽位对齐方式预分配即将渗入的边界邻瓦片，再单次提交多步 GPU 驻留演进
+            if !matches!(self.backend_preference, ComputeBackendPreference::ForceCpu) {
+                for &(nc, slots) in &border_spawns {
+                    if !self.fluids.contains_key(&nc) {
+                        let ft = self.ensure_fluid_tile(nc);
+                        ft.slots = slots;
+                        ft.sleeping = false;
+                    }
+                }
+                let chunk = remaining.min(8);
+                if let Some(backend) = gpu_backend::try_step_pme_fluid_gpu(
+                    self.backend_preference,
+                    &mut self.fluids,
+                    &self.substrates,
+                    uniforms,
+                    chunk,
+                ) {
+                    self.last_backend.set(backend);
+                    remaining -= chunk;
+                    continue;
                 }
             }
 
+            // 自动回退到确定性 4 色 Rayon CPU 步进
+            self.last_backend.set(ActiveComputeBackend::Cpu);
             step_spectral_fluid_world_with_fixtures(
                 &mut self.fluids,
                 &self.substrates,
@@ -619,12 +740,33 @@ impl SpectralInkWorld {
                 max_tx,
                 max_ty,
             );
+            remaining -= 1;
         }
     }
 
-    /// 干透并烘焙所有活跃湿瓦片到 68 KB `SpectralFixtureTile`，随后回收湿瓦片内存。
+    /// 干透并烘焙所有活跃湿瓦片到 68 KB `SpectralFixtureTile`，随后回收湿瓦片内存（GPU 批量优先，自动回退 CPU）。
     pub fn dry_all_to_fixture(&mut self, micro_cov_scale: f32) {
         let coords: Vec<TileCoord> = self.fluids.keys().copied().collect();
+        if coords.is_empty() {
+            return;
+        }
+        for &coord in &coords {
+            let _ = self.ensure_fixture_tile(coord);
+        }
+        if let Some(backend) = gpu_backend::try_bake_fixtures_gpu(
+            self.backend_preference,
+            &coords,
+            &self.fluids,
+            &mut self.fixtures,
+            micro_cov_scale,
+        ) {
+            self.last_backend.set(backend);
+            for coord in coords {
+                let _ = self.fluids.remove(&coord);
+            }
+            return;
+        }
+        self.last_backend.set(ActiveComputeBackend::Cpu);
         for coord in coords {
             if let Some(mut ft) = self.fluids.remove(&coord) {
                 let fix = self.ensure_fixture_tile(coord);
@@ -801,6 +943,24 @@ impl SpectralInkWorld {
         let paper_lin = pre
             .map(|s| s.paper_lin)
             .unwrap_or_else(|| paper_observed_linear_srgb(&self.paper_spec));
+        if let Some((gpu_rgba, backend)) = gpu_backend::try_render_km8_gpu(
+            self.backend_preference,
+            &self.paper_spec,
+            &self.fixtures,
+            &self.fluids,
+            x0,
+            y0,
+            x1,
+            y1,
+            paper_lin,
+            pre,
+            true,
+            opaque_mineral_mode,
+        ) {
+            self.last_backend.set(backend);
+            return gpu_rgba;
+        }
+        self.last_backend.set(ActiveComputeBackend::Cpu);
         let inv_paper = [
             1.0 / paper_lin[0].max(1e-4),
             1.0 / paper_lin[1].max(1e-4),
@@ -934,6 +1094,26 @@ impl SpectralInkWorld {
         let w = x1.saturating_sub(x0) as usize;
         let h = y1.saturating_sub(y0) as usize;
         let paper_lin = paper_observed_linear_srgb(&self.paper_spec);
+        if w > 0 && h > 0 {
+            if let Some((gpu_rgba, backend)) = gpu_backend::try_render_km8_gpu(
+                self.backend_preference,
+                &self.paper_spec,
+                &self.fixtures,
+                &self.fluids,
+                x0,
+                y0,
+                x1,
+                y1,
+                paper_lin,
+                None,
+                false,
+                false,
+            ) {
+                self.last_backend.set(backend);
+                return gpu_rgba;
+            }
+            self.last_backend.set(ActiveComputeBackend::Cpu);
+        }
         let pr = linear_to_srgb_u8(paper_lin[0]);
         let pg = linear_to_srgb_u8(paper_lin[1]);
         let pb = linear_to_srgb_u8(paper_lin[2]);

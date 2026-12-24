@@ -107,6 +107,7 @@ yanshi-raw = { path = "../yanshi-raw", version = "0.3.0", optional = true }
 #   本人在 `yanshi-raw` ⇒ 本 feature 同时点亮 `dep:yanshi-raw`（仍是同一条
 #   委托链：server/raw ⇒ render/raw ∧ dep:yanshi-raw，三处同开同关 ✓）。
 raw = ["yanshi-render/raw", "dep:yanshi-raw"]
+gpu = ["yanshi-render/gpu", "yanshi-ink-physics/gpu"]
 
 [dev-dependencies]
 proptest.workspace = true
