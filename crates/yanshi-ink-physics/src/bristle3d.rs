@@ -1156,6 +1156,7 @@ struct FullStamp {
     sq_blend: f32,
     apex_taper: f32,
     apex_floor: f32,
+    back_u_scale: f32,
     has_asym: bool,
     side_grad: f32,
     has_crisp_tip: bool,
@@ -1517,7 +1518,13 @@ fn rasterize_stamps_band(
                                     continue;
                                 }
                                 let dx = px as f32 + 0.5 - s.cx;
-                                let u_n = dx * s.ux_m + dy_u;
+                                let u_raw = dx * s.ux_m + dy_u;
+                                // 短笔画/点画单向偏心铺毫（P0-2）：前腹(u_raw<=0)饱满圆润，后沿(u_raw>0)按 back_u_scale 收束防吞噬起笔细尖
+                                let u_n = if u_raw > 0.0 && s.back_u_scale > 1.001 {
+                                    u_raw * s.back_u_scale
+                                } else {
+                                    u_raw
+                                };
                                 let u2 = u_n * u_n;
                                 if u2 >= s.reject_e2 || u_n.abs() >= 1.20 {
                                     continue;
@@ -1539,13 +1546,23 @@ fn rasterize_stamps_band(
                                 } else if is_calligraphy_mode {
                                     let denom = if u_n < 0.0 {
                                         (1.0 + s.apex_taper * u_n).clamp(s.apex_floor, 1.0)
+                                    } else if s.back_u_scale > 1.05 {
+                                        (1.0 - 0.28 * u_n).clamp(0.55, 1.0)
                                     } else {
                                         1.0 + 0.18 * u_n
                                     };
                                     v_n / denom
                                 } else {
                                     let denom = if u_n < 0.0 {
-                                        (1.0 + 0.45 * u_n).max(0.35)
+                                        if s.back_u_scale > 1.05 {
+                                            let round_t = smoothstep(1.05, 1.40, s.back_u_scale);
+                                            let taper = 0.45 * (1.0 - 0.90 * round_t);
+                                            (1.0 + taper * u_n).max(0.35 + 0.55 * round_t)
+                                        } else {
+                                            (1.0 + 0.45 * u_n).max(0.35)
+                                        }
+                                    } else if s.back_u_scale > 1.05 {
+                                        (1.0 - 0.28 * u_n).clamp(0.55, 1.0)
                                     } else {
                                         1.0 + 0.15 * u_n
                                     };
@@ -1616,10 +1633,10 @@ fn rasterize_stamps_band(
                                     1.0 - smoothstep(0.18, 0.45, side_t)
                                 };
                                 let torsion_asym = lat_n * s.torsion_k;
-                                let explicit_zero_bite =
-                                    cfg.paper_bite.is_some_and(|v| v <= 1e-4);
-                                let zero_bite_smooth = explicit_zero_bite
-                                    && s.splay_boost <= 0.05
+                                let explicit_low_bite =
+                                    cfg.paper_bite.is_some_and(|v| v <= 0.06);
+                                let zero_bite_smooth = explicit_low_bite
+                                    && s.splay_boost <= 0.08
                                     && !cun_ca_enabled;
                                 let in_edge_band = !s.is_hairline
                                     && !sym_wash
@@ -3266,11 +3283,25 @@ pub fn rasterize_stroke_buffer(
         1.0
     };
 
+    let r_entry_init = points
+        .first()
+        .map(|p_init| {
+            p_init
+                .width_left
+                .zip(p_init.width_right)
+                .map(|(l, r)| (l + r) * 0.5)
+                .or_else(|| p_init.width.map(|w| w * 0.5))
+                .unwrap_or(cfg.profile.belly_radius_px)
+                .max(0.5)
+        })
+        .unwrap_or(cfg.profile.belly_radius_px);
+
     let stamp_step = |pt: StrokeSamplePoint,
                       move_dir: [f32; 2],
                       prev_seg_dir: [f32; 2],
                       step_len: f32,
                       turn_cos: f32,
+                      win_turn_cos: f32,
                       cur_travel: f32,
                       dt_ms: f32,
                       signed_turn: f32,
@@ -3530,7 +3561,12 @@ pub fn rasterize_stroke_buffer(
             cfg.exit_style,
             ExitStyle::HuiFeng | ExitStyle::ChuiLu | ExitStyle::ZhuanRound
         ) && stroke_u > 0.84;
+        let cangfeng_entry = matches!(
+            cfg.entry_style,
+            EntryStyle::CangFeng | EntryStyle::CanTou
+        ) && stroke_u < 0.16;
         let suppress_auto_chisel = huifeng_tail
+            || cangfeng_entry
             || (cfg.corner_style == CornerStyle::Auto
                 && ((stroke_u > 0.68 && p < 0.58)
                     || cfg.profile.hair_kind == BrushHairKind::KuBi
@@ -3583,8 +3619,13 @@ pub fn rasterize_stroke_buffer(
         }
         let torsion_abs = st.tip_torsion.abs();
 
-        if turn_cos < 0.819 {
-            let turn_strength = ((0.819 - turn_cos) / 1.819).clamp(0.0, 1.0);
+        let eff_bend_cos = if win_turn_cos < 0.72 {
+            turn_cos.min(win_turn_cos)
+        } else {
+            turn_cos
+        };
+        if eff_bend_cos < 0.819 {
+            let turn_strength = ((0.819 - eff_bend_cos) / 1.819).clamp(0.0, 1.0);
             let pivot_gain = 1.0 + pivot_flare_cfg * 1.15;
             st.corner_flare = st
                 .corner_flare
@@ -4326,11 +4367,13 @@ pub fn rasterize_stroke_buffer(
             (0.55 + 0.75 * water_load) * paper_rough_amp * fiber_edge_rough * pomo_edge_damp;
         if let Some(pb) = cfg.paper_bite {
             let pb_c = pb.clamp(0.0, 1.0);
-            if pb_c <= 1e-4 {
+            if pb_c <= 0.03 {
                 water_edge_amp = 0.0;
+            } else if pb_c <= 0.12 {
+                water_edge_amp = water_edge_amp * smoothstep(0.03, 0.12, pb_c) * 0.85;
             } else {
                 water_edge_amp =
-                    water_edge_amp.max((0.48 + 1.15 * pb_c) * fiber_edge_rough.max(0.5));
+                    water_edge_amp.max((0.36 + 1.25 * pb_c) * fiber_edge_rough.max(0.5));
             }
         }
         let no_explicit_dry = splay_boost <= 0.08 && eff_channel_depth <= 0.05 && !cun_ca_enabled;
@@ -4477,12 +4520,12 @@ pub fn rasterize_stroke_buffer(
                 || cent_drive > 0.12)
             && split_drive > 0.05;
         // V12.0 P0-3：大笔写意泼墨散锋撕裂边缘（size >= 24px 且非书法/非均匀平涂；paper_bite=0 且无散锋时关闭以保表面张力润边）
-        let explicit_zero_bite_stamp = cfg.paper_bite.is_some_and(|v| v <= 1e-4);
+        let explicit_low_bite_stamp = cfg.paper_bite.is_some_and(|v| v <= 0.06);
         let xieyi_fray_drive = if !is_calligraphy_mode
             && !sym_wash
             && !is_hairline
             && !cun_ca_enabled
-            && !(explicit_zero_bite_stamp && splay_boost <= 0.05 && !is_kubi_brush)
+            && !(explicit_low_bite_stamp && splay_boost <= 0.08 && !is_kubi_brush)
             && (r_base >= 12.0 || (tail_whip > 0.15 && (is_kubi_brush || splay_boost > 0.22 || water_load < 0.26)))
             && water_load < 0.84
         {
@@ -4649,14 +4692,32 @@ pub fn rasterize_stroke_buffer(
         }
         let dry_edge_bite = water_load < 0.28
             && !is_hairline
-            && !explicit_zero_bite_stamp
+            && !(explicit_low_bite_stamp && splay_boost <= 0.08 && water_load >= 0.16)
             && !(no_explicit_dry && cfg.paper.roughness_amp <= 0.15)
             && !(cfg.profile.hair_kind == BrushHairKind::YangHao
                 && splay_boost <= 0.10
                 && water_load >= 0.20);
-        let corner_chisel_active = st.corner_chisel > 0.18 && !huifeng_tail;
+        let corner_chisel_active = st.corner_chisel > 0.18 && !huifeng_tail && !cangfeng_entry;
         let r_shoulder = r_minor * 1.06;
-        // 回锋/垂露/玉筋收笔末段松弛笔尖尖锥包络，呈现饱满圆润垂露/钝圆收尾（杜绝误捏成 V 形尖矛头）
+        // 短笔画/点画单向偏心铺毫（P0-2）：当笔画由细尖起笔迅速铺毫至粗肚且短程回退会吞噬起笔细尖时，
+        // 沿行笔反向(u_raw>0)收束后半包络，保留起笔细锋与前腹饱满杏仁/水滴圆肚
+        let ux_back_align = -(ux * move_dir[0] + uy * move_dir[1]);
+        let back_u_scale = if !sym_wash
+            && !is_chisel
+            && !cun_ca_enabled
+            && ux_back_align > 0.55
+            && cur_travel > 0.5
+            && r_minor > r_entry_init * 1.25
+            && cur_travel < r_major * 2.4
+        {
+            let max_r_back = (cur_travel * 0.42 + r_entry_init * 0.55)
+                .clamp(r_entry_init.max(1.2), r_major);
+            (r_major / max_r_back).clamp(1.0, 4.5)
+        } else {
+            1.0
+        };
+        let dot_belly_round = smoothstep(1.06, 1.38, back_u_scale);
+        // 回锋/垂露/玉筋收笔末段、藏锋/蚕头起笔段及点画铺毫前腹松弛笔尖尖锥包络，呈现饱满圆润收尾/起笔
         let round_exit_t = if matches!(
             cfg.exit_style,
             ExitStyle::HuiFeng | ExitStyle::ChuiLu | ExitStyle::ZhuanRound
@@ -4665,12 +4726,21 @@ pub fn rasterize_stroke_buffer(
         } else {
             0.0
         };
-        let apex_taper = (0.72 + 0.20 * chufeng_elong) * (1.0 - 0.92 * round_exit_t);
+        let round_entry_t = if matches!(
+            cfg.entry_style,
+            EntryStyle::CangFeng | EntryStyle::CanTou
+        ) {
+            1.0 - smoothstep(0.06, 0.24, stroke_u)
+        } else {
+            0.0
+        };
+        let round_end_t = round_exit_t.max(round_entry_t).max(dot_belly_round);
+        let apex_taper = (0.72 + 0.20 * chufeng_elong) * (1.0 - 0.92 * round_end_t);
         let base_apex_floor = (0.14 - 0.06 * chufeng_elong).max(0.08);
-        let apex_floor = base_apex_floor + (0.86 - base_apex_floor) * round_exit_t;
+        let apex_floor = base_apex_floor + (0.86 - base_apex_floor) * round_end_t;
         let sq_blend = squareness * 0.80;
-        let pivot_pool_mul = if !cun_ca_enabled && !sym_wash && turn_cos < 0.25 && p > 0.55 {
-            1.0 + 0.12 * smoothstep(0.25, -0.45, turn_cos) * smoothstep(0.55, 0.90, p)
+        let pivot_pool_mul = if !cun_ca_enabled && !sym_wash && eff_bend_cos < 0.25 && p > 0.55 {
+            1.0 + 0.12 * smoothstep(0.25, -0.45, eff_bend_cos) * smoothstep(0.55, 0.90, p)
         } else {
             1.0
         };
@@ -4826,6 +4896,7 @@ pub fn rasterize_stroke_buffer(
             sq_blend,
             apex_taper,
             apex_floor,
+            back_u_scale,
             has_asym,
             side_grad,
             has_crisp_tip,
@@ -4952,6 +5023,7 @@ pub fn rasterize_stroke_buffer(
             init_dir,
             0.0,
             1.0,
+            1.0,
             0.0,
             16.0,
             0.0,
@@ -4971,7 +5043,7 @@ pub fn rasterize_stroke_buffer(
         for seg_idx in 0..points.len() - 1 {
             let a = points[seg_idx];
             let b = points[seg_idx + 1];
-            let seg_signed_turn = if points.len() >= 3 {
+            let (seg_signed_turn, win_turn_cos) = if points.len() >= 3 {
                 let s_mid = cum_arc[seg_idx];
                 let mut i_prev = seg_idx;
                 while i_prev > 0 && (s_mid - cum_arc[i_prev]) < curv_win_px {
@@ -4991,12 +5063,16 @@ pub fn rasterize_stroke_buffer(
                 let l1 = (d1x * d1x + d1y * d1y).sqrt();
                 let l2 = (d2x * d2x + d2y * d2y).sqrt();
                 if l1 > 1e-3 && l2 > 1e-3 {
-                    (d1x * d2y - d1y * d2x) / (l1 * l2)
+                    let inv_l12 = 1.0 / (l1 * l2);
+                    (
+                        (d1x * d2y - d1y * d2x) * inv_l12,
+                        ((d1x * d2x + d1y * d2y) * inv_l12).clamp(-1.0, 1.0),
+                    )
                 } else {
-                    0.0
+                    (0.0, 1.0)
                 }
             } else {
-                0.0
+                (0.0, 1.0)
             };
             let dx = b.x - a.x;
             let dy = b.y - a.y;
@@ -5160,6 +5236,7 @@ pub fn rasterize_stroke_buffer(
                     pdir,
                     sub_len,
                     tc,
+                    win_turn_cos,
                     travel_px,
                     sub_dt_ms,
                     seg_signed_turn,
@@ -5179,6 +5256,7 @@ pub fn rasterize_stroke_buffer(
             prev_dir,
             prev_dir,
             0.0,
+            1.0,
             1.0,
             travel_px,
             16.0,
@@ -5220,10 +5298,18 @@ pub fn rasterize_stroke_buffer(
     } else {
         1.0
     };
-    let bite_amp = if cfg.paper_bite.is_some_and(|v| v <= 1e-4) {
-        0.0
+    let bite_amp = if let Some(pb) = cfg.paper_bite {
+        let pb_c = pb.clamp(0.0, 1.0);
+        if pb_c <= 0.03 {
+            0.0
+        } else if pb_c <= 0.12 {
+            // 显式低咬纸（0.03..0.12）：按 paper_bite 连续平滑过渡，不被基底 rough 强行抬高咬出锯齿
+            (pb_c * 0.34 * smoothstep(0.03, 0.12, pb_c)) * large_wet_belly_att
+        } else {
+            ((rough * 0.22 * wet_bite_att).max(pb_c * 0.34)) * large_wet_belly_att
+        }
     } else {
-        ((rough * 0.22 * wet_bite_att).max(bite_opt * 0.34)) * large_wet_belly_att
+        (rough * 0.22 * wet_bite_att) * large_wet_belly_att
     };
     if !prepared_stamps.is_empty() {
         let mut dens_sum = 0.0f32;

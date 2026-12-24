@@ -229,10 +229,14 @@ impl InkFluidTile {
                 0.0
             };
             let dark_dom = dark_over_light_fixed.max(dark_over_pale_wash * 0.85);
+            // 不透明重矿物质石色（胡粉/朱砂/石青/石绿）具有强物理遮盖力，压覆在已固着深墨或赭石底上不被底层扣除
+            let opaque_mineral_dom = smoothstep(0.50, 0.80, opaque_weight);
+            let cover_dom = dark_dom.max(opaque_mineral_dom * 0.90);
             // V12.0 P0-4：透气天花板（Soft Saturation Ceiling）
             // 湿墨或已固着淡墨层叠（ceil ∈ [0.35, 0.95)）按渐近余量增长，3–4 笔淡灰墨叠加保持清透积墨而不成死黑煤球
             let new_m = if ceil > 1e-3 && (prev_w > 0.01 || fixed_mass > 1e-4) {
-                let eff_fixed = fixed_mass * (1.0 - 0.92 * dark_over_light_fixed);
+                let fixed_relief = (0.92 * dark_over_light_fixed).max(0.88 * opaque_mineral_dom);
+                let eff_fixed = fixed_mass * (1.0 - fixed_relief);
                 let total_old = old_m + eff_fixed;
                 let base_max = total_old.max(add_mass);
                 let target_total = if ceil >= 0.95 {
@@ -257,11 +261,11 @@ impl InkFluidTile {
                     }
                 };
                 let mut res_m = (target_total - eff_fixed).max(old_m).min(4.0);
-                // 浓焦墨压入浅色/淡湿底时，保证至少沉积足量重墨核心而不被天花板提前截断发灰
-                if dark_dom > 0.05 {
-                    let dark_floor = (add_mass * (0.86 + 0.14 * dark_dom)).min(4.0);
-                    if res_m < dark_floor {
-                        res_m = dark_floor;
+                // 浓焦墨压入浅色/淡湿底、或不透明石色压覆深墨底时，保证足量沉积核心而不被天花板截断
+                if cover_dom > 0.05 {
+                    let dom_floor = (add_mass * (0.86 + 0.14 * cover_dom)).min(4.0);
+                    if res_m < dom_floor {
+                        res_m = dom_floor;
                     }
                 }
                 if total_old > 1e-4 && res_m + 1e-4 < (old_m + add_mass).min(4.0) {
@@ -287,9 +291,10 @@ impl InkFluidTile {
                     self.opaque_weight[idx] = f32_to_u8(opaque_weight);
                 } else {
                     let inv = 1.0 / new_m.max(1e-6);
-                    // 碳黑颜料光学着色力高于土矿/淡墨底，混色时按明度差赋予合理着色权重
-                    let tint_dom = smoothstep(0.10, 0.30, old_fluid_luma - new_luma)
-                        * smoothstep(0.24, 0.10, new_luma);
+                    // 碳黑颜料（压浅底）与不透明重石色（压深底）在混色时赋予合理光学覆盖权重
+                    let tint_dom = (smoothstep(0.10, 0.30, old_fluid_luma - new_luma)
+                        * smoothstep(0.24, 0.10, new_luma))
+                    .max(opaque_mineral_dom * 0.85);
                     let col_w_new = eff_add * (1.0 + 2.4 * tint_dom);
                     let col_inv = 1.0 / (old_m + col_w_new).max(1e-6);
                     self.pigment_r[idx] = (self.pigment_r[idx] * old_m + r * col_w_new) * col_inv;

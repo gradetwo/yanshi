@@ -450,7 +450,6 @@ impl FixtureTile {
         } else {
             let old_m = old_q as f32 * (1.0 / FIX_MASS_TO_U16);
             let new_m = (old_m + dm).min(FIX_MASS_MAX);
-            let inv = 1.0 / new_m.max(1e-6);
             let old_r = self.pigment_r_f32(idx);
             let old_g = self.pigment_g_f32(idx);
             let old_b = self.pigment_b_f32(idx);
@@ -463,13 +462,15 @@ impl FixtureTile {
             } else {
                 0.0
             };
-            let w_new = dm * (1.0 + 3.0 * dark_dom);
+            let opaque_dom = ((is_opaque - 0.50) / 0.30).clamp(0.0, 1.0);
+            let col_dom = dark_dom.max(opaque_dom);
+            let w_new = dm * (1.0 + 3.0 * col_dom);
             let col_inv = 1.0 / (old_m + w_new).max(1e-6);
             (
                 (old_r * old_m + r * w_new) * col_inv,
                 (old_g * old_m + g * w_new) * col_inv,
                 (old_b * old_m + b * w_new) * col_inv,
-                (self.opaque_f32(idx) * old_m + is_opaque * dm) * inv,
+                (self.opaque_f32(idx) * old_m + is_opaque * w_new) * col_inv,
                 new_m,
             )
         };

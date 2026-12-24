@@ -16754,3 +16754,255 @@ fn p1_6_dry_brush_powder_graze_and_high_speed_fine_wisps() {
         "Dry brush should exhibit rich powder graze + fine tail wisps: dark={dark_px}, gap={white_gap_px}, powder={powder_px}, tail_wisps={tail_wisp_px}"
     );
 }
+
+#[test]
+fn p0_2_short_dot_eccentric_belly_preserves_pointed_entry_and_smooth_edge() {
+    // 精确复现「下」字右点（总长 ~27px，widths=[5.5, 11.5, 26.5, 35.5]，paper_bite=0.04）
+    let mut world = InkPhysicsWorld::new(0x7201, 140, 140);
+    let pts = vec![
+        StrokeSamplePoint { x: 44.0, y: 50.0, pressure: 0.45, width: Some(5.5), ..Default::default() },
+        StrokeSamplePoint { x: 52.0, y: 54.0, pressure: 0.62, width: Some(11.5), ..Default::default() },
+        StrokeSamplePoint { x: 60.0, y: 60.0, pressure: 0.85, width: Some(26.5), ..Default::default() },
+        StrokeSamplePoint { x: 66.0, y: 67.0, pressure: 0.96, width: Some(35.5), ..Default::default() },
+    ];
+    let mut req = InkStrokeRequest::default();
+    req.layer_id = "L_dot";
+    req.brush_name = "maobi-jianhao";
+    req.paper_kind = XuanPaperKind::XuanRaw;
+    req.points = &pts;
+    req.size_px = 36.0;
+    req.fallback_tip_ink = 0.96;
+    req.fallback_belly_ink = 0.92;
+    req.fallback_water = 0.46;
+    req.paper_bite = Some(0.04);
+    req.splay_boost = 0.0;
+    req.evolve_steps = 1;
+    req.atom_seq = 1;
+    world.apply_stroke(&req);
+
+    let bg = [248u8, 244, 236];
+    let rgba = render_layer_rgba(&world, "L_dot", bg);
+    let is_ink = |x: i32, y: i32| -> bool {
+        if !(0..140).contains(&x) || !(0..140).contains(&y) {
+            return false;
+        }
+        let off = (y as usize * 140 + x as usize) * 4;
+        let l = 0.299 * rgba[off] as f32
+            + 0.587 * rgba[off + 1] as f32
+            + 0.114 * rgba[off + 2] as f32;
+        l < 160.0
+    };
+
+    // 沿点画主轴 (44,50) -> (66,67) 的法向测量各截面墨宽
+    let dx = 66.0f32 - 44.0;
+    let dy = 67.0f32 - 50.0;
+    let len = (dx * dx + dy * dy).sqrt();
+    let tx = dx / len;
+    let ty = dy / len;
+    let nx = -ty;
+    let ny = tx;
+
+    let measure_width_at = |s: f32| -> f32 {
+        let cx = 44.0 + tx * s;
+        let cy = 50.0 + ty * s;
+        let mut lo = 0i32;
+        let mut hi = 0i32;
+        let mut found = false;
+        for d in -30..=30i32 {
+            let px = (cx + nx * d as f32).round() as i32;
+            let py = (cy + ny * d as f32).round() as i32;
+            if is_ink(px, py) {
+                if !found {
+                    lo = d;
+                    found = true;
+                }
+                hi = d;
+            }
+        }
+        if found { (hi - lo + 1) as f32 } else { 0.0 }
+    };
+
+    let w_entry = measure_width_at(2.0);
+    let w_neck = measure_width_at(9.0);
+    let mut w_belly_max = 0.0f32;
+    for si in 18..=32 {
+        w_belly_max = w_belly_max.max(measure_width_at(si as f32));
+    }
+
+    // 检查 paper_bite=0.04 边缘光滑度：孤立毛刺突刺像素（仅 1~2 个四邻域为墨）应极少
+    let mut perimeter_px = 0usize;
+    let mut spike_px = 0usize;
+    for y in 20..115i32 {
+        for x in 20..115i32 {
+            if !is_ink(x, y) {
+                continue;
+            }
+            let n4 = is_ink(x - 1, y) as usize
+                + is_ink(x + 1, y) as usize
+                + is_ink(x, y - 1) as usize
+                + is_ink(x, y + 1) as usize;
+            if n4 < 4 {
+                perimeter_px += 1;
+                if n4 <= 1 {
+                    spike_px += 1;
+                }
+            }
+        }
+    }
+    let spike_ratio = spike_px as f32 / perimeter_px.max(1) as f32;
+
+    assert!(
+        w_entry > 2.5 && w_entry <= 12.0 && w_belly_max >= 26.0 && w_entry <= w_belly_max * 0.42 && w_neck < w_belly_max * 0.72,
+        "Short teardrop dot must preserve pointed entry without belly engulfment: w_entry={w_entry:.1}, w_neck={w_neck:.1}, w_belly_max={w_belly_max:.1}"
+    );
+    assert!(
+        spike_ratio < 0.08,
+        "paper_bite=0.04 wet dot must have smooth meniscus perimeter without spiky teeth: spike_px={spike_px}, perimeter_px={perimeter_px}, ratio={spike_ratio:.3}"
+    );
+}
+
+#[test]
+fn extrapolated_cangfeng_entry_opaque_mineral_and_dense_bend_invariance() {
+    // 1. 藏锋入笔（CangFeng）在实测 widths[] 下不被逆锋微钩误触发方折尖削
+    {
+        let mut world = InkPhysicsWorld::new(0x7202, 220, 120);
+        let pts = vec![
+            StrokeSamplePoint { x: 40.0, y: 60.0, pressure: 0.88, width: Some(24.0), ..Default::default() },
+            StrokeSamplePoint { x: 100.0, y: 60.0, pressure: 0.82, width: Some(22.0), ..Default::default() },
+            StrokeSamplePoint { x: 180.0, y: 60.0, pressure: 0.85, width: Some(24.0), ..Default::default() },
+        ];
+        let mut req = InkStrokeRequest::default();
+        req.layer_id = "L_cf";
+        req.brush_name = "maobi-jianhao";
+        req.paper_kind = XuanPaperKind::XuanRaw;
+        req.points = &pts;
+        req.size_px = 24.0;
+        req.entry_style = crate::EntryStyle::CangFeng;
+        req.exit_style = crate::ExitStyle::HuiFeng;
+        req.fallback_tip_ink = 0.95;
+        req.fallback_belly_ink = 0.90;
+        req.fallback_water = 0.45;
+        req.evolve_steps = 1;
+        req.atom_seq = 1;
+        world.apply_stroke(&req);
+
+        let bg = [248u8, 244, 236];
+        let rgba = render_layer_rgba(&world, "L_cf", bg);
+        let dark_at_entry = (48..=72usize)
+            .filter(|&y| {
+                let off = (y * 220 + 42) * 4;
+                (0.299 * rgba[off] as f32 + 0.587 * rgba[off + 1] as f32 + 0.114 * rgba[off + 2] as f32) < 120.0
+            })
+            .count();
+        assert!(
+            dark_at_entry >= 16,
+            "CangFeng entry should stay full and rounded (~22-24px), got {dark_at_entry}px"
+        );
+    }
+
+    // 2. 不透明重矿物质颜料（胡粉）压覆在已固着重黑墨上时，保持明亮遮盖而不被底层扣除发灰
+    {
+        let mut world = InkPhysicsWorld::new(0x7203, 180, 140);
+        let dark_pts = vec![
+            StrokeSamplePoint { x: 30.0, y: 70.0, pressure: 0.92, ..Default::default() },
+            StrokeSamplePoint { x: 150.0, y: 70.0, pressure: 0.92, ..Default::default() },
+        ];
+        let mut dark_req = InkStrokeRequest::default();
+        dark_req.layer_id = "L_min";
+        dark_req.brush_name = "maobi-jianhao";
+        dark_req.paper_kind = XuanPaperKind::XuanRaw;
+        dark_req.points = &dark_pts;
+        dark_req.size_px = 36.0;
+        dark_req.fallback_tip_ink = 0.98;
+        dark_req.fallback_belly_ink = 0.95;
+        dark_req.fallback_water = 0.42;
+        dark_req.evolve_steps = 28;
+        dark_req.atom_seq = 1;
+        world.apply_stroke(&dark_req);
+
+        let white_pts = vec![
+            StrokeSamplePoint { x: 90.0, y: 30.0, pressure: 0.90, ..Default::default() },
+            StrokeSamplePoint { x: 90.0, y: 110.0, pressure: 0.90, ..Default::default() },
+        ];
+        let mut white_req = InkStrokeRequest::default();
+        white_req.layer_id = "L_min";
+        white_req.brush_name = "maobi-yanghao";
+        white_req.paper_kind = XuanPaperKind::XuanRaw;
+        white_req.points = &white_pts;
+        white_req.size_px = 24.0;
+        white_req.pigment_type = "hu_fen";
+        white_req.fallback_tip_rgb = [245, 242, 236];
+        white_req.fallback_belly_rgb = [245, 242, 236];
+        white_req.fallback_tip_ink = 0.95;
+        white_req.fallback_belly_ink = 0.92;
+        white_req.fallback_water = 0.40;
+        white_req.wet_overlap_ceiling = 0.85;
+        white_req.evolve_steps = 8;
+        white_req.atom_seq = 2;
+        world.apply_stroke(&white_req);
+
+        let bg = [245u8, 240, 232];
+        let rgba = render_layer_rgba(&world, "L_min", bg);
+        let mut sum_cross = 0.0f32;
+        let mut sum_dark = 0.0f32;
+        for y in 66..=74usize {
+            for x in 86..=94usize {
+                let off = (y * 180 + x) * 4;
+                sum_cross += 0.299 * rgba[off] as f32 + 0.587 * rgba[off + 1] as f32 + 0.114 * rgba[off + 2] as f32;
+            }
+            for x in 46..=54usize {
+                let off = (y * 180 + x) * 4;
+                sum_dark += 0.299 * rgba[off] as f32 + 0.587 * rgba[off + 1] as f32 + 0.114 * rgba[off + 2] as f32;
+            }
+        }
+        let l_cross = sum_cross / 81.0;
+        let l_dark = sum_dark / 81.0;
+        assert!(
+            l_cross > l_dark + 55.0,
+            "Opaque HuFen over dried dark ink must remain visibly bright: l_cross={l_cross:.1}, l_dark={l_dark:.1}"
+        );
+    }
+
+    // 3. 弧长不变转折曲率：4× 加密采样弯折与稀疏采样弯折保持一致的墨量沉积
+    {
+        let render_bend = |dense: bool| -> f32 {
+            let mut world = InkPhysicsWorld::new(0x7204, 220, 220);
+            let mut pts = Vec::new();
+            let n = if dense { 36 } else { 9 };
+            for i in 0..=n {
+                let t = i as f32 / n as f32;
+                let ang = -core::f32::consts::FRAC_PI_2 + t * core::f32::consts::PI * 0.65;
+                pts.push(StrokeSamplePoint {
+                    x: 110.0 + 48.0 * libm::cosf(ang),
+                    y: 110.0 + 48.0 * libm::sinf(ang),
+                    pressure: 0.78,
+                    ..Default::default()
+                });
+            }
+            let mut req = InkStrokeRequest::default();
+            req.layer_id = "L_bend";
+            req.brush_name = "maobi-jianhao";
+            req.paper_kind = XuanPaperKind::XuanRaw;
+            req.points = &pts;
+            req.size_px = 26.0;
+            req.fallback_tip_ink = 0.88;
+            req.fallback_belly_ink = 0.82;
+            req.fallback_water = 0.42;
+            req.evolve_steps = 1;
+            req.atom_seq = 1;
+            world.apply_stroke(&req);
+            let bg = [248u8, 244, 236];
+            let rgba = render_layer_rgba(&world, "L_bend", bg);
+            rgba.chunks_exact(4)
+                .filter(|c| (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) < 160.0)
+                .count() as f32
+        };
+        let area_coarse = render_bend(false);
+        let area_dense = render_bend(true);
+        let rel_diff = (area_dense - area_coarse).abs() / area_coarse.max(1.0);
+        assert!(
+            rel_diff < 0.12,
+            "4x dense curve bend should preserve ink area invariance: coarse={area_coarse}, dense={area_dense}, rel_diff={rel_diff:.3}"
+        );
+    }
+}
