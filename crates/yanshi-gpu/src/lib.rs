@@ -145,36 +145,11 @@ impl Quantizer {
 
     /// **★ 唯一的异步实现 ✗ ★**（**第 468 轮 ✓；**`gpu-webgpu-discussion.md` 第 445 轮 ✓）：
     async fn new_async_inner(lut: &[f32]) -> Result<Self, String> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions::default())
-            .await
-            .map_err(|e| format!("no_adapter:{e:?}"))?;
-        let info = adapter.get_info();
-        let adapter_note = format!(
-            "adapter:{:?}:{:?}:{}",
-            info.backend, info.device_type, info.name
-        );
-        let probe_wants_timestamps = std::env::var_os("YANSHI_RENDER_PROBE").is_some()
-            && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-        let required_features = if probe_wants_timestamps {
-            wgpu::Features::TIMESTAMP_QUERY
-        } else {
-            wgpu::Features::empty()
-        };
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                required_features,
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| format!("no_device:{e:?}"))?;
-        device.on_uncaptured_error(Box::new(|e| {
-            eprintln!("PROBE WGPU 真错误：{e:?}");
-        }));
-        device.on_uncaptured_error(Box::new(|e| {
-            eprintln!("PROBE WGPU 真错误：{e:?}");
-        }));
+        let shared = crate::shared_device::acquire_shared_device(true).await?;
+        let device = shared.device;
+        let queue = shared.queue;
+        let adapter_note = format!("adapter:{}", shared.adapter_info);
+        let device_class = shared.device_class;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("yanshi-gpu-quantize"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -195,13 +170,7 @@ impl Quantizer {
             mapped_at_creation: false,
         });
         queue.write_buffer(&lut_buf, 0, &lut_bytes);
-        let device_class = match info.device_type {
-            wgpu::DeviceType::DiscreteGpu => DeviceClass::Discrete,
-            wgpu::DeviceType::IntegratedGpu => DeviceClass::Integrated,
-            wgpu::DeviceType::VirtualGpu => DeviceClass::Virtual,
-            wgpu::DeviceType::Cpu => DeviceClass::Cpu,
-            wgpu::DeviceType::Other => DeviceClass::Other,
-        };
+
         Ok(Self {
             device,
             queue,

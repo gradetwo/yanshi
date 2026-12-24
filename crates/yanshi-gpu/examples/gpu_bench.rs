@@ -364,6 +364,34 @@ fn main() {
                 "[Chain]  15. 19-stage fused VRAM chain (box->gauss->motion->edge->lut3d->exp->bc->sat->vib->wb->lvl->relief->sharp->glow->hp->inv->vignette, {fw}×{fh}): {:.2} ms",
                 t.elapsed().as_secs_f64() * 1e3
             );
+
+            let mut rgba8_out = vec![0u8; (fw * fh * 4) as usize];
+            let t = Instant::now();
+            sb_gpu
+                .apply_filter_chain_to_rgba8(
+                    &px,
+                    fw,
+                    fh,
+                    &[
+                        SpatialFilterOp::GaussianBlur { sigma: 3.0 },
+                        SpatialFilterOp::Exposure { ev: 0.25, opacity: 0.8 },
+                        SpatialFilterOp::Vignette {
+                            origin_minus_cx: -512.0,
+                            origin_minus_cy: -512.0,
+                            inv_max: 1.0 / 724.08,
+                            radius: 0.4,
+                            inv_soft: 2.0,
+                            strength: 0.75,
+                        },
+                    ],
+                    Some([1.0, 1.0, 1.0, 1.0]),
+                    &mut rgba8_out,
+                )
+                .expect("apply_filter_chain_to_rgba8");
+            println!(
+                "[Chain]  16. 3-stage fused VRAM chain + RGBA8 quantize (4× smaller readback, {fw}×{fh}): {:.2} ms",
+                t.elapsed().as_secs_f64() * 1e3
+            );
         }
         Err(e) => println!("[Filter/Spatial] skipped (CPU fallback): {e}"),
     }

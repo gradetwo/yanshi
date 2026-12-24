@@ -72,16 +72,26 @@ pub(crate) async fn acquire_shared_device(
         return Err(format!("software_adapter_skipped:{adapter_info}"));
     }
 
+    let probe_wants_timestamps = std::env::var_os("YANSHI_RENDER_PROBE").is_some()
+        && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+    let required_features = if probe_wants_timestamps {
+        wgpu::Features::TIMESTAMP_QUERY
+    } else {
+        wgpu::Features::empty()
+    };
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("yanshi-shared-compute-device"),
-            required_features: wgpu::Features::empty(),
+            required_features,
             required_limits: wgpu::Limits::default(),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
         })
         .await
         .map_err(|e| format!("no_device:{e:?}"))?;
+    device.on_uncaptured_error(Box::new(|e| {
+        eprintln!("PROBE WGPU 真错误：{e:?}");
+    }));
 
     let shared = SharedGpuDevice {
         device,

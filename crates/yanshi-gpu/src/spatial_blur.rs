@@ -18,6 +18,7 @@ const SHADER_COLOR_ADJUST: &str = include_str!("shaders/color_adjust.wgsl");
 const SHADER_SEPARABLE_BLUR: &str = include_str!("shaders/separable_blur.wgsl");
 const SHADER_BLUR_MIX: &str = include_str!("shaders/blur_mix.wgsl");
 const SHADER_COLOR_GRADE: &str = include_str!("shaders/color_grade.wgsl");
+const SHADER_CHAIN_QUANTIZE_RGBA8: &str = include_str!("shaders/chain_quantize_rgba8.wgsl");
 
 static MOTION_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static RADIAL_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -312,11 +313,21 @@ pub struct SpatialBlurGpu {
     separable_blur_v_tiled_pipeline: wgpu::ComputePipeline,
     blur_mix_pipeline: wgpu::ComputePipeline,
     color_grade_pipeline: wgpu::ComputePipeline,
+    chain_quantize_rgba8_pipeline: wgpu::ComputePipeline,
     buffer_pool: std::sync::Mutex<Vec<(u64, u32, wgpu::Buffer)>>,
     readback_pool: std::sync::Mutex<Option<(u64, wgpu::Buffer)>>,
     upload_scratch: std::sync::Mutex<Vec<u8>>,
     adapter_note: String,
     device_class: DeviceClass,
+}
+
+enum ChainIo<'a> {
+    F32(&'a mut [f32]),
+    Rgba8 {
+        src: &'a [f32],
+        dst: &'a mut [u8],
+        bg: Option<[f32; 4]>,
+    },
 }
 
 impl SpatialBlurGpu {
@@ -388,6 +399,8 @@ impl SpatialBlurGpu {
             make_sep_entry("separable-blur-v-tiled-pipeline", "main_v_tiled");
         let blur_mix_pipeline = make_pipeline("blur-mix-pipeline", SHADER_BLUR_MIX);
         let color_grade_pipeline = make_pipeline("color-grade-pipeline", SHADER_COLOR_GRADE);
+        let chain_quantize_rgba8_pipeline =
+            make_pipeline("chain-quantize-rgba8-pipeline", SHADER_CHAIN_QUANTIZE_RGBA8);
 
         Ok(Self {
             device,
@@ -405,6 +418,7 @@ impl SpatialBlurGpu {
             separable_blur_v_tiled_pipeline,
             blur_mix_pipeline,
             color_grade_pipeline,
+            chain_quantize_rgba8_pipeline,
             buffer_pool: std::sync::Mutex::new(Vec::new()),
             readback_pool: std::sync::Mutex::new(None),
             upload_scratch: std::sync::Mutex::new(Vec::new()),
@@ -924,20 +938,67 @@ impl SpatialBlurGpu {
         if ops.is_empty() || width == 0 || height == 0 {
             return Ok(());
         }
-        let expected_len = (width as usize)
+        self.apply_filter_chain_inner(width, height, ops, ChainIo::F32(pixels))
+    }
+
+    /// 在单一 `CommandEncoder` 与单次 `queue.submit` 内执行多段显存滤镜链，并在链尾直接融合
+    /// `f32 -> RGBA8 sRGB` 量化（可选线性背景合成 `bg`），将 PCIe 回读带宽压缩 **4×**（`4 B/px`）。
+    pub fn apply_filter_chain_to_rgba8(
+        &self,
+        src_pixels: &[f32],
+        width: u32,
+        height: u32,
+        ops: &[SpatialFilterOp],
+        bg: Option<[f32; 4]>,
+        dst_rgba8: &mut [u8],
+    ) -> Result<(), String> {
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        self.apply_filter_chain_inner(
+            width,
+            height,
+            ops,
+            ChainIo::Rgba8 {
+                src: src_pixels,
+                dst: dst_rgba8,
+                bg,
+            },
+        )
+    }
+
+    fn apply_filter_chain_inner(
+        &self,
+        width: u32,
+        height: u32,
+        ops: &[SpatialFilterOp],
+        mut io: ChainIo<'_>,
+    ) -> Result<(), String> {
+        let pixel_count = (width as usize)
             .checked_mul(height as usize)
-            .and_then(|n| n.checked_mul(4))
             .ok_or_else(|| "spatial_chain_dim_overflow".to_owned())?;
-        if pixels.len() != expected_len {
+        let expected_len = pixel_count
+            .checked_mul(4)
+            .ok_or_else(|| "spatial_chain_dim_overflow".to_owned())?;
+        let src_slice: &[f32] = match &io {
+            ChainIo::F32(p) => p,
+            ChainIo::Rgba8 { src, dst, .. } => {
+                if dst.len() != expected_len {
+                    return Err("spatial_chain_rgba8_len_mismatch".to_owned());
+                }
+                src
+            }
+        };
+        if src_slice.len() != expected_len {
             return Err(format!(
                 "spatial_chain_len_mismatch: got {} expected {}",
-                pixels.len(),
+                src_slice.len(),
                 expected_len
             ));
         }
 
         let t0 = std::time::Instant::now();
-        let byte_len = pixels.len() * 4;
+        let byte_len = src_slice.len() * 4;
         let copy_len = ((byte_len as u64 + 3) & !3).max(4);
         let u_usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         let pp_usage = wgpu::BufferUsages::STORAGE
@@ -956,7 +1017,7 @@ impl SpatialBlurGpu {
         if src_bytes.capacity() < byte_len {
             src_bytes.reserve(byte_len - src_bytes.len());
         }
-        for &f in pixels.iter() {
+        for &f in src_slice.iter() {
             src_bytes.extend_from_slice(&f.to_le_bytes());
         }
         let buf_a = self.upload_bytes("spatial-chain-a", &src_bytes, pp_usage);
@@ -1995,7 +2056,7 @@ impl SpatialBlurGpu {
             executed += 1;
         }
 
-        if executed == 0 {
+        if executed == 0 && matches!(io, ChainIo::F32(_)) {
             self.release_buffer(buf_a, pp_usage);
             self.release_buffer(buf_b, pp_usage);
             if let Some(c) = buf_c {
@@ -2005,14 +2066,70 @@ impl SpatialBlurGpu {
         }
 
         let final_buf = if src_is_a { &buf_a } else { &buf_b };
-        let staging = self.acquire_staging(copy_len);
-        enc.copy_buffer_to_buffer(final_buf, 0, &staging, 0, copy_len);
-        self.queue.submit(Some(enc.finish()));
-        let res = self.finish_readback_with(staging, byte_len, copy_len, |raw| {
-            for (dst, chunk) in pixels.iter_mut().zip(raw.chunks_exact(4)) {
-                *dst = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let res = match &mut io {
+            ChainIo::F32(pixels) => {
+                let staging = self.acquire_staging(copy_len);
+                enc.copy_buffer_to_buffer(final_buf, 0, &staging, 0, copy_len);
+                self.queue.submit(Some(enc.finish()));
+                self.finish_readback_with(staging, byte_len, copy_len, |raw| {
+                    for (dst, chunk) in pixels.iter_mut().zip(raw.chunks_exact(4)) {
+                        *dst = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    }
+                })
             }
-        });
+            ChainIo::Rgba8 { dst, bg, .. } => {
+                let rgba8_bytes = pixel_count * 4;
+                let rgba8_copy = ((rgba8_bytes as u64 + 3) & !3).max(4);
+                let out_u32_buf = self.acquire_buffer("spatial-chain-q-out", rgba8_copy, pp_usage);
+                let mut u_q = [0u8; 32];
+                u_q[0..4].copy_from_slice(&(pixel_count as u32).to_le_bytes());
+                if let Some(bg_c) = *bg {
+                    u_q[4..8].copy_from_slice(&1u32.to_le_bytes());
+                    u_q[16..20].copy_from_slice(&bg_c[0].to_le_bytes());
+                    u_q[20..24].copy_from_slice(&bg_c[1].to_le_bytes());
+                    u_q[24..28].copy_from_slice(&bg_c[2].to_le_bytes());
+                    u_q[28..32].copy_from_slice(&bg_c[3].to_le_bytes());
+                }
+                let u_q_buf = self.acquire_buffer("spatial-chain-q-u", 32, u_usage);
+                self.queue.write_buffer(&u_q_buf, 0, &u_q);
+                let bg_q = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("spatial-chain-q-bg"),
+                    layout: &self.chain_quantize_rgba8_pipeline.get_bind_group_layout(0),
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: u_q_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: final_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: out_u32_buf.as_entire_binding(),
+                        },
+                    ],
+                });
+                {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("spatial-chain-q-pass"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(&self.chain_quantize_rgba8_pipeline);
+                    pass.set_bind_group(0, &bg_q, &[]);
+                    pass.dispatch_workgroups((pixel_count as u32).div_ceil(256), 1, 1);
+                }
+                let staging = self.acquire_staging(rgba8_copy);
+                enc.copy_buffer_to_buffer(&out_u32_buf, 0, &staging, 0, rgba8_copy);
+                self.queue.submit(Some(enc.finish()));
+                let r = self.finish_readback_with(staging, rgba8_bytes, rgba8_copy, |raw| {
+                    dst.copy_from_slice(&raw[..rgba8_bytes]);
+                });
+                self.release_buffer(u_q_buf, u_usage);
+                self.release_buffer(out_u32_buf, pp_usage);
+                r
+            }
+        };
         for u_buf in u_bufs {
             self.release_buffer(u_buf, u_usage);
         }
@@ -2136,5 +2253,65 @@ mod tests {
         )
         .expect("GPU filter chain failed");
         assert!(g_px.iter().all(|v| v.is_finite()));
+
+        // 验证链尾融合 RGBA8 量化（含线性白底合成）与 f32 链路 + CPU sRGB 量化偏差 <= 1 LSB
+        let mut f32_px = vec![0.0f32; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let a = 0.25 + 0.75 * (x as f32 / w as f32);
+                f32_px[idx] = (0.15 + 0.7 * (x as f32 / w as f32)) * a;
+                f32_px[idx + 1] = (0.2 + 0.6 * (y as f32 / h as f32)) * a;
+                f32_px[idx + 2] = 0.5 * a;
+                f32_px[idx + 3] = a;
+            }
+        }
+        let ops = [
+            SpatialFilterOp::Exposure { ev: 0.25, opacity: 1.0 },
+            SpatialFilterOp::Vignette {
+                origin_minus_cx: -(w as f32 * 0.5),
+                origin_minus_cy: -(h as f32 * 0.5),
+                inv_max: 1.0 / ((w * w + h * h) as f32).sqrt().max(1.0),
+                radius: 0.4,
+                inv_soft: 2.0,
+                strength: 0.5,
+            },
+        ];
+        let mut ref_f32 = f32_px.clone();
+        gpu.apply_filter_chain(&mut ref_f32, w, h, &ops)
+            .expect("ref chain failed");
+        let bg = [1.0f32, 1.0, 1.0, 1.0];
+        let mut gpu_rgba8 = vec![0u8; (w * h * 4) as usize];
+        gpu.apply_filter_chain_to_rgba8(&f32_px, w, h, &ops, Some(bg), &mut gpu_rgba8)
+            .expect("rgba8 chain failed");
+        let srgb_u8 = |v: f32| -> u8 {
+            let c = v.clamp(0.0, 1.0);
+            let e = if c <= 0.0031308 {
+                12.92 * c
+            } else {
+                1.055 * libm::powf(c, 1.0 / 2.4) - 0.055
+            };
+            (e * 255.0 + 0.5).floor().clamp(0.0, 255.0) as u8
+        };
+        for i in 0..(w * h) as usize {
+            let b = i * 4;
+            let a_in = ref_f32[b + 3];
+            let oma = 1.0 - a_in;
+            let c0 = ref_f32[b] + bg[0] * oma;
+            let c1 = ref_f32[b + 1] + bg[1] * oma;
+            let c2 = ref_f32[b + 2] + bg[2] * oma;
+            let a = (a_in + bg[3] * oma).clamp(0.0, 1.0);
+            let inv_a = if a > 0.0 { 1.0 / a } else { 0.0 };
+            let exp = [
+                srgb_u8(c0 * inv_a),
+                srgb_u8(c1 * inv_a),
+                srgb_u8(c2 * inv_a),
+                (a * 255.0 + 0.5).floor().clamp(0.0, 255.0) as u8,
+            ];
+            for ch in 0..4 {
+                let diff = (gpu_rgba8[b + ch] as i32 - exp[ch] as i32).abs();
+                assert!(diff <= 1, "rgba8 链尾量化偏差 > 1 LSB at px {i} ch {ch}: gpu={} exp={}", gpu_rgba8[b + ch], exp[ch]);
+            }
+        }
     }
 }
