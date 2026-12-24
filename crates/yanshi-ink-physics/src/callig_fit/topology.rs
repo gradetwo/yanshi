@@ -2,6 +2,95 @@
 
 use super::*;
 
+/// 剥离连接到分叉口的短毛刺（最多 3 轮、每轮 <= 3px），并安全处理贴到网格边界的骨架。
+fn prune_short_spurs(skel: &mut [u8], size: usize) {
+    if size < 2 || skel.len() < size * size {
+        return;
+    }
+    let nbrs: [(isize, isize); 8] = [
+        (1, 0),
+        (1, 1),
+        (0, 1),
+        (-1, 1),
+        (-1, 0),
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+    ];
+    let degree = |x: usize, y: usize, grid: &[u8]| -> usize {
+        let mut d = 0usize;
+        for &(dx, dy) in &nbrs {
+            let nx = x as isize + dx;
+            let ny = y as isize + dy;
+            if nx >= 0
+                && ny >= 0
+                && (nx as usize) < size
+                && (ny as usize) < size
+                && grid[(ny as usize) * size + (nx as usize)] != 0
+            {
+                d += 1;
+            }
+        }
+        d
+    };
+
+    for _ in 0..3 {
+        let mut spurs = Vec::new();
+        for y in 1..size - 1 {
+            for x in 1..size - 1 {
+                if skel[y * size + x] != 0 && degree(x, y, skel) == 1 {
+                    let mut branch = vec![(x, y)];
+                    let mut cx = x;
+                    let mut cy = y;
+                    let mut prev = (x, y);
+                    let mut hit_junction = false;
+                    for _step in 0..3 {
+                        let mut next = None;
+                        for &(dx, dy) in &nbrs {
+                            let nx_i = cx as isize + dx;
+                            let ny_i = cy as isize + dy;
+                            if nx_i < 0
+                                || ny_i < 0
+                                || nx_i >= size as isize
+                                || ny_i >= size as isize
+                            {
+                                continue;
+                            }
+                            let nx = nx_i as usize;
+                            let ny = ny_i as usize;
+                            if (nx, ny) != prev && skel[ny * size + nx] != 0 {
+                                next = Some((nx, ny));
+                                break;
+                            }
+                        }
+                        if let Some((nx, ny)) = next {
+                            if degree(nx, ny, skel) >= 3 {
+                                hit_junction = true;
+                                break;
+                            }
+                            branch.push((nx, ny));
+                            prev = (cx, cy);
+                            cx = nx;
+                            cy = ny;
+                        } else {
+                            break;
+                        }
+                    }
+                    if hit_junction {
+                        spurs.extend(branch);
+                    }
+                }
+            }
+        }
+        if spurs.is_empty() {
+            break;
+        }
+        for (sx, sy) in spurs {
+            skel[sy * size + sx] = 0;
+        }
+    }
+}
+
 /// Zhang-Suen 细化 + 连通域去噪 + 毛刺剪枝 + 共线断笔缝合 + 端头延伸到墨迹边界 + EDT 半径反演。
 pub(super) fn extract_strokes_from_ink_skeleton(
     target_ink: &[f32],
@@ -193,6 +282,9 @@ pub(super) fn extract_strokes_from_ink_skeleton(
         }
     }
 
+    // 短毛刺剪枝（最多 3 轮剥离连接到分叉口的 <= 3px 细毛刺）
+    prune_short_spurs(&mut skel, size);
+
     let nbrs: [(isize, isize); 8] = [
         (1, 0),
         (1, 1),
@@ -219,54 +311,6 @@ pub(super) fn extract_strokes_from_ink_skeleton(
         }
         d
     };
-
-    // 短毛刺剪枝（最多 3 轮剥离连接到分叉口的 <= 3px 细毛刺）
-    for _ in 0..3 {
-        let mut spurs = Vec::new();
-        for y in 1..size - 1 {
-            for x in 1..size - 1 {
-                if skel[y * size + x] != 0 && degree(x, y, &skel) == 1 {
-                    let mut branch = vec![(x, y)];
-                    let mut cx = x;
-                    let mut cy = y;
-                    let mut prev = (x, y);
-                    let mut hit_junction = false;
-                    for _step in 0..3 {
-                        let mut next = None;
-                        for &(dx, dy) in &nbrs {
-                            let nx = (cx as isize + dx) as usize;
-                            let ny = (cy as isize + dy) as usize;
-                            if (nx, ny) != prev && skel[ny * size + nx] != 0 {
-                                next = Some((nx, ny));
-                                break;
-                            }
-                        }
-                        if let Some((nx, ny)) = next {
-                            if degree(nx, ny, &skel) >= 3 {
-                                hit_junction = true;
-                                break;
-                            }
-                            branch.push((nx, ny));
-                            prev = (cx, cy);
-                            cx = nx;
-                            cy = ny;
-                        } else {
-                            break;
-                        }
-                    }
-                    if hit_junction {
-                        spurs.extend(branch);
-                    }
-                }
-            }
-        }
-        if spurs.is_empty() {
-            break;
-        }
-        for (sx, sy) in spurs {
-            skel[sy * size + sx] = 0;
-        }
-    }
 
     let mut endpoints = Vec::new();
     let mut others = Vec::new();
@@ -1930,6 +1974,19 @@ mod tests {
             width_left: None, width_right: None, nib_angle_deg: None, nib_ar: None,
             tilt_angle_deg: None,
         }
+    }
+
+    #[test]
+    fn spur_pruning_handles_skeleton_touching_grid_border() {
+        let size = 16usize;
+        let mut skel = vec![0u8; size * size];
+        // Endpoint at x=1 connected to border pixel x=0; a 3-step spur walk previously
+        // underflowed x-1 into usize::MAX and panicked on indexing.
+        skel[8 * size] = 1;
+        skel[8 * size + 1] = 1;
+        prune_short_spurs(&mut skel, size);
+        assert_eq!(skel[8 * size], 1);
+        assert_eq!(skel[8 * size + 1], 1);
     }
 
     #[test]
