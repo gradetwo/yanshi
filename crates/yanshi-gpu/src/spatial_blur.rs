@@ -12,6 +12,27 @@ const SHADER_RADIAL_BLUR: &str = include_str!("shaders/radial_blur.wgsl");
 const SHADER_EDGE_DETECT: &str = include_str!("shaders/edge_detect.wgsl");
 const SHADER_GEO_WARP: &str = include_str!("shaders/geo_warp.wgsl");
 
+static MOTION_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static RADIAL_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static EDGE_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static GEO_WARP_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SPATIAL_LAST_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 读取空间滤镜 GPU 管线累计命中次数与最近一次执行耗时：
+/// `(motion_blur_calls, radial_blur_calls, edge_detect_calls, geo_warp_calls, last_us)`。
+#[must_use]
+pub fn spatial_blur_gpu_stats() -> (u64, u64, u64, u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (
+        MOTION_CALLS.load(Relaxed),
+        RADIAL_CALLS.load(Relaxed),
+        EDGE_CALLS.load(Relaxed),
+        GEO_WARP_CALLS.load(Relaxed),
+        SPATIAL_LAST_US.load(Relaxed),
+    )
+}
+
+
 /// 空间多采样模糊 GPU 加速最小像素阈值（按适配器等级区分）。
 #[must_use]
 pub const fn spatial_blur_min_pixels(class: DeviceClass) -> usize {
@@ -258,6 +279,7 @@ impl SpatialBlurGpu {
         if total_px == 0 {
             return Ok(());
         }
+        let t0 = std::time::Instant::now();
         if pixels.len() != total_px * 4 {
             return Err("spatial_blur_pixels_length_mismatch".to_owned());
         }
@@ -326,6 +348,7 @@ impl SpatialBlurGpu {
         for (dst, c) in pixels.iter_mut().zip(raw.chunks_exact(4)) {
             *dst = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
         }
+        SPATIAL_LAST_US.store(t0.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
 
@@ -352,7 +375,9 @@ impl SpatialBlurGpu {
         u[20..24].copy_from_slice(&dx.to_le_bytes());
         u[24..28].copy_from_slice(&dy.to_le_bytes());
         u[28..32].copy_from_slice(&scale.to_le_bytes());
-        self.dispatch_2d(&self.motion_pipeline, &u, pixels, width, height)
+        self.dispatch_2d(&self.motion_pipeline, &u, pixels, width, height)?;
+        MOTION_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 
     /// 原地对预乘 RGBA `f32` 图像执行径向缩放模糊（`samples` 范围为 `2..=32`）。
@@ -379,7 +404,9 @@ impl SpatialBlurGpu {
         u[20..24].copy_from_slice(&cy.to_le_bytes());
         u[24..28].copy_from_slice(&step_t.to_le_bytes());
         u[28..32].copy_from_slice(&inv_n.to_le_bytes());
-        self.dispatch_2d(&self.radial_pipeline, &u, pixels, width, height)
+        self.dispatch_2d(&self.radial_pipeline, &u, pixels, width, height)?;
+        RADIAL_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 
     /// 原地对预乘 RGBA `f32` 图像执行 3×3 Sobel 边缘检测。
@@ -397,7 +424,9 @@ impl SpatialBlurGpu {
         u[0..4].copy_from_slice(&width.to_le_bytes());
         u[4..8].copy_from_slice(&height.to_le_bytes());
         u[8..12].copy_from_slice(&strength.to_le_bytes());
-        self.dispatch_2d(&self.edge_pipeline, &u, pixels, width, height)
+        self.dispatch_2d(&self.edge_pipeline, &u, pixels, width, height)?;
+        EDGE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 
     /// 原地对预乘 RGBA `f32` 图像执行统一几何逆映射（镜头畸变/色差/暗角 + 透视单应性 + 16-tap Catmull-Rom）。
@@ -440,7 +469,9 @@ impl SpatialBlurGpu {
             let off = 16 + i * 4;
             u[off..off + 4].copy_from_slice(&v.to_le_bytes());
         }
-        self.dispatch_2d(&self.geo_warp_pipeline, &u, pixels, width, height)
+        self.dispatch_2d(&self.geo_warp_pipeline, &u, pixels, width, height)?;
+        GEO_WARP_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 }
 

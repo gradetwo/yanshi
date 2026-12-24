@@ -313,24 +313,6 @@ pub(super) fn merged_geo_warp(
     let frame = (canvas.0 as f32, canvas.1 as f32);
     let scale = geo_auto_crop_scale(quad, lens, frame);
     let (v1, v2) = (2.0 * lens.vignette_strength, 0.5 * lens.vignette_strength);
-    thread_local! {
-        static GEO_WARP_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-    let mut snapshot = GEO_WARP_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
-    snapshot.clear();
-    snapshot.extend_from_slice(buffer.pixels());
-    struct GeoScratchGuard(Vec<f32>);
-    impl Drop for GeoScratchGuard {
-        fn drop(&mut self) {
-            let mut v = std::mem::take(&mut self.0);
-            if v.capacity() <= 16 * 1024 * 1024 {
-                v.clear();
-                GEO_WARP_SCRATCH.with(|c| *c.borrow_mut() = v);
-            }
-        }
-    }
-    let guard = GeoScratchGuard(snapshot);
-    let src_pixels: &[f32] = &guard.0;
     let bbox = buffer.bbox();
     let (fox, foy) = (bbox.x as f32, bbox.y as f32);
     let (wu, hu) = (w as usize, h as usize);
@@ -372,6 +354,24 @@ pub(super) fn merged_geo_warp(
             }
         }
     }
+    thread_local! {
+        static GEO_WARP_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut snapshot = GEO_WARP_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    snapshot.clear();
+    snapshot.extend_from_slice(buffer.pixels());
+    struct GeoScratchGuard(Vec<f32>);
+    impl Drop for GeoScratchGuard {
+        fn drop(&mut self) {
+            let mut v = std::mem::take(&mut self.0);
+            if v.capacity() <= 16 * 1024 * 1024 {
+                v.clear();
+                GEO_WARP_SCRATCH.with(|c| *c.borrow_mut() = v);
+            }
+        }
+    }
+    let guard = GeoScratchGuard(snapshot);
+    let src_pixels: &[f32] = &guard.0;
     parallel_row_bands(buffer.pixels_mut(), wu, hu, |y0, band| {
         crate::simd::merged_geo_warp_band(
             band, src_pixels, wu, hu, y0, hom_arr, lens.k1, lens.k2, lens.tca_r, lens.tca_b, v1,

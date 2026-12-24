@@ -9,6 +9,19 @@ use crate::{block_on, supports_sync_init, DeviceClass};
 
 const SHADER_COLOR_LUT_3D: &str = include_str!("shaders/color_lut_3d.wgsl");
 
+static COLOR_LUT_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static COLOR_LUT_LAST_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 读取 3D Color LUT GPU 管线累计命中次数与最近一次执行耗时（微秒）。
+#[must_use]
+pub fn color_lut_gpu_stats() -> (u64, u64) {
+    (
+        COLOR_LUT_CALLS.load(std::sync::atomic::Ordering::Relaxed),
+        COLOR_LUT_LAST_US.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
+
 /// 单次派发最大像素数（4M 像素 = 64 MiB，满足 WebGPU 单维 65535 workgroup 与显存预算）。
 const MAX_CHUNK_PIXELS: usize = 4_194_304;
 
@@ -251,6 +264,7 @@ impl ColorLutGpu {
         if total_px == 0 {
             return Ok(());
         }
+        let t0 = std::time::Instant::now();
 
         let u_usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         let s_usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
@@ -345,6 +359,8 @@ impl ColorLutGpu {
         }
 
         self.release_buffer(lut_buf, s_usage);
+        COLOR_LUT_LAST_US.store(t0.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        COLOR_LUT_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
 }

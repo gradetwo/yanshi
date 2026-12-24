@@ -78,6 +78,7 @@ pub(super) fn health(state: &ServerState, request: &Request) -> Response {
         "gpu_stage_copy_us": stage_timing_json()["copy_us"].clone(),
         "gpu_stage_calls": stage_timing_json()["calls"].clone(),
         "spectral_gpu": spectral_gpu_timing_json(),
+        "filter_gpu": filter_gpu_timing_json(),
     "verified_blobs": stage_timing_len(),
         "selfcheck_max_channel_delta": gpu_selfcheck_delta(),
         "max_channel_delta_note": gpu_selfcheck_note(),
@@ -345,4 +346,35 @@ pub(super) fn rss_bytes() -> Option<u64> {
     let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
     let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
     Some(pages.saturating_mul(4096))
+}
+
+#[cfg(feature = "gpu")]
+pub(super) fn filter_gpu_timing_json() -> serde_json::Value {
+    let (lut_calls, lut_last_us) = yanshi_gpu::color_lut::color_lut_gpu_stats();
+    let (motion_calls, radial_calls, edge_calls, geo_warp_calls, spatial_last_us) =
+        yanshi_gpu::spatial_blur::spatial_blur_gpu_stats();
+    serde_json::json!({
+        "compiled_with_gpu": true,
+        "color_lut_calls": lut_calls,
+        "color_lut_last_us": lut_last_us,
+        "motion_blur_calls": motion_calls,
+        "radial_blur_calls": radial_calls,
+        "edge_detect_calls": edge_calls,
+        "geo_warp_calls": geo_warp_calls,
+        "spatial_last_us": spatial_last_us,
+    })
+}
+
+#[cfg(not(feature = "gpu"))]
+pub(super) fn filter_gpu_timing_json() -> serde_json::Value {
+    serde_json::json!({
+        "compiled_with_gpu": false,
+        "color_lut_calls": 0,
+        "color_lut_last_us": 0,
+        "motion_blur_calls": 0,
+        "radial_blur_calls": 0,
+        "edge_detect_calls": 0,
+        "geo_warp_calls": 0,
+        "spatial_last_us": 0,
+    })
 }
