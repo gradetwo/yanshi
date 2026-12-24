@@ -444,8 +444,25 @@ pub fn fit_calligraphy_plate_with_manifest(
                     }
                 }
 
-                // 仅在有提升空间时执行高分辨率局部 ROI 精修（严格使用 unit_mat 且带零回退护栏）
-                if warm_hi_m.soft_iou < 0.96 && !fc.strokes.is_empty() {
+                // 仅在有提升空间或含极细游丝（半宽 < 0.022 em）时执行高分辨率局部 ROI 精修（严格使用 unit_mat 且带零回退护栏）
+                let hairline_thresh_px = 0.022_f32 * work_size as f32;
+                let has_hairline = fc.strokes.iter().any(|st| {
+                    let mean_hw = if !st.points.is_empty() {
+                        st.points
+                            .iter()
+                            .map(|p| {
+                                let wl = p.width_left.unwrap_or(st.brush_size_px * 0.5);
+                                let wr = p.width_right.unwrap_or(st.brush_size_px * 0.5);
+                                0.5 * (wl + wr)
+                            })
+                            .sum::<f32>()
+                            / st.points.len() as f32
+                    } else {
+                        st.brush_size_px * 0.5
+                    };
+                    mean_hw < hairline_thresh_px
+                });
+                if (warm_hi_m.soft_iou < 0.96 || has_hairline) && !fc.strokes.is_empty() {
                     let backup_strokes = fc.strokes.clone();
                     let backup_ink = fc.final_work_ink.clone();
                     let backup_m = fc.final_metrics;

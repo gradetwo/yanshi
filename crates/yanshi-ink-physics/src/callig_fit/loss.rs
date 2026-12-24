@@ -682,8 +682,8 @@ pub(super) fn rasterize_stroke_surrogate_into(
     if st.points.len() < 2 {
         return;
     }
-    // 标定有效半径系数（与 InkPhysicsWorld 毛笔直径对齐）
-    let base_w = (st.brush_size_px * size_scale).clamp(1.2, 64.0);
+    // 标定有效半径系数（与 InkPhysicsWorld 毛笔直径对齐），允许细丝下探至亚像素并通过通量守恒核保梯度
+    let base_w = (st.brush_size_px * size_scale).clamp(0.40, 64.0);
     let mut min_x = size as f32;
     let mut min_y = size as f32;
     let mut max_x = 0.0f32;
@@ -698,15 +698,30 @@ pub(super) fn rasterize_stroke_surrogate_into(
         heap_radii = vec![0.0f32; n_pts];
         &mut heap_radii
     };
+    let mut stack_flux = [1.0f32; 64];
+    let mut heap_flux: Vec<f32>;
+    let flux_gains: &mut [f32] = if n_pts <= 64 {
+        &mut stack_flux[..n_pts]
+    } else {
+        heap_flux = vec![1.0f32; n_pts];
+        &mut heap_flux
+    };
     for (i, pt) in st.points.iter().enumerate() {
         let p = pt.pressure.clamp(0.08, 1.0);
         let w = if let Some(wscl) = pt.width_scale {
-            (base_w * wscl * (0.58 + 0.42 * p)).clamp(1.0, 56.0)
+            (base_w * wscl * (0.58 + 0.42 * p)).clamp(0.28, 56.0)
         } else {
-            (base_w * (0.32 + 0.68 * p)).clamp(1.0, 56.0)
+            (base_w * (0.32 + 0.68 * p)).clamp(0.28, 56.0)
         };
-        let r = (w * 0.43).max(0.60);
+        let r_phys = (w * 0.43).clamp(0.12, 26.0);
+        // 亚像素细丝（< 0.60px）采用等效 0.60px 核 + 积分墨通量守恒衰减，防止粗尺度截断丢梯度且不影响常规笔画标定
+        let (r, flux) = if r_phys < 0.60 {
+            (0.60_f32, (r_phys / 0.60_f32).clamp(0.20, 1.0))
+        } else {
+            (r_phys, 1.0_f32)
+        };
         radii[i] = r;
+        flux_gains[i] = flux;
         let r_ext = r + 1.5;
         min_x = min_x.min(pt.x - r_ext);
         min_y = min_y.min(pt.y - r_ext);
@@ -755,6 +770,9 @@ pub(super) fn rasterize_stroke_surrogate_into(
 
         const INV_AA: f32 = 1.0 / 0.72;
         let dr = r1 - r0;
+        let f0 = flux_gains[seg];
+        let df = flux_gains[seg + 1] - f0;
+        let seg_max_density = density * f0.max(flux_gains[seg + 1]);
         let r0_pad = r0 + 0.75;
         let vx_inv = vx * inv_len2;
         let vy_inv = vy * inv_len2;
@@ -765,7 +783,7 @@ pub(super) fn rasterize_stroke_surrogate_into(
             let row_slice = &mut vals[(py - y0) * pw..];
             for px in sx0..sx1 {
                 let slot = &mut row_slice[px - x0];
-                if *slot >= density {
+                if *slot >= seg_max_density {
                     continue;
                 }
                 let fx = px as f32 + 0.5;
@@ -776,11 +794,14 @@ pub(super) fn rasterize_stroke_surrogate_into(
                 let d2 = ex * ex + ey * ey;
                 let r_pad = r0_pad + dr * t;
                 if d2 < r_pad * r_pad {
+                    let eff_density = density * (f0 + df * t);
                     let r_inner = r_pad - INV_AA;
                     if r_inner > 0.0 && d2 <= r_inner * r_inner {
-                        *slot = density;
+                        if eff_density > *slot {
+                            *slot = eff_density;
+                        }
                     } else {
-                        let cov = ((r_pad - d2.sqrt()) * 0.72).clamp(0.0, 1.0) * density;
+                        let cov = ((r_pad - d2.sqrt()) * 0.72).clamp(0.0, 1.0) * eff_density;
                         if cov > *slot {
                             *slot = cov;
                         }

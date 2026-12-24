@@ -355,3 +355,104 @@ fn bristle_profile_override_drives_real_3d_physics_rendering() {
         l1_diff
     );
 }
+
+#[test]
+fn benchmark_suite_a_simulated_rubbing_degradation_and_confidence_gating() {
+    // 模拟黑底白字碑拓 + 硬二值化 + 约 8% 随机石花腐蚀斑点
+    let size = 256u32;
+    let auth_rgba = render_synthetic_char_rgba("口", size, "maobi-langhao", 0.42);
+    let mut rub_rgba = vec![0u8; auth_rgba.len()];
+    let mut rng_state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next_f32 = || -> f32 {
+        rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        ((rng_state >> 40) as u32) as f32 / ((1u32 << 24) as f32)
+    };
+    for i in 0..(size * size) as usize {
+        let luma = auth_rgba[i * 4];
+        // 硬二值化反转（黑底白字）+ 8% 石花白斑/腐蚀黑点
+        let is_stroke = luma < 180;
+        let noise = next_f32();
+        let v = if is_stroke {
+            if noise < 0.08 { 12u8 } else { 242u8 }
+        } else if noise < 0.04 {
+            235u8
+        } else {
+            16u8
+        };
+        rub_rgba[i * 4] = v;
+        rub_rgba[i * 4 + 1] = v;
+        rub_rgba[i * 4 + 2] = v;
+        rub_rgba[i * 4 + 3] = 255;
+    }
+
+    let cfg = FitCalligraphyConfig {
+        script: "kaishu".into(),
+        layout_mode: "single_char".into(),
+        work_size_px: 128,
+        inner_passes: 2,
+        seed: 2027,
+        ..Default::default()
+    };
+    let fit_rub = fit_calligraphy_plate(&rub_rgba, size, size, "口", &cfg);
+    assert_eq!(fit_rub.characters.len(), 1);
+    let meta = IrExportMeta {
+        plate_id: "synth_rub_kou".into(),
+        image_path: "synth_rub_kou.png".into(),
+        image_sha256: "sha256:rub".into(),
+        image_width: size,
+        image_height: size,
+        layout_mode: "single_char".into(),
+        script_variant: "auto".into(),
+        ..Default::default()
+    };
+    let (plate_ir, _) = export_plate_ir(&fit_rub, &meta);
+    let carrier = plate_ir.material.carrier_obs.as_ref().expect("carrier_obs present");
+    assert!(
+        carrier.degradation_score >= 0.55,
+        "simulated stone rubbing must be diagnosed with elevated degradation_score: {:?}",
+        carrier
+    );
+    let bristle = plate_ir
+        .material
+        .bristle_physics
+        .as_ref()
+        .expect("bristle_physics present");
+    assert!(
+        bristle.stiffness.confidence > bristle.depletion_scale.confidence,
+        "rubbing should attenuate depletion_scale confidence relative to geometric stiffness: {:?}",
+        bristle
+    );
+}
+
+#[test]
+fn benchmark_suite_a_multi_char_crossing_and_counter_cpu_budget() {
+    let size = 256u32;
+    let cfg = FitCalligraphyConfig {
+        script: "kaishu".into(),
+        layout_mode: "single_char".into(),
+        work_size_px: 128,
+        inner_passes: 2,
+        seed: 2028,
+        ..Default::default()
+    };
+    for ch in ["十", "口", "田"] {
+        let rgba = render_synthetic_char_rgba(ch, size, "maobi-jianhao", 0.48);
+        let t0 = std::time::Instant::now();
+        let res = fit_calligraphy_plate(&rgba, size, size, ch, &cfg);
+        let elapsed_ms = t0.elapsed().as_millis();
+        assert_eq!(res.characters.len(), 1);
+        assert!(
+            elapsed_ms < 3500,
+            "single glyph '{}' exceeded CPU budget: {} ms",
+            ch,
+            elapsed_ms
+        );
+        let fc = &res.characters[0];
+        assert!(
+            fc.final_metrics.soft_iou >= 0.65,
+            "glyph '{}' soft_iou too low: {}",
+            ch,
+            fc.final_metrics.soft_iou
+        );
+    }
+}
