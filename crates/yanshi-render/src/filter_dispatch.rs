@@ -548,6 +548,51 @@ pub fn relief(
     );
 }
 
+#[cfg(feature = "gpu")]
+fn try_relief_gpu(
+    buffer: &mut Buffer,
+    is_alpha_height: bool,
+    half_gain: f32,
+    lx: f32,
+    ly: f32,
+    strength: f32,
+) -> bool {
+    let gpu = match crate::filter::spatial_blur_gpu_cache()
+        .get_or_init(|| yanshi_gpu::spatial_blur::SpatialBlurGpu::new().ok())
+    {
+        Some(g) => g,
+        None => return false,
+    };
+    let (w, h) = (buffer.width(), buffer.height());
+    let total_px = (w as usize).saturating_mul(h as usize);
+    if total_px < yanshi_gpu::spatial_blur::spatial_blur_min_pixels(gpu.device_class()) {
+        return false;
+    }
+    gpu.apply_relief(
+        buffer.pixels_mut(),
+        w,
+        h,
+        is_alpha_height,
+        half_gain,
+        lx,
+        ly,
+        strength,
+    )
+    .is_ok()
+}
+
+#[cfg(not(feature = "gpu"))]
+fn try_relief_gpu(
+    _buffer: &mut Buffer,
+    _is_alpha_height: bool,
+    _half_gain: f32,
+    _lx: f32,
+    _ly: f32,
+    _strength: f32,
+) -> bool {
+    false
+}
+
 /// 应用一个滤镜对象；返回是否被识别。
 pub fn relief_with_height_source(
     buffer: &mut Buffer,
@@ -579,6 +624,9 @@ pub fn relief_with_height_source(
     let lx = light[0];
     let ly = light[1];
     let is_alpha_height = matches!(height_source, HeightSource::Alpha);
+    if try_relief_gpu(buffer, is_alpha_height, half_gain, lx, ly, strength) {
+        return;
+    }
     thread_local! {
         static RELIEF_HEIGHT_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -832,4 +880,56 @@ pub fn apply_filter(
         });
     }
     true
+}
+
+#[cfg(all(test, feature = "gpu"))]
+mod relief_gpu_tests {
+    use super::*;
+
+    #[test]
+    fn relief_gpu_matches_cpu_luma_and_alpha() {
+        let gpu = match yanshi_gpu::spatial_blur::SpatialBlurGpu::new_with_options(true) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("无 GPU/软件 Vulkan 适配器，跳过 relief 对比测试: {e}");
+                return;
+            }
+        };
+        let (w, h) = (64u32, 48u32);
+        let mut base = Buffer::new(0, 0, w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let px = base.pixels_mut();
+                let a = if (x + y) % 17 == 0 { 0.0 } else { 0.25 + 0.75 * (x as f32 / w as f32) };
+                px[idx] = (x as f32 / w as f32) * a;
+                px[idx + 1] = (y as f32 / h as f32) * a;
+                px[idx + 2] = 0.4 * a;
+                px[idx + 3] = a;
+            }
+        }
+        for (src_kind, is_alpha) in [(HeightSource::Luminance, false), (HeightSource::Alpha, true)] {
+            let mut cpu_buf = base.clone();
+            relief_with_height_source(&mut cpu_buf, 35.0, 40.0, 1.2, 3.0, src_kind);
+
+            let mut gpu_buf = base.clone();
+            let az = 35.0f32.to_radians();
+            let el = 40.0f32.to_radians();
+            let lx = libm::cosf(el) * libm::cosf(az);
+            let ly = libm::cosf(el) * libm::sinf(az);
+            gpu.apply_relief(gpu_buf.pixels_mut(), w, h, is_alpha, 1.5, lx, ly, 1.2)
+                .expect("GPU relief failed");
+
+            let max_diff = cpu_buf
+                .pixels()
+                .iter()
+                .zip(gpu_buf.pixels().iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                max_diff < 1e-5,
+                "relief GPU vs CPU 偏差过大 (is_alpha={is_alpha}): {max_diff}"
+            );
+        }
+    }
 }

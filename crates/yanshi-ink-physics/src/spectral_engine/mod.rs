@@ -714,7 +714,22 @@ impl SpectralInkWorld {
                         ft.sleeping = false;
                     }
                 }
-                let chunk = remaining.min(8);
+                // 若所有活跃湿瓦片的界内 4 邻域均已分配，流体不会跨入未分配瓦片，可拉高单次 GPU 驻留步数上限减少回读往返
+                let all_active_neighbors_present = self.fluids.iter().all(|(&c, t)| {
+                    if t.sleeping {
+                        return true;
+                    }
+                    let nbs = [
+                        (c.tx + 1 < max_tx, TileCoord { tx: c.tx + 1, ty: c.ty }),
+                        (c.tx > 0, TileCoord { tx: c.tx - 1, ty: c.ty }),
+                        (c.ty + 1 < max_ty, TileCoord { tx: c.tx, ty: c.ty + 1 }),
+                        (c.ty > 0, TileCoord { tx: c.tx, ty: c.ty - 1 }),
+                    ];
+                    nbs.iter()
+                        .all(|&(in_b, nc)| !in_b || self.fluids.contains_key(&nc))
+                });
+                let max_batch = if all_active_neighbors_present { 32 } else { 8 };
+                let chunk = remaining.min(max_batch);
                 if let Some(backend) = gpu_backend::try_step_pme_fluid_gpu(
                     self.backend_preference,
                     &mut self.fluids,

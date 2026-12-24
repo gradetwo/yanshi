@@ -232,7 +232,7 @@ fn main() {
                 t.elapsed().as_secs_f64() * 1e3
             );
 
-            let mut px = base_pixels;
+            let mut px = base_pixels.clone();
             let t = Instant::now();
             sb_gpu
                 .apply_geo_warp(
@@ -242,6 +242,16 @@ fn main() {
                 .expect("apply_geo_warp");
             println!(
                 "[Filter] 10. geo_warp ({fw}×{fh}, 16-tap Catmull-Rom + TCA): {:.2} ms",
+                t.elapsed().as_secs_f64() * 1e3
+            );
+
+            let mut px = base_pixels;
+            let t = Instant::now();
+            sb_gpu
+                .apply_relief(&mut px, fw, fh, false, 1.5, 0.7, 0.7, 1.2)
+                .expect("apply_relief");
+            println!(
+                "[Filter] 11. relief ({fw}×{fh}, 1-pass Sobel+Phong): {:.2} ms",
                 t.elapsed().as_secs_f64() * 1e3
             );
         }

@@ -11,23 +11,26 @@ const SHADER_MOTION_BLUR: &str = include_str!("shaders/motion_blur.wgsl");
 const SHADER_RADIAL_BLUR: &str = include_str!("shaders/radial_blur.wgsl");
 const SHADER_EDGE_DETECT: &str = include_str!("shaders/edge_detect.wgsl");
 const SHADER_GEO_WARP: &str = include_str!("shaders/geo_warp.wgsl");
+const SHADER_RELIEF: &str = include_str!("shaders/relief.wgsl");
 
 static MOTION_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static RADIAL_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static EDGE_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static GEO_WARP_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static RELIEF_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static SPATIAL_LAST_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// 读取空间滤镜 GPU 管线累计命中次数与最近一次执行耗时：
-/// `(motion_blur_calls, radial_blur_calls, edge_detect_calls, geo_warp_calls, last_us)`。
+/// `(motion_blur_calls, radial_blur_calls, edge_detect_calls, geo_warp_calls, relief_calls, last_us)`。
 #[must_use]
-pub fn spatial_blur_gpu_stats() -> (u64, u64, u64, u64, u64) {
+pub fn spatial_blur_gpu_stats() -> (u64, u64, u64, u64, u64, u64) {
     use std::sync::atomic::Ordering::Relaxed;
     (
         MOTION_CALLS.load(Relaxed),
         RADIAL_CALLS.load(Relaxed),
         EDGE_CALLS.load(Relaxed),
         GEO_WARP_CALLS.load(Relaxed),
+        RELIEF_CALLS.load(Relaxed),
         SPATIAL_LAST_US.load(Relaxed),
     )
 }
@@ -51,6 +54,7 @@ pub struct SpatialBlurGpu {
     radial_pipeline: wgpu::ComputePipeline,
     edge_pipeline: wgpu::ComputePipeline,
     geo_warp_pipeline: wgpu::ComputePipeline,
+    relief_pipeline: wgpu::ComputePipeline,
     buffer_pool: std::sync::Mutex<Vec<(u64, u32, wgpu::Buffer)>>,
     readback_pool: std::sync::Mutex<Option<(u64, wgpu::Buffer)>>,
     upload_scratch: std::sync::Mutex<Vec<u8>>,
@@ -134,6 +138,7 @@ impl SpatialBlurGpu {
         let radial_pipeline = make_pipeline("radial-blur-pipeline", SHADER_RADIAL_BLUR);
         let edge_pipeline = make_pipeline("edge-detect-pipeline", SHADER_EDGE_DETECT);
         let geo_warp_pipeline = make_pipeline("geo-warp-pipeline", SHADER_GEO_WARP);
+        let relief_pipeline = make_pipeline("relief-pipeline", SHADER_RELIEF);
 
         Ok(Self {
             device,
@@ -142,6 +147,7 @@ impl SpatialBlurGpu {
             radial_pipeline,
             edge_pipeline,
             geo_warp_pipeline,
+            relief_pipeline,
             buffer_pool: std::sync::Mutex::new(Vec::new()),
             readback_pool: std::sync::Mutex::new(None),
             upload_scratch: std::sync::Mutex::new(Vec::new()),
@@ -484,6 +490,35 @@ impl SpatialBlurGpu {
         GEO_WARP_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
+
+    /// 原地对预乘 RGBA `f32` 图像执行定向浮雕光照（Luma 或 Alpha 高度图）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_relief(
+        &self,
+        pixels: &mut [f32],
+        width: u32,
+        height: u32,
+        is_alpha_height: bool,
+        half_gain: f32,
+        lx: f32,
+        ly: f32,
+        strength: f32,
+    ) -> Result<(), String> {
+        if width < 3 || height < 3 || strength <= 0.0 {
+            return Ok(());
+        }
+        let mut u = [0u8; 32];
+        u[0..4].copy_from_slice(&width.to_le_bytes());
+        u[4..8].copy_from_slice(&height.to_le_bytes());
+        u[8..12].copy_from_slice(&u32::from(is_alpha_height).to_le_bytes());
+        u[16..20].copy_from_slice(&half_gain.to_le_bytes());
+        u[20..24].copy_from_slice(&lx.to_le_bytes());
+        u[24..28].copy_from_slice(&ly.to_le_bytes());
+        u[28..32].copy_from_slice(&strength.to_le_bytes());
+        self.dispatch_2d(&self.relief_pipeline, &u, pixels, width, height)?;
+        RELIEF_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -544,6 +579,10 @@ mod tests {
             0.0,
         )
         .expect("GPU geo_warp failed");
+        assert!(g_px.iter().all(|v| v.is_finite()));
+
+        gpu.apply_relief(&mut g_px, w, h, false, 1.5, 0.7, 0.7, 0.8)
+            .expect("GPU relief failed");
         assert!(g_px.iter().all(|v| v.is_finite()));
     }
 }

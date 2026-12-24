@@ -465,6 +465,7 @@ pub struct SpectralGpuEngine {
     fixture_pipeline: wgpu::ComputePipeline,
     buffer_pool: std::sync::Mutex<Vec<(u64, u32, wgpu::Buffer)>>,
     readback_pool: std::sync::Mutex<Option<(u64, wgpu::Buffer)>>,
+    upload_scratch: std::sync::Mutex<Vec<u8>>,
     adapter_note: String,
     device_class: DeviceClass,
 }
@@ -559,6 +560,7 @@ impl SpectralGpuEngine {
             fixture_pipeline,
             buffer_pool: std::sync::Mutex::new(Vec::new()),
             readback_pool: std::sync::Mutex::new(None),
+            upload_scratch: std::sync::Mutex::new(Vec::new()),
             adapter_note,
             device_class,
         })
@@ -634,6 +636,32 @@ impl SpectralGpuEngine {
             }
         }
         SPEC_UPLOAD_NS.store(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        buf
+    }
+
+    fn upload_buffer_with<F: FnOnce(&mut Vec<u8>)>(
+        &self,
+        label: &str,
+        usage: wgpu::BufferUsages,
+        cap_hint: usize,
+        fill: F,
+    ) -> wgpu::Buffer {
+        let mut scratch = self
+            .upload_scratch
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        scratch.clear();
+        if scratch.capacity() < cap_hint {
+            scratch.reserve(cap_hint - scratch.len());
+        }
+        fill(&mut scratch);
+        let buf = self.create_buffer_with_bytes(label, &scratch, usage);
+        if scratch.capacity() <= 64 * 1024 * 1024 {
+            if let Ok(mut g) = self.upload_scratch.lock() {
+                *g = scratch;
+            }
+        }
         buf
     }
 
@@ -718,23 +746,30 @@ impl SpectralGpuEngine {
         let u_buf =
             self.create_buffer_with_bytes("sub-params", &p.to_le_bytes(), wgpu::BufferUsages::UNIFORM);
 
-        let mut origin_bytes = Vec::with_capacity(origins.len() * 16);
-        for o in origins {
-            o.push_le_bytes(&mut origin_bytes);
-        }
-        let origin_buf =
-            self.create_buffer_with_bytes("sub-origins", &origin_bytes, wgpu::BufferUsages::STORAGE);
-
-        let mut fiber_bytes = Vec::with_capacity(fibers.len().max(1) * 48);
-        if fibers.is_empty() {
-            fiber_bytes.resize(48, 0);
-        } else {
-            for f in fibers {
-                f.push_le_bytes(&mut fiber_bytes);
-            }
-        }
-        let fiber_buf =
-            self.create_buffer_with_bytes("sub-fibers", &fiber_bytes, wgpu::BufferUsages::STORAGE);
+        let origin_buf = self.upload_buffer_with(
+            "sub-origins",
+            wgpu::BufferUsages::STORAGE,
+            origins.len() * 16,
+            |buf| {
+                for o in origins {
+                    o.push_le_bytes(buf);
+                }
+            },
+        );
+        let fiber_buf = self.upload_buffer_with(
+            "sub-fibers",
+            wgpu::BufferUsages::STORAGE,
+            fibers.len().max(1) * 48,
+            |buf| {
+                if fibers.is_empty() {
+                    buf.resize(48, 0);
+                } else {
+                    for f in fibers {
+                        f.push_le_bytes(buf);
+                    }
+                }
+            },
+        );
 
         let out_u32_len = origins.len() * 4096;
         let out_bytes_len = out_u32_len * 4;
@@ -832,50 +867,61 @@ impl SpectralGpuEngine {
         let u_buf =
             self.create_buffer_with_bytes("pme-u", &u.to_le_bytes(), wgpu::BufferUsages::UNIFORM);
 
-        let mut meta_bytes = Vec::with_capacity(tile_count * 32);
-        for m in metas {
-            m.push_le_bytes(&mut meta_bytes);
-        }
-        let meta_buf =
-            self.create_buffer_with_bytes("pme-metas", &meta_bytes, wgpu::BufferUsages::STORAGE);
-
-        let mut spec_bytes = Vec::with_capacity(slot_specs.len() * 32);
-        for s in slot_specs {
-            s.push_le_bytes(&mut spec_bytes);
-        }
-        let spec_buf =
-            self.create_buffer_with_bytes("pme-specs", &spec_bytes, wgpu::BufferUsages::STORAGE);
-
-        let mut sub_bytes = Vec::with_capacity(substrates.len().max(1) * 4);
-        if substrates.is_empty() {
-            sub_bytes.resize(16, 0);
-        } else {
-            for &v in substrates {
-                sub_bytes.extend_from_slice(&v.to_le_bytes());
-            }
-        }
-        let sub_buf =
-            self.create_buffer_with_bytes("pme-subs", &sub_bytes, wgpu::BufferUsages::STORAGE);
-
-        let mut fluid_bytes = Vec::with_capacity(total_px * 32);
-        for p in fluid_in {
-            p.push_le_bytes(&mut fluid_bytes);
-        }
-        let fluid_a = self.create_buffer_with_bytes(
-            "pme-fluid-a",
-            &fluid_bytes,
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        let meta_buf = self.upload_buffer_with(
+            "pme-metas",
+            wgpu::BufferUsages::STORAGE,
+            tile_count * 32,
+            |buf| {
+                for m in metas {
+                    m.push_le_bytes(buf);
+                }
+            },
         );
-        let fluid_b = self.acquire_buffer("pme-fluid-b", fluid_bytes.len() as u64, rw_usage);
-
-        let mut state_bytes = Vec::with_capacity(total_px * 32);
-        for s in state_io {
-            s.push_le_bytes(&mut state_bytes);
-        }
-        let state_buf = self.create_buffer_with_bytes(
-            "pme-state",
-            &state_bytes,
+        let spec_buf = self.upload_buffer_with(
+            "pme-specs",
+            wgpu::BufferUsages::STORAGE,
+            slot_specs.len() * 32,
+            |buf| {
+                for s in slot_specs {
+                    s.push_le_bytes(buf);
+                }
+            },
+        );
+        let sub_buf = self.upload_buffer_with(
+            "pme-subs",
+            wgpu::BufferUsages::STORAGE,
+            substrates.len().max(1) * 4,
+            |buf| {
+                if substrates.is_empty() {
+                    buf.resize(16, 0);
+                } else {
+                    for &v in substrates {
+                        buf.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+            },
+        );
+        let fluid_byte_len = total_px * 32;
+        let fluid_a = self.upload_buffer_with(
+            "pme-fluid-a",
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            fluid_byte_len,
+            |buf| {
+                for p in fluid_in {
+                    p.push_le_bytes(buf);
+                }
+            },
+        );
+        let fluid_b = self.acquire_buffer("pme-fluid-b", fluid_byte_len as u64, rw_usage);
+        let state_buf = self.upload_buffer_with(
+            "pme-state",
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            total_px * 32,
+            |buf| {
+                for s in state_io {
+                    s.push_le_bytes(buf);
+                }
+            },
         );
 
         let bg_layout = self.pme_pipeline.get_bind_group_layout(0);
@@ -991,23 +1037,30 @@ impl SpectralGpuEngine {
             wgpu::BufferUsages::UNIFORM,
         );
 
-        let mut opt_bytes = Vec::with_capacity(slot_optics.len().max(1) * 64);
-        if slot_optics.is_empty() {
-            opt_bytes.resize(64, 0);
-        } else {
-            for o in slot_optics {
-                o.push_le_bytes(&mut opt_bytes);
-            }
-        }
-        let opt_buf =
-            self.create_buffer_with_bytes("km8-optics", &opt_bytes, wgpu::BufferUsages::STORAGE);
-
-        let mut px_bytes = Vec::with_capacity(total_px * 80);
-        for p in pixels_in {
-            p.push_le_bytes(&mut px_bytes);
-        }
-        let px_buf =
-            self.create_buffer_with_bytes("km8-pixels", &px_bytes, wgpu::BufferUsages::STORAGE);
+        let opt_buf = self.upload_buffer_with(
+            "km8-optics",
+            wgpu::BufferUsages::STORAGE,
+            slot_optics.len().max(1) * 64,
+            |buf| {
+                if slot_optics.is_empty() {
+                    buf.resize(64, 0);
+                } else {
+                    for o in slot_optics {
+                        o.push_le_bytes(buf);
+                    }
+                }
+            },
+        );
+        let px_buf = self.upload_buffer_with(
+            "km8-pixels",
+            wgpu::BufferUsages::STORAGE,
+            total_px * 80,
+            |buf| {
+                for p in pixels_in {
+                    p.push_le_bytes(buf);
+                }
+            },
+        );
 
         let out_bytes_len = total_px * 4;
         let out_buf = self.acquire_buffer(
@@ -1096,28 +1149,29 @@ impl SpectralGpuEngine {
             wgpu::BufferUsages::UNIFORM,
         );
 
-        let mut opt_bytes = Vec::with_capacity(slot_optics.len().max(1) * 64);
-        if slot_optics.is_empty() {
-            opt_bytes.resize(64, 0);
-        } else {
-            for o in slot_optics {
-                o.push_le_bytes(&mut opt_bytes);
-            }
-        }
-        let opt_buf = self.create_buffer_with_bytes(
+        let opt_buf = self.upload_buffer_with(
             "km8-snap-optics",
-            &opt_bytes,
             wgpu::BufferUsages::STORAGE,
+            slot_optics.len().max(1) * 64,
+            |buf| {
+                if slot_optics.is_empty() {
+                    buf.resize(64, 0);
+                } else {
+                    for o in slot_optics {
+                        o.push_le_bytes(buf);
+                    }
+                }
+            },
         );
-
-        let mut px_bytes = Vec::with_capacity(total_px * 80);
-        for p in pixels_in {
-            p.push_le_bytes(&mut px_bytes);
-        }
-        let px_buf = self.create_buffer_with_bytes(
+        let px_buf = self.upload_buffer_with(
             "km8-snap-pixels",
-            &px_bytes,
             wgpu::BufferUsages::STORAGE,
+            total_px * 80,
+            |buf| {
+                for p in pixels_in {
+                    p.push_le_bytes(buf);
+                }
+            },
         );
 
         let out_bytes_len = total_px * 16;
@@ -1214,44 +1268,44 @@ impl SpectralGpuEngine {
             wgpu::BufferUsages::UNIFORM,
         );
 
-        let mut opt_bytes = Vec::with_capacity(slot_optics.len() * 64);
-        for o in slot_optics {
-            o.push_le_bytes(&mut opt_bytes);
-        }
-        let opt_buf =
-            self.create_buffer_with_bytes("fix-optics", &opt_bytes, wgpu::BufferUsages::STORAGE);
-
-        let pack_vec4s = |slice: &[[f32; 4]]| {
-            let mut b = Vec::with_capacity(slice.len() * 16);
-            for arr in slice {
-                for v in arr {
-                    b.extend_from_slice(&v.to_le_bytes());
+        let opt_buf = self.upload_buffer_with(
+            "fix-optics",
+            wgpu::BufferUsages::STORAGE,
+            slot_optics.len() * 64,
+            |buf| {
+                for o in slot_optics {
+                    o.push_le_bytes(buf);
                 }
-            }
-            b
+            },
+        );
+        let upload_vec4s = |label: &str, slice: &[[f32; 4]], usage: wgpu::BufferUsages| -> wgpu::Buffer {
+            self.upload_buffer_with(label, usage, slice.len() * 16, |buf| {
+                for arr in slice {
+                    for v in arr {
+                        buf.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+            })
         };
-        let masses_buf = self.create_buffer_with_bytes(
-            "fix-masses",
-            &pack_vec4s(masses_in),
-            wgpu::BufferUsages::STORAGE,
-        );
-        let mut hist_bytes = Vec::with_capacity(theta_hist_in.len() * 4);
-        for &v in theta_hist_in {
-            hist_bytes.extend_from_slice(&v.to_le_bytes());
-        }
-        let hist_buf = self.create_buffer_with_bytes(
+        let masses_buf = upload_vec4s("fix-masses", masses_in, wgpu::BufferUsages::STORAGE);
+        let hist_buf = self.upload_buffer_with(
             "fix-hist",
-            &hist_bytes,
             wgpu::BufferUsages::STORAGE,
+            theta_hist_in.len() * 4,
+            |buf| {
+                for &v in theta_hist_in {
+                    buf.extend_from_slice(&v.to_le_bytes());
+                }
+            },
         );
-        let lo_buf = self.create_buffer_with_bytes(
+        let lo_buf = upload_vec4s(
             "fix-lo",
-            &pack_vec4s(spec_lo_in),
+            spec_lo_in,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         );
-        let hi_buf = self.create_buffer_with_bytes(
+        let hi_buf = upload_vec4s(
             "fix-hi",
-            &pack_vec4s(spec_hi_in),
+            spec_hi_in,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         );
 
