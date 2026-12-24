@@ -335,100 +335,136 @@ impl SpectralInkWorld {
                     slip_v_grid[kk][jj] = (vx * vx + vy * vy).sqrt();
                 }
             }
-            // 按相邻采样空间局部性缓存当前瓦片槽位映射，减少 95%+ ensure_pigment_slot 调用
-            let mut cached_coord: Option<TileCoord> = None;
-            let mut cached_slot_map = [usize::MAX; MAX_BRUSH_PIGMENTS];
-            for s in samples.iter() {
-                let coord = TileCoord {
-                    tx: s.px.div_euclid(TILE_SIZE as i32),
-                    ty: s.py.div_euclid(TILE_SIZE as i32),
-                };
-                let lx = s.px.rem_euclid(TILE_SIZE as i32) as usize;
-                let ly = s.py.rem_euclid(TILE_SIZE as i32) as usize;
-                let ti = ly * TILE_SIZE + lx;
+            // 按连续同瓦片区段批量借用 FluidTile + SubstrateTile，彻底消除逐像素 BTreeMap 查找开销
+            let sized_surface = matches!(
+                world.paper_kind,
+                XuanPaperKind::XuanSized | XuanPaperKind::SilkWeave | XuanPaperKind::GoldFleckXuan
+            );
+            let dry_bite_active = !sized_surface && bristle.dry_fiber_bite > 0.02;
+            let bite_scale = bristle.dry_fiber_bite.clamp(0.25, 1.35);
+            let low_cohesion = bristle.wet_cohesion_boost < 0.90;
 
-                let k = s.tuft_idx as usize;
-                let j = s.node_idx as usize;
-                let slip_v = slip_v_grid[k][j];
-                let fn_mn = bristle.normal_force[k][j];
-
-                // 枯笔飞白宣纸纤维咬纸断口：仅在非熟宣且开启纤维咬纸（枯笔/散锋）时启用，
-                // 避免在熟宣书法与生宣实心焦墨/积墨内部误打白针孔
-                let node_sat = sat[k][j];
-                let sized_surface = matches!(
-                    world.paper_kind,
-                    XuanPaperKind::XuanSized | XuanPaperKind::SilkWeave | XuanPaperKind::GoldFleckXuan
-                );
-                if !sized_surface
-                    && bristle.dry_fiber_bite > 0.02
-                    && (node_sat < 0.32 || (bristle.wet_cohesion_boost < 0.90 && node_sat < 0.50))
-                {
-                    let sub_tile = world.ensure_substrate_tile(coord);
-                    let paper_h_micro = sub_tile.height(ti);
-                    let dry_fac = ((0.46 - node_sat) / 0.34).clamp(0.0, 1.0);
-                    let speed_fac = ((slip_v - 35.0) / 220.0).clamp(0.0, 0.10);
-                    let tuft_bias = if k == 0 { -0.04 } else { (k as f32 * 0.09) % 0.08 };
-                    let bite_scale = bristle.dry_fiber_bite.clamp(0.25, 1.35);
-                    // 匹配 fiber_tensor 宣纸高度分布（谷底 0.20..0.44，纤维脊 0.45..0.72）
-                    let skip_thresh = ((0.28 + 0.14 * dry_fac + speed_fac + tuft_bias) * bite_scale)
-                        .clamp(0.24, 0.49);
-                    if paper_h_micro < skip_thresh {
-                        continue;
-                    }
+            let mut active_bps = [0usize; MAX_BRUSH_PIGMENTS];
+            let mut active_bp_len = 0usize;
+            for bp in 0..MAX_BRUSH_PIGMENTS {
+                if reservoir.brush_pigments[bp].is_active() {
+                    active_bps[active_bp_len] = bp;
+                    active_bp_len += 1;
                 }
-                let contact_area = px_area_mm2 * s.coverage;
+            }
 
-                if cached_coord != Some(coord) {
-                    cached_slot_map = [usize::MAX; MAX_BRUSH_PIGMENTS];
+            let n_samples = samples.len();
+            let mut idx = 0usize;
+            let mut slot_cache_coord: Option<TileCoord> = None;
+            let mut tile_slot_map = [usize::MAX; MAX_BRUSH_PIGMENTS];
+
+            while idx < n_samples {
+                let s0 = samples[idx];
+                let tx = s0.px.div_euclid(TILE_SIZE as i32);
+                let ty = s0.py.div_euclid(TILE_SIZE as i32);
+                let coord = TileCoord { tx, ty };
+
+                if slot_cache_coord != Some(coord) {
+                    tile_slot_map = [usize::MAX; MAX_BRUSH_PIGMENTS];
                     let mut protected_mask: u8 = 0;
-                    for bp in 0..MAX_BRUSH_PIGMENTS {
-                        if reservoir.brush_pigments[bp].is_active() {
-                            let ts = world.ensure_pigment_slot_in_tile_protected(
-                                coord,
-                                reservoir.brush_pigments[bp],
-                                0.05,
-                                protected_mask,
-                            );
-                            cached_slot_map[bp] = ts;
-                            if ts < MAX_TILE_SLOTS {
-                                protected_mask |= 1u8 << ts;
+                    for &bp in &active_bps[..active_bp_len] {
+                        let ts = world.ensure_pigment_slot_in_tile_protected(
+                            coord,
+                            reservoir.brush_pigments[bp],
+                            0.05,
+                            protected_mask,
+                        );
+                        tile_slot_map[bp] = ts;
+                        if ts < MAX_TILE_SLOTS {
+                            protected_mask |= 1u8 << ts;
+                        }
+                    }
+                    slot_cache_coord = Some(coord);
+                }
+
+                // 保证基底与流体瓦片均已创建后，以 disjoint borrow 一次借用整段同瓦片采样
+                if dry_bite_active {
+                    let _ = world.ensure_substrate_tile(coord);
+                }
+                let _ = world.ensure_fluid_tile(coord);
+                let sub_ref = if dry_bite_active {
+                    world.substrates.get(&coord).map(Box::as_ref)
+                } else {
+                    None
+                };
+                let tile = world.fluids.get_mut(&coord).unwrap().as_mut();
+                tile.sleeping = false;
+
+                while idx < n_samples {
+                    let s = samples[idx];
+                    if s.px.div_euclid(TILE_SIZE as i32) != tx
+                        || s.py.div_euclid(TILE_SIZE as i32) != ty
+                    {
+                        break;
+                    }
+                    idx += 1;
+
+                    let lx = s.px.rem_euclid(TILE_SIZE as i32) as usize;
+                    let ly = s.py.rem_euclid(TILE_SIZE as i32) as usize;
+                    let ti = ly * TILE_SIZE + lx;
+
+                    let k = s.tuft_idx as usize;
+                    let j = s.node_idx as usize;
+                    let slip_v = slip_v_grid[k][j];
+                    let fn_mn = bristle.normal_force[k][j];
+
+                    let paper_h = tile.h_surf[ti];
+                    let paper_th = tile.theta_cap[ti];
+
+                    // 枯笔飞白宣纸纤维咬纸断口：仅在非熟宣、纸面尚干且开启纤维咬纸（枯笔/散锋）时启用，
+                    // 落入湿底水膜（破墨/湿画法）时不跳过微谷，避免重墨呈现干炭颗粒
+                    if paper_h < 0.004 && paper_th < 0.25 {
+                        if let Some(sub_tile) = sub_ref {
+                            let node_sat = sat[k][j];
+                            if node_sat < 0.32 || (low_cohesion && node_sat < 0.50) {
+                                let paper_h_micro = sub_tile.height(ti);
+                                let dry_fac = ((0.46 - node_sat) / 0.34).clamp(0.0, 1.0);
+                                let speed_fac = ((slip_v - 35.0) / 220.0).clamp(0.0, 0.10);
+                                let tuft_bias = if k == 0 { -0.04 } else { (k as f32 * 0.09) % 0.08 };
+                                let skip_thresh =
+                                    ((0.28 + 0.14 * dry_fac + speed_fac + tuft_bias) * bite_scale)
+                                        .clamp(0.24, 0.49);
+                                if paper_h_micro < skip_thresh {
+                                    continue;
+                                }
                             }
                         }
                     }
-                    cached_coord = Some(coord);
-                }
-                let tile = world.ensure_fluid_tile(coord);
-                tile.sleeping = false;
-                let tile_slot_map = cached_slot_map;
-                let mut paper_mob_for_brush = [0.0f32; MAX_BRUSH_PIGMENTS];
-                for bp in 0..MAX_BRUSH_PIGMENTS {
-                    let ts = tile_slot_map[bp];
-                    if ts < MAX_TILE_SLOTS {
-                        paper_mob_for_brush[bp] = tile.c_mobile[ts][ti] * px_area_mm2;
+
+                    let contact_area = px_area_mm2 * s.coverage;
+                    let mut paper_mob_for_brush = [0.0f32; MAX_BRUSH_PIGMENTS];
+                    for &bp in &active_bps[..active_bp_len] {
+                        let ts = tile_slot_map[bp];
+                        if ts < MAX_TILE_SLOTS {
+                            paper_mob_for_brush[bp] = tile.c_mobile[ts][ti] * px_area_mm2;
+                        }
                     }
-                }
-                let paper_h = tile.h_surf[ti];
-                let paper_th = tile.theta_cap[ti];
 
-                let (jw_mm3, dc_by_brush) = reservoir.exchange_with_paper_cell(
-                    k,
-                    j,
-                    fn_mn,
-                    slip_v,
-                    contact_area,
-                    paper_h,
-                    paper_th,
-                    &paper_mob_for_brush,
-                    step_dt,
-                );
+                    let (jw_mm3, dc_by_brush) = reservoir.exchange_with_paper_cell(
+                        k,
+                        j,
+                        fn_mn,
+                        slip_v,
+                        contact_area,
+                        paper_h,
+                        paper_th,
+                        &paper_mob_for_brush,
+                        step_dt,
+                    );
 
-                tile.h_surf[ti] = (paper_h + jw_mm3 * inv_px_area).max(0.0);
-                tile.active_mask[ti] = 1;
-                for bp in 0..MAX_BRUSH_PIGMENTS {
-                    let ts = tile_slot_map[bp];
-                    if ts < MAX_TILE_SLOTS && dc_by_brush[bp] != 0.0 {
-                        tile.c_mobile[ts][ti] =
-                            (tile.c_mobile[ts][ti] + dc_by_brush[bp] * inv_px_area).max(0.0);
+                    tile.h_surf[ti] = (paper_h + jw_mm3 * inv_px_area).max(0.0);
+                    tile.active_mask[ti] = 1;
+                    for &bp in &active_bps[..active_bp_len] {
+                        let ts = tile_slot_map[bp];
+                        if ts < MAX_TILE_SLOTS && dc_by_brush[bp] != 0.0 {
+                            tile.c_mobile[ts][ti] =
+                                (tile.c_mobile[ts][ti] + dc_by_brush[bp] * inv_px_area).max(0.0);
+                        }
                     }
                 }
             }

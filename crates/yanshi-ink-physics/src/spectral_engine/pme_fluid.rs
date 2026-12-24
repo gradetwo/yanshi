@@ -460,6 +460,21 @@ pub fn tile_color_id(coord: TileCoord) -> usize {
 }
 
 #[inline(always)]
+fn pow_one_minus_1p35(x: f32) -> f32 {
+    static LUT: std::sync::OnceLock<[f32; 513]> = std::sync::OnceLock::new();
+    let lut = LUT.get_or_init(|| {
+        let mut t = [0.0f32; 513];
+        for (i, slot) in t.iter_mut().enumerate() {
+            let u = 1.0 - (i as f32) * (1.0 / 512.0);
+            *slot = libm::powf(u.max(0.0), 1.35);
+        }
+        t
+    });
+    let idx = (x.clamp(0.0, 1.0) * 512.0 + 0.5) as usize;
+    lut[idx.min(512)]
+}
+
+#[inline(always)]
 fn fast_pow_m(x: f32, m: f32) -> f32 {
     if (m - 2.0).abs() < 1e-5 {
         x * x
@@ -1152,7 +1167,7 @@ fn step_one_tile_readonly_with_scratch(
                 let rate = u.k_vert_mm_s
                     * open
                     * (h / (h + 0.012))
-                    * libm::powf((1.0 - th).clamp(0.0, 1.0), 1.35);
+                    * pow_one_minus_1p35(th);
                 (rate * dt).min(h).min(room_mm)
             } else {
                 0.0
@@ -1546,11 +1561,21 @@ fn step_one_tile_readonly_with_scratch(
                 } else {
                     0.0
                 };
-                // 微观布朗扩散（仅在两侧均湿润且孔喉允许时生效）
-                if w_l > 1e-5 && w_r > 1e-5 && spec.diffusivity_mm2_s > 0.0 {
-                    let d_coef = (spec.diffusivity_mm2_s * spec.pore_pass_alpha * dt * inv_dx2)
-                        .min(0.12);
-                    fc += d_coef * (s.c_mob[hi_l] - s.c_mob[hi_r]);
+                // 微观布朗扩散 + 湿膜自由晕融（破墨：仅在两侧均湿且存在显著浓度阶跃时打开表层水膜扩散）
+                if w_l > 1e-5 && w_r > 1e-5 && (spec.diffusivity_mm2_s > 0.0 || spec.surf_mobility > 0.0) {
+                    let h_min = s.h_surf[hi_l].min(s.h_surf[hi_r]);
+                    let c_l = s.c_mob[hi_l];
+                    let c_r = s.c_mob[hi_r];
+                    let c_max = c_l.max(c_r);
+                    let contrast = if c_max > 1e-4 { (c_max - c_l.min(c_r)) / c_max } else { 0.0 };
+                    let pomo_gate = ((contrast - 0.50) / 0.35).clamp(0.0, 1.0);
+                    let wet_film_fac = ((h_min - 0.015) / 0.025).clamp(0.0, 1.0) * pomo_gate;
+                    let eff_pass = spec.pore_pass_alpha
+                        + wet_film_fac * (spec.surf_mobility - spec.pore_pass_alpha).max(0.0);
+                    let d_coef = (spec.diffusivity_mm2_s * eff_pass * dt * inv_dx2
+                        + 0.14 * spec.surf_mobility * wet_film_fac * dt * inv_dx2)
+                        .min(0.16);
+                    fc += d_coef * (c_l - c_r);
                 }
                 if fc > 0.0 {
                     fc = fc.min(0.45 * s.c_mob[hi_l]);
@@ -1587,10 +1612,20 @@ fn step_one_tile_readonly_with_scratch(
                 } else {
                     0.0
                 };
-                if w_u > 1e-5 && w_d > 1e-5 && spec.diffusivity_mm2_s > 0.0 {
-                    let d_coef = (spec.diffusivity_mm2_s * spec.pore_pass_alpha * dt * inv_dx2)
-                        .min(0.12);
-                    fc += d_coef * (s.c_mob[hi_u] - s.c_mob[hi_d]);
+                if w_u > 1e-5 && w_d > 1e-5 && (spec.diffusivity_mm2_s > 0.0 || spec.surf_mobility > 0.0) {
+                    let h_min = s.h_surf[hi_u].min(s.h_surf[hi_d]);
+                    let c_u = s.c_mob[hi_u];
+                    let c_d = s.c_mob[hi_d];
+                    let c_max = c_u.max(c_d);
+                    let contrast = if c_max > 1e-4 { (c_max - c_u.min(c_d)) / c_max } else { 0.0 };
+                    let pomo_gate = ((contrast - 0.50) / 0.35).clamp(0.0, 1.0);
+                    let wet_film_fac = ((h_min - 0.015) / 0.025).clamp(0.0, 1.0) * pomo_gate;
+                    let eff_pass = spec.pore_pass_alpha
+                        + wet_film_fac * (spec.surf_mobility - spec.pore_pass_alpha).max(0.0);
+                    let d_coef = (spec.diffusivity_mm2_s * eff_pass * dt * inv_dx2
+                        + 0.14 * spec.surf_mobility * wet_film_fac * dt * inv_dx2)
+                        .min(0.16);
+                    fc += d_coef * (c_u - c_d);
                 }
                 if fc > 0.0 {
                     fc = fc.min(0.45 * s.c_mob[hi_u]);
@@ -1637,10 +1672,13 @@ fn step_one_tile_readonly_with_scratch(
                 let h_cur = next.h_surf[ti];
                 let th_cur = next.theta_cap[ti];
 
-                // 纸谷析粒指数沉降（无条件保正）
+                // 纸谷析粒指数沉降（湿水膜尚厚时延缓沉降并抑制过度干炭颗粒感，让破墨自然化开）
                 if mob > 1e-8 {
-                    let valley_boost = 1.0 + spec.valley_affinity * (1.0 - s.height[hi]);
-                    let sigma_eff = spec.settling_rate_s * valley_boost / (1.0 + speed * 0.08);
+                    let wet_suspend = 1.0 / (1.0 + 4.0 * h_cur);
+                    let valley_amp = spec.valley_affinity * (0.28 + 0.72 * wet_suspend);
+                    let valley_boost = 1.0 + valley_amp * (1.0 - s.height[hi]);
+                    let sigma_eff =
+                        spec.settling_rate_s * valley_boost * wet_suspend / (1.0 + speed * 0.08);
                     let settle_amt = mob * (1.0 - libm::expf(-sigma_eff * dt));
                     mob -= settle_amt;
                     pin += settle_amt;

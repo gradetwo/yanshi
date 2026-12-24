@@ -22,6 +22,36 @@ pub struct GridReservoirState {
     pub suction_potential_base: [f32; NODES_PER_TUFT],
 }
 
+#[inline(always)]
+fn pow_one_minus_1p3(x: f32) -> f32 {
+    static LUT: std::sync::OnceLock<[f32; 513]> = std::sync::OnceLock::new();
+    let lut = LUT.get_or_init(|| {
+        let mut t = [0.0f32; 513];
+        for (i, slot) in t.iter_mut().enumerate() {
+            let u = 1.0 - (i as f32) * (1.0 / 512.0);
+            *slot = libm::powf(u.max(0.0), 1.3);
+        }
+        t
+    });
+    let idx = (x.clamp(0.0, 1.0) * 512.0 + 0.5) as usize;
+    lut[idx.min(512)]
+}
+
+#[inline(always)]
+fn pow_one_minus_1p4(x: f32) -> f32 {
+    static LUT: std::sync::OnceLock<[f32; 513]> = std::sync::OnceLock::new();
+    let lut = LUT.get_or_init(|| {
+        let mut t = [0.0f32; 513];
+        for (i, slot) in t.iter_mut().enumerate() {
+            let u = 1.0 - (i as f32) * (1.0 / 512.0);
+            *slot = libm::powf(u.max(0.0), 1.4);
+        }
+        t
+    });
+    let idx = (x.clamp(0.0, 1.0) * 512.0 + 0.5) as usize;
+    lut[idx.min(512)]
+}
+
 impl GridReservoirState {
     pub fn new(belly_radius_mm: f32, water_capacity_mul: f32) -> Self {
         // 真实毛笔圆锥笔腹容积标定（含水腔室覆盖 300-500mm 常规单笔不断墨）
@@ -222,17 +252,24 @@ impl GridReservoirState {
         let conc_tip = target_conc(tip_ink, tip_luma_lin);
         let conc_belly = target_conc(belly_ink, belly_luma_lin);
 
+        let sg = side_grad.clamp(0.0, 1.0);
         for k in 0..NUM_TUFTS {
             let side_mul = if k == 0 {
-                1.0 - 0.25 * side_grad.clamp(0.0, 1.0)
+                1.0 - 0.35 * sg
             } else {
                 let ang = ((k - 1) as f32) * (core::f32::consts::TAU / 8.0);
                 let s = 0.5 * (1.0 + libm::cosf(ang));
-                1.0 - side_grad.clamp(0.0, 1.0) * (1.0 - s) * 0.72
+                (1.0 + 0.18 * sg * s - sg * (1.0 - s) * 0.84).max(0.10)
             };
             for j in 0..NODES_PER_TUFT {
                 let u = (j as f32) / ((NODES_PER_TUFT - 1) as f32);
-                let base_conc = conc_belly + (conc_tip - conc_belly) * u;
+                // 笔尖浓、笔肚淡时采用向笔尖陡升的非线性曲线，增强写意宽笔横向与轴向反差
+                let u_profile = if conc_tip > conc_belly {
+                    u * (0.65 + 0.35 * u)
+                } else {
+                    u
+                };
+                let base_conc = conc_belly + (conc_tip - conc_belly) * u_profile;
                 let long_mul = (1.0 + long_grad.clamp(-1.0, 1.0) * (u - 0.5)).clamp(0.20, 1.85);
                 r.water_mm3[k][j] = r.max_capacity_mm3[k][j] * sat;
                 let conc_cal = (base_conc * side_mul * long_mul).max(0.0);
@@ -262,13 +299,13 @@ impl GridReservoirState {
             for j in 0..NODES_PER_TUFT {
                 // 毛细吸力势 + 按压挤出正压势
                 psi[k][j] = -self.suction_potential_base[j]
-                    * libm::powf((1.0 - sat[k][j]).max(0.0), 1.4)
+                    * pow_one_minus_1p4(sat[k][j])
                     + 0.45 * bristle.normal_force[k][j];
             }
         }
 
-        // 1. 轴向补墨（笔肚 -> 笔腰 -> 笔尖）
-        let g_axial = 3.80;
+        // 1. 轴向补墨（笔肚 -> 笔腰 -> 笔尖，适度保留笔尖浓/笔肚淡层次）
+        let g_axial = 2.85;
         for k in 0..NUM_TUFTS {
             for j in 0..(NODES_PER_TUFT - 1) {
                 let dpsi = psi[k][j] - psi[k][j + 1];
@@ -309,7 +346,7 @@ impl GridReservoirState {
         }
 
         // 2. 径向束间混色（受液桥 bridge_state 门控：分叉飞白后两束不再串流）
-        let g_radial = 0.16;
+        let g_radial = 0.10;
         for b in 0..NUM_BRIDGES {
             let bs = bristle.bridge_state[b];
             if bs <= 0.02 {
@@ -375,11 +412,11 @@ impl GridReservoirState {
         let sat_b = (w_b / cap_b).clamp(0.0, 1.0);
 
         let psi_brush = -self.suction_potential_base[node_j]
-            * libm::powf((1.0 - sat_b).max(0.0), 1.4)
+            * pow_one_minus_1p4(sat_b)
             + 0.65 * normal_force.max(0.0);
         // 纸面水膜平衡反压：已润湿至 ~0.075mm 水膜的像素自动趋近毛细平衡，防止子步加密/多束重叠重复抽空笔尖
         let psi_paper =
-            36.0 * paper_h_surf_mm - 1.95 * libm::powf(1.0 - paper_theta_cap.clamp(0.0, 1.0), 1.3);
+            36.0 * paper_h_surf_mm - 1.95 * pow_one_minus_1p3(paper_theta_cap);
 
         let paper_w_vol = paper_h_surf_mm * contact_area_mm2;
         let g_bp = 0.58;

@@ -7,6 +7,7 @@ use crate::spectral_engine::km8::{
     CanvasPhysicalSpec, PaperPhysicalSpec, TILE_PIXELS, TILE_SIZE,
 };
 use crate::tile_field::splitmix64;
+use std::sync::OnceLock;
 
 /// 单瓦片按需烘焙的宣纸微结构张量与高度场（精确 16 KB / Tile）。
 #[repr(C, align(64))]
@@ -27,6 +28,35 @@ const _: () = assert!(core::mem::size_of::<SubstrateTile>() == 16 * 1024);
 const D_DIAG_MIN: f32 = 0.2;
 const D_DIAG_MAX: f32 = 4.0;
 const D_XY_MAX: f32 = 1.5;
+
+/// 确定性快速 `exp(-x)` 查找表（覆盖 `x in [0, 10]`，跨 native/wasm32 逐位一致）。
+#[inline(always)]
+fn exp_neg_fast(x: f32) -> f32 {
+    const N: usize = 512;
+    const X_MAX: f32 = 10.0;
+    const SCALE: f32 = (N as f32) / X_MAX;
+    static LUT: OnceLock<[f32; N + 1]> = OnceLock::new();
+    let lut = LUT.get_or_init(|| {
+        let mut table = [0.0f32; N + 1];
+        let step = X_MAX / (N as f32);
+        for (i, slot) in table.iter_mut().enumerate() {
+            *slot = libm::expf(-(i as f32) * step);
+        }
+        table
+    });
+    if x <= 0.0 {
+        return 1.0;
+    }
+    if x >= X_MAX {
+        return 0.0;
+    }
+    let pos = x * SCALE;
+    let idx = pos as usize;
+    let frac = pos - idx as f32;
+    let a = lut[idx];
+    let b = lut[idx + 1];
+    a + (b - a) * frac
+}
 
 impl SubstrateTile {
     #[inline(always)]
@@ -63,18 +93,6 @@ fn hash_u01(seed: u64, a: i64, b: i64, c: u64) -> f32 {
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-#[derive(Clone, Copy)]
-struct FiberSegment {
-    cx: f32,
-    cy: f32,
-    tx: f32,
-    ty: f32,
-    half_len: f32,
-    half_width: f32,
-    bend: f32,
-    strength: f32,
 }
 
 /// 像素尺度积分守恒的解析高斯纤维核：
@@ -136,6 +154,7 @@ pub fn bake_substrate_tile(
     });
 
     let dx_mm = canvas.dx_mm();
+    let inv_dx_mm = 1.0 / dx_mm;
     let tile_x0_px = tx * (TILE_SIZE as i32);
     let tile_y0_px = ty * (TILE_SIZE as i32);
 
@@ -144,22 +163,28 @@ pub fn bake_substrate_tile(
         let pitch = paper.screen_pitch_mm.max(0.08);
         let inv_pitch_pi = core::f32::consts::PI / pitch;
         let chi = 0.45 * paper.anisotropy_ratio;
+        let mut weft_row = [0.0f32; TILE_SIZE];
+        for (lx, slot) in weft_row.iter_mut().enumerate() {
+            let px = tile_x0_px + lx as i32;
+            let x_mm = (px as f32 + 0.5) * dx_mm;
+            let cx = libm::cosf(x_mm * inv_pitch_pi);
+            *slot = cx * cx;
+        }
         for ly in 0..TILE_SIZE {
             let py = tile_y0_px + ly as i32;
             let y_mm = (py as f32 + 0.5) * dx_mm;
             let cy = libm::cosf(y_mm * inv_pitch_pi);
             let warp = cy * cy;
+            let d_xx = (0.55 + chi * warp).clamp(D_DIAG_MIN, D_DIAG_MAX);
+            let d_xx_q =
+                (((d_xx - D_DIAG_MIN) / (D_DIAG_MAX - D_DIAG_MIN)) * 255.0 + 0.5) as u8;
+            let row_base = ly * TILE_SIZE;
             for lx in 0..TILE_SIZE {
-                let px = tile_x0_px + lx as i32;
-                let x_mm = (px as f32 + 0.5) * dx_mm;
-                let cx = libm::cosf(x_mm * inv_pitch_pi);
-                let weft = cx * cx;
-                let d_xx = (0.55 + chi * warp).clamp(D_DIAG_MIN, D_DIAG_MAX);
+                let weft = weft_row[lx];
                 let d_yy = (0.55 + chi * weft).clamp(D_DIAG_MIN, D_DIAG_MAX);
                 let h = (0.28 + 0.36 * warp + 0.36 * weft).clamp(0.0, 1.0);
-                let idx = ly * TILE_SIZE + lx;
-                tile.d_xx_u8[idx] =
-                    (((d_xx - D_DIAG_MIN) / (D_DIAG_MAX - D_DIAG_MIN)) * 255.0 + 0.5) as u8;
+                let idx = row_base + lx;
+                tile.d_xx_u8[idx] = d_xx_q;
                 tile.d_yy_u8[idx] =
                     (((d_yy - D_DIAG_MIN) / (D_DIAG_MAX - D_DIAG_MIN)) * 255.0 + 0.5) as u8;
                 tile.d_xy_i8[idx] = 0;
@@ -169,7 +194,7 @@ pub fn bake_substrate_tile(
         return tile;
     }
 
-    // 宣纸/皮纸：在 2.5 mm 宏网格上预收集覆盖本瓦片及外扩 1 宏格的长纤维段
+    // 宣纸/皮纸：在 2.5 mm 宏网格上按纤维紧包围盒反向散射累加（避免每像素遍历全量纤维）
     const MACRO_CELL_MM: f32 = 2.5;
     const FIBERS_PER_CELL: usize = 4;
     let x0_mm = (tile_x0_px as f32) * dx_mm;
@@ -184,9 +209,16 @@ pub fn bake_substrate_tile(
     let gy0 = libm::floorf(y0_mm / MACRO_CELL_MM) as i64 - pad_cells;
     let gy1 = libm::floorf(y1_mm / MACRO_CELL_MM) as i64 + pad_cells;
 
-    let mut fibers: Vec<FiberSegment> = Vec::with_capacity(
-        ((gx1 - gx0 + 1).max(0) * (gy1 - gy0 + 1).max(0)) as usize * FIBERS_PER_CELL,
-    );
+    let mut d_xx_acc = [0.0f32; TILE_PIXELS];
+    let mut d_yy_acc = [0.0f32; TILE_PIXELS];
+    let mut d_xy_acc = [0.0f32; TILE_PIXELS];
+    let mut fiber_sum_acc = [0.0f32; TILE_PIXELS];
+
+    let chi_scale = 0.42 * paper.anisotropy_ratio;
+    let sigma_px = 0.45 * dx_mm;
+    let sigma_px2 = sigma_px * sigma_px;
+    let tile_max_idx = (TILE_SIZE - 1) as i32;
+
     for cy in gy0..=gy1 {
         for cx in gx0..=gx1 {
             for k in 0..FIBERS_PER_CELL {
@@ -203,80 +235,105 @@ pub fn bake_substrate_tile(
                     * (0.75 + 0.55 * hash_u01(seed, cx, cy, base + 5));
                 let bend = (hash_u01(seed, cx, cy, base + 6) - 0.5) * 0.32;
                 let strength = 0.65 + 0.70 * hash_u01(seed, cx, cy, base + 7);
-                fibers.push(FiberSegment {
-                    cx: fx,
-                    cy: fy,
-                    tx: libm::cosf(phi),
-                    ty: libm::sinf(phi),
-                    half_len: 0.5 * len,
-                    half_width: half_w,
-                    bend,
-                    strength,
-                });
+
+                let tx_f = libm::cosf(phi);
+                let ty_f = libm::sinf(phi);
+                let half_len = 0.5 * len;
+                let cutoff = 3.0 * (half_w + sigma_px);
+                let max_perp = cutoff + bend.abs();
+                let ext_x = tx_f.abs() * half_len + ty_f.abs() * max_perp;
+                let ext_y = ty_f.abs() * half_len + tx_f.abs() * max_perp;
+
+                // 快速瓦片级包围盒剔除
+                if fx + ext_x < x0_mm || fx - ext_x > x1_mm || fy + ext_y < y0_mm || fy - ext_y > y1_mm
+                {
+                    continue;
+                }
+
+                let lx0 = (((fx - ext_x - x0_mm) * inv_dx_mm - 0.5).floor() as i32)
+                    .clamp(0, tile_max_idx) as usize;
+                let lx1 = (((fx + ext_x - x0_mm) * inv_dx_mm - 0.5).ceil() as i32)
+                    .clamp(0, tile_max_idx) as usize;
+                let ly0 = (((fy - ext_y - y0_mm) * inv_dx_mm - 0.5).floor() as i32)
+                    .clamp(0, tile_max_idx) as usize;
+                let ly1 = (((fy + ext_y - y0_mm) * inv_dx_mm - 0.5).ceil() as i32)
+                    .clamp(0, tile_max_idx) as usize;
+
+                let inv_half_len = 1.0 / half_len;
+                let var = half_w * half_w + sigma_px2;
+                let inv_var = 1.0 / var;
+                let norm = half_w / var.sqrt();
+                let norm_str = norm * strength;
+                let w_mul = chi_scale * norm_str;
+                let w_xx = w_mul * tx_f * tx_f;
+                let w_yy = w_mul * ty_f * ty_f;
+                let w_xy = w_mul * tx_f * ty_f;
+
+                let rx_start = x0_mm + (lx0 as f32 + 0.5) * dx_mm - fx;
+                for ly in ly0..=ly1 {
+                    let ry = y0_mm + (ly as f32 + 0.5) * dx_mm - fy;
+                    let row_base = ly * TILE_SIZE;
+                    let mut along = rx_start * tx_f + ry * ty_f;
+                    let mut base_perp = -rx_start * ty_f + ry * tx_f;
+                    let d_along = dx_mm * tx_f;
+                    let d_perp_step = -dx_mm * ty_f;
+
+                    for lx in lx0..=lx1 {
+                        let xi = along * inv_half_len;
+                        let xi_abs = xi.abs();
+                        if xi_abs < 1.0 {
+                            let perp = base_perp - bend * (1.0 - xi * xi);
+                            if perp.abs() <= cutoff {
+                                let g = exp_neg_fast(perp * perp * inv_var);
+                                let end_fade = if xi_abs <= 0.75 {
+                                    1.0
+                                } else {
+                                    smoothstep(1.0, 0.75, xi_abs)
+                                };
+                                let a = g * end_fade;
+                                let idx = row_base + lx;
+                                d_xx_acc[idx] += w_xx * a;
+                                d_yy_acc[idx] += w_yy * a;
+                                d_xy_acc[idx] += w_xy * a;
+                                fiber_sum_acc[idx] += norm_str * a;
+                            }
+                        }
+                        along += d_along;
+                        base_perp += d_perp_step;
+                    }
+                }
             }
         }
     }
 
     let inv_lian_pi = core::f32::consts::PI / paper.screen_pitch_mm.max(0.2);
-    let chi_scale = 0.42 * paper.anisotropy_ratio;
     let chi_lian = 0.14 * paper.anisotropy_ratio.min(2.5);
+    const INV_DIAG_SPAN: f32 = 255.0 / (D_DIAG_MAX - D_DIAG_MIN);
+    const INV_XY_MAX: f32 = 127.0 / D_XY_MAX;
 
     for ly in 0..TILE_SIZE {
         let py = tile_y0_px + ly as i32;
         let y_mm = (py as f32 + 0.5) * dx_mm;
         let lian_c = libm::cosf(y_mm * inv_lian_pi);
         let lian_wave = lian_c * lian_c;
+        let base_dxx = 0.78 + chi_lian * lian_wave;
+        let base_h = 0.34 + 0.14 * lian_wave;
+        let row_base = ly * TILE_SIZE;
         for lx in 0..TILE_SIZE {
-            let px = tile_x0_px + lx as i32;
-            let x_mm = (px as f32 + 0.5) * dx_mm;
-
-            let mut d_xx = 0.78 + chi_lian * lian_wave;
-            let mut d_yy = 0.78;
-            let mut d_xy = 0.0f32;
-            let mut fiber_sum = 0.0f32;
-
-            for f in &fibers {
-                let rx = x_mm - f.cx;
-                let ry = y_mm - f.cy;
-                // 快速包围盒剪枝
-                if rx.abs() > f.half_len + 0.8 || ry.abs() > f.half_len + 0.8 {
-                    continue;
-                }
-                let along = rx * f.tx + ry * f.ty;
-                let xi = along / f.half_len;
-                if xi.abs() >= 1.0 {
-                    continue;
-                }
-                let perp = -rx * f.ty + ry * f.tx - f.bend * (1.0 - xi * xi);
-                let cutoff = 3.0 * (f.half_width + 0.45 * dx_mm);
-                if perp.abs() > cutoff {
-                    continue;
-                }
-                let psi = analytic_fiber_kernel(perp, f.half_width, dx_mm)
-                    * smoothstep(1.0, 0.75, xi.abs());
-                let w = chi_scale * f.strength * psi;
-                d_xx += w * f.tx * f.tx;
-                d_yy += w * f.ty * f.ty;
-                d_xy += w * f.tx * f.ty;
-                fiber_sum += psi * f.strength;
-            }
-
+            let idx = row_base + lx;
             // 严格对称正定性保护：|D_xy| <= 0.85 * sqrt(D_xx * D_yy)
-            d_xx = d_xx.clamp(D_DIAG_MIN, D_DIAG_MAX);
-            d_yy = d_yy.clamp(D_DIAG_MIN, D_DIAG_MAX);
+            let d_xx = (base_dxx + d_xx_acc[idx]).clamp(D_DIAG_MIN, D_DIAG_MAX);
+            let d_yy = (0.78 + d_yy_acc[idx]).clamp(D_DIAG_MIN, D_DIAG_MAX);
             let xy_lim = (0.85 * (d_xx * d_yy).sqrt()).min(D_XY_MAX);
-            d_xy = d_xy.clamp(-xy_lim, xy_lim);
+            let d_xy = d_xy_acc[idx].clamp(-xy_lim, xy_lim);
 
             // 纤维脊部高、纤维间微谷低（驱动析粒沉降与飞白挂纸）
-            let h = (0.34 + 0.14 * lian_wave + 0.52 * (1.0 - libm::expf(-0.9 * fiber_sum)))
+            let h = (base_h + 0.52 * (1.0 - exp_neg_fast(0.9 * fiber_sum_acc[idx])))
                 .clamp(0.0, 1.0);
 
-            let idx = ly * TILE_SIZE + lx;
-            tile.d_xx_u8[idx] =
-                (((d_xx - D_DIAG_MIN) / (D_DIAG_MAX - D_DIAG_MIN)) * 255.0 + 0.5) as u8;
-            tile.d_yy_u8[idx] =
-                (((d_yy - D_DIAG_MIN) / (D_DIAG_MAX - D_DIAG_MIN)) * 255.0 + 0.5) as u8;
-            tile.d_xy_i8[idx] = ((d_xy / D_XY_MAX) * 127.0).round().clamp(-127.0, 127.0) as i8;
+            tile.d_xx_u8[idx] = ((d_xx - D_DIAG_MIN) * INV_DIAG_SPAN + 0.5) as u8;
+            tile.d_yy_u8[idx] = ((d_yy - D_DIAG_MIN) * INV_DIAG_SPAN + 0.5) as u8;
+            tile.d_xy_i8[idx] = (d_xy * INV_XY_MAX).round().clamp(-127.0, 127.0) as i8;
             tile.height_u8[idx] = (h * 255.0 + 0.5) as u8;
         }
     }
