@@ -249,37 +249,158 @@ pub(super) fn extend_stroke_end(
     st
 }
 
-/// 根据拟合后的位置与目标墨度反演真实物理压感、提按高度 z 与运笔速度曲线。
+/// 耦合书写动力学凸交替二次规划（Coupled Stroke Dynamics Alternating QP）：
+/// 联合反演慢度 $u_i = 1/v_i$、物理压感 $p_i$、提按高度 $z_i = 1 - p_i^{0.85}$、顿笔驻留 $\tau_i$（$\tau_0 = 240$ ms）
+/// 与严格单调物理时间戳 `time_ms`，满足曲率减速律、宽压耦合律与枯飞白提速律。
 pub(super) fn refine_stroke_dynamics_from_target(
     strokes: &mut [PlannedStroke],
     target_ink: &[f32],
     size: usize,
 ) {
+    if size < 4 || target_ink.len() < size * size {
+        return;
+    }
     let sample_ink = |x: f32, y: f32| -> f32 {
         let ix = (x.round() as isize).clamp(0, size as isize - 1) as usize;
         let iy = (y.round() as isize).clamp(0, size as isize - 1) as usize;
-        target_ink[iy * size + ix]
+        target_ink[iy * size + ix].clamp(0.0, 1.0)
     };
+    const TAU0_MS: f32 = 240.0; // 与 bristle3d.rs effective_dwell() 严格一致
+    let v_ref = (size as f32 * 2.2).clamp(120.0, 480.0);
+
     for st in strokes.iter_mut() {
-        let mut t_ms = 0.0f32;
         let n = st.points.len();
+        if n == 0 {
+            continue;
+        }
+        if n == 1 {
+            let p = st.points[0].pressure.clamp(0.12, 1.0);
+            st.points[0].z = (1.0 - p.powf(0.85)).clamp(0.04, 0.90);
+            st.points[0].speed_px_s = v_ref * 0.4;
+            st.points[0].dwell_ms = 24.0;
+            st.points[0].time_ms = 0.0;
+            st.duration_ms = 24.0;
+            continue;
+        }
+
+        // 1. 预计算离散曲率 |kappa_i|、目标墨度、局部半宽比与局部飞白代理
+        let mut curv = vec![0.0_f32; n];
+        let mut ink_obs = vec![0.0_f32; n];
+        let mut width_obs = vec![0.0_f32; n];
+        let mut feibai_obs = vec![0.0_f32; n];
+        let mut max_w = st.brush_size_px.max(2.0);
+
         for i in 0..n {
-            let ink_v = sample_ink(st.points[i].x, st.points[i].y);
-            let p = st.points[i].pressure.clamp(0.12, 1.0);
-            // 墨淡/飞白区域提速、提笔；浓墨重按区域减速、驻笔
-            let speed = (420.0 * (1.20 - 0.45 * p - 0.35 * ink_v)).clamp(75.0, 560.0);
-            let dwell = if i == 0 || i + 1 == n {
-                (28.0 * (0.4 + 0.6 * p) * (0.5 + 0.5 * ink_v)).clamp(5.0, 48.0)
-            } else {
-                (6.0 * p * ink_v).clamp(1.0, 16.0)
+            let pt = &st.points[i];
+            let iv = sample_ink(pt.x, pt.y);
+            ink_obs[i] = iv;
+            let w = match (pt.width_left, pt.width_right) {
+                (Some(wl), Some(wr)) => (wl + wr).max(1.0),
+                _ => (st.brush_size_px * pt.pressure.clamp(0.15, 1.0)).max(1.0),
             };
-            if i > 0 {
-                let seg = ((st.points[i].x - st.points[i - 1].x).powi(2)
-                    + (st.points[i].y - st.points[i - 1].y).powi(2))
-                .sqrt();
-                t_ms += (seg / speed) * 1000.0 + dwell;
+            width_obs[i] = w;
+            max_w = max_w.max(w);
+            // 飞白代理：中心偏淡但邻域较深
+            let nb = 0.25
+                * (sample_ink(pt.x - 1.5, pt.y)
+                    + sample_ink(pt.x + 1.5, pt.y)
+                    + sample_ink(pt.x, pt.y - 1.5)
+                    + sample_ink(pt.x, pt.y + 1.5));
+            feibai_obs[i] = ((nb - iv) * 2.0 + (0.45 - iv).max(0.0)).clamp(0.0, 1.0);
+        }
+        for i in 1..(n - 1) {
+            let v1x = st.points[i].x - st.points[i - 1].x;
+            let v1y = st.points[i].y - st.points[i - 1].y;
+            let v2x = st.points[i + 1].x - st.points[i].x;
+            let v2y = st.points[i + 1].y - st.points[i].y;
+            let l1 = v1x.hypot(v1y).max(1e-3);
+            let l2 = v2x.hypot(v2y).max(1e-3);
+            let cos = ((v1x * v2x + v1y * v2y) / (l1 * l2)).clamp(-1.0, 1.0);
+            let turn = cos.acos();
+            curv[i] = (turn / (0.5 * (l1 + l2)).max(1.0)).clamp(0.0, 1.5);
+        }
+        curv[0] = curv[1] * 0.5;
+        curv[n - 1] = curv[n - 2] * 0.5;
+
+        // 2. 初始化压力 p 与慢度 u = 1/v，执行 3 轮凸交替五对角 QP
+        let mut p_vec: Vec<f32> = (0..n)
+            .map(|i| {
+                let wr = (width_obs[i] / max_w).clamp(0.12, 1.0);
+                (0.60 * wr.powf(1.12) + 0.40 * st.points[i].pressure.clamp(0.12, 1.0))
+                    .clamp(0.12, 1.0)
+            })
+            .collect();
+        let u_min = 1.0 / (v_ref * 2.1);
+        let u_max = 1.0 / (v_ref * 0.18);
+        let mut u_vec = vec![1.0 / v_ref; n];
+        let mut dwell_vec = vec![0.0_f32; n];
+
+        let ones = vec![1.0_f32; n];
+        for _iter in 0..3 {
+            // 2a. 慢度目标观测 u_obs：大曲率/重按/浓墨处慢（u 大），飞白/轻提处快（u 小）
+            let mut u_obs = Vec::with_capacity(n);
+            for i in 0..n {
+                let end_slow = if i == 0 || i + 1 == n { 1.38 } else { 1.0 };
+                let curv_slow = 1.0 + 3.2 * curv[i];
+                let press_slow = 0.72 + 0.58 * p_vec[i];
+                let feibai_fast = (1.0 - 0.35 * feibai_obs[i]).clamp(0.55, 1.0);
+                let u_target = ((1.0 / v_ref) * end_slow * curv_slow * press_slow * feibai_fast)
+                    .clamp(u_min, u_max);
+                u_obs.push(u_target);
             }
-            st.points[i].z = (1.0 - p).clamp(0.05, 0.88);
+            // 用 O(N) 五对角张力样条求解最小加加速度平滑慢度场
+            let solved_u = crate::callig_fit::banded_linalg::solve_tension_spline_1d(
+                &u_obs, &ones, 1.2, 2.4,
+            );
+            for i in 0..n {
+                u_vec[i] = solved_u[i].clamp(u_min, u_max);
+            }
+
+            // 2b. 停顿时间 dwell_ms（起笔/收笔/大曲率折笔处触发，行笔巡航段归零）
+            for i in 0..n {
+                let is_end = i == 0 || i + 1 == n;
+                let is_corner = curv[i] > 0.18;
+                let raw_dwell = if is_end {
+                    TAU0_MS * (0.08 + 0.16 * p_vec[i] * (0.5 + 0.5 * ink_obs[i]))
+                } else if is_corner {
+                    TAU0_MS * (0.12 * (curv[i] / 0.6).clamp(0.0, 1.0) * p_vec[i])
+                } else {
+                    0.0
+                };
+                dwell_vec[i] = raw_dwell.clamp(0.0, TAU0_MS * 0.45);
+            }
+
+            // 2c. 压力回代平滑（与实测宽度 + 速度微耦合）
+            let mut p_obs = Vec::with_capacity(n);
+            for i in 0..n {
+                let wr = (width_obs[i] / max_w).clamp(0.10, 1.0);
+                let speed_ratio = ((1.0 / u_vec[i]) / v_ref).clamp(0.2, 2.2);
+                let p_t = (wr.powf(1.15) * (1.06 - 0.08 * (speed_ratio - 1.0))).clamp(0.10, 1.0);
+                p_obs.push(p_t);
+            }
+            let solved_p = crate::callig_fit::banded_linalg::solve_tension_spline_1d(
+                &p_obs, &ones, 0.8, 0.6,
+            );
+            for i in 0..n {
+                p_vec[i] = solved_p[i].clamp(0.10, 1.0);
+            }
+        }
+
+        // 3. 写回物理一致的 z, pressure, speed_px_s, dwell_ms, 严格单调 time_ms
+        let mut t_ms = 0.0_f32;
+        for i in 0..n {
+            let speed = (1.0 / u_vec[i]).clamp(45.0, v_ref * 2.4);
+            let dwell = dwell_vec[i];
+            if i > 0 {
+                let seg = (st.points[i].x - st.points[i - 1].x)
+                    .hypot(st.points[i].y - st.points[i - 1].y);
+                let v_mid = 0.5 * (speed + st.points[i - 1].speed_px_s).max(40.0);
+                t_ms += (seg / v_mid) * 1000.0 + dwell;
+            } else {
+                t_ms += dwell * 0.5;
+            }
+            st.points[i].pressure = p_vec[i];
+            st.points[i].z = (1.0 - p_vec[i].powf(0.85)).clamp(0.04, 0.90);
             st.points[i].speed_px_s = speed;
             st.points[i].dwell_ms = dwell;
             st.points[i].time_ms = t_ms;
@@ -1421,13 +1542,29 @@ pub(super) fn profile_stroke_asymmetric_widths(
     }
     let edge_thresh = (mean_ink * 0.42).clamp(0.11, 0.34);
 
-    for st in strokes.iter_mut() {
+    // 预提取所有笔画骨架点与参考半宽，用于 Voronoi 遮挡删失（防止射线穿透交叉笔画）
+    let all_skeleta: Vec<Vec<(f32, f32, f32)>> = strokes
+        .iter()
+        .map(|s| {
+            s.points
+                .iter()
+                .map(|pt| {
+                    let r = (s.brush_size_px * pt.width_scale.unwrap_or(1.0) * 0.48).clamp(1.0, 16.0);
+                    (pt.x, pt.y, r)
+                })
+                .collect()
+        })
+        .collect();
+
+    for (si, st) in strokes.iter_mut().enumerate() {
         let n = st.points.len();
         if n < 2 {
             continue;
         }
         let mut raw_wl = vec![0.0f32; n];
         let mut raw_wr = vec![0.0f32; n];
+        let mut wt_wl = vec![1.0f32; n];
+        let mut wt_wr = vec![1.0f32; n];
 
         for i in 0..n {
             let p = &st.points[i];
@@ -1459,33 +1596,74 @@ pub(super) fn profile_stroke_asymmetric_widths(
                 (base_r * 1.65).clamp(2.4, 15.0)
             };
 
-            let scan_side = |dir_x: f32, dir_y: f32| -> f32 {
+            let scan_side_voronoi = |dir_x: f32, dir_y: f32| -> (f32, f32) {
                 let c_ink = sample_ink_bilinear(target_ink, size, p.x, p.y);
                 if c_ink < edge_thresh * 0.45 {
-                    return (base_r * 0.72).max(0.65);
+                    return ((base_r * 0.72).max(0.65), 0.35);
                 }
-                let step = 0.25f32;
+                let step = 0.35f32;
                 let mut prev_v = c_ink;
                 let mut d = step;
                 while d <= max_scan {
-                    let v = sample_ink_bilinear(target_ink, size, p.x + dir_x * d, p.y + dir_y * d);
+                    let qx = p.x + dir_x * d;
+                    let qy = p.y + dir_y * d;
+                    // Voronoi 抗穿刺判定：若采样点落入其它笔画骨架更近的领地内，标记遮挡删失
+                    if d > base_r * 0.55 {
+                        for (oj, other_pts) in all_skeleta.iter().enumerate() {
+                            if oj == si {
+                                continue;
+                            }
+                            for &(ox, oy, orad) in other_pts {
+                                let d_other = (qx - ox).hypot(qy - oy);
+                                if d_other < d * 0.92 && d_other < orad * 1.25 {
+                                    return (base_r, 0.0);
+                                }
+                            }
+                        }
+                    }
+                    let v = sample_ink_bilinear(target_ink, size, qx, qy);
                     if v < edge_thresh {
                         let frac =
                             ((prev_v - edge_thresh) / (prev_v - v).max(1e-4)).clamp(0.0, 1.0);
-                        return (d - step + frac * step).max(0.6);
+                        return ((d - step + frac * step).max(0.6), 1.0);
                     }
                     prev_v = v;
                     d += step;
                 }
-                (base_r * 1.12).min(max_scan)
+                ((base_r * 1.12).min(max_scan), 0.25)
             };
 
-            raw_wr[i] = scan_side(nx_m, ny_m);
-            raw_wl[i] = scan_side(-nx_m, -ny_m);
+            let (vr, w_r) = scan_side_voronoi(nx_m, ny_m);
+            let (vl, w_l) = scan_side_voronoi(-nx_m, -ny_m);
+            raw_wr[i] = vr;
+            wt_wr[i] = w_r;
+            raw_wl[i] = vl;
+            wt_wl[i] = w_l;
         }
 
-        let mut wl = median3_smooth(&raw_wl);
-        let mut wr = median3_smooth(&raw_wr);
+        // 若存在 Voronoi 遮挡删失点，采用 IRLS Huber 张力样条平滑桥接交叉空洞
+        let has_censored_l = wt_wl.iter().any(|&w| w < 0.05);
+        let has_censored_r = wt_wr.iter().any(|&w| w < 0.05);
+        let mut wl = if has_censored_l && n >= 4 {
+            crate::callig_fit::banded_linalg::solve_huber_tension_spline_1d(
+                &raw_wl, &wt_wl, 1.2, 1.6, 1.2, 3,
+            )
+            .into_iter()
+            .map(|v| v.clamp(0.6, 22.0))
+            .collect()
+        } else {
+            median3_smooth(&raw_wl)
+        };
+        let mut wr = if has_censored_r && n >= 4 {
+            crate::callig_fit::banded_linalg::solve_huber_tension_spline_1d(
+                &raw_wr, &wt_wr, 1.2, 1.6, 1.2, 3,
+            )
+            .into_iter()
+            .map(|v| v.clamp(0.6, 22.0))
+            .collect()
+        } else {
+            median3_smooth(&raw_wr)
+        };
         if n >= 3 {
             // 保边双边半径滤波：仅在相邻半径差 < 1.8*(size/128) px 时平滑微抖动，保留顿笔/折肩/蚕头燕尾锋棱
             let edge_gap = 1.8 * (size as f32 / 128.0).max(0.5);
@@ -4080,8 +4258,154 @@ pub fn detect_compound_stroke_corners(
                 press_dz,
                 brush_azimuth_delta_deg: az_delta,
                 dwell_s,
+                ..Default::default()
             });
         }
     }
     out
+}
+
+/// Stage 3 冲突图分块信赖域精修（Conflict-Graph Block Trust-Region）：
+/// 1. 基于笔画包围盒重叠构建冲突图连通块（互不交叉的笔画独立，交叉/围合中宫的笔画成块）
+/// 2. 结合 `PrecomputedSdfTarget`（SDF Chamfer + 外法向对齐 + 封闭留白防堵）与 1D Tip-Lag ODE 校准
+/// 3. 对存在留白堵死或边界偏移的冲突块执行小步长位置/笔宽联合阻尼微调，严格零回退提交。
+pub(super) fn optimize_conflict_block_trust_region(
+    strokes: &mut [PlannedStroke],
+    target_ink: &[f32],
+    sdf_target: &crate::callig_fit::sdf_target::PrecomputedSdfTarget,
+    stone_flower_mask: Option<&[bool]>,
+    mat: &FittedMaterialParams,
+    ws: usize,
+    seed: u64,
+) -> bool {
+    let k = strokes.len();
+    if k == 0 || ws < 16 || target_ink.len() < ws * ws {
+        return false;
+    }
+
+    // 仅在存在封闭留白或边界误差时触发，避免浪费 CPU 预算
+    let base_ink = render_strokes_to_ink_map(strokes, mat, ws as u32, seed);
+    let mut best_loss = eval_composite_fidelity_loss(
+        &base_ink,
+        target_ink,
+        sdf_target,
+        stone_flower_mask,
+        ws,
+    );
+    if best_loss.counter_clog < 0.02 && best_loss.sdf_chamfer < 0.16 {
+        return false;
+    }
+
+    // 构建笔画 AABB 冲突图（重叠即连边）
+    let mut boxes: Vec<[f32; 4]> = Vec::with_capacity(k);
+    for st in strokes.iter() {
+        let mut x0 = f32::INFINITY;
+        let mut y0 = f32::INFINITY;
+        let mut x1 = f32::NEG_INFINITY;
+        let mut y1 = f32::NEG_INFINITY;
+        let pad = (st.brush_size_px * 0.85).clamp(2.0, 12.0);
+        for pt in &st.points {
+            x0 = x0.min(pt.x - pad);
+            y0 = y0.min(pt.y - pad);
+            x1 = x1.max(pt.x + pad);
+            y1 = y1.max(pt.y + pad);
+        }
+        boxes.push([x0, y0, x1, y1]);
+    }
+    let mut visited = vec![false; k];
+    let mut blocks: Vec<Vec<usize>> = Vec::new();
+    for i in 0..k {
+        if visited[i] {
+            continue;
+        }
+        visited[i] = true;
+        let mut stack = vec![i];
+        let mut comp = Vec::new();
+        while let Some(u) = stack.pop() {
+            comp.push(u);
+            let bu = boxes[u];
+            for v in 0..k {
+                if !visited[v] {
+                    let bv = boxes[v];
+                    let overlap = bu[0] <= bv[2] && bu[2] >= bv[0] && bu[1] <= bv[3] && bu[3] >= bv[1];
+                    if overlap {
+                        visited[v] = true;
+                        stack.push(v);
+                    }
+                }
+            }
+        }
+        blocks.push(comp);
+    }
+
+    let stiff = mat.stiffness.unwrap_or(0.58);
+    let reb = mat.rebound_speed.unwrap_or(0.64);
+    let mut improved = false;
+
+    // 对每个冲突块尝试最多 2 种阻尼方向：
+    // (1) 若存在留白堵死，整体微量收细（0.93x）释放中宫呼吸空间；
+    // (2) 沿 SDF 梯度 + Tip-Lag 补偿微量牵引骨架中心线。
+    for block in blocks.iter().take(4) {
+        if best_loss.counter_clog >= 0.03 {
+            let mut cand = strokes.to_vec();
+            for &si in block {
+                cand[si].brush_size_px = (cand[si].brush_size_px * 0.93).max(1.5);
+                for pt in &mut cand[si].points {
+                    if let Some(wl) = pt.width_left.as_mut() {
+                        *wl = (*wl * 0.93).max(0.6);
+                    }
+                    if let Some(wr) = pt.width_right.as_mut() {
+                        *wr = (*wr * 0.93).max(0.6);
+                    }
+                }
+            }
+            let c_ink = render_strokes_to_ink_map(&cand, mat, ws as u32, seed);
+            let c_loss = eval_composite_fidelity_loss(
+                &c_ink,
+                target_ink,
+                sdf_target,
+                stone_flower_mask,
+                ws,
+            );
+            if c_loss.total + 1e-4 < best_loss.total {
+                strokes.clone_from_slice(&cand);
+                best_loss = c_loss;
+                improved = true;
+            }
+        }
+
+        // SDF + Tip-Lag 一阶残差矫正步（单步阻尼 alpha = 0.28，保持单字 < 20ms）
+        let mut cand = strokes.to_vec();
+        let mut moved = false;
+        for &si in block {
+            let lag_pts = integrate_tip_lag_ode(&cand[si].points, stiff, reb);
+            for (pi, pt) in cand[si].points.iter_mut().enumerate() {
+                let (lx, ly) = lag_pts.get(pi).copied().unwrap_or((pt.x, pt.y));
+                let (s_val, nx, ny) = sdf_target.sample_sdf_and_normal(lx, ly);
+                // 若滞后笔锋落到目标墨外（s_val > 0.35），沿 -n 方向轻拉回墨内
+                if s_val > 0.35 && (nx * nx + ny * ny) > 0.25 {
+                    let step = (s_val * 0.32).min(1.6);
+                    pt.x = (pt.x - nx * step).clamp(1.0, (ws - 2) as f32);
+                    pt.y = (pt.y - ny * step).clamp(1.0, (ws - 2) as f32);
+                    moved = true;
+                }
+            }
+        }
+        if moved {
+            let c_ink = render_strokes_to_ink_map(&cand, mat, ws as u32, seed);
+            let c_loss = eval_composite_fidelity_loss(
+                &c_ink,
+                target_ink,
+                sdf_target,
+                stone_flower_mask,
+                ws,
+            );
+            if c_loss.total + 1e-4 < best_loss.total {
+                strokes.clone_from_slice(&cand);
+                best_loss = c_loss;
+                improved = true;
+            }
+        }
+    }
+    improved
 }

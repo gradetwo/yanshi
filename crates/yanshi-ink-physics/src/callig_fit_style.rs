@@ -721,6 +721,7 @@ pub fn aggregate_plates_to_style_pack_with_options(
             belly_ink: compute_robust_stat(&mat_belly).median.clamp(0.20, 0.95),
             dry_edge_crispness: compute_robust_stat(&mat_crisp).median.clamp(0.0, 1.0),
             ink_floor_luma: 0.0,
+            ..FittedMaterialParams::default()
         },
         fitted_nib_angle_deg: if mat_nib_angle.is_empty() {
             None
@@ -746,6 +747,8 @@ pub fn aggregate_plates_to_style_pack_with_options(
             }
         },
         confidence: (n_eff / (n_eff + 3.0)).clamp(0.0, 1.0),
+        carrier_obs: None,
+        bristle_physics: None,
     };
 
     if glyph_weights.len() < 3 {
@@ -2394,6 +2397,7 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
         belly_ink: 0.72,
         dry_edge_crispness: 0.35,
         ink_floor_luma: 0.0,
+        ..FittedMaterialParams::default()
     };
     let mat_blend = style_strength.clamp(0.0, 1.0);
     let mat = if let Some(ref sp) = req.style_pack {
@@ -2420,6 +2424,7 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 dry_edge_crispness: base_mat.dry_edge_crispness
                     + (target_crisp - base_mat.dry_edge_crispness) * mat_blend,
                 ink_floor_luma: 0.0,
+                ..FittedMaterialParams::default()
             }
         }
     } else {
@@ -2933,6 +2938,8 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 fitted_nib_ar: None,
                 side_brush_ratio: 0.0,
                 confidence: (1.0 / (1.0 + energy.total)).clamp(0.1, 0.95),
+                carrier_obs: None,
+                bristle_physics: None,
             };
             let (mut gir, _res) = export_glyph_ir_and_residual(
                 &fc,
@@ -3018,6 +3025,8 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
             fitted_nib_ar: None,
             side_brush_ratio: 0.0,
             confidence: 0.75,
+            carrier_obs: None,
+            bristle_physics: None,
         },
         plate_stats: PlateStatsIr {
             mean_final_loss: if glyphs.is_empty() {
@@ -3836,6 +3845,8 @@ mod tests {
                 fitted_nib_ar: None,
                 side_brush_ratio: 0.0,
                 confidence: 0.9,
+                carrier_obs: None,
+                bristle_physics: None,
             },
             stroke_kind_distributions: BTreeMap::new(),
             slot_distributions: BTreeMap::new(),

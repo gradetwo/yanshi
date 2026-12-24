@@ -1,0 +1,282 @@
+//! 零 DL 逆向物理求解与 `callig-ir/2.1` 增量契约合成闭环集成测试。
+
+use yanshi_ink_physics::bristle3d::{
+    expand_stroke_with_micro_actions, BristleProfile, StrokeSamplePoint,
+};
+use yanshi_ink_physics::callig_fit::{
+    fit_calligraphy_plate, FitCalligraphyConfig, FittedMaterialParams,
+};
+use yanshi_ink_physics::callig_fit_ir::{
+    build_continuous_bristle_ir, export_plate_ir, replay_glyph_ir, CornerPivotMicroAction,
+    IrExportMeta, PlateIr, TipMicroContourIr,
+};
+use yanshi_ink_physics::hanzi_skeleton::{
+    plan_calligraphy_strokes, PlanCalligraphyStrokesRequest,
+};
+use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
+use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
+
+fn render_synthetic_char_rgba(ch: &str, size: u32, brush: &str, water: f32) -> Vec<u8> {
+    let req = PlanCalligraphyStrokesRequest {
+        text: ch.to_string(),
+        script: "kaishu".to_string(),
+        canvas_w: size as f32,
+        canvas_h: size as f32,
+        ..Default::default()
+    };
+    let plan = plan_calligraphy_strokes(&req);
+    let mut world = InkPhysicsWorld::new(42, size, size);
+    let mut seq = 1u64;
+    for st in plan.characters.iter().flat_map(|c| c.strokes.iter()) {
+        let pts: Vec<StrokeSamplePoint> = st
+            .points
+            .iter()
+            .map(|p| StrokeSamplePoint {
+                x: p.x,
+                y: p.y,
+                pressure: p.pressure,
+                tilt_x: p.tilt_x,
+                tilt_y: p.tilt_y,
+                width: None,
+                width_left: p.width_left,
+                width_right: p.width_right,
+                nib_angle_deg: p.nib_angle_deg,
+                dwell: (p.dwell_ms / 240.0).clamp(0.0, 1.0),
+                time_ms: Some(p.time_ms),
+                dwell_ms: Some(p.dwell_ms),
+                z: Some(p.z),
+                roll_deg: Some(p.roll_deg),
+                nib_ar: p.nib_ar,
+                tilt_angle_deg: p.tilt_angle_deg,
+            })
+            .collect();
+        let stroke_req = InkStrokeRequest {
+            layer_id: "synth",
+            atom_seq: seq,
+            brush_name: brush,
+            size_px: st.brush_size_px.max(6.0),
+            points: &pts,
+            use_reservoir: false,
+            fallback_tip_rgb: [16, 15, 14],
+            fallback_belly_rgb: [28, 26, 24],
+            fallback_tip_ink: 0.92,
+            fallback_belly_ink: 0.72,
+            fallback_water: water,
+            paper_kind: XuanPaperKind::parse("xuan_raw"),
+            evolve_steps: 2,
+            ..InkStrokeRequest::default()
+        };
+        world.apply_stroke(&stroke_req);
+        seq += 1;
+    }
+    let rect = yanshi_ink_physics::tile_field::PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: size as i32,
+        y1: size as i32,
+    };
+    let base = vec![245u8; (size * size * 4) as usize];
+    let mut out = base.clone();
+    if let Some(layer) = world.layer("synth") {
+        layer.composite_rect_over_base(rect, size, size, &base, &mut out);
+    }
+    out
+}
+
+#[test]
+fn synthetic_loopback_exports_continuous_bristle_reservoir_micro_contours_and_dynamics() {
+    let size = 256u32;
+    let rgba = render_synthetic_char_rgba("十", size, "maobi-langhao", 0.45);
+    let cfg = FitCalligraphyConfig {
+        script: "kaishu".into(),
+        layout_mode: "single_char".into(),
+        work_size_px: 128,
+        inner_passes: 2,
+        seed: 2026,
+        ..Default::default()
+    };
+    let fit_res = fit_calligraphy_plate(&rgba, size, size, "十", &cfg);
+    assert_eq!(fit_res.characters.len(), 1);
+
+    // 1. 连续 6 维虚拟毛笔毫性已解析初始化
+    let mat = &fit_res.fitted_material;
+    assert!(mat.stiffness.is_some());
+    assert!(mat.rebound_speed.is_some());
+    assert!(mat.split_threshold.is_some());
+    assert!(mat.water_capacity_mul.is_some());
+    assert!(mat.tip_sharpness.is_some());
+    assert!(mat.depletion_scale.is_some());
+
+    // 2. 导出 PlateIr 并校验 callig-ir/2.1 全字段
+    let meta = IrExportMeta {
+        plate_id: "synth_shi".into(),
+        image_path: "synth_shi.png".into(),
+        image_sha256: "sha256:0000".into(),
+        image_width: size,
+        image_height: size,
+        layout_mode: "single_char".into(),
+        script_variant: "auto".into(),
+        ..Default::default()
+    };
+    let (plate_ir, _residuals) = export_plate_ir(&fit_res, &meta);
+
+    let carrier = plate_ir.material.carrier_obs.as_ref().expect("carrier_obs present");
+    assert!(
+        carrier.degradation_score < 0.72,
+        "synthetic authentic ink should not be classified as stone rubbing: {:?}",
+        carrier
+    );
+
+    let bristle = plate_ir
+        .material
+        .bristle_physics
+        .as_ref()
+        .expect("bristle_physics present");
+    assert!(bristle.stiffness.confidence > 0.25);
+    assert!(bristle.tip_sharpness.confidence > 0.25);
+
+    // 验证 BristleProfile::from_continuous_ir 可直接消费导出的 ContinuousBristleIr
+    let prof = BristleProfile::from_continuous_ir(&mat.brush_name, 18.0, bristle);
+    assert!((prof.stiffness - bristle.stiffness.value).abs() < 1e-3);
+
+    let glyph = &plate_ir.glyphs[0];
+    assert!(!glyph.strokes.is_empty());
+    for st in &glyph.strokes {
+        assert!(st.reservoir.is_some(), "stroke reservoir must be populated");
+        assert!(st.tips.entry_micro.is_some(), "entry_micro must be populated");
+        assert!(st.tips.exit_micro.is_some(), "exit_micro must be populated");
+        let mut prev_t = -1.0_f32;
+        for k in &st.centerline.knots {
+            assert!(k.ink_deposition.is_some());
+            assert!(k.water_content.is_some());
+            assert!(k.feibai_ratio.is_some());
+            assert!(k.accel_em_s2.is_some());
+            let t = k.time_ms.expect("time_ms present");
+            assert!(t >= prev_t, "time_ms must be monotonic non-decreasing");
+            prev_t = t;
+        }
+    }
+    if glyph.strokes.len() >= 2 {
+        assert!(glyph.strokes[0].penup_duration_ms_to_next.is_some());
+    }
+
+    // 3. 验证 replay_glyph_ir 消费 TipMicroContourIr + CornerPivotMicroAction 正常渲染
+    let replayed = replay_glyph_ir(glyph, &plate_ir.material, 128).expect("replay ok");
+    assert_eq!(replayed.len(), 128 * 128 * 4);
+}
+
+#[test]
+fn stone_rubbing_degradation_attenuates_material_confidence_vs_authentic_ink() {
+    let mat = FittedMaterialParams::default();
+    let auth = build_continuous_bristle_ir(&mat, 0.85, 6, 0.10);
+    let rub = build_continuous_bristle_ir(&mat, 0.85, 6, 0.88);
+
+    assert!(
+        rub.water_capacity_mul.confidence < auth.water_capacity_mul.confidence * 0.65,
+        "rubbing must attenuate water_capacity_mul confidence: rub={} auth={}",
+        rub.water_capacity_mul.confidence,
+        auth.water_capacity_mul.confidence
+    );
+    assert!(
+        rub.depletion_scale.confidence < auth.depletion_scale.confidence * 0.65,
+        "rubbing must attenuate depletion_scale confidence: rub={} auth={}",
+        rub.depletion_scale.confidence,
+        auth.depletion_scale.confidence
+    );
+    // 几何毫性（刚度/锋颖）在碑拓下仍应显著高于材质置信度
+    assert!(rub.stiffness.confidence > rub.depletion_scale.confidence);
+}
+
+#[test]
+fn backward_compatibility_callig_ir_2_0_deserializes_cleanly() {
+    // 构造不含任何 2.1 可选字段的纯 2.0 JSON，确保严格向后兼容
+    let json_2_0 = r#"{
+      "ir_version": "2.0",
+      "kind": "plate_fit",
+      "producer": {"system":"yanshi-fit","version":"0.3.2","commit":"abc","run_id":"r1","seed":1,"config_hash":"h","created_at":"2026-01-01"},
+      "source": {"plate_id":"p1","image_path":"a.png","image_sha256":"s","width":128,"height":128,"script":"kaishu","script_variant":"auto","layout_mode":"single_char","provenance_grade":"authentic"},
+      "material": {
+        "fitted_material": {"brush_name":"maobi-jianhao","paper_kind":"xuan_raw","water_load":0.44,"dry_edge_crispness":0.35,"ink_floor_luma":0.08,"tip_ink":0.9,"belly_ink":0.72,"size_scale":1.0},
+        "side_brush_ratio": 0.2,
+        "confidence": 0.85
+      },
+      "plate_stats": {"mean_final_loss":0.1,"mean_final_iou":0.85,"mean_final_l1":0.08,"outer_evaluations":2,"total_inner_iterations":10,"elapsed_ms":100},
+      "glyphs": []
+    }"#;
+    let parsed: PlateIr = serde_json::from_str(json_2_0).expect("2.0 IR must deserialize");
+    assert!(parsed.material.carrier_obs.is_none());
+    assert!(parsed.material.bristle_physics.is_none());
+    assert!(parsed.material.fitted_material.stiffness.is_none());
+}
+
+#[test]
+fn expand_stroke_with_micro_actions_synthesizes_entry_pivot_exit_gestures() {
+    let base: Vec<StrokeSamplePoint> = (0..5)
+        .map(|i| StrokeSamplePoint {
+            x: 20.0 + i as f32 * 20.0,
+            y: 40.0 + if i >= 3 { (i - 2) as f32 * 20.0 } else { 0.0 },
+            pressure: 0.65,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            width: None,
+            width_left: Some(6.0),
+            width_right: Some(6.0),
+            nib_angle_deg: Some(45.0),
+            dwell: 0.1,
+            time_ms: Some(25.0 + i as f32 * 20.0),
+            dwell_ms: Some(12.0),
+            z: Some(0.35),
+            roll_deg: Some(0.0),
+            nib_ar: Some(0.6),
+            tilt_angle_deg: Some(0.0),
+        })
+        .collect();
+
+    let sharp_entry = TipMicroContourIr {
+        protrusion_em: 45.0,
+        apex_lateral_offset: 0.3,
+        apex_sharpness: 0.82,
+        cut_angle_deg: 38.0,
+        bevel_flatness: 0.65,
+        left_shoulder_bulge: 0.15,
+        right_shoulder_bulge: 0.05,
+    };
+    let blunt_exit = TipMicroContourIr {
+        protrusion_em: 30.0,
+        apex_lateral_offset: 0.0,
+        apex_sharpness: 0.25,
+        cut_angle_deg: 0.0,
+        bevel_flatness: 0.1,
+        left_shoulder_bulge: 0.1,
+        right_shoulder_bulge: 0.1,
+    };
+    let pivot = CornerPivotMicroAction {
+        s_norm: 0.5,
+        lift_dz: 0.22,
+        press_dz: 0.15,
+        brush_azimuth_delta_deg: 75.0,
+        dwell_s: 0.045,
+        lift_dip_delta_z: Some(0.24),
+        outer_ridge_offset_em: Some([28.0, -22.0]),
+        inner_fillet_radius_em: Some(16.0),
+        pivot_dwell_ms: Some(45.0),
+        azimuth_turn_deg: Some(75.0),
+        width_bulge_ratio: Some(1.35),
+    };
+
+    let expanded = expand_stroke_with_micro_actions(
+        &base,
+        Some(&sharp_entry),
+        Some(&blunt_exit),
+        &[pivot],
+        0.128,
+    );
+    // 起笔 +1、折笔(提+顿) +2、收笔 +1 => 至少增加 4 个物理微动作采样点
+    assert!(expanded.len() >= base.len() + 3, "len={}", expanded.len());
+    // 全局时间戳严格单调递增
+    for w in expanded.windows(2) {
+        let t0 = w[0].time_ms.unwrap();
+        let t1 = w[1].time_ms.unwrap();
+        assert!(t1 > t0, "non-monotonic time_ms: {t0} -> {t1}");
+    }
+}

@@ -1481,6 +1481,386 @@ pub(crate) fn select_best_topology_hypothesis(
 }
 
 
+
+/// MDL 门控闭环拓扑纠偏统计报告。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TopologyRectifyStats {
+    pub xjunctions_rewired: usize,
+    pub bridges_split: usize,
+    pub collinear_merged: usize,
+    pub missing_spawned: usize,
+}
+
+/// 辅助：在给定坐标处安全采样墨度。
+#[inline]
+fn topo_sample_ink(buf: &[f32], ws: usize, x: f32, y: f32) -> f32 {
+    if ws == 0 || buf.len() < ws * ws {
+        return 0.0;
+    }
+    let ix = (x.round() as isize).clamp(0, ws as isize - 1) as usize;
+    let iy = (y.round() as isize).clamp(0, ws as isize - 1) as usize;
+    buf[iy * ws + ix]
+}
+
+/// 辅助：计算笔画平均半宽。
+fn topo_mean_width(st: &PlannedStroke) -> f32 {
+    let mut sum = 0.0_f32;
+    let mut cnt = 0usize;
+    for p in &st.points {
+        if let (Some(wl), Some(wr)) = (p.width_left, p.width_right) {
+            sum += wl + wr;
+            cnt += 1;
+        }
+    }
+    if cnt > 0 {
+        (sum / cnt as f32).max(2.0)
+    } else {
+        st.brush_size_px.max(2.0)
+    }
+}
+
+/// 辅助：快速评估一组笔画在简易覆盖代理上的 L1 误差（用于 MDL 门控判据，亚毫秒耗时）。
+fn topo_quick_l1(strokes: &[PlannedStroke], target_ink: &[f32], ws: usize) -> f32 {
+    if ws == 0 || target_ink.len() < ws * ws {
+        return 1.0;
+    }
+    let mut pred = vec![0.0_f32; ws * ws];
+    for st in strokes {
+        for w in st.points.windows(2) {
+            let p0 = &w[0];
+            let p1 = &w[1];
+            let dist = (p1.x - p0.x).hypot(p1.y - p0.y);
+            let steps = (dist.ceil() as usize).max(1);
+            let r0 = match (p0.width_left, p0.width_right) {
+                (Some(wl), Some(wr)) => 0.5 * (wl + wr),
+                _ => st.brush_size_px * 0.45 * p0.pressure.clamp(0.2, 1.0),
+            }
+            .clamp(0.8, ws as f32 * 0.16);
+            let r1 = match (p1.width_left, p1.width_right) {
+                (Some(wl), Some(wr)) => 0.5 * (wl + wr),
+                _ => st.brush_size_px * 0.45 * p1.pressure.clamp(0.2, 1.0),
+            }
+            .clamp(0.8, ws as f32 * 0.16);
+            for s in 0..=steps {
+                let t = s as f32 / steps as f32;
+                let cx = p0.x + (p1.x - p0.x) * t;
+                let cy = p0.y + (p1.y - p0.y) * t;
+                let r = r0 + (r1 - r0) * t;
+                let ri = r.ceil() as isize;
+                let x0 = (cx.floor() as isize - ri).max(0) as usize;
+                let x1 = (cx.ceil() as isize + ri).min(ws as isize - 1) as usize;
+                let y0 = (cy.floor() as isize - ri).max(0) as usize;
+                let y1 = (cy.ceil() as isize + ri).min(ws as isize - 1) as usize;
+                for yy in y0..=y1 {
+                    let dy = yy as f32 - cy;
+                    for xx in x0..=x1 {
+                        let d = (xx as f32 - cx).hypot(dy);
+                        if d <= r + 0.5 {
+                            let v = (1.0 - (d / (r + 0.5)).powi(2)).clamp(0.0, 1.0);
+                            let idx = yy * ws + xx;
+                            if v > pred[idx] {
+                                pred[idx] = v;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut sum = 0.0_f32;
+    for i in 0..(ws * ws) {
+        sum += (pred[i] - target_ink[i]).abs();
+    }
+    sum / (ws * ws) as f32
+}
+
+/// 8.1~8.4 闭环自动拓扑纠偏算子（严格受 MDL 能量判据 $\Delta\mathcal{E}_{	ext{MDL}} = \Delta\mathcal{L} + 0.012\,\Delta K < -0.008$ 保护）：
+/// 1. `auto_rewire_xjunction`（交叉口误配对重连）
+/// 2. `auto_split_bridge`（幻影跨桥误并笔切分）
+/// 3. `auto_merge_collinear`（共线碎断笔画缝合）
+/// 4. `auto_spawn_missing_stroke`（孤立漏墨团块自动补笔）
+pub(super) fn auto_rectify_topology_from_residuals(
+    strokes: &mut Vec<PlannedStroke>,
+    pred_ink: &[f32],
+    target_ink: &[f32],
+    ws: usize,
+) -> TopologyRectifyStats {
+    let mut stats = TopologyRectifyStats::default();
+    if ws < 16 || target_ink.len() < ws * ws || pred_ink.len() < ws * ws || strokes.is_empty() {
+        return stats;
+    }
+    const MDL_STROKE_COST: f32 = 0.012;
+    const MDL_ACCEPT_DELTA: f32 = -0.008;
+    let mut cur_l1 = topo_quick_l1(strokes, target_ink, ws);
+
+    // --- 8.1 auto_rewire_xjunction: 检测交叉处伴随 >42° 急弯的两笔并尝试切向穿透重连 ---
+    let mut rewired = false;
+    let n_st = strokes.len();
+    'xloop: for a in 0..n_st {
+        if strokes[a].points.len() < 4 {
+            continue;
+        }
+        for b in (a + 1)..n_st {
+            if strokes[b].points.len() < 4 {
+                continue;
+            }
+            let wa = topo_mean_width(&strokes[a]);
+            let wb = topo_mean_width(&strokes[b]);
+            let thr = 0.8 * (wa + wb);
+            let mut best_pair = None;
+            let mut best_d = thr;
+            for ia in 1..(strokes[a].points.len() - 1) {
+                for ib in 1..(strokes[b].points.len() - 1) {
+                    let d = (strokes[a].points[ia].x - strokes[b].points[ib].x)
+                        .hypot(strokes[a].points[ia].y - strokes[b].points[ib].y);
+                    if d < best_d {
+                        best_d = d;
+                        best_pair = Some((ia, ib));
+                    }
+                }
+            }
+            let Some((ia, ib)) = best_pair else { continue };
+            let turn_deg = |pts: &[PlannedStrokePoint], idx: usize| -> f32 {
+                let v1x = pts[idx].x - pts[idx - 1].x;
+                let v1y = pts[idx].y - pts[idx - 1].y;
+                let v2x = pts[idx + 1].x - pts[idx].x;
+                let v2y = pts[idx + 1].y - pts[idx].y;
+                let l1 = v1x.hypot(v1y).max(1e-4);
+                let l2 = v2x.hypot(v2y).max(1e-4);
+                let cos = ((v1x * v2x + v1y * v2y) / (l1 * l2)).clamp(-1.0, 1.0);
+                cos.acos().to_degrees()
+            };
+            if turn_deg(&strokes[a].points, ia) <= 42.0 && turn_deg(&strokes[b].points, ib) <= 42.0 {
+                continue;
+            }
+            // 构造穿透直行配对 (A_in + B_out, B_in + A_out)
+            let mut cand = strokes.clone();
+            let a_in = strokes[a].points[..=ia].to_vec();
+            let a_out = strokes[a].points[ia..].to_vec();
+            let b_in = strokes[b].points[..=ib].to_vec();
+            let b_out = strokes[b].points[ib..].to_vec();
+
+            let mut new_a = a_in;
+            new_a.extend_from_slice(&b_out[1..]);
+            let mut new_b = b_in;
+            new_b.extend_from_slice(&a_out[1..]);
+            cand[a].points = new_a;
+            cand[b].points = new_b;
+
+            let cand_l1 = topo_quick_l1(&cand, target_ink, ws);
+            if cand_l1 - cur_l1 < MDL_ACCEPT_DELTA {
+                *strokes = cand;
+                cur_l1 = cand_l1;
+                stats.xjunctions_rewired += 1;
+                rewired = true;
+                break 'xloop;
+            }
+        }
+    }
+    let _ = rewired;
+
+    // --- 8.2 auto_split_bridge: 切分跨过原图背景空隙（T < 0.20 且 R- > 0.55）的幻影连笔 ---
+    for si in 0..strokes.len() {
+        let m = strokes[si].points.len();
+        if m < 6 {
+            continue;
+        }
+        let i_lo = (m as f32 * 0.15).ceil() as usize;
+        let i_hi = (m as f32 * 0.85).floor() as usize;
+        let mut split_at = None;
+        for i in i_lo..i_hi.saturating_sub(1) {
+            let p0 = &strokes[si].points[i];
+            let p1 = &strokes[si].points[i + 1];
+            let t0 = topo_sample_ink(target_ink, ws, p0.x, p0.y);
+            let t1 = topo_sample_ink(target_ink, ws, p1.x, p1.y);
+            let r0 = (topo_sample_ink(pred_ink, ws, p0.x, p0.y) - t0).max(0.0);
+            let r1 = (topo_sample_ink(pred_ink, ws, p1.x, p1.y) - t1).max(0.0);
+            if t0 < 0.20 && t1 < 0.20 && r0 > 0.55 && r1 > 0.55 {
+                split_at = Some(i);
+                break;
+            }
+        }
+        if let Some(sp) = split_at {
+            if sp >= 2 && m - sp >= 3 {
+                let mut cand = strokes.clone();
+                let mut second = cand[si].clone();
+                second.points = cand[si].points[(sp + 1)..].to_vec();
+                cand[si].points.truncate(sp);
+                second.stroke_index = cand.len();
+                cand.push(second);
+                let cand_l1 = topo_quick_l1(&cand, target_ink, ws);
+                if (cand_l1 - cur_l1) + MDL_STROKE_COST < MDL_ACCEPT_DELTA {
+                    *strokes = cand;
+                    cur_l1 = cand_l1;
+                    stats.bridges_split += 1;
+                    break;
+                }
+            }
+        }
+    }
+
+    // --- 8.3 auto_merge_collinear: 共线碎断笔画缝合（ΔK = -1，享有 MDL 简洁度奖励） ---
+    'mloop: for a in 0..strokes.len() {
+        if strokes[a].points.len() < 2 {
+            continue;
+        }
+        for b in 0..strokes.len() {
+            if a == b || strokes[b].points.len() < 2 {
+                continue;
+            }
+            let pa_end = strokes[a].points.last().unwrap();
+            let pa_prev = &strokes[a].points[strokes[a].points.len() - 2];
+            let pb_start = &strokes[b].points[0];
+            let pb_next = &strokes[b].points[1];
+            let gap = (pb_start.x - pa_end.x).hypot(pb_start.y - pa_end.y);
+            let max_gap = 1.4 * (topo_mean_width(&strokes[a]) + topo_mean_width(&strokes[b]));
+            if gap > max_gap {
+                continue;
+            }
+            let ta_x = pa_end.x - pa_prev.x;
+            let ta_y = pa_end.y - pa_prev.y;
+            let tb_x = pb_next.x - pb_start.x;
+            let tb_y = pb_next.y - pb_start.y;
+            let la = ta_x.hypot(ta_y).max(1e-4);
+            let lb = tb_x.hypot(tb_y).max(1e-4);
+            let cos = ((ta_x * tb_x + ta_y * tb_y) / (la * lb)).clamp(-1.0, 1.0);
+            if cos.acos().to_degrees() >= 20.0 {
+                continue;
+            }
+            let mid_x = 0.5 * (pa_end.x + pb_start.x);
+            let mid_y = 0.5 * (pa_end.y + pb_start.y);
+            if topo_sample_ink(target_ink, ws, mid_x, mid_y) <= 0.55 {
+                continue;
+            }
+            let mut cand = strokes.clone();
+            let b_pts = cand[b].points.clone();
+            cand[a].points.extend(b_pts);
+            cand.remove(b);
+            let cand_l1 = topo_quick_l1(&cand, target_ink, ws);
+            if (cand_l1 - cur_l1) - MDL_STROKE_COST < MDL_ACCEPT_DELTA {
+                *strokes = cand;
+                cur_l1 = cand_l1;
+                stats.collinear_merged += 1;
+                break 'mloop;
+            }
+        }
+    }
+
+    // --- 8.4 auto_spawn_missing_stroke: 孤立漏墨团块自动补笔（PCA 主轴生成短笔/点画） ---
+    let min_area = ((ws * ws) as f32 * 0.0014).max(8.0) as usize;
+    let mut visited = vec![false; ws * ws];
+    let mut queue = std::collections::VecDeque::new();
+    let mut best_blob: Vec<(usize, usize)> = Vec::new();
+    for y in 1..ws.saturating_sub(1) {
+        for x in 1..ws.saturating_sub(1) {
+            let idx = y * ws + x;
+            if visited[idx] || (target_ink[idx] - pred_ink[idx]) <= 0.45 {
+                continue;
+            }
+            visited[idx] = true;
+            queue.push_back((x, y));
+            let mut blob = Vec::new();
+            while let Some((cx, cy)) = queue.pop_front() {
+                blob.push((cx, cy));
+                for (nx, ny) in [
+                    (cx.wrapping_sub(1), cy),
+                    (cx + 1, cy),
+                    (cx, cy.wrapping_sub(1)),
+                    (cx, cy + 1),
+                ] {
+                    if nx < ws && ny < ws {
+                        let ni = ny * ws + nx;
+                        if !visited[ni] && (target_ink[ni] - pred_ink[ni]) > 0.45 {
+                            visited[ni] = true;
+                            queue.push_back((nx, ny));
+                        }
+                    }
+                }
+            }
+            if blob.len() >= min_area && blob.len() > best_blob.len() {
+                best_blob = blob;
+            }
+        }
+    }
+    if best_blob.len() >= min_area {
+        let n_b = best_blob.len() as f32;
+        let mx = best_blob.iter().map(|&(x, _)| x as f32).sum::<f32>() / n_b;
+        let my = best_blob.iter().map(|&(_, y)| y as f32).sum::<f32>() / n_b;
+        // 检查质心距现有所有笔画骨架是否足够远（> 1.25 平均笔宽）
+        let mean_w = strokes.iter().map(topo_mean_width).sum::<f32>() / strokes.len().max(1) as f32;
+        let min_skel_d = strokes
+            .iter()
+            .flat_map(|s| s.points.iter())
+            .map(|p| (p.x - mx).hypot(p.y - my))
+            .fold(f32::INFINITY, f32::min);
+        if min_skel_d > 1.25 * mean_w {
+            // PCA 第一主轴生成新笔画
+            let mut cxx = 0.0_f32;
+            let mut cxy = 0.0_f32;
+            let mut cyy = 0.0_f32;
+            for &(x, y) in &best_blob {
+                let dx = x as f32 - mx;
+                let dy = y as f32 - my;
+                cxx += dx * dx;
+                cxy += dx * dy;
+                cyy += dy * dy;
+            }
+            let theta = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
+            let ux = theta.cos();
+            let uy = theta.sin();
+            let half_len = (0.65 * n_b.sqrt()).clamp(2.0, ws as f32 * 0.25);
+            let est_w = (n_b / (2.0 * half_len).max(1.0)).clamp(2.5, mean_w * 1.4);
+            let mut new_pts = Vec::with_capacity(5);
+            for k in 0..5 {
+                let frac = -1.0 + 0.5 * k as f32;
+                let px = (mx + ux * half_len * frac).clamp(1.0, (ws - 2) as f32);
+                let py = (my + uy * half_len * frac).clamp(1.0, (ws - 2) as f32);
+                let p_val = if k == 2 { 0.72 } else { 0.48 };
+                new_pts.push(PlannedStrokePoint {
+                    x: px,
+                    y: py,
+                    z: 1.0 - p_val,
+                    pressure: p_val,
+                    tilt_x: 0.0,
+                    tilt_y: 0.0,
+                    roll_deg: 0.0,
+                    speed_px_s: 160.0,
+                    dwell_ms: if k == 0 || k == 4 { 18.0 } else { 4.0 },
+                    time_ms: k as f32 * 18.0,
+                    width_scale: Some(1.0),
+                    width_left: Some(est_w * 0.5),
+                    width_right: Some(est_w * 0.5),
+                    nib_angle_deg: None,
+                    nib_ar: None,
+                    tilt_angle_deg: None,
+                });
+            }
+            let mut spawned = strokes[0].clone();
+            spawned.stroke_index = strokes.len();
+            spawned.kind = classify_centerline_kind(&new_pts, ws as f32);
+            spawned.is_primary = false;
+            spawned.brush_size_px = est_w;
+            spawned.points = new_pts;
+            spawned.qiansi_bridge_from_prev.clear();
+            spawned.airborne_to_next.clear();
+
+            let mut cand = strokes.clone();
+            cand.push(spawned);
+            let cand_l1 = topo_quick_l1(&cand, target_ink, ws);
+            if (cand_l1 - cur_l1) + MDL_STROKE_COST < MDL_ACCEPT_DELTA {
+                *strokes = cand;
+                stats.missing_spawned += 1;
+            }
+        }
+    }
+
+    // 重编 stroke_index
+    for (i, st) in strokes.iter_mut().enumerate() {
+        st.stroke_index = i;
+    }
+    stats
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

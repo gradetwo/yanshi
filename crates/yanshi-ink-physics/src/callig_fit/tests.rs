@@ -1849,6 +1849,8 @@ mod broken_bridge_tests {
             fitted_nib_ar: None,
             side_brush_ratio: 0.0,
             confidence: 0.9,
+            carrier_obs: None,
+            bristle_physics: None,
         };
         let meta = IrExportMeta::default();
         let (glyph_ir, _) = export_glyph_ir_and_residual(&fc, 0, "xingshu", 64, &mat_ir, &meta);

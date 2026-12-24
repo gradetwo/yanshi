@@ -1637,3 +1637,163 @@ pub(super) fn compute_foreground_edt(ink: &[f32], ws: usize, thresh: f32) -> Vec
     }
     dt
 }
+
+/// 复合高保真几何与物理损失分项（SDF Chamfer + 法向对齐 + 留白防堵 + 洁净 L1/IoU）。
+#[derive(Clone, Copy, Debug, Default)]
+#[allow(dead_code)]
+pub struct CompositeFidelityLoss {
+    pub total: f32,
+    pub l1_clean: f32,
+    pub soft_iou: f32,
+    pub sdf_chamfer: f32,
+    pub normal_align: f32,
+    pub counter_clog: f32,
+}
+
+/// 评估预测墨图相对目标预计算 SDF 场与封闭留白规格的复合保真损失（石花噪点自动掩膜置零）。
+pub fn eval_composite_fidelity_loss(
+    pred_ink: &[f32],
+    target_ink: &[f32],
+    sdf_target: &crate::callig_fit::sdf_target::PrecomputedSdfTarget,
+    stone_flower_mask: Option<&[bool]>,
+    ws: usize,
+) -> CompositeFidelityLoss {
+    let n = ws * ws;
+    if n == 0 || pred_ink.len() < n || target_ink.len() < n {
+        return CompositeFidelityLoss::default();
+    }
+    let mut l1_sum = 0.0_f32;
+    let mut valid_cnt = 0usize;
+    let mut inter = 0.0_f32;
+    let mut union = 0.0_f32;
+    let mut sdf_edge_sum = 0.0_f32;
+    let mut sdf_edge_cnt = 0usize;
+    let mut norm_err_sum = 0.0_f32;
+    let mut norm_cnt = 0usize;
+
+    for y in 1..ws.saturating_sub(1) {
+        let row = y * ws;
+        for x in 1..ws.saturating_sub(1) {
+            let idx = row + x;
+            if stone_flower_mask
+                .and_then(|m| m.get(idx))
+                .copied()
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let p = pred_ink[idx].clamp(0.0, 1.0);
+            let t = target_ink[idx].clamp(0.0, 1.0);
+            l1_sum += (p - t).abs();
+            valid_cnt += 1;
+            inter += p.min(t);
+            union += p.max(t);
+
+            // 在预测墨迹边界带（0.18..0.82）评估 SDF 距离误差与外法向对齐度
+            if p > 0.18 && p < 0.82 && idx < sdf_target.sdf.len() {
+                let d = sdf_target.sdf[idx].abs().min(12.0);
+                sdf_edge_sum += d / (ws as f32 * 0.08).max(1.0);
+                sdf_edge_cnt += 1;
+
+                // 预测边界外法向 = -grad(pred_ink)
+                let gx = -(pred_ink[idx + 1] - pred_ink[idx - 1]);
+                let gy = -(pred_ink[idx + ws] - pred_ink[idx - ws]);
+                let gl = gx.hypot(gy);
+                let tnx = sdf_target.boundary_nx[idx];
+                let tny = sdf_target.boundary_ny[idx];
+                if gl > 0.08 && tnx * tnx + tny * tny > 0.25 {
+                    let dot = ((gx / gl) * tnx + (gy / gl) * tny).clamp(-1.0, 1.0);
+                    norm_err_sum += 0.5 * (1.0 - dot);
+                    norm_cnt += 1;
+                }
+            }
+        }
+    }
+
+    // 封闭中宫留白堵死惩罚：任意目标留白核心像素出现预测墨度 > 0.18 即施加重罚
+    let mut counter_clog = 0.0_f32;
+    if !sdf_target.counters.is_empty() {
+        let mut c_pen = 0.0_f32;
+        for c in &sdf_target.counters {
+            let mut local_ink = 0.0_f32;
+            for &px in &c.sample_pixels {
+                if px < pred_ink.len() {
+                    local_ink += (pred_ink[px] - 0.14).max(0.0);
+                }
+            }
+            if !c.sample_pixels.is_empty() {
+                c_pen += local_ink / c.sample_pixels.len() as f32;
+            }
+        }
+        counter_clog = c_pen / sdf_target.counters.len() as f32;
+    }
+
+    let l1_clean = if valid_cnt > 0 {
+        l1_sum / valid_cnt as f32
+    } else {
+        0.0
+    };
+    let soft_iou = if union > 1e-4 {
+        (inter / union).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let sdf_chamfer = if sdf_edge_cnt > 0 {
+        sdf_edge_sum / sdf_edge_cnt as f32
+    } else {
+        0.0
+    };
+    let normal_align = if norm_cnt > 0 {
+        norm_err_sum / norm_cnt as f32
+    } else {
+        0.0
+    };
+
+    let total = 0.42 * l1_clean
+        + 0.30 * (1.0 - soft_iou)
+        + 0.14 * sdf_chamfer
+        + 0.06 * normal_align
+        + 0.22 * counter_clog;
+
+    CompositeFidelityLoss {
+        total,
+        l1_clean,
+        soft_iou,
+        sdf_chamfer,
+        normal_align,
+        counter_clog,
+    }
+}
+
+/// 物理校准代理前向步进：沿笔画积分 1D 笔锋滞后 ODE（Tip-Lag ODE）并返回滞后校正后的物理笔锋轨迹。
+///
+/// 软毫（低刚度 `stiffness`）具有更大的滞后时间常数 $	au_{	ext{lag}}$，转折处产生自然圆润拖尾；
+/// 硬毫（高刚度、高 `rebound_speed`）滞后极短，转折利落。
+pub fn integrate_tip_lag_ode(
+    points: &[PlannedStrokePoint],
+    stiffness: f32,
+    rebound_speed: f32,
+) -> Vec<(f32, f32)> {
+    if points.is_empty() {
+        return Vec::new();
+    }
+    let stiff = stiffness.clamp(0.15, 0.95);
+    let reb = rebound_speed.clamp(0.15, 0.98);
+    // 滞后特征长度（像素）：软毫约 2.8px，硬毫约 0.35px
+    let lag_len = (0.25 + 2.8 * (1.0 - stiff) * (1.15 - 0.55 * reb)).clamp(0.2, 4.0);
+    let mut out = Vec::with_capacity(points.len());
+    let mut cx = points[0].x;
+    let mut cy = points[0].y;
+    out.push((cx, cy));
+    for i in 1..points.len() {
+        let px = points[i].x;
+        let py = points[i].y;
+        let ds = (px - points[i - 1].x).hypot(py - points[i - 1].y).max(0.05);
+        // 精确指数积分：c_new = p + (c - p) * exp(-ds / lag_len)
+        let alpha = 1.0 - (-ds / lag_len).exp();
+        cx += (px - cx) * alpha;
+        cy += (py - cy) * alpha;
+        out.push((cx, cy));
+    }
+    out
+}

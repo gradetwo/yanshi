@@ -200,6 +200,24 @@ pub struct FittedMaterialParams {
     pub tip_ink: f32,
     pub belly_ink: f32,
     pub size_scale: f32,
+    /// 连续弹性刚度 $\kappa_s \in [0.15, 0.95]$（可选，向后兼容 2.0）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stiffness: Option<f32>,
+    /// 连续笔锋回弹速率 $\rho_{\text{reb}} \in [0.20, 0.98]$
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebound_speed: Option<f32>,
+    /// 连续散锋开叉阈值 $\theta_{\text{split}} \in [0.18, 0.65]$
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_threshold: Option<f32>,
+    /// 连续蓄水容量倍率 $\mu_w \in [0.55, 1.85]$
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_capacity_mul: Option<f32>,
+    /// 连续锋颖锐度 $\sigma_{\text{tip}} \in [0.30, 0.98]$
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip_sharpness: Option<f32>,
+    /// 连续耗墨衰减倍率 $\delta_{\text{dep}} \in [0.05, 1.50]$
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depletion_scale: Option<f32>,
 }
 
 impl Default for FittedMaterialParams {
@@ -213,6 +231,12 @@ impl Default for FittedMaterialParams {
             tip_ink: 0.90,
             belly_ink: 0.72,
             size_scale: 1.0,
+            stiffness: None,
+            rebound_speed: None,
+            split_threshold: None,
+            water_capacity_mul: None,
+            tip_sharpness: None,
+            depletion_scale: None,
         }
     }
 }
@@ -291,6 +315,8 @@ pub struct FitPlateResult {
     pub characters: Vec<FittedCharResult>,
 }
 
+pub mod banded_linalg;
+pub mod sdf_target;
 mod harvest;
 mod loss;
 mod optimizer;
@@ -876,6 +902,7 @@ fn fit_calligraphy_plate_with_plate(
                     tip_ink: init_tip,
                     belly_ink: (init_tip * 0.88).clamp(0.20, 0.96),
                     size_scale: sz_scale,
+                    ..FittedMaterialParams::default()
                 });
             }
         }
@@ -1444,6 +1471,72 @@ fn fit_calligraphy_plate_with_plate(
             final_ink = asym_ink;
             final_metrics = asym_m;
         }
+
+        // Stage 2 闭环 MDL 拓扑自动纠偏 + Stage 3 冲突图分块信赖域（SDF + 留白防堵 + Tip-Lag）
+        if final_metrics.soft_iou < 0.88 && !cur_strokes.is_empty() && !is_long_plate {
+            let mut topo_cand = cur_strokes.clone();
+            let rect_stats = auto_rectify_topology_from_residuals(
+                &mut topo_cand,
+                &final_ink,
+                &wc.target_ink,
+                ws,
+            );
+            if rect_stats.xjunctions_rewired
+                + rect_stats.bridges_split
+                + rect_stats.collinear_merged
+                + rect_stats.missing_spawned
+                > 0
+            {
+                let t_ink = render_strokes_to_ink_map(&topo_cand, &unit_mat, work_size, seed);
+                let t_m = evaluate_fit_loss(&t_ink, &wc.target_ink, wc.stats, ws, 0.0);
+                if t_m.total_loss + 0.002 < final_metrics.total_loss {
+                    cur_strokes = topo_cand;
+                    final_ink = t_ink;
+                    final_metrics = t_m;
+                }
+            }
+
+            let sdf_target = sdf_target::PrecomputedSdfTarget::from_ink_map(
+                &wc.target_ink,
+                ws,
+                ws,
+                (wc.stats.mean_ink * 0.42).clamp(0.14, 0.38),
+            );
+            let carrier_diag = sdf_target::diagnose_carrier_degradation(
+                &wc.target_ink,
+                ws,
+                ws,
+                plate.is_rubbing_inverted,
+            );
+            let mut blk_cand = cur_strokes.clone();
+            if optimize_conflict_block_trust_region(
+                &mut blk_cand,
+                &wc.target_ink,
+                &sdf_target,
+                Some(&carrier_diag.stone_flower_mask),
+                &unit_mat,
+                ws,
+                seed,
+            ) {
+                let b_ink = render_strokes_to_ink_map(&blk_cand, &unit_mat, work_size, seed);
+                let b_m = evaluate_fit_loss(&b_ink, &wc.target_ink, wc.stats, ws, 0.0);
+                if b_m.total_loss + 1e-4 < final_metrics.total_loss {
+                    cur_strokes = blk_cand;
+                    final_ink = b_ink;
+                    final_metrics = b_m;
+                }
+            }
+            // 对最终收口几何重算耦合动力学（严格零回退门控）
+            let mut dyn_cand = cur_strokes.clone();
+            refine_stroke_dynamics_from_target(&mut dyn_cand, &wc.target_ink, ws);
+            let d_ink = render_strokes_to_ink_map(&dyn_cand, &unit_mat, work_size, seed);
+            let d_m = evaluate_fit_loss(&d_ink, &wc.target_ink, wc.stats, ws, 0.0);
+            if d_m.total_loss <= final_metrics.total_loss + 1e-4 {
+                cur_strokes = dyn_cand;
+                final_ink = d_ink;
+                final_metrics = d_m;
+            }
+        }
         // 单独评估 EDT 限宽法线截宽校准：严格零回退 + 留白孔隙不恶化才接受
         if !cur_strokes.is_empty() {
             let (cmask, holes) = compute_internal_white_counter_mask(&wc.target_ink, ws);
@@ -1853,6 +1946,13 @@ fn fit_calligraphy_plate_with_plate(
     best_mat.belly_ink = rel_mat.belly_ink;
     best_mat.water_load = rel_mat.water_load;
     best_mat.dry_edge_crispness = rel_mat.dry_edge_crispness;
+
+    // 整帖级连续 6 维虚拟毛笔毫性解析初始化 + 压感规范固定（Gauge-Fixing: p50≈0.44, p95≈0.86）
+    initialize_continuous_bristle_and_gauge_fix(
+        &mut fitted_chars,
+        &mut best_mat,
+        plate.is_rubbing_inverted,
+    );
 
     // 阶段 4：聚合提炼 MasterStyleDNA + MaterialRig（横竖粗细、扛肩倾角、相对高宽比、左右收放、视觉重心）
     let mut dna = resolve_master_style_dna(&cfg.script, cfg.master_hint.as_deref());
@@ -2337,4 +2437,119 @@ pub fn estimate_plate_ink_dip_multipliers(glyph_ink_maps: &[Vec<f32>]) -> Vec<f3
         mults[k] = eta;
     }
     mults
+}
+
+/// 整帖级连续 6 维虚拟毛笔毫性解析初始化 + 压感规范固定（Gauge-Fixing）。
+///
+/// 1. 依据全帖笔画的粗细起伏动态范围、折笔锐利度、水晕/核心比与飞白率解析估计连续毫性
+///    $(\kappa_s, 
+/// 2. 对全帖压感执行分位数规范固定（目标中位 $p_{50} pprox 0.44$、高分位 $p_{95} pprox 0.86$），
+///    消除压感与笔径/刚度之间的尺度不可辨识漂移，同步更新 $z = 1 - p^{0.85}$。
+pub fn initialize_continuous_bristle_and_gauge_fix(
+    fitted_chars: &mut [FittedCharResult],
+    mat: &mut FittedMaterialParams,
+    is_rubbing_inverted: bool,
+) {
+    let base_prof = crate::bristle3d::BristleProfile::for_brush(&mat.brush_name, 16.0);
+    let mut halo_sum = 0.0_f32;
+    let mut feibai_sum = 0.0_f32;
+    let mut mean_ink_sum = 0.0_f32;
+    let mut char_cnt = 0usize;
+    let mut all_pressures: Vec<f32> = Vec::new();
+    let mut width_ratios: Vec<f32> = Vec::new();
+    let mut sharp_corners = 0usize;
+    let mut total_strokes = 0usize;
+
+    for fc in fitted_chars.iter() {
+        halo_sum += fc.target_stats.halo_to_core_ratio;
+        feibai_sum += fc.target_stats.feibai_ratio;
+        mean_ink_sum += fc.target_stats.mean_ink;
+        char_cnt += 1;
+        for st in &fc.strokes {
+            total_strokes += 1;
+            let mut w_min = f32::INFINITY;
+            let mut w_max = 0.0_f32;
+            for pt in &st.points {
+                all_pressures.push(pt.pressure.clamp(0.08, 1.0));
+                if let (Some(wl), Some(wr)) = (pt.width_left, pt.width_right) {
+                    let w = (wl + wr).max(0.5);
+                    w_min = w_min.min(w);
+                    w_max = w_max.max(w);
+                }
+            }
+            if w_max > 0.5 && w_min.is_finite() {
+                width_ratios.push((w_min / w_max).clamp(0.05, 1.0));
+            }
+            if st.corner_style.contains("square") || st.corner_style.contains("chisel") {
+                sharp_corners += 1;
+            }
+        }
+    }
+
+    let n_c = char_cnt.max(1) as f32;
+    let avg_halo = halo_sum / n_c;
+    let avg_feibai = feibai_sum / n_c;
+    let avg_ink = mean_ink_sum / n_c;
+    let sharp_ratio = sharp_corners as f32 / total_strokes.max(1) as f32;
+
+    // 粗细极差越大说明提按弹性与锋颖锐度越高（硬毫/兼毫特征）；粗细浑厚均匀偏向羊毫
+    let mean_taper = if !width_ratios.is_empty() {
+        width_ratios.iter().sum::<f32>() / width_ratios.len() as f32
+    } else {
+        0.55
+    };
+    let dynamic_taper = (1.0 - mean_taper).clamp(0.0, 0.9);
+
+    let est_stiffness = (0.50 * base_prof.stiffness
+        + 0.30 * (0.28 + 0.65 * dynamic_taper)
+        + 0.20 * (0.35 + 0.55 * sharp_ratio))
+        .clamp(0.15, 0.95);
+    let est_rebound = (0.50 * base_prof.rebound_speed
+        + 0.50 * (0.25 + 0.72 * est_stiffness))
+        .clamp(0.20, 0.98);
+    let est_tip_sharp = (0.45 * base_prof.tip_sharpness
+        + 0.35 * (0.32 + 0.68 * dynamic_taper)
+        + 0.20 * (0.40 + 0.55 * sharp_ratio))
+        .clamp(0.30, 0.98);
+
+    // 碑拓下含水/飞白/耗墨被二值化破坏，强向基础毫性先验收缩
+    let mat_trust = if is_rubbing_inverted { 0.15_f32 } else { 0.60_f32 };
+    let obs_water_cap = (0.72 + 1.15 * avg_halo.clamp(0.0, 0.9) + 0.35 * mat.water_load).clamp(0.55, 1.85);
+    let obs_split_thr = (0.52 - 0.85 * avg_feibai.clamp(0.0, 0.40)).clamp(0.18, 0.65);
+    let obs_depletion = (0.18 + 0.45 * avg_feibai.clamp(0.0, 0.5) + 0.25 * (1.0 - avg_ink).clamp(0.0, 0.7))
+        .clamp(0.05, 1.50);
+
+    mat.stiffness = Some(est_stiffness);
+    mat.rebound_speed = Some(est_rebound);
+    mat.tip_sharpness = Some(est_tip_sharp);
+    mat.water_capacity_mul = Some(
+        (mat_trust * obs_water_cap + (1.0 - mat_trust) * base_prof.water_capacity_mul)
+            .clamp(0.55, 1.85),
+    );
+    mat.split_threshold = Some(
+        (mat_trust * obs_split_thr + (1.0 - mat_trust) * base_prof.split_threshold)
+            .clamp(0.18, 0.65),
+    );
+    mat.depletion_scale = Some(
+        (mat_trust * obs_depletion + (1.0 - mat_trust) * 0.28).clamp(0.05, 1.50),
+    );
+
+    // 整帖压感规范固定（Gauge-Fixing：当样本量 >= 16 时线性仿射校准至 p50≈0.44, p95≈0.86）
+    if all_pressures.len() >= 16 {
+        all_pressures.sort_by(|a, b| a.total_cmp(b));
+        let p50 = all_pressures[all_pressures.len() / 2];
+        let p95 = all_pressures[(all_pressures.len() * 95) / 100];
+        let span = (p95 - p50).max(0.08);
+        // 温和阻尼（0.50 混合），防止破坏已对齐的真实物理压感梯度
+        for fc in fitted_chars.iter_mut() {
+            for st in &mut fc.strokes {
+                for pt in &mut st.points {
+                    let norm_p = (0.44 + (pt.pressure - p50) * (0.42 / span)).clamp(0.10, 1.0);
+                    let blended = (0.50 * pt.pressure + 0.50 * norm_p).clamp(0.10, 1.0);
+                    pt.pressure = blended;
+                    pt.z = (1.0 - blended.powf(0.85)).clamp(0.04, 0.90);
+                }
+            }
+        }
+    }
 }

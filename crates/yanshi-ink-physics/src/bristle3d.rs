@@ -5879,3 +5879,188 @@ pub fn analyze_stroke_telemetry(
         estimated_feibai_risk,
     }
 }
+
+impl BristleProfile {
+    /// 由 `callig-ir/2.1` 连续物理毫性向量构造 3D 弹性笔毫配置（保留基础尺寸与几何比例）。
+    pub fn from_continuous_ir(
+        base_brush_name: &str,
+        size_px: f32,
+        ir: &crate::callig_fit_ir::ContinuousBristleIr,
+    ) -> Self {
+        let mut p = Self::for_brush(base_brush_name, size_px);
+        p.stiffness = ir.stiffness.value.clamp(0.12, 0.96);
+        p.rebound_speed = ir.rebound_speed.value.clamp(0.15, 0.98);
+        p.split_threshold = ir.split_threshold.value.clamp(0.15, 0.70);
+        p.water_capacity_mul = ir.water_capacity_mul.value.clamp(0.50, 1.95);
+        p.tip_sharpness = ir.tip_sharpness.value.clamp(0.25, 0.98);
+        p
+    }
+}
+
+/// 将 `TipMicroContourIr` 与 `CornerPivotMicroAction` 逆映射为物理三维运笔微动作序列
+/// （露锋斜切 / 藏锋逆入 → 折前微提暗过 → 折肩斜顿驻笔 → 悬针掠起 / 护尾回锋）。
+pub fn expand_stroke_with_micro_actions(
+    base_pts: &[StrokeSamplePoint],
+    entry_tip: Option<&crate::callig_fit_ir::TipMicroContourIr>,
+    exit_tip: Option<&crate::callig_fit_ir::TipMicroContourIr>,
+    pivots: &[crate::callig_fit_ir::CornerPivotMicroAction],
+    px_per_em: f32,
+) -> Vec<StrokeSamplePoint> {
+    if base_pts.len() < 2 {
+        return base_pts.to_vec();
+    }
+    let norm_dir = |dx: f32, dy: f32| -> (f32, f32) {
+        let l = dx.hypot(dy);
+        if l > 1e-4 {
+            (dx / l, dy / l)
+        } else {
+            (1.0, 0.0)
+        }
+    };
+
+    let mut out = Vec::with_capacity(base_pts.len() + 6 + pivots.len() * 2);
+
+    // 1. 起笔微动作物理合成
+    if let Some(tip) = entry_tip {
+        let p0 = &base_pts[0];
+        let p1 = &base_pts[1];
+        let (tx, ty) = norm_dir(p1.x - p0.x, p1.y - p0.y);
+        let (nx, ny) = (-ty, tx);
+        let w_neck = 0.5
+            * (p0.width_left.unwrap_or(2.0) + p0.width_right.unwrap_or(2.0))
+            .max(1.0);
+        let prot_px = (tip.protrusion_em * px_per_em).clamp(0.0, w_neck * 2.5);
+        if prot_px > 0.35 {
+            let t0 = p0.time_ms.unwrap_or(25.0);
+            if tip.apex_sharpness >= 0.45 {
+                let lat = tip.apex_lateral_offset.clamp(-1.0, 1.0) * w_neck;
+                let mut lead = p0.clone();
+                lead.x = p0.x - tx * prot_px + nx * lat;
+                lead.y = p0.y - ty * prot_px + ny * lat;
+                let z_v = (0.90 - 0.16 * tip.bevel_flatness.clamp(0.0, 1.0)).clamp(0.45, 0.94);
+                lead.z = Some(z_v);
+                lead.pressure = (1.0 - z_v).clamp(0.08, 0.65);
+                let w_lead = (w_neck * (0.14 + 0.52 * tip.bevel_flatness.clamp(0.0, 1.0))).max(0.5);
+                lead.width_left = Some(w_lead);
+                lead.width_right = Some(w_lead);
+                lead.nib_angle_deg = Some(ty.atan2(tx).to_degrees() + tip.cut_angle_deg);
+                lead.dwell_ms = Some(2.0);
+                lead.time_ms = Some((t0 - 14.0).max(0.0));
+                out.push(lead);
+            } else {
+                // 藏锋逆入短回折
+                let mut rev = p0.clone();
+                rev.x = p0.x + tx * (0.35 * w_neck);
+                rev.y = p0.y + ty * (0.35 * w_neck);
+                rev.z = Some(0.76);
+                rev.pressure = 0.24;
+                let w_rev = (0.32 * w_neck).max(0.5);
+                rev.width_left = Some(w_rev);
+                rev.width_right = Some(w_rev);
+                rev.dwell_ms = Some(4.0);
+                rev.time_ms = Some((t0 - 20.0).max(0.0));
+                out.push(rev);
+            }
+        }
+    }
+
+    // 2. 主干行笔 + 折笔提顿耸肩微动作
+    let mut total_len = 0.0_f32;
+    for w in base_pts.windows(2) {
+        total_len += (w[1].x - w[0].x).hypot(w[1].y - w[0].y);
+    }
+    let mut acc_len = 0.0_f32;
+    let match_tol = 0.55 / (base_pts.len() as f32).max(2.0);
+    for i in 0..base_pts.len() {
+        if i > 0 {
+            acc_len += (base_pts[i].x - base_pts[i - 1].x).hypot(base_pts[i].y - base_pts[i - 1].y);
+        }
+        let s_norm = if total_len > 1e-4 { acc_len / total_len } else { 0.0 };
+        if i > 0 && i + 1 < base_pts.len() {
+            if let Some(pv) = pivots.iter().find(|p| (p.s_norm - s_norm).abs() <= match_tol) {
+                let cur = &base_pts[i];
+                let lift_dz = pv.lift_dip_delta_z.unwrap_or(pv.lift_dz).clamp(0.0, 0.65);
+                let ridge_off = pv.outer_ridge_offset_em.unwrap_or([0.0, 0.0]);
+                let rx = ridge_off[0] * px_per_em;
+                let ry = ridge_off[1] * px_per_em;
+                let cur_z = cur.z.unwrap_or(1.0 - cur.pressure);
+                let cur_t = cur.time_ms.unwrap_or(i as f32 * 16.0);
+                if lift_dz > 0.10 || rx.hypot(ry) > 0.4 {
+                    let mut pre_lift = cur.clone();
+                    let lz = (cur_z + lift_dz).clamp(0.08, 0.90);
+                    pre_lift.z = Some(lz);
+                    pre_lift.pressure = (1.0 - lz).clamp(0.10, 0.92);
+                    pre_lift.time_ms = Some((cur_t - 6.0).max(0.0));
+                    out.push(pre_lift);
+
+                    let mut shoulder = cur.clone();
+                    shoulder.x += 0.50 * rx;
+                    shoulder.y += 0.50 * ry;
+                    let sz = (cur_z - 0.10).clamp(0.04, 0.85);
+                    shoulder.z = Some(sz);
+                    shoulder.pressure = (1.0 - sz).clamp(0.15, 1.0);
+                    shoulder.dwell_ms = Some(pv.pivot_dwell_ms.unwrap_or(pv.dwell_s * 1000.0).max(0.0));
+                    out.push(shoulder);
+                }
+            }
+        }
+        out.push(base_pts[i].clone());
+    }
+
+    // 3. 收笔微动作物理合成
+    if let Some(tip) = exit_tip {
+        let pn = base_pts.last().unwrap();
+        let p_prev = &base_pts[base_pts.len() - 2];
+        let (tx, ty) = norm_dir(pn.x - p_prev.x, pn.y - p_prev.y);
+        let (nx, ny) = (-ty, tx);
+        let w_neck = 0.5
+            * (pn.width_left.unwrap_or(2.0) + pn.width_right.unwrap_or(2.0))
+            .max(1.0);
+        let prot_px = (tip.protrusion_em * px_per_em).clamp(0.0, w_neck * 2.5);
+        if prot_px > 0.35 {
+            let tn = pn.time_ms.unwrap_or((base_pts.len() as f32) * 16.0);
+            if tip.apex_sharpness >= 0.45 {
+                let lat = tip.apex_lateral_offset.clamp(-1.0, 1.0) * w_neck;
+                let mut tail = pn.clone();
+                tail.x = pn.x + tx * prot_px + nx * lat;
+                tail.y = pn.y + ty * prot_px + ny * lat;
+                tail.z = Some(0.92);
+                tail.pressure = 0.08;
+                let w_tail = (w_neck * (0.08 + 0.42 * tip.bevel_flatness.clamp(0.0, 1.0))).max(0.5);
+                tail.width_left = Some(w_tail);
+                tail.width_right = Some(w_tail);
+                tail.nib_angle_deg = Some(ty.atan2(tx).to_degrees() + tip.cut_angle_deg);
+                tail.dwell_ms = Some(0.0);
+                tail.time_ms = Some(tn + (16.0 * (prot_px / w_neck.max(1.0))).clamp(6.0, 42.0));
+                out.push(tail);
+            } else {
+                let mut ret = pn.clone();
+                ret.x = pn.x - tx * (0.32 * w_neck);
+                ret.y = pn.y - ty * (0.32 * w_neck);
+                ret.z = Some(0.84);
+                ret.pressure = 0.16;
+                let w_ret = (0.26 * w_neck).max(0.5);
+                ret.width_left = Some(w_ret);
+                ret.width_right = Some(w_ret);
+                ret.dwell_ms = Some(6.0);
+                ret.time_ms = Some(tn + 16.0);
+                out.push(ret);
+            }
+        }
+    }
+
+    // 保证全局 time_ms 严格单调非减
+    let mut prev_t = out[0].time_ms.unwrap_or(0.0);
+    for pt in out.iter_mut().skip(1) {
+        if let Some(t) = pt.time_ms {
+            if t < prev_t + 0.5 {
+                let nt = prev_t + 0.5;
+                pt.time_ms = Some(nt);
+                prev_t = nt;
+            } else {
+                prev_t = t;
+            }
+        }
+    }
+    out
+}

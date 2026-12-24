@@ -213,6 +213,72 @@ pub struct IrSource {
     pub crop_manifest_id: Option<String>,
 }
 
+/// Stage 0 载体退化度观测信息（`callig-ir/2.1` 增量可选字段）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CarrierObservationIr {
+    /// `"authentic_ink"` | `"semi_degraded"` | `"stone_rubbing"`
+    pub carrier_kind: String,
+    /// 载体退化度 $\gamma_{\text{rub}} \in [0, 1]$
+    pub degradation_score: f32,
+    pub tone_entropy: f32,
+    pub boundary_step_ratio: f32,
+    pub stone_noise_ratio: f32,
+}
+
+/// 带 Laplace 后验方差与置信度的物理参数估计（供 `mogu` 逆方差精确度加权聚合）。
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct ParamConfidenceIr {
+    pub value: f32,
+    pub std_err: f32,
+    /// 可辨识置信度 $c_d \in [0, 1]$（受 Fisher 信息与载体退化度调制）
+    pub confidence: f32,
+}
+
+/// 连续 6 维虚拟毛笔毫性向量（`callig-ir/2.1` 增量可选字段）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ContinuousBristleIr {
+    pub stiffness: ParamConfidenceIr,
+    pub rebound_speed: ParamConfidenceIr,
+    pub split_threshold: ParamConfidenceIr,
+    pub water_capacity_mul: ParamConfidenceIr,
+    pub tip_sharpness: ParamConfidenceIr,
+    pub depletion_scale: ParamConfidenceIr,
+    pub inferred_hair_kind: String,
+}
+
+/// 单笔双舱蓄墨状态与蘸墨分段追踪（`callig-ir/2.1` 增量可选字段）。
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct StrokeReservoirIr {
+    pub dip_segment_id: usize,
+    pub dip_reset_before: bool,
+    pub tip_ink_start: f32,
+    pub tip_ink_end: f32,
+    pub belly_ink_start: f32,
+    pub belly_ink_end: f32,
+    pub water_load_start: f32,
+    pub water_load_end: f32,
+    pub cum_flux_norm: f32,
+}
+
+/// 7 参数连续起笔/收笔微轮廓（替代离散端帽枚举，同时驱动 `bristle3d` 与 `mogu` 轮廓合成）。
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct TipMicroContourIr {
+    /// 锋尖沿切线外伸长度（em）
+    pub protrusion_em: f32,
+    /// 锋尖法向偏置（以颈部半宽归一化，`-1.0..=1.0`）
+    pub apex_lateral_offset: f32,
+    /// 锋尖锐度（`0.0` 圆润藏锋 .. `1.0` 锋利露锋/悬针）
+    pub apex_sharpness: f32,
+    /// 刀口斜切倾角（相对笔画切向，度）
+    pub cut_angle_deg: f32,
+    /// 切面平直度（`0.0` 锥尖 .. `1.0` 方切刀口）
+    pub bevel_flatness: f32,
+    /// 左侧顿肩外凸倍率（`-0.2..=0.8`）
+    pub left_shoulder_bulge: f32,
+    /// 右侧顿肩外凸倍率（`-0.2..=0.8`）
+    pub right_shoulder_bulge: f32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MaterialIr {
     pub fitted_material: FittedMaterialParams,
@@ -222,6 +288,10 @@ pub struct MaterialIr {
     pub fitted_nib_ar: Option<f32>,
     pub side_brush_ratio: f32,
     pub confidence: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carrier_obs: Option<CarrierObservationIr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bristle_physics: Option<ContinuousBristleIr>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -413,6 +483,18 @@ pub struct CornerPivotMicroAction {
     pub press_dz: f32,
     pub brush_azimuth_delta_deg: f32,
     pub dwell_s: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lift_dip_delta_z: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outer_ridge_offset_em: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inner_fillet_radius_em: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pivot_dwell_ms: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub azimuth_turn_deg: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_bulge_ratio: Option<f32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -448,6 +530,15 @@ pub struct StrokeIr {
     /// 逐笔估计枯笔飞白度（0.0 饱满润墨 .. 1.0 强枯笔飞白）
     #[serde(default)]
     pub dry_brush: f32,
+    /// 双舱蓄墨状态与蘸墨分段（`callig-ir/2.1` 可选）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reservoir: Option<StrokeReservoirIr>,
+    /// 复合折笔 6 参数微动作列表（`callig-ir/2.1` 可选）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corner_pivots: Vec<CornerPivotMicroAction>,
+    /// 笔间 Minimum-Jerk 空中移位时长（ms，`callig-ir/2.1` 可选）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub penup_duration_ms_to_next: Option<f32>,
 }
 
 fn default_stroke_opacity() -> f32 {
@@ -496,6 +587,16 @@ pub struct StrokeKnotIr {
     pub tilt_angle_deg: Option<f32>,
     pub speed_em_s: f32,
     pub dwell_ms: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accel_em_s2: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_ms: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ink_deposition: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_content: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feibai_ratio: Option<f32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -511,6 +612,10 @@ pub struct WidthProfileIr {
 pub struct StrokeTipsIr {
     pub entry: TipAnchorIr,
     pub exit: TipAnchorIr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_micro: Option<TipMicroContourIr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_micro: Option<TipMicroContourIr>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1721,6 +1826,428 @@ fn estimate_stroke_ink_material(
     (opacity, water, dry_brush)
 }
 
+/// Laplace 对角 Fisher 信息后验置信度计算（受载体退化度 $\gamma_{\text{rub}}$ 衰减调制）。
+#[inline]
+pub fn compute_laplace_param_confidence(
+    value: f32,
+    fisher_diag: f32,
+    prior_var: f32,
+    gamma_rub: f32,
+) -> ParamConfidenceIr {
+    let pv = prior_var.max(1e-4);
+    let atten = (1.0 - 0.85 * gamma_rub.clamp(0.0, 1.0)).max(0.08);
+    let eff_fisher = fisher_diag.max(0.0) * atten;
+    let post_var = 1.0 / (eff_fisher + 1.0 / pv);
+    let conf = (1.0 - post_var / pv).clamp(0.0, 1.0);
+    ParamConfidenceIr {
+        value,
+        std_err: post_var.sqrt(),
+        confidence: conf,
+    }
+}
+
+/// 由整帖 `FittedMaterialParams` 与载体诊断构造连续 6 维 `ContinuousBristleIr`。
+pub fn build_continuous_bristle_ir(
+    mat: &FittedMaterialParams,
+    mean_iou: f32,
+    glyph_count: usize,
+    gamma_rub: f32,
+) -> ContinuousBristleIr {
+    let base_prof = crate::bristle3d::BristleProfile::for_brush(&mat.brush_name, 16.0);
+    let stiffness = mat.stiffness.unwrap_or(base_prof.stiffness).clamp(0.15, 0.95);
+    let rebound = mat.rebound_speed.unwrap_or(base_prof.rebound_speed).clamp(0.20, 0.98);
+    let split = mat.split_threshold.unwrap_or(base_prof.split_threshold).clamp(0.18, 0.65);
+    let water_cap = mat
+        .water_capacity_mul
+        .unwrap_or(base_prof.water_capacity_mul)
+        .clamp(0.55, 1.85);
+    let tip_sharp = mat
+        .tip_sharpness
+        .unwrap_or(base_prof.tip_sharpness)
+        .clamp(0.30, 0.98);
+    let depletion = mat.depletion_scale.unwrap_or(0.28).clamp(0.05, 1.50);
+
+    // 样本量与拟合保真度决定基础 Fisher 信息密度；碑拓下耗墨/蓄水/飞白置信度大幅衰减
+    let n_eff = (glyph_count.max(1) as f32).sqrt() * mean_iou.clamp(0.25, 1.0);
+    let geom_gamma = gamma_rub * 0.35; // 几何毫性（刚度/回弹/锐度）在碑拓下仍保留可观可辨识度
+    let mat_gamma = gamma_rub;         // 蓄水/开叉/耗墨在碑拓下退化严重
+
+    let inferred_hair_kind = if stiffness >= 0.80 && tip_sharp >= 0.88 {
+        "zi_hao"
+    } else if stiffness >= 0.70 {
+        "lang_hao"
+    } else if stiffness <= 0.24 {
+        "ji_hao"
+    } else if stiffness <= 0.42 && water_cap >= 1.32 {
+        "yang_hao"
+    } else {
+        "jian_hao"
+    }
+    .to_string();
+
+    ContinuousBristleIr {
+        stiffness: compute_laplace_param_confidence(stiffness, 12.0 * n_eff, 0.06, geom_gamma),
+        rebound_speed: compute_laplace_param_confidence(rebound, 9.0 * n_eff, 0.06, geom_gamma),
+        split_threshold: compute_laplace_param_confidence(split, 6.0 * n_eff, 0.04, mat_gamma),
+        water_capacity_mul: compute_laplace_param_confidence(water_cap, 8.0 * n_eff, 0.16, mat_gamma),
+        tip_sharpness: compute_laplace_param_confidence(tip_sharp, 14.0 * n_eff, 0.05, geom_gamma),
+        depletion_scale: compute_laplace_param_confidence(depletion, 5.0 * n_eff, 0.12, mat_gamma),
+        inferred_hair_kind,
+    }
+}
+
+/// 沿单笔弧长逐点提取 Beer-Lambert 光学解混墨量 $D(s)$、局部含水渗晕 $W(s)$ 与飞白率 $F(s)$，
+/// 并通过软单调二次规划（`solve_soft_nonincreasing_qp`）平滑去噪。
+pub fn extract_pointwise_ink_profiles(
+    st: &PlannedStroke,
+    target_ink: &[f32],
+    ws: usize,
+    plate_mat: &FittedMaterialParams,
+    stone_flower_mask: Option<&[bool]>,
+) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let m = st.points.len();
+    if m == 0 {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    if ws < 8 || target_ink.len() < ws * ws {
+        let d0 = plate_mat.tip_ink.clamp(0.15, 1.0);
+        let w0 = plate_mat.water_load.clamp(0.05, 0.95);
+        let f0 = ((plate_mat.dry_edge_crispness - 0.30) / 0.65).clamp(0.0, 1.0);
+        return (vec![d0; m], vec![w0; m], vec![f0; m]);
+    }
+
+    let mut raw_d = Vec::with_capacity(m);
+    let mut raw_w = Vec::with_capacity(m);
+    let mut raw_f = Vec::with_capacity(m);
+    let mut weights = Vec::with_capacity(m);
+
+    for (pi, pt) in st.points.iter().enumerate() {
+        let p_prev = &st.points[pi.saturating_sub(1)];
+        let p_next = &st.points[(pi + 1).min(m - 1)];
+        let tx = p_next.x - p_prev.x;
+        let ty = p_next.y - p_prev.y;
+        let tl = tx.hypot(ty).max(1e-4);
+        let nx = -ty / tl;
+        let ny = tx / tl;
+
+        let half_w = match (pt.width_left, pt.width_right) {
+            (Some(wl), Some(wr)) => 0.5 * (wl + wr),
+            _ => st.brush_size_px * 0.5 * pt.pressure.clamp(0.15, 1.0),
+        }
+        .clamp(1.0, ws as f32 * 0.22);
+
+        let sample_clean = |x: f32, y: f32| -> Option<f32> {
+            let ix = (x.round() as isize).clamp(0, ws as isize - 1) as usize;
+            let iy = (y.round() as isize).clamp(0, ws as isize - 1) as usize;
+            let idx = iy * ws + ix;
+            if let Some(mask) = stone_flower_mask {
+                if mask.get(idx).copied().unwrap_or(false) {
+                    return None;
+                }
+            }
+            Some(target_ink[idx].clamp(0.0, 1.0))
+        };
+
+        // 墨心 5 点采样（Beer-Lambert 光学吸光度 D = -ln(1 - 0.92 * I) / ln(1/0.08)）
+        let mut core_sum = 0.0_f32;
+        let mut core_cnt = 0usize;
+        let mut dry_cnt = 0usize;
+        for frac in [-0.55_f32, -0.25, 0.0, 0.25, 0.55] {
+            if let Some(v) = sample_clean(pt.x + nx * half_w * frac, pt.y + ny * half_w * frac) {
+                core_sum += v;
+                core_cnt += 1;
+                if v < 0.28 {
+                    dry_cnt += 1;
+                }
+            }
+        }
+        // 外环渗晕采样（1.15w..1.65w）
+        let mut halo_sum = 0.0_f32;
+        let mut halo_cnt = 0usize;
+        for sign in [-1.0_f32, 1.0_f32] {
+            for ring in [1.15_f32, 1.45, 1.75] {
+                if let Some(v) = sample_clean(
+                    pt.x + nx * sign * (half_w * ring).max(half_w + 1.0),
+                    pt.y + ny * sign * (half_w * ring).max(half_w + 1.0),
+                ) {
+                    if (0.05..=0.45).contains(&v) {
+                        halo_sum += v;
+                    }
+                    halo_cnt += 1;
+                }
+            }
+        }
+
+        let mean_core = if core_cnt > 0 {
+            core_sum / core_cnt as f32
+        } else {
+            plate_mat.tip_ink
+        };
+        // Beer-Lambert 反演有效墨量沉积密度
+        let bl_d = (-(1.0 - 0.92 * mean_core).max(0.06).ln() / 2.5257).clamp(0.05, 1.0);
+        let local_f = if core_cnt > 0 {
+            (dry_cnt as f32 / core_cnt as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let local_halo = if halo_cnt > 0 {
+            halo_sum / halo_cnt as f32
+        } else {
+            0.0
+        };
+        let local_w = (0.15 + local_halo * 2.2 + plate_mat.water_load * 0.25).clamp(0.05, 0.98);
+
+        raw_d.push(bl_d);
+        raw_w.push(local_w);
+        raw_f.push(local_f);
+        weights.push(if core_cnt > 0 { 1.0 } else { 0.15 });
+    }
+
+    let smooth_d = crate::callig_fit::banded_linalg::solve_soft_nonincreasing_qp(
+        &raw_d, &weights, 0.8, 3.5, 0.05, 1.0,
+    );
+    let smooth_w = crate::callig_fit::banded_linalg::solve_soft_nonincreasing_qp(
+        &raw_w, &weights, 1.0, 2.0, 0.05, 0.98,
+    );
+    let smooth_f = crate::callig_fit::banded_linalg::solve_tension_spline_1d(&raw_f, &weights, 0.8, 0.3)
+        .into_iter()
+        .map(|v| v.clamp(0.0, 1.0))
+        .collect();
+    (smooth_d, smooth_w, smooth_f)
+}
+
+/// 在目标墨迹图上直接探测起笔/收笔 7 参数连续微轮廓 `TipMicroContourIr`（扇形子像素射线探针）。
+pub fn fit_tip_micro_contour_from_target(
+    st: &PlannedStroke,
+    target_ink: &[f32],
+    ws: usize,
+    work_to_em_s: f32,
+    is_exit: bool,
+) -> Option<TipMicroContourIr> {
+    if st.points.len() < 2 || ws < 16 || target_ink.len() < ws * ws {
+        return None;
+    }
+    let (p_tip, p_adj) = if is_exit {
+        (st.points.last()?, &st.points[st.points.len() - 2])
+    } else {
+        (&st.points[0], &st.points[1])
+    };
+    // 统一外伸方向向量 dir（起笔向反向延伸，收笔向正向延伸）
+    let dx = p_tip.x - p_adj.x;
+    let dy = p_tip.y - p_adj.y;
+    let dlen = dx.hypot(dy);
+    if dlen < 1e-3 {
+        return None;
+    }
+    let tx = dx / dlen;
+    let ty = dy / dlen;
+    let nx = -ty;
+    let ny = tx;
+
+    let half_w = match (p_tip.width_left, p_tip.width_right) {
+        (Some(wl), Some(wr)) => 0.5 * (wl + wr),
+        _ => st.brush_size_px * 0.5 * p_tip.pressure.clamp(0.15, 1.0),
+    }
+    .clamp(1.2, ws as f32 * 0.18);
+
+    let sample_bilerp = |x: f32, y: f32| -> f32 {
+        if x < 0.0 || y < 0.0 || x >= (ws - 1) as f32 || y >= (ws - 1) as f32 {
+            return 0.0;
+        }
+        let x0 = x.floor() as usize;
+        let y0 = y.floor() as usize;
+        let fx = x - x0 as f32;
+        let fy = y - y0 as f32;
+        let i00 = y0 * ws + x0;
+        let v00 = target_ink[i00];
+        let v10 = target_ink[i00 + 1];
+        let v01 = target_ink[i00 + ws];
+        let v11 = target_ink[i00 + ws + 1];
+        (1.0 - fx) * (1.0 - fy) * v00
+            + fx * (1.0 - fy) * v10
+            + (1.0 - fx) * fy * v01
+            + fx * fy * v11
+    };
+
+    let ink_thr = 0.28_f32;
+    let max_reach = (half_w * 2.6).min(ws as f32 * 0.25);
+
+    // 沿 9 条平行外伸射线（法向偏置 u in [-1.0, 1.0]）测量墨迹延伸距离
+    let mut reach = [0.0_f32; 9];
+    let mut best_reach = 0.0_f32;
+    let mut best_u = 0.0_f32;
+    for (k, slot) in reach.iter_mut().enumerate() {
+        let u = -1.0 + 0.25 * k as f32;
+        let ox = p_tip.x + nx * (u * half_w);
+        let oy = p_tip.y + ny * (u * half_w);
+        let mut r = 0.0_f32;
+        let mut step = 0.5_f32;
+        while step <= max_reach {
+            if sample_bilerp(ox + tx * step, oy + ty * step) >= ink_thr {
+                r = step;
+                step += 0.5;
+            } else {
+                break;
+            }
+        }
+        *slot = r;
+        if r > best_reach {
+            best_reach = r;
+            best_u = u;
+        }
+    }
+
+    // 计算斜切角（左右外伸差反映刀口斜切倾角）与平直度/锐度
+    let left_r = 0.5 * (reach[1] + reach[2]);
+    let mid_r = reach[4];
+    let right_r = 0.5 * (reach[6] + reach[7]);
+    let slope_diff = (left_r - right_r) / (1.5 * half_w).max(1.0);
+    let cut_angle_deg = slope_diff.atan().to_degrees().clamp(-55.0, 55.0);
+
+    // 衡量端面轮廓尖锐度：峰值外伸相对侧翼平均外伸的突出比
+    let mean_side = 0.5 * (left_r + right_r);
+    let protrusion_px = best_reach.clamp(0.2 * half_w, 2.4 * half_w);
+    let peak_ratio = ((best_reach - mean_side) / half_w.max(1.0)).clamp(0.0, 1.5);
+    let apex_sharpness = (0.20 + 0.65 * peak_ratio).clamp(0.05, 0.98);
+
+    // 若左右端面接近线性斜切（线性拟合残差低），则 bevel_flatness 较高
+    let linear_mid = 0.5 * (left_r + right_r);
+    let dev_from_line = (mid_r - linear_mid).abs() / half_w.max(1.0);
+    let bevel_flatness = (1.0 - dev_from_line * 1.8).clamp(0.0, 0.95)
+        * (0.35 + 0.65 * (cut_angle_deg.abs() / 35.0).clamp(0.0, 1.0));
+
+    // 探测颈部顿肩外凸（在退后 0.4 * half_w 处向两侧测宽）
+    let neck_x = p_tip.x - tx * (0.45 * half_w);
+    let neck_y = p_tip.y - ty * (0.45 * half_w);
+    let probe_side = |sign: f32| -> f32 {
+        let mut r = half_w;
+        let mut s = half_w * 0.5;
+        while s <= half_w * 2.0 {
+            if sample_bilerp(neck_x + nx * sign * s, neck_y + ny * sign * s) >= ink_thr {
+                r = s;
+                s += 0.5;
+            } else {
+                break;
+            }
+        }
+        ((r - half_w) / half_w.max(1.0)).clamp(-0.20, 0.80)
+    };
+
+    Some(TipMicroContourIr {
+        protrusion_em: (protrusion_px * work_to_em_s).clamp(0.0, 180.0),
+        apex_lateral_offset: best_u.clamp(-1.0, 1.0),
+        apex_sharpness,
+        cut_angle_deg,
+        bevel_flatness: bevel_flatness.clamp(0.0, 1.0),
+        left_shoulder_bulge: probe_side(1.0),
+        right_shoulder_bulge: probe_side(-1.0),
+    })
+}
+
+/// 在目标墨迹图上精修复合折笔 6 参数微动作（外折肩棱偏置、内圆角半径、提笔暗过与顿笔驻留）。
+pub fn fit_corner_pivots_from_target(
+    st: &PlannedStroke,
+    target_ink: &[f32],
+    ws: usize,
+    work_to_em_s: f32,
+) -> Vec<CornerPivotMicroAction> {
+    let mut pivots = crate::callig_fit::detect_compound_stroke_corners(st, 32.0);
+    if pivots.is_empty() || ws < 16 || target_ink.len() < ws * ws || st.points.len() < 4 {
+        return pivots;
+    }
+    let m = st.points.len();
+    let mut cum = vec![0.0_f32; m];
+    for i in 1..m {
+        cum[i] = cum[i - 1]
+            + (st.points[i].x - st.points[i - 1].x).hypot(st.points[i].y - st.points[i - 1].y);
+    }
+    let total_len = cum[m - 1].max(1e-4);
+
+    let sample_ink = |x: f32, y: f32| -> f32 {
+        if x < 0.0 || y < 0.0 || x >= (ws - 1) as f32 || y >= (ws - 1) as f32 {
+            return 0.0;
+        }
+        target_ink[y.round() as usize * ws + x.round() as usize]
+    };
+
+    for pv in &mut pivots {
+        let target_s = pv.s_norm * total_len;
+        let idx = cum
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                (*a - target_s)
+                    .abs()
+                    .total_cmp(&(*b - target_s).abs())
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(1)
+            .clamp(1, m - 2);
+        let p_prev = &st.points[idx - 1];
+        let p_cur = &st.points[idx];
+        let p_next = &st.points[idx + 1];
+
+        let t1x = p_cur.x - p_prev.x;
+        let t1y = p_cur.y - p_prev.y;
+        let l1 = t1x.hypot(t1y).max(1e-4);
+        let t2x = p_next.x - p_cur.x;
+        let t2y = p_next.y - p_cur.y;
+        let l2 = t2x.hypot(t2y).max(1e-4);
+        let u1x = t1x / l1;
+        let u1y = t1y / l1;
+        let u2x = t2x / l2;
+        let u2y = t2y / l2;
+
+        // 外折角角平分线方向：u1 - u2 指向折肩外凸方向
+        let bx = u1x - u2x;
+        let by = u1y - u2y;
+        let bl = bx.hypot(by).max(1e-4);
+        let ox = bx / bl;
+        let oy = by / bl;
+
+        let half_w = match (p_cur.width_left, p_cur.width_right) {
+            (Some(wl), Some(wr)) => 0.5 * (wl + wr),
+            _ => st.brush_size_px * 0.5 * p_cur.pressure.clamp(0.15, 1.0),
+        }
+        .clamp(1.2, ws as f32 * 0.18);
+
+        // 沿外折肩方向探测实际墨迹外棱距离
+        let mut outer_reach = half_w;
+        let mut step = half_w * 0.5;
+        while step <= half_w * 2.5 {
+            if sample_ink(p_cur.x + ox * step, p_cur.y + oy * step) >= 0.30 {
+                outer_reach = step;
+                step += 0.5;
+            } else {
+                break;
+            }
+        }
+        let ridge_extra = (outer_reach - half_w).max(0.0);
+        // 沿内角方向探测留白边界（估算内圆角半径）
+        let mut inner_reach = half_w * 0.6;
+        let mut istep = 0.5_f32;
+        while istep <= half_w * 1.8 {
+            if sample_ink(p_cur.x - ox * istep, p_cur.y - oy * istep) >= 0.30 {
+                inner_reach = istep;
+                istep += 0.5;
+            } else {
+                break;
+            }
+        }
+
+        pv.lift_dip_delta_z = Some(pv.lift_dz.clamp(0.05, 0.55));
+        pv.outer_ridge_offset_em = Some([
+            (ox * ridge_extra * work_to_em_s).clamp(-120.0, 120.0),
+            (oy * ridge_extra * work_to_em_s).clamp(-120.0, 120.0),
+        ]);
+        pv.inner_fillet_radius_em = Some((inner_reach * 0.65 * work_to_em_s).clamp(2.0, 90.0));
+        pv.pivot_dwell_ms = Some((pv.dwell_s * 1000.0).clamp(10.0, 320.0));
+        pv.azimuth_turn_deg = Some(pv.brush_azimuth_delta_deg);
+        pv.width_bulge_ratio = Some((outer_reach / half_w.max(1.0)).clamp(1.0, 2.2));
+    }
+    pivots
+}
+
 /// 将单字拟合结果转换为 `callig-ir/2.0` 的 `GlyphIr` + `ResidualReport`：
 /// - 严格按墨迹/笔画 ink bbox 等比缩放并居中至 em-square 88% 字面（`6.7` 节）；
 /// - `em_bbox` / `ink_bbox_em` 使用 `[x0, y0, x1, y1]`；
@@ -1851,6 +2378,11 @@ pub fn export_glyph_ir_and_residual(
                 tilt_angle_deg: pt.tilt_angle_deg,
                 speed_em_s: (pt.speed_px_s * work_to_em_s).max(0.0),
                 dwell_ms: pt.dwell_ms.max(0.0),
+                accel_em_s2: None,
+                time_ms: Some(pt.time_ms.max(0.0)),
+                ink_deposition: None,
+                water_content: None,
+                feibai_ratio: None,
             });
         }
         for w in knots.windows(3) {
@@ -1913,6 +2445,11 @@ pub fn export_glyph_ir_and_residual(
                 tilt_angle_deg: None,
                 speed_em_s: 0.0,
                 dwell_ms: 0.0,
+                accel_em_s2: None,
+                time_ms: None,
+                ink_deposition: None,
+                water_content: None,
+                feibai_ratio: None,
             });
             (
                 0.0,
@@ -1953,6 +2490,75 @@ pub fn export_glyph_ir_and_residual(
             work_size as usize,
             &material.fitted_material,
         );
+        let (pw_ink, pw_water, pw_feibai) = extract_pointwise_ink_profiles(
+            st,
+            &fc.target_work_ink,
+            work_size as usize,
+            &material.fitted_material,
+            None,
+        );
+        let n_knots = knots.len();
+        for ki in 0..n_knots {
+            if let Some(&d) = pw_ink.get(ki) {
+                knots[ki].ink_deposition = Some(d);
+            }
+            if let Some(&w) = pw_water.get(ki) {
+                knots[ki].water_content = Some(w);
+            }
+            if let Some(&f) = pw_feibai.get(ki) {
+                knots[ki].feibai_ratio = Some(f);
+            }
+            // 由相邻节点速度与物理时间戳中心差分计算真实加速度 accel_em_s2
+            if n_knots >= 2 {
+                let i0 = ki.saturating_sub(1);
+                let i1 = (ki + 1).min(n_knots - 1);
+                let dt_s = ((knots[i1].time_ms.unwrap_or(0.0) - knots[i0].time_ms.unwrap_or(0.0))
+                    * 0.001)
+                    .max(0.004);
+                let dv = knots[i1].speed_em_s - knots[i0].speed_em_s;
+                knots[ki].accel_em_s2 = Some((dv / dt_s).clamp(-25_000.0, 25_000.0));
+            }
+        }
+        let entry_micro = fit_tip_micro_contour_from_target(
+            st,
+            &fc.target_work_ink,
+            work_size as usize,
+            work_to_em_s,
+            false,
+        );
+        let exit_micro = fit_tip_micro_contour_from_target(
+            st,
+            &fc.target_work_ink,
+            work_size as usize,
+            work_to_em_s,
+            true,
+        );
+        let corner_pivots = fit_corner_pivots_from_target(
+            st,
+            &fc.target_work_ink,
+            work_size as usize,
+            work_to_em_s,
+        );
+        let penup_duration_ms_to_next = if si + 1 < fc.strokes.len()
+            && !st.points.is_empty()
+            && !fc.strokes[si + 1].points.is_empty()
+        {
+            let p_end = st.points.last().unwrap();
+            let p_prev = &st.points[st.points.len().saturating_sub(2)];
+            let nxt = &fc.strokes[si + 1];
+            let p_start = &nxt.points[0];
+            let p_next = &nxt.points[1.min(nxt.points.len() - 1)];
+            let r = crate::reservoir::compute_penup_min_jerk(
+                [p_end.x * work_to_em_s + work_to_em_tx, p_end.y * work_to_em_s + work_to_em_ty],
+                [p_end.x - p_prev.x, p_end.y - p_prev.y],
+                [p_start.x * work_to_em_s + work_to_em_tx, p_start.y * work_to_em_s + work_to_em_ty],
+                [p_next.x - p_start.x, p_next.y - p_start.y],
+                script,
+            );
+            Some(r.duration_ms)
+        } else {
+            None
+        };
         strokes_ir.push(StrokeIr {
             stroke_index: si,
             kind: stroke_kind_str(st.kind).into(),
@@ -1984,6 +2590,8 @@ pub fn export_glyph_ir_and_residual(
             tips: StrokeTipsIr {
                 entry: entry_tip,
                 exit: exit_tip,
+                entry_micro,
+                exit_micro,
             },
             confidence: StrokeConfidenceIr {
                 geometry: base_conf,
@@ -1997,6 +2605,9 @@ pub fn export_glyph_ir_and_residual(
             opacity: stroke_opacity,
             water: stroke_water,
             dry_brush: stroke_dry_brush,
+            reservoir: None,
+            corner_pivots,
+            penup_duration_ms_to_next,
         });
     }
 
@@ -2300,12 +2911,72 @@ pub fn export_plate_ir(
     res: &FitPlateResult,
     meta: &IrExportMeta,
 ) -> (PlateIr, Vec<ResidualReport>) {
+    // Stage 0 载体退化度聚合诊断（从所有字的 target_work_ink 聚合平均）
+    let carrier_obs = if !res.characters.is_empty() {
+        let ws_u = res.work_size_px.max(1) as usize;
+        let mut g_sum = 0.0_f32;
+        let mut h_sum = 0.0_f32;
+        let mut s_sum = 0.0_f32;
+        let mut r_sum = 0.0_f32;
+        let mut cnt = 0usize;
+        for fc in &res.characters {
+            if fc.target_work_ink.len() == ws_u * ws_u {
+                let d = crate::callig_fit::sdf_target::diagnose_carrier_degradation(
+                    &fc.target_work_ink,
+                    ws_u,
+                    ws_u,
+                    res.is_rubbing_inverted,
+                );
+                g_sum += d.degradation_score;
+                h_sum += d.tone_entropy;
+                s_sum += d.boundary_step_ratio;
+                r_sum += d.stone_noise_ratio;
+                cnt += 1;
+            }
+        }
+        if cnt > 0 {
+            let inv = 1.0 / cnt as f32;
+            let gamma = (g_sum * inv).clamp(0.0, 1.0);
+            let kind = if gamma >= 0.68 {
+                "stone_rubbing"
+            } else if gamma >= 0.35 {
+                "semi_degraded"
+            } else {
+                "authentic_ink"
+            }
+            .to_string();
+            Some(CarrierObservationIr {
+                carrier_kind: kind,
+                degradation_score: gamma,
+                tone_entropy: h_sum * inv,
+                boundary_step_ratio: s_sum * inv,
+                stone_noise_ratio: r_sum * inv,
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let gamma_rub = carrier_obs
+        .as_ref()
+        .map(|c| c.degradation_score)
+        .unwrap_or(if res.is_rubbing_inverted { 0.78 } else { 0.12 });
+    let bristle_physics = Some(build_continuous_bristle_ir(
+        &res.fitted_material,
+        res.mean_final_iou,
+        res.characters.len(),
+        gamma_rub,
+    ));
+
     let material = MaterialIr {
         fitted_material: res.fitted_material.clone(),
         fitted_nib_angle_deg: res.fitted_nib_angle_deg,
         fitted_nib_ar: res.fitted_nib_ar,
         side_brush_ratio: res.side_brush_ratio,
         confidence: res.mean_final_iou.clamp(0.0, 1.0),
+        carrier_obs,
+        bristle_physics,
     };
     let mut glyphs = Vec::with_capacity(res.characters.len());
     let mut residuals = Vec::with_capacity(res.characters.len());
@@ -2314,6 +2985,52 @@ pub fn export_plate_ir(
             export_glyph_ir_and_residual(fc, ci, &res.script, res.work_size_px, &material, meta);
         glyphs.push(g);
         residuals.push(r);
+    }
+
+    // 整版双舱蓄墨 1D Potts/PELT DP 蘸墨分段与逐笔蓄墨状态追踪
+    let mut flat_obs: Vec<(f32, f32)> = Vec::new();
+    let mut flat_idx: Vec<(usize, usize)> = Vec::new();
+    for (gi, g) in glyphs.iter().enumerate() {
+        for (si, st) in g.strokes.iter().enumerate() {
+            let mean_w = st.width_profile.mean_width_em.max(12.0);
+            let dphi = ((st.centerline.length_em * mean_w) / (100.0 * 100.0)).clamp(0.04, 3.5);
+            flat_obs.push((dphi, st.opacity.clamp(0.10, 1.0)));
+            flat_idx.push((gi, si));
+        }
+    }
+    if !flat_obs.is_empty() {
+        let dep = res.fitted_material.depletion_scale.unwrap_or(0.28);
+        let mu_w = res.fitted_material.water_capacity_mul.unwrap_or(1.0);
+        let segs = crate::reservoir::detect_plate_dip_ink_resets_dp(
+            &flat_obs, dep, mu_w, 0.025, 0.12,
+        );
+        for seg in segs {
+            let mut cum_phi = 0.0_f32;
+            for idx in seg.start_idx..=seg.end_idx {
+                let (gi, si) = flat_idx[idx];
+                let dphi = flat_obs[idx].0;
+                let (p1_s, p2_s) = crate::reservoir::reservoir_biexp_basis(cum_phi, dep, mu_w);
+                let tip_start = (p1_s * seg.tip_ink_init + p2_s * seg.belly_ink_init).clamp(0.05, 1.0);
+                let belly_start = (seg.belly_ink_init * (-0.08 * cum_phi).exp()).clamp(0.05, 1.0);
+                let w_start = (res.fitted_material.water_load * (-0.12 * cum_phi).exp()).clamp(0.05, 1.0);
+                cum_phi += dphi;
+                let (p1_e, p2_e) = crate::reservoir::reservoir_biexp_basis(cum_phi, dep, mu_w);
+                let tip_end = (p1_e * seg.tip_ink_init + p2_e * seg.belly_ink_init).clamp(0.05, 1.0);
+                let belly_end = (seg.belly_ink_init * (-0.08 * cum_phi).exp()).clamp(0.05, 1.0);
+                let w_end = (res.fitted_material.water_load * (-0.12 * cum_phi).exp()).clamp(0.05, 1.0);
+                glyphs[gi].strokes[si].reservoir = Some(StrokeReservoirIr {
+                    dip_segment_id: seg.segment_id,
+                    dip_reset_before: idx == seg.start_idx && seg.segment_id > 0,
+                    tip_ink_start: tip_start,
+                    tip_ink_end: tip_end,
+                    belly_ink_start: belly_start,
+                    belly_ink_end: belly_end,
+                    water_load_start: w_start,
+                    water_load_end: w_end,
+                    cum_flux_norm: cum_phi,
+                });
+            }
+        }
     }
     let cfg_str = if meta.config_fingerprint.is_empty() {
         format!(
@@ -2559,8 +3276,8 @@ pub fn replay_glyph_ir(
                 width_left: Some(wl_px),
                 width_right: Some(wr_px),
                 nib_angle_deg: k.nib_angle_deg.or(material.fitted_nib_angle_deg),
-                dwell: (k.dwell_ms / 180.0).clamp(0.0, 1.0),
-                time_ms: None,
+                dwell: (k.dwell_ms / 240.0).clamp(0.0, 1.0),
+                time_ms: k.time_ms,
                 dwell_ms: Some(k.dwell_ms),
                 z: Some(k.z.clamp(0.0, 1.0)),
                 roll_deg: Some(k.roll_deg),
@@ -2568,6 +3285,20 @@ pub fn replay_glyph_ir(
                 tilt_angle_deg: k.tilt_angle_deg,
             });
         }
+        let pts = if st.tips.entry_micro.is_some()
+            || st.tips.exit_micro.is_some()
+            || !st.corner_pivots.is_empty()
+        {
+            crate::bristle3d::expand_stroke_with_micro_actions(
+                &pts,
+                st.tips.entry_micro.as_ref(),
+                st.tips.exit_micro.as_ref(),
+                &st.corner_pivots,
+                px_per_em,
+            )
+        } else {
+            pts
+        };
         let st_opacity = st.opacity.clamp(0.15, 1.0);
         let st_water = st.water.clamp(0.05, 0.95);
         let st_dry = st.dry_brush.clamp(0.0, 1.0);
