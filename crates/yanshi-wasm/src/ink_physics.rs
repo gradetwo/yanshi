@@ -1379,6 +1379,33 @@ impl WasmInkWorld {
             );
         }
         let use_reservoir = use_reservoir || v.get("three_tone_dip").is_some();
+        let preserve_stroke_width = v
+            .get("preserve_stroke_width")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let paper_bite = v
+            .get("paper_bite")
+            .and_then(Value::as_f64)
+            .map(|b| (b as f32).clamp(0.0, 1.5));
+        let parse_rgb = |key: &str, default: [u8; 3]| -> [u8; 3] {
+            v.get(key)
+                .and_then(Value::as_array)
+                .and_then(|a| {
+                    if a.len() >= 3 {
+                        Some([
+                            a[0].as_u64()? as u8,
+                            a[1].as_u64()? as u8,
+                            a[2].as_u64()? as u8,
+                        ])
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(default)
+        };
+        let def_req = InkStrokeRequest::default();
+        let fallback_tip_rgb = parse_rgb("fallback_tip_rgb", def_req.fallback_tip_rgb);
+        let fallback_belly_rgb = parse_rgb("fallback_belly_rgb", def_req.fallback_belly_rgb);
 
         let Some(pts_val) = v.get("points").and_then(Value::as_array) else {
             return json!({ "ok": false, "error": "points array required" }).to_string();
@@ -1414,6 +1441,8 @@ impl WasmInkWorld {
             size_px,
             points: &pts,
             use_reservoir,
+            fallback_tip_rgb,
+            fallback_belly_rgb,
             fallback_tip_ink,
             fallback_belly_ink,
             fallback_water,
@@ -1423,6 +1452,8 @@ impl WasmInkWorld {
             entry_style,
             exit_style,
             splay_boost,
+            preserve_stroke_width,
+            paper_bite,
             ..InkStrokeRequest::default()
         };
         let (outcome, rgba) = self.world.apply_stroke_spectral(&req);
