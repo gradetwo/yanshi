@@ -3559,3 +3559,62 @@ fn trim_long_descriptions_truncates_long_prose() {
         "241 字的嵌套描述必须截短到 240 字（带 `…`）"
     );
 }
+
+#[test]
+fn brush_stroke_spectral_engine_params_whitelist_and_timelapse_meta() {
+    let mut workspace = Workspace::in_memory(crate::document::DocumentSettings::default());
+    workspace
+        .create_document(
+            crate::document::NewDocument::new("doc_spec", 128, 128),
+            "test:1",
+            "s",
+        )
+        .unwrap();
+    let registry = ToolRegistry::full();
+    let mut ctx = ToolContext::new(&mut workspace, "doc_spec", "test:1", "s");
+    let layer = registry.call(&mut ctx, "create_layer", &json!({"name": "ink"}));
+    assert_eq!(layer["ok"], json!(true));
+    let layer_id = layer["layer_id"].as_str().unwrap().to_string();
+
+    let res = registry.call(
+        &mut ctx,
+        "brush_stroke",
+        &json!({
+            "layer_id": layer_id,
+            "brush": "maobi-jianhao",
+            "size": 18.0,
+            "paper_type": "xuan_raw",
+            "spectral_engine": true,
+            "canvas_width_mm": 320.0,
+            "sim_mode": "interactive_exact",
+            "three_tone_dip": {
+                "water": 0.72,
+                "base": ["pine_soot", 0.35],
+                "waist": ["indigo", 0.55, 0.2],
+                "tip": ["pine_soot", 0.95]
+            },
+            "points": [
+                {"x": 20.0, "y": 64.0, "pressure": 0.65},
+                {"x": 64.0, "y": 64.0, "pressure": 0.85},
+                {"x": 108.0, "y": 64.0, "pressure": 0.55}
+            ]
+        }),
+    );
+    assert_eq!(
+        res["ok"],
+        json!(true),
+        "MCP brush_stroke must accept spectral_engine/canvas_width_mm/sim_mode/three_tone_dip: {res}"
+    );
+
+    let doc = workspace.document("doc_spec").unwrap();
+    let last_atom = doc.log_since(0).into_iter().last().expect("stroke atom must be recorded");
+    let meta = last_atom
+        .payload
+        .get("source")
+        .and_then(|s| s.get("v4_physics_stroke"))
+        .expect("v4_physics_stroke metadata must be persisted for timelapse");
+    assert_eq!(meta.get("spectral_engine"), Some(&json!(true)));
+    assert_eq!(meta.get("canvas_width_mm"), Some(&json!(320.0)));
+    assert_eq!(meta.get("sim_mode"), Some(&json!("interactive_exact")));
+    assert!(meta.get("three_tone_dip").is_some());
+}

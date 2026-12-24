@@ -1033,6 +1033,10 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("backrun_rim_width_px", Number, false, "独立平滑水渍锐边带宽（px，0.5..4.0，默认 1.5）"),
             param!("side_edge_asymmetry", Number, false, "单笔两侧边缘软硬非对称度（-1.0..1.0，默认 0.0，沿用 tip_side 约定；一侧刀切硬边、一侧宽柔虚散）"),
             param!("water_dilutes", Any, false, "wet_ink.water_dilutes_ink 的便捷顶层别名（bool 或 0..1）"),
+            param!("spectral_engine", Boolean, false, "启用第一性原理 8 波段 Kubelka-Munk 光谱水墨引擎（4 槽非线性多孔渗化 + 9×6 XPBD 多束笔毫 + 2D 蓄墨池）"),
+            param!("canvas_width_mm", Number, false, "画布真实物理宽度（毫米 mm，范围 20..4000，用于 DPI 无关的物理渗化与笔毫尺度标定）"),
+            param!("sim_mode", String, false, "光谱引擎求解模式：interactive_exact（默认，实时精确物理）/ smooth_oracle（可微平滑代理模式）"),
+            param!("three_tone_dip", Object, false, "三段式蘸墨蘸色配置：{water?: 0..1, base?: [pigment, conc], waist?: [pigment, conc, bias?], tip?: [pigment, conc]}"),
         ]),
     tool!("hatch_region", Core, true, "原生排线/交叉排线区域填充：对给定 polygon 或 region 沿主角度（及可选交叉角度）自动生成带手腕弧度、压感起伏与有机抖动的原子 brush_stroke 排线组，原生支持撤销/重做与延时摄影。", &[
             param!("layer_id", String, true, "目标图层"),

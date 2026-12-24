@@ -743,7 +743,11 @@ pub(super) fn try_execute_v4_physics_stroke(
         .get("use_reservoir")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if !bristle_physics && !use_reservoir {
+    let spectral_engine = args
+        .get("spectral_engine")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !bristle_physics && !use_reservoir && !spectral_engine {
         return None;
     }
 
@@ -2154,6 +2158,18 @@ fn execute_v4_physics_stroke_inner(
             if let Ok(v) = serde_json::to_value(sc) {
                 m.insert("speed_curve".into(), v);
             }
+        }
+        if use_spectral_engine {
+            m.insert("spectral_engine".into(), json!(true));
+        }
+        if let Some(w_mm) = canvas_width_mm_opt {
+            m.insert("canvas_width_mm".into(), json!(w_mm));
+        }
+        if let Some(sm) = args.get("sim_mode").and_then(Value::as_str) {
+            m.insert("sim_mode".into(), json!(sm));
+        }
+        if let Some(dip) = three_tone_dip_val {
+            m.insert("three_tone_dip".into(), dip.clone());
         }
         if cun_ca.is_enabled() {
             let lf_str = match cun_ca.lateral_fade {
