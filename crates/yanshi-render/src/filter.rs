@@ -1346,6 +1346,56 @@ pub fn estimate_atmospheric_light(
     Some((damp_air_chromaticity(air), dark_mean))
 }
 
+#[cfg(feature = "gpu")]
+#[allow(clippy::too_many_arguments)]
+fn try_vignette_gpu(
+    buffer: &mut Buffer,
+    origin_minus_cx: f32,
+    origin_minus_cy: f32,
+    inv_max: f32,
+    radius: f32,
+    inv_soft: f32,
+    strength: f32,
+) -> bool {
+    let gpu = match spatial_blur_gpu_cache()
+        .get_or_init(|| yanshi_gpu::spatial_blur::SpatialBlurGpu::new().ok())
+    {
+        Some(g) => g,
+        None => return false,
+    };
+    let (w, h) = (buffer.width(), buffer.height());
+    let total_px = (w as usize).saturating_mul(h as usize);
+    if total_px < yanshi_gpu::spatial_blur::spatial_blur_min_pixels(gpu.device_class()) {
+        return false;
+    }
+    gpu.apply_vignette(
+        buffer.pixels_mut(),
+        w,
+        h,
+        origin_minus_cx,
+        origin_minus_cy,
+        inv_max,
+        radius,
+        inv_soft,
+        strength,
+    )
+    .is_ok()
+}
+
+#[cfg(not(feature = "gpu"))]
+#[allow(clippy::too_many_arguments)]
+fn try_vignette_gpu(
+    _buffer: &mut Buffer,
+    _origin_minus_cx: f32,
+    _origin_minus_cy: f32,
+    _inv_max: f32,
+    _radius: f32,
+    _inv_soft: f32,
+    _strength: f32,
+) -> bool {
+    false
+}
+
 /// 暗角：按到画布中心的归一化距离做平滑衰减。
 pub fn vignette(
     buffer: &mut Buffer,
@@ -1367,6 +1417,17 @@ pub fn vignette(
     let inv_soft = 1.0 / softness;
     let radius_sq = radius * radius;
     let origin = buffer.bbox();
+    if try_vignette_gpu(
+        buffer,
+        (origin.x - cx) as f32,
+        (origin.y - cy) as f32,
+        inv_max as f32,
+        radius,
+        inv_soft,
+        strength,
+    ) {
+        return;
+    }
     let width = buffer.width() as usize;
     let height = buffer.height() as usize;
     let row_len = width * 4;
@@ -1821,5 +1882,55 @@ mod spatial_blur_gpu_tests {
             max_err < 1e-5,
             "edge_detect GPU vs CPU SIMD mismatch: max_err={max_err}"
         );
+    }
+
+    #[test]
+    fn vignette_gpu_matches_cpu() {
+        let gpu = match yanshi_gpu::spatial_blur::SpatialBlurGpu::new_with_options(true) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("无 GPU/软件 Vulkan 适配器，跳过 vignette 对比测试: {e}");
+                return;
+            }
+        };
+        let (w, h) = (64u32, 48u32);
+        let mut cpu_buf = Buffer::new(12, 8, w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let px = cpu_buf.pixels_mut();
+                let a = if (x + y) % 13 == 0 { 0.0 } else { 0.4 + 0.6 * (x as f32 / w as f32) };
+                px[idx] = (0.15 + 0.8 * (x as f32 / w as f32)) * a;
+                px[idx + 1] = (0.1 + 0.85 * (y as f32 / h as f32)) * a;
+                px[idx + 2] = 0.5 * a;
+                px[idx + 3] = a;
+            }
+        }
+        let mut gpu_buf = cpu_buf.clone();
+        let canvas = (96.0f64, 72.0f64);
+        vignette(&mut cpu_buf, 0.75, 0.35, 0.45, canvas);
+
+        let (cx, cy) = (canvas.0 / 2.0, canvas.1 / 2.0);
+        let inv_max = (1.0 / (cx * cx + cy * cy).sqrt().max(1e-3)) as f32;
+        gpu.apply_vignette(
+            gpu_buf.pixels_mut(),
+            w,
+            h,
+            (12.0 - cx) as f32,
+            (8.0 - cy) as f32,
+            inv_max,
+            0.35,
+            1.0 / 0.45,
+            0.75,
+        )
+        .expect("GPU vignette failed");
+
+        let max_diff = cpu_buf
+            .pixels()
+            .iter()
+            .zip(gpu_buf.pixels().iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_diff < 1e-4, "vignette GPU vs CPU 偏差过大: {max_diff}");
     }
 }

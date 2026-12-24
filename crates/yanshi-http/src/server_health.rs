@@ -351,7 +351,7 @@ pub(super) fn rss_bytes() -> Option<u64> {
 #[cfg(feature = "gpu")]
 pub(super) fn filter_gpu_timing_json() -> serde_json::Value {
     let (lut_calls, lut_last_us) = yanshi_gpu::color_lut::color_lut_gpu_stats();
-    let (motion_calls, radial_calls, edge_calls, geo_warp_calls, relief_calls, spatial_last_us) =
+    let (motion_calls, radial_calls, edge_calls, geo_warp_calls, relief_calls, vignette_calls, spatial_last_us) =
         yanshi_gpu::spatial_blur::spatial_blur_gpu_stats();
     serde_json::json!({
         "compiled_with_gpu": true,
@@ -362,6 +362,7 @@ pub(super) fn filter_gpu_timing_json() -> serde_json::Value {
         "edge_detect_calls": edge_calls,
         "geo_warp_calls": geo_warp_calls,
         "relief_calls": relief_calls,
+        "vignette_calls": vignette_calls,
         "spatial_last_us": spatial_last_us,
     })
 }
@@ -377,6 +378,7 @@ pub(super) fn filter_gpu_timing_json() -> serde_json::Value {
         "edge_detect_calls": 0,
         "geo_warp_calls": 0,
         "relief_calls": 0,
+        "vignette_calls": 0,
         "spatial_last_us": 0,
     })
 }

@@ -5,6 +5,7 @@
 use std::time::Instant;
 
 pub mod color_lut;
+mod shared_device;
 pub mod spatial_blur;
 pub mod spectral;
 

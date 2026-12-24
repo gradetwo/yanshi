@@ -245,13 +245,23 @@ fn main() {
                 t.elapsed().as_secs_f64() * 1e3
             );
 
-            let mut px = base_pixels;
+            let mut px = base_pixels.clone();
             let t = Instant::now();
             sb_gpu
                 .apply_relief(&mut px, fw, fh, false, 1.5, 0.7, 0.7, 1.2)
                 .expect("apply_relief");
             println!(
                 "[Filter] 11. relief ({fw}×{fh}, 1-pass Sobel+Phong): {:.2} ms",
+                t.elapsed().as_secs_f64() * 1e3
+            );
+
+            let mut px = base_pixels;
+            let t = Instant::now();
+            sb_gpu
+                .apply_vignette(&mut px, fw, fh, -512.0, -512.0, 1.0 / 724.08, 0.4, 2.0, 0.75)
+                .expect("apply_vignette");
+            println!(
+                "[Filter] 12. vignette ({fw}×{fh}, sRGB falloff): {:.2} ms",
                 t.elapsed().as_secs_f64() * 1e3
             );
         }

@@ -489,45 +489,11 @@ impl SpectralGpuEngine {
 
     /// 异步初始化光谱 GPU 引擎（Native 与 wasm32/WebGPU 通用）。
     pub async fn new_async(allow_software: bool) -> Result<Self, String> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                force_fallback_adapter: false,
-                compatible_surface: None,
-            })
-            .await
-            .map_err(|e| format!("no_adapter:{e:?}"))?;
-
-        let info = adapter.get_info();
-        let device_class = match info.device_type {
-            wgpu::DeviceType::DiscreteGpu => DeviceClass::Discrete,
-            wgpu::DeviceType::IntegratedGpu => DeviceClass::Integrated,
-            wgpu::DeviceType::VirtualGpu => DeviceClass::Virtual,
-            wgpu::DeviceType::Cpu => DeviceClass::Cpu,
-            wgpu::DeviceType::Other => DeviceClass::Other,
-        };
-        let adapter_note = format!(
-            "spectral-gpu:{:?}:{:?}:{}",
-            info.backend, info.device_type, info.name
-        );
-
-        if device_class == DeviceClass::Cpu && !allow_software {
-            return Err(format!(
-                "software_adapter_skipped:{adapter_note}（未检测到硬件 GPU，自动回退 Rayon CPU）"
-            ));
-        }
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("yanshi-spectral-gpu-device"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default(),
-                memory_hints: wgpu::MemoryHints::Performance,
-                trace: wgpu::Trace::Off,
-            })
-            .await
-            .map_err(|e| format!("no_device:{e:?}"))?;
+        let shared = crate::shared_device::acquire_shared_device(allow_software).await?;
+        let device = shared.device;
+        let queue = shared.queue;
+        let device_class = shared.device_class;
+        let adapter_note = format!("spectral-gpu:{}", shared.adapter_info);
 
         let make_pipeline = |label: &str, wgsl: &str| {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
