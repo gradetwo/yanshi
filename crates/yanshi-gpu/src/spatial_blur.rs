@@ -15,6 +15,7 @@ const SHADER_RELIEF: &str = include_str!("shaders/relief.wgsl");
 const SHADER_VIGNETTE: &str = include_str!("shaders/vignette.wgsl");
 const SHADER_COLOR_LUT: &str = include_str!("shaders/color_lut_3d.wgsl");
 const SHADER_COLOR_ADJUST: &str = include_str!("shaders/color_adjust.wgsl");
+const SHADER_SEPARABLE_BLUR: &str = include_str!("shaders/separable_blur.wgsl");
 
 static MOTION_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static RADIAL_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -164,6 +165,18 @@ pub enum SpatialFilterOp {
     },
     /// 反相（线性空间 `alpha - rgb`，显存就地执行）。
     Invert,
+    /// 可分离方框模糊（`passes` 趟 H+V ping-pong，边缘按 clamp 复制）。
+    BoxBlur {
+        /// 模糊半径（像素，建议 `1..=64`）。
+        radius: u32,
+        /// 迭代趟数（`1..=4`）。
+        passes: u32,
+    },
+    /// 可分离高斯模糊（按 `sigma` 生成归一化 1D 核，H+V 两趟 ping-pong）。
+    GaussianBlur {
+        /// 高斯标准差（像素，建议 `> 0.0` 且 `<= 64.0`）。
+        sigma: f32,
+    },
 }
 
 /// 空间多采样模糊 GPU 加速最小像素阈值（按适配器等级区分）。
@@ -188,6 +201,7 @@ pub struct SpatialBlurGpu {
     vignette_pipeline: wgpu::ComputePipeline,
     color_lut_pipeline: wgpu::ComputePipeline,
     color_adjust_pipeline: wgpu::ComputePipeline,
+    separable_blur_pipeline: wgpu::ComputePipeline,
     buffer_pool: std::sync::Mutex<Vec<(u64, u32, wgpu::Buffer)>>,
     readback_pool: std::sync::Mutex<Option<(u64, wgpu::Buffer)>>,
     upload_scratch: std::sync::Mutex<Vec<u8>>,
@@ -243,6 +257,7 @@ impl SpatialBlurGpu {
         let vignette_pipeline = make_pipeline("vignette-pipeline", SHADER_VIGNETTE);
         let color_lut_pipeline = make_pipeline("chain-color-lut-pipeline", SHADER_COLOR_LUT);
         let color_adjust_pipeline = make_pipeline("chain-color-adjust-pipeline", SHADER_COLOR_ADJUST);
+        let separable_blur_pipeline = make_pipeline("separable-blur-pipeline", SHADER_SEPARABLE_BLUR);
 
         Ok(Self {
             device,
@@ -255,6 +270,7 @@ impl SpatialBlurGpu {
             vignette_pipeline,
             color_lut_pipeline,
             color_adjust_pipeline,
+            separable_blur_pipeline,
             buffer_pool: std::sync::Mutex::new(Vec::new()),
             readback_pool: std::sync::Mutex::new(None),
             upload_scratch: std::sync::Mutex::new(Vec::new()),
@@ -660,6 +676,40 @@ impl SpatialBlurGpu {
         Ok(())
     }
 
+    /// 在 GPU 上执行可分离方框模糊（`passes` 趟 H+V，单次上传 + 单次提交 + 单次回读）。
+    pub fn apply_box_blur(
+        &self,
+        pixels: &mut [f32],
+        width: u32,
+        height: u32,
+        radius: u32,
+        passes: u32,
+    ) -> Result<(), String> {
+        if radius == 0 || passes == 0 {
+            return Ok(());
+        }
+        self.apply_filter_chain(
+            pixels,
+            width,
+            height,
+            &[SpatialFilterOp::BoxBlur { radius, passes }],
+        )
+    }
+
+    /// 在 GPU 上执行可分离高斯模糊（H+V 两趟，单次上传 + 单次提交 + 单次回读）。
+    pub fn apply_gaussian_blur(
+        &self,
+        pixels: &mut [f32],
+        width: u32,
+        height: u32,
+        sigma: f32,
+    ) -> Result<(), String> {
+        if sigma <= 0.0 {
+            return Ok(());
+        }
+        self.apply_filter_chain(pixels, width, height, &[SpatialFilterOp::GaussianBlur { sigma }])
+    }
+
     /// 在单一 `CommandEncoder` 与单次 `queue.submit` 内按 ping-pong 显存直连执行多段空间滤镜，
     /// 全程仅上传一次、回读一次，消除滤镜间的全部 CPU↔GPU 往返与同步停顿。
     pub fn apply_filter_chain(
@@ -885,6 +935,157 @@ impl SpatialBlurGpu {
                 executed += 1;
                 continue;
             }
+            if let SpatialFilterOp::BoxBlur { radius, passes } = *op {
+                if radius == 0 || passes == 0 {
+                    continue;
+                }
+                let inv_window = 1.0f32 / (radius * 2 + 1) as f32;
+                let mut u_h = [0u8; 32];
+                u_h[0..4].copy_from_slice(&width.to_le_bytes());
+                u_h[4..8].copy_from_slice(&height.to_le_bytes());
+                u_h[8..12].copy_from_slice(&radius.to_le_bytes());
+                u_h[12..16].copy_from_slice(&0u32.to_le_bytes());
+                u_h[16..20].copy_from_slice(&inv_window.to_le_bytes());
+                let mut u_v = u_h;
+                u_v[12..16].copy_from_slice(&1u32.to_le_bytes());
+
+                let u_h_buf = self.acquire_buffer("spatial-chain-box-h-u", 32, u_usage);
+                self.queue.write_buffer(&u_h_buf, 0, &u_h);
+                let u_v_buf = self.acquire_buffer("spatial-chain-box-v-u", 32, u_usage);
+                self.queue.write_buffer(&u_v_buf, 0, &u_v);
+                let dummy_k = self.upload_bytes("spatial-chain-box-k", &1.0f32.to_le_bytes(), s_usage);
+                let bg_layout = self.separable_blur_pipeline.get_bind_group_layout(0);
+
+                for _ in 0..passes {
+                    for u_dir in [&u_h_buf, &u_v_buf] {
+                        let (cur_src, cur_dst) = if src_is_a {
+                            (&buf_a, &buf_b)
+                        } else {
+                            (&buf_b, &buf_a)
+                        };
+                        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("spatial-chain-box-bg"),
+                            layout: &bg_layout,
+                            entries: &[
+                                wgpu::BindGroupEntry {
+                                    binding: 0,
+                                    resource: u_dir.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 1,
+                                    resource: cur_src.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 2,
+                                    resource: cur_dst.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 3,
+                                    resource: dummy_k.as_entire_binding(),
+                                },
+                            ],
+                        });
+                        {
+                            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                                label: Some("spatial-chain-box-pass"),
+                                timestamp_writes: None,
+                            });
+                            pass.set_pipeline(&self.separable_blur_pipeline);
+                            pass.set_bind_group(0, &bg, &[]);
+                            pass.dispatch_workgroups(wg_x, wg_y, 1);
+                        }
+                        src_is_a = !src_is_a;
+                    }
+                }
+                u_bufs.push(u_h_buf);
+                u_bufs.push(u_v_buf);
+                extra_s_bufs.push(dummy_k);
+                executed += 1;
+                continue;
+            }
+            if let SpatialFilterOp::GaussianBlur { sigma } = *op {
+                if sigma <= 0.0 {
+                    continue;
+                }
+                let radius = (sigma * 3.0).ceil().max(1.0) as u32;
+                let r_i32 = radius as i32;
+                let k_len = (radius * 2 + 1) as usize;
+                let mut kernel = Vec::with_capacity(k_len);
+                let mut sum = 0.0f32;
+                let denom = 2.0 * sigma * sigma;
+                for offset in -r_i32..=r_i32 {
+                    let v = libm::expf(-((offset * offset) as f32) / denom);
+                    kernel.push(v);
+                    sum += v;
+                }
+                for w_k in kernel.iter_mut() {
+                    *w_k /= sum;
+                }
+                let mut k_bytes = Vec::with_capacity(k_len * 4);
+                for &w_k in &kernel {
+                    k_bytes.extend_from_slice(&w_k.to_le_bytes());
+                }
+                let k_buf = self.upload_bytes("spatial-chain-gauss-k", &k_bytes, s_usage);
+
+                let mut u_h = [0u8; 32];
+                u_h[0..4].copy_from_slice(&width.to_le_bytes());
+                u_h[4..8].copy_from_slice(&height.to_le_bytes());
+                u_h[8..12].copy_from_slice(&radius.to_le_bytes());
+                u_h[12..16].copy_from_slice(&2u32.to_le_bytes());
+                let mut u_v = u_h;
+                u_v[12..16].copy_from_slice(&3u32.to_le_bytes());
+
+                let u_h_buf = self.acquire_buffer("spatial-chain-gauss-h-u", 32, u_usage);
+                self.queue.write_buffer(&u_h_buf, 0, &u_h);
+                let u_v_buf = self.acquire_buffer("spatial-chain-gauss-v-u", 32, u_usage);
+                self.queue.write_buffer(&u_v_buf, 0, &u_v);
+                let bg_layout = self.separable_blur_pipeline.get_bind_group_layout(0);
+
+                for u_dir in [&u_h_buf, &u_v_buf] {
+                    let (cur_src, cur_dst) = if src_is_a {
+                        (&buf_a, &buf_b)
+                    } else {
+                        (&buf_b, &buf_a)
+                    };
+                    let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("spatial-chain-gauss-bg"),
+                        layout: &bg_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: u_dir.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: cur_src.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: cur_dst.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: k_buf.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    {
+                        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("spatial-chain-gauss-pass"),
+                            timestamp_writes: None,
+                        });
+                        pass.set_pipeline(&self.separable_blur_pipeline);
+                        pass.set_bind_group(0, &bg, &[]);
+                        pass.dispatch_workgroups(wg_x, wg_y, 1);
+                    }
+                    src_is_a = !src_is_a;
+                }
+                u_bufs.push(u_h_buf);
+                u_bufs.push(u_v_buf);
+                extra_s_bufs.push(k_buf);
+                executed += 1;
+                continue;
+            }
             let (pipeline, u_bytes): (&wgpu::ComputePipeline, Vec<u8>) = match *op {
                 SpatialFilterOp::MotionBlur {
                     distance,
@@ -1023,7 +1224,9 @@ impl SpatialBlurGpu {
                 | SpatialFilterOp::Exposure { .. }
                 | SpatialFilterOp::BrightnessContrast { .. }
                 | SpatialFilterOp::Saturation { .. }
-                | SpatialFilterOp::Invert => unreachable!(),
+                | SpatialFilterOp::Invert
+                | SpatialFilterOp::BoxBlur { .. }
+                | SpatialFilterOp::GaussianBlur { .. } => unreachable!(),
             };
 
             let u_buf = self.acquire_buffer("spatial-chain-u", u_bytes.len() as u64, u_usage);
@@ -1090,8 +1293,10 @@ impl SpatialBlurGpu {
         self.release_buffer(buf_a, pp_usage);
         self.release_buffer(buf_b, pp_usage);
         res?;
-        CHAIN_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        CHAIN_OPS_FUSED.fetch_add(executed, std::sync::atomic::Ordering::Relaxed);
+        if ops.len() >= 2 {
+            CHAIN_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            CHAIN_OPS_FUSED.fetch_add(executed, std::sync::atomic::Ordering::Relaxed);
+        }
         SPATIAL_LAST_US.store(
             t0.elapsed().as_micros() as u64,
             std::sync::atomic::Ordering::Relaxed,

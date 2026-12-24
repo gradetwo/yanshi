@@ -902,6 +902,26 @@ pub(crate) fn extract_gpu_chain_op(
         return None;
     }
     match kind {
+        FilterKind::BoxBlur => {
+            let radius = clamp_blur_radius(
+                params.get("radius").and_then(Value::as_u64).unwrap_or(1) as u32,
+            );
+            let passes = clamp_blur_passes(
+                params.get("passes").and_then(Value::as_u64).unwrap_or(1) as u32,
+            );
+            if radius == 0 || radius > 64 {
+                return None;
+            }
+            Some(SpatialFilterOp::BoxBlur { radius, passes })
+        }
+        FilterKind::GaussianBlur => {
+            let sigma = (params.get("sigma").and_then(Value::as_f64).unwrap_or(1.0) as f32)
+                .min(MAX_BLUR_SIGMA);
+            if sigma <= 0.0 || sigma > 64.0 {
+                return None;
+            }
+            Some(SpatialFilterOp::GaussianBlur { sigma })
+        }
         FilterKind::MotionBlur => {
             let angle = params.get("angle").and_then(Value::as_f64).unwrap_or(0.0) as f32;
             let distance = (params
@@ -1219,6 +1239,14 @@ mod relief_gpu_tests {
         let lut_params = serde_json::json!({"size": lut_size, "table": lut_table});
 
         let mut ops = Vec::new();
+        let f_box = serde_json::json!({"radius": 3, "passes": 2});
+        ops.push(extract_gpu_chain_op(&gpu_buf, "box_blur", &f_box, 1.0, canvas).unwrap());
+        assert!(apply_filter(&mut cpu_buf, "box_blur", &f_box, 1.0, canvas));
+
+        let f_gauss = serde_json::json!({"sigma": 2.2});
+        ops.push(extract_gpu_chain_op(&gpu_buf, "gaussian_blur", &f_gauss, 1.0, canvas).unwrap());
+        assert!(apply_filter(&mut cpu_buf, "gaussian_blur", &f_gauss, 1.0, canvas));
+
         let f1 = serde_json::json!({"angle": 25.0, "distance": 6.0, "samples": 10});
         ops.push(extract_gpu_chain_op(&gpu_buf, "motion_blur", &f1, 1.0, canvas).unwrap());
         assert!(apply_filter(&mut cpu_buf, "motion_blur", &f1, 1.0, canvas));
@@ -1264,7 +1292,7 @@ mod relief_gpu_tests {
             .fold(0.0f32, f32::max);
         assert!(
             max_diff < 1e-4,
-            "9-stage GPU 滤镜+色彩调整链 vs CPU 顺序执行偏差过大: {max_diff}"
+            "11-stage GPU 滤镜+可分离模糊+色彩调整链 vs CPU 顺序执行偏差过大: {max_diff}"
         );
     }
 }

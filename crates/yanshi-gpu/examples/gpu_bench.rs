@@ -265,6 +265,26 @@ fn main() {
                 t.elapsed().as_secs_f64() * 1e3
             );
 
+            let mut px = base_pixels.clone();
+            let t = Instant::now();
+            sb_gpu
+                .apply_box_blur(&mut px, fw, fh, 6, 2)
+                .expect("apply_box_blur");
+            println!(
+                "[Filter] 13. box_blur ({fw}×{fh}, r=6, 2 passes): {:.2} ms",
+                t.elapsed().as_secs_f64() * 1e3
+            );
+
+            let mut px = base_pixels.clone();
+            let t = Instant::now();
+            sb_gpu
+                .apply_gaussian_blur(&mut px, fw, fh, 4.0)
+                .expect("apply_gaussian_blur");
+            println!(
+                "[Filter] 14. gaussian_blur ({fw}×{fh}, sigma=4.0): {:.2} ms",
+                t.elapsed().as_secs_f64() * 1e3
+            );
+
             let mut px = base_pixels;
             let t = Instant::now();
             sb_gpu
@@ -273,6 +293,8 @@ fn main() {
                     fw,
                     fh,
                     &[
+                        SpatialFilterOp::BoxBlur { radius: 4, passes: 2 },
+                        SpatialFilterOp::GaussianBlur { sigma: 3.0 },
                         SpatialFilterOp::MotionBlur {
                             distance: 12.0,
                             dx: 0.8,
@@ -310,7 +332,7 @@ fn main() {
                 )
                 .expect("apply_filter_chain");
             println!(
-                "[Chain]  13. 9-stage fused VRAM chain (motion->edge->lut3d->exp->bc->sat->relief->inv->vignette, {fw}×{fh}): {:.2} ms",
+                "[Chain]  15. 11-stage fused VRAM chain (box->gauss->motion->edge->lut3d->exp->bc->sat->relief->inv->vignette, {fw}×{fh}): {:.2} ms",
                 t.elapsed().as_secs_f64() * 1e3
             );
         }

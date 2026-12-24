@@ -675,6 +675,22 @@ pub fn box_blur(buffer: &mut Buffer, radius: u32, passes: u32) {
     if radius == 0 || w == 0 || h == 0 {
         return;
     }
+    #[cfg(feature = "gpu")]
+    if radius <= 64 {
+        let total_px = w.saturating_mul(h);
+        if let Some(gpu) = crate::filter::spatial_blur_gpu_cache()
+            .get_or_init(|| yanshi_gpu::spatial_blur::SpatialBlurGpu::new().ok())
+        {
+            let (bw, bh) = (buffer.width(), buffer.height());
+            if total_px >= yanshi_gpu::spatial_blur::spatial_blur_min_pixels(gpu.device_class())
+                && gpu
+                    .apply_box_blur(buffer.pixels_mut(), bw, bh, radius, passes)
+                    .is_ok()
+            {
+                return;
+            }
+        }
+    }
     let Some((mut cur_y0, mut cur_y1)) = nonzero_row_span(buffer.pixels(), w * 4, h) else {
         return;
     };
