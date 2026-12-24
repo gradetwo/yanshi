@@ -284,6 +284,12 @@ fn main() {
                             size: 17,
                             table: vec![0.5f32; 17 * 17 * 17 * 3],
                         },
+                        SpatialFilterOp::Exposure { ev: 0.25 },
+                        SpatialFilterOp::BrightnessContrast {
+                            brightness: 0.1,
+                            contrast: 1.15,
+                        },
+                        SpatialFilterOp::Saturation { amount: 1.25 },
                         SpatialFilterOp::Relief {
                             is_alpha_height: false,
                             half_gain: 1.5,
@@ -291,6 +297,7 @@ fn main() {
                             ly: 0.7,
                             strength: 1.0,
                         },
+                        SpatialFilterOp::Invert,
                         SpatialFilterOp::Vignette {
                             origin_minus_cx: -512.0,
                             origin_minus_cy: -512.0,
@@ -303,7 +310,7 @@ fn main() {
                 )
                 .expect("apply_filter_chain");
             println!(
-                "[Chain]  13. 5-stage fused VRAM chain (motion->edge->lut3d->relief->vignette, {fw}×{fh}): {:.2} ms",
+                "[Chain]  13. 9-stage fused VRAM chain (motion->edge->lut3d->exp->bc->sat->relief->inv->vignette, {fw}×{fh}): {:.2} ms",
                 t.elapsed().as_secs_f64() * 1e3
             );
         }

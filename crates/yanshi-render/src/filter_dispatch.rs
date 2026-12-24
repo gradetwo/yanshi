@@ -1008,12 +1008,32 @@ pub(crate) fn extract_gpu_chain_op(
                 strength,
             })
         }
+        FilterKind::BrightnessContrast => {
+            let brightness = params
+                .get("brightness")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32;
+            let contrast = params
+                .get("contrast")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0) as f32;
+            Some(SpatialFilterOp::BrightnessContrast {
+                brightness,
+                contrast,
+            })
+        }
+        FilterKind::Saturation => {
+            let amount = params.get("amount").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+            Some(SpatialFilterOp::Saturation { amount })
+        }
+        FilterKind::Invert => Some(SpatialFilterOp::Invert),
         _ => None,
     }
 }
 
 
-/// 若该调整对象（满不透明度）支持在共享 GPU 上做显存直连滤镜链融合（目前支持 `color_lut`），
+/// 若该调整对象（满不透明度）支持在共享 GPU 上做显存直连滤镜链融合
+/// （支持 `color_lut`、`exposure`、`brightness_contrast`、`saturation`、`invert`），
 /// 则提取其 `SpatialFilterOp`。
 #[cfg(feature = "gpu")]
 pub(crate) fn extract_gpu_adjustment_chain_op(
@@ -1022,38 +1042,64 @@ pub(crate) fn extract_gpu_adjustment_chain_op(
     params: &Value,
     opacity: f32,
 ) -> Option<yanshi_gpu::spatial_blur::SpatialFilterOp> {
+    use yanshi_gpu::spatial_blur::SpatialFilterOp;
     if (opacity - 1.0).abs() >= f32::EPSILON {
         return None;
     }
     if buffer.width() == 0 || buffer.height() == 0 {
         return None;
     }
-    if !matches!(AdjustmentKind::from_name(kind_name)?, AdjustmentKind::ColorLut) {
-        return None;
+    match AdjustmentKind::from_name(kind_name)? {
+        AdjustmentKind::ColorLut => {
+            let size = params.get("size").and_then(Value::as_u64).unwrap_or(0) as u32;
+            if !(2..=65).contains(&size) {
+                return None;
+            }
+            let table: Vec<f32> = params
+                .get("table")
+                .and_then(Value::as_array)
+                .map(|array| {
+                    array
+                        .iter()
+                        .filter_map(Value::as_f64)
+                        .map(|number| number as f32)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let expected = (size as usize)
+                .checked_mul(size as usize)
+                .and_then(|n| n.checked_mul(size as usize))
+                .and_then(|n| n.checked_mul(3))?;
+            if table.len() != expected {
+                return None;
+            }
+            Some(SpatialFilterOp::ColorLut { size, table })
+        }
+        AdjustmentKind::Exposure => {
+            let ev = params.get("ev").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            Some(SpatialFilterOp::Exposure { ev })
+        }
+        AdjustmentKind::BrightnessContrast => {
+            let brightness = params
+                .get("brightness")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32;
+            let contrast = params
+                .get("contrast")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0) as f32;
+            Some(SpatialFilterOp::BrightnessContrast {
+                brightness,
+                contrast,
+            })
+        }
+        AdjustmentKind::Saturation => {
+            let amount = params.get("amount").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+            Some(SpatialFilterOp::Saturation { amount })
+        }
+        AdjustmentKind::Invert => Some(SpatialFilterOp::Invert),
+        _ => None,
     }
-    let size = params.get("size").and_then(Value::as_u64).unwrap_or(0) as u32;
-    if !(2..=65).contains(&size) {
-        return None;
-    }
-    let table: Vec<f32> = params
-        .get("table")
-        .and_then(Value::as_array)
-        .map(|array| {
-            array
-                .iter()
-                .filter_map(Value::as_f64)
-                .map(|number| number as f32)
-                .collect()
-        })
-        .unwrap_or_default();
-    let expected = (size as usize)
-        .checked_mul(size as usize)
-        .and_then(|n| n.checked_mul(size as usize))
-        .and_then(|n| n.checked_mul(3))?;
-    if table.len() != expected {
-        return None;
-    }
-    Some(yanshi_gpu::spatial_blur::SpatialFilterOp::ColorLut { size, table })
 }
 
 /// 尝试在共享 `SpatialBlurGpu` 上以单次上传 + 单次提交 + 单次回读执行连续滤镜链；
@@ -1188,6 +1234,22 @@ mod relief_gpu_tests {
         ops.push(extract_gpu_chain_op(&gpu_buf, "relief", &f3, 1.0, canvas).unwrap());
         assert!(apply_filter(&mut cpu_buf, "relief", &f3, 1.0, canvas));
 
+        let a_exp = serde_json::json!({"ev": 0.35});
+        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "exposure", &a_exp, 1.0).unwrap());
+        assert!(apply_adjustment(&mut cpu_buf, "exposure", &a_exp, 1.0, canvas));
+
+        let a_bc = serde_json::json!({"brightness": 0.12, "contrast": 1.15});
+        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "brightness_contrast", &a_bc, 1.0).unwrap());
+        assert!(apply_adjustment(&mut cpu_buf, "brightness_contrast", &a_bc, 1.0, canvas));
+
+        let f_sat = serde_json::json!({"amount": 1.35});
+        ops.push(extract_gpu_chain_op(&gpu_buf, "saturation", &f_sat, 1.0, canvas).unwrap());
+        assert!(apply_filter(&mut cpu_buf, "saturation", &f_sat, 1.0, canvas));
+
+        let f_inv = serde_json::json!({});
+        ops.push(extract_gpu_chain_op(&gpu_buf, "invert", &f_inv, 1.0, canvas).unwrap());
+        assert!(apply_filter(&mut cpu_buf, "invert", &f_inv, 1.0, canvas));
+
         let f4 = serde_json::json!({"strength": 0.65, "radius": 0.3, "softness": 0.5});
         ops.push(extract_gpu_chain_op(&gpu_buf, "vignette", &f4, 1.0, canvas).unwrap());
         assert!(apply_filter(&mut cpu_buf, "vignette", &f4, 1.0, canvas));
@@ -1202,7 +1264,7 @@ mod relief_gpu_tests {
             .fold(0.0f32, f32::max);
         assert!(
             max_diff < 1e-4,
-            "4-stage GPU 滤镜链 vs CPU 顺序执行偏差过大: {max_diff}"
+            "9-stage GPU 滤镜+色彩调整链 vs CPU 顺序执行偏差过大: {max_diff}"
         );
     }
 }
