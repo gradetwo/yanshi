@@ -1833,6 +1833,7 @@ fn execute_v4_physics_stroke_inner(
         ink_floor_luma,
         longitudinal_ink_gradient,
         water_backrun_strength,
+        bristle_profile_override: None,
     };
 
     let fast_batch = args

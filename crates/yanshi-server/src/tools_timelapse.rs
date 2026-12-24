@@ -2132,6 +2132,7 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0)
                     .clamp(0.0, 1.0) as f32,
+                bristle_profile_override: None,
             };
             world.apply_stroke(&req);
         }

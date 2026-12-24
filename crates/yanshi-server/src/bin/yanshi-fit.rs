@@ -792,6 +792,7 @@ fn synthesize_ground_truth_plate(cli: &CliArgs) -> (u32, u32, Vec<u8>, FittedMat
         tip_ink: cli.synth_tip_ink,
         belly_ink: (cli.synth_tip_ink * 0.80).clamp(0.2, 0.96),
         size_scale: cli.synth_size_scale,
+        ..FittedMaterialParams::default()
     };
     (w, h, rgba, gt)
 }
@@ -1462,6 +1463,8 @@ fn run_refine(cli: &CliArgs) -> Result<(), String> {
         } else {
             0.80
         },
+        carrier_obs: None,
+        bristle_physics: None,
     };
     let orig_image_path = if state.image_path.is_empty() {
         format!("<refine:{}>", state_path_buf.display())
