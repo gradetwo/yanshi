@@ -883,10 +883,25 @@ impl SpectralInkWorld {
         let w = x1.saturating_sub(x0) as usize;
         let h = y1.saturating_sub(y0) as usize;
         let paper_lin = paper_observed_linear_srgb(&self.paper_spec);
-        let mut pixels = vec![paper_lin; w * h];
         if w == 0 || h == 0 {
+            return SpectralRectSnapshot { x0, y0, w, h, paper_lin, pixels: Vec::new() };
+        }
+        if let Some((pixels, backend)) = gpu_backend::try_snapshot_km8_gpu(
+            self.backend_preference,
+            &self.paper_spec,
+            &self.fixtures,
+            &self.fluids,
+            x0,
+            y0,
+            x1,
+            y1,
+            paper_lin,
+        ) {
+            self.last_backend.set(backend);
             return SpectralRectSnapshot { x0, y0, w, h, paper_lin, pixels };
         }
+        self.last_backend.set(ActiveComputeBackend::Cpu);
+        let mut pixels = vec![paper_lin; w * h];
         let tx0 = (x0 as i32).div_euclid(TILE_SIZE as i32);
         let tx1 = ((x1 - 1) as i32).div_euclid(TILE_SIZE as i32);
         let ty0 = (y0 as i32).div_euclid(TILE_SIZE as i32);

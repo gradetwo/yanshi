@@ -77,6 +77,7 @@ pub(super) fn health(state: &ServerState, request: &Request) -> Response {
         "gpu_stage_gpu_us": stage_timing_json()["gpu_us"].clone(),
         "gpu_stage_copy_us": stage_timing_json()["copy_us"].clone(),
         "gpu_stage_calls": stage_timing_json()["calls"].clone(),
+        "spectral_gpu": spectral_gpu_timing_json(),
     "verified_blobs": stage_timing_len(),
         "selfcheck_max_channel_delta": gpu_selfcheck_delta(),
         "max_channel_delta_note": gpu_selfcheck_note(),
@@ -198,6 +199,31 @@ pub(super) fn render_delta_json() -> serde_json::Value {
         Some(v) => serde_json::json!(v),
         None => serde_json::Value::Null,
     }
+}
+
+
+#[cfg(feature = "gpu")]
+pub(super) fn spectral_gpu_timing_json() -> serde_json::Value {
+    let (upload_us, submit_us, readback_us, calls) =
+        yanshi_gpu::spectral::last_spectral_stage_timing_us();
+    serde_json::json!({
+        "compiled_with_gpu": true,
+        "upload_us": upload_us,
+        "submit_us": submit_us,
+        "readback_us": readback_us,
+        "calls": calls,
+    })
+}
+
+#[cfg(not(feature = "gpu"))]
+pub(super) fn spectral_gpu_timing_json() -> serde_json::Value {
+    serde_json::json!({
+        "compiled_with_gpu": false,
+        "upload_us": 0,
+        "submit_us": 0,
+        "readback_us": 0,
+        "calls": 0,
+    })
 }
 
 pub(super) fn stage_timing_json() -> serde_json::Value {

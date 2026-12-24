@@ -12,6 +12,24 @@ const SHADER_SUBSTRATE_BAKE: &str = include_str!("shaders/spectral_substrate_bak
 const SHADER_PME_FLUID: &str = include_str!("shaders/spectral_pme_fluid.wgsl");
 const SHADER_KM8_RENDER: &str = include_str!("shaders/spectral_km8_render.wgsl");
 const SHADER_FIXTURE_BAKE: &str = include_str!("shaders/spectral_fixture_bake.wgsl");
+const SHADER_KM8_SNAPSHOT: &str = include_str!("shaders/spectral_km8_snapshot.wgsl");
+
+static SPEC_UPLOAD_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SPEC_SUBMIT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SPEC_READBACK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SPEC_CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// 读取最近一次光谱 GPU 调度的分段计时（微秒：`upload_us, submit_us, readback_us, calls`）。
+#[must_use]
+pub fn last_spectral_stage_timing_us() -> (u64, u64, u64, u32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (
+        SPEC_UPLOAD_NS.load(Relaxed) / 1000,
+        SPEC_SUBMIT_NS.load(Relaxed) / 1000,
+        SPEC_READBACK_NS.load(Relaxed) / 1000,
+        SPEC_CALLS.load(Relaxed),
+    )
+}
 
 /// 无邻居 / 无基底瓦片的哨兵索引（与 WGSL `NONE_TILE` 一致）。
 pub const NONE_TILE: u32 = 0xFFFF_FFFF;
@@ -443,7 +461,10 @@ pub struct SpectralGpuEngine {
     substrate_pipeline: wgpu::ComputePipeline,
     pme_pipeline: wgpu::ComputePipeline,
     km8_pipeline: wgpu::ComputePipeline,
+    snapshot_pipeline: wgpu::ComputePipeline,
     fixture_pipeline: wgpu::ComputePipeline,
+    buffer_pool: std::sync::Mutex<Vec<(u64, u32, wgpu::Buffer)>>,
+    readback_pool: std::sync::Mutex<Option<(u64, wgpu::Buffer)>>,
     adapter_note: String,
     device_class: DeviceClass,
 }
@@ -525,6 +546,7 @@ impl SpectralGpuEngine {
         let substrate_pipeline = make_pipeline("spectral-substrate-bake", SHADER_SUBSTRATE_BAKE);
         let pme_pipeline = make_pipeline("spectral-pme-fluid", SHADER_PME_FLUID);
         let km8_pipeline = make_pipeline("spectral-km8-render", SHADER_KM8_RENDER);
+        let snapshot_pipeline = make_pipeline("spectral-km8-snapshot", SHADER_KM8_SNAPSHOT);
         let fixture_pipeline = make_pipeline("spectral-fixture-bake", SHADER_FIXTURE_BAKE);
 
         Ok(Self {
@@ -533,7 +555,10 @@ impl SpectralGpuEngine {
             substrate_pipeline,
             pme_pipeline,
             km8_pipeline,
+            snapshot_pipeline,
             fixture_pipeline,
+            buffer_pool: std::sync::Mutex::new(Vec::new()),
+            readback_pool: std::sync::Mutex::new(None),
             adapter_note,
             device_class,
         })
@@ -557,20 +582,48 @@ impl SpectralGpuEngine {
         !matches!(self.device_class, DeviceClass::Cpu)
     }
 
+    const MAX_POOLED_BUFFERS: usize = 24;
+    const MAX_POOL_BYTES: u64 = 256 * 1024 * 1024;
+
+    fn acquire_buffer(&self, label: &str, size_bytes: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        let want = (size_bytes.max(16) + 15) & !15;
+        let usage_bits = usage.bits();
+        if let Ok(mut pool) = self.buffer_pool.lock() {
+            if let Some(pos) = pool
+                .iter()
+                .position(|(cap, u, _)| *u == usage_bits && *cap >= want && *cap <= want.saturating_mul(2))
+            {
+                return pool.swap_remove(pos).2;
+            }
+        }
+        self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: want,
+            usage,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn release_buffer(&self, buf: wgpu::Buffer, usage: wgpu::BufferUsages) {
+        let size = buf.size();
+        if let Ok(mut pool) = self.buffer_pool.lock() {
+            let total: u64 = pool.iter().map(|(c, _, _)| *c).sum();
+            if pool.len() < Self::MAX_POOLED_BUFFERS && total.saturating_add(size) <= Self::MAX_POOL_BYTES {
+                pool.push((size, usage.bits(), buf));
+            }
+        }
+    }
+
     fn create_buffer_with_bytes(
         &self,
         label: &str,
         bytes: &[u8],
         usage: wgpu::BufferUsages,
     ) -> wgpu::Buffer {
-        // WebGPU 要求非空缓冲（最小 16B）
+        let t0 = std::time::Instant::now();
         let padded_len = (bytes.len().max(16) + 15) & !15;
-        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size: padded_len as u64,
-            usage: usage | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let full_usage = usage | wgpu::BufferUsages::COPY_DST;
+        let buf = self.acquire_buffer(label, padded_len as u64, full_usage);
         if !bytes.is_empty() {
             if bytes.len() == padded_len {
                 self.queue.write_buffer(&buf, 0, bytes);
@@ -580,6 +633,7 @@ impl SpectralGpuEngine {
                 self.queue.write_buffer(&buf, 0, &padded);
             }
         }
+        SPEC_UPLOAD_NS.store(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         buf
     }
 
@@ -587,28 +641,42 @@ impl SpectralGpuEngine {
         if byte_len == 0 {
             return Ok(Vec::new());
         }
+        let t0 = std::time::Instant::now();
         let copy_len = ((byte_len + 3) & !3) as u64;
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("spectral-readback"),
-            size: copy_len,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let staging = {
+            let mut slot = self.readback_pool.lock().ok();
+            let reused = slot
+                .as_mut()
+                .and_then(|opt| opt.take())
+                .filter(|(cap, _)| *cap >= copy_len);
+            match reused {
+                Some((_, b)) => b,
+                None => self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("spectral-readback"),
+                    size: copy_len.next_power_of_two().max(4096),
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                }),
+            }
+        };
+
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("spectral-readback-copy"),
             });
         enc.copy_buffer_to_buffer(src, 0, &staging, 0, copy_len);
+        let t_sub = std::time::Instant::now();
         self.queue.submit(Some(enc.finish()));
+        SPEC_SUBMIT_NS.store(t_sub.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
 
-        let slice = staging.slice(..);
+        let slice = staging.slice(..copy_len);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |res| {
             let _ = tx.send(res);
         });
         let _ = self.device.poll(wgpu::PollType::Wait);
-        match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+        let result = match rx.recv_timeout(std::time::Duration::from_secs(30)) {
             Ok(Ok(())) => {
                 let data = slice.get_mapped_range();
                 let mut out = Vec::with_capacity(byte_len);
@@ -619,7 +687,15 @@ impl SpectralGpuEngine {
             }
             Ok(Err(e)) => Err(format!("gpu_map_error:{e:?}")),
             Err(e) => Err(format!("gpu_readback_timeout:{e:?}")),
+        };
+        if result.is_ok() {
+            if let Ok(mut slot) = self.readback_pool.lock() {
+                *slot = Some((staging.size(), staging));
+            }
         }
+        SPEC_READBACK_NS.store(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        SPEC_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        result
     }
 
     /// 1. 批量烘焙 64×64 基底纤维张量瓦片，返回每瓦片 4096 个打包 `u32`。
@@ -973,7 +1049,124 @@ impl SpectralGpuEngine {
         }
         self.queue.submit(Some(enc.finish()));
 
-        self.readback_buffer(&out_buf, out_bytes_len)
+        let res = self.readback_buffer(&out_buf, out_bytes_len);
+        self.release_buffer(u_buf, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        self.release_buffer(opt_buf, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        self.release_buffer(px_buf, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        self.release_buffer(out_buf, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        res
+    }
+
+
+    /// 5. 8 波段 Kubelka-Munk + Saunderson 线性 sRGB 快照（`snapshot_rect_linear_srgb`）。
+    pub fn snapshot_km8_linear_rgb(
+        &self,
+        params: KmRenderParamsGpu,
+        slot_optics: &[KmSlotOpticsGpu],
+        pixels_in: &[PixelOpticalInputGpu],
+    ) -> Result<Vec<[f32; 3]>, String> {
+        let total_px = (params.width as usize) * (params.height as usize);
+        if total_px == 0 {
+            return Ok(Vec::new());
+        }
+        if pixels_in.len() != total_px {
+            return Err("km8_snapshot_pixels_length_mismatch".to_owned());
+        }
+
+        let u_usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+        let s_usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        let out_usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
+
+        let u_buf = self.create_buffer_with_bytes(
+            "km8-snap-params",
+            &params.to_le_bytes(),
+            wgpu::BufferUsages::UNIFORM,
+        );
+
+        let mut opt_bytes = Vec::with_capacity(slot_optics.len().max(1) * 64);
+        if slot_optics.is_empty() {
+            opt_bytes.resize(64, 0);
+        } else {
+            for o in slot_optics {
+                o.push_le_bytes(&mut opt_bytes);
+            }
+        }
+        let opt_buf = self.create_buffer_with_bytes(
+            "km8-snap-optics",
+            &opt_bytes,
+            wgpu::BufferUsages::STORAGE,
+        );
+
+        let mut px_bytes = Vec::with_capacity(total_px * 80);
+        for p in pixels_in {
+            p.push_le_bytes(&mut px_bytes);
+        }
+        let px_buf = self.create_buffer_with_bytes(
+            "km8-snap-pixels",
+            &px_bytes,
+            wgpu::BufferUsages::STORAGE,
+        );
+
+        let out_bytes_len = total_px * 16;
+        let out_buf = self.acquire_buffer("km8-snap-out", out_bytes_len as u64, out_usage);
+
+        let bg_layout = self.snapshot_pipeline.get_bind_group_layout(0);
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("km8-snap-bg"),
+            layout: &bg_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: u_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: opt_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: px_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: out_buf.as_entire_binding(),
+                },
+            ],
+        });
+
+        let wg_x = params.width.div_ceil(8);
+        let wg_y = params.height.div_ceil(8);
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("km8-snap-enc"),
+            });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("km8-snap-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.snapshot_pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups(wg_x, wg_y, 1);
+        }
+        self.queue.submit(Some(enc.finish()));
+
+        let raw = self.readback_buffer(&out_buf, out_bytes_len);
+        self.release_buffer(u_buf, u_usage);
+        self.release_buffer(opt_buf, s_usage);
+        self.release_buffer(px_buf, s_usage);
+        self.release_buffer(out_buf, out_usage);
+
+        let raw = raw?;
+        let mut out = Vec::with_capacity(total_px);
+        for c in raw.chunks_exact(16) {
+            let f = |i: usize| {
+                f32::from_le_bytes([c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3]])
+            };
+            out.push([f(0), f(1), f(2)]);
+        }
+        Ok(out)
     }
 
     /// 4. 批量固着层 8 波段 Kubelka-Munk 烘焙（`dry_all_to_fixture`）。

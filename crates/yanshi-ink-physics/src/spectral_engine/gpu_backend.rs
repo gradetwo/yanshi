@@ -553,6 +553,138 @@ mod gpu_impl {
         Some((rgba, backend))
     }
 
+
+    /// 5. GPU 8 波段 Kubelka-Munk + Saunderson 线性 sRGB 快照（`snapshot_rect_linear_srgb`）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_snapshot_km8_gpu(
+        pref: ComputeBackendPreference,
+        paper_spec: &PaperPhysicalSpec,
+        fixtures: &BTreeMap<TileCoord, Box<SpectralFixtureTile>>,
+        fluids: &BTreeMap<TileCoord, Box<SpectralFluidTile>>,
+        x0: u32,
+        y0: u32,
+        x1: u32,
+        y1: u32,
+        paper_lin: [f32; 3],
+    ) -> Option<(Vec<[f32; 3]>, ActiveComputeBackend)> {
+        let w = x1.saturating_sub(x0) as usize;
+        let h = y1.saturating_sub(y0) as usize;
+        let total_px = w * h;
+        if total_px == 0 || (fixtures.is_empty() && fluids.is_empty()) {
+            return None;
+        }
+        if matches!(pref, ComputeBackendPreference::Auto) && total_px < 65_536 {
+            return None;
+        }
+        let (eng, backend) = engine_for_pref(pref).ok()?;
+
+        let mut slot_optics = vec![KmSlotOpticsGpu::default(); 4];
+        let mut tile_slot_base: BTreeMap<TileCoord, u32> = BTreeMap::new();
+        let tx0 = (x0 as i32).div_euclid(TILE_SIZE as i32);
+        let tx1 = ((x1 - 1) as i32).div_euclid(TILE_SIZE as i32);
+        let ty0 = (y0 as i32).div_euclid(TILE_SIZE as i32);
+        let ty1 = ((y1 - 1) as i32).div_euclid(TILE_SIZE as i32);
+
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                let coord = TileCoord { tx, ty };
+                if let Some(ft) = fluids.get(&coord) {
+                    let base = slot_optics.len() as u32;
+                    for s in 0..MAX_TILE_SLOTS {
+                        let sp = ft.slots[s];
+                        if sp.is_active() {
+                            slot_optics.push(KmSlotOpticsGpu {
+                                k_lo: [sp.k_spec[0], sp.k_spec[1], sp.k_spec[2], sp.k_spec[3]],
+                                k_hi: [sp.k_spec[4], sp.k_spec[5], sp.k_spec[6], sp.k_spec[7]],
+                                s_lo: [sp.s_spec[0], sp.s_spec[1], sp.s_spec[2], sp.s_spec[3]],
+                                s_hi: [sp.s_spec[4], sp.s_spec[5], sp.s_spec[6], sp.s_spec[7]],
+                            });
+                        } else {
+                            slot_optics.push(KmSlotOpticsGpu::default());
+                        }
+                    }
+                    tile_slot_base.insert(coord, base);
+                }
+            }
+        }
+
+        let base_lo = [
+            paper_spec.base_spectrum[0],
+            paper_spec.base_spectrum[1],
+            paper_spec.base_spectrum[2],
+            paper_spec.base_spectrum[3],
+        ];
+        let base_hi = [
+            paper_spec.base_spectrum[4],
+            paper_spec.base_spectrum[5],
+            paper_spec.base_spectrum[6],
+            paper_spec.base_spectrum[7],
+        ];
+        let mut pixels_in = vec![
+            PixelOpticalInputGpu {
+                r_bg_lo: base_lo,
+                r_bg_hi: base_hi,
+                masses: [0.0; 4],
+                wet_aux: [0.0, 0.0, 0.0, 0.0],
+                old_lin: [paper_lin[0], paper_lin[1], paper_lin[2], 0.0],
+            };
+            total_px
+        ];
+
+        for ty in ty0..=ty1 {
+            let tile_y0 = (ty * TILE_SIZE as i32).max(y0 as i32) as u32;
+            let tile_y1 = ((ty + 1) * TILE_SIZE as i32).min(y1 as i32) as u32;
+            for tx in tx0..=tx1 {
+                let coord = TileCoord { tx, ty };
+                let fix = fixtures.get(&coord).map(Box::as_ref);
+                let ft = fluids.get(&coord).map(Box::as_ref);
+                if fix.is_none() && ft.is_none() {
+                    continue;
+                }
+                let slot_base = tile_slot_base.get(&coord).copied().unwrap_or(0) as f32;
+                let tile_x0 = (tx * TILE_SIZE as i32).max(x0 as i32) as u32;
+                let tile_x1 = ((tx + 1) * TILE_SIZE as i32).min(x1 as i32) as u32;
+                for py in tile_y0..tile_y1 {
+                    let ly = (py as i32 - ty * TILE_SIZE as i32) as usize;
+                    let ry = (py - y0) as usize;
+                    for px in tile_x0..tile_x1 {
+                        let lx = (px as i32 - tx * TILE_SIZE as i32) as usize;
+                        let ti = ly * TILE_SIZE + lx;
+                        let dst = &mut pixels_in[ry * w + (px - x0) as usize];
+                        if let Some(f) = fix {
+                            let spec = f.read_pixel_spectrum(ti);
+                            dst.r_bg_lo = [spec[0], spec[1], spec[2], spec[3]];
+                            dst.r_bg_hi = [spec[4], spec[5], spec[6], spec[7]];
+                            dst.wet_aux[2] = f.glue_seal(ti);
+                        }
+                        if let Some(fluid) = ft {
+                            dst.wet_aux[0] = fluid.h_surf[ti];
+                            dst.wet_aux[1] = fluid.theta_cap[ti];
+                            dst.wet_aux[3] = slot_base;
+                            for s in 0..MAX_TILE_SLOTS {
+                                if fluid.slots[s].is_active() {
+                                    dst.masses[s] = fluid.c_mobile[s][ti] + fluid.c_pinned[s][ti];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let params = KmRenderParamsGpu {
+            width: w as u32,
+            height: h as u32,
+            mode: 2,
+            opaque_mineral_mode: 0,
+            paper_lin_r: paper_lin[0],
+            paper_lin_g: paper_lin[1],
+            paper_lin_b: paper_lin[2],
+        };
+        let pixels = eng.snapshot_km8_linear_rgb(params, &slot_optics, &pixels_in).ok()?;
+        Some((pixels, backend))
+    }
+
     /// 4. GPU 批量干透固着层烘焙（`dry_all_to_fixture`）。
     pub fn try_bake_fixtures_gpu(
         pref: ComputeBackendPreference,
@@ -691,6 +823,22 @@ mod gpu_impl {
         None
     }
 
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_snapshot_km8_gpu(
+        _pref: ComputeBackendPreference,
+        _paper_spec: &PaperPhysicalSpec,
+        _fixtures: &BTreeMap<TileCoord, Box<SpectralFixtureTile>>,
+        _fluids: &BTreeMap<TileCoord, Box<SpectralFluidTile>>,
+        _x0: u32,
+        _y0: u32,
+        _x1: u32,
+        _y1: u32,
+        _paper_lin: [f32; 3],
+    ) -> Option<(Vec<[f32; 3]>, ActiveComputeBackend)> {
+        None
+    }
+
     pub fn try_bake_fixtures_gpu(
         _pref: ComputeBackendPreference,
         _coords: &[TileCoord],
@@ -704,5 +852,5 @@ mod gpu_impl {
 
 pub use gpu_impl::{
     query_status, try_bake_fixtures_gpu, try_bake_substrates_gpu, try_render_km8_gpu,
-    try_step_pme_fluid_gpu,
+    try_snapshot_km8_gpu, try_step_pme_fluid_gpu,
 };

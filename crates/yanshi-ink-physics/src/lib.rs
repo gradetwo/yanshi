@@ -624,6 +624,8 @@ pub struct InkPhysicsWorld {
     pub spectral_layers: BTreeMap<String, spectral_engine::SpectralInkWorld>,
     /// 2D 9×6 多色蓄墨池（按 `brush_slot` 隔离）。
     pub spectral_reservoirs: BTreeMap<String, spectral_engine::GridReservoirState>,
+    /// 光谱引擎 GPU / CPU 计算后端偏好（默认 Auto：有硬件 GPU 自动加速，无 GPU 自动回退 CPU）。
+    pub spectral_backend_preference: spectral_engine::ComputeBackendPreference,
 }
 
 /// 无瓦片、无画布分配的单笔直出光栅化（供 `callig_fit` 局部物理精修零开销调用，配置与 `apply_stroke` 完全同源）。
@@ -738,6 +740,7 @@ impl InkPhysicsWorld {
             reservoirs: BTreeMap::new(),
             spectral_layers: BTreeMap::new(),
             spectral_reservoirs: BTreeMap::new(),
+            spectral_backend_preference: spectral_engine::ComputeBackendPreference::Auto,
         }
     }
 
@@ -764,6 +767,28 @@ impl InkPhysicsWorld {
         }
     }
 
+    /// 设置光谱引擎计算后端偏好（同步更新所有已创建与后续创建的光谱图层）。
+    pub fn set_spectral_backend_preference(
+        &mut self,
+        pref: spectral_engine::ComputeBackendPreference,
+    ) {
+        self.spectral_backend_preference = pref;
+        for w in self.spectral_layers.values_mut() {
+            w.set_backend_preference(pref);
+        }
+    }
+
+    /// 查询光谱引擎当前计算后端状态（支持无图层时直接探测硬件 GPU 可用性）。
+    pub fn spectral_compute_status(&self) -> spectral_engine::SpectralComputeStatus {
+        let last = self
+            .spectral_layers
+            .values()
+            .next()
+            .map(|w| w.compute_status().last_backend)
+            .unwrap_or(spectral_engine::ActiveComputeBackend::Cpu);
+        spectral_engine::gpu_backend::query_status(self.spectral_backend_preference, last)
+    }
+
     pub fn ensure_spectral_layer(
         &mut self,
         layer_id: &str,
@@ -774,11 +799,13 @@ impl InkPhysicsWorld {
         let h = self.canvas_h;
         let w_mm = self.canvas_width_mm;
         let mode = self.sim_mode;
+        let pref = self.spectral_backend_preference;
         self.spectral_layers
             .entry(layer_id.to_string())
             .or_insert_with(|| {
                 let mut sw = spectral_engine::SpectralInkWorld::new(seed, w, h, w_mm, paper_kind);
                 sw.sim_mode = mode;
+                sw.set_backend_preference(pref);
                 sw
             })
     }

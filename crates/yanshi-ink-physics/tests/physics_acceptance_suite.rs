@@ -1597,6 +1597,61 @@ fn acceptance_16_gpu_compute_pipeline_parity_and_cpu_fallback() {
         "GPU 与 CPU 透明增量导出最大通道差应 <= 2，实际 {max_delta_diff}"
     );
 
+    // 2c-extra. 第 5 条 GPU 管线：snapshot_rect_linear_srgb（笔触前线性 sRGB 快照）与 CPU 一致
+    let snap_cpu = w_same_cpu.snapshot_rect_linear_srgb(0, 0, 256, 256);
+    let snap_gpu = w_gpu.snapshot_rect_linear_srgb(0, 0, 256, 256);
+    assert_ne!(w_gpu.compute_status().last_backend, ActiveComputeBackend::Cpu);
+    let max_snap_diff = snap_cpu
+        .pixels
+        .iter()
+        .zip(snap_gpu.pixels.iter())
+        .map(|(a, b)| {
+            (a[0] - b[0])
+                .abs()
+                .max((a[1] - b[1]).abs())
+                .max((a[2] - b[2]).abs())
+        })
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_snap_diff <= 2e-3,
+        "GPU 与 CPU KM8 线性快照最大差应 <= 2e-3，实际 {max_snap_diff}"
+    );
+
+    // 2e. 端到端 InkPhysicsWorld::apply_stroke_spectral GPU 与 CPU 回退联调
+    {
+        use yanshi_ink_physics::bristle3d::StrokeSamplePoint;
+        use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
+        let pts = vec![
+            StrokeSamplePoint { x: 48.0, y: 128.0, pressure: 0.72, ..Default::default() },
+            StrokeSamplePoint { x: 208.0, y: 128.0, pressure: 0.78, ..Default::default() },
+        ];
+        let req = InkStrokeRequest {
+            layer_id: "gpu_e2e",
+            brush_name: "maobi-jianhao",
+            size_px: 26.0,
+            points: &pts,
+            pigment_type: "pine_soot",
+            paper_kind: XuanPaperKind::XuanRaw,
+            fallback_water: 0.72,
+            fallback_tip_ink: 0.88,
+            fallback_belly_ink: 0.62,
+            evolve_steps: 4,
+            ..Default::default()
+        };
+        let mut ipw_gpu = InkPhysicsWorld::new(20261224, 256, 256);
+        ipw_gpu.set_canvas_width_mm(120.0);
+        ipw_gpu.set_spectral_backend_preference(ComputeBackendPreference::ForceGpu {
+            allow_software: true,
+        });
+        let (out_g, rgba_g) = ipw_gpu.apply_stroke_spectral(&req);
+        assert!(!out_g.dirty_rect.is_empty());
+        assert!(rgba_g.chunks_exact(4).any(|px| px[3] > 60));
+        assert_ne!(
+            ipw_gpu.spectral_compute_status().last_backend,
+            ActiveComputeBackend::Cpu
+        );
+    }
+
     // 2d. 干透固着层批量烘焙（dry_all_to_fixture）逐像素光谱比对
     w_same_cpu.dry_all_to_fixture(3.2);
     w_gpu.dry_all_to_fixture(3.2);
