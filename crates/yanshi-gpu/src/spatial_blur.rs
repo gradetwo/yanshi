@@ -165,6 +165,39 @@ pub enum SpatialFilterOp {
     },
     /// 反相（线性空间 `alpha - rgb`，显存就地执行）。
     Invert,
+    /// 色阶调整（显示空间黑白点 + gamma，按通道 `0=R, 1=G, 2=B, 3=RGB` 显存就地执行）。
+    Levels {
+        /// 输入黑点（`0.0..=0.999`）。
+        black: f32,
+        /// 输入白点（`black+1e-3..=1.0`）。
+        white: f32,
+        /// 中间调 gamma（`> 0.0`）。
+        gamma: f32,
+        /// 通道索引：`0=R`, `1=G`, `2=B`, `3=RGB`。
+        channel: u32,
+    },
+    /// 自然饱和度（低饱和像素优先提升，显存就地执行）。
+    Vibrance {
+        /// 强度（`0.0..=2.0`）。
+        amount: f32,
+    },
+    /// 白平衡（色温与色调线性通道增益，显存就地执行）。
+    WhiteBalance {
+        /// 色温（`-1.0..=1.0`，正偏暖）。
+        temperature: f32,
+        /// 色调（`-1.0..=1.0`，正偏品红）。
+        tint: f32,
+    },
+    /// 色调分离（直通通道量化到 `levels` 个台阶，显存就地执行）。
+    Posterize {
+        /// 台阶数（`2..=64`）。
+        levels: u32,
+    },
+    /// 阈值二值化（Rec.709 亮度阈值输出黑白并保留原 alpha，显存就地执行）。
+    Threshold {
+        /// 阈值（`0.0..=1.0`）。
+        level: f32,
+    },
     /// 可分离方框模糊（`passes` 趟 H+V ping-pong，边缘按 clamp 复制）。
     BoxBlur {
         /// 模糊半径（像素，建议 `1..=64`）。
@@ -826,6 +859,74 @@ impl SpatialBlurGpu {
                     u[4..8].copy_from_slice(&3u32.to_le_bytes());
                     Some(u)
                 }
+                SpatialFilterOp::Levels {
+                    black,
+                    white,
+                    gamma,
+                    channel,
+                } => {
+                    let b = black.clamp(0.0, 0.999);
+                    let w_pt = white.clamp(b + 1e-3, 1.0);
+                    let inv_span = 1.0 / (w_pt - b);
+                    let inv_gamma = 1.0 / gamma.max(1e-3);
+                    let mut u = [0u8; 32];
+                    u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
+                    u[4..8].copy_from_slice(&4u32.to_le_bytes());
+                    u[8..12].copy_from_slice(&channel.min(3).to_le_bytes());
+                    u[16..20].copy_from_slice(&b.to_le_bytes());
+                    u[20..24].copy_from_slice(&inv_span.to_le_bytes());
+                    u[24..28].copy_from_slice(&inv_gamma.to_le_bytes());
+                    Some(u)
+                }
+                SpatialFilterOp::Vibrance { amount } => {
+                    let amt = amount.clamp(0.0, 2.0);
+                    if amt <= 0.0 {
+                        continue;
+                    }
+                    let mut u = [0u8; 32];
+                    u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
+                    u[4..8].copy_from_slice(&5u32.to_le_bytes());
+                    u[16..20].copy_from_slice(&amt.to_le_bytes());
+                    Some(u)
+                }
+                SpatialFilterOp::WhiteBalance { temperature, tint } => {
+                    let temp = temperature.clamp(-1.0, 1.0);
+                    let t = tint.clamp(-1.0, 1.0);
+                    if temp == 0.0 && t == 0.0 {
+                        continue;
+                    }
+                    let warm = 0.35 * temp;
+                    let magenta = 0.15 * t;
+                    let r_mul = 1.0 + warm + magenta;
+                    let g_mul = 1.0 - magenta;
+                    let b_mul = 1.0 - warm + magenta;
+                    let mut u = [0u8; 32];
+                    u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
+                    u[4..8].copy_from_slice(&6u32.to_le_bytes());
+                    u[16..20].copy_from_slice(&r_mul.to_le_bytes());
+                    u[20..24].copy_from_slice(&g_mul.to_le_bytes());
+                    u[24..28].copy_from_slice(&b_mul.to_le_bytes());
+                    Some(u)
+                }
+                SpatialFilterOp::Posterize { levels } => {
+                    let lv = levels.clamp(2, 64);
+                    let steps = (lv - 1) as f32;
+                    let inv_steps = 1.0 / steps;
+                    let mut u = [0u8; 32];
+                    u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
+                    u[4..8].copy_from_slice(&7u32.to_le_bytes());
+                    u[16..20].copy_from_slice(&steps.to_le_bytes());
+                    u[20..24].copy_from_slice(&inv_steps.to_le_bytes());
+                    Some(u)
+                }
+                SpatialFilterOp::Threshold { level } => {
+                    let lv = level.clamp(0.0, 1.0);
+                    let mut u = [0u8; 32];
+                    u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
+                    u[4..8].copy_from_slice(&8u32.to_le_bytes());
+                    u[16..20].copy_from_slice(&lv.to_le_bytes());
+                    Some(u)
+                }
                 _ => None,
             };
             if let Some(u) = color_adj_u {
@@ -1225,6 +1326,11 @@ impl SpatialBlurGpu {
                 | SpatialFilterOp::BrightnessContrast { .. }
                 | SpatialFilterOp::Saturation { .. }
                 | SpatialFilterOp::Invert
+                | SpatialFilterOp::Levels { .. }
+                | SpatialFilterOp::Vibrance { .. }
+                | SpatialFilterOp::WhiteBalance { .. }
+                | SpatialFilterOp::Posterize { .. }
+                | SpatialFilterOp::Threshold { .. }
                 | SpatialFilterOp::BoxBlur { .. }
                 | SpatialFilterOp::GaussianBlur { .. } => unreachable!(),
             };

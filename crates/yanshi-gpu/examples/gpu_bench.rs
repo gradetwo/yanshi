@@ -312,6 +312,17 @@ fn main() {
                             contrast: 1.15,
                         },
                         SpatialFilterOp::Saturation { amount: 1.25 },
+                        SpatialFilterOp::Vibrance { amount: 0.6 },
+                        SpatialFilterOp::WhiteBalance {
+                            temperature: 0.25,
+                            tint: -0.1,
+                        },
+                        SpatialFilterOp::Levels {
+                            black: 0.04,
+                            white: 0.94,
+                            gamma: 1.1,
+                            channel: 3,
+                        },
                         SpatialFilterOp::Relief {
                             is_alpha_height: false,
                             half_gain: 1.5,
@@ -332,7 +343,7 @@ fn main() {
                 )
                 .expect("apply_filter_chain");
             println!(
-                "[Chain]  15. 11-stage fused VRAM chain (box->gauss->motion->edge->lut3d->exp->bc->sat->relief->inv->vignette, {fw}×{fh}): {:.2} ms",
+                "[Chain]  15. 14-stage fused VRAM chain (box->gauss->motion->edge->lut3d->exp->bc->sat->vib->wb->lvl->relief->inv->vignette, {fw}×{fh}): {:.2} ms",
                 t.elapsed().as_secs_f64() * 1e3
             );
         }

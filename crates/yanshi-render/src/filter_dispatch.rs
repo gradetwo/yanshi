@@ -1047,6 +1047,10 @@ pub(crate) fn extract_gpu_chain_op(
             Some(SpatialFilterOp::Saturation { amount })
         }
         FilterKind::Invert => Some(SpatialFilterOp::Invert),
+        FilterKind::Threshold => {
+            let level = params.get("level").and_then(Value::as_f64).unwrap_or(0.5) as f32;
+            Some(SpatialFilterOp::Threshold { level })
+        }
         _ => None,
     }
 }
@@ -1118,6 +1122,39 @@ pub(crate) fn extract_gpu_adjustment_chain_op(
             Some(SpatialFilterOp::Saturation { amount })
         }
         AdjustmentKind::Invert => Some(SpatialFilterOp::Invert),
+        AdjustmentKind::Levels => {
+            let black = params.get("black").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let white = params.get("white").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+            let gamma = params.get("gamma").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+            let channel = match params.get("channel").and_then(Value::as_str).unwrap_or("rgb") {
+                "r" => 0u32,
+                "g" => 1u32,
+                "b" => 2u32,
+                _ => 3u32,
+            };
+            Some(SpatialFilterOp::Levels {
+                black,
+                white,
+                gamma,
+                channel,
+            })
+        }
+        AdjustmentKind::Vibrance => {
+            let amount = params.get("amount").and_then(Value::as_f64).unwrap_or(0.5) as f32;
+            Some(SpatialFilterOp::Vibrance { amount })
+        }
+        AdjustmentKind::WhiteBalance => {
+            let temperature = params
+                .get("temperature")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32;
+            let tint = params.get("tint").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            Some(SpatialFilterOp::WhiteBalance { temperature, tint })
+        }
+        AdjustmentKind::Posterize => {
+            let levels = params.get("levels").and_then(Value::as_u64).unwrap_or(6) as u32;
+            Some(SpatialFilterOp::Posterize { levels })
+        }
         _ => None,
     }
 }
@@ -1274,6 +1311,18 @@ mod relief_gpu_tests {
         ops.push(extract_gpu_chain_op(&gpu_buf, "saturation", &f_sat, 1.0, canvas).unwrap());
         assert!(apply_filter(&mut cpu_buf, "saturation", &f_sat, 1.0, canvas));
 
+        let a_vib = serde_json::json!({"amount": 0.65});
+        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "vibrance", &a_vib, 1.0).unwrap());
+        assert!(apply_adjustment(&mut cpu_buf, "vibrance", &a_vib, 1.0, canvas));
+
+        let a_wb = serde_json::json!({"temperature": 0.3, "tint": -0.15});
+        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "white_balance", &a_wb, 1.0).unwrap());
+        assert!(apply_adjustment(&mut cpu_buf, "white_balance", &a_wb, 1.0, canvas));
+
+        let a_lvl = serde_json::json!({"black": 0.05, "white": 0.92, "gamma": 1.15, "channel": "rgb"});
+        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "levels", &a_lvl, 1.0).unwrap());
+        assert!(apply_adjustment(&mut cpu_buf, "levels", &a_lvl, 1.0, canvas));
+
         let f_inv = serde_json::json!({});
         ops.push(extract_gpu_chain_op(&gpu_buf, "invert", &f_inv, 1.0, canvas).unwrap());
         assert!(apply_filter(&mut cpu_buf, "invert", &f_inv, 1.0, canvas));
@@ -1291,8 +1340,63 @@ mod relief_gpu_tests {
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f32, f32::max);
         assert!(
-            max_diff < 1e-4,
-            "11-stage GPU 滤镜+可分离模糊+色彩调整链 vs CPU 顺序执行偏差过大: {max_diff}"
+            max_diff < 5e-4,
+            "14-stage GPU 滤镜+可分离模糊+色彩调整链 vs CPU 顺序执行偏差过大: {max_diff}"
         );
+    }
+
+    #[test]
+    fn posterize_and_threshold_gpu_matches_cpu() {
+        let gpu = match yanshi_gpu::spatial_blur::SpatialBlurGpu::new_with_options(true) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("无 GPU/软件 Vulkan 适配器，跳过 posterize/threshold 对比测试: {e}");
+                return;
+            }
+        };
+        let (w, h) = (32u32, 24u32);
+        let mut base = Buffer::new(0, 0, w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let px = base.pixels_mut();
+                let a = if (x + y) % 13 == 0 { 0.0 } else { 0.35 + 0.65 * (x as f32 / w as f32) };
+                // 避开半整数与精确阈值边界，避免浮点舍入跳变
+                px[idx] = (0.07 + 0.81 * (x as f32 / w as f32)) * a;
+                px[idx + 1] = (0.11 + 0.77 * (y as f32 / h as f32)) * a;
+                px[idx + 2] = 0.43 * a;
+                px[idx + 3] = a;
+            }
+        }
+        let canvas = (32.0, 24.0);
+        let mut cpu_post = base.clone();
+        let mut gpu_post = base.clone();
+        let p_post = serde_json::json!({"levels": 5});
+        let op_post = extract_gpu_adjustment_chain_op(&gpu_post, "posterize", &p_post, 1.0).unwrap();
+        assert!(apply_adjustment(&mut cpu_post, "posterize", &p_post, 1.0, canvas));
+        gpu.apply_filter_chain(gpu_post.pixels_mut(), w, h, &[op_post])
+            .expect("GPU posterize failed");
+        let diff_post = cpu_post
+            .pixels()
+            .iter()
+            .zip(gpu_post.pixels().iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(diff_post < 1e-5, "posterize GPU vs CPU 偏差过大: {diff_post}");
+
+        let mut cpu_thr = base.clone();
+        let mut gpu_thr = base;
+        let p_thr = serde_json::json!({"level": 0.42});
+        let op_thr = extract_gpu_chain_op(&gpu_thr, "threshold", &p_thr, 1.0, canvas).unwrap();
+        assert!(apply_filter(&mut cpu_thr, "threshold", &p_thr, 1.0, canvas));
+        gpu.apply_filter_chain(gpu_thr.pixels_mut(), w, h, &[op_thr])
+            .expect("GPU threshold failed");
+        let diff_thr = cpu_thr
+            .pixels()
+            .iter()
+            .zip(gpu_thr.pixels().iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(diff_thr < 1e-6, "threshold GPU vs CPU 偏差过大: {diff_thr}");
     }
 }
