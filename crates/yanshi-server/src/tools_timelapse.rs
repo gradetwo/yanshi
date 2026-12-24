@@ -2134,7 +2134,18 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .clamp(0.0, 1.0) as f32,
                 bristle_profile_override: None,
             };
-            world.apply_stroke(&req);
+            if let Some(w_mm) = meta.get("canvas_width_mm").and_then(Value::as_f64) {
+                world.set_canvas_width_mm((w_mm as f32).clamp(20.0, 4000.0));
+            }
+            if meta
+                .get("spectral_engine")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                let _ = world.apply_stroke_spectral(&req);
+            } else {
+                world.apply_stroke(&req);
+            }
         }
         _ => {}
     }

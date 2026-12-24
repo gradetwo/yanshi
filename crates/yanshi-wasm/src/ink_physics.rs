@@ -1273,6 +1273,123 @@ impl WasmInkWorld {
     pub fn dry_all_layers(&mut self, steps: u32) {
         self.world.dry_all_layers(steps as usize);
     }
+
+    /// 设置物理画布宽度（毫米），驱动 `spectral_engine` 全管线 DPI 分辨率无关标定。
+    pub fn set_canvas_width_mm(&mut self, width_mm: f32) {
+        self.world.set_canvas_width_mm(width_mm);
+    }
+
+    /// 一笔蘸三色初始化（JSON：`{ "brush_slot", "belly_radius_mm", "water", "base": [name, conc], "waist": [name, conc, bias], "tip": [name, conc] }`）。
+    pub fn dip_spectral_three_tone_json(&mut self, dip_json: &str) -> String {
+        let v: Value = match serde_json::from_str(dip_json) {
+            Ok(val) => val,
+            Err(e) => return json!({ "ok": false, "error": format!("invalid json: {e}") }).to_string(),
+        };
+        let slot = v.get("brush_slot").and_then(Value::as_str).unwrap_or("primary");
+        let belly_mm = v.get("belly_radius_mm").and_then(Value::as_f64).unwrap_or(3.5) as f32;
+        let water = v.get("water").and_then(Value::as_f64).unwrap_or(0.75) as f32;
+        let base = v.get("base").and_then(Value::as_array).and_then(|a| {
+            Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32))
+        });
+        let waist = v.get("waist").and_then(Value::as_array).and_then(|a| {
+            Some((
+                a.first()?.as_str()?,
+                a.get(1)?.as_f64()? as f32,
+                a.get(2).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+            ))
+        });
+        let tip = v.get("tip").and_then(Value::as_array).and_then(|a| {
+            Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32))
+        });
+        self.world.dip_spectral_three_tone(slot, belly_mm, water, base, waist, tip);
+        json!({ "ok": true, "brush_slot": slot }).to_string()
+    }
+
+    /// 使用第一性原理 `spectral_engine`（8 波段 K-M + 4 槽 PME + 9×6 XPBD + 2D 蓄墨池）执行一笔提交，
+    /// 随后调用 `take_last_delta_rgba()` 获取无色偏 sRGB RGBA8 脏矩形缓冲。
+    pub fn apply_stroke_spectral_json(&mut self, request_json: &str) -> String {
+        let v: Value = match serde_json::from_str(request_json) {
+            Ok(val) => val,
+            Err(e) => return json!({ "ok": false, "error": format!("invalid json: {e}") }).to_string(),
+        };
+        let layer_id = v.get("layer_id").and_then(Value::as_str).unwrap_or("ink");
+        let brush_name = v.get("brush").and_then(Value::as_str).unwrap_or("maobi-jianhao");
+        let brush_slot = v.get("brush_slot").and_then(Value::as_str).unwrap_or("primary");
+        let size_px = v.get("size").and_then(Value::as_f64).unwrap_or(18.0) as f32;
+        let pigment_type = v.get("pigment_type").and_then(Value::as_str).unwrap_or("pine_soot");
+        let paper_kind = XuanPaperKind::parse(v.get("paper_type").and_then(Value::as_str).unwrap_or("xuan_raw"));
+        let use_reservoir = v.get("use_reservoir").and_then(Value::as_bool).unwrap_or(false);
+        let evolve_steps = v.get("evolve_steps").and_then(Value::as_u64).unwrap_or(6) as usize;
+        let fallback_water = v.get("water").and_then(Value::as_f64).unwrap_or(0.72) as f32;
+        let fallback_tip_ink = v.get("tip_ink").and_then(Value::as_f64).unwrap_or(0.9) as f32;
+        let fallback_belly_ink = v.get("belly_ink").and_then(Value::as_f64).unwrap_or(0.5) as f32;
+
+        let Some(pts_val) = v.get("points").and_then(Value::as_array) else {
+            return json!({ "ok": false, "error": "points array required" }).to_string();
+        };
+        let mut pts = Vec::with_capacity(pts_val.len());
+        for p in pts_val {
+            let x = p.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let y = p.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let pressure = p.get("pressure").and_then(Value::as_f64).unwrap_or(0.6) as f32;
+            let tilt_x = p.get("tilt_x").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let tilt_y = p.get("tilt_y").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let roll_deg = p.get("roll_deg").and_then(Value::as_f64).map(|r| r as f32);
+            let time_ms = p.get("time_ms").and_then(Value::as_f64).map(|t| t as f32);
+            pts.push(StrokeSamplePoint {
+                x,
+                y,
+                pressure,
+                tilt_x,
+                tilt_y,
+                roll_deg,
+                time_ms,
+                ..StrokeSamplePoint::default()
+            });
+        }
+        self.atom_seq += 1;
+        let req = InkStrokeRequest {
+            layer_id,
+            atom_seq: self.atom_seq,
+            brush_name,
+            brush_slot,
+            size_px,
+            points: &pts,
+            use_reservoir,
+            fallback_tip_ink,
+            fallback_belly_ink,
+            fallback_water,
+            pigment_type,
+            paper_kind,
+            evolve_steps,
+            ..InkStrokeRequest::default()
+        };
+        let (outcome, rgba) = self.world.apply_stroke_spectral(&req);
+        self.last_delta_rgba = rgba;
+        json!({
+            "ok": true,
+            "layer_id": layer_id,
+            "dirty_rect": {
+                "x0": outcome.dirty_rect.x0,
+                "y0": outcome.dirty_rect.y0,
+                "x1": outcome.dirty_rect.x1,
+                "y1": outcome.dirty_rect.y1,
+            },
+            "active_fluid_tiles": outcome.active_fluid_tiles,
+        })
+        .to_string()
+    }
+
+    /// 推进第一性原理 `spectral_engine` 流体步进。
+    pub fn step_spectral_fluid(&mut self, layer_id: &str, steps: u32, dt_s: f32, evaporation: bool) {
+        self.world
+            .step_spectral_fluid(layer_id, steps as usize, dt_s, evaporation);
+    }
+
+    /// 干透并烘焙 `spectral_engine` 湿瓦片到 68 KB `SpectralFixtureTile`。
+    pub fn dry_spectral_layer(&mut self, layer_id: &str, micro_cov_scale: f32) {
+        self.world.dry_spectral_layer(layer_id, micro_cov_scale);
+    }
 }
 
 fn clip_polygon_halfplane(poly: &[[f32; 2]], ax: f32, ay: f32, max_t: f32) -> Vec<[f32; 2]> {

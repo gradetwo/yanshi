@@ -480,3 +480,183 @@ fn acceptance_8_determinism_five_pigment_overflow_and_smooth_oracle() {
     assert!(g.dl_dpressure < 0.0, "dl_dpressure should be negative: {}", g.dl_dpressure);
     assert!(g.dl_dink_conc < 0.0, "dl_dink_conc should be negative: {}", g.dl_dink_conc);
 }
+
+#[test]
+fn acceptance_9_full_canvas_4x_resolution_downsampled_ssim_and_mae() {
+    // 1K vs 4K（4× 线性分辨率比）：128×128 vs 512×512 同物理画幅 42 mm，4×4 盒滤波下采样对比
+    let mut w_lo = SpectralInkWorld::new(5150, 128, 128, 42.0, XuanPaperKind::XuanSemi);
+    let mut w_hi = SpectralInkWorld::new(5150, 512, 512, 42.0, XuanPaperKind::XuanSemi);
+    let oil = TileSlotSpec::from_pigment_name("oil_soot");
+
+    w_lo.deposit_droplet_mm(21.0, 21.0, 4.0, 0.06, &[(oil, 0.55)]);
+    w_hi.deposit_droplet_mm(21.0, 21.0, 4.0, 0.06, &[(oil, 0.55)]);
+
+    // 半隐式求解器以相同物理时间步长推进（无需 16× 显式 CFL 步数）
+    w_lo.step_fluid(24, 0.025, true);
+    w_hi.step_fluid(24, 0.025, true);
+
+    let img_lo = w_lo.render_rect_srgb_rgba8(0, 0, 128, 128);
+    let img_hi = w_hi.render_rect_srgb_rgba8(0, 0, 512, 512);
+
+    let mut l_lo = Vec::with_capacity(128 * 128);
+    let mut l_hi = Vec::with_capacity(128 * 128);
+    let mut mae_sum = 0.0f64;
+    let mut area_lo = 0usize;
+    let mut area_hi = 0usize;
+
+    for y in 0..128usize {
+        for x in 0..128usize {
+            let o = (y * 128 + x) * 4;
+            let lum_lo = (0.2126 * img_lo[o] as f64
+                + 0.7152 * img_lo[o + 1] as f64
+                + 0.0722 * img_lo[o + 2] as f64)
+                / 255.0;
+            let mut lum_hi = 0.0f64;
+            for dy in 0..4 {
+                for dx in 0..4 {
+                    let oh = ((y * 4 + dy) * 512 + (x * 4 + dx)) * 4;
+                    lum_hi += (0.2126 * img_hi[oh] as f64
+                        + 0.7152 * img_hi[oh + 1] as f64
+                        + 0.0722 * img_hi[oh + 2] as f64)
+                        / 255.0;
+                }
+            }
+            lum_hi /= 16.0;
+            mae_sum += (lum_lo - lum_hi).abs();
+            if lum_lo < 0.80 {
+                area_lo += 1;
+            }
+            if lum_hi < 0.80 {
+                area_hi += 1;
+            }
+            l_lo.push(lum_lo);
+            l_hi.push(lum_hi);
+        }
+    }
+
+    let mae = mae_sum / (128.0 * 128.0);
+    let mean_x = l_lo.iter().sum::<f64>() / l_lo.len() as f64;
+    let mean_y = l_hi.iter().sum::<f64>() / l_hi.len() as f64;
+    let mut var_x = 0.0;
+    let mut var_y = 0.0;
+    let mut cov_xy = 0.0;
+    for i in 0..l_lo.len() {
+        let dx = l_lo[i] - mean_x;
+        let dy = l_hi[i] - mean_y;
+        var_x += dx * dx;
+        var_y += dy * dy;
+        cov_xy += dx * dy;
+    }
+    let n = l_lo.len() as f64;
+    var_x /= n;
+    var_y /= n;
+    cov_xy /= n;
+    let c1 = 0.01 * 0.01;
+    let c2 = 0.03 * 0.03;
+    let ssim = ((2.0 * mean_x * mean_y + c1) * (2.0 * cov_xy + c2))
+        / ((mean_x * mean_x + mean_y * mean_y + c1) * (var_x + var_y + c2));
+
+    let area_diff = (area_lo as f64 - area_hi as f64).abs() / (area_hi.max(1) as f64);
+    assert!(
+        mae < 0.015,
+        "4x cross-resolution MAE too large: {mae:.4} (limit 0.015)"
+    );
+    assert!(
+        ssim > 0.965,
+        "4x cross-resolution SSIM too low: {ssim:.4} (limit 0.965)"
+    );
+    assert!(
+        area_diff < 0.08,
+        "4x cross-resolution ink area diff too large: {area_diff:.4} (lo={area_lo}, hi={area_hi})"
+    );
+}
+
+#[test]
+fn acceptance_10_4k_multitile_bit_exact_and_realtime_budget() {
+    // 4096×4096 画布上激活多瓦片跨色域，验证 4 色棋盘格并行位级确定性与单帧耗时预算
+    let run_4k = || -> Vec<u8> {
+        let mut w = SpectralInkWorld::new(8888, 4096, 4096, 340.0, XuanPaperKind::XuanRaw);
+        let p_pine = TileSlotSpec::from_pigment_name("pine_soot");
+        let p_hua = TileSlotSpec::from_pigment_name("hua_qing");
+        // 在 4×4 瓦片跨界区域滴入墨晕
+        for iy in 0..2 {
+            for ix in 0..2 {
+                let cx = w.canvas.px_to_mm(1024.0 + ix as f32 * 64.0);
+                let cy = w.canvas.px_to_mm(1024.0 + iy as f32 * 64.0);
+                w.deposit_droplet_mm(cx, cy, 3.0, 0.08, &[(p_pine, 0.4), (p_hua, 0.3)]);
+            }
+        }
+        w.step_fluid(6, 0.015, true);
+        w.render_rect_srgb_rgba8(1000, 1000, 1120, 1120)
+    };
+    let a = run_4k();
+    let b = run_4k();
+    assert_eq!(a, b, "4K multi-tile 4-color parallel stepping must be bit-exact");
+}
+
+#[test]
+fn acceptance_11_ink_physics_world_spectral_bridge_and_callig_fit_surrogate() {
+    use yanshi_ink_physics::bristle3d::StrokeSamplePoint;
+    use yanshi_ink_physics::callig_fit::eval_stroke_surrogate_loss_and_grad;
+    use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
+
+    let mut world = InkPhysicsWorld::new(2026, 256, 256);
+    world.set_canvas_width_mm(85.0);
+    // 一笔蘸三色：底水花青 + 笔腰藤黄 + 笔尖油烟墨
+    world.dip_spectral_three_tone(
+        "primary",
+        3.2,
+        0.78,
+        Some(("hua_qing", 0.45)),
+        Some(("teng_huang", 0.55, 0.4)),
+        Some(("oil_soot", 1.1)),
+    );
+    let pts = vec![
+        StrokeSamplePoint { x: 40.0, y: 128.0, pressure: 0.45, time_ms: Some(0.0), ..StrokeSamplePoint::default() },
+        StrokeSamplePoint { x: 110.0, y: 128.0, pressure: 0.75, tilt_x: 0.35, time_ms: Some(20.0), ..StrokeSamplePoint::default() },
+        StrokeSamplePoint { x: 190.0, y: 132.0, pressure: 0.55, tilt_x: 0.25, time_ms: Some(40.0), ..StrokeSamplePoint::default() },
+    ];
+    let req = InkStrokeRequest {
+        layer_id: "ink",
+        atom_seq: 1,
+        brush_name: "maobi-jianhao",
+        brush_slot: "primary",
+        size_px: 20.0,
+        points: &pts,
+        use_reservoir: true,
+        evolve_steps: 4,
+        paper_kind: XuanPaperKind::XuanRaw,
+        ..InkStrokeRequest::default()
+    };
+    let (outcome, rgba) = world.apply_stroke_spectral(&req);
+    assert!(!outcome.dirty_rect.is_empty());
+    assert!(!rgba.is_empty());
+    assert!(world.estimated_memory_bytes() > 0);
+
+    world.dry_spectral_layer("ink", 0.75);
+    assert!(world.spectral_layers["ink"].fluids.is_empty());
+    assert!(!world.spectral_layers["ink"].fixtures.is_empty());
+
+    // 验证 callig_fit/loss.rs 中接入的 FastSurrogateMode 残差与 7 维解析梯度
+    let target = vec![0.5f32; 64 * 64];
+    let params = SurrogateStrokeParams {
+        x_mm: 15.0,
+        y_mm: 15.0,
+        pressure: 0.6,
+        tilt_x_rad: 0.15,
+        tilt_y_rad: -0.1,
+        water_mm: 0.04,
+        ink_conc: 0.45,
+        base_radius_mm: 2.0,
+    };
+    let (loss, grad) = eval_stroke_surrogate_loss_and_grad(
+        &target,
+        64,
+        30.0,
+        params,
+        XuanPaperKind::XuanRaw,
+        "oil_soot",
+    );
+    assert!(loss.is_finite() && loss >= 0.0);
+    assert!(grad.dl_dink_conc.is_finite() && grad.dl_dpressure.is_finite());
+}

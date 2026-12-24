@@ -1896,3 +1896,73 @@ pub fn eval_tip_corner_roi_loss(
     }
     if roi_cnt > 0 { roi_sum / roi_cnt as f32 } else { 0.0 }
 }
+
+/// `FitSmoothOracle` / `FastSurrogateMode` 局部 L2 残差与 7 维解析梯度聚合器，
+/// 供 `yanshi-fit` 内层 Gauss-Newton 精修直接调用（< 0.15 ms / stroke）。
+pub fn eval_stroke_surrogate_loss_and_grad(
+    target_ink: &[f32],
+    work_size: usize,
+    canvas_width_mm: f32,
+    params: crate::spectral_engine::SurrogateStrokeParams,
+    paper_kind: crate::xuan_substrate::XuanPaperKind,
+    pigment_name: &str,
+) -> (f32, crate::spectral_engine::SurrogatePixelGrad) {
+    use crate::spectral_engine::{
+        eval_surrogate_pixel_with_jacobian, CanvasPhysicalSpec, PaperPhysicalSpec,
+        SurrogatePixelGrad, TileSlotSpec,
+    };
+
+    let ws = work_size.max(1);
+    let canvas = CanvasPhysicalSpec::from_pixels_and_width_mm(ws as u32, ws as u32, canvas_width_mm);
+    let paper = PaperPhysicalSpec::for_kind(paper_kind);
+    let pigment = TileSlotSpec::from_pigment_name(pigment_name);
+    let dx = canvas.dx_mm();
+
+    let r_bound = (params.base_radius_mm * 2.5 + 3.0).max(2.0);
+    let x0 = (((params.x_mm - r_bound) / dx).floor() as i32).clamp(0, ws as i32 - 1) as usize;
+    let x1 = (((params.x_mm + r_bound) / dx).ceil() as i32).clamp(0, ws as i32 - 1) as usize;
+    let y0 = (((params.y_mm - r_bound) / dx).floor() as i32).clamp(0, ws as i32 - 1) as usize;
+    let y1 = (((params.y_mm + r_bound) / dx).ceil() as i32).clamp(0, ws as i32 - 1) as usize;
+
+    let mut loss = 0.0f64;
+    let mut g = SurrogatePixelGrad::default();
+    let mut cnt = 0usize;
+
+    for py in y0..=y1 {
+        let py_mm = (py as f32 + 0.5) * dx;
+        for px in x0..=x1 {
+            let idx = py * ws + px;
+            if idx >= target_ink.len() {
+                continue;
+            }
+            let px_mm = (px as f32 + 0.5) * dx;
+            let pg = eval_surrogate_pixel_with_jacobian(px_mm, py_mm, params, paper, pigment);
+            let pred_ink = (1.0 - pg.luma).clamp(0.0, 1.0);
+            let err = pred_ink - target_ink[idx];
+            loss += (err * err) as f64;
+            let w = -2.0 * err;
+            g.dl_dx += w * pg.dl_dx;
+            g.dl_dy += w * pg.dl_dy;
+            g.dl_dpressure += w * pg.dl_dpressure;
+            g.dl_dtilt_x += w * pg.dl_dtilt_x;
+            g.dl_dtilt_y += w * pg.dl_dtilt_y;
+            g.dl_dwater += w * pg.dl_dwater;
+            g.dl_dink_conc += w * pg.dl_dink_conc;
+            cnt += 1;
+        }
+    }
+    if cnt > 0 {
+        let inv = 1.0 / (cnt as f32);
+        g.luma = (loss as f32) * inv;
+        g.dl_dx *= inv;
+        g.dl_dy *= inv;
+        g.dl_dpressure *= inv;
+        g.dl_dtilt_x *= inv;
+        g.dl_dtilt_y *= inv;
+        g.dl_dwater *= inv;
+        g.dl_dink_conc *= inv;
+        ((loss as f32) * inv, g)
+    } else {
+        (0.0, g)
+    }
+}

@@ -1840,12 +1840,65 @@ fn execute_v4_physics_stroke_inner(
         .get("fast_batch")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let use_spectral_engine = args
+        .get("spectral_engine")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let canvas_width_mm_opt = args
+        .get("canvas_width_mm")
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(20.0, 4000.0));
+    let sim_mode_opt = args
+        .get("sim_mode")
+        .and_then(Value::as_str)
+        .map(|s| match s.trim().to_ascii_lowercase().as_str() {
+            "smooth_oracle" | "fit_smooth_oracle" | "oracle" => {
+                yanshi_ink_physics::spectral_engine::SimMode::FitSmoothOracle
+            }
+            _ => yanshi_ink_physics::spectral_engine::SimMode::InteractiveExact,
+        });
+    let three_tone_dip_val = args.get("three_tone_dip");
+
     let (outcome, rgba, mem_bytes, resolved_pigment, wetness_window) =
         with_synced_world(ctx, |world| {
             if let Some(mt) = max_active_tiles_override {
                 world.max_active_fluid_tiles = mt;
             }
-            let (outcome, rgba) = world.apply_stroke_with_delta(&req);
+            if let Some(w_mm) = canvas_width_mm_opt {
+                world.set_canvas_width_mm(w_mm);
+            }
+            if let Some(mode) = sim_mode_opt {
+                world.set_sim_mode(mode);
+            }
+            if let Some(dip) = three_tone_dip_val.and_then(Value::as_object) {
+                let water = dip
+                    .get("water")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(fallback_water as f64) as f32;
+                let belly_mm = world
+                    .canvas_physical_spec()
+                    .px_to_mm(size_px * 0.5)
+                    .clamp(0.4, 30.0);
+                let base = dip.get("base").and_then(Value::as_array).and_then(|a| {
+                    Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32))
+                });
+                let waist = dip.get("waist").and_then(Value::as_array).and_then(|a| {
+                    Some((
+                        a.first()?.as_str()?,
+                        a.get(1)?.as_f64()? as f32,
+                        a.get(2).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    ))
+                });
+                let tip = dip.get("tip").and_then(Value::as_array).and_then(|a| {
+                    Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32))
+                });
+                world.dip_spectral_three_tone(brush_slot, belly_mm, water, base, waist, tip);
+            }
+            let (outcome, rgba) = if use_spectral_engine {
+                world.apply_stroke_spectral(&req)
+            } else {
+                world.apply_stroke_with_delta(&req)
+            };
             let mem = if fast_batch {
                 0
             } else {

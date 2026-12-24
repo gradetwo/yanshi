@@ -319,6 +319,7 @@ pub mod banded_linalg;
 pub mod sdf_target;
 mod harvest;
 mod loss;
+pub use loss::eval_stroke_surrogate_loss_and_grad;
 mod optimizer;
 pub use optimizer::detect_compound_stroke_corners;
 mod preprocess;

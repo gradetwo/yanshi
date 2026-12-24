@@ -35,6 +35,7 @@ use crate::tile_field::TileCoord;
 use crate::xuan_substrate::XuanPaperKind;
 
 /// 第一性原理多图层水墨物理世界（DPI 无关毫米-秒制、68 KB 干底 + 220.6 KB 湿瓦片 + 16 KB 纤维张量）。
+#[derive(Clone)]
 pub struct SpectralInkWorld {
     pub doc_seed: u64,
     pub width_px: u32,
@@ -94,6 +95,13 @@ impl SpectralInkWorld {
     }
 
     /// 懒加载 68 KB 8 波段马尔可夫干底瓦片（洒金宣自动烘焙金箔金属光谱）。
+    /// 估算当前光谱水墨世界占用的堆内存字节数（固着瓦片 + 活跃流体瓦片 + 基底瓦片）。
+    pub fn estimated_memory_bytes(&self) -> usize {
+        self.fixtures.len() * core::mem::size_of::<SpectralFixtureTile>()
+            + self.fluids.len() * core::mem::size_of::<SpectralFluidTile>()
+            + self.substrates.len() * core::mem::size_of::<SubstrateTile>()
+    }
+
     pub fn ensure_fixture_tile(&mut self, coord: TileCoord) -> &mut SpectralFixtureTile {
         let seed = self.doc_seed;
         let canvas = self.canvas;
@@ -454,5 +462,21 @@ impl SpectralInkWorld {
             .values()
             .map(|t| t.total_pigment_mass_sum() * cell_area)
             .sum()
+    }
+}
+
+impl core::fmt::Debug for SpectralInkWorld {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SpectralInkWorld")
+            .field("doc_seed", &self.doc_seed)
+            .field("width_px", &self.width_px)
+            .field("height_px", &self.height_px)
+            .field("canvas", &self.canvas)
+            .field("paper_kind", &self.paper_kind)
+            .field("sim_mode", &self.sim_mode)
+            .field("fixtures_count", &self.fixtures.len())
+            .field("fluids_count", &self.fluids.len())
+            .field("substrates_count", &self.substrates.len())
+            .finish()
     }
 }

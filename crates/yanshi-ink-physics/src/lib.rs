@@ -611,11 +611,19 @@ pub struct InkPhysicsWorld {
     pub doc_seed: u64,
     pub canvas_w: u32,
     pub canvas_h: u32,
+    /// 画布物理宽度（毫米，默认 340 mm），用于 DPI 无关 `spectral_engine` 标定。
+    pub canvas_width_mm: f32,
+    /// 物理引擎模式（交互精确 vs `yanshi-fit` 光滑可微代理）。
+    pub sim_mode: spectral_engine::SimMode,
     pub step_params: FluidStepParams,
     /// 单层活跃流体瓦片上限（默认 256，可按需配置）。
     pub max_active_fluid_tiles: usize,
     layers: BTreeMap<String, LayerXuanState>,
     reservoirs: BTreeMap<String, BrushReservoirState>,
+    /// 第一性原理 8 波段 K-M + 4 槽 PME 物理图层。
+    pub spectral_layers: BTreeMap<String, spectral_engine::SpectralInkWorld>,
+    /// 2D 9×6 多色蓄墨池（按 `brush_slot` 隔离）。
+    pub spectral_reservoirs: BTreeMap<String, spectral_engine::GridReservoirState>,
 }
 
 /// 无瓦片、无画布分配的单笔直出光栅化（供 `callig_fit` 局部物理精修零开销调用，配置与 `apply_stroke` 完全同源）。
@@ -722,11 +730,240 @@ impl InkPhysicsWorld {
             doc_seed,
             canvas_w,
             canvas_h,
+            canvas_width_mm: 340.0,
+            sim_mode: spectral_engine::SimMode::InteractiveExact,
             step_params: FluidStepParams::default(),
             max_active_fluid_tiles: DEFAULT_MAX_ACTIVE_FLUID_TILES,
             layers: BTreeMap::new(),
             reservoirs: BTreeMap::new(),
+            spectral_layers: BTreeMap::new(),
+            spectral_reservoirs: BTreeMap::new(),
         }
+    }
+
+    pub fn set_canvas_width_mm(&mut self, width_mm: f32) {
+        self.canvas_width_mm = width_mm.max(10.0);
+        let spec = self.canvas_physical_spec();
+        for w in self.spectral_layers.values_mut() {
+            w.canvas = spec;
+        }
+    }
+
+    pub fn canvas_physical_spec(&self) -> spectral_engine::CanvasPhysicalSpec {
+        spectral_engine::CanvasPhysicalSpec::from_pixels_and_width_mm(
+            self.canvas_w,
+            self.canvas_h,
+            self.canvas_width_mm,
+        )
+    }
+
+    pub fn set_sim_mode(&mut self, mode: spectral_engine::SimMode) {
+        self.sim_mode = mode;
+        for w in self.spectral_layers.values_mut() {
+            w.sim_mode = mode;
+        }
+    }
+
+    pub fn ensure_spectral_layer(
+        &mut self,
+        layer_id: &str,
+        paper_kind: XuanPaperKind,
+    ) -> &mut spectral_engine::SpectralInkWorld {
+        let seed = splitmix64(self.doc_seed ^ hash_str(layer_id));
+        let w = self.canvas_w;
+        let h = self.canvas_h;
+        let w_mm = self.canvas_width_mm;
+        let mode = self.sim_mode;
+        self.spectral_layers
+            .entry(layer_id.to_string())
+            .or_insert_with(|| {
+                let mut sw = spectral_engine::SpectralInkWorld::new(seed, w, h, w_mm, paper_kind);
+                sw.sim_mode = mode;
+                sw
+            })
+    }
+
+    /// “一笔蘸三色”初始化指定笔槽的 2D 9×6 蓄墨网格。
+    #[allow(clippy::too_many_arguments)]
+    pub fn dip_spectral_three_tone(
+        &mut self,
+        brush_slot: &str,
+        belly_radius_mm: f32,
+        water_saturation: f32,
+        base: Option<(&str, f32)>,
+        waist: Option<(&str, f32, f32)>,
+        tip: Option<(&str, f32)>,
+    ) {
+        let res = self
+            .spectral_reservoirs
+            .entry(brush_slot.to_string())
+            .or_insert_with(|| spectral_engine::GridReservoirState::new(belly_radius_mm, 1.0));
+        res.dip_three_tone(
+            water_saturation,
+            base.map(|(n, c)| (spectral_engine::TileSlotSpec::from_pigment_name(n), c)),
+            waist.map(|(n, c, b)| (spectral_engine::TileSlotSpec::from_pigment_name(n), c, b)),
+            tip.map(|(n, c)| (spectral_engine::TileSlotSpec::from_pigment_name(n), c)),
+        );
+    }
+
+    /// 通过第一性原理 `spectral_engine`（8 波段 K-M + 4 槽 PME + 9×6 XPBD + 2D 蓄墨池）执行一笔提交，
+    /// 返回 `(InkStrokeOutcome, rgba8_for_dirty_rect)`。
+    pub fn apply_stroke_spectral(&mut self, req: &InkStrokeRequest<'_>) -> (InkStrokeOutcome, Vec<u8>) {
+        if req.points.is_empty() {
+            return (
+                InkStrokeOutcome {
+                    dirty_rect: PixelRect::empty(),
+                    active_fluid_tiles: 0,
+                    reclaimed_tiles: 0,
+                    reservoir_remaining: None,
+                    wet_merge_clamped_ratio: 0.0,
+                    effective_ink_density: 0.0,
+                },
+                Vec::new(),
+            );
+        }
+        let canvas = self.canvas_physical_spec();
+        let profile = req
+            .bristle_profile_override
+            .clone()
+            .unwrap_or_else(|| BristleProfile::for_brush(req.brush_name, req.size_px));
+        let belly_mm = canvas.px_to_mm(profile.belly_radius_px).clamp(0.4, 30.0);
+        let len_mm = canvas.px_to_mm(profile.length_px).clamp(4.0, 65.0);
+
+        let mut poses = Vec::with_capacity(req.points.len());
+        let mut prev_t_ms = req.points[0].time_ms.unwrap_or(0.0);
+        let mut min_x = self.canvas_w as i32;
+        let mut min_y = self.canvas_h as i32;
+        let mut max_x = 0i32;
+        let mut max_y = 0i32;
+
+        for (idx, pt) in req.points.iter().enumerate() {
+            let p = pt.pressure.clamp(0.05, 1.0);
+            let t_ms = pt.time_ms.unwrap_or(idx as f32 * 12.0);
+            let dt_s = if idx == 0 {
+                0.012
+            } else {
+                ((t_ms - prev_t_ms) * 0.001).clamp(0.002, 0.08)
+            };
+            prev_t_ms = t_ms;
+            let root_z_mm = (len_mm * (1.0 - 0.68 * p)).max(0.4);
+            poses.push(spectral_engine::BrushHandlePoseMm {
+                root_x_mm: canvas.px_to_mm(pt.x),
+                root_y_mm: canvas.px_to_mm(pt.y),
+                root_z_mm,
+                tilt_x_rad: pt.tilt_x.clamp(-1.0, 1.0) * 0.85,
+                tilt_y_rad: pt.tilt_y.clamp(-1.0, 1.0) * 0.85,
+                roll_rad: pt.roll_deg.unwrap_or(0.0).to_radians(),
+                pressure: p,
+                dt_s,
+            });
+            min_x = min_x.min(pt.x.floor() as i32);
+            min_y = min_y.min(pt.y.floor() as i32);
+            max_x = max_x.max(pt.x.ceil() as i32);
+            max_y = max_y.max(pt.y.ceil() as i32);
+        }
+
+        let mut bristle =
+            spectral_engine::MultiTuftBristleState::from_profile(&profile, canvas, poses[0]);
+        let pigment_spec = spectral_engine::TileSlotSpec::from_pigment_name(req.pigment_type);
+        let mut temp_res = spectral_engine::GridReservoirState::from_legacy_gradients(
+            belly_mm,
+            req.fallback_water,
+            pigment_spec,
+            req.fallback_tip_ink,
+            req.fallback_belly_ink,
+            req.side_ink_gradient,
+            req.longitudinal_ink_gradient,
+        );
+
+        let use_persistent = req.use_reservoir && self.spectral_reservoirs.contains_key(req.brush_slot);
+        let mut persistent_res = if use_persistent {
+            self.spectral_reservoirs.remove(req.brush_slot)
+        } else {
+            None
+        };
+
+        let active_tiles;
+        let rgba;
+        let dirty_rect;
+        {
+            let sw = self.ensure_spectral_layer(req.layer_id, req.paper_kind);
+            let res_ref = persistent_res.as_mut().unwrap_or(&mut temp_res);
+            sw.apply_xpbd_stroke(
+                &mut bristle,
+                res_ref,
+                &poses,
+                req.evolve_steps.min(40),
+                0.015,
+                true,
+            );
+            let pad = (req.size_px * 1.5 + 16.0).ceil() as i32;
+            let x0 = (min_x - pad).clamp(0, sw.width_px as i32) as u32;
+            let y0 = (min_y - pad).clamp(0, sw.height_px as i32) as u32;
+            let x1 = (max_x + pad).clamp(0, sw.width_px as i32) as u32;
+            let y1 = (max_y + pad).clamp(0, sw.height_px as i32) as u32;
+            dirty_rect = PixelRect {
+                x0: x0 as i32,
+                y0: y0 as i32,
+                x1: x1 as i32,
+                y1: y1 as i32,
+            };
+            active_tiles = sw.fluids.len();
+            rgba = if dirty_rect.is_empty() {
+                Vec::new()
+            } else {
+                sw.render_rect_srgb_rgba8(x0, y0, x1, y1)
+            };
+        }
+
+        if let Some(pr) = persistent_res {
+            self.spectral_reservoirs.insert(req.brush_slot.to_string(), pr);
+        }
+
+        (
+            InkStrokeOutcome {
+                dirty_rect,
+                active_fluid_tiles: active_tiles,
+                reclaimed_tiles: 0,
+                reservoir_remaining: None,
+                wet_merge_clamped_ratio: 0.0,
+                effective_ink_density: req.fallback_tip_ink.clamp(0.0, 1.0),
+            },
+            rgba,
+        )
+    }
+
+    pub fn step_spectral_fluid(
+        &mut self,
+        layer_id: &str,
+        steps: usize,
+        dt_s: f32,
+        evaporation_enabled: bool,
+    ) {
+        if let Some(sw) = self.spectral_layers.get_mut(layer_id) {
+            sw.step_fluid(steps, dt_s, evaporation_enabled);
+        }
+    }
+
+    pub fn dry_spectral_layer(&mut self, layer_id: &str, micro_cov_scale: f32) {
+        if let Some(sw) = self.spectral_layers.get_mut(layer_id) {
+            sw.dry_all_to_fixture(micro_cov_scale);
+        }
+    }
+
+    pub fn render_spectral_rect_rgba(&self, layer_id: &str, rect: PixelRect) -> Vec<u8> {
+        let Some(sw) = self.spectral_layers.get(layer_id) else {
+            return Vec::new();
+        };
+        if rect.is_empty() {
+            return Vec::new();
+        }
+        sw.render_rect_srgb_rgba8(
+            rect.x0.max(0) as u32,
+            rect.y0.max(0) as u32,
+            rect.x1.max(0) as u32,
+            rect.y1.max(0) as u32,
+        )
     }
 
     pub fn ensure_layer(
@@ -2335,10 +2572,17 @@ impl InkPhysicsWorld {
     }
 
     pub fn estimated_memory_bytes(&self) -> usize {
-        self.layers
+        let legacy: usize = self
+            .layers
             .values()
             .map(LayerXuanState::estimated_memory_bytes)
-            .sum()
+            .sum();
+        let spectral: usize = self
+            .spectral_layers
+            .values()
+            .map(spectral_engine::SpectralInkWorld::estimated_memory_bytes)
+            .sum();
+        legacy + spectral
     }
 }
 
