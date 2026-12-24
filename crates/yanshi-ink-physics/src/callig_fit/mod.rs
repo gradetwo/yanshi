@@ -1528,7 +1528,7 @@ fn fit_calligraphy_plate_with_plate(
             }
             // 对最终收口几何重算耦合动力学（严格零回退门控）
             let mut dyn_cand = cur_strokes.clone();
-            refine_stroke_dynamics_from_target(&mut dyn_cand, &wc.target_ink, ws);
+            solve_coupled_stroke_dynamics(&mut dyn_cand, &wc.target_ink, ws, carrier_diag.degradation_score);
             let d_ink = render_strokes_to_ink_map(&dyn_cand, &unit_mat, work_size, seed);
             let d_m = evaluate_fit_loss(&d_ink, &wc.target_ink, wc.stats, ws, 0.0);
             if d_m.total_loss <= final_metrics.total_loss + 1e-4 {
@@ -1951,6 +1951,13 @@ fn fit_calligraphy_plate_with_plate(
     initialize_continuous_bristle_and_gauge_fix(
         &mut fitted_chars,
         &mut best_mat,
+        plate.is_rubbing_inverted,
+    );
+    refine_continuous_bristle_real_physics(
+        &fitted_chars,
+        &mut best_mat,
+        work_size,
+        cfg.seed,
         plate.is_rubbing_inverted,
     );
 
@@ -2552,4 +2559,84 @@ pub fn initialize_continuous_bristle_and_gauge_fix(
             }
         }
     }
+}
+
+/// 整帖级连续毫性真实物理引擎闭环 1 轮坐标精校：
+/// 在代表性高置信度范字上，直接通过 `InkPhysicsWorld` 真实 3D 笔毫仿真微调
+/// `(stiffness, tip_sharpness, depletion_scale)`，严格零回退提交，打破开环猜测。
+pub fn refine_continuous_bristle_real_physics(
+    fitted_chars: &[FittedCharResult],
+    mat: &mut FittedMaterialParams,
+    work_size: u32,
+    seed: u64,
+    is_rubbing_inverted: bool,
+) {
+    let ws = work_size as usize;
+    let Some(exemplar) = fitted_chars
+        .iter()
+        .filter(|c| !c.strokes.is_empty() && c.target_work_ink.len() == ws * ws)
+        .max_by(|a, b| a.final_metrics.soft_iou.total_cmp(&b.final_metrics.soft_iou))
+    else {
+        return;
+    };
+    let mut unit_mat = mat.clone();
+    unit_mat.size_scale = 1.0;
+
+    let base_ink = render_strokes_to_ink_map(&exemplar.strokes, &unit_mat, work_size, seed);
+    let mut best_loss = evaluate_fit_loss(
+        &base_ink,
+        &exemplar.target_work_ink,
+        exemplar.target_stats,
+        ws,
+        0.0,
+    )
+    .total_loss;
+
+    // 1. 刚度 stiffness 坐标微调（几何敏感，真迹与碑拓均有效）
+    if let Some(s0) = unit_mat.stiffness {
+        for delta in [-0.12_f32, 0.12_f32] {
+            let mut cand = unit_mat.clone();
+            cand.stiffness = Some((s0 + delta).clamp(0.15, 0.95));
+            let ink = render_strokes_to_ink_map(&exemplar.strokes, &cand, work_size, seed);
+            let l = evaluate_fit_loss(&ink, &exemplar.target_work_ink, exemplar.target_stats, ws, 0.0).total_loss;
+            if l + 1e-4 < best_loss {
+                best_loss = l;
+                unit_mat.stiffness = cand.stiffness;
+                break;
+            }
+        }
+    }
+    // 2. 锋颖锐度 tip_sharpness 坐标微调
+    if let Some(t0) = unit_mat.tip_sharpness {
+        for delta in [-0.12_f32, 0.12_f32] {
+            let mut cand = unit_mat.clone();
+            cand.tip_sharpness = Some((t0 + delta).clamp(0.30, 0.98));
+            let ink = render_strokes_to_ink_map(&exemplar.strokes, &cand, work_size, seed);
+            let l = evaluate_fit_loss(&ink, &exemplar.target_work_ink, exemplar.target_stats, ws, 0.0).total_loss;
+            if l + 1e-4 < best_loss {
+                best_loss = l;
+                unit_mat.tip_sharpness = cand.tip_sharpness;
+                break;
+            }
+        }
+    }
+    // 3. 耗墨衰减 depletion_scale 仅在非碑拓纸本真迹下精校
+    if !is_rubbing_inverted {
+        if let Some(d0) = unit_mat.depletion_scale {
+            for delta in [-0.10_f32, 0.10_f32] {
+                let mut cand = unit_mat.clone();
+                cand.depletion_scale = Some((d0 + delta).clamp(0.05, 1.50));
+                let ink = render_strokes_to_ink_map(&exemplar.strokes, &cand, work_size, seed);
+                let l = evaluate_fit_loss(&ink, &exemplar.target_work_ink, exemplar.target_stats, ws, 0.0).total_loss;
+                if l + 1e-4 < best_loss {
+                    unit_mat.depletion_scale = cand.depletion_scale;
+                    break;
+                }
+            }
+        }
+    }
+
+    mat.stiffness = unit_mat.stiffness;
+    mat.tip_sharpness = unit_mat.tip_sharpness;
+    mat.depletion_scale = unit_mat.depletion_scale;
 }

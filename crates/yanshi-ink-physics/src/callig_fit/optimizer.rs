@@ -257,6 +257,16 @@ pub(super) fn refine_stroke_dynamics_from_target(
     target_ink: &[f32],
     size: usize,
 ) {
+    solve_coupled_stroke_dynamics(strokes, target_ink, size, 0.0);
+}
+
+/// 公开入口：带载体退化度 $\gamma_{\text{rub}}$ 调制与 Washburn 渗晕测宽的耦合书写动力学凸交替 QP 求解器。
+pub fn solve_coupled_stroke_dynamics(
+    strokes: &mut [PlannedStroke],
+    target_ink: &[f32],
+    size: usize,
+    gamma_rub: f32,
+) {
     if size < 4 || target_ink.len() < size * size {
         return;
     }
@@ -288,7 +298,9 @@ pub(super) fn refine_stroke_dynamics_from_target(
         let mut ink_obs = vec![0.0_f32; n];
         let mut width_obs = vec![0.0_f32; n];
         let mut feibai_obs = vec![0.0_f32; n];
+        let mut halo_obs = vec![0.0_f32; n];
         let mut max_w = st.brush_size_px.max(2.0);
+        let mat_trust = (1.0 - 0.85 * gamma_rub.clamp(0.0, 1.0)).max(0.05);
 
         for i in 0..n {
             let pt = &st.points[i];
@@ -306,7 +318,26 @@ pub(super) fn refine_stroke_dynamics_from_target(
                     + sample_ink(pt.x + 1.5, pt.y)
                     + sample_ink(pt.x, pt.y - 1.5)
                     + sample_ink(pt.x, pt.y + 1.5));
-            feibai_obs[i] = ((nb - iv) * 2.0 + (0.45 - iv).max(0.0)).clamp(0.0, 1.0);
+            feibai_obs[i] = (((nb - iv) * 2.0 + (0.45 - iv).max(0.0)).clamp(0.0, 1.0)) * mat_trust;
+            // Washburn 渗晕外环宽度代理（受载体退化度衰减，碑拓下归零防幻觉）
+            let p_prev = &st.points[i.saturating_sub(1)];
+            let p_next = &st.points[(i + 1).min(n - 1)];
+            let tx = p_next.x - p_prev.x;
+            let ty = p_next.y - p_prev.y;
+            let tl = tx.hypot(ty).max(1e-4);
+            let nx = -ty / tl;
+            let ny = tx / tl;
+            let hw = (w * 0.5).clamp(1.0, size as f32 * 0.18);
+            let mut halo_hits = 0.0_f32;
+            for sign in [-1.0_f32, 1.0_f32] {
+                for ring in [1.15_f32, 1.45] {
+                    let hv = sample_ink(pt.x + nx * sign * hw * ring, pt.y + ny * sign * hw * ring);
+                    if (0.06..=0.42).contains(&hv) {
+                        halo_hits += 0.25;
+                    }
+                }
+            }
+            halo_obs[i] = halo_hits * mat_trust;
         }
         for i in 1..(n - 1) {
             let v1x = st.points[i].x - st.points[i - 1].x;
@@ -344,7 +375,8 @@ pub(super) fn refine_stroke_dynamics_from_target(
                 let curv_slow = 1.0 + 3.2 * curv[i];
                 let press_slow = 0.72 + 0.58 * p_vec[i];
                 let feibai_fast = (1.0 - 0.35 * feibai_obs[i]).clamp(0.55, 1.0);
-                let u_target = ((1.0 / v_ref) * end_slow * curv_slow * press_slow * feibai_fast)
+                let halo_slow = 1.0 + 0.38 * halo_obs[i];
+                let u_target = ((1.0 / v_ref) * end_slow * curv_slow * press_slow * halo_slow * feibai_fast)
                     .clamp(u_min, u_max);
                 u_obs.push(u_target);
             }
@@ -4292,6 +4324,7 @@ pub(super) fn optimize_conflict_block_trust_region(
         stone_flower_mask,
         ws,
     );
+    best_loss.total += 0.18 * eval_tip_corner_roi_loss(&base_ink, target_ink, sdf_target, strokes, ws);
     if best_loss.counter_clog < 0.02 && best_loss.sdf_chamfer < 0.16 {
         return false;
     }
@@ -4360,13 +4393,14 @@ pub(super) fn optimize_conflict_block_trust_region(
                 }
             }
             let c_ink = render_strokes_to_ink_map(&cand, mat, ws as u32, seed);
-            let c_loss = eval_composite_fidelity_loss(
+            let mut c_loss = eval_composite_fidelity_loss(
                 &c_ink,
                 target_ink,
                 sdf_target,
                 stone_flower_mask,
                 ws,
             );
+            c_loss.total += 0.18 * eval_tip_corner_roi_loss(&c_ink, target_ink, sdf_target, &cand, ws);
             if c_loss.total + 1e-4 < best_loss.total {
                 strokes.clone_from_slice(&cand);
                 best_loss = c_loss;
@@ -4393,13 +4427,14 @@ pub(super) fn optimize_conflict_block_trust_region(
         }
         if moved {
             let c_ink = render_strokes_to_ink_map(&cand, mat, ws as u32, seed);
-            let c_loss = eval_composite_fidelity_loss(
+            let mut c_loss = eval_composite_fidelity_loss(
                 &c_ink,
                 target_ink,
                 sdf_target,
                 stone_flower_mask,
                 ws,
             );
+            c_loss.total += 0.18 * eval_tip_corner_roi_loss(&c_ink, target_ink, sdf_target, &cand, ws);
             if c_loss.total + 1e-4 < best_loss.total {
                 strokes.clone_from_slice(&cand);
                 best_loss = c_loss;

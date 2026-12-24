@@ -1899,12 +1899,16 @@ pub fn build_continuous_bristle_ir(
 /// 沿单笔弧长逐点提取 Beer-Lambert 光学解混墨量 $D(s)$、局部含水渗晕 $W(s)$ 与飞白率 $F(s)$，
 /// 并通过软单调二次规划（`solve_soft_nonincreasing_qp`）平滑去噪。
 pub fn extract_pointwise_ink_profiles(
-    st: &PlannedStroke,
+    all_strokes: &[PlannedStroke],
+    stroke_idx: usize,
     target_ink: &[f32],
     ws: usize,
     plate_mat: &FittedMaterialParams,
     stone_flower_mask: Option<&[bool]>,
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let Some(st) = all_strokes.get(stroke_idx) else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
     let m = st.points.len();
     if m == 0 {
         return (Vec::new(), Vec::new(), Vec::new());
@@ -1943,6 +1947,18 @@ pub fn extract_pointwise_ink_profiles(
             if let Some(mask) = stone_flower_mask {
                 if mask.get(idx).copied().unwrap_or(false) {
                     return None;
+                }
+            }
+            // 交叉口去污染删失：若该采样点落入其他笔画的墨带内，跳过以防 Beer-Lambert 叠墨偏高
+            for (oj, ost) in all_strokes.iter().enumerate() {
+                if oj == stroke_idx {
+                    continue;
+                }
+                let orad = (ost.brush_size_px * 0.52).clamp(1.2, ws as f32 * 0.16);
+                for op in &ost.points {
+                    if (x - op.x).hypot(y - op.y) < orad {
+                        return None;
+                    }
                 }
             }
             Some(target_ink[idx].clamp(0.0, 1.0))
@@ -2490,12 +2506,29 @@ pub fn export_glyph_ir_and_residual(
             work_size as usize,
             &material.fitted_material,
         );
+        let stone_mask = if fc.target_work_ink.len() == (work_size as usize) * (work_size as usize) {
+            Some(
+                crate::callig_fit::sdf_target::diagnose_carrier_degradation(
+                    &fc.target_work_ink,
+                    work_size as usize,
+                    work_size as usize,
+                    material
+                        .carrier_obs
+                        .as_ref()
+                        .is_some_and(|c| c.carrier_kind == "stone_rubbing"),
+                )
+                .stone_flower_mask,
+            )
+        } else {
+            None
+        };
         let (pw_ink, pw_water, pw_feibai) = extract_pointwise_ink_profiles(
-            st,
+            &fc.strokes,
+            si,
             &fc.target_work_ink,
             work_size as usize,
             &material.fitted_material,
-            None,
+            stone_mask.as_deref(),
         );
         let n_knots = knots.len();
         for ki in 0..n_knots {
@@ -3332,6 +3365,20 @@ pub fn replay_glyph_ir(
                 .max(mat.dry_edge_crispness * 0.5)
                 .clamp(0.08, 0.98),
             ink_floor_luma: mat.ink_floor_luma.clamp(0.0, 0.5),
+            depletion_scale: material
+                .bristle_physics
+                .as_ref()
+                .map(|b| b.depletion_scale.value)
+                .or(mat.depletion_scale)
+                .unwrap_or(1.0)
+                .clamp(0.05, 1.80),
+            bristle_profile_override: material.bristle_physics.as_ref().map(|bp_ir| {
+                crate::bristle3d::BristleProfile::from_continuous_ir(
+                    &mat.brush_name,
+                    max_w_px.clamp(2.0, 240.0),
+                    bp_ir,
+                )
+            }),
             ..InkStrokeRequest::default()
         };
         world.apply_stroke(&req);

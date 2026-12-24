@@ -1633,19 +1633,47 @@ pub(super) fn auto_rectify_topology_from_residuals(
             if turn_deg(&strokes[a].points, ia) <= 42.0 && turn_deg(&strokes[b].points, ib) <= 42.0 {
                 continue;
             }
-            // 构造穿透直行配对 (A_in + B_out, B_in + A_out)
-            let mut cand = strokes.clone();
+            // 构造两种切向连续重连配对并挑选切向余弦和最大者：
+            // 1. 穿透直行配对: (A_in + B_out, B_in + A_out)
+            // 2. 反向拼合配对: (A_in + rev(B_in), rev(A_out) + B_out)
             let a_in = strokes[a].points[..=ia].to_vec();
             let a_out = strokes[a].points[ia..].to_vec();
             let b_in = strokes[b].points[..=ib].to_vec();
             let b_out = strokes[b].points[ib..].to_vec();
-
-            let mut new_a = a_in;
-            new_a.extend_from_slice(&b_out[1..]);
-            let mut new_b = b_in;
-            new_b.extend_from_slice(&a_out[1..]);
-            cand[a].points = new_a;
-            cand[b].points = new_b;
+            let dir_of = |p0: &PlannedStrokePoint, p1: &PlannedStrokePoint| -> (f32, f32) {
+                let dx = p1.x - p0.x;
+                let dy = p1.y - p0.y;
+                let l = dx.hypot(dy).max(1e-4);
+                (dx / l, dy / l)
+            };
+            let da_in = dir_of(&strokes[a].points[ia - 1], &strokes[a].points[ia]);
+            let da_out = dir_of(&strokes[a].points[ia], &strokes[a].points[ia + 1]);
+            let db_in = dir_of(&strokes[b].points[ib - 1], &strokes[b].points[ib]);
+            let db_out = dir_of(&strokes[b].points[ib], &strokes[b].points[ib + 1]);
+            let cos_straight = (da_in.0 * db_out.0 + da_in.1 * db_out.1)
+                + (db_in.0 * da_out.0 + db_in.1 * da_out.1);
+            let cos_reverse = (da_in.0 * (-db_in.0) + da_in.1 * (-db_in.1))
+                + ((-da_out.0) * db_out.0 + (-da_out.1) * db_out.1);
+            let mut cand = strokes.clone();
+            if cos_straight >= cos_reverse {
+                let mut new_a = a_in;
+                new_a.extend_from_slice(&b_out[1..]);
+                let mut new_b = b_in;
+                new_b.extend_from_slice(&a_out[1..]);
+                cand[a].points = new_a;
+                cand[b].points = new_b;
+            } else {
+                let mut rev_b_in = b_in;
+                rev_b_in.reverse();
+                let mut new_a = a_in;
+                new_a.extend_from_slice(&rev_b_in[1..]);
+                let mut rev_a_out = a_out;
+                rev_a_out.reverse();
+                let mut new_b = rev_a_out;
+                new_b.extend_from_slice(&b_out[1..]);
+                cand[a].points = new_a;
+                cand[b].points = new_b;
+            }
 
             let cand_l1 = topo_quick_l1(&cand, target_ink, ws);
             if cand_l1 - cur_l1 < MDL_ACCEPT_DELTA {
@@ -1675,9 +1703,39 @@ pub(super) fn auto_rectify_topology_from_residuals(
             let t1 = topo_sample_ink(target_ink, ws, p1.x, p1.y);
             let r0 = (topo_sample_ink(pred_ink, ws, p0.x, p0.y) - t0).max(0.0);
             let r1 = (topo_sample_ink(pred_ink, ws, p1.x, p1.y) - t1).max(0.0);
+            // 条件 1：跨过背景空隙的幻影跨桥
             if t0 < 0.20 && t1 < 0.20 && r0 > 0.55 && r1 > 0.55 {
                 split_at = Some(i);
                 break;
+            }
+            // 条件 2：非规范锐角误折（> 78°）且外角存在漏墨尖刺 R+ > 0.35（实为两笔搭接出头）
+            if i >= 1 && i + 1 < m {
+                let pm = &strokes[si].points[i - 1];
+                let v1x = p0.x - pm.x;
+                let v1y = p0.y - pm.y;
+                let v2x = p1.x - p0.x;
+                let v2y = p1.y - p0.y;
+                let l1 = v1x.hypot(v1y);
+                let l2 = v2x.hypot(v2y);
+                if l1 > 1.5 && l2 > 1.5 {
+                    let u1x = v1x / l1;
+                    let u1y = v1y / l1;
+                    let u2x = v2x / l2;
+                    let u2y = v2y / l2;
+                    let turn_deg = (u1x * u2x + u1y * u2y).clamp(-1.0, 1.0).acos().to_degrees();
+                    if turn_deg > 78.0 {
+                        let hw = topo_mean_width(&strokes[si]) * 0.65;
+                        let ox = p0.x + u1x * hw;
+                        let oy = p0.y + u1y * hw;
+                        let r_plus = (topo_sample_ink(target_ink, ws, ox, oy)
+                            - topo_sample_ink(pred_ink, ws, ox, oy))
+                            .max(0.0);
+                        if r_plus > 0.35 {
+                            split_at = Some(i);
+                            break;
+                        }
+                    }
+                }
             }
         }
         if let Some(sp) = split_at {

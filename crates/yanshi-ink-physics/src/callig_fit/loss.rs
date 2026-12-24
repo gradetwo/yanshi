@@ -1797,3 +1797,81 @@ pub fn integrate_tip_lag_ode(
     }
     out
 }
+
+/// 高频起收笔与折笔 32×32 ROI 局部保真损失（Sobel 边缘梯度 + SDF 距离）。
+pub fn eval_tip_corner_roi_loss(
+    pred_ink: &[f32],
+    target_ink: &[f32],
+    sdf_target: &crate::callig_fit::sdf_target::PrecomputedSdfTarget,
+    strokes: &[PlannedStroke],
+    ws: usize,
+) -> f32 {
+    if ws < 16 || pred_ink.len() < ws * ws || target_ink.len() < ws * ws || strokes.is_empty() {
+        return 0.0;
+    }
+    let mut anchors: Vec<(f32, f32)> = Vec::with_capacity(strokes.len() * 3);
+    for st in strokes {
+        if let Some(p0) = st.points.first() {
+            anchors.push((p0.x, p0.y));
+        }
+        if let Some(pn) = st.points.last() {
+            anchors.push((pn.x, pn.y));
+        }
+        for w in st.points.windows(3) {
+            let v1x = w[1].x - w[0].x;
+            let v1y = w[1].y - w[0].y;
+            let v2x = w[2].x - w[1].x;
+            let v2y = w[2].y - w[1].y;
+            let l1 = v1x.hypot(v1y);
+            let l2 = v2x.hypot(v2y);
+            if l1 > 1.0 && l2 > 1.0 {
+                let cos = ((v1x * v2x + v1y * v2y) / (l1 * l2)).clamp(-1.0, 1.0);
+                if cos < 0.76 {
+                    anchors.push((w[1].x, w[1].y));
+                }
+            }
+        }
+    }
+    if anchors.is_empty() {
+        return 0.0;
+    }
+    let half_roi = (ws / 8).clamp(6, 16) as isize;
+    let mut roi_sum = 0.0_f32;
+    let mut roi_cnt = 0usize;
+    for &(ax, ay) in anchors.iter().take(18) {
+        let cx = ax.round() as isize;
+        let cy = ay.round() as isize;
+        let x0 = (cx - half_roi).max(1) as usize;
+        let x1 = (cx + half_roi).min(ws as isize - 2) as usize;
+        let y0 = (cy - half_roi).max(1) as usize;
+        let y1 = (cy + half_roi).min(ws as isize - 2) as usize;
+        let mut l1_acc = 0.0_f32;
+        let mut grad_acc = 0.0_f32;
+        let mut sdf_acc = 0.0_f32;
+        let mut n_px = 0usize;
+        for y in y0..=y1 {
+            let row = y * ws;
+            for x in x0..=x1 {
+                let idx = row + x;
+                let p = pred_ink[idx];
+                let t = target_ink[idx];
+                l1_acc += (p - t).abs();
+                let pgx = pred_ink[idx + 1] - pred_ink[idx - 1];
+                let pgy = pred_ink[idx + ws] - pred_ink[idx - ws];
+                let tgx = target_ink[idx + 1] - target_ink[idx - 1];
+                let tgy = target_ink[idx + ws] - target_ink[idx - ws];
+                grad_acc += (pgx - tgx).abs() + (pgy - tgy).abs();
+                if p > 0.20 && p < 0.80 && idx < sdf_target.sdf.len() {
+                    sdf_acc += (sdf_target.sdf[idx].abs().min(8.0)) / 8.0;
+                }
+                n_px += 1;
+            }
+        }
+        if n_px > 0 {
+            let inv = 1.0 / n_px as f32;
+            roi_sum += 0.50 * (l1_acc * inv) + 0.30 * (grad_acc * inv * 0.5) + 0.20 * (sdf_acc * inv);
+            roi_cnt += 1;
+        }
+    }
+    if roi_cnt > 0 { roi_sum / roi_cnt as f32 } else { 0.0 }
+}

@@ -159,6 +159,8 @@ pub struct InkStrokeRequest<'a> {
     pub ink_glue: InkGlueKind,
     /// V4.7 可调耗墨倍率（默认 1.0；< 1.0 如 0.2 适合大排刷/斗笔长距离扫地，0.0=不耗墨）。
     pub depletion_scale: f32,
+    /// 可选连续 6 维物理毫性覆盖（`callig-ir/2.1` 闭环反演与 1:1 物理回放使用）。
+    pub bristle_profile_override: Option<BristleProfile>,
     /// V4.7 蓄墨池容量倍率（默认 1.0；如 3.0 表示大排刷 3 倍蓄墨池容量）。
     pub reservoir_capacity: f32,
     /// V7.5 蓄墨底线保护（0.0..=0.85，默认 0.0 关闭；> 0 时有状态蓄墨耗墨不低于此底线，避免蘸墨末字发虚隐形）。
@@ -350,6 +352,25 @@ pub fn adaptive_evolve_steps(water: f32, po_mo_wet_gate: bool) -> usize {
     }
 }
 
+fn resolve_request_bristle_profile(req: &InkStrokeRequest<'_>) -> BristleProfile {
+    let eff_size = if req.preserve_stroke_width && req.nib_aspect_ratio < 0.85 {
+        let ar = req.nib_aspect_ratio.clamp(0.25, 0.85);
+        req.size_px * (1.0 / (0.60 + 0.40 * ar)).clamp(1.0, 1.40)
+    } else {
+        req.size_px
+    };
+    if let Some(mut ov) = req.bristle_profile_override.clone() {
+        if req.preserve_stroke_width && req.nib_aspect_ratio < 0.85 && req.size_px > 1e-4 {
+            let scale = (eff_size / req.size_px).clamp(1.0, 1.40);
+            ov.belly_radius_px *= scale;
+            ov.length_px *= scale;
+        }
+        ov
+    } else {
+        BristleProfile::for_brush(req.brush_name, eff_size)
+    }
+}
+
 impl Default for InkStrokeRequest<'_> {
     fn default() -> Self {
         Self {
@@ -412,6 +433,7 @@ impl Default for InkStrokeRequest<'_> {
             root_color: None,
             ink_glue: InkGlueKind::Default,
             depletion_scale: 1.0,
+            bristle_profile_override: None,
             reservoir_capacity: 1.0,
             ink_floor: 0.0,
             zhuang_ku_phase: None,
@@ -619,15 +641,7 @@ pub(crate) fn rasterize_stroke_direct_buffer(
     let paper_spec = PaperSubstrateSpec::from_kind(req.paper_kind);
     let paper_seed = splitmix64(doc_seed ^ hash_str(req.layer_id));
     let raster_cfg = BristleRasterConfig {
-        profile: BristleProfile::for_brush(
-            req.brush_name,
-            if req.preserve_stroke_width && req.nib_aspect_ratio < 0.85 {
-                let ar = req.nib_aspect_ratio.clamp(0.25, 0.85);
-                req.size_px * (1.0 / (0.60 + 0.40 * ar)).clamp(1.0, 1.40)
-            } else {
-                req.size_px
-            },
-        ),
+        profile: resolve_request_bristle_profile(req),
         pigment,
         paper: paper_spec,
         seed: stroke_seed,
@@ -1060,15 +1074,7 @@ impl InkPhysicsWorld {
             });
 
         let raster_cfg = BristleRasterConfig {
-            profile: BristleProfile::for_brush(
-                req.brush_name,
-                if req.preserve_stroke_width && req.nib_aspect_ratio < 0.85 {
-                    let ar = req.nib_aspect_ratio.clamp(0.25, 0.85);
-                    req.size_px * (1.0 / (0.60 + 0.40 * ar)).clamp(1.0, 1.40)
-                } else {
-                    req.size_px
-                },
-            ),
+            profile: resolve_request_bristle_profile(req),
             pigment,
             paper: paper_spec,
             seed: stroke_seed,
@@ -1384,15 +1390,7 @@ impl InkPhysicsWorld {
             });
 
         let raster_cfg = BristleRasterConfig {
-            profile: BristleProfile::for_brush(
-                req.brush_name,
-                if req.preserve_stroke_width && req.nib_aspect_ratio < 0.85 {
-                    let ar = req.nib_aspect_ratio.clamp(0.25, 0.85);
-                    req.size_px * (1.0 / (0.60 + 0.40 * ar)).clamp(1.0, 1.40)
-                } else {
-                    req.size_px
-                },
-            ),
+            profile: resolve_request_bristle_profile(req),
             pigment,
             paper: paper_spec,
             seed: stroke_seed,

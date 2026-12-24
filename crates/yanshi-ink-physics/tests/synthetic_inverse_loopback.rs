@@ -280,3 +280,78 @@ fn expand_stroke_with_micro_actions_synthesizes_entry_pivot_exit_gestures() {
         assert!(t1 > t0, "non-monotonic time_ms: {t0} -> {t1}");
     }
 }
+
+#[test]
+fn bristle_profile_override_drives_real_3d_physics_rendering() {
+    let pts: Vec<StrokeSamplePoint> = (0..12)
+        .map(|i| StrokeSamplePoint {
+            x: 18.0 + i as f32 * 8.5,
+            y: 64.0 + ((i as f32 * 0.45).sin() * 14.0),
+            pressure: 0.72,
+            tilt_x: 0.15,
+            tilt_y: -0.10,
+            width: None,
+            width_left: Some(6.0),
+            width_right: Some(6.0),
+            nib_angle_deg: Some(42.0),
+            dwell: 0.12,
+            time_ms: Some(i as f32 * 18.0),
+            dwell_ms: Some(12.0),
+            z: Some(0.32),
+            roll_deg: Some(0.0),
+            nib_ar: Some(0.65),
+            tilt_angle_deg: Some(12.0),
+        })
+        .collect();
+
+    let render_with_override = |stiffness: f32, tip_sharpness: f32, split_threshold: f32| -> Vec<u8> {
+        let mut prof = BristleProfile::for_brush("maobi-jianhao", 16.0);
+        prof.stiffness = stiffness;
+        prof.tip_sharpness = tip_sharpness;
+        prof.split_threshold = split_threshold;
+        let mut world = InkPhysicsWorld::new(77, 128, 128);
+        let req = InkStrokeRequest {
+            layer_id: "ov",
+            atom_seq: 1,
+            brush_name: "maobi-jianhao",
+            size_px: 16.0,
+            points: &pts,
+            use_reservoir: false,
+            fallback_tip_rgb: [16, 15, 14],
+            fallback_belly_rgb: [28, 26, 24],
+            fallback_tip_ink: 0.90,
+            fallback_belly_ink: 0.70,
+            fallback_water: 0.25,
+            paper_kind: XuanPaperKind::parse("xuan_raw"),
+            evolve_steps: 2,
+            bristle_profile_override: Some(prof),
+            ..InkStrokeRequest::default()
+        };
+        world.apply_stroke(&req);
+        let rect = yanshi_ink_physics::tile_field::PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 128,
+            y1: 128,
+        };
+        let base = vec![245u8; 128 * 128 * 4];
+        let mut out = base.clone();
+        if let Some(layer) = world.layer("ov") {
+            layer.composite_rect_over_base(rect, 128, 128, &base, &mut out);
+        }
+        out
+    };
+
+    let stiff_sharp = render_with_override(0.92, 0.95, 0.95);
+    let soft_splay = render_with_override(0.18, 0.28, 0.15);
+    let l1_diff: u64 = stiff_sharp
+        .iter()
+        .zip(soft_splay.iter())
+        .map(|(a, b)| a.abs_diff(*b) as u64)
+        .sum();
+    assert!(
+        l1_diff > 2000,
+        "bristle_profile_override must measurably alter 3D brush rendering (l1_diff={})",
+        l1_diff
+    );
+}
