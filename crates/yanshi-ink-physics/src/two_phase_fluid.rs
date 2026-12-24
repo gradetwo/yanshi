@@ -1745,7 +1745,7 @@ fn barrier_transmission(src_barrier: u8, dst_barrier: u8, dst_water: f32) -> f32
         return 1.0;
     }
     let b = u8_to_f32(src_barrier.max(dst_barrier));
-    let dry_factor = if dst_water < 0.06 { 1.0 } else { 0.82 };
+    let dry_factor = 1.0 - 0.18 * smoothstep(0.03, 0.10, dst_water);
     (1.0 - b * dry_factor).clamp(0.015, 1.0)
 }
 

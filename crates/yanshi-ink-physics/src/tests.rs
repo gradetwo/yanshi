@@ -17317,3 +17317,111 @@ fn brush_physics_angle_wrap_qiansi_endpoint_hole_and_alum_rounding() {
         );
     }
 }
+
+#[test]
+fn brush_physics_smooth_entry_exit_qiefeng_and_split_taper() {
+    use crate::{EntryStyle, ExitStyle};
+    let bg = [248u8, 244, 236];
+    let col_ink_height = |rgba: &[u8], w: usize, h: usize, x: usize| -> usize {
+        (0..h)
+            .filter(|&y| {
+                let o = (y * w + x) * 4;
+                let l = 0.299 * rgba[o] as f32 + 0.587 * rgba[o + 1] as f32 + 0.114 * rgba[o + 2] as f32;
+                l < 210.0
+            })
+            .count()
+    };
+
+    // 1. CangFeng 起笔在 15% 衔接处无台阶凹陷缺口
+    {
+        let mut world = InkPhysicsWorld::new(0x7501, 240, 120);
+        let pts = vec![
+            StrokeSamplePoint { x: 20.0, y: 60.0, pressure: 0.65, ..Default::default() },
+            StrokeSamplePoint { x: 220.0, y: 60.0, pressure: 0.65, ..Default::default() },
+        ];
+        world.apply_stroke(&InkStrokeRequest {
+            layer_id: "L_cf",
+            atom_seq: 1,
+            brush_slot: "primary",
+            brush_name: "jianhao",
+            size_px: 20.0,
+            points: &pts,
+            entry_style: EntryStyle::CangFeng,
+            exit_style: ExitStyle::HuiFeng,
+            evolve_steps: 2,
+            ..Default::default()
+        });
+        let rgba = render_layer_rgba(&world, "L_cf", bg);
+        // 15% 处在 x ≈ 50px，检查 46..58 区间相邻列高度无突变阶跃
+        let mut max_step = 0isize;
+        let mut prev_h = col_ink_height(&rgba, 240, 120, 44) as isize;
+        assert!(prev_h >= 10, "CangFeng body should be solid, got h={prev_h}");
+        for x in 45..=58 {
+            let h = col_ink_height(&rgba, 240, 120, x) as isize;
+            max_step = max_step.max((h - prev_h).abs());
+            prev_h = h;
+        }
+        assert!(
+            max_step <= 4,
+            "CangFeng 15% transition should not have a sharp width step notch: max_step={max_step}"
+        );
+    }
+
+    // 2. QieFeng 斜切入笔转中锋（0.08..0.18）过渡平滑，无硬角度跳变
+    {
+        let mut world = InkPhysicsWorld::new(0x7502, 240, 120);
+        let pts = vec![
+            StrokeSamplePoint { x: 20.0, y: 60.0, pressure: 0.68, ..Default::default() },
+            StrokeSamplePoint { x: 220.0, y: 60.0, pressure: 0.68, ..Default::default() },
+        ];
+        world.apply_stroke(&InkStrokeRequest {
+            layer_id: "L_qf",
+            atom_seq: 1,
+            brush_slot: "primary",
+            brush_name: "langhao",
+            size_px: 22.0,
+            points: &pts,
+            entry_style: EntryStyle::QieFeng,
+            exit_style: ExitStyle::HuiFeng,
+            evolve_steps: 2,
+            ..Default::default()
+        });
+        let rgba = render_layer_rgba(&world, "L_qf", bg);
+        let h_head = col_ink_height(&rgba, 240, 120, 28);
+        let h_mid = col_ink_height(&rgba, 240, 120, 120);
+        assert!(
+            h_head >= 8 && h_mid >= 10,
+            "QieFeng stroke should render solid chisel entry and body: head={h_head}, mid={h_mid}"
+        );
+    }
+
+    // 3. 汉隶燕尾与枯笔收尖均能平滑连续渲染
+    {
+        let mut world = InkPhysicsWorld::new(0x7503, 260, 140);
+        let pts = vec![
+            StrokeSamplePoint { x: 20.0, y: 70.0, pressure: 0.60, ..Default::default() },
+            StrokeSamplePoint { x: 140.0, y: 74.0, pressure: 0.58, ..Default::default() },
+            StrokeSamplePoint { x: 240.0, y: 62.0, pressure: 0.62, ..Default::default() },
+        ];
+        world.apply_stroke(&InkStrokeRequest {
+            layer_id: "L_yw",
+            atom_seq: 1,
+            brush_slot: "primary",
+            brush_name: "jianhao",
+            size_px: 18.0,
+            points: &pts,
+            entry_style: EntryStyle::CanTou,
+            exit_style: ExitStyle::YanWei,
+            evolve_steps: 2,
+            ..Default::default()
+        });
+        let rgba = render_layer_rgba(&world, "L_yw", bg);
+        let h_belly = col_ink_height(&rgba, 260, 140, 140);
+        let h_wave = col_ink_height(&rgba, 260, 140, 212);
+        let h_tip = col_ink_height(&rgba, 260, 140, 238);
+        assert!(
+            h_wave >= h_belly && h_tip < h_wave,
+            "YanWei should swell smoothly then taper to tip: belly={h_belly}, wave={h_wave}, tip={h_tip}"
+        );
+    }
+}

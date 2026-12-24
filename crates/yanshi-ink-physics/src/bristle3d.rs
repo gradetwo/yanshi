@@ -3569,36 +3569,37 @@ pub fn rasterize_stroke_buffer(
                     0.26 + 0.74 * smoothstep(0.0, (0.45 * l).max(4.0), cur_travel)
                 }
                 EntryStyle::CangFeng => {
-                    // V11.0 藏锋逆入顿笔：起笔前 15% 形成方润顿肩并微聚墨量，严控膨胀上限杜绝蒜头棒槌
+                    // V11.0 藏锋逆入顿笔：起笔前 15% 形成方润顿肩并微聚墨量，平滑衔接行笔 1.0 消除台阶缺口
                     if stroke_u < 0.15 {
                         let phase = (stroke_u / 0.15).clamp(0.0, 1.0);
                         let press = libm::sinf(phase * core::f32::consts::PI);
                         callig_square_boost = callig_square_boost.max(0.56 * (1.0 - phase * 0.60));
                         callig_ink_boost *= 1.0 + 0.10 * press;
-                        0.92 + 0.11 * press
+                        0.92 + 0.08 * smoothstep(0.0, 1.0, phase) + 0.11 * press
                     } else {
                         1.0
                     }
                 }
                 EntryStyle::QieFeng => {
-                    // V11.0 刀切方笔入纸：0–14% 弧长生成 35°–48° 锐利斜切直刃棱角，严禁退化成圆头蒜包
+                    // V11.0 刀切方笔入纸：0–14% 弧长生成 35°–48° 锐利斜切直刃棱角，平滑收归行笔 1.0
                     if stroke_u < 0.14 {
                         let phase = (stroke_u / 0.14).clamp(0.0, 1.0);
+                        let fade = 1.0 - smoothstep(0.0, 1.0, phase);
                         callig_square_boost = callig_square_boost.max(0.84 * (1.0 - phase * 0.55));
-                        callig_ink_boost *= 1.0 + 0.12 * (1.0 - phase);
-                        0.94 + 0.08 * (1.0 - phase)
+                        callig_ink_boost *= 1.0 + 0.12 * fade;
+                        1.0 + 0.06 * fade
                     } else {
                         1.0
                     }
                 }
                 EntryStyle::CanTou => {
-                    // V6.0 汉隶蚕头 + V12.6 短画防鼓包保护：仅长画充分蓄墨成蚕首，短画自动克制
+                    // V6.0 汉隶蚕头 + V12.6 短画防鼓包保护：仅长画充分蓄墨成蚕首，短画自动克制并平滑衔接 1.0
                     if stroke_u < 0.20 {
                         let len_gate = smoothstep(r_base * 2.2, r_base * 4.5, total_stroke_len);
                         let phase = (stroke_u / 0.20).clamp(0.0, 1.0);
                         let bulb = libm::sinf(phase * core::f32::consts::PI) * len_gate;
                         callig_ink_boost *= 1.0 + 0.14 * bulb;
-                        1.02 + 0.28 * bulb
+                        1.0 + 0.02 * (1.0 - phase) + 0.28 * bulb
                     } else {
                         1.0
                     }
@@ -3638,7 +3639,7 @@ pub fn rasterize_stroke_buffer(
                         callig_ink_boost *= 1.0 + 0.08 * press;
                         1.0 + 0.15 * press
                     } else if stroke_u > 0.94 {
-                        let tuck = ((stroke_u - 0.94) / 0.06).clamp(0.0, 1.0);
+                        let tuck = smoothstep(0.94, 1.0, stroke_u);
                         1.0 - 0.24 * tuck
                     } else {
                         1.0
@@ -3661,7 +3662,7 @@ pub fn rasterize_stroke_buffer(
                         callig_ink_boost *= 1.0 + 0.10 * press;
                         1.0 + 0.12 * press
                     } else if stroke_u > 0.94 {
-                        let tuck = ((stroke_u - 0.94) / 0.06).clamp(0.0, 1.0);
+                        let tuck = smoothstep(0.94, 1.0, stroke_u);
                         1.0 - 0.18 * tuck
                     } else {
                         1.0
@@ -3675,7 +3676,7 @@ pub fn rasterize_stroke_buffer(
                         callig_ink_boost *= 1.0 + 0.14 * swell;
                         1.0 + 0.42 * swell
                     } else if stroke_u > 0.89 {
-                        let flick = ((stroke_u - 0.89) / 0.11).clamp(0.0, 1.0);
+                        let flick = smoothstep(0.89, 1.0, stroke_u);
                         chufeng_elong = flick * 1.05;
                         (1.42 * (1.0 - 0.84 * flick)).max(0.20)
                     } else {
@@ -3685,7 +3686,7 @@ pub fn rasterize_stroke_buffer(
                 ExitStyle::ZhuanRound => {
                     // V6.0 篆书玉筋圆收：全程等粗，末 8% 均匀圆润收束
                     if stroke_u > 0.92 {
-                        let tuck = ((stroke_u - 0.92) / 0.08).clamp(0.0, 1.0);
+                        let tuck = smoothstep(0.92, 1.0, stroke_u);
                         1.0 - 0.10 * tuck
                     } else {
                         1.0
@@ -4098,10 +4099,12 @@ pub fn rasterize_stroke_buffer(
         };
         let dry_deficit = (cfg.profile.split_threshold - water_load).max(0.0)
             / cfg.profile.split_threshold.max(0.05);
-        st.split_factor = if w_contact >= 1.25 {
-            ((dry_deficit * (0.45 + 0.55 * p) * (1.0 - 0.92 * heavy_split_suppress))
+        let split_width_gate = smoothstep(0.95, 1.65, w_contact);
+        st.split_factor = if split_width_gate > 1e-4 {
+            (((dry_deficit * (0.45 + 0.55 * p) * (1.0 - 0.92 * heavy_split_suppress))
                 + splay_boost * 0.85)
-                .clamp(0.0, 1.0)
+                .clamp(0.0, 1.0))
+                * split_width_gate
         } else {
             0.0
         };
@@ -4121,15 +4124,29 @@ pub fn rasterize_stroke_buffer(
                     if let Some(deg) = cfg.nib_angle_deg {
                         let rad = (deg + cfg.nib_offset_deg).to_radians();
                         (libm::cosf(rad), libm::sinf(rad))
-                    } else if bend_mag > 0.25 {
-                        (st.bend_vec[0] / bend_mag, st.bend_vec[1] / bend_mag)
                     } else {
-                        (-move_dir[0], -move_dir[1])
+                        let bt = smoothstep(0.12, 0.45, bend_mag);
+                        if bt > 1e-4 && bend_mag > 1e-4 {
+                            let bx = st.bend_vec[0] / bend_mag;
+                            let by = st.bend_vec[1] / bend_mag;
+                            let mx = -move_dir[0] * (1.0 - bt) + bx * bt;
+                            let my = -move_dir[1] * (1.0 - bt) + by * bt;
+                            let ml = (mx * mx + my * my).sqrt();
+                            if ml > 1e-4 { (mx / ml, my / ml) } else { (bx, by) }
+                        } else {
+                            (-move_dir[0], -move_dir[1])
+                        }
                     }
                 }
                 NibOrientation::Tangent | NibOrientation::Auto => {
-                    let (tx, ty) = if bend_mag > 0.25 {
-                        (st.bend_vec[0] / bend_mag, st.bend_vec[1] / bend_mag)
+                    let bt = smoothstep(0.12, 0.45, bend_mag);
+                    let (tx, ty) = if bt > 1e-4 && bend_mag > 1e-4 {
+                        let bx = st.bend_vec[0] / bend_mag;
+                        let by = st.bend_vec[1] / bend_mag;
+                        let mx = -move_dir[0] * (1.0 - bt) + bx * bt;
+                        let my = -move_dir[1] * (1.0 - bt) + by * bt;
+                        let ml = (mx * mx + my * my).sqrt();
+                        if ml > 1e-4 { (mx / ml, my / ml) } else { (bx, by) }
                     } else {
                         (-move_dir[0], -move_dir[1])
                     };
@@ -4158,8 +4175,20 @@ pub fn rasterize_stroke_buffer(
         } else {
             0.0
         };
-        let (ux, uy) = if qiefeng_blend > 0.25 && eff_nib_angle.is_none() {
-            (entry_bcos, entry_bsin)
+        let (ux, uy) = if qiefeng_blend > 1e-3 && eff_nib_angle.is_none() {
+            let sgn = if entry_bcos * ux + entry_bsin * uy < 0.0 {
+                -1.0
+            } else {
+                1.0
+            };
+            let mx = ux * (1.0 - qiefeng_blend) + (entry_bcos * sgn) * qiefeng_blend;
+            let my = uy * (1.0 - qiefeng_blend) + (entry_bsin * sgn) * qiefeng_blend;
+            let ml = (mx * mx + my * my).sqrt();
+            if ml > 1e-4 {
+                (mx / ml, my / ml)
+            } else {
+                (entry_bcos, entry_bsin)
+            }
         } else {
             (ux, uy)
         };
