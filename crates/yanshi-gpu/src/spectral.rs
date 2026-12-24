@@ -736,12 +736,10 @@ impl SpectralGpuEngine {
 
         let out_u32_len = origins.len() * 4096;
         let out_bytes_len = out_u32_len * 4;
-        let out_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("sub-out"),
-            size: out_bytes_len as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
+        let u_usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+        let s_usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        let out_usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
+        let out_buf = self.acquire_buffer("sub-out", out_bytes_len as u64, out_usage);
 
         let bg_layout = self.substrate_pipeline.get_bind_group_layout(0);
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -783,7 +781,12 @@ impl SpectralGpuEngine {
         }
         self.queue.submit(Some(enc.finish()));
 
-        let raw = self.readback_buffer(&out_buf, out_bytes_len)?;
+        let raw = self.readback_buffer(&out_buf, out_bytes_len);
+        self.release_buffer(u_buf, u_usage);
+        self.release_buffer(origin_buf, s_usage);
+        self.release_buffer(fiber_buf, s_usage);
+        self.release_buffer(out_buf, out_usage);
+        let raw = raw?;
         let mut out = Vec::with_capacity(out_u32_len);
         for c in raw.chunks_exact(4) {
             out.push(u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
@@ -812,18 +815,17 @@ impl SpectralGpuEngine {
             return Err("pme_input_length_mismatch".to_owned());
         }
 
-        // 为 4 个色阶分别准备 Uniform，使整个多步循环可在单次 CommandEncoder 内零停顿派发
-        let mut color_uniform_bufs = Vec::with_capacity(4);
-        for color in 0u32..4u32 {
-            let mut u = base_uniforms;
-            u.active_tile_count = tile_count as u32;
-            u.color_pass_id = color;
-            color_uniform_bufs.push(self.create_buffer_with_bytes(
-                "pme-u",
-                &u.to_le_bytes(),
-                wgpu::BufferUsages::UNIFORM,
-            ));
-        }
+        let u_usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+        let s_usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        let rw_usage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_SRC
+            | wgpu::BufferUsages::COPY_DST;
+
+        let mut u = base_uniforms;
+        u.active_tile_count = tile_count as u32;
+        u.color_pass_id = 0;
+        let u_buf =
+            self.create_buffer_with_bytes("pme-u", &u.to_le_bytes(), wgpu::BufferUsages::UNIFORM);
 
         let mut meta_bytes = Vec::with_capacity(tile_count * 32);
         for m in metas {
@@ -859,12 +861,7 @@ impl SpectralGpuEngine {
             &fluid_bytes,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         );
-        let fluid_b = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("pme-fluid-b"),
-            size: fluid_bytes.len() as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
+        let fluid_b = self.acquire_buffer("pme-fluid-b", fluid_bytes.len() as u64, rw_usage);
 
         let mut state_bytes = Vec::with_capacity(total_px * 32);
         for s in state_io {
@@ -877,49 +874,44 @@ impl SpectralGpuEngine {
         );
 
         let bg_layout = self.pme_pipeline.get_bind_group_layout(0);
-        // 预先构建 8 个 BindGroup（4 色 × 2 个 ping-pong 方向：A->B 与 B->A）
-        let mut bgs_a_to_b = Vec::with_capacity(4);
-        let mut bgs_b_to_a = Vec::with_capacity(4);
-        for color in 0..4 {
-            let make_bg = |in_buf: &wgpu::Buffer, out_buf: &wgpu::Buffer| {
-                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("pme-bg"),
-                    layout: &bg_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: color_uniform_bufs[color].as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: meta_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: spec_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: sub_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: in_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 5,
-                            resource: out_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 6,
-                            resource: state_buf.as_entire_binding(),
-                        },
-                    ],
-                })
-            };
-            bgs_a_to_b.push(make_bg(&fluid_a, &fluid_b));
-            bgs_b_to_a.push(make_bg(&fluid_b, &fluid_a));
-        }
+        let make_bg = |in_buf: &wgpu::Buffer, out_buf: &wgpu::Buffer| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("pme-bg"),
+                layout: &bg_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: u_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: meta_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: spec_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: sub_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: in_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: out_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: state_buf.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        let bg_a_to_b = make_bg(&fluid_a, &fluid_b);
+        let bg_b_to_a = make_bg(&fluid_b, &fluid_a);
 
         let mut enc = self
             .device
@@ -935,19 +927,27 @@ impl SpectralGpuEngine {
             });
             pass.set_pipeline(&self.pme_pipeline);
             if read_from_a {
-                pass.set_bind_group(0, &bgs_a_to_b[0], &[]);
+                pass.set_bind_group(0, &bg_a_to_b, &[]);
             } else {
-                pass.set_bind_group(0, &bgs_b_to_a[0], &[]);
+                pass.set_bind_group(0, &bg_b_to_a, &[]);
             }
             pass.dispatch_workgroups(8, 8, tile_count as u32);
             read_from_a = !read_from_a;
         }
         self.queue.submit(Some(enc.finish()));
 
-        // 每步 4 次翻转（偶数），最终结果总是在 fluid_a（仍按 read_from_a 动态选择最稳妥）
         let final_fluid_buf = if read_from_a { &fluid_a } else { &fluid_b };
-        let fluid_raw = self.readback_buffer(final_fluid_buf, total_px * 32)?;
-        let state_raw = self.readback_buffer(&state_buf, total_px * 32)?;
+        let fluid_raw = self.readback_buffer(final_fluid_buf, total_px * 32);
+        let state_raw = self.readback_buffer(&state_buf, total_px * 32);
+        self.release_buffer(u_buf, u_usage);
+        self.release_buffer(meta_buf, s_usage);
+        self.release_buffer(spec_buf, s_usage);
+        self.release_buffer(sub_buf, s_usage);
+        self.release_buffer(fluid_a, rw_usage);
+        self.release_buffer(fluid_b, rw_usage);
+        self.release_buffer(state_buf, rw_usage);
+        let fluid_raw = fluid_raw?;
+        let state_raw = state_raw?;
 
         let mut fluid_out = Vec::with_capacity(total_px);
         for c in fluid_raw.chunks_exact(32) {
@@ -1000,12 +1000,11 @@ impl SpectralGpuEngine {
             self.create_buffer_with_bytes("km8-pixels", &px_bytes, wgpu::BufferUsages::STORAGE);
 
         let out_bytes_len = total_px * 4;
-        let out_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("km8-rgba-out"),
-            size: out_bytes_len as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
+        let out_buf = self.acquire_buffer(
+            "km8-rgba-out",
+            out_bytes_len as u64,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        );
 
         let bg_layout = self.km8_pipeline.get_bind_group_layout(0);
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1288,8 +1287,22 @@ impl SpectralGpuEngine {
         }
         self.queue.submit(Some(enc.finish()));
 
-        let lo_raw = self.readback_buffer(&lo_buf, total_px * 16)?;
-        let hi_raw = self.readback_buffer(&hi_buf, total_px * 16)?;
+        let lo_raw = self.readback_buffer(&lo_buf, total_px * 16);
+        let hi_raw = self.readback_buffer(&hi_buf, total_px * 16);
+        self.release_buffer(u_buf, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        self.release_buffer(opt_buf, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        self.release_buffer(masses_buf, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        self.release_buffer(hist_buf, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        self.release_buffer(
+            lo_buf,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        );
+        self.release_buffer(
+            hi_buf,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        );
+        let lo_raw = lo_raw?;
+        let hi_raw = hi_raw?;
         let unpack_vec4s = |raw: &[u8]| {
             let mut out = Vec::with_capacity(total_px);
             for c in raw.chunks_exact(16) {

@@ -422,15 +422,48 @@ pub(super) fn cmyk_to_rgb_display(cmyk: [f32; 4]) -> [f32; 3] {
     ]
 }
 
-/// **颜色 LUT**（纯函数 ✓，不碰文件系统）：`table` 为 `size³ × 3` 扁平表、
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+fn color_lut_gpu_cache() -> &'static std::sync::OnceLock<Option<yanshi_gpu::color_lut::ColorLutGpu>>
+{
+    static CACHE: std::sync::OnceLock<Option<yanshi_gpu::color_lut::ColorLutGpu>> =
+        std::sync::OnceLock::new();
+    &CACHE
+}
+
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+fn try_color_lut_gpu(buffer: &mut Buffer, size: u32, table: &[f32]) -> bool {
+    let pixel_count = (buffer.width() as usize).saturating_mul(buffer.height() as usize);
+    let gpu = color_lut_gpu_cache()
+        .get_or_init(|| yanshi_gpu::color_lut::ColorLutGpu::new().ok())
+        .as_ref();
+    let Some(gpu) = gpu else {
+        return false;
+    };
+    let min_px = if yanshi_gpu::spectral::allow_software_from_env() {
+        1
+    } else {
+        yanshi_gpu::color_lut::color_lut_min_pixels(gpu.device_class())
+    };
+    if pixel_count < min_px {
+        return false;
+    }
+    gpu.apply_color_lut(buffer.pixels_mut(), size, table).is_ok()
+}
+
+/// **颜色 LUT**（纯函数 ✓，不碰文件系统）：`table` 为 `size³ × 3` 扁平表；
+/// 启用 `gpu` feature 且存在硬件 GPU 且像素量达标时自动走 WebGPU Compute Shader，否则无缝回退 CPU SIMD 多线程管线。
 pub fn color_lut(buffer: &mut Buffer, size: u32, table: &[f32]) {
-    let size = size as usize;
-    if size < 2 || table.len() != size * size * size * 3 {
+    let size_usize = size as usize;
+    if size_usize < 2 || table.len() != size_usize * size_usize * size_usize * 3 {
+        return;
+    }
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+    if try_color_lut_gpu(buffer, size, table) {
         return;
     }
     let (w, h) = (buffer.width() as usize, buffer.height() as usize);
     parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
-        crate::simd::color_lut_row(band, table, size);
+        crate::simd::color_lut_row(band, table, size_usize);
     });
 }
 
@@ -880,5 +913,68 @@ pub fn curves(buffer: &mut Buffer, points: &[(f32, f32)], channel: &str) {
         _ => parallel_row_bands(buffer.pixels_mut(), w, h, |_, band| {
             crate::simd::curves_rgb_row(band, &lut, 3);
         }),
+    }
+}
+
+#[cfg(all(test, feature = "gpu", not(target_arch = "wasm32")))]
+mod color_lut_gpu_tests {
+    use super::*;
+
+    #[test]
+    fn color_lut_gpu_matches_cpu_simd_path() {
+        let gpu = match yanshi_gpu::color_lut::ColorLutGpu::new_with_options(true) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("无 GPU/软件 Vulkan 适配器，跳过 color_lut GPU 一致性测试: {e}");
+                return;
+            }
+        };
+        let size = 9usize;
+        let mut table = Vec::with_capacity(size * size * size * 3);
+        for b in 0..size {
+            for g in 0..size {
+                for r in 0..size {
+                    let rf = r as f32 / (size - 1) as f32;
+                    let gf = g as f32 / (size - 1) as f32;
+                    let bf = b as f32 / (size - 1) as f32;
+                    table.push((rf * 0.88 + 0.08 * gf).clamp(0.0, 1.0));
+                    table.push((gf * 0.94 + 0.03 * bf).clamp(0.0, 1.0));
+                    table.push((bf * 0.82 + 0.06 * rf).clamp(0.0, 1.0));
+                }
+            }
+        }
+        let mut buf_cpu = Buffer::new(0, 0, 64, 32);
+        for (idx, px) in buf_cpu.pixels_mut().chunks_exact_mut(4).enumerate() {
+            let a = match idx % 6 {
+                0 => 0.0,
+                1 => 1.0,
+                _ => ((idx % 9) as f32 + 1.0) / 10.0,
+            };
+            px[0] = ((idx * 29) % 256) as f32 / 255.0 * a;
+            px[1] = ((idx * 61) % 256) as f32 / 255.0 * a;
+            px[2] = ((idx * 97) % 256) as f32 / 255.0 * a;
+            px[3] = a;
+        }
+        let mut buf_gpu = buf_cpu.clone();
+
+        // CPU SIMD 基准
+        let (w, h) = (buf_cpu.width() as usize, buf_cpu.height() as usize);
+        parallel_row_bands(buf_cpu.pixels_mut(), w, h, |_, band| {
+            crate::simd::color_lut_row(band, &table, size);
+        });
+        // GPU Compute
+        gpu.apply_color_lut(buf_gpu.pixels_mut(), size as u32, &table)
+            .expect("GPU 3D LUT failed");
+
+        let max_err = buf_cpu
+            .pixels()
+            .iter()
+            .zip(buf_gpu.pixels().iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_err < 1e-5,
+            "yanshi-render color_lut GPU vs CPU SIMD mismatch: max_err={max_err}"
+        );
     }
 }

@@ -122,6 +122,34 @@ mod gpu_impl {
         }
     }
 
+    /// 异步初始化并缓存光谱 GPU 引擎（供 `wasm32` / 浏览器 WebGPU 及异步 Native 启动路径使用）。
+    ///
+    /// 初始化成功后，后续 `try_*_gpu` 同步调度路径可直接命中已缓存的 `SpectralGpuEngine`。
+    pub async fn init_spectral_gpu_async(allow_software: bool) -> Result<String, String> {
+        let slot = if allow_software { &ANY_ENGINE } else { &HW_ENGINE };
+        if let Some(existing) = slot.get() {
+            return match existing {
+                Ok(eng) => Ok(eng.adapter_note().to_owned()),
+                Err(e) => Err(e.clone()),
+            };
+        }
+        match SpectralGpuEngine::new_async(allow_software).await {
+            Ok(eng) => {
+                let note = eng.adapter_note().to_owned();
+                let is_hw = eng.is_hardware_accelerated();
+                let _ = slot.set(Ok(eng));
+                if !allow_software && is_hw {
+                    // HW_ENGINE 已填充
+                }
+                Ok(note)
+            }
+            Err(e) => {
+                let _ = slot.set(Err(e.clone()));
+                Err(e)
+            }
+        }
+    }
+
     pub fn query_status(
         pref: ComputeBackendPreference,
         last_backend: ActiveComputeBackend,
@@ -772,6 +800,11 @@ mod gpu_impl {
 mod gpu_impl {
     use super::*;
 
+    /// 未编译 `gpu` feature 时的异步初始化回退实现。
+    pub async fn init_spectral_gpu_async(_allow_software: bool) -> Result<String, String> {
+        Err("gpu_feature_disabled（使用 CPU 管线）".to_owned())
+    }
+
     pub fn query_status(
         _pref: ComputeBackendPreference,
         last_backend: ActiveComputeBackend,
@@ -851,6 +884,6 @@ mod gpu_impl {
 }
 
 pub use gpu_impl::{
-    query_status, try_bake_fixtures_gpu, try_bake_substrates_gpu, try_render_km8_gpu,
-    try_snapshot_km8_gpu, try_step_pme_fluid_gpu,
+    init_spectral_gpu_async, query_status, try_bake_fixtures_gpu, try_bake_substrates_gpu,
+    try_render_km8_gpu, try_snapshot_km8_gpu, try_step_pme_fluid_gpu,
 };

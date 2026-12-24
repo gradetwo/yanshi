@@ -1305,6 +1305,77 @@ impl WasmInkWorld {
         json!({ "ok": true, "brush_slot": slot }).to_string()
     }
 
+    /// 查询光谱引擎当前 GPU/CPU 计算后端状态（含自动回退原因与最近一次执行后端）。
+    pub fn spectral_compute_status_json(&self) -> String {
+        let status = self.world.spectral_compute_status();
+        let pref = match self.world.spectral_backend_preference {
+            yanshi_ink_physics::spectral_engine::ComputeBackendPreference::Auto => "auto",
+            yanshi_ink_physics::spectral_engine::ComputeBackendPreference::ForceCpu => "cpu",
+            yanshi_ink_physics::spectral_engine::ComputeBackendPreference::ForceGpu {
+                allow_software: false,
+            } => "gpu",
+            yanshi_ink_physics::spectral_engine::ComputeBackendPreference::ForceGpu {
+                allow_software: true,
+            } => "gpu_software",
+        };
+        let last_backend = match status.last_backend {
+            yanshi_ink_physics::spectral_engine::ActiveComputeBackend::Cpu => "cpu",
+            yanshi_ink_physics::spectral_engine::ActiveComputeBackend::GpuHardware => "gpu_hardware",
+            yanshi_ink_physics::spectral_engine::ActiveComputeBackend::GpuSoftware => "gpu_software",
+        };
+        json!({
+            "ok": true,
+            "preference": pref,
+            "compiled_with_gpu": status.compiled_with_gpu,
+            "gpu_available": status.gpu_available,
+            "is_hardware_accelerated": status.is_hardware_accelerated,
+            "adapter_note": status.adapter_note,
+            "last_backend": last_backend,
+        })
+        .to_string()
+    }
+
+    /// 设置光谱引擎计算后端偏好：`auto` / `cpu` / `gpu` / `gpu_software`（或 JSON 对象）。
+    pub fn set_spectral_backend_preference_json(&mut self, request_json: &str) -> String {
+        use yanshi_ink_physics::spectral_engine::ComputeBackendPreference;
+        let trimmed = request_json.trim();
+        let pref = if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            let mode = v
+                .get("preference")
+                .or_else(|| v.get("mode"))
+                .and_then(Value::as_str)
+                .or_else(|| v.as_str())
+                .unwrap_or("auto");
+            let allow_sw = v
+                .get("allow_software")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match mode.to_ascii_lowercase().as_str() {
+                "cpu" | "force_cpu" => ComputeBackendPreference::ForceCpu,
+                "gpu_software" | "force_gpu_software" => {
+                    ComputeBackendPreference::ForceGpu { allow_software: true }
+                }
+                "gpu" | "force_gpu" => ComputeBackendPreference::ForceGpu {
+                    allow_software: allow_sw,
+                },
+                _ => ComputeBackendPreference::Auto,
+            }
+        } else {
+            match trimmed.to_ascii_lowercase().as_str() {
+                "cpu" | "force_cpu" => ComputeBackendPreference::ForceCpu,
+                "gpu_software" | "force_gpu_software" => {
+                    ComputeBackendPreference::ForceGpu { allow_software: true }
+                }
+                "gpu" | "force_gpu" => ComputeBackendPreference::ForceGpu {
+                    allow_software: false,
+                },
+                _ => ComputeBackendPreference::Auto,
+            }
+        };
+        self.world.set_spectral_backend_preference(pref);
+        self.spectral_compute_status_json()
+    }
+
     /// 使用第一性原理 `spectral_engine`（8 波段 K-M + 4 槽 PME + 9×6 XPBD + 2D 蓄墨池）执行一笔提交，
     /// 随后调用 `take_last_delta_rgba()` 获取无色偏 sRGB RGBA8 脏矩形缓冲。
     pub fn apply_stroke_spectral_json(&mut self, request_json: &str) -> String {
@@ -1540,6 +1611,29 @@ fn clip_polygon_halfplane(poly: &[[f32; 2]], ax: f32, ay: f32, max_t: f32) -> Ve
         }
     }
     out
+}
+
+/// 异步初始化光谱引擎 WebGPU Compute 管线（仅在启用 `gpu` feature 时导出；失败时自动保持 CPU 回退）。
+#[cfg(feature = "gpu")]
+#[wasm_bindgen]
+pub async fn init_spectral_gpu_async(allow_software: bool) -> String {
+    match yanshi_ink_physics::spectral_engine::gpu_backend::init_spectral_gpu_async(allow_software)
+        .await
+    {
+        Ok(adapter) => json!({
+            "ok": true,
+            "gpu_available": true,
+            "adapter_note": adapter,
+        })
+        .to_string(),
+        Err(e) => json!({
+            "ok": false,
+            "gpu_available": false,
+            "error": e,
+            "note": "WebGPU 初始化失败或已跳过软件渲染器，自动保持 CPU 管线",
+        })
+        .to_string(),
+    }
 }
 
 #[cfg(test)]
