@@ -17059,3 +17059,115 @@ fn soft_brush_organic_arc_monotone_width_and_bowed_chisel() {
         .count();
     assert!(ink_px > 1800, "Soft brush arc stroke should render rich continuous ink: {ink_px}");
 }
+
+#[test]
+fn brush_physics_inertia_single_tap_hook_taper_and_wash_corner_rounding() {
+    // 1. 逆锋微钩收尖：pre/post 宽度应低于起收主体宽度，不拖带全宽硬圆柱
+    let base_pts = vec![
+        StrokeSamplePoint { x: 40.0, y: 60.0, pressure: 0.85, width: Some(24.0), ..Default::default() },
+        StrokeSamplePoint { x: 140.0, y: 60.0, pressure: 0.85, width: Some(24.0), ..Default::default() },
+    ];
+    let hooked = crate::bristle3d::apply_micro_reverse_hook(
+        &base_pts,
+        crate::EntryStyle::CangFeng,
+        crate::ExitStyle::HuiFeng,
+        12.0,
+    );
+    assert_eq!(hooked.len(), 4);
+    assert!(hooked[0].width.unwrap() < 20.0 && hooked[3].width.unwrap() < 19.0);
+
+    // 2. 单点落笔/苔点：无倾角时自然 45° 斜落圆润成点，不呈水平子弹头
+    {
+        let mut world = InkPhysicsWorld::new(0x7401, 120, 120);
+        let tap = vec![StrokeSamplePoint { x: 60.0, y: 60.0, pressure: 0.88, ..Default::default() }];
+        let mut req = InkStrokeRequest::default();
+        req.layer_id = "L_tap";
+        req.brush_name = "maobi-yanghao";
+        req.paper_kind = XuanPaperKind::XuanRaw;
+        req.points = &tap;
+        req.size_px = 28.0;
+        req.fallback_tip_ink = 0.94;
+        req.fallback_belly_ink = 0.88;
+        req.fallback_water = 0.48;
+        req.evolve_steps = 1;
+        req.atom_seq = 1;
+        world.apply_stroke(&req);
+
+        let bg = [248u8, 244, 236];
+        let rgba = render_layer_rgba(&world, "L_tap", bg);
+        let ink_px = rgba
+            .chunks_exact(4)
+            .filter(|c| (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) < 160.0)
+            .count();
+        assert!(ink_px > 260, "Single-tap dot should render plump organic touch: {ink_px}");
+    }
+
+    // 3. 笔毫铺毫/回弹惯性：羊毫急提时过渡平滑无瞬断阶梯
+    {
+        let mut world = InkPhysicsWorld::new(0x7402, 220, 120);
+        let pts = vec![
+            StrokeSamplePoint { x: 30.0, y: 60.0, pressure: 0.92, ..Default::default() },
+            StrokeSamplePoint { x: 100.0, y: 60.0, pressure: 0.92, ..Default::default() },
+            StrokeSamplePoint { x: 104.0, y: 60.0, pressure: 0.25, ..Default::default() },
+            StrokeSamplePoint { x: 180.0, y: 60.0, pressure: 0.25, ..Default::default() },
+        ];
+        let mut req = InkStrokeRequest::default();
+        req.layer_id = "L_inert";
+        req.brush_name = "maobi-yanghao";
+        req.paper_kind = XuanPaperKind::XuanRaw;
+        req.points = &pts;
+        req.size_px = 30.0;
+        req.fallback_tip_ink = 0.92;
+        req.fallback_belly_ink = 0.86;
+        req.fallback_water = 0.48;
+        req.evolve_steps = 1;
+        req.atom_seq = 1;
+        world.apply_stroke(&req);
+
+        let bg = [248u8, 244, 236];
+        let rgba = render_layer_rgba(&world, "L_inert", bg);
+        let col_height = |x: usize| -> usize {
+            (20..100usize)
+                .filter(|&y| {
+                    let off = (y * 220 + x) * 4;
+                    (0.299 * rgba[off] as f32 + 0.587 * rgba[off + 1] as f32 + 0.114 * rgba[off + 2] as f32) < 160.0
+                })
+                .count()
+        };
+        let h_before = col_height(98);
+        let h_after = col_height(106);
+        let h_far = col_height(160);
+        assert!(
+            h_before > h_far + 6 && h_after > h_far + 2,
+            "Soft YangHao rebound inertia should smoothly taper width after abrupt lift: before={h_before}, after={h_after}, far={h_far}"
+        );
+    }
+
+    // 4. 泼墨粗多边形表面张力圆角化：原始 90° 外尖角处不再落死黑硬直角
+    {
+        use crate::wash_patch::InkWashPatchRequest;
+        let mut world = InkPhysicsWorld::new(0x7403, 200, 200);
+        let poly = [[40.0, 40.0], [160.0, 40.0], [160.0, 160.0], [40.0, 160.0]];
+        world.apply_wash_patch(&InkWashPatchRequest {
+            layer_id: "L_wash_r",
+            atom_seq: 1,
+            polygon: &poly,
+            rgb: [24, 24, 26],
+            ink_amount: 0.72,
+            water: 0.70,
+            fiber_edge_roughness: 0.85,
+            evolve_steps: 4,
+            ..Default::default()
+        });
+        let bg = [248u8, 244, 236];
+        let rgba = render_layer_rgba(&world, "L_wash_r", bg);
+        let corner_off = (41 * 200 + 41) * 4;
+        let center_off = (100 * 200 + 100) * 4;
+        let l_corner = 0.299 * rgba[corner_off] as f32 + 0.587 * rgba[corner_off + 1] as f32 + 0.114 * rgba[corner_off + 2] as f32;
+        let l_center = 0.299 * rgba[center_off] as f32 + 0.587 * rgba[center_off + 1] as f32 + 0.114 * rgba[center_off + 2] as f32;
+        assert!(
+            l_corner > l_center + 40.0,
+            "Wash patch outer 90-deg corner should round organically via surface tension: l_corner={l_corner:.1}, l_center={l_center:.1}"
+        );
+    }
+}

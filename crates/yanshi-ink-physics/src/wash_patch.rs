@@ -237,8 +237,43 @@ pub fn rasterize_wash_patch_buffer(
         return StrokeDepositBuffer::new(PixelRect::empty(), &pigment);
     }
 
-    let mut outer_edges = Vec::with_capacity(req.polygon.len());
-    collect_edges(req.polygon, &mut outer_edges);
+    // 宣纸表面张力圆角化：对粗顶点泼墨外轮廓（3..=20 顶点且高纤维咬边）做轻微二次弧倒角，消除尖锐多边形折角
+    let smooth_outer_owned: Vec<[f32; 2]>;
+    let eff_outer_poly: &[[f32; 2]] = if req.polygon.len() <= 20 && req.fiber_edge_roughness >= 0.40 {
+        let n = req.polygon.len();
+        let mut pts = Vec::with_capacity(n * 3);
+        for i in 0..n {
+            let prev = req.polygon[(i + n - 1) % n];
+            let cur = req.polygon[i];
+            let next = req.polygon[(i + 1) % n];
+            let v1x = cur[0] - prev[0];
+            let v1y = cur[1] - prev[1];
+            let v2x = next[0] - cur[0];
+            let v2y = next[1] - cur[1];
+            let l1 = (v1x * v1x + v1y * v1y).sqrt();
+            let l2 = (v2x * v2x + v2y * v2y).sqrt();
+            if l1 >= 18.0 && l2 >= 18.0 {
+                let f = (l1.min(l2) * 0.11).min(12.0);
+                let p_in = [cur[0] - v1x * (f / l1), cur[1] - v1y * (f / l1)];
+                let p_out = [cur[0] + v2x * (f / l2), cur[1] + v2y * (f / l2)];
+                let p_mid = [
+                    0.25 * p_in[0] + 0.50 * cur[0] + 0.25 * p_out[0],
+                    0.25 * p_in[1] + 0.50 * cur[1] + 0.25 * p_out[1],
+                ];
+                pts.push(p_in);
+                pts.push(p_mid);
+                pts.push(p_out);
+            } else {
+                pts.push(cur);
+            }
+        }
+        smooth_outer_owned = pts;
+        &smooth_outer_owned
+    } else {
+        req.polygon
+    };
+    let mut outer_edges = Vec::with_capacity(eff_outer_poly.len());
+    collect_edges(eff_outer_poly, &mut outer_edges);
     let mut hole_edges = Vec::new();
     for hole in req.holes {
         collect_edges(hole, &mut hole_edges);

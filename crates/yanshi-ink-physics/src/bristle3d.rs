@@ -1104,6 +1104,9 @@ pub fn apply_micro_reverse_hook(
             pre.x = p0.x - ux * hook_len - uy * (hook_len * 0.22);
             pre.y = p0.y - uy * hook_len + ux * (hook_len * 0.22);
             pre.pressure = (p0.pressure * 0.52).clamp(0.12, 0.48);
+            pre.width = p0.width.map(|w| (w * 0.72).max(1.2));
+            pre.width_left = p0.width_left.map(|w| (w * 0.72).max(0.6));
+            pre.width_right = p0.width_right.map(|w| (w * 0.72).max(0.6));
             pre.dwell = pre.dwell.max(0.18);
             out.push(pre);
         }
@@ -1122,6 +1125,9 @@ pub fn apply_micro_reverse_hook(
             post.x = pn.x - ux * (hook_len * 0.85) + uy * (hook_len * 0.18);
             post.y = pn.y - uy * (hook_len * 0.85) - ux * (hook_len * 0.18);
             post.pressure = (pn.pressure * 0.45).clamp(0.10, 0.42);
+            post.width = pn.width.map(|w| (w * 0.68).max(1.2));
+            post.width_left = pn.width_left.map(|w| (w * 0.68).max(0.6));
+            post.width_right = pn.width_right.map(|w| (w * 0.68).max(0.6));
             out.push(post);
         }
     }
@@ -3274,6 +3280,7 @@ pub fn rasterize_stroke_buffer(
     }
 
     let p0 = points[0];
+    let is_single_tap = points.len() == 1;
     let init_dir = if points.len() >= 2 {
         let dx = points[1].x - p0.x;
         let dy = points[1].y - p0.y;
@@ -3281,10 +3288,16 @@ pub fn rasterize_stroke_buffer(
         if d > 1e-4 {
             [dx / d, dy / d]
         } else {
-            [1.0, 0.0]
+            [0.707_106_77, 0.707_106_77]
         }
     } else {
-        [1.0, 0.0]
+        // 单点落笔/苔点：有倾角时沿倾角铺毫，否则沿自然执笔 45° 斜落（非僵硬水平子弹头）
+        let tmag = (p0.tilt_x * p0.tilt_x + p0.tilt_y * p0.tilt_y).sqrt();
+        if tmag > 0.08 {
+            [p0.tilt_x / tmag, p0.tilt_y / tmag]
+        } else {
+            [0.707_106_77, 0.707_106_77]
+        }
     };
 
     let total_stroke_len: f32 = points
@@ -3806,13 +3819,32 @@ pub fn rasterize_stroke_buffer(
         } else {
             w_factor
         };
-        let w_contact = if has_asym {
+        let w_contact_raw = if has_asym {
             ((wl_px + wr_px) * 0.5 * joint_w_mul).max(0.55)
         } else if pt.width.is_some() {
             (r_base * 1.02 * style_width_mul * dwell_w_mul * pivot_w_mul * joint_w_mul).max(0.55)
         } else {
             (r_base * eff_w_factor * 1.06 * style_width_mul * dwell_w_mul * pivot_w_mul * joint_w_mul)
                 .max(0.55)
+        };
+        // 毛笔弹性铺毫/回弹滞后（仅对压感驱动的未指定实测宽度笔画生效，杜绝按提突变产生阶梯硬缩颈）
+        let w_contact = if pt.width.is_none()
+            && !has_asym
+            && !sym_wash
+            && st.prev_w_contact > 0.0
+            && step_len > 1e-3
+            && dwell <= 0.25
+        {
+            let tau_len = if w_contact_raw >= st.prev_w_contact {
+                (0.18 * l * (1.0 - 0.55 * stiff)).clamp(1.2, 4.5)
+            } else {
+                let reb = cfg.profile.rebound_speed.clamp(0.1, 1.0);
+                (0.28 * l * (1.15 - 0.75 * reb)).clamp(1.5, 7.5)
+            };
+            let alpha_w = (1.0 - libm::expf(-step_len / tau_len)).clamp(0.15, 1.0);
+            (st.prev_w_contact + (w_contact_raw - st.prev_w_contact) * alpha_w).max(0.55)
+        } else {
+            w_contact_raw
         };
 
         let tilt_scale = w_contact * (0.85 + 0.65 * (1.0 - stiff));
@@ -4863,7 +4895,11 @@ pub fn rasterize_stroke_buffer(
         } else {
             0.0
         };
-        let round_end_t = round_exit_t.max(round_entry_t).max(dot_belly_round);
+        let single_tap_round = if is_single_tap && !is_chisel { 0.85 } else { 0.0 };
+        let round_end_t = round_exit_t
+            .max(round_entry_t)
+            .max(dot_belly_round)
+            .max(single_tap_round);
         let apex_taper = (0.72 + 0.20 * chufeng_elong) * (1.0 - 0.92 * round_end_t);
         let base_apex_floor = (0.14 - 0.06 * chufeng_elong).max(0.08);
         let apex_floor = base_apex_floor + (0.86 - base_apex_floor) * round_end_t;
