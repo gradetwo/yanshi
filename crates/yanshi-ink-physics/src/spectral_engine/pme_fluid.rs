@@ -293,8 +293,11 @@ impl SpectralFluidTile {
             self.slots[evict_k].active = 1;
             return evict_k;
         }
-        // 4. 无 FixtureTile 回退（仅直接单元测试）：空槽复用，否则最小传输距离 K-M 合并
+        // 4. 无 FixtureTile 回退（仅直接单元测试）：同样遵守 protected_mask，避免同批次互逐错槽
         for k in 0..MAX_TILE_SLOTS {
+            if (protected_mask & (1u8 << k)) != 0 {
+                continue;
+            }
             let mut mob_sum = 0.0f32;
             let mut pin_sum = 0.0f32;
             for i in 0..TILE_PIXELS {
@@ -312,6 +315,9 @@ impl SpectralFluidTile {
         let mut best_k = 0usize;
         let mut best_dist = f32::INFINITY;
         for k in 0..MAX_TILE_SLOTS {
+            if (protected_mask & (1u8 << k)) != 0 {
+                continue;
+            }
             let d = self.slots[k].transport_distance(&incoming);
             if d < best_dist {
                 best_dist = d;
@@ -522,14 +528,18 @@ pub fn step_spectral_fluid_world(
     max_tx: i32,
     max_ty: i32,
 ) {
-    step_spectral_fluid_world_with_fixtures(tiles, substrates, None, uniforms, paper, max_tx, max_ty);
+    step_spectral_fluid_world_with_fixtures(
+        tiles, substrates, None, None, uniforms, paper, max_tx, max_ty,
+    );
 }
 
 /// 带固着瓦片引用的 4 色确定性并行双相 PME 步进：跨瓦片第 5 色溢出时无损烘焙到 `fixtures`，杜绝瓦片边界色差接缝。
+#[allow(clippy::too_many_arguments)]
 pub fn step_spectral_fluid_world_with_fixtures(
     tiles: &mut BTreeMap<TileCoord, Box<SpectralFluidTile>>,
     substrates: &BTreeMap<TileCoord, Box<SubstrateTile>>,
     mut fixtures: Option<&mut BTreeMap<TileCoord, Box<SpectralFixtureTile>>>,
+    gold_ctx: Option<(u64, CanvasPhysicalSpec)>,
     uniforms: FluidStepUniforms,
     paper: PaperPhysicalSpec,
     max_tx: i32,
@@ -665,6 +675,7 @@ pub fn step_spectral_fluid_world_with_fixtures(
                         n,
                         nt,
                         fixtures.as_deref_mut(),
+                        gold_ctx,
                         paper,
                         &res.spill_east_h,
                         &res.spill_east_theta,
@@ -685,6 +696,7 @@ pub fn step_spectral_fluid_world_with_fixtures(
                         n,
                         nt,
                         fixtures.as_deref_mut(),
+                        gold_ctx,
                         paper,
                         &res.spill_west_h,
                         &res.spill_west_theta,
@@ -705,6 +717,7 @@ pub fn step_spectral_fluid_world_with_fixtures(
                         n,
                         nt,
                         fixtures.as_deref_mut(),
+                        gold_ctx,
                         paper,
                         &res.spill_south_h,
                         &res.spill_south_theta,
@@ -725,6 +738,7 @@ pub fn step_spectral_fluid_world_with_fixtures(
                         n,
                         nt,
                         fixtures.as_deref_mut(),
+                        gold_ctx,
                         paper,
                         &res.spill_north_h,
                         &res.spill_north_theta,
@@ -751,6 +765,7 @@ fn apply_border_spill(
     neighbor_coord: TileCoord,
     neighbor: &mut SpectralFluidTile,
     mut fixtures: Option<&mut BTreeMap<TileCoord, Box<SpectralFixtureTile>>>,
+    gold_ctx: Option<(u64, CanvasPhysicalSpec)>,
     paper: PaperPhysicalSpec,
     spill_h: &[f32; TILE_SIZE],
     spill_theta: &[f32; TILE_SIZE],
@@ -759,10 +774,16 @@ fn apply_border_spill(
     side: BorderSide,
 ) {
     let mut any_spill = false;
-    for j in 0..TILE_SIZE {
+    'chk: for j in 0..TILE_SIZE {
         if spill_h[j].abs() > 1e-12 || spill_theta[j].abs() > 1e-12 {
             any_spill = true;
             break;
+        }
+        for k in 0..MAX_TILE_SLOTS {
+            if src_slots[k].is_active() && spill_c[k][j].abs() > 1e-12 {
+                any_spill = true;
+                break 'chk;
+            }
         }
     }
     if !any_spill {
@@ -783,7 +804,33 @@ fn apply_border_spill(
             let fix_opt = if neighbor.needs_slot_eviction(src_slots[k].pigment_id) {
                 fixtures.as_deref_mut().map(|fm| {
                     fm.entry(neighbor_coord)
-                        .or_insert_with(|| SpectralFixtureTile::new_from_paper(paper.base_spectrum))
+                        .or_insert_with(|| {
+                            let mut tile = SpectralFixtureTile::new_from_paper(paper.base_spectrum);
+                            if paper.has_gold_flecks {
+                                if let Some((seed, canvas)) = gold_ctx {
+                                    let gold = PaperPhysicalSpec::gold_fleck_spectrum();
+                                    let x0 = neighbor_coord.tx * (TILE_SIZE as i32);
+                                    let y0 = neighbor_coord.ty * (TILE_SIZE as i32);
+                                    for ly in 0..TILE_SIZE {
+                                        for lx in 0..TILE_SIZE {
+                                            let (xm, ym) = canvas.pixel_center_mm(
+                                                x0 + lx as i32,
+                                                y0 + ly as i32,
+                                            );
+                                            if crate::spectral_engine::fiber_tensor::gold_fleck_mask_mm(
+                                                seed, xm, ym,
+                                            ) {
+                                                tile.write_pixel_spectrum(
+                                                    ly * TILE_SIZE + lx,
+                                                    gold,
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            tile
+                        })
                         .as_mut()
                 })
             } else {

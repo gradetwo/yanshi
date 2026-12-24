@@ -533,6 +533,7 @@ impl SpectralInkWorld {
                 &mut self.fluids,
                 &self.substrates,
                 Some(&mut self.fixtures),
+                Some((self.doc_seed, self.canvas)),
                 uniforms,
                 self.paper_spec,
                 max_tx,
