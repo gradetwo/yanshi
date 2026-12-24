@@ -963,6 +963,10 @@ fn step_one_tile_readonly(
             let hi_r = gy * HALO_STRIDE + gx;
             let hi_l = hi_r - 1;
             let th_avg = 0.5 * (s.theta[hi_l] + s.theta[hi_r]);
+            if !smooth && th_avg <= 1e-7 {
+                ax_face[ly * (TILE_SIZE + 1) + lx] = 0.0;
+                continue;
+            }
             let mob = pme_mobility(th_avg, u.pme_exponent_m, smooth);
             let open = 1.0 - 0.5 * (s.clog[hi_l] + s.clog[hi_r]);
             let dxx = 0.5 * (s.d_xx[hi_l] + s.d_xx[hi_r]);
@@ -983,6 +987,10 @@ fn step_one_tile_readonly(
             let hi_d = gy * HALO_STRIDE + gx;
             let hi_u = hi_d - HALO_STRIDE;
             let th_avg = 0.5 * (s.theta[hi_u] + s.theta[hi_d]);
+            if !smooth && th_avg <= 1e-7 {
+                ay_face[ly * TILE_SIZE + lx] = 0.0;
+                continue;
+            }
             let mob = pme_mobility(th_avg, u.pme_exponent_m, smooth);
             let open = 1.0 - 0.5 * (s.clog[hi_u] + s.clog[hi_d]);
             let dyy = 0.5 * (s.d_yy[hi_u] + s.d_yy[hi_d]);
@@ -1011,7 +1019,13 @@ fn step_one_tile_readonly(
                     let ae = ax_face[ly * (TILE_SIZE + 1) + lx + 1];
                     let an = ay_face[ly * TILE_SIZE + lx];
                     let as_ = ay_face[(ly + 1) * TILE_SIZE + lx];
-                    let diag = 1.0 + aw + ae + an + as_;
+                    let a_sum = aw + ae + an + as_;
+                    if a_sum == 0.0 {
+                        s.theta_next[hi] = s.rhs[hi].max(0.0);
+                        lx += 2;
+                        continue;
+                    }
+                    let diag = 1.0 + a_sum;
                     let sum_n = aw * s.theta_next[hi - 1]
                         + ae * s.theta_next[hi + 1]
                         + an * s.theta_next[hi - HALO_STRIDE]

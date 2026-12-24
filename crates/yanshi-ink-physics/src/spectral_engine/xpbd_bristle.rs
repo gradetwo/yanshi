@@ -73,6 +73,8 @@ pub struct MultiTuftBristleState {
     pub mu_static: f32,
     pub mu_dynamic: f32,
     pub twist_stiffness: f32,
+    /// 湿润聚锋毛细内聚倍率（熟宣/楷行书法调高可消除收笔梳齿，干笔飞白/散锋调低）。
+    pub wet_cohesion_boost: f32,
 }
 
 impl MultiTuftBristleState {
@@ -128,6 +130,7 @@ impl MultiTuftBristleState {
             mu_static: mu_s,
             mu_dynamic: mu_d,
             twist_stiffness: 0.45 + 0.55 * profile.rebound_speed.clamp(0.1, 1.0),
+            wet_cohesion_boost: 1.0,
         };
         st.reset_to_pose(initial_pose);
         st
@@ -188,6 +191,16 @@ impl MultiTuftBristleState {
         let (dir_x, dir_y, dir_z) = handle_axis_dir(pose.tilt_x_rad, pose.tilt_y_rad);
         let (rx, ry, bx, by) = handle_ring_basis(pose.roll_rad);
         let ring_r = self.base_radius_mm[0] * 1.15;
+        let mut ring_ox = [0.0f32; NUM_TUFTS];
+        let mut ring_oy = [0.0f32; NUM_TUFTS];
+        for k in 1..NUM_TUFTS {
+            let ang = ((k - 1) as f32) * (core::f32::consts::TAU / 8.0);
+            let ca = libm::cosf(ang);
+            let sa = libm::sinf(ang);
+            ring_ox[k] = ring_r * (ca * rx + sa * bx);
+            ring_oy[k] = ring_r * (ca * ry + sa * by);
+        }
+        let cohesion_boost = self.wet_cohesion_boost.clamp(0.2, 3.0);
 
         for sub in 0..n_sub {
             let frac = ((sub + 1) as f32) / (n_sub as f32);
@@ -202,14 +215,7 @@ impl MultiTuftBristleState {
             // 1. 刚体更新笔根 j=0, 1；自由节点 j=2..M 惯性阻尼预测
             let damp = 1.0 - (14.0 * dt_sub).clamp(0.02, 0.35);
             for k in 0..NUM_TUFTS {
-                let (ox, oy) = if k == 0 {
-                    (0.0, 0.0)
-                } else {
-                    let ang = ((k - 1) as f32) * (core::f32::consts::TAU / 8.0);
-                    let ca = libm::cosf(ang);
-                    let sa = libm::sinf(ang);
-                    (ring_r * (ca * rx + sa * bx), ring_r * (ca * ry + sa * by))
-                };
+                let (ox, oy) = (ring_ox[k], ring_oy[k]);
                 self.pos_x[k][0] = cur_rx + ox;
                 self.pos_y[k][0] = cur_ry + oy;
                 self.pos_z[k][0] = cur_rz;
@@ -248,9 +254,17 @@ impl MultiTuftBristleState {
                         self.pos_x[kb][j] += nx * push;
                         self.pos_y[kb][j] += ny * push;
                     } else if bs > 0.01 && s_avg > 0.05 {
-                        // 聚锋毛细液桥内聚力
-                        let gap = (dist - r_sum * 0.85).max(0.0);
-                        let pull = (0.14 * bs * s_avg / (1.0 + gap / (r_sum.max(0.2)))).min(0.35 * gap);
+                        // 聚锋毛细液桥内聚力（笔尖 j>=4 受表面张力聚合更强，消除熟宣饱墨收笔梳齿）
+                        let tip_w = if j >= NODES_PER_TUFT - 2 { 1.45 } else { 1.0 };
+                        let target_gap_mul = if cohesion_boost > 1.2 && j >= NODES_PER_TUFT - 2 {
+                            0.55
+                        } else {
+                            0.85
+                        };
+                        let gap = (dist - r_sum * target_gap_mul).max(0.0);
+                        let pull = (0.18 * cohesion_boost * tip_w * bs * s_avg
+                            / (1.0 + gap / (r_sum.max(0.2))))
+                        .min(0.45 * gap);
                         self.pos_x[ka][j] += nx * pull;
                         self.pos_y[ka][j] += ny * pull;
                         self.pos_x[kb][j] -= nx * pull;
@@ -476,43 +490,47 @@ pub fn rasterize_swept_ribbons(
         }
     }
 
-    // 2. 液桥完整（bridge_state >= 0.5）的相邻束之间填充液膜连接网带；断裂处留白成连续飞白
-    let tip = NODES_PER_TUFT - 1;
-    for b in 0..NUM_BRIDGES {
-        let bs = curr.bridge_state[b];
-        if bs < 0.35 {
-            continue;
+    // 2. 液桥完整（bridge_state >= 0.35）的相邻束之间在笔锋两节（j=4,5）填充液膜连接网带，
+    // 消除饱墨收笔与短点处平齐梳齿；断裂处留白保持连续飞白。
+    for j in (NODES_PER_TUFT - 2)..NODES_PER_TUFT {
+        for b in 0..NUM_BRIDGES {
+            let bs = curr.bridge_state[b];
+            if bs < 0.35 {
+                continue;
+            }
+            let (ka, kb) = (curr.bridge_pairs[b].0 as usize, curr.bridge_pairs[b].1 as usize);
+            if (curr.normal_force[ka][j] <= 0.0 && prev.normal_force[ka][j] <= 0.0)
+                || (curr.normal_force[kb][j] <= 0.0 && prev.normal_force[kb][j] <= 0.0)
+            {
+                continue;
+            }
+            let mx0 = 0.5 * (prev.pos_x[ka][j] + prev.pos_x[kb][j]);
+            let my0 = 0.5 * (prev.pos_y[ka][j] + prev.pos_y[kb][j]);
+            let mx1 = 0.5 * (curr.pos_x[ka][j] + curr.pos_x[kb][j]);
+            let my1 = 0.5 * (curr.pos_y[ka][j] + curr.pos_y[kb][j]);
+            let span0 = ((prev.pos_x[ka][j] - prev.pos_x[kb][j]).powi(2)
+                + (prev.pos_y[ka][j] - prev.pos_y[kb][j]).powi(2))
+            .sqrt();
+            let span1 = ((curr.pos_x[ka][j] - curr.pos_x[kb][j]).powi(2)
+                + (curr.pos_y[ka][j] - curr.pos_y[kb][j]).powi(2))
+            .sqrt();
+            let w0 = (0.52 * span0 * bs).max(0.02);
+            let w1 = (0.52 * span1 * bs).max(0.02);
+            emit_analytic_capsule(
+                mx0,
+                my0,
+                w0,
+                mx1,
+                my1,
+                w1,
+                ka as u8,
+                j as u8,
+                dx,
+                canvas_w,
+                canvas_h,
+                out,
+            );
         }
-        let (ka, kb) = (curr.bridge_pairs[b].0 as usize, curr.bridge_pairs[b].1 as usize);
-        if curr.normal_force[ka][tip] <= 0.0 || curr.normal_force[kb][tip] <= 0.0 {
-            continue;
-        }
-        let mx0 = 0.5 * (prev.pos_x[ka][tip] + prev.pos_x[kb][tip]);
-        let my0 = 0.5 * (prev.pos_y[ka][tip] + prev.pos_y[kb][tip]);
-        let mx1 = 0.5 * (curr.pos_x[ka][tip] + curr.pos_x[kb][tip]);
-        let my1 = 0.5 * (curr.pos_y[ka][tip] + curr.pos_y[kb][tip]);
-        let span0 = ((prev.pos_x[ka][tip] - prev.pos_x[kb][tip]).powi(2)
-            + (prev.pos_y[ka][tip] - prev.pos_y[kb][tip]).powi(2))
-        .sqrt();
-        let span1 = ((curr.pos_x[ka][tip] - curr.pos_x[kb][tip]).powi(2)
-            + (curr.pos_y[ka][tip] - curr.pos_y[kb][tip]).powi(2))
-        .sqrt();
-        let w0 = (0.42 * span0 * bs).max(0.02);
-        let w1 = (0.42 * span1 * bs).max(0.02);
-        emit_analytic_capsule(
-            mx0,
-            my0,
-            w0,
-            mx1,
-            my1,
-            w1,
-            ka as u8,
-            tip as u8,
-            dx,
-            canvas_w,
-            canvas_h,
-            out,
-        );
     }
 }
 

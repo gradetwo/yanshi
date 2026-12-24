@@ -807,7 +807,10 @@ impl InkPhysicsWorld {
     }
 
     /// 通过第一性原理 `spectral_engine`（8 波段 K-M + 4 槽 PME + 9×6 XPBD + 2D 蓄墨池）执行一笔提交，
-    /// 返回 `(InkStrokeOutcome, rgba8_for_dirty_rect)`。
+    /// 返回 `(InkStrokeOutcome, transparent_delta_rgba8_for_dirty_rect)`：
+    /// - 空白宣纸与未变化前笔 `alpha = 0`（零灰框、零二次叠暗）；
+    /// - 自动按物理弧长做 Catmull-Rom 样条加密并按真实弧长分配时间步，消除稀疏控制点超音速跳变；
+    /// - 接入 `width` / `entry_style` / `exit_style` / `splay_boost` / 宣纸聚锋内聚约束。
     pub fn apply_stroke_spectral(&mut self, req: &InkStrokeRequest<'_>) -> (InkStrokeOutcome, Vec<u8>) {
         if req.points.is_empty() {
             return (
@@ -830,23 +833,111 @@ impl InkPhysicsWorld {
         let belly_mm = canvas.px_to_mm(profile.belly_radius_px).clamp(0.4, 30.0);
         let len_mm = canvas.px_to_mm(profile.length_px).clamp(4.0, 65.0);
 
-        let mut poses = Vec::with_capacity(req.points.len());
-        let mut prev_t_ms = req.points[0].time_ms.unwrap_or(0.0);
+        // 1. 平滑 Catmull-Rom 物理弧长重采样（修复稀疏 2~5 控制点超音速跳变与漏画）
+        let step_mm = (belly_mm * 0.25).clamp(0.18, 0.55);
+        let resampled = resample_stroke_points_for_spectral(req.points, canvas, step_mm, 768);
+        let total_arc_mm: f32 = resampled
+            .windows(2)
+            .map(|w| {
+                let dx = canvas.px_to_mm(w[1].x - w[0].x);
+                let dy = canvas.px_to_mm(w[1].y - w[0].y);
+                (dx * dx + dy * dy).sqrt()
+            })
+            .sum();
+
+        // 判断是否有显式时间戳；缺省时按自然行笔速度由弧长推导 dt_s（绝不把 100mm 塞进 12ms）
+        let has_explicit_time = req.points.len() >= 2
+            && req.points.first().and_then(|p| p.time_ms).is_some()
+            && req.points.last().and_then(|p| p.time_ms).is_some();
+        let nominal_speed_mm_s = if req.splay_boost > 0.35 || req.fallback_water < 0.35 {
+            160.0f32 // 高速干笔飞白行笔速度
+        } else {
+            65.0f32 // 常规书法/写意中速行笔
+        };
+
+        let mut poses = Vec::with_capacity(resampled.len());
+        let mut prev_t_ms = resampled[0].time_ms.unwrap_or(0.0);
+        let mut accum_arc_mm = 0.0f32;
         let mut min_x = self.canvas_w as i32;
         let mut min_y = self.canvas_h as i32;
         let mut max_x = 0i32;
         let mut max_y = 0i32;
 
-        for (idx, pt) in req.points.iter().enumerate() {
-            let p = pt.pressure.clamp(0.05, 1.0);
-            let t_ms = pt.time_ms.unwrap_or(idx as f32 * 12.0);
-            let dt_s = if idx == 0 {
-                0.012
+        let n_pts = resampled.len();
+        for (idx, pt) in resampled.iter().enumerate() {
+            let u = if n_pts <= 1 {
+                0.5
             } else {
-                ((t_ms - prev_t_ms) * 0.001).clamp(0.002, 0.08)
+                (idx as f32) / ((n_pts - 1) as f32)
             };
-            prev_t_ms = t_ms;
-            let root_z_mm = (len_mm * (1.0 - 0.68 * p)).max(0.4);
+            let seg_mm = if idx == 0 {
+                0.0
+            } else {
+                let dx = canvas.px_to_mm(pt.x - resampled[idx - 1].x);
+                let dy = canvas.px_to_mm(pt.y - resampled[idx - 1].y);
+                (dx * dx + dy * dy).sqrt()
+            };
+            accum_arc_mm += seg_mm;
+            let s_frac = if total_arc_mm > 1e-4 {
+                (accum_arc_mm / total_arc_mm).clamp(0.0, 1.0)
+            } else {
+                u
+            };
+
+            // 接入 pt.width / preserve_stroke_width 反算有效压感
+            let mut p = pt.pressure.clamp(0.05, 1.0);
+            if let Some(w_px) = pt.width {
+                if w_px > 0.1 && req.size_px > 0.5 {
+                    let w_ratio = (w_px / req.size_px).clamp(0.10, 1.35);
+                    let p_from_w = (0.18 + 0.82 * w_ratio).clamp(0.08, 1.0);
+                    p = if req.preserve_stroke_width {
+                        p_from_w
+                    } else {
+                        0.55 * p + 0.45 * p_from_w
+                    };
+                }
+            }
+
+            // 接入 entry_style / exit_style 起收笔提按塑形
+            if s_frac < 0.12 {
+                let t_in = (s_frac / 0.12).clamp(0.0, 1.0);
+                match req.entry_style {
+                    EntryStyle::LuFeng => {
+                        p *= 0.45 + 0.55 * t_in;
+                    }
+                    EntryStyle::CangFeng | EntryStyle::CanTou => {
+                        p = (p * (0.88 + 0.12 * t_in)).min(1.0);
+                    }
+                    _ => {}
+                }
+            }
+            if s_frac > 0.85 {
+                let t_out = ((1.0 - s_frac) / 0.15).clamp(0.0, 1.0);
+                match req.exit_style {
+                    ExitStyle::ChuFeng | ExitStyle::XuanZhen | ExitStyle::MistFade => {
+                        p *= 0.25 + 0.75 * t_out;
+                    }
+                    ExitStyle::HuiFeng | ExitStyle::ChuiLu => {
+                        // 回锋/垂露：轻提收圆但不突然断墨，避免平齐梳齿
+                        p *= 0.72 + 0.28 * t_out;
+                    }
+                    _ => {}
+                }
+            }
+            p = p.clamp(0.06, 1.0);
+
+            let dt_s = if idx == 0 {
+                0.010
+            } else if has_explicit_time {
+                let t_ms = pt.time_ms.unwrap_or(prev_t_ms + 8.0);
+                let dt = ((t_ms - prev_t_ms) * 0.001).clamp(0.0015, 0.06);
+                prev_t_ms = t_ms;
+                dt
+            } else {
+                (seg_mm / nominal_speed_mm_s).clamp(0.002, 0.035)
+            };
+
+            let root_z_mm = (len_mm * (1.0 - 0.70 * p)).max(0.35);
             poses.push(spectral_engine::BrushHandlePoseMm {
                 root_x_mm: canvas.px_to_mm(pt.x),
                 root_y_mm: canvas.px_to_mm(pt.y),
@@ -865,6 +956,17 @@ impl InkPhysicsWorld {
 
         let mut bristle =
             spectral_engine::MultiTuftBristleState::from_profile(&profile, canvas, poses[0]);
+        // 按宣纸类型、含水量与 splay_boost 调节毛细聚锋内聚力：熟宣/饱墨书法聚锋防梳齿，干笔/散锋允许飞白
+        let paper_cohesion = match req.paper_kind {
+            XuanPaperKind::XuanSized => 1.85,
+            XuanPaperKind::XuanSemi => 1.35,
+            XuanPaperKind::SilkWeave | XuanPaperKind::GoldFleckXuan => 1.65,
+            XuanPaperKind::XuanAged => 1.20,
+            XuanPaperKind::XuanRaw | XuanPaperKind::PiPaper => 1.05,
+        };
+        let splay_atten = (1.0 - 0.65 * req.splay_boost.clamp(0.0, 1.5)).clamp(0.25, 1.0);
+        bristle.wet_cohesion_boost = (paper_cohesion * splay_atten).clamp(0.25, 2.6);
+
         let pigment_spec = spectral_engine::TileSlotSpec::from_pigment_name(req.pigment_type);
         let mut temp_res = spectral_engine::GridReservoirState::from_legacy_gradients(
             belly_mm,
@@ -883,21 +985,32 @@ impl InkPhysicsWorld {
             None
         };
 
+        // 检测本次笔触使用的颜料是否含不透明矿物色（用于决定 SourceOver 遮盖 vs ink_multiply 透射反解）
+        let is_opaque_mineral = {
+            let res_check = persistent_res.as_ref().unwrap_or(&temp_res);
+            let mut has_mineral = PigmentPhysicsSpec::resolve(req.pigment_type).is_opaque_mineral;
+            if !has_mineral {
+                for slot in &res_check.brush_pigments {
+                    if slot.is_active() {
+                        let s_avg = slot.s_spec.iter().sum::<f32>() / (spectral_engine::KM_BANDS as f32);
+                        if s_avg >= 0.35 {
+                            has_mineral = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            has_mineral
+        };
+
         let active_tiles;
         let rgba;
         let dirty_rect;
         {
             let sw = self.ensure_spectral_layer(req.layer_id, req.paper_kind);
-            let res_ref = persistent_res.as_mut().unwrap_or(&mut temp_res);
-            sw.apply_xpbd_stroke(
-                &mut bristle,
-                res_ref,
-                &poses,
-                req.evolve_steps.min(40),
-                0.015,
-                true,
-            );
-            let pad = (req.size_px * 1.5 + 16.0).ceil() as i32;
+            // 留足笔腹 + 渗化扩散边距，彻底避免起收笔端被 dirty_rect 裁切
+            let bloom_pad = (req.evolve_steps as f32 * 1.4).min(40.0);
+            let pad = (req.size_px * 2.0 + 28.0 + bloom_pad).ceil() as i32;
             let x0 = (min_x - pad).clamp(0, sw.width_px as i32) as u32;
             let y0 = (min_y - pad).clamp(0, sw.height_px as i32) as u32;
             let x1 = (max_x + pad).clamp(0, sw.width_px as i32) as u32;
@@ -908,17 +1021,56 @@ impl InkPhysicsWorld {
                 x1: x1 as i32,
                 y1: y1 as i32,
             };
+
+            // 笔触前光学快照 -> 精确透明增量导出（空白纸面与未变化前笔 alpha = 0，零灰框、零二次叠暗）
+            let pre_snap = if dirty_rect.is_empty() {
+                None
+            } else {
+                Some(sw.snapshot_rect_linear_srgb(x0, y0, x1, y1))
+            };
+
+            let res_ref = persistent_res.as_mut().unwrap_or(&mut temp_res);
+            sw.apply_xpbd_stroke(
+                &mut bristle,
+                res_ref,
+                &poses,
+                req.evolve_steps.min(40),
+                0.015,
+                true,
+            );
+
             active_tiles = sw.fluids.len();
             rgba = if dirty_rect.is_empty() {
                 Vec::new()
             } else {
-                sw.render_rect_srgb_rgba8(x0, y0, x1, y1)
+                sw.render_rect_transparent_delta_rgba8(
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    pre_snap.as_ref(),
+                    is_opaque_mineral,
+                )
             };
         }
 
         if let Some(pr) = persistent_res {
             self.spectral_reservoirs.insert(req.brush_slot.to_string(), pr);
         }
+
+        let mut alpha_sum = 0u64;
+        let mut alpha_cnt = 0u64;
+        for px in rgba.chunks_exact(4) {
+            if px[3] > 4 {
+                alpha_sum += px[3] as u64;
+                alpha_cnt += 1;
+            }
+        }
+        let eff_density = if alpha_cnt > 0 {
+            ((alpha_sum as f32) / ((alpha_cnt as f32) * 255.0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
 
         (
             InkStrokeOutcome {
@@ -927,7 +1079,7 @@ impl InkPhysicsWorld {
                 reclaimed_tiles: 0,
                 reservoir_remaining: None,
                 wet_merge_clamped_ratio: 0.0,
-                effective_ink_density: req.fallback_tip_ink.clamp(0.0, 1.0),
+                effective_ink_density: eff_density,
             },
             rgba,
         )
@@ -2584,6 +2736,98 @@ impl InkPhysicsWorld {
             .sum();
         legacy + spectral
     }
+}
+
+/// 对光谱引擎输入控制点执行 Catmull-Rom 物理弧长重采样，确保 2 点直线与 50 点曲线产出完全连续一致的 XPBD 轨迹。
+fn resample_stroke_points_for_spectral(
+    points: &[StrokeSamplePoint],
+    canvas: spectral_engine::CanvasPhysicalSpec,
+    step_mm: f32,
+    max_samples: usize,
+) -> Vec<StrokeSamplePoint> {
+    if points.len() <= 1 {
+        return points.to_vec();
+    }
+    let step_mm = step_mm.max(0.12);
+    let n = points.len();
+    let mut seg_lens_mm = Vec::with_capacity(n - 1);
+    let mut total_mm = 0.0f32;
+    for i in 0..(n - 1) {
+        let dx = canvas.px_to_mm(points[i + 1].x - points[i].x);
+        let dy = canvas.px_to_mm(points[i + 1].y - points[i].y);
+        let d = (dx * dx + dy * dy).sqrt();
+        seg_lens_mm.push(d);
+        total_mm += d;
+    }
+    if total_mm <= step_mm * 0.5 {
+        return points.to_vec();
+    }
+    let eff_step_mm = (total_mm / (max_samples.saturating_sub(1).max(1) as f32)).max(step_mm);
+
+    #[inline]
+    fn cr(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+        let t2 = t * t;
+        let t3 = t2 * t;
+        0.5 * ((2.0 * p1)
+            + (-p0 + p2) * t
+            + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+            + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
+    }
+
+    let mut out = Vec::with_capacity(((total_mm / eff_step_mm).ceil() as usize + n).min(max_samples + 4));
+    out.push(points[0]);
+    for i in 0..(n - 1) {
+        let p0 = &points[i.saturating_sub(1)];
+        let p1 = &points[i];
+        let p2 = &points[i + 1];
+        let p3 = &points[(i + 2).min(n - 1)];
+        let seg_mm = seg_lens_mm[i];
+        let steps = ((seg_mm / eff_step_mm).ceil() as usize).max(1);
+        for s in 1..=steps {
+            let t = (s as f32) / (steps as f32);
+            let (x, y) = if n == 2 {
+                (p1.x + (p2.x - p1.x) * t, p1.y + (p2.y - p1.y) * t)
+            } else {
+                (cr(p0.x, p1.x, p2.x, p3.x, t), cr(p0.y, p1.y, p2.y, p3.y, t))
+            };
+            let pressure = p1.pressure + (p2.pressure - p1.pressure) * t;
+            let tilt_x = p1.tilt_x + (p2.tilt_x - p1.tilt_x) * t;
+            let tilt_y = p1.tilt_y + (p2.tilt_y - p1.tilt_y) * t;
+            let time_ms = match (p1.time_ms, p2.time_ms) {
+                (Some(a), Some(b)) => Some(a + (b - a) * t),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            let roll_deg = match (p1.roll_deg, p2.roll_deg) {
+                (Some(a), Some(b)) => Some(a + (b - a) * t),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            let width = match (p1.width, p2.width) {
+                (Some(a), Some(b)) => Some(a + (b - a) * t),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            out.push(StrokeSamplePoint {
+                x,
+                y,
+                pressure,
+                tilt_x,
+                tilt_y,
+                time_ms,
+                roll_deg,
+                dwell_ms: if s == steps { p2.dwell_ms } else { None },
+                width,
+                nib_ar: p1.nib_ar.or(p2.nib_ar),
+                nib_angle_deg: p1.nib_angle_deg.or(p2.nib_angle_deg),
+                ..Default::default()
+            });
+        }
+    }
+    out
 }
 
 fn hash_str(s: &str) -> u64 {

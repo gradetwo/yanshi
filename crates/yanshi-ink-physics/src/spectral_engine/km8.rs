@@ -651,6 +651,13 @@ const SPEC8_TO_LIN_SRGB: [[f32; KM_BANDS]; 3] = [
 ];
 
 /// 8 波段漫反射光谱 → 线性 sRGB（带保色相色域软压缩，防止极高饱和纯光谱色溢出）。
+/// 计算空白宣纸底面经 Saunderson 观察后的线性 sRGB 反射率（用于增量透明合成去纸底）。
+#[inline]
+pub fn paper_observed_linear_srgb(paper: &PaperPhysicalSpec) -> [f32; 3] {
+    let r_obs = saunderson_observe_8band(paper.base_spectrum, 0.0, 0.0, 0.0);
+    spectrum_to_linear_srgb(r_obs)
+}
+
 #[inline(always)]
 pub fn spectrum_to_linear_srgb(spec: [f32; KM_BANDS]) -> [f32; 3] {
     let mut rgb = [0.0f32; 3];

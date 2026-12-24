@@ -1977,12 +1977,24 @@ fn execute_v4_physics_stroke_inner(
     // 导出的 `rgba` 是精确反向增量 Delta（满足 (1-a_old)*(1-a_delta)=(1-a_new)）。
     // 若再用 `ink_wet_merge` 二次叠合增量 Delta，会导致高含水淡墨被二次截断甚至隐形；
     // 因此透明水墨 Delta 统一走精确光学 `ink_multiply` 还原物理层的 `a_new`（非湿墨上限处仍保持墨色叠加）。
+    let dip_has_opaque_mineral = three_tone_dip_val
+        .and_then(Value::as_object)
+        .is_some_and(|dip| {
+            ["base", "waist", "tip"].iter().any(|k| {
+                dip.get(*k)
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| PigmentPhysicsSpec::resolve(name).is_opaque_mineral)
+            })
+        });
+    let is_opaque_mineral_stroke = resolved_pigment.is_opaque_mineral || dip_has_opaque_mineral;
     let effective_blend = match blend_mode_str {
-        Some("ink_wet_merge") if !resolved_pigment.is_opaque_mineral => Some("ink_multiply"),
+        Some("ink_wet_merge") if !is_opaque_mineral_stroke => Some("ink_multiply"),
         Some("ink_wet_merge") => Some("ink_wet_merge"),
         Some("ink_multiply") => Some("ink_multiply"),
         Some(_) => None,
-        None if !resolved_pigment.is_opaque_mineral => Some("ink_multiply"),
+        None if !is_opaque_mineral_stroke => Some("ink_multiply"),
         None => None,
     };
 

@@ -24,7 +24,7 @@ pub struct GridReservoirState {
 
 impl GridReservoirState {
     pub fn new(belly_radius_mm: f32, water_capacity_mul: f32) -> Self {
-        let base_vol = (0.35 * belly_radius_mm * belly_radius_mm * water_capacity_mul.clamp(0.4, 2.5))
+        let base_vol = (0.58 * belly_radius_mm * belly_radius_mm * water_capacity_mul.clamp(0.4, 2.5))
             .max(0.05);
         let mut max_cap = [[0.0f32; NODES_PER_TUFT]; NUM_TUFTS];
         let mut suction = [0.0f32; NODES_PER_TUFT];
@@ -130,9 +130,11 @@ impl GridReservoirState {
         if let Some((spec, conc)) = tip_pigment {
             let slot = self.ensure_brush_pigment(spec);
             let tip = NODES_PER_TUFT - 1;
+            let c_tip = conc.max(0.0);
             for k in 0..NUM_TUFTS {
-                self.pigment_mass[slot][k][tip] += self.water_mm3[k][tip] * conc.max(0.0);
-                self.pigment_mass[slot][k][tip - 1] += 0.35 * self.water_mm3[k][tip - 1] * conc.max(0.0);
+                // 笔尖直接高浓点色（覆盖 j=5 全量 + j=4 主量），确保起笔段鲜明呈现笔尖色（如胭脂/焦墨）
+                self.pigment_mass[slot][k][tip] += 2.6 * self.water_mm3[k][tip] * c_tip;
+                self.pigment_mass[slot][k][tip - 1] += 1.05 * self.water_mm3[k][tip - 1] * c_tip;
             }
         }
     }
@@ -164,8 +166,9 @@ impl GridReservoirState {
                 let base_ink = belly_ink + (tip_ink - belly_ink) * u;
                 let long_mul = (1.0 + long_grad.clamp(-1.0, 1.0) * (u - 0.5)).clamp(0.15, 1.85);
                 r.water_mm3[k][j] = r.max_capacity_mm3[k][j] * sat;
-                r.pigment_mass[slot][k][j] =
-                    r.water_mm3[k][j] * (base_ink * side_mul * long_mul).max(0.0);
+                // 标定到经典五墨（dan/zhong/nong/jiao）光学浓淡尺度
+                let conc_cal = 2.4 * (base_ink * side_mul * long_mul).max(0.0);
+                r.pigment_mass[slot][k][j] = r.water_mm3[k][j] * conc_cal;
             }
         }
         r
@@ -197,7 +200,7 @@ impl GridReservoirState {
         }
 
         // 1. 轴向补墨（笔肚 -> 笔腰 -> 笔尖）
-        let g_axial = 0.28;
+        let g_axial = 0.95;
         for k in 0..NUM_TUFTS {
             for j in 0..(NODES_PER_TUFT - 1) {
                 let dpsi = psi[k][j] - psi[k][j + 1];

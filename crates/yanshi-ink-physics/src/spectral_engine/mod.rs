@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 pub use fiber_tensor::{analytic_fiber_kernel, bake_substrate_tile, gold_fleck_mask_mm, SubstrateTile};
 pub use grid_reservoir::{GridReservoirState, MAX_BRUSH_PIGMENTS};
 pub use km8::{
+    paper_observed_linear_srgb,
     km_layer_over_8band, km_layer_over_8band_subpixel, linear_srgb_to_cielab, linear_to_srgb_u8,
     saunderson_observe_8band, spectrum_to_linear_srgb, srgb_u8_to_linear, CanvasPhysicalSpec,
     DualSourceBlendSample, PaperPhysicalSpec, SimMode, SpectralFixtureTile, TileSlotSpec,
@@ -203,6 +204,7 @@ impl SpectralInkWorld {
     }
 
     /// 完整执行一笔 9×6 XPBD 多簇笔毫 + 解析扫描带 + 2D 双向蓄墨池传输 + PME 渗流。
+    /// 内置落笔起锋驻停、稀疏控制点自动物理子步加密与单次瓦片查表优化。
     pub fn apply_xpbd_stroke(
         &mut self,
         bristle: &mut MultiTuftBristleState,
@@ -217,25 +219,36 @@ impl SpectralInkWorld {
         }
         let dx = self.canvas.dx_mm();
         let px_area_mm2 = dx * dx;
+        let inv_px_area = 1.0 / px_area_mm2.max(1e-9);
         let mut samples: Vec<RibbonPixelSample> = Vec::with_capacity(4096);
 
+        // 单步最大允许物理位移：保证即使直接传入 2 点稀疏长线段也不会发生超音速跳变
+        let max_step_mm = (bristle.base_radius_mm[0] * 0.75).clamp(0.30, 1.40);
+
         bristle.reset_to_pose(poses[0]);
-        for &pose in poses.iter().skip(1) {
+
+        // 1. 起笔落锋驻停：让笔尖在 poses[0] 真实触纸建立法向接触力（修复单点漏画与三色调墨起笔笔尖色丢失）
+        let deposit_step = |world: &mut Self,
+                                bristle: &mut MultiTuftBristleState,
+                                reservoir: &mut GridReservoirState,
+                                target_pose: BrushHandlePoseMm,
+                                samples: &mut Vec<RibbonPixelSample>| {
             let prev = bristle.clone();
             let sat = reservoir.saturation_grid();
-            bristle.step_xpbd(pose, &sat, self.sim_mode);
-            reservoir.step_internal_capillary(bristle, pose.dt_s);
+            bristle.step_xpbd(target_pose, &sat, world.sim_mode);
+            reservoir.step_internal_capillary(bristle, target_pose.dt_s);
 
             rasterize_swept_ribbons(
                 &prev,
                 bristle,
-                self.canvas,
-                self.width_px as i32,
-                self.height_px as i32,
-                &mut samples,
+                world.canvas,
+                world.width_px as i32,
+                world.height_px as i32,
+                samples,
             );
 
-            for s in &samples {
+            let step_dt = target_pose.dt_s.max(1e-3);
+            for s in samples.iter() {
                 let coord = TileCoord {
                     tx: s.px.div_euclid(TILE_SIZE as i32),
                     ty: s.py.div_euclid(TILE_SIZE as i32),
@@ -250,28 +263,27 @@ impl SpectralInkWorld {
                     + bristle.vel_y[k][j] * bristle.vel_y[k][j])
                 .sqrt();
                 let fn_mn = bristle.normal_force[k][j];
-
-                // 准备纸面当前对应颜料悬浮量（支持笔—纸双向沾染回吸）
-                let (paper_h, paper_th, mut paper_mob_for_brush, tile_slot_map) = {
-                    let tile = self.ensure_fluid_tile(coord);
-                    tile.sleeping = false;
-                    let mut mob = [0.0f32; MAX_BRUSH_PIGMENTS];
-                    let mut smap = [usize::MAX; MAX_BRUSH_PIGMENTS];
-                    for bp in 0..MAX_BRUSH_PIGMENTS {
-                        if reservoir.brush_pigments[bp].is_active() {
-                            let ts = tile.ensure_pigment_slot(
-                                reservoir.brush_pigments[bp],
-                                0.05,
-                                None,
-                            );
-                            smap[bp] = ts;
-                            mob[bp] = tile.c_mobile[ts][ti] * px_area_mm2;
-                        }
-                    }
-                    (tile.h_surf[ti], tile.theta_cap[ti], mob, smap)
-                };
-
                 let contact_area = px_area_mm2 * s.coverage;
+
+                // 单次瓦片可变借用完成读取 + 交换 + 写回，省去每像素二次 BTreeMap 查找
+                let tile = world.ensure_fluid_tile(coord);
+                tile.sleeping = false;
+                let mut paper_mob_for_brush = [0.0f32; MAX_BRUSH_PIGMENTS];
+                let mut tile_slot_map = [usize::MAX; MAX_BRUSH_PIGMENTS];
+                for bp in 0..MAX_BRUSH_PIGMENTS {
+                    if reservoir.brush_pigments[bp].is_active() {
+                        let ts = tile.ensure_pigment_slot(
+                            reservoir.brush_pigments[bp],
+                            0.05,
+                            None,
+                        );
+                        tile_slot_map[bp] = ts;
+                        paper_mob_for_brush[bp] = tile.c_mobile[ts][ti] * px_area_mm2;
+                    }
+                }
+                let paper_h = tile.h_surf[ti];
+                let paper_th = tile.theta_cap[ti];
+
                 let (jw_mm3, dc_by_brush) = reservoir.exchange_with_paper_cell(
                     k,
                     j,
@@ -281,21 +293,47 @@ impl SpectralInkWorld {
                     paper_h,
                     paper_th,
                     &paper_mob_for_brush,
-                    pose.dt_s.max(1e-3),
+                    step_dt,
                 );
-                let _ = &mut paper_mob_for_brush;
 
-                let tile = self.ensure_fluid_tile(coord);
-                tile.h_surf[ti] = (tile.h_surf[ti] + jw_mm3 / px_area_mm2).max(0.0);
+                tile.h_surf[ti] = (paper_h + jw_mm3 * inv_px_area).max(0.0);
                 tile.active_mask[ti] = 1;
                 for bp in 0..MAX_BRUSH_PIGMENTS {
                     let ts = tile_slot_map[bp];
                     if ts < MAX_TILE_SLOTS && dc_by_brush[bp] != 0.0 {
                         tile.c_mobile[ts][ti] =
-                            (tile.c_mobile[ts][ti] + dc_by_brush[bp] / px_area_mm2).max(0.0);
+                            (tile.c_mobile[ts][ti] + dc_by_brush[bp] * inv_px_area).max(0.0);
                     }
                 }
             }
+        };
+
+        let mut settle_pose = poses[0];
+        settle_pose.dt_s = settle_pose.dt_s.clamp(0.004, 0.02);
+        deposit_step(self, bristle, reservoir, settle_pose, &mut samples);
+
+        let mut prev_pose = poses[0];
+        for &pose in poses.iter().skip(1) {
+            let ddx = pose.root_x_mm - prev_pose.root_x_mm;
+            let ddy = pose.root_y_mm - prev_pose.root_y_mm;
+            let dist = (ddx * ddx + ddy * ddy).sqrt();
+            let sub_steps = ((dist / max_step_mm).ceil() as usize).clamp(1, 64);
+            let sub_dt = (pose.dt_s.max(1e-3)) / (sub_steps as f32);
+            for si in 1..=sub_steps {
+                let t = (si as f32) / (sub_steps as f32);
+                let interp = BrushHandlePoseMm {
+                    root_x_mm: prev_pose.root_x_mm + ddx * t,
+                    root_y_mm: prev_pose.root_y_mm + ddy * t,
+                    root_z_mm: prev_pose.root_z_mm + (pose.root_z_mm - prev_pose.root_z_mm) * t,
+                    tilt_x_rad: prev_pose.tilt_x_rad + (pose.tilt_x_rad - prev_pose.tilt_x_rad) * t,
+                    tilt_y_rad: prev_pose.tilt_y_rad + (pose.tilt_y_rad - prev_pose.tilt_y_rad) * t,
+                    roll_rad: prev_pose.roll_rad + (pose.roll_rad - prev_pose.roll_rad) * t,
+                    pressure: prev_pose.pressure + (pose.pressure - prev_pose.pressure) * t,
+                    dt_s: sub_dt,
+                };
+                deposit_step(self, bristle, reservoir, interp, &mut samples);
+            }
+            prev_pose = pose;
         }
 
         if evolve_steps > 0 {
@@ -421,23 +459,268 @@ impl SpectralInkWorld {
         linear_srgb_to_cielab(self.sample_pixel_linear_srgb(px, py))
     }
 
-    /// 直接在物理世界内将矩形区域经 8 波段 K-M + Saunderson 输出为无色偏 sRGB `RGBA8`。
+    /// 按瓦片分块计算单像素线性 sRGB（内部热路径，零逐像素 BTreeMap 查找）。
+    #[inline]
+    fn eval_tile_pixel_linear_srgb(
+        &self,
+        fix: Option<&SpectralFixtureTile>,
+        ft: Option<&SpectralFluidTile>,
+        ti: usize,
+        paper_lin: [f32; 3],
+    ) -> ([f32; 3], f32) {
+        let has_fix = fix.is_some();
+        let has_ft = ft.is_some();
+        if !has_fix && !has_ft {
+            return (paper_lin, 0.0);
+        }
+
+        let (mut r_int, glue_seal) = if let Some(f) = fix {
+            (f.read_pixel_spectrum(ti), f.glue_seal(ti))
+        } else {
+            (self.paper_spec.base_spectrum, 0.0)
+        };
+
+        let mut h_s = 0.0f32;
+        let mut th = 0.0f32;
+        let mut total_wet_mass = 0.0f32;
+        if let Some(fluid) = ft {
+            h_s = fluid.h_surf[ti];
+            th = fluid.theta_cap[ti];
+            let mut k_wet = [0.0f32; KM_BANDS];
+            let mut s_wet = [0.0f32; KM_BANDS];
+            for k in 0..MAX_TILE_SLOTS {
+                if !fluid.slots[k].is_active() {
+                    continue;
+                }
+                let m = fluid.c_mobile[k][ti] + fluid.c_pinned[k][ti];
+                if m > 1e-7 {
+                    total_wet_mass += m;
+                    for b in 0..KM_BANDS {
+                        k_wet[b] += m * fluid.slots[k].k_spec[b];
+                        s_wet[b] += m * fluid.slots[k].s_spec[b];
+                    }
+                }
+            }
+            if total_wet_mass > 1e-7 {
+                r_int = km_layer_over_8band(r_int, k_wet, s_wet);
+            } else if !has_fix && h_s <= 1e-6 && th <= 1e-6 {
+                return (paper_lin, 0.0);
+            }
+        }
+        let r_obs = saunderson_observe_8band(r_int, h_s, th, glue_seal);
+        (spectrum_to_linear_srgb(r_obs), total_wet_mass)
+    }
+
+    /// 采样矩形区域笔触前的线性 sRGB 反射率快照（按瓦片分块，空白瓦片直接填充纸色，极快）。
+    pub fn snapshot_rect_linear_srgb(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> SpectralRectSnapshot {
+        let x1 = x1.min(self.width_px);
+        let y1 = y1.min(self.height_px);
+        let w = x1.saturating_sub(x0) as usize;
+        let h = y1.saturating_sub(y0) as usize;
+        let paper_lin = paper_observed_linear_srgb(&self.paper_spec);
+        let mut pixels = vec![paper_lin; w * h];
+        if w == 0 || h == 0 {
+            return SpectralRectSnapshot { x0, y0, w, h, paper_lin, pixels };
+        }
+        let tx0 = (x0 as i32).div_euclid(TILE_SIZE as i32);
+        let tx1 = ((x1 - 1) as i32).div_euclid(TILE_SIZE as i32);
+        let ty0 = (y0 as i32).div_euclid(TILE_SIZE as i32);
+        let ty1 = ((y1 - 1) as i32).div_euclid(TILE_SIZE as i32);
+
+        for ty in ty0..=ty1 {
+            let tile_y0 = (ty * TILE_SIZE as i32).max(y0 as i32) as u32;
+            let tile_y1 = ((ty + 1) * TILE_SIZE as i32).min(y1 as i32) as u32;
+            for tx in tx0..=tx1 {
+                let coord = TileCoord { tx, ty };
+                let fix = self.fixtures.get(&coord).map(Box::as_ref);
+                let ft = self.fluids.get(&coord).map(Box::as_ref);
+                if fix.is_none() && ft.is_none() {
+                    continue;
+                }
+                let tile_x0 = (tx * TILE_SIZE as i32).max(x0 as i32) as u32;
+                let tile_x1 = ((tx + 1) * TILE_SIZE as i32).min(x1 as i32) as u32;
+                for py in tile_y0..tile_y1 {
+                    let ly = (py as i32 - ty * TILE_SIZE as i32) as usize;
+                    let ry = (py - y0) as usize;
+                    let row_off = ry * w;
+                    for px in tile_x0..tile_x1 {
+                        let lx = (px as i32 - tx * TILE_SIZE as i32) as usize;
+                        let ti = ly * TILE_SIZE + lx;
+                        let (lin, _) = self.eval_tile_pixel_linear_srgb(fix, ft, ti, paper_lin);
+                        pixels[row_off + (px - x0) as usize] = lin;
+                    }
+                }
+            }
+        }
+        SpectralRectSnapshot { x0, y0, w, h, paper_lin, pixels }
+    }
+
+    /// 导出严格透明增量 `RGBA8`（空白纸面与未变化前笔 `alpha = 0`，零灰框、零二次叠暗）：
+    /// - 透明水墨/植物色：在线性空间对 `ink_multiply` 做精确代数逆解，保证画布合成结果严格等于 8 波段 K-M 光学反射率；
+    /// - 不透明矿物色（如石青/石绿/胡粉/朱砂）：输出 Porter-Duff `SourceOver` 遮盖色彩与 Alpha，支持暗墨上提亮覆盖。
+    pub fn render_rect_transparent_delta_rgba8(
+        &self,
+        x0: u32,
+        y0: u32,
+        x1: u32,
+        y1: u32,
+        pre: Option<&SpectralRectSnapshot>,
+        opaque_mineral_mode: bool,
+    ) -> Vec<u8> {
+        let x1 = x1.min(self.width_px);
+        let y1 = y1.min(self.height_px);
+        let w = x1.saturating_sub(x0) as usize;
+        let h = y1.saturating_sub(y0) as usize;
+        let mut rgba = vec![0u8; w * h * 4];
+        if w == 0 || h == 0 {
+            return rgba;
+        }
+        let paper_lin = pre
+            .map(|s| s.paper_lin)
+            .unwrap_or_else(|| paper_observed_linear_srgb(&self.paper_spec));
+        let inv_paper = [
+            1.0 / paper_lin[0].max(1e-4),
+            1.0 / paper_lin[1].max(1e-4),
+            1.0 / paper_lin[2].max(1e-4),
+        ];
+
+        let tx0 = (x0 as i32).div_euclid(TILE_SIZE as i32);
+        let tx1 = ((x1 - 1) as i32).div_euclid(TILE_SIZE as i32);
+        let ty0 = (y0 as i32).div_euclid(TILE_SIZE as i32);
+        let ty1 = ((y1 - 1) as i32).div_euclid(TILE_SIZE as i32);
+
+        for ty in ty0..=ty1 {
+            let tile_y0 = (ty * TILE_SIZE as i32).max(y0 as i32) as u32;
+            let tile_y1 = ((ty + 1) * TILE_SIZE as i32).min(y1 as i32) as u32;
+            for tx in tx0..=tx1 {
+                let coord = TileCoord { tx, ty };
+                let fix = self.fixtures.get(&coord).map(Box::as_ref);
+                let ft = self.fluids.get(&coord).map(Box::as_ref);
+                if fix.is_none() && ft.is_none() {
+                    continue;
+                }
+                let tile_x0 = (tx * TILE_SIZE as i32).max(x0 as i32) as u32;
+                let tile_x1 = ((tx + 1) * TILE_SIZE as i32).min(x1 as i32) as u32;
+                for py in tile_y0..tile_y1 {
+                    let ly = (py as i32 - ty * TILE_SIZE as i32) as usize;
+                    let ry = (py - y0) as usize;
+                    for px in tile_x0..tile_x1 {
+                        let lx = (px as i32 - tx * TILE_SIZE as i32) as usize;
+                        let ti = ly * TILE_SIZE + lx;
+                        let (new_lin, wet_mass) =
+                            self.eval_tile_pixel_linear_srgb(fix, ft, ti, paper_lin);
+                        let old_lin = pre
+                            .and_then(|s| s.get(px, py))
+                            .unwrap_or(paper_lin);
+
+                        let dr = new_lin[0] - old_lin[0];
+                        let dg = new_lin[1] - old_lin[1];
+                        let db = new_lin[2] - old_lin[2];
+                        let max_abs_diff = dr.abs().max(dg.abs()).max(db.abs());
+                        if max_abs_diff < 1.5e-3 && wet_mass < 1e-6 {
+                            continue;
+                        }
+
+                        let o = (ry * w + (px - x0) as usize) * 4;
+                        if opaque_mineral_mode || dr > 0.01 || dg > 0.01 || db > 0.01 {
+                            // 不透明矿物色 / 提亮覆盖：Porter-Duff SourceOver 反解
+                            let mass_alpha = if wet_mass > 1e-6 {
+                                1.0 - libm::expf(-wet_mass * 2.2)
+                            } else {
+                                0.0
+                            };
+                            let alpha = mass_alpha.max(max_abs_diff * 1.45).clamp(0.0, 1.0);
+                            if alpha < 0.004 {
+                                continue;
+                            }
+                            let inv_a = 1.0 / alpha;
+                            let cr = ((new_lin[0] - (1.0 - alpha) * old_lin[0]) * inv_a).clamp(0.0, 1.0);
+                            let cg = ((new_lin[1] - (1.0 - alpha) * old_lin[1]) * inv_a).clamp(0.0, 1.0);
+                            let cb = ((new_lin[2] - (1.0 - alpha) * old_lin[2]) * inv_a).clamp(0.0, 1.0);
+                            rgba[o] = linear_to_srgb_u8(cr);
+                            rgba[o + 1] = linear_to_srgb_u8(cg);
+                            rgba[o + 2] = linear_to_srgb_u8(cb);
+                            rgba[o + 3] = (alpha * 255.0 + 0.5).clamp(1.0, 255.0) as u8;
+                        } else {
+                            // 透明水墨/植物色：线性空间 ink_multiply 精确逆解
+                            // M_c = T_new / T_old = R_new / R_old in [0, 1]
+                            let mr = (new_lin[0] / old_lin[0].max(1e-4)).clamp(0.0, 1.0);
+                            let mg = (new_lin[1] / old_lin[1].max(1e-4)).clamp(0.0, 1.0);
+                            let mb = (new_lin[2] / old_lin[2].max(1e-4)).clamp(0.0, 1.0);
+                            // 仅对纸底归一化对比时使用 inv_paper 校验纯白不变
+                            let _ = inv_paper;
+                            let alpha = (1.0 - mr).max(1.0 - mg).max(1.0 - mb).clamp(0.0, 1.0);
+                            if alpha < 0.004 {
+                                continue;
+                            }
+                            let inv_a = 1.0 / alpha;
+                            let cr = (1.0 - (1.0 - mr) * inv_a).clamp(0.0, 1.0);
+                            let cg = (1.0 - (1.0 - mg) * inv_a).clamp(0.0, 1.0);
+                            let cb = (1.0 - (1.0 - mb) * inv_a).clamp(0.0, 1.0);
+                            rgba[o] = linear_to_srgb_u8(cr);
+                            rgba[o + 1] = linear_to_srgb_u8(cg);
+                            rgba[o + 2] = linear_to_srgb_u8(cb);
+                            rgba[o + 3] = (alpha * 255.0 + 0.5).clamp(1.0, 255.0) as u8;
+                        }
+                    }
+                }
+            }
+        }
+        rgba
+    }
+
+    /// 直接在物理世界内将矩形区域经 8 波段 K-M + Saunderson 输出为无色偏 sRGB `RGBA8`（按瓦片分块加速）。
     pub fn render_rect_srgb_rgba8(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> Vec<u8> {
         let x1 = x1.min(self.width_px);
         let y1 = y1.min(self.height_px);
         let w = x1.saturating_sub(x0) as usize;
         let h = y1.saturating_sub(y0) as usize;
-        let mut rgba = vec![255u8; w * h * 4];
-        for ry in 0..h {
-            let py = y0 + ry as u32;
-            for rx in 0..w {
-                let px = x0 + rx as u32;
-                let lin = self.sample_pixel_linear_srgb(px, py);
-                let o = (ry * w + rx) * 4;
-                rgba[o] = linear_to_srgb_u8(lin[0]);
-                rgba[o + 1] = linear_to_srgb_u8(lin[1]);
-                rgba[o + 2] = linear_to_srgb_u8(lin[2]);
-                rgba[o + 3] = 255;
+        let paper_lin = paper_observed_linear_srgb(&self.paper_spec);
+        let pr = linear_to_srgb_u8(paper_lin[0]);
+        let pg = linear_to_srgb_u8(paper_lin[1]);
+        let pb = linear_to_srgb_u8(paper_lin[2]);
+        let mut rgba = vec![0u8; w * h * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px[0] = pr;
+            px[1] = pg;
+            px[2] = pb;
+            px[3] = 255;
+        }
+        if w == 0 || h == 0 {
+            return rgba;
+        }
+
+        let tx0 = (x0 as i32).div_euclid(TILE_SIZE as i32);
+        let tx1 = ((x1 - 1) as i32).div_euclid(TILE_SIZE as i32);
+        let ty0 = (y0 as i32).div_euclid(TILE_SIZE as i32);
+        let ty1 = ((y1 - 1) as i32).div_euclid(TILE_SIZE as i32);
+
+        for ty in ty0..=ty1 {
+            let tile_y0 = (ty * TILE_SIZE as i32).max(y0 as i32) as u32;
+            let tile_y1 = ((ty + 1) * TILE_SIZE as i32).min(y1 as i32) as u32;
+            for tx in tx0..=tx1 {
+                let coord = TileCoord { tx, ty };
+                let fix = self.fixtures.get(&coord).map(Box::as_ref);
+                let ft = self.fluids.get(&coord).map(Box::as_ref);
+                if fix.is_none() && ft.is_none() {
+                    continue;
+                }
+                let tile_x0 = (tx * TILE_SIZE as i32).max(x0 as i32) as u32;
+                let tile_x1 = ((tx + 1) * TILE_SIZE as i32).min(x1 as i32) as u32;
+                for py in tile_y0..tile_y1 {
+                    let ly = (py as i32 - ty * TILE_SIZE as i32) as usize;
+                    let ry = (py - y0) as usize;
+                    for px in tile_x0..tile_x1 {
+                        let lx = (px as i32 - tx * TILE_SIZE as i32) as usize;
+                        let ti = ly * TILE_SIZE + lx;
+                        let (lin, _) = self.eval_tile_pixel_linear_srgb(fix, ft, ti, paper_lin);
+                        let o = (ry * w + (px - x0) as usize) * 4;
+                        rgba[o] = linear_to_srgb_u8(lin[0]);
+                        rgba[o + 1] = linear_to_srgb_u8(lin[1]);
+                        rgba[o + 2] = linear_to_srgb_u8(lin[2]);
+                        rgba[o + 3] = 255;
+                    }
+                }
             }
         }
         rgba
@@ -462,6 +745,30 @@ impl SpectralInkWorld {
             .values()
             .map(|t| t.total_pigment_mass_sum() * cell_area)
             .sum()
+    }
+}
+
+/// 笔触执行前的矩形区域线性 sRGB 光学反射率快照（用于零灰框透明增量反解）。
+#[derive(Clone, Debug)]
+pub struct SpectralRectSnapshot {
+    pub x0: u32,
+    pub y0: u32,
+    pub w: usize,
+    pub h: usize,
+    pub paper_lin: [f32; 3],
+    pub pixels: Vec<[f32; 3]>,
+}
+
+impl SpectralRectSnapshot {
+    #[inline]
+    pub fn get(&self, px: u32, py: u32) -> Option<[f32; 3]> {
+        let rx = px.checked_sub(self.x0)? as usize;
+        let ry = py.checked_sub(self.y0)? as usize;
+        if rx < self.w && ry < self.h {
+            Some(self.pixels[ry * self.w + rx])
+        } else {
+            None
+        }
     }
 }
 

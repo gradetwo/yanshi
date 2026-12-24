@@ -660,3 +660,169 @@ fn acceptance_11_ink_physics_world_spectral_bridge_and_callig_fit_surrogate() {
     assert!(loss.is_finite() && loss >= 0.0);
     assert!(grad.dl_dink_conc.is_finite() && grad.dl_dpressure.is_finite());
 }
+
+#[test]
+fn acceptance_12_transparent_delta_sparse_arc_three_tone_and_no_gray_box() {
+    use yanshi_ink_physics::bristle3d::{EntryStyle, ExitStyle, StrokeSamplePoint};
+    use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
+    use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
+
+    // 1. P0-1: 空白宣纸区域 alpha == 0（零灰框）+ 第二笔不二次叠暗第一笔未交叉像素
+    let mut world = InkPhysicsWorld::new(12001, 512, 256);
+    world.set_canvas_width_mm(200.0);
+    let pts1 = vec![
+        StrokeSamplePoint { x: 60.0, y: 120.0, pressure: 0.78, ..Default::default() },
+        StrokeSamplePoint { x: 260.0, y: 120.0, pressure: 0.78, ..Default::default() },
+    ];
+    let req1 = InkStrokeRequest {
+        layer_id: "ink",
+        brush_name: "maobi-yanghao-wash",
+        size_px: 26.0,
+        points: &pts1,
+        pigment_type: "pine_soot",
+        paper_kind: XuanPaperKind::XuanRaw,
+        fallback_water: 0.72,
+        fallback_tip_ink: 0.92,
+        fallback_belly_ink: 0.65,
+        evolve_steps: 4,
+        ..Default::default()
+    };
+    let (out1, rgba1) = world.apply_stroke_spectral(&req1);
+    assert!(!out1.dirty_rect.is_empty());
+    // 四个角必须是纯透明空白纸面（alpha == 0），绝不能出现灰色脏矩形
+    let w1 = out1.dirty_rect.width();
+    let h1 = out1.dirty_rect.height();
+    assert_eq!(rgba1[3], 0, "top-left blank paper must have alpha=0");
+    assert_eq!(rgba1[(w1 - 1) * 4 + 3], 0, "top-right blank paper must have alpha=0");
+    assert_eq!(rgba1[((h1 - 1) * w1) * 4 + 3], 0, "bottom-left blank paper must have alpha=0");
+    assert_eq!(rgba1[((h1 - 1) * w1 + (w1 - 1)) * 4 + 3], 0, "bottom-right blank paper must have alpha=0");
+
+    // P0-2 + P1-2: 2 控制点 200px 长线段起/中/尾均必须连续落墨，且羊毫大笔浓淡充足
+    let check_ink_near = |rgba: &[u8], rect: yanshi_ink_physics::tile_field::PixelRect, gx: i32, gy: i32| -> u8 {
+        let rw = rect.width() as i32;
+        let rh = rect.height() as i32;
+        let mut max_a = 0u8;
+        for dy in -12..=12 {
+            for dx in -12..=12 {
+                let lx = gx + dx - rect.x0;
+                let ly = gy + dy - rect.y0;
+                if lx >= 0 && lx < rw && ly >= 0 && ly < rh {
+                    let a = rgba[((ly * rw + lx) as usize) * 4 + 3];
+                    max_a = max_a.max(a);
+                }
+            }
+        }
+        max_a
+    };
+    let a_start = check_ink_near(&rgba1, out1.dirty_rect, 65, 120);
+    let a_mid = check_ink_near(&rgba1, out1.dirty_rect, 160, 120);
+    let a_end = check_ink_near(&rgba1, out1.dirty_rect, 255, 120);
+    assert!(a_start >= 60, "2-point sparse stroke start dropped: alpha={a_start}");
+    assert!(a_mid >= 60, "2-point sparse stroke mid dropped: alpha={a_mid}");
+    assert!(a_end >= 60, "2-point sparse stroke end dropped: alpha={a_end}");
+    assert!(
+        out1.effective_ink_density >= 0.18,
+        "maobi-yanghao-wash should deposit rich ink, got {}",
+        out1.effective_ink_density
+    );
+
+    // 第二笔仅在右端交叉：第一笔左端（x=70, y=120）在第二笔增量中必须 alpha==0（不二次叠暗）
+    let pts2 = vec![
+        StrokeSamplePoint { x: 220.0, y: 60.0, pressure: 0.75, ..Default::default() },
+        StrokeSamplePoint { x: 220.0, y: 180.0, pressure: 0.75, ..Default::default() },
+    ];
+    let req2 = InkStrokeRequest {
+        layer_id: "ink",
+        brush_name: "maobi-jianhao",
+        size_px: 20.0,
+        points: &pts2,
+        pigment_type: "pine_soot",
+        paper_kind: XuanPaperKind::XuanRaw,
+        fallback_water: 0.65,
+        fallback_tip_ink: 0.90,
+        fallback_belly_ink: 0.55,
+        evolve_steps: 3,
+        ..Default::default()
+    };
+    let (out2, rgba2) = world.apply_stroke_spectral(&req2);
+    assert_eq!(rgba2[3], 0, "second stroke blank corner must be alpha=0");
+    // 交叉点上方/下方之外的第一笔像素（若落入 dirty_rect）不应被二次加深
+    let rx_far = 160 - out2.dirty_rect.x0;
+    let ry_far = 120 - out2.dirty_rect.y0;
+    if rx_far >= 0 && rx_far < out2.dirty_rect.width() as i32 && ry_far >= 0 && ry_far < out2.dirty_rect.height() as i32 {
+        let a_far = rgba2[((ry_far * out2.dirty_rect.width() as i32 + rx_far) as usize) * 4 + 3];
+        assert!(a_far <= 2, "prior stroke outside stroke 2 must not be darkened, got alpha={a_far}");
+    }
+
+    // 2. P1-1: 单点落笔（点画）不断墨、熟宣垂露收笔连续饱满
+    let dot_pts = vec![StrokeSamplePoint { x: 350.0, y: 120.0, pressure: 0.85, ..Default::default() }];
+    let dot_req = InkStrokeRequest {
+        layer_id: "callig",
+        brush_name: "maobi-shufa",
+        size_px: 22.0,
+        points: &dot_pts,
+        pigment_type: "pine_soot",
+        paper_kind: XuanPaperKind::XuanSized,
+        fallback_water: 0.68,
+        fallback_tip_ink: 0.95,
+        fallback_belly_ink: 0.75,
+        entry_style: EntryStyle::CangFeng,
+        exit_style: ExitStyle::ChuiLu,
+        evolve_steps: 1,
+        ..Default::default()
+    };
+    let (dot_out, dot_rgba) = world.apply_stroke_spectral(&dot_req);
+    let dot_a = check_ink_near(&dot_rgba, dot_out.dirty_rect, 350, 120);
+    assert!(dot_a >= 50, "single-point dot must deposit visible ink, got alpha={dot_a}");
+
+    // 3. P1-2: three_tone_dip（底花青 + 腰藤黄 + 尖胭脂）起笔段必须可见胭脂偏红且不被裁切
+    let mut w3 = InkPhysicsWorld::new(12002, 512, 256);
+    w3.set_canvas_width_mm(200.0);
+    w3.dip_spectral_three_tone(
+        "primary",
+        5.0,
+        0.78,
+        Some(("indigo", 0.55)),
+        Some(("gamboge", 0.75, 0.2)),
+        Some(("carmine", 0.95)),
+    );
+    let pts3 = vec![
+        StrokeSamplePoint { x: 60.0, y: 128.0, pressure: 0.72, ..Default::default() },
+        StrokeSamplePoint { x: 220.0, y: 128.0, pressure: 0.80, ..Default::default() },
+        StrokeSamplePoint { x: 380.0, y: 128.0, pressure: 0.65, ..Default::default() },
+    ];
+    let req3 = InkStrokeRequest {
+        layer_id: "color",
+        brush_name: "maobi-jianhao",
+        brush_slot: "primary",
+        use_reservoir: true,
+        size_px: 28.0,
+        points: &pts3,
+        pigment_type: "indigo",
+        paper_kind: XuanPaperKind::XuanRaw,
+        evolve_steps: 3,
+        ..Default::default()
+    };
+    let (out3, rgba3) = w3.apply_stroke_spectral(&req3);
+    assert_eq!(rgba3[3], 0, "three_tone_dip blank corner must be alpha=0");
+    // 检查起笔段（x in 55..85）存在明显偏红（R > B）的胭脂笔尖像素
+    let rw3 = out3.dirty_rect.width() as i32;
+    let rh3 = out3.dirty_rect.height() as i32;
+    let mut red_bias_hits = 0usize;
+    for gy in 110..=146 {
+        for gx in 50..=95 {
+            let lx = gx - out3.dirty_rect.x0;
+            let ly = gy - out3.dirty_rect.y0;
+            if lx >= 0 && lx < rw3 && ly >= 0 && ly < rh3 {
+                let o = ((ly * rw3 + lx) as usize) * 4;
+                if rgba3[o + 3] >= 35 && rgba3[o] > rgba3[o + 2].saturating_add(12) {
+                    red_bias_hits += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        red_bias_hits >= 15,
+        "three_tone_dip tip carmine (yan_zhi) must be visible at stroke entry, hits={red_bias_hits}"
+    );
+}
