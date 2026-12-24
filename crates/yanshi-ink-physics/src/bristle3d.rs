@@ -882,6 +882,18 @@ fn lerp_opt(a: Option<f32>, b: Option<f32>, t: f32) -> Option<f32> {
     }
 }
 
+#[inline]
+fn lerp_angle_deg_opt(a: Option<f32>, b: Option<f32>, t: f32) -> Option<f32> {
+    match (a, b) {
+        (Some(va), Some(vb)) => {
+            let delta = (vb - va + 540.0).rem_euclid(360.0) - 180.0;
+            Some(va + delta * t)
+        }
+        (Some(v), None) | (None, Some(v)) => Some(v),
+        (None, None) => None,
+    }
+}
+
 /// V4.4 需求 4：折角保持型向心 Catmull-Rom 弹力曲线重采样。
 pub fn resample_elastic_spline(
     points: &[StrokeSamplePoint],
@@ -987,6 +999,13 @@ pub fn resample_elastic_spline(
     } else {
         None
     };
+    let z_all = points.iter().all(|pt| pt.z.is_some());
+    let z_slopes = if z_all {
+        let vals: Vec<f32> = points.iter().map(|pt| pt.z.unwrap()).collect();
+        Some(compute_monotone_slopes(&vals))
+    } else {
+        None
+    };
 
     let mut out = Vec::with_capacity(n * 8);
     for i in 0..n - 1 {
@@ -1049,6 +1068,16 @@ pub fn resample_elastic_spline(
             } else {
                 lerp_opt(a.width_right, b.width_right, t)
             };
+            let z = if let Some(ref zs) = z_slopes {
+                let za = a.z.unwrap();
+                let zb = b.z.unwrap();
+                Some(
+                    (h00 * za + h10 * (zs[i] * seg_len) + h01 * zb + h11 * (zs[i + 1] * seg_len))
+                        .clamp(0.0, 1.0),
+                )
+            } else {
+                lerp_opt(a.z, b.z, t)
+            };
             out.push(StrokeSamplePoint {
                 x,
                 y,
@@ -1058,14 +1087,14 @@ pub fn resample_elastic_spline(
                 width,
                 width_left,
                 width_right,
-                nib_angle_deg: lerp_opt(a.nib_angle_deg, b.nib_angle_deg, t),
+                nib_angle_deg: lerp_angle_deg_opt(a.nib_angle_deg, b.nib_angle_deg, t),
                 dwell,
                 time_ms: lerp_opt(a.time_ms, b.time_ms, t),
                 dwell_ms: lerp_opt(a.dwell_ms, b.dwell_ms, t),
-                z: lerp_opt(a.z, b.z, t),
-                roll_deg: lerp_opt(a.roll_deg, b.roll_deg, t),
+                z,
+                roll_deg: lerp_angle_deg_opt(a.roll_deg, b.roll_deg, t),
                 nib_ar: lerp_opt(a.nib_ar, b.nib_ar, t),
-                tilt_angle_deg: lerp_opt(a.tilt_angle_deg, b.tilt_angle_deg, t),
+                tilt_angle_deg: lerp_angle_deg_opt(a.tilt_angle_deg, b.tilt_angle_deg, t),
             });
         }
     }
@@ -1148,19 +1177,29 @@ pub fn synthesize_qiansi_points(
     if !(2.0..=260.0).contains(&dist) {
         return Vec::new();
     }
+    let chord = [dx / dist, dy / dist];
+    let p_len = (prev_dir[0] * prev_dir[0] + prev_dir[1] * prev_dir[1]).sqrt();
+    let p_u = if p_len > 1e-4 {
+        [prev_dir[0] / p_len, prev_dir[1] / p_len]
+    } else {
+        chord
+    };
+    let n_len = (next_dir[0] * next_dir[0] + next_dir[1] * next_dir[1]).sqrt();
+    let n_u = if n_len > 1e-4 {
+        [next_dir[0] / n_len, next_dir[1] / n_len]
+    } else {
+        chord
+    };
     let handle = (dist * 0.32).clamp(3.0, 56.0);
-    let c1 = [
-        prev_end[0] + prev_dir[0] * handle,
-        prev_end[1] + prev_dir[1] * handle,
-    ];
+    let c1 = [prev_end[0] + p_u[0] * handle, prev_end[1] + p_u[1] * handle];
     let c2 = [
-        next_start[0] - next_dir[0] * handle,
-        next_start[1] - next_dir[1] * handle,
+        next_start[0] - n_u[0] * handle,
+        next_start[1] - n_u[1] * handle,
     ];
     let segs = ((dist / 9.0).ceil() as usize).clamp(4, 14);
     let w_hair = (base_width_px * 0.14).clamp(0.85, 1.85);
-    let mut pts = Vec::with_capacity(segs);
-    for i in 0..segs {
+    let mut pts = Vec::with_capacity(segs + 1);
+    for i in 0..=segs {
         let t = i as f32 / segs as f32;
         let omt = 1.0 - t;
         let x = omt * omt * omt * prev_end[0]
@@ -3180,14 +3219,14 @@ pub fn rasterize_stroke_buffer(
                         width: lerp_opt(cur.width, prev.width, u1),
                         width_left: lerp_opt(cur.width_left, prev.width_left, u1),
                         width_right: lerp_opt(cur.width_right, prev.width_right, u1),
-                        nib_angle_deg: lerp_opt(cur.nib_angle_deg, prev.nib_angle_deg, u1),
+                        nib_angle_deg: lerp_angle_deg_opt(cur.nib_angle_deg, prev.nib_angle_deg, u1),
                         dwell: cur.dwell * (1.0 - u1) + prev.dwell * u1,
                         time_ms: lerp_opt(cur.time_ms, prev.time_ms, u1),
                         dwell_ms: lerp_opt(cur.dwell_ms, prev.dwell_ms, u1),
                         z: lerp_opt(cur.z, prev.z, u1),
-                        roll_deg: lerp_opt(cur.roll_deg, prev.roll_deg, u1),
+                        roll_deg: lerp_angle_deg_opt(cur.roll_deg, prev.roll_deg, u1),
                         nib_ar: lerp_opt(cur.nib_ar, prev.nib_ar, u1),
-                        tilt_angle_deg: lerp_opt(cur.tilt_angle_deg, prev.tilt_angle_deg, u1),
+                        tilt_angle_deg: lerp_angle_deg_opt(cur.tilt_angle_deg, prev.tilt_angle_deg, u1),
                     };
                     let p_out = StrokeSamplePoint {
                         x: cur.x + v2x * u2,
@@ -3198,14 +3237,14 @@ pub fn rasterize_stroke_buffer(
                         width: lerp_opt(cur.width, next.width, u2),
                         width_left: lerp_opt(cur.width_left, next.width_left, u2),
                         width_right: lerp_opt(cur.width_right, next.width_right, u2),
-                        nib_angle_deg: lerp_opt(cur.nib_angle_deg, next.nib_angle_deg, u2),
+                        nib_angle_deg: lerp_angle_deg_opt(cur.nib_angle_deg, next.nib_angle_deg, u2),
                         dwell: cur.dwell * (1.0 - u2) + next.dwell * u2,
                         time_ms: lerp_opt(cur.time_ms, next.time_ms, u2),
                         dwell_ms: lerp_opt(cur.dwell_ms, next.dwell_ms, u2),
                         z: lerp_opt(cur.z, next.z, u2),
-                        roll_deg: lerp_opt(cur.roll_deg, next.roll_deg, u2),
+                        roll_deg: lerp_angle_deg_opt(cur.roll_deg, next.roll_deg, u2),
                         nib_ar: lerp_opt(cur.nib_ar, next.nib_ar, u2),
-                        tilt_angle_deg: lerp_opt(cur.tilt_angle_deg, next.tilt_angle_deg, u2),
+                        tilt_angle_deg: lerp_angle_deg_opt(cur.tilt_angle_deg, next.tilt_angle_deg, u2),
                     };
                     for k in 0..=6 {
                         let t = k as f32 / 6.0;
@@ -3222,14 +3261,14 @@ pub fn rasterize_stroke_buffer(
                             width: lerp_opt(p_in.width, p_out.width, t),
                             width_left: lerp_opt(p_in.width_left, p_out.width_left, t),
                             width_right: lerp_opt(p_in.width_right, p_out.width_right, t),
-                            nib_angle_deg: lerp_opt(p_in.nib_angle_deg, p_out.nib_angle_deg, t),
+                            nib_angle_deg: lerp_angle_deg_opt(p_in.nib_angle_deg, p_out.nib_angle_deg, t),
                             dwell: w0 * p_in.dwell + w1 * cur.dwell + w2 * p_out.dwell,
                             time_ms: lerp_opt(p_in.time_ms, p_out.time_ms, t),
                             dwell_ms: lerp_opt(p_in.dwell_ms, p_out.dwell_ms, t),
                             z: lerp_opt(p_in.z, p_out.z, t),
-                            roll_deg: lerp_opt(p_in.roll_deg, p_out.roll_deg, t),
+                            roll_deg: lerp_angle_deg_opt(p_in.roll_deg, p_out.roll_deg, t),
                             nib_ar: lerp_opt(p_in.nib_ar, p_out.nib_ar, t),
-                            tilt_angle_deg: lerp_opt(p_in.tilt_angle_deg, p_out.tilt_angle_deg, t),
+                            tilt_angle_deg: lerp_angle_deg_opt(p_in.tilt_angle_deg, p_out.tilt_angle_deg, t),
                         });
                     }
                     continue;
@@ -3869,7 +3908,19 @@ pub fn rasterize_stroke_buffer(
         let raw_flatten =
             (1.0 + p * (1.0 - stiff) * 1.65 + tilt_mag * 1.15 + st.corner_flare * 0.65)
                 .clamp(1.0, 3.8);
-        st.flatten_ratio = 1.0 + (raw_flatten - 1.0) * entry_env * exit_att;
+        let target_flatten = 1.0 + (raw_flatten - 1.0) * entry_env * exit_att;
+        if st.prev_w_contact > 0.0 && step_len > 1e-3 && dwell <= 0.25 {
+            let tau_f = if target_flatten >= st.flatten_ratio {
+                (0.16 * l * (1.0 - 0.50 * stiff)).clamp(1.2, 4.2)
+            } else {
+                let reb = cfg.profile.rebound_speed.clamp(0.1, 1.0);
+                (0.26 * l * (1.15 - 0.70 * reb)).clamp(1.5, 6.8)
+            };
+            let alpha_f = (1.0 - libm::expf(-step_len / tau_f)).clamp(0.18, 1.0);
+            st.flatten_ratio += (target_flatten - st.flatten_ratio) * alpha_f;
+        } else {
+            st.flatten_ratio = target_flatten;
+        }
         let mut twist = libm::atan2f(move_dir[1], move_dir[0]);
         if let Some(roll) = pt.roll_deg {
             if let Some(prev_r) = st.prev_roll_deg {
@@ -5327,14 +5378,14 @@ pub fn rasterize_stroke_buffer(
                     width: lerp_opt(a.width, b.width, t),
                     width_left: lerp_opt(a.width_left, b.width_left, t),
                     width_right: lerp_opt(a.width_right, b.width_right, t),
-                    nib_angle_deg: lerp_opt(a.nib_angle_deg, b.nib_angle_deg, t),
+                    nib_angle_deg: lerp_angle_deg_opt(a.nib_angle_deg, b.nib_angle_deg, t),
                     dwell: a.dwell + (b.dwell - a.dwell) * t,
                     time_ms: lerp_opt(a.time_ms, b.time_ms, t),
                     dwell_ms: lerp_opt(a.dwell_ms, b.dwell_ms, t),
                     z: lerp_opt(a.z, b.z, t),
-                    roll_deg: lerp_opt(a.roll_deg, b.roll_deg, t),
+                    roll_deg: lerp_angle_deg_opt(a.roll_deg, b.roll_deg, t),
                     nib_ar: lerp_opt(a.nib_ar, b.nib_ar, t),
-                    tilt_angle_deg: lerp_opt(a.tilt_angle_deg, b.tilt_angle_deg, t),
+                    tilt_angle_deg: lerp_angle_deg_opt(a.tilt_angle_deg, b.tilt_angle_deg, t),
                 };
                 let tc = if s == 0 { turn_cos } else { 1.0 };
                 let pdir = if s == 0 { prev_dir } else { cur_dir };
@@ -5353,9 +5404,9 @@ pub fn rasterize_stroke_buffer(
                             || !is_calligraphy_stroke));
                 let eff_dir = if allow_corner_blend {
                     let blend_dist = if cfg.side_ink_gradient > 0.01 {
-                        (r_a.max(r_b) * 1.25).clamp(14.0, 96.0)
+                        (r_a.max(r_b) * 1.25).clamp(14.0, 96.0).min(seg_len * 0.48)
                     } else {
-                        (r_a.max(r_b) * 1.35).clamp(10.0, 56.0).min(seg_len * 0.48).max(4.0)
+                        (r_a.max(r_b) * 1.35).clamp(10.0, 56.0).min(seg_len * 0.48)
                     };
                     let dist_from_start = s as f32 * sub_len;
                     let dist_to_end = (steps - s) as f32 * sub_len;

@@ -416,8 +416,48 @@ pub fn stamp_alum_stroke(
         return dirty;
     }
 
+    // 毛笔涂布胶矾留白时，在中等弯折顶点引入温和二次弧过渡，避免折线硬角
+    let smoothed_owned: Vec<(f32, f32)>;
+    let eff_points: &[(f32, f32)] = if points.len() >= 3 {
+        let mut pts = Vec::with_capacity(points.len() * 3);
+        pts.push(points[0]);
+        for i in 1..(points.len() - 1) {
+            let prev = points[i - 1];
+            let cur = points[i];
+            let next = points[i + 1];
+            let v1x = cur.0 - prev.0;
+            let v1y = cur.1 - prev.1;
+            let v2x = next.0 - cur.0;
+            let v2y = next.1 - cur.1;
+            let l1 = (v1x * v1x + v1y * v1y).sqrt();
+            let l2 = (v2x * v2x + v2y * v2y).sqrt();
+            if l1 >= 4.0 && l2 >= 4.0 {
+                let dot = (v1x * v2x + v1y * v2y) / (l1 * l2);
+                if dot > -0.25 && dot < 0.96 {
+                    let f = (l1.min(l2) * 0.22).min(r * 2.5);
+                    let p_in = (cur.0 - v1x * (f / l1), cur.1 - v1y * (f / l1));
+                    let p_out = (cur.0 + v2x * (f / l2), cur.1 + v2y * (f / l2));
+                    let p_mid = (
+                        0.25 * p_in.0 + 0.50 * cur.0 + 0.25 * p_out.0,
+                        0.25 * p_in.1 + 0.50 * cur.1 + 0.25 * p_out.1,
+                    );
+                    pts.push(p_in);
+                    pts.push(p_mid);
+                    pts.push(p_out);
+                    continue;
+                }
+            }
+            pts.push(cur);
+        }
+        pts.push(*points.last().unwrap());
+        smoothed_owned = pts;
+        &smoothed_owned
+    } else {
+        points
+    };
+
     let step = (r * 0.35).max(1.0);
-    for seg in points.windows(2) {
+    for seg in eff_points.windows(2) {
         let (x0, y0) = seg[0];
         let (x1, y1) = seg[1];
         let dx = x1 - x0;

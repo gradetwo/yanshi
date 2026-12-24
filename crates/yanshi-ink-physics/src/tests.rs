@@ -17171,3 +17171,149 @@ fn brush_physics_inertia_single_tap_hook_taper_and_wash_corner_rounding() {
         );
     }
 }
+
+#[test]
+fn brush_physics_angle_wrap_qiansi_endpoint_hole_and_alum_rounding() {
+    use crate::bristle3d::{resample_elastic_spline, synthesize_qiansi_points};
+    // 1. 笔锋角度/滚转角跨 ±180° 边界应走最短弧，不反向甩转 340°，且 z 通道保持单调 C1
+    {
+        let pts = vec![
+            StrokeSamplePoint {
+                x: 20.0,
+                y: 80.0,
+                pressure: 0.5,
+                nib_angle_deg: Some(170.0),
+                roll_deg: Some(170.0),
+                z: Some(0.20),
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 80.0,
+                y: 80.0,
+                pressure: 0.6,
+                nib_angle_deg: Some(-170.0),
+                roll_deg: Some(-170.0),
+                z: Some(0.80),
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 140.0,
+                y: 80.0,
+                pressure: 0.5,
+                nib_angle_deg: Some(-160.0),
+                roll_deg: Some(-160.0),
+                z: Some(0.80),
+                ..Default::default()
+            },
+        ];
+        let resampled = resample_elastic_spline(&pts, 0.5, 45.0);
+        assert!(resampled.len() > 10);
+        for p in &resampled {
+            if let Some(a) = p.nib_angle_deg {
+                let norm = (a + 540.0).rem_euclid(360.0) - 180.0;
+                assert!(
+                    norm.abs() >= 155.0,
+                    "nib_angle_deg should wrap via shortest arc near ±180°, got {a} (norm={norm})"
+                );
+            }
+            if let Some(r) = p.roll_deg {
+                let norm = (r + 540.0).rem_euclid(360.0) - 180.0;
+                assert!(
+                    norm.abs() >= 155.0,
+                    "roll_deg should wrap via shortest arc near ±180°, got {r} (norm={norm})"
+                );
+            }
+            if let Some(z) = p.z {
+                assert!(
+                    (0.199..=0.801).contains(&z),
+                    "monotone C1 z interpolation must not overshoot [0.20, 0.80], got {z}"
+                );
+            }
+        }
+    }
+
+    // 2. 牵丝游丝应精准衔接下一笔起点，且对非单位切向量稳健不爆炸
+    {
+        let qpts = synthesize_qiansi_points(
+            [40.0, 40.0],
+            [10.0, 0.0],
+            [100.0, 70.0],
+            [0.0, 20.0],
+            16.0,
+        );
+        assert!(qpts.len() >= 5);
+        let last = qpts.last().unwrap();
+        let err = ((last.x - 100.0).powi(2) + (last.y - 70.0).powi(2)).sqrt();
+        assert!(
+            err < 1e-3,
+            "qiansi should land cleanly on next_start [100, 70], got [{}, {}] (err={err})",
+            last.x,
+            last.y
+        );
+        for p in &qpts {
+            assert!(
+                p.x > 0.0 && p.x < 160.0 && p.y > 0.0 && p.y < 140.0,
+                "non-unit tangents must be normalized without Bézier blowup: ({}, {})",
+                p.x,
+                p.y
+            );
+        }
+    }
+
+    // 3. 泼墨内部留白孔洞的 90° 硬角也随表面张力柔和圆角化
+    {
+        use crate::wash_patch::InkWashPatchRequest;
+        let mut world = InkPhysicsWorld::new(0x7404, 220, 220);
+        let outer = [[20.0, 20.0], [200.0, 20.0], [200.0, 200.0], [20.0, 200.0]];
+        let hole = [[70.0, 70.0], [150.0, 70.0], [150.0, 150.0], [70.0, 150.0]];
+        let holes: &[&[[f32; 2]]] = &[&hole];
+        world.apply_wash_patch(&InkWashPatchRequest {
+            layer_id: "L_wash_hole",
+            atom_seq: 1,
+            polygon: &outer,
+            holes,
+            rgb: [20, 20, 22],
+            ink_amount: 0.78,
+            water: 0.68,
+            fiber_edge_roughness: 0.85,
+            evolve_steps: 4,
+            ..Default::default()
+        });
+        let bg = [248u8, 244, 236];
+        let rgba = render_layer_rgba(&world, "L_wash_hole", bg);
+        let hole_center = (110 * 220 + 110) * 4;
+        let hole_corner = (71 * 220 + 71) * 4;
+        let l_center = 0.299 * rgba[hole_center] as f32
+            + 0.587 * rgba[hole_center + 1] as f32
+            + 0.114 * rgba[hole_center + 2] as f32;
+        let l_corner = 0.299 * rgba[hole_corner] as f32
+            + 0.587 * rgba[hole_corner + 1] as f32
+            + 0.114 * rgba[hole_corner + 2] as f32;
+        assert!(
+            l_center > l_corner + 25.0,
+            "Wash patch hole 90-deg corner should round organically instead of cutting a sharp square: l_center={l_center:.1}, l_corner={l_corner:.1}"
+        );
+    }
+
+    // 4. 胶矾笔触折线在中等拐点处形成自然弧线过渡，避免尖角死折
+    {
+        use crate::pigment_alum::{stamp_alum_stroke, AlumTile};
+        use crate::tile_field::{SparseTileGrid, TileCoord, TILE_SIZE};
+        let mut grid: SparseTileGrid<AlumTile> = SparseTileGrid::new();
+        let pts = [(20.0, 80.0), (80.0, 80.0), (80.0, 140.0)];
+        stamp_alum_stroke(&mut grid, &pts, 4.0, 1.0, 200, 200);
+        let sample = |x: i32, y: i32| -> u8 {
+            let coord = TileCoord::new(x.div_euclid(TILE_SIZE as i32), y.div_euclid(TILE_SIZE as i32));
+            let lx = x.rem_euclid(TILE_SIZE as i32) as usize;
+            let ly = y.rem_euclid(TILE_SIZE as i32) as usize;
+            grid.get(coord).map_or(0, |t| t.mask[ly * TILE_SIZE + lx])
+        };
+        // 圆角弧顶位于 (75, 85) 附近，而原始外尖角 (82, 78) 处应显著衰减
+        assert!(
+            sample(75, 85) > 180 && sample(82, 78) < 100,
+            "Alum stroke bend should curve organically: inner_arc={}, outer_sharp_tip={}",
+            sample(75, 85),
+            sample(82, 78)
+        );
+    }
+}
