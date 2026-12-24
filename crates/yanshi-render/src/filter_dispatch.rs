@@ -1319,6 +1319,81 @@ pub(crate) fn extract_gpu_adjustment_chain_op(
                 opacity,
             })
         }
+        AdjustmentKind::BlackAndWhite => {
+            if bw_ranges(params).is_some() {
+                return None;
+            }
+            let tint =
+                fixed_floats(params.get("tint"), 3).map(|values| [values[0], values[1], values[2]]);
+            let amount = params.get("amount").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+            Some(SpatialFilterOp::BlackAndWhite {
+                weights: bw_weights(params),
+                tint,
+                amount,
+                opacity,
+            })
+        }
+        AdjustmentKind::ShadowsHighlights => {
+            let shadows = params
+                .get("shadows")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32;
+            let highlights = params
+                .get("highlights")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32;
+            Some(SpatialFilterOp::ShadowsHighlights {
+                shadows,
+                highlights,
+                opacity,
+            })
+        }
+        AdjustmentKind::Hsl => {
+            if params.get("ranges").and_then(Value::as_object).is_some() {
+                return None;
+            }
+            let hue = params.get("hue").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let saturation = params
+                .get("saturation")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0) as f32;
+            let lightness = params
+                .get("lightness")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32;
+            Some(SpatialFilterOp::Hsl {
+                hue_shift: hue.clamp(-360.0, 360.0) / 360.0,
+                saturation,
+                lightness,
+                opacity,
+            })
+        }
+        AdjustmentKind::Curves => {
+            let pts = curve_points(params);
+            let lut = filter_color::build_curves_lut(&pts)?;
+            let channel = match params
+                .get("channel")
+                .and_then(Value::as_str)
+                .unwrap_or("rgb")
+            {
+                "r" => 0u32,
+                "g" => 1u32,
+                "b" => 2u32,
+                "l" => 4u32,
+                "h" => 5u32,
+                "s" => 6u32,
+                _ => 3u32,
+            };
+            Some(SpatialFilterOp::CurvesLut {
+                channel,
+                lut,
+                opacity,
+            })
+        }
+        AdjustmentKind::GradientMap => {
+            let lut_rgb = filter_color::build_gradient_map_lut(&gradient_stops(params));
+            Some(SpatialFilterOp::GradientMapLut { lut_rgb, opacity })
+        }
         _ => None,
     }
 }
@@ -1590,5 +1665,108 @@ mod relief_gpu_tests {
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f32, f32::max);
         assert!(diff_thr < 1e-6, "threshold GPU vs CPU 偏差过大: {diff_thr}");
+    }
+
+    #[test]
+    fn curves_hsl_bw_shadows_gradient_gpu_matches_cpu() {
+        let gpu = match yanshi_gpu::spatial_blur::SpatialBlurGpu::new_with_options(true) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("无 GPU/软件 Vulkan 适配器，跳过 curves/hsl/bw/sh/gradient 对比测试: {e}");
+                return;
+            }
+        };
+        let (w, h) = (32u32, 24u32);
+        let mut cpu_buf = Buffer::new(0, 0, w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let px = cpu_buf.pixels_mut();
+                let a = if (x + y) % 11 == 0 {
+                    0.0
+                } else if (x * 3 + y) % 5 == 0 {
+                    1.0
+                } else {
+                    0.25 + 0.70 * (x as f32 / w as f32)
+                };
+                px[idx] = (0.05 + 0.85 * (x as f32 / w as f32)) * a;
+                px[idx + 1] = (0.08 + 0.82 * (y as f32 / h as f32)) * a;
+                px[idx + 2] = (0.15 + 0.70 * ((x + y) as f32 / (w + h) as f32)) * a;
+                px[idx + 3] = a;
+            }
+        }
+        let mut gpu_buf = cpu_buf.clone();
+        let canvas = (32.0, 24.0);
+        let mut ops = Vec::new();
+
+        let steps: Vec<(&str, serde_json::Value, f32)> = vec![
+            (
+                "shadows_highlights",
+                serde_json::json!({"shadows": 0.45, "highlights": -0.35}),
+                0.85,
+            ),
+            (
+                "hsl",
+                serde_json::json!({"hue": 35.0, "saturation": 1.25, "lightness": -0.05}),
+                0.8,
+            ),
+            (
+                "curves",
+                serde_json::json!({"channel": "rgb", "points": [[0.0, 0.02], [0.35, 0.28], [0.7, 0.82], [1.0, 0.98]]}),
+                0.9,
+            ),
+            (
+                "curves",
+                serde_json::json!({"channel": "r", "points": [[0.0, 0.0], [0.5, 0.6], [1.0, 1.0]]}),
+                1.0,
+            ),
+            (
+                "curves",
+                serde_json::json!({"channel": "l", "points": [[0.0, 0.05], [0.5, 0.58], [1.0, 0.96]]}),
+                0.85,
+            ),
+            (
+                "curves",
+                serde_json::json!({"channel": "h", "points": [[0.0, 0.05], [0.5, 0.55], [1.0, 0.95]]}),
+                0.75,
+            ),
+            (
+                "curves",
+                serde_json::json!({"channel": "s", "points": [[0.0, 0.0], [0.5, 0.65], [1.0, 0.95]]}),
+                0.9,
+            ),
+            (
+                "black_and_white",
+                serde_json::json!({"weights": [0.3, 0.59, 0.11], "tint": [1.05, 0.95, 0.85], "amount": 0.65}),
+                0.7,
+            ),
+            (
+                "gradient_map",
+                serde_json::json!({"stops": [[0.0, [0.05, 0.08, 0.18]], [0.5, [0.65, 0.45, 0.25]], [1.0, [0.98, 0.95, 0.88]]]}),
+                0.75,
+            ),
+        ];
+
+        for (kind, params, opacity) in &steps {
+            ops.push(
+                extract_gpu_adjustment_chain_op(&gpu_buf, kind, params, *opacity, canvas)
+                    .unwrap_or_else(|| panic!("expected GPU op for {kind}")),
+            );
+            assert!(apply_adjustment(&mut cpu_buf, kind, params, *opacity, canvas));
+        }
+
+        gpu.apply_filter_chain(gpu_buf.pixels_mut(), w, h, &ops)
+            .expect("GPU curves/hsl/bw/sh/gradient chain failed");
+
+        let max_diff = cpu_buf
+            .pixels()
+            .iter()
+            .zip(gpu_buf.pixels().iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_diff < 5e-4,
+            "9-stage GPU Curves(RGB/R/L/H/S)+HSL+B&W+ShadowsHighlights+GradientMap 链 vs CPU 偏差过大: {max_diff}"
+        );
     }
 }

@@ -882,6 +882,39 @@ impl MonotoneCurve {
     }
 }
 
+
+/// 为 GPU 显存滤镜链构造 3×1025 平坦渐变映射 LUT（依次为 R/G/B 各 1025 项）。
+#[cfg(feature = "gpu")]
+pub(crate) fn build_gradient_map_lut(stops: &[(f32, [f32; 3])]) -> Vec<f32> {
+    const LUT_N: usize = 1025;
+    let fallback = [(0.0, [0.0, 0.0, 0.0]), (1.0, [1.0, 1.0, 1.0])];
+    let stops: &[(f32, [f32; 3])] = if stops.len() >= 2 { stops } else { &fallback };
+    let mut out = vec![0.0f32; LUT_N * 3];
+    let inv = 1.0 / (LUT_N - 1) as f32;
+    for i in 0..LUT_N {
+        let c = gradient_sample(stops, i as f32 * inv);
+        out[i] = c[0];
+        out[LUT_N + i] = c[1];
+        out[LUT_N * 2 + i] = c[2];
+    }
+    out
+}
+
+/// 为 GPU 显存滤镜链构造 4097 项单调三次曲线 LUT。
+#[cfg(feature = "gpu")]
+pub(crate) fn build_curves_lut(points: &[(f32, f32)]) -> Option<Vec<f32>> {
+    if points.len() < 2 {
+        return None;
+    }
+    let curve = MonotoneCurve::new(points);
+    let inv = 1.0 / (SRGB_ENCODE_LUT_SIZE - 1) as f32;
+    Some(
+        (0..SRGB_ENCODE_LUT_SIZE)
+            .map(|i| curve.eval(i as f32 * inv))
+            .collect(),
+    )
+}
+
 /// 曲线：控制点在 0..1 归一化空间，可按通道分别作用。
 pub fn curves(buffer: &mut Buffer, points: &[(f32, f32)], channel: &str) {
     if points.len() < 2 {
