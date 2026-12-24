@@ -254,6 +254,7 @@ impl Renderer {
                             kind,
                             params,
                             cand_opac,
+                            canvas_dims,
                         ),
                         _ => None,
                     };

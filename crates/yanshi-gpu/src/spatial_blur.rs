@@ -17,6 +17,7 @@ const SHADER_COLOR_LUT: &str = include_str!("shaders/color_lut_3d.wgsl");
 const SHADER_COLOR_ADJUST: &str = include_str!("shaders/color_adjust.wgsl");
 const SHADER_SEPARABLE_BLUR: &str = include_str!("shaders/separable_blur.wgsl");
 const SHADER_BLUR_MIX: &str = include_str!("shaders/blur_mix.wgsl");
+const SHADER_COLOR_GRADE: &str = include_str!("shaders/color_grade.wgsl");
 
 static MOTION_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static RADIAL_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -147,25 +148,34 @@ pub enum SpatialFilterOp {
         /// 展平的 RGB LUT 表（长度为 `size^3 * 3`）。
         table: Vec<f32>,
     },
-    /// 曝光调整（线性空间按 `2^ev` 缩放，显存就地执行）。
+    /// 曝光调整（线性空间按 `2^ev` 缩放，显存就地执行，支持半透明 `opacity`）。
     Exposure {
         /// 曝光补偿（EV，`-10.0..=10.0`）。
         ev: f32,
+        /// 混合不透明度（`0.0..=1.0`）。
+        opacity: f32,
     },
-    /// 亮度与对比度调整（显示空间枢轴 + 亮度比保色相，显存就地执行）。
+    /// 亮度与对比度调整（显示空间枢轴 + 亮度比保色相，显存就地执行，支持半透明 `opacity`）。
     BrightnessContrast {
         /// 亮度偏移。
         brightness: f32,
         /// 对比度系数。
         contrast: f32,
+        /// 混合不透明度（`0.0..=1.0`）。
+        opacity: f32,
     },
-    /// 饱和度调整（线性亮度插值，显存就地执行）。
+    /// 饱和度调整（线性亮度插值，显存就地执行，支持半透明 `opacity`）。
     Saturation {
         /// 饱和度系数（`>= 0.0`，`1.0` 为恒等）。
         amount: f32,
+        /// 混合不透明度（`0.0..=1.0`）。
+        opacity: f32,
     },
-    /// 反相（线性空间 `alpha - rgb`，显存就地执行）。
-    Invert,
+    /// 反相（线性空间 `alpha - rgb`，显存就地执行，支持半透明 `opacity`）。
+    Invert {
+        /// 混合不透明度（`0.0..=1.0`）。
+        opacity: f32,
+    },
     /// 色阶调整（显示空间黑白点 + gamma，按通道 `0=R, 1=G, 2=B, 3=RGB` 显存就地执行）。
     Levels {
         /// 输入黑点（`0.0..=0.999`）。
@@ -176,11 +186,15 @@ pub enum SpatialFilterOp {
         gamma: f32,
         /// 通道索引：`0=R`, `1=G`, `2=B`, `3=RGB`。
         channel: u32,
+        /// 混合不透明度（`0.0..=1.0`）。
+        opacity: f32,
     },
     /// 自然饱和度（低饱和像素优先提升，显存就地执行）。
     Vibrance {
         /// 强度（`0.0..=2.0`）。
         amount: f32,
+        /// 混合不透明度（`0.0..=1.0`）。
+        opacity: f32,
     },
     /// 白平衡（色温与色调线性通道增益，显存就地执行）。
     WhiteBalance {
@@ -188,16 +202,53 @@ pub enum SpatialFilterOp {
         temperature: f32,
         /// 色调（`-1.0..=1.0`，正偏品红）。
         tint: f32,
+        /// 混合不透明度（`0.0..=1.0`）。
+        opacity: f32,
     },
     /// 色调分离（直通通道量化到 `levels` 个台阶，显存就地执行）。
     Posterize {
         /// 台阶数（`2..=64`）。
         levels: u32,
+        /// 混合不透明度（`0.0..=1.0`）。
+        opacity: f32,
     },
     /// 阈值二值化（Rec.709 亮度阈值输出黑白并保留原 alpha，显存就地执行）。
     Threshold {
         /// 阈值（`0.0..=1.0`）。
         level: f32,
+        /// 混合不透明度（`0.0..=1.0`）。
+        opacity: f32,
+    },
+    /// 通道混合 / 三原色校准（3×3 矩阵 + 常量偏移，显存就地执行）。
+    ChannelMixer {
+        /// 3×3 线性颜色矩阵。
+        matrix: [[f32; 3]; 3],
+        /// 每通道常量偏移。
+        constants: [f32; 3],
+        /// 混合不透明度（`0.0..=1.0`）。
+        opacity: f32,
+    },
+    /// 色彩平衡（显示空间阴影/中间调/高光权重映射，显存就地执行）。
+    ColorBalance {
+        /// 阴影偏移（已预乘 `0.25 * amount`）。
+        shadows: [f32; 3],
+        /// 中间调偏移（已预乘 `0.25 * amount`）。
+        midtones: [f32; 3],
+        /// 高光偏移（已预乘 `0.25 * amount`）。
+        highlights: [f32; 3],
+        /// 混合不透明度（`0.0..=1.0`）。
+        opacity: f32,
+    },
+    /// 分离色调（显示空间阴影/高光平滑过渡 + 线性亮度保持，显存就地执行）。
+    SplitToning {
+        /// 阴影色调（已预乘 `amount`）。
+        shadows: [f32; 3],
+        /// 高光色调（已预乘 `amount`）。
+        highlights: [f32; 3],
+        /// 分界下限 `0.25 + balance * 0.25`。
+        lo: f32,
+        /// 混合不透明度（`0.0..=1.0`）。
+        opacity: f32,
     },
     /// 可分离方框模糊（`passes` 趟 H+V ping-pong，边缘按 clamp 复制）。
     BoxBlur {
@@ -260,6 +311,7 @@ pub struct SpatialBlurGpu {
     separable_blur_h_tiled_pipeline: wgpu::ComputePipeline,
     separable_blur_v_tiled_pipeline: wgpu::ComputePipeline,
     blur_mix_pipeline: wgpu::ComputePipeline,
+    color_grade_pipeline: wgpu::ComputePipeline,
     buffer_pool: std::sync::Mutex<Vec<(u64, u32, wgpu::Buffer)>>,
     readback_pool: std::sync::Mutex<Option<(u64, wgpu::Buffer)>>,
     upload_scratch: std::sync::Mutex<Vec<u8>>,
@@ -335,6 +387,7 @@ impl SpatialBlurGpu {
         let separable_blur_v_tiled_pipeline =
             make_sep_entry("separable-blur-v-tiled-pipeline", "main_v_tiled");
         let blur_mix_pipeline = make_pipeline("blur-mix-pipeline", SHADER_BLUR_MIX);
+        let color_grade_pipeline = make_pipeline("color-grade-pipeline", SHADER_COLOR_GRADE);
 
         Ok(Self {
             device,
@@ -351,6 +404,7 @@ impl SpatialBlurGpu {
             separable_blur_h_tiled_pipeline,
             separable_blur_v_tiled_pipeline,
             blur_mix_pipeline,
+            color_grade_pipeline,
             buffer_pool: std::sync::Mutex::new(Vec::new()),
             readback_pool: std::sync::Mutex::new(None),
             upload_scratch: std::sync::Mutex::new(Vec::new()),
@@ -929,50 +983,62 @@ impl SpatialBlurGpu {
 
         for op in ops {
             let color_adj_u: Option<[u8; 32]> = match *op {
-                SpatialFilterOp::Exposure { ev } => {
+                SpatialFilterOp::Exposure { ev, opacity } => {
                     let ev_c = ev.clamp(-10.0, 10.0);
-                    if ev_c == 0.0 {
+                    let op_c = opacity.clamp(0.0, 1.0);
+                    if ev_c == 0.0 || op_c <= 0.0 {
                         continue;
                     }
                     let factor = libm::powf(2.0, ev_c);
                     let mut u = [0u8; 32];
                     u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
                     u[4..8].copy_from_slice(&0u32.to_le_bytes());
+                    u[12..16].copy_from_slice(&op_c.to_le_bytes());
                     u[16..20].copy_from_slice(&factor.to_le_bytes());
                     Some(u)
                 }
                 SpatialFilterOp::BrightnessContrast {
                     brightness,
                     contrast,
+                    opacity,
                 } => {
-                    if brightness == 0.0 && contrast == 1.0 {
+                    let op_c = opacity.clamp(0.0, 1.0);
+                    if (brightness == 0.0 && contrast == 1.0) || op_c <= 0.0 {
                         continue;
                     }
                     let b_shift = brightness * 0.5 - 0.5;
                     let mut u = [0u8; 32];
                     u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
                     u[4..8].copy_from_slice(&1u32.to_le_bytes());
+                    u[12..16].copy_from_slice(&op_c.to_le_bytes());
                     u[16..20].copy_from_slice(&b_shift.to_le_bytes());
                     u[20..24].copy_from_slice(&contrast.to_le_bytes());
                     Some(u)
                 }
-                SpatialFilterOp::Saturation { amount } => {
+                SpatialFilterOp::Saturation { amount, opacity } => {
                     let amt = amount.max(0.0);
-                    if amt == 1.0 {
+                    let op_c = opacity.clamp(0.0, 1.0);
+                    if amt == 1.0 || op_c <= 0.0 {
                         continue;
                     }
                     let inv_amt = 1.0 - amt;
                     let mut u = [0u8; 32];
                     u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
                     u[4..8].copy_from_slice(&2u32.to_le_bytes());
+                    u[12..16].copy_from_slice(&op_c.to_le_bytes());
                     u[16..20].copy_from_slice(&amt.to_le_bytes());
                     u[20..24].copy_from_slice(&inv_amt.to_le_bytes());
                     Some(u)
                 }
-                SpatialFilterOp::Invert => {
+                SpatialFilterOp::Invert { opacity } => {
+                    let op_c = opacity.clamp(0.0, 1.0);
+                    if op_c <= 0.0 {
+                        continue;
+                    }
                     let mut u = [0u8; 32];
                     u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
                     u[4..8].copy_from_slice(&3u32.to_le_bytes());
+                    u[12..16].copy_from_slice(&op_c.to_le_bytes());
                     Some(u)
                 }
                 SpatialFilterOp::Levels {
@@ -980,7 +1046,12 @@ impl SpatialBlurGpu {
                     white,
                     gamma,
                     channel,
+                    opacity,
                 } => {
+                    let op_c = opacity.clamp(0.0, 1.0);
+                    if op_c <= 0.0 {
+                        continue;
+                    }
                     let b = black.clamp(0.0, 0.999);
                     let w_pt = white.clamp(b + 1e-3, 1.0);
                     let inv_span = 1.0 / (w_pt - b);
@@ -989,26 +1060,34 @@ impl SpatialBlurGpu {
                     u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
                     u[4..8].copy_from_slice(&4u32.to_le_bytes());
                     u[8..12].copy_from_slice(&channel.min(3).to_le_bytes());
+                    u[12..16].copy_from_slice(&op_c.to_le_bytes());
                     u[16..20].copy_from_slice(&b.to_le_bytes());
                     u[20..24].copy_from_slice(&inv_span.to_le_bytes());
                     u[24..28].copy_from_slice(&inv_gamma.to_le_bytes());
                     Some(u)
                 }
-                SpatialFilterOp::Vibrance { amount } => {
+                SpatialFilterOp::Vibrance { amount, opacity } => {
                     let amt = amount.clamp(0.0, 2.0);
-                    if amt <= 0.0 {
+                    let op_c = opacity.clamp(0.0, 1.0);
+                    if amt <= 0.0 || op_c <= 0.0 {
                         continue;
                     }
                     let mut u = [0u8; 32];
                     u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
                     u[4..8].copy_from_slice(&5u32.to_le_bytes());
+                    u[12..16].copy_from_slice(&op_c.to_le_bytes());
                     u[16..20].copy_from_slice(&amt.to_le_bytes());
                     Some(u)
                 }
-                SpatialFilterOp::WhiteBalance { temperature, tint } => {
+                SpatialFilterOp::WhiteBalance {
+                    temperature,
+                    tint,
+                    opacity,
+                } => {
                     let temp = temperature.clamp(-1.0, 1.0);
                     let t = tint.clamp(-1.0, 1.0);
-                    if temp == 0.0 && t == 0.0 {
+                    let op_c = opacity.clamp(0.0, 1.0);
+                    if (temp == 0.0 && t == 0.0) || op_c <= 0.0 {
                         continue;
                     }
                     let warm = 0.35 * temp;
@@ -1019,27 +1098,38 @@ impl SpatialBlurGpu {
                     let mut u = [0u8; 32];
                     u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
                     u[4..8].copy_from_slice(&6u32.to_le_bytes());
+                    u[12..16].copy_from_slice(&op_c.to_le_bytes());
                     u[16..20].copy_from_slice(&r_mul.to_le_bytes());
                     u[20..24].copy_from_slice(&g_mul.to_le_bytes());
                     u[24..28].copy_from_slice(&b_mul.to_le_bytes());
                     Some(u)
                 }
-                SpatialFilterOp::Posterize { levels } => {
+                SpatialFilterOp::Posterize { levels, opacity } => {
+                    let op_c = opacity.clamp(0.0, 1.0);
+                    if op_c <= 0.0 {
+                        continue;
+                    }
                     let lv = levels.clamp(2, 64);
                     let steps = (lv - 1) as f32;
                     let inv_steps = 1.0 / steps;
                     let mut u = [0u8; 32];
                     u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
                     u[4..8].copy_from_slice(&7u32.to_le_bytes());
+                    u[12..16].copy_from_slice(&op_c.to_le_bytes());
                     u[16..20].copy_from_slice(&steps.to_le_bytes());
                     u[20..24].copy_from_slice(&inv_steps.to_le_bytes());
                     Some(u)
                 }
-                SpatialFilterOp::Threshold { level } => {
+                SpatialFilterOp::Threshold { level, opacity } => {
+                    let op_c = opacity.clamp(0.0, 1.0);
+                    if op_c <= 0.0 {
+                        continue;
+                    }
                     let lv = level.clamp(0.0, 1.0);
                     let mut u = [0u8; 32];
                     u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
                     u[4..8].copy_from_slice(&8u32.to_le_bytes());
+                    u[12..16].copy_from_slice(&op_c.to_le_bytes());
                     u[16..20].copy_from_slice(&lv.to_le_bytes());
                     Some(u)
                 }
@@ -1071,6 +1161,117 @@ impl SpatialBlurGpu {
                         timestamp_writes: None,
                     });
                     pass.set_pipeline(&self.color_adjust_pipeline);
+                    pass.set_bind_group(0, &bg, &[]);
+                    pass.dispatch_workgroups(total_px_u32.div_ceil(256), 1, 1);
+                }
+                u_bufs.push(u_buf);
+                executed += 1;
+                continue;
+            }
+            let color_grade_u: Option<[u8; 64]> = match *op {
+                SpatialFilterOp::ChannelMixer {
+                    matrix,
+                    constants,
+                    opacity,
+                } => {
+                    let op_c = opacity.clamp(0.0, 1.0);
+                    if op_c <= 0.0 {
+                        continue;
+                    }
+                    let mut u = [0u8; 64];
+                    u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
+                    u[4..8].copy_from_slice(&0u32.to_le_bytes());
+                    u[12..16].copy_from_slice(&op_c.to_le_bytes());
+                    let vals = [
+                        matrix[0][0], matrix[0][1], matrix[0][2], constants[0],
+                        matrix[1][0], matrix[1][1], matrix[1][2], constants[1],
+                        matrix[2][0], matrix[2][1], matrix[2][2], constants[2],
+                    ];
+                    for (i, v) in vals.iter().enumerate() {
+                        let off = 16 + i * 4;
+                        u[off..off + 4].copy_from_slice(&v.to_le_bytes());
+                    }
+                    Some(u)
+                }
+                SpatialFilterOp::ColorBalance {
+                    shadows,
+                    midtones,
+                    highlights,
+                    opacity,
+                } => {
+                    let op_c = opacity.clamp(0.0, 1.0);
+                    if op_c <= 0.0
+                        || (shadows == [0.0; 3] && midtones == [0.0; 3] && highlights == [0.0; 3])
+                    {
+                        continue;
+                    }
+                    let mut u = [0u8; 64];
+                    u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
+                    u[4..8].copy_from_slice(&1u32.to_le_bytes());
+                    u[12..16].copy_from_slice(&op_c.to_le_bytes());
+                    let vals = [
+                        shadows[0], shadows[1], shadows[2], 0.0,
+                        midtones[0], midtones[1], midtones[2], 0.0,
+                        highlights[0], highlights[1], highlights[2], 0.0,
+                    ];
+                    for (i, v) in vals.iter().enumerate() {
+                        let off = 16 + i * 4;
+                        u[off..off + 4].copy_from_slice(&v.to_le_bytes());
+                    }
+                    Some(u)
+                }
+                SpatialFilterOp::SplitToning {
+                    shadows,
+                    highlights,
+                    lo,
+                    opacity,
+                } => {
+                    let op_c = opacity.clamp(0.0, 1.0);
+                    if op_c <= 0.0 {
+                        continue;
+                    }
+                    let mut u = [0u8; 64];
+                    u[0..4].copy_from_slice(&width.saturating_mul(height).to_le_bytes());
+                    u[4..8].copy_from_slice(&2u32.to_le_bytes());
+                    u[12..16].copy_from_slice(&op_c.to_le_bytes());
+                    let vals = [
+                        shadows[0], shadows[1], shadows[2], lo,
+                        highlights[0], highlights[1], highlights[2], 0.0,
+                    ];
+                    for (i, v) in vals.iter().enumerate() {
+                        let off = 16 + i * 4;
+                        u[off..off + 4].copy_from_slice(&v.to_le_bytes());
+                    }
+                    Some(u)
+                }
+                _ => None,
+            };
+            if let Some(u) = color_grade_u {
+                let total_px_u32 = width.saturating_mul(height);
+                let u_buf = self.acquire_buffer("spatial-chain-grade-u", 64, u_usage);
+                self.queue.write_buffer(&u_buf, 0, &u);
+                let cur_in_place = if src_is_a { &buf_a } else { &buf_b };
+                let bg_layout = self.color_grade_pipeline.get_bind_group_layout(0);
+                let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("spatial-chain-grade-bg"),
+                    layout: &bg_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: u_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: cur_in_place.as_entire_binding(),
+                        },
+                    ],
+                });
+                {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("spatial-chain-grade-pass"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(&self.color_grade_pipeline);
                     pass.set_bind_group(0, &bg, &[]);
                     pass.dispatch_workgroups(total_px_u32.div_ceil(256), 1, 1);
                 }
@@ -1738,7 +1939,10 @@ impl SpatialBlurGpu {
                 | SpatialFilterOp::Exposure { .. }
                 | SpatialFilterOp::BrightnessContrast { .. }
                 | SpatialFilterOp::Saturation { .. }
-                | SpatialFilterOp::Invert
+                | SpatialFilterOp::Invert { .. }
+                | SpatialFilterOp::ChannelMixer { .. }
+                | SpatialFilterOp::ColorBalance { .. }
+                | SpatialFilterOp::SplitToning { .. }
                 | SpatialFilterOp::Levels { .. }
                 | SpatialFilterOp::Vibrance { .. }
                 | SpatialFilterOp::WhiteBalance { .. }

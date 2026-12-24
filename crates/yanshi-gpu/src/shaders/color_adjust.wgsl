@@ -1,4 +1,4 @@
-// 统一就地色彩调整 Compute Shader
+// 统一就地色彩调整 Compute Shader（支持半透明 opacity 混合）
 // 供 `SpatialBlurGpu::apply_filter_chain` 在显存内零回读直连执行，避免高频调色打断滤镜链。
 // op_kind:
 //   0 = Exposure (p0 = 2^ev)
@@ -15,7 +15,7 @@ struct ColorAdjustUniforms {
     pixel_count: u32,
     op_kind: u32,
     flags: u32,
-    _pad1: u32,
+    opacity: f32,
     p0: f32,
     p1: f32,
     p2: f32,
@@ -69,17 +69,17 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
+    var out_px = p;
+
     if u.op_kind == 0u {
-        // Exposure: scale premultiplied RGB by 2^ev, clamped to [0, alpha]
         let f = u.p0;
-        pixels[idx] = vec4<f32>(
+        out_px = vec4<f32>(
             clamp(p.x * f, 0.0, alpha),
             clamp(p.y * f, 0.0, alpha),
             clamp(p.z * f, 0.0, alpha),
             alpha,
         );
     } else if u.op_kind == 1u {
-        // BrightnessContrast: display-space pivot with luminance-ratio hue preservation
         let inv_a = select(1.0 / alpha, 1.0, alpha == 1.0);
         let c = vec3<f32>(p.x * inv_a, p.y * inv_a, p.z * inv_a);
         let lum_in = 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
@@ -97,27 +97,24 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             out_rgb = vec3<f32>(r_out, g_out, b_out);
         }
         if alpha == 1.0 {
-            pixels[idx] = vec4<f32>(out_rgb, alpha);
+            out_px = vec4<f32>(out_rgb, alpha);
         } else {
-            pixels[idx] = vec4<f32>(out_rgb * alpha, alpha);
+            out_px = vec4<f32>(out_rgb * alpha, alpha);
         }
     } else if u.op_kind == 2u {
-        // Saturation: premultiplied linear luma lerp, clamped to [0, alpha]
         let amount = u.p0;
         let inv_amount = u.p1;
         let luma = 0.2126 * p.x + 0.7152 * p.y + 0.0722 * p.z;
         let base = luma * inv_amount;
-        pixels[idx] = vec4<f32>(
+        out_px = vec4<f32>(
             clamp(base + p.x * amount, 0.0, alpha),
             clamp(base + p.y * amount, 0.0, alpha),
             clamp(base + p.z * amount, 0.0, alpha),
             alpha,
         );
     } else if u.op_kind == 3u {
-        // Invert: premultiplied linear complement (alpha - rgb)
-        pixels[idx] = vec4<f32>(alpha - p.x, alpha - p.y, alpha - p.z, alpha);
+        out_px = vec4<f32>(alpha - p.x, alpha - p.y, alpha - p.z, alpha);
     } else if u.op_kind == 4u {
-        // Levels: display-space black/white/gamma per channel or RGB
         let inv_a = select(1.0 / alpha, 1.0, alpha == 1.0);
         let black = u.p0;
         let inv_span = u.p1;
@@ -138,9 +135,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let m = map_levels_ch(p.z * inv_a, black, inv_span, inv_gamma);
             out_b = select(m * alpha, m, alpha == 1.0);
         }
-        pixels[idx] = vec4<f32>(out_r, out_g, out_b, alpha);
+        out_px = vec4<f32>(out_r, out_g, out_b, alpha);
     } else if u.op_kind == 5u {
-        // Vibrance: premultiplied adaptive saturation boost
         let mx = max(max(p.x, p.y), p.z);
         let mn = min(min(p.x, p.y), p.z);
         let sat = select(clamp((mx - mn) / mx, 0.0, 1.0), 0.0, mx <= 0.0);
@@ -148,22 +144,20 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let luma = 0.2126 * p.x + 0.7152 * p.y + 0.0722 * p.z;
         let kp1 = 1.0 + k;
         let off = -luma * k;
-        pixels[idx] = vec4<f32>(
+        out_px = vec4<f32>(
             clamp(p.x * kp1 + off, 0.0, alpha),
             clamp(p.y * kp1 + off, 0.0, alpha),
             clamp(p.z * kp1 + off, 0.0, alpha),
             alpha,
         );
     } else if u.op_kind == 6u {
-        // WhiteBalance: per-channel linear gain clamped to [0, alpha]
-        pixels[idx] = vec4<f32>(
+        out_px = vec4<f32>(
             clamp(p.x * u.p0, 0.0, alpha),
             clamp(p.y * u.p1, 0.0, alpha),
             clamp(p.z * u.p2, 0.0, alpha),
             alpha,
         );
     } else if u.op_kind == 7u {
-        // Posterize: quantize straight channels into discrete steps
         let steps = u.p0;
         let inv_steps = u.p1;
         let scale = select(steps / alpha, steps, alpha == 1.0);
@@ -171,11 +165,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let qr = posterize_ch(p.x * scale) * unscale;
         let qg = posterize_ch(p.y * scale) * unscale;
         let qb = posterize_ch(p.z * scale) * unscale;
-        pixels[idx] = vec4<f32>(qr, qg, qb, alpha);
+        out_px = vec4<f32>(qr, qg, qb, alpha);
     } else if u.op_kind == 8u {
-        // Threshold: Rec.709 premultiplied luma binarization preserving alpha
         let luma = 0.2126 * p.x + 0.7152 * p.y + 0.0722 * p.z;
         let v = select(0.0, alpha, luma >= u.p0 * alpha);
-        pixels[idx] = vec4<f32>(v, v, v, alpha);
+        out_px = vec4<f32>(v, v, v, alpha);
+    }
+
+    if u.opacity < 1.0 {
+        pixels[idx] = p + (out_px - p) * u.opacity;
+    } else {
+        pixels[idx] = out_px;
     }
 }

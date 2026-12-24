@@ -306,22 +306,37 @@ fn main() {
                             size: 17,
                             table: vec![0.5f32; 17 * 17 * 17 * 3],
                         },
-                        SpatialFilterOp::Exposure { ev: 0.25 },
+                        SpatialFilterOp::Exposure { ev: 0.25, opacity: 0.8 },
                         SpatialFilterOp::BrightnessContrast {
                             brightness: 0.1,
                             contrast: 1.15,
+                            opacity: 1.0,
                         },
-                        SpatialFilterOp::Saturation { amount: 1.25 },
-                        SpatialFilterOp::Vibrance { amount: 0.6 },
+                        SpatialFilterOp::Saturation { amount: 1.25, opacity: 1.0 },
+                        SpatialFilterOp::Vibrance { amount: 0.6, opacity: 1.0 },
                         SpatialFilterOp::WhiteBalance {
                             temperature: 0.25,
                             tint: -0.1,
+                            opacity: 1.0,
                         },
                         SpatialFilterOp::Levels {
                             black: 0.04,
                             white: 0.94,
                             gamma: 1.1,
                             channel: 3,
+                            opacity: 1.0,
+                        },
+                        SpatialFilterOp::ColorBalance {
+                            shadows: [0.04, 0.0, -0.03],
+                            midtones: [0.02, 0.01, -0.01],
+                            highlights: [-0.02, 0.0, 0.04],
+                            opacity: 0.85,
+                        },
+                        SpatialFilterOp::SplitToning {
+                            shadows: [0.0, 0.03, 0.08],
+                            highlights: [0.08, 0.03, 0.0],
+                            lo: 0.25,
+                            opacity: 0.9,
                         },
                         SpatialFilterOp::Relief {
                             is_alpha_height: false,
@@ -333,7 +348,7 @@ fn main() {
                         SpatialFilterOp::Sharpen { amount: 0.8, radius: 2 },
                         SpatialFilterOp::Glow { threshold: 0.5, radius: 4, intensity: 0.7 },
                         SpatialFilterOp::HighPass { radius: 3 },
-                        SpatialFilterOp::Invert,
+                        SpatialFilterOp::Invert { opacity: 1.0 },
                         SpatialFilterOp::Vignette {
                             origin_minus_cx: -512.0,
                             origin_minus_cy: -512.0,
@@ -346,7 +361,7 @@ fn main() {
                 )
                 .expect("apply_filter_chain");
             println!(
-                "[Chain]  15. 17-stage fused VRAM chain (box->gauss->motion->edge->lut3d->exp->bc->sat->vib->wb->lvl->relief->sharp->glow->hp->inv->vignette, {fw}×{fh}): {:.2} ms",
+                "[Chain]  15. 19-stage fused VRAM chain (box->gauss->motion->edge->lut3d->exp->bc->sat->vib->wb->lvl->relief->sharp->glow->hp->inv->vignette, {fw}×{fh}): {:.2} ms",
                 t.elapsed().as_secs_f64() * 1e3
             );
         }
