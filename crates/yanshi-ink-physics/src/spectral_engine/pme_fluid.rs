@@ -218,7 +218,19 @@ impl SpectralFluidTile {
         &mut self,
         incoming: TileSlotSpec,
         incoming_mass_hint: f32,
+        fixture: Option<&mut SpectralFixtureTile>,
+    ) -> usize {
+        self.ensure_pigment_slot_protected(incoming, incoming_mass_hint, fixture, 0)
+    }
+
+    /// 带 `protected_mask` 保护位掩码的槽位分配：禁止驱逐同笔/同批次刚申请的颜料槽，
+    /// 彻底避免三色调墨（如胡粉+胭脂）在 4 槽溢出瓦片内互相驱逐并错写到同一槽位导致 64×64 方块突变。
+    pub fn ensure_pigment_slot_protected(
+        &mut self,
+        incoming: TileSlotSpec,
+        incoming_mass_hint: f32,
         mut fixture: Option<&mut SpectralFixtureTile>,
+        protected_mask: u8,
     ) -> usize {
         // 1. 优先命中同 pigment_id
         for k in 0..MAX_TILE_SLOTS {
@@ -234,12 +246,15 @@ impl SpectralFluidTile {
                 return k;
             }
         }
-        // 3. 第 5 种颜料溢出：有 FixtureTile 时将悬浮质量最小的槽无损烘焙进干底并腾出纯净新槽
+        // 3. 第 5 种颜料溢出：有 FixtureTile 时将悬浮质量最小的非保护旧槽无损烘焙进干底并腾出纯净新槽
         if let Some(fix) = fixture.as_deref_mut() {
-            let mut evict_k = 0usize;
+            let mut evict_k = usize::MAX;
             let mut best_mob = f32::INFINITY;
             let mut best_tot = f32::INFINITY;
             for k in 0..MAX_TILE_SLOTS {
+                if (protected_mask & (1u8 << k)) != 0 {
+                    continue;
+                }
                 let mut mob_sum = 0.0f32;
                 let mut pin_sum = 0.0f32;
                 for i in 0..TILE_PIXELS {
@@ -247,11 +262,17 @@ impl SpectralFluidTile {
                     pin_sum += self.c_pinned[k][i];
                 }
                 let tot_sum = mob_sum + pin_sum;
-                if mob_sum < best_mob - 1e-6 || ((mob_sum - best_mob).abs() <= 1e-6 && tot_sum < best_tot) {
+                if evict_k == usize::MAX
+                    || mob_sum < best_mob - 1e-6
+                    || ((mob_sum - best_mob).abs() <= 1e-6 && tot_sum < best_tot)
+                {
                     best_mob = mob_sum;
                     best_tot = tot_sum;
                     evict_k = k;
                 }
+            }
+            if evict_k == usize::MAX {
+                evict_k = 0;
             }
             let spec = self.slots[evict_k];
             for i in 0..TILE_PIXELS {
@@ -749,6 +770,7 @@ fn apply_border_spill(
     }
     neighbor.sleeping = false;
     let mut slot_map = [usize::MAX; MAX_TILE_SLOTS];
+    let mut protected_mask: u8 = 0;
     for k in 0..MAX_TILE_SLOTS {
         if !src_slots[k].is_active() {
             continue;
@@ -767,7 +789,16 @@ fn apply_border_spill(
             } else {
                 None
             };
-            slot_map[k] = neighbor.ensure_pigment_slot(src_slots[k], tot, fix_opt);
+            let dst_slot = neighbor.ensure_pigment_slot_protected(
+                src_slots[k],
+                tot,
+                fix_opt,
+                protected_mask,
+            );
+            slot_map[k] = dst_slot;
+            if dst_slot < MAX_TILE_SLOTS {
+                protected_mask |= 1u8 << dst_slot;
+            }
         }
     }
     for j in 0..TILE_SIZE {

@@ -1008,6 +1008,20 @@ impl InkPhysicsWorld {
         };
         let splay_atten = (1.0 - 0.65 * req.splay_boost.clamp(0.0, 1.5)).clamp(0.25, 1.0);
         bristle.wet_cohesion_boost = (paper_cohesion * splay_atten).clamp(0.25, 2.6);
+        let sized_paper = matches!(
+            req.paper_kind,
+            XuanPaperKind::XuanSized | XuanPaperKind::SilkWeave | XuanPaperKind::GoldFleckXuan
+        );
+        let req_bite = req.paper_bite.unwrap_or(0.0);
+        bristle.dry_fiber_bite = if sized_paper || matches!(req.paper_bite, Some(v) if v <= 0.02) {
+            0.0
+        } else if req.fallback_water < 0.32 || req.splay_boost > 0.35 {
+            1.0
+        } else if req_bite > 0.05 {
+            req_bite.clamp(0.0, 1.2)
+        } else {
+            0.0
+        };
 
         // 枯笔/散锋飞白：预先撕裂外环液桥，使干笔从起笔就自然分束呈现纤维飞白而非均匀灰带
         if req.fallback_water < 0.35 || req.splay_boost > 0.35 {

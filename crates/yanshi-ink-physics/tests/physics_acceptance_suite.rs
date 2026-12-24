@@ -1244,4 +1244,101 @@ fn acceptance_14_tile_seam_pressure_taper_and_speckle_free() {
         stray_px, 0,
         "wet tapered stroke must not spawn stray detached dots outside envelope, got {stray_px} px"
     );
+
+    // ------------------------------------------------------------------
+    // 4. 三色调墨（胡粉 + 胭脂）穿过已占 3 槽荷叶瓦片进入空瓦片：零 64×64 暗红方块突变
+    // ------------------------------------------------------------------
+    let mut sw2 = SpectralInkWorld::new(2027, 192, 192, 60.0, XuanPaperKind::XuanRaw);
+    let dx2 = sw2.canvas.dx_mm();
+    // 瓦片 (1, 0) 已有 3 种荷叶颜料（hua_qing + teng_huang + pine_soot），留 1 个空槽
+    sw2.deposit_droplet_mm(74.0 * dx2, 20.0 * dx2, 2.0, 0.05, &[(p1, 0.45)]);
+    sw2.deposit_droplet_mm(74.0 * dx2, 38.0 * dx2, 2.0, 0.05, &[(p2, 0.45)]);
+    sw2.deposit_droplet_mm(118.0 * dx2, 24.0 * dx2, 2.0, 0.05, &[(stem_spec, 0.40)]);
+
+    let hu_fen = TileSlotSpec::from_pigment_name("hu_fen");
+    let yan_zhi = TileSlotSpec::from_pigment_name("yan_zhi");
+    let mut petal_res = GridReservoirState::new(3.0, 2.0);
+    petal_res.dip_three_tone(0.72, Some((hu_fen, 0.35)), None, Some((yan_zhi, 0.55)));
+    let prof2 = BristleProfile::for_brush("maobi-zhongfeng", 18.0);
+    let mut b2 = MultiTuftBristleState::from_profile(
+        &prof2,
+        sw2.canvas,
+        BrushHandlePoseMm {
+            root_x_mm: 96.0 * dx2,
+            root_y_mm: 24.0 * dx2,
+            root_z_mm: 1.0,
+            tilt_x_rad: 0.0,
+            tilt_y_rad: 0.0,
+            roll_rad: 0.0,
+            pressure: 0.78,
+            dt_s: 0.015,
+        },
+    );
+    let tz2 = (b2.segment_len_mm * 5.0 * 0.35).max(0.25);
+    let petal_poses: Vec<BrushHandlePoseMm> = (0..=16)
+        .map(|i| {
+            let t = i as f32 / 16.0;
+            BrushHandlePoseMm {
+                root_x_mm: 96.0 * dx2,
+                root_y_mm: (24.0 + 80.0 * t) * dx2,
+                root_z_mm: tz2,
+                tilt_x_rad: 0.0,
+                tilt_y_rad: 0.0,
+                roll_rad: 0.0,
+                pressure: 0.78,
+                dt_s: 0.015,
+            }
+        })
+        .collect();
+    sw2.apply_xpbd_stroke(&mut b2, &mut petal_res, &petal_poses, 3, 0.015, true);
+    let p_above = sw2.sample_pixel_cielab(96, 61);
+    let p_below = sw2.sample_pixel_cielab(96, 66);
+    let dl = (p_above[0] - p_below[0]).abs();
+    let da2 = (p_above[1] - p_below[1]).abs();
+    assert!(
+        dl < 6.0 && da2 < 6.0,
+        "three-tone petal (hu_fen+yan_zhi) must not suffer 64x64 crimson square jump at y=64: above={p_above:?}, below={p_below:?}"
+    );
+
+    // ------------------------------------------------------------------
+    // 5. 熟宣实心书法竖画（paper_bite=0）内部零白色细针孔噪点
+    // ------------------------------------------------------------------
+    let stem_pts = vec![
+        StrokeSamplePoint { x: 160.0, y: 260.0, pressure: 0.80, width: Some(18.0), ..Default::default() },
+        StrokeSamplePoint { x: 160.0, y: 420.0, pressure: 0.80, width: Some(18.0), ..Default::default() },
+    ];
+    let solid_req = InkStrokeRequest {
+        layer_id: "solid_sized_stem",
+        brush_name: "maobi-shufa",
+        size_px: 20.0,
+        points: &stem_pts,
+        pigment_type: "pine_soot",
+        paper_kind: XuanPaperKind::XuanSized,
+        fallback_tip_rgb: [18, 17, 16],
+        fallback_belly_rgb: [22, 21, 20],
+        fallback_tip_ink: 0.94,
+        fallback_belly_ink: 0.88,
+        fallback_water: 0.55,
+        paper_bite: Some(0.0),
+        preserve_stroke_width: true,
+        evolve_steps: 2,
+        ..Default::default()
+    };
+    let (s_out, s_rgba) = world.apply_stroke_spectral(&solid_req);
+    let mut pinholes = 0usize;
+    for y in 280..=400 {
+        for x in 157..=163 {
+            let rx = (x - s_out.dirty_rect.x0) as usize;
+            let ry = (y - s_out.dirty_rect.y0) as usize;
+            let rw = s_out.dirty_rect.width() as usize;
+            let a = s_rgba[(ry * rw + rx) * 4 + 3];
+            if a < 140 {
+                pinholes += 1;
+            }
+        }
+    }
+    assert_eq!(
+        pinholes, 0,
+        "sized Xuan solid calligraphy stem must have zero interior white pinholes, got {pinholes}"
+    );
 }

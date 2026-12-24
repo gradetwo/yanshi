@@ -77,6 +77,8 @@ pub struct MultiTuftBristleState {
     pub wet_cohesion_boost: f32,
     /// 当前子步动态线宽缩放倍率（由 `target_width_mm` 实时驱动，1.0 = 笔毫自然铺毫直径）。
     pub active_width_scale: f32,
+    /// 干笔宣纸纤维咬纸留白强度（0.0=熟宣/实心重墨零针孔；1.0=生宣枯笔飞白纤维断口）。
+    pub dry_fiber_bite: f32,
 }
 
 impl MultiTuftBristleState {
@@ -134,6 +136,7 @@ impl MultiTuftBristleState {
             twist_stiffness: 0.45 + 0.55 * profile.rebound_speed.clamp(0.1, 1.0),
             wet_cohesion_boost: 1.0,
             active_width_scale: 1.0,
+            dry_fiber_bite: 1.0,
         };
         st.reset_to_pose(initial_pose);
         st

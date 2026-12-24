@@ -166,15 +166,26 @@ impl SpectralInkWorld {
         spec: TileSlotSpec,
         mass_hint: f32,
     ) -> usize {
+        self.ensure_pigment_slot_in_tile_protected(coord, spec, mass_hint, 0)
+    }
+
+    #[inline]
+    pub fn ensure_pigment_slot_in_tile_protected(
+        &mut self,
+        coord: TileCoord,
+        spec: TileSlotSpec,
+        mass_hint: f32,
+        protected_mask: u8,
+    ) -> usize {
         let needs_evict = self.ensure_fluid_tile(coord).needs_slot_eviction(spec.pigment_id);
         if needs_evict {
             let _ = self.ensure_fixture_tile(coord);
             let tile = self.fluids.get_mut(&coord).unwrap().as_mut();
             let fix = self.fixtures.get_mut(&coord).unwrap().as_mut();
-            tile.ensure_pigment_slot(spec, mass_hint, Some(fix))
+            tile.ensure_pigment_slot_protected(spec, mass_hint, Some(fix), protected_mask)
         } else {
             let tile = self.fluids.get_mut(&coord).unwrap().as_mut();
-            tile.ensure_pigment_slot(spec, mass_hint, None)
+            tile.ensure_pigment_slot_protected(spec, mass_hint, None, protected_mask)
         }
     }
 
@@ -216,9 +227,18 @@ impl SpectralInkWorld {
                     tile.h_surf[ti] += h_surf_mm * w_prof;
                     tile.active_mask[ti] = 1;
                 }
+                let mut protected_mask: u8 = 0;
                 for &(spec, mass) in pigments {
                     if mass > 0.0 {
-                        let slot = self.ensure_pigment_slot_in_tile(coord, spec, mass * w_prof);
+                        let slot = self.ensure_pigment_slot_in_tile_protected(
+                            coord,
+                            spec,
+                            mass * w_prof,
+                            protected_mask,
+                        );
+                        if slot < MAX_TILE_SLOTS {
+                            protected_mask |= 1u8 << slot;
+                        }
                         if let Some(tile) = self.fluids.get_mut(&coord) {
                             tile.c_mobile[slot][ti] += mass * w_prof;
                         }
@@ -332,16 +352,26 @@ impl SpectralInkWorld {
                 let slip_v = slip_v_grid[k][j];
                 let fn_mn = bristle.normal_force[k][j];
 
-                // 枯笔飞白宣纸纤维咬纸断口：低含水或高速掠纸时，笔毫仅擦过纤维高脊，凹谷直接留纯白宣纸
+                // 枯笔飞白宣纸纤维咬纸断口：仅在非熟宣且开启纤维咬纸（枯笔/散锋）时启用，
+                // 避免在熟宣书法与生宣实心焦墨/积墨内部误打白针孔
                 let node_sat = sat[k][j];
-                if node_sat < 0.42 || (bristle.wet_cohesion_boost < 0.90 && node_sat < 0.52) {
+                let sized_surface = matches!(
+                    world.paper_kind,
+                    XuanPaperKind::XuanSized | XuanPaperKind::SilkWeave | XuanPaperKind::GoldFleckXuan
+                );
+                if !sized_surface
+                    && bristle.dry_fiber_bite > 0.02
+                    && (node_sat < 0.32 || (bristle.wet_cohesion_boost < 0.90 && node_sat < 0.50))
+                {
                     let sub_tile = world.ensure_substrate_tile(coord);
                     let paper_h_micro = sub_tile.height(ti);
                     let dry_fac = ((0.46 - node_sat) / 0.34).clamp(0.0, 1.0);
                     let speed_fac = ((slip_v - 35.0) / 220.0).clamp(0.0, 0.10);
                     let tuft_bias = if k == 0 { -0.04 } else { (k as f32 * 0.09) % 0.08 };
+                    let bite_scale = bristle.dry_fiber_bite.clamp(0.25, 1.35);
                     // 匹配 fiber_tensor 宣纸高度分布（谷底 0.20..0.44，纤维脊 0.45..0.72）
-                    let skip_thresh = (0.28 + 0.14 * dry_fac + speed_fac + tuft_bias).clamp(0.26, 0.49);
+                    let skip_thresh = ((0.28 + 0.14 * dry_fac + speed_fac + tuft_bias) * bite_scale)
+                        .clamp(0.24, 0.49);
                     if paper_h_micro < skip_thresh {
                         continue;
                     }
@@ -350,13 +380,19 @@ impl SpectralInkWorld {
 
                 if cached_coord != Some(coord) {
                     cached_slot_map = [usize::MAX; MAX_BRUSH_PIGMENTS];
+                    let mut protected_mask: u8 = 0;
                     for bp in 0..MAX_BRUSH_PIGMENTS {
                         if reservoir.brush_pigments[bp].is_active() {
-                            cached_slot_map[bp] = world.ensure_pigment_slot_in_tile(
+                            let ts = world.ensure_pigment_slot_in_tile_protected(
                                 coord,
                                 reservoir.brush_pigments[bp],
                                 0.05,
+                                protected_mask,
                             );
+                            cached_slot_map[bp] = ts;
+                            if ts < MAX_TILE_SLOTS {
+                                protected_mask |= 1u8 << ts;
+                            }
                         }
                     }
                     cached_coord = Some(coord);
