@@ -285,6 +285,10 @@ impl SpectralFluidTile {
                         s_l[b] = m * spec.s_spec[b];
                     }
                     fix.bake_pixel_layer(i, k_l, s_l, 1.0, (m * spec.glue_fraction).min(0.6));
+                    let seal = fix.glue_seal(i);
+                    let cur_clog = self.clog_at(i);
+                    let next_clog = 1.0 - (1.0 - cur_clog) * (1.0 - seal * 0.45);
+                    self.pore_clog[i] = (next_clog.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
                 }
             }
             self.c_mobile[evict_k].fill(0.0);
@@ -616,6 +620,21 @@ pub fn step_spectral_fluid_world_with_fixtures(
     to_wake.dedup();
     for c in to_wake {
         let mut t = SpectralFluidTile::new(paper.initial_clog);
+        if paper.has_gold_flecks {
+            if let Some((seed, canvas)) = gold_ctx {
+                let x0 = c.tx * (TILE_SIZE as i32);
+                let y0 = c.ty * (TILE_SIZE as i32);
+                let gold_clog = (0.995f32 * 65535.0 + 0.5) as u16;
+                for ly in 0..TILE_SIZE {
+                    for lx in 0..TILE_SIZE {
+                        let (xm, ym) = canvas.pixel_center_mm(x0 + lx as i32, y0 + ly as i32);
+                        if crate::spectral_engine::fiber_tensor::gold_fleck_mask_mm(seed, xm, ym) {
+                            t.pore_clog[ly * TILE_SIZE + lx] = gold_clog;
+                        }
+                    }
+                }
+            }
+        }
         t.sleeping = false;
         tiles.insert(c, t);
     }
