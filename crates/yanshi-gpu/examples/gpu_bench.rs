@@ -9,7 +9,7 @@
 
 use std::time::Instant;
 use yanshi_gpu::color_lut::ColorLutGpu;
-use yanshi_gpu::spatial_blur::SpatialBlurGpu;
+use yanshi_gpu::spatial_blur::{SpatialBlurGpu, SpatialFilterOp};
 use yanshi_gpu::spectral::{
     allow_software_from_env, FixtureBakeParamsGpu, FluidPingGpu, FluidStepUniformsGpu,
     KmRenderParamsGpu, KmSlotOpticsGpu, PixelOpticalInputGpu, PixelStateIoGpu, SlotSpecGpu,
@@ -255,13 +255,51 @@ fn main() {
                 t.elapsed().as_secs_f64() * 1e3
             );
 
-            let mut px = base_pixels;
+            let mut px = base_pixels.clone();
             let t = Instant::now();
             sb_gpu
                 .apply_vignette(&mut px, fw, fh, -512.0, -512.0, 1.0 / 724.08, 0.4, 2.0, 0.75)
                 .expect("apply_vignette");
             println!(
                 "[Filter] 12. vignette ({fw}×{fh}, sRGB falloff): {:.2} ms",
+                t.elapsed().as_secs_f64() * 1e3
+            );
+
+            let mut px = base_pixels;
+            let t = Instant::now();
+            sb_gpu
+                .apply_filter_chain(
+                    &mut px,
+                    fw,
+                    fh,
+                    &[
+                        SpatialFilterOp::MotionBlur {
+                            distance: 12.0,
+                            dx: 0.8,
+                            dy: 0.6,
+                            samples: 16,
+                        },
+                        SpatialFilterOp::EdgeDetect { strength: 1.5 },
+                        SpatialFilterOp::Relief {
+                            is_alpha_height: false,
+                            half_gain: 1.5,
+                            lx: 0.7,
+                            ly: 0.7,
+                            strength: 1.0,
+                        },
+                        SpatialFilterOp::Vignette {
+                            origin_minus_cx: -512.0,
+                            origin_minus_cy: -512.0,
+                            inv_max: 1.0 / 724.08,
+                            radius: 0.4,
+                            inv_soft: 2.0,
+                            strength: 0.75,
+                        },
+                    ],
+                )
+                .expect("apply_filter_chain");
+            println!(
+                "[Chain]  13. 4-stage fused VRAM chain (motion->edge->relief->vignette, {fw}×{fh}): {:.2} ms",
                 t.elapsed().as_secs_f64() * 1e3
             );
         }

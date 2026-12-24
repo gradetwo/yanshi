@@ -882,6 +882,160 @@ pub fn apply_filter(
     true
 }
 
+
+/// 若该滤镜对象（满不透明度）支持在共享 GPU 上做显存直连滤镜链融合，则提取其 `SpatialFilterOp`。
+#[cfg(feature = "gpu")]
+pub(crate) fn extract_gpu_chain_op(
+    buffer: &Buffer,
+    filter_name: &str,
+    params: &Value,
+    opacity: f32,
+    canvas: (f64, f64),
+) -> Option<yanshi_gpu::spatial_blur::SpatialFilterOp> {
+    use yanshi_gpu::spatial_blur::SpatialFilterOp;
+    if (opacity - 1.0).abs() >= f32::EPSILON {
+        return None;
+    }
+    let kind = FilterKind::from_name(filter_name)?;
+    let (w, h) = (buffer.width(), buffer.height());
+    if w == 0 || h == 0 {
+        return None;
+    }
+    match kind {
+        FilterKind::MotionBlur => {
+            let angle = params.get("angle").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let distance = (params
+                .get("distance")
+                .and_then(Value::as_f64)
+                .unwrap_or(8.0) as f32)
+                .clamp(0.0, MAX_MOTION_DISTANCE);
+            let samples = (params.get("samples").and_then(Value::as_u64).unwrap_or(16) as u32)
+                .clamp(2, 64);
+            let radians = angle.to_radians();
+            Some(SpatialFilterOp::MotionBlur {
+                distance,
+                dx: libm::cosf(radians),
+                dy: libm::sinf(radians),
+                samples,
+            })
+        }
+        FilterKind::RadialBlur => {
+            let strength = (params
+                .get("strength")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.15) as f32)
+                .clamp(0.0, 1.0);
+            if strength <= 0.0 {
+                return None;
+            }
+            let samples = (params.get("samples").and_then(Value::as_u64).unwrap_or(12) as u32)
+                .clamp(2, 32);
+            let origin = buffer.bbox();
+            let cx = (canvas.0 * 0.5 - origin.x) as f32;
+            let cy = (canvas.1 * 0.5 - origin.y) as f32;
+            let inv_n = 1.0 / samples as f32;
+            let step_t = inv_n * strength;
+            Some(SpatialFilterOp::RadialBlur {
+                cx,
+                cy,
+                samples,
+                step_t,
+                inv_n,
+            })
+        }
+        FilterKind::EdgeDetect => {
+            let strength = params
+                .get("strength")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0) as f32;
+            Some(SpatialFilterOp::EdgeDetect { strength })
+        }
+        FilterKind::Relief => {
+            let height_source = match params.get("height_source") {
+                None => HeightSource::Alpha,
+                Some(value) => value.as_str().and_then(HeightSource::from_name)?,
+            };
+            let az = (params
+                .get("azimuth")
+                .and_then(Value::as_f64)
+                .unwrap_or(135.0) as f32)
+                .to_radians();
+            let el = (params
+                .get("elevation")
+                .and_then(Value::as_f64)
+                .unwrap_or(45.0) as f32)
+                .clamp(1.0, 89.0)
+                .to_radians();
+            let strength = params
+                .get("strength")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.6) as f32;
+            let height_gain = (params
+                .get("height_gain")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0) as f32)
+                .max(0.0);
+            Some(SpatialFilterOp::Relief {
+                is_alpha_height: matches!(height_source, HeightSource::Alpha),
+                half_gain: 0.5 * height_gain,
+                lx: libm::cosf(el) * libm::cosf(az),
+                ly: libm::cosf(el) * libm::sinf(az),
+                strength,
+            })
+        }
+        FilterKind::Vignette => {
+            let strength = (params
+                .get("strength")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.4) as f32)
+                .clamp(0.0, 1.0);
+            let radius = (params.get("radius").and_then(Value::as_f64).unwrap_or(0.75) as f32)
+                .clamp(0.0, 2.0);
+            let softness = (params
+                .get("softness")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.5) as f32)
+                .clamp(0.02, 2.0);
+            let (cx, cy) = (canvas.0 / 2.0, canvas.1 / 2.0);
+            let max_distance = ((cx * cx + cy * cy).sqrt()).max(1e-3);
+            let origin = buffer.bbox();
+            Some(SpatialFilterOp::Vignette {
+                origin_minus_cx: (origin.x - cx) as f32,
+                origin_minus_cy: (origin.y - cy) as f32,
+                inv_max: (1.0 / max_distance) as f32,
+                radius,
+                inv_soft: 1.0 / softness,
+                strength,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// 尝试在共享 `SpatialBlurGpu` 上以单次上传 + 单次提交 + 单次回读执行连续滤镜链；
+/// 无硬件 GPU 或画布像素低于阈值时返回 `false`，由调用方无缝回退到逐滤镜 CPU/GPU 路径。
+#[cfg(feature = "gpu")]
+pub(crate) fn try_apply_filter_chain_gpu(
+    buffer: &mut Buffer,
+    ops: &[yanshi_gpu::spatial_blur::SpatialFilterOp],
+) -> bool {
+    if ops.len() < 2 {
+        return false;
+    }
+    let gpu = match crate::filter::spatial_blur_gpu_cache()
+        .get_or_init(|| yanshi_gpu::spatial_blur::SpatialBlurGpu::new().ok())
+    {
+        Some(g) => g,
+        None => return false,
+    };
+    let (w, h) = (buffer.width(), buffer.height());
+    let total_px = (w as usize).saturating_mul(h as usize);
+    if total_px < yanshi_gpu::spatial_blur::spatial_blur_min_pixels(gpu.device_class()) {
+        return false;
+    }
+    gpu.apply_filter_chain(buffer.pixels_mut(), w, h, ops).is_ok()
+}
+
 #[cfg(all(test, feature = "gpu"))]
 mod relief_gpu_tests {
     use super::*;
@@ -931,5 +1085,58 @@ mod relief_gpu_tests {
                 "relief GPU vs CPU 偏差过大 (is_alpha={is_alpha}): {max_diff}"
             );
         }
+    }
+
+    #[test]
+    fn filter_chain_gpu_matches_sequential_cpu() {
+        let gpu = match yanshi_gpu::spatial_blur::SpatialBlurGpu::new_with_options(true) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("无 GPU/软件 Vulkan 适配器，跳过滤镜链融合对比测试: {e}");
+                return;
+            }
+        };
+        let (w, h) = (64u32, 48u32);
+        let mut cpu_buf = Buffer::new(4, 6, w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let px = cpu_buf.pixels_mut();
+                let a = 0.5 + 0.5 * (x as f32 / w as f32);
+                px[idx] = (0.1 + 0.85 * (x as f32 / w as f32)) * a;
+                px[idx + 1] = (0.15 + 0.75 * (y as f32 / h as f32)) * a;
+                px[idx + 2] = 0.45 * a;
+                px[idx + 3] = a;
+            }
+        }
+        let mut gpu_buf = cpu_buf.clone();
+        let canvas = (80.0f64, 64.0f64);
+        let chain_specs = [
+            ("motion_blur", serde_json::json!({"angle": 25.0, "distance": 6.0, "samples": 10})),
+            ("edge_detect", serde_json::json!({"strength": 1.1})),
+            ("relief", serde_json::json!({"azimuth": 40.0, "elevation": 35.0, "strength": 0.9, "height_gain": 2.0, "height_source": "luminance"})),
+            ("vignette", serde_json::json!({"strength": 0.65, "radius": 0.3, "softness": 0.5})),
+        ];
+        let mut ops = Vec::new();
+        for (name, params) in &chain_specs {
+            ops.push(
+                extract_gpu_chain_op(&gpu_buf, name, params, 1.0, canvas)
+                    .expect("op should extract"),
+            );
+            assert!(apply_filter(&mut cpu_buf, name, params, 1.0, canvas));
+        }
+        gpu.apply_filter_chain(gpu_buf.pixels_mut(), w, h, &ops)
+            .expect("GPU filter chain failed");
+
+        let max_diff = cpu_buf
+            .pixels()
+            .iter()
+            .zip(gpu_buf.pixels().iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_diff < 1e-4,
+            "4-stage GPU 滤镜链 vs CPU 顺序执行偏差过大: {max_diff}"
+        );
     }
 }

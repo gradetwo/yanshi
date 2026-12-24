@@ -211,8 +211,57 @@ impl Renderer {
             }
             probe_objects.record("prep:parse+transform", probe_prep.stop());
         }
-        for (object, entry_opt) in active_objects.into_iter().zip(resolved_entries) {
-            let entry = entry_opt.expect("batch prep_entry_arc populated every active candidate");
+        let mut obj_idx = 0usize;
+        while obj_idx < active_objects.len() {
+            let object = active_objects[obj_idx];
+            let entry = resolved_entries[obj_idx]
+                .as_ref()
+                .expect("batch prep_entry_arc populated every active candidate");
+            #[cfg(feature = "gpu")]
+            if matches!(entry.primitive, Primitive::Filter { .. }) {
+                let canvas_dims = (state.width as f64, state.height as f64);
+                let mut chain_ops = Vec::new();
+                let mut end_idx = obj_idx;
+                while end_idx < active_objects.len() {
+                    let cand_obj = active_objects[end_idx];
+                    let cand_entry = resolved_entries[end_idx]
+                        .as_ref()
+                        .expect("batch prep_entry_arc populated every active candidate");
+                    if let Primitive::Filter {
+                        ref name,
+                        ref params,
+                    } = cand_entry.primitive
+                    {
+                        let cand_opac = cand_obj
+                            .data
+                            .get("opacity")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(1.0) as f32;
+                        if let Some(op) = crate::filter::extract_gpu_chain_op(
+                            layer_buffer,
+                            name,
+                            params,
+                            cand_opac,
+                            canvas_dims,
+                        ) {
+                            chain_ops.push(op);
+                            end_idx += 1;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                if chain_ops.len() >= 2
+                    && crate::filter::try_apply_filter_chain_gpu(layer_buffer, &chain_ops)
+                {
+                    for fused_obj in &active_objects[obj_idx..end_idx] {
+                        track.rendered.insert(fused_obj.id.as_str());
+                    }
+                    obj_idx = end_idx;
+                    continue;
+                }
+            }
+            obj_idx += 1;
             let affects_whole_layer = matches!(
                 entry.primitive,
                 Primitive::Adjustment { .. }

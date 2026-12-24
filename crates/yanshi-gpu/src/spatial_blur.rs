@@ -20,6 +20,8 @@ static EDGE_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 static GEO_WARP_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static RELIEF_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static VIGNETTE_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CHAIN_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CHAIN_OPS_FUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static SPATIAL_LAST_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// 读取空间滤镜 GPU 管线累计命中次数与最近一次执行耗时：
@@ -38,6 +40,103 @@ pub fn spatial_blur_gpu_stats() -> (u64, u64, u64, u64, u64, u64, u64) {
     )
 }
 
+
+
+/// 读取 GPU 显存直连滤镜链统计：`(chain_calls, chain_ops_fused)`。
+#[must_use]
+pub fn spatial_blur_chain_stats() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (CHAIN_CALLS.load(Relaxed), CHAIN_OPS_FUSED.load(Relaxed))
+}
+
+/// 单次 GPU 显存直连滤镜链中的一个空间滤镜操作（ping-pong 显存直连，零中间 CPU↔GPU 回读）。
+#[derive(Clone, Debug)]
+pub enum SpatialFilterOp {
+    /// 动感模糊。
+    MotionBlur {
+        /// 模糊距离（像素）。
+        distance: f32,
+        /// 方向单位向量 X。
+        dx: f32,
+        /// 方向单位向量 Y。
+        dy: f32,
+        /// 采样点数（2..=64）。
+        samples: u32,
+    },
+    /// 径向缩放模糊。
+    RadialBlur {
+        /// 中心 X（局部像素坐标）。
+        cx: f32,
+        /// 中心 Y（局部像素坐标）。
+        cy: f32,
+        /// 采样点数（2..=32）。
+        samples: u32,
+        /// 单步步长。
+        step_t: f32,
+        /// 1.0 / samples。
+        inv_n: f32,
+    },
+    /// 3×3 Sobel 边缘检测。
+    EdgeDetect {
+        /// 边缘强度。
+        strength: f32,
+    },
+    /// 统一几何逆映射（镜头校正 + 透视变换 + 16-tap Catmull-Rom）。
+    GeoWarp {
+        /// 可选透视单应性矩阵前 8 项。
+        hom: Option<[f32; 8]>,
+        /// 二次径向畸变系数。
+        k1: f32,
+        /// 四次径向畸变系数。
+        k2: f32,
+        /// 红通道横向色差缩放。
+        tca_r: f32,
+        /// 蓝通道横向色差缩放。
+        tca_b: f32,
+        /// 暗角二次项。
+        v1: f32,
+        /// 暗角四次项。
+        v2: f32,
+        /// 自动裁切缩放比。
+        scale: f32,
+        /// 画布宽。
+        wf: f32,
+        /// 画布高。
+        hf: f32,
+        /// 局部原点 X。
+        fox: f32,
+        /// 局部原点 Y。
+        foy: f32,
+    },
+    /// 定向浮雕光照（Luma 或 Alpha 高度图）。
+    Relief {
+        /// 是否以 Alpha 为高度源（false 表示 RGB 亮度均值）。
+        is_alpha_height: bool,
+        /// 0.5 * height_gain。
+        half_gain: f32,
+        /// 光照方向 X。
+        lx: f32,
+        /// 光照方向 Y。
+        ly: f32,
+        /// 浮雕强度。
+        strength: f32,
+    },
+    /// 暗角（sRGB 感知空间平滑衰减）。
+    Vignette {
+        /// 局部原点减去画布中心 X。
+        origin_minus_cx: f32,
+        /// 局部原点减去画布中心 Y。
+        origin_minus_cy: f32,
+        /// 1.0 / max_distance。
+        inv_max: f32,
+        /// 起始半径。
+        radius: f32,
+        /// 1.0 / softness。
+        inv_soft: f32,
+        /// 衰减强度。
+        strength: f32,
+    },
+}
 
 /// 空间多采样模糊 GPU 加速最小像素阈值（按适配器等级区分）。
 #[must_use]
@@ -526,6 +625,279 @@ impl SpatialBlurGpu {
         VIGNETTE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
+
+    /// 在单一 `CommandEncoder` 与单次 `queue.submit` 内按 ping-pong 显存直连执行多段空间滤镜，
+    /// 全程仅上传一次、回读一次，消除滤镜间的全部 CPU↔GPU 往返与同步停顿。
+    pub fn apply_filter_chain(
+        &self,
+        pixels: &mut [f32],
+        width: u32,
+        height: u32,
+        ops: &[SpatialFilterOp],
+    ) -> Result<(), String> {
+        if ops.is_empty() || width == 0 || height == 0 {
+            return Ok(());
+        }
+        let expected_len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| "spatial_chain_dim_overflow".to_owned())?;
+        if pixels.len() != expected_len {
+            return Err(format!(
+                "spatial_chain_len_mismatch: got {} expected {}",
+                pixels.len(),
+                expected_len
+            ));
+        }
+
+        let t0 = std::time::Instant::now();
+        let byte_len = pixels.len() * 4;
+        let copy_len = ((byte_len as u64 + 3) & !3).max(4);
+        let u_usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+        let pp_usage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_SRC
+            | wgpu::BufferUsages::COPY_DST;
+
+        if byte_len as u64 > self.device.limits().max_storage_buffer_binding_size as u64 {
+            return Err("spatial_chain_exceeds_max_binding_size".to_owned());
+        }
+        let mut src_bytes = self
+            .upload_scratch
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        src_bytes.clear();
+        if src_bytes.capacity() < byte_len {
+            src_bytes.reserve(byte_len - src_bytes.len());
+        }
+        for &f in pixels.iter() {
+            src_bytes.extend_from_slice(&f.to_le_bytes());
+        }
+        let buf_a = self.upload_bytes("spatial-chain-a", &src_bytes, pp_usage);
+        if src_bytes.capacity() <= 64 * 1024 * 1024 {
+            if let Ok(mut g) = self.upload_scratch.lock() {
+                *g = src_bytes;
+            }
+        }
+        let buf_b = self.acquire_buffer("spatial-chain-b", byte_len as u64, pp_usage);
+
+        let mut u_bufs: Vec<wgpu::Buffer> = Vec::with_capacity(ops.len());
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("spatial-chain-enc"),
+            });
+        let wg_x = width.div_ceil(16);
+        let wg_y = height.div_ceil(16);
+        let mut src_is_a = true;
+        let mut executed = 0u64;
+
+        for op in ops {
+            let (pipeline, u_bytes): (&wgpu::ComputePipeline, Vec<u8>) = match *op {
+                SpatialFilterOp::MotionBlur {
+                    distance,
+                    dx,
+                    dy,
+                    samples,
+                } => {
+                    if distance <= 0.0 || samples < 2 {
+                        continue;
+                    }
+                    let scale = 1.0 / samples as f32;
+                    let mut u = [0u8; 32];
+                    u[0..4].copy_from_slice(&width.to_le_bytes());
+                    u[4..8].copy_from_slice(&height.to_le_bytes());
+                    u[8..12].copy_from_slice(&samples.to_le_bytes());
+                    u[16..20].copy_from_slice(&distance.to_le_bytes());
+                    u[20..24].copy_from_slice(&dx.to_le_bytes());
+                    u[24..28].copy_from_slice(&dy.to_le_bytes());
+                    u[28..32].copy_from_slice(&scale.to_le_bytes());
+                    MOTION_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    (&self.motion_pipeline, u.to_vec())
+                }
+                SpatialFilterOp::RadialBlur {
+                    cx,
+                    cy,
+                    samples,
+                    step_t,
+                    inv_n,
+                } => {
+                    if samples < 2 {
+                        continue;
+                    }
+                    let mut u = [0u8; 32];
+                    u[0..4].copy_from_slice(&width.to_le_bytes());
+                    u[4..8].copy_from_slice(&height.to_le_bytes());
+                    u[8..12].copy_from_slice(&samples.to_le_bytes());
+                    u[16..20].copy_from_slice(&cx.to_le_bytes());
+                    u[20..24].copy_from_slice(&cy.to_le_bytes());
+                    u[24..28].copy_from_slice(&step_t.to_le_bytes());
+                    u[28..32].copy_from_slice(&inv_n.to_le_bytes());
+                    RADIAL_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    (&self.radial_pipeline, u.to_vec())
+                }
+                SpatialFilterOp::EdgeDetect { strength } => {
+                    if width < 2 || height < 2 || strength <= 0.0 {
+                        continue;
+                    }
+                    let mut u = [0u8; 16];
+                    u[0..4].copy_from_slice(&width.to_le_bytes());
+                    u[4..8].copy_from_slice(&height.to_le_bytes());
+                    u[8..12].copy_from_slice(&strength.to_le_bytes());
+                    EDGE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    (&self.edge_pipeline, u.to_vec())
+                }
+                SpatialFilterOp::GeoWarp {
+                    hom,
+                    k1,
+                    k2,
+                    tca_r,
+                    tca_b,
+                    v1,
+                    v2,
+                    scale,
+                    wf,
+                    hf,
+                    fox,
+                    foy,
+                } => {
+                    let mut u = [0u8; 96];
+                    u[0..4].copy_from_slice(&width.to_le_bytes());
+                    u[4..8].copy_from_slice(&height.to_le_bytes());
+                    let (has_hom, h) = match hom {
+                        Some(arr) => (1u32, arr),
+                        None => (0u32, [0.0f32; 8]),
+                    };
+                    u[8..12].copy_from_slice(&has_hom.to_le_bytes());
+                    let inv_scale = 1.0 / scale;
+                    let floats: [f32; 20] = [
+                        h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], k1, k2, tca_r, tca_b, v1,
+                        v2, scale, inv_scale, wf, hf, fox, foy,
+                    ];
+                    for (i, v) in floats.iter().enumerate() {
+                        let off = 16 + i * 4;
+                        u[off..off + 4].copy_from_slice(&v.to_le_bytes());
+                    }
+                    GEO_WARP_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    (&self.geo_warp_pipeline, u.to_vec())
+                }
+                SpatialFilterOp::Relief {
+                    is_alpha_height,
+                    half_gain,
+                    lx,
+                    ly,
+                    strength,
+                } => {
+                    if width < 3 || height < 3 || strength <= 0.0 {
+                        continue;
+                    }
+                    let mut u = [0u8; 32];
+                    u[0..4].copy_from_slice(&width.to_le_bytes());
+                    u[4..8].copy_from_slice(&height.to_le_bytes());
+                    u[8..12].copy_from_slice(&u32::from(is_alpha_height).to_le_bytes());
+                    u[16..20].copy_from_slice(&half_gain.to_le_bytes());
+                    u[20..24].copy_from_slice(&lx.to_le_bytes());
+                    u[24..28].copy_from_slice(&ly.to_le_bytes());
+                    u[28..32].copy_from_slice(&strength.to_le_bytes());
+                    RELIEF_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    (&self.relief_pipeline, u.to_vec())
+                }
+                SpatialFilterOp::Vignette {
+                    origin_minus_cx,
+                    origin_minus_cy,
+                    inv_max,
+                    radius,
+                    inv_soft,
+                    strength,
+                } => {
+                    if strength <= 0.0 {
+                        continue;
+                    }
+                    let radius_sq = radius * radius;
+                    let mut u = [0u8; 48];
+                    u[0..4].copy_from_slice(&width.to_le_bytes());
+                    u[4..8].copy_from_slice(&height.to_le_bytes());
+                    u[16..20].copy_from_slice(&origin_minus_cx.to_le_bytes());
+                    u[20..24].copy_from_slice(&origin_minus_cy.to_le_bytes());
+                    u[24..28].copy_from_slice(&inv_max.to_le_bytes());
+                    u[28..32].copy_from_slice(&radius.to_le_bytes());
+                    u[32..36].copy_from_slice(&radius_sq.to_le_bytes());
+                    u[36..40].copy_from_slice(&inv_soft.to_le_bytes());
+                    u[40..44].copy_from_slice(&strength.to_le_bytes());
+                    VIGNETTE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    (&self.vignette_pipeline, u.to_vec())
+                }
+            };
+
+            let u_buf = self.acquire_buffer("spatial-chain-u", u_bytes.len() as u64, u_usage);
+            self.queue.write_buffer(&u_buf, 0, &u_bytes);
+            let (cur_src, cur_dst) = if src_is_a {
+                (&buf_a, &buf_b)
+            } else {
+                (&buf_b, &buf_a)
+            };
+            let bg_layout = pipeline.get_bind_group_layout(0);
+            let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("spatial-chain-bg"),
+                layout: &bg_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: u_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: cur_src.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: cur_dst.as_entire_binding(),
+                    },
+                ],
+            });
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("spatial-chain-pass"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &bg, &[]);
+                pass.dispatch_workgroups(wg_x, wg_y, 1);
+            }
+            u_bufs.push(u_buf);
+            src_is_a = !src_is_a;
+            executed += 1;
+        }
+
+        if executed == 0 {
+            self.release_buffer(buf_a, pp_usage);
+            self.release_buffer(buf_b, pp_usage);
+            return Ok(());
+        }
+
+        let final_buf = if src_is_a { &buf_a } else { &buf_b };
+        let staging = self.acquire_staging(copy_len);
+        enc.copy_buffer_to_buffer(final_buf, 0, &staging, 0, copy_len);
+        self.queue.submit(Some(enc.finish()));
+        let res = self.finish_readback_with(staging, byte_len, copy_len, |raw| {
+            for (dst, chunk) in pixels.iter_mut().zip(raw.chunks_exact(4)) {
+                *dst = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            }
+        });
+        for u_buf in u_bufs {
+            self.release_buffer(u_buf, u_usage);
+        }
+        self.release_buffer(buf_a, pp_usage);
+        self.release_buffer(buf_b, pp_usage);
+        res?;
+        CHAIN_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        CHAIN_OPS_FUSED.fetch_add(executed, std::sync::atomic::Ordering::Relaxed);
+        SPATIAL_LAST_US.store(
+            t0.elapsed().as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -594,6 +966,38 @@ mod tests {
 
         gpu.apply_vignette(&mut g_px, w, h, -16.0, -12.0, 0.05, 0.4, 2.0, 0.7)
             .expect("GPU vignette failed");
+        assert!(g_px.iter().all(|v| v.is_finite()));
+
+        gpu.apply_filter_chain(
+            &mut g_px,
+            w,
+            h,
+            &[
+                SpatialFilterOp::MotionBlur {
+                    distance: 6.0,
+                    dx: 0.8,
+                    dy: 0.6,
+                    samples: 8,
+                },
+                SpatialFilterOp::EdgeDetect { strength: 1.2 },
+                SpatialFilterOp::Relief {
+                    is_alpha_height: false,
+                    half_gain: 1.0,
+                    lx: 0.7,
+                    ly: 0.7,
+                    strength: 0.8,
+                },
+                SpatialFilterOp::Vignette {
+                    origin_minus_cx: -16.0,
+                    origin_minus_cy: -12.0,
+                    inv_max: 0.05,
+                    radius: 0.4,
+                    inv_soft: 2.0,
+                    strength: 0.5,
+                },
+            ],
+        )
+        .expect("GPU filter chain failed");
         assert!(g_px.iter().all(|v| v.is_finite()));
     }
 }
