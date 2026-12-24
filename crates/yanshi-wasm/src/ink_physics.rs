@@ -1323,6 +1323,62 @@ impl WasmInkWorld {
         let fallback_water = v.get("water").and_then(Value::as_f64).unwrap_or(0.72) as f32;
         let fallback_tip_ink = v.get("tip_ink").and_then(Value::as_f64).unwrap_or(0.9) as f32;
         let fallback_belly_ink = v.get("belly_ink").and_then(Value::as_f64).unwrap_or(0.5) as f32;
+        let entry_style = yanshi_ink_physics::bristle3d::EntryStyle::parse(
+            v.get("entry_style").and_then(Value::as_str),
+        );
+        let exit_style = yanshi_ink_physics::bristle3d::ExitStyle::parse(
+            v.get("exit_style").and_then(Value::as_str),
+        );
+        let splay_boost = v
+            .get("splay_boost")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0) as f32;
+        if let Some(cw_mm) = v.get("canvas_width_mm").and_then(Value::as_f64) {
+            if cw_mm > 1.0 {
+                self.world.set_canvas_width_mm(cw_mm as f32);
+            }
+        }
+        if let Some(mode_str) = v.get("sim_mode").and_then(Value::as_str) {
+            let mode = match mode_str.to_ascii_lowercase().as_str() {
+                "fit" | "smooth" | "smooth_oracle" | "fit_smooth_oracle" => {
+                    yanshi_ink_physics::spectral_engine::SimMode::FitSmoothOracle
+                }
+                _ => yanshi_ink_physics::spectral_engine::SimMode::InteractiveExact,
+            };
+            self.world.set_sim_mode(mode);
+        }
+        if let Some(dip_obj) = v.get("three_tone_dip").and_then(Value::as_object) {
+            let belly_mm = dip_obj
+                .get("belly_radius_mm")
+                .or_else(|| dip_obj.get("belly_mm"))
+                .and_then(Value::as_f64)
+                .unwrap_or(3.5) as f32;
+            let dip_water = dip_obj
+                .get("water")
+                .and_then(Value::as_f64)
+                .unwrap_or(fallback_water as f64) as f32;
+            let parse_pair = |key: &str| -> Option<(&str, f32)> {
+                let arr = dip_obj.get(key)?.as_array()?;
+                Some((arr.first()?.as_str()?, arr.get(1)?.as_f64()? as f32))
+            };
+            let waist = dip_obj.get("waist").and_then(Value::as_array).and_then(|a| {
+                Some((
+                    a.first()?.as_str()?,
+                    a.get(1)?.as_f64()? as f32,
+                    a.get(2).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                ))
+            });
+            self.world.dip_spectral_three_tone(
+                brush_slot,
+                belly_mm,
+                dip_water,
+                parse_pair("base"),
+                waist,
+                parse_pair("tip"),
+            );
+        }
+        let use_reservoir = use_reservoir || v.get("three_tone_dip").is_some();
 
         let Some(pts_val) = v.get("points").and_then(Value::as_array) else {
             return json!({ "ok": false, "error": "points array required" }).to_string();
@@ -1336,6 +1392,7 @@ impl WasmInkWorld {
             let tilt_y = p.get("tilt_y").and_then(Value::as_f64).unwrap_or(0.0) as f32;
             let roll_deg = p.get("roll_deg").and_then(Value::as_f64).map(|r| r as f32);
             let time_ms = p.get("time_ms").and_then(Value::as_f64).map(|t| t as f32);
+            let width = p.get("width").and_then(Value::as_f64).map(|w| w as f32);
             pts.push(StrokeSamplePoint {
                 x,
                 y,
@@ -1344,6 +1401,7 @@ impl WasmInkWorld {
                 tilt_y,
                 roll_deg,
                 time_ms,
+                width,
                 ..StrokeSamplePoint::default()
             });
         }
@@ -1362,6 +1420,9 @@ impl WasmInkWorld {
             pigment_type,
             paper_kind,
             evolve_steps,
+            entry_style,
+            exit_style,
+            splay_boost,
             ..InkStrokeRequest::default()
         };
         let (outcome, rgba) = self.world.apply_stroke_spectral(&req);

@@ -392,14 +392,29 @@ pub fn tile_color_id(coord: TileCoord) -> usize {
 }
 
 #[inline(always)]
+fn fast_pow_m(x: f32, m: f32) -> f32 {
+    if (m - 2.0).abs() < 1e-5 {
+        x * x
+    } else if (m - 3.0).abs() < 1e-5 {
+        x * x * x
+    } else if (m - 2.5).abs() < 1e-5 {
+        x * x * x.sqrt()
+    } else if (m - 1.5).abs() < 1e-5 {
+        x * x.sqrt()
+    } else {
+        libm::powf(x, m)
+    }
+}
+
+#[inline(always)]
 fn pme_mobility(theta: f32, m: f32, smooth_oracle: bool) -> f32 {
     if smooth_oracle {
         let reg = (theta * theta + 1e-6).sqrt();
-        libm::powf(reg, m)
+        fast_pow_m(reg, m)
     } else if theta <= 1e-6 {
         0.0
     } else {
-        libm::powf(theta.min(1.5), m)
+        fast_pow_m(theta.min(1.5), m)
     }
 }
 
@@ -703,6 +718,11 @@ fn apply_border_spill(
     }
 }
 
+std::thread_local! {
+    static PME_TILE_SCRATCH: std::cell::RefCell<Box<TileSimdScratch>> =
+        std::cell::RefCell::new(TileSimdScratch::new());
+}
+
 /// 在 `68x68` Halo L1 Scratchpad 上执行单个 64×64 瓦片的完整半隐式浅水 + 退化 PME + 4 槽色谱分离步进。
 fn step_one_tile_readonly(
     coord: TileCoord,
@@ -710,9 +730,21 @@ fn step_one_tile_readonly(
     substrates: &BTreeMap<TileCoord, Box<SubstrateTile>>,
     u: FluidStepUniforms,
 ) -> TileStepResult {
+    PME_TILE_SCRATCH.with(|cell| {
+        let mut s_guard = cell.borrow_mut();
+        step_one_tile_readonly_with_scratch(coord, tiles, substrates, u, &mut s_guard)
+    })
+}
+
+fn step_one_tile_readonly_with_scratch(
+    coord: TileCoord,
+    tiles: &BTreeMap<TileCoord, Box<SpectralFluidTile>>,
+    substrates: &BTreeMap<TileCoord, Box<SubstrateTile>>,
+    u: FluidStepUniforms,
+    s: &mut TileSimdScratch,
+) -> TileStepResult {
     let cur = &tiles[&coord];
     let mut next = cur.clone();
-    let mut s = TileSimdScratch::new();
 
     // 1. Gather 64x64 主区 + 2px Halo 到 L1 Scratchpad
     let sample_fluid = |tx: i32, ty: i32| -> Option<&SpectralFluidTile> {
@@ -792,6 +824,9 @@ fn step_one_tile_readonly(
                 s.d_xy[hi] = 0.0;
                 s.height[hi] = 0.5;
             }
+            if lx < 0 || lx >= TILE_SIZE as i32 || ly < 0 || ly >= TILE_SIZE as i32 {
+                s.rhs[hi] = 0.0;
+            }
         }
     }
 
@@ -850,6 +885,10 @@ fn step_one_tile_readonly(
             let gx = lx + HALO_PAD;
             let hi_r = gy * HALO_STRIDE + gx;
             let hi_l = hi_r - 1;
+            if s.h_surf[hi_l] <= 1e-8 && s.h_surf[hi_r] <= 1e-8 {
+                fx_h[ly * (TILE_SIZE + 1) + lx] = 0.0;
+                continue;
+            }
             let u_face = 0.5 * (s.u_x[hi_l] + s.u_x[hi_r]);
             let h_up = if u_face >= 0.0 {
                 s.h_surf[hi_l]
@@ -878,6 +917,10 @@ fn step_one_tile_readonly(
             let gx = lx + HALO_PAD;
             let hi_d = gy * HALO_STRIDE + gx;
             let hi_u = hi_d - HALO_STRIDE;
+            if s.h_surf[hi_u] <= 1e-8 && s.h_surf[hi_d] <= 1e-8 {
+                fy_h[ly * TILE_SIZE + lx] = 0.0;
+                continue;
+            }
             let v_face = 0.5 * (s.u_y[hi_u] + s.u_y[hi_d]);
             let h_up = if v_face >= 0.0 {
                 s.h_surf[hi_u]
@@ -1050,8 +1093,8 @@ fn step_one_tile_readonly(
             }
         }
     }
-    smooth_fine(&mut s);
-    smooth_fine(&mut s);
+    smooth_fine(s);
+    smooth_fine(s);
 
     // 5b. 2 级瓦片多重网格粗网格修正（16×16 粗网格，4 次松弛打通长距离水势）
     for cy in 0..16 {
@@ -1126,8 +1169,8 @@ fn step_one_tile_readonly(
         }
     }
     // 后光滑
-    smooth_fine(&mut s);
-    smooth_fine(&mut s);
+    smooth_fine(s);
+    smooth_fine(s);
 
     // 6. 用收敛后的 theta_next 计算严格守恒的孔隙边界面通量（含滞后与 D_xy 斜率限制）
     let mut spill_east_theta = [0.0f32; TILE_SIZE];
@@ -1410,6 +1453,11 @@ fn step_one_tile_readonly(
 
                 let mut mob = (cur.c_mobile[k][ti] + net_x + net_y).max(0.0);
                 let mut pin = cur.c_pinned[k][ti];
+                if mob <= 1e-8 && pin <= 1e-8 {
+                    next.c_mobile[k][ti] = mob;
+                    next.c_pinned[k][ti] = pin;
+                    continue;
+                }
 
                 let surf_speed = (next.u_x[ti] * next.u_x[ti] + next.u_y[ti] * next.u_y[ti]).sqrt();
                 let cap_speed = (s.vcap_x[hi] * s.vcap_x[hi] + s.vcap_y[hi] * s.vcap_y[hi]).sqrt();

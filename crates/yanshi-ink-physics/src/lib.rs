@@ -1131,6 +1131,11 @@ impl InkPhysicsWorld {
 
     /// V4.6：查询图层指定区域的干湿度窗口诊断（判断破墨/撞水/撞粉“七八分干”时机）。
     pub fn query_wetness_window(&self, layer_id: &str, rect: PixelRect) -> LayerWetnessReport {
+        if let Some(sw) = self.spectral_layers.get(layer_id) {
+            if !sw.fluids.is_empty() {
+                return self.query_spectral_wetness_window(sw, rect);
+            }
+        }
         if let Some(layer) = self.layers.get(layer_id) {
             layer.query_wetness_window(rect, self.canvas_w, self.canvas_h)
         } else {
@@ -1144,6 +1149,92 @@ impl InkPhysicsWorld {
                 recommended_technique: "积墨/干皴/重勾（纸面尚未落水）".to_string(),
                 estimated_semi_dry_seconds: 0.0,
             }
+        }
+    }
+
+    fn query_spectral_wetness_window(
+        &self,
+        sw: &spectral_engine::SpectralInkWorld,
+        rect: PixelRect,
+    ) -> LayerWetnessReport {
+        let r = rect.clamp_to_canvas(self.canvas_w, self.canvas_h);
+        if r.is_empty() || sw.fluids.is_empty() {
+            return LayerWetnessReport {
+                mean_water: 0.0,
+                max_water: 0.0,
+                wet_px: 0,
+                semi_dry_px: 0,
+                dry_px: 0,
+                phase: "dry".to_string(),
+                recommended_technique: "积墨/干皴/重勾（纸面已干透）".to_string(),
+                estimated_semi_dry_seconds: 0.0,
+            };
+        }
+        let mut sum_w = 0.0f64;
+        let mut max_w = 0.0f32;
+        let mut wet_px = 0u32;
+        let mut semi_dry_px = 0u32;
+        let mut dry_px = 0u32;
+        let mut active_cnt = 0u32;
+        let tx0 = r.x0.div_euclid(spectral_engine::TILE_SIZE as i32);
+        let tx1 = (r.x1 - 1).div_euclid(spectral_engine::TILE_SIZE as i32);
+        let ty0 = r.y0.div_euclid(spectral_engine::TILE_SIZE as i32);
+        let ty1 = (r.y1 - 1).div_euclid(spectral_engine::TILE_SIZE as i32);
+        for ty in ty0..=ty1 {
+            let py0 = (ty * spectral_engine::TILE_SIZE as i32).max(r.y0);
+            let py1 = ((ty + 1) * spectral_engine::TILE_SIZE as i32).min(r.y1);
+            for tx in tx0..=tx1 {
+                let coord = tile_field::TileCoord { tx, ty };
+                let Some(ft) = sw.fluids.get(&coord) else {
+                    continue;
+                };
+                let px0 = (tx * spectral_engine::TILE_SIZE as i32).max(r.x0);
+                let px1 = ((tx + 1) * spectral_engine::TILE_SIZE as i32).min(r.x1);
+                for py in py0..py1 {
+                    let ly = (py - ty * spectral_engine::TILE_SIZE as i32) as usize;
+                    for px in px0..px1 {
+                        let lx = (px - tx * spectral_engine::TILE_SIZE as i32) as usize;
+                        let ti = ly * spectral_engine::TILE_SIZE + lx;
+                        let w_eff = (ft.theta_cap[ti] + ft.h_surf[ti] * 2.5).clamp(0.0, 1.0);
+                        if w_eff > 0.02 {
+                            sum_w += w_eff as f64;
+                            active_cnt += 1;
+                            if w_eff > max_w {
+                                max_w = w_eff;
+                            }
+                            if w_eff >= 0.48 {
+                                wet_px += 1;
+                            } else if w_eff >= 0.14 {
+                                semi_dry_px += 1;
+                            } else {
+                                dry_px += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mean_water = if active_cnt > 0 {
+            (sum_w / active_cnt as f64) as f32
+        } else {
+            0.0
+        };
+        let (phase, rec_tech, eta_s) = if max_w >= 0.48 {
+            ("saturated", "泼墨/趁湿破墨/水撞墨（高含水窗口）", (mean_water * 6.0).max(0.5))
+        } else if max_w >= 0.14 {
+            ("semi_dry", "撞色/润染/半干积墨（最佳破墨窗口）", 0.0)
+        } else {
+            ("dry", "积墨/干皴/重勾（纸面已干透）", 0.0)
+        };
+        LayerWetnessReport {
+            mean_water,
+            max_water: max_w,
+            wet_px,
+            semi_dry_px,
+            dry_px,
+            phase: phase.to_string(),
+            recommended_technique: rec_tech.to_string(),
+            estimated_semi_dry_seconds: eta_s,
         }
     }
 
@@ -1354,7 +1445,22 @@ impl InkPhysicsWorld {
             .entry(params.brush_slot.clone())
             .or_insert_with(|| BrushReservoirState::from_dip(params));
         entry.apply_dip(params);
-        entry.clone()
+        let cloned = entry.clone();
+        // 同步写入光谱引擎 2D 蓄墨池，保证 dip_ink 后接 spectral_engine:true 笔触无缝继承蘸墨状态
+        let pig_spec = spectral_engine::TileSlotSpec::from_pigment_name(&cloned.pigment_id);
+        let belly_mm = self.canvas_physical_spec().px_to_mm(12.0).clamp(1.2, 18.0);
+        let spec_res = spectral_engine::GridReservoirState::from_legacy_gradients(
+            belly_mm,
+            cloned.water_load,
+            pig_spec,
+            cloned.tip_ink,
+            cloned.belly_ink,
+            0.0,
+            0.0,
+        );
+        self.spectral_reservoirs
+            .insert(params.brush_slot.clone(), spec_res);
+        cloned
     }
 
     pub fn reservoir(&self, brush_slot: &str) -> Option<&BrushReservoirState> {
@@ -2456,6 +2562,31 @@ impl InkPhysicsWorld {
         let cw = self.canvas_w;
         let ch = self.canvas_h;
         let params = self.step_params;
+        // 同步推进光谱图层蒸发与干透烘焙（支持积墨 dry-over-dry 与真实湿度窗口收敛）
+        if let Some(sw) = self.spectral_layers.get_mut(layer_id) {
+            if !sw.fluids.is_empty() {
+                let sec = seconds.max(0.0);
+                let before_tiles = sw.fluids.len();
+                let steps = ((sec / 0.15).ceil() as usize).clamp(1, 24);
+                let dt_s = (sec / (steps as f32)).clamp(0.02, 0.25);
+                sw.step_fluid(steps, dt_s, true);
+                let mut reclaimed = 0usize;
+                if sec >= 15.0 {
+                    sw.dry_all_to_fixture(1.0);
+                    reclaimed = before_tiles;
+                }
+                let full_rect = PixelRect {
+                    x0: 0,
+                    y0: 0,
+                    x1: cw as i32,
+                    y1: ch as i32,
+                };
+                if !self.layers.contains_key(layer_id) {
+                    let report = self.query_wetness_window(layer_id, full_rect);
+                    return (full_rect, reclaimed, report);
+                }
+            }
+        }
         if let Some(layer) = self.layers.get_mut(layer_id) {
             let (dirty, rec) =
                 two_phase_fluid::advance_drying_layer(layer, cw, ch, &params, seconds);

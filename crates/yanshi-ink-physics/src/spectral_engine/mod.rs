@@ -248,6 +248,18 @@ impl SpectralInkWorld {
             );
 
             let step_dt = target_pose.dt_s.max(1e-3);
+            // 预计算 9x6 节点滑移速率（避免在万级采样像素内重复 sqrt）
+            let mut slip_v_grid = [[0.0f32; xpbd_bristle::NODES_PER_TUFT]; xpbd_bristle::NUM_TUFTS];
+            for kk in 0..xpbd_bristle::NUM_TUFTS {
+                for jj in 0..xpbd_bristle::NODES_PER_TUFT {
+                    let vx = bristle.vel_x[kk][jj];
+                    let vy = bristle.vel_y[kk][jj];
+                    slip_v_grid[kk][jj] = (vx * vx + vy * vy).sqrt();
+                }
+            }
+            // 按相邻采样空间局部性缓存当前瓦片槽位映射，减少 95%+ ensure_pigment_slot 调用
+            let mut cached_coord: Option<TileCoord> = None;
+            let mut cached_slot_map = [usize::MAX; MAX_BRUSH_PIGMENTS];
             for s in samples.iter() {
                 let coord = TileCoord {
                     tx: s.px.div_euclid(TILE_SIZE as i32),
@@ -259,25 +271,30 @@ impl SpectralInkWorld {
 
                 let k = s.tuft_idx as usize;
                 let j = s.node_idx as usize;
-                let slip_v = (bristle.vel_x[k][j] * bristle.vel_x[k][j]
-                    + bristle.vel_y[k][j] * bristle.vel_y[k][j])
-                .sqrt();
+                let slip_v = slip_v_grid[k][j];
                 let fn_mn = bristle.normal_force[k][j];
                 let contact_area = px_area_mm2 * s.coverage;
 
-                // 单次瓦片可变借用完成读取 + 交换 + 写回，省去每像素二次 BTreeMap 查找
                 let tile = world.ensure_fluid_tile(coord);
                 tile.sleeping = false;
+                if cached_coord != Some(coord) {
+                    cached_slot_map = [usize::MAX; MAX_BRUSH_PIGMENTS];
+                    for bp in 0..MAX_BRUSH_PIGMENTS {
+                        if reservoir.brush_pigments[bp].is_active() {
+                            cached_slot_map[bp] = tile.ensure_pigment_slot(
+                                reservoir.brush_pigments[bp],
+                                0.05,
+                                None,
+                            );
+                        }
+                    }
+                    cached_coord = Some(coord);
+                }
+                let tile_slot_map = cached_slot_map;
                 let mut paper_mob_for_brush = [0.0f32; MAX_BRUSH_PIGMENTS];
-                let mut tile_slot_map = [usize::MAX; MAX_BRUSH_PIGMENTS];
                 for bp in 0..MAX_BRUSH_PIGMENTS {
-                    if reservoir.brush_pigments[bp].is_active() {
-                        let ts = tile.ensure_pigment_slot(
-                            reservoir.brush_pigments[bp],
-                            0.05,
-                            None,
-                        );
-                        tile_slot_map[bp] = ts;
+                    let ts = tile_slot_map[bp];
+                    if ts < MAX_TILE_SLOTS {
                         paper_mob_for_brush[bp] = tile.c_mobile[ts][ti] * px_area_mm2;
                     }
                 }

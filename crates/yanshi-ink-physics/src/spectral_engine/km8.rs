@@ -567,12 +567,22 @@ pub fn km_layer_over_8band(
     let mut r_out = [0.0f32; KM_BANDS];
     for b in 0..KM_BANDS {
         let s_pos = s_raw[b].max(0.0);
+        let rb = r_bg[b].clamp(0.0, 1.0);
+        if s_pos <= 1e-6 {
+            // 纯吸收极限（松烟/油烟墨、藤黄/花青/胭脂等零散射颜料）：精确退化为 Beer-Lambert
+            let k_pos = k_raw[b].max(0.0);
+            r_out[b] = if k_pos <= 1e-7 {
+                rb
+            } else {
+                (rb * libm::expf(-2.0 * k_pos)).clamp(0.0, 1.0)
+            };
+            continue;
+        }
         let k_pos = k_raw[b].max(1e-4 * s_pos);
         let u = (k_pos * (k_pos + 2.0 * s_pos)).sqrt();
         let e = libm::expf(-2.0 * u);
         let r_inf = (s_pos / (s_pos + k_pos + u + 1e-12)).min(0.985);
 
-        let rb = r_bg[b].clamp(0.0, 1.0);
         let one_minus_rb_ri = 1.0 - rb * r_inf;
         let rb_minus_ri_e = (rb - r_inf) * e;
         let num = r_inf * one_minus_rb_ri + rb_minus_ri_e;
@@ -687,23 +697,44 @@ pub fn spectrum_to_linear_srgb(spec: [f32; KM_BANDS]) -> [f32; 3] {
 
 #[inline(always)]
 pub fn linear_to_srgb_u8(lin: f32) -> u8 {
+    static LUT: std::sync::OnceLock<[u8; 4097]> = std::sync::OnceLock::new();
     let c = lin.clamp(0.0, 1.0);
-    let s = if c <= 0.0031308 {
-        12.92 * c
-    } else {
-        1.055 * libm::powf(c, 1.0 / 2.4) - 0.055
-    };
-    (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+    if c <= 0.0031308 {
+        return (12.92 * c * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+    }
+    let lut = LUT.get_or_init(|| {
+        let mut t = [0u8; 4097];
+        for (i, slot) in t.iter_mut().enumerate() {
+            let x = (i as f32) * (1.0 / 4096.0);
+            let s = if x <= 0.0031308 {
+                12.92 * x
+            } else {
+                1.055 * libm::powf(x, 1.0 / 2.4) - 0.055
+            };
+            *slot = (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+        }
+        t
+    });
+    let idx = (c * 4096.0 + 0.5) as usize;
+    lut[idx.min(4096)]
 }
 
 #[inline(always)]
 pub fn srgb_u8_to_linear(v: u8) -> f32 {
-    let s = (v as f32) / 255.0;
-    if s <= 0.04045 {
-        s / 12.92
-    } else {
-        libm::powf((s + 0.055) / 1.055, 2.4)
-    }
+    static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    let lut = LUT.get_or_init(|| {
+        let mut t = [0.0f32; 256];
+        for (i, slot) in t.iter_mut().enumerate() {
+            let s = (i as f32) / 255.0;
+            *slot = if s <= 0.04045 {
+                s / 12.92
+            } else {
+                libm::powf((s + 0.055) / 1.055, 2.4)
+            };
+        }
+        t
+    });
+    lut[v as usize]
 }
 
 /// 线性 sRGB → CIELAB (D65)，供验收套件测量色度 $C^*_{ab}$、色调角 $h_{ab}$ 与 $\Delta E$。
