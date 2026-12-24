@@ -17006,3 +17006,56 @@ fn extrapolated_cangfeng_entry_opaque_mineral_and_dense_bend_invariance() {
         );
     }
 }
+
+#[test]
+fn soft_brush_organic_arc_monotone_width_and_bowed_chisel() {
+    // 1. Fritsch-Carlson 保单调三次宽度插值：零过冲且控制点处无分段线性折棱
+    let sparse = vec![
+        StrokeSamplePoint { x: 20.0, y: 60.0, pressure: 0.35, width: Some(6.0), ..Default::default() },
+        StrokeSamplePoint { x: 80.0, y: 46.0, pressure: 0.72, width: Some(18.0), ..Default::default() },
+        StrokeSamplePoint { x: 140.0, y: 54.0, pressure: 0.92, width: Some(30.0), ..Default::default() },
+        StrokeSamplePoint { x: 200.0, y: 80.0, pressure: 0.50, width: Some(12.0), ..Default::default() },
+    ];
+    let resampled = crate::bristle3d::resample_elastic_spline(&sparse, 0.45, 62.0);
+    assert!(resampled.len() > sparse.len() * 3);
+    for pt in &resampled {
+        let w = pt.width.expect("width preserved");
+        assert!(
+            (5.9..=30.1).contains(&w),
+            "Monotone cubic width must not overshoot [6, 30]: got {w}"
+        );
+    }
+    // 检查中间过渡点确实产生弧线偏移而非直线折线
+    let mid_pt = resampled[resampled.len() / 2];
+    let chord_y = 46.0 + (54.0 - 46.0) * ((mid_pt.x - 80.0) / 60.0).clamp(0.0, 1.0);
+    assert!(
+        (mid_pt.y - chord_y).abs() > 0.35,
+        "Elastic spline should produce organic arc curvature: mid_y={:.2}, chord_y={:.2}",
+        mid_pt.y,
+        chord_y
+    );
+
+    // 2. 默认 spline_tension=0.0 的软毫多点折线也自然呈弧线而非硬折线
+    let mut world = InkPhysicsWorld::new(0x7301, 240, 140);
+    let mut req = InkStrokeRequest::default();
+    req.layer_id = "L_arc";
+    req.brush_name = "maobi-yanghao";
+    req.paper_kind = XuanPaperKind::XuanRaw;
+    req.points = &sparse;
+    req.size_px = 30.0;
+    req.spline_tension = 0.0;
+    req.fallback_tip_ink = 0.94;
+    req.fallback_belly_ink = 0.88;
+    req.fallback_water = 0.48;
+    req.evolve_steps = 1;
+    req.atom_seq = 1;
+    world.apply_stroke(&req);
+
+    let bg = [248u8, 244, 236];
+    let rgba = render_layer_rgba(&world, "L_arc", bg);
+    let ink_px = rgba
+        .chunks_exact(4)
+        .filter(|c| (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) < 160.0)
+        .count();
+    assert!(ink_px > 1800, "Soft brush arc stroke should render rich continuous ink: {ink_px}");
+}

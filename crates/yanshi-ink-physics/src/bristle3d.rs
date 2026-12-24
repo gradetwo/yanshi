@@ -936,14 +936,68 @@ pub fn resample_elastic_spline(
         ];
     }
 
+    // Fritsch-Carlson 保单调三次样条斜率（无过冲、C1 连续弧线过渡，消除分段线性梯形硬棱）
+    let mut seg_lens = Vec::with_capacity(n - 1);
+    for i in 0..n - 1 {
+        let dx = points[i + 1].x - points[i].x;
+        let dy = points[i + 1].y - points[i].y;
+        seg_lens.push((dx * dx + dy * dy).sqrt().max(1e-3));
+    }
+    let compute_monotone_slopes = |vals: &[f32]| -> Vec<f32> {
+        let mut slopes = vec![0.0f32; n];
+        let mut secants = Vec::with_capacity(n - 1);
+        for i in 0..n - 1 {
+            secants.push((vals[i + 1] - vals[i]) / seg_lens[i]);
+        }
+        slopes[0] = secants[0];
+        slopes[n - 1] = secants[n - 2];
+        for i in 1..n - 1 {
+            let d0 = secants[i - 1];
+            let d1 = secants[i];
+            if d0 * d1 <= 0.0 {
+                slopes[i] = 0.0;
+            } else {
+                let w1 = 2.0 * seg_lens[i] + seg_lens[i - 1];
+                let w2 = seg_lens[i] + 2.0 * seg_lens[i - 1];
+                slopes[i] = (w1 + w2) / (w1 / d0 + w2 / d1);
+            }
+        }
+        slopes
+    };
+    let p_vals: Vec<f32> = points.iter().map(|pt| pt.pressure).collect();
+    let p_slopes = compute_monotone_slopes(&p_vals);
+    let w_all = points.iter().all(|pt| pt.width.is_some());
+    let w_slopes = if w_all {
+        let vals: Vec<f32> = points.iter().map(|pt| pt.width.unwrap()).collect();
+        Some(compute_monotone_slopes(&vals))
+    } else {
+        None
+    };
+    let wl_all = points.iter().all(|pt| pt.width_left.is_some());
+    let wl_slopes = if wl_all {
+        let vals: Vec<f32> = points.iter().map(|pt| pt.width_left.unwrap()).collect();
+        Some(compute_monotone_slopes(&vals))
+    } else {
+        None
+    };
+    let wr_all = points.iter().all(|pt| pt.width_right.is_some());
+    let wr_slopes = if wr_all {
+        let vals: Vec<f32> = points.iter().map(|pt| pt.width_right.unwrap()).collect();
+        Some(compute_monotone_slopes(&vals))
+    } else {
+        None
+    };
+
     let mut out = Vec::with_capacity(n * 8);
     for i in 0..n - 1 {
         let a = points[i];
         let b = points[i + 1];
-        let dx = b.x - a.x;
-        let dy = b.y - a.y;
-        let seg_len = (dx * dx + dy * dy).sqrt();
-        let sub = (libm::ceilf(seg_len / 6.0) as usize).clamp(3, 24);
+        let seg_len = seg_lens[i];
+        let sub = if seg_len <= 3.0 {
+            1
+        } else {
+            (libm::ceilf(seg_len / 5.5) as usize).clamp(2, 24)
+        };
         let m0 = tangents[i];
         let m1 = tangents[i + 1];
 
@@ -960,15 +1014,50 @@ pub fn resample_elastic_spline(
             let y = h00 * a.y + h10 * m0[1] + h01 * b.y + h11 * m1[1];
             let omt = 1.0 - t;
             let dwell = a.dwell * (omt * omt * omt) + b.dwell * t3;
+            let pressure = (h00 * a.pressure
+                + h10 * (p_slopes[i] * seg_len)
+                + h01 * b.pressure
+                + h11 * (p_slopes[i + 1] * seg_len))
+                .clamp(0.04, 1.0);
+            let width = if let Some(ref ws) = w_slopes {
+                let wa = a.width.unwrap();
+                let wb = b.width.unwrap();
+                Some(
+                    (h00 * wa + h10 * (ws[i] * seg_len) + h01 * wb + h11 * (ws[i + 1] * seg_len))
+                        .max(0.5),
+                )
+            } else {
+                lerp_opt(a.width, b.width, t)
+            };
+            let width_left = if let Some(ref ws) = wl_slopes {
+                let wa = a.width_left.unwrap();
+                let wb = b.width_left.unwrap();
+                Some(
+                    (h00 * wa + h10 * (ws[i] * seg_len) + h01 * wb + h11 * (ws[i + 1] * seg_len))
+                        .max(0.25),
+                )
+            } else {
+                lerp_opt(a.width_left, b.width_left, t)
+            };
+            let width_right = if let Some(ref ws) = wr_slopes {
+                let wa = a.width_right.unwrap();
+                let wb = b.width_right.unwrap();
+                Some(
+                    (h00 * wa + h10 * (ws[i] * seg_len) + h01 * wb + h11 * (ws[i + 1] * seg_len))
+                        .max(0.25),
+                )
+            } else {
+                lerp_opt(a.width_right, b.width_right, t)
+            };
             out.push(StrokeSamplePoint {
                 x,
                 y,
-                pressure: a.pressure + (b.pressure - a.pressure) * t,
+                pressure,
                 tilt_x: a.tilt_x + (b.tilt_x - a.tilt_x) * t,
                 tilt_y: a.tilt_y + (b.tilt_y - a.tilt_y) * t,
-                width: lerp_opt(a.width, b.width, t),
-                width_left: lerp_opt(a.width_left, b.width_left, t),
-                width_right: lerp_opt(a.width_right, b.width_right, t),
+                width,
+                width_left,
+                width_right,
                 nib_angle_deg: lerp_opt(a.nib_angle_deg, b.nib_angle_deg, t),
                 dwell,
                 time_ms: lerp_opt(a.time_ms, b.time_ms, t),
@@ -2001,23 +2090,33 @@ fn rasterize_stamps_band(
                                     cov *= mist_cov_mul;
                                 }
                                 if s.qiefeng_active {
-                                    let n_dist =
-                                        (px as f32 + 0.5 - ctx.p0_x) * ctx.entry_cut_n[0] + qie_y;
+                                    let qdx = px as f32 + 0.5 - ctx.p0_x;
+                                    let qdy = py as f32 + 0.5 - ctx.p0_y;
+                                    let n_dist = qdx * ctx.entry_cut_n[0] + qie_y;
+                                    // 真实毛笔切锋压纸微呈外凸弧刃（非直尺几何硬切面），两端笔毫自然微收
+                                    let t_lat = -qdx * ctx.entry_cut_n[1] + qdy * ctx.entry_cut_n[0];
+                                    let blade_arch = 0.085 * (t_lat * t_lat) / s.r_base.max(3.0);
                                     let bite_jitter =
-                                        paper_h_opt.map_or(0.0, |ph| (ph - 0.5) * 0.65);
-                                    let blade_clip = smoothstep(-0.55, 0.55, n_dist + bite_jitter);
+                                        paper_h_opt.map_or(0.0, |ph| (ph - 0.5) * 0.72);
+                                    let blade_clip =
+                                        smoothstep(-0.78, 0.78, n_dist - blade_arch + bite_jitter);
                                     cov *= blade_clip;
                                 }
                                 if s.corner_chisel_active {
-                                    let proj_out = (px as f32 + 0.5 - s.corner_chisel_pos[0])
-                                        * s.corner_chisel_outer[0]
-                                        + chisel_y;
+                                    let cdx = px as f32 + 0.5 - s.corner_chisel_pos[0];
+                                    let cdy = py as f32 + 0.5 - s.corner_chisel_pos[1];
+                                    let proj_out = cdx * s.corner_chisel_outer[0] + chisel_y;
+                                    // 方折转肩带有笔腹微凸弹弧，避免出现机械直切硬折边
+                                    let t_lat = -cdx * s.corner_chisel_outer[1]
+                                        + cdy * s.corner_chisel_outer[0];
+                                    let shoulder_arch =
+                                        0.075 * (t_lat * t_lat) / s.r_shoulder.max(3.0);
                                     let bite_jitter =
-                                        paper_h_opt.map_or(0.0, |ph| (ph - 0.5) * 0.60);
+                                        paper_h_opt.map_or(0.0, |ph| (ph - 0.5) * 0.68);
                                     let chisel_clip = smoothstep(
-                                        s.r_shoulder + 0.62,
-                                        s.r_shoulder - 0.62,
-                                        proj_out + bite_jitter,
+                                        s.r_shoulder + 0.85,
+                                        s.r_shoulder - 0.85,
+                                        proj_out + shoulder_arch + bite_jitter,
                                     );
                                     cov *= chisel_clip;
                                 }
@@ -2951,9 +3050,39 @@ pub fn rasterize_stroke_buffer(
         raw_points
     };
     let resampled_owned: Vec<StrokeSamplePoint>;
-    let points: &[StrokeSamplePoint] = if cfg.spline_tension > 1e-3 && base_points.len() >= 3 {
+    let (eff_spline_tension, eff_corner_deg) = if cfg.spline_tension > 1e-3 {
+        (cfg.spline_tension, cfg.corner_angle_deg)
+    } else if !cfg.symmetric_wash
+        && cfg.corner_style != CornerStyle::SquareChisel
+        && base_points.len() >= 3
+    {
+        // 仅当多点折线包含平缓/中度弯折（5°..62°）时自动启用软毫物理弹弧；纯 90° 急折角保持精确转折枢轴坐标
+        let has_gentle_bend = base_points.windows(3).any(|w| {
+            let ax = w[1].x - w[0].x;
+            let ay = w[1].y - w[0].y;
+            let bx = w[2].x - w[1].x;
+            let by = w[2].y - w[1].y;
+            let la = (ax * ax + ay * ay).sqrt();
+            let lb = (bx * bx + by * by).sqrt();
+            if la > 1e-3 && lb > 1e-3 {
+                let d = ((ax * bx + ay * by) / (la * lb)).clamp(-1.0, 1.0);
+                (0.47..0.996).contains(&d)
+            } else {
+                false
+            }
+        });
+        if has_gentle_bend {
+            let hair_flex = (1.0 - cfg.profile.stiffness.clamp(0.15, 0.95)).clamp(0.05, 0.85);
+            ((0.24 + 0.34 * hair_flex).clamp(0.25, 0.52), 62.0)
+        } else {
+            (0.0, cfg.corner_angle_deg)
+        }
+    } else {
+        (0.0, cfg.corner_angle_deg)
+    };
+    let points: &[StrokeSamplePoint] = if eff_spline_tension > 1e-3 && base_points.len() >= 3 {
         resampled_owned =
-            resample_elastic_spline(base_points, cfg.spline_tension, cfg.corner_angle_deg);
+            resample_elastic_spline(base_points, eff_spline_tension, eff_corner_deg);
         &resampled_owned
     } else {
         base_points
@@ -4738,7 +4867,11 @@ pub fn rasterize_stroke_buffer(
         let apex_taper = (0.72 + 0.20 * chufeng_elong) * (1.0 - 0.92 * round_end_t);
         let base_apex_floor = (0.14 - 0.06 * chufeng_elong).max(0.08);
         let apex_floor = base_apex_floor + (0.86 - base_apex_floor) * round_end_t;
-        let sq_blend = squareness * 0.80;
+        let sq_blend = if cfg.corner_style == CornerStyle::SquareChisel {
+            squareness * 0.80
+        } else {
+            (squareness * 0.62).min(0.50)
+        };
         let pivot_pool_mul = if !cun_ca_enabled && !sym_wash && eff_bend_cos < 0.25 && p > 0.55 {
             1.0 + 0.12 * smoothstep(0.25, -0.45, eff_bend_cos) * smoothstep(0.55, 0.90, p)
         } else {
@@ -5177,7 +5310,8 @@ pub fn rasterize_stroke_buffer(
                 let allow_corner_blend = (cfg.side_ink_gradient > 0.01 && !is_calligraphy_stroke)
                     || (cfg.corner_style != CornerStyle::SquareChisel
                         && cfg.entry_style != EntryStyle::QieFeng
-                        && (cfg.profile.hair_kind == BrushHairKind::KuBi
+                        && (turn_cos > 0.15
+                            || cfg.profile.hair_kind == BrushHairKind::KuBi
                             || cfg.splay_boost >= 0.15
                             || reservoir.water_load < 0.40
                             || !is_calligraphy_stroke));
