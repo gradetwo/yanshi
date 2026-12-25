@@ -269,7 +269,8 @@ pub fn rasterize_wash_patch_buffer(
         pts
     };
     let smooth_outer_owned: Vec<[f32; 2]>;
-    let eff_outer_poly: &[[f32; 2]] = if req.polygon.len() <= 20 && req.fiber_edge_roughness >= 0.40 {
+    let eff_outer_poly: &[[f32; 2]] = if req.polygon.len() <= 20 && req.fiber_edge_roughness >= 0.40
+    {
         smooth_outer_owned = round_coarse_ring(req.polygon);
         &smooth_outer_owned
     } else {
@@ -466,8 +467,7 @@ pub fn rasterize_wash_patch_buffer(
                 };
                 let fiber_mod =
                     (1.0 + valley_bias * tex_amp + cloud_n * cloud_amp * 2.0).clamp(0.80, 1.22);
-                let water_mod =
-                    (1.0 + cloud_n * (cloud_amp * 1.45)).clamp(0.90, 1.10);
+                let water_mod = (1.0 + cloud_n * (cloud_amp * 1.45)).clamp(0.90, 1.10);
                 let lx = (px - rect.x0) as usize;
                 cov_row[lx] = 1.0;
                 water_row[lx] = (water * water_mod).clamp(0.0, 1.0);
@@ -561,7 +561,8 @@ pub fn rasterize_wash_patch_buffer(
             } else {
                 (tex_amp * 0.40).clamp(0.025, 0.095)
             };
-            let fiber_mod = (1.0 + (valley_bias * tex_amp + cloud_n * cloud_amp * 2.0) * interior_w)
+            let fiber_mod = (1.0
+                + (valley_bias * tex_amp + cloud_n * cloud_amp * 2.0) * interior_w)
                 .clamp(0.80, 1.22);
             let water_mod = (1.0 + cloud_n * (cloud_amp * 1.45) * interior_w).clamp(0.90, 1.10);
 
@@ -697,9 +698,8 @@ fn xuan_wash_cloud_noise(px: i32, py: i32, seed: u64) -> f32 {
     let uy = fy * fy * (3.0 - 2.0 * fy);
     let s32 = (seed as u32) ^ ((seed >> 32) as u32) ^ 0x51A7_C0DE;
     let h = |x: i32, y: i32| -> f32 {
-        let mut v = (x as u32).wrapping_mul(0x9E37_79B9)
-            ^ (y as u32).wrapping_mul(0x85EB_CA6B)
-            ^ s32;
+        let mut v =
+            (x as u32).wrapping_mul(0x9E37_79B9) ^ (y as u32).wrapping_mul(0x85EB_CA6B) ^ s32;
         v ^= v >> 15;
         v = v.wrapping_mul(0x2C1B_3C6D);
         v ^= v >> 12;

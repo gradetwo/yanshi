@@ -2155,9 +2155,10 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .canvas_physical_spec()
                     .px_to_mm(req.size_px * 0.5)
                     .clamp(0.4, 30.0);
-                let base = dip.get("base").and_then(Value::as_array).and_then(|a| {
-                    Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32))
-                });
+                let base = dip
+                    .get("base")
+                    .and_then(Value::as_array)
+                    .and_then(|a| Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32)));
                 let waist = dip.get("waist").and_then(Value::as_array).and_then(|a| {
                     Some((
                         a.first()?.as_str()?,
@@ -2165,9 +2166,10 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                         a.get(2).and_then(Value::as_f64).unwrap_or(0.0) as f32,
                     ))
                 });
-                let tip = dip.get("tip").and_then(Value::as_array).and_then(|a| {
-                    Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32))
-                });
+                let tip = dip
+                    .get("tip")
+                    .and_then(Value::as_array)
+                    .and_then(|a| Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32)));
                 world.dip_spectral_three_tone(req.brush_slot, belly_mm, water, base, waist, tip);
             }
             if meta

@@ -3607,7 +3607,11 @@ fn brush_stroke_spectral_engine_params_whitelist_and_timelapse_meta() {
     );
 
     let doc = workspace.document("doc_spec").unwrap();
-    let last_atom = doc.log_since(0).into_iter().last().expect("stroke atom must be recorded");
+    let last_atom = doc
+        .log_since(0)
+        .into_iter()
+        .last()
+        .expect("stroke atom must be recorded");
     let meta = last_atom
         .payload
         .get("source")

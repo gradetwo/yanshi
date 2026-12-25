@@ -105,7 +105,8 @@ pub fn eval_surrogate_pixel_with_jacobian(
 
     p_plus.pressure = params.pressure + eps;
     p_minus.pressure = (params.pressure - eps).max(0.01);
-    let dl_dpressure = (eval_luma(p_plus) - eval_luma(p_minus)) / (p_plus.pressure - p_minus.pressure);
+    let dl_dpressure =
+        (eval_luma(p_plus) - eval_luma(p_minus)) / (p_plus.pressure - p_minus.pressure);
     p_plus.pressure = params.pressure;
     p_minus.pressure = params.pressure;
 
@@ -124,13 +125,15 @@ pub fn eval_surrogate_pixel_with_jacobian(
     let ew = 1e-4f32;
     p_plus.water_mm = params.water_mm + ew;
     p_minus.water_mm = (params.water_mm - ew).max(0.0);
-    let dl_dwater = (eval_luma(p_plus) - eval_luma(p_minus)) / (p_plus.water_mm - p_minus.water_mm).max(1e-6);
+    let dl_dwater =
+        (eval_luma(p_plus) - eval_luma(p_minus)) / (p_plus.water_mm - p_minus.water_mm).max(1e-6);
     p_plus.water_mm = params.water_mm;
     p_minus.water_mm = params.water_mm;
 
     p_plus.ink_conc = params.ink_conc + eps;
     p_minus.ink_conc = (params.ink_conc - eps).max(0.0);
-    let dl_dink_conc = (eval_luma(p_plus) - eval_luma(p_minus)) / (p_plus.ink_conc - p_minus.ink_conc).max(1e-6);
+    let dl_dink_conc =
+        (eval_luma(p_plus) - eval_luma(p_minus)) / (p_plus.ink_conc - p_minus.ink_conc).max(1e-6);
 
     SurrogatePixelGrad {
         luma: l0,

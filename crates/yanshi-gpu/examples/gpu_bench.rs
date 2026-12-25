@@ -62,7 +62,11 @@ fn main() {
                 .map(|i| TileMetaGpu {
                     color: (i & 3) as u32,
                     n_w: if i > 0 { (i - 1) as u32 } else { NONE_TILE },
-                    n_e: if i + 1 < tile_count { (i + 1) as u32 } else { NONE_TILE },
+                    n_e: if i + 1 < tile_count {
+                        (i + 1) as u32
+                    } else {
+                        NONE_TILE
+                    },
                     n_n: NONE_TILE,
                     n_s: NONE_TILE,
                     sub_idx: i as u32,
@@ -155,7 +159,9 @@ fn main() {
                 paper_lin_b: 0.88,
             };
             let t2 = Instant::now();
-            let _ = eng.render_km8(km_params, &[opt; 4], &px_in).expect("render_km8");
+            let _ = eng
+                .render_km8(km_params, &[opt; 4], &px_in)
+                .expect("render_km8");
             println!(
                 "  3. render_km8 ({rw}×{rh}): {:.2} ms",
                 t2.elapsed().as_secs_f64() * 1e3
@@ -270,7 +276,17 @@ fn main() {
             let mut px = base_pixels.clone();
             let t = Instant::now();
             sb_gpu
-                .apply_vignette(&mut px, fw, fh, -512.0, -512.0, 1.0 / 724.08, 0.4, 2.0, 0.75)
+                .apply_vignette(
+                    &mut px,
+                    fw,
+                    fh,
+                    -512.0,
+                    -512.0,
+                    1.0 / 724.08,
+                    0.4,
+                    2.0,
+                    0.75,
+                )
                 .expect("apply_vignette");
             println!(
                 "[Filter] 12. vignette ({fw}×{fh}, sRGB falloff): {:.2} ms",
@@ -305,7 +321,10 @@ fn main() {
                     fw,
                     fh,
                     &[
-                        SpatialFilterOp::BoxBlur { radius: 4, passes: 2 },
+                        SpatialFilterOp::BoxBlur {
+                            radius: 4,
+                            passes: 2,
+                        },
                         SpatialFilterOp::GaussianBlur { sigma: 3.0 },
                         SpatialFilterOp::MotionBlur {
                             distance: 12.0,
@@ -318,14 +337,23 @@ fn main() {
                             size: 17,
                             table: vec![0.5f32; 17 * 17 * 17 * 3],
                         },
-                        SpatialFilterOp::Exposure { ev: 0.25, opacity: 0.8 },
+                        SpatialFilterOp::Exposure {
+                            ev: 0.25,
+                            opacity: 0.8,
+                        },
                         SpatialFilterOp::BrightnessContrast {
                             brightness: 0.1,
                             contrast: 1.15,
                             opacity: 1.0,
                         },
-                        SpatialFilterOp::Saturation { amount: 1.25, opacity: 1.0 },
-                        SpatialFilterOp::Vibrance { amount: 0.6, opacity: 1.0 },
+                        SpatialFilterOp::Saturation {
+                            amount: 1.25,
+                            opacity: 1.0,
+                        },
+                        SpatialFilterOp::Vibrance {
+                            amount: 0.6,
+                            opacity: 1.0,
+                        },
                         SpatialFilterOp::WhiteBalance {
                             temperature: 0.25,
                             tint: -0.1,
@@ -357,8 +385,15 @@ fn main() {
                             ly: 0.7,
                             strength: 1.0,
                         },
-                        SpatialFilterOp::Sharpen { amount: 0.8, radius: 2 },
-                        SpatialFilterOp::Glow { threshold: 0.5, radius: 4, intensity: 0.7 },
+                        SpatialFilterOp::Sharpen {
+                            amount: 0.8,
+                            radius: 2,
+                        },
+                        SpatialFilterOp::Glow {
+                            threshold: 0.5,
+                            radius: 4,
+                            intensity: 0.7,
+                        },
                         SpatialFilterOp::HighPass { radius: 3 },
                         SpatialFilterOp::Invert { opacity: 1.0 },
                         SpatialFilterOp::Vignette {
@@ -386,7 +421,10 @@ fn main() {
                     fh,
                     &[
                         SpatialFilterOp::GaussianBlur { sigma: 3.0 },
-                        SpatialFilterOp::Exposure { ev: 0.25, opacity: 0.8 },
+                        SpatialFilterOp::Exposure {
+                            ev: 0.25,
+                            opacity: 0.8,
+                        },
                         SpatialFilterOp::Vignette {
                             origin_minus_cx: -512.0,
                             origin_minus_cy: -512.0,

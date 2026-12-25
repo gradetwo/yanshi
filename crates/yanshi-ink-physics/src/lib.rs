@@ -10,8 +10,8 @@
 pub mod bristle3d;
 pub mod callig_fit;
 pub mod callig_fit_ir;
-pub mod callig_fit_refine;
 pub mod callig_fit_morph;
+pub mod callig_fit_refine;
 pub mod callig_fit_style;
 pub use bristle3d::TipSide;
 pub mod hanzi_skeleton;
@@ -20,11 +20,11 @@ pub mod pigment_alum;
 pub mod reservoir;
 pub mod rhythm;
 pub mod script_topology;
+pub mod spectral_engine;
 pub mod tile_field;
 pub mod two_phase_fluid;
 pub mod wash_patch;
 pub mod xieyi_planner;
-pub mod spectral_engine;
 pub mod xuan_substrate;
 
 #[cfg(test)]
@@ -41,9 +41,9 @@ use pigment_alum::{stamp_alum_rect, stamp_alum_stroke, PigmentPhysicsSpec};
 use reservoir::{BrushReservoirState, BrushTipCarryover, DipInkParams};
 use tile_field::{splitmix64, PixelRect};
 use two_phase_fluid::{
-    deposit_stroke_to_layer_tracked, deposit_stroke_to_layer_with_wet_physics, dry_layer_completely,
-    hibernate_excess_fluid_tiles_protected, step_layer_fluid, step_layer_fluid_coupled,
-    AdvectionMode, FluidStepParams,
+    deposit_stroke_to_layer_tracked, deposit_stroke_to_layer_with_wet_physics,
+    dry_layer_completely, hibernate_excess_fluid_tiles_protected, step_layer_fluid,
+    step_layer_fluid_coupled, AdvectionMode, FluidStepParams,
 };
 use xuan_substrate::{
     InkGlueKind, LayerWetnessReport, LayerXuanState, PaperSubstrateSpec, XuanPaperKind,
@@ -279,7 +279,6 @@ fn apply_zhuang_ku_phase_override(
     }
 }
 
-
 /// 检测本次落笔区域内是否压在尚湿的既有墨迹上（常规湿碰湿，如焦墨落进湿淡墨），
 /// 若存在显著湿碰湿交叠则返回 true，以自动补足毛细演化步数使交界自然晕化。
 fn has_wet_ink_under_rect(layer: &LayerXuanState, rect: PixelRect) -> bool {
@@ -313,11 +312,10 @@ fn has_wet_ink_under_rect(layer: &LayerXuanState, rect: PixelRect) -> bool {
                     let i = row + lx;
                     let w_here = tile.water[i];
                     if w_here > 0.16 {
-                        let tot_m = tile.pigment_mass[i]
-                            + fixed_tile.map_or(0.0, |ft| ft.mass(i));
+                        let tot_m = tile.pigment_mass[i] + fixed_tile.map_or(0.0, |ft| ft.mass(i));
                         let conc = tot_m / (w_here + 0.08);
                         if tot_m > 0.005 && conc < 0.85 {
-                        hits += 1;
+                            hits += 1;
                             if hits >= 6 {
                                 return true;
                             }
@@ -838,7 +836,10 @@ impl InkPhysicsWorld {
     /// - 空白宣纸与未变化前笔 `alpha = 0`（零灰框、零二次叠暗）；
     /// - 自动按物理弧长做 Catmull-Rom 样条加密并按真实弧长分配时间步，消除稀疏控制点超音速跳变；
     /// - 接入 `width` / `entry_style` / `exit_style` / `splay_boost` / 宣纸聚锋内聚约束。
-    pub fn apply_stroke_spectral(&mut self, req: &InkStrokeRequest<'_>) -> (InkStrokeOutcome, Vec<u8>) {
+    pub fn apply_stroke_spectral(
+        &mut self,
+        req: &InkStrokeRequest<'_>,
+    ) -> (InkStrokeOutcome, Vec<u8>) {
         if req.points.is_empty() {
             return (
                 InkStrokeOutcome {
@@ -1054,6 +1055,7 @@ impl InkPhysicsWorld {
 
         // 枯笔/散锋飞白：预先撕裂外环液桥，使干笔从起笔就自然分束呈现纤维飞白而非均匀灰带
         if req.fallback_water < 0.35 || req.splay_boost > 0.35 {
+            #[allow(clippy::needless_range_loop)]
             for b in 0..spectral_engine::xpbd_bristle::NUM_BRIDGES {
                 if b >= 8 || (b % 2 == 1) {
                     bristle.bridge_state[b] = 0.0;
@@ -1084,7 +1086,8 @@ impl InkPhysicsWorld {
             req.water_dilutes_ink,
         );
 
-        let use_persistent = req.use_reservoir && self.spectral_reservoirs.contains_key(req.brush_slot);
+        let use_persistent =
+            req.use_reservoir && self.spectral_reservoirs.contains_key(req.brush_slot);
         let mut persistent_res = if use_persistent {
             self.spectral_reservoirs.remove(req.brush_slot)
         } else {
@@ -1098,7 +1101,8 @@ impl InkPhysicsWorld {
             if !has_mineral {
                 for slot in &res_check.brush_pigments {
                     if slot.is_active() {
-                        let s_avg = slot.s_spec.iter().sum::<f32>() / (spectral_engine::KM_BANDS as f32);
+                        let s_avg =
+                            slot.s_spec.iter().sum::<f32>() / (spectral_engine::KM_BANDS as f32);
                         if s_avg >= 0.35 {
                             has_mineral = true;
                             break;
@@ -1168,7 +1172,8 @@ impl InkPhysicsWorld {
         }
 
         if let Some(pr) = persistent_res {
-            self.spectral_reservoirs.insert(req.brush_slot.to_string(), pr);
+            self.spectral_reservoirs
+                .insert(req.brush_slot.to_string(), pr);
         }
 
         let mut alpha_sum = 0u64;
@@ -1333,7 +1338,11 @@ impl InkPhysicsWorld {
             0.0
         };
         let (phase, rec_tech, eta_s) = if max_w >= 0.48 {
-            ("saturated", "泼墨/趁湿破墨/水撞墨（高含水窗口）", (mean_water * 6.0).max(0.5))
+            (
+                "saturated",
+                "泼墨/趁湿破墨/水撞墨（高含水窗口）",
+                (mean_water * 6.0).max(0.5),
+            )
         } else if max_w >= 0.14 {
             ("semi_dry", "撞色/润染/半干积墨（最佳破墨窗口）", 0.0)
         } else {
@@ -1845,7 +1854,9 @@ impl InkPhysicsWorld {
         } else {
             0.0
         };
-        let wet_under_stroke = req.evolve_steps >= 2 && !req.po_mo_wet_gate && has_wet_ink_under_rect(layer, deposit_buf.rect);
+        let wet_under_stroke = req.evolve_steps >= 2
+            && !req.po_mo_wet_gate
+            && has_wet_ink_under_rect(layer, deposit_buf.rect);
         let (dep_rect, wet_merge_clamped_ratio) = deposit_stroke_to_layer_with_wet_physics(
             layer,
             &deposit_buf,
@@ -1882,7 +1893,10 @@ impl InkPhysicsWorld {
             req.evolve_steps
                 .max((params.pomo_diffusion_radius_px * 0.65).ceil() as usize)
                 .min(24)
-        } else if req.evolve_steps > 0 && wet_under_stroke && (0.24..=0.52).contains(&req.fallback_water) {
+        } else if req.evolve_steps > 0
+            && wet_under_stroke
+            && (0.24..=0.52).contains(&req.fallback_water)
+        {
             req.evolve_steps.max(20)
         } else {
             req.evolve_steps
@@ -2189,7 +2203,9 @@ impl InkPhysicsWorld {
         } else {
             0.0
         };
-        let wet_under_stroke = req.evolve_steps >= 2 && !req.po_mo_wet_gate && has_wet_ink_under_rect(layer, deposit_buf.rect);
+        let wet_under_stroke = req.evolve_steps >= 2
+            && !req.po_mo_wet_gate
+            && has_wet_ink_under_rect(layer, deposit_buf.rect);
         let (dep_rect, wet_merge_clamped_ratio) = deposit_stroke_to_layer_with_wet_physics(
             layer,
             &deposit_buf,
@@ -2226,7 +2242,10 @@ impl InkPhysicsWorld {
             req.evolve_steps
                 .max((params.pomo_diffusion_radius_px * 0.65).ceil() as usize)
                 .min(24)
-        } else if req.evolve_steps > 0 && wet_under_stroke && (0.24..=0.52).contains(&req.fallback_water) {
+        } else if req.evolve_steps > 0
+            && wet_under_stroke
+            && (0.24..=0.52).contains(&req.fallback_water)
+        {
             req.evolve_steps.max(20)
         } else {
             req.evolve_steps
@@ -3018,7 +3037,8 @@ fn resample_stroke_points_for_spectral(
             + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
     }
 
-    let mut out = Vec::with_capacity(((total_mm / eff_step_mm).ceil() as usize + n).min(max_samples + 4));
+    let mut out =
+        Vec::with_capacity(((total_mm / eff_step_mm).ceil() as usize + n).min(max_samples + 4));
     out.push(points[0]);
     for i in 0..(n - 1) {
         let p0 = &points[i.saturating_sub(1)];

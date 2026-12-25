@@ -447,7 +447,8 @@ fn try_color_lut_gpu(buffer: &mut Buffer, size: u32, table: &[f32]) -> bool {
     if pixel_count < min_px {
         return false;
     }
-    gpu.apply_color_lut(buffer.pixels_mut(), size, table).is_ok()
+    gpu.apply_color_lut(buffer.pixels_mut(), size, table)
+        .is_ok()
 }
 
 /// **颜色 LUT**（纯函数 ✓，不碰文件系统）：`table` 为 `size³ × 3` 扁平表；
@@ -881,7 +882,6 @@ impl MonotoneCurve {
             .clamp(0.0, 1.0)
     }
 }
-
 
 /// 为 GPU 显存滤镜链构造 3×1025 平坦渐变映射 LUT（依次为 R/G/B 各 1025 项）。
 #[cfg(feature = "gpu")]

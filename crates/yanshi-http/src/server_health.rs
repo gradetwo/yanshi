@@ -202,7 +202,6 @@ pub(super) fn render_delta_json() -> serde_json::Value {
     }
 }
 
-
 #[cfg(feature = "gpu")]
 pub(super) fn spectral_gpu_timing_json() -> serde_json::Value {
     let (upload_us, submit_us, readback_us, calls) =
@@ -351,8 +350,15 @@ pub(super) fn rss_bytes() -> Option<u64> {
 #[cfg(feature = "gpu")]
 pub(super) fn filter_gpu_timing_json() -> serde_json::Value {
     let (lut_calls, lut_last_us) = yanshi_gpu::color_lut::color_lut_gpu_stats();
-    let (motion_calls, radial_calls, edge_calls, geo_warp_calls, relief_calls, vignette_calls, spatial_last_us) =
-        yanshi_gpu::spatial_blur::spatial_blur_gpu_stats();
+    let (
+        motion_calls,
+        radial_calls,
+        edge_calls,
+        geo_warp_calls,
+        relief_calls,
+        vignette_calls,
+        spatial_last_us,
+    ) = yanshi_gpu::spatial_blur::spatial_blur_gpu_stats();
     let (chain_calls, chain_ops_fused) = yanshi_gpu::spatial_blur::spatial_blur_chain_stats();
     serde_json::json!({
         "compiled_with_gpu": true,

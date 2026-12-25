@@ -2492,15 +2492,13 @@ pub(super) fn paint_brush_ext(
             .windows(2)
             .map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt())
             .sum();
-        if radius.is_finite()
-            && radius > 0.0
-            && opaque > 0.0
-            && dabs_sum > 0.0
-            && total_len.is_finite()
-            && total_len < (radius / dabs_sum) * 1.15
-        {
-            let spacing = radius / dabs_sum;
-            let trigger = spacing * 1.15;
+        let spacing = if radius.is_finite() && radius > 0.0 && dabs_sum > 0.0 {
+            (radius / dabs_sum).max(1.0)
+        } else {
+            0.0
+        };
+        let trigger = spacing * 1.15;
+        if spacing > 0.0 && opaque > 0.0 && total_len.is_finite() && total_len < trigger {
             match extend_short_path(points, trigger, spacing * 1.5) {
                 Some(extended) => {
                     let n = points.len();

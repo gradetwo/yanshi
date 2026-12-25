@@ -533,6 +533,7 @@ pub(super) fn extract_strokes_from_ink_skeleton(
         }
     }
 
+    #[allow(clippy::type_complexity)]
     let mut scored: Vec<(f32, Vec<(f32, f32, f32)>)> = raw_paths
         .into_iter()
         .map(|p| (p.iter().map(|q| q.2).sum::<f32>(), p))
@@ -1121,7 +1122,8 @@ fn build_hybrid_residual_variant(
                     if other.points.is_empty() {
                         return false;
                     }
-                    let (d, _) = super::optimizer::project_point_to_polyline(pt.x, pt.y, &other.points);
+                    let (d, _) =
+                        super::optimizer::project_point_to_polyline(pt.x, pt.y, &other.points);
                     let band = (other.brush_size_px * 1.15).clamp(min_band, max_band);
                     d <= band
                 });
@@ -1445,7 +1447,8 @@ pub(crate) fn select_best_topology_hypothesis(
         && evaluated < MAX_CANDIDATES
     {
         let hybrid_cap = medial_cap.min(24);
-        let suppress_h3_parallel = is_formal && prior_ref_len > 0 && best_h1_strokes.len() >= prior_ref_len;
+        let suppress_h3_parallel =
+            is_formal && prior_ref_len > 0 && best_h1_strokes.len() >= prior_ref_len;
         if let Some(h3_res) = build_hybrid_residual_variant(
             &best_h1_strokes,
             &best_h1_ink,
@@ -1523,8 +1526,6 @@ pub(crate) fn select_best_topology_hypothesis(
         winning_score: best_score,
     }
 }
-
-
 
 /// MDL 门控闭环拓扑纠偏统计报告。
 #[derive(Clone, Copy, Debug, Default)]
@@ -1618,7 +1619,7 @@ fn topo_quick_l1(strokes: &[PlannedStroke], target_ink: &[f32], ws: usize) -> f3
     sum / (ws * ws) as f32
 }
 
-/// 8.1~8.4 闭环自动拓扑纠偏算子（严格受 MDL 能量判据 $\Delta\mathcal{E}_{	ext{MDL}} = \Delta\mathcal{L} + 0.012\,\Delta K < -0.008$ 保护）：
+/// 8.1~8.4 闭环自动拓扑纠偏算子（严格受 MDL 能量判据 $\Delta\mathcal{E}_{    ext{MDL}} = \Delta\mathcal{L} + 0.012\,\Delta K < -0.008$ 保护）：
 /// 1. `auto_rewire_xjunction`（交叉口误配对重连）
 /// 2. `auto_split_bridge`（幻影跨桥误并笔切分）
 /// 3. `auto_merge_collinear`（共线碎断笔画缝合）
@@ -1674,7 +1675,8 @@ pub(super) fn auto_rectify_topology_from_residuals(
                 let cos = ((v1x * v2x + v1y * v2y) / (l1 * l2)).clamp(-1.0, 1.0);
                 cos.acos().to_degrees()
             };
-            if turn_deg(&strokes[a].points, ia) <= 42.0 && turn_deg(&strokes[b].points, ib) <= 42.0 {
+            if turn_deg(&strokes[a].points, ia) <= 42.0 && turn_deg(&strokes[b].points, ib) <= 42.0
+            {
                 continue;
             }
             // 构造两种切向连续重连配对并挑选切向余弦和最大者：
@@ -1773,7 +1775,7 @@ pub(super) fn auto_rectify_topology_from_residuals(
                         let oy = p0.y + u1y * hw;
                         let r_plus = (topo_sample_ink(target_ink, ws, ox, oy)
                             - topo_sample_ink(pred_ink, ws, ox, oy))
-                            .max(0.0);
+                        .max(0.0);
                         if r_plus > 0.35 {
                             split_at = Some(i);
                             break;
@@ -1969,9 +1971,21 @@ mod tests {
 
     fn mk_pt(x: f32, y: f32) -> PlannedStrokePoint {
         PlannedStrokePoint {
-            x, y, z: 0.4, pressure: 0.7, tilt_x: 0.0, tilt_y: 0.0, roll_deg: 0.0,
-            speed_px_s: 120.0, dwell_ms: 0.0, time_ms: 0.0, width_scale: Some(1.0),
-            width_left: None, width_right: None, nib_angle_deg: None, nib_ar: None,
+            x,
+            y,
+            z: 0.4,
+            pressure: 0.7,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            roll_deg: 0.0,
+            speed_px_s: 120.0,
+            dwell_ms: 0.0,
+            time_ms: 0.0,
+            width_scale: Some(1.0),
+            width_left: None,
+            width_right: None,
+            nib_angle_deg: None,
+            nib_ar: None,
             tilt_angle_deg: None,
         }
     }
@@ -2003,6 +2017,9 @@ mod tests {
             .iter()
             .map(|pts| classify_centerline_kind(pts, 1.0))
             .collect::<Vec<_>>();
-        assert!(kinds.iter().any(|k| *k != StrokeKind::Heng), "must not collapse all kinds to Heng");
+        assert!(
+            kinds.iter().any(|k| *k != StrokeKind::Heng),
+            "must not collapse all kinds to Heng"
+        );
     }
 }

@@ -10,9 +10,7 @@ use yanshi_ink_physics::callig_fit_ir::{
     build_continuous_bristle_ir, export_plate_ir, replay_glyph_ir, CornerPivotMicroAction,
     IrExportMeta, PlateIr, TipMicroContourIr,
 };
-use yanshi_ink_physics::hanzi_skeleton::{
-    plan_calligraphy_strokes, PlanCalligraphyStrokesRequest,
-};
+use yanshi_ink_physics::hanzi_skeleton::{plan_calligraphy_strokes, PlanCalligraphyStrokesRequest};
 use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
 use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
 
@@ -26,8 +24,13 @@ fn render_synthetic_char_rgba(ch: &str, size: u32, brush: &str, water: f32) -> V
     };
     let plan = plan_calligraphy_strokes(&req);
     let mut world = InkPhysicsWorld::new(42, size, size);
-    let mut seq = 1u64;
-    for st in plan.characters.iter().flat_map(|c| c.strokes.iter()) {
+    for (seq_i, st) in plan
+        .characters
+        .iter()
+        .flat_map(|c| c.strokes.iter())
+        .enumerate()
+    {
+        let seq = (seq_i + 1) as u64;
         let pts: Vec<StrokeSamplePoint> = st
             .points
             .iter()
@@ -67,7 +70,6 @@ fn render_synthetic_char_rgba(ch: &str, size: u32, brush: &str, water: f32) -> V
             ..InkStrokeRequest::default()
         };
         world.apply_stroke(&stroke_req);
-        seq += 1;
     }
     let rect = yanshi_ink_physics::tile_field::PixelRect {
         x0: 0,
@@ -120,7 +122,11 @@ fn synthetic_loopback_exports_continuous_bristle_reservoir_micro_contours_and_dy
     };
     let (plate_ir, _residuals) = export_plate_ir(&fit_res, &meta);
 
-    let carrier = plate_ir.material.carrier_obs.as_ref().expect("carrier_obs present");
+    let carrier = plate_ir
+        .material
+        .carrier_obs
+        .as_ref()
+        .expect("carrier_obs present");
     assert!(
         carrier.degradation_score < 0.72,
         "synthetic authentic ink should not be classified as stone rubbing: {:?}",
@@ -143,7 +149,10 @@ fn synthetic_loopback_exports_continuous_bristle_reservoir_micro_contours_and_dy
     assert!(!glyph.strokes.is_empty());
     for st in &glyph.strokes {
         assert!(st.reservoir.is_some(), "stroke reservoir must be populated");
-        assert!(st.tips.entry_micro.is_some(), "entry_micro must be populated");
+        assert!(
+            st.tips.entry_micro.is_some(),
+            "entry_micro must be populated"
+        );
         assert!(st.tips.exit_micro.is_some(), "exit_micro must be populated");
         let mut prev_t = -1.0_f32;
         for k in &st.centerline.knots {
@@ -304,43 +313,44 @@ fn bristle_profile_override_drives_real_3d_physics_rendering() {
         })
         .collect();
 
-    let render_with_override = |stiffness: f32, tip_sharpness: f32, split_threshold: f32| -> Vec<u8> {
-        let mut prof = BristleProfile::for_brush("maobi-jianhao", 16.0);
-        prof.stiffness = stiffness;
-        prof.tip_sharpness = tip_sharpness;
-        prof.split_threshold = split_threshold;
-        let mut world = InkPhysicsWorld::new(77, 128, 128);
-        let req = InkStrokeRequest {
-            layer_id: "ov",
-            atom_seq: 1,
-            brush_name: "maobi-jianhao",
-            size_px: 16.0,
-            points: &pts,
-            use_reservoir: false,
-            fallback_tip_rgb: [16, 15, 14],
-            fallback_belly_rgb: [28, 26, 24],
-            fallback_tip_ink: 0.90,
-            fallback_belly_ink: 0.70,
-            fallback_water: 0.25,
-            paper_kind: XuanPaperKind::parse("xuan_raw"),
-            evolve_steps: 2,
-            bristle_profile_override: Some(prof),
-            ..InkStrokeRequest::default()
+    let render_with_override =
+        |stiffness: f32, tip_sharpness: f32, split_threshold: f32| -> Vec<u8> {
+            let mut prof = BristleProfile::for_brush("maobi-jianhao", 16.0);
+            prof.stiffness = stiffness;
+            prof.tip_sharpness = tip_sharpness;
+            prof.split_threshold = split_threshold;
+            let mut world = InkPhysicsWorld::new(77, 128, 128);
+            let req = InkStrokeRequest {
+                layer_id: "ov",
+                atom_seq: 1,
+                brush_name: "maobi-jianhao",
+                size_px: 16.0,
+                points: &pts,
+                use_reservoir: false,
+                fallback_tip_rgb: [16, 15, 14],
+                fallback_belly_rgb: [28, 26, 24],
+                fallback_tip_ink: 0.90,
+                fallback_belly_ink: 0.70,
+                fallback_water: 0.25,
+                paper_kind: XuanPaperKind::parse("xuan_raw"),
+                evolve_steps: 2,
+                bristle_profile_override: Some(prof),
+                ..InkStrokeRequest::default()
+            };
+            world.apply_stroke(&req);
+            let rect = yanshi_ink_physics::tile_field::PixelRect {
+                x0: 0,
+                y0: 0,
+                x1: 128,
+                y1: 128,
+            };
+            let base = vec![245u8; 128 * 128 * 4];
+            let mut out = base.clone();
+            if let Some(layer) = world.layer("ov") {
+                layer.composite_rect_over_base(rect, 128, 128, &base, &mut out);
+            }
+            out
         };
-        world.apply_stroke(&req);
-        let rect = yanshi_ink_physics::tile_field::PixelRect {
-            x0: 0,
-            y0: 0,
-            x1: 128,
-            y1: 128,
-        };
-        let base = vec![245u8; 128 * 128 * 4];
-        let mut out = base.clone();
-        if let Some(layer) = world.layer("ov") {
-            layer.composite_rect_over_base(rect, 128, 128, &base, &mut out);
-        }
-        out
-    };
 
     let stiff_sharp = render_with_override(0.92, 0.95, 0.95);
     let soft_splay = render_with_override(0.18, 0.28, 0.15);
@@ -373,7 +383,11 @@ fn benchmark_suite_a_simulated_rubbing_degradation_and_confidence_gating() {
         let is_stroke = luma < 180;
         let noise = next_f32();
         let v = if is_stroke {
-            if noise < 0.08 { 12u8 } else { 242u8 }
+            if noise < 0.08 {
+                12u8
+            } else {
+                242u8
+            }
         } else if noise < 0.04 {
             235u8
         } else {
@@ -406,7 +420,11 @@ fn benchmark_suite_a_simulated_rubbing_degradation_and_confidence_gating() {
         ..Default::default()
     };
     let (plate_ir, _) = export_plate_ir(&fit_rub, &meta);
-    let carrier = plate_ir.material.carrier_obs.as_ref().expect("carrier_obs present");
+    let carrier = plate_ir
+        .material
+        .carrier_obs
+        .as_ref()
+        .expect("carrier_obs present");
     assert!(
         carrier.degradation_score >= 0.55,
         "simulated stone rubbing must be diagnosed with elevated degradation_score: {:?}",
@@ -441,11 +459,13 @@ fn benchmark_suite_a_multi_char_crossing_and_counter_cpu_budget() {
         let res = fit_calligraphy_plate(&rgba, size, size, ch, &cfg);
         let elapsed_ms = t0.elapsed().as_millis();
         assert_eq!(res.characters.len(), 1);
+        let budget_ms: u128 = if cfg!(debug_assertions) { 15_000 } else { 3500 };
         assert!(
-            elapsed_ms < 3500,
-            "single glyph '{}' exceeded CPU budget: {} ms",
+            elapsed_ms < budget_ms,
+            "single glyph '{}' exceeded CPU budget: {} ms (budget {} ms)",
             ch,
-            elapsed_ms
+            elapsed_ms,
+            budget_ms
         );
         let fc = &res.characters[0];
         assert!(

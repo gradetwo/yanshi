@@ -1204,7 +1204,6 @@ fn regression_jianhao_dark_ink_parity_and_mist_fade_gradient_e2e() {
     );
 }
 
-
 #[test]
 fn module4_all_maobi_brushes_dark_ink_contract_and_fit_delta_e2e() {
     // 统一笔刷契约：所有 maobi-* 在相同深色/高不透明/ink_multiply/ink_floor_luma=0 下严禁静默退化浅灰
@@ -1247,7 +1246,8 @@ fn module4_all_maobi_brushes_dark_ink_contract_and_fit_delta_e2e() {
         for y in 66..=74usize {
             for x in 70..=150usize {
                 let o = (y * 220 + x) * 4;
-                let l = (f64::from(rgba[o]) + f64::from(rgba[o + 1]) + f64::from(rgba[o + 2])) / 3.0;
+                let l =
+                    (f64::from(rgba[o]) + f64::from(rgba[o + 1]) + f64::from(rgba[o + 2])) / 3.0;
                 if l < min_luma {
                     min_luma = l;
                 }
@@ -1339,16 +1339,28 @@ fn module4_all_maobi_brushes_dark_ink_contract_and_fit_delta_e2e() {
             "stroke_budget": 3
         }),
     );
-    assert_eq!(delta_res["ok"], true, "fit_delta_strokes failed: {delta_res}");
-    assert_eq!(delta_res["stroke_count"], 1, "expected 1 delta stroke: {delta_res}");
+    assert_eq!(
+        delta_res["ok"], true,
+        "fit_delta_strokes failed: {delta_res}"
+    );
+    assert_eq!(
+        delta_res["stroke_count"], 1,
+        "expected 1 delta stroke: {delta_res}"
+    );
     let st0 = &delta_res["strokes"][0];
     assert_eq!(st0["luma_curve"].as_array().unwrap().len(), 12);
     assert_eq!(st0["ink_curve"].as_array().unwrap().len(), 12);
     // P1-1: 验证顶层返回完整可逆配准矩阵与 pivot_xy
     assert_eq!(delta_res["output_in_prev_frame"], true);
     assert_eq!(delta_res["pivot_xy"].as_array().unwrap().len(), 2);
-    assert_eq!(delta_res["prev_to_target_matrix"].as_array().unwrap().len(), 6);
-    assert_eq!(delta_res["target_to_prev_matrix"].as_array().unwrap().len(), 6);
+    assert_eq!(
+        delta_res["prev_to_target_matrix"].as_array().unwrap().len(),
+        6
+    );
+    assert_eq!(
+        delta_res["target_to_prev_matrix"].as_array().unwrap().len(),
+        6
+    );
 
     // P0-1: 零改参直接投喂 brush_stroke 回放（不 pop 任何字段，验证输出即回放契约）
     assert!(
@@ -1361,7 +1373,10 @@ fn module4_all_maobi_brushes_dark_ink_contract_and_fit_delta_e2e() {
         "P0-1: feeding fit_delta_strokes params directly to brush_stroke failed: {replay_res}"
     );
     assert!(
-        replay_res["v4_physics"]["ink_coverage_px"].as_u64().unwrap_or(0) > 100,
+        replay_res["v4_physics"]["ink_coverage_px"]
+            .as_u64()
+            .unwrap_or(0)
+            > 100,
         "P0-1: direct replay stroke must land ink on canvas: {replay_res}"
     );
     println!(

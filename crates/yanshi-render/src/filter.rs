@@ -429,8 +429,8 @@ use filter_color::{
 };
 
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
-pub(crate) fn spatial_blur_gpu_cache() -> &'static std::sync::OnceLock<Option<yanshi_gpu::spatial_blur::SpatialBlurGpu>>
-{
+pub(crate) fn spatial_blur_gpu_cache(
+) -> &'static std::sync::OnceLock<Option<yanshi_gpu::spatial_blur::SpatialBlurGpu>> {
     static CACHE: std::sync::OnceLock<Option<yanshi_gpu::spatial_blur::SpatialBlurGpu>> =
         std::sync::OnceLock::new();
     &CACHE
@@ -625,7 +625,8 @@ pub fn sharpen(buffer: &mut Buffer, amount: f32, radius: u32) {
         .get_or_init(|| yanshi_gpu::spatial_blur::SpatialBlurGpu::new().ok())
     {
         let (bw, bh) = (buffer.width(), buffer.height());
-        if w.saturating_mul(h) >= yanshi_gpu::spatial_blur::spatial_blur_min_pixels(gpu.device_class())
+        if w.saturating_mul(h)
+            >= yanshi_gpu::spatial_blur::spatial_blur_min_pixels(gpu.device_class())
             && gpu
                 .apply_sharpen(buffer.pixels_mut(), bw, bh, amount, radius.clamp(1, 8))
                 .is_ok()
@@ -880,7 +881,8 @@ pub fn high_pass(buffer: &mut Buffer, radius: u32) {
         .get_or_init(|| yanshi_gpu::spatial_blur::SpatialBlurGpu::new().ok())
     {
         let (bw, bh) = (buffer.width(), buffer.height());
-        if w.saturating_mul(h) >= yanshi_gpu::spatial_blur::spatial_blur_min_pixels(gpu.device_class())
+        if w.saturating_mul(h)
+            >= yanshi_gpu::spatial_blur::spatial_blur_min_pixels(gpu.device_class())
             && gpu
                 .apply_high_pass(buffer.pixels_mut(), bw, bh, radius.clamp(1, 32))
                 .is_ok()
@@ -1773,11 +1775,13 @@ mod name_whitelist_tests {
 #[path = "filter_dispatch.rs"]
 mod filter_dispatch;
 use filter_dispatch::quad_param;
-#[cfg(feature = "gpu")]
-pub(crate) use filter_dispatch::{extract_gpu_adjustment_chain_op, extract_gpu_chain_op, try_apply_filter_chain_gpu};
 pub use filter_dispatch::{
     apply_adjustment, apply_filter, calibrate_primaries_matrix, relief, relief_with_height_source,
     HeightSource,
+};
+#[cfg(feature = "gpu")]
+pub(crate) use filter_dispatch::{
+    extract_gpu_adjustment_chain_op, extract_gpu_chain_op, try_apply_filter_chain_gpu,
 };
 
 /// 屏幕空间的辅助：线性值 → sRGB 字节（供调试与测试）。
@@ -1948,7 +1952,11 @@ mod spatial_blur_gpu_tests {
             for x in 0..w {
                 let idx = ((y * w + x) * 4) as usize;
                 let px = cpu_buf.pixels_mut();
-                let a = if (x + y) % 13 == 0 { 0.0 } else { 0.4 + 0.6 * (x as f32 / w as f32) };
+                let a = if (x + y) % 13 == 0 {
+                    0.0
+                } else {
+                    0.4 + 0.6 * (x as f32 / w as f32)
+                };
                 px[idx] = (0.15 + 0.8 * (x as f32 / w as f32)) * a;
                 px[idx + 1] = (0.1 + 0.85 * (y as f32 / h as f32)) * a;
                 px[idx + 2] = 0.5 * a;

@@ -9,12 +9,8 @@
 use std::collections::BTreeMap;
 
 use crate::spectral_engine::fiber_tensor::SubstrateTile;
-use crate::spectral_engine::km8::{
-    CanvasPhysicalSpec, PaperPhysicalSpec, SpectralFixtureTile,
-};
-use crate::spectral_engine::pme_fluid::{
-    FluidStepUniforms, SpectralFluidTile,
-};
+use crate::spectral_engine::km8::{CanvasPhysicalSpec, PaperPhysicalSpec, SpectralFixtureTile};
+use crate::spectral_engine::pme_fluid::{FluidStepUniforms, SpectralFluidTile};
 use crate::spectral_engine::SpectralRectSnapshot;
 use crate::tile_field::TileCoord;
 
@@ -126,7 +122,11 @@ mod gpu_impl {
     ///
     /// 初始化成功后，后续 `try_*_gpu` 同步调度路径可直接命中已缓存的 `SpectralGpuEngine`。
     pub async fn init_spectral_gpu_async(allow_software: bool) -> Result<String, String> {
-        let slot = if allow_software { &ANY_ENGINE } else { &HW_ENGINE };
+        let slot = if allow_software {
+            &ANY_ENGINE
+        } else {
+            &HW_ENGINE
+        };
         if let Some(existing) = slot.get() {
             return match existing {
                 Ok(eng) => Ok(eng.adapter_note().to_owned()),
@@ -173,6 +173,7 @@ mod gpu_impl {
     }
 
     /// 1. GPU 批量烘焙基底纤维张量瓦片（失败或低于阈值返回 `None` 自动回退 CPU）。
+    #[allow(clippy::type_complexity)]
     pub fn try_bake_substrates_gpu(
         pref: ComputeBackendPreference,
         seed: u64,
@@ -581,7 +582,6 @@ mod gpu_impl {
         Some((rgba, backend))
     }
 
-
     /// 5. GPU 8 波段 Kubelka-Munk + Saunderson 线性 sRGB 快照（`snapshot_rect_linear_srgb`）。
     #[allow(clippy::too_many_arguments)]
     pub fn try_snapshot_km8_gpu(
@@ -709,7 +709,9 @@ mod gpu_impl {
             paper_lin_g: paper_lin[1],
             paper_lin_b: paper_lin[2],
         };
-        let pixels = eng.snapshot_km8_linear_rgb(params, &slot_optics, &pixels_in).ok()?;
+        let pixels = eng
+            .snapshot_km8_linear_rgb(params, &slot_optics, &pixels_in)
+            .ok()?;
         Some((pixels, backend))
     }
 
@@ -818,6 +820,7 @@ mod gpu_impl {
         }
     }
 
+    #[allow(clippy::type_complexity)]
     pub fn try_bake_substrates_gpu(
         _pref: ComputeBackendPreference,
         _seed: u64,
@@ -855,7 +858,6 @@ mod gpu_impl {
     ) -> Option<(Vec<u8>, ActiveComputeBackend)> {
         None
     }
-
 
     #[allow(clippy::too_many_arguments)]
     pub fn try_snapshot_km8_gpu(

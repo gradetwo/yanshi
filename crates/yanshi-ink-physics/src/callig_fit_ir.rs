@@ -1854,9 +1854,18 @@ pub fn build_continuous_bristle_ir(
     gamma_rub: f32,
 ) -> ContinuousBristleIr {
     let base_prof = crate::bristle3d::BristleProfile::for_brush(&mat.brush_name, 16.0);
-    let stiffness = mat.stiffness.unwrap_or(base_prof.stiffness).clamp(0.15, 0.95);
-    let rebound = mat.rebound_speed.unwrap_or(base_prof.rebound_speed).clamp(0.20, 0.98);
-    let split = mat.split_threshold.unwrap_or(base_prof.split_threshold).clamp(0.18, 0.65);
+    let stiffness = mat
+        .stiffness
+        .unwrap_or(base_prof.stiffness)
+        .clamp(0.15, 0.95);
+    let rebound = mat
+        .rebound_speed
+        .unwrap_or(base_prof.rebound_speed)
+        .clamp(0.20, 0.98);
+    let split = mat
+        .split_threshold
+        .unwrap_or(base_prof.split_threshold)
+        .clamp(0.18, 0.65);
     let water_cap = mat
         .water_capacity_mul
         .unwrap_or(base_prof.water_capacity_mul)
@@ -1870,7 +1879,7 @@ pub fn build_continuous_bristle_ir(
     // 样本量与拟合保真度决定基础 Fisher 信息密度；碑拓下耗墨/蓄水/飞白置信度大幅衰减
     let n_eff = (glyph_count.max(1) as f32).sqrt() * mean_iou.clamp(0.25, 1.0);
     let geom_gamma = gamma_rub * 0.35; // 几何毫性（刚度/回弹/锐度）在碑拓下仍保留可观可辨识度
-    let mat_gamma = gamma_rub;         // 蓄水/开叉/耗墨在碑拓下退化严重
+    let mat_gamma = gamma_rub; // 蓄水/开叉/耗墨在碑拓下退化严重
 
     let inferred_hair_kind = if stiffness >= 0.80 && tip_sharp >= 0.88 {
         "zi_hao"
@@ -1889,7 +1898,12 @@ pub fn build_continuous_bristle_ir(
         stiffness: compute_laplace_param_confidence(stiffness, 12.0 * n_eff, 0.06, geom_gamma),
         rebound_speed: compute_laplace_param_confidence(rebound, 9.0 * n_eff, 0.06, geom_gamma),
         split_threshold: compute_laplace_param_confidence(split, 6.0 * n_eff, 0.04, mat_gamma),
-        water_capacity_mul: compute_laplace_param_confidence(water_cap, 8.0 * n_eff, 0.16, mat_gamma),
+        water_capacity_mul: compute_laplace_param_confidence(
+            water_cap,
+            8.0 * n_eff,
+            0.16,
+            mat_gamma,
+        ),
         tip_sharpness: compute_laplace_param_confidence(tip_sharp, 14.0 * n_eff, 0.05, geom_gamma),
         depletion_scale: compute_laplace_param_confidence(depletion, 5.0 * n_eff, 0.12, mat_gamma),
         inferred_hair_kind,
@@ -2025,10 +2039,11 @@ pub fn extract_pointwise_ink_profiles(
     let smooth_w = crate::callig_fit::banded_linalg::solve_soft_nonincreasing_qp(
         &raw_w, &weights, 1.0, 2.0, 0.05, 0.98,
     );
-    let smooth_f = crate::callig_fit::banded_linalg::solve_tension_spline_1d(&raw_f, &weights, 0.8, 0.3)
-        .into_iter()
-        .map(|v| v.clamp(0.0, 1.0))
-        .collect();
+    let smooth_f =
+        crate::callig_fit::banded_linalg::solve_tension_spline_1d(&raw_f, &weights, 0.8, 0.3)
+            .into_iter()
+            .map(|v| v.clamp(0.0, 1.0))
+            .collect();
     (smooth_d, smooth_w, smooth_f)
 }
 
@@ -2191,11 +2206,7 @@ pub fn fit_corner_pivots_from_target(
         let idx = cum
             .iter()
             .enumerate()
-            .min_by(|(_, a), (_, b)| {
-                (*a - target_s)
-                    .abs()
-                    .total_cmp(&(*b - target_s).abs())
-            })
+            .min_by(|(_, a), (_, b)| (*a - target_s).abs().total_cmp(&(*b - target_s).abs()))
             .map(|(i, _)| i)
             .unwrap_or(1)
             .clamp(1, m - 2);
@@ -2506,7 +2517,8 @@ pub fn export_glyph_ir_and_residual(
             work_size as usize,
             &material.fitted_material,
         );
-        let stone_mask = if fc.target_work_ink.len() == (work_size as usize) * (work_size as usize) {
+        let stone_mask = if fc.target_work_ink.len() == (work_size as usize) * (work_size as usize)
+        {
             Some(
                 crate::callig_fit::sdf_target::diagnose_carrier_degradation(
                     &fc.target_work_ink,
@@ -2582,9 +2594,15 @@ pub fn export_glyph_ir_and_residual(
             let p_start = &nxt.points[0];
             let p_next = &nxt.points[1.min(nxt.points.len() - 1)];
             let r = crate::reservoir::compute_penup_min_jerk(
-                [p_end.x * work_to_em_s + work_to_em_tx, p_end.y * work_to_em_s + work_to_em_ty],
+                [
+                    p_end.x * work_to_em_s + work_to_em_tx,
+                    p_end.y * work_to_em_s + work_to_em_ty,
+                ],
                 [p_end.x - p_prev.x, p_end.y - p_prev.y],
-                [p_start.x * work_to_em_s + work_to_em_tx, p_start.y * work_to_em_s + work_to_em_ty],
+                [
+                    p_start.x * work_to_em_s + work_to_em_tx,
+                    p_start.y * work_to_em_s + work_to_em_ty,
+                ],
                 [p_next.x - p_start.x, p_next.y - p_start.y],
                 script,
             );
@@ -2706,15 +2724,16 @@ pub fn export_glyph_ir_and_residual(
     };
 
     // em_bbox / ink_bbox_em 统一使用 [x0, y0, x1, y1]
-    let em_bbox = if min_x.is_finite() && max_x.is_finite() && min_y.is_finite() && max_y.is_finite() {
-        let x0 = min_x.clamp(0.0, 999.0);
-        let y0 = min_y.clamp(0.0, 999.0);
-        let x1 = max_x.clamp(0.0, 1000.0).max(x0 + 1.0).min(1000.0);
-        let y1 = max_y.clamp(0.0, 1000.0).max(y0 + 1.0).min(1000.0);
-        [x0, y0, x1, y1]
-    } else {
-        [60.0, 60.0, 940.0, 940.0]
-    };
+    let em_bbox =
+        if min_x.is_finite() && max_x.is_finite() && min_y.is_finite() && max_y.is_finite() {
+            let x0 = min_x.clamp(0.0, 999.0);
+            let y0 = min_y.clamp(0.0, 999.0);
+            let x1 = max_x.clamp(0.0, 1000.0).max(x0 + 1.0).min(1000.0);
+            let y1 = max_y.clamp(0.0, 1000.0).max(y0 + 1.0).min(1000.0);
+            [x0, y0, x1, y1]
+        } else {
+            [60.0, 60.0, 940.0, 940.0]
+        };
     let bw_em = (em_bbox[2] - em_bbox[0]).max(1.0);
     let bh_em = (em_bbox[3] - em_bbox[1]).max(1.0);
     let optical_centroid_em = if pt_cnt > 0 {
@@ -3034,23 +3053,26 @@ pub fn export_plate_ir(
     if !flat_obs.is_empty() {
         let dep = res.fitted_material.depletion_scale.unwrap_or(0.28);
         let mu_w = res.fitted_material.water_capacity_mul.unwrap_or(1.0);
-        let segs = crate::reservoir::detect_plate_dip_ink_resets_dp(
-            &flat_obs, dep, mu_w, 0.025, 0.12,
-        );
+        let segs =
+            crate::reservoir::detect_plate_dip_ink_resets_dp(&flat_obs, dep, mu_w, 0.025, 0.12);
         for seg in segs {
             let mut cum_phi = 0.0_f32;
             for idx in seg.start_idx..=seg.end_idx {
                 let (gi, si) = flat_idx[idx];
                 let dphi = flat_obs[idx].0;
                 let (p1_s, p2_s) = crate::reservoir::reservoir_biexp_basis(cum_phi, dep, mu_w);
-                let tip_start = (p1_s * seg.tip_ink_init + p2_s * seg.belly_ink_init).clamp(0.05, 1.0);
+                let tip_start =
+                    (p1_s * seg.tip_ink_init + p2_s * seg.belly_ink_init).clamp(0.05, 1.0);
                 let belly_start = (seg.belly_ink_init * (-0.08 * cum_phi).exp()).clamp(0.05, 1.0);
-                let w_start = (res.fitted_material.water_load * (-0.12 * cum_phi).exp()).clamp(0.05, 1.0);
+                let w_start =
+                    (res.fitted_material.water_load * (-0.12 * cum_phi).exp()).clamp(0.05, 1.0);
                 cum_phi += dphi;
                 let (p1_e, p2_e) = crate::reservoir::reservoir_biexp_basis(cum_phi, dep, mu_w);
-                let tip_end = (p1_e * seg.tip_ink_init + p2_e * seg.belly_ink_init).clamp(0.05, 1.0);
+                let tip_end =
+                    (p1_e * seg.tip_ink_init + p2_e * seg.belly_ink_init).clamp(0.05, 1.0);
                 let belly_end = (seg.belly_ink_init * (-0.08 * cum_phi).exp()).clamp(0.05, 1.0);
-                let w_end = (res.fitted_material.water_load * (-0.12 * cum_phi).exp()).clamp(0.05, 1.0);
+                let w_end =
+                    (res.fitted_material.water_load * (-0.12 * cum_phi).exp()).clamp(0.05, 1.0);
                 glyphs[gi].strokes[si].reservoir = Some(StrokeReservoirIr {
                     dip_segment_id: seg.segment_id,
                     dip_reset_before: idx == seg.start_idx && seg.segment_id > 0,

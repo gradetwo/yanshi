@@ -3,9 +3,7 @@
 //! 完全工作在物理毫米坐标系 $\mathbf{X}_{\text{mm}}$，采用像素尺度积分守恒的高斯卷积核
 //! $\widetilde{\psi}_m(d_\perp; \Delta x)$，保证 1K 与 4K 分辨率下宏观等效导水张量一致。
 
-use crate::spectral_engine::km8::{
-    CanvasPhysicalSpec, PaperPhysicalSpec, TILE_PIXELS, TILE_SIZE,
-};
+use crate::spectral_engine::km8::{CanvasPhysicalSpec, PaperPhysicalSpec, TILE_PIXELS, TILE_SIZE};
 use crate::tile_field::splitmix64;
 use std::sync::OnceLock;
 
@@ -182,8 +180,7 @@ pub fn bake_substrate_tile(
             let cy = libm::cosf(y_mm * inv_pitch_pi);
             let warp = cy * cy;
             let d_xx = (0.55 + chi * warp).clamp(D_DIAG_MIN, D_DIAG_MAX);
-            let d_xx_q =
-                (((d_xx - D_DIAG_MIN) / (D_DIAG_MAX - D_DIAG_MIN)) * 255.0 + 0.5) as u8;
+            let d_xx_q = (((d_xx - D_DIAG_MIN) / (D_DIAG_MAX - D_DIAG_MIN)) * 255.0 + 0.5) as u8;
             let row_base = ly * TILE_SIZE;
             for lx in 0..TILE_SIZE {
                 let weft = weft_row[lx];
@@ -238,8 +235,8 @@ pub fn bake_substrate_tile(
                 let raw_ang = (u1 - 0.5) * core::f32::consts::PI;
                 let phi = raw_ang * (0.65 + 0.35 * u2);
                 let len = paper.fiber_len_mm * (0.65 + 0.70 * hash_u01(seed, cx, cy, base + 4));
-                let half_w = paper.fiber_half_width_mm
-                    * (0.75 + 0.55 * hash_u01(seed, cx, cy, base + 5));
+                let half_w =
+                    paper.fiber_half_width_mm * (0.75 + 0.55 * hash_u01(seed, cx, cy, base + 5));
                 let bend = (hash_u01(seed, cx, cy, base + 6) - 0.5) * 0.32;
                 let strength = 0.65 + 0.70 * hash_u01(seed, cx, cy, base + 7);
 
@@ -252,7 +249,10 @@ pub fn bake_substrate_tile(
                 let ext_y = ty_f.abs() * half_len + tx_f.abs() * max_perp;
 
                 // 快速瓦片级包围盒剔除
-                if fx + ext_x < x0_mm || fx - ext_x > x1_mm || fy + ext_y < y0_mm || fy - ext_y > y1_mm
+                if fx + ext_x < x0_mm
+                    || fx - ext_x > x1_mm
+                    || fy + ext_y < y0_mm
+                    || fy - ext_y > y1_mm
                 {
                     continue;
                 }
@@ -279,8 +279,16 @@ pub fn bake_substrate_tile(
                 let rx_start = x0_mm + (lx0 as f32 + 0.5) * dx_mm - fx;
                 let d_along = dx_mm * tx_f;
                 let d_perp_step = -dx_mm * ty_f;
-                let inv_d_along = if d_along.abs() > 1e-6 { 1.0 / d_along } else { 0.0 };
-                let inv_d_perp = if d_perp_step.abs() > 1e-6 { 1.0 / d_perp_step } else { 0.0 };
+                let inv_d_along = if d_along.abs() > 1e-6 {
+                    1.0 / d_along
+                } else {
+                    0.0
+                };
+                let inv_d_perp = if d_perp_step.abs() > 1e-6 {
+                    1.0 / d_perp_step
+                } else {
+                    0.0
+                };
                 let span_x = (lx1 - lx0) as f32;
 
                 for ly in ly0..=ly1 {
@@ -383,7 +391,6 @@ pub fn bake_substrate_tile(
     tile
 }
 
-
 /// GPU 基底烘焙所需的预计算纤维段参数（与 `bake_substrate_tile` 逐位同源）。
 #[derive(Debug, Clone, Copy)]
 pub struct PrecomputedFiberParam {
@@ -475,8 +482,8 @@ pub fn collect_tile_fibers(
                 let raw_ang = (u1 - 0.5) * core::f32::consts::PI;
                 let phi = raw_ang * (0.65 + 0.35 * u2);
                 let len = paper.fiber_len_mm * (0.65 + 0.70 * hash_u01(seed, cx, cy, base + 4));
-                let half_w = paper.fiber_half_width_mm
-                    * (0.75 + 0.55 * hash_u01(seed, cx, cy, base + 5));
+                let half_w =
+                    paper.fiber_half_width_mm * (0.75 + 0.55 * hash_u01(seed, cx, cy, base + 5));
                 let bend = (hash_u01(seed, cx, cy, base + 6) - 0.5) * 0.32;
                 let strength = 0.65 + 0.70 * hash_u01(seed, cx, cy, base + 7);
 
@@ -488,7 +495,10 @@ pub fn collect_tile_fibers(
                 let ext_x = tx_f.abs() * half_len + ty_f.abs() * max_perp;
                 let ext_y = ty_f.abs() * half_len + tx_f.abs() * max_perp;
 
-                if fx + ext_x < x0_mm || fx - ext_x > x1_mm || fy + ext_y < y0_mm || fy - ext_y > y1_mm
+                if fx + ext_x < x0_mm
+                    || fx - ext_x > x1_mm
+                    || fy + ext_y < y0_mm
+                    || fy - ext_y > y1_mm
                 {
                     continue;
                 }

@@ -157,6 +157,7 @@ const DEAD_PARAMS_CEILING = 52;
 | `plan_rock_cun` | Core | K | 不做：服务端皴法规划，本地无等价内核 |
 | `evaluate_stroke_candidates` | Core | K | 不做：服务端参考图候选评估，浏览器无本地文件路径 |
 | `fit_xieyi_region_strokes` | Core | K | 不做：服务端参考图逆向拟合，浏览器无本地文件路径 |
+| `fit_delta_strokes` | Core | K | 不做：服务端增量参考图反演拟合，浏览器无本地文件路径 |
 
 **归因缩写**：
 - **K** = 必须内核渲染/像素/编解码（PWA 没有等价入口，或移植成本远大于收益）

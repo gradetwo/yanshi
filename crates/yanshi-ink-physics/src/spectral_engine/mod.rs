@@ -1,3 +1,4 @@
+#![allow(clippy::needless_range_loop)]
 //! `spectral_engine`：第一性原理水墨物理引擎核心（8 波段 K-M 光学 + 长纤维张量 +
 //! 4 槽双相浅水/退化 PME 求解器 + 9×6 XPBD 多簇笔毫 + 2D 双向蓄墨池 + 4 色确定性并行）。
 
@@ -11,17 +12,19 @@ pub mod xpbd_bristle;
 
 use std::collections::BTreeMap;
 
-pub use fiber_tensor::{analytic_fiber_kernel, bake_substrate_tile, gold_fleck_mask_mm, SubstrateTile};
-pub use gpu_backend::{ActiveComputeBackend, ComputeBackendPreference, SpectralComputeStatus};
+pub use fiber_tensor::{
+    analytic_fiber_kernel, bake_substrate_tile, gold_fleck_mask_mm, SubstrateTile,
+};
 use fiber_tensor::{exp_neg_fast_lut, exp_neg_lut};
-pub use grid_reservoir::{GridReservoirState, MAX_BRUSH_PIGMENTS};
+pub use gpu_backend::{ActiveComputeBackend, ComputeBackendPreference, SpectralComputeStatus};
 use grid_reservoir::{pow_one_minus_1p3_lut, pow_one_minus_1p4_lut};
+pub use grid_reservoir::{GridReservoirState, MAX_BRUSH_PIGMENTS};
 pub use km8::{
-    paper_observed_linear_srgb,
     km_layer_over_8band, km_layer_over_8band_subpixel, linear_srgb_to_cielab, linear_to_srgb_u8,
-    saunderson_observe_8band, spectrum_to_linear_srgb, srgb_u8_to_linear, CanvasPhysicalSpec,
-    DualSourceBlendSample, PaperPhysicalSpec, SimMode, SpectralFixtureTile, TileSlotSpec,
-    EMPTY_PIGMENT_ID, KM_BANDS, KM_WAVELENGTHS_NM, MERGED_PIGMENT_ID, TILE_PIXELS, TILE_SIZE,
+    paper_observed_linear_srgb, saunderson_observe_8band, spectrum_to_linear_srgb,
+    srgb_u8_to_linear, CanvasPhysicalSpec, DualSourceBlendSample, PaperPhysicalSpec, SimMode,
+    SpectralFixtureTile, TileSlotSpec, EMPTY_PIGMENT_ID, KM_BANDS, KM_WAVELENGTHS_NM,
+    MERGED_PIGMENT_ID, TILE_PIXELS, TILE_SIZE,
 };
 pub use pme_fluid::{
     morton_code_u32, step_spectral_fluid_world, step_spectral_fluid_world_with_fixtures,
@@ -64,7 +67,8 @@ impl BackendTracker {
         }
     }
     fn set(&self, v: ActiveComputeBackend) {
-        self.0.store(Self::encode(v), std::sync::atomic::Ordering::Relaxed);
+        self.0
+            .store(Self::encode(v), std::sync::atomic::Ordering::Relaxed);
     }
     fn get(&self) -> ActiveComputeBackend {
         match self.0.load(std::sync::atomic::Ordering::Relaxed) {
@@ -120,14 +124,13 @@ impl SpectralInkWorld {
 
     #[inline]
     pub fn max_tx(&self) -> i32 {
-        ((self.width_px as usize + TILE_SIZE - 1) / TILE_SIZE) as i32
+        (self.width_px as usize).div_ceil(TILE_SIZE) as i32
     }
 
     #[inline]
     pub fn max_ty(&self) -> i32 {
-        ((self.height_px as usize + TILE_SIZE - 1) / TILE_SIZE) as i32
+        (self.height_px as usize).div_ceil(TILE_SIZE) as i32
     }
-
 
     /// 设置计算后端偏好（默认 `Auto`：有硬件 GPU 自动加速，无 GPU 自动回退 CPU）。
     pub fn set_backend_preference(&mut self, pref: ComputeBackendPreference) {
@@ -216,8 +219,7 @@ impl SpectralInkWorld {
         let seed = self.doc_seed;
         let canvas = self.canvas;
         let paper = self.paper_spec;
-        &**self
-            .substrates
+        self.substrates
             .entry(coord)
             .or_insert_with(|| bake_substrate_tile(seed, coord.tx, coord.ty, canvas, paper))
     }
@@ -304,7 +306,9 @@ impl SpectralInkWorld {
         mass_hint: f32,
         protected_mask: u8,
     ) -> usize {
-        let needs_evict = self.ensure_fluid_tile(coord).needs_slot_eviction(spec.pigment_id);
+        let needs_evict = self
+            .ensure_fluid_tile(coord)
+            .needs_slot_eviction(spec.pigment_id);
         if needs_evict {
             let _ = self.ensure_fixture_tile(coord);
             let tile = self.fluids.get_mut(&coord).unwrap().as_mut();
@@ -411,8 +415,8 @@ impl SpectralInkWorld {
         if poses.is_empty() {
             return;
         }
-        let natural_diam_mm = (2.0 * (bristle.base_radius_mm[0] * 1.22 + bristle.base_radius_mm[1] * 0.52))
-            .max(0.2);
+        let natural_diam_mm =
+            (2.0 * (bristle.base_radius_mm[0] * 1.22 + bristle.base_radius_mm[1] * 0.52)).max(0.2);
         let dx = self.canvas.dx_mm();
         let px_area_mm2 = dx * dx;
         let inv_px_area = 1.0 / px_area_mm2.max(1e-9);
@@ -431,12 +435,12 @@ impl SpectralInkWorld {
 
         // 1. 起笔落锋驻停：让笔尖在 poses[0] 真实触纸建立法向接触力（修复单点漏画与三色调墨起笔笔尖色丢失）
         let deposit_step = |world: &mut Self,
-                                bristle: &mut MultiTuftBristleState,
-                                reservoir: &mut GridReservoirState,
-                                target_pose: BrushHandlePoseMm,
-                                target_w_mm: f32,
-                                raster_scratch: &mut RibbonRasterScratch,
-                                samples: &mut Vec<RibbonPixelSample>| {
+                            bristle: &mut MultiTuftBristleState,
+                            reservoir: &mut GridReservoirState,
+                            target_pose: BrushHandlePoseMm,
+                            target_w_mm: f32,
+                            raster_scratch: &mut RibbonRasterScratch,
+                            samples: &mut Vec<RibbonPixelSample>| {
             if target_w_mm > 0.0 {
                 bristle.active_width_scale = (target_w_mm / natural_diam_mm).clamp(0.10, 2.5);
             } else {
@@ -567,10 +571,14 @@ impl SpectralInkWorld {
                                 let paper_h_micro = sub_tile.height(ti);
                                 let dry_fac = ((0.46 - node_sat) / 0.34).clamp(0.0, 1.0);
                                 let speed_fac = ((slip_v - 35.0) / 220.0).clamp(0.0, 0.10);
-                                let tuft_bias = if k == 0 { -0.04 } else { (k as f32 * 0.09) % 0.08 };
-                                let skip_thresh =
-                                    ((0.28 + 0.14 * dry_fac + speed_fac + tuft_bias) * bite_scale)
-                                        .clamp(0.0, 0.49);
+                                let tuft_bias = if k == 0 {
+                                    -0.04
+                                } else {
+                                    (k as f32 * 0.09) % 0.08
+                                };
+                                let skip_thresh = ((0.28 + 0.14 * dry_fac + speed_fac + tuft_bias)
+                                    * bite_scale)
+                                    .clamp(0.0, 0.49);
                                 if paper_h_micro < skip_thresh {
                                     continue;
                                 }
@@ -615,7 +623,9 @@ impl SpectralInkWorld {
             }
         };
 
-        let w0_mm = target_widths_mm.and_then(|ws| ws.first().copied()).unwrap_or(0.0);
+        let w0_mm = target_widths_mm
+            .and_then(|ws| ws.first().copied())
+            .unwrap_or(0.0);
         if w0_mm > 0.0 {
             bristle.active_width_scale = (w0_mm / natural_diam_mm).clamp(0.10, 2.5);
         } else {
@@ -624,12 +634,22 @@ impl SpectralInkWorld {
         bristle.reset_to_pose(poses[0]);
         let mut settle_pose = poses[0];
         settle_pose.dt_s = settle_pose.dt_s.clamp(0.004, 0.02);
-        deposit_step(self, bristle, reservoir, settle_pose, w0_mm, &mut raster_scratch, &mut samples);
+        deposit_step(
+            self,
+            bristle,
+            reservoir,
+            settle_pose,
+            w0_mm,
+            &mut raster_scratch,
+            &mut samples,
+        );
 
         let mut prev_pose = poses[0];
         let mut prev_w = w0_mm;
         for (pi, &pose) in poses.iter().enumerate().skip(1) {
-            let cur_w = target_widths_mm.and_then(|ws| ws.get(pi).copied()).unwrap_or(0.0);
+            let cur_w = target_widths_mm
+                .and_then(|ws| ws.get(pi).copied())
+                .unwrap_or(0.0);
             let ddx = pose.root_x_mm - prev_pose.root_x_mm;
             let ddy = pose.root_y_mm - prev_pose.root_y_mm;
             let dist = (ddx * ddx + ddy * ddy).sqrt();
@@ -652,7 +672,15 @@ impl SpectralInkWorld {
                     pressure: prev_pose.pressure + (pose.pressure - prev_pose.pressure) * t,
                     dt_s: sub_dt,
                 };
-                deposit_step(self, bristle, reservoir, interp, interp_w, &mut raster_scratch, &mut samples);
+                deposit_step(
+                    self,
+                    bristle,
+                    reservoir,
+                    interp,
+                    interp_w,
+                    &mut raster_scratch,
+                    &mut samples,
+                );
             }
             prev_pose = pose;
             prev_w = cur_w;
@@ -689,10 +717,34 @@ impl SpectralInkWorld {
                 }
                 needed_subs.push(c);
                 let neighbors = [
-                    (c.tx + 1 < max_tx, TileCoord { tx: c.tx + 1, ty: c.ty }),
-                    (c.tx > 0, TileCoord { tx: c.tx - 1, ty: c.ty }),
-                    (c.ty + 1 < max_ty, TileCoord { tx: c.tx, ty: c.ty + 1 }),
-                    (c.ty > 0, TileCoord { tx: c.tx, ty: c.ty - 1 }),
+                    (
+                        c.tx + 1 < max_tx,
+                        TileCoord {
+                            tx: c.tx + 1,
+                            ty: c.ty,
+                        },
+                    ),
+                    (
+                        c.tx > 0,
+                        TileCoord {
+                            tx: c.tx - 1,
+                            ty: c.ty,
+                        },
+                    ),
+                    (
+                        c.ty + 1 < max_ty,
+                        TileCoord {
+                            tx: c.tx,
+                            ty: c.ty + 1,
+                        },
+                    ),
+                    (
+                        c.ty > 0,
+                        TileCoord {
+                            tx: c.tx,
+                            ty: c.ty - 1,
+                        },
+                    ),
                 ];
                 for (in_bounds, n) in neighbors {
                     if in_bounds {
@@ -720,10 +772,34 @@ impl SpectralInkWorld {
                         return true;
                     }
                     let nbs = [
-                        (c.tx + 1 < max_tx, TileCoord { tx: c.tx + 1, ty: c.ty }),
-                        (c.tx > 0, TileCoord { tx: c.tx - 1, ty: c.ty }),
-                        (c.ty + 1 < max_ty, TileCoord { tx: c.tx, ty: c.ty + 1 }),
-                        (c.ty > 0, TileCoord { tx: c.tx, ty: c.ty - 1 }),
+                        (
+                            c.tx + 1 < max_tx,
+                            TileCoord {
+                                tx: c.tx + 1,
+                                ty: c.ty,
+                            },
+                        ),
+                        (
+                            c.tx > 0,
+                            TileCoord {
+                                tx: c.tx - 1,
+                                ty: c.ty,
+                            },
+                        ),
+                        (
+                            c.ty + 1 < max_ty,
+                            TileCoord {
+                                tx: c.tx,
+                                ty: c.ty + 1,
+                            },
+                        ),
+                        (
+                            c.ty > 0,
+                            TileCoord {
+                                tx: c.tx,
+                                ty: c.ty - 1,
+                            },
+                        ),
                     ];
                     nbs.iter()
                         .all(|&(in_b, nc)| !in_b || self.fluids.contains_key(&nc))
@@ -892,14 +968,27 @@ impl SpectralInkWorld {
     }
 
     /// 采样矩形区域笔触前的线性 sRGB 反射率快照（按瓦片分块，空白瓦片直接填充纸色，极快）。
-    pub fn snapshot_rect_linear_srgb(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> SpectralRectSnapshot {
+    pub fn snapshot_rect_linear_srgb(
+        &self,
+        x0: u32,
+        y0: u32,
+        x1: u32,
+        y1: u32,
+    ) -> SpectralRectSnapshot {
         let x1 = x1.min(self.width_px);
         let y1 = y1.min(self.height_px);
         let w = x1.saturating_sub(x0) as usize;
         let h = y1.saturating_sub(y0) as usize;
         let paper_lin = paper_observed_linear_srgb(&self.paper_spec);
         if w == 0 || h == 0 {
-            return SpectralRectSnapshot { x0, y0, w, h, paper_lin, pixels: Vec::new() };
+            return SpectralRectSnapshot {
+                x0,
+                y0,
+                w,
+                h,
+                paper_lin,
+                pixels: Vec::new(),
+            };
         }
         if let Some((pixels, backend)) = gpu_backend::try_snapshot_km8_gpu(
             self.backend_preference,
@@ -913,7 +1002,14 @@ impl SpectralInkWorld {
             paper_lin,
         ) {
             self.last_backend.set(backend);
-            return SpectralRectSnapshot { x0, y0, w, h, paper_lin, pixels };
+            return SpectralRectSnapshot {
+                x0,
+                y0,
+                w,
+                h,
+                paper_lin,
+                pixels,
+            };
         }
         self.last_backend.set(ActiveComputeBackend::Cpu);
         let mut pixels = vec![paper_lin; w * h];
@@ -947,7 +1043,14 @@ impl SpectralInkWorld {
                 }
             }
         }
-        SpectralRectSnapshot { x0, y0, w, h, paper_lin, pixels }
+        SpectralRectSnapshot {
+            x0,
+            y0,
+            w,
+            h,
+            paper_lin,
+            pixels,
+        }
     }
 
     /// 导出严格透明增量 `RGBA8`（空白纸面与未变化前笔 `alpha = 0`，零灰框、零二次叠暗）：
@@ -1039,7 +1142,10 @@ impl SpectralInkWorld {
                                 for &k in &active_slots[..n_active_slots] {
                                     m_sum += fluid.c_mobile[k][ti] + fluid.c_pinned[k][ti];
                                 }
-                                if m_sum <= 1e-7 && fluid.h_surf[ti] <= 1e-6 && fluid.theta_cap[ti] <= 1e-6 {
+                                if m_sum <= 1e-7
+                                    && fluid.h_surf[ti] <= 1e-6
+                                    && fluid.theta_cap[ti] <= 1e-6
+                                {
                                     (paper_lin, 0.0)
                                 } else {
                                     self.eval_tile_pixel_linear_srgb(fix, ft, ti, paper_lin)
@@ -1050,9 +1156,7 @@ impl SpectralInkWorld {
                         } else {
                             self.eval_tile_pixel_linear_srgb(fix, ft, ti, paper_lin)
                         };
-                        let old_lin = pre
-                            .and_then(|s| s.get(px, py))
-                            .unwrap_or(paper_lin);
+                        let old_lin = pre.and_then(|s| s.get(px, py)).unwrap_or(paper_lin);
 
                         let dr = new_lin[0] - old_lin[0];
                         let dg = new_lin[1] - old_lin[1];
@@ -1082,9 +1186,12 @@ impl SpectralInkWorld {
                                 continue;
                             }
                             let inv_a = 1.0 / alpha;
-                            let cr = ((new_lin[0] - (1.0 - alpha) * old_lin[0]) * inv_a).clamp(0.0, 1.0);
-                            let cg = ((new_lin[1] - (1.0 - alpha) * old_lin[1]) * inv_a).clamp(0.0, 1.0);
-                            let cb = ((new_lin[2] - (1.0 - alpha) * old_lin[2]) * inv_a).clamp(0.0, 1.0);
+                            let cr =
+                                ((new_lin[0] - (1.0 - alpha) * old_lin[0]) * inv_a).clamp(0.0, 1.0);
+                            let cg =
+                                ((new_lin[1] - (1.0 - alpha) * old_lin[1]) * inv_a).clamp(0.0, 1.0);
+                            let cb =
+                                ((new_lin[2] - (1.0 - alpha) * old_lin[2]) * inv_a).clamp(0.0, 1.0);
                             rgba[o] = linear_to_srgb_u8(cr);
                             rgba[o + 1] = linear_to_srgb_u8(cg);
                             rgba[o + 2] = linear_to_srgb_u8(cb);

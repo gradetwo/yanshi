@@ -394,8 +394,7 @@ pub fn stamp_alum_stroke(
                         } else {
                             let gx = ox + lx as i32;
                             let gy = oy + ly as i32;
-                            let jitter =
-                                (alum_fiber_noise(gx, gy) - 0.5) * 2.0 * fiber_jitter_amp;
+                            let jitter = (alum_fiber_noise(gx, gy) - 0.5) * 2.0 * fiber_jitter_amp;
                             let eff_d = d + jitter;
                             if eff_d <= r_inner {
                                 1.0

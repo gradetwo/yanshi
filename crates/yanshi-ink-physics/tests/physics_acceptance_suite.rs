@@ -4,10 +4,10 @@ use yanshi_ink_physics::bristle3d::{BristleProfile, BrushHairKind};
 use yanshi_ink_physics::spectral_engine::{
     analytic_fiber_kernel, barenblatt_seepage_radius_mm, eval_surrogate_pixel_with_jacobian,
     km_layer_over_8band, km_layer_over_8band_subpixel, linear_srgb_to_cielab,
-    saunderson_observe_8band, spectrum_to_linear_srgb, BrushHandlePoseMm,
-    DualSourceBlendSample, FluidStepUniforms, GridReservoirState, MultiTuftBristleState,
-    PaperPhysicalSpec, SpectralFixtureTile, SpectralFluidTile, SpectralInkWorld,
-    SubstrateTile, SurrogateStrokeParams, TileSlotSpec, KM_BANDS, MAX_TILE_SLOTS, TILE_SIZE,
+    saunderson_observe_8band, spectrum_to_linear_srgb, BrushHandlePoseMm, DualSourceBlendSample,
+    FluidStepUniforms, GridReservoirState, MultiTuftBristleState, PaperPhysicalSpec,
+    SpectralFixtureTile, SpectralFluidTile, SpectralInkWorld, SubstrateTile, SurrogateStrokeParams,
+    TileSlotSpec, KM_BANDS, MAX_TILE_SLOTS, TILE_SIZE,
 };
 use yanshi_ink_physics::tile_field::TileCoord;
 use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
@@ -287,7 +287,8 @@ fn acceptance_5_multi_pigment_chromatography_separation() {
                     let m = (tile.c_mobile[slot][ti] + tile.c_pinned[slot][ti]) as f64;
                     if m > 1e-8 {
                         let (xm, ym) = world.canvas.pixel_center_mm(px, py);
-                        let r = (((xm - cx_mm) * (xm - cx_mm) + (ym - cy_mm) * (ym - cy_mm)) as f64)
+                        let r = (((xm - cx_mm) * (xm - cx_mm) + (ym - cy_mm) * (ym - cy_mm))
+                            as f64)
                             .sqrt();
                         num += r * m;
                         den += m;
@@ -367,8 +368,9 @@ fn acceptance_6_high_speed_dry_brush_flying_white_continuity() {
         for ly in 0..TILE_SIZE {
             for lx in 0..TILE_SIZE {
                 let ti = ly * TILE_SIZE + lx;
-                let has_ink = (0..MAX_TILE_SLOTS)
-                    .any(|k| tile.slots[k].is_active() && tile.c_mobile[k][ti] + tile.c_pinned[k][ti] > 1e-4);
+                let has_ink = (0..MAX_TILE_SLOTS).any(|k| {
+                    tile.slots[k].is_active() && tile.c_mobile[k][ti] + tile.c_pinned[k][ti] > 1e-4
+                });
                 if has_ink {
                     let px = (coord.tx * TILE_SIZE as i32 + lx as i32) as u32;
                     min_x = min_x.min(px);
@@ -447,20 +449,32 @@ fn acceptance_8_determinism_five_pigment_overflow_and_smooth_oracle() {
         let p3 = TileSlotSpec::from_pigment_name("shi_qing");
         let p4 = TileSlotSpec::from_pigment_name("pine_soot");
         let p5 = TileSlotSpec::from_pigment_name("yan_zhi"); // 触发第 5 种颜料无损迁移率合并！
-        w.deposit_droplet_mm(21.0, 21.0, 3.0, 0.09, &[(p1, 0.3), (p2, 0.3), (p3, 0.3), (p4, 0.3), (p5, 0.25)]);
+        w.deposit_droplet_mm(
+            21.0,
+            21.0,
+            3.0,
+            0.09,
+            &[(p1, 0.3), (p2, 0.3), (p3, 0.3), (p4, 0.3), (p5, 0.25)],
+        );
         w.step_fluid(25, 0.02, true);
         w.render_rect_srgb_rgba8(40, 40, 88, 88)
     };
     let img_a = run_once();
     let img_b = run_once();
-    assert_eq!(img_a, img_b, "4-color parallel stepping must be bit-exact deterministic");
+    assert_eq!(
+        img_a, img_b,
+        "4-color parallel stepping must be bit-exact deterministic"
+    );
 
     // 2. 验证 FitSmoothOracle 快速代理模式与 Barenblatt 渗化半径平滑单调性
     let paper = PaperPhysicalSpec::for_kind(XuanPaperKind::XuanRaw);
     let r1 = barenblatt_seepage_radius_mm(0.02, paper, 0.02, 4.5e-4);
     let r2 = barenblatt_seepage_radius_mm(0.05, paper, 0.02, 4.5e-4);
     let r3 = barenblatt_seepage_radius_mm(0.08, paper, 0.02, 4.5e-4);
-    assert!(r1 < r2 && r2 < r3, "Barenblatt radius must be strictly monotonic in water depth");
+    assert!(
+        r1 < r2 && r2 < r3,
+        "Barenblatt radius must be strictly monotonic in water depth"
+    );
 
     let oil = TileSlotSpec::from_pigment_name("oil_soot");
     let params = SurrogateStrokeParams {
@@ -476,9 +490,21 @@ fn acceptance_8_determinism_five_pigment_overflow_and_smooth_oracle() {
     let g = eval_surrogate_pixel_with_jacobian(12.2, 10.0, params, paper, oil);
     assert!(g.luma.is_finite() && g.dl_dx.is_finite() && g.dl_dpressure.is_finite());
     // 笔尖向右移近 (12.2, 10.0) 时像素变暗（dl_dx < 0），加压变暗（dl_dpressure < 0），加浓墨变暗（dl_dink_conc < 0）
-    assert!(g.dl_dx < 0.0, "dl_dx should be negative when moving closer to pixel: {}", g.dl_dx);
-    assert!(g.dl_dpressure < 0.0, "dl_dpressure should be negative: {}", g.dl_dpressure);
-    assert!(g.dl_dink_conc < 0.0, "dl_dink_conc should be negative: {}", g.dl_dink_conc);
+    assert!(
+        g.dl_dx < 0.0,
+        "dl_dx should be negative when moving closer to pixel: {}",
+        g.dl_dx
+    );
+    assert!(
+        g.dl_dpressure < 0.0,
+        "dl_dpressure should be negative: {}",
+        g.dl_dpressure
+    );
+    assert!(
+        g.dl_dink_conc < 0.0,
+        "dl_dink_conc should be negative: {}",
+        g.dl_dink_conc
+    );
 }
 
 #[test]
@@ -591,7 +617,10 @@ fn acceptance_10_4k_multitile_bit_exact_and_realtime_budget() {
     };
     let a = run_4k();
     let b = run_4k();
-    assert_eq!(a, b, "4K multi-tile 4-color parallel stepping must be bit-exact");
+    assert_eq!(
+        a, b,
+        "4K multi-tile 4-color parallel stepping must be bit-exact"
+    );
 }
 
 #[test]
@@ -612,9 +641,29 @@ fn acceptance_11_ink_physics_world_spectral_bridge_and_callig_fit_surrogate() {
         Some(("oil_soot", 1.1)),
     );
     let pts = vec![
-        StrokeSamplePoint { x: 40.0, y: 128.0, pressure: 0.45, time_ms: Some(0.0), ..StrokeSamplePoint::default() },
-        StrokeSamplePoint { x: 110.0, y: 128.0, pressure: 0.75, tilt_x: 0.35, time_ms: Some(20.0), ..StrokeSamplePoint::default() },
-        StrokeSamplePoint { x: 190.0, y: 132.0, pressure: 0.55, tilt_x: 0.25, time_ms: Some(40.0), ..StrokeSamplePoint::default() },
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 128.0,
+            pressure: 0.45,
+            time_ms: Some(0.0),
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 110.0,
+            y: 128.0,
+            pressure: 0.75,
+            tilt_x: 0.35,
+            time_ms: Some(20.0),
+            ..StrokeSamplePoint::default()
+        },
+        StrokeSamplePoint {
+            x: 190.0,
+            y: 132.0,
+            pressure: 0.55,
+            tilt_x: 0.25,
+            time_ms: Some(40.0),
+            ..StrokeSamplePoint::default()
+        },
     ];
     let req = InkStrokeRequest {
         layer_id: "ink",
@@ -671,8 +720,18 @@ fn acceptance_12_transparent_delta_sparse_arc_three_tone_and_no_gray_box() {
     let mut world = InkPhysicsWorld::new(12001, 512, 256);
     world.set_canvas_width_mm(200.0);
     let pts1 = vec![
-        StrokeSamplePoint { x: 60.0, y: 120.0, pressure: 0.78, ..Default::default() },
-        StrokeSamplePoint { x: 260.0, y: 120.0, pressure: 0.78, ..Default::default() },
+        StrokeSamplePoint {
+            x: 60.0,
+            y: 120.0,
+            pressure: 0.78,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 260.0,
+            y: 120.0,
+            pressure: 0.78,
+            ..Default::default()
+        },
     ];
     let req1 = InkStrokeRequest {
         layer_id: "ink",
@@ -693,33 +752,55 @@ fn acceptance_12_transparent_delta_sparse_arc_three_tone_and_no_gray_box() {
     let w1 = out1.dirty_rect.width();
     let h1 = out1.dirty_rect.height();
     assert_eq!(rgba1[3], 0, "top-left blank paper must have alpha=0");
-    assert_eq!(rgba1[(w1 - 1) * 4 + 3], 0, "top-right blank paper must have alpha=0");
-    assert_eq!(rgba1[((h1 - 1) * w1) * 4 + 3], 0, "bottom-left blank paper must have alpha=0");
-    assert_eq!(rgba1[((h1 - 1) * w1 + (w1 - 1)) * 4 + 3], 0, "bottom-right blank paper must have alpha=0");
+    assert_eq!(
+        rgba1[(w1 - 1) * 4 + 3],
+        0,
+        "top-right blank paper must have alpha=0"
+    );
+    assert_eq!(
+        rgba1[((h1 - 1) * w1) * 4 + 3],
+        0,
+        "bottom-left blank paper must have alpha=0"
+    );
+    assert_eq!(
+        rgba1[((h1 - 1) * w1 + (w1 - 1)) * 4 + 3],
+        0,
+        "bottom-right blank paper must have alpha=0"
+    );
 
     // P0-2 + P1-2: 2 控制点 200px 长线段起/中/尾均必须连续落墨，且羊毫大笔浓淡充足
-    let check_ink_near = |rgba: &[u8], rect: yanshi_ink_physics::tile_field::PixelRect, gx: i32, gy: i32| -> u8 {
-        let rw = rect.width() as i32;
-        let rh = rect.height() as i32;
-        let mut max_a = 0u8;
-        for dy in -12..=12 {
-            for dx in -12..=12 {
-                let lx = gx + dx - rect.x0;
-                let ly = gy + dy - rect.y0;
-                if lx >= 0 && lx < rw && ly >= 0 && ly < rh {
-                    let a = rgba[((ly * rw + lx) as usize) * 4 + 3];
-                    max_a = max_a.max(a);
+    let check_ink_near =
+        |rgba: &[u8], rect: yanshi_ink_physics::tile_field::PixelRect, gx: i32, gy: i32| -> u8 {
+            let rw = rect.width() as i32;
+            let rh = rect.height() as i32;
+            let mut max_a = 0u8;
+            for dy in -12..=12 {
+                for dx in -12..=12 {
+                    let lx = gx + dx - rect.x0;
+                    let ly = gy + dy - rect.y0;
+                    if lx >= 0 && lx < rw && ly >= 0 && ly < rh {
+                        let a = rgba[((ly * rw + lx) as usize) * 4 + 3];
+                        max_a = max_a.max(a);
+                    }
                 }
             }
-        }
-        max_a
-    };
+            max_a
+        };
     let a_start = check_ink_near(&rgba1, out1.dirty_rect, 65, 120);
     let a_mid = check_ink_near(&rgba1, out1.dirty_rect, 160, 120);
     let a_end = check_ink_near(&rgba1, out1.dirty_rect, 255, 120);
-    assert!(a_start >= 60, "2-point sparse stroke start dropped: alpha={a_start}");
-    assert!(a_mid >= 60, "2-point sparse stroke mid dropped: alpha={a_mid}");
-    assert!(a_end >= 60, "2-point sparse stroke end dropped: alpha={a_end}");
+    assert!(
+        a_start >= 60,
+        "2-point sparse stroke start dropped: alpha={a_start}"
+    );
+    assert!(
+        a_mid >= 60,
+        "2-point sparse stroke mid dropped: alpha={a_mid}"
+    );
+    assert!(
+        a_end >= 60,
+        "2-point sparse stroke end dropped: alpha={a_end}"
+    );
     assert!(
         out1.effective_ink_density >= 0.18,
         "maobi-yanghao-wash should deposit rich ink, got {}",
@@ -728,8 +809,18 @@ fn acceptance_12_transparent_delta_sparse_arc_three_tone_and_no_gray_box() {
 
     // 第二笔仅在右端交叉：第一笔左端（x=70, y=120）在第二笔增量中必须 alpha==0（不二次叠暗）
     let pts2 = vec![
-        StrokeSamplePoint { x: 220.0, y: 60.0, pressure: 0.75, ..Default::default() },
-        StrokeSamplePoint { x: 220.0, y: 180.0, pressure: 0.75, ..Default::default() },
+        StrokeSamplePoint {
+            x: 220.0,
+            y: 60.0,
+            pressure: 0.75,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 220.0,
+            y: 180.0,
+            pressure: 0.75,
+            ..Default::default()
+        },
     ];
     let req2 = InkStrokeRequest {
         layer_id: "ink",
@@ -749,13 +840,25 @@ fn acceptance_12_transparent_delta_sparse_arc_three_tone_and_no_gray_box() {
     // 交叉点上方/下方之外的第一笔像素（若落入 dirty_rect）不应被二次加深
     let rx_far = 160 - out2.dirty_rect.x0;
     let ry_far = 120 - out2.dirty_rect.y0;
-    if rx_far >= 0 && rx_far < out2.dirty_rect.width() as i32 && ry_far >= 0 && ry_far < out2.dirty_rect.height() as i32 {
+    if rx_far >= 0
+        && rx_far < out2.dirty_rect.width() as i32
+        && ry_far >= 0
+        && ry_far < out2.dirty_rect.height() as i32
+    {
         let a_far = rgba2[((ry_far * out2.dirty_rect.width() as i32 + rx_far) as usize) * 4 + 3];
-        assert!(a_far <= 8, "prior stroke outside stroke 2 must not be darkened, got alpha={a_far}");
+        assert!(
+            a_far <= 8,
+            "prior stroke outside stroke 2 must not be darkened, got alpha={a_far}"
+        );
     }
 
     // 2. P1-1: 单点落笔（点画）不断墨、熟宣垂露收笔连续饱满
-    let dot_pts = vec![StrokeSamplePoint { x: 350.0, y: 120.0, pressure: 0.85, ..Default::default() }];
+    let dot_pts = vec![StrokeSamplePoint {
+        x: 350.0,
+        y: 120.0,
+        pressure: 0.85,
+        ..Default::default()
+    }];
     let dot_req = InkStrokeRequest {
         layer_id: "callig",
         brush_name: "maobi-shufa",
@@ -773,7 +876,10 @@ fn acceptance_12_transparent_delta_sparse_arc_three_tone_and_no_gray_box() {
     };
     let (dot_out, dot_rgba) = world.apply_stroke_spectral(&dot_req);
     let dot_a = check_ink_near(&dot_rgba, dot_out.dirty_rect, 350, 120);
-    assert!(dot_a >= 50, "single-point dot must deposit visible ink, got alpha={dot_a}");
+    assert!(
+        dot_a >= 50,
+        "single-point dot must deposit visible ink, got alpha={dot_a}"
+    );
 
     // 3. P1-2: three_tone_dip（底花青 + 腰藤黄 + 尖胭脂）起笔段必须可见胭脂偏红且不被裁切
     let mut w3 = InkPhysicsWorld::new(12002, 512, 256);
@@ -787,9 +893,24 @@ fn acceptance_12_transparent_delta_sparse_arc_three_tone_and_no_gray_box() {
         Some(("carmine", 0.95)),
     );
     let pts3 = vec![
-        StrokeSamplePoint { x: 60.0, y: 128.0, pressure: 0.72, ..Default::default() },
-        StrokeSamplePoint { x: 220.0, y: 128.0, pressure: 0.80, ..Default::default() },
-        StrokeSamplePoint { x: 380.0, y: 128.0, pressure: 0.65, ..Default::default() },
+        StrokeSamplePoint {
+            x: 60.0,
+            y: 128.0,
+            pressure: 0.72,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 220.0,
+            y: 128.0,
+            pressure: 0.80,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 380.0,
+            y: 128.0,
+            pressure: 0.65,
+            ..Default::default()
+        },
     ];
     let req3 = InkStrokeRequest {
         layer_id: "color",
@@ -827,7 +948,6 @@ fn acceptance_12_transparent_delta_sparse_arc_three_tone_and_no_gray_box() {
     );
 }
 
-
 /// 复测验收（8e8348c 四项物理与标定修复）：
 /// - P0-1：250px 焦墨、180px 交叉积墨、430px 枯笔飞白大弧全程不断墨（后 1/4 笔程稳定着墨）；
 /// - P0-2：五墨浓淡分明（dan 呈通透淡灰、jiao 呈深沉乌黑，淡赭石清透且焦墨覆上沉实）；
@@ -844,8 +964,18 @@ fn acceptance_13_full_stroke_continuity_five_ink_tones_taut_feibai_and_sized_cal
     // 1. P0-1 & P0-2: 生宣 dan 淡墨 vs jiao 焦墨（250px 完整笔程不断墨 + 浓淡拉大）
     // ------------------------------------------------------------------
     let dan_pts = vec![
-        StrokeSamplePoint { x: 60.0, y: 80.0, pressure: 0.72, ..Default::default() },
-        StrokeSamplePoint { x: 310.0, y: 80.0, pressure: 0.72, ..Default::default() },
+        StrokeSamplePoint {
+            x: 60.0,
+            y: 80.0,
+            pressure: 0.72,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 310.0,
+            y: 80.0,
+            pressure: 0.72,
+            ..Default::default()
+        },
     ];
     let dan_req = InkStrokeRequest {
         layer_id: "five_tones",
@@ -863,12 +993,13 @@ fn acceptance_13_full_stroke_continuity_five_ink_tones_taut_feibai_and_sized_cal
         ..Default::default()
     };
     let (dan_out, dan_rgba) = world.apply_stroke_spectral(&dan_req);
-    let sample_rgba = |out: &yanshi_ink_physics::InkStrokeOutcome, rgba: &[u8], x: i32, y: i32| -> [u8; 4] {
-        let rx = (x - out.dirty_rect.x0).clamp(0, out.dirty_rect.width() as i32 - 1) as usize;
-        let ry = (y - out.dirty_rect.y0).clamp(0, out.dirty_rect.height() as i32 - 1) as usize;
-        let idx = (ry * out.dirty_rect.width() as usize + rx) * 4;
-        [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
-    };
+    let sample_rgba =
+        |out: &yanshi_ink_physics::InkStrokeOutcome, rgba: &[u8], x: i32, y: i32| -> [u8; 4] {
+            let rx = (x - out.dirty_rect.x0).clamp(0, out.dirty_rect.width() as i32 - 1) as usize;
+            let ry = (y - out.dirty_rect.y0).clamp(0, out.dirty_rect.height() as i32 - 1) as usize;
+            let idx = (ry * out.dirty_rect.width() + rx) * 4;
+            [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
+        };
     let composite_luma_on_xuan = |px: [u8; 4]| -> f32 {
         let a = px[3] as f32 / 255.0;
         let r = 242.0 * (1.0 - a) + px[0] as f32 * a;
@@ -895,8 +1026,18 @@ fn acceptance_13_full_stroke_continuity_five_ink_tones_taut_feibai_and_sized_cal
     let dan_luma = dan_luma_sum / (dan_luma_cnt.max(1) as f32);
 
     let jiao_pts = vec![
-        StrokeSamplePoint { x: 60.0, y: 150.0, pressure: 0.78, ..Default::default() },
-        StrokeSamplePoint { x: 310.0, y: 150.0, pressure: 0.78, ..Default::default() },
+        StrokeSamplePoint {
+            x: 60.0,
+            y: 150.0,
+            pressure: 0.78,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 310.0,
+            y: 150.0,
+            pressure: 0.78,
+            ..Default::default()
+        },
     ];
     let jiao_req = InkStrokeRequest {
         layer_id: "five_tones",
@@ -931,7 +1072,7 @@ fn acceptance_13_full_stroke_continuity_five_ink_tones_taut_feibai_and_sized_cal
     );
     let jiao_luma = jiao_luma_sum / (jiao_luma_cnt.max(1) as f32);
     assert!(
-        dan_luma >= 145.0 && dan_luma <= 225.0,
+        (145.0..=225.0).contains(&dan_luma),
         "dan ink should be translucent light gray (145..225), got {dan_luma:.1}"
     );
     assert!(
@@ -993,9 +1134,27 @@ fn acceptance_13_full_stroke_continuity_five_ink_tones_taut_feibai_and_sized_cal
     // 3. P1-2: 熟宣书法折角（类「下」字横折竖）不断裂 + 短露锋水滴点饱满连续
     // ------------------------------------------------------------------
     let xia_corner_pts = vec![
-        StrokeSamplePoint { x: 120.0, y: 340.0, pressure: 0.65, width: Some(14.0), ..Default::default() },
-        StrokeSamplePoint { x: 240.0, y: 336.0, pressure: 0.75, width: Some(16.0), ..Default::default() },
-        StrokeSamplePoint { x: 240.0, y: 460.0, pressure: 0.80, width: Some(18.0), ..Default::default() },
+        StrokeSamplePoint {
+            x: 120.0,
+            y: 340.0,
+            pressure: 0.65,
+            width: Some(14.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 240.0,
+            y: 336.0,
+            pressure: 0.75,
+            width: Some(16.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 240.0,
+            y: 460.0,
+            pressure: 0.80,
+            width: Some(18.0),
+            ..Default::default()
+        },
     ];
     let xia_req = InkStrokeRequest {
         layer_id: "callig_sized",
@@ -1042,9 +1201,27 @@ fn acceptance_13_full_stroke_continuity_five_ink_tones_taut_feibai_and_sized_cal
 
     // 短露锋水滴点
     let dot_pts = vec![
-        StrokeSamplePoint { x: 280.0, y: 380.0, pressure: 0.35, width: Some(6.0), ..Default::default() },
-        StrokeSamplePoint { x: 296.0, y: 394.0, pressure: 0.85, width: Some(18.0), ..Default::default() },
-        StrokeSamplePoint { x: 304.0, y: 404.0, pressure: 0.92, width: Some(20.0), ..Default::default() },
+        StrokeSamplePoint {
+            x: 280.0,
+            y: 380.0,
+            pressure: 0.35,
+            width: Some(6.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 296.0,
+            y: 394.0,
+            pressure: 0.85,
+            width: Some(18.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 304.0,
+            y: 404.0,
+            pressure: 0.92,
+            width: Some(20.0),
+            ..Default::default()
+        },
     ];
     let dot_req = InkStrokeRequest {
         layer_id: "callig_sized",
@@ -1073,12 +1250,9 @@ fn acceptance_13_full_stroke_continuity_five_ink_tones_taut_feibai_and_sized_cal
     );
 }
 
-
 #[test]
 fn acceptance_14_tile_seam_pressure_taper_and_speckle_free() {
-    use yanshi_ink_physics::bristle3d::{
-        BristleProfile, EntryStyle, ExitStyle, StrokeSamplePoint,
-    };
+    use yanshi_ink_physics::bristle3d::{BristleProfile, EntryStyle, ExitStyle, StrokeSamplePoint};
     use yanshi_ink_physics::spectral_engine::{
         BrushHandlePoseMm, GridReservoirState, MultiTuftBristleState, SpectralInkWorld,
         TileSlotSpec,
@@ -1207,7 +1381,7 @@ fn acceptance_14_tile_seam_pressure_taper_and_speckle_free() {
             {
                 let rx = (x - p_out.dirty_rect.x0) as usize;
                 let ry = (y - p_out.dirty_rect.y0) as usize;
-                let rw = p_out.dirty_rect.width() as usize;
+                let rw = p_out.dirty_rect.width();
                 let a = p_rgba[(ry * rw + rx) * 4 + 3];
                 if a > 30 {
                     h += 1;
@@ -1233,7 +1407,7 @@ fn acceptance_14_tile_seam_pressure_taper_and_speckle_free() {
             for x in p_out.dirty_rect.x0..p_out.dirty_rect.x1 {
                 let rx = (x - p_out.dirty_rect.x0) as usize;
                 let ry = (y - p_out.dirty_rect.y0) as usize;
-                let rw = p_out.dirty_rect.width() as usize;
+                let rw = p_out.dirty_rect.width();
                 if p_rgba[(ry * rw + rx) * 4 + 3] > 25 {
                     stray_px += 1;
                 }
@@ -1304,8 +1478,20 @@ fn acceptance_14_tile_seam_pressure_taper_and_speckle_free() {
     // 5. 熟宣实心书法竖画（paper_bite=0）内部零白色细针孔噪点
     // ------------------------------------------------------------------
     let stem_pts = vec![
-        StrokeSamplePoint { x: 160.0, y: 260.0, pressure: 0.80, width: Some(18.0), ..Default::default() },
-        StrokeSamplePoint { x: 160.0, y: 420.0, pressure: 0.80, width: Some(18.0), ..Default::default() },
+        StrokeSamplePoint {
+            x: 160.0,
+            y: 260.0,
+            pressure: 0.80,
+            width: Some(18.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 160.0,
+            y: 420.0,
+            pressure: 0.80,
+            width: Some(18.0),
+            ..Default::default()
+        },
     ];
     let solid_req = InkStrokeRequest {
         layer_id: "solid_sized_stem",
@@ -1330,7 +1516,7 @@ fn acceptance_14_tile_seam_pressure_taper_and_speckle_free() {
         for x in 157..=163 {
             let rx = (x - s_out.dirty_rect.x0) as usize;
             let ry = (y - s_out.dirty_rect.y0) as usize;
-            let rw = s_out.dirty_rect.width() as usize;
+            let rw = s_out.dirty_rect.width();
             let a = s_rgba[(ry * rw + rx) * 4 + 3];
             if a < 140 {
                 pinholes += 1;
@@ -1354,11 +1540,36 @@ fn acceptance_15_wet_overlay_no_white_vein_or_fingerprint() {
 
         // 1. 湿浓墨短粗弧（复现齐白石虾腹节参数：water=0.68, paper_bite=0.14, side_ink_gradient=0.72）
         let body_pts = vec![
-            StrokeSamplePoint { x: 80.0, y: 125.0, pressure: 0.48, ..Default::default() },
-            StrokeSamplePoint { x: 92.0, y: 122.0, pressure: 0.72, ..Default::default() },
-            StrokeSamplePoint { x: 105.0, y: 121.0, pressure: 0.94, ..Default::default() },
-            StrokeSamplePoint { x: 118.0, y: 123.5, pressure: 0.62, ..Default::default() },
-            StrokeSamplePoint { x: 128.0, y: 128.0, pressure: 0.30, ..Default::default() },
+            StrokeSamplePoint {
+                x: 80.0,
+                y: 125.0,
+                pressure: 0.48,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 92.0,
+                y: 122.0,
+                pressure: 0.72,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 105.0,
+                y: 121.0,
+                pressure: 0.94,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 118.0,
+                y: 123.5,
+                pressure: 0.62,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 128.0,
+                y: 128.0,
+                pressure: 0.30,
+                ..Default::default()
+            },
         ];
         let body_req = InkStrokeRequest {
             layer_id: "shrimp",
@@ -1385,10 +1596,30 @@ fn acceptance_15_wet_overlay_no_white_vein_or_fingerprint() {
 
         // 2. 紧接落较干中墨细笔（复现虾游足起笔埋在湿腹节内部）
         let foot_pts = vec![
-            StrokeSamplePoint { x: 115.0, y: 124.0, pressure: 0.65, ..Default::default() },
-            StrokeSamplePoint { x: 125.0, y: 128.0, pressure: 0.50, ..Default::default() },
-            StrokeSamplePoint { x: 136.0, y: 133.0, pressure: 0.32, ..Default::default() },
-            StrokeSamplePoint { x: 146.0, y: 136.0, pressure: 0.12, ..Default::default() },
+            StrokeSamplePoint {
+                x: 115.0,
+                y: 124.0,
+                pressure: 0.65,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 125.0,
+                y: 128.0,
+                pressure: 0.50,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 136.0,
+                y: 133.0,
+                pressure: 0.32,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 146.0,
+                y: 136.0,
+                pressure: 0.12,
+                ..Default::default()
+            },
         ];
         let foot_req = InkStrokeRequest {
             layer_id: "shrimp",
@@ -1453,7 +1684,6 @@ fn acceptance_15_wet_overlay_no_white_vein_or_fingerprint() {
     }
 }
 
-
 /// 验收项 16：WebGPU / wgpu 四条 Compute Shader 管线与自动 CPU 回退全面验证：
 /// 1. 自动 CPU 回退：`Auto`（无硬件 GPU 时）与 `ForceCpu` 均零报错稳定执行于 CPU；
 /// 2. 开启 `--features gpu` 且存在 Vulkan/Lavapipe 或硬件 GPU 时，四条管线（基底纤维烘焙、
@@ -1489,7 +1719,10 @@ fn acceptance_16_gpu_compute_pipeline_parity_and_cpu_fallback() {
     let mut w_cpu = SpectralInkWorld::new(20261224, 256, 256, 120.0, XuanPaperKind::XuanRaw);
     w_cpu.set_backend_preference(ComputeBackendPreference::ForceCpu);
     w_cpu.prebake_substrates_for_rect(0, 0, 256, 256);
-    assert_eq!(w_cpu.compute_status().last_backend, ActiveComputeBackend::Cpu);
+    assert_eq!(
+        w_cpu.compute_status().last_backend,
+        ActiveComputeBackend::Cpu
+    );
 
     let mut w_gpu = SpectralInkWorld::new(20261224, 256, 256, 120.0, XuanPaperKind::XuanRaw);
     w_gpu.set_backend_preference(ComputeBackendPreference::ForceGpu {
@@ -1572,7 +1805,10 @@ fn acceptance_16_gpu_compute_pipeline_parity_and_cpu_fallback() {
 
     let srgb_cpu = w_same_cpu.render_rect_srgb_rgba8(0, 0, 256, 256);
     let srgb_gpu = w_gpu.render_rect_srgb_rgba8(0, 0, 256, 256);
-    assert_ne!(w_gpu.compute_status().last_backend, ActiveComputeBackend::Cpu);
+    assert_ne!(
+        w_gpu.compute_status().last_backend,
+        ActiveComputeBackend::Cpu
+    );
     let max_srgb_diff = srgb_cpu
         .iter()
         .zip(srgb_gpu.iter())
@@ -1584,8 +1820,10 @@ fn acceptance_16_gpu_compute_pipeline_parity_and_cpu_fallback() {
         "GPU 与 CPU KM8 sRGB 渲染最大通道差应 <= 2，实际 {max_srgb_diff}"
     );
 
-    let delta_cpu = w_same_cpu.render_rect_transparent_delta_rgba8(0, 0, 256, 256, Some(&pre_cpu), false);
-    let delta_gpu = w_gpu.render_rect_transparent_delta_rgba8(0, 0, 256, 256, Some(&pre_gpu), false);
+    let delta_cpu =
+        w_same_cpu.render_rect_transparent_delta_rgba8(0, 0, 256, 256, Some(&pre_cpu), false);
+    let delta_gpu =
+        w_gpu.render_rect_transparent_delta_rgba8(0, 0, 256, 256, Some(&pre_gpu), false);
     let max_delta_diff = delta_cpu
         .iter()
         .zip(delta_gpu.iter())
@@ -1600,7 +1838,10 @@ fn acceptance_16_gpu_compute_pipeline_parity_and_cpu_fallback() {
     // 2c-extra. 第 5 条 GPU 管线：snapshot_rect_linear_srgb（笔触前线性 sRGB 快照）与 CPU 一致
     let snap_cpu = w_same_cpu.snapshot_rect_linear_srgb(0, 0, 256, 256);
     let snap_gpu = w_gpu.snapshot_rect_linear_srgb(0, 0, 256, 256);
-    assert_ne!(w_gpu.compute_status().last_backend, ActiveComputeBackend::Cpu);
+    assert_ne!(
+        w_gpu.compute_status().last_backend,
+        ActiveComputeBackend::Cpu
+    );
     let max_snap_diff = snap_cpu
         .pixels
         .iter()
@@ -1622,8 +1863,18 @@ fn acceptance_16_gpu_compute_pipeline_parity_and_cpu_fallback() {
         use yanshi_ink_physics::bristle3d::StrokeSamplePoint;
         use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
         let pts = vec![
-            StrokeSamplePoint { x: 48.0, y: 128.0, pressure: 0.72, ..Default::default() },
-            StrokeSamplePoint { x: 208.0, y: 128.0, pressure: 0.78, ..Default::default() },
+            StrokeSamplePoint {
+                x: 48.0,
+                y: 128.0,
+                pressure: 0.72,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 208.0,
+                y: 128.0,
+                pressure: 0.78,
+                ..Default::default()
+            },
         ];
         let req = InkStrokeRequest {
             layer_id: "gpu_e2e",
@@ -1655,7 +1906,10 @@ fn acceptance_16_gpu_compute_pipeline_parity_and_cpu_fallback() {
     // 2d. 干透固着层批量烘焙（dry_all_to_fixture）逐像素光谱比对
     w_same_cpu.dry_all_to_fixture(3.2);
     w_gpu.dry_all_to_fixture(3.2);
-    assert_ne!(w_gpu.compute_status().last_backend, ActiveComputeBackend::Cpu);
+    assert_ne!(
+        w_gpu.compute_status().last_backend,
+        ActiveComputeBackend::Cpu
+    );
     assert!(w_gpu.fluids.is_empty());
     let mut max_spec_diff = 0.0f32;
     for (c, f_cpu) in &w_same_cpu.fixtures {

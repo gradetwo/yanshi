@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn pentadiagonal_solver_matches_known_solution() {
         // 构造对称正定五对角系统 A x_true = b
-        let x_true = vec![1.0_f32, -0.5, 2.0, 0.75, -1.25, 0.5, 1.5];
+        let x_true = [1.0_f32, -0.5, 2.0, 0.75, -1.25, 0.5, 1.5];
         let n = x_true.len();
         let diag = vec![6.0_f32; n];
         let off1 = vec![-1.5_f32; n - 1];

@@ -9,9 +9,8 @@ use crate::xuan_substrate::XuanPaperKind;
 pub const KM_BANDS: usize = 8;
 
 /// 8 波段中心波长 [nm]。
-pub const KM_WAVELENGTHS_NM: [f32; KM_BANDS] = [
-    405.0, 445.0, 485.0, 525.0, 565.0, 605.0, 645.0, 685.0,
-];
+pub const KM_WAVELENGTHS_NM: [f32; KM_BANDS] =
+    [405.0, 445.0, 485.0, 525.0, 565.0, 605.0, 645.0, 685.0];
 
 pub const TILE_SIZE: usize = 64;
 pub const TILE_PIXELS: usize = TILE_SIZE * TILE_SIZE; // 4096
@@ -745,7 +744,7 @@ pub fn linear_srgb_to_cielab(rgb: [f32; 3]) -> [f32; 3] {
     // Linear sRGB -> CIE XYZ (D65)
     let x = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b;
     let y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b;
-    let z = 0.0193339 * r + 0.1191920 * g + 0.9503041 * b;
+    let z = 0.0193339 * r + 0.119_192 * g + 0.9503041 * b;
 
     let f = |t: f32| -> f32 {
         if t > 0.008856452 {

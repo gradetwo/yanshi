@@ -376,14 +376,14 @@ pub fn solve_coupled_stroke_dynamics(
                 let press_slow = 0.72 + 0.58 * p_vec[i];
                 let feibai_fast = (1.0 - 0.35 * feibai_obs[i]).clamp(0.55, 1.0);
                 let halo_slow = 1.0 + 0.38 * halo_obs[i];
-                let u_target = ((1.0 / v_ref) * end_slow * curv_slow * press_slow * halo_slow * feibai_fast)
-                    .clamp(u_min, u_max);
+                let u_target =
+                    ((1.0 / v_ref) * end_slow * curv_slow * press_slow * halo_slow * feibai_fast)
+                        .clamp(u_min, u_max);
                 u_obs.push(u_target);
             }
             // 用 O(N) 五对角张力样条求解最小加加速度平滑慢度场
-            let solved_u = crate::callig_fit::banded_linalg::solve_tension_spline_1d(
-                &u_obs, &ones, 1.2, 2.4,
-            );
+            let solved_u =
+                crate::callig_fit::banded_linalg::solve_tension_spline_1d(&u_obs, &ones, 1.2, 2.4);
             for i in 0..n {
                 u_vec[i] = solved_u[i].clamp(u_min, u_max);
             }
@@ -410,9 +410,8 @@ pub fn solve_coupled_stroke_dynamics(
                 let p_t = (wr.powf(1.15) * (1.06 - 0.08 * (speed_ratio - 1.0))).clamp(0.10, 1.0);
                 p_obs.push(p_t);
             }
-            let solved_p = crate::callig_fit::banded_linalg::solve_tension_spline_1d(
-                &p_obs, &ones, 0.8, 0.6,
-            );
+            let solved_p =
+                crate::callig_fit::banded_linalg::solve_tension_spline_1d(&p_obs, &ones, 0.8, 0.6);
             for i in 0..n {
                 p_vec[i] = solved_p[i].clamp(0.10, 1.0);
             }
@@ -1581,7 +1580,8 @@ pub(super) fn profile_stroke_asymmetric_widths(
             s.points
                 .iter()
                 .map(|pt| {
-                    let r = (s.brush_size_px * pt.width_scale.unwrap_or(1.0) * 0.48).clamp(1.0, 16.0);
+                    let r =
+                        (s.brush_size_px * pt.width_scale.unwrap_or(1.0) * 0.48).clamp(1.0, 16.0);
                     (pt.x, pt.y, r)
                 })
                 .collect()
@@ -4243,7 +4243,6 @@ pub(super) fn correct_systematic_width_bias(
     }
 }
 
-
 /// 检测复合笔画（`zhe` / `gou` / `wan`）的曲率极大值折点并提取 4 参数折笔物理微动作算子（提-顿-折-行）。
 pub fn detect_compound_stroke_corners(
     stroke: &crate::hanzi_skeleton::PlannedStroke,
@@ -4279,10 +4278,14 @@ pub fn detect_compound_stroke_corners(
         if turn_deg >= min_turn_deg && (0.10..=0.90).contains(&s_norm) {
             let p_prev = pts[i - 1].pressure;
             let p_cur = pts[i].pressure;
-            let lift_dz = (p_prev - p_cur).max(0.0).min(0.35);
-            let press_dz = (p_cur - p_prev * 0.85).max(0.05).min(0.45);
+            let lift_dz = (p_prev - p_cur).clamp(0.0, 0.35);
+            let press_dz = (p_cur - p_prev * 0.85).clamp(0.05, 0.45);
             let cross = ax * by - ay * bx;
-            let az_delta = if cross >= 0.0 { turn_deg * 0.6 } else { -turn_deg * 0.6 };
+            let az_delta = if cross >= 0.0 {
+                turn_deg * 0.6
+            } else {
+                -turn_deg * 0.6
+            };
             let dwell_s = (0.015 + (turn_deg / 180.0) * 0.045).clamp(0.015, 0.08);
             out.push(crate::callig_fit_ir::CornerPivotMicroAction {
                 s_norm,
@@ -4317,14 +4320,10 @@ pub(super) fn optimize_conflict_block_trust_region(
 
     // 仅在存在封闭留白或边界误差时触发，避免浪费 CPU 预算
     let base_ink = render_strokes_to_ink_map(strokes, mat, ws as u32, seed);
-    let mut best_loss = eval_composite_fidelity_loss(
-        &base_ink,
-        target_ink,
-        sdf_target,
-        stone_flower_mask,
-        ws,
-    );
-    best_loss.total += 0.18 * eval_tip_corner_roi_loss(&base_ink, target_ink, sdf_target, strokes, ws);
+    let mut best_loss =
+        eval_composite_fidelity_loss(&base_ink, target_ink, sdf_target, stone_flower_mask, ws);
+    best_loss.total +=
+        0.18 * eval_tip_corner_roi_loss(&base_ink, target_ink, sdf_target, strokes, ws);
     if best_loss.counter_clog < 0.02 && best_loss.sdf_chamfer < 0.16 {
         return false;
     }
@@ -4360,7 +4359,8 @@ pub(super) fn optimize_conflict_block_trust_region(
             for v in 0..k {
                 if !visited[v] {
                     let bv = boxes[v];
-                    let overlap = bu[0] <= bv[2] && bu[2] >= bv[0] && bu[1] <= bv[3] && bu[3] >= bv[1];
+                    let overlap =
+                        bu[0] <= bv[2] && bu[2] >= bv[0] && bu[1] <= bv[3] && bu[3] >= bv[1];
                     if overlap {
                         visited[v] = true;
                         stack.push(v);
@@ -4393,14 +4393,10 @@ pub(super) fn optimize_conflict_block_trust_region(
                 }
             }
             let c_ink = render_strokes_to_ink_map(&cand, mat, ws as u32, seed);
-            let mut c_loss = eval_composite_fidelity_loss(
-                &c_ink,
-                target_ink,
-                sdf_target,
-                stone_flower_mask,
-                ws,
-            );
-            c_loss.total += 0.18 * eval_tip_corner_roi_loss(&c_ink, target_ink, sdf_target, &cand, ws);
+            let mut c_loss =
+                eval_composite_fidelity_loss(&c_ink, target_ink, sdf_target, stone_flower_mask, ws);
+            c_loss.total +=
+                0.18 * eval_tip_corner_roi_loss(&c_ink, target_ink, sdf_target, &cand, ws);
             if c_loss.total + 1e-4 < best_loss.total {
                 strokes.clone_from_slice(&cand);
                 best_loss = c_loss;
@@ -4427,14 +4423,10 @@ pub(super) fn optimize_conflict_block_trust_region(
         }
         if moved {
             let c_ink = render_strokes_to_ink_map(&cand, mat, ws as u32, seed);
-            let mut c_loss = eval_composite_fidelity_loss(
-                &c_ink,
-                target_ink,
-                sdf_target,
-                stone_flower_mask,
-                ws,
-            );
-            c_loss.total += 0.18 * eval_tip_corner_roi_loss(&c_ink, target_ink, sdf_target, &cand, ws);
+            let mut c_loss =
+                eval_composite_fidelity_loss(&c_ink, target_ink, sdf_target, stone_flower_mask, ws);
+            c_loss.total +=
+                0.18 * eval_tip_corner_roi_loss(&c_ink, target_ink, sdf_target, &cand, ws);
             if c_loss.total + 1e-4 < best_loss.total {
                 strokes.clone_from_slice(&cand);
                 best_loss = c_loss;

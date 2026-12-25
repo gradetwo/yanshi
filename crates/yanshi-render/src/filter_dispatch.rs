@@ -882,7 +882,6 @@ pub fn apply_filter(
     true
 }
 
-
 /// 若该滤镜对象（满不透明度）支持在共享 GPU 上做显存直连滤镜链融合，则提取其 `SpatialFilterOp`。
 #[cfg(feature = "gpu")]
 pub(crate) fn extract_gpu_chain_op(
@@ -916,12 +915,10 @@ pub(crate) fn extract_gpu_chain_op(
     }
     match kind {
         FilterKind::BoxBlur => {
-            let radius = clamp_blur_radius(
-                params.get("radius").and_then(Value::as_u64).unwrap_or(1) as u32,
-            );
-            let passes = clamp_blur_passes(
-                params.get("passes").and_then(Value::as_u64).unwrap_or(1) as u32,
-            );
+            let radius =
+                clamp_blur_radius(params.get("radius").and_then(Value::as_u64).unwrap_or(1) as u32);
+            let passes =
+                clamp_blur_passes(params.get("passes").and_then(Value::as_u64).unwrap_or(1) as u32);
             if radius == 0 || radius > 64 {
                 return None;
             }
@@ -942,8 +939,8 @@ pub(crate) fn extract_gpu_chain_op(
                 .and_then(Value::as_f64)
                 .unwrap_or(8.0) as f32)
                 .clamp(0.0, MAX_MOTION_DISTANCE);
-            let samples = (params.get("samples").and_then(Value::as_u64).unwrap_or(16) as u32)
-                .clamp(2, 64);
+            let samples =
+                (params.get("samples").and_then(Value::as_u64).unwrap_or(16) as u32).clamp(2, 64);
             let radians = angle.to_radians();
             Some(SpatialFilterOp::MotionBlur {
                 distance,
@@ -961,8 +958,8 @@ pub(crate) fn extract_gpu_chain_op(
             if strength <= 0.0 {
                 return None;
             }
-            let samples = (params.get("samples").and_then(Value::as_u64).unwrap_or(12) as u32)
-                .clamp(2, 32);
+            let samples =
+                (params.get("samples").and_then(Value::as_u64).unwrap_or(12) as u32).clamp(2, 32);
             let origin = buffer.bbox();
             let cx = (canvas.0 * 0.5 - origin.x) as f32;
             let cy = (canvas.1 * 0.5 - origin.y) as f32;
@@ -1080,13 +1077,13 @@ pub(crate) fn extract_gpu_chain_op(
         FilterKind::Sharpen => {
             let amount = (params.get("amount").and_then(Value::as_f64).unwrap_or(0.5) as f32)
                 .clamp(0.0, 5.0);
-            let radius = (params.get("radius").and_then(Value::as_u64).unwrap_or(1) as u32)
-                .clamp(1, 8);
+            let radius =
+                (params.get("radius").and_then(Value::as_u64).unwrap_or(1) as u32).clamp(1, 8);
             Some(SpatialFilterOp::Sharpen { amount, radius })
         }
         FilterKind::HighPass => {
-            let radius = (params.get("radius").and_then(Value::as_u64).unwrap_or(3) as u32)
-                .clamp(1, 32);
+            let radius =
+                (params.get("radius").and_then(Value::as_u64).unwrap_or(3) as u32).clamp(1, 32);
             Some(SpatialFilterOp::HighPass { radius })
         }
         FilterKind::Glow => {
@@ -1095,8 +1092,8 @@ pub(crate) fn extract_gpu_chain_op(
                 .and_then(Value::as_f64)
                 .unwrap_or(0.75) as f32)
                 .clamp(0.0, 1.0);
-            let radius = (params.get("radius").and_then(Value::as_u64).unwrap_or(6) as u32)
-                .clamp(1, 64);
+            let radius =
+                (params.get("radius").and_then(Value::as_u64).unwrap_or(6) as u32).clamp(1, 64);
             let intensity = (params
                 .get("intensity")
                 .and_then(Value::as_f64)
@@ -1111,7 +1108,6 @@ pub(crate) fn extract_gpu_chain_op(
         _ => None,
     }
 }
-
 
 /// 若该调整对象（满不透明度）支持在共享 GPU 上做显存直连滤镜链融合
 /// （支持 `color_lut`、`exposure`、`brightness_contrast`、`saturation`、`invert`），
@@ -1259,7 +1255,11 @@ pub(crate) fn extract_gpu_adjustment_chain_op(
             let black = params.get("black").and_then(Value::as_f64).unwrap_or(0.0) as f32;
             let white = params.get("white").and_then(Value::as_f64).unwrap_or(1.0) as f32;
             let gamma = params.get("gamma").and_then(Value::as_f64).unwrap_or(1.0) as f32;
-            let channel = match params.get("channel").and_then(Value::as_str).unwrap_or("rgb") {
+            let channel = match params
+                .get("channel")
+                .and_then(Value::as_str)
+                .unwrap_or("rgb")
+            {
                 "r" => 0u32,
                 "g" => 1u32,
                 "b" => 2u32,
@@ -1353,10 +1353,7 @@ pub(crate) fn extract_gpu_adjustment_chain_op(
             }
         }
         AdjustmentKind::ShadowsHighlights => {
-            let shadows = params
-                .get("shadows")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0) as f32;
+            let shadows = params.get("shadows").and_then(Value::as_f64).unwrap_or(0.0) as f32;
             let highlights = params
                 .get("highlights")
                 .and_then(Value::as_f64)
@@ -1480,7 +1477,8 @@ pub(crate) fn try_apply_filter_chain_gpu(
     if total_px < yanshi_gpu::spatial_blur::spatial_blur_min_pixels(gpu.device_class()) {
         return false;
     }
-    gpu.apply_filter_chain(buffer.pixels_mut(), w, h, ops).is_ok()
+    gpu.apply_filter_chain(buffer.pixels_mut(), w, h, ops)
+        .is_ok()
 }
 
 #[cfg(all(test, feature = "gpu"))]
@@ -1502,14 +1500,21 @@ mod relief_gpu_tests {
             for x in 0..w {
                 let idx = ((y * w + x) * 4) as usize;
                 let px = base.pixels_mut();
-                let a = if (x + y) % 17 == 0 { 0.0 } else { 0.25 + 0.75 * (x as f32 / w as f32) };
+                let a = if (x + y) % 17 == 0 {
+                    0.0
+                } else {
+                    0.25 + 0.75 * (x as f32 / w as f32)
+                };
                 px[idx] = (x as f32 / w as f32) * a;
                 px[idx + 1] = (y as f32 / h as f32) * a;
                 px[idx + 2] = 0.4 * a;
                 px[idx + 3] = a;
             }
         }
-        for (src_kind, is_alpha) in [(HeightSource::Luminance, false), (HeightSource::Alpha, true)] {
+        for (src_kind, is_alpha) in [
+            (HeightSource::Luminance, false),
+            (HeightSource::Alpha, true),
+        ] {
             let mut cpu_buf = base.clone();
             relief_with_height_source(&mut cpu_buf, 35.0, 40.0, 1.2, 3.0, src_kind);
 
@@ -1582,7 +1587,13 @@ mod relief_gpu_tests {
 
         let f_gauss = serde_json::json!({"sigma": 2.2});
         ops.push(extract_gpu_chain_op(&gpu_buf, "gaussian_blur", &f_gauss, 1.0, canvas).unwrap());
-        assert!(apply_filter(&mut cpu_buf, "gaussian_blur", &f_gauss, 1.0, canvas));
+        assert!(apply_filter(
+            &mut cpu_buf,
+            "gaussian_blur",
+            &f_gauss,
+            1.0,
+            canvas
+        ));
 
         let f1 = serde_json::json!({"angle": 25.0, "distance": 6.0, "samples": 10});
         ops.push(extract_gpu_chain_op(&gpu_buf, "motion_blur", &f1, 1.0, canvas).unwrap());
@@ -1592,48 +1603,128 @@ mod relief_gpu_tests {
         ops.push(extract_gpu_chain_op(&gpu_buf, "edge_detect", &f2, 1.0, canvas).unwrap());
         assert!(apply_filter(&mut cpu_buf, "edge_detect", &f2, 1.0, canvas));
 
-        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "color_lut", &lut_params, 1.0, canvas).unwrap());
-        assert!(apply_adjustment(&mut cpu_buf, "color_lut", &lut_params, 1.0, canvas));
+        ops.push(
+            extract_gpu_adjustment_chain_op(&gpu_buf, "color_lut", &lut_params, 1.0, canvas)
+                .unwrap(),
+        );
+        assert!(apply_adjustment(
+            &mut cpu_buf,
+            "color_lut",
+            &lut_params,
+            1.0,
+            canvas
+        ));
 
         let f3 = serde_json::json!({"azimuth": 40.0, "elevation": 35.0, "strength": 0.9, "height_gain": 2.0, "height_source": "luminance"});
         ops.push(extract_gpu_chain_op(&gpu_buf, "relief", &f3, 1.0, canvas).unwrap());
         assert!(apply_filter(&mut cpu_buf, "relief", &f3, 1.0, canvas));
 
         let a_exp = serde_json::json!({"ev": 0.35});
-        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "exposure", &a_exp, 0.65, canvas).unwrap());
-        assert!(apply_adjustment(&mut cpu_buf, "exposure", &a_exp, 0.65, canvas));
+        ops.push(
+            extract_gpu_adjustment_chain_op(&gpu_buf, "exposure", &a_exp, 0.65, canvas).unwrap(),
+        );
+        assert!(apply_adjustment(
+            &mut cpu_buf,
+            "exposure",
+            &a_exp,
+            0.65,
+            canvas
+        ));
 
         let a_bc = serde_json::json!({"brightness": 0.12, "contrast": 1.15});
-        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "brightness_contrast", &a_bc, 1.0, canvas).unwrap());
-        assert!(apply_adjustment(&mut cpu_buf, "brightness_contrast", &a_bc, 1.0, canvas));
+        ops.push(
+            extract_gpu_adjustment_chain_op(&gpu_buf, "brightness_contrast", &a_bc, 1.0, canvas)
+                .unwrap(),
+        );
+        assert!(apply_adjustment(
+            &mut cpu_buf,
+            "brightness_contrast",
+            &a_bc,
+            1.0,
+            canvas
+        ));
 
         let f_sat = serde_json::json!({"amount": 1.35});
         ops.push(extract_gpu_chain_op(&gpu_buf, "saturation", &f_sat, 1.0, canvas).unwrap());
-        assert!(apply_filter(&mut cpu_buf, "saturation", &f_sat, 1.0, canvas));
+        assert!(apply_filter(
+            &mut cpu_buf,
+            "saturation",
+            &f_sat,
+            1.0,
+            canvas
+        ));
 
         let a_vib = serde_json::json!({"amount": 0.65});
-        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "vibrance", &a_vib, 1.0, canvas).unwrap());
-        assert!(apply_adjustment(&mut cpu_buf, "vibrance", &a_vib, 1.0, canvas));
+        ops.push(
+            extract_gpu_adjustment_chain_op(&gpu_buf, "vibrance", &a_vib, 1.0, canvas).unwrap(),
+        );
+        assert!(apply_adjustment(
+            &mut cpu_buf,
+            "vibrance",
+            &a_vib,
+            1.0,
+            canvas
+        ));
 
         let a_wb = serde_json::json!({"temperature": 0.3, "tint": -0.15});
-        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "white_balance", &a_wb, 1.0, canvas).unwrap());
-        assert!(apply_adjustment(&mut cpu_buf, "white_balance", &a_wb, 1.0, canvas));
+        ops.push(
+            extract_gpu_adjustment_chain_op(&gpu_buf, "white_balance", &a_wb, 1.0, canvas).unwrap(),
+        );
+        assert!(apply_adjustment(
+            &mut cpu_buf,
+            "white_balance",
+            &a_wb,
+            1.0,
+            canvas
+        ));
 
-        let a_lvl = serde_json::json!({"black": 0.05, "white": 0.92, "gamma": 1.15, "channel": "rgb"});
+        let a_lvl =
+            serde_json::json!({"black": 0.05, "white": 0.92, "gamma": 1.15, "channel": "rgb"});
         ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "levels", &a_lvl, 1.0, canvas).unwrap());
-        assert!(apply_adjustment(&mut cpu_buf, "levels", &a_lvl, 1.0, canvas));
+        assert!(apply_adjustment(
+            &mut cpu_buf,
+            "levels",
+            &a_lvl,
+            1.0,
+            canvas
+        ));
 
         let a_cm = serde_json::json!({"r": [0.95, 0.05, 0.0], "g": [0.0, 0.98, 0.02], "b": [0.02, 0.0, 0.96], "constants": [0.01, 0.0, -0.01]});
-        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "channel_mixer", &a_cm, 0.75, canvas).unwrap());
-        assert!(apply_adjustment(&mut cpu_buf, "channel_mixer", &a_cm, 0.75, canvas));
+        ops.push(
+            extract_gpu_adjustment_chain_op(&gpu_buf, "channel_mixer", &a_cm, 0.75, canvas)
+                .unwrap(),
+        );
+        assert!(apply_adjustment(
+            &mut cpu_buf,
+            "channel_mixer",
+            &a_cm,
+            0.75,
+            canvas
+        ));
 
         let a_cb = serde_json::json!({"shadows": [0.15, -0.05, -0.1], "midtones": [0.05, 0.05, -0.05], "highlights": [-0.05, 0.0, 0.12], "amount": 0.8});
-        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "color_balance", &a_cb, 0.8, canvas).unwrap());
-        assert!(apply_adjustment(&mut cpu_buf, "color_balance", &a_cb, 0.8, canvas));
+        ops.push(
+            extract_gpu_adjustment_chain_op(&gpu_buf, "color_balance", &a_cb, 0.8, canvas).unwrap(),
+        );
+        assert!(apply_adjustment(
+            &mut cpu_buf,
+            "color_balance",
+            &a_cb,
+            0.8,
+            canvas
+        ));
 
         let a_st = serde_json::json!({"shadows": [0.0, 0.05, 0.12], "highlights": [0.12, 0.04, 0.0], "balance": 0.1, "amount": 0.7});
-        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "split_toning", &a_st, 0.85, canvas).unwrap());
-        assert!(apply_adjustment(&mut cpu_buf, "split_toning", &a_st, 0.85, canvas));
+        ops.push(
+            extract_gpu_adjustment_chain_op(&gpu_buf, "split_toning", &a_st, 0.85, canvas).unwrap(),
+        );
+        assert!(apply_adjustment(
+            &mut cpu_buf,
+            "split_toning",
+            &a_st,
+            0.85,
+            canvas
+        ));
 
         let a_lens = serde_json::json!({"k1": -0.06, "k2": 0.01, "tca_r": 1.002, "tca_b": 0.998, "vignette_strength": 0.05, "auto_crop": true});
         ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "lens", &a_lens, 1.0, canvas).unwrap());
@@ -1688,7 +1779,11 @@ mod relief_gpu_tests {
             for x in 0..w {
                 let idx = ((y * w + x) * 4) as usize;
                 let px = base.pixels_mut();
-                let a = if (x + y) % 13 == 0 { 0.0 } else { 0.35 + 0.65 * (x as f32 / w as f32) };
+                let a = if (x + y) % 13 == 0 {
+                    0.0
+                } else {
+                    0.35 + 0.65 * (x as f32 / w as f32)
+                };
                 // 避开半整数与精确阈值边界，避免浮点舍入跳变
                 px[idx] = (0.07 + 0.81 * (x as f32 / w as f32)) * a;
                 px[idx + 1] = (0.11 + 0.77 * (y as f32 / h as f32)) * a;
@@ -1700,8 +1795,15 @@ mod relief_gpu_tests {
         let mut cpu_post = base.clone();
         let mut gpu_post = base.clone();
         let p_post = serde_json::json!({"levels": 5});
-        let op_post = extract_gpu_adjustment_chain_op(&gpu_post, "posterize", &p_post, 1.0, canvas).unwrap();
-        assert!(apply_adjustment(&mut cpu_post, "posterize", &p_post, 1.0, canvas));
+        let op_post =
+            extract_gpu_adjustment_chain_op(&gpu_post, "posterize", &p_post, 1.0, canvas).unwrap();
+        assert!(apply_adjustment(
+            &mut cpu_post,
+            "posterize",
+            &p_post,
+            1.0,
+            canvas
+        ));
         gpu.apply_filter_chain(gpu_post.pixels_mut(), w, h, &[op_post])
             .expect("GPU posterize failed");
         let diff_post = cpu_post
@@ -1710,7 +1812,10 @@ mod relief_gpu_tests {
             .zip(gpu_post.pixels().iter())
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f32, f32::max);
-        assert!(diff_post < 1e-5, "posterize GPU vs CPU 偏差过大: {diff_post}");
+        assert!(
+            diff_post < 1e-5,
+            "posterize GPU vs CPU 偏差过大: {diff_post}"
+        );
 
         let mut cpu_thr = base.clone();
         let mut gpu_thr = base;
@@ -1733,7 +1838,9 @@ mod relief_gpu_tests {
         let gpu = match yanshi_gpu::spatial_blur::SpatialBlurGpu::new_with_options(true) {
             Ok(g) => g,
             Err(e) => {
-                eprintln!("无 GPU/软件 Vulkan 适配器，跳过 curves/hsl/bw/sh/gradient 对比测试: {e}");
+                eprintln!(
+                    "无 GPU/软件 Vulkan 适配器，跳过 curves/hsl/bw/sh/gradient 对比测试: {e}"
+                );
                 return;
             }
         };
@@ -1813,7 +1920,13 @@ mod relief_gpu_tests {
                 extract_gpu_adjustment_chain_op(&gpu_buf, kind, params, *opacity, canvas)
                     .unwrap_or_else(|| panic!("expected GPU op for {kind}")),
             );
-            assert!(apply_adjustment(&mut cpu_buf, kind, params, *opacity, canvas));
+            assert!(apply_adjustment(
+                &mut cpu_buf,
+                kind,
+                params,
+                *opacity,
+                canvas
+            ));
         }
 
         gpu.apply_filter_chain(gpu_buf.pixels_mut(), w, h, &ops)
@@ -1884,8 +1997,17 @@ mod relief_gpu_tests {
                 "whites": {"black": -0.12}
             }
         });
-        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "selective_color", &p_sel, 0.8, canvas).unwrap());
-        assert!(apply_adjustment(&mut cpu_buf, "selective_color", &p_sel, 0.8, canvas));
+        ops.push(
+            extract_gpu_adjustment_chain_op(&gpu_buf, "selective_color", &p_sel, 0.8, canvas)
+                .unwrap(),
+        );
+        assert!(apply_adjustment(
+            &mut cpu_buf,
+            "selective_color",
+            &p_sel,
+            0.8,
+            canvas
+        ));
 
         let p_bw = serde_json::json!({
             "weights": [0.25, 0.65, 0.10],
@@ -1893,8 +2015,17 @@ mod relief_gpu_tests {
             "amount": 0.6,
             "ranges": {"reds": 1.4, "oranges": 1.2, "blues": 0.6, "magentas": 1.3}
         });
-        ops.push(extract_gpu_adjustment_chain_op(&gpu_buf, "black_and_white", &p_bw, 0.75, canvas).unwrap());
-        assert!(apply_adjustment(&mut cpu_buf, "black_and_white", &p_bw, 0.75, canvas));
+        ops.push(
+            extract_gpu_adjustment_chain_op(&gpu_buf, "black_and_white", &p_bw, 0.75, canvas)
+                .unwrap(),
+        );
+        assert!(apply_adjustment(
+            &mut cpu_buf,
+            "black_and_white",
+            &p_bw,
+            0.75,
+            canvas
+        ));
 
         let p_pix = serde_json::json!({"block_size": 6});
         ops.push(extract_gpu_chain_op(&gpu_buf, "pixelate", &p_pix, 0.7, canvas).unwrap());

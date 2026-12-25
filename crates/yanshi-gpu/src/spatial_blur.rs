@@ -49,8 +49,6 @@ pub fn spatial_blur_gpu_stats() -> (u64, u64, u64, u64, u64, u64, u64) {
     )
 }
 
-
-
 /// 读取 GPU 显存直连滤镜链统计：`(chain_calls, chain_ops_fused)`。
 #[must_use]
 pub fn spatial_blur_chain_stats() -> (u64, u64) {
@@ -472,7 +470,8 @@ impl SpatialBlurGpu {
         let relief_pipeline = make_pipeline("relief-pipeline", SHADER_RELIEF);
         let vignette_pipeline = make_pipeline("vignette-pipeline", SHADER_VIGNETTE);
         let color_lut_pipeline = make_pipeline("chain-color-lut-pipeline", SHADER_COLOR_LUT);
-        let color_adjust_pipeline = make_pipeline("chain-color-adjust-pipeline", SHADER_COLOR_ADJUST);
+        let color_adjust_pipeline =
+            make_pipeline("chain-color-adjust-pipeline", SHADER_COLOR_ADJUST);
         let sep_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("separable-blur-shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER_SEPARABLE_BLUR.into()),
@@ -546,14 +545,18 @@ impl SpatialBlurGpu {
         !matches!(self.device_class, DeviceClass::Cpu)
     }
 
-    fn acquire_buffer(&self, label: &str, size_bytes: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    fn acquire_buffer(
+        &self,
+        label: &str,
+        size_bytes: u64,
+        usage: wgpu::BufferUsages,
+    ) -> wgpu::Buffer {
         let want = (size_bytes.max(16) + 15) & !15;
         let usage_bits = usage.bits();
         if let Ok(mut pool) = self.buffer_pool.lock() {
-            if let Some(pos) = pool
-                .iter()
-                .position(|(cap, u, _)| *u == usage_bits && *cap >= want && *cap <= want.saturating_mul(2))
-            {
+            if let Some(pos) = pool.iter().position(|(cap, u, _)| {
+                *u == usage_bits && *cap >= want && *cap <= want.saturating_mul(2)
+            }) {
                 return pool.swap_remove(pos).2;
             }
         }
@@ -569,7 +572,9 @@ impl SpatialBlurGpu {
         let size = buf.size();
         if let Ok(mut pool) = self.buffer_pool.lock() {
             let total: u64 = pool.iter().map(|(c, _, _)| *c).sum();
-            if pool.len() < Self::MAX_POOLED_BUFFERS && total.saturating_add(size) <= Self::MAX_POOL_BYTES {
+            if pool.len() < Self::MAX_POOLED_BUFFERS
+                && total.saturating_add(size) <= Self::MAX_POOL_BYTES
+            {
                 pool.push((size, usage.bits(), buf));
             }
         }
@@ -737,11 +742,15 @@ impl SpatialBlurGpu {
         self.release_buffer(src_buf, s_usage);
         self.release_buffer(dst_buf, out_usage);
         res?;
-        SPATIAL_LAST_US.store(t0.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        SPATIAL_LAST_US.store(
+            t0.elapsed().as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         Ok(())
     }
 
     /// 原地对预乘 RGBA `f32` 图像执行动感模糊（`samples` 范围为 `2..=64`）。
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_motion_blur(
         &self,
         pixels: &mut [f32],
@@ -848,11 +857,8 @@ impl SpatialBlurGpu {
         u[8..12].copy_from_slice(&has_hom.to_le_bytes());
         let inv_scale = 1.0 / scale;
         let floats: [f32; 20] = [
-            h[0], h[1], h[2], h[3],
-            h[4], h[5], h[6], h[7],
-            k1, k2, tca_r, tca_b,
-            v1, v2, scale, inv_scale,
-            wf, hf, fox, foy,
+            h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], k1, k2, tca_r, tca_b, v1, v2, scale,
+            inv_scale, wf, hf, fox, foy,
         ];
         for (i, v) in floats.iter().enumerate() {
             let off = 16 + i * 4;
@@ -956,7 +962,12 @@ impl SpatialBlurGpu {
         if sigma <= 0.0 {
             return Ok(());
         }
-        self.apply_filter_chain(pixels, width, height, &[SpatialFilterOp::GaussianBlur { sigma }])
+        self.apply_filter_chain(
+            pixels,
+            width,
+            height,
+            &[SpatialFilterOp::GaussianBlur { sigma }],
+        )
     }
 
     /// 在 GPU 上执行锐化（非锐化掩模，单次上传 + 单次提交 + 单次回读）。
@@ -1345,9 +1356,18 @@ impl SpatialBlurGpu {
                     u[4..8].copy_from_slice(&0u32.to_le_bytes());
                     u[12..16].copy_from_slice(&op_c.to_le_bytes());
                     let vals = [
-                        matrix[0][0], matrix[0][1], matrix[0][2], constants[0],
-                        matrix[1][0], matrix[1][1], matrix[1][2], constants[1],
-                        matrix[2][0], matrix[2][1], matrix[2][2], constants[2],
+                        matrix[0][0],
+                        matrix[0][1],
+                        matrix[0][2],
+                        constants[0],
+                        matrix[1][0],
+                        matrix[1][1],
+                        matrix[1][2],
+                        constants[1],
+                        matrix[2][0],
+                        matrix[2][1],
+                        matrix[2][2],
+                        constants[2],
                     ];
                     for (i, v) in vals.iter().enumerate() {
                         let off = 16 + i * 4;
@@ -1372,9 +1392,18 @@ impl SpatialBlurGpu {
                     u[4..8].copy_from_slice(&1u32.to_le_bytes());
                     u[12..16].copy_from_slice(&op_c.to_le_bytes());
                     let vals = [
-                        shadows[0], shadows[1], shadows[2], 0.0,
-                        midtones[0], midtones[1], midtones[2], 0.0,
-                        highlights[0], highlights[1], highlights[2], 0.0,
+                        shadows[0],
+                        shadows[1],
+                        shadows[2],
+                        0.0,
+                        midtones[0],
+                        midtones[1],
+                        midtones[2],
+                        0.0,
+                        highlights[0],
+                        highlights[1],
+                        highlights[2],
+                        0.0,
                     ];
                     for (i, v) in vals.iter().enumerate() {
                         let off = 16 + i * 4;
@@ -1397,8 +1426,14 @@ impl SpatialBlurGpu {
                     u[4..8].copy_from_slice(&2u32.to_le_bytes());
                     u[12..16].copy_from_slice(&op_c.to_le_bytes());
                     let vals = [
-                        shadows[0], shadows[1], shadows[2], lo,
-                        highlights[0], highlights[1], highlights[2], 0.0,
+                        shadows[0],
+                        shadows[1],
+                        shadows[2],
+                        lo,
+                        highlights[0],
+                        highlights[1],
+                        highlights[2],
+                        0.0,
                     ];
                     for (i, v) in vals.iter().enumerate() {
                         let off = 16 + i * 4;
@@ -1426,8 +1461,7 @@ impl SpatialBlurGpu {
                     u[4..8].copy_from_slice(&3u32.to_le_bytes());
                     u[12..16].copy_from_slice(&op_c.to_le_bytes());
                     let vals = [
-                        weights[0], weights[1], weights[2], amt,
-                        t[0], t[1], t[2], has_t,
+                        weights[0], weights[1], weights[2], amt, t[0], t[1], t[2], has_t,
                     ];
                     for (i, v) in vals.iter().enumerate() {
                         let off = 16 + i * 4;
@@ -1523,7 +1557,10 @@ impl SpatialBlurGpu {
                     let lig = lightness.clamp(-1.0, 1.0);
                     let global_id = hue_shift == 0.0 && sat == 1.0 && lig == 0.0;
                     if op_c <= 0.0
-                        || (global_id && ranges.iter().all(|r| r[0] == 0.0 && r[1] == 0.0 && r[2] == 0.0))
+                        || (global_id
+                            && ranges
+                                .iter()
+                                .all(|r| r[0] == 0.0 && r[1] == 0.0 && r[2] == 0.0))
                     {
                         continue;
                     }
@@ -1534,7 +1571,8 @@ impl SpatialBlurGpu {
                     u[16..20].copy_from_slice(&hue_shift.to_le_bytes());
                     u[20..24].copy_from_slice(&sat.to_le_bytes());
                     u[24..28].copy_from_slice(&lig.to_le_bytes());
-                    u[28..32].copy_from_slice(&(if global_id { 1.0f32 } else { 0.0f32 }).to_le_bytes());
+                    u[28..32]
+                        .copy_from_slice(&(if global_id { 1.0f32 } else { 0.0f32 }).to_le_bytes());
                     for (i, r) in ranges.iter().enumerate() {
                         let base = 48 + i * 16;
                         u[base..base + 4].copy_from_slice(&r[0].to_le_bytes());
@@ -1634,7 +1672,11 @@ impl SpatialBlurGpu {
                 executed += 1;
                 continue;
             }
-            if let SpatialFilterOp::Pixelate { block_size, opacity } = *op {
+            if let SpatialFilterOp::Pixelate {
+                block_size,
+                opacity,
+            } = *op
+            {
                 let op_c = opacity.clamp(0.0, 1.0);
                 if op_c <= 0.0 {
                     continue;
@@ -1846,7 +1888,8 @@ impl SpatialBlurGpu {
                 self.queue.write_buffer(&u_h_buf, 0, &u_h);
                 let u_v_buf = self.acquire_buffer("spatial-chain-box-v-u", 32, u_usage);
                 self.queue.write_buffer(&u_v_buf, 0, &u_v);
-                let dummy_k = self.upload_bytes("spatial-chain-box-k", &1.0f32.to_le_bytes(), s_usage);
+                let dummy_k =
+                    self.upload_bytes("spatial-chain-box-k", &1.0f32.to_le_bytes(), s_usage);
                 let use_tiled = radius <= 32;
                 let pipe_h = if use_tiled {
                     &self.separable_blur_h_tiled_pipeline
@@ -2618,21 +2661,8 @@ mod tests {
 
         let mut g_px = px;
         gpu.apply_geo_warp(
-            &mut g_px,
-            w,
-            h,
-            None,
-            -0.12,
-            0.03,
-            1.005,
-            0.995,
-            0.1,
-            0.05,
-            1.0,
-            w as f32,
-            h as f32,
-            0.0,
-            0.0,
+            &mut g_px, w, h, None, -0.12, 0.03, 1.005, 0.995, 0.1, 0.05, 1.0, w as f32, h as f32,
+            0.0, 0.0,
         )
         .expect("GPU geo_warp failed");
         assert!(g_px.iter().all(|v| v.is_finite()));
@@ -2690,7 +2720,10 @@ mod tests {
             }
         }
         let ops = [
-            SpatialFilterOp::Exposure { ev: 0.25, opacity: 1.0 },
+            SpatialFilterOp::Exposure {
+                ev: 0.25,
+                opacity: 1.0,
+            },
             SpatialFilterOp::Vignette {
                 origin_minus_cx: -(w as f32 * 0.5),
                 origin_minus_cy: -(h as f32 * 0.5),
@@ -2733,7 +2766,12 @@ mod tests {
             ];
             for ch in 0..4 {
                 let diff = (gpu_rgba8[b + ch] as i32 - exp[ch] as i32).abs();
-                assert!(diff <= 1, "rgba8 链尾量化偏差 > 1 LSB at px {i} ch {ch}: gpu={} exp={}", gpu_rgba8[b + ch], exp[ch]);
+                assert!(
+                    diff <= 1,
+                    "rgba8 链尾量化偏差 > 1 LSB at px {i} ch {ch}: gpu={} exp={}",
+                    gpu_rgba8[b + ch],
+                    exp[ch]
+                );
             }
         }
     }

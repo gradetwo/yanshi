@@ -2109,7 +2109,11 @@ fn run_batch(cli: &CliArgs) -> Result<(), String> {
             weight_map_path: None,
             max_local_steps: cli.max_local_steps,
             out_residual_dir: Some(job_out.join("residuals").to_string_lossy().into_owned()),
-            out_compare: if cli.evidence_level == "none" { None } else { Some(job_out.join("compare.png").to_string_lossy().into_owned()) },
+            out_compare: if cli.evidence_level == "none" {
+                None
+            } else {
+                Some(job_out.join("compare.png").to_string_lossy().into_owned())
+            },
             profile_path: None,
             style_pack_path: None,
             num_candidates: cli.num_candidates,
@@ -2176,7 +2180,10 @@ fn run_batch(cli: &CliArgs) -> Result<(), String> {
                         }
                     }
                 };
-                results.lock().unwrap_or_else(|e| e.into_inner()).push(entry);
+                results
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(entry);
             });
         }
     });

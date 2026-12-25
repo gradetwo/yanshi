@@ -25,7 +25,6 @@ pub fn color_lut_gpu_stats() -> (u64, u64) {
     )
 }
 
-
 /// 单次派发最大像素数（4M 像素 = 64 MiB，满足 WebGPU 单维 65535 workgroup 与显存预算）。
 const MAX_CHUNK_PIXELS: usize = 4_194_304;
 
@@ -119,14 +118,18 @@ impl ColorLutGpu {
         !matches!(self.device_class, DeviceClass::Cpu)
     }
 
-    fn acquire_buffer(&self, label: &str, size_bytes: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    fn acquire_buffer(
+        &self,
+        label: &str,
+        size_bytes: u64,
+        usage: wgpu::BufferUsages,
+    ) -> wgpu::Buffer {
         let want = (size_bytes.max(16) + 15) & !15;
         let usage_bits = usage.bits();
         if let Ok(mut pool) = self.buffer_pool.lock() {
-            if let Some(pos) = pool
-                .iter()
-                .position(|(cap, u, _)| *u == usage_bits && *cap >= want && *cap <= want.saturating_mul(2))
-            {
+            if let Some(pos) = pool.iter().position(|(cap, u, _)| {
+                *u == usage_bits && *cap >= want && *cap <= want.saturating_mul(2)
+            }) {
                 return pool.swap_remove(pos).2;
             }
         }
@@ -142,7 +145,9 @@ impl ColorLutGpu {
         let size = buf.size();
         if let Ok(mut pool) = self.buffer_pool.lock() {
             let total: u64 = pool.iter().map(|(c, _, _)| *c).sum();
-            if pool.len() < Self::MAX_POOLED_BUFFERS && total.saturating_add(size) <= Self::MAX_POOL_BYTES {
+            if pool.len() < Self::MAX_POOLED_BUFFERS
+                && total.saturating_add(size) <= Self::MAX_POOL_BYTES
+            {
                 pool.push((size, usage.bits(), buf));
             }
         }
@@ -224,7 +229,7 @@ impl ColorLutGpu {
         if sz < 2 || table.len() != sz * sz * sz * 3 {
             return Err("invalid_lut_dimensions".to_owned());
         }
-        if !pixels.len().is_multiple_of(4) {
+        if pixels.len() % 4 != 0 {
             return Err("pixels_not_rgba".to_owned());
         }
         let total_px = pixels.len() / 4;
@@ -235,14 +240,16 @@ impl ColorLutGpu {
 
         let u_usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         let s_usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
-        let rw_usage =
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+        let rw_usage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC;
 
         let mut table_bytes = Vec::with_capacity(table.len() * 4);
         for &v in table {
             table_bytes.extend_from_slice(&v.to_le_bytes());
         }
-        let lut_buf = self.upload_bytes("color-lut-table", &table_bytes, wgpu::BufferUsages::STORAGE);
+        let lut_buf =
+            self.upload_bytes("color-lut-table", &table_bytes, wgpu::BufferUsages::STORAGE);
 
         let y_stride = size * 3;
         let z_stride = size * size * 3;
@@ -341,7 +348,10 @@ impl ColorLutGpu {
         self.release_buffer(lut_buf, s_usage);
         result?;
 
-        COLOR_LUT_LAST_US.store(t0.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        COLOR_LUT_LAST_US.store(
+            t0.elapsed().as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         COLOR_LUT_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }

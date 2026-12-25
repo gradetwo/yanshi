@@ -40,7 +40,7 @@ pub(crate) use bail_invalid;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
-    /// 核心层：默认注册（165 个）。
+    /// 核心层：默认注册（166 个）。
     Core,
     /// 历史与检查点。
     History,
@@ -730,7 +730,7 @@ fn parse_non_negative(
 }
 
 impl ToolRegistry {
-    /// 核心层（默认注册，165 个）。
+    /// 核心层（默认注册，166 个）。
     pub fn core() -> Self {
         Self::with_profiles(&[Profile::Core])
     }

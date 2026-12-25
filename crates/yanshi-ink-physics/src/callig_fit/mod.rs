@@ -316,9 +316,9 @@ pub struct FitPlateResult {
 }
 
 pub mod banded_linalg;
-pub mod sdf_target;
 mod harvest;
 mod loss;
+pub mod sdf_target;
 pub use loss::eval_stroke_surrogate_loss_and_grad;
 mod optimizer;
 pub use optimizer::detect_compound_stroke_corners;
@@ -1060,7 +1060,11 @@ fn fit_calligraphy_plate_with_plate(
             });
 
         let field = &wc.field;
-        let dip_mul = plate_ink_dip_muls.get(idx).copied().unwrap_or(1.0).clamp(0.75, 1.25);
+        let dip_mul = plate_ink_dip_muls
+            .get(idx)
+            .copied()
+            .unwrap_or(1.0)
+            .clamp(0.75, 1.25);
         let char_mat = FittedMaterialParams {
             tip_ink: (best_mat.tip_ink * dip_mul).clamp(0.18, 0.99),
             belly_ink: (best_mat.belly_ink * dip_mul).clamp(0.15, 0.98),
@@ -1072,7 +1076,8 @@ fn fit_calligraphy_plate_with_plate(
             if st.points.len() >= 5 {
                 let corners = detect_compound_stroke_corners(st, 35.0);
                 for c in corners {
-                    let k = ((c.s_norm * (st.points.len().saturating_sub(1)) as f32).round() as usize)
+                    let k = ((c.s_norm * (st.points.len().saturating_sub(1)) as f32).round()
+                        as usize)
                         .min(st.points.len().saturating_sub(1));
                     let p_boost = (1.0 + 0.12 * c.press_dz.clamp(0.0, 1.0)).clamp(1.0, 1.14);
                     st.points[k].pressure = (st.points[k].pressure * p_boost).clamp(0.08, 1.0);
@@ -1546,7 +1551,12 @@ fn fit_calligraphy_plate_with_plate(
             }
             // 对最终收口几何重算耦合动力学（严格零回退门控）
             let mut dyn_cand = cur_strokes.clone();
-            solve_coupled_stroke_dynamics(&mut dyn_cand, &wc.target_ink, ws, carrier_diag.degradation_score);
+            solve_coupled_stroke_dynamics(
+                &mut dyn_cand,
+                &wc.target_ink,
+                ws,
+                carrier_diag.degradation_score,
+            );
             let d_ink = render_strokes_to_ink_map(&dyn_cand, &unit_mat, work_size, seed);
             let d_m = evaluate_fit_loss(&d_ink, &wc.target_ink, wc.stats, ws, 0.0);
             if d_m.total_loss <= final_metrics.total_loss + 1e-4 {
@@ -2411,7 +2421,6 @@ fn fit_calligraphy_plate_with_plate(
     }
 }
 
-
 /// 整版蘸墨衰减锯齿模型（Piecewise Exponential Sawtooth）：
 /// 按阅读顺序统计每字平均墨迹深度、局部脊宽代理与飞白空隙率，检测蘸墨跳变点，
 /// 返回每字局部含墨倍率 `eta_k in [0.75, 1.25]`，剥离单页涨墨/枯笔波动对固有骨架压感的污染。
@@ -2438,8 +2447,16 @@ pub fn estimate_plate_ink_dip_multipliers(glyph_ink_maps: &[Vec<f32>]) -> Vec<f3
                 }
             }
         }
-        let d = if fg_cnt > 0 { fg_sum / fg_cnt as f32 } else { 0.5 };
-        let fw = if fg_cnt > 0 { mid_cnt as f32 / fg_cnt as f32 } else { 0.0 };
+        let d = if fg_cnt > 0 {
+            fg_sum / fg_cnt as f32
+        } else {
+            0.5
+        };
+        let fw = if fg_cnt > 0 {
+            mid_cnt as f32 / fg_cnt as f32
+        } else {
+            0.0
+        };
         depths.push(d);
         flying_white.push(fw);
     }
@@ -2458,7 +2475,8 @@ pub fn estimate_plate_ink_dip_multipliers(glyph_ink_maps: &[Vec<f32>]) -> Vec<f3
         let decay_prior = (-0.055 * steps_since_dip).exp();
         let obs_ratio = (depths[k] / med_d).clamp(0.75, 1.25);
         // Blend observed depth ratio with piecewise exponential sawtooth decay
-        let eta = (0.65 * obs_ratio + 0.35 * (1.08 * decay_prior).clamp(0.78, 1.20)).clamp(0.75, 1.25);
+        let eta =
+            (0.65 * obs_ratio + 0.35 * (1.08 * decay_prior).clamp(0.78, 1.20)).clamp(0.75, 1.25);
         mults[k] = eta;
     }
     mults
@@ -2467,7 +2485,7 @@ pub fn estimate_plate_ink_dip_multipliers(glyph_ink_maps: &[Vec<f32>]) -> Vec<f3
 /// 整帖级连续 6 维虚拟毛笔毫性解析初始化 + 压感规范固定（Gauge-Fixing）。
 ///
 /// 1. 依据全帖笔画的粗细起伏动态范围、折笔锐利度、水晕/核心比与飞白率解析估计连续毫性
-///    $(\kappa_s, 
+///    $(\kappa_s,
 /// 2. 对全帖压感执行分位数规范固定（目标中位 $p_{50} pprox 0.44$、高分位 $p_{95} pprox 0.86$），
 ///    消除压感与笔径/刚度之间的尺度不可辨识漂移，同步更新 $z = 1 - p^{0.85}$。
 pub fn initialize_continuous_bristle_and_gauge_fix(
@@ -2529,20 +2547,25 @@ pub fn initialize_continuous_bristle_and_gauge_fix(
         + 0.30 * (0.28 + 0.65 * dynamic_taper)
         + 0.20 * (0.35 + 0.55 * sharp_ratio))
         .clamp(0.15, 0.95);
-    let est_rebound = (0.50 * base_prof.rebound_speed
-        + 0.50 * (0.25 + 0.72 * est_stiffness))
-        .clamp(0.20, 0.98);
+    let est_rebound =
+        (0.50 * base_prof.rebound_speed + 0.50 * (0.25 + 0.72 * est_stiffness)).clamp(0.20, 0.98);
     let est_tip_sharp = (0.45 * base_prof.tip_sharpness
         + 0.35 * (0.32 + 0.68 * dynamic_taper)
         + 0.20 * (0.40 + 0.55 * sharp_ratio))
         .clamp(0.30, 0.98);
 
     // 碑拓下含水/飞白/耗墨被二值化破坏，强向基础毫性先验收缩
-    let mat_trust = if is_rubbing_inverted { 0.15_f32 } else { 0.60_f32 };
-    let obs_water_cap = (0.72 + 1.15 * avg_halo.clamp(0.0, 0.9) + 0.35 * mat.water_load).clamp(0.55, 1.85);
+    let mat_trust = if is_rubbing_inverted {
+        0.15_f32
+    } else {
+        0.60_f32
+    };
+    let obs_water_cap =
+        (0.72 + 1.15 * avg_halo.clamp(0.0, 0.9) + 0.35 * mat.water_load).clamp(0.55, 1.85);
     let obs_split_thr = (0.52 - 0.85 * avg_feibai.clamp(0.0, 0.40)).clamp(0.18, 0.65);
-    let obs_depletion = (0.18 + 0.45 * avg_feibai.clamp(0.0, 0.5) + 0.25 * (1.0 - avg_ink).clamp(0.0, 0.7))
-        .clamp(0.05, 1.50);
+    let obs_depletion =
+        (0.18 + 0.45 * avg_feibai.clamp(0.0, 0.5) + 0.25 * (1.0 - avg_ink).clamp(0.0, 0.7))
+            .clamp(0.05, 1.50);
 
     mat.stiffness = Some(est_stiffness);
     mat.rebound_speed = Some(est_rebound);
@@ -2555,9 +2578,8 @@ pub fn initialize_continuous_bristle_and_gauge_fix(
         (mat_trust * obs_split_thr + (1.0 - mat_trust) * base_prof.split_threshold)
             .clamp(0.18, 0.65),
     );
-    mat.depletion_scale = Some(
-        (mat_trust * obs_depletion + (1.0 - mat_trust) * 0.28).clamp(0.05, 1.50),
-    );
+    mat.depletion_scale =
+        Some((mat_trust * obs_depletion + (1.0 - mat_trust) * 0.28).clamp(0.05, 1.50));
 
     // 整帖压感规范固定（Gauge-Fixing：当样本量 >= 16 时线性仿射校准至 p50≈0.44, p95≈0.86）
     if all_pressures.len() >= 16 {
@@ -2593,7 +2615,11 @@ pub fn refine_continuous_bristle_real_physics(
     let Some(exemplar) = fitted_chars
         .iter()
         .filter(|c| !c.strokes.is_empty() && c.target_work_ink.len() == ws * ws)
-        .max_by(|a, b| a.final_metrics.soft_iou.total_cmp(&b.final_metrics.soft_iou))
+        .max_by(|a, b| {
+            a.final_metrics
+                .soft_iou
+                .total_cmp(&b.final_metrics.soft_iou)
+        })
     else {
         return;
     };
@@ -2616,7 +2642,14 @@ pub fn refine_continuous_bristle_real_physics(
             let mut cand = unit_mat.clone();
             cand.stiffness = Some((s0 + delta).clamp(0.15, 0.95));
             let ink = render_strokes_to_ink_map(&exemplar.strokes, &cand, work_size, seed);
-            let l = evaluate_fit_loss(&ink, &exemplar.target_work_ink, exemplar.target_stats, ws, 0.0).total_loss;
+            let l = evaluate_fit_loss(
+                &ink,
+                &exemplar.target_work_ink,
+                exemplar.target_stats,
+                ws,
+                0.0,
+            )
+            .total_loss;
             if l + 1e-4 < best_loss {
                 best_loss = l;
                 unit_mat.stiffness = cand.stiffness;
@@ -2630,7 +2663,14 @@ pub fn refine_continuous_bristle_real_physics(
             let mut cand = unit_mat.clone();
             cand.tip_sharpness = Some((t0 + delta).clamp(0.30, 0.98));
             let ink = render_strokes_to_ink_map(&exemplar.strokes, &cand, work_size, seed);
-            let l = evaluate_fit_loss(&ink, &exemplar.target_work_ink, exemplar.target_stats, ws, 0.0).total_loss;
+            let l = evaluate_fit_loss(
+                &ink,
+                &exemplar.target_work_ink,
+                exemplar.target_stats,
+                ws,
+                0.0,
+            )
+            .total_loss;
             if l + 1e-4 < best_loss {
                 best_loss = l;
                 unit_mat.tip_sharpness = cand.tip_sharpness;
@@ -2645,7 +2685,14 @@ pub fn refine_continuous_bristle_real_physics(
                 let mut cand = unit_mat.clone();
                 cand.depletion_scale = Some((d0 + delta).clamp(0.05, 1.50));
                 let ink = render_strokes_to_ink_map(&exemplar.strokes, &cand, work_size, seed);
-                let l = evaluate_fit_loss(&ink, &exemplar.target_work_ink, exemplar.target_stats, ws, 0.0).total_loss;
+                let l = evaluate_fit_loss(
+                    &ink,
+                    &exemplar.target_work_ink,
+                    exemplar.target_stats,
+                    ws,
+                    0.0,
+                )
+                .total_loss;
                 if l + 1e-4 < best_loss {
                     unit_mat.depletion_scale = cand.depletion_scale;
                     break;

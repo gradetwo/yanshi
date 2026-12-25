@@ -1673,7 +1673,7 @@ pub(super) fn apply_wet_ink_diffusion_rgba(
         in_wet_merge && matches!(cfg.po_mo, PoMoMode::NongPoDan | PoMoMode::Auto);
     let extra_high_water = ((cfg.water - 0.70).max(0.0) * 20.0).round() as usize;
     let iters = if contain_wet {
-        ((cfg.pomo_spread_px * 1.6).round() as usize).clamp(10, 22)
+        ((cfg.pomo_spread_px * 1.9).round() as usize).clamp(12, 24)
     } else if strong_pomo_bloom {
         (base_iters * 2 + 6 + extra_high_water).min(24)
     } else if in_wet_merge {

@@ -1,3 +1,4 @@
+#![allow(clippy::needless_range_loop)]
 //! 模块 4：有状态笔肚蓄墨—耗墨—蘸墨状态机。
 //!
 //! 模拟画师“蘸一次墨 → 连续挥毫 4–6 笔（焦 → 浓 → 淡 → 枯）→ 再蘸水/墨”的自然行笔节奏。
@@ -158,8 +159,8 @@ impl BrushReservoirState {
         let area_factor = (contact_width_px / 16.0).max(0.01).sqrt().clamp(0.45, 1.20);
         // 颜料悬浮黏度调制：重矿物颗粒挂纸更快（~1.16x），植物透明色流动性更强（~0.92x）
         let pigment_drain_mul = match self.pigment_id.as_str() {
-            "shi_qing" | "tou_qing" | "er_qing" | "shi_lv" | "tou_lv" | "er_lv"
-            | "zhu_sha" | "hu_fen" | "zhe_shi" => 1.15,
+            "shi_qing" | "tou_qing" | "er_qing" | "shi_lv" | "tou_lv" | "er_lv" | "zhu_sha"
+            | "hu_fen" | "zhe_shi" => 1.15,
             "hua_qing" | "teng_huang" | "yan_zhi" | "shu_hong" => 0.92,
             _ => 1.0,
         };
@@ -251,18 +252,14 @@ impl BrushReservoirState {
     }
 }
 
-/// 归一化接触通量下的双舱蓄墨双指数解析基函数 $(\Psi_{	ext{tip}}, \Psi_{	ext{belly}})$。
+/// 归一化接触通量下的双舱蓄墨双指数解析基函数 $(\Psi_{    ext{tip}}, \Psi_{    ext{belly}})$。
 ///
 /// 由双舱线性常微分方程组：
-/// $$rac{d I_{	ext{tip}}}{d	ilde{\Phi}} = -(\delta_{	ext{dep}} + k_c) I_{	ext{tip}} + k_c I_{	ext{belly}},\quad
-/// rac{d I_{	ext{belly}}}{d	ilde{\Phi}} = eta_{tb} k_c (I_{	ext{tip}} - I_{	ext{belly}})$$
-/// 精确求解矩阵指数，实现 $I_{	ext{tip}}(	ilde{\Phi}) = \Psi_{	ext{tip}}(	ilde{\Phi}) I_{	ext{tip},0} + \Psi_{	ext{belly}}(	ilde{\Phi}) I_{	ext{belly},0}$。
+/// $$rac{d I_{    ext{tip}}}{d    ilde{\Phi}} = -(\delta_{    ext{dep}} + k_c) I_{    ext{tip}} + k_c I_{    ext{belly}},\quad
+/// rac{d I_{    ext{belly}}}{d    ilde{\Phi}} = eta_{tb} k_c (I_{    ext{tip}} - I_{    ext{belly}})$$
+/// 精确求解矩阵指数，实现 $I_{    ext{tip}}(    ilde{\Phi}) = \Psi_{    ext{tip}}(    ilde{\Phi}) I_{    ext{tip},0} + \Psi_{    ext{belly}}(    ilde{\Phi}) I_{    ext{belly},0}$。
 #[inline]
-pub fn reservoir_biexp_basis(
-    phi_norm: f32,
-    depletion: f32,
-    water_cap_mul: f32,
-) -> (f32, f32) {
+pub fn reservoir_biexp_basis(phi_norm: f32, depletion: f32, water_cap_mul: f32) -> (f32, f32) {
     let beta_tb = 0.25_f32;
     let dep = depletion.clamp(0.02, 2.5);
     let kc = 0.18_f32 / water_cap_mul.clamp(0.3, 2.5);
@@ -283,7 +280,7 @@ pub fn reservoir_biexp_basis(
     (psi_tip.clamp(0.0, 1.5), psi_belly.clamp(0.0, 1.5))
 }
 
-/// 给定区间采样点 $(	ilde{\Phi}_m, Y_m)$，闭式求解有界最优初值 $(I_{	ext{tip},0}, I_{	ext{belly},0}) \in [	ext{min\_ink}, 1.0]^2$
+/// 给定区间采样点 $(    ilde{\Phi}_m, Y_m)$，闭式求解有界最优初值 $(I_{    ext{tip},0}, I_{    ext{belly},0}) \in [    ext{min\_ink}, 1.0]^2$
 /// 及拟合残差平方和（RSS）。
 pub fn fit_segment_initial_ink_closed_form(
     samples_phi_y: &[(f32, f32)],
@@ -426,7 +423,7 @@ pub struct PenUpMinJerkResult {
 /// 计算相邻两笔间的物理最小加加速度（Minimum-Jerk）空中移位时长与最高提笔高度。
 ///
 /// 依据 Flash & Hogan (1985) 五次多项式最小急动度模型：
-/// $$T_{	ext{air}}^* = T_0 + lpha_d \sqrt{\|\Delta \mathbf{p}\|_{	ext{em}}} + eta_	heta (1 - \cos\Delta	heta)$$
+/// $$T_{    ext{air}}^* = T_0 + lpha_d \sqrt{\|\Delta \mathbf{p}\|_{    ext{em}}} + eta_    heta (1 - \cos\Delta    heta)$$
 /// 并随书体节奏系数缩放（草书/行书更紧凑，楷书/隶书更沉稳）。
 pub fn compute_penup_min_jerk(
     p_end_em: [f32; 2],
@@ -514,8 +511,20 @@ mod reservoir_inverse_tests {
 
     #[test]
     fn penup_min_jerk_scales_with_distance_and_script() {
-        let r_short = compute_penup_min_jerk([100.0, 100.0], [1.0, 0.0], [140.0, 100.0], [1.0, 0.0], "xingshu");
-        let r_long = compute_penup_min_jerk([100.0, 100.0], [1.0, 0.0], [600.0, 500.0], [-1.0, 0.0], "kaishu");
+        let r_short = compute_penup_min_jerk(
+            [100.0, 100.0],
+            [1.0, 0.0],
+            [140.0, 100.0],
+            [1.0, 0.0],
+            "xingshu",
+        );
+        let r_long = compute_penup_min_jerk(
+            [100.0, 100.0],
+            [1.0, 0.0],
+            [600.0, 500.0],
+            [-1.0, 0.0],
+            "kaishu",
+        );
         assert!(r_long.duration_ms > r_short.duration_ms * 1.5);
         assert!(r_long.peak_lift_z > r_short.peak_lift_z);
     }

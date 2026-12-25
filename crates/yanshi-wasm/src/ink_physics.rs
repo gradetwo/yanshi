@@ -1283,14 +1283,23 @@ impl WasmInkWorld {
     pub fn dip_spectral_three_tone_json(&mut self, dip_json: &str) -> String {
         let v: Value = match serde_json::from_str(dip_json) {
             Ok(val) => val,
-            Err(e) => return json!({ "ok": false, "error": format!("invalid json: {e}") }).to_string(),
+            Err(e) => {
+                return json!({ "ok": false, "error": format!("invalid json: {e}") }).to_string()
+            }
         };
-        let slot = v.get("brush_slot").and_then(Value::as_str).unwrap_or("primary");
-        let belly_mm = v.get("belly_radius_mm").and_then(Value::as_f64).unwrap_or(3.5) as f32;
+        let slot = v
+            .get("brush_slot")
+            .and_then(Value::as_str)
+            .unwrap_or("primary");
+        let belly_mm = v
+            .get("belly_radius_mm")
+            .and_then(Value::as_f64)
+            .unwrap_or(3.5) as f32;
         let water = v.get("water").and_then(Value::as_f64).unwrap_or(0.75) as f32;
-        let base = v.get("base").and_then(Value::as_array).and_then(|a| {
-            Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32))
-        });
+        let base = v
+            .get("base")
+            .and_then(Value::as_array)
+            .and_then(|a| Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32)));
         let waist = v.get("waist").and_then(Value::as_array).and_then(|a| {
             Some((
                 a.first()?.as_str()?,
@@ -1298,10 +1307,12 @@ impl WasmInkWorld {
                 a.get(2).and_then(Value::as_f64).unwrap_or(0.0) as f32,
             ))
         });
-        let tip = v.get("tip").and_then(Value::as_array).and_then(|a| {
-            Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32))
-        });
-        self.world.dip_spectral_three_tone(slot, belly_mm, water, base, waist, tip);
+        let tip = v
+            .get("tip")
+            .and_then(Value::as_array)
+            .and_then(|a| Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32)));
+        self.world
+            .dip_spectral_three_tone(slot, belly_mm, water, base, waist, tip);
         json!({ "ok": true, "brush_slot": slot }).to_string()
     }
 
@@ -1320,8 +1331,12 @@ impl WasmInkWorld {
         };
         let last_backend = match status.last_backend {
             yanshi_ink_physics::spectral_engine::ActiveComputeBackend::Cpu => "cpu",
-            yanshi_ink_physics::spectral_engine::ActiveComputeBackend::GpuHardware => "gpu_hardware",
-            yanshi_ink_physics::spectral_engine::ActiveComputeBackend::GpuSoftware => "gpu_software",
+            yanshi_ink_physics::spectral_engine::ActiveComputeBackend::GpuHardware => {
+                "gpu_hardware"
+            }
+            yanshi_ink_physics::spectral_engine::ActiveComputeBackend::GpuSoftware => {
+                "gpu_software"
+            }
         };
         json!({
             "ok": true,
@@ -1352,9 +1367,9 @@ impl WasmInkWorld {
                 .unwrap_or(false);
             match mode.to_ascii_lowercase().as_str() {
                 "cpu" | "force_cpu" => ComputeBackendPreference::ForceCpu,
-                "gpu_software" | "force_gpu_software" => {
-                    ComputeBackendPreference::ForceGpu { allow_software: true }
-                }
+                "gpu_software" | "force_gpu_software" => ComputeBackendPreference::ForceGpu {
+                    allow_software: true,
+                },
                 "gpu" | "force_gpu" => ComputeBackendPreference::ForceGpu {
                     allow_software: allow_sw,
                 },
@@ -1363,9 +1378,9 @@ impl WasmInkWorld {
         } else {
             match trimmed.to_ascii_lowercase().as_str() {
                 "cpu" | "force_cpu" => ComputeBackendPreference::ForceCpu,
-                "gpu_software" | "force_gpu_software" => {
-                    ComputeBackendPreference::ForceGpu { allow_software: true }
-                }
+                "gpu_software" | "force_gpu_software" => ComputeBackendPreference::ForceGpu {
+                    allow_software: true,
+                },
                 "gpu" | "force_gpu" => ComputeBackendPreference::ForceGpu {
                     allow_software: false,
                 },
@@ -1381,15 +1396,33 @@ impl WasmInkWorld {
     pub fn apply_stroke_spectral_json(&mut self, request_json: &str) -> String {
         let v: Value = match serde_json::from_str(request_json) {
             Ok(val) => val,
-            Err(e) => return json!({ "ok": false, "error": format!("invalid json: {e}") }).to_string(),
+            Err(e) => {
+                return json!({ "ok": false, "error": format!("invalid json: {e}") }).to_string()
+            }
         };
         let layer_id = v.get("layer_id").and_then(Value::as_str).unwrap_or("ink");
-        let brush_name = v.get("brush").and_then(Value::as_str).unwrap_or("maobi-jianhao");
-        let brush_slot = v.get("brush_slot").and_then(Value::as_str).unwrap_or("primary");
+        let brush_name = v
+            .get("brush")
+            .and_then(Value::as_str)
+            .unwrap_or("maobi-jianhao");
+        let brush_slot = v
+            .get("brush_slot")
+            .and_then(Value::as_str)
+            .unwrap_or("primary");
         let size_px = v.get("size").and_then(Value::as_f64).unwrap_or(18.0) as f32;
-        let pigment_type = v.get("pigment_type").and_then(Value::as_str).unwrap_or("pine_soot");
-        let paper_kind = XuanPaperKind::parse(v.get("paper_type").and_then(Value::as_str).unwrap_or("xuan_raw"));
-        let use_reservoir = v.get("use_reservoir").and_then(Value::as_bool).unwrap_or(false);
+        let pigment_type = v
+            .get("pigment_type")
+            .and_then(Value::as_str)
+            .unwrap_or("pine_soot");
+        let paper_kind = XuanPaperKind::parse(
+            v.get("paper_type")
+                .and_then(Value::as_str)
+                .unwrap_or("xuan_raw"),
+        );
+        let use_reservoir = v
+            .get("use_reservoir")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let evolve_steps = v.get("evolve_steps").and_then(Value::as_u64).unwrap_or(6) as usize;
         let fallback_water = v.get("water").and_then(Value::as_f64).unwrap_or(0.72) as f32;
         let fallback_tip_ink = v.get("tip_ink").and_then(Value::as_f64).unwrap_or(0.9) as f32;
@@ -1433,13 +1466,16 @@ impl WasmInkWorld {
                 let arr = dip_obj.get(key)?.as_array()?;
                 Some((arr.first()?.as_str()?, arr.get(1)?.as_f64()? as f32))
             };
-            let waist = dip_obj.get("waist").and_then(Value::as_array).and_then(|a| {
-                Some((
-                    a.first()?.as_str()?,
-                    a.get(1)?.as_f64()? as f32,
-                    a.get(2).and_then(Value::as_f64).unwrap_or(0.0) as f32,
-                ))
-            });
+            let waist = dip_obj
+                .get("waist")
+                .and_then(Value::as_array)
+                .and_then(|a| {
+                    Some((
+                        a.first()?.as_str()?,
+                        a.get(1)?.as_f64()? as f32,
+                        a.get(2).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    ))
+                });
             self.world.dip_spectral_three_tone(
                 brush_slot,
                 belly_mm,
@@ -1462,11 +1498,20 @@ impl WasmInkWorld {
             let raw = v
                 .get("wet_ink")
                 .and_then(Value::as_object)
-                .and_then(|o| o.get("water_dilutes_ink").or_else(|| o.get("water_dilutes")))
+                .and_then(|o| {
+                    o.get("water_dilutes_ink")
+                        .or_else(|| o.get("water_dilutes"))
+                })
                 .or_else(|| v.get("water_dilutes_ink"))
                 .or_else(|| v.get("water_dilutes"));
             match raw {
-                Some(Value::Bool(b)) => if *b { 0.72 } else { 0.0 },
+                Some(Value::Bool(b)) => {
+                    if *b {
+                        0.72
+                    } else {
+                        0.0
+                    }
+                }
                 Some(Value::Number(n)) => (n.as_f64().unwrap_or(0.72) as f32).clamp(0.0, 1.0),
                 _ => 0.72,
             }
@@ -1576,7 +1621,13 @@ impl WasmInkWorld {
     }
 
     /// 推进第一性原理 `spectral_engine` 流体步进。
-    pub fn step_spectral_fluid(&mut self, layer_id: &str, steps: u32, dt_s: f32, evaporation: bool) {
+    pub fn step_spectral_fluid(
+        &mut self,
+        layer_id: &str,
+        steps: u32,
+        dt_s: f32,
+        evaporation: bool,
+    ) {
         self.world
             .step_spectral_fluid(layer_id, steps as usize, dt_s, evaporation);
     }

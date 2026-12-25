@@ -1116,6 +1116,7 @@ pub(super) fn compute_internal_white_counter_mask(target: &[f32], ws: usize) -> 
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     thread_local! {
+        #[allow(clippy::type_complexity)]
         static COUNTER_MASK_CACHE: std::cell::RefCell<Option<(usize, u64, Vec<bool>, usize)>> =
             const { std::cell::RefCell::new(None) };
     }
@@ -1788,7 +1789,7 @@ pub fn eval_composite_fidelity_loss(
 
 /// 物理校准代理前向步进：沿笔画积分 1D 笔锋滞后 ODE（Tip-Lag ODE）并返回滞后校正后的物理笔锋轨迹。
 ///
-/// 软毫（低刚度 `stiffness`）具有更大的滞后时间常数 $	au_{	ext{lag}}$，转折处产生自然圆润拖尾；
+/// 软毫（低刚度 `stiffness`）具有更大的滞后时间常数 $    au_{    ext{lag}}$，转折处产生自然圆润拖尾；
 /// 硬毫（高刚度、高 `rebound_speed`）滞后极短，转折利落。
 pub fn integrate_tip_lag_ode(
     points: &[PlannedStrokePoint],
@@ -1890,11 +1891,16 @@ pub fn eval_tip_corner_roi_loss(
         }
         if n_px > 0 {
             let inv = 1.0 / n_px as f32;
-            roi_sum += 0.50 * (l1_acc * inv) + 0.30 * (grad_acc * inv * 0.5) + 0.20 * (sdf_acc * inv);
+            roi_sum +=
+                0.50 * (l1_acc * inv) + 0.30 * (grad_acc * inv * 0.5) + 0.20 * (sdf_acc * inv);
             roi_cnt += 1;
         }
     }
-    if roi_cnt > 0 { roi_sum / roi_cnt as f32 } else { 0.0 }
+    if roi_cnt > 0 {
+        roi_sum / roi_cnt as f32
+    } else {
+        0.0
+    }
 }
 
 /// `FitSmoothOracle` / `FastSurrogateMode` 局部 L2 残差与 7 维解析梯度聚合器，
@@ -1913,7 +1919,8 @@ pub fn eval_stroke_surrogate_loss_and_grad(
     };
 
     let ws = work_size.max(1);
-    let canvas = CanvasPhysicalSpec::from_pixels_and_width_mm(ws as u32, ws as u32, canvas_width_mm);
+    let canvas =
+        CanvasPhysicalSpec::from_pixels_and_width_mm(ws as u32, ws as u32, canvas_width_mm);
     let paper = PaperPhysicalSpec::for_kind(paper_kind);
     let pigment = TileSlotSpec::from_pigment_name(pigment_name);
     let dx = canvas.dx_mm();

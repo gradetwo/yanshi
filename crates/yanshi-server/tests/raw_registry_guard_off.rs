@@ -15,11 +15,16 @@ fn import_image_params_match_the_baseline_exactly() {
         names,
         vec![
             "bitmap",
+            "height",
             "layer_id",
             "medium",
             "object_id",
+            "path",
             "region",
             "text_provenance",
+            "width",
+            "x",
+            "y",
         ],
         "feature 关时 import_image 参数面必须与基线逐项一致"
     );

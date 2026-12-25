@@ -5494,7 +5494,7 @@ pub fn plan_calligraphy_strokes(req: &PlanCalligraphyStrokesRequest) -> Calligra
                             if explicit_icq && dna.id == "kuangcao" {
                                 (char_sz * 0.88, char_sz * 0.46, char_sz * 0.03)
                             } else if explicit_icq {
-                                (char_sz * 0.92, char_sz * 0.52, -char_sz * 0.04)
+                                (char_sz * 1.20, char_sz * 0.78, -char_sz * 0.08)
                             } else if dna.id == "kuangcao" {
                                 (char_sz * 0.76, char_sz * 0.40, char_sz * 0.04)
                             } else {

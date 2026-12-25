@@ -528,12 +528,17 @@ fn registry_diff_is_exactly_the_raw_options_group() {
         names,
         vec![
             "bitmap",
+            "height",
             "layer_id",
             "medium",
             "object_id",
+            "path",
             "raw_options",
             "region",
-            "text_provenance"
+            "text_provenance",
+            "width",
+            "x",
+            "y",
         ],
         "feature 开时 import_image 参数差集必须恰好是 raw_options（基线各项 + 它）"
     );

@@ -66,8 +66,9 @@ fn pow_one_minus_1p4(x: f32) -> f32 {
 impl GridReservoirState {
     pub fn new(belly_radius_mm: f32, water_capacity_mul: f32) -> Self {
         // 真实毛笔圆锥笔腹容积标定（含水腔室覆盖 300-500mm 常规单笔不断墨）
-        let base_vol = (2.60 * belly_radius_mm * belly_radius_mm * water_capacity_mul.clamp(0.4, 4.0))
-            .max(0.18);
+        let base_vol =
+            (2.60 * belly_radius_mm * belly_radius_mm * water_capacity_mul.clamp(0.4, 4.0))
+                .max(0.18);
         let mut max_cap = [[0.0f32; NODES_PER_TUFT]; NUM_TUFTS];
         let mut suction = [0.0f32; NODES_PER_TUFT];
         for j in 0..NODES_PER_TUFT {
@@ -330,8 +331,8 @@ impl GridReservoirState {
         let mut sat = [[0.0f32; NODES_PER_TUFT]; NUM_TUFTS];
         for k in 0..NUM_TUFTS {
             for j in 0..NODES_PER_TUFT {
-                sat[k][j] = (self.water_mm3[k][j] / self.max_capacity_mm3[k][j].max(1e-6))
-                    .clamp(0.0, 1.0);
+                sat[k][j] =
+                    (self.water_mm3[k][j] / self.max_capacity_mm3[k][j].max(1e-6)).clamp(0.0, 1.0);
             }
         }
         sat
@@ -344,8 +345,7 @@ impl GridReservoirState {
         for k in 0..NUM_TUFTS {
             for j in 0..NODES_PER_TUFT {
                 // 毛细吸力势 + 按压挤出正压势
-                psi[k][j] = -self.suction_potential_base[j]
-                    * pow_one_minus_1p4(sat[k][j])
+                psi[k][j] = -self.suction_potential_base[j] * pow_one_minus_1p4(sat[k][j])
                     + 0.45 * bristle.normal_force[k][j];
             }
         }
@@ -357,7 +357,8 @@ impl GridReservoirState {
                 let dpsi = psi[k][j] - psi[k][j + 1];
                 let mut q = g_axial * dpsi * dt_s;
                 if q > 0.0 {
-                    let room = (self.max_capacity_mm3[k][j + 1] - self.water_mm3[k][j + 1]).max(0.0);
+                    let room =
+                        (self.max_capacity_mm3[k][j + 1] - self.water_mm3[k][j + 1]).max(0.0);
                     q = q.min(0.35 * self.water_mm3[k][j]).min(room);
                     if q > 1e-8 && self.water_mm3[k][j] > 1e-8 {
                         let frac = (q / self.water_mm3[k][j]).clamp(0.0, 0.35);
@@ -398,7 +399,10 @@ impl GridReservoirState {
             if bs <= 0.02 {
                 continue;
             }
-            let (ka, kb) = (bristle.bridge_pairs[b].0 as usize, bristle.bridge_pairs[b].1 as usize);
+            let (ka, kb) = (
+                bristle.bridge_pairs[b].0 as usize,
+                bristle.bridge_pairs[b].1 as usize,
+            );
             for j in 1..NODES_PER_TUFT {
                 let dpsi = psi[ka][j] - psi[kb][j];
                 let q = bs * g_radial * dpsi * dt_s;
@@ -457,12 +461,10 @@ impl GridReservoirState {
         let cap_b = self.max_capacity_mm3[tuft_k][node_j].max(1e-6);
         let sat_b = (w_b / cap_b).clamp(0.0, 1.0);
 
-        let psi_brush = -self.suction_potential_base[node_j]
-            * pow_one_minus_1p4(sat_b)
+        let psi_brush = -self.suction_potential_base[node_j] * pow_one_minus_1p4(sat_b)
             + 0.65 * normal_force.max(0.0);
         // 纸面水膜平衡反压：已润湿至 ~0.075mm 水膜的像素自动趋近毛细平衡，防止子步加密/多束重叠重复抽空笔尖
-        let psi_paper =
-            36.0 * paper_h_surf_mm - 1.95 * pow_one_minus_1p3(paper_theta_cap);
+        let psi_paper = 36.0 * paper_h_surf_mm - 1.95 * pow_one_minus_1p3(paper_theta_cap);
 
         let dil = self.water_dilutes_ink.clamp(0.0, 1.0);
         let paper_w_vol = paper_h_surf_mm * contact_area_mm2;
@@ -474,7 +476,11 @@ impl GridReservoirState {
         let (eff_raw_jw, max_rev_w) = if dil <= 0.01 {
             (raw_jw.max(0.0), 0.0)
         } else {
-            let adj = if raw_jw < 0.0 { raw_jw * (0.10 * dil) } else { raw_jw };
+            let adj = if raw_jw < 0.0 {
+                raw_jw * (0.10 * dil)
+            } else {
+                raw_jw
+            };
             (adj, 0.03 * dil * paper_w_vol)
         };
         let jw = eff_raw_jw
@@ -495,17 +501,17 @@ impl GridReservoirState {
             let conc_b = mb / (w_b + 1e-6);
             let conc_p = mp / (paper_w_vol + 1e-6);
 
-            let adv_c = if jw >= 0.0 {
-                jw * conc_b
-            } else {
-                jw * conc_p
-            };
+            let adv_c = if jw >= 0.0 { jw * conc_b } else { jw * conc_p };
             // 仅在允许湿稀释且纸面浓度显著高于笔尖时允许微量剪切拖色，绝不沿笔道刮出白裂纹
             let dc = if dil <= 0.01 {
                 adv_c.clamp(0.0, 0.45 * mb)
             } else {
                 let is_clear_water = conc_b <= 1e-4;
-                let k_pickup = if is_clear_water { 0.004 * dil } else { 0.002 * dil };
+                let k_pickup = if is_clear_water {
+                    0.004 * dil
+                } else {
+                    0.002 * dil
+                };
                 let conc_diff = if is_clear_water {
                     conc_p
                 } else {
@@ -567,7 +573,11 @@ impl GridReservoirState {
         let (eff_raw_jw, max_rev_w) = if dil <= 0.01 {
             (raw_jw.max(0.0), 0.0)
         } else {
-            let adj = if raw_jw < 0.0 { raw_jw * (0.10 * dil) } else { raw_jw };
+            let adj = if raw_jw < 0.0 {
+                raw_jw * (0.10 * dil)
+            } else {
+                raw_jw
+            };
             (adj, 0.03 * dil * paper_w_vol)
         };
         let jw = eff_raw_jw
@@ -592,7 +602,11 @@ impl GridReservoirState {
                 adv_c.clamp(0.0, 0.45 * mb)
             } else {
                 let is_clear_water = conc_b <= 1e-4;
-                let k_pickup = if is_clear_water { 0.004 * dil } else { 0.002 * dil };
+                let k_pickup = if is_clear_water {
+                    0.004 * dil
+                } else {
+                    0.002 * dil
+                };
                 let conc_diff = if is_clear_water {
                     conc_p
                 } else {

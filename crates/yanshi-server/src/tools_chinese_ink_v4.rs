@@ -662,12 +662,30 @@ pub(super) fn try_execute_v4_physics_stroke(
                 .get("exit_style")
                 .and_then(Value::as_str)
                 .is_some_and(|st| !st.trim().is_empty())
-            || args.get("tip_taper_ratio").and_then(Value::as_f64).is_some()
-            || args.get("entry_taper_ratio").and_then(Value::as_f64).is_some()
-            || args.get("lift_fade_length").and_then(Value::as_f64).is_some()
-            || args.get("exit_feather_spread").and_then(Value::as_f64).is_some()
-            || args.get("ink_curve").and_then(Value::as_array).is_some_and(|a| a.len() >= 2)
-            || args.get("luma_curve").and_then(Value::as_array).is_some_and(|a| a.len() >= 2)
+            || args
+                .get("tip_taper_ratio")
+                .and_then(Value::as_f64)
+                .is_some()
+            || args
+                .get("entry_taper_ratio")
+                .and_then(Value::as_f64)
+                .is_some()
+            || args
+                .get("lift_fade_length")
+                .and_then(Value::as_f64)
+                .is_some()
+            || args
+                .get("exit_feather_spread")
+                .and_then(Value::as_f64)
+                .is_some()
+            || args
+                .get("ink_curve")
+                .and_then(Value::as_array)
+                .is_some_and(|a| a.len() >= 2)
+            || args
+                .get("luma_curve")
+                .and_then(Value::as_array)
+                .is_some_and(|a| a.len() >= 2)
             || args.get("wet_repulsion").and_then(Value::as_f64).is_some()
             || args
                 .get("wet_overlap_ceiling")
@@ -738,7 +756,13 @@ pub(super) fn try_execute_v4_physics_stroke(
                 })
                 .and_then(Value::as_f64)
                 .is_some_and(|v| v > 1e-3));
-    let bristle_physics = bristle_physics_explicit.unwrap_or(has_v12_xieyi_param);
+    let has_v2_core_preserve = args
+        .get("wet_ink")
+        .and_then(|v| v.get("core_preserve"))
+        .and_then(Value::as_f64)
+        .is_some();
+    let bristle_physics =
+        bristle_physics_explicit.unwrap_or(has_v12_xieyi_param && !has_v2_core_preserve);
     let use_reservoir = args
         .get("use_reservoir")
         .and_then(Value::as_bool)
@@ -1257,7 +1281,8 @@ fn execute_v4_physics_stroke_inner(
         .get("exit_feather_spread")
         .and_then(Value::as_f64)
         .map(|v| v.clamp(0.0, 1.0) as f32);
-    let ink_curve_vec: Vec<f32> = if let Some(arr) = args.get("ink_curve").and_then(Value::as_array) {
+    let ink_curve_vec: Vec<f32> = if let Some(arr) = args.get("ink_curve").and_then(Value::as_array)
+    {
         arr.iter()
             .filter_map(Value::as_f64)
             .map(|v| v.clamp(0.02, 1.0) as f32)
@@ -1852,15 +1877,14 @@ fn execute_v4_physics_stroke_inner(
         .get("canvas_width_mm")
         .and_then(Value::as_f64)
         .map(|v| (v as f32).clamp(20.0, 4000.0));
-    let sim_mode_opt = args
-        .get("sim_mode")
-        .and_then(Value::as_str)
-        .map(|s| match s.trim().to_ascii_lowercase().as_str() {
+    let sim_mode_opt = args.get("sim_mode").and_then(Value::as_str).map(|s| {
+        match s.trim().to_ascii_lowercase().as_str() {
             "smooth_oracle" | "fit_smooth_oracle" | "oracle" => {
                 yanshi_ink_physics::spectral_engine::SimMode::FitSmoothOracle
             }
             _ => yanshi_ink_physics::spectral_engine::SimMode::InteractiveExact,
-        });
+        }
+    });
     let three_tone_dip_val = args.get("three_tone_dip");
 
     let (outcome, rgba, mem_bytes, resolved_pigment, wetness_window) =
@@ -1883,9 +1907,10 @@ fn execute_v4_physics_stroke_inner(
                     .canvas_physical_spec()
                     .px_to_mm(size_px * 0.5)
                     .clamp(0.4, 30.0);
-                let base = dip.get("base").and_then(Value::as_array).and_then(|a| {
-                    Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32))
-                });
+                let base = dip
+                    .get("base")
+                    .and_then(Value::as_array)
+                    .and_then(|a| Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32)));
                 let waist = dip.get("waist").and_then(Value::as_array).and_then(|a| {
                     Some((
                         a.first()?.as_str()?,
@@ -1893,9 +1918,10 @@ fn execute_v4_physics_stroke_inner(
                         a.get(2).and_then(Value::as_f64).unwrap_or(0.0) as f32,
                     ))
                 });
-                let tip = dip.get("tip").and_then(Value::as_array).and_then(|a| {
-                    Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32))
-                });
+                let tip = dip
+                    .get("tip")
+                    .and_then(Value::as_array)
+                    .and_then(|a| Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32)));
                 world.dip_spectral_three_tone(brush_slot, belly_mm, water, base, waist, tip);
             }
             let (outcome, rgba) = if use_spectral_engine {
@@ -1956,6 +1982,9 @@ fn execute_v4_physics_stroke_inner(
     if outcome.dirty_rect.is_empty() || rgba.is_empty() {
         return Ok(json!({
             "ok": true,
+            "landed": false,
+            "painted_pixels": 0,
+            "ink_footprint_pixels": 0,
             "layer_id": layer_id,
             "v4_physics": {
                 "active_fluid_tiles": outcome.active_fluid_tiles,
@@ -2212,6 +2241,18 @@ fn execute_v4_physics_stroke_inner(
     }
 
     if let Some(obj) = resp.as_object_mut() {
+        obj.insert(
+            "landed".to_string(),
+            json!(delta_metrics.ink_coverage_px > 0),
+        );
+        obj.insert(
+            "painted_pixels".to_string(),
+            json!(delta_metrics.ink_coverage_px),
+        );
+        obj.insert(
+            "ink_footprint_pixels".to_string(),
+            json!(delta_metrics.ink_coverage_px),
+        );
         obj.insert(
             "v4_physics".to_string(),
             json!({
@@ -5001,10 +5042,7 @@ pub(super) fn read_fit_xieyi_region_strokes(
 /// 轨道 B：单步增量反演工具（`fit_delta_strokes`）：
 /// 对比两帧（`prev_image` 与 `target_image`），自动做刚体平移配准消除拍照漂移，
 /// 提取新增墨迹中的 1..=budget 条真实单笔中轴、实测宽度 `widths[]` 与纵向亮度/墨浓度曲线 `luma_curve[]` / `ink_curve[]`。
-pub(super) fn read_fit_delta_strokes(
-    _ctx: &mut ToolContext<'_>,
-    args: &Value,
-) -> Result<Value> {
+pub(super) fn read_fit_delta_strokes(_ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     use yanshi_ink_physics::xieyi_planner::{fit_delta_strokes, FitDeltaStrokesRequest};
 
     let prev_path = args
@@ -5112,7 +5150,6 @@ pub(super) fn read_fit_delta_strokes(
         "strokes": result.strokes,
     }))
 }
-
 
 /// 统一解码 PNG / JPEG 参考图到 RGBA8（优先使用内置 `yanshi_render::png::decode_png`，回退 `image` JPEG 解码）。
 fn decode_reference_image_rgba(path: &str) -> Result<(u32, u32, Vec<u8>)> {
@@ -5440,19 +5477,18 @@ pub(super) fn read_evaluate_stroke_candidates(
                 Some("mist_fade") => ExitStyle::MistFade,
                 _ => ExitStyle::Default,
             };
-            let eval_ink_curve: Vec<f32> = if let Some(arr) =
-                st_val.get("ink_curve").and_then(Value::as_array)
-            {
-                arr.iter()
-                    .filter_map(|v| v.as_f64().map(|x| (x as f32).clamp(0.02, 1.0)))
-                    .collect()
-            } else if let Some(arr) = st_val.get("luma_curve").and_then(Value::as_array) {
-                arr.iter()
-                    .filter_map(|v| v.as_f64().map(|x| (1.0 - x as f32).clamp(0.02, 1.0)))
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let eval_ink_curve: Vec<f32> =
+                if let Some(arr) = st_val.get("ink_curve").and_then(Value::as_array) {
+                    arr.iter()
+                        .filter_map(|v| v.as_f64().map(|x| (x as f32).clamp(0.02, 1.0)))
+                        .collect()
+                } else if let Some(arr) = st_val.get("luma_curve").and_then(Value::as_array) {
+                    arr.iter()
+                        .filter_map(|v| v.as_f64().map(|x| (1.0 - x as f32).clamp(0.02, 1.0)))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
             let eval_floor_luma = st_val
                 .get("ink_floor_luma")
                 .and_then(Value::as_f64)

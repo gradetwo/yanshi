@@ -155,10 +155,7 @@ impl MultiTuftBristleState {
                 let ang = ((k - 1) as f32) * (core::f32::consts::TAU / 8.0);
                 let ca = libm::cosf(ang);
                 let sa = libm::sinf(ang);
-                (
-                    ring_r * (ca * rx + sa * bx),
-                    ring_r * (ca * ry + sa * by),
-                )
+                (ring_r * (ca * rx + sa * bx), ring_r * (ca * ry + sa * by))
             };
             for j in 0..NODES_PER_TUFT {
                 let s = (j as f32) * self.segment_len_mm;
@@ -197,8 +194,8 @@ impl MultiTuftBristleState {
             (0.0, 0.0)
         };
         let handle_speed_mm_s = move_dist / pose.dt_s.max(1e-3);
-        let n_sub = ((move_dist / (0.5 * self.segment_len_mm).max(0.25)).ceil() as usize)
-            .clamp(4, 24);
+        let n_sub =
+            ((move_dist / (0.5 * self.segment_len_mm).max(0.25)).ceil() as usize).clamp(4, 24);
         let dt_sub = (pose.dt_s.max(1e-4)) / (n_sub as f32);
 
         let (dir_x, dir_y, dir_z) = handle_axis_dir(pose.tilt_x_rad, pose.tilt_y_rad);
@@ -247,7 +244,10 @@ impl MultiTuftBristleState {
 
             // 2. 子束间液桥毛细内聚力 + 防穿透排斥
             for b in 0..NUM_BRIDGES {
-                let (ka, kb) = (self.bridge_pairs[b].0 as usize, self.bridge_pairs[b].1 as usize);
+                let (ka, kb) = (
+                    self.bridge_pairs[b].0 as usize,
+                    self.bridge_pairs[b].1 as usize,
+                );
                 let bs = self.bridge_state[b];
                 for j in 2..NODES_PER_TUFT {
                     let s_avg = 0.5 * (tuft_saturation[ka][j] + tuft_saturation[kb][j]);
@@ -337,7 +337,8 @@ impl MultiTuftBristleState {
                         // 高速干笔与饱水湿笔均平滑静/动摩擦过渡：
                         // 干笔防飞白波浪抖动，湿笔（s_wet >= 0.35）水膜润滑消除三色调墨花瓣内局部粘滞粉红斑点
                         let fast_dry_blend = if handle_speed_mm_s > 35.0 || s_wet < 0.42 {
-                            ((handle_speed_mm_s - 25.0) / 80.0).clamp(0.0, 0.85)
+                            ((handle_speed_mm_s - 25.0) / 80.0)
+                                .clamp(0.0, 0.85)
                                 .max(if s_wet < 0.42 { 0.70 } else { 0.0 })
                         } else {
                             0.0
@@ -443,7 +444,8 @@ impl MultiTuftBristleState {
                         // 干笔/高速拖曳时给触纸毛束施加切向纤维张紧约束，使分叉子束沿笔道顺直展开
                         if s_wet < 0.50 || handle_speed_mm_s > 65.0 {
                             let cone = 1.0 - 0.55 * ((j as f32) / ((NODES_PER_TUFT - 1) as f32));
-                            let expected_lat = -ring_ox[k] * cone * tan_y + ring_oy[k] * cone * tan_x;
+                            let expected_lat =
+                                -ring_ox[k] * cone * tan_y + ring_oy[k] * cone * tan_x;
                             let rel_x = self.pos_x[k][j] - cur_rx;
                             let rel_y = self.pos_y[k][j] - cur_ry;
                             let cur_lat = -rel_x * tan_y + rel_y * tan_x;
@@ -461,12 +463,16 @@ impl MultiTuftBristleState {
 
             let tip = NODES_PER_TUFT - 1;
             for b in 0..NUM_BRIDGES {
-                let (ka, kb) = (self.bridge_pairs[b].0 as usize, self.bridge_pairs[b].1 as usize);
+                let (ka, kb) = (
+                    self.bridge_pairs[b].0 as usize,
+                    self.bridge_pairs[b].1 as usize,
+                );
                 let s_bar = 0.5 * (tuft_saturation[ka][tip] + tuft_saturation[kb][tip]);
                 let r_bar = 0.5 * (self.base_radius_mm[ka] + self.base_radius_mm[kb]);
                 let dx = self.pos_x[ka][tip] - self.pos_x[kb][tip];
                 let dy = self.pos_y[ka][tip] - self.pos_y[kb][tip];
-                let d_kl = (dx * dx + dy * dy).sqrt() - (self.base_radius_mm[ka] + self.base_radius_mm[kb]) * 0.35;
+                let d_kl = (dx * dx + dy * dy).sqrt()
+                    - (self.base_radius_mm[ka] + self.base_radius_mm[kb]) * 0.35;
                 let v_cbrt = libm::cbrtf((s_bar.max(0.0) * r_bar * r_bar * r_bar).max(1e-7));
                 let d_rupture = 0.08 + 1.55 * v_cbrt;
                 let d_form = 0.38 * 1.55 * v_cbrt;
@@ -555,23 +561,18 @@ pub fn rasterize_swept_ribbons(
             let taper = 1.0 - 0.68 * ((j as f32) / ((NODES_PER_TUFT - 1) as f32));
             let ws0 = prev.active_width_scale.clamp(0.10, 2.5);
             let ws1 = curr.active_width_scale.clamp(0.10, 2.5);
-            let w0 = (prev.base_radius_mm[k] * ws0 * taper * (1.0 + 0.15 * prev.normal_force[k][j].min(4.0)))
-                .max(0.0175);
-            let w1 = (curr.base_radius_mm[k] * ws1 * taper * (1.0 + 0.15 * curr.normal_force[k][j].min(4.0)))
-                .max(0.0175);
+            let w0 = (prev.base_radius_mm[k]
+                * ws0
+                * taper
+                * (1.0 + 0.15 * prev.normal_force[k][j].min(4.0)))
+            .max(0.0175);
+            let w1 = (curr.base_radius_mm[k]
+                * ws1
+                * taper
+                * (1.0 + 0.15 * curr.normal_force[k][j].min(4.0)))
+            .max(0.0175);
             emit_analytic_capsule(
-                x0,
-                y0,
-                w0,
-                x1,
-                y1,
-                w1,
-                k as u8,
-                j as u8,
-                dx,
-                canvas_w,
-                canvas_h,
-                out,
+                x0, y0, w0, x1, y1, w1, k as u8, j as u8, dx, canvas_w, canvas_h, out,
             );
         }
     }
@@ -584,7 +585,10 @@ pub fn rasterize_swept_ribbons(
             if bs < 0.45 {
                 continue;
             }
-            let (ka, kb) = (curr.bridge_pairs[b].0 as usize, curr.bridge_pairs[b].1 as usize);
+            let (ka, kb) = (
+                curr.bridge_pairs[b].0 as usize,
+                curr.bridge_pairs[b].1 as usize,
+            );
             if (curr.normal_force[ka][j] <= 0.0 && prev.normal_force[ka][j] <= 0.0)
                 || (curr.normal_force[kb][j] <= 0.0 && prev.normal_force[kb][j] <= 0.0)
             {
@@ -603,18 +607,7 @@ pub fn rasterize_swept_ribbons(
             let w0 = (0.68 * span0 * bs).max(0.02);
             let w1 = (0.68 * span1 * bs).max(0.02);
             emit_analytic_capsule(
-                mx0,
-                my0,
-                w0,
-                mx1,
-                my1,
-                w1,
-                ka as u8,
-                j as u8,
-                dx,
-                canvas_w,
-                canvas_h,
-                out,
+                mx0, my0, w0, mx1, my1, w1, ka as u8, j as u8, dx, canvas_w, canvas_h, out,
             );
         }
     }
@@ -759,35 +752,36 @@ pub fn rasterize_swept_ribbons_dedup(
     let mut bb_y0 = canvas_h;
     let mut bb_y1 = -1i32;
 
-    let mut push_cap = |x0: f32, y0: f32, w0: f32, x1: f32, y1: f32, w1: f32, tuft_idx: u8, node_idx: u8| {
-        let max_w = w0.max(w1) + dx;
-        let min_x = (((x0.min(x1) - max_w) * inv_dx).floor() as i32).clamp(0, canvas_w - 1);
-        let max_x = (((x0.max(x1) + max_w) * inv_dx).ceil() as i32).clamp(0, canvas_w - 1);
-        let min_y = (((y0.min(y1) - max_w) * inv_dx).floor() as i32).clamp(0, canvas_h - 1);
-        let max_y = (((y0.max(y1) + max_w) * inv_dx).ceil() as i32).clamp(0, canvas_h - 1);
-        if min_x > max_x || min_y > max_y {
-            return;
-        }
-        bb_x0 = bb_x0.min(min_x);
-        bb_x1 = bb_x1.max(max_x);
-        bb_y0 = bb_y0.min(min_y);
-        bb_y1 = bb_y1.max(max_y);
-        caps[n_caps] = Cap {
-            x0,
-            y0,
-            w0,
-            x1,
-            y1,
-            w1,
-            min_x,
-            max_x,
-            min_y,
-            max_y,
-            tuft_idx,
-            node_idx,
+    let mut push_cap =
+        |x0: f32, y0: f32, w0: f32, x1: f32, y1: f32, w1: f32, tuft_idx: u8, node_idx: u8| {
+            let max_w = w0.max(w1) + dx;
+            let min_x = (((x0.min(x1) - max_w) * inv_dx).floor() as i32).clamp(0, canvas_w - 1);
+            let max_x = (((x0.max(x1) + max_w) * inv_dx).ceil() as i32).clamp(0, canvas_w - 1);
+            let min_y = (((y0.min(y1) - max_w) * inv_dx).floor() as i32).clamp(0, canvas_h - 1);
+            let max_y = (((y0.max(y1) + max_w) * inv_dx).ceil() as i32).clamp(0, canvas_h - 1);
+            if min_x > max_x || min_y > max_y {
+                return;
+            }
+            bb_x0 = bb_x0.min(min_x);
+            bb_x1 = bb_x1.max(max_x);
+            bb_y0 = bb_y0.min(min_y);
+            bb_y1 = bb_y1.max(max_y);
+            caps[n_caps] = Cap {
+                x0,
+                y0,
+                w0,
+                x1,
+                y1,
+                w1,
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+                tuft_idx,
+                node_idx,
+            };
+            n_caps += 1;
         };
-        n_caps += 1;
-    };
 
     let ws0 = prev.active_width_scale.clamp(0.10, 2.5);
     let ws1 = curr.active_width_scale.clamp(0.10, 2.5);
@@ -798,10 +792,16 @@ pub fn rasterize_swept_ribbons_dedup(
                 continue;
             }
             let taper = 1.0 - 0.68 * ((j as f32) / ((NODES_PER_TUFT - 1) as f32));
-            let w0 = (prev.base_radius_mm[k] * ws0 * taper * (1.0 + 0.15 * prev.normal_force[k][j].min(4.0)))
-                .max(0.0175);
-            let w1 = (curr.base_radius_mm[k] * ws1 * taper * (1.0 + 0.15 * curr.normal_force[k][j].min(4.0)))
-                .max(0.0175);
+            let w0 = (prev.base_radius_mm[k]
+                * ws0
+                * taper
+                * (1.0 + 0.15 * prev.normal_force[k][j].min(4.0)))
+            .max(0.0175);
+            let w1 = (curr.base_radius_mm[k]
+                * ws1
+                * taper
+                * (1.0 + 0.15 * curr.normal_force[k][j].min(4.0)))
+            .max(0.0175);
             push_cap(
                 prev.pos_x[k][j],
                 prev.pos_y[k][j],
@@ -821,7 +821,10 @@ pub fn rasterize_swept_ribbons_dedup(
             if bs < 0.45 {
                 continue;
             }
-            let (ka, kb) = (curr.bridge_pairs[b].0 as usize, curr.bridge_pairs[b].1 as usize);
+            let (ka, kb) = (
+                curr.bridge_pairs[b].0 as usize,
+                curr.bridge_pairs[b].1 as usize,
+            );
             if (curr.normal_force[ka][j] <= 0.0 && prev.normal_force[ka][j] <= 0.0)
                 || (curr.normal_force[kb][j] <= 0.0 && prev.normal_force[kb][j] <= 0.0)
             {

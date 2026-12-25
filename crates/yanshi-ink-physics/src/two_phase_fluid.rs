@@ -657,10 +657,23 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                             let iy5 = fy5.floor() as i32;
                             let tx5 = fx5 - ix5 as f32;
                             let ty5 = fy5 - iy5 as f32;
-                            let n00 = crate::tile_field::grid_hash_2d(ix5, iy5, layer.seed ^ 0x3A7E_119D);
-                            let n10 = crate::tile_field::grid_hash_2d(ix5 + 1, iy5, layer.seed ^ 0x3A7E_119D);
-                            let n01 = crate::tile_field::grid_hash_2d(ix5, iy5 + 1, layer.seed ^ 0x3A7E_119D);
-                            let n11 = crate::tile_field::grid_hash_2d(ix5 + 1, iy5 + 1, layer.seed ^ 0x3A7E_119D);
+                            let n00 =
+                                crate::tile_field::grid_hash_2d(ix5, iy5, layer.seed ^ 0x3A7E_119D);
+                            let n10 = crate::tile_field::grid_hash_2d(
+                                ix5 + 1,
+                                iy5,
+                                layer.seed ^ 0x3A7E_119D,
+                            );
+                            let n01 = crate::tile_field::grid_hash_2d(
+                                ix5,
+                                iy5 + 1,
+                                layer.seed ^ 0x3A7E_119D,
+                            );
+                            let n11 = crate::tile_field::grid_hash_2d(
+                                ix5 + 1,
+                                iy5 + 1,
+                                layer.seed ^ 0x3A7E_119D,
+                            );
                             let coarse_n = (n00 + (n10 - n00) * tx5) * (1.0 - ty5)
                                 + (n01 + (n11 - n01) * tx5) * ty5;
                             let fx3 = gx as f32 * (1.0 / 3.0);
@@ -669,14 +682,27 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                             let iy3 = fy3.floor() as i32;
                             let tx3 = fx3 - ix3 as f32;
                             let ty3 = fy3 - iy3 as f32;
-                            let m00 = crate::tile_field::grid_hash_2d(ix3, iy3, layer.seed ^ 0x5B3A_91D7);
-                            let m10 = crate::tile_field::grid_hash_2d(ix3 + 1, iy3, layer.seed ^ 0x5B3A_91D7);
-                            let m01 = crate::tile_field::grid_hash_2d(ix3, iy3 + 1, layer.seed ^ 0x5B3A_91D7);
-                            let m11 = crate::tile_field::grid_hash_2d(ix3 + 1, iy3 + 1, layer.seed ^ 0x5B3A_91D7);
+                            let m00 =
+                                crate::tile_field::grid_hash_2d(ix3, iy3, layer.seed ^ 0x5B3A_91D7);
+                            let m10 = crate::tile_field::grid_hash_2d(
+                                ix3 + 1,
+                                iy3,
+                                layer.seed ^ 0x5B3A_91D7,
+                            );
+                            let m01 = crate::tile_field::grid_hash_2d(
+                                ix3,
+                                iy3 + 1,
+                                layer.seed ^ 0x5B3A_91D7,
+                            );
+                            let m11 = crate::tile_field::grid_hash_2d(
+                                ix3 + 1,
+                                iy3 + 1,
+                                layer.seed ^ 0x5B3A_91D7,
+                            );
                             let mid_n = (m00 + (m10 - m00) * tx3) * (1.0 - ty3)
                                 + (m01 + (m11 - m01) * tx3) * ty3;
-                            let fiber_w =
-                                ((coarse_n - 0.5) * 0.34 + (mid_n - 0.5) * 0.16) * (1.0 - core_solid);
+                            let fiber_w = ((coarse_n - 0.5) * 0.34 + (mid_n - 0.5) * 0.16)
+                                * (1.0 - core_solid);
                             let edge_t =
                                 1.0 - smoothstep(0.05, 0.96, (cov_here + fiber_w).clamp(0.0, 1.0));
                             let feather_cut = (edge_t * wet_s * 0.62).clamp(0.0, 0.68);
@@ -710,7 +736,8 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                         let breath_n = crest_c * 0.62 + crest_f * 0.38;
                         let stack_s = smoothstep(0.48, 1.15, fixed_m);
                         // 纸峰略减滞留以透出底层墨光，纸谷略增沉降以拉出黑中层次（0.84..1.05）
-                        let jimo_mul = 1.0 + stack_s * ((0.52 - breath_n) * 0.30).clamp(-0.16, 0.06);
+                        let jimo_mul =
+                            1.0 + stack_s * ((0.52 - breath_n) * 0.30).clamp(-0.16, 0.06);
                         add_m *= jimo_mul;
                     }
                     if (w_repel > 1e-3 || wet_repel > 1e-3) && add_m > 1e-5 {
@@ -738,10 +765,23 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                             let iy5 = fy5.floor() as i32;
                             let tx5 = fx5 - ix5 as f32;
                             let ty5 = fy5 - iy5 as f32;
-                            let c00 = crate::tile_field::grid_hash_2d(ix5, iy5, layer.seed ^ 0x3A7E_119D);
-                            let c10 = crate::tile_field::grid_hash_2d(ix5 + 1, iy5, layer.seed ^ 0x3A7E_119D);
-                            let c01 = crate::tile_field::grid_hash_2d(ix5, iy5 + 1, layer.seed ^ 0x3A7E_119D);
-                            let c11 = crate::tile_field::grid_hash_2d(ix5 + 1, iy5 + 1, layer.seed ^ 0x3A7E_119D);
+                            let c00 =
+                                crate::tile_field::grid_hash_2d(ix5, iy5, layer.seed ^ 0x3A7E_119D);
+                            let c10 = crate::tile_field::grid_hash_2d(
+                                ix5 + 1,
+                                iy5,
+                                layer.seed ^ 0x3A7E_119D,
+                            );
+                            let c01 = crate::tile_field::grid_hash_2d(
+                                ix5,
+                                iy5 + 1,
+                                layer.seed ^ 0x3A7E_119D,
+                            );
+                            let c11 = crate::tile_field::grid_hash_2d(
+                                ix5 + 1,
+                                iy5 + 1,
+                                layer.seed ^ 0x3A7E_119D,
+                            );
                             let coarse_n = (c00 + (c10 - c00) * tx5) * (1.0 - ty5)
                                 + (c01 + (c11 - c01) * tx5) * ty5;
                             let fx3 = gx as f32 * (1.0 / 3.0);
@@ -750,32 +790,42 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                             let iy3 = fy3.floor() as i32;
                             let tx3 = fx3 - ix3 as f32;
                             let ty3 = fy3 - iy3 as f32;
-                            let m00 = crate::tile_field::grid_hash_2d(ix3, iy3, layer.seed ^ 0x5B3A_91D7);
-                            let m10 = crate::tile_field::grid_hash_2d(ix3 + 1, iy3, layer.seed ^ 0x5B3A_91D7);
-                            let m01 = crate::tile_field::grid_hash_2d(ix3, iy3 + 1, layer.seed ^ 0x5B3A_91D7);
-                            let m11 = crate::tile_field::grid_hash_2d(ix3 + 1, iy3 + 1, layer.seed ^ 0x5B3A_91D7);
+                            let m00 =
+                                crate::tile_field::grid_hash_2d(ix3, iy3, layer.seed ^ 0x5B3A_91D7);
+                            let m10 = crate::tile_field::grid_hash_2d(
+                                ix3 + 1,
+                                iy3,
+                                layer.seed ^ 0x5B3A_91D7,
+                            );
+                            let m01 = crate::tile_field::grid_hash_2d(
+                                ix3,
+                                iy3 + 1,
+                                layer.seed ^ 0x5B3A_91D7,
+                            );
+                            let m11 = crate::tile_field::grid_hash_2d(
+                                ix3 + 1,
+                                iy3 + 1,
+                                layer.seed ^ 0x5B3A_91D7,
+                            );
                             let mid_n = (m00 + (m10 - m00) * tx3) * (1.0 - ty3)
                                 + (m01 + (m11 - m01) * tx3) * ty3;
                             let fiber_warp = (coarse_n - 0.5) * 0.28 + (mid_n - 0.5) * 0.14;
                             let cov_w = (cov_here + fiber_warp).clamp(0.0, 1.0);
                             let interface_band = smoothstep(0.02, 0.36, cov_w)
                                 * (1.0 - smoothstep(0.32, 0.90, cov_w));
-                            let wet_avail = smoothstep(0.10, 0.34, prev_w_here)
-                                * smoothstep(0.08, 0.30, w);
+                            let wet_avail =
+                                smoothstep(0.10, 0.34, prev_w_here) * smoothstep(0.08, 0.30, w);
                             if interface_band > 1e-3 && wet_avail > 1e-3 && prev_m_before > 1e-4 {
                                 let fiber_mod = 0.58 + 0.54 * coarse_n + 0.30 * mid_n;
-                                let push_factor = (interface_band
-                                    * wet_avail
-                                    * wet_repel
-                                    * 0.62
-                                    * fiber_mod)
-                                    .clamp(0.0, 0.68);
+                                let push_factor =
+                                    (interface_band * wet_avail * wet_repel * 0.62 * fiber_mod)
+                                        .clamp(0.0, 0.68);
                                 // 颜料染色附着力调制：重矿物（低 staining）易被撞水推开形成外晕，植物透明色（高 staining）更耐冲刷
-                                let stain_resist =
-                                    (1.22 - 0.52 * u8_to_f32(fluid.staining[tidx])).clamp(0.70, 1.15);
-                                let pushed_old =
-                                    (prev_m_before * (push_factor * 0.50 * stain_resist))
-                                        .min(prev_m_before * 0.62);
+                                let stain_resist = (1.22 - 0.52 * u8_to_f32(fluid.staining[tidx]))
+                                    .clamp(0.70, 1.15);
+                                let pushed_old = (prev_m_before
+                                    * (push_factor * 0.50 * stain_resist))
+                                    .min(prev_m_before * 0.62);
                                 fluid.pigment_mass[tidx] = (prev_m_before - pushed_old).max(0.0);
                                 add_m *= 1.0 - push_factor * 0.42;
                                 // 柔和注水增压，驱动后续毛细扩散把湿接弧缝自然羽化为绒边
@@ -819,8 +869,8 @@ pub fn deposit_stroke_to_layer_with_wet_physics(
                                             && ngy >= r.y0
                                             && ngy < r.y1
                                         {
-                                            buf.coverage[(ngy - r.y0) as usize * rw
-                                                + (ngx - r.x0) as usize]
+                                            buf.coverage
+                                                [(ngy - r.y0) as usize * rw + (ngx - r.x0) as usize]
                                         } else {
                                             0.0
                                         };
@@ -1713,7 +1763,14 @@ fn fill_tile_halo(
 }
 
 const INV_NB_LEN: [f32; 8] = [
-    1.0, 1.0, 1.0, 1.0, 0.707_106_77, 0.707_106_77, 0.707_106_77, 0.707_106_77,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    0.707_106_77,
+    0.707_106_77,
+    0.707_106_77,
+    0.707_106_77,
 ];
 const NB8: [(isize, isize, f32); 8] = [
     (-1, 0, 1.0),
@@ -2580,11 +2637,7 @@ fn step_single_tile(
                                 let wj_eps = wj + 1e-4;
                                 if nat_out_gate && mj < nat_out_thresh * wj_eps {
                                     let conc_j = mj / wj_eps;
-                                    let w_norm = if ni < 4 {
-                                        1.0 / 6.2
-                                    } else {
-                                        0.55 / 6.2
-                                    };
+                                    let w_norm = if ni < 4 { 1.0 / 6.2 } else { 0.55 / 6.2 };
                                     let harmonic_w = (wi * wj) / (wi + wj + 1e-5);
                                     let dc = conc_i - conc_j;
                                     let nt = ((dc - 0.42) * (1.0 / 0.50)).clamp(0.0, 1.0);
@@ -2602,11 +2655,7 @@ fn step_single_tile(
                                     out_m += fick;
                                 } else if mj > nat_in_thresh * wj_eps {
                                     let conc_j = mj / wj_eps;
-                                    let w_norm = if ni < 4 {
-                                        1.0 / 6.2
-                                    } else {
-                                        0.55 / 6.2
-                                    };
+                                    let w_norm = if ni < 4 { 1.0 / 6.2 } else { 0.55 / 6.2 };
                                     let harmonic_w = (wi * wj) / (wi + wj + 1e-5);
                                     let dc = conc_j - conc_i;
                                     let nt = ((dc - 0.42) * (1.0 / 0.50)).clamp(0.0, 1.0);
@@ -2809,7 +2858,11 @@ fn step_single_tile(
                         && wi > eff_wet_hi
                         && wj > eff_wet_hi
                         && (wg_i > 0.5 || wg_j > 0.5);
-                    let nat_wet_pair = !wet_gate_pair && wi > 0.16 && wj > 0.16 && wi.max(wj) > 0.44 && mi.max(mj) > 0.03;
+                    let nat_wet_pair = !wet_gate_pair
+                        && wi > 0.16
+                        && wj > 0.16
+                        && wi.max(wj) > 0.44
+                        && mi.max(mj) > 0.03;
                     if (wet_gate_pair || nat_wet_pair)
                         && ((mi > 1e-4 && resist_j > 1e-4) || (mj > 1e-4 && resist_i > 1e-4))
                     {
@@ -2953,7 +3006,11 @@ fn step_single_tile(
                                 let dc = conc_j - conc_i;
                                 let wet_blend_boost = if wi > 0.14 && wj > 0.14 && dc > 0.16 {
                                     let fuzzy = 1.12 + 0.48 * (vein - 0.68).max(0.0);
-                                    if vein > 1.06 { fuzzy * 1.12 } else { fuzzy }
+                                    if vein > 1.06 {
+                                        fuzzy * 1.12
+                                    } else {
+                                        fuzzy
+                                    }
                                 } else {
                                     1.0
                                 };
@@ -3108,11 +3165,12 @@ fn step_single_tile(
                         0.0
                     };
                     // 纤维峰顶略减固着、谷底强化沉降，多步扩散后笔肚仍保留花墨斑驳透亮感
-                    let crest_relief = if pomo_core_protect && spec.roughness_amp > 0.35 && paper_h > 0.60 {
-                        (1.0 - (paper_h - 0.60) * 0.72 * spec.roughness_amp).clamp(0.68, 1.0)
-                    } else {
-                        1.0
-                    };
+                    let crest_relief =
+                        if pomo_core_protect && spec.roughness_amp > 0.35 && paper_h > 0.60 {
+                            (1.0 - (paper_h - 0.60) * 0.72 * spec.roughness_amp).clamp(0.68, 1.0)
+                        } else {
+                            1.0
+                        };
                     (1.0 + (eff_gran_fix + xuan_valley_extra) * 2.4 * valley_depth)
                         * settle_mul
                         * crest_relief
@@ -3132,16 +3190,14 @@ fn step_single_tile(
                     && after_evap_w > 0.22
                     && total_m < after_evap_w * 0.85
                 {
-                        let pt = ((total_m - 0.06) * (1.0 / 0.39)).clamp(0.0, 1.0);
-                        pt * pt * (3.0 - 2.0 * pt)
-                    } else {
-                        1.0
-                    };
+                    let pt = ((total_m - 0.06) * (1.0 / 0.39)).clamp(0.0, 1.0);
+                    pt * pt * (3.0 - 2.0 * pt)
+                } else {
+                    1.0
+                };
                 let eff_rim_damp = eff_pomo_rim_damp * pale_ring_damp;
                 let rim_boost = (if (2..=6).contains(&dry_nb_count) {
-                    1.0 + params.coffee_ring_strength
-                        * eff_rim_damp
-                        * (dry_nb_count as f32 * 0.25)
+                    1.0 + params.coffee_ring_strength * eff_rim_damp * (dry_nb_count as f32 * 0.25)
                 } else {
                     1.0
                 }) * (1.0 + backrun_hit * backrun_s * 0.55 * eff_rim_damp)
@@ -3678,7 +3734,11 @@ pub fn advance_drying_layer(
 
     let coords: Vec<TileCoord> = layer.fluid_tiles.keys().collect();
     // 复用宣纸纸面高度缓存，在自然晾干蒸发阶段驱动矿物质谷底沉淀结粒与干湿边缘锚定
-    let k_dt_dry = if layer.fiber_cache_k_dt > 0.0 { layer.fiber_cache_k_dt } else { params.dt.clamp(0.05, 0.45) * 0.92 };
+    let k_dt_dry = if layer.fiber_cache_k_dt > 0.0 {
+        layer.fiber_cache_k_dt
+    } else {
+        params.dt.clamp(0.05, 0.45) * 0.92
+    };
     for &c in &coords {
         if !layer.fiber_cache.contains_key(&c) {
             layer.fiber_cache.insert(
@@ -3692,10 +3752,7 @@ pub fn advance_drying_layer(
     for coord in coords {
         let mut drop_tile = false;
         fix_list.clear();
-        let paper_h_q = layer
-            .fiber_cache
-            .get(&coord)
-            .map(|f| &f.paper_h_halo_q);
+        let paper_h_q = layer.fiber_cache.get(&coord).map(|f| &f.paper_h_halo_q);
         if let Some(tile) = layer.fluid_tiles.get_mut(coord) {
             let mut new_max_w = 0.0f32;
             let mut has_any = false;

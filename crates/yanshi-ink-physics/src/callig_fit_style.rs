@@ -1,3 +1,4 @@
+#![allow(clippy::needless_range_loop, clippy::field_reassign_with_default)]
 //! `callig_fit_style` — 多版真迹稳健聚合（`harvest` / `StylePackIr`）与未见新字 5 项能量风格迁移求解器（`style-fit`）。
 //!
 //! 职责：
@@ -14,13 +15,11 @@ use crate::callig_fit::{
     compute_ink_image_stats, render_strokes_to_ink_map, CharCropBox, FitLossMetrics,
     FittedCharResult, FittedMaterialParams, SourceToWorkAffine,
 };
-use crate::callig_fit_morph::{
-    apply_morphology_transfer, morphology_energy, MorphologyPrior,
-};
 use crate::callig_fit_ir::{
     export_glyph_ir_and_residual, sha256_hex, stroke_kind_str, IrExportMeta, IrProducer, IrSource,
     MaterialIr, PlateIr, PlateStatsIr, StyleCandidateMeta, StyleEnergyBreakdown, CALLIG_IR_VERSION,
 };
+use crate::callig_fit_morph::{apply_morphology_transfer, morphology_energy, MorphologyPrior};
 use crate::hanzi_skeleton::{
     normalize_script_name, plan_calligraphy_strokes, resolve_master_style_dna, ConnectionStyle,
     PlanCalligraphyStrokesRequest, PlannedStroke, PlannedStrokePoint, StrokeKind,
@@ -546,8 +545,7 @@ pub fn aggregate_plates_to_style_pack_with_options(
                     let dy = pn[1] - p0[1];
                     let raw_chord = libm::hypotf(dx, dy);
                     if raw_chord >= 1e-3 {
-                        acc.chord
-                            .push((libm::atan2f(dy, dx).to_degrees(), w));
+                        acc.chord.push((libm::atan2f(dy, dx).to_degrees(), w));
                     }
                     let chord = raw_chord.max(1.0);
                     acc.arc.push(((len / chord).clamp(1.0, 2.5), w));
@@ -1411,7 +1409,11 @@ fn apply_style_params(
         // Independent width assignment: style width/contrast applies to the per-point width
         // profile as well as the nominal brush size. Geometry scaling below never multiplies
         // point widths, so slot bbox deformation cannot silently compress/stretch brush width.
-        let width_ratio = if orig_brush_px > 1e-3 { new_brush / orig_brush_px } else { 1.0 };
+        let width_ratio = if orig_brush_px > 1e-3 {
+            new_brush / orig_brush_px
+        } else {
+            1.0
+        };
         st.brush_size_px = new_brush;
         for pt in st.points.iter_mut() {
             if let Some(w) = pt.width_left {
@@ -1816,7 +1818,6 @@ pub fn compute_whitespace_energy(strokes: &[PlannedStroke], work_size: f32) -> f
 }
 
 /// Phase 1: 部件穿插避让坐标搜索优化（平移各部首槽位使凸出笔画嵌入相邻留白同时零碰撞）。
-
 /// Phase 2 拉格朗日/Gauss-Seidel 拓扑搭接投影锁（保持 L0 原始 T/L/X 笔画搭接关系，防止封口裂开或穿底）。
 fn apply_gauss_seidel_topology_lock(
     base_strokes: &[PlannedStroke],
@@ -1851,10 +1852,8 @@ fn apply_gauss_seidel_topology_lock(
                     let dx = p.x - q.x;
                     let dy = p.y - q.y;
                     let d2 = dx * dx + dy * dy;
-                    if d2 <= tol2 {
-                        if best.map_or(true, |(_, _, bd2)| d2 < bd2) {
-                            best = Some((j, kj, d2));
-                        }
+                    if d2 <= tol2 && best.is_none_or(|(_, _, bd2)| d2 < bd2) {
+                        best = Some((j, kj, d2));
                     }
                 }
             }
@@ -1895,11 +1894,7 @@ fn apply_gauss_seidel_topology_lock(
     }
 }
 
-fn optimize_component_interlock(
-    strokes: &mut [PlannedStroke],
-    work_size: f32,
-    target_gap_px: f32,
-) {
+fn optimize_component_interlock(strokes: &mut [PlannedStroke], work_size: f32, target_gap_px: f32) {
     let mut slot_set: Vec<u8> = strokes
         .iter()
         .filter(|s| s.component_slot < 250 && s.points.len() >= 2)
@@ -1981,9 +1976,9 @@ pub fn apply_role_posture_and_organs(
             if chord < 4.0 {
                 continue;
             }
-            let role = if (kind == "heng" || kind == "na") && dx.abs() / gw >= 0.70 {
-                "primary"
-            } else if (kind == "shu" || kind == "pie" || kind == "gou") && dy.abs() / gh >= 0.70 {
+            let role = if ((kind == "heng" || kind == "na") && dx.abs() / gw >= 0.70)
+                || ((kind == "shu" || kind == "pie" || kind == "gou") && dy.abs() / gh >= 0.70)
+            {
                 "primary"
             } else {
                 "secondary"
@@ -1995,7 +1990,8 @@ pub fn apply_role_posture_and_organs(
                     let cur_oh = chord / span_ref.max(4.0);
                     let target_oh = rd.overhang_ratio.median.clamp(0.55, 1.15);
                     if cur_oh > 0.1 {
-                        let scale = (1.0 + (target_oh / cur_oh - 1.0) * 0.35 * alpha).clamp(0.88, 1.15);
+                        let scale =
+                            (1.0 + (target_oh / cur_oh - 1.0) * 0.35 * alpha).clamp(0.88, 1.15);
                         let cx = 0.5 * (p0.x + p1.x);
                         let cy = 0.5 * (p0.y + p1.y);
                         for pt in &mut st.points {
@@ -2005,7 +2001,8 @@ pub fn apply_role_posture_and_organs(
                     }
                 }
                 if rd.width_ratio.sample_count >= 2 {
-                    let w_mul = (1.0 + (rd.width_ratio.median.clamp(0.65, 1.45) - 1.0) * 0.30 * alpha)
+                    let w_mul = (1.0
+                        + (rd.width_ratio.median.clamp(0.65, 1.45) - 1.0) * 0.30 * alpha)
                         .clamp(0.82, 1.22);
                     st.brush_size_px = (st.brush_size_px * w_mul).clamp(0.4, work_size * 0.12);
                 }
@@ -2045,10 +2042,22 @@ pub fn apply_role_posture_and_organs(
     if let Some(ref cage) = style_pack.posture_cage {
         if cage.sample_count >= 2 {
             let s = 0.55 * alpha;
-            let tl = [cage.tl[0].clamp(-0.15, 0.15) * s, cage.tl[1].clamp(-0.15, 0.15) * s];
-            let tr = [cage.tr[0].clamp(-0.15, 0.15) * s, cage.tr[1].clamp(-0.15, 0.15) * s];
-            let br = [cage.br[0].clamp(-0.15, 0.15) * s, cage.br[1].clamp(-0.15, 0.15) * s];
-            let bl = [cage.bl[0].clamp(-0.15, 0.15) * s, cage.bl[1].clamp(-0.15, 0.15) * s];
+            let tl = [
+                cage.tl[0].clamp(-0.15, 0.15) * s,
+                cage.tl[1].clamp(-0.15, 0.15) * s,
+            ];
+            let tr = [
+                cage.tr[0].clamp(-0.15, 0.15) * s,
+                cage.tr[1].clamp(-0.15, 0.15) * s,
+            ];
+            let br = [
+                cage.br[0].clamp(-0.15, 0.15) * s,
+                cage.br[1].clamp(-0.15, 0.15) * s,
+            ];
+            let bl = [
+                cage.bl[0].clamp(-0.15, 0.15) * s,
+                cage.bl[1].clamp(-0.15, 0.15) * s,
+            ];
             for st in strokes.iter_mut() {
                 for pt in &mut st.points {
                     let u = ((pt.x - gx0) / gw).clamp(0.0, 1.0);
@@ -2076,14 +2085,12 @@ pub fn apply_role_posture_and_organs(
                 continue;
             }
             let kind = stroke_kind_str(st.kind);
-            let entry_org = style_pack
-                .organ_prototypes
-                .iter()
-                .find(|o| o.organ_class == "entry" && o.stroke_kind == kind && !o.width_left_ratio.is_empty());
-            let exit_org = style_pack
-                .organ_prototypes
-                .iter()
-                .find(|o| o.organ_class == "exit" && o.stroke_kind == kind && !o.width_left_ratio.is_empty());
+            let entry_org = style_pack.organ_prototypes.iter().find(|o| {
+                o.organ_class == "entry" && o.stroke_kind == kind && !o.width_left_ratio.is_empty()
+            });
+            let exit_org = style_pack.organ_prototypes.iter().find(|o| {
+                o.organ_class == "exit" && o.stroke_kind == kind && !o.width_left_ratio.is_empty()
+            });
             if entry_org.is_none() && exit_org.is_none() {
                 continue;
             }
@@ -2138,6 +2145,7 @@ pub fn apply_role_posture_and_organs(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_style_energy(
     base: &[PlannedStroke],
     cand: &[PlannedStroke],
@@ -2337,7 +2345,8 @@ fn evaluate_style_energy(
         + weights.radical * radical
         + weights.smooth * smooth
         + weights.morphology * morphology.unwrap_or(0.0);
-    let target_gap_px = (work_size * (0.045 + 0.04 * (1.0 - target_zhonggong.clamp(0.3, 0.9)))).max(2.0);
+    let target_gap_px =
+        (work_size * (0.045 + 0.04 * (1.0 - target_zhonggong.clamp(0.3, 0.9)))).max(2.0);
     let interlock_val = compute_interlock_energy(cand, work_size, target_gap_px);
     let whitespace_val = compute_whitespace_energy(cand, work_size);
     let total = total + weights.interlock * interlock_val + weights.whitespace * whitespace_val;
@@ -2495,38 +2504,38 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
     let mut mat = mat;
     if style_strength > 1e-4 {
         if let Some(ref mb) = req.material_bounds {
-        let extract_mid = |key: &str| -> Option<f32> {
-            let v = mb.get(key)?;
-            if let Some(n) = v.as_f64() {
-                return Some(n as f32);
-            }
-            if let Some(med) = v.get("median").and_then(|x| x.as_f64()) {
-                return Some(med as f32);
-            }
-            if let Some(arr) = v.as_array() {
-                if arr.len() == 2 {
-                    let a = arr[0].as_f64()?;
-                    let b = arr[1].as_f64()?;
-                    return Some(((a + b) * 0.5) as f32);
+            let extract_mid = |key: &str| -> Option<f32> {
+                let v = mb.get(key)?;
+                if let Some(n) = v.as_f64() {
+                    return Some(n as f32);
                 }
+                if let Some(med) = v.get("median").and_then(|x| x.as_f64()) {
+                    return Some(med as f32);
+                }
+                if let Some(arr) = v.as_array() {
+                    if arr.len() == 2 {
+                        let a = arr[0].as_f64()?;
+                        let b = arr[1].as_f64()?;
+                        return Some(((a + b) * 0.5) as f32);
+                    }
+                }
+                None
+            };
+            if let Some(v) = extract_mid("water_load") {
+                mat.water_load = v.clamp(0.05, 1.0);
             }
-            None
-        };
-        if let Some(v) = extract_mid("water_load") {
-            mat.water_load = v.clamp(0.05, 1.0);
-        }
-        if let Some(v) = extract_mid("size_scale") {
-            mat.size_scale = v.clamp(0.4, 2.0);
-        }
-        if let Some(v) = extract_mid("tip_ink") {
-            mat.tip_ink = v.clamp(0.1, 1.0);
-        }
-        if let Some(v) = extract_mid("belly_ink") {
-            mat.belly_ink = v.clamp(0.1, 1.0);
-        }
-        if let Some(v) = extract_mid("dry_edge_crispness") {
-            mat.dry_edge_crispness = v.clamp(0.0, 1.0);
-        }
+            if let Some(v) = extract_mid("size_scale") {
+                mat.size_scale = v.clamp(0.4, 2.0);
+            }
+            if let Some(v) = extract_mid("tip_ink") {
+                mat.tip_ink = v.clamp(0.1, 1.0);
+            }
+            if let Some(v) = extract_mid("belly_ink") {
+                mat.belly_ink = v.clamp(0.1, 1.0);
+            }
+            if let Some(v) = extract_mid("dry_edge_crispness") {
+                mat.dry_edge_crispness = v.clamp(0.0, 1.0);
+            }
         }
     }
 
@@ -2558,7 +2567,11 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                     // Degenerate single-axis components (e.g. a lone horizontal stroke) must map
                     // to the slot center on that axis instead of collapsing onto the top/left edge.
                     let norm_axis = |v: f32, lo: f32, span: f32| -> f32 {
-                        if span > 1e-3 { (v - lo) / span } else { 0.5 }
+                        if span > 1e-3 {
+                            (v - lo) / span
+                        } else {
+                            0.5
+                        }
                     };
                     let strokes_norm: Vec<Vec<[f32; 2]>> = rp
                         .canonical_centerlines_em
@@ -2812,7 +2825,8 @@ pub fn style_fit(req: &StyleFitRequest) -> StyleFitOutput {
                 if let Some(sp) = req.style_pack.as_ref() {
                     apply_role_posture_and_organs(&mut best_strokes, ws_f, sp, style_strength);
                 }
-                let gap_px = (ws_f * (0.045 + 0.04 * (1.0 - cand_target_zg.clamp(0.3, 0.9)))).max(2.0);
+                let gap_px =
+                    (ws_f * (0.045 + 0.04 * (1.0 - cand_target_zg.clamp(0.3, 0.9)))).max(2.0);
                 optimize_component_interlock(&mut best_strokes, ws_f, gap_px);
                 apply_gauss_seidel_topology_lock(&base_strokes, &mut best_strokes, ws_f);
             }
@@ -3428,8 +3442,14 @@ mod tests {
         let sp_json = style_pack_with_kind_and_slot();
         let sp: StylePackIr = serde_json::from_value(sp_json).unwrap();
         let mk_params = |wm: f32| StyleCandidateParams {
-            scale_x: 1.0, scale_y: 1.0, width_mul: wm, nib_angle_deg: 44.0,
-            nib_ar: 0.6, arch_px: 0.0, slant_deg: 0.0, contrast: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            width_mul: wm,
+            nib_angle_deg: 44.0,
+            nib_ar: 0.6,
+            arch_px: 0.0,
+            slant_deg: 0.0,
+            contrast: 0.0,
         };
         let narrow_s = apply_style_params(&base, mk_params(0.80), 128.0, Some(&sp), None, 1.0);
         let inside_s = apply_style_params(&base, mk_params(1.0), 128.0, Some(&sp), None, 1.0);
@@ -3441,19 +3461,48 @@ mod tests {
         assert!(wide_s[0].brush_size_px > narrow_s[0].brush_size_px * 1.05);
         let nw = narrow_s[0].points[0].width_left.unwrap_or(0.0);
         let ww = wide_s[0].points[0].width_left.unwrap_or(0.0);
-        assert!(ww > nw * 1.05, "per-point width should follow independent width multiplier: {nw} vs {ww}");
+        assert!(
+            ww > nw * 1.05,
+            "per-point width should follow independent width multiplier: {nw} vs {ww}"
+        );
 
         // A candidate within the observed q10..q90 width/nib interval incurs zero stroke penalty.
         let mut weights = StyleEnergyWeights::default();
-        weights.struct_e = 0.0; weights.layout = 0.0; weights.stroke = 1.0; weights.radical = 0.0; weights.smooth = 0.0;
-        let inside = evaluate_style_energy(&base, &inside_s, 128.0, Some(&sp), &weights, 0.38, 1.0, None);
-        assert!(inside.stroke <= 1e-4, "inside observed interval stroke energy should be zero, got {}", inside.stroke);
+        weights.struct_e = 0.0;
+        weights.layout = 0.0;
+        weights.stroke = 1.0;
+        weights.radical = 0.0;
+        weights.smooth = 0.0;
+        let inside = evaluate_style_energy(
+            &base,
+            &inside_s,
+            128.0,
+            Some(&sp),
+            &weights,
+            0.38,
+            1.0,
+            None,
+        );
+        assert!(
+            inside.stroke <= 1e-4,
+            "inside observed interval stroke energy should be zero, got {}",
+            inside.stroke
+        );
         let mut outside_s = inside_s.clone();
         for p in outside_s[0].points.iter_mut() {
             p.width_left = Some(120.0);
             p.width_right = Some(120.0);
         }
-        let outside = evaluate_style_energy(&base, &outside_s, 128.0, Some(&sp), &weights, 0.38, 1.0, None);
+        let outside = evaluate_style_energy(
+            &base,
+            &outside_s,
+            128.0,
+            Some(&sp),
+            &weights,
+            0.38,
+            1.0,
+            None,
+        );
         assert!(outside.stroke > inside.stroke);
     }
 
@@ -3673,7 +3722,8 @@ mod tests {
             "text": "永", "script": "kaishu", "num_candidates": 2,
             "work_size_px": 128, "seed": 42, "style_strength": 1.0
         });
-        let out_plain = style_fit(&serde_json::from_value::<StyleFitRequest>(base.clone()).unwrap());
+        let out_plain =
+            style_fit(&serde_json::from_value::<StyleFitRequest>(base.clone()).unwrap());
         assert!(out_plain.plate_ir.glyphs[0]
             .style_candidate
             .as_ref()
@@ -3696,7 +3746,10 @@ mod tests {
         });
         let out_m = style_fit(&serde_json::from_value::<StyleFitRequest>(with_prior).unwrap());
         let cand = out_m.plate_ir.glyphs[0].style_candidate.as_ref().unwrap();
-        let morph_e = cand.energy.morphology.expect("morphology energy must be reported");
+        let morph_e = cand
+            .energy
+            .morphology
+            .expect("morphology energy must be reported");
         assert!((0.0..=1.0).contains(&morph_e));
         // weights are renormalized over 6 terms and morphology contributes to total.
         let w = parse_style_weights(None, false, true);
@@ -3720,9 +3773,16 @@ mod tests {
         assert!((w_explicit.morphology - 0.2 / 1.45).abs() < 1e-4);
         assert!(w_explicit.morphology > w_explicit.smooth);
         // transfer changed the candidate width profile relative to the no-prior run.
-        let w_plain = out_plain.plate_ir.glyphs[0].strokes[0].width_profile.mean_width_em;
-        let w_prior = out_m.plate_ir.glyphs[0].strokes[0].width_profile.mean_width_em;
-        assert!((w_plain - w_prior).abs() > 1e-4, "prior must affect stroke geometry: {w_plain} vs {w_prior}");
+        let w_plain = out_plain.plate_ir.glyphs[0].strokes[0]
+            .width_profile
+            .mean_width_em;
+        let w_prior = out_m.plate_ir.glyphs[0].strokes[0]
+            .width_profile
+            .mean_width_em;
+        assert!(
+            (w_plain - w_prior).abs() > 1e-4,
+            "prior must affect stroke geometry: {w_plain} vs {w_prior}"
+        );
     }
 
     #[test]
@@ -3744,14 +3804,27 @@ mod tests {
         let strokes = build_planned_strokes_from_items(items.as_array().unwrap(), 128.0, 0);
         let feats = extract_morphology(&strokes, 128.0);
         for k in [
-            "transition_pair_count", "main_stroke_position", "main_stroke_y_norm",
-            "entry_angle_abs_mean_deg", "exit_angle_abs_mean_deg",
-            "curvature_deg_per_1000", "connected_pair_count", "ligature_length_mean",
-            "ligature_turn_angle_mean_deg", "turn_max_angle_mean_deg", "turn_mean_angle_deg",
-            "component_count", "component_area_entropy", "max_component_area_ratio",
-            "centroid_offset_x", "centroid_offset_y",
+            "transition_pair_count",
+            "main_stroke_position",
+            "main_stroke_y_norm",
+            "entry_angle_abs_mean_deg",
+            "exit_angle_abs_mean_deg",
+            "curvature_deg_per_1000",
+            "connected_pair_count",
+            "ligature_length_mean",
+            "ligature_turn_angle_mean_deg",
+            "turn_max_angle_mean_deg",
+            "turn_mean_angle_deg",
+            "component_count",
+            "component_area_entropy",
+            "max_component_area_ratio",
+            "centroid_offset_x",
+            "centroid_offset_y",
         ] {
-            assert!(feats.contains_key(k), "missing extended morphology metric: {k}");
+            assert!(
+                feats.contains_key(k),
+                "missing extended morphology metric: {k}"
+            );
         }
 
         let cur_entry = feats["entry_tip_ratio_mean"];
@@ -3763,7 +3836,10 @@ mod tests {
         };
         let e_narrow = morphology_energy(&mk(0.0001), &strokes, 128.0);
         let e_wide = morphology_energy(&mk(0.40), &strokes, 128.0);
-        assert!(e_wide < e_narrow, "wider variance must widen effective tolerance: {e_wide} vs {e_narrow}");
+        assert!(
+            e_wide < e_narrow,
+            "wider variance must widen effective tolerance: {e_wide} vs {e_narrow}"
+        );
 
         let move_prior = MorphologyPrior::from_json(&serde_json::json!({"metrics": {
             "pressure_peak_index_mean": {"mean": 0.92, "var": 0.001, "tolerance": 0.15, "weight": 0.7},
@@ -3782,10 +3858,14 @@ mod tests {
         let req: StyleFitRequest = serde_json::from_value(serde_json::json!({
             "text": "永", "script": "kaishu", "num_candidates": 6,
             "work_size_px": 64, "seed": 7, "style_strength": 1.0
-        })).unwrap();
+        }))
+        .unwrap();
         let out = style_fit(&req);
         assert_eq!(out.plate_ir.glyphs.len(), 6);
-        let mut names: Vec<&str> = out.plate_ir.glyphs.iter()
+        let mut names: Vec<&str> = out
+            .plate_ir
+            .glyphs
+            .iter()
             .map(|g| g.style_candidate.as_ref().unwrap().initializer.as_str())
             .collect();
         names.sort();
@@ -3821,7 +3901,10 @@ mod tests {
         let separated = strokes_from_skeleton_prior(&mk_prior(120.0, 390.0, 520.0, 860.0), 128.0);
         let e_overlap = compute_interlock_energy(&overlapping, 128.0, 6.0);
         let e_sep = compute_interlock_energy(&separated, 128.0, 6.0);
-        assert!(e_overlap > e_sep, "overlapping={e_overlap} should exceed separated={e_sep}");
+        assert!(
+            e_overlap > e_sep,
+            "overlapping={e_overlap} should exceed separated={e_sep}"
+        );
 
         let ws_e = compute_whitespace_energy(&separated, 128.0);
         assert!(ws_e.is_finite() && ws_e >= 0.0);
@@ -3878,7 +3961,9 @@ mod tests {
             input_files: vec![],
         };
         let mut strokes = separated.clone();
-        let w0_before = strokes[0].points[0].width_left.unwrap_or(strokes[0].brush_size_px * 0.5);
+        let w0_before = strokes[0].points[0]
+            .width_left
+            .unwrap_or(strokes[0].brush_size_px * 0.5);
         apply_role_posture_and_organs(&mut strokes, 128.0, &sp, 1.0);
         assert!(strokes[0].points[0].width_left.unwrap() > w0_before);
     }
@@ -3888,9 +3973,14 @@ mod tests {
         let dark = vec![0.85f32; 64];
         let mid = vec![0.55f32; 64];
         let dry = vec![0.30f32; 64];
-        let mults = crate::callig_fit::estimate_plate_ink_dip_multipliers(&[dark.clone(), mid, dry, dark]);
+        let mults =
+            crate::callig_fit::estimate_plate_ink_dip_multipliers(&[dark.clone(), mid, dry, dark]);
         assert_eq!(mults.len(), 4);
-        assert!(mults[0] > mults[2], "fresh dip should exceed dry glyph: {:?}", mults);
+        assert!(
+            mults[0] > mults[2],
+            "fresh dip should exceed dry glyph: {:?}",
+            mults
+        );
         assert!(mults[3] > mults[2], "redip should rebound: {:?}", mults);
 
         let zhe_prior = serde_json::json!({
@@ -3904,6 +3994,9 @@ mod tests {
         });
         let zhe_strokes = strokes_from_skeleton_prior(&zhe_prior, 128.0);
         let corners = crate::callig_fit::detect_compound_stroke_corners(&zhe_strokes[0], 45.0);
-        assert!(!corners.is_empty(), "expected at least one sharp corner in zhe");
+        assert!(
+            !corners.is_empty(),
+            "expected at least one sharp corner in zhe"
+        );
     }
 }

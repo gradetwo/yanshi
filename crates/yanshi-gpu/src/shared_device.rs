@@ -22,9 +22,7 @@ static SW_DEVICE: OnceLock<Mutex<Option<SharedGpuDevice>>> = OnceLock::new();
 ///
 /// - `allow_software = false`：仅接受硬件 GPU（`Discrete`/`Integrated`/`Virtual`），若仅存在软件 CPU 适配器则返回错误供调用方回退 CPU。
 /// - `allow_software = true`：允许复用软件渲染器（如 Lavapipe）供测试/CI 验证。
-pub(crate) async fn acquire_shared_device(
-    allow_software: bool,
-) -> Result<SharedGpuDevice, String> {
+pub(crate) async fn acquire_shared_device(allow_software: bool) -> Result<SharedGpuDevice, String> {
     let slot = if allow_software {
         SW_DEVICE.get_or_init(|| Mutex::new(None))
     } else {

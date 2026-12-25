@@ -451,6 +451,7 @@ const P2_TOOL_SPECS = {
   fill_region: [1, [["layer_id","s",1],["shape","o",1],["feather","n",0],["color","x",0],["opacity","n",0],["texture","x",0]]],
   find_atom: [0, [["kind","s",0],["actor","s",0],["object_id","s",0],["layer_id","s",0],["since_seq","i",0],["limit","i",0]]],
   fit_background_field: [1, [["layer_id","s",1],["mask","o",1],["degree","n",0],["sample_stride","n",0],["margin","n",0],["object_id","s",0]]],
+  fit_delta_strokes: [0, [["prev_image","s",1],["target_image","s",1],["roi_bbox","a",0],["layer_id","s",0],["stroke_budget","i",0],["max_shift_px","i",0],["max_angle_deg","n",0],["max_scale_delta","n",0],["prev_edge_tolerance_px","i",0],["delta_threshold","n",0],["min_stroke_length_px","n",0],["curve_samples","i",0],["output_in_prev_frame","b",0]]],
   fit_xieyi_region_strokes: [0, [["reference_image","s",1],["roi_bbox","a",0],["stroke_budget","i",0],["preserve_corners","b",0],["min_stroke_length_px","n",0],["ink_threshold","n",0],["layer_id","s",0]]],
   flip_canvas: [1, [["direction","s",1],["anchor","o",0],["anchor_name","s",0]]],
   frequency_separation: [1, [["layer_id","s",1],["radius","n",0],["name","s",0]]],

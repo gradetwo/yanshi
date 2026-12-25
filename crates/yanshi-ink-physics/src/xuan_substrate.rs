@@ -1567,13 +1567,7 @@ impl LayerXuanState {
                         let tot_ink_m = fix.map_or(0.0, |ft| ft.mass(idx))
                             + flu.map_or(0.0, |fl| fl.pigment_mass[idx]);
                         (dr, dg, db) = Self::apply_ink_luster_and_translucency_rgb(
-                            dr,
-                            dg,
-                            db,
-                            px as i32,
-                            py as i32,
-                            tot_ink_m,
-                            self.seed,
+                            dr, dg, db, px as i32, py as i32, tot_ink_m, self.seed,
                         );
                         (dr, dg, db) = Self::apply_ink_floor_luma_rgb(
                             dr,
@@ -1919,13 +1913,7 @@ impl LayerXuanState {
                         // 与主合成路径对齐：补全透明图层的墨韵微光泽与湿润微暗光学一致性
                         let (mut out_r, mut out_g, mut out_b) =
                             Self::apply_ink_luster_and_translucency_rgb(
-                                pr,
-                                pg,
-                                pb,
-                                gx,
-                                gy,
-                                total_m,
-                                self.seed,
+                                pr, pg, pb, gx, gy, total_m, self.seed,
                             );
                         if water_val > 0.04 {
                             let wet_sheen = (water_val * 0.045).min(0.04);

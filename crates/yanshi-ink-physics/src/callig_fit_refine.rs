@@ -1014,32 +1014,62 @@ pub fn apply_agent_constraints(
         let st = &mut strokes[sid];
         let mut applied = true;
         match hint.action.as_str() {
-            "extend_entry" | "shorten_entry" | "extend_exit" | "extend" | "shorten_exit" | "shorten" => {
+            "extend_entry" | "shorten_entry" | "extend_exit" | "extend" | "shorten_exit"
+            | "shorten" => {
                 let is_entry = matches!(hint.action.as_str(), "extend_entry" | "shorten_entry")
                     || (matches!(hint.action.as_str(), "extend" | "shorten")
                         && matches!(hint.region.as_deref(), Some("entry" | "start" | "head")));
-                let is_shorten = matches!(hint.action.as_str(), "shorten_entry" | "shorten_exit" | "shorten");
+                let is_shorten = matches!(
+                    hint.action.as_str(),
+                    "shorten_entry" | "shorten_exit" | "shorten"
+                );
                 let signed_d_em = if let Some(d) = hint.delta_em {
                     // Project delta_em onto outward endpoint tangent to preserve sign & direction.
                     let mag = libm::hypotf(d[0], d[1]);
                     if st.points.len() >= 2 && mag > 1e-4 {
                         let (tx, ty) = if is_entry {
-                            (st.points[0].x - st.points[1].x, st.points[0].y - st.points[1].y)
+                            (
+                                st.points[0].x - st.points[1].x,
+                                st.points[0].y - st.points[1].y,
+                            )
                         } else {
                             let n = st.points.len();
-                            (st.points[n - 1].x - st.points[n - 2].x, st.points[n - 1].y - st.points[n - 2].y)
+                            (
+                                st.points[n - 1].x - st.points[n - 2].x,
+                                st.points[n - 1].y - st.points[n - 2].y,
+                            )
                         };
                         let tlen = libm::hypotf(tx, ty);
                         if tlen > 1e-4 {
                             let proj = (d[0] * tx + d[1] * ty) / tlen;
                             if proj.abs() > 1e-3 {
-                                if is_shorten && proj > 0.0 { -proj } else { proj }
-                            } else if is_shorten { -mag } else { mag }
-                        } else if is_shorten { -mag } else { mag }
-                    } else if is_shorten { -mag } else { mag }
+                                if is_shorten && proj > 0.0 {
+                                    -proj
+                                } else {
+                                    proj
+                                }
+                            } else if is_shorten {
+                                -mag
+                            } else {
+                                mag
+                            }
+                        } else if is_shorten {
+                            -mag
+                        } else {
+                            mag
+                        }
+                    } else if is_shorten {
+                        -mag
+                    } else {
+                        mag
+                    }
                 } else if let Some(r) = hint.ratio {
                     let mag = r.abs() * 40.0;
-                    if is_shorten || r < 0.0 { -mag } else { mag }
+                    if is_shorten || r < 0.0 {
+                        -mag
+                    } else {
+                        mag
+                    }
                 } else if is_shorten {
                     -28.0
                 } else {
@@ -1297,7 +1327,7 @@ fn fast_weighted_roi_loss(target_ink: &[f32], pred_ink: &[f32], weight_map: Opti
     let mut union = 0.0f64;
     let mut w_l1_num = 0.0f64;
     let mut w_den = 0.0f64;
-    let use_wm = weight_map.map_or(false, |wm| wm.len() >= n);
+    let use_wm = weight_map.is_some_and(|wm| wm.len() >= n);
     let wm_slice = weight_map.unwrap_or(&[]);
     for i in 0..n {
         let t = target_ink[i].clamp(0.0, 1.0) as f64;
@@ -1313,7 +1343,11 @@ fn fast_weighted_roi_loss(target_ink: &[f32], pred_ink: &[f32], weight_map: Opti
         }
     }
     let l1 = (l1_sum / n as f64) as f32;
-    let soft_iou = if union > 1e-6 { (inter / union) as f32 } else { 1.0 };
+    let soft_iou = if union > 1e-6 {
+        (inter / union) as f32
+    } else {
+        1.0
+    };
     let base = 0.55 * (1.0 - soft_iou) + 0.45 * l1;
     if use_wm && w_den > 1e-6 {
         let wl1 = (w_l1_num / w_den) as f32;
@@ -1560,7 +1594,6 @@ pub fn refine_glyph_roi(
             fc.final_metrics.smooth_reg,
         );
     }
-
 
     RefineGlyphOutput {
         before_metrics,
@@ -2398,7 +2431,9 @@ mod tests {
         };
         let rep = apply_agent_constraints(&mut strokes, &c, 64, 0.064, [0.0, 0.0]);
         assert!(rep.applied_count >= 1);
-        let ang = strokes[0].points[0].nib_angle_deg.expect("nib_angle_deg should be set");
+        let ang = strokes[0].points[0]
+            .nib_angle_deg
+            .expect("nib_angle_deg should be set");
         assert!((ang - 60.0).abs() < 1e-4, "expected 60.0, got {ang}");
     }
 

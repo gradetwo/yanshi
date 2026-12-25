@@ -1,3 +1,4 @@
+#![allow(clippy::field_reassign_with_default)]
 use crate::bristle3d::InkLoadDirection;
 use std::time::Instant;
 
@@ -6859,9 +6860,14 @@ fn v721_audit_fixes_and_perf_100_hanzi() {
         elapsed_ms / p100.total_chars as f64,
         p100.total_strokes
     );
+    let budget_ms = if cfg!(debug_assertions) {
+        5000.0
+    } else {
+        500.0
+    };
     assert!(
-        elapsed_ms < 500.0,
-        "100-hanzi planning should be fast, took {elapsed_ms:.2}ms"
+        elapsed_ms < budget_ms,
+        "100-hanzi planning should be fast, took {elapsed_ms:.2}ms (budget {budget_ms:.0}ms)"
     );
 }
 
@@ -14426,16 +14432,33 @@ fn regression_wet_belly_xuan_granulation_and_layer_floor_non_latching() {
     );
 }
 
-
 #[test]
 fn module1_widths_decoupled_from_exit_style_and_ink_curve_fidelity() {
     use crate::bristle3d::ExitStyle;
     let (w, h) = (360usize, 180usize);
     // 1. 实测 widths[] 传入恒定宽 52px，即使 exit_style=ChuFeng 也不得强行捏尖末端
     let pts = [
-        StrokeSamplePoint { x: 40.0, y: 90.0, pressure: 0.90, width: Some(52.0), ..Default::default() },
-        StrokeSamplePoint { x: 180.0, y: 90.0, pressure: 0.90, width: Some(52.0), ..Default::default() },
-        StrokeSamplePoint { x: 310.0, y: 90.0, pressure: 0.90, width: Some(52.0), ..Default::default() },
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 90.0,
+            pressure: 0.90,
+            width: Some(52.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 180.0,
+            y: 90.0,
+            pressure: 0.90,
+            width: Some(52.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 310.0,
+            y: 90.0,
+            pressure: 0.90,
+            width: Some(52.0),
+            ..Default::default()
+        },
     ];
     let mut world = InkPhysicsWorld::new(0x51B3_0001, w as u32, h as u32);
     let req = InkStrokeRequest {
@@ -14475,9 +14498,24 @@ fn module1_widths_decoupled_from_exit_style_and_ink_curve_fidelity() {
     // 2. 实测 ink_curve[] 支持“前浓 -> 中淡 -> 折转复浓 -> 后烟”非单调真实运笔
     let mut world_c = InkPhysicsWorld::new(0x51B3_0002, w as u32, h as u32);
     let pts_c = [
-        StrokeSamplePoint { x: 40.0, y: 90.0, pressure: 0.90, ..Default::default() },
-        StrokeSamplePoint { x: 180.0, y: 90.0, pressure: 0.90, ..Default::default() },
-        StrokeSamplePoint { x: 320.0, y: 90.0, pressure: 0.90, ..Default::default() },
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 90.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 180.0,
+            y: 90.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 320.0,
+            y: 90.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
     ];
     let curve = [0.96f32, 0.90, 0.30, 0.28, 0.88, 0.85, 0.20, 0.14];
     let req_c = InkStrokeRequest {
@@ -14526,12 +14564,32 @@ fn module1_widths_decoupled_from_exit_style_and_ink_curve_fidelity() {
 fn module2_wet_repulsion_bright_band_vs_dried_crisp_layering() {
     let (w, h) = (260usize, 200usize);
     let pts1 = [
-        StrokeSamplePoint { x: 40.0, y: 100.0, pressure: 0.92, ..Default::default() },
-        StrokeSamplePoint { x: 220.0, y: 100.0, pressure: 0.92, ..Default::default() },
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 100.0,
+            pressure: 0.92,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 220.0,
+            y: 100.0,
+            pressure: 0.92,
+            ..Default::default()
+        },
     ];
     let pts2 = [
-        StrokeSamplePoint { x: 130.0, y: 36.0, pressure: 0.90, ..Default::default() },
-        StrokeSamplePoint { x: 130.0, y: 164.0, pressure: 0.90, ..Default::default() },
+        StrokeSamplePoint {
+            x: 130.0,
+            y: 36.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 130.0,
+            y: 164.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
     ];
 
     // A. 湿接（两笔均湿，wet_repulsion=0.85）：交界处应比无排斥（wet_repulsion=0.0）更透亮（留出浅亮呼吸过渡带）
@@ -14611,8 +14669,18 @@ fn module3_fit_delta_strokes_registration_and_universal_ir() {
     // 1. 构造 prev（已有 1 笔水平基础墨）
     let mut world = InkPhysicsWorld::new(0x51B3_0004, w as u32, h as u32);
     let base_pts = [
-        StrokeSamplePoint { x: 35.0, y: 55.0, pressure: 0.90, ..Default::default() },
-        StrokeSamplePoint { x: 215.0, y: 55.0, pressure: 0.90, ..Default::default() },
+        StrokeSamplePoint {
+            x: 35.0,
+            y: 55.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 215.0,
+            y: 55.0,
+            pressure: 0.90,
+            ..Default::default()
+        },
     ];
     let base_req = InkStrokeRequest {
         layer_id: "s",
@@ -14635,9 +14703,24 @@ fn module3_fit_delta_strokes_registration_and_universal_ir() {
 
     // 2. 在 prev 上新增 1 笔带明显前浓后淡的弧形长笔，再人工平移 (+4, -3) 模拟分步拍照漂移
     let new_pts = [
-        StrokeSamplePoint { x: 50.0, y: 120.0, pressure: 0.92, ..Default::default() },
-        StrokeSamplePoint { x: 130.0, y: 148.0, pressure: 0.88, ..Default::default() },
-        StrokeSamplePoint { x: 215.0, y: 125.0, pressure: 0.82, ..Default::default() },
+        StrokeSamplePoint {
+            x: 50.0,
+            y: 120.0,
+            pressure: 0.92,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 130.0,
+            y: 148.0,
+            pressure: 0.88,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 215.0,
+            y: 125.0,
+            pressure: 0.82,
+            ..Default::default()
+        },
     ];
     let new_req = InkStrokeRequest {
         layer_id: "s",
@@ -14715,9 +14798,24 @@ fn module4_five_cross_genre_micro_benchmarks() {
     // Bench 3: 干笔飞白拉丝（分叉连续露出宣纸白）
     let mut world3 = InkPhysicsWorld::new(0x51B3_B003, w as u32, h as u32);
     let pts3 = [
-        StrokeSamplePoint { x: 30.0, y: 90.0, pressure: 0.72, ..Default::default() },
-        StrokeSamplePoint { x: 160.0, y: 82.0, pressure: 0.62, ..Default::default() },
-        StrokeSamplePoint { x: 290.0, y: 96.0, pressure: 0.48, ..Default::default() },
+        StrokeSamplePoint {
+            x: 30.0,
+            y: 90.0,
+            pressure: 0.72,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 160.0,
+            y: 82.0,
+            pressure: 0.62,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 290.0,
+            y: 96.0,
+            pressure: 0.48,
+            ..Default::default()
+        },
     ];
     let req3 = InkStrokeRequest {
         layer_id: "b3",
@@ -14852,7 +14950,10 @@ fn perf_tight_bbox_fit_delta_chromatic_pigment_and_track_a_parity() {
         "bright gamboge yellow stroke must be segmented via chroma delta"
     );
     let cs = &chroma_res.strokes[0];
-    assert!(cs.is_chromatic, "top-level is_chromatic metadata must be true");
+    assert!(
+        cs.is_chromatic,
+        "top-level is_chromatic metadata must be true"
+    );
     assert!(
         cs.params.get("is_chromatic").is_none(),
         "P0-1: brush_stroke params must NOT contain unknown key is_chromatic"
@@ -14933,9 +15034,14 @@ fn perf_tight_bbox_fit_delta_chromatic_pigment_and_track_a_parity() {
     );
     assert_eq!(hi_res.aligned_shift_px, [sdx, sdy]);
     assert_eq!(hi_res.strokes.len(), 1);
+    let budget_ms = if cfg!(debug_assertions) {
+        3000.0
+    } else {
+        220.0
+    };
     assert!(
-        elapsed_ms < 220.0,
-        "1024x1024 fit_delta_strokes took {elapsed_ms:.2}ms (expected < 220ms)"
+        elapsed_ms < budget_ms,
+        "1024x1024 fit_delta_strokes took {elapsed_ms:.2}ms (expected < {budget_ms:.0}ms)"
     );
 
     // 3. 轨道 A（fit_xieyi_region_strokes）同样输出统一笔锋形态与实测 ink_curve[]
@@ -14969,7 +15075,10 @@ fn perf_tight_bbox_fit_delta_chromatic_pigment_and_track_a_parity() {
     assert!(!ta_res.strokes.is_empty());
     let p0 = &ta_res.strokes[0].params;
     assert!(p0.get("tip_taper_ratio").and_then(|v| v.as_f64()).is_some());
-    assert!(p0.get("entry_taper_ratio").and_then(|v| v.as_f64()).is_some());
+    assert!(p0
+        .get("entry_taper_ratio")
+        .and_then(|v| v.as_f64())
+        .is_some());
     assert!(p0.get("exit_style").and_then(|v| v.as_str()).is_some());
 }
 
@@ -15033,7 +15142,11 @@ fn regression_26ed34f_p0_p1_wide_blob_similarity_reg_edge_suppress_and_soft_bell
         "[P0-1 blank->step04] strokes={} max_size_px={:.1} sizes={:?}",
         res_p01.strokes.len(),
         max_size_p01,
-        res_p01.strokes.iter().map(|s| s.size_px).collect::<Vec<_>>()
+        res_p01
+            .strokes
+            .iter()
+            .map(|s| s.size_px)
+            .collect::<Vec<_>>()
     );
     assert!(
         res_p01.strokes.len() >= 2,
@@ -15123,7 +15236,12 @@ fn regression_26ed34f_p0_p1_wide_blob_similarity_reg_edge_suppress_and_soft_bell
     );
     println!(
         "[P0-2+P1-1 similarity] dx={:.1} dy={:.1} angle={:.2} scale={:.3} score={:.3} strokes={}",
-        res_sim.dx, res_sim.dy, res_sim.angle_deg, res_sim.scale, res_sim.alignment_score, res_sim.strokes.len()
+        res_sim.dx,
+        res_sim.dy,
+        res_sim.angle_deg,
+        res_sim.scale,
+        res_sim.alignment_score,
+        res_sim.strokes.len()
     );
     assert!(
         (res_sim.dx - true_dx).abs() <= 3.0 && (res_sim.dy - true_dy).abs() <= 3.0,
@@ -15189,7 +15307,12 @@ fn regression_26ed34f_p0_p1_wide_blob_similarity_reg_edge_suppress_and_soft_bell
     let layer = world.layer("ink").unwrap();
     let paper_copy = canvas.clone();
     layer.composite_rect_over_base(
-        PixelRect { x0: 0, y0: 0, x1: 220, y1: 140 },
+        PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 220,
+            y1: 140,
+        },
         220,
         140,
         &paper_copy,
@@ -15304,7 +15427,11 @@ fn regression_26ed34f_p0_p1_wide_blob_similarity_reg_edge_suppress_and_soft_bell
     println!(
         "[P1-2 thin shrimp legs] recalled={} sizes={:?}",
         res_legs.strokes.len(),
-        res_legs.strokes.iter().map(|s| s.size_px).collect::<Vec<_>>()
+        res_legs
+            .strokes
+            .iter()
+            .map(|s| s.size_px)
+            .collect::<Vec<_>>()
     );
     assert_eq!(
         res_legs.strokes.len(),
@@ -15321,7 +15448,11 @@ fn regression_26ed34f_p0_p1_wide_blob_similarity_reg_edge_suppress_and_soft_bell
 
     // P1-2b (08->09 真实场景): 4 根极细前步足 + 3 块大面积低对比配准浮灰（42x42px, delta≈0.13）同屏抢占 budget=5 时，4 根细足必须优先全部召回
     let mut target_legs_haze = target_legs.clone();
-    for &(hx, hy) in &[(20usize, 18usize), (255usize, 150usize), (250usize, 18usize)] {
+    for &(hx, hy) in &[
+        (20usize, 18usize),
+        (255usize, 150usize),
+        (250usize, 18usize),
+    ] {
         for y in hy..(hy + 42).min(lh) {
             for x in hx..(hx + 42).min(lw) {
                 let o = (y * lw + x) * 4;
@@ -15344,12 +15475,20 @@ fn regression_26ed34f_p0_p1_wide_blob_similarity_reg_edge_suppress_and_soft_bell
             ..Default::default()
         },
     );
-    let thin_recalled = res_legs_haze.strokes.iter().filter(|s| s.size_px <= 6.5).count();
+    let thin_recalled = res_legs_haze
+        .strokes
+        .iter()
+        .filter(|s| s.size_px <= 6.5)
+        .count();
     println!(
         "[P1-2b legs+haze budget=5] total={} thin_recalled={} sizes={:?}",
         res_legs_haze.strokes.len(),
         thin_recalled,
-        res_legs_haze.strokes.iter().map(|s| s.size_px).collect::<Vec<_>>()
+        res_legs_haze
+            .strokes
+            .iter()
+            .map(|s| s.size_px)
+            .collect::<Vec<_>>()
     );
     assert_eq!(
         thin_recalled, 4,
@@ -15415,8 +15554,15 @@ fn regression_26ed34f_p0_p1_wide_blob_similarity_reg_edge_suppress_and_soft_bell
         s_abd.ink_tone
     );
     assert_eq!(s_abd.blend_mode, "ink_multiply");
-    assert!(s_abd.opacity >= 0.88, "P1-1: opacity too pale ({})", s_abd.opacity);
-    assert!(norm_peak >= 0.99, "P1-1: params.ink_curve must be peak-normalized to 1.0 (got {norm_peak})");
+    assert!(
+        s_abd.opacity >= 0.88,
+        "P1-1: opacity too pale ({})",
+        s_abd.opacity
+    );
+    assert!(
+        norm_peak >= 0.99,
+        "P1-1: params.ink_curve must be peak-normalized to 1.0 (got {norm_peak})"
+    );
 
     // P2-1: 高 edge_soft=0.90 + pomo_diffusion_radius_px=6.5（6步湿扩散）后，生宣笔肚内部颗粒仍保持饱满起伏
     let mut world_pomo = InkPhysicsWorld::new(888, 220, 140);
@@ -15441,7 +15587,12 @@ fn regression_26ed34f_p0_p1_wide_blob_similarity_reg_edge_suppress_and_soft_bell
     });
     let mut canvas_p = paper_copy.clone();
     world_pomo.layer("ink").unwrap().composite_rect_over_base(
-        PixelRect { x0: 0, y0: 0, x1: 220, y1: 140 },
+        PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 220,
+            y1: 140,
+        },
         220,
         140,
         &paper_copy,
@@ -15459,7 +15610,8 @@ fn regression_26ed34f_p0_p1_wide_blob_similarity_reg_edge_suppress_and_soft_bell
         }
     }
     let mean_p = lums_p.iter().sum::<f32>() / lums_p.len() as f32;
-    let std_p = (lums_p.iter().map(|&v| (v - mean_p).powi(2)).sum::<f32>() / lums_p.len() as f32).sqrt();
+    let std_p =
+        (lums_p.iter().map(|&v| (v - mean_p).powi(2)).sum::<f32>() / lums_p.len() as f32).sqrt();
     println!("[P2-1 pomo_diff=6.5 edge_soft=0.90 6-step belly grain] mean={mean_p:.1} std_dev={std_p:.2}");
     assert!(
         std_p >= 8.0,
@@ -15476,8 +15628,18 @@ fn regression_five_xuan_ink_physics_upgrades_wet_push_mist_tail_huamo_splay_and_
     {
         let mut world_wet = InkPhysicsWorld::new(0x5100, 256, 256);
         let wash_pts = vec![
-            StrokeSamplePoint { x: 40.0, y: 128.0, pressure: 0.72, ..Default::default() },
-            StrokeSamplePoint { x: 216.0, y: 128.0, pressure: 0.72, ..Default::default() },
+            StrokeSamplePoint {
+                x: 40.0,
+                y: 128.0,
+                pressure: 0.72,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 216.0,
+                y: 128.0,
+                pressure: 0.72,
+                ..Default::default()
+            },
         ];
         let mut req_wash = InkStrokeRequest::default();
         req_wash.layer_id = "wet_pair";
@@ -15493,8 +15655,18 @@ fn regression_five_xuan_ink_physics_upgrades_wet_push_mist_tail_huamo_splay_and_
         world_wet.apply_stroke(&req_wash);
 
         let dark_pts = vec![
-            StrokeSamplePoint { x: 128.0, y: 50.0, pressure: 0.80, ..Default::default() },
-            StrokeSamplePoint { x: 128.0, y: 124.0, pressure: 0.80, ..Default::default() },
+            StrokeSamplePoint {
+                x: 128.0,
+                y: 50.0,
+                pressure: 0.80,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 128.0,
+                y: 124.0,
+                pressure: 0.80,
+                ..Default::default()
+            },
         ];
         let mut req_dark = InkStrokeRequest::default();
         req_dark.layer_id = "wet_pair";
@@ -15551,9 +15723,24 @@ fn regression_five_xuan_ink_physics_upgrades_wet_push_mist_tail_huamo_splay_and_
     {
         let mut world = InkPhysicsWorld::new(0x5200, 320, 180);
         let pts = vec![
-            StrokeSamplePoint { x: 40.0, y: 90.0, pressure: 0.78, ..Default::default() },
-            StrokeSamplePoint { x: 160.0, y: 90.0, pressure: 0.74, ..Default::default() },
-            StrokeSamplePoint { x: 270.0, y: 90.0, pressure: 0.35, ..Default::default() },
+            StrokeSamplePoint {
+                x: 40.0,
+                y: 90.0,
+                pressure: 0.78,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 160.0,
+                y: 90.0,
+                pressure: 0.74,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 270.0,
+                y: 90.0,
+                pressure: 0.35,
+                ..Default::default()
+            },
         ];
         let mut req = InkStrokeRequest::default();
         req.layer_id = "mist_tail";
@@ -15611,8 +15798,18 @@ fn regression_five_xuan_ink_physics_upgrades_wet_push_mist_tail_huamo_splay_and_
     {
         let mut world = InkPhysicsWorld::new(0x5300, 256, 256);
         let pts = vec![
-            StrokeSamplePoint { x: 56.0, y: 128.0, pressure: 0.78, ..Default::default() },
-            StrokeSamplePoint { x: 200.0, y: 128.0, pressure: 0.78, ..Default::default() },
+            StrokeSamplePoint {
+                x: 56.0,
+                y: 128.0,
+                pressure: 0.78,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 200.0,
+                y: 128.0,
+                pressure: 0.78,
+                ..Default::default()
+            },
         ];
         let mut req = InkStrokeRequest::default();
         req.layer_id = "huamo";
@@ -15656,10 +15853,30 @@ fn regression_five_xuan_ink_physics_upgrades_wet_push_mist_tail_huamo_splay_and_
     {
         let mut world = InkPhysicsWorld::new(0x5400, 400, 180);
         let pts = vec![
-            StrokeSamplePoint { x: 36.0, y: 90.0, pressure: 0.84, ..Default::default() },
-            StrokeSamplePoint { x: 150.0, y: 82.0, pressure: 0.68, ..Default::default() },
-            StrokeSamplePoint { x: 270.0, y: 94.0, pressure: 0.46, ..Default::default() },
-            StrokeSamplePoint { x: 364.0, y: 108.0, pressure: 0.24, ..Default::default() },
+            StrokeSamplePoint {
+                x: 36.0,
+                y: 90.0,
+                pressure: 0.84,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 150.0,
+                y: 82.0,
+                pressure: 0.68,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 270.0,
+                y: 94.0,
+                pressure: 0.46,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 364.0,
+                y: 108.0,
+                pressure: 0.24,
+                ..Default::default()
+            },
         ];
         let mut req = InkStrokeRequest::default();
         req.layer_id = "splay_arc";
@@ -15713,8 +15930,18 @@ fn regression_five_xuan_ink_physics_upgrades_wet_push_mist_tail_huamo_splay_and_
     {
         let mut world = InkPhysicsWorld::new(0x5500, 200, 200);
         let pts = vec![
-            StrokeSamplePoint { x: 40.0, y: 100.0, pressure: 0.88, ..Default::default() },
-            StrokeSamplePoint { x: 160.0, y: 100.0, pressure: 0.88, ..Default::default() },
+            StrokeSamplePoint {
+                x: 40.0,
+                y: 100.0,
+                pressure: 0.88,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 160.0,
+                y: 100.0,
+                pressure: 0.88,
+                ..Default::default()
+            },
         ];
         for pass in 0..3u64 {
             let mut req = InkStrokeRequest::default();
@@ -15779,10 +16006,30 @@ fn regression_feibai_six_physics_defects_progressive_bend_whip_powder_dynamic_an
     {
         let mut world = InkPhysicsWorld::new(0xFB01, 400, 320);
         let pts = vec![
-            StrokeSamplePoint { x: 208.0, y: 248.0, pressure: 0.86, ..Default::default() },
-            StrokeSamplePoint { x: 265.0, y: 175.0, pressure: 0.78, ..Default::default() },
-            StrokeSamplePoint { x: 292.0, y: 118.0, pressure: 0.56, ..Default::default() },
-            StrokeSamplePoint { x: 192.0, y: 132.0, pressure: 0.28, ..Default::default() },
+            StrokeSamplePoint {
+                x: 208.0,
+                y: 248.0,
+                pressure: 0.86,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 265.0,
+                y: 175.0,
+                pressure: 0.78,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 292.0,
+                y: 118.0,
+                pressure: 0.56,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 192.0,
+                y: 132.0,
+                pressure: 0.28,
+                ..Default::default()
+            },
         ];
         let mut req = InkStrokeRequest::default();
         req.layer_id = "kubi_bend";
@@ -15806,7 +16053,9 @@ fn regression_feibai_six_physics_defects_progressive_bend_whip_powder_dynamic_an
             for y in (cy - rad).max(0)..=(cy + rad).min(319) {
                 for x in (cx - rad).max(0)..=(cx + rad).min(399) {
                     let o = (y as usize * 400 + x as usize) * 4;
-                    let l = 0.299 * rgba[o] as f64 + 0.587 * rgba[o + 1] as f64 + 0.114 * rgba[o + 2] as f64;
+                    let l = 0.299 * rgba[o] as f64
+                        + 0.587 * rgba[o + 1] as f64
+                        + 0.114 * rgba[o + 2] as f64;
                     tot += 1;
                     if l < 130.0 {
                         dark += 1;
@@ -15825,7 +16074,9 @@ fn regression_feibai_six_physics_defects_progressive_bend_whip_powder_dynamic_an
         for y in 112..146usize {
             for x in 196..278usize {
                 let o = (y * 400 + x) * 4;
-                let l = 0.299 * rgba[o] as f64 + 0.587 * rgba[o + 1] as f64 + 0.114 * rgba[o + 2] as f64;
+                let l = 0.299 * rgba[o] as f64
+                    + 0.587 * rgba[o + 1] as f64
+                    + 0.114 * rgba[o + 2] as f64;
                 if l < 215.0 {
                     tail_ink_px += 1;
                     let mut nb = 0usize;
@@ -15833,7 +16084,9 @@ fn regression_feibai_six_physics_defects_progressive_bend_whip_powder_dynamic_an
                         let nx = (x as isize + dx) as usize;
                         let ny = (y as isize + dy) as usize;
                         let no = (ny * 400 + nx) * 4;
-                        let nl = 0.299 * rgba[no] as f64 + 0.587 * rgba[no + 1] as f64 + 0.114 * rgba[no + 2] as f64;
+                        let nl = 0.299 * rgba[no] as f64
+                            + 0.587 * rgba[no + 1] as f64
+                            + 0.114 * rgba[no + 2] as f64;
                         if nl < 215.0 {
                             nb += 1;
                         }
@@ -15865,8 +16118,18 @@ fn regression_feibai_six_physics_defects_progressive_bend_whip_powder_dynamic_an
     // 4: 灰粉干擦过渡 + dry_brush=0.65/paper_bite=0.35 vs dry_brush=0.90/paper_bite=0.55 动态范围清晰拉开
     {
         let pts = vec![
-            StrokeSamplePoint { x: 40.0, y: 90.0, pressure: 0.76, ..Default::default() },
-            StrokeSamplePoint { x: 320.0, y: 90.0, pressure: 0.62, ..Default::default() },
+            StrokeSamplePoint {
+                x: 40.0,
+                y: 90.0,
+                pressure: 0.76,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 320.0,
+                y: 90.0,
+                pressure: 0.62,
+                ..Default::default()
+            },
         ];
         let run_dry = |water: f32, splay: f32, bite: f32| -> (f64, f64) {
             let mut world = InkPhysicsWorld::new(0xFB04, 360, 180);
@@ -15891,7 +16154,9 @@ fn regression_feibai_six_physics_defects_progressive_bend_whip_powder_dynamic_an
             for y in 74..106usize {
                 for x in 120..290usize {
                     let o = (y * 360 + x) * 4;
-                    let l = 0.299 * rgba[o] as f64 + 0.587 * rgba[o + 1] as f64 + 0.114 * rgba[o + 2] as f64;
+                    let l = 0.299 * rgba[o] as f64
+                        + 0.587 * rgba[o + 1] as f64
+                        + 0.114 * rgba[o + 2] as f64;
                     tot += 1;
                     if l > 225.0 {
                         white_open += 1;
@@ -15900,7 +16165,10 @@ fn regression_feibai_six_physics_defects_progressive_bend_whip_powder_dynamic_an
                     }
                 }
             }
-            (white_open as f64 / tot as f64, powder_gray as f64 / tot as f64)
+            (
+                white_open as f64 / tot as f64,
+                powder_gray as f64 / tot as f64,
+            )
         };
         // 对应 dry_brush=0.65 (water=0.207, splay=0.44, bite=0.35) vs dry_brush=0.90 (water=0.102, splay=0.66, bite=0.55)
         let (open_65, gray_65) = run_dry(0.207, 0.44, 0.35);
@@ -15922,12 +16190,32 @@ fn regression_feibai_six_physics_defects_progressive_bend_whip_powder_dynamic_an
     {
         let mut world = InkPhysicsWorld::new(0xFB06, 200, 200);
         let h_pts = vec![
-            StrokeSamplePoint { x: 30.0, y: 100.0, pressure: 0.85, ..Default::default() },
-            StrokeSamplePoint { x: 170.0, y: 100.0, pressure: 0.85, ..Default::default() },
+            StrokeSamplePoint {
+                x: 30.0,
+                y: 100.0,
+                pressure: 0.85,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 170.0,
+                y: 100.0,
+                pressure: 0.85,
+                ..Default::default()
+            },
         ];
         let v_pts = vec![
-            StrokeSamplePoint { x: 100.0, y: 30.0, pressure: 0.88, ..Default::default() },
-            StrokeSamplePoint { x: 100.0, y: 170.0, pressure: 0.88, ..Default::default() },
+            StrokeSamplePoint {
+                x: 100.0,
+                y: 30.0,
+                pressure: 0.88,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 100.0,
+                y: 170.0,
+                pressure: 0.88,
+                ..Default::default()
+            },
         ];
         let mut r1 = InkStrokeRequest::default();
         r1.layer_id = "cross_dark";
@@ -15965,15 +16253,24 @@ fn regression_feibai_six_physics_defects_progressive_bend_whip_powder_dynamic_an
                 sr += rgba[o] as f64;
                 sg += rgba[o + 1] as f64;
                 sb += rgba[o + 2] as f64;
-                lumas.push(0.299 * rgba[o] as f64 + 0.587 * rgba[o + 1] as f64 + 0.114 * rgba[o + 2] as f64);
+                lumas.push(
+                    0.299 * rgba[o] as f64
+                        + 0.587 * rgba[o + 1] as f64
+                        + 0.114 * rgba[o + 2] as f64,
+                );
             }
         }
         let n = lumas.len() as f64;
         let (mr, mg, mb) = (sr / n, sg / n, sb / n);
         let ml = lumas.iter().sum::<f64>() / n;
         let sd = (lumas.iter().map(|v| (v - ml).powi(2)).sum::<f64>() / n).sqrt();
-        eprintln!("[Feibai 6 nong+jiao cross] mean_rgb=[{mr:.2}, {mg:.2}, {mb:.2}] std_dev={sd:.2}");
-        assert!(mr <= 24.0 && mg <= 23.0 && mb <= 22.0, "Cross dark ink must stay deep black: [{mr:.2}, {mg:.2}, {mb:.2}]");
+        eprintln!(
+            "[Feibai 6 nong+jiao cross] mean_rgb=[{mr:.2}, {mg:.2}, {mb:.2}] std_dev={sd:.2}"
+        );
+        assert!(
+            mr <= 24.0 && mg <= 23.0 && mb <= 22.0,
+            "Cross dark ink must stay deep black: [{mr:.2}, {mg:.2}, {mb:.2}]"
+        );
         assert!(mr > mb + 1.5 && sd >= 1.5, "Cross dark ink must show warm pine-soot sheen (R>B+1.5) & micro-fiber texture (std>=1.5): [{mr:.2},{mg:.2},{mb:.2}] sd={sd:.2}");
     }
 }
@@ -15988,8 +16285,18 @@ fn regression_wet_on_wet_natural_seam_pale_ring_and_wild_feibai_roughness() {
     {
         let mut world = InkPhysicsWorld::new(0xFA11, 260, 200);
         let dan_pts = vec![
-            StrokeSamplePoint { x: 75.0, y: 100.0, pressure: 0.78, ..Default::default() },
-            StrokeSamplePoint { x: 145.0, y: 100.0, pressure: 0.80, ..Default::default() },
+            StrokeSamplePoint {
+                x: 75.0,
+                y: 100.0,
+                pressure: 0.78,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 145.0,
+                y: 100.0,
+                pressure: 0.80,
+                ..Default::default()
+            },
         ];
         let mut r_dan = InkStrokeRequest::default();
         r_dan.layer_id = "wet_pair";
@@ -16007,9 +16314,24 @@ fn regression_wet_on_wet_natural_seam_pale_ring_and_wild_feibai_roughness() {
         world.apply_stroke(&r_dan);
 
         let jiao_pts = vec![
-            StrokeSamplePoint { x: 148.0, y: 55.0, pressure: 0.82, ..Default::default() },
-            StrokeSamplePoint { x: 132.0, y: 100.0, pressure: 0.86, ..Default::default() },
-            StrokeSamplePoint { x: 148.0, y: 145.0, pressure: 0.82, ..Default::default() },
+            StrokeSamplePoint {
+                x: 148.0,
+                y: 55.0,
+                pressure: 0.82,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 132.0,
+                y: 100.0,
+                pressure: 0.86,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 148.0,
+                y: 145.0,
+                pressure: 0.82,
+                ..Default::default()
+            },
         ];
         let mut r_jiao = InkStrokeRequest::default();
         r_jiao.layer_id = "wet_pair";
@@ -16083,11 +16405,36 @@ fn regression_wet_on_wet_natural_seam_pale_ring_and_wild_feibai_roughness() {
     //    且急弯收尾呈炸锋散毫而非均质硬楔形；同时外侧分叉丝具备有机纸纹错落感。
     {
         let arc_pts = vec![
-            StrokeSamplePoint { x: 42.0, y: 210.0, pressure: 0.72, ..Default::default() },
-            StrokeSamplePoint { x: 64.0, y: 120.0, pressure: 0.62, ..Default::default() },
-            StrokeSamplePoint { x: 130.0, y: 58.0, pressure: 0.56, ..Default::default() },
-            StrokeSamplePoint { x: 214.0, y: 78.0, pressure: 0.48, ..Default::default() },
-            StrokeSamplePoint { x: 256.0, y: 158.0, pressure: 0.24, ..Default::default() },
+            StrokeSamplePoint {
+                x: 42.0,
+                y: 210.0,
+                pressure: 0.72,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 64.0,
+                y: 120.0,
+                pressure: 0.62,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 130.0,
+                y: 58.0,
+                pressure: 0.56,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 214.0,
+                y: 78.0,
+                pressure: 0.48,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 256.0,
+                y: 158.0,
+                pressure: 0.24,
+                ..Default::default()
+            },
         ];
         let run_arc = |dry_brush: f32, paper_bite: f32, water: f32| -> (f64, f64, f64, f64) {
             let mut world = InkPhysicsWorld::new(0xFA22, 300, 260);
@@ -16112,7 +16459,9 @@ fn regression_wet_on_wet_natural_seam_pale_ring_and_wild_feibai_roughness() {
             for y in 20..240 {
                 for x in 20..285 {
                     let o = (y * 300 + x) * 4;
-                    let luma = 0.299 * rgba[o] as f64 + 0.587 * rgba[o + 1] as f64 + 0.114 * rgba[o + 2] as f64;
+                    let luma = 0.299 * rgba[o] as f64
+                        + 0.587 * rgba[o + 1] as f64
+                        + 0.114 * rgba[o + 2] as f64;
                     let dark = (244.0 - luma).max(0.0);
                     if dark > 115.0 {
                         solid_ink += 1;
@@ -16128,7 +16477,12 @@ fn regression_wet_on_wet_natural_seam_pale_ring_and_wild_feibai_roughness() {
             let t_std = (tail_vals.iter().map(|v| (v - t_mean).powi(2)).sum::<f64>()
                 / tail_vals.len().max(1) as f64)
                 .sqrt();
-            (solid_ink as f64, powder_gray as f64, t_std, tail_vals.len() as f64)
+            (
+                solid_ink as f64,
+                powder_gray as f64,
+                t_std,
+                tail_vals.len() as f64,
+            )
         };
         let (solid_65, gray_65, std_65, _) = run_arc(0.44, 0.35, 0.207);
         let (solid_90, gray_90, std_90, tail_n90) = run_arc(0.66, 0.55, 0.102);
@@ -16256,8 +16610,7 @@ fn advance_drying_layer_valley_granulation_and_transparent_optical_parity() {
     use crate::two_phase_fluid::{advance_drying_layer, FluidStepParams, InkFluidTile};
     use crate::xuan_substrate::{LayerXuanState, PaperSubstrateSpec, XuanPaperKind};
 
-    let mut layer =
-        LayerXuanState::new(PaperSubstrateSpec::from_kind(XuanPaperKind::XuanRaw), 42);
+    let mut layer = LayerXuanState::new(PaperSubstrateSpec::from_kind(XuanPaperKind::XuanRaw), 42);
     let coord = TileCoord::new(0, 0);
     let mut ft = Box::new(InkFluidTile::default());
     for i in 0..(TILE_SIZE * TILE_SIZE) {
@@ -16277,8 +16630,14 @@ fn advance_drying_layer_valley_granulation_and_transparent_optical_parity() {
     let (dirty, _) = advance_drying_layer(&mut layer, 64, 64, &params, 8.0);
     assert!(!dirty.is_empty());
 
-    let fix = layer.fixture_tiles.get(coord).expect("fixture tile populated");
-    let fiber = layer.fiber_cache.get(&coord).expect("fiber cache populated");
+    let fix = layer
+        .fixture_tiles
+        .get(coord)
+        .expect("fixture tile populated");
+    let fiber = layer
+        .fiber_cache
+        .get(&coord)
+        .expect("fiber cache populated");
     let mut valley_sum = 0.0f64;
     let mut valley_n = 0usize;
     let mut crest_sum = 0.0f64;
@@ -16326,8 +16685,18 @@ fn advance_drying_layer_valley_granulation_and_transparent_optical_parity() {
 fn p0_1_zero_bite_saturated_edge_smoothness_on_sized_xuan() {
     let mut world = InkPhysicsWorld::new(0x7101, 240, 140);
     let pts = vec![
-        StrokeSamplePoint { x: 30.0, y: 70.0, pressure: 0.85, ..Default::default() },
-        StrokeSamplePoint { x: 210.0, y: 70.0, pressure: 0.85, ..Default::default() },
+        StrokeSamplePoint {
+            x: 30.0,
+            y: 70.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 210.0,
+            y: 70.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
     ];
     let mut req = InkStrokeRequest::default();
     req.layer_id = "L_smooth";
@@ -16363,11 +16732,7 @@ fn p0_1_zero_bite_saturated_edge_smoothness_on_sized_xuan() {
         edge_ys.push(first_dark.expect("stroke should cover middle span"));
     }
     let mean_y = edge_ys.iter().sum::<f32>() / edge_ys.len() as f32;
-    let var_y = edge_ys
-        .iter()
-        .map(|&y| (y - mean_y).powi(2))
-        .sum::<f32>()
-        / edge_ys.len() as f32;
+    let var_y = edge_ys.iter().map(|&y| (y - mean_y).powi(2)).sum::<f32>() / edge_ys.len() as f32;
     let std_y = var_y.sqrt();
     let max_step = edge_ys
         .windows(2)
@@ -16454,8 +16819,18 @@ fn p0_3_dark_ink_preserves_blackness_over_blotted_zhe_shi_and_wet_wash() {
     {
         let mut world = InkPhysicsWorld::new(0x7103, 240, 160);
         let ground_pts = vec![
-            StrokeSamplePoint { x: 120.0, y: 80.0, pressure: 0.90, ..Default::default() },
-            StrokeSamplePoint { x: 210.0, y: 80.0, pressure: 0.90, ..Default::default() },
+            StrokeSamplePoint {
+                x: 120.0,
+                y: 80.0,
+                pressure: 0.90,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 210.0,
+                y: 80.0,
+                pressure: 0.90,
+                ..Default::default()
+            },
         ];
         let mut g_req = InkStrokeRequest::default();
         g_req.layer_id = "L_same";
@@ -16474,8 +16849,18 @@ fn p0_3_dark_ink_preserves_blackness_over_blotted_zhe_shi_and_wet_wash() {
         world.advance_drying("L_same", 8.0);
 
         let ink_pts = vec![
-            StrokeSamplePoint { x: 30.0, y: 80.0, pressure: 0.88, ..Default::default() },
-            StrokeSamplePoint { x: 205.0, y: 80.0, pressure: 0.88, ..Default::default() },
+            StrokeSamplePoint {
+                x: 30.0,
+                y: 80.0,
+                pressure: 0.88,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 205.0,
+                y: 80.0,
+                pressure: 0.88,
+                ..Default::default()
+            },
         ];
         let mut i_req = InkStrokeRequest::default();
         i_req.layer_id = "L_same";
@@ -16519,8 +16904,18 @@ fn p0_3_dark_ink_preserves_blackness_over_blotted_zhe_shi_and_wet_wash() {
     {
         let mut world = InkPhysicsWorld::new(0x7104, 240, 160);
         let wash_pts = vec![
-            StrokeSamplePoint { x: 110.0, y: 80.0, pressure: 0.85, ..Default::default() },
-            StrokeSamplePoint { x: 205.0, y: 80.0, pressure: 0.85, ..Default::default() },
+            StrokeSamplePoint {
+                x: 110.0,
+                y: 80.0,
+                pressure: 0.85,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 205.0,
+                y: 80.0,
+                pressure: 0.85,
+                ..Default::default()
+            },
         ];
         let mut w_req = InkStrokeRequest::default();
         w_req.layer_id = "L_wet";
@@ -16536,8 +16931,18 @@ fn p0_3_dark_ink_preserves_blackness_over_blotted_zhe_shi_and_wet_wash() {
         world.apply_stroke(&w_req);
 
         let ink_pts = vec![
-            StrokeSamplePoint { x: 30.0, y: 80.0, pressure: 0.88, ..Default::default() },
-            StrokeSamplePoint { x: 200.0, y: 80.0, pressure: 0.88, ..Default::default() },
+            StrokeSamplePoint {
+                x: 30.0,
+                y: 80.0,
+                pressure: 0.88,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 200.0,
+                y: 80.0,
+                pressure: 0.88,
+                ..Default::default()
+            },
         ];
         let mut i_req = InkStrokeRequest::default();
         i_req.layer_id = "L_wet";
@@ -16576,9 +16981,27 @@ fn p0_3_dark_ink_preserves_blackness_over_blotted_zhe_shi_and_wet_wash() {
 fn p1_4_huifeng_with_widths_stays_rounded_and_bends_stay_plump() {
     let mut world = InkPhysicsWorld::new(0x7105, 160, 220);
     let pts = vec![
-        StrokeSamplePoint { x: 80.0, y: 30.0, pressure: 0.85, width: Some(24.0), ..Default::default() },
-        StrokeSamplePoint { x: 80.0, y: 100.0, pressure: 0.85, width: Some(24.0), ..Default::default() },
-        StrokeSamplePoint { x: 80.0, y: 170.0, pressure: 0.85, width: Some(24.0), ..Default::default() },
+        StrokeSamplePoint {
+            x: 80.0,
+            y: 30.0,
+            pressure: 0.85,
+            width: Some(24.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 80.0,
+            y: 100.0,
+            pressure: 0.85,
+            width: Some(24.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 80.0,
+            y: 170.0,
+            pressure: 0.85,
+            width: Some(24.0),
+            ..Default::default()
+        },
     ];
     let mut req = InkStrokeRequest::default();
     req.layer_id = "L_hui";
@@ -16627,8 +17050,18 @@ fn p1_5_wet_on_wet_dan_jiao_smooth_rim_diffusion() {
     let run_case = |dry_first: bool| -> (f64, usize, f64) {
         let mut world = InkPhysicsWorld::new(0x7106, 220, 160);
         let wash_pts = vec![
-            StrokeSamplePoint { x: 40.0, y: 80.0, pressure: 0.85, ..Default::default() },
-            StrokeSamplePoint { x: 180.0, y: 80.0, pressure: 0.85, ..Default::default() },
+            StrokeSamplePoint {
+                x: 40.0,
+                y: 80.0,
+                pressure: 0.85,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 180.0,
+                y: 80.0,
+                pressure: 0.85,
+                ..Default::default()
+            },
         ];
         let mut w_req = InkStrokeRequest::default();
         w_req.layer_id = "L_pomo";
@@ -16647,8 +17080,18 @@ fn p1_5_wet_on_wet_dan_jiao_smooth_rim_diffusion() {
         }
 
         let jiao_pts = vec![
-            StrokeSamplePoint { x: 75.0, y: 80.0, pressure: 0.85, ..Default::default() },
-            StrokeSamplePoint { x: 145.0, y: 80.0, pressure: 0.85, ..Default::default() },
+            StrokeSamplePoint {
+                x: 75.0,
+                y: 80.0,
+                pressure: 0.85,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 145.0,
+                y: 80.0,
+                pressure: 0.85,
+                ..Default::default()
+            },
         ];
         let mut j_req = InkStrokeRequest::default();
         j_req.layer_id = "L_pomo";
@@ -16694,10 +17137,30 @@ fn p1_5_wet_on_wet_dan_jiao_smooth_rim_diffusion() {
 fn p1_6_dry_brush_powder_graze_and_high_speed_fine_wisps() {
     let mut world = InkPhysicsWorld::new(0x7107, 360, 140);
     let pts = vec![
-        StrokeSamplePoint { x: 30.0, y: 70.0, pressure: 0.85, ..Default::default() },
-        StrokeSamplePoint { x: 140.0, y: 72.0, pressure: 0.65, ..Default::default() },
-        StrokeSamplePoint { x: 245.0, y: 78.0, pressure: 0.40, ..Default::default() },
-        StrokeSamplePoint { x: 330.0, y: 88.0, pressure: 0.22, ..Default::default() },
+        StrokeSamplePoint {
+            x: 30.0,
+            y: 70.0,
+            pressure: 0.85,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 140.0,
+            y: 72.0,
+            pressure: 0.65,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 245.0,
+            y: 78.0,
+            pressure: 0.40,
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 330.0,
+            y: 88.0,
+            pressure: 0.22,
+            ..Default::default()
+        },
     ];
     let mut req = InkStrokeRequest::default();
     req.layer_id = "L_dry";
@@ -16760,10 +17223,34 @@ fn p0_2_short_dot_eccentric_belly_preserves_pointed_entry_and_smooth_edge() {
     // 精确复现「下」字右点（总长 ~27px，widths=[5.5, 11.5, 26.5, 35.5]，paper_bite=0.04）
     let mut world = InkPhysicsWorld::new(0x7201, 140, 140);
     let pts = vec![
-        StrokeSamplePoint { x: 44.0, y: 50.0, pressure: 0.45, width: Some(5.5), ..Default::default() },
-        StrokeSamplePoint { x: 52.0, y: 54.0, pressure: 0.62, width: Some(11.5), ..Default::default() },
-        StrokeSamplePoint { x: 60.0, y: 60.0, pressure: 0.85, width: Some(26.5), ..Default::default() },
-        StrokeSamplePoint { x: 66.0, y: 67.0, pressure: 0.96, width: Some(35.5), ..Default::default() },
+        StrokeSamplePoint {
+            x: 44.0,
+            y: 50.0,
+            pressure: 0.45,
+            width: Some(5.5),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 52.0,
+            y: 54.0,
+            pressure: 0.62,
+            width: Some(11.5),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 60.0,
+            y: 60.0,
+            pressure: 0.85,
+            width: Some(26.5),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 66.0,
+            y: 67.0,
+            pressure: 0.96,
+            width: Some(35.5),
+            ..Default::default()
+        },
     ];
     let mut req = InkStrokeRequest::default();
     req.layer_id = "L_dot";
@@ -16787,9 +17274,8 @@ fn p0_2_short_dot_eccentric_belly_preserves_pointed_entry_and_smooth_edge() {
             return false;
         }
         let off = (y as usize * 140 + x as usize) * 4;
-        let l = 0.299 * rgba[off] as f32
-            + 0.587 * rgba[off + 1] as f32
-            + 0.114 * rgba[off + 2] as f32;
+        let l =
+            0.299 * rgba[off] as f32 + 0.587 * rgba[off + 1] as f32 + 0.114 * rgba[off + 2] as f32;
         l < 160.0
     };
 
@@ -16819,7 +17305,11 @@ fn p0_2_short_dot_eccentric_belly_preserves_pointed_entry_and_smooth_edge() {
                 hi = d;
             }
         }
-        if found { (hi - lo + 1) as f32 } else { 0.0 }
+        if found {
+            (hi - lo + 1) as f32
+        } else {
+            0.0
+        }
     };
 
     let w_entry = measure_width_at(2.0);
@@ -16867,9 +17357,27 @@ fn extrapolated_cangfeng_entry_opaque_mineral_and_dense_bend_invariance() {
     {
         let mut world = InkPhysicsWorld::new(0x7202, 220, 120);
         let pts = vec![
-            StrokeSamplePoint { x: 40.0, y: 60.0, pressure: 0.88, width: Some(24.0), ..Default::default() },
-            StrokeSamplePoint { x: 100.0, y: 60.0, pressure: 0.82, width: Some(22.0), ..Default::default() },
-            StrokeSamplePoint { x: 180.0, y: 60.0, pressure: 0.85, width: Some(24.0), ..Default::default() },
+            StrokeSamplePoint {
+                x: 40.0,
+                y: 60.0,
+                pressure: 0.88,
+                width: Some(24.0),
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 100.0,
+                y: 60.0,
+                pressure: 0.82,
+                width: Some(22.0),
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 180.0,
+                y: 60.0,
+                pressure: 0.85,
+                width: Some(24.0),
+                ..Default::default()
+            },
         ];
         let mut req = InkStrokeRequest::default();
         req.layer_id = "L_cf";
@@ -16891,7 +17399,10 @@ fn extrapolated_cangfeng_entry_opaque_mineral_and_dense_bend_invariance() {
         let dark_at_entry = (48..=72usize)
             .filter(|&y| {
                 let off = (y * 220 + 42) * 4;
-                (0.299 * rgba[off] as f32 + 0.587 * rgba[off + 1] as f32 + 0.114 * rgba[off + 2] as f32) < 120.0
+                (0.299 * rgba[off] as f32
+                    + 0.587 * rgba[off + 1] as f32
+                    + 0.114 * rgba[off + 2] as f32)
+                    < 120.0
             })
             .count();
         assert!(
@@ -16904,8 +17415,18 @@ fn extrapolated_cangfeng_entry_opaque_mineral_and_dense_bend_invariance() {
     {
         let mut world = InkPhysicsWorld::new(0x7203, 180, 140);
         let dark_pts = vec![
-            StrokeSamplePoint { x: 30.0, y: 70.0, pressure: 0.92, ..Default::default() },
-            StrokeSamplePoint { x: 150.0, y: 70.0, pressure: 0.92, ..Default::default() },
+            StrokeSamplePoint {
+                x: 30.0,
+                y: 70.0,
+                pressure: 0.92,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 150.0,
+                y: 70.0,
+                pressure: 0.92,
+                ..Default::default()
+            },
         ];
         let mut dark_req = InkStrokeRequest::default();
         dark_req.layer_id = "L_min";
@@ -16921,8 +17442,18 @@ fn extrapolated_cangfeng_entry_opaque_mineral_and_dense_bend_invariance() {
         world.apply_stroke(&dark_req);
 
         let white_pts = vec![
-            StrokeSamplePoint { x: 90.0, y: 30.0, pressure: 0.90, ..Default::default() },
-            StrokeSamplePoint { x: 90.0, y: 110.0, pressure: 0.90, ..Default::default() },
+            StrokeSamplePoint {
+                x: 90.0,
+                y: 30.0,
+                pressure: 0.90,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 90.0,
+                y: 110.0,
+                pressure: 0.90,
+                ..Default::default()
+            },
         ];
         let mut white_req = InkStrokeRequest::default();
         white_req.layer_id = "L_min";
@@ -16948,11 +17479,15 @@ fn extrapolated_cangfeng_entry_opaque_mineral_and_dense_bend_invariance() {
         for y in 66..=74usize {
             for x in 86..=94usize {
                 let off = (y * 180 + x) * 4;
-                sum_cross += 0.299 * rgba[off] as f32 + 0.587 * rgba[off + 1] as f32 + 0.114 * rgba[off + 2] as f32;
+                sum_cross += 0.299 * rgba[off] as f32
+                    + 0.587 * rgba[off + 1] as f32
+                    + 0.114 * rgba[off + 2] as f32;
             }
             for x in 46..=54usize {
                 let off = (y * 180 + x) * 4;
-                sum_dark += 0.299 * rgba[off] as f32 + 0.587 * rgba[off + 1] as f32 + 0.114 * rgba[off + 2] as f32;
+                sum_dark += 0.299 * rgba[off] as f32
+                    + 0.587 * rgba[off + 1] as f32
+                    + 0.114 * rgba[off + 2] as f32;
             }
         }
         let l_cross = sum_cross / 81.0;
@@ -16994,7 +17529,9 @@ fn extrapolated_cangfeng_entry_opaque_mineral_and_dense_bend_invariance() {
             let bg = [248u8, 244, 236];
             let rgba = render_layer_rgba(&world, "L_bend", bg);
             rgba.chunks_exact(4)
-                .filter(|c| (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) < 160.0)
+                .filter(|c| {
+                    (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) < 160.0
+                })
                 .count() as f32
         };
         let area_coarse = render_bend(false);
@@ -17011,10 +17548,34 @@ fn extrapolated_cangfeng_entry_opaque_mineral_and_dense_bend_invariance() {
 fn soft_brush_organic_arc_monotone_width_and_bowed_chisel() {
     // 1. Fritsch-Carlson 保单调三次宽度插值：零过冲且控制点处无分段线性折棱
     let sparse = vec![
-        StrokeSamplePoint { x: 20.0, y: 60.0, pressure: 0.35, width: Some(6.0), ..Default::default() },
-        StrokeSamplePoint { x: 80.0, y: 46.0, pressure: 0.72, width: Some(18.0), ..Default::default() },
-        StrokeSamplePoint { x: 140.0, y: 54.0, pressure: 0.92, width: Some(30.0), ..Default::default() },
-        StrokeSamplePoint { x: 200.0, y: 80.0, pressure: 0.50, width: Some(12.0), ..Default::default() },
+        StrokeSamplePoint {
+            x: 20.0,
+            y: 60.0,
+            pressure: 0.35,
+            width: Some(6.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 80.0,
+            y: 46.0,
+            pressure: 0.72,
+            width: Some(18.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 140.0,
+            y: 54.0,
+            pressure: 0.92,
+            width: Some(30.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 200.0,
+            y: 80.0,
+            pressure: 0.50,
+            width: Some(12.0),
+            ..Default::default()
+        },
     ];
     let resampled = crate::bristle3d::resample_elastic_spline(&sparse, 0.45, 62.0);
     assert!(resampled.len() > sparse.len() * 3);
@@ -17057,15 +17618,30 @@ fn soft_brush_organic_arc_monotone_width_and_bowed_chisel() {
         .chunks_exact(4)
         .filter(|c| (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) < 160.0)
         .count();
-    assert!(ink_px > 1800, "Soft brush arc stroke should render rich continuous ink: {ink_px}");
+    assert!(
+        ink_px > 1800,
+        "Soft brush arc stroke should render rich continuous ink: {ink_px}"
+    );
 }
 
 #[test]
 fn brush_physics_inertia_single_tap_hook_taper_and_wash_corner_rounding() {
     // 1. 逆锋微钩收尖：pre/post 宽度应低于起收主体宽度，不拖带全宽硬圆柱
     let base_pts = vec![
-        StrokeSamplePoint { x: 40.0, y: 60.0, pressure: 0.85, width: Some(24.0), ..Default::default() },
-        StrokeSamplePoint { x: 140.0, y: 60.0, pressure: 0.85, width: Some(24.0), ..Default::default() },
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 60.0,
+            pressure: 0.85,
+            width: Some(24.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 140.0,
+            y: 60.0,
+            pressure: 0.85,
+            width: Some(24.0),
+            ..Default::default()
+        },
     ];
     let hooked = crate::bristle3d::apply_micro_reverse_hook(
         &base_pts,
@@ -17079,7 +17655,12 @@ fn brush_physics_inertia_single_tap_hook_taper_and_wash_corner_rounding() {
     // 2. 单点落笔/苔点：无倾角时自然 45° 斜落圆润成点，不呈水平子弹头
     {
         let mut world = InkPhysicsWorld::new(0x7401, 120, 120);
-        let tap = vec![StrokeSamplePoint { x: 60.0, y: 60.0, pressure: 0.88, ..Default::default() }];
+        let tap = vec![StrokeSamplePoint {
+            x: 60.0,
+            y: 60.0,
+            pressure: 0.88,
+            ..Default::default()
+        }];
         let mut req = InkStrokeRequest::default();
         req.layer_id = "L_tap";
         req.brush_name = "maobi-yanghao";
@@ -17099,17 +17680,40 @@ fn brush_physics_inertia_single_tap_hook_taper_and_wash_corner_rounding() {
             .chunks_exact(4)
             .filter(|c| (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) < 160.0)
             .count();
-        assert!(ink_px > 260, "Single-tap dot should render plump organic touch: {ink_px}");
+        assert!(
+            ink_px > 260,
+            "Single-tap dot should render plump organic touch: {ink_px}"
+        );
     }
 
     // 3. 笔毫铺毫/回弹惯性：羊毫急提时过渡平滑无瞬断阶梯
     {
         let mut world = InkPhysicsWorld::new(0x7402, 220, 120);
         let pts = vec![
-            StrokeSamplePoint { x: 30.0, y: 60.0, pressure: 0.92, ..Default::default() },
-            StrokeSamplePoint { x: 100.0, y: 60.0, pressure: 0.92, ..Default::default() },
-            StrokeSamplePoint { x: 104.0, y: 60.0, pressure: 0.25, ..Default::default() },
-            StrokeSamplePoint { x: 180.0, y: 60.0, pressure: 0.25, ..Default::default() },
+            StrokeSamplePoint {
+                x: 30.0,
+                y: 60.0,
+                pressure: 0.92,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 100.0,
+                y: 60.0,
+                pressure: 0.92,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 104.0,
+                y: 60.0,
+                pressure: 0.25,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 180.0,
+                y: 60.0,
+                pressure: 0.25,
+                ..Default::default()
+            },
         ];
         let mut req = InkStrokeRequest::default();
         req.layer_id = "L_inert";
@@ -17130,7 +17734,10 @@ fn brush_physics_inertia_single_tap_hook_taper_and_wash_corner_rounding() {
             (20..100usize)
                 .filter(|&y| {
                     let off = (y * 220 + x) * 4;
-                    (0.299 * rgba[off] as f32 + 0.587 * rgba[off + 1] as f32 + 0.114 * rgba[off + 2] as f32) < 160.0
+                    (0.299 * rgba[off] as f32
+                        + 0.587 * rgba[off + 1] as f32
+                        + 0.114 * rgba[off + 2] as f32)
+                        < 160.0
                 })
                 .count()
         };
@@ -17163,8 +17770,12 @@ fn brush_physics_inertia_single_tap_hook_taper_and_wash_corner_rounding() {
         let rgba = render_layer_rgba(&world, "L_wash_r", bg);
         let corner_off = (41 * 200 + 41) * 4;
         let center_off = (100 * 200 + 100) * 4;
-        let l_corner = 0.299 * rgba[corner_off] as f32 + 0.587 * rgba[corner_off + 1] as f32 + 0.114 * rgba[corner_off + 2] as f32;
-        let l_center = 0.299 * rgba[center_off] as f32 + 0.587 * rgba[center_off + 1] as f32 + 0.114 * rgba[center_off + 2] as f32;
+        let l_corner = 0.299 * rgba[corner_off] as f32
+            + 0.587 * rgba[corner_off + 1] as f32
+            + 0.114 * rgba[corner_off + 2] as f32;
+        let l_center = 0.299 * rgba[center_off] as f32
+            + 0.587 * rgba[center_off + 1] as f32
+            + 0.114 * rgba[center_off + 2] as f32;
         assert!(
             l_corner > l_center + 40.0,
             "Wash patch outer 90-deg corner should round organically via surface tension: l_corner={l_corner:.1}, l_center={l_center:.1}"
@@ -17234,13 +17845,8 @@ fn brush_physics_angle_wrap_qiansi_endpoint_hole_and_alum_rounding() {
 
     // 2. 牵丝游丝应精准衔接下一笔起点，且对非单位切向量稳健不爆炸
     {
-        let qpts = synthesize_qiansi_points(
-            [40.0, 40.0],
-            [10.0, 0.0],
-            [100.0, 70.0],
-            [0.0, 20.0],
-            16.0,
-        );
+        let qpts =
+            synthesize_qiansi_points([40.0, 40.0], [10.0, 0.0], [100.0, 70.0], [0.0, 20.0], 16.0);
         assert!(qpts.len() >= 5);
         let last = qpts.last().unwrap();
         let err = ((last.x - 100.0).powi(2) + (last.y - 70.0).powi(2)).sqrt();
@@ -17303,7 +17909,10 @@ fn brush_physics_angle_wrap_qiansi_endpoint_hole_and_alum_rounding() {
         let pts = [(20.0, 80.0), (80.0, 80.0), (80.0, 140.0)];
         stamp_alum_stroke(&mut grid, &pts, 4.0, 1.0, 200, 200);
         let sample = |x: i32, y: i32| -> u8 {
-            let coord = TileCoord::new(x.div_euclid(TILE_SIZE as i32), y.div_euclid(TILE_SIZE as i32));
+            let coord = TileCoord::new(
+                x.div_euclid(TILE_SIZE as i32),
+                y.div_euclid(TILE_SIZE as i32),
+            );
             let lx = x.rem_euclid(TILE_SIZE as i32) as usize;
             let ly = y.rem_euclid(TILE_SIZE as i32) as usize;
             grid.get(coord).map_or(0, |t| t.mask[ly * TILE_SIZE + lx])
@@ -17326,7 +17935,9 @@ fn brush_physics_smooth_entry_exit_qiefeng_and_split_taper() {
         (0..h)
             .filter(|&y| {
                 let o = (y * w + x) * 4;
-                let l = 0.299 * rgba[o] as f32 + 0.587 * rgba[o + 1] as f32 + 0.114 * rgba[o + 2] as f32;
+                let l = 0.299 * rgba[o] as f32
+                    + 0.587 * rgba[o + 1] as f32
+                    + 0.114 * rgba[o + 2] as f32;
                 l < 210.0
             })
             .count()
@@ -17336,8 +17947,18 @@ fn brush_physics_smooth_entry_exit_qiefeng_and_split_taper() {
     {
         let mut world = InkPhysicsWorld::new(0x7501, 240, 120);
         let pts = vec![
-            StrokeSamplePoint { x: 20.0, y: 60.0, pressure: 0.65, ..Default::default() },
-            StrokeSamplePoint { x: 220.0, y: 60.0, pressure: 0.65, ..Default::default() },
+            StrokeSamplePoint {
+                x: 20.0,
+                y: 60.0,
+                pressure: 0.65,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 220.0,
+                y: 60.0,
+                pressure: 0.65,
+                ..Default::default()
+            },
         ];
         world.apply_stroke(&InkStrokeRequest {
             layer_id: "L_cf",
@@ -17355,7 +17976,10 @@ fn brush_physics_smooth_entry_exit_qiefeng_and_split_taper() {
         // 15% 处在 x ≈ 50px，检查 46..58 区间相邻列高度无突变阶跃
         let mut max_step = 0isize;
         let mut prev_h = col_ink_height(&rgba, 240, 120, 44) as isize;
-        assert!(prev_h >= 10, "CangFeng body should be solid, got h={prev_h}");
+        assert!(
+            prev_h >= 10,
+            "CangFeng body should be solid, got h={prev_h}"
+        );
         for x in 45..=58 {
             let h = col_ink_height(&rgba, 240, 120, x) as isize;
             max_step = max_step.max((h - prev_h).abs());
@@ -17371,8 +17995,18 @@ fn brush_physics_smooth_entry_exit_qiefeng_and_split_taper() {
     {
         let mut world = InkPhysicsWorld::new(0x7502, 240, 120);
         let pts = vec![
-            StrokeSamplePoint { x: 20.0, y: 60.0, pressure: 0.68, ..Default::default() },
-            StrokeSamplePoint { x: 220.0, y: 60.0, pressure: 0.68, ..Default::default() },
+            StrokeSamplePoint {
+                x: 20.0,
+                y: 60.0,
+                pressure: 0.68,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 220.0,
+                y: 60.0,
+                pressure: 0.68,
+                ..Default::default()
+            },
         ];
         world.apply_stroke(&InkStrokeRequest {
             layer_id: "L_qf",
@@ -17399,9 +18033,24 @@ fn brush_physics_smooth_entry_exit_qiefeng_and_split_taper() {
     {
         let mut world = InkPhysicsWorld::new(0x7503, 260, 140);
         let pts = vec![
-            StrokeSamplePoint { x: 20.0, y: 70.0, pressure: 0.60, ..Default::default() },
-            StrokeSamplePoint { x: 140.0, y: 74.0, pressure: 0.58, ..Default::default() },
-            StrokeSamplePoint { x: 240.0, y: 62.0, pressure: 0.62, ..Default::default() },
+            StrokeSamplePoint {
+                x: 20.0,
+                y: 70.0,
+                pressure: 0.60,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 140.0,
+                y: 74.0,
+                pressure: 0.58,
+                ..Default::default()
+            },
+            StrokeSamplePoint {
+                x: 240.0,
+                y: 62.0,
+                pressure: 0.62,
+                ..Default::default()
+            },
         ];
         world.apply_stroke(&InkStrokeRequest {
             layer_id: "L_yw",

@@ -165,7 +165,11 @@ impl PrecomputedSdfTarget {
         }
 
         if !any_in || !any_out {
-            let val = if any_in { -(w.min(h) as f32) } else { (w + h) as f32 };
+            let val = if any_in {
+                -(w.min(h) as f32)
+            } else {
+                (w + h) as f32
+            };
             return Self {
                 width: w,
                 height: h,
@@ -259,7 +263,8 @@ impl PrecomputedSdfTarget {
         let w01 = (1.0 - tx) * ty;
         let w11 = tx * ty;
 
-        let s = w00 * self.sdf[i00] + w10 * self.sdf[i10] + w01 * self.sdf[i01] + w11 * self.sdf[i11];
+        let s =
+            w00 * self.sdf[i00] + w10 * self.sdf[i10] + w01 * self.sdf[i01] + w11 * self.sdf[i11];
         let nx = w00 * self.boundary_nx[i00]
             + w10 * self.boundary_nx[i10]
             + w01 * self.boundary_nx[i01]
@@ -373,12 +378,8 @@ fn extract_target_counters(
             let area = pixels.len();
             // 选取核心区域内最多 24 个均匀采样像素，加速留白堵死惩罚计算
             let stride = (area / 24).max(1);
-            let sample_pixels: Vec<usize> = pixels
-                .iter()
-                .step_by(stride)
-                .copied()
-                .take(24)
-                .collect();
+            let sample_pixels: Vec<usize> =
+                pixels.iter().step_by(stride).copied().take(24).collect();
             counters.push(TargetCounterSpec {
                 centroid: [sx / area as f32, sy / area as f32],
                 area_px: area,
@@ -546,10 +547,9 @@ pub fn diagnose_carrier_degradation(
         0.0
     };
 
-    let mut gamma = (0.45 * (1.0 - tone_entropy)
-        + 0.35 * boundary_step_ratio
-        + 0.20 * stone_noise_ratio)
-        .clamp(0.0, 1.0);
+    let mut gamma =
+        (0.45 * (1.0 - tone_entropy) + 0.35 * boundary_step_ratio + 0.20 * stone_noise_ratio)
+            .clamp(0.0, 1.0);
     if is_rubbing_inverted {
         gamma = gamma.max(0.74);
     }
@@ -585,7 +585,7 @@ mod tests {
         let mut ink = vec![0.0_f32; w * h];
         for y in 6..26 {
             for x in 6..26 {
-                let on_border = x < 10 || x >= 22 || y < 10 || y >= 22;
+                let on_border = !(10..22).contains(&x) || !(10..22).contains(&y);
                 if on_border {
                     ink[y * w + x] = 0.9;
                 }

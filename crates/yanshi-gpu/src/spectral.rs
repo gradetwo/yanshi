@@ -553,14 +553,18 @@ impl SpectralGpuEngine {
     const MAX_POOLED_BUFFERS: usize = 24;
     const MAX_POOL_BYTES: u64 = 256 * 1024 * 1024;
 
-    fn acquire_buffer(&self, label: &str, size_bytes: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    fn acquire_buffer(
+        &self,
+        label: &str,
+        size_bytes: u64,
+        usage: wgpu::BufferUsages,
+    ) -> wgpu::Buffer {
         let want = (size_bytes.max(16) + 15) & !15;
         let usage_bits = usage.bits();
         if let Ok(mut pool) = self.buffer_pool.lock() {
-            if let Some(pos) = pool
-                .iter()
-                .position(|(cap, u, _)| *u == usage_bits && *cap >= want && *cap <= want.saturating_mul(2))
-            {
+            if let Some(pos) = pool.iter().position(|(cap, u, _)| {
+                *u == usage_bits && *cap >= want && *cap <= want.saturating_mul(2)
+            }) {
                 return pool.swap_remove(pos).2;
             }
         }
@@ -576,7 +580,9 @@ impl SpectralGpuEngine {
         let size = buf.size();
         if let Ok(mut pool) = self.buffer_pool.lock() {
             let total: u64 = pool.iter().map(|(c, _, _)| *c).sum();
-            if pool.len() < Self::MAX_POOLED_BUFFERS && total.saturating_add(size) <= Self::MAX_POOL_BYTES {
+            if pool.len() < Self::MAX_POOLED_BUFFERS
+                && total.saturating_add(size) <= Self::MAX_POOL_BYTES
+            {
                 pool.push((size, usage.bits(), buf));
             }
         }
@@ -601,7 +607,10 @@ impl SpectralGpuEngine {
                 self.queue.write_buffer(&buf, 0, &padded);
             }
         }
-        SPEC_UPLOAD_NS.store(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        SPEC_UPLOAD_NS.store(
+            t0.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         buf
     }
 
@@ -709,8 +718,11 @@ impl SpectralGpuEngine {
         p.tile_count = tile_count;
         p.fiber_count = fibers.len() as u32;
 
-        let u_buf =
-            self.create_buffer_with_bytes("sub-params", &p.to_le_bytes(), wgpu::BufferUsages::UNIFORM);
+        let u_buf = self.create_buffer_with_bytes(
+            "sub-params",
+            &p.to_le_bytes(),
+            wgpu::BufferUsages::UNIFORM,
+        );
 
         let origin_buf = self.upload_buffer_with(
             "sub-origins",
@@ -801,6 +813,7 @@ impl SpectralGpuEngine {
     }
 
     /// 2. 4 色确定性 PME 双相流体多步 GPU 驻留演进（单次提交 `steps * 4` 个色阶 pass，零中间回读）。
+    #[allow(clippy::too_many_arguments)]
     pub fn step_pme_fluid(
         &self,
         base_uniforms: FluidStepUniformsGpu,
@@ -816,7 +829,9 @@ impl SpectralGpuEngine {
             return Ok((fluid_in.to_vec(), state_io.to_vec()));
         }
         let total_px = tile_count * 4096;
-        if fluid_in.len() != total_px || state_io.len() != total_px || slot_specs.len() != tile_count * 4
+        if fluid_in.len() != total_px
+            || state_io.len() != total_px
+            || slot_specs.len() != tile_count * 4
         {
             return Err("pme_input_length_mismatch".to_owned());
         }
@@ -958,7 +973,13 @@ impl SpectralGpuEngine {
         let staging = self.acquire_staging(copy_len);
         // 单次提交合并多步 Compute + 双输出回读拷贝，消除 2 次多余 queue.submit 与第 2 次 poll 等待
         enc.copy_buffer_to_buffer(final_fluid_buf, 0, &staging, 0, half_bytes as u64);
-        enc.copy_buffer_to_buffer(&state_buf, 0, &staging, half_bytes as u64, half_bytes as u64);
+        enc.copy_buffer_to_buffer(
+            &state_buf,
+            0,
+            &staging,
+            half_bytes as u64,
+            half_bytes as u64,
+        );
 
         let res = self.submit_and_readback_with(enc, staging, total_bytes, copy_len, |raw| {
             let (fluid_raw, state_raw) = raw.split_at(half_bytes);
@@ -981,7 +1002,6 @@ impl SpectralGpuEngine {
         self.release_buffer(state_buf, rw_usage);
         res
     }
-
 
     /// 2b. 创建显存驻留 PME 流体演进会话（一次上传，跨多批次连续推进，按需回读）。
     pub fn begin_pme_session(
@@ -1229,16 +1249,26 @@ impl SpectralGpuEngine {
         let staging = self.acquire_staging(copy_len);
         enc.copy_buffer_to_buffer(&out_buf, 0, &staging, 0, copy_len);
 
-        let res = self.submit_and_readback_with(enc, staging, out_bytes_len, copy_len, |raw| {
-            raw.to_vec()
-        });
-        self.release_buffer(u_buf, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
-        self.release_buffer(opt_buf, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
-        self.release_buffer(px_buf, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
-        self.release_buffer(out_buf, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let res = self
+            .submit_and_readback_with(enc, staging, out_bytes_len, copy_len, |raw| raw.to_vec());
+        self.release_buffer(
+            u_buf,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        self.release_buffer(
+            opt_buf,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
+        self.release_buffer(
+            px_buf,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
+        self.release_buffer(
+            out_buf,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        );
         res
     }
-
 
     /// 5. 8 波段 Kubelka-Munk + Saunderson 线性 sRGB 快照（`snapshot_rect_linear_srgb`）。
     pub fn snapshot_km8_linear_rgb(
@@ -1355,6 +1385,7 @@ impl SpectralGpuEngine {
     }
 
     /// 4. 批量固着层 8 波段 Kubelka-Munk 烘焙（`dry_all_to_fixture`）。
+    #[allow(clippy::type_complexity)]
     pub fn bake_fixtures(
         &self,
         params: FixtureBakeParamsGpu,
@@ -1394,15 +1425,16 @@ impl SpectralGpuEngine {
                 }
             },
         );
-        let upload_vec4s = |label: &str, slice: &[[f32; 4]], usage: wgpu::BufferUsages| -> wgpu::Buffer {
-            self.upload_buffer_with(label, usage, slice.len() * 16, |buf| {
-                for arr in slice {
-                    for v in arr {
-                        buf.extend_from_slice(&v.to_le_bytes());
+        let upload_vec4s =
+            |label: &str, slice: &[[f32; 4]], usage: wgpu::BufferUsages| -> wgpu::Buffer {
+                self.upload_buffer_with(label, usage, slice.len() * 16, |buf| {
+                    for arr in slice {
+                        for v in arr {
+                            buf.extend_from_slice(&v.to_le_bytes());
+                        }
                     }
-                }
-            })
-        };
+                })
+            };
         let masses_buf = upload_vec4s("fix-masses", masses_in, wgpu::BufferUsages::STORAGE);
         let hist_buf = self.upload_buffer_with(
             "fix-hist",
@@ -1493,22 +1525,37 @@ impl SpectralGpuEngine {
             };
             (unpack_vec4s(lo_raw), unpack_vec4s(hi_raw))
         });
-        self.release_buffer(u_buf, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
-        self.release_buffer(opt_buf, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
-        self.release_buffer(masses_buf, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
-        self.release_buffer(hist_buf, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        self.release_buffer(
+            u_buf,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        self.release_buffer(
+            opt_buf,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
+        self.release_buffer(
+            masses_buf,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
+        self.release_buffer(
+            hist_buf,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
         self.release_buffer(
             lo_buf,
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
         );
         self.release_buffer(
             hi_buf,
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
         );
         res
     }
 }
-
 
 /// 显存驻留 PME 双相流体演进会话（跨多批次演进免去重复上传/回读）。
 ///
@@ -1559,9 +1606,7 @@ impl<'a> PmeResidentSession<'a> {
             u.active_tile_count = self.tile_count as u32;
             u.color_pass_id = 0;
             if let Some(ref u_buf) = self.u_buf {
-                self.engine
-                    .queue
-                    .write_buffer(u_buf, 0, &u.to_le_bytes());
+                self.engine.queue.write_buffer(u_buf, 0, &u.to_le_bytes());
             }
         }
         let mut enc = self

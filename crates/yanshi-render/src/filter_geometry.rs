@@ -547,7 +547,14 @@ mod geo_warp_gpu_tests {
         ];
         let mut persp_cpu = make_pattern(w, h);
         let mut persp_gpu = persp_cpu.clone();
-        assert!(perspective_warp(&mut persp_cpu, quad, 0.08, -0.02, false, canvas));
+        assert!(perspective_warp(
+            &mut persp_cpu,
+            quad,
+            0.08,
+            -0.02,
+            false,
+            canvas
+        ));
         let hom = unit_square_to_quad(quad).expect("valid quad");
         gpu.apply_geo_warp(
             persp_gpu.pixels_mut(),
