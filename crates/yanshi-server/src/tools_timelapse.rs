@@ -2172,7 +2172,18 @@ fn sync_atom_to_bloom_world(world: &mut yanshi_ink_physics::InkPhysicsWorld, ato
                     .and_then(|a| Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32)));
                 world.dip_spectral_three_tone(req.brush_slot, belly_mm, water, base, waist, tip);
             }
-            if meta
+            if let Some(lcfg) = meta
+                .get("leash_cfg")
+                .filter(|v| v.is_object())
+                .and_then(|v| {
+                    serde_json::from_value::<
+                        yanshi_ink_physics::spectral_engine::LeashBrushConfig,
+                    >(v.clone())
+                    .ok()
+                })
+            {
+                let _ = world.apply_stroke_leash(&req, lcfg);
+            } else if meta
                 .get("spectral_engine")
                 .and_then(Value::as_bool)
                 .unwrap_or(false)

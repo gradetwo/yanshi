@@ -1817,23 +1817,23 @@ fn plan_leash_ink_idiom(
         };
 
         let tone = ink_tone_tier.unwrap_or(default_tone);
-        push_stroke(
-            out,
-            stage,
-            role,
-            layer_id,
-            json!({
-                "brush": brush,
-                "size": r1(st.cfg.max_width_mm),
-                "color": color,
-                "ink_tone": tone,
-                "exit_style": exit_style,
-                "speed_ink": speed_ink,
-                "blend_mode": "ink_wet_merge",
-                "points": pts,
-                "leash_cfg": st.cfg,
-            }),
-        );
+        let mut payload = json!({
+            "brush": brush,
+            "size": r1(st.cfg.max_width_mm),
+            "color": color,
+            "ink_tone": tone,
+            "exit_style": exit_style,
+            "speed_ink": speed_ink,
+            "blend_mode": "ink_wet_merge",
+            "points": pts,
+            "leash_cfg": st.cfg,
+        });
+        if subject == "mountain_zigzag_wash" {
+            payload["wet_ink"] = json!({ "water": 0.65, "evolve_steps": 6 });
+        } else if subject == "plum_blossom" && idx < 5 {
+            payload["wet_ink"] = json!({ "water": 0.42, "evolve_steps": 4 });
+        }
+        push_stroke(out, stage, role, layer_id, payload);
     }
 }
 

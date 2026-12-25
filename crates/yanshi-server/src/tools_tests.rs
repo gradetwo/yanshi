@@ -3622,3 +3622,85 @@ fn brush_stroke_spectral_engine_params_whitelist_and_timelapse_meta() {
     assert_eq!(meta.get("sim_mode"), Some(&json!("interactive_exact")));
     assert!(meta.get("three_tone_dip").is_some());
 }
+
+#[test]
+fn plan_xieyi_leash_idioms_execute_cleanly_through_mcp_brush_stroke() {
+    let mut workspace = Workspace::in_memory(crate::document::DocumentSettings::default());
+    workspace
+        .create_document(
+            crate::document::NewDocument::new("doc_leash", 512, 512),
+            "test:1",
+            "s",
+        )
+        .unwrap();
+    let registry = ToolRegistry::full();
+    let mut ctx = ToolContext::new(&mut workspace, "doc_leash", "test:1", "s");
+    let layer = registry.call(
+        &mut ctx,
+        "create_layer",
+        &json!({ "name": "ink", "paper_type": "xuan_raw" }),
+    );
+    assert_eq!(layer["ok"], json!(true));
+    let layer_id = layer["layer_id"].as_str().unwrap().to_string();
+
+    // 1. 校验 plan_rock_cun 支持 pima / 披麻 路由
+    let pima_via_cun = registry.call(
+        &mut ctx,
+        "plan_rock_cun",
+        &json!({ "style": "pima", "layer_id": layer_id, "bbox": [60, 60, 360, 260] }),
+    );
+    assert_eq!(pima_via_cun["ok"], json!(true));
+    assert_eq!(pima_via_cun["subject"], json!("pima_cun"));
+
+    // 2. 校验全部 5 个 leash 写意题材的输出参数可直接原样通过 MCP 严格参数校验并执行 brush_stroke（无需剔除 leash_cfg）
+    for subj in [
+        "mountain_zigzag_wash",
+        "pima_cun",
+        "moss_dots",
+        "bamboo_leaf",
+        "plum_blossom",
+    ] {
+        let plan = registry.call(
+            &mut ctx,
+            "plan_xieyi_strokes",
+            &json!({
+                "subject": subj,
+                "layer_id": layer_id,
+                "bbox": [80, 80, 340, 300],
+                "seed": 2026
+            }),
+        );
+        assert_eq!(
+            plan["ok"],
+            json!(true),
+            "plan_xieyi_strokes failed for {subj}: {plan}"
+        );
+        let stroke0 = &plan["strokes"][0]["brush_stroke_args"];
+        assert!(stroke0.get("leash_cfg").is_some(), "{subj} must emit leash_cfg");
+
+        let res = registry.call(&mut ctx, "brush_stroke", stroke0);
+        assert_eq!(
+            res["ok"],
+            json!(true),
+            "MCP brush_stroke must accept {subj} brush_stroke_args verbatim (with leash_cfg): {res}"
+        );
+        assert_eq!(
+            res["landed"],
+            json!(true),
+            "{subj} stroke must land pixels: {res}"
+        );
+    }
+
+    // 3. 校验原子日志持久化了 leash_cfg 以便延时摄影无损回放
+    let doc = workspace.document("doc_leash").unwrap();
+    let last_atom = doc.log_since(0).into_iter().last().expect("atom recorded");
+    let meta = last_atom
+        .payload
+        .get("source")
+        .and_then(|s| s.get("v4_physics_stroke"))
+        .expect("v4_physics_stroke metadata present");
+    assert!(
+        meta.get("leash_cfg").is_some(),
+        "leash_cfg must be persisted for timelapse replay"
+    );
+}

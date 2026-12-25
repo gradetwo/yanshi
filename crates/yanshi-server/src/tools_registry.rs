@@ -1238,7 +1238,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("brush_size_px", Number, false, "铺底笔径 px（留空自适应）"),
             param!("seed", Integer, false, "随机种子"),
         ]),
-    tool!("plan_rock_cun", Core, false, "山石皴法规划器（默认 profile 直通）：生成斧劈皴（fupi）或折带皴（zhedai）纯 brush_stroke 序列。", &[
+    tool!("plan_rock_cun", Core, false, "山石皴法规划器（默认 profile 直通）：生成斧劈皴（fupi）、折带皴（zhedai）或披麻皴（pima）纯 brush_stroke 序列。", &[
             param!("layer_id", String, false, "目标图层 ID（默认 ink_main）"),
             param!("bbox", Array, false, "目标绘制包围盒 [x, y, w, h]"),
             param!("style", String, false, "皴法类型：fupi（斧劈皴，默认）| zhedai（折带皴）"),

@@ -4988,7 +4988,9 @@ pub(super) fn read_plan_rock_cun(ctx: &mut ToolContext<'_>, args: &Value) -> Res
             .and_then(Value::as_str)
             .unwrap_or("fupi")
             .to_ascii_lowercase();
-        let subj = if style.contains("zhedai") || style.contains("折带") {
+        let subj = if style.contains("pima") || style.contains("披麻") {
+            "pima_cun"
+        } else if style.contains("zhedai") || style.contains("折带") {
             "rock_zhedai"
         } else {
             "rock_fupi"
