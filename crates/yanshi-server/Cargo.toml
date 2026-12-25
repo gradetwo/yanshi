@@ -13,9 +13,9 @@ categories.workspace = true
 
 [dependencies]
 libm.workspace = true
-yanshi-medium-host = { path = "../yanshi-medium-host" }
+yanshi-medium-host = { path = "../yanshi-medium-host", version = "0.3.0" }
 yanshi-core = { path = "../yanshi-core", version = "0.3.0" }
-yanshi-ink-physics = { path = "../yanshi-ink-physics" }
+yanshi-ink-physics = { path = "../yanshi-ink-physics", version = "0.3.0" }
 yanshi-heap = { path = "../yanshi-heap", version = "0.3.0" }
 yanshi-render = { path = "../yanshi-render", version = "0.3.0" }
 serde.workspace = true
@@ -111,5 +111,5 @@ gpu = ["yanshi-render/gpu", "yanshi-ink-physics/gpu"]
 
 [dev-dependencies]
 proptest.workspace = true
-yanshi-wasm = { path = "../yanshi-wasm" }
-yanshi-raw = { path = "../yanshi-raw", features = ["test-support"] }
+yanshi-wasm = { path = "../yanshi-wasm", version = "0.3.0" }
+yanshi-raw = { path = "../yanshi-raw", version = "0.3.0", features = ["test-support"] }

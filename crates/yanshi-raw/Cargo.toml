@@ -50,7 +50,7 @@ serde_json.workspace = true
 #     ⇒ **⇒ 但要知道**：**"`--workspace` 下测关构建"这件事本身不可靠** ✓
 yanshi-render = { path = "../yanshi-render", version = "0.3.0", features = ["raw"] }
 # 自引用（集成测试用合成 DNG 夹具）：dev-only，生产依赖树不含此环。
-yanshi-raw = { path = ".", features = ["test-support"] }
+yanshi-raw = { path = ".", version = "0.3.0", features = ["test-support"] }
 
 [features]
 # **合成 DNG 夹具 writer**（设计 6.1）：测试内以代码现写最小合法 DNG、不落

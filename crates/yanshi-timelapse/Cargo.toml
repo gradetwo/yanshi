@@ -27,8 +27,8 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 serde_json.workspace = true
-yanshi-core = { path = "../yanshi-core" }
-yanshi-ink-physics = { path = "../yanshi-ink-physics" }
-yanshi-render = { path = "../yanshi-render" }
-yanshi-server = { path = "../yanshi-server" }
-yanshi-wasm = { path = "../yanshi-wasm" }
+yanshi-core = { path = "../yanshi-core", version = "0.3.0" }
+yanshi-ink-physics = { path = "../yanshi-ink-physics", version = "0.3.0" }
+yanshi-render = { path = "../yanshi-render", version = "0.3.0" }
+yanshi-server = { path = "../yanshi-server", version = "0.3.0" }
+yanshi-wasm = { path = "../yanshi-wasm", version = "0.3.0" }

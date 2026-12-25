@@ -10,10 +10,10 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-yanshi-medium-oil = { path = "../yanshi-medium-oil" }
-yanshi-medium-watercolor = { path = "../yanshi-medium-watercolor" }
-yanshi-medium-marker = { path = "../yanshi-medium-marker" }
-yanshi-medium-pencil = { path = "../yanshi-medium-pencil" }
-yanshi-medium-pixel = { path = "../yanshi-medium-pixel" }
-yanshi-medium-example = { path = "../yanshi-medium-example" }
+yanshi-medium-oil = { path = "../yanshi-medium-oil", version = "0.3.0" }
+yanshi-medium-watercolor = { path = "../yanshi-medium-watercolor", version = "0.3.0" }
+yanshi-medium-marker = { path = "../yanshi-medium-marker", version = "0.3.0" }
+yanshi-medium-pencil = { path = "../yanshi-medium-pencil", version = "0.3.0" }
+yanshi-medium-pixel = { path = "../yanshi-medium-pixel", version = "0.3.0" }
+yanshi-medium-example = { path = "../yanshi-medium-example", version = "0.3.0" }
 yanshi-core = { path = "../yanshi-core", version = "0.3.0" }
