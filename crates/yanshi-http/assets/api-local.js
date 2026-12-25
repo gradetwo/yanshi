@@ -8551,6 +8551,13 @@ async function withKernel(doc, fn) {
                && (tooth.preset === undefined || tooth.preset === "none"))) {
         unsupportedStroke.push("canvas_tooth_map");
       }
+      for (const key of ["tip_taper_ratio", "entry_taper_ratio", "lift_fade_length",
+          "exit_feather_spread", "ink_curve", "luma_curve", "wet_repulsion",
+          "spectral_engine", "leash_cfg", "canvas_width_mm", "sim_mode", "three_tone_dip"]) {
+        if (body[key] !== undefined && body[key] !== null && body[key] !== false) {
+          unsupportedStroke.push(key);
+        }
+      }
       if (unsupportedStroke.length > 0) {
         return p2ToolFailure(501, "not_implemented_locally",
           "本地 brush_stroke 内核路径不转发 " + unsupportedStroke.join("、")

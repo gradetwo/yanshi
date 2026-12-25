@@ -766,6 +766,9 @@ impl Document {
         self.render_watermark = self.log.head_seq();
         self.last_render_blob = Some(blob_hash.clone());
         if covers_canvas(region, self.state.width, self.state.height) {
+            if self.document_thumbnail_seq != self.render_watermark {
+                self.document_thumbnail_renders += 1;
+            }
             self.document_thumbnail = Some(blob_hash.clone());
             self.document_thumbnail_seq = self.render_watermark;
             self.full_frame_render = Some(blob_hash.clone());
