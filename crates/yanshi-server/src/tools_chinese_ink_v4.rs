@@ -4381,336 +4381,345 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         .map(|v| v as f32)
         .unwrap_or(0.41);
 
-    let mut render_char_seq =
-        |chars: &[PlannedHanziChar], force_first_dip: bool, collect_summary: bool| -> Result<()> {
-            let mut strokes_since_dip = 0usize;
-            for (idx, ch) in chars.iter().enumerate() {
-                // 跨字行气牵丝游丝：按空中提笔点（z >= 1.0）分段为“意连笔断”触纸游丝，杜绝铁丝挂字
-                if ch.qiansi_from_prev_char && ch.inter_char_qiansi.len() >= 2 {
-                    let mut q_segments: Vec<Vec<Value>> = Vec::new();
-                    let mut cur_seg: Vec<Value> = Vec::new();
-                    for p in &ch.inter_char_qiansi {
-                        if p.z >= 1.0 {
-                            if cur_seg.len() >= 2 {
-                                q_segments.push(std::mem::take(&mut cur_seg));
-                            } else {
-                                cur_seg.clear();
-                            }
-                            continue;
-                        }
-                        cur_seg.push(json!({
-                            "x": p.x,
-                            "y": p.y,
-                            "z": p.z,
-                            "pressure": p.pressure,
-                            "dwell_ms": p.dwell_ms,
-                            "time_ms": p.time_ms,
-                            "roll_deg": p.roll_deg
-                        }));
-                    }
-                    if cur_seg.len() >= 2 {
-                        q_segments.push(cur_seg);
-                    }
-                    let qsize = ch
-                        .strokes
-                        .first()
-                        .map(|s| (s.brush_size_px * 0.10).clamp(0.95, 2.2))
-                        .unwrap_or(1.8);
-                    let mut wrote_any_qseg = false;
-                    for qpts in q_segments {
-                        let q_args = json!({
-                            "layer_id": layer_id,
-                            "brush": brush_name,
-                            "size": qsize,
-                            "opacity": 0.34,
-                            "color": qiansi_color,
-                            "ink_load": { "tip_opacity": 0.26, "belly_opacity": 0.16 },
-                            "points": qpts,
-                            "bristle_physics": true,
-                            "use_reservoir": false,
-                            "brush_slot": brush_slot,
-                            "reservoir_capacity": callig_reservoir_capacity,
-                            "depletion_scale": callig_depletion_scale,
-                            "ink_floor": 0.0,
-                            "paper_type": paper_kind,
-                            "blend_mode": "ink_wet_merge",
-                            "wet_overlap_ceiling": 0.96,
-                            "ink_type": ink_glue,
-                            "pigment_type": pigment_type,
-                            "calligraphy": plan.master,
-                            "entry_style": "lufeng",
-                            "exit_style": "chufeng",
-                            "edge_mode": "zhongfeng",
-                            "corner_style": "round",
-                            "stroke_carryover": true,
-                            "qiansi_connect": true,
-                            "zhuang_ku_phase": ch.zhuang_ku_phase,
-                            "aged_warmth": aged_warmth,
-                            "fast_batch": true,
-                            "wet_ink": {
-                                "water": water_load * 0.48,
-                                "water_dilutes_ink": false,
-                                "crisp_tip_edge": crisp_tip_edge,
-                                "fiber_edge_roughness": qiansi_roughness,
-                                "evolve_steps": 0
-                            },
-                            "wait_for_render": false,
-                            "preview": false
-                        });
-                        let qres = execute_v4_physics_stroke_inner(ctx, &q_args, false)?;
-                        total_ink_footprint_pixels += qres["v4_physics"]["ink_coverage_px"]
-                            .as_u64()
-                            .or_else(|| qres["ink_footprint_pixels"].as_u64())
-                            .unwrap_or(0);
-                        wrote_any_qseg = true;
-                    }
-                    if wrote_any_qseg {
-                        inter_char_qiansi_written += 1;
-                    }
-                }
-
-                if auto_dip
-                    && (ch.dip_before
-                        || (force_first_dip && idx == 0)
-                        || strokes_since_dip >= dip_stroke_budget)
-                {
-                    let dip_args = json!({
-                        "brush_slot": brush_slot,
-                        "tip_ink": dip_tip_ink,
-                        "belly_ink": dip_belly_ink,
-                        "water": water_load,
-                        "pigment_type": pigment_type,
-                        "reshape_tip": reshape_tip
-                    });
-                    let _ = write_dip_ink(ctx, &dip_args)?;
-                    dips_performed += 1;
-                    strokes_since_dip = 0;
-                }
-
-                for st in &ch.strokes {
-                    // V7.3 字内连笔牵丝游丝落墨（高连带倾向行草相邻笔画轻提游丝）
-                    if st.qiansi_bridge_from_prev.len() >= 2 {
-                        let bpts: Vec<Value> = st
-                            .qiansi_bridge_from_prev
-                            .iter()
-                            .map(|p| {
-                                json!({
-                                    "x": p.x,
-                                    "y": p.y,
-                                    "z": p.z,
-                                    "pressure": p.pressure,
-                                    "dwell_ms": p.dwell_ms,
-                                    "time_ms": p.time_ms,
-                                    "roll_deg": p.roll_deg
-                                })
-                            })
-                            .collect();
-                        let b_args = json!({
-                            "layer_id": layer_id,
-                            "brush": brush_name,
-                            "size": (st.brush_size_px * 0.11).clamp(1.0, 2.4),
-                            "opacity": 0.40,
-                            "color": intra_qiansi_color,
-                            "ink_load": { "tip_opacity": 0.34, "belly_opacity": 0.22 },
-                            "points": bpts,
-                            "bristle_physics": true,
-                            "use_reservoir": false,
-                            "brush_slot": brush_slot,
-                            "reservoir_capacity": callig_reservoir_capacity,
-                            "depletion_scale": callig_depletion_scale,
-                            "ink_floor": 0.0,
-                            "paper_type": paper_kind,
-                            "blend_mode": "ink_wet_merge",
-                            "wet_overlap_ceiling": 0.96,
-                            "ink_type": ink_glue,
-                            "pigment_type": pigment_type,
-                            "calligraphy": plan.master,
-                            "entry_style": "lufeng",
-                            "exit_style": "chufeng",
-                            "edge_mode": "zhongfeng",
-                            "corner_style": "round",
-                            "stroke_carryover": true,
-                            "qiansi_connect": true,
-                            "zhuang_ku_phase": ch.zhuang_ku_phase,
-                            "aged_warmth": aged_warmth,
-                            "fast_batch": true,
-                            "wet_ink": {
-                                "water": water_load * 0.52,
-                                "water_dilutes_ink": false,
-                                "crisp_tip_edge": crisp_tip_edge,
-                                "fiber_edge_roughness": qiansi_roughness,
-                                "evolve_steps": 0
-                            },
-                            "wait_for_render": false,
-                            "preview": false
-                        });
-                        let bres = execute_v4_physics_stroke_inner(ctx, &b_args, false)?;
-                        total_ink_footprint_pixels += bres["v4_physics"]["ink_coverage_px"]
-                            .as_u64()
-                            .or_else(|| bres["ink_footprint_pixels"].as_u64())
-                            .unwrap_or(0);
-                        intra_char_qiansi_written += 1;
-                    }
-
-                    strokes_written += 1;
-                    strokes_since_dip += 1;
-                    let is_last = strokes_written == total_strokes_planned && !has_post_decor;
-                    // V9.0 A5：蘸墨首字视觉重音（墨气波峰）——每蘸首字微增 1.07x 丰腴度与微润水感
-                    let dip_anchor_boost = if ch.dip_before && collect_summary {
-                        1.07f32
-                    } else {
-                        1.0f32
-                    };
-                    let eff_brush_size =
-                        ((st.brush_size_px * dip_anchor_boost) * 10.0).round() / 10.0;
-                    let eff_water_load = if ch.dip_before && collect_summary {
-                        let bump = if is_zhangmo || plan.master == "kuangcao" {
-                            0.08
+    let mut render_char_seq = |chars: &[PlannedHanziChar],
+                               force_first_dip: bool,
+                               collect_summary: bool|
+     -> Result<()> {
+        let mut strokes_since_dip = 0usize;
+        for (idx, ch) in chars.iter().enumerate() {
+            // 跨字行气牵丝游丝：按空中提笔点（z >= 1.0）分段为“意连笔断”触纸游丝，杜绝铁丝挂字
+            if ch.qiansi_from_prev_char && ch.inter_char_qiansi.len() >= 2 {
+                let mut q_segments: Vec<Vec<Value>> = Vec::new();
+                let mut cur_seg: Vec<Value> = Vec::new();
+                for p in &ch.inter_char_qiansi {
+                    if p.z >= 1.0 {
+                        if cur_seg.len() >= 2 {
+                            q_segments.push(std::mem::take(&mut cur_seg));
                         } else {
-                            0.04
-                        };
-                        (water_load + bump).min(0.88)
-                    } else {
-                        water_load
-                    };
-                    // V12.5 仅涨墨/狂草在蘸墨首字启用 2 步湿晕演化；二王/苏轼/米芾/楷书保持利落清润锋芒，杜绝脏灰模糊边
-                    let eff_evolve_steps = if ch.dip_before
-                        && collect_summary
-                        && (is_zhangmo || plan.master == "kuangcao")
-                    {
-                        evolve_steps.max(2)
-                    } else {
-                        evolve_steps
-                    };
-                    let has_width_scale = st.points.iter().any(|p| p.width_scale.is_some());
-                    let pts: Vec<Value> = st
-                        .points
-                        .iter()
-                        .map(|p| {
-                            let mut obj = serde_json::Map::with_capacity(11);
-                            obj.insert("x".into(), json!(p.x));
-                            obj.insert("y".into(), json!(p.y));
-                            obj.insert("z".into(), json!(p.z));
-                            let eff_p = if callig_use_leash {
-                                let ws = p.width_scale.unwrap_or(1.0).clamp(0.22, 1.65);
-                                (p.pressure * (0.45 + 0.55 * ws)).clamp(0.08, 1.0)
-                            } else {
-                                p.pressure
-                            };
-                            obj.insert("pressure".into(), json!((eff_p * 1000.0).round() / 1000.0));
-                            if callig_use_leash {
-                                let roll_rad = (p.roll_deg - 38.0).to_radians();
-                                obj.insert("tilt_x".into(), json!((roll_rad.cos() * 0.34 * 1000.0).round() / 1000.0));
-                                obj.insert("tilt_y".into(), json!((roll_rad.sin() * 0.34 * 1000.0).round() / 1000.0));
-                            }
-                            if has_width_scale {
-                                let w = (eff_brush_size * p.width_scale.unwrap_or(1.0)).max(1.0);
-                                obj.insert("width".into(), json!((w * 100.0).round() / 100.0));
-                            }
-                            obj.insert("dwell_ms".into(), json!(p.dwell_ms));
-                            obj.insert("time_ms".into(), json!(p.time_ms));
-                            obj.insert("roll_deg".into(), json!(p.roll_deg));
-                            if let Some(ang) = p.nib_angle_deg {
-                                obj.insert("nib_angle_deg".into(), json!(ang));
-                            }
-                            if let Some(ar) = p.nib_ar {
-                                obj.insert("nib_ar".into(), json!(ar));
-                            }
-                            Value::Object(obj)
-                        })
-                        .collect();
-                    let airborne_json: Value = if st.airborne_to_next.len() >= 2 {
-                        Value::Array(
-                            st.airborne_to_next
-                                .iter()
-                                .map(|p| json!([p.x, p.y]))
-                                .collect(),
-                        )
-                    } else {
-                        Value::Null
-                    };
-                    let mut stroke_args = json!({
+                            cur_seg.clear();
+                        }
+                        continue;
+                    }
+                    cur_seg.push(json!({
+                        "x": p.x,
+                        "y": p.y,
+                        "z": p.z,
+                        "pressure": p.pressure,
+                        "dwell_ms": p.dwell_ms,
+                        "time_ms": p.time_ms,
+                        "roll_deg": p.roll_deg
+                    }));
+                }
+                if cur_seg.len() >= 2 {
+                    q_segments.push(cur_seg);
+                }
+                let qsize = ch
+                    .strokes
+                    .first()
+                    .map(|s| (s.brush_size_px * 0.10).clamp(0.95, 2.2))
+                    .unwrap_or(1.8);
+                let mut wrote_any_qseg = false;
+                for qpts in q_segments {
+                    let q_args = json!({
                         "layer_id": layer_id,
                         "brush": brush_name,
-                        "size": eff_brush_size,
-                        "opacity": callig_opacity,
-                        "color": color,
-                        "ink_load": { "tip_opacity": dip_tip_ink, "belly_opacity": dip_belly_ink },
-                        "points": pts,
+                        "size": qsize,
+                        "opacity": 0.34,
+                        "color": qiansi_color,
+                        "ink_load": { "tip_opacity": 0.26, "belly_opacity": 0.16 },
+                        "points": qpts,
                         "bristle_physics": true,
-                        "use_reservoir": auto_dip,
+                        "use_reservoir": false,
                         "brush_slot": brush_slot,
                         "reservoir_capacity": callig_reservoir_capacity,
                         "depletion_scale": callig_depletion_scale,
-                        "ink_floor": callig_ink_floor,
-                        "ink_floor_luma": callig_ink_floor_luma.unwrap_or(0.0),
+                        "ink_floor": 0.0,
                         "paper_type": paper_kind,
                         "blend_mode": "ink_wet_merge",
                         "wet_overlap_ceiling": 0.96,
                         "ink_type": ink_glue,
                         "pigment_type": pigment_type,
                         "calligraphy": plan.master,
-                        "entry_style": st.entry_style,
-                        "exit_style": st.exit_style,
-                        "edge_mode": st.edge_mode,
-                        "corner_style": st.corner_style,
+                        "entry_style": "lufeng",
+                        "exit_style": "chufeng",
+                        "edge_mode": "zhongfeng",
+                        "corner_style": "round",
                         "stroke_carryover": true,
-                        "qiansi_connect": false,
+                        "qiansi_connect": true,
                         "zhuang_ku_phase": ch.zhuang_ku_phase,
                         "aged_warmth": aged_warmth,
-                        "fast_batch": !is_last,
+                        "fast_batch": true,
                         "wet_ink": {
-                            "water": eff_water_load,
+                            "water": water_load * 0.48,
                             "water_dilutes_ink": false,
                             "crisp_tip_edge": crisp_tip_edge,
-                            "fiber_edge_roughness": fiber_edge_roughness,
-                            "evolve_steps": eff_evolve_steps,
-                            "dry_edge_crispness": callig_dry_edge_crispness.unwrap_or(0.0),
-                            "ink_floor_luma": callig_ink_floor_luma.unwrap_or(0.0)
+                            "fiber_edge_roughness": qiansi_roughness,
+                            "evolve_steps": 0
                         },
-                        "wait_for_render": is_last && wait_for_render,
+                        "wait_for_render": false,
                         "preview": false
                     });
-                    if airborne_json.is_array() {
-                        stroke_args["airborne_to_next"] = airborne_json;
-                    }
-                    if callig_use_leash {
-                        let dip_progress = (strokes_since_dip as f32 / dip_stroke_budget.max(1) as f32).clamp(0.0, 1.0);
-                        let dyn_load = (callig_leash_load_base * (1.0 - 0.42 * dip_progress)).clamp(0.32, 0.96);
-                        let dyn_grain = (callig_leash_grain + 0.24 * dip_progress).clamp(0.12, 0.85);
-                        stroke_args["leash_cfg"] = json!({
-                            "max_width_mm": (eff_brush_size * 0.45).clamp(1.2, 24.0),
-                            "softness": callig_leash_softness,
-                            "paper_friction": callig_leash_friction,
-                            "paper_grain": dyn_grain,
-                            "initial_load": dyn_load,
-                            "capacity": callig_leash_capacity,
-                            "pigment_strength": (callig_leash_pigment_str * callig_opacity).clamp(0.22, 1.6),
-                            "seed": callig_leash_seed + (strokes_written as f32) * 0.137,
-                        });
-                    }
-                    let res = execute_v4_physics_stroke_inner(ctx, &stroke_args, auto_dip)?;
-                    total_ink_footprint_pixels += res["v4_physics"]["ink_coverage_px"]
+                    let qres = execute_v4_physics_stroke_inner(ctx, &q_args, false)?;
+                    total_ink_footprint_pixels += qres["v4_physics"]["ink_coverage_px"]
                         .as_u64()
-                        .or_else(|| res["ink_footprint_pixels"].as_u64())
+                        .or_else(|| qres["ink_footprint_pixels"].as_u64())
                         .unwrap_or(0);
+                    wrote_any_qseg = true;
                 }
-
-                if collect_summary {
-                    char_summaries.push(json!({
-                        "char": ch.char,
-                        "structure_kind": ch.structure_kind,
-                        "topology_source": ch.topology_source,
-                        "stroke_count": ch.stroke_count,
-                        "dip_before": ch.dip_before,
-                        "zhuang_ku_phase": ch.zhuang_ku_phase,
-                        "qiansi_from_prev_char": ch.qiansi_from_prev_char,
-                        "box_rect": ch.box_rect,
-                    }));
+                if wrote_any_qseg {
+                    inter_char_qiansi_written += 1;
                 }
             }
-            Ok(())
-        };
+
+            if auto_dip
+                && (ch.dip_before
+                    || (force_first_dip && idx == 0)
+                    || strokes_since_dip >= dip_stroke_budget)
+            {
+                let dip_args = json!({
+                    "brush_slot": brush_slot,
+                    "tip_ink": dip_tip_ink,
+                    "belly_ink": dip_belly_ink,
+                    "water": water_load,
+                    "pigment_type": pigment_type,
+                    "reshape_tip": reshape_tip
+                });
+                let _ = write_dip_ink(ctx, &dip_args)?;
+                dips_performed += 1;
+                strokes_since_dip = 0;
+            }
+
+            for st in &ch.strokes {
+                // V7.3 字内连笔牵丝游丝落墨（高连带倾向行草相邻笔画轻提游丝）
+                if st.qiansi_bridge_from_prev.len() >= 2 {
+                    let bpts: Vec<Value> = st
+                        .qiansi_bridge_from_prev
+                        .iter()
+                        .map(|p| {
+                            json!({
+                                "x": p.x,
+                                "y": p.y,
+                                "z": p.z,
+                                "pressure": p.pressure,
+                                "dwell_ms": p.dwell_ms,
+                                "time_ms": p.time_ms,
+                                "roll_deg": p.roll_deg
+                            })
+                        })
+                        .collect();
+                    let b_args = json!({
+                        "layer_id": layer_id,
+                        "brush": brush_name,
+                        "size": (st.brush_size_px * 0.11).clamp(1.0, 2.4),
+                        "opacity": 0.40,
+                        "color": intra_qiansi_color,
+                        "ink_load": { "tip_opacity": 0.34, "belly_opacity": 0.22 },
+                        "points": bpts,
+                        "bristle_physics": true,
+                        "use_reservoir": false,
+                        "brush_slot": brush_slot,
+                        "reservoir_capacity": callig_reservoir_capacity,
+                        "depletion_scale": callig_depletion_scale,
+                        "ink_floor": 0.0,
+                        "paper_type": paper_kind,
+                        "blend_mode": "ink_wet_merge",
+                        "wet_overlap_ceiling": 0.96,
+                        "ink_type": ink_glue,
+                        "pigment_type": pigment_type,
+                        "calligraphy": plan.master,
+                        "entry_style": "lufeng",
+                        "exit_style": "chufeng",
+                        "edge_mode": "zhongfeng",
+                        "corner_style": "round",
+                        "stroke_carryover": true,
+                        "qiansi_connect": true,
+                        "zhuang_ku_phase": ch.zhuang_ku_phase,
+                        "aged_warmth": aged_warmth,
+                        "fast_batch": true,
+                        "wet_ink": {
+                            "water": water_load * 0.52,
+                            "water_dilutes_ink": false,
+                            "crisp_tip_edge": crisp_tip_edge,
+                            "fiber_edge_roughness": qiansi_roughness,
+                            "evolve_steps": 0
+                        },
+                        "wait_for_render": false,
+                        "preview": false
+                    });
+                    let bres = execute_v4_physics_stroke_inner(ctx, &b_args, false)?;
+                    total_ink_footprint_pixels += bres["v4_physics"]["ink_coverage_px"]
+                        .as_u64()
+                        .or_else(|| bres["ink_footprint_pixels"].as_u64())
+                        .unwrap_or(0);
+                    intra_char_qiansi_written += 1;
+                }
+
+                strokes_written += 1;
+                strokes_since_dip += 1;
+                let is_last = strokes_written == total_strokes_planned && !has_post_decor;
+                // V9.0 A5：蘸墨首字视觉重音（墨气波峰）——每蘸首字微增 1.07x 丰腴度与微润水感
+                let dip_anchor_boost = if ch.dip_before && collect_summary {
+                    1.07f32
+                } else {
+                    1.0f32
+                };
+                let eff_brush_size = ((st.brush_size_px * dip_anchor_boost) * 10.0).round() / 10.0;
+                let eff_water_load = if ch.dip_before && collect_summary {
+                    let bump = if is_zhangmo || plan.master == "kuangcao" {
+                        0.08
+                    } else {
+                        0.04
+                    };
+                    (water_load + bump).min(0.88)
+                } else {
+                    water_load
+                };
+                // V12.5 仅涨墨/狂草在蘸墨首字启用 2 步湿晕演化；二王/苏轼/米芾/楷书保持利落清润锋芒，杜绝脏灰模糊边
+                let eff_evolve_steps = if ch.dip_before
+                    && collect_summary
+                    && (is_zhangmo || plan.master == "kuangcao")
+                {
+                    evolve_steps.max(2)
+                } else {
+                    evolve_steps
+                };
+                let has_width_scale = st.points.iter().any(|p| p.width_scale.is_some());
+                let pts: Vec<Value> = st
+                    .points
+                    .iter()
+                    .map(|p| {
+                        let mut obj = serde_json::Map::with_capacity(11);
+                        obj.insert("x".into(), json!(p.x));
+                        obj.insert("y".into(), json!(p.y));
+                        obj.insert("z".into(), json!(p.z));
+                        let eff_p = if callig_use_leash {
+                            let ws = p.width_scale.unwrap_or(1.0).clamp(0.22, 1.65);
+                            (p.pressure * (0.45 + 0.55 * ws)).clamp(0.08, 1.0)
+                        } else {
+                            p.pressure
+                        };
+                        obj.insert("pressure".into(), json!((eff_p * 1000.0).round() / 1000.0));
+                        if callig_use_leash {
+                            let roll_rad = (p.roll_deg - 38.0).to_radians();
+                            obj.insert(
+                                "tilt_x".into(),
+                                json!((roll_rad.cos() * 0.34 * 1000.0).round() / 1000.0),
+                            );
+                            obj.insert(
+                                "tilt_y".into(),
+                                json!((roll_rad.sin() * 0.34 * 1000.0).round() / 1000.0),
+                            );
+                        }
+                        if has_width_scale {
+                            let w = (eff_brush_size * p.width_scale.unwrap_or(1.0)).max(1.0);
+                            obj.insert("width".into(), json!((w * 100.0).round() / 100.0));
+                        }
+                        obj.insert("dwell_ms".into(), json!(p.dwell_ms));
+                        obj.insert("time_ms".into(), json!(p.time_ms));
+                        obj.insert("roll_deg".into(), json!(p.roll_deg));
+                        if let Some(ang) = p.nib_angle_deg {
+                            obj.insert("nib_angle_deg".into(), json!(ang));
+                        }
+                        if let Some(ar) = p.nib_ar {
+                            obj.insert("nib_ar".into(), json!(ar));
+                        }
+                        Value::Object(obj)
+                    })
+                    .collect();
+                let airborne_json: Value = if st.airborne_to_next.len() >= 2 {
+                    Value::Array(
+                        st.airborne_to_next
+                            .iter()
+                            .map(|p| json!([p.x, p.y]))
+                            .collect(),
+                    )
+                } else {
+                    Value::Null
+                };
+                let mut stroke_args = json!({
+                    "layer_id": layer_id,
+                    "brush": brush_name,
+                    "size": eff_brush_size,
+                    "opacity": callig_opacity,
+                    "color": color,
+                    "ink_load": { "tip_opacity": dip_tip_ink, "belly_opacity": dip_belly_ink },
+                    "points": pts,
+                    "bristle_physics": true,
+                    "use_reservoir": auto_dip,
+                    "brush_slot": brush_slot,
+                    "reservoir_capacity": callig_reservoir_capacity,
+                    "depletion_scale": callig_depletion_scale,
+                    "ink_floor": callig_ink_floor,
+                    "ink_floor_luma": callig_ink_floor_luma.unwrap_or(0.0),
+                    "paper_type": paper_kind,
+                    "blend_mode": "ink_wet_merge",
+                    "wet_overlap_ceiling": 0.96,
+                    "ink_type": ink_glue,
+                    "pigment_type": pigment_type,
+                    "calligraphy": plan.master,
+                    "entry_style": st.entry_style,
+                    "exit_style": st.exit_style,
+                    "edge_mode": st.edge_mode,
+                    "corner_style": st.corner_style,
+                    "stroke_carryover": true,
+                    "qiansi_connect": false,
+                    "zhuang_ku_phase": ch.zhuang_ku_phase,
+                    "aged_warmth": aged_warmth,
+                    "fast_batch": !is_last,
+                    "wet_ink": {
+                        "water": eff_water_load,
+                        "water_dilutes_ink": false,
+                        "crisp_tip_edge": crisp_tip_edge,
+                        "fiber_edge_roughness": fiber_edge_roughness,
+                        "evolve_steps": eff_evolve_steps,
+                        "dry_edge_crispness": callig_dry_edge_crispness.unwrap_or(0.0),
+                        "ink_floor_luma": callig_ink_floor_luma.unwrap_or(0.0)
+                    },
+                    "wait_for_render": is_last && wait_for_render,
+                    "preview": false
+                });
+                if airborne_json.is_array() {
+                    stroke_args["airborne_to_next"] = airborne_json;
+                }
+                if callig_use_leash {
+                    let dip_progress = (strokes_since_dip as f32 / dip_stroke_budget.max(1) as f32)
+                        .clamp(0.0, 1.0);
+                    let dyn_load =
+                        (callig_leash_load_base * (1.0 - 0.42 * dip_progress)).clamp(0.32, 0.96);
+                    let dyn_grain = (callig_leash_grain + 0.24 * dip_progress).clamp(0.12, 0.85);
+                    stroke_args["leash_cfg"] = json!({
+                        "max_width_mm": (eff_brush_size * 0.45).clamp(1.2, 24.0),
+                        "softness": callig_leash_softness,
+                        "paper_friction": callig_leash_friction,
+                        "paper_grain": dyn_grain,
+                        "initial_load": dyn_load,
+                        "capacity": callig_leash_capacity,
+                        "pigment_strength": (callig_leash_pigment_str * callig_opacity).clamp(0.22, 1.6),
+                        "seed": callig_leash_seed + (strokes_written as f32) * 0.137,
+                    });
+                }
+                let res = execute_v4_physics_stroke_inner(ctx, &stroke_args, auto_dip)?;
+                total_ink_footprint_pixels += res["v4_physics"]["ink_coverage_px"]
+                    .as_u64()
+                    .or_else(|| res["ink_footprint_pixels"].as_u64())
+                    .unwrap_or(0);
+            }
+
+            if collect_summary {
+                char_summaries.push(json!({
+                    "char": ch.char,
+                    "structure_kind": ch.structure_kind,
+                    "topology_source": ch.topology_source,
+                    "stroke_count": ch.stroke_count,
+                    "dip_before": ch.dip_before,
+                    "zhuang_ku_phase": ch.zhuang_ku_phase,
+                    "qiansi_from_prev_char": ch.qiansi_from_prev_char,
+                    "box_rect": ch.box_rect,
+                }));
+            }
+        }
+        Ok(())
+    };
 
     // 2. 书写正文与可选落款列
     render_char_seq(&plan.characters, false, true)?;
