@@ -59,6 +59,7 @@ pub fn tadpoles_looking_for_mama(
         motion_path: None,
         reveal_mask: None,
         effects: LayerEffects::default(),
+        oscillate: None,
         content: TrackKind::StaticShapes {
             canvas_w: width,
             canvas_h: height,
@@ -127,6 +128,7 @@ pub fn tadpoles_looking_for_mama(
         motion_path: None,
         reveal_mask: None,
         effects: LayerEffects::default(),
+        oscillate: None,
         content: TrackKind::InkPhysics {
             canvas_w: width,
             canvas_h: height,
@@ -255,6 +257,7 @@ pub fn tadpoles_looking_for_mama(
         motion_path: None,
         reveal_mask: None,
         effects: LayerEffects::default(),
+        oscillate: None,
         content: TrackKind::VectorMorph {
             canvas_w: width,
             canvas_h: height,
@@ -354,6 +357,7 @@ pub fn tadpoles_looking_for_mama(
         motion_path: None,
         reveal_mask: None,
         effects: LayerEffects::default(),
+        oscillate: None,
         content: TrackKind::Group,
     });
 
@@ -455,6 +459,7 @@ pub fn tadpoles_looking_for_mama(
         motion_path: None,
         reveal_mask: None,
         effects: LayerEffects::default(),
+        oscillate: None,
         content: TrackKind::Rigged {
             canvas_w: width,
             canvas_h: height,
@@ -479,6 +484,7 @@ pub fn tadpoles_looking_for_mama(
         motion_path: None,
         reveal_mask: None,
         effects: LayerEffects::default(),
+        oscillate: None,
         content: TrackKind::CelSequence {
             canvas_w: width,
             canvas_h: height,
@@ -599,6 +605,7 @@ pub fn tadpoles_looking_for_mama(
         motion_path: None,
         reveal_mask: None,
         effects: LayerEffects::default(),
+        oscillate: None,
         content: TrackKind::Group,
     });
 
@@ -657,7 +664,8 @@ pub fn tadpoles_looking_for_mama(
             motion_path: None,
             reveal_mask: None,
             effects: LayerEffects::default(),
-            content: TrackKind::Rigged {
+            oscillate: None,
+        content: TrackKind::Rigged {
                 canvas_w: width,
                 canvas_h: height,
                 rig,
@@ -682,6 +690,7 @@ pub fn tadpoles_looking_for_mama(
         motion_path: None,
         reveal_mask: None,
         effects: LayerEffects::default(),
+        oscillate: None,
         content: TrackKind::StaticShapes {
             canvas_w: width,
             canvas_h: height,
@@ -727,6 +736,7 @@ pub fn tadpoles_looking_for_mama(
         motion_path: None,
         reveal_mask: None,
         effects: LayerEffects::default(),
+        oscillate: None,
         content: TrackKind::Particles {
             canvas_w: width,
             canvas_h: height,
@@ -761,6 +771,7 @@ pub fn tadpoles_looking_for_mama(
         motion_path: None,
         reveal_mask: None,
         effects: LayerEffects::default(),
+        oscillate: None,
         content: TrackKind::Text {
             canvas_w: width,
             canvas_h: height,
@@ -794,6 +805,7 @@ pub fn tadpoles_looking_for_mama(
         paper_grain_strength: 0.24,
         camera,
         tracks,
+        post_process: crate::timeline::PostProcess::default(),
         markers: vec![
             TimelineMarker {
                 frame: 0,
@@ -1058,7 +1070,8 @@ pub fn product_ad_showcase(
             motion_path: None,
             reveal_mask: None,
             effects: LayerEffects::default(),
-            content: TrackKind::InkPhysics {
+            oscillate: None,
+        content: TrackKind::InkPhysics {
                 canvas_w: width,
                 canvas_h: height,
                 seed: 202_688,
@@ -1104,7 +1117,8 @@ pub fn product_ad_showcase(
             motion_path: None,
             reveal_mask: None,
             effects: LayerEffects::default(),
-            content: TrackKind::Group,
+            oscillate: None,
+        content: TrackKind::Group,
         },
         Track {
             id: "ad_ring_visual".into(),
@@ -1122,7 +1136,8 @@ pub fn product_ad_showcase(
             motion_path: None,
             reveal_mask: None,
             effects: LayerEffects::default(),
-            content: TrackKind::StaticShapes {
+            oscillate: None,
+        content: TrackKind::StaticShapes {
                 canvas_w: width,
                 canvas_h: height,
                 shapes: vec![
@@ -1162,7 +1177,8 @@ pub fn product_ad_showcase(
             motion_path: None,
             reveal_mask: None,
             effects: LayerEffects::default(),
-            content: TrackKind::Group,
+            oscillate: None,
+        content: TrackKind::Group,
         },
         // 3a. 瓶身与瓶盖（子元素）
         Track {
@@ -1181,7 +1197,8 @@ pub fn product_ad_showcase(
             motion_path: None,
             reveal_mask: None,
             effects: LayerEffects::default(),
-            content: TrackKind::StaticShapes {
+            oscillate: None,
+        content: TrackKind::StaticShapes {
                 canvas_w: width,
                 canvas_h: height,
                 shapes: vec![
@@ -1263,6 +1280,7 @@ pub fn product_ad_showcase(
         motion_path: None,
         reveal_mask: None,
         effects: LayerEffects::default(),
+        oscillate: None,
         content: TrackKind::Particles {
             canvas_w: width,
             canvas_h: height,
@@ -1296,6 +1314,7 @@ pub fn product_ad_showcase(
         motion_path: None,
         reveal_mask: None,
         effects: LayerEffects::default(),
+        oscillate: None,
         content: TrackKind::Particles {
             canvas_w: width,
             canvas_h: height,
@@ -1351,6 +1370,7 @@ pub fn product_ad_showcase(
             }),
             blur_px: 0.0,
         },
+        oscillate: None,
         content: TrackKind::Text {
             canvas_w: width,
             canvas_h: height,
@@ -1386,6 +1406,7 @@ INK & MOTION ENGINE"
         paper_grain_strength: 0.14,
         camera,
         tracks,
+        post_process: crate::timeline::PostProcess::default(),
         markers: vec![TimelineMarker {
             frame: 0,
             label: "产品入场".into(),
@@ -1507,7 +1528,8 @@ pub fn cartoon_rig_bounce(
             motion_path: None,
             reveal_mask: None,
             effects: LayerEffects::default(),
-            content: TrackKind::Rigged {
+            oscillate: None,
+        content: TrackKind::Rigged {
                 canvas_w: width,
                 canvas_h: height,
                 rig,
@@ -1529,7 +1551,8 @@ pub fn cartoon_rig_bounce(
             motion_path: None,
             reveal_mask: None,
             effects: LayerEffects::default(),
-            content: TrackKind::VectorMorph {
+            oscillate: None,
+        content: TrackKind::VectorMorph {
                 canvas_w: width,
                 canvas_h: height,
                 closed: true,
@@ -1571,6 +1594,7 @@ pub fn cartoon_rig_bounce(
         paper_grain_strength: 0.0,
         camera,
         tracks,
+        post_process: crate::timeline::PostProcess::default(),
         markers: Vec::new(),
     }
 }

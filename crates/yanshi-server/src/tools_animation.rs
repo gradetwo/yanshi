@@ -17,8 +17,9 @@ use std::sync::{Mutex, OnceLock};
 use yanshi_animation::{
     encode_base64, export_animation, presets, AnimTrack, AnimationEngine, AnimationProject,
     BlendMode, Camera2D, DropShadow, Easing, ExportFormat, ExportOptions, ExposureMode,
-    InkStrokeClip, LayerEffects, LoopMode, MotionPath, OnionSkinConfig, OuterGlow, PaperLockMode,
-    ParticleKind, RevealKind, RevealMask, TextAlign, Track, TrackKind, Transform2D,
+    GradientKind, GradientStop, InkStrokeClip, LayerEffects, LoopMode, MotionPath, OnionSkinConfig,
+    Oscillate2D, OuterGlow, PaperLockMode, ParticleKind, PostProcess, RevealKind, RevealMask,
+    TextAlign, Track, TrackKind, Transform2D,
 };
 
 const MAX_ANIMATION_PROJECTS: usize = 16;
@@ -222,6 +223,7 @@ fn normalize_shape_tag(raw: &str) -> String {
         "roundedrect" | "rounded_rect" | "round_rect" => "rounded_rect".to_owned(),
         "polygon" => "polygon".to_owned(),
         "polyline" | "line" => "polyline".to_owned(),
+        "ring" | "arc" => "ring".to_owned(),
         other => other.to_owned(),
     }
 }
@@ -260,6 +262,32 @@ fn normalize_shape_value(val: &Value) -> Value {
             }
         }
     }
+    if normalized.get("shape").and_then(Value::as_str) == Some("polyline") {
+        if !normalized.contains_key("color") {
+            if let Some(s) = normalized.get("stroke").cloned() {
+                normalized.insert("color".to_owned(), s);
+            } else if let Some(f) = normalized.get("fill").cloned() {
+                normalized.insert("color".to_owned(), f);
+            }
+        }
+        let default_w = normalized
+            .get("width_start")
+            .or_else(|| normalized.get("stroke_width"))
+            .or_else(|| normalized.get("width"))
+            .and_then(Value::as_f64)
+            .unwrap_or(2.0);
+        if !normalized.contains_key("width_start") {
+            normalized.insert("width_start".to_owned(), json!(default_w));
+        }
+        if !normalized.contains_key("width_end") {
+            let w_end = normalized
+                .get("stroke_width")
+                .or_else(|| normalized.get("width"))
+                .and_then(Value::as_f64)
+                .unwrap_or(default_w);
+            normalized.insert("width_end".to_owned(), json!(w_end));
+        }
+    }
     Value::Object(normalized)
 }
 
@@ -280,7 +308,7 @@ fn parse_shapes_flexible(val: Option<&Value>) -> Result<Vec<yanshi_animation::Ve
             err_detail!(
                 InvalidArgument,
                 format!(
-                    "解析 shapes[{idx}] 失败: {e}（支持 shape: circle|ellipse|rect|rounded_rect|polygon|polyline，或外部标签如 Ellipse/RoundedRect，颜色支持 [r,g,b,a] 或 #RRGGBB）"
+                    "解析 shapes[{idx}] 失败: {e}（支持 shape: circle|ellipse|rect|rounded_rect|polygon|polyline|ring|arc，或外部标签如 Ellipse/RoundedRect，颜色支持 [r,g,b,a] 或 #RRGGBB）"
                 )
             )
         })?;
@@ -496,6 +524,66 @@ fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
     })
 }
 
+fn parse_oscillate(val: Option<&Value>) -> Result<Option<Oscillate2D>> {
+    let Some(v) = val else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    let Some(obj) = v.as_object() else {
+        return Err(err_detail!(InvalidArgument, "oscillate 必须是 JSON 对象"));
+    };
+    let f = |k: &str, fb: f32| -> f32 {
+        obj.get(k)
+            .and_then(Value::as_f64)
+            .map(|n| n as f32)
+            .unwrap_or(fb)
+    };
+    Ok(Some(Oscillate2D {
+        tx_amp: f("tx_amp", 0.0),
+        tx_hz: f("tx_hz", 0.5),
+        ty_amp: f("ty_amp", 0.0),
+        ty_hz: f("ty_hz", 0.5),
+        rot_amp_deg: f("rot_amp_deg", 0.0),
+        rot_hz: f("rot_hz", 0.5),
+        scale_amp: f("scale_amp", 0.0),
+        scale_hz: f("scale_hz", 0.5),
+        opacity_amp: f("opacity_amp", 0.0),
+        opacity_hz: f("opacity_hz", 0.5),
+        spin_deg_per_sec: f("spin_deg_per_sec", 0.0),
+        phase_deg: f("phase_deg", 0.0),
+    }))
+}
+
+fn parse_post_process(val: Option<&Value>) -> Result<PostProcess> {
+    let Some(v) = val else {
+        return Ok(PostProcess::default());
+    };
+    if v.is_null() {
+        return Ok(PostProcess::default());
+    }
+    let Some(obj) = v.as_object() else {
+        return Err(err_detail!(InvalidArgument, "post_process 必须是 JSON 对象"));
+    };
+    let f = |k: &str, fb: f32| -> f32 {
+        obj.get(k)
+            .and_then(Value::as_f64)
+            .map(|n| n as f32)
+            .unwrap_or(fb)
+    };
+    Ok(PostProcess {
+        vignette_strength: f("vignette_strength", 0.0).clamp(0.0, 1.0),
+        vignette_softness: f("vignette_softness", 0.55).clamp(0.1, 1.0),
+        contrast: f("contrast", 1.0).clamp(0.2, 2.5),
+        saturation: f("saturation", 1.0).clamp(0.0, 2.5),
+        warmth: f("warmth", 0.0).clamp(-1.0, 1.0),
+        shake_amplitude: f("shake_amplitude", 0.0).clamp(0.0, 64.0),
+        shake_frequency: f("shake_frequency", 6.0).clamp(0.5, 40.0),
+        shake_seed: obj.get("shake_seed").and_then(Value::as_u64).unwrap_or(2026),
+    })
+}
+
 fn project_summary_json(doc_key: &str, proj: &AnimationProject, include_json: bool) -> Value {
     let tracks_brief: Vec<Value> = proj
         .tracks
@@ -511,6 +599,7 @@ fn project_summary_json(doc_key: &str, proj: &AnimationProject, include_json: bo
                 TrackKind::InkPhysics { .. } => "ink_physics",
                 TrackKind::Text { .. } => "text",
                 TrackKind::Particles { .. } => "particles",
+                TrackKind::Gradient { .. } => "gradient",
             };
             json!({
                 "id": t.id,
@@ -574,7 +663,17 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
         .unwrap_or(72)
         .clamp(1, 3600) as u32;
 
-    let project = if let Some(raw_json) = args.get("project_json") {
+    let project = if let Some(raw_path) = args
+        .get("project_path")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        let guarded = guarded_output_path(ctx, raw_path)?;
+        let text = std::fs::read_to_string(&guarded)
+            .map_err(|e| err_detail!(InvalidArgument, format!("读取 project_path 失败: {e}")))?;
+        AnimationProject::from_json_str(&text)
+            .map_err(|e| err_detail!(InvalidArgument, format!("解析 project_path JSON 失败: {e}")))?
+    } else if let Some(raw_json) = args.get("project_json") {
         if let Some(s) = raw_json.as_str() {
             AnimationProject::from_json_str(s)
                 .map_err(|e| err_detail!(InvalidArgument, format!("解析 project_json 失败: {e}")))?
@@ -625,10 +724,14 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
             camera: Camera2D::centered(width, height),
             tracks: Vec::new(),
             markers: Vec::new(),
+            post_process: PostProcess::default(),
         }
     };
 
     let mut project = project;
+    if args.get("post_process").is_some() {
+        project.post_process = parse_post_process(args.get("post_process"))?;
+    }
     if args
         .get("import_doc_layers")
         .and_then(Value::as_bool)
@@ -642,6 +745,14 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
             .get("auto_parallax")
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let skip_empty = args
+            .get("skip_empty_layers")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let skip_bg = args
+            .get("skip_background_layer")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         type LayerMeta = (String, String, i64, f64);
         let (doc_w, doc_h, mut layers_meta): (u32, u32, Vec<LayerMeta>) = {
             let doc = ctx.workspace.document_mut(target_doc_id)?;
@@ -655,6 +766,9 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
             (st.width, st.height, list)
         };
         layers_meta.sort_by_key(|l| l.2);
+        if skip_bg && !layers_meta.is_empty() {
+            layers_meta.remove(0);
+        }
         let total_l = layers_meta.len().max(1);
         let region = Bbox::new(0.0, 0.0, doc_w as f64, doc_h as f64);
         for (idx, (lid, lname, lz, lopacity)) in layers_meta.into_iter().enumerate() {
@@ -662,6 +776,9 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
                 ctx.workspace
                     .render_region_raw_active(target_doc_id, region, Some(lid.as_str()))
             {
+                if skip_empty && rgba.chunks_exact(4).all(|px| px[3] == 0) {
+                    continue;
+                }
                 let t = if total_l <= 1 {
                     0.5
                 } else {
@@ -691,6 +808,7 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
                     motion_path: None,
                     reveal_mask: None,
                     effects: LayerEffects::default(),
+                    oscillate: None,
                     content: TrackKind::BitmapRgba {
                         width: rw,
                         height: rh,
@@ -701,9 +819,39 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
         }
     }
 
-    let summary = project_summary_json(&doc_key, &project, false);
-    store_put_project(doc_key, project);
-    Ok(summary)
+    if let Some(cam_kfs) = args.get("camera_keyframes").and_then(Value::as_array) {
+        for item in cam_kfs {
+            if let Some(ko) = item.as_object() {
+                let frame = ko
+                    .get("frame")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| err_detail!(InvalidArgument, "camera_keyframes 每项缺少 frame"))?
+                    as f32;
+                let easing = parse_easing(ko.get("easing"))?;
+                apply_camera_keyframe_obj(&mut project.camera, ko, frame, easing);
+            }
+        }
+    }
+
+    store_put_project(doc_key.clone(), project);
+
+    // 一步建场：支持在 create_animation 里直接传入 tracks 数组，一次 MCP 调用建完整部动画！
+    if let Some(tracks_arr) = args.get("tracks").and_then(Value::as_array) {
+        for item in tracks_arr {
+            let Some(mut to) = item.as_object().cloned() else {
+                return Err(err_detail!(InvalidArgument, "tracks 每项必须为 JSON 对象"));
+            };
+            if !to.contains_key("doc_id") {
+                to.insert("doc_id".to_owned(), Value::String(doc_key.clone()));
+            }
+            write_add_animation_track(ctx, &Value::Object(to))?;
+        }
+    }
+
+    let final_proj = store_get_project(&doc_key).ok_or_else(|| {
+        err_detail!(Degraded, format!("动画工程 {doc_key} 初始化状态异常"))
+    })?;
+    Ok(project_summary_json(&doc_key, &final_proj, false))
 }
 
 /// 2. `add_animation_track`：向动画工程添加或替换轨道（支持元素组、水墨、骨骼、矢量变形、逐帧与直接捕获当前画布/图层）。
@@ -989,7 +1137,58 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     region,
                 }
             }
-            other => return Err(err_detail!(InvalidArgument, format!("未知轨道类型 kind={other}（支持: group | static_shapes | cel_sequence | vector_morph | rigged | ink_physics | text | particles，或传 from_layer_id/from_canvas）"))),
+            "gradient" => {
+                let kind = match args
+                    .get("gradient_kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("linear")
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "radial" => GradientKind::Radial,
+                    _ => GradientKind::Linear,
+                };
+                let angle_deg = args.get("angle_deg").and_then(Value::as_f64).unwrap_or(90.0) as f32;
+                let center_x = args.get("center_x").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let center_y = args.get("center_y").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let radius = args.get("radius").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let mut stops = Vec::new();
+                if let Some(arr) = args.get("stops").and_then(Value::as_array) {
+                    let n = arr.len().max(1);
+                    for (i, st) in arr.iter().enumerate() {
+                        if let Some(so) = st.as_object() {
+                            let pos = so
+                                .get("pos")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(if n <= 1 { 0.0 } else { i as f64 / (n - 1) as f64 })
+                                as f32;
+                            let color = parse_rgba4(so.get("color"), [20, 24, 30, 255]);
+                            stops.push(GradientStop { pos, color });
+                        }
+                    }
+                }
+                if stops.is_empty() {
+                    stops.push(GradientStop {
+                        pos: 0.0,
+                        color: [18, 26, 32, 255],
+                    });
+                    stops.push(GradientStop {
+                        pos: 1.0,
+                        color: [10, 12, 16, 255],
+                    });
+                }
+                TrackKind::Gradient {
+                    canvas_w: proj_w,
+                    canvas_h: proj_h,
+                    gradient_kind: kind,
+                    angle_deg,
+                    center_x,
+                    center_y,
+                    radius,
+                    stops,
+                }
+            }
+            other => return Err(err_detail!(InvalidArgument, format!("未知轨道类型 kind={other}（支持: group | static_shapes | cel_sequence | vector_morph | rigged | ink_physics | text | particles | gradient，或传 from_layer_id/from_canvas）"))),
         }
     };
 
@@ -1007,6 +1206,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
     let motion_path = parse_motion_path(args.get("motion_path"), total_frames)?;
     let reveal_mask = parse_reveal_mask(args.get("reveal_mask"))?;
     let effects = parse_layer_effects(args.get("effects"))?;
+    let oscillate = parse_oscillate(args.get("oscillate"))?;
 
     let preserve_keyframes = args
         .get("preserve_keyframes")
@@ -1057,6 +1257,9 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 if args.contains_key("effects") {
                     existing.effects = effects;
                 }
+                if args.contains_key("oscillate") {
+                    existing.oscillate = oscillate;
+                }
                 if let Some(tf_val) = args.get("transform") {
                     let base_tf = existing.transform.sample(0.0);
                     existing.transform.set_keyframe(
@@ -1100,6 +1303,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
             motion_path,
             reveal_mask,
             effects,
+            oscillate,
             content,
         };
         if let Some(kfs) = inline_keyframes {
@@ -1417,7 +1621,25 @@ pub(super) fn read_get_animation_state(ctx: &mut ToolContext<'_>, args: &Value) 
             format!("当前文档（{doc_key}）尚未初始化动画工程 ⇒ 请先调用 create_animation")
         ));
     };
-    Ok(project_summary_json(&doc_key, &proj, include_json))
+    let mut out = project_summary_json(&doc_key, &proj, include_json);
+    if let Some(raw_path) = args
+        .get("save_path")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        let guarded = guarded_output_path(ctx, raw_path)?;
+        let pretty = proj
+            .to_json_pretty()
+            .map_err(|e| err_detail!(Degraded, format!("序列化动画工程失败: {e}")))?;
+        if let Some(parent) = guarded.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| err_detail!(Degraded, format!("创建保存目录失败: {e}")))?;
+        }
+        std::fs::write(&guarded, pretty.as_bytes())
+            .map_err(|e| err_detail!(Degraded, format!("写入动画工程 JSON 失败: {e}")))?;
+        out["saved_path"] = json!(guarded.to_string_lossy());
+    }
+    Ok(out)
 }
 
 /// 6. `render_animation_frame`：渲染指定单帧预览（支持洋葱皮、代理缩放、沙箱落盘与 base64 返回）。

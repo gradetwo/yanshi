@@ -169,6 +169,38 @@ pub enum VectorShape {
         #[serde(default)]
         stroke_width: f32,
     },
+    /// 抗锯齿圆环/圆弧（适合产品广告光环、进度环与装饰圆弧）。
+    Ring {
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        thickness: f32,
+        #[serde(default)]
+        start_deg: f32,
+        #[serde(default = "default_full_circle_deg")]
+        end_deg: f32,
+        fill: [u8; 4],
+    },
+}
+
+fn default_full_circle_deg() -> f32 {
+    360.0
+}
+
+/// 渐变类型（线性/径向聚光）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GradientKind {
+    #[default]
+    Linear,
+    Radial,
+}
+
+/// 渐变色标（位置 `0..=1` 与 RGBA8 颜色）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GradientStop {
+    pub pos: f32,
+    pub color: [u8; 4],
 }
 
 /// 赛璐璐单帧原画（可指定保持帧数 `hold`）。
@@ -356,6 +388,22 @@ pub enum TrackKind {
         drift_y: f32,
         #[serde(default)]
         region: Option<[f32; 4]>,
+    },
+    /// 程序化线性/径向渐变背景与聚光灯层（启动时预烘焙至静态缓存，零拷贝合成）。
+    Gradient {
+        canvas_w: u32,
+        canvas_h: u32,
+        #[serde(default)]
+        gradient_kind: GradientKind,
+        #[serde(default)]
+        angle_deg: f32,
+        #[serde(default)]
+        center_x: f32,
+        #[serde(default)]
+        center_y: f32,
+        #[serde(default)]
+        radius: f32,
+        stops: Vec<GradientStop>,
     },
 }
 
@@ -605,7 +653,109 @@ pub struct Track {
     /// 可选图层视觉特效（投影、外发光、独立模糊）。
     #[serde(default)]
     pub effects: LayerEffects,
+    /// 可选程序化周期律动（正弦飘浮、摇曳、呼吸脉冲与匀速自转，免去手工打大量重复关键帧）。
+    #[serde(default)]
+    pub oscillate: Option<Oscillate2D>,
     pub content: TrackKind,
+}
+
+/// 轨道程序化周期律动配置（叠加在关键帧变换之上，自动向下传递给子轨道）。
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Oscillate2D {
+    #[serde(default)]
+    pub tx_amp: f32,
+    #[serde(default = "default_osc_hz")]
+    pub tx_hz: f32,
+    #[serde(default)]
+    pub ty_amp: f32,
+    #[serde(default = "default_osc_hz")]
+    pub ty_hz: f32,
+    #[serde(default)]
+    pub rot_amp_deg: f32,
+    #[serde(default = "default_osc_hz")]
+    pub rot_hz: f32,
+    #[serde(default)]
+    pub scale_amp: f32,
+    #[serde(default = "default_osc_hz")]
+    pub scale_hz: f32,
+    #[serde(default)]
+    pub opacity_amp: f32,
+    #[serde(default = "default_osc_hz")]
+    pub opacity_hz: f32,
+    /// 匀速旋转角速度（度/秒，适合光环旋转、齿轮或缓慢飘旋）。
+    #[serde(default)]
+    pub spin_deg_per_sec: f32,
+    /// 初始相位偏移（度）。
+    #[serde(default)]
+    pub phase_deg: f32,
+}
+
+fn default_osc_hz() -> f32 {
+    0.5
+}
+
+/// 电影级全局后期处理（暗角、调色与程序化镜头震动）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PostProcess {
+    /// 暗角强度 `0..=1`（0=关闭）。
+    #[serde(default)]
+    pub vignette_strength: f32,
+    /// 暗角羽化柔和度 `0.1..=1.0`（默认 `0.55`）。
+    #[serde(default = "default_vignette_softness")]
+    pub vignette_softness: f32,
+    /// 对比度倍率（默认 `1.0`，建议 `0.7..=1.4`）。
+    #[serde(default = "default_one_f32")]
+    pub contrast: f32,
+    /// 饱和度倍率（默认 `1.0`，`0.0` 为水墨黑白，`1.2` 为广告高饱和）。
+    #[serde(default = "default_one_f32")]
+    pub saturation: f32,
+    /// 色温偏暖/偏冷 `-1.0..=1.0`（正=暖金古画，负=冷青科技感）。
+    #[serde(default)]
+    pub warmth: f32,
+    /// 程序化镜头震动幅度（像素，0=关闭）。
+    #[serde(default)]
+    pub shake_amplitude: f32,
+    /// 镜头震动频率（Hz，默认 `6.0`）。
+    #[serde(default = "default_shake_freq")]
+    pub shake_frequency: f32,
+    /// 震动随机种子。
+    #[serde(default = "default_particle_seed")]
+    pub shake_seed: u64,
+}
+
+fn default_vignette_softness() -> f32 {
+    0.55
+}
+fn default_one_f32() -> f32 {
+    1.0
+}
+fn default_shake_freq() -> f32 {
+    6.0
+}
+
+impl Default for PostProcess {
+    fn default() -> Self {
+        Self {
+            vignette_strength: 0.0,
+            vignette_softness: 0.55,
+            contrast: 1.0,
+            saturation: 1.0,
+            warmth: 0.0,
+            shake_amplitude: 0.0,
+            shake_frequency: 6.0,
+            shake_seed: 2026,
+        }
+    }
+}
+
+impl PostProcess {
+    #[must_use]
+    pub fn has_color_or_vignette(&self) -> bool {
+        self.vignette_strength > 0.002
+            || (self.contrast - 1.0).abs() > 0.002
+            || (self.saturation - 1.0).abs() > 0.002
+            || self.warmth.abs() > 0.002
+    }
 }
 
 fn default_parallax() -> f32 {
@@ -631,6 +781,8 @@ pub struct AnimationProject {
     pub tracks: Vec<Track>,
     #[serde(default)]
     pub markers: Vec<TimelineMarker>,
+    #[serde(default)]
+    pub post_process: PostProcess,
 }
 
 fn default_paper_grain() -> f32 {
