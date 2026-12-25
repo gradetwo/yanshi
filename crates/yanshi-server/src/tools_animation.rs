@@ -161,8 +161,40 @@ fn parse_exposure(val: Option<&Value>) -> ExposureMode {
     serde_json::from_value::<ExposureMode>(v.clone()).unwrap_or(ExposureMode::OnOnes)
 }
 
+fn parse_hex_rgba(s: &str, default_alpha: u8) -> Option<[u8; 4]> {
+    let hex = s.trim().strip_prefix('#')?;
+    match hex.len() {
+        3 => {
+            let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+            let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+            let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+            Some([r, g, b, default_alpha])
+        }
+        6 => {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            Some([r, g, b, default_alpha])
+        }
+        8 => {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            let a = u8::from_str_radix(&hex[6..8], 16).ok()?;
+            Some([r, g, b, a])
+        }
+        _ => None,
+    }
+}
+
 fn parse_rgba4(val: Option<&Value>, default: [u8; 4]) -> [u8; 4] {
-    let Some(arr) = val.and_then(Value::as_array) else {
+    let Some(v) = val else {
+        return default;
+    };
+    if let Some(s) = v.as_str() {
+        return parse_hex_rgba(s, default[3]).unwrap_or(default);
+    }
+    let Some(arr) = v.as_array() else {
         return default;
     };
     if arr.len() < 3 {
@@ -180,6 +212,81 @@ fn parse_rgba4(val: Option<&Value>, default: [u8; 4]) -> [u8; 4] {
         ch(2, default[2]),
         ch(3, default[3]),
     ]
+}
+
+fn normalize_shape_tag(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "circle" => "circle".to_owned(),
+        "ellipse" => "ellipse".to_owned(),
+        "rect" | "rectangle" => "rect".to_owned(),
+        "roundedrect" | "rounded_rect" | "round_rect" => "rounded_rect".to_owned(),
+        "polygon" => "polygon".to_owned(),
+        "polyline" | "line" => "polyline".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn normalize_shape_value(val: &Value) -> Value {
+    let Some(obj) = val.as_object() else {
+        return val.clone();
+    };
+    let mut normalized = if obj.contains_key("shape") {
+        let mut m = obj.clone();
+        if let Some(tag) = m.get("shape").and_then(Value::as_str) {
+            m.insert("shape".to_owned(), Value::String(normalize_shape_tag(tag)));
+        }
+        m
+    } else if let Some(tag) = obj.get("type").and_then(Value::as_str) {
+        let mut m = obj.clone();
+        m.remove("type");
+        m.insert("shape".to_owned(), Value::String(normalize_shape_tag(tag)));
+        m
+    } else if obj.len() == 1 {
+        let (k, inner) = obj.iter().next().unwrap();
+        if let Some(inner_obj) = inner.as_object() {
+            let mut m = inner_obj.clone();
+            m.insert("shape".to_owned(), Value::String(normalize_shape_tag(k)));
+            m
+        } else {
+            obj.clone()
+        }
+    } else {
+        obj.clone()
+    };
+    for color_key in ["fill", "stroke", "color"] {
+        if let Some(cv) = normalized.get(color_key).and_then(Value::as_str) {
+            if let Some(rgba) = parse_hex_rgba(cv, 255) {
+                normalized.insert(color_key.to_owned(), json!(rgba));
+            }
+        }
+    }
+    Value::Object(normalized)
+}
+
+fn parse_shapes_flexible(val: Option<&Value>) -> Result<Vec<yanshi_animation::VectorShape>> {
+    let Some(v) = val else {
+        return Ok(Vec::new());
+    };
+    let Some(arr) = v.as_array() else {
+        return Err(err_detail!(
+            InvalidArgument,
+            r##"shapes 必须是图形数组，例如 [{"shape":"rounded_rect","x":100,"y":80,"w":120,"h":80,"radius":16,"fill":"#7EB2A2"}]"##
+        ));
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let norm = normalize_shape_value(item);
+        let shape: yanshi_animation::VectorShape = serde_json::from_value(norm).map_err(|e| {
+            err_detail!(
+                InvalidArgument,
+                format!(
+                    "解析 shapes[{idx}] 失败: {e}（支持 shape: circle|ellipse|rect|rounded_rect|polygon|polyline，或外部标签如 Ellipse/RoundedRect，颜色支持 [r,g,b,a] 或 #RRGGBB）"
+                )
+            )
+        })?;
+        out.push(shape);
+    }
+    Ok(out)
 }
 
 fn parse_rgb3(val: Option<&Value>, default: [u8; 3]) -> [u8; 3] {
@@ -717,12 +824,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 }
             }
             "static_shapes" => {
-                let shapes = match args.get("shapes") {
-                    Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
-                        err_detail!(InvalidArgument, format!("解析 shapes 失败: {e}"))
-                    })?,
-                    None => Vec::new(),
-                };
+                let shapes = parse_shapes_flexible(args.get("shapes"))?;
                 TrackKind::StaticShapes {
                     canvas_w: proj_w,
                     canvas_h: proj_h,
@@ -906,32 +1008,170 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
     let reveal_mask = parse_reveal_mask(args.get("reveal_mask"))?;
     let effects = parse_layer_effects(args.get("effects"))?;
 
-    let track = Track {
-        id: track_id.clone(),
-        name,
-        parent_id,
-        z_index,
-        depth,
-        parallax_factor,
-        blend_mode,
-        exposure,
-        transform: AnimTrack::constant(initial_tf),
-        visible,
-        in_frame,
-        out_frame,
-        motion_path,
-        reveal_mask,
-        effects,
-        content,
-    };
+    let preserve_keyframes = args
+        .get("preserve_keyframes")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let is_partial_update = args.get("kind").is_none() && from_layer_id.is_none() && !from_canvas;
+    let inline_keyframes = args.get("keyframes").and_then(Value::as_array).cloned();
 
     store_with_project_mut(&doc_key, |proj| {
+        if is_partial_update {
+            if let Some(existing) = proj.tracks.iter_mut().find(|t| t.id == track_id) {
+                if let Some(n) = args.get("name").and_then(Value::as_str) {
+                    existing.name = n.to_owned();
+                }
+                if args.contains_key("parent_id") {
+                    existing.parent_id = parent_id;
+                }
+                if args.contains_key("z_index") {
+                    existing.z_index = z_index;
+                }
+                if args.contains_key("depth") {
+                    existing.depth = depth;
+                }
+                if args.contains_key("parallax_factor") {
+                    existing.parallax_factor = parallax_factor;
+                }
+                if args.contains_key("blend_mode") {
+                    existing.blend_mode = blend_mode;
+                }
+                if args.contains_key("exposure") {
+                    existing.exposure = exposure;
+                }
+                if args.contains_key("visible") {
+                    existing.visible = visible;
+                }
+                if args.contains_key("in_frame") {
+                    existing.in_frame = in_frame;
+                }
+                if args.contains_key("out_frame") {
+                    existing.out_frame = out_frame;
+                }
+                if args.contains_key("motion_path") {
+                    existing.motion_path = motion_path;
+                }
+                if args.contains_key("reveal_mask") {
+                    existing.reveal_mask = reveal_mask;
+                }
+                if args.contains_key("effects") {
+                    existing.effects = effects;
+                }
+                if let Some(tf_val) = args.get("transform") {
+                    let base_tf = existing.transform.sample(0.0);
+                    existing.transform.set_keyframe(
+                        0.0,
+                        parse_transform2d(Some(tf_val), base_tf),
+                        Easing::Linear,
+                    );
+                }
+                if let Some(kfs) = inline_keyframes {
+                    for kf in &kfs {
+                        if let Some(ko) = kf.as_object() {
+                            apply_track_keyframe_obj(existing, ko)?;
+                        }
+                    }
+                }
+                return Ok(project_summary_json(&doc_key, proj, false));
+            }
+        }
+
+        let existing_tf = if preserve_keyframes {
+            proj.tracks
+                .iter()
+                .find(|t| t.id == track_id)
+                .map(|t| t.transform.clone())
+        } else {
+            None
+        };
+        let mut track = Track {
+            id: track_id.clone(),
+            name,
+            parent_id,
+            z_index,
+            depth,
+            parallax_factor,
+            blend_mode,
+            exposure,
+            transform: existing_tf.unwrap_or_else(|| AnimTrack::constant(initial_tf)),
+            visible,
+            in_frame,
+            out_frame,
+            motion_path,
+            reveal_mask,
+            effects,
+            content,
+        };
+        if let Some(kfs) = inline_keyframes {
+            for kf in &kfs {
+                if let Some(ko) = kf.as_object() {
+                    apply_track_keyframe_obj(&mut track, ko)?;
+                }
+            }
+        }
         proj.upsert_track(track);
         Ok(project_summary_json(&doc_key, proj, false))
     })
 }
 
-/// 3. `set_animation_keyframe`：为指定元素/元素组或虚拟摄影机设置关键帧。
+fn apply_camera_keyframe_obj(
+    cam: &mut Camera2D,
+    obj: &Map<String, Value>,
+    frame: f32,
+    easing: Easing,
+) {
+    if let Some(x) = obj.get("x").and_then(Value::as_f64) {
+        cam.x.set_keyframe(frame, x as f32, easing);
+    }
+    if let Some(y) = obj.get("y").and_then(Value::as_f64) {
+        cam.y.set_keyframe(frame, y as f32, easing);
+    }
+    if let Some(z) = obj.get("zoom").and_then(Value::as_f64) {
+        cam.zoom.set_keyframe(frame, z as f32, easing);
+    }
+    if let Some(r) = obj.get("rotation_deg").and_then(Value::as_f64) {
+        cam.rotation_deg.set_keyframe(frame, r as f32, easing);
+    }
+    if let Some(fd) = obj.get("focus_depth").and_then(Value::as_f64) {
+        cam.focus_depth.set_keyframe(frame, fd as f32, easing);
+    }
+    if let Some(ds) = obj.get("dof_strength").and_then(Value::as_f64) {
+        cam.dof_strength.set_keyframe(frame, ds as f32, easing);
+    }
+}
+
+fn apply_track_keyframe_obj(
+    track: &mut Track,
+    obj: &Map<String, Value>,
+) -> Result<(f32, Transform2D, Value)> {
+    let frame = obj
+        .get("frame")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| err_detail!(InvalidArgument, "关键帧缺少必填字段 frame"))? as f32;
+    let easing = parse_easing(obj.get("easing"))?;
+    let base_tf = track.transform.sample(frame);
+    let merged = if let Some(tf_obj) = obj.get("transform") {
+        parse_transform2d(Some(tf_obj), base_tf)
+    } else {
+        parse_transform2d(Some(&Value::Object(obj.clone())), base_tf)
+    };
+    track.transform.set_keyframe(frame, merged, easing);
+    let mut reveal_prog_out = Value::Null;
+    if let Some(rp) = obj.get("reveal_progress").and_then(Value::as_f64) {
+        let clamped = rp.clamp(0.0, 1.0) as f32;
+        let mask = track.reveal_mask.get_or_insert_with(|| RevealMask {
+            kind: RevealKind::WipeRight,
+            progress: AnimTrack::constant(clamped),
+            feather_px: 16.0,
+            invert: false,
+        });
+        mask.progress.set_keyframe(frame, clamped, easing);
+        reveal_prog_out = json!(clamped);
+    }
+    Ok((frame, merged, reveal_prog_out))
+}
+
+/// 3. `set_animation_keyframe`：为指定元素/元素组或虚拟摄影机设置单个或批量关键帧。
 pub(super) fn write_set_animation_keyframe(
     ctx: &mut ToolContext<'_>,
     args: &Value,
@@ -940,16 +1180,76 @@ pub(super) fn write_set_animation_keyframe(
         .as_object()
         .ok_or_else(|| err_detail!(InvalidArgument, "参数必须为 JSON 对象"))?;
     let doc_key = animation_doc_key(ctx, args);
-    let target = args
+    let default_target = args
         .get("target")
         .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| {
-            err_detail!(
-                InvalidArgument,
-                "缺少必填参数 target（传 \"camera\" 或具体 track_id）"
-            )
-        })?;
+        .filter(|s| !s.trim().is_empty());
+    let clear_existing = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
+
+    // 批量模式：传入 `keyframes: [{target?, frame, ...}, ...]` 一次写入多条关键帧
+    if let Some(batch) = args.get("keyframes").and_then(Value::as_array) {
+        if batch.is_empty() {
+            return Err(err_detail!(InvalidArgument, "keyframes 批量数组不能为空"));
+        }
+        return store_with_project_mut(&doc_key, |proj| {
+            if clear_existing {
+                if let Some(dt) = default_target {
+                    if dt == "camera" {
+                        proj.camera = Camera2D::centered(proj.width, proj.height);
+                    } else if let Some(track) = proj.tracks.iter_mut().find(|t| t.id == dt) {
+                        track.transform.keyframes.clear();
+                    }
+                }
+            }
+            let mut applied = 0usize;
+            for item in batch {
+                let Some(ko) = item.as_object() else {
+                    return Err(err_detail!(InvalidArgument, "keyframes 每项必须为 JSON 对象"));
+                };
+                let target = ko
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .or(default_target)
+                    .ok_or_else(|| {
+                        err_detail!(
+                            InvalidArgument,
+                            "keyframes 每项或顶层必须提供 target（camera 或 track_id）"
+                        )
+                    })?;
+                if target == "camera" {
+                    let frame = ko
+                        .get("frame")
+                        .and_then(Value::as_f64)
+                        .ok_or_else(|| err_detail!(InvalidArgument, "关键帧缺少必填字段 frame"))?
+                        as f32;
+                    let easing = parse_easing(ko.get("easing"))?;
+                    apply_camera_keyframe_obj(&mut proj.camera, ko, frame, easing);
+                } else {
+                    let Some(track) = proj.tracks.iter_mut().find(|t| t.id == target) else {
+                        return Err(err_detail!(
+                            ReferenceNotFound,
+                            format!("找不到动画轨道 {target}")
+                        ));
+                    };
+                    apply_track_keyframe_obj(track, ko)?;
+                }
+                applied += 1;
+            }
+            Ok(json!({
+                "ok": true,
+                "applied": applied,
+                "target": default_target,
+            }))
+        });
+    }
+
+    let target = default_target.ok_or_else(|| {
+        err_detail!(
+            InvalidArgument,
+            "缺少必填参数 target（传 camera 或具体 track_id）"
+        )
+    })?;
     let frame = args
         .get("frame")
         .and_then(Value::as_f64)
@@ -958,30 +1258,10 @@ pub(super) fn write_set_animation_keyframe(
 
     store_with_project_mut(&doc_key, |proj| {
         if target == "camera" {
-            if let Some(x) = args.get("x").and_then(Value::as_f64) {
-                proj.camera.x.set_keyframe(frame, x as f32, easing);
+            if clear_existing {
+                proj.camera = Camera2D::centered(proj.width, proj.height);
             }
-            if let Some(y) = args.get("y").and_then(Value::as_f64) {
-                proj.camera.y.set_keyframe(frame, y as f32, easing);
-            }
-            if let Some(z) = args.get("zoom").and_then(Value::as_f64) {
-                proj.camera.zoom.set_keyframe(frame, z as f32, easing);
-            }
-            if let Some(r) = args.get("rotation_deg").and_then(Value::as_f64) {
-                proj.camera
-                    .rotation_deg
-                    .set_keyframe(frame, r as f32, easing);
-            }
-            if let Some(fd) = args.get("focus_depth").and_then(Value::as_f64) {
-                proj.camera
-                    .focus_depth
-                    .set_keyframe(frame, fd as f32, easing);
-            }
-            if let Some(ds) = args.get("dof_strength").and_then(Value::as_f64) {
-                proj.camera
-                    .dof_strength
-                    .set_keyframe(frame, ds as f32, easing);
-            }
+            apply_camera_keyframe_obj(&mut proj.camera, args, frame, easing);
             return Ok(json!({
                 "ok": true,
                 "target": "camera",
@@ -995,25 +1275,10 @@ pub(super) fn write_set_animation_keyframe(
                 format!("找不到动画轨道 {target}")
             ));
         };
-        let base_tf = track.transform.sample(frame);
-        let merged = if let Some(tf_obj) = args.get("transform") {
-            parse_transform2d(Some(tf_obj), base_tf)
-        } else {
-            parse_transform2d(Some(&Value::Object(args.clone())), base_tf)
-        };
-        track.transform.set_keyframe(frame, merged, easing);
-        let mut reveal_prog_out = Value::Null;
-        if let Some(rp) = args.get("reveal_progress").and_then(Value::as_f64) {
-            let clamped = rp.clamp(0.0, 1.0) as f32;
-            let mask = track.reveal_mask.get_or_insert_with(|| RevealMask {
-                kind: RevealKind::WipeRight,
-                progress: AnimTrack::constant(clamped),
-                feather_px: 16.0,
-                invert: false,
-            });
-            mask.progress.set_keyframe(frame, clamped, easing);
-            reveal_prog_out = json!(clamped);
+        if clear_existing {
+            track.transform.keyframes.clear();
         }
+        let (_, merged, reveal_prog_out) = apply_track_keyframe_obj(track, args)?;
         Ok(json!({
             "ok": true,
             "target": target,
@@ -1025,21 +1290,8 @@ pub(super) fn write_set_animation_keyframe(
     })
 }
 
-/// 4. `add_animation_ink_stroke`：向指定 `ink_physics` 轨道追加一条渐进书写与湿墨晕染笔触。
-pub(super) fn write_add_animation_ink_stroke(
-    ctx: &mut ToolContext<'_>,
-    args: &Value,
-) -> Result<Value> {
-    let args = args
-        .as_object()
-        .ok_or_else(|| err_detail!(InvalidArgument, "参数必须为 JSON 对象"))?;
-    let doc_key = animation_doc_key(ctx, args);
-    let track_id = args
-        .get("track_id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| err_detail!(InvalidArgument, "缺少必填参数 track_id"))?;
-    let pts_arr = args
+fn parse_ink_stroke_obj(obj: &Map<String, Value>) -> Result<InkStrokeClip> {
+    let pts_arr = obj
         .get("points")
         .and_then(Value::as_array)
         .ok_or_else(|| {
@@ -1064,48 +1316,86 @@ pub(super) fn write_add_animation_ink_stroke(
     if points.len() < 2 {
         bail_invalid!("points 至少需要 2 个采样点");
     }
-
-    let stroke = InkStrokeClip {
-        start_frame: args.get("start_frame").and_then(Value::as_u64).unwrap_or(0) as u32,
-        draw_frames: args
+    Ok(InkStrokeClip {
+        start_frame: obj.get("start_frame").and_then(Value::as_u64).unwrap_or(0) as u32,
+        draw_frames: obj
             .get("draw_frames")
             .and_then(Value::as_u64)
             .unwrap_or(1)
             .clamp(1, 3600) as u32,
         points,
-        size_px: args.get("size_px").and_then(Value::as_f64).unwrap_or(28.0) as f32,
-        brush_name: args
+        size_px: obj.get("size_px").and_then(Value::as_f64).unwrap_or(28.0) as f32,
+        brush_name: obj
             .get("brush_name")
             .and_then(Value::as_str)
             .unwrap_or("maobi-yanghao-wash")
             .to_owned(),
-        tip_rgb: parse_rgb3(args.get("tip_rgb"), [20, 22, 20]),
-        belly_rgb: parse_rgb3(args.get("belly_rgb"), [48, 54, 50]),
-        tip_ink: args.get("tip_ink").and_then(Value::as_f64).unwrap_or(0.80) as f32,
-        belly_ink: args
+        tip_rgb: parse_rgb3(obj.get("tip_rgb"), [20, 22, 20]),
+        belly_rgb: parse_rgb3(obj.get("belly_rgb"), [48, 54, 50]),
+        tip_ink: obj.get("tip_ink").and_then(Value::as_f64).unwrap_or(0.80) as f32,
+        belly_ink: obj
             .get("belly_ink")
             .and_then(Value::as_f64)
             .unwrap_or(0.45) as f32,
-        water: args.get("water").and_then(Value::as_f64).unwrap_or(0.86) as f32,
-        pigment_type: args
+        water: obj.get("water").and_then(Value::as_f64).unwrap_or(0.86) as f32,
+        pigment_type: obj
             .get("pigment_type")
             .and_then(Value::as_str)
             .unwrap_or("pine_soot")
             .to_owned(),
-        evolve_steps: args
+        evolve_steps: obj
             .get("evolve_steps")
             .and_then(Value::as_u64)
             .unwrap_or(2)
             .clamp(1, 32) as usize,
+    })
+}
+
+/// 4. `add_animation_ink_stroke`：向指定 `ink_physics` 轨道追加单条或批量渐进书写与湿墨晕染笔触。
+pub(super) fn write_add_animation_ink_stroke(
+    ctx: &mut ToolContext<'_>,
+    args: &Value,
+) -> Result<Value> {
+    let args = args
+        .as_object()
+        .ok_or_else(|| err_detail!(InvalidArgument, "参数必须为 JSON 对象"))?;
+    let doc_key = animation_doc_key(ctx, args);
+    let track_id = args
+        .get("track_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| err_detail!(InvalidArgument, "缺少必填参数 track_id"))?;
+
+    let strokes_to_add: Vec<InkStrokeClip> = if let Some(batch) =
+        args.get("strokes").and_then(Value::as_array)
+    {
+        if batch.is_empty() {
+            return Err(err_detail!(InvalidArgument, "strokes 批量数组不能为空"));
+        }
+        let mut parsed = Vec::with_capacity(batch.len());
+        for item in batch {
+            let Some(so) = item.as_object() else {
+                return Err(err_detail!(InvalidArgument, "strokes 每项必须为 JSON 对象"));
+            };
+            parsed.push(parse_ink_stroke_obj(so)?);
+        }
+        parsed
+    } else {
+        vec![parse_ink_stroke_obj(args)?]
     };
 
+    let added = strokes_to_add.len();
     store_with_project_mut(&doc_key, |proj| {
-        let count = proj
-            .append_ink_stroke(track_id, stroke)
-            .map_err(|e| err_detail!(InvalidArgument, e))?;
+        let mut count = 0usize;
+        for stroke in strokes_to_add {
+            count = proj
+                .append_ink_stroke(track_id, stroke)
+                .map_err(|e| err_detail!(InvalidArgument, e))?;
+        }
         Ok(json!({
             "ok": true,
             "track_id": track_id,
+            "added": added,
             "stroke_count": count,
         }))
     })
@@ -1158,7 +1448,16 @@ pub(super) fn read_render_animation_frame(
         .get("want_image")
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    let output_path_raw = args.get("output_path").and_then(Value::as_str);
+    let output_path_raw = args
+        .get("output_path")
+        .or_else(|| args.get("path"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty());
+    // 提前做路径沙箱校验，避免渲染完几百毫秒后再报路径拒绝
+    let guarded_out = match output_path_raw {
+        Some(raw_path) => Some(guarded_output_path(ctx, raw_path)?),
+        None => None,
+    };
 
     let contact_sheet = args
         .get("contact_sheet")
@@ -1212,8 +1511,7 @@ pub(super) fn read_render_animation_frame(
         "bytes": png.len(),
     });
 
-    if let Some(raw_path) = output_path_raw {
-        let guarded = guarded_output_path(ctx, raw_path)?;
+    if let Some(guarded) = guarded_out {
         if let Some(parent) = guarded.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| err_detail!(Degraded, format!("创建输出目录失败: {e}")))?;
@@ -1221,6 +1519,7 @@ pub(super) fn read_render_animation_frame(
         std::fs::write(&guarded, &png)
             .map_err(|e| err_detail!(Degraded, format!("写入单帧 PNG 失败: {e}")))?;
         out["output_path"] = json!(guarded.to_string_lossy());
+        out["path"] = json!(guarded.to_string_lossy());
     }
 
     if want_image {
@@ -1245,9 +1544,10 @@ pub(super) fn write_export_animation_video(
     let doc_key = animation_doc_key(ctx, args);
     let raw_path = args
         .get("path")
+        .or_else(|| args.get("output_path"))
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| err_detail!(InvalidArgument, "缺少必填参数 path"))?;
+        .ok_or_else(|| err_detail!(InvalidArgument, "缺少必填参数 path（或 output_path）"))?;
     let guarded = guarded_output_path(ctx, raw_path)?;
 
     let Some(proj) = store_get_project(&doc_key) else {

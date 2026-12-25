@@ -6,7 +6,8 @@ use crate::text_and_fx::{
     ParticleRenderParams, TextRenderParams,
 };
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ink_motion::InkTrackRuntime;
 use crate::keyframe::{Affine2D, Interpolate};
@@ -19,8 +20,12 @@ use crate::timeline::{
 /// 动画运行期合成引擎（持有静态图层缓存与水墨物理状态机）。
 pub struct AnimationEngine {
     project: AnimationProject,
-    /// 静态图层缓存：`track_id -> (w, h, rgba8)`。
+    /// 静态图层缓存（含已预烘焙的静态图层特效）：`track_id -> (w, h, rgba8)`。
     static_cache: BTreeMap<String, (u32, u32, Vec<u8>)>,
+    /// 静态图层非透明紧致包围盒：`track_id -> (x0, y0, x1, y1)`（跳过大面积空白像素）。
+    static_bboxes: BTreeMap<String, (u32, u32, u32, u32)>,
+    /// 已在 `static_cache` 中预烘焙过 `LayerEffects` 的轨道集合。
+    prebaked_effects: BTreeSet<String>,
     /// 水墨物理轨道运行期状态：`track_id -> InkTrackRuntime`。
     ink_runtimes: BTreeMap<String, InkTrackRuntime>,
     /// 预计算的屏幕空间宣纸底纸缓冲（`PaperLockMode::ScreenSpace` 零闪烁复用）。
@@ -32,6 +37,8 @@ impl AnimationEngine {
     #[must_use]
     pub fn new(project: AnimationProject) -> Self {
         let mut static_cache = BTreeMap::new();
+        let mut static_bboxes = BTreeMap::new();
+        let mut prebaked_effects = BTreeSet::new();
         let mut ink_runtimes = BTreeMap::new();
 
         for track in &project.tracks {
@@ -48,6 +55,13 @@ impl AnimationEngine {
                     if buf.len() != expected {
                         buf.resize(expected, 0);
                     }
+                    if !track.effects.is_empty() {
+                        apply_layer_effects_in_place(&mut buf, *width, *height, &track.effects);
+                        prebaked_effects.insert(track.id.clone());
+                    }
+                    if let Some(bb) = compute_alpha_bbox(&buf, *width, *height) {
+                        static_bboxes.insert(track.id.clone(), bb);
+                    }
                     static_cache.insert(track.id.clone(), (*width, *height, buf));
                 }
                 TrackKind::StaticShapes {
@@ -58,6 +72,69 @@ impl AnimationEngine {
                     let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
                     for shape in shapes {
                         rasterize_shape(&mut buf, *canvas_w, *canvas_h, shape);
+                    }
+                    if !track.effects.is_empty() {
+                        apply_layer_effects_in_place(&mut buf, *canvas_w, *canvas_h, &track.effects);
+                        prebaked_effects.insert(track.id.clone());
+                    }
+                    if let Some(bb) = compute_alpha_bbox(&buf, *canvas_w, *canvas_h) {
+                        static_bboxes.insert(track.id.clone(), bb);
+                    }
+                    static_cache.insert(track.id.clone(), (*canvas_w, *canvas_h, buf));
+                }
+                TrackKind::Text {
+                    canvas_w,
+                    canvas_h,
+                    text,
+                    x,
+                    y,
+                    font_size,
+                    font_family,
+                    font_path,
+                    color,
+                    stroke_color,
+                    stroke_width,
+                    align,
+                    vertical,
+                    letter_spacing,
+                    line_height,
+                    typewriter: false,
+                    typewriter_start_frame,
+                    typewriter_chars_per_sec,
+                } => {
+                    // 非打字机静态文字：启动时一次性预烘焙字形 + 图层特效，避免每帧重复光栅化与高斯模糊
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    rasterize_text_rgba(
+                        &mut buf,
+                        *canvas_w,
+                        *canvas_h,
+                        &TextRenderParams {
+                            text,
+                            x: *x,
+                            y: *y,
+                            font_size: *font_size,
+                            font_family: font_family.as_deref(),
+                            font_path: font_path.as_deref(),
+                            color: *color,
+                            stroke_color: *stroke_color,
+                            stroke_width: *stroke_width,
+                            align: *align,
+                            vertical: *vertical,
+                            letter_spacing: *letter_spacing,
+                            line_height: *line_height,
+                            typewriter: false,
+                            typewriter_start_frame: *typewriter_start_frame,
+                            typewriter_chars_per_sec: *typewriter_chars_per_sec,
+                            frame: 0.0,
+                            fps: project.fps,
+                        },
+                    );
+                    if !track.effects.is_empty() {
+                        apply_layer_effects_in_place(&mut buf, *canvas_w, *canvas_h, &track.effects);
+                        prebaked_effects.insert(track.id.clone());
+                    }
+                    if let Some(bb) = compute_alpha_bbox(&buf, *canvas_w, *canvas_h) {
+                        static_bboxes.insert(track.id.clone(), bb);
                     }
                     static_cache.insert(track.id.clone(), (*canvas_w, *canvas_h, buf));
                 }
@@ -108,6 +185,8 @@ impl AnimationEngine {
         Self {
             project,
             static_cache,
+            static_bboxes,
+            prebaked_effects,
             ink_runtimes,
             screen_paper_rgba,
         }
@@ -116,6 +195,12 @@ impl AnimationEngine {
     #[must_use]
     pub fn project(&self) -> &AnimationProject {
         &self.project
+    }
+
+    /// 工程是否包含有状态水墨物理轨道（无水墨物理时可完全只读并行渲染多帧）。
+    #[must_use]
+    pub fn has_ink_physics(&self) -> bool {
+        !self.ink_runtimes.is_empty()
     }
 
     /// 渲染第 `frame` 帧的 RGBA8 画面（长度 = `width * height * 4`）。
@@ -156,8 +241,56 @@ impl AnimationEngine {
             .collect()
     }
 
+    /// 只读并行版运动模糊渲染（仅用于不含 `InkPhysics` 的纯无状态工程）。
+    #[must_use]
+    pub fn render_frame_motion_blur_readonly(
+        &self,
+        frame: u32,
+        samples: u32,
+        shutter_angle_deg: f32,
+    ) -> Vec<u8> {
+        let n = samples.clamp(1, 8);
+        if n <= 1 || shutter_angle_deg <= 1.0 {
+            return self.render_frame_at_readonly(frame as f32);
+        }
+        let shutter = shutter_angle_deg.clamp(1.0, 360.0) / 360.0;
+        let half = shutter * 0.5;
+        let len = (self.project.width as usize) * (self.project.height as usize) * 4;
+        let mut acc = vec![0.0f32; len];
+        for s in 0..n {
+            let u = s as f32 / (n - 1) as f32;
+            let t = (frame as f32 - half + u * shutter).max(0.0);
+            let sub = self.render_frame_at_readonly(t);
+            for (dst, &src) in acc.iter_mut().zip(sub.iter()) {
+                *dst += src as f32;
+            }
+        }
+        let inv = 1.0 / n as f32;
+        acc.into_iter()
+            .map(|v| (v * inv).round().clamp(0.0, 255.0) as u8)
+            .collect()
+    }
+
+    /// 在任意连续浮点时刻 `frame_f` 以只读方式渲染 RGBA8 画面（可安全跨线程并行调用；不含 `InkPhysics` 推进）。
+    #[must_use]
+    pub fn render_frame_at_readonly(&self, frame_f: f32) -> Vec<u8> {
+        self.render_frame_at_impl(frame_f, None)
+    }
+
     /// 在任意连续浮点时刻 `frame_f` 渲染 RGBA8 画面（支持子帧运动模糊采样）。
     pub fn render_frame_at(&mut self, frame_f: f32) -> Vec<u8> {
+        // 拆借 ink_runtimes，复用同一份核心合成实现
+        let mut runtimes = std::mem::take(&mut self.ink_runtimes);
+        let out = self.render_frame_at_impl(frame_f, Some(&mut runtimes));
+        self.ink_runtimes = runtimes;
+        out
+    }
+
+    fn render_frame_at_impl(
+        &self,
+        frame_f: f32,
+        mut ink_runtimes: Option<&mut BTreeMap<String, InkTrackRuntime>>,
+    ) -> Vec<u8> {
         let frame = frame_f.max(0.0).round() as u32;
         let w = self.project.width;
         let h = self.project.height;
@@ -212,13 +345,29 @@ impl AnimationEngine {
             let q_frame_f = q_frame as f32;
             let cam_affine = cam.world_to_screen(w, h, track.parallax_factor);
 
-            let (src_w, src_h, mut layer_buf, extra_offset) = match &track.content {
+            let (src_w, src_h, mut layer_buf, extra_offset, cached_bbox) = match &track.content {
                 TrackKind::Group => continue,
                 TrackKind::BitmapRgba { .. } | TrackKind::StaticShapes { .. } => {
                     let Some((cw, ch, buf)) = self.static_cache.get(&track.id) else {
                         continue;
                     };
-                    (*cw, *ch, buf.clone(), (0.0f32, 0.0f32))
+                    let bb = self.static_bboxes.get(&track.id).copied();
+                    if bb.is_none() {
+                        continue;
+                    }
+                    (*cw, *ch, Cow::Borrowed(buf.as_slice()), (0.0f32, 0.0f32), bb)
+                }
+                TrackKind::Text {
+                    typewriter: false, ..
+                } => {
+                    let Some((cw, ch, buf)) = self.static_cache.get(&track.id) else {
+                        continue;
+                    };
+                    let bb = self.static_bboxes.get(&track.id).copied();
+                    if bb.is_none() {
+                        continue;
+                    }
+                    (*cw, *ch, Cow::Borrowed(buf.as_slice()), (0.0f32, 0.0f32), bb)
                 }
                 TrackKind::CelSequence {
                     canvas_w,
@@ -232,7 +381,7 @@ impl AnimationEngine {
                             rasterize_shape(&mut buf, *canvas_w, *canvas_h, shape);
                         }
                     }
-                    (*canvas_w, *canvas_h, buf, (0.0, 0.0))
+                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
                 }
                 TrackKind::VectorMorph {
                     canvas_w,
@@ -259,7 +408,7 @@ impl AnimationEngine {
                             );
                         }
                     }
-                    (*canvas_w, *canvas_h, buf, (0.0, 0.0))
+                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
                 }
                 TrackKind::Rigged {
                     canvas_w,
@@ -268,17 +417,18 @@ impl AnimationEngine {
                 } => {
                     let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
                     rasterize_rig(&mut buf, *canvas_w, *canvas_h, rig, q_frame_f);
-                    (*canvas_w, *canvas_h, buf, (0.0, 0.0))
+                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
                 }
                 TrackKind::InkPhysics { .. } => {
-                    let Some(rt) = self.ink_runtimes.get_mut(&track.id) else {
+                    let Some(rt) = ink_runtimes.as_deref_mut().and_then(|m| m.get_mut(&track.id))
+                    else {
                         continue;
                     };
                     let adv = rt.advection_offset(q_frame);
                     let cw = rt.canvas_w;
                     let ch = rt.canvas_h;
                     let buf = rt.advance_to_frame(q_frame).to_vec();
-                    (cw, ch, buf, adv)
+                    (cw, ch, Cow::Owned(buf), adv, None)
                 }
                 TrackKind::Text {
                     canvas_w,
@@ -326,7 +476,7 @@ impl AnimationEngine {
                             fps: self.project.fps,
                         },
                     );
-                    (*canvas_w, *canvas_h, buf, (0.0, 0.0))
+                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
                 }
                 TrackKind::Particles {
                     canvas_w,
@@ -364,24 +514,27 @@ impl AnimationEngine {
                             fps: self.project.fps,
                         },
                     );
-                    (*canvas_w, *canvas_h, buf, (0.0, 0.0))
+                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
                 }
             };
 
-            // 图层视觉特效（模糊、投影、外发光）
-            if !track.effects.is_empty() {
-                apply_layer_effects_in_place(&mut layer_buf, src_w, src_h, &track.effects);
+            // 图层视觉特效（仅对未预烘焙的动态轨道逐帧计算）
+            let mut active_bbox = cached_bbox;
+            if !track.effects.is_empty() && !self.prebaked_effects.contains(&track.id) {
+                apply_layer_effects_in_place(layer_buf.to_mut(), src_w, src_h, &track.effects);
+                active_bbox = None;
             }
 
             // 羽化揭示遮罩（擦除 / 虹膜 / 手卷展开）
             if let Some(mask) = &track.reveal_mask {
-                apply_reveal_mask_in_place(&mut layer_buf, src_w, src_h, mask, q_frame_f);
+                apply_reveal_mask_in_place(layer_buf.to_mut(), src_w, src_h, mask, q_frame_f);
             }
 
             // 景深模糊（按摄影机焦点深度与图层深度差自动计算）
             let blur_r = cam.dof_blur_radius(track.depth);
             if blur_r >= 0.75 {
-                box_blur_rgba_in_place(&mut layer_buf, src_w, src_h, blur_r.round() as usize);
+                box_blur_rgba_in_place(layer_buf.to_mut(), src_w, src_h, blur_r.round() as usize);
+                active_bbox = None;
             }
 
             let final_affine = cam_affine
@@ -395,6 +548,7 @@ impl AnimationEngine {
                 &layer_buf,
                 src_w,
                 src_h,
+                active_bbox,
                 final_affine,
                 eff_opacity,
                 track.blend_mode,
@@ -868,10 +1022,10 @@ fn rasterize_circle(
     stroke_width: f32,
 ) {
     let outer = radius + stroke_width * 0.5 + 1.5;
-    let x0 = ((cx - outer).floor() as i32).max(0) as u32;
-    let x1 = ((cx + outer).ceil() as i32).min(w as i32) as u32;
-    let y0 = ((cy - outer).floor() as i32).max(0) as u32;
-    let y1 = ((cy + outer).ceil() as i32).min(h as i32) as u32;
+    let x0 = ((cx - outer).floor() as i32).clamp(0, w as i32) as u32;
+    let x1 = ((cx + outer).ceil() as i32).clamp(0, w as i32) as u32;
+    let y0 = ((cy - outer).floor() as i32).clamp(0, h as i32) as u32;
+    let y1 = ((cy + outer).ceil() as i32).clamp(0, h as i32) as u32;
 
     for y in y0..y1 {
         let dy = y as f32 + 0.5 - cy;
@@ -912,10 +1066,10 @@ fn rasterize_ellipse(
     let rx = rx.max(0.5);
     let ry = ry.max(0.5);
     let max_r = rx.max(ry) + stroke_width + 2.0;
-    let x0 = ((cx - max_r).floor() as i32).max(0) as u32;
-    let x1 = ((cx + max_r).ceil() as i32).min(w as i32) as u32;
-    let y0 = ((cy - max_r).floor() as i32).max(0) as u32;
-    let y1 = ((cy + max_r).ceil() as i32).min(h as i32) as u32;
+    let x0 = ((cx - max_r).floor() as i32).clamp(0, w as i32) as u32;
+    let x1 = ((cx + max_r).ceil() as i32).clamp(0, w as i32) as u32;
+    let y0 = ((cy - max_r).floor() as i32).clamp(0, h as i32) as u32;
+    let y1 = ((cy + max_r).ceil() as i32).clamp(0, h as i32) as u32;
     let rad = (-rot_deg).to_radians();
     let cos = libm::cosf(rad);
     let sin = libm::sinf(rad);
@@ -962,10 +1116,10 @@ fn rasterize_capsule(
         return;
     }
     let pad = r0.max(r1) + 1.5;
-    let min_x = ((x0.min(x1) - pad).floor() as i32).max(0) as u32;
-    let max_x = ((x0.max(x1) + pad).ceil() as i32).min(w as i32) as u32;
-    let min_y = ((y0.min(y1) - pad).floor() as i32).max(0) as u32;
-    let max_y = ((y0.max(y1) + pad).ceil() as i32).min(h as i32) as u32;
+    let min_x = ((x0.min(x1) - pad).floor() as i32).clamp(0, w as i32) as u32;
+    let max_x = ((x0.max(x1) + pad).ceil() as i32).clamp(0, w as i32) as u32;
+    let min_y = ((y0.min(y1) - pad).floor() as i32).clamp(0, h as i32) as u32;
+    let max_y = ((y0.max(y1) + pad).ceil() as i32).clamp(0, h as i32) as u32;
 
     let vx = x1 - x0;
     let vy = y1 - y0;
@@ -1034,10 +1188,10 @@ fn rasterize_polygon(
         max_x = max_x.max(p[0]);
         max_y = max_y.max(p[1]);
     }
-    let x0 = ((min_x - 1.5).floor() as i32).max(0) as u32;
-    let x1 = ((max_x + 1.5).ceil() as i32).min(w as i32) as u32;
-    let y0 = ((min_y - 1.5).floor() as i32).max(0) as u32;
-    let y1 = ((max_y + 1.5).ceil() as i32).min(h as i32) as u32;
+    let x0 = ((min_x - 1.5).floor() as i32).clamp(0, w as i32) as u32;
+    let x1 = ((max_x + 1.5).ceil() as i32).clamp(0, w as i32) as u32;
+    let y0 = ((min_y - 1.5).floor() as i32).clamp(0, h as i32) as u32;
+    let y1 = ((max_y + 1.5).ceil() as i32).clamp(0, h as i32) as u32;
 
     if fill[3] > 0 {
         // 2x2 超采样抗锯齿扫描填充
@@ -1112,6 +1266,40 @@ fn blend_pixel_src_over(buf: &mut [u8], w: u32, x: u32, y: u32, src: [u8; 4], co
 
 /// 将源图层通过 2D 仿射变换（双线性采样）合成到目标画布。
 #[allow(clippy::too_many_arguments)]
+fn compute_alpha_bbox(buf: &[u8], w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
+    let mut min_x = w;
+    let mut min_y = h;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let mut found = false;
+    for y in 0..h {
+        let row = (y * w) as usize * 4;
+        for x in 0..w {
+            if buf[row + (x as usize) * 4 + 3] > 0 {
+                found = true;
+                if x < min_x {
+                    min_x = x;
+                }
+                if x >= max_x {
+                    max_x = x + 1;
+                }
+                if y < min_y {
+                    min_y = y;
+                }
+                if y >= max_y {
+                    max_y = y + 1;
+                }
+            }
+        }
+    }
+    if found {
+        Some((min_x, min_y, max_x, max_y))
+    } else {
+        None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn composite_affine_layer(
     dst: &mut [u8],
     dw: u32,
@@ -1119,19 +1307,90 @@ fn composite_affine_layer(
     src: &[u8],
     sw: u32,
     sh: u32,
+    src_bbox: Option<(u32, u32, u32, u32)>,
     affine: Affine2D,
     opacity: f32,
     blend_mode: BlendMode,
 ) {
+    let (bx0, by0, bx1, by1) = src_bbox.unwrap_or((0, 0, sw, sh));
+    if bx0 >= bx1 || by0 >= by1 {
+        return;
+    }
+
+    // 快路径：无旋转/缩放/错切且为整数平移时，直接像素对齐混合，跳过双线性采样与矩阵求逆
+    let is_pure_int_translate = (affine.a - 1.0).abs() < 1e-4
+        && affine.b.abs() < 1e-4
+        && affine.c.abs() < 1e-4
+        && (affine.d - 1.0).abs() < 1e-4
+        && (affine.tx - affine.tx.round()).abs() < 1e-3
+        && (affine.ty - affine.ty.round()).abs() < 1e-3;
+    if is_pure_int_translate {
+        let ox = affine.tx.round() as i32;
+        let oy = affine.ty.round() as i32;
+        let dx0 = (bx0 as i32 + ox).max(0).min(dw as i32) as u32;
+        let dx1 = (bx1 as i32 + ox).max(0).min(dw as i32) as u32;
+        let dy0 = (by0 as i32 + oy).max(0).min(dh as i32) as u32;
+        let dy1 = (by1 as i32 + oy).max(0).min(dh as i32) as u32;
+        for y in dy0..dy1 {
+            let sy = (y as i32 - oy) as u32;
+            let src_row = (sy * sw) as usize * 4;
+            let dst_row = (y * dw) as usize * 4;
+            for x in dx0..dx1 {
+                let sx = (x as i32 - ox) as u32;
+                let soff = src_row + (sx as usize) * 4;
+                let sa_u8 = src[soff + 3];
+                if sa_u8 == 0 {
+                    continue;
+                }
+                let sa = (sa_u8 as f32 / 255.0) * opacity;
+                if sa <= 0.002 {
+                    continue;
+                }
+                let doff = dst_row + (x as usize) * 4;
+                let da = dst[doff + 3] as f32 / 255.0;
+                if blend_mode == BlendMode::SrcOver && sa >= 0.998 {
+                    dst[doff] = src[soff];
+                    dst[doff + 1] = src[soff + 1];
+                    dst[doff + 2] = src[soff + 2];
+                    dst[doff + 3] = 255;
+                    continue;
+                }
+                let out_a = sa + da * (1.0 - sa);
+                if out_a <= 1e-5 {
+                    continue;
+                }
+                let inv_out = 1.0 / out_a;
+                for c in 0..3 {
+                    let sc = src[soff + c] as f32;
+                    let dc = dst[doff + c] as f32;
+                    let blended = match blend_mode {
+                        BlendMode::SrcOver => sc,
+                        BlendMode::Multiply => (sc * dc) / 255.0,
+                        BlendMode::Screen => 255.0 - ((255.0 - sc) * (255.0 - dc)) / 255.0,
+                    };
+                    let mix_c = if da > 0.001 {
+                        blended * da + sc * (1.0 - da)
+                    } else {
+                        sc
+                    };
+                    let oc = (mix_c * sa + dc * da * (1.0 - sa)) * inv_out;
+                    dst[doff + c] = oc.clamp(0.0, 255.0).round() as u8;
+                }
+                dst[doff + 3] = (out_a * 255.0).clamp(0.0, 255.0).round() as u8;
+            }
+        }
+        return;
+    }
+
     let Some(inv) = affine.invert() else {
         return;
     };
-    // 投影源图层四个角以求目标画布紧致包围盒，跳过空白像素
+    // 投影源图层非透明紧致包围盒四个角，跳过大面积空白像素
     let corners = [
-        affine.transform_point(0.0, 0.0),
-        affine.transform_point(sw as f32, 0.0),
-        affine.transform_point(0.0, sh as f32),
-        affine.transform_point(sw as f32, sh as f32),
+        affine.transform_point(bx0 as f32, by0 as f32),
+        affine.transform_point(bx1 as f32, by0 as f32),
+        affine.transform_point(bx0 as f32, by1 as f32),
+        affine.transform_point(bx1 as f32, by1 as f32),
     ];
     let min_x = corners
         .iter()
