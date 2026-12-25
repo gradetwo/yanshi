@@ -17,6 +17,9 @@ pub mod ink_motion;
 pub mod keyframe;
 pub mod presets;
 pub mod rig;
+pub mod text_and_fx;
+
+pub use text_and_fx::{DropShadow, LayerEffects, OuterGlow, ParticleKind, TextAlign};
 pub mod timeline;
 
 pub use camera::{Camera2D, CameraSample};
@@ -117,6 +120,7 @@ mod integration_tests {
                     out_frame: None,
                     motion_path: None,
                     reveal_mask: None,
+                    effects: LayerEffects::default(),
                     content: TrackKind::Group,
                 },
                 Track {
@@ -134,6 +138,7 @@ mod integration_tests {
                     out_frame: None,
                     motion_path: None,
                     reveal_mask: None,
+                    effects: LayerEffects::default(),
                     content: TrackKind::StaticShapes {
                         canvas_w: 128,
                         canvas_h: 128,
@@ -201,6 +206,7 @@ mod integration_tests {
                     feather_px: 8.0,
                     invert: false,
                 }),
+                effects: LayerEffects::default(),
                 content: TrackKind::StaticShapes {
                     canvas_w: 160,
                     canvas_h: 90,

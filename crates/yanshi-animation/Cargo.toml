@@ -6,9 +6,11 @@ rust-version.workspace = true
 license-file.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Timeline, keyframe, 2D FK/IK rigging, multiplane camera, dynamic ink-physics motion, and multi-format video export engine for Yanshi."
+description = "Timeline, keyframe, 2D FK/IK rigging, multiplane camera, dynamic ink-physics motion, typography, particles, and multi-format video export engine for Yanshi."
 
 [dependencies]
+ab_glyph = "0.2"
+fontdb = { version = "0.24", default-features = false, features = ["fs"] }
 libm = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

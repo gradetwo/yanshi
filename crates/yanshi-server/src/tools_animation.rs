@@ -16,9 +16,9 @@ use std::sync::{Mutex, OnceLock};
 
 use yanshi_animation::{
     encode_base64, export_animation, presets, AnimTrack, AnimationEngine, AnimationProject,
-    BlendMode, Camera2D, Easing, ExportFormat, ExportOptions, ExposureMode, InkStrokeClip,
-    LoopMode, MotionPath, OnionSkinConfig, PaperLockMode, RevealKind, RevealMask, Track, TrackKind,
-    Transform2D,
+    BlendMode, Camera2D, DropShadow, Easing, ExportFormat, ExportOptions, ExposureMode,
+    InkStrokeClip, LayerEffects, LoopMode, MotionPath, OnionSkinConfig, OuterGlow, PaperLockMode,
+    ParticleKind, RevealKind, RevealMask, TextAlign, Track, TrackKind, Transform2D,
 };
 
 const MAX_ANIMATION_PROJECTS: usize = 16;
@@ -338,6 +338,57 @@ fn parse_reveal_mask(val: Option<&Value>) -> Result<Option<RevealMask>> {
     }))
 }
 
+fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
+    let Some(v) = val else {
+        return Ok(LayerEffects::default());
+    };
+    if v.is_null() {
+        return Ok(LayerEffects::default());
+    }
+    let Some(obj) = v.as_object() else {
+        return Err(err_detail!(InvalidArgument, "effects 必须是 JSON 对象"));
+    };
+    let blur_px = obj
+        .get("blur_px")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 24.0) as f32;
+    let drop_shadow = obj
+        .get("drop_shadow")
+        .and_then(Value::as_object)
+        .map(|so| DropShadow {
+            dx: so.get("dx").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+            dy: so.get("dy").and_then(Value::as_f64).unwrap_or(4.0) as f32,
+            blur_px: so
+                .get("blur_px")
+                .and_then(Value::as_f64)
+                .unwrap_or(6.0)
+                .clamp(0.0, 24.0) as f32,
+            color: parse_rgba4(so.get("color"), [0, 0, 0, 150]),
+        });
+    let glow = obj
+        .get("glow")
+        .and_then(Value::as_object)
+        .map(|go| OuterGlow {
+            radius_px: go
+                .get("radius_px")
+                .and_then(Value::as_f64)
+                .unwrap_or(6.0)
+                .clamp(0.0, 24.0) as f32,
+            color: parse_rgba4(go.get("color"), [255, 225, 140, 140]),
+            intensity: go
+                .get("intensity")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0)
+                .clamp(0.0, 3.0) as f32,
+        });
+    Ok(LayerEffects {
+        drop_shadow,
+        glow,
+        blur_px,
+    })
+}
+
 fn project_summary_json(doc_key: &str, proj: &AnimationProject, include_json: bool) -> Value {
     let tracks_brief: Vec<Value> = proj
         .tracks
@@ -351,6 +402,8 @@ fn project_summary_json(doc_key: &str, proj: &AnimationProject, include_json: bo
                 TrackKind::VectorMorph { .. } => "vector_morph",
                 TrackKind::Rigged { .. } => "rigged",
                 TrackKind::InkPhysics { .. } => "ink_physics",
+                TrackKind::Text { .. } => "text",
+                TrackKind::Particles { .. } => "particles",
             };
             json!({
                 "id": t.id,
@@ -467,6 +520,79 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
             markers: Vec::new(),
         }
     };
+
+    let mut project = project;
+    if args
+        .get("import_doc_layers")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        let target_doc_id = args
+            .get("doc_id")
+            .and_then(Value::as_str)
+            .unwrap_or(&ctx.doc_id);
+        let auto_parallax = args
+            .get("auto_parallax")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        type LayerMeta = (String, String, i64, f64);
+        let (doc_w, doc_h, mut layers_meta): (u32, u32, Vec<LayerMeta>) = {
+            let doc = ctx.workspace.document_mut(target_doc_id)?;
+            let st = doc.state();
+            let list = st
+                .layers
+                .values()
+                .filter(|l| l.visible)
+                .map(|l| (l.id.clone(), l.name.clone(), l.z_index, l.opacity))
+                .collect();
+            (st.width, st.height, list)
+        };
+        layers_meta.sort_by_key(|l| l.2);
+        let total_l = layers_meta.len().max(1);
+        let region = Bbox::new(0.0, 0.0, doc_w as f64, doc_h as f64);
+        for (idx, (lid, lname, lz, lopacity)) in layers_meta.into_iter().enumerate() {
+            if let Ok((rw, rh, rgba)) =
+                ctx.workspace
+                    .render_region_raw_active(target_doc_id, region, Some(lid.as_str()))
+            {
+                let t = if total_l <= 1 {
+                    0.5
+                } else {
+                    idx as f32 / (total_l - 1) as f32
+                };
+                let (depth, parallax) = if auto_parallax {
+                    (-0.45 + t * 0.85, 0.45 + t * 0.85)
+                } else {
+                    (0.0, 1.0)
+                };
+                project.upsert_track(Track {
+                    id: format!("layer_{lid}"),
+                    name: lname,
+                    parent_id: None,
+                    z_index: (lz as i32) * 10 + idx as i32,
+                    depth,
+                    parallax_factor: parallax,
+                    blend_mode: BlendMode::SrcOver,
+                    exposure: ExposureMode::OnOnes,
+                    transform: AnimTrack::constant(Transform2D {
+                        opacity: (lopacity as f32).clamp(0.0, 1.0),
+                        ..Transform2D::default()
+                    }),
+                    visible: true,
+                    in_frame: None,
+                    out_frame: None,
+                    motion_path: None,
+                    reveal_mask: None,
+                    effects: LayerEffects::default(),
+                    content: TrackKind::BitmapRgba {
+                        width: rw,
+                        height: rh,
+                        rgba_b64: encode_base64(&rgba),
+                    },
+                });
+            }
+        }
+    }
 
     let summary = project_summary_json(&doc_key, &project, false);
     store_put_project(doc_key, project);
@@ -648,7 +774,120 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     rig,
                 }
             }
-            other => return Err(err_detail!(InvalidArgument, format!("未知轨道类型 kind={other}（支持: group | static_shapes | cel_sequence | vector_morph | rigged | ink_physics，或传 from_layer_id/from_canvas）"))),
+            "text" => {
+                let text = args
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                if text.is_empty() {
+                    return Err(err_detail!(InvalidArgument, "kind=text 必须提供非空 text 字符串"));
+                }
+                let x = args.get("x").and_then(Value::as_f64).unwrap_or(32.0) as f32;
+                let y = args.get("y").and_then(Value::as_f64).unwrap_or(32.0) as f32;
+                let font_size = args.get("font_size").and_then(Value::as_f64).unwrap_or(32.0) as f32;
+                let font_family = args.get("font_family").and_then(Value::as_str).map(ToOwned::to_owned);
+                let font_path = args.get("font_path").and_then(Value::as_str).map(ToOwned::to_owned);
+                let color = parse_rgba4(args.get("color"), [25, 25, 28, 255]);
+                let stroke_color = args.get("stroke_color").map(|v| parse_rgba4(Some(v), [255, 255, 255, 255]));
+                let stroke_width = args.get("stroke_width").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let align = match args
+                    .get("align")
+                    .and_then(Value::as_str)
+                    .unwrap_or("left")
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "center" => TextAlign::Center,
+                    "right" => TextAlign::Right,
+                    _ => TextAlign::Left,
+                };
+                let vertical = args.get("vertical").and_then(Value::as_bool).unwrap_or(false);
+                let letter_spacing = args.get("letter_spacing").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let line_height = args.get("line_height").and_then(Value::as_f64).unwrap_or(1.28) as f32;
+                let typewriter = args.get("typewriter").and_then(Value::as_bool).unwrap_or(false);
+                let typewriter_start_frame = args.get("typewriter_start_frame").and_then(Value::as_u64).unwrap_or(0) as u32;
+                let typewriter_chars_per_sec = args.get("typewriter_chars_per_sec").and_then(Value::as_f64).unwrap_or(12.0) as f32;
+                TrackKind::Text {
+                    canvas_w: proj_w,
+                    canvas_h: proj_h,
+                    text,
+                    x,
+                    y,
+                    font_size,
+                    font_family,
+                    font_path,
+                    color,
+                    stroke_color,
+                    stroke_width,
+                    align,
+                    vertical,
+                    letter_spacing,
+                    line_height,
+                    typewriter,
+                    typewriter_start_frame,
+                    typewriter_chars_per_sec,
+                }
+            }
+            "particles" => {
+                let particle_kind = match args
+                    .get("particle_kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("water_ripple")
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "water_ripple" | "ripple" => ParticleKind::WaterRipple,
+                    "ink_mist" | "mist" => ParticleKind::InkMist,
+                    "petal" => ParticleKind::Petal,
+                    "sparkle" => ParticleKind::Sparkle,
+                    "bokeh" => ParticleKind::Bokeh,
+                    "bubble" => ParticleKind::Bubble,
+                    other => {
+                        return Err(err_detail!(
+                            InvalidArgument,
+                            format!("未知 particle_kind={other}（支持: water_ripple | ink_mist | petal | sparkle | bokeh | bubble）")
+                        ));
+                    }
+                };
+                let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(2026);
+                let count = args.get("count").and_then(Value::as_u64).unwrap_or(20).clamp(1, 512) as u32;
+                let color = parse_rgba4(args.get("color"), [255, 240, 200, 180]);
+                let secondary_color = args.get("secondary_color").map(|v| parse_rgba4(Some(v), color));
+                let min_size = args.get("min_size").and_then(Value::as_f64).unwrap_or(6.0) as f32;
+                let max_size = args.get("max_size").and_then(Value::as_f64).unwrap_or(20.0) as f32;
+                let speed_px_per_sec = args.get("speed_px_per_sec").and_then(Value::as_f64).unwrap_or(18.0) as f32;
+                let drift_x = args.get("drift_x").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let drift_y = args.get("drift_y").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let region = args.get("region").and_then(Value::as_array).and_then(|a| {
+                    if a.len() == 4 {
+                        Some([
+                            a[0].as_f64()? as f32,
+                            a[1].as_f64()? as f32,
+                            a[2].as_f64()? as f32,
+                            a[3].as_f64()? as f32,
+                        ])
+                    } else {
+                        None
+                    }
+                });
+                TrackKind::Particles {
+                    canvas_w: proj_w,
+                    canvas_h: proj_h,
+                    particle_kind,
+                    seed,
+                    count,
+                    color,
+                    secondary_color,
+                    min_size,
+                    max_size,
+                    speed_px_per_sec,
+                    drift_x,
+                    drift_y,
+                    region,
+                }
+            }
+            other => return Err(err_detail!(InvalidArgument, format!("未知轨道类型 kind={other}（支持: group | static_shapes | cel_sequence | vector_morph | rigged | ink_physics | text | particles，或传 from_layer_id/from_canvas）"))),
         }
     };
 
@@ -665,6 +904,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         .map(|v| v as u32);
     let motion_path = parse_motion_path(args.get("motion_path"), total_frames)?;
     let reveal_mask = parse_reveal_mask(args.get("reveal_mask"))?;
+    let effects = parse_layer_effects(args.get("effects"))?;
 
     let track = Track {
         id: track_id.clone(),
@@ -681,6 +921,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         out_frame,
         motion_path,
         reveal_mask,
+        effects,
         content,
     };
 
@@ -1046,6 +1287,16 @@ pub(super) fn write_export_animation_video(
         Some(guarded.clone())
     });
 
+    let motion_blur_samples = args
+        .get("motion_blur_samples")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .clamp(1, 8) as u32;
+    let shutter_angle_deg = args
+        .get("shutter_angle_deg")
+        .and_then(Value::as_f64)
+        .unwrap_or(180.0)
+        .clamp(0.0, 360.0) as f32;
     let mut engine = AnimationEngine::new(proj);
     let report = export_animation(
         &mut engine,
@@ -1059,6 +1310,8 @@ pub(super) fn write_export_animation_video(
                 ..Default::default()
             },
             fast_png: true,
+            motion_blur_samples,
+            shutter_angle_deg,
         },
     )
     .map_err(|e| err_detail!(PreconditionFailed, format!("导出动画视频失败: {e}")))?;
@@ -1236,6 +1489,41 @@ mod tests {
             }),
         );
         assert_eq!(res_rkf["ok"], json!(true), "set reveal keyframe: {res_rkf}");
+
+        // 6b2. Add vertical CJK text track with drop_shadow & water_ripple particles
+        let res_txt = registry.call(
+            &mut ctx,
+            "add_animation_track",
+            &json!({
+                "track_id": "ink_title_test",
+                "kind": "text",
+                "text": "水墨动画",
+                "x": 220.0,
+                "y": 16.0,
+                "font_size": 22.0,
+                "font_family": "serif",
+                "vertical": true,
+                "typewriter": true,
+                "color": [25, 25, 28, 255],
+                "effects": {
+                    "drop_shadow": {"dx": 2.0, "dy": 2.0, "blur_px": 2.0, "color": [0, 0, 0, 120]}
+                }
+            }),
+        );
+        assert_eq!(res_txt["ok"], json!(true), "add text track: {res_txt}");
+
+        let res_pt = registry.call(
+            &mut ctx,
+            "add_animation_track",
+            &json!({
+                "track_id": "ripples_test",
+                "kind": "particles",
+                "particle_kind": "water_ripple",
+                "count": 6,
+                "color": [70, 80, 90, 140]
+            }),
+        );
+        assert_eq!(res_pt["ok"], json!(true), "add particles track: {res_pt}");
 
         // 6c. Render contact sheet in one MCP call
         let res_cs = registry.call(

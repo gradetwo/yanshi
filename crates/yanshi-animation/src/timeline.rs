@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::camera::Camera2D;
 use crate::keyframe::{AnimTrack, Easing, Transform2D};
 use crate::rig::Rig2D;
+use crate::text_and_fx::{LayerEffects, ParticleKind, TextAlign};
 
 /// 传统动画曝光表拍数（1拍1 / 1拍2 / 1拍3 / 自定义保持帧数）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -154,6 +155,20 @@ pub enum VectorShape {
         width_end: f32,
         color: [u8; 4],
     },
+    /// 抗锯齿圆角矩形（适合产品广告卡片、按钮与标签）。
+    RoundedRect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        #[serde(default)]
+        rx: f32,
+        fill: [u8; 4],
+        #[serde(default)]
+        stroke: Option<[u8; 4]>,
+        #[serde(default)]
+        stroke_width: f32,
+    },
 }
 
 /// 赛璐璐单帧原画（可指定保持帧数 `hold`）。
@@ -283,6 +298,90 @@ pub enum TrackKind {
         advection_px_per_frame: [f32; 2],
         strokes: Vec<InkStrokeClip>,
     },
+    /// 动态文字/题跋轨（真字体中英文渲染，支持横排/竖排国画题跋/逐字打字机/描边）。
+    Text {
+        canvas_w: u32,
+        canvas_h: u32,
+        text: String,
+        x: f32,
+        y: f32,
+        #[serde(default = "default_font_size")]
+        font_size: f32,
+        #[serde(default)]
+        font_family: Option<String>,
+        #[serde(default)]
+        font_path: Option<String>,
+        color: [u8; 4],
+        #[serde(default)]
+        stroke_color: Option<[u8; 4]>,
+        #[serde(default)]
+        stroke_width: f32,
+        #[serde(default)]
+        align: TextAlign,
+        #[serde(default)]
+        vertical: bool,
+        #[serde(default)]
+        letter_spacing: f32,
+        #[serde(default = "default_line_height")]
+        line_height: f32,
+        #[serde(default)]
+        typewriter: bool,
+        #[serde(default)]
+        typewriter_start_frame: u32,
+        #[serde(default = "default_typewriter_cps")]
+        typewriter_chars_per_sec: f32,
+    },
+    /// 确定性程序化粒子轨（水波涟漪/墨雾/花瓣/星芒/散景光斑/气泡）。
+    Particles {
+        canvas_w: u32,
+        canvas_h: u32,
+        #[serde(default)]
+        particle_kind: ParticleKind,
+        #[serde(default = "default_particle_seed")]
+        seed: u64,
+        #[serde(default = "default_particle_count")]
+        count: u32,
+        color: [u8; 4],
+        #[serde(default)]
+        secondary_color: Option<[u8; 4]>,
+        #[serde(default = "default_min_size")]
+        min_size: f32,
+        #[serde(default = "default_max_size")]
+        max_size: f32,
+        #[serde(default = "default_speed")]
+        speed_px_per_sec: f32,
+        #[serde(default)]
+        drift_x: f32,
+        #[serde(default)]
+        drift_y: f32,
+        #[serde(default)]
+        region: Option<[f32; 4]>,
+    },
+}
+
+fn default_font_size() -> f32 {
+    32.0
+}
+fn default_line_height() -> f32 {
+    1.28
+}
+fn default_typewriter_cps() -> f32 {
+    12.0
+}
+fn default_particle_seed() -> u64 {
+    2026
+}
+fn default_particle_count() -> u32 {
+    24
+}
+fn default_min_size() -> f32 {
+    4.0
+}
+fn default_max_size() -> f32 {
+    16.0
+}
+fn default_speed() -> f32 {
+    24.0
 }
 
 fn default_paper_kind() -> String {
@@ -503,6 +602,9 @@ pub struct Track {
     /// 可选羽化揭示遮罩（支持擦除、虹膜与手卷展开）。
     #[serde(default)]
     pub reveal_mask: Option<RevealMask>,
+    /// 可选图层视觉特效（投影、外发光、独立模糊）。
+    #[serde(default)]
+    pub effects: LayerEffects,
     pub content: TrackKind,
 }
 

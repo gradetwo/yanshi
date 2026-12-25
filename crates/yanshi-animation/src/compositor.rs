@@ -1,6 +1,11 @@
 //! 帧合成器：层级元素组变换、抗锯齿矢量光栅化、矢量变形插值、2D 骨骼渲染、
 //! 水墨物理合成、宣纸锁屏纹理、多平面景深模糊与洋葱皮预览。
 
+use crate::text_and_fx::{
+    apply_layer_effects_in_place, rasterize_particles_rgba, rasterize_text_rgba,
+    ParticleRenderParams, TextRenderParams,
+};
+
 use std::collections::BTreeMap;
 
 use crate::ink_motion::InkTrackRuntime;
@@ -81,7 +86,9 @@ impl AnimationEngine {
                 TrackKind::Group
                 | TrackKind::CelSequence { .. }
                 | TrackKind::VectorMorph { .. }
-                | TrackKind::Rigged { .. } => {}
+                | TrackKind::Rigged { .. }
+                | TrackKind::Text { .. }
+                | TrackKind::Particles { .. } => {}
             }
         }
 
@@ -113,9 +120,48 @@ impl AnimationEngine {
 
     /// 渲染第 `frame` 帧的 RGBA8 画面（长度 = `width * height * 4`）。
     pub fn render_frame(&mut self, frame: u32) -> Vec<u8> {
+        self.render_frame_at(frame as f32)
+    }
+
+    /// 渲染带子帧运动模糊的第 `frame` 帧（`samples` 建议 3..=6，`shutter_angle_deg` 电影标准为 180°）。
+    pub fn render_frame_motion_blur(
+        &mut self,
+        frame: u32,
+        samples: u32,
+        shutter_angle_deg: f32,
+    ) -> Vec<u8> {
+        let n = samples.clamp(1, 8);
+        if n <= 1 || shutter_angle_deg <= 1.0 {
+            return self.render_frame(frame);
+        }
+        let shutter = shutter_angle_deg.clamp(1.0, 360.0) / 360.0;
+        let half = shutter * 0.5;
+        let len = (self.project.width as usize) * (self.project.height as usize) * 4;
+        let mut acc = vec![0.0f32; len];
+        for s in 0..n {
+            let u = if n == 1 {
+                0.5
+            } else {
+                s as f32 / (n - 1) as f32
+            };
+            let t = (frame as f32 - half + u * shutter).max(0.0);
+            let sub = self.render_frame_at(t);
+            for (dst, &src) in acc.iter_mut().zip(sub.iter()) {
+                *dst += src as f32;
+            }
+        }
+        let inv = 1.0 / n as f32;
+        acc.into_iter()
+            .map(|v| (v * inv).round().clamp(0.0, 255.0) as u8)
+            .collect()
+    }
+
+    /// 在任意连续浮点时刻 `frame_f` 渲染 RGBA8 画面（支持子帧运动模糊采样）。
+    pub fn render_frame_at(&mut self, frame_f: f32) -> Vec<u8> {
+        let frame = frame_f.max(0.0).round() as u32;
         let w = self.project.width;
         let h = self.project.height;
-        let cam = self.project.camera.sample(frame as f32);
+        let cam = self.project.camera.sample(frame_f);
 
         // 1. 初始化底纸 / 背景
         let mut out = match self.project.paper_lock {
@@ -143,7 +189,7 @@ impl AnimationEngine {
             .collect();
         let mut world_eval: BTreeMap<String, (Affine2D, f32, bool)> = BTreeMap::new();
         for track in &self.project.tracks {
-            eval_track_hierarchy(track.id.as_str(), frame, &track_map, &mut world_eval, 0);
+            eval_track_hierarchy(track.id.as_str(), frame_f, &track_map, &mut world_eval, 0);
         }
 
         // 3. 按 z_index 升序合成可见的非 Group 轨道
@@ -234,7 +280,98 @@ impl AnimationEngine {
                     let buf = rt.advance_to_frame(q_frame).to_vec();
                     (cw, ch, buf, adv)
                 }
+                TrackKind::Text {
+                    canvas_w,
+                    canvas_h,
+                    text,
+                    x,
+                    y,
+                    font_size,
+                    font_family,
+                    font_path,
+                    color,
+                    stroke_color,
+                    stroke_width,
+                    align,
+                    vertical,
+                    letter_spacing,
+                    line_height,
+                    typewriter,
+                    typewriter_start_frame,
+                    typewriter_chars_per_sec,
+                } => {
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    rasterize_text_rgba(
+                        &mut buf,
+                        *canvas_w,
+                        *canvas_h,
+                        &TextRenderParams {
+                            text,
+                            x: *x,
+                            y: *y,
+                            font_size: *font_size,
+                            font_family: font_family.as_deref(),
+                            font_path: font_path.as_deref(),
+                            color: *color,
+                            stroke_color: *stroke_color,
+                            stroke_width: *stroke_width,
+                            align: *align,
+                            vertical: *vertical,
+                            letter_spacing: *letter_spacing,
+                            line_height: *line_height,
+                            typewriter: *typewriter,
+                            typewriter_start_frame: *typewriter_start_frame,
+                            typewriter_chars_per_sec: *typewriter_chars_per_sec,
+                            frame: q_frame_f,
+                            fps: self.project.fps,
+                        },
+                    );
+                    (*canvas_w, *canvas_h, buf, (0.0, 0.0))
+                }
+                TrackKind::Particles {
+                    canvas_w,
+                    canvas_h,
+                    particle_kind,
+                    seed,
+                    count,
+                    color,
+                    secondary_color,
+                    min_size,
+                    max_size,
+                    speed_px_per_sec,
+                    drift_x,
+                    drift_y,
+                    region,
+                } => {
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    rasterize_particles_rgba(
+                        &mut buf,
+                        *canvas_w,
+                        *canvas_h,
+                        &ParticleRenderParams {
+                            kind: *particle_kind,
+                            seed: *seed,
+                            count: *count,
+                            color: *color,
+                            secondary_color: *secondary_color,
+                            min_size: *min_size,
+                            max_size: *max_size,
+                            speed_px_per_sec: *speed_px_per_sec,
+                            drift_x: *drift_x,
+                            drift_y: *drift_y,
+                            region: *region,
+                            frame: q_frame_f,
+                            fps: self.project.fps,
+                        },
+                    );
+                    (*canvas_w, *canvas_h, buf, (0.0, 0.0))
+                }
             };
+
+            // 图层视觉特效（模糊、投影、外发光）
+            if !track.effects.is_empty() {
+                apply_layer_effects_in_place(&mut layer_buf, src_w, src_h, &track.effects);
+            }
 
             // 羽化揭示遮罩（擦除 / 虹膜 / 手卷展开）
             if let Some(mask) = &track.reveal_mask {
@@ -346,7 +483,7 @@ impl AnimationEngine {
 
 fn eval_track_hierarchy(
     id: &str,
-    frame: u32,
+    frame_f: f32,
     track_map: &BTreeMap<&str, &Track>,
     cache: &mut BTreeMap<String, (Affine2D, f32, bool)>,
     depth: usize,
@@ -360,9 +497,13 @@ fn eval_track_hierarchy(
     let Some(track) = track_map.get(id).copied() else {
         return (Affine2D::identity(), 1.0, false);
     };
-    let in_range = track.in_frame.is_none_or(|start| frame >= start)
-        && track.out_frame.is_none_or(|end| frame <= end);
-    let q_f = track.exposure.quantize_frame(frame) as f32;
+    let frame_u = frame_f.max(0.0).round() as u32;
+    let in_range = track.in_frame.is_none_or(|start| frame_u >= start)
+        && track.out_frame.is_none_or(|end| frame_u <= end);
+    let q_f = match track.exposure {
+        crate::timeline::ExposureMode::OnOnes => frame_f,
+        other => other.quantize_frame(frame_u) as f32,
+    };
     let mut tf = track.transform.sample(q_f);
     if let Some(mp) = &track.motion_path {
         if let Some((mx, my, opt_deg)) = mp.sample(q_f) {
@@ -377,7 +518,7 @@ fn eval_track_hierarchy(
     let local_opacity = tf.opacity.clamp(0.0, 1.0);
 
     let (parent_affine, parent_opacity, parent_visible) = match &track.parent_id {
-        Some(pid) => eval_track_hierarchy(pid.as_str(), frame, track_map, cache, depth + 1),
+        Some(pid) => eval_track_hierarchy(pid.as_str(), frame_f, track_map, cache, depth + 1),
         None => (Affine2D::identity(), 1.0, true),
     };
 
@@ -689,6 +830,28 @@ fn rasterize_shape(buf: &mut [u8], w: u32, h: u32, shape: &VectorShape) {
             width_end,
             color,
         } => rasterize_polyline(buf, w, h, points, *width_start, *width_end, *color),
+        VectorShape::RoundedRect {
+            x,
+            y,
+            w: rw,
+            h: rh,
+            rx,
+            fill,
+            stroke,
+            stroke_width,
+        } => rasterize_rounded_rect(
+            buf,
+            w,
+            h,
+            *x,
+            *y,
+            *rw,
+            *rh,
+            *rx,
+            *fill,
+            *stroke,
+            *stroke_width,
+        ),
     }
 }
 
@@ -1248,4 +1411,54 @@ fn downsample_bilinear_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> V
         }
     }
     dst
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_rounded_rect(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    x: f32,
+    y: f32,
+    rw: f32,
+    rh: f32,
+    rx: f32,
+    fill: [u8; 4],
+    stroke: Option<[u8; 4]>,
+    stroke_width: f32,
+) {
+    let half_w = (rw * 0.5).max(0.5);
+    let half_h = (rh * 0.5).max(0.5);
+    let cx = x + half_w;
+    let cy = y + half_h;
+    let r = rx.clamp(0.0, half_w.min(half_h));
+    let pad = stroke_width.max(0.0) + 2.0;
+    let x0 = (x - pad).floor().max(0.0) as u32;
+    let x1 = (x + rw + pad).ceil().min(w as f32) as u32;
+    let y0 = (y - pad).floor().max(0.0) as u32;
+    let y1 = (y + rh + pad).ceil().min(h as f32) as u32;
+    for py in y0..y1 {
+        let dy = (py as f32 + 0.5 - cy).abs() - (half_h - r);
+        for px in x0..x1 {
+            let dx = (px as f32 + 0.5 - cx).abs() - (half_w - r);
+            let ox = dx.max(0.0);
+            let oy = dy.max(0.0);
+            let sdf = (ox * ox + oy * oy).sqrt() + dx.max(dy).min(0.0) - r;
+            if fill[3] > 0 {
+                let cov = (0.6 - sdf).clamp(0.0, 1.0);
+                if cov > 0.002 {
+                    blend_pixel_src_over(buf, w, px, py, fill, cov);
+                }
+            }
+            if let Some(sc) = stroke {
+                if sc[3] > 0 && stroke_width > 0.25 {
+                    let dist = sdf.abs();
+                    let cov = (stroke_width * 0.5 + 0.6 - dist).clamp(0.0, 1.0);
+                    if cov > 0.002 {
+                        blend_pixel_src_over(buf, w, px, py, sc, cov);
+                    }
+                }
+            }
+        }
+    }
 }
