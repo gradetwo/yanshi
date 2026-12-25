@@ -1,0 +1,1086 @@
+//! 帧合成器：层级元素组变换、抗锯齿矢量光栅化、矢量变形插值、2D 骨骼渲染、
+//! 水墨物理合成、宣纸锁屏纹理、多平面景深模糊与洋葱皮预览。
+
+use std::collections::BTreeMap;
+
+use crate::ink_motion::InkTrackRuntime;
+use crate::keyframe::{Affine2D, Interpolate};
+use crate::rig::{BoneAttachmentShape, Rig2D};
+use crate::timeline::{
+    AnimationProject, BlendMode, CelFrame, LoopMode, MorphKeyframe, OnionSkinConfig, PaperLockMode,
+    Track, TrackKind, VectorShape,
+};
+
+/// 动画运行期合成引擎（持有静态图层缓存与水墨物理状态机）。
+pub struct AnimationEngine {
+    project: AnimationProject,
+    /// 静态图层缓存：`track_id -> (w, h, rgba8)`。
+    static_cache: BTreeMap<String, (u32, u32, Vec<u8>)>,
+    /// 水墨物理轨道运行期状态：`track_id -> InkTrackRuntime`。
+    ink_runtimes: BTreeMap<String, InkTrackRuntime>,
+    /// 预计算的屏幕空间宣纸底纸缓冲（`PaperLockMode::ScreenSpace` 零闪烁复用）。
+    screen_paper_rgba: Option<Vec<u8>>,
+}
+
+impl AnimationEngine {
+    /// 基于 `AnimationProject` 初始化合成引擎并预烘焙静态层与宣纸底纸。
+    #[must_use]
+    pub fn new(project: AnimationProject) -> Self {
+        let mut static_cache = BTreeMap::new();
+        let mut ink_runtimes = BTreeMap::new();
+
+        for track in &project.tracks {
+            match &track.content {
+                TrackKind::StaticShapes {
+                    canvas_w,
+                    canvas_h,
+                    shapes,
+                } => {
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    for shape in shapes {
+                        rasterize_shape(&mut buf, *canvas_w, *canvas_h, shape);
+                    }
+                    static_cache.insert(track.id.clone(), (*canvas_w, *canvas_h, buf));
+                }
+                TrackKind::InkPhysics {
+                    canvas_w,
+                    canvas_h,
+                    seed,
+                    paper_kind,
+                    live_wet_bloom,
+                    bloom_substeps_per_frame,
+                    advection_px_per_frame,
+                    strokes,
+                } => {
+                    let rt = InkTrackRuntime::new(
+                        *canvas_w,
+                        *canvas_h,
+                        *seed,
+                        paper_kind,
+                        *live_wet_bloom,
+                        *bloom_substeps_per_frame,
+                        *advection_px_per_frame,
+                        strokes.clone(),
+                    );
+                    ink_runtimes.insert(track.id.clone(), rt);
+                }
+                TrackKind::Group
+                | TrackKind::CelSequence { .. }
+                | TrackKind::VectorMorph { .. }
+                | TrackKind::Rigged { .. } => {}
+            }
+        }
+
+        let screen_paper_rgba = if project.paper_lock == PaperLockMode::ScreenSpace {
+            Some(generate_xuan_paper_rgba(
+                project.width,
+                project.height,
+                project.background_rgba,
+                project.paper_grain_strength,
+                0.0,
+                0.0,
+            ))
+        } else {
+            None
+        };
+
+        Self {
+            project,
+            static_cache,
+            ink_runtimes,
+            screen_paper_rgba,
+        }
+    }
+
+    #[must_use]
+    pub fn project(&self) -> &AnimationProject {
+        &self.project
+    }
+
+    /// 渲染第 `frame` 帧的 RGBA8 画面（长度 = `width * height * 4`）。
+    pub fn render_frame(&mut self, frame: u32) -> Vec<u8> {
+        let w = self.project.width;
+        let h = self.project.height;
+        let cam = self.project.camera.sample(frame as f32);
+
+        // 1. 初始化底纸 / 背景
+        let mut out = match self.project.paper_lock {
+            PaperLockMode::ScreenSpace => self
+                .screen_paper_rgba
+                .clone()
+                .unwrap_or_else(|| fill_solid_rgba(w, h, self.project.background_rgba)),
+            PaperLockMode::WorldSpace => generate_xuan_paper_rgba(
+                w,
+                h,
+                self.project.background_rgba,
+                self.project.paper_grain_strength,
+                cam.x - w as f32 * 0.5,
+                cam.y - h as f32 * 0.5,
+            ),
+            PaperLockMode::None => fill_solid_rgba(w, h, self.project.background_rgba),
+        };
+
+        // 2. 递归求值所有轨道与元素组的层级世界变换、不透明度与可见性
+        let track_map: BTreeMap<&str, &Track> = self
+            .project
+            .tracks
+            .iter()
+            .map(|t| (t.id.as_str(), t))
+            .collect();
+        let mut world_eval: BTreeMap<String, (Affine2D, f32, bool)> = BTreeMap::new();
+        for track in &self.project.tracks {
+            eval_track_hierarchy(track.id.as_str(), frame, &track_map, &mut world_eval, 0);
+        }
+
+        // 3. 按 z_index 升序合成可见的非 Group 轨道
+        let mut order: Vec<usize> = (0..self.project.tracks.len()).collect();
+        order.sort_by_key(|&idx| (self.project.tracks[idx].z_index, idx));
+
+        for idx in order {
+            let track = &self.project.tracks[idx];
+            if matches!(track.content, TrackKind::Group) {
+                continue;
+            }
+            let Some(&(world_affine, eff_opacity, eff_visible)) = world_eval.get(&track.id) else {
+                continue;
+            };
+            if !eff_visible || eff_opacity <= 0.002 {
+                continue;
+            }
+
+            let q_frame = track.exposure.quantize_frame(frame);
+            let q_frame_f = q_frame as f32;
+            let cam_affine = cam.world_to_screen(w, h, track.parallax_factor);
+
+            let (src_w, src_h, mut layer_buf, extra_offset) = match &track.content {
+                TrackKind::Group => continue,
+                TrackKind::StaticShapes { .. } => {
+                    let Some((cw, ch, buf)) = self.static_cache.get(&track.id) else {
+                        continue;
+                    };
+                    (*cw, *ch, buf.clone(), (0.0f32, 0.0f32))
+                }
+                TrackKind::CelSequence {
+                    canvas_w,
+                    canvas_h,
+                    loop_mode,
+                    cels,
+                } => {
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    if let Some(cel) = select_cel(cels, q_frame, *loop_mode) {
+                        for shape in &cel.shapes {
+                            rasterize_shape(&mut buf, *canvas_w, *canvas_h, shape);
+                        }
+                    }
+                    (*canvas_w, *canvas_h, buf, (0.0, 0.0))
+                }
+                TrackKind::VectorMorph {
+                    canvas_w,
+                    canvas_h,
+                    closed,
+                    keyframes,
+                } => {
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    if let Some((pts, fill, stroke, sw)) = sample_morph(keyframes, q_frame_f) {
+                        if *closed {
+                            rasterize_polygon(
+                                &mut buf, *canvas_w, *canvas_h, &pts, fill, stroke, sw,
+                            );
+                        } else {
+                            let col = stroke.unwrap_or(fill);
+                            rasterize_polyline(
+                                &mut buf,
+                                *canvas_w,
+                                *canvas_h,
+                                &pts,
+                                sw.max(1.5),
+                                sw.max(1.5),
+                                col,
+                            );
+                        }
+                    }
+                    (*canvas_w, *canvas_h, buf, (0.0, 0.0))
+                }
+                TrackKind::Rigged {
+                    canvas_w,
+                    canvas_h,
+                    rig,
+                } => {
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    rasterize_rig(&mut buf, *canvas_w, *canvas_h, rig, q_frame_f);
+                    (*canvas_w, *canvas_h, buf, (0.0, 0.0))
+                }
+                TrackKind::InkPhysics { .. } => {
+                    let Some(rt) = self.ink_runtimes.get_mut(&track.id) else {
+                        continue;
+                    };
+                    let adv = rt.advection_offset(q_frame);
+                    let cw = rt.canvas_w;
+                    let ch = rt.canvas_h;
+                    let buf = rt.advance_to_frame(q_frame).to_vec();
+                    (cw, ch, buf, adv)
+                }
+            };
+
+            // 景深模糊（按摄影机焦点深度与图层深度差自动计算）
+            let blur_r = cam.dof_blur_radius(track.depth);
+            if blur_r >= 0.75 {
+                box_blur_rgba_in_place(&mut layer_buf, src_w, src_h, blur_r.round() as usize);
+            }
+
+            let final_affine = cam_affine
+                .then_after(Affine2D::translation(extra_offset.0, extra_offset.1))
+                .then_after(world_affine);
+
+            composite_affine_layer(
+                &mut out,
+                w,
+                h,
+                &layer_buf,
+                src_w,
+                src_h,
+                final_affine,
+                eff_opacity,
+                track.blend_mode,
+            );
+        }
+
+        out
+    }
+
+    /// 带洋葱皮叠加渲染（前帧偏青蓝、后帧偏暖红，便于逐帧原画校对）。
+    pub fn render_frame_with_onion_skin(&mut self, frame: u32, onion: OnionSkinConfig) -> Vec<u8> {
+        let mut base = self.render_frame(frame);
+        if !onion.enabled {
+            return base;
+        }
+        let total = self.project.total_frames;
+
+        for d in 1..=onion.prev_frames {
+            if frame < d {
+                break;
+            }
+            let alpha = onion.max_opacity
+                * (1.0 - (d as f32 - 1.0) / onion.prev_frames.max(1) as f32)
+                * 0.85;
+            let ghost = self.render_frame(frame - d);
+            blend_tinted_diff(&mut base, &ghost, onion.prev_tint, alpha);
+        }
+        for d in 1..=onion.next_frames {
+            if frame + d >= total {
+                break;
+            }
+            let alpha = onion.max_opacity
+                * (1.0 - (d as f32 - 1.0) / onion.next_frames.max(1) as f32)
+                * 0.85;
+            let ghost = self.render_frame(frame + d);
+            blend_tinted_diff(&mut base, &ghost, onion.next_tint, alpha);
+        }
+        base
+    }
+}
+
+fn eval_track_hierarchy(
+    id: &str,
+    frame: u32,
+    track_map: &BTreeMap<&str, &Track>,
+    cache: &mut BTreeMap<String, (Affine2D, f32, bool)>,
+    depth: usize,
+) -> (Affine2D, f32, bool) {
+    if let Some(&cached) = cache.get(id) {
+        return cached;
+    }
+    if depth > 32 {
+        return (Affine2D::identity(), 1.0, false);
+    }
+    let Some(track) = track_map.get(id).copied() else {
+        return (Affine2D::identity(), 1.0, false);
+    };
+    let q_f = track.exposure.quantize_frame(frame) as f32;
+    let tf = track.transform.sample(q_f);
+    let local_affine = tf.to_affine();
+    let local_opacity = tf.opacity.clamp(0.0, 1.0);
+
+    let (parent_affine, parent_opacity, parent_visible) = match &track.parent_id {
+        Some(pid) => eval_track_hierarchy(pid.as_str(), frame, track_map, cache, depth + 1),
+        None => (Affine2D::identity(), 1.0, true),
+    };
+
+    let result = (
+        parent_affine.then_after(local_affine),
+        parent_opacity * local_opacity,
+        parent_visible && track.visible,
+    );
+    cache.insert(id.to_owned(), result);
+    result
+}
+
+fn fill_solid_rgba(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
+    for px in out.chunks_exact_mut(4) {
+        px.copy_from_slice(&rgba);
+    }
+    out
+}
+
+/// 程序化生宣纸纹理生成（确定性哈希 + 纤维方向调制，保证零闪烁且支持锁屏/锁世界）。
+fn generate_xuan_paper_rgba(
+    w: u32,
+    h: u32,
+    base: [u8; 4],
+    strength: f32,
+    offset_x: f32,
+    offset_y: f32,
+) -> Vec<u8> {
+    let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
+    let s = strength.clamp(0.0, 1.0);
+    for y in 0..h {
+        let wy = y as f32 + offset_y;
+        for x in 0..w {
+            let wx = x as f32 + offset_x;
+            // 多频柔和宣纸纤维 + 微妙帘纹
+            let n1 = value_noise_2d(wx * 0.045, wy * 0.045);
+            let n2 = value_noise_2d(wx * 0.18, wy * 0.06);
+            let n3 = value_noise_2d(wx * 0.55, wy * 0.55);
+            let fiber = (n1 * 0.50 + n2 * 0.30 + n3 * 0.20) - 0.5;
+            let delta = fiber * 28.0 * s;
+            let off = ((y * w + x) as usize) * 4;
+            out[off] = (base[0] as f32 + delta).clamp(0.0, 255.0) as u8;
+            out[off + 1] = (base[1] as f32 + delta * 0.96).clamp(0.0, 255.0) as u8;
+            out[off + 2] = (base[2] as f32 + delta * 0.88).clamp(0.0, 255.0) as u8;
+            out[off + 3] = base[3];
+        }
+    }
+    out
+}
+
+#[inline]
+fn hash_2d(ix: i32, iy: i32) -> f32 {
+    let mut n = (ix as u32)
+        .wrapping_mul(374_761_393)
+        .wrapping_add((iy as u32).wrapping_mul(668_265_263));
+    n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177);
+    n ^= n >> 16;
+    (n & 0x00FF_FFFF) as f32 / 16_777_215.0
+}
+
+fn value_noise_2d(x: f32, y: f32) -> f32 {
+    let ix = x.floor() as i32;
+    let iy = y.floor() as i32;
+    let fx = x - ix as f32;
+    let fy = y - iy as f32;
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uy = fy * fy * (3.0 - 2.0 * fy);
+    let a = hash_2d(ix, iy);
+    let b = hash_2d(ix + 1, iy);
+    let c = hash_2d(ix, iy + 1);
+    let d = hash_2d(ix + 1, iy + 1);
+    (a + (b - a) * ux) * (1.0 - uy) + (c + (d - c) * ux) * uy
+}
+
+fn select_cel(cels: &[CelFrame], frame: u32, loop_mode: LoopMode) -> Option<&CelFrame> {
+    if cels.is_empty() {
+        return None;
+    }
+    let total_hold: u32 = cels.iter().map(|c| c.hold.max(1)).sum();
+    if total_hold == 0 {
+        return cels.first();
+    }
+    let local_f = match loop_mode {
+        LoopMode::HoldLast => frame.min(total_hold - 1),
+        LoopMode::Loop => frame % total_hold,
+        LoopMode::PingPong => {
+            if total_hold <= 1 {
+                0
+            } else {
+                let period = (total_hold - 1) * 2;
+                let m = frame % period;
+                if m < total_hold {
+                    m
+                } else {
+                    period - m
+                }
+            }
+        }
+    };
+    let mut acc = 0u32;
+    for cel in cels {
+        acc += cel.hold.max(1);
+        if local_f < acc {
+            return Some(cel);
+        }
+    }
+    cels.last()
+}
+
+type MorphSample = (Vec<[f32; 2]>, [u8; 4], Option<[u8; 4]>, f32);
+
+fn sample_morph(keyframes: &[MorphKeyframe], frame: f32) -> Option<MorphSample> {
+    if keyframes.is_empty() {
+        return None;
+    }
+    if frame <= keyframes[0].frame || keyframes.len() == 1 {
+        let k = &keyframes[0];
+        return Some((k.points.clone(), k.fill, k.stroke, k.stroke_width));
+    }
+    let last = &keyframes[keyframes.len() - 1];
+    if frame >= last.frame {
+        return Some((
+            last.points.clone(),
+            last.fill,
+            last.stroke,
+            last.stroke_width,
+        ));
+    }
+    for pair in keyframes.windows(2) {
+        let a = &pair[0];
+        let b = &pair[1];
+        if frame >= a.frame && frame <= b.frame {
+            let t = ((frame - a.frame) / (b.frame - a.frame).max(1e-6)).clamp(0.0, 1.0);
+            let target_n = a.points.len().max(b.points.len()).max(2);
+            let pa = resample_points(&a.points, target_n);
+            let pb = resample_points(&b.points, target_n);
+            let pts: Vec<[f32; 2]> = pa
+                .iter()
+                .zip(pb.iter())
+                .map(|(p0, p1)| p0.lerp(p1, t))
+                .collect();
+            let fill = lerp_rgba(a.fill, b.fill, t);
+            let stroke = match (a.stroke, b.stroke) {
+                (Some(s0), Some(s1)) => Some(lerp_rgba(s0, s1, t)),
+                (Some(s0), None) => Some(s0),
+                (None, Some(s1)) => Some(s1),
+                (None, None) => None,
+            };
+            let sw = a.stroke_width.lerp(&b.stroke_width, t);
+            return Some((pts, fill, stroke, sw));
+        }
+    }
+    None
+}
+
+fn resample_points(pts: &[[f32; 2]], count: usize) -> Vec<[f32; 2]> {
+    if pts.is_empty() || count == 0 {
+        return Vec::new();
+    }
+    if pts.len() == 1 || count == 1 {
+        return vec![pts[0]; count];
+    }
+    let mut cum = Vec::with_capacity(pts.len());
+    cum.push(0.0f32);
+    for w in pts.windows(2) {
+        let dx = w[1][0] - w[0][0];
+        let dy = w[1][1] - w[0][1];
+        cum.push(cum[cum.len() - 1] + (dx * dx + dy * dy).sqrt());
+    }
+    let total = *cum.last().unwrap_or(&0.0);
+    if total < 1e-6 {
+        return vec![pts[0]; count];
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let target = total * (i as f32 / (count - 1) as f32);
+        let mut seg = 0usize;
+        while seg + 1 < cum.len() && cum[seg + 1] < target {
+            seg += 1;
+        }
+        if seg + 1 >= pts.len() {
+            out.push(pts[pts.len() - 1]);
+        } else {
+            let span = (cum[seg + 1] - cum[seg]).max(1e-6);
+            let u = ((target - cum[seg]) / span).clamp(0.0, 1.0);
+            out.push(pts[seg].lerp(&pts[seg + 1], u));
+        }
+    }
+    out
+}
+
+fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
+    [
+        (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t).clamp(0.0, 255.0) as u8,
+        (a[1] as f32 + (b[1] as f32 - a[1] as f32) * t).clamp(0.0, 255.0) as u8,
+        (a[2] as f32 + (b[2] as f32 - a[2] as f32) * t).clamp(0.0, 255.0) as u8,
+        (a[3] as f32 + (b[3] as f32 - a[3] as f32) * t).clamp(0.0, 255.0) as u8,
+    ]
+}
+
+fn rasterize_rig(buf: &mut [u8], w: u32, h: u32, rig: &Rig2D, frame: f32) {
+    let pose = rig.evaluate(frame);
+    let mut order: Vec<usize> = (0..rig.attachments.len()).collect();
+    order.sort_by_key(|&i| (rig.attachments[i].z_order, i));
+
+    for idx in order {
+        let att = &rig.attachments[idx];
+        let Some(bone) = pose.get(&att.bone_id) else {
+            continue;
+        };
+        match &att.visual {
+            BoneAttachmentShape::Capsule {
+                radius_start,
+                radius_end,
+                color,
+            } => {
+                rasterize_capsule(
+                    buf,
+                    w,
+                    h,
+                    bone.start_x,
+                    bone.start_y,
+                    bone.end_x,
+                    bone.end_y,
+                    *radius_start,
+                    *radius_end,
+                    *color,
+                );
+            }
+            BoneAttachmentShape::Circle {
+                offset_x,
+                offset_y,
+                radius,
+                color,
+            } => {
+                let (cx, cy) = bone.world_affine.transform_point(*offset_x, *offset_y);
+                rasterize_circle(buf, w, h, cx, cy, *radius, *color, None, 0.0);
+            }
+            BoneAttachmentShape::Polygon {
+                points,
+                fill,
+                stroke,
+                stroke_width,
+            } => {
+                let world_pts: Vec<[f32; 2]> = points
+                    .iter()
+                    .map(|p| {
+                        let (wx, wy) = bone.world_affine.transform_point(p[0], p[1]);
+                        [wx, wy]
+                    })
+                    .collect();
+                rasterize_polygon(buf, w, h, &world_pts, *fill, *stroke, *stroke_width);
+            }
+        }
+    }
+}
+
+fn rasterize_shape(buf: &mut [u8], w: u32, h: u32, shape: &VectorShape) {
+    match shape {
+        VectorShape::Circle {
+            cx,
+            cy,
+            radius,
+            fill,
+            stroke,
+            stroke_width,
+        } => rasterize_circle(buf, w, h, *cx, *cy, *radius, *fill, *stroke, *stroke_width),
+        VectorShape::Ellipse {
+            cx,
+            cy,
+            rx,
+            ry,
+            rot_deg,
+            fill,
+            stroke,
+            stroke_width,
+        } => rasterize_ellipse(
+            buf,
+            w,
+            h,
+            *cx,
+            *cy,
+            *rx,
+            *ry,
+            *rot_deg,
+            *fill,
+            *stroke,
+            *stroke_width,
+        ),
+        VectorShape::Capsule {
+            x0,
+            y0,
+            x1,
+            y1,
+            r0,
+            r1,
+            color,
+        } => rasterize_capsule(buf, w, h, *x0, *y0, *x1, *y1, *r0, *r1, *color),
+        VectorShape::Polygon {
+            points,
+            fill,
+            stroke,
+            stroke_width,
+        } => rasterize_polygon(buf, w, h, points, *fill, *stroke, *stroke_width),
+        VectorShape::Polyline {
+            points,
+            width_start,
+            width_end,
+            color,
+        } => rasterize_polyline(buf, w, h, points, *width_start, *width_end, *color),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_circle(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    fill: [u8; 4],
+    stroke: Option<[u8; 4]>,
+    stroke_width: f32,
+) {
+    let outer = radius + stroke_width * 0.5 + 1.5;
+    let x0 = ((cx - outer).floor() as i32).max(0) as u32;
+    let x1 = ((cx + outer).ceil() as i32).min(w as i32) as u32;
+    let y0 = ((cy - outer).floor() as i32).max(0) as u32;
+    let y1 = ((cy + outer).ceil() as i32).min(h as i32) as u32;
+
+    for y in y0..y1 {
+        let dy = y as f32 + 0.5 - cy;
+        for x in x0..x1 {
+            let dx = x as f32 + 0.5 - cx;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let cov = (radius + 0.5 - dist).clamp(0.0, 1.0);
+            if cov > 0.0 && fill[3] > 0 {
+                blend_pixel_src_over(buf, w, x, y, fill, cov);
+            }
+            if let Some(sc) = stroke {
+                if stroke_width > 0.0 && sc[3] > 0 {
+                    let ring_dist = (dist - radius).abs();
+                    let s_cov = (stroke_width * 0.5 + 0.5 - ring_dist).clamp(0.0, 1.0);
+                    if s_cov > 0.0 {
+                        blend_pixel_src_over(buf, w, x, y, sc, s_cov);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_ellipse(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    rot_deg: f32,
+    fill: [u8; 4],
+    stroke: Option<[u8; 4]>,
+    stroke_width: f32,
+) {
+    let rx = rx.max(0.5);
+    let ry = ry.max(0.5);
+    let max_r = rx.max(ry) + stroke_width + 2.0;
+    let x0 = ((cx - max_r).floor() as i32).max(0) as u32;
+    let x1 = ((cx + max_r).ceil() as i32).min(w as i32) as u32;
+    let y0 = ((cy - max_r).floor() as i32).max(0) as u32;
+    let y1 = ((cy + max_r).ceil() as i32).min(h as i32) as u32;
+    let rad = (-rot_deg).to_radians();
+    let cos = libm::cosf(rad);
+    let sin = libm::sinf(rad);
+    let avg_r = (rx + ry) * 0.5;
+
+    for y in y0..y1 {
+        let dy = y as f32 + 0.5 - cy;
+        for x in x0..x1 {
+            let dx = x as f32 + 0.5 - cx;
+            let lx = dx * cos - dy * sin;
+            let ly = dx * sin + dy * cos;
+            let norm = ((lx / rx) * (lx / rx) + (ly / ry) * (ly / ry)).sqrt();
+            let signed_px = (norm - 1.0) * avg_r;
+            let cov = (0.5 - signed_px).clamp(0.0, 1.0);
+            if cov > 0.0 && fill[3] > 0 {
+                blend_pixel_src_over(buf, w, x, y, fill, cov);
+            }
+            if let Some(sc) = stroke {
+                if stroke_width > 0.0 && sc[3] > 0 {
+                    let s_cov = (stroke_width * 0.5 + 0.5 - signed_px.abs()).clamp(0.0, 1.0);
+                    if s_cov > 0.0 {
+                        blend_pixel_src_over(buf, w, x, y, sc, s_cov);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_capsule(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    r0: f32,
+    r1: f32,
+    color: [u8; 4],
+) {
+    if color[3] == 0 {
+        return;
+    }
+    let pad = r0.max(r1) + 1.5;
+    let min_x = ((x0.min(x1) - pad).floor() as i32).max(0) as u32;
+    let max_x = ((x0.max(x1) + pad).ceil() as i32).min(w as i32) as u32;
+    let min_y = ((y0.min(y1) - pad).floor() as i32).max(0) as u32;
+    let max_y = ((y0.max(y1) + pad).ceil() as i32).min(h as i32) as u32;
+
+    let vx = x1 - x0;
+    let vy = y1 - y0;
+    let len2 = (vx * vx + vy * vy).max(1e-6);
+
+    for y in min_y..max_y {
+        let py = y as f32 + 0.5;
+        for x in min_x..max_x {
+            let px = x as f32 + 0.5;
+            let t = (((px - x0) * vx + (py - y0) * vy) / len2).clamp(0.0, 1.0);
+            let cx = x0 + vx * t;
+            let cy = y0 + vy * t;
+            let r = r0 + (r1 - r0) * t;
+            let dist = ((px - cx) * (px - cx) + (py - cy) * (py - cy)).sqrt();
+            let cov = (r + 0.5 - dist).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                blend_pixel_src_over(buf, w, x, y, color, cov);
+            }
+        }
+    }
+}
+
+fn rasterize_polyline(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    points: &[[f32; 2]],
+    width_start: f32,
+    width_end: f32,
+    color: [u8; 4],
+) {
+    if points.len() < 2 || color[3] == 0 {
+        return;
+    }
+    let segs = (points.len() - 1) as f32;
+    for (i, pair) in points.windows(2).enumerate() {
+        let t0 = i as f32 / segs;
+        let t1 = (i + 1) as f32 / segs;
+        let r0 = (width_start + (width_end - width_start) * t0) * 0.5;
+        let r1 = (width_start + (width_end - width_start) * t1) * 0.5;
+        rasterize_capsule(
+            buf, w, h, pair[0][0], pair[0][1], pair[1][0], pair[1][1], r0, r1, color,
+        );
+    }
+}
+
+fn rasterize_polygon(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    points: &[[f32; 2]],
+    fill: [u8; 4],
+    stroke: Option<[u8; 4]>,
+    stroke_width: f32,
+) {
+    if points.len() < 3 {
+        return;
+    }
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for p in points {
+        min_x = min_x.min(p[0]);
+        min_y = min_y.min(p[1]);
+        max_x = max_x.max(p[0]);
+        max_y = max_y.max(p[1]);
+    }
+    let x0 = ((min_x - 1.5).floor() as i32).max(0) as u32;
+    let x1 = ((max_x + 1.5).ceil() as i32).min(w as i32) as u32;
+    let y0 = ((min_y - 1.5).floor() as i32).max(0) as u32;
+    let y1 = ((max_y + 1.5).ceil() as i32).min(h as i32) as u32;
+
+    if fill[3] > 0 {
+        // 2x2 超采样抗锯齿扫描填充
+        const OFFSETS: [(f32, f32); 4] = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let mut hits = 0u32;
+                for &(ox, oy) in &OFFSETS {
+                    if point_in_polygon(x as f32 + ox, y as f32 + oy, points) {
+                        hits += 1;
+                    }
+                }
+                if hits > 0 {
+                    blend_pixel_src_over(buf, w, x, y, fill, hits as f32 * 0.25);
+                }
+            }
+        }
+    }
+
+    if let Some(sc) = stroke {
+        if stroke_width > 0.0 && sc[3] > 0 {
+            let r = stroke_width * 0.5;
+            for i in 0..points.len() {
+                let a = points[i];
+                let b = points[(i + 1) % points.len()];
+                rasterize_capsule(buf, w, h, a[0], a[1], b[0], b[1], r, r, sc);
+            }
+        }
+    }
+}
+
+fn point_in_polygon(px: f32, py: f32, pts: &[[f32; 2]]) -> bool {
+    let mut inside = false;
+    let n = pts.len();
+    let mut j = n - 1;
+    for i in 0..n {
+        let xi = pts[i][0];
+        let yi = pts[i][1];
+        let xj = pts[j][0];
+        let yj = pts[j][1];
+        let intersect =
+            ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / ((yj - yi) + 1e-12) + xi);
+        if intersect {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+#[inline]
+fn blend_pixel_src_over(buf: &mut [u8], w: u32, x: u32, y: u32, src: [u8; 4], cov: f32) {
+    let sa = (src[3] as f32 / 255.0) * cov;
+    if sa <= 0.001 {
+        return;
+    }
+    let off = ((y * w + x) as usize) * 4;
+    let da = buf[off + 3] as f32 / 255.0;
+    let out_a = sa + da * (1.0 - sa);
+    if out_a <= 1e-5 {
+        return;
+    }
+    let inv_out = 1.0 / out_a;
+    for c in 0..3 {
+        let sc = src[c] as f32;
+        let dc = buf[off + c] as f32;
+        let oc = (sc * sa + dc * da * (1.0 - sa)) * inv_out;
+        buf[off + c] = oc.clamp(0.0, 255.0).round() as u8;
+    }
+    buf[off + 3] = (out_a * 255.0).clamp(0.0, 255.0).round() as u8;
+}
+
+/// 将源图层通过 2D 仿射变换（双线性采样）合成到目标画布。
+#[allow(clippy::too_many_arguments)]
+fn composite_affine_layer(
+    dst: &mut [u8],
+    dw: u32,
+    dh: u32,
+    src: &[u8],
+    sw: u32,
+    sh: u32,
+    affine: Affine2D,
+    opacity: f32,
+    blend_mode: BlendMode,
+) {
+    let Some(inv) = affine.invert() else {
+        return;
+    };
+    // 投影源图层四个角以求目标画布紧致包围盒，跳过空白像素
+    let corners = [
+        affine.transform_point(0.0, 0.0),
+        affine.transform_point(sw as f32, 0.0),
+        affine.transform_point(0.0, sh as f32),
+        affine.transform_point(sw as f32, sh as f32),
+    ];
+    let min_x = corners
+        .iter()
+        .map(|p| p.0)
+        .fold(f32::INFINITY, f32::min)
+        .floor() as i32;
+    let max_x = corners
+        .iter()
+        .map(|p| p.0)
+        .fold(f32::NEG_INFINITY, f32::max)
+        .ceil() as i32;
+    let min_y = corners
+        .iter()
+        .map(|p| p.1)
+        .fold(f32::INFINITY, f32::min)
+        .floor() as i32;
+    let max_y = corners
+        .iter()
+        .map(|p| p.1)
+        .fold(f32::NEG_INFINITY, f32::max)
+        .ceil() as i32;
+
+    let x0 = min_x.max(0).min(dw as i32) as u32;
+    let x1 = max_x.max(0).min(dw as i32) as u32;
+    let y0 = min_y.max(0).min(dh as i32) as u32;
+    let y1 = max_y.max(0).min(dh as i32) as u32;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+
+    let sw_f = sw as f32;
+    let sh_f = sh as f32;
+
+    for y in y0..y1 {
+        let dy = y as f32 + 0.5;
+        for x in x0..x1 {
+            let dx = x as f32 + 0.5;
+            let (sx, sy) = inv.transform_point(dx, dy);
+            if sx < 0.0 || sy < 0.0 || sx >= sw_f || sy >= sh_f {
+                continue;
+            }
+            let sample = sample_bilinear_rgba(src, sw, sh, sx - 0.5, sy - 0.5);
+            let sa = (sample[3] / 255.0) * opacity;
+            if sa <= 0.002 {
+                continue;
+            }
+
+            let off = ((y * dw + x) as usize) * 4;
+            let da = dst[off + 3] as f32 / 255.0;
+            let out_a = sa + da * (1.0 - sa);
+            if out_a <= 1e-5 {
+                continue;
+            }
+            let inv_out = 1.0 / out_a;
+
+            for c in 0..3 {
+                let sc = sample[c];
+                let dc = dst[off + c] as f32;
+                let blended = match blend_mode {
+                    BlendMode::SrcOver => sc,
+                    BlendMode::Multiply => (sc * dc) / 255.0,
+                    BlendMode::Screen => 255.0 - ((255.0 - sc) * (255.0 - dc)) / 255.0,
+                };
+                // Porter-Duff 混合（若底图透明则退回 SrcOver）
+                let mix_c = if da > 0.001 {
+                    blended * da + sc * (1.0 - da)
+                } else {
+                    sc
+                };
+                let oc = (mix_c * sa + dc * da * (1.0 - sa)) * inv_out;
+                dst[off + c] = oc.clamp(0.0, 255.0).round() as u8;
+            }
+            dst[off + 3] = (out_a * 255.0).clamp(0.0, 255.0).round() as u8;
+        }
+    }
+}
+
+#[inline]
+fn sample_bilinear_rgba(src: &[u8], w: u32, h: u32, fx: f32, fy: f32) -> [f32; 4] {
+    let x0 = (fx.floor() as i32).clamp(0, w as i32 - 1) as usize;
+    let y0 = (fy.floor() as i32).clamp(0, h as i32 - 1) as usize;
+    let x1 = (x0 + 1).min(w as usize - 1);
+    let y1 = (y0 + 1).min(h as usize - 1);
+    let wx = (fx - fx.floor()).clamp(0.0, 1.0);
+    let wy = (fy - fy.floor()).clamp(0.0, 1.0);
+
+    let i00 = (y0 * w as usize + x0) * 4;
+    let i10 = (y0 * w as usize + x1) * 4;
+    let i01 = (y1 * w as usize + x0) * 4;
+    let i11 = (y1 * w as usize + x1) * 4;
+
+    let mut out = [0.0f32; 4];
+    for c in 0..4 {
+        let top = src[i00 + c] as f32 * (1.0 - wx) + src[i10 + c] as f32 * wx;
+        let bot = src[i01 + c] as f32 * (1.0 - wx) + src[i11 + c] as f32 * wx;
+        out[c] = top * (1.0 - wy) + bot * wy;
+    }
+    out
+}
+
+/// 预乘 Alpha 可分离盒式景深模糊（2-pass 逼近高斯，消除透明边缘黑边）。
+fn box_blur_rgba_in_place(buf: &mut [u8], w: u32, h: u32, radius: usize) {
+    if radius == 0 || w == 0 || h == 0 {
+        return;
+    }
+    let r = radius.min(24);
+    let wi = w as usize;
+    let hi = h as usize;
+    let win = (2 * r + 1) as f32;
+
+    // 转为预乘 Alpha 浮点缓冲
+    let mut cur = vec![0.0f32; buf.len()];
+    for (dst, src) in cur.chunks_exact_mut(4).zip(buf.chunks_exact(4)) {
+        let a = src[3] as f32 / 255.0;
+        dst[0] = src[0] as f32 * a;
+        dst[1] = src[1] as f32 * a;
+        dst[2] = src[2] as f32 * a;
+        dst[3] = a;
+    }
+    let mut tmp = vec![0.0f32; buf.len()];
+
+    for _ in 0..2 {
+        // 水平方向
+        for y in 0..hi {
+            let row = y * wi;
+            for x in 0..wi {
+                let mut acc = [0.0f32; 4];
+                for dx in -(r as isize)..=(r as isize) {
+                    let sx = (x as isize + dx).clamp(0, wi as isize - 1) as usize;
+                    let off = (row + sx) * 4;
+                    for c in 0..4 {
+                        acc[c] += cur[off + c];
+                    }
+                }
+                let dst_off = (row + x) * 4;
+                for c in 0..4 {
+                    tmp[dst_off + c] = acc[c] / win;
+                }
+            }
+        }
+        // 垂直方向
+        for x in 0..wi {
+            for y in 0..hi {
+                let mut acc = [0.0f32; 4];
+                for dy in -(r as isize)..=(r as isize) {
+                    let sy = (y as isize + dy).clamp(0, hi as isize - 1) as usize;
+                    let off = (sy * wi + x) * 4;
+                    for c in 0..4 {
+                        acc[c] += tmp[off + c];
+                    }
+                }
+                let dst_off = (y * wi + x) * 4;
+                for c in 0..4 {
+                    cur[dst_off + c] = acc[c] / win;
+                }
+            }
+        }
+    }
+
+    // 反预乘回写 RGBA8
+    for (dst, src) in buf.chunks_exact_mut(4).zip(cur.chunks_exact(4)) {
+        let a = src[3].clamp(0.0, 1.0);
+        if a <= 1e-4 {
+            dst.copy_from_slice(&[0, 0, 0, 0]);
+        } else {
+            let inv_a = 1.0 / a;
+            dst[0] = (src[0] * inv_a).clamp(0.0, 255.0).round() as u8;
+            dst[1] = (src[1] * inv_a).clamp(0.0, 255.0).round() as u8;
+            dst[2] = (src[2] * inv_a).clamp(0.0, 255.0).round() as u8;
+            dst[3] = (a * 255.0).clamp(0.0, 255.0).round() as u8;
+        }
+    }
+}
+
+fn blend_tinted_diff(base: &mut [u8], ghost: &[u8], tint: [u8; 3], alpha: f32) {
+    for (b, g) in base.chunks_exact_mut(4).zip(ghost.chunks_exact(4)) {
+        let diff = ((b[0] as i32 - g[0] as i32).abs()
+            + (b[1] as i32 - g[1] as i32).abs()
+            + (b[2] as i32 - g[2] as i32).abs()) as f32
+            / 765.0;
+        if diff > 0.04 {
+            let a = (alpha * (diff * 2.5).min(1.0)).clamp(0.0, 0.65);
+            for c in 0..3 {
+                b[c] = (b[c] as f32 * (1.0 - a) + tint[c] as f32 * a)
+                    .clamp(0.0, 255.0)
+                    .round() as u8;
+            }
+        }
+    }
+}

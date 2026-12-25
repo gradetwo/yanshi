@@ -1,0 +1,21 @@
+[package]
+name = "yanshi-animation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Timeline, keyframe, 2D FK/IK rigging, multiplane camera, dynamic ink-physics motion, and multi-format video export engine for Yanshi."
+
+[dependencies]
+libm = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+yanshi-ink-physics = { version = "0.3.2", path = "../yanshi-ink-physics" }
+yanshi-render = { version = "0.3.2", path = "../yanshi-render" }
+
+[[bin]]
+name = "yanshi-anim"
+path = "src/bin/yanshi_anim.rs"

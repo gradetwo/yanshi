@@ -1,0 +1,150 @@
+//! `yanshi-animation` — 偃师通用 2D 动画与水墨视频引擎。
+//!
+//! 覆盖能力：
+//! - 时间轴、曝光表（1拍1 / 1拍2 / 1拍3）、赛璐璐逐帧（Cel）与洋葱皮（Onion Skin）；
+//! - 元素与元素组（`TrackKind::Group` + `parent_id`）的层级平移、旋转、缩放、轴心与不透明度关键帧；
+//! - 缓动曲线（阶跃 / 线性 / 二次 / 三次 / 三次贝塞尔 / 阻尼弹簧）；
+//! - 2D 层级骨骼（FK）与 2-Bone 解析逆运动学（IK）；
+//! - 矢量路径形变补间（自动重采样对齐）；
+//! - 2D 虚拟摄影机与多平面景深视差（Multiplane Parallax + DOF）；
+//! - 真物理水墨演化（接入 `yanshi-ink-physics` 渐进书写 + 实时湿墨晕染 + 宣纸锁屏防闪烁）；
+//! - 多格式交付（MP4 H.264 / WebM VP9 Alpha / ProRes 4444 Alpha / GIF / APNG / PNG 序列）。
+
+pub mod camera;
+pub mod compositor;
+pub mod export;
+pub mod ink_motion;
+pub mod keyframe;
+pub mod presets;
+pub mod rig;
+pub mod timeline;
+
+pub use camera::{Camera2D, CameraSample};
+pub use compositor::AnimationEngine;
+pub use export::{export_animation, ExportError, ExportFormat, ExportOptions, ExportReport};
+pub use keyframe::{Affine2D, AnimTrack, Easing, Interpolate, Keyframe, Transform2D};
+pub use rig::{
+    BoneAttachment, BoneAttachmentShape, BoneDef, Rig2D, SolvedBone, TwoBoneIkConstraint,
+};
+pub use timeline::{
+    AnimationProject, BlendMode, CelFrame, ExposureMode, InkStrokeClip, LoopMode, MorphKeyframe,
+    OnionSkinConfig, PaperLockMode, TimelineMarker, Track, TrackKind, VectorShape,
+};
+
+#[cfg(test)]
+mod integration_tests {
+    use super::*;
+
+    #[test]
+    fn tadpoles_preset_roundtrips_json_and_renders_moving_frames() {
+        let proj = presets::tadpoles_looking_for_mama(320, 180, 24, 24);
+        let json = proj.to_json_pretty().expect("serialize project");
+        let parsed = AnimationProject::from_json_str(&json).expect("deserialize project");
+        assert_eq!(parsed.tracks.len(), proj.tracks.len());
+
+        let mut engine = AnimationEngine::new(parsed);
+        let f0 = engine.render_frame(0);
+        let f12 = engine.render_frame(12);
+        let f23 = engine.render_frame(23);
+        assert_eq!(f0.len(), 320 * 180 * 4);
+        assert_ne!(f0, f12, "帧 0 与帧 12 应当有可见动画变化");
+        assert_ne!(f12, f23, "帧 12 与帧 23 应当有可见动画变化");
+    }
+
+    #[test]
+    fn product_ad_and_cartoon_presets_render_cleanly() {
+        for proj in [
+            presets::product_ad_showcase(320, 180, 24, 24),
+            presets::cartoon_rig_bounce(320, 180, 24, 24),
+        ] {
+            let mut engine = AnimationEngine::new(proj);
+            let f0 = engine.render_frame(0);
+            let f18 = engine.render_frame(18);
+            assert_eq!(f0.len(), 320 * 180 * 4);
+            assert_ne!(f0, f18);
+        }
+    }
+
+    #[test]
+    fn group_transform_propagates_translation_and_rotation_to_children() {
+        let mut group_tf = AnimTrack::constant(Transform2D::default());
+        group_tf.set_keyframe(
+            0.0,
+            Transform2D {
+                tx: 0.0,
+                ty: 0.0,
+                ..Default::default()
+            },
+            Easing::Linear,
+        );
+        group_tf.set_keyframe(
+            10.0,
+            Transform2D {
+                tx: 40.0,
+                ty: 0.0,
+                rot_deg: 25.0,
+                pivot_x: 64.0,
+                pivot_y: 64.0,
+                ..Default::default()
+            },
+            Easing::Linear,
+        );
+
+        let proj = AnimationProject {
+            title: "group_test".into(),
+            width: 128,
+            height: 128,
+            fps: 24,
+            total_frames: 12,
+            background_rgba: [255, 255, 255, 255],
+            paper_lock: PaperLockMode::None,
+            paper_grain_strength: 0.0,
+            camera: Camera2D::centered(128, 128),
+            tracks: vec![
+                Track {
+                    id: "grp".into(),
+                    name: "群组".into(),
+                    parent_id: None,
+                    z_index: 1,
+                    depth: 0.0,
+                    parallax_factor: 1.0,
+                    blend_mode: BlendMode::SrcOver,
+                    exposure: ExposureMode::OnOnes,
+                    transform: group_tf,
+                    visible: true,
+                    content: TrackKind::Group,
+                },
+                Track {
+                    id: "dot".into(),
+                    name: "子圆点".into(),
+                    parent_id: Some("grp".into()),
+                    z_index: 2,
+                    depth: 0.0,
+                    parallax_factor: 1.0,
+                    blend_mode: BlendMode::SrcOver,
+                    exposure: ExposureMode::OnOnes,
+                    transform: AnimTrack::constant(Transform2D::default()),
+                    visible: true,
+                    content: TrackKind::StaticShapes {
+                        canvas_w: 128,
+                        canvas_h: 128,
+                        shapes: vec![VectorShape::Circle {
+                            cx: 40.0,
+                            cy: 64.0,
+                            radius: 10.0,
+                            fill: [20, 20, 20, 255],
+                            stroke: None,
+                            stroke_width: 0.0,
+                        }],
+                    },
+                },
+            ],
+            markers: Vec::new(),
+        };
+
+        let mut engine = AnimationEngine::new(proj);
+        let f0 = engine.render_frame(0);
+        let f10 = engine.render_frame(10);
+        assert_ne!(f0, f10, "父元素组平移旋转必须驱动子元素位移");
+    }
+}
