@@ -487,3 +487,68 @@ fn plan_xieyi_strokes_supports_leash_ink_idioms() {
         assert_eq!(args.get("layer_id").and_then(|v| v.as_str()), Some("ink_main"));
     }
 }
+
+#[test]
+fn recording_replay_and_bare_transparent_ink_parity() {
+    use yanshi_ink_physics::spectral_engine::{
+        decode_stroke_recording, encode_stroke_recording, extract_bare_transparent_ink_rgba8,
+        scale_stroke_recording, LeashBrushConfig, RECORDING_VERSION, STROKE_STRIDE,
+    };
+
+    let s0 = vec![
+        [0.0, 96.0, 140.0, 0.30, 1.40, 0.0, 1.0],
+        [0.016, 256.0, 140.0, 0.78, 1.32, -1.0, 0.0],
+        [0.018, 416.0, 148.0, 0.45, 1.25, -0.98, -0.15],
+    ];
+    let s1 = vec![
+        [0.0, 256.0, 90.0, 0.35, 1.42, 0.0, -1.0],
+        [0.018, 256.0, 260.0, 0.85, 1.35, 0.0, -1.0],
+        [0.016, 256.0, 420.0, 0.25, 1.45, 0.0, -1.0],
+    ];
+
+    let doc = encode_stroke_recording(&[s0.clone(), s1.clone()], 512.0, 512.0, 28.0, None)
+        .expect("encode recording");
+    assert_eq!(doc.version, RECORDING_VERSION);
+    assert_eq!(doc.stride, STROKE_STRIDE);
+
+    // JSON 往返与跨分辨率缩放
+    let json_text = serde_json::to_string(&doc).expect("serialize recording");
+    let parsed = serde_json::from_str(&json_text).expect("deserialize recording");
+    let scaled = scale_stroke_recording(&parsed, 1024.0, 512.0).expect("scale recording");
+    let dec = decode_stroke_recording(&scaled).expect("decode scaled recording");
+    assert_eq!(dec.strokes.len(), 2);
+    assert!((dec.strokes[0][1][1] - 512.0).abs() < 1e-4);
+    assert!((dec.strokes[0][1][2] - 140.0).abs() < 1e-4);
+
+    // 直接回放到 SpectralInkWorld 并开启 ReplayProbe 审计
+    let mut world = SpectralInkWorld::new(88, 160, 160, 50.0, XuanPaperKind::XuanSized);
+    world.enable_crisp_dual_layer_deposition();
+    let rep = world
+        .replay_stroke_recording(
+            &parsed,
+            LeashBrushConfig::default(),
+            TileSlotSpec::from_pigment_name("sumi"),
+            0,
+            0.01,
+            false,
+            true,
+        )
+        .expect("replay recording");
+    assert_eq!(rep.stroke_count, 2);
+    assert!(rep.total_stamps > 30);
+    assert_eq!(rep.probe_passed, Some(true), "clean recording replay must pass probe: {rep:?}");
+
+    // Beer-Lambert 最小 Alpha 纯墨提取校验（白纸/纯黑/中灰/朱砂）
+    let sample_rgba: Vec<u8> = vec![
+        255, 255, 255, 255, // 白纸 -> alpha=0
+        0, 0, 0, 255,       // 纯黑 -> (0,0,0,255)
+        128, 128, 128, 255, // 中灰 -> alpha~127, rgb=0
+        217, 38, 26, 255,   // 朱砂 -> alpha=229, r>=210, b=0
+    ];
+    let bare = extract_bare_transparent_ink_rgba8(&sample_rgba, false);
+    assert_eq!(bare[3], 0);
+    assert_eq!(&bare[4..8], &[0, 0, 0, 255]);
+    assert!((125..=129).contains(&bare[11]) && bare[8] == 0);
+    assert_eq!(bare[15], 229);
+    assert!(bare[12] >= 210 && bare[14] == 0);
+}

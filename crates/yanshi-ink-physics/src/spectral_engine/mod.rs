@@ -9,6 +9,7 @@ pub mod ink_idioms;
 pub mod km8;
 pub mod leash_stamp;
 pub mod pme_fluid;
+pub mod recording_replay;
 pub mod replay_probe;
 pub mod smooth_oracle;
 pub mod xpbd_bristle;
@@ -40,6 +41,11 @@ pub use pme_fluid::{
     clear_water_front_mobility, morton_code_u32, step_spectral_fluid_world,
     step_spectral_fluid_world_with_fixtures, tile_color_id, FluidStepUniforms, SpectralFluidTile,
     TileSimdScratch, MAX_TILE_SLOTS,
+};
+pub use recording_replay::{
+    decode_stroke_recording, encode_stroke_recording, extract_bare_transparent_ink_rgba8,
+    scale_stroke_recording, DecodedStrokeRecording, RecordedStrokeEntry, RecordingCanvas,
+    RecordingReplayReport, StrokeRecordingDoc, RECORDING_VERSION, STROKE_STRIDE,
 };
 pub use replay_probe::{
     composite_transparent_delta_over_srgb, ProbeChangeStats, ProbeJitterMode, ReplayProbe,
