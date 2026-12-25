@@ -1358,6 +1358,8 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("rhythm", Number, false, "推演字有机律动旋钮（0.0..1.0，按确定性种子注入微错落行气变化）"),
             param!("ink_floor_luma", Number, false, "题款炭黑明度底限（0.0..0.45，防止落墨死黑）"),
             param!("script_variant", String, false, "繁简一致性锁：auto（默认，繁体正体不混简）| traditional（强制正体繁体）| simplified（统一简体）"),
+            param!("use_leash", Boolean, false, "启用最新 leash_stamp 牵引泪滴笔肚 + 连续飞白物理落墨（自带起收顿按与蘸墨枯润衰减）"),
+            param!("leash_cfg", Object, false, "可选 leash_stamp 物理覆写：{softness?, paper_friction?, paper_grain?, initial_load?, capacity?, pigment_strength?, seed?}；传入时自动启用 use_leash"),
         ]),
     tool!("smart_fill", Core, true, "智能填充：一笔一笔画出带人味的排线填充，替代 fill_region 的塑料感。输入形状 + 主方向，自动生成平行排线（带方向抖动），每条线用 hand_tremor + pressure_shape 保证自然。三种模式：hatch（单向排线）、cross_hatch（交叉）、contour（沿轮廓收缩）。 **⇒ `cross_hatch` 的排线是**真的画出来了**（笔触分两组角度，实测 0° 与 140–150° 两个峰）；看不见排线通常不是几何问题，而是**笔刷的单笔 alpha 太低** ⇒ 多笔叠加后只剩平均色 ⇒ 要看见排线请用不透明笔（如 `100%_Opaque.myb`）或减少叠笔。", &[
             param!("shape", Object, true, "形状：{\"type\":\"rect\",\"x\":100,\"y\":100,\"w\":200,\"h\":150} 或 {\"type\":\"circle\",\"cx\":200,\"cy\":200,\"r\":80} 或 {\"type\":\"polygon\",\"points\":[[x,y],...]} 或 {\"type\":\"path\",\"d\":\"M…Z\"}（path 也可给 subpaths 数组；缺 type 但带 d/subpaths 时按 path 解析）；可选 \"holes\"（[[[x,y],...]] 或子形状数组）挖孔"),

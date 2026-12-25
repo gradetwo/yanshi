@@ -4339,6 +4339,47 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         _ => json!([0.055, 0.047, 0.039, 0.16]),
     };
     let qiansi_roughness = (fiber_edge_roughness + 0.22).min(0.75);
+    let callig_leash_override = args.get("leash_cfg").filter(|v| v.is_object());
+    let callig_use_leash = args
+        .get("use_leash")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || callig_leash_override.is_some();
+    let callig_leash_softness = callig_leash_override
+        .and_then(|o| o.get("softness"))
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.05, 0.95))
+        .unwrap_or_else(|| if reshape_tip { 0.28 } else { 0.38 });
+    let callig_leash_friction = callig_leash_override
+        .and_then(|o| o.get("paper_friction"))
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.05, 0.95))
+        .unwrap_or(0.42);
+    let callig_leash_grain = callig_leash_override
+        .and_then(|o| o.get("paper_grain"))
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.05, 0.95))
+        .unwrap_or(0.36);
+    let callig_leash_load_base = callig_leash_override
+        .and_then(|o| o.get("initial_load"))
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.15, 1.0))
+        .unwrap_or(0.84);
+    let callig_leash_capacity = callig_leash_override
+        .and_then(|o| o.get("capacity"))
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.2, 4.0))
+        .unwrap_or(1.15);
+    let callig_leash_pigment_str = callig_leash_override
+        .and_then(|o| o.get("pigment_strength"))
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.15, 2.0))
+        .unwrap_or(0.88);
+    let callig_leash_seed = callig_leash_override
+        .and_then(|o| o.get("seed"))
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(0.41);
 
     let mut render_char_seq =
         |chars: &[PlannedHanziChar], force_first_dip: bool, collect_summary: bool| -> Result<()> {
@@ -4550,7 +4591,18 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                             obj.insert("x".into(), json!(p.x));
                             obj.insert("y".into(), json!(p.y));
                             obj.insert("z".into(), json!(p.z));
-                            obj.insert("pressure".into(), json!(p.pressure));
+                            let eff_p = if callig_use_leash {
+                                let ws = p.width_scale.unwrap_or(1.0).clamp(0.22, 1.65);
+                                (p.pressure * (0.45 + 0.55 * ws)).clamp(0.08, 1.0)
+                            } else {
+                                p.pressure
+                            };
+                            obj.insert("pressure".into(), json!((eff_p * 1000.0).round() / 1000.0));
+                            if callig_use_leash {
+                                let roll_rad = (p.roll_deg - 38.0).to_radians();
+                                obj.insert("tilt_x".into(), json!((roll_rad.cos() * 0.34 * 1000.0).round() / 1000.0));
+                                obj.insert("tilt_y".into(), json!((roll_rad.sin() * 0.34 * 1000.0).round() / 1000.0));
+                            }
                             if has_width_scale {
                                 let w = (eff_brush_size * p.width_scale.unwrap_or(1.0)).max(1.0);
                                 obj.insert("width".into(), json!((w * 100.0).round() / 100.0));
@@ -4621,6 +4673,21 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                     });
                     if airborne_json.is_array() {
                         stroke_args["airborne_to_next"] = airborne_json;
+                    }
+                    if callig_use_leash {
+                        let dip_progress = (strokes_since_dip as f32 / dip_stroke_budget.max(1) as f32).clamp(0.0, 1.0);
+                        let dyn_load = (callig_leash_load_base * (1.0 - 0.42 * dip_progress)).clamp(0.32, 0.96);
+                        let dyn_grain = (callig_leash_grain + 0.24 * dip_progress).clamp(0.12, 0.85);
+                        stroke_args["leash_cfg"] = json!({
+                            "max_width_mm": (eff_brush_size * 0.45).clamp(1.2, 24.0),
+                            "softness": callig_leash_softness,
+                            "paper_friction": callig_leash_friction,
+                            "paper_grain": dyn_grain,
+                            "initial_load": dyn_load,
+                            "capacity": callig_leash_capacity,
+                            "pigment_strength": (callig_leash_pigment_str * callig_opacity).clamp(0.22, 1.6),
+                            "seed": callig_leash_seed + (strokes_written as f32) * 0.137,
+                        });
                     }
                     let res = execute_v4_physics_stroke_inner(ctx, &stroke_args, auto_dip)?;
                     total_ink_footprint_pixels += res["v4_physics"]["ink_coverage_px"]
