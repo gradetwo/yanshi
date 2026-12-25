@@ -1930,6 +1930,13 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "fit_background_field" => write_fit_background_field(ctx, args),
         "export_book_pngs" => write_export_book_pngs(ctx, args),
         "export_timelapse" => write_export_timelapse(ctx, args),
+        "create_animation" => write_create_animation(ctx, args),
+        "add_animation_track" => write_add_animation_track(ctx, args),
+        "set_animation_keyframe" => write_set_animation_keyframe(ctx, args),
+        "add_animation_ink_stroke" => write_add_animation_ink_stroke(ctx, args),
+        "get_animation_state" => read_get_animation_state(ctx, args),
+        "render_animation_frame" => read_render_animation_frame(ctx, args),
+        "export_animation_video" => write_export_animation_video(ctx, args),
         "try_stroke" => write_try_stroke(ctx, args),
         "try_batch" => write_try_batch(ctx, args),
         "commit_batch" => write_commit_batch(ctx, args),
@@ -2008,6 +2015,9 @@ use tools_io::*;
 #[path = "tools_timelapse.rs"]
 mod tools_timelapse;
 use tools_timelapse::*;
+#[path = "tools_animation.rs"]
+mod tools_animation;
+use tools_animation::*;
 #[path = "tools_psd.rs"]
 mod tools_psd;
 use tools_psd::*;

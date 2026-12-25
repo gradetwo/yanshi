@@ -106,6 +106,13 @@ const DEAD_PARAMS_CEILING = 52;
 | `export_psd_layers` | Core | P | 排期：移植 PSD 树编码（本地已有单层 PSD 的 JS 解码） |
 | `export_svg` | Core | K | 不做：非矢量笔触要嵌 PNG，必须有渲染 |
 | `export_timelapse` | Core | K | 不做：服务端走 ffmpeg，浏览器没有等价编码器 |
+| `create_animation` | Core | K | 不做：服务端动画合成与真物理水墨动画引擎，浏览器端无等价内核 |
+| `add_animation_track` | Core | K | 不做：服务端动画轨道与画布/图层位图捕获管线，依赖服务端渲染内核 |
+| `set_animation_keyframe` | Core | K | 不做：服务端关键帧与元素组层级变换时间轴状态机 |
+| `add_animation_ink_stroke` | Core | K | 不做：服务端帧间湿墨流体演化与动态落笔引擎 |
+| `get_animation_state` | Core | K | 不做：读取服务端动画工程与轨道树状态 |
+| `render_animation_frame` | Core | K | 不做：服务端多平面摄影机、景深与水墨帧合成渲染 |
+| `export_animation_video` | Core | K | 不做：服务端走 ffmpeg 导出 MP4/WebM/ProRes/GIF/APNG，浏览器无等价编码器 |
 | `preview_canvas` | Core | K | 不做：服务端轻量缩放 PNG 快照接口，PWA 直接读画布 Canvas |
 | `inspect_region` | Core | K | 不做：服务端区域覆盖率/亮度统计接口，供 AI 审图巡检 |
 | `replay_jsonl` | Core | M | 不做：服务端本地 JSONL 文件流式回放，浏览器无本地文件系统直读 |

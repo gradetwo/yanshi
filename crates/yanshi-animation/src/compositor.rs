@@ -31,6 +31,20 @@ impl AnimationEngine {
 
         for track in &project.tracks {
             match &track.content {
+                TrackKind::BitmapRgba {
+                    width,
+                    height,
+                    rgba_b64,
+                } => {
+                    let expected = (*width as usize)
+                        .saturating_mul(*height as usize)
+                        .saturating_mul(4);
+                    let mut buf = crate::timeline::decode_base64(rgba_b64).unwrap_or_default();
+                    if buf.len() != expected {
+                        buf.resize(expected, 0);
+                    }
+                    static_cache.insert(track.id.clone(), (*width, *height, buf));
+                }
                 TrackKind::StaticShapes {
                     canvas_w,
                     canvas_h,
@@ -154,7 +168,7 @@ impl AnimationEngine {
 
             let (src_w, src_h, mut layer_buf, extra_offset) = match &track.content {
                 TrackKind::Group => continue,
-                TrackKind::StaticShapes { .. } => {
+                TrackKind::BitmapRgba { .. } | TrackKind::StaticShapes { .. } => {
                     let Some((cw, ch, buf)) = self.static_cache.get(&track.id) else {
                         continue;
                     };
