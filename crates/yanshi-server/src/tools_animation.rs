@@ -17,7 +17,8 @@ use std::sync::{Mutex, OnceLock};
 use yanshi_animation::{
     encode_base64, export_animation, presets, AnimTrack, AnimationEngine, AnimationProject,
     BlendMode, Camera2D, Easing, ExportFormat, ExportOptions, ExposureMode, InkStrokeClip,
-    LoopMode, OnionSkinConfig, PaperLockMode, Track, TrackKind, Transform2D,
+    LoopMode, MotionPath, OnionSkinConfig, PaperLockMode, RevealKind, RevealMask, Track, TrackKind,
+    Transform2D,
 };
 
 const MAX_ANIMATION_PROJECTS: usize = 16;
@@ -202,10 +203,139 @@ fn parse_transform2d(val: Option<&Value>, base: Transform2D) -> Transform2D {
         sx: f("sx", base.sx),
         sy: f("sy", base.sy),
         rot_deg: f("rot_deg", base.rot_deg),
+        skew_x_deg: f("skew_x_deg", base.skew_x_deg),
+        skew_y_deg: f("skew_y_deg", base.skew_y_deg),
         pivot_x: f("pivot_x", base.pivot_x),
         pivot_y: f("pivot_y", base.pivot_y),
         opacity: f("opacity", base.opacity).clamp(0.0, 1.0),
     }
+}
+
+fn parse_motion_path(val: Option<&Value>, total_frames: u32) -> Result<Option<MotionPath>> {
+    let Some(v) = val else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    let Some(obj) = v.as_object() else {
+        return Err(err_detail!(InvalidArgument, "motion_path 必须是 JSON 对象"));
+    };
+    let pts_arr = obj.get("points").and_then(Value::as_array).ok_or_else(|| {
+        err_detail!(
+            InvalidArgument,
+            "motion_path.points 必须是二维点数组 [[x,y], ...]"
+        )
+    })?;
+    let mut points = Vec::with_capacity(pts_arr.len());
+    for item in pts_arr {
+        if let Some(a) = item.as_array() {
+            if a.len() >= 2 {
+                if let (Some(x), Some(y)) = (a[0].as_f64(), a[1].as_f64()) {
+                    points.push([x as f32, y as f32]);
+                }
+            }
+        }
+    }
+    if points.len() < 2 {
+        return Err(err_detail!(
+            InvalidArgument,
+            "motion_path.points 至少需要 2 个有效点"
+        ));
+    }
+    let start_frame = obj
+        .get("start_frame")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0) as f32;
+    let end_frame = obj
+        .get("end_frame")
+        .and_then(Value::as_f64)
+        .unwrap_or(total_frames.saturating_sub(1).max(1) as f64) as f32;
+    let easing = parse_easing(obj.get("easing"))?;
+    let auto_orient = obj
+        .get("auto_orient")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let orient_offset_deg = obj
+        .get("orient_offset_deg")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0) as f32;
+    let loop_path = obj
+        .get("loop_path")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Ok(Some(MotionPath {
+        points,
+        start_frame,
+        end_frame,
+        easing,
+        auto_orient,
+        orient_offset_deg,
+        loop_path,
+    }))
+}
+
+fn parse_reveal_mask(val: Option<&Value>) -> Result<Option<RevealMask>> {
+    let Some(v) = val else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    let Some(obj) = v.as_object() else {
+        return Err(err_detail!(InvalidArgument, "reveal_mask 必须是 JSON 对象"));
+    };
+    let kind = match obj
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("wipe_right")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "wipe_right" => RevealKind::WipeRight,
+        "wipe_left" => RevealKind::WipeLeft,
+        "wipe_down" => RevealKind::WipeDown,
+        "wipe_up" => RevealKind::WipeUp,
+        "iris_circle" | "iris" => RevealKind::IrisCircle,
+        "scroll_unroll" | "scroll" => RevealKind::ScrollUnroll,
+        other => {
+            return Err(err_detail!(
+                InvalidArgument,
+                format!("未知 reveal_mask.kind={other}（支持: wipe_right | wipe_left | wipe_down | wipe_up | iris_circle | scroll_unroll）")
+            ));
+        }
+    };
+    let feather_px = obj
+        .get("feather_px")
+        .and_then(Value::as_f64)
+        .unwrap_or(16.0)
+        .clamp(1.0, 256.0) as f32;
+    let invert = obj.get("invert").and_then(Value::as_bool).unwrap_or(false);
+    let initial_progress = obj
+        .get("progress")
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.0) as f32;
+    let mut track = AnimTrack::constant(initial_progress);
+    if let Some(kfs) = obj.get("keyframes").and_then(Value::as_array) {
+        for kf in kfs {
+            if let Some(ko) = kf.as_object() {
+                if let (Some(fr), Some(val)) = (
+                    ko.get("frame").and_then(Value::as_f64),
+                    ko.get("value").and_then(Value::as_f64),
+                ) {
+                    let e = parse_easing(ko.get("easing"))?;
+                    track.set_keyframe(fr as f32, val.clamp(0.0, 1.0) as f32, e);
+                }
+            }
+        }
+    }
+    Ok(Some(RevealMask {
+        kind,
+        progress: track,
+        feather_px,
+        invert,
+    }))
 }
 
 fn project_summary_json(doc_key: &str, proj: &AnimationProject, include_json: bool) -> Value {
@@ -355,6 +485,15 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| err_detail!(InvalidArgument, "缺少必填参数 track_id"))?
         .to_owned();
+    if args.get("remove").and_then(Value::as_bool).unwrap_or(false) {
+        return store_with_project_mut(&doc_key, |proj| {
+            let removed = proj.remove_track(&track_id);
+            let mut sum = project_summary_json(&doc_key, proj, false);
+            sum["removed"] = json!(removed);
+            sum["removed_track_id"] = json!(track_id);
+            Ok(sum)
+        });
+    }
     let name = args
         .get("name")
         .and_then(Value::as_str)
@@ -513,6 +652,20 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         }
     };
 
+    let total_frames = store_get_project(&doc_key)
+        .map(|p| p.total_frames)
+        .unwrap_or(72);
+    let in_frame = args
+        .get("in_frame")
+        .and_then(Value::as_u64)
+        .map(|v| v as u32);
+    let out_frame = args
+        .get("out_frame")
+        .and_then(Value::as_u64)
+        .map(|v| v as u32);
+    let motion_path = parse_motion_path(args.get("motion_path"), total_frames)?;
+    let reveal_mask = parse_reveal_mask(args.get("reveal_mask"))?;
+
     let track = Track {
         id: track_id.clone(),
         name,
@@ -524,6 +677,10 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         exposure,
         transform: AnimTrack::constant(initial_tf),
         visible,
+        in_frame,
+        out_frame,
+        motion_path,
+        reveal_mask,
         content,
     };
 
@@ -604,11 +761,24 @@ pub(super) fn write_set_animation_keyframe(
             parse_transform2d(Some(&Value::Object(args.clone())), base_tf)
         };
         track.transform.set_keyframe(frame, merged, easing);
+        let mut reveal_prog_out = Value::Null;
+        if let Some(rp) = args.get("reveal_progress").and_then(Value::as_f64) {
+            let clamped = rp.clamp(0.0, 1.0) as f32;
+            let mask = track.reveal_mask.get_or_insert_with(|| RevealMask {
+                kind: RevealKind::WipeRight,
+                progress: AnimTrack::constant(clamped),
+                feather_px: 16.0,
+                invert: false,
+            });
+            mask.progress.set_keyframe(frame, clamped, easing);
+            reveal_prog_out = json!(clamped);
+        }
         Ok(json!({
             "ok": true,
             "target": target,
             "frame": frame,
             "transform": merged,
+            "reveal_progress": reveal_prog_out,
             "keyframe_count": track.transform.keyframes.len(),
         }))
     })
@@ -749,19 +919,43 @@ pub(super) fn read_render_animation_frame(
         .unwrap_or(true);
     let output_path_raw = args.get("output_path").and_then(Value::as_str);
 
+    let contact_sheet = args
+        .get("contact_sheet")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let mut engine = AnimationEngine::new(proj);
-    let w = engine.project().width;
-    let h = engine.project().height;
-    let rgba = if onion_enabled {
-        engine.render_frame_with_onion_skin(
-            frame,
-            OnionSkinConfig {
-                enabled: true,
-                ..Default::default()
-            },
-        )
+    let (w, h, rgba) = if contact_sheet {
+        let samples = args
+            .get("samples")
+            .and_then(Value::as_u64)
+            .unwrap_or(8)
+            .clamp(2, 24) as u32;
+        let cols = args
+            .get("cols")
+            .and_then(Value::as_u64)
+            .unwrap_or(4)
+            .clamp(1, 8) as u32;
+        let thumb_max_w = args
+            .get("thumb_max_w")
+            .and_then(Value::as_u64)
+            .unwrap_or(240)
+            .clamp(48, 640) as u32;
+        engine.render_contact_sheet(samples, cols, thumb_max_w)
     } else {
-        engine.render_frame(frame)
+        let w = engine.project().width;
+        let h = engine.project().height;
+        let rgba = if onion_enabled {
+            engine.render_frame_with_onion_skin(
+                frame,
+                OnionSkinConfig {
+                    enabled: true,
+                    ..Default::default()
+                },
+            )
+        } else {
+            engine.render_frame(frame)
+        };
+        (w, h, rgba)
     };
 
     let png = yanshi_render::png::encode_png_fast(w, h, &rgba)
@@ -770,6 +964,7 @@ pub(super) fn read_render_animation_frame(
     let mut out = json!({
         "doc_id": doc_key,
         "frame": frame,
+        "contact_sheet": contact_sheet,
         "width": w,
         "height": h,
         "onion_skin": onion_enabled,
@@ -995,6 +1190,68 @@ mod tests {
             "get_animation_state: {res_state}"
         );
         assert_eq!(res_state["track_count"], json!(3));
+
+        // 6b. Update canvas_capture with motion_path + reveal_mask + in/out trim window
+        let res_mp = registry.call(
+            &mut ctx,
+            "add_animation_track",
+            &json!({
+                "track_id": "ribbon_track",
+                "parent_id": "hero_grp",
+                "kind": "static_shapes",
+                "z_index": 25,
+                "in_frame": 1,
+                "out_frame": 5,
+                "motion_path": {
+                    "points": [[0.0, 0.0], [20.0, -10.0], [40.0, 5.0]],
+                    "start_frame": 1.0,
+                    "end_frame": 5.0,
+                    "auto_orient": true
+                },
+                "reveal_mask": {
+                    "kind": "scroll_unroll",
+                    "feather_px": 12.0,
+                    "progress": 0.0
+                },
+                "shapes": [{
+                    "shape": "circle",
+                    "cx": 64.0,
+                    "cy": 64.0,
+                    "radius": 24.0,
+                    "fill": [200, 60, 40, 255]
+                }]
+            }),
+        );
+        assert_eq!(res_mp["ok"], json!(true), "add ribbon_track: {res_mp}");
+
+        let res_rkf = registry.call(
+            &mut ctx,
+            "set_animation_keyframe",
+            &json!({
+                "target": "ribbon_track",
+                "frame": 5.0,
+                "skew_x_deg": 10.0,
+                "reveal_progress": 1.0,
+                "easing": "ease_out_quad"
+            }),
+        );
+        assert_eq!(res_rkf["ok"], json!(true), "set reveal keyframe: {res_rkf}");
+
+        // 6c. Render contact sheet in one MCP call
+        let res_cs = registry.call(
+            &mut ctx,
+            "render_animation_frame",
+            &json!({
+                "contact_sheet": true,
+                "samples": 4,
+                "cols": 2,
+                "thumb_max_w": 128,
+                "want_image": true
+            }),
+        );
+        assert_eq!(res_cs["ok"], json!(true), "contact_sheet: {res_cs}");
+        assert_eq!(res_cs["contact_sheet"], json!(true));
+        assert!(res_cs["image"]["data"].is_string());
 
         // 7. Render single frame with onion skin
         let res_rf = registry.call(

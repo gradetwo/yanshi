@@ -221,6 +221,10 @@ pub struct Transform2D {
     pub sx: f32,
     pub sy: f32,
     pub rot_deg: f32,
+    #[serde(default)]
+    pub skew_x_deg: f32,
+    #[serde(default)]
+    pub skew_y_deg: f32,
     pub pivot_x: f32,
     pub pivot_y: f32,
     pub opacity: f32,
@@ -234,6 +238,8 @@ impl Default for Transform2D {
             sx: 1.0,
             sy: 1.0,
             rot_deg: 0.0,
+            skew_x_deg: 0.0,
+            skew_y_deg: 0.0,
             pivot_x: 0.0,
             pivot_y: 0.0,
             opacity: 1.0,
@@ -249,6 +255,8 @@ impl Interpolate for Transform2D {
             sx: self.sx.lerp(&other.sx, t),
             sy: self.sy.lerp(&other.sy, t),
             rot_deg: self.rot_deg.lerp(&other.rot_deg, t),
+            skew_x_deg: self.skew_x_deg.lerp(&other.skew_x_deg, t),
+            skew_y_deg: self.skew_y_deg.lerp(&other.skew_y_deg, t),
             pivot_x: self.pivot_x.lerp(&other.pivot_x, t),
             pivot_y: self.pivot_y.lerp(&other.pivot_y, t),
             opacity: self.opacity.lerp(&other.opacity, t).clamp(0.0, 1.0),
@@ -326,6 +334,29 @@ impl Affine2D {
         }
     }
 
+    /// 2D 错切/倾斜矩阵（角度限制在 ±75° 内防止奇异）。
+    #[must_use]
+    pub fn skew_deg(skew_x_deg: f32, skew_y_deg: f32) -> Self {
+        let kx = if skew_x_deg.abs() < 1e-5 {
+            0.0
+        } else {
+            libm::tanf(skew_x_deg.clamp(-75.0, 75.0).to_radians())
+        };
+        let ky = if skew_y_deg.abs() < 1e-5 {
+            0.0
+        } else {
+            libm::tanf(skew_y_deg.clamp(-75.0, 75.0).to_radians())
+        };
+        Self {
+            a: 1.0,
+            b: kx,
+            c: ky,
+            d: 1.0,
+            tx: 0.0,
+            ty: 0.0,
+        }
+    }
+
     /// 矩阵乘法 `self * rhs`（先应用 `rhs`，再应用 `self`）。
     #[must_use]
     pub fn then_after(self, rhs: Self) -> Self {
@@ -371,9 +402,14 @@ impl Transform2D {
     pub fn to_affine(self) -> Affine2D {
         let t_out = Affine2D::translation(self.tx + self.pivot_x, self.ty + self.pivot_y);
         let r = Affine2D::rotation_deg(self.rot_deg);
+        let sk = Affine2D::skew_deg(self.skew_x_deg, self.skew_y_deg);
         let s = Affine2D::scale(self.sx, self.sy);
         let t_in = Affine2D::translation(-self.pivot_x, -self.pivot_y);
-        t_out.then_after(r).then_after(s).then_after(t_in)
+        t_out
+            .then_after(r)
+            .then_after(sk)
+            .then_after(s)
+            .then_after(t_in)
     }
 }
 
@@ -419,6 +455,8 @@ mod tests {
             sx: 1.5,
             sy: 0.75,
             rot_deg: 37.0,
+            skew_x_deg: 12.0,
+            skew_y_deg: -6.0,
             pivot_x: 100.0,
             pivot_y: 80.0,
             opacity: 0.9,
