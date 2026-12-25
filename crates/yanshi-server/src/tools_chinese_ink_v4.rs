@@ -4143,6 +4143,106 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                     rh,
                     reference_bbox,
                 );
+                // When both reference_image_path and target_box are provided, remap the ridge-snapped
+                // characters from reference-plate pixel space into target_box (and keep colophon cleanly to its left).
+                if let Some([bx, by, bw, bh]) = req.target_box {
+                    if bw > 8.0 && bh > 8.0 && !plan.characters.is_empty() {
+                        let (mut px0, mut py0, mut px1, mut py1) =
+                            (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+                        for ch in &plan.characters {
+                            for st in &ch.strokes {
+                                for pt in &st.points {
+                                    px0 = px0.min(pt.x);
+                                    py0 = py0.min(pt.y);
+                                    px1 = px1.max(pt.x);
+                                    py1 = py1.max(pt.y);
+                                }
+                            }
+                        }
+                        let span_x = (px1 - px0).max(1.0);
+                        let span_y = (py1 - py0).max(1.0);
+                        let has_colophon = !plan.colophon_characters.is_empty();
+                        let colophon_reserve = if has_colophon { bw * 0.20 } else { 0.0 };
+                        let avail_w = (bw - colophon_reserve).max(16.0);
+                        let scale = (avail_w / span_x).min(bh / span_y).clamp(0.15, 4.0);
+                        let dst_w = span_x * scale;
+                        let dst_h = span_y * scale;
+                        // Right-align main vertical_rtl poem inside target_box
+                        let dst_x0 = bx + bw - dst_w;
+                        let dst_y0 = by + (bh - dst_h) * 0.15;
+                        for ch in &mut plan.characters {
+                            for pt in &mut ch.inter_char_qiansi {
+                                pt.x = dst_x0 + (pt.x - px0) * scale;
+                                pt.y = dst_y0 + (pt.y - py0) * scale;
+                            }
+                            for st in &mut ch.strokes {
+                                st.brush_size_px = (st.brush_size_px * scale).clamp(2.2, 64.0);
+                                for pt in &mut st.points {
+                                    pt.x = dst_x0 + (pt.x - px0) * scale;
+                                    pt.y = dst_y0 + (pt.y - py0) * scale;
+                                }
+                                for pt in &mut st.qiansi_bridge_from_prev {
+                                    pt.x = dst_x0 + (pt.x - px0) * scale;
+                                    pt.y = dst_y0 + (pt.y - py0) * scale;
+                                }
+                                for pt in &mut st.airborne_to_next {
+                                    pt.x = dst_x0 + (pt.x - px0) * scale;
+                                    pt.y = dst_y0 + (pt.y - py0) * scale;
+                                }
+                            }
+                            ch.box_rect = [
+                                dst_x0 + (ch.box_rect[0] - px0) * scale,
+                                dst_y0 + (ch.box_rect[1] - py0) * scale,
+                                ch.box_rect[2] * scale,
+                                ch.box_rect[3] * scale,
+                            ];
+                        }
+                        if has_colophon {
+                            let (mut cx0, mut cy0, mut cx1, mut cy1) =
+                                (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+                            for ch in &plan.colophon_characters {
+                                for st in &ch.strokes {
+                                    for pt in &st.points {
+                                        cx0 = cx0.min(pt.x);
+                                        cy0 = cy0.min(pt.y);
+                                        cx1 = cx1.max(pt.x);
+                                        cy1 = cy1.max(pt.y);
+                                    }
+                                }
+                            }
+                            if cx1 > cx0 && cy1 > cy0 {
+                                let c_w = cx1 - cx0;
+                                let gap = (colophon_reserve * 0.28).clamp(8.0, 24.0);
+                                let target_cx = (dst_x0 - gap - c_w).max(bx);
+                                let target_cy = dst_y0 + dst_h * 0.08;
+                                let dx = target_cx - cx0;
+                                let dy = target_cy - cy0;
+                                for ch in &mut plan.colophon_characters {
+                                    for pt in &mut ch.inter_char_qiansi {
+                                        pt.x += dx;
+                                        pt.y += dy;
+                                    }
+                                    for st in &mut ch.strokes {
+                                        for pt in &mut st.points {
+                                            pt.x += dx;
+                                            pt.y += dy;
+                                        }
+                                        for pt in &mut st.qiansi_bridge_from_prev {
+                                            pt.x += dx;
+                                            pt.y += dy;
+                                        }
+                                        for pt in &mut st.airborne_to_next {
+                                            pt.x += dx;
+                                            pt.y += dy;
+                                        }
+                                    }
+                                    ch.box_rect[0] += dx;
+                                    ch.box_rect[1] += dy;
+                                }
+                            }
+                        }
+                    }
+                }
                 reference_snap_val = Some(json!(report));
             }
         }
