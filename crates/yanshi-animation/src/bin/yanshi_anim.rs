@@ -160,6 +160,8 @@ fn main() -> ExitCode {
         crf,
         onion_skin: onion,
         fast_png: true,
+        motion_blur_samples: 1,
+        shutter_angle_deg: 180.0,
     };
 
     let mut engine = AnimationEngine::new(project);

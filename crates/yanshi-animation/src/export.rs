@@ -58,6 +58,10 @@ pub struct ExportOptions {
     pub onion_skin: OnionSkinConfig,
     /// PNG 序列是否启用快速压缩（`DEFLATE_LEVEL_FAST`）。
     pub fast_png: bool,
+    /// 子帧运动模糊采样数（`1` 关闭，`3..=6` 电影级运动模糊）。
+    pub motion_blur_samples: u32,
+    /// 虚拟快门角度（度，电影标准 `180.0`）。
+    pub shutter_angle_deg: f32,
 }
 
 impl Default for ExportOptions {
@@ -68,6 +72,8 @@ impl Default for ExportOptions {
             crf: 18,
             onion_skin: OnionSkinConfig::default(),
             fast_png: true,
+            motion_blur_samples: 1,
+            shutter_angle_deg: 180.0,
         }
     }
 }
@@ -125,7 +131,7 @@ pub fn export_animation(
     if opts.format == ExportFormat::PngSequence {
         std::fs::create_dir_all(output_path)?;
         for frame in 0..total_frames {
-            let rgba = render_frame_maybe_scaled(engine, frame, out_w, out_h, opts.onion_skin);
+            let rgba = render_frame_maybe_scaled(engine, frame, out_w, out_h, opts);
             let bytes = if opts.fast_png {
                 yanshi_render::png::encode_png_fast(out_w, out_h, &rgba)
             } else {
@@ -236,7 +242,7 @@ pub fn export_animation(
             .take()
             .ok_or_else(|| ExportError::FfmpegSpawn("无法获取 ffmpeg stdin".to_owned()))?;
         for frame in 0..total_frames {
-            let rgba = render_frame_maybe_scaled(engine, frame, out_w, out_h, opts.onion_skin);
+            let rgba = render_frame_maybe_scaled(engine, frame, out_w, out_h, opts);
             stdin.write_all(&rgba)?;
         }
         stdin.flush()?;
@@ -262,10 +268,12 @@ fn render_frame_maybe_scaled(
     frame: u32,
     out_w: u32,
     out_h: u32,
-    onion: OnionSkinConfig,
+    opts: ExportOptions,
 ) -> Vec<u8> {
-    let full = if onion.enabled {
-        engine.render_frame_with_onion_skin(frame, onion)
+    let full = if opts.onion_skin.enabled {
+        engine.render_frame_with_onion_skin(frame, opts.onion_skin)
+    } else if opts.motion_blur_samples > 1 {
+        engine.render_frame_motion_blur(frame, opts.motion_blur_samples, opts.shutter_angle_deg)
     } else {
         engine.render_frame(frame)
     };

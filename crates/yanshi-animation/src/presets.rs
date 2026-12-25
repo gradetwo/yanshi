@@ -3,6 +3,8 @@
 //! 2. `cartoon_rig_bounce` — 通用卡通动画实验（2-Bone IK 角色 + 矢量弹性形变 + 一拍二逐帧表情）
 //! 3. `product_ad_showcase` — 产品广告动态视频实验（渐进水墨笔触背景 + 产品元素组弹簧入场旋转缩放 + 装饰光环群组 + 镜头微推进）
 
+use crate::text_and_fx::{DropShadow, LayerEffects, OuterGlow, ParticleKind, TextAlign};
+
 use crate::camera::Camera2D;
 use crate::keyframe::{AnimTrack, Easing, Transform2D};
 use crate::rig::{BoneAttachment, BoneAttachmentShape, BoneDef, Rig2D, TwoBoneIkConstraint};
@@ -56,6 +58,7 @@ pub fn tadpoles_looking_for_mama(
         out_frame: None,
         motion_path: None,
         reveal_mask: None,
+        effects: LayerEffects::default(),
         content: TrackKind::StaticShapes {
             canvas_w: width,
             canvas_h: height,
@@ -123,6 +126,7 @@ pub fn tadpoles_looking_for_mama(
         out_frame: None,
         motion_path: None,
         reveal_mask: None,
+        effects: LayerEffects::default(),
         content: TrackKind::InkPhysics {
             canvas_w: width,
             canvas_h: height,
@@ -250,6 +254,7 @@ pub fn tadpoles_looking_for_mama(
         out_frame: None,
         motion_path: None,
         reveal_mask: None,
+        effects: LayerEffects::default(),
         content: TrackKind::VectorMorph {
             canvas_w: width,
             canvas_h: height,
@@ -348,6 +353,7 @@ pub fn tadpoles_looking_for_mama(
         out_frame: None,
         motion_path: None,
         reveal_mask: None,
+        effects: LayerEffects::default(),
         content: TrackKind::Group,
     });
 
@@ -448,6 +454,7 @@ pub fn tadpoles_looking_for_mama(
         out_frame: None,
         motion_path: None,
         reveal_mask: None,
+        effects: LayerEffects::default(),
         content: TrackKind::Rigged {
             canvas_w: width,
             canvas_h: height,
@@ -471,6 +478,7 @@ pub fn tadpoles_looking_for_mama(
         out_frame: None,
         motion_path: None,
         reveal_mask: None,
+        effects: LayerEffects::default(),
         content: TrackKind::CelSequence {
             canvas_w: width,
             canvas_h: height,
@@ -590,6 +598,7 @@ pub fn tadpoles_looking_for_mama(
         out_frame: None,
         motion_path: None,
         reveal_mask: None,
+        effects: LayerEffects::default(),
         content: TrackKind::Group,
     });
 
@@ -647,6 +656,7 @@ pub fn tadpoles_looking_for_mama(
             out_frame: None,
             motion_path: None,
             reveal_mask: None,
+            effects: LayerEffects::default(),
             content: TrackKind::Rigged {
                 canvas_w: width,
                 canvas_h: height,
@@ -671,6 +681,7 @@ pub fn tadpoles_looking_for_mama(
         out_frame: None,
         motion_path: None,
         reveal_mask: None,
+        effects: LayerEffects::default(),
         content: TrackKind::StaticShapes {
             canvas_w: width,
             canvas_h: height,
@@ -696,6 +707,79 @@ pub fn tadpoles_looking_for_mama(
                     color: [34, 42, 36, 165],
                 },
             ],
+        },
+    });
+
+    // 8. 水墨池塘涟漪粒子（同心淡墨波纹）
+    tracks.push(Track {
+        id: "pond_ripples".to_owned(),
+        name: "水墨池塘涟漪".to_owned(),
+        parent_id: None,
+        z_index: 25,
+        depth: -0.1,
+        parallax_factor: 0.92,
+        blend_mode: BlendMode::Multiply,
+        exposure: ExposureMode::OnOnes,
+        transform: AnimTrack::constant(Transform2D::default()),
+        visible: true,
+        in_frame: None,
+        out_frame: None,
+        motion_path: None,
+        reveal_mask: None,
+        effects: LayerEffects::default(),
+        content: TrackKind::Particles {
+            canvas_w: width,
+            canvas_h: height,
+            particle_kind: ParticleKind::WaterRipple,
+            seed: 1960,
+            count: 9,
+            color: [72, 84, 92, 115],
+            secondary_color: Some([110, 120, 125, 85]),
+            min_size: 12.0,
+            max_size: 32.0,
+            speed_px_per_sec: 8.0,
+            drift_x: 0.4,
+            drift_y: 0.1,
+            region: Some([60.0, 160.0, w - 120.0, h - 200.0]),
+        },
+    });
+
+    // 9. 传统国画竖排题跋片名（右上角自上而下逐字显现）
+    tracks.push(Track {
+        id: "ink_title".to_owned(),
+        name: "水墨竖排题跋".to_owned(),
+        parent_id: None,
+        z_index: 95,
+        depth: 0.0,
+        parallax_factor: 0.0,
+        blend_mode: BlendMode::Multiply,
+        exposure: ExposureMode::OnOnes,
+        transform: AnimTrack::constant(Transform2D::default()),
+        visible: true,
+        in_frame: Some(4),
+        out_frame: None,
+        motion_path: None,
+        reveal_mask: None,
+        effects: LayerEffects::default(),
+        content: TrackKind::Text {
+            canvas_w: width,
+            canvas_h: height,
+            text: "小蝌蚪找妈妈".to_owned(),
+            x: w - 42.0,
+            y: 26.0,
+            font_size: 24.0,
+            font_family: Some("serif".to_owned()),
+            font_path: None,
+            color: [32, 30, 28, 225],
+            stroke_color: None,
+            stroke_width: 0.0,
+            align: TextAlign::Left,
+            vertical: true,
+            letter_spacing: 4.0,
+            line_height: 1.3,
+            typewriter: true,
+            typewriter_start_frame: 4,
+            typewriter_chars_per_sec: 5.0,
         },
     });
 
@@ -956,7 +1040,7 @@ pub fn product_ad_showcase(
         Easing::Linear,
     );
 
-    let tracks = vec![
+    let mut tracks = vec![
         // 1. 渐进挥毫水墨背景笔触
         Track {
             id: "ad_ink_swoosh".into(),
@@ -973,6 +1057,7 @@ pub fn product_ad_showcase(
             out_frame: None,
             motion_path: None,
             reveal_mask: None,
+            effects: LayerEffects::default(),
             content: TrackKind::InkPhysics {
                 canvas_w: width,
                 canvas_h: height,
@@ -1018,6 +1103,7 @@ pub fn product_ad_showcase(
             out_frame: None,
             motion_path: None,
             reveal_mask: None,
+            effects: LayerEffects::default(),
             content: TrackKind::Group,
         },
         Track {
@@ -1035,6 +1121,7 @@ pub fn product_ad_showcase(
             out_frame: None,
             motion_path: None,
             reveal_mask: None,
+            effects: LayerEffects::default(),
             content: TrackKind::StaticShapes {
                 canvas_w: width,
                 canvas_h: height,
@@ -1074,6 +1161,7 @@ pub fn product_ad_showcase(
             out_frame: None,
             motion_path: None,
             reveal_mask: None,
+            effects: LayerEffects::default(),
             content: TrackKind::Group,
         },
         // 3a. 瓶身与瓶盖（子元素）
@@ -1092,6 +1180,7 @@ pub fn product_ad_showcase(
             out_frame: None,
             motion_path: None,
             reveal_mask: None,
+            effects: LayerEffects::default(),
             content: TrackKind::StaticShapes {
                 canvas_w: width,
                 canvas_h: height,
@@ -1156,6 +1245,135 @@ pub fn product_ad_showcase(
             },
         },
     ];
+
+    // 5. 商业广告背景散景光斑 + 金色星芒粒子
+    tracks.push(Track {
+        id: "ad_bokeh".to_owned(),
+        name: "广告散景光斑".to_owned(),
+        parent_id: None,
+        z_index: 15,
+        depth: -0.35,
+        parallax_factor: 0.6,
+        blend_mode: BlendMode::Screen,
+        exposure: ExposureMode::OnOnes,
+        transform: AnimTrack::constant(Transform2D::default()),
+        visible: true,
+        in_frame: None,
+        out_frame: None,
+        motion_path: None,
+        reveal_mask: None,
+        effects: LayerEffects::default(),
+        content: TrackKind::Particles {
+            canvas_w: width,
+            canvas_h: height,
+            particle_kind: ParticleKind::Bokeh,
+            seed: 8848,
+            count: 14,
+            color: [248, 214, 140, 110],
+            secondary_color: Some([120, 195, 255, 95]),
+            min_size: 10.0,
+            max_size: 28.0,
+            speed_px_per_sec: 16.0,
+            drift_x: 6.0,
+            drift_y: -4.0,
+            region: None,
+        },
+    });
+
+    tracks.push(Track {
+        id: "ad_sparkles".to_owned(),
+        name: "星芒高光粒子".to_owned(),
+        parent_id: None,
+        z_index: 88,
+        depth: 0.15,
+        parallax_factor: 1.1,
+        blend_mode: BlendMode::Screen,
+        exposure: ExposureMode::OnOnes,
+        transform: AnimTrack::constant(Transform2D::default()),
+        visible: true,
+        in_frame: Some(8),
+        out_frame: None,
+        motion_path: None,
+        reveal_mask: None,
+        effects: LayerEffects::default(),
+        content: TrackKind::Particles {
+            canvas_w: width,
+            canvas_h: height,
+            particle_kind: ParticleKind::Sparkle,
+            seed: 2048,
+            count: 12,
+            color: [255, 240, 195, 220],
+            secondary_color: Some([255, 255, 255, 235]),
+            min_size: 4.0,
+            max_size: 11.0,
+            speed_px_per_sec: 8.0,
+            drift_x: 0.0,
+            drift_y: -3.0,
+            region: Some([60.0, 40.0, w - 120.0, h - 80.0]),
+        },
+    });
+
+    // 6. 商业广告动态主标与副标（带柔和投影与外发光 + 羽化擦除揭幕）
+    let mut headline_reveal = AnimTrack::constant(0.0f32);
+    headline_reveal.set_keyframe(8.0, 0.0, Easing::EaseOutQuad);
+    headline_reveal.set_keyframe(28.0, 1.0, Easing::Linear);
+    tracks.push(Track {
+        id: "ad_headline_text".to_owned(),
+        name: "产品主标题文案".to_owned(),
+        parent_id: None,
+        z_index: 95,
+        depth: 0.0,
+        parallax_factor: 0.0,
+        blend_mode: BlendMode::SrcOver,
+        exposure: ExposureMode::OnOnes,
+        transform: AnimTrack::constant(Transform2D::default()),
+        visible: true,
+        in_frame: Some(8),
+        out_frame: None,
+        motion_path: None,
+        reveal_mask: Some(crate::timeline::RevealMask {
+            kind: crate::timeline::RevealKind::WipeRight,
+            progress: headline_reveal,
+            feather_px: 24.0,
+            invert: false,
+        }),
+        effects: LayerEffects {
+            drop_shadow: Some(DropShadow {
+                dx: 0.0,
+                dy: 2.0,
+                blur_px: 4.0,
+                color: [24, 28, 36, 85],
+            }),
+            glow: Some(OuterGlow {
+                radius_px: 4.0,
+                color: [212, 162, 76, 110],
+                intensity: 0.75,
+            }),
+            blur_px: 0.0,
+        },
+        content: TrackKind::Text {
+            canvas_w: width,
+            canvas_h: height,
+            text: "偃师 · 墨韵
+INK & MOTION ENGINE"
+                .to_owned(),
+            x: 34.0,
+            y: 28.0,
+            font_size: 26.0,
+            font_family: Some("sans".to_owned()),
+            font_path: None,
+            color: [26, 32, 42, 255],
+            stroke_color: None,
+            stroke_width: 0.0,
+            align: TextAlign::Left,
+            vertical: false,
+            letter_spacing: 1.5,
+            line_height: 1.32,
+            typewriter: false,
+            typewriter_start_frame: 8,
+            typewriter_chars_per_sec: 16.0,
+        },
+    });
 
     AnimationProject {
         title: "产品广告动态视频实验".into(),
@@ -1288,6 +1506,7 @@ pub fn cartoon_rig_bounce(
             out_frame: None,
             motion_path: None,
             reveal_mask: None,
+            effects: LayerEffects::default(),
             content: TrackKind::Rigged {
                 canvas_w: width,
                 canvas_h: height,
@@ -1309,6 +1528,7 @@ pub fn cartoon_rig_bounce(
             out_frame: None,
             motion_path: None,
             reveal_mask: None,
+            effects: LayerEffects::default(),
             content: TrackKind::VectorMorph {
                 canvas_w: width,
                 canvas_h: height,
