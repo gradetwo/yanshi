@@ -622,3 +622,99 @@ fn apply_stroke_leash_and_organic_mountain_cun_geometry() {
         "pima_cun must fan diagonally across both mountain flanks: left={left_slant}, right={right_slant}"
     );
 }
+
+#[test]
+fn mountain_zigzag_wash_leash_render_has_continuous_tonal_body_without_stripes() {
+    use yanshi_ink_physics::bristle3d::StrokeSamplePoint;
+    use yanshi_ink_physics::spectral_engine::LeashBrushConfig;
+    use yanshi_ink_physics::xieyi_planner::{plan_xieyi_strokes, PlanXieyiStrokesRequest};
+    use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
+
+    let mut world = InkPhysicsWorld::new(2026, 256, 256);
+    let plan = plan_xieyi_strokes(&PlanXieyiStrokesRequest {
+        subject: "mountain_zigzag_wash".to_string(),
+        layer_id: Some("ink_main".to_string()),
+        bbox: Some([24.0, 40.0, 208.0, 160.0]),
+        style: None,
+        density: Some(1.0),
+        scale: Some(1.0),
+        ink_color: Some("#2C3034".to_string()),
+        seed: Some(2026),
+        head_pos: None,
+        spine_curve: None,
+        ink_tone_tier: None,
+    });
+    assert!(plan.total_strokes >= 1);
+
+    let mut canvas_alpha = vec![0u8; 256 * 256];
+    for st in &plan.strokes {
+        let args = &st.brush_stroke_args;
+        let pts_json = args["points"].as_array().expect("points array");
+        let pts: Vec<StrokeSamplePoint> = pts_json
+            .iter()
+            .map(|pt| StrokeSamplePoint {
+                x: pt["x"].as_f64().unwrap_or(0.0) as f32,
+                y: pt["y"].as_f64().unwrap_or(0.0) as f32,
+                pressure: pt["pressure"].as_f64().unwrap_or(0.5) as f32,
+                tilt_x: pt["tilt_x"].as_f64().unwrap_or(0.0) as f32,
+                tilt_y: pt["tilt_y"].as_f64().unwrap_or(0.0) as f32,
+                time_ms: pt["time_ms"].as_f64().map(|v| v as f32),
+                ..Default::default()
+            })
+            .collect();
+        let lcfg: LeashBrushConfig =
+            serde_json::from_value(args["leash_cfg"].clone()).expect("valid leash_cfg");
+        let size_px = args["size"].as_f64().unwrap_or(24.0) as f32;
+        let mut req = InkStrokeRequest {
+            layer_id: "ink_main",
+            brush_name: "maobi-yanghao",
+            size_px,
+            points: &pts,
+            ..Default::default()
+        };
+        req.fallback_tip_rgb = [44, 48, 52];
+        req.fallback_tip_ink = args["ink_load"]["tip_opacity"].as_f64().unwrap_or(0.45) as f32;
+        req.fallback_belly_ink = args["ink_load"]["belly_opacity"].as_f64().unwrap_or(0.32) as f32;
+        req.fallback_water = args["wet_ink"]["water"].as_f64().unwrap_or(0.65) as f32;
+        req.evolve_steps = args["wet_ink"]["evolve_steps"].as_u64().unwrap_or(4) as usize;
+
+        let (outcome, rgba) = world.apply_stroke_leash(&req, lcfg);
+        let dr = outcome.dirty_rect;
+        if dr.is_empty() {
+            continue;
+        }
+        for dy in 0..dr.height() {
+            for dx in 0..dr.width() {
+                let cx = dr.x0 + dx as i32;
+                let cy = dr.y0 + dy as i32;
+                if (0..256).contains(&cx) && (0..256).contains(&cy) {
+                    let a = rgba[(dy * dr.width() + dx) * 4 + 3];
+                    let dst = &mut canvas_alpha[(cy as usize) * 256 + (cx as usize)];
+                    *dst = (*dst).max(a);
+                }
+            }
+        }
+    }
+
+    // Inspect a vertical profile through the mountain body (x = 120..136):
+    // sweeps must overlap cleanly without blank interior gaps (no parallel gray bands).
+    let mut row_cov = Vec::new();
+    for y in 40..200 {
+        let mut hit = 0usize;
+        for x in 120..136 {
+            if canvas_alpha[y * 256 + x] > 8 {
+                hit += 1;
+            }
+        }
+        row_cov.push(hit > 0);
+    }
+    let first_hit = row_cov.iter().position(|&b| b).expect("mountain wash must paint center column");
+    let last_hit = row_cov.iter().rposition(|&b| b).unwrap();
+    let span = last_hit - first_hit + 1;
+    assert!(span >= 40, "mountain wash vertical span too shallow: {span}");
+    let interior_blank_rows = row_cov[first_hit..=last_hit].iter().filter(|&&b| !b).count();
+    assert_eq!(
+        interior_blank_rows, 0,
+        "mountain_zigzag_wash should not have horizontal blank stripe gaps between sweeps (span={span})"
+    );
+}

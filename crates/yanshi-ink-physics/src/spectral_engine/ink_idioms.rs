@@ -152,7 +152,7 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
             let mut rng = *seed ^ 0x51A7_1001;
             let bw = brush_width_mm.max(1.5);
             // 紧密重叠行距（0.42 * bw）配合单笔 MAX 融合，彻底消除平行灰带与行间白缝
-            let row_pitch = (bw * 0.42).max(0.8);
+            let row_pitch = (bw * 0.34).max(0.8);
             let rows = ((*slope_depth_mm / row_pitch).ceil() as usize).clamp(4, 28);
             let cols = 18usize;
 
@@ -201,7 +201,7 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
 
                     // 峰顶重按饱墨 -> 山腹润淡 -> 山脚提笔疾扫化入雾白
                     let bell = 0.75 + 0.25 * (u_raw * std::f32::consts::PI).sin();
-                    let p = (0.90 * libm::powf(1.0 - frac_y * 0.82, 1.15) * bell).clamp(0.14, 0.95);
+                    let p = (0.90 * libm::powf(1.0 - frac_y * 0.76, 1.10) * bell).clamp(0.20, 0.95);
                     let dt = (0.022 - 0.010 * frac_y).clamp(0.010, 0.024);
                     samples.push(LeashStrokeSample {
                         x_mm: base_x,
