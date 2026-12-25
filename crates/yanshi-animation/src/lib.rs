@@ -31,7 +31,7 @@ pub use rig::{
 };
 pub use timeline::{
     decode_base64, encode_base64, AnimationProject, BlendMode, CelFrame, ExposureMode,
-    InkStrokeClip, LoopMode, MorphKeyframe, MotionPath, OnionSkinConfig, PaperLockMode, RevealKind,
+    GradientKind, GradientStop, InkStrokeClip, Oscillate2D, PostProcess, LoopMode, MorphKeyframe, MotionPath, OnionSkinConfig, PaperLockMode, RevealKind,
     RevealMask, TimelineMarker, Track, TrackKind, VectorShape,
 };
 
@@ -121,6 +121,7 @@ mod integration_tests {
                     motion_path: None,
                     reveal_mask: None,
                     effects: LayerEffects::default(),
+                    oscillate: None,
                     content: TrackKind::Group,
                 },
                 Track {
@@ -139,6 +140,7 @@ mod integration_tests {
                     motion_path: None,
                     reveal_mask: None,
                     effects: LayerEffects::default(),
+                    oscillate: None,
                     content: TrackKind::StaticShapes {
                         canvas_w: 128,
                         canvas_h: 128,
@@ -153,6 +155,7 @@ mod integration_tests {
                     },
                 },
             ],
+            post_process: PostProcess::default(),
             markers: Vec::new(),
         };
 
@@ -207,6 +210,7 @@ mod integration_tests {
                     invert: false,
                 }),
                 effects: LayerEffects::default(),
+                oscillate: None,
                 content: TrackKind::StaticShapes {
                     canvas_w: 160,
                     canvas_h: 90,
@@ -218,6 +222,7 @@ mod integration_tests {
                     }],
                 },
             }],
+            post_process: PostProcess::default(),
             markers: Vec::new(),
         };
 
@@ -238,6 +243,133 @@ mod integration_tests {
         // Contact sheet renders cleanly
         let (sw, sh, sheet) = engine.render_contact_sheet(6, 3, 80);
         assert!(sw > 240 && sh > 80);
+        assert_eq!(sheet.len(), (sw * sh * 4) as usize);
+    }
+
+    #[test]
+    fn phase6_gradient_ring_oscillate_postprocess_negative_coords_and_readonly_parity() {
+        let project = AnimationProject {
+            title: "phase6_unit".to_owned(),
+            width: 160,
+            height: 90,
+            fps: 24,
+            total_frames: 24,
+            background_rgba: [10, 12, 18, 255],
+            paper_lock: PaperLockMode::None,
+            paper_grain_strength: 0.0,
+            camera: Camera2D::centered(160, 90),
+            post_process: PostProcess {
+                vignette_strength: 0.35,
+                vignette_softness: 0.65,
+                contrast: 1.08,
+                saturation: 1.05,
+                warmth: 0.08,
+                shake_amplitude: 2.0,
+                shake_frequency: 4.0,
+                shake_seed: 7,
+            },
+            tracks: vec![
+                Track {
+                    id: "bg_grad".to_owned(),
+                    name: "径向聚光".to_owned(),
+                    parent_id: None,
+                    z_index: 1,
+                    depth: -1.0,
+                    parallax_factor: 0.5,
+                    blend_mode: BlendMode::SrcOver,
+                    exposure: ExposureMode::OnOnes,
+                    transform: AnimTrack::constant(Transform2D::default()),
+                    visible: true,
+                    in_frame: None,
+                    out_frame: None,
+                    motion_path: None,
+                    reveal_mask: None,
+                    effects: LayerEffects::default(),
+                    oscillate: None,
+                    content: TrackKind::Gradient {
+                        canvas_w: 160,
+                        canvas_h: 90,
+                        gradient_kind: GradientKind::Radial,
+                        angle_deg: 90.0,
+                        center_x: 0.5,
+                        center_y: 0.5,
+                        radius: 0.6,
+                        stops: vec![
+                            GradientStop { pos: 0.0, color: [50, 70, 95, 255] },
+                            GradientStop { pos: 1.0, color: [10, 12, 18, 255] },
+                        ],
+                    },
+                },
+                Track {
+                    id: "halo_ring".to_owned(),
+                    name: "旋转光环与负坐标回归".to_owned(),
+                    parent_id: None,
+                    z_index: 5,
+                    depth: 0.0,
+                    parallax_factor: 1.0,
+                    blend_mode: BlendMode::SrcOver,
+                    exposure: ExposureMode::OnOnes,
+                    transform: AnimTrack::constant(Transform2D {
+                        pivot_x: 80.0,
+                        pivot_y: 45.0,
+                        ..Default::default()
+                    }),
+                    visible: true,
+                    in_frame: None,
+                    out_frame: None,
+                    motion_path: None,
+                    reveal_mask: None,
+                    effects: LayerEffects::default(),
+                    oscillate: Some(Oscillate2D {
+                        ty_amp: 3.0,
+                        ty_hz: 1.0,
+                        spin_deg_per_sec: 120.0,
+                        ..Default::default()
+                    }),
+                    content: TrackKind::StaticShapes {
+                        canvas_w: 160,
+                        canvas_h: 90,
+                        shapes: vec![
+                            // Negative-coord polygon regression test (must not hang or panic)
+                            VectorShape::Polygon {
+                                points: vec![[-40.0, -20.0], [15.0, -10.0], [10.0, 20.0], [-30.0, 15.0]],
+                                fill: [200, 160, 80, 200],
+                                stroke: None,
+                                stroke_width: 0.0,
+                            },
+                            VectorShape::Ring {
+                                cx: 80.0,
+                                cy: 45.0,
+                                radius: 26.0,
+                                thickness: 4.0,
+                                start_deg: 0.0,
+                                end_deg: 240.0,
+                                fill: [235, 195, 110, 255],
+                            },
+                        ],
+                    },
+                },
+            ],
+            markers: Vec::new(),
+        };
+
+        // Round-trip JSON serialization
+        let json = project.to_json_pretty().expect("serialize phase6");
+        let parsed = AnimationProject::from_json_str(&json).expect("deserialize phase6");
+        assert!((parsed.post_process.vignette_strength - 0.35).abs() < 1e-5);
+
+        let mut engine = AnimationEngine::new(parsed);
+        let f0 = engine.render_frame(0);
+        let f8 = engine.render_frame(8);
+        assert_ne!(f0, f8, "oscillate + shake 必须产生帧间变化");
+
+        // Verify readonly parallel path matches single-threaded render_frame bit-for-bit
+        let f8_ro = engine.render_frame_at_readonly(8.0);
+        assert_eq!(f8, f8_ro, "并行只读渲染路径必须与单帧渲染逐字节一致");
+
+        // Contact sheet with frame badges renders cleanly
+        let (sw, sh, sheet) = engine.render_contact_sheet(4, 2, 80);
+        assert!(sw >= 160 && sh >= 90);
         assert_eq!(sheet.len(), (sw * sh * 4) as usize);
     }
 }

@@ -13,8 +13,9 @@ use crate::ink_motion::InkTrackRuntime;
 use crate::keyframe::{Affine2D, Interpolate};
 use crate::rig::{BoneAttachmentShape, Rig2D};
 use crate::timeline::{
-    AnimationProject, BlendMode, CelFrame, LoopMode, MorphKeyframe, OnionSkinConfig, PaperLockMode,
-    RevealKind, RevealMask, Track, TrackKind, VectorShape,
+    AnimationProject, BlendMode, CelFrame, GradientKind, GradientStop, LoopMode, MorphKeyframe,
+    OnionSkinConfig, PaperLockMode, PostProcess, RevealKind, RevealMask, Track, TrackKind,
+    VectorShape,
 };
 
 /// 动画运行期合成引擎（持有静态图层缓存与水墨物理状态机）。
@@ -160,6 +161,37 @@ impl AnimationEngine {
                     );
                     ink_runtimes.insert(track.id.clone(), rt);
                 }
+                TrackKind::Gradient {
+                    canvas_w,
+                    canvas_h,
+                    gradient_kind,
+                    angle_deg,
+                    center_x,
+                    center_y,
+                    radius,
+                    stops,
+                } => {
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    rasterize_gradient_rgba(
+                        &mut buf,
+                        *canvas_w,
+                        *canvas_h,
+                        *gradient_kind,
+                        *angle_deg,
+                        *center_x,
+                        *center_y,
+                        *radius,
+                        stops,
+                    );
+                    if !track.effects.is_empty() {
+                        apply_layer_effects_in_place(&mut buf, *canvas_w, *canvas_h, &track.effects);
+                        prebaked_effects.insert(track.id.clone());
+                    }
+                    if let Some(bb) = compute_alpha_bbox(&buf, *canvas_w, *canvas_h) {
+                        static_bboxes.insert(track.id.clone(), bb);
+                    }
+                    static_cache.insert(track.id.clone(), (*canvas_w, *canvas_h, buf));
+                }
                 TrackKind::Group
                 | TrackKind::CelSequence { .. }
                 | TrackKind::VectorMorph { .. }
@@ -294,7 +326,13 @@ impl AnimationEngine {
         let frame = frame_f.max(0.0).round() as u32;
         let w = self.project.width;
         let h = self.project.height;
-        let cam = self.project.camera.sample(frame_f);
+        let fps = self.project.fps.max(1) as f32;
+        let mut cam = self.project.camera.sample(frame_f);
+        if self.project.post_process.shake_amplitude > 0.01 {
+            let (sx, sy) = sample_camera_shake(frame_f / fps, &self.project.post_process);
+            cam.x += sx;
+            cam.y += sy;
+        }
 
         // 1. 初始化底纸 / 背景
         let mut out = match self.project.paper_lock {
@@ -322,7 +360,14 @@ impl AnimationEngine {
             .collect();
         let mut world_eval: BTreeMap<String, (Affine2D, f32, bool)> = BTreeMap::new();
         for track in &self.project.tracks {
-            eval_track_hierarchy(track.id.as_str(), frame_f, &track_map, &mut world_eval, 0);
+            eval_track_hierarchy(
+                track.id.as_str(),
+                frame_f,
+                fps,
+                &track_map,
+                &mut world_eval,
+                0,
+            );
         }
 
         // 3. 按 z_index 升序合成可见的非 Group 轨道
@@ -347,7 +392,9 @@ impl AnimationEngine {
 
             let (src_w, src_h, mut layer_buf, extra_offset, cached_bbox) = match &track.content {
                 TrackKind::Group => continue,
-                TrackKind::BitmapRgba { .. } | TrackKind::StaticShapes { .. } => {
+                TrackKind::BitmapRgba { .. }
+                | TrackKind::StaticShapes { .. }
+                | TrackKind::Gradient { .. } => {
                     let Some((cw, ch, buf)) = self.static_cache.get(&track.id) else {
                         continue;
                     };
@@ -555,6 +602,10 @@ impl AnimationEngine {
             );
         }
 
+        if self.project.post_process.has_color_or_vignette() {
+            apply_post_process_in_place(&mut out, w, h, &self.project.post_process);
+        }
+
         out
     }
 
@@ -630,6 +681,7 @@ impl AnimationEngine {
                 sheet[dst_start..dst_start + row_bytes]
                     .copy_from_slice(&thumb[src_start..src_start + row_bytes]);
             }
+            stamp_frame_badge(&mut sheet, out_w, out_h, ox + 4, oy + 4, f_idx);
         }
         (out_w, out_h, sheet)
     }
@@ -638,6 +690,7 @@ impl AnimationEngine {
 fn eval_track_hierarchy(
     id: &str,
     frame_f: f32,
+    fps: f32,
     track_map: &BTreeMap<&str, &Track>,
     cache: &mut BTreeMap<String, (Affine2D, f32, bool)>,
     depth: usize,
@@ -668,11 +721,37 @@ fn eval_track_hierarchy(
             }
         }
     }
+    if let Some(osc) = &track.oscillate {
+        let t_sec = q_f / fps.max(1.0);
+        let phase = osc.phase_deg.to_radians();
+        let tau = std::f32::consts::TAU;
+        if osc.tx_amp.abs() > 1e-4 {
+            tf.tx += osc.tx_amp * (tau * osc.tx_hz * t_sec + phase).sin();
+        }
+        if osc.ty_amp.abs() > 1e-4 {
+            tf.ty += osc.ty_amp * (tau * osc.ty_hz * t_sec + phase).sin();
+        }
+        if osc.rot_amp_deg.abs() > 1e-4 {
+            tf.rot_deg += osc.rot_amp_deg * (tau * osc.rot_hz * t_sec + phase).sin();
+        }
+        if osc.spin_deg_per_sec.abs() > 1e-4 {
+            tf.rot_deg += osc.spin_deg_per_sec * t_sec;
+        }
+        if osc.scale_amp.abs() > 1e-4 {
+            let ds = 1.0 + osc.scale_amp * (tau * osc.scale_hz * t_sec + phase).sin();
+            tf.sx *= ds.max(0.05);
+            tf.sy *= ds.max(0.05);
+        }
+        if osc.opacity_amp.abs() > 1e-4 {
+            tf.opacity = (tf.opacity + osc.opacity_amp * (tau * osc.opacity_hz * t_sec + phase).sin())
+                .clamp(0.0, 1.0);
+        }
+    }
     let local_affine = tf.to_affine();
     let local_opacity = tf.opacity.clamp(0.0, 1.0);
 
     let (parent_affine, parent_opacity, parent_visible) = match &track.parent_id {
-        Some(pid) => eval_track_hierarchy(pid.as_str(), frame_f, track_map, cache, depth + 1),
+        Some(pid) => eval_track_hierarchy(pid.as_str(), frame_f, fps, track_map, cache, depth + 1),
         None => (Affine2D::identity(), 1.0, true),
     };
 
@@ -1005,6 +1084,26 @@ fn rasterize_shape(buf: &mut [u8], w: u32, h: u32, shape: &VectorShape) {
             *fill,
             *stroke,
             *stroke_width,
+        ),
+        VectorShape::Ring {
+            cx,
+            cy,
+            radius,
+            thickness,
+            start_deg,
+            end_deg,
+            fill,
+        } => rasterize_ring(
+            buf,
+            w,
+            h,
+            *cx,
+            *cy,
+            *radius,
+            *thickness,
+            *start_deg,
+            *end_deg,
+            *fill,
         ),
     }
 }
@@ -1719,5 +1818,275 @@ fn rasterize_rounded_rect(
                 }
             }
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_ring(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    thickness: f32,
+    start_deg: f32,
+    end_deg: f32,
+    fill: [u8; 4],
+) {
+    if radius <= 0.5 || thickness <= 0.2 || fill[3] == 0 {
+        return;
+    }
+    let half_t = (thickness * 0.5).max(0.5);
+    let outer = radius + half_t + 1.5;
+    let x0 = ((cx - outer).floor() as i32).clamp(0, w as i32) as u32;
+    let x1 = ((cx + outer).ceil() as i32).clamp(0, w as i32) as u32;
+    let y0 = ((cy - outer).floor() as i32).clamp(0, h as i32) as u32;
+    let y1 = ((cy + outer).ceil() as i32).clamp(0, h as i32) as u32;
+    let span = (end_deg - start_deg).abs();
+    let full_circle = span >= 359.5;
+    let s_norm = start_deg.rem_euclid(360.0);
+
+    for y in y0..y1 {
+        let dy = y as f32 + 0.5 - cy;
+        for x in x0..x1 {
+            let dx = x as f32 + 0.5 - cx;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let ring_d = (dist - radius).abs() - half_t;
+            if ring_d >= 1.2 {
+                continue;
+            }
+            let mut cov = (0.5 - ring_d).clamp(0.0, 1.0);
+            if !full_circle {
+                let ang = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+                let rel = (ang - s_norm).rem_euclid(360.0);
+                if rel > span {
+                    continue;
+                }
+                let edge_dist = rel.min(span - rel);
+                let deg_px = (1.5 / radius.max(1.0)).to_degrees().max(0.5);
+                if edge_dist < deg_px {
+                    cov *= (edge_dist / deg_px).clamp(0.0, 1.0);
+                }
+            }
+            if cov > 0.002 {
+                blend_pixel_src_over(buf, w, x, y, fill, cov);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_gradient_rgba(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    kind: GradientKind,
+    angle_deg: f32,
+    center_x: f32,
+    center_y: f32,
+    radius: f32,
+    stops: &[GradientStop],
+) {
+    if stops.is_empty() || w == 0 || h == 0 {
+        return;
+    }
+    let mut sorted: Vec<GradientStop> = stops.to_vec();
+    sorted.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    let sample_stop = |t: f32| -> [u8; 4] {
+        let tc = t.clamp(0.0, 1.0);
+        if tc <= sorted[0].pos {
+            return sorted[0].color;
+        }
+        let last = sorted[sorted.len() - 1];
+        if tc >= last.pos {
+            return last.color;
+        }
+        for pair in sorted.windows(2) {
+            let a = pair[0];
+            let b = pair[1];
+            if tc >= a.pos && tc <= b.pos {
+                let f = ((tc - a.pos) / (b.pos - a.pos).max(1e-5)).clamp(0.0, 1.0);
+                return [
+                    (a.color[0] as f32 * (1.0 - f) + b.color[0] as f32 * f).round() as u8,
+                    (a.color[1] as f32 * (1.0 - f) + b.color[1] as f32 * f).round() as u8,
+                    (a.color[2] as f32 * (1.0 - f) + b.color[2] as f32 * f).round() as u8,
+                    (a.color[3] as f32 * (1.0 - f) + b.color[3] as f32 * f).round() as u8,
+                ];
+            }
+        }
+        last.color
+    };
+
+    let wf = w as f32;
+    let hf = h as f32;
+    match kind {
+        GradientKind::Linear => {
+            let rad = angle_deg.to_radians();
+            let dir_x = rad.cos();
+            let dir_y = rad.sin();
+            let cx = wf * 0.5;
+            let cy = hf * 0.5;
+            let half_span = (cx * dir_x.abs() + cy * dir_y.abs()).max(1.0);
+            for y in 0..h {
+                let dy = y as f32 + 0.5 - cy;
+                let row = (y * w) as usize * 4;
+                for x in 0..w {
+                    let dx = x as f32 + 0.5 - cx;
+                    let proj = dx * dir_x + dy * dir_y;
+                    let t = (proj / (2.0 * half_span) + 0.5).clamp(0.0, 1.0);
+                    let col = sample_stop(t);
+                    let off = row + (x as usize) * 4;
+                    buf[off..off + 4].copy_from_slice(&col);
+                }
+            }
+        }
+        GradientKind::Radial => {
+            let cx = if center_x.abs() > 1e-3 || center_y.abs() > 1e-3 {
+                center_x
+            } else {
+                wf * 0.5
+            };
+            let cy = if center_x.abs() > 1e-3 || center_y.abs() > 1e-3 {
+                center_y
+            } else {
+                hf * 0.5
+            };
+            let rad = if radius > 1.0 {
+                radius
+            } else {
+                (wf * wf + hf * hf).sqrt() * 0.5
+            };
+            let inv_rad = 1.0 / rad.max(1.0);
+            for y in 0..h {
+                let dy = y as f32 + 0.5 - cy;
+                let row = (y * w) as usize * 4;
+                for x in 0..w {
+                    let dx = x as f32 + 0.5 - cx;
+                    let t = ((dx * dx + dy * dy).sqrt() * inv_rad).clamp(0.0, 1.0);
+                    let col = sample_stop(t);
+                    let off = row + (x as usize) * 4;
+                    buf[off..off + 4].copy_from_slice(&col);
+                }
+            }
+        }
+    }
+}
+
+fn sample_camera_shake(t_sec: f32, pp: &PostProcess) -> (f32, f32) {
+    let amp = pp.shake_amplitude;
+    let f = pp.shake_frequency.max(0.5);
+    let s1 = (pp.shake_seed % 997) as f32 * 0.13;
+    let s2 = ((pp.shake_seed / 7) % 991) as f32 * 0.17;
+    let tau = std::f32::consts::TAU;
+    let sx = amp
+        * (0.62 * (tau * f * t_sec + s1).sin() + 0.38 * (tau * f * 1.73 * t_sec + s2).cos());
+    let sy = amp
+        * (0.58 * (tau * f * 1.29 * t_sec + s2).sin() + 0.42 * (tau * f * 2.11 * t_sec + s1).cos());
+    (sx, sy)
+}
+
+fn apply_post_process_in_place(buf: &mut [u8], w: u32, h: u32, pp: &PostProcess) {
+    let contrast = pp.contrast.clamp(0.2, 2.5);
+    let sat = pp.saturation.clamp(0.0, 2.5);
+    let warmth = pp.warmth.clamp(-1.0, 1.0);
+    let vig = pp.vignette_strength.clamp(0.0, 1.0);
+    let soft = pp.vignette_softness.clamp(0.1, 1.0);
+    let cx = w as f32 * 0.5;
+    let cy = h as f32 * 0.5;
+    let inv_cx = 1.0 / cx.max(1.0);
+    let inv_cy = 1.0 / cy.max(1.0);
+
+    for y in 0..h {
+        let ny = (y as f32 + 0.5 - cy) * inv_cy;
+        let row = (y * w) as usize * 4;
+        for x in 0..w {
+            let off = row + (x as usize) * 4;
+            let mut r = buf[off] as f32 / 255.0;
+            let mut g = buf[off + 1] as f32 / 255.0;
+            let mut b = buf[off + 2] as f32 / 255.0;
+
+            if (contrast - 1.0).abs() > 0.002 {
+                r = (r - 0.5) * contrast + 0.5;
+                g = (g - 0.5) * contrast + 0.5;
+                b = (b - 0.5) * contrast + 0.5;
+            }
+            if (sat - 1.0).abs() > 0.002 {
+                let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+                r = luma + (r - luma) * sat;
+                g = luma + (g - luma) * sat;
+                b = luma + (b - luma) * sat;
+            }
+            if warmth.abs() > 0.002 {
+                r += warmth * 0.08;
+                g += warmth * 0.02;
+                b -= warmth * 0.08;
+            }
+            if vig > 0.002 {
+                let nx = (x as f32 + 0.5 - cx) * inv_cx;
+                let dist = (nx * nx + ny * ny).sqrt();
+                let start = (1.0 - soft).clamp(0.0, 0.95);
+                let edge = ((dist - start) / (1.42 - start).max(0.05)).clamp(0.0, 1.0);
+                let factor = 1.0 - vig * edge * edge;
+                r *= factor;
+                g *= factor;
+                b *= factor;
+            }
+            buf[off] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
+            buf[off + 1] = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
+            buf[off + 2] = (b.clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    }
+}
+
+/// 在联系表每格左上角压印紧凑的 5×7 帧号徽标（如 `F0`、`F48`），便于 AI/人工快速定位帧号。
+fn stamp_frame_badge(buf: &mut [u8], w: u32, h: u32, ox: u32, oy: u32, frame_idx: u32) {
+    let label = format!("F{frame_idx}");
+    let char_w = 6u32;
+    let badge_w = label.len() as u32 * char_w + 6;
+    let badge_h = 11u32;
+    let x1 = (ox + badge_w).min(w);
+    let y1 = (oy + badge_h).min(h);
+    for y in oy..y1 {
+        for x in ox..x1 {
+            blend_pixel_src_over(buf, w, x, y, [14, 16, 20, 195], 1.0);
+        }
+    }
+    let mut cursor_x = ox + 3;
+    let cursor_y = oy + 2;
+    for ch in label.bytes() {
+        let glyph = bitmap_5x7(ch);
+        for (ry, &bits) in glyph.iter().enumerate() {
+            let py = cursor_y + ry as u32;
+            if py >= h {
+                continue;
+            }
+            for rx in 0..5u32 {
+                if (bits >> (4 - rx)) & 1 != 0 {
+                    let px = cursor_x + rx;
+                    if px < w {
+                        blend_pixel_src_over(buf, w, px, py, [242, 245, 248, 255], 1.0);
+                    }
+                }
+            }
+        }
+        cursor_x += char_w;
+    }
+}
+
+fn bitmap_5x7(ch: u8) -> [u8; 7] {
+    match ch {
+        b'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
+        b'0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+        b'1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        b'2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
+        b'3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+        b'4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        b'5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+        b'6' => [0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110],
+        b'7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        b'8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        b'9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
+        _ => [0; 7],
     }
 }
