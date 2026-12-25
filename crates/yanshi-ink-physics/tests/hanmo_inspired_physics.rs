@@ -448,3 +448,42 @@ fn ink_idioms_mountain_cun_moss_bamboo_plum_and_serde_roundtrip() {
     assert!(rep_b.total_stamps > 0 && rep_p.total_stamps > 0);
     assert!(rep_p.total_pinned_mass > 0.0 && rep_p.total_mobile_mass > 0.0);
 }
+
+#[test]
+fn plan_xieyi_strokes_supports_leash_ink_idioms() {
+    use yanshi_ink_physics::xieyi_planner::{plan_xieyi_strokes, PlanXieyiStrokesRequest};
+
+    let cases = [
+        ("mountain_zigzag_wash", 1usize, "ran"),
+        ("pima_cun", 10usize, "cun"),
+        ("moss_dots", 9usize, "dian"),
+        ("bamboo_leaf", 1usize, "gou"),
+        ("plum_blossom", 9usize, "dian"),
+    ];
+    for (subj, expected_min, expected_stage) in cases {
+        let plan = plan_xieyi_strokes(&PlanXieyiStrokesRequest {
+            subject: subj.to_string(),
+            layer_id: Some("ink_main".to_string()),
+            bbox: Some([100.0, 100.0, 400.0, 360.0]),
+            style: None,
+            density: Some(1.0),
+            scale: Some(1.0),
+            ink_color: Some("#1A1816".to_string()),
+            seed: Some(2026),
+            head_pos: None,
+            spine_curve: None,
+            ink_tone_tier: None,
+        });
+        assert_eq!(plan.subject, subj);
+        assert!(
+            plan.total_strokes >= expected_min,
+            "{subj}: expected >= {expected_min} strokes, got {}",
+            plan.total_strokes
+        );
+        assert_eq!(plan.strokes[0].stage, expected_stage);
+        let args = &plan.strokes[0].brush_stroke_args;
+        assert!(args.get("points").and_then(|v| v.as_array()).map(|a| a.len() >= 3).unwrap_or(false));
+        assert!(args.get("leash_cfg").is_some(), "{subj} should include leash_cfg metadata");
+        assert_eq!(args.get("layer_id").and_then(|v| v.as_str()), Some("ink_main"));
+    }
+}

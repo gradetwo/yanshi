@@ -1650,6 +1650,186 @@ fn plan_xu_beihong_horse(
     );
 }
 
+
+#[allow(clippy::too_many_arguments)]
+fn plan_leash_ink_idiom(
+    subject: &str,
+    bbox: [f32; 4],
+    density: f32,
+    scale: f32,
+    ink_color: &str,
+    ink_tone_tier: Option<&str>,
+    layer_id: &str,
+    seed: u64,
+    out: &mut Vec<PlannedXieyiStroke>,
+) {
+    use crate::spectral_engine::{synthesize_ink_idiom, InkIdiomSpec};
+
+    let [bx, by, bw, bh] = bbox;
+    let min_dim = bw.min(bh).max(40.0);
+    let spec = match subject {
+        "mountain_zigzag_wash" => InkIdiomSpec::MountainZigzagWash {
+            ridge_mm: vec![
+                [bx + bw * 0.06, by + bh * 0.30],
+                [bx + bw * 0.34, by + bh * 0.14],
+                [bx + bw * 0.66, by + bh * 0.22],
+                [bx + bw * 0.94, by + bh * 0.36],
+            ],
+            slope_depth_mm: bh * 0.58,
+            brush_width_mm: (min_dim * 0.11 * scale).clamp(12.0, 96.0),
+            initial_load: 0.70,
+            pigment: "sumi".to_string(),
+            seed,
+        },
+        "pima_cun" => InkIdiomSpec::PimaCun {
+            ridge_mm: vec![
+                [bx + bw * 0.10, by + bh * 0.18],
+                [bx + bw * 0.50, by + bh * 0.12],
+                [bx + bw * 0.90, by + bh * 0.24],
+            ],
+            slope_angle_rad: 1.38,
+            stroke_length_mm: (bh * 0.42).max(24.0),
+            count: ((10.0 * density).round() as usize).clamp(4, 36),
+            brush_width_mm: (min_dim * 0.032 * scale).clamp(4.0, 28.0),
+            pigment: "sumi".to_string(),
+            seed,
+        },
+        "moss_dots" => {
+            let count = ((9.0 * density).round() as usize).clamp(3, 32);
+            let mut rng = Rng64::new(seed ^ 0xD075_9001);
+            let mut centers = Vec::with_capacity(count);
+            for i in 0..count {
+                let t = (i as f32 + 0.5) / (count as f32);
+                let cx = bx + bw * (0.12 + 0.76 * t) + rng.range(-bw * 0.06, bw * 0.06);
+                let cy = by + bh * (0.28 + 0.38 * rng.f32());
+                centers.push([cx, cy]);
+            }
+            InkIdiomSpec::MossDots {
+                centers_mm: centers,
+                radius_mm: (min_dim * 0.024 * scale).clamp(3.0, 22.0),
+                pigment: "sumi".to_string(),
+                seed,
+            }
+        }
+        "bamboo_leaf" => InkIdiomSpec::BambooLeaf {
+            base_mm: [bx + bw * 0.16, by + bh * 0.42],
+            angle_rad: -0.22,
+            length_mm: (bw * 0.68).max(36.0),
+            max_width_mm: (min_dim * 0.075 * scale).clamp(6.0, 48.0),
+            droop: 0.32,
+            pigment: "sumi".to_string(),
+            seed,
+        },
+        _ => InkIdiomSpec::PlumBlossom {
+            center_mm: [bx + bw * 0.50, by + bh * 0.50],
+            radius_mm: (min_dim * 0.26 * scale).clamp(14.0, 120.0),
+            rotation_rad: 0.18,
+            petal_pigment: "cinnabar".to_string(),
+            stamen_pigment: "sumi".to_string(),
+            seed,
+        },
+    };
+
+    let strokes = synthesize_ink_idiom(&spec);
+    for (idx, st) in strokes.iter().enumerate() {
+        let mut t_ms = 0.0f32;
+        let pts: Vec<Value> = st
+            .samples
+            .iter()
+            .map(|s| {
+                t_ms += s.dt_s * 1000.0;
+                json!({
+                    "x": r1(s.x_mm),
+                    "y": r1(s.y_mm),
+                    "pressure": (s.pressure.clamp(0.05, 1.0) * 100.0).round() / 100.0,
+                    "time_ms": r1(t_ms),
+                })
+            })
+            .collect();
+
+        let (stage, role, brush, default_tone, color, exit_style, speed_ink) = match subject {
+            "mountain_zigzag_wash" => (
+                "ran",
+                "mountain_wash",
+                "maobi-yanghao-wash",
+                "dan",
+                ink_color,
+                "mist_fade",
+                0.45,
+            ),
+            "pima_cun" => (
+                "cun",
+                "pima_cun",
+                "maobi-langhao",
+                "zhong",
+                ink_color,
+                "chu_feng",
+                0.78,
+            ),
+            "moss_dots" => (
+                "dian",
+                "moss_dot",
+                "maobi-jianhao",
+                "jiao",
+                ink_color,
+                "hui_feng",
+                0.20,
+            ),
+            "bamboo_leaf" => (
+                "gou",
+                "bamboo_leaf",
+                "maobi-langhao",
+                "nong",
+                ink_color,
+                "chu_feng",
+                0.55,
+            ),
+            _ => {
+                if idx < 5 {
+                    (
+                        "dian",
+                        "plum_petal",
+                        "maobi-jianhao",
+                        "zhong",
+                        "#C83B2B",
+                        "hui_feng",
+                        0.25,
+                    )
+                } else {
+                    (
+                        "gou",
+                        "plum_stamen",
+                        "maobi-langhao",
+                        "jiao",
+                        ink_color,
+                        "chui_lu",
+                        0.30,
+                    )
+                }
+            }
+        };
+
+        let tone = ink_tone_tier.unwrap_or(default_tone);
+        push_stroke(
+            out,
+            stage,
+            role,
+            layer_id,
+            json!({
+                "brush": brush,
+                "size": r1(st.cfg.max_width_mm),
+                "color": color,
+                "ink_tone": tone,
+                "exit_style": exit_style,
+                "speed_ink": speed_ink,
+                "blend_mode": "ink_wet_merge",
+                "points": pts,
+                "leash_cfg": st.cfg,
+            }),
+        );
+    }
+}
+
 /// 生成高层写意国画笔迹规划（全部为标准 `brush_stroke` 参数，可直接送入 `batch_ops` 逐笔绘制与延时回放）。
 pub fn plan_xieyi_strokes(req: &PlanXieyiStrokesRequest) -> XieyiStrokePlan {
     let subject = req.subject.trim().to_ascii_lowercase();
@@ -1770,6 +1950,19 @@ pub fn plan_xieyi_strokes(req: &PlanXieyiStrokesRequest) -> XieyiStrokePlan {
             &mut rng,
             &mut strokes,
         ),
+        "mountain_zigzag_wash" | "pima_cun" | "moss_dots" | "bamboo_leaf" | "plum_blossom" => {
+            plan_leash_ink_idiom(
+                &subject,
+                bbox,
+                density,
+                scale,
+                ink_color,
+                req.ink_tone_tier.as_deref(),
+                layer_id,
+                req.seed.unwrap_or(1300),
+                &mut strokes,
+            )
+        }
         _ => plan_tree_branches(
             bbox,
             &style,
@@ -1798,7 +1991,9 @@ pub fn plan_xieyi_strokes(req: &PlanXieyiStrokesRequest) -> XieyiStrokePlan {
     XieyiStrokePlan {
         subject: match subject.as_str() {
             "tree_branches" | "bamboo" | "rock_fupi" | "rock_zhedai" | "pine_cluster"
-            | "orchid" | "shrimp" | "foliage" | "plumage" | "shrimp_shell" | "beast_mass" => {
+            | "orchid" | "shrimp" | "foliage" | "plumage" | "shrimp_shell" | "beast_mass"
+            | "mountain_zigzag_wash" | "pima_cun" | "moss_dots" | "bamboo_leaf"
+            | "plum_blossom" => {
                 subject
             }
             "qi_baishi_shrimp" => "shrimp".to_string(),

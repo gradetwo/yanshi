@@ -1288,7 +1288,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("separate_thin_bones", Boolean, false, "是否分离细骨通道（maobi-langhao）与宽染通道（maobi-yanghao-wash/maobi-jianhao，默认 true）"),
         ]),
     tool!("plan_xieyi_strokes", Core, false, "高层写意国画笔迹规划器：按传统写意构型法（树分四岐/鹿角/蟹爪、双边浓竹竿+竹节+个介字竹叶、三面体块斧劈/折带石、松针云盖、兰叶、齐白石浓淡三色虾）生成可直接送入 brush_stroke / batch_ops 的真实手绘笔迹序列，原生支持延时摄影。", &[
-            param!("subject", String, true, "写意题材：tree_branches | bamboo | rock_fupi | rock_zhedai | pine_cluster | orchid | shrimp | horse | foliage | plumage | shrimp_shell | beast_mass"),
+            param!("subject", String, true, "写意题材：tree_branches | bamboo | rock_fupi | rock_zhedai | pine_cluster | orchid | shrimp | horse | foliage | plumage | shrimp_shell | beast_mass | mountain_zigzag_wash | pima_cun | moss_dots | bamboo_leaf | plum_blossom"),
             param!("layer_id", String, false, "目标图层 ID（填入输出每条 brush_stroke_args.layer_id，默认 ink_main）"),
             param!("bbox", Array, false, "目标绘制包围盒 [x, y, w, h]（默认 [160, 140, 680, 720]）"),
             param!("style", String, false, "题材子风格（如 tree_branches: lujiao/xiezhao/kushu；bamboo: upright/wind）"),
