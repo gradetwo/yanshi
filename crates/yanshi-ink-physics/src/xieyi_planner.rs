@@ -1650,7 +1650,6 @@ fn plan_xu_beihong_horse(
     );
 }
 
-
 #[allow(clippy::too_many_arguments)]
 fn plan_leash_ink_idiom(
     subject: &str,
@@ -1710,7 +1709,7 @@ fn plan_leash_ink_idiom(
             }
             InkIdiomSpec::MossDots {
                 centers_mm: centers,
-                radius_mm: (min_dim * 0.024 * scale).clamp(3.0, 22.0),
+                radius_mm: (min_dim * 0.042 * scale).clamp(5.0, 26.0),
                 pigment: "sumi".to_string(),
                 seed,
             }
@@ -1742,7 +1741,8 @@ fn plan_leash_ink_idiom(
             .iter()
             .map(|s| {
                 t_ms += s.dt_s * 1000.0;
-                let tilt_mag = ((std::f32::consts::FRAC_PI_2 - s.altitude_rad) / 0.95).clamp(0.0, 1.0);
+                let tilt_mag =
+                    ((std::f32::consts::FRAC_PI_2 - s.altitude_rad) / 0.95).clamp(0.0, 1.0);
                 json!({
                     "x": r1(s.x_mm),
                     "y": r1(s.y_mm),
@@ -1817,6 +1817,17 @@ fn plan_leash_ink_idiom(
         };
 
         let tone = ink_tone_tier.unwrap_or(default_tone);
+        // 墨阶必须真降浓：leash_cfg 的蓄墨与颜料浓度随档位缩放，
+        // 不能只写 ink_tone 字符串（dan 淡墨顶部曾仍是浓黑死块）。
+        let (load_mul, pigment_mul) = match tone {
+            "dan" | "淡" | "淡墨" => (0.52, 0.30),
+            "zhong" | "重" | "重墨" => (0.78, 0.62),
+            "jiao" | "焦" | "焦墨" => (1.0, 1.18),
+            _ => (1.0, 1.0),
+        };
+        let mut leash_cfg = st.cfg;
+        leash_cfg.initial_load = (leash_cfg.initial_load * load_mul).clamp(0.03, 1.0);
+        leash_cfg.pigment_strength = (leash_cfg.pigment_strength * pigment_mul).clamp(0.02, 3.0);
         let mut payload = json!({
             "brush": brush,
             "size": r1(st.cfg.max_width_mm),
@@ -1826,12 +1837,12 @@ fn plan_leash_ink_idiom(
             "speed_ink": speed_ink,
             "blend_mode": "ink_wet_merge",
             "points": pts,
-            "leash_cfg": st.cfg,
+            "leash_cfg": leash_cfg,
         });
         if subject == "mountain_zigzag_wash" {
             payload["wet_ink"] = json!({ "water": 0.65, "evolve_steps": 6 });
         } else if subject == "plum_blossom" && idx < 5 {
-            payload["wet_ink"] = json!({ "water": 0.42, "evolve_steps": 4 });
+            payload["wet_ink"] = json!({ "water": 0.62, "evolve_steps": 8 });
         }
         push_stroke(out, stage, role, layer_id, payload);
     }
@@ -1997,12 +2008,22 @@ pub fn plan_xieyi_strokes(req: &PlanXieyiStrokesRequest) -> XieyiStrokePlan {
 
     XieyiStrokePlan {
         subject: match subject.as_str() {
-            "tree_branches" | "bamboo" | "rock_fupi" | "rock_zhedai" | "pine_cluster"
-            | "orchid" | "shrimp" | "foliage" | "plumage" | "shrimp_shell" | "beast_mass"
-            | "mountain_zigzag_wash" | "pima_cun" | "moss_dots" | "bamboo_leaf"
-            | "plum_blossom" => {
-                subject
-            }
+            "tree_branches"
+            | "bamboo"
+            | "rock_fupi"
+            | "rock_zhedai"
+            | "pine_cluster"
+            | "orchid"
+            | "shrimp"
+            | "foliage"
+            | "plumage"
+            | "shrimp_shell"
+            | "beast_mass"
+            | "mountain_zigzag_wash"
+            | "pima_cun"
+            | "moss_dots"
+            | "bamboo_leaf"
+            | "plum_blossom" => subject,
             "qi_baishi_shrimp" => "shrimp".to_string(),
             "horse" | "xu_beihong_horse" | "galloping_horse" => "horse".to_string(),
             _ => "tree_branches".to_string(),

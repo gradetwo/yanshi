@@ -18,4 +18,5 @@ libm.workspace = true
 rayon = { version = "1.10", optional = true }
 serde.workspace = true
 serde_json.workspace = true
+yanshi-core = { path = "../yanshi-core", version = "0.3.0" }
 yanshi-gpu = { path = "../yanshi-gpu", version = "0.3.2", optional = true }

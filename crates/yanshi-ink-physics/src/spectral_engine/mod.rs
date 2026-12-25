@@ -25,6 +25,7 @@ pub use gpu_backend::{
 };
 use grid_reservoir::{pow_one_minus_1p3_lut, pow_one_minus_1p4_lut};
 pub use grid_reservoir::{GridReservoirState, MAX_BRUSH_PIGMENTS};
+pub use ink_idioms::{synthesize_ink_idiom, InkIdiomReport, InkIdiomSpec, InkIdiomStroke};
 pub use km8::{
     km_layer_over_8band, km_layer_over_8band_subpixel, linear_srgb_to_cielab, linear_to_srgb_u8,
     paper_observed_linear_srgb, saunderson_observe_8band, spectrum_to_linear_srgb,
@@ -32,10 +33,9 @@ pub use km8::{
     SpectralFixtureTile, TileSlotSpec, EMPTY_PIGMENT_ID, KM_BANDS, KM_WAVELENGTHS_NM,
     MERGED_PIGMENT_ID, TILE_PIXELS, TILE_SIZE,
 };
-pub use ink_idioms::{synthesize_ink_idiom, InkIdiomReport, InkIdiomSpec, InkIdiomStroke};
 pub use leash_stamp::{
-    generate_leash_teardrop_stamps, teardrop_sdf, LeashBrushConfig, LeashStrokeSample,
-    TeardropStamp,
+    generate_leash_teardrop_stamps, generate_leash_teardrop_stamps_reported, teardrop_sdf,
+    LeashBrushConfig, LeashStrokeReport, LeashStrokeSample, TeardropStamp,
 };
 pub use pme_fluid::{
     clear_water_front_mobility, morton_code_u32, step_spectral_fluid_world,
@@ -100,11 +100,9 @@ impl BackendTracker {
     }
 }
 
-
 #[inline]
 fn feibai_hash21(ix: i32, iy: i32) -> f32 {
-    let mut h = (ix as u32).wrapping_mul(374_761_393u32)
-        ^ (iy as u32).wrapping_mul(668_265_263u32);
+    let mut h = (ix as u32).wrapping_mul(374_761_393u32) ^ (iy as u32).wrapping_mul(668_265_263u32);
     h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177u32);
     ((h ^ (h >> 16)) as f32) * (1.0 / 4_294_967_295.0)
 }
@@ -151,7 +149,8 @@ pub fn continuous_feibai_mask(
         u * u * (3.0 - 2.0 * u)
     };
     let t = 0.24 + 0.40 * dry - 0.55 * (1.0 - smooth_dry);
-    let soft = 0.035 + 0.03 * dry.min(1.0);
+    // 软带放宽 + 细频降频：避免干笔噪声与像素网格干涉成斜纹半调摩尔纹
+    let soft = 0.06 + 0.05 * dry.min(1.0);
     // 低干度 / 饱墨早退：保证浓墨与熟宣内部零针孔白点
     if dry <= 0.02 || t + soft < -1e-4 {
         return 1.0;
@@ -162,8 +161,8 @@ pub fn continuous_feibai_mask(
     let hairs = 7.0 + radius_mm * 1.4;
     let along = stroke_arc_mm + rx * axis_x + ry * axis_y;
     let bn = feibai_vnoise(lat * hairs + seed * 31.0, along * 0.16);
-    let bfine = feibai_vnoise(lat * hairs * 3.3 + seed * 11.0, along * 0.52);
-    let carry = 0.60 * bn + 0.40 * bfine;
+    let bfine = feibai_vnoise(lat * hairs * 1.9 + seed * 11.0, along * 0.34);
+    let carry = 0.72 * bn + 0.28 * bfine;
     let hair_share = 0.62 + 0.20 * dry.min(1.0);
     let val = hair_share * carry + (1.0 - hair_share) * paper_grain.clamp(0.0, 1.0);
     let u = ((val - (t - soft)) / (2.0 * soft)).clamp(0.0, 1.0);
@@ -583,7 +582,8 @@ impl SpectralInkWorld {
         } else {
             None
         };
-        let stroke_seed = ((self.doc_seed ^ (poses.len() as u64).wrapping_mul(0x9E37_79B9)) % 997) as f32 * 0.013;
+        let stroke_seed =
+            ((self.doc_seed ^ (poses.len() as u64).wrapping_mul(0x9E37_79B9)) % 997) as f32 * 0.013;
         let mut stroke_arc_mm = 0.0f32;
         let mut stroke_axis = (1.0f32, 0.0f32);
         let fixed_share = self.fixed_deposition_share.clamp(0.0, 0.95);
@@ -600,15 +600,15 @@ impl SpectralInkWorld {
 
         // 1. 起笔落锋驻停：让笔尖在 poses[0] 真实触纸建立法向接触力（修复单点漏画与三色调墨起笔笔尖色丢失）
         let deposit_step = |world: &mut Self,
-                                bristle: &mut MultiTuftBristleState,
-                                reservoir: &mut GridReservoirState,
-                                target_pose: BrushHandlePoseMm,
-                                target_w_mm: f32,
-                                arc_mm: f32,
-                                axis: (f32, f32),
-                                stroke_max_layer: &mut Option<StrokeMaxLayer>,
-                                raster_scratch: &mut RibbonRasterScratch,
-                                samples: &mut Vec<RibbonPixelSample>| {
+                            bristle: &mut MultiTuftBristleState,
+                            reservoir: &mut GridReservoirState,
+                            target_pose: BrushHandlePoseMm,
+                            target_w_mm: f32,
+                            arc_mm: f32,
+                            axis: (f32, f32),
+                            stroke_max_layer: &mut Option<StrokeMaxLayer>,
+                            raster_scratch: &mut RibbonRasterScratch,
+                            samples: &mut Vec<RibbonPixelSample>| {
             if target_w_mm > 0.0 {
                 bristle.active_width_scale = (target_w_mm / natural_diam_mm).clamp(0.10, 2.5);
             } else {
@@ -741,7 +741,8 @@ impl SpectralInkWorld {
                                 let paper_h_micro = sub_tile.height(ti);
                                 let dry_fac = ((0.46 - node_sat) / 0.34).clamp(0.0, 1.0);
                                 let speed_fac = ((slip_v - 35.0) / 220.0).clamp(0.0, 0.22);
-                                let dryness = ((dry_fac * 0.85 + speed_fac) * bite_scale).clamp(0.0, 1.35);
+                                let dryness =
+                                    ((dry_fac * 0.85 + speed_fac) * bite_scale).clamp(0.0, 1.35);
                                 let (px_mm, py_mm) = world.canvas.pixel_center_mm(s.px, s.py);
                                 let mask = continuous_feibai_mask(
                                     px_mm,
@@ -806,8 +807,10 @@ impl SpectralInkWorld {
                             let dm = dc_by_brush[bp] * inv_px_area;
                             if fixed_share > 0.0 && dm > 0.0 {
                                 // 双层解耦：fixed_share 直接固着在 c_pinned 保住笔锋锐度，其余进入 c_mobile 渗化
-                                tile.c_pinned[ts][ti] = (tile.c_pinned[ts][ti] + dm * fixed_share).max(0.0);
-                                tile.c_mobile[ts][ti] = (tile.c_mobile[ts][ti] + dm * (1.0 - fixed_share)).max(0.0);
+                                tile.c_pinned[ts][ti] =
+                                    (tile.c_pinned[ts][ti] + dm * fixed_share).max(0.0);
+                                tile.c_mobile[ts][ti] =
+                                    (tile.c_mobile[ts][ti] + dm * (1.0 - fixed_share)).max(0.0);
                             } else {
                                 tile.c_mobile[ts][ti] = (tile.c_mobile[ts][ti] + dm).max(0.0);
                             }
@@ -828,7 +831,18 @@ impl SpectralInkWorld {
         bristle.reset_to_pose(poses[0]);
         let mut settle_pose = poses[0];
         settle_pose.dt_s = settle_pose.dt_s.clamp(0.004, 0.02);
-        deposit_step(self, bristle, reservoir, settle_pose, w0_mm, stroke_arc_mm, stroke_axis, &mut stroke_max_layer, &mut raster_scratch, &mut samples);
+        deposit_step(
+            self,
+            bristle,
+            reservoir,
+            settle_pose,
+            w0_mm,
+            stroke_arc_mm,
+            stroke_axis,
+            &mut stroke_max_layer,
+            &mut raster_scratch,
+            &mut samples,
+        );
 
         let mut prev_pose = poses[0];
         let mut prev_w = w0_mm;
@@ -863,7 +877,18 @@ impl SpectralInkWorld {
                     stroke_axis = (ddx / dist, ddy / dist);
                 }
                 stroke_arc_mm += step_len;
-                deposit_step(self, bristle, reservoir, interp, interp_w, stroke_arc_mm, stroke_axis, &mut stroke_max_layer, &mut raster_scratch, &mut samples);
+                deposit_step(
+                    self,
+                    bristle,
+                    reservoir,
+                    interp,
+                    interp_w,
+                    stroke_arc_mm,
+                    stroke_axis,
+                    &mut stroke_max_layer,
+                    &mut raster_scratch,
+                    &mut samples,
+                );
             }
             prev_pose = pose;
             prev_w = cur_w;

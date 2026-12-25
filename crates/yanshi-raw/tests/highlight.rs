@@ -511,16 +511,6 @@ fn criterion5_no_highlight_scenes_bitwise_unchanged() {
     check(&soft, 8, 8, "软区单通道场");
 }
 
-fn xorshift64star(state: &mut u64) -> f64 {
-    let mut x = *state;
-    x ^= x >> 12;
-    x ^= x << 25;
-    x ^= x >> 27;
-    *state = x;
-    let v = x.wrapping_mul(0x2545_F491_4F6C_DD1D);
-    ((v >> 11) as f64) / ((1u64 << 53) as f64)
-}
-
 fn box_blur(field: &mut [f64], w: usize, h: usize, radius: isize) {
     let src = field.to_vec();
     let reflect = |i: isize, n: usize| -> usize {
@@ -559,7 +549,7 @@ fn criterion6_single_channel_saturation_matches_hard_clamp() {
     for cell in noise.iter_mut() {
         let mut acc = 0.0;
         for _ in 0..12 {
-            acc += xorshift64star(&mut state);
+            acc += yanshi_core::rng::xorshift64_unit_f64(&mut state);
         }
         *cell = acc - 6.0;
     }

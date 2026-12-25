@@ -7,10 +7,10 @@
 use yanshi_ink_physics::bristle3d::{BristleProfile, BrushHairKind};
 use yanshi_ink_physics::spectral_engine::{
     clear_water_front_mobility, composite_transparent_delta_over_srgb, continuous_feibai_mask,
-    generate_leash_teardrop_stamps, synthesize_ink_idiom, teardrop_sdf, BrushHandlePoseMm,
-    GridReservoirState, InkIdiomSpec,
-    LeashBrushConfig, LeashStrokeSample, MultiTuftBristleState, ProbeJitterMode, ReplayProbe,
-    ReplayProbeConfig, SpectralInkWorld, TileSlotSpec,
+    generate_leash_teardrop_stamps, generate_leash_teardrop_stamps_reported, synthesize_ink_idiom,
+    teardrop_sdf, BrushHandlePoseMm, GridReservoirState, InkIdiomSpec, LeashBrushConfig,
+    LeashStrokeSample, MultiTuftBristleState, ProbeJitterMode, ReplayProbe, ReplayProbeConfig,
+    SpectralInkWorld, TileSlotSpec,
 };
 use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
 
@@ -34,7 +34,10 @@ fn make_ink_brush(
     };
     let bristle = MultiTuftBristleState::from_profile(&profile, world.canvas, pose);
     let sumi = TileSlotSpec::from_pigment_name("sumi");
-    let belly_mm = world.canvas.px_to_mm(profile.belly_radius_px).clamp(0.5, 25.0);
+    let belly_mm = world
+        .canvas
+        .px_to_mm(profile.belly_radius_px)
+        .clamp(0.5, 25.0);
     let reservoir = GridReservoirState::from_legacy_gradients(
         belly_mm,
         saturation.clamp(0.05, 1.0),
@@ -55,7 +58,10 @@ fn continuous_feibai_zero_pinholes_when_wet_and_coherent_along_stroke_when_dry()
         for j in 0..16 {
             let py = 20.0 + (j as f32) * 0.25;
             let m = continuous_feibai_mask(px, py, 10.0, 20.0, 1.0, 0.0, 3.0, 5.0, 0.01, 0.1, 0.42);
-            assert_eq!(m, 1.0, "wet/heavy ink must never produce pinhole white speckles");
+            assert_eq!(
+                m, 1.0,
+                "wet/heavy ink must never produce pinhole white speckles"
+            );
         }
     }
 
@@ -163,7 +169,11 @@ fn subgroup_16x16_bitmask_and_clear_water_front_mobility() {
     let mask = tile.active_subgroups_16x16();
     // bit 0 应置位，远离的右下角 bit 15 必须为 0
     assert_ne!(mask & 1, 0, "top-left 16x16 subgroup must be active");
-    assert_eq!(mask & (1 << 15), 0, "far dry 16x16 subgroup must stay inactive");
+    assert_eq!(
+        mask & (1 << 15),
+        0,
+        "far dry 16x16 subgroup must stay inactive"
+    );
 
     // 清水先行锋面动度：超额水量为 0 时动度为 0，>= 0.1 时饱和为 1.0，单调递增
     assert_eq!(clear_water_front_mobility(0.0), 0.0);
@@ -216,13 +226,7 @@ fn replay_probe_passes_clean_incremental_replay_and_catches_injected_loss_and_st
         world.apply_xpbd_stroke(&mut bristle, &mut reservoir, &poses, 0, 0.01, false);
         let delta = world.render_rect_transparent_delta_rgba8(0, 0, w, h, Some(&pre), false);
         composite_transparent_delta_over_srgb(
-            &mut shown,
-            w as usize,
-            0,
-            0,
-            w as usize,
-            h as usize,
-            &delta,
+            &mut shown, w as usize, 0, 0, w as usize, h as usize, &delta,
         );
         let truth = world.render_rect_srgb_rgba8(0, 0, w, h);
         let rep = probe.inspect_frame(&shown, &truth, w as usize, h as usize);
@@ -234,7 +238,10 @@ fn replay_probe_passes_clean_incremental_replay_and_catches_injected_loss_and_st
     }
 
     let summary = probe.summary();
-    assert!(summary.passed, "expected clean replay summary pass: {summary:?}");
+    assert!(
+        summary.passed,
+        "expected clean replay summary pass: {summary:?}"
+    );
     assert_eq!(summary.frames, 3);
     assert_eq!(summary.bad_shown, 0);
     assert_eq!(summary.bad_truth, 0);
@@ -252,7 +259,10 @@ fn replay_probe_passes_clean_incremental_replay_and_catches_injected_loss_and_st
     }
     let truth = world.render_rect_srgb_rgba8(0, 0, w, h);
     let bad_rep = probe.inspect_frame(&corrupted, &truth, w as usize, h as usize);
-    assert!(bad_rep.is_bad, "probe must detect injected ink loss / stale cache");
+    assert!(
+        bad_rep.is_bad,
+        "probe must detect injected ink loss / stale cache"
+    );
     assert!(
         bad_rep.shown_loss.count >= 12 || bad_rep.stale_diff.count >= 12,
         "expected detected corrupted pixels: {bad_rep:?}"
@@ -310,6 +320,7 @@ fn leash_teardrop_stroke_covers_entry_tilt_corner_flick_and_world_deposition() {
         capacity: 1.0,
         pigment_strength: 1.0,
         seed: 0.42,
+        entry_bluntness: 1.0,
     };
     let stamps = generate_leash_teardrop_stamps(&samples, cfg);
     assert!(
@@ -321,8 +332,16 @@ fn leash_teardrop_stroke_covers_entry_tilt_corner_flick_and_world_deposition() {
     let first_r = stamps[0].root_radius_mm;
     let mid_r = stamps[stamps.len() / 2].root_radius_mm;
     assert!(
-        first_r < mid_r * 0.6,
-        "entry taper should start narrow: first_r={first_r}, mid_r={mid_r}"
+        first_r > mid_r * 0.5,
+        "cangfeng entry head should be blunt and near line width: first_r={first_r}, mid_r={mid_r}"
+    );
+    // 藏锋圆钝：首足迹尖半径逼近根半径（钝头），不是露锋细尖
+    let first = stamps[0];
+    assert!(
+        first.tip_radius_mm > first.root_radius_mm * 0.55,
+        "cangfeng entry must be blunt-round: tip_r={}, root_r={}",
+        first.tip_radius_mm,
+        first.root_radius_mm
     );
     // 收笔出锋：末尾足迹半径应随 flickOff 收窄
     let last_r = stamps[stamps.len() - 1].root_radius_mm;
@@ -353,7 +372,10 @@ fn leash_teardrop_stroke_covers_entry_tilt_corner_flick_and_world_deposition() {
             }
         }
     }
-    assert!(total_pin > 0.0 && total_mob > 0.0, "must deposit into both pinned and mobile layers");
+    assert!(
+        total_pin > 0.0 && total_mob > 0.0,
+        "must deposit into both pinned and mobile layers"
+    );
     let ratio = total_pin / (total_pin + total_mob);
     assert!(
         (ratio - 0.72).abs() < 1e-3,
@@ -375,7 +397,11 @@ fn ink_idioms_mountain_cun_moss_bamboo_plum_and_serde_roundtrip() {
     let json = serde_json::to_string(&mountain).expect("serialize InkIdiomSpec");
     let roundtrip: InkIdiomSpec = serde_json::from_str(&json).expect("deserialize InkIdiomSpec");
     let m_strokes = synthesize_ink_idiom(&roundtrip);
-    assert_eq!(m_strokes.len(), 1, "mountain wash must be a single continuous zigzag stroke");
+    assert_eq!(
+        m_strokes.len(),
+        1,
+        "mountain wash must be a single continuous zigzag stroke"
+    );
     let m_stamps = generate_leash_teardrop_stamps(&m_strokes[0].samples, m_strokes[0].cfg);
     assert!(m_stamps.len() > 60);
     assert!(
@@ -408,7 +434,10 @@ fn ink_idioms_mountain_cun_moss_bamboo_plum_and_serde_roundtrip() {
         pigment: "sumi".to_string(),
         seed: 303,
     };
-    assert_eq!(synthesize_ink_idiom(&moss).len(), 3);
+    assert!(
+        synthesize_ink_idiom(&moss).len() >= 3,
+        "moss main dots plus satellites"
+    );
 
     // 4. 竹叶：轻入 -> 腹按 -> 疾挑出尖
     let bamboo = InkIdiomSpec::BambooLeaf {
@@ -422,11 +451,14 @@ fn ink_idioms_mountain_cun_moss_bamboo_plum_and_serde_roundtrip() {
     };
     let b_strokes = synthesize_ink_idiom(&bamboo);
     let b_stamps = generate_leash_teardrop_stamps(&b_strokes[0].samples, b_strokes[0].cfg);
-    let peak_r = b_stamps.iter().map(|s| s.root_radius_mm).fold(0.0f32, f32::max);
+    let peak_r = b_stamps
+        .iter()
+        .map(|s| s.root_radius_mm)
+        .fold(0.0f32, f32::max);
     assert!(b_stamps[0].root_radius_mm < peak_r * 0.5);
     assert!(b_stamps[b_stamps.len() - 1].root_radius_mm < peak_r * 0.5);
 
-    // 5. 五瓣梅花 + 4 根花蕊（共 9 笔），整体沉积到光谱水墨世界
+    // 5. 五瓣梅花 + 7 根花蕊（共 12 笔），整体沉积到光谱水墨世界
     let plum = InkIdiomSpec::PlumBlossom {
         center_mm: [30.0, 30.0],
         radius_mm: 5.5,
@@ -435,7 +467,7 @@ fn ink_idioms_mountain_cun_moss_bamboo_plum_and_serde_roundtrip() {
         stamen_pigment: "sumi".to_string(),
         seed: 505,
     };
-    assert_eq!(synthesize_ink_idiom(&plum).len(), 9);
+    assert_eq!(synthesize_ink_idiom(&plum).len(), 12);
 
     let mut world = SpectralInkWorld::new(77, 192, 192, 50.0, XuanPaperKind::XuanRaw);
     world.enable_crisp_dual_layer_deposition();
@@ -458,7 +490,7 @@ fn plan_xieyi_strokes_supports_leash_ink_idioms() {
         ("pima_cun", 10usize, "cun"),
         ("moss_dots", 9usize, "dian"),
         ("bamboo_leaf", 1usize, "gou"),
-        ("plum_blossom", 9usize, "dian"),
+        ("plum_blossom", 12usize, "dian"),
     ];
     for (subj, expected_min, expected_stage) in cases {
         let plan = plan_xieyi_strokes(&PlanXieyiStrokesRequest {
@@ -482,9 +514,19 @@ fn plan_xieyi_strokes_supports_leash_ink_idioms() {
         );
         assert_eq!(plan.strokes[0].stage, expected_stage);
         let args = &plan.strokes[0].brush_stroke_args;
-        assert!(args.get("points").and_then(|v| v.as_array()).map(|a| a.len() >= 3).unwrap_or(false));
-        assert!(args.get("leash_cfg").is_some(), "{subj} should include leash_cfg metadata");
-        assert_eq!(args.get("layer_id").and_then(|v| v.as_str()), Some("ink_main"));
+        assert!(args
+            .get("points")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len() >= 3)
+            .unwrap_or(false));
+        assert!(
+            args.get("leash_cfg").is_some(),
+            "{subj} should include leash_cfg metadata"
+        );
+        assert_eq!(
+            args.get("layer_id").and_then(|v| v.as_str()),
+            Some("ink_main")
+        );
     }
 }
 
@@ -536,14 +578,18 @@ fn recording_replay_and_bare_transparent_ink_parity() {
         .expect("replay recording");
     assert_eq!(rep.stroke_count, 2);
     assert!(rep.total_stamps > 30);
-    assert_eq!(rep.probe_passed, Some(true), "clean recording replay must pass probe: {rep:?}");
+    assert_eq!(
+        rep.probe_passed,
+        Some(true),
+        "clean recording replay must pass probe: {rep:?}"
+    );
 
     // Beer-Lambert 最小 Alpha 纯墨提取校验（白纸/纯黑/中灰/朱砂）
     let sample_rgba: Vec<u8> = vec![
         255, 255, 255, 255, // 白纸 -> alpha=0
-        0, 0, 0, 255,       // 纯黑 -> (0,0,0,255)
+        0, 0, 0, 255, // 纯黑 -> (0,0,0,255)
         128, 128, 128, 255, // 中灰 -> alpha~127, rgb=0
-        217, 38, 26, 255,   // 朱砂 -> alpha=229, r>=210, b=0
+        217, 38, 26, 255, // 朱砂 -> alpha=229, r>=210, b=0
     ];
     let bare = extract_bare_transparent_ink_rgba8(&sample_rgba, false);
     assert_eq!(bare[3], 0);
@@ -555,17 +601,35 @@ fn recording_replay_and_bare_transparent_ink_parity() {
 
 #[test]
 fn apply_stroke_leash_and_organic_mountain_cun_geometry() {
+    use yanshi_ink_physics::bristle3d::StrokeSamplePoint;
     use yanshi_ink_physics::spectral_engine::LeashBrushConfig;
     use yanshi_ink_physics::xieyi_planner::{plan_xieyi_strokes, PlanXieyiStrokesRequest};
-    use yanshi_ink_physics::bristle3d::StrokeSamplePoint;
     use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
 
     // 1. 验证 InkPhysicsWorld::apply_stroke_leash 真实输出透明增量且保留朱砂色相
     let mut world = InkPhysicsWorld::new(42, 192, 192);
     let pts = vec![
-        StrokeSamplePoint { x: 40.0, y: 96.0, pressure: 0.25, time_ms: Some(0.0), ..Default::default() },
-        StrokeSamplePoint { x: 96.0, y: 92.0, pressure: 0.85, time_ms: Some(40.0), ..Default::default() },
-        StrokeSamplePoint { x: 152.0, y: 98.0, pressure: 0.20, time_ms: Some(80.0), ..Default::default() },
+        StrokeSamplePoint {
+            x: 40.0,
+            y: 96.0,
+            pressure: 0.25,
+            time_ms: Some(0.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 96.0,
+            y: 92.0,
+            pressure: 0.85,
+            time_ms: Some(40.0),
+            ..Default::default()
+        },
+        StrokeSamplePoint {
+            x: 152.0,
+            y: 98.0,
+            pressure: 0.20,
+            time_ms: Some(80.0),
+            ..Default::default()
+        },
     ];
     let mut req = InkStrokeRequest {
         layer_id: "ink_main",
@@ -588,7 +652,11 @@ fn apply_stroke_leash_and_organic_mountain_cun_geometry() {
             red_dom_px += 1;
         }
     }
-    let sample_px = rgba.chunks_exact(4).filter(|p| p[3] > 20).take(5).collect::<Vec<_>>();
+    let sample_px = rgba
+        .chunks_exact(4)
+        .filter(|p| p[3] > 20)
+        .take(5)
+        .collect::<Vec<_>>();
     assert!(red_dom_px > 50, "apply_stroke_leash must preserve chromatic cinnabar pigment: red_dom={red_dom_px}, sample={sample_px:?}");
 
     // 2. 验证 pima_cun 左右坡向斜披分流（不再是清一色垂直梳齿）
@@ -708,13 +776,197 @@ fn mountain_zigzag_wash_leash_render_has_continuous_tonal_body_without_stripes()
         }
         row_cov.push(hit > 0);
     }
-    let first_hit = row_cov.iter().position(|&b| b).expect("mountain wash must paint center column");
+    let first_hit = row_cov
+        .iter()
+        .position(|&b| b)
+        .expect("mountain wash must paint center column");
     let last_hit = row_cov.iter().rposition(|&b| b).unwrap();
     let span = last_hit - first_hit + 1;
-    assert!(span >= 40, "mountain wash vertical span too shallow: {span}");
-    let interior_blank_rows = row_cov[first_hit..=last_hit].iter().filter(|&&b| !b).count();
+    assert!(
+        span >= 40,
+        "mountain wash vertical span too shallow: {span}"
+    );
+    let interior_blank_rows = row_cov[first_hit..=last_hit]
+        .iter()
+        .filter(|&&b| !b)
+        .count();
     assert_eq!(
         interior_blank_rows, 0,
         "mountain_zigzag_wash should not have horizontal blank stripe gaps between sweeps (span={span})"
+    );
+}
+
+#[test]
+fn leash_long_line_ink_budget_side_width_corner_dun_and_loud_reports() {
+    let line = |alt: f32, p: f32, load: f32, cap: f32| {
+        let samples: Vec<LeashStrokeSample> = (0..=140)
+            .map(|i| LeashStrokeSample {
+                x_mm: 30.0 + 260.0 * (i as f32) / 140.0,
+                y_mm: 50.0,
+                pressure: p,
+                altitude_rad: alt,
+                azimuth: [0.0, -1.0],
+                dt_s: 0.012,
+            })
+            .collect();
+        let cfg = LeashBrushConfig {
+            initial_load: load,
+            capacity: cap,
+            ..LeashBrushConfig::default()
+        };
+        generate_leash_teardrop_stamps_reported(&samples, cfg)
+    };
+
+    // 中锋长线：0.85 初始墨量行 260 mm 不中段枯、不墨尽
+    let (stamps, rep) = line(std::f32::consts::FRAC_PI_2, 0.7, 0.85, 1.0);
+    assert!(
+        !rep.ink_exhausted,
+        "260mm zhongfeng must not exhaust: {rep:?}"
+    );
+    assert!(rep.final_load > 0.35, "final_load={}", rep.final_load);
+    let mid_dry = stamps[stamps.len() / 2].dryness;
+    assert!(mid_dry < 0.25, "mid-stroke dryness too high: {mid_dry}");
+    assert!(
+        rep.clamped_inputs.is_empty(),
+        "clean input must not clamp: {:?}",
+        rep.clamped_inputs
+    );
+
+    // 墨尽响亮信号：低墨小容量长线必须报 ink_exhausted 与耗尽弧长
+    let (_s, rep) = line(std::f32::consts::FRAC_PI_2, 0.9, 0.10, 0.05);
+    assert!(rep.ink_exhausted, "starved stroke must report exhaustion");
+    assert!(rep
+        .exhausted_at_arc_mm
+        .is_some_and(|a| a > 0.0 && a < 260.0));
+
+    // 越界钳位响亮回显：pressure 与 softness 越界进 clamped_inputs，生效值回显
+    let samples = vec![
+        LeashStrokeSample {
+            x_mm: 10.0,
+            y_mm: 10.0,
+            pressure: 1.6,
+            altitude_rad: 1.57,
+            azimuth: [0.0, -1.0],
+            dt_s: 0.016,
+        },
+        LeashStrokeSample {
+            x_mm: 30.0,
+            y_mm: 10.0,
+            pressure: -0.4,
+            altitude_rad: 1.57,
+            azimuth: [0.0, -1.0],
+            dt_s: 0.5,
+        },
+    ];
+    let cfg = LeashBrushConfig {
+        softness: 2.0,
+        ..LeashBrushConfig::default()
+    };
+    let (_s, rep) = generate_leash_teardrop_stamps_reported(&samples, cfg);
+    assert_eq!(rep.effective_cfg.softness, 1.0);
+    assert!(
+        rep.clamped_inputs
+            .iter()
+            .any(|c| c.starts_with("pressure="))
+            && rep
+                .clamped_inputs
+                .iter()
+                .any(|c| c.starts_with("softness="))
+            && rep.clamped_inputs.iter().any(|c| c.starts_with("dt_s=")),
+        "clamps must be reported: {:?}",
+        rep.clamped_inputs
+    );
+
+    // 侧锋宽度：卧笔足迹总宽约中锋 2 倍，不再 4 倍
+    let span_y = |stamps: &[yanshi_ink_physics::spectral_engine::TeardropStamp]| {
+        stamps
+            .iter()
+            .skip(stamps.len() / 3)
+            .map(|s| {
+                let hi = (s.root_mm[1] + s.root_radius_mm).max(s.tip_mm[1] + s.tip_radius_mm);
+                let lo = (s.root_mm[1] - s.root_radius_mm).min(s.tip_mm[1] - s.tip_radius_mm);
+                hi - lo
+            })
+            .fold(0.0f32, f32::max)
+    };
+    let (zhong, _) = line(std::f32::consts::FRAC_PI_2, 0.7, 0.85, 1.0);
+    let (ce, _) = line(0.45, 0.7, 0.85, 1.0);
+    let ratio = span_y(&ce) / span_y(&zhong).max(0.1);
+    assert!(
+        (1.3..2.6).contains(&ratio),
+        "cefeng/zhongfeng width ratio={ratio}"
+    );
+    assert!(
+        ce[ce.len() / 2].side_bias > 0.8,
+        "side bias must be present when lying"
+    );
+
+    // 转折顿挫：横折竖在折角处出现宽于行笔的顿笔足迹
+    let mut samples: Vec<LeashStrokeSample> = (0..=80)
+        .map(|i| LeashStrokeSample {
+            x_mm: 30.0 + 140.0 * (i as f32) / 80.0,
+            y_mm: 50.0,
+            pressure: 0.75,
+            altitude_rad: std::f32::consts::FRAC_PI_2,
+            azimuth: [0.0, -1.0],
+            dt_s: 0.012,
+        })
+        .collect();
+    for i in 1..=40 {
+        samples.push(LeashStrokeSample {
+            x_mm: 170.0,
+            y_mm: 50.0 + 55.0 * (i as f32) / 40.0,
+            pressure: 0.75,
+            altitude_rad: std::f32::consts::FRAC_PI_2,
+            azimuth: [0.0, -1.0],
+            dt_s: 0.012,
+        });
+    }
+    let (stamps, _) =
+        generate_leash_teardrop_stamps_reported(&samples, LeashBrushConfig::default());
+    let straight_r = stamps[stamps.len() / 4].root_radius_mm;
+    let corner_r = stamps
+        .iter()
+        .filter(|s| (s.root_mm[0] - 170.0).abs() < 6.0 && (s.root_mm[1] - 50.0).abs() < 6.0)
+        .map(|s| s.root_radius_mm)
+        .fold(0.0f32, f32::max);
+    assert!(
+        corner_r > straight_r * 1.18,
+        "corner dun blob must widen: corner_r={corner_r} straight_r={straight_r}"
+    );
+}
+
+#[test]
+fn plan_xieyi_dan_tier_actually_lightens_leash_cfg() {
+    use yanshi_ink_physics::xieyi_planner::{plan_xieyi_strokes, PlanXieyiStrokesRequest};
+    let plan_for = |tier: &str| {
+        plan_xieyi_strokes(&PlanXieyiStrokesRequest {
+            subject: "mountain_zigzag_wash".to_string(),
+            layer_id: Some("ink_main".to_string()),
+            bbox: Some([24.0, 40.0, 208.0, 160.0]),
+            style: None,
+            density: Some(1.0),
+            scale: Some(1.0),
+            ink_color: Some("#2C3034".to_string()),
+            seed: Some(2026),
+            head_pos: None,
+            spine_curve: None,
+            ink_tone_tier: Some(tier.to_string()),
+        })
+    };
+    let dan = plan_for("dan");
+    let nong = plan_for("nong");
+    let cfg_of = |p: &yanshi_ink_physics::xieyi_planner::XieyiStrokePlan| {
+        let v = &p.strokes[0].brush_stroke_args["leash_cfg"];
+        (
+            v["initial_load"].as_f64().unwrap(),
+            v["pigment_strength"].as_f64().unwrap(),
+        )
+    };
+    let (dan_load, dan_pig) = cfg_of(&dan);
+    let (nong_load, nong_pig) = cfg_of(&nong);
+    assert!(
+        dan_pig < nong_pig * 0.45 && dan_load < nong_load * 0.7,
+        "dan tier must lighten leash_cfg: dan=({dan_load},{dan_pig}) nong=({nong_load},{nong_pig})"
     );
 }

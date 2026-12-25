@@ -474,6 +474,8 @@ pub struct InkStrokeOutcome {
     pub wet_merge_clamped_ratio: f32,
     /// 本笔实际生效的平均有效墨密度（供诊断过度稀释或确认焦墨/浓墨深度）。
     pub effective_ink_density: f32,
+    /// 牵引引擎回执（墨量终态/墨尽信号/钳位记录/生效配置），非牵引路径为 `None`。
+    pub leash_report: Option<spectral_engine::LeashStrokeReport>,
 }
 
 /// V4.9 P1-2：AI 自主迭代闭环单笔/块面量化回执（零额外堆分配，单遍扫描 `< 0.2ms`）。
@@ -836,8 +838,10 @@ impl InkPhysicsWorld {
     /// - 空白宣纸与未变化前笔 `alpha = 0`（零灰框、零二次叠暗）；
     /// - 自动按物理弧长做 Catmull-Rom 样条加密并按真实弧长分配时间步，消除稀疏控制点超音速跳变；
     /// - 接入 `width` / `entry_style` / `exit_style` / `splay_boost` / 宣纸聚锋内聚约束。
-
-    /// 使用笔根牵引泪滴足迹引擎（`leash_stamp`）执行单笔物理落墨，并返回 `(InkStrokeOutcome, transparent_delta_rgba8)`。
+    ///
+    /// 使用笔根牵引泪滴足迹引擎（`leash_stamp`）执行单笔物理落墨，
+    /// 并返回 `(InkStrokeOutcome, transparent_delta_rgba8)`；
+    /// 墨尽与钳位记录在 `outcome.leash_report` 中响亮回执，不静默。
     pub fn apply_stroke_leash(
         &mut self,
         req: &InkStrokeRequest<'_>,
@@ -852,6 +856,7 @@ impl InkPhysicsWorld {
                     reservoir_remaining: None,
                     wet_merge_clamped_ratio: 0.0,
                     effective_ink_density: 0.0,
+                    leash_report: None,
                 },
                 Vec::new(),
             );
@@ -861,8 +866,12 @@ impl InkPhysicsWorld {
         let req_w_mm = canvas.px_to_mm(req.size_px.max(2.0)).clamp(0.4, 60.0);
         cfg.max_width_mm = req_w_mm;
         // 结合墨色强度调节颜料浓度（淡墨/清墨自然降低 pigment_strength）
-        let ink_strength = req.fallback_tip_ink.max(req.fallback_belly_ink).clamp(0.08, 1.0);
-        cfg.pigment_strength = (cfg.pigment_strength * (0.28 + 0.72 * ink_strength)).clamp(0.08, 2.0);
+        let ink_strength = req
+            .fallback_tip_ink
+            .max(req.fallback_belly_ink)
+            .clamp(0.08, 1.0);
+        cfg.pigment_strength =
+            (cfg.pigment_strength * (0.28 + 0.72 * ink_strength)).clamp(0.08, 2.0);
 
         let mut samples = Vec::with_capacity(req.points.len());
         let mut prev_t_ms = req.points[0].time_ms.unwrap_or(0.0);
@@ -888,7 +897,9 @@ impl InkPhysicsWorld {
                 );
                 (seg_mm / 90.0).clamp(1.0 / 240.0, 0.05)
             };
-            let tilt_mag = (pt.tilt_x * pt.tilt_x + pt.tilt_y * pt.tilt_y).sqrt().clamp(0.0, 1.0);
+            let tilt_mag = (pt.tilt_x * pt.tilt_x + pt.tilt_y * pt.tilt_y)
+                .sqrt()
+                .clamp(0.0, 1.0);
             let altitude_rad = (std::f32::consts::FRAC_PI_2 - tilt_mag * 0.95).clamp(0.42, 1.54);
             let azimuth = if tilt_mag > 0.05 {
                 [pt.tilt_x / tilt_mag, pt.tilt_y / tilt_mag]
@@ -937,6 +948,7 @@ impl InkPhysicsWorld {
         let active_tiles;
         let rgba;
         let dirty_rect;
+        let leash_report: Option<spectral_engine::LeashStrokeReport>;
         {
             let sw = self.ensure_spectral_layer(req.layer_id, req.paper_kind);
             sw.enable_crisp_dual_layer_deposition();
@@ -957,14 +969,14 @@ impl InkPhysicsWorld {
             } else {
                 Some(sw.snapshot_rect_linear_srgb(x0, y0, x1, y1))
             };
-            sw.apply_leash_teardrop_stroke(
+            leash_report = Some(sw.apply_leash_teardrop_stroke_reported(
                 &samples,
                 cfg,
                 pigment,
                 req.evolve_steps.min(24),
                 0.015,
                 true,
-            );
+            ));
             active_tiles = sw.fluids.len();
             rgba = if dirty_rect.is_empty() {
                 Vec::new()
@@ -1002,6 +1014,7 @@ impl InkPhysicsWorld {
                 reservoir_remaining: None,
                 wet_merge_clamped_ratio: 0.0,
                 effective_ink_density: eff_density,
+                leash_report,
             },
             rgba,
         )
@@ -1020,6 +1033,7 @@ impl InkPhysicsWorld {
                     reservoir_remaining: None,
                     wet_merge_clamped_ratio: 0.0,
                     effective_ink_density: 0.0,
+                    leash_report: None,
                 },
                 Vec::new(),
             );
@@ -1369,6 +1383,7 @@ impl InkPhysicsWorld {
                 reservoir_remaining: None,
                 wet_merge_clamped_ratio: 0.0,
                 effective_ink_density: eff_density,
+                leash_report: None,
             },
             rgba,
         )
@@ -2104,6 +2119,7 @@ impl InkPhysicsWorld {
             reservoir_remaining: remaining,
             wet_merge_clamped_ratio,
             effective_ink_density: deposit_buf.effective_ink_density,
+            leash_report: None,
         }
     }
 
@@ -2455,6 +2471,7 @@ impl InkPhysicsWorld {
                 reservoir_remaining: remaining,
                 wet_merge_clamped_ratio,
                 effective_ink_density: deposit_buf.effective_ink_density,
+                leash_report: None,
             },
             delta_rgba,
         )
@@ -2565,6 +2582,7 @@ impl InkPhysicsWorld {
             reservoir_remaining: None,
             wet_merge_clamped_ratio,
             effective_ink_density: req.ink_amount.clamp(0.05, 1.0),
+            leash_report: None,
         }
     }
 
@@ -2713,6 +2731,7 @@ impl InkPhysicsWorld {
                 reservoir_remaining: None,
                 wet_merge_clamped_ratio,
                 effective_ink_density: req.ink_amount.clamp(0.05, 1.0),
+                leash_report: None,
             },
             delta_rgba,
         )

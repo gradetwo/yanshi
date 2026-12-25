@@ -1899,7 +1899,12 @@ fn execute_v4_physics_stroke_inner(
         .filter(|v| v.is_object())
         .map(|v| serde_json::from_value(v.clone()))
         .transpose()
-        .map_err(|e| YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(format!("leash_cfg 参数解析失败: {e}"))))?;
+        .map_err(|e| {
+            YanshiError::new(
+                ErrorCode::InvalidArgument,
+                ErrorContext::detail(format!("leash_cfg 参数解析失败: {e}")),
+            )
+        })?;
     let use_spectral_engine = args
         .get("spectral_engine")
         .and_then(Value::as_bool)
@@ -2312,6 +2317,24 @@ fn execute_v4_physics_stroke_inner(
         );
         if let Some(rem) = &outcome.reservoir_remaining {
             obj.insert("reservoir_remaining".to_string(), rem.remaining_json());
+        }
+        if let Some(rep) = &outcome.leash_report {
+            // 墨尽/钳位响亮回执：warnings 供 Agent 立即看见，leash_report 回显生效配置。
+            let mut warnings: Vec<String> = rep.clamped_inputs.clone();
+            if rep.ink_exhausted {
+                warnings.push(format!(
+                    "ink exhausted at arc {:.1} mm; stroke stopped depositing (final_load={:.3})",
+                    rep.exhausted_at_arc_mm.unwrap_or(0.0),
+                    rep.final_load
+                ));
+            }
+            if !warnings.is_empty() {
+                obj.insert("warnings".to_string(), json!(warnings));
+            }
+            obj.insert(
+                "leash_report".to_string(),
+                serde_json::to_value(rep).unwrap_or(Value::Null),
+            );
         }
     }
     Ok(resp)

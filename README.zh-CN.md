@@ -128,6 +128,10 @@ make help       # 全部目标
 **sK1 的公共领域调色板**尚待定位 ✗（已查的那个仓库里没有 ✓）。
 
 笔刷引擎来自 **Hokusai**（Apache-2.0 或 MIT ✓），见上文 ✓。
+
+牵引水墨物理（笔根牵引笔尖、泪滴足迹、连续飞白、双层固着、笔迹录制回放探针）
+借鉴 **CatsJuice** 的 **翰墨 Hanmo**（<https://github.com/CatsJuice/hanmo>），特此致谢。
+该仓库无 LICENSE，故未复制任何代码：机制经研读后在本仓独立自研实现。
 - **Rust 库**：`serde`、`serde_json`（MIT / Apache-2.0）、`sha2`（MIT / Apache-2.0）、`thiserror`（MIT / Apache-2.0）、`proptest`（MIT / Apache-2.0），以及 `libm`（MIT）—— 最后这个是为了让服务端与浏览器**共用同一份数学实现**、逐位一致 ✓。
 - **人**：这里预留给贡献者与评审者。愿意被列名的话说一声 ✓。
 

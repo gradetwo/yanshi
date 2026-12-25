@@ -159,6 +159,12 @@ project owner chose to replace MyPaint's own. sK1's public domain palettes are s
 not in the repository that was checked.
 
 Brush engine came from **Hokusai** (Apache-2.0 or MIT) as described above.
+
+The leash ink-physics work (root–tip leash stamps, teardrop footprint, continuous feibai,
+dual-layer fixation, stroke recording/replay probes) was inspired by **翰墨 Hanmo** by
+**CatsJuice** (<https://github.com/CatsJuice/hanmo>), with thanks. That repository carries
+no LICENSE, so no code was copied: the mechanisms were studied and reimplemented
+independently in this codebase.
 - **Rust libraries**: `serde` and `serde_json` (MIT / Apache-2.0), `sha2` (MIT / Apache-2.0), `thiserror` (MIT / Apache-2.0), `proptest` (MIT / Apache-2.0), and `libm` (MIT) — the last one so that the server and the browser share one implementation of the maths and stay bit-identical.
 - **People**: a place is kept here for the contributors and reviewers to be listed. Volunteer to be named.
 

@@ -175,19 +175,35 @@ impl SpectralFluidTile {
                         let ti = row + lx;
                         if self.h_surf[ti] > 1e-7 || self.theta_cap[ti] > 1e-7 {
                             wet = true;
-                            if lx == x0 { edge_w = true; }
-                            if lx == x0 + 15 { edge_e = true; }
-                            if ly == y0 { edge_n = true; }
-                            if ly == y0 + 15 { edge_s = true; }
+                            if lx == x0 {
+                                edge_w = true;
+                            }
+                            if lx == x0 + 15 {
+                                edge_e = true;
+                            }
+                            if ly == y0 {
+                                edge_n = true;
+                            }
+                            if ly == y0 + 15 {
+                                edge_s = true;
+                            }
                         }
                     }
                 }
                 if wet {
                     mask |= 1u16 << (gy * 4 + gx);
-                    if edge_w && gx > 0 { mask |= 1u16 << (gy * 4 + (gx - 1)); }
-                    if edge_e && gx < 3 { mask |= 1u16 << (gy * 4 + (gx + 1)); }
-                    if edge_n && gy > 0 { mask |= 1u16 << ((gy - 1) * 4 + gx); }
-                    if edge_s && gy < 3 { mask |= 1u16 << ((gy + 1) * 4 + gx); }
+                    if edge_w && gx > 0 {
+                        mask |= 1u16 << (gy * 4 + (gx - 1));
+                    }
+                    if edge_e && gx < 3 {
+                        mask |= 1u16 << (gy * 4 + (gx + 1));
+                    }
+                    if edge_n && gy > 0 {
+                        mask |= 1u16 << ((gy - 1) * 4 + gx);
+                    }
+                    if edge_s && gy < 3 {
+                        mask |= 1u16 << ((gy + 1) * 4 + gx);
+                    }
                 }
             }
         }

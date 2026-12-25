@@ -106,10 +106,7 @@ fn b64_val(c: u8) -> Option<u8> {
 }
 
 fn b64_decode(input: &str) -> Result<Vec<u8>, String> {
-    let clean: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if clean.is_empty() {
         return Ok(Vec::new());
     }
@@ -283,7 +280,11 @@ pub fn extract_bare_transparent_ink_rgba8(srgb_rgba: &[u8], premultiplied: bool)
         let (or, og, ob) = if premultiplied {
             (pr, pg, pb)
         } else if a > 1e-6 {
-            ((pr / a).clamp(0.0, 1.0), (pg / a).clamp(0.0, 1.0), (pb / a).clamp(0.0, 1.0))
+            (
+                (pr / a).clamp(0.0, 1.0),
+                (pg / a).clamp(0.0, 1.0),
+                (pb / a).clamp(0.0, 1.0),
+            )
         } else {
             (0.0, 0.0, 0.0)
         };
@@ -364,13 +365,7 @@ impl SpectralInkWorld {
                 let delta =
                     self.render_rect_transparent_delta_rgba8(0, 0, w, h, Some(pre_buf), false);
                 composite_transparent_delta_over_srgb(
-                    shown_buf,
-                    w as usize,
-                    0,
-                    0,
-                    w as usize,
-                    h as usize,
-                    &delta,
+                    shown_buf, w as usize, 0, 0, w as usize, h as usize, &delta,
                 );
                 let truth = self.render_rect_srgb_rgba8(0, 0, w, h);
                 pr.inspect_frame(shown_buf, &truth, w as usize, h as usize);

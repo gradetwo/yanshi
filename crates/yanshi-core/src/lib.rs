@@ -16,6 +16,7 @@ pub mod log;
 pub mod orientation;
 pub mod probe;
 pub mod resample;
+pub mod rng;
 pub mod seq;
 pub mod snapshot;
 pub mod state;

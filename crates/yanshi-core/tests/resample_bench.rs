@@ -5,10 +5,7 @@ fn pattern(w: u32, h: u32) -> Vec<u8> {
     let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
     for byte in out.iter_mut() {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        *byte = (state >> 24) as u8;
+        *byte = (yanshi_core::rng::xorshift64_unit(&mut state) * 256.0) as u8;
     }
     out
 }

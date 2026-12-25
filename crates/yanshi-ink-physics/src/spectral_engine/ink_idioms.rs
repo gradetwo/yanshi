@@ -14,15 +14,7 @@ use crate::spectral_engine::km8::TileSlotSpec;
 use crate::spectral_engine::leash_stamp::{LeashBrushConfig, LeashStrokeSample};
 use crate::spectral_engine::SpectralInkWorld;
 
-#[inline]
-fn xorshift64(state: &mut u64) -> f32 {
-    let mut x = if *state == 0 { 0x9E37_79B9_7F4A_7C15 } else { *state };
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    *state = x;
-    ((x >> 40) as f32) * (1.0 / 16_777_216.0)
-}
+use yanshi_core::rng::xorshift64_unit as xorshift64;
 
 /// 生成的单笔牵引控制包（可直接传入 `apply_leash_teardrop_stroke` 或导出为 Agent 笔迹）。
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -95,12 +87,18 @@ pub enum InkIdiomSpec {
 }
 
 /// 执行 `apply_ink_idiom` 的统计回执。
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct InkIdiomReport {
     pub stroke_count: usize,
     pub total_stamps: usize,
     pub total_pinned_mass: f32,
     pub total_mobile_mass: f32,
+    /// 行笔中途墨尽被迫停笔的笔画数（响亮信号，不静默）。
+    #[serde(default)]
+    pub ink_exhausted_strokes: usize,
+    /// 各笔画越界钳位记录汇总（空表示无钳位）。
+    #[serde(default)]
+    pub clamped_inputs: Vec<String>,
 }
 
 fn sample_polyline(pts: &[[f32; 2]], t: f32) -> [f32; 2] {
@@ -124,7 +122,11 @@ fn sample_polyline(pts: &[[f32; 2]], t: f32) -> [f32; 2] {
     let mut target = tc * total;
     for (i, &l) in segs.iter().enumerate() {
         if target <= l || i + 1 == segs.len() {
-            let u = if l > 1e-6 { (target / l).clamp(0.0, 1.0) } else { 0.0 };
+            let u = if l > 1e-6 {
+                (target / l).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             return [
                 pts[i][0] + (pts[i + 1][0] - pts[i][0]) * u,
                 pts[i][1] + (pts[i + 1][1] - pts[i][1]) * u,
@@ -151,9 +153,9 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
             }
             let mut rng = *seed ^ 0x51A7_1001;
             let bw = brush_width_mm.max(1.5);
-            // 紧密重叠行距（0.42 * bw）配合单笔 MAX 融合，彻底消除平行灰带与行间白缝
-            let row_pitch = (bw * 0.34).max(0.8);
-            let rows = ((*slope_depth_mm / row_pitch).ceil() as usize).clamp(4, 28);
+            // 行距约 0.55 * bw：行间仍重叠无白缝，但之字行迹与退墨梯度读得出来（旧 0.34 压成死黑拱形）
+            let row_pitch = (bw * 0.46).max(0.8);
+            let rows = ((*slope_depth_mm / row_pitch).ceil() as usize).clamp(4, 24);
             let cols = 18usize;
 
             // 找到山峰最高点（y 最小）的归一化位置 u_peak，用于峰顶收束、山脚扇形展开
@@ -201,13 +203,14 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
 
                     // 峰顶重按饱墨 -> 山腹润淡 -> 山脚提笔疾扫化入雾白
                     let bell = 0.75 + 0.25 * (u_raw * std::f32::consts::PI).sin();
-                    let p = (0.90 * libm::powf(1.0 - frac_y * 0.76, 1.10) * bell).clamp(0.20, 0.95);
+                    // 峰顶重按浓墨 -> 山脚提笔淡扫：压力与墨量双梯度退入雾白
+                    let p = (0.95 * libm::powf(1.0 - frac_y * 0.58, 1.05) * bell).clamp(0.30, 0.95);
                     let dt = (0.022 - 0.010 * frac_y).clamp(0.010, 0.024);
                     samples.push(LeashStrokeSample {
                         x_mm: base_x,
                         y_mm: base_y + y_off,
                         pressure: p,
-                        altitude_rad: 0.54 + 0.14 * frac_y, // 卧笔侧锋扫坡
+                        altitude_rad: 0.66 + 0.22 * frac_y, // 侧锋扫坡，山脚渐提
                         azimuth: [if reverse { 1.0 } else { -1.0 }, -0.45],
                         dt_s: dt,
                     });
@@ -220,10 +223,11 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
                 paper_friction: 0.36,
                 paper_grain: 0.52,
                 initial_load: initial_load.clamp(0.25, 0.95),
-                // 与多行紧密扫坡面积匹配，让峰顶沉润、山腰过渡、山脚自然退墨入雾
-                capacity: 0.62,
+                // 小容量使单笔之字行程内墨量真实耗尽：峰顶浓、山腰淡、山脚雾白
+                capacity: 0.55,
                 pigment_strength: 0.78,
                 seed: xorshift64(&mut rng),
+                entry_bluntness: 0.8,
             };
             vec![InkIdiomStroke {
                 cfg,
@@ -275,11 +279,11 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
                 let cid = i % num_clusters;
                 let member_rank = i / num_clusters; // 0=主干长皴, 1=伴随中皴, 2+=短枯辅皴
                 let u_center = cluster_centers[cid];
-                let u = (u_center + (xorshift64(&mut rng) - 0.5) * 0.11).clamp(0.04, 0.96);
+                let u = (u_center + (xorshift64(&mut rng) - 0.5) * 0.20).clamp(0.04, 0.96);
                 let ridge_pt = sample_polyline(ridge_mm, u);
 
                 // 层层披叠：起笔沿山坡纵向错落分布，而非齐平排在一条横线上
-                let tier_drop = base_len * (0.04 + 0.48 * xorshift64(&mut rng));
+                let tier_drop = base_len * (0.08 + 0.80 * xorshift64(&mut rng));
                 let start = [
                     ridge_pt[0] + (xorshift64(&mut rng) - 0.5) * brush_width_mm * 1.4,
                     ridge_pt[1] + tier_drop,
@@ -288,11 +292,11 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
                 // 顺山势斜披：峰左向左下斜披（~115°-140°），峰右向右下斜披（~42°-68°）
                 let side_sign = if u < u_peak { 1.0f32 } else { -1.0f32 };
                 let flank_dist = ((u - u_peak).abs() / 0.5).clamp(0.25, 1.0);
-                let slope_fan = std::f32::consts::FRAC_PI_2 + side_sign * (0.36 + 0.34 * flank_dist);
+                let slope_fan =
+                    std::f32::consts::FRAC_PI_2 + side_sign * (0.36 + 0.34 * flank_dist);
                 // 融合调用方 slope_angle_rad 与山势自然斜披角
-                let ang = 0.72 * slope_fan
-                    + 0.28 * slope_angle_rad
-                    + (xorshift64(&mut rng) - 0.5) * 0.22;
+                let ang =
+                    0.72 * slope_fan + 0.28 * slope_angle_rad + (xorshift64(&mut rng) - 0.5) * 0.22;
                 let dir_x = ang.cos();
                 let dir_y = ang.sin();
                 let perp_x = -dir_y;
@@ -305,7 +309,7 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
                     _ => 0.32 + 0.26 * xorshift64(&mut rng),
                 };
                 let len = (base_len * len_mul).max(2.5);
-                let bow1 = (xorshift64(&mut rng) - 0.5) * len * 0.28;
+                let bow1 = (xorshift64(&mut rng) - 0.5) * len * 0.12;
                 let bow2 = (xorshift64(&mut rng) - 0.5) * len * 0.10;
                 let steps = 10usize;
                 let mut samples = Vec::with_capacity(steps + 1);
@@ -317,8 +321,9 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
                     let x = start[0] + dir_x * len * t + perp_x * curve;
                     let y = start[1] + dir_y * len * t + perp_y * curve;
                     // 轻入 -> 腹微按 -> 枯笔拖尖
-                    let p = (0.14 + 0.48 * libm::powf((t * std::f32::consts::PI).sin().max(0.0), 0.75))
-                        .clamp(0.08, 0.70);
+                    let p = (0.16
+                        + 0.42 * libm::powf((t * std::f32::consts::PI).sin().max(0.0), 0.75))
+                    .clamp(0.08, 0.80);
                     samples.push(LeashStrokeSample {
                         x_mm: x,
                         y_mm: y,
@@ -329,14 +334,16 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
                     });
                 }
                 let cfg = LeashBrushConfig {
-                    max_width_mm: (brush_width_mm.max(0.8) * (0.78 + 0.44 * xorshift64(&mut rng))),
+                    max_width_mm: (brush_width_mm.max(0.8) * (0.52 + 0.30 * xorshift64(&mut rng))),
                     softness: 0.36,
                     paper_friction: 0.70,
                     paper_grain: 0.78,
-                    initial_load: 0.22 + 0.22 * xorshift64(&mut rng),
-                    capacity: 0.48,
-                    pigment_strength: 0.88,
+                    // 皴笔须压得住山体淡墨：蓄墨与浓度抬升，干度仍由低容量与疾行拉开飞白
+                    initial_load: 0.32 + 0.20 * xorshift64(&mut rng),
+                    capacity: 0.22,
+                    pigment_strength: 1.30,
                     seed: xorshift64(&mut rng),
+                    entry_bluntness: 0.35,
                 };
                 out.push(InkIdiomStroke {
                     cfg,
@@ -358,52 +365,75 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
             }
             let mut rng = *seed ^ 0xD075_3003;
             let r_base = radius_mm.max(0.5);
-            let mut out = Vec::with_capacity(centers_mm.len());
-            for &c in centers_mm {
-                let scale = 0.7 + 0.65 * xorshift64(&mut rng);
-                let ang = xorshift64(&mut rng) * std::f32::consts::TAU;
-                let jitter = r_base * 0.35 * scale;
-                let samples = vec![
-                    LeashStrokeSample {
-                        x_mm: c[0] - ang.cos() * jitter * 0.5,
-                        y_mm: c[1] - ang.sin() * jitter * 0.5,
-                        pressure: 0.55,
-                        altitude_rad: 1.25,
-                        azimuth: [ang.cos(), ang.sin()],
-                        dt_s: 0.016,
-                    },
-                    LeashStrokeSample {
-                        x_mm: c[0],
-                        y_mm: c[1],
-                        pressure: 0.92,
-                        altitude_rad: 1.15,
-                        azimuth: [ang.cos(), ang.sin()],
-                        dt_s: 0.032, // 原位短停顿笔
-                    },
-                    LeashStrokeSample {
-                        x_mm: c[0] + ang.cos() * jitter,
-                        y_mm: c[1] + ang.sin() * jitter,
-                        pressure: 0.35,
-                        altitude_rad: 1.30,
-                        azimuth: [ang.cos(), ang.sin()],
-                        dt_s: 0.016,
-                    },
+            let mut out = Vec::with_capacity(centers_mm.len() * 2);
+            // 单个苔点：原位顿笔短停，大小/浓淡由 scale 与 tone 双随机拉开。
+            let dot = |out: &mut Vec<InkIdiomStroke>,
+                       rng: &mut u64,
+                       c: [f32; 2],
+                       scale: f32,
+                       tone: f32| {
+                let ang = xorshift64(rng) * std::f32::consts::TAU;
+                let jitter = r_base * 0.30 * scale;
+                let az = [ang.cos(), ang.sin()];
+                // 五采样顿笔：入笔展开、重按停留、微提收点，足迹压满成苔而非细点
+                let prof = [
+                    (0.55f32, 0.030f32),
+                    (0.92, 0.055),
+                    (0.98, 0.060),
+                    (0.80, 0.045),
+                    (0.38, 0.028),
                 ];
+                let samples = prof
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &(pressure, dt_s))| {
+                        let u = (i as f32) / 4.0 - 0.5;
+                        LeashStrokeSample {
+                            x_mm: c[0] + az[0] * jitter * u,
+                            y_mm: c[1] + az[1] * jitter * u,
+                            pressure,
+                            altitude_rad: 1.22,
+                            azimuth: az,
+                            dt_s,
+                        }
+                    })
+                    .collect();
                 let cfg = LeashBrushConfig {
                     max_width_mm: (r_base * 2.0 * scale).max(1.0),
-                    softness: 0.45,
-                    paper_friction: 0.60,
-                    paper_grain: 0.55,
-                    initial_load: 0.65 + 0.30 * xorshift64(&mut rng),
+                    softness: 0.78,
+                    paper_friction: 0.52,
+                    paper_grain: 0.82,
+                    initial_load: 0.25 + 0.62 * tone,
                     capacity: 0.9,
-                    pigment_strength: 1.15,
-                    seed: xorshift64(&mut rng),
+                    pigment_strength: 0.20 + 0.85 * tone,
+                    seed: xorshift64(rng),
+                    entry_bluntness: 1.0,
                 };
                 out.push(InkIdiomStroke {
                     cfg,
                     pigment_name: pigment.clone(),
                     samples,
                 });
+            };
+            for &c in centers_mm {
+                // 大小疏密浓淡变化：主点 scale 0.55..1.65、tone 全程随机；
+                // 约半数主点带 1-2 个卫星小点，聚散成苔。
+                let scale = 0.55 + 0.85 * xorshift64(&mut rng);
+                let tone = xorshift64(&mut rng);
+                dot(&mut out, &mut rng, c, scale, tone);
+                let satellites = if xorshift64(&mut rng) < 0.55 {
+                    1 + (xorshift64(&mut rng) * 2.0) as usize
+                } else {
+                    0
+                };
+                for _ in 0..satellites {
+                    let ang = xorshift64(&mut rng) * std::f32::consts::TAU;
+                    let dist = r_base * (1.6 + 1.8 * xorshift64(&mut rng));
+                    let sc = [c[0] + ang.cos() * dist, c[1] + ang.sin() * dist * 0.7];
+                    let s_scale = 0.28 + 0.45 * xorshift64(&mut rng);
+                    let s_tone = xorshift64(&mut rng);
+                    dot(&mut out, &mut rng, sc, s_scale, s_tone);
+                }
             }
             out
         }
@@ -438,14 +468,14 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
                     0.18 + 0.77 * u * (2.0 - u)
                 } else {
                     let u = (t - 0.28) / 0.72;
-                    (0.95 * libm::powf(1.0 - u, 1.45)).max(0.06)
+                    (0.95 * libm::powf(1.0 - u, 1.15)).max(0.06)
                 };
                 let dt = if t < 0.28 { 0.018 } else { 0.010 };
                 samples.push(LeashStrokeSample {
                     x_mm: x,
                     y_mm: y,
                     pressure: p,
-                    altitude_rad: 1.38,
+                    altitude_rad: 1.08, // 微侧锋：叶面一面齐一面毛，显墨质而非平涂
                     azimuth: [-dir_x, -dir_y],
                     dt_s: dt,
                 });
@@ -454,12 +484,14 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
             let cfg = LeashBrushConfig {
                 max_width_mm: max_width_mm.max(1.2),
                 softness: 0.50,
-                paper_friction: 0.45,
-                paper_grain: 0.38,
-                initial_load: 0.85,
-                capacity: 1.0,
-                pigment_strength: 1.0,
+                paper_friction: 0.62,
+                // 干笔墨质：低蓄墨 + 高纸纹 + 小容量，叶身拉出笔毛飞白与浓淡梯度
+                paper_grain: 0.74,
+                initial_load: 0.30,
+                capacity: 0.36,
+                pigment_strength: 0.88,
                 seed: xorshift64(&mut rng),
+                entry_bluntness: 0.12,
             };
             vec![InkIdiomStroke {
                 cfg,
@@ -478,52 +510,45 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
         } => {
             let mut rng = *seed ^ 0x9104_5005;
             let rad = radius_mm.max(1.5);
-            let mut out = Vec::with_capacity(9);
+            let mut out = Vec::with_capacity(12);
 
-            // 1. 五瓣绕心水滴足迹
+            // 1. 五瓣：每瓣为绕心弧形宽笔（瓣面圆润、瓣尖微缺），五瓣相叠成花，
+            //    不再是五根径向泪滴读作星号。瓣心向外弧扫，压力中段最重。
             for k in 0..5 {
                 let ang = rotation_rad
                     + (k as f32) * (std::f32::consts::TAU / 5.0)
-                    + (xorshift64(&mut rng) - 0.5) * 0.14;
-                let dx = ang.cos();
-                let dy = ang.sin();
-                let r_in = rad * 0.22;
-                let r_out = rad * (0.85 + 0.18 * xorshift64(&mut rng));
-                let samples = vec![
-                    LeashStrokeSample {
-                        x_mm: center_mm[0] + dx * r_in,
-                        y_mm: center_mm[1] + dy * r_in,
-                        pressure: 0.28,
-                        altitude_rad: 1.15,
-                        azimuth: [-dx, -dy],
-                        dt_s: 0.016,
-                    },
-                    LeashStrokeSample {
-                        x_mm: center_mm[0] + dx * (r_in + (r_out - r_in) * 0.65),
-                        y_mm: center_mm[1] + dy * (r_in + (r_out - r_in) * 0.65),
-                        pressure: 0.88,
-                        altitude_rad: 1.05,
-                        azimuth: [-dx, -dy],
-                        dt_s: 0.022,
-                    },
-                    LeashStrokeSample {
-                        x_mm: center_mm[0] + dx * r_out,
-                        y_mm: center_mm[1] + dy * r_out,
-                        pressure: 0.42,
-                        altitude_rad: 1.25,
-                        azimuth: [-dx, -dy],
-                        dt_s: 0.014,
-                    },
-                ];
+                    + (xorshift64(&mut rng) - 0.5) * 0.12;
+                let reach = rad * (0.78 + 0.22 * xorshift64(&mut rng));
+                let steps = 6usize;
+                let mut samples = Vec::with_capacity(steps + 1);
+                for i in 0..=steps {
+                    let u = (i as f32) / (steps as f32);
+                    // 弧线：半径先张后收、角度横扫约 1.0 rad，瓣形如圆匙
+                    let rr = reach
+                        * (0.14
+                            + 0.52 * libm::powf((u * std::f32::consts::PI).sin().max(0.0), 0.65));
+                    let a = ang + (u - 0.5) * 1.05;
+                    let pressure =
+                        0.42 + 0.55 * libm::powf((u * std::f32::consts::PI).sin().max(0.0), 0.8);
+                    samples.push(LeashStrokeSample {
+                        x_mm: center_mm[0] + a.cos() * rr,
+                        y_mm: center_mm[1] + a.sin() * rr,
+                        pressure,
+                        altitude_rad: 1.12,
+                        azimuth: [-a.cos(), -a.sin()],
+                        dt_s: 0.020,
+                    });
+                }
                 let cfg = LeashBrushConfig {
-                    max_width_mm: (rad * 0.85).max(1.2),
-                    softness: 0.62,
-                    paper_friction: 0.40,
-                    paper_grain: 0.35,
-                    initial_load: 0.72 + 0.16 * xorshift64(&mut rng),
-                    capacity: 0.95,
-                    pigment_strength: 0.82,
+                    max_width_mm: (rad * 0.74).max(1.2),
+                    softness: 0.88,
+                    paper_friction: 0.34,
+                    paper_grain: 0.30,
+                    initial_load: 0.34 + 0.26 * xorshift64(&mut rng),
+                    capacity: 0.80,
+                    pigment_strength: 0.34,
                     seed: xorshift64(&mut rng),
+                    entry_bluntness: 0.85,
                 };
                 out.push(InkIdiomStroke {
                     cfg,
@@ -532,28 +557,28 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
                 });
             }
 
-            // 2. 延后细焦墨花丝与花药（4 根）
-            for k in 0..4 {
+            // 2. 花丝花药（7 根）：细线自花心放射、末端点按成药，压在瓣面之上可读。
+            for k in 0..7 {
                 let ang = rotation_rad
-                    + 0.32
-                    + (k as f32) * (std::f32::consts::TAU / 4.0)
-                    + (xorshift64(&mut rng) - 0.5) * 0.25;
+                    + 0.30
+                    + (k as f32) * (std::f32::consts::TAU / 7.0)
+                    + (xorshift64(&mut rng) - 0.5) * 0.22;
                 let dx = ang.cos();
                 let dy = ang.sin();
-                let r_tip = rad * (0.45 + 0.18 * xorshift64(&mut rng));
+                let r_tip = rad * (0.52 + 0.20 * xorshift64(&mut rng));
                 let samples = vec![
                     LeashStrokeSample {
                         x_mm: center_mm[0],
                         y_mm: center_mm[1],
-                        pressure: 0.20,
+                        pressure: 0.22,
                         altitude_rad: 1.48,
                         azimuth: [-dx, -dy],
                         dt_s: 0.012,
                     },
                     LeashStrokeSample {
-                        x_mm: center_mm[0] + dx * r_tip * 0.75,
-                        y_mm: center_mm[1] + dy * r_tip * 0.75,
-                        pressure: 0.24,
+                        x_mm: center_mm[0] + dx * r_tip * 0.72,
+                        y_mm: center_mm[1] + dy * r_tip * 0.72,
+                        pressure: 0.26,
                         altitude_rad: 1.48,
                         azimuth: [-dx, -dy],
                         dt_s: 0.012,
@@ -561,21 +586,30 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
                     LeashStrokeSample {
                         x_mm: center_mm[0] + dx * r_tip,
                         y_mm: center_mm[1] + dy * r_tip,
-                        pressure: 0.78, // 花药点按
+                        pressure: 0.95, // 花药点按
                         altitude_rad: 1.40,
                         azimuth: [-dx, -dy],
-                        dt_s: 0.020,
+                        dt_s: 0.026,
+                    },
+                    LeashStrokeSample {
+                        x_mm: center_mm[0] + dx * r_tip * 1.02,
+                        y_mm: center_mm[1] + dy * r_tip * 1.02,
+                        pressure: 0.55,
+                        altitude_rad: 1.42,
+                        azimuth: [-dx, -dy],
+                        dt_s: 0.018,
                     },
                 ];
                 let cfg = LeashBrushConfig {
-                    max_width_mm: (rad * 0.18).max(0.55),
+                    max_width_mm: (rad * 0.20).clamp(0.55, 2.4),
                     softness: 0.30,
                     paper_friction: 0.50,
                     paper_grain: 0.30,
-                    initial_load: 0.90,
+                    initial_load: 0.92,
                     capacity: 1.0,
-                    pigment_strength: 1.15,
+                    pigment_strength: 1.35,
                     seed: xorshift64(&mut rng),
+                    entry_bluntness: 0.4,
                 };
                 out.push(InkIdiomStroke {
                     cfg,
@@ -600,9 +634,11 @@ impl SpectralInkWorld {
     ) -> InkIdiomReport {
         let strokes = synthesize_ink_idiom(spec);
         let mut total_stamps = 0usize;
+        let mut ink_exhausted_strokes = 0usize;
+        let mut clamped_inputs: Vec<String> = Vec::new();
         for st in &strokes {
             let pigment = TileSlotSpec::from_pigment_name(&st.pigment_name);
-            total_stamps += self.apply_leash_teardrop_stroke(
+            let rep = self.apply_leash_teardrop_stroke_reported(
                 &st.samples,
                 st.cfg,
                 pigment,
@@ -610,6 +646,11 @@ impl SpectralInkWorld {
                 fluid_dt_s,
                 evaporation_enabled,
             );
+            total_stamps += rep.stamp_count;
+            if rep.ink_exhausted {
+                ink_exhausted_strokes += 1;
+            }
+            clamped_inputs.extend(rep.clamped_inputs);
         }
         if evolve_steps > 0 {
             self.step_fluid(evolve_steps, fluid_dt_s, evaporation_enabled);
@@ -630,6 +671,8 @@ impl SpectralInkWorld {
             total_stamps,
             total_pinned_mass,
             total_mobile_mass,
+            ink_exhausted_strokes,
+            clamped_inputs,
         }
     }
 }

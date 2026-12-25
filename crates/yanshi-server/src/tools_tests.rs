@@ -3676,7 +3676,10 @@ fn plan_xieyi_leash_idioms_execute_cleanly_through_mcp_brush_stroke() {
             "plan_xieyi_strokes failed for {subj}: {plan}"
         );
         let stroke0 = &plan["strokes"][0]["brush_stroke_args"];
-        assert!(stroke0.get("leash_cfg").is_some(), "{subj} must emit leash_cfg");
+        assert!(
+            stroke0.get("leash_cfg").is_some(),
+            "{subj} must emit leash_cfg"
+        );
 
         let res = registry.call(&mut ctx, "brush_stroke", stroke0);
         assert_eq!(

@@ -317,7 +317,7 @@ fn measure_tile_seam_max_delta(
         for y in 0..height {
             let ds = (luma_at(shown_rgba, bx, y) - luma_at(shown_rgba, bx - 1, y)).abs();
             let dt = (luma_at(truth_rgba, bx, y) - luma_at(truth_rgba, bx - 1, y)).abs();
-            let excess = (ds - dt).max(0).min(255) as u8;
+            let excess = (ds - dt).clamp(0, 255) as u8;
             if excess > max_delta {
                 max_delta = excess;
             }
@@ -330,7 +330,7 @@ fn measure_tile_seam_max_delta(
         for x in 0..width {
             let ds = (luma_at(shown_rgba, x, by) - luma_at(shown_rgba, x, by - 1)).abs();
             let dt = (luma_at(truth_rgba, x, by) - luma_at(truth_rgba, x, by - 1)).abs();
-            let excess = (ds - dt).max(0).min(255) as u8;
+            let excess = (ds - dt).clamp(0, 255) as u8;
             if excess > max_delta {
                 max_delta = excess;
             }
