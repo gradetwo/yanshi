@@ -180,7 +180,7 @@ pub fn export_animation(
                 "-c:v",
                 "libx264",
                 "-preset",
-                "medium",
+                "fast",
                 "-crf",
                 &opts.crf.clamp(0, 51).to_string(),
                 "-pix_fmt",
@@ -241,9 +241,27 @@ pub fn export_animation(
             .stdin
             .take()
             .ok_or_else(|| ExportError::FfmpegSpawn("无法获取 ffmpeg stdin".to_owned()))?;
-        for frame in 0..total_frames {
-            let rgba = render_frame_maybe_scaled(engine, frame, out_w, out_h, opts);
-            stdin.write_all(&rgba)?;
+        let can_parallel = !engine.has_ink_physics() && !opts.onion_skin.enabled && total_frames > 1;
+        if can_parallel {
+            let threads = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(2)
+                .clamp(2, 8);
+            let batch_size = (threads * 2).min(16) as u32;
+            let mut start = 0u32;
+            while start < total_frames {
+                let end = (start + batch_size).min(total_frames);
+                let frames = render_batch_parallel(engine, start, end, out_w, out_h, opts, threads);
+                for rgba in frames {
+                    stdin.write_all(&rgba)?;
+                }
+                start = end;
+            }
+        } else {
+            for frame in 0..total_frames {
+                let rgba = render_frame_maybe_scaled(engine, frame, out_w, out_h, opts);
+                stdin.write_all(&rgba)?;
+            }
         }
         stdin.flush()?;
     }
@@ -261,6 +279,57 @@ pub fn export_animation(
         fps,
         format: opts.format,
     })
+}
+
+fn render_batch_parallel(
+    engine: &AnimationEngine,
+    start: u32,
+    end: u32,
+    out_w: u32,
+    out_h: u32,
+    opts: ExportOptions,
+    threads: usize,
+) -> Vec<Vec<u8>> {
+    let count = (end - start) as usize;
+    let workers = threads.min(count).max(1);
+    let mut results: Vec<Vec<u8>> = (0..count).map(|_| Vec::new()).collect();
+    let chunk_len = count.div_ceil(workers);
+    std::thread::scope(|scope| {
+        for (worker_idx, slice) in results.chunks_mut(chunk_len).enumerate() {
+            let base_frame = start + (worker_idx * chunk_len) as u32;
+            scope.spawn(move || {
+                for (i, slot) in slice.iter_mut().enumerate() {
+                    let frame = base_frame + i as u32;
+                    *slot = render_frame_maybe_scaled_readonly(engine, frame, out_w, out_h, opts);
+                }
+            });
+        }
+    });
+    results
+}
+
+fn render_frame_maybe_scaled_readonly(
+    engine: &AnimationEngine,
+    frame: u32,
+    out_w: u32,
+    out_h: u32,
+    opts: ExportOptions,
+) -> Vec<u8> {
+    let full = if opts.motion_blur_samples > 1 {
+        engine.render_frame_motion_blur_readonly(
+            frame,
+            opts.motion_blur_samples,
+            opts.shutter_angle_deg,
+        )
+    } else {
+        engine.render_frame_at_readonly(frame as f32)
+    };
+    let src_w = engine.project().width;
+    let src_h = engine.project().height;
+    if src_w == out_w && src_h == out_h {
+        return full;
+    }
+    scale_rgba_bilinear(&full, src_w, src_h, out_w, out_h)
 }
 
 fn render_frame_maybe_scaled(
