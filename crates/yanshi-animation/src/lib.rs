@@ -27,8 +27,9 @@ pub use rig::{
     BoneAttachment, BoneAttachmentShape, BoneDef, Rig2D, SolvedBone, TwoBoneIkConstraint,
 };
 pub use timeline::{
-    AnimationProject, BlendMode, CelFrame, ExposureMode, InkStrokeClip, LoopMode, MorphKeyframe,
-    OnionSkinConfig, PaperLockMode, TimelineMarker, Track, TrackKind, VectorShape,
+    decode_base64, encode_base64, AnimationProject, BlendMode, CelFrame, ExposureMode,
+    InkStrokeClip, LoopMode, MorphKeyframe, OnionSkinConfig, PaperLockMode, TimelineMarker, Track,
+    TrackKind, VectorShape,
 };
 
 #[cfg(test)]

@@ -1,0 +1,1053 @@
+//! **通用 2D 动画与水墨视频 MCP 工具链**（接入 `yanshi-animation`）。
+//!
+//! 暴露 7 个服务端 MCP 工具：
+//! - `create_animation`：创建/初始化动画工程（支持空白、内置预设 `tadpoles`/`product_ad`/`cartoon` 或导入完整 JSON）
+//! - `add_animation_track`：添加/更新动画轨道（支持元素组 `group`、静态矢量、赛璐璐逐帧、矢量形变、2D 骨骼、真物理水墨，以及直接抓取当前文档画布/图层 `from_layer_id` / `from_canvas`）
+//! - `set_animation_keyframe`：设置任意元素、元素组或 2D 虚拟摄影机的关键帧与缓动曲线
+//! - `add_animation_ink_stroke`：向水墨物理轨道追加渐进落笔与湿墨晕染笔触
+//! - `get_animation_state`：查看当前文档动画工程结构、轨道树、标记与完整 JSON
+//! - `render_animation_frame`：渲染单帧预览（支持洋葱皮、缩放代理、路径沙箱落盘或 base64 内嵌）
+//! - `export_animation_video`：导出完整动画视频（MP4 / WebM Alpha / ProRes 4444 / GIF / APNG / PNG 序列，走 `guarded_output_path` 沙箱）
+
+use super::*;
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, OnceLock};
+
+use yanshi_animation::{
+    encode_base64, export_animation, presets, AnimTrack, AnimationEngine, AnimationProject,
+    BlendMode, Camera2D, Easing, ExportFormat, ExportOptions, ExposureMode, InkStrokeClip,
+    LoopMode, OnionSkinConfig, PaperLockMode, Track, TrackKind, Transform2D,
+};
+
+const MAX_ANIMATION_PROJECTS: usize = 16;
+
+struct AnimationProjectStore {
+    projects: HashMap<String, AnimationProject>,
+    order: VecDeque<String>,
+}
+
+static ANIMATION_STORE: OnceLock<Mutex<AnimationProjectStore>> = OnceLock::new();
+
+fn animation_store() -> &'static Mutex<AnimationProjectStore> {
+    ANIMATION_STORE.get_or_init(|| {
+        Mutex::new(AnimationProjectStore {
+            projects: HashMap::new(),
+            order: VecDeque::new(),
+        })
+    })
+}
+
+fn animation_doc_key(ctx: &ToolContext<'_>, args: &Map<String, Value>) -> String {
+    args.get("doc_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if ctx.doc_id.is_empty() {
+                "default".to_owned()
+            } else {
+                ctx.doc_id.clone()
+            }
+        })
+}
+
+fn store_put_project(key: String, project: AnimationProject) {
+    let mut guard = animation_store().lock().unwrap_or_else(|e| e.into_inner());
+    guard.order.retain(|k| k != &key);
+    while guard.projects.len() >= MAX_ANIMATION_PROJECTS {
+        if let Some(oldest) = guard.order.pop_front() {
+            guard.projects.remove(&oldest);
+        } else {
+            guard.projects.clear();
+            break;
+        }
+    }
+    guard.order.push_back(key.clone());
+    guard.projects.insert(key, project);
+}
+
+fn store_get_project(key: &str) -> Option<AnimationProject> {
+    let mut guard = animation_store().lock().unwrap_or_else(|e| e.into_inner());
+    let proj = guard.projects.get(key).cloned()?;
+    guard.order.retain(|k| k != key);
+    guard.order.push_back(key.to_owned());
+    Some(proj)
+}
+
+fn store_with_project_mut<R>(
+    key: &str,
+    f: impl FnOnce(&mut AnimationProject) -> Result<R>,
+) -> Result<R> {
+    let mut guard = animation_store().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(proj) = guard.projects.get_mut(key) else {
+        return Err(err_detail!(
+            ReferenceNotFound,
+            format!("当前文档（{key}）尚未初始化动画工程 ⇒ 请先调用 create_animation")
+        ));
+    };
+    let out = f(proj)?;
+    guard.order.retain(|k| k != key);
+    guard.order.push_back(key.to_owned());
+    Ok(out)
+}
+
+fn parse_easing(val: Option<&Value>) -> Result<Easing> {
+    let Some(v) = val else {
+        return Ok(Easing::Linear);
+    };
+    if let Some(s) = v.as_str() {
+        return match s {
+            "step" => Ok(Easing::Step),
+            "linear" => Ok(Easing::Linear),
+            "ease_in_quad" | "ease_in" => Ok(Easing::EaseInQuad),
+            "ease_out_quad" | "ease_out" => Ok(Easing::EaseOutQuad),
+            "ease_in_out_quad" | "ease_in_out" => Ok(Easing::EaseInOutQuad),
+            "ease_in_out_cubic" => Ok(Easing::EaseInOutCubic),
+            "spring" => Ok(Easing::Spring {
+                stiffness: 160.0,
+                damping: 14.0,
+            }),
+            other => {
+                return Err(err_detail!(
+                    InvalidArgument,
+                    format!("未知缓动曲线: {other}")
+                ))
+            }
+        };
+    }
+    serde_json::from_value::<Easing>(v.clone())
+        .map_err(|e| err_detail!(InvalidArgument, format!("解析 easing 失败: {e}")))
+}
+
+fn parse_paper_lock(s: Option<&str>) -> PaperLockMode {
+    match s {
+        Some("world_space" | "world") => PaperLockMode::WorldSpace,
+        Some("none" | "transparent") => PaperLockMode::None,
+        _ => PaperLockMode::ScreenSpace,
+    }
+}
+
+fn parse_blend_mode(s: Option<&str>) -> BlendMode {
+    match s {
+        Some("multiply") => BlendMode::Multiply,
+        Some("screen") => BlendMode::Screen,
+        _ => BlendMode::SrcOver,
+    }
+}
+
+fn parse_exposure(val: Option<&Value>) -> ExposureMode {
+    let Some(v) = val else {
+        return ExposureMode::OnOnes;
+    };
+    if let Some(s) = v.as_str() {
+        return match s {
+            "on_twos" | "twos" | "2" => ExposureMode::OnTwos,
+            "on_threes" | "threes" | "3" => ExposureMode::OnThrees,
+            _ => ExposureMode::OnOnes,
+        };
+    }
+    if let Some(n) = v.as_u64() {
+        return match n {
+            0 | 1 => ExposureMode::OnOnes,
+            2 => ExposureMode::OnTwos,
+            3 => ExposureMode::OnThrees,
+            hold => ExposureMode::Custom {
+                hold: hold.min(60) as u32,
+            },
+        };
+    }
+    serde_json::from_value::<ExposureMode>(v.clone()).unwrap_or(ExposureMode::OnOnes)
+}
+
+fn parse_rgba4(val: Option<&Value>, default: [u8; 4]) -> [u8; 4] {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return default;
+    };
+    if arr.len() < 3 {
+        return default;
+    }
+    let ch = |idx: usize, fb: u8| -> u8 {
+        arr.get(idx)
+            .and_then(Value::as_f64)
+            .map(|n| n.clamp(0.0, 255.0).round() as u8)
+            .unwrap_or(fb)
+    };
+    [
+        ch(0, default[0]),
+        ch(1, default[1]),
+        ch(2, default[2]),
+        ch(3, default[3]),
+    ]
+}
+
+fn parse_rgb3(val: Option<&Value>, default: [u8; 3]) -> [u8; 3] {
+    let rgba = parse_rgba4(val, [default[0], default[1], default[2], 255]);
+    [rgba[0], rgba[1], rgba[2]]
+}
+
+fn parse_transform2d(val: Option<&Value>, base: Transform2D) -> Transform2D {
+    let Some(obj) = val.and_then(Value::as_object) else {
+        return base;
+    };
+    let f = |k: &str, fb: f32| -> f32 {
+        obj.get(k)
+            .and_then(Value::as_f64)
+            .map(|n| n as f32)
+            .unwrap_or(fb)
+    };
+    Transform2D {
+        tx: f("tx", base.tx),
+        ty: f("ty", base.ty),
+        sx: f("sx", base.sx),
+        sy: f("sy", base.sy),
+        rot_deg: f("rot_deg", base.rot_deg),
+        pivot_x: f("pivot_x", base.pivot_x),
+        pivot_y: f("pivot_y", base.pivot_y),
+        opacity: f("opacity", base.opacity).clamp(0.0, 1.0),
+    }
+}
+
+fn project_summary_json(doc_key: &str, proj: &AnimationProject, include_json: bool) -> Value {
+    let tracks_brief: Vec<Value> = proj
+        .tracks
+        .iter()
+        .map(|t| {
+            let kind = match &t.content {
+                TrackKind::Group => "group",
+                TrackKind::BitmapRgba { .. } => "bitmap_rgba",
+                TrackKind::StaticShapes { .. } => "static_shapes",
+                TrackKind::CelSequence { .. } => "cel_sequence",
+                TrackKind::VectorMorph { .. } => "vector_morph",
+                TrackKind::Rigged { .. } => "rigged",
+                TrackKind::InkPhysics { .. } => "ink_physics",
+            };
+            json!({
+                "id": t.id,
+                "name": t.name,
+                "kind": kind,
+                "parent_id": t.parent_id,
+                "z_index": t.z_index,
+                "depth": t.depth,
+                "parallax_factor": t.parallax_factor,
+                "visible": t.visible,
+                "keyframes": t.transform.keyframes.len(),
+            })
+        })
+        .collect();
+
+    let mut out = json!({
+        "doc_id": doc_key,
+        "title": proj.title,
+        "width": proj.width,
+        "height": proj.height,
+        "fps": proj.fps,
+        "total_frames": proj.total_frames,
+        "duration_sec": proj.total_frames as f64 / proj.fps.max(1) as f64,
+        "paper_lock": proj.paper_lock,
+        "track_count": proj.tracks.len(),
+        "tracks": tracks_brief,
+        "markers": proj.markers,
+    });
+    if include_json {
+        if let Ok(v) = serde_json::to_value(proj) {
+            out["project"] = v;
+        }
+    }
+    out
+}
+
+/// 1. `create_animation`：创建/重置动画工程（空白、预设或导入完整 JSON）。
+pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let args = args
+        .as_object()
+        .ok_or_else(|| err_detail!(InvalidArgument, "参数必须为 JSON 对象"))?;
+    let doc_key = animation_doc_key(ctx, args);
+    let width = args
+        .get("width")
+        .and_then(Value::as_u64)
+        .unwrap_or(640)
+        .clamp(64, 4096) as u32;
+    let height = args
+        .get("height")
+        .and_then(Value::as_u64)
+        .unwrap_or(360)
+        .clamp(64, 4096) as u32;
+    let fps = args
+        .get("fps")
+        .and_then(Value::as_u64)
+        .unwrap_or(24)
+        .clamp(1, 120) as u32;
+    let total_frames = args
+        .get("total_frames")
+        .and_then(Value::as_u64)
+        .unwrap_or(72)
+        .clamp(1, 3600) as u32;
+
+    let project = if let Some(raw_json) = args.get("project_json") {
+        if let Some(s) = raw_json.as_str() {
+            AnimationProject::from_json_str(s)
+                .map_err(|e| err_detail!(InvalidArgument, format!("解析 project_json 失败: {e}")))?
+        } else {
+            serde_json::from_value::<AnimationProject>(raw_json.clone())
+                .map_err(|e| err_detail!(InvalidArgument, format!("解析 project_json 失败: {e}")))?
+        }
+    } else if let Some(preset) = args.get("preset").and_then(Value::as_str) {
+        match preset {
+            "tadpoles" | "ink" | "tadpoles_looking_for_mama" => {
+                presets::tadpoles_looking_for_mama(width, height, fps, total_frames)
+            }
+            "product_ad" | "product-ad" | "ad" => {
+                presets::product_ad_showcase(width, height, fps, total_frames)
+            }
+            "cartoon" | "rig" | "cartoon_rig_bounce" => {
+                presets::cartoon_rig_bounce(width, height, fps, total_frames)
+            }
+            other => {
+                return Err(err_detail!(
+                    InvalidArgument,
+                    format!("未知动画预设: {other}（支持: tadpoles | product_ad | cartoon）")
+                ))
+            }
+        }
+    } else {
+        let title = args
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("未命名动画工程")
+            .to_owned();
+        let background_rgba = parse_rgba4(args.get("background_rgba"), [244, 239, 226, 255]);
+        let paper_lock = parse_paper_lock(args.get("paper_lock").and_then(Value::as_str));
+        let paper_grain_strength = args
+            .get("paper_grain_strength")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.20)
+            .clamp(0.0, 1.0) as f32;
+        AnimationProject {
+            title,
+            width,
+            height,
+            fps,
+            total_frames,
+            background_rgba,
+            paper_lock,
+            paper_grain_strength,
+            camera: Camera2D::centered(width, height),
+            tracks: Vec::new(),
+            markers: Vec::new(),
+        }
+    };
+
+    let summary = project_summary_json(&doc_key, &project, false);
+    store_put_project(doc_key, project);
+    Ok(summary)
+}
+
+/// 2. `add_animation_track`：向动画工程添加或替换轨道（支持元素组、水墨、骨骼、矢量变形、逐帧与直接捕获当前画布/图层）。
+pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let args = args
+        .as_object()
+        .ok_or_else(|| err_detail!(InvalidArgument, "参数必须为 JSON 对象"))?;
+    let doc_key = animation_doc_key(ctx, args);
+    let track_id = args
+        .get("track_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| err_detail!(InvalidArgument, "缺少必填参数 track_id"))?
+        .to_owned();
+    let name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or(&track_id)
+        .to_owned();
+    let parent_id = args
+        .get("parent_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned);
+    let z_index = args.get("z_index").and_then(Value::as_i64).unwrap_or(10) as i32;
+    let depth = args.get("depth").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+    let parallax_factor = args
+        .get("parallax_factor")
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0) as f32;
+    let blend_mode = parse_blend_mode(args.get("blend_mode").and_then(Value::as_str));
+    let exposure = parse_exposure(args.get("exposure"));
+    let visible = args.get("visible").and_then(Value::as_bool).unwrap_or(true);
+    let initial_tf = parse_transform2d(args.get("transform"), Transform2D::default());
+
+    let (proj_w, proj_h) = store_with_project_mut(&doc_key, |p| Ok((p.width, p.height)))?;
+
+    // 支持直接捕获当前偃师文档的画布或单图层作为动画位图元素！
+    let from_layer_id = args
+        .get("from_layer_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty());
+    let from_canvas = args
+        .get("from_canvas")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let content = if from_layer_id.is_some() || from_canvas {
+        let target_doc_id = if ctx.doc_id.is_empty() {
+            doc_key.as_str()
+        } else {
+            ctx.doc_id.as_str()
+        };
+        let (doc_w, doc_h) = {
+            let doc = ctx.workspace.document_mut(target_doc_id)?;
+            (doc.state().width, doc.state().height)
+        };
+        let region = Bbox::new(0.0, 0.0, doc_w as f64, doc_h as f64);
+        let (rw, rh, rgba) =
+            ctx.workspace
+                .render_region_raw_active(target_doc_id, region, from_layer_id)?;
+        TrackKind::BitmapRgba {
+            width: rw,
+            height: rh,
+            rgba_b64: encode_base64(&rgba),
+        }
+    } else {
+        let kind = args.get("kind").and_then(Value::as_str).unwrap_or("group");
+        match kind {
+            "group" => TrackKind::Group,
+            "ink_physics" => {
+                let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(2026);
+                let paper_kind = args
+                    .get("paper_kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("xuan_raw")
+                    .to_owned();
+                let live_wet_bloom = args
+                    .get("live_wet_bloom")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let bloom_substeps_per_frame = args
+                    .get("bloom_substeps_per_frame")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1)
+                    .clamp(1, 16) as usize;
+                let advection = args
+                    .get("advection_px_per_frame")
+                    .and_then(Value::as_array)
+                    .and_then(|a| {
+                        Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32])
+                    })
+                    .unwrap_or([0.0, 0.0]);
+                let strokes: Vec<InkStrokeClip> = match args.get("strokes") {
+                    Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+                        err_detail!(InvalidArgument, format!("解析 strokes 失败: {e}"))
+                    })?,
+                    None => Vec::new(),
+                };
+                TrackKind::InkPhysics {
+                    canvas_w: proj_w,
+                    canvas_h: proj_h,
+                    seed,
+                    paper_kind,
+                    live_wet_bloom,
+                    bloom_substeps_per_frame,
+                    advection_px_per_frame: advection,
+                    strokes,
+                }
+            }
+            "static_shapes" => {
+                let shapes = match args.get("shapes") {
+                    Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+                        err_detail!(InvalidArgument, format!("解析 shapes 失败: {e}"))
+                    })?,
+                    None => Vec::new(),
+                };
+                TrackKind::StaticShapes {
+                    canvas_w: proj_w,
+                    canvas_h: proj_h,
+                    shapes,
+                }
+            }
+            "cel_sequence" => {
+                let cels = match args.get("cels") {
+                    Some(v) => serde_json::from_value(v.clone())
+                        .map_err(|e| err_detail!(InvalidArgument, format!("解析 cels 失败: {e}")))?,
+                    None => Vec::new(),
+                };
+                let loop_mode = match args.get("loop_mode").and_then(Value::as_str) {
+                    Some("loop") => LoopMode::Loop,
+                    Some("ping_pong") => LoopMode::PingPong,
+                    _ => LoopMode::HoldLast,
+                };
+                TrackKind::CelSequence {
+                    canvas_w: proj_w,
+                    canvas_h: proj_h,
+                    loop_mode,
+                    cels,
+                }
+            }
+            "vector_morph" => {
+                let closed = args.get("closed").and_then(Value::as_bool).unwrap_or(true);
+                let keyframes = match args.get("morph_keyframes") {
+                    Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+                        err_detail!(InvalidArgument, format!("解析 morph_keyframes 失败: {e}"))
+                    })?,
+                    None => Vec::new(),
+                };
+                TrackKind::VectorMorph {
+                    canvas_w: proj_w,
+                    canvas_h: proj_h,
+                    closed,
+                    keyframes,
+                }
+            }
+            "rigged" => {
+                let rig_val = args
+                    .get("rig")
+                    .ok_or_else(|| err_detail!(InvalidArgument, "kind=rigged 需要提供 rig 定义"))?;
+                let rig = serde_json::from_value(rig_val.clone())
+                    .map_err(|e| err_detail!(InvalidArgument, format!("解析 rig 失败: {e}")))?;
+                TrackKind::Rigged {
+                    canvas_w: proj_w,
+                    canvas_h: proj_h,
+                    rig,
+                }
+            }
+            other => return Err(err_detail!(InvalidArgument, format!("未知轨道类型 kind={other}（支持: group | static_shapes | cel_sequence | vector_morph | rigged | ink_physics，或传 from_layer_id/from_canvas）"))),
+        }
+    };
+
+    let track = Track {
+        id: track_id.clone(),
+        name,
+        parent_id,
+        z_index,
+        depth,
+        parallax_factor,
+        blend_mode,
+        exposure,
+        transform: AnimTrack::constant(initial_tf),
+        visible,
+        content,
+    };
+
+    store_with_project_mut(&doc_key, |proj| {
+        proj.upsert_track(track);
+        Ok(project_summary_json(&doc_key, proj, false))
+    })
+}
+
+/// 3. `set_animation_keyframe`：为指定元素/元素组或虚拟摄影机设置关键帧。
+pub(super) fn write_set_animation_keyframe(
+    ctx: &mut ToolContext<'_>,
+    args: &Value,
+) -> Result<Value> {
+    let args = args
+        .as_object()
+        .ok_or_else(|| err_detail!(InvalidArgument, "参数必须为 JSON 对象"))?;
+    let doc_key = animation_doc_key(ctx, args);
+    let target = args
+        .get("target")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            err_detail!(
+                InvalidArgument,
+                "缺少必填参数 target（传 \"camera\" 或具体 track_id）"
+            )
+        })?;
+    let frame = args
+        .get("frame")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| err_detail!(InvalidArgument, "缺少必填参数 frame"))? as f32;
+    let easing = parse_easing(args.get("easing"))?;
+
+    store_with_project_mut(&doc_key, |proj| {
+        if target == "camera" {
+            if let Some(x) = args.get("x").and_then(Value::as_f64) {
+                proj.camera.x.set_keyframe(frame, x as f32, easing);
+            }
+            if let Some(y) = args.get("y").and_then(Value::as_f64) {
+                proj.camera.y.set_keyframe(frame, y as f32, easing);
+            }
+            if let Some(z) = args.get("zoom").and_then(Value::as_f64) {
+                proj.camera.zoom.set_keyframe(frame, z as f32, easing);
+            }
+            if let Some(r) = args.get("rotation_deg").and_then(Value::as_f64) {
+                proj.camera
+                    .rotation_deg
+                    .set_keyframe(frame, r as f32, easing);
+            }
+            if let Some(fd) = args.get("focus_depth").and_then(Value::as_f64) {
+                proj.camera
+                    .focus_depth
+                    .set_keyframe(frame, fd as f32, easing);
+            }
+            if let Some(ds) = args.get("dof_strength").and_then(Value::as_f64) {
+                proj.camera
+                    .dof_strength
+                    .set_keyframe(frame, ds as f32, easing);
+            }
+            return Ok(json!({
+                "ok": true,
+                "target": "camera",
+                "frame": frame,
+            }));
+        }
+
+        let Some(track) = proj.tracks.iter_mut().find(|t| t.id == target) else {
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("找不到动画轨道 {target}")
+            ));
+        };
+        let base_tf = track.transform.sample(frame);
+        let merged = if let Some(tf_obj) = args.get("transform") {
+            parse_transform2d(Some(tf_obj), base_tf)
+        } else {
+            parse_transform2d(Some(&Value::Object(args.clone())), base_tf)
+        };
+        track.transform.set_keyframe(frame, merged, easing);
+        Ok(json!({
+            "ok": true,
+            "target": target,
+            "frame": frame,
+            "transform": merged,
+            "keyframe_count": track.transform.keyframes.len(),
+        }))
+    })
+}
+
+/// 4. `add_animation_ink_stroke`：向指定 `ink_physics` 轨道追加一条渐进书写与湿墨晕染笔触。
+pub(super) fn write_add_animation_ink_stroke(
+    ctx: &mut ToolContext<'_>,
+    args: &Value,
+) -> Result<Value> {
+    let args = args
+        .as_object()
+        .ok_or_else(|| err_detail!(InvalidArgument, "参数必须为 JSON 对象"))?;
+    let doc_key = animation_doc_key(ctx, args);
+    let track_id = args
+        .get("track_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| err_detail!(InvalidArgument, "缺少必填参数 track_id"))?;
+    let pts_arr = args
+        .get("points")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            err_detail!(
+                InvalidArgument,
+                "缺少必填参数 points（[[x, y, pressure?], ...]）"
+            )
+        })?;
+    let mut points = Vec::with_capacity(pts_arr.len());
+    for pt in pts_arr {
+        let Some(a) = pt.as_array() else {
+            bail_invalid!("points 每项必须为 [x, y] 或 [x, y, pressure]");
+        };
+        if a.len() < 2 {
+            bail_invalid!("points 每项至少包含 x, y 两个坐标");
+        }
+        let x = a[0].as_f64().unwrap_or(0.0) as f32;
+        let y = a[1].as_f64().unwrap_or(0.0) as f32;
+        let p = a.get(2).and_then(Value::as_f64).unwrap_or(0.8) as f32;
+        points.push([x, y, p.clamp(0.05, 1.0)]);
+    }
+    if points.len() < 2 {
+        bail_invalid!("points 至少需要 2 个采样点");
+    }
+
+    let stroke = InkStrokeClip {
+        start_frame: args.get("start_frame").and_then(Value::as_u64).unwrap_or(0) as u32,
+        draw_frames: args
+            .get("draw_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            .clamp(1, 3600) as u32,
+        points,
+        size_px: args.get("size_px").and_then(Value::as_f64).unwrap_or(28.0) as f32,
+        brush_name: args
+            .get("brush_name")
+            .and_then(Value::as_str)
+            .unwrap_or("maobi-yanghao-wash")
+            .to_owned(),
+        tip_rgb: parse_rgb3(args.get("tip_rgb"), [20, 22, 20]),
+        belly_rgb: parse_rgb3(args.get("belly_rgb"), [48, 54, 50]),
+        tip_ink: args.get("tip_ink").and_then(Value::as_f64).unwrap_or(0.80) as f32,
+        belly_ink: args
+            .get("belly_ink")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.45) as f32,
+        water: args.get("water").and_then(Value::as_f64).unwrap_or(0.86) as f32,
+        pigment_type: args
+            .get("pigment_type")
+            .and_then(Value::as_str)
+            .unwrap_or("pine_soot")
+            .to_owned(),
+        evolve_steps: args
+            .get("evolve_steps")
+            .and_then(Value::as_u64)
+            .unwrap_or(2)
+            .clamp(1, 32) as usize,
+    };
+
+    store_with_project_mut(&doc_key, |proj| {
+        let count = proj
+            .append_ink_stroke(track_id, stroke)
+            .map_err(|e| err_detail!(InvalidArgument, e))?;
+        Ok(json!({
+            "ok": true,
+            "track_id": track_id,
+            "stroke_count": count,
+        }))
+    })
+}
+
+/// 5. `get_animation_state`：查看当前文档动画工程结构与可选完整 JSON。
+pub(super) fn read_get_animation_state(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+    let args = args
+        .as_object()
+        .ok_or_else(|| err_detail!(InvalidArgument, "参数必须为 JSON 对象"))?;
+    let doc_key = animation_doc_key(ctx, args);
+    let include_json = args
+        .get("include_json")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let Some(proj) = store_get_project(&doc_key) else {
+        return Err(err_detail!(
+            ReferenceNotFound,
+            format!("当前文档（{doc_key}）尚未初始化动画工程 ⇒ 请先调用 create_animation")
+        ));
+    };
+    Ok(project_summary_json(&doc_key, &proj, include_json))
+}
+
+/// 6. `render_animation_frame`：渲染指定单帧预览（支持洋葱皮、代理缩放、沙箱落盘与 base64 返回）。
+pub(super) fn read_render_animation_frame(
+    ctx: &mut ToolContext<'_>,
+    args: &Value,
+) -> Result<Value> {
+    let args = args
+        .as_object()
+        .ok_or_else(|| err_detail!(InvalidArgument, "参数必须为 JSON 对象"))?;
+    let doc_key = animation_doc_key(ctx, args);
+    let Some(proj) = store_get_project(&doc_key) else {
+        return Err(err_detail!(
+            ReferenceNotFound,
+            format!("当前文档（{doc_key}）尚未初始化动画工程 ⇒ 请先调用 create_animation")
+        ));
+    };
+    let frame = args
+        .get("frame")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .min(proj.total_frames.saturating_sub(1) as u64) as u32;
+    let onion_enabled = args
+        .get("onion_skin")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let want_image = args
+        .get("want_image")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let output_path_raw = args.get("output_path").and_then(Value::as_str);
+
+    let mut engine = AnimationEngine::new(proj);
+    let w = engine.project().width;
+    let h = engine.project().height;
+    let rgba = if onion_enabled {
+        engine.render_frame_with_onion_skin(
+            frame,
+            OnionSkinConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        )
+    } else {
+        engine.render_frame(frame)
+    };
+
+    let png = yanshi_render::png::encode_png_fast(w, h, &rgba)
+        .ok_or_else(|| err_detail!(Degraded, "动画单帧 PNG 编码失败"))?;
+
+    let mut out = json!({
+        "doc_id": doc_key,
+        "frame": frame,
+        "width": w,
+        "height": h,
+        "onion_skin": onion_enabled,
+        "bytes": png.len(),
+    });
+
+    if let Some(raw_path) = output_path_raw {
+        let guarded = guarded_output_path(ctx, raw_path)?;
+        if let Some(parent) = guarded.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| err_detail!(Degraded, format!("创建输出目录失败: {e}")))?;
+        }
+        std::fs::write(&guarded, &png)
+            .map_err(|e| err_detail!(Degraded, format!("写入单帧 PNG 失败: {e}")))?;
+        out["output_path"] = json!(guarded.to_string_lossy());
+    }
+
+    if want_image {
+        out["image"] = json!({
+            "mime_type": "image/png",
+            "data": base64::encode(&png),
+            "width": w,
+            "height": h,
+        });
+    }
+    Ok(out)
+}
+
+/// 7. `export_animation_video`：导出完整动画视频（MP4 / WebM Alpha / ProRes 4444 / GIF / APNG / PNG 序列）。
+pub(super) fn write_export_animation_video(
+    ctx: &mut ToolContext<'_>,
+    args: &Value,
+) -> Result<Value> {
+    let args = args
+        .as_object()
+        .ok_or_else(|| err_detail!(InvalidArgument, "参数必须为 JSON 对象"))?;
+    let doc_key = animation_doc_key(ctx, args);
+    let raw_path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| err_detail!(InvalidArgument, "缺少必填参数 path"))?;
+    let guarded = guarded_output_path(ctx, raw_path)?;
+
+    let Some(proj) = store_get_project(&doc_key) else {
+        return Err(err_detail!(
+            ReferenceNotFound,
+            format!("当前文档（{doc_key}）尚未初始化动画工程 ⇒ 请先调用 create_animation")
+        ));
+    };
+
+    let format = match args.get("format").and_then(Value::as_str) {
+        Some("mp4" | "h264") => ExportFormat::Mp4H264,
+        Some("webm" | "vp9_alpha") => ExportFormat::WebmVp9Alpha,
+        Some("prores" | "mov") => ExportFormat::ProRes4444Alpha,
+        Some("gif") => ExportFormat::Gif,
+        Some("apng") => ExportFormat::Apng,
+        Some("png_sequence" | "png") => ExportFormat::PngSequence,
+        _ => ExportFormat::from_path(&guarded),
+    };
+    let scale = args
+        .get("scale")
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0)
+        .clamp(0.1, 2.0) as f32;
+    let crf = args
+        .get("crf")
+        .and_then(Value::as_u64)
+        .unwrap_or(18)
+        .clamp(0, 63) as u32;
+    let onion_enabled = args
+        .get("onion_skin")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let mut cleanup_guard = DeleteTargetOnFailure::new(if format == ExportFormat::PngSequence {
+        None
+    } else {
+        Some(guarded.clone())
+    });
+
+    let mut engine = AnimationEngine::new(proj);
+    let report = export_animation(
+        &mut engine,
+        &guarded,
+        ExportOptions {
+            format,
+            scale,
+            crf,
+            onion_skin: OnionSkinConfig {
+                enabled: onion_enabled,
+                ..Default::default()
+            },
+            fast_png: true,
+        },
+    )
+    .map_err(|e| err_detail!(PreconditionFailed, format!("导出动画视频失败: {e}")))?;
+
+    cleanup_guard.disarm();
+
+    let file_bytes = std::fs::metadata(&guarded).map(|m| m.len()).unwrap_or(0);
+    Ok(json!({
+        "ok": true,
+        "doc_id": doc_key,
+        "path": guarded.to_string_lossy(),
+        "format": format!("{:?}", report.format),
+        "width": report.output_width,
+        "height": report.output_height,
+        "fps": report.fps,
+        "frames_rendered": report.frames_rendered,
+        "bytes": file_bytes,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::document::{DocumentSettings, NewDocument};
+    use crate::service::Workspace;
+    use crate::tools::{ToolContext, ToolRegistry};
+    use serde_json::json;
+
+    #[test]
+    fn mcp_animation_tools_end_to_end_with_layer_capture_and_sandbox() {
+        let mut ws = Workspace::in_memory(DocumentSettings::default());
+        let doc_id = "anim_doc_e2e";
+        ws.create_document(NewDocument::new(doc_id, 256, 144), "human:1", "s1")
+            .expect("doc");
+        let registry = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut ws, doc_id, "human:1", "s1");
+
+        // 1. Create animation project
+        let res = registry.call(
+            &mut ctx,
+            "create_animation",
+            &json!({
+                "title": "MCP 联调测试",
+                "width": 256,
+                "height": 144,
+                "fps": 12,
+                "total_frames": 6
+            }),
+        );
+        assert_eq!(res["ok"], json!(true), "create_animation: {res}");
+        assert_eq!(res["total_frames"], json!(6));
+
+        // 2. Add parent group
+        let res_grp = registry.call(
+            &mut ctx,
+            "add_animation_track",
+            &json!({
+                "track_id": "hero_grp",
+                "name": "主角元素组",
+                "kind": "group"
+            }),
+        );
+        assert_eq!(res_grp["ok"], json!(true), "add group: {res_grp}");
+
+        // 3. Capture current Yanshi canvas directly as a child track of hero_grp
+        let res_cap = registry.call(
+            &mut ctx,
+            "add_animation_track",
+            &json!({
+                "track_id": "canvas_capture",
+                "parent_id": "hero_grp",
+                "from_canvas": true,
+                "z_index": 20
+            }),
+        );
+        assert_eq!(res_cap["ok"], json!(true), "capture canvas: {res_cap}");
+        assert_eq!(res_cap["track_count"], json!(2));
+
+        // 4. Keyframe parent group translation + rotation
+        let res_kf = registry.call(
+            &mut ctx,
+            "set_animation_keyframe",
+            &json!({
+                "target": "hero_grp",
+                "frame": 5.0,
+                "tx": 40.0,
+                "ty": -15.0,
+                "rot_deg": 18.0,
+                "easing": "ease_in_out_cubic"
+            }),
+        );
+        assert_eq!(res_kf["ok"], json!(true), "set keyframe: {res_kf}");
+
+        // 5. Add ink_physics track + dynamic stroke
+        let res_ink_tr = registry.call(
+            &mut ctx,
+            "add_animation_track",
+            &json!({
+                "track_id": "ink_layer",
+                "kind": "ink_physics",
+                "z_index": 30,
+                "live_wet_bloom": true,
+                "bloom_substeps_per_frame": 1
+            }),
+        );
+        assert_eq!(res_ink_tr["ok"], json!(true), "add ink track: {res_ink_tr}");
+
+        let res_stroke = registry.call(
+            &mut ctx,
+            "add_animation_ink_stroke",
+            &json!({
+                "track_id": "ink_layer",
+                "points": [[40.0, 72.0, 0.7], [120.0, 64.0, 0.9], [200.0, 80.0, 0.5]],
+                "start_frame": 0,
+                "draw_frames": 4,
+                "size_px": 18.0
+            }),
+        );
+        assert_eq!(
+            res_stroke["ok"],
+            json!(true),
+            "add ink stroke: {res_stroke}"
+        );
+
+        // 6. Inspect state
+        let res_state = registry.call(&mut ctx, "get_animation_state", &json!({}));
+        assert_eq!(
+            res_state["ok"],
+            json!(true),
+            "get_animation_state: {res_state}"
+        );
+        assert_eq!(res_state["track_count"], json!(3));
+
+        // 7. Render single frame with onion skin
+        let res_rf = registry.call(
+            &mut ctx,
+            "render_animation_frame",
+            &json!({
+                "frame": 3,
+                "onion_skin": true,
+                "want_image": true
+            }),
+        );
+        assert_eq!(
+            res_rf["ok"],
+            json!(true),
+            "render_animation_frame: {res_rf}"
+        );
+        assert_eq!(res_rf["width"], json!(256));
+        assert!(res_rf["image"]["data"].is_string());
+
+        // 8. Export path sandbox must reject paths outside temp/export dir
+        let res_bad = registry.call(
+            &mut ctx,
+            "export_animation_video",
+            &json!({
+                "path": "/etc/yanshi_anim_forbidden.mp4"
+            }),
+        );
+        assert_eq!(
+            res_bad["ok"],
+            json!(false),
+            "sandbox must reject /etc: {res_bad}"
+        );
+
+        // 9. Export real MP4 into temp_dir
+        let out_mp4 = std::env::temp_dir().join("yanshi_mcp_anim_e2e_test.mp4");
+        let _ = std::fs::remove_file(&out_mp4);
+        let res_exp = registry.call(
+            &mut ctx,
+            "export_animation_video",
+            &json!({
+                "path": out_mp4.to_string_lossy().to_string(),
+                "format": "mp4",
+                "crf": 22
+            }),
+        );
+        assert_eq!(res_exp["ok"], json!(true), "export mp4: {res_exp}");
+        assert!(out_mp4.exists(), "MP4 file must exist on disk");
+        let meta = std::fs::metadata(&out_mp4).expect("mp4 metadata");
+        assert!(
+            meta.len() > 500,
+            "MP4 should be non-empty: {} bytes",
+            meta.len()
+        );
+        let _ = std::fs::remove_file(&out_mp4);
+    }
+}

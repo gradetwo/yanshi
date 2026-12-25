@@ -230,6 +230,13 @@ fn default_evolve_steps() -> usize {
 pub enum TrackKind {
     /// 元素组容器（本身不绘制像素，其平移/旋转/缩放/不透明度会递归继承给所有子元素与子组）。
     Group,
+    /// 位图贴图图层（可直接承接偃师画布/图层渲染结果，支持任意平移、旋转、缩放与元素组继承）。
+    BitmapRgba {
+        width: u32,
+        height: u32,
+        /// 原始 RGBA8 像素数据的标准 Base64 编码（长度 = width * height * 4）。
+        rgba_b64: String,
+    },
     /// 静态缓存图层（全片仅光栅化一次，适合远景/中景静态绘景）。
     StaticShapes {
         canvas_w: u32,
@@ -355,6 +362,131 @@ impl AnimationProject {
     /// 从 JSON 字符串反序列化动画项目。
     pub fn from_json_str(s: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(s)
+    }
+}
+
+const B64_CHARS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// 将原始字节编码为标准 Base64 字符串。
+#[must_use]
+pub fn encode_base64(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(B64_CHARS[((n >> 18) & 0x3F) as usize] as char);
+        out.push(B64_CHARS[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            B64_CHARS[((n >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            B64_CHARS[(n & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// 解码标准 Base64 字符串为原始字节。
+pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if clean.is_empty() {
+        return Ok(Vec::new());
+    }
+    if clean.len() % 4 != 0 {
+        return Err(format!("invalid base64 length: {}", clean.len()));
+    }
+    let val = |c: u8| -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.chunks_exact(4) {
+        let a = val(chunk[0]).ok_or_else(|| "invalid base64 char".to_owned())?;
+        let b = val(chunk[1]).ok_or_else(|| "invalid base64 char".to_owned())?;
+        let pad2 = chunk[2] == b'=';
+        let pad3 = chunk[3] == b'=';
+        let c = if pad2 {
+            0
+        } else {
+            val(chunk[2]).ok_or_else(|| "invalid base64 char".to_owned())?
+        };
+        let d = if pad3 {
+            0
+        } else {
+            val(chunk[3]).ok_or_else(|| "invalid base64 char".to_owned())?
+        };
+        let n = (a << 18) | (b << 12) | (c << 6) | d;
+        out.push(((n >> 16) & 0xFF) as u8);
+        if !pad2 {
+            out.push(((n >> 8) & 0xFF) as u8);
+        }
+        if !pad3 {
+            out.push((n & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+impl AnimationProject {
+    /// 添加或按 `track.id` 替换轨道。
+    pub fn upsert_track(&mut self, track: Track) {
+        if let Some(existing) = self.tracks.iter_mut().find(|t| t.id == track.id) {
+            *existing = track;
+        } else {
+            self.tracks.push(track);
+        }
+    }
+
+    /// 按 `track_id` 删除轨道，返回是否找到并删除。
+    pub fn remove_track(&mut self, track_id: &str) -> bool {
+        let before = self.tracks.len();
+        self.tracks.retain(|t| t.id != track_id);
+        self.tracks.len() != before
+    }
+
+    /// 为指定轨道设置变换关键帧（未找到轨道返回 `false`）。
+    pub fn set_track_keyframe(
+        &mut self,
+        track_id: &str,
+        frame: f32,
+        tf: Transform2D,
+        easing: crate::keyframe::Easing,
+    ) -> bool {
+        let Some(track) = self.tracks.iter_mut().find(|t| t.id == track_id) else {
+            return false;
+        };
+        track.transform.set_keyframe(frame, tf, easing);
+        true
+    }
+
+    /// 向指定 `InkPhysics` 轨道追加一条水墨笔触片段。
+    pub fn append_ink_stroke(
+        &mut self,
+        track_id: &str,
+        stroke: InkStrokeClip,
+    ) -> Result<usize, String> {
+        let Some(track) = self.tracks.iter_mut().find(|t| t.id == track_id) else {
+            return Err(format!("找不到轨道 {track_id}"));
+        };
+        match &mut track.content {
+            TrackKind::InkPhysics { strokes, .. } => {
+                strokes.push(stroke);
+                Ok(strokes.len())
+            }
+            _ => Err(format!("轨道 {track_id} 不是 ink_physics 类型")),
+        }
     }
 }
 
