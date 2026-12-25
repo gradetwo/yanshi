@@ -1434,15 +1434,15 @@ pub(super) fn local_geodesic_midpoint(
     impl Eq for Node {}
     impl PartialEq for Node {
         fn eq(&self, other: &Self) -> bool {
-            self.cost.to_bits() == other.cost.to_bits()
+            self.cost.total_cmp(&other.cost) == Ordering::Equal && self.idx == other.idx
         }
     }
     impl Ord for Node {
         fn cmp(&self, other: &Self) -> Ordering {
             other
                 .cost
-                .partial_cmp(&self.cost)
-                .unwrap_or(Ordering::Equal)
+                .total_cmp(&self.cost)
+                .then_with(|| self.idx.cmp(&other.idx))
         }
     }
     impl PartialOrd for Node {

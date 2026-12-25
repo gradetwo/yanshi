@@ -164,7 +164,7 @@ pub fn dab_into(
     let needed = (clamped as usize) * (clamped as usize) * 4;
     out.resize(needed, 0);
     let floats = floats_of(input);
-    let written = match medium.id {
+    let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match medium.id {
         "oil" => yanshi_medium_oil::render_dab_into(seed, clamped, pressure_milli, &floats, out),
         "watercolor" => {
             yanshi_medium_watercolor::render_dab_into(seed, clamped, pressure_milli, &floats, out)
@@ -178,8 +178,10 @@ pub fn dab_into(
         "pixel" => {
             yanshi_medium_pixel::render_dab_into(seed, clamped, pressure_milli, &floats, out)
         }
-        _ => yanshi_medium_example::render_dab_into(seed, clamped, pressure_milli, out),
-    };
+        "example" => yanshi_medium_example::render_dab_into(seed, clamped, pressure_milli, out),
+        _ => 0,
+    }))
+    .unwrap_or(0);
     if written == 0 {
         out.clear();
         return None;

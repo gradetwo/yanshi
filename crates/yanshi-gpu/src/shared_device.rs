@@ -2,9 +2,13 @@
 //!
 //! 避免 `SpectralGpuEngine`、`ColorLutGpu`、`SpatialBlurGpu` 各自重复创建独立的
 //! Vulkan/Metal/DX12 逻辑设备与驱动线程池，同时保持默认拒绝软件 CPU 适配器的回退策略。
+//! 支持设备丢失回调（`set_device_lost_callback`）自动失效缓存与重建恢复。
 
 use crate::DeviceClass;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
+};
 
 /// 共享的逻辑设备句柄（`wgpu::Device` 与 `wgpu::Queue` 内部均为轻量引用计数克隆）。
 #[derive(Clone)]
@@ -13,15 +17,41 @@ pub(crate) struct SharedGpuDevice {
     pub queue: wgpu::Queue,
     pub adapter_info: String,
     pub device_class: DeviceClass,
+    lost: Arc<AtomicBool>,
+}
+
+impl SharedGpuDevice {
+    /// 返回该逻辑设备是否已被驱动报告丢失（TDR / 显存 OOM / 休眠唤醒等）。
+    #[allow(dead_code)]
+    pub(crate) fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
 }
 
 static HW_DEVICE: OnceLock<Mutex<Option<SharedGpuDevice>>> = OnceLock::new();
 static SW_DEVICE: OnceLock<Mutex<Option<SharedGpuDevice>>> = OnceLock::new();
 
+fn evict_if_matching(
+    slot_cell: &OnceLock<Mutex<Option<SharedGpuDevice>>>,
+    target: &Arc<AtomicBool>,
+) {
+    if let Some(slot) = slot_cell.get() {
+        if let Ok(mut guard) = slot.lock() {
+            if guard
+                .as_ref()
+                .is_some_and(|cached| Arc::ptr_eq(&cached.lost, target) || cached.is_lost())
+            {
+                *guard = None;
+            }
+        }
+    }
+}
+
 /// 获取或初始化共享的 `wgpu::Device` 与 `wgpu::Queue`。
 ///
 /// - `allow_software = false`：仅接受硬件 GPU（`Discrete`/`Integrated`/`Virtual`），若仅存在软件 CPU 适配器则返回错误供调用方回退 CPU。
 /// - `allow_software = true`：允许复用软件渲染器（如 Lavapipe）供测试/CI 验证。
+/// - 若已缓存的设备因 TDR/OOM/休眠触发了 `device_lost` 回调，自动淘汰失效缓存并重新申请设备。
 pub(crate) async fn acquire_shared_device(allow_software: bool) -> Result<SharedGpuDevice, String> {
     let slot = if allow_software {
         SW_DEVICE.get_or_init(|| Mutex::new(None))
@@ -29,18 +59,24 @@ pub(crate) async fn acquire_shared_device(allow_software: bool) -> Result<Shared
         HW_DEVICE.get_or_init(|| Mutex::new(None))
     };
 
-    if let Ok(guard) = slot.lock() {
+    if let Ok(mut guard) = slot.lock() {
         if let Some(cached) = guard.as_ref() {
-            return Ok(cached.clone());
+            if !cached.is_lost() {
+                return Ok(cached.clone());
+            }
+            *guard = None;
         }
     }
 
-    // 若允许软件渲染器但硬件设备已经就绪，优先直接复用硬件设备
+    // 若允许软件渲染器但硬件设备已经就绪且未丢失，优先直接复用硬件设备
     if allow_software {
         if let Some(hw_slot) = HW_DEVICE.get() {
-            if let Ok(guard) = hw_slot.lock() {
+            if let Ok(mut guard) = hw_slot.lock() {
                 if let Some(cached) = guard.as_ref() {
-                    return Ok(cached.clone());
+                    if !cached.is_lost() {
+                        return Ok(cached.clone());
+                    }
+                    *guard = None;
                 }
             }
         }
@@ -87,6 +123,15 @@ pub(crate) async fn acquire_shared_device(allow_software: bool) -> Result<Shared
         })
         .await
         .map_err(|e| format!("no_device:{e:?}"))?;
+
+    let lost = Arc::new(AtomicBool::new(false));
+    let lost_for_cb = Arc::clone(&lost);
+    device.set_device_lost_callback(move |reason, message| {
+        lost_for_cb.store(true, Ordering::Release);
+        evict_if_matching(&HW_DEVICE, &lost_for_cb);
+        evict_if_matching(&SW_DEVICE, &lost_for_cb);
+        eprintln!("yanshi-gpu: shared device lost ({reason:?}): {message}");
+    });
     device.on_uncaptured_error(Box::new(|e| {
         eprintln!("PROBE WGPU 真错误：{e:?}");
     }));
@@ -96,17 +141,18 @@ pub(crate) async fn acquire_shared_device(allow_software: bool) -> Result<Shared
         queue,
         adapter_info,
         device_class,
+        lost,
     };
 
     if let Ok(mut guard) = slot.lock() {
-        if guard.is_none() {
+        if guard.as_ref().is_none_or(SharedGpuDevice::is_lost) {
             *guard = Some(shared.clone());
         }
     }
     if !matches!(device_class, DeviceClass::Cpu) && allow_software {
         let hw_slot = HW_DEVICE.get_or_init(|| Mutex::new(None));
         if let Ok(mut guard) = hw_slot.lock() {
-            if guard.is_none() {
+            if guard.as_ref().is_none_or(SharedGpuDevice::is_lost) {
                 *guard = Some(shared.clone());
             }
         }

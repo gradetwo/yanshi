@@ -22,6 +22,14 @@ pub struct Quantizer {
     adapter_note: String,
     /// **★ 适配器等级 ✗ ★**（**∴ 供**分档阈值**用 ✓ —— **第 322 轮 ✓）。
     device_class: DeviceClass,
+    #[cfg(not(target_arch = "wasm32"))]
+    blur_pipelines: std::sync::OnceLock<(
+        wgpu::BindGroupLayout,
+        wgpu::ComputePipeline,
+        wgpu::ComputePipeline,
+    )>,
+    #[cfg(not(target_arch = "wasm32"))]
+    composite_pipeline: std::sync::OnceLock<(wgpu::BindGroupLayout, wgpu::ComputePipeline)>,
 }
 
 /// **★ 低于它就走 CPU ✗ ★**（第 304 轮 ✓；**∴ 从 `yanshi-http` **移过来**** ✓）。
@@ -180,6 +188,10 @@ impl Quantizer {
             buffer_pool: std::sync::Mutex::new(Vec::new()),
             adapter_note,
             device_class,
+            #[cfg(not(target_arch = "wasm32"))]
+            blur_pipelines: std::sync::OnceLock::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            composite_pipeline: std::sync::OnceLock::new(),
         })
     }
 
@@ -985,32 +997,55 @@ impl Quantizer {
     ) -> Option<Vec<f32>> {
         let bytes = (pixels.len() * 4) as u64;
         let kernel_bytes = (kernel.len() * 4) as u64;
-        let module = self
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("yanshi-gpu-blur"),
-                source: wgpu::ShaderSource::Wgsl(BLUR_WGSL.into()),
-            });
-        let layout = self
-            .device
-            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: None,
-                entries: &[
-                    storage_entry(0, false),
-                    storage_entry(1, true),
-                    storage_entry(2, false),
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 3,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
+        let (layout, pipe_h, pipe_v) = self.blur_pipelines.get_or_init(|| {
+            let module = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("yanshi-gpu-blur"),
+                    source: wgpu::ShaderSource::Wgsl(BLUR_WGSL.into()),
+                });
+            let layout = self
+                .device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: None,
+                    entries: &[
+                        storage_entry(0, false),
+                        storage_entry(1, true),
+                        storage_entry(2, false),
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 3,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Uniform,
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
                         },
-                        count: None,
-                    },
-                ],
-            });
+                    ],
+                });
+            let pipeline_layout =
+                self.device
+                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: None,
+                        bind_group_layouts: &[&layout],
+                        push_constant_ranges: &[],
+                    });
+            let make_pipe = |entry: &str| {
+                self.device
+                    .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some("yanshi-gpu-blur"),
+                        layout: Some(&pipeline_layout),
+                        module: &module,
+                        entry_point: Some(entry),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        cache: None,
+                    })
+            };
+            let pipe_h = make_pipe("horizontal");
+            let pipe_v = make_pipe("vertical");
+            (layout, pipe_h, pipe_v)
+        });
         let make = |label: &str, usage: wgpu::BufferUsages, size: u64| {
             let _ = label;
             self.take_buffer(size, usage)
@@ -1056,7 +1091,7 @@ impl Quantizer {
         let bind = |src: &wgpu::Buffer, dst: &wgpu::Buffer| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
-                layout: &layout,
+                layout,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -1082,35 +1117,18 @@ impl Quantizer {
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        for (entry, src, dst) in [("horizontal", &b_src, &b_mid), ("vertical", &b_mid, &b_out)] {
-            let pipeline = self
-                .device
-                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("yanshi-gpu-blur"),
-                    layout: Some(&self.device.create_pipeline_layout(
-                        &wgpu::PipelineLayoutDescriptor {
-                            label: None,
-                            bind_group_layouts: &[&layout],
-                            push_constant_ranges: &[],
-                        },
-                    )),
-                    module: &module,
-                    entry_point: Some(entry),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    cache: None,
-                });
+        for (pipeline, src, dst) in [(pipe_h, &b_src, &b_mid), (pipe_v, &b_mid, &b_out)] {
             let group = bind(src, dst);
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: None,
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(groups, 1, 1);
         }
         enc.copy_buffer_to_buffer(&b_out, 0, &b_read, 0, bytes);
         self.queue.submit(Some(enc.finish()));
-        let _ = self.device.poll(wgpu::PollType::Wait);
         let slice = b_read.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| {
@@ -1130,6 +1148,11 @@ impl Quantizer {
         self.put_buffer(bytes, usage_out, b_out);
         self.put_buffer(bytes, usage_read, b_read);
         self.put_buffer(kernel_bytes, usage_kernel, b_kernel);
+        self.put_buffer(
+            16,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            b_params,
+        );
         BLUR_GPU_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Some(out)
     }
@@ -1147,48 +1170,52 @@ impl Quantizer {
             return None;
         }
         let bytes = (src.len() * 4) as u64;
-        let module = self
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("yanshi-gpu-composite"),
-                source: wgpu::ShaderSource::Wgsl(COMPOSITE_WGSL.into()),
-            });
-        let layout = self
-            .device
-            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: None,
-                entries: &[
-                    storage_entry(0, false),
-                    storage_entry(1, false),
-                    storage_entry(2, true),
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 3,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
+        let (layout, pipeline) = self.composite_pipeline.get_or_init(|| {
+            let module = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("yanshi-gpu-composite"),
+                    source: wgpu::ShaderSource::Wgsl(COMPOSITE_WGSL.into()),
+                });
+            let layout = self
+                .device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: None,
+                    entries: &[
+                        storage_entry(0, false),
+                        storage_entry(1, false),
+                        storage_entry(2, true),
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 3,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Uniform,
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
                         },
-                        count: None,
-                    },
-                ],
-            });
-        let pipeline = self
-            .device
-            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("yanshi-gpu-composite"),
-                layout: Some(&self.device.create_pipeline_layout(
-                    &wgpu::PipelineLayoutDescriptor {
+                    ],
+                });
+            let pipeline_layout =
+                self.device
+                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                         label: None,
                         bind_group_layouts: &[&layout],
                         push_constant_ranges: &[],
-                    },
-                )),
-                module: &module,
-                entry_point: Some("main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                cache: None,
-            });
+                    });
+            let pipeline = self
+                .device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("yanshi-gpu-composite"),
+                    layout: Some(&pipeline_layout),
+                    module: &module,
+                    entry_point: Some("main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    cache: None,
+                });
+            (layout, pipeline)
+        });
         let make = |label: &str, usage: wgpu::BufferUsages, size: u64| {
             let _ = label;
             self.take_buffer(size, usage)
@@ -1215,7 +1242,7 @@ impl Quantizer {
         self.queue.write_buffer(&b_params, 0, &params);
         let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &layout,
+            layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -1243,13 +1270,12 @@ impl Quantizer {
                 label: None,
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bind, &[]);
             pass.dispatch_workgroups((pixels as u32).div_ceil(64), 1, 1);
         }
         enc.copy_buffer_to_buffer(&b_out, 0, &b_read, 0, bytes);
         self.queue.submit(Some(enc.finish()));
-        let _ = self.device.poll(wgpu::PollType::Wait);
         let slice = b_read.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| {
@@ -1259,17 +1285,20 @@ impl Quantizer {
         if !matches!(rx.recv(), Ok(Ok(()))) {
             return None;
         }
-        let mapped = slice.get_mapped_range();
-        let mut out = Vec::with_capacity(src.len());
-        for c in mapped.chunks_exact(4) {
-            out.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
-        }
-        drop(mapped);
+        let out = {
+            let mapped = slice.get_mapped_range();
+            bytes_to_f32s(&mapped)
+        };
         b_read.unmap();
         self.put_buffer(bytes, usage_src, b_src);
         self.put_buffer(bytes, usage_src, b_dst);
         self.put_buffer(bytes, usage_out, b_out);
         self.put_buffer(bytes, usage_read, b_read);
+        self.put_buffer(
+            32,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            b_params,
+        );
         Some(out)
     }
 }

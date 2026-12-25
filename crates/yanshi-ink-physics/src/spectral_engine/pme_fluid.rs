@@ -52,6 +52,11 @@ impl FluidStepUniforms {
         sim_mode: SimMode,
         evaporation_enabled: bool,
     ) -> Self {
+        let dt_s = if dt_s.is_finite() {
+            dt_s.clamp(0.0, 10.0)
+        } else {
+            0.0
+        };
         let dx = canvas.dx_mm();
         let inv_dx = 1.0 / dx;
         let d0_eff = canvas.pme_numerical_viscosity_comp(paper.d0_cap_mm2_s);

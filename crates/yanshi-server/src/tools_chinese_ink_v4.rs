@@ -26,15 +26,37 @@ use yanshi_ink_physics::{
 
 use super::*;
 
+const MAX_CACHED_PHYSICS_DOCS: usize = 8;
+static PHYSICS_CACHE_TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_physics_cache_tick() -> u64 {
+    PHYSICS_CACHE_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 struct CachedPhysicsDoc {
     /// 最近同步时的活跃原子序列指纹（一旦发生 `undo_last` / `Revert` / `Reapply`，指纹即变并自动重建）。
     active_fingerprint: u64,
+    last_used_tick: u64,
     world: InkPhysicsWorld,
 }
 
 fn physics_worlds() -> &'static Mutex<HashMap<String, CachedPhysicsDoc>> {
     static WORLDS: OnceLock<Mutex<HashMap<String, CachedPhysicsDoc>>> = OnceLock::new();
     WORLDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn evict_physics_worlds_if_needed(map: &mut HashMap<String, CachedPhysicsDoc>, keep_key: &str) {
+    while map.len() >= MAX_CACHED_PHYSICS_DOCS {
+        let Some(oldest_key) = map
+            .iter()
+            .filter(|(k, _)| k.as_str() != keep_key)
+            .min_by_key(|(_, v)| v.last_used_tick)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        map.remove(&oldest_key);
+    }
 }
 
 fn hash_doc_seed(doc_id: &str) -> u64 {
@@ -500,10 +522,12 @@ where
                 _ => {}
             }
         }
+        evict_physics_worlds_if_needed(&mut map, &cache_key);
         map.insert(
             cache_key.clone(),
             CachedPhysicsDoc {
                 active_fingerprint: fp,
+                last_used_tick: next_physics_cache_tick(),
                 world,
             },
         );
@@ -2310,13 +2334,13 @@ fn region_xywh(args: &Value) -> Option<(f64, f64, f64, f64)> {
 pub(super) fn read_analyze_ink_structure(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     let (img_w, img_h, rgba): (u32, u32, Vec<u8>) =
         if let Some(path_str) = args.get("path").and_then(Value::as_str) {
-            let p = std::path::Path::new(path_str);
-            let bytes = std::fs::read(p).map_err(|e| {
-                YanshiError::new(
-                    ErrorCode::InvalidArgument,
-                    ErrorContext::detail(format!("读取参考图 {path_str} 失败：{e}")),
-                )
-            })?;
+            let export_dir = export_root_for(ctx.workspace.root_path());
+            let (bytes, _) = crate::file_source::resolve_local_image_path(
+                path_str,
+                ctx.workspace.root_path(),
+                &export_dir,
+                crate::file_source::max_upload_bytes(),
+            )?;
             if let Some((w, h, px)) = yanshi_render::png::decode_png(&bytes) {
                 (w, h, px)
             } else {
@@ -3761,7 +3785,8 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
             .get("script")
             .and_then(Value::as_str)
             .unwrap_or("kaishu");
-        let (ref_w, ref_h, ref_rgba) = decode_reference_image_rgba(ref_img_path)?;
+        let (ref_w, ref_h, ref_rgba) =
+            decode_reference_image_rgba(ctx.workspace.root_path(), ref_img_path)?;
         let fit_res = yanshi_ink_physics::callig_fit::fit_calligraphy_plate(
             &ref_rgba,
             ref_w,
@@ -3995,7 +4020,14 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
         }
     } else if let Some(ref_img_path) = args.get("reference_image_path").and_then(Value::as_str) {
         // V11.0 1:1 碑帖对临闭环：Otsu 自动去背 -> 投影切字框（auto_segment_rubbing_boxes）-> 骨架重映射 -> 墨脊+EDT 真实笔宽采样
-        if let Ok(bytes) = std::fs::read(ref_img_path) {
+        let export_dir = export_root_for(ctx.workspace.root_path());
+        let (bytes, _) = crate::file_source::resolve_local_image_path(
+            ref_img_path,
+            ctx.workspace.root_path(),
+            &export_dir,
+            crate::file_source::max_upload_bytes(),
+        )?;
+        {
             let decoded = yanshi_render::png::decode_png(&bytes)
                 .or_else(|| yanshi_render::decode_jpeg(&bytes));
             if let Some((rw, rh, rgba_buf)) = decoded {
@@ -4955,7 +4987,7 @@ pub(super) fn read_plan_rock_cun(ctx: &mut ToolContext<'_>, args: &Value) -> Res
 /// 写意绘画局部逆向拟合工具（`fit_xieyi_region_strokes`）：
 /// 对参考图给定语义 ROI 提取保角长笔骨架、法向隔离变宽、边缘软硬非对称度与分叉参数。
 pub(super) fn read_fit_xieyi_region_strokes(
-    _ctx: &mut ToolContext<'_>,
+    ctx: &mut ToolContext<'_>,
     args: &Value,
 ) -> Result<Value> {
     use yanshi_ink_physics::xieyi_planner::{fit_xieyi_region_strokes, FitXieyiRegionRequest};
@@ -4970,7 +5002,8 @@ pub(super) fn read_fit_xieyi_region_strokes(
                 ErrorContext::detail("fit_xieyi_region_strokes 缺少 reference_image"),
             )
         })?;
-    let (img_w, img_h, ref_rgba) = decode_reference_image_rgba(ref_path)?;
+    let (img_w, img_h, ref_rgba) =
+        decode_reference_image_rgba(ctx.workspace.root_path(), ref_path)?;
     let roi_bbox = if let Some(r) = parse_rect4(args.get("roi_bbox")) {
         [
             r[0].max(0.0).round() as u32,
@@ -5042,7 +5075,7 @@ pub(super) fn read_fit_xieyi_region_strokes(
 /// 轨道 B：单步增量反演工具（`fit_delta_strokes`）：
 /// 对比两帧（`prev_image` 与 `target_image`），自动做刚体平移配准消除拍照漂移，
 /// 提取新增墨迹中的 1..=budget 条真实单笔中轴、实测宽度 `widths[]` 与纵向亮度/墨浓度曲线 `luma_curve[]` / `ink_curve[]`。
-pub(super) fn read_fit_delta_strokes(_ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
+pub(super) fn read_fit_delta_strokes(ctx: &mut ToolContext<'_>, args: &Value) -> Result<Value> {
     use yanshi_ink_physics::xieyi_planner::{fit_delta_strokes, FitDeltaStrokesRequest};
 
     let prev_path = args
@@ -5065,8 +5098,9 @@ pub(super) fn read_fit_delta_strokes(_ctx: &mut ToolContext<'_>, args: &Value) -
                 ErrorContext::detail("fit_delta_strokes 缺少 target_image"),
             )
         })?;
-    let (pw, ph, prev_rgba) = decode_reference_image_rgba(prev_path)?;
-    let (tw, th, target_rgba) = decode_reference_image_rgba(target_path)?;
+    let (pw, ph, prev_rgba) = decode_reference_image_rgba(ctx.workspace.root_path(), prev_path)?;
+    let (tw, th, target_rgba) =
+        decode_reference_image_rgba(ctx.workspace.root_path(), target_path)?;
     if pw != tw || ph != th {
         return Err(YanshiError::new(
             ErrorCode::InvalidArgument,
@@ -5152,13 +5186,17 @@ pub(super) fn read_fit_delta_strokes(_ctx: &mut ToolContext<'_>, args: &Value) -
 }
 
 /// 统一解码 PNG / JPEG 参考图到 RGBA8（优先使用内置 `yanshi_render::png::decode_png`，回退 `image` JPEG 解码）。
-fn decode_reference_image_rgba(path: &str) -> Result<(u32, u32, Vec<u8>)> {
-    let bytes = std::fs::read(path).map_err(|e| {
-        YanshiError::new(
-            ErrorCode::InvalidArgument,
-            ErrorContext::detail(format!("无法读取参考图 {path}: {e}")),
-        )
-    })?;
+fn decode_reference_image_rgba(
+    workspace_root: Option<&std::path::Path>,
+    path: &str,
+) -> Result<(u32, u32, Vec<u8>)> {
+    let export_dir = export_root_for(workspace_root);
+    let (bytes, _) = crate::file_source::resolve_local_image_path(
+        path,
+        workspace_root,
+        &export_dir,
+        crate::file_source::max_upload_bytes(),
+    )?;
     if let Some((w, h, px)) = yanshi_render::png::decode_png(&bytes) {
         return Ok((w, h, px));
     }
@@ -5209,7 +5247,8 @@ pub(super) fn read_evaluate_stroke_candidates(
         ));
     }
 
-    let (img_w, img_h, ref_rgba) = decode_reference_image_rgba(ref_path)?;
+    let (img_w, img_h, ref_rgba) =
+        decode_reference_image_rgba(ctx.workspace.root_path(), ref_path)?;
 
     let (rx, ry, rw, rh) = if let Some(reg) = args.get("region").and_then(Value::as_object) {
         let x = reg.get("x").and_then(Value::as_u64).unwrap_or(0) as u32;

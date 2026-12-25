@@ -1164,15 +1164,48 @@ fn create_document(state: &ServerState, request: &Request) -> Response {
     )
 }
 
+pub(super) fn parse_authority_host(authority: &str) -> Option<&str> {
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('/')
+        || authority.contains('?')
+        || authority.contains('#')
+        || authority.bytes().any(|b| b.is_ascii_whitespace())
+    {
+        return None;
+    }
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, tail) = rest.split_once(']')?;
+        if host.is_empty() {
+            return None;
+        }
+        if let Some(port) = tail.strip_prefix(':') {
+            port.parse::<u16>().ok()?;
+        } else if !tail.is_empty() {
+            return None;
+        }
+        return Some(host);
+    }
+    if let Some((host, port)) = authority.rsplit_once(':') {
+        if host.is_empty() || host.contains(':') || port.parse::<u16>().is_err() {
+            return None;
+        }
+        Some(host)
+    } else {
+        Some(authority)
+    }
+}
+
+pub(super) fn parse_origin_host(origin: &str) -> Option<&str> {
+    let (scheme, authority) = origin.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    parse_authority_host(authority)
+}
+
 fn origin_is_local(origin: &str) -> bool {
-    let after_scheme = origin.split("://").nth(1).unwrap_or(origin);
-    let authority = after_scheme.split('/').next().unwrap_or("");
-    let host = authority
-        .rsplit_once(':')
-        .map(|(h, _)| h)
-        .unwrap_or(authority);
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    is_loopback_host(host)
+    parse_origin_host(origin).is_some_and(is_loopback_host)
 }
 
 fn secrets_equal(provided: &str, expected: &str) -> bool {
@@ -1667,6 +1700,8 @@ fn tool_call_with(
         context = context.with_prefetched_url(url, fetched);
     }
     let value = state.registry.call(&mut context, name, &arguments);
+    drop(context);
+    drop(workspace);
     let mut value = if state.options.rewrite_blob_urls {
         let origin = request_origin(state, request);
         rewrite_blob_urls(

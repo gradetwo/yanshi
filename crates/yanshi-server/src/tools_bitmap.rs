@@ -112,12 +112,13 @@ pub(super) fn write_import_image(ctx: &mut ToolContext<'_>, args: &Value) -> Res
     // V9.0 A6：支持直接传本地图片 `path`（自动入库 blob、解析宽高并补全缺省 region），一键导入参考字帖/底图
     let (bitmap, auto_dims): (Value, Option<(u32, u32)>) = if args.get("bitmap").is_none() {
         if let Some(img_path) = optional_str(args, "path") {
-            let bytes = std::fs::read(&img_path).map_err(|e| {
-                crate::tools::err_detail!(
-                    InvalidArgument,
-                    format!("读取本地图片 `{img_path}` 失败: {e}")
-                )
-            })?;
+            let export_dir = export_root_for(ctx.workspace.root_path());
+            let (bytes, _) = crate::file_source::resolve_local_image_path(
+                &img_path,
+                ctx.workspace.root_path(),
+                &export_dir,
+                crate::file_source::max_upload_bytes(),
+            )?;
             let (iw, ih, mime) = if let Some((w, h, _)) = yanshi_render::png::decode_png(&bytes) {
                 (w, h, "image/png")
             } else if let Some((w, h, _)) = yanshi_render::decode_jpeg(&bytes) {

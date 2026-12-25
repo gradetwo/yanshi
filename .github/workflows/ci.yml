@@ -45,7 +45,7 @@ on:
     # 2026-12-15 CI optimization: push runs only on main; branch work is
     # covered by pull_request runs. Previously every branch push plus its PR
     # ran the full suite twice on the same commit.
-    branches: [main]
+    branches: [main, next]
     paths-ignore:
       - 'docs/**'
       - '**/*.md'

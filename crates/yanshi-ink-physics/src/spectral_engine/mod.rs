@@ -329,11 +329,22 @@ impl SpectralInkWorld {
         h_surf_mm: f32,
         pigments: &[(TileSlotSpec, f32)],
     ) {
+        if self.width_px == 0
+            || self.height_px == 0
+            || !cx_mm.is_finite()
+            || !cy_mm.is_finite()
+            || !radius_mm.is_finite()
+            || radius_mm <= 0.0
+        {
+            return;
+        }
+        let max_px_x = (self.width_px.min(i32::MAX as u32) as i32).saturating_sub(1);
+        let max_px_y = (self.height_px.min(i32::MAX as u32) as i32).saturating_sub(1);
         let dx = self.canvas.dx_mm();
-        let min_x = (((cx_mm - radius_mm) / dx).floor() as i32).clamp(0, self.width_px as i32 - 1);
-        let max_x = (((cx_mm + radius_mm) / dx).ceil() as i32).clamp(0, self.width_px as i32 - 1);
-        let min_y = (((cy_mm - radius_mm) / dx).floor() as i32).clamp(0, self.height_px as i32 - 1);
-        let max_y = (((cy_mm + radius_mm) / dx).ceil() as i32).clamp(0, self.height_px as i32 - 1);
+        let min_x = (((cx_mm - radius_mm) / dx).floor() as i32).clamp(0, max_px_x);
+        let max_x = (((cx_mm + radius_mm) / dx).ceil() as i32).clamp(0, max_px_x);
+        let min_y = (((cy_mm - radius_mm) / dx).floor() as i32).clamp(0, max_px_y);
+        let max_y = (((cy_mm + radius_mm) / dx).ceil() as i32).clamp(0, max_px_y);
 
         let r2 = (radius_mm * radius_mm).max(1e-6);
         for py in min_y..=max_y {
@@ -1069,9 +1080,8 @@ impl SpectralInkWorld {
         let y1 = y1.min(self.height_px);
         let w = x1.saturating_sub(x0) as usize;
         let h = y1.saturating_sub(y0) as usize;
-        let mut rgba = vec![0u8; w * h * 4];
         if w == 0 || h == 0 {
-            return rgba;
+            return Vec::new();
         }
         let paper_lin = pre
             .map(|s| s.paper_lin)
@@ -1094,11 +1104,7 @@ impl SpectralInkWorld {
             return gpu_rgba;
         }
         self.last_backend.set(ActiveComputeBackend::Cpu);
-        let inv_paper = [
-            1.0 / paper_lin[0].max(1e-4),
-            1.0 / paper_lin[1].max(1e-4),
-            1.0 / paper_lin[2].max(1e-4),
-        ];
+        let mut rgba = vec![0u8; w * h * 4];
 
         let exp_lut = exp_neg_lut();
         let tx0 = (x0 as i32) >> 6;
@@ -1202,8 +1208,7 @@ impl SpectralInkWorld {
                             let mr = (new_lin[0] / old_lin[0].max(1e-4)).clamp(0.0, 1.0);
                             let mg = (new_lin[1] / old_lin[1].max(1e-4)).clamp(0.0, 1.0);
                             let mb = (new_lin[2] / old_lin[2].max(1e-4)).clamp(0.0, 1.0);
-                            // 仅对纸底归一化对比时使用 inv_paper 校验纯白不变
-                            let _ = inv_paper;
+
                             let alpha = (1.0 - mr).max(1.0 - mg).max(1.0 - mb).clamp(0.0, 1.0);
                             if alpha < 0.004 {
                                 continue;

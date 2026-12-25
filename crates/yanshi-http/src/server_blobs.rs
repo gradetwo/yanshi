@@ -49,7 +49,7 @@ pub(super) fn blob_upload(state: &ServerState, request: &Request) -> Response {
         .unwrap_or("application/octet-stream")
         .to_owned();
     let mut mime_type = declared_mime.clone();
-    let mut body = request.body.clone();
+    let mut body = std::borrow::Cow::Borrowed(request.body.as_slice());
     let mut decoded_from = Value::Null;
     let encoded_original = request.header("x-yanshi-preserve-encoded") == Some("1");
     if encoded_original {
@@ -67,7 +67,7 @@ pub(super) fn blob_upload(state: &ServerState, request: &Request) -> Response {
         match yanshi_render::png::decode_png(&request.body) {
             Some((width, height, rgba)) => {
                 decoded_from = json!({"format": "png", "width": width, "height": height});
-                body = rgba;
+                body = std::borrow::Cow::Owned(rgba);
                 mime_type = "image/x-yanshi-raw".to_owned();
             }
             None => {
@@ -82,7 +82,7 @@ pub(super) fn blob_upload(state: &ServerState, request: &Request) -> Response {
         match yanshi_render::jpeg::decode_jpeg(&request.body) {
             Some((width, height, rgba)) => {
                 decoded_from = json!({"format": "jpeg", "width": width, "height": height});
-                body = rgba;
+                body = std::borrow::Cow::Owned(rgba);
                 mime_type = "image/x-yanshi-raw".to_owned();
             }
             None => {

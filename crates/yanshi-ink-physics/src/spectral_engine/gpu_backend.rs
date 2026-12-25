@@ -280,7 +280,7 @@ mod gpu_impl {
         uniforms: FluidStepUniforms,
         steps: usize,
     ) -> Option<ActiveComputeBackend> {
-        if fluids.is_empty() || steps == 0 {
+        if fluids.is_empty() || steps == 0 || uniforms.is_smooth_oracle() {
             return None;
         }
         let active_count = fluids.values().filter(|t| !t.sleeping).count();
@@ -292,7 +292,23 @@ mod gpu_impl {
         }
         let (eng, backend) = engine_for_pref(pref).ok()?;
 
-        let coords: Vec<TileCoord> = fluids.keys().copied().collect();
+        // 仅打包活跃瓦片及其 4 邻域边界瓦片，跳过无关休眠瓦片以减少 CPU↔GPU 传输与显存开销
+        let mut needed = std::collections::BTreeSet::new();
+        for (&c, ft) in fluids.iter() {
+            if !ft.sleeping {
+                needed.insert(c);
+                for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    let nb = TileCoord {
+                        tx: c.tx + dx,
+                        ty: c.ty + dy,
+                    };
+                    if fluids.contains_key(&nb) {
+                        needed.insert(nb);
+                    }
+                }
+            }
+        }
+        let coords: Vec<TileCoord> = needed.into_iter().collect();
         let mut coord_to_idx = BTreeMap::new();
         for (i, &c) in coords.iter().enumerate() {
             coord_to_idx.insert(c, i);

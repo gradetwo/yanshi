@@ -24,7 +24,10 @@ pub fn encode_png(width: u32, height: u32, rgba8: &[u8]) -> Option<Vec<u8>> {
     if width == 0 || height == 0 {
         return None;
     }
-    let expected = (width as usize) * (height as usize) * 4;
+    let expected = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(4)?;
     if rgba8.len() != expected {
         return None;
     }

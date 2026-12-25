@@ -3,21 +3,7 @@
 use super::*;
 
 pub(super) fn origin_is_acceptable(origin: &str, request: &Request) -> bool {
-    let host_of = |value: &str| -> Option<String> {
-        let after_scheme = value.split("://").nth(1).unwrap_or(value);
-        let authority = after_scheme.split('/').next().unwrap_or("");
-        let host = authority
-            .rsplit_once(':')
-            .map(|(h, _)| h)
-            .unwrap_or(authority);
-        let host = host.trim_start_matches('[').trim_end_matches(']');
-        if host.is_empty() {
-            None
-        } else {
-            Some(host.to_owned())
-        }
-    };
-    let Some(origin_host) = host_of(origin) else {
+    let Some(origin_host) = parse_origin_host(origin) else {
         return false;
     };
     let loopback = origin_host.eq_ignore_ascii_case("localhost")
@@ -28,8 +14,8 @@ pub(super) fn origin_is_acceptable(origin: &str, request: &Request) -> bool {
     if loopback {
         return true;
     }
-    match request.header("host").and_then(host_of) {
-        Some(request_host) => request_host == origin_host,
+    match request.header("host").and_then(parse_authority_host) {
+        Some(request_host) => request_host.eq_ignore_ascii_case(origin_host),
         None => false,
     }
 }
@@ -117,12 +103,11 @@ pub(super) fn handle_websocket(
             let log = root.join("docs").join(push_doc.clone()).join("atoms.jsonl");
             let head = state
                 .workspace
-                .write()
+                .read()
                 .ok()
-                .and_then(|mut workspace| {
+                .and_then(|workspace| {
                     workspace
-                        .document_mut(&push_doc)
-                        .ok()
+                        .document(&push_doc)
                         .map(|document| document.head_seq())
                 })
                 .unwrap_or(0);

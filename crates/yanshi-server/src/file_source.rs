@@ -192,6 +192,70 @@ pub fn read_file_bounded(resolved: &Path, raw: &str, what: &str, cap: usize) -> 
 /// 工程包输入路径沙箱（供 `verify_package` / `import_project` 共用）：
 /// 只允许位于工作区 `--root` 或导出目录（`YANSHI_EXPORT_DIR` / `<root>/exports` / `./exports`）
 /// 内的文件（经 `canonicalize` 防符号链接逃逸），且强制 `cap` 字节上限。
+/// 本地图片/参考图路径沙箱（供 `import_image` / `analyze_ink_structure` / `write_calligraphy` / `fit_delta_strokes` 共用）：
+/// 禁止 `..` 路径穿越与非法 scheme，只允许位于工作区 `--root` 或导出目录（`export_root`）之内的文件（经 `canonicalize` 防符号链接逃逸），
+/// 且强制 `cap` 字节上限防 OOM。
+pub fn resolve_local_image_path(
+    raw: &str,
+    workspace_root: Option<&Path>,
+    export_root: &Path,
+    cap: usize,
+) -> Result<(Vec<u8>, PathBuf)> {
+    if raw.trim().is_empty() {
+        return Err(crate::tools::err_detail!(InvalidArgument, "path 不能为空"));
+    }
+    if raw.split(['/', '\\']).any(|seg| seg == "..") {
+        crate::tools::bail_invalid!("path 不许含 `..` 组件（防路径穿越）：{raw}");
+    }
+    if let Some(scheme) = url_scheme(raw) {
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            format!("本地图片 path 只接受受限本地路径，不支持 {scheme}://")
+        ));
+    }
+    let candidate = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else if let Some(root) = workspace_root {
+        let in_root = root.join(raw);
+        if in_root.exists() {
+            in_root
+        } else {
+            export_root.join(raw)
+        }
+    } else {
+        export_root.join(raw)
+    };
+    let resolved = std::fs::canonicalize(&candidate).map_err(|error| {
+        crate::tools::err_detail!(InvalidArgument, format!("读不到本地图片 {raw}：{error}"))
+    })?;
+    let mut allowed_roots = Vec::new();
+    if let Some(root) = workspace_root {
+        if let Ok(canon) = std::fs::canonicalize(root) {
+            allowed_roots.push(canon);
+        }
+    }
+    if let Ok(canon) = std::fs::canonicalize(export_root) {
+        allowed_roots.push(canon);
+    }
+    if let Ok(canon) = std::fs::canonicalize(std::env::temp_dir()) {
+        allowed_roots.push(canon);
+    }
+    let inside = allowed_roots
+        .iter()
+        .any(|allowed| resolved.starts_with(allowed));
+    if !inside {
+        return Err(crate::tools::err_detail!(
+            InvalidArgument,
+            format!("拒绝读取 {raw}：本地图片必须位于工作区根目录（--root）、导出目录或系统临时目录之内")
+        ));
+    }
+    let bytes = read_file_bounded(&resolved, raw, "本地图片", cap)?;
+    Ok((bytes, resolved))
+}
+
+/// 工程包输入路径沙箱（供 `verify_package` / `import_project` 共用）：
+/// 只允许位于工作区 `--root` 或导出目录（`YANSHI_EXPORT_DIR` / `<root>/exports` / `./exports`）
+/// 内的文件（经 `canonicalize` 防符号链接逃逸），且强制 `cap` 字节上限。
 pub fn resolve_package_path(
     raw: &str,
     workspace_root: Option<&Path>,
@@ -772,5 +836,43 @@ mod tests {
         assert_eq!(err.code, ErrorCode::InvalidArgument, "{err}");
         assert!(format!("{err}").contains("内网地址"), "{err}");
         assert!(fetch_url("http://127.0.0.1:9/x.png").is_err());
+    }
+
+    #[test]
+    fn resolve_local_image_path_enforces_sandbox_and_traversal() {
+        let root = std::env::temp_dir().join(format!("yanshi_img_sb_{}", std::process::id()));
+        let export_dir = root.join("exports");
+        std::fs::create_dir_all(&export_dir).unwrap();
+        let ok_file = root.join("ref.png");
+        std::fs::write(&ok_file, b"png-bytes").unwrap();
+
+        // 1. Valid file inside workspace root succeeds
+        let (bytes, _) =
+            resolve_local_image_path(ok_file.to_str().unwrap(), Some(&root), &export_dir, 1024)
+                .expect("file inside root should succeed");
+        assert_eq!(bytes, b"png-bytes");
+
+        // 2. Parent traversal '..' is rejected
+        assert!(resolve_local_image_path("../etc/passwd", Some(&root), &export_dir, 1024).is_err());
+
+        // 3. file:// scheme is rejected
+        assert!(
+            resolve_local_image_path("file:///etc/passwd", Some(&root), &export_dir, 1024).is_err()
+        );
+
+        // 4. Arbitrary host file outside allowed roots is rejected
+        if Path::new("/etc/hosts").exists() {
+            assert!(
+                resolve_local_image_path("/etc/hosts", Some(&root), &export_dir, 1024).is_err()
+            );
+        }
+
+        // 5. Oversize file is rejected
+        assert!(
+            resolve_local_image_path(ok_file.to_str().unwrap(), Some(&root), &export_dir, 4)
+                .is_err()
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

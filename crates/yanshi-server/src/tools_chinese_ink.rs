@@ -2351,10 +2351,23 @@ struct InkDipState {
     last_seq: u64,
 }
 
+const MAX_INK_DIP_ENTRIES: usize = 64;
+const MAX_INK_DIP_HISTORY: usize = 256;
+
 #[derive(Default)]
 struct InkDipEntry {
     current: Option<InkDipState>,
     history: Vec<(u64, Option<InkDipState>)>,
+}
+
+impl InkDipEntry {
+    fn push_history(&mut self, seq: u64, prev: Option<InkDipState>) {
+        if self.history.len() >= MAX_INK_DIP_HISTORY {
+            let drain_count = self.history.len() - MAX_INK_DIP_HISTORY + 1;
+            self.history.drain(..drain_count);
+        }
+        self.history.push((seq, prev));
+    }
 }
 
 static INK_DIP_REGISTRY: OnceLock<Mutex<HashMap<(String, String), InkDipEntry>>> = OnceLock::new();
@@ -2372,8 +2385,9 @@ pub(super) fn rollback_ink_dip_to_seq(doc_id: &str, max_surviving_seq: u64) {
         }
         while let Some(&(seq, _)) = entry.history.last() {
             if seq > max_surviving_seq {
-                let (_, prev) = entry.history.pop().unwrap();
-                entry.current = prev;
+                if let Some((_, prev)) = entry.history.pop() {
+                    entry.current = prev;
+                }
             } else {
                 break;
             }
@@ -2428,12 +2442,21 @@ pub(super) fn resolve_ink_dip_depletion(
         return Ok(None);
     };
     let key = (doc_id.to_owned(), layer_id.to_owned());
+    if !guard.contains_key(&key) && guard.len() >= MAX_INK_DIP_ENTRIES {
+        if let Some(evict_key) = guard
+            .iter()
+            .min_by_key(|(_, e)| e.current.map_or(0, |s| s.last_seq))
+            .map(|(k, _)| k.clone())
+        {
+            guard.remove(&evict_key);
+        }
+    }
     let entry = guard.entry(key).or_default();
     let prev = entry.current;
     match mode.as_str() {
         "reset" => {
             entry.current = None;
-            entry.history.push((u64::MAX, prev));
+            entry.push_history(u64::MAX, prev);
             Ok(Some(0.0))
         }
         "dip" | "蘸墨" => {
@@ -2442,7 +2465,7 @@ pub(super) fn resolve_ink_dip_depletion(
                 strokes_per_dip,
                 last_seq: u64::MAX,
             });
-            entry.history.push((u64::MAX, prev));
+            entry.push_history(u64::MAX, prev);
             Ok(Some(0.04))
         }
         "continue" | "连笔" => {
@@ -2455,7 +2478,7 @@ pub(super) fn resolve_ink_dip_depletion(
             st.remaining = (st.remaining - (1.0 / st.strokes_per_dip.max(2.0))).max(0.08);
             st.last_seq = u64::MAX;
             entry.current = Some(st);
-            entry.history.push((u64::MAX, prev));
+            entry.push_history(u64::MAX, prev);
             Ok(Some(dep))
         }
         other => Err(err_detail!(

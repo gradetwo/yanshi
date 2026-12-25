@@ -183,8 +183,19 @@ impl MultiTuftBristleState {
         tuft_saturation: &[[f32; NODES_PER_TUFT]; NUM_TUFTS],
         sim_mode: SimMode,
     ) {
+        if !pose.root_x_mm.is_finite()
+            || !pose.root_y_mm.is_finite()
+            || !pose.root_z_mm.is_finite()
+            || !pose.tilt_x_rad.is_finite()
+            || !pose.tilt_y_rad.is_finite()
+            || !pose.roll_rad.is_finite()
+            || !pose.dt_s.is_finite()
+        {
+            return;
+        }
         let prev_rx = self.pos_x[0][0];
         let prev_ry = self.pos_y[0][0];
+        let prev_rz = self.pos_z[0][0];
         let move_dx = pose.root_x_mm - prev_rx;
         let move_dy = pose.root_y_mm - prev_ry;
         let move_dist = (move_dx * move_dx + move_dy * move_dy).sqrt();
@@ -216,7 +227,7 @@ impl MultiTuftBristleState {
             let frac = ((sub + 1) as f32) / (n_sub as f32);
             let cur_rx = prev_rx + (pose.root_x_mm - prev_rx) * frac;
             let cur_ry = prev_ry + (pose.root_y_mm - prev_ry) * frac;
-            let cur_rz = pose.root_z_mm;
+            let cur_rz = prev_rz + (pose.root_z_mm - prev_rz) * frac;
 
             let old_x = self.pos_x;
             let old_y = self.pos_y;
