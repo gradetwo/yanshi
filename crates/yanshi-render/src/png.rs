@@ -19,8 +19,21 @@ const DEFLATE_LEVEL: u32 = 7;
 
 const DEFLATE_RESERVE_MAX: usize = 1 << 20;
 
-/// 把 8 位 RGBA 像素编码为 PNG。
+/// 交互预览/临时快照用的快速压缩档位。
+pub const DEFLATE_LEVEL_FAST: u32 = 2;
+
+/// 把 8 位 RGBA 像素编码为 PNG（默认归档压缩档位）。
 pub fn encode_png(width: u32, height: u32, rgba8: &[u8]) -> Option<Vec<u8>> {
+    encode_png_with_level(width, height, rgba8, DEFLATE_LEVEL)
+}
+
+/// 把 8 位 RGBA 像素以快速压缩档位编码为 PNG（适合交互预览与临时快照）。
+pub fn encode_png_fast(width: u32, height: u32, rgba8: &[u8]) -> Option<Vec<u8>> {
+    encode_png_with_level(width, height, rgba8, DEFLATE_LEVEL_FAST)
+}
+
+/// 把 8 位 RGBA 像素以指定 zlib 压缩级别（0..=9）编码为 PNG。
+pub fn encode_png_with_level(width: u32, height: u32, rgba8: &[u8], level: u32) -> Option<Vec<u8>> {
     if width == 0 || height == 0 {
         return None;
     }
@@ -44,7 +57,7 @@ pub fn encode_png(width: u32, height: u32, rgba8: &[u8]) -> Option<Vec<u8>> {
     out.extend_from_slice(b"IDAT");
     let payload_pos = out.len();
     let mut out = {
-        let mut encoder = ZlibEncoder::new(out, Compression::new(DEFLATE_LEVEL));
+        let mut encoder = ZlibEncoder::new(out, Compression::new(level.min(9)));
         let row_bytes = width as usize * 4;
         let stride = row_bytes + 1;
         // Batch rows into a 128 KiB-aligned staging chunk so ZlibEncoder avoids per-row 1-byte writes.

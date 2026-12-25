@@ -6,7 +6,7 @@
 
 use crate::DeviceClass;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex, OnceLock,
 };
 
@@ -159,4 +159,66 @@ pub(crate) async fn acquire_shared_device(allow_software: bool) -> Result<Shared
     }
 
     Ok(shared)
+}
+
+/// 跨管线共享显存缓冲池默认预算（1280 MiB，可通过 `YANSHI_GPU_POOL_BUDGET_MB` 覆盖）。
+pub(crate) const DEFAULT_SHARED_POOL_BUDGET_BYTES: u64 = 1280 * 1024 * 1024;
+
+static SHARED_POOL_USED_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// 读取跨管线统一的显存缓冲池预算（字节）。
+#[must_use]
+pub(crate) fn shared_pool_budget_bytes() -> u64 {
+    std::env::var("YANSHI_GPU_POOL_BUDGET_MB")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|mb| mb.saturating_mul(1024 * 1024))
+        .unwrap_or(DEFAULT_SHARED_POOL_BUDGET_BYTES)
+}
+
+/// 当前已计入跨管线共享缓冲池的显存字节数。
+#[must_use]
+pub(crate) fn shared_pool_used_bytes() -> u64 {
+    SHARED_POOL_USED_BYTES.load(Ordering::Acquire)
+}
+
+/// 尝试为缓冲池预留 `bytes` 字节显存配额；若超出全局预算返回 `false`。
+#[must_use]
+pub(crate) fn try_reserve_pool_bytes(bytes: u64) -> bool {
+    let budget = shared_pool_budget_bytes();
+    let mut cur = SHARED_POOL_USED_BYTES.load(Ordering::Acquire);
+    loop {
+        let Some(next) = cur.checked_add(bytes) else {
+            return false;
+        };
+        if next > budget {
+            return false;
+        }
+        match SHARED_POOL_USED_BYTES.compare_exchange_weak(
+            cur,
+            next,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return true,
+            Err(observed) => cur = observed,
+        }
+    }
+}
+
+/// 从跨管线共享缓冲池计数中归还 `bytes` 字节配额（饱和减法，防下溢）。
+pub(crate) fn release_pool_bytes(bytes: u64) {
+    let mut cur = SHARED_POOL_USED_BYTES.load(Ordering::Acquire);
+    loop {
+        let next = cur.saturating_sub(bytes);
+        match SHARED_POOL_USED_BYTES.compare_exchange_weak(
+            cur,
+            next,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return,
+            Err(observed) => cur = observed,
+        }
+    }
 }

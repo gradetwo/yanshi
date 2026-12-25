@@ -152,14 +152,14 @@ impl HostBlobBackend for MemoryHostBackend {
     fn put_bytes(&self, hash: &str, bytes: &[u8]) {
         self.entries
             .lock()
-            .expect("宿主替身后端锁未中毒")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(hash.to_owned(), bytes.to_vec());
     }
 
     fn get_bytes(&self, hash: &str) -> Option<Vec<u8>> {
         self.entries
             .lock()
-            .expect("宿主替身后端锁未中毒")
+            .unwrap_or_else(|e| e.into_inner())
             .get(hash)
             .cloned()
     }
@@ -167,14 +167,14 @@ impl HostBlobBackend for MemoryHostBackend {
     fn has(&self, hash: &str) -> bool {
         self.entries
             .lock()
-            .expect("宿主替身后端锁未中毒")
+            .unwrap_or_else(|e| e.into_inner())
             .contains_key(hash)
     }
 
     fn size(&self, hash: &str) -> Option<u64> {
         self.entries
             .lock()
-            .expect("宿主替身后端锁未中毒")
+            .unwrap_or_else(|e| e.into_inner())
             .get(hash)
             .map(|bytes| bytes.len() as u64)
     }
@@ -182,7 +182,7 @@ impl HostBlobBackend for MemoryHostBackend {
     fn list_hashes(&self) -> Vec<String> {
         self.entries
             .lock()
-            .expect("宿主替身后端锁未中毒")
+            .unwrap_or_else(|e| e.into_inner())
             .keys()
             .cloned()
             .collect()
@@ -191,13 +191,13 @@ impl HostBlobBackend for MemoryHostBackend {
     fn remove(&self, hash: &str) -> bool {
         self.entries
             .lock()
-            .expect("宿主替身后端锁未中毒")
+            .unwrap_or_else(|e| e.into_inner())
             .remove(hash)
             .is_some()
     }
 
     fn count(&self) -> usize {
-        self.entries.lock().expect("宿主替身后端锁未中毒").len()
+        self.entries.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 }
 

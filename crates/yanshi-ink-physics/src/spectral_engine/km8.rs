@@ -287,9 +287,15 @@ impl TileSlotSpec {
         self.active != 0 && self.pigment_id != EMPTY_PIGMENT_ID
     }
 
-    /// 11 种传统国画墨与颜料的物理及 8 波段 K-M 光谱标定表（见蓝图 §3.2）。
+    /// 11 种传统国画墨与颜料的物理及 8 波段 K-M 光谱标定表（未知名称回退为松烟墨）。
     pub fn from_pigment_name(name: &str) -> Self {
-        match name.trim().to_ascii_lowercase().as_str() {
+        Self::try_from_pigment_name(name)
+            .unwrap_or_else(|| Self::try_from_pigment_name("pine_soot").unwrap_or_else(Self::empty))
+    }
+
+    /// 严格解析传统国画墨与颜料名，未知名称返回 `None`（供参数边界校验使用）。
+    pub fn try_from_pigment_name(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
             "oil_soot" | "you_yan" | "youyan" | "ziyuguang" | "ink" | "black" => Self {
                 k_spec: [4.6, 4.7, 4.8, 4.8, 4.7, 4.5, 4.3, 4.1],
                 s_spec: [0.06; KM_BANDS],
@@ -471,8 +477,8 @@ impl TileSlotSpec {
                 active: 1,
                 _pad: 0,
             },
-            _ => Self::from_pigment_name("pine_soot"),
-        }
+            _ => return None,
+        })
     }
 
     /// 任意自定义 sRGB 颜色平滑投影为 8 波段 K-M 吸收/散射系数。

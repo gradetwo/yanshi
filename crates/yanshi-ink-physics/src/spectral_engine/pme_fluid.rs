@@ -301,7 +301,16 @@ impl SpectralFluidTile {
                 }
             }
             if evict_k == usize::MAX {
+                // 所有 4 个槽位均受保护时，优先选择传输特征最接近的槽位而非盲目覆盖槽位 0
+                let mut best_dist = f32::INFINITY;
                 evict_k = 0;
+                for k in 0..MAX_TILE_SLOTS {
+                    let d = self.slots[k].transport_distance(&incoming);
+                    if d < best_dist {
+                        best_dist = d;
+                        evict_k = k;
+                    }
+                }
             }
             let spec = self.slots[evict_k];
             for i in 0..TILE_PIXELS {
@@ -355,6 +364,15 @@ impl SpectralFluidTile {
             if d < best_dist {
                 best_dist = d;
                 best_k = k;
+            }
+        }
+        if !best_dist.is_finite() {
+            for k in 0..MAX_TILE_SLOTS {
+                let d = self.slots[k].transport_distance(&incoming);
+                if d < best_dist {
+                    best_dist = d;
+                    best_k = k;
+                }
             }
         }
         let existing_mass = self.slot_total_mass(best_k).max(1e-6);

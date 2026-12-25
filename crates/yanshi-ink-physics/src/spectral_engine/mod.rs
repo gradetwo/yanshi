@@ -16,7 +16,9 @@ pub use fiber_tensor::{
     analytic_fiber_kernel, bake_substrate_tile, gold_fleck_mask_mm, SubstrateTile,
 };
 use fiber_tensor::{exp_neg_fast_lut, exp_neg_lut};
-pub use gpu_backend::{ActiveComputeBackend, ComputeBackendPreference, SpectralComputeStatus};
+pub use gpu_backend::{
+    ActiveComputeBackend, ComputeBackendPreference, GpuFallbackReason, SpectralComputeStatus,
+};
 use grid_reservoir::{pow_one_minus_1p3_lut, pow_one_minus_1p4_lut};
 pub use grid_reservoir::{GridReservoirState, MAX_BRUSH_PIGMENTS};
 pub use km8::{
@@ -718,10 +720,12 @@ impl SpectralInkWorld {
         );
 
         let mut remaining = steps;
+        let mut needed_subs: Vec<TileCoord> = Vec::new();
+        let mut border_spawns: Vec<(TileCoord, [TileSlotSpec; MAX_TILE_SLOTS])> = Vec::new();
         while remaining > 0 {
             // 收集活跃瓦片及 4 邻域所需基底并批量烘焙（GPU 优先 / Rayon CPU 回退）
-            let mut needed_subs: Vec<TileCoord> = Vec::new();
-            let mut border_spawns: Vec<(TileCoord, [TileSlotSpec; MAX_TILE_SLOTS])> = Vec::new();
+            needed_subs.clear();
+            border_spawns.clear();
             for (&c, t) in self.fluids.iter() {
                 if t.sleeping {
                     continue;

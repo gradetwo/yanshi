@@ -41,6 +41,55 @@ pub enum ActiveComputeBackend {
     GpuSoftware,
 }
 
+/// 最近一次 GPU 调度回退到 CPU 的具体原因（用于可观测性与诊断）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum GpuFallbackReason {
+    /// 未发生回退（最近一次已命中 GPU，或尚未触发调度）。
+    #[default]
+    None = 0,
+    /// 未启用 `gpu` feature 编译。
+    FeatureDisabled = 1,
+    /// 策略显式指定 `ComputeBackendPreference::ForceCpu`。
+    ForcedCpu = 2,
+    /// 无可用硬件/允许的 GPU 适配器或设备初始化失败。
+    GpuUnavailable = 3,
+    /// 工作量低于 `Auto` 模式 GPU 派发阈值。
+    BelowThreshold = 4,
+    /// 输入为空或所有瓦片均处于休眠态。
+    EmptyOrSleeping = 5,
+    /// 命中 `FitSmoothOracle` 精确平滑解析路径，强制走 CPU 参考求解器。
+    SmoothOracle = 6,
+    /// 相邻流体瓦片的颜料槽位映射不一致，需回退 CPU 执行跨槽位重映射。
+    SlotMismatch = 7,
+    /// GPU 派发或读回阶段返回运行期错误。
+    RuntimeError = 8,
+}
+
+static LAST_FALLBACK_REASON: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(GpuFallbackReason::None as u8);
+
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+fn record_fallback(reason: GpuFallbackReason) {
+    LAST_FALLBACK_REASON.store(reason as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 读取最近一次 GPU→CPU 回退原因。
+#[must_use]
+pub fn last_fallback_reason() -> GpuFallbackReason {
+    match LAST_FALLBACK_REASON.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => GpuFallbackReason::FeatureDisabled,
+        2 => GpuFallbackReason::ForcedCpu,
+        3 => GpuFallbackReason::GpuUnavailable,
+        4 => GpuFallbackReason::BelowThreshold,
+        5 => GpuFallbackReason::EmptyOrSleeping,
+        6 => GpuFallbackReason::SmoothOracle,
+        7 => GpuFallbackReason::SlotMismatch,
+        8 => GpuFallbackReason::RuntimeError,
+        _ => GpuFallbackReason::None,
+    }
+}
+
 /// 运行时 GPU/CPU 后端状态诊断快照。
 #[derive(Debug, Clone)]
 pub struct SpectralComputeStatus {
@@ -54,6 +103,8 @@ pub struct SpectralComputeStatus {
     pub adapter_note: String,
     /// 最近一次计算实际执行的后端。
     pub last_backend: ActiveComputeBackend,
+    /// 最近一次 GPU 调度回退到 CPU 的具体原因。
+    pub last_fallback_reason: GpuFallbackReason,
 }
 
 #[cfg(feature = "gpu")]
@@ -161,6 +212,7 @@ mod gpu_impl {
                 is_hardware_accelerated: eng.is_hardware_accelerated(),
                 adapter_note: eng.adapter_note().to_owned(),
                 last_backend,
+                last_fallback_reason: last_fallback_reason(),
             },
             Err(reason) => SpectralComputeStatus {
                 compiled_with_gpu: true,
@@ -168,6 +220,7 @@ mod gpu_impl {
                 is_hardware_accelerated: false,
                 adapter_note: reason,
                 last_backend,
+                last_fallback_reason: last_fallback_reason(),
             },
         }
     }
@@ -280,17 +333,34 @@ mod gpu_impl {
         uniforms: FluidStepUniforms,
         steps: usize,
     ) -> Option<ActiveComputeBackend> {
-        if fluids.is_empty() || steps == 0 || uniforms.is_smooth_oracle() {
+        if uniforms.is_smooth_oracle() {
+            record_fallback(GpuFallbackReason::SmoothOracle);
+            return None;
+        }
+        if fluids.is_empty() || steps == 0 {
+            record_fallback(GpuFallbackReason::EmptyOrSleeping);
             return None;
         }
         let active_count = fluids.values().filter(|t| !t.sleeping).count();
         if active_count == 0 {
+            record_fallback(GpuFallbackReason::EmptyOrSleeping);
             return None;
         }
         if matches!(pref, ComputeBackendPreference::Auto) && active_count * steps < 32 {
+            record_fallback(GpuFallbackReason::BelowThreshold);
             return None;
         }
-        let (eng, backend) = engine_for_pref(pref).ok()?;
+        let (eng, backend) = match engine_for_pref(pref) {
+            Ok(v) => v,
+            Err(e) => {
+                record_fallback(if e == "forced_cpu" {
+                    GpuFallbackReason::ForcedCpu
+                } else {
+                    GpuFallbackReason::GpuUnavailable
+                });
+                return None;
+            }
+        };
 
         // 仅打包活跃瓦片及其 4 邻域边界瓦片，跳过无关休眠瓦片以减少 CPU↔GPU 传输与显存开销
         let mut needed = std::collections::BTreeSet::new();
@@ -316,6 +386,7 @@ mod gpu_impl {
 
         // 若存在跨瓦片边界的不同颜料槽位，安全回退 CPU 做跨槽位重映射
         if !neighbor_slots_compatible(&coords, &coord_to_idx, fluids) {
+            record_fallback(GpuFallbackReason::SlotMismatch);
             return None;
         }
 
@@ -425,6 +496,7 @@ mod gpu_impl {
                 &fluid_in,
                 &state_io,
             )
+            .map_err(|_| record_fallback(GpuFallbackReason::RuntimeError))
             .ok()?;
 
         // 回写各瓦片并更新休眠标志
@@ -454,6 +526,7 @@ mod gpu_impl {
             }
             ft.sleeping = !any_wet;
         }
+        record_fallback(GpuFallbackReason::None);
         Some(backend)
     }
 
@@ -477,12 +550,24 @@ mod gpu_impl {
         let h = y1.saturating_sub(y0) as usize;
         let total_px = w * h;
         if total_px == 0 {
+            record_fallback(GpuFallbackReason::EmptyOrSleeping);
             return None;
         }
         if matches!(pref, ComputeBackendPreference::Auto) && total_px < 65_536 {
+            record_fallback(GpuFallbackReason::BelowThreshold);
             return None;
         }
-        let (eng, backend) = engine_for_pref(pref).ok()?;
+        let (eng, backend) = match engine_for_pref(pref) {
+            Ok(v) => v,
+            Err(e) => {
+                record_fallback(if e == "forced_cpu" {
+                    GpuFallbackReason::ForcedCpu
+                } else {
+                    GpuFallbackReason::GpuUnavailable
+                });
+                return None;
+            }
+        };
 
         // 为矩形涉及的所有活跃流体瓦片建立槽位光学系数表（槽 0 预留全 0 空槽）
         let mut slot_optics = vec![KmSlotOpticsGpu::default(); 4];
@@ -594,7 +679,11 @@ mod gpu_impl {
             paper_lin_g: paper_lin[1],
             paper_lin_b: paper_lin[2],
         };
-        let rgba = eng.render_km8(params, &slot_optics, &pixels_in).ok()?;
+        let rgba = eng
+            .render_km8(params, &slot_optics, &pixels_in)
+            .map_err(|_| record_fallback(GpuFallbackReason::RuntimeError))
+            .ok()?;
+        record_fallback(GpuFallbackReason::None);
         Some((rgba, backend))
     }
 
@@ -833,6 +922,7 @@ mod gpu_impl {
             is_hardware_accelerated: false,
             adapter_note: "gpu_feature_disabled（使用 Rayon CPU 管线）".to_owned(),
             last_backend,
+            last_fallback_reason: GpuFallbackReason::FeatureDisabled,
         }
     }
 

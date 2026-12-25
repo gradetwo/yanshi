@@ -1316,33 +1316,32 @@ pub fn estimate_atmospheric_light(
                 let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
                 if workers > 1 && count >= crate::rows::PARALLEL_MIN_PIXELS {
                     let chunk_bytes = count.div_ceil(workers) * 4;
-                    let partials: Vec<AtmBuckets> = std::thread::scope(|scope| {
+                    let partials: Option<Vec<AtmBuckets>> = std::thread::scope(|scope| {
                         let handles: Vec<_> = active
                             .chunks(chunk_bytes)
                             .map(|c| scope.spawn(move || accumulate_atm_buckets(c)))
                             .collect();
-                        handles
-                            .into_iter()
-                            .map(|h| h.join().expect("atm worker panicked"))
-                            .collect()
+                        handles.into_iter().map(|h| h.join().ok()).collect()
                     });
-                    let mut merged = AtmBuckets {
-                        counts: [0u32; 256],
-                        sum_r: [0u64; 256],
-                        sum_g: [0u64; 256],
-                        sum_b: [0u64; 256],
-                        dark_sum: 0,
-                    };
-                    for part in &partials {
-                        merged.dark_sum += part.dark_sum;
-                        for i in 0..256 {
-                            merged.counts[i] += part.counts[i];
-                            merged.sum_r[i] += part.sum_r[i];
-                            merged.sum_g[i] += part.sum_g[i];
-                            merged.sum_b[i] += part.sum_b[i];
+                    partials.map(|partials| {
+                        let mut merged = AtmBuckets {
+                            counts: [0u32; 256],
+                            sum_r: [0u64; 256],
+                            sum_g: [0u64; 256],
+                            sum_b: [0u64; 256],
+                            dark_sum: 0,
+                        };
+                        for part in &partials {
+                            merged.dark_sum += part.dark_sum;
+                            for i in 0..256 {
+                                merged.counts[i] += part.counts[i];
+                                merged.sum_r[i] += part.sum_r[i];
+                                merged.sum_g[i] += part.sum_g[i];
+                                merged.sum_b[i] += part.sum_b[i];
+                            }
                         }
-                    }
-                    Some(merged)
+                        merged
+                    })
                 } else {
                     None
                 }

@@ -118,10 +118,15 @@ pub(super) fn handle_websocket(
     };
     let interval = Duration::from_millis(state.options.push_interval_ms.max(5));
     let ping_interval = Duration::from_secs(30);
+    let max_idle_interval = interval
+        .saturating_mul(8)
+        .min(Duration::from_millis(100))
+        .max(interval);
     let pusher = thread::spawn(move || {
         let mut last_ping = std::time::Instant::now();
+        let mut cur_sleep = interval;
         while !push_closed.load(Ordering::SeqCst) && !push_state.shutdown.load(Ordering::SeqCst) {
-            thread::sleep(interval);
+            thread::sleep(cur_sleep);
             if last_ping.elapsed() >= ping_interval {
                 last_ping = std::time::Instant::now();
                 if let Ok(mut stream) = push_writer.lock() {
@@ -186,8 +191,10 @@ pub(super) fn handle_websocket(
                 break;
             }
             if events.is_empty() {
+                cur_sleep = cur_sleep.saturating_mul(2).min(max_idle_interval);
                 continue;
             }
+            cur_sleep = interval;
             for event in events {
                 let payload = json!({"type": "event", "event": event}).to_string();
                 let Ok(mut stream) = push_writer.lock() else {

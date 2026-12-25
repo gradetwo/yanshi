@@ -135,6 +135,29 @@ pub const fn supports_sync_init() -> bool {
     !cfg!(target_arch = "wasm32")
 }
 
+/// 返回跨管线共享 GPU 显存缓冲池统计 `(used_bytes, budget_bytes)`。
+#[must_use]
+pub fn shared_vram_pool_stats() -> (u64, u64) {
+    (
+        crate::shared_device::shared_pool_used_bytes(),
+        crate::shared_device::shared_pool_budget_bytes(),
+    )
+}
+
+impl Drop for Quantizer {
+    fn drop(&mut self) {
+        if let Ok(mut pool) = self.buffer_pool.lock() {
+            let mut released = 0u64;
+            for (bytes, _, _) in pool.drain(..) {
+                released = released.saturating_add(bytes);
+            }
+            if released > 0 {
+                crate::shared_device::release_pool_bytes(released);
+            }
+        }
+    }
+}
+
 impl Quantizer {
     /// **★ 建一个量化器 ✗ ★**（**∴ 成功 ⇒ GPU 可用 ✓）
     pub fn new(lut: &[f32]) -> Result<Self, String> {
@@ -210,17 +233,10 @@ impl Quantizer {
     /// **∴ 单绑定的上限（**字节 ✓）✗**（**∴ 供调用方**自己核对分块 ✓）
     const POOL_MAX: usize = 12;
 
-    /// **★★★ 池的**字节预算** ✗ ★★★**（**第 716 轮 ✓）
-    const POOL_BUDGET_BYTES: u64 = 1280 * 1024 * 1024;
-
-    /// **∴ 读池的字节预算 ✗**（**`YANSHI_GPU_POOL_BUDGET_MB` 可覆盖 ⇒ **∴ 供扫描 ✓）★
+    /// **∴ 读跨管线共享池的字节预算 ✗**（**`YANSHI_GPU_POOL_BUDGET_MB` 可覆盖 ⇒ **∴ 供扫描 ✓）★
     #[must_use]
     fn pool_budget_bytes() -> u64 {
-        std::env::var("YANSHI_GPU_POOL_BUDGET_MB")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .map(|mb| mb.saturating_mul(1024 * 1024))
-            .unwrap_or(Self::POOL_BUDGET_BYTES)
+        crate::shared_device::shared_pool_budget_bytes()
     }
 
     /// **∴ 池是否启用 ✗**（**与既有读回池**同一开关 ✓）★
@@ -239,7 +255,8 @@ impl Quantizer {
                     .iter()
                     .rposition(|(bytes, u, _)| *bytes == size && *u == bits)
                 {
-                    let (_, _, buffer) = pool.swap_remove(index);
+                    let (bytes, _, buffer) = pool.swap_remove(index);
+                    crate::shared_device::release_pool_bytes(bytes);
                     return buffer;
                 }
             }
@@ -252,7 +269,7 @@ impl Quantizer {
         })
     }
 
-    /// **∴ 把 buffer 放回池 ✗**（**∴ 超上限则**丢弃 ✓）★
+    /// **∴ 把 buffer 放回池 ✗**（**∴ 超单池条数或跨管线共享显存预算则**丢弃 ✓）★
     fn put_buffer(&self, size: u64, usage: wgpu::BufferUsages, buffer: wgpu::Buffer) {
         if !Self::pool_enabled() {
             return;
@@ -261,6 +278,7 @@ impl Quantizer {
             let total: u64 = pool.iter().map(|(bytes, _, _)| *bytes).sum();
             if pool.len() < Self::POOL_MAX
                 && total.saturating_add(size) <= Self::pool_budget_bytes()
+                && crate::shared_device::try_reserve_pool_bytes(size)
             {
                 pool.push((size, usage.bits(), buffer));
             }

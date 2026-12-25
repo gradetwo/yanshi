@@ -398,10 +398,10 @@ fn main() -> Result<()> {
         None => FrameSink::Pipe(
             ffmpeg
                 .as_mut()
-                .expect("非落盘模式必然 spawn 过 ffmpeg")
+                .ok_or_else(|| anyhow!("非落盘模式缺少 ffmpeg 进程句柄"))?
                 .stdin
                 .take()
-                .expect("stdin 是 piped"),
+                .ok_or_else(|| anyhow!("ffmpeg stdin 管道不可用"))?,
         ),
     };
 

@@ -474,23 +474,25 @@ pub(super) fn estimate_air_from_buffer(buffer: &Buffer) -> [f32; 3] {
         let workers = crate::render::workers(None).min(crate::rows::MAX_WORKERS);
         if workers > 1 && n_px >= crate::rows::PARALLEL_MIN_PIXELS {
             let chunk_floats = n_px.div_ceil(workers) * 4;
-            let partials: Vec<_> = std::thread::scope(|scope| {
+            let partials: Option<Vec<_>> = std::thread::scope(|scope| {
                 let handles: Vec<_> = pixels
                     .chunks(chunk_floats)
                     .map(|slice| scope.spawn(move || accumulate_slice(slice)))
                     .collect();
-                handles.into_iter().map(|h| h.join().unwrap()).collect()
+                handles.into_iter().map(|h| h.join().ok()).collect()
             });
-            for (ph, pr, pg, pb, pt) in partials {
-                total += pt;
-                for i in 0..BINS {
-                    hist[i] += ph[i];
-                    sum_r[i] += pr[i];
-                    sum_g[i] += pg[i];
-                    sum_b[i] += pb[i];
+            if let Some(partials) = partials {
+                for (ph, pr, pg, pb, pt) in partials {
+                    total += pt;
+                    for i in 0..BINS {
+                        hist[i] += ph[i];
+                        sum_r[i] += pr[i];
+                        sum_g[i] += pg[i];
+                        sum_b[i] += pb[i];
+                    }
                 }
+                did_par = true;
             }
-            did_par = true;
         }
     }
     if !did_par {
