@@ -1,0 +1,433 @@
+//! 关键帧轨道、缓动曲线与 2D 仿射变换。
+
+use serde::{Deserialize, Serialize};
+
+/// 关键帧插值缓动函数。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Easing {
+    /// 阶跃保持（适合赛璐璐切帧、表情切换、瞬移）。
+    Step,
+    /// 线性插值。
+    #[default]
+    Linear,
+    /// 二次缓入。
+    EaseInQuad,
+    /// 二次缓出。
+    EaseOutQuad,
+    /// 二次缓入缓出。
+    EaseInOutQuad,
+    /// 三次缓入缓出。
+    EaseInOutCubic,
+    /// 标准 CSS/AE 三次贝塞尔缓动曲线 `(x1, y1, x2, y2)`，`x1, x2 ∈ [0, 1]`。
+    CubicBezier { x1: f32, y1: f32, x2: f32, y2: f32 },
+    /// 阻尼弹簧过冲曲线（适合卡通弹性动画）。
+    Spring { stiffness: f32, damping: f32 },
+}
+
+impl Easing {
+    /// 计算归一化时间 `t ∈ [0, 1]` 对应的缓动进度（弹簧/贝塞尔允许轻微过冲）。
+    #[must_use]
+    pub fn eval(self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        if t <= 0.0 {
+            return 0.0;
+        }
+        if t >= 1.0 {
+            return 1.0;
+        }
+        match self {
+            Self::Step => 0.0,
+            Self::Linear => t,
+            Self::EaseInQuad => t * t,
+            Self::EaseOutQuad => 1.0 - (1.0 - t) * (1.0 - t),
+            Self::EaseInOutQuad => {
+                if t < 0.5 {
+                    2.0 * t * t
+                } else {
+                    1.0 - 2.0 * (1.0 - t) * (1.0 - t)
+                }
+            }
+            Self::EaseInOutCubic => {
+                if t < 0.5 {
+                    4.0 * t * t * t
+                } else {
+                    let u = -2.0 * t + 2.0;
+                    1.0 - (u * u * u) * 0.5
+                }
+            }
+            Self::CubicBezier { x1, y1, x2, y2 } => eval_cubic_bezier(t, x1, y1, x2, y2),
+            Self::Spring { stiffness, damping } => {
+                let k = stiffness.clamp(1.0, 400.0);
+                let c = damping.clamp(0.5, 40.0);
+                let omega = k.sqrt();
+                let zeta = c / (2.0 * omega);
+                if zeta < 1.0 {
+                    let wd = omega * (1.0 - zeta * zeta).sqrt();
+                    let decay = libm::expf(-zeta * omega * t);
+                    1.0 - decay * (libm::cosf(wd * t) + (zeta * omega / wd) * libm::sinf(wd * t))
+                } else {
+                    let decay = libm::expf(-omega * t);
+                    1.0 - decay * (1.0 + omega * t)
+                }
+            }
+        }
+    }
+}
+
+fn eval_cubic_bezier(x: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
+    let x1 = x1.clamp(0.0, 1.0);
+    let x2 = x2.clamp(0.0, 1.0);
+    // 牛顿迭代求 B_x(u) = x 的参数 u
+    let mut u = x;
+    for _ in 0..8 {
+        let inv = 1.0 - u;
+        let bx = 3.0 * inv * inv * u * x1 + 3.0 * inv * u * u * x2 + u * u * u;
+        let dx = 3.0 * inv * inv * x1 + 6.0 * inv * u * (x2 - x1) + 3.0 * u * u * (1.0 - x2);
+        let err = bx - x;
+        if err.abs() < 1e-5 {
+            break;
+        }
+        if dx.abs() < 1e-6 {
+            break;
+        }
+        u = (u - err / dx).clamp(0.0, 1.0);
+    }
+    let inv = 1.0 - u;
+    3.0 * inv * inv * u * y1 + 3.0 * inv * u * u * y2 + u * u * u
+}
+
+/// 可线性插值的属性接口。
+pub trait Interpolate: Clone {
+    fn lerp(&self, other: &Self, t: f32) -> Self;
+}
+
+impl Interpolate for f32 {
+    fn lerp(&self, other: &Self, t: f32) -> Self {
+        *self + (*other - *self) * t
+    }
+}
+
+impl Interpolate for [f32; 2] {
+    fn lerp(&self, other: &Self, t: f32) -> Self {
+        [
+            self[0] + (other[0] - self[0]) * t,
+            self[1] + (other[1] - self[1]) * t,
+        ]
+    }
+}
+
+impl Interpolate for [f32; 4] {
+    fn lerp(&self, other: &Self, t: f32) -> Self {
+        [
+            self[0] + (other[0] - self[0]) * t,
+            self[1] + (other[1] - self[1]) * t,
+            self[2] + (other[2] - self[2]) * t,
+            self[3] + (other[3] - self[3]) * t,
+        ]
+    }
+}
+
+/// 单个关键帧。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Keyframe<T> {
+    /// 帧号（允许小数用于子帧运动模糊采样）。
+    pub frame: f32,
+    pub value: T,
+    /// 从当前关键帧过渡到下一关键帧所用的缓动曲线。
+    #[serde(default)]
+    pub easing: Easing,
+}
+
+/// 关键帧轨道（支持常量默认值与多关键帧插值）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnimTrack<T> {
+    pub default_value: T,
+    #[serde(default)]
+    pub keyframes: Vec<Keyframe<T>>,
+}
+
+impl<T: Interpolate> AnimTrack<T> {
+    /// 构造常量轨道（无关键帧）。
+    #[must_use]
+    pub fn constant(value: T) -> Self {
+        Self {
+            default_value: value,
+            keyframes: Vec::new(),
+        }
+    }
+
+    /// 构造带关键帧列表的轨道（自动按帧号排序）。
+    #[must_use]
+    pub fn from_keyframes(default_value: T, mut keyframes: Vec<Keyframe<T>>) -> Self {
+        keyframes.sort_by(|a, b| a.frame.total_cmp(&b.frame));
+        Self {
+            default_value,
+            keyframes,
+        }
+    }
+
+    /// 插入或更新关键帧并保持有序。
+    pub fn set_keyframe(&mut self, frame: f32, value: T, easing: Easing) {
+        if let Some(existing) = self
+            .keyframes
+            .iter_mut()
+            .find(|k| (k.frame - frame).abs() < 1e-4)
+        {
+            existing.value = value;
+            existing.easing = easing;
+        } else {
+            self.keyframes.push(Keyframe {
+                frame,
+                value,
+                easing,
+            });
+            self.keyframes.sort_by(|a, b| a.frame.total_cmp(&b.frame));
+        }
+    }
+
+    /// 在指定帧 `frame` 采样插值结果。
+    #[must_use]
+    pub fn sample(&self, frame: f32) -> T {
+        if self.keyframes.is_empty() {
+            return self.default_value.clone();
+        }
+        if frame <= self.keyframes[0].frame {
+            return self.keyframes[0].value.clone();
+        }
+        let last = &self.keyframes[self.keyframes.len() - 1];
+        if frame >= last.frame {
+            return last.value.clone();
+        }
+        for pair in self.keyframes.windows(2) {
+            let a = &pair[0];
+            let b = &pair[1];
+            if frame >= a.frame && frame <= b.frame {
+                let span = (b.frame - a.frame).max(1e-6);
+                let raw_t = ((frame - a.frame) / span).clamp(0.0, 1.0);
+                let eased = a.easing.eval(raw_t);
+                return a.value.lerp(&b.value, eased);
+            }
+        }
+        last.value.clone()
+    }
+}
+
+/// 2D 变换参数（位置、缩放、旋转、轴心与不透明度）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Transform2D {
+    pub tx: f32,
+    pub ty: f32,
+    pub sx: f32,
+    pub sy: f32,
+    pub rot_deg: f32,
+    pub pivot_x: f32,
+    pub pivot_y: f32,
+    pub opacity: f32,
+}
+
+impl Default for Transform2D {
+    fn default() -> Self {
+        Self {
+            tx: 0.0,
+            ty: 0.0,
+            sx: 1.0,
+            sy: 1.0,
+            rot_deg: 0.0,
+            pivot_x: 0.0,
+            pivot_y: 0.0,
+            opacity: 1.0,
+        }
+    }
+}
+
+impl Interpolate for Transform2D {
+    fn lerp(&self, other: &Self, t: f32) -> Self {
+        Self {
+            tx: self.tx.lerp(&other.tx, t),
+            ty: self.ty.lerp(&other.ty, t),
+            sx: self.sx.lerp(&other.sx, t),
+            sy: self.sy.lerp(&other.sy, t),
+            rot_deg: self.rot_deg.lerp(&other.rot_deg, t),
+            pivot_x: self.pivot_x.lerp(&other.pivot_x, t),
+            pivot_y: self.pivot_y.lerp(&other.pivot_y, t),
+            opacity: self.opacity.lerp(&other.opacity, t).clamp(0.0, 1.0),
+        }
+    }
+}
+
+/// 2D 仿射变换矩阵 `[a, b, c, d, tx, ty]`，对应：
+/// `x' = a*x + b*y + tx`，`y' = c*x + d*y + ty`。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Affine2D {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+    pub d: f32,
+    pub tx: f32,
+    pub ty: f32,
+}
+
+impl Default for Affine2D {
+    fn default() -> Self {
+        Self::identity()
+    }
+}
+
+impl Affine2D {
+    #[must_use]
+    pub const fn identity() -> Self {
+        Self {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            tx: 0.0,
+            ty: 0.0,
+        }
+    }
+
+    #[must_use]
+    pub fn translation(tx: f32, ty: f32) -> Self {
+        Self {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            tx,
+            ty,
+        }
+    }
+
+    #[must_use]
+    pub fn rotation_deg(deg: f32) -> Self {
+        let rad = deg.to_radians();
+        let cos = libm::cosf(rad);
+        let sin = libm::sinf(rad);
+        Self {
+            a: cos,
+            b: -sin,
+            c: sin,
+            d: cos,
+            tx: 0.0,
+            ty: 0.0,
+        }
+    }
+
+    #[must_use]
+    pub fn scale(sx: f32, sy: f32) -> Self {
+        Self {
+            a: sx,
+            b: 0.0,
+            c: 0.0,
+            d: sy,
+            tx: 0.0,
+            ty: 0.0,
+        }
+    }
+
+    /// 矩阵乘法 `self * rhs`（先应用 `rhs`，再应用 `self`）。
+    #[must_use]
+    pub fn then_after(self, rhs: Self) -> Self {
+        Self {
+            a: self.a * rhs.a + self.b * rhs.c,
+            b: self.a * rhs.b + self.b * rhs.d,
+            c: self.c * rhs.a + self.d * rhs.c,
+            d: self.c * rhs.b + self.d * rhs.d,
+            tx: self.a * rhs.tx + self.b * rhs.ty + self.tx,
+            ty: self.c * rhs.tx + self.d * rhs.ty + self.ty,
+        }
+    }
+
+    #[must_use]
+    pub fn transform_point(self, x: f32, y: f32) -> (f32, f32) {
+        (
+            self.a * x + self.b * y + self.tx,
+            self.c * x + self.d * y + self.ty,
+        )
+    }
+
+    /// 求逆矩阵（奇异矩阵返回 `None`）。
+    #[must_use]
+    pub fn invert(self) -> Option<Self> {
+        let det = self.a * self.d - self.b * self.c;
+        if det.abs() < 1e-8 || !det.is_finite() {
+            return None;
+        }
+        let inv_det = 1.0 / det;
+        let a = self.d * inv_det;
+        let b = -self.b * inv_det;
+        let c = -self.c * inv_det;
+        let d = self.a * inv_det;
+        let tx = -(a * self.tx + b * self.ty);
+        let ty = -(c * self.tx + d * self.ty);
+        Some(Self { a, b, c, d, tx, ty })
+    }
+}
+
+impl Transform2D {
+    /// 转换为 2D 仿射矩阵：`T(tx + pivot) * R(rot) * S(sx, sy) * T(-pivot)`。
+    #[must_use]
+    pub fn to_affine(self) -> Affine2D {
+        let t_out = Affine2D::translation(self.tx + self.pivot_x, self.ty + self.pivot_y);
+        let r = Affine2D::rotation_deg(self.rot_deg);
+        let s = Affine2D::scale(self.sx, self.sy);
+        let t_in = Affine2D::translation(-self.pivot_x, -self.pivot_y);
+        t_out.then_after(r).then_after(s).then_after(t_in)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyframe_interpolation_and_easing_work() {
+        let mut track = AnimTrack::constant(0.0f32);
+        track.set_keyframe(0.0, 0.0, Easing::EaseInOutCubic);
+        track.set_keyframe(10.0, 100.0, Easing::Linear);
+        assert!((track.sample(-5.0) - 0.0).abs() < 1e-4);
+        assert!((track.sample(5.0) - 50.0).abs() < 1e-3);
+        assert!((track.sample(15.0) - 100.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn cubic_bezier_and_spring_boundaries() {
+        let cb = Easing::CubicBezier {
+            x1: 0.42,
+            y1: 0.0,
+            x2: 0.58,
+            y2: 1.0,
+        };
+        assert!((cb.eval(0.0) - 0.0).abs() < 1e-5);
+        assert!((cb.eval(0.5) - 0.5).abs() < 1e-2);
+        assert!((cb.eval(1.0) - 1.0).abs() < 1e-5);
+
+        let sp = Easing::Spring {
+            stiffness: 180.0,
+            damping: 12.0,
+        };
+        assert!(sp.eval(0.35) > 0.5);
+        assert!((sp.eval(1.0) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn affine_invert_roundtrips() {
+        let tf = Transform2D {
+            tx: 32.0,
+            ty: -18.0,
+            sx: 1.5,
+            sy: 0.75,
+            rot_deg: 37.0,
+            pivot_x: 100.0,
+            pivot_y: 80.0,
+            opacity: 0.9,
+        };
+        let m = tf.to_affine();
+        let inv = m.invert().expect("invertible");
+        let (x, y) = m.transform_point(123.0, 45.0);
+        let (rx, ry) = inv.transform_point(x, y);
+        assert!((rx - 123.0).abs() < 1e-3);
+        assert!((ry - 45.0).abs() < 1e-3);
+    }
+}
