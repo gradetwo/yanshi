@@ -8,7 +8,7 @@ use crate::keyframe::{Affine2D, Interpolate};
 use crate::rig::{BoneAttachmentShape, Rig2D};
 use crate::timeline::{
     AnimationProject, BlendMode, CelFrame, LoopMode, MorphKeyframe, OnionSkinConfig, PaperLockMode,
-    Track, TrackKind, VectorShape,
+    RevealKind, RevealMask, Track, TrackKind, VectorShape,
 };
 
 /// 动画运行期合成引擎（持有静态图层缓存与水墨物理状态机）。
@@ -236,6 +236,11 @@ impl AnimationEngine {
                 }
             };
 
+            // 羽化揭示遮罩（擦除 / 虹膜 / 手卷展开）
+            if let Some(mask) = &track.reveal_mask {
+                apply_reveal_mask_in_place(&mut layer_buf, src_w, src_h, mask, q_frame_f);
+            }
+
             // 景深模糊（按摄影机焦点深度与图层深度差自动计算）
             let blur_r = cam.dof_blur_radius(track.depth);
             if blur_r >= 0.75 {
@@ -292,6 +297,51 @@ impl AnimationEngine {
         }
         base
     }
+
+    /// 将整段动画均匀采样拼接为多宫格联系表（Contact Sheet），便于 AI / 人工一眼审视全片运动轨迹与节奏。
+    pub fn render_contact_sheet(
+        &mut self,
+        samples: u32,
+        cols: u32,
+        thumb_max_w: u32,
+    ) -> (u32, u32, Vec<u8>) {
+        let total = self.project.total_frames.max(1);
+        let count = samples.clamp(1, total.min(24));
+        let cols = cols.clamp(1, count.min(8));
+        let rows = count.div_ceil(cols);
+
+        let src_w = self.project.width.max(1);
+        let src_h = self.project.height.max(1);
+        let tw = thumb_max_w.clamp(48, src_w);
+        let th = ((src_h as f32 * (tw as f32 / src_w as f32)).round() as u32).max(24);
+        let pad: u32 = 4;
+
+        let out_w = cols * tw + (cols + 1) * pad;
+        let out_h = rows * th + (rows + 1) * pad;
+        let mut sheet = fill_solid_rgba(out_w, out_h, [28, 30, 34, 255]);
+
+        for i in 0..count {
+            let f_idx = if count == 1 {
+                0
+            } else {
+                ((i as f32 / (count - 1) as f32) * (total - 1) as f32).round() as u32
+            };
+            let full = self.render_frame(f_idx);
+            let thumb = downsample_bilinear_rgba(&full, src_w, src_h, tw, th);
+            let col = i % cols;
+            let row = i / cols;
+            let ox = pad + col * (tw + pad);
+            let oy = pad + row * (th + pad);
+            for y in 0..th {
+                let dst_start = (((oy + y) * out_w + ox) as usize) * 4;
+                let src_start = ((y * tw) as usize) * 4;
+                let row_bytes = (tw as usize) * 4;
+                sheet[dst_start..dst_start + row_bytes]
+                    .copy_from_slice(&thumb[src_start..src_start + row_bytes]);
+            }
+        }
+        (out_w, out_h, sheet)
+    }
 }
 
 fn eval_track_hierarchy(
@@ -310,8 +360,19 @@ fn eval_track_hierarchy(
     let Some(track) = track_map.get(id).copied() else {
         return (Affine2D::identity(), 1.0, false);
     };
+    let in_range = track.in_frame.is_none_or(|start| frame >= start)
+        && track.out_frame.is_none_or(|end| frame <= end);
     let q_f = track.exposure.quantize_frame(frame) as f32;
-    let tf = track.transform.sample(q_f);
+    let mut tf = track.transform.sample(q_f);
+    if let Some(mp) = &track.motion_path {
+        if let Some((mx, my, opt_deg)) = mp.sample(q_f) {
+            tf.tx += mx;
+            tf.ty += my;
+            if let Some(deg) = opt_deg {
+                tf.rot_deg += deg;
+            }
+        }
+    }
     let local_affine = tf.to_affine();
     let local_opacity = tf.opacity.clamp(0.0, 1.0);
 
@@ -323,7 +384,7 @@ fn eval_track_hierarchy(
     let result = (
         parent_affine.then_after(local_affine),
         parent_opacity * local_opacity,
-        parent_visible && track.visible,
+        parent_visible && track.visible && in_range,
     );
     cache.insert(id.to_owned(), result);
     result
@@ -1097,4 +1158,94 @@ fn blend_tinted_diff(base: &mut [u8], ghost: &[u8], tint: [u8; 3], alpha: f32) {
             }
         }
     }
+}
+
+/// 按轨道 `RevealMask` 配置原地调制图层 Alpha（支持羽化平滑过渡）。
+fn apply_reveal_mask_in_place(buf: &mut [u8], w: u32, h: u32, mask: &RevealMask, frame: f32) {
+    let p = mask.progress.sample(frame).clamp(0.0, 1.0);
+    let feather = mask.feather_px.max(1.0);
+    let wf = w.max(1) as f32;
+    let hf = h.max(1) as f32;
+    let cx = wf * 0.5;
+    let cy = hf * 0.5;
+    let max_r = (cx * cx + cy * cy).sqrt();
+
+    for y in 0..h {
+        let yf = y as f32 + 0.5;
+        for x in 0..w {
+            let xf = x as f32 + 0.5;
+            let raw_cov = match mask.kind {
+                RevealKind::WipeRight => {
+                    let edge = p * (wf + feather) - feather * 0.5;
+                    smoothstep(edge + feather * 0.5, edge - feather * 0.5, xf)
+                }
+                RevealKind::WipeLeft => {
+                    let edge = (1.0 - p) * (wf + feather) - feather * 0.5;
+                    smoothstep(edge - feather * 0.5, edge + feather * 0.5, xf)
+                }
+                RevealKind::WipeDown => {
+                    let edge = p * (hf + feather) - feather * 0.5;
+                    smoothstep(edge + feather * 0.5, edge - feather * 0.5, yf)
+                }
+                RevealKind::WipeUp => {
+                    let edge = (1.0 - p) * (hf + feather) - feather * 0.5;
+                    smoothstep(edge - feather * 0.5, edge + feather * 0.5, yf)
+                }
+                RevealKind::IrisCircle => {
+                    let dist = ((xf - cx) * (xf - cx) + (yf - cy) * (yf - cy)).sqrt();
+                    let r = p * (max_r + feather) - feather * 0.5;
+                    smoothstep(r + feather * 0.5, r - feather * 0.5, dist)
+                }
+                RevealKind::ScrollUnroll => {
+                    let dist = (xf - cx).abs();
+                    let half = p * (cx + feather) - feather * 0.5;
+                    smoothstep(half + feather * 0.5, half - feather * 0.5, dist)
+                }
+            };
+            let cov = if mask.invert { 1.0 - raw_cov } else { raw_cov };
+            if cov < 0.999 {
+                let off = ((y * w + x) as usize) * 4;
+                buf[off + 3] = ((buf[off + 3] as f32) * cov).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if (edge1 - edge0).abs() < 1e-5 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn downsample_bilinear_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+    let mut dst = vec![0u8; (dw as usize) * (dh as usize) * 4];
+    let sx_scale = sw as f32 / dw.max(1) as f32;
+    let sy_scale = sh as f32 / dh.max(1) as f32;
+    for y in 0..dh {
+        let sy = ((y as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, (sh.saturating_sub(1)) as f32);
+        let y0 = sy.floor() as u32;
+        let y1 = (y0 + 1).min(sh.saturating_sub(1));
+        let fy = sy - y0 as f32;
+        for x in 0..dw {
+            let sx = ((x as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, (sw.saturating_sub(1)) as f32);
+            let x0 = sx.floor() as u32;
+            let x1 = (x0 + 1).min(sw.saturating_sub(1));
+            let fx = sx - x0 as f32;
+
+            let i00 = ((y0 * sw + x0) as usize) * 4;
+            let i10 = ((y0 * sw + x1) as usize) * 4;
+            let i01 = ((y1 * sw + x0) as usize) * 4;
+            let i11 = ((y1 * sw + x1) as usize) * 4;
+            let o = ((y * dw + x) as usize) * 4;
+            for c in 0..4 {
+                let top = src[i00 + c] as f32 * (1.0 - fx) + src[i10 + c] as f32 * fx;
+                let bot = src[i01 + c] as f32 * (1.0 - fx) + src[i11 + c] as f32 * fx;
+                dst[o + c] = (top * (1.0 - fy) + bot * fy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    dst
 }

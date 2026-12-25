@@ -28,8 +28,8 @@ pub use rig::{
 };
 pub use timeline::{
     decode_base64, encode_base64, AnimationProject, BlendMode, CelFrame, ExposureMode,
-    InkStrokeClip, LoopMode, MorphKeyframe, OnionSkinConfig, PaperLockMode, TimelineMarker, Track,
-    TrackKind, VectorShape,
+    InkStrokeClip, LoopMode, MorphKeyframe, MotionPath, OnionSkinConfig, PaperLockMode, RevealKind,
+    RevealMask, TimelineMarker, Track, TrackKind, VectorShape,
 };
 
 #[cfg(test)]
@@ -113,6 +113,10 @@ mod integration_tests {
                     exposure: ExposureMode::OnOnes,
                     transform: group_tf,
                     visible: true,
+                    in_frame: None,
+                    out_frame: None,
+                    motion_path: None,
+                    reveal_mask: None,
                     content: TrackKind::Group,
                 },
                 Track {
@@ -126,6 +130,10 @@ mod integration_tests {
                     exposure: ExposureMode::OnOnes,
                     transform: AnimTrack::constant(Transform2D::default()),
                     visible: true,
+                    in_frame: None,
+                    out_frame: None,
+                    motion_path: None,
+                    reveal_mask: None,
                     content: TrackKind::StaticShapes {
                         canvas_w: 128,
                         canvas_h: 128,
@@ -147,5 +155,83 @@ mod integration_tests {
         let f0 = engine.render_frame(0);
         let f10 = engine.render_frame(10);
         assert_ne!(f0, f10, "父元素组平移旋转必须驱动子元素位移");
+    }
+
+    #[test]
+    fn reveal_mask_motion_path_trim_window_and_contact_sheet_work() {
+        let mut reveal_track = AnimTrack::constant(0.0f32);
+        reveal_track.set_keyframe(0.0, 0.0, Easing::Linear);
+        reveal_track.set_keyframe(10.0, 1.0, Easing::Linear);
+
+        let project = AnimationProject {
+            title: "进阶特性测试".to_owned(),
+            width: 160,
+            height: 90,
+            fps: 24,
+            total_frames: 12,
+            background_rgba: [255, 255, 255, 255],
+            paper_lock: PaperLockMode::None,
+            paper_grain_strength: 0.0,
+            camera: Camera2D::centered(160, 90),
+            tracks: vec![Track {
+                id: "card".to_owned(),
+                name: "揭幕卡片".to_owned(),
+                parent_id: None,
+                z_index: 10,
+                depth: 0.0,
+                parallax_factor: 1.0,
+                blend_mode: BlendMode::SrcOver,
+                exposure: ExposureMode::OnOnes,
+                transform: AnimTrack::constant(Transform2D::default()),
+                visible: true,
+                in_frame: Some(1),
+                out_frame: Some(10),
+                motion_path: Some(MotionPath {
+                    points: vec![[0.0, 0.0], [15.0, -8.0], [30.0, 0.0]],
+                    start_frame: 1.0,
+                    end_frame: 10.0,
+                    easing: Easing::EaseInOutCubic,
+                    auto_orient: true,
+                    orient_offset_deg: 0.0,
+                    loop_path: false,
+                }),
+                reveal_mask: Some(RevealMask {
+                    kind: RevealKind::ScrollUnroll,
+                    progress: reveal_track,
+                    feather_px: 8.0,
+                    invert: false,
+                }),
+                content: TrackKind::StaticShapes {
+                    canvas_w: 160,
+                    canvas_h: 90,
+                    shapes: vec![VectorShape::Polygon {
+                        points: vec![[30.0, 20.0], [130.0, 20.0], [130.0, 70.0], [30.0, 70.0]],
+                        fill: [20, 40, 80, 255],
+                        stroke: None,
+                        stroke_width: 0.0,
+                    }],
+                },
+            }],
+            markers: Vec::new(),
+        };
+
+        let mut engine = AnimationEngine::new(project);
+        let f0 = engine.render_frame(0);
+        let f5 = engine.render_frame(5);
+        let f10 = engine.render_frame(10);
+        let f11 = engine.render_frame(11);
+
+        let dark_px = |buf: &[u8]| buf.chunks_exact(4).filter(|p| p[0] < 120).count();
+        // Frame 0 and 11 are outside [in_frame=1, out_frame=10] -> completely hidden
+        assert_eq!(dark_px(&f0), 0);
+        assert_eq!(dark_px(&f11), 0);
+        // Frame 5 partially unrolled, frame 10 more unrolled than frame 5
+        assert!(dark_px(&f5) > 200);
+        assert!(dark_px(&f10) > dark_px(&f5));
+
+        // Contact sheet renders cleanly
+        let (sw, sh, sheet) = engine.render_contact_sheet(6, 3, 80);
+        assert!(sw > 240 && sh > 80);
+        assert_eq!(sheet.len(), (sw * sh * 4) as usize);
     }
 }

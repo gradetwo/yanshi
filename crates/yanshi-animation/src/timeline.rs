@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::camera::Camera2D;
-use crate::keyframe::{AnimTrack, Transform2D};
+use crate::keyframe::{AnimTrack, Easing, Transform2D};
 use crate::rig::Rig2D;
 
 /// 传统动画曝光表拍数（1拍1 / 1拍2 / 1拍3 / 自定义保持帧数）。
@@ -297,6 +297,176 @@ fn default_bloom_substeps() -> usize {
     1
 }
 
+/// 曲线运动路径（Catmull-Rom 平滑样条 + 等弧长采样 + 自动切线朝向）。
+/// 适用于小蝌蚪游动、飞鸟、产品广告光束与元素组整体沿曲线运镜。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MotionPath {
+    /// 控制点列表 `[x, y]`（至少 2 点）。
+    pub points: Vec<[f32; 2]>,
+    pub start_frame: f32,
+    pub end_frame: f32,
+    #[serde(default)]
+    pub easing: Easing,
+    /// true ⇒ 自动按路径切线方向旋转元素/元素组。
+    #[serde(default)]
+    pub auto_orient: bool,
+    /// 自动朝向偏置角度（度，例如原画默认朝左时传 180）。
+    #[serde(default)]
+    pub orient_offset_deg: f32,
+    /// 是否首尾循环。
+    #[serde(default)]
+    pub loop_path: bool,
+}
+
+impl MotionPath {
+    /// 在 `frame` 时刻按弧长均匀采样路径位置 `(x, y)` 与可选切线角度（度）。
+    #[must_use]
+    pub fn sample(&self, frame: f32) -> Option<(f32, f32, Option<f32>)> {
+        if self.points.len() < 2 {
+            return None;
+        }
+        let span = (self.end_frame - self.start_frame).max(1e-4);
+        let raw_t = if self.loop_path {
+            ((frame - self.start_frame).rem_euclid(span)) / span
+        } else {
+            ((frame - self.start_frame) / span).clamp(0.0, 1.0)
+        };
+        let u = self.easing.eval(raw_t).clamp(0.0, 1.0);
+
+        let n = self.points.len();
+        let segs = n - 1;
+        const SUBS_PER_SEG: usize = 24;
+        let total_steps = segs * SUBS_PER_SEG;
+        let mut samples = Vec::with_capacity(total_steps + 1);
+        let mut cum_len = Vec::with_capacity(total_steps + 1);
+
+        let mut prev = self.points[0];
+        samples.push(prev);
+        cum_len.push(0.0f32);
+        let mut acc = 0.0f32;
+
+        for s in 0..segs {
+            let p0 = if s == 0 {
+                self.points[0]
+            } else {
+                self.points[s - 1]
+            };
+            let p1 = self.points[s];
+            let p2 = self.points[s + 1];
+            let p3 = if s + 2 < n {
+                self.points[s + 2]
+            } else {
+                self.points[n - 1]
+            };
+            for k in 1..=SUBS_PER_SEG {
+                let t = k as f32 / SUBS_PER_SEG as f32;
+                let pt = catmull_rom(p0, p1, p2, p3, t);
+                let dx = pt[0] - prev[0];
+                let dy = pt[1] - prev[1];
+                acc += (dx * dx + dy * dy).sqrt();
+                samples.push(pt);
+                cum_len.push(acc);
+                prev = pt;
+            }
+        }
+
+        if acc < 1e-5 {
+            let p = self.points[0];
+            return Some((
+                p[0],
+                p[1],
+                if self.auto_orient {
+                    Some(self.orient_offset_deg)
+                } else {
+                    None
+                },
+            ));
+        }
+
+        let target_len = u * acc;
+        let idx = cum_len.partition_point(|&l| l < target_len);
+        let (pos, tangent) = if idx == 0 {
+            let p0 = samples[0];
+            let p1 = samples[1];
+            (p0, [p1[0] - p0[0], p1[1] - p0[1]])
+        } else if idx >= samples.len() {
+            let last = samples.len() - 1;
+            let p0 = samples[last - 1];
+            let p1 = samples[last];
+            (p1, [p1[0] - p0[0], p1[1] - p0[1]])
+        } else {
+            let l0 = cum_len[idx - 1];
+            let l1 = cum_len[idx];
+            let f = if (l1 - l0).abs() > 1e-6 {
+                (target_len - l0) / (l1 - l0)
+            } else {
+                0.0
+            };
+            let p0 = samples[idx - 1];
+            let p1 = samples[idx];
+            let pos = [p0[0] + (p1[0] - p0[0]) * f, p0[1] + (p1[1] - p0[1]) * f];
+            (pos, [p1[0] - p0[0], p1[1] - p0[1]])
+        };
+
+        let angle = if self.auto_orient {
+            Some(libm::atan2f(tangent[1], tangent[0]).to_degrees() + self.orient_offset_deg)
+        } else {
+            None
+        };
+        Some((pos[0], pos[1], angle))
+    }
+}
+
+#[inline]
+fn catmull_rom(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p3: [f32; 2], t: f32) -> [f32; 2] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let x = 0.5
+        * ((2.0 * p1[0])
+            + (-p0[0] + p2[0]) * t
+            + (2.0 * p0[0] - 5.0 * p1[0] + 4.0 * p2[0] - p3[0]) * t2
+            + (-p0[0] + 3.0 * p1[0] - 3.0 * p2[0] + p3[0]) * t3);
+    let y = 0.5
+        * ((2.0 * p1[1])
+            + (-p0[1] + p2[1]) * t
+            + (2.0 * p0[1] - 5.0 * p1[1] + 4.0 * p2[1] - p3[1]) * t2
+            + (-p0[1] + 3.0 * p1[1] - 3.0 * p2[1] + p3[1]) * t3);
+    [x, y]
+}
+
+/// 轨道羽化揭示遮罩形状（用于中式手卷展开、广告扫光揭幕、卡通虹膜转场）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RevealKind {
+    #[default]
+    WipeRight,
+    WipeLeft,
+    WipeDown,
+    WipeUp,
+    IrisCircle,
+    /// 从画幅中线向左右对称展开（水墨手卷 / 广告卡片居中揭幕）。
+    ScrollUnroll,
+}
+
+/// 轨道动画揭示遮罩配置。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RevealMask {
+    #[serde(default)]
+    pub kind: RevealKind,
+    /// 揭示进度关键帧（`0.0` 全隐 → `1.0` 全显）。
+    pub progress: AnimTrack<f32>,
+    /// 羽化过渡宽度（像素，默认 `16.0`）。
+    #[serde(default = "default_feather_px")]
+    pub feather_px: f32,
+    /// 是否反转遮罩。
+    #[serde(default)]
+    pub invert: bool,
+}
+
+fn default_feather_px() -> f32 {
+    16.0
+}
+
 /// 动画轨道定义。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Track {
@@ -321,6 +491,18 @@ pub struct Track {
     pub transform: AnimTrack<Transform2D>,
     #[serde(default = "default_true")]
     pub visible: bool,
+    /// 可选轨道生效起始帧（含）；早于此帧自动隐藏并向下传递给子轨道。
+    #[serde(default)]
+    pub in_frame: Option<u32>,
+    /// 可选轨道生效结束帧（含）；晚于此帧自动隐藏并向下传递给子轨道。
+    #[serde(default)]
+    pub out_frame: Option<u32>,
+    /// 可选曲线运动路径（叠加在轨道变换之上，支持自动切线朝向）。
+    #[serde(default)]
+    pub motion_path: Option<MotionPath>,
+    /// 可选羽化揭示遮罩（支持擦除、虹膜与手卷展开）。
+    #[serde(default)]
+    pub reveal_mask: Option<RevealMask>,
     pub content: TrackKind,
 }
 
@@ -471,6 +653,28 @@ impl AnimationProject {
         true
     }
 
+    /// 为指定轨道设置揭示遮罩进度关键帧（若轨道尚未配置遮罩，自动初始化默认 `WipeRight` 遮罩）。
+    pub fn set_track_reveal_keyframe(
+        &mut self,
+        track_id: &str,
+        frame: f32,
+        progress: f32,
+        easing: Easing,
+    ) -> bool {
+        let Some(track) = self.tracks.iter_mut().find(|t| t.id == track_id) else {
+            return false;
+        };
+        let clamped = progress.clamp(0.0, 1.0);
+        let mask = track.reveal_mask.get_or_insert_with(|| RevealMask {
+            kind: RevealKind::WipeRight,
+            progress: AnimTrack::constant(clamped),
+            feather_px: 16.0,
+            invert: false,
+        });
+        mask.progress.set_keyframe(frame, clamped, easing);
+        true
+    }
+
     /// 向指定 `InkPhysics` 轨道追加一条水墨笔触片段。
     pub fn append_ink_stroke(
         &mut self,
@@ -501,5 +705,26 @@ mod tests {
         assert_eq!(ExposureMode::OnTwos.quantize_frame(6), 6);
         assert_eq!(ExposureMode::OnThrees.quantize_frame(8), 6);
         assert_eq!(ExposureMode::Custom { hold: 4 }.quantize_frame(7), 4);
+    }
+
+    #[test]
+    fn motion_path_arc_length_and_auto_orient_work() {
+        let mp = MotionPath {
+            points: vec![[0.0, 0.0], [100.0, 0.0], [200.0, 100.0]],
+            start_frame: 0.0,
+            end_frame: 20.0,
+            easing: Easing::Linear,
+            auto_orient: true,
+            orient_offset_deg: 0.0,
+            loop_path: false,
+        };
+        let (x0, y0, a0) = mp.sample(0.0).expect("start");
+        let (xm, ym, am) = mp.sample(10.0).expect("mid");
+        let (x1, y1, a1) = mp.sample(20.0).expect("end");
+        assert!((x0 - 0.0).abs() < 1e-2 && (y0 - 0.0).abs() < 1e-2);
+        assert!((x1 - 200.0).abs() < 1e-2 && (y1 - 100.0).abs() < 1e-2);
+        assert!(xm > 70.0 && xm < 150.0 && ym > 0.0 && ym < 60.0);
+        assert!(a0.unwrap().abs() < 20.0);
+        assert!(am.unwrap() > 10.0 && a1.unwrap() > 25.0);
     }
 }
