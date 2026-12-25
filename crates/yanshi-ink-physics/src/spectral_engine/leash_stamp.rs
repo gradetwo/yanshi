@@ -8,12 +8,14 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::spectral_engine::km8::TileSlotSpec;
 use crate::spectral_engine::{continuous_feibai_mask, SpectralInkWorld, StrokeMaxLayer};
 use crate::tile_field::TileCoord;
 
 /// 单采样点 Agent 轨迹控制输入（毫米-秒制）。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct LeashStrokeSample {
     pub x_mm: f32,
     pub y_mm: f32,
@@ -28,7 +30,7 @@ pub struct LeashStrokeSample {
 }
 
 /// 笔根牵引引擎物理配置。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct LeashBrushConfig {
     /// 满压最大笔宽（mm）。
     pub max_width_mm: f32,

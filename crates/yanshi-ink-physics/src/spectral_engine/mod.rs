@@ -5,6 +5,7 @@
 pub mod fiber_tensor;
 pub mod gpu_backend;
 pub mod grid_reservoir;
+pub mod ink_idioms;
 pub mod km8;
 pub mod leash_stamp;
 pub mod pme_fluid;
@@ -30,6 +31,7 @@ pub use km8::{
     SpectralFixtureTile, TileSlotSpec, EMPTY_PIGMENT_ID, KM_BANDS, KM_WAVELENGTHS_NM,
     MERGED_PIGMENT_ID, TILE_PIXELS, TILE_SIZE,
 };
+pub use ink_idioms::{synthesize_ink_idiom, InkIdiomReport, InkIdiomSpec, InkIdiomStroke};
 pub use leash_stamp::{
     generate_leash_teardrop_stamps, teardrop_sdf, LeashBrushConfig, LeashStrokeSample,
     TeardropStamp,

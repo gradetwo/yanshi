@@ -7,7 +7,8 @@
 use yanshi_ink_physics::bristle3d::{BristleProfile, BrushHairKind};
 use yanshi_ink_physics::spectral_engine::{
     clear_water_front_mobility, composite_transparent_delta_over_srgb, continuous_feibai_mask,
-    generate_leash_teardrop_stamps, teardrop_sdf, BrushHandlePoseMm, GridReservoirState,
+    generate_leash_teardrop_stamps, synthesize_ink_idiom, teardrop_sdf, BrushHandlePoseMm,
+    GridReservoirState, InkIdiomSpec,
     LeashBrushConfig, LeashStrokeSample, MultiTuftBristleState, ProbeJitterMode, ReplayProbe,
     ReplayProbeConfig, SpectralInkWorld, TileSlotSpec,
 };
@@ -358,4 +359,92 @@ fn leash_teardrop_stroke_covers_entry_tilt_corner_flick_and_world_deposition() {
         (ratio - 0.72).abs() < 1e-3,
         "expected ~0.72 fixed share on leash stroke, got {ratio}"
     );
+}
+
+#[test]
+fn ink_idioms_mountain_cun_moss_bamboo_plum_and_serde_roundtrip() {
+    // 1. 单笔之字铺山：首行浓墨 -> 尾行自然耗墨退成山脚雾白（干度递增）
+    let mountain = InkIdiomSpec::MountainZigzagWash {
+        ridge_mm: vec![[8.0, 12.0], [24.0, 8.0], [42.0, 14.0]],
+        slope_depth_mm: 18.0,
+        brush_width_mm: 4.5,
+        initial_load: 0.68,
+        pigment: "sumi".to_string(),
+        seed: 101,
+    };
+    let json = serde_json::to_string(&mountain).expect("serialize InkIdiomSpec");
+    let roundtrip: InkIdiomSpec = serde_json::from_str(&json).expect("deserialize InkIdiomSpec");
+    let m_strokes = synthesize_ink_idiom(&roundtrip);
+    assert_eq!(m_strokes.len(), 1, "mountain wash must be a single continuous zigzag stroke");
+    let m_stamps = generate_leash_teardrop_stamps(&m_strokes[0].samples, m_strokes[0].cfg);
+    assert!(m_stamps.len() > 60);
+    assert!(
+        m_stamps[m_stamps.len() - 1].dryness > m_stamps[1].dryness,
+        "mountain wash must deplete naturally toward mist at the base"
+    );
+
+    // 2. 披麻皴：多根干笔侧锋短线
+    let cun = InkIdiomSpec::PimaCun {
+        ridge_mm: vec![[10.0, 12.0], [38.0, 14.0]],
+        slope_angle_rad: 1.45,
+        stroke_length_mm: 9.0,
+        count: 6,
+        brush_width_mm: 1.8,
+        pigment: "sumi".to_string(),
+        seed: 202,
+    };
+    let cun_strokes = synthesize_ink_idiom(&cun);
+    assert_eq!(cun_strokes.len(), 6);
+    let cun_stamps = generate_leash_teardrop_stamps(&cun_strokes[0].samples, cun_strokes[0].cfg);
+    assert!(
+        cun_stamps.iter().any(|s| s.dryness > 0.25),
+        "pima cun must produce dry feibai strokes"
+    );
+
+    // 3. 点苔：每个苔点独立起落
+    let moss = InkIdiomSpec::MossDots {
+        centers_mm: vec![[14.0, 14.0], [18.0, 13.0], [22.0, 15.0]],
+        radius_mm: 1.2,
+        pigment: "sumi".to_string(),
+        seed: 303,
+    };
+    assert_eq!(synthesize_ink_idiom(&moss).len(), 3);
+
+    // 4. 竹叶：轻入 -> 腹按 -> 疾挑出尖
+    let bamboo = InkIdiomSpec::BambooLeaf {
+        base_mm: [12.0, 26.0],
+        angle_rad: -0.35,
+        length_mm: 18.0,
+        max_width_mm: 3.6,
+        droop: 0.35,
+        pigment: "sumi".to_string(),
+        seed: 404,
+    };
+    let b_strokes = synthesize_ink_idiom(&bamboo);
+    let b_stamps = generate_leash_teardrop_stamps(&b_strokes[0].samples, b_strokes[0].cfg);
+    let peak_r = b_stamps.iter().map(|s| s.root_radius_mm).fold(0.0f32, f32::max);
+    assert!(b_stamps[0].root_radius_mm < peak_r * 0.5);
+    assert!(b_stamps[b_stamps.len() - 1].root_radius_mm < peak_r * 0.5);
+
+    // 5. 五瓣梅花 + 4 根花蕊（共 9 笔），整体沉积到光谱水墨世界
+    let plum = InkIdiomSpec::PlumBlossom {
+        center_mm: [30.0, 30.0],
+        radius_mm: 5.5,
+        rotation_rad: 0.2,
+        petal_pigment: "cinnabar".to_string(),
+        stamen_pigment: "sumi".to_string(),
+        seed: 505,
+    };
+    assert_eq!(synthesize_ink_idiom(&plum).len(), 9);
+
+    let mut world = SpectralInkWorld::new(77, 192, 192, 50.0, XuanPaperKind::XuanRaw);
+    world.enable_crisp_dual_layer_deposition();
+    let rep_m = world.apply_ink_idiom(&mountain, 0, 0.01, false);
+    let rep_c = world.apply_ink_idiom(&cun, 0, 0.01, false);
+    let rep_d = world.apply_ink_idiom(&moss, 0, 0.01, false);
+    let rep_b = world.apply_ink_idiom(&bamboo, 0, 0.01, false);
+    let rep_p = world.apply_ink_idiom(&plum, 0, 0.01, false);
+    assert!(rep_m.total_stamps > 0 && rep_c.total_stamps > 0 && rep_d.total_stamps > 0);
+    assert!(rep_b.total_stamps > 0 && rep_p.total_stamps > 0);
+    assert!(rep_p.total_pinned_mass > 0.0 && rep_p.total_mobile_mass > 0.0);
 }
