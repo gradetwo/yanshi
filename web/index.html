@@ -10045,6 +10045,87 @@ function localPoint(event) {
   };
 }
 
+// 无压感鼠标/触控毛笔动力学合成器（借鉴 Hanmo StrokeEngine）：
+// 停住不动通过 dwell 下按顿笔，快行回弹，落笔慢升/抬笔快收非对称阻尼，抬笔按动量与撇/提/钩方向顺势出锋。
+function createNonPenBrushDynamics(maxWidthPx) {
+  const maxW = Math.max(4, Number(maxWidthPx) || 16);
+  const pxPerCM = 36;
+  const LIFT_TIME = 0.12;
+  const FLICK_TIME = 0.16;
+  const st = {
+    active: false, startTime: 0, lastTime: 0, lastX: 0, lastY: 0,
+    distance: 0, speed: 0, dwell: 0, press: 0.25, momentum: 0,
+    headingX: 1, headingY: 0,
+  };
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  function flickFactor() {
+    const f = clamp((Math.max(-st.headingX, -st.headingY) - 0.2) / 0.4, 0, 1);
+    return f * f * (3 - 2 * f);
+  }
+  function targetPress(tSec) {
+    const ease = Math.min(1, Math.max((tSec - st.startTime) / 0.30, st.distance / (0.35 * maxW)));
+    const p = Math.max(0.10, 0.56 - 0.30 * Math.min(1, st.speed / (pxPerCM * 45)));
+    return clamp((p + (1 - p) * st.dwell) * (0.12 + 0.88 * ease), 0.05, 1.0);
+  }
+  return {
+    begin(x, y, timeMs) {
+      const t = (Number.isFinite(timeMs) ? timeMs : performance.now()) / 1000;
+      st.active = true; st.startTime = t; st.lastTime = t;
+      st.lastX = x; st.lastY = y; st.distance = 0; st.speed = 0;
+      st.dwell = 0; st.momentum = 0; st.headingX = 1; st.headingY = 0;
+      st.press = targetPress(t) * 0.5;
+      return st.press;
+    },
+    move(x, y, timeMs) {
+      if (!st.active) return this.begin(x, y, timeMs);
+      const t = (Number.isFinite(timeMs) ? timeMs : performance.now()) / 1000;
+      const dt = Math.min(0.05, Math.max(1 / 480, t - st.lastTime));
+      st.lastTime = t;
+      const dx = x - st.lastX, dy = y - st.lastY;
+      const seg = Math.hypot(dx, dy);
+      if (seg > 0.25) {
+        st.headingX = dx / seg; st.headingY = dy / seg;
+        st.speed += (seg / dt - st.speed) * 0.35;
+        st.distance += seg;
+        st.lastX = x; st.lastY = y;
+      } else {
+        st.speed *= 0.9;
+      }
+      const cm = st.speed / pxPerCM;
+      const still = 1 - Math.min(1, cm / 2);
+      const hurry = clamp((cm - 5) / 25, 0, 1);
+      st.dwell = clamp(st.dwell + dt * (still / 0.9 - hurry / 0.3), 0, 1);
+      const entry = Math.min(1, Math.max((t - st.startTime) / 0.12, st.distance / (0.30 * maxW)));
+      const target = targetPress(t);
+      // 非对称阻尼：下按稍慢防落笔硬疙瘩，抬笔更快利落收细
+      const lag = target > st.press ? 0.028 + 0.05 * (1 - entry) : 0.018;
+      st.press += (target - st.press) * (1 - Math.exp(-dt / lag));
+      const hold = LIFT_TIME + FLICK_TIME * flickFactor();
+      st.momentum = Math.max(st.speed, st.momentum * Math.exp(-dt / hold));
+      return clamp(st.press, 0.05, 1.0);
+    },
+    flickOff(x, y) {
+      if (!st.active) return [];
+      st.active = false;
+      const w = maxW * (0.045 + 0.955 * st.press);
+      const carry = Math.min(1.6 * w, st.momentum * 0.035 * (1 + 1.8 * flickFactor()));
+      if (carry < 1.5) return [];
+      const steps = Math.min(4, Math.max(2, Math.ceil(carry / Math.max(2, w * 0.35))));
+      const tail = [];
+      for (let i = 1; i <= steps; i++) {
+        const u = i / steps;
+        const p = Math.max(0.05, st.press * Math.pow(1 - u, 1.15));
+        tail.push({ x: x + st.headingX * carry * u, y: y + st.headingY * carry * u, pressure: p });
+      }
+      return tail;
+    },
+    get state() { return st; },
+  };
+}
+if (typeof window !== "undefined") {
+  window.createNonPenBrushDynamics = createNonPenBrushDynamics;
+}
+let nonPenBrushDyn = null;
 let pendingStroke = null;
 let panState = null;
 // **"当前该由服务端像素说话吗"** ✓ —— 只在**打开含重内容的文档**或**刚发生 heavy 原子**时为真 ✓；
@@ -11626,6 +11707,12 @@ board.addEventListener("pointerdown", (event) => {
     // 载墨沿笔迹耗尽 ✓、每点取笔尖处画面颜色混色 ✓，最后合成**一个**对象入 CAS 与日志 ✓。
     event.preventDefault();
     const point = localPoint(event);
+    if (event.pointerType !== "pen" && (event.isTrusted || state.nonPenDynamics === true)) {
+      nonPenBrushDyn = createNonPenBrushDynamics(Number($("size").value) || 12);
+      point.pressure = nonPenBrushDyn.begin(point.x, point.y, event.timeStamp);
+    } else {
+      nonPenBrushDyn = null;
+    }
     mediumStrokeState = { points: [point] };
     state.dragging = event.pointerId;
     state.points = [point];
@@ -12020,6 +12107,9 @@ board.addEventListener("pointermove", (event) => {
     // 水彩每个点都有自己的边缘沉积 ✓，点距太大就叠成"一串环"而不是一片水痕 ✗
     //（截图核验发现 ✓）。1/8 让相邻点的沉积充分重叠 ✓。
     const spacing = Math.max(1, (Number($("size").value) || 6) / 8);
+    if (nonPenBrushDyn && event.pointerType !== "pen") {
+      point.pressure = nonPenBrushDyn.move(point.x, point.y, event.timeStamp);
+    }
     if (gap >= spacing) {
       mediumStrokeState.points.push(point);
       state.points = mediumStrokeState.points.slice();
@@ -12074,6 +12164,12 @@ board.addEventListener("pointerup", async (event) => {
   if (state.tool === "medium_dab") {
     const pending = mediumStrokeState;
     mediumStrokeState = null;
+    if (pending && nonPenBrushDyn && event.pointerType !== "pen" && pending.points.length > 0) {
+      const lastPt = pending.points[pending.points.length - 1];
+      const tail = nonPenBrushDyn.flickOff(lastPt.x, lastPt.y);
+      for (const tp of tail) pending.points.push(tp);
+    }
+    nonPenBrushDyn = null;
     state.points = [];
     if (!pending) {
       redraw();

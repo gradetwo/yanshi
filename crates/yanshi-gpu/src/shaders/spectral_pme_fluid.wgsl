@@ -188,6 +188,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w_u = f_u.water;
     let w_d = f_d.water;
 
+    // 干像素 5 邻域早退（借鉴 Hanmo gather 早退）：中心与四邻均无表层水且无孔隙水时，
+    // 直接跳过 5 次纤维张量解包、state_io 读写与 6 次 PME pow() 计算。
+    let max_h = max(w_c.x, max(max(w_l.x, w_r.x), max(w_u.x, w_d.x)));
+    let max_th = max(w_c.w, max(max(w_l.w, w_r.w), max(w_u.w, w_d.w)));
+    if (max_h <= 1e-7 && max_th <= 1e-7) {
+        fluid_out[idx] = f_c;
+        return;
+    }
+
     let sub_c = read_sub(tile_idx, lx_i, ly_i);
     let sub_l = read_sub(tile_idx, lx_i - 1, ly_i);
     let sub_r = read_sub(tile_idx, lx_i + 1, ly_i);

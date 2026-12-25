@@ -144,6 +144,57 @@ pub struct SpectralFluidTile {
 
 const _: () = assert!(core::mem::size_of::<SpectralFluidTile>() <= 256 * 1024);
 
+/// 清水先行锋面迁移动度（借鉴 Hanmo `smoothstep(0.0, 0.1, ex)`）：
+/// 当孔隙超额含水量 `ex_th` 极薄时，清水先于墨粒向前毛细渗开，自然形成「墨骨深、水晕淡」的宣纸边晕。
+#[inline]
+pub fn clear_water_front_mobility(ex_th: f32) -> f32 {
+    let t = (ex_th / 0.10).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+impl SpectralFluidTile {
+    /// 计算 64×64 瓦片内 4×4 个 16×16 子块的湿润活跃位掩码（bit `gy*4 + gx`），
+    /// 供细粒度稀疏调度跳过完全干燥的 16×16 子块，且当边缘像素仍湿时自动置位相邻子块。
+    pub fn active_subgroups_16x16(&self) -> u16 {
+        if self.sleeping {
+            return 0;
+        }
+        let mut mask: u16 = 0;
+        for gy in 0..4usize {
+            let y0 = gy * 16;
+            for gx in 0..4usize {
+                let x0 = gx * 16;
+                let mut wet = false;
+                let mut edge_w = false;
+                let mut edge_e = false;
+                let mut edge_n = false;
+                let mut edge_s = false;
+                for ly in y0..(y0 + 16) {
+                    let row = ly * TILE_SIZE;
+                    for lx in x0..(x0 + 16) {
+                        let ti = row + lx;
+                        if self.h_surf[ti] > 1e-7 || self.theta_cap[ti] > 1e-7 {
+                            wet = true;
+                            if lx == x0 { edge_w = true; }
+                            if lx == x0 + 15 { edge_e = true; }
+                            if ly == y0 { edge_n = true; }
+                            if ly == y0 + 15 { edge_s = true; }
+                        }
+                    }
+                }
+                if wet {
+                    mask |= 1u16 << (gy * 4 + gx);
+                    if edge_w && gx > 0 { mask |= 1u16 << (gy * 4 + (gx - 1)); }
+                    if edge_e && gx < 3 { mask |= 1u16 << (gy * 4 + (gx + 1)); }
+                    if edge_n && gy > 0 { mask |= 1u16 << ((gy - 1) * 4 + gx); }
+                    if edge_s && gy < 3 { mask |= 1u16 << ((gy + 1) * 4 + gx); }
+                }
+            }
+        }
+        mask
+    }
+}
+
 impl SpectralFluidTile {
     pub fn new(initial_clog: f32) -> Box<Self> {
         let clog_u16 = (initial_clog.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;

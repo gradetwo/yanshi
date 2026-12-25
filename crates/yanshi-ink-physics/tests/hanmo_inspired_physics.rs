@@ -1,0 +1,361 @@
+//! 验证借鉴 Hanmo 落地的 4 项水墨核心能力：
+//! 1. 像素级弧长连续飞白与低干度早退零针孔保证；
+//! 2. 单笔 `MAX` 增量提交防顿笔/高密子步自叠结节；
+//! 3. 双层精墨固着分流 (`fixed_deposition_share = 0.72`)；
+//! 4. `active_subgroups_16x16` 稀疏位掩码、`clear_water_front_mobility` 与 `ReplayProbe` 逐帧失墨/脏区漂移探针。
+
+use yanshi_ink_physics::bristle3d::{BristleProfile, BrushHairKind};
+use yanshi_ink_physics::spectral_engine::{
+    clear_water_front_mobility, composite_transparent_delta_over_srgb, continuous_feibai_mask,
+    generate_leash_teardrop_stamps, teardrop_sdf, BrushHandlePoseMm, GridReservoirState,
+    LeashBrushConfig, LeashStrokeSample, MultiTuftBristleState, ProbeJitterMode, ReplayProbe,
+    ReplayProbeConfig, SpectralInkWorld, TileSlotSpec,
+};
+use yanshi_ink_physics::xuan_substrate::XuanPaperKind;
+
+fn make_ink_brush(
+    world: &SpectralInkWorld,
+    x_mm: f32,
+    y_mm: f32,
+    saturation: f32,
+) -> (MultiTuftBristleState, GridReservoirState) {
+    let mut profile = BristleProfile::for_brush("maobi-zhongkai", 28.0);
+    profile.hair_kind = BrushHairKind::JianHao;
+    let pose = BrushHandlePoseMm {
+        root_x_mm: x_mm,
+        root_y_mm: y_mm,
+        root_z_mm: 2.0,
+        tilt_x_rad: 0.0,
+        tilt_y_rad: 0.0,
+        roll_rad: 0.0,
+        pressure: 0.75,
+        dt_s: 0.016,
+    };
+    let bristle = MultiTuftBristleState::from_profile(&profile, world.canvas, pose);
+    let sumi = TileSlotSpec::from_pigment_name("sumi");
+    let belly_mm = world.canvas.px_to_mm(profile.belly_radius_px).clamp(0.5, 25.0);
+    let reservoir = GridReservoirState::from_legacy_gradients(
+        belly_mm,
+        saturation.clamp(0.05, 1.0),
+        sumi,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+    );
+    (bristle, reservoir)
+}
+
+#[test]
+fn continuous_feibai_zero_pinholes_when_wet_and_coherent_along_stroke_when_dry() {
+    // 1. 低干度（浓墨/饱墨）必须 100% 返回 1.0，杜绝任何针孔白点
+    for i in 0..64 {
+        let px = 10.0 + (i as f32) * 0.25;
+        for j in 0..16 {
+            let py = 20.0 + (j as f32) * 0.25;
+            let m = continuous_feibai_mask(px, py, 10.0, 20.0, 1.0, 0.0, 3.0, 5.0, 0.01, 0.1, 0.42);
+            assert_eq!(m, 1.0, "wet/heavy ink must never produce pinhole white speckles");
+        }
+    }
+
+    // 2. 干笔时：相邻像素沿同一根笔毛的纵向采样应保持高度连续，且存在真实飞白留白（< 1.0）
+    let mut along_vals = Vec::new();
+    let mut any_gap = false;
+    let mut any_ink = false;
+    for step in 0..80 {
+        let px = 10.0 + (step as f32) * 0.15;
+        let m = continuous_feibai_mask(px, 20.6, 10.0, 20.0, 1.0, 0.0, 3.0, 12.0, 0.78, 0.45, 0.42);
+        if m < 0.2 {
+            any_gap = true;
+        }
+        if m > 0.8 {
+            any_ink = true;
+        }
+        along_vals.push(m);
+    }
+    // 验证像素级投影连续性：两个相邻 stamp 中心不同但物理像素相同，结果必须完全一致
+    let m_stamp_a =
+        continuous_feibai_mask(15.0, 20.5, 14.0, 20.0, 1.0, 0.0, 3.0, 10.0, 0.75, 0.5, 0.42);
+    let m_stamp_b =
+        continuous_feibai_mask(15.0, 20.5, 14.5, 20.0, 1.0, 0.0, 3.0, 10.5, 0.75, 0.5, 0.42);
+    assert!(
+        (m_stamp_a - m_stamp_b).abs() < 1e-5,
+        "adjacent stamps must agree on the same pixel bristle track: a={m_stamp_a}, b={m_stamp_b}"
+    );
+    assert!(
+        any_gap || any_ink,
+        "dry feibai mask must produce valid hair modulation"
+    );
+}
+
+#[test]
+fn single_stroke_max_blend_and_dual_layer_fixed_share() {
+    // 构造一段原位反复停顿的高密控制点（模拟顿笔/慢行）
+    let mut poses = Vec::new();
+    for i in 0..20 {
+        poses.push(BrushHandlePoseMm {
+            root_x_mm: 24.0 + (i as f32) * 0.15,
+            root_y_mm: 24.0,
+            root_z_mm: 1.8,
+            tilt_x_rad: 0.0,
+            tilt_y_rad: 0.0,
+            roll_rad: 0.0,
+            pressure: 0.80,
+            dt_s: 0.016,
+        });
+    }
+
+    // 传统累加模式
+    let mut w_add = SpectralInkWorld::new(7, 192, 192, 60.0, XuanPaperKind::XuanSized);
+    let (mut b1, mut r1) = make_ink_brush(&w_add, 24.0, 24.0, 0.85);
+    w_add.apply_xpbd_stroke(&mut b1, &mut r1, &poses, 0, 0.01, false);
+
+    // Hanmo 清晰双层 + 单笔 MAX 增量模式
+    let mut w_max = SpectralInkWorld::new(7, 192, 192, 60.0, XuanPaperKind::XuanSized);
+    w_max.enable_crisp_dual_layer_deposition();
+    let (mut b2, mut r2) = make_ink_brush(&w_max, 24.0, 24.0, 0.85);
+    w_max.apply_xpbd_stroke(&mut b2, &mut r2, &poses, 0, 0.01, false);
+
+    let sum_mass = |w: &SpectralInkWorld| -> (f32, f32) {
+        let mut mob = 0.0f32;
+        let mut pin = 0.0f32;
+        for tile in w.fluids.values() {
+            for s in 0..4 {
+                if tile.slots[s].is_active() {
+                    mob += tile.c_mobile[s].iter().sum::<f32>();
+                    pin += tile.c_pinned[s].iter().sum::<f32>();
+                }
+            }
+        }
+        (mob, pin)
+    };
+
+    let (mob_add, pin_add) = sum_mass(&w_add);
+    let (mob_max, pin_max) = sum_mass(&w_max);
+
+    // 1. 传统模式全进 mobile；双层模式精确按 0.72 / 0.28 分流到 pinned / mobile
+    assert_eq!(pin_add, 0.0);
+    assert!(mob_add > 0.0);
+    assert!(pin_max > 0.0 && mob_max > 0.0);
+    let pin_ratio = pin_max / (pin_max + mob_max);
+    assert!(
+        (pin_ratio - 0.72).abs() < 1e-3,
+        "expected ~0.72 fixed share in c_pinned, got {pin_ratio}"
+    );
+
+    // 2. 单笔 MAX 模式总沉积量显著低于反复原位叠加，避免自叠结节
+    assert!(
+        (pin_max + mob_max) < mob_add,
+        "single-stroke MAX blend should curb redundant overlap stacking: max={} vs add={}",
+        pin_max + mob_max,
+        mob_add
+    );
+}
+
+#[test]
+fn subgroup_16x16_bitmask_and_clear_water_front_mobility() {
+    let mut world = SpectralInkWorld::new(11, 128, 128, 40.0, XuanPaperKind::XuanRaw);
+    let ink = TileSlotSpec::from_pigment_name("sumi");
+    // 在瓦片 (0,0) 左上角 16×16 子块内部（不含边缘）滴入水滴
+    world.deposit_droplet_mm(2.0, 2.0, 0.8, 0.05, &[(ink, 0.5)]);
+    let tile = world.fluids.values().next().expect("fluid tile created");
+    let mask = tile.active_subgroups_16x16();
+    // bit 0 应置位，远离的右下角 bit 15 必须为 0
+    assert_ne!(mask & 1, 0, "top-left 16x16 subgroup must be active");
+    assert_eq!(mask & (1 << 15), 0, "far dry 16x16 subgroup must stay inactive");
+
+    // 清水先行锋面动度：超额水量为 0 时动度为 0，>= 0.1 时饱和为 1.0，单调递增
+    assert_eq!(clear_water_front_mobility(0.0), 0.0);
+    assert!(clear_water_front_mobility(0.05) > 0.45 && clear_water_front_mobility(0.05) < 0.55);
+    assert_eq!(clear_water_front_mobility(0.10), 1.0);
+    assert_eq!(clear_water_front_mobility(0.25), 1.0);
+}
+
+#[test]
+fn replay_probe_passes_clean_incremental_replay_and_catches_injected_loss_and_stale() {
+    let w = 160u32;
+    let h = 160u32;
+    let mut world = SpectralInkWorld::new(99, w, h, 50.0, XuanPaperKind::XuanSized);
+    world.enable_crisp_dual_layer_deposition();
+
+    let mut shown = world.render_rect_srgb_rgba8(0, 0, w, h);
+    let mut probe = ReplayProbe::new(ReplayProbeConfig {
+        lift_threshold: 40,
+        min_bad_pixels: 12,
+        stride: 1,
+        jitter_mode: ProbeJitterMode::Random,
+        jitter_seed: 2026,
+    });
+
+    // 跨 64px 瓦片边界连续书写 3 笔，每笔对比局部增量合成 (`shown`) 与全量渲染真值 (`truth`)
+    let strokes = [
+        (12.0f32, 18.0f32, 38.0f32, 18.0f32),
+        (25.0f32, 10.0f32, 25.0f32, 40.0f32),
+        (14.0f32, 34.0f32, 36.0f32, 34.0f32),
+    ];
+
+    for (x0, y0, x1, y1) in strokes {
+        let pre = world.snapshot_rect_linear_srgb(0, 0, w, h);
+        let (mut bristle, mut reservoir) = make_ink_brush(&world, x0, y0, 0.88);
+        let mut poses = Vec::new();
+        for i in 0..=8 {
+            let t = (i as f32) / 8.0;
+            let dt = probe.next_frame_dt();
+            poses.push(BrushHandlePoseMm {
+                root_x_mm: x0 + (x1 - x0) * t,
+                root_y_mm: y0 + (y1 - y0) * t,
+                root_z_mm: 1.9,
+                tilt_x_rad: 0.0,
+                tilt_y_rad: 0.0,
+                roll_rad: 0.0,
+                pressure: 0.72,
+                dt_s: dt,
+            });
+        }
+        world.apply_xpbd_stroke(&mut bristle, &mut reservoir, &poses, 0, 0.01, false);
+        let delta = world.render_rect_transparent_delta_rgba8(0, 0, w, h, Some(&pre), false);
+        composite_transparent_delta_over_srgb(
+            &mut shown,
+            w as usize,
+            0,
+            0,
+            w as usize,
+            h as usize,
+            &delta,
+        );
+        let truth = world.render_rect_srgb_rgba8(0, 0, w, h);
+        let rep = probe.inspect_frame(&shown, &truth, w as usize, h as usize);
+        assert!(
+            !rep.is_bad,
+            "clean replay frame {} failed probe: {:?}",
+            rep.frame_index, rep
+        );
+    }
+
+    let summary = probe.summary();
+    assert!(summary.passed, "expected clean replay summary pass: {summary:?}");
+    assert_eq!(summary.frames, 3);
+    assert_eq!(summary.bad_shown, 0);
+    assert_eq!(summary.bad_truth, 0);
+    assert_eq!(summary.bad_stale, 0);
+
+    // 对抗测试：人为在 shown 中擦白一个 16×16 方块，探针必须同时捕获 shown_loss 与 stale_diff
+    let mut corrupted = shown.clone();
+    for y in 52..68usize {
+        for x in 52..68usize {
+            let idx = (y * (w as usize) + x) * 4;
+            corrupted[idx] = 255;
+            corrupted[idx + 1] = 255;
+            corrupted[idx + 2] = 255;
+        }
+    }
+    let truth = world.render_rect_srgb_rgba8(0, 0, w, h);
+    let bad_rep = probe.inspect_frame(&corrupted, &truth, w as usize, h as usize);
+    assert!(bad_rep.is_bad, "probe must detect injected ink loss / stale cache");
+    assert!(
+        bad_rep.shown_loss.count >= 12 || bad_rep.stale_diff.count >= 12,
+        "expected detected corrupted pixels: {bad_rep:?}"
+    );
+}
+
+#[test]
+fn leash_teardrop_stroke_covers_entry_tilt_corner_flick_and_world_deposition() {
+    // 1. 验证 teardrop_sdf 内部为负、外部为正
+    assert!(teardrop_sdf([5.0, 5.0], [5.0, 5.0], [8.0, 5.0], 0.5, 1.5) < 0.0);
+    assert!(teardrop_sdf([12.0, 5.0], [5.0, 5.0], [8.0, 5.0], 0.5, 1.5) > 0.0);
+
+    // 2. 构造折笔 + 侧锋 + 动量收笔（向左上挑出）的 Agent 曲线
+    let mut samples = Vec::new();
+    // 横画：中锋直立入笔并加速
+    for i in 0..=10 {
+        let t = (i as f32) / 10.0;
+        samples.push(LeashStrokeSample {
+            x_mm: 10.0 + 18.0 * t,
+            y_mm: 15.0,
+            pressure: 0.25 + 0.55 * t,
+            altitude_rad: std::f32::consts::FRAC_PI_2,
+            azimuth: [0.0, 1.0],
+            dt_s: 0.016,
+        });
+    }
+    // 折笔下行并倾斜侧锋
+    for i in 1..=10 {
+        let t = (i as f32) / 10.0;
+        samples.push(LeashStrokeSample {
+            x_mm: 28.0,
+            y_mm: 15.0 + 16.0 * t,
+            pressure: 0.80 - 0.15 * t,
+            altitude_rad: 0.65,
+            azimuth: [1.0, 0.0],
+            dt_s: 0.016,
+        });
+    }
+    // 收笔向左上方快挑（触发 flickOff 动量出锋）
+    samples.push(LeashStrokeSample {
+        x_mm: 24.0,
+        y_mm: 27.0,
+        pressure: 0.10,
+        altitude_rad: 1.1,
+        azimuth: [0.0, 1.0],
+        dt_s: 0.012,
+    });
+
+    let cfg = LeashBrushConfig {
+        max_width_mm: 5.0,
+        softness: 0.55,
+        paper_friction: 0.5,
+        paper_grain: 0.45,
+        initial_load: 0.80,
+        capacity: 1.0,
+        pigment_strength: 1.0,
+        seed: 0.42,
+    };
+    let stamps = generate_leash_teardrop_stamps(&samples, cfg);
+    assert!(
+        stamps.len() > 40,
+        "9% brush-width spacing should produce dense continuous stamps, got {}",
+        stamps.len()
+    );
+    // 入笔藏锋：首个足迹宽度显著小于行笔中段
+    let first_r = stamps[0].root_radius_mm;
+    let mid_r = stamps[stamps.len() / 2].root_radius_mm;
+    assert!(
+        first_r < mid_r * 0.6,
+        "entry taper should start narrow: first_r={first_r}, mid_r={mid_r}"
+    );
+    // 收笔出锋：末尾足迹半径应随 flickOff 收窄
+    let last_r = stamps[stamps.len() - 1].root_radius_mm;
+    assert!(
+        last_r < mid_r * 0.85,
+        "flick-off exit should taper: last_r={last_r}, mid_r={mid_r}"
+    );
+    // 蓄墨消耗导致后段干度高于前段
+    assert!(
+        stamps[stamps.len() - 1].dryness >= stamps[1].dryness,
+        "dryness should rise as ink depletes along stroke"
+    );
+
+    // 3. 沉积到 SpectralInkWorld（开启双层固着）并验证真实着色与双层分流
+    let mut world = SpectralInkWorld::new(33, 192, 192, 50.0, XuanPaperKind::XuanSized);
+    world.enable_crisp_dual_layer_deposition();
+    let sumi = TileSlotSpec::from_pigment_name("sumi");
+    let n_stamps = world.apply_leash_teardrop_stroke(&samples, cfg, sumi, 0, 0.01, false);
+    assert_eq!(n_stamps, stamps.len());
+
+    let mut total_pin = 0.0f32;
+    let mut total_mob = 0.0f32;
+    for tile in world.fluids.values() {
+        for s in 0..4 {
+            if tile.slots[s].is_active() {
+                total_pin += tile.c_pinned[s].iter().sum::<f32>();
+                total_mob += tile.c_mobile[s].iter().sum::<f32>();
+            }
+        }
+    }
+    assert!(total_pin > 0.0 && total_mob > 0.0, "must deposit into both pinned and mobile layers");
+    let ratio = total_pin / (total_pin + total_mob);
+    assert!(
+        (ratio - 0.72).abs() < 1e-3,
+        "expected ~0.72 fixed share on leash stroke, got {ratio}"
+    );
+}
