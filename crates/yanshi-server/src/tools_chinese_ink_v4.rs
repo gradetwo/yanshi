@@ -4459,8 +4459,28 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                         "wait_for_render": false,
                         "preview": false
                     });
-                    let qres = execute_v4_physics_stroke_inner(ctx, &q_args, false)?;
-                    total_ink_footprint_pixels += qres["v4_physics"]["ink_coverage_px"]
+                    if callig_use_leash {
+                        let dip_progress = (strokes_since_dip as f32
+                            / dip_stroke_budget.max(1) as f32)
+                            .clamp(0.0, 1.0);
+                        let colophon_ink_scale = if collect_summary { 1.0f32 } else { 0.78f32 };
+                        let colophon_width_scale = if collect_summary { 1.0f32 } else { 0.86f32 };
+                        let dyn_load = (callig_leash_load_base
+                            * (1.0 - 0.42 * dip_progress)
+                            * colophon_ink_scale)
+                            .clamp(0.28, 0.96);
+                        let dyn_grain = (callig_leash_grain + 0.24 * dip_progress).clamp(0.12, 0.85);
+                        stroke_args["leash_cfg"] = json!({
+                            "max_width_mm": (eff_brush_size * 0.45 * colophon_width_scale).clamp(1.0, 24.0),
+                            "softness": callig_leash_softness,
+                            "paper_friction": callig_leash_friction,
+                            "paper_grain": dyn_grain,
+                            "initial_load": dyn_load,
+                            "capacity": callig_leash_capacity,
+                            "pigment_strength": (callig_leash_pigment_str * callig_opacity * colophon_ink_scale).clamp(0.18, 1.6),
+                            "seed": callig_leash_seed + (strokes_written as f32) * 0.137,
+                        });
+                    }
                         .as_u64()
                         .or_else(|| qres["ink_footprint_pixels"].as_u64())
                         .unwrap_or(0);
