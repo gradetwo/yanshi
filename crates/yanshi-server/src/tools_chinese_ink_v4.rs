@@ -795,7 +795,8 @@ pub(super) fn try_execute_v4_physics_stroke(
         .get("spectral_engine")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if !bristle_physics && !use_reservoir && !spectral_engine {
+    let has_leash_cfg = args.get("leash_cfg").is_some_and(Value::is_object);
+    if !bristle_physics && !use_reservoir && !spectral_engine && !has_leash_cfg {
         return None;
     }
 
@@ -1893,6 +1894,12 @@ fn execute_v4_physics_stroke_inner(
         .get("fast_batch")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let leash_cfg_opt: Option<yanshi_ink_physics::spectral_engine::LeashBrushConfig> = args
+        .get("leash_cfg")
+        .filter(|v| v.is_object())
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .map_err(|e| YanshiError::new(ErrorCode::InvalidArgument, ErrorContext::detail(format!("leash_cfg 参数解析失败: {e}"))))?;
     let use_spectral_engine = args
         .get("spectral_engine")
         .and_then(Value::as_bool)
@@ -1948,7 +1955,9 @@ fn execute_v4_physics_stroke_inner(
                     .and_then(|a| Some((a.first()?.as_str()?, a.get(1)?.as_f64()? as f32)));
                 world.dip_spectral_three_tone(brush_slot, belly_mm, water, base, waist, tip);
             }
-            let (outcome, rgba) = if use_spectral_engine {
+            let (outcome, rgba) = if let Some(lcfg) = leash_cfg_opt {
+                world.apply_stroke_leash(&req, lcfg)
+            } else if use_spectral_engine {
                 world.apply_stroke_spectral(&req)
             } else {
                 world.apply_stroke_with_delta(&req)
@@ -2226,6 +2235,11 @@ fn execute_v4_physics_stroke_inner(
         }
         if use_spectral_engine {
             m.insert("spectral_engine".into(), json!(true));
+        }
+        if let Some(lcfg) = leash_cfg_opt {
+            if let Ok(v) = serde_json::to_value(lcfg) {
+                m.insert("leash_cfg".into(), v);
+            }
         }
         if let Some(w_mm) = canvas_width_mm_opt {
             m.insert("canvas_width_mm".into(), json!(w_mm));

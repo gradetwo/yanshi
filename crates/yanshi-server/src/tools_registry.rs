@@ -1034,6 +1034,7 @@ pub const ALL_TOOLS: &[ToolSpec] = &[
             param!("side_edge_asymmetry", Number, false, "单笔两侧边缘软硬非对称度（-1.0..1.0，默认 0.0，沿用 tip_side 约定；一侧刀切硬边、一侧宽柔虚散）"),
             param!("water_dilutes", Any, false, "wet_ink.water_dilutes_ink 的便捷顶层别名（bool 或 0..1）"),
             param!("spectral_engine", Boolean, false, "启用第一性原理 8 波段 Kubelka-Munk 光谱水墨引擎（4 槽非线性多孔渗化 + 9×6 XPBD 多束笔毫 + 2D 蓄墨池）"),
+            param!("leash_cfg", Object, false, "笔根牵引泪滴足迹（leash_stamp）物理配置：{max_width_mm?, softness?, paper_friction?, paper_grain?, initial_load?, capacity?, pigment_strength?, seed?}；传入时直接走 SpectralInkWorld 牵引泪滴印章管线"),
             param!("canvas_width_mm", Number, false, "画布真实物理宽度（毫米 mm，范围 20..4000，用于 DPI 无关的物理渗化与笔毫尺度标定）"),
             param!("sim_mode", String, false, "光谱引擎求解模式：interactive_exact（默认，实时精确物理）/ smooth_oracle（可微平滑代理模式）"),
             param!("three_tone_dip", Object, false, "三段式蘸墨蘸色配置：{water?: 0..1, base?: [pigment, conc], waist?: [pigment, conc, bias?], tip?: [pigment, conc]}"),

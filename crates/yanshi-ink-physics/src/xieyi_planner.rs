@@ -1670,27 +1670,31 @@ fn plan_leash_ink_idiom(
     let spec = match subject {
         "mountain_zigzag_wash" => InkIdiomSpec::MountainZigzagWash {
             ridge_mm: vec![
-                [bx + bw * 0.06, by + bh * 0.30],
-                [bx + bw * 0.34, by + bh * 0.14],
-                [bx + bw * 0.66, by + bh * 0.22],
-                [bx + bw * 0.94, by + bh * 0.36],
+                [bx + bw * 0.05, by + bh * 0.44],
+                [bx + bw * 0.22, by + bh * 0.26],
+                [bx + bw * 0.38, by + bh * 0.12],
+                [bx + bw * 0.58, by + bh * 0.20],
+                [bx + bw * 0.78, by + bh * 0.28],
+                [bx + bw * 0.95, by + bh * 0.46],
             ],
-            slope_depth_mm: bh * 0.58,
-            brush_width_mm: (min_dim * 0.11 * scale).clamp(12.0, 96.0),
-            initial_load: 0.70,
+            slope_depth_mm: bh * 0.52,
+            brush_width_mm: (min_dim * 0.15 * scale).clamp(16.0, 110.0),
+            initial_load: 0.74,
             pigment: "sumi".to_string(),
             seed,
         },
         "pima_cun" => InkIdiomSpec::PimaCun {
             ridge_mm: vec![
-                [bx + bw * 0.10, by + bh * 0.18],
-                [bx + bw * 0.50, by + bh * 0.12],
-                [bx + bw * 0.90, by + bh * 0.24],
+                [bx + bw * 0.08, by + bh * 0.36],
+                [bx + bw * 0.26, by + bh * 0.22],
+                [bx + bw * 0.42, by + bh * 0.12],
+                [bx + bw * 0.64, by + bh * 0.18],
+                [bx + bw * 0.88, by + bh * 0.32],
             ],
-            slope_angle_rad: 1.38,
-            stroke_length_mm: (bh * 0.42).max(24.0),
-            count: ((10.0 * density).round() as usize).clamp(4, 36),
-            brush_width_mm: (min_dim * 0.032 * scale).clamp(4.0, 28.0),
+            slope_angle_rad: 1.15,
+            stroke_length_mm: (bh * 0.46).max(26.0),
+            count: ((14.0 * density).round() as usize).clamp(6, 40),
+            brush_width_mm: (min_dim * 0.036 * scale).clamp(4.0, 28.0),
             pigment: "sumi".to_string(),
             seed,
         },
@@ -1738,11 +1742,14 @@ fn plan_leash_ink_idiom(
             .iter()
             .map(|s| {
                 t_ms += s.dt_s * 1000.0;
+                let tilt_mag = ((std::f32::consts::FRAC_PI_2 - s.altitude_rad) / 0.95).clamp(0.0, 1.0);
                 json!({
                     "x": r1(s.x_mm),
                     "y": r1(s.y_mm),
                     "pressure": (s.pressure.clamp(0.05, 1.0) * 100.0).round() / 100.0,
                     "time_ms": r1(t_ms),
+                    "tilt_x": r2(s.azimuth[0] * tilt_mag),
+                    "tilt_y": r2(s.azimuth[1] * tilt_mag),
                 })
             })
             .collect();

@@ -552,3 +552,73 @@ fn recording_replay_and_bare_transparent_ink_parity() {
     assert_eq!(bare[15], 229);
     assert!(bare[12] >= 210 && bare[14] == 0);
 }
+
+#[test]
+fn apply_stroke_leash_and_organic_mountain_cun_geometry() {
+    use yanshi_ink_physics::spectral_engine::LeashBrushConfig;
+    use yanshi_ink_physics::xieyi_planner::{plan_xieyi_strokes, PlanXieyiStrokesRequest};
+    use yanshi_ink_physics::bristle3d::StrokeSamplePoint;
+    use yanshi_ink_physics::{InkPhysicsWorld, InkStrokeRequest};
+
+    // 1. 验证 InkPhysicsWorld::apply_stroke_leash 真实输出透明增量且保留朱砂色相
+    let mut world = InkPhysicsWorld::new(42, 192, 192);
+    let pts = vec![
+        StrokeSamplePoint { x: 40.0, y: 96.0, pressure: 0.25, time_ms: Some(0.0), ..Default::default() },
+        StrokeSamplePoint { x: 96.0, y: 92.0, pressure: 0.85, time_ms: Some(40.0), ..Default::default() },
+        StrokeSamplePoint { x: 152.0, y: 98.0, pressure: 0.20, time_ms: Some(80.0), ..Default::default() },
+    ];
+    let mut req = InkStrokeRequest {
+        layer_id: "ink_main",
+        brush_name: "maobi-jianhao",
+        size_px: 18.0,
+        points: &pts,
+        ..Default::default()
+    };
+    req.fallback_tip_rgb = [200, 59, 43]; // #C83B2B 朱砂
+    req.fallback_tip_ink = 0.85;
+    req.fallback_belly_ink = 0.70;
+    req.evolve_steps = 0;
+
+    let (outcome, rgba) = world.apply_stroke_leash(&req, LeashBrushConfig::default());
+    assert!(!outcome.dirty_rect.is_empty());
+    assert!(!rgba.is_empty());
+    let mut red_dom_px = 0usize;
+    for px in rgba.chunks_exact(4) {
+        if px[3] > 20 && px[0] > px[2] + 30 {
+            red_dom_px += 1;
+        }
+    }
+    let sample_px = rgba.chunks_exact(4).filter(|p| p[3] > 20).take(5).collect::<Vec<_>>();
+    assert!(red_dom_px > 50, "apply_stroke_leash must preserve chromatic cinnabar pigment: red_dom={red_dom_px}, sample={sample_px:?}");
+
+    // 2. 验证 pima_cun 左右坡向斜披分流（不再是清一色垂直梳齿）
+    let cun_plan = plan_xieyi_strokes(&PlanXieyiStrokesRequest {
+        subject: "pima_cun".to_string(),
+        layer_id: Some("ink_main".to_string()),
+        bbox: Some([100.0, 100.0, 400.0, 300.0]),
+        style: None,
+        density: Some(1.0),
+        scale: Some(1.0),
+        ink_color: Some("#1A1816".to_string()),
+        seed: Some(2026),
+        head_pos: None,
+        spine_curve: None,
+        ink_tone_tier: None,
+    });
+    let mut left_slant = 0usize;
+    let mut right_slant = 0usize;
+    for st in &cun_plan.strokes {
+        let arr = st.brush_stroke_args["points"].as_array().unwrap();
+        let x0 = arr.first().unwrap()["x"].as_f64().unwrap();
+        let x1 = arr.last().unwrap()["x"].as_f64().unwrap();
+        if x1 < x0 - 8.0 {
+            left_slant += 1;
+        } else if x1 > x0 + 8.0 {
+            right_slant += 1;
+        }
+    }
+    assert!(
+        left_slant >= 2 && right_slant >= 2,
+        "pima_cun must fan diagonally across both mountain flanks: left={left_slant}, right={right_slant}"
+    );
+}

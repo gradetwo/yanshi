@@ -836,6 +836,177 @@ impl InkPhysicsWorld {
     /// - 空白宣纸与未变化前笔 `alpha = 0`（零灰框、零二次叠暗）；
     /// - 自动按物理弧长做 Catmull-Rom 样条加密并按真实弧长分配时间步，消除稀疏控制点超音速跳变；
     /// - 接入 `width` / `entry_style` / `exit_style` / `splay_boost` / 宣纸聚锋内聚约束。
+
+    /// 使用笔根牵引泪滴足迹引擎（`leash_stamp`）执行单笔物理落墨，并返回 `(InkStrokeOutcome, transparent_delta_rgba8)`。
+    pub fn apply_stroke_leash(
+        &mut self,
+        req: &InkStrokeRequest<'_>,
+        mut cfg: spectral_engine::LeashBrushConfig,
+    ) -> (InkStrokeOutcome, Vec<u8>) {
+        if req.points.is_empty() {
+            return (
+                InkStrokeOutcome {
+                    dirty_rect: PixelRect::empty(),
+                    active_fluid_tiles: 0,
+                    reclaimed_tiles: 0,
+                    reservoir_remaining: None,
+                    wet_merge_clamped_ratio: 0.0,
+                    effective_ink_density: 0.0,
+                },
+                Vec::new(),
+            );
+        }
+        let canvas = self.canvas_physical_spec();
+        // 始终以 req.size_px 的物理毫米宽度作为笔宽基准，确保 MCP size 与画布尺度精确一致
+        let req_w_mm = canvas.px_to_mm(req.size_px.max(2.0)).clamp(0.4, 60.0);
+        cfg.max_width_mm = req_w_mm;
+        // 结合墨色强度调节颜料浓度（淡墨/清墨自然降低 pigment_strength）
+        let ink_strength = req.fallback_tip_ink.max(req.fallback_belly_ink).clamp(0.08, 1.0);
+        cfg.pigment_strength = (cfg.pigment_strength * (0.28 + 0.72 * ink_strength)).clamp(0.08, 2.0);
+
+        let mut samples = Vec::with_capacity(req.points.len());
+        let mut prev_t_ms = req.points[0].time_ms.unwrap_or(0.0);
+        let mut min_x = self.canvas_w as i32;
+        let mut min_y = self.canvas_h as i32;
+        let mut max_x = 0i32;
+        let mut max_y = 0i32;
+
+        for (idx, pt) in req.points.iter().enumerate() {
+            let x_mm = canvas.px_to_mm(pt.x);
+            let y_mm = canvas.px_to_mm(pt.y);
+            let dt_s = if idx == 0 {
+                0.016
+            } else if let Some(t_ms) = pt.time_ms {
+                let d = ((t_ms - prev_t_ms) * 0.001).clamp(1.0 / 240.0, 0.08);
+                prev_t_ms = t_ms;
+                d
+            } else {
+                let seg_mm = canvas.px_to_mm(
+                    ((pt.x - req.points[idx - 1].x).powi(2)
+                        + (pt.y - req.points[idx - 1].y).powi(2))
+                    .sqrt(),
+                );
+                (seg_mm / 90.0).clamp(1.0 / 240.0, 0.05)
+            };
+            let tilt_mag = (pt.tilt_x * pt.tilt_x + pt.tilt_y * pt.tilt_y).sqrt().clamp(0.0, 1.0);
+            let altitude_rad = (std::f32::consts::FRAC_PI_2 - tilt_mag * 0.95).clamp(0.42, 1.54);
+            let azimuth = if tilt_mag > 0.05 {
+                [pt.tilt_x / tilt_mag, pt.tilt_y / tilt_mag]
+            } else if idx > 0 {
+                let dx = pt.x - req.points[idx - 1].x;
+                let dy = pt.y - req.points[idx - 1].y;
+                let l = (dx * dx + dy * dy).sqrt();
+                if l > 1e-3 {
+                    [-dx / l, -dy / l]
+                } else {
+                    [0.0, 1.0]
+                }
+            } else {
+                [0.0, 1.0]
+            };
+            samples.push(spectral_engine::LeashStrokeSample {
+                x_mm,
+                y_mm,
+                pressure: pt.pressure.clamp(0.05, 1.0),
+                altitude_rad,
+                azimuth,
+                dt_s,
+            });
+            min_x = min_x.min(pt.x.floor() as i32);
+            min_y = min_y.min(pt.y.floor() as i32);
+            max_x = max_x.max(pt.x.ceil() as i32);
+            max_y = max_y.max(pt.y.ceil() as i32);
+        }
+
+        // 若传入非中性彩色（如朱砂 #C83B2B），通过 from_custom_rgb 保留真实色相
+        let rgb_u8 = req.fallback_tip_rgb;
+        let is_chromatic = rgb_u8[0].abs_diff(rgb_u8[1]) > 15
+            || rgb_u8[1].abs_diff(rgb_u8[2]) > 15
+            || rgb_u8[0].abs_diff(rgb_u8[2]) > 15;
+        let is_opaque_mineral = PigmentPhysicsSpec::resolve(req.pigment_type).is_opaque_mineral;
+        let pigment = if is_chromatic {
+            let pid = 1000u16
+                + ((rgb_u8[0] as u16) >> 3) * 1024
+                + ((rgb_u8[1] as u16) >> 3) * 32
+                + ((rgb_u8[2] as u16) >> 3);
+            spectral_engine::TileSlotSpec::from_custom_rgb(rgb_u8, is_opaque_mineral, pid)
+        } else {
+            spectral_engine::TileSlotSpec::from_pigment_name(req.pigment_type)
+        };
+
+        let active_tiles;
+        let rgba;
+        let dirty_rect;
+        {
+            let sw = self.ensure_spectral_layer(req.layer_id, req.paper_kind);
+            sw.enable_crisp_dual_layer_deposition();
+            let bloom_pad = (req.evolve_steps as f32 * 1.2).min(36.0);
+            let pad = (req.size_px * 2.2 + 28.0 + bloom_pad).ceil() as i32;
+            let x0 = (min_x - pad).clamp(0, sw.width_px as i32) as u32;
+            let y0 = (min_y - pad).clamp(0, sw.height_px as i32) as u32;
+            let x1 = (max_x + pad).clamp(0, sw.width_px as i32) as u32;
+            let y1 = (max_y + pad).clamp(0, sw.height_px as i32) as u32;
+            dirty_rect = PixelRect {
+                x0: x0 as i32,
+                y0: y0 as i32,
+                x1: x1 as i32,
+                y1: y1 as i32,
+            };
+            let pre_snap = if dirty_rect.is_empty() {
+                None
+            } else {
+                Some(sw.snapshot_rect_linear_srgb(x0, y0, x1, y1))
+            };
+            sw.apply_leash_teardrop_stroke(
+                &samples,
+                cfg,
+                pigment,
+                req.evolve_steps.min(24),
+                0.015,
+                true,
+            );
+            active_tiles = sw.fluids.len();
+            rgba = if dirty_rect.is_empty() {
+                Vec::new()
+            } else {
+                sw.render_rect_transparent_delta_rgba8(
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    pre_snap.as_ref(),
+                    is_opaque_mineral,
+                )
+            };
+        }
+
+        let mut alpha_sum = 0u64;
+        let mut alpha_cnt = 0u64;
+        for px in rgba.chunks_exact(4) {
+            if px[3] > 4 {
+                alpha_sum += px[3] as u64;
+                alpha_cnt += 1;
+            }
+        }
+        let eff_density = if alpha_cnt > 0 {
+            ((alpha_sum as f32) / ((alpha_cnt as f32) * 255.0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        (
+            InkStrokeOutcome {
+                dirty_rect,
+                active_fluid_tiles: active_tiles,
+                reclaimed_tiles: 0,
+                reservoir_remaining: None,
+                wet_merge_clamped_ratio: 0.0,
+                effective_ink_density: eff_density,
+            },
+            rgba,
+        )
+    }
+
     pub fn apply_stroke_spectral(
         &mut self,
         req: &InkStrokeRequest<'_>,

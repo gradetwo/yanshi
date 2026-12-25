@@ -31,6 +31,7 @@ pub struct LeashStrokeSample {
 
 /// 笔根牵引引擎物理配置。
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LeashBrushConfig {
     /// 满压最大笔宽（mm）。
     pub max_width_mm: f32,

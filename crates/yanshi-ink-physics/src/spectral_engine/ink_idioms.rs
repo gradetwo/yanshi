@@ -151,42 +151,78 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
             }
             let mut rng = *seed ^ 0x51A7_1001;
             let bw = brush_width_mm.max(1.5);
-            let row_pitch = (bw * 0.72).max(1.0);
-            let rows = ((*slope_depth_mm / row_pitch).ceil() as usize).clamp(2, 24);
-            let cols = 12usize;
+            // 紧密重叠行距（0.42 * bw）配合单笔 MAX 融合，彻底消除平行灰带与行间白缝
+            let row_pitch = (bw * 0.42).max(0.8);
+            let rows = ((*slope_depth_mm / row_pitch).ceil() as usize).clamp(4, 28);
+            let cols = 18usize;
+
+            // 找到山峰最高点（y 最小）的归一化位置 u_peak，用于峰顶收束、山脚扇形展开
+            let mut u_peak = 0.42f32;
+            let mut min_y = f32::INFINITY;
+            for k in 0..=20 {
+                let u = (k as f32) / 20.0;
+                let p = sample_polyline(ridge_mm, u);
+                if p[1] < min_y {
+                    min_y = p[1];
+                    u_peak = u;
+                }
+            }
+            let phase1 = xorshift64(&mut rng) * std::f32::consts::TAU;
+            let phase2 = xorshift64(&mut rng) * std::f32::consts::TAU;
             let mut samples = Vec::with_capacity(rows * (cols + 1));
 
             for r in 0..rows {
                 let frac_y = (r as f32) / ((rows - 1).max(1) as f32);
-                let y_off = frac_y * slope_depth_mm;
+                // 越往山脚横向铺展越宽（山体自然呈梯形/锥形轮廓而非矩形条带）
+                let half_span = (0.26 + 0.34 * libm::powf(frac_y, 0.72)).min(0.50);
+                let stagger_l = (xorshift64(&mut rng) - 0.5) * 0.08;
+                let stagger_r = (xorshift64(&mut rng) - 0.5) * 0.08;
+                let u_lo = (u_peak - half_span + stagger_l).clamp(0.0, 0.42);
+                let u_hi = (u_peak + half_span + stagger_r).clamp(0.58, 1.0);
                 let reverse = r % 2 == 1;
+
                 for c in 0..=cols {
                     let u_raw = (c as f32) / (cols as f32);
-                    let u = if reverse { 1.0 - u_raw } else { u_raw };
-                    let base = sample_polyline(ridge_mm, u);
-                    // 山脚略微收束并随行笔下移，不与上一行重合
-                    let jitter_y = (xorshift64(&mut rng) - 0.5) * bw * 0.12;
-                    let p = (0.82 * (1.0 - 0.45 * frac_y)).clamp(0.18, 0.92);
+                    let u_local = if reverse { 1.0 - u_raw } else { u_raw };
+                    let u = u_lo + (u_hi - u_lo) * u_local;
+                    // 三点局部平滑消除硬折角
+                    let p_l = sample_polyline(ridge_mm, (u - 0.06).clamp(0.0, 1.0));
+                    let p_c = sample_polyline(ridge_mm, u);
+                    let p_r = sample_polyline(ridge_mm, (u + 0.06).clamp(0.0, 1.0));
+                    let base_x = 0.25 * p_l[0] + 0.50 * p_c[0] + 0.25 * p_r[0];
+                    let base_y = 0.25 * p_l[1] + 0.50 * p_c[1] + 0.25 * p_r[1];
+
+                    // 山腹随坡面自然起伏 + 山脚云雾不规则羽化
+                    let wave = ((u * 5.2 + phase1).sin() * 0.65 + (u * 11.4 + phase2).sin() * 0.35)
+                        * bw
+                        * (0.14 + 0.22 * frac_y);
+                    let edge_drop = (u - u_peak).abs() * slope_depth_mm * 0.22 * frac_y;
+                    let y_off = frac_y * slope_depth_mm * 0.92 + edge_drop + wave;
+
+                    // 峰顶重按饱墨 -> 山腹润淡 -> 山脚提笔疾扫化入雾白
+                    let bell = 0.75 + 0.25 * (u_raw * std::f32::consts::PI).sin();
+                    let p = (0.90 * libm::powf(1.0 - frac_y * 0.82, 1.15) * bell).clamp(0.14, 0.95);
+                    let dt = (0.022 - 0.010 * frac_y).clamp(0.010, 0.024);
                     samples.push(LeashStrokeSample {
-                        x_mm: base[0],
-                        y_mm: base[1] + y_off + jitter_y,
+                        x_mm: base_x,
+                        y_mm: base_y + y_off,
                         pressure: p,
-                        altitude_rad: 0.58, // 卧笔侧锋扫坡
-                        azimuth: [if reverse { 1.0 } else { -1.0 }, -0.35],
-                        dt_s: 0.018,
+                        altitude_rad: 0.54 + 0.14 * frac_y, // 卧笔侧锋扫坡
+                        azimuth: [if reverse { 1.0 } else { -1.0 }, -0.45],
+                        dt_s: dt,
                     });
                 }
             }
 
             let cfg = LeashBrushConfig {
                 max_width_mm: bw,
-                softness: 0.75,
-                paper_friction: 0.40,
-                paper_grain: 0.48,
-                initial_load: initial_load.clamp(0.15, 0.95),
-                // 容量调小使单笔之字下扫自然由浓入雾
-                capacity: 0.42,
-                pigment_strength: 0.75,
+                softness: 0.82,
+                paper_friction: 0.36,
+                paper_grain: 0.52,
+                initial_load: initial_load.clamp(0.25, 0.95),
+                // 与多行紧密扫坡面积匹配，让峰顶沉润、山腰过渡、山脚自然退墨入雾
+                capacity: 0.62,
+                pigment_strength: 0.78,
                 seed: xorshift64(&mut rng),
             };
             vec![InkIdiomStroke {
@@ -211,41 +247,95 @@ pub fn synthesize_ink_idiom(spec: &InkIdiomSpec) -> Vec<InkIdiomStroke> {
             let mut rng = *seed ^ 0xC047_2002;
             let n = (*count).min(64);
             let mut out = Vec::with_capacity(n);
-            let dir_x = slope_angle_rad.cos();
-            let dir_y = slope_angle_rad.sin();
-            let perp_x = -dir_y;
-            let perp_y = dir_x;
 
+            // 找到山脊峰顶位置 u_peak，使左右两坡披麻皴顺山势斜披分流，杜绝垂直梳齿
+            let mut u_peak = 0.42f32;
+            let mut min_y = f32::INFINITY;
+            for k in 0..=20 {
+                let u = (k as f32) / 20.0;
+                let p = sample_polyline(ridge_mm, u);
+                if p[1] < min_y {
+                    min_y = p[1];
+                    u_peak = u;
+                }
+            }
+
+            // 聚散成组（3~5 簇，阴面偏密、阳面留呼吸空白）
+            let num_clusters = (n / 3).clamp(2, 5);
+            let mut cluster_centers = Vec::with_capacity(num_clusters);
+            for c in 0..num_clusters {
+                let base_u = 0.12 + 0.76 * ((c as f32 + 0.5) / (num_clusters as f32));
+                // 偏向阴面聚拢并带随机偏移，打破等距网格
+                let shift = (xorshift64(&mut rng) - 0.42) * 0.14;
+                cluster_centers.push((base_u + shift).clamp(0.08, 0.92));
+            }
+
+            let base_len = stroke_length_mm.max(3.0);
             for i in 0..n {
-                let u = ((i as f32) + 0.2 + 0.6 * xorshift64(&mut rng)) / (n as f32);
-                let start = sample_polyline(ridge_mm, u.clamp(0.0, 1.0));
-                let len = stroke_length_mm.max(2.0) * (0.65 + 0.65 * xorshift64(&mut rng));
-                let bow = (xorshift64(&mut rng) - 0.5) * len * 0.22;
-                let steps = 8usize;
+                let cid = i % num_clusters;
+                let member_rank = i / num_clusters; // 0=主干长皴, 1=伴随中皴, 2+=短枯辅皴
+                let u_center = cluster_centers[cid];
+                let u = (u_center + (xorshift64(&mut rng) - 0.5) * 0.11).clamp(0.04, 0.96);
+                let ridge_pt = sample_polyline(ridge_mm, u);
+
+                // 层层披叠：起笔沿山坡纵向错落分布，而非齐平排在一条横线上
+                let tier_drop = base_len * (0.04 + 0.48 * xorshift64(&mut rng));
+                let start = [
+                    ridge_pt[0] + (xorshift64(&mut rng) - 0.5) * brush_width_mm * 1.4,
+                    ridge_pt[1] + tier_drop,
+                ];
+
+                // 顺山势斜披：峰左向左下斜披（~115°-140°），峰右向右下斜披（~42°-68°）
+                let side_sign = if u < u_peak { 1.0f32 } else { -1.0f32 };
+                let flank_dist = ((u - u_peak).abs() / 0.5).clamp(0.25, 1.0);
+                let slope_fan = std::f32::consts::FRAC_PI_2 + side_sign * (0.36 + 0.34 * flank_dist);
+                // 融合调用方 slope_angle_rad 与山势自然斜披角
+                let ang = 0.72 * slope_fan
+                    + 0.28 * slope_angle_rad
+                    + (xorshift64(&mut rng) - 0.5) * 0.22;
+                let dir_x = ang.cos();
+                let dir_y = ang.sin();
+                let perp_x = -dir_y;
+                let perp_y = dir_x;
+
+                // 长短参差：主干长麻丝 + 中长辅笔 + 短枯擦笔
+                let len_mul = match member_rank {
+                    0 => 0.95 + 0.45 * xorshift64(&mut rng),
+                    1 => 0.58 + 0.32 * xorshift64(&mut rng),
+                    _ => 0.32 + 0.26 * xorshift64(&mut rng),
+                };
+                let len = (base_len * len_mul).max(2.5);
+                let bow1 = (xorshift64(&mut rng) - 0.5) * len * 0.28;
+                let bow2 = (xorshift64(&mut rng) - 0.5) * len * 0.10;
+                let steps = 10usize;
                 let mut samples = Vec::with_capacity(steps + 1);
                 for s in 0..=steps {
                     let t = (s as f32) / (steps as f32);
-                    let arch = (t * std::f32::consts::PI).sin() * bow;
-                    let x = start[0] + dir_x * len * t + perp_x * arch;
-                    let y = start[1] + dir_y * len * t + perp_y * arch;
-                    let p = (0.35 + 0.30 * (t * std::f32::consts::PI).sin()).clamp(0.12, 0.75);
+                    // 披麻婉转 S 形弧线
+                    let curve = (t * std::f32::consts::PI).sin() * bow1
+                        + (t * std::f32::consts::TAU).sin() * bow2;
+                    let x = start[0] + dir_x * len * t + perp_x * curve;
+                    let y = start[1] + dir_y * len * t + perp_y * curve;
+                    // 轻入 -> 腹微按 -> 枯笔拖尖
+                    let p = (0.14 + 0.48 * libm::powf((t * std::f32::consts::PI).sin().max(0.0), 0.75))
+                        .clamp(0.08, 0.70);
                     samples.push(LeashStrokeSample {
                         x_mm: x,
                         y_mm: y,
                         pressure: p,
-                        altitude_rad: 0.68, // 侧锋枯笔
+                        altitude_rad: 0.62 + 0.14 * xorshift64(&mut rng), // 侧锋枯笔
                         azimuth: [-dir_x, -dir_y],
-                        dt_s: 0.010, // 高速行笔拉开干笔飞白
+                        dt_s: 0.009, // 疾行拉开干笔飞白
                     });
                 }
                 let cfg = LeashBrushConfig {
-                    max_width_mm: brush_width_mm.max(0.8),
-                    softness: 0.35, // 偏硬狼毫易出枯笔飞白
-                    paper_friction: 0.65,
-                    paper_grain: 0.72,
-                    initial_load: 0.32 + 0.14 * xorshift64(&mut rng),
-                    capacity: 0.55,
-                    pigment_strength: 0.90,
+                    max_width_mm: (brush_width_mm.max(0.8) * (0.78 + 0.44 * xorshift64(&mut rng))),
+                    softness: 0.36,
+                    paper_friction: 0.70,
+                    paper_grain: 0.78,
+                    initial_load: 0.22 + 0.22 * xorshift64(&mut rng),
+                    capacity: 0.48,
+                    pigment_strength: 0.88,
                     seed: xorshift64(&mut rng),
                 };
                 out.push(InkIdiomStroke {
