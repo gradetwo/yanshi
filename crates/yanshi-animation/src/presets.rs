@@ -1414,6 +1414,7 @@ pub fn product_ad_showcase(
             reflection: None,
             boil_px: 0.0,
             boil_fps: 8.0,
+            ..Default::default()
         },
         oscillate: None,
             matte_track_id: None,

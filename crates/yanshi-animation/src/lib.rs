@@ -23,7 +23,7 @@ pub use text_and_fx::{DropShadow, LayerEffects, LightSweep, OuterGlow, ParticleK
 pub mod timeline;
 
 pub use camera::{Camera2D, CameraSample};
-pub use compositor::AnimationEngine;
+pub use compositor::{audit_project_diagnostics, AnimationEngine, ProjectDiagnostics};
 pub use export::{export_animation, ExportError, ExportFormat, ExportOptions, ExportReport};
 pub use keyframe::{Affine2D, AnimTrack, Easing, Interpolate, Keyframe, Transform2D};
 pub use rig::{
@@ -802,5 +802,206 @@ mod integration_tests {
         assert!(tmp_dir.join("frame_000008.png").exists());
         assert!(!tmp_dir.join("frame_000009.png").exists());
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn perceptual_spring_trim_paths_motion_blur_and_diagnostics() {
+        // 1. PerceptualSpring & Bounce boundary + behavior checks
+        let s_apple = Easing::PerceptualSpring { bounce: 0.0 };
+        let s_bouncy = Easing::PerceptualSpring { bounce: 0.5 };
+        assert_eq!(s_apple.eval(0.0), 0.0);
+        assert_eq!(s_apple.eval(1.0), 1.0);
+        assert!(s_apple.eval(0.5) > 0.7 && s_apple.eval(0.5) <= 1.02);
+        let peak_bouncy = (1..40)
+            .map(|i| s_bouncy.eval(i as f32 / 40.0))
+            .fold(0.0_f32, f32::max);
+        assert!(peak_bouncy > 1.05, "bouncy spring must overshoot, peak={peak_bouncy}");
+        assert_eq!(Easing::Bounce.eval(0.0), 0.0);
+        assert_eq!(Easing::Bounce.eval(1.0), 1.0);
+        assert!(Easing::Bounce.eval(0.5) > 0.5);
+
+        let make_track = |id: &str, content: TrackKind| -> Track {
+            Track {
+                id: id.into(),
+                name: id.into(),
+                parent_id: None,
+                z_index: 0,
+                depth: 0.0,
+                parallax_factor: 1.0,
+                visible: true,
+                blend_mode: BlendMode::SrcOver,
+                exposure: ExposureMode::OnOnes,
+                transform: AnimTrack::constant(Transform2D::default()),
+                in_frame: None,
+                out_frame: None,
+                motion_path: None,
+                reveal_mask: None,
+                effects: LayerEffects::default(),
+                oscillate: None,
+                matte_track_id: None,
+                matte_inverted: false,
+                content,
+            }
+        };
+
+        // 2. Trim Paths (Polyline + Ring) + Cinema Shutter Motion Blur + Diagnostics
+        let mut t_poly = make_track(
+            "trim_line",
+            TrackKind::StaticShapes {
+                canvas_w: 160,
+                canvas_h: 100,
+                shapes: vec![VectorShape::Polyline {
+                    points: vec![[10.0, 30.0], [150.0, 30.0]],
+                    width_start: 6.0,
+                    width_end: 6.0,
+                    color: [255, 255, 255, 255],
+                }],
+            },
+        );
+        t_poly.effects.trim_start_frame = Some(0.0);
+        t_poly.effects.trim_end_frame = Some(10.0);
+
+        let mut t_ring = make_track(
+            "trim_ring",
+            TrackKind::StaticShapes {
+                canvas_w: 160,
+                canvas_h: 100,
+                shapes: vec![VectorShape::Ring {
+                    cx: 80.0,
+                    cy: 60.0,
+                    radius: 24.0,
+                    thickness: 5.0,
+                    start_deg: 0.0,
+                    end_deg: 360.0,
+                    fill: [0, 220, 255, 255],
+                }],
+            },
+        );
+        t_ring.effects.trim_start_frame = Some(0.0);
+        t_ring.effects.trim_end_frame = Some(10.0);
+
+        let mut t_blur = make_track(
+            "fast_box",
+            TrackKind::StaticShapes {
+                canvas_w: 160,
+                canvas_h: 100,
+                shapes: vec![VectorShape::RoundedRect {
+                    x: 10.0,
+                    y: 70.0,
+                    w: 16.0,
+                    h: 16.0,
+                    rx: 0.0,
+                    fill: [255, 60, 60, 255],
+                    stroke: None,
+                    stroke_width: 0.0,
+                }],
+            },
+        );
+        t_blur.transform.set_keyframe(0.0, Transform2D::default(), Easing::Linear);
+        t_blur.transform.set_keyframe(
+            10.0,
+            Transform2D { tx: 100.0, ..Default::default() },
+            Easing::Linear,
+        );
+        t_blur.effects.motion_blur_shutter = 0.6;
+
+        let t_neg = make_track(
+            "neg_shape",
+            TrackKind::StaticShapes {
+                canvas_w: 160,
+                canvas_h: 100,
+                shapes: vec![VectorShape::Circle {
+                    cx: -20.0,
+                    cy: 20.0,
+                    radius: 8.0,
+                    fill: [255, 0, 0, 255],
+                    stroke: None,
+                    stroke_width: 0.0,
+                }],
+            },
+        );
+
+        let make_text = |id: &str, text: &str, x: f32, y: f32| -> Track {
+            make_track(
+                id,
+                TrackKind::Text {
+                    canvas_w: 160,
+                    canvas_h: 100,
+                    text: text.into(),
+                    x,
+                    y,
+                    font_size: 20.0,
+                    font_family: Some("sans".into()),
+                    font_path: None,
+                    color: [255, 255, 255, 255],
+                    stroke_color: None,
+                    stroke_width: 0.0,
+                    align: TextAlign::Left,
+                    vertical: false,
+                    letter_spacing: 0.0,
+                    line_height: 1.2,
+                    typewriter: false,
+                    typewriter_start_frame: 0,
+                    typewriter_chars_per_sec: 12.0,
+                    max_width: None,
+                    stagger_mode: TextStaggerMode::None,
+                    stagger_start_frame: 0,
+                    stagger_delay_frames: 0.0,
+                },
+            )
+        };
+        let t_txt1 = make_text("txt_a", "HELLO", 40.0, 40.0);
+        let t_txt2 = make_text("txt_b", "WORLD", 45.0, 42.0);
+
+        let proj = AnimationProject {
+            title: "pro_motion_test".into(),
+            width: 160,
+            height: 100,
+            fps: 24,
+            total_frames: 12,
+            background_rgba: [0, 0, 0, 255],
+            paper_lock: PaperLockMode::None,
+            paper_grain_strength: 0.0,
+            camera: Camera2D::centered(160, 100),
+            post_process: PostProcess::default(),
+            tracks: vec![t_poly, t_ring, t_blur, t_neg, t_txt1, t_txt2],
+            markers: Vec::new(),
+            transitions: Vec::new(),
+        };
+
+        let diag = audit_project_diagnostics(&proj);
+        assert!(
+            diag.heavy_tracks.iter().any(|s| s.contains("fast_box")),
+            "heavy_tracks must flag shutter motion blur: {:?}",
+            diag.heavy_tracks
+        );
+        assert!(
+            diag.layout_warnings.iter().any(|w| w.contains("neg_shape")),
+            "layout_warnings must catch negative local coords: {:?}",
+            diag.layout_warnings
+        );
+        assert!(
+            diag.layout_warnings.iter().any(|w| w.contains("txt_a") && w.contains("txt_b")),
+            "layout_warnings must catch overlapping text: {:?}",
+            diag.layout_warnings
+        );
+
+        let mut engine = AnimationEngine::new(proj);
+        let f1 = engine.render_frame(1);
+        let f5 = engine.render_frame(5);
+        let f10 = engine.render_frame(10);
+
+        let right_off = (30 * 160 + 130) * 4;
+        assert!(f1[right_off] < 20, "trim path at f1 should not reach x=130");
+        assert!(f10[right_off] > 200, "trim path at f10 must reach x=130");
+
+        let mut red_span = 0usize;
+        for x in 40..100usize {
+            let o = (78 * 160 + x) * 4;
+            if f5[o] > 30 && f5[o] > f5[o + 1].saturating_mul(2) {
+                red_span += 1;
+            }
+        }
+        assert!(red_span >= 18, "shutter motion blur should widen red span beyond 16px, got {red_span}");
     }
 }
