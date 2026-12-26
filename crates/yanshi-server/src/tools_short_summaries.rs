@@ -255,4 +255,5 @@ pub const TOOL_SHORT_SUMMARIES: &[(&str, &str)] = &[
     ("observe_region", "在任意历史或当前原子序号观察指定区域的合成局部图，不全幅导出。"),
     ("locate_dirty_atoms", "按坏区域反查相交的原子序号与脏矩形，并支持逐像素回归差异比对。"),
     ("export_replay_package", "导出确定性脏矩形补丁回放包（.yanshi-replay），含关键帧与可选逐像素一致性校验。"),
+    ("inspect_replay_package", "读取 .yanshi-replay 离线回放包并从最近关键帧毫秒级随机定位到任意原子序号。"),
 ];

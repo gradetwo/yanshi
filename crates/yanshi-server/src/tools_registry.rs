@@ -1644,6 +1644,13 @@ CLIP_TO_SELECTION_PARAM,            param!("return_image", Boolean, false, "统�
             param!("area_threshold_ratio", Number, false, "累计脏面积触发关键帧的比例阈值（缺省 1.0）"),
             param!("verify_pixel_exact", Boolean, false, "是否当场校验补丁合成结果与全幅渲染逐像素一致（缺省 false）"),
         ]),
+    tool!("inspect_replay_package", History, false, "读取 .yanshi-replay 离线回放包：从最近关键帧贴补丁毫秒级随机定位到任意 at_atom（无需重跑画笔物理），可选返回整幅或局部 rect 的 PNG 预览。", &[
+            param!("path", String, true, ".yanshi-replay 回放包路径"),
+            param!("at_atom", Number, false, "目标原子序号（缺省为末步）"),
+            param!("rect", Any, false, "可选局部裁剪区域 {x,y,w,h} 或 [x,y,w,h]（仅 include_png=true 时生效）"),
+            param!("include_png", Boolean, false, "是否返回该时刻 PNG base64 预览（缺省 false）"),
+            param!("max_dim_px", Number, false, "预览图最长边上限（64..=2048，缺省 768）"),
+        ]),
     tool!("export_timelapse", Core, false, "把绘画过程导出成 MP4 视频：服务端单趟增量重放 atom 日志抓帧 ⇒ ffmpeg（libx264）编码落盘；以 job 登记进度，可用 get_job 看 progress", &[
             param!("path", String, true, "输出文件路径（含 .mp4）。**只能写进导出目录**（缺省 ./exports，可用 YANSHI_EXPORT_DIR 改）\n                 或系统临时目录 ✓（与 export_png 同一条沙箱规矩 ✓）"),
             param!("doc_id", String, false, "导出哪个文档（缺省当前文档）"),

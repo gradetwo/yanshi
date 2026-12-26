@@ -1776,6 +1776,7 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "observe_region" => read_observe_region(ctx, args),
         "locate_dirty_atoms" => read_locate_dirty_atoms(ctx, args),
         "export_replay_package" => write_export_replay_package(ctx, args),
+        "inspect_replay_package" => read_inspect_replay_package(ctx, args),
         "get_diff" => read_get_diff(ctx, args),
         "get_ancestors" => read_get_ancestors(ctx, args),
         "get_descendants" => read_get_descendants(ctx, args),
