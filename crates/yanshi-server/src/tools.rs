@@ -1772,6 +1772,10 @@ fn dispatch_inner(spec: &ToolSpec, ctx: &mut ToolContext<'_>, args: &Value) -> R
         "get_object_history" => read_get_object_history(ctx, args),
         "find_atom" => read_find_atom(ctx, args),
         "get_stroke_log" => read_get_stroke_log(ctx, args),
+        "observe_dirty" => read_observe_dirty(ctx, args),
+        "observe_region" => read_observe_region(ctx, args),
+        "locate_dirty_atoms" => read_locate_dirty_atoms(ctx, args),
+        "export_replay_package" => write_export_replay_package(ctx, args),
         "get_diff" => read_get_diff(ctx, args),
         "get_ancestors" => read_get_ancestors(ctx, args),
         "get_descendants" => read_get_descendants(ctx, args),
@@ -2107,6 +2111,8 @@ use tools_package::{
 
 #[path = "tools_annotations.rs"]
 mod tools_annotations;
+#[path = "tools_dirty_replay.rs"]
+mod tools_dirty_replay;
 use tools_annotations::{
     read_get_annotation, read_list_annotations, write_create_annotation, write_delete_annotation,
     write_resolve_annotation, write_update_annotation,
@@ -2148,6 +2154,7 @@ use tools_layers::*;
 #[path = "tools_history.rs"]
 mod tools_history;
 use tools_history::*;
+use tools_dirty_replay::*;
 
 #[path = "tools_brush_config.rs"]
 mod tools_brush_config;

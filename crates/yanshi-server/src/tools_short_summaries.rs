@@ -251,4 +251,8 @@ pub const TOOL_SHORT_SUMMARIES: &[(&str, &str)] = &[
     ("analyze_ink_structure", "只读分析原图或画布的宣纸底色、墨分五色占比与笔触方向场。"),
     ("plan_rock_cun", "山石斧劈/折带皴规划器，输出纯 brush_stroke 序列。"),
     ("evaluate_stroke_candidates", "只读内存批量试画评估工具：零画布与蓄墨污染，支持多笔湿接联合打分。"),
+    ("observe_dirty", "返回最近 N 步的脏矩形小图、坐标与原子序号，支持上下文外扩与载荷预算响亮截断。"),
+    ("observe_region", "在任意历史或当前原子序号观察指定区域的合成局部图，不全幅导出。"),
+    ("locate_dirty_atoms", "按坏区域反查相交的原子序号与脏矩形，并支持逐像素回归差异比对。"),
+    ("export_replay_package", "导出确定性脏矩形补丁回放包（.yanshi-replay），含关键帧与可选逐像素一致性校验。"),
 ];
