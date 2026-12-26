@@ -424,6 +424,9 @@ pub enum TrackKind {
         color: [u8; 4],
         #[serde(default = "default_one_f32")]
         intensity: f32,
+        /// 可选光强关键帧曲线（非空时覆盖静态 `intensity`，支持烛火骤亮/灯笼渐灭/LED 脉冲）。
+        #[serde(default)]
+        intensity_keyframes: Option<AnimTrack<f32>>,
         #[serde(default = "default_flicker_hz")]
         flicker_hz: f32,
         #[serde(default = "default_flicker_amp")]
@@ -1087,6 +1090,15 @@ pub struct PostProcess {
     /// 复古丝网印/16mm 胶片灰尘斑点强度（0..1，默认 0 关闭）。
     #[serde(default)]
     pub dust_specks_strength: f32,
+    /// 电影宽银幕黑边比例（如 2.39、2.2、2.0；<= 0 关闭，支持关键帧平滑开合）。
+    #[serde(default)]
+    pub letterbox_ratio: f32,
+    /// 复古 CRT 水平扫描线强度（0..1，默认 0 关闭）。
+    #[serde(default)]
+    pub scanline_strength: f32,
+    /// 复古丝网印/孔版印刷红青套色错位偏移（像素，0=关闭，推荐 1.0..3.0）。
+    #[serde(default)]
+    pub riso_misalign_px: f32,
 }
 
 /// 后处理关键帧（允许震屏、闪白、色调、暗角、泛光等随时间或按镜头变化）。
@@ -1147,6 +1159,9 @@ impl Default for PostProcess {
             radial_blur_strength: 0.0,
             radial_blur_center: default_radial_center(),
             dust_specks_strength: 0.0,
+            letterbox_ratio: 0.0,
+            scanline_strength: 0.0,
+            riso_misalign_px: 0.0,
         }
     }
 }
@@ -1169,6 +1184,9 @@ impl PostProcess {
             || self.selective_hue_deg.is_some()
             || self.radial_blur_strength > 0.002
             || self.dust_specks_strength > 0.002
+            || self.letterbox_ratio > 0.01
+            || self.scanline_strength > 0.002
+            || self.riso_misalign_px > 0.1
     }
 
     /// 在指定帧 `frame` 采样后处理状态（若 `keyframes` 为空则直接返回静态 `self`）。
@@ -1239,6 +1257,9 @@ impl PostProcess {
                         lerp(va.radial_blur_center[1], vb.radial_blur_center[1]),
                     ],
                     dust_specks_strength: lerp(va.dust_specks_strength, vb.dust_specks_strength),
+                    letterbox_ratio: lerp(va.letterbox_ratio, vb.letterbox_ratio),
+                    scanline_strength: lerp(va.scanline_strength, vb.scanline_strength),
+                    riso_misalign_px: lerp(va.riso_misalign_px, vb.riso_misalign_px),
                 };
             }
         }

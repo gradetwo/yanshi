@@ -460,6 +460,8 @@ impl AnimationEngine {
             .collect();
         let mut world_eval: BTreeMap<String, (Affine2D, f32, bool)> = BTreeMap::new();
         let mut deferred_subtitles = Vec::new();
+        let mut scratch_buf: Vec<u8> = Vec::new();
+        let mut scratch_dirty: Option<(u32, u32, u32, u32)> = None;
         for track in &self.project.tracks {
             eval_track_hierarchy(
                 track.id.as_str(),
@@ -858,14 +860,19 @@ impl AnimationEngine {
                     radius,
                     color,
                     intensity,
+                    intensity_keyframes,
                     flicker_hz,
                     flicker_amp,
                     falloff_power,
                     seed,
                 } => {
-                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    prepare_scratch_buf(&mut scratch_buf, &mut scratch_dirty, *canvas_w, *canvas_h);
+                    let eff_intensity = intensity_keyframes
+                        .as_ref()
+                        .map(|tr| tr.sample(q_frame_f))
+                        .unwrap_or(*intensity);
                     rasterize_point_light(
-                        &mut buf,
+                        &mut scratch_buf,
                         *canvas_w,
                         *canvas_h,
                         &PointLightParams {
@@ -873,7 +880,7 @@ impl AnimationEngine {
                             y: *y,
                             radius: *radius,
                             color: *color,
-                            intensity: *intensity,
+                            intensity: eff_intensity,
                             flicker_hz: *flicker_hz,
                             flicker_amp: *flicker_amp,
                             falloff_power: *falloff_power,
@@ -882,7 +889,14 @@ impl AnimationEngine {
                         q_frame_f,
                         self.project.fps,
                     );
-                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
+                    let max_r = (*radius * (1.06 + flicker_amp.abs() * 0.12)).max(4.0) + 2.0;
+                    let bx0 = (x - max_r).floor().max(0.0).min(*canvas_w as f32) as u32;
+                    let by0 = (y - max_r).floor().max(0.0).min(*canvas_h as f32) as u32;
+                    let bx1 = (x + max_r).ceil().max(0.0).min(*canvas_w as f32) as u32;
+                    let by1 = (y + max_r).ceil().max(0.0).min(*canvas_h as f32) as u32;
+                    let bbox = if bx0 < bx1 && by0 < by1 { Some((bx0, by0, bx1, by1)) } else { None };
+                    scratch_dirty = bbox;
+                    (*canvas_w, *canvas_h, Cow::Borrowed(scratch_buf.as_slice()), (0.0, 0.0), bbox)
                 }
                 TrackKind::SmokeFlow {
                     canvas_w,
@@ -897,9 +911,9 @@ impl AnimationEngine {
                     region,
                     seed,
                 } => {
-                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    prepare_scratch_buf(&mut scratch_buf, &mut scratch_dirty, *canvas_w, *canvas_h);
                     rasterize_smoke_flow(
-                        &mut buf,
+                        &mut scratch_buf,
                         *canvas_w,
                         *canvas_h,
                         &SmokeFlowParams {
@@ -916,7 +930,15 @@ impl AnimationEngine {
                         q_frame_f,
                         self.project.fps,
                     );
-                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
+                    let bbox = region.and_then(|[rx, ry, rw, rh]| {
+                        let bx0 = rx.floor().max(0.0).min(*canvas_w as f32) as u32;
+                        let by0 = ry.floor().max(0.0).min(*canvas_h as f32) as u32;
+                        let bx1 = (rx + rw.max(1.0)).ceil().max(0.0).min(*canvas_w as f32) as u32;
+                        let by1 = (ry + rh.max(1.0)).ceil().max(0.0).min(*canvas_h as f32) as u32;
+                        if bx0 < bx1 && by0 < by1 { Some((bx0, by0, bx1, by1)) } else { None }
+                    });
+                    scratch_dirty = bbox;
+                    (*canvas_w, *canvas_h, Cow::Borrowed(scratch_buf.as_slice()), (0.0, 0.0), bbox)
                 }
                 TrackKind::ProceduralGauge {
                     canvas_w,
@@ -933,10 +955,10 @@ impl AnimationEngine {
                     outline_color,
                     seed,
                 } => {
-                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    prepare_scratch_buf(&mut scratch_buf, &mut scratch_dirty, *canvas_w, *canvas_h);
                     let v = value.sample(q_frame_f);
                     rasterize_procedural_gauge(
-                        &mut buf,
+                        &mut scratch_buf,
                         *canvas_w,
                         *canvas_h,
                         &ProceduralGaugeParams {
@@ -955,7 +977,14 @@ impl AnimationEngine {
                         q_frame_f,
                         self.project.fps,
                     );
-                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
+                    let pad = 16.0;
+                    let bx0 = (x - pad).floor().max(0.0).min(*canvas_w as f32) as u32;
+                    let by0 = (y - pad).floor().max(0.0).min(*canvas_h as f32) as u32;
+                    let bx1 = (x + width + pad).ceil().max(0.0).min(*canvas_w as f32) as u32;
+                    let by1 = (y + height + pad).ceil().max(0.0).min(*canvas_h as f32) as u32;
+                    let bbox = if bx0 < bx1 && by0 < by1 { Some((bx0, by0, bx1, by1)) } else { None };
+                    scratch_dirty = bbox;
+                    (*canvas_w, *canvas_h, Cow::Borrowed(scratch_buf.as_slice()), (0.0, 0.0), bbox)
                 }
                 TrackKind::Cable {
                     canvas_w,
@@ -972,9 +1001,9 @@ impl AnimationEngine {
                     outline_color,
                     seed,
                 } => {
-                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    prepare_scratch_buf(&mut scratch_buf, &mut scratch_dirty, *canvas_w, *canvas_h);
                     rasterize_cable(
-                        &mut buf,
+                        &mut scratch_buf,
                         *canvas_w,
                         *canvas_h,
                         &CableParams {
@@ -993,7 +1022,18 @@ impl AnimationEngine {
                         q_frame_f,
                         self.project.fps,
                     );
-                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
+                    let pad = thickness.max(4.0) * 2.0 + sway_amp.abs() + 18.0;
+                    let min_x = x0.min(*x1) - pad;
+                    let max_x = x0.max(*x1) + pad;
+                    let min_y = y0.min(*y1).min((y0 + y1) * 0.5 + sag_px) - pad;
+                    let max_y = y0.max(*y1).max((y0 + y1) * 0.5 + sag_px) + pad;
+                    let bx0 = min_x.floor().max(0.0).min(*canvas_w as f32) as u32;
+                    let by0 = min_y.floor().max(0.0).min(*canvas_h as f32) as u32;
+                    let bx1 = max_x.ceil().max(0.0).min(*canvas_w as f32) as u32;
+                    let by1 = max_y.ceil().max(0.0).min(*canvas_h as f32) as u32;
+                    let bbox = if bx0 < bx1 && by0 < by1 { Some((bx0, by0, bx1, by1)) } else { None };
+                    scratch_dirty = bbox;
+                    (*canvas_w, *canvas_h, Cow::Borrowed(scratch_buf.as_slice()), (0.0, 0.0), bbox)
                 }
                 TrackKind::VolumetricRays {
                     canvas_w,
@@ -2484,6 +2524,33 @@ fn blend_pixel_src_over(buf: &mut [u8], w: u32, x: u32, y: u32, src: [u8; 4], co
 
 /// 将源图层通过 2D 仿射变换（双线性采样）合成到目标画布。
 #[allow(clippy::too_many_arguments)]
+#[inline]
+fn prepare_scratch_buf(
+    scratch: &mut Vec<u8>,
+    dirty: &mut Option<(u32, u32, u32, u32)>,
+    w: u32,
+    h: u32,
+) {
+    let needed = (w as usize) * (h as usize) * 4;
+    if scratch.len() != needed {
+        scratch.resize(needed, 0);
+        scratch.fill(0);
+        *dirty = None;
+    } else if let Some((x0, y0, x1, y1)) = dirty.take() {
+        let wu = w as usize;
+        let x0u = (x0 as usize).min(wu);
+        let x1u = (x1 as usize).min(wu);
+        if x0u < x1u {
+            for y in (y0 as usize)..(y1 as usize).min(h as usize) {
+                let row = y * wu * 4;
+                scratch[row + x0u * 4..row + x1u * 4].fill(0);
+            }
+        }
+    } else {
+        scratch.fill(0);
+    }
+}
+
 fn compute_alpha_bbox(buf: &[u8], w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
     let mut min_x = w;
     let mut min_y = h;
@@ -2566,12 +2633,22 @@ fn composite_affine_layer(
                 }
                 let doff = dst_row + (x as usize) * 4;
                 let da = dst[doff + 3] as f32 / 255.0;
-                if blend_mode == BlendMode::SrcOver && sa >= 0.998 {
-                    dst[doff] = src[soff];
-                    dst[doff + 1] = src[soff + 1];
-                    dst[doff + 2] = src[soff + 2];
-                    dst[doff + 3] = 255;
-                    continue;
+                if blend_mode == BlendMode::SrcOver {
+                    if sa >= 0.998 {
+                        dst[doff] = src[soff];
+                        dst[doff + 1] = src[soff + 1];
+                        dst[doff + 2] = src[soff + 2];
+                        dst[doff + 3] = 255;
+                        continue;
+                    }
+                    if dst[doff + 3] == 255 {
+                        let sa_u = ((sa * 255.0 + 0.5) as u32).min(255);
+                        let inv_a = 255 - sa_u;
+                        dst[doff] = ((u32::from(src[soff]) * sa_u + u32::from(dst[doff]) * inv_a + 127) / 255) as u8;
+                        dst[doff + 1] = ((u32::from(src[soff + 1]) * sa_u + u32::from(dst[doff + 1]) * inv_a + 127) / 255) as u8;
+                        dst[doff + 2] = ((u32::from(src[soff + 2]) * sa_u + u32::from(dst[doff + 2]) * inv_a + 127) / 255) as u8;
+                        continue;
+                    }
                 }
                 let out_a = sa + da * (1.0 - sa);
                 if out_a <= 1e-5 {
@@ -3337,31 +3414,32 @@ fn apply_post_process_in_place(
                 let cmax = r.max(g).max(b);
                 let cmin = r.min(g).min(b);
                 let delta = cmax - cmin;
-                let sat = if cmax > 1e-4 { delta / cmax } else { 0.0 };
-                let hue = if delta < 1e-5 {
-                    -999.0
-                } else if (cmax - r).abs() < 1e-5 {
-                    60.0 * (((g - b) / delta).rem_euclid(6.0))
-                } else if (cmax - g).abs() < 1e-5 {
-                    60.0 * (((b - r) / delta) + 2.0)
-                } else {
-                    60.0 * (((r - g) / delta) + 4.0)
-                };
-                let mut diff = (hue - target_hue.rem_euclid(360.0)).abs();
-                if diff > 180.0 {
-                    diff = 360.0 - diff;
+                // 快路径：中性灰像素直接跳过色相除法与取模
+                if delta > 0.008 {
+                    let sat = delta / cmax.max(1e-4);
+                    let keep = if sat < 0.16 {
+                        0.0
+                    } else {
+                        let hue = if (cmax - r).abs() < 1e-5 {
+                            60.0 * (((g - b) / delta).rem_euclid(6.0))
+                        } else if (cmax - g).abs() < 1e-5 {
+                            60.0 * (((b - r) / delta) + 2.0)
+                        } else {
+                            60.0 * (((r - g) / delta) + 4.0)
+                        };
+                        let mut diff = (hue - target_hue.rem_euclid(360.0)).abs();
+                        if diff > 180.0 {
+                            diff = 360.0 - diff;
+                        }
+                        let tol = pp.selective_hue_tolerance.max(5.0);
+                        ((tol * 1.4 - diff) / (tol * 0.65)).clamp(0.0, 1.0)
+                    };
+                    let eff_sat = pp.selective_bg_saturation.clamp(0.0, 1.0) * (1.0 - keep) + keep;
+                    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    r = luma + (r - luma) * eff_sat;
+                    g = luma + (g - luma) * eff_sat;
+                    b = luma + (b - luma) * eff_sat;
                 }
-                let tol = pp.selective_hue_tolerance.max(5.0);
-                let keep = if sat < 0.16 || hue < 0.0 {
-                    0.0
-                } else {
-                    ((tol * 1.4 - diff) / (tol * 0.65)).clamp(0.0, 1.0)
-                };
-                let eff_sat = pp.selective_bg_saturation.clamp(0.0, 1.0) * (1.0 - keep) + keep;
-                let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                r = luma + (r - luma) * eff_sat;
-                g = luma + (g - luma) * eff_sat;
-                b = luma + (b - luma) * eff_sat;
             }
             if pp.dust_specks_strength > 0.002 {
                 let ds = pp.dust_specks_strength.clamp(0.0, 1.0);
@@ -3383,15 +3461,45 @@ fn apply_post_process_in_place(
                     b *= 0.25;
                 }
             }
+            if pp.scanline_strength > 0.002 && (y & 1) == 1 {
+                let dark = 1.0 - pp.scanline_strength.clamp(0.0, 1.0) * 0.34;
+                r *= dark;
+                g *= dark;
+                b *= dark;
+            }
             if pp.exposure_flash > 0.002 {
                 let fl = pp.exposure_flash.clamp(0.0, 1.0);
                 r = r + (1.0 - r) * fl;
                 g = g + (1.0 - g) * fl;
                 b = b + (1.0 - b) * fl;
             }
-            buf[off] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
-            buf[off + 1] = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
-            buf[off + 2] = (b.clamp(0.0, 1.0) * 255.0).round() as u8;
+            buf[off] = (r.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            buf[off + 1] = (g.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            buf[off + 2] = (b.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+    }
+    // 复古丝网印/孔版印刷红青套色错位（均匀方向位移，区别于径向镜头色散）
+    if pp.riso_misalign_px > 0.1 {
+        let shift = pp.riso_misalign_px.clamp(0.1, 8.0).round() as i32;
+        if shift > 0 {
+            let snap = buf.to_vec();
+            let wi = w as i32;
+            let hi = h as i32;
+            let wu = w as usize;
+            for y in 0..hi {
+                let ry = (y - (shift / 2)).clamp(0, hi - 1) as usize;
+                let by = (y + (shift / 2)).clamp(0, hi - 1) as usize;
+                let dst_row = (y as usize) * wu * 4;
+                let r_row = ry * wu * 4;
+                let b_row = by * wu * 4;
+                for x in 0..wi {
+                    let rx = (x + shift).clamp(0, wi - 1) as usize;
+                    let bx = (x - shift).clamp(0, wi - 1) as usize;
+                    let di = dst_row + (x as usize) * 4;
+                    buf[di] = ((u32::from(snap[di]) * 3 + u32::from(snap[r_row + rx * 4]) * 5) >> 3) as u8;
+                    buf[di + 2] = ((u32::from(snap[di + 2]) * 3 + u32::from(snap[b_row + bx * 4 + 2]) * 5) >> 3) as u8;
+                }
+            }
         }
     }
     if pp.radial_blur_strength > 0.002 {
@@ -3399,26 +3507,63 @@ fn apply_post_process_in_place(
         let cx = pp.radial_blur_center[0].clamp(0.0, 1.0) * w as f32;
         let cy = pp.radial_blur_center[1].clamp(0.0, 1.0) * h as f32;
         let snap = buf.to_vec();
-        let samples = 7usize;
+        let max_x = (w - 1) as f32;
+        let max_y = (h - 1) as f32;
+        let wu = w as usize;
+        let r_mid_sq = ((w.min(h) as f32) * 0.24).powi(2);
         for y in 0..h {
             let dy = y as f32 - cy;
+            let dy2 = dy * dy;
+            let dst_row = (y as usize) * wu * 4;
             for x in 0..w {
                 let dx = x as f32 - cx;
-                let mut acc = [0.0f32; 3];
-                for s in 0..samples {
-                    let frac = (s as f32 / (samples - 1) as f32) * strength;
-                    let sx = (x as f32 - dx * frac).round().clamp(0.0, (w - 1) as f32) as u32;
-                    let sy = (y as f32 - dy * frac).round().clamp(0.0, (h - 1) as f32) as u32;
-                    let si = ((sy * w + sx) * 4) as usize;
-                    acc[0] += snap[si] as f32;
-                    acc[1] += snap[si + 1] as f32;
-                    acc[2] += snap[si + 2] as f32;
+                let d2 = dx * dx + dy2;
+                if d2 < 9.0 {
+                    continue;
                 }
-                let di = ((y * w + x) * 4) as usize;
-                let inv = 1.0 / samples as f32;
-                buf[di] = (acc[0] * inv).clamp(0.0, 255.0) as u8;
-                buf[di + 1] = (acc[1] * inv).clamp(0.0, 255.0) as u8;
-                buf[di + 2] = (acc[2] * inv).clamp(0.0, 255.0) as u8;
+                let samples: u32 = if d2 < r_mid_sq { 5 } else { 7 };
+                let step = strength / (samples - 1) as f32;
+                let mut r_acc = 0u32;
+                let mut g_acc = 0u32;
+                let mut b_acc = 0u32;
+                let xf = x as f32;
+                let yf = y as f32;
+                for s in 0..samples {
+                    let frac = s as f32 * step;
+                    let sx = (xf - dx * frac).clamp(0.0, max_x) as usize;
+                    let sy = (yf - dy * frac).clamp(0.0, max_y) as usize;
+                    let si = (sy * wu + sx) * 4;
+                    r_acc += u32::from(snap[si]);
+                    g_acc += u32::from(snap[si + 1]);
+                    b_acc += u32::from(snap[si + 2]);
+                }
+                let di = dst_row + (x as usize) * 4;
+                buf[di] = (r_acc / samples) as u8;
+                buf[di + 1] = (g_acc / samples) as u8;
+                buf[di + 2] = (b_acc / samples) as u8;
+            }
+        }
+    }
+    // 电影宽银幕黑边（置于后处理末尾，字幕轨在其后叠回）
+    if pp.letterbox_ratio > 0.01 && h > 0 {
+        let cur_ratio = w as f32 / h as f32;
+        if pp.letterbox_ratio > cur_ratio + 0.01 {
+            let target_h = (w as f32 / pp.letterbox_ratio).round().max(1.0) as u32;
+            let bar = ((h.saturating_sub(target_h)) / 2).min(h / 2);
+            if bar > 0 {
+                let row_bytes = (w as usize) * 4;
+                for y in 0..bar {
+                    let start = (y as usize) * row_bytes;
+                    for px in buf[start..start + row_bytes].chunks_exact_mut(4) {
+                        px[0] = 0; px[1] = 0; px[2] = 0; px[3] = 255;
+                    }
+                }
+                for y in (h - bar)..h {
+                    let start = (y as usize) * row_bytes;
+                    for px in buf[start..start + row_bytes].chunks_exact_mut(4) {
+                        px[0] = 0; px[1] = 0; px[2] = 0; px[3] = 255;
+                    }
+                }
             }
         }
     }
@@ -3977,12 +4122,22 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
             | TrackKind::SlotSwitch { .. }
             | TrackKind::Precomp { .. }
             | TrackKind::PointLight { .. }
-            | TrackKind::SmokeFlow { .. }
             | TrackKind::ProceduralGauge { .. }
             | TrackKind::Cable { .. }
-            | TrackKind::VolumetricRays { .. }
             | TrackKind::Subtitle { .. } => {
                 dynamic_tracks += 1;
+            }
+            TrackKind::SmokeFlow { region, .. } => {
+                dynamic_tracks += 1;
+                if region.is_none() {
+                    heavy_tracks.push(format!("{}(smoke_flow_fullscreen)", t.id));
+                }
+            }
+            TrackKind::VolumetricRays { ray_count, .. } => {
+                dynamic_tracks += 1;
+                if *ray_count > 10 {
+                    heavy_tracks.push(format!("{}(volumetric_rays={})", t.id, ray_count));
+                }
             }
         }
         if t.effects.blur_px > 12.0 {

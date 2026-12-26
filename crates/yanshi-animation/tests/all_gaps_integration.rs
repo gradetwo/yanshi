@@ -543,3 +543,79 @@ fn test_shot_sequence_disk_cache_hits_on_second_run() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn test_polish_effects_point_light_keyframes_and_letterbox_riso_scanlines() {
+    let w = 320u32;
+    let h = 180u32;
+    let mut proj = make_project("polish_check", w, h, 24, 12, [30, 40, 55, 255]);
+
+    let mut t_rect = make_track(
+        "tinted",
+        1,
+        TrackKind::StaticShapes {
+            canvas_w: w,
+            canvas_h: h,
+            shapes: vec![VectorShape::RoundedRect {
+                x: 80.0,
+                y: 40.0,
+                w: 160.0,
+                h: 100.0,
+                rx: 0.0,
+                fill: [10, 20, 200, 255],
+                stroke: None,
+                stroke_width: 0.0,
+            }],
+        },
+    );
+    t_rect.effects = LayerEffects {
+        tint_color: Some([255, 255, 255, 200]),
+        ..Default::default()
+    };
+    proj.tracks.push(t_rect);
+
+    let t_light = make_track(
+        "light_kf",
+        2,
+        TrackKind::PointLight {
+            canvas_w: w,
+            canvas_h: h,
+            x: 160.0,
+            y: 90.0,
+            radius: 120.0,
+            color: [255, 180, 60, 255],
+            intensity: 0.0,
+            intensity_keyframes: Some(AnimTrack {
+                default_value: 0.0,
+                keyframes: vec![
+                    Keyframe { frame: 0.0, value: 0.0, easing: Easing::Linear },
+                    Keyframe { frame: 10.0, value: 2.0, easing: Easing::Linear },
+                ],
+            }),
+            flicker_hz: 0.0,
+            flicker_amp: 0.0,
+            falloff_power: 2.0,
+            seed: 7,
+        },
+    );
+    proj.tracks.push(t_light);
+
+    proj.post_process = PostProcess {
+        letterbox_ratio: 2.39,
+        scanline_strength: 0.4,
+        riso_misalign_px: 2.0,
+        ..Default::default()
+    };
+
+    let mut eng = AnimationEngine::new(proj);
+    let f0 = eng.render_frame(0);
+    let f10 = eng.render_frame(10);
+
+    assert_eq!(&f0[0..4], &[0, 0, 0, 255], "letterbox top bar should be solid black");
+    let c_idx = ((90 * w + 160) * 4) as usize;
+    assert!(
+        f10[c_idx] >= f0[c_idx] && f10 != f0,
+        "keyframed PointLight intensity must visibly brighten frame 10 vs frame 0"
+    );
+    assert!(f0[c_idx] > 150 && f0[c_idx + 1] > 150, "tint_color hit-flash must lift RGB channels");
+}

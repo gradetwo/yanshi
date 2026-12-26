@@ -713,6 +713,7 @@ fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
         turbulence_amp: obj.get("turbulence_amp").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 64.0) as f32,
         turbulence_scale: obj.get("turbulence_scale").and_then(Value::as_f64).unwrap_or(48.0).clamp(4.0, 512.0) as f32,
         turbulence_hz: obj.get("turbulence_hz").and_then(Value::as_f64).unwrap_or(1.5).clamp(0.0, 24.0) as f32,
+        tint_color: obj.get("tint_color").map(|v| parse_rgba4(Some(v), [255, 255, 255, 0])),
     })
 }
 
@@ -878,6 +879,9 @@ fn parse_post_process(val: Option<&Value>) -> Result<PostProcess> {
             ])
             .unwrap_or([0.5, 0.5]),
         dust_specks_strength: f("dust_specks_strength", 0.0).clamp(0.0, 1.0),
+        letterbox_ratio: f("letterbox_ratio", 0.0).clamp(0.0, 4.0),
+        scanline_strength: f("scanline_strength", 0.0).clamp(0.0, 1.0),
+        riso_misalign_px: f("riso_misalign_px", 0.0).clamp(0.0, 8.0),
     })
 }
 
@@ -1711,6 +1715,17 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 radius: args.get("radius").and_then(Value::as_f64).unwrap_or(220.0).clamp(8.0, 2400.0) as f32,
                 color: parse_rgba4(args.get("color"), [255, 190, 96, 230]),
                 intensity: args.get("intensity").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 3.0) as f32,
+                intensity_keyframes: args.get("intensity_keyframes").and_then(Value::as_array).filter(|a| !a.is_empty()).map(|arr| {
+                    let default_v = args.get("intensity").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 3.0) as f32;
+                    let mut kfs = Vec::new();
+                    for item in arr {
+                        let f = item.get("frame").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                        let v = item.get("value").and_then(Value::as_f64).unwrap_or(default_v as f64).clamp(0.0, 3.0) as f32;
+                        let easing = parse_easing(item.get("easing")).unwrap_or(Easing::Linear);
+                        kfs.push(yanshi_animation::Keyframe { frame: f, value: v, easing });
+                    }
+                    AnimTrack { default_value: default_v, keyframes: kfs }
+                }),
                 flicker_hz: args.get("flicker_hz").and_then(Value::as_f64).unwrap_or(6.5).clamp(0.0, 30.0) as f32,
                 flicker_amp: args.get("flicker_amp").and_then(Value::as_f64).unwrap_or(0.14).clamp(0.0, 0.8) as f32,
                 falloff_power: args.get("falloff_power").and_then(Value::as_f64).unwrap_or(2.0).clamp(0.5, 5.0) as f32,
