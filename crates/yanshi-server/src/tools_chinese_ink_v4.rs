@@ -4785,7 +4785,7 @@ pub(super) fn write_calligraphy(ctx: &mut ToolContext<'_>, args: &Value) -> Resu
                     let dip_progress = (strokes_since_dip as f32 / dip_stroke_budget.max(1) as f32)
                         .clamp(0.0, 1.0);
                     let colophon_ink_scale = if collect_summary { 1.0f32 } else { 0.78f32 };
-                    let colophon_width_scale = if collect_summary { 1.0f32 } else { 0.86f32 };
+                    let colophon_width_scale = if collect_summary { 1.0f32 } else { 0.76f32 };
                     let dyn_load = (callig_leash_load_base
                         * (1.0 - 0.42 * dip_progress)
                         * colophon_ink_scale)
