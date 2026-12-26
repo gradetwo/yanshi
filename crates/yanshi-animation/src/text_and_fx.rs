@@ -657,14 +657,25 @@ fn load_font(font_family: Option<&str>, font_path: Option<&str>) -> Option<Arc<F
     Some(font)
 }
 
+fn pick_ttc_face_index(path: &str, bytes: &[u8]) -> u32 {
+    if path.ends_with(".ttc") && path.contains("Noto") {
+        // Noto CJK .ttc 中 index 2 通常是 SC（简体中文），若加载失败则回退 index 0
+        if FontVec::try_from_vec_and_index(bytes.to_vec(), 2).is_ok() {
+            return 2;
+        }
+    }
+    0
+}
+
 fn resolve_font_bytes(
     font_family: Option<&str>,
     font_path: Option<&str>,
 ) -> Option<(Vec<u8>, u32)> {
-    // 1. 显式字体路径优先
+    // 1. 显式字体路径优先（兼容 Noto CJK .ttc 简体中文 face index）
     if let Some(p) = font_path {
         if let Ok(bytes) = std::fs::read(p) {
-            return Some((bytes, 0));
+            let idx = pick_ttc_face_index(p, &bytes);
+            return Some((bytes, idx));
         }
     }
 
@@ -672,14 +683,26 @@ fn resolve_font_bytes(
     let want_serif =
         fam.contains("serif") || fam.contains("song") || fam.contains("kai") || fam.contains("ink");
     let want_mono = fam.contains("mono") || fam.contains("code");
+    let want_bold = fam.contains("bold") || fam.contains("heavy") || fam.contains("black") || fam.contains("display");
+    let want_regular = fam.contains("regular") || fam.contains("light") || fam.contains("thin") || fam.contains("book");
 
-    // 2. 常见中文字体与系统字体快速路径（优先 Noto Serif/Sans CJK，确保中文零豆腐块）
+    // 2. 常见中文字体与系统字体快速路径（优先 Noto Serif/Sans CJK，支持字重区分，确保中文零豆腐块）
     let mut candidates: Vec<&str> = Vec::new();
     if want_serif {
+        if want_bold {
+            candidates.extend([
+                "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
+                "/usr/share/fonts/noto-cjk/NotoSerifCJK-Bold.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+            ]);
+        } else {
+            candidates.extend([
+                "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
+                "/usr/share/fonts/noto-cjk/NotoSerifCJK-Regular.ttc",
+            ]);
+        }
         candidates.extend([
-            "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
-            "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
-            "/usr/share/fonts/noto-cjk/NotoSerifCJK-Regular.ttc",
             "/System/Library/Fonts/STHeiti Medium.ttc",
             "/System/Library/Fonts/Songti.ttc",
             "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
@@ -694,10 +717,20 @@ fn resolve_font_bytes(
             "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
         ]);
     } else {
+        if want_regular && !want_bold {
+            candidates.extend([
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+            ]);
+        } else {
+            candidates.extend([
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
+            ]);
+        }
         candidates.extend([
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
             "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
             "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
             "assets/fonts/Inter.ttf",

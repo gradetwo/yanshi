@@ -466,9 +466,11 @@ fn normalize_shape_tag(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "circle" => "circle".to_owned(),
         "ellipse" => "ellipse".to_owned(),
-        "rect" | "rectangle" => "rect".to_owned(),
-        "roundedrect" | "rounded_rect" | "round_rect" => "rounded_rect".to_owned(),
+        "rect" | "rectangle" | "roundedrect" | "rounded_rect" | "round_rect" => {
+            "rounded_rect".to_owned()
+        }
         "brushstroke" | "brush_stroke" | "brush" => "brush_stroke".to_owned(),
+        "taperedstroke" | "tapered_stroke" => "tapered_stroke".to_owned(),
         "polygon" => "polygon".to_owned(),
         "polyline" | "line" => "polyline".to_owned(),
         "ring" | "arc" => "ring".to_owned(),
@@ -510,16 +512,80 @@ fn normalize_shape_value(val: &Value) -> Value {
             }
         }
     }
-    if normalized.get("shape").and_then(Value::as_str) == Some("polyline") {
-        if !normalized.contains_key("color") {
-            if let Some(s) = normalized.get("stroke").cloned() {
-                normalized.insert("color".to_owned(), s);
-            } else if let Some(f) = normalized.get("fill").cloned() {
-                normalized.insert("color".to_owned(), f);
+    let shape_tag = normalized
+        .get("shape")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    if shape_tag == "rounded_rect" {
+        if !normalized.contains_key("rx") {
+            if let Some(r) = normalized
+                .get("radius")
+                .or_else(|| normalized.get("corner_radius"))
+                .cloned()
+            {
+                normalized.insert("rx".to_owned(), r);
             }
         }
+        if !normalized.contains_key("w") {
+            if let Some(w) = normalized.get("width").cloned() {
+                normalized.insert("w".to_owned(), w);
+            }
+        }
+        if !normalized.contains_key("h") {
+            if let Some(h) = normalized.get("height").cloned() {
+                normalized.insert("h".to_owned(), h);
+            }
+        }
+    }
+    if matches!(
+        shape_tag.as_str(),
+        "circle" | "ellipse" | "polygon" | "rounded_rect" | "ring"
+    ) && !normalized.contains_key("fill")
+    {
+        if let Some(c) = normalized.get("color").cloned() {
+            normalized.insert("fill".to_owned(), c);
+        } else if normalized.contains_key("stroke") {
+            normalized.insert("fill".to_owned(), json!([0, 0, 0, 0]));
+        }
+    }
+    if matches!(
+        shape_tag.as_str(),
+        "capsule" | "polyline" | "brush_stroke" | "tapered_stroke"
+    ) && !normalized.contains_key("color")
+    {
+        if let Some(s) = normalized.get("stroke").cloned() {
+            normalized.insert("color".to_owned(), s);
+        } else if let Some(f) = normalized.get("fill").cloned() {
+            normalized.insert("color".to_owned(), f);
+        }
+    }
+    if shape_tag == "tapered_stroke" {
+        if let Some(pts) = normalized.get("points").and_then(Value::as_array) {
+            let has_3d = pts.iter().any(|p| p.as_array().map_or(false, |a| a.len() >= 3));
+            if has_3d {
+                let mut pts2 = Vec::with_capacity(pts.len());
+                let mut widths = Vec::with_capacity(pts.len());
+                for p in pts {
+                    if let Some(a) = p.as_array() {
+                        let x = a.first().and_then(Value::as_f64).unwrap_or(0.0);
+                        let y = a.get(1).and_then(Value::as_f64).unwrap_or(0.0);
+                        let w = a.get(2).and_then(Value::as_f64).unwrap_or(6.0);
+                        pts2.push(json!([x, y]));
+                        widths.push(json!(w));
+                    }
+                }
+                normalized.insert("points".to_owned(), Value::Array(pts2));
+                if !normalized.contains_key("widths") {
+                    normalized.insert("widths".to_owned(), Value::Array(widths));
+                }
+            }
+        }
+    }
+    if shape_tag == "polyline" {
         let default_w = normalized
             .get("width_start")
+            .or_else(|| normalized.get("start_width"))
             .or_else(|| normalized.get("stroke_width"))
             .or_else(|| normalized.get("width"))
             .and_then(Value::as_f64)
@@ -529,7 +595,8 @@ fn normalize_shape_value(val: &Value) -> Value {
         }
         if !normalized.contains_key("width_end") {
             let w_end = normalized
-                .get("stroke_width")
+                .get("end_width")
+                .or_else(|| normalized.get("stroke_width"))
                 .or_else(|| normalized.get("width"))
                 .and_then(Value::as_f64)
                 .unwrap_or(default_w);
@@ -1233,6 +1300,8 @@ fn decode_image_via_ffmpeg(path: &std::path::Path) -> Result<(u32, u32, Vec<u8>)
             &path.to_string_lossy(),
             "-frames:v",
             "1",
+            "-pix_fmt",
+            "rgba",
             "-f",
             "image2pipe",
             "-vcodec",
@@ -1277,9 +1346,11 @@ fn load_image_track_rgba(
 
     // 优先尝试原生 PNG / JPEG（零进程开销），其余格式（WebP/AVIF/BMP/TIFF 等）自动走 ffmpeg 解码
     let (mut src_w, mut src_h, mut src_rgba) = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
-        yanshi_render::png::decode_png(&bytes).ok_or_else(|| {
-            err_detail!(InvalidArgument, "PNG 图像解码失败，请确认文件完整有效")
-        })?
+        if let Some(decoded) = yanshi_render::png::decode_png(&bytes) {
+            decoded
+        } else {
+            decode_image_via_ffmpeg(&safe_path)?
+        }
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         let dyn_img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
             .map_err(|e| err_detail!(InvalidArgument, format!("JPEG 图像解码失败: {e}")))?;
@@ -2347,7 +2418,45 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 let rig_val = args
                     .get("rig")
                     .ok_or_else(|| err_detail!(InvalidArgument, "kind=rigged 需要提供 rig 定义"))?;
-                let rig = serde_json::from_value(rig_val.clone())
+                fn normalize_rig_json(v: &mut Value) {
+                    match v {
+                        Value::Object(map) => {
+                            if map.contains_key("local_x") && !map.contains_key("id") {
+                                if let Some(name) = map.get("name").cloned() {
+                                    map.insert("id".to_owned(), name);
+                                }
+                            }
+                            if let Some(ev) = map.get("easing") {
+                                if ev.is_string() {
+                                    if let Ok(parsed) = parse_easing(Some(ev)) {
+                                        if let Ok(ej) = serde_json::to_value(parsed) {
+                                        map.insert("easing".to_owned(), ej);
+                                        }
+                                    }
+                                }
+                            }
+                            for ck in ["color", "fill", "stroke"] {
+                                if let Some(cs) = map.get(ck).and_then(Value::as_str) {
+                                    if let Some(rgba) = parse_hex_rgba(cs, 255) {
+                                        map.insert(ck.to_owned(), json!(rgba));
+                                    }
+                                }
+                            }
+                            for val in map.values_mut() {
+                                normalize_rig_json(val);
+                            }
+                        }
+                        Value::Array(arr) => {
+                            for item in arr.iter_mut() {
+                                normalize_rig_json(item);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let mut rig_norm = rig_val.clone();
+                normalize_rig_json(&mut rig_norm);
+                let rig = serde_json::from_value(rig_norm)
                     .map_err(|e| err_detail!(InvalidArgument, format!("解析 rig 失败: {e}")))?;
                 TrackKind::Rigged {
                     canvas_w: proj_w,
@@ -2364,8 +2473,8 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 if text.is_empty() {
                     return Err(err_detail!(InvalidArgument, "kind=text 必须提供非空 text 字符串"));
                 }
-                let x = args.get("x").and_then(Value::as_f64).unwrap_or(32.0) as f32;
-                let y = args.get("y").and_then(Value::as_f64).unwrap_or(32.0) as f32;
+                let x = parse_coord_flexible(args.get("x"), proj_w as f32, 32.0);
+                let y = parse_coord_flexible(args.get("y"), proj_h as f32, 32.0);
                 let font_size = args.get("font_size").and_then(Value::as_f64).unwrap_or(32.0) as f32;
                 let font_family = args.get("font_family").and_then(Value::as_str).map(ToOwned::to_owned);
                 let font_path = args.get("font_path").and_then(Value::as_str).map(ToOwned::to_owned);
@@ -3234,7 +3343,106 @@ pub(super) fn write_export_animation_video(
     let guarded = guarded_output_path(ctx, raw_path)?;
 
     if let Some(seq_val) = args.get("shot_sequence").filter(|v| !v.is_null()) {
-        let seq: ShotSequence = serde_json::from_value(seq_val.clone())
+        let mut seq_obj = seq_val.clone();
+        if let Some(root) = seq_obj.as_object_mut() {
+            if !root.contains_key("title") {
+                root.insert("title".to_owned(), Value::String("Untitled Sequence".to_owned()));
+            }
+            let mut first_dims: Option<(u64, u64, u64)> = None;
+            if let Some(shots) = root.get_mut("shots").and_then(Value::as_array_mut) {
+                for (shot_idx, shot) in shots.iter_mut().enumerate() {
+                    if let Some(so) = shot.as_object_mut() {
+                        // 支持 shot_id 别名或自动回退到 doc_id / shot_{idx}
+                        if !so.contains_key("id") {
+                            let inferred_id = so
+                                .get("shot_id")
+                                .or_else(|| so.get("doc_id"))
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.trim().is_empty())
+                                .map(ToOwned::to_owned)
+                                .unwrap_or_else(|| format!("shot_{shot_idx}"));
+                            so.insert("id".to_owned(), Value::String(inferred_id));
+                        }
+                        // 支持直接引用 ANIMATION_STORE 中已建好的 doc_id
+                        let mut resolved_total_frames: Option<u32> = None;
+                        if so.get("project").map_or(true, Value::is_null) {
+                            if let Some(sdoc) = so.get("doc_id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                                let proj = store_get_project(sdoc).ok_or_else(|| {
+                                    err_detail!(
+                                        ReferenceNotFound,
+                                        format!("shot_sequence 引用的镜头 doc_id `{sdoc}` 尚未初始化")
+                                    )
+                                })?;
+                                resolved_total_frames = Some(proj.total_frames);
+                                let pj = serde_json::to_value(&proj).map_err(|e| {
+                                    err_detail!(Degraded, format!("序列化镜头 `{sdoc}` 失败: {e}"))
+                                })?;
+                                if first_dims.is_none() {
+                                    first_dims = Some((proj.width as u64, proj.height as u64, proj.fps as u64));
+                                }
+                                so.insert("project".to_owned(), pj);
+                            }
+                        } else if let Some(p_obj) = so.get("project") {
+                            if let Some(tf) = p_obj.get("total_frames").and_then(Value::as_u64) {
+                                resolved_total_frames = Some(tf as u32);
+                            }
+                            if first_dims.is_none() {
+                                if let (Some(w), Some(h), Some(f)) = (
+                                    p_obj.get("width").and_then(Value::as_u64),
+                                    p_obj.get("height").and_then(Value::as_u64),
+                                    p_obj.get("fps").and_then(Value::as_u64),
+                                ) {
+                                    first_dims = Some((w, h, f));
+                                }
+                            }
+                        }
+                        // 支持 transition_out 简写 { kind, duration_frames, color? } 与别名归一化
+                        if let Some(to) = so.get_mut("transition_out").and_then(Value::as_object_mut) {
+                            if let Some(k) = to.get("kind").and_then(Value::as_str).map(|s| s.to_ascii_lowercase()) {
+                                let (norm_k, default_col): (&str, Option<[u8; 4]>) = match k.as_str() {
+                                    "fade_black" => ("fade_color", Some([0, 0, 0, 255])),
+                                    "fade_white" => ("fade_color", Some([255, 255, 255, 255])),
+                                    "fade_paper" => ("fade_color", Some([244, 239, 226, 255])),
+                                    "ink_wash" | "ink_wipe" => ("ink_wash_wipe", None),
+                                    "iris" => ("iris_circle", None),
+                                    "flash" => ("flash_cut", None),
+                                    "dissolve" => ("glow_dissolve", None),
+                                    _ => (k.as_str(), None),
+                                };
+                                to.insert("kind".to_owned(), Value::String(norm_k.to_owned()));
+                                if let Some(col) = default_col {
+                                    if !to.contains_key("color") {
+                                        to.insert("color".to_owned(), json!(col));
+                                    }
+                                }
+                            }
+                            if let Some(cs) = to.get("color").and_then(Value::as_str) {
+                                if let Some(rgba) = parse_hex_rgba(cs, 255) {
+                                    to.insert("color".to_owned(), json!(rgba));
+                                }
+                            }
+                            if !to.contains_key("start_frame") || !to.contains_key("end_frame") {
+                                if let (Some(dur), Some(tf)) = (
+                                    to.get("duration_frames").and_then(Value::as_f64),
+                                    resolved_total_frames,
+                                ) {
+                                    let end_f = tf as f64;
+                                    let start_f = (end_f - dur.max(1.0)).max(0.0);
+                                    to.insert("start_frame".to_owned(), json!(start_f));
+                                    to.insert("end_frame".to_owned(), json!(end_f));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((w, h, f)) = first_dims {
+                root.entry("width".to_owned()).or_insert_with(|| json!(w));
+                root.entry("height".to_owned()).or_insert_with(|| json!(h));
+                root.entry("fps".to_owned()).or_insert_with(|| json!(f));
+            }
+        }
+        let seq: ShotSequence = serde_json::from_value(seq_obj)
             .map_err(|e| err_detail!(InvalidArgument, format!("解析 shot_sequence 失败: {e}")))?;
         let format = match args.get("format").and_then(Value::as_str) {
             Some("mp4" | "h264") => ExportFormat::Mp4H264,
@@ -3843,5 +4051,129 @@ mod tests {
         assert_eq!(exp_res["engine_cache_hit"], json!(true));
         assert_eq!(exp_res["frames_rendered"], json!(13)); // frames 12..=24
         let _ = std::fs::remove_dir_all(&tmp_range_dir);
+    }
+
+    #[test]
+    fn mcp_animation_ergonomics_text_percent_shapes_rig_and_shot_sequence() {
+        let mut ws = Workspace::in_memory(DocumentSettings::default());
+        let doc_id = "ergo_shot_a";
+        ws.create_document(NewDocument::new(doc_id, 320, 180), "human:1", "s1")
+            .expect("doc");
+        let registry = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut ws, doc_id, "human:1", "s1");
+
+        // 1. Text with "50%" x/y + shapes with color/radius/start_width/tapered_stroke 3-tuples + rig with string easing
+        let res1 = registry.call(
+            &mut ctx,
+            "create_animation",
+            &json!({
+                "doc_id": "ergo_shot_a",
+                "title": "Shot A",
+                "width": 320,
+                "height": 180,
+                "fps": 24,
+                "total_frames": 12,
+                "tracks": [
+                    {
+                        "track_id": "t_center",
+                        "kind": "text",
+                        "text": "偃师",
+                        "x": "50%",
+                        "y": "50%",
+                        "align": "center",
+                        "font_size": 28,
+                        "font_family": "sans-regular",
+                        "color": "#FFFFFF"
+                    },
+                    {
+                        "track_id": "t_shapes",
+                        "kind": "static_shapes",
+                        "shapes": [
+                            { "type": "rect", "x": 10.0, "y": 10.0, "width": 60.0, "height": 30.0, "color": "#224466" },
+                            { "type": "ring", "cx": 160.0, "cy": 90.0, "radius": 40.0, "thickness": 2.0, "color": "#E4C387" },
+                            { "type": "polyline", "points": [[20, 20], [100, 20]], "start_width": 2.0, "end_width": 4.0, "color": "#FF3B30" },
+                            { "type": "tapered_stroke", "points": [[40, 120, 2.0], [160, 80, 6.0], [280, 120, 2.0]], "color": "#64E8FF" }
+                        ]
+                    },
+                    {
+                        "track_id": "t_rig",
+                        "kind": "rigged",
+                        "rig": {
+                            "bones": [
+                                {
+                                    "name": "root",
+                                    "parent": null,
+                                    "local_x": 160.0,
+                                    "local_y": 140.0,
+                                    "length": 40.0,
+                                    "angle_deg": {
+                                        "default_value": -90.0,
+                                        "keyframes": [
+                                            { "frame": 0.0, "value": -95.0, "easing": "ease_in_out_cubic" },
+                                            { "frame": 11.0, "value": -85.0, "easing": "apple_ease" }
+                                        ]
+                                    }
+                                }
+                            ],
+                            "attachments": [
+                                {
+                                    "bone_id": "root",
+                                    "z_order": 1,
+                                    "visual": { "shape": "capsule", "radius_start": 6.0, "radius_end": 4.0, "color": "#E4C387" }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }),
+        );
+        assert_eq!(res1["ok"], json!(true), "create_animation with ergonomic shorthands: {res1}");
+        let proj_a = super::store_get_project("ergo_shot_a").expect("ergo_shot_a stored");
+        let text_x = proj_a.tracks.iter().find_map(|t| match &t.content {
+            yanshi_animation::TrackKind::Text { x, .. } => Some(x),
+            _ => None,
+        });
+        assert_eq!(text_x, Some(&160.0), "text x='50%' must resolve to 160.0 on 320px canvas");
+
+        // 2. Second shot + shot_sequence referencing doc_id + transition_out shorthand
+        let res2 = registry.call(
+            &mut ctx,
+            "create_animation",
+            &json!({
+                "doc_id": "ergo_shot_b",
+                "width": 320,
+                "height": 180,
+                "fps": 24,
+                "total_frames": 10,
+                "background_rgba": [10, 12, 16, 255]
+            }),
+        );
+        assert_eq!(res2["ok"], json!(true), "create_animation shot b: {res2}");
+
+        let tmp_seq_dir = std::env::temp_dir().join("yanshi_mcp_shot_seq_docid_test");
+        let _ = std::fs::remove_dir_all(&tmp_seq_dir);
+        let exp_seq = registry.call(
+            &mut ctx,
+            "export_animation_video",
+            &json!({
+                "path": tmp_seq_dir.to_string_lossy(),
+                "format": "png_sequence",
+                "shot_sequence": {
+                    "shots": [
+                        {
+                            "shot_id": "s1",
+                            "doc_id": "ergo_shot_a",
+                            "transition_out": { "kind": "fade_black", "duration_frames": 4 }
+                        },
+                        {
+                            "shot_id": "s2",
+                            "doc_id": "ergo_shot_b"
+                        }
+                    ]
+                }
+            }),
+        );
+        assert_eq!(exp_seq["ok"], json!(true), "shot_sequence by doc_id + fade_black shorthand: {exp_seq}");
+        let _ = std::fs::remove_dir_all(&tmp_seq_dir);
     }
 }
