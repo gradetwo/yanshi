@@ -2357,6 +2357,41 @@ fn apply_post_process_in_place(
                 g += delta;
                 b += delta;
             }
+            if pp.posterize_levels >= 2 {
+                let lv = (pp.posterize_levels.clamp(2, 16) - 1) as f32;
+                let qr = (r.clamp(0.0, 1.0) * lv).round() / lv;
+                let qg = (g.clamp(0.0, 1.0) * lv).round() / lv;
+                let qb = (b.clamp(0.0, 1.0) * lv).round() / lv;
+                r = r * 0.18 + qr * 0.82;
+                g = g * 0.18 + qg * 0.82;
+                b = b * 0.18 + qb * 0.82;
+            }
+            if pp.halftone_strength > 0.001 {
+                let hs = pp.halftone_strength.clamp(0.0, 1.0);
+                let pitch = pp.halftone_scale.clamp(3.0, 24.0);
+                let inv_p = std::f32::consts::FRAC_1_SQRT_2 / pitch;
+                let u = (x as f32 + y as f32) * inv_p;
+                let v = (y as f32 - x as f32) * inv_p;
+                let du = u - u.round();
+                let dv = v - v.round();
+                let dist = (du * du + dv * dv).sqrt();
+                let luma = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0);
+                if luma > 0.52 {
+                    let dot_r = ((luma - 0.44) * 0.62).clamp(0.0, 0.46);
+                    let dot = ((dot_r - dist) / 0.08 + 0.5).clamp(0.0, 1.0);
+                    let boost = dot * hs * 0.28;
+                    r += boost;
+                    g += boost;
+                    b += boost * 0.92;
+                } else if luma < 0.46 {
+                    let dot_r = ((0.50 - luma) * 0.58).clamp(0.0, 0.45);
+                    let dot = ((dot_r - dist) / 0.08 + 0.5).clamp(0.0, 1.0);
+                    let dark = 1.0 - dot * hs * 0.42;
+                    r *= dark;
+                    g *= dark;
+                    b *= dark;
+                }
+            }
             buf[off] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
             buf[off + 1] = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
             buf[off + 2] = (b.clamp(0.0, 1.0) * 255.0).round() as u8;

@@ -762,6 +762,19 @@ pub struct PostProcess {
     /// 电影级 ACES 高光柔和滚降色调映射（默认 false）。
     #[serde(default)]
     pub filmic_tone_map: bool,
+    /// 美漫/蜘蛛侠平行宇宙 Ben-Day 半调网点强度（0..1，默认 0 关闭）。
+    #[serde(default)]
+    pub halftone_strength: f32,
+    /// 半调网点间距（像素，3..24，默认 7.0）。
+    #[serde(default = "default_halftone_scale")]
+    pub halftone_scale: f32,
+    /// 漫画/赛璐璐色阶量化层数（0=关闭，3..16 开启硬边赛璐璐色块感）。
+    #[serde(default)]
+    pub posterize_levels: u32,
+}
+
+fn default_halftone_scale() -> f32 {
+    7.0
 }
 
 fn default_bloom_threshold() -> f32 {
@@ -798,6 +811,9 @@ impl Default for PostProcess {
             grain_strength: 0.0,
             chromatic_aberration: 0.0,
             filmic_tone_map: false,
+            halftone_strength: 0.0,
+            halftone_scale: default_halftone_scale(),
+            posterize_levels: 0,
         }
     }
 }
@@ -813,6 +829,8 @@ impl PostProcess {
             || self.grain_strength > 0.001
             || self.chromatic_aberration > 0.05
             || self.filmic_tone_map
+            || self.halftone_strength > 0.001
+            || self.posterize_levels >= 2
     }
 }
 

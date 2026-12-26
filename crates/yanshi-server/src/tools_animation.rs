@@ -712,6 +712,13 @@ fn parse_post_process(val: Option<&Value>) -> Result<PostProcess> {
             .get("filmic_tone_map")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        halftone_strength: f("halftone_strength", 0.0).clamp(0.0, 1.0),
+        halftone_scale: f("halftone_scale", 7.0).clamp(3.0, 24.0),
+        posterize_levels: obj
+            .get("posterize_levels")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(16) as u32,
     })
 }
 
@@ -1604,6 +1611,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     "sparkle" => ParticleKind::Sparkle,
                     "bokeh" => ParticleKind::Bokeh,
                     "bubble" => ParticleKind::Bubble,
+                    "speed_lines" | "speedlines" | "comic_lines" => ParticleKind::SpeedLines,
                     other => {
                         return Err(err_detail!(
                             InvalidArgument,

@@ -49,6 +49,8 @@ pub enum ParticleKind {
     Bokeh,
     /// 上浮水下气泡（适合水下/卡通场景）。
     Bubble,
+    /// 日漫/蜘蛛侠平行宇宙放射状动感速度线。
+    SpeedLines,
 }
 
 /// 图层投影特效。
@@ -872,6 +874,32 @@ pub fn rasterize_particles_rgba(buf: &mut [u8], w: u32, h: u32, p: &ParticleRend
                     0.85,
                     false,
                 );
+            }
+            ParticleKind::SpeedLines => {
+                let step = (t_sec * 12.0).floor() as u64;
+                let s_idx = (i as u64).wrapping_add(step.wrapping_mul(131));
+                let a0 = (hash_u64(p.seed ^ s_idx.wrapping_mul(0x9E37_79B9_7F4A_7C15)) as f32) / (u64::MAX as f32);
+                let a1 = (hash_u64(p.seed ^ s_idx.wrapping_mul(0xBF58_476D_1CE4_E5B9)) as f32) / (u64::MAX as f32);
+                let angle = a0 * std::f32::consts::TAU;
+                let fcx = rx + rw * 0.5 + p.drift_x;
+                let fcy = ry + rh * 0.5 + p.drift_y;
+                let max_r = rw.hypot(rh) * 0.62;
+                let inner_r = max_r * (0.34 + 0.30 * a1);
+                let ca = libm::cosf(angle);
+                let sa = libm::sinf(angle);
+                let steps = ((max_r - inner_r) / 3.0).clamp(12.0, 120.0) as u32;
+                let base_thick = (size * 0.14).clamp(1.0, 5.0);
+                for st in 0..steps {
+                    let frac = st as f32 / steps as f32;
+                    let rad = inner_r + frac * (max_r - inner_r);
+                    let lx = fcx + ca * rad;
+                    let ly = fcy + sa * rad;
+                    if lx < -8.0 || ly < -8.0 || lx > w as f32 + 8.0 || ly > h as f32 + 8.0 {
+                        continue;
+                    }
+                    let rad_px = (base_thick * (0.25 + 0.95 * frac)).max(0.8);
+                    draw_soft_disc(buf, w, h, lx, ly, rad_px, col, 0.35 + 0.65 * frac, false);
+                }
             }
         }
     }
