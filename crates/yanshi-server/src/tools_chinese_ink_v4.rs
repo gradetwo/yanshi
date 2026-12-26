@@ -2058,6 +2058,7 @@ fn execute_v4_physics_stroke_inner(
     let is_opaque_mineral_stroke = resolved_pigment.is_opaque_mineral || dip_has_opaque_mineral;
     let effective_blend = match blend_mode_str {
         Some("ink_wet_merge") if !is_opaque_mineral_stroke => Some("ink_multiply"),
+        Some("ink_wet_merge") if use_spectral_engine && is_opaque_mineral_stroke => None,
         Some("ink_wet_merge") => Some("ink_wet_merge"),
         Some("ink_multiply") => Some("ink_multiply"),
         Some(_) => None,

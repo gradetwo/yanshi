@@ -1649,7 +1649,7 @@ pub(super) fn write_replay_jsonl(ctx: &mut ToolContext<'_>, args: &Value) -> Res
         "executed": executed,
         "ok_count": ok_count,
         "fail_count": fail_count,
-        "all_ok": fail_count == 0,
+        "all_ok": fail_count == 0 && truncated_reason.is_none(),
         "head": head,
         "flush_every": flush_every,
         "compacted_blobs": compacted_blobs,

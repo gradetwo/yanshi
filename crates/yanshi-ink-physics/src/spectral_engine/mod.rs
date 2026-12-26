@@ -400,7 +400,7 @@ impl SpectralInkWorld {
             backend_preference: ComputeBackendPreference::Auto,
             fixed_deposition_share: 0.0,
             single_stroke_max_blend: false,
-            physics_tuning: InkPhysicsTuning::baseline(),
+            physics_tuning: InkPhysicsTuning::enhanced(),
             last_backend: BackendTracker::new(ActiveComputeBackend::Cpu),
         }
     }

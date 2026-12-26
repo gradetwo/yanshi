@@ -274,6 +274,10 @@ impl GridReservoirState {
         let tip_luma_lin = rgb_to_lin_luma(tip_rgb);
         let belly_luma_lin = rgb_to_lin_luma(belly_rgb);
 
+        // 极细笔（如 1.5..4px 界画/松针/小楷，belly_radius_mm <= 1.2mm）接触时间短、单位像素注墨量小，
+        // 需按笔腹半径做物理补偿，避免细线退化为淡铅笔灰
+        let fine_brush_boost = (1.25 / belly_radius_mm.max(0.35)).clamp(1.0, 3.2);
+        let is_mineral_grade = matches!(pigment.pigment_id, 8 | 9 | 14 | 15 | 16 | 17);
         let target_conc = |ink_op: f32, luma_lin: f32| -> f32 {
             let op = ink_op.clamp(0.0, 1.0);
             if op <= 1e-4 {
@@ -286,12 +290,17 @@ impl GridReservoirState {
                 let tau = -libm::logf(t_target);
                 let deep_excess = ((darkness - 0.50).max(0.0)) / 0.50;
                 let deep_boost = 1.0 + 7.5 * libm::powf(deep_excess, 2.1);
-                (tau * deep_boost / (2.0 * k_avg * 0.21)).clamp(0.03, 20.0)
+                (tau * deep_boost * fine_brush_boost / (2.0 * k_avg * 0.21)).clamp(0.03, 28.0)
+            } else if is_mineral_grade {
+                // 石青/石绿（头青二青三青、头绿二绿三绿）：保留各自真实的 K/S 浓淡分层，不再被 k_avg 抵消
+                let t_target = (1.0 - 0.90 * op).clamp(0.03, 0.96);
+                let tau = -libm::logf(t_target);
+                (tau * fine_brush_boost / (2.0 * 1.45 * 0.14)).clamp(0.06, 9.5)
             } else {
-                // 彩色颜料按不透明度非线性反算（避免藤黄/石青高明度色被误稀释）
+                // 其余植物/矿物彩色颜料按不透明度非线性反算
                 let t_target = (1.0 - 0.88 * op).clamp(0.05, 0.96);
                 let tau = -libm::logf(t_target);
-                (tau / (2.0 * k_avg * 0.16)).clamp(0.04, 4.8)
+                (tau * fine_brush_boost / (2.0 * k_avg * 0.16)).clamp(0.04, 6.0)
             }
         };
 
