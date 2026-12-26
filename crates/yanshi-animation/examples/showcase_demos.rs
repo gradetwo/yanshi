@@ -65,6 +65,7 @@ fn make_track(id: &str, z_index: i32, content: TrackKind) -> Track {
         oscillate: None,
         matte_track_id: None,
         matte_inverted: false,
+        matte_feather_px: 0.0,
         content,
     }
 }
@@ -803,6 +804,7 @@ fn build_demo2(asset_dir: &Path) -> AnimationProject {
                         Keyframe { frame: 95.0, value: -94.0, easing: Easing::EaseInOutCubic },
                     ],
                 },
+                spring: None,
             },
             BoneDef {
                 id: "arm_blade".to_owned(),
@@ -819,6 +821,7 @@ fn build_demo2(asset_dir: &Path) -> AnimationProject {
                         Keyframe { frame: 95.0, value: 18.0, easing: Easing::EaseInOutCubic },
                     ],
                 },
+                spring: None,
             },
         ],
         ik_constraints: Vec::new(),

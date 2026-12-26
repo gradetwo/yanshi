@@ -62,6 +62,7 @@ pub fn tadpoles_looking_for_mama(
         oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::StaticShapes {
             canvas_w: width,
             canvas_h: height,
@@ -133,6 +134,7 @@ pub fn tadpoles_looking_for_mama(
         oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::InkPhysics {
             canvas_w: width,
             canvas_h: height,
@@ -264,6 +266,7 @@ pub fn tadpoles_looking_for_mama(
         oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::VectorMorph {
             canvas_w: width,
             canvas_h: height,
@@ -366,6 +369,7 @@ pub fn tadpoles_looking_for_mama(
         oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::Group,
     });
 
@@ -384,6 +388,7 @@ pub fn tadpoles_looking_for_mama(
                 local_y: 214.0 * sy,
                 length: 34.0 * sx,
                 angle_deg: AnimTrack::constant(-155.0),
+                spring: None,
             },
             BoneDef {
                 id: "upper_leg".into(),
@@ -392,6 +397,7 @@ pub fn tadpoles_looking_for_mama(
                 local_y: 6.0 * sy,
                 length: 24.0 * sx,
                 angle_deg: AnimTrack::constant(40.0),
+                spring: None,
             },
             BoneDef {
                 id: "lower_leg".into(),
@@ -400,6 +406,7 @@ pub fn tadpoles_looking_for_mama(
                 local_y: 0.0,
                 length: 22.0 * sx,
                 angle_deg: AnimTrack::constant(-70.0),
+                spring: None,
             },
         ],
         ik_constraints: vec![TwoBoneIkConstraint {
@@ -470,6 +477,7 @@ pub fn tadpoles_looking_for_mama(
         oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::Rigged {
             canvas_w: width,
             canvas_h: height,
@@ -497,6 +505,7 @@ pub fn tadpoles_looking_for_mama(
         oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::CelSequence {
             canvas_w: width,
             canvas_h: height,
@@ -620,6 +629,7 @@ pub fn tadpoles_looking_for_mama(
         oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::Group,
     });
 
@@ -681,6 +691,7 @@ pub fn tadpoles_looking_for_mama(
             oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::Rigged {
                 canvas_w: width,
                 canvas_h: height,
@@ -709,6 +720,7 @@ pub fn tadpoles_looking_for_mama(
         oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::StaticShapes {
             canvas_w: width,
             canvas_h: height,
@@ -757,6 +769,7 @@ pub fn tadpoles_looking_for_mama(
         oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::Particles {
             canvas_w: width,
             canvas_h: height,
@@ -797,6 +810,7 @@ pub fn tadpoles_looking_for_mama(
         oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::Text {
             canvas_w: width,
             canvas_h: height,
@@ -893,6 +907,7 @@ fn build_ink_tadpole_rig(
                 local_y: head_y,
                 length: 12.0 * scale,
                 angle_deg: AnimTrack::constant(heading_deg),
+                spring: None,
             },
             BoneDef {
                 id: "tail1".into(),
@@ -901,6 +916,7 @@ fn build_ink_tadpole_rig(
                 local_y: 0.0,
                 length: 11.0 * scale,
                 angle_deg: tail1_ang,
+                spring: None,
             },
             BoneDef {
                 id: "tail2".into(),
@@ -909,6 +925,7 @@ fn build_ink_tadpole_rig(
                 local_y: 0.0,
                 length: 11.0 * scale,
                 angle_deg: tail2_ang,
+                spring: None,
             },
             BoneDef {
                 id: "tail3".into(),
@@ -917,6 +934,7 @@ fn build_ink_tadpole_rig(
                 local_y: 0.0,
                 length: 10.0 * scale,
                 angle_deg: tail3_ang,
+                spring: None,
             },
         ],
         ik_constraints: Vec::new(),
@@ -1111,6 +1129,7 @@ pub fn product_ad_showcase(
             oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::InkPhysics {
                 canvas_w: width,
                 canvas_h: height,
@@ -1160,6 +1179,7 @@ pub fn product_ad_showcase(
             oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::Group,
         },
         Track {
@@ -1181,6 +1201,7 @@ pub fn product_ad_showcase(
             oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::StaticShapes {
                 canvas_w: width,
                 canvas_h: height,
@@ -1224,6 +1245,7 @@ pub fn product_ad_showcase(
             oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::Group,
         },
         // 3a. 瓶身与瓶盖（子元素）
@@ -1246,6 +1268,7 @@ pub fn product_ad_showcase(
             oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::StaticShapes {
                 canvas_w: width,
                 canvas_h: height,
@@ -1331,6 +1354,7 @@ pub fn product_ad_showcase(
         oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::Particles {
             canvas_w: width,
             canvas_h: height,
@@ -1370,6 +1394,7 @@ pub fn product_ad_showcase(
         oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::Particles {
             canvas_w: width,
             canvas_h: height,
@@ -1436,6 +1461,7 @@ pub fn product_ad_showcase(
         oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::Text {
             canvas_w: width,
             canvas_h: height,
@@ -1523,6 +1549,7 @@ pub fn cartoon_rig_bounce(
                 local_y: 260.0 * sy,
                 length: 72.0 * sy,
                 angle_deg: AnimTrack::constant(-90.0),
+                spring: None,
             },
             BoneDef {
                 id: "upper_arm".into(),
@@ -1531,6 +1558,7 @@ pub fn cartoon_rig_bounce(
                 local_y: 10.0 * sx,
                 length: 44.0 * sx,
                 angle_deg: AnimTrack::constant(45.0),
+                spring: None,
             },
             BoneDef {
                 id: "forearm".into(),
@@ -1539,6 +1567,7 @@ pub fn cartoon_rig_bounce(
                 local_y: 0.0,
                 length: 40.0 * sx,
                 angle_deg: AnimTrack::constant(-30.0),
+                spring: None,
             },
         ],
         ik_constraints: vec![TwoBoneIkConstraint {
@@ -1609,6 +1638,7 @@ pub fn cartoon_rig_bounce(
             oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::Rigged {
                 canvas_w: width,
                 canvas_h: height,
@@ -1634,6 +1664,7 @@ pub fn cartoon_rig_bounce(
             oscillate: None,
             matte_track_id: None,
             matte_inverted: false,
+            matte_feather_px: 0.0,
         content: TrackKind::VectorMorph {
                 canvas_w: width,
                 canvas_h: height,

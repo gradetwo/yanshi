@@ -199,7 +199,30 @@ pub enum VectorShape {
         #[serde(default = "default_brush_seed")]
         seed: u32,
     },
+    /// 压感变宽矢量描边（支持逐点宽度插值、起笔/收笔笔锋收尖与手绘边缘微糙，适合工笔线稿/木刻版画）。
+    TaperedStroke {
+        points: Vec<[f32; 2]>,
+        /// 与 points 对齐的逐点宽度（若为空或不足则回退到最后值或 6.0）。
+        #[serde(default)]
+        widths: Vec<f32>,
+        color: [u8; 4],
+        #[serde(default)]
+        closed: bool,
+        /// 起笔收尖占比（0..0.45，默认 0.15）。
+        #[serde(default = "default_taper_frac")]
+        taper_start: f32,
+        /// 收笔收尖占比（0..0.45，默认 0.15）。
+        #[serde(default = "default_taper_frac")]
+        taper_end: f32,
+        /// 手绘边缘轻微粗糙扰动（0..1，默认 0.0）。
+        #[serde(default)]
+        roughness: f32,
+        #[serde(default)]
+        seed: u64,
+    },
 }
+
+fn default_taper_frac() -> f32 { 0.15 }
 
 /// 程序化手绘动画媒介材质。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -974,6 +997,9 @@ pub struct Track {
     /// true ⇒ 反向 Alpha 蒙版（抠除蒙版轨所在区域）。
     #[serde(default)]
     pub matte_inverted: bool,
+    /// 可选轨道蒙版边缘软羽化半径（像素，0=硬边，>0.5 启用可分离羽化模糊）。
+    #[serde(default)]
+    pub matte_feather_px: f32,
     pub content: TrackKind,
 }
 

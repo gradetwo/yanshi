@@ -159,6 +159,89 @@ fn default_refl_height() -> f32 { 0.42 }
 fn default_refl_opacity() -> f32 { 0.34 }
 fn default_refl_blur() -> f32 { 3.0 }
 
+/// 基于 Alpha 边缘梯度的 2D 动态轮廓光（可固定角度或自动追踪场景中最近的 PointLight）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RimLight {
+    /// 固定光照来向角（度，0°=右侧来光，90°=下方，180°=左侧，-90°=上方）。
+    #[serde(default)]
+    pub angle_deg: f32,
+    /// 为 true 时自动追踪当前帧最亮的 `TrackKind::PointLight` 实时更新受光角度。
+    #[serde(default)]
+    pub follow_point_light: bool,
+    /// 轮廓高光颜色（默认暖烛光 `[255, 224, 156, 255]`）。
+    #[serde(default = "default_rim_color")]
+    pub color: [u8; 4],
+    /// 轮廓光内侵宽度（像素，默认 6.0）。
+    #[serde(default = "default_rim_width")]
+    pub width_px: f32,
+    /// 强度倍率（0..2，默认 0.9）。
+    #[serde(default = "default_rim_intensity")]
+    pub intensity: f32,
+}
+
+fn default_rim_color() -> [u8; 4] { [255, 224, 156, 255] }
+fn default_rim_width() -> f32 { 6.0 }
+fn default_rim_intensity() -> f32 { 0.9 }
+
+/// 角色脚底斜向地面投影（以主体底边为锚点做错切压扁并柔和模糊）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CastShadow {
+    /// 水平错切系数（正值向右倒影，负值向左，默认 0.45）。
+    #[serde(default = "default_cs_skew")]
+    pub skew_x: f32,
+    /// 纵向压扁比例（0.08..0.8，默认 0.28）。
+    #[serde(default = "default_cs_scale_y")]
+    pub scale_y: f32,
+    /// 相对脚底的垂直微调（像素，默认 0.0）。
+    #[serde(default)]
+    pub offset_y: f32,
+    /// 阴影不透明度（0..1，默认 0.42）。
+    #[serde(default = "default_cs_opacity")]
+    pub opacity: f32,
+    /// 阴影柔和模糊半径（像素，默认 4.0）。
+    #[serde(default = "default_cs_blur")]
+    pub blur_px: f32,
+    /// 阴影颜色（默认深青黑 `[10, 14, 22, 255]`）。
+    #[serde(default = "default_cs_color")]
+    pub color: [u8; 4],
+}
+
+fn default_cs_skew() -> f32 { 0.45 }
+fn default_cs_scale_y() -> f32 { 0.28 }
+fn default_cs_opacity() -> f32 { 0.42 }
+fn default_cs_blur() -> f32 { 4.0 }
+fn default_cs_color() -> [u8; 4] { [10, 14, 22, 255] }
+
+/// 单轨道独立调色（方便远/中/近景分层压暗、去饱和或色相偏移）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TrackColorAdjust {
+    /// 亮度偏移（-1.0..1.0，默认 0.0）。
+    #[serde(default)]
+    pub brightness: f32,
+    /// 对比度倍率（0.2..2.5，默认 1.0）。
+    #[serde(default = "default_one_adj")]
+    pub contrast: f32,
+    /// 饱和度倍率（0.0..2.5，默认 1.0）。
+    #[serde(default = "default_one_adj")]
+    pub saturation: f32,
+    /// 色相偏移（度，-180..180，默认 0.0）。
+    #[serde(default)]
+    pub hue_shift_deg: f32,
+}
+
+fn default_one_adj() -> f32 { 1.0 }
+
+impl Default for TrackColorAdjust {
+    fn default() -> Self {
+        Self {
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            hue_shift_deg: 0.0,
+        }
+    }
+}
+
 /// 轨道级视觉特效组合（在仿射变换之前作用于图层缓冲）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct LayerEffects {
@@ -220,6 +303,15 @@ pub struct LayerEffects {
     /// 图层着色/受击闪白覆色（RGB 为目标色，A 为混合强度 0..255，保留原图层 Alpha）。
     #[serde(default)]
     pub tint_color: Option<[u8; 4]>,
+    /// 基于 Alpha 边缘梯度的 2D 动态轮廓光。
+    #[serde(default)]
+    pub rim_light: Option<RimLight>,
+    /// 角色脚底斜向地面投影。
+    #[serde(default)]
+    pub cast_shadow: Option<CastShadow>,
+    /// 单轨道独立调色（亮度/对比度/饱和度/色相偏移）。
+    #[serde(default)]
+    pub color_adjust: Option<TrackColorAdjust>,
 }
 
 fn default_turb_scale() -> f32 { 48.0 }
@@ -245,6 +337,10 @@ impl LayerEffects {
             && self.mesh_warp.is_none()
             && self.afterimage_count == 0
             && self.turbulence_amp.abs() < 0.05
+            && self.tint_color.is_none_or(|c| c[3] == 0)
+            && self.rim_light.is_none()
+            && self.cast_shadow.is_none()
+            && self.color_adjust.is_none()
     }
 
     #[must_use]
@@ -271,6 +367,9 @@ impl LayerEffects {
             || self.blur_px >= 0.5
             || self.reflection.is_some()
             || self.tint_color.is_some_and(|c| c[3] > 0)
+            || self.cast_shadow.is_some()
+            || self.color_adjust.is_some()
+            || self.rim_light.is_some_and(|r| !r.follow_point_light)
     }
 }
 
@@ -1428,6 +1527,11 @@ pub fn apply_layer_effects_in_place(buf: &mut [u8], w: u32, h: u32, fx: &LayerEf
         return;
     }
 
+    // -1. 单轨道独立调色（亮度/对比度/饱和度/色相偏移）
+    if let Some(adj) = fx.color_adjust {
+        apply_track_color_adjust_in_place(buf, adj);
+    }
+
     // 0. 图层着色 / 动漫受击闪白（纯整数定点混合，保留原 Alpha）
     if let Some([tr, tg, tb, ta]) = fx.tint_color {
         if ta > 0 {
@@ -1449,6 +1553,18 @@ pub fn apply_layer_effects_in_place(buf: &mut [u8], w: u32, h: u32, fx: &LayerEf
     // 1. 独立高斯近似模糊
     if fx.blur_px >= 0.75 {
         box_blur_premul(buf, w, h, fx.blur_px.round() as usize);
+    }
+
+    // 1.5 静态 2D 边缘轮廓光（若 follow_point_light=true 则由合成器逐帧动态调用）
+    if let Some(rim) = fx.rim_light {
+        if !rim.follow_point_light {
+            apply_rim_light_in_place(buf, w, h, rim, None);
+        }
+    }
+
+    // 1.8 角色脚底斜向地面投影（垫在原图层下方）
+    if let Some(cs) = fx.cast_shadow {
+        apply_cast_shadow_in_place(buf, w, h, cs);
     }
 
     // 2. 投影、外发光与镜面倒影（均垫在原图层下方）
@@ -1865,6 +1981,226 @@ fn hash_u64(mut x: u64) -> u64 {
 #[inline]
 fn hash_f32(h: u64) -> f32 {
     ((h >> 40) as f32) / ((1u64 << 24) as f32)
+}
+
+
+/// 对图层非透明像素执行单轨道独立调色（亮度/对比度/饱和度/色相旋转）。
+pub fn apply_track_color_adjust_in_place(buf: &mut [u8], adj: TrackColorAdjust) {
+    let br = adj.brightness.clamp(-1.0, 1.0);
+    let ct = adj.contrast.clamp(0.1, 3.0);
+    let sat = adj.saturation.clamp(0.0, 3.0);
+    let hue_rad = adj.hue_shift_deg.to_radians();
+    let do_hue = adj.hue_shift_deg.abs() > 0.5;
+    let cos_h = hue_rad.cos();
+    let sin_h = hue_rad.sin();
+    let k = 1.0 / 3.0;
+    let s3 = (1.0f32 / 3.0).sqrt();
+
+    for px in buf.chunks_exact_mut(4) {
+        if px[3] == 0 {
+            continue;
+        }
+        let mut r = f32::from(px[0]) / 255.0;
+        let mut g = f32::from(px[1]) / 255.0;
+        let mut b = f32::from(px[2]) / 255.0;
+        r = (r - 0.5) * ct + 0.5 + br;
+        g = (g - 0.5) * ct + 0.5 + br;
+        b = (b - 0.5) * ct + 0.5 + br;
+        if (sat - 1.0).abs() > 0.002 {
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            r = luma + (r - luma) * sat;
+            g = luma + (g - luma) * sat;
+            b = luma + (b - luma) * sat;
+        }
+        if do_hue {
+            let dot = (r + g + b) * k;
+            let nr = r * cos_h + (b - g) * s3 * sin_h + dot * (1.0 - cos_h);
+            let ng = g * cos_h + (r - b) * s3 * sin_h + dot * (1.0 - cos_h);
+            let nb = b * cos_h + (g - r) * s3 * sin_h + dot * (1.0 - cos_h);
+            r = nr;
+            g = ng;
+            b = nb;
+        }
+        px[0] = (r.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        px[1] = (g.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        px[2] = (b.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    }
+}
+
+/// 基于 Alpha 边缘梯度估算 2D 法线，在朝光一侧边缘绘制定向轮廓高光（Rim Light）。
+pub fn apply_rim_light_in_place(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    rim: RimLight,
+    angle_override_deg: Option<f32>,
+) {
+    if w < 3 || h < 3 || rim.intensity <= 0.005 || rim.color[3] == 0 {
+        return;
+    }
+    let wi = w as usize;
+    let hi = h as usize;
+    let rad = (rim.width_px.clamp(1.0, 24.0).round() as i32).max(1);
+    let ang = angle_override_deg.unwrap_or(rim.angle_deg).to_radians();
+    let lx = ang.cos();
+    let ly = ang.sin();
+    let intensity = rim.intensity.clamp(0.0, 2.5) * (f32::from(rim.color[3]) / 255.0);
+    let cr = f32::from(rim.color[0]);
+    let cg = f32::from(rim.color[1]);
+    let cb = f32::from(rim.color[2]);
+
+    let mut min_x = wi;
+    let mut min_y = hi;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut found = false;
+    for y in 0..hi {
+        let row = y * wi * 4;
+        for x in 0..wi {
+            if buf[row + x * 4 + 3] > 24 {
+                found = true;
+                if x < min_x { min_x = x; }
+                if x >= max_x { max_x = x + 1; }
+                if y < min_y { min_y = y; }
+                if y >= max_y { max_y = y + 1; }
+            }
+        }
+    }
+    if !found {
+        return;
+    }
+
+    let alpha_copy: Vec<u8> = buf.chunks_exact(4).map(|p| p[3]).collect();
+    let shift_x = (lx * rad as f32).round() as i32;
+    let shift_y = (ly * rad as f32).round() as i32;
+
+    for y in min_y..max_y {
+        let row = y * wi * 4;
+        for x in min_x..max_x {
+            let a = alpha_copy[y * wi + x];
+            if a < 48 {
+                continue;
+            }
+            let sx = x as i32 + shift_x;
+            let sy = y as i32 + shift_y;
+            let shifted_a = if sx >= 0 && sx < wi as i32 && sy >= 0 && sy < hi as i32 {
+                alpha_copy[sy as usize * wi + sx as usize]
+            } else {
+                0
+            };
+            if shifted_a >= a.saturating_sub(16) {
+                continue;
+            }
+            let ax_l = if x > 0 { alpha_copy[y * wi + (x - 1)] as f32 } else { 0.0 };
+            let ax_r = if x + 1 < wi { alpha_copy[y * wi + (x + 1)] as f32 } else { 0.0 };
+            let ay_u = if y > 0 { alpha_copy[(y - 1) * wi + x] as f32 } else { 0.0 };
+            let ay_d = if y + 1 < hi { alpha_copy[(y + 1) * wi + x] as f32 } else { 0.0 };
+            let gx = ax_l - ax_r;
+            let gy = ay_u - ay_d;
+            let glen = (gx * gx + gy * gy).sqrt();
+            let dir_factor = if glen > 8.0 {
+                ((gx * lx + gy * ly) / glen).clamp(0.0, 1.0)
+            } else {
+                0.75
+            };
+            let edge_mask = (f32::from(a - shifted_a) / 255.0).clamp(0.0, 1.0);
+            let w_rim = (edge_mask * (0.35 + 0.65 * dir_factor) * intensity).clamp(0.0, 1.0);
+            if w_rim <= 0.01 {
+                continue;
+            }
+            let off = row + x * 4;
+            buf[off] = (f32::from(buf[off]) * (1.0 - w_rim * 0.45) + cr * w_rim).clamp(0.0, 255.0) as u8;
+            buf[off + 1] = (f32::from(buf[off + 1]) * (1.0 - w_rim * 0.45) + cg * w_rim).clamp(0.0, 255.0) as u8;
+            buf[off + 2] = (f32::from(buf[off + 2]) * (1.0 - w_rim * 0.45) + cb * w_rim).clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+/// 在角色/物体脚底生成斜向压扁的地面投影（垫在原图层下方）。
+pub fn apply_cast_shadow_in_place(buf: &mut [u8], w: u32, h: u32, cs: CastShadow) {
+    if w < 2 || h < 2 || cs.opacity <= 0.005 || cs.color[3] == 0 {
+        return;
+    }
+    let wi = w as usize;
+    let hi = h as usize;
+    let mut min_x = wi;
+    let mut min_y = hi;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut found = false;
+    for y in 0..hi {
+        let row = y * wi * 4;
+        for x in 0..wi {
+            if buf[row + x * 4 + 3] > 16 {
+                found = true;
+                if x < min_x { min_x = x; }
+                if x >= max_x { max_x = x + 1; }
+                if y < min_y { min_y = y; }
+                if y >= max_y { max_y = y + 1; }
+            }
+        }
+    }
+    if !found {
+        return;
+    }
+
+    let orig = buf.to_vec();
+    let mut sh_buf = vec![0u8; orig.len()];
+    let base_y = (max_y as f32) + cs.offset_y;
+    let scale_y = cs.scale_y.clamp(0.06, 0.9);
+    let skew_x = cs.skew_x.clamp(-2.5, 2.5);
+    let op = cs.opacity.clamp(0.0, 1.0) * (f32::from(cs.color[3]) / 255.0);
+
+    for sy in min_y..max_y {
+        let dy_from_feet = (max_y as f32) - (sy as f32);
+        let ty = (base_y + dy_from_feet * scale_y).round() as i32;
+        if ty < 0 || ty >= hi as i32 {
+            continue;
+        }
+        let sx_shift = dy_from_feet * skew_x;
+        let src_row = sy * wi * 4;
+        let dst_row = (ty as usize) * wi * 4;
+        for sx in min_x..max_x {
+            let a = orig[src_row + sx * 4 + 3];
+            if a == 0 {
+                continue;
+            }
+            let tx = (sx as f32 + sx_shift).round() as i32;
+            if tx < 0 || tx >= wi as i32 {
+                continue;
+            }
+            let sa = (f32::from(a) * op).clamp(0.0, 255.0) as u8;
+            let doff = dst_row + (tx as usize) * 4;
+            if sa > sh_buf[doff + 3] {
+                sh_buf[doff] = cs.color[0];
+                sh_buf[doff + 1] = cs.color[1];
+                sh_buf[doff + 2] = cs.color[2];
+                sh_buf[doff + 3] = sa;
+            }
+        }
+    }
+
+    if cs.blur_px >= 0.75 {
+        box_blur_premul(&mut sh_buf, w, h, cs.blur_px.round() as usize);
+    }
+
+    for i in (0..buf.len()).step_by(4) {
+        let oa = f32::from(orig[i + 3]) / 255.0;
+        let sa = f32::from(sh_buf[i + 3]) / 255.0;
+        if oa <= 0.001 && sa <= 0.001 {
+            continue;
+        }
+        let out_a = oa + sa * (1.0 - oa);
+        if out_a <= 1e-5 {
+            continue;
+        }
+        let inv = 1.0 / out_a;
+        for c in 0..3 {
+            let oc = (f32::from(orig[i + c]) * oa + f32::from(sh_buf[i + c]) * sa * (1.0 - oa)) * inv;
+            buf[i + c] = oc.clamp(0.0, 255.0) as u8;
+        }
+        buf[i + 3] = (out_a * 255.0).clamp(0.0, 255.0) as u8;
+    }
 }
 
 #[cfg(test)]
