@@ -157,6 +157,15 @@ pub struct LayerEffects {
     /// 手绘抖动更新频率（Hz，默认 8.0，模拟传统 1拍3 手绘沸腾感）。
     #[serde(default = "default_boil_fps")]
     pub boil_fps: f32,
+    /// 矢量路径修剪（Trim Paths）起始帧：配合 `trim_end_frame` 让 Polyline / Ring / Capsule 按弧长渐进绘出。
+    #[serde(default)]
+    pub trim_start_frame: Option<f32>,
+    /// 矢量路径修剪（Trim Paths）完成帧。
+    #[serde(default)]
+    pub trim_end_frame: Option<f32>,
+    /// 轨道级电影快门运动模糊（0.0=关闭，0.5=180° 标准电影快门，上限 1.0）。
+    #[serde(default)]
+    pub motion_blur_shutter: f32,
 }
 
 fn default_boil_fps() -> f32 { 8.0 }
@@ -170,6 +179,25 @@ impl LayerEffects {
             && self.light_sweep.is_none()
             && self.reflection.is_none()
             && self.boil_px < 0.1
+            && !self.has_trim_path()
+            && self.motion_blur_shutter < 0.01
+    }
+
+    #[must_use]
+    pub fn has_trim_path(&self) -> bool {
+        self.trim_start_frame.is_some() || self.trim_end_frame.is_some()
+    }
+
+    /// 计算当前帧的 Trim Paths 绘出进度 `0.0..=1.0`（三次平滑缓入缓出）。
+    #[must_use]
+    pub fn eval_trim_progress(&self, frame: f32) -> f32 {
+        let start = self.trim_start_frame.unwrap_or(0.0);
+        let end = self.trim_end_frame.unwrap_or(start + 24.0);
+        if end <= start + 1e-3 {
+            return if frame >= start { 1.0 } else { 0.0 };
+        }
+        let u = ((frame - start) / (end - start)).clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
     }
 
     #[must_use]
@@ -1458,6 +1486,7 @@ mod tests {
                 reflection: None,
                 boil_px: 0.0,
                 boil_fps: 8.0,
+                ..Default::default()
             },
         );
         let after = buf.chunks_exact(4).filter(|p| p[3] > 10).count();

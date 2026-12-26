@@ -1,7 +1,7 @@
 //! 帧合成器：层级元素组变换、抗锯齿矢量光栅化、矢量变形插值、2D 骨骼渲染、
 //! 水墨物理合成、宣纸锁屏纹理、多平面景深模糊与洋葱皮预览。
 
-use crate::text_and_fx::{
+use crate::text_and_fx::{TextAlign, 
     apply_layer_effects_in_place, apply_light_sweep_in_place, apply_line_boil_in_place,
     rasterize_particles_rgba, rasterize_text_rgba, running_sum_blur_f32,
     ParticleRenderParams, TextRenderParams, TextStaggerMode,
@@ -78,7 +78,7 @@ impl AnimationEngine {
                     canvas_w,
                     canvas_h,
                     shapes,
-                } => {
+                } if !track.effects.has_trim_path() => {
                     let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
                     for shape in shapes {
                         rasterize_shape(&mut buf, *canvas_w, *canvas_h, shape);
@@ -214,6 +214,7 @@ impl AnimationEngine {
                 | TrackKind::VectorMorph { .. }
                 | TrackKind::Rigged { .. }
                 | TrackKind::Text { .. }
+                | TrackKind::StaticShapes { .. }
                 | TrackKind::Particles { .. } => {}
             }
         }
@@ -409,6 +410,23 @@ impl AnimationEngine {
 
             let (src_w, src_h, mut layer_buf, extra_offset, cached_bbox) = match &track.content {
                 TrackKind::Group => continue,
+                TrackKind::StaticShapes {
+                    canvas_w,
+                    canvas_h,
+                    shapes,
+                } if track.effects.has_trim_path() => {
+                    let progress = track.effects.eval_trim_progress(q_frame_f);
+                    if progress <= 0.0005 {
+                        continue;
+                    }
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    for shape in shapes {
+                        if let Some(trimmed) = trim_vector_shape(shape, progress) {
+                            rasterize_shape(&mut buf, *canvas_w, *canvas_h, &trimmed);
+                        }
+                    }
+                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0f32, 0.0f32), None)
+                }
                 TrackKind::BitmapRgba { .. }
                 | TrackKind::StaticShapes { .. }
                 | TrackKind::Gradient { .. } => {
@@ -656,6 +674,104 @@ impl AnimationEngine {
                         w,
                         h,
                         &tmp_screen,
+                        w,
+                        h,
+                        None,
+                        Affine2D::identity(),
+                        1.0,
+                        track.blend_mode,
+                    );
+                    continue;
+                }
+            }
+
+            let shutter = track.effects.motion_blur_shutter.clamp(0.0, 1.0);
+            if shutter >= 0.01 {
+                let half = shutter * 0.5;
+                let mut tmp_a = BTreeMap::new();
+                let mut tmp_b = BTreeMap::new();
+                let (af_a, _, _) = eval_track_hierarchy(
+                    track.id.as_str(),
+                    (frame_f - half).max(0.0),
+                    fps,
+                    &track_map,
+                    &mut tmp_a,
+                    0,
+                );
+                let (af_b, _, _) = eval_track_hierarchy(
+                    track.id.as_str(),
+                    frame_f + half,
+                    fps,
+                    &track_map,
+                    &mut tmp_b,
+                    0,
+                );
+                let delta_pos = (af_b.tx - af_a.tx).hypot(af_b.ty - af_a.ty);
+                let delta_lin = (af_b.a - af_a.a).abs()
+                    + (af_b.b - af_a.b).abs()
+                    + (af_b.c - af_a.c).abs()
+                    + (af_b.d - af_a.d).abs();
+                if delta_pos > 1.0 || delta_lin > 0.008 {
+                    const SAMPLES: usize = 5;
+                    let mut accum = vec![0u32; (w as usize) * (h as usize) * 4];
+                    let mut sub_buf = vec![0u8; (w as usize) * (h as usize) * 4];
+                    for si in 0..SAMPLES {
+                        let frac = si as f32 / (SAMPLES - 1) as f32 - 0.5;
+                        let sf = (frame_f + frac * shutter).max(0.0);
+                        let mut sub_eval = BTreeMap::new();
+                        let (sub_world, sub_op, sub_vis) = eval_track_hierarchy(
+                            track.id.as_str(),
+                            sf,
+                            fps,
+                            &track_map,
+                            &mut sub_eval,
+                            0,
+                        );
+                        if !sub_vis || sub_op <= 0.002 {
+                            continue;
+                        }
+                        let sub_affine = cam_affine
+                            .then_after(Affine2D::translation(extra_offset.0, extra_offset.1))
+                            .then_after(sub_world);
+                        sub_buf.fill(0);
+                        composite_affine_layer(
+                            &mut sub_buf,
+                            w,
+                            h,
+                            &layer_buf,
+                            src_w,
+                            src_h,
+                            active_bbox,
+                            sub_affine,
+                            sub_op,
+                            BlendMode::SrcOver,
+                        );
+                        for (acc, px) in accum.chunks_exact_mut(4).zip(sub_buf.chunks_exact(4)) {
+                            let a = px[3] as u32;
+                            if a > 0 {
+                                acc[0] += px[0] as u32 * a;
+                                acc[1] += px[1] as u32 * a;
+                                acc[2] += px[2] as u32 * a;
+                                acc[3] += a;
+                            }
+                        }
+                    }
+                    let mut avg_buf = vec![0u8; (w as usize) * (h as usize) * 4];
+                    for (dst, acc) in avg_buf.chunks_exact_mut(4).zip(accum.chunks_exact(4)) {
+                        let sum_a = acc[3];
+                        if sum_a > 0 {
+                            let avg_a = ((sum_a + (SAMPLES as u32 / 2)) / SAMPLES as u32).min(255);
+                            dst[0] = ((acc[0] + sum_a / 2) / sum_a).min(255) as u8;
+                            dst[1] = ((acc[1] + sum_a / 2) / sum_a).min(255) as u8;
+                            dst[2] = ((acc[2] + sum_a / 2) / sum_a).min(255) as u8;
+                            dst[3] = avg_a as u8;
+                        }
+                    }
+                    composite_affine_layer(
+                        &mut out,
+                        w,
+                        h,
+                        &avg_buf,
                         w,
                         h,
                         None,
@@ -2574,5 +2690,259 @@ fn apply_transitions_in_place(
                 }
             }
         }
+    }
+}
+
+
+/// 按进度 `progress ∈ [0, 1]` 对矢量图形执行几何路径修剪（Trim Paths）。
+/// - `Polyline`：按真实累计弧长精确截断并线性插值末点与末宽；
+/// - `Ring`：按起止角平滑扫过 `start_deg -> start_deg + (end_deg - start_deg) * progress`；
+/// - `Capsule`：沿轴线从 `(x0, y0)` 向 `(x1, y1)` 渐进伸展；
+/// - 其他图形：在 `progress > 0.001` 时保持原样。
+fn trim_vector_shape(shape: &VectorShape, progress: f32) -> Option<VectorShape> {
+    let t = progress.clamp(0.0, 1.0);
+    if t <= 0.0005 {
+        return None;
+    }
+    if t >= 0.9995 {
+        return Some(shape.clone());
+    }
+    match shape {
+        VectorShape::Polyline {
+            points,
+            width_start,
+            width_end,
+            color,
+        } => {
+            if points.len() < 2 {
+                return None;
+            }
+            let mut cum = Vec::with_capacity(points.len());
+            cum.push(0.0f32);
+            let mut total = 0.0f32;
+            for i in 1..points.len() {
+                let seg = (points[i][0] - points[i - 1][0]).hypot(points[i][1] - points[i - 1][1]);
+                total += seg;
+                cum.push(total);
+            }
+            if total <= 1e-4 {
+                return None;
+            }
+            let target = total * t;
+            let mut out_pts = Vec::with_capacity(points.len());
+            out_pts.push(points[0]);
+            for i in 1..points.len() {
+                if cum[i] <= target {
+                    out_pts.push(points[i]);
+                } else {
+                    let prev = cum[i - 1];
+                    let seg_len = (cum[i] - prev).max(1e-5);
+                    let frac = ((target - prev) / seg_len).clamp(0.0, 1.0);
+                    let x = points[i - 1][0] + (points[i][0] - points[i - 1][0]) * frac;
+                    let y = points[i - 1][1] + (points[i][1] - points[i - 1][1]) * frac;
+                    out_pts.push([x, y]);
+                    break;
+                }
+            }
+            if out_pts.len() < 2 {
+                return None;
+            }
+            Some(VectorShape::Polyline {
+                points: out_pts,
+                width_start: *width_start,
+                width_end: *width_start + (*width_end - *width_start) * t,
+                color: *color,
+            })
+        }
+        VectorShape::Ring {
+            cx,
+            cy,
+            radius,
+            thickness,
+            start_deg,
+            end_deg,
+            fill,
+        } => Some(VectorShape::Ring {
+            cx: *cx,
+            cy: *cy,
+            radius: *radius,
+            thickness: *thickness,
+            start_deg: *start_deg,
+            end_deg: *start_deg + (*end_deg - *start_deg) * t,
+            fill: *fill,
+        }),
+        VectorShape::Capsule {
+            x0,
+            y0,
+            x1,
+            y1,
+            r0,
+            r1,
+            color,
+        } => Some(VectorShape::Capsule {
+            x0: *x0,
+            y0: *y0,
+            x1: *x0 + (*x1 - *x0) * t,
+            y1: *y0 + (*y1 - *y0) * t,
+            r0: *r0,
+            r1: *r0 + (*r1 - *r0) * t,
+            color: *color,
+        }),
+        other => Some(other.clone()),
+    }
+}
+
+/// 动画工程自动布局与性能预检报告（借鉴 motion-skills layout-check 与 MotionScore）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ProjectDiagnostics {
+    pub performance_grade: &'static str,
+    pub cached_tracks: usize,
+    pub dynamic_tracks: usize,
+    pub heavy_tracks: Vec<String>,
+    pub layout_warnings: Vec<String>,
+}
+
+/// 轻量级预检（<5ms）：扫描文字重叠、越界裁切风险与逐帧重绘开销。
+#[must_use]
+pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnostics {
+    let mut cached_tracks = 0usize;
+    let mut dynamic_tracks = 0usize;
+    let mut heavy_tracks = Vec::new();
+    let mut layout_warnings = Vec::new();
+
+    let w = project.width as f32;
+    let h = project.height as f32;
+    let mut text_boxes: Vec<(&str, f32, f32, f32, f32, u32, u32)> = Vec::new();
+
+    for t in &project.tracks {
+        if !t.visible {
+            continue;
+        }
+        let in_f = t.in_frame.unwrap_or(0);
+        let out_f = t.out_frame.unwrap_or(project.total_frames.saturating_sub(1));
+        match &t.content {
+            TrackKind::Group => {}
+            TrackKind::StaticShapes { shapes, .. } => {
+                if t.effects.has_trim_path() {
+                    dynamic_tracks += 1;
+                } else {
+                    cached_tracks += 1;
+                }
+                // 检测负坐标局部矢量可能导致静默裁切
+                let mut has_neg = false;
+                for sh in shapes {
+                    match sh {
+                        VectorShape::Circle { cx, cy, radius, .. } if cx - radius < -2.0 || cy - radius < -2.0 => has_neg = true,
+                        VectorShape::RoundedRect { x, y, .. } if *x < -2.0 || *y < -2.0 => has_neg = true,
+                        _ => {}
+                    }
+                }
+                if has_neg {
+                    layout_warnings.push(format!(
+                        "轨道 `{}` 包含负局部坐标图形，在应用 tx/ty 前会被局部画布裁切（建议用正坐标绘制并配合 pivot）",
+                        t.id
+                    ));
+                }
+            }
+            TrackKind::BitmapRgba { .. } | TrackKind::Gradient { .. } => {
+                cached_tracks += 1;
+            }
+            TrackKind::Text {
+                text,
+                x,
+                y,
+                font_size,
+                vertical,
+                align,
+                typewriter,
+                stagger_mode,
+                ..
+            } => {
+                if *typewriter || *stagger_mode != TextStaggerMode::None {
+                    dynamic_tracks += 1;
+                } else {
+                    cached_tracks += 1;
+                }
+                let char_count = text.chars().count().max(1) as f32;
+                let (bw, bh) = if *vertical {
+                    (*font_size * 1.15, char_count * (*font_size * 1.15))
+                } else {
+                    (char_count * (*font_size * 0.68), *font_size * 1.25)
+                };
+                let tf0 = t.transform.sample(in_f as f32);
+                let left = match align {
+                    TextAlign::Center => *x - bw * 0.5 + tf0.tx,
+                    TextAlign::Right => *x - bw + tf0.tx,
+                    TextAlign::Left => *x + tf0.tx,
+                };
+                let top = *y + tf0.ty;
+                if left < -bw * 0.4 || top < -bh * 0.4 || left + bw > w + bw * 0.4 || top + bh > h + bh * 0.4 {
+                    layout_warnings.push(format!("文字轨道 `{}` 初始位置可能超出画面边界", t.id));
+                }
+                text_boxes.push((t.id.as_str(), left, top, bw, bh, in_f, out_f));
+            }
+            TrackKind::InkPhysics { .. } => {
+                dynamic_tracks += 1;
+                heavy_tracks.push(format!("{}(ink_physics)", t.id));
+            }
+            TrackKind::Particles { count, .. } => {
+                dynamic_tracks += 1;
+                if *count > 80 {
+                    heavy_tracks.push(format!("{}(particles={})", t.id, count));
+                }
+            }
+            TrackKind::CelSequence { .. }
+            | TrackKind::VectorMorph { .. }
+            | TrackKind::Rigged { .. } => {
+                dynamic_tracks += 1;
+            }
+        }
+        if t.effects.blur_px > 12.0 {
+            heavy_tracks.push(format!("{}(blur_px={:.0})", t.id, t.effects.blur_px));
+        }
+        if t.effects.motion_blur_shutter >= 0.01 {
+            heavy_tracks.push(format!("{}(shutter={:.2})", t.id, t.effects.motion_blur_shutter));
+        }
+    }
+
+    // 文字-文字重叠检测（仅在同一时间窗内）
+    for i in 0..text_boxes.len() {
+        for j in (i + 1)..text_boxes.len() {
+            let (id_a, ax, ay, aw, ah, a_in, a_out) = text_boxes[i];
+            let (id_b, bx, by, bw, bh, b_in, b_out) = text_boxes[j];
+            if a_out < b_in || b_out < a_in {
+                continue;
+            }
+            let ox = (ax + aw).min(bx + bw) - ax.max(bx);
+            let oy = (ay + ah).min(by + bh) - ay.max(by);
+            if ox > 8.0 && oy > 8.0 {
+                layout_warnings.push(format!(
+                    "文字轨道 `{id_a}` 与 `{id_b}` 在帧 [{}, {}] 存在重叠风险（约 {:.0}x{:.0}px）",
+                    a_in.max(b_in),
+                    a_out.min(b_out),
+                    ox,
+                    oy
+                ));
+            }
+        }
+    }
+
+    let score_penalty = heavy_tracks.len() * 2 + dynamic_tracks;
+    let performance_grade = if score_penalty <= 2 {
+        "S"
+    } else if score_penalty <= 5 {
+        "A"
+    } else if score_penalty <= 10 {
+        "B"
+    } else {
+        "C"
+    };
+
+    ProjectDiagnostics {
+        performance_grade,
+        cached_tracks,
+        dynamic_tracks,
+        heavy_tracks,
+        layout_warnings,
     }
 }

@@ -15,7 +15,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
 use yanshi_animation::{
-    encode_base64, export_animation, presets, AnimTrack, AnimationEngine, AnimationProject,
+    audit_project_diagnostics, encode_base64, export_animation, presets, AnimTrack,
+    AnimationEngine, AnimationProject,
     BlendMode, Camera2D, DropShadow, Easing, ExportFormat, ExportOptions, ExposureMode,
     GradientKind, GradientStop, InkStrokeClip, LayerEffects, LightSweep, LoopMode, MotionPath,
     OnionSkinConfig, Oscillate2D, OuterGlow, PaperLockMode, ParticleKind, PostProcess, Reflection,
@@ -100,17 +101,30 @@ fn parse_easing(val: Option<&Value>) -> Result<Easing> {
         return Ok(Easing::Linear);
     };
     if let Some(s) = v.as_str() {
-        return match s {
+        return match s.trim().to_ascii_lowercase().as_str() {
             "step" => Ok(Easing::Step),
             "linear" => Ok(Easing::Linear),
             "ease_in_quad" | "ease_in" => Ok(Easing::EaseInQuad),
             "ease_out_quad" | "ease_out" => Ok(Easing::EaseOutQuad),
             "ease_in_out_quad" | "ease_in_out" => Ok(Easing::EaseInOutQuad),
             "ease_in_out_cubic" => Ok(Easing::EaseInOutCubic),
-            "spring" => Ok(Easing::Spring {
-                stiffness: 160.0,
-                damping: 14.0,
+            "ease_out_expo" | "apple_ease" => Ok(Easing::CubicBezier {
+                x1: 0.16,
+                y1: 1.0,
+                x2: 0.30,
+                y2: 1.0,
             }),
+            "ease_out_back" | "overshoot" => Ok(Easing::CubicBezier {
+                x1: 0.34,
+                y1: 1.56,
+                x2: 0.64,
+                y2: 1.0,
+            }),
+            "spring" => Ok(Easing::PerceptualSpring { bounce: 0.25 }),
+            "spring_snappy" => Ok(Easing::PerceptualSpring { bounce: 0.15 }),
+            "spring_bouncy" => Ok(Easing::PerceptualSpring { bounce: 0.45 }),
+            "spring_gentle" | "spring_apple" => Ok(Easing::PerceptualSpring { bounce: 0.0 }),
+            "bounce" => Ok(Easing::Bounce),
             other => {
                 return Err(err_detail!(
                     InvalidArgument,
@@ -118,6 +132,24 @@ fn parse_easing(val: Option<&Value>) -> Result<Easing> {
                 ))
             }
         };
+    }
+    if let Some(obj) = v.as_object() {
+        let kind_str = obj
+            .get("type")
+            .or_else(|| obj.get("kind"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase());
+        if matches!(kind_str.as_deref(), Some("spring" | "perceptual_spring"))
+            && obj.get("stiffness").is_none()
+            && obj.get("damping").is_none()
+        {
+            let bounce = obj
+                .get("bounce")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.25)
+                .clamp(0.0, 0.85) as f32;
+            return Ok(Easing::PerceptualSpring { bounce });
+        }
     }
     serde_json::from_value::<Easing>(v.clone())
         .map_err(|e| err_detail!(InvalidArgument, format!("解析 easing 失败: {e}")))
@@ -330,23 +362,25 @@ fn parse_transform2d(val: Option<&Value>, base: Transform2D) -> Transform2D {
     let Some(obj) = val.and_then(Value::as_object) else {
         return base;
     };
-    let f = |k: &str, fb: f32| -> f32 {
-        obj.get(k)
-            .and_then(Value::as_f64)
-            .map(|n| n as f32)
-            .unwrap_or(fb)
+    let f_any = |keys: &[&str], fb: f32| -> f32 {
+        for k in keys {
+            if let Some(n) = obj.get(*k).and_then(Value::as_f64) {
+                return n as f32;
+            }
+        }
+        fb
     };
     Transform2D {
-        tx: f("tx", base.tx),
-        ty: f("ty", base.ty),
-        sx: f("sx", base.sx),
-        sy: f("sy", base.sy),
-        rot_deg: f("rot_deg", base.rot_deg),
-        skew_x_deg: f("skew_x_deg", base.skew_x_deg),
-        skew_y_deg: f("skew_y_deg", base.skew_y_deg),
-        pivot_x: f("pivot_x", base.pivot_x),
-        pivot_y: f("pivot_y", base.pivot_y),
-        opacity: f("opacity", base.opacity).clamp(0.0, 1.0),
+        tx: f_any(&["tx", "x"], base.tx),
+        ty: f_any(&["ty", "y"], base.ty),
+        sx: f_any(&["sx", "scale_x"], base.sx),
+        sy: f_any(&["sy", "scale_y"], base.sy),
+        rot_deg: f_any(&["rot_deg", "rotation_deg", "rotation"], base.rot_deg),
+        skew_x_deg: f_any(&["skew_x_deg", "skew_x"], base.skew_x_deg),
+        skew_y_deg: f_any(&["skew_y_deg", "skew_y"], base.skew_y_deg),
+        pivot_x: f_any(&["pivot_x"], base.pivot_x),
+        pivot_y: f_any(&["pivot_y"], base.pivot_y),
+        opacity: f_any(&["opacity"], base.opacity).clamp(0.0, 1.0),
     }
 }
 
@@ -570,6 +604,19 @@ fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
         .and_then(Value::as_f64)
         .unwrap_or(8.0)
         .clamp(1.0, 30.0) as f32;
+    let trim_start_frame = obj
+        .get("trim_start_frame")
+        .and_then(Value::as_f64)
+        .map(|n| n as f32);
+    let trim_end_frame = obj
+        .get("trim_end_frame")
+        .and_then(Value::as_f64)
+        .map(|n| n as f32);
+    let motion_blur_shutter = obj
+        .get("motion_blur_shutter")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0) as f32;
     Ok(LayerEffects {
         drop_shadow,
         glow,
@@ -578,6 +625,9 @@ fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
         reflection,
         boil_px,
         boil_fps,
+        trim_start_frame,
+        trim_end_frame,
+        motion_blur_shutter,
     })
 }
 
@@ -1052,6 +1102,7 @@ fn project_summary_json(doc_key: &str, proj: &AnimationProject, include_json: bo
         })
         .collect();
 
+    let diagnostics = audit_project_diagnostics(proj);
     let mut out = json!({
         "doc_id": doc_key,
         "title": proj.title,
@@ -1064,6 +1115,7 @@ fn project_summary_json(doc_key: &str, proj: &AnimationProject, include_json: bo
         "track_count": proj.tracks.len(),
         "tracks": tracks_brief,
         "markers": proj.markers,
+        "diagnostics": diagnostics,
     });
     if include_json {
         if let Ok(v) = serde_json::to_value(proj) {

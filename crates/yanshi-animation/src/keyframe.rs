@@ -23,6 +23,10 @@ pub enum Easing {
     CubicBezier { x1: f32, y1: f32, x2: f32, y2: f32 },
     /// 阻尼弹簧过冲曲线（适合卡通弹性动画）。
     Spring { stiffness: f32, damping: f32 },
+    /// 感知型弹簧（借鉴 SwiftUI / Motion AI Kit：以 `bounce ∈ [0, 0.85]` 直观控制回弹，0=苹果级临界阻尼）。
+    PerceptualSpring { bounce: f32 },
+    /// 重力弹跳落地曲线（模拟物体落地的衰减反弹）。
+    Bounce,
 }
 
 impl Easing {
@@ -71,7 +75,49 @@ impl Easing {
                     1.0 - decay * (1.0 + omega * t)
                 }
             }
+            Self::PerceptualSpring { bounce } => eval_perceptual_spring(t, bounce),
+            Self::Bounce => eval_gravity_bounce(t),
         }
+    }
+}
+
+fn eval_perceptual_spring(t: f32, bounce: f32) -> f32 {
+    let b = bounce.clamp(0.0, 0.85);
+    // 将感知时长归一化到 t∈[0,1]：临界阻尼 ω0≈7.5 保证 t=1 时残差 <0.5%
+    let omega = 7.5 + b * 4.5;
+    let zeta = (1.0 - b).clamp(0.15, 1.0);
+    let raw = |u: f32| -> f32 {
+        if zeta < 0.999 {
+            let wd = omega * (1.0 - zeta * zeta).sqrt();
+            let decay = libm::expf(-zeta * omega * u);
+            1.0 - decay * (libm::cosf(wd * u) + (zeta * omega / wd) * libm::sinf(wd * u))
+        } else {
+            let decay = libm::expf(-omega * u);
+            1.0 - decay * (1.0 + omega * u)
+        }
+    };
+    let end_val = raw(1.0);
+    if end_val.abs() > 1e-4 {
+        raw(t) / end_val
+    } else {
+        t
+    }
+}
+
+fn eval_gravity_bounce(t: f32) -> f32 {
+    let n1 = 7.5625_f32;
+    let d1 = 2.75_f32;
+    if t < 1.0 / d1 {
+        n1 * t * t
+    } else if t < 2.0 / d1 {
+        let u = t - 1.5 / d1;
+        n1 * u * u + 0.75
+    } else if t < 2.5 / d1 {
+        let u = t - 2.25 / d1;
+        n1 * u * u + 0.9375
+    } else {
+        let u = t - 2.625 / d1;
+        n1 * u * u + 0.984375
     }
 }
 
