@@ -15,7 +15,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
 use yanshi_animation::{
-    export_shot_sequence, MeshWarp, PerspectiveQuad, ShotSequence, SlotAsset,
+    export_shot_sequence, GaugeKind, MeshWarp, PerspectiveQuad, ShotSequence, SlotAsset,
     SlotCue,
     audit_project_diagnostics, encode_base64, export_animation, presets, shot_recipes, AnimTrack,
     AnimationEngine, AnimationProject,
@@ -710,6 +710,9 @@ fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
         afterimage_step_frames,
         afterimage_tint,
         afterimage_decay,
+        turbulence_amp: obj.get("turbulence_amp").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 64.0) as f32,
+        turbulence_scale: obj.get("turbulence_scale").and_then(Value::as_f64).unwrap_or(48.0).clamp(4.0, 512.0) as f32,
+        turbulence_hz: obj.get("turbulence_hz").and_then(Value::as_f64).unwrap_or(1.5).clamp(0.0, 24.0) as f32,
     })
 }
 
@@ -861,6 +864,20 @@ fn parse_post_process(val: Option<&Value>) -> Result<PostProcess> {
             .get("tint_rgba")
             .map(|v| parse_rgba4(Some(v), [0, 0, 0, 0]))
             .unwrap_or([0, 0, 0, 0]),
+        selective_hue_deg: obj.get("selective_hue_deg").and_then(Value::as_f64).map(|v| (v as f32).rem_euclid(360.0)),
+        selective_hue_tolerance: f("selective_hue_tolerance", 28.0).clamp(5.0, 120.0),
+        selective_bg_saturation: f("selective_bg_saturation", 0.12).clamp(0.0, 1.0),
+        radial_blur_strength: f("radial_blur_strength", 0.0).clamp(0.0, 1.0),
+        radial_blur_center: obj
+            .get("radial_blur_center")
+            .and_then(Value::as_array)
+            .filter(|a| a.len() >= 2)
+            .map(|a| [
+                a[0].as_f64().unwrap_or(0.5).clamp(0.0, 1.0) as f32,
+                a[1].as_f64().unwrap_or(0.5).clamp(0.0, 1.0) as f32,
+            ])
+            .unwrap_or([0.5, 0.5]),
+        dust_specks_strength: f("dust_specks_strength", 0.0).clamp(0.0, 1.0),
     })
 }
 
@@ -1183,6 +1200,10 @@ fn project_summary_json(doc_key: &str, proj: &AnimationProject, include_json: bo
                 TrackKind::VideoClip { .. } => "video_clip",
                 TrackKind::SlotSwitch { .. } => "slot_switch",
                 TrackKind::Precomp { .. } => "precomp",
+                TrackKind::PointLight { .. } => "point_light",
+                TrackKind::SmokeFlow { .. } => "smoke_flow",
+                TrackKind::ProceduralGauge { .. } => "procedural_gauge",
+                TrackKind::Cable { .. } => "cable",
                 TrackKind::VolumetricRays { .. } => "volumetric_rays",
                 TrackKind::Subtitle { .. } => "subtitle",
             };
@@ -1682,6 +1703,86 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     clip_rect,
                 }
             }
+            "point_light" | "candle_light" => TrackKind::PointLight {
+                canvas_w: proj_w,
+                canvas_h: proj_h,
+                x: args.get("x").and_then(Value::as_f64).unwrap_or(proj_w as f64 * 0.5) as f32,
+                y: args.get("y").and_then(Value::as_f64).unwrap_or(proj_h as f64 * 0.5) as f32,
+                radius: args.get("radius").and_then(Value::as_f64).unwrap_or(220.0).clamp(8.0, 2400.0) as f32,
+                color: parse_rgba4(args.get("color"), [255, 190, 96, 230]),
+                intensity: args.get("intensity").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 3.0) as f32,
+                flicker_hz: args.get("flicker_hz").and_then(Value::as_f64).unwrap_or(6.5).clamp(0.0, 30.0) as f32,
+                flicker_amp: args.get("flicker_amp").and_then(Value::as_f64).unwrap_or(0.14).clamp(0.0, 0.8) as f32,
+                falloff_power: args.get("falloff_power").and_then(Value::as_f64).unwrap_or(2.0).clamp(0.5, 5.0) as f32,
+                seed: args.get("seed").and_then(Value::as_u64).unwrap_or(2026),
+            },
+            "smoke_flow" | "mist_flow" => TrackKind::SmokeFlow {
+                canvas_w: proj_w,
+                canvas_h: proj_h,
+                primary_color: parse_rgba4(args.get("primary_color").or_else(|| args.get("color")), [48, 168, 180, 185]),
+                secondary_color: parse_rgba4(args.get("secondary_color"), [195, 232, 235, 215]),
+                flow_x: args.get("flow_x").and_then(Value::as_f64).unwrap_or(38.0) as f32,
+                flow_y: args.get("flow_y").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                scale: args.get("scale").and_then(Value::as_f64).unwrap_or(86.0).clamp(12.0, 600.0) as f32,
+                turbulence: args.get("turbulence").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 3.0) as f32,
+                density: args.get("density").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 2.0) as f32,
+                region: args.get("region").and_then(Value::as_array).filter(|a| a.len() >= 4).map(|a| [
+                    a[0].as_f64().unwrap_or(0.0) as f32,
+                    a[1].as_f64().unwrap_or(0.0) as f32,
+                    a[2].as_f64().unwrap_or(proj_w as f64) as f32,
+                    a[3].as_f64().unwrap_or(proj_h as f64) as f32,
+                ]),
+                seed: args.get("seed").and_then(Value::as_u64).unwrap_or(2026),
+            },
+            "procedural_gauge" | "gauge" => {
+                let gauge_kind = match args.get("gauge_kind").and_then(Value::as_str).unwrap_or("vu_meter") {
+                    "rotary_knob" | "knob" => GaugeKind::RotaryKnob,
+                    "oscilloscope" | "scope" => GaugeKind::Oscilloscope,
+                    "progress_bar" | "progress" => GaugeKind::ProgressBar,
+                    _ => GaugeKind::VuMeter,
+                };
+                let init_val = args.get("value").and_then(Value::as_f64).unwrap_or(0.5) as f32;
+                let mut val_track = AnimTrack::constant(init_val);
+                if let Some(arr) = args.get("value_keyframes").and_then(Value::as_array) {
+                    val_track.keyframes = arr.iter().filter_map(|item| {
+                        let o = item.as_object()?;
+                        let frame = o.get("frame").and_then(Value::as_f64)? as f32;
+                        let value = o.get("value").and_then(Value::as_f64)? as f32;
+                        let easing = parse_easing(o.get("easing")).unwrap_or_default();
+                        Some(yanshi_animation::Keyframe { frame, value, easing })
+                    }).collect();
+                }
+                TrackKind::ProceduralGauge {
+                    canvas_w: proj_w,
+                    canvas_h: proj_h,
+                    gauge_kind,
+                    x: args.get("x").and_then(Value::as_f64).unwrap_or(40.0) as f32,
+                    y: args.get("y").and_then(Value::as_f64).unwrap_or(40.0) as f32,
+                    width: args.get("width").and_then(Value::as_f64).unwrap_or(280.0).max(16.0) as f32,
+                    height: args.get("height").and_then(Value::as_f64).unwrap_or(160.0).max(16.0) as f32,
+                    value: val_track,
+                    primary_color: parse_rgba4(args.get("primary_color").or_else(|| args.get("color")), [26, 24, 22, 255]),
+                    accent_color: parse_rgba4(args.get("accent_color").or_else(|| args.get("secondary_color")), [224, 78, 72, 255]),
+                    bg_color: parse_rgba4(args.get("bg_color"), [238, 226, 200, 255]),
+                    outline_color: parse_rgba4(args.get("outline_color"), [20, 18, 16, 255]),
+                    seed: args.get("seed").and_then(Value::as_u64).unwrap_or(2026),
+                }
+            }
+            "cable" | "patch_cable" => TrackKind::Cable {
+                canvas_w: proj_w,
+                canvas_h: proj_h,
+                x0: args.get("x0").and_then(Value::as_f64).unwrap_or(80.0) as f32,
+                y0: args.get("y0").and_then(Value::as_f64).unwrap_or(120.0) as f32,
+                x1: args.get("x1").and_then(Value::as_f64).unwrap_or(320.0) as f32,
+                y1: args.get("y1").and_then(Value::as_f64).unwrap_or(140.0) as f32,
+                sag_px: args.get("sag_px").and_then(Value::as_f64).unwrap_or(64.0) as f32,
+                sway_amp: args.get("sway_amp").and_then(Value::as_f64).unwrap_or(8.0) as f32,
+                sway_hz: args.get("sway_hz").and_then(Value::as_f64).unwrap_or(0.9) as f32,
+                thickness: args.get("thickness").and_then(Value::as_f64).unwrap_or(4.5).clamp(1.0, 24.0) as f32,
+                color: parse_rgba4(args.get("color"), [224, 78, 72, 255]),
+                outline_color: args.get("outline_color").map(|v| parse_rgba4(Some(v), [20, 18, 16, 255])),
+                seed: args.get("seed").and_then(Value::as_u64).unwrap_or(2026),
+            },
             "volumetric_rays" | "god_rays" => TrackKind::VolumetricRays {
                 canvas_w: proj_w,
                 canvas_h: proj_h,
@@ -1931,6 +2032,9 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     "bubble" => ParticleKind::Bubble,
                     "speed_lines" | "speedlines" | "comic_lines" => ParticleKind::SpeedLines,
                     "custom_sprite" | "sprite" => ParticleKind::CustomSprite,
+                    "rain" | "rain_streaks" => ParticleKind::Rain,
+                    "snow" | "ash" => ParticleKind::Snow,
+                    "comic_impact" | "impact_lines" => ParticleKind::ComicImpact,
                     other => {
                         return Err(err_detail!(
                             InvalidArgument,

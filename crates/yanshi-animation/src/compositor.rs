@@ -16,6 +16,7 @@ use crate::media::{
     extract_video_frames_cached, load_bitmap_source, load_image_rgba, load_subtitles,
     resolve_sequence_paths, select_sequence_index, SubtitleCue,
 };
+use crate::atmosphere_and_gauges::{apply_turbulence_displace, rasterize_cable, rasterize_point_light, rasterize_procedural_gauge, rasterize_smoke_flow, CableParams, PointLightParams, ProceduralGaugeParams, SmokeFlowParams};
 use crate::warp_and_vfx::{
     apply_mesh_warp, apply_perspective_quad, rasterize_volumetric_rays,
     render_custom_sprite_particles, VolumetricRaysParams,
@@ -285,6 +286,10 @@ impl AnimationEngine {
                 | TrackKind::StaticShapes { .. }
                 | TrackKind::Particles { .. }
                 | TrackKind::SlotSwitch { .. }
+                | TrackKind::PointLight { .. }
+                | TrackKind::SmokeFlow { .. }
+                | TrackKind::ProceduralGauge { .. }
+                | TrackKind::Cable { .. }
                 | TrackKind::VolumetricRays { .. } => {}
             }
         }
@@ -454,6 +459,7 @@ impl AnimationEngine {
             .map(|t| (t.id.as_str(), t))
             .collect();
         let mut world_eval: BTreeMap<String, (Affine2D, f32, bool)> = BTreeMap::new();
+        let mut deferred_subtitles = Vec::new();
         for track in &self.project.tracks {
             eval_track_hierarchy(
                 track.id.as_str(),
@@ -844,6 +850,151 @@ impl AnimationEngine {
                     }
                     (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
                 }
+                TrackKind::PointLight {
+                    canvas_w,
+                    canvas_h,
+                    x,
+                    y,
+                    radius,
+                    color,
+                    intensity,
+                    flicker_hz,
+                    flicker_amp,
+                    falloff_power,
+                    seed,
+                } => {
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    rasterize_point_light(
+                        &mut buf,
+                        *canvas_w,
+                        *canvas_h,
+                        &PointLightParams {
+                            x: *x,
+                            y: *y,
+                            radius: *radius,
+                            color: *color,
+                            intensity: *intensity,
+                            flicker_hz: *flicker_hz,
+                            flicker_amp: *flicker_amp,
+                            falloff_power: *falloff_power,
+                            seed: *seed,
+                        },
+                        q_frame_f,
+                        self.project.fps,
+                    );
+                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
+                }
+                TrackKind::SmokeFlow {
+                    canvas_w,
+                    canvas_h,
+                    primary_color,
+                    secondary_color,
+                    flow_x,
+                    flow_y,
+                    scale,
+                    turbulence,
+                    density,
+                    region,
+                    seed,
+                } => {
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    rasterize_smoke_flow(
+                        &mut buf,
+                        *canvas_w,
+                        *canvas_h,
+                        &SmokeFlowParams {
+                            primary_color: *primary_color,
+                            secondary_color: *secondary_color,
+                            flow_x: *flow_x,
+                            flow_y: *flow_y,
+                            scale: *scale,
+                            turbulence: *turbulence,
+                            density: *density,
+                            region: *region,
+                            seed: *seed,
+                        },
+                        q_frame_f,
+                        self.project.fps,
+                    );
+                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
+                }
+                TrackKind::ProceduralGauge {
+                    canvas_w,
+                    canvas_h,
+                    gauge_kind,
+                    x,
+                    y,
+                    width,
+                    height,
+                    value,
+                    primary_color,
+                    accent_color,
+                    bg_color,
+                    outline_color,
+                    seed,
+                } => {
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    let v = value.sample(q_frame_f);
+                    rasterize_procedural_gauge(
+                        &mut buf,
+                        *canvas_w,
+                        *canvas_h,
+                        &ProceduralGaugeParams {
+                            gauge_kind: *gauge_kind,
+                            x: *x,
+                            y: *y,
+                            width: *width,
+                            height: *height,
+                            primary_color: *primary_color,
+                            accent_color: *accent_color,
+                            bg_color: *bg_color,
+                            outline_color: *outline_color,
+                            seed: *seed,
+                        },
+                        v,
+                        q_frame_f,
+                        self.project.fps,
+                    );
+                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
+                }
+                TrackKind::Cable {
+                    canvas_w,
+                    canvas_h,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    sag_px,
+                    sway_amp,
+                    sway_hz,
+                    thickness,
+                    color,
+                    outline_color,
+                    seed,
+                } => {
+                    let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
+                    rasterize_cable(
+                        &mut buf,
+                        *canvas_w,
+                        *canvas_h,
+                        &CableParams {
+                            x0: *x0,
+                            y0: *y0,
+                            x1: *x1,
+                            y1: *y1,
+                            sag_px: *sag_px,
+                            sway_amp: *sway_amp,
+                            sway_hz: *sway_hz,
+                            thickness: *thickness,
+                            color: *color,
+                            outline_color: *outline_color,
+                            seed: *seed,
+                        },
+                        q_frame_f,
+                        self.project.fps,
+                    );
+                    (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
+                }
                 TrackKind::VolumetricRays {
                     canvas_w,
                     canvas_h,
@@ -949,6 +1100,21 @@ impl AnimationEngine {
             if let Some(warp) = &track.effects.mesh_warp {
                 let warped = apply_mesh_warp(&layer_buf, src_w, src_h, warp, q_frame_f);
                 *layer_buf.to_mut() = warped;
+                active_bbox = None;
+            }
+            // 有机湍流位移（幽灵晃动 / 烛火热浪 / 丝网印水波）
+            if track.effects.turbulence_amp.abs() >= 0.05 {
+                let disp = apply_turbulence_displace(
+                    &layer_buf,
+                    src_w,
+                    src_h,
+                    track.effects.turbulence_amp,
+                    track.effects.turbulence_scale,
+                    track.effects.turbulence_hz,
+                    q_frame_f,
+                    self.project.fps,
+                );
+                *layer_buf.to_mut() = disp;
                 active_bbox = None;
             }
             // 2.5D 卡片透视投影（Perspective Quad）
@@ -1162,18 +1328,30 @@ impl AnimationEngine {
                 }
             }
 
-            composite_affine_layer(
-                &mut out,
-                w,
-                h,
-                &layer_buf,
-                src_w,
-                src_h,
-                active_bbox,
-                final_affine,
-                eff_opacity,
-                track.blend_mode,
-            );
+            if matches!(track.content, TrackKind::Subtitle { .. }) {
+                deferred_subtitles.push((
+                    layer_buf.into_owned(),
+                    src_w,
+                    src_h,
+                    active_bbox,
+                    final_affine,
+                    eff_opacity,
+                    track.blend_mode,
+                ));
+            } else {
+                composite_affine_layer(
+                    &mut out,
+                    w,
+                    h,
+                    &layer_buf,
+                    src_w,
+                    src_h,
+                    active_bbox,
+                    final_affine,
+                    eff_opacity,
+                    track.blend_mode,
+                );
+            }
         }
 
         if !self.project.transitions.is_empty() {
@@ -1182,6 +1360,22 @@ impl AnimationEngine {
 
         if active_pp.has_color_or_vignette() {
             apply_post_process_in_place(&mut out, w, h, &active_pp, frame_f.floor().max(0.0) as u32);
+        }
+
+        // 字幕轨始终在镜头后处理（径向模糊、选择性留色、暗角、色散）之后叠回，保证文字锐利可读
+        for (sub_buf, sub_w, sub_h, sub_bbox, sub_affine, sub_alpha, sub_blend) in deferred_subtitles {
+            composite_affine_layer(
+                &mut out,
+                w,
+                h,
+                &sub_buf,
+                sub_w,
+                sub_h,
+                sub_bbox,
+                sub_affine,
+                sub_alpha,
+                sub_blend,
+            );
         }
 
         out
@@ -3139,6 +3333,56 @@ fn apply_post_process_in_place(
                 g = g * (1.0 - ta) + (f32::from(pp.tint_rgba[1]) / 255.0) * ta;
                 b = b * (1.0 - ta) + (f32::from(pp.tint_rgba[2]) / 255.0) * ta;
             }
+            if let Some(target_hue) = pp.selective_hue_deg {
+                let cmax = r.max(g).max(b);
+                let cmin = r.min(g).min(b);
+                let delta = cmax - cmin;
+                let sat = if cmax > 1e-4 { delta / cmax } else { 0.0 };
+                let hue = if delta < 1e-5 {
+                    -999.0
+                } else if (cmax - r).abs() < 1e-5 {
+                    60.0 * (((g - b) / delta).rem_euclid(6.0))
+                } else if (cmax - g).abs() < 1e-5 {
+                    60.0 * (((b - r) / delta) + 2.0)
+                } else {
+                    60.0 * (((r - g) / delta) + 4.0)
+                };
+                let mut diff = (hue - target_hue.rem_euclid(360.0)).abs();
+                if diff > 180.0 {
+                    diff = 360.0 - diff;
+                }
+                let tol = pp.selective_hue_tolerance.max(5.0);
+                let keep = if sat < 0.16 || hue < 0.0 {
+                    0.0
+                } else {
+                    ((tol * 1.4 - diff) / (tol * 0.65)).clamp(0.0, 1.0)
+                };
+                let eff_sat = pp.selective_bg_saturation.clamp(0.0, 1.0) * (1.0 - keep) + keep;
+                let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                r = luma + (r - luma) * eff_sat;
+                g = luma + (g - luma) * eff_sat;
+                b = luma + (b - luma) * eff_sat;
+            }
+            if pp.dust_specks_strength > 0.002 {
+                let ds = pp.dust_specks_strength.clamp(0.0, 1.0);
+                let step = (frame_seed / 2) as u64;
+                let h = ((x as u64).wrapping_mul(374_761_393))
+                    ^ ((y as u64).wrapping_mul(668_265_263))
+                    ^ (step.wrapping_mul(1_442_695_040_888_963_407))
+                    ^ pp.shake_seed;
+                let h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+                let u = ((h >> 8) & 0xffff) as f32 / 65535.0;
+                if u > 1.0 - ds * 0.0045 {
+                    let speck = 0.55 + 0.45 * ds;
+                    r = r + (0.95 - r) * speck;
+                    g = g + (0.91 - g) * speck;
+                    b = b + (0.82 - b) * speck;
+                } else if u < ds * 0.0018 {
+                    r *= 0.25;
+                    g *= 0.25;
+                    b *= 0.25;
+                }
+            }
             if pp.exposure_flash > 0.002 {
                 let fl = pp.exposure_flash.clamp(0.0, 1.0);
                 r = r + (1.0 - r) * fl;
@@ -3148,6 +3392,34 @@ fn apply_post_process_in_place(
             buf[off] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
             buf[off + 1] = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
             buf[off + 2] = (b.clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    }
+    if pp.radial_blur_strength > 0.002 {
+        let strength = pp.radial_blur_strength.clamp(0.0, 1.0) * 0.14;
+        let cx = pp.radial_blur_center[0].clamp(0.0, 1.0) * w as f32;
+        let cy = pp.radial_blur_center[1].clamp(0.0, 1.0) * h as f32;
+        let snap = buf.to_vec();
+        let samples = 7usize;
+        for y in 0..h {
+            let dy = y as f32 - cy;
+            for x in 0..w {
+                let dx = x as f32 - cx;
+                let mut acc = [0.0f32; 3];
+                for s in 0..samples {
+                    let frac = (s as f32 / (samples - 1) as f32) * strength;
+                    let sx = (x as f32 - dx * frac).round().clamp(0.0, (w - 1) as f32) as u32;
+                    let sy = (y as f32 - dy * frac).round().clamp(0.0, (h - 1) as f32) as u32;
+                    let si = ((sy * w + sx) * 4) as usize;
+                    acc[0] += snap[si] as f32;
+                    acc[1] += snap[si + 1] as f32;
+                    acc[2] += snap[si + 2] as f32;
+                }
+                let di = ((y * w + x) * 4) as usize;
+                let inv = 1.0 / samples as f32;
+                buf[di] = (acc[0] * inv).clamp(0.0, 255.0) as u8;
+                buf[di + 1] = (acc[1] * inv).clamp(0.0, 255.0) as u8;
+                buf[di + 2] = (acc[2] * inv).clamp(0.0, 255.0) as u8;
+            }
         }
     }
 }
@@ -3704,6 +3976,10 @@ pub fn audit_project_diagnostics(project: &AnimationProject) -> ProjectDiagnosti
             | TrackKind::VideoClip { .. }
             | TrackKind::SlotSwitch { .. }
             | TrackKind::Precomp { .. }
+            | TrackKind::PointLight { .. }
+            | TrackKind::SmokeFlow { .. }
+            | TrackKind::ProceduralGauge { .. }
+            | TrackKind::Cable { .. }
             | TrackKind::VolumetricRays { .. }
             | TrackKind::Subtitle { .. } => {
                 dynamic_tracks += 1;
