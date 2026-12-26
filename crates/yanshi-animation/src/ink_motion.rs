@@ -43,6 +43,48 @@ fn parse_paper_kind(name: &str) -> XuanPaperKind {
     }
 }
 
+
+/// 使用 Centripetal Catmull-Rom 样条对水墨控制点进行等弧长平滑重采样，
+/// 彻底消除折线硬拐角与渐进运笔接缝处的双倍墨点堆积。
+fn resample_catmull_rom_stroke(pts: &[[f32; 3]], spacing_px: f32) -> Vec<[f32; 3]> {
+    if pts.len() < 3 {
+        return pts.to_vec();
+    }
+    let step = spacing_px.clamp(4.0, 24.0);
+    let n = pts.len();
+    let mut out = Vec::with_capacity(n * 4);
+    for i in 0..(n - 1) {
+        let p0 = if i == 0 { pts[0] } else { pts[i - 1] };
+        let p1 = pts[i];
+        let p2 = pts[i + 1];
+        let p3 = if i + 2 >= n { pts[n - 1] } else { pts[i + 2] };
+        let seg_len = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
+        let sub = ((seg_len / step).ceil() as usize).clamp(1, 24);
+        for s in 0..sub {
+            if i > 0 && s == 0 {
+                continue;
+            }
+            let t = s as f32 / sub as f32;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let eval = |c0: f32, c1: f32, c2: f32, c3: f32| -> f32 {
+                0.5 * ((2.0 * c1)
+                    + (-c0 + c2) * t
+                    + (2.0 * c0 - 5.0 * c1 + 4.0 * c2 - c3) * t2
+                    + (-c0 + 3.0 * c1 - 3.0 * c2 + c3) * t3)
+            };
+            let x = eval(p0[0], p1[0], p2[0], p3[0]);
+            let y = eval(p0[1], p1[1], p2[1], p3[1]);
+            let pr = eval(p0[2], p1[2], p2[2], p3[2]).clamp(0.05, 1.0);
+            out.push([x, y, pr]);
+        }
+    }
+    if let Some(&last) = pts.last() {
+        out.push(last);
+    }
+    out
+}
+
 impl InkTrackRuntime {
     /// 初始化水墨物理轨道运行期状态。
     #[must_use]
@@ -61,6 +103,16 @@ impl InkTrackRuntime {
         let base_white_rgba = vec![255u8; px_count * 4];
         let work_rgba = base_white_rgba.clone();
         let transparent_ink_rgba = vec![0u8; px_count * 4];
+        let clips: Vec<InkStrokeClip> = clips
+            .into_iter()
+            .map(|mut c| {
+                if c.points.len() >= 3 {
+                    let spacing = (c.size_px * 0.28).clamp(6.0, 16.0);
+                    c.points = resample_catmull_rom_stroke(&c.points, spacing);
+                }
+                c
+            })
+            .collect();
         let clip_progress = vec![0usize; clips.len()];
         Self {
             canvas_w,
@@ -128,18 +180,30 @@ impl InkTrackRuntime {
             if target_pts <= prev_done {
                 continue;
             }
-            // 为保证分段渐进书写衔接连续，从上一段末尾向前重叠 1 个采样点
+            // 渐进分段书写：续接段从上一末尾推进半步衔接并轻微收压，避免接缝重复落墨形成黑点
+            let is_continuation = prev_done > 0;
             let seg_start = prev_done.saturating_sub(1);
-            let sub_pts: Vec<StrokeSamplePoint> = self.clips[idx].points[seg_start..target_pts]
+            let raw_slice = &self.clips[idx].points[seg_start..target_pts];
+            let sub_pts: Vec<StrokeSamplePoint> = raw_slice
                 .iter()
-                .map(|p| StrokeSamplePoint {
-                    x: p[0],
-                    y: p[1],
-                    pressure: p[2].clamp(0.05, 1.0),
-                    tilt_x: 0.0,
-                    tilt_y: 0.12,
-                    width: None,
-                    ..Default::default()
+                .enumerate()
+                .map(|(k, p)| {
+                    let (mut px, mut py, mut pr) = (p[0], p[1], p[2].clamp(0.05, 1.0));
+                    if is_continuation && k == 0 && raw_slice.len() >= 2 {
+                        // 从上一点向前偏移 55% 步距并降低起笔压力，保证无缝平滑过渡无墨点结节
+                        px = px * 0.45 + raw_slice[1][0] * 0.55;
+                        py = py * 0.45 + raw_slice[1][1] * 0.55;
+                        pr = (pr * 0.42).clamp(0.05, 1.0);
+                    }
+                    StrokeSamplePoint {
+                        x: px,
+                        y: py,
+                        pressure: pr,
+                        tilt_x: 0.0,
+                        tilt_y: 0.12,
+                        width: None,
+                        ..Default::default()
+                    }
                 })
                 .collect();
 
