@@ -28,8 +28,15 @@ use yanshi_animation::{
 
 const MAX_ANIMATION_PROJECTS: usize = 16;
 
+struct CachedEngineEntry {
+    revision: u64,
+    engine: AnimationEngine,
+}
+
 struct AnimationProjectStore {
     projects: HashMap<String, AnimationProject>,
+    revisions: HashMap<String, u64>,
+    engines: HashMap<String, CachedEngineEntry>,
     order: VecDeque<String>,
 }
 
@@ -39,6 +46,8 @@ fn animation_store() -> &'static Mutex<AnimationProjectStore> {
     ANIMATION_STORE.get_or_init(|| {
         Mutex::new(AnimationProjectStore {
             projects: HashMap::new(),
+            revisions: HashMap::new(),
+            engines: HashMap::new(),
             order: VecDeque::new(),
         })
     })
@@ -88,12 +97,19 @@ fn store_put_project(key: String, project: AnimationProject) {
     while guard.projects.len() >= MAX_ANIMATION_PROJECTS {
         if let Some(oldest) = guard.order.pop_front() {
             guard.projects.remove(&oldest);
+            guard.revisions.remove(&oldest);
+            guard.engines.remove(&oldest);
         } else {
             guard.projects.clear();
+            guard.revisions.clear();
+            guard.engines.clear();
             break;
         }
     }
     guard.order.push_back(key.clone());
+    let next_rev = guard.revisions.get(&key).copied().unwrap_or(0).wrapping_add(1);
+    guard.revisions.insert(key.clone(), next_rev);
+    guard.engines.remove(&key);
     guard.projects.insert(key, project);
 }
 
@@ -109,6 +125,7 @@ fn store_get_project(key: &str) -> Option<AnimationProject> {
     let proj = AnimationProject::from_json_str(&txt).ok()?;
     guard.order.retain(|k| k != key);
     guard.order.push_back(key.to_owned());
+    guard.revisions.entry(key.to_owned()).or_insert(1);
     guard.projects.insert(key.to_owned(), proj.clone());
     Some(proj)
 }
@@ -122,6 +139,7 @@ fn store_with_project_mut<R>(
         let path = animation_persist_path(key);
         if let Ok(txt) = std::fs::read_to_string(path) {
             if let Ok(proj) = AnimationProject::from_json_str(&txt) {
+                guard.revisions.entry(key.to_owned()).or_insert(1);
                 guard.projects.insert(key.to_owned(), proj);
             }
         }
@@ -134,9 +152,67 @@ fn store_with_project_mut<R>(
     };
     let out = f(proj)?;
     persist_project_to_disk(key, proj);
+    let next_rev = guard.revisions.get(key).copied().unwrap_or(0).wrapping_add(1);
+    guard.revisions.insert(key.to_owned(), next_rev);
+    guard.engines.remove(key);
     guard.order.retain(|k| k != key);
     guard.order.push_back(key.to_owned());
     Ok(out)
+}
+
+/// 复用按 `revision` 校验的已烘焙 `AnimationEngine`（避免连续预览/导出重复烘焙宣纸纹理、静态矢量与 `flattened_base`）。
+/// 渲染期间释放全局锁，并在完成后仅当工程 revision 未变更时归还缓存。
+fn store_with_engine_mut<R>(
+    key: &str,
+    f: impl FnOnce(&mut AnimationEngine) -> Result<R>,
+) -> Result<(R, bool)> {
+    let (rev, mut engine, cache_hit) = {
+        let mut guard = animation_store().lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.projects.contains_key(key) {
+            let path = animation_persist_path(key);
+            if let Ok(txt) = std::fs::read_to_string(path) {
+                if let Ok(proj) = AnimationProject::from_json_str(&txt) {
+                    guard.revisions.entry(key.to_owned()).or_insert(1);
+                    guard.projects.insert(key.to_owned(), proj);
+                }
+            }
+        }
+        let Some(proj) = guard.projects.get(key).cloned() else {
+            return Err(err_detail!(
+                ReferenceNotFound,
+                format!("当前文档（{key}）尚未初始化动画工程 ⇒ 请先调用 create_animation")
+            ));
+        };
+        let cur_rev = *guard.revisions.entry(key.to_owned()).or_insert(1);
+        guard.order.retain(|k| k != key);
+        guard.order.push_back(key.to_owned());
+        if let Some(entry) = guard.engines.remove(key) {
+            if entry.revision == cur_rev {
+                (cur_rev, entry.engine, true)
+            } else {
+                (cur_rev, AnimationEngine::new(proj), false)
+            }
+        } else {
+            (cur_rev, AnimationEngine::new(proj), false)
+        }
+    };
+
+    let res = f(&mut engine);
+
+    {
+        let mut guard = animation_store().lock().unwrap_or_else(|e| e.into_inner());
+        if guard.revisions.get(key).copied() == Some(rev) {
+            guard.engines.insert(
+                key.to_owned(),
+                CachedEngineEntry {
+                    revision: rev,
+                    engine,
+                },
+            );
+        }
+    }
+
+    res.map(|v| (v, cache_hit))
 }
 
 /// 灵活帧号解析器：兼容数字帧号（如 `24` / `12.5`）、秒数字符串（如 `"1.5s"`）、百分比字符串（如 `"50%"`）或对象 `{sec}` / `{pct}`。
@@ -186,6 +262,47 @@ fn parse_frame_flexible(val: Option<&Value>, fps: u32, total_frames: u32) -> Res
         InvalidArgument,
         "时间/帧号参数格式无效（支持数字帧号、\"1.5s\"、\"50%\" 或 {sec}/{pct}）"
     ))
+}
+
+/// 灵活坐标解析器：支持绝对像素数字（如 `640`）、数字字符串（`"640"`）或相对画布百分比（如 `"50%"`）。
+fn parse_coord_flexible(val: Option<&Value>, axis_len: f32, default: f32) -> f32 {
+    let Some(v) = val else {
+        return default;
+    };
+    if let Some(n) = v.as_f64() {
+        return n as f32;
+    }
+    if let Some(s) = v.as_str() {
+        let t = s.trim();
+        if let Some(pct_s) = t.strip_suffix('%') {
+            if let Ok(pct) = pct_s.trim().parse::<f32>() {
+                return (pct / 100.0) * axis_len;
+            }
+        }
+        if let Ok(n) = t.parse::<f32>() {
+            return n;
+        }
+    }
+    default
+}
+
+fn parse_coord_flexible_opt(val: Option<&Value>, axis_len: f32) -> Option<f32> {
+    let v = val?;
+    if let Some(n) = v.as_f64() {
+        return Some(n as f32);
+    }
+    if let Some(s) = v.as_str() {
+        let t = s.trim();
+        if let Some(pct_s) = t.strip_suffix('%') {
+            if let Ok(pct) = pct_s.trim().parse::<f32>() {
+                return Some((pct / 100.0) * axis_len);
+            }
+        }
+        if let Ok(n) = t.parse::<f32>() {
+            return Some(n);
+        }
+    }
+    None
 }
 
 fn parse_easing(val: Option<&Value>) -> Result<Easing> {
@@ -453,7 +570,7 @@ fn parse_rgb3(val: Option<&Value>, default: [u8; 3]) -> [u8; 3] {
     [rgba[0], rgba[1], rgba[2]]
 }
 
-fn parse_transform2d(val: Option<&Value>, base: Transform2D) -> Transform2D {
+fn parse_transform2d(val: Option<&Value>, base: Transform2D, canvas_w: f32, canvas_h: f32) -> Transform2D {
     let Some(obj) = val.and_then(Value::as_object) else {
         return base;
     };
@@ -465,21 +582,29 @@ fn parse_transform2d(val: Option<&Value>, base: Transform2D) -> Transform2D {
         }
         fb
     };
+    let c_any = |keys: &[&str], axis: f32, fb: f32| -> f32 {
+        for k in keys {
+            if let Some(v) = parse_coord_flexible_opt(obj.get(*k), axis) {
+                return v;
+            }
+        }
+        fb
+    };
     Transform2D {
-        tx: f_any(&["tx", "x"], base.tx),
-        ty: f_any(&["ty", "y"], base.ty),
+        tx: c_any(&["tx", "x"], canvas_w, base.tx),
+        ty: c_any(&["ty", "y"], canvas_h, base.ty),
         sx: f_any(&["sx", "scale_x"], base.sx),
         sy: f_any(&["sy", "scale_y"], base.sy),
         rot_deg: f_any(&["rot_deg", "rotation_deg", "rotation"], base.rot_deg),
         skew_x_deg: f_any(&["skew_x_deg", "skew_x"], base.skew_x_deg),
         skew_y_deg: f_any(&["skew_y_deg", "skew_y"], base.skew_y_deg),
-        pivot_x: f_any(&["pivot_x"], base.pivot_x),
-        pivot_y: f_any(&["pivot_y"], base.pivot_y),
+        pivot_x: c_any(&["pivot_x"], canvas_w, base.pivot_x),
+        pivot_y: c_any(&["pivot_y"], canvas_h, base.pivot_y),
         opacity: f_any(&["opacity"], base.opacity).clamp(0.0, 1.0),
     }
 }
 
-fn parse_motion_path(val: Option<&Value>, total_frames: u32) -> Result<Option<MotionPath>> {
+fn parse_motion_path(val: Option<&Value>, fps: u32, total_frames: u32) -> Result<Option<MotionPath>> {
     let Some(v) = val else {
         return Ok(None);
     };
@@ -511,14 +636,9 @@ fn parse_motion_path(val: Option<&Value>, total_frames: u32) -> Result<Option<Mo
             "motion_path.points 至少需要 2 个有效点"
         ));
     }
-    let start_frame = obj
-        .get("start_frame")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0) as f32;
-    let end_frame = obj
-        .get("end_frame")
-        .and_then(Value::as_f64)
-        .unwrap_or(total_frames.saturating_sub(1).max(1) as f64) as f32;
+    let start_frame = parse_frame_flexible(obj.get("start_frame"), fps, total_frames)?.unwrap_or(0.0);
+    let end_frame = parse_frame_flexible(obj.get("end_frame"), fps, total_frames)?
+        .unwrap_or(total_frames.saturating_sub(1).max(1) as f32);
     let easing = parse_easing(obj.get("easing"))?;
     let auto_orient = obj
         .get("auto_orient")
@@ -543,7 +663,7 @@ fn parse_motion_path(val: Option<&Value>, total_frames: u32) -> Result<Option<Mo
     }))
 }
 
-fn parse_reveal_mask(val: Option<&Value>) -> Result<Option<RevealMask>> {
+fn parse_reveal_mask(val: Option<&Value>, fps: u32, total_frames: u32) -> Result<Option<RevealMask>> {
     let Some(v) = val else {
         return Ok(None);
     };
@@ -589,11 +709,11 @@ fn parse_reveal_mask(val: Option<&Value>) -> Result<Option<RevealMask>> {
         for kf in kfs {
             if let Some(ko) = kf.as_object() {
                 if let (Some(fr), Some(val)) = (
-                    ko.get("frame").and_then(Value::as_f64),
+                    parse_frame_flexible(ko.get("frame"), fps, total_frames)?,
                     ko.get("value").and_then(Value::as_f64),
                 ) {
                     let e = parse_easing(ko.get("easing"))?;
-                    track.set_keyframe(fr as f32, val.clamp(0.0, 1.0) as f32, e);
+                    track.set_keyframe(fr, val.clamp(0.0, 1.0) as f32, e);
                 }
             }
         }
@@ -606,7 +726,7 @@ fn parse_reveal_mask(val: Option<&Value>) -> Result<Option<RevealMask>> {
     }))
 }
 
-fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
+fn parse_layer_effects(val: Option<&Value>, fps: u32, total_frames: u32) -> Result<LayerEffects> {
     let Some(v) = val else {
         return Ok(LayerEffects::default());
     };
@@ -666,8 +786,14 @@ fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
                 .and_then(Value::as_f64)
                 .unwrap_or(0.55)
                 .clamp(0.0, 2.5) as f32,
-            start_frame: lo.get("start_frame").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-            end_frame: lo.get("end_frame").and_then(Value::as_f64).unwrap_or(48.0) as f32,
+            start_frame: parse_frame_flexible(lo.get("start_frame"), fps, total_frames)
+                .ok()
+                .flatten()
+                .unwrap_or(0.0),
+            end_frame: parse_frame_flexible(lo.get("end_frame"), fps, total_frames)
+                .ok()
+                .flatten()
+                .unwrap_or(48.0),
             repeat: lo.get("repeat").and_then(Value::as_bool).unwrap_or(true),
         });
     let reflection = obj
@@ -699,14 +825,8 @@ fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
         .and_then(Value::as_f64)
         .unwrap_or(8.0)
         .clamp(1.0, 30.0) as f32;
-    let trim_start_frame = obj
-        .get("trim_start_frame")
-        .and_then(Value::as_f64)
-        .map(|n| n as f32);
-    let trim_end_frame = obj
-        .get("trim_end_frame")
-        .and_then(Value::as_f64)
-        .map(|n| n as f32);
+    let trim_start_frame = parse_frame_flexible(obj.get("trim_start_frame"), fps, total_frames)?;
+    let trim_end_frame = parse_frame_flexible(obj.get("trim_end_frame"), fps, total_frames)?;
     let motion_blur_shutter = obj
         .get("motion_blur_shutter")
         .and_then(Value::as_f64)
@@ -790,7 +910,7 @@ fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
     })
 }
 
-fn parse_transitions(val: Option<&Value>) -> Result<Vec<TransitionClip>> {
+fn parse_transitions(val: Option<&Value>, fps: u32, total_frames: u32) -> Result<Vec<TransitionClip>> {
     let Some(v) = val else {
         return Ok(Vec::new());
     };
@@ -805,14 +925,10 @@ fn parse_transitions(val: Option<&Value>) -> Result<Vec<TransitionClip>> {
         let Some(obj) = item.as_object() else {
             return Err(err_detail!(InvalidArgument, "transitions 每项必须是 JSON 对象"));
         };
-        let start_frame = obj
-            .get("start_frame")
-            .and_then(Value::as_f64)
-            .ok_or_else(|| err_detail!(InvalidArgument, "transition 缺少 start_frame"))? as f32;
-        let end_frame = obj
-            .get("end_frame")
-            .and_then(Value::as_f64)
-            .ok_or_else(|| err_detail!(InvalidArgument, "transition 缺少 end_frame"))? as f32;
+        let start_frame = parse_frame_flexible(obj.get("start_frame"), fps, total_frames)?
+            .ok_or_else(|| err_detail!(InvalidArgument, "transition 缺少 start_frame"))?;
+        let end_frame = parse_frame_flexible(obj.get("end_frame"), fps, total_frames)?
+            .ok_or_else(|| err_detail!(InvalidArgument, "transition 缺少 end_frame"))?;
         let kind_str = obj
             .get("kind")
             .and_then(Value::as_str)
@@ -1436,7 +1552,7 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
         project.post_process = parse_post_process(args.get("post_process"))?;
     }
     if args.get("transitions").is_some() {
-        project.transitions = parse_transitions(args.get("transitions"))?;
+        project.transitions = parse_transitions(args.get("transitions"), project.fps, project.total_frames)?;
     }
     if args
         .get("import_doc_layers")
@@ -1531,15 +1647,16 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
     }
 
     if let Some(cam_kfs) = args.get("camera_keyframes").and_then(Value::as_array) {
+        let p_fps = project.fps;
+        let p_total = project.total_frames;
+        let p_w = project.width as f32;
+        let p_h = project.height as f32;
         for item in cam_kfs {
             if let Some(ko) = item.as_object() {
-                let frame = ko
-                    .get("frame")
-                    .and_then(Value::as_f64)
-                    .ok_or_else(|| err_detail!(InvalidArgument, "camera_keyframes 每项缺少 frame"))?
-                    as f32;
+                let frame = parse_frame_flexible(ko.get("frame"), p_fps, p_total)?
+                    .ok_or_else(|| err_detail!(InvalidArgument, "camera_keyframes 每项缺少 frame"))?;
                 let easing = parse_easing(ko.get("easing"))?;
-                apply_camera_keyframe_obj(&mut project.camera, ko, frame, easing);
+                apply_camera_keyframe_obj(&mut project.camera, ko, frame, easing, p_w, p_h);
             }
         }
     }
@@ -1621,21 +1738,76 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
             .and_then(Value::as_u64)
             .unwrap_or(240)
             .clamp(48, 640) as u32;
-        let mut engine = AnimationEngine::new(final_proj);
-        let (sw, sh, rgba) = if want_smart {
-            engine.render_smart_contact_sheet(samples, cols, thumb_max_w)
-        } else {
-            engine.render_contact_sheet(samples, cols, thumb_max_w)
-        };
+        let ((sw, sh, rgba), cache_hit) = store_with_engine_mut(&doc_key, |engine| {
+            Ok(if want_smart {
+                engine.render_smart_contact_sheet(samples, cols, thumb_max_w)
+            } else {
+                engine.render_contact_sheet(samples, cols, thumb_max_w)
+            })
+        })?;
         if let Some(png) = yanshi_render::png::encode_png_fast(sw, sh, &rgba) {
             out["preview_contact_sheet"] = json!({
                 "smart": want_smart,
                 "width": sw,
                 "height": sh,
                 "bytes": png.len(),
+                "engine_cache_hit": cache_hit,
                 "image_base64_png": encode_base64(&png),
             });
         }
+    }
+
+    // 一步建场 + 导出：支持在 create_animation 中直接传入 export_path 复用引擎缓存导出视频
+    if let Some(raw_export_path) = args
+        .get("export_path")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        let guarded = guarded_output_path(ctx, raw_export_path)?;
+        let format = match args.get("export_format").and_then(Value::as_str) {
+            Some("mp4" | "h264") => ExportFormat::Mp4H264,
+            Some("webm" | "vp9_alpha") => ExportFormat::WebmVp9Alpha,
+            Some("prores" | "mov") => ExportFormat::ProRes4444Alpha,
+            Some("gif") => ExportFormat::Gif,
+            Some("apng") => ExportFormat::Apng,
+            Some("png_sequence" | "png") => ExportFormat::PngSequence,
+            Some("otio" | "opentimelineio") => ExportFormat::OpenTimelineIo,
+            Some("jianying" | "capcut" | "jy") => ExportFormat::JianYingDraft,
+            _ => ExportFormat::from_path(&guarded),
+        };
+        let scale = args.get("scale").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.1, 2.0) as f32;
+        let crf = args.get("crf").and_then(Value::as_u64).unwrap_or(18).clamp(0, 63) as u32;
+        let mut cleanup_guard = DeleteTargetOnFailure::new(if format == ExportFormat::PngSequence {
+            None
+        } else {
+            Some(guarded.clone())
+        });
+        let (report, cache_hit) = store_with_engine_mut(&doc_key, |engine| {
+            export_animation(
+                engine,
+                &guarded,
+                ExportOptions {
+                    format,
+                    scale,
+                    crf,
+                    fast_png: true,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| err_detail!(PreconditionFailed, format!("导出动画视频失败: {e}")))
+        })?;
+        cleanup_guard.disarm();
+        let file_bytes = std::fs::metadata(&guarded).map(|m| m.len()).unwrap_or(0);
+        out["export"] = json!({
+            "path": guarded.to_string_lossy(),
+            "format": format!("{:?}", report.format),
+            "width": report.output_width,
+            "height": report.output_height,
+            "fps": report.fps,
+            "frames_rendered": report.frames_rendered,
+            "bytes": file_bytes,
+            "engine_cache_hit": cache_hit,
+        });
     }
     Ok(out)
 }
@@ -1673,7 +1845,9 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     if let Some(ko) = item.as_object() {
                         if let Some(fr) = parse_frame_flexible(ko.get("frame"), fps, total)? {
                             let e = parse_easing(ko.get("easing"))?;
-                            apply_camera_keyframe_obj(&mut p.camera, ko, fr, e);
+                            let pw = p.width as f32;
+                            let ph = p.height as f32;
+                            apply_camera_keyframe_obj(&mut p.camera, ko, fr, e, pw, ph);
                         }
                     }
                 }
@@ -1734,7 +1908,15 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
     let blend_mode = parse_blend_mode(args.get("blend_mode").and_then(Value::as_str));
     let exposure = parse_exposure(args.get("exposure"));
     let visible = args.get("visible").and_then(Value::as_bool).unwrap_or(true);
-    let initial_tf = parse_transform2d(args.get("transform"), Transform2D::default());
+    let (proj_w_for_tf, proj_h_for_tf, proj_fps_early, proj_total_early) = store_get_project(&doc_key)
+        .map(|p| (p.width as f32, p.height as f32, p.fps, p.total_frames))
+        .unwrap_or((640.0, 360.0, 24, 72));
+    let initial_tf = parse_transform2d(
+        args.get("transform"),
+        Transform2D::default(),
+        proj_w_for_tf,
+        proj_h_for_tf,
+    );
 
     let (proj_w, proj_h) = store_with_project_mut(&doc_key, |p| Ok((p.width, p.height)))?;
 
@@ -1956,8 +2138,8 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
             "point_light" | "candle_light" => TrackKind::PointLight {
                 canvas_w: proj_w,
                 canvas_h: proj_h,
-                x: args.get("x").and_then(Value::as_f64).unwrap_or(proj_w as f64 * 0.5) as f32,
-                y: args.get("y").and_then(Value::as_f64).unwrap_or(proj_h as f64 * 0.5) as f32,
+                x: parse_coord_flexible(args.get("x"), proj_w as f32, proj_w as f32 * 0.5),
+                y: parse_coord_flexible(args.get("y"), proj_h as f32, proj_h as f32 * 0.5),
                 radius: args.get("radius").and_then(Value::as_f64).unwrap_or(220.0).clamp(8.0, 2400.0) as f32,
                 color: parse_rgba4(args.get("color"), [255, 190, 96, 230]),
                 intensity: args.get("intensity").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 3.0) as f32,
@@ -1965,7 +2147,10 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     let default_v = args.get("intensity").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 3.0) as f32;
                     let mut kfs = Vec::new();
                     for item in arr {
-                        let f = item.get("frame").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                        let f = parse_frame_flexible(item.get("frame"), proj_fps_early, proj_total_early)
+                            .ok()
+                            .flatten()
+                            .unwrap_or(0.0);
                         let v = item.get("value").and_then(Value::as_f64).unwrap_or(default_v as f64).clamp(0.0, 3.0) as f32;
                         let easing = parse_easing(item.get("easing")).unwrap_or(Easing::Linear);
                         kfs.push(yanshi_animation::Keyframe { frame: f, value: v, easing });
@@ -2007,7 +2192,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 if let Some(arr) = args.get("value_keyframes").and_then(Value::as_array) {
                     val_track.keyframes = arr.iter().filter_map(|item| {
                         let o = item.as_object()?;
-                        let frame = o.get("frame").and_then(Value::as_f64)? as f32;
+                        let frame = parse_frame_flexible(o.get("frame"), proj_fps_early, proj_total_early).ok().flatten()?;
                         let value = o.get("value").and_then(Value::as_f64)? as f32;
                         let easing = parse_easing(o.get("easing")).unwrap_or_default();
                         Some(yanshi_animation::Keyframe { frame, value, easing })
@@ -2017,10 +2202,10 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                     canvas_w: proj_w,
                     canvas_h: proj_h,
                     gauge_kind,
-                    x: args.get("x").and_then(Value::as_f64).unwrap_or(40.0) as f32,
-                    y: args.get("y").and_then(Value::as_f64).unwrap_or(40.0) as f32,
-                    width: args.get("width").and_then(Value::as_f64).unwrap_or(280.0).max(16.0) as f32,
-                    height: args.get("height").and_then(Value::as_f64).unwrap_or(160.0).max(16.0) as f32,
+                    x: parse_coord_flexible(args.get("x"), proj_w as f32, 40.0),
+                    y: parse_coord_flexible(args.get("y"), proj_h as f32, 40.0),
+                    width: parse_coord_flexible(args.get("width"), proj_w as f32, 280.0).max(16.0),
+                    height: parse_coord_flexible(args.get("height"), proj_h as f32, 160.0).max(16.0),
                     value: val_track,
                     primary_color: parse_rgba4(args.get("primary_color").or_else(|| args.get("color")), [26, 24, 22, 255]),
                     accent_color: parse_rgba4(args.get("accent_color").or_else(|| args.get("secondary_color")), [224, 78, 72, 255]),
@@ -2032,10 +2217,10 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
             "cable" | "patch_cable" => TrackKind::Cable {
                 canvas_w: proj_w,
                 canvas_h: proj_h,
-                x0: args.get("x0").and_then(Value::as_f64).unwrap_or(80.0) as f32,
-                y0: args.get("y0").and_then(Value::as_f64).unwrap_or(120.0) as f32,
-                x1: args.get("x1").and_then(Value::as_f64).unwrap_or(320.0) as f32,
-                y1: args.get("y1").and_then(Value::as_f64).unwrap_or(140.0) as f32,
+                x0: parse_coord_flexible(args.get("x0"), proj_w as f32, 80.0),
+                y0: parse_coord_flexible(args.get("y0"), proj_h as f32, 120.0),
+                x1: parse_coord_flexible(args.get("x1"), proj_w as f32, 320.0),
+                y1: parse_coord_flexible(args.get("y1"), proj_h as f32, 140.0),
                 sag_px: args.get("sag_px").and_then(Value::as_f64).unwrap_or(64.0) as f32,
                 sway_amp: args.get("sway_amp").and_then(Value::as_f64).unwrap_or(8.0) as f32,
                 sway_hz: args.get("sway_hz").and_then(Value::as_f64).unwrap_or(0.9) as f32,
@@ -2425,9 +2610,9 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         .map(|f| f.max(0.0).round() as u32);
     let out_frame = parse_frame_flexible(args.get("out_frame"), proj_fps_for_time, proj_total_for_time)?
         .map(|f| f.max(0.0).round() as u32);
-    let motion_path = parse_motion_path(args.get("motion_path"), total_frames)?;
-    let reveal_mask = parse_reveal_mask(args.get("reveal_mask"))?;
-    let effects = parse_layer_effects(args.get("effects"))?;
+    let motion_path = parse_motion_path(args.get("motion_path"), proj_fps_for_time, total_frames)?;
+    let reveal_mask = parse_reveal_mask(args.get("reveal_mask"), proj_fps_for_time, proj_total_for_time)?;
+    let effects = parse_layer_effects(args.get("effects"), proj_fps_for_time, proj_total_for_time)?;
     let oscillate = parse_oscillate(args.get("oscillate"))?;
     let matte_track_id = args
         .get("matte_track_id")
@@ -2508,16 +2693,19 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 }
                 if let Some(tf_val) = args.get("transform") {
                     let base_tf = existing.transform.sample(0.0);
+                    let pw = proj.width as f32;
+                    let ph = proj.height as f32;
                     existing.transform.set_keyframe(
                         0.0,
-                        parse_transform2d(Some(tf_val), base_tf),
+                        parse_transform2d(Some(tf_val), base_tf, pw, ph),
                         Easing::Linear,
                     );
                 }
                 if let Some(kfs) = inline_keyframes {
                     for kf in &kfs {
                         if let Some(ko) = kf.as_object() {
-                            apply_track_keyframe_obj(existing, ko, proj_fps_for_time, proj_total_for_time)?;
+                            let (pw, ph) = (proj.width as f32, proj.height as f32);
+                            apply_track_keyframe_obj(existing, ko, proj_fps_for_time, proj_total_for_time, pw, ph)?;
                         }
                     }
                 }
@@ -2558,7 +2746,8 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         if let Some(kfs) = inline_keyframes {
             for kf in &kfs {
                 if let Some(ko) = kf.as_object() {
-                    apply_track_keyframe_obj(&mut track, ko, proj_fps_for_time, proj_total_for_time)?;
+                    let (pw, ph) = (proj.width as f32, proj.height as f32);
+                    apply_track_keyframe_obj(&mut track, ko, proj_fps_for_time, proj_total_for_time, pw, ph)?;
                 }
             }
         }
@@ -2572,12 +2761,14 @@ fn apply_camera_keyframe_obj(
     obj: &Map<String, Value>,
     frame: f32,
     easing: Easing,
+    canvas_w: f32,
+    canvas_h: f32,
 ) {
-    if let Some(x) = obj.get("x").and_then(Value::as_f64) {
-        cam.x.set_keyframe(frame, x as f32, easing);
+    if let Some(x) = parse_coord_flexible_opt(obj.get("x"), canvas_w) {
+        cam.x.set_keyframe(frame, x, easing);
     }
-    if let Some(y) = obj.get("y").and_then(Value::as_f64) {
-        cam.y.set_keyframe(frame, y as f32, easing);
+    if let Some(y) = parse_coord_flexible_opt(obj.get("y"), canvas_h) {
+        cam.y.set_keyframe(frame, y, easing);
     }
     if let Some(z) = obj.get("zoom").and_then(Value::as_f64) {
         cam.zoom.set_keyframe(frame, z as f32, easing);
@@ -2598,15 +2789,17 @@ fn apply_track_keyframe_obj(
     obj: &Map<String, Value>,
     fps: u32,
     total_frames: u32,
+    canvas_w: f32,
+    canvas_h: f32,
 ) -> Result<(f32, Transform2D, Value)> {
     let frame = parse_frame_flexible(obj.get("frame"), fps, total_frames)?
         .ok_or_else(|| err_detail!(InvalidArgument, "关键帧缺少必填字段 frame"))?;
     let easing = parse_easing(obj.get("easing"))?;
     let base_tf = track.transform.sample(frame);
     let merged = if let Some(tf_obj) = obj.get("transform") {
-        parse_transform2d(Some(tf_obj), base_tf)
+        parse_transform2d(Some(tf_obj), base_tf, canvas_w, canvas_h)
     } else {
-        parse_transform2d(Some(&Value::Object(obj.clone())), base_tf)
+        parse_transform2d(Some(&Value::Object(obj.clone())), base_tf, canvas_w, canvas_h)
     };
     track.transform.set_keyframe(frame, merged, easing);
     let mut reveal_prog_out = Value::Null;
@@ -2672,14 +2865,13 @@ pub(super) fn write_set_animation_keyframe(
                             "keyframes 每项或顶层必须提供 target（camera 或 track_id）"
                         )
                     })?;
+                let pw = proj.width as f32;
+                let ph = proj.height as f32;
                 if target == "camera" {
-                    let frame = ko
-                        .get("frame")
-                        .and_then(Value::as_f64)
-                        .ok_or_else(|| err_detail!(InvalidArgument, "关键帧缺少必填字段 frame"))?
-                        as f32;
+                    let frame = parse_frame_flexible(ko.get("frame"), p_fps, p_total)?
+                        .ok_or_else(|| err_detail!(InvalidArgument, "关键帧缺少必填字段 frame"))?;
                     let easing = parse_easing(ko.get("easing"))?;
-                    apply_camera_keyframe_obj(&mut proj.camera, ko, frame, easing);
+                    apply_camera_keyframe_obj(&mut proj.camera, ko, frame, easing, pw, ph);
                 } else {
                     let Some(track) = proj.tracks.iter_mut().find(|t| t.id == target) else {
                         return Err(err_detail!(
@@ -2687,7 +2879,7 @@ pub(super) fn write_set_animation_keyframe(
                             format!("找不到动画轨道 {target}")
                         ));
                     };
-                    apply_track_keyframe_obj(track, ko, p_fps, p_total)?;
+                    apply_track_keyframe_obj(track, ko, p_fps, p_total, pw, ph)?;
                 }
                 applied += 1;
             }
@@ -2705,20 +2897,20 @@ pub(super) fn write_set_animation_keyframe(
             "缺少必填参数 target（传 camera 或具体 track_id）"
         )
     })?;
-    let frame = args
-        .get("frame")
-        .and_then(Value::as_f64)
-        .ok_or_else(|| err_detail!(InvalidArgument, "缺少必填参数 frame"))? as f32;
     let easing = parse_easing(args.get("easing"))?;
 
     store_with_project_mut(&doc_key, |proj| {
         let p_fps = proj.fps;
         let p_total = proj.total_frames;
+        let pw = proj.width as f32;
+        let ph = proj.height as f32;
+        let frame = parse_frame_flexible(args.get("frame"), p_fps, p_total)?
+            .ok_or_else(|| err_detail!(InvalidArgument, "缺少必填参数 frame"))?;
         if target == "camera" {
             if clear_existing {
                 proj.camera = Camera2D::centered(proj.width, proj.height);
             }
-            apply_camera_keyframe_obj(&mut proj.camera, args, frame, easing);
+            apply_camera_keyframe_obj(&mut proj.camera, args, frame, easing, pw, ph);
             return Ok(json!({
                 "ok": true,
                 "target": "camera",
@@ -2735,7 +2927,7 @@ pub(super) fn write_set_animation_keyframe(
         if clear_existing {
             track.transform.keyframes.clear();
         }
-        let (_, merged, reveal_prog_out) = apply_track_keyframe_obj(track, args, p_fps, p_total)?;
+        let (_, merged, reveal_prog_out) = apply_track_keyframe_obj(track, args, p_fps, p_total, pw, ph)?;
         Ok(json!({
             "ok": true,
             "target": target,
@@ -2747,7 +2939,7 @@ pub(super) fn write_set_animation_keyframe(
     })
 }
 
-fn parse_ink_stroke_obj(obj: &Map<String, Value>) -> Result<InkStrokeClip> {
+fn parse_ink_stroke_obj(obj: &Map<String, Value>, fps: u32, total_frames: u32) -> Result<InkStrokeClip> {
     let pts_arr = obj
         .get("points")
         .and_then(Value::as_array)
@@ -2774,7 +2966,10 @@ fn parse_ink_stroke_obj(obj: &Map<String, Value>) -> Result<InkStrokeClip> {
         bail_invalid!("points 至少需要 2 个采样点");
     }
     Ok(InkStrokeClip {
-        start_frame: obj.get("start_frame").and_then(Value::as_u64).unwrap_or(0) as u32,
+        start_frame: parse_frame_flexible(obj.get("start_frame"), fps, total_frames)?
+            .unwrap_or(0.0)
+            .max(0.0)
+            .round() as u32,
         draw_frames: obj
             .get("draw_frames")
             .and_then(Value::as_u64)
@@ -2823,6 +3018,9 @@ pub(super) fn write_add_animation_ink_stroke(
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| err_detail!(InvalidArgument, "缺少必填参数 track_id"))?;
 
+    let (p_fps, p_total) = store_get_project(&doc_key)
+        .map(|p| (p.fps, p.total_frames))
+        .unwrap_or((24, 72));
     let strokes_to_add: Vec<InkStrokeClip> = if let Some(batch) =
         args.get("strokes").and_then(Value::as_array)
     {
@@ -2834,11 +3032,11 @@ pub(super) fn write_add_animation_ink_stroke(
             let Some(so) = item.as_object() else {
                 return Err(err_detail!(InvalidArgument, "strokes 每项必须为 JSON 对象"));
             };
-            parsed.push(parse_ink_stroke_obj(so)?);
+            parsed.push(parse_ink_stroke_obj(so, p_fps, p_total)?);
         }
         parsed
     } else {
-        vec![parse_ink_stroke_obj(args)?]
+        vec![parse_ink_stroke_obj(args, p_fps, p_total)?]
     };
 
     let added = strokes_to_add.len();
@@ -2910,11 +3108,11 @@ pub(super) fn read_render_animation_frame(
             format!("当前文档（{doc_key}）尚未初始化动画工程 ⇒ 请先调用 create_animation")
         ));
     };
-    let frame = args
-        .get("frame")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .min(proj.total_frames.saturating_sub(1) as u64) as u32;
+    let frame = parse_frame_flexible(args.get("frame"), proj.fps, proj.total_frames)?
+        .unwrap_or(0.0)
+        .max(0.0)
+        .round()
+        .min(proj.total_frames.saturating_sub(1) as f32) as u32;
     let onion_enabled = args
         .get("onion_skin")
         .and_then(Value::as_bool)
@@ -2942,44 +3140,45 @@ pub(super) fn read_render_animation_frame(
         .get("smart_contact_sheet")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let mut engine = AnimationEngine::new(proj);
-    let (w, h, rgba) = if contact_sheet || smart_contact_sheet {
-        let samples = args
-            .get("samples")
-            .and_then(Value::as_u64)
-            .unwrap_or(8)
-            .clamp(2, 24) as u32;
-        let cols = args
-            .get("cols")
-            .and_then(Value::as_u64)
-            .unwrap_or(4)
-            .clamp(1, 8) as u32;
-        let thumb_max_w = args
-            .get("thumb_max_w")
-            .and_then(Value::as_u64)
-            .unwrap_or(240)
-            .clamp(48, 640) as u32;
-        if smart_contact_sheet {
-            engine.render_smart_contact_sheet(samples, cols, thumb_max_w)
+    let samples = args
+        .get("samples")
+        .and_then(Value::as_u64)
+        .unwrap_or(8)
+        .clamp(2, 24) as u32;
+    let cols = args
+        .get("cols")
+        .and_then(Value::as_u64)
+        .unwrap_or(4)
+        .clamp(1, 8) as u32;
+    let thumb_max_w = args
+        .get("thumb_max_w")
+        .and_then(Value::as_u64)
+        .unwrap_or(240)
+        .clamp(48, 640) as u32;
+    let ((w, h, rgba), cache_hit) = store_with_engine_mut(&doc_key, |engine| {
+        if contact_sheet || smart_contact_sheet {
+            Ok(if smart_contact_sheet {
+                engine.render_smart_contact_sheet(samples, cols, thumb_max_w)
+            } else {
+                engine.render_contact_sheet(samples, cols, thumb_max_w)
+            })
         } else {
-            engine.render_contact_sheet(samples, cols, thumb_max_w)
+            let w = engine.project().width;
+            let h = engine.project().height;
+            let rgba = if onion_enabled {
+                engine.render_frame_with_onion_skin(
+                    frame,
+                    OnionSkinConfig {
+                        enabled: true,
+                        ..Default::default()
+                    },
+                )
+            } else {
+                engine.render_frame(frame)
+            };
+            Ok((w, h, rgba))
         }
-    } else {
-        let w = engine.project().width;
-        let h = engine.project().height;
-        let rgba = if onion_enabled {
-            engine.render_frame_with_onion_skin(
-                frame,
-                OnionSkinConfig {
-                    enabled: true,
-                    ..Default::default()
-                },
-            )
-        } else {
-            engine.render_frame(frame)
-        };
-        (w, h, rgba)
-    };
+    })?;
 
     let png = yanshi_render::png::encode_png_fast(w, h, &rgba)
         .ok_or_else(|| err_detail!(Degraded, "动画单帧 PNG 编码失败"))?;
@@ -2991,6 +3190,7 @@ pub(super) fn read_render_animation_frame(
         "width": w,
         "height": h,
         "onion_skin": onion_enabled,
+        "engine_cache_hit": cache_hit,
         "bytes": png.len(),
     });
 
@@ -3118,28 +3318,31 @@ pub(super) fn write_export_animation_video(
         .and_then(Value::as_f64)
         .unwrap_or(180.0)
         .clamp(0.0, 360.0) as f32;
-    let start_frame = args.get("start_frame").and_then(Value::as_u64).map(|v| v as u32);
-    let end_frame = args.get("end_frame").and_then(Value::as_u64).map(|v| v as u32);
-    let mut engine = AnimationEngine::new(proj);
-    let report = export_animation(
-        &mut engine,
-        &guarded,
-        ExportOptions {
-            format,
-            scale,
-            crf,
-            onion_skin: OnionSkinConfig {
-                enabled: onion_enabled,
-                ..Default::default()
+    let start_frame = parse_frame_flexible(args.get("start_frame"), proj.fps, proj.total_frames)?
+        .map(|v| v.max(0.0).round() as u32);
+    let end_frame = parse_frame_flexible(args.get("end_frame"), proj.fps, proj.total_frames)?
+        .map(|v| v.max(0.0).round() as u32);
+    let (report, cache_hit) = store_with_engine_mut(&doc_key, |engine| {
+        export_animation(
+            engine,
+            &guarded,
+            ExportOptions {
+                format,
+                scale,
+                crf,
+                onion_skin: OnionSkinConfig {
+                    enabled: onion_enabled,
+                    ..Default::default()
+                },
+                fast_png: true,
+                motion_blur_samples,
+                shutter_angle_deg,
+                start_frame,
+                end_frame,
             },
-            fast_png: true,
-            motion_blur_samples,
-            shutter_angle_deg,
-            start_frame,
-            end_frame,
-        },
-    )
-    .map_err(|e| err_detail!(PreconditionFailed, format!("导出动画视频失败: {e}")))?;
+        )
+        .map_err(|e| err_detail!(PreconditionFailed, format!("导出动画视频失败: {e}")))
+    })?;
 
     cleanup_guard.disarm();
 
@@ -3153,6 +3356,7 @@ pub(super) fn write_export_animation_video(
         "height": report.output_height,
         "fps": report.fps,
         "frames_rendered": report.frames_rendered,
+        "engine_cache_hit": cache_hit,
         "bytes": file_bytes,
     }))
 }
@@ -3530,5 +3734,114 @@ mod tests {
             }),
         );
         assert_eq!(kf_res["ok"], json!(true), "flexible time keyframes: {kf_res}");
+    }
+
+    #[test]
+    fn mcp_animation_engine_cache_flexible_time_percent_coords_and_oneshot_export() {
+        let mut ws = Workspace::in_memory(DocumentSettings::default());
+        let doc_id = "anim_doc_cache_and_ergo";
+        ws.create_document(NewDocument::new(doc_id, 320, 180), "human:1", "s1")
+            .expect("doc");
+        let registry = ToolRegistry::full();
+        let mut ctx = ToolContext::new(&mut ws, doc_id, "human:1", "s1");
+
+        let tmp_seq_dir = std::env::temp_dir().join("yanshi_mcp_oneshot_seq_test");
+        let _ = std::fs::remove_dir_all(&tmp_seq_dir);
+
+        // 1. One-shot create_animation with preview_contact_sheet + export_path (png_sequence)
+        //    preview_contact_sheet builds engine (cache_hit=false), export in same call reuses it (cache_hit=true)
+        let create_res = registry.call(
+            &mut ctx,
+            "create_animation",
+            &json!({
+                "width": 160,
+                "height": 90,
+                "fps": 24,
+                "total_frames": 48,
+                "tracks": [
+                    {
+                        "track_id": "pl_center",
+                        "kind": "point_light",
+                        "x": "50%",
+                        "y": "50%",
+                        "radius": 60.0,
+                        "intensity": 1.2
+                    }
+                ],
+                "preview_contact_sheet": true,
+                "samples": 4,
+                "cols": 2,
+                "thumb_max_w": 80,
+                "export_path": tmp_seq_dir.to_string_lossy(),
+                "export_format": "png_sequence"
+            }),
+        );
+        assert_eq!(create_res["ok"], json!(true), "one-shot create+preview+export: {create_res}");
+        assert_eq!(create_res["preview_contact_sheet"]["engine_cache_hit"], json!(false));
+        assert_eq!(create_res["export"]["engine_cache_hit"], json!(true));
+        assert_eq!(create_res["export"]["frames_rendered"], json!(48));
+        let _ = std::fs::remove_dir_all(&tmp_seq_dir);
+
+        // 2. render_animation_frame with percentage time "50%" hits cached engine
+        let rf1 = registry.call(
+            &mut ctx,
+            "render_animation_frame",
+            &json!({
+                "frame": "50%",
+                "want_image": false
+            }),
+        );
+        assert_eq!(rf1["engine_cache_hit"], json!(true), "cached engine hit expected: {rf1}");
+        assert_eq!(rf1["frame"], json!(24)); // round(0.5 * 47) = 24
+
+        // 3. Mutate camera with flexible time "1.0s" and percentage coords "50%" -> invalidates cache
+        let kf_cam = registry.call(
+            &mut ctx,
+            "set_animation_keyframe",
+            &json!({
+                "target": "camera",
+                "frame": "1.0s",
+                "x": "50%",
+                "y": "50%",
+                "zoom": 1.15
+            }),
+        );
+        assert_eq!(kf_cam["ok"], json!(true), "camera flexible time & percent coords: {kf_cam}");
+        assert_eq!(kf_cam["frame"], json!(24.0));
+
+        // 4. First render after mutation misses cache (rebuilds), second render hits cache again
+        let rf2 = registry.call(
+            &mut ctx,
+            "render_animation_frame",
+            &json!({ "frame": "0.5s", "want_image": false }),
+        );
+        assert_eq!(rf2["engine_cache_hit"], json!(false), "cache must invalidate after mutation: {rf2}");
+        assert_eq!(rf2["frame"], json!(12));
+
+        let rf3 = registry.call(
+            &mut ctx,
+            "render_animation_frame",
+            &json!({ "frame": "1.5s", "want_image": false }),
+        );
+        assert_eq!(rf3["engine_cache_hit"], json!(true), "second render after rebuild must hit cache: {rf3}");
+        assert_eq!(rf3["frame"], json!(36));
+
+        // 5. export_animation_video with flexible time range "0.5s".."1.0s" reuses cached engine
+        let tmp_range_dir = std::env::temp_dir().join("yanshi_mcp_range_seq_test");
+        let _ = std::fs::remove_dir_all(&tmp_range_dir);
+        let exp_res = registry.call(
+            &mut ctx,
+            "export_animation_video",
+            &json!({
+                "path": tmp_range_dir.to_string_lossy(),
+                "format": "png_sequence",
+                "start_frame": "0.5s",
+                "end_frame": "1.0s"
+            }),
+        );
+        assert_eq!(exp_res["ok"], json!(true), "flexible range export: {exp_res}");
+        assert_eq!(exp_res["engine_cache_hit"], json!(true));
+        assert_eq!(exp_res["frames_rendered"], json!(13)); // frames 12..=24
+        let _ = std::fs::remove_dir_all(&tmp_range_dir);
     }
 }

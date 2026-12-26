@@ -2071,31 +2071,31 @@ pub fn apply_rim_light_in_place(
         return;
     }
 
-    let alpha_copy: Vec<u8> = buf.chunks_exact(4).map(|p| p[3]).collect();
+    // apply_rim_light_in_place 仅修改 RGB、不修改 Alpha，因此可直接原地读取 buf 的 Alpha 通道，零整画布拷贝/分配
     let shift_x = (lx * rad as f32).round() as i32;
     let shift_y = (ly * rad as f32).round() as i32;
 
     for y in min_y..max_y {
         let row = y * wi * 4;
         for x in min_x..max_x {
-            let a = alpha_copy[y * wi + x];
+            let a = buf[row + x * 4 + 3];
             if a < 48 {
                 continue;
             }
             let sx = x as i32 + shift_x;
             let sy = y as i32 + shift_y;
             let shifted_a = if sx >= 0 && sx < wi as i32 && sy >= 0 && sy < hi as i32 {
-                alpha_copy[sy as usize * wi + sx as usize]
+                buf[(sy as usize * wi + sx as usize) * 4 + 3]
             } else {
                 0
             };
             if shifted_a >= a.saturating_sub(16) {
                 continue;
             }
-            let ax_l = if x > 0 { alpha_copy[y * wi + (x - 1)] as f32 } else { 0.0 };
-            let ax_r = if x + 1 < wi { alpha_copy[y * wi + (x + 1)] as f32 } else { 0.0 };
-            let ay_u = if y > 0 { alpha_copy[(y - 1) * wi + x] as f32 } else { 0.0 };
-            let ay_d = if y + 1 < hi { alpha_copy[(y + 1) * wi + x] as f32 } else { 0.0 };
+            let ax_l = if x > 0 { buf[row + (x - 1) * 4 + 3] as f32 } else { 0.0 };
+            let ax_r = if x + 1 < wi { buf[row + (x + 1) * 4 + 3] as f32 } else { 0.0 };
+            let ay_u = if y > 0 { buf[((y - 1) * wi + x) * 4 + 3] as f32 } else { 0.0 };
+            let ay_d = if y + 1 < hi { buf[((y + 1) * wi + x) * 4 + 3] as f32 } else { 0.0 };
             let gx = ax_l - ax_r;
             let gy = ay_u - ay_d;
             let glen = (gx * gx + gy * gy).sqrt();
@@ -2145,33 +2145,46 @@ pub fn apply_cast_shadow_in_place(buf: &mut [u8], w: u32, h: u32, cs: CastShadow
         return;
     }
 
-    let orig = buf.to_vec();
-    let mut sh_buf = vec![0u8; orig.len()];
+    // 按投影紧包围盒（+ 模糊安全边距）局部裁剪分配与模糊，消除整画布 orig 克隆与全屏模糊/合成开销
     let base_y = (max_y as f32) + cs.offset_y;
     let scale_y = cs.scale_y.clamp(0.06, 0.9);
     let skew_x = cs.skew_x.clamp(-2.5, 2.5);
     let op = cs.opacity.clamp(0.0, 1.0) * (f32::from(cs.color[3]) / 255.0);
+    let dy_max = (max_y - min_y) as f32;
+    let blur_r = if cs.blur_px >= 0.75 { cs.blur_px.round() as usize } else { 0 };
+    let blur_pad = (blur_r as i32) * 3 + 2;
+
+    let sh_y0 = (base_y.min(base_y + dy_max * scale_y).floor() as i32 - blur_pad).clamp(0, hi as i32) as usize;
+    let sh_y1 = (base_y.max(base_y + dy_max * scale_y).ceil() as i32 + 1 + blur_pad).clamp(0, hi as i32) as usize;
+    let sh_x0 = ((min_x as f32 + (dy_max * skew_x).min(0.0)).floor() as i32 - blur_pad).clamp(0, wi as i32) as usize;
+    let sh_x1 = ((max_x as f32 + (dy_max * skew_x).max(0.0)).ceil() as i32 + 1 + blur_pad).clamp(0, wi as i32) as usize;
+    if sh_x0 >= sh_x1 || sh_y0 >= sh_y1 {
+        return;
+    }
+    let sh_w = sh_x1 - sh_x0;
+    let sh_h = sh_y1 - sh_y0;
+    let mut sh_buf = vec![0u8; sh_w * sh_h * 4];
 
     for sy in min_y..max_y {
         let dy_from_feet = (max_y as f32) - (sy as f32);
         let ty = (base_y + dy_from_feet * scale_y).round() as i32;
-        if ty < 0 || ty >= hi as i32 {
+        if ty < sh_y0 as i32 || ty >= sh_y1 as i32 {
             continue;
         }
         let sx_shift = dy_from_feet * skew_x;
         let src_row = sy * wi * 4;
-        let dst_row = (ty as usize) * wi * 4;
+        let dst_row = ((ty as usize) - sh_y0) * sh_w * 4;
         for sx in min_x..max_x {
-            let a = orig[src_row + sx * 4 + 3];
+            let a = buf[src_row + sx * 4 + 3];
             if a == 0 {
                 continue;
             }
             let tx = (sx as f32 + sx_shift).round() as i32;
-            if tx < 0 || tx >= wi as i32 {
+            if tx < sh_x0 as i32 || tx >= sh_x1 as i32 {
                 continue;
             }
             let sa = (f32::from(a) * op).clamp(0.0, 255.0) as u8;
-            let doff = dst_row + (tx as usize) * 4;
+            let doff = dst_row + ((tx as usize) - sh_x0) * 4;
             if sa > sh_buf[doff + 3] {
                 sh_buf[doff] = cs.color[0];
                 sh_buf[doff + 1] = cs.color[1];
@@ -2181,26 +2194,38 @@ pub fn apply_cast_shadow_in_place(buf: &mut [u8], w: u32, h: u32, cs: CastShadow
         }
     }
 
-    if cs.blur_px >= 0.75 {
-        box_blur_premul(&mut sh_buf, w, h, cs.blur_px.round() as usize);
+    if blur_r > 0 {
+        box_blur_premul(&mut sh_buf, sh_w as u32, sh_h as u32, blur_r);
     }
 
-    for i in (0..buf.len()).step_by(4) {
-        let oa = f32::from(orig[i + 3]) / 255.0;
-        let sa = f32::from(sh_buf[i + 3]) / 255.0;
-        if oa <= 0.001 && sa <= 0.001 {
-            continue;
+    for ly in 0..sh_h {
+        let dst_row = (sh_y0 + ly) * wi * 4;
+        let sh_row = ly * sh_w * 4;
+        for lx in 0..sh_w {
+            let si = sh_row + lx * 4;
+            let sa_u8 = sh_buf[si + 3];
+            if sa_u8 == 0 {
+                continue;
+            }
+            let di = dst_row + (sh_x0 + lx) * 4;
+            let oa_u8 = buf[di + 3];
+            if oa_u8 == 255 {
+                continue;
+            }
+            let oa = f32::from(oa_u8) / 255.0;
+            let sa = f32::from(sa_u8) / 255.0;
+            let out_a = oa + sa * (1.0 - oa);
+            if out_a <= 1e-5 {
+                continue;
+            }
+            let inv = 1.0 / out_a;
+            let s_w = sa * (1.0 - oa);
+            for c in 0..3 {
+                let oc = (f32::from(buf[di + c]) * oa + f32::from(sh_buf[si + c]) * s_w) * inv;
+                buf[di + c] = oc.clamp(0.0, 255.0) as u8;
+            }
+            buf[di + 3] = (out_a * 255.0).clamp(0.0, 255.0) as u8;
         }
-        let out_a = oa + sa * (1.0 - oa);
-        if out_a <= 1e-5 {
-            continue;
-        }
-        let inv = 1.0 / out_a;
-        for c in 0..3 {
-            let oc = (f32::from(orig[i + c]) * oa + f32::from(sh_buf[i + c]) * sa * (1.0 - oa)) * inv;
-            buf[i + c] = oc.clamp(0.0, 255.0) as u8;
-        }
-        buf[i + 3] = (out_a * 255.0).clamp(0.0, 255.0) as u8;
     }
 }
 

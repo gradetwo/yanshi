@@ -923,3 +923,79 @@ fn test_diagnostics_integrity_flexible_serde_and_point_light_no_clipping() {
     assert!(joined.contains("missing_matte"), "must detect dangling matte: {joined}");
     assert!(joined.contains("大于 out_frame"), "must detect inverted window: {joined}");
 }
+
+#[test]
+fn test_perf_optimizations_rim_cast_shadow_letterbox_and_parallel_contact_sheet() {
+    use yanshi_animation::text_and_fx::{apply_cast_shadow_in_place, apply_rim_light_in_place};
+    use yanshi_animation::{CastShadow, RimLight};
+
+    // 1. RimLight in-place (zero alpha_copy) preserves alpha and highlights lit edge
+    let (w, h) = (160u32, 120u32);
+    let mut buf = vec![0u8; (w * h * 4) as usize];
+    for y in 30..90 {
+        for x in 50..110 {
+            let o = ((y * w + x) * 4) as usize;
+            buf[o] = 40;
+            buf[o + 1] = 44;
+            buf[o + 2] = 52;
+            buf[o + 3] = 255;
+        }
+    }
+    let alpha_before: Vec<u8> = buf.chunks_exact(4).map(|p| p[3]).collect();
+    apply_rim_light_in_place(
+        &mut buf,
+        w,
+        h,
+        RimLight {
+            angle_deg: 180.0, // light from left (-x)
+            follow_point_light: false,
+            color: [255, 220, 140, 255],
+            width_px: 4.0,
+            intensity: 1.4,
+        },
+        None,
+    );
+    let alpha_after: Vec<u8> = buf.chunks_exact(4).map(|p| p[3]).collect();
+    assert_eq!(alpha_before, alpha_after, "RimLight must not mutate alpha");
+    let left_edge_r = buf[((60 * w + 51) * 4) as usize];
+    let interior_r = buf[((60 * w + 80) * 4) as usize];
+    assert!(
+        left_edge_r > interior_r + 40,
+        "lit edge ({left_edge_r}) should be much brighter than interior ({interior_r})"
+    );
+
+    // 2. CastShadow ROI blur/composite renders shadow below feet without overwriting opaque body
+    apply_cast_shadow_in_place(
+        &mut buf,
+        w,
+        h,
+        CastShadow {
+            skew_x: 0.35,
+            scale_y: 0.25,
+            offset_y: 2.0,
+            opacity: 0.65,
+            blur_px: 2.0,
+            color: [10, 12, 18, 255],
+        },
+    );
+    let shadow_alpha = buf[((96 * w + 82) * 4 + 3) as usize];
+    assert!(shadow_alpha > 20, "CastShadow ROI should draw visible ground shadow (alpha={shadow_alpha})");
+    assert_eq!(buf[((60 * w + 80) * 4 + 3) as usize], 255, "subject interior stays opaque");
+
+    // 3. Letterbox post-process skip + parallel contact sheet + scratch_buf reuse across dynamic tracks
+    let mut proj = yanshi_animation::shot_recipes::recipe_indie_selective_rain(320, 180, 24, 48);
+    proj.post_process.letterbox_ratio = 2.39;
+    let mut eng = AnimationEngine::new(proj);
+    let f12 = eng.render_frame(12);
+    // Top bar row (y=2) and bottom bar row (y=177) must be pure black opaque letterbox
+    let top_px = &f12[((2 * 320 + 160) * 4) as usize..((2 * 320 + 160) * 4 + 4) as usize];
+    let bot_px = &f12[((177 * 320 + 160) * 4) as usize..((177 * 320 + 160) * 4 + 4) as usize];
+    assert_eq!(top_px, &[0, 0, 0, 255], "top letterbox bar must be pure black");
+    assert_eq!(bot_px, &[0, 0, 0, 255], "bottom letterbox bar must be pure black");
+
+    // Parallel contact sheet and smart contact sheet
+    let (cw, ch, sheet) = eng.render_contact_sheet(6, 3, 120);
+    assert!(cw > 300 && ch > 100 && sheet.len() == (cw * ch * 4) as usize);
+    let (sw, sh, smart) = eng.render_smart_contact_sheet(6, 3, 120);
+    assert!(sw > 300 && sh > 100 && smart.len() == (sw * sh * 4) as usize);
+}
