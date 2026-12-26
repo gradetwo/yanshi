@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::atmosphere_and_gauges::GaugeKind;
+
 use crate::camera::Camera2D;
 use crate::keyframe::{AnimTrack, Easing, Transform2D};
 use crate::rig::Rig2D;
@@ -409,6 +411,95 @@ pub enum TrackKind {
         time_scale: f32,
         #[serde(default)]
         clip_rect: Option<[f32; 4]>,
+    },
+    /// 实景摇曳点光源轨（烛火、火盆、霓虹灯晕、LED 指示灯）。
+    PointLight {
+        canvas_w: u32,
+        canvas_h: u32,
+        x: f32,
+        y: f32,
+        #[serde(default = "default_light_radius")]
+        radius: f32,
+        #[serde(default = "default_light_color")]
+        color: [u8; 4],
+        #[serde(default = "default_one_f32")]
+        intensity: f32,
+        #[serde(default = "default_flicker_hz")]
+        flicker_hz: f32,
+        #[serde(default = "default_flicker_amp")]
+        flicker_amp: f32,
+        #[serde(default = "default_falloff_pow")]
+        falloff_power: f32,
+        #[serde(default = "default_particle_seed")]
+        seed: u64,
+    },
+    /// 流转烟雾 / 鬼雾 / 气场云雾轨（Domain-Warped fBM）。
+    SmokeFlow {
+        canvas_w: u32,
+        canvas_h: u32,
+        #[serde(default = "default_smoke_primary")]
+        primary_color: [u8; 4],
+        #[serde(default = "default_smoke_secondary")]
+        secondary_color: [u8; 4],
+        #[serde(default = "default_smoke_flow_x")]
+        flow_x: f32,
+        #[serde(default)]
+        flow_y: f32,
+        #[serde(default = "default_smoke_scale")]
+        scale: f32,
+        #[serde(default = "default_one_f32")]
+        turbulence: f32,
+        #[serde(default = "default_one_f32")]
+        density: f32,
+        #[serde(default)]
+        region: Option<[f32; 4]>,
+        #[serde(default = "default_particle_seed")]
+        seed: u64,
+    },
+    /// 程序化复古仪表 / 合成器控件轨（VU 表、旋钮、CRT 示波器、进度条）。
+    ProceduralGauge {
+        canvas_w: u32,
+        canvas_h: u32,
+        #[serde(default)]
+        gauge_kind: GaugeKind,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        value: AnimTrack<f32>,
+        #[serde(default = "default_gauge_primary")]
+        primary_color: [u8; 4],
+        #[serde(default = "default_gauge_accent")]
+        accent_color: [u8; 4],
+        #[serde(default = "default_gauge_bg")]
+        bg_color: [u8; 4],
+        #[serde(default = "default_gauge_outline")]
+        outline_color: [u8; 4],
+        #[serde(default = "default_particle_seed")]
+        seed: u64,
+    },
+    /// 物理垂悬线缆轨（模块化合成器跳线、电线、灯笼绳）。
+    Cable {
+        canvas_w: u32,
+        canvas_h: u32,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        #[serde(default = "default_cable_sag")]
+        sag_px: f32,
+        #[serde(default = "default_cable_sway")]
+        sway_amp: f32,
+        #[serde(default = "default_cable_hz")]
+        sway_hz: f32,
+        #[serde(default = "default_cable_thick")]
+        thickness: f32,
+        #[serde(default = "default_gauge_accent")]
+        color: [u8; 4],
+        #[serde(default)]
+        outline_color: Option<[u8; 4]>,
+        #[serde(default = "default_particle_seed")]
+        seed: u64,
     },
     /// 体积光柱 / 丁达尔光束轨（适合暗室窗光、天降神光与领域展开氛围）。
     VolumetricRays {
@@ -978,6 +1069,24 @@ pub struct PostProcess {
     /// 全屏氛围染色叠加 `[r, g, b, a]`（`a=0` 关闭，适合蓝天→幽绿暗室→血红末日分段调色）。
     #[serde(default)]
     pub tint_rgba: [u8; 4],
+    /// 选择性留色目标色相角（0..360 度，None=关闭；如 24° 仅保留橙色毛线帽，背景其余色彩压低）。
+    #[serde(default)]
+    pub selective_hue_deg: Option<f32>,
+    /// 选择性留色色相容差（度，默认 28.0）。
+    #[serde(default = "default_selective_tol")]
+    pub selective_hue_tolerance: f32,
+    /// 选择性留色开启时的背景饱和度倍率（0.0..1.0，默认 0.12）。
+    #[serde(default = "default_selective_bg_sat")]
+    pub selective_bg_saturation: f32,
+    /// 径向缩放冲击模糊强度（0..1，适合破门冲刺/镜头急推爆点）。
+    #[serde(default)]
+    pub radial_blur_strength: f32,
+    /// 径向缩放模糊归一化焦点 `[cx, cy]`（默认 `[0.5, 0.5]`）。
+    #[serde(default = "default_radial_center")]
+    pub radial_blur_center: [f32; 2],
+    /// 复古丝网印/16mm 胶片灰尘斑点强度（0..1，默认 0 关闭）。
+    #[serde(default)]
+    pub dust_specks_strength: f32,
 }
 
 /// 后处理关键帧（允许震屏、闪白、色调、暗角、泛光等随时间或按镜头变化）。
@@ -1032,6 +1141,12 @@ impl Default for PostProcess {
             posterize_levels: 0,
             exposure_flash: 0.0,
             tint_rgba: [0, 0, 0, 0],
+            selective_hue_deg: None,
+            selective_hue_tolerance: default_selective_tol(),
+            selective_bg_saturation: default_selective_bg_sat(),
+            radial_blur_strength: 0.0,
+            radial_blur_center: default_radial_center(),
+            dust_specks_strength: 0.0,
         }
     }
 }
@@ -1051,6 +1166,9 @@ impl PostProcess {
             || self.posterize_levels >= 2
             || self.exposure_flash > 0.002
             || self.tint_rgba[3] > 0
+            || self.selective_hue_deg.is_some()
+            || self.radial_blur_strength > 0.002
+            || self.dust_specks_strength > 0.002
     }
 
     /// 在指定帧 `frame` 采样后处理状态（若 `keyframes` 为空则直接返回静态 `self`）。
@@ -1107,6 +1225,20 @@ impl PostProcess {
                         lerp_u8(va.tint_rgba[2], vb.tint_rgba[2]),
                         lerp_u8(va.tint_rgba[3], vb.tint_rgba[3]),
                     ],
+                    selective_hue_deg: match (va.selective_hue_deg, vb.selective_hue_deg) {
+                        (Some(ha), Some(hb)) => Some(lerp(ha, hb)),
+                        (Some(h), None) if t < 0.5 => Some(h),
+                        (None, Some(h)) if t >= 0.5 => Some(h),
+                        _ => None,
+                    },
+                    selective_hue_tolerance: lerp(va.selective_hue_tolerance, vb.selective_hue_tolerance),
+                    selective_bg_saturation: lerp(va.selective_bg_saturation, vb.selective_bg_saturation),
+                    radial_blur_strength: lerp(va.radial_blur_strength, vb.radial_blur_strength),
+                    radial_blur_center: [
+                        lerp(va.radial_blur_center[0], vb.radial_blur_center[0]),
+                        lerp(va.radial_blur_center[1], vb.radial_blur_center[1]),
+                    ],
+                    dust_specks_strength: lerp(va.dust_specks_strength, vb.dust_specks_strength),
                 };
             }
         }
@@ -1384,6 +1516,27 @@ impl AnimationProject {
 
 
 fn default_one_u32() -> u32 { 1 }
+fn default_light_radius() -> f32 { 220.0 }
+fn default_light_color() -> [u8; 4] { [255, 190, 96, 230] }
+fn default_flicker_hz() -> f32 { 6.5 }
+fn default_flicker_amp() -> f32 { 0.14 }
+fn default_falloff_pow() -> f32 { 2.0 }
+fn default_smoke_primary() -> [u8; 4] { [48, 168, 180, 185] }
+fn default_smoke_secondary() -> [u8; 4] { [195, 232, 235, 215] }
+fn default_smoke_flow_x() -> f32 { 38.0 }
+fn default_smoke_scale() -> f32 { 86.0 }
+fn default_gauge_primary() -> [u8; 4] { [26, 24, 22, 255] }
+fn default_gauge_accent() -> [u8; 4] { [224, 78, 72, 255] }
+fn default_gauge_bg() -> [u8; 4] { [238, 226, 200, 255] }
+fn default_gauge_outline() -> [u8; 4] { [20, 18, 16, 255] }
+fn default_cable_sag() -> f32 { 64.0 }
+fn default_cable_sway() -> f32 { 8.0 }
+fn default_cable_hz() -> f32 { 0.9 }
+fn default_cable_thick() -> f32 { 4.5 }
+fn default_selective_tol() -> f32 { 28.0 }
+fn default_selective_bg_sat() -> f32 { 0.12 }
+fn default_radial_center() -> [f32; 2] { [0.5, 0.5] }
+
 fn default_rays_angle() -> f32 { 75.0 }
 fn default_rays_spread() -> f32 { 50.0 }
 fn default_rays_count() -> u32 { 9 }

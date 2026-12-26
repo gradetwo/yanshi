@@ -21,6 +21,7 @@ pub mod rig;
 pub mod sequencer;
 pub mod shot_recipes;
 pub mod text_and_fx;
+pub mod atmosphere_and_gauges;
 pub mod warp_and_vfx;
 
 pub use text_and_fx::{DropShadow, LayerEffects, LightSweep, OuterGlow, ParticleKind, Reflection, TextAlign, TextStaggerMode};
@@ -35,6 +36,7 @@ pub use rig::{
 };
 pub use media::{extract_video_frames_cached, load_bitmap_source, load_image_rgba, load_subtitles, parse_ass, parse_srt, LoadedRgba, SubtitleCue};
 pub use sequencer::{export_shot_sequence, GlobalSubtitleConfig, ShotClip, ShotSequence, ShotSequenceReport};
+pub use atmosphere_and_gauges::{CableParams, GaugeKind, PointLightParams, ProceduralGaugeParams, SmokeFlowParams};
 pub use warp_and_vfx::{apply_mesh_warp, apply_perspective_quad, rasterize_volumetric_rays, render_custom_sprite_particles, MeshWarp, MeshWarpKeyframe, PerspectiveQuad, VolumetricRaysParams};
 pub use timeline::{
     PostProcessKeyframe, SlotAsset, SlotCue,

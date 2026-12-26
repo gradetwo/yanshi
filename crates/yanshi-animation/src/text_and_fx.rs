@@ -66,6 +66,12 @@ pub enum ParticleKind {
     SpeedLines,
     /// 自定义位图贴图粒子（飞舞钞票、碎石、火星、树叶、烟雾团）。
     CustomSprite,
+    /// 斜向高速雨丝（适合暴雨山坡、雨夜街景）。
+    Rain,
+    /// 多景深轻盈飘雪/灰烬微粒。
+    Snow,
+    /// 黑白漫画强冲击放射尖刺线（粗细渐变、边缘直刺画面中心）。
+    ComicImpact,
 }
 
 /// 图层投影特效。
@@ -202,7 +208,19 @@ pub struct LayerEffects {
     /// 每层残影不透明度衰减系数（0.2..0.85，默认 0.55）。
     #[serde(default = "default_afterimage_decay")]
     pub afterimage_decay: f32,
+    /// 有机湍流位移幅度（像素，0=关闭；适合幽灵晃动、烛火热浪、丝网印水波）。
+    #[serde(default)]
+    pub turbulence_amp: f32,
+    /// 有机湍流空间尺度（像素，默认 48.0）。
+    #[serde(default = "default_turb_scale")]
+    pub turbulence_scale: f32,
+    /// 有机湍流动画频率（Hz，默认 1.5）。
+    #[serde(default = "default_turb_hz")]
+    pub turbulence_hz: f32,
 }
+
+fn default_turb_scale() -> f32 { 48.0 }
+fn default_turb_hz() -> f32 { 1.5 }
 
 fn default_afterimage_step() -> f32 { 0.65 }
 fn default_afterimage_decay() -> f32 { 0.55 }
@@ -223,6 +241,7 @@ impl LayerEffects {
             && self.perspective.is_none()
             && self.mesh_warp.is_none()
             && self.afterimage_count == 0
+            && self.turbulence_amp.abs() < 0.05
     }
 
     #[must_use]
@@ -1293,6 +1312,61 @@ pub fn rasterize_particles_rgba(buf: &mut [u8], w: u32, h: u32, p: &ParticleRend
                     }
                     let rad_px = (base_thick * (0.25 + 0.95 * frac)).max(0.8);
                     draw_soft_disc(buf, w, h, lx, ly, rad_px, col, 0.35 + 0.65 * frac, false);
+                }
+            }
+            ParticleKind::Rain => {
+                let speed = p.speed_px_per_sec.max(180.0) * (0.75 + 0.5 * r2);
+                let slant_x = if p.drift_x.abs() > 1.0 { p.drift_x } else { -speed * 0.22 };
+                let vy = speed + p.drift_y.abs();
+                let x_cur = rx + (r0 * rw + slant_x * t_sec).rem_euclid(rw.max(1.0));
+                let y_cur = ry + (r1 * rh + vy * t_sec).rem_euclid(rh.max(1.0));
+                let streak_len = (size * 3.8).clamp(14.0, 96.0);
+                let mag = slant_x.hypot(vy).max(1.0);
+                let ux = slant_x / mag;
+                let uy = vy / mag;
+                let steps = (streak_len / 2.5).clamp(5.0, 32.0) as u32;
+                let alpha = (0.28 + 0.55 * r2).clamp(0.15, 0.9);
+                let r_px = (size * 0.11).clamp(0.6, 2.2);
+                for st in 0..steps {
+                    let f = st as f32 / steps as f32;
+                    let lx = x_cur - ux * streak_len * f;
+                    let ly = y_cur - uy * streak_len * f;
+                    draw_soft_disc(buf, w, h, lx, ly, r_px, col, alpha * (1.0 - f * 0.75), false);
+                }
+            }
+            ParticleKind::Snow => {
+                let speed = p.speed_px_per_sec.max(20.0) * (0.5 + 0.7 * r2);
+                let sway = libm::sinf(t_sec * (1.2 + r1 * 1.8) + r0 * std::f32::consts::TAU) * (14.0 + size * 1.2);
+                let x_cur = rx + (r0 * rw + p.drift_x * t_sec + sway).rem_euclid(rw.max(1.0));
+                let y_cur = ry + (r1 * rh + (speed + p.drift_y) * t_sec).rem_euclid(rh.max(1.0));
+                let r_px = (size * 0.42).clamp(1.2, 10.0);
+                let alpha = (0.45 + 0.5 * r2).clamp(0.2, 0.95);
+                draw_soft_disc(buf, w, h, x_cur, y_cur, r_px, col, alpha, true);
+            }
+            ParticleKind::ComicImpact => {
+                let step = (t_sec * 12.0).floor() as u64;
+                let s_idx = (i as u64).wrapping_add(step.wrapping_mul(97));
+                let a0 = (hash_u64(p.seed ^ s_idx.wrapping_mul(0x9E37_79B9_7F4A_7C15)) as f32) / (u64::MAX as f32);
+                let a1 = (hash_u64(p.seed ^ s_idx.wrapping_mul(0xBF58_476D_1CE4_E5B9)) as f32) / (u64::MAX as f32);
+                let angle = a0 * std::f32::consts::TAU;
+                let fcx = rx + rw * 0.5 + p.drift_x;
+                let fcy = ry + rh * 0.5 + p.drift_y;
+                let max_r = rw.hypot(rh) * 0.65;
+                let inner_r = max_r * (0.24 + 0.28 * a1);
+                let ca = libm::cosf(angle);
+                let sa = libm::sinf(angle);
+                let steps = ((max_r - inner_r) / 2.2).clamp(14.0, 150.0) as u32;
+                let base_thick = (size * 0.45).clamp(2.0, 12.0);
+                for st in 0..steps {
+                    let frac = st as f32 / steps as f32;
+                    let rad = inner_r + frac * (max_r - inner_r);
+                    let lx = fcx + ca * rad;
+                    let ly = fcy + sa * rad;
+                    if lx < -16.0 || ly < -16.0 || lx > w as f32 + 16.0 || ly > h as f32 + 16.0 {
+                        continue;
+                    }
+                    let rad_px = (base_thick * frac * frac).max(0.7);
+                    draw_soft_disc(buf, w, h, lx, ly, rad_px, col, 0.92, false);
                 }
             }
         }
