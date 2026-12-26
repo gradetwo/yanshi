@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::spectral_engine::km8::TileSlotSpec;
-use crate::spectral_engine::{continuous_feibai_mask, SpectralInkWorld, StrokeMaxLayer};
+use crate::spectral_engine::{continuous_feibai_mask_ex, SpectralInkWorld, StrokeMaxLayer};
 use crate::tile_field::TileCoord;
 
 /// 单采样点 Agent 轨迹控制输入（毫米-秒制）。
@@ -186,6 +186,15 @@ pub fn generate_leash_teardrop_stamps_reported(
     samples: &[LeashStrokeSample],
     cfg: LeashBrushConfig,
 ) -> (Vec<TeardropStamp>, LeashStrokeReport) {
+    generate_leash_teardrop_stamps_reported_ex(samples, cfg, false)
+}
+
+/// 带可选速度/驻留注水调制的笔根牵引泪滴足迹序列生成器（含回执）。
+pub fn generate_leash_teardrop_stamps_reported_ex(
+    samples: &[LeashStrokeSample],
+    cfg: LeashBrushConfig,
+    dwell_water_modulation: bool,
+) -> (Vec<TeardropStamp>, LeashStrokeReport) {
     let mut log = ClampLog::default();
     let eff = LeashBrushConfig {
         max_width_mm: log.clamp("max_width_mm", cfg.max_width_mm, 0.4, 80.0),
@@ -262,6 +271,7 @@ pub fn generate_leash_teardrop_stamps_reported(
     let mut elapsed = 0.0f32;
     let mut distance = 0.0f32;
     let mut speed = 0.0f32;
+    let mut dwell_ms = 0.0f32;
     let mut momentum = 0.0f32;
     let mut heading = [1.0f32, 0.0f32];
     // 转折顿挫：以锚点朝向累计转角，超阈值在折角处顿笔成墨团。
@@ -297,6 +307,7 @@ pub fn generate_leash_teardrop_stamps_reported(
                       step_len: f32,
                       dist_acc: f32,
                       spd: f32,
+                      dwell_cur_ms: f32,
                       entry: f32,
                       tilt: f32,
                       pigment_boost: f32,
@@ -332,9 +343,16 @@ pub fn generate_leash_teardrop_stamps_reported(
         let load_frac = (*load / 0.55).min(1.0);
         let pigment_mass =
             eff.pigment_strength * pigment_boost * (0.22 + 0.78 * libm::powf(load_frac, 0.8));
-        let water_mm = ((0.006 + 0.045 * (*load) * (*load) + 0.08 * (*load - 0.75).max(0.0))
+        let mut water_mm = ((0.006 + 0.045 * (*load) * (*load) + 0.08 * (*load - 0.75).max(0.0))
             * (0.35 + 0.65 * entry))
             / (1.0 + 0.5 * speed_n);
+        if dwell_water_modulation {
+            let slow_t = (spd / 240.0).clamp(0.0, 1.0);
+            let slow_s = slow_t * slow_t * (3.0 - 2.0 * slow_t);
+            let vel_scale = 1.48 - 0.98 * slow_s;
+            let dwell_boost = 1.0 + 0.60 * (dwell_cur_ms.max(0.0) / 140.0).sqrt().min(1.5);
+            water_mm *= (vel_scale * dwell_boost).clamp(0.45, 2.35);
+        }
 
         out.push(TeardropStamp {
             tip_mm: tp,
@@ -361,6 +379,7 @@ pub fn generate_leash_teardrop_stamps_reported(
         root,
         tip,
         width,
+        0.0,
         0.0,
         0.0,
         0.0,
@@ -429,6 +448,11 @@ pub fn generate_leash_teardrop_stamps_reported(
         if seg_len > 0.03 {
             heading = [sx / seg_len, sy / seg_len];
             speed += (seg_len / dt - speed) * 0.35;
+            if speed < 50.0 {
+                dwell_ms = (dwell_ms + dt * 1000.0 * (1.0 - speed / 50.0)).min(450.0);
+            } else {
+                dwell_ms *= (-dt / 0.08).exp();
+            }
             // 转折顿挫：累计转角超 ~40° 且离锚点够远时，在折角处顿笔成团
             // （宽度与沉积同步抬升，MAX 提交下仍读作顿笔墨团而非圆角）。
             match anchor_heading {
@@ -455,6 +479,7 @@ pub fn generate_leash_teardrop_stamps_reported(
                                 0.0,
                                 distance,
                                 speed * 0.3,
+                                dwell_ms + 80.0 * dun,
                                 1.0,
                                 tilt * 0.4,
                                 1.0 + 0.45 * dun,
@@ -492,6 +517,7 @@ pub fn generate_leash_teardrop_stamps_reported(
                     step_len,
                     distance,
                     speed,
+                    dwell_ms,
                     entry,
                     tilt,
                     1.0,
@@ -510,6 +536,7 @@ pub fn generate_leash_teardrop_stamps_reported(
             ];
             width = new_width;
             speed *= 0.9;
+            dwell_ms = (dwell_ms + dt * 1000.0).min(450.0);
             push_stamp(
                 &mut out,
                 root,
@@ -518,6 +545,7 @@ pub fn generate_leash_teardrop_stamps_reported(
                 0.0,
                 distance,
                 speed,
+                dwell_ms,
                 entry,
                 tilt,
                 1.0,
@@ -567,6 +595,7 @@ pub fn generate_leash_teardrop_stamps_reported(
                 step_len,
                 distance,
                 momentum,
+                0.0,
                 1.0,
                 0.0,
                 1.0,
@@ -605,7 +634,12 @@ impl SpectralInkWorld {
         fluid_dt_s: f32,
         evaporation_enabled: bool,
     ) -> LeashStrokeReport {
-        let (stamps, report) = generate_leash_teardrop_stamps_reported(samples, cfg);
+        let (stamps, report) = generate_leash_teardrop_stamps_reported_ex(
+            samples,
+            cfg,
+            self.physics_tuning.dwell_pinning_and_laid_anisotropy,
+        );
+        let curved_slits = self.physics_tuning.curved_feibai_slits;
         if stamps.is_empty() {
             return report;
         }
@@ -662,11 +696,11 @@ impl SpectralInkWorld {
                     }
                     let u = ((d + edge_mm) / (2.0 * edge_mm)).clamp(0.0, 1.0);
                     let cov = 1.0 - u * u * (3.0 - 2.0 * u);
-                    if cov <= 1e-4 {
+                    if cov <= 1e-4 || cov <= max_layer.peek(coord, ti) + 1e-4 {
                         continue;
                     }
                     let dry_eff = st.dryness + 0.80 * st.side_bias * tip_side;
-                    let feibai = continuous_feibai_mask(
+                    let feibai = continuous_feibai_mask_ex(
                         px_mm,
                         py_mm,
                         st.root_mm[0],
@@ -678,6 +712,7 @@ impl SpectralInkWorld {
                         dry_eff,
                         grain_h,
                         st.seed,
+                        curved_slits,
                     );
                     let target_cov = (cov * feibai).clamp(0.0, 1.0);
                     let delta_cov = max_layer.take_delta(coord, ti, target_cov);

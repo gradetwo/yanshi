@@ -150,6 +150,18 @@ pub fn bake_substrate_tile(
     canvas: CanvasPhysicalSpec,
     paper: PaperPhysicalSpec,
 ) -> Box<SubstrateTile> {
+    bake_substrate_tile_with_options(seed, tx, ty, canvas, paper, false)
+}
+
+/// 可选加强竹帘纹横向各向异性（`laid_anisotropy_boost = true`）的基底瓦片烘焙。
+pub fn bake_substrate_tile_with_options(
+    seed: u64,
+    tx: i32,
+    ty: i32,
+    canvas: CanvasPhysicalSpec,
+    paper: PaperPhysicalSpec,
+    laid_anisotropy_boost: bool,
+) -> Box<SubstrateTile> {
     let mut tile = Box::new(SubstrateTile {
         d_xx_u8: [0u8; TILE_PIXELS],
         d_yy_u8: [0u8; TILE_PIXELS],
@@ -366,14 +378,19 @@ pub fn bake_substrate_tile(
         let y_mm = (py as f32 + 0.5) * dx_mm;
         let lian_c = libm::cosf(y_mm * inv_lian_pi);
         let lian_wave = lian_c * lian_c;
-        let base_dxx = 0.78 + chi_lian * lian_wave;
+        let (base_dxx, base_dyy) = if laid_anisotropy_boost {
+            // 加强竹帘纹横向导水（约 1.8x-2.1x 横纵比），且严格基于全局 y_mm 保证零瓦片接缝
+            (1.12 + chi_lian * 1.60 * lian_wave, 0.56)
+        } else {
+            (0.78 + chi_lian * lian_wave, 0.78)
+        };
         let base_h = 0.34 + 0.14 * lian_wave;
         let row_base = ly * TILE_SIZE;
         for lx in 0..TILE_SIZE {
             let idx = row_base + lx;
             // 严格对称正定性保护：|D_xy| <= 0.85 * sqrt(D_xx * D_yy)
             let d_xx = (base_dxx + d_xx_acc[idx]).clamp(D_DIAG_MIN, D_DIAG_MAX);
-            let d_yy = (0.78 + d_yy_acc[idx]).clamp(D_DIAG_MIN, D_DIAG_MAX);
+            let d_yy = (base_dyy + d_yy_acc[idx]).clamp(D_DIAG_MIN, D_DIAG_MAX);
             let xy_lim = (0.85 * (d_xx * d_yy).sqrt()).min(D_XY_MAX);
             let d_xy = d_xy_acc[idx].clamp(-xy_lim, xy_lim);
 

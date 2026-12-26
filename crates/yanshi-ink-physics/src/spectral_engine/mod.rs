@@ -17,7 +17,8 @@ pub mod xpbd_bristle;
 use std::collections::BTreeMap;
 
 pub use fiber_tensor::{
-    analytic_fiber_kernel, bake_substrate_tile, gold_fleck_mask_mm, SubstrateTile,
+    analytic_fiber_kernel, bake_substrate_tile, bake_substrate_tile_with_options,
+    gold_fleck_mask_mm, SubstrateTile,
 };
 use fiber_tensor::{exp_neg_fast_lut, exp_neg_lut};
 pub use gpu_backend::{
@@ -27,11 +28,11 @@ use grid_reservoir::{pow_one_minus_1p3_lut, pow_one_minus_1p4_lut};
 pub use grid_reservoir::{GridReservoirState, MAX_BRUSH_PIGMENTS};
 pub use ink_idioms::{synthesize_ink_idiom, InkIdiomReport, InkIdiomSpec, InkIdiomStroke};
 pub use km8::{
-    km_layer_over_8band, km_layer_over_8band_subpixel, linear_srgb_to_cielab, linear_to_srgb_u8,
-    paper_observed_linear_srgb, saunderson_observe_8band, spectrum_to_linear_srgb,
-    srgb_u8_to_linear, CanvasPhysicalSpec, DualSourceBlendSample, PaperPhysicalSpec, SimMode,
-    SpectralFixtureTile, TileSlotSpec, EMPTY_PIGMENT_ID, KM_BANDS, KM_WAVELENGTHS_NM,
-    MERGED_PIGMENT_ID, TILE_PIXELS, TILE_SIZE,
+    km_layer_over_8band, km_layer_over_8band_subpixel, km_layer_over_8band_tuned,
+    linear_srgb_to_cielab, linear_to_srgb_u8, paper_observed_linear_srgb, saunderson_observe_8band,
+    saunderson_observe_8band_tuned, spectrum_to_linear_srgb, srgb_u8_to_linear, CanvasPhysicalSpec,
+    DualSourceBlendSample, PaperPhysicalSpec, SimMode, SpectralFixtureTile, TileSlotSpec,
+    EMPTY_PIGMENT_ID, KM_BANDS, KM_WAVELENGTHS_NM, MERGED_PIGMENT_ID, TILE_PIXELS, TILE_SIZE,
 };
 pub use leash_stamp::{
     generate_leash_teardrop_stamps, generate_leash_teardrop_stamps_reported, teardrop_sdf,
@@ -124,10 +125,57 @@ fn feibai_vnoise(x: f32, y: f32) -> f32 {
     ab + (cd - ab) * uy
 }
 
+#[inline(always)]
+fn feibai_vnoise1(x: f32, salt: i32) -> f32 {
+    let ix = x.floor() as i32;
+    let fx = x - (ix as f32);
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let a = feibai_hash21(ix, salt);
+    let b = feibai_hash21(ix + 1, salt);
+    a + (b - a) * ux
+}
+
+/// 无超越函数调用的确定性周期正弦近似（输入周期 `t`，输出 `[-1, 1]`，跨 native/wasm32 逐位一致）。
+#[inline(always)]
+fn fast_sin_turns(t: f32) -> f32 {
+    let f = t - t.floor();
+    let x = f * 2.0 - 1.0; // [-1, 1]
+    4.0 * x * (1.0 - x.abs())
+}
+
 /// 像素级弧长连续飞白遮罩 + 低干度早退零针孔保证（借鉴 Hanmo `stampContact`）：
 /// - `along_mm = stroke_arc_mm + dot(p - root, axis)` 保证相邻子步对同一根笔毛采样完全连续，无串珠感；
 /// - `dryness <= 0.02` 或 `t + soft < 0` 时直接返回 `1.0`，确保浓墨/熟宣零针孔白点；
 /// - 干笔时以双频笔毛噪声（`0.6 * bn + 0.4 * bfine`）与纸纹高度按干度动态加权。
+/// 可选物理与光学增强配置（支持逐项独立开关，便于 A/B 对比验证且保持默认基线 100% 兼容）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InkPhysicsTuning {
+    /// 1. 平滑同色浓墨底噪抑制 + 高遮盖亮色矿物颜料（胡粉/钛白）Porter-Duff 分流
+    pub km_dark_bypass_and_opaque_split: bool,
+    /// 2. 沉积掩码级负空间弧形飞白切缝 + 高枯度外毛脱落（不擦除画布已有墨层）
+    pub curved_feibai_slits: bool,
+    /// 3. 速度/驻留驱动注水 + 干湿带沉积钉扎（水线） + 加强竹帘纹各向异性毛细扩散
+    pub dwell_pinning_and_laid_anisotropy: bool,
+}
+
+impl InkPhysicsTuning {
+    pub const fn baseline() -> Self {
+        Self {
+            km_dark_bypass_and_opaque_split: false,
+            curved_feibai_slits: false,
+            dwell_pinning_and_laid_anisotropy: false,
+        }
+    }
+
+    pub const fn enhanced() -> Self {
+        Self {
+            km_dark_bypass_and_opaque_split: true,
+            curved_feibai_slits: true,
+            dwell_pinning_and_laid_anisotropy: true,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[inline]
 pub fn continuous_feibai_mask(
@@ -142,6 +190,41 @@ pub fn continuous_feibai_mask(
     dryness: f32,
     paper_grain: f32,
     seed: f32,
+) -> f32 {
+    continuous_feibai_mask_ex(
+        px_mm,
+        py_mm,
+        root_x_mm,
+        root_y_mm,
+        axis_x,
+        axis_y,
+        radius_mm,
+        stroke_arc_mm,
+        dryness,
+        paper_grain,
+        seed,
+        false,
+    )
+}
+
+/// 扩展版弧长连续飞白遮罩：当 `curved_slits = true` 且 `dryness > 0.18` 时，
+/// 在**当前笔划沉积掩码内部**叠加弧形横向扭曲、7–13 道间歇开合的负空间飞白切缝以及高枯度外毛脱落，
+/// 彻底打破机械平行条纹，同时绝不擦除画布上已有底墨。
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn continuous_feibai_mask_ex(
+    px_mm: f32,
+    py_mm: f32,
+    root_x_mm: f32,
+    root_y_mm: f32,
+    axis_x: f32,
+    axis_y: f32,
+    radius_mm: f32,
+    stroke_arc_mm: f32,
+    dryness: f32,
+    paper_grain: f32,
+    seed: f32,
+    curved_slits: bool,
 ) -> f32 {
     let dry = dryness.clamp(0.0, 1.35);
     let smooth_dry = {
@@ -160,13 +243,69 @@ pub fn continuous_feibai_mask(
     let lat = (rx * (-axis_y) + ry * axis_x) / radius_mm.max(0.25);
     let hairs = 7.0 + radius_mm * 1.4;
     let along = stroke_arc_mm + rx * axis_x + ry * axis_y;
-    let bn = feibai_vnoise(lat * hairs + seed * 31.0, along * 0.16);
-    let bfine = feibai_vnoise(lat * hairs * 1.9 + seed * 11.0, along * 0.34);
+    let use_slits = curved_slits && dry > 0.18;
+    let seed_i = (seed * 997.0) as i32;
+    let lat_eff = if use_slits {
+        // 1D 沿弧长弯曲（2 次哈希替代 2D 4 次哈希）
+        let bend = (feibai_vnoise1(along * 0.065 + seed * 17.0, 23) - 0.5) * 0.34;
+        lat + bend
+    } else {
+        lat
+    };
+
+    let bn = feibai_vnoise(lat_eff * hairs + seed * 31.0, along * 0.16);
+    let bfine = feibai_vnoise(lat_eff * hairs * 1.9 + seed * 11.0, along * 0.34);
     let carry = 0.72 * bn + 0.28 * bfine;
     let hair_share = 0.62 + 0.20 * dry.min(1.0);
     let val = hair_share * carry + (1.0 - hair_share) * paper_grain.clamp(0.0, 1.0);
     let u = ((val - (t - soft)) / (2.0 * soft)).clamp(0.0, 1.0);
-    u * u * (3.0 - 2.0 * u)
+    let mut mask = u * u * (3.0 - 2.0 * u);
+
+    // 基础飞白已全透明时早退，跳过后续切缝计算
+    if use_slits && mask > 1e-4 {
+        // O(1) 弧长锁定负空间弧形飞白切缝（零超越函数、全 1D 哈希）：
+        let slit_ramp = {
+            let s = ((dry - 0.16) / 0.34).clamp(0.0, 1.0);
+            s * s * (3.0 - 2.0 * s)
+        };
+        let slit_freq = 3.6 + 2.4 * slit_ramp;
+        let meander = 0.30 * fast_sin_turns(along * 0.021 + seed * 3.07)
+            + 0.14 * fast_sin_turns(along * 0.037 + lat * 0.35 + seed * 1.13);
+        let phase = (lat_eff + 1.0) * slit_freq + meander;
+        let cell_id = phase.floor() as i32;
+        let frac = phase - (cell_id as f32);
+        let j_center = 0.28 + 0.44 * feibai_hash21(cell_id.wrapping_mul(17) + 5, seed_i);
+        let half_w = 0.18 + 0.22 * slit_ramp;
+        let dist = (frac - j_center).abs() / half_w;
+        if dist < 1.38 {
+            // 仅当像素落入切缝作用宽度内时才采样 1D 间歇开合噪声
+            let open_n = feibai_vnoise1(
+                along * 0.085 + seed * 5.0,
+                cell_id.wrapping_mul(37) ^ seed_i,
+            );
+            let open_w = {
+                let ow = ((open_n - (0.50 - 0.32 * slit_ramp)) / 0.20).clamp(0.0, 1.0);
+                ow * ow * (3.0 - 2.0 * ow)
+            };
+            if open_w > 1e-3 {
+                let p = (1.0 - dist * 0.72).clamp(0.0, 1.0);
+                let slit_profile = p * p * (3.0 - 2.0 * p);
+                let slit_depth = (0.88 + 0.12 * slit_ramp) * open_w * (0.35 + 0.65 * slit_ramp);
+                mask *= (1.0 - slit_depth * slit_profile).clamp(0.0, 1.0);
+            }
+        }
+
+        if lat.abs() > 0.42 && dry > 0.42 {
+            let edge_r = ((lat.abs() - 0.42) / 0.55).clamp(0.0, 1.0);
+            let edge_s = edge_r * edge_r * (3.0 - 2.0 * edge_r);
+            let dry_hi = ((dry - 0.42) / 0.55).clamp(0.0, 1.0);
+            let outer_keep =
+                1.0 - 0.62 * edge_s * dry_hi * (1.0 - 0.40 * paper_grain.clamp(0.0, 1.0));
+            mask = (mask * outer_keep).clamp(0.0, 1.0);
+        }
+    }
+
+    mask
 }
 
 /// 单笔 `MAX` 增量提交追踪器（稀疏瓦片存储每像素已提交的峰值覆盖/水墨增量）。
@@ -179,6 +318,12 @@ impl StrokeMaxLayer {
         Self {
             tiles: BTreeMap::new(),
         }
+    }
+
+    /// 只读查询像素 `(coord, ti)` 当前已提交的峰值覆盖（用于飞白等重计算前置剪枝，严格无损）。
+    #[inline]
+    pub(crate) fn peek(&self, coord: TileCoord, ti: usize) -> f32 {
+        self.tiles.get(&coord).map_or(0.0, |buf| buf[ti])
     }
 
     /// 传入本子步对像素 `(coord, ti)` 的目标覆盖 `cov`，返回单笔 `MAX` 增量 `max(cov - prev_peak, 0)`。
@@ -219,6 +364,8 @@ pub struct SpectralInkWorld {
     /// 单笔 `MAX` 增量提交开关（借鉴 Hanmo `layer - layerDone`）：
     /// 开启后单笔内密集子步/顿笔不会在同像素无限自叠成死黑结节，跨笔画仍严格叠加。
     pub single_stroke_max_blend: bool,
+    /// 可选光学/飞白/流体物理增强配置（默认全关，保持基线 100% 兼容）。
+    pub physics_tuning: InkPhysicsTuning,
     last_backend: BackendTracker,
 }
 
@@ -246,6 +393,7 @@ impl SpectralInkWorld {
             backend_preference: ComputeBackendPreference::Auto,
             fixed_deposition_share: 0.0,
             single_stroke_max_blend: false,
+            physics_tuning: InkPhysicsTuning::baseline(),
             last_backend: BackendTracker::new(ActiveComputeBackend::Cpu),
         }
     }
@@ -281,6 +429,16 @@ impl SpectralInkWorld {
         self.single_stroke_max_blend = true;
     }
 
+    /// 配置光学/飞白/流体物理增强开关（若切换帘纹各向异性，自动清空已缓存基底瓦片以便重新烘焙）。
+    pub fn set_physics_tuning(&mut self, tuning: InkPhysicsTuning) {
+        if self.physics_tuning.dwell_pinning_and_laid_anisotropy
+            != tuning.dwell_pinning_and_laid_anisotropy
+        {
+            self.substrates.clear();
+        }
+        self.physics_tuning = tuning;
+    }
+
     /// 查询当前计算后端状态（含是否编译 GPU、硬件 GPU 可用性、适配器信息与最近执行后端）。
     pub fn compute_status(&self) -> SpectralComputeStatus {
         gpu_backend::query_status(self.backend_preference, self.last_backend.get())
@@ -302,18 +460,21 @@ impl SpectralInkWorld {
         missing.sort_unstable_by_key(|c| (c.ty, c.tx));
         missing.dedup();
 
-        if let Some((baked, backend)) = gpu_backend::try_bake_substrates_gpu(
-            self.backend_preference,
-            self.doc_seed,
-            &missing,
-            self.canvas,
-            self.paper_spec,
-        ) {
-            self.last_backend.set(backend);
-            for (c, tile) in baked {
-                self.substrates.insert(c, tile);
+        let laid_boost = self.physics_tuning.dwell_pinning_and_laid_anisotropy;
+        if !laid_boost {
+            if let Some((baked, backend)) = gpu_backend::try_bake_substrates_gpu(
+                self.backend_preference,
+                self.doc_seed,
+                &missing,
+                self.canvas,
+                self.paper_spec,
+            ) {
+                self.last_backend.set(backend);
+                for (c, tile) in baked {
+                    self.substrates.insert(c, tile);
+                }
+                return;
             }
-            return;
         }
 
         self.last_backend.set(ActiveComputeBackend::Cpu);
@@ -325,13 +486,27 @@ impl SpectralInkWorld {
             use rayon::prelude::*;
             missing
                 .par_iter()
-                .map(|&c| (c, bake_substrate_tile(seed, c.tx, c.ty, canvas, paper_spec)))
+                .map(|&c| {
+                    (
+                        c,
+                        bake_substrate_tile_with_options(
+                            seed, c.tx, c.ty, canvas, paper_spec, laid_boost,
+                        ),
+                    )
+                })
                 .collect()
         };
         #[cfg(not(feature = "parallel"))]
         let baked: Vec<(TileCoord, Box<SubstrateTile>)> = missing
             .iter()
-            .map(|&c| (c, bake_substrate_tile(seed, c.tx, c.ty, canvas, paper_spec)))
+            .map(|&c| {
+                (
+                    c,
+                    bake_substrate_tile_with_options(
+                        seed, c.tx, c.ty, canvas, paper_spec, laid_boost,
+                    ),
+                )
+            })
             .collect();
         for (c, tile) in baked {
             self.substrates.insert(c, tile);
@@ -363,9 +538,10 @@ impl SpectralInkWorld {
         let seed = self.doc_seed;
         let canvas = self.canvas;
         let paper = self.paper_spec;
-        self.substrates
-            .entry(coord)
-            .or_insert_with(|| bake_substrate_tile(seed, coord.tx, coord.ty, canvas, paper))
+        let laid_boost = self.physics_tuning.dwell_pinning_and_laid_anisotropy;
+        self.substrates.entry(coord).or_insert_with(|| {
+            bake_substrate_tile_with_options(seed, coord.tx, coord.ty, canvas, paper, laid_boost)
+        })
     }
 
     /// 懒加载 68 KB 8 波段马尔可夫干底瓦片（洒金宣自动烘焙金箔金属光谱）。
@@ -744,7 +920,7 @@ impl SpectralInkWorld {
                                 let dryness =
                                     ((dry_fac * 0.85 + speed_fac) * bite_scale).clamp(0.0, 1.35);
                                 let (px_mm, py_mm) = world.canvas.pixel_center_mm(s.px, s.py);
-                                let mask = continuous_feibai_mask(
+                                let mask = continuous_feibai_mask_ex(
                                     px_mm,
                                     py_mm,
                                     target_pose.root_x_mm,
@@ -756,6 +932,7 @@ impl SpectralInkWorld {
                                     dryness,
                                     paper_h_micro,
                                     stroke_seed,
+                                    world.physics_tuning.curved_feibai_slits,
                                 );
                                 if mask < 0.03 {
                                     continue;
@@ -906,13 +1083,16 @@ impl SpectralInkWorld {
         }
         let max_tx = self.max_tx();
         let max_ty = self.max_ty();
-        let uniforms = FluidStepUniforms::from_specs(
+        let mut uniforms = FluidStepUniforms::from_specs(
             self.canvas,
             self.paper_spec,
             dt_s,
             self.sim_mode,
             evaporation_enabled,
         );
+        if self.physics_tuning.dwell_pinning_and_laid_anisotropy {
+            uniforms.sim_mode_flags |= FluidStepUniforms::FLAG_DRY_BAND_PINNING;
+        }
 
         let mut remaining = steps;
         let mut needed_subs: Vec<TileCoord> = Vec::new();
@@ -1016,16 +1196,18 @@ impl SpectralInkWorld {
                 });
                 let max_batch = if all_active_neighbors_present { 128 } else { 8 };
                 let chunk = remaining.min(max_batch);
-                if let Some(backend) = gpu_backend::try_step_pme_fluid_gpu(
-                    self.backend_preference,
-                    &mut self.fluids,
-                    &self.substrates,
-                    uniforms,
-                    chunk,
-                ) {
-                    self.last_backend.set(backend);
-                    remaining -= chunk;
-                    continue;
+                if !uniforms.is_dry_band_pinning() {
+                    if let Some(backend) = gpu_backend::try_step_pme_fluid_gpu(
+                        self.backend_preference,
+                        &mut self.fluids,
+                        &self.substrates,
+                        uniforms,
+                        chunk,
+                    ) {
+                        self.last_backend.set(backend);
+                        remaining -= chunk;
+                        continue;
+                    }
                 }
             }
 
@@ -1113,10 +1295,21 @@ impl SpectralInkWorld {
                 }
             }
             if any {
-                r_int = km_layer_over_8band(r_int, k_wet, s_wet);
+                r_int = km_layer_over_8band_tuned(
+                    r_int,
+                    k_wet,
+                    s_wet,
+                    self.physics_tuning.km_dark_bypass_and_opaque_split,
+                );
             }
         }
-        let r_obs = saunderson_observe_8band(r_int, h_s, th, glue_seal);
+        let r_obs = saunderson_observe_8band_tuned(
+            r_int,
+            h_s,
+            th,
+            glue_seal,
+            self.physics_tuning.km_dark_bypass_and_opaque_split,
+        );
         spectrum_to_linear_srgb(r_obs)
     }
 
@@ -1168,12 +1361,23 @@ impl SpectralInkWorld {
                 }
             }
             if total_wet_mass > 1e-7 {
-                r_int = km_layer_over_8band(r_int, k_wet, s_wet);
+                r_int = km_layer_over_8band_tuned(
+                    r_int,
+                    k_wet,
+                    s_wet,
+                    self.physics_tuning.km_dark_bypass_and_opaque_split,
+                );
             } else if !has_fix && h_s <= 1e-6 && th <= 1e-6 {
                 return (paper_lin, 0.0);
             }
         }
-        let r_obs = saunderson_observe_8band(r_int, h_s, th, glue_seal);
+        let r_obs = saunderson_observe_8band_tuned(
+            r_int,
+            h_s,
+            th,
+            glue_seal,
+            self.physics_tuning.km_dark_bypass_and_opaque_split,
+        );
         (spectrum_to_linear_srgb(r_obs), total_wet_mass)
     }
 
@@ -1200,26 +1404,28 @@ impl SpectralInkWorld {
                 pixels: Vec::new(),
             };
         }
-        if let Some((pixels, backend)) = gpu_backend::try_snapshot_km8_gpu(
-            self.backend_preference,
-            &self.paper_spec,
-            &self.fixtures,
-            &self.fluids,
-            x0,
-            y0,
-            x1,
-            y1,
-            paper_lin,
-        ) {
-            self.last_backend.set(backend);
-            return SpectralRectSnapshot {
+        if !self.physics_tuning.km_dark_bypass_and_opaque_split {
+            if let Some((pixels, backend)) = gpu_backend::try_snapshot_km8_gpu(
+                self.backend_preference,
+                &self.paper_spec,
+                &self.fixtures,
+                &self.fluids,
                 x0,
                 y0,
-                w,
-                h,
+                x1,
+                y1,
                 paper_lin,
-                pixels,
-            };
+            ) {
+                self.last_backend.set(backend);
+                return SpectralRectSnapshot {
+                    x0,
+                    y0,
+                    w,
+                    h,
+                    paper_lin,
+                    pixels,
+                };
+            }
         }
         self.last_backend.set(ActiveComputeBackend::Cpu);
         let mut pixels = vec![paper_lin; w * h];
@@ -1285,22 +1491,24 @@ impl SpectralInkWorld {
         let paper_lin = pre
             .map(|s| s.paper_lin)
             .unwrap_or_else(|| paper_observed_linear_srgb(&self.paper_spec));
-        if let Some((gpu_rgba, backend)) = gpu_backend::try_render_km8_gpu(
-            self.backend_preference,
-            &self.paper_spec,
-            &self.fixtures,
-            &self.fluids,
-            x0,
-            y0,
-            x1,
-            y1,
-            paper_lin,
-            pre,
-            true,
-            opaque_mineral_mode,
-        ) {
-            self.last_backend.set(backend);
-            return gpu_rgba;
+        if !self.physics_tuning.km_dark_bypass_and_opaque_split {
+            if let Some((gpu_rgba, backend)) = gpu_backend::try_render_km8_gpu(
+                self.backend_preference,
+                &self.paper_spec,
+                &self.fixtures,
+                &self.fluids,
+                x0,
+                y0,
+                x1,
+                y1,
+                paper_lin,
+                pre,
+                true,
+                opaque_mineral_mode,
+            ) {
+                self.last_backend.set(backend);
+                return gpu_rgba;
+            }
         }
         self.last_backend.set(ActiveComputeBackend::Cpu);
         let mut rgba = vec![0u8; w * h * 4];
@@ -1436,22 +1644,24 @@ impl SpectralInkWorld {
         let h = y1.saturating_sub(y0) as usize;
         let paper_lin = paper_observed_linear_srgb(&self.paper_spec);
         if w > 0 && h > 0 {
-            if let Some((gpu_rgba, backend)) = gpu_backend::try_render_km8_gpu(
-                self.backend_preference,
-                &self.paper_spec,
-                &self.fixtures,
-                &self.fluids,
-                x0,
-                y0,
-                x1,
-                y1,
-                paper_lin,
-                None,
-                false,
-                false,
-            ) {
-                self.last_backend.set(backend);
-                return gpu_rgba;
+            if !self.physics_tuning.km_dark_bypass_and_opaque_split {
+                if let Some((gpu_rgba, backend)) = gpu_backend::try_render_km8_gpu(
+                    self.backend_preference,
+                    &self.paper_spec,
+                    &self.fixtures,
+                    &self.fluids,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    paper_lin,
+                    None,
+                    false,
+                    false,
+                ) {
+                    self.last_backend.set(backend);
+                    return gpu_rgba;
+                }
             }
             self.last_backend.set(ActiveComputeBackend::Cpu);
         }

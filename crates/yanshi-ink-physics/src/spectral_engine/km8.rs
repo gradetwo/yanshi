@@ -3,6 +3,7 @@
 //! 严格使用 `libm` 保证 native 与 `wasm32` 逐位一致；单像素 8 波段 `[f32; 8]`
 //! 恰好填满 1 个 AVX2 `__m256`（或 2 个 NEON `float32x4_t`）寄存器，零分支自动向量化。
 
+use crate::spectral_engine::fiber_tensor::{exp_neg_fast_lut, exp_neg_lut};
 use crate::xuan_substrate::XuanPaperKind;
 
 /// 8 波段等距可见光谱通道数（405..685 nm，Δλ = 40 nm）。
@@ -597,6 +598,120 @@ pub fn km_layer_over_8band(
     r_out
 }
 
+#[inline(always)]
+fn km_smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// 增强版 8 波段 K-M 层叠算子：
+/// 1) 平滑同色浓墨底噪抑制：高吸收低散射黑墨（松烟/油烟/宿墨）在重墨或暗底叠墨时，
+///    平滑过渡至纯 Beer-Lambert 吸光，避免散射下限将浓/焦墨压灰，且无硬阈值色阶断层；
+/// 2) 高遮盖亮色矿物颜料分流：高散射高反照率颜料（如胡粉/钛白）覆盖在暗墨或深色纸上时，
+///    平滑融入光谱空间 Porter-Duff `source-over` 遮盖项，保持提亮锐度。
+#[inline(always)]
+pub fn km_layer_over_8band_tuned(
+    r_bg: [f32; KM_BANDS],
+    k_raw: [f32; KM_BANDS],
+    s_raw: [f32; KM_BANDS],
+    enable_bypass_and_opaque_split: bool,
+) -> [f32; KM_BANDS] {
+    if !enable_bypass_and_opaque_split {
+        return km_layer_over_8band(r_bg, k_raw, s_raw);
+    }
+
+    // 极轻量前置标量汇总（8 次加法，零 sqrt/exp）：快速判定是否触发分支 A 或分支 B
+    let mut k_sum = 0.0f32;
+    let mut s_sum = 0.0f32;
+    let mut rb_sum = 0.0f32;
+    for b in 0..KM_BANDS {
+        k_sum += k_raw[b].max(0.0);
+        s_sum += s_raw[b].max(0.0);
+        rb_sum += r_bg[b].clamp(0.0, 1.0);
+    }
+    let total_ks_sum = k_sum + s_sum;
+    if total_ks_sum <= 1e-5 {
+        return r_bg;
+    }
+    const INV_B: f32 = 1.0 / (KM_BANDS as f32);
+    let k_mean = k_sum * INV_B;
+    let s_mean = s_sum * INV_B;
+    let rb_mean = rb_sum * INV_B;
+    let scatter_ratio = s_mean / (k_mean + s_mean);
+
+    // 分支 A：平滑同色浓墨底噪抑制
+    let bypass_w = if scatter_ratio < 0.085 {
+        let dark_ink_w = 1.0 - km_smoothstep(0.015, 0.085, scatter_ratio);
+        let heavy_w = km_smoothstep(1.1, 3.0, k_mean);
+        let dark_stack_w =
+            (1.0 - km_smoothstep(0.06, 0.28, rb_mean)) * km_smoothstep(0.35, 1.1, k_mean);
+        (dark_ink_w * heavy_w.max(dark_stack_w)).clamp(0.0, 0.92)
+    } else {
+        0.0
+    };
+
+    // 非暗墨重叠且非高散射矿物色：直接走原零开销 8 波段 KM
+    let maybe_opaque = scatter_ratio > 0.72;
+    if bypass_w <= 1e-4 && !maybe_opaque {
+        return km_layer_over_8band(r_bg, k_raw, s_raw);
+    }
+
+    // 单遍融合计算 KM + r_inf（彻底消除二次 sqrt 与重复循环）
+    let exp_lut = exp_neg_lut();
+    let mut r_km = [0.0f32; KM_BANDS];
+    let mut r_inf_arr = [0.0f32; KM_BANDS];
+    let mut r_inf_sum = 0.0f32;
+    for b in 0..KM_BANDS {
+        let s_pos = s_raw[b].max(0.0);
+        let rb = r_bg[b].clamp(0.0, 1.0);
+        if s_pos <= 1e-6 {
+            let k_pos = k_raw[b].max(0.0);
+            r_km[b] = if k_pos <= 1e-7 {
+                rb
+            } else {
+                (rb * exp_neg_fast_lut(exp_lut, 2.0 * k_pos)).clamp(0.0, 1.0)
+            };
+            continue;
+        }
+        let k_pos = k_raw[b].max(1e-4 * s_pos);
+        let u = (k_pos * (k_pos + 2.0 * s_pos)).sqrt();
+        let e = exp_neg_fast_lut(exp_lut, 2.0 * u);
+        let r_inf = (s_pos / (s_pos + k_pos + u + 1e-12)).min(0.985);
+        r_inf_arr[b] = r_inf;
+        r_inf_sum += r_inf;
+
+        let one_minus_rb_ri = 1.0 - rb * r_inf;
+        let rb_minus_ri_e = (rb - r_inf) * e;
+        let num = r_inf * one_minus_rb_ri + rb_minus_ri_e;
+        let den = one_minus_rb_ri + r_inf * rb_minus_ri_e;
+        r_km[b] = (num / den.max(1e-7)).clamp(0.0, 1.0);
+    }
+
+    if bypass_w > 1e-4 {
+        for b in 0..KM_BANDS {
+            let rb = r_bg[b].clamp(0.0, 1.0);
+            let r_beer = (rb * exp_neg_fast_lut(exp_lut, 2.0 * k_raw[b].max(0.0))).clamp(0.0, 1.0);
+            r_km[b] = (r_km[b] + (r_beer - r_km[b]) * bypass_w).clamp(0.0, 1.0);
+        }
+        return r_km;
+    }
+
+    // 分支 B：高遮盖亮色矿物颜料（如胡粉）在暗墨/深纸上的 Porter-Duff SourceOver 分流
+    let r_inf_mean = r_inf_sum * INV_B;
+    let opaque_w = km_smoothstep(0.72, 0.92, scatter_ratio)
+        * km_smoothstep(0.55, 0.80, r_inf_mean)
+        * km_smoothstep(0.08, 0.35, r_inf_mean - rb_mean);
+    if opaque_w > 1e-4 {
+        let cov_op = (1.0 - exp_neg_fast_lut(exp_lut, s_mean * 1.45)).clamp(0.0, 1.0);
+        for b in 0..KM_BANDS {
+            let rb = r_bg[b].clamp(0.0, 1.0);
+            let r_so = rb * (1.0 - cov_op) + r_inf_arr[b] * cov_op;
+            r_km[b] = (r_km[b] + (r_so - r_km[b]) * opaque_w).clamp(0.0, 1.0);
+        }
+    }
+    r_km
+}
+
 /// 亚像素面积覆盖率光学均质化（消除 1K 与 4K 下干笔飞白与积墨微孔的非线性亮度漂移）。
 #[inline(always)]
 pub fn km_layer_over_8band_subpixel(
@@ -643,6 +758,45 @@ pub fn saunderson_observe_8band(
     let k1 = 0.032 + 0.012 * wet_surf;
     let k2 = 0.42 + 0.16 * wet_surf;
     // 纤维孔隙浸水折射率匹配使纸基有效内部反射率暂时下降约 12%
+    let wet_darken = 1.0 - 0.12 * wet_pore;
+    let scale = (1.0 - k1) * (1.0 - k2);
+
+    let mut r_obs = [0.0f32; KM_BANDS];
+    for b in 0..KM_BANDS {
+        let ri = (r_int[b] * wet_darken).clamp(0.0, 0.995);
+        r_obs[b] = (k1_diff + (scale * ri) / (1.0 - k2 * ri)).clamp(0.0, 1.0);
+    }
+    r_obs
+}
+
+/// 增强版 Saunderson 观察修正：在极暗重墨区平滑抑制表面漫反射灰底 `k1_diff`，
+/// 让浓/焦墨在 sRGB 空间真正沉到深黑（Luma < 18），同时浅墨与空白纸面保持零漂移。
+#[inline(always)]
+pub fn saunderson_observe_8band_tuned(
+    r_int: [f32; KM_BANDS],
+    h_surf_mm: f32,
+    theta_cap: f32,
+    glue_seal: f32,
+    damp_dark_glare: bool,
+) -> [f32; KM_BANDS] {
+    if !damp_dark_glare {
+        return saunderson_observe_8band(r_int, h_surf_mm, theta_cap, glue_seal);
+    }
+    let wet_surf = (h_surf_mm / (h_surf_mm + 0.015)).clamp(0.0, 1.0);
+    let wet_pore = theta_cap.clamp(0.0, 1.0);
+    let mut r_mean = 0.0f32;
+    for &v in &r_int {
+        r_mean += v.clamp(0.0, 1.0);
+    }
+    r_mean *= 1.0 / (KM_BANDS as f32);
+    let glare_scale = if r_mean >= 0.12 {
+        1.0
+    } else {
+        0.16 + 0.84 * km_smoothstep(0.004, 0.12, r_mean)
+    };
+    let k1_diff = (0.0035 + 0.0045 * glue_seal.clamp(0.0, 1.0) + 0.0040 * wet_surf) * glare_scale;
+    let k1 = 0.032 + 0.012 * wet_surf;
+    let k2 = 0.42 + 0.16 * wet_surf;
     let wet_darken = 1.0 - 0.12 * wet_pore;
     let scale = (1.0 - k1) * (1.0 - k2);
 

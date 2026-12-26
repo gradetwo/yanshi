@@ -84,9 +84,16 @@ impl FluidStepUniforms {
         }
     }
 
+    pub const FLAG_DRY_BAND_PINNING: u32 = 2;
+
     #[inline(always)]
     pub fn is_smooth_oracle(&self) -> bool {
         (self.sim_mode_flags & 1) != 0
+    }
+
+    #[inline(always)]
+    pub fn is_dry_band_pinning(&self) -> bool {
+        (self.sim_mode_flags & Self::FLAG_DRY_BAND_PINNING) != 0
     }
 
     /// 导出 64 字节小端字节数组，供 WGPU `queue.write_buffer` 直接上传。
@@ -2202,8 +2209,21 @@ fn step_one_tile_inplace_with_scratch(
                             * (0.20 + 0.80 * wet_suspend)
                             * (0.18 + 0.82 * dense_smooth);
                         let valley_boost = 1.0 + valley_amp * (1.0 - s.height[hi]);
-                        let sigma_eff = spec.settling_rate_s * valley_boost * wet_suspend
+                        let mut sigma_eff = spec.settling_rate_s * valley_boost * wet_suspend
                             / (1.0 + speed * 0.08);
+                        if u.is_dry_band_pinning() {
+                            let age_s = (tile.wet_age_ds[ti] as f32) * 0.01;
+                            if age_s > 0.0 {
+                                sigma_eff *= 1.0 + 0.55 * (age_s / (0.6 + age_s));
+                            }
+                            // 干湿带颜料钉扎：仅在表层水消退且处于退缩干湿带窗口内才计算高斯钉扎项
+                            if h_cur < 0.005 && th_cur > 0.01 && th_cur < 0.36 {
+                                let rim_dry = 1.0 - h_cur * 200.0;
+                                let d_th = (th_cur - 0.13) * (1.0 / 0.075);
+                                let dry_band = rim_dry * exp_neg_fast_lut(exp_lut, d_th * d_th);
+                                sigma_eff += (2.6 + 3.2 * spec.settling_rate_s.min(1.5)) * dry_band;
+                            }
+                        }
                         let settle_amt = mob * (1.0 - exp_neg_fast_lut(exp_lut, sigma_eff * dt));
                         mob -= settle_amt;
                         pin += settle_amt;
