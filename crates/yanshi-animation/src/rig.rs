@@ -8,6 +8,53 @@ use serde::{Deserialize, Serialize};
 
 use crate::keyframe::{Affine2D, AnimTrack};
 
+/// 骨骼弹簧链次级物理配置（Follow-Through / Overlap，适合广袖、披风、头发、猫尾与飘带）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SpringBoneConfig {
+    /// 弹簧刚度（推荐 18.0..85.0，默认 42.0）。
+    #[serde(default = "default_spring_stiffness")]
+    pub stiffness: f32,
+    /// 阻尼系数（推荐 3.0..12.0，默认 6.5）。
+    #[serde(default = "default_spring_damping")]
+    pub damping: f32,
+    /// 重力下垂扭矩系数（度，默认 8.0）。
+    #[serde(default = "default_spring_gravity")]
+    pub gravity_y: f32,
+    /// 水平微风摆动幅度（度，默认 6.0）。
+    #[serde(default = "default_spring_wind_x")]
+    pub wind_x: f32,
+    /// 微风频率（Hz，默认 1.4）。
+    #[serde(default = "default_spring_wind_hz")]
+    pub wind_hz: f32,
+    /// 最大偏转角限幅（度，默认 65.0）。
+    #[serde(default = "default_spring_max_angle")]
+    pub max_angle_deg: f32,
+    /// 确定性相位种子。
+    #[serde(default)]
+    pub seed: u64,
+}
+
+fn default_spring_stiffness() -> f32 { 42.0 }
+fn default_spring_damping() -> f32 { 6.5 }
+fn default_spring_gravity() -> f32 { 8.0 }
+fn default_spring_wind_x() -> f32 { 6.0 }
+fn default_spring_wind_hz() -> f32 { 1.4 }
+fn default_spring_max_angle() -> f32 { 65.0 }
+
+impl Default for SpringBoneConfig {
+    fn default() -> Self {
+        Self {
+            stiffness: default_spring_stiffness(),
+            damping: default_spring_damping(),
+            gravity_y: default_spring_gravity(),
+            wind_x: default_spring_wind_x(),
+            wind_hz: default_spring_wind_hz(),
+            max_angle_deg: default_spring_max_angle(),
+            seed: 2026,
+        }
+    }
+}
+
 /// 单根骨骼定义。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoneDef {
@@ -23,6 +70,9 @@ pub struct BoneDef {
     pub length: f32,
     /// 骨骼局部旋转角关键帧轨道（度）。
     pub angle_deg: AnimTrack<f32>,
+    /// 可选弹簧链次级物理（启用后自动随父骨骼运动与微风产生滞后与回弹）。
+    #[serde(default)]
+    pub spring: Option<SpringBoneConfig>,
 }
 
 /// 2-Bone IK 约束（例如大腿→小腿→脚踝，或上臂→前臂→手腕）。
@@ -98,6 +148,20 @@ pub enum BoneAttachmentShape {
         #[serde(default)]
         rot_offset_deg: f32,
     },
+    /// 跨多根连续骨骼的 2D 线性混合蒙皮柔性飘带/衣袖/猫尾（自动平滑过渡关节，无硬折缝）。
+    SkinnedRibbon {
+        /// 按父→子顺序排列的骨骼 ID 链（至少 1 根）。
+        bone_ids: Vec<String>,
+        /// 起点半宽/全宽（像素）。
+        width_start: f32,
+        /// 末端宽度（像素）。
+        width_end: f32,
+        color: [u8; 4],
+        #[serde(default)]
+        stroke: Option<[u8; 4]>,
+        #[serde(default)]
+        stroke_width: f32,
+    },
 }
 
 fn default_one_f32() -> f32 {
@@ -137,13 +201,91 @@ pub struct SolvedBone {
 }
 
 impl Rig2D {
-    /// 在指定帧 `frame` 执行 FK + 2-Bone IK 解算，返回每根骨骼的世界位姿。
+    /// 在指定帧 `frame` 执行 FK + 2-Bone IK + 弹簧链次级物理解算（默认 24fps）。
     #[must_use]
     pub fn evaluate(&self, frame: f32) -> BTreeMap<String, SolvedBone> {
+        self.evaluate_at_fps(frame, 24)
+    }
+
+    /// 在指定帧 `frame` 与帧率 `fps` 下执行 FK + 2-Bone IK + 确定性弹簧链次级物理解算。
+    ///
+    /// 采用固定 24 帧历史窗口前向积分，保证只读多线程渲染完全确定且无状态竞争。
+    #[must_use]
+    pub fn evaluate_at_fps(&self, frame: f32, fps: u32) -> BTreeMap<String, SolvedBone> {
+        let has_springs = self.bones.iter().any(|b| b.spring.is_some());
+        if !has_springs {
+            return self.evaluate_fk_ik(frame, None);
+        }
+
+        let dt = 1.0 / fps.max(1) as f32;
+        let window: i32 = 24;
+        let start_f = (frame - window as f32).max(0.0);
+        let steps = ((frame - start_f).ceil() as i32).clamp(1, window + 1);
+        let mut spring_offsets: BTreeMap<String, f32> = BTreeMap::new();
+        let mut spring_vels: BTreeMap<String, f32> = BTreeMap::new();
+        let mut prev_parent_angles: BTreeMap<String, f32> = BTreeMap::new();
+
+        for step in 0..=steps {
+            let f = (start_f + step as f32).min(frame);
+            let t_sec = f / fps.max(1) as f32;
+            let solved_now = self.evaluate_fk_ik(f, Some(&spring_offsets));
+
+            for b in &self.bones {
+                let Some(cfg) = b.spring else { continue };
+                let parent_ang = b
+                    .parent
+                    .as_ref()
+                    .and_then(|pid| solved_now.get(pid))
+                    .map(|p| p.world_angle_deg)
+                    .unwrap_or(0.0);
+                let prev_ang = prev_parent_angles.insert(b.id.clone(), parent_ang).unwrap_or(parent_ang);
+                let parent_delta = if step == 0 { 0.0 } else { parent_ang - prev_ang };
+
+                let phase = (cfg.seed as f32 * 0.61) % std::f32::consts::TAU;
+                let wind = cfg.wind_x * (t_sec * cfg.wind_hz * std::f32::consts::TAU + phase).sin();
+                // 向下重力（90° 为正下方）引导骨骼自然下垂
+                let rest_world = parent_ang + b.angle_deg.sample(f);
+                let grav_pull = (90.0 - rest_world).to_radians().sin() * cfg.gravity_y;
+                let target_off = wind + grav_pull;
+
+                let mut off = *spring_offsets.get(&b.id).unwrap_or(&0.0);
+                let mut vel = *spring_vels.get(&b.id).unwrap_or(&0.0);
+                // 父骨骼突然转动时产生惯性反向滞后（Follow-Through）
+                vel -= parent_delta * 18.0;
+                // 半隐式欧拉 2 次子步保证高刚度稳定
+                let sub_dt = dt * 0.5;
+                let k = cfg.stiffness.clamp(4.0, 240.0);
+                let c = cfg.damping.clamp(0.5, 40.0);
+                for _ in 0..2 {
+                    let acc = -k * (off - target_off) - c * vel;
+                    vel += acc * sub_dt;
+                    off += vel * sub_dt;
+                }
+                let lim = cfg.max_angle_deg.clamp(5.0, 140.0);
+                off = off.clamp(-lim, lim);
+                spring_offsets.insert(b.id.clone(), off);
+                spring_vels.insert(b.id.clone(), vel);
+            }
+        }
+
+        self.evaluate_fk_ik(frame, Some(&spring_offsets))
+    }
+
+    fn evaluate_fk_ik(
+        &self,
+        frame: f32,
+        spring_offsets: Option<&BTreeMap<String, f32>>,
+    ) -> BTreeMap<String, SolvedBone> {
         let mut local_angles: BTreeMap<String, f32> = self
             .bones
             .iter()
-            .map(|b| (b.id.clone(), b.angle_deg.sample(frame)))
+            .map(|b| {
+                let base = b.angle_deg.sample(frame);
+                let extra = spring_offsets
+                    .and_then(|m| m.get(&b.id).copied())
+                    .unwrap_or(0.0);
+                (b.id.clone(), base + extra)
+            })
             .collect();
 
         // 第一遍：FK 计算初始世界位姿
@@ -278,6 +420,7 @@ mod tests {
                     local_y: 100.0,
                     length: 60.0,
                     angle_deg: AnimTrack::constant(0.0),
+                    spring: None,
                 },
                 BoneDef {
                     id: "lower".into(),
@@ -286,6 +429,7 @@ mod tests {
                     local_y: 0.0,
                     length: 50.0,
                     angle_deg: AnimTrack::constant(0.0),
+                    spring: None,
                 },
             ],
             ik_constraints: vec![TwoBoneIkConstraint {
@@ -302,5 +446,56 @@ mod tests {
         let tip = pose.get("lower").expect("lower bone solved");
         assert!((tip.end_x - 175.0).abs() < 0.2, "end_x={}", tip.end_x);
         assert!((tip.end_y - 140.0).abs() < 0.2, "end_y={}", tip.end_y);
+    }
+
+    #[test]
+    fn spring_bone_chain_follows_parent_with_lag_and_sway() {
+        use crate::keyframe::{Easing, Keyframe};
+        let rig = Rig2D {
+            bones: vec![
+                BoneDef {
+                    id: "arm".to_owned(),
+                    parent: None,
+                    local_x: 100.0,
+                    local_y: 100.0,
+                    length: 60.0,
+                    angle_deg: AnimTrack {
+                        default_value: 0.0,
+                        keyframes: vec![
+                            Keyframe { frame: 0.0, value: 0.0, easing: Easing::EaseInOutCubic },
+                            Keyframe { frame: 10.0, value: 45.0, easing: Easing::EaseInOutCubic },
+                        ],
+                    },
+                    spring: None,
+                },
+                BoneDef {
+                    id: "sleeve".to_owned(),
+                    parent: Some("arm".to_owned()),
+                    local_x: 60.0,
+                    local_y: 0.0,
+                    length: 50.0,
+                    angle_deg: AnimTrack::constant(0.0),
+                    spring: Some(SpringBoneConfig {
+                        stiffness: 35.0,
+                        damping: 5.0,
+                        gravity_y: 10.0,
+                        wind_x: 8.0,
+                        wind_hz: 1.5,
+                        max_angle_deg: 60.0,
+                        seed: 7,
+                    }),
+                },
+            ],
+            ik_constraints: vec![],
+            attachments: vec![],
+        };
+        let p0 = rig.evaluate_at_fps(0.0, 24);
+        let p10 = rig.evaluate_at_fps(10.0, 24);
+        let s0 = p0.get("sleeve").unwrap();
+        let s10 = p10.get("sleeve").unwrap();
+        assert!((s10.world_angle_deg - s0.world_angle_deg).abs() > 5.0);
+        // Should not equal rigid parent angle exactly due to spring lag + wind/gravity
+        let a10 = p10.get("arm").unwrap();
+        assert!((s10.world_angle_deg - a10.world_angle_deg).abs() > 0.5);
     }
 }

@@ -4,6 +4,7 @@
 use crate::oklch_lerp_rgba;
 use crate::text_and_fx::{TextAlign, 
     apply_layer_effects_in_place, apply_light_sweep_in_place, apply_line_boil_in_place,
+    apply_rim_light_in_place,
     rasterize_particles_rgba, rasterize_subtitle_rgba, rasterize_text_rgba, running_sum_blur_f32, ParticleKind,
     ParticleRenderParams, TextRenderParams, TextStaggerMode,
 };
@@ -49,6 +50,10 @@ pub struct AnimationEngine {
     subtitle_cues: BTreeMap<String, Vec<SubtitleCue>>,
     /// 嵌套预合成子引擎：`track_id -> AnimationEngine`。
     precomp_engines: BTreeMap<String, AnimationEngine>,
+    /// 静态底层预合并缓存（连续的纯静态底层轨道 + 背景预烘焙为一张画布，逐帧 memcpy 零合成开销）。
+    flattened_base: Option<Vec<u8>>,
+    /// 已并入 `flattened_base` 的轨道 ID 集合。
+    flattened_track_ids: BTreeSet<String>,
 }
 
 impl AnimationEngine {
@@ -307,7 +312,7 @@ impl AnimationEngine {
             None
         };
 
-        Self {
+        let mut engine = Self {
             project,
             static_cache,
             static_bboxes,
@@ -317,6 +322,187 @@ impl AnimationEngine {
             sequence_paths,
             subtitle_cues,
             precomp_engines,
+            flattened_base: None,
+            flattened_track_ids: BTreeSet::new(),
+        };
+        engine.try_bake_static_bottom_layers();
+        engine
+    }
+
+    /// 静态底层预合并优化：在摄影机静止、无世界空间底纸、无全局抖动时，
+    /// 将 z 序最底部连续的纯静态轨道与背景一次性预合成到 `flattened_base`，每帧只需一次 `memcpy`。
+    fn try_bake_static_bottom_layers(&mut self) {
+        if self.project.paper_lock == PaperLockMode::WorldSpace {
+            return;
+        }
+        let cam_def = &self.project.camera;
+        let cam_static = cam_def.x.keyframes.len() <= 1
+            && cam_def.y.keyframes.len() <= 1
+            && cam_def.zoom.keyframes.len() <= 1
+            && cam_def.rotation_deg.keyframes.len() <= 1
+            && cam_def.focus_depth.keyframes.len() <= 1
+            && cam_def.dof_strength.keyframes.len() <= 1;
+        if !cam_static {
+            return;
+        }
+        if self.project.post_process.shake_amplitude > 0.01
+            || self
+                .project
+                .post_process_keyframes
+                .iter()
+                .any(|k| k.value.shake_amplitude > 0.01)
+        {
+            return;
+        }
+
+        let w = self.project.width;
+        let h = self.project.height;
+        if w == 0 || h == 0 {
+            return;
+        }
+        let total = self.project.total_frames.max(1);
+        let cam = cam_def.sample(0.0);
+        let fps = self.project.fps.max(1) as f32;
+
+        let track_map: BTreeMap<&str, &Track> = self
+            .project
+            .tracks
+            .iter()
+            .map(|t| (t.id.as_str(), t))
+            .collect();
+
+        let is_track_static_eligible = |t: &Track| -> bool {
+            if !t.visible {
+                return false;
+            }
+            if !self.static_cache.contains_key(&t.id) {
+                return false;
+            }
+            if t.in_frame.unwrap_or(0) > 0 {
+                return false;
+            }
+            if let Some(out_f) = t.out_frame {
+                if out_f + 1 < total {
+                    return false;
+                }
+            }
+            if t.reveal_mask.is_some()
+                || t.matte_track_id.is_some()
+                || t.motion_path.is_some()
+                || t.oscillate.is_some()
+            {
+                return false;
+            }
+            if t.effects.light_sweep.is_some()
+                || t.effects.boil_px >= 0.1
+                || t.effects.mesh_warp.is_some()
+                || t.effects.turbulence_amp.abs() >= 0.05
+                || t.effects.perspective.is_some()
+                || t.effects.motion_blur_shutter >= 0.01
+                || t.effects.rim_light.map_or(false, |r| r.follow_point_light)
+            {
+                return false;
+            }
+            if cam.dof_blur_radius(t.depth) >= 0.75 {
+                return false;
+            }
+            // 检查自身及所有祖先的变换/不透明度/可见性/晃动是否全程静止
+            let mut cur: Option<&Track> = Some(t);
+            let mut depth_guard = 0usize;
+            while let Some(node) = cur {
+                if depth_guard > 16 {
+                    return false;
+                }
+                depth_guard += 1;
+                if !node.visible
+                    || node.motion_path.is_some()
+                    || node.oscillate.is_some()
+                    || node.in_frame.unwrap_or(0) > 0
+                    || node.out_frame.map_or(false, |o| o + 1 < total)
+                    || node.transform.keyframes.len() > 1
+                {
+                    return false;
+                }
+                cur = node
+                    .parent_id
+                    .as_deref()
+                    .and_then(|pid| track_map.get(pid).copied());
+            }
+            true
+        };
+
+        let mut order: Vec<usize> = (0..self.project.tracks.len()).collect();
+        order.sort_by_key(|&idx| (self.project.tracks[idx].z_index, idx));
+
+        let mut eligible_indices = Vec::new();
+        for idx in order {
+            let track = &self.project.tracks[idx];
+            if matches!(track.content, TrackKind::Group) {
+                continue;
+            }
+            if is_track_static_eligible(track) {
+                eligible_indices.push(idx);
+            } else {
+                // 保持严格 z 序：遇到第一个动态轨道即停止向后合并
+                break;
+            }
+        }
+        if eligible_indices.is_empty() {
+            return;
+        }
+
+        let mut base = match self.project.paper_lock {
+            PaperLockMode::ScreenSpace => self
+                .screen_paper_rgba
+                .clone()
+                .unwrap_or_else(|| fill_solid_rgba(w, h, self.project.background_rgba)),
+            PaperLockMode::None => fill_solid_rgba(w, h, self.project.background_rgba),
+            PaperLockMode::WorldSpace => return,
+        };
+
+        let mut world_eval: BTreeMap<String, (Affine2D, f32, bool)> = BTreeMap::new();
+        for track in &self.project.tracks {
+            eval_track_hierarchy(track.id.as_str(), 0.0, fps, &track_map, &mut world_eval, 0);
+        }
+
+        let mut baked_ids = BTreeSet::new();
+        for idx in eligible_indices {
+            let track = &self.project.tracks[idx];
+            let Some(&(world_affine, eff_opacity, eff_visible)) = world_eval.get(&track.id) else {
+                continue;
+            };
+            if !eff_visible || eff_opacity <= 0.002 {
+                baked_ids.insert(track.id.clone());
+                continue;
+            }
+            let Some((cw, ch, buf)) = self.static_cache.get(&track.id) else {
+                continue;
+            };
+            let bb = self.static_bboxes.get(&track.id).copied();
+            if bb.is_none() {
+                baked_ids.insert(track.id.clone());
+                continue;
+            }
+            let cam_affine = cam.world_to_screen(w, h, track.parallax_factor);
+            let final_affine = cam_affine.then_after(world_affine);
+            composite_affine_layer(
+                &mut base,
+                w,
+                h,
+                buf,
+                *cw,
+                *ch,
+                bb,
+                final_affine,
+                eff_opacity,
+                track.blend_mode,
+            );
+            baked_ids.insert(track.id.clone());
+        }
+
+        if !baked_ids.is_empty() {
+            self.flattened_base = Some(base);
+            self.flattened_track_ids = baked_ids;
         }
     }
 
@@ -434,21 +620,25 @@ impl AnimationEngine {
             cam.y += sy;
         }
 
-        // 1. 初始化底纸 / 背景
-        let mut out = match self.project.paper_lock {
-            PaperLockMode::ScreenSpace => self
-                .screen_paper_rgba
-                .clone()
-                .unwrap_or_else(|| fill_solid_rgba(w, h, self.project.background_rgba)),
-            PaperLockMode::WorldSpace => generate_xuan_paper_rgba(
-                w,
-                h,
-                self.project.background_rgba,
-                self.project.paper_grain_strength,
-                cam.x - w as f32 * 0.5,
-                cam.y - h as f32 * 0.5,
-            ),
-            PaperLockMode::None => fill_solid_rgba(w, h, self.project.background_rgba),
+        // 1. 初始化底纸 / 背景（命中静态底层预合并缓存时直接 memcpy）
+        let mut out = if let Some(base) = &self.flattened_base {
+            base.clone()
+        } else {
+            match self.project.paper_lock {
+                PaperLockMode::ScreenSpace => self
+                    .screen_paper_rgba
+                    .clone()
+                    .unwrap_or_else(|| fill_solid_rgba(w, h, self.project.background_rgba)),
+                PaperLockMode::WorldSpace => generate_xuan_paper_rgba(
+                    w,
+                    h,
+                    self.project.background_rgba,
+                    self.project.paper_grain_strength,
+                    cam.x - w as f32 * 0.5,
+                    cam.y - h as f32 * 0.5,
+                ),
+                PaperLockMode::None => fill_solid_rgba(w, h, self.project.background_rgba),
+            }
         };
 
         // 2. 递归求值所有轨道与元素组的层级世界变换、不透明度与可见性
@@ -473,13 +663,45 @@ impl AnimationEngine {
             );
         }
 
+        // 2.5 定位当前帧最亮的有效 PointLight 世界坐标，供 RimLight::follow_point_light 实时追踪
+        let mut primary_light_world: Option<(f32, f32, f32)> = None;
+        for track in &self.project.tracks {
+            if let TrackKind::PointLight {
+                x,
+                y,
+                intensity,
+                intensity_keyframes,
+                ..
+            } = &track.content
+            {
+                if let Some(&(pl_affine, pl_op, pl_vis)) = world_eval.get(&track.id) {
+                    if pl_vis && pl_op > 0.01 {
+                        let qf = track.exposure.quantize_frame(frame) as f32;
+                        let eff_i = intensity_keyframes
+                            .as_ref()
+                            .map(|tr| tr.sample(qf))
+                            .unwrap_or(*intensity)
+                            * pl_op;
+                        if eff_i > 0.01
+                            && primary_light_world.map_or(true, |(_, _, best)| eff_i > best)
+                        {
+                            let (wx, wy) = pl_affine.transform_point(*x, *y);
+                            primary_light_world = Some((wx, wy, eff_i));
+                        }
+                    }
+                }
+            }
+        }
+
         // 3. 按 z_index 升序合成可见的非 Group 轨道
         let mut order: Vec<usize> = (0..self.project.tracks.len()).collect();
         order.sort_by_key(|&idx| (self.project.tracks[idx].z_index, idx));
 
         for idx in order {
             let track = &self.project.tracks[idx];
-            if matches!(track.content, TrackKind::Group) {
+            if matches!(track.content, TrackKind::Group)
+                || self.flattened_track_ids.contains(&track.id)
+            {
                 continue;
             }
             let Some(&(world_affine, eff_opacity, eff_visible)) = world_eval.get(&track.id) else {
@@ -559,7 +781,7 @@ impl AnimationEngine {
                     keyframes,
                 } => {
                     let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
-                    if let Some((pts, fill, stroke, sw)) = sample_morph(keyframes, q_frame_f) {
+                    if let Some((pts, fill, stroke, sw)) = sample_morph(keyframes, q_frame_f, *closed) {
                         if *closed {
                             rasterize_polygon(
                                 &mut buf, *canvas_w, *canvas_h, &pts, fill, stroke, sw,
@@ -585,7 +807,7 @@ impl AnimationEngine {
                     rig,
                 } => {
                     let mut buf = vec![0u8; (*canvas_w as usize) * (*canvas_h as usize) * 4];
-                    rasterize_rig(&mut buf, *canvas_w, *canvas_h, rig, q_frame_f);
+                    rasterize_rig(&mut buf, *canvas_w, *canvas_h, rig, q_frame_f, fps);
                     (*canvas_w, *canvas_h, Cow::Owned(buf), (0.0, 0.0), None)
                 }
                 TrackKind::InkPhysics { .. } => {
@@ -1120,6 +1342,15 @@ impl AnimationEngine {
                 apply_layer_effects_in_place(layer_buf.to_mut(), src_w, src_h, &track.effects);
                 active_bbox = None;
             }
+            if let Some(rim) = track.effects.rim_light {
+                if rim.follow_point_light {
+                    let angle_override = primary_light_world.map(|(lx, ly, _)| {
+                        let (tx, ty) = world_affine.transform_point(src_w as f32 * 0.5, src_h as f32 * 0.5);
+                        (ly - ty).atan2(lx - tx).to_degrees()
+                    });
+                    apply_rim_light_in_place(layer_buf.to_mut(), src_w, src_h, rim, angle_override);
+                }
+            }
             if let Some(sweep) = &track.effects.light_sweep {
                 apply_light_sweep_in_place(layer_buf.to_mut(), src_w, src_h, sweep, q_frame_f);
             }
@@ -1169,8 +1400,12 @@ impl AnimationEngine {
                 apply_reveal_mask_in_place(layer_buf.to_mut(), src_w, src_h, mask, q_frame_f);
             }
 
-            // 景深模糊（按摄影机焦点深度与图层深度差自动计算）
-            let blur_r = cam.dof_blur_radius(track.depth);
+            // 景深模糊（按摄影机焦点深度与图层深度差自动计算；字幕轨自动豁免景深模糊）
+            let blur_r = if matches!(track.content, TrackKind::Subtitle { .. }) {
+                0.0
+            } else {
+                cam.dof_blur_radius(track.depth)
+            };
             if blur_r >= 0.75 {
                 box_blur_rgba_in_place(layer_buf.to_mut(), src_w, src_h, blur_r.round() as usize);
                 active_bbox = None;
@@ -1182,7 +1417,11 @@ impl AnimationEngine {
 
             // 若配置了轨道 Alpha 蒙版（Track Matte），在屏幕空间按蒙版轨 Alpha 裁剪后再合成
             if let Some(matte_id) = track.matte_track_id.as_deref() {
-                if let Some(matte_alpha) = self.eval_matte_screen_alpha(matte_id, frame_f, &cam, w, h) {
+                if let Some(mut matte_alpha) = self.eval_matte_screen_alpha(matte_id, frame_f, &cam, w, h) {
+                    if track.matte_feather_px >= 0.5 {
+                        let r = track.matte_feather_px.clamp(0.5, 48.0).round() as usize;
+                        running_sum_blur_f32::<1>(&mut matte_alpha, w as usize, h as usize, r, 2);
+                    }
                     let mut tmp_screen = vec![0u8; (w as usize) * (h as usize) * 4];
                     composite_affine_layer(
                         &mut tmp_screen,
@@ -1619,6 +1858,103 @@ impl AnimationEngine {
         }
         (out_w, out_h, sheet)
     }
+
+    /// 事件驱动智能联系表（优先采样 `markers`、转场中点 `transitions` 与调色关键帧 `post_process_keyframes`，剩余槽位按最大时间空隙补齐）。
+    pub fn render_smart_contact_sheet(
+        &mut self,
+        max_samples: u32,
+        cols: u32,
+        thumb_max_w: u32,
+    ) -> (u32, u32, Vec<u8>) {
+        let total = self.project.total_frames.max(1);
+        let limit = max_samples.clamp(1, total.min(24)) as usize;
+        let mut chosen: Vec<u32> = Vec::with_capacity(limit);
+        let push_unique = |vec: &mut Vec<u32>, f: u32| {
+            let clamped = f.min(total - 1);
+            if !vec.contains(&clamped) {
+                vec.push(clamped);
+            }
+        };
+
+        push_unique(&mut chosen, 0);
+        if total > 1 {
+            push_unique(&mut chosen, total - 1);
+        }
+        for m in &self.project.markers {
+            push_unique(&mut chosen, m.frame);
+        }
+        for tr in &self.project.transitions {
+            push_unique(&mut chosen, ((tr.start_frame + tr.end_frame) * 0.5).max(0.0).round() as u32);
+        }
+        for ppk in &self.project.post_process_keyframes {
+            push_unique(&mut chosen, ppk.frame.max(0.0).round() as u32);
+        }
+
+        chosen.sort_unstable();
+        if chosen.len() > limit {
+            // 优先保留首尾与均匀抽取事件点
+            let mut trimmed = Vec::with_capacity(limit);
+            for i in 0..limit {
+                let idx = if limit == 1 {
+                    0
+                } else {
+                    (i * (chosen.len() - 1)) / (limit - 1)
+                };
+                trimmed.push(chosen[idx]);
+            }
+            chosen = trimmed;
+        }
+        while chosen.len() < limit {
+            chosen.sort_unstable();
+            let mut best_gap = 0u32;
+            let mut best_mid = None;
+            for pair in chosen.windows(2) {
+                let gap = pair[1].saturating_sub(pair[0]);
+                if gap > best_gap && gap >= 2 {
+                    best_gap = gap;
+                    best_mid = Some(pair[0] + gap / 2);
+                }
+            }
+            if let Some(mid) = best_mid {
+                chosen.push(mid);
+            } else {
+                break;
+            }
+        }
+        chosen.sort_unstable();
+
+        let count = chosen.len() as u32;
+        let cols = cols.clamp(1, count.min(8));
+        let rows = count.div_ceil(cols);
+        let src_w = self.project.width.max(1);
+        let src_h = self.project.height.max(1);
+        let tw = thumb_max_w.clamp(48, src_w);
+        let th = ((src_h as f32 * (tw as f32 / src_w as f32)).round() as u32).max(24);
+        let pad: u32 = 4;
+
+        let out_w = cols * tw + (cols + 1) * pad;
+        let out_h = rows * th + (rows + 1) * pad;
+        let mut sheet = fill_solid_rgba(out_w, out_h, [28, 30, 34, 255]);
+
+        for (i, &f_idx) in chosen.iter().enumerate() {
+            let i = i as u32;
+            let full = self.render_frame(f_idx);
+            let thumb = downsample_bilinear_rgba(&full, src_w, src_h, tw, th);
+            let col = i % cols;
+            let row = i / cols;
+            let ox = pad + col * (tw + pad);
+            let oy = pad + row * (th + pad);
+            for y in 0..th {
+                let dst_start = (((oy + y) * out_w + ox) as usize) * 4;
+                let src_start = ((y * tw) as usize) * 4;
+                let row_bytes = (tw as usize) * 4;
+                sheet[dst_start..dst_start + row_bytes]
+                    .copy_from_slice(&thumb[src_start..src_start + row_bytes]);
+            }
+            stamp_frame_badge(&mut sheet, out_w, out_h, ox + 4, oy + 4, f_idx);
+        }
+        (out_w, out_h, sheet)
+    }
 }
 
 fn eval_track_hierarchy(
@@ -1802,7 +2138,7 @@ fn select_cel(cels: &[CelFrame], frame: u32, loop_mode: LoopMode) -> Option<&Cel
 
 type MorphSample = (Vec<[f32; 2]>, [u8; 4], Option<[u8; 4]>, f32);
 
-fn sample_morph(keyframes: &[MorphKeyframe], frame: f32) -> Option<MorphSample> {
+fn sample_morph(keyframes: &[MorphKeyframe], frame: f32, closed: bool) -> Option<MorphSample> {
     if keyframes.is_empty() {
         return None;
     }
@@ -1824,9 +2160,19 @@ fn sample_morph(keyframes: &[MorphKeyframe], frame: f32) -> Option<MorphSample> 
         let b = &pair[1];
         if frame >= a.frame && frame <= b.frame {
             let t = ((frame - a.frame) / (b.frame - a.frame).max(1e-6)).clamp(0.0, 1.0);
-            let target_n = a.points.len().max(b.points.len()).max(2);
-            let pa = resample_points(&a.points, target_n);
-            let pb = resample_points(&b.points, target_n);
+            let (pa, pb) = if closed && a.points.len() >= 3 && b.points.len() >= 3 {
+                let target_n = a.points.len().max(b.points.len()).max(32);
+                let ra = resample_closed_polyline(&a.points, target_n);
+                let rb = resample_closed_polyline(&b.points, target_n);
+                let aligned_b = align_closed_polyline(&ra, &rb);
+                (ra, aligned_b)
+            } else {
+                let target_n = a.points.len().max(b.points.len()).max(2);
+                (
+                    resample_points(&a.points, target_n),
+                    resample_points(&b.points, target_n),
+                )
+            };
             let pts: Vec<[f32; 2]> = pa
                 .iter()
                 .zip(pb.iter())
@@ -1882,6 +2228,82 @@ fn resample_points(pts: &[[f32; 2]], count: usize) -> Vec<[f32; 2]> {
     out
 }
 
+/// 闭合轮廓等弧长重采样（包含末点回到起点的闭合边，避免 Match Cut 轮廓缺口）。
+fn resample_closed_polyline(pts: &[[f32; 2]], count: usize) -> Vec<[f32; 2]> {
+    if pts.len() < 2 || count == 0 {
+        return pts.to_vec();
+    }
+    let n = pts.len();
+    let mut cum = Vec::with_capacity(n + 1);
+    cum.push(0.0f32);
+    for i in 0..n {
+        let p0 = pts[i];
+        let p1 = pts[(i + 1) % n];
+        cum.push(cum[i] + (p1[0] - p0[0]).hypot(p1[1] - p0[1]));
+    }
+    let total = *cum.last().unwrap_or(&0.0);
+    if total < 1e-6 {
+        return vec![pts[0]; count];
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let target = total * (i as f32 / count as f32);
+        let mut seg = 0usize;
+        while seg + 1 < cum.len() && cum[seg + 1] < target {
+            seg += 1;
+        }
+        let seg = seg.min(n - 1);
+        let span = (cum[seg + 1] - cum[seg]).max(1e-6);
+        let u = ((target - cum[seg]) / span).clamp(0.0, 1.0);
+        out.push(pts[seg].lerp(&pts[(seg + 1) % n], u));
+    }
+    out
+}
+
+/// 闭合轮廓最优相位与绕向对齐（枚举循环移位与正反绕向，最小化顶点总移动距离平方，杜绝变形扭结）。
+fn align_closed_polyline(a: &[[f32; 2]], b: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let n = a.len();
+    if n == 0 || b.len() != n {
+        return b.to_vec();
+    }
+    let mut best_cost = f32::INFINITY;
+    let mut best_shift = 0usize;
+    let mut best_rev = false;
+    for rev in [false, true] {
+        for shift in 0..n {
+            let mut cost = 0.0f32;
+            for i in 0..n {
+                let bi = if rev {
+                    (n + shift - i) % n
+                } else {
+                    (i + shift) % n
+                };
+                let dx = a[i][0] - b[bi][0];
+                let dy = a[i][1] - b[bi][1];
+                cost += dx * dx + dy * dy;
+                if cost >= best_cost {
+                    break;
+                }
+            }
+            if cost < best_cost {
+                best_cost = cost;
+                best_shift = shift;
+                best_rev = rev;
+            }
+        }
+    }
+    (0..n)
+        .map(|i| {
+            let bi = if best_rev {
+                (n + best_shift - i) % n
+            } else {
+                (i + best_shift) % n
+            };
+            b[bi]
+        })
+        .collect()
+}
+
 fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
     [
         (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t).clamp(0.0, 255.0) as u8,
@@ -1891,17 +2313,41 @@ fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
     ]
 }
 
-fn rasterize_rig(buf: &mut [u8], w: u32, h: u32, rig: &Rig2D, frame: f32) {
-    let pose = rig.evaluate(frame);
+fn rasterize_rig(buf: &mut [u8], w: u32, h: u32, rig: &Rig2D, frame: f32, fps: f32) {
+    let pose = rig.evaluate_at_fps(frame, fps.round().max(1.0) as u32);
     let mut order: Vec<usize> = (0..rig.attachments.len()).collect();
     order.sort_by_key(|&i| (rig.attachments[i].z_order, i));
 
     for idx in order {
         let att = &rig.attachments[idx];
+        if let BoneAttachmentShape::SkinnedRibbon {
+            bone_ids,
+            width_start,
+            width_end,
+            color,
+            stroke,
+            stroke_width,
+        } = &att.visual
+        {
+            rasterize_skinned_ribbon(
+                buf,
+                w,
+                h,
+                &pose,
+                bone_ids,
+                *width_start,
+                *width_end,
+                *color,
+                *stroke,
+                *stroke_width,
+            );
+            continue;
+        }
         let Some(bone) = pose.get(&att.bone_id) else {
             continue;
         };
         match &att.visual {
+            BoneAttachmentShape::SkinnedRibbon { .. } => {}
             BoneAttachmentShape::Capsule {
                 radius_start,
                 radius_end,
@@ -1986,6 +2432,88 @@ fn rasterize_rig(buf: &mut [u8], w: u32, h: u32, rig: &Rig2D, frame: f32) {
             }
         }
     }
+}
+
+/// 2D 多骨骼柔体丝带蒙皮（沿骨骼链提取脊柱并做 Catmull-Rom 平滑细分，消除关节断折）。
+#[allow(clippy::too_many_arguments)]
+fn rasterize_skinned_ribbon(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    pose: &BTreeMap<String, crate::rig::SolvedBone>,
+    bone_ids: &[String],
+    width_start: f32,
+    width_end: f32,
+    color: [u8; 4],
+    stroke: Option<[u8; 4]>,
+    stroke_width: f32,
+) {
+    let mut spine: Vec<[f32; 2]> = Vec::new();
+    let mut last_end: Option<[f32; 2]> = None;
+    for bid in bone_ids {
+        if let Some(b) = pose.get(bid) {
+            let s = [b.start_x, b.start_y];
+            if spine.last().map_or(true, |p| (p[0] - s[0]).hypot(p[1] - s[1]) > 0.5) {
+                spine.push(s);
+            }
+            last_end = Some([b.end_x, b.end_y]);
+        }
+    }
+    if let Some(e) = last_end {
+        spine.push(e);
+    }
+    if spine.len() < 2 {
+        return;
+    }
+
+    // Catmull-Rom 平滑细分（每段 6 个采样点）
+    let mut smooth: Vec<[f32; 2]> = Vec::new();
+    let segs = spine.len() - 1;
+    let sub = 6usize;
+    for i in 0..segs {
+        let p0 = spine[i.saturating_sub(1)];
+        let p1 = spine[i];
+        let p2 = spine[i + 1];
+        let p3 = spine[(i + 2).min(spine.len() - 1)];
+        for s in 0..sub {
+            let t = s as f32 / sub as f32;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let x = 0.5
+                * ((2.0 * p1[0])
+                    + (-p0[0] + p2[0]) * t
+                    + (2.0 * p0[0] - 5.0 * p1[0] + 4.0 * p2[0] - p3[0]) * t2
+                    + (-p0[0] + 3.0 * p1[0] - 3.0 * p2[0] + p3[0]) * t3);
+            let y = 0.5
+                * ((2.0 * p1[1])
+                    + (-p0[1] + p2[1]) * t
+                    + (2.0 * p0[1] - 5.0 * p1[1] + 4.0 * p2[1] - p3[1]) * t2
+                    + (-p0[1] + 3.0 * p1[1] - 3.0 * p2[1] + p3[1]) * t3);
+            smooth.push([x, y]);
+        }
+    }
+    smooth.push(*spine.last().unwrap());
+
+    let n = smooth.len();
+    let mut left_edge = Vec::with_capacity(n);
+    let mut right_edge = Vec::with_capacity(n);
+    for i in 0..n {
+        let prev = smooth[i.saturating_sub(1)];
+        let next = smooth[(i + 1).min(n - 1)];
+        let tx = next[0] - prev[0];
+        let ty = next[1] - prev[1];
+        let len = tx.hypot(ty).max(1e-5);
+        let nx = -ty / len;
+        let ny = tx / len;
+        let u = i as f32 / (n - 1).max(1) as f32;
+        let half_w = ((width_start + (width_end - width_start) * u) * 0.5).max(0.5);
+        left_edge.push([smooth[i][0] + nx * half_w, smooth[i][1] + ny * half_w]);
+        right_edge.push([smooth[i][0] - nx * half_w, smooth[i][1] - ny * half_w]);
+    }
+
+    let mut poly = left_edge;
+    poly.extend(right_edge.into_iter().rev());
+    rasterize_polygon(buf, w, h, &poly, color, stroke, stroke_width);
 }
 
 /// 将源图像按画布尺寸自适应绘制到目标缓冲（尺寸一致时零缩放直接拷贝）。
@@ -2108,6 +2636,121 @@ fn rasterize_shape(buf: &mut [u8], w: u32, h: u32, shape: &VectorShape) {
             medium,
             seed,
         } => rasterize_brush_stroke(buf, w, h, points, *width, *color, *medium, *seed),
+        VectorShape::TaperedStroke {
+            points,
+            widths,
+            color,
+            closed,
+            taper_start,
+            taper_end,
+            roughness,
+            seed,
+        } => rasterize_tapered_stroke(
+            buf,
+            w,
+            h,
+            points,
+            widths,
+            *color,
+            *closed,
+            *taper_start,
+            *taper_end,
+            *roughness,
+            *seed,
+        ),
+    }
+}
+
+/// 可变笔压手绘描边（逐点宽度 + 起收笔顺滑收尖 + 确定性边缘粗糙扰动）。
+#[allow(clippy::too_many_arguments)]
+fn rasterize_tapered_stroke(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    points: &[[f32; 2]],
+    widths: &[f32],
+    color: [u8; 4],
+    closed: bool,
+    taper_start: f32,
+    taper_end: f32,
+    roughness: f32,
+    seed: u64,
+) {
+    if points.len() < 2 || color[3] == 0 {
+        return;
+    }
+    let mut pts: Vec<[f32; 2]> = points.to_vec();
+    let default_w = widths.last().copied().unwrap_or(6.0).max(0.5);
+    let mut ws: Vec<f32> = (0..points.len())
+        .map(|i| widths.get(i).copied().unwrap_or(default_w).max(0.4))
+        .collect();
+    if closed && pts.len() >= 3 {
+        pts.push(pts[0]);
+        ws.push(ws[0]);
+    }
+
+    let mut cum = Vec::with_capacity(pts.len());
+    cum.push(0.0f32);
+    let mut total_len = 0.0f32;
+    for seg in pts.windows(2) {
+        total_len += (seg[1][0] - seg[0][0]).hypot(seg[1][1] - seg[0][1]);
+        cum.push(total_len);
+    }
+    if total_len < 1e-4 {
+        let r = ws[0] * 0.5;
+        rasterize_circle(buf, w, h, pts[0][0], pts[0][1], r, color, None, 0.0);
+        return;
+    }
+
+    let steps = ((total_len / 2.5).ceil() as usize).clamp(2, 1024);
+    let ts = taper_start.clamp(0.0, 0.45);
+    let te = taper_end.clamp(0.0, 0.45);
+    let rough = roughness.clamp(0.0, 1.0);
+
+    let sample_at = |u: f32, idx: usize| -> ([f32; 2], f32) {
+        let target = total_len * u;
+        let mut seg = 0usize;
+        while seg + 1 < cum.len() && cum[seg + 1] < target {
+            seg += 1;
+        }
+        let seg = seg.min(pts.len() - 2);
+        let span = (cum[seg + 1] - cum[seg]).max(1e-5);
+        let f = ((target - cum[seg]) / span).clamp(0.0, 1.0);
+        let mut px = pts[seg][0] + (pts[seg + 1][0] - pts[seg][0]) * f;
+        let mut py = pts[seg][1] + (pts[seg + 1][1] - pts[seg][1]) * f;
+        let mut base_w = ws[seg] + (ws[seg + 1] - ws[seg]) * f;
+
+        if !closed {
+            if ts > 1e-4 && u < ts {
+                let s = (u / ts).clamp(0.0, 1.0);
+                let smooth = s * s * (3.0 - 2.0 * s);
+                base_w *= 0.12 + 0.88 * smooth;
+            }
+            if te > 1e-4 && u > 1.0 - te {
+                let s = ((1.0 - u) / te).clamp(0.0, 1.0);
+                let smooth = s * s * (3.0 - 2.0 * s);
+                base_w *= 0.12 + 0.88 * smooth;
+            }
+        }
+        if rough > 0.005 {
+            let h1 = ((idx as u32).wrapping_mul(747796405) ^ (seed as u32).wrapping_mul(2891336453)).wrapping_mul(277803737);
+            let h2 = h1.rotate_left(13).wrapping_mul(2246822519);
+            let n1 = ((h1 & 0xFFFF) as f32 / 32768.0) - 1.0;
+            let n2 = ((h2 & 0xFFFF) as f32 / 32768.0) - 1.0;
+            base_w *= (1.0 + n1 * rough * 0.28).max(0.25);
+            px += n1 * rough * base_w * 0.14;
+            py += n2 * rough * base_w * 0.14;
+        }
+        ([px, py], (base_w * 0.5).max(0.35))
+    };
+
+    let (mut prev_p, mut prev_r) = sample_at(0.0, 0);
+    for i in 1..=steps {
+        let u = i as f32 / steps as f32;
+        let (cur_p, cur_r) = sample_at(u, i);
+        rasterize_capsule(buf, w, h, prev_p[0], prev_p[1], cur_p[0], cur_p[1], prev_r, cur_r, color);
+        prev_p = cur_p;
+        prev_r = cur_r;
     }
 }
 
@@ -4008,6 +4651,62 @@ fn trim_vector_shape(shape: &VectorShape, progress: f32) -> Option<VectorShape> 
                 width: *width,
                 color: *color,
                 medium: *medium,
+                seed: *seed,
+            })
+        }
+        VectorShape::TaperedStroke {
+            points,
+            widths,
+            color,
+            closed,
+            taper_start,
+            taper_end,
+            roughness,
+            seed,
+        } => {
+            if points.len() < 2 {
+                return Some(shape.clone());
+            }
+            let mut seg_lens = Vec::with_capacity(points.len() - 1);
+            let mut total = 0.0f32;
+            for seg in points.windows(2) {
+                let d = (seg[1][0] - seg[0][0]).hypot(seg[1][1] - seg[0][1]);
+                seg_lens.push(d);
+                total += d;
+            }
+            if total <= 1e-4 {
+                return Some(shape.clone());
+            }
+            let target = total * t;
+            let default_w = widths.last().copied().unwrap_or(6.0);
+            let mut out_pts = Vec::with_capacity(points.len());
+            let mut out_ws = Vec::with_capacity(points.len());
+            out_pts.push(points[0]);
+            out_ws.push(widths.first().copied().unwrap_or(default_w));
+            let mut acc = 0.0f32;
+            for (idx, &d) in seg_lens.iter().enumerate() {
+                if acc + d >= target {
+                    let frac = ((target - acc) / d.max(1e-5)).clamp(0.0, 1.0);
+                    let p0 = points[idx];
+                    let p1 = points[idx + 1];
+                    let w0 = widths.get(idx).copied().unwrap_or(default_w);
+                    let w1 = widths.get(idx + 1).copied().unwrap_or(default_w);
+                    out_pts.push([p0[0] + (p1[0] - p0[0]) * frac, p0[1] + (p1[1] - p0[1]) * frac]);
+                    out_ws.push(w0 + (w1 - w0) * frac);
+                    break;
+                }
+                acc += d;
+                out_pts.push(points[idx + 1]);
+                out_ws.push(widths.get(idx + 1).copied().unwrap_or(default_w));
+            }
+            Some(VectorShape::TaperedStroke {
+                points: out_pts,
+                widths: out_ws,
+                color: *color,
+                closed: *closed && t >= 0.999,
+                taper_start: *taper_start,
+                taper_end: *taper_end,
+                roughness: *roughness,
                 seed: *seed,
             })
         }

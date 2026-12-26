@@ -19,10 +19,10 @@ use yanshi_animation::{
     SlotCue,
     audit_project_diagnostics, encode_base64, export_animation, presets, shot_recipes, AnimTrack,
     AnimationEngine, AnimationProject,
-    BlendMode, Camera2D, DropShadow, Easing, ExportFormat, ExportOptions, ExposureMode,
+    BlendMode, Camera2D, CastShadow, DropShadow, Easing, ExportFormat, ExportOptions, ExposureMode,
     GradientKind, GradientStop, InkStrokeClip, LayerEffects, LightSweep, LoopMode, MotionPath,
     OnionSkinConfig, Oscillate2D, OuterGlow, PaperLockMode, ParticleKind, PostProcess, Reflection,
-    RevealKind, RevealMask, TextAlign, TextStaggerMode, Track, TrackKind, Transform2D,
+    RevealKind, RevealMask, RimLight, TextAlign, TextStaggerMode, Track, TrackColorAdjust, TrackKind, Transform2D,
     TransitionClip, TransitionKind,
 };
 
@@ -714,6 +714,18 @@ fn parse_layer_effects(val: Option<&Value>) -> Result<LayerEffects> {
         turbulence_scale: obj.get("turbulence_scale").and_then(Value::as_f64).unwrap_or(48.0).clamp(4.0, 512.0) as f32,
         turbulence_hz: obj.get("turbulence_hz").and_then(Value::as_f64).unwrap_or(1.5).clamp(0.0, 24.0) as f32,
         tint_color: obj.get("tint_color").map(|v| parse_rgba4(Some(v), [255, 255, 255, 0])),
+        rim_light: obj
+            .get("rim_light")
+            .filter(|v| !v.is_null())
+            .and_then(|v| serde_json::from_value::<RimLight>(v.clone()).ok()),
+        cast_shadow: obj
+            .get("cast_shadow")
+            .filter(|v| !v.is_null())
+            .and_then(|v| serde_json::from_value::<CastShadow>(v.clone()).ok()),
+        color_adjust: obj
+            .get("color_adjust")
+            .filter(|v| !v.is_null())
+            .and_then(|v| serde_json::from_value::<TrackColorAdjust>(v.clone()).ok()),
     })
 }
 
@@ -1310,10 +1322,19 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
             "cartoon" | "rig" | "cartoon_rig_bounce" => {
                 presets::cartoon_rig_bounce(width, height, fps, total_frames)
             }
+            "guofeng_darkroom" | "darkroom" => {
+                shot_recipes::recipe_guofeng_darkroom(width, height, fps, total_frames)
+            }
+            "indie_selective_rain" | "selective_rain" => {
+                shot_recipes::recipe_indie_selective_rain(width, height, fps, total_frames)
+            }
+            "riso_synth_panel" | "riso_synth" => {
+                shot_recipes::recipe_riso_synth_panel(width, height, fps, total_frames)
+            }
             other => {
                 return Err(err_detail!(
                     InvalidArgument,
-                    format!("未知动画预设: {other}（支持: tadpoles | product_ad | cartoon）")
+                    format!("未知动画预设: {other}（支持: tadpoles | product_ad | cartoon | shot_recipes | painterly_story | guofeng_darkroom | indie_selective_rain | riso_synth_panel）")
                 ))
             }
         }
@@ -1435,6 +1456,7 @@ pub(super) fn write_create_animation(ctx: &mut ToolContext<'_>, args: &Value) ->
                     oscillate: None,
                     matte_track_id: None,
                     matte_inverted: false,
+                    matte_feather_px: 0.0,
                     content: TrackKind::BitmapRgba {
                         width: rw,
                         height: rh,
@@ -2187,6 +2209,11 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
         .get("matte_inverted")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let matte_feather_px = args
+        .get("matte_feather_px")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 48.0) as f32;
 
     let preserve_keyframes = args
         .get("preserve_keyframes")
@@ -2247,6 +2274,9 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
                 if args.contains_key("matte_inverted") {
                     existing.matte_inverted = matte_inverted;
                 }
+                if args.contains_key("matte_feather_px") {
+                    existing.matte_feather_px = matte_feather_px;
+                }
                 if let Some(tf_val) = args.get("transform") {
                     let base_tf = existing.transform.sample(0.0);
                     existing.transform.set_keyframe(
@@ -2293,6 +2323,7 @@ pub(super) fn write_add_animation_track(ctx: &mut ToolContext<'_>, args: &Value)
             oscillate,
             matte_track_id,
             matte_inverted,
+            matte_feather_px,
             content,
         };
         if let Some(kfs) = inline_keyframes {
@@ -2674,8 +2705,12 @@ pub(super) fn read_render_animation_frame(
         .get("contact_sheet")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let smart_contact_sheet = args
+        .get("smart_contact_sheet")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let mut engine = AnimationEngine::new(proj);
-    let (w, h, rgba) = if contact_sheet {
+    let (w, h, rgba) = if contact_sheet || smart_contact_sheet {
         let samples = args
             .get("samples")
             .and_then(Value::as_u64)
@@ -2691,7 +2726,11 @@ pub(super) fn read_render_animation_frame(
             .and_then(Value::as_u64)
             .unwrap_or(240)
             .clamp(48, 640) as u32;
-        engine.render_contact_sheet(samples, cols, thumb_max_w)
+        if smart_contact_sheet {
+            engine.render_smart_contact_sheet(samples, cols, thumb_max_w)
+        } else {
+            engine.render_contact_sheet(samples, cols, thumb_max_w)
+        }
     } else {
         let w = engine.project().width;
         let h = engine.project().height;

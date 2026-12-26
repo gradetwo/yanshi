@@ -1,12 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use yanshi_animation::{
-    export_shot_sequence, AnimTrack, AnimationEngine, AnimationProject, BlendMode, BoneAttachment,
-    BoneAttachmentShape, BoneDef, Camera2D, Easing, ExportFormat, ExportOptions, ExposureMode,
-    GlobalSubtitleConfig, GradientStop, Keyframe, LayerEffects, LoopMode, MeshWarp,
-    MeshWarpKeyframe, PaperLockMode, ParticleKind, PerspectiveQuad, PostProcess,
-    PostProcessKeyframe, Rig2D, ShotClip, ShotSequence, SlotAsset, SlotCue, TextAlign, Track,
+    export_shot_sequence, shot_recipes, AnimTrack, AnimationEngine, AnimationProject, BlendMode,
+    BoneAttachment, BoneAttachmentShape, BoneDef, Camera2D, CastShadow, Easing, ExportFormat,
+    ExportOptions, ExposureMode, GlobalSubtitleConfig, GradientKind, GradientStop, Keyframe,
+    LayerEffects, LoopMode, MeshWarp, MeshWarpKeyframe, MorphKeyframe, PaperLockMode,
+    ParticleKind, PerspectiveQuad, PostProcess, PostProcessKeyframe, Rig2D, RimLight, ShotClip,
+    ShotSequence, SlotAsset, SlotCue, TextAlign, TimelineMarker, Track, TrackColorAdjust,
     TrackKind, Transform2D, TransitionClip, TransitionKind, VectorShape,
 };
 
@@ -50,6 +51,7 @@ fn make_track(id: &str, z_index: i32, kind: TrackKind) -> Track {
         oscillate: None,
         matte_track_id: None,
         matte_inverted: false,
+        matte_feather_px: 0.0,
         content: kind,
     }
 }
@@ -244,6 +246,7 @@ fn test_all_new_tracks_and_vfx_render_distinct_frames() {
                     },
                 ],
             },
+            spring: None,
         }],
         ik_constraints: Vec::new(),
         attachments: vec![BoneAttachment {
@@ -618,4 +621,232 @@ fn test_polish_effects_point_light_keyframes_and_letterbox_riso_scanlines() {
         "keyframed PointLight intensity must visibly brighten frame 10 vs frame 0"
     );
     assert!(f0[c_idx] > 150 && f0[c_idx + 1] > 150, "tint_color hit-flash must lift RGB channels");
+}
+
+#[test]
+fn test_turn9_spring_ribbon_rim_light_tapered_morph_matte_feather_and_recipes() {
+    let w = 320u32;
+    let h = 180u32;
+    let mut proj = AnimationProject {
+        title: "turn9_integration".to_owned(),
+        width: w,
+        height: h,
+        fps: 24,
+        total_frames: 36,
+        background_rgba: [12, 14, 20, 255],
+        paper_lock: PaperLockMode::ScreenSpace,
+        paper_grain_strength: 0.12,
+        camera: Camera2D::centered(w, h),
+        tracks: Vec::new(),
+        markers: vec![
+            TimelineMarker {
+                frame: 12,
+                label: "RimFlip".to_owned(),
+                kind: "beat".to_owned(),
+            },
+            TimelineMarker {
+                frame: 24,
+                label: "MorphPeak".to_owned(),
+                kind: "beat".to_owned(),
+            },
+        ],
+        post_process: PostProcess::default(),
+        post_process_keyframes: Vec::new(),
+        transitions: Vec::new(),
+        variables: HashMap::new(),
+    };
+
+    // 1. 静态底层（触发 flattened_base 预合并优化）
+    proj.tracks.push(make_track(
+        "static_bg",
+        0,
+        TrackKind::Gradient {
+            canvas_w: w,
+            canvas_h: h,
+            gradient_kind: GradientKind::Linear,
+            angle_deg: 90.0,
+            center_x: 0.5,
+            center_y: 0.5,
+            radius: 0.8,
+            stops: vec![
+                GradientStop { pos: 0.0, color: [18, 22, 32, 255] },
+                GradientStop { pos: 1.0, color: [8, 10, 16, 255] },
+            ],
+        },
+    ));
+
+    // 2. 移动点光源（从左侧移至右侧，驱动 RimLight::follow_point_light）
+    let mut light_track = make_track(
+        "moving_light",
+        5,
+        TrackKind::PointLight {
+            canvas_w: w,
+            canvas_h: h,
+            x: 60.0,
+            y: 90.0,
+            radius: 120.0,
+            color: [255, 200, 120, 255],
+            intensity: 1.2,
+            intensity_keyframes: None,
+            flicker_hz: 0.0,
+            flicker_amp: 0.0,
+            falloff_power: 1.8,
+            seed: 1,
+        },
+    );
+    light_track.transform.set_keyframe(0.0, Transform2D { tx: 0.0, ..Default::default() }, Easing::Linear);
+    light_track.transform.set_keyframe(24.0, Transform2D { tx: 200.0, ..Default::default() }, Easing::Linear);
+    proj.tracks.push(light_track);
+
+    // 3. 受光剪影：自动追踪点光源轮廓光 + 地面斜投影 + 独立调色 + TaperedStroke Trim Paths
+    let mut subject = make_track(
+        "rim_subject",
+        10,
+        TrackKind::StaticShapes {
+            canvas_w: w,
+            canvas_h: h,
+            shapes: vec![
+                VectorShape::Circle {
+                    cx: 160.0,
+                    cy: 90.0,
+                    radius: 34.0,
+                    fill: [30, 34, 46, 255],
+                    stroke: None,
+                    stroke_width: 0.0,
+                },
+                VectorShape::TaperedStroke {
+                    points: vec![[110.0, 130.0], [160.0, 120.0], [210.0, 132.0]],
+                    widths: vec![3.0, 10.0, 4.0],
+                    color: [240, 210, 150, 255],
+                    closed: false,
+                    taper_start: 0.2,
+                    taper_end: 0.2,
+                    roughness: 0.25,
+                    seed: 7,
+                },
+            ],
+        },
+    );
+    subject.effects.rim_light = Some(RimLight {
+        angle_deg: 0.0,
+        follow_point_light: true,
+        color: [255, 230, 160, 255],
+        width_px: 6.0,
+        intensity: 1.4,
+    });
+    subject.effects.cast_shadow = Some(CastShadow { skew_x: 0.45, scale_y: 0.28, offset_y: 0.0, opacity: 0.42, blur_px: 4.0, color: [10, 14, 22, 255] });
+    subject.effects.color_adjust = Some(TrackColorAdjust {
+        brightness: 0.05,
+        contrast: 1.1,
+        saturation: 1.05,
+        hue_shift_deg: 0.0,
+    });
+    subject.effects.trim_start_frame = Some(0.0);
+    subject.effects.trim_end_frame = Some(18.0);
+    proj.tracks.push(subject);
+
+    // 4. 闭合轮廓 Match Cut VectorMorph（三角形 -> 五角星，无扭结）
+    let tri = vec![[50.0, 25.0], [80.0, 75.0], [20.0, 75.0]];
+    let mut star = Vec::new();
+    for i in 0..10 {
+        let ang = (i as f32) * std::f32::consts::TAU / 10.0 - std::f32::consts::FRAC_PI_2;
+        let r = if i % 2 == 0 { 32.0 } else { 14.0 };
+        star.push([50.0 + ang.cos() * r, 55.0 + ang.sin() * r]);
+    }
+    proj.tracks.push(make_track(
+        "match_cut_morph",
+        15,
+        TrackKind::VectorMorph {
+            canvas_w: w,
+            canvas_h: h,
+            closed: true,
+            keyframes: vec![
+                MorphKeyframe {
+                    frame: 0.0,
+                    points: tri,
+                    fill: [220, 70, 70, 255],
+                    stroke: Some([255, 240, 220, 255]),
+                    stroke_width: 2.0,
+                },
+                MorphKeyframe {
+                    frame: 24.0,
+                    points: star,
+                    fill: [255, 200, 70, 255],
+                    stroke: Some([255, 255, 255, 255]),
+                    stroke_width: 2.0,
+                },
+            ],
+        },
+    ));
+
+    // 5. 软羽化轨道蒙版（matte_feather_px）
+    let mut mask = make_track(
+        "soft_mask",
+        18,
+        TrackKind::StaticShapes {
+            canvas_w: w,
+            canvas_h: h,
+            shapes: vec![VectorShape::Circle {
+                cx: 260.0,
+                cy: 90.0,
+                radius: 26.0,
+                fill: [255, 255, 255, 255],
+                stroke: None,
+                stroke_width: 0.0,
+            }],
+        },
+    );
+    mask.visible = false;
+    proj.tracks.push(mask);
+    let mut masked_fill = make_track(
+        "soft_masked_fill",
+        19,
+        TrackKind::Gradient {
+            canvas_w: w,
+            canvas_h: h,
+            gradient_kind: GradientKind::Linear,
+            angle_deg: 0.0,
+            center_x: 0.5,
+            center_y: 0.5,
+            radius: 0.8,
+            stops: vec![
+                GradientStop { pos: 0.0, color: [80, 190, 255, 255] },
+                GradientStop { pos: 1.0, color: [240, 110, 220, 255] },
+            ],
+        },
+    );
+    masked_fill.matte_track_id = Some("soft_mask".to_owned());
+    masked_fill.matte_feather_px = 8.0;
+    proj.tracks.push(masked_fill);
+
+    let mut engine = AnimationEngine::new(proj.clone());
+    let f0 = engine.render_frame(0);
+    let f12 = engine.render_frame(12);
+    let f24 = engine.render_frame(24);
+    assert_ne!(f0, f12);
+    assert_ne!(f12, f24);
+
+    // 验证事件驱动智能联系表正常生成
+    let (sw, sh, sheet) = engine.render_smart_contact_sheet(6, 3, 120);
+    assert!(sw > 300 && sh > 100 && sheet.len() == (sw as usize) * (sh as usize) * 4);
+
+    // 验证 flattened_base 与禁用扁平化（Camera 极微小抖动）像素完全一致
+    let mut proj_no_flat = proj;
+    proj_no_flat.camera.x.set_keyframe(0.0, w as f32 * 0.5, Easing::Linear);
+    proj_no_flat.camera.x.set_keyframe(35.0, w as f32 * 0.5, Easing::Linear);
+    let mut engine_no_flat = AnimationEngine::new(proj_no_flat);
+    let ref_f12 = engine_no_flat.render_frame(12);
+    assert_eq!(f12, ref_f12, "静态底层预合并缓存必须与逐帧合成像素级完全一致");
+
+    // 验证 3 套新风格配方卡均可正常渲染出动态变化
+    for recipe in [
+        shot_recipes::recipe_guofeng_darkroom(240, 135, 24, 24),
+        shot_recipes::recipe_indie_selective_rain(240, 135, 24, 24),
+        shot_recipes::recipe_riso_synth_panel(240, 135, 24, 24),
+    ] {
+        let mut eng = AnimationEngine::new(recipe);
+        let a = eng.render_frame(0);
+        let b = eng.render_frame(16);
+        assert_ne!(a, b);
+    }
 }

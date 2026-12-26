@@ -24,7 +24,7 @@ pub mod text_and_fx;
 pub mod atmosphere_and_gauges;
 pub mod warp_and_vfx;
 
-pub use text_and_fx::{DropShadow, LayerEffects, LightSweep, OuterGlow, ParticleKind, Reflection, TextAlign, TextStaggerMode};
+pub use text_and_fx::{CastShadow, DropShadow, LayerEffects, LightSweep, OuterGlow, ParticleKind, Reflection, RimLight, TextAlign, TextStaggerMode, TrackColorAdjust};
 pub mod timeline;
 
 pub use camera::{Camera2D, CameraSample};
@@ -32,7 +32,7 @@ pub use compositor::{audit_project_diagnostics, AnimationEngine, ProjectDiagnost
 pub use export::{build_jianying_draft_json, build_otio_timeline_json, export_animation, ExportError, ExportFormat, ExportOptions, ExportReport};
 pub use keyframe::{oklch_lerp_rgba, Affine2D, AnimTrack, Easing, Interpolate, Keyframe, Transform2D};
 pub use rig::{
-    BoneAttachment, BoneAttachmentShape, BoneDef, Rig2D, SolvedBone, TwoBoneIkConstraint,
+    BoneAttachment, BoneAttachmentShape, BoneDef, Rig2D, SolvedBone, SpringBoneConfig, TwoBoneIkConstraint,
 };
 pub use media::{extract_video_frames_cached, load_bitmap_source, load_image_rgba, load_subtitles, parse_ass, parse_srt, LoadedRgba, SubtitleCue};
 pub use sequencer::{export_shot_sequence, GlobalSubtitleConfig, ShotClip, ShotSequence, ShotSequenceReport};
@@ -134,6 +134,7 @@ mod integration_tests {
                     oscillate: None,
                     matte_track_id: None,
                     matte_inverted: false,
+                    matte_feather_px: 0.0,
                     content: TrackKind::Group,
                 },
                 Track {
@@ -155,6 +156,7 @@ mod integration_tests {
                     oscillate: None,
                     matte_track_id: None,
                     matte_inverted: false,
+                    matte_feather_px: 0.0,
                     content: TrackKind::StaticShapes {
                         canvas_w: 128,
                         canvas_h: 128,
@@ -230,6 +232,7 @@ mod integration_tests {
                 oscillate: None,
                     matte_track_id: None,
                     matte_inverted: false,
+                    matte_feather_px: 0.0,
                 content: TrackKind::StaticShapes {
                     canvas_w: 160,
                     canvas_h: 90,
@@ -312,6 +315,7 @@ mod integration_tests {
                     oscillate: None,
                     matte_track_id: None,
                     matte_inverted: false,
+                    matte_feather_px: 0.0,
                     content: TrackKind::Gradient {
                         canvas_w: 160,
                         canvas_h: 90,
@@ -348,6 +352,7 @@ mod integration_tests {
                     effects: LayerEffects::default(),
                     matte_track_id: None,
                     matte_inverted: false,
+                    matte_feather_px: 0.0,
                     oscillate: Some(Oscillate2D {
                         ty_amp: 3.0,
                         ty_hz: 1.0,
@@ -457,6 +462,7 @@ mod integration_tests {
                     oscillate: None,
                     matte_track_id: None,
                     matte_inverted: false,
+                    matte_feather_px: 0.0,
                     content: TrackKind::StaticShapes {
                         canvas_w: 160,
                         canvas_h: 90,
@@ -491,6 +497,7 @@ mod integration_tests {
                     oscillate: None,
                     matte_track_id: None,
                     matte_inverted: false,
+                    matte_feather_px: 0.0,
                     content: TrackKind::StaticShapes {
                         canvas_w: 160,
                         canvas_h: 90,
@@ -576,6 +583,7 @@ mod integration_tests {
                 oscillate: None,
                 matte_track_id: None,
                 matte_inverted: false,
+                matte_feather_px: 0.0,
                 content: TrackKind::BitmapRgba {
                     width: bw,
                     height: bh,
@@ -626,6 +634,7 @@ mod integration_tests {
                     oscillate: None,
                     matte_track_id: None,
                     matte_inverted: false,
+                    matte_feather_px: 0.0,
                     content: TrackKind::StaticShapes {
                         canvas_w: 160,
                         canvas_h: 96,
@@ -659,6 +668,7 @@ mod integration_tests {
                     oscillate: None,
                     matte_track_id: Some("matte_shape".into()),
                     matte_inverted: false,
+                    matte_feather_px: 0.0,
                     content: TrackKind::Gradient {
                         canvas_w: 160,
                         canvas_h: 96,
@@ -703,6 +713,7 @@ mod integration_tests {
                     oscillate: None,
                     matte_track_id: None,
                     matte_inverted: false,
+                    matte_feather_px: 0.0,
                     content: TrackKind::StaticShapes {
                         canvas_w: 160,
                         canvas_h: 96,
@@ -738,6 +749,7 @@ mod integration_tests {
                     oscillate: None,
                     matte_track_id: None,
                     matte_inverted: false,
+                    matte_feather_px: 0.0,
                     content: TrackKind::Text {
                         canvas_w: 160,
                         canvas_h: 96,
@@ -870,6 +882,7 @@ mod integration_tests {
                 oscillate: None,
                 matte_track_id: None,
                 matte_inverted: false,
+                matte_feather_px: 0.0,
                 content,
             }
         };

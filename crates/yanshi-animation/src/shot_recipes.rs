@@ -15,8 +15,11 @@ use std::collections::HashMap;
 
 use crate::camera::Camera2D;
 use crate::keyframe::{AnimTrack, Easing, Transform2D};
+use crate::atmosphere_and_gauges::GaugeKind;
+use crate::rig::{BoneAttachment, BoneAttachmentShape, BoneDef, Rig2D, SpringBoneConfig};
 use crate::text_and_fx::{
-    DropShadow, LayerEffects, LightSweep, OuterGlow, TextAlign, TextStaggerMode,
+    CastShadow, DropShadow, LayerEffects, LightSweep, OuterGlow, ParticleKind, RimLight,
+    TextAlign, TextStaggerMode, TrackColorAdjust,
 };
 use crate::timeline::{
     AnimationProject, BlendMode, BrushMedium, ExposureMode, GradientKind, GradientStop, TimelineMarker,
@@ -50,6 +53,7 @@ fn base_track(
         oscillate: None,
         matte_track_id: None,
         matte_inverted: false,
+        matte_feather_px: 0.0,
         content,
     }
 }
@@ -1124,6 +1128,521 @@ pub fn build_painterly_procedural_project(width: u32, height: u32, fps: u32) -> 
             TimelineMarker { kind: "section".into(), frame: 26, label: "Ink & Pencil Ridge".into() },
             TimelineMarker { kind: "section".into(), frame: 48, label: "Marker Boat".into() },
             TimelineMarker { kind: "section".into(), frame: 60, label: "Title Reveal".into() },
+        ],
+        transitions: Vec::new(),
+        variables: HashMap::new(),
+    }
+}
+
+/// 风格配方 9：`recipe_guofeng_darkroom` — 国风暗房烛火轮廓光与香烟飘渺氛围模板。
+pub fn recipe_guofeng_darkroom(w: u32, h: u32, fps: u32, total_frames: u32) -> AnimationProject {
+    let wf = w as f32;
+    let hf = h as f32;
+    let total = total_frames.max(24);
+    let last = total - 1;
+    let mut tracks = Vec::new();
+
+    tracks.push(base_track(
+        "gf_bg",
+        "Darkroom Wood Gradient",
+        0,
+        0,
+        last,
+        TrackKind::Gradient {
+            canvas_w: w,
+            canvas_h: h,
+            gradient_kind: GradientKind::Radial,
+            angle_deg: 0.0,
+            center_x: 0.28,
+            center_y: 0.42,
+            radius: 0.85,
+            stops: vec![
+                GradientStop { pos: 0.0, color: [38, 28, 22, 255] },
+                GradientStop { pos: 0.55, color: [18, 16, 20, 255] },
+                GradientStop { pos: 1.0, color: [8, 9, 13, 255] },
+            ],
+        },
+    ));
+
+    let mut light_int = AnimTrack::constant(0.85);
+    light_int.set_keyframe(0.0, 0.72, Easing::EaseInOutQuad);
+    light_int.set_keyframe((total as f32) * 0.45, 1.35, Easing::EaseInOutCubic);
+    light_int.set_keyframe(last as f32, 0.88, Easing::EaseInOutQuad);
+    let mut light_track = base_track(
+        "gf_candle_light",
+        "Candle PointLight",
+        5,
+        0,
+        last,
+        TrackKind::PointLight {
+            canvas_w: w,
+            canvas_h: h,
+            x: wf * 0.25,
+            y: hf * 0.48,
+            radius: hf * 0.62,
+            color: [255, 178, 86, 255],
+            intensity: 1.0,
+            intensity_keyframes: Some(light_int),
+            flicker_hz: 6.5,
+            flicker_amp: 0.16,
+            falloff_power: 1.9,
+            seed: 42,
+        },
+    );
+    light_track.blend_mode = BlendMode::Screen;
+    tracks.push(light_track);
+
+    tracks.push(base_track(
+        "gf_incense_smoke",
+        "Incense SmokeFlow",
+        10,
+        0,
+        last,
+        TrackKind::SmokeFlow {
+            canvas_w: w,
+            canvas_h: h,
+            primary_color: [215, 206, 192, 95],
+            secondary_color: [148, 138, 128, 45],
+            flow_x: 16.0,
+            flow_y: -36.0,
+            scale: 84.0,
+            turbulence: 1.35,
+            density: 1.1,
+            region: Some([wf * 0.12, hf * 0.05, wf * 0.48, hf * 0.78]),
+            seed: 108,
+        },
+    ));
+
+    let mut figure = base_track(
+        "gf_figure",
+        "Ink Silhouette with Dynamic RimLight",
+        20,
+        0,
+        last,
+        TrackKind::StaticShapes {
+            canvas_w: w,
+            canvas_h: h,
+            shapes: vec![
+                VectorShape::Ellipse {
+                    cx: wf * 0.58,
+                    cy: hf * 0.62,
+                    rx: wf * 0.09,
+                    ry: hf * 0.21,
+                    rot_deg: -4.0,
+                    fill: [28, 30, 38, 255],
+                    stroke: None,
+                    stroke_width: 0.0,
+                },
+                VectorShape::Circle {
+                    cx: wf * 0.575,
+                    cy: hf * 0.36,
+                    radius: hf * 0.078,
+                    fill: [30, 32, 42, 255],
+                    stroke: None,
+                    stroke_width: 0.0,
+                },
+                VectorShape::TaperedStroke {
+                    points: vec![
+                        [wf * 0.47, hf * 0.80],
+                        [wf * 0.52, hf * 0.52],
+                        [wf * 0.58, hf * 0.42],
+                        [wf * 0.66, hf * 0.56],
+                        [wf * 0.69, hf * 0.82],
+                    ],
+                    widths: vec![4.0, 9.0, 6.0, 10.0, 5.0],
+                    color: [20, 22, 28, 255],
+                    closed: false,
+                    taper_start: 0.18,
+                    taper_end: 0.18,
+                    roughness: 0.22,
+                    seed: 7,
+                },
+            ],
+        },
+    );
+    figure.effects.rim_light = Some(RimLight {
+        angle_deg: 180.0,
+        follow_point_light: true,
+        color: [255, 214, 132, 255],
+        width_px: 8.0,
+        intensity: 1.15,
+    });
+    figure.effects.cast_shadow = Some(CastShadow {
+        skew_x: 0.52,
+        scale_y: 0.26,
+        offset_y: 0.0,
+        opacity: 0.48,
+        blur_px: 5.0,
+        color: [6, 8, 12, 255],
+    });
+    figure.effects.turbulence_amp = 1.4;
+    figure.effects.turbulence_scale = 52.0;
+    figure.effects.turbulence_hz = 1.6;
+    tracks.push(figure);
+
+    AnimationProject {
+        title: "Guofeng Darkroom Atmosphere".into(),
+        width: w,
+        height: h,
+        fps: fps.max(12),
+        total_frames: total,
+        background_rgba: [10, 11, 15, 255],
+        paper_lock: PaperLockMode::ScreenSpace,
+        paper_grain_strength: 0.14,
+        camera: Camera2D::centered(w, h),
+        post_process: PostProcess {
+            vignette_strength: 0.42,
+            grain_strength: 0.08,
+            contrast: 1.08,
+            letterbox_ratio: 2.35,
+            ..Default::default()
+        },
+        tracks,
+        post_process_keyframes: Vec::new(),
+        markers: vec![
+            TimelineMarker { kind: "beat".into(), frame: 0, label: "Candle Lit".into() },
+            TimelineMarker { kind: "beat".into(), frame: total / 2, label: "Flicker Peak".into() },
+        ],
+        transitions: Vec::new(),
+        variables: HashMap::new(),
+    }
+}
+
+/// 风格配方 10：`recipe_indie_selective_rain` — 独立电影单色保留（黑雨红巾）+ 弹簧物理围巾模板。
+pub fn recipe_indie_selective_rain(w: u32, h: u32, fps: u32, total_frames: u32) -> AnimationProject {
+    let wf = w as f32;
+    let hf = h as f32;
+    let total = total_frames.max(24);
+    let last = total - 1;
+    let mut tracks = Vec::new();
+
+    tracks.push(base_track(
+        "indie_bg",
+        "Monochrome Rain Sky",
+        0,
+        0,
+        last,
+        TrackKind::Gradient {
+            canvas_w: w,
+            canvas_h: h,
+            gradient_kind: GradientKind::Linear,
+            angle_deg: 90.0,
+            center_x: 0.5,
+            center_y: 0.5,
+            radius: 0.8,
+            stops: vec![
+                GradientStop { pos: 0.0, color: [34, 40, 48, 255] },
+                GradientStop { pos: 0.65, color: [68, 76, 86, 255] },
+                GradientStop { pos: 1.0, color: [24, 28, 34, 255] },
+            ],
+        },
+    ));
+
+    let mut root_rot = AnimTrack::constant(-8.0);
+    root_rot.set_keyframe(0.0, -10.0, Easing::EaseInOutQuad);
+    root_rot.set_keyframe((total as f32) * 0.5, 14.0, Easing::EaseInOutQuad);
+    root_rot.set_keyframe(last as f32, -10.0, Easing::EaseInOutQuad);
+    let rig = Rig2D {
+        bones: vec![
+            BoneDef {
+                id: "neck".into(),
+                parent: None,
+                local_x: wf * 0.44,
+                local_y: hf * 0.46,
+                length: wf * 0.08,
+                angle_deg: root_rot,
+                spring: None,
+            },
+            BoneDef {
+                id: "scarf_mid".into(),
+                parent: Some("neck".into()),
+                local_x: wf * 0.08,
+                local_y: 0.0,
+                length: wf * 0.11,
+                angle_deg: AnimTrack::constant(8.0),
+                spring: Some(SpringBoneConfig {
+                    stiffness: 34.0,
+                    damping: 5.5,
+                    gravity_y: 10.0,
+                    wind_x: 12.0,
+                    wind_hz: 2.2,
+                    max_angle_deg: 55.0,
+                    seed: 11,
+                }),
+            },
+            BoneDef {
+                id: "scarf_tip".into(),
+                parent: Some("scarf_mid".into()),
+                local_x: wf * 0.11,
+                local_y: 0.0,
+                length: wf * 0.11,
+                angle_deg: AnimTrack::constant(6.0),
+                spring: Some(SpringBoneConfig {
+                    stiffness: 26.0,
+                    damping: 4.2,
+                    gravity_y: 12.0,
+                    wind_x: 18.0,
+                    wind_hz: 2.6,
+                    max_angle_deg: 65.0,
+                    seed: 29,
+                }),
+            },
+        ],
+        ik_constraints: Vec::new(),
+        attachments: vec![
+            BoneAttachment {
+                bone_id: "neck".into(),
+                z_order: 2,
+                visual: BoneAttachmentShape::SkinnedRibbon {
+                    bone_ids: vec!["neck".into(), "scarf_mid".into(), "scarf_tip".into()],
+                    width_start: hf * 0.065,
+                    width_end: hf * 0.022,
+                    color: [224, 34, 42, 255],
+                    stroke: Some([120, 14, 18, 255]),
+                    stroke_width: 2.0,
+                },
+            },
+            BoneAttachment {
+                bone_id: "neck".into(),
+                z_order: 1,
+                visual: BoneAttachmentShape::Circle {
+                    offset_x: -wf * 0.02,
+                    offset_y: -hf * 0.07,
+                    radius: hf * 0.065,
+                    color: [22, 24, 28, 255],
+                },
+            },
+        ],
+    };
+    let mut rig_track = base_track(
+        "indie_scarf_rig",
+        "Crimson Scarf Spring Rig",
+        20,
+        0,
+        last,
+        TrackKind::Rigged {
+            canvas_w: w,
+            canvas_h: h,
+            rig,
+        },
+    );
+    rig_track.effects.cast_shadow = Some(CastShadow {
+        skew_x: 0.35,
+        scale_y: 0.24,
+        offset_y: 0.0,
+        opacity: 0.42,
+        blur_px: 4.0,
+        color: [8, 10, 14, 255],
+    });
+    tracks.push(rig_track);
+
+    tracks.push(base_track(
+        "indie_rain",
+        "Slanted Rain Streaks",
+        30,
+        0,
+        last,
+        TrackKind::Particles {
+            canvas_w: w,
+            canvas_h: h,
+            particle_kind: ParticleKind::Rain,
+            count: 72,
+            seed: 99,
+            color: [210, 224, 238, 165],
+            secondary_color: None,
+            min_size: 1.5,
+            max_size: 3.0,
+            speed_px_per_sec: 540.0,
+            drift_x: -140.0,
+            drift_y: 0.0,
+            region: None,
+            sprite_path: None,
+            sprite_b64: None,
+            spin_deg_per_sec: 0.0,
+        },
+    ));
+
+    AnimationProject {
+        title: "Indie Selective Color Rain".into(),
+        width: w,
+        height: h,
+        fps: fps.max(12),
+        total_frames: total,
+        background_rgba: [26, 30, 36, 255],
+        paper_lock: PaperLockMode::None,
+        paper_grain_strength: 0.0,
+        camera: Camera2D::centered(w, h),
+        post_process: PostProcess {
+            selective_hue_deg: Some(0.0),
+            selective_hue_tolerance: 26.0,
+            contrast: 1.12,
+            vignette_strength: 0.35,
+            letterbox_ratio: 2.39,
+            ..Default::default()
+        },
+        tracks,
+        post_process_keyframes: Vec::new(),
+        markers: vec![
+            TimelineMarker { kind: "beat".into(), frame: 0, label: "Rain Start".into() },
+            TimelineMarker { kind: "beat".into(), frame: total / 2, label: "Wind Gust".into() },
+        ],
+        transitions: Vec::new(),
+        variables: HashMap::new(),
+    }
+}
+
+/// 风格配方 11：`recipe_riso_synth_panel` — Risograph 复古合成器面板 + 仪表指针 + 摆动跳线模板。
+pub fn recipe_riso_synth_panel(w: u32, h: u32, fps: u32, total_frames: u32) -> AnimationProject {
+    let wf = w as f32;
+    let hf = h as f32;
+    let total = total_frames.max(24);
+    let last = total - 1;
+    let mut tracks = Vec::new();
+
+    let mut panel = base_track(
+        "riso_panel",
+        "Synth Chassis",
+        5,
+        0,
+        last,
+        TrackKind::StaticShapes {
+            canvas_w: w,
+            canvas_h: h,
+            shapes: vec![
+                VectorShape::RoundedRect {
+                    x: wf * 0.12,
+                    y: hf * 0.16,
+                    w: wf * 0.76,
+                    h: hf * 0.68,
+                    rx: 18.0,
+                    fill: [236, 228, 210, 255],
+                    stroke: Some([36, 44, 62, 255]),
+                    stroke_width: 4.0,
+                },
+                VectorShape::TaperedStroke {
+                    points: vec![
+                        [wf * 0.16, hf * 0.28],
+                        [wf * 0.50, hf * 0.278],
+                        [wf * 0.84, hf * 0.28],
+                    ],
+                    widths: vec![3.0, 4.5, 3.0],
+                    color: [224, 72, 54, 255],
+                    closed: false,
+                    taper_start: 0.1,
+                    taper_end: 0.1,
+                    roughness: 0.25,
+                    seed: 19,
+                },
+            ],
+        },
+    );
+    panel.effects.color_adjust = Some(TrackColorAdjust {
+        brightness: 0.0,
+        contrast: 1.04,
+        saturation: 1.06,
+        hue_shift_deg: 0.0,
+    });
+    tracks.push(panel);
+
+    let mut vu_val = AnimTrack::constant(0.25);
+    vu_val.set_keyframe(0.0, 0.22, Easing::EaseInOutQuad);
+    vu_val.set_keyframe((total as f32) * 0.35, 0.86, Easing::EaseInOutCubic);
+    vu_val.set_keyframe((total as f32) * 0.70, 0.42, Easing::EaseInOutQuad);
+    vu_val.set_keyframe(last as f32, 0.78, Easing::EaseInOutQuad);
+    tracks.push(base_track(
+        "riso_vu",
+        "VU Meter",
+        15,
+        0,
+        last,
+        TrackKind::ProceduralGauge {
+            canvas_w: w,
+            canvas_h: h,
+            gauge_kind: GaugeKind::VuMeter,
+            x: wf * 0.20,
+            y: hf * 0.36,
+            width: wf * 0.26,
+            height: hf * 0.26,
+            value: vu_val,
+            primary_color: [32, 42, 64, 255],
+            accent_color: [226, 68, 48, 255],
+            bg_color: [248, 244, 232, 255],
+            outline_color: [36, 44, 62, 255],
+            seed: 3,
+        },
+    ));
+
+    let mut knob_val = AnimTrack::constant(0.15);
+    knob_val.set_keyframe(0.0, 0.15, Easing::EaseInOutCubic);
+    knob_val.set_keyframe(last as f32, 0.85, Easing::EaseInOutCubic);
+    tracks.push(base_track(
+        "riso_knob",
+        "Filter Cutoff Knob",
+        16,
+        0,
+        last,
+        TrackKind::ProceduralGauge {
+            canvas_w: w,
+            canvas_h: h,
+            gauge_kind: GaugeKind::RotaryKnob,
+            x: wf * 0.56,
+            y: hf * 0.36,
+            width: hf * 0.26,
+            height: hf * 0.26,
+            value: knob_val,
+            primary_color: [44, 58, 92, 255],
+            accent_color: [242, 184, 52, 255],
+            bg_color: [248, 244, 232, 255],
+            outline_color: [36, 44, 62, 255],
+            seed: 5,
+        },
+    ));
+
+    tracks.push(base_track(
+        "riso_cable",
+        "Modular Patch Cable",
+        24,
+        0,
+        last,
+        TrackKind::Cable {
+            canvas_w: w,
+            canvas_h: h,
+            x0: wf * 0.24,
+            y0: hf * 0.72,
+            x1: wf * 0.74,
+            y1: hf * 0.70,
+            sag_px: hf * 0.14,
+            sway_amp: 14.0,
+            sway_hz: 1.4,
+            thickness: 7.0,
+            color: [224, 68, 52, 255],
+            outline_color: Some([34, 42, 58, 255]),
+            seed: 12,
+        },
+    ));
+
+    AnimationProject {
+        title: "Riso Retro Synth Panel".into(),
+        width: w,
+        height: h,
+        fps: fps.max(12),
+        total_frames: total,
+        background_rgba: [246, 240, 226, 255],
+        paper_lock: PaperLockMode::ScreenSpace,
+        paper_grain_strength: 0.24,
+        camera: Camera2D::centered(w, h),
+        post_process: PostProcess {
+            riso_misalign_px: 2.2,
+            scanline_strength: 0.14,
+            grain_strength: 0.06,
+            vignette_strength: 0.16,
+            ..Default::default()
+        },
+        tracks,
+        post_process_keyframes: Vec::new(),
+        markers: vec![
+            TimelineMarker { kind: "beat".into(), frame: 0, label: "Power On".into() },
+            TimelineMarker { kind: "beat".into(), frame: total / 2, label: "Peak Signal".into() },
         ],
         transitions: Vec::new(),
         variables: HashMap::new(),
