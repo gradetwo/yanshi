@@ -2690,7 +2690,8 @@ async function mediumStroke(name, points, options = {}) {
     if (i > 0) {
       travelled += Math.hypot(point.x - stamps[i - 1].x, point.y - stamps[i - 1].y);
     }
-    const load = Math.max(0, 1 - travelled / (size * 40));
+    const baseInkLoad = inkLoadState.infinite ? 1 : Math.max(0.08, inkLoadState.bellyInk);
+    const load = Math.max(0, baseInkLoad - travelled / (size * 40));
     if (load <= 0) break;
     const sourceCanvas = mediumBatchSession ? mediumBatchSession.canvas : board;
     const destX = mediumBatchSession
@@ -6738,6 +6739,221 @@ function redraw() {
   positionAnnotationPins();
 }
 
+// 非对称伪压感状态机（仅无压感鼠标/触屏启用，真实数位笔严格透传，参数与 yanshi-ink-physics::input_dynamics 对齐）
+let pseudoPressureSm = null;
+
+function createPseudoPressureState(xPx, yPx, tSec, mode) {
+  const initP = mode === "touch" ? 0.26 : 0.34;
+  return {
+    mode,
+    lastX: xPx,
+    lastY: yPx,
+    lastT: tSec,
+    startT: tSec,
+    smoothP: initP,
+    pressure: initP,
+    smoothSpeed: 0,
+    prevSpeed: 0,
+    prevUx: 0,
+    prevUy: 0,
+    hasDir: false,
+    turnBoost: 0,
+    strokeLen: 0,
+  };
+}
+
+function stepPseudoPressureState(sm, xPx, yPx, tSec) {
+  const isMouse = sm.mode !== "touch";
+  const rawDt = Math.max(0, tSec - sm.lastT);
+  if (rawDt < 0.005) return sm.pressure;
+
+  const dx = xPx - sm.lastX;
+  const dy = yPx - sm.lastY;
+  const dist = Math.hypot(dx, dy);
+  sm.strokeLen += dist;
+
+  const instSpeed = dist / Math.max(0.008, rawDt);
+  const speedTau = instSpeed > sm.smoothSpeed ? 0.048 : 0.082;
+  const speedAlpha = 1 - Math.exp(-rawDt / speedTau);
+  sm.prevSpeed = sm.smoothSpeed;
+  sm.smoothSpeed += (instSpeed - sm.smoothSpeed) * speedAlpha;
+
+  const fastFlick = instSpeed > 480 && instSpeed > sm.smoothSpeed * 1.15;
+  sm.turnBoost *= Math.exp(-rawDt / (fastFlick ? 0.022 : 0.12));
+  if (dist >= 2.2) {
+    const ux = dx / dist;
+    const uy = dy / dist;
+    if (sm.hasDir) {
+      const dot = Math.max(-1, Math.min(1, ux * sm.prevUx + uy * sm.prevUy));
+      if (dot < 0.82) {
+        const turnMag = Math.max(0, Math.min(1, (0.82 - dot) / 1.02));
+        const turnSpeedGate = Math.max(0, Math.min(1, (560 - instSpeed) / 300));
+        const boost = Math.pow(turnMag, 1.5) * 0.10 * turnSpeedGate;
+        if (boost > sm.turnBoost) sm.turnBoost = boost;
+      }
+    }
+    sm.prevUx = ux;
+    sm.prevUy = uy;
+    sm.hasDir = true;
+  }
+
+  const speedFloor = isMouse ? 75 : 95;
+  const speedCeil = isMouse ? 1200 : 1250;
+  const pHigh = isMouse ? 0.78 : 0.74;
+  const pLow = isMouse ? 0.16 : 0.18;
+  const effSpeed = fastFlick
+    ? sm.smoothSpeed + (instSpeed - sm.smoothSpeed) * 0.88
+    : (instSpeed > sm.smoothSpeed ? sm.smoothSpeed + (instSpeed - sm.smoothSpeed) * 0.50 : sm.smoothSpeed);
+  const sLin = Math.max(0, Math.min(1, (effSpeed - speedFloor) / (speedCeil - speedFloor)));
+  const sCurve = sLin * sLin * (3 - 2 * sLin);
+  const sPow = Math.pow(sCurve, isMouse ? 0.86 : 0.94);
+  let targetP = pHigh + (pLow - pHigh) * sPow;
+
+  const accel = (sm.smoothSpeed - sm.prevSpeed) / Math.max(0.012, rawDt);
+  const accelBias = Math.max(-0.12, Math.min(0.08, -accel / 9500));
+  targetP = Math.max(pLow, Math.min(pHigh, targetP + accelBias + sm.turnBoost));
+
+  const heldS = Math.max(0, tSec - sm.startT);
+  const effDwellSpeed = Math.max(sm.smoothSpeed, instSpeed * 0.85);
+  const dwT = Math.max(0, Math.min(1, (220 - effDwellSpeed) / 155));
+  const dwellGate = dwT * dwT * (3 - 2 * dwT);
+  if (dwellGate > 0 && heldS > 0.045) {
+    const dwellBoost = Math.max(0, Math.min(1, (heldS - 0.045) / 0.28));
+    const dwellTarget = 0.50 + (pHigh * 0.82 - 0.50) * dwellBoost;
+    targetP += (Math.max(targetP, dwellTarget) - targetP) * dwellGate;
+  }
+
+  const entryP = isMouse ? 0.34 : 0.28;
+  if (heldS < 0.11 || sm.strokeLen < 12) {
+    const timeEase = Math.max(0, Math.min(1, heldS / 0.11));
+    const lenEase = Math.max(0, Math.min(1, sm.strokeLen / 12));
+    const entryEase = Math.max(timeEase * timeEase, lenEase * 0.85);
+    const eSmooth = entryEase * entryEase * (3 - 2 * entryEase);
+    targetP = entryP + (targetP - entryP) * eSmooth;
+  }
+
+  const isReleasing = targetP < sm.smoothP;
+  const flickReleaseT = isReleasing ? Math.max(0, Math.min(1, (instSpeed - 480) / 520)) : 0;
+  const pTau = isReleasing
+    ? (isMouse ? 0.028 : 0.042) + (0.013 - (isMouse ? 0.028 : 0.042)) * flickReleaseT
+    : (isMouse ? 0.072 : 0.076);
+  const alpha = 1 - Math.exp(-rawDt / pTau);
+  sm.smoothP += (targetP - sm.smoothP) * alpha;
+
+  const outTau = isReleasing ? 0.020 + (0.010 - 0.020) * flickReleaseT : 0.030;
+  const alpha2 = 1 - Math.exp(-rawDt / outTau);
+  let out = sm.pressure + (sm.smoothP - sm.pressure) * alpha2;
+  const dtSafe = Math.max(0.008, rawDt);
+  const maxUp = 2.0 * dtSafe;
+  const maxDown = (3.2 + (7.8 - 3.2) * flickReleaseT) * dtSafe;
+  out = sm.pressure + Math.max(-maxDown, Math.min(maxUp, out - sm.pressure));
+  sm.pressure = Math.max(pLow, Math.min(pHigh, out));
+
+  sm.lastX = xPx;
+  sm.lastY = yPx;
+  sm.lastT = tSec;
+  return sm.pressure;
+}
+
+// 蓄墨与舔笔刮墨状态机（默认 infinite=true 保持向后兼容，阈值与 Rust InkLoadStateMachine 一致）
+const inkLoadState = {
+  bellyInk: 1.0,
+  infinite: true,
+};
+
+function inkLoadPhase(s = inkLoadState) {
+  if (s.infinite) return "Infinite";
+  const v = Math.max(0, Math.min(1, s.bellyInk));
+  if (v <= 0.03) return "Empty";
+  if (v <= 0.20) return "Low";
+  if (v < 0.35) return "Dry";
+  return "Wet";
+}
+
+function inkLoadDryBrushFactor(s = inkLoadState) {
+  if (s.infinite) return undefined;
+  const v = Math.max(0, Math.min(1, s.bellyInk));
+  if (v >= 0.55) return 0;
+  return Number(Math.max(0, Math.min(0.88, ((0.55 - v) / 0.43) * 0.85)).toFixed(3));
+}
+
+function syncInkLoadUi() {
+  const readout = $("inkLoadReadout");
+  const modeBtn = $("inkModeBtn");
+  const phase = inkLoadPhase();
+  if (readout) {
+    if (inkLoadState.infinite) {
+      readout.textContent = "∞";
+    } else {
+      const pct = Math.round(Math.max(0, Math.min(1, inkLoadState.bellyInk)) * 100);
+      const tag = phase === "Wet" ? "润" : (phase === "Dry" ? "干" : (phase === "Low" ? "枯" : "尽"));
+      readout.textContent = tag + " " + pct + "%";
+    }
+  }
+  if (modeBtn) {
+    modeBtn.setAttribute("aria-pressed", inkLoadState.infinite ? "false" : "true");
+    modeBtn.textContent = inkLoadState.infinite ? "无限墨" : "有限墨";
+  }
+}
+
+function wipeInk(minFloor = 0.12) {
+  if (inkLoadState.infinite) {
+    inkLoadState.infinite = false;
+  }
+  const prev = Math.max(0, Math.min(1, inkLoadState.bellyInk));
+  const floor = Math.max(0.02, Math.min(0.50, Number.isFinite(minFloor) ? minFloor : 0.12));
+  if (prev > floor + 0.005) {
+    const drop = prev > 0.35 ? 0.22 : 0.10;
+    inkLoadState.bellyInk = Math.max(floor, prev - drop);
+  }
+  syncInkLoadUi();
+  const phase = inkLoadPhase();
+  log("舔笔刮墨 ⇒ 墨量 " + Math.round(inkLoadState.bellyInk * 100) + "%（" + phase + "，保底 " + Math.round(floor * 100) + "% 不锁死）");
+  return { bellyInk: inkLoadState.bellyInk, phase, infinite: inkLoadState.infinite };
+}
+
+function dipInk() {
+  inkLoadState.bellyInk = 1.0;
+  syncInkLoadUi();
+  log("重新蘸墨 ⇒ 墨量 100%（" + inkLoadPhase() + "）");
+  return { bellyInk: inkLoadState.bellyInk, phase: inkLoadPhase(), infinite: inkLoadState.infinite };
+}
+
+function drainInkAfterStroke(points, sizePx) {
+  if (inkLoadState.infinite || !points || points.length < 2) return;
+  let arc = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1];
+    const b = points[i];
+    const ax = Array.isArray(a) ? a[0] : a.x;
+    const ay = Array.isArray(a) ? a[1] : a.y;
+    const bx = Array.isArray(b) ? b[0] : b.x;
+    const by = Array.isArray(b) ? b[1] : b.y;
+    arc += Math.hypot(bx - ax, by - ay);
+  }
+  const denom = Math.max(120, (Number(sizePx) || 12) * 42);
+  const consumed = Math.min(0.32, (arc / denom) * 0.14);
+  inkLoadState.bellyInk = Math.max(0, inkLoadState.bellyInk - consumed);
+  syncInkLoadUi();
+}
+
+function setupInkLoadControls() {
+  const wipeBtn = $("inkWipeBtn");
+  const dipBtn = $("inkDipBtn");
+  const modeBtn = $("inkModeBtn");
+  if (wipeBtn) wipeBtn.addEventListener("click", () => { wipeInk(0.12); });
+  if (dipBtn) dipBtn.addEventListener("click", () => { dipInk(); });
+  if (modeBtn) {
+    modeBtn.addEventListener("click", () => {
+      inkLoadState.infinite = !inkLoadState.infinite;
+      if (inkLoadState.infinite) inkLoadState.bellyInk = 1.0;
+      syncInkLoadUi();
+      log(inkLoadState.infinite ? "墨量模式：无限墨（默认）" : "墨量模式：有限蓄墨（当前 " + Math.round(inkLoadState.bellyInk * 100) + "%）");
+    });
+  }
+  syncInkLoadUi();
+}
+
 function localPoint(event) {
   if (event.type === "pointerdown" || !localPointRect) {
     localPointRect = board.getBoundingClientRect();
@@ -6750,7 +6966,22 @@ function localPoint(event) {
     typeof event.pressure === "number" &&
     (event.pointerType === "pen" ||
       (event.pointerType === "touch" && event.pressure > 0 && event.pressure !== 0.5));
-  const pressure = hasRealPressure ? Math.max(0, Math.min(1, event.pressure)) : null;
+  let pressure = hasRealPressure ? Math.max(0, Math.min(1, event.pressure)) : null;
+  if (!hasRealPressure) {
+    const tSec = ((typeof event.timeStamp === "number" && event.timeStamp > 0)
+      ? event.timeStamp
+      : performance.now()) / 1000;
+    const pseudoMode = event.pointerType === "touch" ? "touch" : "mouse";
+    if (event.type === "pointerdown") {
+      pseudoPressureSm = createPseudoPressureState(event.clientX, event.clientY, tSec, pseudoMode);
+      pressure = pseudoPressureSm.pressure;
+    } else if (pseudoPressureSm && (event.type === "pointermove" || event.type === "pointerup")) {
+      pressure = stepPseudoPressureState(pseudoPressureSm, event.clientX, event.clientY, tSec);
+      if (event.type === "pointerup") pseudoPressureSm = null;
+    }
+  } else if (event.type === "pointerdown" || event.type === "pointerup") {
+    pseudoPressureSm = null;
+  }
   const docW = Number(state.docSize && state.docSize.w) > 0 ? Number(state.docSize.w) : board.width;
   const docH = Number(state.docSize && state.docSize.h) > 0 ? Number(state.docSize.h) : board.height;
   const pt = {
@@ -8540,11 +8771,13 @@ async function commitShape() {
           points: controlPoints,
           size: size,
           smooth: smooth,
+          dry_brush: inkLoadDryBrushFactor(),
           color_to: duo ? colorToCss() : undefined,
           color: color,
         },
         "落笔（" + brushName + "）",
       );
+      drainInkAfterStroke(controlPoints, size);
       liveStroke = null;
       liveStrokeClosed = true;
       if (result && result.offline) {
@@ -9660,6 +9893,9 @@ window.yanshi = {
     applyBrushFilter() {
       return applyBrushFilter();
     },
+    wipeInk(minFloor) { return wipeInk(minFloor); },
+    dipInk() { return dipInk(); },
+    getInkLoadState() { return { bellyInk: inkLoadState.bellyInk, infinite: inkLoadState.infinite, phase: inkLoadPhase() }; },
     loadBrushes() {
       return refreshBrushOptions();
     },
@@ -10149,6 +10385,7 @@ setupGapsEntries();
 setupTextFontPicker();
 
 setupBrushDynamics();
+setupInkLoadControls();
 initQuickPanel();
 
 function triggerPngDownload(href, docId, revokeObjectUrl) {

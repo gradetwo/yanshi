@@ -314,6 +314,12 @@ const PAGE_TAIL_A: &str = r##"</head>
       <button id="dynLinear" type="button" title="线性响应">线性</button>
       <button id="dynHard" type="button" title="轻压粗、重压变化小（硬）">硬</button>
     </span>
+    <span class="brush-control" id="inkLoadGroup" title="蓄墨状态机（默认无限墨；点「舔笔刮墨」自动切入有限蓄墨并减墨出飞白，保底 12% 不锁死；点「蘸墨」回满）">
+      墨量 <span id="inkLoadReadout" class="hint" data-i18n="off">∞</span>
+      <button id="inkWipeBtn" type="button" title="舔笔刮墨（湿态 -22%，干态 -10%，保底 12% 不刮干锁死）">舔笔刮墨</button>
+      <button id="inkDipBtn" type="button" title="重新蘸墨回满 100%">蘸墨</button>
+      <button id="inkModeBtn" type="button" aria-pressed="false" title="切换无限墨 / 有限蓄墨模式">无限墨</button>
+    </span>
     <span id="brushSearchHint" class="hint brush-control"></span>
     <span id="brushFavoriteHint" class="hint brush-control"></span>
     <!-- **懒加载与搜索的触发，必须写在这里** ✓ —— 不能写在页面主脚本里 ✗。
