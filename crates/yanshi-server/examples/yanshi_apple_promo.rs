@@ -50,7 +50,7 @@ fn run_ffmpeg(args: &[&str]) {
 }
 
 /// 预处理高清 16:9 全出血素材与真像素化对照图到 `/tmp/yanshi_promo_assets_hd/`。
-fn prepare_hd_assets(repo_root: &Path, dst_dir: &Path) -> (String, String, String, String, String) {
+fn prepare_hd_assets(repo_root: &Path, dst_dir: &Path) -> (String, String, String, String, String, String) {
     std::fs::create_dir_all(dst_dir).expect("mkdir assets_hd");
 
     // 1. 从 1152x1536 高清延时视频末尾提取原生高分人像，并智能裁剪为 1280x720 全出血暗房原片
@@ -92,12 +92,18 @@ fn prepare_hd_assets(repo_root: &Path, dst_dir: &Path) -> (String, String, Strin
         icon_raster_px.to_str().unwrap(),
     ]);
 
+    let automaton_src = repo_root.join("assets/promo/yanshi-automaton-hand.jpg");
+    assert!(automaton_src.exists(), "missing assets/promo/yanshi-automaton-hand.jpg");
+    let automaton_hand = dst_dir.join("automaton_hand_16x9.jpg");
+    std::fs::copy(&automaton_src, &automaton_hand).expect("copy automaton hand");
+
     (
         portrait_16x9.to_string_lossy().into_owned(),
         oil_fullbleed.to_string_lossy().into_owned(),
         icon_raster_px.to_string_lossy().into_owned(),
         icon_vector_hd.to_string_lossy().into_owned(),
         icon_dark_hd.to_string_lossy().into_owned(),
+        automaton_hand.to_string_lossy().into_owned(),
     )
 }
 
@@ -117,7 +123,7 @@ fn main() {
     let assets_dir = PathBuf::from("/tmp/yanshi_promo_assets_hd");
     std::fs::create_dir_all(&qa_dir).expect("mkdir promo_qa");
 
-    let (img_portrait_hd, img_oil_hd, img_mark_pixel, img_mark_vector, img_icon_dark) =
+    let (img_portrait_hd, img_oil_hd, img_mark_pixel, img_mark_vector, img_icon_dark, img_automaton_hd) =
         prepare_hd_assets(&repo_root, &assets_dir);
 
     let mut ws = Workspace::in_memory(DocumentSettings::default());
@@ -128,266 +134,445 @@ fn main() {
     let mut ctx = ToolContext::new(&mut ws, doc_id, "director:1", "apple_dc");
 
     // =========================================================================
-    // SHOT 1 (132f / 5.5s): 「什么是偃师？」— Apple "Don't Blink" 极简动能快切
+    // SHOT 1 (126f / 5.25s): 「什么是偃师？」— 瑞士平面色块动能蒙太奇
     // =========================================================================
     mcp(&registry, &mut ctx, "create_animation", json!({
         "doc_id": "shot_1_question",
         "title": "Shot 1 - What is Yanshi",
-        "width": W, "height": H, "fps": FPS, "total_frames": 132,
-        "background_rgba": [251, 251, 253, 255],
-        "paper_lock": "none", "paper_grain_strength": 0.0,
+        "width": W, "height": H, "fps": FPS, "total_frames": 126,
+        "background_rgba": [8, 9, 13, 255],
+        "paper_lock": "world", "paper_grain_strength": 0.045,
         "post_process": {
-            "contrast": 1.03,
-            "vignette_strength": 0.05,
-            "vignette_softness": 0.85
+            "contrast": 1.05,
+            "bloom_strength": 0.14,
+            "bloom_threshold": 0.78,
+            "bloom_radius": 12,
+            "vignette_strength": 0.24,
+            "vignette_softness": 0.74
         },
         "tracks": [
-            // Beat 1 (0..28f): 帧 0 直接起势，超大黑体发问「什么是偃师？」
+            // ── Beat 0 (0..28f): 深邃曜黑影棚 + 铂金渐变巨型宋体发问 ──
+            {
+                "track_id": "s1_b0_light",
+                "kind": "point_light", "z_index": 4, "blend_mode": "screen",
+                "in_frame": 0, "out_frame": 28,
+                "x": "50%", "y": "36%", "radius": 560,
+                "color": [182, 196, 224, 90], "intensity": 0.56
+            },
+            {
+                "track_id": "s1_b0_eyebrow",
+                "kind": "text", "z_index": 18, "in_frame": 0, "out_frame": 28,
+                "text": "PROLOGUE   ·   YANSHI 2026",
+                "x": "50%", "y": 228, "font_size": 18, "font_family": "sans-bold",
+                "color": [196, 202, 218, 225], "align": "center", "letter_spacing": 4.5,
+                "keyframes": [
+                    { "frame": 0, "opacity": 0.5 },
+                    { "frame": 10, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 25, "opacity": 1.0 },
+                    { "frame": 27, "opacity": 0.0 }
+                ]
+            },
             {
                 "track_id": "s1_q_title",
                 "kind": "text", "z_index": 20, "in_frame": 0, "out_frame": 28,
                 "text": "什么是偃师？",
-                "x": "50%", "y": 296, "font_size": 112, "font_family": "sans-bold",
-                "color": [29, 29, 31, 255], "align": "center", "letter_spacing": 3.0,
+                "x": "50%", "y": 272, "font_size": 134, "font_family": "serif-bold",
+                "color": [250, 250, 252, 255],
+                "fill_gradient": [
+                    { "pos": 0.0, "color": [255, 255, 255, 255] },
+                    { "pos": 1.0, "color": [186, 192, 206, 255] }
+                ],
+                "gradient_angle_deg": 90.0,
+                "align": "center", "letter_spacing": 6.0,
                 "keyframes": [
-                    { "frame": 0, "sx": 0.94, "sy": 0.94, "pivot_x": 640, "pivot_y": 352, "opacity": 0.85 },
-                    { "frame": 10, "sx": 1.0, "sy": 1.0, "pivot_x": 640, "pivot_y": 352, "opacity": 1.0, "easing": "apple_ease" },
-                    { "frame": 24, "sx": 1.02, "sy": 1.02, "pivot_x": 640, "pivot_y": 352, "opacity": 1.0 },
-                    { "frame": 27, "sx": 1.06, "sy": 1.06, "pivot_x": 640, "pivot_y": 352, "opacity": 0.0, "easing": "ease_in_cubic" }
+                    { "frame": 0, "sx": 0.95, "sy": 0.95, "pivot_x": 640, "pivot_y": 344, "opacity": 0.88 },
+                    { "frame": 10, "sx": 1.0, "sy": 1.0, "pivot_x": 640, "pivot_y": 344, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 24, "sx": 1.03, "sy": 1.03, "pivot_x": 640, "pivot_y": 344, "opacity": 1.0 },
+                    { "frame": 27, "sx": 1.07, "sy": 1.07, "pivot_x": 640, "pivot_y": 344, "opacity": 0.0, "easing": "ease_in_cubic" }
                 ]
             },
-            // Beat 2 (28..54f): 趣味错误答案 1 + 凌厉红笔划除
+            {
+                "track_id": "s1_b0_rule",
+                "kind": "static_shapes", "z_index": 20, "in_frame": 2, "out_frame": 28,
+                "shapes": [
+                    { "type": "polyline", "points": [[560, 444], [720, 444]], "width_start": 1.6, "width_end": 1.6, "color": [224, 190, 126, 215] }
+                ],
+                "effects": { "trim_start_frame": 2, "trim_end_frame": 14 }
+            },
+
+            // ── 贯穿 Beat 0..3 的极简瑞士出版物四角定位线（1px 建筑精度）──
+            {
+                "track_id": "s1_swiss_frame",
+                "kind": "static_shapes", "z_index": 16, "in_frame": 0, "out_frame": 100,
+                "shapes": [
+                    // 左上角标尺
+                    { "type": "polyline", "points": [[46, 62], [46, 40], [68, 40]], "width_start": 1.2, "width_end": 1.2, "color": [255, 255, 255, 72] },
+                    // 右上角标尺
+                    { "type": "polyline", "points": [[1212, 40], [1234, 40], [1234, 62]], "width_start": 1.2, "width_end": 1.2, "color": [255, 255, 255, 72] },
+                    // 左下角标尺
+                    { "type": "polyline", "points": [[46, 658], [46, 680], [68, 680]], "width_start": 1.2, "width_end": 1.2, "color": [255, 255, 255, 72] },
+                    // 右下角标尺
+                    { "type": "polyline", "points": [[1212, 680], [1234, 680], [1234, 658]], "width_start": 1.2, "width_end": 1.2, "color": [255, 255, 255, 72] }
+                ]
+            },
+
+            // ── Beat 1 (28..52f): 深建筑钴蓝 (#07142B) 色块快切 + 巨型暗纹 01 + 胶囊否定章 ──
+            {
+                "track_id": "s1_c1_bg",
+                "kind": "static_shapes", "z_index": 6, "in_frame": 28, "out_frame": 52,
+                "shapes": [
+                    { "type": "rect", "x": 0.0, "y": 0.0, "w": 1280.0, "h": 720.0, "fill": [7, 20, 43, 255] }
+                ]
+            },
+            {
+                "track_id": "s1_c1_light",
+                "kind": "point_light", "z_index": 8, "blend_mode": "screen",
+                "in_frame": 28, "out_frame": 52,
+                "x": "78%", "y": "28%", "radius": 520,
+                "color": [48, 122, 235, 92], "intensity": 0.58
+            },
+            {
+                "track_id": "s1_c1_num",
+                "kind": "text", "z_index": 10, "in_frame": 28, "out_frame": 52,
+                "text": "01",
+                "x": 52, "y": 178, "font_size": 276, "font_family": "sans-bold",
+                "color": [255, 255, 255, 16], "align": "left"
+            },
+            {
+                "track_id": "s1_c1_idx",
+                "kind": "text", "z_index": 18, "in_frame": 28, "out_frame": 52,
+                "text": "GUESS  01 / 03",
+                "x": 86, "y": 52, "font_size": 16, "font_family": "sans-regular",
+                "color": [152, 188, 245, 205], "align": "left", "letter_spacing": 4.0
+            },
             {
                 "track_id": "s1_w1",
-                "kind": "text", "z_index": 20, "in_frame": 28, "out_frame": 54,
+                "kind": "text", "z_index": 20, "in_frame": 28, "out_frame": 52,
                 "text": "修电器的老师傅？",
-                "x": "50%", "y": 308, "font_size": 78, "font_family": "sans-bold",
-                "color": [29, 29, 31, 255], "align": "center",
+                "x": "50%", "y": 300, "font_size": 78, "font_family": "sans-bold",
+                "color": [248, 250, 255, 255], "align": "center", "letter_spacing": 2.0,
                 "keyframes": [
-                    { "frame": 28, "ty": 22.0, "opacity": 0.0 },
-                    { "frame": 34, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
-                    { "frame": 40, "opacity": 0.34 },
-                    { "frame": 53, "opacity": 0.0 }
+                    { "frame": 28, "ty": 18.0, "opacity": 0.0 },
+                    { "frame": 33, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 38, "opacity": 0.28 },
+                    { "frame": 51, "opacity": 0.28 }
                 ]
             },
             {
                 "track_id": "s1_slash1",
-                "kind": "static_shapes", "z_index": 24, "in_frame": 36, "out_frame": 54,
+                "kind": "static_shapes", "z_index": 24, "in_frame": 35, "out_frame": 52,
                 "shapes": [
-                    { "type": "polyline", "points": [[300, 354], [980, 344]], "width_start": 9.0, "width_end": 9.0, "color": [255, 59, 48, 255] }
+                    { "type": "polyline", "points": [[338, 344], [942, 344]], "width_start": 3.5, "width_end": 3.5, "color": [255, 79, 68, 245] }
                 ],
-                "effects": { "trim_start_frame": 36, "trim_end_frame": 42 }
+                "effects": { "trim_start_frame": 35, "trim_end_frame": 40 }
+            },
+            {
+                "track_id": "s1_no1_pill",
+                "kind": "static_shapes", "z_index": 25, "in_frame": 37, "out_frame": 52,
+                "shapes": [
+                    { "type": "rounded_rect", "x": 544.0, "y": 426.0, "w": 192.0, "h": 52.0, "rx": 26.0, "fill": [52, 14, 18, 236], "stroke": [255, 96, 86, 235], "stroke_width": 1.6 }
+                ],
+                "keyframes": [
+                    { "frame": 37, "ty": 12.0, "opacity": 0.0 },
+                    { "frame": 42, "ty": 0.0, "opacity": 1.0, "easing": "spring" }
+                ]
             },
             {
                 "track_id": "s1_no1",
-                "kind": "text", "z_index": 26, "in_frame": 39, "out_frame": 54,
-                "text": "不是。",
-                "x": "50%", "y": 438, "font_size": 42, "font_family": "sans-bold",
-                "color": [255, 59, 48, 255], "align": "center",
+                "kind": "text", "z_index": 26, "in_frame": 37, "out_frame": 52,
+                "text": "×  不是",
+                "x": "50%", "y": 438, "font_size": 25, "font_family": "sans-bold",
+                "color": [255, 142, 134, 255], "align": "center", "letter_spacing": 2.5,
                 "keyframes": [
-                    { "frame": 39, "ty": 14.0, "opacity": 0.0 },
-                    { "frame": 44, "ty": 0.0, "opacity": 1.0, "easing": "spring" }
+                    { "frame": 37, "ty": 12.0, "opacity": 0.0 },
+                    { "frame": 42, "ty": 0.0, "opacity": 1.0, "easing": "spring" }
                 ]
             },
-            // Beat 3 (54..80f): 趣味错误答案 2 + 划除
+
+            // ── Beat 2 (52..76f): 深焙陶棕 (#24110B) 色块快切 + 巨型暗纹 02 ──
+            {
+                "track_id": "s1_c2_bg",
+                "kind": "static_shapes", "z_index": 6, "in_frame": 52, "out_frame": 76,
+                "shapes": [
+                    { "type": "rect", "x": 0.0, "y": 0.0, "w": 1280.0, "h": 720.0, "fill": [36, 17, 11, 255] }
+                ]
+            },
+            {
+                "track_id": "s1_c2_light",
+                "kind": "point_light", "z_index": 8, "blend_mode": "screen",
+                "in_frame": 52, "out_frame": 76,
+                "x": "24%", "y": "72%", "radius": 520,
+                "color": [218, 128, 62, 86], "intensity": 0.55
+            },
+            {
+                "track_id": "s1_c2_num",
+                "kind": "text", "z_index": 10, "in_frame": 52, "out_frame": 76,
+                "text": "02",
+                "x": 52, "y": 178, "font_size": 276, "font_family": "sans-bold",
+                "color": [255, 242, 228, 16], "align": "left"
+            },
+            {
+                "track_id": "s1_c2_idx",
+                "kind": "text", "z_index": 18, "in_frame": 52, "out_frame": 76,
+                "text": "GUESS  02 / 03",
+                "x": 86, "y": 52, "font_size": 16, "font_family": "sans-regular",
+                "color": [235, 186, 148, 205], "align": "left", "letter_spacing": 4.0
+            },
             {
                 "track_id": "s1_w2",
-                "kind": "text", "z_index": 20, "in_frame": 54, "out_frame": 80,
+                "kind": "text", "z_index": 20, "in_frame": 52, "out_frame": 76,
                 "text": "新出的国风联名奶茶？",
-                "x": "50%", "y": 308, "font_size": 76, "font_family": "sans-bold",
-                "color": [29, 29, 31, 255], "align": "center",
+                "x": "50%", "y": 300, "font_size": 76, "font_family": "sans-bold",
+                "color": [252, 246, 238, 255], "align": "center", "letter_spacing": 2.0,
                 "keyframes": [
-                    { "frame": 54, "ty": 22.0, "opacity": 0.0 },
-                    { "frame": 60, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
-                    { "frame": 66, "opacity": 0.34 },
-                    { "frame": 79, "opacity": 0.0 }
+                    { "frame": 52, "ty": 18.0, "opacity": 0.0 },
+                    { "frame": 57, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 62, "opacity": 0.28 },
+                    { "frame": 75, "opacity": 0.28 }
                 ]
             },
             {
                 "track_id": "s1_slash2",
-                "kind": "static_shapes", "z_index": 24, "in_frame": 62, "out_frame": 80,
+                "kind": "static_shapes", "z_index": 24, "in_frame": 59, "out_frame": 76,
                 "shapes": [
-                    { "type": "polyline", "points": [[245, 354], [1035, 342]], "width_start": 9.0, "width_end": 9.0, "color": [255, 59, 48, 255] }
+                    { "type": "polyline", "points": [[292, 344], [988, 344]], "width_start": 3.5, "width_end": 3.5, "color": [255, 112, 76, 245] }
                 ],
-                "effects": { "trim_start_frame": 62, "trim_end_frame": 68 }
+                "effects": { "trim_start_frame": 59, "trim_end_frame": 64 }
+            },
+            {
+                "track_id": "s1_no2_pill",
+                "kind": "static_shapes", "z_index": 25, "in_frame": 61, "out_frame": 76,
+                "shapes": [
+                    { "type": "rounded_rect", "x": 534.0, "y": 426.0, "w": 212.0, "h": 52.0, "rx": 26.0, "fill": [56, 20, 12, 236], "stroke": [255, 134, 92, 235], "stroke_width": 1.6 }
+                ],
+                "keyframes": [
+                    { "frame": 61, "ty": 12.0, "opacity": 0.0 },
+                    { "frame": 66, "ty": 0.0, "opacity": 1.0, "easing": "spring" }
+                ]
             },
             {
                 "track_id": "s1_no2",
-                "kind": "text", "z_index": 26, "in_frame": 65, "out_frame": 80,
-                "text": "也不是。",
-                "x": "50%", "y": 438, "font_size": 42, "font_family": "sans-bold",
-                "color": [255, 59, 48, 255], "align": "center",
+                "kind": "text", "z_index": 26, "in_frame": 61, "out_frame": 76,
+                "text": "×  也不是",
+                "x": "50%", "y": 438, "font_size": 25, "font_family": "sans-bold",
+                "color": [255, 168, 134, 255], "align": "center", "letter_spacing": 2.5,
                 "keyframes": [
-                    { "frame": 65, "ty": 14.0, "opacity": 0.0 },
-                    { "frame": 70, "ty": 0.0, "opacity": 1.0, "easing": "spring" }
+                    { "frame": 61, "ty": 12.0, "opacity": 0.0 },
+                    { "frame": 66, "ty": 0.0, "opacity": 1.0, "easing": "spring" }
                 ]
             },
-            // Beat 4 (80..104f): 趣味错误答案 3 + 划除
+
+            // ── Beat 3 (76..100f): 暗绯曜石 (#1F070E) 色块快切 + 巨型暗纹 03 ──
+            {
+                "track_id": "s1_c3_bg",
+                "kind": "static_shapes", "z_index": 6, "in_frame": 76, "out_frame": 100,
+                "shapes": [
+                    { "type": "rect", "x": 0.0, "y": 0.0, "w": 1280.0, "h": 720.0, "fill": [31, 7, 14, 255] }
+                ]
+            },
+            {
+                "track_id": "s1_c3_light",
+                "kind": "point_light", "z_index": 8, "blend_mode": "screen",
+                "in_frame": 76, "out_frame": 100,
+                "x": "76%", "y": "68%", "radius": 520,
+                "color": [214, 52, 88, 86], "intensity": 0.54
+            },
+            {
+                "track_id": "s1_c3_num",
+                "kind": "text", "z_index": 10, "in_frame": 76, "out_frame": 100,
+                "text": "03",
+                "x": 52, "y": 178, "font_size": 276, "font_family": "sans-bold",
+                "color": [255, 232, 238, 16], "align": "left"
+            },
+            {
+                "track_id": "s1_c3_idx",
+                "kind": "text", "z_index": 18, "in_frame": 76, "out_frame": 100,
+                "text": "GUESS  03 / 03",
+                "x": 86, "y": 52, "font_size": 16, "font_family": "sans-regular",
+                "color": [238, 152, 174, 205], "align": "left", "letter_spacing": 4.0
+            },
             {
                 "track_id": "s1_w3",
-                "kind": "text", "z_index": 20, "in_frame": 80, "out_frame": 104,
+                "kind": "text", "z_index": 20, "in_frame": 76, "out_frame": 100,
                 "text": "某种失传的古代暗器？",
-                "x": "50%", "y": 308, "font_size": 76, "font_family": "sans-bold",
-                "color": [29, 29, 31, 255], "align": "center",
+                "x": "50%", "y": 300, "font_size": 76, "font_family": "sans-bold",
+                "color": [252, 244, 246, 255], "align": "center", "letter_spacing": 2.0,
                 "keyframes": [
-                    { "frame": 80, "ty": 22.0, "opacity": 0.0 },
-                    { "frame": 86, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
-                    { "frame": 92, "opacity": 0.34 },
-                    { "frame": 103, "opacity": 0.0 }
+                    { "frame": 76, "ty": 18.0, "opacity": 0.0 },
+                    { "frame": 81, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 86, "opacity": 0.28 },
+                    { "frame": 99, "opacity": 0.28 }
                 ]
             },
             {
                 "track_id": "s1_slash3",
-                "kind": "static_shapes", "z_index": 24, "in_frame": 88, "out_frame": 104,
+                "kind": "static_shapes", "z_index": 24, "in_frame": 83, "out_frame": 100,
                 "shapes": [
-                    { "type": "polyline", "points": [[245, 344], [1035, 356]], "width_start": 9.0, "width_end": 9.0, "color": [255, 59, 48, 255] }
+                    { "type": "polyline", "points": [[292, 344], [988, 344]], "width_start": 3.5, "width_end": 3.5, "color": [255, 68, 92, 245] }
                 ],
-                "effects": { "trim_start_frame": 88, "trim_end_frame": 94 }
+                "effects": { "trim_start_frame": 83, "trim_end_frame": 88 }
+            },
+            {
+                "track_id": "s1_no3_pill",
+                "kind": "static_shapes", "z_index": 25, "in_frame": 85, "out_frame": 100,
+                "shapes": [
+                    { "type": "rounded_rect", "x": 534.0, "y": 426.0, "w": 212.0, "h": 52.0, "rx": 26.0, "fill": [56, 12, 22, 236], "stroke": [255, 96, 122, 235], "stroke_width": 1.6 }
+                ],
+                "keyframes": [
+                    { "frame": 85, "ty": 12.0, "opacity": 0.0 },
+                    { "frame": 90, "ty": 0.0, "opacity": 1.0, "easing": "spring" }
+                ]
             },
             {
                 "track_id": "s1_no3",
-                "kind": "text", "z_index": 26, "in_frame": 91, "out_frame": 104,
-                "text": "差远了。",
-                "x": "50%", "y": 438, "font_size": 42, "font_family": "sans-bold",
-                "color": [255, 59, 48, 255], "align": "center",
+                "kind": "text", "z_index": 26, "in_frame": 85, "out_frame": 100,
+                "text": "×  差远了",
+                "x": "50%", "y": 438, "font_size": 25, "font_family": "sans-bold",
+                "color": [255, 144, 162, 255], "align": "center", "letter_spacing": 2.5,
                 "keyframes": [
-                    { "frame": 91, "ty": 14.0, "opacity": 0.0 },
-                    { "frame": 96, "ty": 0.0, "opacity": 1.0, "easing": "spring" }
+                    { "frame": 85, "ty": 12.0, "opacity": 0.0 },
+                    { "frame": 90, "ty": 0.0, "opacity": 1.0, "easing": "spring" }
                 ]
             },
-            // Beat 5 (104..132f): 瞬间反黑切入纯黑影棚，悬念收束
+
+            // ── Beat 4 (100..126f): 归零纯黑影棚 + 暗金微光预兆 + 悬念落版 ──
             {
                 "track_id": "s1_black_flip",
-                "kind": "static_shapes", "z_index": 28, "in_frame": 104, "out_frame": 132,
+                "kind": "static_shapes", "z_index": 28, "in_frame": 100, "out_frame": 126,
                 "shapes": [
-                    { "type": "rect", "x": 0.0, "y": 0.0, "w": 1280.0, "h": 720.0, "fill": [4, 5, 8, 255] }
+                    { "type": "rect", "x": 0.0, "y": 0.0, "w": 1280.0, "h": 720.0, "fill": [2, 2, 4, 255] }
                 ]
+            },
+            {
+                "track_id": "s1_pivot_glow",
+                "kind": "point_light", "z_index": 30, "blend_mode": "screen",
+                "in_frame": 100, "out_frame": 126,
+                "x": "78%", "y": "24%", "radius": 480,
+                "color": [224, 176, 98, 72], "intensity": 0.42
+            },
+            {
+                "track_id": "s1_pivot_rule",
+                "kind": "static_shapes", "z_index": 31, "in_frame": 102, "out_frame": 126,
+                "shapes": [
+                    { "type": "polyline", "points": [[584, 304], [696, 304]], "width_start": 1.5, "width_end": 1.5, "color": [228, 192, 126, 220] }
+                ],
+                "effects": { "trim_start_frame": 102, "trim_end_frame": 112 }
             },
             {
                 "track_id": "s1_pivot",
-                "kind": "text", "z_index": 32, "in_frame": 106, "out_frame": 132,
+                "kind": "text", "z_index": 32, "in_frame": 100, "out_frame": 126,
                 "text": "答案，藏在三千年前。",
-                "x": "50%", "y": 324, "font_size": 62, "font_family": "serif-bold",
-                "color": [245, 241, 232, 255], "align": "center", "letter_spacing": 5.0,
+                "x": "50%", "y": 326, "font_size": 66, "font_family": "serif-bold",
+                "color": [248, 242, 230, 255],
+                "fill_gradient": [
+                    { "pos": 0.0, "color": [255, 250, 240, 255] },
+                    { "pos": 1.0, "color": [224, 194, 140, 255] }
+                ],
+                "gradient_angle_deg": 90.0,
+                "align": "center", "letter_spacing": 5.5,
                 "keyframes": [
-                    { "frame": 106, "sx": 0.96, "sy": 0.96, "pivot_x": 640, "pivot_y": 355, "opacity": 0.0 },
-                    { "frame": 116, "sx": 1.0, "sy": 1.0, "pivot_x": 640, "pivot_y": 355, "opacity": 1.0, "easing": "apple_ease" },
-                    { "frame": 131, "sx": 1.04, "sy": 1.04, "pivot_x": 640, "pivot_y": 355, "opacity": 1.0 }
+                    { "frame": 100, "sx": 0.96, "sy": 0.96, "pivot_x": 640, "pivot_y": 362, "opacity": 0.28 },
+                    { "frame": 112, "sx": 1.0, "sy": 1.0, "pivot_x": 640, "pivot_y": 362, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 125, "sx": 1.03, "sy": 1.03, "pivot_x": 640, "pivot_y": 362, "opacity": 1.0 }
                 ]
             }
         ]
     }));
 
     // =========================================================================
-    // SHOT 2 (108f / 4.5s): 「偃师造人」— 暗金精密星盘 + 体积光束 + 巨型宋体史诗
+    // SHOT 2 (114f / 4.75s): 「偃师造人」— 博物馆级紫檀黄铜机关手雕塑 + 伦勃朗暖光
     // =========================================================================
     mcp(&registry, &mut ctx, "create_animation", json!({
         "doc_id": "shot_2_legend",
         "title": "Shot 2 - Legend of Yanshi",
-        "width": W, "height": H, "fps": FPS, "total_frames": 108,
-        "background_rgba": [5, 5, 8, 255],
+        "width": W, "height": H, "fps": FPS, "total_frames": 114,
+        "background_rgba": [0, 0, 0, 255],
         "paper_lock": "none", "paper_grain_strength": 0.0,
         "post_process": {
-            "contrast": 1.08,
-            "warmth": 0.06,
-            "bloom_strength": 0.24,
-            "bloom_threshold": 0.72,
+            "contrast": 1.06,
+            "warmth": 0.04,
+            "bloom_strength": 0.18,
+            "bloom_threshold": 0.76,
             "bloom_radius": 14,
-            "vignette_strength": 0.42,
-            "vignette_softness": 0.68,
+            "vignette_strength": 0.28,
+            "vignette_softness": 0.74,
             "letterbox_ratio": 2.25
         },
-        "camera_keyframes": [
-            { "frame": 0, "x": "50%", "y": "50%", "zoom": 1.0 },
-            { "frame": 107, "x": "50%", "y": "50%", "zoom": 1.09, "easing": "ease_in_out_cubic" }
-        ],
         "tracks": [
-            // 顶部丁达尔金色体积光束
+            // 全出血博物馆雕塑级机关木手（向右微偏留出左侧纯黑负空间，缓慢微距推进）
             {
-                "track_id": "s2_rays",
-                "kind": "volumetric_rays", "z_index": 4, "blend_mode": "screen",
-                "origin_x": 640.0, "origin_y": -120.0,
-                "color": [238, 198, 126, 95],
-                "ray_count": 7, "spread_deg": 64.0, "intensity": 0.48, "sway_speed": 0.25
-            },
-            // 中央暖金影棚背光
-            {
-                "track_id": "s2_glow",
-                "kind": "point_light", "z_index": 6, "blend_mode": "screen",
-                "x": "50%", "y": "48%", "radius": 520,
-                "color": [224, 182, 108, 130], "intensity": 0.72,
-                "flicker_hz": 0.8, "flicker_amp": 0.03
-            },
-            // 外圈精密机关星盘圆环（极细暗金线 + 缓慢旋转）
-            {
-                "track_id": "s2_astrolabe_outer",
-                "kind": "static_shapes", "z_index": 10, "parallax_factor": 0.85,
-                "shapes": [
-                    { "type": "ring", "cx": 640.0, "cy": 360.0, "radius": 310.0, "thickness": 1.3, "color": [228, 194, 132, 72] },
-                    { "type": "ring", "cx": 640.0, "cy": 360.0, "radius": 292.0, "thickness": 2.2, "start_deg": -28.0, "end_deg": 48.0, "color": [242, 208, 146, 150] },
-                    { "type": "ring", "cx": 640.0, "cy": 360.0, "radius": 292.0, "thickness": 2.2, "start_deg": 152.0, "end_deg": 228.0, "color": [242, 208, 146, 150] },
-                    { "type": "polyline", "points": [[280, 360], [348, 360]], "width_start": 1.2, "width_end": 1.2, "color": [228, 194, 132, 110] },
-                    { "type": "polyline", "points": [[932, 360], [1000, 360]], "width_start": 1.2, "width_end": 1.2, "color": [228, 194, 132, 110] }
-                ],
+                "track_id": "s2_automaton",
+                "z_index": 10,
+                "image_path": img_automaton_hd,
+                "dst_rect": [0.0, 0.0, 1280.0, 720.0],
                 "keyframes": [
-                    { "frame": 0, "rot_deg": 0.0, "pivot_x": 640, "pivot_y": 360 },
-                    { "frame": 107, "rot_deg": 16.0, "pivot_x": 640, "pivot_y": 360, "easing": "linear" }
+                    { "frame": 0, "tx": 44.0, "sx": 1.04, "sy": 1.04, "pivot_x": 960, "pivot_y": 360, "opacity": 0.14 },
+                    { "frame": 14, "tx": 38.0, "sx": 1.05, "sy": 1.05, "pivot_x": 960, "pivot_y": 360, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 113, "tx": 14.0, "sx": 1.13, "sy": 1.13, "pivot_x": 960, "pivot_y": 360, "opacity": 1.0, "easing": "ease_in_out_cubic" }
                 ]
             },
-            // 内圈反向旋转星盘刻度
+            // 右上方伦勃朗暖金轮廓补光，呼应雕花紫檀与露出的黄铜齿轮
             {
-                "track_id": "s2_astrolabe_inner",
-                "kind": "static_shapes", "z_index": 12, "parallax_factor": 1.08,
-                "shapes": [
-                    { "type": "ring", "cx": 640.0, "cy": 360.0, "radius": 218.0, "thickness": 1.1, "color": [228, 194, 132, 58] },
-                    { "type": "ring", "cx": 640.0, "cy": 360.0, "radius": 230.0, "thickness": 1.8, "start_deg": 65.0, "end_deg": 115.0, "color": [248, 224, 174, 140] },
-                    { "type": "ring", "cx": 640.0, "cy": 360.0, "radius": 230.0, "thickness": 1.8, "start_deg": 245.0, "end_deg": 295.0, "color": [248, 224, 174, 140] }
-                ],
-                "keyframes": [
-                    { "frame": 0, "rot_deg": 0.0, "pivot_x": 640, "pivot_y": 360 },
-                    { "frame": 107, "rot_deg": -22.0, "pivot_x": 640, "pivot_y": 360, "easing": "linear" }
-                ]
+                "track_id": "s2_rim_light",
+                "kind": "point_light", "z_index": 14, "blend_mode": "screen",
+                "x": "78%", "y": "22%", "radius": 440,
+                "color": [244, 198, 120, 96], "intensity": 0.48,
+                "flicker_hz": 0.6, "flicker_amp": 0.025
             },
-            // 居中史诗主标题排版
+            // 左侧纯黑负空间画廊排版（安全避开 2.25:1 宽银幕上下黑边与右侧木手指尖）
             {
                 "track_id": "s2_eyebrow",
                 "kind": "text", "z_index": 24,
                 "text": "《列子 · 汤问》 · 公元前 10 世纪",
-                "x": "50%", "y": 182, "font_size": 19, "font_family": "sans-regular",
-                "color": [228, 194, 132, 235], "align": "center", "letter_spacing": 5.5,
+                "x": 82, "y": 166, "font_size": 19, "font_family": "sans-bold",
+                "color": [234, 198, 134, 245], "align": "left", "letter_spacing": 3.0,
                 "keyframes": [
-                    { "frame": 0, "ty": 10.0, "opacity": 0.4 },
-                    { "frame": 14, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
+                    { "frame": 4, "ty": 8.0, "opacity": 0.0 },
+                    { "frame": 18, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
                 ]
+            },
+            {
+                "track_id": "s2_divider",
+                "kind": "static_shapes", "z_index": 24, "in_frame": 8, "out_frame": 114,
+                "shapes": [
+                    { "type": "polyline", "points": [[82, 210], [154, 210]], "width_start": 1.6, "width_end": 1.6, "color": [224, 188, 122, 220] }
+                ],
+                "effects": { "trim_start_frame": 8, "trim_end_frame": 20 }
             },
             {
                 "track_id": "s2_hero",
                 "kind": "text", "z_index": 26,
                 "text": "偃师造人",
-                "x": "50%", "y": 242, "font_size": 124, "font_family": "serif-bold",
-                "color": [250, 247, 240, 255], "align": "center", "letter_spacing": 14.0,
-                "stagger_mode": "fade_up", "stagger_start_frame": 2, "stagger_delay_frames": 2.5
+                "x": 78, "y": 224, "font_size": 96, "font_family": "serif-bold",
+                "color": [252, 248, 240, 255],
+                "fill_gradient": [
+                    { "pos": 0.0, "color": [255, 253, 247, 255] },
+                    { "pos": 1.0, "color": [224, 202, 162, 255] }
+                ],
+                "gradient_angle_deg": 90.0,
+                "align": "left", "letter_spacing": 6.0,
+                "stagger_mode": "fade_up", "stagger_start_frame": 6, "stagger_delay_frames": 2.8
             },
             {
                 "track_id": "s2_poem",
                 "kind": "text", "z_index": 26,
-                "text": "周穆王西巡，巧匠以木革胶漆造人，能歌善舞，俯仰应节。\n那是人类对「造物智能」最早的想象。",
-                "x": "50%", "y": 424, "font_size": 24, "font_family": "sans-regular",
-                "color": [196, 198, 208, 238], "align": "center", "line_height": 1.65,
+                "text": "木革胶漆，巧夺天工。\n人类对「造物智能」最早的想象。",
+                "x": 82, "y": 358, "font_size": 23, "font_family": "sans-regular",
+                "color": [212, 216, 226, 242], "align": "left", "line_height": 1.68,
                 "keyframes": [
-                    { "frame": 16, "ty": 14.0, "opacity": 0.0 },
+                    { "frame": 18, "ty": 12.0, "opacity": 0.0 },
                     { "frame": 34, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
                 ]
             },
             {
                 "track_id": "s2_turn",
-                "kind": "text", "z_index": 28, "in_frame": 56, "out_frame": 108,
+                "kind": "text", "z_index": 28, "in_frame": 58, "out_frame": 114,
                 "text": "三千年后，偃师醒了。",
-                "x": "50%", "y": 532, "font_size": 34, "font_family": "sans-bold",
-                "color": [244, 210, 144, 255], "align": "center", "letter_spacing": 4.0,
+                "x": 82, "y": 486, "font_size": 34, "font_family": "sans-bold",
+                "color": [250, 218, 152, 255], "align": "left", "letter_spacing": 3.0,
                 "keyframes": [
-                    { "frame": 56, "ty": 14.0, "opacity": 0.0 },
-                    { "frame": 70, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
+                    { "frame": 58, "ty": 12.0, "opacity": 0.0 },
+                    { "frame": 72, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
                 ]
             }
         ]
@@ -421,15 +606,15 @@ fn main() {
                 "image_path": img_portrait_hd,
                 "dst_rect": [0.0, 0.0, 1280.0, 720.0],
                 "effects": {
-                    "color_adjust": { "brightness": 0.01, "contrast": 1.12, "saturation": 1.28, "hue_shift_deg": 0.0 }
+                    "color_adjust": { "brightness": -0.08, "contrast": 1.05, "saturation": 1.12, "hue_shift_deg": 0.0 }
                 },
                 "reveal_mask": {
                     "kind": "wipe_right",
                     "feather_px": 2.0,
                     "keyframes": [
-                        { "frame": 0, "value": 0.22, "easing": "apple_ease" },
-                        { "frame": 62, "value": 0.86, "easing": "apple_ease" },
-                        { "frame": 94, "value": 0.72, "easing": "ease_in_out_cubic" }
+                        { "frame": 0, "value": 0.18, "easing": "apple_ease" },
+                        { "frame": 58, "value": 0.90, "easing": "apple_ease" },
+                        { "frame": 96, "value": 0.84, "easing": "ease_in_out_cubic" }
                     ]
                 }
             },
@@ -438,13 +623,13 @@ fn main() {
                 "track_id": "s3_wipe_line",
                 "kind": "static_shapes", "z_index": 18,
                 "shapes": [
-                    { "type": "rect", "x": 280.6, "y": 0.0, "w": 2.0, "h": 720.0, "fill": [255, 255, 255, 235] },
-                    { "type": "circle", "cx": 281.6, "cy": 330.0, "radius": 16.0, "fill": [255, 255, 255, 248], "stroke": [15, 18, 24, 180], "stroke_width": 2.5 }
+                    { "type": "rect", "x": 229.4, "y": 0.0, "w": 2.0, "h": 720.0, "fill": [255, 255, 255, 235] },
+                    { "type": "circle", "cx": 230.4, "cy": 330.0, "radius": 15.0, "fill": [255, 255, 255, 248], "stroke": [15, 18, 24, 180], "stroke_width": 2.5 }
                 ],
                 "keyframes": [
                     { "frame": 0, "tx": 0.0, "easing": "apple_ease" },
-                    { "frame": 62, "tx": 819.2, "easing": "apple_ease" },
-                    { "frame": 94, "tx": 640.0, "easing": "ease_in_out_cubic" }
+                    { "frame": 58, "tx": 921.6, "easing": "apple_ease" },
+                    { "frame": 96, "tx": 844.8, "easing": "ease_in_out_cubic" }
                 ]
             },
             // 底部渐变暗角压底，让 Apple 白色大标题悬浮在全出血画面上清晰锐利
@@ -487,8 +672,8 @@ fn main() {
                 "track_id": "s3_kicker",
                 "kind": "text", "z_index": 28,
                 "text": "偃师是……",
-                "x": 72, "y": 530, "font_size": 24, "font_family": "sans-regular",
-                "color": [100, 210, 255, 255], "align": "left", "letter_spacing": 2.0
+                "x": 72, "y": 524, "font_size": 24, "font_family": "sans-bold",
+                "color": [112, 214, 255, 255], "align": "left", "letter_spacing": 2.2
             },
             {
                 "track_id": "s3_headline",
@@ -502,8 +687,8 @@ fn main() {
                 "track_id": "s3_specs",
                 "kind": "text", "z_index": 28,
                 "text": "LINEAR RAW  ·  FILMIC TONE CURVE  ·  EXPOSURE +0.85 EV",
-                "x": 72, "y": 644, "font_size": 15, "font_family": "sans-regular",
-                "color": [190, 198, 212, 225], "align": "left", "letter_spacing": 2.4
+                "x": 72, "y": 642, "font_size": 20, "font_family": "sans-regular",
+                "color": [206, 212, 226, 235], "align": "left", "letter_spacing": 1.6
             }
         ]
     }));
@@ -602,29 +787,29 @@ fn main() {
                 "track_id": "s4_lbl_l",
                 "kind": "text", "z_index": 24,
                 "text": "SVG VECTOR · ∞ SCALE",
-                "x": 236, "y": 308, "font_size": 15, "font_family": "sans-bold",
-                "color": [82, 212, 255, 235], "align": "center", "letter_spacing": 2.4
+                "x": 224, "y": 304, "font_size": 20, "font_family": "sans-bold",
+                "color": [100, 218, 255, 245], "align": "center", "letter_spacing": 2.2
             },
             {
                 "track_id": "s4_lbl_r",
                 "kind": "text", "z_index": 24,
                 "text": "RASTER · 22×22 PX",
-                "x": 1044, "y": 308, "font_size": 15, "font_family": "sans-regular",
-                "color": [155, 162, 178, 215], "align": "center", "letter_spacing": 2.2
+                "x": 1056, "y": 304, "font_size": 20, "font_family": "sans-bold",
+                "color": [174, 182, 198, 235], "align": "center", "letter_spacing": 2.0
             },
             // 底部居中精炼大标题
             {
                 "track_id": "s4_kicker",
                 "kind": "text", "z_index": 28,
                 "text": "偃师是……",
-                "x": "50%", "y": 546, "font_size": 22, "font_family": "sans-regular",
-                "color": [82, 212, 255, 255], "align": "center", "letter_spacing": 2.5
+                "x": "50%", "y": 538, "font_size": 24, "font_family": "sans-bold",
+                "color": [100, 218, 255, 255], "align": "center", "letter_spacing": 2.5
             },
             {
                 "track_id": "s4_head",
                 "kind": "text", "z_index": 28,
                 "text": "将任意图像化为高精 SVG 的矢量引擎。",
-                "x": "50%", "y": 580, "font_size": 46, "font_family": "sans-bold",
+                "x": "50%", "y": 574, "font_size": 50, "font_family": "sans-bold",
                 "color": [250, 251, 255, 255], "align": "center",
                 "stagger_mode": "fade_up", "stagger_start_frame": 2, "stagger_delay_frames": 0.9
             },
@@ -632,8 +817,8 @@ fn main() {
                 "track_id": "s4_sub",
                 "kind": "text", "z_index": 28,
                 "text": "三次贝塞尔精准拟合 · 放大一万倍，依然锐利如初。",
-                "x": "50%", "y": 644, "font_size": 18, "font_family": "sans-regular",
-                "color": [162, 170, 186, 235], "align": "center", "letter_spacing": 1.5
+                "x": "50%", "y": 642, "font_size": 21, "font_family": "sans-regular",
+                "color": [196, 204, 220, 240], "align": "center", "letter_spacing": 1.4
             }
         ]
     }));
@@ -691,27 +876,38 @@ fn main() {
                     ]
                 },
                 "strokes": [
-                    // 远山淡墨云烟（整笔一次落墨，纯正羊毫水韵）
+                    // 远山淡墨云烟（大羊毫饱水晕染，层次厚润）
                     {
                         "start_frame": 0, "draw_frames": 1,
-                        "size_px": 78.0, "brush_name": "maobi-yanghao-wash",
+                        "size_px": 92.0, "brush_name": "maobi-yanghao-wash",
                         "pigment_type": "pine_soot",
-                        "tip_rgb": [78, 86, 82], "belly_rgb": [168, 174, 170],
-                        "tip_ink": 0.34, "belly_ink": 0.14, "water": 0.95, "evolve_steps": 6,
+                        "tip_rgb": [54, 64, 60], "belly_rgb": [146, 156, 150],
+                        "tip_ink": 0.56, "belly_ink": 0.24, "water": 0.94, "evolve_steps": 6,
                         "points": [
-                            [180, 620, 0.35], [380, 510, 0.82], [600, 545, 0.72],
-                            [840, 448, 0.92], [1120, 580, 0.38]
+                            [160, 635, 0.40], [360, 495, 0.88], [585, 540, 0.76],
+                            [830, 435, 0.95], [1120, 590, 0.42]
                         ]
                     },
-                    // 中景青黛山脊
+                    // 中景焦墨山脊（浓淡对比凸显宣纸渗化）
                     {
                         "start_frame": 0, "draw_frames": 1,
-                        "size_px": 42.0, "brush_name": "maobi-yanghao-wash",
+                        "size_px": 54.0, "brush_name": "maobi-yanghao-wash",
                         "pigment_type": "pine_soot",
-                        "tip_rgb": [26, 32, 30], "belly_rgb": [86, 94, 90],
-                        "tip_ink": 0.72, "belly_ink": 0.32, "water": 0.86, "evolve_steps": 5,
+                        "tip_rgb": [16, 22, 20], "belly_rgb": [62, 72, 68],
+                        "tip_ink": 0.86, "belly_ink": 0.44, "water": 0.84, "evolve_steps": 5,
                         "points": [
-                            [240, 675, 0.42], [490, 575, 0.88], [740, 610, 0.76], [1040, 650, 0.36]
+                            [220, 685, 0.48], [470, 558, 0.92], [720, 604, 0.80], [1030, 646, 0.42]
+                        ]
+                    },
+                    // 近景孤峰点苔
+                    {
+                        "start_frame": 0, "draw_frames": 1,
+                        "size_px": 26.0, "brush_name": "maobi-yanghao-wash",
+                        "pigment_type": "pine_soot",
+                        "tip_rgb": [14, 18, 16], "belly_rgb": [42, 48, 46],
+                        "tip_ink": 0.92, "belly_ink": 0.55, "water": 0.76, "evolve_steps": 4,
+                        "points": [
+                            [310, 692, 0.60], [450, 624, 0.86], [560, 668, 0.48]
                         ]
                     },
                     // 右侧斜出墨竹枝干
@@ -773,23 +969,25 @@ fn main() {
                 "track_id": "s5_kicker",
                 "kind": "text", "z_index": 28,
                 "text": "偃师是……",
-                "x": "50%", "y": 112, "font_size": 22, "font_family": "sans-regular",
-                "color": [214, 184, 128, 240], "align": "center", "letter_spacing": 4.5
+                "x": "50%", "y": 106, "font_size": 24, "font_family": "sans-bold",
+                "color": [228, 194, 132, 248], "align": "center", "letter_spacing": 3.5
             },
             {
                 "track_id": "s5_head",
                 "kind": "text", "z_index": 28,
                 "text": "懂生宣、懂水墨的流体画室。",
-                "x": "50%", "y": 154, "font_size": 56, "font_family": "serif-bold",
-                "color": [248, 245, 238, 255], "align": "center", "letter_spacing": 4.0,
+                "x": "50%", "y": 148, "font_size": 62, "font_family": "serif-bold",
+                "color": [252, 248, 240, 255],
+                "fill_gradient": [{ "pos": 0.0, "color": [255, 253, 248, 255] }, { "pos": 1.0, "color": [230, 214, 182, 255] }], "gradient_angle_deg": 90.0,
+                "align": "center", "letter_spacing": 4.0,
                 "stagger_mode": "fade_up", "stagger_start_frame": 2, "stagger_delay_frames": 1.2
             },
             {
                 "track_id": "s5_sub",
                 "kind": "text", "z_index": 28,
-                "text": "REAL-TIME XUAN PAPER CAPILLARY FLUIDS",
-                "x": "50%", "y": 236, "font_size": 15, "font_family": "sans-regular",
-                "color": [158, 198, 184, 220], "align": "center", "letter_spacing": 3.2
+                "text": "生宣毛细渗墨  ·  实时物理流体渲染",
+                "x": "50%", "y": 236, "font_size": 21, "font_family": "sans-regular",
+                "color": [182, 218, 204, 235], "align": "center", "letter_spacing": 2.4
             }
         ]
     }));
@@ -818,9 +1016,7 @@ fn main() {
                 "z_index": 10,
                 "image_path": img_oil_hd,
                 "dst_rect": [0.0, 0.0, 1280.0, 720.0],
-                "effects": {
-                    "light_sweep": { "angle_deg": 28.0, "width_px": 96.0, "intensity": 0.24, "start_frame": 16, "end_frame": 78, "repeat": false }
-                },
+
                 "keyframes": [
                     { "frame": 0, "sx": 1.02, "sy": 1.02, "tx": 0.0, "ty": 0.0, "pivot_x": 640, "pivot_y": 300 },
                     { "frame": 107, "sx": 1.13, "sy": 1.13, "tx": -24.0, "ty": 10.0, "pivot_x": 640, "pivot_y": 300, "easing": "ease_in_out_cubic" }
@@ -854,23 +1050,25 @@ fn main() {
                 "track_id": "s6_kicker",
                 "kind": "text", "z_index": 28,
                 "text": "偃师是……",
-                "x": 72, "y": 528, "font_size": 24, "font_family": "sans-regular",
-                "color": [232, 198, 138, 255], "align": "left", "letter_spacing": 2.5
+                "x": 72, "y": 520, "font_size": 24, "font_family": "sans-bold",
+                "color": [236, 200, 136, 255], "align": "left", "letter_spacing": 2.5
             },
             {
                 "track_id": "s6_head",
                 "kind": "text", "z_index": 28,
                 "text": "有厚涂与罩染的古典油画工坊。",
-                "x": 72, "y": 564, "font_size": 52, "font_family": "serif-bold",
-                "color": [250, 247, 240, 255], "align": "left", "letter_spacing": 2.0,
+                "x": 72, "y": 556, "font_size": 56, "font_family": "serif-bold",
+                "color": [252, 248, 240, 255],
+                "fill_gradient": [{ "pos": 0.0, "color": [255, 253, 247, 255] }, { "pos": 1.0, "color": [232, 208, 168, 255] }], "gradient_angle_deg": 90.0,
+                "align": "left", "letter_spacing": 2.2,
                 "stagger_mode": "fade_up", "stagger_start_frame": 2, "stagger_delay_frames": 1.1
             },
             {
                 "track_id": "s6_sub",
                 "kind": "text", "z_index": 28,
                 "text": "画中每一笔油彩，皆由 AI 驱动偃师物理画笔逐笔绘制。",
-                "x": 72, "y": 642, "font_size": 19, "font_family": "sans-regular",
-                "color": [196, 198, 208, 232], "align": "left"
+                "x": 72, "y": 640, "font_size": 22, "font_family": "sans-regular",
+                "color": [214, 216, 226, 242], "align": "left"
             }
         ]
     }));
@@ -904,8 +1102,8 @@ fn main() {
                 "track_id": "s7_eyebrow",
                 "kind": "text", "z_index": 24,
                 "text": "ONE MORE THING",
-                "x": "50%", "y": 112, "font_size": 17, "font_family": "sans-bold",
-                "color": [41, 151, 255, 255], "align": "center", "letter_spacing": 6.5,
+                "x": "50%", "y": 102, "font_size": 22, "font_family": "sans-bold",
+                "color": [88, 182, 255, 255], "align": "center", "letter_spacing": 5.5,
                 "keyframes": [
                     { "frame": 0, "ty": 8.0, "opacity": 0.3 },
                     { "frame": 12, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
@@ -1035,7 +1233,7 @@ fn main() {
                     { "type": "rounded_rect", "x": 556.0, "y": 172.0, "w": 168.0, "h": 168.0, "rx": 38.0, "fill": [26, 27, 33, 255], "stroke": [255, 255, 255, 42], "stroke_width": 1.4 }
                 ],
                 "keyframes": [
-                    { "frame": 0, "sx": 0.88, "sy": 0.88, "pivot_x": 640, "pivot_y": 256, "opacity": 0.0 },
+                    { "frame": 0, "sx": 0.90, "sy": 0.90, "pivot_x": 640, "pivot_y": 256, "opacity": 0.22 },
                     { "frame": 16, "sx": 1.0, "sy": 1.0, "pivot_x": 640, "pivot_y": 256, "opacity": 1.0, "easing": "apple_ease" }
                 ]
             },
@@ -1048,7 +1246,7 @@ fn main() {
                     "light_sweep": { "angle_deg": 28.0, "width_px": 42.0, "intensity": 0.45, "start_frame": 18, "end_frame": 56, "repeat": false }
                 },
                 "keyframes": [
-                    { "frame": 0, "sx": 0.88, "sy": 0.88, "pivot_x": 640, "pivot_y": 256, "opacity": 0.0 },
+                    { "frame": 0, "sx": 0.90, "sy": 0.90, "pivot_x": 640, "pivot_y": 256, "opacity": 0.22 },
                     { "frame": 16, "sx": 1.0, "sy": 1.0, "pivot_x": 640, "pivot_y": 256, "opacity": 1.0, "easing": "apple_ease" }
                 ]
             },
@@ -1056,8 +1254,10 @@ fn main() {
                 "track_id": "s8_brand",
                 "kind": "text", "z_index": 24,
                 "text": "偃师  Yanshi",
-                "x": "50%", "y": 384, "font_size": 58, "font_family": "sans-bold",
-                "color": [248, 248, 250, 255], "align": "center", "letter_spacing": 4.0,
+                "x": "50%", "y": 380, "font_size": 64, "font_family": "sans-bold",
+                "color": [252, 252, 255, 255],
+                "fill_gradient": [{ "pos": 0.0, "color": [255, 255, 255, 255] }, { "pos": 1.0, "color": [206, 212, 226, 255] }], "gradient_angle_deg": 90.0,
+                "align": "center", "letter_spacing": 4.2,
                 "keyframes": [
                     { "frame": 12, "ty": 14.0, "opacity": 0.0 },
                     { "frame": 28, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
@@ -1067,8 +1267,8 @@ fn main() {
                 "track_id": "s8_tagline",
                 "kind": "text", "z_index": 24,
                 "text": "为人类与 AI 共创而生的原生创作引擎",
-                "x": "50%", "y": 468, "font_size": 24, "font_family": "sans-regular",
-                "color": [168, 172, 184, 240], "align": "center", "letter_spacing": 2.2,
+                "x": "50%", "y": 470, "font_size": 26, "font_family": "sans-regular",
+                "color": [214, 218, 230, 245], "align": "center", "letter_spacing": 2.2,
                 "keyframes": [
                     { "frame": 22, "ty": 10.0, "opacity": 0.0 },
                     { "frame": 38, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
@@ -1078,8 +1278,8 @@ fn main() {
                 "track_id": "s8_url",
                 "kind": "text", "z_index": 24,
                 "text": "yanshi-online.wangda.today",
-                "x": "50%", "y": 556, "font_size": 19, "font_family": "sans-regular",
-                "color": [41, 151, 255, 245], "align": "center", "letter_spacing": 2.4,
+                "x": "50%", "y": 552, "font_size": 21, "font_family": "sans-bold",
+                "color": [96, 178, 255, 255], "align": "center", "letter_spacing": 2.2,
                 "keyframes": [
                     { "frame": 32, "opacity": 0.0 },
                     { "frame": 48, "opacity": 1.0, "easing": "apple_ease" }
@@ -1103,11 +1303,12 @@ fn main() {
     ];
     for sid in &shot_ids {
         let sheet_path = qa_dir.join(format!("{sid}_sheet.png"));
+        let (samples, cols) = if *sid == "shot_1_question" { (6, 3) } else { (4, 2) };
         mcp(&registry, &mut ctx, "render_animation_frame", json!({
             "doc_id": sid,
             "contact_sheet": true,
-            "samples": 4,
-            "cols": 2,
+            "samples": samples,
+            "cols": cols,
             "thumb_max_w": 440,
             "path": sheet_path.to_string_lossy(),
             "want_image": false
