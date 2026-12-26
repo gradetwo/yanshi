@@ -1,14 +1,15 @@
 #![recursion_limit = "512"]
-//! 通过 `yanshi-server` 真实 MCP 工具链（`ToolRegistry::full()`）制作偃师（Yanshi）29 秒品牌电影宣传片。
+//! 通过 `yanshi-server` 真实 MCP 工具链（`ToolRegistry::full()`）制作偃师（Yanshi）32 秒 120 BPM 节拍锁定品牌电影宣传片，
+//! 配以由 `yeban` DAW 原创合成与母带响度对齐（-14 LUFS / -1 dBTP）的 16 小节器乐原声。
 //!
-//! 7 幕电影节奏（1280×720 @ 24fps，696 帧 / 29.0 秒）：
-//! - Shot 1 (96f / 4.0s):  全出血实拍笔触冷开场三连切（生宣渗墨 -> 古典油画厚涂 -> 青绿肖像光影）
-//! - Shot 2 (108f / 4.5s): 「偃师造人」紫檀黄铜机关手 2.25:1 宽银幕典故揭示
-//! - Shot 3 (114f / 4.75s): 物理水墨三联立轴实拍延时联映（《山居秋暝》《渔歌子》《江雪》）
-//! - Shot 4 (108f / 4.5s):  油画与水彩三联实时延时 -> 硬切全出血德加《四舞者》博物馆厚涂推镜
-//! - Shot 5 (90f / 3.75s):  双拍专业工坊快切（徕卡自动暗房实时分屏 -> 22×22 像素与无限精度 SVG 矢量对比）
-//! - Shot 6 (96f / 4.0s):  「ONE MORE THING」元叙事反转 + 单色钛金多轨时间轴
-//! - Shot 7 (84f / 3.5s):  品牌静默终幕——官方深色图标 + 「偃师  Yanshi」+ 官网落款
+//! 7 幕节拍锁定电影节奏（1280×720 @ 24fps，768 帧 / 32.0 秒，1 小节 = 2.0s = 48 帧）：
+//! - Act 1 (Bars 1-2,  96f / 4.0s): 全出血实拍笔触冷开场三连切（48f 生宣渗墨 -> 24f 古典油画 -> 24f 夏日光影无光标特写）
+//! - Act 2 (Bars 3-4,  96f / 4.0s): 「偃师造人」紫檀黄铜机关手 2.25:1 宽银幕典故揭示（编钟重拍落点）
+//! - Act 3 (Bars 5-6,  96f / 4.0s): 物理水墨三联立轴实拍延时联映（《山居秋暝》《渔歌子》《江雪》）
+//! - Act 4 (Bars 7-8,  96f / 4.0s): 专业工坊双拍快切（打破连续三联：48f 徕卡自动暗房 -> 48f 22×22 像素与 SVG 矢量）
+//! - Act 5 (Bars 9-11, 144f / 6.0s): 油画与水彩三联延时（96f）-> 第 11 小节重拍硬切全出血德加《四舞者》推镜（48f）
+//! - Act 6 (Bars 12-13, 96f / 4.0s): 「ONE MORE THING」钢琴极简收束 + 单色钛金多轨时间轴
+//! - Act 7 (Bars 14-16, 144f / 6.0s): 品牌静默终幕长留白——官方深色图标 + 「偃师  Yanshi」+ 官网落款
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -74,8 +75,8 @@ fn prepare_hd_assets(repo_root: &Path, dst_dir: &Path) -> PromoAssets {
     let white_dress_mp4 = repo_root.join("web/showcase/painting-white-dress.mp4");
     let teal_mp4 = repo_root.join("web/showcase/painting-teal-portrait.mp4");
 
-    // 1. 冷开场 96 帧全出血实拍三连切序列（44f 水墨晕染 + 28f 古典油画 + 24f 青绿光影）
-    let cold_open_dir = PathBuf::from("/tmp/yanshi_cold_open_seq");
+    // 1. 冷开场 96 帧全出血实拍三连切序列（120 BPM 精确对拍：48f 生宣晕染 + 24f 古典油画 + 24f 夏日光影无光标特写）
+    let cold_open_dir = PathBuf::from("/tmp/yanshi_cold_open_seq_v4");
     if count_jpgs(&cold_open_dir) < 96 {
         let _ = std::fs::remove_dir_all(&cold_open_dir);
         let _ = std::fs::create_dir_all(&cold_open_dir);
@@ -84,17 +85,18 @@ fn prepare_hd_assets(repo_root: &Path, dst_dir: &Path) -> PromoAssets {
         let c_pat = cold_open_dir.join("c_%04d.jpg");
         run_ffmpeg(&[
             "-ss", "4.0", "-t", "12.0", "-i", yugezi_mp4.to_str().unwrap(),
-            "-vf", "setpts=PTS*(1.833333/12.0),fps=24,scale=1280:-2:flags=lanczos,crop=1280:720:0:360",
-            "-frames:v", "44", "-q:v", "3", a_pat.to_str().unwrap(),
+            "-vf", "setpts=PTS*(2.0/12.0),fps=24,scale=1280:-2:flags=lanczos,crop=1280:720:0:360",
+            "-frames:v", "48", "-q:v", "3", a_pat.to_str().unwrap(),
         ]);
         run_ffmpeg(&[
             "-ss", "6.0", "-t", "18.0", "-i", white_dress_mp4.to_str().unwrap(),
-            "-vf", "setpts=PTS*(1.166667/18.0),fps=24,scale=1280:-2:flags=lanczos,crop=1280:720:0:260",
-            "-frames:v", "28", "-q:v", "3", b_pat.to_str().unwrap(),
+            "-vf", "setpts=PTS*(1.0/18.0),fps=24,scale=1280:-2:flags=lanczos,crop=1280:720:0:260",
+            "-frames:v", "24", "-q:v", "3", b_pat.to_str().unwrap(),
         ]);
+        // 使用无界面光标的夏日水彩肖像近景，避免画笔 UI 光标穿帮
         run_ffmpeg(&[
-            "-ss", "8.0", "-t", "20.0", "-i", teal_mp4.to_str().unwrap(),
-            "-vf", "setpts=PTS*(1.0/20.0),fps=24,scale=1280:-2:flags=lanczos,crop=1280:720:0:220",
+            "-ss", "18.0", "-t", "10.0", "-i", summer_mp4.to_str().unwrap(),
+            "-vf", "setpts=PTS*(1.0/10.0),fps=24,scale=1280:-2:flags=lanczos,crop=1280:720:0:180",
             "-frames:v", "24", "-q:v", "3", c_pat.to_str().unwrap(),
         ]);
         let mut idx = 1usize;
@@ -118,9 +120,10 @@ fn prepare_hd_assets(repo_root: &Path, dst_dir: &Path) -> PromoAssets {
         }
     }
 
-    // 2. 物理水墨三联立轴动态序列（114 帧）
-    let ink_triptych_dir = PathBuf::from("/tmp/yanshi_ink_triptych_seq");
-    if count_jpgs(&ink_triptych_dir) < 114 {
+    // 2. 物理水墨三联立轴动态序列（96 帧 / 4.00s，精确对齐 Bars 5-6）
+    let ink_triptych_dir = PathBuf::from("/tmp/yanshi_ink_triptych_96");
+    if count_jpgs(&ink_triptych_dir) < 96 {
+        let _ = std::fs::remove_dir_all(&ink_triptych_dir);
         let _ = std::fs::create_dir_all(&ink_triptych_dir);
         let jiangxue_panel = dst_dir.join("ink_jiangxue_panel.png");
         run_ffmpeg(&[
@@ -130,11 +133,11 @@ fn prepare_hd_assets(repo_root: &Path, dst_dir: &Path) -> PromoAssets {
         ]);
         let ink_pat = ink_triptych_dir.join("frame_%04d.jpg");
         let fc = concat!(
-            "color=c=#E4DED2:s=1280x720:d=4.75:r=24[bg];",
-            "color=c=#EFE9DC:s=288x504:d=4.75:r=24[rpaper];",
-            "[0:v]setpts=PTS*(4.0/33.2),fps=24,scale=288:504:flags=lanczos,tpad=stop_mode=clone:stop_duration=1.0,trim=duration=4.75,setpts=PTS-STARTPTS[v0];",
-            "[1:v]setpts=PTS*(4.0/33.2),fps=24,scale=288:504:flags=lanczos,tpad=stop_mode=clone:stop_duration=1.0,trim=duration=4.75,setpts=PTS-STARTPTS[v1];",
-            "[2:v]fps=24,format=rgba,fade=t=in:st=0.25:d=2.8:alpha=1[v2a];",
+            "color=c=#E4DED2:s=1280x720:d=4.0:r=24[bg];",
+            "color=c=#EFE9DC:s=288x504:d=4.0:r=24[rpaper];",
+            "[0:v]setpts=PTS*(3.35/33.2),fps=24,scale=288:504:flags=lanczos,tpad=stop_mode=clone:stop_duration=1.0,trim=duration=4.0,setpts=PTS-STARTPTS[v0];",
+            "[1:v]setpts=PTS*(3.35/33.2),fps=24,scale=288:504:flags=lanczos,tpad=stop_mode=clone:stop_duration=1.0,trim=duration=4.0,setpts=PTS-STARTPTS[v1];",
+            "[2:v]fps=24,format=rgba,fade=t=in:st=0.2:d=2.4:alpha=1[v2a];",
             "[rpaper][v2a]overlay=0:0:shortest=1[v2];",
             "[bg][v0]overlay=164:56:shortest=1[t1];",
             "[t1][v1]overlay=496:56:shortest=1[t2];",
@@ -143,23 +146,24 @@ fn prepare_hd_assets(repo_root: &Path, dst_dir: &Path) -> PromoAssets {
         run_ffmpeg(&[
             "-i", shanju_mp4.to_str().unwrap(),
             "-i", yugezi_mp4.to_str().unwrap(),
-            "-loop", "1", "-t", "4.75", "-i", jiangxue_panel.to_str().unwrap(),
+            "-loop", "1", "-t", "4.0", "-i", jiangxue_panel.to_str().unwrap(),
             "-filter_complex", fc,
-            "-map", "[out]", "-frames:v", "114", "-q:v", "3",
+            "-map", "[out]", "-frames:v", "96", "-q:v", "3",
             ink_pat.to_str().unwrap(),
         ]);
     }
 
-    // 3. 油画与水彩三联实时延时序列（66 帧 / 2.75s，随后硬切全出血德加《四舞者》）
-    let oil_triptych_dir = PathBuf::from("/tmp/yanshi_oil_triptych_66");
-    if count_jpgs(&oil_triptych_dir) < 66 {
+    // 3. 油画与水彩三联实时延时序列（96 帧 / 4.00s，精确对齐 Bars 9-10，第 11 小节重拍硬切全出血德加《四舞者》）
+    let oil_triptych_dir = PathBuf::from("/tmp/yanshi_oil_triptych_96");
+    if count_jpgs(&oil_triptych_dir) < 96 {
+        let _ = std::fs::remove_dir_all(&oil_triptych_dir);
         let _ = std::fs::create_dir_all(&oil_triptych_dir);
         let out_pat = oil_triptych_dir.join("frame_%04d.jpg");
         let fc = concat!(
-            "color=c=#08080A:s=1280x720:d=2.75:r=24[bg];",
-            "[0:v]setpts=PTS*(2.55/29.5),fps=24,scale=346:490:force_original_aspect_ratio=increase,crop=346:490,tpad=stop_mode=clone:stop_duration=0.4,trim=duration=2.75,setpts=PTS-STARTPTS[v0];",
-            "[1:v]setpts=PTS*(2.55/27.833333),fps=24,scale=346:490:force_original_aspect_ratio=increase,crop=346:490,tpad=stop_mode=clone:stop_duration=0.4,trim=duration=2.75,setpts=PTS-STARTPTS[v1];",
-            "[2:v]setpts=PTS*(2.55/30.2),fps=24,scale=346:490:force_original_aspect_ratio=increase,crop=346:490,tpad=stop_mode=clone:stop_duration=0.4,trim=duration=2.75,setpts=PTS-STARTPTS[v2];",
+            "color=c=#08080A:s=1280x720:d=4.0:r=24[bg];",
+            "[0:v]setpts=PTS*(3.65/29.5),fps=24,scale=346:490:force_original_aspect_ratio=increase,crop=346:490,tpad=stop_mode=clone:stop_duration=0.6,trim=duration=4.0,setpts=PTS-STARTPTS[v0];",
+            "[1:v]setpts=PTS*(3.65/27.833333),fps=24,scale=346:490:force_original_aspect_ratio=increase,crop=346:490,tpad=stop_mode=clone:stop_duration=0.6,trim=duration=4.0,setpts=PTS-STARTPTS[v1];",
+            "[2:v]setpts=PTS*(3.65/30.2),fps=24,scale=346:490:force_original_aspect_ratio=increase,crop=346:490,tpad=stop_mode=clone:stop_duration=0.6,trim=duration=4.0,setpts=PTS-STARTPTS[v2];",
             "[bg][v0]overlay=92:68:shortest=1[t1];",
             "[t1][v1]overlay=467:68:shortest=1[t2];",
             "[t2][v2]overlay=842:68:shortest=1[out]"
@@ -169,7 +173,7 @@ fn prepare_hd_assets(repo_root: &Path, dst_dir: &Path) -> PromoAssets {
             "-i", white_dress_mp4.to_str().unwrap(),
             "-i", teal_mp4.to_str().unwrap(),
             "-filter_complex", fc,
-            "-map", "[out]", "-frames:v", "66", "-q:v", "3",
+            "-map", "[out]", "-frames:v", "96", "-q:v", "3",
             out_pat.to_str().unwrap(),
         ]);
     }
@@ -268,38 +272,48 @@ fn main() {
                 "frames_dir": assets.cold_open_seq,
                 "hold": 1, "loop_mode": "hold_last"
             },
-            // Beat 1 (0..44f): 生宣山水实拍晕染 + 左上宣纸留白静默发问
+            // Beat 1 (0..48f, Bar 1): 生宣山水实拍晕染 + 左上宣纸留白静默发问
             {
                 "track_id": "s1_b1_txt",
-                "kind": "text", "z_index": 24, "in_frame": 6, "out_frame": 44,
+                "kind": "text", "z_index": 24, "in_frame": 4, "out_frame": 48,
                 "text": "如果，算法也有手温？",
                 "x": 84, "y": 116, "font_size": 48, "font_family": "serif-regular",
                 "color": [26, 25, 22, 255], "align": "left", "letter_spacing": 3.0,
                 "keyframes": [
-                    { "frame": 6, "ty": 8.0, "opacity": 0.0 },
-                    { "frame": 16, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
-                    { "frame": 43, "opacity": 1.0 }
+                    { "frame": 4, "ty": 8.0, "opacity": 0.0 },
+                    { "frame": 14, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 47, "opacity": 1.0 }
                 ]
             },
-            // Beat 2 (44..72f): 硬切古典油画实拍厚涂 + 左下暗部留白
+            // Beat 2 (48..72f, Bar 2 Beats 1-2): 硬切古典油画实拍厚涂 + 左下暗部留白
             {
                 "track_id": "s1_b2_txt",
-                "kind": "text", "z_index": 24, "in_frame": 44, "out_frame": 72,
+                "kind": "text", "z_index": 24, "in_frame": 48, "out_frame": 72,
                 "text": "落笔，有重量。",
                 "x": 84, "y": 546, "font_size": 48, "font_family": "serif-regular",
                 "color": [244, 241, 234, 255], "align": "left", "letter_spacing": 3.2,
                 "keyframes": [
-                    { "frame": 44, "ty": 6.0, "opacity": 0.0 },
-                    { "frame": 51, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 48, "ty": 6.0, "opacity": 0.0 },
+                    { "frame": 54, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
                     { "frame": 71, "opacity": 1.0 }
                 ]
             },
-            // Beat 3 (72..96f): 硬切青绿肖像实拍光影 + 左上深青留白
+            // Beat 3 (72..96f, Bar 2 Beats 3-4): 硬切无光标夏日水彩光影 + 底部柔暗压边
+            {
+                "track_id": "s1_b3_scrim",
+                "kind": "gradient", "z_index": 20, "in_frame": 72, "out_frame": 96,
+                "gradient_kind": "linear", "angle_deg": 90.0,
+                "stops": [
+                    { "pos": 0.0, "color": [0, 0, 0, 0] },
+                    { "pos": 0.58, "color": [0, 0, 0, 0] },
+                    { "pos": 1.0, "color": [8, 8, 10, 210] }
+                ]
+            },
             {
                 "track_id": "s1_b3_txt",
                 "kind": "text", "z_index": 24, "in_frame": 72, "out_frame": 96,
                 "text": "光影，有呼吸。",
-                "x": 84, "y": 116, "font_size": 48, "font_family": "serif-regular",
+                "x": 84, "y": 556, "font_size": 48, "font_family": "serif-regular",
                 "color": [244, 241, 234, 255], "align": "left", "letter_spacing": 3.2,
                 "keyframes": [
                     { "frame": 72, "ty": 6.0, "opacity": 0.0 },
@@ -316,7 +330,7 @@ fn main() {
     mcp(&registry, &mut ctx, "create_animation", json!({
         "doc_id": "shot_2_legend",
         "title": "Shot 2 - Legend of Yanshi",
-        "width": W, "height": H, "fps": FPS, "total_frames": 108,
+        "width": W, "height": H, "fps": FPS, "total_frames": 96,
         "background_rgba": [0, 0, 0, 255],
         "paper_lock": "none", "paper_grain_strength": 0.0,
         "post_process": {
@@ -335,7 +349,7 @@ fn main() {
                 "keyframes": [
                     { "frame": 0, "tx": 40.0, "sx": 1.03, "sy": 1.03, "pivot_x": 960, "pivot_y": 360, "opacity": 0.22 },
                     { "frame": 14, "tx": 34.0, "sx": 1.04, "sy": 1.04, "pivot_x": 960, "pivot_y": 360, "opacity": 1.0, "easing": "apple_ease" },
-                    { "frame": 107, "tx": 10.0, "sx": 1.12, "sy": 1.12, "pivot_x": 960, "pivot_y": 360, "opacity": 1.0, "easing": "ease_in_out_cubic" }
+                    { "frame": 95, "tx": 10.0, "sx": 1.12, "sy": 1.12, "pivot_x": 960, "pivot_y": 360, "opacity": 1.0, "easing": "ease_in_out_cubic" }
                 ]
             },
             {
@@ -362,26 +376,26 @@ fn main() {
             },
             {
                 "track_id": "s2_line_a",
-                "kind": "text", "z_index": 26, "in_frame": 12, "out_frame": 58,
+                "kind": "text", "z_index": 26, "in_frame": 6, "out_frame": 48,
                 "text": "三千年前，他以木革胶漆造出「人」。",
                 "x": 86, "y": 406, "font_size": 24, "font_family": "serif-regular",
                 "color": [174, 168, 158, 240], "align": "left", "letter_spacing": 1.6,
                 "keyframes": [
-                    { "frame": 12, "ty": 6.0, "opacity": 0.0 },
-                    { "frame": 22, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
-                    { "frame": 51, "opacity": 1.0 },
-                    { "frame": 57, "opacity": 0.0 }
+                    { "frame": 6, "ty": 6.0, "opacity": 0.0 },
+                    { "frame": 16, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" },
+                    { "frame": 42, "opacity": 1.0 },
+                    { "frame": 47, "opacity": 0.0 }
                 ]
             },
             {
                 "track_id": "s2_line_b",
-                "kind": "text", "z_index": 26, "in_frame": 58, "out_frame": 108,
+                "kind": "text", "z_index": 26, "in_frame": 48, "out_frame": 96,
                 "text": "今天，偃师以代码醒来。",
                 "x": 86, "y": 406, "font_size": 24, "font_family": "serif-regular",
                 "color": [218, 200, 166, 255], "align": "left", "letter_spacing": 2.0,
                 "keyframes": [
-                    { "frame": 58, "ty": 6.0, "opacity": 0.0 },
-                    { "frame": 68, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
+                    { "frame": 48, "ty": 6.0, "opacity": 0.0 },
+                    { "frame": 58, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
                 ]
             }
         ]
@@ -393,7 +407,7 @@ fn main() {
     mcp(&registry, &mut ctx, "create_animation", json!({
         "doc_id": "shot_3_ink",
         "title": "Shot 3 - Live Fluid Ink & Calligraphy Triptych",
-        "width": W, "height": H, "fps": FPS, "total_frames": 114,
+        "width": W, "height": H, "fps": FPS, "total_frames": 96,
         "background_rgba": [228, 222, 210, 255],
         "paper_lock": "none", "paper_grain_strength": 0.0,
         "post_process": { "contrast": 1.03, "vignette_strength": 0.0 },
@@ -406,7 +420,7 @@ fn main() {
                 "keyframes": [
                     { "frame": 0, "opacity": 0.0 },
                     { "frame": 6, "opacity": 1.0, "easing": "apple_ease" },
-                    { "frame": 113, "opacity": 1.0 }
+                    { "frame": 95, "opacity": 1.0 }
                 ]
             },
             {
@@ -453,7 +467,7 @@ fn main() {
     mcp(&registry, &mut ctx, "create_animation", json!({
         "doc_id": "shot_4_oil",
         "title": "Shot 4 - Live Oil Triptych to Full-Bleed Degas",
-        "width": W, "height": H, "fps": FPS, "total_frames": 108,
+        "width": W, "height": H, "fps": FPS, "total_frames": 144,
         "background_rgba": [8, 8, 10, 255],
         "paper_lock": "none", "paper_grain_strength": 0.0,
         "post_process": {
@@ -466,13 +480,13 @@ fn main() {
             // Beat A (0..66f): 三幅实拍延时画作同框极速成画
             {
                 "track_id": "s4_triptych_seq",
-                "kind": "bitmap_sequence", "z_index": 10, "in_frame": 0, "out_frame": 66,
+                "kind": "bitmap_sequence", "z_index": 10, "in_frame": 0, "out_frame": 96,
                 "frames_dir": assets.oil_triptych_seq,
                 "hold": 1, "loop_mode": "hold_last"
             },
             {
                 "track_id": "s4_panel_frames",
-                "kind": "static_shapes", "z_index": 16, "in_frame": 0, "out_frame": 66,
+                "kind": "static_shapes", "z_index": 16, "in_frame": 0, "out_frame": 96,
                 "shapes": [
                     { "type": "rect", "x": 92.0,  "y": 68.0, "w": 346.0, "h": 490.0, "stroke": [244, 241, 234, 34], "stroke_width": 1.0 },
                     { "type": "rect", "x": 467.0, "y": 68.0, "w": 346.0, "h": 490.0, "stroke": [244, 241, 234, 34], "stroke_width": 1.0 },
@@ -481,14 +495,14 @@ fn main() {
             },
             {
                 "track_id": "s4_a_eyebrow",
-                "kind": "text", "z_index": 26, "in_frame": 0, "out_frame": 66,
+                "kind": "text", "z_index": 26, "in_frame": 0, "out_frame": 96,
                 "text": "OIL & WATERCOLOR  ·  LIVE TIMELAPSE",
                 "x": "50%", "y": 586, "font_size": 13, "font_path": FONT_INTER_MED,
                 "color": [143, 138, 128, 235], "align": "center", "letter_spacing": 3.4
             },
             {
                 "track_id": "s4_a_head",
-                "kind": "text", "z_index": 28, "in_frame": 0, "out_frame": 66,
+                "kind": "text", "z_index": 28, "in_frame": 0, "out_frame": 96,
                 "text": "三幅作品，皆由物理画笔逐笔绘就。",
                 "x": "50%", "y": 616, "font_size": 36, "font_family": "serif-regular",
                 "color": [244, 241, 234, 255], "align": "center", "letter_spacing": 2.2
@@ -496,17 +510,17 @@ fn main() {
             // Beat B (66..108f): 视觉惊喜硬切——全出血博物馆德加《四舞者》厚涂微距推镜
             {
                 "track_id": "s4_degas_full",
-                "z_index": 12, "in_frame": 66, "out_frame": 108,
+                "z_index": 12, "in_frame": 96, "out_frame": 144,
                 "image_path": assets.degas_oil_hd,
                 "dst_rect": [0.0, 0.0, 1280.0, 720.0],
                 "keyframes": [
-                    { "frame": 66, "sx": 1.04, "sy": 1.04, "tx": 0.0, "ty": 0.0, "pivot_x": 540, "pivot_y": 340 },
-                    { "frame": 107, "sx": 1.14, "sy": 1.14, "tx": -18.0, "ty": 8.0, "pivot_x": 540, "pivot_y": 340, "easing": "ease_out_cubic" }
+                    { "frame": 96, "sx": 1.04, "sy": 1.04, "tx": 0.0, "ty": 0.0, "pivot_x": 540, "pivot_y": 340 },
+                    { "frame": 143, "sx": 1.15, "sy": 1.15, "tx": -18.0, "ty": 8.0, "pivot_x": 540, "pivot_y": 340, "easing": "ease_out_cubic" }
                 ]
             },
             {
                 "track_id": "s4_b_scrim",
-                "kind": "gradient", "z_index": 22, "in_frame": 66, "out_frame": 108,
+                "kind": "gradient", "z_index": 22, "in_frame": 96, "out_frame": 144,
                 "gradient_kind": "linear", "angle_deg": 90.0,
                 "stops": [
                     { "pos": 0.0, "color": [0, 0, 0, 0] },
@@ -517,20 +531,20 @@ fn main() {
             },
             {
                 "track_id": "s4_b_eyebrow",
-                "kind": "text", "z_index": 26, "in_frame": 68, "out_frame": 108,
+                "kind": "text", "z_index": 26, "in_frame": 98, "out_frame": 144,
                 "text": "PHYSICAL IMPASTO  ·  GLAZING",
                 "x": 72, "y": 562, "font_size": 13, "font_path": FONT_INTER_MED,
                 "color": [212, 196, 168, 235], "align": "left", "letter_spacing": 3.2
             },
             {
                 "track_id": "s4_b_head",
-                "kind": "text", "z_index": 28, "in_frame": 68, "out_frame": 108,
+                "kind": "text", "z_index": 28, "in_frame": 98, "out_frame": 144,
                 "text": "古典厚涂与罩染，笔触皆可触碰。",
                 "x": 72, "y": 594, "font_size": 42, "font_family": "serif-regular",
                 "color": [244, 241, 234, 255], "align": "left", "letter_spacing": 2.4,
                 "keyframes": [
-                    { "frame": 68, "ty": 6.0, "opacity": 0.0 },
-                    { "frame": 78, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
+                    { "frame": 98, "ty": 6.0, "opacity": 0.0 },
+                    { "frame": 108, "ty": 0.0, "opacity": 1.0, "easing": "apple_ease" }
                 ]
             }
         ]
@@ -542,7 +556,7 @@ fn main() {
     mcp(&registry, &mut ctx, "create_animation", json!({
         "doc_id": "shot_5_studio",
         "title": "Shot 5 - Auto Darkroom & Precision Vector",
-        "width": W, "height": H, "fps": FPS, "total_frames": 90,
+        "width": W, "height": H, "fps": FPS, "total_frames": 96,
         "background_rgba": [6, 6, 8, 255],
         "paper_lock": "none", "paper_grain_strength": 0.0,
         "post_process": { "contrast": 1.03, "vignette_strength": 0.18 },
@@ -550,14 +564,14 @@ fn main() {
             // ── Beat A (0..52f): 徕卡自动暗房实时分屏 ──
             {
                 "track_id": "s5_raw",
-                "z_index": 10, "in_frame": 0, "out_frame": 52,
+                "z_index": 10, "in_frame": 0, "out_frame": 48,
                 "image_path": assets.portrait_hd,
                 "dst_rect": [0.0, 0.0, 1280.0, 720.0],
                 "effects": { "color_adjust": { "brightness": -0.22, "contrast": 0.68, "saturation": 0.16, "hue_shift_deg": 0.0 } }
             },
             {
                 "track_id": "s5_graded",
-                "z_index": 14, "in_frame": 0, "out_frame": 52,
+                "z_index": 14, "in_frame": 0, "out_frame": 48,
                 "image_path": assets.portrait_hd,
                 "dst_rect": [0.0, 0.0, 1280.0, 720.0],
                 "effects": { "color_adjust": { "brightness": 0.02, "contrast": 1.06, "saturation": 1.10, "hue_shift_deg": 0.0 } },
@@ -565,24 +579,24 @@ fn main() {
                     "kind": "wipe_right", "feather_px": 2.0,
                     "keyframes": [
                         { "frame": 0, "value": 0.16, "easing": "apple_ease" },
-                        { "frame": 42, "value": 0.80, "easing": "apple_ease" },
-                        { "frame": 51, "value": 0.78 }
+                        { "frame": 40, "value": 0.80, "easing": "apple_ease" },
+                        { "frame": 47, "value": 0.78 }
                     ]
                 }
             },
             {
                 "track_id": "s5_wipe_line",
-                "kind": "static_shapes", "z_index": 18, "in_frame": 0, "out_frame": 52,
+                "kind": "static_shapes", "z_index": 18, "in_frame": 0, "out_frame": 48,
                 "shapes": [{ "type": "rect", "x": 204.2, "y": 0.0, "w": 1.2, "h": 720.0, "fill": [244, 241, 234, 205] }],
                 "keyframes": [
                     { "frame": 0, "tx": 0.0, "easing": "apple_ease" },
-                    { "frame": 42, "tx": 819.2, "easing": "apple_ease" },
-                    { "frame": 51, "tx": 793.6 }
+                    { "frame": 40, "tx": 819.2, "easing": "apple_ease" },
+                    { "frame": 47, "tx": 793.6 }
                 ]
             },
             {
                 "track_id": "s5_a_scrim",
-                "kind": "gradient", "z_index": 22, "in_frame": 0, "out_frame": 52,
+                "kind": "gradient", "z_index": 22, "in_frame": 0, "out_frame": 48,
                 "gradient_kind": "linear", "angle_deg": 90.0,
                 "stops": [
                     { "pos": 0.0, "color": [0, 0, 0, 0] },
@@ -593,28 +607,28 @@ fn main() {
             },
             {
                 "track_id": "s5_tag_after",
-                "kind": "text", "z_index": 26, "in_frame": 0, "out_frame": 52,
+                "kind": "text", "z_index": 26, "in_frame": 0, "out_frame": 48,
                 "text": "AUTO GRADED",
                 "x": 224, "y": 44, "font_size": 12, "font_path": FONT_INTER_MED,
                 "color": [228, 206, 164, 235], "align": "left", "letter_spacing": 3.0
             },
             {
                 "track_id": "s5_tag_raw",
-                "kind": "text", "z_index": 26, "in_frame": 0, "out_frame": 52,
+                "kind": "text", "z_index": 26, "in_frame": 0, "out_frame": 48,
                 "text": "LINEAR RAW",
                 "x": 1208, "y": 44, "font_size": 12, "font_path": FONT_INTER_MED,
                 "color": [178, 174, 166, 210], "align": "right", "letter_spacing": 3.0
             },
             {
                 "track_id": "s5_a_eyebrow",
-                "kind": "text", "z_index": 28, "in_frame": 0, "out_frame": 52,
+                "kind": "text", "z_index": 28, "in_frame": 0, "out_frame": 48,
                 "text": "AUTOMATIC DARKROOM  ·  FILMIC TONE CURVE",
                 "x": 72, "y": 558, "font_size": 13, "font_path": FONT_INTER_MED,
                 "color": [168, 162, 152, 230], "align": "left", "letter_spacing": 3.2
             },
             {
                 "track_id": "s5_a_head",
-                "kind": "text", "z_index": 28, "in_frame": 0, "out_frame": 52,
+                "kind": "text", "z_index": 28, "in_frame": 0, "out_frame": 48,
                 "text": "自动暗房，让光影回归胶片本色。",
                 "x": 72, "y": 590, "font_size": 42, "font_family": "serif-regular",
                 "color": [244, 241, 234, 255], "align": "left", "letter_spacing": 2.4
@@ -623,39 +637,39 @@ fn main() {
             // ── Beat B (52..90f): 硬切单色香槟金高精 SVG 矢量对比 ──
             {
                 "track_id": "s5_b_bg",
-                "kind": "static_shapes", "z_index": 10, "in_frame": 52, "out_frame": 90,
+                "kind": "static_shapes", "z_index": 10, "in_frame": 48, "out_frame": 96,
                 "shapes": [{ "type": "rect", "x": 0.0, "y": 0.0, "w": 1280.0, "h": 720.0, "fill": [6, 6, 8, 255] }]
             },
             {
                 "track_id": "s5_pixel_mark",
-                "z_index": 12, "in_frame": 52, "out_frame": 90,
+                "z_index": 12, "in_frame": 48, "out_frame": 96,
                 "image_path": assets.mark_pixel,
                 "dst_rect": [456.0, 108.0, 368.0, 368.0],
                 "keyframes": [
-                    { "frame": 52, "sx": 0.98, "sy": 0.98, "pivot_x": 640, "pivot_y": 292 },
-                    { "frame": 89, "sx": 1.07, "sy": 1.07, "pivot_x": 640, "pivot_y": 292, "easing": "ease_out_cubic" }
+                    { "frame": 48, "sx": 0.98, "sy": 0.98, "pivot_x": 640, "pivot_y": 292 },
+                    { "frame": 95, "sx": 1.08, "sy": 1.08, "pivot_x": 640, "pivot_y": 292, "easing": "ease_out_cubic" }
                 ]
             },
             {
                 "track_id": "s5_vector_mark",
-                "z_index": 15, "in_frame": 52, "out_frame": 90,
+                "z_index": 15, "in_frame": 48, "out_frame": 96,
                 "image_path": assets.mark_vector,
                 "dst_rect": [456.0, 108.0, 368.0, 368.0],
                 "keyframes": [
-                    { "frame": 52, "sx": 0.98, "sy": 0.98, "pivot_x": 640, "pivot_y": 292 },
-                    { "frame": 89, "sx": 1.07, "sy": 1.07, "pivot_x": 640, "pivot_y": 292, "easing": "ease_out_cubic" }
+                    { "frame": 48, "sx": 0.98, "sy": 0.98, "pivot_x": 640, "pivot_y": 292 },
+                    { "frame": 95, "sx": 1.08, "sy": 1.08, "pivot_x": 640, "pivot_y": 292, "easing": "ease_out_cubic" }
                 ],
                 "reveal_mask": {
                     "kind": "wipe_right", "feather_px": 1.5,
                     "keyframes": [
-                        { "frame": 52, "value": 0.36, "easing": "apple_ease" },
-                        { "frame": 84, "value": 0.62, "easing": "apple_ease" }
+                        { "frame": 48, "value": 0.36, "easing": "apple_ease" },
+                        { "frame": 88, "value": 0.62, "easing": "apple_ease" }
                     ]
                 }
             },
             {
                 "track_id": "s5_bezier",
-                "kind": "static_shapes", "z_index": 20, "in_frame": 54, "out_frame": 90,
+                "kind": "static_shapes", "z_index": 20, "in_frame": 50, "out_frame": 96,
                 "shapes": [
                     { "type": "polyline", "points": [[544, 206], [736, 206]], "width_start": 1.2, "width_end": 1.2, "color": [212, 188, 144, 215] },
                     { "type": "circle", "cx": 640.0, "cy": 206.0, "radius": 4.5, "fill": [244, 241, 234, 255], "stroke": [212, 188, 144, 255], "stroke_width": 1.6 },
@@ -667,37 +681,37 @@ fn main() {
             },
             {
                 "track_id": "s5_scanline",
-                "kind": "static_shapes", "z_index": 22, "in_frame": 52, "out_frame": 90,
+                "kind": "static_shapes", "z_index": 22, "in_frame": 48, "out_frame": 96,
                 "shapes": [{ "type": "rect", "x": 460.2, "y": 100.0, "w": 1.2, "h": 384.0, "fill": [212, 188, 144, 225] }],
                 "keyframes": [
-                    { "frame": 52, "tx": 0.0, "easing": "apple_ease" },
-                    { "frame": 84, "tx": 332.8, "easing": "apple_ease" }
+                    { "frame": 48, "tx": 0.0, "easing": "apple_ease" },
+                    { "frame": 88, "tx": 332.8, "easing": "apple_ease" }
                 ]
             },
             {
                 "track_id": "s5_lbl_l",
-                "kind": "text", "z_index": 24, "in_frame": 52, "out_frame": 90,
+                "kind": "text", "z_index": 24, "in_frame": 48, "out_frame": 96,
                 "text": "SVG VECTOR  ·  ∞ SCALE",
                 "x": 224, "y": 286, "font_size": 12, "font_path": FONT_INTER_MED,
                 "color": [212, 188, 144, 230], "align": "center", "letter_spacing": 3.0
             },
             {
                 "track_id": "s5_lbl_r",
-                "kind": "text", "z_index": 24, "in_frame": 52, "out_frame": 90,
+                "kind": "text", "z_index": 24, "in_frame": 48, "out_frame": 96,
                 "text": "RASTER  ·  22×22 PX",
                 "x": 1056, "y": 286, "font_size": 12, "font_path": FONT_INTER_MED,
                 "color": [138, 134, 128, 210], "align": "center", "letter_spacing": 3.0
             },
             {
                 "track_id": "s5_b_eyebrow",
-                "kind": "text", "z_index": 26, "in_frame": 52, "out_frame": 90,
+                "kind": "text", "z_index": 26, "in_frame": 48, "out_frame": 96,
                 "text": "PRECISION VECTOR  ·  CUBIC BEZIER",
                 "x": "50%", "y": 562, "font_size": 13, "font_path": FONT_INTER_MED,
                 "color": [143, 138, 128, 235], "align": "center", "letter_spacing": 3.4
             },
             {
                 "track_id": "s5_b_head",
-                "kind": "text", "z_index": 28, "in_frame": 52, "out_frame": 90,
+                "kind": "text", "z_index": 28, "in_frame": 48, "out_frame": 96,
                 "text": "高精矢量，放大万倍依然锐利。",
                 "x": "50%", "y": 594, "font_size": 38, "font_family": "serif-regular",
                 "color": [244, 241, 234, 255], "align": "center", "letter_spacing": 2.4
@@ -778,7 +792,7 @@ fn main() {
             {
                 "track_id": "s6_tl_hdr",
                 "kind": "text", "z_index": 24, "in_frame": 36, "out_frame": 96,
-                "text": "YANSHI SEQUENCER  ·  1280×720  ·  24 FPS  ·  7 ACTS",
+                "text": "YANSHI SEQUENCER  ·  24 FPS  ·  120 BPM  ·  YEBAN SCORE",
                 "x": 176, "y": 411, "font_size": 12, "font_path": FONT_INTER_MED,
                 "color": [138, 134, 126, 225], "align": "left", "letter_spacing": 2.4
             },
@@ -817,7 +831,7 @@ fn main() {
     mcp(&registry, &mut ctx, "create_animation", json!({
         "doc_id": "shot_7_finale",
         "title": "Shot 7 - Yanshi Brand Finale",
-        "width": W, "height": H, "fps": FPS, "total_frames": 84,
+        "width": W, "height": H, "fps": FPS, "total_frames": 144,
         "background_rgba": [5, 5, 7, 255],
         "paper_lock": "none", "paper_grain_strength": 0.0,
         "post_process": { "contrast": 1.03, "vignette_strength": 0.20, "vignette_softness": 0.82 },
@@ -892,28 +906,45 @@ fn main() {
     // =========================================================================
     // 通过 export_animation_video 的 shot_sequence 将 7 幕无缝串联并导出最终 MP4
     // =========================================================================
+    let video_only_mp4 = PathBuf::from("/tmp/yanshi_promo_video_only.mp4");
     let final_mp4 = out_dir.join("yanshi_apple_promo.mp4");
-    let cache_dir = PathBuf::from("/tmp/yanshi_promo_shot_cache_v3");
+    let cache_dir = PathBuf::from("/tmp/yanshi_promo_shot_cache_v4");
     let _ = std::fs::create_dir_all(&cache_dir);
 
     let export_res = mcp(&registry, &mut ctx, "export_animation_video", json!({
-        "path": final_mp4.to_string_lossy(),
+        "path": video_only_mp4.to_string_lossy(),
         "format": "mp4",
         "cache_dir": cache_dir.to_string_lossy(),
         "shot_sequence": {
-            "title": "Yanshi - 29s Cinema Cut",
+            "title": "Yanshi - 32s Beat-Locked Cinema Cut",
             "shots": [
                 { "shot_id": "s1", "doc_id": "shot_1_hook",   "transition_out": { "kind": "fade_black",    "duration_frames": 6 } },
                 { "shot_id": "s2", "doc_id": "shot_2_legend", "transition_out": { "kind": "fade_paper",    "duration_frames": 8 } },
-                { "shot_id": "s3", "doc_id": "shot_3_ink",    "transition_out": { "kind": "ink_wash_wipe", "duration_frames": 10 } },
-                { "shot_id": "s4", "doc_id": "shot_4_oil",    "transition_out": { "kind": "fade_black",    "duration_frames": 8 } },
-                { "shot_id": "s5", "doc_id": "shot_5_studio", "transition_out": { "kind": "fade_black",    "duration_frames": 8 } },
+                { "shot_id": "s3", "doc_id": "shot_3_ink",    "transition_out": { "kind": "fade_black",    "duration_frames": 8 } },
+                { "shot_id": "s4", "doc_id": "shot_5_studio", "transition_out": { "kind": "fade_black",    "duration_frames": 6 } },
+                { "shot_id": "s5", "doc_id": "shot_4_oil",    "transition_out": { "kind": "fade_black",    "duration_frames": 8 } },
                 { "shot_id": "s6", "doc_id": "shot_6_meta",   "transition_out": { "kind": "fade_black",    "duration_frames": 8 } },
                 { "shot_id": "s7", "doc_id": "shot_7_finale" }
             ]
         }
     }));
 
-    println!("=== YANSHI CINEMA CUT EXPORT REPORT ===");
+    let score_m4a = repo_root.join("assets/promo/yanshi-yeban-score.m4a");
+    if score_m4a.exists() {
+        run_ffmpeg(&[
+            "-i", video_only_mp4.to_str().unwrap(),
+            "-i", score_m4a.to_str().unwrap(),
+            "-map", "0:v:0",
+            "-map", "1:a:0",
+            "-c:v", "copy",
+            "-c:a", "copy",
+            "-movflags", "+faststart",
+            final_mp4.to_str().unwrap(),
+        ]);
+    } else {
+        std::fs::copy(&video_only_mp4, &final_mp4).expect("copy silent fallback mp4");
+    }
+
+    println!("=== YANSHI BEAT-LOCKED CINEMA CUT EXPORT REPORT ===");
     println!("{}", serde_json::to_string_pretty(&export_res).unwrap());
 }
