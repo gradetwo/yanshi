@@ -463,14 +463,22 @@ pub fn generate_leash_teardrop_stamps_reported_ex(
                 Some(ah) => {
                     let cosang = (ah[0] * heading[0] + ah[1] * heading[1]).clamp(-1.0, 1.0);
                     let turn = cosang.acos();
-                    if turn > 0.70 && distance - anchor_dist > width * 0.5 && speed < 320.0 {
+                    let inst_spd = seg_len / dt.max(1e-4);
+                    // 仅在中低速常规折笔（~40°..110°）生成方折顿肩；锐角挑钩（>110°）或高速甩锋不堆圆球
+                    if turn > 0.70
+                        && turn < 1.92
+                        && distance - anchor_dist > width * 0.5
+                        && speed < 320.0
+                        && inst_spd < 240.0
+                    {
                         let dun = ((turn - 0.70) / 0.87).clamp(0.0, 1.0);
-                        let dun_w = width * (1.34 + 0.34 * dun);
+                        // 上限钳制在 max_w * 1.06，杜绝与高按压/伪压感二次叠加成圆球
+                        let dun_w = (width * (1.14 + 0.14 * dun)).min(max_w * 1.06);
                         let dun_tip = [
-                            root[0] - ah[0] * dun_w * 0.30,
-                            root[1] - ah[1] * dun_w * 0.30,
+                            root[0] - ah[0] * dun_w * 0.52,
+                            root[1] - ah[1] * dun_w * 0.52,
                         ];
-                        for _ in 0..3 {
+                        for _ in 0..2 {
                             push_stamp(
                                 &mut out,
                                 root,
@@ -478,11 +486,11 @@ pub fn generate_leash_teardrop_stamps_reported_ex(
                                 dun_w,
                                 0.0,
                                 distance,
-                                speed * 0.3,
-                                dwell_ms + 80.0 * dun,
+                                speed * 0.35,
+                                dwell_ms + 55.0 * dun,
                                 1.0,
                                 tilt * 0.4,
-                                1.0 + 0.45 * dun,
+                                1.0 + 0.30 * dun,
                                 &mut axis,
                                 &mut load,
                                 &mut exhausted_at,

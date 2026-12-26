@@ -6,6 +6,7 @@ pub mod fiber_tensor;
 pub mod gpu_backend;
 pub mod grid_reservoir;
 pub mod ink_idioms;
+pub mod input_dynamics;
 pub mod km8;
 pub mod leash_stamp;
 pub mod pme_fluid;
@@ -27,6 +28,11 @@ pub use gpu_backend::{
 use grid_reservoir::{pow_one_minus_1p3_lut, pow_one_minus_1p4_lut};
 pub use grid_reservoir::{GridReservoirState, MAX_BRUSH_PIGMENTS};
 pub use ink_idioms::{synthesize_ink_idiom, InkIdiomReport, InkIdiomSpec, InkIdiomStroke};
+pub use input_dynamics::{
+    synthesize_pseudo_pressure_for_leash, InkLoadEvent, InkLoadPhase, InkLoadStateMachine,
+    InkLoadTransition, PseudoPressureMode, PseudoPressureStateMachine, INK_DRY_START_THRESHOLD,
+    INK_EMPTY_THRESHOLD, INK_LOW_THRESHOLD, INK_STOP_DRAW_THRESHOLD, INK_WIPE_DEFAULT_FLOOR,
+};
 pub use km8::{
     km_layer_over_8band, km_layer_over_8band_subpixel, km_layer_over_8band_tuned,
     linear_srgb_to_cielab, linear_to_srgb_u8, paper_observed_linear_srgb, saunderson_observe_8band,
